@@ -1,5 +1,20 @@
 import * as z from 'zod';
 import { SESSION_ID_RE } from './protocol';
+import { PROVIDER_DESCRIPTORS, parseAgentSandboxProvider } from './sandbox-provider';
+
+/**
+ * The AWS instance types the sandbox status may carry. This module goes into the
+ * wrapper bundle, which cannot resolve worker-utils values, so the list lives
+ * here; sandbox-status.test.ts checks it equals the worker-utils list.
+ */
+export const SANDBOX_RUNTIME_AWS_INSTANCE_TYPES = [
+  'm7i.large',
+  'c7i.large',
+  'c7i.xlarge',
+  'm7i.xlarge',
+] as const;
+
+export const SandboxRuntimeAwsInstanceTypeSchema = z.enum(SANDBOX_RUNTIME_AWS_INSTANCE_TYPES);
 
 export const SandboxStatusSessionIdSchema = z
   .string()
@@ -27,22 +42,25 @@ export const SandboxProviderLabelSchema = z.enum([
   'Cloudflare',
   'Cloudflare Containers',
   'Vercel',
+  'AWS',
   'Unknown',
 ]);
 
 export type SandboxProviderLabel = z.infer<typeof SandboxProviderLabelSchema>;
 
 export function getSandboxProviderLabel(provider: unknown): SandboxProviderLabel {
-  switch (provider) {
-    case 'cloudflare':
-      return 'Cloudflare';
-    case 'vercel':
-      return 'Vercel';
-    case 'cloudflare-containers':
-      return 'Cloudflare Containers';
-    default:
-      return 'Unknown';
-  }
+  const known = typeof provider === 'string' ? parseAgentSandboxProvider(provider) : undefined;
+  return known === undefined ? 'Unknown' : PROVIDER_DESCRIPTORS[known].label;
+}
+
+/**
+ * Whether a snapshot describes an allocated sandbox. No provider descriptor uses the
+ * `Unknown` label, so the projection reports it exactly when there is no allocation.
+ */
+export function sandboxStatusHasAllocation(
+  snapshot: Pick<SandboxStatusSnapshot, 'provider'>
+): boolean {
+  return snapshot.provider !== 'Unknown';
 }
 
 export const SandboxStatusDetailCodeSchema = z.enum([
@@ -113,6 +131,8 @@ export const SandboxRuntimeMetadataSchema = z.object({
       'unknown',
     ])
     .nullable(),
+  /** The fixed instance type, for a provider that runs one. */
+  instanceType: SandboxRuntimeAwsInstanceTypeSchema.optional(),
   kiloCliVersion: SandboxRuntimeVersionSchema.nullable(),
   wrapperVersion: SandboxRuntimeVersionSchema.nullable(),
   startedAt: timestampSchema.nullable(),

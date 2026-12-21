@@ -13,16 +13,32 @@ import type {
   ResolvedPreviewTarget,
 } from '../control-plane/sandbox/preview-target.js';
 import { PREVIEW_COOKIE_NAME, PREVIEW_HOST_COOKIE_NAME } from '../shared/preview-headers.js';
+import { UTS_SOCKET_RECHECK_INTERVAL_MS } from '../uts-socket-revocation.js';
 import type { Env } from '../types.js';
+import * as utsLocalCredentials from '../uts-local-credentials.js';
 import { PREVIEW_SESSION_MISSING_TEXT } from './container-port-fetch.js';
+import * as utsSession from './uts-session.js';
+import * as sandboxAuth from '../v1/auth.js';
+import { V1Failure } from '../v1/errors.js';
 import {
   PREVIEW_ENTER_PATH,
+  PREVIEW_PROXY_LOOKUP_MAX_ENTRIES,
+  PREVIEW_PROXY_LOOKUP_TTL_MS,
   PREVIEW_TICKET_USED_TEXT,
   handlePreviewOpen,
   handlePreviewRequest,
+  invalidatePreviewProxyLookup,
   type PreviewRouteDeps,
   type PreviewSessionStub,
 } from './route.js';
+
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  const promise = new Promise<T>(r => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
 
 const SECRET = 'test-secret';
 const SESSION_ID = 'workspace_11111111-1111-4111-8111-111111111111';
@@ -35,12 +51,13 @@ const WORKTREE_LABEL = `w${PORT}-${WORKTREE_HEX}`;
 const SUFFIX = 'preview.test';
 const HOST = `${LABEL}.${SUFFIX}`;
 const WORKTREE_HOST = `${WORKTREE_LABEL}.${SUFFIX}`;
-const ORIGIN = `http://${HOST}`;
-const WORKTREE_ORIGIN = `http://${WORKTREE_HOST}`;
+const ORIGIN = `https://${HOST}`;
+const WORKTREE_ORIGIN = `https://${WORKTREE_HOST}`;
 
 const env = { NEXTAUTH_SECRET: SECRET, PREVIEW_HOST_SUFFIX: SUFFIX } as unknown as Env;
 
 const FENCE = {
+  transport: 'durable-object',
   provider: 'cloudflare-containers',
   logicalSandboxId: 'workspace-container',
   allocationRef: 'allocation-ref',
@@ -101,6 +118,81 @@ function workspaceToken(overrides: Record<string, unknown> = {}): string {
   );
 }
 
+type PreviewSocketListener = (event: unknown) => void;
+
+class FakePreviewSocket {
+  readonly sent: unknown[] = [];
+  readonly closes: Array<{ code: number; reason: string }> = [];
+  private closed = false;
+  private readonly listeners = new Map<string, PreviewSocketListener[]>();
+
+  accept(): void {}
+
+  addEventListener(type: string, listener: PreviewSocketListener): void {
+    this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]);
+  }
+
+  send(data: unknown): void {
+    if (this.closed) throw new TypeError('WebSocket is closed');
+    this.sent.push(data);
+  }
+
+  close(code: number, reason: string): void {
+    if (this.closed) throw new TypeError('WebSocket already closed');
+    this.closed = true;
+    this.closes.push({ code, reason });
+  }
+
+  emit(type: string, event: unknown): void {
+    for (const listener of this.listeners.get(type) ?? []) listener(event);
+  }
+}
+
+function stubPreviewUpgradeRuntime(): Array<{
+  client: FakePreviewSocket;
+  server: FakePreviewSocket;
+}> {
+  const RealResponse = globalThis.Response;
+  type PreviewResponseInit = ResponseInit & { webSocket?: WebSocket | null };
+  class PreviewResponse extends RealResponse {
+    constructor(body?: BodyInit | null, init?: PreviewResponseInit) {
+      super(body, init?.status === 101 ? { ...init, status: 200 } : init);
+      if (init?.status === 101) Object.defineProperty(this, 'status', { value: 101 });
+      if (init?.webSocket != null) {
+        Object.defineProperty(this, 'webSocket', { value: init.webSocket });
+      }
+    }
+  }
+  vi.stubGlobal('Response', PreviewResponse);
+  const pairs: Array<{ client: FakePreviewSocket; server: FakePreviewSocket }> = [];
+  vi.stubGlobal(
+    'WebSocketPair',
+    class {
+      readonly 0: FakePreviewSocket;
+      readonly 1: FakePreviewSocket;
+
+      constructor() {
+        const client = new FakePreviewSocket();
+        const server = new FakePreviewSocket();
+        this[0] = client;
+        this[1] = server;
+        pairs.push({ client, server });
+      }
+    }
+  );
+  return pairs;
+}
+
+function upgradedResponse(
+  socket: FakePreviewSocket,
+  headers: Record<string, string> = {}
+): Response {
+  const response = new Response(null, { status: 200, headers });
+  Object.defineProperty(response, 'status', { value: 101 });
+  Object.defineProperty(response, 'webSocket', { value: socket });
+  return response;
+}
+
 function fixture(
   input: {
     target?: ResolvedPreviewTarget;
@@ -147,6 +239,174 @@ function fixture(
   };
 }
 
+it('preserves the one-use entry until the target is ready', async () => {
+  const { deps, resolvePreviewTarget } = fixture();
+  resolvePreviewTarget.mockResolvedValueOnce({ status: 'not_ready' });
+  const inspect = vi.spyOn(utsSession, 'inspectUtsPreviewEntry').mockResolvedValue({
+    status: 'ok',
+    value: { userId: 'fixture-owner', cloudAgentSessionId: SESSION_ID, port: PORT },
+  });
+  const issue = vi.spyOn(utsSession, 'issueUtsPreviewSession').mockResolvedValue({
+    status: 'ok',
+    value: {
+      credential: `kilo_pvs_${'a'.repeat(43)}`,
+      expiresAt: Math.floor(Date.now() / 1000) + 60,
+    },
+  });
+  try {
+    const selected = { ...env, ENVIRONMENT: 'production' };
+    const url = `https://${HOST}${PREVIEW_ENTER_PATH}?issuer=uts&ticket=${'a'.repeat(43)}`;
+    const unavailable = await handlePreviewRequest(new Request(url), selected, deps);
+    expect(unavailable.status).toBe(503);
+    expect(unavailable.headers.get('Retry-After')).toBe('1');
+    expect(issue).not.toHaveBeenCalled();
+    const ready = await handlePreviewRequest(new Request(url), selected, deps);
+    expect(ready.status).toBe(303);
+    expect(ready.headers.get('Set-Cookie')).toContain('; Secure');
+    expect(issue).toHaveBeenCalledOnce();
+  } finally {
+    inspect.mockRestore();
+    issue.mockRestore();
+  }
+});
+
+it('refuses selected preview entry and cookies over non-loopback HTTP', async () => {
+  const { deps, resolvePreviewTarget } = fixture();
+  const selected = { ...env, ENVIRONMENT: 'development' };
+  const entry = new Request(
+    `http://${HOST}${PREVIEW_ENTER_PATH}?issuer=uts&ticket=${'a'.repeat(43)}`
+  );
+  expect((await handlePreviewRequest(entry, selected, deps)).status).toBe(401);
+  expect(
+    (
+      await handlePreviewRequest(
+        new Request(`http://${HOST}/page`, {
+          headers: { Cookie: `${PREVIEW_COOKIE_NAME}=kilo_pvs_${'a'.repeat(43)}` },
+        }),
+        selected,
+        deps
+      )
+    ).status
+  ).toBe(401);
+  expect(resolvePreviewTarget).not.toHaveBeenCalled();
+});
+
+it('rejects legacy preview entry over non-loopback HTTP before validating or consuming the ticket', async () => {
+  const { deps, consumeTicketNonce, resolvePreviewTarget } = fixture();
+  const selected = { ...env, ENVIRONMENT: 'development' };
+  const response = await handlePreviewRequest(
+    new Request(`http://${HOST}${PREVIEW_ENTER_PATH}?ticket=${entryTicket()}`),
+    selected,
+    deps
+  );
+  expect(response.status).toBe(401);
+  expect(response.headers.get('set-cookie')).toBeNull();
+  expect(response.headers.get('cache-control')).toBe('no-store');
+  expect(response.headers.get('referrer-policy')).toBe('no-referrer');
+  expect(consumeTicketNonce).not.toHaveBeenCalled();
+  expect(resolvePreviewTarget).not.toHaveBeenCalled();
+});
+
+it('rejects v1 preview entry over non-loopback HTTP before validating the credential', async () => {
+  const generation = 'allocation-1';
+  const credential = { kind: 'pat', patId: 'pat-1', exp: Math.floor(Date.now() / 1000) + 300 };
+  const ticket = workspaceEntryTicket({ allocationGeneration: generation, credential });
+  const proof = vi.spyOn(sandboxAuth, 'revalidatePreviewCredential').mockResolvedValue(true);
+  try {
+    const { deps, consumeTicketNonce, resolveWorkspaceTarget } = fixture();
+    const selected = { ...env, ENVIRONMENT: 'production' };
+    const response = await handlePreviewRequest(
+      new Request(`http://${WORKTREE_HOST}${PREVIEW_ENTER_PATH}?ticket=${ticket}`),
+      selected,
+      deps
+    );
+    expect(response.status).toBe(401);
+    expect(response.headers.get('set-cookie')).toBeNull();
+    expect(proof).not.toHaveBeenCalled();
+    expect(consumeTicketNonce).not.toHaveBeenCalled();
+    expect(resolveWorkspaceTarget).not.toHaveBeenCalled();
+  } finally {
+    proof.mockRestore();
+  }
+});
+
+it('rejects legacy preview cookies over non-loopback HTTP before validating them', async () => {
+  const { deps, validateAccess, resolvePreviewTarget } = fixture();
+  const selected = { ...env, ENVIRONMENT: 'development' };
+  const response = await handlePreviewRequest(
+    new Request(`http://${HOST}/page`, {
+      headers: { Cookie: `${PREVIEW_COOKIE_NAME}=${sessionToken()}` },
+    }),
+    selected,
+    deps
+  );
+  expect(response.status).toBe(401);
+  expect(validateAccess).not.toHaveBeenCalled();
+  expect(resolvePreviewTarget).not.toHaveBeenCalled();
+});
+
+it('forwards the verified preview parent on WebSocket upgrades and HTTP requests', async () => {
+  const { deps } = fixture();
+  const now = Math.floor(Date.now() / 1000);
+  const parentSession = {
+    sub: 'fixture-owner',
+    sid: '22222222-2222-4222-8222-222222222222',
+    issuedAt: now - 60,
+  };
+  const verify = vi.spyOn(utsLocalCredentials, 'requestUtsLocalCredential').mockResolvedValue({
+    status: 'ok',
+    body: {
+      provider: FENCE.provider,
+      logicalSandboxId: FENCE.logicalSandboxId,
+      allocationRef: FENCE.allocationRef,
+      userId: parentSession.sub,
+      targetId: SESSION_ID,
+      host: HOST,
+      port: PORT,
+      expiresAt: now + 60,
+    },
+    headers: new Headers({
+      'x-kilo-preview-parent-sid': parentSession.sid,
+      'x-kilo-preview-parent-issued-at': String(parentSession.issuedAt),
+    }),
+  });
+  const upstream = vi.mocked(deps.fetchUpstream);
+  const origin = `https://${HOST}`;
+  const selected = { ...env, ENVIRONMENT: 'development' };
+  const headers = {
+    Cookie: `${PREVIEW_HOST_COOKIE_NAME}=kilo_pvs_${'a'.repeat(43)}`,
+    'x-kilo-preview-parent-sid': 'untrusted',
+  };
+  try {
+    expect(
+      (
+        await handlePreviewRequest(
+          new Request(origin, { headers: { ...headers, Upgrade: 'websocket', Origin: origin } }),
+          selected,
+          deps
+        )
+      ).status
+    ).toBe(200);
+    const upgrade = upstream.mock.calls[0]?.[2];
+    expect(upgrade?.headers.get('x-kilo-preview-parent-sid')).toBe(parentSession.sid);
+    expect(upgrade?.headers.get('x-kilo-preview-parent-sub')).toBe(parentSession.sub);
+    expect(upgrade?.headers.get('x-kilo-preview-parent-issued-at')).toBe(
+      String(parentSession.issuedAt)
+    );
+    expect(
+      (await handlePreviewRequest(new Request(origin, { headers }), selected, deps)).status
+    ).toBe(200);
+    const http = upstream.mock.calls[1]?.[2];
+    expect(http?.headers.get('x-kilo-preview-parent-sid')).toBe(parentSession.sid);
+    expect(http?.headers.get('x-kilo-preview-parent-sub')).toBe(parentSession.sub);
+    expect(http?.headers.get('x-kilo-preview-parent-issued-at')).toBe(
+      String(parentSession.issuedAt)
+    );
+  } finally {
+    verify.mockRestore();
+  }
+});
+
 function entryRequest(ticket: string | null, init: RequestInit = {}): Request {
   const url =
     ticket === null
@@ -167,8 +427,10 @@ function proxyRequest(
 }
 
 function workspaceProxyRequest(token: string | null): Request {
+  const secure = WORKTREE_ORIGIN.startsWith('https:');
+  const cookieName = secure ? PREVIEW_HOST_COOKIE_NAME : PREVIEW_COOKIE_NAME;
   const headers = new Headers();
-  if (token !== null) headers.set('Cookie', `${PREVIEW_COOKIE_NAME}=${token}`);
+  if (token !== null) headers.set('Cookie', `${cookieName}=${token}`);
   return new Request(`${WORKTREE_ORIGIN}/page?q=1`, { headers });
 }
 
@@ -207,8 +469,8 @@ describe('preview entry', () => {
     expect(response.headers.get('referrer-policy')).toBe('no-referrer');
     expect(response.headers.get('cache-control')).toBe('no-store');
     const cookie = response.headers.get('set-cookie') ?? '';
-    expect(cookie).toContain(`${PREVIEW_COOKIE_NAME}=`);
-    expect(cookie).not.toContain(`${PREVIEW_HOST_COOKIE_NAME}=`);
+    expect(cookie).toContain(`${PREVIEW_HOST_COOKIE_NAME}=`);
+    expect(cookie).toContain('Secure');
     expect(cookie).toContain('HttpOnly');
     expect(cookie).toContain('Path=/');
     expect(cookie).toContain('SameSite=Lax');
@@ -216,6 +478,32 @@ describe('preview entry', () => {
       expect.objectContaining({ userId: 'user-1', cloudAgentSessionId: SESSION_ID })
     );
     expect(resolvePreviewTarget).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses to mint a preview cookie when the only session secret is an empty NEXTAUTH_SECRET', async () => {
+    const { deps, validateAccess } = fixture();
+    const streamSecret = 'fixture-stream-ticket-secret';
+    const ticket = jwt.sign(
+      {
+        type: 'stream_ticket',
+        purpose: 'preview',
+        userId: 'user-1',
+        cloudAgentSessionId: SESSION_ID,
+        port: PORT,
+        nonce: 'nonce-empty-nextauth',
+      },
+      streamSecret,
+      { algorithm: 'HS256', expiresIn: 3600, audience: 'cloud-agent-preview' }
+    );
+    const emptyEnv = {
+      NEXTAUTH_SECRET: '',
+      CLOUD_AGENT_STREAM_TICKET_SECRET: streamSecret,
+      PREVIEW_HOST_SUFFIX: SUFFIX,
+    } as unknown as Env;
+    const response = await handlePreviewRequest(entryRequest(ticket), emptyEnv, deps);
+    expect(response.status).toBe(401);
+    expect(response.headers.get('set-cookie')).toBeNull();
+    expect(validateAccess).not.toHaveBeenCalled();
   });
 
   it('resolves a workspace target and binds the cookie to its allocation', async () => {
@@ -227,7 +515,8 @@ describe('preview entry', () => {
     );
     expect(response.status).toBe(303);
     const cookie = response.headers.get('set-cookie') ?? '';
-    expect(cookie).toContain(`${PREVIEW_COOKIE_NAME}=`);
+    expect(cookie).toContain(`${PREVIEW_HOST_COOKIE_NAME}=`);
+    expect(cookie).toContain('Secure');
     expect(validateAccess).not.toHaveBeenCalled();
     expect(resolveWorkspaceTarget).toHaveBeenCalledWith(
       expect.objectContaining({ userId: 'user-1', worktreeId: WORKTREE_ID })
@@ -590,26 +879,26 @@ describe('preview proxy denials that never reach the resolver or stub', () => {
     expect(fetchUpstream).not.toHaveBeenCalled();
   });
 
-  it('retries a retryable resolver error and proxies once it succeeds', async () => {
+  it('answers 503 after one retryable resolver error without an application retry', async () => {
     const { deps, resolvePreviewTarget, getSessionStub, fetchUpstream } = fixture();
     resolvePreviewTarget.mockRejectedValueOnce(
       Object.assign(new Error('DO reset'), { retryable: true })
     );
     const response = await handlePreviewRequest(proxyRequest(sessionToken()), env, deps);
-    expect(response.status).toBe(200);
-    expect(resolvePreviewTarget).toHaveBeenCalledTimes(2);
-    expect(getSessionStub).toHaveBeenCalledTimes(2);
-    expect(fetchUpstream).toHaveBeenCalledTimes(1);
+    expect(response.status).toBe(503);
+    expect(resolvePreviewTarget).toHaveBeenCalledTimes(1);
+    expect(getSessionStub).toHaveBeenCalledTimes(1);
+    expect(fetchUpstream).not.toHaveBeenCalled();
   });
 
-  it('answers 503 once retryable resolver errors exhaust the retries', async () => {
+  it('answers 503 once a retryable resolver error is reported', async () => {
     const { deps, resolvePreviewTarget, fetchUpstream } = fixture();
     resolvePreviewTarget.mockRejectedValue(
       Object.assign(new Error('DO reset'), { retryable: true })
     );
     const response = await handlePreviewRequest(proxyRequest(sessionToken()), env, deps);
     expect(response.status).toBe(503);
-    expect(resolvePreviewTarget).toHaveBeenCalledTimes(3);
+    expect(resolvePreviewTarget).toHaveBeenCalledTimes(1);
     expect(fetchUpstream).not.toHaveBeenCalled();
   });
 
@@ -617,8 +906,8 @@ describe('preview proxy denials that never reach the resolver or stub', () => {
     const { deps, fetchUpstream } = fixture();
     const host = `p3000-${HEX}.${SUFFIX}`;
     await handlePreviewRequest(
-      new Request(`http://${host}/page`, {
-        headers: { Cookie: `${PREVIEW_COOKIE_NAME}=${sessionToken({ port: 3000 })}` },
+      new Request(`https://${host}/page`, {
+        headers: { Cookie: `${PREVIEW_HOST_COOKIE_NAME}=${sessionToken({ port: 3000 })}` },
       }),
       env,
       deps
@@ -751,6 +1040,226 @@ describe('preview workspace resolution errors', () => {
   });
 });
 
+describe('sandbox v1 preview entry', () => {
+  const generation = 'allocation-1';
+  const credential = { kind: 'pat', patId: 'pat-1', exp: Math.floor(Date.now() / 1000) + 300 };
+  const entry = (organizationId?: string) => {
+    const ticket = workspaceEntryTicket({
+      allocationGeneration: generation,
+      credential,
+      organizationId,
+    });
+    return new Request(`${WORKTREE_ORIGIN}${PREVIEW_ENTER_PATH}?ticket=${ticket}`);
+  };
+  const target: ResolvedPreviewTarget = {
+    status: 'ok',
+    coordinates: FENCE,
+    allocationGeneration: generation,
+  };
+
+  it.each([undefined, crypto.randomUUID()])(
+    'opens a workspace without consulting a chat for organization %s',
+    async organizationId => {
+      const proof = vi.spyOn(sandboxAuth, 'revalidatePreviewCredential').mockResolvedValue(true);
+      const { deps, getSessionStub, resolveWorkspaceTarget } = fixture({ workspaceTarget: target });
+      try {
+        const response = await handlePreviewRequest(entry(organizationId), env, deps);
+        expect(response.status).toBe(303);
+        const cookie = response.headers.get('set-cookie') ?? '';
+        expect(cookie).toContain(`${PREVIEW_HOST_COOKIE_NAME}=`);
+        expect(cookie).toContain('Secure');
+        expect(proof).toHaveBeenCalledWith(
+          env,
+          { userId: 'user-1', orgId: organizationId ?? null },
+          credential,
+          undefined
+        );
+        expect(resolveWorkspaceTarget).toHaveBeenCalledWith(
+          expect.objectContaining({
+            worktreeId: WORKTREE_ID,
+            expectedOrganizationId: organizationId ?? null,
+          })
+        );
+        expect(getSessionStub).not.toHaveBeenCalled();
+      } finally {
+        proof.mockRestore();
+      }
+    }
+  );
+
+  it.each([
+    ['stopped', { status: 'not_running' }, true, 409],
+    ['replaced', { ...target, allocationGeneration: 'allocation-2' }, true, 409],
+    ['revoked', target, false, 401],
+  ] as const)(
+    'refuses a %s entry without consuming its ticket',
+    async (_name, workspaceTarget, live, status) => {
+      const proof = vi.spyOn(sandboxAuth, 'revalidatePreviewCredential').mockResolvedValue(live);
+      const { deps, consumeTicketNonce } = fixture({ workspaceTarget });
+      try {
+        const response = await handlePreviewRequest(entry(), env, deps);
+        expect(response.status).toBe(status);
+        expect(response.headers.get('set-cookie')).toBeNull();
+        expect(consumeTicketNonce).not.toHaveBeenCalled();
+      } finally {
+        proof.mockRestore();
+      }
+    }
+  );
+
+  it('shares one in-flight credential revalidation across concurrent entry tickets', async () => {
+    const gate = deferred<boolean>();
+    const proof = vi
+      .spyOn(sandboxAuth, 'revalidatePreviewCredential')
+      .mockImplementation(() => gate.promise);
+    const { deps } = fixture({ workspaceTarget: target });
+    try {
+      const tickets = ['nonce-entry-1', 'nonce-entry-2'].map(nonce =>
+        workspaceEntryTicket({ allocationGeneration: generation, credential, nonce })
+      );
+      const requests = tickets.map(ticket =>
+        handlePreviewRequest(
+          new Request(`${WORKTREE_ORIGIN}${PREVIEW_ENTER_PATH}?ticket=${ticket}`),
+          env,
+          deps
+        )
+      );
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(proof).toHaveBeenCalledTimes(1);
+      gate.resolve(true);
+      const responses = await Promise.all(requests);
+      expect(responses.map(response => response.status)).toEqual([303, 303]);
+      expect(proof).toHaveBeenCalledTimes(1);
+    } finally {
+      gate.resolve(true);
+      proof.mockRestore();
+    }
+  });
+
+  it('refuses an unfurl HEAD on the open hop', async () => {
+    const ticket = workspaceEntryTicket({ allocationGeneration: generation, credential });
+    const request = new Request(`https://worker.example.test/preview/open?ticket=${ticket}`, {
+      method: 'HEAD',
+    });
+    expect((await handlePreviewOpen(request, env)).status).toBe(405);
+  });
+
+  it('caps PAT preview cookie lifetime at parent expiry and revalidates parent revocation on subsequent requests and upgrades', async () => {
+    const shortPat = {
+      kind: 'pat' as const,
+      patId: 'pat-short-1',
+      exp: Math.floor(Date.now() / 1000) + 120,
+      ssoOrg: 'org_workos_acme',
+    };
+    const orgId = crypto.randomUUID();
+    const ticket = workspaceEntryTicket({
+      allocationGeneration: generation,
+      credential: shortPat,
+      organizationId: orgId,
+    });
+    const proof = vi.spyOn(sandboxAuth, 'revalidatePreviewCredential').mockResolvedValue(true);
+    const { deps, fetchUpstream } = fixture({ workspaceTarget: target });
+    try {
+      const entered = await handlePreviewRequest(
+        new Request(`${WORKTREE_ORIGIN}${PREVIEW_ENTER_PATH}?ticket=${ticket}`),
+        env,
+        deps
+      );
+      expect(entered.status).toBe(303);
+      const setCookie = entered.headers.get('set-cookie') ?? '';
+      const maxAgeMatch = /Max-Age=(\d+)/.exec(setCookie);
+      expect(Number(maxAgeMatch?.[1])).toBeGreaterThan(0);
+      expect(Number(maxAgeMatch?.[1])).toBeLessThanOrEqual(120);
+      const cookiePair = setCookie.split(';')[0] ?? '';
+
+      // Live PAT: subsequent proxied request succeeds and revalidates parent credential.
+      const liveRes = await handlePreviewRequest(
+        new Request(`${WORKTREE_ORIGIN}/app`, { headers: { cookie: cookiePair } }),
+        env,
+        deps
+      );
+      expect(liveRes.status).toBe(200);
+      expect(proof).toHaveBeenLastCalledWith(
+        env,
+        { userId: 'user-1', orgId },
+        shortPat,
+        undefined,
+        { fresh: false }
+      );
+
+      // Revoked PAT: subsequent HTTP request and WebSocket upgrade fail closed with 401.
+      proof.mockResolvedValue(false);
+      fetchUpstream.mockClear();
+      const revokedHttp = await handlePreviewRequest(
+        new Request(`${WORKTREE_ORIGIN}/app`, { headers: { cookie: cookiePair } }),
+        env,
+        deps
+      );
+      expect(revokedHttp.status).toBe(401);
+      const revokedWs = await handlePreviewRequest(
+        new Request(`${WORKTREE_ORIGIN}/ws`, {
+          headers: {
+            cookie: cookiePair,
+            origin: WORKTREE_ORIGIN,
+            upgrade: 'websocket',
+            connection: 'Upgrade',
+          },
+        }),
+        env,
+        deps
+      );
+      expect(revokedWs.status).toBe(401);
+
+      // Lost org SSO / membership denial: revalidatePreviewCredential throws V1Failure(403) -> 403.
+      proof.mockRejectedValueOnce(new V1Failure(403, 'sso_required', 'SSO required'));
+      const ssoDeniedHttp = await handlePreviewRequest(
+        new Request(`${WORKTREE_ORIGIN}/app`, { headers: { cookie: cookiePair } }),
+        env,
+        deps
+      );
+      expect(ssoDeniedHttp.status).toBe(403);
+      expect(fetchUpstream).not.toHaveBeenCalled();
+    } finally {
+      proof.mockRestore();
+    }
+  });
+
+  it('rejects pre-rollout v1 preview cookies carrying allocationGeneration without a parent credential', async () => {
+    const legacyV1Cookie = mintPreviewSessionToken(
+      {
+        userId: 'user-1',
+        worktreeId: WORKTREE_ID,
+        port: 5173,
+        allocationGeneration: generation,
+        ...FENCE,
+      },
+      SECRET
+    );
+    const cookiePair = `${PREVIEW_HOST_COOKIE_NAME}=${legacyV1Cookie}`;
+    const { deps, fetchUpstream } = fixture({ workspaceTarget: target });
+    const httpRes = await handlePreviewRequest(
+      new Request(`${WORKTREE_ORIGIN}/app`, { headers: { cookie: cookiePair } }),
+      env,
+      deps
+    );
+    expect(httpRes.status).toBe(401);
+    const wsRes = await handlePreviewRequest(
+      new Request(`${WORKTREE_ORIGIN}/ws`, {
+        headers: {
+          cookie: cookiePair,
+          origin: WORKTREE_ORIGIN,
+          upgrade: 'websocket',
+          connection: 'Upgrade',
+        },
+      }),
+      env,
+      deps
+    );
+    expect(wsRes.status).toBe(401);
+    expect(fetchUpstream).not.toHaveBeenCalled();
+  });
+});
+
 describe('preview open hop on the worker host', () => {
   function openRequest(ticket: string | null, base = 'http://localhost:8794'): Request {
     const query = ticket === null ? '' : `?ticket=${encodeURIComponent(ticket)}`;
@@ -761,6 +1270,7 @@ describe('preview open hop on the worker host', () => {
     const ticket = entryTicket();
     const response = await handlePreviewOpen(openRequest(ticket), {
       ...env,
+      ENVIRONMENT: 'development',
       PREVIEW_HOST_SUFFIX: 'localhost',
     } as Env);
     expect(response.status).toBe(303);
@@ -776,6 +1286,7 @@ describe('preview open hop on the worker host', () => {
     const ticket = workspaceEntryTicket();
     const response = await handlePreviewOpen(openRequest(ticket), {
       ...env,
+      ENVIRONMENT: 'development',
       PREVIEW_HOST_SUFFIX: 'localhost',
     } as Env);
     expect(response.status).toBe(303);
@@ -790,7 +1301,7 @@ describe('preview open hop on the worker host', () => {
     const query = new URLSearchParams({ ticket, path });
     const response = await handlePreviewOpen(
       new Request(`http://localhost:8794/preview/open?${query.toString()}`),
-      { ...env, PREVIEW_HOST_SUFFIX: 'localhost' } as Env
+      { ...env, ENVIRONMENT: 'development', PREVIEW_HOST_SUFFIX: 'localhost' } as Env
     );
     expect(response.status).toBe(303);
     const location = new URL(response.headers.get('location') ?? '');
@@ -801,6 +1312,7 @@ describe('preview open hop on the worker host', () => {
   it('adds no path to the entry when none is requested', async () => {
     const response = await handlePreviewOpen(openRequest(entryTicket()), {
       ...env,
+      ENVIRONMENT: 'development',
       PREVIEW_HOST_SUFFIX: 'localhost',
     } as Env);
     const location = new URL(response.headers.get('location') ?? '');
@@ -822,8 +1334,13 @@ describe('preview open hop on the worker host', () => {
     ['non-workspace session', entryTicket({ cloudAgentSessionId: 'agent_x' })],
     ['port out of range', entryTicket({ port: 80 })],
   ])('rejects a %s with 401', async (_label, ticket) => {
-    const response = await handlePreviewOpen(openRequest(ticket), env);
+    const response = await handlePreviewOpen(openRequest(ticket), {
+      ...env,
+      ENVIRONMENT: 'development',
+      PREVIEW_HOST_SUFFIX: 'localhost',
+    } as Env);
     expect(response.status).toBe(401);
+    await expect(response.text()).resolves.toBe('Preview ticket is missing or invalid');
     expect(response.headers.get('location')).toBeNull();
   });
 
@@ -842,6 +1359,26 @@ describe('preview open hop on the worker host', () => {
       env
     );
     expect(response.status).toBe(405);
+  });
+
+  it('rejects a non-HTTPS preview open hop on a non-loopback host', async () => {
+    const response = await handlePreviewOpen(
+      openRequest(entryTicket(), 'http://worker.example.test'),
+      { ...env, ENVIRONMENT: 'production' } as Env
+    );
+    expect(response.status).toBe(401);
+    expect(response.headers.get('location')).toBeNull();
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('referrer-policy')).toBe('no-referrer');
+  });
+
+  it('rejects a loopback HTTP open hop derived to a non-loopback preview host', async () => {
+    const response = await handlePreviewOpen(openRequest(entryTicket()), {
+      ...env,
+      ENVIRONMENT: 'development',
+    } as Env);
+    expect(response.status).toBe(401);
+    expect(response.headers.get('location')).toBeNull();
   });
 });
 
@@ -941,10 +1478,177 @@ describe('preview Origin policy', () => {
     expect(fetchUpstream).toHaveBeenCalledTimes(1);
   });
 
-  it('allows an ordinary GET with a foreign Origin', async () => {
+  it.each(['GET', 'HEAD'] as const)(
+    'rejects a %s with a foreign or null Origin before cookie validation or RPC',
+    async method => {
+      for (const origin of ['https://evil.test', 'null', ORIGIN.replace('https:', 'http:')]) {
+        const { deps, validateAccess, resolvePreviewTarget, fetchUpstream } = fixture();
+        const response = await handlePreviewRequest(
+          proxyRequest(null, { method, headers: { Origin: origin } }),
+          env,
+          deps
+        );
+        expect(response.status).toBe(403);
+        await expect(response.text()).resolves.toBe('Cross-origin preview request rejected');
+        expect(validateAccess).not.toHaveBeenCalled();
+        expect(resolvePreviewTarget).not.toHaveBeenCalled();
+        expect(fetchUpstream).not.toHaveBeenCalled();
+      }
+    }
+  );
+
+  it.each(['same-site', 'cross-site', 'unknown', ''])(
+    'rejects a GET with Sec-Fetch-Site %j unless it is a top-level document navigation',
+    async site => {
+      const { deps, validateAccess, fetchUpstream } = fixture();
+      const response = await handlePreviewRequest(
+        proxyRequest(sessionToken(), { headers: { 'Sec-Fetch-Site': site } }),
+        env,
+        deps
+      );
+      expect(response.status).toBe(403);
+      await expect(response.text()).resolves.toBe('Cross-origin preview request rejected');
+      expect(validateAccess).not.toHaveBeenCalled();
+      expect(fetchUpstream).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(['same-site', 'cross-site'])(
+    'admits a top-level GET document navigation with Sec-Fetch-Site %s and no Origin',
+    async site => {
+      const { deps, fetchUpstream } = fixture();
+      const response = await handlePreviewRequest(
+        proxyRequest(sessionToken(), {
+          headers: {
+            'Sec-Fetch-Site': site,
+            'Sec-Fetch-Mode': 'navigate',
+            'Sec-Fetch-Dest': 'document',
+          },
+        }),
+        env,
+        deps
+      );
+      expect(response.status).toBe(200);
+      expect(fetchUpstream).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('rejects a cross-site navigation carrying a foreign Origin', async () => {
     const { deps, fetchUpstream } = fixture();
     const response = await handlePreviewRequest(
-      proxyRequest(sessionToken(), { headers: { Origin: 'https://evil.test' } }),
+      proxyRequest(sessionToken(), {
+        headers: {
+          Origin: 'https://other.preview.test',
+          'Sec-Fetch-Site': 'cross-site',
+          'Sec-Fetch-Mode': 'navigate',
+          'Sec-Fetch-Dest': 'document',
+        },
+      }),
+      env,
+      deps
+    );
+    expect(response.status).toBe(403);
+    expect(fetchUpstream).not.toHaveBeenCalled();
+  });
+
+  it.each(['HEAD', 'GET'])(
+    'rejects %s embedded frame navigations with a cross-site Sec-Fetch-Site',
+    async method => {
+      for (const dest of ['iframe', 'object', 'embed']) {
+        const { deps, fetchUpstream } = fixture();
+        const response = await handlePreviewRequest(
+          proxyRequest(sessionToken(), {
+            method,
+            headers: {
+              'Sec-Fetch-Site': 'same-site',
+              'Sec-Fetch-Mode': 'navigate',
+              'Sec-Fetch-Dest': dest,
+            },
+          }),
+          env,
+          deps
+        );
+        expect(response.status).toBe(403);
+        expect(fetchUpstream).not.toHaveBeenCalled();
+      }
+    }
+  );
+
+  it('rejects HEAD with same-site or cross-site Sec-Fetch-Site even as a document navigation', async () => {
+    for (const site of ['same-site', 'cross-site']) {
+      const { deps, fetchUpstream } = fixture();
+      const response = await handlePreviewRequest(
+        proxyRequest(sessionToken(), {
+          method: 'HEAD',
+          headers: {
+            'Sec-Fetch-Site': site,
+            'Sec-Fetch-Mode': 'navigate',
+            'Sec-Fetch-Dest': 'document',
+          },
+        }),
+        env,
+        deps
+      );
+      expect(response.status).toBe(403);
+      expect(fetchUpstream).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each(['GET', 'HEAD'] as const)(
+    'permits a non-browser %s without Origin or Sec-Fetch-Site',
+    async method => {
+      const { deps, fetchUpstream } = fixture();
+      const response = await handlePreviewRequest(
+        proxyRequest(sessionToken(), { method }),
+        env,
+        deps
+      );
+      expect(response.status).toBe(200);
+      expect(fetchUpstream).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('rejects non-GET and WebSocket requests with a non-same-origin Sec-Fetch-Site', async () => {
+    for (const site of ['same-site', 'cross-site', 'none', '']) {
+      const { deps: postDeps, fetchUpstream: postFetch } = fixture();
+      const post = await handlePreviewRequest(
+        proxyRequest(sessionToken(), {
+          method: 'POST',
+          body: 'x',
+          headers: { Origin: ORIGIN, 'Sec-Fetch-Site': site },
+        }),
+        env,
+        postDeps
+      );
+      expect(post.status).toBe(403);
+      expect(postFetch).not.toHaveBeenCalled();
+
+      const { deps: wsDeps, fetchUpstream: wsFetch } = fixture();
+      const ws = await handlePreviewRequest(
+        proxyRequest(sessionToken(), {
+          headers: {
+            Upgrade: 'websocket',
+            Connection: 'Upgrade',
+            Origin: ORIGIN,
+            'Sec-Fetch-Site': site,
+          },
+        }),
+        env,
+        wsDeps
+      );
+      expect(ws.status).toBe(403);
+      expect(wsFetch).not.toHaveBeenCalled();
+    }
+  });
+
+  it('allows a same-origin non-GET request with Sec-Fetch-Site same-origin', async () => {
+    const { deps, fetchUpstream } = fixture();
+    const response = await handlePreviewRequest(
+      proxyRequest(sessionToken(), {
+        method: 'POST',
+        body: 'x',
+        headers: { Origin: ORIGIN, 'Sec-Fetch-Site': 'same-origin' },
+      }),
       env,
       deps
     );
@@ -955,7 +1659,7 @@ describe('preview Origin policy', () => {
   it('rewrites the upstream Origin to the loopback port only after admission', async () => {
     const { deps, fetchUpstream } = fixture();
     await handlePreviewRequest(
-      proxyRequest(sessionToken(), { headers: { Origin: 'https://evil.test' } }),
+      proxyRequest(sessionToken(), { headers: { Origin: ORIGIN } }),
       env,
       deps
     );
@@ -963,6 +1667,33 @@ describe('preview Origin policy', () => {
     expect(upstream.headers.get('Origin')).toBe(`http://localhost:${PORT}`);
     expect(upstream.headers.get('Host')).toBe(`localhost:${PORT}`);
     expect(upstream.url).toBe(`http://localhost:${PORT}/page?q=1`);
+  });
+
+  it('sets Cross-Origin-Resource-Policy same-origin on proxied and fixed responses', async () => {
+    const { deps, fetchUpstream } = fixture();
+    fetchUpstream.mockResolvedValueOnce(
+      new Response('ok', {
+        status: 200,
+        headers: {
+          'Cross-Origin-Resource-Policy': 'cross-origin',
+          'Access-Control-Allow-Origin': 'https://evil.test',
+          'Access-Control-Allow-Credentials': 'true',
+          'Access-Control-Expose-Headers': 'x-secret',
+        },
+      })
+    );
+    const proxied = await handlePreviewRequest(proxyRequest(sessionToken()), env, deps);
+    expect(proxied.headers.get('cross-origin-resource-policy')).toBe('same-origin');
+    expect(proxied.headers.get('x-frame-options')).toBe('DENY');
+    expect(proxied.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+    expect(proxied.headers.get('access-control-allow-origin')).toBeNull();
+    expect(proxied.headers.get('access-control-allow-credentials')).toBeNull();
+    expect(proxied.headers.get('access-control-expose-headers')).toBeNull();
+
+    const missingCookie = await handlePreviewRequest(proxyRequest(null), env, deps);
+    expect(missingCookie.status).toBe(401);
+    expect(missingCookie.headers.get('cross-origin-resource-policy')).toBe('same-origin');
+    expect(missingCookie.headers.get('cache-control')).toBeNull();
   });
 });
 
@@ -1036,7 +1767,7 @@ describe('preview upstream forwarding', () => {
     expect(response.headers.get('content-length')).toBeNull();
     expect(response.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
     expect(response.headers.get('x-frame-options')).toBe('DENY');
-    expect(response.headers.get('set-cookie')).toBe('a=1; Path=/');
+    expect(response.headers.get('set-cookie')).toBe('a=1; Secure; Path=/');
   });
 
   it.each(['127.0.0.2', '127.255.255.254', '[::ffff:7f00:1]', 'localhost.', 'app.localhost'])(
@@ -1097,5 +1828,987 @@ describe('preview upstream forwarding', () => {
     );
     expect(response.status).toBe(200);
     expect(fetchUpstream).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('preview through the wrapper tunnel', () => {
+  const TUNNEL = {
+    transport: 'wrapper-tunnel',
+    provider: 'vercel',
+    logicalSandboxId: 'sbx_vercel',
+    allocationRef: 'allocation-2',
+  } as const;
+  const TUNNEL_TARGET: ResolvedPreviewTarget = { status: 'ok', coordinates: TUNNEL };
+
+  it('mints a cookie bound to the tunnel allocation on entry', async () => {
+    const { deps } = fixture({ target: TUNNEL_TARGET });
+    const response = await handlePreviewRequest(entryRequest(entryTicket()), env, deps);
+    expect(response.status).toBe(303);
+    const cookie = response.headers.get('set-cookie') ?? '';
+    const token = cookie.slice(cookie.indexOf('=') + 1, cookie.indexOf(';'));
+    expect(validatePreviewSessionToken(token, SECRET)).toMatchObject({
+      success: true,
+      claims: { provider: 'vercel', logicalSandboxId: 'sbx_vercel', allocationRef: 'allocation-2' },
+    });
+  });
+
+  it('sends a matching cookie to the tunnel upstream with the allocation marker', async () => {
+    const { deps, fetchUpstream } = fixture({ target: TUNNEL_TARGET });
+    const response = await handlePreviewRequest(proxyRequest(sessionToken(TUNNEL)), env, deps);
+    expect(response.status).toBe(200);
+    expect(coordinatesOf(fetchUpstream)).toEqual(TUNNEL);
+    const upstream = upstreamRequestOf(fetchUpstream);
+    expect(upstream.headers.get('x-kilo-preview-allocation')).toBe('allocation-2');
+    expect(upstream.headers.get('x-kilo-preview-port')).toBe(String(PORT));
+  });
+
+  it.each([
+    ['a replaced allocation', { ...TUNNEL, allocationRef: 'allocation-1' }],
+    ['the Containers fence', FENCE],
+  ])('fails closed for a cookie minted for %s', async (_name, fence) => {
+    const { deps, fetchUpstream } = fixture({ target: TUNNEL_TARGET });
+    const response = await handlePreviewRequest(proxyRequest(sessionToken(fence)), env, deps);
+    expect(response.status).toBe(401);
+    await expect(response.text()).resolves.toBe(PREVIEW_SESSION_MISSING_TEXT);
+    expect(fetchUpstream).not.toHaveBeenCalled();
+  });
+});
+
+describe('preview target from a Sandbox DO on the previous release', () => {
+  it('sends Containers coordinates without a transport to the Containers upstream', async () => {
+    const { transport: _transport, ...legacy } = FENCE;
+    const target = { status: 'ok', coordinates: legacy } as unknown as ResolvedPreviewTarget;
+    const { deps, fetchUpstream } = fixture({ target });
+    const response = await handlePreviewRequest(proxyRequest(sessionToken(FENCE)), env, deps);
+    expect(response.status).toBe(200);
+    expect(coordinatesOf(fetchUpstream)).toEqual(FENCE);
+  });
+});
+
+describe('preview proxy lookup parallelization and coalescing', () => {
+  it('starts session access validation and target resolution concurrently', async () => {
+    const { deps } = fixture();
+    let accessStarted!: () => void;
+    let targetStarted!: () => void;
+    const accessReady = new Promise<void>(resolve => {
+      accessStarted = resolve;
+    });
+    const targetReady = new Promise<void>(resolve => {
+      targetStarted = resolve;
+    });
+    deps.validateAccess = vi.fn(async () => {
+      accessStarted();
+      await targetReady;
+    });
+    const resolvePreviewTarget = vi.fn(async () => {
+      targetStarted();
+      await accessReady;
+      return CONTAINERS_TARGET;
+    });
+    deps.getSessionStub = vi.fn(() => ({ resolvePreviewTarget }));
+    const response = await Promise.race([
+      handlePreviewRequest(proxyRequest(sessionToken()), env, deps),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('access and target resolution were serialized')), 500)
+      ),
+    ]);
+    expect(response.status).toBe(200);
+    expect(resolvePreviewTarget).toHaveBeenCalledTimes(1);
+  });
+
+  it('coalesces concurrent access and target lookups for the same deps', async () => {
+    const { deps, validateAccess, resolvePreviewTarget } = fixture();
+    const gate = deferred<void>();
+    validateAccess.mockImplementation(async () => {
+      await gate.promise;
+    });
+    const first = handlePreviewRequest(proxyRequest(sessionToken()), env, deps);
+    const second = handlePreviewRequest(proxyRequest(sessionToken()), env, deps);
+    await Promise.resolve();
+    gate.resolve();
+    const responses = await Promise.all([first, second]);
+    expect(responses.map(response => response.status)).toEqual([200, 200]);
+    expect(validateAccess).toHaveBeenCalledTimes(1);
+    expect(resolvePreviewTarget).toHaveBeenCalledTimes(1);
+  });
+
+  it('reuses a successful lookup across sequential requests within the TTL', async () => {
+    const { deps, validateAccess, resolvePreviewTarget } = fixture();
+    for (let i = 0; i < 3; i += 1) {
+      const response = await handlePreviewRequest(proxyRequest(sessionToken()), env, deps);
+      expect(response.status).toBe(200);
+    }
+    expect(validateAccess).toHaveBeenCalledTimes(1);
+    expect(resolvePreviewTarget).toHaveBeenCalledTimes(1);
+  });
+
+  it('bypasses the TTL cache for WebSocket upgrades', async () => {
+    const { deps, resolvePreviewTarget } = fixture();
+    const http = await handlePreviewRequest(proxyRequest(sessionToken()), env, deps);
+    expect(http.status).toBe(200);
+    const ws = await handlePreviewRequest(
+      new Request(`${ORIGIN}/ws`, {
+        headers: {
+          Cookie: `${PREVIEW_HOST_COOKIE_NAME}=${sessionToken()}`,
+          Origin: ORIGIN,
+          Upgrade: 'websocket',
+        },
+      }),
+      env,
+      deps
+    );
+    expect(ws.status).toBe(200);
+    expect(resolvePreviewTarget).toHaveBeenCalledTimes(2);
+  });
+
+  it('re-resolves live on a cached allocation-fence mismatch and still fails closed on stale cookies', async () => {
+    const { deps, resolvePreviewTarget } = fixture();
+    expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(200);
+    const replacement: ResolvedPreviewTarget = {
+      status: 'ok',
+      coordinates: { ...FENCE, allocationRef: 'allocation-ref-2' },
+    };
+    resolvePreviewTarget.mockResolvedValue(replacement);
+    const refreshed = await handlePreviewRequest(
+      proxyRequest(sessionToken({ allocationRef: 'allocation-ref-2' })),
+      env,
+      deps
+    );
+    expect(refreshed.status).toBe(200);
+    expect(resolvePreviewTarget).toHaveBeenCalledTimes(2);
+
+    const stale = await handlePreviewRequest(
+      proxyRequest(sessionToken({ allocationRef: 'stale-allocation' })),
+      env,
+      deps
+    );
+    expect(stale.status).toBe(401);
+    await expect(stale.text()).resolves.toBe(PREVIEW_SESSION_MISSING_TEXT);
+  });
+
+  it('drops cached lookups when invalidated explicitly or after an upstream 503', async () => {
+    const { deps, resolvePreviewTarget, fetchUpstream } = fixture();
+    expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(200);
+    invalidatePreviewProxyLookup(SESSION_ID, deps);
+    expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(200);
+    expect(resolvePreviewTarget).toHaveBeenCalledTimes(2);
+
+    fetchUpstream.mockResolvedValueOnce(new Response('unavailable', { status: 503 }));
+    const unavailable = await handlePreviewRequest(proxyRequest(sessionToken()), env, deps);
+    expect(unavailable.status).toBe(503);
+    expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(200);
+    expect(resolvePreviewTarget).toHaveBeenCalledTimes(3);
+  });
+
+  it('coalesces concurrent credential revalidations but never TTL-caches them', async () => {
+    const credential = {
+      kind: 'pat' as const,
+      patId: 'pat-1',
+      exp: Math.floor(Date.now() / 1000) + 300,
+    };
+    const target: ResolvedPreviewTarget = {
+      status: 'ok',
+      coordinates: FENCE,
+      allocationGeneration: 'allocation-1',
+    };
+    const proof = vi.spyOn(sandboxAuth, 'revalidatePreviewCredential').mockResolvedValue(true);
+    try {
+      const { deps } = fixture({ workspaceTarget: target });
+      const token = workspaceToken({ allocationGeneration: 'allocation-1', credential });
+      const gate = deferred<void>();
+      proof.mockImplementationOnce(async () => {
+        await gate.promise;
+        return true;
+      });
+      const first = handlePreviewRequest(workspaceProxyRequest(token), env, deps);
+      const second = handlePreviewRequest(workspaceProxyRequest(token), env, deps);
+      await Promise.resolve();
+      gate.resolve();
+      const responses = await Promise.all([first, second]);
+      expect(responses.map(response => response.status)).toEqual([200, 200]);
+      expect(proof).toHaveBeenCalledTimes(1);
+
+      const sequential = await handlePreviewRequest(workspaceProxyRequest(token), env, deps);
+      expect(sequential.status).toBe(200);
+      expect(proof).toHaveBeenCalledTimes(2);
+    } finally {
+      proof.mockRestore();
+    }
+  });
+
+  it('coalesces concurrent UTS session verifications and reuses cached results', async () => {
+    const { deps } = fixture();
+    const gate = deferred<void>();
+    const verify = vi
+      .spyOn(utsLocalCredentials, 'requestUtsLocalCredential')
+      .mockImplementation(async () => {
+        await gate.promise;
+        return {
+          status: 'ok',
+          body: {
+            provider: FENCE.provider,
+            logicalSandboxId: FENCE.logicalSandboxId,
+            allocationRef: FENCE.allocationRef,
+            userId: 'user-1',
+            targetId: SESSION_ID,
+            host: HOST,
+            port: PORT,
+            expiresAt: Math.floor(Date.now() / 1000) + 60,
+          },
+        };
+      });
+    const selected = { ...env, ENVIRONMENT: 'production' };
+    const request = () =>
+      new Request(`https://${HOST}/page`, {
+        headers: { Cookie: `${PREVIEW_HOST_COOKIE_NAME}=kilo_pvs_${'a'.repeat(43)}` },
+      });
+    try {
+      const first = handlePreviewRequest(request(), selected, deps);
+      const second = handlePreviewRequest(request(), selected, deps);
+      await Promise.resolve();
+      gate.resolve();
+      const responses = await Promise.all([first, second]);
+      expect(responses.map(response => response.status)).toEqual([200, 200]);
+      expect(verify).toHaveBeenCalledTimes(1);
+
+      const sequential = await handlePreviewRequest(request(), selected, deps);
+      expect(sequential.status).toBe(200);
+      expect(verify).toHaveBeenCalledTimes(1);
+
+      const websocket = await handlePreviewRequest(
+        new Request(`https://${HOST}/ws`, {
+          headers: {
+            Cookie: `${PREVIEW_HOST_COOKIE_NAME}=kilo_pvs_${'a'.repeat(43)}`,
+            Origin: `https://${HOST}`,
+            Upgrade: 'websocket',
+          },
+        }),
+        selected,
+        deps
+      );
+      expect(websocket.status).toBe(200);
+      expect(verify).toHaveBeenCalledTimes(2);
+
+      invalidatePreviewProxyLookup(SESSION_ID, deps);
+      const refreshed = await handlePreviewRequest(request(), selected, deps);
+      expect(refreshed.status).toBe(200);
+      expect(verify).toHaveBeenCalledTimes(3);
+    } finally {
+      verify.mockRestore();
+    }
+  });
+
+  it('does not join a stale in-flight lookup after invalidation', async () => {
+    const { deps, validateAccess } = fixture();
+    const gate = deferred<void>();
+    const started = deferred<void>();
+    validateAccess.mockImplementationOnce(async () => {
+      started.resolve();
+      await gate.promise;
+    });
+    const first = handlePreviewRequest(proxyRequest(sessionToken()), env, deps);
+    await started.promise;
+    invalidatePreviewProxyLookup(SESSION_ID, deps);
+    const second = handlePreviewRequest(proxyRequest(sessionToken()), env, deps);
+    gate.resolve();
+    const responses = await Promise.all([first, second]);
+    expect(responses.map(response => response.status)).toEqual([200, 200]);
+    expect(validateAccess).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not invalidate cached lookups for unauthenticated entry requests', async () => {
+    const { deps, validateAccess } = fixture();
+    expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(200);
+    const rejected = await handlePreviewRequest(
+      new Request(`${ORIGIN}${PREVIEW_ENTER_PATH}`, { method: 'HEAD' }),
+      env,
+      deps
+    );
+    expect(rejected.status).toBe(405);
+    expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(200);
+    expect(validateAccess).toHaveBeenCalledTimes(1);
+  });
+
+  it('runs access and target checks together and prefers access errors', async () => {
+    const { deps, fetchUpstream } = fixture();
+    let accessStarted!: () => void;
+    let targetStarted!: () => void;
+    const accessReady = new Promise<void>(resolve => {
+      accessStarted = resolve;
+    });
+    const targetReady = new Promise<void>(resolve => {
+      targetStarted = resolve;
+    });
+    deps.validateAccess = vi.fn(async () => {
+      accessStarted();
+      await targetReady;
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'denied' });
+    });
+    const resolvePreviewTarget = vi.fn(async () => {
+      targetStarted();
+      await accessReady;
+      throw new Error('target down');
+    });
+    deps.getSessionStub = vi.fn(() => ({ resolvePreviewTarget }));
+    const response = await Promise.race([
+      handlePreviewRequest(proxyRequest(sessionToken()), env, deps),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('access and target resolution were serialized')), 500)
+      ),
+    ]);
+    expect(response.status).toBe(403);
+    expect(fetchUpstream).not.toHaveBeenCalled();
+  });
+
+  it('awaits in-flight lookups on credential failure and never caches them', async () => {
+    const credential = {
+      kind: 'pat' as const,
+      patId: 'pat-1',
+      exp: Math.floor(Date.now() / 1000) + 300,
+    };
+    const proof = vi.spyOn(sandboxAuth, 'revalidatePreviewCredential').mockResolvedValue(false);
+    const { deps, validateAccess, resolvePreviewTarget } = fixture();
+    const token = sessionToken({ credential });
+    const started = deferred<void>();
+    const gate = deferred<void>();
+    resolvePreviewTarget.mockImplementationOnce(async () => {
+      started.resolve();
+      await gate.promise;
+      return CONTAINERS_TARGET;
+    });
+    try {
+      proof.mockRejectedValueOnce(new Error('auth down'));
+      const first = handlePreviewRequest(proxyRequest(token), env, deps);
+      await started.promise;
+      let settled = false;
+      void first.then(() => {
+        settled = true;
+      });
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(settled).toBe(false);
+      gate.resolve();
+      expect((await first).status).toBe(503);
+
+      proof.mockResolvedValue(true);
+      const second = await handlePreviewRequest(proxyRequest(token), env, deps);
+      expect(second.status).toBe(200);
+      expect(validateAccess).toHaveBeenCalledTimes(2);
+      expect(resolvePreviewTarget).toHaveBeenCalledTimes(2);
+    } finally {
+      proof.mockRestore();
+    }
+  });
+
+  it('revalidates credentials concurrently and prefers credential denial over access errors', async () => {
+    const credential = {
+      kind: 'pat' as const,
+      patId: 'pat-1',
+      exp: Math.floor(Date.now() / 1000) + 300,
+    };
+    const proof = vi.spyOn(sandboxAuth, 'revalidatePreviewCredential');
+    const { deps, fetchUpstream } = fixture();
+    let accessStarted!: () => void;
+    let credentialStarted!: () => void;
+    const accessReady = new Promise<void>(resolve => {
+      accessStarted = resolve;
+    });
+    const credentialReady = new Promise<void>(resolve => {
+      credentialStarted = resolve;
+    });
+    proof.mockImplementation(async () => {
+      credentialStarted();
+      await accessReady;
+      return false;
+    });
+    deps.validateAccess = vi.fn(async () => {
+      accessStarted();
+      await credentialReady;
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'denied' });
+    });
+    try {
+      const response = await Promise.race([
+        handlePreviewRequest(proxyRequest(sessionToken({ credential })), env, deps),
+        new Promise<never>((_, reject) =>
+          setTimeout(
+            () => reject(new Error('credential revalidation and lookup were serialized')),
+            500
+          )
+        ),
+      ]);
+      expect(response.status).toBe(401);
+      expect(fetchUpstream).not.toHaveBeenCalled();
+    } finally {
+      proof.mockRestore();
+    }
+  });
+
+  it('bounds per-target invalidation epochs and keeps invalidation effective after overflow', async () => {
+    const { deps, validateAccess } = fixture();
+    expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(200);
+    expect(validateAccess).toHaveBeenCalledTimes(1);
+    for (let i = 0; i < PREVIEW_PROXY_LOOKUP_MAX_ENTRIES + 1; i += 1) {
+      invalidatePreviewProxyLookup(`overflow_target_${i}`);
+    }
+    // Overflowing the epoch map resets it under a new global epoch, so the
+    // previously cached lookup must not be reused.
+    expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(200);
+    expect(validateAccess).toHaveBeenCalledTimes(2);
+    invalidatePreviewProxyLookup(SESSION_ID);
+    expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(200);
+    expect(validateAccess).toHaveBeenCalledTimes(3);
+  });
+
+  it('invalidates only the requested target when deps are omitted', async () => {
+    const { deps, validateAccess, resolvePreviewTarget } = fixture();
+    const hex2 = '33333333333343338333333333333333';
+    const session2 = 'workspace_33333333-3333-4333-8333-333333333333';
+    const token2 = sessionToken({ cloudAgentSessionId: session2 });
+    const request2 = () =>
+      new Request(`https://p${PORT}-${hex2}.${SUFFIX}/page`, {
+        headers: { Cookie: `${PREVIEW_HOST_COOKIE_NAME}=${token2}` },
+      });
+    expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(200);
+    expect((await handlePreviewRequest(request2(), env, deps)).status).toBe(200);
+    expect(validateAccess).toHaveBeenCalledTimes(2);
+
+    invalidatePreviewProxyLookup(SESSION_ID);
+    expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(200);
+    expect((await handlePreviewRequest(request2(), env, deps)).status).toBe(200);
+    expect(validateAccess).toHaveBeenCalledTimes(3);
+    expect(resolvePreviewTarget).toHaveBeenCalledTimes(3);
+  });
+
+  it('expires cached lookups after the lookup TTL', async () => {
+    const start = Date.now();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(start);
+    try {
+      const { deps, validateAccess } = fixture();
+      expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(
+        200
+      );
+      now.mockReturnValue(start + PREVIEW_PROXY_LOOKUP_TTL_MS - 1);
+      expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(
+        200
+      );
+      expect(validateAccess).toHaveBeenCalledTimes(1);
+      now.mockReturnValue(start + PREVIEW_PROXY_LOOKUP_TTL_MS);
+      expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(
+        200
+      );
+      expect(validateAccess).toHaveBeenCalledTimes(2);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('bounds the lookup cache with LRU eviction', async () => {
+    const { deps, validateAccess, resolvePreviewTarget } = fixture();
+    const request = (index: number) => {
+      const hex = `${index.toString(16).padStart(8, '0')}000040008000${index
+        .toString(16)
+        .padStart(12, '0')}`;
+      const sessionId = `workspace_${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(
+        12,
+        16
+      )}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+      const token = sessionToken({ cloudAgentSessionId: sessionId });
+      return new Request(`https://p${PORT}-${hex}.${SUFFIX}/page`, {
+        headers: { Cookie: `${PREVIEW_HOST_COOKIE_NAME}=${token}` },
+      });
+    };
+    for (let i = 1; i <= PREVIEW_PROXY_LOOKUP_MAX_ENTRIES + 1; i += 1) {
+      expect((await handlePreviewRequest(request(i), env, deps)).status).toBe(200);
+    }
+    expect(resolvePreviewTarget).toHaveBeenCalledTimes(PREVIEW_PROXY_LOOKUP_MAX_ENTRIES + 1);
+
+    expect((await handlePreviewRequest(request(1), env, deps)).status).toBe(200);
+    expect(validateAccess).toHaveBeenCalledTimes(PREVIEW_PROXY_LOOKUP_MAX_ENTRIES + 2);
+
+    expect(
+      (await handlePreviewRequest(request(PREVIEW_PROXY_LOOKUP_MAX_ENTRIES + 1), env, deps)).status
+    ).toBe(200);
+    expect(validateAccess).toHaveBeenCalledTimes(PREVIEW_PROXY_LOOKUP_MAX_ENTRIES + 2);
+  });
+
+  it('invalidates cached lookups after a successful entry', async () => {
+    const { deps, validateAccess, resolvePreviewTarget } = fixture();
+    expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(200);
+    expect((await handlePreviewRequest(entryRequest(entryTicket()), env, deps)).status).toBe(303);
+    expect((await handlePreviewRequest(proxyRequest(sessionToken()), env, deps)).status).toBe(200);
+    expect(validateAccess).toHaveBeenCalledTimes(3);
+    expect(resolvePreviewTarget).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('upgraded preview WebSocket revalidation', () => {
+  const utsOrigin = `https://${HOST}`;
+  const utsEnv = { ...env, ENVIRONMENT: 'development' };
+  const utsCookie = `${PREVIEW_HOST_COOKIE_NAME}=kilo_pvs_${'a'.repeat(43)}`;
+
+  function utsUpgradeRequest(): Request {
+    return new Request(`${utsOrigin}/ws`, {
+      headers: {
+        Cookie: utsCookie,
+        Origin: utsOrigin,
+        Upgrade: 'websocket',
+        Connection: 'Upgrade',
+      },
+    });
+  }
+
+  function utsBody(overrides: Record<string, unknown> = {}) {
+    return {
+      provider: FENCE.provider,
+      logicalSandboxId: FENCE.logicalSandboxId,
+      allocationRef: FENCE.allocationRef,
+      userId: 'user-1',
+      targetId: SESSION_ID,
+      host: HOST,
+      port: PORT,
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+      ...overrides,
+    };
+  }
+
+  it('revalidates an upgraded UTS socket while idle and closes both on org denial', async () => {
+    vi.useFakeTimers();
+    const pairs = stubPreviewUpgradeRuntime();
+    const { deps, fetchUpstream } = fixture();
+    const upstreamSocket = new FakePreviewSocket();
+    const verify = vi
+      .spyOn(utsLocalCredentials, 'requestUtsLocalCredential')
+      .mockResolvedValueOnce({ status: 'ok', body: utsBody() })
+      .mockResolvedValueOnce({ status: 'denied', error: null, description: null });
+    try {
+      fetchUpstream.mockResolvedValueOnce(upgradedResponse(upstreamSocket));
+      const response = await handlePreviewRequest(utsUpgradeRequest(), utsEnv, deps);
+      expect(response.status).toBe(101);
+      expect(pairs).toHaveLength(1);
+      expect(upstreamRequestOf(fetchUpstream).headers.get('cookie')).toBeNull();
+
+      await vi.advanceTimersByTimeAsync(UTS_SOCKET_RECHECK_INTERVAL_MS);
+      expect(pairs[0]?.server.closes).toEqual([expect.objectContaining({ code: 1008 })]);
+      expect(upstreamSocket.closes).toEqual(pairs[0]?.server.closes);
+      expect(verify).toHaveBeenCalledTimes(2);
+    } finally {
+      verify.mockRestore();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it('errors an active HTTP preview stream when its UTS session is revoked', async () => {
+    vi.useFakeTimers();
+    const { deps, fetchUpstream } = fixture();
+    const verify = vi
+      .spyOn(utsLocalCredentials, 'requestUtsLocalCredential')
+      .mockResolvedValueOnce({ status: 'ok', body: utsBody() })
+      .mockResolvedValueOnce({ status: 'denied', error: null, description: null });
+    try {
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('first'));
+        },
+      });
+      fetchUpstream.mockResolvedValueOnce(
+        new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+      );
+      const response = await handlePreviewRequest(
+        new Request(`${utsOrigin}/events`, { headers: { Cookie: utsCookie } }),
+        utsEnv,
+        deps
+      );
+      expect(response.status).toBe(200);
+      const reader = response.body!.getReader();
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe('first');
+      expect(verify).toHaveBeenCalledTimes(1);
+
+      const next = reader.read();
+      const rejection = expect(next).rejects.toThrow('Preview session revoked');
+      await vi.advanceTimersByTimeAsync(UTS_SOCKET_RECHECK_INTERVAL_MS);
+      await rejection;
+      expect(verify).toHaveBeenCalledTimes(2);
+    } finally {
+      verify.mockRestore();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it('closes an upgraded UTS socket with 1008 when the live target binding changes', async () => {
+    vi.useFakeTimers();
+    const pairs = stubPreviewUpgradeRuntime();
+    const { deps, fetchUpstream } = fixture();
+    const upstreamSocket = new FakePreviewSocket();
+    const verify = vi
+      .spyOn(utsLocalCredentials, 'requestUtsLocalCredential')
+      .mockResolvedValueOnce({ status: 'ok', body: utsBody() })
+      .mockResolvedValueOnce({
+        status: 'ok',
+        body: utsBody({ allocationRef: 'other-allocation' }),
+      });
+    try {
+      fetchUpstream.mockResolvedValueOnce(upgradedResponse(upstreamSocket));
+      await handlePreviewRequest(utsUpgradeRequest(), utsEnv, deps);
+      expect(pairs).toHaveLength(1);
+      vi.setSystemTime(Date.now() + UTS_SOCKET_RECHECK_INTERVAL_MS);
+      pairs[0]?.server.emit('message', { data: 'must not relay' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(upstreamSocket.sent).toEqual([]);
+      expect(pairs[0]?.server.closes).toEqual([expect.objectContaining({ code: 1008 })]);
+      expect(upstreamSocket.closes).toEqual(pairs[0]?.server.closes);
+    } finally {
+      verify.mockRestore();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it('closes an upgraded UTS socket with 1013 before relaying when verification is unavailable', async () => {
+    vi.useFakeTimers();
+    const pairs = stubPreviewUpgradeRuntime();
+    const { deps, fetchUpstream } = fixture();
+    const upstreamSocket = new FakePreviewSocket();
+    const verify = vi
+      .spyOn(utsLocalCredentials, 'requestUtsLocalCredential')
+      .mockResolvedValueOnce({ status: 'ok', body: utsBody() })
+      .mockResolvedValueOnce({ status: 'unavailable' });
+    try {
+      fetchUpstream.mockResolvedValueOnce(upgradedResponse(upstreamSocket));
+      await handlePreviewRequest(utsUpgradeRequest(), utsEnv, deps);
+      expect(pairs).toHaveLength(1);
+      vi.setSystemTime(Date.now() + UTS_SOCKET_RECHECK_INTERVAL_MS);
+      pairs[0]?.server.emit('message', { data: 'must not relay' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(upstreamSocket.sent).toEqual([]);
+      expect(pairs[0]?.server.closes).toEqual([expect.objectContaining({ code: 1013 })]);
+    } finally {
+      verify.mockRestore();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it('closes an upgraded V1 PAT socket before relaying when mandatory org SSO is denied', async () => {
+    vi.useFakeTimers();
+    const pairs = stubPreviewUpgradeRuntime();
+    const generation = 'allocation-1';
+    const credential = {
+      kind: 'pat' as const,
+      patId: 'pat-1',
+      exp: Math.floor(Date.now() / 1000) + 300,
+    };
+    const target: ResolvedPreviewTarget = {
+      status: 'ok',
+      coordinates: FENCE,
+      allocationGeneration: generation,
+    };
+    const { deps, fetchUpstream } = fixture({ workspaceTarget: target });
+    const upstreamSocket = new FakePreviewSocket();
+    const proof = vi
+      .spyOn(sandboxAuth, 'revalidatePreviewCredential')
+      .mockResolvedValueOnce(true)
+      .mockRejectedValueOnce(new V1Failure(403, 'sso_required', 'SSO required'));
+    try {
+      fetchUpstream.mockResolvedValueOnce(upgradedResponse(upstreamSocket));
+      const response = await handlePreviewRequest(
+        new Request(`${WORKTREE_ORIGIN}/ws`, {
+          headers: {
+            Cookie: `${PREVIEW_HOST_COOKIE_NAME}=${workspaceToken({
+              allocationGeneration: generation,
+              credential,
+              organizationId: 'org-1',
+            })}`,
+            Origin: WORKTREE_ORIGIN,
+            Upgrade: 'websocket',
+            Connection: 'Upgrade',
+          },
+        }),
+        env,
+        deps
+      );
+      expect(response.status).toBe(101);
+      expect(pairs).toHaveLength(1);
+      vi.setSystemTime(Date.now() + UTS_SOCKET_RECHECK_INTERVAL_MS);
+      pairs[0]?.server.emit('message', { data: 'must not relay' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(upstreamSocket.sent).toEqual([]);
+      expect(pairs[0]?.server.closes).toEqual([expect.objectContaining({ code: 1008 })]);
+      expect(upstreamSocket.closes).toEqual(pairs[0]?.server.closes);
+      expect(proof).toHaveBeenCalledTimes(2);
+    } finally {
+      proof.mockRestore();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it('shares one credential revalidation between a socket recheck and an overlapping HTTP request', async () => {
+    vi.useFakeTimers();
+    const pairs = stubPreviewUpgradeRuntime();
+    const generation = 'allocation-1';
+    const credential = {
+      kind: 'pat' as const,
+      patId: 'pat-1',
+      exp: Math.floor(Date.now() / 1000) + 300,
+    };
+    const target: ResolvedPreviewTarget = {
+      status: 'ok',
+      coordinates: FENCE,
+      allocationGeneration: generation,
+    };
+    const { deps, fetchUpstream, resolveWorkspaceTarget } = fixture({ workspaceTarget: target });
+    const upstreamSocket = new FakePreviewSocket();
+    let resolveSecond!: (valid: boolean) => void;
+    const proof = vi
+      .spyOn(sandboxAuth, 'revalidatePreviewCredential')
+      .mockResolvedValueOnce(true)
+      .mockImplementationOnce(
+        () =>
+          new Promise<boolean>(resolve => {
+            resolveSecond = resolve;
+          })
+      );
+    const token = workspaceToken({ allocationGeneration: generation, credential });
+    try {
+      fetchUpstream.mockResolvedValueOnce(upgradedResponse(upstreamSocket));
+      const upgrade = await handlePreviewRequest(
+        new Request(`${WORKTREE_ORIGIN}/ws`, {
+          headers: {
+            Cookie: `${PREVIEW_HOST_COOKIE_NAME}=${token}`,
+            Origin: WORKTREE_ORIGIN,
+            Upgrade: 'websocket',
+            Connection: 'Upgrade',
+          },
+        }),
+        env,
+        deps
+      );
+      expect(upgrade.status).toBe(101);
+      expect(pairs).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(UTS_SOCKET_RECHECK_INTERVAL_MS);
+      expect(proof).toHaveBeenCalledTimes(2);
+
+      const http = handlePreviewRequest(workspaceProxyRequest(token), env, deps);
+      for (let i = 0; i < 20 && resolveWorkspaceTarget.mock.calls.length < 2; i += 1) {
+        await Promise.resolve();
+      }
+      expect(resolveWorkspaceTarget).toHaveBeenCalledTimes(2);
+      expect(proof).toHaveBeenCalledTimes(2);
+      resolveSecond(true);
+      expect((await http).status).toBe(200);
+      expect(proof).toHaveBeenCalledTimes(2);
+    } finally {
+      proof.mockRestore();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it('rechecks a legacy organization-scoped socket and closes when access is revoked', async () => {
+    vi.useFakeTimers();
+    const pairs = stubPreviewUpgradeRuntime();
+    const { deps, fetchUpstream, resolveWorkspaceTarget } = fixture();
+    const upstreamSocket = new FakePreviewSocket();
+    resolveWorkspaceTarget
+      .mockResolvedValueOnce(CONTAINERS_TARGET)
+      .mockRejectedValueOnce(new TRPCError({ code: 'FORBIDDEN', message: 'Workspace denied' }));
+    try {
+      fetchUpstream.mockResolvedValueOnce(upgradedResponse(upstreamSocket));
+      const response = await handlePreviewRequest(
+        new Request(`${WORKTREE_ORIGIN}/ws`, {
+          headers: {
+            Cookie: `${PREVIEW_HOST_COOKIE_NAME}=${workspaceToken({ organizationId: 'org-1' })}`,
+            Origin: WORKTREE_ORIGIN,
+            Upgrade: 'websocket',
+            Connection: 'Upgrade',
+          },
+        }),
+        env,
+        deps
+      );
+      expect(response.status).toBe(101);
+      expect(pairs).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(UTS_SOCKET_RECHECK_INTERVAL_MS);
+      expect(pairs[0]?.server.closes).toEqual([expect.objectContaining({ code: 1008 })]);
+      expect(upstreamSocket.closes).toEqual(pairs[0]?.server.closes);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it('preserves upgraded status, protocol, sanitized headers, and forwards access_token kid markers', async () => {
+    vi.useFakeTimers();
+    const generation = 'allocation-1';
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const credential = {
+      kind: 'access_token' as const,
+      sid: '22222222-2222-4222-8222-222222222222',
+      issuedAt: nowSeconds - 10,
+      kid: 'kid-1',
+      exp: nowSeconds + 300,
+    };
+    const target: ResolvedPreviewTarget = {
+      status: 'ok',
+      coordinates: FENCE,
+      allocationGeneration: generation,
+    };
+    const pairs = stubPreviewUpgradeRuntime();
+    const { deps, fetchUpstream } = fixture({ workspaceTarget: target });
+    const upstreamSocket = new FakePreviewSocket();
+    const proof = vi.spyOn(sandboxAuth, 'revalidatePreviewCredential').mockResolvedValue(true);
+    try {
+      fetchUpstream.mockResolvedValueOnce(
+        upgradedResponse(upstreamSocket, {
+          'Sec-WebSocket-Protocol': 'chat',
+          'X-App': '1',
+          'Set-Cookie': `${PREVIEW_COOKIE_NAME}=leak`,
+        })
+      );
+      const response = await handlePreviewRequest(
+        new Request(`${WORKTREE_ORIGIN}/ws`, {
+          headers: {
+            Cookie: `${PREVIEW_HOST_COOKIE_NAME}=${workspaceToken({
+              allocationGeneration: generation,
+              credential,
+            })}`,
+            Origin: WORKTREE_ORIGIN,
+            Upgrade: 'websocket',
+            Connection: 'Upgrade',
+          },
+        }),
+        env,
+        deps
+      );
+      expect(response.status).toBe(101);
+      expect(response.headers.get('sec-websocket-protocol')).toBe('chat');
+      expect(response.headers.get('x-app')).toBe('1');
+      expect(response.headers.get('set-cookie')).toBeNull();
+      expect(response.headers.get('x-frame-options')).toBe('DENY');
+      expect(pairs).toHaveLength(1);
+      const upstream = upstreamRequestOf(fetchUpstream);
+      expect(upstream.headers.get('x-kilo-preview-parent-sub')).toBe('user-1');
+      expect(upstream.headers.get('x-kilo-preview-parent-sid')).toBe(credential.sid);
+      expect(upstream.headers.get('x-kilo-preview-parent-issued-at')).toBe(
+        String(credential.issuedAt)
+      );
+      expect(upstream.headers.get('x-kilo-preview-parent-kid')).toBe('kid-1');
+      expect(upstream.headers.get('cookie')).toBeNull();
+    } finally {
+      proof.mockRestore();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it('revalidates proxied HTTP subresources non-fresh and WebSocket upgrades fresh', async () => {
+    const generation = 'allocation-1';
+    const credential = {
+      kind: 'pat' as const,
+      patId: 'pat-fresh-1',
+      exp: Math.floor(Date.now() / 1000) + 300,
+    };
+    const target: ResolvedPreviewTarget = {
+      status: 'ok',
+      coordinates: FENCE,
+      allocationGeneration: generation,
+    };
+    const pairs = stubPreviewUpgradeRuntime();
+    const { deps, fetchUpstream } = fixture({ workspaceTarget: target });
+    const upstreamSocket = new FakePreviewSocket();
+    const proof = vi.spyOn(sandboxAuth, 'revalidatePreviewCredential').mockResolvedValue(true);
+    try {
+      const token = workspaceToken({ allocationGeneration: generation, credential });
+      expect((await handlePreviewRequest(workspaceProxyRequest(token), env, deps)).status).toBe(
+        200
+      );
+      expect(proof).toHaveBeenLastCalledWith(
+        env,
+        { userId: 'user-1', orgId: null },
+        credential,
+        undefined,
+        { fresh: false }
+      );
+      fetchUpstream.mockResolvedValueOnce(upgradedResponse(upstreamSocket));
+      const upgrade = await handlePreviewRequest(
+        new Request(`${WORKTREE_ORIGIN}/ws`, {
+          headers: {
+            Cookie: `${PREVIEW_HOST_COOKIE_NAME}=${token}`,
+            Origin: WORKTREE_ORIGIN,
+            Upgrade: 'websocket',
+            Connection: 'Upgrade',
+          },
+        }),
+        env,
+        deps
+      );
+      expect(upgrade.status).toBe(101);
+      expect(pairs).toHaveLength(1);
+      expect(proof).toHaveBeenLastCalledWith(
+        env,
+        { userId: 'user-1', orgId: null },
+        credential,
+        undefined
+      );
+    } finally {
+      proof.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('does not share an in-flight non-fresh HTTP revalidation with a fresh WebSocket upgrade', async () => {
+    const pairs = stubPreviewUpgradeRuntime();
+    const generation = 'allocation-1';
+    const credential = {
+      kind: 'pat' as const,
+      patId: 'pat-fresh-isolation',
+      exp: Math.floor(Date.now() / 1000) + 300,
+    };
+    const target: ResolvedPreviewTarget = {
+      status: 'ok',
+      coordinates: FENCE,
+      allocationGeneration: generation,
+    };
+    const { deps, fetchUpstream } = fixture({ workspaceTarget: target });
+    const upstreamSocket = new FakePreviewSocket();
+    const first = deferred<boolean>();
+    const second = deferred<boolean>();
+    let calls = 0;
+    const proof = vi.spyOn(sandboxAuth, 'revalidatePreviewCredential').mockImplementation(() => {
+      calls += 1;
+      return calls === 1 ? first.promise : second.promise;
+    });
+    const token = workspaceToken({ allocationGeneration: generation, credential });
+    try {
+      const http = handlePreviewRequest(workspaceProxyRequest(token), env, deps);
+      await vi.waitFor(() => expect(proof).toHaveBeenCalledTimes(1));
+      expect(proof.mock.calls[0]?.[4]).toEqual({ fresh: false });
+
+      fetchUpstream.mockResolvedValueOnce(upgradedResponse(upstreamSocket));
+      const upgrade = handlePreviewRequest(
+        new Request(`${WORKTREE_ORIGIN}/ws`, {
+          headers: {
+            Cookie: `${PREVIEW_HOST_COOKIE_NAME}=${token}`,
+            Origin: WORKTREE_ORIGIN,
+            Upgrade: 'websocket',
+            Connection: 'Upgrade',
+          },
+        }),
+        env,
+        deps
+      );
+      await vi.waitFor(() => expect(proof).toHaveBeenCalledTimes(2));
+      expect(proof.mock.calls[1]).toHaveLength(4);
+
+      second.resolve(true);
+      expect((await upgrade).status).toBe(101);
+      expect(pairs).toHaveLength(1);
+      first.resolve(true);
+      expect((await http).status).toBe(200);
+    } finally {
+      proof.mockRestore();
+      vi.unstubAllGlobals();
+    }
   });
 });

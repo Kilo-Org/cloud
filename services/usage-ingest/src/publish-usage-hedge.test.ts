@@ -1,13 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  DEFAULT_HEDGE_DELAY_MS,
-  handleFetch,
-  hedgeDelayMs,
-  hedgeEligible,
-  hedgePercent,
-  MAX_USAGE_BYTES,
-  type Env,
-} from './publish-usage';
+import { handleFetch, MAX_USAGE_BYTES, type Env } from './publish-usage';
+import { enkryptMessage, enkryptRecord } from './enkrypt-usage.test-fixture';
+import { exaMessage, exaRecord } from './exa-usage.test-fixture';
 import { usage } from './usage.test-fixture';
 
 beforeEach(() => {
@@ -21,10 +15,7 @@ afterEach(() => {
 
 type SendFn = (...args: unknown[]) => Promise<unknown>;
 
-function usageWithLastDigit(digit: string) {
-  const id = `${usage.core.id.slice(0, -1)}${digit}`;
-  return { ...usage, core: { ...usage.core, id }, metadata: { ...usage.metadata, id } };
-}
+const HEDGE_DELAY_MS = 1000;
 
 function publishRequest(
   init: { authorization?: string; body?: string; event?: typeof usage } = {}
@@ -36,18 +27,12 @@ function publishRequest(
   });
 }
 
-function hedgeEnv(
-  main: SendFn,
-  hedge: SendFn | undefined,
-  vars: Partial<Record<'mode' | 'delay' | 'percent', string>> = { mode: 'on' }
-): Env {
+function hedgeEnv(main: SendFn, hedge: SendFn | undefined): Env {
   return {
+    STS_ENVIRONMENT: 'development',
     USAGE_INGEST_PUBLISH_SECRET: 'secret',
     USAGE_INGEST_QUEUE: { send: main },
     ...(hedge ? { USAGE_INGEST_HEDGE_QUEUE: { send: hedge } } : {}),
-    ...(vars.mode === undefined ? {} : { USAGE_INGEST_HEDGE_MODE: vars.mode }),
-    ...(vars.delay === undefined ? {} : { USAGE_INGEST_HEDGE_DELAY_MS: vars.delay }),
-    ...(vars.percent === undefined ? {} : { USAGE_INGEST_HEDGE_PERCENT: vars.percent }),
   } as unknown as Env;
 }
 
@@ -93,121 +78,13 @@ async function state<T>(promise: Promise<T>): Promise<T | 'pending'> {
   return result;
 }
 
-async function untilHedgeDue(delayMs = DEFAULT_HEDGE_DELAY_MS): Promise<void> {
+async function untilHedgeDue(delayMs = HEDGE_DELAY_MS): Promise<void> {
   await flush();
   await vi.advanceTimersByTimeAsync(delayMs);
   await flush();
 }
 
-describe('hedge configuration parsing', () => {
-  it.each([
-    [undefined, DEFAULT_HEDGE_DELAY_MS],
-    ['', DEFAULT_HEDGE_DELAY_MS],
-    ['abc', DEFAULT_HEDGE_DELAY_MS],
-    ['-5', DEFAULT_HEDGE_DELAY_MS],
-    ['1.5', DEFAULT_HEDGE_DELAY_MS],
-    [' 1000', DEFAULT_HEDGE_DELAY_MS],
-    ['0', 250],
-    ['100', 250],
-    ['250', 250],
-    ['2500', 2500],
-    ['10000', 10_000],
-    ['20000', 10_000],
-    ['99999999999999999999999', 10_000],
-  ])('delay %j resolves to %d ms', (value, expected) => {
-    expect(hedgeDelayMs(value)).toBe(expected);
-  });
-
-  it.each([
-    [undefined, 100],
-    ['', 100],
-    ['abc', 100],
-    ['-1', 100],
-    ['50.5', 100],
-    ['101', 100],
-    ['1000', 100],
-    ['0', 0],
-    ['50', 50],
-    ['100', 100],
-  ])('percent %j resolves to %d', (value, expected) => {
-    expect(hedgePercent(value)).toBe(expected);
-  });
-
-  it('at 50 percent selects only last hex digits 0-7', () => {
-    const eligible = [...'0123456789abcdef'].filter(digit => hedgeEligible(`id-${digit}`, 50));
-    expect(eligible).toEqual([...'01234567']);
-    expect(hedgeEligible('id-A', 50)).toBe(false);
-    expect(hedgeEligible('id-F', 100)).toBe(true);
-  });
-
-  it('selects nothing at 0 percent and every hex digit at 100 percent', () => {
-    for (const digit of '0123456789abcdef') {
-      expect(hedgeEligible(`id-${digit}`, 0)).toBe(false);
-      expect(hedgeEligible(`id-${digit}`, 100)).toBe(true);
-    }
-  });
-
-  it.each(['id-g', 'id-z', 'id--', 'id- ', ''])(
-    'never selects a usage ID whose last character is not a hex digit (%j)',
-    id => {
-      expect(hedgeEligible(id, 100)).toBe(false);
-    }
-  );
-});
-
-describe('hedge off or ineligible keeps the single-queue path', () => {
-  it.each([
-    { name: 'mode missing', vars: {} },
-    { name: 'mode off', vars: { mode: 'off' } },
-    { name: 'mode ON', vars: { mode: 'ON' } },
-    { name: 'mode true', vars: { mode: 'true' } },
-    { name: 'percent 0', vars: { mode: 'on', percent: '0' } },
-  ])('never calls the hedge queue for a stalled send ($name)', async ({ vars }) => {
-    const logs = structuredLogs();
-    const main = heldSend();
-    const hedge = vi.fn<SendFn>().mockResolvedValue(undefined);
-    const { ctx, pending } = executionContext();
-    const work = handleFetch(publishRequest(), hedgeEnv(main.send, hedge, vars), ctx);
-    await untilHedgeDue(10_000);
-    expect(await state(work)).toBe('pending');
-    main.settle.resolve(undefined);
-    expect((await work).status).toBe(202);
-    await Promise.all(pending);
-    expect(hedge).not.toHaveBeenCalled();
-    expect(logs().map(log => log.event)).toEqual([
-      'usage_ingest_enqueue_start',
-      'usage_ingest_enqueue_observed',
-      'usage_ingest_enqueue',
-    ]);
-  });
-
-  it('at 50 percent leaves an ID ending in 8 on the single-queue path and hedges one ending in 7', async () => {
-    const logs = structuredLogs();
-    const control = heldSend();
-    const controlHedge = vi.fn<SendFn>().mockResolvedValue(undefined);
-    const work = handleFetch(
-      publishRequest({ event: usageWithLastDigit('8') }),
-      hedgeEnv(control.send, controlHedge, { mode: 'on', percent: '50' }),
-      executionContext().ctx
-    );
-    await untilHedgeDue();
-    expect(controlHedge).not.toHaveBeenCalled();
-    control.settle.resolve(undefined);
-    expect((await work).status).toBe(202);
-    expect(events(logs(), 'usage_ingest_hedge')).toEqual([]);
-
-    const treated = heldSend();
-    const treatedHedge = vi.fn<SendFn>().mockResolvedValue(undefined);
-    const treatedResponse = handleFetch(
-      publishRequest({ event: usageWithLastDigit('7') }),
-      hedgeEnv(treated.send, treatedHedge, { mode: 'on', percent: '50' }),
-      executionContext().ctx
-    );
-    await untilHedgeDue();
-    expect(treatedHedge).toHaveBeenCalledTimes(1);
-    expect((await treatedResponse).status).toBe(202);
-  });
-
+describe('hedge ingress validation', () => {
   it.each([
     { name: 'missing authorization', status: 401, authorization: 'Bearer wrong', body: '{}' },
     { name: 'invalid JSON', status: 400, authorization: 'Bearer secret', body: '{' },
@@ -218,7 +95,7 @@ describe('hedge off or ineligible keeps the single-queue path', () => {
       authorization: 'Bearer secret',
       body: 'x'.repeat(MAX_USAGE_BYTES + 1),
     },
-  ])('rejects $name in on mode before either queue', async ({ status, authorization, body }) => {
+  ])('rejects $name before either queue', async ({ status, authorization, body }) => {
     structuredLogs();
     const main = vi.fn<SendFn>().mockResolvedValue(undefined);
     const hedge = vi.fn<SendFn>().mockResolvedValue(undefined);
@@ -286,23 +163,6 @@ describe('hedge on, main settles before the delay', () => {
       expect(events(logs(), 'usage_ingest_enqueue')).toMatchObject([{ outcome: 'unavailable' }]);
     }
   );
-
-  it('honours a configured delay', async () => {
-    structuredLogs();
-    const main = heldSend();
-    const hedge = vi.fn<SendFn>().mockResolvedValue(undefined);
-    const work = handleFetch(
-      publishRequest(),
-      hedgeEnv(main.send, hedge, { mode: 'on', delay: '2500' }),
-      executionContext().ctx
-    );
-    await flush();
-    await vi.advanceTimersByTimeAsync(2499);
-    expect(hedge).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(1);
-    expect(hedge).toHaveBeenCalledTimes(1);
-    expect((await work).status).toBe(202);
-  });
 });
 
 describe('hedge on, delay elapses first', () => {
@@ -332,8 +192,20 @@ describe('hedge on, delay elapses first', () => {
       await Promise.all(pending);
       const outcome = late === 'accept' ? 'accepted' : 'unavailable';
       expect(events(logs(), 'usage_ingest_enqueue_start')).toHaveLength(1);
-      expect(events(logs(), 'usage_ingest_enqueue')).toMatchObject([{ outcome }]);
-      expect(events(logs(), 'usage_ingest_enqueue_observed')).toMatchObject([{ outcome }]);
+      expect(events(logs(), 'usage_ingest_enqueue')).toMatchObject([
+        {
+          outcome,
+          usage_id: usage.core.id,
+          after_send_at_ms: expect.any(Number),
+          send_duration_ms: expect.any(Number),
+          ...(late === 'accept'
+            ? { publisher_entry_at_ms: expect.any(Number), before_send_at_ms: expect.any(Number) }
+            : {}),
+        },
+      ]);
+      expect(events(logs(), 'usage_ingest_enqueue_observed')).toMatchObject(
+        late === 'reject' ? [{ outcome: 'unavailable' }] : []
+      );
       expect(events(logs(), 'usage_ingest_hedge')).toEqual([
         {
           level: 'info',
@@ -531,4 +403,44 @@ describe('hedge failures never change the main result', () => {
     main.settle.resolve(undefined);
     await Promise.all(pending);
   });
+});
+
+describe('tagged ingress with the LLM hedge on', () => {
+  it.each([
+    ['/enkrypt-usage', enkryptRecord, enkryptMessage],
+    ['/exa-usage', exaRecord, exaMessage],
+  ] as const)(
+    '%s sends once to the dedicated tagged queue and never hedges a slow or failed send',
+    async (path, record, message) => {
+      structuredLogs();
+      for (const outcome of ['accept', 'reject'] as const) {
+        const selected = heldSend();
+        const shared = vi.fn<SendFn>().mockResolvedValue(undefined);
+        const hedge = vi.fn<SendFn>().mockResolvedValue(undefined);
+        const env = {
+          ...hedgeEnv(shared, hedge),
+          USAGE_INGEST_ENKRYPT_QUEUE: { send: selected.send },
+        } as unknown as Env;
+        const { ctx } = executionContext();
+        const work = handleFetch(
+          new Request(`https://test.invalid${path}`, {
+            method: 'POST',
+            headers: { authorization: 'Bearer secret' },
+            body: JSON.stringify(record),
+          }),
+          env,
+          ctx
+        );
+        await untilHedgeDue(10_000);
+        expect(await state(work)).toBe('pending');
+        if (outcome === 'accept') selected.settle.resolve(undefined);
+        else selected.settle.reject(new Error('send failed'));
+        expect((await work).status).toBe(outcome === 'accept' ? 202 : 503);
+        expect(selected.send).toHaveBeenCalledExactlyOnceWith(message, { contentType: 'json' });
+        expect(hedge).not.toHaveBeenCalled();
+        expect(shared).not.toHaveBeenCalled();
+        expect(ctx.waitUntil).not.toHaveBeenCalled();
+      }
+    }
+  );
 });

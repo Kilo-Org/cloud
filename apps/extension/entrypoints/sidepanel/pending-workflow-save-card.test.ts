@@ -44,6 +44,7 @@ import {
   loadAgentWorkflows,
   loadPendingWorkflowDraft,
 } from '@/src/shared/agent-workflows-storage';
+import { MAX_MEMORY_COUNT } from '@/src/shared/agent-memories';
 import type { AgentMemory, PendingAgentMemoryDraft } from '@/src/shared/agent-memories';
 import { addAgentMemory, clearPendingAgentMemoryDraft } from '@/src/shared/agent-memories-storage';
 import { useAgentMemories } from './use-agent-memories';
@@ -598,7 +599,9 @@ describe('workflow save card reject-A then approve-B settles', () => {
     // Click Reject on A.
     fireEvent.click(getByText('Reject'));
 
-    expect(settleA).toHaveBeenCalledWith({ status: 'rejected' });
+    await waitFor(() => {
+      expect(settleA).toHaveBeenCalledWith({ status: 'rejected' });
+    });
     // eslint-disable-next-line vitest/prefer-called-once, vitest/prefer-called-times -- conflicting rules
     expect(settleA).toHaveBeenCalledTimes(1);
 
@@ -683,6 +686,9 @@ describe('workflow save card A error clears on B draft', () => {
     expect(settleA).toHaveBeenCalledWith(
       expect.objectContaining({ status: 'failed', reason: 'Save failed' })
     );
+    // Failed settlement clears the active approval but keeps the card open for retry.
+    expect(store.get(pendingApprovalAtom)).toBeUndefined();
+    expect(getByText('Approve and save')).toBeDefined();
 
     // Set atom B. The useEffect detects new draft key and resets saveError.
     store.set(pendingApprovalAtom, {
@@ -845,6 +851,57 @@ describe('workflow save card persisted draft recovery', () => {
     expect(queryByText(/^@@ /)).toBeNull();
     expect(container.querySelector('[aria-label="Script changes"]')).toBeNull();
   });
+
+  it('dismisses on rejection without re-reading a stored draft', async () => {
+    store.set(pendingApprovalAtom, {
+      draft: draft(),
+      kind: 'workflow',
+      settle: vi.fn(),
+    });
+    mockLoadPendingWorkflowDraft.mockResolvedValue(draft());
+
+    const { getByText, queryByText } = render(createElement(PendingWorkflowSaveCard), {
+      wrapper: createWrapper(store),
+    });
+
+    await waitFor(() => {
+      expect(getByText('Approve and save')).toBeDefined();
+    });
+
+    fireEvent.click(getByText('Reject'));
+
+    await waitFor(() => {
+      expect(queryByText('Approve and save')).toBeNull();
+    });
+    expect(store.get(pendingApprovalAtom)).toBeUndefined();
+    expect(mockLoadPendingWorkflowDraft).not.toHaveBeenCalled();
+  });
+
+  it('dismisses on external abort without re-reading a stored draft', async () => {
+    store.set(pendingApprovalAtom, {
+      draft: draft(),
+      kind: 'workflow',
+      settle: vi.fn(),
+    });
+    mockLoadPendingWorkflowDraft.mockResolvedValue(draft());
+
+    const { getByText, queryByText } = render(createElement(PendingWorkflowSaveCard), {
+      wrapper: createWrapper(store),
+    });
+
+    await waitFor(() => {
+      expect(getByText('Approve and save')).toBeDefined();
+    });
+
+    act(() => {
+      store.set(pendingApprovalAtom, undefined);
+    });
+
+    await waitFor(() => {
+      expect(queryByText('Approve and save')).toBeNull();
+    });
+    expect(mockLoadPendingWorkflowDraft).not.toHaveBeenCalled();
+  });
 });
 
 describe('memory save card full outcome for store-full reason', () => {
@@ -852,6 +909,14 @@ describe('memory save card full outcome for store-full reason', () => {
   const reload = vi.fn();
   const settle = vi.fn();
   const memDraft = memoryDraft();
+  const fullMemories = (): AgentMemory[] =>
+    Array.from({ length: MAX_MEMORY_COUNT }, (_unused, index) => ({
+      createdAt: index,
+      id: `mem-${index}`,
+      pageTitle: 'Test Page',
+      pageUrl: 'https://example.com/page',
+      text: 'Stored text',
+    }));
 
   beforeEach(() => {
     cleanup();
@@ -860,7 +925,7 @@ describe('memory save card full outcome for store-full reason', () => {
     mockUseAgentMemories.mockReturnValue({
       isLoaded: true,
       loadError: false,
-      memories: emptyMemories,
+      memories: fullMemories(),
       pendingDraft: memDraft,
       reload,
     });
@@ -900,10 +965,46 @@ describe('memory save card full outcome for store-full reason', () => {
 
     // Full view shows Manage memories, not Retry.
     expect(getByText('Manage memories')).toBeDefined();
+    expect(reload).toHaveBeenCalledWith();
 
     expect(settle).toHaveBeenCalledWith(
       expect.objectContaining({ reason: 'Memory store is full.', status: 'failed' })
     );
+  });
+
+  it('clears the full view when memories drop below max while the same draft stays open', async () => {
+    const storeFullError = new Error('Memory store is full.');
+    storeFullError.name = 'AgentMemoryStoreFullError';
+    mockAddAgentMemory.mockRejectedValue(storeFullError);
+
+    const { getByText, queryByText, rerender } = render(createElement(PendingMemorySaveCard), {
+      wrapper: createWrapper(store),
+    });
+
+    await waitFor(() => {
+      expect(getByText('Save memory')).toBeDefined();
+    });
+
+    fireEvent.click(getByText('Save memory'));
+
+    await waitFor(() => {
+      expect(getByText('Memory is full. Delete memories to save new ones.')).toBeDefined();
+    });
+
+    // The same draft remains open; canonical memories are deleted below capacity.
+    mockUseAgentMemories.mockReturnValue({
+      isLoaded: true,
+      loadError: false,
+      memories: [],
+      pendingDraft: memDraft,
+      reload,
+    });
+    rerender(createElement(PendingMemorySaveCard));
+
+    await waitFor(() => {
+      expect(queryByText('Memory is full. Delete memories to save new ones.')).toBeNull();
+    });
+    expect(getByText('Save memory')).toBeDefined();
   });
 });
 
@@ -962,5 +1063,167 @@ describe('memory save card retryable error for generic failure', () => {
     expect(settle).toHaveBeenCalledWith(
       expect.objectContaining({ reason: 'quota exceeded', status: 'failed' })
     );
+  });
+
+  it('renders retryable error when a generic error matches the store-full prose', async () => {
+    mockAddAgentMemory.mockRejectedValue(new Error('Memory store is full.'));
+
+    const { getByText } = render(createElement(PendingMemorySaveCard), {
+      wrapper: createWrapper(store),
+    });
+
+    await waitFor(() => {
+      expect(getByText('Save memory')).toBeDefined();
+    });
+
+    fireEvent.click(getByText('Save memory'));
+
+    await waitFor(() => {
+      expect(getByText("Couldn't save memory. Try again.")).toBeDefined();
+    });
+
+    // Generic failure stays retryable instead of showing the store-full view.
+    expect(getByText('Retry')).toBeDefined();
+  });
+});
+
+describe('memory save card reject', () => {
+  let store = createStore();
+  const memDraft = memoryDraft();
+
+  beforeEach(() => {
+    cleanup();
+    store = createStore();
+    vi.clearAllMocks();
+    mockUseAgentMemories.mockReturnValue({
+      isLoaded: true,
+      loadError: false,
+      memories: emptyMemories,
+      pendingDraft: memDraft,
+      reload: vi.fn(),
+    });
+    mockClearPendingAgentMemoryDraft.mockResolvedValue(void 0);
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it('settles rejected, clears the atom, and dismisses on cancel', async () => {
+    const reload = vi.fn();
+    const settle = vi.fn();
+    mockUseAgentMemories.mockReturnValue({
+      isLoaded: true,
+      loadError: false,
+      memories: emptyMemories,
+      pendingDraft: memDraft,
+      reload,
+    });
+
+    store.set(pendingApprovalAtom, {
+      draft: memDraft,
+      kind: 'memory',
+      settle,
+    });
+
+    const { getByText } = render(createElement(PendingMemorySaveCard), {
+      wrapper: createWrapper(store),
+    });
+
+    await waitFor(() => {
+      expect(getByText('Save memory')).toBeDefined();
+    });
+
+    fireEvent.click(getByText('Cancel'));
+
+    await waitFor(() => {
+      expect(settle).toHaveBeenCalledWith({ status: 'rejected' });
+    });
+    // eslint-disable-next-line vitest/prefer-called-once, vitest/prefer-called-times -- conflicting rules
+    expect(settle).toHaveBeenCalledTimes(1);
+    expect(store.get(pendingApprovalAtom)).toBeUndefined();
+    await waitFor(() => {
+      expect(mockClearPendingAgentMemoryDraft).toHaveBeenCalledWith({});
+    });
+    expect(reload).toHaveBeenCalledWith();
+  });
+});
+
+describe('memory save card approval', () => {
+  let store = createStore();
+  const memDraft = memoryDraft();
+
+  const runSetup = (
+    reload: () => void
+  ): { currentDraft: () => PendingAgentMemoryDraft | undefined } => {
+    let currentDraft: PendingAgentMemoryDraft | undefined = memDraft;
+    vi.clearAllMocks();
+    store = createStore();
+    const reloadAndClearDraft = (): void => {
+      currentDraft = undefined;
+      reload();
+    };
+    mockUseAgentMemories.mockImplementation(() => ({
+      isLoaded: true,
+      loadError: false,
+      memories: emptyMemories,
+      pendingDraft: currentDraft,
+      reload: reloadAndClearDraft,
+    }));
+    mockAddAgentMemory.mockResolvedValue({
+      createdAt: memDraft.createdAt,
+      id: 'mem-approved',
+      pageTitle: memDraft.pageTitle,
+      pageUrl: memDraft.pageUrl,
+      text: memDraft.text,
+    });
+    mockClearPendingAgentMemoryDraft.mockResolvedValue(void 0);
+    return { currentDraft: () => currentDraft };
+  };
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it('dismisses immediately after approval without a confirmation step', async () => {
+    const reload = vi.fn();
+    const setup = runSetup(reload);
+    const settle = vi.fn();
+
+    store.set(pendingApprovalAtom, {
+      draft: memDraft,
+      kind: 'memory',
+      settle,
+    });
+
+    const { getByText, queryByText, rerender } = render(createElement(PendingMemorySaveCard), {
+      wrapper: createWrapper(store),
+    });
+
+    await waitFor(() => {
+      expect(getByText('Save memory')).toBeDefined();
+    });
+
+    fireEvent.click(getByText('Save memory'));
+
+    await waitFor(() => {
+      expect(reload).toHaveBeenCalledWith();
+    });
+
+    expect(mockAddAgentMemory).toHaveBeenCalledWith(
+      {},
+      expect.objectContaining({ text: memDraft.text })
+    );
+    expect(mockClearPendingAgentMemoryDraft).toHaveBeenCalledWith({});
+    expect(settle).toHaveBeenCalledWith(expect.objectContaining({ status: 'approved' }));
+    expect(queryByText('Saved to memory')).toBeNull();
+    expect(queryByText('Done')).toBeNull();
+
+    // The hook reload returns no pending draft, so the modal is gone.
+    expect(setup.currentDraft()).toBeUndefined();
+    rerender(createElement(PendingMemorySaveCard));
+    await waitFor(() => {
+      expect(queryByText('Save memory')).toBeNull();
+    });
   });
 });

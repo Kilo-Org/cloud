@@ -30,22 +30,24 @@ describe('ActiveSessionsLiveSync — reconnect (onConnectionChange rising edge)'
     conn.__fireConnection(true);
     await sync.getFetchQueue();
     expect(queryFn).toHaveBeenCalledTimes(1);
-    // Repeated true → still no new refresh.
     conn.__fireConnection(true);
     expect(queryFn).toHaveBeenCalledTimes(1);
-    // false transition does not trigger.
     conn.__fireConnection(false);
     expect(queryFn).toHaveBeenCalledTimes(1);
-    // Second rising edge → second refresh.
     conn.__fireConnection(true);
+    // A rising edge during a read is served by the one replacement that read
+    // leaves, not by cancelling it and starting from scratch.
+    expect(queryFn).toHaveBeenCalledTimes(1);
+    qc.__triggerFetchResolve({ sessions: [] });
+    await sync.getFetchCompletion();
     await sync.getFetchQueue();
     expect(queryFn).toHaveBeenCalledTimes(2);
     const query = qc.getQueryCache().find({ queryKey: QUERY_KEY, exact: true });
-    expect(getActiveSessionsQueryMetadata(query).acceptedRevision).toBe(0);
+    expect(getActiveSessionsQueryMetadata(query).acceptedRevision).toBe(1);
     qc.__triggerFetchResolve({ sessions: [] });
     await sync.getFetchCompletion();
     expect(sync.getPendingReasons()).toEqual(new Set());
-    expect(getActiveSessionsQueryMetadata(query).acceptedRevision).toBe(1);
+    expect(getActiveSessionsQueryMetadata(query).acceptedRevision).toBe(2);
   });
 
   it('release-then-retain still produces exactly one refresh per rising edge', async () => {
@@ -68,13 +70,11 @@ describe('ActiveSessionsLiveSync — reconnect (onConnectionChange rising edge)'
     const detach1 = sync.attach();
     detach1();
     expect(release).toHaveBeenCalledTimes(1);
-    // Re-attach while already connected → no initial refresh.
     conn.__setConnected(true);
     sync.attach();
     conn.__fireConnection(true);
     await sync.getFetchQueue();
     expect(queryFn).toHaveBeenCalledTimes(0);
-    // Cycle: false → true (rising edge) → exactly one refresh.
     conn.__setConnected(false);
     conn.__fireConnection(false);
     conn.__fireConnection(true);

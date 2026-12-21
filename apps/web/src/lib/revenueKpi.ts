@@ -1,5 +1,5 @@
-import { db } from '@kilocode/web-shared/lib/drizzle';
-import { promoCreditCategories } from '@kilocode/web-shared/lib/promoCreditCategories';
+import { readDb } from '@kilocode/web-shared/lib/drizzle';
+import { getPromoCreditCategories } from '@kilocode/web-shared/lib/promoCreditCategories';
 import { has_Payment } from '@kilocode/web-shared/lib/promoCustomerRequirement';
 import { sql } from 'drizzle-orm';
 import {
@@ -19,11 +19,11 @@ const multiplierCategoriesIncludingFirstTopUp = [
   ...coreMultiplierCategories,
 ];
 
-function getMultiplierCategories(includeFirstTopupCategories: boolean): string[] {
+async function getMultiplierCategories(includeFirstTopupCategories: boolean): Promise<string[]> {
   const baseCategories = includeFirstTopupCategories
     ? multiplierCategoriesIncludingFirstTopUp
     : coreMultiplierCategories;
-  return promoCreditCategories
+  return (await getPromoCreditCategories())
     .filter(
       c => baseCategories.includes(c.credit_category) || c.customer_requirement === has_Payment
     )
@@ -63,41 +63,36 @@ export async function getRevenueKpiData(
   startDate: string,
   endDate: string
 ): Promise<RevenueKpiResponse> {
-  const multiplierCategories = getMultiplierCategories(includeFirstTopupCategories);
+  const multiplierCategories = await getMultiplierCategories(includeFirstTopupCategories);
   const query = sql`
     WITH credit_rows AS (
         SELECT *, ${isPaidCreditReportingSql} AS is_paid_reporting,
             ${paidCreditPrincipalSql} AS paid_principal
         FROM public.credit_transactions
-    ), ranked_paid_multiplier_transactions AS (
+        WHERE created_at >= ${startDate}::date::timestamptz
+          AND created_at < (${endDate}::date + 1)::timestamptz
+    ), paid_but_multiplied_by_date AS (
         SELECT
-            pt.*,
-            ft.id AS free_id,
-            ft.credit_category AS free_credit_category,
-            ft.description AS free_description,
-            ROW_NUMBER() OVER (
-                PARTITION BY pt.id
-                ORDER BY pt.created_at DESC
-            ) AS match_rank
-        FROM credit_rows AS pt
-        JOIN public.credit_transactions AS ft
-            ON ft.kilo_user_id = pt.kilo_user_id
-            AND ft.is_free = true
-            AND ft.created_at >= pt.created_at - INTERVAL '3 second'
-            AND ft.created_at < pt.created_at + INTERVAL '1800 second'
-            AND ft.credit_category IN (${sql.join(
-              multiplierCategories.map(c => sql`${c}`),
-              sql`, `
-            )})
-        WHERE pt.is_paid_reporting AND pt.paid_principal > 0
-    ),
-    paid_but_multiplied_by_date AS (
-        SELECT
-            (rpt.created_at)::date AS transaction_day,
+            (pt.created_at)::date AS transaction_day,
             COUNT(*) AS transaction_count,
-            SUM(rpt.amount_microdollars) / 1000000.0 AS total_dollars
-        FROM ranked_paid_multiplier_transactions rpt
-        WHERE rpt.match_rank = 1
+            SUM(pt.amount_microdollars) / 1000000.0 AS total_dollars
+        FROM credit_rows pt
+        WHERE pt.is_paid_reporting
+          AND pt.paid_principal > 0
+          AND EXISTS (
+              SELECT 1
+              FROM public.credit_transactions AS ft
+              WHERE ft.kilo_user_id = pt.kilo_user_id
+                AND ft.is_free = true
+                AND ft.created_at >= pt.created_at - INTERVAL '3 second'
+                AND ft.created_at < pt.created_at + INTERVAL '1800 second'
+                AND ft.created_at >= ${startDate}::date::timestamptz - INTERVAL '3 second'
+                AND ft.created_at < (${endDate}::date + 1)::timestamptz + INTERVAL '1800 second'
+                AND ft.credit_category IN (${sql.join(
+                  multiplierCategories.map(c => sql`${c}`),
+                  sql`, `
+                )})
+          )
         GROUP BY transaction_day
     ),
     paid_by_date AS (
@@ -114,7 +109,7 @@ export async function getRevenueKpiData(
             (ft.created_at)::date AS transaction_day,
             COUNT(*) AS transaction_count,
             SUM(ft.amount_microdollars) / 1000000.0 AS total_dollars
-        FROM public.credit_transactions ft
+        FROM credit_rows ft
         WHERE ft.is_free = true AND ft.paid_credit_policy IS NULL
         GROUP BY transaction_day
     ),
@@ -130,7 +125,8 @@ export async function getRevenueKpiData(
             COUNT(*) FILTER (WHERE sa.outcome = 'exempt') AS service_fee_exempt_count
         FROM public.stripe_service_fee_assessments sa
         WHERE sa.settled_at IS NOT NULL
-          AND (sa.settled_at AT TIME ZONE 'UTC')::date BETWEEN ${startDate}::date AND ${endDate}::date
+          AND sa.settled_at >= (${startDate}::date::timestamp AT TIME ZONE 'UTC')
+          AND sa.settled_at < ((${endDate}::date + 1)::timestamp AT TIME ZONE 'UTC')
         GROUP BY transaction_day
     )
     SELECT
@@ -161,7 +157,7 @@ export async function getRevenueKpiData(
     ORDER BY COALESCE(pbd.transaction_day, fbd.transaction_day, sfbd.transaction_day) ASC;
   `;
 
-  const result = await db.execute(query);
+  const result = await readDb.execute(query);
 
   const data = result.rows.map(row => ({
     transaction_day: row.transaction_day as string,
@@ -183,4 +179,99 @@ export async function getRevenueKpiData(
   }));
 
   return { data, multiplierCategories };
+}
+
+const REVENUE_KPI_CACHE_MAX_ENTRIES = 64;
+const REVENUE_KPI_CACHE_TTL_MS = 300_000;
+
+type RevenueKpiCacheEntry = {
+  value: RevenueKpiResponse;
+  expiresAt: number;
+};
+
+const revenueKpiCache = new Map<string, RevenueKpiCacheEntry>();
+const revenueKpiInFlight = new Map<string, Promise<RevenueKpiResponse>>();
+let revenueKpiCacheGeneration = 0;
+
+function revenueKpiCacheKey(
+  includeFirstTopupCategories: boolean,
+  startDate: string,
+  endDate: string
+): string {
+  return `${includeFirstTopupCategories ? '1' : '0'}:${startDate}:${endDate}`;
+}
+
+/** Cached read of getRevenueKpiData with a bounded LRU+TTL cache and single-flight deduplication. */
+export async function getCachedRevenueKpiData(
+  includeFirstTopupCategories: boolean,
+  startDate: string,
+  endDate: string
+): Promise<RevenueKpiResponse> {
+  const key = revenueKpiCacheKey(includeFirstTopupCategories, startDate, endDate);
+  const now = Date.now();
+  const cached = revenueKpiCache.get(key);
+  if (cached) {
+    if (cached.expiresAt > now) {
+      revenueKpiCache.delete(key);
+      revenueKpiCache.set(key, cached);
+      return cached.value;
+    }
+    revenueKpiCache.delete(key);
+  }
+
+  const pending = revenueKpiInFlight.get(key);
+  if (pending) return pending;
+
+  const generation = revenueKpiCacheGeneration;
+  const requestHolder: { current?: Promise<RevenueKpiResponse> } = {};
+  const request = (async () => {
+    try {
+      const value = await getRevenueKpiData(includeFirstTopupCategories, startDate, endDate);
+      if (generation === revenueKpiCacheGeneration) {
+        if (revenueKpiCache.size >= REVENUE_KPI_CACHE_MAX_ENTRIES) {
+          revenueKpiCache.delete(key);
+          while (revenueKpiCache.size >= REVENUE_KPI_CACHE_MAX_ENTRIES) {
+            const oldestKey = revenueKpiCache.keys().next().value;
+            if (oldestKey === undefined) break;
+            revenueKpiCache.delete(oldestKey);
+          }
+        }
+        revenueKpiCache.set(key, {
+          value,
+          expiresAt: Date.now() + REVENUE_KPI_CACHE_TTL_MS,
+        });
+      }
+      return value;
+    } finally {
+      if (revenueKpiInFlight.get(key) === requestHolder.current) {
+        revenueKpiInFlight.delete(key);
+      }
+    }
+  })();
+
+  requestHolder.current = request;
+  revenueKpiInFlight.set(key, request);
+  return request;
+}
+
+/** Clears the cached daily revenue KPI data (or one specific entry). */
+export function invalidateRevenueKpiCache(
+  includeFirstTopupCategories?: boolean,
+  startDate?: string,
+  endDate?: string
+): void {
+  if (
+    includeFirstTopupCategories !== undefined &&
+    startDate !== undefined &&
+    endDate !== undefined
+  ) {
+    const key = revenueKpiCacheKey(includeFirstTopupCategories, startDate, endDate);
+    revenueKpiCache.delete(key);
+    revenueKpiInFlight.delete(key);
+    revenueKpiCacheGeneration += 1;
+    return;
+  }
+  revenueKpiCache.clear();
+  revenueKpiInFlight.clear();
+  revenueKpiCacheGeneration += 1;
 }

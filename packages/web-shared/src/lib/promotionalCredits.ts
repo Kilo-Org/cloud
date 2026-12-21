@@ -3,9 +3,9 @@ import { captureException } from '@sentry/nextjs';
 import { getCustomerInfo } from './customerInfo';
 import type { User, Organization } from '@kilocode/db/schema';
 import { credit_transactions, kilocode_users, organizations } from '@kilocode/db/schema';
-import { and, count, eq, sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { createAuditLog } from './organizations/organization-audit-logs';
-import { promoCreditCategoriesByKey } from './promoCreditCategories';
+import { getPromoCreditCategory } from './promoCreditCategories';
 import PostHogClient from '@kilocode/web-shared/lib/posthog';
 import type { PromoCreditCategoryConfig } from './PromoCreditCategoryConfig';
 import { toMicrodollars } from '@kilocode/web-shared/lib/microdollars';
@@ -66,19 +66,80 @@ export const GRANT_MSG_CAP_REACHED = 'reached its redemption limit';
 export const GRANT_MSG_UNEXPECTED_FAILURE =
   'The promotional credit could not be applied. Please try again later.';
 
-async function getTotalRedemptions(dbOrTx: DbOrTx, promoCreditCategory: string): Promise<number> {
+/**
+ * Bounded existence check: stops scanning as soon as the cap-th row is found
+ * instead of counting every row for the category.
+ */
+async function hasReachedRedemptionCap(
+  dbOrTx: DbOrTx,
+  promoCreditCategory: string,
+  cap: number
+): Promise<boolean> {
+  if (cap <= 0) return true;
   const result = await dbOrTx
-    .select({ count: count() })
+    .select({ one: sql<number>`1` })
     .from(credit_transactions)
-    .where(eq(credit_transactions.credit_category, promoCreditCategory));
+    .where(eq(credit_transactions.credit_category, promoCreditCategory))
+    .limit(1)
+    .offset(cap - 1);
 
-  return result[0]?.count || 0;
+  return result.length > 0;
 }
 
-type EmailProcessResult = {
-  success: boolean;
-  message: string;
-};
+const PROMO_CAP_CACHE_MAX_ENTRIES = 1000;
+const PROMO_CAP_CACHE_TTL_MS = 60_000;
+
+type PromoCapCacheEntry = { cap: number; expiresAt: number };
+
+/**
+ * Remembers categories whose redemption cap is exhausted so self-managed grant
+ * attempts can reject without opening a transaction or taking the advisory
+ * lock. Bounded by entry count and TTL; callers must invalidate when a
+ * campaign's cap is changed.
+ */
+const promoCapExhaustedCache = new Map<string, PromoCapCacheEntry>();
+
+export function invalidatePromoCapCache(promoCreditCategory?: string): void {
+  if (promoCreditCategory === undefined) {
+    promoCapExhaustedCache.clear();
+    return;
+  }
+  promoCapExhaustedCache.delete(promoCreditCategory);
+}
+
+function isPromoCapCachedExhausted(promoCreditCategory: string, cap: number): boolean {
+  const entry = promoCapExhaustedCache.get(promoCreditCategory);
+  if (!entry) return false;
+  if (entry.expiresAt <= Date.now()) {
+    promoCapExhaustedCache.delete(promoCreditCategory);
+    return false;
+  }
+  // A raised cap above the cached exhausted cap requires a fresh DB check.
+  return entry.cap >= cap;
+}
+
+function cachePromoCapExhausted(promoCreditCategory: string, cap: number): void {
+  const now = Date.now();
+  for (const [key, entry] of promoCapExhaustedCache) {
+    if (entry.expiresAt <= now) promoCapExhaustedCache.delete(key);
+  }
+  if (!promoCapExhaustedCache.has(promoCreditCategory)) {
+    while (promoCapExhaustedCache.size >= PROMO_CAP_CACHE_MAX_ENTRIES) {
+      const oldest = promoCapExhaustedCache.keys().next().value;
+      if (oldest === undefined) break;
+      promoCapExhaustedCache.delete(oldest);
+    }
+  }
+  promoCapExhaustedCache.set(promoCreditCategory, {
+    cap,
+    expiresAt: now + PROMO_CAP_CACHE_TTL_MS,
+  });
+}
+
+type SelfServiceRedemptionResult = CustomResult<
+  { message: string; creditAmount: number; expiryDate?: string },
+  { message: string }
+>;
 
 /**
  * Kill switch for every user-typed promo code. While false, a redeem attempt
@@ -93,17 +154,29 @@ export const SELF_SERVICE_PROMO_REDEMPTION_DISABLED_MESSAGE =
 export async function redeemSelfServicePromoCode(
   user: User,
   credit_category: string
-): Promise<EmailProcessResult> {
+): Promise<SelfServiceRedemptionResult> {
   if (!selfServicePromoRedemptionEnabled) {
     return {
       success: false,
       message: SELF_SERVICE_PROMO_REDEMPTION_DISABLED_MESSAGE,
     };
   }
-  return await grantCreditForCategory(user, {
-    credit_category,
-    counts_as_selfservice: true,
-  });
+  const promotion = await getPromoCreditCategory(credit_category);
+  if (!promotion) {
+    return { success: false, message: `Category ${credit_category} not found` };
+  }
+  const result = await grantCreditForCategoryConfig(
+    { user, organization: null },
+    { credit_category, counts_as_selfservice: true },
+    promotion
+  );
+  if (!result.success) return result;
+  return {
+    success: true,
+    message: result.message,
+    creditAmount: result.amount_usd,
+    expiryDate: promotion.credit_expiry_date?.toISOString(),
+  };
 }
 
 export function grantCreditForCategory(
@@ -117,7 +190,7 @@ export async function grantEntityCreditForCategory(
   entity: CreditEntity,
   options: GrantCreditOptions
 ): Promise<GrantCreditResult> {
-  const promotion = promoCreditCategoriesByKey.get(options.credit_category);
+  const promotion = await getPromoCreditCategory(options.credit_category);
 
   if (!promotion) {
     return {
@@ -150,6 +223,22 @@ export async function grantCreditForCategoryConfig(
     };
   }
 
+  const promoCap = promotion.total_redemptions_allowed;
+  const capped = typeof promoCap === 'number';
+  if (capped && promoCap <= 0) {
+    return {
+      success: false,
+      message: `This promotional code ${GRANT_MSG_CAP_REACHED}`,
+    };
+  }
+  const useCapCache = !options.dbOrTx;
+  if (capped && useCapCache && isPromoCapCachedExhausted(promotion.credit_category, promoCap)) {
+    return {
+      success: false,
+      message: `This promotional code ${GRANT_MSG_CAP_REACHED}`,
+    };
+  }
+
   try {
     if (promotion.organization_requirement) {
       if (entity.organization == null)
@@ -178,7 +267,6 @@ export async function grantCreditForCategoryConfig(
       if (!requirementCheck.success) return { success: false, message: requirementCheck.error };
     }
 
-    const capped = typeof promotion.total_redemptions_allowed === 'number';
     if (options.dbOrTx) {
       if (capped) {
         await takePromoCapLock(options.dbOrTx, promotion.credit_category);
@@ -191,12 +279,16 @@ export async function grantCreditForCategoryConfig(
         amount_usd,
       });
     }
-    return await db.transaction(async tx => {
+    const result = await db.transaction(async tx => {
       if (capped) {
         await takePromoCapLock(tx, promotion.credit_category);
       }
       return await executeGrant({ entity, options, promotion, dbOrTx: tx, amount_usd });
     });
+    if (capped && !result.success && result.message.includes(GRANT_MSG_CAP_REACHED)) {
+      cachePromoCapExhausted(promotion.credit_category, promoCap);
+    }
+    return result;
   } catch (error: unknown) {
     captureException(error, {
       tags: { source: 'promotional_credits_grant' },
@@ -243,11 +335,15 @@ async function executeGrant({
   const organization_id = entity.organization?.id;
 
   if (typeof promotion.total_redemptions_allowed === 'number') {
-    // The count is read on the granting transaction. A failing count query
-    // means the limit cannot be verified, so no credit is issued.
-    let totalRedemptions: number;
+    // The cap check is read on the granting transaction. A failing check
+    // query means the limit cannot be verified, so no credit is issued.
+    let reachedCap: boolean;
     try {
-      totalRedemptions = await getTotalRedemptions(dbOrTx, promotion.credit_category);
+      reachedCap = await hasReachedRedemptionCap(
+        dbOrTx,
+        promotion.credit_category,
+        promotion.total_redemptions_allowed
+      );
     } catch (error) {
       captureException(error, {
         tags: { source: 'promotional_credits_redemption_count' },
@@ -255,7 +351,7 @@ async function executeGrant({
       });
       return { success: false, message: 'Failed to apply promotional credit' };
     }
-    if (totalRedemptions >= promotion.total_redemptions_allowed) {
+    if (reachedCap) {
       return {
         success: false,
         message: `This promotional code ${GRANT_MSG_CAP_REACHED}`,
@@ -358,6 +454,7 @@ async function executeGrant({
       actor_id: user.id,
       actor_email: user.google_user_email,
       actor_name: user.google_user_name,
+      details: { id: 'funds.granted', amount: amount_usd },
       organization_id: organization_id,
       message: `Granted $${amount_usd} promotional credit: ${description}`,
       tx: dbOrTx,
@@ -399,23 +496,6 @@ async function executeGrant({
     amount_usd,
     credit_transaction_id: new_credit_transaction_id,
   });
-}
-
-/**
- * Check if a user has received a promotional credit category
- */
-export async function hasReceivedPromotion(userId: string, promoId: string): Promise<boolean> {
-  const result = await db
-    .select({ id: credit_transactions.id })
-    .from(credit_transactions)
-    .where(
-      and(
-        eq(credit_transactions.kilo_user_id, userId),
-        eq(credit_transactions.credit_category, promoId)
-      )
-    )
-    .limit(1);
-  return result.length > 0;
 }
 
 const computeExpiryDateFromHours = (expiry_hours: number | undefined) =>

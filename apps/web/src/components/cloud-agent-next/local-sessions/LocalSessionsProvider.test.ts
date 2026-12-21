@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { createRequire } from 'node:module';
+import { TRPCClientError } from '@trpc/client';
+import { NETWORK_SECRET_STORE_REJECTION_MESSAGES } from '@kilocode/worker-utils/network-secrets';
+import { generateKiloSessionId } from '@kilocode/session-ingest-contracts';
 import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { generateKiloSessionId } from '@kilocode/session-ingest-contracts';
+import { LocalChatFailure } from './LocalChatFailure';
 import {
   LocalSessionsProvider,
   useLocalSessions,
@@ -25,6 +28,7 @@ const draft: LocalSessionDraft = {
       prompt: 'Fix this',
       mode: 'code',
       model: 'test/model',
+      initialMessageId: 'message-1',
       attachments: { path: 'message-1', files: ['notes.txt'] },
     },
   },
@@ -38,8 +42,32 @@ function Probe() {
   return null;
 }
 
+function FailureBanner() {
+  const { localSessions } = useLocalSessions();
+  const failed = localSessions.find(session => session.sync.state === 'failed');
+  if (!failed) return null;
+  return createElement(LocalChatFailure, {
+    session: failed,
+    onRetry: () => {},
+    onDiscard: () => {},
+  });
+}
+
+function serverRefusal(code: 'BAD_REQUEST' | 'INTERNAL_SERVER_ERROR', message: string) {
+  return new TRPCClientError(message, {
+    result: {
+      error: {
+        code: code === 'BAD_REQUEST' ? -32600 : -32603,
+        message,
+        data: { code },
+      },
+    },
+  });
+}
+
 describe('LocalSessionsProvider discard ownership', () => {
   let root: Root;
+  let container: HTMLElement;
   let previous: Record<string, unknown>;
   const onDiscard = jest.fn<(session: Parameters<SendLocalSession>[0]) => void>();
   const onAdopted = jest.fn();
@@ -74,8 +102,9 @@ describe('LocalSessionsProvider discard ownership', () => {
         .IS_REACT_ACT_ENVIRONMENT,
     };
     Object.assign(globalThis, { React, window, document, IS_REACT_ACT_ENVIRONMENT: true });
-    const container = document.getElementById('root');
-    if (!container) throw new Error('Missing root');
+    const rootElement = document.getElementById('root');
+    if (!rootElement) throw new Error('Missing root');
+    container = rootElement;
     root = createRoot(container);
   });
 
@@ -93,7 +122,12 @@ describe('LocalSessionsProvider discard ownership', () => {
           send,
           onAdopted,
           onDiscard,
-          children: createElement(Probe),
+          children: createElement(
+            React.Fragment,
+            null,
+            createElement(Probe),
+            createElement(FailureBanner)
+          ),
         })
       );
     });
@@ -164,8 +198,43 @@ describe('LocalSessionsProvider discard ownership', () => {
     });
 
     expect(send).toHaveBeenCalledTimes(2);
-    expect(send.mock.calls[1]?.[0].request).toEqual(draft.request);
+    const retried = send.mock.calls[1]?.[0];
+    if (retried?.request.kind !== 'new-session' || draft.request.kind !== 'new-session') {
+      throw new Error('Retry did not send a request');
+    }
+    expect(retried.request).toEqual({
+      ...draft.request,
+      input: { ...draft.request.input, initialMessageId: expect.any(String) },
+    });
     expect(onDiscard).not.toHaveBeenCalled();
+  });
+
+  it('renews the initial message id when a definite failure retries as a new session attempt', async () => {
+    const send = jest
+      .fn<SendLocalSession>()
+      .mockRejectedValueOnce(definitiveError)
+      .mockImplementation(() => new Promise(() => {}));
+    mount(send);
+    const id = await create();
+
+    let retriedId = '';
+    act(() => {
+      retriedId = sessions.retryLocalSession(id) ?? '';
+    });
+
+    expect(retriedId).not.toBe(id);
+    expect(send).toHaveBeenCalledTimes(2);
+    const initial = send.mock.calls[0]?.[0];
+    const retried = send.mock.calls[1]?.[0];
+    if (initial?.request.kind !== 'new-session' || retried?.request.kind !== 'new-session') {
+      throw new Error('Retry did not send a request');
+    }
+    expect(initial.request.input.initialMessageId).toBe('message-1');
+    expect(retried.kiloSessionId).toBe(retriedId);
+    expect(retried.operationKey).not.toBe(initial.operationKey);
+    expect(retried.request.input.initialMessageId).toEqual(expect.any(String));
+    expect(retried.request.input.initialMessageId).not.toBe('message-1');
+    expect(retried.firstMessage?.id).toBe(retried.request.input.initialMessageId);
   });
 
   it('retains uncertainty after an ambiguous attempt is retried and fails definitively', async () => {
@@ -183,6 +252,10 @@ describe('LocalSessionsProvider discard ownership', () => {
       state: 'failed',
       retrySameAttempt: false,
     });
+    const retried = send.mock.calls[1]?.[0];
+    if (retried?.request.kind !== 'new-session') throw new Error('Retry did not send a request');
+    expect(retried.request.input.initialMessageId).toBe('message-1');
+    expect(retried.firstMessage?.id).toBe('message-1');
     act(() => sessions.discardLocalSession(id));
 
     expect(onDiscard).not.toHaveBeenCalled();
@@ -269,5 +342,58 @@ describe('LocalSessionsProvider discard ownership', () => {
 
     expect(onDiscard).not.toHaveBeenCalled();
     if (kind === 'adopted-id') expect(onAdopted).toHaveBeenCalledWith(id, 'ses_server');
+  });
+
+  it('shows the stored-secret refusal sentence in the failed banner', async () => {
+    mount(async () => {
+      throw serverRefusal('BAD_REQUEST', NETWORK_SECRET_STORE_REJECTION_MESSAGES.stored_by_kilo);
+    });
+    await create();
+
+    const alert = container.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain('This session was not created.');
+    expect(alert?.textContent).toContain(NETWORK_SECRET_STORE_REJECTION_MESSAGES.stored_by_kilo);
+    expect(alert?.textContent).not.toContain('Something went wrong. Please retry in a moment.');
+    expect([...container.querySelectorAll('button')].map(button => button.textContent)).toEqual([
+      'Retry',
+      'Discard',
+    ]);
+  });
+
+  it('keeps the generic copy for a refusal whose text is not safe to show', async () => {
+    mount(async () => {
+      throw serverRefusal('BAD_REQUEST', 'Session not found');
+    });
+    await create();
+
+    const alert = container.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain('This session was not created.');
+    expect(alert?.textContent).toContain('Something went wrong. Please retry in a moment.');
+    expect(alert?.textContent).not.toContain('Session not found');
+  });
+
+  it('loads a stored failure written before the reason existed', async () => {
+    const id = generateKiloSessionId();
+    writeStoredLocalSessions('test', [
+      {
+        ...draft,
+        kiloSessionId: id,
+        operationKey: '00000000-0000-4000-8000-000000000002',
+        createdAt: '2026-11-01T12:00:00.000Z',
+        sync: {
+          state: 'failed',
+          message: 'Connection failed. Please retry in a moment.',
+          retrySameAttempt: true,
+          billingFailure: null,
+        },
+      },
+    ]);
+    mount(() => new Promise(() => {}));
+    await act(async () => {});
+
+    expect(sessions.localSessions[0]?.kiloSessionId).toBe(id);
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      'Connection failed. Please retry in a moment.'
+    );
   });
 });

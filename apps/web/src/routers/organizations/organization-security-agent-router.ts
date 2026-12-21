@@ -1,3 +1,4 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import {
   organizationMemberProcedure,
@@ -36,65 +37,95 @@ const handlers = createSecurityAgentHandlers<{ organizationId: string }>({
 
 export const organizationSecurityAgentRouter = createTRPCRouter({
   trackUiInteraction: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.securityAgentWrite })
     .input(OrganizationIdInputSchema.merge(handlers.trackUiInteraction.inputSchema))
     .mutation(handlers.trackUiInteraction.handler),
-  getPermissionStatus: organizationMemberProcedure.query(handlers.getPermissionStatus),
-  getConfig: organizationMemberProcedure.query(handlers.getConfig),
+  getPermissionStatus: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.securityAgentRead })
+    .query(handlers.getPermissionStatus),
+  getConfig: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.securityAgentRead })
+    .query(handlers.getConfig),
   saveConfig: organizationBillingMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.securityAgentWrite })
     .input(OrganizationIdInputSchema.merge(handlers.saveConfig.inputSchema))
     .mutation(handlers.saveConfig.handler),
   setEnabled: organizationBillingMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.securityAgentWrite })
     .input(OrganizationIdInputSchema.merge(handlers.setEnabled.inputSchema))
     .mutation(handlers.setEnabled.handler),
-  getRepositories: organizationMemberProcedure.query(handlers.getRepositories),
+  getRepositories: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.securityAgentRead })
+    .query(handlers.getRepositories),
   listFindings: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.securityAgentRead })
     .input(OrganizationIdInputSchema.merge(handlers.listFindings.inputSchema))
     .query(handlers.listFindings.handler),
   getFinding: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.securityAgentRead })
     .input(OrganizationIdInputSchema.merge(handlers.getFinding.inputSchema))
     .query(handlers.getFinding.handler),
-  getStats: organizationMemberProcedure.query(handlers.getStats),
+  getStats: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.securityAgentRead })
+    .query(handlers.getStats),
   getDashboardStats: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.securityAgentRead })
     .input(OrganizationIdInputSchema.merge(handlers.getDashboardStats.inputSchema))
     .query(handlers.getDashboardStats.handler),
   getLastSyncTime: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.securityAgentRead })
     .input(OrganizationIdInputSchema.merge(handlers.getLastSyncTime.inputSchema))
     .query(handlers.getLastSyncTime.handler),
   triggerSync: organizationMemberMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.securityAgentWrite })
     .input(OrganizationIdInputSchema.merge(handlers.triggerSync.inputSchema))
     .mutation(handlers.triggerSync.handler),
   dismissFinding: organizationBillingMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.securityAgentWrite })
     .input(OrganizationIdInputSchema.merge(handlers.dismissFinding.inputSchema))
     .mutation(handlers.dismissFinding.handler),
   startAnalysis: organizationMemberMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.securityAgentWrite })
     .input(OrganizationIdInputSchema.merge(handlers.startAnalysis.inputSchema))
     .mutation(handlers.startAnalysis.handler),
   startRemediation: organizationMemberMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.securityAgentWrite })
     .input(OrganizationIdInputSchema.merge(handlers.startRemediation.inputSchema))
     .mutation(handlers.startRemediation.handler),
   retryRemediation: organizationMemberMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.securityAgentWrite })
     .input(OrganizationIdInputSchema.merge(handlers.retryRemediation.inputSchema))
     .mutation(handlers.retryRemediation.handler),
   cancelRemediation: organizationMemberMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.securityAgentWrite })
     .input(OrganizationIdInputSchema.merge(handlers.cancelRemediation.inputSchema))
     .mutation(handlers.cancelRemediation.handler),
   getAnalysis: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.securityAgentRead })
     .input(OrganizationIdInputSchema.merge(handlers.getAnalysis.inputSchema))
     .query(handlers.getAnalysis.handler),
   getCommandStatus: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.securityAgentRead })
     .input(OrganizationIdInputSchema.merge(handlers.getCommandStatus.inputSchema))
     .query(handlers.getCommandStatus.handler),
   getCommandStatuses: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.securityAgentRead })
     .input(OrganizationIdInputSchema.merge(handlers.getCommandStatuses.inputSchema))
     .query(handlers.getCommandStatuses.handler),
-  listActiveCommands: organizationMemberProcedure.query(handlers.listActiveCommands),
-  getOrphanedRepositories: organizationMemberProcedure.query(handlers.getOrphanedRepositories),
+  listActiveCommands: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.securityAgentRead })
+    .query(handlers.listActiveCommands),
+  getOrphanedRepositories: organizationMemberProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.securityAgentRead })
+    .query(handlers.getOrphanedRepositories),
   deleteFindingsByRepository: organizationBillingMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.securityAgentWrite })
     .input(OrganizationIdInputSchema.merge(handlers.deleteFindingsByRepository.inputSchema))
     .mutation(handlers.deleteFindingsByRepository.handler),
   getAutoDismissEligible: organizationMemberProcedure.query(handlers.getAutoDismissEligible),
   autoDismissEligible: organizationBillingMutationProcedure.mutation(handlers.autoDismissEligible),
   getAuditReport: organizationBillingProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.securityAgentRead })
     .input(OrganizationIdInputSchema.merge(handlers.getAuditReport.inputSchema))
     .query(handlers.getAuditReport.handler),
 });

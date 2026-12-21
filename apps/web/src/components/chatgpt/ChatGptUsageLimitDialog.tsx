@@ -23,6 +23,8 @@ export const USAGE_LIMIT_TITLE = 'ChatGPT usage limit reached';
 export const USAGE_LIMIT_DESCRIPTION = 'Review your usage settings in ChatGPT.';
 export const MANAGE_USAGE_LABEL = 'Manage usage';
 export const BUY_CREDITS_LABEL = 'Buy Kilo credits instead';
+export const CREDITS_FALLBACK_NOTE =
+  'Requests continue on Kilo credits only when "Fall back to Kilo credits" is turned on in the BYOK settings.';
 const CREDITS_PATH = '/credits';
 const BUSINESS_USAGE_LIMIT_DESCRIPTION =
   "You've reached your workspace's limit for using your ChatGPT plan in other apps. Copy a message below to ask your workspace admin for increased usage limits.";
@@ -87,6 +89,7 @@ export function ChatGptUsageLimitContent({ code }: { code: string | null }) {
             <Button asChild variant="ghost" className="w-full">
               <Link href={CREDITS_PATH}>{BUY_CREDITS_LABEL}</Link>
             </Button>
+            <p className="text-muted-foreground text-center text-sm">{CREDITS_FALLBACK_NOTE}</p>
           </>
         )}
       </DialogFooter>

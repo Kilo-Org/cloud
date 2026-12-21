@@ -1,8 +1,7 @@
+import type { CloudflareContainersInstance } from '@kilocode/worker-utils/sandbox-allocation';
 export const CODE_REVIEW_CONTAINERS_INSTANCE = 'code-review' as const;
-
 export type ContainerInstanceSize =
-  | 'standard-3'
-  | 'standard-4'
+  | CloudflareContainersInstance
   | typeof CODE_REVIEW_CONTAINERS_INSTANCE;
 
 export type ContainerInstanceResources = {

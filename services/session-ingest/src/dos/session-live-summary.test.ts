@@ -1,8 +1,10 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { sdkAssistantErrorSchema } from '@kilocode/session-ingest-contracts';
 import {
   applySessionLiveSummaryStatus,
   decideLiveSummaryPersist,
   EMPTY_SESSION_LIVE_SUMMARY_STATE,
+  failureKindForToolPart,
   foldSessionLiveSummary,
   sessionLiveSummaryChanged,
   type SessionLiveBatchItem,
@@ -83,6 +85,14 @@ describe('foldSessionLiveSummary', () => {
       verb: 'searching',
       target: 'c',
     });
+    expect(run([part('list', 'running', { filePath: '/a/b/dir.ts' })]).step).toEqual({
+      verb: 'searching',
+      target: 'dir.ts',
+    });
+    expect(run([part('list', 'running', { file_path: 'x/y/z.md' })]).step).toEqual({
+      verb: 'searching',
+      target: 'z.md',
+    });
     expect(run([part('codesearch', 'running', { query: 'how does it work' })]).step?.verb).toBe(
       'searching'
     );
@@ -92,6 +102,16 @@ describe('foldSessionLiveSummary', () => {
     expect(
       run([part('webfetch', 'running', { url: 'https://docs.example.com/a/b' })]).step
     ).toEqual({ verb: 'searching', target: 'docs.example.com' });
+  });
+
+  it('maps a web fetch to its host, keeping a port and falling back to the text', () => {
+    expect(
+      run([part('webfetch', 'running', { url: ' https://localhost:8080/a/b?q=1#top ' })]).step
+    ).toEqual({ verb: 'searching', target: 'localhost:8080' });
+    expect(run([part('web_fetch', 'running', { url: 'docs.example.com/a' })]).step).toEqual({
+      verb: 'searching',
+      target: 'docs.example.com/a',
+    });
   });
 
   it('maps unknown tools to other with no target', () => {
@@ -132,6 +152,88 @@ describe('foldSessionLiveSummary', () => {
     expect(run([{ type: 'part', data: { type: 'reasoning' } }], 'idle').step).toBeNull();
   });
 
+  it('shows thinking when the same batch reports a busy status', () => {
+    const state = run(
+      [
+        { type: 'session_status', data: { status: 'busy' } },
+        { type: 'part', data: { type: 'reasoning' } },
+      ],
+      null
+    );
+    expect(state.step).toEqual({ verb: 'thinking', target: null });
+  });
+
+  it('prefers the caller status over a status item in the same batch', () => {
+    const reasoning = run(
+      [
+        { type: 'session_status', data: { status: 'busy' } },
+        { type: 'part', data: { type: 'reasoning' } },
+      ],
+      'idle'
+    );
+    expect(reasoning.step).toBeNull();
+    const failed = { ...EMPTY_SESSION_LIVE_SUMMARY_STATE, failure: { kind: 'provider' as const } };
+    const next = foldSessionLiveSummary(
+      failed,
+      [{ type: 'session_status', data: { status: 'busy' } }],
+      'idle'
+    );
+    expect(next.failure).toEqual({ kind: 'provider' });
+  });
+
+  it('reads a tool input record without copying or enumerating it', () => {
+    const touches: string[] = [];
+    const input = new Proxy(
+      { command: 'ls' },
+      {
+        get(target, key, receiver) {
+          touches.push(`get:${String(key)}`);
+          return Reflect.get(target, key, receiver);
+        },
+        has(target, key) {
+          touches.push(`has:${String(key)}`);
+          return Reflect.has(target, key);
+        },
+        ownKeys(target) {
+          touches.push('ownKeys');
+          return Reflect.ownKeys(target);
+        },
+      }
+    );
+    const state = run([
+      { type: 'part', data: { type: 'tool', tool: 'task', state: { status: 'running', input } } },
+    ]);
+    expect(state.step).toEqual({ verb: 'other', target: null });
+    expect(touches).toEqual([]);
+  });
+
+  it('sums diff entries without probing or cloning them', () => {
+    const touches: string[] = [];
+    const entry = new Proxy(
+      { file: 'a.ts', additions: 2, deletions: 1 },
+      {
+        has(target, key) {
+          touches.push(`has:${String(key)}`);
+          return Reflect.has(target, key);
+        },
+        ownKeys(target) {
+          touches.push('ownKeys');
+          return Reflect.ownKeys(target);
+        },
+        getOwnPropertyDescriptor(target, key) {
+          touches.push(`descriptor:${String(key)}`);
+          return Reflect.getOwnPropertyDescriptor(target, key);
+        },
+      }
+    );
+    expect(run([{ type: 'session_diff', data: [entry] }]).changes).toEqual({
+      files: 1,
+      added: 2,
+      removed: 1,
+    });
+    expect(touches).toEqual([]);
+  });
+
   it('never uses text part content', () => {
     const state = run([{ type: 'part', data: { type: 'text', text: 'secret prompt' } }]);
     expect(JSON.stringify(state)).not.toContain('secret prompt');
@@ -152,11 +254,59 @@ describe('foldSessionLiveSummary', () => {
     expect(state.plan).toEqual({ done: 1, total: 3, current: 'second' });
   });
 
+  it('counts a todo with an unknown status as an outstanding step', () => {
+    const state = run([
+      part('todowrite', 'running', {
+        todos: [
+          { content: 'one', status: 'completed' },
+          { content: 'two', status: 'in_progress' },
+          { content: 'queued', status: 'queued' },
+        ],
+      }),
+    ]);
+    expect(state.plan).toEqual({ done: 1, total: 3, current: 'two' });
+  });
+
+  it('keeps a plan of only unknown statuses and marks none done or current', () => {
+    const state = run([
+      part('todowrite', 'running', {
+        todos: [
+          { content: 'a', status: 'complete' },
+          { content: 'b', status: 'done' },
+        ],
+      }),
+    ]);
+    expect(state.plan).toEqual({ done: 0, total: 2, current: null });
+  });
+
   it('drops the plan when every todo is cancelled', () => {
     const state = run([
       part('todowrite', 'running', { todos: [{ content: 'never', status: 'cancelled' }] }),
     ]);
     expect(state.plan).toBeNull();
+  });
+
+  it('builds the plan from a completed todowrite part', () => {
+    expect(
+      run([part('todowrite', 'completed', { todos: [{ content: 'done', status: 'completed' }] })])
+    ).toEqual({
+      step: null,
+      plan: { done: 1, total: 1, current: null },
+      changes: null,
+      failure: null,
+    });
+  });
+
+  it('reads a tool part that omits its input', () => {
+    expect(
+      run(
+        [{ type: 'part', data: { type: 'tool', tool: 'bash', state: { status: 'running' } } }],
+        'busy'
+      ).step
+    ).toEqual({ verb: 'running', target: null });
+    expect(failureKindForToolPart({ type: 'tool', tool: 'bash', state: { status: 'error' } })).toBe(
+      'tool'
+    );
   });
 
   it('sums the session diff snapshot', () => {
@@ -180,6 +330,20 @@ describe('foldSessionLiveSummary', () => {
     });
   });
 
+  it('treats omitted diff counts as zero and clamps negative counts', () => {
+    const state = run([
+      {
+        type: 'session_diff',
+        data: [
+          { file: 'a.ts' },
+          { file: 'b.ts', additions: -3, deletions: -2 },
+          { file: 'c.ts', additions: 4, deletions: -1 },
+        ],
+      },
+    ]);
+    expect(state.changes).toEqual({ files: 3, added: 4, removed: 0 });
+  });
+
   it('maps assistant errors to failure kinds', () => {
     const message = (error: Record<string, unknown>): SessionLiveBatchItem => ({
       type: 'message',
@@ -200,6 +364,70 @@ describe('foldSessionLiveSummary', () => {
     });
   });
 
+  it('ignores malformed message items and non-assistant errors', () => {
+    for (const data of [null, 'message', [], {}]) {
+      expect(run([{ type: 'message', data }], null).failure).toBeNull();
+    }
+    const parse = vi.spyOn(sdkAssistantErrorSchema, 'safeParse');
+    try {
+      expect(
+        run(
+          [
+            {
+              type: 'message',
+              data: {
+                role: 'user',
+                error: { name: 'APIError', data: { message: 'x', isRetryable: true } },
+              },
+            },
+          ],
+          null
+        ).failure
+      ).toBeNull();
+      expect(parse).not.toHaveBeenCalled();
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it('reads a message without enumerating or cloning it', () => {
+    const touches: string[] = [];
+    const message = new Proxy(
+      {
+        role: 'assistant',
+        error: { name: 'APIError', data: { message: 'x', isRetryable: true } },
+      },
+      {
+        has(target, key) {
+          touches.push(`has:${String(key)}`);
+          return Reflect.has(target, key);
+        },
+        ownKeys(target) {
+          touches.push('ownKeys');
+          return Reflect.ownKeys(target);
+        },
+        getOwnPropertyDescriptor(target, key) {
+          touches.push(`descriptor:${String(key)}`);
+          return Reflect.getOwnPropertyDescriptor(target, key);
+        },
+      }
+    );
+    expect(run([{ type: 'message', data: message }], null).failure).toEqual({
+      kind: 'provider',
+    });
+    expect(touches).toEqual([]);
+  });
+
+  it('ignores an invalid assistant error payload', () => {
+    expect(
+      run([{ type: 'message', data: { role: 'assistant', error: { name: 'APIError' } } }], null)
+        .failure
+    ).toBeNull();
+    expect(
+      run([{ type: 'message', data: { role: 'assistant', error: 'boom' } }], null).failure
+    ).toBeNull();
+  });
+
   it('maps session_close reasons to failure kinds', () => {
     expect(run([{ type: 'session_close', data: { reason: 'error' } }], null).failure).toEqual({
       kind: 'other',
@@ -209,12 +437,35 @@ describe('foldSessionLiveSummary', () => {
         kind: 'cancelled',
       }
     );
+    // A queued follow-up handoff is not a stop, so it shows no failure.
+    expect(
+      run([{ type: 'session_close', data: { reason: 'superseded' } }], null).failure
+    ).toBeNull();
+  });
+
+  it('keeps a tool failure when a completed close follows it', () => {
+    const state = run(
+      [
+        part('bash', 'error', { command: 'false' }),
+        { type: 'session_close', data: { reason: 'completed' } },
+        { type: 'session_status', data: { status: 'idle' } },
+      ],
+      null
+    );
+    expect(applySessionLiveSummaryStatus(state, 'idle').failure).toEqual({ kind: 'tool' });
   });
 
   it('reads an errored tool part as a tool failure', () => {
     const state = run([part('bash', 'error', { command: 'false' })], null);
     expect(state.failure).toEqual({ kind: 'tool' });
     expect(state.step).toBeNull();
+  });
+
+  it('reports only an errored tool part as a tool failure', () => {
+    for (const status of ['pending', 'running', 'completed']) {
+      expect(failureKindForToolPart(part('bash', status, {}).data)).toBeNull();
+    }
+    expect(failureKindForToolPart(part('bash', 'error', {}).data)).toBe('tool');
   });
 
   it('clears the failure when the batch reports a new turn', () => {
@@ -245,6 +496,56 @@ describe('foldSessionLiveSummary', () => {
     expect(next.failure).toEqual({ kind: 'other' });
   });
 
+  it('clears the prior failure when the batch reports a busy status', () => {
+    const failed = { ...EMPTY_SESSION_LIVE_SUMMARY_STATE, failure: { kind: 'provider' as const } };
+    const next = foldSessionLiveSummary(
+      failed,
+      [{ type: 'session_status', data: { status: 'busy' } }],
+      null
+    );
+    expect(next.failure).toBeNull();
+  });
+
+  it('handles a batch item only under its own type', () => {
+    const messageFields = {
+      type: 'text',
+      role: 'assistant',
+      error: { name: 'APIError', data: { message: 'x', isRetryable: true } },
+    };
+    expect(run([{ type: 'part', data: messageFields }], null).failure).toBeNull();
+    expect(
+      run([{ type: 'session_status', data: { status: 'idle', reason: 'error' } }], 'idle').failure
+    ).toBeNull();
+    const failed = { ...EMPTY_SESSION_LIVE_SUMMARY_STATE, failure: { kind: 'provider' as const } };
+    const decoyDiff = Object.assign([{ file: 'a.ts' }], { status: 'busy', reason: 'error' });
+    expect(
+      foldSessionLiveSummary(failed, [{ type: 'session_diff', data: decoyDiff }], null).failure
+    ).toEqual({ kind: 'provider' });
+  });
+
+  it('keeps the other summary fields when a batch carries a part or message', () => {
+    const active = {
+      step: { verb: 'reading' as const, target: 'notes.txt' },
+      plan: { done: 1, total: 2, current: 'two' },
+      changes: { files: 2, added: 3, removed: 1 },
+      failure: { kind: 'tool' as const },
+    };
+    expect(
+      foldSessionLiveSummary(active, [part('bash', 'running', { command: 'ls' })], null)
+    ).toEqual({
+      step: { verb: 'running', target: 'ls' },
+      plan: active.plan,
+      changes: active.changes,
+      failure: active.failure,
+    });
+    expect(
+      foldSessionLiveSummary(active, [{ type: 'part', data: { type: 'text', text: 'x' } }], null)
+    ).toEqual(active);
+    expect(
+      foldSessionLiveSummary(active, [{ type: 'message', data: { role: 'user' } }], null)
+    ).toEqual(active);
+  });
+
   it('applies a busy transition by clearing the failure', () => {
     const failed = { ...EMPTY_SESSION_LIVE_SUMMARY_STATE, failure: { kind: 'provider' as const } };
     expect(applySessionLiveSummaryStatus(failed, 'busy').failure).toBeNull();
@@ -272,6 +573,295 @@ describe('foldSessionLiveSummary', () => {
     expect(
       sessionLiveSummaryChanged(base, { ...base, step: { verb: 'reading', target: 'a' } })
     ).toBe(true);
+  });
+
+  it('detects a summary field appearing or disappearing', () => {
+    const empty = EMPTY_SESSION_LIVE_SUMMARY_STATE;
+    const step = { ...empty, step: { verb: 'editing' as const, target: 'a' } };
+    const plan = { ...empty, plan: { done: 1, total: 2, current: 'b' } };
+    const changes = { ...empty, changes: { files: 2, added: 3, removed: 4 } };
+    const failure = { ...empty, failure: { kind: 'tool' as const } };
+    for (const state of [step, plan, changes, failure]) {
+      expect(sessionLiveSummaryChanged(empty, state)).toBe(true);
+      expect(sessionLiveSummaryChanged(state, empty)).toBe(true);
+    }
+  });
+
+  it('compares every drawn field of the summary', () => {
+    const base = {
+      step: { verb: 'editing' as const, target: 'a' },
+      plan: { done: 1, total: 2, current: 'b' },
+      changes: { files: 2, added: 3, removed: 4 },
+      failure: { kind: 'tool' as const },
+    };
+    expect(sessionLiveSummaryChanged(base, { ...base })).toBe(false);
+    expect(
+      sessionLiveSummaryChanged(base, { ...base, step: { verb: 'editing', target: 'z' } })
+    ).toBe(true);
+    expect(sessionLiveSummaryChanged(base, { ...base, plan: { ...base.plan, done: 0 } })).toBe(
+      true
+    );
+    expect(sessionLiveSummaryChanged(base, { ...base, plan: { ...base.plan, total: 3 } })).toBe(
+      true
+    );
+    expect(
+      sessionLiveSummaryChanged(base, { ...base, plan: { ...base.plan, current: null } })
+    ).toBe(true);
+    expect(
+      sessionLiveSummaryChanged(base, { ...base, changes: { ...base.changes, files: 1 } })
+    ).toBe(true);
+    expect(
+      sessionLiveSummaryChanged(base, { ...base, changes: { ...base.changes, added: 0 } })
+    ).toBe(true);
+    expect(
+      sessionLiveSummaryChanged(base, { ...base, changes: { ...base.changes, removed: 5 } })
+    ).toBe(true);
+    expect(sessionLiveSummaryChanged(base, { ...base, failure: { kind: 'provider' } })).toBe(true);
+  });
+
+  it('compares summary fields without serializing them', () => {
+    const previous = {
+      step: { verb: 'editing' as const, target: 'a' },
+      plan: { done: 1, total: 2, current: 'b' },
+      changes: { files: 2, added: 3, removed: 4 },
+      failure: { kind: 'tool' as const },
+    };
+    const next = {
+      step: { verb: 'editing' as const, target: 'a' },
+      plan: { done: 1, total: 2, current: 'b' },
+      changes: { files: 2, added: 3, removed: 4 },
+      failure: { kind: 'tool' as const },
+    };
+    const stringify = vi.spyOn(JSON, 'stringify');
+    try {
+      expect(sessionLiveSummaryChanged(previous, next)).toBe(false);
+      expect(stringify).not.toHaveBeenCalled();
+    } finally {
+      stringify.mockRestore();
+    }
+  });
+
+  it('treats equal summary fields as unchanged regardless of key order', () => {
+    const previous = {
+      step: { verb: 'editing' as const, target: 'a' },
+      plan: { done: 1, total: 2, current: 'b' },
+      changes: { files: 2, added: 3, removed: 4 },
+      failure: { kind: 'tool' as const },
+    };
+    const next = {
+      failure: { kind: 'tool' as const },
+      changes: { removed: 4, added: 3, files: 2 },
+      plan: { current: 'b', total: 2, done: 1 },
+      step: { target: 'a', verb: 'editing' as const },
+    };
+    expect(sessionLiveSummaryChanged(previous, next)).toBe(false);
+  });
+
+  it('ignores malformed tool parts and rejects malformed diff entries', () => {
+    const malformed: unknown[] = [
+      null,
+      'tool',
+      [],
+      {},
+      { type: 'tool', tool: 'bash' },
+      { type: 'tool', tool: 1, state: { status: 'running' } },
+      { type: 'tool', tool: 'bash', state: null },
+      { type: 'tool', tool: 'bash', state: { status: 'unknown' } },
+      {
+        type: 'tool',
+        tool: 'todowrite',
+        state: { status: 'unknown', input: { todos: [{ content: 'x', status: 'pending' }] } },
+      },
+      { type: 'tool', tool: 'bash', state: { status: 'running', input: [] } },
+      { type: 'tool', tool: 'bash', state: { status: 'running', input: null } },
+      { type: 'tool', tool: 'bash', state: { status: 'running', input: 'ls' } },
+      { type: 'tool', tool: 'bash', state: { status: 'running', input: 1 } },
+      { type: 'tool', tool: 'bash', state: { status: 'error', input: [] } },
+      { type: 'tool', tool: [], state: { status: 'running' } },
+      { type: 1, tool: 'bash', state: { status: 'running' } },
+    ];
+    for (const raw of malformed) {
+      expect(failureKindForToolPart(raw)).toBeNull();
+      expect(run([{ type: 'part', data: raw }], 'busy')).toEqual(EMPTY_SESSION_LIVE_SUMMARY_STATE);
+    }
+    expect(failureKindForToolPart(part('bash', 'error', { command: 'false' }).data)).toBe('tool');
+
+    const badDiffs: unknown[] = [
+      null,
+      {},
+      [null],
+      [[]],
+      [{}],
+      [{ file: 1 }],
+      [{ file: 'a.ts', additions: '1' }],
+      [{ file: 'a.ts', additions: Number.NaN }],
+      [{ file: 'a.ts', additions: null }],
+      [{ file: 'a.ts', deletions: Infinity }],
+      [{ file: 'a.ts', deletions: null }],
+    ];
+    for (const data of badDiffs) {
+      expect(run([{ type: 'session_diff', data }]).changes).toBeNull();
+    }
+  });
+
+  it('validates assistant errors only when a message carries one', () => {
+    const parse = vi.spyOn(sdkAssistantErrorSchema, 'safeParse');
+    try {
+      run([{ type: 'message', data: { role: 'assistant' } }], null);
+      run([{ type: 'message', data: { role: 'assistant', error: undefined } }], null);
+      run([{ type: 'message', data: { role: 'user' } }], null);
+      expect(parse).not.toHaveBeenCalled();
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it('scans only the final session_diff snapshot in a batch', () => {
+    const touches: string[] = [];
+    const supersededEntry = new Proxy(
+      { file: 'old.ts', additions: 10, deletions: 5 },
+      {
+        get(target, key, receiver) {
+          touches.push(`get:${String(key)}`);
+          return Reflect.get(target, key, receiver);
+        },
+        has(target, key) {
+          touches.push(`has:${String(key)}`);
+          return Reflect.has(target, key);
+        },
+        ownKeys(target) {
+          touches.push('ownKeys');
+          return Reflect.ownKeys(target);
+        },
+      }
+    );
+    const state = run([
+      { type: 'session_diff', data: [supersededEntry] },
+      { type: 'session_diff', data: [{ file: 'new.ts', additions: 4, deletions: 2 }] },
+    ]);
+    expect(state.changes).toEqual({ files: 1, added: 4, removed: 2 });
+    expect(touches).toEqual([]);
+    expect(
+      run([
+        { type: 'session_diff', data: [{ file: 'old.ts', additions: 1, deletions: 0 }] },
+        { type: 'session_diff', data: null },
+      ]).changes
+    ).toBeNull();
+  });
+
+  it('derives step and plan only from the final winning part in a batch', () => {
+    const stepTouches: string[] = [];
+    const supersededStepInput = new Proxy(
+      { filePath: 'src/superseded.ts' },
+      {
+        get(target, key, receiver) {
+          stepTouches.push(`get:${String(key)}`);
+          return Reflect.get(target, key, receiver);
+        },
+      }
+    );
+    const todoTouches: string[] = [];
+    const supersededTodoInput = new Proxy(
+      { todos: [{ content: 'old', status: 'in_progress' }] },
+      {
+        get(target, key, receiver) {
+          todoTouches.push(`get:${String(key)}`);
+          return Reflect.get(target, key, receiver);
+        },
+      }
+    );
+    const state = run([
+      part('edit', 'running', supersededStepInput),
+      part('todowrite', 'running', supersededTodoInput),
+      part('bash', 'running', { command: 'pnpm test' }),
+      part('todowrite', 'completed', { todos: [{ content: 'final', status: 'completed' }] }),
+    ]);
+    expect(state.step).toEqual({ verb: 'running', target: 'pnpm test' });
+    expect(state.plan).toEqual({ done: 1, total: 1, current: null });
+    expect(stepTouches).toEqual([]);
+    expect(todoTouches).toEqual([]);
+  });
+
+  it('skips assistant error parsing when the turn is busy or superseded by a later failure', () => {
+    const apiError = { name: 'APIError', data: { message: 'x', isRetryable: true } };
+    const abortedError = { name: 'MessageAbortedError', data: { message: 'stop' } };
+    const parse = vi.spyOn(sdkAssistantErrorSchema, 'safeParse');
+    try {
+      expect(
+        run([{ type: 'message', data: { role: 'assistant', error: apiError } }], 'busy').failure
+      ).toBeNull();
+      expect(
+        run(
+          [
+            { type: 'message', data: { role: 'assistant', error: apiError } },
+            { type: 'session_status', data: { status: 'busy' } },
+          ],
+          null
+        ).failure
+      ).toBeNull();
+      expect(
+        run(
+          [
+            { type: 'message', data: { role: 'assistant', error: apiError } },
+            { type: 'session_close', data: { reason: 'error' } },
+          ],
+          null
+        ).failure
+      ).toEqual({ kind: 'other' });
+      expect(
+        run(
+          [
+            { type: 'message', data: { role: 'assistant', error: apiError } },
+            part('bash', 'error', { command: 'false' }),
+          ],
+          null
+        ).failure
+      ).toEqual({ kind: 'tool' });
+      expect(parse).not.toHaveBeenCalled();
+
+      expect(
+        run(
+          [
+            { type: 'message', data: { role: 'assistant', error: apiError } },
+            { type: 'message', data: { role: 'assistant', error: abortedError } },
+          ],
+          null
+        ).failure
+      ).toEqual({ kind: 'cancelled' });
+      expect(parse).toHaveBeenCalledTimes(1);
+
+      expect(
+        run(
+          [
+            { type: 'message', data: { role: 'assistant', error: apiError } },
+            { type: 'message', data: { role: 'assistant', error: { name: 'APIError' } } },
+          ],
+          null
+        ).failure
+      ).toEqual({ kind: 'provider' });
+
+      expect(
+        run(
+          [
+            part('bash', 'error', { command: 'false' }),
+            { type: 'message', data: { role: 'assistant', error: { name: 'APIError' } } },
+          ],
+          null
+        ).failure
+      ).toEqual({ kind: 'tool' });
+
+      expect(
+        run(
+          [
+            { type: 'message', data: { role: 'assistant', error: apiError } },
+            { type: 'session_close', data: { reason: 'completed' } },
+          ],
+          null
+        ).failure
+      ).toEqual({ kind: 'provider' });
+    } finally {
+      parse.mockRestore();
+    }
   });
 });
 

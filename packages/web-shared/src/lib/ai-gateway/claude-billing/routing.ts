@@ -1,6 +1,10 @@
 import 'server-only';
 import { isClaudeModel } from '@kilocode/web-shared/lib/ai-gateway/providers/anthropic/claude-model';
 import { appendAnthropicBetaHeader } from '@kilocode/web-shared/lib/ai-gateway/providers/anthropic/beta-header';
+import {
+  ANTHROPIC_OAUTH_BETA,
+  ANTHROPIC_VERSION,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/anthropic/request-headers';
 import { dropThinkingBlocksOnPrefixMismatch } from '@kilocode/web-shared/lib/ai-gateway/providers/anthropic/thinking-block-binding';
 import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import type {
@@ -12,48 +16,65 @@ import {
   CLAUDE_API_BASE_URL,
   CLAUDE_BILLING_BETA,
 } from '@kilocode/web-shared/lib/auth/claude/config';
-import { isClaudePlatformOAuthEnabled } from '@kilocode/web-shared/lib/auth/claude/feature-flag.server';
 import { ClaudeBillingConnectionStatus } from '@kilocode/db/schema-types';
+import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
-import type { ClaudeBillingOwner } from './store';
-import { resolveClaudeBillingConnector } from './connector';
-import { getAuthoritativeClaudeBillingState, type ClaudeBillingPayerState } from './payer-state';
+import {
+  claudeBillingEffectiveConnection,
+  getGrantedClaudeBillingConnection,
+  type ClaudeBillingOwner,
+} from './store';
+import { resolveConnectionConnector } from '../connector';
+import { getClaudeBillingPayerState, type ClaudeBillingPayerState } from './payer-state';
 import { getClaudeOperatorToken, isClaudeOperatorConfigured } from './operator';
+import { CLAUDE_BILLING_PROVIDER_ID } from './provider-id';
 
-/** The provider type of a request served on a customer's Claude organization. */
 export { CLAUDE_BILLING_PROVIDER_ID } from './provider-id';
 
-export const CLAUDE_BILLING_REQUIRED_MESSAGE =
-  'Your Claude organization link cannot bill right now. An owner or admin can link it again, or check it at https://platform.claude.com/connected-platforms.';
+/**
+ * The pointer to the page that manages a Claude billing connection, appended to
+ * each message whose fix starts there. One declaration keeps every such message
+ * naming the same place.
+ */
+const MANAGE_CONNECTION_POINTER = `Manage the connection at ${APP_URL}/byok.`;
 
 /**
- * Shown when the account that linked an organization's shared-services
- * connection is gone: the account row is missing, the account is soft-deleted or
- * being deleted, or it holds no usable email. The copy names that condition
- * instead of an organization membership, which routing never checks. The
- * connection belongs to the organization, so an owner reconnects it instead of
- * losing it.
+ * The customer-facing message for a connection that exists but cannot bill. It
+ * owns its complete text, including the manage-connection pointer.
+ */
+export const CLAUDE_BILLING_REQUIRED_MESSAGE = `Your Claude organization link cannot bill right now. An owner or admin can link it again, or check it at https://platform.claude.com/linked-platforms. ${MANAGE_CONNECTION_POINTER}`;
+
+/**
+ * Kilo's own missing server-side operator credential. It names no customer
+ * action, because no customer action fixes it.
+ */
+export const CLAUDE_BILLING_OPERATOR_UNAVAILABLE_MESSAGE =
+  "Claude billing is temporarily unavailable on Kilo's side, so this request could not be sent. Try again later.";
+
+/**
+ * Shown when the account that linked an organization's connection is gone: the
+ * account row is missing, the account is soft-deleted or being deleted, or it
+ * holds no usable email. The copy names that condition instead of an
+ * organization membership, which routing never checks. The connection belongs
+ * to the organization, so an owner reconnects it instead of losing it.
  */
 export const CLAUDE_BILLING_RECONNECT_MESSAGE =
-  'The account that linked Claude billing for this organization is no longer available, so shared services cannot bill through it.';
+  'The account that linked Claude billing for this organization is no longer available, so requests in this organization cannot bill through it.';
 
-const ANTHROPIC_VERSION = '2023-06-01';
-/** Marks a request as authenticated by an OAuth token rather than an API key. */
-const OAUTH_API_BETA = 'oauth-2025-04-20';
 const ANTHROPIC_MODEL_PREFIX = /^anthropic\//i;
+
+/** Billing connections serve only the Messages API. Anthropic's OpenAI-compatible endpoint ignores prompt caching and drops reasoning output. */
+const CLAUDE_BILLING_SUPPORTED_CHAT_APIS = [
+  'messages',
+] as const satisfies readonly GatewayChatApiKind[];
+
+type ClaudeBillingChatApiKind = (typeof CLAUDE_BILLING_SUPPORTED_CHAT_APIS)[number];
 
 export type ClaudeBillingRoutingInput = {
   request: GatewayRequest;
   requestedModel: string;
   userId: string | null;
-  requesterEmail: string | null;
   organizationId: string | undefined;
-  /**
-   * The platform caller for a service run, such as code review or the Discord
-   * bot; see `OpenAiChatGptRoutingInput`. Set with an organization, it makes the
-   * organization's shared-services connection the first candidate.
-   */
-  botId: string | undefined;
 };
 
 export type ClaudeBillingRoutingResult =
@@ -61,59 +82,55 @@ export type ClaudeBillingRoutingResult =
   /** The owner has a connection that cannot bill. Never serve it another way. */
   | { kind: 'unavailable'; message: string; retryable?: boolean }
   /**
-   * The organization's shared-services connection was linked by a person who is
-   * gone, so it can no longer be gated. Never serve it another way, and never
-   * retry: only an organization owner reconnecting it changes the outcome.
+   * The organization's connection was linked by a person who is gone, so it
+   * cannot bill. Never serve it another way, and never retry: only an
+   * organization owner reconnecting it changes the outcome.
    */
   | { kind: 'reconnect'; message: string };
 
 /**
- * The connections a request may use, in order. A member's own request in an
- * organization uses their connection for that organization, never their
- * personal one, and a personal request uses only the personal connection. A
- * service run carries a bot id: it uses the organization's shared-services
- * connection first, because that connection exists so a service run does not
- * spend a member's own Claude organization, and falls back to the caller's
- * connection, which is what every existing caller has.
+ * The connection a request may use. A request in an organization, whether a
+ * member's own request or a bot's service run, uses that organization's
+ * connection and never the requester's personal one. A personal request uses
+ * only the personal connection.
  */
-function ownerCandidates(input: ClaudeBillingRoutingInput): ClaudeBillingOwner[] {
-  if (!input.userId) return [];
-  const owners: ClaudeBillingOwner[] = [];
-  if (input.botId && input.organizationId) {
-    owners.push({ kind: 'shared_services', organizationId: input.organizationId });
-  }
-  owners.push(
-    input.organizationId
-      ? { kind: 'member', kiloUserId: input.userId, organizationId: input.organizationId }
-      : { kind: 'personal', kiloUserId: input.userId }
-  );
-  return owners;
+function ownerCandidates(
+  input: Pick<ClaudeBillingRoutingInput, 'userId' | 'organizationId'>
+): ClaudeBillingOwner | null {
+  if (!input.userId) return null;
+  return input.organizationId
+    ? { kind: 'organization', organizationId: input.organizationId }
+    : { kind: 'personal', kiloUserId: input.userId };
 }
 
 /**
- * The flag check for a connection, or the reconnect requirement when a
- * shared-services connection's connector is gone. A person's own connection is
- * gated on the person making the request. A shared-services connection is gated
- * on the person who linked it last, because a service run's caller is a bot that
- * no release flag covers. The previous web app release does not report that
- * person, so the requester stands in, as it did there.
+ * True when an organization connection's connector is gone: the account that
+ * linked it is missing, soft-deleted, being deleted, or has no usable email.
+ * A personal connection has no connector to lose, and an organization
+ * connection with no recorded connector keeps serving.
  */
-async function gateEmail(
-  input: ClaudeBillingRoutingInput,
+async function connectorGone(
   owner: ClaudeBillingOwner,
   connection: ClaudeBillingPayerState
-): Promise<{ kind: 'email'; email: string | null } | { kind: 'connector-gone' }> {
-  if (owner.kind !== 'shared_services' || !connection.created_by) {
-    return { kind: 'email', email: input.requesterEmail };
-  }
-  const connector = await resolveClaudeBillingConnector(connection.created_by, readDb);
-  if (connector.kind === 'gone') return { kind: 'connector-gone' };
-  return { kind: 'email', email: connector.kind === 'present' ? connector.email : null };
+): Promise<boolean> {
+  if (owner.kind !== 'organization' || !connection.created_by) return false;
+  if (connection.connector !== undefined) return connection.connector.kind === 'gone';
+  const connector = await resolveConnectionConnector(connection.created_by, readDb);
+  return connector.kind === 'gone';
 }
 
-/** Billing connections serve the Messages API and Anthropic's OpenAI-compatible endpoint. */
-function servesApiKind(kind: GatewayChatApiKind): boolean {
-  return kind === 'messages' || kind === 'chat_completions';
+export function claudeBillingSupportsApiKind(kind: GatewayChatApiKind): boolean {
+  return CLAUDE_BILLING_SUPPORTED_CHAT_APIS.some(served => served === kind);
+}
+
+/**
+ * Whether a request takes this route: its API kind must be one the provider serves, and the guard
+ * narrows to that kind so the request transform cannot touch a request the route rejected.
+ */
+function servesApiKind(
+  request: GatewayRequest
+): request is Extract<GatewayRequest, { kind: ClaudeBillingChatApiKind }> {
+  return claudeBillingSupportsApiKind(request.kind);
 }
 
 /**
@@ -125,6 +142,25 @@ export async function resolveClaudeBillingModel(requestedModel: string): Promise
   const model = (await resolveOpenRouterModelAlias(requestedModel.trim())).trim();
   if (!ANTHROPIC_MODEL_PREFIX.test(model) || !isClaudeModel(model)) return null;
   return model.replace(ANTHROPIC_MODEL_PREFIX, '').replace(/(\d)\.(\d)/g, '$1-$2');
+}
+
+/**
+ * Whether the owner's Claude link takes requests for Claude models, read from the replica: a
+ * connected link serves them and a link that cannot bill fails them, so neither lets another payer
+ * serve them. Routing reads the full payer state; this suits checks made before routing.
+ */
+export async function claudeBillingLinkTakesRequests(
+  input: Pick<ClaudeBillingRoutingInput, 'userId' | 'organizationId'>
+): Promise<boolean> {
+  const owner = ownerCandidates(input);
+  if (!owner) return false;
+  const granted = await getGrantedClaudeBillingConnection(owner, readDb);
+  if (!granted) return false;
+  const { status } = claudeBillingEffectiveConnection(granted);
+  return (
+    status === ClaudeBillingConnectionStatus.Connected ||
+    status === ClaudeBillingConnectionStatus.BillingUnavailable
+  );
 }
 
 /**
@@ -147,7 +183,7 @@ export function buildClaudeBillingProvider(
   userProfileId: string
 ): Provider {
   return {
-    type: 'claude-billing',
+    type: CLAUDE_BILLING_PROVIDER_ID,
     inferenceProviderId: 'anthropic',
     claudeBillingOwner: owner,
     claudeBillingUserProfileId: userProfileId,
@@ -156,13 +192,13 @@ export function buildClaudeBillingProvider(
     disableUrlSuffix: false,
     apiKey: accessToken,
     apiKeyHeader: null,
-    supportedChatApis: ['messages', 'chat_completions'],
+    supportedChatApis: CLAUDE_BILLING_SUPPORTED_CHAT_APIS,
     responseTransforms: null,
     async transformRequest(context) {
-      // Only the billed API kinds reach this provider; `responses` never does.
-      if (context.request.kind === 'responses') return;
+      // Only the Messages API reaches this provider.
+      if (!servesApiKind(context.request)) return;
       context.extraHeaders['anthropic-version'] ??= ANTHROPIC_VERSION;
-      appendAnthropicBetaHeader(context.extraHeaders, OAUTH_API_BETA);
+      appendAnthropicBetaHeader(context.extraHeaders, ANTHROPIC_OAUTH_BETA);
       appendAnthropicBetaHeader(context.extraHeaders, CLAUDE_BILLING_BETA);
       dropThinkingBlocksOnPrefixMismatch(context);
       context.extraHeaders['anthropic-user-profile-id'] = userProfileId;
@@ -176,21 +212,19 @@ export function buildClaudeBillingProvider(
  * null when the request cannot be served by one. A connection is read before
  * anything about Kilo's configuration: once an owner has a connection, a missing
  * or broken operator credential fails the request instead of quietly serving it
- * on Kilo's credits. A connection that cannot bill fails the request without
- * trying the next one, and a connection that is absent or removed moves on to
- * the next candidate.
+ * on Kilo's credits. A connection that cannot bill fails the request instead of
+ * trying another payer.
  */
 export async function checkClaudeBilling(
   input: ClaudeBillingRoutingInput
 ): Promise<ClaudeBillingRoutingResult | null> {
-  const owners = ownerCandidates(input);
+  const owner = ownerCandidates(input);
   // An organization request is always scoped by its signed-in person.
-  if (owners.length === 0) {
+  if (!owner) {
     return input.organizationId
       ? {
           kind: 'unavailable',
-          message:
-            'Linked billing with Claude Platform is not enabled. Remove the link to use another payment method.',
+          message: `Linked billing with Claude Platform is not enabled. Remove the link to use another payment method. ${MANAGE_CONNECTION_POINTER}`,
         }
       : null;
   }
@@ -198,59 +232,61 @@ export async function checkClaudeBilling(
   const upstreamModel = await resolveClaudeBillingModel(input.requestedModel);
   if (!upstreamModel) return null;
 
-  for (const owner of owners) {
-    let connection: ClaudeBillingPayerState | null;
-    try {
-      connection = await getAuthoritativeClaudeBillingState(owner);
-    } catch {
-      return {
-        kind: 'unavailable',
-        message: 'We could not check your Claude link. Try again.',
-        retryable: true,
-      };
-    }
-    if (!connection || connection.status === ClaudeBillingConnectionStatus.Removed) continue;
-    if (connection.status === ClaudeBillingConnectionStatus.BillingUnavailable) {
-      return { kind: 'unavailable', message: CLAUDE_BILLING_REQUIRED_MESSAGE };
-    }
-    if (connection.status !== ClaudeBillingConnectionStatus.Connected) continue;
-    const gate = await gateEmail(input, owner, connection);
-    if (gate.kind === 'connector-gone') {
-      return { kind: 'reconnect', message: CLAUDE_BILLING_RECONNECT_MESSAGE };
-    }
-    if (!gate.email || !(await isClaudePlatformOAuthEnabled(gate.email))) {
-      return {
-        kind: 'unavailable',
-        message:
-          'Linked billing with Claude Platform is not enabled. Remove the link to use another payment method.',
-      };
-    }
-    if (!servesApiKind(input.request.kind)) {
-      return {
-        kind: 'unavailable',
-        message: 'Use the Messages or Chat Completions API with your Claude link.',
-      };
-    }
-    if (!isClaudeOperatorConfigured()) {
-      return { kind: 'unavailable', message: CLAUDE_BILLING_REQUIRED_MESSAGE };
-    }
-
-    const accessToken = await getClaudeOperatorToken();
+  let connection: ClaudeBillingPayerState | null;
+  try {
+    connection = await getClaudeBillingPayerState(owner);
+  } catch {
+    // A failed read is never "no link": that would switch payer.
     return {
-      kind: 'provider',
-      provider: {
-        ...buildClaudeBillingProvider(
-          accessToken,
-          upstreamModel,
-          owner,
-          connection.user_profile_id
-        ),
-        claudeBillingConnectedAt: connection.connected_at ?? undefined,
-      },
-      userByok: null,
-      skipBalanceCheck: true,
+      kind: 'unavailable',
+      message: `We could not check your Claude link. Try again. ${MANAGE_CONNECTION_POINTER}`,
+      retryable: true,
+    };
+  }
+  if (!connection || connection.status === ClaudeBillingConnectionStatus.Removed) return null;
+  if (connection.status === ClaudeBillingConnectionStatus.BillingUnavailable) {
+    return { kind: 'unavailable', message: CLAUDE_BILLING_REQUIRED_MESSAGE };
+  }
+  if (connection.status !== ClaudeBillingConnectionStatus.Connected) return null;
+  if (await connectorGone(owner, connection)) {
+    return { kind: 'reconnect', message: CLAUDE_BILLING_RECONNECT_MESSAGE };
+  }
+  if (!servesApiKind(input.request)) {
+    return {
+      kind: 'unavailable',
+      message: `Use the Messages API with your Claude link. ${MANAGE_CONNECTION_POINTER}`,
+    };
+  }
+  if (!isClaudeOperatorConfigured()) {
+    return {
+      kind: 'unavailable',
+      message: CLAUDE_BILLING_OPERATOR_UNAVAILABLE_MESSAGE,
+      retryable: true,
     };
   }
 
-  return null;
+  let accessToken: string;
+  try {
+    accessToken = await getClaudeOperatorToken();
+  } catch (error) {
+    // The token exchange is Kilo's own and may fail transiently, such as on a federation timeout.
+    console.error('[claude-billing] operator token unavailable', {
+      errorType: error instanceof Error ? error.name : 'unknown',
+    });
+    return {
+      kind: 'unavailable',
+      message: CLAUDE_BILLING_OPERATOR_UNAVAILABLE_MESSAGE,
+      retryable: true,
+    };
+  }
+  return {
+    kind: 'provider',
+    provider: {
+      ...buildClaudeBillingProvider(accessToken, upstreamModel, owner, connection.user_profile_id),
+      claudeBillingConnectedAt: connection.connected_at ?? undefined,
+      claudeBillingHasRefusal: connection.has_refusal,
+    },
+    userByok: null,
+    skipBalanceCheck: true,
+  };
 }

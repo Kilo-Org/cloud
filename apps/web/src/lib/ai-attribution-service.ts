@@ -3,13 +3,76 @@
  */
 
 import crypto from 'crypto';
-import { AI_ATTRIBUTION_ADMIN_SECRET } from '@kilocode/web-shared/lib/config.server';
+import {
+  STS_AI_ATTRIBUTION_ADMIN_READ,
+  STS_AI_ATTRIBUTION_ADMIN_WRITE,
+} from '@kilocode/sts-contracts';
+import {
+  AttributionTrackResponse,
+  type AdminTrackAttributionRequest,
+  type AttributionTrackResult,
+} from '@kilocode/worker-utils/ai-attribution-contracts';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import {
+  resolveServiceSenderAuth,
+  serviceSenderHeaders,
+} from '@kilocode/web-shared/lib/service-sender-auth';
 import 'server-only';
 import { z } from 'zod';
 
-const AI_ATTRIBUTION_SERVICE_URL = 'https://ai-attribution.kiloapps.io';
-// If you want to target the local attribution service, you can use this:
-// const AI_ATTRIBUTION_SERVICE_URL = 'http://localhost:8787';
+const AI_ATTRIBUTION_PRODUCTION_ORIGIN = 'https://ai-attribution.kiloapps.io';
+const AI_ATTRIBUTION_SERVICE_URL = AI_ATTRIBUTION_PRODUCTION_ORIGIN;
+
+/** The STS contract of one admin route: read for the GETs, write for the DELETE and POST. */
+type AttributionAdminScope =
+  | typeof STS_AI_ATTRIBUTION_ADMIN_READ
+  | typeof STS_AI_ATTRIBUTION_ADMIN_WRITE;
+
+/** The `legacy` arm's credential; never read under `sts`. */
+async function readLegacyAttributionAdminHeaders(): Promise<Record<string, string>> {
+  const secret = await readServerSecret('AI_ATTRIBUTION_ADMIN_SECRET');
+  if (!secret) throw new Error('AI_ATTRIBUTION_ADMIN_SECRET is not configured');
+  try {
+    // Constructing a `Headers` validates the bytes; an invalid value would make `fetch` throw.
+    new Headers({ 'X-Admin-Secret': secret });
+  } catch {
+    throw new Error('AI Attribution authorization header is invalid');
+  }
+  return { 'X-Admin-Secret': secret };
+}
+
+/**
+ * The init of every `/admin/*` request: the route's exact STS contract selects the token scope, so
+ * the GETs send `ai-attribution:admin.read` and the DELETE and POST send
+ * `ai-attribution:admin.write`. `legacy` sends the secret as before; a refused switch or a failed
+ * mint throws before `fetch`, and `sts` never falls back to the secret.
+ */
+async function attributionAdminRequestInit(
+  scope: AttributionAdminScope,
+  method: 'GET' | 'DELETE' | 'POST',
+  body?: unknown
+): Promise<RequestInit> {
+  const sender = resolveServiceSenderAuth({
+    url: AI_ATTRIBUTION_SERVICE_URL,
+    productionOrigin: AI_ATTRIBUTION_PRODUCTION_ORIGIN,
+    runtime: process.env,
+  });
+  const headers = await serviceSenderHeaders({
+    sender,
+    variable: 'AI_ATTRIBUTION_SERVICE_URL',
+    label: 'ai attribution admin',
+    request: scope,
+    // Evaluated only in the `legacy` arm.
+    legacyHeaders: readLegacyAttributionAdminHeaders,
+  });
+  // The token is for this origin only; a redirect never carries it on.
+  return {
+    method,
+    headers: body === undefined ? headers : { ...headers, 'Content-Type': 'application/json' },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    redirect: 'error',
+  };
+}
 
 // Schema for debug data response from the worker
 const LineRecord = z.object({
@@ -139,10 +202,6 @@ type AIAttributionTrackerParams = {
 export async function getFileAttributionEvents(
   params: GetFileAIAttributionsParams
 ): Promise<AttributionEvent[]> {
-  if (!AI_ATTRIBUTION_ADMIN_SECRET) {
-    throw new Error('AI_ATTRIBUTION_ADMIN_SECRET is not configured');
-  }
-
   const url = new URL('/admin/attribution-events', AI_ATTRIBUTION_SERVICE_URL);
   url.searchParams.set('organization_id', params.organization_id);
   url.searchParams.set('project_id', params.project_id);
@@ -151,12 +210,10 @@ export async function getFileAttributionEvents(
     url.searchParams.set('branch', params.branch);
   }
 
-  const response = await fetch(url.toString(), {
-    method: 'GET',
-    headers: {
-      'X-Admin-Secret': AI_ATTRIBUTION_ADMIN_SECRET,
-    },
-  });
+  const response = await fetch(
+    url.toString(),
+    await attributionAdminRequestInit(STS_AI_ATTRIBUTION_ADMIN_READ, 'GET')
+  );
 
   if (!response.ok) {
     const errorText = await response.text();
@@ -243,23 +300,24 @@ function getAttributedIndices(
  * - Reordering resilient: If user moves AI code, each event finds its lines
  * - Accurate coverage: Answers "Is this line backed by any AI history?"
  */
-export async function createFlexibleAIAttributionTracker(params: AIAttributionTrackerParams) {
-  let attributionEvents: AttributionEvent[] | null = null;
+export function createFlexibleAIAttributionTracker(params: AIAttributionTrackerParams) {
   // Use a Set to track which line numbers we've already processed (for deduplication)
   const processedLines = new Set<number>();
   // Collect hashes in order as we encounter them
   const fileHashes: string[] = [];
+  let attributionFetchFailed = false;
 
-  // Fetch AI attribution events for this file
-  try {
-    attributionEvents = await getFileAttributionEvents(params);
-  } catch (error) {
+  // Start the fetch immediately so it overlaps with chunk streaming, and catch here (not in
+  // getStats) so a failure while streaming never becomes an unhandled rejection.
+  const attributionEventsPromise = getFileAttributionEvents(params).catch(error => {
     // Log but don't fail - AI attribution tracking is optional
+    attributionFetchFailed = true;
     console.warn('Failed to fetch AI attribution events, skipping AI line counting', {
       error: error instanceof Error ? error.message : String(error),
       ...params,
     });
-  }
+    return null;
+  });
 
   return {
     /**
@@ -270,7 +328,7 @@ export async function createFlexibleAIAttributionTracker(params: AIAttributionTr
      * We use a Set to track processed lines and push hashes to a dense array in order.
      */
     processChunk(chunk: { codeChunk: string; startLine: number }) {
-      if (!attributionEvents) return;
+      if (attributionFetchFailed) return;
 
       const chunkLines = chunk.codeChunk.split('\n');
 
@@ -298,8 +356,16 @@ export async function createFlexibleAIAttributionTracker(params: AIAttributionTr
      * 3. "Paint" those indices onto the bitmap
      * 4. The bitmap size is the total AI lines (guaranteed ≤ file size)
      */
-    getStats() {
-      if (!attributionEvents || attributionEvents.length === 0) {
+    async getStats() {
+      const attributionEvents = await attributionEventsPromise;
+      if (!attributionEvents) {
+        return {
+          totalLines: null,
+          totalAiLines: null,
+          retentionScore: null,
+        };
+      }
+      if (attributionEvents.length === 0) {
         return {
           totalLines: fileHashes.length || null,
           totalAiLines: null,
@@ -355,10 +421,6 @@ export async function createFlexibleAIAttributionTracker(params: AIAttributionTr
 export async function getAIAttributionDebugData(
   params: GetFileAIAttributionsParams
 ): Promise<AIAttributionDebugData> {
-  if (!AI_ATTRIBUTION_ADMIN_SECRET) {
-    throw new Error('AI_ATTRIBUTION_ADMIN_SECRET is not configured');
-  }
-
   const url = new URL('/admin/debug-data', AI_ATTRIBUTION_SERVICE_URL);
   url.searchParams.set('organization_id', params.organization_id);
   url.searchParams.set('project_id', params.project_id);
@@ -367,12 +429,10 @@ export async function getAIAttributionDebugData(
     url.searchParams.set('branch', params.branch);
   }
 
-  const response = await fetch(url.toString(), {
-    method: 'GET',
-    headers: {
-      'X-Admin-Secret': AI_ATTRIBUTION_ADMIN_SECRET,
-    },
-  });
+  const response = await fetch(
+    url.toString(),
+    await attributionAdminRequestInit(STS_AI_ATTRIBUTION_ADMIN_READ, 'GET')
+  );
 
   if (!response.ok) {
     const errorText = await response.text();
@@ -389,6 +449,97 @@ type DeleteAttributionParams = {
   attribution_id: number;
 };
 
+/** The failure classes of one `POST /admin/attributions/track` request that callers translate. */
+export type AIAttributionTrackFailure =
+  | 'bad_request'
+  | 'payload_too_large'
+  | 'too_many_requests'
+  | 'upstream_error';
+
+/**
+ * A tracking refusal with a stable failure class and a caller-safe message. The Worker's raw
+ * response body (and malformed success payloads) never reach this error's message.
+ */
+export class AIAttributionServiceError extends Error {
+  constructor(
+    readonly failure: AIAttributionTrackFailure,
+    readonly status: number,
+    message: string
+  ) {
+    super(message);
+    this.name = 'AIAttributionServiceError';
+  }
+}
+
+const TRACK_STATUS_FAILURES = new Map<
+  number,
+  { failure: AIAttributionTrackFailure; message: string }
+>([
+  [400, { failure: 'bad_request', message: 'Invalid attribution tracking request' }],
+  [
+    413,
+    { failure: 'payload_too_large', message: 'Attribution tracking request body is too large' },
+  ],
+  [
+    429,
+    { failure: 'too_many_requests', message: 'Too many attribution requests; try again later' },
+  ],
+]);
+
+function trackResponseFailure(status: number): AIAttributionServiceError {
+  const known = TRACK_STATUS_FAILURES.get(status);
+  if (known !== undefined)
+    return new AIAttributionServiceError(known.failure, status, known.message);
+  return new AIAttributionServiceError(
+    'upstream_error',
+    status,
+    'AI Attribution service request failed'
+  );
+}
+
+/**
+ * Records an organization-scoped line attribution through the Worker's internal admin write route.
+ * The caller's user and organization are verified by the web tRPC router before this call.
+ */
+export async function trackAIAttribution(
+  params: AdminTrackAttributionRequest
+): Promise<AttributionTrackResult> {
+  const url = new URL('/admin/attributions/track', AI_ATTRIBUTION_SERVICE_URL);
+
+  const response = await fetch(
+    url.toString(),
+    await attributionAdminRequestInit(STS_AI_ATTRIBUTION_ADMIN_WRITE, 'POST', params)
+  );
+
+  if (!response.ok) {
+    // Cancel the body rather than reading it: upstream error text must never surface to callers.
+    if (response.body !== null) {
+      await response.body.cancel().catch(() => undefined);
+    }
+    throw trackResponseFailure(response.status);
+  }
+
+  let json: AttributionTrackResponse;
+  try {
+    json = AttributionTrackResponse.parse(await response.json());
+  } catch {
+    throw new AIAttributionServiceError(
+      'upstream_error',
+      response.status,
+      'AI Attribution service returned an invalid response'
+    );
+  }
+  if (!json.success) {
+    throw new AIAttributionServiceError(
+      'upstream_error',
+      response.status,
+      'AI Attribution service rejected the tracking request'
+    );
+  }
+
+  return json.data;
+}
+
 /**
  * Deletes a single attribution and its associated lines added/removed records.
  * This is used by the admin panel to clean up attribution data.
@@ -400,21 +551,15 @@ type DeleteAttributionParams = {
 export async function deleteAIAttribution(
   params: DeleteAttributionParams
 ): Promise<DeleteAttributionResult> {
-  if (!AI_ATTRIBUTION_ADMIN_SECRET) {
-    throw new Error('AI_ATTRIBUTION_ADMIN_SECRET is not configured');
-  }
-
   const url = new URL(`/admin/attribution/${params.attribution_id}`, AI_ATTRIBUTION_SERVICE_URL);
   url.searchParams.set('organization_id', params.organization_id);
   url.searchParams.set('project_id', params.project_id);
   url.searchParams.set('file_path', params.file_path);
 
-  const response = await fetch(url.toString(), {
-    method: 'DELETE',
-    headers: {
-      'X-Admin-Secret': AI_ATTRIBUTION_ADMIN_SECRET,
-    },
-  });
+  const response = await fetch(
+    url.toString(),
+    await attributionAdminRequestInit(STS_AI_ATTRIBUTION_ADMIN_WRITE, 'DELETE')
+  );
 
   if (!response.ok) {
     const errorText = await response.text();

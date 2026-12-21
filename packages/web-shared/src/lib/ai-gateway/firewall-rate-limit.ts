@@ -1,7 +1,7 @@
 import 'server-only';
 import { captureMessage } from '@sentry/nextjs';
 import { checkRateLimit } from '@vercel/firewall';
-import type { NextRequest } from 'next/server';
+import type { AiGatewayFirewallRateLimitId } from '@kilocode/web-shared/lib/firewall-rate-limit-manifest';
 
 /**
  * A missing rule disables the cap for every request an instance serves, so one
@@ -17,7 +17,7 @@ const lastMissingRuleReportAt = new Map<string, number>();
 
 type FirewallRateLimitRule = {
   /** Rate limit ID of the `@vercel/firewall` rule in the project's firewall configuration. */
-  id: string;
+  id: AiGatewayFirewallRateLimitId;
   /** Bucket the request counts against. */
   key: string;
   /** Sentry `source` tag for the missing-rule report. */
@@ -35,7 +35,7 @@ type FirewallRateLimitRule = {
  * the caller's credentials.
  */
 export async function isFirewallRateLimited(
-  request: NextRequest,
+  request: Pick<Request, 'headers' | 'url'>,
   rule: FirewallRateLimitRule
 ): Promise<boolean> {
   const host = request.headers.get('host') ?? new URL(request.url).host;

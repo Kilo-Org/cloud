@@ -1,3 +1,4 @@
+import type { SQL } from 'drizzle-orm';
 import { user_deletion_activity, user_deletion_audit_events } from '@kilocode/db/schema';
 import {
   type UserDeletionAuditEventType,
@@ -14,6 +15,7 @@ export type AuditWrite = {
   targetEmailHmac: string;
   subjectKey: string;
   details?: UserDeletionAuditDetails;
+  createdAt?: SQL;
 };
 
 export type ActivityWrite = {
@@ -21,6 +23,7 @@ export type ActivityWrite = {
   stepKey?: UserDeletionStepKey | null;
   eventType: string;
   details?: UserDeletionActivityDetails;
+  createdAt?: SQL;
 };
 
 export async function writeDeletionAudit(tx: DrizzleTransaction, event: AuditWrite): Promise<void> {
@@ -33,6 +36,7 @@ export async function writeDeletionAudit(tx: DrizzleTransaction, event: AuditWri
       target_email_hmac: event.targetEmailHmac,
       subject_key: event.subjectKey,
       details_json: event.details ?? {},
+      ...(event.createdAt ? { created_at: event.createdAt } : {}),
     })
     .onConflictDoNothing();
 }
@@ -46,5 +50,6 @@ export async function writeDeletionActivity(
     step_key: event.stepKey ?? null,
     event_type: event.eventType,
     details_json: event.details ?? {},
+    ...(event.createdAt ? { created_at: event.createdAt } : {}),
   });
 }

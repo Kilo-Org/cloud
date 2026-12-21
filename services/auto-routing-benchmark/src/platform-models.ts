@@ -6,6 +6,7 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import * as z from 'zod';
 import { exactPairKey } from './db';
+import type { ProfileFailure } from './profile-failure';
 import type { RunModelEntry } from './run';
 
 const CatalogTokenPriceSchema = z
@@ -20,7 +21,7 @@ export const BenchmarkModelCatalogSchema = z.object({
     z.object({
       id: z.string().trim().min(1),
       alias_target: z.string().trim().min(1).optional(),
-      inference_provider_ids: z.array(z.string()).optional(),
+      description: z.string().optional(),
       supported_parameters: z.array(z.string()).optional(),
       context_length: z.number().nullable().catch(null).optional(),
       max_completion_tokens: z.number().nullable().catch(null).optional(),
@@ -29,7 +30,16 @@ export const BenchmarkModelCatalogSchema = z.object({
         .nullable()
         .catch(null)
         .optional(),
-      opencode: z.object({ variants: BenchmarkCatalogVariantsSchema.optional() }).optional(),
+      opencode: z
+        .object({
+          variants: BenchmarkCatalogVariantsSchema.optional(),
+          // The OpenRouter-shaped variants the pinned v1 CLI resolves, as the Gateway serves them.
+          reasoning_options: z.array(z.unknown()).nullable().catch(null).optional(),
+          // The CLI's prompt and SDK choices for this model (see probe/family.ts).
+          prompt: z.string().nullish(),
+          ai_sdk_provider: z.string().nullable().catch(null).optional(),
+        })
+        .optional(),
       pricing: z
         .object({
           prompt: CatalogTokenPriceSchema.optional(),
@@ -43,7 +53,7 @@ export const BenchmarkModelCatalogSchema = z.object({
   ),
 });
 
-type CatalogModel = z.infer<typeof BenchmarkModelCatalogSchema>['data'][number];
+export type CatalogModel = z.infer<typeof BenchmarkModelCatalogSchema>['data'][number];
 
 export function catalogModelSupportsTools(model: CatalogModel): boolean {
   return model.supported_parameters?.includes('tools') ?? true;
@@ -65,6 +75,8 @@ export const MIN_BENCHMARK_INPUT_TOKENS = 20_000;
 export const CATALOG_PAIR_UNAVAILABLE_REASON =
   'Model or variant is unavailable in the executable benchmark catalog.';
 export const CATALOG_CONTEXT_TOO_SMALL_REASON = `Model context window leaves fewer than ${MIN_BENCHMARK_INPUT_TOKENS} input tokens after the CLI completion reservation.`;
+export const CATALOG_NO_TOOL_SUPPORT_REASON =
+  'Model does not support tool calls, which the benchmark CLI requires.';
 
 /**
  * Input room after the completion budget the CLI reserves on every request, derived
@@ -93,15 +105,27 @@ export function catalogSupportsBenchmarkPair(
  * Why the drain cannot benchmark this exact pair, or null when it can. Registration
  * admits a pair whose window is too small, so its profile fails here with that reason.
  */
-export function benchmarkPairUnavailableReason(
+export function benchmarkPairUnavailability(
   catalog: z.infer<typeof BenchmarkModelCatalogSchema>,
   pair: { model: string; variant: string | null }
-): string | null {
-  if (!catalogSupportsBenchmarkPair(catalog, pair)) return CATALOG_PAIR_UNAVAILABLE_REASON;
+): ProfileFailure | null {
   const model = catalog.data.find(model => model.id === pair.model);
-  const room = model ? catalogModelInputRoom(model) : null;
+  if (!model || model.id.startsWith('~')) {
+    return { failureClass: 'catalog_absent', reason: CATALOG_PAIR_UNAVAILABLE_REASON };
+  }
+  if (!catalogModelSupportsTools(model)) {
+    return { failureClass: 'catalog_absent', reason: CATALOG_NO_TOOL_SUPPORT_REASON };
+  }
+  if (!catalogSupportsBenchmarkPair(catalog, pair)) {
+    const requested = (pair.variant ?? 'default').slice(0, 60);
+    return {
+      failureClass: 'catalog_absent',
+      reason: `Variant ${requested} is not offered for this model in the executable benchmark catalog.`,
+    };
+  }
+  const room = catalogModelInputRoom(model);
   return room !== null && room < MIN_BENCHMARK_INPUT_TOKENS
-    ? CATALOG_CONTEXT_TOO_SMALL_REASON
+    ? { failureClass: 'context_too_small', reason: CATALOG_CONTEXT_TOO_SMALL_REASON }
     : null;
 }
 
@@ -113,14 +137,6 @@ function resolveCatalogModel(
   return model?.id.startsWith('~') && model.alias_target
     ? (modelsById.get(model.alias_target) ?? model)
     : model;
-}
-
-export function catalogModelProviders(
-  catalog: z.infer<typeof BenchmarkModelCatalogSchema>,
-  modelId: string
-): string[] {
-  const modelsById = new Map(catalog.data.map(model => [model.id, model]));
-  return [...new Set(resolveCatalogModel(modelId, modelsById)?.inference_provider_ids ?? [])];
 }
 
 /** Expand only current catalog-supported reasoning controls, never saved effort aliases. */
@@ -179,13 +195,104 @@ export function catalogCandidatePrices(
   );
 }
 
+/**
+ * What a reply's tokens cost at the catalog's prices, for a reply that arrives without the
+ * gateway's billed cost. Cached input is a subset of the reported input; usage the catalog
+ * cannot price returns null instead of a made-up zero.
+ */
+export function catalogUsageCostUsd(
+  model: CatalogModel,
+  usage: {
+    inputTokens: number | null;
+    cachedInputTokens: number | null;
+    outputTokens: number | null;
+  }
+): number | null {
+  const pricing = model.pricing;
+  if (pricing?.prompt == null || pricing.completion == null) return null;
+  if (usage.inputTokens == null && usage.outputTokens == null) return null;
+  const input = usage.inputTokens ?? 0;
+  const cached = Math.min(usage.cachedInputTokens ?? 0, input);
+  return (
+    (input - cached) * pricing.prompt +
+    cached * (pricing.input_cache_read ?? pricing.prompt) +
+    (usage.outputTokens ?? 0) * pricing.completion
+  );
+}
+
+type CatalogCacheEntry = {
+  catalog: z.infer<typeof BenchmarkModelCatalogSchema>;
+  expiresAt: number;
+};
+
+const CATALOG_CACHE_TTL_MS = 30_000;
+const CATALOG_CACHE_MAX_ENTRIES = 32;
+
+let catalogCacheGeneration = 0;
+let catalogCaches = new WeakMap<typeof fetch, Map<string, CatalogCacheEntry>>();
+
+/**
+ * Drop every cached remote catalog, including preventing in-flight lookups from repopulating.
+ * Resolved plain-data catalogs only are cached; in-flight promises are never shared across calls
+ * because Worker isolates forbid reusing another request's fetch-backed promise.
+ */
+export function invalidateBenchmarkModelCatalogCache(): void {
+  catalogCacheGeneration += 1;
+  catalogCaches = new WeakMap();
+}
+
+function catalogCacheBucket(fetchImpl: typeof fetch): Map<string, CatalogCacheEntry> {
+  let bucket = catalogCaches.get(fetchImpl);
+  if (!bucket) {
+    bucket = new Map();
+    catalogCaches.set(fetchImpl, bucket);
+  }
+  return bucket;
+}
+
+function touchCatalogCacheEntry(
+  bucket: Map<string, CatalogCacheEntry>,
+  key: string,
+  entry: CatalogCacheEntry
+): void {
+  bucket.delete(key);
+  bucket.set(key, entry);
+}
+
+function evictCatalogCacheEntries(bucket: Map<string, CatalogCacheEntry>): void {
+  while (bucket.size > CATALOG_CACHE_MAX_ENTRIES) {
+    const oldest = bucket.keys().next().value;
+    if (oldest === undefined) return;
+    bucket.delete(oldest);
+  }
+}
+
 export async function fetchBenchmarkModelCatalog(
   env: { KILO_WEB_API_BASE_URL: string },
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = fetch,
+  options: { bypassCache?: boolean } = {}
 ): Promise<z.infer<typeof BenchmarkModelCatalogSchema>> {
-  const response = await fetchImpl(new URL('/api/openrouter/models', env.KILO_WEB_API_BASE_URL), {
-    signal: AbortSignal.timeout(10_000),
-  });
+  const bucket = catalogCacheBucket(fetchImpl);
+  const url = new URL('/api/openrouter/models', env.KILO_WEB_API_BASE_URL);
+  const key = url.href;
+  if (!options.bypassCache) {
+    const existing = bucket.get(key);
+    if (existing) {
+      if (existing.expiresAt > Date.now()) {
+        touchCatalogCacheEntry(bucket, key, existing);
+        return existing.catalog;
+      }
+      bucket.delete(key);
+    }
+  }
+  const generation = catalogCacheGeneration;
+  const response = await fetchImpl(url, { signal: AbortSignal.timeout(10_000) });
   if (!response.ok) throw new Error(`benchmark model catalog failed: HTTP ${response.status}`);
-  return BenchmarkModelCatalogSchema.parse(await response.json());
+  const catalog = BenchmarkModelCatalogSchema.parse(await response.json());
+  if (generation === catalogCacheGeneration && catalogCaches.get(fetchImpl) === bucket) {
+    bucket.delete(key);
+    bucket.set(key, { catalog, expiresAt: Date.now() + CATALOG_CACHE_TTL_MS });
+    evictCatalogCacheEntries(bucket);
+  }
+  return catalog;
 }

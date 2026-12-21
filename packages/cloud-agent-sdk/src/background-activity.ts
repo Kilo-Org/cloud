@@ -4,6 +4,7 @@ import {
   type BackgroundJob,
 } from '@kilocode/session-ingest-contracts';
 import type { CloudAgentApi } from './transport';
+import { createDebouncedReader } from './debounced-reader';
 
 export function serializeBackgroundActivityReads(
   read: NonNullable<CloudAgentApi['getBackgroundActivity']>
@@ -108,74 +109,40 @@ export function createBackgroundActivityReader(options: {
   read: (signal: AbortSignal) => Promise<unknown>;
   publish: (state: BackgroundActivityState) => void;
 }) {
-  let active = false;
   let shown: BackgroundActivityState['status'] = 'inactive';
-  let dirty = false;
-  let retries = 0;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let pendingRead: AbortController | undefined;
   function publish(state: BackgroundActivityState) {
     shown = state.status;
     options.publish(state);
   }
-  function schedule(delay: number) {
-    if (!active || pendingRead || timer) return;
-    timer = setTimeout(() => {
-      timer = undefined;
-      void refresh();
-    }, delay);
-  }
-  async function refresh() {
-    if (!active || pendingRead) return;
-    dirty = false;
-    const request = new AbortController();
-    pendingRead = request;
-    let failed = false;
-    try {
-      const inventory = backgroundActivityInventorySchema.parse(await options.read(request.signal));
+  const reader = createDebouncedReader({
+    maxRetries: 2,
+    dirtyDelay: 1000,
+    read: options.read,
+    handleValue(value) {
+      if (value === null) {
+        publish({ status: 'inactive' });
+        return true;
+      }
+      const inventory = backgroundActivityInventorySchema.parse(value);
       if (inventory.sessionID !== options.sessionID)
         throw new Error('Background inventory session mismatch');
-      if (pendingRead === request) {
-        retries = 0;
-        publish({ status: 'current', inventory });
-      }
-    } catch {
-      if (pendingRead === request && !dirty) {
-        failed = true;
-        publish({ status: 'unavailable' });
-      }
-    } finally {
-      if (pendingRead === request) {
-        pendingRead = undefined;
-        if (failed && retries < 2) {
-          retries++;
-          schedule(500 * 2 ** (retries - 1));
-        } else if (dirty) schedule(1000);
-      }
-    }
-  }
-  function invalidate(delay = 1000) {
-    if (!active) return;
-    retries = 0;
-    dirty = true;
-    if (shown === 'inactive' || shown === 'unavailable') publish({ status: 'loading' });
-    schedule(delay);
-  }
-  return {
-    start() {
-      active = true;
-      invalidate(100);
+      publish({ status: 'current', inventory });
+      return true;
     },
-    invalidate: () => invalidate(),
-    retry: () => invalidate(100),
-    stop() {
-      pendingRead?.abort();
-      pendingRead = undefined;
-      active = false;
-      dirty = false;
-      clearTimeout(timer);
-      timer = undefined;
+    onError() {
+      publish({ status: 'unavailable' });
+    },
+    onInvalidate() {
+      if (shown === 'inactive' || shown === 'unavailable') publish({ status: 'loading' });
+    },
+    onStop() {
       publish({ status: 'inactive' });
     },
+  });
+  return {
+    start: () => reader.start(),
+    invalidate: () => reader.invalidate(),
+    retry: () => reader.invalidate(100),
+    stop: () => reader.stop(),
   };
 }

@@ -1,13 +1,29 @@
+import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { kilocode_users, user_deletion_requests, type User } from '@kilocode/db/schema';
 import { UserDeletionRequestStatus } from '@kilocode/db/schema-types';
 import { isSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import {
+  webAuthorityEnabled,
+  withWebAuthorityWriter,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { assertNoLiveSubscriptionsForSoftDelete, SoftDeletePreconditionError } from '@/lib/user';
 import { persistPreflightOutcomeTx } from '@/lib/user/deletion-queue/deletion-outcomes';
-import { classifyCloudSubject } from '@/lib/user/deletion-queue/deletion-enqueue';
+import { accountDeletedAuthorityEvent } from './deletion-access';
+import { prepareOpenAiIdentityHasher } from '../blocked-openai-identities';
+import {
+  requiresWebAuthorityHold,
+  runHeldWebAuthorityMutation,
+  WebAuthorityHoldUnavailable,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
+import {
+  classifyCloudSubject,
+  type CloudSubjectClassification,
+} from '@/lib/user/deletion-queue/deletion-enqueue';
 import {
   deletionAdvisoryLockKey,
+  DeletionHmacCredentialUnavailableError,
   hmacDeletionEmail,
 } from '@/lib/user/deletion-queue/deletion-hmac';
 import {
@@ -22,10 +38,27 @@ import {
   type DeletionPreflightOutcome,
 } from '@/lib/user/deletion-queue/deletion-types';
 
+type DeletionRequest = typeof user_deletion_requests.$inferSelect;
+type KilocodeUser = typeof kilocode_users.$inferSelect;
+
 export type PreflightResult =
   | { kind: 'promoted'; userId: string | null }
   | { kind: 'attention'; code: string }
   | { kind: 'skipped'; reason: 'not_pending' | 'not_found' | 'already_blocked' | 'retryable' };
+
+async function handlePreflightError(requestId: string, error: unknown): Promise<PreflightResult> {
+  if (
+    !(error instanceof WebAuthorityHoldUnavailable) &&
+    !(error instanceof DeletionHmacCredentialUnavailableError)
+  ) {
+    throw error;
+  }
+  await db
+    .update(user_deletion_requests)
+    .set({ last_progress_at: sql`now()` })
+    .where(eq(user_deletion_requests.id, requestId));
+  return { kind: 'skipped', reason: 'retryable' };
+}
 
 export async function runDeletionPreflight(requestId: string): Promise<PreflightResult> {
   const [snapshot] = await db
@@ -41,6 +74,7 @@ export async function runDeletionPreflight(requestId: string): Promise<Preflight
   }
 
   let resolvedTicketEmail: string | null = null;
+  let resolvedTicketAttentionCode: string | null = null;
   if (!snapshot.target_email && snapshot.pylon_ticket_ref) {
     const resolved = await resolveTicketEmail(snapshot.pylon_ticket_ref);
     if (resolved.kind === 'retryable') {
@@ -51,71 +85,145 @@ export async function runDeletionPreflight(requestId: string): Promise<Preflight
       return { kind: 'skipped', reason: 'retryable' };
     }
     if (resolved.kind === 'attention') {
-      return persistOutcome(requestId, { kind: 'needs_attention', errorCode: resolved.code });
+      resolvedTicketAttentionCode = resolved.code;
+    } else {
+      resolvedTicketEmail = resolved.email;
     }
-    resolvedTicketEmail = resolved.email;
   }
 
-  return db.transaction(async tx => {
-    const [request] = await tx
-      .select()
-      .from(user_deletion_requests)
-      .where(eq(user_deletion_requests.id, requestId))
-      .for('update');
-    if (!request) return { kind: 'skipped', reason: 'not_found' };
+  const hashOpenAiIdentity = resolvedTicketAttentionCode
+    ? null
+    : await prepareOpenAiIdentityHasher();
+  let accessDisabledUserId: string | undefined;
+  let postCommitInvalidation: (() => void) | undefined;
+  let result: PreflightResult | { kind: 'hold'; subject: string };
+  try {
+    result = await withWebAuthorityWriter<PreflightResult | { kind: 'hold'; subject: string }>(
+      async tx => {
+        const [request] = await tx
+          .select()
+          .from(user_deletion_requests)
+          .where(eq(user_deletion_requests.id, requestId))
+          .for('update');
+        if (!request) return { kind: 'skipped', reason: 'not_found' };
+        if (request.status !== UserDeletionRequestStatus.Pending) {
+          return { kind: 'skipped', reason: 'not_pending' };
+        }
+        if (request.preflight_attention_code) {
+          return { kind: 'skipped', reason: 'already_blocked' };
+        }
 
-    if (
-      resolvedTicketEmail &&
-      request.status === UserDeletionRequestStatus.Pending &&
-      !request.target_email
-    ) {
-      const applied = await applyResolvedTicketEmail(tx, request, resolvedTicketEmail);
-      if (applied.kind !== 'applied') {
-        const persisted = await persistPreflightOutcomeTx(tx, request, applied);
-        return toPreflightResult(persisted.kind === 'skipped' ? persisted : applied);
+        let effectiveRequest = request;
+        let outcome: DeletionPreflightOutcome;
+        if (resolvedTicketAttentionCode) {
+          outcome = { kind: 'needs_attention', errorCode: resolvedTicketAttentionCode };
+        } else {
+          const evaluated = await evaluateDeletionPreflight(tx, request, resolvedTicketEmail);
+          effectiveRequest = evaluated.request;
+          outcome = evaluated.outcome;
+        }
+
+        if (
+          outcome.kind === 'promoted' &&
+          outcome.adoptedUserId &&
+          webAuthorityEnabled() &&
+          (await requiresWebAuthorityHold(outcome.adoptedUserId, tx))
+        ) {
+          return { kind: 'hold', subject: outcome.adoptedUserId } as const;
+        }
+        const persisted = await persistPreflightOutcomeTx(tx, effectiveRequest, outcome, {
+          hashOpenAiIdentity,
+        });
+        if (persisted.kind === 'applied') {
+          accessDisabledUserId = persisted.accessDisabledUserId;
+          postCommitInvalidation = persisted.postCommitInvalidation;
+        }
+        return toPreflightResult(persisted.kind === 'skipped' ? persisted : outcome);
       }
-    }
+    );
+  } catch (error) {
+    return handlePreflightError(requestId, error);
+  }
+  if (result.kind !== 'hold') {
+    postCommitInvalidation?.();
+    if (accessDisabledUserId)
+      await scheduleDeviceSessionRealtimeClose({ kiloUserId: accessDisabledUserId });
+    return result;
+  }
 
-    const [fresh] = await tx
+  const { subject } = result;
+  const nowIso = new Date().toISOString();
+  const load = async (tx: DrizzleTransaction) => {
+    const [locked] = await tx
       .select()
       .from(user_deletion_requests)
       .where(eq(user_deletion_requests.id, requestId))
       .for('update');
-    if (!fresh) return { kind: 'skipped', reason: 'not_found' };
-
-    const outcome = await evaluateDeletionPreflight(tx, fresh);
-    const persisted = await persistPreflightOutcomeTx(tx, fresh, outcome);
-    return toPreflightResult(persisted.kind === 'skipped' ? persisted : outcome);
-  });
+    if (!locked) return null;
+    const { request, outcome } = await evaluateDeletionPreflight(tx, locked);
+    if (outcome.kind !== 'promoted' || outcome.adoptedUserId !== subject) return null;
+    return {
+      request,
+      outcome,
+      effects: [accountDeletedAuthorityEvent(request.requested_by_kilo_user_id)],
+    };
+  };
+  try {
+    const heldResult =
+      (await runHeldWebAuthorityMutation({
+        subject,
+        async plan(tx) {
+          const current = await load(tx);
+          if (!current) return null;
+          return {
+            mutation: [
+              'deletion-preflight',
+              requestId,
+              subject,
+              current.request.target_email_hmac,
+              nowIso,
+            ],
+            effects: current.effects,
+          };
+        },
+        async apply(tx) {
+          const current = await load(tx);
+          if (!current) throw new WebAuthorityHoldUnavailable();
+          const persisted = await persistPreflightOutcomeTx(tx, current.request, current.outcome, {
+            preparedAccess: { subject, nowIso },
+            hashOpenAiIdentity,
+          });
+          if (persisted.kind === 'applied') {
+            accessDisabledUserId = persisted.accessDisabledUserId;
+            postCommitInvalidation = persisted.postCommitInvalidation;
+          }
+          return { value: toPreflightResult(current.outcome), effects: current.effects };
+        },
+      })) ?? ({ kind: 'skipped', reason: 'retryable' } as const);
+    postCommitInvalidation?.();
+    if (accessDisabledUserId)
+      await scheduleDeviceSessionRealtimeClose({ kiloUserId: accessDisabledUserId });
+    return heldResult;
+  } catch (error) {
+    return handlePreflightError(requestId, error);
+  }
 }
 
-async function persistOutcome(
-  requestId: string,
-  outcome: DeletionPreflightOutcome
-): Promise<PreflightResult> {
-  return db.transaction(async tx => {
-    const [request] = await tx
-      .select()
-      .from(user_deletion_requests)
-      .where(eq(user_deletion_requests.id, requestId))
-      .for('update');
-    if (!request) return { kind: 'skipped' as const, reason: 'not_found' as const };
-    if (request.status !== UserDeletionRequestStatus.Pending) {
-      return { kind: 'skipped' as const, reason: 'not_pending' as const };
+type ResolvedTicketEmailApplication =
+  | {
+      kind: 'applied';
+      email: string;
+      hmac: string;
+      subject: CloudSubjectClassification;
+      currentUser: KilocodeUser | null;
     }
-    if (request.preflight_attention_code) {
-      return { kind: 'skipped' as const, reason: 'already_blocked' as const };
-    }
-    const persisted = await persistPreflightOutcomeTx(tx, request, outcome);
-    return toPreflightResult(persisted.kind === 'skipped' ? persisted : outcome);
-  });
-}
+  | DeletionPreflightOutcome;
 
 async function applyResolvedTicketEmail(
-  tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
-  request: typeof user_deletion_requests.$inferSelect,
+  tx: DrizzleTransaction,
+  request: DeletionRequest,
   email: string
-): Promise<{ kind: 'applied' } | DeletionPreflightOutcome> {
+): Promise<ResolvedTicketEmailApplication> {
   if (isBlockedDeletionTargetEmail(email)) {
     return { kind: 'needs_attention', errorCode: 'relay_or_internal_email' };
   }
@@ -124,7 +232,7 @@ async function applyResolvedTicketEmail(
     sql`SELECT pg_advisory_xact_lock(${deletionAdvisoryLockKey(email).toString()}::int8)`
   );
 
-  const hmac = hmacDeletionEmail(email);
+  const hmac = await hmacDeletionEmail(email);
   const [collision] = await tx
     .select({ id: user_deletion_requests.id })
     .from(user_deletion_requests)
@@ -164,49 +272,87 @@ async function applyResolvedTicketEmail(
       cloud_subject_proof_ref: subject.proofRef,
     })
     .where(eq(user_deletion_requests.id, request.id));
-  return { kind: 'applied' };
+  return { kind: 'applied', email, hmac, subject, currentUser };
 }
 
 async function evaluateDeletionPreflight(
-  tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
-  request: typeof user_deletion_requests.$inferSelect
-): Promise<DeletionPreflightOutcome> {
+  tx: DrizzleTransaction,
+  request: DeletionRequest,
+  resolvedTicketEmail?: string | null
+): Promise<{ request: DeletionRequest; outcome: DeletionPreflightOutcome }> {
   if (request.status !== UserDeletionRequestStatus.Pending) {
-    return { kind: 'skipped', reason: 'not_pending' };
+    return { request, outcome: { kind: 'skipped', reason: 'not_pending' } };
   }
   if (request.preflight_attention_code) {
-    return { kind: 'skipped', reason: 'already_blocked' };
-  }
-  if (!request.target_email) {
-    return { kind: 'needs_attention', errorCode: 'missing_target_email' };
-  }
-  if (isBlockedDeletionTargetEmail(request.target_email)) {
-    return { kind: 'needs_attention', errorCode: 'relay_or_internal_email' };
+    return { request, outcome: { kind: 'skipped', reason: 'already_blocked' } };
   }
 
-  await tx.execute(
-    sql`SELECT pg_advisory_xact_lock(${deletionAdvisoryLockKey(normalizeDeletionEmail(request.target_email)).toString()}::int8)`
-  );
-
-  const email = normalizeDeletionEmail(request.target_email);
-  const currentUsers = (
-    await tx
-      .select()
-      .from(kilocode_users)
-      .where(eq(sql`lower(${kilocode_users.google_user_email})`, email))
-  ).filter(user => !isSoftDeletedBlockedReason(user.blocked_reason));
-
-  if (currentUsers.length > 1) {
-    return { kind: 'needs_attention', errorCode: 'ambiguous_cloud_identity' };
+  let effectiveRequest = request;
+  let identity: { email: string; currentUser: KilocodeUser | null } | null = null;
+  if (resolvedTicketEmail && !request.target_email) {
+    const applied = await applyResolvedTicketEmail(tx, request, resolvedTicketEmail);
+    if (applied.kind !== 'applied') {
+      return { request, outcome: applied };
+    }
+    effectiveRequest = {
+      ...request,
+      target_email: applied.email,
+      target_email_hmac: applied.hmac,
+      user_id: applied.subject.userId,
+      cloud_subject_resolution: applied.subject.resolution,
+      cloud_subject_proof_ref: applied.subject.proofRef,
+    };
+    identity = { email: applied.email, currentUser: applied.currentUser };
   }
 
-  const currentUser = currentUsers[0] ?? null;
-  if (request.user_id) {
-    if (!currentUser || currentUser.id !== request.user_id) {
-      return { kind: 'needs_attention', errorCode: 'user_identity_mismatch' };
+  const targetEmail = effectiveRequest.target_email;
+  if (!targetEmail) {
+    return {
+      request: effectiveRequest,
+      outcome: { kind: 'needs_attention', errorCode: 'missing_target_email' },
+    };
+  }
+
+  if (!identity) {
+    if (isBlockedDeletionTargetEmail(targetEmail)) {
+      return {
+        request: effectiveRequest,
+        outcome: { kind: 'needs_attention', errorCode: 'relay_or_internal_email' },
+      };
+    }
+
+    const email = normalizeDeletionEmail(targetEmail);
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(${deletionAdvisoryLockKey(email).toString()}::int8)`
+    );
+    const currentUsers = (
+      await tx
+        .select()
+        .from(kilocode_users)
+        .where(eq(sql`lower(${kilocode_users.google_user_email})`, email))
+    ).filter(user => !isSoftDeletedBlockedReason(user.blocked_reason));
+    if (currentUsers.length > 1) {
+      return {
+        request: effectiveRequest,
+        outcome: { kind: 'needs_attention', errorCode: 'ambiguous_cloud_identity' },
+      };
+    }
+    identity = { email, currentUser: currentUsers[0] ?? null };
+  }
+
+  const { email, currentUser } = identity;
+  if (effectiveRequest.user_id) {
+    if (!currentUser || currentUser.id !== effectiveRequest.user_id) {
+      return {
+        request: effectiveRequest,
+        outcome: { kind: 'needs_attention', errorCode: 'user_identity_mismatch' },
+      };
     }
     if (normalizeDeletionEmail(currentUser.google_user_email) !== email) {
-      return { kind: 'needs_attention', errorCode: 'user_identity_mismatch' };
+      return {
+        request: effectiveRequest,
+        outcome: { kind: 'needs_attention', errorCode: 'user_identity_mismatch' },
+      };
     }
   }
 
@@ -215,17 +361,17 @@ async function evaluateDeletionPreflight(
     email,
     user: adoptedUser,
     actor: {
-      id: request.requested_by_kilo_user_id,
-      email: request.requested_by_email,
+      id: effectiveRequest.requested_by_kilo_user_id,
+      email: effectiveRequest.requested_by_email,
     },
     allowSelf: Boolean(
-      !request.pylon_ticket_ref &&
+      !effectiveRequest.pylon_ticket_ref &&
       adoptedUser &&
-      request.requested_by_kilo_user_id === adoptedUser.id
+      effectiveRequest.requested_by_kilo_user_id === adoptedUser.id
     ),
   });
   if (refusal) {
-    return { kind: 'needs_attention', errorCode: refusal };
+    return { request: effectiveRequest, outcome: { kind: 'needs_attention', errorCode: refusal } };
   }
 
   if (adoptedUser) {
@@ -236,13 +382,16 @@ async function evaluateDeletionPreflight(
         const code = error.message.includes('Kilo Pass')
           ? 'kilo_pass_active'
           : 'kiloclaw_subscription_active';
-        return { kind: 'needs_attention', errorCode: code };
+        return { request: effectiveRequest, outcome: { kind: 'needs_attention', errorCode: code } };
       }
       throw error;
     }
   }
 
-  return { kind: 'promoted', adoptedUserId: adoptedUser?.id ?? null };
+  return {
+    request: effectiveRequest,
+    outcome: { kind: 'promoted', adoptedUserId: adoptedUser?.id ?? null },
+  };
 }
 
 function toPreflightResult(

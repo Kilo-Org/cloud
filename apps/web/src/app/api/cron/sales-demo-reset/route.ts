@@ -1,22 +1,16 @@
+import { cronAuthorizationRefusal } from '@/lib/cron-auth';
 import { NextResponse } from 'next/server';
 import { captureException } from '@sentry/nextjs';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { CRON_SECRET } from '@kilocode/web-shared/lib/config.server';
 import { kilocode_users, organizations } from '@kilocode/db/schema';
 import { restoreSalesDemoOrganization } from '@/lib/organizations/sales-demo';
-
-if (!CRON_SECRET) {
-  throw new Error('CRON_SECRET is not configured in environment variables');
-}
+import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
 
 export async function GET(request: Request) {
-  const authHeader = request.headers.get('authorization');
-  const expectedAuth = `Bearer ${CRON_SECRET}`;
-  if (authHeader !== expectedAuth) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
+  const refusal = await cronAuthorizationRefusal(request);
+  if (refusal) return refusal;
 
   const demoOrgs = await db
     .select({
@@ -54,6 +48,7 @@ export async function GET(request: Request) {
           txn: tx,
         });
       });
+      invalidateOrganizationEntitlementCache(org.id);
       reset++;
     } catch (error) {
       failed++;

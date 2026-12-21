@@ -2,21 +2,21 @@
 # The dev-start script creates .dev.vars from this file on first run.
 #
 # Most values below are working defaults. The script auto-manages:
-#   NEXTAUTH_SECRET, INTERNAL_API_SECRET                     (synced from Vercel)
+#   NEXTAUTH_SECRET, INTERNAL_API_SECRET                     (synced from apps/web/.env.local)
 #   GOOGLE_WORKSPACE_OAUTH_CLIENT_ID, GOOGLE_WORKSPACE_OAUTH_REDIRECT_URI,
 #   GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET,
-#   GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY            (synced from Vercel)
+#   GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY            (synced from apps/web/.env.local)
 #   KILOCLAW_CHECKIN_URL                                     (set from tunnel URL)
 #   FLY_API_TOKEN                                            (auto-created when provider=fly)
 #   KILOCODE_API_BASE_URL                                    (set from tunnel URL)
 #
 # Values you may need to set manually:
-#   AGENT_ENV_VARS_PRIVATE_KEY            (get from 1Password)
+#   AGENT_ENV_VARS_PRIVATE_KEY            (set the private key your environment uses)
 #   FLY_IMAGE_TAG / FLY_IMAGE_DIGEST / FLY_IMAGE_CONTENT_MODE / OPENCLAW_VERSION
 #                                         (set by scripts/push-dev.sh,
 #                                          or ask a team member for values)
 
-# Auth (synced automatically from Vercel by the dev-start script)
+# Auth (synced automatically from apps/web/.env.local by the dev-start script)
 # JWT verification secret (shared with Next.js for token signing/verification)
 # @from NEXTAUTH_SECRET
 NEXTAUTH_SECRET=dev-secret-change-me
@@ -157,7 +157,7 @@ KILOCLAW_INSTANCE_URL_SCHEME=http
 NEXT_PUBLIC_POSTHOG_KEY=phc_GK2Pxl0HPj5ZPfwhLRjXrtdz8eD7e9MKnXiFrOqnB6z
 
 # Encryption (for user secrets)
-# Get the dev version from 1Password (engineering vault). Quote the value.
+# Set the private key your environment uses. Quote the value.
 # AGENT_ENV_VARS_PRIVATE_KEY=...
 
 # Hyperdrive is configured in wrangler.jsonc, not here.

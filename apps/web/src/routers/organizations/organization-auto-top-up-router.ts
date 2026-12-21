@@ -1,12 +1,13 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import {
   organizationBillingProcedure,
-  organizationBillingMutationProcedure,
+  organizationBillingMemberMutationProcedure,
   OrganizationIdInputSchema,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { auto_top_up_configs, organizations } from '@kilocode/db/schema';
-import { eq } from 'drizzle-orm';
+import { and, eq, isNotNull, isNull } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import { successResult } from '@kilocode/web-shared/lib/maybe-result';
@@ -21,7 +22,10 @@ import type { OrgAutoTopUpAmountCents } from '@kilocode/web-shared/lib/autoTopUp
 import { createOrgAutoTopUpSetupCheckoutSession } from '@/lib/organizations/organization-auto-top-up';
 import { getOrganizationById } from '@kilocode/web-shared/lib/organizations/organizations';
 import { getOrCreateStripeCustomerIdForOrganization } from '@/lib/organizations/organization-billing';
-import { retrievePaymentMethodInfo } from '@/lib/stripePaymentMethodInfo';
+import {
+  invalidatePaymentMethodInfoCache,
+  retrievePaymentMethodInfo,
+} from '@/lib/stripePaymentMethodInfo';
 import {
   reportChargeAttempted,
   ipCountryFromHeaders,
@@ -67,27 +71,49 @@ function assertValidSettings(amountCents: number, thresholdCents: number): void 
   }
 }
 
+export async function getOrganizationAutoTopUpConfigRow(organizationId: string) {
+  // Middleware already rejects soft-deleted organizations; keep the predicate so a direct
+  // read of the query cannot return one either.
+  const [row] = await db
+    .select({
+      autoTopUpEnabled: organizations.auto_top_up_enabled,
+      stripePaymentMethodId: auto_top_up_configs.stripe_payment_method_id,
+      amountCents: auto_top_up_configs.amount_cents,
+      thresholdCents: auto_top_up_configs.threshold_cents,
+    })
+    .from(organizations)
+    .leftJoin(
+      auto_top_up_configs,
+      and(
+        eq(auto_top_up_configs.owned_by_organization_id, organizations.id),
+        isNotNull(auto_top_up_configs.owned_by_organization_id)
+      )
+    )
+    .where(and(eq(organizations.id, organizationId), isNull(organizations.deleted_at)))
+    .limit(1);
+
+  return row;
+}
+
 export const organizationAutoTopUpRouter = createTRPCRouter({
-  getConfig: organizationBillingProcedure.query(async ({ input }) => {
-    const { organizationId } = input;
+  getConfig: organizationBillingProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsBillingRead })
+    .query(async ({ input }) => {
+      const { organizationId } = input;
 
-    const config = await db.query.auto_top_up_configs.findFirst({
-      where: eq(auto_top_up_configs.owned_by_organization_id, organizationId),
-    });
+      const row = await getOrganizationAutoTopUpConfigRow(organizationId);
+      if (!row) {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
+      }
 
-    const org = await getOrganizationById(organizationId);
-    if (!org) {
-      throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
-    }
+      const paymentMethod = await retrievePaymentMethodInfo(row.stripePaymentMethodId);
+      const amountCents =
+        (row.amountCents as OrgAutoTopUpAmountCents | null) ?? DEFAULT_ORG_AUTO_TOP_UP_AMOUNT_CENTS;
+      const thresholdCents = parseOrgAutoTopUpThresholdCents(row.thresholdCents ?? undefined);
+      return { enabled: row.autoTopUpEnabled, amountCents, thresholdCents, paymentMethod };
+    }),
 
-    const paymentMethod = await retrievePaymentMethodInfo(config?.stripe_payment_method_id);
-    const amountCents =
-      (config?.amount_cents as OrgAutoTopUpAmountCents) ?? DEFAULT_ORG_AUTO_TOP_UP_AMOUNT_CENTS;
-    const thresholdCents = parseOrgAutoTopUpThresholdCents(config?.threshold_cents);
-    return { enabled: org.auto_top_up_enabled, amountCents, thresholdCents, paymentMethod };
-  }),
-
-  toggle: organizationBillingMutationProcedure
+  toggle: organizationBillingMemberMutationProcedure
     .input(
       OrganizationIdInputSchema.extend({
         currentEnabled: z.boolean(),
@@ -173,7 +199,7 @@ export const organizationAutoTopUpRouter = createTRPCRouter({
       }
     }),
 
-  changePaymentMethod: organizationBillingMutationProcedure
+  changePaymentMethod: organizationBillingMemberMutationProcedure
     .input(
       OrganizationIdInputSchema.extend({
         amountCents: OrgAutoTopUpAmountCentsSchema.optional(),
@@ -227,7 +253,7 @@ export const organizationAutoTopUpRouter = createTRPCRouter({
       return { redirectUrl };
     }),
 
-  updateAmount: organizationBillingMutationProcedure
+  updateAmount: organizationBillingMemberMutationProcedure
     .input(
       OrganizationIdInputSchema.extend({
         amountCents: OrgAutoTopUpAmountCentsSchema,
@@ -250,7 +276,7 @@ export const organizationAutoTopUpRouter = createTRPCRouter({
       return successResult();
     }),
 
-  updateThreshold: organizationBillingMutationProcedure
+  updateThreshold: organizationBillingMemberMutationProcedure
     .input(
       OrganizationIdInputSchema.extend({
         thresholdCents: OrgAutoTopUpThresholdCentsSchema,
@@ -276,8 +302,13 @@ export const organizationAutoTopUpRouter = createTRPCRouter({
       return successResult();
     }),
 
-  removePaymentMethod: organizationBillingMutationProcedure.mutation(async ({ input }) => {
+  removePaymentMethod: organizationBillingMemberMutationProcedure.mutation(async ({ input }) => {
     const { organizationId } = input;
+
+    const config = await db.query.auto_top_up_configs.findFirst({
+      columns: { stripe_payment_method_id: true },
+      where: eq(auto_top_up_configs.owned_by_organization_id, organizationId),
+    });
 
     await db
       .delete(auto_top_up_configs)
@@ -287,6 +318,10 @@ export const organizationAutoTopUpRouter = createTRPCRouter({
       .update(organizations)
       .set({ auto_top_up_enabled: false })
       .where(eq(organizations.id, organizationId));
+
+    if (config?.stripe_payment_method_id) {
+      invalidatePaymentMethodInfoCache(config.stripe_payment_method_id);
+    }
 
     return successResult();
   }),

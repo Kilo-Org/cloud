@@ -27,6 +27,12 @@ const mockTrpc = {
   },
 };
 
+jest.mock('next/link', () => ({
+  __esModule: true,
+  default: ({ href, children }: { href: string; children: React.ReactNode }) =>
+    React.createElement('a', { href }, children),
+}));
+
 jest.mock('next-auth/react', () => ({
   signOut: (...args: unknown[]) => mockSignOut(...args),
 }));
@@ -275,11 +281,67 @@ describe('DeleteAccountDialog', () => {
     jest.clearAllMocks();
   });
 
+  it('clarifies deletion behavior and links to subscriptions in every step', async () => {
+    if (!mounted) throw new Error('dialog was not mounted');
+    const restoreNodeEnv = jest.replaceProperty(process.env, 'NODE_ENV', 'production');
+    try {
+      clickButton(mounted.container, 'Delete account');
+      const dialog = mounted.container.querySelector('[role="dialog"]');
+      if (!dialog) throw new Error('dialog did not open');
+      expect(dialog.textContent).toContain(
+        'permanently erases and anonymizes your personal account data across Kilo services'
+      );
+      expect(dialog.textContent).toContain(
+        'Marketing emails and newsletters are unsubscribed automatically'
+      );
+      expect(dialog.textContent).toContain('negative credit balance does not block deletion');
+      const confirmLink = dialog.querySelector('a[href="/subscriptions"]');
+      expect(confirmLink?.textContent?.trim()).toBe('Review and cancel your subscriptions');
+
+      clickButton(dialog, 'Send confirmation code');
+      await flush();
+      const codeDialog = mounted.container.querySelector('[role="dialog"]');
+      if (!codeDialog) throw new Error('dialog did not advance');
+      expect((codeDialog.querySelector('input') as HTMLInputElement).value).toBe('');
+      expect(codeDialog.querySelector('a[href="/subscriptions"]')).not.toBeNull();
+    } finally {
+      restoreNodeEnv.restore();
+    }
+  });
+
+  it('keeps non-retryable subscription errors open with the subscriptions link', async () => {
+    if (!mounted) throw new Error('dialog was not mounted');
+    const restoreNodeEnv = jest.replaceProperty(process.env, 'NODE_ENV', 'development');
+    try {
+      mockDeletionMutationFn.mockRejectedValueOnce(
+        new Error('Cancel your active Kilo Pass subscription before deleting your account')
+      );
+      clickButton(mounted.container, 'Delete account');
+      const dialog = mounted.container.querySelector('[role="dialog"]');
+      if (!dialog) throw new Error('dialog did not open');
+      clickButton(dialog, 'Send confirmation code');
+      await flush();
+      submitForm(dialog);
+      await flush();
+
+      expect(mockToastError).toHaveBeenLastCalledWith(
+        'Cancel your active Kilo Pass subscription before deleting your account'
+      );
+      const stillOpen = mounted.container.querySelector('[role="dialog"]');
+      expect(stillOpen).not.toBeNull();
+      const link = stillOpen?.querySelector('a[href="/subscriptions"]');
+      expect(link?.textContent?.trim()).toBe('Review and cancel your subscriptions');
+      expect(mockSignOut).not.toHaveBeenCalled();
+    } finally {
+      restoreNodeEnv.restore();
+    }
+  });
+
   it('opens and cancels without requesting a code', () => {
     if (!mounted) throw new Error('dialog was not mounted');
     clickButton(mounted.container, 'Delete account');
     const dialog = mounted.container.querySelector('[role="dialog"]');
-    expect(dialog?.textContent).toContain('permanently deletes and anonymizes');
+    expect(dialog?.textContent).toContain('permanently erases and anonymizes');
 
     clickButton(dialog ?? mounted.container, 'Cancel');
     expect(mounted.container.querySelector('[role="dialog"]')).toBeNull();

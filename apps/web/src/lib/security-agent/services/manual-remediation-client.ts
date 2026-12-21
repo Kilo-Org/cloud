@@ -1,36 +1,35 @@
 import 'server-only';
 import { TRPCError } from '@trpc/server';
-import {
-  INTERNAL_API_SECRET,
-  SECURITY_AUTO_ANALYSIS_WORKER_URL,
-} from '@kilocode/web-shared/lib/config.server';
+import { STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL } from '@kilocode/sts-contracts';
 import {
   SECURITY_REMEDIATION_ADMISSION_REJECTION_REASONS,
   type SecurityRemediationAdmissionRejectionReason,
 } from '@kilocode/worker-utils/security-remediation-policy';
 import { z } from 'zod';
-import { postSecurityWorkerJson } from './security-worker-request';
-
-type RemediationOwner =
-  | { organizationId: string; userId?: never }
-  | { userId: string; organizationId?: never };
+import { SECURITY_REMEDIATION_REJECTED_MESSAGE } from '@kilocode/app-shared/security-agent';
+import {
+  SECURITY_AUTO_ANALYSIS_WORKER_SENDER,
+  postSecurityWorkerRoute,
+  securityWorkerRejectionError,
+} from './security-worker-request';
+import type { SecurityReviewOwner } from '../core/types';
 
 type ManualRemediationStartParams = {
   findingId: string;
-  owner: RemediationOwner;
+  owner: SecurityReviewOwner;
   actorUserId: string;
   retry?: boolean;
 };
 
 type RemediationCancellationParams = {
   attemptId: string;
-  owner: RemediationOwner;
+  owner: SecurityReviewOwner;
   actorUserId: string;
 };
 
 type ApplyAutoRemediationParams = {
   commandId: string;
-  owner: RemediationOwner;
+  owner: SecurityReviewOwner;
   actorUserId: string;
 };
 
@@ -50,8 +49,6 @@ const ManualRemediationStartResponseSchema = z.discriminatedUnion('admitted', [
     reason: z.enum(SECURITY_REMEDIATION_ADMISSION_REJECTION_REASONS),
   }),
 ]);
-
-const WorkerErrorResponseSchema = z.object({ error: z.string() });
 
 export type ManualRemediationStartResult =
   | {
@@ -78,15 +75,6 @@ type ApplyAutoRemediationResponse = {
   error?: string;
 };
 
-function requireWorkerConfig() {
-  if (!SECURITY_AUTO_ANALYSIS_WORKER_URL) {
-    throw new Error('SECURITY_AUTO_ANALYSIS_WORKER_URL is not configured');
-  }
-  if (!INTERNAL_API_SECRET) {
-    throw new Error('INTERNAL_API_SECRET is not configured');
-  }
-}
-
 /**
  * Ambiguous transport: a 5xx (including a gateway 503) can arrive after the
  * Worker admitted the work, and a stalled or non-JSON response resolves through
@@ -100,11 +88,11 @@ function ambiguousTransportError(message: string): TRPCError {
 export async function submitManualRemediationStart(
   params: ManualRemediationStartParams
 ): Promise<ManualRemediationStartResult> {
-  requireWorkerConfig();
-
-  const { response, body } = await postSecurityWorkerJson({
-    url: `${SECURITY_AUTO_ANALYSIS_WORKER_URL}/internal/remediation/start`,
+  const { response, body } = await postSecurityWorkerRoute({
+    worker: SECURITY_AUTO_ANALYSIS_WORKER_SENDER,
+    path: '/internal/remediation/start',
     service: 'remediation',
+    scope: STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL,
     body: {
       schemaVersion: 1,
       findingId: params.findingId,
@@ -121,15 +109,16 @@ export async function submitManualRemediationStart(
         return { queued: false, reason: parsedBody.data.reason };
       }
     }
-    if (response.status >= 500) {
-      throw ambiguousTransportError(`Remediation request failed with ${response.status}`);
-    }
-    const parsedError = WorkerErrorResponseSchema.safeParse(body);
-    throw new Error(
-      parsedError.success
-        ? parsedError.data.error
-        : `Remediation request failed with ${response.status}`
-    );
+    throw securityWorkerRejectionError({
+      route: 'remediation/start',
+      status: response.status,
+      body,
+      service: 'remediation',
+      rejectionMessage: SECURITY_REMEDIATION_REJECTED_MESSAGE,
+      ambiguousMessage: `Remediation request failed with ${response.status}. Try again.`,
+      mapAuthRejectionToNotConfigured: true,
+      logRejection: true,
+    });
   }
   if (!parsedBody.success || !parsedBody.data.admitted) {
     // Admitted, but without a readable attempt the outcome cannot be recorded,
@@ -147,11 +136,11 @@ export async function submitManualRemediationStart(
 export async function submitRemediationCancellation(
   params: RemediationCancellationParams
 ): Promise<{ success: true; status: 'cancelled' | 'cancellation_requested' }> {
-  requireWorkerConfig();
-
-  const { response, body } = await postSecurityWorkerJson({
-    url: `${SECURITY_AUTO_ANALYSIS_WORKER_URL}/internal/remediation/cancel`,
+  const { response, body } = await postSecurityWorkerRoute({
+    worker: SECURITY_AUTO_ANALYSIS_WORKER_SENDER,
+    path: '/internal/remediation/cancel',
     service: 'remediation',
+    scope: STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL,
     body: {
       schemaVersion: 1,
       attemptId: params.attemptId,
@@ -161,10 +150,16 @@ export async function submitRemediationCancellation(
   });
   const workerBody = body as RemediationCancellationResponse | undefined;
   if (!response.ok) {
-    if (response.status >= 500) {
-      throw ambiguousTransportError(`Remediation cancellation failed with ${response.status}`);
-    }
-    throw new Error(workerBody?.error ?? `Remediation cancellation failed with ${response.status}`);
+    throw securityWorkerRejectionError({
+      route: 'remediation/cancel',
+      status: response.status,
+      body,
+      service: 'remediation',
+      rejectionMessage: SECURITY_REMEDIATION_REJECTED_MESSAGE,
+      ambiguousMessage: `Remediation cancellation failed with ${response.status}. Try again.`,
+      mapAuthRejectionToNotConfigured: true,
+      logRejection: true,
+    });
   }
   if (workerBody?.success !== true || !workerBody.status) {
     throw ambiguousTransportError('Security remediation Worker returned an unexpected response');
@@ -175,11 +170,11 @@ export async function submitRemediationCancellation(
 export async function submitApplyAutoRemediation(
   params: ApplyAutoRemediationParams
 ): Promise<{ queued: true; commandId: string }> {
-  requireWorkerConfig();
-
-  const { response, body } = await postSecurityWorkerJson({
-    url: `${SECURITY_AUTO_ANALYSIS_WORKER_URL}/internal/apply-auto-remediation`,
+  const { response, body } = await postSecurityWorkerRoute({
+    worker: SECURITY_AUTO_ANALYSIS_WORKER_SENDER,
+    path: '/internal/apply-auto-remediation',
     service: 'remediation',
+    scope: STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL,
     body: {
       schemaVersion: 1,
       commandId: params.commandId,
@@ -189,10 +184,16 @@ export async function submitApplyAutoRemediation(
   });
   const workerBody = body as ApplyAutoRemediationResponse | undefined;
   if (!response.ok) {
-    if (response.status >= 500) {
-      throw ambiguousTransportError(`Apply auto-remediation failed with ${response.status}`);
-    }
-    throw new Error(workerBody?.error ?? `Apply auto-remediation failed with ${response.status}`);
+    throw securityWorkerRejectionError({
+      route: 'apply-auto-remediation',
+      status: response.status,
+      body,
+      service: 'remediation',
+      rejectionMessage: SECURITY_REMEDIATION_REJECTED_MESSAGE,
+      ambiguousMessage: `Apply auto-remediation failed with ${response.status}. Try again.`,
+      mapAuthRejectionToNotConfigured: true,
+      logRejection: true,
+    });
   }
   if (
     workerBody?.success !== true ||

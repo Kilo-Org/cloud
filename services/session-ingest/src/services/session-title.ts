@@ -3,13 +3,16 @@ import { z } from 'zod';
 
 import type { WorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
+import { sessionTitleSchema } from '@kilocode/session-ingest-contracts';
+import { activeOrganizationAccessSql } from '@kilocode/worker-utils';
 
+import type { SessionEventDbRow } from '../session-events';
 import {
   DEFAULT_SESSION_TITLE_PATTERN,
   isDefaultSessionTitle,
 } from '../ingest/default-session-title';
 
-export const sessionTitleSchema = z.string().trim().min(1).max(200);
+export { sessionTitleSchema };
 
 export const reportSessionTitleSchema = z.object({
   title: sessionTitleSchema,
@@ -21,7 +24,7 @@ export type ReportedSessionTitleInput = z.infer<typeof reportSessionTitleSchema>
 export type ReportedSessionTitleResult =
   | { kind: 'not_found' }
   | { kind: 'refused' }
-  | { kind: 'applied'; row: typeof cli_sessions_v2.$inferSelect };
+  | { kind: 'applied'; row: SessionEventDbRow };
 
 export async function applyReportedSessionTitle(
   db: Pick<WorkerDb, 'select' | 'update'>,
@@ -35,10 +38,18 @@ export async function applyReportedSessionTitle(
   const ownership = and(
     eq(cli_sessions_v2.session_id, params.sessionId),
     eq(cli_sessions_v2.kilo_user_id, params.kiloUserId),
+    activeOrganizationAccessSql(cli_sessions_v2.organization_id, params.kiloUserId),
     params.scope
   );
 
-  const [existing] = await db.select().from(cli_sessions_v2).where(ownership).limit(1);
+  const [existing] = await db
+    .select({
+      title: cli_sessions_v2.title,
+      updated_at: cli_sessions_v2.updated_at,
+    })
+    .from(cli_sessions_v2)
+    .where(ownership)
+    .limit(1);
   if (!existing) return { kind: 'not_found' };
 
   const { title, generated } = params.input;
@@ -75,7 +86,20 @@ export async function applyReportedSessionTitle(
     .update(cli_sessions_v2)
     .set({ title, updated_at: existing.updated_at })
     .where(writeWhere)
-    .returning();
+    .returning({
+      session_id: cli_sessions_v2.session_id,
+      created_at: cli_sessions_v2.created_at,
+      updated_at: cli_sessions_v2.updated_at,
+      title: cli_sessions_v2.title,
+      created_on_platform: cli_sessions_v2.created_on_platform,
+      organization_id: cli_sessions_v2.organization_id,
+      git_url: cli_sessions_v2.git_url,
+      git_branch: cli_sessions_v2.git_branch,
+      parent_session_id: cli_sessions_v2.parent_session_id,
+      cloud_agent_worktree_id: cli_sessions_v2.cloud_agent_worktree_id,
+      status: cli_sessions_v2.status,
+      status_updated_at: cli_sessions_v2.status_updated_at,
+    });
 
   if (!updatedRow)
     return generated || isDefaultSessionTitle(title) ? { kind: 'refused' } : { kind: 'not_found' };

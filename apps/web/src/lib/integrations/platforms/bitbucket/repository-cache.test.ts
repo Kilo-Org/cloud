@@ -20,7 +20,9 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { eq } from 'drizzle-orm';
+import { BITBUCKET_MAX_REPOSITORY_ITEMS } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import type { BitbucketRepositoryListResult } from './token-service-client';
+import type { ForgeBrowserSession } from './forge-token-mint';
 import type {
   listBitbucketRepositories as ListBitbucketRepositories,
   primeBitbucketRepositoryCache as PrimeBitbucketRepositoryCache,
@@ -28,7 +30,11 @@ import type {
 
 const mockFetchBitbucketRepositoriesFromTokenService =
   jest.fn<
-    (kiloUserId: string, organizationId?: string) => Promise<BitbucketRepositoryListResult>
+    (
+      kiloUserId: string,
+      organizationId?: string,
+      mint?: ForgeBrowserSession
+    ) => Promise<BitbucketRepositoryListResult>
   >();
 
 jest.mock('./token-service-client', () => ({
@@ -66,6 +72,16 @@ const REFRESHED_REPOSITORY = {
   fullName: 'acme/gadgets',
   private: false,
 };
+
+function mintSession(userId: string): ForgeBrowserSession {
+  return {
+    userId,
+    headersList: new Headers(),
+    scopedUtsBrowserSession: true,
+    webSessionId: '123e4567-e89b-12d3-a456-426614174031',
+    webSessionPepper: 'pepper',
+  };
+}
 
 function deferred<T>() {
   let resolvePromise: ((value: T) => void) | undefined;
@@ -203,6 +219,36 @@ describe('Bitbucket repository cache', () => {
     expect(mockFetchBitbucketRepositoriesFromTokenService).not.toHaveBeenCalled();
   });
 
+  it('refreshes when the stored repository list is longer than the maximum repository count', async () => {
+    const tooLong = Array.from({ length: BITBUCKET_MAX_REPOSITORY_ITEMS + 1 }, (_, index) => ({
+      ...CACHED_REPOSITORY,
+      id: `123e4567-e89b-12d3-a456-${String(index).padStart(12, '0')}`,
+      full_name: `acme/repository-${index}`,
+    }));
+    const integration = await insertActiveIntegration(user.id, { repositories: tooLong });
+    mockFetchBitbucketRepositoriesFromTokenService.mockResolvedValue({
+      status: 'available',
+      repositories: [LIVE_REPOSITORY],
+    });
+
+    await expect(
+      listBitbucketRepositories({
+        owner: { type: 'user', id: user.id },
+        kiloUserId: user.id,
+      })
+    ).resolves.toMatchObject({
+      status: 'available',
+      repositories: [LIVE_REPOSITORY],
+    });
+    expect(mockFetchBitbucketRepositoriesFromTokenService).toHaveBeenCalledTimes(1);
+
+    const [updated] = await db
+      .select({ repositories: platform_integrations.repositories })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, integration.id));
+    expect(updated?.repositories).toEqual([CACHED_REPOSITORY]);
+  });
+
   it('fetches and persists repositories when the cache is uninitialized', async () => {
     const integration = await insertActiveIntegration(user.id, {
       repositories: null,
@@ -271,6 +317,64 @@ describe('Bitbucket repository cache', () => {
     expect(updated?.repositories).toEqual([CACHED_REPOSITORY]);
   });
 
+  it('re-reads a newer winner without refreshing again when the cache update loses', async () => {
+    const winnerAt = '2026-06-23T09:00:00.000Z';
+    const integration = await insertActiveIntegration(user.id, {
+      repositories: null,
+      syncedAt: null,
+    });
+    mockFetchBitbucketRepositoriesFromTokenService.mockImplementation(async () => {
+      // A concurrent refresh stores the winner between this call's read and its update.
+      await db
+        .update(platform_integrations)
+        .set({
+          repositories: [CACHED_REPOSITORY],
+          repositories_synced_at: winnerAt,
+        })
+        .where(eq(platform_integrations.id, integration.id));
+      return { status: 'available', repositories: [LIVE_REPOSITORY] };
+    });
+
+    await expect(
+      listBitbucketRepositories({
+        owner: { type: 'user', id: user.id },
+        kiloUserId: user.id,
+        forceRefresh: true,
+      })
+    ).resolves.toEqual({
+      status: 'available',
+      repositories: [LIVE_REPOSITORY],
+      syncedAt: winnerAt,
+    });
+    expect(mockFetchBitbucketRepositoriesFromTokenService).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a lost UTS cache update with no winner instead of refreshing again', async () => {
+    const winnerAt = '2026-06-23T09:00:00.000Z';
+    const integration = await insertActiveIntegration(user.id, {
+      repositories: null,
+      syncedAt: null,
+    });
+    mockFetchBitbucketRepositoriesFromTokenService.mockImplementation(async () => {
+      // The concurrent writer moved the version but stored no list: no cache winner exists.
+      await db
+        .update(platform_integrations)
+        .set({ repositories_synced_at: winnerAt })
+        .where(eq(platform_integrations.id, integration.id));
+      return { status: 'available', repositories: [LIVE_REPOSITORY] };
+    });
+
+    await expect(
+      listBitbucketRepositories({
+        owner: { type: 'user', id: user.id },
+        kiloUserId: user.id,
+        forceRefresh: true,
+        mint: mintSession(user.id),
+      })
+    ).resolves.toEqual({ status: 'temporarily_unavailable' });
+    expect(mockFetchBitbucketRepositoriesFromTokenService).toHaveBeenCalledTimes(1);
+  });
+
   it('primes an uninitialized repository cache through the real cache boundary', async () => {
     const integration = await insertActiveIntegration(user.id, {
       repositories: null,
@@ -296,6 +400,30 @@ describe('Bitbucket repository cache', () => {
       .where(eq(platform_integrations.id, integration.id));
     expect(updated?.repositories).toEqual([CACHED_REPOSITORY]);
     expect(updated?.syncedAt).toBeTruthy();
+  });
+
+  it('primes unchanged', async () => {
+    const integration = await insertActiveIntegration(user.id, {
+      repositories: null,
+      syncedAt: null,
+    });
+    mockFetchBitbucketRepositoriesFromTokenService.mockResolvedValue({
+      status: 'available',
+      repositories: [LIVE_REPOSITORY],
+    });
+
+    await primeBitbucketRepositoryCache({
+      owner: { type: 'user', id: user.id },
+      kiloUserId: user.id,
+      integrationId: integration.id,
+      mint: mintSession(user.id),
+    });
+
+    const [updated] = await db
+      .select({ repositories: platform_integrations.repositories })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, integration.id));
+    expect(updated?.repositories).toEqual([CACHED_REPOSITORY]);
   });
 
   it('replaces an initialized cache when refresh is forced', async () => {

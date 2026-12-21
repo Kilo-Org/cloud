@@ -39,8 +39,9 @@ vi.mock('@/lib/auth/use-native-auth', () => ({
 
 vi.mock('@/lib/auth/passkey-client', () => ({ passkeysSupported: () => true }));
 vi.mock('@/lib/login-draft', () => ({
-  setLoginEmailDraft: vi.fn(),
-  setSsoRecoveryDraft: vi.fn(),
+  beginLoginEmail: vi.fn(),
+  holdLoginEmail: vi.fn(),
+  holdSsoRecovery: vi.fn(),
 }));
 vi.mock('expo-apple-authentication', () => ({
   isAvailableAsync: vi.fn().mockResolvedValue(false),
@@ -64,12 +65,17 @@ vi.mock('@/components/ui/form-field', () => ({ FormField: 'FormField' }));
 vi.mock('@/components/login/email-otp-form', () => ({ EmailOtpForm: 'EmailOtpForm' }));
 vi.mock('@/components/login/apple-logo', () => ({ AppleLogo: 'AppleLogo' }));
 vi.mock('@/components/login/google-logo', () => ({ GoogleLogo: 'GoogleLogo' }));
-vi.mock('@/components/ui/icons', () => ({ KeyRound: 'KeyRound', Mail: 'Mail' }));
-vi.mock('expo-web-browser', () => ({ openBrowserAsync: vi.fn() }));
-vi.mock('@/lib/config', () => ({
-  TERMS_URL: 'https://app.kilo.ai/terms-app',
-  PRIVACY_URL: 'https://app.kilo.ai/privacy-app',
+vi.mock('@/components/ui/icons', () => ({
+  ArrowLeft: 'ArrowLeft',
+  ArrowRight: 'ArrowRight',
+  ChevronLeft: 'ChevronLeft',
+  ChevronRight: 'ChevronRight',
+  KeyRound: 'KeyRound',
+  LogOut: 'LogOut',
+  Logs: 'Logs',
+  Mail: 'Mail',
 }));
+vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({ foreground: '#14130f', mutedForeground: '#6f6a61' }),
 }));
@@ -190,7 +196,7 @@ describe('IdleAuth pending account link', () => {
       press(renderer.root, 'Continue in browser');
       await Promise.resolve();
     });
-    expect(start).toHaveBeenCalledWith('signin', undefined, 'link-token');
+    expect(start).toHaveBeenCalledWith('signin', 'person@example.com', 'link-token');
 
     await act(async () => {
       press(renderer.root, 'Email me a sign-in code');

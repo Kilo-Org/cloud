@@ -6,9 +6,12 @@ import {
   kilo2PermissionSchema,
   kilo2SessionPath,
   kilo2SessionSchema,
+  Kilo2HttpError,
+  KILO2_REQUEST_TIMEOUT_MS,
   type Kilo2Api,
 } from './kilo2-api.js';
 import { KILO_ACTIVITY_MESSAGE_LIMIT } from '../kilo-api.js';
+import { mapWithConcurrency } from '../utils.js';
 import { kilo2MessageActivity } from './kilo2-message-activity.js';
 export const kilo2LocationQuery = (directory: string) =>
   `location[directory]=${encodeURIComponent(directory)}`;
@@ -21,6 +24,23 @@ const messagePageSchema = z.object({
   data: z.array(kilo2MessageSchema),
   cursor: z.object({ next: z.string().nullish() }),
 });
+const MAX_PARENT_LOOKBACK_PAGES = 8;
+const MAX_DIRECT_ACTIVE_SESSION_LOOKUPS = 16;
+const ACTIVE_SESSION_LOOKUP_CONCURRENCY = 8;
+export const ACTIVE_SESSION_CACHE_MAX_ENTRIES = 64;
+export const ACTIVE_SESSION_CACHE_TTL_MS = 5_000;
+const activeSessionsSchema = z.record(z.string(), z.object({ type: z.literal('running') }));
+
+type ActiveSessionInfo = { id: string; directory: string };
+type ExpiringEntry = { expiresAt: number };
+type CachedActiveSession = ExpiringEntry & { value: ActiveSessionInfo | null };
+type ActiveSessionLookup = {
+  id: string;
+  promise: Promise<ActiveSessionInfo | null>;
+  controller: AbortController;
+  waiters: number;
+  settled: boolean;
+};
 
 export function projectKilo2Question(form: z.infer<typeof kilo2FormSchema>): QuestionRequest {
   return {
@@ -60,9 +80,175 @@ export function projectKilo2Permission(
   };
 }
 
-export function createKilo2Reads(api: Kilo2Api, defaultDirectory: string) {
+export function createKilo2Reads(
+  api: Kilo2Api,
+  defaultDirectory: string,
+  options: {
+    now?: () => number;
+    cacheMaxEntries?: number;
+    cacheTtlMs?: number;
+    lookupTimeoutMs?: number;
+  } = {}
+) {
+  const now = options.now ?? (() => Date.now());
+  const cacheTtlMs = options.cacheTtlMs ?? ACTIVE_SESSION_CACHE_TTL_MS;
+  const cacheMaxEntries = Math.max(
+    1,
+    Math.floor(options.cacheMaxEntries ?? ACTIVE_SESSION_CACHE_MAX_ENTRIES)
+  );
+  const lookupTimeoutMs = options.lookupTimeoutMs ?? KILO2_REQUEST_TIMEOUT_MS;
+  const activeSessionCache = new Map<string, CachedActiveSession>();
+  const activeSessionFailures = new Map<string, ExpiringEntry>();
+  const activeSessionLookups = new Map<string, ActiveSessionLookup>();
+
   async function session(id: string, signal?: AbortSignal) {
     return kilo2SessionSchema.parse(await api.data(kilo2SessionPath(id), { signal }));
+  }
+  function pruneExpiredEntries<V extends ExpiringEntry>(cache: Map<string, V>, current: number) {
+    for (const [key, entry] of cache) {
+      if (entry.expiresAt <= current) cache.delete(key);
+    }
+  }
+  function writeBoundedEntry<V extends ExpiringEntry>(
+    cache: Map<string, V>,
+    id: string,
+    entry: V,
+    current: number
+  ) {
+    pruneExpiredEntries(cache, current);
+    cache.delete(id);
+    while (cache.size >= cacheMaxEntries) {
+      const oldest = cache.keys().next().value;
+      if (oldest === undefined) break;
+      cache.delete(oldest);
+    }
+    cache.set(id, entry);
+  }
+  function readActiveSessionCache(id: string): CachedActiveSession | undefined {
+    const entry = activeSessionCache.get(id);
+    if (!entry) return undefined;
+    if (entry.expiresAt > now()) return entry;
+    activeSessionCache.delete(id);
+    return undefined;
+  }
+  function writeActiveSessionCache(id: string, value: ActiveSessionInfo | null) {
+    const current = now();
+    activeSessionFailures.delete(id);
+    writeBoundedEntry(activeSessionCache, id, { value, expiresAt: current + cacheTtlMs }, current);
+  }
+  function hasActiveSessionFailure(id: string): boolean {
+    const entry = activeSessionFailures.get(id);
+    if (!entry) return false;
+    if (entry.expiresAt > now()) return true;
+    activeSessionFailures.delete(id);
+    return false;
+  }
+  function writeActiveSessionFailure(id: string) {
+    const current = now();
+    writeBoundedEntry(activeSessionFailures, id, { expiresAt: current + cacheTtlMs }, current);
+  }
+  function pruneInactiveSessions<V>(cache: Map<string, V>, active: Record<string, unknown>) {
+    for (const id of cache.keys()) {
+      if (!Object.hasOwn(active, id)) cache.delete(id);
+    }
+  }
+  function pruneActiveSessionCaches(active: Record<string, unknown>) {
+    pruneInactiveSessions(activeSessionCache, active);
+    pruneInactiveSessions(activeSessionFailures, active);
+  }
+  function startActiveSessionLookup(id: string): ActiveSessionLookup {
+    const controller = new AbortController();
+    const lookupSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(lookupTimeoutMs)]);
+    const promise = (async (): Promise<ActiveSessionInfo | null> => {
+      try {
+        const info = await session(id, lookupSignal);
+        lookupSignal.throwIfAborted();
+        const value = { id: info.id, directory: info.location.directory };
+        writeActiveSessionCache(id, value);
+        return value;
+      } catch (error) {
+        if (error instanceof Kilo2HttpError && error.status === 404) {
+          lookupSignal.throwIfAborted();
+          writeActiveSessionCache(id, null);
+          return null;
+        }
+        throw error;
+      }
+    })();
+    const lookup: ActiveSessionLookup = {
+      id,
+      promise,
+      controller,
+      waiters: 0,
+      settled: false,
+    };
+    activeSessionLookups.set(id, lookup);
+    const finish = (): void => {
+      lookup.settled = true;
+      if (activeSessionLookups.get(id) === lookup) activeSessionLookups.delete(id);
+    };
+    void promise.then(finish, finish);
+    return lookup;
+  }
+  function waitForActiveSessionLookup(
+    lookup: ActiveSessionLookup,
+    signal?: AbortSignal
+  ): Promise<ActiveSessionInfo | null> {
+    if (signal === undefined) {
+      lookup.waiters += 1;
+      const release = (): void => {
+        lookup.waiters -= 1;
+      };
+      void lookup.promise.then(release, release);
+      return lookup.promise;
+    }
+    signal.throwIfAborted();
+    lookup.waiters += 1;
+    return new Promise<ActiveSessionInfo | null>((resolve, reject) => {
+      let settled = false;
+      const release = (): void => {
+        lookup.waiters -= 1;
+        signal.removeEventListener('abort', onAbort);
+        if (lookup.waiters === 0 && !lookup.settled) {
+          if (activeSessionLookups.get(lookup.id) === lookup) {
+            activeSessionLookups.delete(lookup.id);
+          }
+          lookup.controller.abort(signal.reason);
+        }
+      };
+      const onAbort = (): void => {
+        if (settled) return;
+        settled = true;
+        release();
+        reject(signal.reason);
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      lookup.promise.then(
+        value => {
+          if (settled) return;
+          settled = true;
+          release();
+          resolve(value);
+        },
+        error => {
+          if (settled) return;
+          settled = true;
+          release();
+          reject(error);
+        }
+      );
+    });
+  }
+  async function lookupActiveSession(
+    id: string,
+    signal?: AbortSignal
+  ): Promise<ActiveSessionInfo | null> {
+    signal?.throwIfAborted();
+    const cached = readActiveSessionCache(id);
+    if (cached) return cached.value;
+    const existing = activeSessionLookups.get(id);
+    const lookup = existing ?? startActiveSessionLookup(id);
+    return await waitForActiveSessionLookup(lookup, signal);
   }
   async function list(directory?: string, signal?: AbortSignal) {
     const sessions: z.infer<typeof kilo2SessionSchema>[] = [];
@@ -84,16 +270,37 @@ export function createKilo2Reads(api: Kilo2Api, defaultDirectory: string) {
     } while (cursor);
     return sessions;
   }
-  /** The latest native messages, oldest first, with their session. */
+  /** The latest native messages, oldest first. */
   async function messages(id: string, signal?: AbortSignal) {
-    const [info, raw] = await Promise.all([
-      session(id, signal),
-      api.request(
+    const page = messagePageSchema.parse(
+      await api.request(
         `${kilo2SessionPath(id)}/message?limit=${KILO_ACTIVITY_MESSAGE_LIMIT}&order=desc`,
         { signal }
-      ),
-    ]);
-    return { session: info, messages: messagePageSchema.parse(raw).data.toReversed() };
+      )
+    );
+    return { messages: page.data.toReversed(), olderCursor: page.cursor.next };
+  }
+  async function findEarlierParent(id: string, cursor: string, signal: AbortSignal) {
+    const seen = new Set<string>();
+    let next: string | null | undefined = cursor;
+    while (next && !seen.has(next) && seen.size < MAX_PARENT_LOOKBACK_PAGES) {
+      seen.add(next);
+      const query = new URLSearchParams({
+        limit: String(KILO_ACTIVITY_MESSAGE_LIMIT),
+        cursor: next,
+      });
+      const page = messagePageSchema.parse(
+        await api.request(`${kilo2SessionPath(id)}/message?${query}`, { signal })
+      );
+      const parent = page.data.find(
+        message => message.type === 'user' || message.type === 'synthetic'
+      );
+      if (parent) return { parentID: parent.id };
+      next = page.cursor.next;
+    }
+    return {
+      reason: !next ? 'history_exhausted' : seen.has(next) ? 'cursor_repeated' : 'page_limit',
+    };
   }
   const reads = {
     async getSessionDetails(id: string, _directory: string, signal?: AbortSignal) {
@@ -126,12 +333,60 @@ export function createKilo2Reads(api: Kilo2Api, defaultDirectory: string) {
       return message;
     },
     async getSessionStatuses(directory = defaultDirectory, signal?: AbortSignal) {
-      const active = z
-        .record(z.string(), z.object({ type: z.literal('running') }))
-        .parse(await api.data('/api/session/active', { signal }));
+      const active = activeSessionsSchema.parse(await api.data('/api/session/active', { signal }));
+      const activeIds = Object.keys(active);
+      pruneActiveSessionCaches(active);
+      if (activeIds.length === 0) return {};
+      if (
+        activeIds.length <= MAX_DIRECT_ACTIVE_SESSION_LOOKUPS &&
+        !activeIds.some(id => hasActiveSessionFailure(id))
+      ) {
+        let fallbackToDirectoryListing = false;
+        const lookupController = new AbortController();
+        const abortFromCaller = (): void => lookupController.abort(signal?.reason);
+        if (signal?.aborted) lookupController.abort(signal.reason);
+        else signal?.addEventListener('abort', abortFromCaller, { once: true });
+        try {
+          const sessions = await mapWithConcurrency(
+            activeIds,
+            ACTIVE_SESSION_LOOKUP_CONCURRENCY,
+            async (id, _index, lookupSignal) => {
+              if (fallbackToDirectoryListing) return null;
+              try {
+                return await lookupActiveSession(id, lookupSignal);
+              } catch (error) {
+                if (signal?.aborted) throw error;
+                if (fallbackToDirectoryListing || lookupSignal.aborted) return null;
+                fallbackToDirectoryListing = true;
+                writeActiveSessionFailure(id);
+                lookupController.abort(error);
+                return null;
+              }
+            },
+            lookupController.signal
+          );
+          if (!fallbackToDirectoryListing) {
+            return Object.fromEntries(
+              sessions
+                .filter(
+                  (info): info is ActiveSessionInfo =>
+                    info !== null && Object.hasOwn(active, info.id) && info.directory === directory
+                )
+                .map(info => [info.id, { type: 'busy' }])
+            );
+          }
+        } catch (error) {
+          if (!fallbackToDirectoryListing) throw error;
+        } finally {
+          signal?.removeEventListener('abort', abortFromCaller);
+        }
+      }
+      signal?.throwIfAborted();
       const sessions = await list(directory, signal);
       return Object.fromEntries(
-        sessions.filter(info => active[info.id]).map(info => [info.id, { type: 'busy' }])
+        sessions
+          .filter(info => Object.hasOwn(active, info.id))
+          .map(info => [info.id, { type: 'busy' }])
       );
     },
     async getQuestions(directory = defaultDirectory, signal?: AbortSignal) {
@@ -157,5 +412,5 @@ export function createKilo2Reads(api: Kilo2Api, defaultDirectory: string) {
       return [];
     },
   };
-  return { reads, session, list, messages };
+  return { reads, session, list, messages, findEarlierParent };
 }

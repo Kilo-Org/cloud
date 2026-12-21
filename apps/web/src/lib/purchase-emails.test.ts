@@ -71,26 +71,25 @@ const grantCreditForCategoryMock = jest.mocked(grantCreditForCategory);
 
 type SendViaMailgunParams = { to: string; subject: string; html: string; replyTo?: string };
 const sendViaMailgunMock = jest.fn<Promise<boolean>, [SendViaMailgunParams]>(async () => true);
-const verifyEmailMock = jest.fn<Promise<boolean>, [string]>(async () => true);
 
 jest.mock('@kilocode/web-shared/lib/email-mailgun', () => ({
-  getEmailVerificationRecipient: (email: string) => email,
   sendViaMailgun: (params: SendViaMailgunParams) => sendViaMailgunMock(params),
 }));
 
-jest.mock('@kilocode/web-shared/lib/email-neverbounce', () => ({
-  verifyEmail: (email: string) => verifyEmailMock(email),
-}));
-
-jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
-  client: {
+jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
+  const client = {
     charges: { retrieve: jest.fn(async () => ({ receipt_url: null })) },
     invoices: { retrieve: jest.fn(async () => ({ hosted_invoice_url: null })) },
     paymentIntents: { retrieve: jest.fn(async () => ({ latest_charge: null })) },
-  },
-}));
+  };
+  return { client, getStripeClient: async () => client };
+});
 
-import { client as stripeClient } from '@kilocode/web-shared/lib/stripe-client';
+import type Stripe from 'stripe';
+
+const { client: stripeClient } = jest.requireMock<{ client: Stripe }>(
+  '@kilocode/web-shared/lib/stripe-client'
+);
 
 const stripeChargeRetrieveMock = jest.mocked(stripeClient.charges.retrieve);
 const stripeInvoiceRetrieveMock = jest.mocked(stripeClient.invoices.retrieve);
@@ -147,9 +146,13 @@ describe('creditsTopUp template', () => {
     const html = renderTemplate('creditsTopUp', creditsTopUpTemplateVars());
 
     expect(html).toContain('Thanks for your top-up');
-    expect(html).toContain('<strong style="color: #1a1a1a">Amount:</strong>');
+    expect(html).toMatch(
+      /<strong class="kc-strong" style="color: #1a1a1a"\s*>Amount:<\/strong\s*>/
+    );
     expect(html).toContain('$15.00 USD');
-    expect(html).toContain('<strong style="color: #1a1a1a">Credits:</strong> $15.00 USD');
+    expect(html).toContain(
+      '<strong class="kc-strong" style="color: #1a1a1a">Credits:</strong> $15.00 USD'
+    );
     expect(html).toContain('January 1, 2026');
     expect(html).toContain('https://app.kilocode.ai/credits');
     expect(html).toContain('https://stripe.test/receipt');
@@ -189,11 +192,19 @@ describe('creditsTopUp template', () => {
       })
     );
 
-    expect(html).toContain('<strong style="color: #1a1a1a">Credits added:</strong>');
+    expect(html).toMatch(
+      /<strong class="kc-strong" style="color: #1a1a1a"\s*>Credits added:<\/strong\s*>/
+    );
     expect(html).toContain('$20.00 USD');
-    expect(html).toContain('<strong style="color: #1a1a1a">Service fee (5%):</strong> $1.00 USD');
-    expect(html).toContain('<strong style="color: #1a1a1a">Total paid:</strong> $21.00 USD');
-    expect(html).not.toContain('<strong style="color: #1a1a1a">Credits:</strong>');
+    expect(html).toContain(
+      '<strong class="kc-strong" style="color: #1a1a1a">Service fee (5%):</strong> $1.00 USD'
+    );
+    expect(html).toContain(
+      '<strong class="kc-strong" style="color: #1a1a1a">Total paid:</strong> $21.00 USD'
+    );
+    expect(html).not.toContain(
+      '<strong class="kc-strong" style="color: #1a1a1a">Credits:</strong>'
+    );
     expect(html).not.toContain('Credit principal');
     expect(html).not.toContain('Amount:');
   });
@@ -206,7 +217,7 @@ describe('creditsTopUp template', () => {
       })
     );
     expect(expiring).toContain(
-      '<strong style="color: #1a1a1a">Purchased credits expire:</strong> February 28, 2027 at 12:34 PM UTC.'
+      '<strong class="kc-strong" style="color: #1a1a1a">Purchased credits expire:</strong> February 28, 2027 at 12:34 PM UTC.'
     );
 
     const nonexpiring = renderTemplate(
@@ -214,7 +225,7 @@ describe('creditsTopUp template', () => {
       creditsTopUpTemplateVars({ credit_expiry_section: buildCreditsTopUpExpirySection(null) })
     );
     expect(nonexpiring).toContain(
-      '<strong style="color: #1a1a1a">Purchased credits:</strong> No expiration.'
+      '<strong class="kc-strong" style="color: #1a1a1a">Purchased credits:</strong> No expiration.'
     );
 
     const unknown = renderTemplate('creditsTopUp', creditsTopUpTemplateVars());
@@ -370,7 +381,6 @@ const CREDITS_TOPUP_AUTO_SUBJECT = 'Kilo auto top-up successful';
 describe('processTopUp credit top-up email', () => {
   beforeEach(() => {
     sendViaMailgunMock.mockClear();
-    verifyEmailMock.mockClear();
     processFirstTopupBonusMock.mockReset();
     grantCreditForCategoryMock.mockReset().mockResolvedValue({
       success: true,
@@ -382,7 +392,6 @@ describe('processTopUp credit top-up email', () => {
 
   afterEach(() => {
     sendViaMailgunMock.mockClear();
-    verifyEmailMock.mockClear();
     processFirstTopupBonusMock.mockReset();
     grantCreditForCategoryMock.mockReset();
   });
@@ -731,7 +740,6 @@ describe('processTopUp credit top-up email', () => {
 describe('sendCreditsTopUpEmail payload', () => {
   beforeEach(() => {
     sendViaMailgunMock.mockClear();
-    verifyEmailMock.mockClear();
   });
 
   test('manual variant emits the canonical subject, formatted amounts, and a receipt link', async () => {
@@ -748,9 +756,13 @@ describe('sendCreditsTopUpEmail payload', () => {
     const [params] = sendViaMailgunMock.mock.calls[0];
     expect(params.to).toBe('recipient@example.com');
     expect(params.subject).toBe(subjects.creditsTopUp);
-    expect(params.html).toContain('<strong style="color: #1a1a1a">Amount:</strong>');
+    expect(params.html).toMatch(
+      /<strong class="kc-strong" style="color: #1a1a1a"\s*>Amount:<\/strong\s*>/
+    );
     expect(params.html).toContain('$15.00 USD');
-    expect(params.html).toContain('<strong style="color: #1a1a1a">Credits:</strong> $15.00 USD');
+    expect(params.html).toContain(
+      '<strong class="kc-strong" style="color: #1a1a1a">Credits:</strong> $15.00 USD'
+    );
     expect(params.html).toContain('January 15, 2026');
     expect(params.html).toContain('/credits');
     expect(params.html).toContain('https://pay.stripe.com/receipts/abc');
@@ -773,14 +785,22 @@ describe('sendCreditsTopUpEmail payload', () => {
     });
 
     const [params] = sendViaMailgunMock.mock.calls[0];
-    expect(params.html).toContain('<strong style="color: #1a1a1a">Credits added:</strong>');
-    expect(params.html).toContain(
-      '<strong style="color: #1a1a1a">Service fee (5%):</strong> $1.00 USD'
+    expect(params.html).toMatch(
+      /<strong class="kc-strong" style="color: #1a1a1a"\s*>Credits added:<\/strong\s*>/
     );
-    expect(params.html).toContain('<strong style="color: #1a1a1a">Total paid:</strong> $21.00 USD');
+    expect(params.html).toContain(
+      '<strong class="kc-strong" style="color: #1a1a1a">Service fee (5%):</strong> $1.00 USD'
+    );
+    expect(params.html).toContain(
+      '<strong class="kc-strong" style="color: #1a1a1a">Total paid:</strong> $21.00 USD'
+    );
     expect(params.html).toContain('$20.00 USD');
-    expect(params.html).not.toContain('<strong style="color: #1a1a1a">Credits:</strong>');
-    expect(params.html).toContain('<strong style="color: #1a1a1a">Date:</strong> January 15, 2026');
+    expect(params.html).not.toContain(
+      '<strong class="kc-strong" style="color: #1a1a1a">Credits:</strong>'
+    );
+    expect(params.html).toContain(
+      '<strong class="kc-strong" style="color: #1a1a1a">Date:</strong> January 15, 2026'
+    );
     expect(params.html).not.toContain('Amount:');
     expect(params.html).not.toContain('Credit principal');
   });
@@ -801,9 +821,13 @@ describe('sendCreditsTopUpEmail payload', () => {
     });
 
     const [params] = sendViaMailgunMock.mock.calls[0];
-    expect(params.html).toContain('<strong style="color: #1a1a1a">Amount:</strong>');
+    expect(params.html).toMatch(
+      /<strong class="kc-strong" style="color: #1a1a1a"\s*>Amount:<\/strong\s*>/
+    );
     expect(params.html).toContain('$15.00 USD');
-    expect(params.html).toContain('<strong style="color: #1a1a1a">Credits:</strong> $15.00 USD');
+    expect(params.html).toContain(
+      '<strong class="kc-strong" style="color: #1a1a1a">Credits:</strong> $15.00 USD'
+    );
     expect(params.html).not.toContain('Service fee (5%)');
     expect(params.html).not.toContain('Credit principal');
     expect(params.html).not.toContain('Total paid');
@@ -847,7 +871,7 @@ describe('sendCreditsTopUpEmail payload', () => {
     expect(params.html).toContain('&quot;');
     expect(params.html).not.toContain('" onclick="alert(1)');
     expect(params.html).toContain(
-      '<strong style="color: #1a1a1a">Service fee (5%):</strong> $1.00 USD'
+      '<strong class="kc-strong" style="color: #1a1a1a">Service fee (5%):</strong> $1.00 USD'
     );
   });
 
@@ -974,21 +998,6 @@ describe('sendCreditsTopUpEmail payload', () => {
     expect(params.html).not.toContain('View your Stripe receipt');
   });
 
-  test('neverbounce rejection short-circuits before Mailgun is called', async () => {
-    verifyEmailMock.mockImplementationOnce(async () => false);
-
-    const result = await sendCreditsTopUpEmail({
-      to: 'bad@example.com',
-      variant: 'manual',
-      ...feeFreeTopUpCents(1000),
-      purchaseDate: new Date(),
-      receiptUrl: null,
-    });
-
-    expect(result).toEqual({ sent: false, reason: 'neverbounce_rejected' });
-    expect(sendViaMailgunMock).not.toHaveBeenCalled();
-  });
-
   test('mailgun misconfiguration surfaces as provider_not_configured', async () => {
     sendViaMailgunMock.mockImplementationOnce(async () => false);
 
@@ -1007,7 +1016,6 @@ describe('sendCreditsTopUpEmail payload', () => {
 describe('sendKiloClawSubscriptionStartedEmail payload', () => {
   beforeEach(() => {
     sendViaMailgunMock.mockClear();
-    verifyEmailMock.mockClear();
   });
 
   test('emits canonical subject, formatted price/date, and manage subscription URL', async () => {
@@ -1041,21 +1049,6 @@ describe('sendKiloClawSubscriptionStartedEmail payload', () => {
 
     const [params] = sendViaMailgunMock.mock.calls[0];
     expect(params.html).toContain('$0.00 USD');
-  });
-
-  test('neverbounce rejection short-circuits before Mailgun is called', async () => {
-    verifyEmailMock.mockImplementationOnce(async () => false);
-
-    const result = await sendKiloClawSubscriptionStartedEmail({
-      to: 'bad@example.com',
-      planName: 'KiloClaw Standard',
-      priceCents: 900,
-      billingPeriod: 'May 1, 2026 - June 1, 2026',
-      nextBillingDate: new Date('2026-06-01T00:00:00Z'),
-    });
-
-    expect(result).toEqual({ sent: false, reason: 'neverbounce_rejected' });
-    expect(sendViaMailgunMock).not.toHaveBeenCalled();
   });
 
   test('mailgun misconfiguration surfaces as provider_not_configured', async () => {
@@ -1168,7 +1161,6 @@ describe('KiloClaw subscription-started idempotency', () => {
 describe('applyStripeFundedKiloClawPeriod subscription-started email', () => {
   beforeEach(() => {
     sendViaMailgunMock.mockClear();
-    verifyEmailMock.mockClear();
     processFirstTopupBonusMock.mockReset();
     grantCreditForCategoryMock.mockReset().mockResolvedValue({
       success: true,
@@ -1180,16 +1172,18 @@ describe('applyStripeFundedKiloClawPeriod subscription-started email', () => {
 
   afterEach(() => {
     sendViaMailgunMock.mockClear();
-    verifyEmailMock.mockClear();
     processFirstTopupBonusMock.mockReset();
     grantCreditForCategoryMock.mockReset();
   });
 
   async function applyStripeFundedKiloClawPeriod(
-    params: Parameters<typeof creditBillingModule.applyStripeFundedKiloClawPeriod>[0]
+    params: Omit<
+      Parameters<typeof creditBillingModule.applyStripeFundedKiloClawPeriod>[0],
+      'stripeSubscriptionStatus'
+    >
   ): Promise<boolean> {
     const mod = await import('@/lib/kiloclaw/credit-billing');
-    return mod.applyStripeFundedKiloClawPeriod(params);
+    return mod.applyStripeFundedKiloClawPeriod({ ...params, stripeSubscriptionStatus: 'active' });
   }
 
   async function enrollWithCredits(
@@ -1374,15 +1368,18 @@ describe('applyStripeFundedKiloClawPeriod subscription-started email', () => {
       stripeSubscriptionId,
     });
 
+    // Stripe never bills an ended subscription again; resubscribing creates a new one.
+    const periodStart = new Date().toISOString();
     const applied = await applyStripeFundedKiloClawPeriod({
       userId: user.id,
       metadataInstanceId: instance.id,
-      stripeSubscriptionId,
+      stripeSubscriptionId: `sub_resubscribed_${crypto.randomUUID()}`,
       stripePaymentId: `ch_${crypto.randomUUID()}`,
       plan: 'standard',
       priceVersion: CURRENT_KILOCLAW_PRICE_VERSION,
+      checkoutConfirmedAt: periodStart,
       amountMicrodollars: 9_000_000,
-      periodStart: new Date().toISOString(),
+      periodStart,
       periodEnd: new Date(Date.now() + 30 * 86_400_000).toISOString(),
     });
 
@@ -1445,22 +1442,24 @@ describe('applyStripeFundedKiloClawPeriod subscription-started email', () => {
     expect(await countEmailLogRows(user.id, instance.id)).toBe(1);
 
     sendViaMailgunMock.mockClear();
-    verifyEmailMock.mockClear();
 
     await db
       .update(kiloclaw_subscriptions)
       .set({ status: 'canceled' })
       .where(eq(kiloclaw_subscriptions.id, subscription.id));
 
+    // Stripe never bills an ended subscription again; resubscribing creates a new one.
+    const resubscribedAt = new Date().toISOString();
     const applied = await applyStripeFundedKiloClawPeriod({
       userId: user.id,
       metadataInstanceId: instance.id,
-      stripeSubscriptionId,
+      stripeSubscriptionId: `sub_resubscribed_${crypto.randomUUID()}`,
       stripePaymentId: `ch_second_${crypto.randomUUID()}`,
       plan: 'standard',
       priceVersion: CURRENT_KILOCLAW_PRICE_VERSION,
+      checkoutConfirmedAt: resubscribedAt,
       amountMicrodollars: 9_000_000,
-      periodStart: new Date().toISOString(),
+      periodStart: resubscribedAt,
       periodEnd: new Date(Date.now() + 30 * 86_400_000).toISOString(),
     });
 
@@ -1644,7 +1643,6 @@ describe('applyStripeFundedKiloClawPeriod subscription-started email', () => {
     expect(countSubscriptionStartedSends()).toBe(1);
 
     sendViaMailgunMock.mockClear();
-    verifyEmailMock.mockClear();
 
     await applyStripeFundedKiloClawPeriod({
       userId: user.id,
@@ -1698,7 +1696,6 @@ describe('applyStripeFundedKiloClawPeriod subscription-started email', () => {
         )
       );
     sendViaMailgunMock.mockClear();
-    verifyEmailMock.mockClear();
 
     await applyStripeFundedKiloClawPeriod({
       userId: user.id,
@@ -1742,35 +1739,6 @@ describe('applyStripeFundedKiloClawPeriod subscription-started email', () => {
     expect(applied).toBe(true);
     expect(countSubscriptionStartedSends()).toBe(1);
     expect(await countEmailLogRows(user.id, instance.id)).toBe(0);
-  });
-
-  test('neverbounce_rejected keeps email log row so terminal addresses do not retry', async () => {
-    const user = await insertTestUser({});
-    const stripeSubscriptionId = `sub_neverbounce_rejected_${crypto.randomUUID()}`;
-    const { instance } = await seedSubscription({
-      userId: user.id,
-      status: 'trialing',
-      plan: 'trial',
-      stripeSubscriptionId,
-    });
-    verifyEmailMock.mockImplementationOnce(async () => false);
-
-    const applied = await applyStripeFundedKiloClawPeriod({
-      userId: user.id,
-      metadataInstanceId: instance.id,
-      stripeSubscriptionId,
-      stripePaymentId: `ch_${crypto.randomUUID()}`,
-      plan: 'standard',
-      priceVersion: CURRENT_KILOCLAW_PRICE_VERSION,
-      amountMicrodollars: 9_000_000,
-      periodStart: new Date().toISOString(),
-      periodEnd: new Date(Date.now() + 30 * 86_400_000).toISOString(),
-    });
-
-    expect(applied).toBe(true);
-    expect(verifyEmailMock).toHaveBeenCalledWith(user.google_user_email);
-    expect(countSubscriptionStartedSends()).toBe(0);
-    expect(await countEmailLogRows(user.id, instance.id)).toBe(1);
   });
 });
 

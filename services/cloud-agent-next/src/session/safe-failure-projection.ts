@@ -9,6 +9,7 @@ import {
   type CloudAgentSafeFailure,
   type WorkspaceFailureSubtype,
 } from '@kilocode/worker-utils/cloud-agent-failure';
+import { assistantFailureMessage } from '../shared/assistant-failure.js';
 import type {
   SessionMessageFailureCode,
   SessionMessageFailureStage,
@@ -34,11 +35,11 @@ export type SafeFailureProjectionSource = {
   attempts?: number;
   safeFailureMessage?: string;
   /**
-   * Both are already resolved by classifyAssistantFailure and persisted on the
-   * session message state (providerOwnership via resolveTerminalProviderOwnership,
-   * which upgrades 'unknown' to 'managed' when the session used an admitted
-   * model). Forwarding them lets receivers classify assistant failures from
-   * structured values rather than matching the safe message text.
+   * Both are already resolved on the settled path: classifyAssistantFailure
+   * supplies the reason, and the terminal failure projection resolves ownership
+   * from it and the admitted model. Forwarding them lets receivers classify
+   * assistant failures from structured values rather than matching the safe
+   * message text.
    */
   assistantFailureReason?: CloudAgentAssistantFailureReason;
   providerOwnership?: CloudAgentProviderOwnership;
@@ -71,10 +72,16 @@ export function projectSafeFailure(
   const suppliedMessage = source.safeFailureMessage
     ?.trim()
     .slice(0, SAFE_FAILURE_MESSAGE_MAX_LENGTH);
-  const message = subtype
+  let message = subtype
     ? boundedWorkspaceMessage(subtype, suppliedMessage)
-    : suppliedMessage ||
-      (source.failureCode === undefined ? undefined : genericFailureMessage(source.failureCode));
+    : suppliedMessage || undefined;
+  if (!message && source.failureCode) {
+    message =
+      source.failureCode === 'assistant_error' &&
+      source.assistantFailureReason === 'model_catalog_unavailable'
+        ? assistantFailureMessage(source.assistantFailureReason)
+        : genericFailureMessage(source.failureCode);
+  }
 
   if (
     source.failureStage === undefined &&

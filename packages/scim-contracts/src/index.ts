@@ -47,8 +47,8 @@ export const DirectoryOrganizationUpsertSchema = z.strictObject({
   /**
    * `data.domains[].domain` — the domains the organization has captured in
    * WorkOS, which our administrators gate on intake. The first one that is not
-   * already claimed by another organization becomes the organization's
-   * `sso_domain`, which is what authorizes taking over an existing account on
+   * already claimed by another organization becomes one of the organization's
+   * SSO domains, which is what authorizes taking over an existing account on
    * that domain.
    *
    * Optional, and an empty list is normal: a directory can exist before a
@@ -144,10 +144,44 @@ export type DirectorySyncConflictCode =
    */
   | 'sub_organization_cannot_nest'
   /**
-   * Membership add: no live sub-organization is bound to the directory group.
-   * Retryable — the group's create event may still be behind the cursor.
+   * No live sub-organization is bound to the directory group. Retryable —
+   * a group upsert can race with deletion, or a membership can arrive before
+   * its group's create event.
    */
   | 'sub_organization_not_found'
+  /**
+   * Group upsert or administrative bind: another live organization already
+   * holds the directory group binding. Terminal — the unique index allows one,
+   * so retrying the same event cannot succeed without an operator.
+   */
+  | 'directory_group_already_bound'
+  /**
+   * Directory activation: more than one unbound organization claims a
+   * DNS-verified domain of the WorkOS organization. Terminal — creating a root
+   * would duplicate one of them, and only an operator can decide which belongs
+   * to the directory.
+   */
+  | 'directory_organization_ambiguous'
+  /**
+   * Directory activation: a live organization carries the WorkOS
+   * organization's binding while WorkOS maps that organization to a different
+   * organization. Terminal — adopting either one would attach another tenant's
+   * directory, and only an operator can resolve which binding is real.
+   */
+  | 'directory_organization_binding_conflict'
+  /**
+   * Group upsert or administrative bind: the sub-organization is already bound
+   * to a different directory. Terminal — moving it would put one tenant's
+   * members under another tenant's root, so an operator must unbind first.
+   */
+  | 'sub_organization_bound_to_other_directory'
+  /**
+   * Group upsert: several unbound children of the directory's organization
+   * share the group's normalized name. Terminal — a name is the weakest match
+   * available and picking one would bind the wrong tenant's organization, so
+   * only an operator can decide which child the group means.
+   */
+  | 'sub_organization_name_ambiguous'
   /**
    * Membership add: no Kilo account is bound to the directory user. Retryable
    * — the user's create event may still be behind the cursor.
@@ -176,7 +210,10 @@ export type DirectorySyncConflictCode =
    * account already holds. Terminal — resolving it means changing one of the
    * two accounts, which directory sync will not do on its own.
    */
-  | 'address_held_by_another_account';
+  | 'address_held_by_another_account'
+  | 'held_organization_rebind_unsupported'
+  | 'held_membership_removal_limit_exceeded'
+  | 'held_mailbox_requires_captured_domain';
 
 /**
  * Codes no arrival order and no amount of waiting repairs: a structural
@@ -194,11 +231,19 @@ export const TERMINAL_CONFLICT_CODES: Record<DirectorySyncConflictCode, boolean>
   directory_not_found: false,
   sub_organization_cannot_nest: true,
   sub_organization_not_found: false,
+  directory_group_already_bound: true,
+  directory_organization_ambiguous: true,
+  directory_organization_binding_conflict: true,
+  sub_organization_bound_to_other_directory: true,
+  sub_organization_name_ambiguous: true,
   user_not_found: false,
   user_provisioning_failed: false,
   domain_not_captured: true,
   account_bound_to_other_directory_user: true,
   address_held_by_another_account: true,
+  held_organization_rebind_unsupported: true,
+  held_membership_removal_limit_exceeded: true,
+  held_mailbox_requires_captured_domain: true,
 };
 
 /**
@@ -297,8 +342,9 @@ export type DirectoryMembershipRemovalResult = z.infer<
  * organization no directory manages, are left alone — they are not this
  * directory's to revoke.
  *
- * Applied for a hard deletion and for an update reporting the user `inactive`.
- * The account itself is never deleted or anonymized (rule 10): the membership
+ * Applied for a hard deletion and for any user event — creation, update, or
+ * group membership add — reporting a non-active `state`. The account itself is
+ * never deleted or anonymized (rule 10): the membership
  * rows are the directory's to revoke, the account is not.
  *
  * Every membership is revoked in one call: the row deletions share a single
@@ -325,7 +371,11 @@ export type DirectoryMembershipRevokeAllResult = z.infer<
 /** Soft delete: `deleted_at` is stamped, nothing is removed. */
 export const DirectorySyncDeleteResultSchema = z.object({
   id: z.string(),
-  /** False when no live row matched, which is the idempotent repeat case. */
+  /**
+   * False when no live row matched, which is the idempotent repeat case. True
+   * also when a customer-owned organization was matched and only its directory
+   * bindings were released.
+   */
   deleted: z.boolean(),
 });
 

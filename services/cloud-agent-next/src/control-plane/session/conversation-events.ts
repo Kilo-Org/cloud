@@ -11,6 +11,7 @@ import {
 import type { StoredEvent } from '../../websocket/types.js';
 import type { SessionEventQueries } from './event-queries.js';
 import type { BufferedMessageText, PartTextBuffer } from './part-text-buffer.js';
+import { storedConversationMessagePayloadSchema } from './stored-event-payload.js';
 
 const textEventSchema = z.object({
   assistantMessageID: z.string(),
@@ -25,14 +26,16 @@ export function persistConversationEvent(input: {
   event: SandboxControlSessionEventInput;
   queries: SessionEventQueries;
   partText: PartTextBuffer;
+  /** Called when a native text delta only extends the buffer, so the feed coalesces it. */
+  onBuffered?: () => void;
 }): StoredEvent | null {
   const { event, queries, sessionId } = input;
   const timestamp = Date.now();
   let entityId: string;
-  const liveProperties = publicEventProperties(event);
+  let liveProperties = publicEventProperties(event);
   let properties: Record<string, unknown> = liveProperties;
   let type = event.type;
-  const stored = (id: number): StoredEvent => ({
+  const stored = (id: number, cursor: number): StoredEvent => ({
     id,
     execution_id: '',
     session_id: sessionId,
@@ -41,18 +44,35 @@ export function persistConversationEvent(input: {
     timestamp,
     // An unpersisted delta has no row revision; borrowing the current cursor would make
     // clients treat later deltas for the same part as duplicates.
-    ...(id === 0 ? {} : { mutation_cursor: queries.getUpdateCursor() }),
+    ...(id === 0 ? {} : { mutation_cursor: cursor }),
   });
   if (type === 'conversation.source') {
     const source = kilo2ConversationSourceSchema.safeParse(properties.source);
     if (!source.success || properties.sessionID !== source.data.session.id) return null;
     entityId = `conversation-source/${source.data.session.id}`;
     properties = { sessionID: source.data.session.id, source: source.data };
+    input.partText.flush();
   } else if (type === 'conversation.message.updated') {
     const parsed = kilo2ConversationMessageSchema.safeParse(properties);
     if (!parsed.success) return null;
-    properties = parsed.data;
+    input.partText.flush();
     entityId = `message/${parsed.data.message.id}`;
+    properties = parsed.data;
+    if (!parsed.data.parentID) {
+      const prior = readStoredMessage(queries, entityId);
+      const parentID =
+        prior?.properties.sessionID === parsed.data.sessionID
+          ? prior.properties.parentID
+          : undefined;
+      properties = { ...parsed.data, parentID: parentID || undefined };
+      if (
+        parentID &&
+        parsed.data.message.type === 'assistant' &&
+        prior?.properties.message.type === 'assistant'
+      ) {
+        liveProperties = { ...liveProperties, parentID };
+      }
+    }
   } else if (type === 'conversation.event') {
     const parsed = kilo2ConversationEventSchema.safeParse(properties);
     if (!parsed.success) return null;
@@ -63,20 +83,38 @@ export function persistConversationEvent(input: {
         ? 'reasoning'
         : undefined;
     // Other native events are live only and touch no row.
-    if (!kind) return stored(0);
+    if (!kind) return stored(0, 0);
     const text = textEventSchema.safeParse(native.data);
     if (!text.success) return null;
     const delta = native.type.endsWith('.delta');
     const messageEntityId = `message/${text.data.assistantMessageID}`;
-    if (!delta) input.partText.flush();
-    const buffered =
-      (delta ? input.partText.get(messageEntityId, 'message') : undefined) ??
-      bufferFromRow(queries, messageEntityId, sessionId, timestamp);
+    const bufferedEntry = input.partText.get(messageEntityId, 'message');
+    if (!delta) {
+      if (bufferedEntry !== undefined) {
+        if (bufferedEntry.properties.sessionID !== parsed.data.sessionID) {
+          input.partText.flush();
+          input.partText.delete(messageEntityId);
+          return stored(0, 0);
+        }
+        // Write this row once from the buffered state instead of flushing it
+        // and reading the just-written payload back.
+        input.partText.delete(messageEntityId);
+        input.partText.flush();
+      } else input.partText.flush();
+    }
+    const buffered = bufferedEntry ?? bufferFromRow(queries, messageEntityId, sessionId, timestamp);
     if (buffered === undefined || buffered.properties.sessionID !== parsed.data.sessionID)
-      return stored(0);
+      return stored(0, 0);
     const content = [...(buffered.properties.message.content ?? [])];
-    const indices = content.flatMap((part, index) => (part.type === kind ? [index] : []));
-    const index = indices[text.data.ordinal];
+    let index: number | undefined;
+    for (let partIndex = 0, seen = 0; partIndex < content.length; partIndex++) {
+      if (content[partIndex]?.type !== kind) continue;
+      if (seen === text.data.ordinal) {
+        index = partIndex;
+        break;
+      }
+      seen++;
+    }
     const existing = index === undefined ? undefined : content[index];
     const part = {
       ...existing,
@@ -91,30 +129,42 @@ export function persistConversationEvent(input: {
     };
     if (delta) {
       // Take the cursor before the buffer change: a failed write must not keep the text.
-      queries.advanceCursor();
+      const cursor = queries.advanceCursor();
       input.partText.set(messageEntityId, { ...buffered, properties: next, timestamp });
-      return stored(buffered.rowId);
+      input.onBuffered?.();
+      return stored(buffered.rowId, cursor);
     }
     entityId = messageEntityId;
     type = 'conversation.message.updated';
     properties = next;
   } else return null;
-  // Every row write sees, and is ordered after, the text streamed before it.
-  input.partText.flush();
-  return stored(
-    queries.upsert({
-      executionId: '',
-      sessionId,
-      streamEventType: 'kilocode',
-      payload: payload(type, properties),
-      timestamp,
-      entityId,
-    })
-  );
+  const written = queries.upsertWithCursor({
+    executionId: '',
+    sessionId,
+    streamEventType: 'kilocode',
+    payload: payload(type, properties),
+    timestamp,
+    entityId,
+  });
+  // This full write supersedes any warm pre-flush row for the same entity.
+  input.partText.delete(entityId);
+  return stored(written.id, written.cursor);
 }
 
 function payload(name: string, data: Record<string, unknown>) {
   return JSON.stringify({ type: name, event: name, properties: data });
+}
+
+function readStoredMessage(queries: SessionEventQueries, entityId: string) {
+  const previous = queries.findByEntityId(entityId);
+  if (previous === null) return undefined;
+  try {
+    const parsed = storedConversationMessagePayloadSchema.safeParse(JSON.parse(previous.payload));
+
+    return parsed.success ? { id: previous.id, properties: parsed.data.properties } : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -129,18 +179,13 @@ function bufferFromRow(
   sessionId: string,
   timestamp: number
 ): BufferedMessageText | undefined {
-  const previous = queries.findByEntityId(entityId);
-  if (previous === null) return undefined;
-  const envelope = z
-    .object({ properties: kilo2ConversationMessageSchema })
-    .safeParse(JSON.parse(previous.payload));
-  if (!envelope.success || envelope.data.properties.message.time.completed !== undefined)
-    return undefined;
+  const previous = readStoredMessage(queries, entityId);
+  if (!previous || previous.properties.message.time.completed !== undefined) return undefined;
   return {
     kind: 'message',
     rowId: previous.id,
     sessionId,
     timestamp,
-    properties: envelope.data.properties,
+    properties: previous.properties,
   };
 }

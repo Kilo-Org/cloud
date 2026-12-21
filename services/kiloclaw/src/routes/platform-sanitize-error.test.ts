@@ -31,7 +31,7 @@ function envWithDOError(error: Error, writeDataPoint = vi.fn()) {
         new Proxy(
           {},
           {
-            get: () => () => Promise.reject(error),
+            get: (_target, prop) => (prop === 'then' ? undefined : () => Promise.reject(error)),
           }
         ),
     },

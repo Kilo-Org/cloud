@@ -1,0 +1,41 @@
+/**
+ * The `/v1` configuration contracts are the shared schemas in
+ * `@kilocode/cloud-agent-profile`. This module re-exports them for the service
+ * routes and the OpenAPI document.
+ */
+export {
+  createEnvironmentBodySchema,
+  createEnvironmentResponseSchema,
+  environmentBuildLogsQuerySchema,
+  environmentCommandsSchema,
+  environmentEgressPolicySchema,
+  environmentKeySchema,
+  environmentListResponseSchema,
+  environmentNameSchema,
+  environmentPlainVarsSchema,
+  environmentRepositorySelectionListSchema,
+  environmentRepositorySelectionSchema,
+  environmentRequiredHostsSchema,
+  environmentResponseSchema,
+  environmentSandboxAllocationSchema,
+  environmentSecretChangesSchema,
+  environmentSecretsSchema,
+  environmentSummarySchema,
+  profileCommandResponseSchema,
+  profileCommandsInputSchema,
+  profileDescriptionSchema,
+  profileListResponseSchema,
+  profileMcpServerResponseSchema,
+  profileNameSchema,
+  profileResponseSchema,
+  profileSummarySchema,
+  profileVarInputSchema,
+  profileVarResponseSchema,
+  requestEnvironmentBuildBodySchema,
+  successResponseSchema,
+  createProfileBodySchema,
+  createProfileResponseSchema,
+  updateEnvironmentBodySchema,
+  updateEnvironmentResponseSchema,
+  updateProfileBodySchema,
+} from '@kilocode/cloud-agent-profile';

@@ -13,13 +13,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 
 let mockFlowEmail = '';
 let mockHintEmail = '';
-let mockClaudeEnabled = false;
 let mockReturning = false;
 let mockProviderSelect = false;
-
-jest.mock('@/lib/auth/claude/use-claude-sign-in-enabled', () => ({
-  useClaudeSignInEnabled: () => mockClaudeEnabled,
-}));
 
 jest.mock('@/components/AnimatedLogoMark', () => ({
   AnimatedLogoMark: () => null,
@@ -101,13 +96,13 @@ const { SignInForm } = require('./SignInForm') as {
     searchParams: Record<string, string>;
     isSignUp?: boolean;
     title?: string;
+    claudeSignInConfigured?: boolean;
   }) => ReactElement;
 };
 
 beforeEach(() => {
   mockFlowEmail = '';
   mockHintEmail = '';
-  mockClaudeEnabled = false;
   mockReturning = false;
   mockProviderSelect = false;
 });
@@ -125,8 +120,9 @@ describe('SignInForm sign-in options', () => {
     expect(html).toContain('Continue with Email');
     // It renders inside the provider group, in the shared provider order, so it
     // reads as one option beside the others rather than a lone button.
-    expect(html.indexOf('Continue with Google')).toBeLessThan(
-      html.indexOf('Continue with ChatGPT')
+    expect(html.indexOf('Continue with Apple')).toBeLessThan(html.indexOf('Continue with ChatGPT'));
+    expect(html.indexOf('Continue with ChatGPT')).toBeLessThan(
+      html.indexOf('Continue with Google')
     );
   });
 
@@ -144,23 +140,34 @@ describe('SignInForm sign-in options', () => {
     expect(html).toContain('Continue with Email');
   });
 
-  it('offers server-discovered Claude without an identified browser PostHog person', () => {
+  it('offers server-discovered Claude on the provider-select step', () => {
     mockProviderSelect = true;
     mockFlowEmail = 'employee@kilocode.ai';
-    mockClaudeEnabled = false;
     const html = renderToStaticMarkup(createElement(SignInForm, { searchParams: {} }));
     expect(html).toContain('claude');
     expect(html).toContain('google');
   });
 
-  it.each([false, true])(
-    'offers a remembered Claude method only when it is available (%s)',
-    enabled => {
-      mockClaudeEnabled = enabled;
+  it.each([true, false])(
+    'offers Claude on the landing view only when its provider is configured (%s)',
+    configured => {
+      const html = renderToStaticMarkup(
+        createElement(SignInForm, { searchParams: {}, claudeSignInConfigured: configured })
+      );
+      expect(html.includes('Continue with Claude')).toBe(configured);
+      expect(html).toContain('Continue with Google');
+    }
+  );
+
+  it.each([true, false])(
+    'offers a remembered Claude method only when its provider is configured (%s)',
+    configured => {
       mockReturning = true;
       mockHintEmail = 'remembered@example.com';
-      const html = renderToStaticMarkup(createElement(SignInForm, { searchParams: {} }));
-      expect(html.includes('Continue with Claude')).toBe(enabled);
+      const html = renderToStaticMarkup(
+        createElement(SignInForm, { searchParams: {}, claudeSignInConfigured: configured })
+      );
+      expect(html.includes('Continue with Claude')).toBe(configured);
       expect(html).toContain('or see other sign-in methods');
     }
   );

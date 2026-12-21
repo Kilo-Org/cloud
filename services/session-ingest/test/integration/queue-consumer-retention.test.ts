@@ -35,7 +35,7 @@ describe('ingest queue delivery failure', () => {
           messages: [
             {
               body: { r2Key, kiloUserId, sessionId, ingestVersion: 1, ingestedAt: 1 },
-              attempts: 4,
+              attempts: 11,
               ack,
               retry,
             },

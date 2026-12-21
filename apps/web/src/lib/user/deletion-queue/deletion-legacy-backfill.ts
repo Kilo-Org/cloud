@@ -36,8 +36,8 @@ export async function enqueueHistoricalUserDeletion(params: {
 }): Promise<BackfillResult> {
   const syntheticEmail = `deleted+${params.userId}@deleted.invalid`;
   const email = normalizeDeletionEmail(syntheticEmail);
-  const targetEmailHmac = hmacDeletionEmail(email);
-  const proofRef = `${BACKFILL_CODE}:${hmacResourceRef(`${BACKFILL_CODE}:${params.userId}`)}`;
+  const targetEmailHmac = await hmacDeletionEmail(email);
+  const proofRef = `${BACKFILL_CODE}:${await hmacResourceRef(`${BACKFILL_CODE}:${params.userId}`)}`;
 
   return db.transaction(async tx => {
     const [admin] = await tx

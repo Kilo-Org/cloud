@@ -1,0 +1,19 @@
+[Unit]
+Description=Kilo stack proxy Option B address and Elastic IP claim
+ConditionPathExists=/etc/kilo/proxy.env
+Wants=network-online.target
+Requires=kilo-role.service kilo-proxy-resolver.service
+After=network-online.target kilo-role.service kilo-proxy-resolver.service
+Before=kilo-proxy-dns.service kilo-proxy.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=/etc/kilo/proxy.env
+RuntimeDirectory=kilo-proxy
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+ExecStart=/bin/sh -c 'test -z "$${KILO_EGRESS_ALLOCATION_ID:-}" || exec /usr/local/bin/node /opt/kilo/proxy/proxy-claim.mjs boot'
+
+[Install]
+WantedBy=multi-user.target

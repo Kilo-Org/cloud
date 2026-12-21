@@ -1,20 +1,34 @@
 import { webhookBodySchema } from '@kilocode/worker-utils/webhook-body-validation';
+import {
+  existingChatWorkspaceSettingsError,
+  hasExistingChatWorkspaceSettings,
+  skipIfRunningUnsupported,
+  supportsSkipIfRunning,
+  triggerChatIdRequired,
+  triggerChatIdSchema,
+  triggerChatRequiresCreator,
+  webhookTriggerTargetSchema,
+} from '@kilocode/worker-utils/webhook-trigger-target';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import type { HonoContext } from '../index';
 import { logger } from '../util/logger';
 import { resError, resSuccess } from '@kilocode/worker-utils';
-import { withDORetry } from '../util/do-retry';
 import { internalApiMiddleware } from '../util/auth';
 import { clampRequestLimit } from '../util/constants';
 import { decodeUserIdFromPath, encodeUserIdForPath } from '@kilocode/worker-utils/user-id-encoding';
-import { sandboxAllocationSchema } from '@kilocode/worker-utils/sandbox-allocation';
+import {
+  getSandboxAllocationProvider,
+  sandboxAllocationSchema,
+} from '@kilocode/worker-utils/sandbox-allocation';
 import { validateCronExpression, enforcesMinimumInterval, isValidTimezone } from '../util/cron';
-import type {
-  ScheduledInvocationResult,
-  TriggerConfigResponse,
-  TriggerConfig,
-} from '../dos/TriggerDO';
+import { readTriggerConfig } from '../util/trigger-config';
+
+/** A trigger may still read a saved Vercel allocation, but it cannot newly choose one. */
+const writableSandboxAllocationSchema = sandboxAllocationSchema.refine(
+  allocation => getSandboxAllocationProvider(allocation) !== 'vercel',
+  'Vercel compute is retired'
+);
 
 const api = new Hono<HonoContext>();
 
@@ -127,24 +141,22 @@ type RouteContext = Context<HonoContext>;
 
 export const TriggerConfigInput = z
   .object({
-    targetType: z.enum(['cloud_agent', 'kiloclaw_chat']).default('cloud_agent'),
+    targetType: webhookTriggerTargetSchema.default('cloud_agent'),
+    cloudAgentSessionId: triggerChatIdSchema.optional(),
     executionUserId: z.string().min(1).optional(),
     kiloclawInstanceId: z.string().uuid().optional(),
     githubRepo: z.string().trim().min(1, 'githubRepo is required').optional(),
     mode: z.string().trim().min(1, 'mode is required').optional(),
     model: z.string().trim().min(1, 'model is required').optional(),
-    variant: z
-      .string()
-      .max(50)
-      .regex(/^[a-zA-Z]+$/)
-      .optional(),
-    sandboxAllocation: sandboxAllocationSchema.optional(),
+    variant: z.string().min(1).max(50).optional(),
+    sandboxAllocation: writableSandboxAllocationSchema.optional(),
     environmentId: z.string().uuid().nullable().optional(),
     promptTemplate: z.string().trim().min(1, 'promptTemplate is required'),
     profileId: z.string().uuid().nullable().optional(),
     bodySchema: webhookBodySchema.nullable().optional(),
     autoCommit: z.boolean().optional(),
     condenseOnComplete: z.boolean().optional(),
+    skipIfRunning: z.boolean().optional(),
     webhookAuth: z
       .object({
         header: z.string().trim().min(1, 'webhookAuth.header is required'),
@@ -158,7 +170,7 @@ export const TriggerConfigInput = z
   .superRefine((data, ctx) => {
     if (
       data.bodySchema != null &&
-      (data.targetType !== 'cloud_agent' || data.activationMode !== 'webhook')
+      (data.targetType === 'kiloclaw_chat' || data.activationMode !== 'webhook')
     ) {
       ctx.addIssue({
         code: 'custom',
@@ -167,7 +179,7 @@ export const TriggerConfigInput = z
       });
     }
     if (data.executionUserId !== undefined) {
-      if (data.targetType !== 'cloud_agent') {
+      if (data.targetType === 'kiloclaw_chat') {
         ctx.addIssue({
           code: 'custom',
           message: 'executionUserId is only supported for Cloud Agent triggers',
@@ -220,13 +232,14 @@ export const TriggerConfigInput = z
         });
       }
     }
-    if (data.targetType === 'cloud_agent') {
-      if (!data.githubRepo)
-        ctx.addIssue({
-          code: 'custom',
-          message: 'githubRepo is required for cloud_agent triggers',
-          path: ['githubRepo'],
-        });
+    if (data.targetType === 'cloud_agent' && !data.githubRepo) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'githubRepo is required for cloud_agent triggers',
+        path: ['githubRepo'],
+      });
+    }
+    if (data.targetType !== 'kiloclaw_chat') {
       if (!data.mode)
         ctx.addIssue({
           code: 'custom',
@@ -239,6 +252,24 @@ export const TriggerConfigInput = z
           message: 'model is required for cloud_agent triggers',
           path: ['model'],
         });
+    }
+    if (data.targetType === 'cloud_agent_chat') {
+      if (!data.cloudAgentSessionId) {
+        ctx.addIssue({
+          code: 'custom',
+          message: triggerChatIdRequired,
+          path: ['cloudAgentSessionId'],
+        });
+      }
+      if (hasExistingChatWorkspaceSettings(data)) {
+        ctx.addIssue({ code: 'custom', message: existingChatWorkspaceSettingsError });
+      }
+    } else if (data.cloudAgentSessionId !== undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'A chat ID is only used for an existing chat target.',
+        path: ['cloudAgentSessionId'],
+      });
     }
     if (data.targetType === 'kiloclaw_chat') {
       if (!data.kiloclawInstanceId)
@@ -266,20 +297,14 @@ export const TriggerConfigInput = z
 
 // Schema for partial updates (PUT endpoint)
 // null = explicitly clear the field, undefined = leave unchanged
-// Note: targetType and kiloclawInstanceId are intentionally excluded — they are
-// immutable after creation. To change target type or instance, delete and recreate.
 export const TriggerConfigUpdateInput = z
   .object({
     executionUserId: z.never().optional(),
+    cloudAgentSessionId: z.never().optional(),
     mode: z.string().trim().min(1).optional(),
     model: z.string().trim().min(1).optional(),
-    variant: z
-      .string()
-      .max(50)
-      .regex(/^[a-zA-Z]+$/)
-      .nullable()
-      .optional(),
-    sandboxAllocation: sandboxAllocationSchema.nullable().optional(),
+    variant: z.string().min(1).max(50).nullable().optional(),
+    sandboxAllocation: writableSandboxAllocationSchema.nullable().optional(),
     environmentId: z.string().uuid().nullable().optional(),
     promptTemplate: z.string().trim().min(1).optional(),
     isActive: z.boolean().optional(),
@@ -287,6 +312,7 @@ export const TriggerConfigUpdateInput = z
     bodySchema: webhookBodySchema.nullable().optional(),
     autoCommit: z.boolean().nullable().optional(),
     condenseOnComplete: z.boolean().nullable().optional(),
+    skipIfRunning: z.boolean().optional(),
     webhookAuth: z
       .object({
         header: z.string().trim().min(1).nullable().optional(),
@@ -343,16 +369,26 @@ async function handleCreateTrigger(
   }
 
   const config = parsedConfig.data;
+  if (config.skipIfRunning && !supportsSkipIfRunning(config.targetType)) {
+    logger.warn(skipIfRunningUnsupported, {
+      event: 'webhook_trigger_skip_option_rejected',
+      target: config.targetType,
+    });
+    return c.json(resError(skipIfRunningUnsupported), 400);
+  }
   if (config.executionUserId !== undefined && !namespace.startsWith('org/')) {
     return c.json(resError('executionUserId is only supported for organization triggers'), 400);
   }
+  if (
+    config.targetType === 'cloud_agent_chat' &&
+    namespace.startsWith('org/') &&
+    !config.executionUserId
+  ) {
+    return c.json(resError(triggerChatRequiresCreator), 400);
+  }
 
   try {
-    const result = await withDORetry(
-      () => c.env.TRIGGER_DO.get(c.env.TRIGGER_DO.idFromName(doKey)),
-      stub => stub.configure(namespace, triggerId, config),
-      'configure'
-    );
+    const result = await triggerStub(c, doKey).configure(namespace, triggerId, config);
 
     if (!result.success) {
       return c.json(resError('Failed to configure trigger'), 500);
@@ -402,11 +438,7 @@ async function handleGetTrigger(c: RouteContext, namespace: string, triggerId: s
   const doKey = buildDOKey(namespace, triggerId);
 
   try {
-    const config = await withDORetry(
-      () => c.env.TRIGGER_DO.get(c.env.TRIGGER_DO.idFromName(doKey)),
-      async (stub): Promise<TriggerConfigResponse | null> => await stub.getConfigForResponse(),
-      'getConfigForResponse'
-    );
+    const config = await triggerStub(c, doKey).getConfigForResponse();
 
     if (!config) {
       return c.json(resError('Trigger not found'), 404);
@@ -426,15 +458,7 @@ async function handleGetTrigger(c: RouteContext, namespace: string, triggerId: s
 async function handleInvokeScheduled(c: RouteContext, namespace: string, triggerId: string) {
   const doKey = buildDOKey(namespace, triggerId);
   try {
-    const result: ScheduledInvocationResult = await withDORetry(
-      () => c.env.TRIGGER_DO.get(c.env.TRIGGER_DO.idFromName(doKey)),
-      async stub => {
-        const result = await stub.invokeScheduled();
-        return result;
-      },
-      'invokeScheduled',
-      { maxAttempts: 1, baseBackoffMs: 0, maxBackoffMs: 0 }
-    );
+    const result = await triggerStub(c, doKey).invokeScheduled();
 
     if (result.success) {
       return c.json(resSuccess({ requestId: result.requestId }), 202);
@@ -445,6 +469,7 @@ async function handleInvokeScheduled(c: RouteContext, namespace: string, trigger
       NOT_SCHEDULED: 400,
       INACTIVE: 409,
       INFLIGHT_LIMIT: 429,
+      RUN_IN_PROGRESS: 409,
       QUEUE_FAILED: 500,
     } as const;
     const status = statusByError[result.error];
@@ -478,21 +503,31 @@ async function handleUpdateTrigger(c: RouteContext, namespace: string, triggerId
   }
 
   try {
-    const existingConfig = await withDORetry(
-      () => c.env.TRIGGER_DO.get(c.env.TRIGGER_DO.idFromName(doKey)),
-      async (stub): Promise<TriggerConfig | null> => await stub.getConfig(),
-      'getConfig'
-    );
+    const existingConfig = await readTriggerConfig(triggerStub(c, doKey));
 
     if (!existingConfig) {
       return c.json(resError('Trigger not found'), 404);
     }
 
+    if (updates.skipIfRunning && !supportsSkipIfRunning(existingConfig.targetType)) {
+      logger.warn(skipIfRunningUnsupported, {
+        event: 'webhook_trigger_skip_option_rejected',
+        target: existingConfig.targetType,
+      });
+      return c.json(resError(skipIfRunningUnsupported), 400);
+    }
+
     if (
       updates.bodySchema != null &&
-      (existingConfig.targetType !== 'cloud_agent' || existingConfig.activationMode !== 'webhook')
+      (existingConfig.targetType === 'kiloclaw_chat' || existingConfig.activationMode !== 'webhook')
     ) {
       return c.json(resError('Body validation is only available for Cloud Agent webhooks'), 400);
+    }
+    if (
+      existingConfig.targetType === 'cloud_agent_chat' &&
+      hasExistingChatWorkspaceSettings(updates)
+    ) {
+      return c.json(resError(existingChatWorkspaceSettingsError), 400);
     }
 
     if (existingConfig.targetType === 'kiloclaw_chat' && updates.sandboxAllocation !== undefined) {
@@ -506,11 +541,7 @@ async function handleUpdateTrigger(c: RouteContext, namespace: string, triggerId
       return c.json(resError('environmentId is not applicable for kiloclaw_chat triggers'), 400);
     }
 
-    const result = await withDORetry(
-      () => c.env.TRIGGER_DO.get(c.env.TRIGGER_DO.idFromName(doKey)),
-      stub => stub.updateConfig(updates),
-      'updateConfig'
-    );
+    const result = await triggerStub(c, doKey).updateConfig(updates);
 
     if (!result.success) {
       return c.json(resError('Failed to update trigger'), 500);
@@ -521,11 +552,7 @@ async function handleUpdateTrigger(c: RouteContext, namespace: string, triggerId
       triggerId,
     });
 
-    const updatedConfig = await withDORetry(
-      () => c.env.TRIGGER_DO.get(c.env.TRIGGER_DO.idFromName(doKey)),
-      async (stub): Promise<TriggerConfigResponse | null> => await stub.getConfigForResponse(),
-      'getConfigForResponse'
-    );
+    const updatedConfig = await triggerStub(c, doKey).getConfigForResponse();
 
     return c.json(resSuccess(updatedConfig));
   } catch (error) {
@@ -551,21 +578,13 @@ async function handleListRequests(c: RouteContext, namespace: string, triggerId:
   const doKey = buildDOKey(namespace, triggerId);
 
   try {
-    const exists = await withDORetry(
-      () => c.env.TRIGGER_DO.get(c.env.TRIGGER_DO.idFromName(doKey)),
-      stub => stub.exists(),
-      'exists'
-    );
+    const exists = await triggerStub(c, doKey).exists();
 
     if (!exists) {
       return c.json(resError('Trigger not found'), 404);
     }
 
-    const result = await withDORetry(
-      () => c.env.TRIGGER_DO.get(c.env.TRIGGER_DO.idFromName(doKey)),
-      stub => stub.listRequests(limit),
-      'listRequests'
-    );
+    const result = await triggerStub(c, doKey).listRequests(limit);
 
     return c.json(resSuccess(result));
   } catch (error) {
@@ -587,21 +606,13 @@ async function handleGetRequest(
   const doKey = buildDOKey(namespace, triggerId);
 
   try {
-    const exists = await withDORetry(
-      () => c.env.TRIGGER_DO.get(c.env.TRIGGER_DO.idFromName(doKey)),
-      stub => stub.exists(),
-      'exists'
-    );
+    const exists = await triggerStub(c, doKey).exists();
 
     if (!exists) {
       return c.json(resError('Trigger not found'), 404);
     }
 
-    const request = await withDORetry(
-      () => c.env.TRIGGER_DO.get(c.env.TRIGGER_DO.idFromName(doKey)),
-      stub => stub.getRequest(requestId),
-      'getRequest'
-    );
+    const request = await triggerStub(c, doKey).getRequest(requestId);
 
     if (!request) {
       return c.json(resError('Request not found'), 404);
@@ -623,21 +634,13 @@ async function handleDeleteTrigger(c: RouteContext, namespace: string, triggerId
   const doKey = buildDOKey(namespace, triggerId);
 
   try {
-    const exists = await withDORetry(
-      () => c.env.TRIGGER_DO.get(c.env.TRIGGER_DO.idFromName(doKey)),
-      stub => stub.exists(),
-      'exists'
-    );
+    const exists = await triggerStub(c, doKey).exists();
 
     if (!exists) {
       return c.json(resError('Trigger not found'), 404);
     }
 
-    const result = await withDORetry(
-      () => c.env.TRIGGER_DO.get(c.env.TRIGGER_DO.idFromName(doKey)),
-      stub => stub.deleteTrigger(),
-      'deleteTrigger'
-    );
+    const result = await triggerStub(c, doKey).deleteTrigger();
 
     if (!result.success) {
       return c.json(resError('Failed to delete trigger'), 500);
@@ -665,6 +668,10 @@ async function handleDeleteTrigger(c: RouteContext, namespace: string, triggerId
 
 function buildDOKey(namespace: string, triggerId: string): string {
   return `${namespace}/${triggerId}`;
+}
+
+function triggerStub(c: RouteContext, doKey: string) {
+  return c.env.TRIGGER_DO.get(c.env.TRIGGER_DO.idFromName(doKey));
 }
 
 export { api };

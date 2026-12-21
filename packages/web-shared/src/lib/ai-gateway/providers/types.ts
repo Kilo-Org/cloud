@@ -5,8 +5,12 @@ import type { FraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detec
 import type { OpenAiChatGptOwner } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
 import type { ClaudeBillingOwner } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
 import {
+  CustomLlmApiKindSchema,
   ReasoningDetailsTransform,
+  type CustomLlmApiKind,
   type CustomLlmAwsBedrockCredentials,
+  type GatewayAiSdkProvider,
+  type DirectByokModel,
   type ReasoningDetailsTransform as ReasoningDetailsTransformType,
 } from '@kilocode/db/schema-types';
 
@@ -15,13 +19,12 @@ export { ReasoningDetailsTransform };
 export const ProviderTypeSchema = z.enum([
   'openrouter',
   'direct-byok',
-  'inception',
-  'mistral',
   'vercel',
   'openai-chatgpt',
   'claude-billing',
   'custom',
   'custom-public',
+  'partner',
   'dev-tools',
 ]);
 
@@ -37,6 +40,11 @@ export type BYOKResult = {
 export type TransformRequestContext = {
   provider: Provider;
   model: string;
+  /**
+   * The direct BYOK model the route serves, with the endpoint metadata its definition declares.
+   * Only a direct BYOK route sets it.
+   */
+  directByokModel?: Readonly<Pick<DirectByokModel, 'id' | 'endpoint'>>;
   request: GatewayRequest;
   originalHeaders: FraudDetectionHeaders;
   extraHeaders: Record<string, string>;
@@ -46,13 +54,37 @@ export type TransformRequestContext = {
   session_id: string | null;
 };
 
-export type GatewayChatApiKind = GatewayRequest['kind'];
+export type GatewayChatApiKind = CustomLlmApiKind;
 
-export const GatewayChatApiKindSchema = z.enum([
-  'chat_completions',
-  'responses',
-  'messages',
-]) satisfies z.ZodType<GatewayChatApiKind>;
+export const GatewayChatApiKindSchema = CustomLlmApiKindSchema;
+
+/**
+ * The `opencode.ai_sdk_provider` that tells clients to use each API. Clients that do not know a
+ * value, such as `google` in current Kilo clients, use Chat Completions.
+ */
+export const AI_SDK_PROVIDER_FOR_CHAT_API = {
+  chat_completions: undefined,
+  messages: 'anthropic',
+  responses: 'openai',
+  generate_content: 'google',
+} as const satisfies Record<GatewayChatApiKind, GatewayAiSdkProvider | undefined>;
+
+/** The API clients use for a model listed with `aiSdkProvider`. */
+export function getChatApiForAiSdkProvider(
+  aiSdkProvider: GatewayAiSdkProvider | undefined
+): GatewayChatApiKind {
+  switch (aiSdkProvider) {
+    case 'anthropic':
+      return 'messages';
+    case 'openai':
+      return 'responses';
+    case 'google':
+      return 'generate_content';
+    case 'openrouter':
+    case undefined:
+      return 'chat_completions';
+  }
+}
 
 export type ProviderApiUrlOverrides = Readonly<Partial<Record<GatewayChatApiKind, string>>>;
 
@@ -65,6 +97,14 @@ export type SecureProxyRoute = {
   upstreamAuthHeaders: Record<string, string>;
 };
 
+/**
+ * A Kilo-owned gateway key, named rather than held: `resolveProviderApiKey` reads it per request,
+ * only on a request that sends it.
+ */
+export type ServerSecretApiKey = {
+  serverSecret: 'OPENROUTER_API_KEY' | 'AI_GATEWAY_PROVIDER_API_KEY';
+};
+
 export type Provider = {
   type: ProviderType;
   inferenceProviderId?: string;
@@ -75,6 +115,11 @@ export type Provider = {
    */
   chatGptOwner?: OpenAiChatGptOwner;
   /**
+   * The key id of the stored ChatGPT credential this provider sends, so a refusal can
+   * disable that exact credential. Set together with `chatGptOwner`.
+   */
+  chatGptCredentialKeyId?: string;
+  /**
    * The Claude billing connection that serves this provider. Set only on the
    * Claude billing route; it names whose Claude organization pays.
    */
@@ -82,16 +127,22 @@ export type Provider = {
   /** Anthropic's user profile for `claudeBillingOwner`; every billed request names it. */
   claudeBillingUserProfileId?: string;
   claudeBillingConnectedAt?: string;
+  /** Whether the connection had a stored refusal when routing read it from the replica. */
+  claudeBillingHasRefusal?: boolean;
+  /** The caller's key that serves a direct BYOK provider (`getDirectByokKeyLabel`). */
+  directByokKeyLabel?: string;
   apiUrl: string;
   apiUrlOverrides: ProviderApiUrlOverrides;
   disableUrlSuffix: boolean;
-  apiKey: string;
+  refuseRedirects?: true;
+  /** A literal key (BYOK, custom, local fake), or the Kilo gateway key read per request. */
+  apiKey: string | ServerSecretApiKey;
   /** Uses bearer authorization unless the provider requires an x-api-key header. */
   apiKeyHeader: 'x-api-key' | null;
   /**
    * Sends the request through apps/ai-gateway-secure-proxy. `apiUrl` and
    * `disableUrlSuffix` then describe the upstream behind the proxy, and
-   * `apiKey` is the proxy's shared secret.
+   * `apiKey` is unused: the proxy is authenticated with an STS service token.
    */
   secureProxy?: SecureProxyRoute;
   /** Signs each request with AWS SigV4 for Amazon Bedrock; `apiKey` is then unused. */

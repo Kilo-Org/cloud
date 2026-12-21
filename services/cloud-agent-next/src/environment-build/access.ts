@@ -1,3 +1,5 @@
+import { isAmbiguousInstallation, scmFailureKind } from '../scm-broker/failure.js';
+import type { BuildTrigger } from './sqlite-schema.js';
 import type { WorkerDb } from '@kilocode/db/client';
 import { organization_memberships } from '@kilocode/db/schema';
 import { and, eq } from 'drizzle-orm';
@@ -12,6 +14,7 @@ import {
   bitbucketCloneUrl,
   type EnvironmentReferenceRepository,
 } from '@kilocode/cloud-agent-profile';
+import { canManageOrganization } from '@kilocode/app-shared/organizations';
 import type { EnvironmentScope } from './reference.js';
 
 /**
@@ -20,10 +23,15 @@ import type { EnvironmentScope } from './reference.js';
  * before allocation and again before publication.
  */
 
-/** Organization roles with environment-management authority (`@kilocode/app-shared`). */
-const ENVIRONMENT_MANAGE_ROLES: ReadonlySet<string> = new Set(['owner', 'admin']);
-
 export type EnvironmentActorAccess = 'manage' | 'read' | 'none';
+
+/** Manual builds need management access; session-triggered builds need read access. */
+export function environmentBuildActorAllowed(
+  access: EnvironmentActorAccess,
+  trigger: BuildTrigger
+): boolean {
+  return access !== 'none' && (trigger !== 'manual' || access === 'manage');
+}
 
 /**
  * A personal environment is managed only by its owner. An organization
@@ -46,18 +54,12 @@ export async function environmentActorAccess(
     )
     .limit(1);
   if (!membership) return 'none';
-  return ENVIRONMENT_MANAGE_ROLES.has(membership.role) ? 'manage' : 'read';
+  return canManageOrganization(membership.role) ? 'manage' : 'read';
 }
 
 export type BuilderGitSource =
   | { ok: true; git: EnvironmentBuildGit }
   | { ok: false; reason: 'repository_unauthorized' | 'unavailable' };
-
-const TRANSIENT_REASONS: ReadonlySet<string> = new Set([
-  'service_not_configured',
-  'rpc_error',
-  'temporarily_unavailable',
-]);
 
 /**
  * A short-lived, repository-scoped Git source for the initiating actor. A
@@ -95,12 +97,22 @@ export async function resolveBuilderGitSource(
         allowUserAuthorization: false,
       });
       if (!resolved.success) {
+        const { reason, rejectionProvenance } = resolved.error;
+        // More than one eligible installation is no access denial; workspace grants retry it too.
         return {
           ok: false,
-          reason: TRANSIENT_REASONS.has(resolved.error.reason)
-            ? 'unavailable'
-            : 'repository_unauthorized',
+          reason:
+            scmFailureKind('github', reason) === 'transient' ||
+            isAmbiguousInstallation(reason, rejectionProvenance)
+              ? 'unavailable'
+              : 'repository_unauthorized',
         };
+      }
+      if (
+        orgId !== undefined &&
+        (resolved.value.source !== 'installation' || resolved.value.ownedByOrganizationId !== orgId)
+      ) {
+        return { ok: false, reason: 'repository_unauthorized' };
       }
       return {
         ok: true,
@@ -120,9 +132,10 @@ export async function resolveBuilderGitSource(
       if (!resolved.success) {
         return {
           ok: false,
-          reason: TRANSIENT_REASONS.has(resolved.reason)
-            ? 'unavailable'
-            : 'repository_unauthorized',
+          reason:
+            scmFailureKind('gitlab', resolved.reason) === 'transient'
+              ? 'unavailable'
+              : 'repository_unauthorized',
         };
       }
       return {
@@ -143,9 +156,10 @@ export async function resolveBuilderGitSource(
       if (!resolved.success) {
         return {
           ok: false,
-          reason: TRANSIENT_REASONS.has(resolved.reason)
-            ? 'unavailable'
-            : 'repository_unauthorized',
+          reason:
+            scmFailureKind('bitbucket', resolved.reason) === 'transient'
+              ? 'unavailable'
+              : 'repository_unauthorized',
         };
       }
       return { ok: true, git: { url, token: resolved.token, platform: 'bitbucket' } };

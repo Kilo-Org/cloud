@@ -1,6 +1,14 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 
-import { mapKiloPassStatusToClass, resolvePurchasePresentation } from './purchase-presentation';
+import {
+  KILO_PASS_ENDED_SUBSCRIPTION_STATUSES,
+  PURCHASE_CTA_ACTIONS,
+  PURCHASE_PRESENTATION_REASONS,
+  isKiloPassSubscriptionEndedStatus,
+  mapKiloPassStatusToClass,
+  resolvePurchasePresentation,
+  type PurchasePresentationCta,
+} from './purchase-presentation';
 
 describe('resolvePurchasePresentation', () => {
   it('marks iOS credits unavailable with no CTA', () => {
@@ -111,6 +119,16 @@ describe('resolvePurchasePresentation', () => {
 
     expect(result.program).toBeNull();
   });
+
+  it('types a CTA as the readonly pairings the resolver produces', () => {
+    expectTypeOf<PurchasePresentationCta>().toEqualTypeOf<
+      | { readonly action: 'none'; readonly webPath: null }
+      | { readonly action: 'open_web'; readonly webPath: string }
+    >();
+    // The two pairings the doc rules out must stay unassignable.
+    expectTypeOf<{ action: 'none'; webPath: '/credits' }>().not.toExtend<PurchasePresentationCta>();
+    expectTypeOf<{ action: 'open_web'; webPath: null }>().not.toExtend<PurchasePresentationCta>();
+  });
 });
 
 describe('mapKiloPassStatusToClass', () => {
@@ -150,5 +168,32 @@ describe('mapKiloPassStatusToClass', () => {
 
   it('maps no subscription to inactive regardless of status', () => {
     expect(mapKiloPassStatusToClass('active', { hasSubscription: false })).toBe('inactive');
+  });
+});
+
+describe('canonical commerce literals', () => {
+  it('keeps the ended statuses exactly canceled, unpaid, and incomplete_expired', () => {
+    expect(KILO_PASS_ENDED_SUBSCRIPTION_STATUSES).toEqual([
+      'canceled',
+      'unpaid',
+      'incomplete_expired',
+    ]);
+    expect(isKiloPassSubscriptionEndedStatus('canceled')).toBe(true);
+    expect(isKiloPassSubscriptionEndedStatus('unpaid')).toBe(true);
+    expect(isKiloPassSubscriptionEndedStatus('incomplete_expired')).toBe(true);
+    expect(isKiloPassSubscriptionEndedStatus('active')).toBe(false);
+    expect(isKiloPassSubscriptionEndedStatus('past_due')).toBe(false);
+    expect(isKiloPassSubscriptionEndedStatus('paused')).toBe(false);
+    expect(isKiloPassSubscriptionEndedStatus('unknown-status')).toBe(false);
+    expect(isKiloPassSubscriptionEndedStatus('constructor')).toBe(false);
+  });
+
+  it('exports the presentation reason and CTA action literals downstream schemas use', () => {
+    expect(PURCHASE_PRESENTATION_REASONS).toEqual([
+      'credits_not_sold_on_ios',
+      'kilo_pass_not_sold_in_app',
+      'unsupported_combination',
+    ]);
+    expect(PURCHASE_CTA_ACTIONS).toEqual(['none', 'open_web']);
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { rootForPath, routeRestoreDiffs } from './restore-roots';
+import { isWithinWorkspaceRoot, rootForPath, routeRestoreDiffs } from './restore-roots';
 
 const roots = ['/workspace/web', '/workspace/api'];
 
@@ -18,6 +18,27 @@ describe('rootForPath', () => {
 
   it('treats a trailing slash on a root like the root itself', () => {
     expect(rootForPath(['/workspace/web/'], '/workspace/web/a.ts')).toBe('/workspace/web');
+  });
+});
+
+describe('isWithinWorkspaceRoot', () => {
+  it('accepts exact roots and path-segment descendants', () => {
+    expect(isWithinWorkspaceRoot('/workspace/web', '/workspace/web')).toBe(true);
+    expect(isWithinWorkspaceRoot('/workspace/web', '/workspace/web/src/a.ts')).toBe(true);
+  });
+
+  it('rejects sibling prefixes and unnormalized traversal paths', () => {
+    expect(isWithinWorkspaceRoot('/workspace/web', '/workspace/website/a.ts')).toBe(false);
+    expect(isWithinWorkspaceRoot('/workspace/web', '/workspace/web/../website/a.ts')).toBe(false);
+    expect(isWithinWorkspaceRoot('/workspace/web', '/etc/passwd')).toBe(false);
+  });
+
+  it('handles trailing separators and the filesystem root without doubling separators', () => {
+    expect(isWithinWorkspaceRoot('/workspace/web/', '/workspace/web/a.ts')).toBe(true);
+    expect(isWithinWorkspaceRoot('/workspace/web/', '/workspace/web/')).toBe(true);
+    expect(isWithinWorkspaceRoot('/workspace/web/', '/workspace/website/a.ts')).toBe(false);
+    expect(isWithinWorkspaceRoot('/', '/workspace/a.ts')).toBe(true);
+    expect(isWithinWorkspaceRoot('/', '/')).toBe(true);
   });
 });
 

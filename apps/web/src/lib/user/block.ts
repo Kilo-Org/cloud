@@ -1,62 +1,183 @@
-import { randomUUID } from 'crypto';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNull, sql, type SQL } from 'drizzle-orm';
 import { kilocode_users } from '@kilocode/db/schema';
-import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import {
+  closeBlockedAccounts,
+  scheduleDeviceSessionRealtimeClose,
+} from '@/lib/auth/device-session-realtime';
 import { revokeUserSessions } from '@/lib/user/session-revocation';
+import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
+import {
+  enqueueUserAuthorities,
+  revokeInternalReadProxyForSubjects,
+  userAuthorityActor,
+  webAuthorityEnabled,
+  withWebAuthorityWriter,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import {
+  requiresWebAuthorityHold,
+  runHeldWebAuthorityMutation,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
+export const ACCOUNT_BLOCK_BATCH_SIZE = 1000;
+export const unblockedUserCondition = sql`${isNull(kilocode_users.blocked_at)} AND ${isNull(kilocode_users.blocked_reason)}`;
 
 export type BlockUserParams = {
   kiloUserId: string;
   reason: string;
   blockedByKiloUserId?: string | null;
-  /** Run inside an existing transaction; defaults to the shared `db`. */
-  dbOrTx?: typeof db | DrizzleTransaction;
+  /** Run inside an existing transaction; defaults to a new transaction. */
+  dbOrTx?: DrizzleTransaction;
 };
 
 /**
  * Block a single user.
  *
  * Sets `blocked_reason`/`blocked_at`/`blocked_by_kilo_user_id` and rotates
- * `api_token_pepper` so every previously-issued API token is invalidated on
- * every service that validates the pepper against the database. The update is
- * guarded by `isNull(blocked_reason)` so an existing block is never
- * overwritten — the original block reason is preserved and callers can rely on
- * the return value to detect the unblocked->blocked transition.
+ * `api_token_pepper` and `web_session_pepper` so every previously-issued API
+ * token and legacy browser authority is invalidated on every service that
+ * validates the pepper against the database. Rotating the Web pepper on block
+ * keeps an unblock from resurrecting cookies and pepper-bound proofs minted
+ * before the block. The update is
+ * guarded by both block fields being null so an existing block is never
+ * overwritten and callers can detect the unblocked-to-blocked transition.
  *
  * Also in the same transaction, through `revokeUserSessions`: revokes step-up
  * proofs, denies pending or approved device auth requests, revokes device
- * sessions with their unconsumed refresh tokens, and deletes native attested
- * keys.
+ * sessions with their unconsumed refresh tokens, deletes native attested keys,
+ * and deletes unconsumed app-shell hand-off tokens.
  *
  * @returns `true` if this call transitioned the user from unblocked to blocked,
  * `false` if the user was already blocked (or does not exist).
  */
 export async function blockUser(params: BlockUserParams): Promise<boolean> {
-  const executor = params.dbOrTx;
+  const where = eq(kilocode_users.id, params.kiloUserId);
+  let revokedDeviceSessionIds: string[] = [];
+  if (!params.dbOrTx && (await requiresWebAuthorityHold(params.kiloUserId))) {
+    const actor = userAuthorityActor(params.blockedByKiloUserId, 'access-block');
+    const blockedAt = new Date().toISOString();
+    const effects = [{ kind: 'revoke', body: { actor, reason: 'access_block' } }] as const;
+    const blocked =
+      (await runHeldWebAuthorityMutation({
+        subject: params.kiloUserId,
+        async plan(tx) {
+          const [row] = await tx
+            .select({ id: kilocode_users.id })
+            .from(kilocode_users)
+            .where(and(where, unblockedUserCondition))
+            .for('update');
+          return row
+            ? {
+                mutation: [
+                  'access-block',
+                  row.id,
+                  params.reason,
+                  blockedAt,
+                  params.blockedByKiloUserId ?? null,
+                ],
+                effects,
+              }
+            : null;
+        },
+        async apply(tx) {
+          const { ids: changed, revokedDeviceSessionIds: revoked } = await applyBlock(tx, {
+            ...params,
+            where,
+            blockedAt,
+          });
+          revokedDeviceSessionIds = revoked;
+          return { value: changed.length > 0, effects: changed.length > 0 ? effects : [] };
+        },
+      })) ?? false;
+    if (blocked) {
+      for (const sessionId of revokedDeviceSessionIds) invalidateDeviceSession(sessionId);
+      await scheduleDeviceSessionRealtimeClose({ kiloUserId: params.kiloUserId });
+    }
+    return blocked;
+  }
+  const blockedIds = await blockUsers({ where, ...params, tx: params.dbOrTx });
+  if (blockedIds.length > 0 && !params.dbOrTx) {
+    await scheduleDeviceSessionRealtimeClose({ kiloUserId: params.kiloUserId });
+  }
+  return blockedIds.length > 0;
+}
 
-  async function run(tx: typeof db | DrizzleTransaction): Promise<boolean> {
-    const rows = await tx
-      .update(kilocode_users)
-      .set({
-        blocked_reason: params.reason,
-        blocked_at: new Date().toISOString(),
-        blocked_by_kilo_user_id: params.blockedByKiloUserId ?? null,
-        api_token_pepper: randomUUID(),
-      })
-      .where(and(eq(kilocode_users.id, params.kiloUserId), isNull(kilocode_users.blocked_reason)))
-      .returning({ id: kilocode_users.id });
+/** Applies blockUser's transition to a bounded batch and returns the ids actually blocked. */
+type BlockUsersParams = {
+  where: SQL;
+  reason: string;
+  blockedByKiloUserId?: string | null;
+  /** Share the original timestamp across batches in a single admin operation. */
+  blockedAt?: string;
+  tx?: DrizzleTransaction;
+};
 
-    if (rows.length === 0) return false;
-
-    await revokeUserSessions(tx, params.kiloUserId, {
+async function applyBlock(tx: DrizzleTransaction, params: BlockUsersParams) {
+  const rows = await tx
+    .update(kilocode_users)
+    .set({
+      blocked_reason: params.reason,
+      blocked_at: params.blockedAt ?? new Date().toISOString(),
+      blocked_by_kilo_user_id: params.blockedByKiloUserId ?? null,
+      api_token_pepper: sql`gen_random_uuid()::text`,
+      web_session_pepper: sql`gen_random_uuid()::text`,
+    })
+    .where(and(params.where, unblockedUserCondition))
+    .returning({ id: kilocode_users.id });
+  const ids = rows.map(row => row.id);
+  let revokedDeviceSessionIds: string[] = [];
+  if (ids.length > 0) {
+    revokedDeviceSessionIds = await revokeUserSessions(tx, ids, {
       stepUp: 'blocked',
       deviceSession: 'user_blocked',
     });
+    // When webAuthorityEnabled() is true, enqueueUserAuthorities/runHeldWebAuthorityMutation invokes
+    // revokeInternalReadProxyOnAuthorityEvents once; when disabled, revoke directly here.
+    if (!webAuthorityEnabled()) {
+      await revokeInternalReadProxyForSubjects(tx, ids, 'account_blocked');
+    }
+  }
+  return { ids, revokedDeviceSessionIds };
+}
 
-    return true;
+export async function blockUsers(params: BlockUsersParams): Promise<string[]> {
+  // Device sessions revoked by the block, dropped from this instance's cache
+  // only after the committing transaction returns.
+  let revokedDeviceSessionIds: string[] = [];
+  async function run(tx: DrizzleTransaction): Promise<string[]> {
+    const { ids: blockedIds, revokedDeviceSessionIds: revoked } = await applyBlock(tx, params);
+    revokedDeviceSessionIds = revoked;
+    if (blockedIds.length > 0) {
+      if (webAuthorityEnabled()) {
+        const actor = userAuthorityActor(params.blockedByKiloUserId, 'access-block');
+        await enqueueUserAuthorities(
+          tx,
+          blockedIds.map(subject => ({
+            kind: 'revoke',
+            subject,
+            body: { actor, reason: 'access_block' },
+          }))
+        );
+      }
+    }
+    return blockedIds;
   }
 
-  if (executor) {
-    return run(executor);
+  const blockedIds = params.tx ? await run(params.tx) : await withWebAuthorityWriter(run);
+  // Only an owned transaction has committed by now; a caller-owned `tx`
+  // commits later, and its owner closes sockets and caches at that point.
+  if (!params.tx) {
+    for (const sessionId of revokedDeviceSessionIds) {
+      invalidateDeviceSession(sessionId);
+    }
   }
-  return db.transaction(tx => run(tx));
+  return blockedIds;
+}
+
+export async function blockUsersAndCloseSockets(
+  params: Omit<BlockUsersParams, 'tx'>,
+  deadlineAt?: number
+) {
+  const blockedIds = await blockUsers(params);
+  const unconfirmedClosures = await closeBlockedAccounts(blockedIds, deadlineAt);
+  return { blockedIds, unconfirmedClosures };
 }

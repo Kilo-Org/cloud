@@ -9,9 +9,14 @@
  * `workflow-create-benchmark.md` in this directory.
  *
  * Security contract:
- * - The Kilo CLI token lives only inside the throwaway browser profile, which
- *   is removed and verified after each attempt. It is never printed or
- *   persisted in an artifact.
+ * - The panel signs in with UTS, so the run never writes a credential into the
+ *   browser profile: the launched profile must carry an issuer-backed session
+ *   (or `EXTENSION_BENCH_PROFILE_DIR` reuses one), and a batch without one
+ *   stops as an `auth` blocker. A throwaway profile is deleted and verified
+ *   gone; a reused profile is left in place. When
+ *   cleanup cannot confirm the directory is gone, the blocker leads with the
+ *   operator action and names the directory: blocker.json keeps the capped
+ *   reason, stderr prints the full path.
  * - Chat-completions traffic must have the exact `https://app.kilo.ai`
  *   origin (parsed, not prefix-matched); the first URL with any other
  *   origin aborts the batch as a blocker.
@@ -24,13 +29,16 @@ import type { BrowserContext, Page, Request } from '@playwright/test';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { homedir, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join, resolve as resolvePath } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
 import {
+  clearExtensionStorage,
   readExtensionLocalStorage,
   setExtensionStorage,
 } from '../tests/e2e/extension-context-fixture';
+import { conversationItemStoreKey } from '../src/shared/account-scope';
 import {
   correlateToolExchanges,
   computeBatchSummary,
@@ -56,6 +64,9 @@ import type {
   BenchToolResultEvent,
   BenchWorkflow,
 } from '../src/shared/agent-workflow-bench-scoring';
+
+const reusableProfileDir = process.env['EXTENSION_BENCH_PROFILE_DIR']?.trim();
+const preserveProfile = reusableProfileDir !== undefined && reusableProfileDir.length > 0;
 
 // ── Pinned scenario (never change it between compared batches) ──────────────
 
@@ -117,19 +128,19 @@ interface ConversationShape {
 
 interface TurnSnapshot {
   readonly eventCount: number;
-  readonly events: readonly RawRecord[];
-  readonly lastEvent: RawRecord | undefined;
+  readonly events: readonly BenchEvent[];
+  readonly lastEvent: BenchEvent | undefined;
   readonly stopVisible: boolean;
   readonly dialogOpen: boolean;
   readonly updatedAt: string;
 }
 
 interface EventCollector {
-  readonly events: RawRecord[];
+  readonly events: BenchEvent[];
   readonly offsetByEventId: Map<string, number>;
   readonly toolNameByCallId: Map<string, string>;
   saveSeenAtMs: number | null;
-  ingest(rawEvents: readonly RawRecord[], nowOffsetMs: number): void;
+  ingest(events: readonly BenchEvent[], nowOffsetMs: number): void;
   hasSaveSuccess(): boolean;
 }
 
@@ -223,6 +234,14 @@ interface BlockerRecord {
   readonly gitHead: string;
   readonly startedAtIso: string;
   readonly wallClockSeconds: number;
+  /**
+   * The profile directory of this run. It is still present when `outcome` is
+   * `profile-unverified`; when `outcome` is `browser-unsettled` the absence check
+   * passed, so it is the location to re-check in case an unsettled browser writes
+   * it again.
+   */
+  readonly profilePath?: string;
+  readonly outcome?: CleanupOutcome;
 }
 
 interface ParsedArgs {
@@ -247,7 +266,9 @@ interface AgentPhaseResult {
 
 class UsageError extends Error {}
 
-class StorageParseError extends Error {}
+export class TimeoutError extends Error {}
+
+export class StorageParseError extends Error {}
 
 class BatchBlockerError extends Error {
   readonly stage: BlockerStage;
@@ -274,10 +295,23 @@ class GatewayBlockerError extends BatchBlockerError {
   }
 }
 
-class CleanupBlockerError extends BatchBlockerError {
-  constructor(reason: string) {
+/**
+ * Which half of cleanup failed. `profile-unverified` means removal itself was
+ * not verified, so the directory may still exist. `browser-unsettled` means the
+ * directory was verified absent, but the browser never settled, so the session
+ * it held may still be live and can write the directory again.
+ */
+export type CleanupOutcome = 'browser-unsettled' | 'profile-unverified';
+
+export class CleanupBlockerError extends BatchBlockerError {
+  readonly outcome: CleanupOutcome;
+  readonly profilePath: string | null;
+
+  constructor(reason: string, input: { outcome: CleanupOutcome; profilePath: string | null }) {
     super('cleanup', reason);
     this.name = 'CleanupBlockerError';
+    this.outcome = input.outcome;
+    this.profilePath = input.profilePath;
   }
 }
 
@@ -315,7 +349,7 @@ const withTimeout = async <Value>(
       promise,
       new Promise<never>((_resolve, reject) => {
         timer = setTimeout(() => {
-          reject(new Error(message));
+          reject(new TimeoutError(message));
         }, timeoutMs);
       }),
     ]);
@@ -522,63 +556,6 @@ const runBuild = async (): Promise<void> => {
   }
 };
 
-const loadToken = async (): Promise<{ token: string; userEmail: string | undefined }> => {
-  const authPath = join(homedir(), '.local/share/kilo/auth.json');
-  let raw: string;
-  try {
-    raw = await readFile(authPath, 'utf8');
-  } catch {
-    throw new BatchBlockerError('auth', `missing kilo CLI auth file at ${authPath}`);
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw) as unknown;
-  } catch {
-    throw new BatchBlockerError('auth', 'kilo CLI auth file is not valid JSON');
-  }
-  if (!isRecord(parsed)) {
-    throw new BatchBlockerError('auth', 'kilo CLI auth file has an invalid shape');
-  }
-  const kilo = parsed['kilo'];
-  if (!isRecord(kilo)) {
-    throw new BatchBlockerError('auth', 'kilo CLI auth file has no "kilo" section');
-  }
-  const candidate = kilo['access'] ?? kilo['.kilo.access'];
-  if (typeof candidate !== 'string' || candidate.length === 0) {
-    throw new BatchBlockerError('auth', 'no Kilo access token found in the kilo CLI auth file');
-  }
-
-  let response: Response;
-  try {
-    response = await fetch(`${gatewayBase}/api/user`, {
-      headers: { Authorization: `Bearer ${candidate}` },
-      signal: AbortSignal.timeout(15_000),
-    });
-  } catch {
-    throw new BatchBlockerError(
-      'auth',
-      'token validation request to the production gateway failed'
-    );
-  }
-  if (!response.ok) {
-    throw new BatchBlockerError('auth', 'token validation rejected by the gateway', {
-      httpStatus: response.status,
-    });
-  }
-
-  let userEmail: string | undefined;
-  try {
-    const data = (await response.json()) as { google_user_email?: unknown };
-    if (typeof data.google_user_email === 'string') {
-      userEmail = data.google_user_email;
-    }
-  } catch {
-    userEmail = undefined;
-  }
-
-  return { token: candidate, userEmail };
-};
-
 const makeBlockerRecord = (input: {
   stage: BlockerStage;
   reason: string;
@@ -586,6 +563,8 @@ const makeBlockerRecord = (input: {
   httpStatus: number | null;
   gitHead: string;
   batchStartedAtMs: number;
+  profilePath?: string;
+  outcome?: CleanupOutcome;
 }): BlockerRecord => ({
   kind: 'blocker',
   reason: capString(input.reason, 120),
@@ -595,6 +574,8 @@ const makeBlockerRecord = (input: {
   gitHead: input.gitHead,
   startedAtIso: new Date(input.batchStartedAtMs).toISOString(),
   wallClockSeconds: Math.round((Date.now() - input.batchStartedAtMs) / 1000),
+  ...(input.profilePath === undefined ? {} : { profilePath: input.profilePath }),
+  ...(input.outcome === undefined ? {} : { outcome: input.outcome }),
 });
 
 const writeBlockerArtifact = async (outDir: string, blocker: BlockerRecord): Promise<void> => {
@@ -608,8 +589,103 @@ const writeBlockerArtifact = async (outDir: string, blocker: BlockerRecord): Pro
   }
 };
 
-const readConversationStore = (sidePanel: Page): Promise<unknown> =>
-  readExtensionLocalStorage(sidePanel, 'kiloAgentConversations');
+const resolveConversationStorage = async (
+  sidePanel: Page
+): Promise<{ key: string; subject: string | undefined; value: unknown }> => {
+  const ownerRaw = await readExtensionLocalStorage(sidePanel, 'kiloAccountOwner');
+  let owner: unknown = ownerRaw;
+  if (typeof ownerRaw === 'string') {
+    try {
+      owner = JSON.parse(ownerRaw);
+    } catch {
+      owner = undefined;
+    }
+  }
+  const subject =
+    isRecord(owner) && typeof owner['subject'] === 'string' ? owner['subject'] : undefined;
+  if (subject !== undefined) {
+    const scopedKey = `kiloAgentConversations:${subject}`;
+    const scoped = await readExtensionLocalStorage(sidePanel, scopedKey);
+    if (scoped !== undefined && scoped !== null) {
+      return { key: scopedKey, subject, value: scoped };
+    }
+  }
+  const key = 'kiloAgentConversations';
+  return {
+    key,
+    subject: undefined,
+    value: await readExtensionLocalStorage(sidePanel, key),
+  };
+};
+
+const conversationItemStorageKey = (subject: string | undefined, conversationId: string): string =>
+  conversationItemStoreKey(subject ?? null, conversationId).slice('local:'.length);
+
+const hydratePartitionedConversationStore = async (
+  sidePanel: Page,
+  subject: string | undefined,
+  value: unknown
+): Promise<unknown> => {
+  if (!isRecord(value) || value['version'] !== 2) {
+    return value;
+  }
+  const activeConversationId = value['activeConversationId'];
+  const rawConversations = value['conversations'];
+  if (typeof activeConversationId !== 'string' || !Array.isArray(rawConversations)) {
+    return value;
+  }
+  const conversations: readonly unknown[] = rawConversations;
+  const activeConversation = conversations.find(
+    candidate => isRecord(candidate) && candidate['id'] === activeConversationId
+  );
+  if (!isRecord(activeConversation) || Array.isArray(activeConversation['events'])) {
+    return value;
+  }
+  const item = await readExtensionLocalStorage(
+    sidePanel,
+    conversationItemStorageKey(subject, activeConversationId)
+  );
+  if (!isRecord(item)) {
+    return value;
+  }
+  const rawEvents = item['events'];
+  if (!Array.isArray(rawEvents)) {
+    return value;
+  }
+  const events: readonly unknown[] = rawEvents;
+  const conversationsWithEvents: unknown[] = [];
+  for (const candidate of conversations) {
+    conversationsWithEvents.push(
+      candidate === activeConversation ? { ...activeConversation, events } : candidate
+    );
+  }
+  return {
+    ...value,
+    conversations: conversationsWithEvents,
+  };
+};
+
+type ConversationStoreReader = () => Promise<unknown>;
+
+export const createConversationStoreReader = (sidePanel: Page): ConversationStoreReader => {
+  let resolvedStorage: { key: string; subject: string | undefined } | undefined;
+  let pendingResolution:
+    | Promise<{ key: string; subject: string | undefined; value: unknown }>
+    | undefined;
+  const readStore = async (key: string, subject: string | undefined): Promise<unknown> => {
+    const value = await readExtensionLocalStorage(sidePanel, key);
+    return hydratePartitionedConversationStore(sidePanel, subject, value);
+  };
+  return async () => {
+    if (resolvedStorage !== undefined) {
+      return readStore(resolvedStorage.key, resolvedStorage.subject);
+    }
+    pendingResolution ??= resolveConversationStorage(sidePanel);
+    const resolved = await pendingResolution;
+    resolvedStorage = { key: resolved.key, subject: resolved.subject };
+    return hydratePartitionedConversationStore(sidePanel, resolved.subject, resolved.value);
+  };
+};
 
 // ── Conversation event contract (zod-loose; unknown keys dropped) ───────────
 
@@ -650,13 +726,47 @@ const benchEventSchema = z.discriminatedUnion('type', [
     .strip(),
 ]);
 
-const snapshotTurn = async (sidePanel: Page): Promise<TurnSnapshot> => {
+const toBenchEventFromParsed = (event: z.infer<typeof benchEventSchema>): BenchEvent => {
+  switch (event.type) {
+    case 'message':
+      return {
+        id: event.id,
+        type: 'message',
+        ...(event.role === undefined ? {} : { role: event.role }),
+        ...(event.text === undefined ? {} : { text: event.text }),
+      };
+    case 'thinking':
+      return {
+        id: event.id,
+        type: 'thinking',
+        ...(event.text === undefined ? {} : { text: event.text }),
+      };
+    case 'tool-call':
+      return {
+        arguments: event.arguments ?? {},
+        id: event.id,
+        name: event.name,
+        type: 'tool-call',
+        ...(event.code === undefined ? {} : { code: event.code }),
+      };
+    case 'tool-result':
+      return {
+        id: event.id,
+        ok: event.ok,
+        toolCallId: event.toolCallId,
+        type: 'tool-result',
+        ...(event.error === undefined ? {} : { error: event.error }),
+        ...(event.value === undefined ? {} : { value: event.value }),
+      };
+  }
+};
+
+export const snapshotTurn = async (
+  sidePanel: Page,
+  readStore: ConversationStoreReader
+): Promise<TurnSnapshot> => {
   // A wedged panel must fail the attempt, not hang the poll loop forever.
-  const store = await withTimeout(
-    readConversationStore(sidePanel),
-    20_000,
-    'reading the conversation store timed out'
-  );
+  const store = await withTimeout(readStore(), 20_000, 'reading the conversation store timed out');
   if (!isRecord(store)) {
     throw new StorageParseError('conversation storage is not an object');
   }
@@ -675,19 +785,21 @@ const snapshotTurn = async (sidePanel: Page): Promise<TurnSnapshot> => {
   if (conversation === undefined) {
     throw new StorageParseError('the active conversation is missing from storage');
   }
-  const rawEvents = conversation['events'];
-  if (!rawEvents.every(isRecord)) {
-    throw new StorageParseError('conversation storage contains a malformed event');
-  }
-  // Validate every event against the benchmark event contract at the
-  // storage-read boundary, before any poll ingests it. A malformed record
-  // becomes a storage-parse failure instead of poisoning the collector.
-  for (const raw of rawEvents) {
-    if (!benchEventSchema.safeParse(raw).success) {
+  // Validate and convert every event against the benchmark event contract at
+  // the storage-read boundary, before any poll ingests it. Unknown keys are
+  // dropped and a malformed record becomes a storage-parse failure instead of
+  // poisoning the collector.
+  const events: BenchEvent[] = [];
+  for (const raw of conversation['events']) {
+    if (!isRecord(raw)) {
+      throw new StorageParseError('conversation storage contains a malformed event');
+    }
+    const parsed = benchEventSchema.safeParse(raw);
+    if (!parsed.success) {
       throw new StorageParseError('conversation storage contains an event that failed validation');
     }
+    events.push(toBenchEventFromParsed(parsed.data));
   }
-  const events = rawEvents;
   let updatedAt = '';
   if (typeof conversation['updatedAt'] === 'string') {
     updatedAt = conversation['updatedAt'];
@@ -788,13 +900,83 @@ type LaunchContextResult =
       readonly kind: 'failed';
     };
 
-const launchContext = async (userDataDir: string): Promise<LaunchContextResult> => {
+type LaunchPersistentContext = (
+  userDataDir: string,
+  options: { args: string[]; headless: boolean }
+) => Promise<BrowserContext>;
+
+const defaultLaunchPersistentContext: LaunchPersistentContext = (userDataDir, options) =>
+  chromium.launchPersistentContext(userDataDir, options);
+
+type HeadedSettlement =
+  | { readonly kind: 'proceed' }
+  | { readonly kind: 'result'; readonly result: LaunchContextResult };
+
+const settleTimedOutHeadedLaunch = async (
+  headedLaunch: Promise<BrowserContext>,
+  headedError: TimeoutError,
+  closeWhenReady: (launch: Promise<BrowserContext>) => Promise<void>
+): Promise<HeadedSettlement> => {
+  let headedContext: BrowserContext;
+  try {
+    headedContext = await withTimeout(
+      headedLaunch,
+      30_000,
+      'the headed browser launch did not settle within 30s'
+    );
+  } catch (settleError) {
+    if (!(settleError instanceof TimeoutError)) {
+      return { kind: 'proceed' };
+    }
+    return {
+      kind: 'result',
+      result: {
+        error: headedError,
+        headless: false,
+        kind: 'pending-cleanup',
+        pendingCleanup: closeWhenReady(headedLaunch),
+      },
+    };
+  }
+  const closePromise = headedContext.close();
+  try {
+    await withTimeout(closePromise, 30_000, 'headed browser close timed out');
+  } catch (closeError) {
+    if (closeError instanceof TimeoutError) {
+      return {
+        kind: 'result',
+        result: {
+          error: closeError,
+          headless: false,
+          kind: 'pending-cleanup',
+          pendingCleanup: closePromise,
+        },
+      };
+    }
+    return {
+      kind: 'result',
+      result: {
+        cleanupFailure: errorToReason(closeError),
+        context: headedContext,
+        error: closeError,
+        headless: false,
+        kind: 'failed',
+      },
+    };
+  }
+  return { kind: 'proceed' };
+};
+
+export const launchContext = async (
+  userDataDir: string,
+  launchPersistentContext: LaunchPersistentContext = defaultLaunchPersistentContext
+): Promise<LaunchContextResult> => {
   const launchOptions: { args: string[] } = {
     args: [`--disable-extensions-except=${extensionPath}`, `--load-extension=${extensionPath}`],
   };
   const closeWhenReady = (launch: Promise<BrowserContext>): Promise<void> =>
     launch.then(context => context.close());
-  const headedLaunch = chromium.launchPersistentContext(userDataDir, {
+  const headedLaunch = launchPersistentContext(userDataDir, {
     ...launchOptions,
     headless: false,
   });
@@ -803,47 +985,20 @@ const launchContext = async (userDataDir: string): Promise<LaunchContextResult> 
   try {
     context = await withTimeout(headedLaunch, 60_000, 'browser launch timed out after 60s');
   } catch (headedError) {
-    let headedContext: BrowserContext | undefined;
-    try {
-      headedContext = await withTimeout(
+    // A headed launch that rejected outright cannot settle later, so fall
+    // straight through to headless instead of re-awaiting the rejected promise.
+    if (headedError instanceof TimeoutError) {
+      const settlement = await settleTimedOutHeadedLaunch(
         headedLaunch,
-        30_000,
-        'the headed browser launch did not settle within 30s'
+        headedError,
+        closeWhenReady
       );
-    } catch (settleError) {
-      if (settleError instanceof Error && settleError.message.includes('did not settle')) {
-        return {
-          error: headedError,
-          headless: false,
-          kind: 'pending-cleanup',
-          pendingCleanup: closeWhenReady(headedLaunch),
-        };
-      }
-    }
-    if (headedContext !== undefined) {
-      const closePromise = headedContext.close();
-      try {
-        await withTimeout(closePromise, 30_000, 'headed browser close timed out');
-      } catch (closeError) {
-        if (closeError instanceof Error && closeError.message.includes('timed out')) {
-          return {
-            error: closeError,
-            headless: false,
-            kind: 'pending-cleanup',
-            pendingCleanup: closePromise,
-          };
-        }
-        return {
-          cleanupFailure: errorToReason(closeError),
-          context: headedContext,
-          error: closeError,
-          headless: false,
-          kind: 'failed',
-        };
+      if (settlement.kind === 'result') {
+        return settlement.result;
       }
     }
 
-    const headlessLaunch = chromium.launchPersistentContext(userDataDir, {
+    const headlessLaunch = launchPersistentContext(userDataDir, {
       ...launchOptions,
       headless: true,
     });
@@ -862,12 +1017,7 @@ const launchContext = async (userDataDir: string): Promise<LaunchContextResult> 
   try {
     const [existingServiceWorker] = context.serviceWorkers();
     const serviceWorker =
-      existingServiceWorker ??
-      (await withTimeout(
-        context.waitForEvent('serviceworker', { timeout: 30_000 }),
-        30_000,
-        'service worker discovery timed out after 30s'
-      ));
+      existingServiceWorker ?? (await context.waitForEvent('serviceworker', { timeout: 30_000 }));
     const extensionId = new URL(serviceWorker.url()).host;
     return { kind: 'ready', context, extensionId, headless };
   } catch (error) {
@@ -877,51 +1027,41 @@ const launchContext = async (userDataDir: string): Promise<LaunchContextResult> 
   }
 };
 
-const ensureSignedInPanel = async (
-  sidePanel: Page,
-  token: string,
-  userEmail: string | undefined,
-  budget: SetupBudget
-): Promise<void> => {
-  let lastError: unknown;
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    if (budget.isExhausted()) {
-      break;
-    }
-    if (attempt > 0) {
-      try {
-        await setExtensionStorage(sidePanel, { kiloAuth: { token, userEmail } });
-        await sidePanel.reload();
-      } catch (error) {
-        lastError = error;
-        break;
-      }
-    }
-    try {
-      await sidePanel
-        .getByLabel('Settings')
-        .waitFor({ state: 'visible', timeout: budget.waitTimeoutFor(60_000) });
-      return;
-    } catch (error) {
-      lastError = error;
-    }
+const ensureSignedInPanel = async (sidePanel: Page, budget: SetupBudget): Promise<void> => {
+  try {
+    await sidePanel
+      .getByLabel('Message agent')
+      .waitFor({ state: 'visible', timeout: budget.waitTimeoutFor(60_000) });
+  } catch {
+    throw new BatchBlockerError(
+      'auth',
+      'the side panel is not signed in to Kilo; sign in with the Kilo account in the launched window and rerun'
+    );
   }
-  const failure = lastError instanceof Error ? lastError : new Error(String(lastError));
-  throw failure;
+};
+
+/*
+ * The panel signs in with UTS, so its grant cannot be seeded from a token: the launched profile
+ * must carry a signed-in session, and this run never writes a credential into it.
+ */
+/** Clears the stores one attempt owns, leaving the issuer-backed account session intact. */
+const resetBenchStores = async (sidePanel: Page): Promise<void> => {
+  await clearExtensionStorage(sidePanel, {
+    keys: ['kiloWorkflowSettings', 'kiloAgentWorkflows'],
+    prefixes: ['kiloAgentConversationItem', 'kiloAgentConversations'],
+  });
 };
 
 const openAuthenticatedSidePanel = async (
   context: BrowserContext,
   extensionId: string,
-  token: string,
-  userEmail: string | undefined,
   budget: SetupBudget
 ): Promise<Page> => {
   const sidePanel = await context.newPage();
   await sidePanel.goto(`chrome-extension://${extensionId}/sidepanel.html`);
-  await setExtensionStorage(sidePanel, { kiloAuth: { token, userEmail } });
+  await resetBenchStores(sidePanel);
   await sidePanel.reload();
-  await ensureSignedInPanel(sidePanel, token, userEmail, budget);
+  await ensureSignedInPanel(sidePanel, budget);
   return sidePanel;
 };
 
@@ -1333,22 +1473,20 @@ const classifyRequestPhases = (
 // ── Conversation polling (abortable) ────────────────────────────────────────
 
 const isSaveSuccess = (
-  event: RawRecord,
+  event: BenchEvent,
   toolNameByCallId: ReadonlyMap<string, string>
 ): boolean => {
-  if (event['type'] !== 'tool-result' || event['ok'] !== true) {
+  if (event.type !== 'tool-result' || !event.ok) {
     return false;
   }
-  const toolCallId = event['toolCallId'];
-  if (typeof toolCallId !== 'string' || toolNameByCallId.get(toolCallId) !== 'save_workflow') {
+  if (toolNameByCallId.get(event.toolCallId) !== 'save_workflow') {
     return false;
   }
-  const value = event['value'];
-  return isRecord(value) && value['saved'] === true;
+  return isRecord(event.value) && event.value['saved'] === true;
 };
 
 const createEventCollector = (): EventCollector => {
-  const events: RawRecord[] = [];
+  const events: BenchEvent[] = [];
   const offsetByEventId = new Map<string, number>();
   const toolNameByCallId = new Map<string, string>();
   const seenIds = new Set<string>();
@@ -1358,17 +1496,17 @@ const createEventCollector = (): EventCollector => {
     offsetByEventId,
     toolNameByCallId,
     saveSeenAtMs: null,
-    ingest(rawEvents, nowOffsetMs) {
-      for (const raw of rawEvents) {
-        const id = raw['id'];
-        if (typeof id !== 'string' || id === '' || seenIds.has(id)) {
+    ingest(incomingEvents, nowOffsetMs) {
+      for (const event of incomingEvents) {
+        const id = event.id;
+        if (id === '' || seenIds.has(id)) {
           continue;
         }
         seenIds.add(id);
         offsetByEventId.set(id, nowOffsetMs);
-        events.push(raw);
-        if (raw['type'] === 'tool-call' && typeof raw['name'] === 'string') {
-          toolNameByCallId.set(id, raw['name']);
+        events.push(event);
+        if (event.type === 'tool-call') {
+          toolNameByCallId.set(id, event.name);
         }
       }
       if (collector.saveSeenAtMs !== null) {
@@ -1389,20 +1527,21 @@ const createEventCollector = (): EventCollector => {
   return collector;
 };
 
-const isTerminalLastEvent = (event: RawRecord | undefined): boolean =>
+const isTerminalLastEvent = (event: BenchEvent | undefined): boolean =>
   event !== undefined &&
-  ((event['type'] === 'message' && event['role'] === 'assistant') ||
-    event['type'] === 'tool-result');
+  ((event.type === 'message' && event.role === 'assistant') || event.type === 'tool-result');
 
 const pollAgentPhase = async (options: {
   sidePanel: Page;
+  readStore: ConversationStoreReader;
   collector: EventCollector;
   startEventCount: number;
   deadlineMs: number;
   signal: AbortSignal;
   nowOffset: () => number;
 }): Promise<AgentPhaseResult> => {
-  const { sidePanel, collector, startEventCount, deadlineMs, signal, nowOffset } = options;
+  const { sidePanel, readStore, collector, startEventCount, deadlineMs, signal, nowOffset } =
+    options;
   let lastChangedAt = Date.now();
   let previous: TurnSnapshot | undefined;
   let turnEnded = false;
@@ -1413,7 +1552,7 @@ const pollAgentPhase = async (options: {
 
   while (true) {
     checkGatewayBlocker();
-    const snapshot = await snapshotTurn(sidePanel);
+    const snapshot = await snapshotTurn(sidePanel, readStore);
     finalSnapshot = snapshot;
     collector.ingest(snapshot.events, nowOffset());
 
@@ -1436,8 +1575,8 @@ const pollAgentPhase = async (options: {
       if (
         snapshot.eventCount === startEventCount + 1 &&
         snapshot.lastEvent !== undefined &&
-        snapshot.lastEvent['type'] === 'message' &&
-        snapshot.lastEvent['role'] === 'user'
+        snapshot.lastEvent.type === 'message' &&
+        snapshot.lastEvent.role === 'user'
       ) {
         lastChangedAt = Date.now();
       }
@@ -1473,55 +1612,12 @@ const pollAgentPhase = async (options: {
   return {
     turnEnded,
     timedOut,
-    finalSnapshot: finalSnapshot ?? (await snapshotTurn(sidePanel)),
+    finalSnapshot: finalSnapshot ?? (await snapshotTurn(sidePanel, readStore)),
     endedAtMs,
   };
 };
 
 // ── Event conversion and validation helpers ─────────────────────────────────
-
-const toBenchEventFromParsed = (event: z.infer<typeof benchEventSchema>): BenchEvent => {
-  switch (event.type) {
-    case 'message':
-      return {
-        id: event.id,
-        type: 'message',
-        ...(event.role === undefined ? {} : { role: event.role }),
-        ...(event.text === undefined ? {} : { text: event.text }),
-      };
-    case 'thinking':
-      return {
-        id: event.id,
-        type: 'thinking',
-        ...(event.text === undefined ? {} : { text: event.text }),
-      };
-    case 'tool-call':
-      return {
-        arguments: event.arguments ?? {},
-        id: event.id,
-        name: event.name,
-        type: 'tool-call',
-        ...(event.code === undefined ? {} : { code: event.code }),
-      };
-    case 'tool-result':
-      return {
-        id: event.id,
-        ok: event.ok,
-        toolCallId: event.toolCallId,
-        type: 'tool-result',
-        ...(event.error === undefined ? {} : { error: event.error }),
-        ...(event.value === undefined ? {} : { value: event.value }),
-      };
-  }
-};
-
-const validateEvents = (value: readonly RawRecord[]): BenchEvent[] => {
-  const parsed = benchEventSchema.array().safeParse(value);
-  if (!parsed.success) {
-    throw new StorageParseError('conversation storage failed validation');
-  }
-  return parsed.data.map(toBenchEventFromParsed);
-};
 
 const validateWorkflows = (value: unknown): BenchWorkflow[] => {
   const parsed = z.array(agentWorkflowSchema).safeParse(value);
@@ -1831,120 +1927,184 @@ const redactTranscript = (
 };
 
 // ── Cleanup ─────────────────────────────────────────────────────────────────
+//
+// Cleanup runs in two independently bounded phases. Settlement closes the
+// browser side that holds the token profile; destruction deletes the profile
+// directory and verifies it is gone. Destruction has its own fresh deadline,
+// so a browser operation that hangs can never skip it.
 
-const cleanupAttempt = async (
+const defaultSettlementCapMs = 15_000;
+const defaultRemovalCapMs = 15_000;
+const removalRetryWaitMs = 2000;
+
+// Every cleanup blocker leads with this action, so the operator still knows
+// what to do after blocker.json caps the reason at 120 characters.
+const cleanupOperatorAction =
+  'delete the throwaway profile and revoke the Kilo session this run used';
+
+interface CleanupPhase {
+  readonly capMs: number;
+  readonly controller: AbortController;
+  readonly remainingMs: () => number;
+}
+
+const makeCleanupPhase = (capMs: number): CleanupPhase => {
+  const startedAtMs = Date.now();
+  return {
+    capMs,
+    controller: new AbortController(),
+    remainingMs: () => Math.max(0, capMs - (Date.now() - startedAtMs)),
+  };
+};
+
+// A cleanup step produces a value or a detail explaining why it produced none;
+// it never throws, so the phase keeps ownership of the outcome mapping.
+type CleanupStepResult<Value> =
+  | { readonly ok: true; readonly value: Value }
+  | { readonly ok: false; readonly detail: string };
+
+// Runs one step inside its phase deadline. Crossing the cap abandons the
+// operation with a rejection handler attached, aborts the phase controller,
+// and reports a detail instead of throwing.
+const runCleanupStep = async <Value>(
+  phase: CleanupPhase,
+  label: string,
+  op: Promise<Value>
+): Promise<CleanupStepResult<Value>> => {
+  const capDetail = `${label} exceeded the ${String(phase.capMs)}ms cleanup cap`;
+  const cap = Promise.withResolvers<never>();
+  const timer = setTimeout(() => {
+    cap.reject(new CleanupCapError(capDetail));
+  }, phase.remainingMs());
+  try {
+    const value = await Promise.race([op, cap.promise]);
+    return { ok: true, value };
+  } catch (error) {
+    if (error instanceof CleanupCapError) {
+      phase.controller.abort();
+      void op.catch(() => undefined);
+      return { ok: false, detail: capDetail };
+    }
+    return { ok: false, detail: `${label} failed: ${errorToReason(error)}` };
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
+// Playwright's close() returns a promise; the async wrapper also turns a
+// synchronous throw into a settlement rejection instead of escaping cleanup.
+const closeBrowserContext = async (context: BrowserContext): Promise<void> => {
+  await context.close();
+};
+
+export const cleanupAttempt = async (
   context: BrowserContext | undefined,
   userDataDir: string,
   pendingCleanup: Promise<void> | undefined,
-  initialContextCloseFailure: string | null
+  initialContextCloseFailure: string | null,
+  caps: {
+    readonly preserveProfile?: boolean;
+    readonly settlementCapMs?: number;
+    readonly removalCapMs?: number;
+    // Injectable so the removal-failure branch is testable without depending
+    // on file privileges.
+    readonly removeProfile?: (dir: string) => Promise<void>;
+  } = {}
 ): Promise<void> => {
-  // One bounded 15-second lifecycle: every step observes the same deadline, no
-  // step starts after it. Crossing the cap emits a cleanup blocker and skips
-  // profile removal, so an unresolved browser operation cannot reopen the
-  // token profile after cleanup.
-  const cleanupController = new AbortController();
-  const cleanupCapMs = 15_000;
-  const startedAtMs = Date.now();
-  const remainingMs = (): number => Math.max(0, cleanupCapMs - (Date.now() - startedAtMs));
-  const exceeded = (): boolean => Date.now() - startedAtMs >= cleanupCapMs;
+  // Phase A: settle the browser so it stops writing to the profile. Either the
+  // context close or, when the launch never settled during setup, the pending
+  // launch/close operation. Its outcome is data, never an exception: a hung or
+  // rejected settlement is folded into the blocker below, after destruction.
+  const settlementOp: Promise<void> | undefined =
+    context === undefined ? pendingCleanup : closeBrowserContext(context);
+  const settlementLabel = context === undefined ? 'browser launch settlement' : 'context close';
+  let settlementFailure: string | null =
+    initialContextCloseFailure === null
+      ? null
+      : `context close failed: ${initialContextCloseFailure}`;
+  if (settlementOp !== undefined) {
+    const settlement = makeCleanupPhase(caps.settlementCapMs ?? defaultSettlementCapMs);
+    const outcome = await runCleanupStep(settlement, settlementLabel, settlementOp);
+    if (!outcome.ok) {
+      settlementFailure = outcome.detail;
+    }
+  }
 
-  // Runs one cleanup step under the shared deadline. When the cap fires first,
-  // attach a rejection handler and stop before profile removal.
-  const runStep = async <Value>(label: string, op: Promise<Value>): Promise<Value> => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      return await Promise.race([
-        op,
-        new Promise<never>((_resolve, reject) => {
-          timer = setTimeout(() => {
-            reject(new CleanupCapError(`${label} exceeded the 15-second cleanup cap`));
-          }, remainingMs());
-        }),
-      ]);
-    } catch (error) {
-      if (!(error instanceof CleanupCapError)) {
-        throw new CleanupBlockerError(errorToReason(error));
-      }
-      cleanupController.abort();
-      void op.catch(() => undefined);
-      throw new CleanupBlockerError(`${label} exceeded the 15-second cleanup cap`);
-    } finally {
-      if (timer !== undefined) {
-        clearTimeout(timer);
-      }
+  if (caps.preserveProfile === true) {
+    if (settlementFailure !== null) {
+      throw new CleanupBlockerError(`${cleanupOperatorAction}: ${settlementFailure}`, {
+        outcome: 'browser-unsettled',
+        profilePath: userDataDir,
+      });
     }
-  };
+    return;
+  }
 
-  // A failed context close can leave a live browser process holding the token
-  // profile, so it is never silently accepted: the failure is recorded, the
-  // profile removal and absence verification still run (cleanup guarantees are
-  // not weakened), and the attempt then fails as a cleanup blocker.
-  let contextCloseFailure: string | null = initialContextCloseFailure;
-  try {
-    if (context !== undefined) {
-      try {
-        await runStep('context close', context.close());
-      } catch (error) {
-        // Record the failure but continue: profile removal and absence
-        // verification must still run so the token profile never survives.
-        contextCloseFailure = error instanceof Error ? error.message : String(error);
-      }
-    } else if (pendingCleanup !== undefined) {
-      // The browser launch or close did not settle during setup. Cleanup owns
-      // the operation and skips profile removal when the shared cap expires.
-      await runStep('browser launch settlement', pendingCleanup);
-    }
-    if (exceeded()) {
-      throw new CleanupBlockerError('cleanup exceeded the 15-second cap');
-    }
-    await runStep('profile removal', rm(userDataDir, { force: true, recursive: true }));
-    let gone = false;
-    for (let retry = 0; retry < 2 && !gone; retry += 1) {
-      if (exceeded()) {
-        throw new CleanupBlockerError('cleanup exceeded the 15-second cap');
-      }
-      // Only a confirmed missing directory counts as gone; a permission or
-      // I/O error rejects here and runStep raises it as a cleanup blocker.
-      // The ENOENT mapping happens before runStep's wrapping so the code is
-      // still readable on the raw error.
-      const exists = await runStep(
-        'profile absence check',
-        access(userDataDir).then(
-          () => true,
-          (error: unknown) => {
-            const code = (error as NodeJS.ErrnoException | undefined)?.code;
-            if (code !== 'ENOENT') {
-              throw error;
-            }
-            return false;
-          }
-        )
+  // Phase B: destroy the profile under a fresh deadline that never inherits
+  // the settlement budget, so destruction starts even after phase A spent its
+  // whole allowance. Only a confirmed ENOENT counts as gone; any other access
+  // error is a failure.
+  const removal = makeCleanupPhase(caps.removalCapMs ?? defaultRemovalCapMs);
+  const removeProfile =
+    caps.removeProfile ?? ((dir: string) => rm(dir, { force: true, recursive: true }));
+  let removalFailure: string | null = null;
+  let gone = false;
+  for (let attempt = 0; attempt < 2 && !gone && removalFailure === null; attempt += 1) {
+    if (attempt > 0) {
+      const wait = await runCleanupStep(
+        removal,
+        'cleanup retry wait',
+        sleep(removalRetryWaitMs, removal.controller.signal)
       );
-      if (exceeded()) {
-        throw new CleanupBlockerError('cleanup exceeded the 15-second cap');
+      if (!wait.ok) {
+        removalFailure = wait.detail;
+        break;
       }
-      gone = !exists;
-      if (!gone && retry === 0) {
-        await runStep('cleanup wait', sleep(2000, cleanupController.signal));
-        if (exceeded()) {
-          throw new CleanupBlockerError('cleanup exceeded the 15-second cap');
+    }
+    const removed = await runCleanupStep(removal, 'profile removal', removeProfile(userDataDir));
+    if (!removed.ok) {
+      removalFailure = removed.detail;
+      break;
+    }
+    const existence = await runCleanupStep(
+      removal,
+      'profile absence check',
+      access(userDataDir).then(
+        () => true,
+        (error: unknown) => {
+          const code = (error as NodeJS.ErrnoException | undefined)?.code;
+          if (code !== 'ENOENT') {
+            throw error;
+          }
+          return false;
         }
-        await runStep('profile removal retry', rm(userDataDir, { force: true, recursive: true }));
-      }
+      )
+    );
+    if (!existence.ok) {
+      removalFailure = existence.detail;
+      break;
     }
-    if (!gone) {
-      throw new CleanupBlockerError(`profile directory survived cleanup: ${userDataDir}`);
-    }
-    // The profile is verifiably gone; a failed context close is still a blocker.
-    if (contextCloseFailure !== null) {
-      throw new CleanupBlockerError(`context close failed: ${contextCloseFailure}`);
-    }
-  } catch (error) {
-    cleanupController.abort();
-    if (error instanceof CleanupBlockerError) {
-      throw error;
-    }
-    throw new CleanupBlockerError(errorToReason(error));
+    gone = !existence.value;
+  }
+  if (!gone && removalFailure === null) {
+    removalFailure = `profile directory survived cleanup: ${userDataDir}`;
+  }
+
+  // The operator action leads the reason so blocker.json's 120-character cap
+  // can never truncate it.
+  if (removalFailure !== null) {
+    throw new CleanupBlockerError(`${cleanupOperatorAction}: ${removalFailure}`, {
+      outcome: 'profile-unverified',
+      profilePath: userDataDir,
+    });
+  }
+  if (settlementFailure !== null) {
+    // The profile is verifiably gone, but the browser never settled (or the
+    // close failed during setup), so the token session it held is still live.
+    throw new CleanupBlockerError(`${cleanupOperatorAction}: ${settlementFailure}`, {
+      outcome: 'browser-unsettled',
+      profilePath: userDataDir,
+    });
   }
 };
 
@@ -1971,7 +2131,7 @@ const attemptToStats = (record: AttemptRecord): BenchAttemptStats => ({
   turnTotalSeconds: record.turnTotalSeconds,
 });
 
-const buildFailedAttemptRecord = (input: {
+export const buildAttemptRecord = (input: {
   attempt: number;
   scenarioId: string;
   mode: 'dangerous' | 'safe';
@@ -1984,42 +2144,20 @@ const buildFailedAttemptRecord = (input: {
   savedAtOffsetMs: number | null;
   createSentOffsetMs: number;
   attemptStartMs: number;
-  failureReason: string;
-  collector: EventCollector;
   followUpSent: boolean;
+  events: readonly BenchEvent[];
+  offsetByEventId: ReadonlyMap<string, number>;
+  autoRunObserved?: boolean;
+  turnTotalSeconds?: number | null;
+  correctness?: BenchCorrectnessResult | BenchTaskCorrectnessResult | null;
+  success: boolean;
+  failureReason: string | null;
 }): AttemptRecord => {
   classifyRequestPhases(input.requests, input.savedAtOffsetMs);
-  let transcript: readonly RedactedEvent[] = [];
-  let toolCallCount = 0;
-  let toolErrorCount = 0;
-  let toolErrors: readonly ToolErrorRecord[] = [];
-  let toolCallsByName: Record<string, number> = {};
-  let snapshotResultBytes: readonly number[] = [];
-  let readCallsBeforeFirstSave = 0;
-  let saveWorkflowCallCount = 0;
-  let autoRunObserved = false;
-  let failureReason = input.failureReason;
-  try {
-    const bench = validateEvents(input.collector.events);
-    const correlation = correlateToolExchanges(bench);
-    const metrics = computeMetrics(bench, input.collector.offsetByEventId, correlation);
-    toolCallCount = metrics.toolCallCount;
-    toolErrorCount = metrics.toolErrorCount;
-    toolErrors = metrics.toolErrors;
-    toolCallsByName = metrics.toolCallsByName;
-    snapshotResultBytes = metrics.snapshotResultBytes;
-    readCallsBeforeFirstSave = metrics.readCallsBeforeFirstSave;
-    saveWorkflowCallCount = metrics.saveWorkflowCallCount;
-    autoRunObserved = selectLastValidRun(correlation.exchanges) !== undefined;
-    transcript = redactTranscript(bench, input.collector.offsetByEventId, correlation);
-  } catch (error) {
-    // A storage validation failure must surface as `storage-parse`, not as a
-    // silent default artifact. The sanitized defaults above stay: no raw
-    // storage content ever enters a failed attempt artifact.
-    if (error instanceof StorageParseError) {
-      failureReason = 'storage-parse';
-    }
-  }
+  const correlation = correlateToolExchanges(input.events);
+  const metrics = computeMetrics(input.events, input.offsetByEventId, correlation);
+  const autoRunObserved =
+    input.autoRunObserved ?? selectLastValidRun(correlation.exchanges) !== undefined;
   return {
     attempt: input.attempt,
     scenarioId: input.scenarioId,
@@ -2037,32 +2175,44 @@ const buildFailedAttemptRecord = (input: {
         ? null
         : Math.round((input.savedAtOffsetMs - input.createSentOffsetMs) / 1000),
     savedAtOffsetMs: input.savedAtOffsetMs,
-    turnTotalSeconds: null,
+    turnTotalSeconds: input.turnTotalSeconds ?? null,
     wallClockSeconds: Math.round((Date.now() - input.attemptStartMs) / 1000),
     llmRequestCount: input.requests.length,
     llmCreateRequestCount: input.requests.filter(request => request.phase === 'create').length,
     llmRequests: input.requests.map(toLlmRequestRecord),
-    toolCallCount,
-    toolErrorCount,
-    toolErrors,
-    toolCallsByName,
-    snapshotResultBytes,
-    readCallsBeforeFirstSave,
-    saveWorkflowCallCount,
+    toolCallCount: metrics.toolCallCount,
+    toolErrorCount: metrics.toolErrorCount,
+    toolErrors: metrics.toolErrors,
+    toolCallsByName: metrics.toolCallsByName,
+    snapshotResultBytes: metrics.snapshotResultBytes,
+    readCallsBeforeFirstSave: metrics.readCallsBeforeFirstSave,
+    saveWorkflowCallCount: metrics.saveWorkflowCallCount,
     autoRunObserved,
     followUpSent: input.followUpSent,
-    correctness: null,
-    success: false,
-    failureReason,
-    transcript,
+    correctness: input.correctness ?? null,
+    success: input.success,
+    failureReason: input.failureReason,
+    transcript: redactTranscript(input.events, input.offsetByEventId, correlation),
   };
 };
 
 // ── One attempt ─────────────────────────────────────────────────────────────
 
-type AttemptRunResult =
+export type AttemptRunResult =
   | { kind: 'record'; record: AttemptRecord; raw?: unknown }
   | { kind: 'blocker'; blocker: BlockerRecord };
+
+export const buildAttemptResult = (
+  recordInput: Parameters<typeof buildAttemptRecord>[0],
+  { includeRaw, workflows }: { includeRaw: boolean; workflows?: readonly BenchWorkflow[] }
+): AttemptRunResult => {
+  const raw = { events: recordInput.events, ...(workflows === undefined ? {} : { workflows }) };
+  return {
+    kind: 'record',
+    ...(includeRaw ? { raw } : {}),
+    record: buildAttemptRecord(recordInput),
+  };
+};
 
 const runAttempt = async (input: {
   attempt: number;
@@ -2070,8 +2220,6 @@ const runAttempt = async (input: {
   isFirstAttemptOfBatch: boolean;
   scenario: AnyBenchScenario;
   gitHead: string;
-  token: string;
-  userEmail: string | undefined;
   followUpDate: string;
   timeoutMs: number;
   batchStartedAtMs: number;
@@ -2082,8 +2230,6 @@ const runAttempt = async (input: {
     isFirstAttemptOfBatch,
     scenario,
     gitHead,
-    token,
-    userEmail,
     followUpDate,
     timeoutMs,
     batchStartedAtMs,
@@ -2092,7 +2238,10 @@ const runAttempt = async (input: {
   const followUp = isTaskScenario(scenario) ? null : resolveFollowUp(scenario, followUpDate);
   const attemptStartMs = Date.now();
   const startedAtIso = new Date(attemptStartMs).toISOString();
-  const userDataDir = await mkdtemp(join(tmpdir(), 'kilo-workflow-create-bench-'));
+  const userDataDir =
+    reusableProfileDir !== undefined && reusableProfileDir.length > 0
+      ? reusableProfileDir
+      : await mkdtemp(join(tmpdir(), 'kilo-workflow-create-bench-'));
   const collector = createEventCollector();
   const setupDone = { value: false };
   let context: BrowserContext | undefined;
@@ -2112,27 +2261,33 @@ const runAttempt = async (input: {
 
   // The captured fields are `let`s read at call time, so every failure sees
   // the current attempt state.
-  const fail = (failureReason: string): AttemptRunResult => ({
-    kind: 'record',
-    ...(writeRawArtifacts ? { raw: { events: collector.events } } : {}),
-    record: buildFailedAttemptRecord({
-      attempt,
-      scenarioId: scenario.id,
-      mode: scenarioMode(scenario),
-      headless,
-      startedAtIso,
-      gitHead,
-      followUpDate,
-      creditAccount,
-      requests,
-      savedAtOffsetMs,
-      createSentOffsetMs,
-      attemptStartMs,
-      failureReason,
-      collector,
-      followUpSent,
-    }),
+  const attemptState = () => ({
+    attempt,
+    scenarioId: scenario.id,
+    mode: scenarioMode(scenario),
+    headless,
+    startedAtIso,
+    gitHead,
+    followUpDate,
+    creditAccount,
+    requests,
+    savedAtOffsetMs,
+    createSentOffsetMs,
+    attemptStartMs,
+    followUpSent,
+    offsetByEventId: collector.offsetByEventId,
   });
+
+  const fail = (failureReason: string): AttemptRunResult =>
+    buildAttemptResult(
+      {
+        ...attemptState(),
+        events: collector.events,
+        success: false,
+        failureReason,
+      },
+      { includeRaw: writeRawArtifacts }
+    );
 
   try {
     const launched = await launchContext(userDataDir);
@@ -2161,7 +2316,7 @@ const runAttempt = async (input: {
     // remaining budget, so the stage stops itself before cleanup starts.
     const setupBudget = makeSetupBudget(30_000);
     const sidePanel = await runSetupStep(setupBudget, 'side panel setup', () =>
-      openAuthenticatedSidePanel(attemptContext, extensionId, token, userEmail, setupBudget)
+      openAuthenticatedSidePanel(attemptContext, extensionId, setupBudget)
     );
     checkGatewayBlocker();
     await runSetupStep(setupBudget, 'workflow settings setup', () =>
@@ -2189,7 +2344,8 @@ const runAttempt = async (input: {
 
     // ── Agent phase (the only phase governed by --timeout-ms) ──
     setupDone.value = true;
-    const preTurnCount = (await snapshotTurn(sidePanel)).eventCount;
+    const readStore = createConversationStoreReader(sidePanel);
+    const preTurnCount = (await snapshotTurn(sidePanel, readStore)).eventCount;
     const submitAtMs = await sendMessage(
       sidePanel,
       isTaskScenario(scenario) ? scenario.message : scenario.createMessage
@@ -2202,6 +2358,7 @@ const runAttempt = async (input: {
 
     const createPhase = await pollAgentPhase({
       sidePanel,
+      readStore,
       collector,
       startEventCount: preTurnCount,
       deadlineMs,
@@ -2211,17 +2368,13 @@ const runAttempt = async (input: {
     checkGatewayBlocker();
 
     savedAtOffsetMs = collector.saveSeenAtMs;
-    const createToSavedSeconds =
-      savedAtOffsetMs === null ? null : Math.round((savedAtOffsetMs - createSentOffsetMs) / 1000);
     const createTurnEndedAtMs = createPhase.turnEnded ? createPhase.endedAtMs : null;
     const turnTotalSeconds =
       createTurnEndedAtMs === null ? null : Math.round((createTurnEndedAtMs - submitAtMs) / 1000);
 
-    const createEvents = validateEvents(collector.events);
-    const createCorrelation = correlateToolExchanges(createEvents);
     const autoRunObserved =
       !isTaskScenario(scenario) &&
-      selectLastValidRun(createCorrelation.exchanges, {
+      selectLastValidRun(correlateToolExchanges(collector.events).exchanges, {
         requireInput: Object.keys(scenario.followUpValues).length > 0,
       }) !== undefined;
 
@@ -2234,11 +2387,12 @@ const runAttempt = async (input: {
     // The follow-up run always uses the pinned values, even after an
     // auto-run: every attempt is verified against the same inputs.
     if (followUp !== null && !createPhase.timedOut && Date.now() < deadlineMs) {
-      const verifyStartCount = (await snapshotTurn(sidePanel)).eventCount;
+      const verifyStartCount = createPhase.finalSnapshot.eventCount;
       await sendMessage(sidePanel, followUp.message);
       followUpSent = true;
       const verifyPhase = await pollAgentPhase({
         sidePanel,
+        readStore,
         collector,
         startEventCount: verifyStartCount,
         deadlineMs,
@@ -2254,12 +2408,11 @@ const runAttempt = async (input: {
       return fail('deadline');
     }
 
-    const finalBenchEvents = validateEvents(finalSnapshot.events);
+    const finalBenchEvents = finalSnapshot.events;
     const workflows = isTaskScenario(scenario)
       ? []
       : validateWorkflows(await readExtensionLocalStorage(sidePanel, 'kiloAgentWorkflows'));
 
-    classifyRequestPhases(requests, savedAtOffsetMs);
     checkGatewayBlocker();
 
     if (requests.length === 0) {
@@ -2287,8 +2440,6 @@ const runAttempt = async (input: {
       return fail('org-id-mismatch');
     }
 
-    const correlation = correlateToolExchanges(finalBenchEvents);
-    const metrics = computeMetrics(finalBenchEvents, collector.offsetByEventId, correlation);
     const correctness = isTaskScenario(scenario)
       ? scoreTaskCorrectness({ events: finalBenchEvents, scenario })
       : await scoreWorkflowCorrectness({
@@ -2298,44 +2449,18 @@ const runAttempt = async (input: {
           followUpValues: followUpSent && followUp !== null ? followUp.values : undefined,
         });
 
-    const record: AttemptRecord = {
-      attempt,
-      scenarioId: scenario.id,
-      mode: scenarioMode(scenario),
-      headless,
-      startedAtIso,
-      gitHead,
-      modelId,
-      settings: { ...benchSettings },
-      followUpDate,
-      creditAccountLabel: creditAccount === '' ? null : creditAccount,
-      orgIdHash: requests[0]?.orgIdHash ?? null,
-      createToSavedSeconds,
-      savedAtOffsetMs,
-      turnTotalSeconds,
-      wallClockSeconds: Math.round((Date.now() - attemptStartMs) / 1000),
-      llmRequestCount: requests.length,
-      llmCreateRequestCount: requests.filter(request => request.phase === 'create').length,
-      llmRequests: requests.map(toLlmRequestRecord),
-      toolCallCount: metrics.toolCallCount,
-      toolErrorCount: metrics.toolErrorCount,
-      toolErrors: metrics.toolErrors,
-      toolCallsByName: metrics.toolCallsByName,
-      snapshotResultBytes: metrics.snapshotResultBytes,
-      readCallsBeforeFirstSave: metrics.readCallsBeforeFirstSave,
-      saveWorkflowCallCount: metrics.saveWorkflowCallCount,
-      autoRunObserved,
-      followUpSent,
-      correctness,
-      success: correctness.passed,
-      failureReason: correctness.passed ? null : 'correctness-failed',
-      transcript: redactTranscript(finalBenchEvents, collector.offsetByEventId, correlation),
-    };
-    return {
-      kind: 'record',
-      record,
-      ...(writeRawArtifacts ? { raw: { events: finalBenchEvents, workflows } } : {}),
-    };
+    return buildAttemptResult(
+      {
+        ...attemptState(),
+        events: finalBenchEvents,
+        autoRunObserved,
+        turnTotalSeconds,
+        correctness,
+        success: correctness.passed,
+        failureReason: correctness.passed ? null : 'correctness-failed',
+      },
+      { includeRaw: writeRawArtifacts, workflows }
+    );
   } catch (error) {
     if (error instanceof BatchBlockerError) {
       return {
@@ -2370,12 +2495,18 @@ const runAttempt = async (input: {
       clearTimeout(deadlineTimer);
     }
     try {
-      await cleanupAttempt(context, userDataDir, pendingCleanup, initialContextCloseFailure);
+      await cleanupAttempt(context, userDataDir, pendingCleanup, initialContextCloseFailure, {
+        preserveProfile,
+      });
     } catch (error) {
       if (error instanceof CleanupBlockerError) {
         throw error;
       }
-      throw new CleanupBlockerError(errorToReason(error));
+      // An unexpected cleanup failure proves nothing about the directory.
+      throw new CleanupBlockerError(`${cleanupOperatorAction}: ${errorToReason(error)}`, {
+        outcome: 'profile-unverified',
+        profilePath: userDataDir,
+      });
     }
   }
 };
@@ -2551,8 +2682,6 @@ const main = async (): Promise<number> => {
       );
     }
 
-    const { token, userEmail } = await loadToken();
-
     gatewayBlockerReason = null;
 
     for (let offset = 0; offset < parsed.attempts; offset += 1) {
@@ -2562,8 +2691,6 @@ const main = async (): Promise<number> => {
         isFirstAttemptOfBatch: offset === 0,
         scenario: parsed.scenario,
         gitHead,
-        token,
-        userEmail,
         followUpDate,
         timeoutMs: parsed.timeoutMs,
         batchStartedAtMs,
@@ -2644,6 +2771,8 @@ const main = async (): Promise<number> => {
     return summaryStats.successCount === attemptFiles.length ? 0 : 1;
   } catch (error) {
     if (error instanceof BatchBlockerError) {
+      const cleanupError = error instanceof CleanupBlockerError ? error : null;
+      const profilePath = cleanupError?.profilePath ?? null;
       const blocker = makeBlockerRecord({
         stage: error.stage,
         reason: error.message,
@@ -2651,22 +2780,40 @@ const main = async (): Promise<number> => {
         httpStatus: error.httpStatus,
         gitHead,
         batchStartedAtMs,
+        ...(profilePath === null ? {} : { profilePath }),
+        ...(cleanupError === null ? {} : { outcome: cleanupError.outcome }),
       });
       await writeBlockerArtifact(outDir, blocker);
+      // blocker.json caps the reason; stderr keeps the full path actionable and
+      // names which half of cleanup failed, so the operator never chases a
+      // directory that was already verified absent.
+      if (error instanceof CleanupBlockerError && error.profilePath !== null) {
+        if (error.outcome === 'profile-unverified') {
+          console.error(
+            `cleanup could not verify the throwaway profile was removed: ${error.profilePath}; ${cleanupOperatorAction}`
+          );
+        } else {
+          console.error(
+            `cleanup did not confirm the browser stopped: ${error.profilePath} was verified absent, but the run's session may still be live; ${cleanupOperatorAction}`
+          );
+        }
+      }
       return 2;
     }
     throw error;
   }
 };
 
-main()
-  .then(code => {
-    process.exitCode = code;
-    return code;
-  })
-  .catch(error => {
-    console.error(
-      `benchmark driver crashed: ${error instanceof Error ? error.message : String(error)}`
-    );
-    process.exitCode = 2;
-  });
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main()
+    .then(code => {
+      process.exitCode = code;
+      return code;
+    })
+    .catch(error => {
+      console.error(
+        `benchmark driver crashed: ${error instanceof Error ? error.message : String(error)}`
+      );
+      process.exitCode = 2;
+    });
+}

@@ -1,3 +1,4 @@
+import { liveEnvelopeSchema, sessionSyncTenantSchema } from '@kilocode/session-ingest-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { reconnectHint, socketProtocol, socketTicket } from './protocol';
@@ -58,5 +59,42 @@ describe('socket credential transport', () => {
         })
       )
     ).toBeUndefined();
+  });
+});
+
+describe('shared live session contracts', () => {
+  it('validates only canonical v1 live envelopes', () => {
+    const envelope = {
+      v: 1,
+      channel: 'events',
+      seq: 0,
+      from: 'runner',
+      at: 1,
+      type: 'session.event',
+      body: {},
+    };
+    expect(liveEnvelopeSchema.safeParse(envelope).success).toBe(true);
+    expect(liveEnvelopeSchema.safeParse({ ...envelope, v: 2 }).success).toBe(false);
+    expect(liveEnvelopeSchema.safeParse({ ...envelope, channel: 'other' }).success).toBe(false);
+    expect(liveEnvelopeSchema.safeParse({ ...envelope, seq: -1 }).success).toBe(false);
+    expect(liveEnvelopeSchema.safeParse({ ...envelope, seq: 1.5 }).success).toBe(false);
+  });
+
+  it('enforces strict user and organization session tenants', () => {
+    expect(sessionSyncTenantSchema.safeParse({ type: 'user', id: 'u' }).success).toBe(true);
+    expect(sessionSyncTenantSchema.safeParse({ type: 'user', id: '' }).success).toBe(false);
+    expect(sessionSyncTenantSchema.safeParse({ type: 'user', id: 'x'.repeat(257) }).success).toBe(
+      false
+    );
+    const organizationID = '00000000-0000-4000-8000-000000000000';
+    expect(
+      sessionSyncTenantSchema.safeParse({ type: 'organization', id: organizationID }).success
+    ).toBe(true);
+    expect(
+      sessionSyncTenantSchema.safeParse({ type: 'organization', id: 'organization-1' }).success
+    ).toBe(false);
+    expect(sessionSyncTenantSchema.safeParse({ type: 'user', id: 'u', extra: true }).success).toBe(
+      false
+    );
   });
 });

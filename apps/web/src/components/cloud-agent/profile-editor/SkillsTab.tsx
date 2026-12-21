@@ -1,7 +1,7 @@
 /** Skills tab for the profile editor. */
 'use client';
 
-import { useState, type DragEvent, type FormEvent } from 'react';
+import { useId, useState, type DragEvent, type FormEvent } from 'react';
 import { toast } from 'sonner';
 import { Loader2, Plus, Sparkles, Upload, FileText, X, Pencil, ExternalLink } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -369,6 +369,10 @@ function SkillsShForm({
   organizationId: string | undefined;
 }) {
   const { createSkillsShSkill } = useProfileMutations({ organizationId });
+  const formId = useId();
+  const sourceId = `${formId}-source`;
+  const helpId = `${formId}-help`;
+  const errorId = `${formId}-error`;
   const [source, setSource] = useState('');
   const [error, setError] = useState<string | null>(null);
   const pending = createSkillsShSkill.isPending;
@@ -398,17 +402,17 @@ function SkillsShForm({
 
   return (
     <form onSubmit={handleSubmit} className="grid gap-2 rounded-lg border p-3">
-      <Label htmlFor="skills-sh-source">Add from skills.sh</Label>
+      <Label htmlFor={sourceId}>Add from skills.sh</Label>
       <div className="flex flex-col gap-2 sm:flex-row">
         <Input
-          id="skills-sh-source"
+          id={sourceId}
           value={source}
           onChange={event => {
             setSource(event.target.value);
             if (error) setError(null);
           }}
           placeholder={SKILLS_SH_EXAMPLE}
-          aria-describedby={error ? 'skills-sh-help skills-sh-error' : 'skills-sh-help'}
+          aria-describedby={error ? `${helpId} ${errorId}` : helpId}
           aria-invalid={error ? true : undefined}
           autoComplete="off"
           spellCheck={false}
@@ -426,7 +430,7 @@ function SkillsShForm({
           )}
         </Button>
       </div>
-      <p id="skills-sh-help" className="text-muted-foreground text-xs">
+      <p id={helpId} className="text-muted-foreground text-xs">
         Use <code className="bg-muted rounded px-1 py-0.5 font-mono">owner/repo@skill</code> or a
         skills.sh URL. Example:{' '}
         <code className="bg-muted rounded px-1 py-0.5 font-mono">{SKILLS_SH_EXAMPLE}</code>.{' '}
@@ -440,7 +444,7 @@ function SkillsShForm({
         </a>
       </p>
       {error && (
-        <p id="skills-sh-error" role="alert" className="text-destructive text-xs">
+        <p id={errorId} role="alert" className="text-destructive text-xs">
           {error}
         </p>
       )}
@@ -514,6 +518,7 @@ function initialSkillMarkdown(props: SkillFormProps): string {
 }
 
 function SkillForm(props: SkillFormProps) {
+  const markdownId = useId();
   const { profileId, organizationId, onDone, mode } = props;
   const { createCustomSkill, updateSkill } = useProfileMutations({ organizationId });
   const [rawMarkdown, setRawMarkdown] = useState(() => initialSkillMarkdown(props));
@@ -587,7 +592,7 @@ function SkillForm(props: SkillFormProps) {
 
       <div className="grid gap-2">
         <div className="flex items-baseline justify-between gap-2">
-          <Label htmlFor="skill-markdown">SKILL.md</Label>
+          <Label htmlFor={markdownId}>SKILL.md</Label>
           <span className="font-mono text-xs">
             <span className="text-muted-foreground">slug: </span>
             <code
@@ -605,7 +610,7 @@ function SkillForm(props: SkillFormProps) {
           </span>
         </div>
         <Textarea
-          id="skill-markdown"
+          id={markdownId}
           value={rawMarkdown}
           onChange={e => setRawMarkdown(e.target.value)}
           rows={14}

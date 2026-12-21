@@ -1,22 +1,16 @@
+import { cronAuthorizationRefusal } from '@/lib/cron-auth';
 import { NextResponse } from 'next/server';
 import { captureException } from '@sentry/nextjs';
 
-import { CRON_SECRET } from '@kilocode/web-shared/lib/config.server';
 import {
   syncContributorChampionData,
   processAutoTierUpgrades,
   refreshContributorChampionCredits,
 } from '@/lib/contributor-champions/service';
 
-if (!CRON_SECRET) {
-  throw new Error('CRON_SECRET is not configured in environment variables');
-}
-
 export async function GET(request: Request) {
-  const authHeader = request.headers.get('authorization');
-  if (authHeader !== `Bearer ${CRON_SECRET}`) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
+  const refusal = await cronAuthorizationRefusal(request);
+  if (refusal) return refusal;
 
   const startedAt = Date.now();
 

@@ -1,7 +1,11 @@
 import { Deferred, Duration, Effect, Fiber, Layer, Stream } from 'effect';
+import { TestClock } from 'effect/testing';
 import { expect, it } from 'vitest';
+import { layerSeededEntropy } from '../plugins/entropy/seeded.js';
+import { fakeModel } from '../plugins/model/fake.js';
+import { layerAssembler } from '../plugins/prompt/default.js';
 import type { ModelEvent } from './model.js';
-import { recordingStore, runWith } from './session-fixture.js';
+import { openWaiting, recordingStore, runWith, silentCatalog } from './session-fixture.js';
 import { type Tool, ToolFailure, ToolRegistry } from './tool.js';
 
 /**
@@ -94,6 +98,40 @@ it('starts a round of its own when the call finally answers', async () => {
   const said = askedWith(seen.calls[2]?.prompt.messages.at(-1)?.parts ?? []);
   expect(said.join('')).toContain('exit 0');
   expect(said.join('')).toContain('has finished');
+});
+
+it('reports a zero-wait call later without tracking it as running', async () => {
+  const started = Effect.runSync(Deferred.make<boolean>());
+  const gate = Effect.runSync(Deferred.make<string>());
+  const { value, calls } = await runWith({
+    options,
+    replies: [
+      { deltas: [], calls: [call], stop: 'tools' },
+      { deltas: ['I will wait'] },
+      { deltas: ['the build passed'] },
+    ],
+    tools: registry(
+      tool('slow', () => Effect.andThen(Deferred.succeed(started, true), Deferred.await(gate)))
+    ),
+    use: session =>
+      Effect.gen(function* () {
+        const watching = yield* Effect.forkChild(
+          Stream.runDrain(Stream.take(session.continued, 2))
+        );
+        const asking = yield* Effect.forkChild(Stream.runDrain(session.ask('start the build')));
+        yield* Deferred.await(started);
+        const running = yield* session.running;
+        const backgrounded = yield* session.background(call.id);
+        yield* Fiber.join(asking);
+        yield* Deferred.succeed(gate, 'exit 0');
+        yield* Fiber.join(watching);
+        return { running, backgrounded };
+      }),
+  });
+  expect(value).toEqual({ running: [], backgrounded: false });
+  const said = askedWith(calls[2]?.prompt.messages.at(-1)?.parts ?? []).join('');
+  expect(said).toContain('exit 0');
+  expect(said).toContain('has finished');
 });
 
 it('writes the round it started on its own, like any other exchange', async () => {
@@ -196,4 +234,67 @@ it('continues nothing on its own when nothing is waiting', async () => {
   });
 
   expect(calls).toHaveLength(1);
+});
+
+const layersForRelease = (
+  started: Deferred.Deferred<boolean>,
+  gate: Deferred.Deferred<boolean>
+) => {
+  const slow = tool('slow', () =>
+    Effect.andThen(Deferred.succeed(started, true), Effect.as(Deferred.await(gate), 'exit 0'))
+  );
+  const model = fakeModel([
+    { deltas: [], calls: [call], stop: 'tools' },
+    { deltas: ['I will wait'] },
+    { deltas: ['the queued round ran'] },
+  ]);
+  return Layer.mergeAll(
+    layerAssembler,
+    silentCatalog,
+    layerSeededEntropy(1),
+    model.layer,
+    registry(slow)
+  );
+};
+
+it('starts a queued round when the session releases, without advancing the clock', async () => {
+  const started = Effect.runSync(Deferred.make<boolean>());
+  const gate = Effect.runSync(Deferred.make<boolean>());
+  const parked = Effect.runSync(Deferred.make<boolean>());
+  const layers = layersForRelease(started, gate);
+  const program = Effect.scoped(
+    Effect.flatMap(
+      openWaiting(
+        { ...options, tools: ['slow'], inlineFor: Duration.minutes(1) },
+        Effect.asVoid(Deferred.succeed(parked, true))
+      ),
+      session =>
+        Effect.gen(function* () {
+          const watching = yield* Effect.forkChild(
+            Stream.runCollect(Stream.take(session.continued, 1))
+          );
+          const asking = yield* Effect.forkChild(Stream.runDrain(session.ask('start the build')));
+          yield* Deferred.await(started);
+          yield* session.queue('carry on');
+          /* The driver is parked on the holder's release token before the gate
+             opens, so the wakeup has to come from the release itself and not
+             from a poll. */
+          yield* Deferred.await(parked);
+          yield* Deferred.succeed(gate, true);
+          yield* Fiber.join(asking);
+          return [...(yield* Fiber.join(watching))];
+        })
+    )
+  );
+
+  const seen = await Effect.runPromise(
+    Effect.timeout(
+      Effect.provide(program, Layer.mergeAll(layers, TestClock.layer())),
+      Duration.seconds(1)
+    )
+  );
+  const deltas = seen.flatMap(one =>
+    'failed' in one || one.event.kind !== 'delta' ? [] : [one.event.text]
+  );
+  expect(deltas).toEqual(['the queued round ran']);
 });

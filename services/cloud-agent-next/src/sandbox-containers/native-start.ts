@@ -32,6 +32,7 @@ export type NativeStartRequest = {
   /** Outbound interception is installed: the main process must trust the intercept CA. */
   interception: boolean;
   egressAllowlist?: string[];
+  isolatedReadOnlyRepository?: string;
   command: ProviderStartupCommand;
   snapshot?: NativeStartSnapshot;
 };
@@ -80,7 +81,8 @@ function startOptions(request: NativeStartRequest, snapshotId?: string): Contain
       ? { image: request.image }
       : { containerSnapshot: { id: snapshotId } }),
     instance: containerInstanceStartValue(request.instance),
-    enableInternet: request.egressAllowlist === undefined,
+    enableInternet:
+      request.isolatedReadOnlyRepository === undefined && request.egressAllowlist === undefined,
     entrypoint: [...request.command.argv],
     env,
   };
@@ -105,7 +107,8 @@ export function planNativeStart(
   });
   const snapshot = request.snapshot;
   if (snapshot === undefined) return image('no_snapshot');
-  if (!allowSnapshot) return image('not_allowed');
+  if (!allowSnapshot || request.isolatedReadOnlyRepository !== undefined)
+    return image('not_allowed');
   if (snapshot.baseImage !== request.image) return image('image_mismatch');
   return {
     image: request.image,

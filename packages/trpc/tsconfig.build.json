@@ -1,5 +1,8 @@
 {
   "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "declarationMap": false
+  },
   "include": [
     "src/**/*",
     "../web-shared/src/types/next-auth.d.ts",

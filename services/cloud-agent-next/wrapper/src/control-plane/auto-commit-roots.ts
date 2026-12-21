@@ -2,7 +2,10 @@ import type { IngestEvent } from '../../../src/shared/protocol.js';
 import { runAutoCommit, type AutoCommitOptions, type AutoCommitResult } from '../auto-commit.js';
 import { isEnvironmentRoot, type RouteRoot } from './workspace-roots.js';
 
-type RootAutoCommitOptions = Omit<AutoCommitOptions, 'workspacePath' | 'upstreamBranch'>;
+type RootAutoCommitOptions = Omit<
+  AutoCommitOptions,
+  'workspacePath' | 'upstreamBranch' | 'remoteUrl'
+>;
 
 export type RootAutoCommitOutcome = {
   root: RouteRoot;
@@ -57,24 +60,30 @@ export async function autoCommitRoots(input: {
   autoCommit?: typeof runAutoCommit;
 }): Promise<RootAutoCommitOutcome[]> {
   const autoCommit = input.autoCommit ?? runAutoCommit;
-  const outcomes: RootAutoCommitOutcome[] = [];
-  for (let index = 0; index < input.roots.length; index += 4) {
-    const batch = await Promise.all(
-      input.roots.slice(index, index + 4).map(async (root): Promise<RootAutoCommitOutcome> => {
-        try {
-          const result = await autoCommit({
-            ...input.options,
-            workspacePath: root.directory,
-            ...(root.requestedBranch === undefined ? {} : { upstreamBranch: root.requestedBranch }),
-            onEvent: event => input.options.onEvent(eventForRoot(root, event)),
-          });
-          return { root, result };
-        } catch (error) {
-          return { root, error: error instanceof Error ? error : new Error(String(error)) };
-        }
-      })
-    );
-    outcomes.push(...batch);
-  }
+  const outcomes = new Array<RootAutoCommitOutcome>(input.roots.length);
+  let nextIndex = 0;
+  const worker = async (): Promise<void> => {
+    while (nextIndex < input.roots.length) {
+      const root = input.roots.at(nextIndex);
+      const index = nextIndex++;
+      if (root === undefined) break;
+      try {
+        const result = await autoCommit({
+          ...input.options,
+          workspacePath: root.directory,
+          ...(root.gitUrl === undefined ? {} : { remoteUrl: root.gitUrl }),
+          ...(root.requestedBranch === undefined ? {} : { upstreamBranch: root.requestedBranch }),
+          onEvent: event => input.options.onEvent(eventForRoot(root, event)),
+        });
+        outcomes[index] = { root, result };
+      } catch (error) {
+        outcomes[index] = {
+          root,
+          error: error instanceof Error ? error : new Error(String(error)),
+        };
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(4, input.roots.length) }, worker));
   return outcomes;
 }

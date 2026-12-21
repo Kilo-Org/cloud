@@ -83,10 +83,14 @@ export function OrganizationsTable({
   // 'active' on /admin/organizations). The user clears the filter to "Any" by
   // writing the sentinel `stripe_status=any` to the URL so the default no
   // longer kicks in on refresh.
+  // A search skips the default so it finds orgs whose latest subscription
+  // isn't active; an explicitly chosen status still applies.
   const rawStripeStatus = searchParams.get('stripe_status');
   const currentStripeStatus =
     rawStripeStatus === null
-      ? (defaultStripeStatus ?? '')
+      ? currentSearch.trim()
+        ? ''
+        : (defaultStripeStatus ?? '')
       : rawStripeStatus === ANY_STRIPE_STATUS_TOKEN
         ? ''
         : rawStripeStatus;

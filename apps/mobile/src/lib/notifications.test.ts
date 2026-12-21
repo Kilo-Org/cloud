@@ -65,6 +65,7 @@ const mocks = vi.hoisted(() => ({
   startTokenListeners: new Set<(event: { activityPushToStartToken: string }) => void>(),
   registerActivityToken: vi.fn(),
   unregisterActivityToken: vi.fn(),
+  lookupDeliveryRegistrations: vi.fn(),
   refreshActiveSessionsFromPush: vi.fn(),
   activeSessionsList: vi.fn(),
   defineTask: vi.fn(),
@@ -72,11 +73,11 @@ const mocks = vi.hoisted(() => ({
   captureEvent: vi.fn(),
   scheduleNotificationAsync: vi.fn(),
   dismissNotificationAsync: vi.fn(),
+  getPresentedNotificationsAsync: vi.fn(),
   runNeedsInputInteraction: vi.fn(),
   requireOptionalNativeModule: vi.fn(),
   whenLanguagePreferenceLoaded: vi.fn(),
   languageResolved: 'en' as string,
-  openExternalUrl: vi.fn(),
 }));
 
 vi.mock('react-native', () => ({
@@ -105,6 +106,7 @@ vi.mock('expo-notifications', () => ({
   setNotificationHandler: mocks.setNotificationHandler,
   scheduleNotificationAsync: mocks.scheduleNotificationAsync,
   dismissNotificationAsync: mocks.dismissNotificationAsync,
+  getPresentedNotificationsAsync: mocks.getPresentedNotificationsAsync,
   addNotificationResponseReceivedListener: (listener: ResponseListener) => {
     mocks.listeners.add(listener);
     return { remove: () => mocks.listeners.delete(listener) };
@@ -200,11 +202,16 @@ vi.mock('@/glanceable-ios/session-live-activity', () => ({
 vi.mock('@/glanceable-ios/active-agents-widget', () => ({
   ActiveAgentsWidget: { updateSnapshot: vi.fn(), updateTimeline: vi.fn() },
 }));
+// A delete mints its authorization from the grant, which a Node test has none of.
+vi.mock('@/lib/auth/uts-api', () => ({
+  kiloApiAccessToken: () => Promise.resolve('access-token'),
+}));
 vi.mock('@/lib/trpc', () => ({
   trpcClient: {
     user: {
       registerActivityToken: { mutate: mocks.registerActivityToken },
       unregisterActivityToken: { mutate: mocks.unregisterActivityToken },
+      lookupDeliveryRegistrations: { query: mocks.lookupDeliveryRegistrations },
     },
     activeSessions: { list: { query: mocks.activeSessionsList } },
   },
@@ -221,7 +228,6 @@ vi.mock('@kilocode/notifications/schemas', async importOriginal => ({
     { id: 'needs-input', name: 'Needs input', importance: 'high', bypassDnd: true },
     { id: 'agent-progress', name: 'Agent progress', importance: 'default', bypassDnd: false },
     { id: 'agent-briefing', name: 'Agent brief', importance: 'default', bypassDnd: false },
-    { id: 'kiloclaw', name: 'KiloClaw activity', importance: 'default', bypassDnd: false },
     { id: 'balance', name: 'Balance alerts', importance: 'default', bypassDnd: false },
     { id: 'security', name: 'Security findings', importance: 'high', bypassDnd: false },
     {
@@ -236,20 +242,6 @@ vi.mock('@kilocode/notifications/schemas', async importOriginal => ({
 vi.mock('@/lib/analytics/posthog', () => ({
   captureEvent: mocks.captureEvent,
 }));
-
-// This suite needs the web origin a KiloClaw tap opens on. The global setup
-// stubs `@/lib/config` with no values at all.
-vi.mock('@/lib/config', () => {
-  const values: Record<string, unknown> = { WEB_BASE_URL: 'https://app.example.com' };
-  return new Proxy(values, {
-    get: (target, key) => target[String(key)],
-    has: () => true,
-  });
-});
-
-// The in-app browser: a KiloClaw tap opens it, and the suite asserts the URL
-// instead of mounting a browser.
-vi.mock('./external-link', () => ({ openExternalUrl: mocks.openExternalUrl }));
 
 // The headless session push only: the follow store and the row delete are
 // observed here; every other export keeps its real implementation.
@@ -293,12 +285,13 @@ async function loadNotifications() {
     deleteItemAsync: vi.fn().mockResolvedValue(undefined),
     getItemAsync: vi.fn().mockResolvedValue(null),
   });
-  const [notifications, registry, persist] = await Promise.all([
+  const [notifications, registry, persist, replyDraft] = await Promise.all([
     import('./notifications'),
     import('@/lib/glanceable/sink-registry'),
     import('@/lib/glanceable/persist'),
+    import('@/lib/needs-input-reply-draft'),
   ]);
-  return { ...notifications, pending, persist, registry };
+  return { ...notifications, pending, persist, registry, replyDraft };
 }
 
 function deferred(): { promise: Promise<void>; resolve: () => void } {
@@ -328,6 +321,7 @@ beforeEach(() => {
   mocks.setNotificationChannelAsync.mockResolvedValue(undefined);
   mocks.scheduleNotificationAsync.mockResolvedValue(undefined);
   mocks.dismissNotificationAsync.mockResolvedValue(undefined);
+  mocks.getPresentedNotificationsAsync.mockResolvedValue([]);
   mocks.getNotificationChannelAsync.mockResolvedValue(null);
   mocks.deleteNotificationChannelAsync.mockResolvedValue(undefined);
   mocks.getPermissionsAsync.mockResolvedValue({ status: 'denied' });
@@ -347,45 +341,11 @@ beforeEach(() => {
   _setScopeStoreForTests({ getItemAsync: mocks.getItemAsync });
 });
 
-describe('KiloClaw notification payloads', () => {
-  const clawPayloads = [
-    { type: 'chat.message', sandboxId: 's1', conversationId: 'c1', messageId: 'm1' },
-    { type: 'instance-lifecycle', event: 'ready', sandboxId: 's1' },
-    { type: 'scheduled-action', event: 'scheduled_restart_notice', sandboxId: 's1' },
-  ] as const;
-
-  it.each(clawPayloads)('parses $type so a tap can open its web page', async data => {
+describe('a push kind this build does not declare', () => {
+  it('parses to null at the OS boundary, so its tap and banner stay untouched', async () => {
     const loaded = await loadNotifications();
 
-    expect(loaded.parseNotificationData(data)).toEqual(data);
-  });
-
-  it.each(clawPayloads)('keeps $type out of the foreground banner', async data => {
-    // The push was already delivered: a visible banner is the OS's job, and
-    // this handler only decides what a foregrounded app shows. KiloClaw has no
-    // in-app surface, and the push stays reachable from the history list.
-    const loaded = await loadNotifications();
-    loaded.setupNotificationHandler();
-    const handler = mocks.setNotificationHandler.mock.calls[0]?.[0] as {
-      handleNotification: (notification: {
-        request: { content: { data: unknown; title: string; body: string } };
-      }) => Promise<{
-        shouldShowBanner: boolean;
-        shouldShowList: boolean;
-        shouldSetBadge: boolean;
-        shouldPlaySound: boolean;
-      }>;
-    };
-    expect(
-      await handler.handleNotification({
-        request: { content: { data, title: 'Kilo', body: 'Activity update' } },
-      })
-    ).toMatchObject({
-      shouldShowBanner: false,
-      shouldShowList: false,
-      shouldSetBadge: false,
-      shouldPlaySound: false,
-    });
+    expect(loaded.parseNotificationData({ type: 'retired_kind', sandboxId: 's1' })).toBeNull();
   });
 });
 
@@ -516,14 +476,19 @@ describe('ensureAndroidNotificationChannels', () => {
     expect(mocks.deleteNotificationChannelAsync).toHaveBeenCalledTimes(5);
   });
 
-  it('swallows a per-channel failure and still creates the remaining channels', async () => {
+  it('retries a failed pass once and both concurrent callers then post', async () => {
     mocks.setNotificationChannelAsync.mockRejectedValueOnce(new Error('channel failed'));
     const { ensureAndroidNotificationChannels } = await loadNotifications();
 
-    await expect(ensureAndroidNotificationChannels()).resolves.toBeUndefined();
+    const first = ensureAndroidNotificationChannels();
+    const second = ensureAndroidNotificationChannels();
 
-    expect(mocks.setNotificationChannelAsync).toHaveBeenCalledTimes(6);
-    expect(mocks.deleteNotificationChannelAsync).toHaveBeenCalledTimes(5);
+    await expect(Promise.all([first, second])).resolves.toEqual([true, true]);
+
+    // The failed pass wrote five channels; the retry wrote all six again.
+    expect(mocks.setNotificationChannelAsync).toHaveBeenCalledTimes(12);
+    expect(mocks.deleteNotificationChannelAsync).toHaveBeenCalledTimes(10);
+    expect(mocks.captureException).toHaveBeenCalledTimes(1);
     expect(mocks.captureException).toHaveBeenCalledWith(expect.any(Error), {
       tags: {
         'error.subsystem': 'notifications',
@@ -537,8 +502,9 @@ describe('ensureAndroidNotificationChannels', () => {
     mocks.deleteNotificationChannelAsync.mockRejectedValueOnce(new Error('delete failed'));
     const { ensureAndroidNotificationChannels } = await loadNotifications();
 
-    await expect(ensureAndroidNotificationChannels()).resolves.toBeUndefined();
+    await expect(ensureAndroidNotificationChannels()).resolves.toBe(true);
 
+    // A failed delete never failed the pass, so there is no retry pass.
     expect(mocks.deleteNotificationChannelAsync).toHaveBeenCalledTimes(5);
     expect(mocks.captureException).toHaveBeenCalledWith(expect.any(Error), {
       tags: {
@@ -549,31 +515,25 @@ describe('ensureAndroidNotificationChannels', () => {
     });
   });
 
-  it('retries every channel after a pass that failed one write', async () => {
-    mocks.setNotificationChannelAsync.mockRejectedValueOnce(new Error('channel failed'));
+  it('resolves false and drops the memo when the write fails in both passes', async () => {
+    mocks.setNotificationChannelAsync.mockImplementation((id: string) =>
+      id === 'needs-input' ? Promise.reject(new Error('channel failed')) : Promise.resolve()
+    );
     const { ensureAndroidNotificationChannels } = await loadNotifications();
 
-    await ensureAndroidNotificationChannels();
-    expect(mocks.captureException).toHaveBeenCalledTimes(1);
-    mocks.setNotificationChannelAsync.mockClear();
+    const first = ensureAndroidNotificationChannels();
+    const second = ensureAndroidNotificationChannels();
 
-    // A pass that failed a required channel is not cached: the next start
-    // retries before it posts, and a channel the framework never created would
-    // drop that post.
-    await ensureAndroidNotificationChannels();
-    expect(mocks.setNotificationChannelAsync.mock.calls.map(call => call[0])).toEqual([
-      'needs-input',
-      'agent-progress',
-      'agent-briefing',
-      'balance',
-      'security',
-      'followed-sessions-lock-screen',
-    ]);
+    await expect(Promise.all([first, second])).resolves.toEqual([false, false]);
+    expect(mocks.setNotificationChannelAsync).toHaveBeenCalledTimes(12);
+    expect(mocks.captureException).toHaveBeenCalledTimes(2);
 
-    // A fully successful pass is cached again.
+    // The memo is dropped, so the next caller runs a fresh pass once the channel
+    // write works again.
     mocks.setNotificationChannelAsync.mockClear();
-    await ensureAndroidNotificationChannels();
-    expect(mocks.setNotificationChannelAsync).not.toHaveBeenCalled();
+    mocks.setNotificationChannelAsync.mockResolvedValue(undefined);
+    await expect(ensureAndroidNotificationChannels()).resolves.toBe(true);
+    expect(mocks.setNotificationChannelAsync).toHaveBeenCalledTimes(6);
   });
 
   it('keeps a fully successful pass cached', async () => {
@@ -833,6 +793,7 @@ describe.each(['cold', 'warm'])('%s notification responses', mode => {
 
   it.each([
     null,
+    { type: 'retired_kind', sandboxId: 's1' },
     { type: 'security_finding', scope: 'personal' },
     { type: 'security_finding', scope: [], findingId: 'finding-invalid' },
     {
@@ -858,42 +819,6 @@ describe.each(['cold', 'warm'])('%s notification responses', mode => {
 
     expect(pending.getPendingDeepLinkSnapshot()).toBe(existing);
     expect(mocks.lastResponse).toBe(mode === 'cold' ? null : response);
-    subscription.remove();
-  });
-});
-
-describe.each(['cold', 'warm'])('%s KiloClaw notification responses', mode => {
-  it.each([
-    [
-      { type: 'chat.message', sandboxId: 's1', conversationId: 'c1', messageId: 'm1' },
-      'https://app.example.com/claw/chat/c1',
-    ],
-    [
-      { type: 'instance-lifecycle', event: 'ready', sandboxId: 's1' },
-      'https://app.example.com/claw',
-    ],
-    [
-      { type: 'scheduled-action', event: 'scheduled_restart_notice', sandboxId: 's1' },
-      'https://app.example.com/claw',
-    ],
-  ] as const)('opens $data.type on the web instead of stashing a route', async (data, url) => {
-    const { setupNotificationResponseHandler, checkInitialNotification, pending } =
-      await loadNotifications();
-    const response = { notification: { request: { content: { data } } } };
-    mocks.lastResponse = response;
-    const subscription = setupNotificationResponseHandler();
-
-    if (mode === 'cold') {
-      checkInitialNotification();
-    } else {
-      deliverWarmResponse(response);
-    }
-
-    await vi.waitFor(() => {
-      expect(mocks.openExternalUrl).toHaveBeenCalledWith(url, { retryOnError: true });
-    });
-    expect(pending.getPendingDeepLinkSnapshot()).toBeNull();
-    expect(mocks.clearLastNotificationResponse).toHaveBeenCalled();
     subscription.remove();
   });
 });
@@ -936,6 +861,37 @@ describe('cold-start body tap carries the session organization', () => {
       href: '/(app)/agent-chat/cli1?via=push',
       organizationId: 'org-2',
     });
+  });
+
+  // A launcher tap on a failed reply's result is the one tap that arrives
+  // before the app has a response listener, so it builds its destination here.
+  // The answer that reply could not deliver has to be handed over on this path
+  // too, or the card it opens starts empty.
+  it('hands over the answer a failed reply carried', async () => {
+    const { checkInitialNotification, pending, replyDraft } = await loadNotifications();
+    mocks.lastResponse = {
+      notification: {
+        request: {
+          content: {
+            data: {
+              type: 'cloud_agent_session',
+              cliSessionId: 'cli1',
+              category: 'attention',
+              attentionKind: 'question',
+              answerDraft: 'ship to shadow',
+            },
+          },
+        },
+      },
+    };
+
+    checkInitialNotification();
+
+    expect(pending.consumePendingDeepLink()).toEqual({
+      href: '/(app)/agent-chat/cli1?via=push',
+      organizationId: null,
+    });
+    expect(replyDraft.takeNeedsInputReplyDraft('cli1')).toBe('ship to shadow');
   });
 
   it('stashes no organization for a Personal session push', async () => {
@@ -1395,6 +1351,33 @@ const needsInputPush = {
   cliSessionId: 'session-1',
   category: 'attention',
 };
+
+// Kinds this app retired. A server that has not stopped sending them still
+// delivers them, and their banner is drawn from the server-supplied title and
+// body, so a foreground delivery would draw one whose tap resolves no route.
+const RETIRED_PUSHES: [string, Record<string, unknown>][] = [
+  [
+    'chat.message',
+    { type: 'chat.message', sandboxId: 'sb1', conversationId: 'conv1', messageId: 'm1' },
+  ],
+  ['instance-lifecycle', { type: 'instance-lifecycle', event: 'ready', sandboxId: 'sb1' }],
+  [
+    'scheduled-action',
+    { type: 'scheduled-action', event: 'scheduled_restart_notice', sandboxId: 'sb1' },
+  ],
+];
+
+describe('a push kind this app retired', () => {
+  it.each(RETIRED_PUSHES)('suppresses the %s banner', async (_kind, data) => {
+    const handleNotification = await loadForegroundHandler();
+
+    await expect(
+      handleNotification({
+        request: { content: { title: 'KiloClaw', body: 'Your instance is ready', data } },
+      })
+    ).resolves.toEqual(SUPPRESSED_BEHAVIOR);
+  });
+});
 
 describe('per-Focus agent-progress suppression', () => {
   it('suppresses an agent-progress push on iOS when the active Focus excludes it', async () => {
@@ -2220,7 +2203,9 @@ describe('setupNotificationBackgroundHandler', () => {
     await executor({
       data: {
         notification: null,
-        data: { dataString: JSON.stringify({ type: 'chat.message' }) },
+        data: {
+          dataString: JSON.stringify({ type: 'cloud_agent_session', cliSessionId: 'ses_1' }),
+        },
       },
       error: null,
       executionInfo: { eventId: 'e2', taskName: 'active-agents-glanceable-background-task' },
@@ -2313,7 +2298,9 @@ describe('runBackgroundNotificationTask', () => {
     const result = await loaded.runBackgroundNotificationTask({
       data: {
         notification: null,
-        data: { dataString: JSON.stringify({ type: 'chat.message' }) },
+        data: {
+          dataString: JSON.stringify({ type: 'cloud_agent_session', cliSessionId: 'ses_1' }),
+        },
       },
       error: null,
       executionInfo: {
@@ -2345,7 +2332,9 @@ describe('runBackgroundNotificationTask', () => {
     await loaded.runBackgroundNotificationTask({
       data: {
         notification: null,
-        data: { dataString: JSON.stringify({ type: 'chat.message' }) },
+        data: {
+          dataString: JSON.stringify({ type: 'cloud_agent_session', cliSessionId: 'ses_1' }),
+        },
       },
       error: null,
       executionInfo: {
@@ -2372,7 +2361,9 @@ describe('runBackgroundNotificationTask', () => {
     await loaded.runBackgroundNotificationTask({
       data: {
         notification: null,
-        data: { dataString: JSON.stringify({ type: 'chat.message' }) },
+        data: {
+          dataString: JSON.stringify({ type: 'cloud_agent_session', cliSessionId: 'ses_1' }),
+        },
       },
       error: null,
       executionInfo: {
@@ -2539,6 +2530,7 @@ describe('foreground attention-push suppression', () => {
     // Imported through the same resetModules cycle as './notifications', so the
     // posted marker this test reads is the one the handler reads.
     const needsInput = await import('./needs-input-notification');
+    const presentation = await import('./needs-input-presentation');
     loaded.setupNotificationHandler();
     const registration = mocks.setNotificationHandler.mock.calls[0]?.[0] as {
       handleNotification: (notification: {
@@ -2548,7 +2540,7 @@ describe('foreground attention-push suppression', () => {
         };
       }) => Promise<{ shouldShowBanner: boolean; shouldSetBadge: boolean }>;
     };
-    return { loaded, needsInput, registration };
+    return { loaded, needsInput, presentation, registration };
   }
 
   const attentionPush = {
@@ -2569,13 +2561,17 @@ describe('foreground attention-push suppression', () => {
   } as const;
 
   it('suppresses the server attention push while the app notification for that session is posted', async () => {
-    const { needsInput, registration } = await loadHandler();
+    const { needsInput, presentation, registration } = await loadHandler();
 
     await needsInput.applyNeedsInputNotifications({
       publish: [postedRow],
       dismiss: [],
       updates: [],
     });
+    // The marker is only a fast path; the OS says the notification is on screen.
+    mocks.getPresentedNotificationsAsync.mockResolvedValue([
+      { request: { identifier: presentation.notificationIdentifierForSession('ses_1') } },
+    ]);
 
     const behavior = await registration.handleNotification({
       request: { identifier: 'expo-push-remote-1', content: { data: attentionPush } },
@@ -2584,8 +2580,30 @@ describe('foreground attention-push suppression', () => {
     expect(behavior.shouldSetBadge).toBe(false);
   });
 
-  it('shows the app-owned needs-input notification even while its session is posted', async () => {
+  it('shows a foreground attention push whose app-owned notification the user dismissed', async () => {
     const { needsInput, registration } = await loadHandler();
+
+    await needsInput.applyNeedsInputNotifications({
+      publish: [postedRow],
+      dismiss: [],
+      updates: [],
+    });
+    // The user swiped the notification away: the marker is stale and must not
+    // suppress the only presentation the raise has left.
+    mocks.getPresentedNotificationsAsync.mockResolvedValue([]);
+
+    const behavior = await registration.handleNotification({
+      request: {
+        identifier: 'expo-push-remote-1',
+        content: { title: 'Needs input', body: 'Session ses_1 needs you', data: attentionPush },
+      },
+    });
+    expect(behavior.shouldShowBanner).toBe(true);
+    expect(mocks.getPresentedNotificationsAsync).toHaveBeenCalled();
+  });
+
+  it('shows the app-owned needs-input notification even while its session is posted', async () => {
+    const { needsInput, presentation, registration } = await loadHandler();
 
     await needsInput.applyNeedsInputNotifications({
       publish: [postedRow],
@@ -2597,7 +2615,7 @@ describe('foreground attention-push suppression', () => {
     // suppressing it would drop the only notification the app presents.
     const behavior = await registration.handleNotification({
       request: {
-        identifier: needsInput.notificationIdentifierForSession('ses_1'),
+        identifier: presentation.notificationIdentifierForSession('ses_1'),
         content: { title: 'Needs input', body: 'Session ses_1 needs you', data: attentionPush },
       },
     });
@@ -2631,14 +2649,14 @@ describe('foreground attention-push suppression', () => {
   });
 
   it('shows the server attention push again after the raise is answered headless', async () => {
-    const { needsInput, registration } = await loadHandler();
+    const { needsInput, presentation, registration } = await loadHandler();
     await needsInput.applyNeedsInputNotifications({
       publish: [postedRow],
       dismiss: [],
       updates: [],
     });
 
-    needsInput.clearPostedNeedsInputNotification('ses_1');
+    presentation.clearPostedNeedsInputNotification('ses_1');
 
     const behavior = await registration.handleNotification({
       request: {
@@ -2714,6 +2732,17 @@ describe('warm needs-input answer', () => {
 
 describe('cold iOS background delivery', () => {
   const rows = new Map<string, { kind: string; organizationId: string | null }>();
+
+  /** The tokens one unregister mock call names, in either wire form. */
+  function unregisteredMockTokens(input: {
+    token?: string;
+    registrations?: { id: string }[];
+  }): string[] {
+    if (input.token !== undefined) {
+      return [input.token];
+    }
+    return (input.registrations ?? []).map(row => row.id.slice(4, row.id.lastIndexOf(':')));
+  }
   const native = {
     id: 'remote-activity',
     exists: true,
@@ -2830,11 +2859,26 @@ describe('cold iOS background delivery', () => {
         return { success: true };
       }
     );
-    mocks.unregisterActivityToken.mockImplementation(async ({ token }: { token: string }) => {
-      await Promise.resolve();
-      rows.delete(token);
-      return { success: true };
-    });
+    mocks.unregisterActivityToken.mockImplementation(
+      async (input: { token?: string; registrations?: { id: string }[] }) => {
+        await Promise.resolve();
+        for (const token of unregisteredMockTokens(input)) {
+          rows.delete(token);
+        }
+        return { success: true };
+      }
+    );
+    mocks.lookupDeliveryRegistrations.mockImplementation(
+      async ({ activityTokens }: { activityTokens: string[] }) => {
+        await Promise.resolve();
+        return {
+          expo: null,
+          activity: activityTokens
+            .filter(token => rows.has(token))
+            .map(token => ({ id: `reg:${token}:`, updatedAt: '1', token, sessionId: null })),
+        };
+      }
+    );
     native.id = 'remote-activity';
     native.exists = true;
     native.token = null;
@@ -3056,11 +3100,15 @@ describe('cold iOS background delivery', () => {
     const read = deferred();
     const deletion = deferred();
     native.tokenRead = read.promise;
-    mocks.unregisterActivityToken.mockImplementation(async ({ token }: { token: string }) => {
-      await deletion.promise;
-      rows.delete(token);
-      return { success: true };
-    });
+    mocks.unregisterActivityToken.mockImplementation(
+      async (input: { token?: string; registrations?: { id: string }[] }) => {
+        await deletion.promise;
+        for (const token of unregisteredMockTokens(input)) {
+          rows.delete(token);
+        }
+        return { success: true };
+      }
+    );
     const background = await loadColdBackground();
     const applying = background.deliver({ status: 'empty', running: 0, needsInputSince: null });
     await vi.advanceTimersByTimeAsync(0);
@@ -3294,11 +3342,24 @@ describe('cold iOS background delivery', () => {
       },
     ]);
     const { attemptLogoutReconciliation } = await import('@/lib/auth/logout-reconciliation');
+    // The record has no owner, and the activity lookup is owner-scoped to the
+    // signed-in account: a retry could retire that account's freshly
+    // registered rows for the same tokens. The record stays untouched until
+    // the 30-day expiry.
+    mocks.lookupDeliveryRegistrations.mockClear();
+    mocks.unregisterActivityToken.mockClear();
     await attemptLogoutReconciliation('u1');
-    expect(rows).toEqual(
-      new Map([['scope-token', { kind: 'ios_push_to_start', organizationId: 'org-9' }]])
-    );
-    expect(await background.cleanup.readLogoutCleanupRecords()).toEqual([]);
+    expect(mocks.lookupDeliveryRegistrations).not.toHaveBeenCalled();
+    expect(mocks.unregisterActivityToken).not.toHaveBeenCalled();
+    expect(rows.has('scope-token')).toBe(true);
+    expect(rows.has('failed-activity-token')).toBe(true);
+    expect(await background.cleanup.readLogoutCleanupRecords()).toMatchObject([
+      {
+        userId: null,
+        needsActivityUnregister: true,
+        activityTokens: ['failed-activity-token'],
+      },
+    ]);
   });
 });
 

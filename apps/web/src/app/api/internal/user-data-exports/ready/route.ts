@@ -1,4 +1,4 @@
-import { authorizeInternalApiRequest } from '@/lib/internal-api-auth';
+import { authorizeInternalStsOnlyRequest } from '@/lib/internal-api-auth';
 import { sql } from 'drizzle-orm';
 import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
@@ -19,8 +19,12 @@ type ClaimedExport = {
 };
 
 export async function POST(request: NextRequest): Promise<NextResponse> {
-  const unauthorized = authorizeInternalApiRequest(request);
-  if (unauthorized) return unauthorized;
+  const auth = await authorizeInternalStsOnlyRequest(
+    request,
+    'user_data_exports_ready',
+    'user_data_exports_ready'
+  );
+  if (auth instanceof Response) return auth;
 
   const body: unknown = await request.json().catch(() => null);
   const parsed = BodySchema.safeParse(body);
@@ -72,18 +76,13 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       if (!retainedLease) return NextResponse.json({ outcome: 'cancelled' });
       return NextResponse.json({ outcome: 'sent' });
     }
-    const retainedLease =
-      result.reason === 'neverbounce_rejected'
-        ? await markDelivery(executeDeliveryState, claimed.id, claimed.email_lease_token, 'failed')
-        : await markRetryableDelivery(executeDeliveryState, claimed.id, claimed.email_lease_token);
-    if (!retainedLease) return NextResponse.json({ outcome: 'cancelled' });
-    return NextResponse.json(
-      {
-        outcome:
-          result.reason === 'neverbounce_rejected' ? 'permanent_failure' : 'retryable_failure',
-      },
-      { status: result.reason === 'neverbounce_rejected' ? 422 : 503 }
+    const retainedLease = await markRetryableDelivery(
+      executeDeliveryState,
+      claimed.id,
+      claimed.email_lease_token
     );
+    if (!retainedLease) return NextResponse.json({ outcome: 'cancelled' });
+    return NextResponse.json({ outcome: 'retryable_failure' }, { status: 503 });
   } catch {
     const retainedLease = await markRetryableDelivery(
       executeDeliveryState,

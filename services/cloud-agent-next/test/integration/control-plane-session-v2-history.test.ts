@@ -1,7 +1,8 @@
 import { env, evictAllDurableObjects, reset, runInDurableObject } from 'cloudflare:test';
 import { asc, eq, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { drizzle as drizzlePg } from 'drizzle-orm/pg-proxy';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { kiloSdkPartSchema } from '@kilocode/session-ingest-contracts';
 import { cloudSessionMessagesPageSchema } from '../../../../packages/cloud-agent-sdk/src/schemas.js';
 import type { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
@@ -37,11 +38,29 @@ import { sessionDoName } from '../../src/session-identity.js';
 import type { SessionIngestBinding } from '../../src/session-ingest-binding.js';
 import { FakeSandboxPeer } from './helpers/fake-sandbox-peer.js';
 import { seedRegistration } from './helpers/seed-registration.js';
+import { readSessionDO } from '../../src/session/session-read-rpc.js';
+import { createDOReplayBudget } from '../../src/utils/do-replay-budget.js';
 
 const USER_ID = 'history-user';
 const sessions = (env as unknown as { SANDBOX_SESSION: DurableObjectNamespace<SandboxSessionV2> })
   .SANDBOX_SESSION;
 const nativeId = () => `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
+
+const { getPgDb } = vi.hoisted(() => ({ getPgDb: vi.fn() }));
+vi.mock('../../src/db/pg.js', () => ({ getPgDb }));
+
+/** Answers the scoped recursive lineage check; other Postgres reads answer nothing. */
+function mockHistoryPostgres(rows: unknown[][] = [[null, false, false]]) {
+  getPgDb.mockReturnValue(
+    drizzlePg(async (sql: string) => ({
+      rows: sql.includes('WITH RECURSIVE') ? rows : [],
+    }))
+  );
+}
+
+beforeEach(() => {
+  mockHistoryPostgres();
+});
 
 async function fixture() {
   const sessionId = `workspace_${crypto.randomUUID()}`;
@@ -162,6 +181,175 @@ afterEach(async () => {
 });
 
 describe('workspace DO history and mutation cursors', () => {
+  it('keeps stored session parent lineage immutable and strips root and self parents', async () => {
+    const { stub, kiloSessionId } = await fixture();
+    const child = nativeId();
+    const other = nativeId();
+    await publish(stub, 'session.created', {
+      info: { ...snapshot(child), parentID: kiloSessionId },
+    });
+    await publish(stub, 'session.updated', { info: { ...snapshot(child), parentID: other } });
+    expect((await stub.getSessionMessagesPage({ kiloSessionId: child }))?.info).toMatchObject({
+      id: child,
+      parentID: kiloSessionId,
+    });
+
+    const settled = nativeId();
+    await publish(stub, 'session.updated', { info: snapshot(settled) });
+    await publish(stub, 'session.updated', {
+      info: { ...snapshot(settled), parentID: kiloSessionId },
+    });
+    expect(await stub.hasSessionSyncDescendant(kiloSessionId, settled)).toBe(false);
+
+    await publish(stub, 'session.updated', {
+      info: { ...snapshot(kiloSessionId), parentID: other },
+    });
+    const selfParent = nativeId();
+    await publish(stub, 'session.created', {
+      info: { ...snapshot(selfParent), parentID: selfParent },
+    });
+    await runInDurableObject(stub, (_instance, state) => {
+      const queries = createSessionEventQueries(drizzle(state.storage), state.storage);
+      for (const id of [kiloSessionId, selfParent]) {
+        const row = queries.findByEntityId(`session/${id}`);
+        expect(row).not.toBeNull();
+        expect(readNativeEventPayload(row?.payload ?? '')?.properties.info).not.toHaveProperty(
+          'parentID'
+        );
+      }
+    });
+    expect(await stub.hasSessionSyncDescendant(kiloSessionId, selfParent)).toBe(false);
+  });
+
+  it('fills a missing stored parent from a live session creation', async () => {
+    const { stub, sessionId, kiloSessionId } = await fixture();
+    const child = nativeId();
+    await runInDurableObject(stub, (_instance, state) => {
+      const queries = createSessionEventQueries(drizzle(state.storage), state.storage);
+      const stored = persistSessionEvent({
+        sessionId,
+        queries,
+        partText: bufferFor(queries),
+        rootKiloSessionId: kiloSessionId,
+        seed: true,
+        event: { type: 'session.updated', properties: { info: snapshot(child) } },
+      });
+      expect(stored).not.toBeNull();
+      expect(
+        readNativeEventPayload(queries.findByEntityId(`session/${child}`)?.payload ?? '')
+          ?.properties.info
+      ).not.toHaveProperty('parentID');
+    });
+    expect(await stub.hasSessionSyncDescendant(kiloSessionId, child)).toBe(false);
+    await publish(stub, 'session.created', {
+      info: { ...snapshot(child), parentID: kiloSessionId },
+    });
+    expect(await stub.hasSessionSyncDescendant(kiloSessionId, child)).toBe(true);
+    expect((await stub.getSessionMessagesPage({ kiloSessionId: child }))?.info).toMatchObject({
+      id: child,
+      parentID: kiloSessionId,
+    });
+  });
+
+  it('keeps live session parent lineage consistent with the stored event', async () => {
+    const { stub, kiloSessionId } = await fixture();
+    const child = nativeId();
+    const other = nativeId();
+    await publish(stub, 'session.created', {
+      info: { ...snapshot(child), parentID: kiloSessionId },
+    });
+    await runInDurableObject(stub, async instance => {
+      const broadcast = vi.spyOn(instance, 'broadcast');
+      await instance.onEvents({
+        events: [
+          {
+            type: 'session.updated',
+            properties: { info: { ...snapshot(child), parentID: other } },
+          },
+          {
+            type: 'session.updated',
+            properties: { info: { ...snapshot(kiloSessionId), parentID: other } },
+          },
+        ],
+      });
+      const infos = broadcast.mock.calls.map(
+        ([event]) => readNativeEventPayload(event.payload)?.properties.info
+      );
+      expect(infos[0]).toMatchObject({ id: child, parentID: kiloSessionId });
+      expect(infos[1]).not.toHaveProperty('parentID');
+    });
+  });
+
+  it('denies stored SQLite lineage that conflicts with a foreign Postgres row', async () => {
+    const { stub, kiloSessionId } = await fixture();
+    const child = nativeId();
+    await publish(stub, 'session.created', {
+      info: { ...snapshot(child), parentID: kiloSessionId },
+    });
+    await publish(stub, 'message.updated', { info: message(child, 'msg_child', 1) });
+    await publish(stub, 'message.part.updated', {
+      part: {
+        id: 'prt_child',
+        sessionID: child,
+        messageID: 'msg_child',
+        type: 'tool',
+        callID: 'call_child',
+        tool: 'write',
+        state: {
+          status: 'completed',
+          input: { filePath: '/repo/child.ts' },
+          output: 'child output',
+          title: 'child.ts',
+          metadata: {},
+        },
+      },
+    });
+    const detailInput = {
+      kiloSessionId: child,
+      messageId: 'msg_child',
+      partId: 'prt_child',
+    };
+    await runInDurableObject(stub, async instance => {
+      const ensure = vi
+        .spyOn(instance as never, 'ensureClientHistory')
+        .mockResolvedValue(undefined);
+      // The session exists in Postgres outside this session's scope, so spoofed SQLite lineage
+      // must neither return the stored part nor hydrate the foreign session.
+      mockHistoryPostgres([['ses_other_root', true, false]]);
+      expect(await instance.getSessionMessagesPage({ kiloSessionId: child })).toBeNull();
+      expect(await instance.getSessionToolPartDetail(detailInput)).toBeNull();
+      expect(ensure).not.toHaveBeenCalled();
+
+      // The same request returns the stored part when Postgres proves descendant ownership.
+      mockHistoryPostgres([[kiloSessionId, true, true]]);
+      expect(await instance.getSessionToolPartDetail(detailInput)).toMatchObject({
+        kind: 'found',
+        source: { version: 'v1' },
+        part: { id: 'prt_child', messageID: 'msg_child', sessionID: child, type: 'tool' },
+      });
+      expect(ensure).toHaveBeenCalledWith(child);
+    });
+  });
+
+  it('hydrates a non-root session only when Postgres proves descendant ownership', async () => {
+    const { stub, kiloSessionId } = await fixture();
+    const child = nativeId();
+    await publish(stub, 'session.created', {
+      info: { ...snapshot(child), parentID: kiloSessionId },
+    });
+    await runInDurableObject(stub, async instance => {
+      const ensure = vi
+        .spyOn(instance as never, 'ensureClientHistory')
+        .mockResolvedValue(undefined);
+      expect(await instance.getSessionMessagesPage({ kiloSessionId: child })).not.toBeNull();
+      expect(ensure).not.toHaveBeenCalled();
+
+      mockHistoryPostgres([[kiloSessionId, true, true]]);
+      expect(await instance.getSessionMessagesPage({ kiloSessionId: child })).not.toBeNull();
+      expect(ensure).toHaveBeenCalledWith(child);
+    });
+  });
+
   it('authorizes upload descendants only through the registered root and stored ancestry', async () => {
     const { stub, kiloSessionId } = await fixture();
     const child = nativeId();
@@ -179,6 +367,11 @@ describe('workspace DO history and mutation cursors', () => {
     expect(await stub.hasSessionSyncDescendant(kiloSessionId, unrelated)).toBe(false);
     expect(await stub.hasSessionSyncDescendant(nativeId(), child)).toBe(false);
     expect(await stub.hasSessionSyncDescendant(kiloSessionId, nativeId())).toBe(false);
+    // A non-finite budget is no wait: its timer deadline would never be reached.
+    expect(await stub.hasSessionSyncDescendant(kiloSessionId, nativeId(), Number.NaN)).toBe(false);
+    expect(
+      await stub.hasSessionSyncDescendant(kiloSessionId, nativeId(), Number.POSITIVE_INFINITY)
+    ).toBe(false);
   });
   it('sanitizes native turn-close errors in durable storage and the public stream', async () => {
     const { stub, sessionId, kiloSessionId } = await fixture();
@@ -213,6 +406,85 @@ describe('workspace DO history and mutation cursors', () => {
     });
     await expectIndexedEventReads(stub);
   });
+
+  it.each(['getSessionMetadataSummary', 'getSession', 'getMessageResult'] as const)(
+    'replays %s after a committed flush without rewriting the text row',
+    async method => {
+      const { stub, sessionId, kiloSessionId } = await fixture();
+      const messageId = 'msg_prompt';
+      const answerId = 'msg_answer';
+      const partId = 'prt_answer';
+      await runInDurableObject(stub, (_instance, state) => {
+        drizzle(state.storage)
+          .insert(controlPlaneMessages)
+          .values({
+            message_id: messageId,
+            intent: JSON.stringify({
+              messageId,
+              turn: { type: 'prompt', prompt: 'Example prompt' },
+              agent: { mode: 'code', model: 'test/model' },
+            }),
+            state: 'completed',
+            created_at: 1,
+            accepted_at: 2,
+            settled_at: 3,
+            settlement: JSON.stringify({ assistantMessageId: answerId }),
+          })
+          .run();
+      });
+      await evictAllDurableObjects();
+      await publish(stub, 'message.updated', {
+        info: { ...message(kiloSessionId, answerId, 1), role: 'assistant' },
+      });
+      await publish(stub, 'message.part.updated', {
+        part: part(kiloSessionId, answerId, partId, 'Stored'),
+      });
+      await publish(stub, 'message.part.delta', {
+        sessionID: kiloSessionId,
+        messageID: answerId,
+        partID: partId,
+        field: 'text',
+        delta: ' and streamed',
+      });
+      const readStored = () =>
+        runInDurableObject(stub, instance => ({
+          cursor: instance.eventQueries.getUpdateCursor(),
+          text: instance.eventQueries.getAssistantAnswerByMessageId(sessionId, answerId)?.text,
+        }));
+      const before = await readStored();
+      expect(before.text).toBe('Stored');
+      const committed = { cursor: before.cursor + 1, text: 'Stored and streamed' };
+      const attempts = [];
+      const replies = [];
+      const result = await readSessionDO(
+        { SANDBOX_SESSION: sessions },
+        USER_ID,
+        sessionId,
+        method,
+        async fresh => {
+          attempts.push(fresh);
+          const rpc =
+            method === 'getMessageResult'
+              ? fresh.getMessageResult(messageId)
+              : method === 'getSession'
+                ? fresh.getSession()
+                : fresh.getSessionMetadataSummary();
+          const reply = await rpc;
+          replies.push(reply);
+          if (replies.length === 1) {
+            expect(await readStored()).toEqual(committed);
+            throw new Error('Durable Object reset because its code was updated.');
+          }
+          return reply;
+        },
+        createDOReplayBudget()
+      );
+      expect(attempts).toHaveLength(2);
+      expect(attempts[0]).not.toBe(attempts[1]);
+      expect(result).toEqual(replies[0]);
+      expect(await readStored()).toEqual(committed);
+    }
+  );
 
   it('carries the stream rows on the first history page only', async () => {
     const { stub, sessionId, kiloSessionId } = await fixture();
@@ -1513,6 +1785,55 @@ describe('workspace DO history and mutation cursors', () => {
     }
   });
 
+  it.each([
+    ['a transcript', true],
+    ['no transcript', false],
+  ])(
+    'asks ingest only for the canonical owner and root, and applies nothing when it answers %s for another session',
+    async (_kind, withTranscript) => {
+      const { stub, sessionId, kiloSessionId } = await fixture();
+      await runInDurableObject(stub, async (instance, state) => {
+        state.storage.kv.delete('client_history_hydration');
+        const snapshotRead = vi.fn().mockResolvedValue(null);
+        // Ingest answers for a different Cloud Agent session than this one.
+        const messages = vi.fn().mockResolvedValue({
+          kiloSessionId,
+          cloudAgentSessionId: 'workspace_99999999-9999-4999-8999-999999999999',
+          history: withTranscript
+            ? {
+                messages: [{ info: message(kiloSessionId, 'msg_foreign', 1), parts: [] }],
+                nextCursor: null,
+                omittedItemCount: 0,
+              }
+            : null,
+        });
+        instance.env.SESSION_INGEST = {
+          getCloudAgentRootSessionSnapshot: snapshotRead,
+          getCloudAgentRootSessionMessages: messages,
+        } as unknown as SessionIngestBinding;
+        Reflect.set(
+          instance,
+          'metadata',
+          parseSessionMetadata({
+            metadataSchemaVersion: 2,
+            identity: { sessionId, userId: USER_ID, createdOnPlatform: 'cloud-agent-web' },
+            auth: { kiloSessionId, kilocodeToken: 'test-kilo-token' },
+            agent: { mode: 'code', model: 'test/model' },
+            lifecycle: { version: 1, timestamp: 1 },
+          })
+        );
+        await expect(instance.getSessionMessagesPage()).rejects.toThrow();
+        expect(snapshotRead).toHaveBeenCalledWith({ kiloUserId: USER_ID, kiloSessionId });
+        expect(messages).toHaveBeenCalledWith(
+          expect.objectContaining({ kiloUserId: USER_ID, kiloSessionId })
+        );
+        const queries = createSessionEventQueries(drizzle(state.storage), state.storage);
+        expect(queries.findByEntityId('message/msg_foreign')).toBeNull();
+        expect(readHistoryHydration(state.storage)?.phase).not.toBe('complete');
+      });
+    }
+  );
+
   it('connects the stream when history hydration fails', async () => {
     const { stub } = await fixture();
     await runInDurableObject(stub, async instance => {
@@ -1553,7 +1874,7 @@ describe('workspace DO history and mutation cursors', () => {
         kiloSessionId: child,
         rootKiloSessionId: kiloSessionId,
         userId: USER_ID,
-        internalSecret: 'internal-test-secret',
+        ingestCredential: { 'X-Internal-Secret': 'internal-test-secret' },
         isCurrent: () => true,
         broadcast: vi.fn(),
       };
@@ -2014,6 +2335,69 @@ describe('tool previews and authorized tool details', () => {
       await stub.getSessionToolPartDetail({ messageId: 'msg_v2_tools', partId: 'unused' })
     ).toEqual({ kind: 'not_found' });
   });
+
+  it.each(['v1', 'v2'] as const)(
+    'keeps %s preview pages on user-turn boundaries without skipping the partial older turn',
+    async version => {
+      const { stub, kiloSessionId } = await fixture();
+      const source = {
+        version: 'v2',
+        session: {
+          id: kiloSessionId,
+          location: { directory: '/workspace/app' },
+          time: { created: 1, updated: 8 },
+        },
+      };
+      if (version === 'v2')
+        await publish(stub, 'conversation.source', { sessionID: kiloSessionId, source });
+      for (let index = 1; index <= 8; index++) {
+        const role = index % 3 === 1 ? 'user' : 'assistant';
+        if (version === 'v1') {
+          await publish(stub, 'message.updated', {
+            info: { ...message(kiloSessionId, `msg_turn_${index}`, index), role },
+          });
+          await publish(stub, 'message.part.updated', {
+            part: part(kiloSessionId, `msg_turn_${index}`, `prt_turn_${index}`),
+          });
+        } else {
+          await publish(stub, 'conversation.message.updated', {
+            sessionID: kiloSessionId,
+            source,
+            message: {
+              id: `msg_turn_${index}`,
+              type: index === 4 ? 'synthetic' : role,
+              time: { created: index },
+              content: [{ type: 'text', text: `Message ${index}` }],
+            },
+          });
+        }
+      }
+      const ids = (page: Awaited<ReturnType<typeof stub.getSessionMessagesPage>>) =>
+        page?.messages.map(item => ('info' in item ? item.info.id : item.message.id));
+      expect(ids(await stub.getSessionMessagesPage({ limit: 4 }))).toEqual([
+        'msg_turn_5',
+        'msg_turn_6',
+        'msg_turn_7',
+        'msg_turn_8',
+      ]);
+      const first = await stub.getSessionMessagesPage({ limit: 4, toolDisplay: 'preview' });
+      expect(ids(first)).toEqual(['msg_turn_7', 'msg_turn_8']);
+      const second = await stub.getSessionMessagesPage({
+        limit: 4,
+        toolDisplay: 'preview',
+        cursor: first?.nextCursor ?? undefined,
+      });
+      expect(ids(second)).toEqual(['msg_turn_4', 'msg_turn_5', 'msg_turn_6']);
+      const last = await stub.getSessionMessagesPage({
+        limit: 4,
+        toolDisplay: 'preview',
+        cursor: second?.nextCursor ?? undefined,
+      });
+      expect(ids(last)).toEqual(['msg_turn_1', 'msg_turn_2', 'msg_turn_3']);
+      expect(last?.nextCursor).toBeNull();
+      expect([first, second, last].map(page => page?.omittedItemCount)).toEqual([0, 0, 0]);
+    }
+  );
 
   it('continues preview pages at the soft budget instead of omitting messages', async () => {
     const { stub, kiloSessionId } = await fixture();

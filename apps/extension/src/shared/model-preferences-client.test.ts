@@ -1,5 +1,6 @@
+/* eslint-disable max-lines -- Covers the wire contract, error classification, and lastSelected fallbacks in one suite. */
 import { describe, expect, it } from 'vitest';
-import type { FetchLike } from './auth';
+import type { FetchLike } from './kilo-api-url';
 import {
   addModelFavorite,
   classifyModelPreferencesError,
@@ -139,13 +140,57 @@ describe('model preferences client', () => {
     });
   });
 
-  it('posts add favorite with raw model JSON and no batch or org header', async () => {
+  it('degrades malformed lastSelected to null while keeping favorites', async () => {
+    const { fetch } = captureFetch(() =>
+      jsonResponse({
+        result: {
+          data: { favorites: ['model-a'], lastSelected: { model: 42 } },
+        },
+      })
+    );
+    await expect(fetchModelPreferences(clientOpts(fetch))).resolves.toStrictEqual({
+      favorites: ['model-a'],
+      lastSelected: null,
+    });
+  });
+
+  it('defaults a missing lastSelected to null', async () => {
+    const { fetch } = captureFetch(() =>
+      jsonResponse({
+        result: {
+          data: { favorites: ['model-a'] },
+        },
+      })
+    );
+    await expect(fetchModelPreferences(clientOpts(fetch))).resolves.toStrictEqual({
+      favorites: ['model-a'],
+      lastSelected: null,
+    });
+  });
+
+  it('strips unknown future lastSelected fields without dropping the selection', async () => {
+    const { fetch } = captureFetch(() =>
+      jsonResponse({
+        result: {
+          data: {
+            favorites: ['model-a'],
+            lastSelected: { futureField: true, model: 'model-a', variant: 'high' },
+          },
+        },
+      })
+    );
+    await expect(fetchModelPreferences(clientOpts(fetch))).resolves.toStrictEqual({
+      favorites: ['model-a'],
+      lastSelected: { model: 'model-a', variant: 'high' },
+    });
+  });
+
+  it('posts add favorite with raw model JSON and no scope', async () => {
     const { fetch, seen } = captureFetch(() => mutationEnvelope());
     await addModelFavorite({
       ...clientOpts(fetch),
       apiBaseUrl: 'https://app.kilo.ai/',
       model: 'anthropic/claude-sonnet-4',
-      organizationId: 'org-1',
     });
     const request = firstRequest(seen);
     expect({
@@ -163,10 +208,9 @@ describe('model preferences client', () => {
       input: 'https://app.kilo.ai/api/trpc/modelPreferences.addFavorite',
       method: 'POST',
     });
-    expect(request.input).not.toContain('batch');
   });
 
-  it('posts remove favorite with raw model JSON and no batch param', async () => {
+  it('posts remove favorite with raw model JSON and no scope', async () => {
     const { fetch, seen } = captureFetch(() => mutationEnvelope());
     await removeModelFavorite({
       ...clientOpts(fetch),
@@ -175,17 +219,20 @@ describe('model preferences client', () => {
     });
     const request = firstRequest(seen);
     expect({
+      authorization: request.headers.get('authorization'),
       body: request.body,
       contentType: request.headers.get('content-type'),
+      hasOrgHeader: request.headers.has('x-kilocode-organizationid'),
       input: request.input,
       method: request.method,
     }).toStrictEqual({
+      authorization: 'Bearer token-1',
       body: '{"model":"anthropic/claude-sonnet-4"}',
       contentType: 'application/json',
+      hasOrgHeader: false,
       input: 'https://app.kilo.ai/api/trpc/modelPreferences.removeFavorite',
       method: 'POST',
     });
-    expect(request.input).not.toContain('batch');
   });
 
   it('classifies HTTP and tRPC auth failures as terminal', () => {
@@ -270,18 +317,6 @@ describe('model preferences client', () => {
   it('never adds a batch query parameter on get', async () => {
     const { fetch, seen } = captureFetch(() => favoritesEnvelope());
     await fetchModelPreferences({ ...clientOpts(fetch), organizationId: 'org-2' });
-    expect(firstRequest(seen).input).not.toMatch(/[?&]batch=/);
-  });
-
-  it('never adds a batch query parameter on add favorite', async () => {
-    const { fetch, seen } = captureFetch(() => mutationEnvelope());
-    await addModelFavorite({ ...clientOpts(fetch), model: 'model-a' });
-    expect(firstRequest(seen).input).not.toMatch(/[?&]batch=/);
-  });
-
-  it('never adds a batch query parameter on remove favorite', async () => {
-    const { fetch, seen } = captureFetch(() => mutationEnvelope());
-    await removeModelFavorite({ ...clientOpts(fetch), model: 'model-a' });
     expect(firstRequest(seen).input).not.toMatch(/[?&]batch=/);
   });
 });

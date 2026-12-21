@@ -4,15 +4,20 @@ import { verifyTurnstileJWT } from '@/lib/auth/verify-turnstile-jwt';
 import { getAllUserProviders, getWorkOSOrganization } from '@/lib/user';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { isNewAccountEligibleForMagicLink } from '@/lib/auth/email-signin-eligibility';
-import { isClaudePlatformOAuthEnabled } from '@kilocode/web-shared/lib/auth/claude/feature-flag.server';
+import { invalidateAllSsoDiscoveryWorkosFallback } from '@/lib/auth/sso-discovery-workos-fallback';
 
 jest.mock('@sentry/nextjs');
 jest.mock('@/lib/auth/verify-turnstile-jwt');
 jest.mock('@/lib/user');
 jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy');
 jest.mock('@/lib/auth/email-signin-eligibility');
-jest.mock('@kilocode/web-shared/lib/auth/claude/feature-flag.server', () => ({
-  isClaudePlatformOAuthEnabled: jest.fn(async () => false),
+
+let mockClaudeClientId: string | undefined = 'configured-client';
+
+jest.mock('@kilocode/web-shared/lib/auth/claude/config', () => ({
+  get CLAUDE_SIGN_IN_CLIENT_ID() {
+    return mockClaudeClientId;
+  },
 }));
 
 import { POST } from './route';
@@ -23,7 +28,6 @@ const mockGetAllUserProviders = jest.mocked(getAllUserProviders);
 const mockGetWorkOSOrganization = jest.mocked(getWorkOSOrganization);
 const mockResolveSsoAuthorityForDomain = jest.mocked(resolveSsoAuthorityForDomain);
 const mockIsNewAccountEligibleForMagicLink = jest.mocked(isNewAccountEligibleForMagicLink);
-const mockIsClaudePlatformOAuthEnabled = jest.mocked(isClaudePlatformOAuthEnabled);
 
 const request = (body: unknown) =>
   new NextRequest('http://localhost:3000/api/sso/organizations', {
@@ -35,12 +39,13 @@ const request = (body: unknown) =>
 describe('POST /api/sso/organizations', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    invalidateAllSsoDiscoveryWorkosFallback();
     mockVerifyTurnstileJWT.mockResolvedValue({ success: true, token: {} } as Awaited<
       ReturnType<typeof verifyTurnstileJWT>
     >);
     mockGetAllUserProviders.mockResolvedValue({ kind: 'not_found' });
     mockIsNewAccountEligibleForMagicLink.mockResolvedValue(true);
-    mockIsClaudePlatformOAuthEnabled.mockResolvedValue(false);
+    mockClaudeClientId = 'configured-client';
     mockResolveSsoAuthorityForDomain.mockImplementation(async domain => ({
       status: 'not_required',
       domain,
@@ -92,8 +97,9 @@ describe('POST /api/sso/organizations', () => {
   });
 
   it.each([false, true])(
-    'filters only Claude from existing methods using the submitted discovery email (%s)',
-    async enabled => {
+    'filters only Claude from existing methods when its sign-in provider is not configured (%s)',
+    async configured => {
+      mockClaudeClientId = configured ? 'configured-client' : undefined;
       mockGetAllUserProviders.mockResolvedValue({
         kind: 'found',
         user: {
@@ -102,13 +108,11 @@ describe('POST /api/sso/organizations', () => {
           primaryEmail: 'different-primary@example.com',
         },
       });
-      mockIsClaudePlatformOAuthEnabled.mockResolvedValue(enabled);
       const body = await (await POST(request({ email: 'employee@kilocode.ai' }))).json();
       expect(body).toEqual({
         kind: 'existing',
-        providers: enabled ? ['claude', 'google'] : ['google'],
+        providers: configured ? ['claude', 'google'] : ['google'],
       });
-      expect(mockIsClaudePlatformOAuthEnabled).toHaveBeenCalledWith('employee@kilocode.ai');
     }
   );
 
@@ -133,6 +137,7 @@ describe('POST /api/sso/organizations', () => {
       status: 'required',
       domain: 'example.com',
       sourceOrganizationId: 'org-1',
+      workosOrganizationId: null,
     });
     mockGetWorkOSOrganization.mockResolvedValue({ id: 'workos-org-1' } as Awaited<
       ReturnType<typeof getWorkOSOrganization>
@@ -142,6 +147,160 @@ describe('POST /api/sso/organizations', () => {
       kind: 'sso',
       organizationId: 'workos-org-1',
     });
+  });
+
+  it('reuses a bound WorkOS organization id for a new user without calling WorkOS', async () => {
+    mockResolveSsoAuthorityForDomain.mockResolvedValue({
+      status: 'required',
+      domain: 'example.com',
+      sourceOrganizationId: 'org-1',
+      workosOrganizationId: 'workos-bound-org',
+    });
+
+    await expect((await POST(request({ email: 'new@example.com' }))).json()).resolves.toEqual({
+      kind: 'sso',
+      organizationId: 'workos-bound-org',
+    });
+    expect(mockGetWorkOSOrganization).not.toHaveBeenCalled();
+  });
+
+  it('reuses a bound WorkOS organization id for a linked WorkOS hosted domain without calling WorkOS', async () => {
+    mockGetAllUserProviders.mockResolvedValue({
+      kind: 'found',
+      user: {
+        kiloUserId: 'user-1',
+        providers: ['google'],
+        primaryEmail: 'employee@example.com',
+        workosHostedDomain: 'example.com',
+      },
+    });
+    mockResolveSsoAuthorityForDomain.mockResolvedValue({
+      status: 'required',
+      domain: 'example.com',
+      sourceOrganizationId: 'org-1',
+      workosOrganizationId: 'workos-bound-org',
+    });
+
+    await expect((await POST(request({ email: 'employee@example.com' }))).json()).resolves.toEqual({
+      kind: 'sso',
+      organizationId: 'workos-bound-org',
+    });
+    expect(mockGetWorkOSOrganization).not.toHaveBeenCalled();
+    expect(mockResolveSsoAuthorityForDomain).toHaveBeenCalledTimes(1);
+  });
+
+  it('reuses a bound WorkOS organization id for a primary email domain without calling WorkOS', async () => {
+    mockGetAllUserProviders.mockResolvedValue({
+      kind: 'found',
+      user: {
+        kiloUserId: 'user-1',
+        providers: ['google'],
+        primaryEmail: 'employee@example.com',
+      },
+    });
+    mockResolveSsoAuthorityForDomain.mockResolvedValue({
+      status: 'required',
+      domain: 'example.com',
+      sourceOrganizationId: 'org-1',
+      workosOrganizationId: 'workos-bound-org',
+    });
+
+    await expect((await POST(request({ email: 'employee@example.com' }))).json()).resolves.toEqual({
+      kind: 'sso',
+      organizationId: 'workos-bound-org',
+    });
+    expect(mockGetWorkOSOrganization).not.toHaveBeenCalled();
+  });
+
+  it('treats a blank bound WorkOS organization id as unbound legacy SSO', async () => {
+    mockResolveSsoAuthorityForDomain.mockResolvedValue({
+      status: 'required',
+      domain: 'example.com',
+      sourceOrganizationId: 'org-1',
+      workosOrganizationId: '   ',
+    });
+    mockGetWorkOSOrganization.mockResolvedValue({ id: 'workos-org-1' } as Awaited<
+      ReturnType<typeof getWorkOSOrganization>
+    >);
+
+    await expect((await POST(request({ email: 'user@example.com' }))).json()).resolves.toEqual({
+      kind: 'sso',
+      organizationId: 'workos-org-1',
+    });
+    expect(mockGetWorkOSOrganization).toHaveBeenCalledWith('example.com');
+  });
+
+  it('caches legacy fallback WorkOS lookups across discovery requests', async () => {
+    mockResolveSsoAuthorityForDomain.mockResolvedValue({
+      status: 'required',
+      domain: 'example.com',
+      sourceOrganizationId: 'org-1',
+      workosOrganizationId: null,
+    });
+    mockGetWorkOSOrganization.mockResolvedValue({ id: 'workos-org-1' } as Awaited<
+      ReturnType<typeof getWorkOSOrganization>
+    >);
+
+    await expect((await POST(request({ email: 'one@example.com' }))).json()).resolves.toEqual({
+      kind: 'sso',
+      organizationId: 'workos-org-1',
+    });
+    await expect((await POST(request({ email: 'two@example.com' }))).json()).resolves.toEqual({
+      kind: 'sso',
+      organizationId: 'workos-org-1',
+    });
+    expect(mockGetWorkOSOrganization).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not repeat the domain authority lookup when workosHostedDomain matches primaryEmailDomain', async () => {
+    mockGetAllUserProviders.mockResolvedValue({
+      kind: 'found',
+      user: {
+        kiloUserId: 'user-1',
+        providers: ['google'],
+        primaryEmail: 'employee@example.com',
+        workosHostedDomain: 'example.com',
+      },
+    });
+
+    await expect((await POST(request({ email: 'employee@example.com' }))).json()).resolves.toEqual({
+      kind: 'existing',
+      providers: ['google'],
+    });
+    expect(mockResolveSsoAuthorityForDomain).toHaveBeenCalledTimes(1);
+    expect(mockGetWorkOSOrganization).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when the legacy WorkOS fallback lookup errors', async () => {
+    mockResolveSsoAuthorityForDomain.mockResolvedValue({
+      status: 'required',
+      domain: 'example.com',
+      sourceOrganizationId: 'org-1',
+      workosOrganizationId: null,
+    });
+    mockGetWorkOSOrganization.mockRejectedValue(new Error('WorkOS unavailable'));
+
+    const response = await POST(request({ email: 'user@example.com' }));
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toEqual({
+      error: 'Unable to find sign-in methods. Please try again.',
+    });
+  });
+
+  it('enforces required SSO for a second claimed domain', async () => {
+    mockResolveSsoAuthorityForDomain.mockImplementation(async domain =>
+      domain === 'second.example.com'
+        ? { status: 'required', domain, sourceOrganizationId: 'org-1', workosOrganizationId: null }
+        : { status: 'not_required', domain }
+    );
+    mockGetWorkOSOrganization.mockResolvedValue({ id: 'workos-org-1' } as Awaited<
+      ReturnType<typeof getWorkOSOrganization>
+    >);
+
+    await expect(
+      (await POST(request({ email: 'user@second.example.com' }))).json()
+    ).resolves.toEqual({ kind: 'sso', organizationId: 'workos-org-1' });
+    expect(mockGetWorkOSOrganization).toHaveBeenCalledWith('second.example.com');
   });
 
   it('enforces required SSO before returning rowless UUID account Email discovery', async () => {
@@ -157,6 +316,7 @@ describe('POST /api/sso/organizations', () => {
       status: 'required',
       domain: 'example.com',
       sourceOrganizationId: 'organization-1',
+      workosOrganizationId: null,
     });
     mockGetWorkOSOrganization.mockResolvedValue({ id: 'workos-organization-1' } as never);
 
@@ -174,13 +334,12 @@ describe('POST /api/sso/organizations', () => {
   });
 
   it.each([false, true])(
-    'offers Claude to a new address only when the Claude platform OAuth flag is on (%s)',
-    async enabled => {
-      mockIsClaudePlatformOAuthEnabled.mockResolvedValue(enabled);
+    'offers Claude to a new address only when its sign-in provider is configured (%s)',
+    async configured => {
+      mockClaudeClientId = configured ? 'configured-client' : undefined;
       const body = await (await POST(request({ email: 'new@example.com' }))).json();
       expect(body.kind).toBe('new');
-      expect(body.providers.includes('claude')).toBe(enabled);
-      expect(mockIsClaudePlatformOAuthEnabled).toHaveBeenCalledWith('new@example.com');
+      expect(body.providers.includes('claude')).toBe(configured);
     }
   );
 
@@ -258,6 +417,7 @@ describe('POST /api/sso/organizations', () => {
       status: 'required',
       domain: 'example.com',
       sourceOrganizationId: 'org-1',
+      workosOrganizationId: null,
     });
     mockGetWorkOSOrganization.mockResolvedValue(null);
 

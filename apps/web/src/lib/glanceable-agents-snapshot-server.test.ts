@@ -1,6 +1,6 @@
 import type { ActiveSession } from '@/lib/active-sessions-list';
 import { listActiveSessions } from '@/lib/active-sessions-list';
-import { readCloudAgentWidgetApprovalKey } from '@/lib/cloud-agent-next/cloud-agent-client';
+import { readCloudAgentWidgetApprovalKey } from '@/lib/cloud-agent-next/cloud-agent-internal-api';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { SESSION_LIVE_ACTIVITY_MAX_AGE_MS } from '@kilocode/notifications/schemas';
 import type { SQL } from 'drizzle-orm';
@@ -9,7 +9,7 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 jest.mock('@/lib/active-sessions-list', () => ({
   listActiveSessions: jest.fn(),
 }));
-jest.mock('@/lib/cloud-agent-next/cloud-agent-client', () => ({
+jest.mock('@/lib/cloud-agent-next/cloud-agent-internal-api', () => ({
   readCloudAgentWidgetApprovalKey: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: { select: jest.fn() } }));
@@ -260,6 +260,10 @@ describe('buildGlanceableDeliveryForUser', () => {
   let followedWhere: SQL | undefined;
   let storedWhere: SQL | undefined;
   let storedFields: Fields | undefined;
+  let tokenSelectCalls: number;
+  let identitySelectCalls: number;
+  let storedSelectCalls: number;
+  let onStoredResolved: (() => void) | undefined;
 
   const storedById = (predicate: SQL): Fields[] => {
     storedWhere = predicate;
@@ -277,6 +281,10 @@ describe('buildGlanceableDeliveryForUser', () => {
     storedRows = [];
     cloudRows = [];
     followedWhere = undefined;
+    tokenSelectCalls = 0;
+    identitySelectCalls = 0;
+    storedSelectCalls = 0;
+    onStoredResolved = undefined;
     // Route each query by its selected fields: the followed token read, the
     // approval identity read, and the read of followed sessions off the list.
     // The awaited form and the `.limit()` form both work, because the parent
@@ -284,11 +292,19 @@ describe('buildGlanceableDeliveryForUser', () => {
     jest.mocked(db.select).mockReset();
     jest.mocked(db.select).mockImplementation(((fields: Fields) => {
       const where = (predicate: SQL) => {
-        if ('cloudAgentSessionId' in fields) return { limit: async () => cloudRows };
         if ('prState' in fields) {
+          storedSelectCalls += 1;
           storedFields = fields;
-          return Promise.resolve(storedById(predicate));
+          return Promise.resolve(storedById(predicate)).then(rows => {
+            onStoredResolved?.();
+            return rows;
+          });
         }
+        if ('cloudAgentSessionId' in fields) {
+          identitySelectCalls += 1;
+          return { limit: async () => cloudRows };
+        }
+        tokenSelectCalls += 1;
         followedWhere = predicate;
         const rows = [...followedRows];
         return Object.assign(rows, { limit: async (_count: number) => rows });
@@ -522,6 +538,7 @@ describe('buildGlanceableDeliveryForUser', () => {
         'createdAt',
         'prVerifiedAt',
         'prState',
+        'cloudAgentSessionId',
       ])
     );
     expect(query.params).toContain('ses_running');
@@ -551,5 +568,90 @@ describe('buildGlanceableDeliveryForUser', () => {
 
     expect(delivery.liveActivitySnapshot).toBe(delivery.response.snapshot);
     expect(delivery.sessionCards).toEqual([]);
+  });
+
+  it('uses one scoped batch for multiple followed permission identities', async () => {
+    const other: ActiveSession = {
+      id: 'ses_waiting_other',
+      status: 'permission',
+      title: 'Second followed approval',
+      connectionId: 'cloud-agent',
+      statusUpdatedAt: '2026-10-12T09:40:00.000Z',
+    };
+    const SECOND_CLOUD_SESSION = 'workspace_bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+    mockedListActiveSessions.mockResolvedValue({ sessions: [waiting, other] });
+    followedRows = [{ sessionId: 'ses_waiting' }, { sessionId: 'ses_waiting_other' }];
+    storedRows = [
+      { sessionId: 'ses_waiting', cloudAgentSessionId: CLOUD_SESSION },
+      { sessionId: 'ses_waiting_other', cloudAgentSessionId: SECOND_CLOUD_SESSION },
+    ];
+    cloudRows = [{ cloudAgentSessionId: CLOUD_SESSION }];
+    mockedReadApprovalKey.mockResolvedValue({ approvalKey: KEY, command: 'npm test' });
+
+    const delivery = await buildGlanceableDeliveryForUser({
+      userId: 'oauth/user-1',
+      organizationId: null,
+    });
+
+    expect(tokenSelectCalls).toBe(1);
+    expect(identitySelectCalls).toBe(1);
+    expect(storedSelectCalls).toBe(1);
+    expect(mockedReadApprovalKey).toHaveBeenCalledTimes(2);
+    expect(mockedReadApprovalKey).toHaveBeenCalledWith(
+      {
+        userId: 'oauth/user-1',
+        organizationId: null,
+        kiloSessionId: 'ses_waiting',
+        cloudAgentSessionId: CLOUD_SESSION,
+      },
+      undefined
+    );
+    expect(mockedReadApprovalKey).toHaveBeenCalledWith(
+      {
+        userId: 'oauth/user-1',
+        organizationId: null,
+        kiloSessionId: 'ses_waiting_other',
+        cloudAgentSessionId: SECOND_CLOUD_SESSION,
+      },
+      undefined
+    );
+    expect(delivery.sessionCards.map(card => card.row?.approvalKey)).toEqual([KEY, KEY]);
+  });
+
+  it('loads followed facts while the front approval is pending', async () => {
+    const workerReply = Promise.withResolvers<{
+      approvalKey: string | null;
+      command: string | null;
+    }>();
+    const workerStarted = Promise.withResolvers<void>();
+    mockedReadApprovalKey.mockImplementationOnce(async () => {
+      workerStarted.resolve();
+      return await workerReply.promise;
+    });
+    mockedListActiveSessions.mockResolvedValue({ sessions: [waiting] });
+    followedRows = [{ sessionId: 'ses_waiting' }];
+    storedRows = [{ sessionId: 'ses_waiting', cloudAgentSessionId: CLOUD_SESSION }];
+    cloudRows = [{ cloudAgentSessionId: CLOUD_SESSION }];
+    let storedCompleted = false;
+    onStoredResolved = () => {
+      storedCompleted = true;
+    };
+
+    const deliveryPromise = buildGlanceableDeliveryForUser({
+      userId: 'oauth/user-1',
+      organizationId: null,
+    });
+    try {
+      await workerStarted.promise;
+      for (let i = 0; i < 50 && !storedCompleted; i += 1) await Promise.resolve();
+      expect(storedCompleted).toBe(true);
+    } finally {
+      workerReply.resolve({ approvalKey: KEY, command: 'npm test' });
+    }
+    const delivery = await deliveryPromise;
+    expect(delivery.sessionCards[0]?.row).toMatchObject({
+      approvalKey: KEY,
+      permissionCommand: 'npm test',
+    });
   });
 });

@@ -1,12 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MirrorPayloadSchema, type MirrorPayload } from '@kilocode/auto-routing-contracts';
-import { UsageRecordRequestSchema } from '@kilocode/usage-contracts';
+import {
+  MAX_DECIDE_METADATA_LENGTH,
+  MirrorPayloadSchema,
+  type MirrorPayload,
+} from '@kilocode/auto-routing-contracts';
+import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
+import { toUsageRecordWireBody, UsageRecordRequestSchema } from '@kilocode/usage-contracts';
 import {
   buildClassifierUsage,
   recordClassifierUsage,
   writeClassifierUsage,
   type ClassifierUsageIdentity,
 } from './classifier-usage';
+import { stsBinding } from './test-support/sts-bundle';
 
 const payload: MirrorPayload = {
   userId: 'user-1',
@@ -35,7 +41,7 @@ const identity: ClassifierUsageIdentity = {
   classifierModel: 'test/classifier',
   contentHash: 'exact-content-hash',
   kind: 'sync',
-  requestStart: 'request-start-1',
+  requestStart: '1767225600123:10.5',
   requestedModel: 'kilo-auto/efficient',
 };
 const createdAt = '2026-01-01T00:00:00.000Z';
@@ -67,18 +73,39 @@ describe('classifier usage identity', () => {
     expect(UsageRecordRequestSchema.safeParse(first).success).toBe(true);
   });
 
+  it('is a UUIDv7 stamped with the request start milliseconds', async () => {
+    const usage = await buildClassifierUsage(payload, identity, costUsd, createdAt);
+    expect(usage.core.id).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+    );
+    expect(parseInt(usage.core.id.replace(/-/g, '').slice(0, 12), 16)).toBe(1767225600123);
+  });
+
+  it.each(['request-start-1', '', ':10', 'abc:10', '-5:10', '10'])(
+    'rejects a requestStart without leading epoch milliseconds: %j',
+    async requestStart => {
+      await expect(
+        buildClassifierUsage(payload, { ...identity, requestStart }, costUsd, createdAt)
+      ).rejects.toThrow('requestStart');
+    }
+  );
+
   it.each([
     { conversationKey: 'conversation-2' },
     { classifierModel: 'other/classifier' },
     { contentHash: 'other-exact-hash' },
     { kind: 'background' as const },
     { kind: 'speculative' as const },
-    { requestStart: 'request-start-2' },
+    { requestStart: '1767225600124:10.5' },
+    { requestStart: '1767225600123:11.5' },
   ])('separates calls when identity changes: %j', async change => {
     const first = await buildClassifierUsage(payload, identity, costUsd, createdAt);
     const other = await buildClassifierUsage(
       payload,
-      { ...identity, ...change },
+      {
+        ...identity,
+        ...change,
+      },
       costUsd,
       createdAt
     );
@@ -89,13 +116,19 @@ describe('classifier usage identity', () => {
     const efficientUsage = await buildClassifierUsage(payload, identity, costUsd, createdAt);
     const frontierUsage = await buildClassifierUsage(
       payload,
-      { ...identity, scope: 'frontier' },
+      {
+        ...identity,
+        scope: 'frontier',
+      },
       costUsd,
       createdAt
     );
     const customUsage = await buildClassifierUsage(
       payload,
-      { ...identity, scope: 'custom:router-1' },
+      {
+        ...identity,
+        scope: 'custom:router-1',
+      },
       costUsd,
       createdAt
     );
@@ -108,7 +141,11 @@ describe('classifier usage identity', () => {
   it('bills a custom router call under the custom router model ID', async () => {
     const usage = await buildClassifierUsage(
       payload,
-      { ...identity, scope: 'custom:router-1', requestedModel: 'kilo-auto/custom/org/team' },
+      {
+        ...identity,
+        scope: 'custom:router-1',
+        requestedModel: 'kilo-auto/custom/org/team',
+      },
       costUsd,
       createdAt
     );
@@ -138,8 +175,6 @@ describe('classifier usage identity', () => {
       streamed: false,
       has_tools: false,
       api_kind: payload.input.apiKind,
-      user_prompt_prefix: '',
-      system_prompt_prefix: '',
     });
     expect(usage.posthog_distinct_id).toBeNull();
     expect(JSON.stringify(usage)).not.toContain('private');
@@ -176,9 +211,84 @@ describe('classifier usage identity', () => {
       session_id: 'session1',
       machine_id: 'machine1',
       http_user_agent: 'client1',
-      user_prompt_prefix: null,
-      system_prompt_prefix: null,
     });
+  });
+
+  it('bounds oversized caller metadata after stripping NUL bytes', async () => {
+    const oversized = 'x'.repeat(MAX_DECIDE_METADATA_LENGTH + 100);
+    const usage = await buildClassifierUsage(
+      {
+        ...payload,
+        sessionId: `s\u0000${'s'.repeat(MAX_DECIDE_METADATA_LENGTH + 100)}`,
+        machineId: `m${oversized}`,
+        mode: `c${oversized}`,
+        userAgent: `u${oversized}`,
+      },
+      identity,
+      costUsd,
+      createdAt
+    );
+    const bounded = (prefix: string) =>
+      `${prefix}${oversized}`.slice(0, MAX_DECIDE_METADATA_LENGTH);
+    expect(usage.metadata.session_id).toBe('s'.repeat(MAX_DECIDE_METADATA_LENGTH));
+    expect(usage.metadata.machine_id).toBe(bounded('m'));
+    expect(usage.metadata.mode).toBe(bounded('c'));
+    expect(usage.metadata.http_user_agent).toBe(bounded('u'));
+    expect(UsageRecordRequestSchema.safeParse(usage).success).toBe(true);
+  });
+
+  it('copies the gateway product and the parent session onto the classifier row', async () => {
+    const parsed = MirrorPayloadSchema.parse({
+      ...payload,
+      feature: 'code-review',
+      parentSessionId: 'ses_parent',
+    });
+    const usage = await buildClassifierUsage(parsed, identity, costUsd, createdAt);
+    expect(usage.metadata).toMatchObject({
+      feature: 'code-review',
+      parent_session_id: 'ses_parent',
+      session_id: payload.sessionId,
+    });
+    // A classifier row never carries the answer's routing fields.
+    expect(usage.metadata).toMatchObject({
+      task_type: null,
+      classification_source: null,
+      routing_outcome: null,
+      picked_model: null,
+    });
+  });
+
+  it('leaves product and parent unknown for an older gateway or a malformed value', async () => {
+    const legacy = await buildClassifierUsage(payload, identity, costUsd, createdAt);
+    expect(legacy.metadata).toMatchObject({ feature: null, parent_session_id: null });
+
+    const parsed = MirrorPayloadSchema.parse({ ...payload, feature: '  ', parentSessionId: 7 });
+    expect(parsed.feature).toBeNull();
+    expect(parsed.parentSessionId).toBeNull();
+    const malformed = await buildClassifierUsage(parsed, identity, costUsd, createdAt);
+    expect(malformed.metadata).toMatchObject({ feature: null, parent_session_id: null });
+    expect(malformed.core.cost).toBe(13);
+  });
+
+  it.each([
+    ['an oversized feature', { feature: 'a'.repeat(65) }],
+    ['a feature outside the product-name alphabet', { feature: 'Code Review' }],
+    ['an oversized parent session', { parentSessionId: 's'.repeat(501) }],
+    ['a parent session with a lone surrogate', { parentSessionId: 'ses_\ud800' }],
+    ['a parent session with a NUL byte', { parentSessionId: 'ses_\u0000x' }],
+  ])('keeps the decision and the bill but drops %s', async (_, attribution) => {
+    // Parsing succeeds: the malformed key never rejects the decide payload.
+    const parsed = MirrorPayloadSchema.parse({ ...payload, ...attribution });
+    const usage = await buildClassifierUsage(parsed, identity, costUsd, createdAt);
+    expect(usage.metadata).toMatchObject({ feature: null, parent_session_id: null });
+    expect(usage.core.cost).toBe(13);
+  });
+
+  it('accepts a parent session at the gateway header bound', async () => {
+    const parentSessionId = 's'.repeat(500);
+    const parsed = MirrorPayloadSchema.parse({ ...payload, parentSessionId });
+    const usage = await buildClassifierUsage(parsed, identity, costUsd, createdAt);
+    expect(usage.metadata.parent_session_id).toBe(parentSessionId);
   });
 });
 
@@ -197,11 +307,14 @@ describe('classifier usage delivery', () => {
       await recordClassifierUsage(env, payload, { ...identity, kind }, costUsd, createdAt);
       const expected = await buildClassifierUsage(
         payload,
-        { ...identity, kind },
+        {
+          ...identity,
+          kind,
+        },
         costUsd,
         createdAt
       );
-      expect(record).toHaveBeenCalledExactlyOnceWith(expected);
+      expect(record).toHaveBeenCalledExactlyOnceWith(toUsageRecordWireBody(expected));
       expect(idFromName).toHaveBeenCalledExactlyOnceWith(`efficient:${identity.conversationKey}`);
     }
   );
@@ -218,7 +331,10 @@ describe('classifier usage delivery', () => {
     await recordClassifierUsage(
       env,
       payload,
-      { ...identity, scope: 'custom:router-1' },
+      {
+        ...identity,
+        scope: 'custom:router-1',
+      },
       costUsd,
       createdAt
     );
@@ -240,7 +356,10 @@ describe('classifier usage delivery', () => {
     await expect(
       recordClassifierUsage(
         env,
-        { ...payload, organizationId: 'private-invalid-org-id' },
+        {
+          ...payload,
+          organizationId: 'private-invalid-org-id',
+        },
         identity,
         costUsd,
         createdAt
@@ -256,7 +375,32 @@ describe('classifier usage delivery', () => {
     );
   });
 
-  it('posts the usage contract to the existing web writer using the internal secret', async () => {
+  it.each([
+    ['retryable', Object.assign(new Error('DO reset'), { retryable: true })],
+    [
+      'overloaded',
+      Object.assign(new Error('DO overloaded'), { retryable: true, overloaded: true }),
+    ],
+  ])('attempts the usage RPC once when it fails as %s', async (_, error) => {
+    const record = vi.fn(async () => {
+      throw error;
+    });
+    const get = vi.fn(() => ({ recordClassifierUsage: record }));
+    const env = {
+      AUTO_ROUTING_DECISION_CACHE: {
+        idFromName: (name: string) => name,
+        get,
+      },
+    } as unknown as Env;
+
+    await expect(recordClassifierUsage(env, payload, identity, costUsd, createdAt)).rejects.toBe(
+      error
+    );
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(record).toHaveBeenCalledTimes(1);
+  });
+
+  it('posts the usage contract with the internal secret outside production and the local stack', async () => {
     const usage = await buildClassifierUsage(payload, identity, costUsd, createdAt);
     fetchMock.mockResolvedValueOnce(
       Response.json({
@@ -266,21 +410,22 @@ describe('classifier usage delivery', () => {
     );
     const outcome = await writeClassifierUsage(
       {
-        KILO_WEB_API_BASE_URL: 'https://web.example.test' as Env['KILO_WEB_API_BASE_URL'],
-        INTERNAL_API_SECRET_PROD: { get: async () => 'test-internal-secret' } as SecretsStoreSecret,
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        KILO_WEB_API_BASE_URL: 'https://app.kilo.ai' as Env['KILO_WEB_API_BASE_URL'],
+        STS: stsBinding({ INTERNAL_API_SECRET: 'test-internal-secret' }),
       },
       usage
     );
     expect(outcome.kind).toBe('recorded');
     expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
-      'https://web.example.test/api/internal/usage/record',
+      'https://app.kilo.ai/api/internal/usage/record',
       expect.objectContaining({
         method: 'POST',
         headers: {
           'content-type': 'application/json',
           'x-internal-api-key': 'test-internal-secret',
         },
-        body: JSON.stringify(usage),
+        body: JSON.stringify(toUsageRecordWireBody(usage)),
       })
     );
   });
@@ -290,12 +435,122 @@ describe('classifier usage delivery', () => {
     await expect(
       writeClassifierUsage(
         {
-          KILO_WEB_API_BASE_URL: 'https://web.example.test' as Env['KILO_WEB_API_BASE_URL'],
-          INTERNAL_API_SECRET_PROD: {
-            get: async () => {
-              throw new Error('secrets unavailable');
-            },
-          } as SecretsStoreSecret,
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          KILO_WEB_API_BASE_URL: 'https://app.kilo.ai' as Env['KILO_WEB_API_BASE_URL'],
+          STS: stsBinding({}),
+        },
+        usage
+      )
+    ).resolves.toEqual({ kind: 'unavailable', reason: 'missing_config' });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('presents a web:usage.classifier.record STS token on the local stack, never the secret', async () => {
+    const usage = await buildClassifierUsage(payload, identity, costUsd, createdAt);
+    fetchMock.mockResolvedValueOnce(
+      Response.json({
+        status: 'recorded',
+        result: { usageId: usage.core.id, createdAt, newMicrodollarsUsed: 13 },
+      })
+    );
+    const readBundle = vi.fn();
+    const minted: unknown[] = [];
+    const outcome = await writeClassifierUsage(
+      {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        KILO_WEB_API_BASE_URL: 'https://app.kilo.ai' as Env['KILO_WEB_API_BASE_URL'],
+        STS_ISSUER: LOCAL_STS_ISSUER,
+        STS: {
+          getBundle: readBundle,
+          async mintTokens(request) {
+            minted.push(request);
+            return {
+              status: 'ok',
+              tokens: request.tokens.map(({ audience, scope }) => ({
+                status: 'issued',
+                audience,
+                scope,
+                token: 'sts-classifier-token',
+                jti: 'jti-classifier',
+                expiresAt: Math.floor(Date.now() / 1000) + 300,
+              })),
+            };
+          },
+        },
+      },
+      usage
+    );
+    expect(outcome.kind).toBe('recorded');
+    const headers = fetchMock.mock.calls[0]?.[1]?.headers;
+    expect(headers).toEqual({
+      'content-type': 'application/json',
+      authorization: 'Bearer sts-classifier-token',
+    });
+    expect(readBundle).not.toHaveBeenCalled();
+    expect(minted).toEqual([
+      {
+        tokens: [{ audience: 'web', scope: 'web:usage.classifier.record' }],
+      },
+    ]);
+  });
+
+  it('mints the classifier token in production', async () => {
+    const usage = await buildClassifierUsage(payload, identity, costUsd, createdAt);
+    fetchMock.mockResolvedValueOnce(
+      Response.json({
+        status: 'recorded',
+        result: { usageId: usage.core.id, createdAt, newMicrodollarsUsed: 13 },
+      })
+    );
+    const readBundle = vi.fn();
+    const minted: unknown[] = [];
+    const outcome = await writeClassifierUsage(
+      {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        KILO_WEB_API_BASE_URL: 'https://app.kilo.ai' as Env['KILO_WEB_API_BASE_URL'],
+        STS_ENVIRONMENT: 'production',
+        STS: {
+          getBundle: readBundle,
+          async mintTokens(request) {
+            minted.push(request);
+            return {
+              status: 'ok',
+              tokens: request.tokens.map(({ audience, scope }) => ({
+                status: 'issued',
+                audience,
+                scope,
+                token: 'sts-classifier-token',
+                jti: 'jti-classifier',
+                expiresAt: Math.floor(Date.now() / 1000) + 300,
+              })),
+            };
+          },
+        },
+      },
+      usage
+    );
+    expect(outcome.kind).toBe('recorded');
+    expect(fetchMock.mock.calls[0]?.[1]?.headers).toEqual({
+      'content-type': 'application/json',
+      authorization: 'Bearer sts-classifier-token',
+    });
+    expect(readBundle).not.toHaveBeenCalled();
+    expect(minted).toEqual([
+      {
+        tokens: [{ audience: 'web', scope: 'web:usage.classifier.record' }],
+      },
+    ]);
+  });
+
+  it('returns unavailable without a request when production has no STS binding', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const usage = await buildClassifierUsage(payload, identity, costUsd, createdAt);
+    await expect(
+      writeClassifierUsage(
+        {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          KILO_WEB_API_BASE_URL: 'https://app.kilo.ai' as Env['KILO_WEB_API_BASE_URL'],
+          STS_ENVIRONMENT: 'production',
         },
         usage
       )

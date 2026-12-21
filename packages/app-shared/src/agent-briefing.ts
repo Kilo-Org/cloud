@@ -1,24 +1,55 @@
+import {
+  characterCut,
+  sessionLiveChangesSchema,
+  sessionLiveFailureSchema,
+  sessionLivePlanSchema,
+} from '@kilocode/session-ingest-contracts/session-live-summary';
 import { z } from 'zod';
+import { isCredentialKeyName, splitCredentialKeyTokens } from './credential-keys';
 
 export const BRIEFING_MAX_SESSIONS = 32;
 export const BRIEFING_MAX_SOURCES = 256;
 export const BRIEFING_MAX_SOURCES_PER_SESSION = 32;
+// The schema's character cap for a title. `z.string().max(...)` counts UTF-16 code
+// units, so this bound is a code-unit count rather than a byte one. The byte cut is
+// the constant below.
 export const BRIEFING_MAX_TITLE_LENGTH = 160;
-export const BRIEFING_FALLBACK_TITLE = 'Agent session';
+// The title's UTF-8 byte budget for screening. It derives from the schema's character
+// bound: a screened title is later validated against that bound, so the byte cut must
+// never be the looser of the two.
+export const BRIEFING_MAX_TITLE_BYTES = BRIEFING_MAX_TITLE_LENGTH;
 export const BRIEFING_MAX_URL_LENGTH = 2048;
 export const BRIEFING_MAX_EXCERPT_BYTES = 1024;
 export const BRIEFING_MAX_SNAPSHOT_BYTES = 48 * 1024;
+
+/**
+ * An amount of money in microdollars, one millionth of a US dollar. Every producer of these
+ * fields sums a bigint cost column or rounds with `Math.ceil`, so a fraction is not a value
+ * this contract can receive.
+ */
+const microdollarsSchema = z.number().int();
+/** A duration in whole seconds. */
+const secondsSchema = z.number().int();
 
 export const briefingContextSchema = z.object({
   id: z.string(),
   organizationId: z.string().nullable(),
   name: z.string(),
 });
+/**
+ * The structured session facts a captured artifact carries. Each member is absent
+ * when capture did not observe it, so a client renders only what exists.
+ */
+export const briefingSourceMetadataSchema = z.object({
+  plan: sessionLivePlanSchema.optional(),
+  changes: sessionLiveChangesSchema.optional(),
+  failure: sessionLiveFailureSchema.optional(),
+});
 export const briefingSourceSchema = z.object({
   id: z.string(),
   sessionId: z.string(),
   kind: z.enum(['activity', 'pull_request', 'blocker', 'artifact']),
-  title: z.string().max(BRIEFING_MAX_TITLE_LENGTH),
+  title: z.string().max(BRIEFING_MAX_TITLE_LENGTH).optional(),
   url: z.string().max(BRIEFING_MAX_URL_LENGTH),
   occurredAt: z.string().datetime(),
   excerpt: z
@@ -28,6 +59,7 @@ export const briefingSourceSchema = z.object({
       'Excerpt exceeds UTF-8 byte limit'
     )
     .optional(),
+  metadata: briefingSourceMetadataSchema.optional(),
 });
 export const briefingSummaryErrorSchema = z.enum([
   'model_pricing_unavailable',
@@ -40,15 +72,16 @@ export const briefingSummaryErrorSchema = z.enum([
   'gateway_declined',
   'invalid_summary',
   'time_limit',
+  'not_admitted',
   'generation_failed',
 ]);
 export const briefingSummarySchema = z.object({
   status: z.enum(['disabled', 'pending', 'running', 'ready', 'failed', 'unavailable']),
   text: z.string().nullable(),
   model: z.string().nullable(),
-  costMicrodollars: z.number(),
+  costMicrodollars: microdollarsSchema,
   chargeStatus: z.enum(['pending', 'settled']),
-  estimatedCostMicrodollars: z.number().nullable(),
+  estimatedCostMicrodollars: microdollarsSchema.nullable(),
   startedAt: z.string().datetime().nullable(),
   finishedAt: z.string().datetime().nullable(),
   error: briefingSummaryErrorSchema.nullable(),
@@ -84,7 +117,7 @@ export const briefingReportSchema = z.object({
     .array(
       z.object({
         sessionId: z.string(),
-        title: z.string().max(BRIEFING_MAX_TITLE_LENGTH),
+        title: z.string().max(BRIEFING_MAX_TITLE_LENGTH).optional(),
         url: z.string().max(BRIEFING_MAX_URL_LENGTH),
         status: z.string().nullable(),
         sources: z.array(briefingSourceSchema).max(BRIEFING_MAX_SOURCES_PER_SESSION),
@@ -97,9 +130,9 @@ export const briefingReportSchema = z.object({
 });
 export const briefingEstimateSchema = z.object({
   model: z.string(),
-  estimatedCostMicrodollars: z.number(),
-  maximumCostMicrodollars: z.number(),
-  maxDurationSeconds: z.number(),
+  estimatedCostMicrodollars: microdollarsSchema,
+  maximumCostMicrodollars: microdollarsSchema,
+  maxDurationSeconds: secondsSchema,
   estimateToken: z.string(),
   canGenerate: z.boolean(),
   unavailableReason: briefingSummaryErrorSchema.nullable(),
@@ -108,8 +141,8 @@ export const briefingContextPreferencesSchema = z.object({
   context: briefingContextSchema,
   enabled: z.boolean(),
   model: z.string(),
-  maxDurationSeconds: z.number().int(),
-  maxSpendMicrodollars: z.number().int(),
+  maxDurationSeconds: secondsSchema,
+  maxSpendMicrodollars: microdollarsSchema,
 });
 export const briefingPreferencesSchema = z.object({
   timezone: z.string(),
@@ -123,6 +156,7 @@ export const briefingPreferencesSchema = z.object({
 });
 export type BriefingContext = z.infer<typeof briefingContextSchema>;
 export type BriefingSource = z.infer<typeof briefingSourceSchema>;
+export type BriefingSourceMetadata = z.infer<typeof briefingSourceMetadataSchema>;
 export type BriefingSummary = z.infer<typeof briefingSummarySchema>;
 export type BriefingScorecard = z.infer<typeof briefingScorecardSchema>;
 export type BriefingCoverage = z.infer<typeof briefingCoverageSchema>;
@@ -149,77 +183,6 @@ export function isBriefingVisible(report: BriefingReport, now = Date.now()): boo
     briefingHasActivity(report.scorecard)
   );
 }
-// A key name is a credential key when one of its tokens is a credential word, or
-// when a credential word inside a token is preceded immediately by a qualifier.
-// Tokens split at separators, digits, and camelCase humps, so ordinary words that
-// merely contain those letters stay intact. This policy matches
-// packages/auto-routing-contracts/src/normalize.ts, which screens provider-hint
-// keys the same way; it is repeated here because this package is bundled into the
-// mobile app and must not depend on the server routing package.
-const CREDENTIAL_KEY_WORDS = [
-  'apikey',
-  'authorization',
-  'cookie',
-  'credential',
-  'key',
-  'keyid',
-  'pass',
-  'passkey',
-  'passphrase',
-  'passwd',
-  'password',
-  'pwd',
-  'secret',
-  'token',
-];
-// A credential word that ends the token still names a credential when a product or
-// vendor prefix precedes it (`mysqlpassword`, `mytoken`); generic words are excluded
-// so `turnkey`, `monkey` and `hockey` stay ordinary.
-const CREDENTIAL_SUFFIX_WORDS = [
-  'apikey',
-  'credential',
-  'passphrase',
-  'passwd',
-  'password',
-  'pwd',
-  'secret',
-  'token',
-];
-// A vendor name joined directly to a short password word (`dbpass`, `pgpass`,
-// `mongopass`) is a credential key only when the vendor is listed here, because a
-// broader rule would also classify ordinary words that end in `pass`, such as
-// `compass`. The list holds the products whose clients ship such a key name.
-const CREDENTIAL_KEY_QUALIFIERS = [
-  'access',
-  'account',
-  'api',
-  'app',
-  'auth',
-  'client',
-  'db',
-  'encryption',
-  'master',
-  'mongo',
-  'mssql',
-  'mysql',
-  'oracle',
-  'pg',
-  'postgres',
-  'postgresql',
-  'private',
-  'public',
-  'redis',
-  'root',
-  'secret',
-  'service',
-  'session',
-  'signing',
-  'sql',
-  'subscription',
-];
-const CREDENTIAL_QUALIFIER_WINDOW = Math.max(
-  ...CREDENTIAL_KEY_QUALIFIERS.map(qualifier => qualifier.length)
-);
 const PRIVATE_KEY_BLOCK = /-----BEGIN[^-]*PRIVATE KEY-----[\s\S]*?-----END[^-]*PRIVATE KEY-----/g;
 const BEARER_VALUE = /\bbearer\s+[^\s,;"}]+/gi;
 // A key name and its assignment separator. Key names are scanned on their own, apart
@@ -294,35 +257,6 @@ const RESIDUAL_OPAQUE_TOKEN = new RegExp(
     String.raw`)$`
 );
 
-function splitCredentialKeyTokens(key: string): string[] {
-  return key
-    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
-    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
-    .toLowerCase()
-    .split(/[^a-z]+/)
-    .filter(token => token.length > 0);
-}
-
-function isCredentialToken(token: string): boolean {
-  const singular = token.endsWith('s') ? token.slice(0, -1) : token;
-  if (CREDENTIAL_KEY_WORDS.some(word => word === token || word === singular)) return true;
-  for (const word of CREDENTIAL_KEY_WORDS) {
-    for (let index = token.indexOf(word); index !== -1; index = token.indexOf(word, index + 1)) {
-      if (CREDENTIAL_SUFFIX_WORDS.includes(word) && index + word.length === token.length)
-        return true;
-      // A qualifier counts only when it ends immediately before the occurrence, so
-      // the scan before each occurrence never needs more than the longest qualifier.
-      const window = token.slice(Math.max(0, index - CREDENTIAL_QUALIFIER_WINDOW), index);
-      if (CREDENTIAL_KEY_QUALIFIERS.some(qualifier => window.endsWith(qualifier))) return true;
-    }
-  }
-  return false;
-}
-
-function isCredentialKeyName(key: string): boolean {
-  return splitCredentialKeyTokens(key).some(isCredentialToken);
-}
-
 /**
  * The value that screening replaces for a credential key at `from`. An authorization
  * header carries an authentication scheme and its payload as one value, so it may
@@ -336,9 +270,29 @@ function credentialValue(name: string, text: string, from: number): string | und
 }
 
 /**
+ * Every credential assignment in the text, in ascending order: the key's start, the
+ * position its value begins at, and the value itself, which is absent when nothing
+ * resolvable follows the key. Detection and replacement both consume this one walk, so
+ * the definition of a credential site exists once.
+ */
+function credentialAssignmentSites(
+  text: string
+): Array<{ start: number; valueStart: number; value: string | undefined }> {
+  const sites: Array<{ start: number; valueStart: number; value: string | undefined }> = [];
+  for (const match of text.matchAll(CREDENTIAL_KEY)) {
+    const name = match[1];
+    if (!name || !isCredentialKeyName(name)) continue;
+    const start = match.index ?? 0;
+    const valueStart = start + match[0].length;
+    sites.push({ start, valueStart, value: credentialValue(name, text, valueStart) });
+  }
+  return sites;
+}
+
+/**
  * Every credential flag in the text, with the position and text of the value it carries.
  * A flag that does not name a credential is not consumed, so a credential flag that
- * follows it is examined on its own.
+ * follows it is examined on its own. A site is never a redaction placeholder.
  */
 function credentialFlagSites(text: string): Array<{ valueStart: number; value: string }> {
   const pattern = new RegExp(CREDENTIAL_FLAG_SOURCE, 'g');
@@ -352,7 +306,9 @@ function credentialFlagSites(text: string): Array<{ valueStart: number; value: s
     const value = match[4] ?? '';
     const valueStart = match.index + match[0].length - value.length;
     searchFrom = Math.max(valueStart - 1, match.index + 1);
-    if (isCredentialKeyName(flag.replace(/^-+/, ''))) sites.push({ valueStart, value });
+    if (!isCredentialKeyName(flag.replace(/^-+/, ''))) continue;
+    if (REDACTION_PLACEHOLDER.test(value)) continue;
+    sites.push({ valueStart, value });
   }
 }
 
@@ -367,17 +323,12 @@ function briefingExcerptCarriesCredential(text: string): boolean {
   };
   const isOpaque = (tail: string): boolean =>
     RESIDUAL_OPAQUE_TOKEN.test((tail.split(/\s+/)[0] ?? '').split('=')[0] ?? '');
-  for (const match of text.matchAll(CREDENTIAL_KEY)) {
-    const name = match[1];
-    if (!name || !isCredentialKeyName(name)) continue;
-    const valueStart = (match.index ?? 0) + match[0].length;
-    const value = credentialValue(name, text, valueStart);
+  for (const { valueStart, value } of credentialAssignmentSites(text)) {
     const tail = tailAfter(valueStart + (value?.length ?? 0));
     if (tail === undefined) continue;
     if (value === undefined || isOpaque(tail)) return true;
   }
   for (const { valueStart, value } of credentialFlagSites(text)) {
-    if (REDACTION_PLACEHOLDER.test(value)) continue;
     const tail = tailAfter(valueStart + value.length);
     if (tail !== undefined && isOpaque(tail)) return true;
   }
@@ -405,7 +356,6 @@ function replaceSpans(
 function redactCredentialFlags(text: string): string {
   const spans: Array<{ start: number; length: number }> = [];
   for (const { valueStart, value } of credentialFlagSites(text)) {
-    if (REDACTION_PLACEHOLDER.test(value)) continue;
     spans.push({ start: valueStart, length: value.length });
   }
   return replaceSpans(text, spans);
@@ -414,14 +364,9 @@ function redactCredentialFlags(text: string): string {
 /** Replaces the value of every credential assignment. */
 function redactCredentialAssignments(text: string): string {
   const spans: Array<{ start: number; length: number }> = [];
-  for (const key of text.matchAll(CREDENTIAL_KEY)) {
-    const name = key[1];
-    if (!name || !isCredentialKeyName(name)) continue;
-    const start = key.index ?? 0;
-    const valueStart = start + key[0].length;
-    const assigned = credentialValue(name, text, valueStart);
-    if (!assigned || REDACTION_PLACEHOLDER.test(assigned)) continue;
-    spans.push({ start, length: valueStart + assigned.length - start });
+  for (const { start, valueStart, value } of credentialAssignmentSites(text)) {
+    if (!value || REDACTION_PLACEHOLDER.test(value)) continue;
+    spans.push({ start, length: valueStart + value.length - start });
   }
   return replaceSpans(text, spans);
 }
@@ -455,11 +400,16 @@ export function redactBriefingExcerptOrDrop(
 }
 
 /**
- * A title for a session or a source. The report schema requires one, so a title that
- * screening cannot clear becomes a neutral fallback.
+ * A title for a session or a source. When screening cannot clear a title, or the
+ * UTF-8 cut leaves nothing, the title is absent, and the client shows the row's
+ * kind label instead of a server-composed one.
  */
-export function redactBriefingTitle(value: string, maxBytes = BRIEFING_MAX_TITLE_LENGTH): string {
-  return redactBriefingExcerptOrDrop(value, maxBytes) ?? BRIEFING_FALLBACK_TITLE;
+export function redactBriefingTitle(
+  value: string,
+  maxBytes = BRIEFING_MAX_TITLE_BYTES
+): string | undefined {
+  const title = redactBriefingExcerptOrDrop(value, maxBytes);
+  return title === undefined || title === '' ? undefined : title;
 }
 
 export function truncateBriefingUtf8(value: string, maxBytes: number): string {
@@ -467,6 +417,14 @@ export function truncateBriefingUtf8(value: string, maxBytes: number): string {
   return end === value.length ? value : value.slice(0, end);
 }
 
+/**
+ * The end of the longest prefix of `value` that fits in `maxBytes` UTF-8 bytes,
+ * on a character boundary. The byte walk counts every code point exactly, so the
+ * byte-feasible end may fall inside one character: a joiner sequence, a flag, a
+ * skin-tone or keycap modifier, or a combining mark. The cut then backs up to the
+ * character boundary at or before that end, so a capped excerpt never ends inside
+ * a drawn character. A value that fits entirely keeps its own length.
+ */
 function briefingUtf8End(value: string, maxBytes: number): number {
   let bytes = 0;
   let end = 0;
@@ -479,5 +437,5 @@ function briefingUtf8End(value: string, maxBytes: number): number {
     bytes += width;
     end += pair ? 2 : 1;
   }
-  return end;
+  return end === value.length ? end : characterCut(value, end);
 }

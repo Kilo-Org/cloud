@@ -12,7 +12,7 @@ import { useTRPC } from '@/lib/trpc/utils';
 import { useQuery } from '@tanstack/react-query';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { AlertTriangle } from 'lucide-react';
-import { useRoleTesting } from '@/contexts/RoleTestingContext';
+import { useEffectiveOrganizationRole } from '@/components/organizations/OrganizationContextWrapper';
 import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
 
 type Props = {
@@ -26,11 +26,8 @@ export function AuditLogsPage({ organizationId, role }: Props) {
   const { filters, setFilter, clearFilters } = useAuditLogsFilters({
     onFiltersChange: pagination.reset,
   });
-  const { assumedRole } = useRoleTesting();
+  const { userRole: currentRole } = useEffectiveOrganizationRole(role);
   const { data: organizationData } = useOrganizationWithMembers(organizationId);
-
-  // Use assumed role if available, otherwise use actual role
-  const currentRole = assumedRole === 'KILO ADMIN' ? 'owner' : assumedRole || role;
 
   // Check if user can view audit logs based on role testing and organization settings
   const canViewAuditLogs = currentRole === 'owner' && organizationData?.plan === 'enterprise';

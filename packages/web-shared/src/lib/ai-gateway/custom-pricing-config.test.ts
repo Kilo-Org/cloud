@@ -3,21 +3,11 @@ import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { ai_gateway_config } from '@kilocode/db/schema';
 import { CustomPricingConfigSchema, type CustomPricingConfig } from '@kilocode/db/schema-types';
 import { EMPTY_CUSTOM_PRICING_CONFIG } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing.constants';
-import { TEST_CUSTOM_PRICING_CONFIG } from '@kilocode/web-shared/tests/helpers/custom-pricing.helper';
 import { readCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
 
-const tier = (start_context_length: number) => ({
-  start_context_length,
-  pricing: {
-    prompt_per_million: 1,
-    completion_per_million: 2,
-    input_cache_read_per_million: 0.1,
-    input_cache_write_per_million: null,
-  },
-});
-
 const config: CustomPricingConfig = {
-  models: [{ model: 'vendor/model-a', discountPercentage: 25, pricing: [tier(0), tier(200_000)] }],
+  free_models: ['vendor/model-a', 'vendor/model-b:free'],
+  expensive_models: ['vendor/model-pro'],
 };
 
 describe('readCustomPricingConfig', () => {
@@ -25,11 +15,11 @@ describe('readCustomPricingConfig', () => {
     await cleanupDbForTest();
   });
 
-  test('returns no custom pricing when no config row exists', async () => {
+  test('returns the empty config when no config row exists', async () => {
     expect(await readCustomPricingConfig()).toBe(EMPTY_CUSTOM_PRICING_CONFIG);
   });
 
-  test('returns no custom pricing when the column is null', async () => {
+  test('returns the empty config when the column is null', async () => {
     await db.insert(ai_gateway_config).values({ preferred_models: { models: ['provider/a'] } });
     expect(await readCustomPricingConfig()).toBe(EMPTY_CUSTOM_PRICING_CONFIG);
   });
@@ -39,57 +29,40 @@ describe('readCustomPricingConfig', () => {
     expect(await readCustomPricingConfig()).toEqual(config);
   });
 
-  test('reads a stored empty config as no custom pricing', async () => {
-    await db.insert(ai_gateway_config).values({ custom_pricing: { models: [] } });
-    expect(await readCustomPricingConfig()).toEqual({ models: [] });
+  test('reads a stored empty config as no free models', async () => {
+    await db
+      .insert(ai_gateway_config)
+      .values({ custom_pricing: { free_models: [], expensive_models: [] } });
+    expect(await readCustomPricingConfig()).toEqual(EMPTY_CUSTOM_PRICING_CONFIG);
   });
 
   test('throws on an invalid stored config', async () => {
     await db.insert(ai_gateway_config).values({
-      custom_pricing: { models: [{ model: 'vendor/model-a', pricing: [tier(5)] }] },
+      custom_pricing: { free_models: ['vendor/model-a', 'vendor/model-a'], expensive_models: [] },
     });
     await expect(readCustomPricingConfig()).rejects.toThrow();
   });
 });
 
 describe('CustomPricingConfigSchema', () => {
-  test('accepts the test fixture', () => {
-    expect(CustomPricingConfigSchema.parse(TEST_CUSTOM_PRICING_CONFIG)).toEqual(
-      TEST_CUSTOM_PRICING_CONFIG
-    );
+  test('accepts lists of free and expensive models', () => {
+    expect(CustomPricingConfigSchema.parse(config)).toEqual(config);
+  });
+
+  test('defaults a missing expensive model list to empty', () => {
+    expect(CustomPricingConfigSchema.parse({ free_models: ['a/b'] })).toEqual({
+      free_models: ['a/b'],
+      expensive_models: [],
+    });
   });
 
   test.each([
-    ['a first tier that does not start at 0', { models: [{ model: 'a/b', pricing: [tier(1)] }] }],
-    [
-      'tiers that are not ascending',
-      { models: [{ model: 'a/b', pricing: [tier(0), tier(10), tier(10)] }] },
-    ],
-    [
-      'duplicate models',
-      {
-        models: [
-          { model: 'a/b', pricing: [tier(0)] },
-          { model: 'a/b', pricing: [tier(0)] },
-        ],
-      },
-    ],
-    [
-      'a negative price',
-      {
-        models: [
-          {
-            model: 'a/b',
-            pricing: [{ ...tier(0), pricing: { ...tier(0).pricing, prompt_per_million: -1 } }],
-          },
-        ],
-      },
-    ],
-    [
-      'a discount above 100%',
-      { models: [{ model: 'a/b', discountPercentage: 101, pricing: [tier(0)] }] },
-    ],
-    ['an uppercase model ID', { models: [{ model: 'A/B', pricing: [tier(0)] }] }],
+    ['duplicate models', { free_models: ['a/b', 'a/b'] }],
+    ['an uppercase model ID', { free_models: ['A/B'] }],
+    ['a latest alias', { free_models: ['~vendor/model-latest'] }],
+    ['duplicate expensive models', { expensive_models: ['a/b', 'a/b'] }],
+    ['an uppercase expensive model ID', { expensive_models: ['A/B'] }],
+    ['an expensive latest alias', { expensive_models: ['~vendor/model-latest'] }],
   ])('rejects %s', (_label, value) => {
     expect(CustomPricingConfigSchema.safeParse(value).success).toBe(false);
   });

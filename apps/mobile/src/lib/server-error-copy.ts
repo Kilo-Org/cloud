@@ -6,28 +6,39 @@
 // sentences, matched whole; anything unrecognized falls back to the localized
 // generic line, and a raw server sentence never reaches a screen.
 
-import { REVIEW_MEMORY_CHANGE_REQUEST_ERROR_COPY } from '@kilocode/app-shared/code-review';
+import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
+import {
+  REVIEW_MEMORY_CHANGE_REQUEST_ERROR_COPY,
+  SELECTED_MODEL_UNAVAILABLE_MESSAGE,
+} from '@kilocode/app-shared/code-review';
+import {
+  SLACK_DISCONNECT_NEEDS_SUPPORT_MESSAGE,
+  SLACK_DISCONNECT_UNCONFIRMED_MESSAGE,
+} from '@kilocode/app-shared/integrations-errors';
 import { ORGANIZATION_INVITE_SEAT_LIMIT_REACHED } from '@kilocode/app-shared/organizations';
 
 import { i18n } from '@/i18n';
+import { type TrialRefusalBillingStep, trialRefusalCopyKey } from '@/lib/trial-refusal-copy';
 import { readTrpcErrorField } from '@/lib/trpc-error';
 
 /** The server's denial message for an organization the caller cannot use. */
 const ORGANIZATION_ACCESS_MESSAGE = 'You do not have access to this organization';
 
-/** The worker's unavailable-model rejection, mapped to the model picker copy. */
-const MODEL_UNAVAILABLE_MESSAGE = 'Selected model is not available for this cloud agent session';
-
 /**
  * The organization subscription gate (`requireActiveSubscriptionOrTrial` in
  * `packages/web-shared`): the trial passed its enforcement window and no seat
- * subscription replaced it, so every organization mutation is refused.
+ * subscription replaced it, so every organization mutation is refused. The
+ * sentence is shared with Cloud Agent automation's admission refusal, which
+ * refuses a run for the same state.
  */
-export const ORGANIZATION_TRIAL_EXPIRED_MESSAGE = 'Organization trial has expired.';
+export { ORGANIZATION_TRIAL_EXPIRED_MESSAGE };
 
 /** `organizations.members.invite`: the address already belongs to a member. */
 export const ORGANIZATION_MEMBER_EXISTS_MESSAGE =
   'This user is already a member of this organization';
+
+/** `organizations.members.invite`: the organization row is deleted or never existed. */
+const ORGANIZATION_MISSING_MESSAGE = 'This organization is no longer available';
 
 /** `organizations.members.invite`: an invitation for the address is outstanding. */
 export const ORGANIZATION_PENDING_INVITATION_MESSAGE =
@@ -52,20 +63,39 @@ const ORGANIZATION_INVITE_NOT_RESENDABLE_MESSAGE = 'This invitation can no longe
 const ORGANIZATION_INVITE_MISSING_MESSAGE = 'Invitation not found';
 
 /**
+ * `cloudAgentNext.prepareSession` clone rejections that mean the copy was
+ * interrupted rather than the form being wrong: the source transcript changed
+ * while it was read, or the copy's own staging failed. Both carry the stable
+ * code as the message, and both clear on another attempt.
+ */
+const CLONE_SOURCE_CHANGED_MESSAGE = 'source_digest_changed';
+const CLONE_STAGING_FAILED_MESSAGE = 'clone_setup_failed';
+
+/**
  * The i18n key for a server sentence the app explains, or `undefined` when it
  * has none. A `switch` keeps the mapping exhaustive and typo-free without an
  * open string dictionary.
+ *
+ * `canManageBilling` and `billingStep` reach the one sentence whose explanation
+ * depends on the reader: the trial refusal offers the plan step to a role that
+ * can take it when the surface pairs one with the copy, names the destination
+ * when the surface cannot render the step, and names the owner who can to
+ * everyone else.
  */
-function copyKeyFor(message: string): string | undefined {
+function copyKeyFor(
+  message: string,
+  canManageBilling: boolean,
+  billingStep: TrialRefusalBillingStep
+): string | undefined {
   switch (message) {
     case ORGANIZATION_ACCESS_MESSAGE: {
       return 'agentChat.newSession.checkOrganizationAccess';
     }
-    case MODEL_UNAVAILABLE_MESSAGE: {
+    case SELECTED_MODEL_UNAVAILABLE_MESSAGE: {
       return 'agentChat.session.modelUnavailable';
     }
     case ORGANIZATION_TRIAL_EXPIRED_MESSAGE: {
-      return 'common.organizationTrialEnded';
+      return trialRefusalCopyKey(canManageBilling, billingStep);
     }
     case ORGANIZATION_MEMBER_EXISTS_MESSAGE: {
       return 'organization.inviteMember.alreadyMember';
@@ -75,6 +105,9 @@ function copyKeyFor(message: string): string | undefined {
     }
     case ORGANIZATION_PENDING_INVITATION_MESSAGE: {
       return 'organization.inviteMember.pendingInvitation';
+    }
+    case ORGANIZATION_MISSING_MESSAGE: {
+      return 'organization.inviteMember.organizationUnavailable';
     }
     case ORGANIZATION_SELF_ROLE_MESSAGE: {
       return 'organization.members.ownRoleChange';
@@ -93,6 +126,22 @@ function copyKeyFor(message: string): string | undefined {
     }
     case ORGANIZATION_INVITE_MISSING_MESSAGE: {
       return 'queryError.notFoundDescription';
+    }
+    case CLONE_SOURCE_CHANGED_MESSAGE:
+    case CLONE_STAGING_FAILED_MESSAGE: {
+      // The source session is still being written to, or the copy's staging
+      // failed: the same clone can be started again once it settles.
+      return 'agentChat.session.cloneFailedRetry';
+    }
+    case SLACK_DISCONNECT_UNCONFIRMED_MESSAGE: {
+      // Slack did not answer, so the row and its credential are kept: the same
+      // Disconnect action can be retried once Slack responds.
+      return 'integrations.disconnectRetry';
+    }
+    case SLACK_DISCONNECT_NEEDS_SUPPORT_MESSAGE: {
+      // The connection cannot be read, so the screen names the support step
+      // instead of a retry.
+      return 'integrations.disconnectNeedsSupport';
     }
     case REVIEW_MEMORY_CHANGE_REQUEST_ERROR_COPY.proposal_not_found: {
       return 'queryError.notFoundDescription';
@@ -131,18 +180,38 @@ function copyKeyFor(message: string): string | undefined {
  * none. Surfaces that persist a failure (or re-translate it after a language
  * change) keep the key; everything that renders once reads
  * `knownServerErrorMessage`.
+ *
+ * `canManageBilling` and `billingStep` select the reader's copy for the trial
+ * refusal; every other sentence has one explanation and ignores them.
  */
-export function knownServerErrorCopyKey(error: unknown): string | null {
+export function knownServerErrorCopyKey(
+  error: unknown,
+  canManageBilling = false,
+  billingStep: TrialRefusalBillingStep = 'offered'
+): string | null {
   const message = readTrpcErrorField(error, 'message');
-  return message == null ? null : (copyKeyFor(message) ?? null);
+  return message == null ? null : (copyKeyFor(message, canManageBilling, billingStep) ?? null);
+}
+
+/**
+ * Whether this rejection is the organization subscription gate's trial
+ * refusal. A surface that shows the refusal to a reader who can change the plan
+ * adds the billing step beside it; every other failure keeps its own recovery.
+ */
+export function isTrialExpiredRefusal(error: unknown): boolean {
+  return readTrpcErrorField(error, 'message') === ORGANIZATION_TRIAL_EXPIRED_MESSAGE;
 }
 
 /**
  * The localized copy for a server rejection the app knows how to explain, or
  * `null` when it carries no explanation of its own.
  */
-export function knownServerErrorMessage(error: unknown): string | null {
-  const key = knownServerErrorCopyKey(error);
+export function knownServerErrorMessage(
+  error: unknown,
+  canManageBilling = false,
+  billingStep: TrialRefusalBillingStep = 'offered'
+): string | null {
+  const key = knownServerErrorCopyKey(error, canManageBilling, billingStep);
   return key == null ? null : i18n.t(key);
 }
 
@@ -151,6 +220,13 @@ export function knownServerErrorMessage(error: unknown): string | null {
  * server sentence gets its own explanation, everything else the generic line.
  * Organization surfaces call this instead of reading `error.message`.
  */
-export function organizationErrorMessage(error: unknown): string {
-  return knownServerErrorMessage(error) ?? i18n.t('common.somethingWentWrong');
+export function organizationErrorMessage(
+  error: unknown,
+  canManageBilling = false,
+  billingStep: TrialRefusalBillingStep = 'offered'
+): string {
+  return (
+    knownServerErrorMessage(error, canManageBilling, billingStep) ??
+    i18n.t('common.somethingWentWrong')
+  );
 }

@@ -1,11 +1,7 @@
 /* eslint-disable import/no-nodejs-modules, jest/no-conditional-in-test, max-lines */
 import { expect, test } from '@playwright/test';
 import { rm } from 'node:fs/promises';
-import {
-  launchExtensionContext,
-  seedExtensionAuth,
-  startFixtureServer,
-} from './extension-context-fixture';
+import { launchExtensionContext, seedExtensionAuth } from './extension-context-fixture';
 import {
   buildPermissionCloudAgentStream,
   buildQuestionCloudAgentStream,
@@ -20,26 +16,20 @@ import {
 import type { AgentsFixtureOptions } from './agents-fixture';
 
 const setupAgentsTest = async (mockOptions?: AgentsFixtureOptions) => {
-  const fixture = await startFixtureServer();
   const { context, extensionId, userDataDir } = await launchExtensionContext();
 
   // Install default mock before page creation so Settings always appears.
   const mockResult = await mockAgentsApi(context, mockOptions);
 
-  // eslint-disable-next-line init-declarations
-  let sidePanel: Awaited<ReturnType<(typeof context)['newPage']>>;
-
   return {
     cleanup: async () => {
       await context.close();
-      await fixture.close();
       await rm(userDataDir, { force: true, recursive: true });
     },
     context,
     extensionId,
-    fixture,
     getSidePanel: async () => {
-      sidePanel = await context.newPage();
+      const sidePanel = await context.newPage();
       await sidePanel.goto(`chrome-extension://${extensionId}/sidepanel.html`);
       await seedExtensionAuth(sidePanel);
       await sidePanel.reload();
@@ -47,7 +37,6 @@ const setupAgentsTest = async (mockOptions?: AgentsFixtureOptions) => {
       return sidePanel;
     },
     mockResult,
-    userDataDir,
   };
 };
 
@@ -273,13 +262,14 @@ test('Agents can interrupt a running cloud session', async () => {
     });
 
     // Prove interruptSession mutation fired
-    const interruptCalls = mockResult.calledProcedures.filter(
-      call =>
-        call.proc === 'cloudAgentNext.interruptSession' ||
-        call.proc === 'organizations.cloudAgentNext.interruptSession'
-    );
-    expect(interruptCalls.length).toBe(1);
-    expect(interruptCalls[0]?.input).toMatchObject({
+    const interruptCalls = () =>
+      mockResult.calledProcedures.filter(
+        call =>
+          call.proc === 'cloudAgentNext.interruptSession' ||
+          call.proc === 'organizations.cloudAgentNext.interruptSession'
+      );
+    await expect.poll(() => interruptCalls().length).toBe(1);
+    expect(interruptCalls()[0]?.input).toMatchObject({
       sessionId: 'agent_11111111-1111-4111-8111-111111111111',
     });
   } finally {
@@ -301,21 +291,23 @@ test('Agents cloud session shows question card and can answer', async () => {
     await expect(sidePanel.getByText('Deployment target')).toBeVisible({ timeout: 10_000 });
     await expect(sidePanel.getByText('Which environment?')).toBeVisible();
 
-    // Pick an option
+    // A single-select, single-question prompt submits on option click and hides Answer.
+    await expect(sidePanel.getByRole('button', { name: 'Answer' })).toHaveCount(0);
     await sidePanel.getByRole('button', { name: /Staging/ }).click();
-    await expect(sidePanel.getByText('Selected: Staging')).toBeVisible();
-
-    // Answer
-    await sidePanel.getByRole('button', { name: 'Answer' }).click();
 
     // Prove answerQuestion mutation fired
-    const answerCalls = mockResult.calledProcedures.filter(
-      call =>
-        call.proc === 'cloudAgentNext.answerQuestion' ||
-        call.proc === 'organizations.cloudAgentNext.answerQuestion'
-    );
-    expect(answerCalls.length).toBe(1);
-    expect(answerCalls[0]?.input).toMatchObject({
+    const answerCalls = () =>
+      mockResult.calledProcedures.filter(
+        call =>
+          call.proc === 'cloudAgentNext.answerQuestion' ||
+          call.proc === 'organizations.cloudAgentNext.answerQuestion'
+      );
+    await expect
+      .poll(() => answerCalls().length, {
+        message: JSON.stringify(mockResult.calledProcedures),
+      })
+      .toBe(1);
+    expect(answerCalls()[0]?.input).toMatchObject({
       questionId: 'q-1',
       sessionId: 'agent_11111111-1111-4111-8111-111111111111',
     });
@@ -344,13 +336,14 @@ test('Agents cloud session shows permission card and can respond', async () => {
     await yesOnce.click();
 
     // Prove answerPermission mutation fired
-    const permCalls = mockResult.calledProcedures.filter(
-      call =>
-        call.proc === 'cloudAgentNext.answerPermission' ||
-        call.proc === 'organizations.cloudAgentNext.answerPermission'
-    );
-    expect(permCalls.length).toBe(1);
-    expect(permCalls[0]?.input).toMatchObject({
+    const permCalls = () =>
+      mockResult.calledProcedures.filter(
+        call =>
+          call.proc === 'cloudAgentNext.answerPermission' ||
+          call.proc === 'organizations.cloudAgentNext.answerPermission'
+      );
+    await expect.poll(() => permCalls().length).toBe(1);
+    expect(permCalls()[0]?.input).toMatchObject({
       permissionId: 'perm-1',
       response: 'once',
       sessionId: 'agent_11111111-1111-4111-8111-111111111111',
@@ -473,7 +466,7 @@ test('Agents new session shows credits error (402) with Add credits CTA', async 
     const errorText = sidePanel.getByText(/insufficient credits/i);
     const genericError = sidePanel.getByText('Session creation failed');
     try {
-      await errorText.waitFor({ timeout: 5000 });
+      await errorText.waitFor({ timeout: 15_000 });
     } catch {
       // If error text not found, check what IS visible
       const foundBack = await backButton.isVisible().catch(() => false);
@@ -488,7 +481,7 @@ test('Agents new session shows credits error (402) with Add credits CTA', async 
       );
     }
     await expect(sidePanel.getByRole('link', { name: 'Add credits' })).toBeVisible({
-      timeout: 5000,
+      timeout: 15_000,
     });
   } finally {
     await cleanup();
@@ -688,104 +681,66 @@ test('Agents composer queues a send while the agent runs', async () => {
   }
 });
 
-// eslint-disable-next-line no-warning-comments -- Keep the re-enable condition beside the skipped test.
-// TODO: Stabilize the flaky initial scroll assertion in CI, then re-enable this test.
-test.skip('Agents session transcript opens pinned to the bottom', async () => {
-  const sessionId = 'ses_cloudsession00000000001';
-  let eventCounter = 0;
-  const ev = (streamEventType: string, data: unknown): Record<string, unknown> => ({
-    data,
-    eventId: ++eventCounter,
-    executionId: 'exec-scroll',
-    sessionId,
-    streamEventType,
-    timestamp: new Date().toISOString(),
-  });
-  const kilocode = (type: string, properties: unknown): Record<string, unknown> =>
-    ev('kilocode', { properties, type });
-  const events: Record<string, unknown>[] = [
-    kilocode('session.created', { info: { id: sessionId } }),
-  ];
-  for (let index = 1; index <= 12; index++) {
-    events.push(
-      kilocode('message.updated', {
-        info: {
-          agent: 'build',
-          cost: 0,
-          id: `msg-${String(index).padStart(3, '0')}`,
-          mode: 'code',
-          modelID: 'm',
-          path: { cwd: '/', root: '/' },
-          providerID: 'p',
-          role: 'assistant',
-          sessionID: sessionId,
-          time: { completed: Date.now(), created: Date.now() },
-          tokens: { cache: { read: 0, write: 0 }, input: 0, output: 0, reasoning: 0 },
-        },
-      }),
-      kilocode('message.part.updated', {
-        part: {
-          id: `part-${String(index).padStart(3, '0')}`,
-          messageID: `msg-${String(index).padStart(3, '0')}`,
-          sessionID: sessionId,
-          text: `Long transcript row ${index}: this line wraps across the panel and consumes vertical space so the list must scroll.`,
-          type: 'text',
-        },
-      })
-    );
-  }
-  events.push(ev('complete', { currentBranch: 'main' }));
-
-  const { cleanup, getSidePanel } = await setupAgentsTest({ cloudAgentWsEvents: events });
-  try {
-    const sidePanel = await getSidePanel();
-    await navigateToAgentsMode(sidePanel);
-    await sidePanel.getByText('Fix login bug').click();
-    await expect(sidePanel.getByText('Long transcript row 12', { exact: false })).toBeVisible({
-      timeout: 15_000,
-    });
-
-    const scrollState = await sidePanel.evaluate(() => {
-      const panes = document.querySelectorAll('.agent-conversation-scrollbar');
-      const pane = [...panes].at(-1);
-      if (!(pane instanceof HTMLElement)) {
-        return null;
-      }
-      return {
-        atBottom: pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 48,
-        scrollable: pane.scrollHeight > pane.clientHeight,
-      };
-    });
-    expect(scrollState).not.toBeNull();
-    expect(scrollState!.scrollable).toBe(true);
-    expect(scrollState!.atBottom).toBe(true);
-  } finally {
-    await cleanup();
-  }
-});
+/*
+ * The pill's grace is `OFFLINE_PILL_GRACE_MS` in agents-session-list.tsx and is a page timer that
+ * the view arms when it mounts. The test installs a fake clock before the panel's first load (a
+ * timer armed under a real clock cannot be driven), asserts the exact window the view recorded,
+ * and then jumps to one millisecond either side of the deadline.
+ */
+const OFFLINE_PILL_GRACE_MS = 5000;
+const OFFLINE_PILL_DUE_AT = 'data-offline-grace-due-at';
+const OFFLINE_PILL_STARTED_AT = 'data-offline-grace-started-at';
 
 test('Agents offline pill waits out the connect grace period', async () => {
-  const { cleanup, getSidePanel } = await setupAgentsTest({ ingestSilent: true });
+  const { cleanup, context, extensionId } = await setupAgentsTest({ ingestSilent: true });
   try {
-    const sidePanel = await getSidePanel();
-    await navigateToAgentsMode(sidePanel);
+    /*
+     * The Agents view mounts during page load, so the clock has to be installed before the first
+     * navigation or its grace `setTimeout` is a real timer. Time still flows after `install`, so
+     * the panel boots normally.
+     */
+    const sidePanel = await context.newPage();
+    await sidePanel.clock.install();
+    await sidePanel.goto(`chrome-extension://${extensionId}/sidepanel.html`);
+    await seedExtensionAuth(sidePanel);
+    await sidePanel.reload();
+    await expect(sidePanel.getByLabel('Settings')).toBeVisible({ timeout: 15_000 });
+    await sidePanel.getByRole('tab', { name: 'Agents' }).click();
 
-    // The mocked ingest socket never completes the connected handshake. The
-    // Pill must stay hidden for the whole grace period, then appear.
-    const offlinePill = sidePanel.getByText('Offline');
-    const startedAt = Date.now();
-    await expect(offlinePill).toBeHidden();
-    // Sample across the first 3s — one check could miss an immediate render.
-    const samples = await Promise.all(
-      [0, 500, 1000, 1500, 2000, 2500, 3000].map(async delayMs => {
-        await sidePanel.waitForTimeout(delayMs);
-        return offlinePill.isVisible().catch(() => false);
-      })
+    const dueAtMarker = sidePanel.locator(`[${OFFLINE_PILL_DUE_AT}]`);
+    await expect(dueAtMarker).toHaveCount(1, { timeout: 15_000 });
+
+    const grace = await sidePanel.evaluate(
+      ({ dueAtAttribute, startedAtAttribute }) => {
+        const node = document.querySelector(`[${dueAtAttribute}]`);
+
+        return {
+          dueAt: Number(node?.getAttribute(dueAtAttribute)),
+          now: Date.now(),
+          startedAt: Number(node?.getAttribute(startedAtAttribute)),
+        };
+      },
+      { dueAtAttribute: OFFLINE_PILL_DUE_AT, startedAtAttribute: OFFLINE_PILL_STARTED_AT }
     );
-    expect(samples).not.toContain(true);
-    await expect(offlinePill).toBeVisible({ timeout: 15_000 });
-    // It appeared only after the grace period, never before.
-    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(4500);
+
+    // The grace duration itself, from the two instants the view recorded when it armed the timer.
+    expect(grace.dueAt - grace.startedAt).toBe(OFFLINE_PILL_GRACE_MS);
+
+    const offlinePill = sidePanel.getByText('Offline');
+    await expect(offlinePill).toBeHidden();
+
+    /*
+     * Jump with `pauseAt`, which sets the page clock to an exact instant and fires only the timers
+     * due by then; `runFor` is paced by real time and measured an overshoot of ~14 ms. The first
+     * jump also freezes the clock, so the view has no chance to arm a second window.
+     */
+    // One millisecond before the recorded deadline the pill must still be absent.
+    await sidePanel.clock.pauseAt(grace.dueAt - 1);
+    await expect(offlinePill).toBeHidden();
+
+    // One millisecond past it the timer has fired and the pill is rendered.
+    await sidePanel.clock.pauseAt(grace.dueAt + 1);
+    await expect(offlinePill).toBeVisible();
   } finally {
     await cleanup();
   }

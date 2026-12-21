@@ -1,11 +1,18 @@
-import { authorizeInternalApiRequest } from '@/lib/internal-api-auth';
+import {
+  SECURITY_NOTIFICATIONS_SCOPES,
+  authorizeInternalRouteRequest,
+  insufficientScope,
+  internalMetadataUrl,
+  webStsDeployment,
+} from '@/lib/internal-api-auth';
 import { after, NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, isNotNull, isNull, or } from 'drizzle-orm';
 import {
   agent_configs,
   kilocode_users,
   organization_memberships,
+  organizations,
   security_findings,
   security_finding_notifications,
 } from '@kilocode/db/schema';
@@ -97,20 +104,25 @@ function manageNotificationsUrl(finding: {
 
 async function recipientStillAuthorized(row: {
   recipientUserId: string;
+  recipientBlockedAt: string | null;
+  recipientBlockedReason: string | null;
   ownedByOrganizationId: string | null;
   ownedByUserId: string | null;
 }): Promise<boolean> {
+  if (row.recipientBlockedAt !== null || row.recipientBlockedReason !== null) return false;
   if (row.ownedByUserId) return row.recipientUserId === row.ownedByUserId;
   if (!row.ownedByOrganizationId) return false;
 
   const [membership] = await db
     .select({ id: organization_memberships.id })
     .from(organization_memberships)
+    .innerJoin(organizations, eq(organizations.id, organization_memberships.organization_id))
     .where(
       and(
         eq(organization_memberships.organization_id, row.ownedByOrganizationId),
         eq(organization_memberships.kilo_user_id, row.recipientUserId),
-        eq(organization_memberships.role, 'owner')
+        eq(organization_memberships.role, 'owner'),
+        isNull(organizations.deleted_at)
       )
     )
     .limit(1);
@@ -118,31 +130,17 @@ async function recipientStillAuthorized(row: {
   return Boolean(membership);
 }
 
-async function loadCurrentConfig(row: {
-  ownedByOrganizationId: string | null;
-  ownedByUserId: string | null;
+// The dispatch query LEFT JOINs the GitHub security-scan config onto the
+// notification row. The UQ_agent_configs_org_agent_platform and
+// UQ_agent_configs_user_agent_platform unique constraints allow at most one
+// config per owner/agent_type/platform, so the join cannot multiply rows.
+// A null isEnabled means no config matched (absent or ownerless finding).
+function currentConfig(row: {
+  configIsEnabled: boolean | null;
+  configConfig: (typeof agent_configs.$inferSelect)['config'] | null;
 }) {
-  const ownerFilter = row.ownedByOrganizationId
-    ? eq(agent_configs.owned_by_organization_id, row.ownedByOrganizationId)
-    : row.ownedByUserId
-      ? eq(agent_configs.owned_by_user_id, row.ownedByUserId)
-      : undefined;
-  if (!ownerFilter) return { kind: 'missing' as const };
-
-  const [config] = await db
-    .select({ isEnabled: agent_configs.is_enabled, config: agent_configs.config })
-    .from(agent_configs)
-    .where(
-      and(
-        eq(agent_configs.agent_type, 'security_scan'),
-        eq(agent_configs.platform, 'github'),
-        ownerFilter
-      )
-    )
-    .limit(1);
-
-  if (!config || !config.isEnabled) return { kind: 'disabled' as const };
-  const parsed = SecurityNotificationPolicySchema.safeParse(config.config ?? {});
+  if (!row.configIsEnabled) return { kind: 'disabled' as const };
+  const parsed = SecurityNotificationPolicySchema.safeParse(row.configConfig ?? {});
   if (!parsed.success) return { kind: 'malformed' as const };
   return { kind: 'enabled' as const, policy: parsed.data };
 }
@@ -186,13 +184,47 @@ function isNotificationStillEligible(
 }
 
 export async function POST(req: NextRequest) {
-  const unauthorized = authorizeInternalApiRequest(req);
-  if (unauthorized) return unauthorized;
+  const auth = await authorizeInternalRouteRequest(
+    req,
+    'security_notifications',
+    'security_agent_notifications'
+  );
+  if (auth instanceof Response) return auth;
 
   const rawBody: unknown = await req.json().catch(() => null);
   const parsedBody = BodySchema.safeParse(rawBody);
   if (!parsedBody.success) {
     return NextResponse.json({ error: 'Invalid body' }, { status: 400 });
+  }
+
+  // An STS token authorizes only its own sender's shape: Security Sync's dispatch scope a
+  // `{ notificationId }` dispatch, Security Auto Analysis's lifecycle scope a lifecycle event.
+  if (auth.credential === 'sts') {
+    const required =
+      'notificationId' in parsedBody.data
+        ? SECURITY_NOTIFICATIONS_SCOPES.dispatch
+        : SECURITY_NOTIFICATIONS_SCOPES.lifecycle;
+    if (auth.scope !== required) {
+      console.warn(
+        JSON.stringify({
+          event: 'internal_service_auth_refused',
+          route: 'security_agent_notifications',
+          status: 403,
+          error: 'insufficient_scope',
+          reason: 'body_kind',
+        })
+      );
+      // The body binds the scope after the token verified, so the refusal carries the same
+      // RFC 9728 challenge as a scope refusal from the verifier.
+      const deployment = await webStsDeployment();
+      if (deployment !== null) {
+        return insufficientScope(required, internalMetadataUrl(deployment.origin));
+      }
+      return NextResponse.json(
+        { error: 'insufficient_scope', scope: required },
+        { status: 403, headers: { 'cache-control': 'no-store' } }
+      );
+    }
   }
 
   // Lifecycle events have no persisted `security_finding_notifications` row,
@@ -226,6 +258,8 @@ export async function POST(req: NextRequest) {
       notificationStatus: security_finding_notifications.status,
       recipientUserId: security_finding_notifications.recipient_user_id,
       recipientEmail: kilocode_users.google_user_email,
+      recipientBlockedAt: kilocode_users.blocked_at,
+      recipientBlockedReason: kilocode_users.blocked_reason,
       findingId: security_findings.id,
       ownedByOrganizationId: security_findings.owned_by_organization_id,
       ownedByUserId: security_findings.owned_by_user_id,
@@ -239,6 +273,8 @@ export async function POST(req: NextRequest) {
       cvssScore: security_findings.cvss_score,
       slaDueAt: security_findings.sla_due_at,
       ignoredReason: security_findings.ignored_reason,
+      configIsEnabled: agent_configs.is_enabled,
+      configConfig: agent_configs.config,
     })
     .from(security_finding_notifications)
     .innerJoin(
@@ -249,6 +285,25 @@ export async function POST(req: NextRequest) {
       kilocode_users,
       eq(kilocode_users.id, security_finding_notifications.recipient_user_id)
     )
+    // Organization ownership takes precedence, mirroring the former serial
+    // lookup; a user-owned finding matches on the user column only.
+    .leftJoin(
+      agent_configs,
+      and(
+        eq(agent_configs.agent_type, 'security_scan'),
+        eq(agent_configs.platform, 'github'),
+        or(
+          and(
+            isNotNull(security_findings.owned_by_organization_id),
+            eq(agent_configs.owned_by_organization_id, security_findings.owned_by_organization_id)
+          ),
+          and(
+            isNull(security_findings.owned_by_organization_id),
+            eq(agent_configs.owned_by_user_id, security_findings.owned_by_user_id)
+          )
+        )
+      )
+    )
     .where(eq(security_finding_notifications.id, parsedBody.data.notificationId))
     .limit(1);
 
@@ -256,7 +311,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ outcome: 'cancelled', reason: 'not_sending' }, { status: 200 });
   }
 
-  const config = await loadCurrentConfig(row);
+  const config = currentConfig(row);
   if (config.kind === 'malformed') {
     return NextResponse.json(
       { outcome: 'deferred', reason: 'invalid_notification_config' },
@@ -336,12 +391,6 @@ export async function POST(req: NextRequest) {
       }
     });
     return NextResponse.json({ outcome: 'sent' }, { status: 200 });
-  }
-  if (result.reason === 'neverbounce_rejected') {
-    return NextResponse.json(
-      { outcome: 'permanent_failure', reason: 'email_verification_rejected' },
-      { status: 422 }
-    );
   }
   return NextResponse.json(
     { outcome: 'retryable_failure', reason: 'provider_unavailable' },

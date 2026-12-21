@@ -1,9 +1,12 @@
 import { beforeEach, describe, expect, it } from '@jest/globals';
-import { eq } from 'drizzle-orm';
+import { desc, eq } from 'drizzle-orm';
 
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
-import { createCallerForUser } from '@/routers/test-utils';
-import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { createSessionCallerForUser } from '@/routers/test-utils';
+import {
+  defineTestUserInsert,
+  insertTestUser,
+} from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   impact_advocate_participants,
   impact_advocate_registration_attempts,
@@ -15,6 +18,7 @@ import {
   impact_referral_reward_decisions,
   impact_referral_rewards,
   impact_referrals,
+  kilocode_users,
   type User,
 } from '@kilocode/db/schema';
 
@@ -200,7 +204,7 @@ async function insertReferralInvestigationRow(params: {
 
 describe('admin impact referrals investigation', () => {
   it('rejects non-admin users', async () => {
-    const caller = await createCallerForUser(nonAdmin.id);
+    const caller = await createSessionCallerForUser(nonAdmin.id);
 
     await expect(
       caller.admin.impactReferrals.investigateReferrer({ search: referrer.id })
@@ -223,7 +227,7 @@ describe('admin impact referrals investigation', () => {
       reportState: 'failed',
     });
 
-    const caller = await createCallerForUser(admin.id);
+    const caller = await createSessionCallerForUser(admin.id);
     const result = await caller.admin.impactReferrals.investigateReferrer({
       search: referrer.google_user_email,
       product: 'kiloclaw',
@@ -324,7 +328,7 @@ describe('admin impact referrals investigation', () => {
       rewardStatus: 'review_required',
     });
 
-    const caller = await createCallerForUser(admin.id);
+    const caller = await createSessionCallerForUser(admin.id);
     const result = await caller.admin.impactReferrals.investigateReferrer({
       search: referrer.id,
       product: 'kilo_pass',
@@ -385,5 +389,249 @@ describe('admin impact referrals investigation', () => {
         }),
       ])
     );
+  });
+
+  it('paginates referrals with keyset cursors and preserves timestamp precision', async () => {
+    const timestamps = [
+      '2026-04-10T12:00:00.123456Z',
+      '2026-04-10T12:00:00.123456Z',
+      '2026-04-10T12:00:00.123455Z',
+      '2026-04-10T12:00:00.123456Z',
+      '2026-04-10T12:00:00.123000Z',
+    ];
+    for (let index = 0; index < timestamps.length; index++) {
+      const referee = await insertTestUser({
+        google_user_email: `page-referee-${index}-${Math.random()}@example.com`,
+      });
+      await db.insert(impact_referrals).values({
+        product: 'kiloclaw',
+        referee_user_id: referee.id,
+        referrer_user_id: referrer.id,
+        impact_referral_id: `RS-PAGE-${index}`,
+        created_at: timestamps[index],
+      });
+    }
+
+    const expectedRows = await db
+      .select({ id: impact_referrals.id })
+      .from(impact_referrals)
+      .where(eq(impact_referrals.referrer_user_id, referrer.id))
+      .orderBy(desc(impact_referrals.created_at), desc(impact_referrals.id));
+
+    const caller = await createSessionCallerForUser(admin.id);
+    const seenReferralIds: string[] = [];
+    const pageSizes: number[] = [];
+    let cursor: { createdAt: string; id: string } | undefined;
+    let firstNextCursor: { createdAt: string; id: string } | null = null;
+
+    for (let page = 0; page < 5; page++) {
+      const result = await caller.admin.impactReferrals.investigateReferrer({
+        search: referrer.id,
+        product: 'kiloclaw',
+        limit: 2,
+        cursor,
+      });
+      pageSizes.push(result.referrals.length);
+      seenReferralIds.push(...result.referrals.map(item => item.referral.id));
+      if (page === 0) firstNextCursor = result.nextCursor;
+      if (!result.nextCursor) {
+        cursor = undefined;
+        break;
+      }
+      cursor = result.nextCursor;
+    }
+
+    expect(pageSizes).toEqual([2, 2, 1]);
+    expect(seenReferralIds).toEqual(expectedRows.map(row => row.id));
+    expect(new Set(seenReferralIds).size).toBe(timestamps.length);
+    expect(firstNextCursor?.createdAt).toContain('123456');
+  });
+
+  it('returns every referral when no page limit is supplied', async () => {
+    const referees = Array.from({ length: 51 }, (_, index) =>
+      defineTestUserInsert({
+        google_user_email: `all-referrals-${index}-${Math.random()}@example.com`,
+      })
+    );
+    await db.insert(kilocode_users).values(referees);
+    await db.insert(impact_referrals).values(
+      referees.map((referee, index) => ({
+        product: 'kiloclaw' as const,
+        referee_user_id: referee.id,
+        referrer_user_id: referrer.id,
+        impact_referral_id: `RS-ALL-${index}`,
+      }))
+    );
+
+    const caller = await createSessionCallerForUser(admin.id);
+    const result = await caller.admin.impactReferrals.investigateReferrer({
+      search: referrer.id,
+      product: 'kiloclaw',
+    });
+
+    expect(result.referrals).toHaveLength(51);
+    expect(result.nextCursor).toBeNull();
+  });
+
+  it('rejects malformed referral cursor timestamps', async () => {
+    const caller = await createSessionCallerForUser(admin.id);
+
+    await expect(
+      caller.admin.impactReferrals.investigateReferrer({
+        search: referrer.id,
+        product: 'kiloclaw',
+        cursor: { createdAt: 'not-a-timestamp', id: crypto.randomUUID() },
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(
+      caller.admin.impactReferrals.investigateReferrer({
+        search: referrer.id,
+        product: 'kiloclaw',
+        cursor: { createdAt: '2026-02-30 00:00:00+00', id: crypto.randomUUID() },
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  it('selects the latest registration attempt and latest conversion per referee', async () => {
+    const [participant] = await db
+      .insert(impact_advocate_participants)
+      .values({
+        program_key: 'kiloclaw',
+        user_id: referrer.id,
+        advocate_id: `kiloclaw:${referrer.google_user_email}`,
+        advocate_account_id: `kiloclaw:${referrer.google_user_email}`,
+        contact_email: referrer.google_user_email,
+        opaque_referral_identifier: 'kiloclaw-RS-LATEST',
+        registration_state: 'registered',
+      })
+      .returning({ id: impact_advocate_participants.id });
+    await db.insert(impact_advocate_registration_attempts).values([
+      {
+        program_key: 'kiloclaw',
+        participant_id: participant.id,
+        dedupe_key: 'latest-attempt-older',
+        cookie_value_length: 23,
+        delivery_state: 'failed',
+        created_at: '2026-04-10T00:00:00.000Z',
+      },
+      {
+        program_key: 'kiloclaw',
+        participant_id: participant.id,
+        dedupe_key: 'latest-attempt-newer',
+        cookie_value_length: 23,
+        delivery_state: 'succeeded',
+        created_at: '2026-04-10T00:01:00.000Z',
+      },
+    ]);
+
+    const referee = await insertTestUser({
+      google_user_email: `latest-conversion-${Math.random()}@example.com`,
+    });
+    await db.insert(impact_referrals).values({
+      product: 'kiloclaw',
+      referee_user_id: referee.id,
+      referrer_user_id: referrer.id,
+      impact_referral_id: 'RS-LATEST',
+    });
+    await db.insert(impact_referral_conversions).values([
+      {
+        product: 'kiloclaw',
+        referee_user_id: referee.id,
+        referrer_user_id: referrer.id,
+        winning_touch_type: 'referral',
+        payment_provider: 'credits',
+        source_payment_id: 'latest-conversion-older',
+        converted_at: '2026-04-09T00:00:00.000Z',
+      },
+      {
+        product: 'kiloclaw',
+        referee_user_id: referee.id,
+        referrer_user_id: referrer.id,
+        winning_touch_type: 'referral',
+        payment_provider: 'credits',
+        source_payment_id: 'latest-conversion-newer',
+        converted_at: '2026-04-10T00:00:00.000Z',
+      },
+    ]);
+
+    const caller = await createSessionCallerForUser(admin.id);
+    const result = await caller.admin.impactReferrals.investigateReferrer({
+      search: referrer.id,
+      product: 'kiloclaw',
+    });
+
+    expect(result.participantRegistrations[0]?.latestAttempt).toEqual(
+      expect.objectContaining({ deliveryState: 'succeeded' })
+    );
+    expect(result.referrals[0]?.conversion).toEqual(
+      expect.objectContaining({ sourcePaymentId: 'latest-conversion-newer' })
+    );
+  });
+
+  it('enforces referral pagination limit bounds', async () => {
+    const caller = await createSessionCallerForUser(admin.id);
+
+    await expect(
+      caller.admin.impactReferrals.investigateReferrer({
+        search: referrer.id,
+        product: 'kiloclaw',
+        limit: 0,
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(
+      caller.admin.impactReferrals.investigateReferrer({
+        search: referrer.id,
+        product: 'kiloclaw',
+        limit: 201,
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  it('assembles referral results with map lookups instead of linear scans', async () => {
+    for (let index = 0; index < 6; index++) {
+      await insertReferralInvestigationRow({
+        product: 'kiloclaw',
+        refereeEmail: `linear-scan-referee-${index}-${Math.random()}@example.com`,
+        sourcePaymentId: `linear-scan-payment-${index}`,
+        qualified: true,
+        disqualificationReason: null,
+        reportState: 'delivered',
+      });
+    }
+
+    const caller = await createSessionCallerForUser(admin.id);
+    const originalFind = Array.prototype.find;
+    const originalFilter = Array.prototype.filter;
+    let linearScans = 0;
+    const isIndexedRowArray = (value: unknown) =>
+      Array.isArray(value) &&
+      value.length > 1 &&
+      value.some(
+        item =>
+          typeof item === 'object' &&
+          item !== null &&
+          ('conversionId' in item || 'refereeUserId' in item || 'participantId' in item)
+      );
+
+    Array.prototype.find = function (this: unknown[], ...args: unknown[]) {
+      if (isIndexedRowArray(this)) linearScans++;
+      return (originalFind as (...params: unknown[]) => unknown).apply(this, args);
+    } as unknown as typeof Array.prototype.find;
+    Array.prototype.filter = function (this: unknown[], ...args: unknown[]) {
+      if (isIndexedRowArray(this)) linearScans++;
+      return (originalFilter as (...params: unknown[]) => unknown).apply(this, args);
+    } as unknown as typeof Array.prototype.filter;
+
+    try {
+      await caller.admin.impactReferrals.investigateReferrer({
+        search: referrer.id,
+        product: 'kiloclaw',
+      });
+    } finally {
+      Array.prototype.find = originalFind;
+      Array.prototype.filter = originalFilter;
+    }
+
+    expect(linearScans).toBe(0);
   });
 });

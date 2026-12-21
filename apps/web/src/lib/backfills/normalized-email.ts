@@ -1,4 +1,4 @@
-import { count, isNull, sql } from 'drizzle-orm';
+import { count, sql } from 'drizzle-orm';
 import { kilocode_users } from '@kilocode/db';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { normalizeEmail } from '@kilocode/web-shared/lib/email-address';
@@ -7,12 +7,13 @@ import {
   BACKFILL_BATCHES_PER_REQUEST,
   type BackfillBatchResult,
 } from '@/lib/backfills/batch';
+import { normalizedEmailBackfillCandidates } from './email-candidates';
 
 export async function countMissingNormalizedEmails(): Promise<number> {
   const [result] = await db
     .select({ count: count() })
     .from(kilocode_users)
-    .where(isNull(kilocode_users.normalized_email));
+    .where(normalizedEmailBackfillCandidates);
   return result?.count ?? 0;
 }
 
@@ -23,7 +24,7 @@ export async function backfillNormalizedEmailBatch(): Promise<BackfillBatchResul
     const rows = await db
       .select({ id: kilocode_users.id, google_user_email: kilocode_users.google_user_email })
       .from(kilocode_users)
-      .where(isNull(kilocode_users.normalized_email))
+      .where(normalizedEmailBackfillCandidates)
       .limit(BACKFILL_BATCH_SIZE);
 
     if (rows.length === 0) break;
@@ -44,7 +45,7 @@ export async function backfillNormalizedEmailBatch(): Promise<BackfillBatchResul
       )}) AS email_updates(id, google_user_email, normalized_email)
       WHERE ${kilocode_users.id} = email_updates.id
         AND ${kilocode_users.google_user_email} = email_updates.google_user_email
-        AND ${kilocode_users.normalized_email} IS NULL
+        AND ${normalizedEmailBackfillCandidates}
     `);
 
     totalProcessed += rows.length;

@@ -78,6 +78,17 @@ describe('generateTrpcOpenApiDocument', () => {
     expect(document.paths).not.toHaveProperty('/api/trpc/admin');
   });
 
+  it('documents the partial-history refusal on the usage analytics reads', () => {
+    const document = generateTrpcOpenApiDocument();
+
+    for (const procedure of ['getSummary', 'getTimeseries', 'getBreakdown', 'getTable']) {
+      const operation = document.paths[`/api/trpc/usageAnalytics.${procedure}`]?.get as {
+        responses: Record<string, { description: string }>;
+      };
+      expect(operation.responses['412']?.description).toContain('allowPartialHistory');
+    }
+  });
+
   it('generates the tRPC organization members endpoint', () => {
     const document = generateTrpcOpenApiDocument();
     const operation = document.paths['/api/trpc/organizations.members.listPublic']?.get as {
@@ -182,7 +193,18 @@ describe('generateTrpcOpenApiDocument', () => {
                 properties: {
                   groupBy: {
                     type: 'array',
-                    items: { enum: ['feature', 'model', 'mode', 'user', 'provider', 'project'] },
+                    items: {
+                      enum: [
+                        'feature',
+                        'model',
+                        'mode',
+                        'user',
+                        'provider',
+                        'project',
+                        'autoModel',
+                        'inferenceProvider',
+                      ],
+                    },
                   },
                   limit: { default: 1000 },
                 },
@@ -250,6 +272,28 @@ describe('generateTrpcOpenApiDocument', () => {
         },
       },
     });
+  });
+
+  it('targets JSON Schema 2020-12 and marks defaulted input fields as optional', () => {
+    const document = generateTrpcOpenApiDocument();
+    const operation = document.paths['/api/trpc/usageAnalytics.getTable']?.get as {
+      parameters: { content: { 'application/json': { schema: Record<string, any> } } }[];
+      responses: Record<
+        string,
+        { content: { 'application/json': { schema: Record<string, any> } } }
+      >;
+    };
+    const requestSchema = operation.parameters[0].content['application/json'].schema;
+    const responseSchema = operation.responses['200'].content['application/json'].schema;
+
+    expect(JSON.stringify(document)).not.toContain('draft-07');
+    expect(requestSchema.$schema).toBe('https://json-schema.org/draft/2020-12/schema');
+    expect(responseSchema.properties.result.properties.data.$schema).toBe(
+      'https://json-schema.org/draft/2020-12/schema'
+    );
+    expect(requestSchema.required).not.toContain('limit');
+    expect(requestSchema.properties.limit).toMatchObject({ default: 1000 });
+    expect(responseSchema.required).toContain('result');
   });
 
   it('matches the actual tRPC success and error transport envelopes', async () => {

@@ -1,8 +1,8 @@
 import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { useStackSafeReplace } from './stack-safe-replace';
+import { type StackSafeReplaceRouter, useStackSafeReplace } from './stack-safe-replace';
 
 type Route = { key: string; name: string };
 type State = { routes: Route[]; index: number };
@@ -15,9 +15,11 @@ type Nav = { state: State; transitionEnd: (() => void) | undefined };
 
 const nav = vi.hoisted<Nav>(() => ({ state: { routes: [], index: 0 }, transitionEnd: undefined }));
 
-vi.mock('expo-router', () => ({
-  useRouter: () => ({ push: pushMock, replace: replaceMock }),
-  useNavigation: () => ({
+vi.mock('expo-router', () => {
+  // Real expo-router returns the same router and navigator objects on every
+  // render; a fresh object per call would defeat the memoisation under test.
+  const router = { push: pushMock, replace: replaceMock };
+  const navigation = {
     addListener: (event: string, listener: () => void) => {
       if (event === 'transitionEnd') {
         nav.transitionEnd = listener;
@@ -28,13 +30,19 @@ vi.mock('expo-router', () => ({
     },
     getState: () => nav.state,
     reset: resetMock,
-  }),
-}));
+  };
+  return {
+    useRouter: () => router,
+    useNavigation: () => navigation,
+  };
+});
 
+let latestRouter: StackSafeReplaceRouter | undefined = undefined;
 let latestReplace: ((href: string) => void) | undefined = undefined;
 
 function Harness() {
   const router = useStackSafeReplace();
+  latestRouter = router;
   latestReplace = router.replace as (href: string) => void;
   return null;
 }
@@ -71,12 +79,18 @@ function unmount(renderer: TestRenderer.ReactTestRenderer) {
 
 describe('useStackSafeReplace', () => {
   beforeEach(() => {
+    vi.stubEnv('EXPO_OS', 'android');
     pushMock.mockReset();
     replaceMock.mockReset();
     resetMock.mockReset();
     nav.transitionEnd = undefined;
+    latestRouter = undefined;
     latestReplace = undefined;
     setStack([TABS, r('new-1', 'agent-chat/new')], 1);
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
   });
 
   it('pushes instead of replacing, so the stack never swaps both screens at once', () => {
@@ -185,6 +199,8 @@ describe('useStackSafeReplace', () => {
     endTransition();
     expect(resetMock).toHaveBeenCalledTimes(1);
 
+    // The cleanup the assertion above saw is applied before the next replace.
+    setStack([TABS, r('session-1', 'agent-chat/[session-id]')], 1);
     latestReplace?.('/(app)/agent-chat/ses_2');
     setStack(
       [TABS, r('session-1', 'agent-chat/[session-id]'), r('session-2', 'agent-chat/[session-id]')],
@@ -248,6 +264,50 @@ describe('useStackSafeReplace', () => {
     unmount(renderer);
   });
 
+  it('ignores a transition that ends before the push commits, then retires on the real one', () => {
+    const renderer = mount();
+
+    latestReplace?.('/(app)/agent-chat/ses_1');
+    // The screen's own arrival event was still in flight and lands now: the
+    // stack has not gained the pushed route yet, so this end belongs to the
+    // navigation that opened the source, not to the push.
+    endTransition();
+    expect(resetMock).not.toHaveBeenCalled();
+
+    setStack([TABS, r('new-1', 'agent-chat/new'), r('session-1', 'agent-chat/[session-id]')], 2);
+    endTransition();
+
+    // The end of the real push still retires the source, so Back skips it.
+    expect(resetMock).toHaveBeenCalledTimes(1);
+    expect(resetMock.mock.calls[0]?.[0]).toEqual({
+      routes: [TABS, r('session-1', 'agent-chat/[session-id]')],
+      index: 1,
+    });
+
+    unmount(renderer);
+  });
+
+  it('stops tracking a source whose push never settled instead of retiring it later', () => {
+    const now = vi.spyOn(Date, 'now');
+    try {
+      now.mockReturnValue(1_000);
+      const renderer = mount();
+
+      latestReplace?.('/(app)/agent-chat/ses_1');
+      // The push never ended, so the source stays put. A much later transition
+      // must not retire it: by then the reader may be using that screen.
+      now.mockReturnValue(60_000);
+      setStack([TABS, r('new-1', 'agent-chat/new'), r('session-1', 'agent-chat/[session-id]')], 2);
+      endTransition();
+
+      expect(resetMock).not.toHaveBeenCalled();
+
+      unmount(renderer);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it('leaves the stack alone when the source route is already gone', () => {
     const renderer = mount();
 
@@ -257,6 +317,49 @@ describe('useStackSafeReplace', () => {
     setStack([TABS], 0);
     endTransition();
 
+    expect(resetMock).not.toHaveBeenCalled();
+
+    unmount(renderer);
+  });
+
+  it('returns the same object across renders, so callers can hold it in a dependency array', () => {
+    const renderer = mount();
+    const first = latestRouter;
+    if (!first) {
+      throw new Error('harness did not capture the router');
+    }
+
+    // An unrelated re-render must not hand callers a new `{ replace }`: the
+    // converted call sites keep this object in effect dependency arrays, and a
+    // fresh object on every render would rebuild their callbacks and
+    // re-subscribe their effects.
+    act(() => {
+      renderer.update(createElement(Harness));
+    });
+
+    expect(latestRouter).toBe(first);
+    expect(latestRouter?.replace).toBe(first.replace);
+
+    // The memoised object still replaces the way it did before.
+    latestRouter?.replace('/(app)/agent-chat/ses_1');
+    expect(pushMock).toHaveBeenCalledExactlyOnceWith('/(app)/agent-chat/ses_1');
+
+    unmount(renderer);
+  });
+
+  it('uses native router.replace on iOS so hand-offs from a modal never stack page sheets', () => {
+    vi.stubEnv('EXPO_OS', 'ios');
+    setStack([TABS, r('tour-1', 'tour')], 1);
+
+    const renderer = mount();
+
+    latestReplace?.('/(app)/agent-chat/new?preselectRunOn=cloud');
+
+    expect(replaceMock).toHaveBeenCalledExactlyOnceWith(
+      '/(app)/agent-chat/new?preselectRunOn=cloud'
+    );
+    expect(pushMock).not.toHaveBeenCalled();
+    expect(nav.transitionEnd).toBeUndefined();
     expect(resetMock).not.toHaveBeenCalled();
 
     unmount(renderer);

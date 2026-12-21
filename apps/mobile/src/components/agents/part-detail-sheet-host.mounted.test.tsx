@@ -25,6 +25,7 @@ vi.mock('react-native', () => ({
   Pressable: 'Pressable',
   View: 'View',
   Platform: { OS: 'ios' },
+  I18nManager: { isRTL: false },
   useWindowDimensions: () => ({ width: 390, height: 844 }),
   Keyboard: { dismiss: keyboardDismiss },
 }));
@@ -64,6 +65,10 @@ vi.mock('react-native-safe-area-context', () => ({
 }));
 vi.mock('@/components/centered-state', () => ({ CenteredState: 'CenteredState' }));
 vi.mock('@/components/centered-state-surface', () => ({ StateSurface: 'StateSurface' }));
+// The vanished body is its own component with its own suite; here it is a
+// sentinel so the host's resolution and the sheet's branch are what the
+// assertions read.
+vi.mock('./vanished-part-state', () => ({ VanishedPartState: 'VanishedPartState' }));
 const cachedUri = vi.hoisted(() => ({ value: undefined as string | undefined }));
 vi.mock('./tool-card-image-cache', () => ({
   isToolCardImagePending: () => false,
@@ -289,7 +294,7 @@ describe('PartDetailSheetHost mounted', () => {
     expect((refreshedPart as ToolPart).state.status).toBe('completed');
   });
 
-  it('shows Details unavailable when the open part id does not resolve', async () => {
+  it('shows the vanished-part state when the open part id does not resolve', async () => {
     const renderer = await mountHost([makeMessage('m1', [makeBashPart('bash-1', 'echo one')])]);
 
     await act(async () => {
@@ -298,14 +303,10 @@ describe('PartDetailSheetHost mounted', () => {
     });
 
     expect(sheetTitle(renderer)).toBe('Details');
-    const unavailable = renderer.root.findAll(
-      node =>
-        typeof node.type === 'string' &&
-        (node.type as string) === 'Text' &&
-        propOf(node, 'children') === 'Details unavailable'
-    );
-    expect(unavailable).toHaveLength(1);
-    expect(findByType(renderer.root, 'CenteredState')).toHaveLength(1);
+    // The state block is the whole sheet body: not wrapped in a second
+    // CenteredState, and not inside the scroll branch.
+    expect(findByType(renderer.root, 'VanishedPartState')).toHaveLength(1);
+    expect(findByType(renderer.root, 'CenteredState')).toHaveLength(0);
     expect(findByType(renderer.root, 'ScrollView')).toHaveLength(0);
   });
 
@@ -608,6 +609,153 @@ describe('PartDetailSheetHost mounted', () => {
       });
       expect(propOf(findByType(renderer.root, 'BottomSheet')[0], 'index')).toBe(0);
       expect(sheetTitle(renderer)).toBe('bash: echo one');
+    } finally {
+      act(() => {
+        renderer?.unmount();
+      });
+      vi.useRealTimers();
+    }
+  });
+
+  it('opens a part after a dismissal the native sheet never reported', async () => {
+    vi.useFakeTimers();
+    let renderer: TestRenderer.ReactTestRenderer | undefined = undefined;
+    try {
+      renderer = await mountHost([
+        makeMessage('m1', [
+          makeBashPart('bash-1', 'echo one', true),
+          makeBashPart('bash-2', 'echo two', true),
+        ]),
+      ]);
+      const mounted = renderer;
+      await act(() => {
+        capturedOpener?.('bash-1');
+      });
+      await act(() => {
+        (propOf(findByType(mounted.root, 'SheetHeader')[0], 'onDone') as () => void)();
+      });
+      expect(propOf(findByType(mounted.root, 'BottomSheet')[0], 'index')).toBe(-1);
+
+      // The native sheet never reports the finished dismissal. Without the sheet's
+      // deadline the host stays dismissing and every later open only queues.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+
+      await act(() => {
+        capturedOpener?.('bash-2');
+      });
+      expect(propOf(findByType(mounted.root, 'BottomSheet')[0], 'index')).toBe(0);
+      expect(sheetTitle(renderer)).toBe('bash: echo two');
+    } finally {
+      act(() => {
+        renderer?.unmount();
+      });
+      vi.useRealTimers();
+    }
+  });
+
+  it('closes when the native close and dismissal report in one act', async () => {
+    const renderer = await mountHost([
+      makeMessage('m1', [makeBashPart('bash-1', 'echo one', true)]),
+    ]);
+    try {
+      await act(() => {
+        capturedOpener?.('bash-1');
+      });
+      expect(propOf(findByType(renderer.root, 'BottomSheet')[0], 'index')).toBe(0);
+
+      // The adapter reports the close and the finished dismissal as one pair, so
+      // the host reduces the close after the report has already been queued.
+      await act(() => {
+        reportSheetSelfDismissal(renderer);
+        reportSheetDismissed(renderer);
+      });
+      expect(findByType(renderer.root, 'BottomSheet')).toHaveLength(0);
+
+      // The host settled: a later tap presents again instead of queueing forever.
+      await act(() => {
+        capturedOpener?.('bash-1');
+      });
+      expect(propOf(findByType(renderer.root, 'BottomSheet')[0], 'index')).toBe(0);
+      expect(sheetTitle(renderer)).toBe('bash: echo one');
+    } finally {
+      act(() => {
+        renderer.unmount();
+      });
+    }
+  });
+
+  it('reopens for a part chosen after a self-dismissal the native sheet never reported', async () => {
+    vi.useFakeTimers();
+    let renderer: TestRenderer.ReactTestRenderer | undefined = undefined;
+    try {
+      renderer = await mountHost([
+        makeMessage('m1', [
+          makeBashPart('bash-1', 'echo one', true),
+          makeBashPart('bash-2', 'echo two', true),
+        ]),
+      ]);
+      const mounted = renderer;
+      await act(() => {
+        capturedOpener?.('bash-1');
+      });
+      const node = findByType(mounted.root, 'BottomSheet')[0];
+      await act(() => {
+        (propOf(node, 'onRequestDismiss') as () => boolean)();
+      });
+
+      // No report follows: the sheet's own deadline ends the dismissal, forwarding
+      // the dismissal before the close.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(findByType(mounted.root, 'BottomSheet')).toHaveLength(0);
+
+      await act(() => {
+        capturedOpener?.('bash-2');
+      });
+      expect(propOf(findByType(mounted.root, 'BottomSheet')[0], 'index')).toBe(0);
+      expect(sheetTitle(mounted)).toBe('bash: echo two');
+    } finally {
+      act(() => {
+        renderer?.unmount();
+      });
+      vi.useRealTimers();
+    }
+  });
+
+  it('presents the part queued behind a dismissal the native sheet never reported', async () => {
+    vi.useFakeTimers();
+    let renderer: TestRenderer.ReactTestRenderer | undefined = undefined;
+    try {
+      renderer = await mountHost([
+        makeMessage('m1', [
+          makeBashPart('bash-1', 'echo one', true),
+          makeBashPart('bash-2', 'echo two', true),
+        ]),
+      ]);
+      const mounted = renderer;
+      await act(() => {
+        capturedOpener?.('bash-1');
+      });
+      await act(() => {
+        (propOf(findByType(mounted.root, 'SheetHeader')[0], 'onDone') as () => void)();
+      });
+      // The next part is chosen while the dismissal is still outstanding.
+      await act(() => {
+        capturedOpener?.('bash-2');
+      });
+      expect(sheetTitle(mounted)).toBe('bash: echo one');
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+
+      // The deadline reports the close before the dismissal: the queued part is not
+      // dismissed again by the close, so it is on screen afterwards.
+      expect(propOf(findByType(mounted.root, 'BottomSheet')[0], 'index')).toBe(0);
+      expect(sheetTitle(mounted)).toBe('bash: echo two');
     } finally {
       act(() => {
         renderer?.unmount();

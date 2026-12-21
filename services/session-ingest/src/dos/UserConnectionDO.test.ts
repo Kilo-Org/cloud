@@ -1,18 +1,38 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { createHash } from 'node:crypto';
 import {
   buildGlanceableSnapshot,
   buildOpaqueScopeKey,
 } from '../../../../packages/app-shared/src/glanceable-agents-snapshot';
 import { getWorkerDb } from '@kilocode/db/client';
+import {
+  createUtsFixture,
+  FIXTURE_REVOKED_SESSION,
+  FIXTURE_SESSION,
+  type UtsFixture,
+} from '@kilocode/worker-uts-auth/testing';
+import { decodeJwt, decodeProtectedHeader } from 'jose';
+import {
+  MAX_GIT_BRANCH_LENGTH,
+  VIEWER_PING_FRAME,
+  VIEWER_PONG_FRAME,
+} from '@kilocode/session-ingest-contracts';
+import { STS_WEB_GLANCEABLE_SNAPSHOT_READ } from '@kilocode/sts-contracts';
+import type { RecordCheckResult } from '@kilocode/verify';
 import { drizzle } from 'drizzle-orm/pg-proxy';
 import { NotificationChannelDO, NotificationsService } from '../../../notifications/src/index';
-import { GLANCEABLE_DELIVERY_MIN_INTERVAL_MS } from '../../../notifications/src/lib/glanceable-refresh';
+import {
+  GLANCEABLE_APPROVAL_MIN_INTERVAL_MS,
+  GLANCEABLE_DELIVERY_MIN_INTERVAL_MS,
+} from '../../../notifications/src/lib/glanceable-refresh';
+import * as relayAuth from '../middleware/kilo-jwt-auth';
 import {
   sendPushNotifications,
   type ExpoPushMessage,
 } from '../../../notifications/src/lib/expo-push';
 import type * as ExpoPushModule from '../../../notifications/src/lib/expo-push';
 import type { Env } from '../env';
+import * as utsGate from '../uts-user-gate';
 
 // Mock only the runtime base classes; the producers, coordinator, and delivery adapter stay real.
 vi.mock('cloudflare:workers', () => {
@@ -27,10 +47,32 @@ vi.mock('cloudflare:workers', () => {
   return { DurableObject: WorkerBase, WorkerEntrypoint: WorkerBase };
 });
 vi.mock('@kilocode/db/client', () => ({ getWorkerDb: vi.fn() }));
+const relayFence = vi.hoisted(() => ({
+  send: vi.fn(
+    async (
+      _db: unknown,
+      _owner: string,
+      _ids: readonly string[],
+      send: (retired: ReadonlySet<string>) => void
+    ) => send(new Set())
+  ),
+}));
+vi.mock('../services/session-creation-fence', () => ({
+  readCommittedSessionRetirement: async () => false,
+  sendWithSessionRetirementFence: relayFence.send,
+}));
 vi.mock('../../../notifications/src/lib/expo-push', async importOriginal => ({
   ...(await importOriginal<typeof ExpoPushModule>()),
   sendPushNotifications: vi.fn(),
 }));
+
+// The relay drains a queued CLI frame after a scheduler wait; tests deliver immediately.
+beforeEach(() => {
+  vi.stubGlobal('scheduler', { wait: async () => undefined });
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 const sessionIngestMocks = vi.hoisted(() => ({
   resetAttentionStatusOnCliDisconnect: vi.fn(async () => undefined),
@@ -51,12 +93,18 @@ vi.mock('../services/session-access', () => ({
 }));
 
 import {
+  ALARM_ATTENTION_RESET_BATCH_LIMIT,
+  ALARM_PENDING_COMMAND_PAGE_LIMIT,
+  ALARM_READY_PUSH_BATCH_LIMIT,
   CLI_ABSENCE_ATTENTION_RESET_MS,
   MAX_CATALOG_RESULT_BYTES,
   MAX_DURABLE_RESULT_BYTES,
+  PENDING_COMMAND_PAGE_SIZE,
+  PENDING_COMMAND_RETRY_BACKOFF_MS,
   UserConnectionDO,
 } from './UserConnectionDO';
 import {
+  MAX_HEARTBEAT_FRAME_SESSIONS,
   MAX_HEARTBEAT_SESSIONS,
   MAX_HEARTBEAT_TITLE_LENGTH,
   type Instance,
@@ -89,6 +137,23 @@ function createMockWs(tags: string[] = [], attachment?: unknown): MockWS {
   return ws;
 }
 
+type FakeListOptions = {
+  prefix?: string;
+  startAfter?: string;
+  limit?: number;
+};
+
+function listStoreEntries<T>(store: Map<string, unknown>, opts?: FakeListOptions): Map<string, T> {
+  const prefix = opts?.prefix ?? '';
+  const keys = [...store.keys()]
+    .filter(
+      key => key.startsWith(prefix) && (opts?.startAfter === undefined || key > opts.startAfter)
+    )
+    .sort();
+  const limited = opts?.limit === undefined ? keys : keys.slice(0, opts.limit);
+  return new Map(limited.map(key => [key, store.get(key) as T]));
+}
+
 /** In-memory Map-backed KV fake for ctx.storage (put/get/delete/list/alarm). */
 function makeStorageFake() {
   const store = new Map<string, unknown>();
@@ -101,8 +166,7 @@ function makeStorageFake() {
         store.set(key, value);
       },
       delete: (key: string) => store.delete(key),
-      list: (opts?: { prefix?: string }) =>
-        new Map([...store].filter(([key]) => key.startsWith(opts?.prefix ?? ''))),
+      list: <T = unknown>(opts?: FakeListOptions): Map<string, T> => listStoreEntries(store, opts),
     },
     deleteAlarm: vi.fn(async () => {
       alarmTime = null;
@@ -110,21 +174,23 @@ function makeStorageFake() {
     put: vi.fn(async (key: string, value: unknown) => {
       store.set(key, value);
     }),
-    get: vi.fn(async <T = unknown>(key: string): Promise<T | undefined> => {
-      return store.get(key) as T | undefined;
-    }),
+    get: vi.fn(
+      async <T = unknown>(key: string | string[]): Promise<T | Map<string, T> | undefined> => {
+        if (Array.isArray(key)) {
+          const values = new Map<string, T>();
+          for (const item of key) {
+            if (store.has(item)) values.set(item, store.get(item) as T);
+          }
+          return values;
+        }
+        return store.get(key) as T | undefined;
+      }
+    ),
     delete: vi.fn(async (key: string) => {
       store.delete(key);
     }),
-    list: vi.fn(async <T = unknown>(opts?: { prefix?: string }): Promise<Map<string, T>> => {
-      const result = new Map<string, T>();
-      const prefix = opts?.prefix ?? '';
-      for (const [key, value] of store) {
-        if (key.startsWith(prefix)) {
-          result.set(key, value as T);
-        }
-      }
-      return result;
+    list: vi.fn(async <T = unknown>(opts?: FakeListOptions): Promise<Map<string, T>> => {
+      return listStoreEntries<T>(store, opts);
     }),
     // The glanceable deferral reads the current alarm before re-arming it, so
     // the fake must model the alarm rather than return `undefined`.
@@ -138,9 +204,11 @@ function makeStorageFake() {
 function createMockCtx() {
   const sockets: MockWS[] = [];
   const storage = makeStorageFake();
+  let webSocketAutoResponse: { request: string; response: string } | null = null;
   return {
     sockets,
     storage,
+    getWebSocketAutoResponse: () => webSocketAutoResponse,
     addSocket(ws: MockWS) {
       sockets.push(ws);
     },
@@ -150,6 +218,7 @@ function createMockCtx() {
     },
     build() {
       return {
+        id: { name: 'usr_legacy', toString: () => 'do-id-legacy' },
         getWebSockets(tag?: string): MockWS[] {
           if (!tag) return [...sockets];
           return sockets.filter(ws => ws._tags.includes(tag));
@@ -161,6 +230,10 @@ function createMockCtx() {
         getTags(ws: MockWS) {
           return ws._tags;
         },
+        setWebSocketAutoResponse(pair?: { request: string; response: string }) {
+          webSocketAutoResponse = pair ?? null;
+        },
+        getWebSocketAutoResponse: () => webSocketAutoResponse,
         storage,
         // Auto-run waitUntil work so delayed readyPush / rename catch-up settle in tests.
         waitUntil: vi.fn((p: Promise<unknown>) => {
@@ -186,15 +259,23 @@ async function flushAsync(): Promise<void> {
  * scope per `GLANCEABLE_DELIVERY_MIN_INTERVAL_MS`, deferring a change inside the
  * window to the Durable Object alarm. The glanceable cases below assert the
  * connection DO's own per-status-change trigger, so step the wall clock past
- * the window between heartbeats. The window itself is covered by
+ * the window between heartbeats. An approval-carrying refresh uses the shorter
+ * `GLANCEABLE_APPROVAL_MIN_INTERVAL_MS` floor instead, so `advance` steps the
+ * clock by an exact amount. The windows themselves are covered by
  * `services/notifications/src/lib/glanceable-refresh.test.ts`.
  */
-function useDeliveryWindowClock(): { tick: () => void } {
+function useDeliveryWindowClock(): {
+  tick: () => void;
+  advance: (ms: number) => void;
+} {
   let now = Date.now();
   vi.spyOn(Date, 'now').mockImplementation(() => now);
   return {
     tick: () => {
       now += GLANCEABLE_DELIVERY_MIN_INTERVAL_MS + 1_000;
+    },
+    advance: (ms: number) => {
+      now += ms;
     },
   };
 }
@@ -243,16 +324,964 @@ function getCorrelationId(cliWs: MockWS, callIndex = 0): string {
 function setup(env: Partial<Env> = {}) {
   const mockCtx = createMockCtx();
   const ctx = mockCtx.build();
-  const doInstance = new UserConnectionDO(ctx as never, env as Env);
+  // The relay fence is mocked at the module boundary, so a connection string satisfies the
+  // queued event path without a database.
+  const doInstance = new UserConnectionDO(
+    ctx as never,
+    {
+      HYPERDRIVE: { connectionString: 'postgres://fixture' },
+      ...env,
+    } as Env
+  );
   return { doInstance, ctx, mockCtx };
 }
+
+describe('viewer keepalive auto-response', () => {
+  it('registers the static ping/pong pair on the Durable Object context', () => {
+    const { mockCtx } = setup();
+    expect(mockCtx.getWebSocketAutoResponse()).toEqual({
+      request: VIEWER_PING_FRAME,
+      response: VIEWER_PONG_FRAME,
+    });
+  });
+});
+
+describe('UTS CLI relay authorization', () => {
+  it('only claims persisted personal sessions and stops routing at expiry', async () => {
+    const fixture = await createUtsFixture();
+    const issuedAt = Math.floor(Date.now() / 1000);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(issuedAt * 1000);
+    const token = await fixture.mint({
+      aud: 'session-ingest',
+      scope: 'session-ingest:live.connect',
+      exp: issuedAt + 5,
+    });
+    const { kid } = decodeProtectedHeader(token);
+    const { exp } = decodeJwt(token);
+    if (exp === undefined) throw new Error('Missing fixture expiry');
+    const { doInstance, mockCtx } = setup({
+      ...databaseEnv(),
+      WORKER_ENV: 'development',
+      UTS_FEED: fixture.feed,
+    });
+    const db = drizzle(async () => ({ rows: [] }));
+    vi.mocked(getWorkerDb).mockReturnValue(
+      Object.assign(db, {
+        execute: async () => ({ rows: [{ id: 'personal', parent: null, root: 'personal' }] }),
+      }) as never
+    );
+    addCliSocket(mockCtx, 'legacy', [makeSession('organization')]);
+    const cli = createMockWs(['cli', 'uts-cli'], {
+      role: 'cli',
+      connectionId: 'personal-cli',
+      kiloUserId: 'fixture-user',
+      sessions: [],
+      grant: {
+        kid,
+        sid: FIXTURE_SESSION,
+        issuedAt,
+        expiresAt: exp * 1000,
+        personal: true,
+      },
+    });
+    mockCtx.addSocket(cli);
+    const confirmationId = crypto.randomUUID();
+    const heartbeat = JSON.stringify({
+      type: 'heartbeat',
+      confirmationId,
+      sessions: ['personal', 'organization', 'foreign', 'unknown'].map(id => makeSession(id)),
+    });
+    try {
+      await doInstance.webSocketMessage(cli as never, heartbeat);
+      expect(
+        doInstance
+          .getActiveSessions()
+          .map(row => [row.id, row.connectionId])
+          .sort()
+      ).toEqual([
+        ['organization', 'legacy'],
+        ['personal', 'personal-cli'],
+      ]);
+      expect(allSent(cli)).toContainEqual({
+        type: 'heartbeat_ack',
+        confirmationId,
+        confirmedSessionIds: ['personal'],
+      });
+
+      clock.mockReturnValue(exp * 1000);
+      cli.send.mockClear();
+      await doInstance.webSocketMessage(cli as never, heartbeat);
+      expect(cli.send).not.toHaveBeenCalled();
+      expect(cli.close).toHaveBeenCalledWith(4001, 'renew relay token');
+      expect(doInstance.getActiveSessions().map(row => row.id)).toEqual(['organization']);
+
+      const revoked = createMockWs(['cli', 'uts-cli'], {
+        role: 'cli',
+        connectionId: 'revoked-cli',
+        kiloUserId: 'fixture-user',
+        sessions: [],
+        grant: {
+          kid,
+          sid: FIXTURE_REVOKED_SESSION,
+          issuedAt,
+          expiresAt: (issuedAt + 10) * 1000,
+          personal: true,
+        },
+      });
+      mockCtx.addSocket(revoked);
+      await doInstance.webSocketMessage(revoked as never, heartbeat);
+      expect(revoked.close).toHaveBeenCalledWith(4401, 'relay authorization failed');
+      expect(revoked.send).not.toHaveBeenCalled();
+    } finally {
+      clock.mockRestore();
+      vi.mocked(getWorkerDb).mockReset();
+    }
+  });
+
+  it('does not let a row outside the personal lineage take a retained slot', async () => {
+    const { doInstance, mockCtx } = setup(databaseEnv());
+    const db = drizzle(async () => ({ rows: [] }));
+    vi.mocked(getWorkerDb).mockReturnValue(
+      Object.assign(db, {
+        execute: async () => ({ rows: [{ id: 'eligible', parent: null, root: 'eligible' }] }),
+      }) as never
+    );
+    const verify = vi.spyOn(relayAuth, 'checkCliRelayGrant').mockResolvedValue({ ok: true });
+    const cli = createMockWs(['cli', 'uts-cli'], {
+      role: 'cli',
+      connectionId: 'personal',
+      kiloUserId: 'fixture-user',
+      sessions: [],
+      grant: {
+        sid: FIXTURE_SESSION,
+        kid: 'uts-token-fixture',
+        issuedAt: Math.floor(Date.now() / 1000),
+        expiresAt: Date.now() + 60_000,
+        personal: true,
+      },
+    });
+    mockCtx.addSocket(cli);
+    const confirmationId = crypto.randomUUID();
+    const sessions = [
+      ...Array.from({ length: MAX_HEARTBEAT_SESSIONS }, (_, index) =>
+        makeSession(`foreign-${index}`)
+      ),
+      makeSession('eligible'),
+    ];
+    try {
+      await doInstance.webSocketMessage(
+        cli as never,
+        JSON.stringify({ type: 'heartbeat', confirmationId, sessions })
+      );
+
+      expect(doInstance.getActiveSessions().map(row => row.id)).toEqual(['eligible']);
+      expect(allSent(cli)).toContainEqual({
+        type: 'heartbeat_ack',
+        confirmationId,
+        confirmedSessionIds: ['eligible'],
+      });
+    } finally {
+      verify.mockRestore();
+      vi.mocked(getWorkerDb).mockReset();
+    }
+  });
+
+  it('repeats a personal lineage read once when it fails at the transport and delivers the frame', async () => {
+    const { doInstance, mockCtx } = setup(databaseEnv());
+    let reads = 0;
+    const db = drizzle(async () => ({ rows: [] }));
+    vi.mocked(getWorkerDb).mockReturnValue(
+      Object.assign(db, {
+        execute: async () => {
+          reads += 1;
+          if (reads === 1) throw new Error('Connection terminated unexpectedly');
+          return { rows: [{ id: 'personal', parent: null, root: 'personal' }] };
+        },
+      }) as never
+    );
+    const verify = vi.spyOn(relayAuth, 'checkCliRelayGrant').mockResolvedValue({ ok: true });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const cli = createMockWs(['cli', 'uts-cli'], {
+      role: 'cli',
+      connectionId: 'personal',
+      kiloUserId: 'fixture-user',
+      sessions: [makeSession('personal')],
+      grant: {
+        sid: FIXTURE_SESSION,
+        kid: 'uts-token-fixture',
+        issuedAt: Math.floor(Date.now() / 1000),
+        expiresAt: Date.now() + 60_000,
+        personal: true,
+      },
+    });
+    mockCtx.addSocket(cli);
+    const web = addWebSocket(mockCtx, 'viewer', ['personal']);
+    try {
+      await doInstance.webSocketMessage(
+        cli as never,
+        JSON.stringify({
+          type: 'event',
+          sessionId: 'personal',
+          event: 'message.updated',
+          data: {},
+        })
+      );
+
+      expect(reads).toBe(2);
+      expect(allSent(web)).toContainEqual(
+        expect.objectContaining({ type: 'event', sessionId: 'personal' })
+      );
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({
+          event: 'db_operation_retry',
+          attempt: 1,
+          operation: 'relay_lineage_read',
+          reason: 'connection_lost',
+        })
+      );
+    } finally {
+      warn.mockRestore();
+      verify.mockRestore();
+      vi.mocked(getWorkerDb).mockReset();
+    }
+  });
+
+  it('refuses the event frame when both personal lineage read attempts fail', async () => {
+    const { doInstance, mockCtx } = setup(databaseEnv());
+    let reads = 0;
+    const db = drizzle(async () => ({ rows: [] }));
+    vi.mocked(getWorkerDb).mockReturnValue(
+      Object.assign(db, {
+        execute: async () => {
+          reads += 1;
+          throw new Error('Connection terminated unexpectedly');
+        },
+      }) as never
+    );
+    const verify = vi.spyOn(relayAuth, 'checkCliRelayGrant').mockResolvedValue({ ok: true });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const cli = createMockWs(['cli', 'uts-cli'], {
+      role: 'cli',
+      connectionId: 'personal',
+      kiloUserId: 'fixture-user',
+      sessions: [makeSession('personal')],
+      grant: {
+        sid: FIXTURE_SESSION,
+        kid: 'uts-token-fixture',
+        issuedAt: Math.floor(Date.now() / 1000),
+        expiresAt: Date.now() + 60_000,
+        personal: true,
+      },
+    });
+    mockCtx.addSocket(cli);
+    const web = addWebSocket(mockCtx, 'viewer', ['personal']);
+    try {
+      await doInstance.webSocketMessage(
+        cli as never,
+        JSON.stringify({
+          type: 'event',
+          sessionId: 'personal',
+          event: 'message.updated',
+          data: {},
+        })
+      );
+
+      expect(reads).toBe(2);
+      expect(allSent(web).some(message => message.type === 'event')).toBe(false);
+      expect(warn).toHaveBeenCalledWith(
+        'Relay lineage lookup failed',
+        expect.objectContaining({
+          attempt: 2,
+          operation: 'relay_lineage_read',
+          sqlState: null,
+          reason: 'connection_lost',
+        })
+      );
+    } finally {
+      warn.mockRestore();
+      verify.mockRestore();
+      vi.mocked(getWorkerDb).mockReset();
+    }
+  });
+
+  it('does not repeat a personal lineage read that fails at the statement', async () => {
+    const { doInstance, mockCtx } = setup(databaseEnv());
+    let reads = 0;
+    const db = drizzle(async () => ({ rows: [] }));
+    vi.mocked(getWorkerDb).mockReturnValue(
+      Object.assign(db, {
+        execute: async () => {
+          reads += 1;
+          throw Object.assign(new Error('Failed query'), { cause: { code: '57014' } });
+        },
+      }) as never
+    );
+    const verify = vi.spyOn(relayAuth, 'checkCliRelayGrant').mockResolvedValue({ ok: true });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const cli = createMockWs(['cli', 'uts-cli'], {
+      role: 'cli',
+      connectionId: 'personal',
+      kiloUserId: 'fixture-user',
+      sessions: [makeSession('personal')],
+      grant: {
+        sid: FIXTURE_SESSION,
+        kid: 'uts-token-fixture',
+        issuedAt: Math.floor(Date.now() / 1000),
+        expiresAt: Date.now() + 60_000,
+        personal: true,
+      },
+    });
+    mockCtx.addSocket(cli);
+    const web = addWebSocket(mockCtx, 'viewer', ['personal']);
+    try {
+      await doInstance.webSocketMessage(
+        cli as never,
+        JSON.stringify({
+          type: 'event',
+          sessionId: 'personal',
+          event: 'message.updated',
+          data: {},
+        })
+      );
+
+      expect(reads).toBe(1);
+      expect(allSent(web).some(message => message.type === 'event')).toBe(false);
+      expect(warn).toHaveBeenCalledWith(
+        'Relay lineage lookup failed',
+        expect.objectContaining({
+          attempt: 1,
+          operation: 'relay_lineage_read',
+          sqlState: '57014',
+          reason: 'statement_timeout',
+        })
+      );
+    } finally {
+      warn.mockRestore();
+      verify.mockRestore();
+      vi.mocked(getWorkerDb).mockReset();
+    }
+  });
+
+  it('delivers a same-session burst larger than one relay batch', async () => {
+    const { doInstance, mockCtx } = setup(databaseEnv());
+    const personalRow = { id: 'personal', parent: null, root: 'personal' };
+    const db = drizzle(async () => ({ rows: [] }));
+    vi.mocked(getWorkerDb).mockReturnValue(
+      Object.assign(db, {
+        execute: async () => {
+          await new Promise<void>(resolve => setTimeout(resolve, 0));
+          return { rows: [personalRow] };
+        },
+      }) as never
+    );
+    const verify = vi.spyOn(relayAuth, 'checkCliRelayGrant').mockResolvedValue({ ok: true });
+    const cli = createMockWs(['cli', 'uts-cli'], {
+      role: 'cli',
+      connectionId: 'personal',
+      kiloUserId: 'fixture-user',
+      sessions: [makeSession('personal')],
+      grant: {
+        sid: FIXTURE_SESSION,
+        kid: 'uts-token-fixture',
+        issuedAt: Math.floor(Date.now() / 1000),
+        expiresAt: Date.now() + 60_000,
+        personal: true,
+      },
+    });
+    mockCtx.addSocket(cli);
+    const web = addWebSocket(mockCtx, 'viewer', ['personal']);
+    try {
+      const frames = Array.from({ length: 65 }, (_, index) =>
+        doInstance.webSocketMessage(
+          cli as never,
+          JSON.stringify({
+            type: 'event',
+            sessionId: 'personal',
+            event: 'message.updated',
+            data: { index },
+          })
+        )
+      );
+      await Promise.all(frames);
+
+      expect(web.close).not.toHaveBeenCalled();
+      const delivered = allSent(web).filter(message => message.type === 'event');
+      expect(delivered).toHaveLength(65);
+      expect(
+        new Set(delivered.map(message => (message.data as { index: number }).index)).size
+      ).toBe(65);
+    } finally {
+      verify.mockRestore();
+      vi.mocked(getWorkerDb).mockReset();
+    }
+  });
+
+  it('reads no personal lineage for an event with no subscribed viewer', async () => {
+    const { doInstance, mockCtx } = setup(databaseEnv());
+    let reads = 0;
+    const db = drizzle(async () => ({ rows: [] }));
+    vi.mocked(getWorkerDb).mockReturnValue(
+      Object.assign(db, {
+        execute: async () => {
+          reads += 1;
+          return { rows: [] };
+        },
+      }) as never
+    );
+    const verify = vi.spyOn(relayAuth, 'checkCliRelayGrant').mockResolvedValue({ ok: true });
+    const cli = createMockWs(['cli', 'uts-cli'], {
+      role: 'cli',
+      connectionId: 'personal',
+      kiloUserId: 'fixture-user',
+      sessions: [makeSession('personal')],
+      grant: {
+        sid: FIXTURE_SESSION,
+        kid: 'uts-token-fixture',
+        issuedAt: Math.floor(Date.now() / 1000),
+        expiresAt: Date.now() + 60_000,
+        personal: true,
+      },
+    });
+    mockCtx.addSocket(cli);
+    try {
+      await doInstance.webSocketMessage(
+        cli as never,
+        JSON.stringify({
+          type: 'event',
+          sessionId: 'personal',
+          event: 'message.updated',
+          data: {},
+        })
+      );
+
+      expect(reads).toBe(0);
+    } finally {
+      verify.mockRestore();
+      vi.mocked(getWorkerDb).mockReset();
+    }
+  });
+
+  it('shares one personal lineage read across concurrent outbound subscription notices', async () => {
+    const { doInstance, mockCtx } = setup(databaseEnv());
+    const personalRow = { id: 'personal', parent: null, root: 'personal' };
+    const lineage = Promise.withResolvers<{ rows: (typeof personalRow)[] }>();
+    let reads = 0;
+    const db = drizzle(async () => ({ rows: [] }));
+    vi.mocked(getWorkerDb).mockReturnValue(
+      Object.assign(db, {
+        execute: async () => {
+          reads += 1;
+          return lineage.promise;
+        },
+      }) as never
+    );
+    const verify = vi.spyOn(relayAuth, 'checkCliRelayGrant').mockResolvedValue({ ok: true });
+    sessionAccessMocks.resolveAccessibleKiloSession.mockResolvedValue({
+      kiloSessionId: 'fixture-session',
+      organizationId: null,
+      cloudAgentSessionScopeId: null,
+    });
+    const cli = createMockWs(['cli', 'uts-cli'], {
+      role: 'cli',
+      connectionId: 'personal',
+      kiloUserId: 'fixture-user',
+      sessions: [makeSession('personal')],
+      grant: {
+        sid: FIXTURE_SESSION,
+        kid: 'uts-token-fixture',
+        issuedAt: Math.floor(Date.now() / 1000),
+        expiresAt: Date.now() + 60_000,
+        personal: true,
+      },
+    });
+    mockCtx.addSocket(cli);
+    const firstViewer = addWebSocket(mockCtx, 'viewer-1');
+    const secondViewer = addWebSocket(mockCtx, 'viewer-2');
+    try {
+      const subscribing = [firstViewer, secondViewer].map(viewer =>
+        doInstance.webSocketMessage(
+          viewer as never,
+          JSON.stringify({ type: 'subscribe', sessionId: 'personal' })
+        )
+      );
+      await vi.waitFor(() => expect(reads).toBe(1));
+      lineage.resolve({ rows: [personalRow] });
+      await Promise.all(subscribing);
+      await flushAsync();
+
+      expect(reads).toBe(1);
+      expect(
+        allSent(cli).filter(
+          message => message.type === 'subscribe' && message.sessionId === 'personal'
+        )
+      ).toHaveLength(2);
+    } finally {
+      verify.mockRestore();
+      sessionAccessMocks.resolveAccessibleKiloSession.mockReset();
+      vi.mocked(getWorkerDb).mockReset();
+    }
+  });
+
+  it('drops a stale unsubscribe that a new viewer overtakes during the lineage retry', async () => {
+    const { doInstance, mockCtx } = setup(databaseEnv());
+    const personalRow = { id: 'personal', parent: null, root: 'personal' };
+    const repeatStarted = Promise.withResolvers<void>();
+    const repeatFinish = Promise.withResolvers<{ rows: (typeof personalRow)[] }>();
+    let reads = 0;
+    const db = drizzle(async () => ({ rows: [] }));
+    vi.mocked(getWorkerDb).mockReturnValue(
+      Object.assign(db, {
+        execute: async () => {
+          reads += 1;
+          if (reads === 2) throw new Error('Connection terminated unexpectedly');
+          if (reads === 3) {
+            repeatStarted.resolve();
+            return repeatFinish.promise;
+          }
+          return { rows: [personalRow] };
+        },
+      }) as never
+    );
+    const verify = vi.spyOn(relayAuth, 'checkCliRelayGrant').mockResolvedValue({ ok: true });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    sessionAccessMocks.resolveAccessibleKiloSession.mockResolvedValue({
+      kiloSessionId: 'fixture-session',
+      organizationId: null,
+      cloudAgentSessionScopeId: null,
+    });
+    const cli = createMockWs(['cli', 'uts-cli'], {
+      role: 'cli',
+      connectionId: 'personal',
+      kiloUserId: 'fixture-user',
+      sessions: [makeSession('personal')],
+      grant: {
+        sid: FIXTURE_SESSION,
+        kid: 'uts-token-fixture',
+        issuedAt: Math.floor(Date.now() / 1000),
+        expiresAt: Date.now() + 60_000,
+        personal: true,
+      },
+    });
+    mockCtx.addSocket(cli);
+    const firstViewer = addWebSocket(mockCtx, 'viewer-1');
+    const secondViewer = addWebSocket(mockCtx, 'viewer-2');
+    try {
+      await doInstance.webSocketMessage(
+        firstViewer as never,
+        JSON.stringify({ type: 'subscribe', sessionId: 'personal' })
+      );
+      await flushAsync();
+      expect(allSent(cli)).toContainEqual({ type: 'subscribe', sessionId: 'personal' });
+
+      await doInstance.webSocketMessage(
+        firstViewer as never,
+        JSON.stringify({ type: 'unsubscribe', sessionId: 'personal' })
+      );
+      await repeatStarted.promise;
+      await doInstance.webSocketMessage(
+        secondViewer as never,
+        JSON.stringify({ type: 'subscribe', sessionId: 'personal' })
+      );
+      await flushAsync();
+
+      repeatFinish.resolve({ rows: [personalRow] });
+      await flushAsync();
+
+      const sent = allSent(cli).filter(message => message.sessionId === 'personal');
+      expect(sent.filter(message => message.type === 'subscribe')).toHaveLength(2);
+      expect(sent.filter(message => message.type === 'unsubscribe')).toEqual([]);
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({ event: 'db_operation_retry', operation: 'relay_lineage_read' })
+      );
+    } finally {
+      warn.mockRestore();
+      verify.mockRestore();
+      sessionAccessMocks.resolveAccessibleKiloSession.mockReset();
+      vi.mocked(getWorkerDb).mockReset();
+    }
+  });
+
+  it('keeps a subscription notice on a non-personal grant while the viewers move', async () => {
+    const { doInstance, mockCtx } = setup(databaseEnv());
+    const verify = vi.spyOn(relayAuth, 'checkCliRelayGrant').mockResolvedValue({ ok: true });
+    sessionAccessMocks.resolveAccessibleKiloSession.mockResolvedValue({
+      kiloSessionId: 'fixture-session',
+      organizationId: null,
+      cloudAgentSessionScopeId: null,
+    });
+    const cli = createMockWs(['cli', 'uts-cli'], {
+      role: 'cli',
+      connectionId: 'granted-cli',
+      kiloUserId: 'fixture-user',
+      sessions: [makeSession('personal')],
+      grant: {
+        sid: FIXTURE_SESSION,
+        kid: 'uts-token-fixture',
+        issuedAt: Math.floor(Date.now() / 1000),
+        expiresAt: Date.now() + 60_000,
+        personal: false,
+      },
+    });
+    mockCtx.addSocket(cli);
+    const firstViewer = addWebSocket(mockCtx, 'viewer-1');
+    const secondViewer = addWebSocket(mockCtx, 'viewer-2');
+    try {
+      await doInstance.webSocketMessage(
+        firstViewer as never,
+        JSON.stringify({ type: 'subscribe', sessionId: 'personal' })
+      );
+      await flushAsync();
+      expect(allSent(cli)).toContainEqual({ type: 'subscribe', sessionId: 'personal' });
+
+      // Hold the unsubscribe's grant check until the second viewer has subscribed.
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<{ ok: true }>();
+      verify.mockImplementationOnce(() => {
+        entered.resolve();
+        return release.promise;
+      });
+      await doInstance.webSocketMessage(
+        firstViewer as never,
+        JSON.stringify({ type: 'unsubscribe', sessionId: 'personal' })
+      );
+      await entered.promise;
+      await doInstance.webSocketMessage(
+        secondViewer as never,
+        JSON.stringify({ type: 'subscribe', sessionId: 'personal' })
+      );
+      await flushAsync();
+      release.resolve({ ok: true });
+      await flushAsync();
+
+      const sent = allSent(cli).filter(message => message.sessionId === 'personal');
+      expect(sent.filter(message => message.type === 'subscribe')).toHaveLength(2);
+      expect(sent.filter(message => message.type === 'unsubscribe')).toHaveLength(1);
+    } finally {
+      verify.mockRestore();
+      sessionAccessMocks.resolveAccessibleKiloSession.mockReset();
+    }
+  });
+
+  it('routes a grandchild to its verified root and drops sends after an owner transfer', async () => {
+    const { doInstance, mockCtx, ctx } = setup(databaseEnv());
+    const db = drizzle(async () => ({ rows: [] }));
+    let personal = true;
+    vi.mocked(getWorkerDb).mockReturnValue(
+      Object.assign(db, {
+        execute: async () => ({
+          rows: personal
+            ? [
+                { id: 'root', parent: null, root: 'root' },
+                { id: 'child', parent: 'root', root: 'root' },
+                { id: 'grandchild', parent: 'child', root: 'root' },
+              ]
+            : [],
+        }),
+      }) as never
+    );
+    const verify = vi.spyOn(relayAuth, 'checkCliRelayGrant').mockResolvedValue({ ok: true });
+    const cli = createMockWs(['cli', 'uts-cli'], {
+      role: 'cli',
+      connectionId: 'personal',
+      kiloUserId: 'fixture-user',
+      sessions: [
+        makeSession('root'),
+        makeSession('child', 'idle', 'Child', 'root'),
+        makeSession('grandchild', 'idle', 'Grandchild', 'child'),
+      ],
+      grant: {
+        sid: FIXTURE_SESSION,
+        kid: 'uts-token-fixture',
+        issuedAt: Math.floor(Date.now() / 1000),
+        expiresAt: Date.now() + 60_000,
+        personal: true,
+      },
+    });
+    mockCtx.addSocket(cli);
+    const replacement = addCliSocket(mockCtx, 'replacement');
+    const web = addWebSocket(mockCtx, 'viewer', ['root']);
+    const event = JSON.stringify({
+      type: 'event',
+      sessionId: 'grandchild',
+      parentSessionId: 'root',
+      event: 'message.updated',
+      data: {},
+    });
+    try {
+      await doInstance.webSocketMessage(cli as never, event);
+      expect(allSent(web)).toContainEqual(
+        expect.objectContaining({ type: 'event', sessionId: 'grandchild', parentSessionId: 'root' })
+      );
+      web.send.mockClear();
+
+      const entered = Promise.withResolvers<void>();
+      const pending = Promise.withResolvers<{ ok: true }>();
+      verify.mockImplementation(() => {
+        entered.resolve();
+        return pending.promise;
+      });
+      const rename = doInstance.notifySessionRenamed('root', 'Updated');
+      const lateEvent = doInstance.webSocketMessage(cli as never, event);
+      await entered.promise;
+      sendHeartbeat(doInstance, replacement, [makeSession('root')]);
+      pending.resolve({ ok: true });
+      await expect(rename).resolves.toEqual({ delivered: false });
+      await lateEvent;
+      expect(allSent(web).some(message => message.type === 'event')).toBe(false);
+      expect(allSent(cli).some(message => message.event === 'session.renamed')).toBe(false);
+      expect(ctx.storage.store.get('rename:root')).toMatchObject({ title: 'Updated' });
+
+      sendHeartbeat(doInstance, replacement, []);
+      const confirmationId = crypto.randomUUID();
+      const heartbeat = JSON.stringify({
+        type: 'heartbeat',
+        confirmationId,
+        sessions: [
+          makeSession('root'),
+          makeSession('child', 'idle', 'Child', 'root'),
+          makeSession('grandchild', 'idle', 'Grandchild', 'child'),
+        ],
+      });
+      await doInstance.webSocketMessage(cli as never, heartbeat);
+      expect(allSent(cli)).toContainEqual({
+        type: 'heartbeat_ack',
+        confirmationId,
+        confirmedSessionIds: ['root', 'child', 'grandchild'],
+      });
+      cli.send.mockClear();
+
+      const checking = Promise.withResolvers<void>();
+      const check = Promise.withResolvers<{ ok: true }>();
+      verify.mockImplementation(() => {
+        checking.resolve();
+        return check.promise;
+      });
+      const finalEvent = doInstance.webSocketMessage(cli as never, event);
+      const finalRename = doInstance.notifySessionRenamed('root', 'Moved');
+      const finalClaim = doInstance.webSocketMessage(cli as never, heartbeat);
+      await checking.promise;
+      personal = false;
+      check.resolve({ ok: true });
+      await expect(finalRename).resolves.toEqual({ delivered: false });
+      await Promise.all([finalEvent, finalClaim]);
+      expect(allSent(web).some(message => message.type === 'event')).toBe(false);
+      expect(allSent(cli)).toContainEqual({
+        type: 'heartbeat_ack',
+        confirmationId,
+        confirmedSessionIds: [],
+      });
+      expect(allSent(cli)).not.toContainEqual({
+        type: 'system',
+        event: 'session.renamed',
+        data: { sessionId: 'root', title: 'Moved' },
+      });
+    } finally {
+      verify.mockRestore();
+      vi.mocked(getWorkerDb).mockReset();
+    }
+  });
+
+  it('does not persist a rehydrated reply that expires while verifying its grant', async () => {
+    const { doInstance, mockCtx, ctx } = setup();
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const entered = Promise.withResolvers<void>();
+    const authorized = Promise.withResolvers<{ ok: true }>();
+    const verify = vi.spyOn(relayAuth, 'checkCliRelayGrant').mockImplementation(() => {
+      entered.resolve();
+      return authorized.promise;
+    });
+    const cli = createMockWs(['cli', 'uts-cli'], {
+      role: 'cli',
+      connectionId: 'restored-cli',
+      kiloUserId: 'fixture-user',
+      sessions: [],
+      grant: {
+        sid: FIXTURE_SESSION,
+        kid: 'uts-token-fixture',
+        issuedAt: Math.floor(now / 1000),
+        expiresAt: now + 60_000,
+        personal: true,
+      },
+    });
+    mockCtx.addSocket(cli);
+    const viewer = addWebSocket(mockCtx, 'viewer');
+    const key = 'pendingCommand/fixture';
+    await ctx.storage.put(key, {
+      originalId: 'viewer-request',
+      command: 'list_directories',
+      targetConnectionId: 'restored-cli',
+      targetGrantSid: FIXTURE_SESSION,
+      expiresAt: now + 500,
+      webConnectionId: 'viewer',
+      state: 'pending',
+    });
+    try {
+      await doInstance.webSocketMessage(
+        cli as never,
+        JSON.stringify({ type: 'response', id: 'fixture', result: { directories: [] } })
+      );
+      await entered.promise;
+      clock.mockReturnValue(now + 500);
+      authorized.resolve({ ok: true });
+      await Promise.all(ctx.waitUntil.mock.calls.map(([task]) => task));
+      expect(await ctx.storage.get(key)).toMatchObject({ state: 'done', error: expect.anything() });
+      expect(await ctx.storage.get(key)).not.toHaveProperty('result');
+      expect(allSent(viewer).filter(message => message.type === 'response')).toEqual([]);
+    } finally {
+      authorized.resolve({ ok: true });
+      clock.mockRestore();
+      verify.mockRestore();
+    }
+  });
+
+  it('drops a fenced relay frame whose sending grant expired before the fence released', async () => {
+    vi.stubGlobal('scheduler', { wait: async () => undefined });
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const verify = vi.spyOn(relayAuth, 'checkCliRelayGrant').mockResolvedValue({ ok: true });
+    vi.mocked(getWorkerDb).mockReturnValue(drizzle(async () => ({ rows: [] })) as never);
+    const { doInstance, mockCtx } = setup({
+      ...databaseEnv(),
+    });
+    const cli = createMockWs(['cli', 'uts-cli'], {
+      role: 'cli',
+      connectionId: 'granted-cli',
+      kiloUserId: 'usr_1',
+      sessions: [],
+      grant: {
+        sid: FIXTURE_SESSION,
+        kid: 'uts-token-fixture',
+        issuedAt: Math.floor(now / 1000),
+        expiresAt: now + 60_000,
+        personal: false,
+      },
+    });
+    mockCtx.addSocket(cli);
+    const viewer = addWebSocket(mockCtx, 'viewer', ['alpha']);
+    const event = (id: string) =>
+      JSON.stringify({ type: 'event', sessionId: 'alpha', event: 'message.updated', data: { id } });
+    try {
+      await doInstance.webSocketMessage(cli as never, event('live'));
+      expect(allSent(viewer).filter(message => message.type === 'event')).toEqual([
+        expect.objectContaining({ sessionId: 'alpha', data: { id: 'live' } }),
+      ]);
+
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      relayFence.send.mockImplementationOnce(async (_db, _owner, _ids, send) => {
+        entered.resolve();
+        await release.promise;
+        send(new Set());
+      });
+      const held = doInstance.webSocketMessage(cli as never, event('held'));
+      await entered.promise;
+      clock.mockReturnValue(now + 60_000);
+      release.resolve();
+      await held;
+      expect(allSent(viewer).filter(message => message.type === 'event')).toEqual([
+        expect.objectContaining({ sessionId: 'alpha', data: { id: 'live' } }),
+      ]);
+      expect(cli.close).toHaveBeenCalledWith(4001, 'renew relay token');
+    } finally {
+      clock.mockRestore();
+      verify.mockRestore();
+      vi.unstubAllGlobals();
+      vi.mocked(getWorkerDb).mockReset();
+    }
+  });
+
+  it('names the retirement fence failure that forced the viewer resync', async () => {
+    const { doInstance, mockCtx } = setup(databaseEnv());
+    const cli = createMockWs(['cli'], {
+      role: 'cli',
+      connectionId: 'cli-1',
+      kiloUserId: 'usr_1',
+      sessions: [],
+    });
+    mockCtx.addSocket(cli);
+    const viewer = addWebSocket(mockCtx, 'viewer', ['alpha']);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      relayFence.send.mockRejectedValueOnce(
+        Object.assign(new Error('Failed query: select 1'), {
+          name: 'DrizzleQueryError',
+          cause: { code: '58000' },
+        })
+      );
+
+      await doInstance.webSocketMessage(
+        cli as never,
+        JSON.stringify({
+          type: 'event',
+          sessionId: 'alpha',
+          event: 'message.updated',
+          data: { id: 'dropped' },
+        })
+      );
+
+      expect(allSent(viewer).filter(message => message.type === 'event')).toEqual([]);
+      expect(viewer.close).toHaveBeenCalledWith(1012, 'session stream resync required');
+      // The line keeps its message for the monitor and now names the operation and the fault.
+      expect(error).toHaveBeenCalledWith('Unable to relay live events; viewers must resync', {
+        operation: 'relay_retirement_fence',
+        errorClass: 'DrizzleQueryError',
+        sqlState: '58000',
+        reason: 'driver_error',
+      });
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it('names a failed viewer write apart from a database failure', async () => {
+    const { doInstance, mockCtx } = setup(databaseEnv());
+    const cli = createMockWs(['cli'], {
+      role: 'cli',
+      connectionId: 'cli-1',
+      kiloUserId: 'usr_1',
+      sessions: [],
+    });
+    mockCtx.addSocket(cli);
+    const viewer = addWebSocket(mockCtx, 'viewer', ['alpha']);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const send = vi.spyOn(viewer, 'send').mockImplementationOnce(() => {
+      throw new Error('socket is not open');
+    });
+    try {
+      await doInstance.webSocketMessage(
+        cli as never,
+        JSON.stringify({
+          type: 'event',
+          sessionId: 'alpha',
+          event: 'message.updated',
+          data: { id: 'undelivered' },
+        })
+      );
+
+      // A released frame that a socket rejects is not a database fault, and the
+      // viewer still has to resync because the frame is gone.
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(viewer.close).toHaveBeenCalledWith(1012, 'session stream resync required');
+      expect(error).toHaveBeenCalledWith('Unable to relay live events; viewers must resync', {
+        operation: 'relay_frame_delivery',
+        errorClass: 'Error',
+      });
+    } finally {
+      send.mockRestore();
+      error.mockRestore();
+    }
+  });
+});
 
 /** Route the `create_session` organization check to a member or a non-member. */
 function setupOrganizationMembership(isMember: boolean) {
   vi.mocked(getWorkerDb).mockReturnValue(
     drizzle(async (sql: string) => {
       if (sql.includes('organization_memberships')) {
-        return { rows: isMember ? [['membership-1']] : [] };
+        // The lookup selects the direct role and the inherited role from one row over
+        // the live organization; a non-member gets a row with no role.
+        return { rows: [[isMember ? 'owner' : null, null]] };
       }
       throw new Error(`Unexpected query: ${sql}`);
     }) as never
@@ -288,10 +1317,27 @@ function setupGlanceableDelivery(foreignSessionIds: string[] = []) {
     return { ticketTokenPairs: [], staleTokens: [], ticketErrors: [] };
   });
   const storage = makeStorageFake();
+  const origin = 'https://app.kilo.ai';
+  const token = 'fixture-glanceable-snapshot-token';
   const notificationEnv = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+    WORKER_ENV: 'development',
     HYPERDRIVE: { connectionString: 'postgres://unused' },
-    KILO_WEB_API_BASE_URL: 'https://snapshot.test',
-    INTERNAL_API_SECRET: { get: async () => 'test-internal-secret' },
+    KILO_WEB_API_BASE_URL: origin,
+    STS: {
+      mintTokens: async () => ({
+        status: 'ok' as const,
+        tokens: [
+          {
+            ...STS_WEB_GLANCEABLE_SNAPSHOT_READ,
+            status: 'issued' as const,
+            token,
+            jti: 'fixture-glanceable-snapshot-jti',
+            expiresAt: Math.floor(Date.now() / 1000) + 300,
+          },
+        ],
+      }),
+    },
     EXPO_ACCESS_TOKEN: { get: async () => 'test-expo-token' },
     NOTIFICATION_CHANNEL_DO: {
       idFromName: (userId: string) => userId,
@@ -304,13 +1350,18 @@ function setupGlanceableDelivery(foreignSessionIds: string[] = []) {
         ...storage,
         transaction: async (fn: (tx: typeof storage) => Promise<unknown>) => fn(storage),
       },
+      waitUntil(promise: Promise<unknown>) {
+        void promise.catch(() => undefined);
+      },
     } as never,
     notificationEnv as never
   );
   const service = new NotificationsService({} as never, notificationEnv as never);
   const env: Partial<Env> = { NOTIFICATIONS: service as never };
   const result = setup(env);
-  vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    expect(url).toBe(`${origin}/api/internal/glanceable-agents-snapshot`);
+    expect(new Headers(init.headers).get('authorization')).toBe(`Bearer ${token}`);
     if (typeof init.body !== 'string') throw new Error('Expected a JSON request body');
     const scope = JSON.parse(init.body) as { userId: string; organizationId: string | null };
     return Response.json(
@@ -321,7 +1372,17 @@ function setupGlanceableDelivery(foreignSessionIds: string[] = []) {
       })
     );
   });
-  return { ...result, env, messages, channelStorage: storage };
+  let drained = 0;
+  async function flushDelivery() {
+    await flushAsync();
+    const calls = result.ctx.waitUntil.mock.calls;
+    while (drained < calls.length) {
+      const pending = calls.slice(drained);
+      drained = calls.length;
+      await Promise.all(pending.map(([promise]) => promise));
+    }
+  }
+  return { ...result, env, messages, channel, channelStorage: storage, flushDelivery };
 }
 
 function connectWebSocket(doInstance: UserConnectionDO, connectionId: string): MockWS {
@@ -341,7 +1402,7 @@ function connectWebSocket(doInstance: UserConnectionDO, connectionId: string): M
     }
   );
 
-  doInstance.fetch(
+  void doInstance.fetch(
     new Request(`http://local/web?connectionId=${connectionId}&kiloUserId=usr_1`, {
       headers: { Upgrade: 'websocket' },
     })
@@ -366,7 +1427,7 @@ function connectCliSocket(doInstance: UserConnectionDO, connectionId: string): M
     }
   );
 
-  doInstance.fetch(
+  void doInstance.fetch(
     new Request(`http://local/cli?connectionId=${connectionId}`, {
       headers: { Upgrade: 'websocket' },
     })
@@ -385,7 +1446,8 @@ function addCliSocket(
     platform?: string;
   }> = [],
   instance?: Instance,
-  kiloUserId?: string
+  kiloUserId?: string,
+  deviceSessionId?: string
 ): MockWS {
   const attachment: {
     role: 'cli';
@@ -393,9 +1455,11 @@ function addCliSocket(
     sessions: typeof sessions;
     instance?: typeof instance;
     kiloUserId?: string;
+    deviceSessionId?: string;
   } = { role: 'cli', connectionId, sessions };
   if (instance) attachment.instance = instance;
   if (kiloUserId) attachment.kiloUserId = kiloUserId;
+  if (deviceSessionId) attachment.deviceSessionId = deviceSessionId;
   const ws = createMockWs(['cli'], attachment);
   mockCtx.addSocket(ws);
   return ws;
@@ -406,9 +1470,16 @@ function addWebSocket(
   mockCtx: ReturnType<typeof createMockCtx>,
   connectionId = 'web-1',
   subscribedSessions: string[] = [],
-  kiloUserId = 'usr_1'
+  kiloUserId = 'usr_1',
+  deviceSessionId?: string
 ): MockWS {
-  const attachment = { role: 'web' as const, connectionId, subscribedSessions, kiloUserId };
+  const attachment = {
+    role: 'web' as const,
+    connectionId,
+    subscribedSessions,
+    kiloUserId,
+    ...(deviceSessionId ? { deviceSessionId } : {}),
+  };
   const ws = createMockWs(['web'], attachment);
   mockCtx.addSocket(ws);
   return ws;
@@ -593,6 +1664,446 @@ describe('UserConnectionDO', () => {
         data: { source: 'v2', session, changedAt: session.updatedAt },
       });
       expect(cliWs.send).not.toHaveBeenCalled();
+    });
+
+    it('broadcasts a live-state frame to every web socket of the owner', async () => {
+      const { doInstance, mockCtx } = setup();
+      const first = addWebSocket(mockCtx, 'tab-1');
+      const second = addWebSocket(mockCtx, 'tab-2');
+      const cliWs = addCliSocket(mockCtx, 'cli-1');
+
+      const result = await doInstance.notifySessionEvent({
+        type: 'cloud.wakeup.updated',
+        data: {
+          v: 1,
+          cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+          organizationId: null,
+        },
+      });
+
+      expect(result).toEqual({ delivered: 2 });
+      for (const webWs of [first, second]) {
+        expect(parseSent(webWs)).toEqual({
+          type: 'system',
+          event: 'cloud.wakeup.updated',
+          data: {
+            v: 1,
+            cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+            organizationId: null,
+          },
+        });
+      }
+      expect(cliWs.send).not.toHaveBeenCalled();
+    });
+
+    it('keeps organization live-state away from subscription-only web sockets', async () => {
+      const { doInstance, mockCtx } = setup();
+      const browser = addWebSocket(mockCtx, 'browser');
+      const restricted = createMockWs(['web'], {
+        role: 'web',
+        connectionId: 'restricted',
+        subscribedSessions: [],
+        kiloUserId: 'usr_1',
+        replaced: 'subscription',
+      });
+      mockCtx.addSocket(restricted);
+      const data = {
+        v: 1 as const,
+        cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+        organizationId: 'org-1',
+      };
+
+      const result = await doInstance.notifySessionEvent({ type: 'cloud.wakeup.updated', data });
+
+      expect(result).toEqual({ delivered: 1 });
+      expect(parseSent(browser)).toEqual({
+        type: 'system',
+        event: 'cloud.wakeup.updated',
+        data,
+      });
+      expect(restricted.send).not.toHaveBeenCalled();
+
+      const personal = await doInstance.notifySessionEvent({
+        type: 'cloud.wakeup.updated',
+        data: { ...data, organizationId: null },
+      });
+      expect(personal).toEqual({ delivered: 2 });
+      expect(restricted.send).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not send session frames after a viewer grant expires', async () => {
+      const { doInstance, mockCtx } = setup();
+      const cli = addCliSocket(mockCtx, 'cli-1');
+      const legacy = addWebSocket(mockCtx, 'legacy');
+      const expired = createMockWs(['web'], {
+        role: 'web',
+        connectionId: 'expired',
+        subscribedSessions: [],
+        kiloUserId: 'usr_1',
+        grant: { sub: 'usr_1', sid: crypto.randomUUID(), issuedAt: 1, expiresAt: 2 },
+      });
+      mockCtx.addSocket(expired);
+      sendHeartbeat(doInstance, cli, [makeSession('s1')]);
+      expect(legacy.send).toHaveBeenCalled();
+      expect(expired.send).not.toHaveBeenCalled();
+      await doInstance.alarm();
+      expect(expired.close).toHaveBeenCalledWith(1008, 'Sign-in ended');
+      expect(legacy.close).not.toHaveBeenCalled();
+    });
+
+    it('closes a revoked UTS viewer even without an incoming viewer frame', async () => {
+      const fixture = await createUtsFixture();
+      const { doInstance, mockCtx } = setup({
+        WORKER_ENV: 'development',
+        UTS_FEED: fixture.feed,
+      });
+      const legacy = addWebSocket(mockCtx, 'legacy');
+      const now = Math.floor(Date.now() / 1000);
+      const revoked = createMockWs(['web'], {
+        role: 'web',
+        connectionId: 'revoked',
+        subscribedSessions: [],
+        kiloUserId: 'usr_1',
+        grant: {
+          sub: 'usr_1',
+          sid: FIXTURE_REVOKED_SESSION,
+          issuedAt: now - 10,
+          expiresAt: now + 60,
+        },
+      });
+      mockCtx.addSocket(revoked);
+      await doInstance.alarm();
+      const cli = addCliSocket(mockCtx, 'cli-1');
+      sendHeartbeat(doInstance, cli, [makeSession('s1')]);
+      expect(revoked.close).toHaveBeenCalledWith(1008, 'Sign-in ended');
+      expect(revoked.send).not.toHaveBeenCalled();
+      expect(legacy.send).toHaveBeenCalled();
+    });
+
+    it('serves a UTS-scoped subscription socket frames but never commands, and ends it with its grant', async () => {
+      const fixture = await createUtsFixture();
+      const { doInstance, mockCtx } = setup({
+        WORKER_ENV: 'development',
+        UTS_FEED: fixture.feed,
+      });
+      const now = Math.floor(Date.now() / 1000);
+      const subscription = (
+        connectionId: string,
+        sid: string,
+        expiresAt: number,
+        checkBy?: number
+      ) =>
+        createMockWs(['web'], {
+          role: 'web',
+          connectionId,
+          subscribedSessions: [],
+          kiloUserId: 'usr_1',
+          replaced: 'subscription',
+          grant: { sub: 'usr_1', sid, issuedAt: now - 10, expiresAt },
+          ...(checkBy === undefined ? {} : { grantCheckBy: checkBy }),
+        });
+      const live = subscription('live', crypto.randomUUID(), now + 60, Date.now() + 30_000);
+      const expired = subscription('expired', crypto.randomUUID(), now - 1, Date.now() + 30_000);
+      const revoked = subscription('revoked', FIXTURE_REVOKED_SESSION, now + 60);
+      for (const ws of [live, expired, revoked]) mockCtx.addSocket(ws);
+      await doInstance.alarm();
+      expect(expired.close).toHaveBeenCalledWith(1008, 'Sign-in ended');
+      expect(revoked.close).toHaveBeenCalledWith(1008, 'Sign-in ended');
+      expect(live.close).not.toHaveBeenCalled();
+
+      const cli = addCliSocket(mockCtx, 'cli-1');
+      sendHeartbeat(doInstance, cli, [makeSession('s1')]);
+      expect(live.send).toHaveBeenCalled();
+      cli.send.mockClear();
+      await sendSubscribe(doInstance, live, 's1');
+      expect(allSent(cli)).toContainEqual(
+        expect.objectContaining({ type: 'subscribe', sessionId: 's1' })
+      );
+      live.send.mockClear();
+      await doInstance.webSocketMessage(
+        cli as never,
+        JSON.stringify({ type: 'event', sessionId: 's1', event: 'message.updated', data: {} })
+      );
+      await flushAsync();
+      expect(JSON.stringify(allSent(live))).toContain('message.updated');
+
+      live.send.mockClear();
+      cli.send.mockClear();
+      await sendCommand(doInstance, live, {
+        id: 'cmd-1',
+        command: 'send_message',
+        sessionId: 's1',
+      });
+      expect(parseSent(live)).toMatchObject({
+        type: 'response',
+        id: 'cmd-1',
+        error: { code: 'COMMAND_NOT_ALLOWED' },
+      });
+      expect(cli.send).not.toHaveBeenCalled();
+      for (const ws of [expired, revoked]) expect(ws.send).not.toHaveBeenCalled();
+    });
+
+    describe('scoped viewer boundary', () => {
+      let signingFeed: Promise<UtsFixture> | undefined;
+
+      async function openViewer(expiresIn: number) {
+        const fixture = await (signingFeed ??= createUtsFixture('production'));
+        const start = Math.floor(Date.now() / 1000) * 1000;
+        const issuedAt = Math.floor(start / 1000);
+        const expiresAt = issuedAt + expiresIn;
+        const socket = setup({
+          WORKER_ENV: fixture.environment,
+          UTS_FEED: fixture.feed,
+        });
+        const sid = crypto.randomUUID();
+        const viewer = createMockWs(['web'], {
+          role: 'web',
+          connectionId: 'scoped-viewer',
+          subscribedSessions: [],
+          kiloUserId: 'usr_1',
+          grant: { sub: 'usr_1', sid, issuedAt, expiresAt },
+          grantCheckBy: start + 30_000,
+        });
+        socket.mockCtx.addSocket(viewer);
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+        return { ...socket, viewer, fixture, start, sid, expiresAt, clock };
+      }
+
+      it('does not restore a subscription whose grant ends during its database read', async () => {
+        const { doInstance, mockCtx, viewer, expiresAt, clock } = await openViewer(10);
+        const cli = addCliSocket(mockCtx, 'cli-1', [makeSession('s1')]);
+        const entered = Promise.withResolvers<void>();
+        const allowed = Promise.withResolvers<{ organizationId: null }>();
+        sessionAccessMocks.resolveAccessibleKiloSession.mockImplementationOnce(async () => {
+          entered.resolve();
+          return await allowed.promise;
+        });
+        const subscribing = sendSubscribe(doInstance, viewer, 's1');
+        await entered.promise;
+        clock.mockReturnValue(expiresAt * 1000);
+        await doInstance.alarm();
+        allowed.resolve({ organizationId: null });
+        await subscribing;
+
+        expect(viewer.deserializeAttachment()).toMatchObject({
+          replaced: true,
+          subscribedSessions: [],
+        });
+        expect(allSent(cli)).not.toContainEqual({ type: 'subscribe', sessionId: 's1' });
+      });
+
+      it.each([undefined, 'durable-mutation'])(
+        'removes an unsent command when the grant ends during persistence (%s)',
+        async mutationId => {
+          const { doInstance, ctx, mockCtx, viewer, expiresAt, clock } = await openViewer(10);
+          const cli = addCliSocket(mockCtx, 'cli-1');
+          const persisted = Promise.withResolvers<string>();
+          const finished = Promise.withResolvers<void>();
+          ctx.storage.put.mockImplementationOnce(async (key, value) => {
+            ctx.storage.store.set(key, value);
+            persisted.resolve(key);
+            await finished.promise;
+          });
+          const sending = sendCommand(doInstance, viewer, {
+            id: 'list',
+            command: 'list_models',
+            mutationId,
+          });
+          const key = await persisted.promise;
+          expect(key).toMatch(/^pendingCommand\//);
+          clock.mockReturnValue(expiresAt * 1000);
+          await doInstance.alarm();
+          finished.resolve();
+          await sending;
+
+          await vi.waitFor(() => expect(ctx.storage.store.has(key)).toBe(false));
+          expect(allSent(cli).some(frame => frame.type === 'command')).toBe(false);
+        }
+      );
+
+      it.each([
+        { mutationId: undefined, expires: false },
+        { mutationId: 'durable-disconnect', expires: false },
+        { mutationId: 'durable-grant-ends', expires: true },
+      ])(
+        'preserves a terminal outcome committed before the final grant check ($mutationId)',
+        async ({ mutationId, expires }) => {
+          const { doInstance, ctx, mockCtx, viewer, clock, expiresAt } = await openViewer(10);
+          const cli = addCliSocket(mockCtx, 'cli-1');
+          const persisted = Promise.withResolvers<string>();
+          const finished = Promise.withResolvers<void>();
+          ctx.storage.put.mockImplementationOnce(async (key, value) => {
+            ctx.storage.store.set(key, value);
+            persisted.resolve(key);
+            await finished.promise;
+          });
+          const sending = sendCommand(doInstance, viewer, {
+            id: 'list',
+            command: 'list_models',
+            mutationId,
+          });
+          const key = await persisted.promise;
+          await disconnectCli(doInstance, cli);
+          expect(ctx.storage.store.get(key)).toMatchObject({
+            state: 'done',
+            error: 'CLI disconnected',
+          });
+          if (expires) clock.mockReturnValue(expiresAt * 1000);
+          finished.resolve();
+          await sending;
+          await flushAsync();
+
+          expect(ctx.storage.store.get(key)).toMatchObject({
+            state: 'done',
+            error: 'CLI disconnected',
+          });
+          expect(allSent(cli).some(frame => frame.type === 'command')).toBe(false);
+        }
+      );
+
+      it('does not renew delivery using a cached copy of the same signed head', async () => {
+        const { doInstance, viewer, fixture, start, clock } = await openViewer(90);
+        clock.mockReturnValue(start + 28_000);
+        fixture.setHeadAgeSeconds(28);
+        try {
+          await doInstance.alarm();
+          expect(viewer.close).not.toHaveBeenCalled();
+          expect(viewer.deserializeAttachment()).toMatchObject({ grantCheckBy: start + 30_000 });
+          clock.mockReturnValue(start + 30_000);
+          await doInstance.alarm();
+          expect(viewer.close).toHaveBeenCalledWith(1013, 'Sign-in unavailable');
+        } finally {
+          fixture.setHeadAgeSeconds(0);
+        }
+      });
+
+      it('refuses a command during refresh backoff after another viewer loads its revocation', async () => {
+        const { doInstance, mockCtx, viewer, fixture, start, sid, clock } = await openViewer(90);
+        const cli = addCliSocket(mockCtx, 'cli-1');
+        const { kid } = decodeProtectedHeader(
+          await fixture.mint({ aud: 'session-ingest', scope: 'session-ingest:live.connect' })
+        );
+        if (!kid) throw new Error('Missing fixture signing key');
+        const keyedViewer = createMockWs(['web'], {
+          role: 'web',
+          connectionId: 'keyed-viewer',
+          subscribedSessions: [],
+          kiloUserId: 'usr_1',
+          grant: {
+            sub: 'usr_1',
+            sid: crypto.randomUUID(),
+            issuedAt: start / 1000,
+            expiresAt: start / 1000 + 90,
+            kid,
+          },
+          grantCheckBy: start + 26_000,
+        });
+        mockCtx.addSocket(keyedViewer);
+        clock.mockReturnValue(start + 20_000);
+        fixture.setHeadAgeSeconds(20);
+        try {
+          await doInstance.alarm();
+          expect(viewer.deserializeAttachment()).toMatchObject({ grantRetryAt: start + 25_000 });
+
+          clock.mockReturnValue(start + 21_000);
+          fixture.setHeadAgeSeconds(0);
+          await fixture.setRevokedSessions([sid]);
+          await fixture.setRevokedKids([kid]);
+          const other = createMockWs(['web'], {
+            role: 'web',
+            connectionId: 'other-viewer',
+            subscribedSessions: [],
+            kiloUserId: 'usr_1',
+            grant: {
+              sub: 'usr_1',
+              sid: crypto.randomUUID(),
+              issuedAt: start / 1000,
+              expiresAt: start / 1000 + 90,
+            },
+            grantCheckBy: start + 31_000,
+          });
+          mockCtx.addSocket(other);
+          await doInstance.webSocketMessage(
+            other as never,
+            JSON.stringify({ type: 'ping', nonce: 'refresh-feed' })
+          );
+          expect(other.deserializeAttachment()).toMatchObject({ grantCheckBy: start + 51_000 });
+
+          const calls = fixture.calls.head;
+          await sendCommand(doInstance, viewer, { id: 'list', command: 'list_models' });
+          expect(viewer.close).toHaveBeenCalledWith(1008, 'Sign-in ended');
+          expect(allSent(cli).some(frame => frame.type === 'command')).toBe(false);
+          expect(fixture.calls.head).toBe(calls);
+          await doInstance.alarm();
+          expect(keyedViewer.close).toHaveBeenCalledWith(1008, 'Sign-in ended');
+        } finally {
+          fixture.setHeadAgeSeconds(0);
+          await fixture.setRevokedSessions([]);
+          await fixture.setRevokedKids([]);
+        }
+      });
+
+      it('extends delivery to the latest signed head rather than the fetch time', async () => {
+        const { doInstance, viewer, fixture, start, clock } = await openViewer(90);
+        clock.mockReturnValue(start + 28_000);
+        fixture.setHeadAgeSeconds(5);
+        try {
+          await doInstance.alarm();
+          expect(viewer.deserializeAttachment()).toMatchObject({ grantCheckBy: start + 53_000 });
+          expect(viewer.close).not.toHaveBeenCalled();
+        } finally {
+          fixture.setHeadAgeSeconds(0);
+        }
+      });
+
+      it('retries an unavailable feed within the signed lease without closing the viewer', async () => {
+        const { doInstance, ctx, mockCtx, viewer, fixture, start, clock } = await openViewer(90);
+        const cli = addCliSocket(mockCtx, 'cli-1');
+        await doInstance.webSocketMessage(
+          viewer as never,
+          JSON.stringify({ type: 'ping', nonce: 'warm' })
+        );
+        expect(allSent(viewer)).toContainEqual({ type: 'pong', nonce: 'warm' });
+        fixture.setAvailable(false);
+        try {
+          clock.mockReturnValue(start + 20_000);
+          sendHeartbeat(doInstance, cli, [makeSession('s1')]);
+          await flushAsync();
+          expect(ctx.storage.setAlarm).toHaveBeenLastCalledWith(start + 20_000);
+          await doInstance.alarm();
+          expect(viewer.close).not.toHaveBeenCalled();
+          expect(ctx.storage.setAlarm).toHaveBeenLastCalledWith(start + 25_000);
+          await doInstance.webSocketMessage(
+            viewer as never,
+            JSON.stringify({ type: 'ping', nonce: 'during-retry' })
+          );
+          expect(allSent(viewer)).toContainEqual({ type: 'pong', nonce: 'during-retry' });
+
+          fixture.setAvailable(true);
+          clock.mockReturnValue(start + 25_000);
+          await doInstance.alarm();
+          expect(viewer.close).not.toHaveBeenCalled();
+          expect(viewer.deserializeAttachment()).toMatchObject({ grantCheckBy: start + 55_000 });
+        } finally {
+          fixture.setAvailable(true);
+        }
+      });
+
+      it('keeps a lease renewed by a concurrent check when an earlier refresh fails', async () => {
+        const { doInstance, viewer, start, clock } = await openViewer(90);
+        const refused = Promise.withResolvers<RecordCheckResult>();
+        vi.spyOn(utsGate, 'checkUtsSession')
+          .mockImplementationOnce(() => refused.promise)
+          .mockResolvedValueOnce({ ok: true, feedHeadAt: start + 20_000 });
+        clock.mockReturnValue(start + 20_000);
+        const earlier = doInstance.alarm();
+        await doInstance.alarm();
+        refused.resolve({ ok: false, status: 503, reason: 'revocation_unavailable' });
+        await earlier;
+
+        expect(viewer.close).not.toHaveBeenCalled();
+        expect(viewer.deserializeAttachment()).toMatchObject({ grantCheckBy: start + 50_000 });
+      });
     });
 
     it('persists authoritative idle over a question heartbeat before broadcasting and after hibernation', async () => {
@@ -990,13 +2501,13 @@ describe('UserConnectionDO', () => {
 
   describe('glanceable aggregate transitions', () => {
     it('delivers rowless personal busy, retry, attention-clear, and idle heartbeats through the real coordinator', async () => {
-      const { doInstance, mockCtx, messages } = setupGlanceableDelivery();
+      const { doInstance, mockCtx, messages, flushDelivery } = setupGlanceableDelivery();
       const cliWs = addCliSocket(mockCtx, 'cli-1', [], undefined, 'usr_1');
       const clock = useDeliveryWindowClock();
       for (const status of ['busy', 'retry', 'question', 'busy', 'idle']) {
         clock.tick();
         sendHeartbeat(doInstance, cliWs, [makeSession('s1', status)]);
-        await flushAsync();
+        await flushDelivery();
       }
       expect(messages.map(message => message.data)).toMatchObject([
         { status: 'happy', running: 1, needsInput: 0, idle: 0 },
@@ -1020,18 +2531,44 @@ describe('UserConnectionDO', () => {
       expect(messages.every(message => message.data?.organizationBound === false)).toBe(true);
     });
 
-    it('delivers a question -> permission move inside the delivery window', async () => {
-      const { doInstance, mockCtx, messages } = setupGlanceableDelivery();
+    it('coalesces a permission move inside the short approval floor and delivers it past it', async () => {
+      const { doInstance, mockCtx, messages, channel, channelStorage, flushDelivery } =
+        setupGlanceableDelivery();
       const cliWs = addCliSocket(mockCtx, 'cli-1', [], undefined, 'usr_1');
       const clock = useDeliveryWindowClock();
       clock.tick();
       sendHeartbeat(doInstance, cliWs, [makeSession('s1', 'question')]);
-      await flushAsync();
+      await flushDelivery();
       expect(messages).toHaveLength(1);
-      // No clock tick: still inside the delivery window. The Approve control
-      // gates nothing here except this window, so the move must not wait it out.
+
+      // No clock advance: inside the short approval floor. The move is
+      // coalesced into a pending record that keeps the approval flag, so its
+      // trailing delivery cannot be bounced by the floor it was deferred out of.
       sendHeartbeat(doInstance, cliWs, [makeSession('s1', 'permission')]);
-      await flushAsync();
+      await flushDelivery();
+      expect(messages).toHaveLength(1);
+      const pending = (await channelStorage.get(pendingGlanceableKey('usr_1', null))) as
+        | { dueAt: number; approvalChanged?: boolean }
+        | undefined;
+      expect(pending).toMatchObject({
+        userId: 'usr_1',
+        organizationId: null,
+        approvalChanged: true,
+      });
+      const delivery = (await channelStorage.get(
+        `glanceable:${JSON.stringify(['usr_1', null])}:delivery`
+      )) as { deliveredAt: number } | undefined;
+      if (!delivery) throw new Error('Expected a shipped delivery record');
+      // The floor is measured from the last delivery, so the Approve control
+      // can never lag the full 10 s window.
+      expect(pending?.dueAt).toBe(delivery.deliveredAt + GLANCEABLE_APPROVAL_MIN_INTERVAL_MS);
+      expect(channelStorage.setAlarm).toHaveBeenCalledWith(pending?.dueAt);
+
+      // Past the floor the pending record delivers on the alarm that was armed
+      // for it: both counts land without the full window elapsing.
+      clock.advance(GLANCEABLE_APPROVAL_MIN_INTERVAL_MS + 1);
+      await channel.alarm();
+      await flushDelivery();
       expect(messages.map(message => message.data)).toMatchObject([
         { needsInput: 1, needsApproval: 0 },
         { needsInput: 1, needsApproval: 1 },
@@ -1039,15 +2576,16 @@ describe('UserConnectionDO', () => {
     });
 
     it('defers a counts-only move inside the delivery window and arms the trailing alarm', async () => {
-      const { doInstance, mockCtx, messages, channelStorage } = setupGlanceableDelivery();
+      const { doInstance, mockCtx, messages, channelStorage, flushDelivery } =
+        setupGlanceableDelivery();
       const cliWs = addCliSocket(mockCtx, 'cli-1', [], undefined, 'usr_1');
       const clock = useDeliveryWindowClock();
       clock.tick();
       sendHeartbeat(doInstance, cliWs, [makeSession('s1')]);
-      await flushAsync();
+      await flushDelivery();
       expect(messages).toHaveLength(1);
       sendHeartbeat(doInstance, cliWs, [makeSession('s1', 'idle')]);
-      await flushAsync();
+      await flushDelivery();
       // Deferred to the trailing alarm, not delivered on the spot.
       expect(messages).toHaveLength(1);
       // The deferral is stored and the alarm is armed at its deadline. Without
@@ -1061,25 +2599,126 @@ describe('UserConnectionDO', () => {
     });
 
     it('does not authorize a foreign-owned row from a real authenticated heartbeat', async () => {
-      const { doInstance, mockCtx, messages } = setupGlanceableDelivery(['foreign']);
+      const { doInstance, mockCtx, messages, flushDelivery } = setupGlanceableDelivery(['foreign']);
       const cliWs = addCliSocket(mockCtx, 'cli-1', [], undefined, 'usr_1');
       sendHeartbeat(doInstance, cliWs, [makeSession('foreign')]);
-      await flushAsync();
+      await flushDelivery();
       expect(messages).toEqual([]);
       expect(allSent(cliWs)).toContainEqual({ type: 'heartbeat_ack' });
     });
 
+    it('names only the heartbeating connection rows in the glanceable refresh', async () => {
+      const { doInstance, mockCtx, env, flushDelivery } = setupGlanceableDelivery();
+      const service = env.NOTIFICATIONS as unknown as NotificationsService;
+      const refreshParams: unknown[] = [];
+      service.refreshGlanceableSessions = (async (params: unknown) => {
+        refreshParams.push(params);
+      }) as never;
+      const clock = useDeliveryWindowClock();
+      clock.tick();
+      const cliA = addCliSocket(mockCtx, 'cli-a', [], undefined, 'usr_1');
+      const cliB = addCliSocket(mockCtx, 'cli-b', [], undefined, 'usr_1');
+      sendHeartbeat(doInstance, cliA, [makeSession('a1')]);
+      sendHeartbeat(doInstance, cliB, [makeSession('b1')]);
+      await flushDelivery();
+      refreshParams.length = 0;
+
+      clock.tick();
+      sendHeartbeat(doInstance, cliA, [makeSession('a1', 'idle')]);
+      await flushDelivery();
+
+      // Only the row whose status moved is named. The other connection's rows
+      // are not part of this heartbeat's diff, so they cannot be named.
+      expect(refreshParams).toEqual([
+        { userId: 'usr_1', cliSessionIds: ['a1'], approvalChangedSessionIds: [] },
+      ]);
+    });
+
+    it('requests the approval refresh when a session moves to another connection out of permission', async () => {
+      const { doInstance, mockCtx, env, flushDelivery } = setupGlanceableDelivery();
+      const service = env.NOTIFICATIONS as unknown as NotificationsService;
+      const refreshParams: unknown[] = [];
+      service.refreshGlanceableSessions = (async (params: unknown) => {
+        refreshParams.push(params);
+      }) as never;
+      const cliA = addCliSocket(mockCtx, 'cli-a', [], undefined, 'usr_1');
+      const cliB = addCliSocket(mockCtx, 'cli-b', [], undefined, 'usr_1');
+      sendHeartbeat(doInstance, cliA, [makeSession('s1', 'permission')]);
+      await flushDelivery();
+      refreshParams.length = 0;
+
+      // The session changes hands while it moves out of `permission`: the
+      // previous effective status belongs to the other connection's row.
+      sendHeartbeat(doInstance, cliB, [makeSession('s1', 'idle')]);
+      await flushDelivery();
+
+      expect(refreshParams).toEqual([
+        { userId: 'usr_1', cliSessionIds: ['s1'], approvalChangedSessionIds: ['s1'] },
+      ]);
+    });
+
+    it('requests the approval refresh when a duplicate root row moves into permission', async () => {
+      const { doInstance, mockCtx, env, flushDelivery } = setupGlanceableDelivery();
+      const service = env.NOTIFICATIONS as unknown as NotificationsService;
+      const refreshParams: unknown[] = [];
+      service.refreshGlanceableSessions = (async (params: unknown) => {
+        refreshParams.push(params);
+      }) as never;
+      const cliWs = addCliSocket(mockCtx, 'cli-1', [], undefined, 'usr_1');
+      sendHeartbeat(doInstance, cliWs, [makeSession('s1', 'idle')]);
+      await flushDelivery();
+      refreshParams.length = 0;
+
+      // A CLI can advertise the same session once per viewer plus its own
+      // status row, so one heartbeat carries the id twice. The row that moves
+      // into `permission` must still be named when a later row for the same id
+      // repeats the previous status.
+      sendHeartbeat(doInstance, cliWs, [
+        makeSession('s1', 'permission'),
+        makeSession('s1', 'idle'),
+      ]);
+      await flushDelivery();
+
+      expect(refreshParams).toEqual([
+        { userId: 'usr_1', cliSessionIds: ['s1'], approvalChangedSessionIds: ['s1'] },
+      ]);
+    });
+
+    it('requests the approval refresh when another connection clears a raise on a permission root', async () => {
+      const { doInstance, mockCtx, env, flushDelivery } = setupGlanceableDelivery();
+      const service = env.NOTIFICATIONS as unknown as NotificationsService;
+      const refreshParams: unknown[] = [];
+      service.refreshGlanceableSessions = (async (params: unknown) => {
+        refreshParams.push(params);
+      }) as never;
+      const cliA = addCliSocket(mockCtx, 'cli-a', [], undefined, 'usr_1');
+      const cliB = addCliSocket(mockCtx, 'cli-b', [], undefined, 'usr_1');
+      sendHeartbeat(doInstance, cliA, [makeSession('root', 'permission')]);
+      sendHeartbeat(doInstance, cliB, [makeSession('child', 'question', 'Child', 'root')]);
+      await flushDelivery();
+      refreshParams.length = 0;
+
+      // Clearing the child raise returns the effective status to the root's own
+      // `permission`, which the Approve control reads.
+      sendHeartbeat(doInstance, cliB, [makeSession('child', 'busy', 'Child', 'root')]);
+      await flushDelivery();
+
+      expect(refreshParams).toEqual([
+        { userId: 'usr_1', cliSessionIds: ['root'], approvalChangedSessionIds: ['root'] },
+      ]);
+    });
+
     it('resends only when a reorder, rename, or child attention changes the roots', async () => {
-      const { doInstance, mockCtx, messages } = setupGlanceableDelivery();
+      const { doInstance, mockCtx, messages, flushDelivery } = setupGlanceableDelivery();
       const cliWs = addCliSocket(mockCtx, 'cli-1', [], undefined, 'usr_1');
       const clock = useDeliveryWindowClock();
       clock.tick();
       sendHeartbeat(doInstance, cliWs, [makeSession('s1'), makeSession('s2', 'retry')]);
-      await flushAsync();
+      await flushDelivery();
       // A reorder and a rename leave every root status unchanged: no resend.
       clock.tick();
       sendHeartbeat(doInstance, cliWs, [makeSession('s2', 'retry', 'Renamed'), makeSession('s1')]);
-      await flushAsync();
+      await flushDelivery();
       // A child raise hoists NEEDS INPUT onto its root, so the counts change.
       clock.tick();
       sendHeartbeat(doInstance, cliWs, [
@@ -1087,14 +2726,14 @@ describe('UserConnectionDO', () => {
         makeSession('s2', 'retry'),
         makeSession('child', 'question', 'Child', 's1'),
       ]);
-      await flushAsync();
+      await flushDelivery();
       clock.tick();
       sendHeartbeat(doInstance, cliWs, [
         makeSession('s1'),
         makeSession('s2', 'retry'),
         makeSession('child', 'busy', 'Child', 's1'),
       ]);
-      await flushAsync();
+      await flushDelivery();
       expect(messages.map(message => message.data)).toMatchObject([
         { running: 1, needsInput: 1, idle: 0 },
         { running: 0, needsInput: 2, idle: 0 },
@@ -1103,37 +2742,37 @@ describe('UserConnectionDO', () => {
     });
 
     it('ignores child-only heartbeats and disconnects', async () => {
-      const { doInstance, mockCtx, messages } = setupGlanceableDelivery();
+      const { doInstance, mockCtx, messages, flushDelivery } = setupGlanceableDelivery();
       const cliWs = addCliSocket(mockCtx, 'cli-1', [], undefined, 'usr_1');
       sendHeartbeat(doInstance, cliWs, [makeSession('child', 'busy', 'Child', 'parent')]);
-      await flushAsync();
+      await flushDelivery();
       await disconnectCli(doInstance, cliWs);
-      await flushAsync();
+      await flushDelivery();
       expect(messages).toEqual([]);
     });
 
     it('uses the persisted heartbeat attachment before delivery and after hibernation', async () => {
-      const { doInstance, mockCtx, ctx, env, messages } = setupGlanceableDelivery();
+      const { doInstance, mockCtx, ctx, env, messages, flushDelivery } = setupGlanceableDelivery();
       const cliWs = addCliSocket(mockCtx, 'cli-1', [], undefined, 'usr_1');
       sendHeartbeat(doInstance, cliWs, [makeSession('s1', 'retry')]);
-      await flushAsync();
+      await flushDelivery();
       const restored = new UserConnectionDO(ctx as never, env as Env);
       expect(restored.getActiveSessions()).toMatchObject([{ id: 's1', status: 'retry' }]);
       sendHeartbeat(restored, cliWs, [makeSession('s1', 'retry')]);
-      await flushAsync();
+      await flushDelivery();
       expect(messages.map(message => message.data)).toMatchObject([{ running: 0, needsInput: 1 }]);
     });
 
     it('delivers an empty aggregate when a root disappears from the heartbeat', async () => {
-      const { doInstance, mockCtx, messages } = setupGlanceableDelivery();
+      const { doInstance, mockCtx, messages, flushDelivery } = setupGlanceableDelivery();
       const cliWs = addCliSocket(mockCtx, 'cli-1', [], undefined, 'usr_1');
       const clock = useDeliveryWindowClock();
       clock.tick();
       sendHeartbeat(doInstance, cliWs, [makeSession('s1')]);
-      await flushAsync();
+      await flushDelivery();
       clock.tick();
       sendHeartbeat(doInstance, cliWs, []);
-      await flushAsync();
+      await flushDelivery();
       expect(messages.map(message => message.data)).toMatchObject([
         { running: 1 },
         { status: 'empty', running: 0, needsInput: 0, idle: 0 },
@@ -1143,12 +2782,12 @@ describe('UserConnectionDO', () => {
     it.each([true, false])(
       'delivers disconnect without clearing the raise (socket still listed: %s)',
       async listed => {
-        const { doInstance, mockCtx, ctx, messages } = setupGlanceableDelivery();
+        const { doInstance, mockCtx, ctx, messages, flushDelivery } = setupGlanceableDelivery();
         const cliWs = addCliSocket(mockCtx, 'cli-1', [], undefined, 'usr_1');
         const clock = useDeliveryWindowClock();
         clock.tick();
         sendHeartbeat(doInstance, cliWs, [makeSession('s1', 'question')]);
-        await flushAsync();
+        await flushDelivery();
         messages.length = 0;
         if (!listed) mockCtx.removeSocket(cliWs);
         // The disconnect's empty aggregate is a counts-only change and the
@@ -1156,7 +2795,7 @@ describe('UserConnectionDO', () => {
         // past it; otherwise the refresh is deferred to the alarm.
         clock.tick();
         await disconnectCli(doInstance, cliWs);
-        await flushAsync();
+        await flushDelivery();
         // The raise is held, not cleared: no delegate write happens on the
         // disconnect, so the disconnect broadcast does not wait for one.
         expect(sessionIngestMocks.resetAttentionStatusOnCliDisconnect).not.toHaveBeenCalled();
@@ -1174,7 +2813,7 @@ describe('UserConnectionDO', () => {
       // would be unknown to the server's batch query, which resolves it to the
       // personal scope — the org scope whose permission cleared would lose the
       // delivery-window exemption and the Approve control would lag a window.
-      const { doInstance, mockCtx, env } = setupGlanceableDelivery();
+      const { doInstance, mockCtx, env, flushDelivery } = setupGlanceableDelivery();
       const service = env.NOTIFICATIONS as unknown as NotificationsService;
       const refreshParams: unknown[] = [];
       const spy = async (params: unknown) => {
@@ -1186,10 +2825,10 @@ describe('UserConnectionDO', () => {
         makeSession('root'),
         makeSession('child', 'permission', 'Child', 'root'),
       ]);
-      await flushAsync();
+      await flushDelivery();
       refreshParams.length = 0; // the heartbeat's own refresh is a different case
       await disconnectCli(doInstance, cliWs);
-      await flushAsync();
+      await flushDelivery();
       // The named ids must stay a subset of `cliSessionIds`: the root owns the
       // child's raise, so it is the root's scope that actually moved.
       expect(refreshParams).toEqual([
@@ -1200,16 +2839,16 @@ describe('UserConnectionDO', () => {
     it.each(['cli-1', 'cli-2'])(
       'does not send a stale close after replacement by %s',
       async replacementId => {
-        const { doInstance, mockCtx, messages } = setupGlanceableDelivery();
+        const { doInstance, mockCtx, messages, flushDelivery } = setupGlanceableDelivery();
         const oldCli = addCliSocket(mockCtx, 'cli-1', [], undefined, 'usr_1');
         sendHeartbeat(doInstance, oldCli, [makeSession('s1')]);
-        await flushAsync();
+        await flushDelivery();
         const nextCli = addCliSocket(mockCtx, replacementId, [], undefined, 'usr_1');
         sendHeartbeat(doInstance, nextCli, [makeSession('s1')]);
-        await flushAsync();
+        await flushDelivery();
         mockCtx.removeSocket(oldCli);
         await disconnectCli(doInstance, oldCli);
-        await flushAsync();
+        await flushDelivery();
         expect(messages.map(message => message.data)).toMatchObject([{ running: 1 }]);
         expect(doInstance.getActiveSessions()).toMatchObject([
           { id: 's1', connectionId: replacementId },
@@ -1218,12 +2857,12 @@ describe('UserConnectionDO', () => {
     );
 
     it('never infers user identity for legacy sockets', async () => {
-      const { doInstance, mockCtx, messages } = setupGlanceableDelivery();
+      const { doInstance, mockCtx, messages, flushDelivery } = setupGlanceableDelivery();
       const cliWs = addCliSocket(mockCtx, 'cli-1');
       sendHeartbeat(doInstance, cliWs, [makeSession('s1')]);
-      await flushAsync();
+      await flushDelivery();
       await disconnectCli(doInstance, cliWs);
-      await flushAsync();
+      await flushDelivery();
       expect(messages).toEqual([]);
     });
 
@@ -1489,6 +3128,7 @@ describe('UserConnectionDO', () => {
       const cliWs = addCliSocket(mockCtx, 'cli-1');
 
       sendHeartbeat(doInstance, cliWs, [makeSession('s1')]);
+      await flushAsync();
       expect(ctx.storage.setAlarm).toHaveBeenCalled();
     });
 
@@ -1500,6 +3140,21 @@ describe('UserConnectionDO', () => {
 
       const msgs = allSent(cliWs);
       expect(msgs).toContainEqual({ type: 'heartbeat_ack' });
+    });
+
+    it('keeps the device session binding across heartbeats so revocation can close the CLI', async () => {
+      const { doInstance, mockCtx } = setup();
+      const deviceSessionId = '11111111-1111-4111-8111-111111111111';
+      const cliWs = addCliSocket(mockCtx, 'cli-1', [], undefined, 'usr_1', deviceSessionId);
+
+      await doInstance.webSocketMessage(
+        cliWs as never,
+        JSON.stringify({ type: 'heartbeat', sessions: [makeSession('s1')] })
+      );
+
+      expect(cliWs.deserializeAttachment()).toMatchObject({ deviceSessionId });
+      expect(doInstance.closeDeviceSockets(deviceSessionId)).toBe(1);
+      expect(cliWs.close).toHaveBeenCalledWith(1000, 'device session revoked');
     });
 
     it('broadcasts a heartbeat session prLink to web sockets', async () => {
@@ -1810,6 +3465,520 @@ describe('UserConnectionDO', () => {
     });
   });
 
+  describe('alarm failure boundaries', () => {
+    it('keeps checking the remaining viewers and backs off the one that threw', async () => {
+      const { doInstance, mockCtx, ctx } = setup();
+      const start = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+      const now = Math.floor(start / 1000);
+      const viewer = (connectionId: string) =>
+        createMockWs(['web'], {
+          role: 'web',
+          connectionId,
+          subscribedSessions: [],
+          kiloUserId: 'usr_1',
+          grant: {
+            sub: 'usr_1',
+            sid: crypto.randomUUID(),
+            issuedAt: now - 10,
+            expiresAt: now + 600,
+          },
+          grantCheckBy: start + 10_000,
+        });
+      const failing = viewer('failing');
+      const checked = viewer('checked');
+      mockCtx.addSocket(failing);
+      mockCtx.addSocket(checked);
+      const healthy = Promise.withResolvers<RecordCheckResult>();
+      const check = vi
+        .spyOn(utsGate, 'checkUtsSession')
+        .mockRejectedValueOnce(new Error('feed down'))
+        .mockReturnValueOnce(healthy.promise);
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      ctx.storage.setAlarm.mockClear();
+
+      const alarm = doInstance.alarm();
+      await vi.waitFor(() => expect(check).toHaveBeenCalledTimes(2));
+      // The healthy viewer's check is still pending, so its lease is untouched.
+      expect(checked.deserializeAttachment()).toMatchObject({ grantCheckBy: start + 10_000 });
+
+      healthy.resolve({ ok: true, feedHeadAt: start + 60_000 });
+      await alarm;
+
+      expect(checked.deserializeAttachment()).toMatchObject({ grantCheckBy: start + 90_000 });
+      expect(failing.deserializeAttachment()).toMatchObject({ grantRetryAt: start + 5_000 });
+      expect(ctx.storage.setAlarm).toHaveBeenCalledWith(start + 5_000);
+      expect(error).toHaveBeenCalledWith('Web grant recheck failed', { errorClass: 'Error' });
+      expect(failing.close).not.toHaveBeenCalled();
+      error.mockRestore();
+      clock.mockRestore();
+    });
+
+    it('closes a viewer whose retry state cannot be stored and backs off the next one', async () => {
+      const { doInstance, mockCtx } = setup();
+      const start = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+      const now = Math.floor(start / 1000);
+      const viewer = (connectionId: string) =>
+        createMockWs(['web'], {
+          role: 'web',
+          connectionId,
+          subscribedSessions: [],
+          kiloUserId: 'usr_1',
+          grant: {
+            sub: 'usr_1',
+            sid: crypto.randomUUID(),
+            issuedAt: now - 10,
+            expiresAt: now + 600,
+          },
+          grantCheckBy: start + 10_000,
+        });
+      const failing = viewer('failing');
+      const next = viewer('next');
+      failing.serializeAttachment = () => {
+        throw new Error('attachment too large');
+      };
+      mockCtx.addSocket(failing);
+      mockCtx.addSocket(next);
+      const check = vi.spyOn(utsGate, 'checkUtsSession').mockRejectedValue(new Error('feed down'));
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+      await doInstance.alarm();
+
+      expect(check).toHaveBeenCalledTimes(2);
+      expect(error).toHaveBeenCalledWith('Failed to defer web grant retry', {
+        errorClass: 'Error',
+      });
+      expect(failing.close).toHaveBeenCalledWith(1011, 'Grant state unavailable');
+      expect(next.deserializeAttachment()).toMatchObject({ grantRetryAt: start + 5_000 });
+      error.mockRestore();
+      clock.mockRestore();
+    });
+
+    it('re-arms the alarm and keeps running later phases when one phase throws', async () => {
+      const { doInstance, mockCtx, ctx } = setup();
+      const cliWs = addCliSocket(mockCtx, 'cli-1');
+      sendHeartbeat(doInstance, cliWs, [makeSession('s1')]);
+      await flushAsync();
+      ctx.storage.setAlarm.mockClear();
+
+      const proto = UserConnectionDO.prototype as unknown as {
+        recheckWebGrants(now: number): Promise<void>;
+        fireReadyPushes(now: number): Promise<void>;
+        firePendingAttentionResets(now: number): Promise<void>;
+      };
+      vi.spyOn(proto, 'recheckWebGrants').mockRejectedValue(new Error('phase down'));
+      const ready = vi.spyOn(proto, 'fireReadyPushes').mockResolvedValue(undefined);
+      const resets = vi.spyOn(proto, 'firePendingAttentionResets').mockResolvedValue(undefined);
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+      await doInstance.alarm();
+
+      expect(ready).toHaveBeenCalledTimes(1);
+      expect(resets).toHaveBeenCalledTimes(1);
+      expect(ctx.storage.setAlarm).toHaveBeenCalled();
+      expect(error).toHaveBeenCalledWith(
+        'User connection alarm phase failed',
+        expect.objectContaining({
+          phase: 'recheck_web_grants',
+          errorClass: 'Error',
+        })
+      );
+      error.mockRestore();
+    });
+
+    it('logs bounded state counters and a hashed object id before and after a phase fails', async () => {
+      const { doInstance, mockCtx } = setup();
+      const start = 1_700_000_000_000;
+      let currentTime = start;
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => currentTime);
+      const secretTitle = 'Secret Title Not For Logs';
+      const secretSessionId = 'ses_secret_session_not_for_logs';
+      const secondSecretSessionId = 'ses_secret_session_two_not_for_logs';
+      const rows = [
+        makeSession(secretSessionId, 'busy', secretTitle),
+        makeSession(secondSecretSessionId, 'busy', secretTitle),
+      ];
+      const cliA = createMockWs(['cli'], {
+        role: 'cli',
+        connectionId: 'cli_secret_a_not_for_logs',
+        sessions: rows,
+        kiloUserId: 'usr_secret_user_not_for_logs',
+      });
+      mockCtx.addSocket(cliA);
+      const cliB = createMockWs(['cli'], {
+        role: 'cli',
+        connectionId: 'cli_secret_b_not_for_logs',
+        sessions: rows,
+        kiloUserId: 'usr_secret_user_not_for_logs',
+      });
+      mockCtx.addSocket(cliB);
+      const utsCli = createMockWs(['cli', 'uts-cli'], {
+        role: 'cli',
+        connectionId: 'uts_cli_secret_c_not_for_logs',
+        sessions: [],
+        kiloUserId: 'usr_secret_user_not_for_logs',
+      });
+      mockCtx.addSocket(utsCli);
+      addWebSocket(mockCtx, 'web_secret_connection_one', [secretSessionId]);
+      addWebSocket(mockCtx, 'web_secret_connection_two', [secretSessionId]);
+
+      const internal = doInstance as unknown as {
+        readyPushFireAt: Map<string, number>;
+        pendingAttentionResetAt: Map<string, number>;
+        pendingCommands: Map<string, { expiresAt: number }>;
+        completedCorrelationIds: Set<string>;
+        pendingInitialCommandWrites: Set<string>;
+        terminalDuringInitialWrite: Map<string, unknown>;
+      };
+      const future = start + 60_000;
+      internal.readyPushFireAt.set('ready-secret-session', future);
+      internal.pendingAttentionResetAt.set('attention-secret-session', future);
+      internal.pendingCommands.set('correlation-secret', { expiresAt: future });
+      internal.completedCorrelationIds.add('completed-secret-correlation');
+      internal.pendingInitialCommandWrites.add('initial-write-secret-correlation');
+      internal.terminalDuringInitialWrite.set('terminal-secret-correlation', {});
+
+      const proto = UserConnectionDO.prototype as unknown as {
+        rebuildQueueMirrors(): Promise<unknown>;
+        recheckWebGrants(now: number): Promise<void>;
+        fireReadyPushes(now: number): Promise<void>;
+        firePendingAttentionResets(now: number): Promise<void>;
+      };
+      const events: string[] = [];
+      vi.spyOn(proto, 'rebuildQueueMirrors').mockImplementation(async () => {
+        events.push('phase:queue_mirrors');
+        return undefined;
+      });
+      vi.spyOn(proto, 'recheckWebGrants').mockImplementation(async () => {
+        currentTime += 1_234;
+        throw new Error('phase down');
+      });
+      vi.spyOn(proto, 'fireReadyPushes').mockResolvedValue(undefined);
+      vi.spyOn(proto, 'firePendingAttentionResets').mockResolvedValue(undefined);
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const logCalls: Array<{ message: unknown; fields: unknown }> = [];
+      const log = vi.spyOn(console, 'log').mockImplementation((message, fields) => {
+        logCalls.push({ message, fields });
+        events.push(`log:${String(message)}`);
+      });
+
+      await doInstance.alarm();
+
+      const expectedFingerprint = createHash('sha256')
+        .update('do-id-legacy')
+        .digest('hex')
+        .slice(0, 16);
+      const expectedCounters = {
+        socketsByTag: { cli: 3, 'uts-cli': 1, web: 2 },
+        liveCliSockets: 3,
+        connectionSessions: 3,
+        connectionSessionsRowCount: 4,
+        sessionOwners: 2,
+        readyPushFireAt: 1,
+        pendingAttentionResetAt: 1,
+        pendingCommands: 1,
+        completedCorrelationIds: 1,
+        pendingInitialCommandWrites: 1,
+        terminalDuringInitialWrite: 1,
+        webSubscriptions: 1,
+      };
+      const reconstruction = logCalls.find(
+        call => call.message === 'User connection alarm reconstruction started'
+      );
+      expect(reconstruction?.fields).toEqual({
+        stage: 'state_reconstruction',
+        objectFingerprint: expectedFingerprint,
+      });
+      const reconstructionIndex = events.indexOf(
+        'log:User connection alarm reconstruction started'
+      );
+      const reconstructedIndex = events.indexOf('log:State reconstructed after hibernation');
+      const startedIndex = events.indexOf('log:User connection alarm started');
+      const firstPhaseIndex = events.indexOf('phase:queue_mirrors');
+      expect(reconstructionIndex).toBeGreaterThanOrEqual(0);
+      expect(reconstructionIndex).toBeLessThan(reconstructedIndex);
+      expect(reconstructedIndex).toBeLessThan(startedIndex);
+      expect(startedIndex).toBeLessThan(firstPhaseIndex);
+      const started = logCalls.find(call => call.message === 'User connection alarm started');
+      expect(started?.fields).toEqual({
+        objectFingerprint: expectedFingerprint,
+        ...expectedCounters,
+      });
+      const failure = error.mock.calls.find(
+        ([message]) => message === 'User connection alarm phase failed'
+      );
+      expect(failure).toBeDefined();
+      expect(failure?.[1]).toEqual({
+        phase: 'recheck_web_grants',
+        durationMs: 1_234,
+        errorClass: 'Error',
+        objectFingerprint: expectedFingerprint,
+        ...expectedCounters,
+      });
+      for (const logged of [reconstruction?.fields, started?.fields, failure?.[1]]) {
+        const serialized = JSON.stringify(logged);
+        for (const raw of [
+          'do-id-legacy',
+          'usr_legacy',
+          'usr_secret_user_not_for_logs',
+          secretSessionId,
+          secondSecretSessionId,
+          secretTitle,
+          'cli_secret_a_not_for_logs',
+          'cli_secret_b_not_for_logs',
+          'uts_cli_secret_c_not_for_logs',
+          'web_secret_connection_one',
+          'web_secret_connection_two',
+          'ready-secret-session',
+          'attention-secret-session',
+          'correlation-secret',
+        ]) {
+          expect(serialized).not.toContain(raw);
+        }
+      }
+      log.mockRestore();
+      error.mockRestore();
+      clock.mockRestore();
+    });
+
+    it('tracks warm socket accepts, heartbeat replacements, and disconnects in alarm logs', async () => {
+      const { doInstance } = setup();
+      expect(doInstance.getActiveSessions()).toEqual([]);
+      const startedLogs: Array<Record<string, unknown>> = [];
+      const log = vi.spyOn(console, 'log').mockImplementation((message, fields) => {
+        if (message === 'User connection alarm started' && typeof fields === 'object' && fields) {
+          startedLogs.push(fields as Record<string, unknown>);
+        }
+      });
+      try {
+        const cli = connectCliSocket(doInstance, 'cli-1');
+        const web = connectWebSocket(doInstance, 'web-1');
+        await flushAsync();
+
+        await doInstance.alarm();
+        expect(startedLogs.at(-1)).toMatchObject({
+          socketsByTag: { cli: 1, 'uts-cli': 0, web: 1 },
+          liveCliSockets: 1,
+          connectionSessions: 0,
+          connectionSessionsRowCount: 0,
+          sessionOwners: 0,
+          webSubscriptions: 0,
+        });
+
+        sendHeartbeat(doInstance, cli, [
+          makeSession('ses_one', 'busy', 'One'),
+          makeSession('ses_two', 'busy', 'Two'),
+        ]);
+        await flushAsync();
+        await doInstance.alarm();
+        expect(startedLogs.at(-1)).toMatchObject({
+          socketsByTag: { cli: 1, 'uts-cli': 0, web: 1 },
+          liveCliSockets: 1,
+          connectionSessions: 1,
+          connectionSessionsRowCount: 2,
+          sessionOwners: 2,
+        });
+
+        sendHeartbeat(doInstance, cli, [makeSession('ses_two', 'busy', 'Two')]);
+        await flushAsync();
+        await doInstance.alarm();
+        expect(startedLogs.at(-1)).toMatchObject({
+          socketsByTag: { cli: 1, 'uts-cli': 0, web: 1 },
+          liveCliSockets: 1,
+          connectionSessions: 1,
+          connectionSessionsRowCount: 1,
+          sessionOwners: 1,
+        });
+
+        await sendSubscribe(doInstance, web, 'ses_two');
+        await disconnectCli(doInstance, cli);
+        await doInstance.alarm();
+        expect(startedLogs.at(-1)).toMatchObject({
+          socketsByTag: { cli: 0, 'uts-cli': 0, web: 1 },
+          liveCliSockets: 0,
+          connectionSessions: 0,
+          connectionSessionsRowCount: 0,
+          sessionOwners: 0,
+          webSubscriptions: 1,
+        });
+
+        await doInstance.webSocketClose(web as never, 1000, 'done', true);
+        await doInstance.alarm();
+        expect(startedLogs.at(-1)).toMatchObject({
+          socketsByTag: { cli: 0, 'uts-cli': 0, web: 0 },
+          liveCliSockets: 0,
+          connectionSessions: 0,
+          connectionSessionsRowCount: 0,
+          sessionOwners: 0,
+          webSubscriptions: 0,
+        });
+      } finally {
+        log.mockRestore();
+      }
+    });
+
+    it('logs a failed queue read as its alarm phase and still runs the later phases', async () => {
+      const { doInstance, ctx } = setup();
+      const now = 1_700_000_000_000;
+      vi.spyOn(Date, 'now').mockReturnValue(now);
+      await ctx.storage.put('readyPush:ses_read', {
+        kiloUserId: 'usr_1',
+        title: 'Read',
+        fireAt: now - 1,
+        attempts: 0,
+      });
+      await ctx.storage.put('attentionReset:ses_hold', {
+        kiloUserId: 'usr_1',
+        dueAt: now - 1,
+        connectionId: 'cli-gone',
+      });
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      ctx.storage.get.mockRejectedValueOnce(new Error('storage down'));
+
+      await doInstance.alarm();
+
+      expect(error).toHaveBeenCalledWith(
+        'User connection alarm phase failed',
+        expect.objectContaining({
+          phase: 'ready_pushes',
+          errorClass: 'Error',
+        })
+      );
+      expect(JSON.stringify(error.mock.calls)).not.toContain('Failed to list readyPush entries');
+      // The later phase still ran, and the failed tick is re-armed for a retry.
+      expect(sessionIngestMocks.resetAttentionStatusOnCliDisconnect).toHaveBeenCalledWith(
+        'usr_1',
+        'ses_hold'
+      );
+      expect(ctx.storage.setAlarm).toHaveBeenCalledWith(now);
+      error.mockRestore();
+    });
+
+    it('rethrows a failed alarm write after both schedulers run', async () => {
+      const { doInstance, mockCtx, ctx } = setup();
+      const internal = doInstance as unknown as {
+        readyPushRebuilt: boolean;
+        attentionResetsRebuilt: boolean;
+      };
+      // The mirrors are already rebuilt, so re-arming schedules no background re-lists.
+      internal.readyPushRebuilt = true;
+      internal.attentionResetsRebuilt = true;
+      const cliWs = addCliSocket(mockCtx, 'cli-1');
+      sendHeartbeat(doInstance, cliWs, [makeSession('s1')]);
+      await flushAsync();
+
+      const proto = UserConnectionDO.prototype as unknown as {
+        scheduleNextAlarmNow(now: number): Promise<void>;
+        scheduleDurablePendingAlarmNow(): Promise<void>;
+      };
+      const next = vi.spyOn(proto, 'scheduleNextAlarmNow');
+      const durable = vi.spyOn(proto, 'scheduleDurablePendingAlarmNow');
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      ctx.storage.setAlarm.mockRejectedValue(new Error('alarm write failed'));
+
+      await expect(doInstance.alarm()).rejects.toThrow('alarm write failed');
+
+      expect(next).toHaveBeenCalledTimes(1);
+      expect(durable).toHaveBeenCalledTimes(1);
+      expect(ctx.storage.setAlarm).toHaveBeenCalled();
+      expect(error).toHaveBeenCalledWith('Failed to schedule the next alarm', {
+        errorClass: 'Error',
+      });
+      error.mockRestore();
+    });
+
+    it('awaits a cold ready-push read before a rejected alarm write', async () => {
+      const { doInstance, ctx } = setup();
+      const now = 1_700_000_000_000;
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+      await ctx.storage.put('readyPush:ses_cold', {
+        kiloUserId: 'usr_1',
+        title: 'Cold',
+        fireAt: now + 2_000,
+        attempts: 0,
+      });
+      const internal = doInstance as unknown as {
+        readyPushFireAt: Map<string, number>;
+        readyPushRebuilt: boolean;
+        scheduleNextAlarmNow(at: number): Promise<void>;
+      };
+      expect(internal.readyPushRebuilt).toBe(false);
+      expect(internal.readyPushFireAt.size).toBe(0);
+      ctx.storage.setAlarm.mockRejectedValue(new Error('alarm write failed'));
+
+      const scheduling = internal.scheduleNextAlarmNow(now);
+      await expect(scheduling).rejects.toThrow('alarm write failed');
+
+      // The read landed before the write: the future durable entry produced the candidate.
+      expect(internal.readyPushRebuilt).toBe(true);
+      expect(internal.readyPushFireAt.get('ses_cold')).toBe(now + 2_000);
+      expect(ctx.storage.setAlarm).toHaveBeenCalledWith(now + 2_000);
+      clock.mockRestore();
+    });
+
+    it('arms from the attention mirror when the ready-push rebuild fails', async () => {
+      const { doInstance, ctx } = setup();
+      const now = 1_700_000_000_000;
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+      await ctx.storage.put('attentionReset:s1', {
+        kiloUserId: 'usr_1',
+        dueAt: now - 1,
+        connectionId: 'cli-1',
+      });
+      const internal = doInstance as unknown as {
+        readyPushRebuilt: boolean;
+        attentionResetsRebuilt: boolean;
+        pendingAttentionResetAt: Map<string, number>;
+        scheduleNextAlarmNow(at: number): Promise<void>;
+      };
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      // The ready-push prefix read fails; the attention read that follows it succeeds.
+      ctx.storage.list.mockRejectedValueOnce(new Error('readyPush read failed'));
+      ctx.storage.setAlarm.mockClear();
+
+      await expect(internal.scheduleNextAlarmNow(now)).rejects.toThrow('readyPush read failed');
+
+      // The independent attention rebuild still ran and its due hold armed the alarm.
+      expect(internal.attentionResetsRebuilt).toBe(true);
+      expect(internal.pendingAttentionResetAt.get('s1')).toBe(now - 1);
+      expect(ctx.storage.setAlarm).toHaveBeenCalledWith(now);
+      // The failed gate stays false for the next schedule to retry.
+      expect(internal.readyPushRebuilt).toBe(false);
+      expect(error).toHaveBeenCalledWith('Failed to rebuild readyPush mirror', {
+        errorClass: 'Error',
+      });
+
+      error.mockRestore();
+      clock.mockRestore();
+    });
+
+    it('does not arm the alarm for a viewer that is closing', async () => {
+      const { doInstance, mockCtx, ctx } = setup();
+      const now = Math.floor(Date.now() / 1000);
+      const closing = createMockWs(['web'], {
+        role: 'web',
+        connectionId: 'closing',
+        subscribedSessions: [],
+        kiloUserId: 'usr_1',
+        grant: {
+          sub: 'usr_1',
+          sid: crypto.randomUUID(),
+          issuedAt: now - 10,
+          expiresAt: now + 600,
+        },
+        grantCheckBy: Date.now() - 1,
+      });
+      closing.readyState = WebSocket.CLOSING;
+      mockCtx.addSocket(closing);
+      ctx.storage.setAlarm.mockClear();
+
+      await doInstance.alarm();
+
+      expect(ctx.storage.setAlarm).not.toHaveBeenCalled();
+    });
+  });
+
   describe('subscribe/unsubscribe', () => {
     it('sends subscribe to owning CLI when web subscribes', async () => {
       const { doInstance, mockCtx } = setup();
@@ -1987,6 +4156,90 @@ describe('UserConnectionDO', () => {
         subscribedSessions: [],
         kiloUserId: 'usr_1',
       });
+    });
+  });
+
+  describe('workspace update batches', () => {
+    const worktreeIds = [
+      'worktree_11111111-1111-4111-8111-111111111111',
+      'worktree_22222222-2222-4222-8222-222222222222',
+    ];
+
+    it('broadcasts existing workspace frames only to current viewers and counts sockets', async () => {
+      const { doInstance, mockCtx } = setup();
+      const cli = addCliSocket(mockCtx, 'cli');
+      const first = addWebSocket(mockCtx, 'first');
+      const second = addWebSocket(mockCtx, 'second');
+      const replaced = addWebSocket(mockCtx, 'replaced');
+      replaced.serializeAttachment({
+        role: 'web',
+        connectionId: 'replaced',
+        subscribedSessions: [],
+        replaced: true,
+      });
+
+      expect(await doInstance.notifyWorkspaceUpdates(worktreeIds)).toEqual({ delivered: 2 });
+      for (const viewer of [first, second]) {
+        expect(viewer.send).toHaveBeenCalledTimes(2);
+        expect(worktreeIds.map((_, index) => parseSent(viewer, index))).toEqual(
+          worktreeIds.map(worktreeId => ({
+            type: 'system',
+            event: 'workspace.updated',
+            data: { worktreeId },
+          }))
+        );
+      }
+      expect(cli.send).not.toHaveBeenCalled();
+      expect(replaced.send).not.toHaveBeenCalled();
+    });
+
+    it('broadcasts the maximum batch without changing the workspace event format', async () => {
+      const { doInstance, mockCtx } = setup();
+      const web = addWebSocket(mockCtx, 'web');
+      const ids = Array.from(
+        { length: 200 },
+        (_, index) => `worktree_${index.toString(16).padStart(8, '0')}-1111-4111-8111-111111111111`
+      );
+      expect(await doInstance.notifyWorkspaceUpdates(ids)).toEqual({ delivered: 1 });
+      expect(web.send).toHaveBeenCalledTimes(200);
+      expect(parseSent(web, 199)).toEqual({
+        type: 'system',
+        event: 'workspace.updated',
+        data: { worktreeId: ids[199] },
+      });
+    });
+
+    it('continues delivering the complete batch when another viewer send fails', async () => {
+      const { doInstance, mockCtx } = setup();
+      const failed = addWebSocket(mockCtx, 'failed');
+      const healthy = addWebSocket(mockCtx, 'healthy');
+      failed.send.mockImplementationOnce(() => {
+        throw new Error('socket unavailable');
+      });
+
+      expect(await doInstance.notifyWorkspaceUpdates(worktreeIds)).toEqual({ delivered: 1 });
+      expect(healthy.send).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      ['invalid'],
+      [worktreeIds[0], worktreeIds[0]],
+      Array.from(
+        { length: 201 },
+        (_, index) => `worktree_${index.toString(16).padStart(8, '0')}-1111-4111-8111-111111111111`
+      ),
+    ])('rejects invalid batches before any fanout %#', async (...ids) => {
+      const { doInstance, mockCtx } = setup();
+      const web = addWebSocket(mockCtx, 'web');
+      await expect(doInstance.notifyWorkspaceUpdates(ids)).rejects.toThrow();
+      expect(web.send).not.toHaveBeenCalled();
+    });
+
+    it('does not count empty batches as deliveries', async () => {
+      const { doInstance, mockCtx } = setup();
+      const web = addWebSocket(mockCtx, 'web');
+      expect(await doInstance.notifyWorkspaceUpdates([])).toEqual({ delivered: 0 });
+      expect(web.send).not.toHaveBeenCalled();
     });
   });
 
@@ -2402,6 +4655,37 @@ describe('UserConnectionDO', () => {
       );
     });
 
+    it('releases ownership and defers attention for a session the cap cut before disconnect', async () => {
+      const { doInstance, mockCtx, ctx } = setup();
+      const cliWs = addCliSocket(mockCtx, 'cli-1', [], undefined, 'usr_1');
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const others = Array.from({ length: MAX_HEARTBEAT_SESSIONS - 1 }, (_, index) =>
+        makeSession(`ses-other-${index}`)
+      );
+      const owners = Reflect.get(doInstance, 'sessionOwners') as Map<string, string>;
+
+      sendHeartbeat(doInstance, cliWs, [makeSession('ses-cut'), ...others]);
+      await flushAsync();
+      expect(owners.get('ses-cut')).toBe('cli-1');
+
+      // The next heartbeat still advertises the session, but the cap cuts it
+      // from the retained rows.
+      sendHeartbeat(doInstance, cliWs, [...others, makeSession('ses-new'), makeSession('ses-cut')]);
+      await flushAsync();
+      expect(owners.get('ses-cut')).toBe('cli-1');
+
+      const now = 1_700_000_000_000;
+      vi.spyOn(Date, 'now').mockReturnValue(now);
+      await disconnectCli(doInstance, cliWs);
+
+      expect(owners.has('ses-cut')).toBe(false);
+      expect(ctx.storage.store.get('attentionReset:ses-cut')).toEqual({
+        kiloUserId: 'usr_1',
+        dueAt: now + CLI_ABSENCE_ATTENTION_RESET_MS,
+        connectionId: 'cli-1',
+      });
+    });
+
     it('holds attention when the closing socket is still listed in getWebSockets (workerd)', async () => {
       // Production wrangler/workerd keeps the closing WebSocket in getWebSockets()
       // during webSocketClose. Matching connectionId without excluding self would
@@ -2584,7 +4868,7 @@ describe('UserConnectionDO', () => {
       await disconnectCli(doInstance, cliWs);
 
       sessionIngestMocks.resetAttentionStatusOnCliDisconnect.mockRejectedValueOnce(
-        new Error('db down')
+        new Error('db down for session s1 user usr_1 token sk-live-SECRETVALUE')
       );
       vi.spyOn(Date, 'now').mockReturnValue(now + CLI_ABSENCE_ATTENTION_RESET_MS + 1);
       await doInstance.alarm();
@@ -2594,8 +4878,9 @@ describe('UserConnectionDO', () => {
       });
       expect(error).toHaveBeenCalledWith(
         'Failed to reset attention status after the CLI absence window',
-        expect.objectContaining({ sessionId: 's1', error: 'db down' })
+        { dueAt: now + CLI_ABSENCE_ATTENTION_RESET_MS + 1 + 5_000, errorClass: 'Error' }
       );
+      expect(JSON.stringify(error.mock.calls)).not.toMatch(/\bs1\b|usr_1|SECRETVALUE/);
     });
 
     it('keeps the alarm when a held attention reset outlives its in-memory mirror', async () => {
@@ -3316,6 +5601,32 @@ describe('UserConnectionDO', () => {
         expect(typeof sent.id).toBe('string');
         expect(sent.id).not.toBe('cmd-1');
       }
+    });
+
+    it('allows subscription frames but rejects commands from a subscription-only socket', async () => {
+      const { doInstance, mockCtx } = setup();
+      const cli = addCliSocket(mockCtx, 'cli-1');
+      const web = createMockWs(['web'], {
+        role: 'web',
+        connectionId: 'read-only',
+        subscribedSessions: [],
+        kiloUserId: 'usr_1',
+        replaced: 'subscription',
+      });
+      mockCtx.addSocket(web);
+      sendHeartbeat(doInstance, cli, [makeSession('s1')]);
+      cli.send.mockClear();
+      await sendSubscribe(doInstance, web, 's1');
+      expect(parseSent(cli)).toMatchObject({ type: 'subscribe', sessionId: 's1' });
+      cli.send.mockClear();
+      web.send.mockClear();
+      await sendCommand(doInstance, web, { id: 'cmd-1', command: 'send_message', sessionId: 's1' });
+      expect(parseSent(web)).toMatchObject({
+        type: 'response',
+        id: 'cmd-1',
+        error: { code: 'COMMAND_NOT_ALLOWED' },
+      });
+      expect(cli.send).not.toHaveBeenCalled();
     });
 
     it('rejects a non-allowlisted command with structured COMMAND_NOT_ALLOWED', async () => {
@@ -4636,7 +6947,7 @@ describe('UserConnectionDO', () => {
         event: 'message.updated',
         data: { id: 'msg-1' },
       });
-      void doInstance.webSocketMessage(cliWs as never, eventMsg);
+      await doInstance.webSocketMessage(cliWs as never, eventMsg);
 
       expect(subWeb.send).toHaveBeenCalledTimes(1);
       expect(parseSent(subWeb)).toEqual({
@@ -4667,7 +6978,7 @@ describe('UserConnectionDO', () => {
         event: 'message.updated',
         data: { id: 'msg-1' },
       });
-      void doInstance.webSocketMessage(cliWs as never, eventMsg);
+      await doInstance.webSocketMessage(cliWs as never, eventMsg);
 
       expect(parentWeb.send).toHaveBeenCalledTimes(1);
       expect(childWeb.send).toHaveBeenCalledTimes(1);
@@ -4699,7 +7010,7 @@ describe('UserConnectionDO', () => {
         event: 'message.updated',
         data: { id: 'msg-1' },
       });
-      void doInstance.webSocketMessage(cliWs as never, eventMsg);
+      await doInstance.webSocketMessage(cliWs as never, eventMsg);
 
       expect(webWs.send).toHaveBeenCalledTimes(1);
     });
@@ -4720,7 +7031,7 @@ describe('UserConnectionDO', () => {
         event: 'message.updated',
         data: { id: 'msg-child-1' },
       });
-      void doInstance.webSocketMessage(cliWs as never, eventMsg);
+      await doInstance.webSocketMessage(cliWs as never, eventMsg);
 
       expect(webWs.send).toHaveBeenCalledTimes(1);
       expect(parseSent(webWs)).toEqual({
@@ -4748,7 +7059,7 @@ describe('UserConnectionDO', () => {
         event: 'message.updated',
         data: { id: 'msg-child-1' },
       });
-      void doInstance.webSocketMessage(cliWs as never, eventMsg);
+      await doInstance.webSocketMessage(cliWs as never, eventMsg);
 
       expect(webWs.send).not.toHaveBeenCalled();
     });
@@ -4768,7 +7079,7 @@ describe('UserConnectionDO', () => {
         event: 'message.updated',
         data: { id: 'msg-1' },
       });
-      void doInstance.webSocketMessage(cliWs as never, eventMsg);
+      await doInstance.webSocketMessage(cliWs as never, eventMsg);
 
       expect(webWs.send).toHaveBeenCalledTimes(1);
       expect(parseSent(webWs)).toEqual({
@@ -4794,7 +7105,7 @@ describe('UserConnectionDO', () => {
         event: 'session.status',
         data: {},
       });
-      void doInstance.webSocketMessage(cliWs as never, eventMsg);
+      await doInstance.webSocketMessage(cliWs as never, eventMsg);
 
       const sent = parseSent(webWs);
       expect(sent).not.toHaveProperty('parentSessionId');
@@ -4864,7 +7175,7 @@ describe('UserConnectionDO', () => {
         event: 'test',
         data: {},
       });
-      void doInstance.webSocketMessage(cliWs as never, triggerMsg);
+      await doInstance.webSocketMessage(cliWs as never, triggerMsg);
 
       expect(webWs.send).toHaveBeenCalledTimes(1);
       expect(parseSent(webWs)).toMatchObject({
@@ -4896,6 +7207,115 @@ describe('UserConnectionDO', () => {
 
       expect(replacedWeb.send).not.toHaveBeenCalled();
     });
+
+    it('evicts a hibernated web socket with no subscribedSessions and preserves healthy sockets', async () => {
+      const { doInstance, mockCtx } = setup();
+      const corruptWeb = createMockWs(['web'], {
+        role: 'web',
+        connectionId: 'web-corrupt',
+        kiloUserId: 'usr_1',
+      });
+      mockCtx.addSocket(corruptWeb);
+      const healthyCli = addCliSocket(mockCtx, 'cli-healthy', [makeSession('s-healthy')]);
+      const healthyWeb = addWebSocket(mockCtx, 'web-healthy', ['s-healthy']);
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+      try {
+        expect(doInstance.getActiveSessions()).toEqual([
+          { id: 's-healthy', status: 'busy', title: 'Test', connectionId: 'cli-healthy' },
+        ]);
+        expect(corruptWeb.close).toHaveBeenCalledWith(1011, 'corrupt attachment');
+        expect(warn).toHaveBeenCalledWith(
+          'Evicting WebSocket with corrupt attachment',
+          expect.objectContaining({ reason: expect.stringContaining('subscribedSessions') })
+        );
+
+        await doInstance.webSocketMessage(
+          healthyCli as never,
+          JSON.stringify({ type: 'event', sessionId: 's-healthy', event: 'test', data: {} })
+        );
+        expect(healthyWeb.send).toHaveBeenCalledTimes(1);
+        expect(corruptWeb.send).not.toHaveBeenCalled();
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it('evicts a hibernated web socket whose attachment deserialization throws and preserves healthy sockets', async () => {
+      const { doInstance, mockCtx } = setup();
+      const corruptWeb = createMockWs(['web']);
+      corruptWeb.deserializeAttachment = () => {
+        throw new Error('secret attachment bytes');
+      };
+      mockCtx.addSocket(corruptWeb);
+      const healthyCli = addCliSocket(mockCtx, 'cli-healthy', [makeSession('s-healthy')]);
+      const healthyWeb = addWebSocket(mockCtx, 'web-healthy', ['s-healthy']);
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+      try {
+        expect(doInstance.getActiveSessions()).toEqual([
+          { id: 's-healthy', status: 'busy', title: 'Test', connectionId: 'cli-healthy' },
+        ]);
+        expect(corruptWeb.close).toHaveBeenCalledWith(1011, 'corrupt attachment');
+        expect(warn).toHaveBeenCalledWith(
+          'Evicting WebSocket with corrupt attachment',
+          expect.objectContaining({ reason: 'deserialize_threw:Error' })
+        );
+        expect(JSON.stringify(warn.mock.calls)).not.toContain('secret attachment bytes');
+
+        await doInstance.webSocketMessage(
+          healthyCli as never,
+          JSON.stringify({ type: 'event', sessionId: 's-healthy', event: 'test', data: {} })
+        );
+        expect(healthyWeb.send).toHaveBeenCalledTimes(1);
+        expect(corruptWeb.send).not.toHaveBeenCalled();
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it.each([
+      {
+        name: 'a missing connectionId',
+        expectedReason: 'connectionId',
+        attachment: { role: 'cli', sessions: [makeSession('corrupt-session')] },
+      },
+      {
+        name: 'non-array sessions',
+        expectedReason: 'sessions',
+        attachment: { role: 'cli', connectionId: 'cli-corrupt', sessions: null },
+      },
+    ])(
+      'evicts a hibernated CLI socket with $name and preserves healthy sockets',
+      async ({ expectedReason, attachment }) => {
+        const { doInstance, mockCtx } = setup();
+        const corruptCli = createMockWs(['cli'], attachment);
+        mockCtx.addSocket(corruptCli);
+        const healthyCli = addCliSocket(mockCtx, 'cli-healthy', [makeSession('s-healthy')]);
+        const healthyWeb = addWebSocket(mockCtx, 'web-healthy', ['s-healthy']);
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+        try {
+          expect(doInstance.getActiveSessions()).toEqual([
+            { id: 's-healthy', status: 'busy', title: 'Test', connectionId: 'cli-healthy' },
+          ]);
+          expect(corruptCli.close).toHaveBeenCalledWith(1011, 'corrupt attachment');
+          expect(warn).toHaveBeenCalledWith(
+            'Evicting WebSocket with corrupt attachment',
+            expect.objectContaining({ reason: expect.stringContaining(expectedReason) })
+          );
+
+          await doInstance.webSocketMessage(
+            healthyCli as never,
+            JSON.stringify({ type: 'event', sessionId: 's-healthy', event: 'test', data: {} })
+          );
+          expect(healthyWeb.send).toHaveBeenCalledTimes(1);
+          expect(corruptCli.send).not.toHaveBeenCalled();
+        } finally {
+          warn.mockRestore();
+        }
+      }
+    );
   });
 
   describe('getActiveSessions', () => {
@@ -5157,6 +7577,235 @@ describe('UserConnectionDO', () => {
       expect(doInstance.getActiveSessions()).toEqual([
         { id: 's1', status: 'brand-new-status', title: 'Future', connectionId: 'cli-1' },
       ]);
+    });
+  });
+
+  describe('live CLI socket index', () => {
+    it('serves a 12,180-row aggregate, a web connect and a status update without rereading attachments', async () => {
+      const { doInstance, mockCtx, ctx } = setup();
+      // 174 live connections, 70 rows each. The index is the whole point of the
+      // change: 12,180 rows must not cost 174 attachment deserializations per
+      // aggregate, per web connect or per status update.
+      const cliSockets: MockWS[] = [];
+      for (let connection = 0; connection < 174; connection++) {
+        const sessions = Array.from({ length: 70 }, (_, row) => ({
+          id: `ses_${connection}_${row}`,
+          status: 'busy',
+          title: `Session ${connection}-${row}`,
+        }));
+        cliSockets.push(addCliSocket(mockCtx, `cli-${connection}`, sessions));
+      }
+
+      // The first read reconstructs the index from the attachments once, before
+      // any measurement.
+      expect(doInstance.getActiveSessions()).toHaveLength(12_180);
+
+      let attachmentReads = 0;
+      for (const ws of cliSockets) {
+        const read = ws.deserializeAttachment;
+        ws.deserializeAttachment = () => {
+          attachmentReads += 1;
+          return read();
+        };
+      }
+
+      // The index answers the aggregate and both ownership lookups.
+      const first = doInstance.getActiveSessions();
+      expect(first).toHaveLength(12_180);
+      expect(doInstance.getActiveSessions()).toHaveLength(12_180);
+      expect(doInstance.hasActiveCliSession('ses_0_0')).toBe(true);
+      expect(attachmentReads).toBe(0);
+
+      // A web connect sends the same list from the index.
+      connectWebSocket(doInstance, 'web-1');
+      expect(attachmentReads).toBe(0);
+
+      // One status update reads only the owning connection's attachment.
+      await doInstance.notifySessionEvent({
+        type: 'session.status.updated',
+        data: {
+          source: 'v2',
+          sessionId: 'ses_0_0',
+          previousStatus: 'busy',
+          status: 'idle',
+          statusUpdatedAt: null,
+          changedAt: '2026-12-15T10:00:00.000Z',
+        },
+      });
+      expect(attachmentReads).toBe(1);
+      const after = doInstance.getActiveSessions();
+      expect(after).toHaveLength(12_180);
+      expect(after.find(session => session.id === 'ses_0_0')).toMatchObject({
+        status: 'idle',
+        connectionId: 'cli-0',
+      });
+
+      // The index read equals a cold rebuild from the same attachments: the
+      // aggregate stays byte-identical to the scan it replaces.
+      const cold = new UserConnectionDO(ctx as never, {} as Env).getActiveSessions();
+      expect(JSON.stringify(cold)).toBe(JSON.stringify(after));
+    });
+
+    it('keeps the replacement entry when the closing socket reports its close', async () => {
+      const { doInstance } = setup();
+      const first = connectCliSocket(doInstance, 'cli-1');
+      sendHeartbeat(doInstance, first, [makeSession('s1')]);
+      const replacement = connectCliSocket(doInstance, 'cli-1');
+      sendHeartbeat(doInstance, replacement, [makeSession('s1')]);
+
+      await doInstance.webSocketClose(first as never, 1000, 'replaced by reconnect', true);
+
+      expect(doInstance.hasActiveCliSession('s1')).toBe(true);
+      expect(doInstance.getActiveSessions()).toMatchObject([{ id: 's1', connectionId: 'cli-1' }]);
+    });
+
+    it('keeps the replacement after a late heartbeat from the closing socket', async () => {
+      const { doInstance } = setup();
+      const first = connectCliSocket(doInstance, 'cli-1');
+      await doInstance.webSocketMessage(
+        first as never,
+        JSON.stringify({
+          type: 'heartbeat',
+          protocolVersion: '1',
+          sessions: [makeSession('s1', 'question'), makeSession('ses_stale', 'busy')],
+        })
+      );
+      const replacement = connectCliSocket(doInstance, 'cli-1');
+      await doInstance.webSocketMessage(
+        replacement as never,
+        JSON.stringify({
+          type: 'heartbeat',
+          protocolVersion: '2',
+          sessions: [makeSession('s1', 'question')],
+        })
+      );
+
+      // A heartbeat that was already in flight from the socket the reconnect
+      // replaced must not touch the maps the replacement now owns.
+      await doInstance.webSocketMessage(
+        first as never,
+        JSON.stringify({
+          type: 'heartbeat',
+          protocolVersion: '0',
+          sessions: [makeSession('s1', 'idle'), makeSession('ses_stale', 'busy')],
+        })
+      );
+      expect(doInstance.getActiveSessions()).toMatchObject([
+        { id: 's1', status: 'question', connectionId: 'cli-1', protocolVersion: '2' },
+      ]);
+
+      await doInstance.notifySessionEvent({
+        type: 'session.status.updated',
+        data: {
+          source: 'v2',
+          sessionId: 's1',
+          previousStatus: 'question',
+          status: 'idle',
+          statusUpdatedAt: null,
+          changedAt: '2026-12-15T10:00:00.000Z',
+        },
+      });
+      // The status update reached the open replacement, not the closing socket.
+      expect(replacement.deserializeAttachment()).toMatchObject({
+        sessions: [{ id: 's1', status: 'idle' }],
+      });
+
+      // The closing socket's own close event must keep the replacement's ownership.
+      await doInstance.webSocketClose(first as never, 1000, 'replaced by reconnect', true);
+      expect(doInstance.hasActiveCliSession('s1')).toBe(true);
+      expect(doInstance.getActiveSessions()).toMatchObject([
+        { id: 's1', status: 'idle', connectionId: 'cli-1' },
+      ]);
+    });
+
+    it('does not let a close event delete a replacement that attached during its cleanup', async () => {
+      const { doInstance, mockCtx } = setup();
+      const oldCli = addCliSocket(mockCtx, 'cli-1', [makeSession('s1')]);
+      await doInstance.webSocketMessage(
+        oldCli as never,
+        JSON.stringify({ type: 'heartbeat', sessions: [makeSession('s1')] })
+      );
+
+      const closing = doInstance.webSocketClose(oldCli as never, 0, '', false);
+      // The close handler is suspended on its terminal writes; a reconnect
+      // attaches and registers the replacement before it resumes.
+      connectCliSocket(doInstance, 'cli-1');
+      await closing;
+
+      expect(doInstance.hasActiveCliSession('s1')).toBe(true);
+      expect(doInstance.getActiveSessions()).toMatchObject([{ id: 's1', connectionId: 'cli-1' }]);
+    });
+
+    it('retires every socket that shares a reconnecting connection id', async () => {
+      const { doInstance, mockCtx } = setup();
+      const closing = addCliSocket(mockCtx, 'cli-1', [makeSession('s1', 'busy')]);
+      closing.readyState = WebSocket.CLOSING;
+      const duplicate = addCliSocket(mockCtx, 'cli-1', [makeSession('s1', 'busy')]);
+      await doInstance.webSocketMessage(
+        duplicate as never,
+        JSON.stringify({ type: 'heartbeat', sessions: [makeSession('s1', 'busy')] })
+      );
+
+      connectCliSocket(doInstance, 'cli-1');
+
+      expect(closing.close).toHaveBeenCalledWith(1000, 'replaced by reconnect');
+      expect(duplicate.close).toHaveBeenCalledWith(1000, 'replaced by reconnect');
+
+      // The retired duplicate cannot take the connection id back.
+      await doInstance.webSocketMessage(
+        duplicate as never,
+        JSON.stringify({ type: 'heartbeat', sessions: [makeSession('s1', 'idle')] })
+      );
+      expect(doInstance.getActiveSessions()).toMatchObject([
+        { id: 's1', status: 'busy', connectionId: 'cli-1' },
+      ]);
+    });
+
+    it('drops a timed-out connection from the index when the alarm closes it', async () => {
+      const { doInstance, mockCtx } = setup();
+      const cliWs = addCliSocket(mockCtx, 'cli-1', [makeSession('s1')]);
+      expect(doInstance.getActiveSessions()).toHaveLength(1);
+
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 31_000);
+      await doInstance.alarm();
+
+      expect(cliWs.close).toHaveBeenCalledWith(4408, 'heartbeat timeout');
+      expect(doInstance.hasActiveCliSession('s1')).toBe(false);
+      expect(doInstance.getActiveSessions()).toEqual([]);
+
+      // A heartbeat that was already in flight must not restore the entry.
+      await doInstance.webSocketMessage(
+        cliWs as never,
+        JSON.stringify({ type: 'heartbeat', sessions: [makeSession('s1')] })
+      );
+      expect(doInstance.hasActiveCliSession('s1')).toBe(false);
+      expect(doInstance.getActiveSessions()).toEqual([]);
+    });
+
+    it('drops a device-revoked connection from the index', async () => {
+      const { doInstance, mockCtx } = setup();
+      const cliWs = addCliSocket(
+        mockCtx,
+        'cli-1',
+        [makeSession('s1')],
+        undefined,
+        undefined,
+        'device-1'
+      );
+      expect(doInstance.getActiveSessions()).toHaveLength(1);
+
+      expect(doInstance.closeDeviceSockets('device-1')).toBe(1);
+
+      expect(doInstance.hasActiveCliSession('s1')).toBe(false);
+      expect(doInstance.getActiveSessions()).toEqual([]);
+
+      // A heartbeat that was already in flight must not restore the entry.
+      await doInstance.webSocketMessage(
+        cliWs as never,
+        JSON.stringify({ type: 'heartbeat', sessions: [makeSession('s1')] })
+      );
+      expect(doInstance.hasActiveCliSession('s1')).toBe(false);
+      expect(doInstance.getActiveSessions()).toEqual([]);
     });
   });
 
@@ -5826,6 +8475,22 @@ describe('UserConnectionDO', () => {
       }
     });
 
+    it('accepts a 40-character instance branch and keeps it in the attachment and the instance list', async () => {
+      const { doInstance, mockCtx } = setup();
+      const cliWs = addCliSocket(mockCtx, 'cli-1');
+      const gitBranch = 'feature/'.padEnd(40, 'b');
+      sendHeartbeat(doInstance, cliWs, [], {
+        instance: { name: 'laptop-1', projectName: 'kilo', gitBranch },
+      });
+      await flushAsync();
+
+      expect(allSent(cliWs)).toContainEqual({ type: 'heartbeat_ack' });
+      expect(cliWs.deserializeAttachment()).toMatchObject({ instance: { gitBranch } });
+      expect(doInstance.getConnectedInstances().instances).toEqual([
+        { connectionId: 'cli-1', name: 'laptop-1', projectName: 'kilo', gitBranch },
+      ]);
+    });
+
     it('drops `instance` from the attachment on a subsequent heartbeat that omits it', async () => {
       const { doInstance, mockCtx } = setup();
       const cliWs = addCliSocket(mockCtx, 'cli-1');
@@ -6167,9 +8832,10 @@ describe('UserConnectionDO', () => {
     // These are JSON fixture guards, not proof of native attachment capacity.
     // The Workers regression calibrates the actual production heartbeat write.
     const LEGACY_JSON_BUDGET = 2048;
-    // 184 bounded UTF-16 units can each need six JSON bytes, plus 30 bytes for
-    // kind/timestamp and 81 bytes of framing: at most 1215, below 1280.
-    const INSTANCE_HEADROOM = 1280;
+    // 416 bounded UTF-16 units (64 name, 64 project name, 32 version, 256
+    // branch) can each need six JSON bytes, plus 30 bytes for kind/timestamp
+    // and 81 bytes of framing: 2607 measured, below 2700.
+    const INSTANCE_HEADROOM = 2700;
 
     it('keeps maximally escaped instance metadata within its JSON bound', () => {
       const instance: Instance = {
@@ -6178,7 +8844,7 @@ describe('UserConnectionDO', () => {
         version: '\u0000'.repeat(32),
         kind: 'remote',
         startedAt: '2026-08-28T12:34:56.789Z',
-        gitBranch: '\u0000'.repeat(24),
+        gitBranch: '\u0000'.repeat(MAX_GIT_BRANCH_LENGTH),
       };
       expect(new TextEncoder().encode(JSON.stringify(instance)).byteLength).toBeLessThan(
         INSTANCE_HEADROOM
@@ -6338,15 +9004,105 @@ describe('UserConnectionDO', () => {
       expect(data.sessions).toHaveLength(MAX_HEARTBEAT_SESSIONS);
     });
 
-    it('refuses a heartbeat over the session limit before any per-session work', async () => {
-      const { doInstance, mockCtx, ctx } = setup();
+    it('keeps the rows it holds from a heartbeat over the session limit', async () => {
+      const { doInstance, mockCtx } = setup();
       const cliWs = addCliSocket(mockCtx, 'cli-1', [], undefined, 'usr_1');
       const webWs = addWebSocket(mockCtx, 'web-1');
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const sessions = Array.from({ length: MAX_HEARTBEAT_SESSIONS + 2 }, (_, index) =>
+        makeSession(`ses-over-limit-${index}`)
+      );
+      const frame = JSON.stringify({ type: 'heartbeat', sessions });
+
+      await doInstance.webSocketMessage(cliWs as never, frame);
+      await flushAsync();
+
+      expect(allSent(cliWs)).toEqual([{ type: 'heartbeat_ack' }]);
+      const heartbeatEvent = allSent(webWs).find(message => message.event === 'sessions.heartbeat');
+      const data: unknown = heartbeatEvent?.data;
+      if (!isRecord(data) || !Array.isArray(data.sessions)) {
+        throw new Error('sessions.heartbeat must carry a session list');
+      }
+      expect(data.sessions).toHaveLength(MAX_HEARTBEAT_SESSIONS);
+      expect(doInstance.getActiveSessions()).toHaveLength(MAX_HEARTBEAT_SESSIONS);
+      // The attachment budget can shed further rows; the kept rows stay within
+      // the live bound and the row past it is never persisted.
+      const attachment = cliWs.deserializeAttachment() as { sessions: { id: string }[] };
+      expect(attachment.sessions.length).toBeLessThanOrEqual(MAX_HEARTBEAT_SESSIONS);
+      expect(attachment.sessions.map(session => session.id)).not.toContain(
+        `ses-over-limit-${MAX_HEARTBEAT_SESSIONS + 1}`
+      );
+      expect(warn).toHaveBeenCalledWith(
+        'Cut an oversized CLI heartbeat to the live presence bound',
+        {
+          connectionId: 'cli-1',
+          advertisedSessions: MAX_HEARTBEAT_SESSIONS + 2,
+          keptSessions: MAX_HEARTBEAT_SESSIONS,
+          omittedSessions: 2,
+        }
+      );
+    });
+
+    it('reports an oversized heartbeat once while its shape repeats', async () => {
+      const { doInstance, mockCtx } = setup();
+      const cliWs = addCliSocket(mockCtx, 'cli-1', [], undefined, 'usr_1');
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
       const sessions = Array.from({ length: MAX_HEARTBEAT_SESSIONS + 1 }, (_, index) =>
         makeSession(`ses-over-limit-${index}`)
       );
       const frame = JSON.stringify({ type: 'heartbeat', sessions });
+
+      await doInstance.webSocketMessage(cliWs as never, frame);
+      await doInstance.webSocketMessage(cliWs as never, frame);
+      await flushAsync();
+
+      expect(
+        warn.mock.calls.filter(
+          call => call[0] === 'Cut an oversized CLI heartbeat to the live presence bound'
+        )
+      ).toHaveLength(1);
+    });
+
+    it('keeps the socket past the earlier deadline when an oversized heartbeat is accepted', async () => {
+      const { doInstance, mockCtx } = setup();
+      const cliWs = addCliSocket(mockCtx, 'cli-1', [], undefined, 'usr_1');
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const now = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+      const sessions = Array.from({ length: MAX_HEARTBEAT_SESSIONS + 1 }, (_, index) =>
+        makeSession(`ses-over-limit-${index}`)
+      );
+
+      sendHeartbeat(doInstance, cliWs, [makeSession('s1')]);
+      await flushAsync();
+
+      // The accepted oversized frame moves the deadline 20 s past the first
+      // heartbeat, before the original 30 s deadline.
+      clock.mockReturnValue(now + 20_000);
+      sendHeartbeat(doInstance, cliWs, sessions);
+      await flushAsync();
+      expect(cliWs.close).not.toHaveBeenCalled();
+
+      // The original deadline has passed, but the accepted frame refreshed it.
+      clock.mockReturnValue(now + 31_000);
+      await doInstance.alarm();
+      expect(cliWs.close).not.toHaveBeenCalled();
+
+      // Once the refreshed deadline passes, the normal stale-close applies.
+      clock.mockReturnValue(now + 51_000);
+      await doInstance.alarm();
+      expect(cliWs.close).toHaveBeenCalledWith(4408, 'heartbeat timeout');
+    });
+
+    it('refuses a heartbeat above the frame ceiling before per-row validation', async () => {
+      const { doInstance, mockCtx } = setup();
+      const cliWs = addCliSocket(mockCtx, 'cli-1', [], undefined, 'usr_1');
+      const webWs = addWebSocket(mockCtx, 'web-1');
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const above = Array.from({ length: MAX_HEARTBEAT_FRAME_SESSIONS + 1 }, (_, index) =>
+        makeSession(`ses-above-ceiling-${index}`)
+      );
+      const frame = JSON.stringify({ type: 'heartbeat', sessions: above });
 
       await doInstance.webSocketMessage(cliWs as never, frame);
       await flushAsync();
@@ -6355,16 +9111,139 @@ describe('UserConnectionDO', () => {
         role: 'cli',
         connectionId: 'cli-1',
         byteCount: new TextEncoder().encode(frame).byteLength,
-        sessionCount: MAX_HEARTBEAT_SESSIONS + 1,
+        sessionCount: MAX_HEARTBEAT_FRAME_SESSIONS + 1,
         issues: [{ path: ['sessions'], code: 'too_big' }],
       });
-      // No acknowledgement, no broadcast, no ready-push entry, no ownership.
       expect(allSent(cliWs)).toEqual([]);
       expect(allSent(webWs)).toEqual([]);
-      expect(ctx.storage.store.size).toBe(0);
-      expect(ctx.storage.put).not.toHaveBeenCalled();
       expect(doInstance.getActiveSessions()).toEqual([]);
       expect(cliWs.deserializeAttachment()).toMatchObject({ sessions: [] });
+
+      // A frame at the ceiling is still accepted and cut to the live bound.
+      cliWs.send.mockClear();
+      const atCeiling = Array.from({ length: MAX_HEARTBEAT_FRAME_SESSIONS }, (_, index) =>
+        makeSession(`ses-at-ceiling-${index}`)
+      );
+      await doInstance.webSocketMessage(
+        cliWs as never,
+        JSON.stringify({ type: 'heartbeat', sessions: atCeiling })
+      );
+      await flushAsync();
+
+      expect(allSent(cliWs)).toContainEqual({ type: 'heartbeat_ack' });
+      expect(doInstance.getActiveSessions()).toHaveLength(MAX_HEARTBEAT_SESSIONS);
+    });
+
+    it('logs a new cut after the heartbeat returns within the bound', async () => {
+      const { doInstance, mockCtx } = setup();
+      const cliWs = addCliSocket(mockCtx, 'cli-1', [], undefined, 'usr_1');
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const over = Array.from({ length: MAX_HEARTBEAT_SESSIONS + 1 }, (_, index) =>
+        makeSession(`ses-over-limit-${index}`)
+      );
+      const within = over.slice(0, MAX_HEARTBEAT_SESSIONS);
+      const send = (sessions: ReturnType<typeof makeSession>[]) =>
+        doInstance.webSocketMessage(
+          cliWs as never,
+          JSON.stringify({ type: 'heartbeat', sessions })
+        );
+
+      await send(over);
+      await send(within);
+      await send(over);
+      await flushAsync();
+
+      expect(
+        warn.mock.calls.filter(
+          call => call[0] === 'Cut an oversized CLI heartbeat to the live presence bound'
+        )
+      ).toHaveLength(2);
+    });
+
+    it('does not let a deleted session take a retained slot', async () => {
+      const { doInstance, mockCtx } = setup();
+      const cliWs = addCliSocket(mockCtx, 'cli-1', [], undefined, 'usr_1');
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      await doInstance.clearSession('ses-deleted');
+      const sessions = [
+        makeSession('ses-deleted'),
+        ...Array.from({ length: MAX_HEARTBEAT_SESSIONS }, (_, index) =>
+          makeSession(`ses-kept-${index}`)
+        ),
+      ];
+
+      await doInstance.webSocketMessage(
+        cliWs as never,
+        JSON.stringify({ type: 'heartbeat', sessions })
+      );
+      await flushAsync();
+
+      const ids = doInstance.getActiveSessions().map(session => session.id);
+      expect(ids).toHaveLength(MAX_HEARTBEAT_SESSIONS);
+      expect(ids).not.toContain('ses-deleted');
+      expect(ids).toContain(`ses-kept-${MAX_HEARTBEAT_SESSIONS - 1}`);
+    });
+
+    it('does not complete a pending exit_cli when the cap cuts a still-advertised owned session', async () => {
+      const { doInstance, mockCtx } = setup();
+      const cliWs = addCliSocket(mockCtx, 'cli-1');
+      const webWs = addWebSocket(mockCtx, 'web-1');
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const others = Array.from({ length: MAX_HEARTBEAT_SESSIONS - 1 }, (_, index) =>
+        makeSession(`ses-other-${index}`)
+      );
+
+      sendHeartbeat(doInstance, cliWs, [makeSession('ses-target'), ...others]);
+      await flushAsync();
+      await sendCommand(doInstance, webWs, {
+        id: 'cmd-exit',
+        command: 'exit_cli',
+        sessionId: 'ses-target',
+        connectionId: 'cli-1',
+        data: { protocolVersion: 1 },
+      });
+      const forwarded = allSent(cliWs).find(message => message.type === 'command');
+      if (!forwarded) throw new Error('exit_cli must reach the CLI');
+      const pending = Reflect.get(doInstance, 'pendingCommands') as Map<string, unknown>;
+      expect(pending.has(forwarded.id as string)).toBe(true);
+      webWs.send.mockClear();
+
+      // The next heartbeat keeps the other rows plus a new one; the still
+      // advertised target row is cut by the retained-row bound.
+      sendHeartbeat(doInstance, cliWs, [
+        ...others,
+        makeSession('ses-new'),
+        makeSession('ses-target'),
+      ]);
+      await flushAsync();
+
+      expect(
+        allSent(webWs).filter(message => message.type === 'response' && message.id === 'cmd-exit')
+      ).toEqual([]);
+      expect(pending.has(forwarded.id as string)).toBe(true);
+    });
+
+    it('keeps a needs-input session beyond the session limit', async () => {
+      const { doInstance, mockCtx } = setup();
+      const cliWs = addCliSocket(mockCtx, 'cli-1', [], undefined, 'usr_1');
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const sessions = Array.from({ length: MAX_HEARTBEAT_SESSIONS + 1 }, (_, index) =>
+        makeSession(
+          `ses-over-limit-${index}`,
+          index === MAX_HEARTBEAT_SESSIONS ? 'permission' : 'busy'
+        )
+      );
+
+      await doInstance.webSocketMessage(
+        cliWs as never,
+        JSON.stringify({ type: 'heartbeat', sessions })
+      );
+      await flushAsync();
+
+      const ids = doInstance.getActiveSessions().map(session => session.id);
+      expect(ids).toContain(`ses-over-limit-${MAX_HEARTBEAT_SESSIONS}`);
+      // The row that lost its place is the one after the first count's worth.
+      expect(ids).not.toContain(`ses-over-limit-${MAX_HEARTBEAT_SESSIONS - 1}`);
     });
 
     it('shortens an over-limit title and relays the shortened value', async () => {
@@ -6408,6 +9287,25 @@ describe('UserConnectionDO', () => {
 
       const msgs = allSent(webWs);
       expect(msgs.some((m: Record<string, unknown>) => m.event === 'cli.disconnected')).toBe(true);
+      expect(cliWs.close).toHaveBeenCalledWith(1011, 'Connection error');
+    });
+
+    it('answers a peer close with its own code', async () => {
+      const { doInstance, mockCtx } = setup();
+      const webWs = addWebSocket(mockCtx);
+
+      await doInstance.webSocketClose(webWs as never, 4401, 'signed out', true);
+
+      expect(webWs.close).toHaveBeenCalledWith(4401, 'signed out');
+    });
+
+    it('replaces a close code a frame cannot carry with 1000', async () => {
+      const { doInstance, mockCtx } = setup();
+      const webWs = addWebSocket(mockCtx);
+
+      await doInstance.webSocketClose(webWs as never, 1005, '', false);
+
+      expect(webWs.close).toHaveBeenCalledWith(1000, '');
     });
 
     it('CLI response for unknown correlation ID is a no-op', async () => {
@@ -6678,6 +9576,8 @@ describe('UserConnectionDO', () => {
 
     it('claim-then-delete: RPC rejection keeps the entry; drops after 3 attempts', async () => {
       const { doInstance, mockCtx, ctx, claimSessionReadyPush } = setupWithIngestDO();
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const leakyMessage = 'DO down for ses_retry user usr_1 token sk-live-SECRETVALUE';
       const now = 1_700_000_000_000;
       vi.spyOn(Date, 'now').mockReturnValue(now);
       const cliWs = addCliSocketForUser(mockCtx, 'cli-1', 'usr_1');
@@ -6695,7 +9595,7 @@ describe('UserConnectionDO', () => {
         attempts: 0,
       });
 
-      claimSessionReadyPush.mockRejectedValueOnce(new Error('DO down'));
+      claimSessionReadyPush.mockRejectedValueOnce(new Error(leakyMessage));
       await doInstance.alarm();
       const after1 = ctx.storage.store.get('readyPush:ses_retry') as {
         attempts: number;
@@ -6707,7 +9607,7 @@ describe('UserConnectionDO', () => {
       expect(internal.readyPushFireAt.get('ses_retry')).toBe(now + 5_000);
 
       vi.spyOn(Date, 'now').mockReturnValue(now + 5_000);
-      claimSessionReadyPush.mockRejectedValueOnce(new Error('DO down'));
+      claimSessionReadyPush.mockRejectedValueOnce(new Error(leakyMessage));
       await doInstance.alarm();
       const after2 = ctx.storage.store.get('readyPush:ses_retry') as {
         attempts: number;
@@ -6717,10 +9617,26 @@ describe('UserConnectionDO', () => {
       expect(after2.fireAt).toBe(now + 10_000);
 
       vi.spyOn(Date, 'now').mockReturnValue(now + 10_000);
-      claimSessionReadyPush.mockRejectedValueOnce(new Error('DO down'));
+      claimSessionReadyPush.mockRejectedValueOnce(new TypeError(leakyMessage));
       await doInstance.alarm();
       expect(ctx.storage.store.has('readyPush:ses_retry')).toBe(false);
       expect(internal.readyPushFireAt.has('ses_retry')).toBe(false);
+
+      expect(error).toHaveBeenCalledWith('Session-ready push claim failed; will retry', {
+        attempts: 1,
+        fireAt: now + 5_000,
+        errorClass: 'Error',
+      });
+      expect(error).toHaveBeenCalledWith('Session-ready push claim failed; will retry', {
+        attempts: 2,
+        fireAt: now + 10_000,
+        errorClass: 'Error',
+      });
+      expect(error).toHaveBeenCalledWith('Dropping session-ready push after max attempts', {
+        attempts: 3,
+        errorClass: 'TypeError',
+      });
+      expect(JSON.stringify(error.mock.calls)).not.toMatch(/ses_retry|usr_1|SECRETVALUE/);
     });
 
     it('claim rejection re-arms at now+backoff, not now', async () => {
@@ -6830,7 +9746,7 @@ describe('UserConnectionDO', () => {
         }
       );
 
-      doInstance.fetch(
+      void doInstance.fetch(
         new Request('http://local/cli?connectionId=cli-1&kiloUserId=usr_1', {
           headers: { Upgrade: 'websocket' },
         })
@@ -6840,6 +9756,383 @@ describe('UserConnectionDO', () => {
         role: 'cli',
         kiloUserId: 'usr_1',
       });
+    });
+  });
+
+  describe('bounded alarm queue phases', () => {
+    // The observed large-object shape: 174 CLI sockets advertising 12,180 rows.
+    const SOCKETS = 174;
+    const ROWS_PER_SOCKET = 70;
+    const ROWS = SOCKETS * ROWS_PER_SOCKET;
+    // A reconnect burst larger than one tick's batch.
+    const BURST = 1_200;
+    const PUSH_TICKS = Math.ceil(BURST / ALARM_READY_PUSH_BATCH_LIMIT);
+    const HOLD_TICKS = Math.ceil(BURST / ALARM_ATTENTION_RESET_BATCH_LIMIT);
+    const TICKS = Math.max(PUSH_TICKS, HOLD_TICKS);
+
+    function queueListPrefixes(storage: ReturnType<typeof makeStorageFake>): string[] {
+      return storage.list.mock.calls.map(
+        call => ((call[0] as { prefix?: string } | undefined)?.prefix ?? '') as string
+      );
+    }
+
+    it('fires one bounded batch per phase from the mirrors and drains on later ticks', async () => {
+      const mockCtx = createMockCtx();
+      const ctx = mockCtx.build();
+      const claimSessionReadyPush = vi.fn(
+        async (_kiloUserId: string, _sessionId: string, _title?: string) => {}
+      );
+      const resetAttentionStatusOnCliDisconnect = vi.fn(
+        async (_kiloUserId: string, _sessionId: string) => {}
+      );
+      sessionIngestMocks.getSessionIngestDO.mockReturnValue({
+        claimSessionReadyPush,
+        resetAttentionStatusOnCliDisconnect,
+      });
+      const doInstance = new UserConnectionDO(ctx as never, {} as never);
+      const now = 1_700_000_000_000;
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+
+      const titleBySession = new Map<string, string>();
+      for (let socket = 0; socket < SOCKETS; socket++) {
+        const sessions = Array.from({ length: ROWS_PER_SOCKET }, (_, row) => {
+          const id = `ses_${socket}_${row}`;
+          titleBySession.set(id, `Title ${socket}/${row}`);
+          return makeSession(id, 'idle', `Title ${socket}/${row}`);
+        });
+        addCliSocket(mockCtx, `cli-${socket}`, sessions, undefined, 'usr_1');
+      }
+      expect(titleBySession.size).toBe(ROWS);
+
+      // A reconnect burst: due pushes for advertised rows, and held clears whose
+      // CLI is gone. The push titles differ from the stored ones, so the claim
+      // must receive the title the per-tick heartbeat index holds.
+      const pushSessions = [...titleBySession.keys()].slice(0, BURST);
+      for (const sessionId of pushSessions) {
+        await ctx.storage.put(`readyPush:${sessionId}`, {
+          kiloUserId: 'usr_1',
+          title: 'Stored',
+          fireAt: now,
+          attempts: 0,
+        });
+      }
+      const heldSessions = Array.from({ length: BURST }, (_, index) => `ses_gone_${index}`);
+      for (const sessionId of heldSessions) {
+        await ctx.storage.put(`attentionReset:${sessionId}`, {
+          kiloUserId: 'usr_1',
+          dueAt: now,
+          connectionId: 'cli-gone',
+        });
+      }
+
+      const internal = doInstance as unknown as {
+        readyPushFireAt: Map<string, number>;
+        pendingAttentionResetAt: Map<string, number>;
+      };
+      const ownershipChecks = vi.spyOn(doInstance, 'hasActiveCliSession');
+      const buildTitles = vi.spyOn(
+        UserConnectionDO.prototype as unknown as {
+          buildHeartbeatTitleIndex(): Map<string, string>;
+        },
+        'buildHeartbeatTitleIndex'
+      );
+
+      // Warm the object just before the queues fall due: the cold wake rebuilds
+      // both mirrors from KV, and nothing is due yet.
+      clock.mockReturnValue(now - 1_000);
+      await doInstance.alarm();
+      expect(claimSessionReadyPush).not.toHaveBeenCalled();
+      expect(resetAttentionStatusOnCliDisconnect).not.toHaveBeenCalled();
+      expect(internal.readyPushFireAt.size).toBe(BURST);
+      expect(internal.pendingAttentionResetAt.size).toBe(BURST);
+
+      const countKeys = (prefix: string) =>
+        [...ctx.storage.store.keys()].filter(key => key.startsWith(prefix)).length;
+      const firedPushes: string[] = [];
+      const firedHolds: string[] = [];
+
+      clock.mockReturnValue(now);
+      for (let tick = 1; tick <= TICKS; tick++) {
+        claimSessionReadyPush.mockClear();
+        resetAttentionStatusOnCliDisconnect.mockClear();
+        buildTitles.mockClear();
+        ownershipChecks.mockClear();
+        ctx.storage.get.mockClear();
+        ctx.storage.list.mockClear();
+        ctx.storage.setAlarm.mockClear();
+
+        await doInstance.alarm();
+
+        const pushes = claimSessionReadyPush.mock.calls.length;
+        const holds = resetAttentionStatusOnCliDisconnect.mock.calls.length;
+        const pushWorkLeft = tick <= PUSH_TICKS;
+        expect(pushes).toBe(pushWorkLeft ? ALARM_READY_PUSH_BATCH_LIMIT : 0);
+        expect(holds).toBe(tick <= HOLD_TICKS ? ALARM_ATTENTION_RESET_BATCH_LIMIT : 0);
+        for (const [kiloUserId, sessionId, freshest] of claimSessionReadyPush.mock.calls) {
+          expect(kiloUserId).toBe('usr_1');
+          expect(freshest).toBe(titleBySession.get(sessionId));
+          firedPushes.push(sessionId);
+        }
+        for (const [kiloUserId, sessionId] of resetAttentionStatusOnCliDisconnect.mock.calls) {
+          expect(kiloUserId).toBe('usr_1');
+          firedHolds.push(sessionId);
+        }
+
+        // A warm tick selects from the mirrors: never a whole-prefix list.
+        expect(queueListPrefixes(ctx.storage)).not.toContain('readyPush:');
+        expect(queueListPrefixes(ctx.storage)).not.toContain('attentionReset:');
+        expect(ctx.storage.list.mock.calls.length).toBeLessThanOrEqual(2);
+        // Per-entry work is bounded too: one ownership check per held entry and
+        // one storage `get` per active phase, not one read or scan per queue entry.
+        expect(ownershipChecks.mock.calls.length).toBeLessThanOrEqual(
+          ALARM_ATTENTION_RESET_BATCH_LIMIT
+        );
+        const keysRead = ctx.storage.get.mock.calls
+          .filter(([key]) => Array.isArray(key))
+          .reduce((count, [key]) => count + (key as string[]).length, 0);
+        expect(keysRead).toBeLessThanOrEqual(
+          (pushWorkLeft ? ALARM_READY_PUSH_BATCH_LIMIT : 0) + ALARM_ATTENTION_RESET_BATCH_LIMIT
+        );
+        expect(ctx.storage.get.mock.calls.filter(([key]) => Array.isArray(key)).length).toBe(
+          pushWorkLeft ? 2 : 1
+        );
+        // One heartbeat-title pass per tick, however many entries fire.
+        expect(buildTitles).toHaveBeenCalledTimes(pushWorkLeft ? 1 : 0);
+
+        if (tick === 1) {
+          // The rest stay durable, and the next tick is already armed at `now`.
+          expect(countKeys('readyPush:')).toBe(BURST - ALARM_READY_PUSH_BATCH_LIMIT);
+          expect(countKeys('attentionReset:')).toBe(BURST - ALARM_ATTENTION_RESET_BATCH_LIMIT);
+        }
+        if (tick < TICKS) expect(ctx.storage.setAlarm).toHaveBeenCalledWith(now);
+      }
+
+      // Every entry fired exactly once, and every durable entry is gone.
+      expect(firedPushes).toHaveLength(BURST);
+      expect(new Set(firedPushes).size).toBe(BURST);
+      expect(firedHolds).toHaveLength(BURST);
+      expect(new Set(firedHolds).size).toBe(BURST);
+      expect(countKeys('readyPush:')).toBe(0);
+      expect(countKeys('attentionReset:')).toBe(0);
+      expect(internal.readyPushFireAt.size).toBe(0);
+      expect(internal.pendingAttentionResetAt.size).toBe(0);
+
+      // The drained object does not hot-loop the alarm.
+      claimSessionReadyPush.mockClear();
+      resetAttentionStatusOnCliDisconnect.mockClear();
+      await doInstance.alarm();
+      expect(claimSessionReadyPush).not.toHaveBeenCalled();
+      expect(resetAttentionStatusOnCliDisconnect).not.toHaveBeenCalled();
+
+      buildTitles.mockRestore();
+      clock.mockRestore();
+    });
+
+    it('lets a later held clear run when a failing batch outlasts the retry backoff', async () => {
+      const mockCtx = createMockCtx();
+      const ctx = mockCtx.build();
+      const failing = Array.from(
+        { length: ALARM_ATTENTION_RESET_BATCH_LIMIT },
+        (_, index) => `ses_failing_${index}`
+      );
+      const resetAttentionStatusOnCliDisconnect = vi.fn(
+        async (_kiloUserId: string, sessionId: string) => {
+          if (failing.includes(sessionId)) throw new Error('delegate down');
+        }
+      );
+      sessionIngestMocks.getSessionIngestDO.mockReturnValue({
+        claimSessionReadyPush: vi.fn(async () => {}),
+        resetAttentionStatusOnCliDisconnect,
+      });
+      const doInstance = new UserConnectionDO(ctx as never, {} as never);
+      const now = 1_700_000_000_000;
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+      for (const sessionId of [...failing, 'ses_late']) {
+        await ctx.storage.put(`attentionReset:${sessionId}`, {
+          kiloUserId: 'usr_1',
+          dueAt: now,
+          connectionId: 'cli-gone',
+        });
+      }
+
+      // A full batch fails and is re-armed five seconds out.
+      await doInstance.alarm();
+      expect(resetAttentionStatusOnCliDisconnect).toHaveBeenCalledTimes(
+        ALARM_ATTENTION_RESET_BATCH_LIMIT
+      );
+      expect(resetAttentionStatusOnCliDisconnect.mock.calls.map(call => call[1])).not.toContain(
+        'ses_late'
+      );
+      for (const sessionId of failing) {
+        expect(ctx.storage.store.get(`attentionReset:${sessionId}`)).toMatchObject({
+          dueAt: now + 5_000,
+        });
+      }
+
+      // The tick took longer than the backoff, so the failed batch is due again.
+      // The clear behind it must still get its turn.
+      clock.mockReturnValue(now + 6_000);
+      resetAttentionStatusOnCliDisconnect.mockClear();
+      await doInstance.alarm();
+
+      expect(resetAttentionStatusOnCliDisconnect.mock.calls.map(call => call[1])).toContain(
+        'ses_late'
+      );
+      expect(ctx.storage.store.has('attentionReset:ses_late')).toBe(false);
+      expect(ctx.storage.store.has('attentionReset:ses_failing_0')).toBe(true);
+
+      error.mockRestore();
+      clock.mockRestore();
+    });
+
+    it('lets a later ready push run when a failing batch outlasts the retry backoff', async () => {
+      const mockCtx = createMockCtx();
+      const ctx = mockCtx.build();
+      const failing = Array.from(
+        { length: ALARM_READY_PUSH_BATCH_LIMIT },
+        (_, index) => `ses_push_failing_${index}`
+      );
+      const claimSessionReadyPush = vi.fn(
+        async (_kiloUserId: string, sessionId: string, _title?: string) => {
+          if (failing.includes(sessionId)) throw new Error('claim down');
+        }
+      );
+      sessionIngestMocks.getSessionIngestDO.mockReturnValue({
+        claimSessionReadyPush,
+        resetAttentionStatusOnCliDisconnect: vi.fn(async () => {}),
+      });
+      const doInstance = new UserConnectionDO(ctx as never, {} as never);
+      const now = 1_700_000_000_000;
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+      for (const sessionId of [...failing, 'ses_push_late']) {
+        await ctx.storage.put(`readyPush:${sessionId}`, {
+          kiloUserId: 'usr_1',
+          title: 'Stored',
+          fireAt: now,
+          attempts: 0,
+        });
+      }
+
+      await doInstance.alarm();
+      expect(claimSessionReadyPush).toHaveBeenCalledTimes(ALARM_READY_PUSH_BATCH_LIMIT);
+      expect(claimSessionReadyPush.mock.calls.map(call => call[1])).not.toContain('ses_push_late');
+      expect(ctx.storage.store.get('readyPush:ses_push_failing_0')).toMatchObject({
+        attempts: 1,
+        fireAt: now + 5_000,
+      });
+
+      // The tick outlasted the backoff; the push behind the failing batch runs.
+      clock.mockReturnValue(now + 6_000);
+      claimSessionReadyPush.mockClear();
+      await doInstance.alarm();
+
+      expect(claimSessionReadyPush.mock.calls.map(call => call[1])).toContain('ses_push_late');
+      expect(ctx.storage.store.has('readyPush:ses_push_late')).toBe(false);
+      expect(ctx.storage.store.has('readyPush:ses_push_failing_0')).toBe(true);
+
+      error.mockRestore();
+      clock.mockRestore();
+    });
+
+    it('bounds the socket scan of one held-clear batch on the large object', async () => {
+      const mockCtx = createMockCtx();
+      const ctx = mockCtx.build();
+      const resetAttentionStatusOnCliDisconnect = vi.fn(
+        async (_kiloUserId: string, _sessionId: string) => {}
+      );
+      sessionIngestMocks.getSessionIngestDO.mockReturnValue({
+        claimSessionReadyPush: vi.fn(async () => {}),
+        resetAttentionStatusOnCliDisconnect,
+      });
+      const doInstance = new UserConnectionDO(ctx as never, {} as never);
+      const now = 1_700_000_000_000;
+      vi.spyOn(Date, 'now').mockReturnValue(now);
+
+      // The held sessions are owned by the last socket. The ownership check now
+      // reads the live connection index, so even the owner's attachment is not
+      // deserialized when the batch checks it.
+      const held = Array.from({ length: 120 }, (_, index) => `ses_owned_${index}`);
+      const cliSockets: MockWS[] = [];
+      for (let socket = 0; socket < SOCKETS - 1; socket++) {
+        cliSockets.push(
+          addCliSocket(
+            mockCtx,
+            `cli-${socket}`,
+            [makeSession(`ses_row_${socket}`)],
+            undefined,
+            'usr_1'
+          )
+        );
+      }
+      cliSockets.push(
+        addCliSocket(
+          mockCtx,
+          `cli-${SOCKETS - 1}`,
+          [makeSession(`ses_row_${SOCKETS - 1}`), ...held.map(id => makeSession(id))],
+          undefined,
+          'usr_1'
+        )
+      );
+      for (const sessionId of held) {
+        await ctx.storage.put(`attentionReset:${sessionId}`, {
+          kiloUserId: 'usr_1',
+          dueAt: now,
+          connectionId: 'cli-gone',
+        });
+      }
+
+      // Reconstruction is not part of a measured tick: it deserializes every
+      // attachment once before the first alarm.
+      expect(doInstance.hasActiveCliSession('ses_none')).toBe(false);
+
+      const lastSocket = cliSockets.at(-1);
+      if (!lastSocket) throw new Error('fixture must create the socket that owns the holds');
+      let attachmentReads = 0;
+      let lastSocketReads = 0;
+      for (const ws of cliSockets) {
+        const original = ws.deserializeAttachment.bind(ws);
+        ws.deserializeAttachment = () => {
+          attachmentReads += 1;
+          if (ws === lastSocket) lastSocketReads += 1;
+          return original();
+        };
+      }
+      const ownershipChecks = vi.spyOn(doInstance, 'hasActiveCliSession');
+
+      let remaining = held.length;
+      const ticks = Math.ceil(held.length / ALARM_ATTENTION_RESET_BATCH_LIMIT);
+      for (let tick = 1; tick <= ticks; tick++) {
+        ownershipChecks.mockClear();
+        ctx.storage.get.mockClear();
+        attachmentReads = 0;
+        lastSocketReads = 0;
+
+        await doInstance.alarm();
+
+        const checked = Math.min(remaining, ALARM_ATTENTION_RESET_BATCH_LIMIT);
+        // A live owner cancels the hold instead of clearing attention, but the
+        // check itself is the per-entry cost the batch bounds.
+        expect(ownershipChecks).toHaveBeenCalledTimes(checked);
+        expect(resetAttentionStatusOnCliDisconnect).not.toHaveBeenCalled();
+        const keysRead = ctx.storage.get.mock.calls
+          .filter(([key]) => Array.isArray(key))
+          .reduce((count, [key]) => count + (key as string[]).length, 0);
+        expect(keysRead).toBe(checked);
+        // The index answers every ownership check: a tick that checks a whole
+        // batch reads no CLI attachment at all.
+        expect(lastSocketReads).toBe(0);
+        expect(attachmentReads).toBe(0);
+        remaining -= checked;
+      }
+
+      expect(remaining).toBe(0);
+      expect(
+        [...ctx.storage.store.keys()].filter(key => key.startsWith('attentionReset:'))
+      ).toEqual([]);
     });
   });
 
@@ -6884,14 +10177,11 @@ describe('UserConnectionDO', () => {
 
       sendHeartbeat(doInstance, cliWs, [makeSession('ses_catch', 'idle', 'Old Title')]);
       await flushAsync();
+      // Unmarked entries carry no verified tenant or title, so they are deferred, not replayed.
       const reEmits = allSent(cliWs).filter(
         m => m.type === 'system' && m.event === 'session.renamed'
       );
-      expect(reEmits).toHaveLength(1);
-      expect(reEmits[0].data).toEqual({
-        sessionId: 'ses_catch',
-        title: 'New Title',
-      });
+      expect(reEmits).toHaveLength(0);
       expect(ctx.storage.store.has('rename:ses_catch')).toBe(true);
 
       cliWs.send.mockClear();
@@ -6927,11 +10217,54 @@ describe('UserConnectionDO', () => {
       const reEmits = allSent(cliWs).filter(
         m => m.type === 'system' && m.event === 'session.renamed'
       );
-      expect(reEmits).toHaveLength(1);
-      expect(reEmits[0].data).toEqual({
-        sessionId: 'ses_wu',
-        title: 'Catch Up Title',
+      expect(reEmits).toHaveLength(0);
+    });
+
+    it('reads only the advertised rename keys, in batches of the storage limit', async () => {
+      const { doInstance, mockCtx, ctx } = setup();
+      const cliWs = addCliSocket(mockCtx, 'cli-1');
+      const sessions = Array.from({ length: 200 }, (_, index) =>
+        makeSession(`ses_${index}`, 'idle')
+      );
+      sendHeartbeat(doInstance, cliWs, sessions);
+      await flushAsync();
+      await ctx.storage.put('rename:unrelated', { title: 'Other', at: Date.now() });
+
+      ctx.storage.get.mockClear();
+      ctx.storage.list.mockClear();
+      sendHeartbeat(doInstance, cliWs, sessions);
+      await flushAsync();
+
+      // A heartbeat's rename catch-up reads this connection's keys only: two
+      // bounded batches for 200 sessions, never a prefix list of the history.
+      const readKeys = ctx.storage.get.mock.calls.flatMap(([key]) =>
+        Array.isArray(key) ? (key as string[]) : []
+      );
+      expect(readKeys).toHaveLength(200);
+      expect(readKeys.every(key => /^rename:ses_\d+$/.test(key))).toBe(true);
+      const readBatches = ctx.storage.get.mock.calls.filter(([key]) => Array.isArray(key));
+      expect(readBatches).toHaveLength(2);
+      expect(readBatches.every(([key]) => (key as string[]).length <= 128)).toBe(true);
+      const renameLists = ctx.storage.list.mock.calls.filter(
+        ([options]) => (options as { prefix?: string } | undefined)?.prefix === 'rename:'
+      );
+      expect(renameLists).toHaveLength(0);
+      // The entry for a session this connection does not advertise is untouched.
+      expect(ctx.storage.store.get('rename:unrelated')).toEqual({
+        title: 'Other',
+        at: expect.any(Number),
       });
+
+      // A heartbeat with no advertised sessions reads no rename key at all.
+      ctx.storage.get.mockClear();
+      sendHeartbeat(doInstance, cliWs, []);
+      await flushAsync();
+      const emptyReads = ctx.storage.get.mock.calls.filter(([key]) =>
+        Array.isArray(key)
+          ? (key as string[]).some(item => item.startsWith('rename:'))
+          : String(key).startsWith('rename:')
+      );
+      expect(emptyReads).toHaveLength(0);
     });
 
     it('prunes rename entries older than TTL and does not re-emit them', async () => {
@@ -6977,12 +10310,85 @@ describe('UserConnectionDO', () => {
       const reEmits = allSent(cliWs).filter(
         m => m.type === 'system' && m.event === 'session.renamed'
       );
-      expect(reEmits).toHaveLength(1);
-      expect(reEmits[0].data).toEqual({
-        sessionId: 'ses_fresh',
-        title: 'Within TTL',
-      });
+      expect(reEmits).toHaveLength(0);
       expect(ctx.storage.store.has('rename:ses_fresh')).toBe(true);
+    });
+
+    it('delivers the renames read around a failed batch and still prunes', async () => {
+      const { doInstance, mockCtx, ctx } = setup();
+      const cliWs = addCliSocket(mockCtx, 'cli-1', [], undefined, 'usr_1');
+      sendHeartbeat(doInstance, cliWs, [makeSession('ses_0', 'idle', 'Heartbeat title')]);
+      await flushAsync();
+
+      // The unit harness mocks the DB, and the proxy driver cannot open a
+      // transaction, so the personal replay's committed-title check gets a
+      // minimal transaction client that reports the session as current.
+      vi.mocked(getWorkerDb).mockReturnValue({
+        transaction: async <T>(work: (tx: unknown) => Promise<T>) =>
+          work({
+            select: () => ({
+              from: () => ({
+                where: () => ({ for: async () => [{ sessionId: 'ses_0' }] }),
+              }),
+            }),
+          }),
+      } as never);
+      const RENAME_ENTRY_TTL_MS = 7 * 24 * 60 * 60 * 1_000;
+      const now = Date.now();
+      await ctx.storage.put('rename:ses_0', {
+        title: 'Committed title',
+        at: now,
+        personalKiloUserId: 'usr_1',
+      });
+      await ctx.storage.put('rename:ses_299', {
+        title: 'Never applied',
+        at: now - RENAME_ENTRY_TTL_MS - 1,
+      });
+
+      // Three batches of advertised keys; the middle one fails.
+      const sessions = Array.from({ length: 300 }, (_, index) =>
+        makeSession(`ses_${index}`, 'idle', 'Heartbeat title')
+      );
+      const get = ctx.storage.get as ReturnType<typeof vi.fn>;
+      const originalGet = get.getMockImplementation() as (
+        key: string | string[]
+      ) => Promise<unknown>;
+      get.mockImplementation(async (key: string | string[]) => {
+        if (Array.isArray(key) && key.includes('rename:ses_128')) {
+          throw new Error('batch read failed');
+        }
+        return originalGet(key);
+      });
+      const logged: unknown[] = [];
+      const consoleError = vi
+        .spyOn(console, 'error')
+        .mockImplementation((entry: unknown) => void logged.push(entry));
+      cliWs.send.mockClear();
+      type CatchUpHost = {
+        ensureState(): void;
+        catchUpPendingRenames(ws: WebSocket, sessions: unknown[]): Promise<void>;
+      };
+      const host = doInstance as unknown as CatchUpHost;
+      host.ensureState();
+      try {
+        await host.catchUpPendingRenames(cliWs as unknown as WebSocket, sessions);
+      } finally {
+        get.mockImplementation(originalGet);
+        consoleError.mockRestore();
+        vi.mocked(getWorkerDb).mockReset();
+      }
+
+      // The failed batch names one event; the other batches still replay: the
+      // personal rename from the first, and the TTL prune from the last.
+      expect(logged).toContainEqual(
+        expect.objectContaining({ event: 'rename_catch_up_read_failed' })
+      );
+      expect(allSent(cliWs)).toContainEqual({
+        type: 'system',
+        event: 'session.renamed',
+        data: { sessionId: 'ses_0', title: 'Committed title' },
+      });
+      expect(ctx.storage.store.has('rename:ses_299')).toBe(false);
     });
   });
 
@@ -7332,6 +10738,450 @@ describe('UserConnectionDO', () => {
 
       const cliCommands = allSent(cliWs).filter(m => m.type === 'command');
       expect(cliCommands).toHaveLength(0);
+    });
+
+    it('keeps the cleanup alarm at the earliest durable deadline through heartbeats and drains a large done set in bounded pages', async () => {
+      const now = 1_000_000;
+      vi.spyOn(Date, 'now').mockReturnValue(now);
+      const { mockCtx, ctx } = setup();
+      const baseDeadline = now + 35_000;
+      const completedCount = 130;
+      for (let i = 0; i < completedCount; i++) {
+        const correlationId = i === 0 ? 'mut-retry' : `done-${i}`;
+        await ctx.storage.put(`pendingCommand/${correlationId}`, {
+          sessionId: 'ses-big',
+          originalId: `original-${i}`,
+          command: 'send_message',
+          targetConnectionId: 'cli-big',
+          expiresAt: baseDeadline + i * 1_000,
+          webConnectionId: 'web-big',
+          state: 'done' as const,
+          result: i === 0 ? { stored: true } : { padding: 'x'.repeat(2_048) },
+        });
+      }
+
+      const pendingListCalls: Array<{ limit?: number; size: number }> = [];
+      const originalList = ctx.storage.list;
+      ctx.storage.list = vi.fn(async (opts?: FakeListOptions) => {
+        const result = await originalList(opts);
+        if (opts?.prefix === 'pendingCommand/') {
+          pendingListCalls.push({ limit: opts.limit, size: result.size });
+        }
+        return result;
+      }) as typeof ctx.storage.list;
+      const originalKvList = ctx.storage.kv.list;
+      ctx.storage.kv.list = <T = unknown>(opts?: FakeListOptions): Map<string, T> => {
+        const result = originalKvList<T>(opts);
+        if (opts?.prefix === 'pendingCommand/') {
+          pendingListCalls.push({ limit: opts.limit, size: result.size });
+        }
+        return result;
+      };
+
+      const doInstance = new UserConnectionDO(ctx as never, {} as Env);
+      const cliWs = addCliSocket(mockCtx, 'cli-big');
+      sendHeartbeat(doInstance, cliWs, [makeSession('ses-big')]);
+      await flushAsync();
+
+      vi.mocked(Date.now).mockReturnValue(now + 10_000);
+      sendHeartbeat(doInstance, cliWs, [makeSession('ses-big')]);
+      await flushAsync();
+      await expect(ctx.storage.getAlarm()).resolves.toBe(baseDeadline);
+
+      vi.mocked(Date.now).mockReturnValue(now + 20_000);
+      sendHeartbeat(doInstance, cliWs, [makeSession('ses-big')]);
+      await flushAsync();
+      await expect(ctx.storage.getAlarm()).resolves.toBe(baseDeadline);
+
+      vi.mocked(Date.now).mockReturnValue(now + 30_000);
+      sendHeartbeat(doInstance, cliWs, [makeSession('ses-big')]);
+      await flushAsync();
+      await expect(ctx.storage.getAlarm()).resolves.toBe(baseDeadline);
+
+      const webWs = addWebSocket(mockCtx, 'web-big');
+      await sendCommand(doInstance, webWs, {
+        id: 'retry-request',
+        command: 'send_message',
+        sessionId: 'ses-big',
+        connectionId: 'cli-big',
+        mutationId: 'mut-retry',
+      });
+      const retryResponses = allSent(webWs).filter(
+        message => message.type === 'response' && message.id === 'retry-request'
+      );
+      expect(retryResponses).toHaveLength(1);
+      expect(retryResponses[0].result).toEqual({ stored: true });
+      expect(ctx.storage.store.has('pendingCommand/mut-retry')).toBe(true);
+
+      vi.mocked(Date.now).mockReturnValue(baseDeadline + 1);
+      await doInstance.alarm();
+      await flushAsync();
+      expect(ctx.storage.store.has('pendingCommand/mut-retry')).toBe(false);
+      expect(ctx.storage.store.has('pendingCommand/done-1')).toBe(true);
+
+      vi.mocked(Date.now).mockReturnValue(baseDeadline + completedCount * 1_000 + 1);
+      await doInstance.alarm();
+      await flushAsync();
+      expect(
+        [...ctx.storage.store.keys()].filter(key => key.startsWith('pendingCommand/'))
+      ).toEqual([]);
+
+      expect(pendingListCalls.length).toBeGreaterThan(0);
+      for (const call of pendingListCalls) {
+        expect(call.limit).toBeDefined();
+        expect(call.limit).toBeLessThanOrEqual(PENDING_COMMAND_PAGE_SIZE);
+        expect(call.size).toBeLessThanOrEqual(PENDING_COMMAND_PAGE_SIZE);
+      }
+    });
+
+    it('counts the durable pending cap and clears a session in bounded pages', async () => {
+      const now = 1_000_000;
+      vi.spyOn(Date, 'now').mockReturnValue(now);
+      const { doInstance, mockCtx, ctx } = setup();
+      for (let i = 0; i < 30; i++) {
+        await ctx.storage.put(`pendingCommand/clear-${i}`, {
+          sessionId: 'ses-clear',
+          originalId: `clear-original-${i}`,
+          command: 'send_message',
+          targetConnectionId: 'cli-clear',
+          expiresAt: now + 35_000,
+          webConnectionId: 'web-clear',
+          state: 'done' as const,
+        });
+      }
+      for (let i = 0; i < 130; i++) {
+        await ctx.storage.put(`pendingCommand/keep-${i}`, {
+          sessionId: 'ses-keep',
+          originalId: `keep-original-${i}`,
+          command: 'send_message',
+          targetConnectionId: 'cli-keep',
+          expiresAt: now + 35_000,
+          webConnectionId: 'web-keep',
+          state: 'done' as const,
+        });
+      }
+
+      const pendingListCalls: Array<{ limit?: number; size: number }> = [];
+      const originalList = ctx.storage.list;
+      ctx.storage.list = vi.fn(async (opts?: FakeListOptions) => {
+        const result = await originalList(opts);
+        if (opts?.prefix === 'pendingCommand/') {
+          pendingListCalls.push({ limit: opts.limit, size: result.size });
+        }
+        return result;
+      }) as typeof ctx.storage.list;
+      const originalKvList = ctx.storage.kv.list;
+      ctx.storage.kv.list = <T = unknown>(opts?: FakeListOptions): Map<string, T> => {
+        const result = originalKvList<T>(opts);
+        if (opts?.prefix === 'pendingCommand/') {
+          pendingListCalls.push({ limit: opts.limit, size: result.size });
+        }
+        return result;
+      };
+
+      await doInstance.clearSession('ses-clear');
+      await flushAsync();
+      const remainingKeys = [...ctx.storage.store.keys()].filter(key =>
+        key.startsWith('pendingCommand/')
+      );
+      expect(remainingKeys).toHaveLength(130);
+      expect(remainingKeys.every(key => key.startsWith('pendingCommand/keep-'))).toBe(true);
+
+      const cliWs = addCliSocket(mockCtx, 'cli-keep');
+      sendHeartbeat(doInstance, cliWs, [makeSession('ses-keep')]);
+      await flushAsync();
+      const webWs = addWebSocket(mockCtx, 'web-keep');
+      await sendCommand(doInstance, webWs, {
+        id: 'over-cap',
+        command: 'send_message',
+        sessionId: 'ses-keep',
+        connectionId: 'cli-keep',
+        mutationId: 'fresh-mutation',
+      });
+      const responses = allSent(webWs).filter(
+        message => message.type === 'response' && message.id === 'over-cap'
+      );
+      expect(responses).toHaveLength(1);
+      expect((responses[0].error as Record<string, unknown>)?.code).toBe('PENDING_COMMAND_LIMIT');
+
+      expect(pendingListCalls.length).toBeGreaterThan(0);
+      for (const call of pendingListCalls) {
+        expect(call.limit).toBeDefined();
+        expect(call.limit).toBeLessThanOrEqual(PENDING_COMMAND_PAGE_SIZE);
+        expect(call.size).toBeLessThanOrEqual(PENDING_COMMAND_PAGE_SIZE);
+      }
+    });
+
+    it('awaits durable cleanup in the alarm before choosing the next deadline across pages', async () => {
+      const now = 1_700_000_000_000;
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+      const { doInstance, ctx } = setup();
+      const expiredDeadline = now + 10_000;
+      const nextDeadline = now + 60_000;
+      for (let i = 0; i < PENDING_COMMAND_PAGE_SIZE; i++) {
+        await ctx.storage.put(`pendingCommand/a-${String(i).padStart(2, '0')}`, {
+          sessionId: 'ses-sweep',
+          originalId: `a-original-${i}`,
+          command: 'send_message',
+          targetConnectionId: 'cli-sweep',
+          expiresAt: nextDeadline,
+          webConnectionId: 'web-sweep',
+          state: 'done' as const,
+        });
+      }
+      await ctx.storage.put('pendingCommand/z-expired', {
+        sessionId: 'ses-sweep',
+        originalId: 'z-original',
+        command: 'send_message',
+        targetConnectionId: 'cli-sweep',
+        expiresAt: expiredDeadline,
+        webConnectionId: 'web-sweep',
+        state: 'done' as const,
+        result: { padding: 'x'.repeat(1_024) },
+      });
+
+      // Warm the object so the mirrors are built before the delayed cleanup.
+      await doInstance.alarm();
+      await expect(ctx.storage.getAlarm()).resolves.toBe(expiredDeadline);
+
+      clock.mockReturnValue(expiredDeadline);
+      ctx.storage.setAlarm.mockClear();
+
+      const secondPageGate = Promise.withResolvers<void>();
+      let delayedPage = false;
+      const originalList = ctx.storage.list;
+      ctx.storage.list = vi.fn(async (opts?: FakeListOptions) => {
+        const page = await originalList(opts);
+        if (opts?.prefix === 'pendingCommand/' && opts.startAfter !== undefined && !delayedPage) {
+          delayedPage = true;
+          await secondPageGate.promise;
+        }
+        return page;
+      }) as typeof ctx.storage.list;
+
+      let alarmSettled = false;
+      const alarmPromise = doInstance.alarm().then(() => {
+        alarmSettled = true;
+      });
+      await flushAsync();
+      expect(alarmSettled).toBe(false);
+      expect(ctx.storage.store.has('pendingCommand/z-expired')).toBe(true);
+
+      secondPageGate.resolve();
+      await alarmPromise;
+
+      expect(ctx.storage.store.has('pendingCommand/z-expired')).toBe(false);
+      expect(ctx.storage.setAlarm).toHaveBeenLastCalledWith(nextDeadline);
+    });
+
+    it('retries a failed timeout terminal write without sending the timeout twice', async () => {
+      const now = 1_000_000;
+      vi.spyOn(Date, 'now').mockReturnValue(now);
+      const { doInstance, mockCtx, ctx } = setup();
+      const cliWs = addCliSocket(mockCtx, 'cli-timeout');
+      const webWs = addWebSocket(mockCtx, 'web-timeout');
+      sendHeartbeat(doInstance, cliWs, [makeSession('s1')]);
+      cliWs.send.mockClear();
+      await sendCommand(doInstance, webWs, {
+        id: 'timeout-cmd',
+        command: 'send_message',
+        sessionId: 's1',
+      });
+      const correlationId = getCorrelationId(cliWs);
+      webWs.send.mockClear();
+
+      const originalPut = ctx.storage.put;
+      let failNextPut = true;
+      ctx.storage.put = vi.fn(async (...args: unknown[]) => {
+        if (failNextPut) {
+          failNextPut = false;
+          throw new Error('storage write failed');
+        }
+        return (originalPut as any)(...args);
+      });
+
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      vi.mocked(Date.now).mockReturnValue(now + 35_001);
+      await doInstance.alarm();
+      await flushAsync();
+
+      const timeoutResponses = () =>
+        allSent(webWs).filter(m => m.type === 'response' && m.id === 'timeout-cmd');
+      expect(timeoutResponses()).toHaveLength(1);
+      expect(error).toHaveBeenCalledWith(
+        'Failed to persist expirePendingCommands terminal outcome',
+        {
+          event: 'durable_pending_command_timeout_write_failed',
+          errorClass: 'Error',
+        }
+      );
+      const pendingEntry = await ctx.storage.get(`pendingCommand/${correlationId}`);
+      expect((pendingEntry as Record<string, unknown>).state).toBe('pending');
+
+      await doInstance.alarm();
+      await flushAsync();
+      const doneEntry = await ctx.storage.get(`pendingCommand/${correlationId}`);
+      expect((doneEntry as Record<string, unknown>).state).toBe('done');
+      expect(timeoutResponses()).toHaveLength(1);
+
+      await doInstance.alarm();
+      await flushAsync();
+      expect(ctx.storage.store.has(`pendingCommand/${correlationId}`)).toBe(false);
+      error.mockRestore();
+    });
+
+    it('backs off an overdue durable entry whose cleanup fails instead of arming at now', async () => {
+      const now = 1_700_000_000_000;
+      vi.spyOn(Date, 'now').mockReturnValue(now);
+      const { doInstance, ctx } = setup();
+      await ctx.storage.put('pendingCommand/stuck-delete', {
+        sessionId: 'ses-stuck',
+        originalId: 'stuck-original',
+        command: 'send_message',
+        targetConnectionId: 'cli-stuck',
+        expiresAt: now - 1,
+        webConnectionId: 'web-stuck',
+        state: 'done' as const,
+      });
+      ctx.storage.delete.mockRejectedValueOnce(new Error('delete failed'));
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+      await doInstance.alarm();
+      await flushAsync();
+
+      expect(ctx.storage.store.has('pendingCommand/stuck-delete')).toBe(true);
+      await expect(ctx.storage.getAlarm()).resolves.toBe(now + PENDING_COMMAND_RETRY_BACKOFF_MS);
+      expect(ctx.storage.setAlarm).toHaveBeenLastCalledWith(now + PENDING_COMMAND_RETRY_BACKOFF_MS);
+      error.mockRestore();
+    });
+
+    it('prunes stale durable pending mirror entries after a full scan', async () => {
+      const now = 1_700_000_000_000;
+      vi.spyOn(Date, 'now').mockReturnValue(now);
+      const { doInstance, ctx } = setup();
+      const internal = doInstance as unknown as {
+        durablePendingCommandExpiresAt: Map<string, number>;
+      };
+      internal.durablePendingCommandExpiresAt.set('gone-row', now - 1);
+
+      await doInstance.alarm();
+      await flushAsync();
+
+      expect(internal.durablePendingCommandExpiresAt.has('gone-row')).toBe(false);
+      expect(ctx.storage.setAlarm).not.toHaveBeenCalled();
+    });
+
+    it('stops durable cleanup after one alarm page budget and resumes on the next tick', async () => {
+      const now = 1_700_000_000_000;
+      vi.spyOn(Date, 'now').mockReturnValue(now);
+      const { doInstance, ctx } = setup();
+      const nextDeadline = now + 60_000;
+      const futureCount = ALARM_PENDING_COMMAND_PAGE_LIMIT * PENDING_COMMAND_PAGE_SIZE;
+      for (let i = 0; i < futureCount; i++) {
+        await ctx.storage.put(`pendingCommand/a-${String(i).padStart(3, '0')}`, {
+          sessionId: 'ses-budget',
+          originalId: `budget-original-${i}`,
+          command: 'send_message',
+          targetConnectionId: 'cli-budget',
+          expiresAt: nextDeadline,
+          webConnectionId: 'web-budget',
+          state: 'done' as const,
+        });
+      }
+      await ctx.storage.put('pendingCommand/z-due', {
+        sessionId: 'ses-budget',
+        originalId: 'z-due-original',
+        command: 'send_message',
+        targetConnectionId: 'cli-budget',
+        expiresAt: now,
+        webConnectionId: 'web-budget',
+        state: 'done' as const,
+      });
+
+      await doInstance.alarm();
+      await flushAsync();
+      expect(ctx.storage.store.has('pendingCommand/z-due')).toBe(true);
+      expect(ctx.storage.setAlarm).toHaveBeenLastCalledWith(now);
+
+      await doInstance.alarm();
+      await flushAsync();
+      expect(ctx.storage.store.has('pendingCommand/z-due')).toBe(false);
+      expect(ctx.storage.setAlarm).toHaveBeenLastCalledWith(nextDeadline);
+    });
+
+    it('re-reads reconciliation keys in page-sized batches when rows land behind the sweep cursor', async () => {
+      const now = 1_700_000_000_000;
+      vi.spyOn(Date, 'now').mockReturnValue(now);
+      const { doInstance, ctx } = setup();
+      const nextDeadline = now + 60_000;
+      const futureCount = ALARM_PENDING_COMMAND_PAGE_LIMIT * PENDING_COMMAND_PAGE_SIZE;
+      for (let i = 0; i < futureCount; i++) {
+        await ctx.storage.put(`pendingCommand/a-${String(i).padStart(3, '0')}`, {
+          sessionId: 'ses-reconcile',
+          originalId: `reconcile-original-${i}`,
+          command: 'send_message',
+          targetConnectionId: 'cli-reconcile',
+          expiresAt: nextDeadline,
+          webConnectionId: 'web-reconcile',
+          state: 'done' as const,
+        });
+      }
+      const internal = doInstance as unknown as {
+        durablePendingCommandExpiresAt: Map<string, number>;
+      };
+
+      await doInstance.alarm();
+      await flushAsync();
+
+      const behindCount = PENDING_COMMAND_PAGE_SIZE + 5;
+      for (let i = 0; i < behindCount; i++) {
+        const correlationId = `0-extra-${String(i).padStart(2, '0')}`;
+        await ctx.storage.put(`pendingCommand/${correlationId}`, {
+          sessionId: 'ses-reconcile',
+          originalId: `extra-original-${i}`,
+          command: 'send_message',
+          targetConnectionId: 'cli-reconcile',
+          expiresAt: nextDeadline,
+          webConnectionId: 'web-reconcile',
+          state: 'done' as const,
+        });
+        internal.durablePendingCommandExpiresAt.set(correlationId, nextDeadline);
+      }
+
+      const pendingGetBatches: number[] = [];
+      const originalGet = ctx.storage.get;
+      ctx.storage.get = vi.fn(async (key: string | string[]) => {
+        if (Array.isArray(key)) pendingGetBatches.push(key.length);
+        return (originalGet as any)(key);
+      }) as typeof ctx.storage.get;
+
+      await doInstance.alarm();
+      await flushAsync();
+
+      expect(pendingGetBatches.length).toBeGreaterThan(1);
+      expect(pendingGetBatches.every(count => count <= PENDING_COMMAND_PAGE_SIZE)).toBe(true);
+      expect(pendingGetBatches.reduce((sum, count) => sum + count, 0)).toBe(behindCount);
+    });
+
+    it('logs a stable event when the durable pending mirror rebuild fails', async () => {
+      const now = 1_700_000_000_000;
+      vi.spyOn(Date, 'now').mockReturnValue(now);
+      const { doInstance, ctx } = setup();
+      ctx.storage.list.mockImplementation(async (opts?: FakeListOptions) => {
+        if (opts?.prefix === 'pendingCommand/') throw new Error('pending read failed');
+        return new Map();
+      });
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const internal = doInstance as unknown as {
+        scheduleNextAlarmNow(at: number): Promise<void>;
+      };
+
+      await expect(internal.scheduleNextAlarmNow(now)).rejects.toThrow('pending read failed');
+      expect(error).toHaveBeenCalledWith('Failed to rebuild durable pending command mirror', {
+        event: 'durable_pending_command_mirror_rebuild_failed',
+        errorClass: 'Error',
+      });
+      error.mockRestore();
     });
 
     it('persists the exact CLI string error in the durable entry, not CLI_COMMAND_ERROR', async () => {
@@ -9580,4 +13430,209 @@ describe('closeViewerSockets', () => {
     expect(cli1.close).not.toHaveBeenCalled();
     expect(cli2.close).not.toHaveBeenCalled();
   });
+});
+
+describe('closeDeviceSockets', () => {
+  it('closes web and CLI sockets authenticated by the revoked session only', () => {
+    const { doInstance, mockCtx } = setup();
+    const webRevoked = addWebSocket(
+      mockCtx,
+      'web-revoked',
+      [],
+      'usr_1',
+      '11111111-1111-4111-8111-111111111111'
+    );
+    const cliRevoked = addCliSocket(
+      mockCtx,
+      'cli-revoked',
+      [],
+      undefined,
+      'usr_1',
+      '11111111-1111-4111-8111-111111111111'
+    );
+    const webOther = addWebSocket(
+      mockCtx,
+      'web-other',
+      [],
+      'usr_1',
+      '22222222-2222-4222-8222-222222222222'
+    );
+    const legacyWeb = addWebSocket(mockCtx, 'web-legacy');
+
+    const closed = doInstance.closeDeviceSockets('11111111-1111-4111-8111-111111111111');
+
+    expect(closed).toBe(2);
+    expect(webRevoked.close).toHaveBeenCalledWith(1000, 'device session revoked');
+    expect(cliRevoked.close).toHaveBeenCalledWith(1000, 'device session revoked');
+    expect(webOther.close).not.toHaveBeenCalled();
+    expect(legacyWeb.close).not.toHaveBeenCalled();
+  });
+
+  it('closeAllSockets closes web, CLI and legacy sockets', () => {
+    const { doInstance, mockCtx } = setup();
+    const web = addWebSocket(mockCtx, 'web-1', [], 'usr_1', '11111111-1111-4111-8111-111111111111');
+    const cli = addCliSocket(
+      mockCtx,
+      'cli-1',
+      [],
+      undefined,
+      'usr_1',
+      '22222222-2222-4222-8222-222222222222'
+    );
+    const legacy = addCliSocket(mockCtx, 'cli-legacy');
+
+    expect(doInstance.closeAllSockets()).toBe(3);
+    expect(web.close).toHaveBeenCalledWith(1000, 'device session revoked');
+    expect(cli.close).toHaveBeenCalledWith(1000, 'device session revoked');
+    expect(legacy.close).toHaveBeenCalledWith(1000, 'device session revoked');
+  });
+});
+
+describe('device socket admission ordering', () => {
+  it.each(['web', 'cli'])(
+    'does not attach an in-flight %s upgrade after the device closes',
+    async role => {
+      const { doInstance, mockCtx } = setup(databaseEnv());
+      const deviceSessionId = crypto.randomUUID();
+      const started = Promise.withResolvers<void>();
+      const lookup = Promise.withResolvers<{ id: string }[]>();
+      vi.mocked(getWorkerDb).mockReturnValueOnce({
+        select: () => ({
+          from: () => ({
+            where: () => ({
+              limit: () => {
+                started.resolve();
+                return lookup.promise;
+              },
+            }),
+          }),
+        }),
+      } as never);
+      const server = { ...createMockWs(), accept: vi.fn() };
+      vi.stubGlobal(
+        'WebSocketPair',
+        class {
+          0 = createMockWs();
+          1 = server;
+        }
+      );
+      vi.stubGlobal(
+        'Response',
+        class {
+          status: number;
+          constructor(_body: unknown, init: ResponseInit) {
+            this.status = init.status ?? 200;
+          }
+        }
+      );
+      try {
+        const response = doInstance.fetch(
+          new Request(
+            `https://internal/${role}?kiloUserId=user-1&deviceSessionId=${deviceSessionId}`,
+            { headers: { Upgrade: 'websocket' } }
+          )
+        );
+        await started.promise;
+        expect(doInstance.closeDeviceSockets(deviceSessionId)).toBe(0);
+        lookup.resolve([{ id: deviceSessionId }]);
+        expect((await response).status).toBe(role === 'web' ? 401 : 101);
+        expect(mockCtx.build().getWebSockets()).toHaveLength(0);
+        if (role === 'cli') expect(server.close).toHaveBeenCalledWith(4401, 'unauthorized');
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    }
+  );
+});
+
+it.each(['web', 'cli'])(
+  'refuses a new %s upgrade after a positive read and completed close',
+  async role => {
+    const { doInstance, mockCtx } = setup(databaseEnv());
+    const deviceSessionId = crypto.randomUUID();
+    const server = { ...createMockWs(), accept: vi.fn() };
+    const limit = vi
+      .fn<() => Promise<{ id: string }[]>>()
+      .mockResolvedValueOnce([{ id: deviceSessionId }])
+      .mockResolvedValueOnce([])
+      .mockRejectedValueOnce(new Error('fixture unavailable'));
+    vi.mocked(getWorkerDb).mockReturnValue({
+      select: () => ({ from: () => ({ where: () => ({ limit }) }) }),
+    } as never);
+    vi.stubGlobal(
+      'WebSocketPair',
+      class {
+        0 = createMockWs();
+        1 = server;
+      }
+    );
+    vi.stubGlobal(
+      'Response',
+      class {
+        status: number;
+        constructor(_body: unknown, init: ResponseInit) {
+          this.status = init.status ?? 200;
+        }
+      }
+    );
+    const upgrade = (connectionId: string) =>
+      doInstance.fetch(
+        new Request(
+          `https://internal/${role}?connectionId=${connectionId}&kiloUserId=user-1&deviceSessionId=${deviceSessionId}`,
+          { headers: { Upgrade: 'websocket' } }
+        )
+      );
+    try {
+      expect((await upgrade('before')).status).toBe(101);
+      expect(doInstance.closeDeviceSockets(deviceSessionId)).toBe(1);
+      expect(server.close).toHaveBeenCalledWith(1000, 'device session revoked');
+      expect((await upgrade('after')).status).toBe(role === 'web' ? 401 : 101);
+      if (role === 'cli') expect(server.close).toHaveBeenCalledWith(4401, 'unauthorized');
+      expect((await upgrade('outage')).status).toBe(503);
+      expect(mockCtx.build().getWebSockets()).toHaveLength(1);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.mocked(getWorkerDb).mockReset();
+    }
+  }
+);
+
+it('replaces an empty CLI connectionId query parameter with a generated UUID so it survives hibernation', async () => {
+  const env = databaseEnv();
+  const { doInstance, mockCtx } = setup(env);
+  const server = { ...createMockWs(), accept: vi.fn() };
+  vi.stubGlobal(
+    'WebSocketPair',
+    class {
+      0 = createMockWs();
+      1 = server;
+    }
+  );
+  vi.stubGlobal(
+    'Response',
+    class {
+      status: number;
+      constructor(_body: unknown, init: ResponseInit) {
+        this.status = init.status ?? 200;
+      }
+    }
+  );
+  try {
+    const res = await doInstance.fetch(
+      new Request('https://internal/cli?connectionId=&kiloUserId=user-1', {
+        headers: { Upgrade: 'websocket' },
+      })
+    );
+    expect(res.status).toBe(101);
+    const attachment = server.deserializeAttachment() as { connectionId?: string } | null;
+    expect(typeof attachment?.connectionId).toBe('string');
+    expect((attachment?.connectionId ?? '').length).toBeGreaterThan(0);
+
+    // Reconstruct a fresh DO instance over the same hibernated socket and confirm it is not evicted.
+    const woken = new UserConnectionDO(mockCtx.build() as never, env as never);
+    expect(woken.getActiveSessions()).toEqual([]);
+    expect(server.close).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

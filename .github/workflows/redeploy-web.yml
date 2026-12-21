@@ -14,8 +14,8 @@ jobs:
   verify-main:
     # This job holds no secrets, so it can report the reason a dispatch is
     # rejected instead of being silently skipped. The jobs that use repo
-    # secrets carry the canonical-repo guard.
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    # credentials carry the canonical-repo guard.
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 5
 
     steps:
@@ -30,23 +30,35 @@ jobs:
             exit 1
           fi
 
-  stage-app:
+  # The Vercel CLI for both calls below, installed once without id-token.
+  vercel-cli:
     needs: verify-main
     if: github.repository == 'Kilo-Org/cloud'
+    permissions: {}
+    uses: ./.github/workflows/install-vercel-cli.yml
+
+  stage-app:
+    needs: [verify-main, vercel-cli]
+    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      id-token: write
     uses: ./.github/workflows/stage-vercel-deployment.yml
     with:
       target_environment: production
-      vercel_project_id_var: VERCEL_PROJECT_ID_APP
-    secrets:
-      VERCEL_PROJECT_TOKEN: ${{ secrets.VERCEL_TOKEN_APP }}
+      vercel_project: app
+      vercel_cli_artifact: ${{ needs.vercel-cli.outputs.artifact }}
+      vercel_cli_sha256: ${{ needs.vercel-cli.outputs.sha256 }}
 
   promote-app:
-    needs: stage-app
-    if: github.repository == 'Kilo-Org/cloud'
+    needs: [stage-app, vercel-cli]
+    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      id-token: write
     uses: ./.github/workflows/promote-vercel-deployment.yml
     with:
       deployment_url: ${{ needs.stage-app.outputs.deployment_url }}
       axiom_annotation_dataset: kilocode-app
-    secrets:
-      AXIOM_ANNOTATION_TOKEN: ${{ secrets.AXIOM_ANNOTATION_TOKEN }}
-      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+      vercel_cli_artifact: ${{ needs.vercel-cli.outputs.artifact }}
+      vercel_cli_sha256: ${{ needs.vercel-cli.outputs.sha256 }}

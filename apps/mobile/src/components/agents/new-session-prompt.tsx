@@ -1,7 +1,7 @@
 /* eslint-disable max-lines -- The new-session prompt owns its uncontrolled input, starter chips, counter, newline control, voice dictation, and attachment strip end-to-end in one cohesive surface. */
 import { CLOUD_AGENT_PROMPT_MAX_LENGTH } from '@kilocode/cloud-agent-sdk/limits';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import Animated, {
   createAnimatedComponent,
   useAnimatedStyle,
@@ -10,6 +10,8 @@ import Animated, {
 import { useKeyboardMotionProgress } from '@/components/keyboard-motion-provider';
 import {
   AccessibilityInfo,
+  InputAccessoryView,
+  Keyboard,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
   Platform,
@@ -21,13 +23,16 @@ import {
   View,
 } from 'react-native';
 import { useLiveFontScale } from '@/lib/font-scale/system-font-scale-context';
-import { TOUCH_TARGET_DP } from '@/lib/a11y/tap-target';
+import { textActionTargetClass, TOUCH_TARGET_DP } from '@/lib/a11y/tap-target';
 import { CornerDownLeft } from '@/components/ui/icons';
 import { toast } from 'sonner-native';
 import { useTranslation } from 'react-i18next';
 
 import { AttachmentPreviewStrip } from '@/components/agents/attachment-preview-strip';
+import { QueryError } from '@/components/query-error';
 import { AccessibleStatus } from '@/components/ui/accessible-status';
+import { InputFrame } from '@/components/ui/input-frame';
+import { RemainingCharactersCounter } from '@/components/ui/remaining-characters-counter';
 import { Text } from '@/components/ui/text';
 import {
   type ComposerSelection,
@@ -41,19 +46,19 @@ import {
   shouldEnableComposerInputScroll,
 } from '@/components/agents/chat-composer-input-height';
 import { useReturnSendsMessagePreference } from '@/lib/hooks/use-return-sends-message-preference';
+import { REWRITTEN_INPUT_AUTO_CORRECT } from '@/lib/input-suggestions';
 import {
   resolveNewSessionPromptControlState,
   resolvePromptCounterRemaining,
 } from '@/components/agents/new-session-prompt-state';
 import {
-  resolveComposerTopFadeHeight,
+  resolveComposerEdgeFadeHeight,
   resolveNewSessionPromptMinHeight,
 } from '@/components/agents/new-session-prompt-fit';
 import { NewSessionPromptClone } from '@/components/agents/new-session-prompt-clone';
 import { NewSessionPromptControls } from '@/components/agents/new-session-prompt-controls';
 import { type NewSessionPromptProps } from '@/components/agents/new-session-prompt-types';
 import { hasVisibleComposerText } from '@/lib/composer-text';
-import { QueryError } from '@/components/query-error';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { useSharePrefill } from '@/lib/share-prefill';
 import { SharePrefillFailure } from '@/components/agents/share-prefill-failure';
@@ -80,28 +85,69 @@ const PROMPT_INPUT_FONT_SIZE = 16;
 const PROMPT_INPUT_ANDROID_HORIZONTAL_INSET = 24;
 /**
  * The input's `py-2` in dp: NativeWind's native rem is 14, so the utility is
- * 7, which the design-gate dump reports as `paddingBlock: 7`. The top fade
- * starts here, at the text box, so the 1 dp band where a scrolled line is
- * clipped is covered rather than left as a hard cut.
+ * 7, which the design-gate dump reports as `paddingBlock: 7`.
  */
 const PROMPT_INPUT_VERTICAL_INSET = 7;
+/**
+ * Where a scrolled field cuts its topmost line, from the field's top. Android's
+ * EditText clips scrolled text at its padding, so the cut is at the text box.
+ * The iOS text view draws scrolled text through its padding and clips at its
+ * own bounds, so the cut is at the field's top edge.
+ */
+const PROMPT_TOP_CLIP_EDGE = Platform.OS === 'ios' ? 0 : PROMPT_INPUT_VERTICAL_INSET;
 /** A sub-pixel scroll is not a hidden line above the field. */
 const PROMPT_SCROLLED_THRESHOLD = 0.5;
 const PROMPT_INPUT_MAX_CHARS = CLOUD_AGENT_PROMPT_MAX_LENGTH;
 /** Minimum pressable size: 44pt on iOS, 48dp on Android (WCAG 2.5.8 AA). */
 const PROMPT_HIT_TARGET = Platform.OS === 'android' ? 48 : 44;
 // LinearGradient is not NativeWind-mapped; the physical style objects follow
-// the skeleton.tsx overlay pattern. The band starts at the text box, where a
-// scrolled field clips its topmost line, and its height comes from the scroll
+// the skeleton.tsx overlay pattern. The band starts at the clip edge, where a
+// scrolled field cuts its topmost line, and its height comes from the scroll
 // offset on the UI thread.
 const PROMPT_TOP_FADE_STYLE = {
   position: 'absolute',
   left: 0,
   right: 0,
-  top: PROMPT_INPUT_VERTICAL_INSET,
+  top: PROMPT_TOP_CLIP_EDGE,
 } as const;
 const PROMPT_TOP_FADE_FILL = { flex: 1 } as const;
+// The bottom band is iOS-only: the hard bottom cut was seen and the band proven
+// on iOS, while an Android emulator run never reached a state where a line is
+// cut at the text box's bottom edge. The iOS text view draws scrolled text through
+// its padding and clips at its own bounds, so the band sits at the field's
+// bottom edge. Its height comes from the scroll offset and the field's current
+// height, on the UI thread.
+const PROMPT_BOTTOM_FADE_STYLE = {
+  position: 'absolute',
+  left: 0,
+  right: 0,
+  bottom: 0,
+} as const;
+const PROMPT_BOTTOM_FADE_FILL = { flex: 1 } as const;
+/**
+ * How far past the hidden part a fade band reaches, in lines. iOS gets a quarter
+ * line, so a clipped descender or ascender fades instead of ending flat at the
+ * edge. Android gets none: its band stays at the hidden part, the rule it
+ * shipped with, because no device run proved a change there.
+ */
+const PROMPT_EDGE_FADE_RAMP_LINES = Platform.OS === 'ios' ? 0.25 : 0;
 const AnimatedPromptInput = createAnimatedComponent(RNTextInput);
+
+/**
+ * The field's rendered height at a keyboard motion progress, in points. The
+ * field grows from its keyboard-closed floor to its keyboard-open floor as the
+ * keyboard lands, so the bottom fade's cut edge moves with it.
+ */
+function resolvePromptRenderedHeight(
+  closedPromptHeight: number,
+  promptHeight: number,
+  progress: number
+): number {
+  'worklet';
+  return (
+    closedPromptHeight + (promptHeight - closedPromptHeight) * Math.max(0, Math.min(1, progress))
+  );
+}
 
 type NewSessionPromptComponentProps = NewSessionPromptProps & {
   /**
@@ -132,6 +178,7 @@ export function NewSessionPrompt({
   model,
   variant,
   modelOptions,
+  modelSelectionFailure = null,
   onChangeText,
   onModeChange,
   onModelSelect,
@@ -164,6 +211,7 @@ export function NewSessionPrompt({
   const takesFocusOnMount = autoFocusOnMount && (shareId === undefined || shareId === '');
   const colors = useThemeColors();
   const { t } = useTranslation();
+  const accessoryId = useId();
   const fontScale = useLiveFontScale();
   const { returnSendsMessage } = useReturnSendsMessagePreference();
   // The counter's remaining count, or null while it is hidden. Only the value
@@ -193,6 +241,8 @@ export function NewSessionPrompt({
   const isComposingRef = useRef(false);
   const abortVoiceInputRef = useRef<(() => Promise<boolean>) | null>(null);
   const promptLineHeight = NEW_SESSION_PROMPT_LINE_HEIGHT * fontScale;
+  // The band's extra reach past the hidden part, in points at this font scale.
+  const promptEdgeFadeRamp = PROMPT_EDGE_FADE_RAMP_LINES * promptLineHeight;
   // The card rows that render only in some states, read by name in the render
   // below (the measured card chrome covers their height without a static
   // budget, so they need no separate reservation here).
@@ -220,18 +270,25 @@ export function NewSessionPrompt({
   });
   const keyboardProgress = useKeyboardMotionProgress();
   const promptHeightStyle = useAnimatedStyle(() => ({
-    height:
-      closedPromptHeight +
-      (promptHeight - closedPromptHeight) * Math.max(0, Math.min(1, keyboardProgress.value)),
+    height: resolvePromptRenderedHeight(closedPromptHeight, promptHeight, keyboardProgress.value),
   }));
 
   // The draft's own laid-out height, reported by the input on every content
-  // change. The field keeps its size, so this only decides whether a vertical
-  // drag over the field scrolls the draft or the form behind it: a drag over a
-  // field whose text fits belongs to the form, exactly as it did when the field
-  // grew to its text and only scrolled once the cap stopped it.
+  // change on Android. The field keeps its size, so this only decides whether a
+  // vertical drag over the field scrolls the draft or the form behind it: a
+  // drag over a field whose text fits belongs to the form, exactly as it did
+  // when the field grew to its text and only scrolled once the cap stopped it.
+  //
+  // iOS cannot use the report: Fabric emits `onContentSizeChange` only when the
+  // field's own frame changes (`RCTTextInputComponentView` `updateLayoutMetrics`),
+  // and this field's frame does not change while the user types. The gate stayed
+  // closed, and a text view that cannot scroll never follows its caret, so the
+  // lines past the third and the caret were hidden. The iOS field always scrolls:
+  // a text view whose content fits does not take a vertical drag, so the form
+  // still gets it.
   const [contentHeight, setContentHeight] = useState(0);
-  const promptScrolls = shouldEnableComposerInputScroll(contentHeight, promptHeight);
+  const promptScrolls =
+    Platform.OS === 'ios' || shouldEnableComposerInputScroll(contentHeight, promptHeight);
   // The fade band over the clipped top line, driven from the field's scroll
   // offset. It lives in a shared value, not React state: a drag reports a frame
   // per few pixels, and this card's toolbar, attachment strip and controls are
@@ -240,12 +297,44 @@ export function NewSessionPrompt({
   // gradient is state.
   const promptScrollOffset = useSharedValue(0);
   const [promptFaded, setPromptFaded] = useState(false);
+  // The first line box starts `PROMPT_INPUT_VERTICAL_INSET` below the content's
+  // top, so the offset into the cut line is measured from the clip edge: on iOS
+  // the field scrolls through the padding before it cuts any text.
   const promptTopFadeStyle = useAnimatedStyle(() => ({
-    height: resolveComposerTopFadeHeight({
-      scrollOffset: promptScrollOffset.value,
+    height: resolveComposerEdgeFadeHeight({
+      clipEdgeOffset: Math.max(
+        0,
+        promptScrollOffset.value - (PROMPT_INPUT_VERTICAL_INSET - PROMPT_TOP_CLIP_EDGE)
+      ),
+      edge: 'top',
       lineHeight: promptLineHeight,
+      ramp: promptEdgeFadeRamp,
     }),
   }));
+  // The same band at the bottom edge, for the line a scrolled field cuts there.
+  // It covers only the part of that line still inside the field, so it cannot
+  // dim the line above it. No content height is needed: a draft that ends above
+  // that slot leaves the band over blank card, where it is invisible, which also
+  // matters because iOS cannot report the content height. The band stays
+  // mounted, and its height is 0 where the edge lands on a line boundary. Only
+  // iOS renders it.
+  const promptBottomFadeStyle = useAnimatedStyle(() => {
+    // The bottom clip edge in content coordinates: the scroll offset plus the
+    // field's rendered height, where the iOS text view clips at its own bounds.
+    // The first line box starts one inset into the content, so the edge is
+    // measured from that line box.
+    const clipEdge =
+      promptScrollOffset.value +
+      resolvePromptRenderedHeight(closedPromptHeight, promptHeight, keyboardProgress.value);
+    return {
+      height: resolveComposerEdgeFadeHeight({
+        clipEdgeOffset: Math.max(0, clipEdge - PROMPT_INPUT_VERTICAL_INSET),
+        edge: 'bottom',
+        lineHeight: promptLineHeight,
+        ramp: promptEdgeFadeRamp,
+      }),
+    };
+  });
 
   function handlePromptScroll(event: NativeSyntheticEvent<NativeScrollEvent>) {
     const next = Math.max(0, event.nativeEvent.contentOffset.y);
@@ -400,7 +489,7 @@ export function NewSessionPrompt({
       return;
     }
     if (hasAnyFailedAttachment(attachments)) {
-      toast.error(t('agentChat.composer.removeOrRetryFailed'));
+      toast.error(t('agentChat.composer.removeFailedAttachments'));
       return;
     }
     if (isAnyAttachmentUploading(attachments)) {
@@ -429,30 +518,23 @@ export function NewSessionPrompt({
         isLoadingModels={isLoadingModels}
         isCreating={isCreating}
         onRefetchModels={onRefetchModels}
+        modelSelectionFailure={modelSelectionFailure}
       />
     );
   }
 
   return (
-    <View className="overflow-hidden rounded-2xl border border-border bg-card shadow-sm shadow-[#0000000D]">
-      <View
-        className="pb-2"
-        onLayout={event => {
-          setTopChromeHeight(event.nativeEvent.layout.height);
-        }}
-      >
-        {isModelsError && modelOptions.length === 0 ? (
-          <QueryError
-            placement="top"
-            variant="server"
-            title={t('agentChat.newSession.couldNotLoadModels')}
-            message={t('organization.boundary.loadErrorMessage')}
-            onRetry={() => {
-              onRefetchModels();
-            }}
-            className="border-b border-border py-4"
-          />
-        ) : (
+    <>
+      <InputFrame className="overflow-hidden">
+        <View
+          className="pb-2"
+          onLayout={event => {
+            setTopChromeHeight(event.nativeEvent.layout.height);
+          }}
+        >
+          {/* A failed models read keeps the toolbar: the pinned footer names that
+            failure as the reason Start waits and carries its Retry, so the
+            composer does not state it a second time above the prompt. */}
           <ChatToolbar
             modeControl={{ mode, onModeChange, customOptions }}
             model={model}
@@ -463,158 +545,208 @@ export function NewSessionPrompt({
             isLoadingModels={isLoadingModels}
             modelLocked={modelLocked}
             modelLockLabel={modelLockLabel}
-            className="border-b border-border bg-neutral-100 dark:bg-neutral-900 px-3 py-3"
+            onRetryModels={onRefetchModels}
+            className="border-b-[0.5px] border-hair-soft bg-neutral-100 dark:bg-neutral-900 px-3 py-3"
           />
-        )}
-        {sharePrefill.failed ? (
-          <SharePrefillFailure
-            onRetry={() => {
-              sharePrefill.retry();
-            }}
-            onDismiss={() => {
-              sharePrefill.dismiss();
-            }}
+          {/* The organization default was the only input left that could pick the
+            model, so its failed read is stated where the model row sits. The
+            toolbar keeps its tiles: the catalog itself may be fine. */}
+          {modelSelectionFailure ? (
+            <QueryError
+              placement="top"
+              compact
+              variant="server"
+              title={t('common.couldNotLoadModels')}
+              onRetry={() => {
+                modelSelectionFailure.onRetry();
+              }}
+              isRetrying={modelSelectionFailure.isRetrying}
+              className="px-3"
+            />
+          ) : null}
+          {sharePrefill.failed ? (
+            <SharePrefillFailure
+              onRetry={() => {
+                sharePrefill.retry();
+              }}
+              onDismiss={() => {
+                sharePrefill.dismiss();
+              }}
+            />
+          ) : null}
+          <AttachmentPreviewStrip
+            attachments={attachments}
+            onRemove={onRemoveAttachment}
+            onRetry={onRetryAttachment}
+            onMove={onMoveAttachment}
+            onReorder={onReorderAttachments}
           />
-        ) : null}
-        <AttachmentPreviewStrip
-          attachments={attachments}
-          onRemove={onRemoveAttachment}
-          onRetry={onRetryAttachment}
-          onMove={onMoveAttachment}
-          onReorder={onReorderAttachments}
-        />
-        {showsAttachmentStatus ? (
-          <AccessibleStatus
-            tone="error"
-            message={t('agentChat.composer.photoMetadataNotRemoved')}
-            className="mb-2 px-4 text-xs"
-          />
-        ) : null}
-      </View>
-      <View className="px-2">
-        <View>
-          <AnimatedPromptInput
-            ref={promptInputRef}
-            // The placeholder is the field's accessible name. Android reports a
-            // TextInput's hint only while the field is empty, so without this
-            // the name became whatever was typed: the draft once it held text,
-            // and spaces when it held only spaces. The typed draft stays the
-            // field's value.
-            accessibilityLabel={t('agentChat.newSession.promptPlaceholder')}
-            placeholder={t('agentChat.newSession.promptPlaceholder')}
-            placeholderTextColor={colors.mutedForeground}
-            multiline
-            defaultValue={initialPrompt}
-            // No dimming while a create is in flight: the field stays editable
-            // (an in-flight create must not steal the IME from the pinned
-            // footer), so it must not read as disabled. The busy affordance is
-            // the Start button's own spinner. An edit made mid-flight is not
-            // discarded: the creator cancels the attempt before it dispatches
-            // and keeps this draft (see `createSessionFromDraft`).
-            className="w-full px-2 py-2 text-base leading-[1.5rem] text-foreground"
-            style={[
-              promptInputStyle,
-              promptHeightStyle,
-              Platform.OS === 'android'
-                ? { paddingHorizontal: PROMPT_INPUT_ANDROID_HORIZONTAL_INSET }
-                : undefined,
-            ]}
-            onChangeText={handlePromptChange}
-            onSelectionChange={handlePromptSelectionChange}
-            hitSlop={
-              promptHitSlopDp > 0
-                ? { top: promptHitSlopDp, right: 0, bottom: promptHitSlopDp, left: 0 }
-                : undefined
-            }
-            onContentSizeChange={event => {
-              const next = Math.round(event.nativeEvent.contentSize.height * 100) / 100;
-              setContentHeight(current => (current === next ? current : next));
-              if (!shouldEnableComposerInputScroll(next, promptHeight)) {
-                // The draft fits again: the field is back at its top, where the
-                // first line is whole.
-                promptScrollOffset.value = 0;
-                setPromptFaded(false);
+          {showsAttachmentStatus ? (
+            <AccessibleStatus
+              tone="error"
+              message={t('agentChat.composer.photoMetadataNotRemoved')}
+              className="mb-2 px-4 text-xs"
+            />
+          ) : null}
+        </View>
+        <View className="px-2">
+          <View>
+            <AnimatedPromptInput
+              ref={promptInputRef}
+              // The placeholder is the field's accessible name. Android reports a
+              // TextInput's hint only while the field is empty, so without this
+              // the name became whatever was typed: the draft once it held text,
+              // and spaces when it held only spaces. The typed draft stays the
+              // field's value.
+              accessibilityLabel={t('agentChat.newSession.promptPlaceholder')}
+              placeholder={t('agentChat.newSession.promptPlaceholder')}
+              placeholderTextColor={colors.mutedForeground}
+              multiline
+              defaultValue={initialPrompt}
+              // No dimming while a create is in flight: the field stays editable
+              // (an in-flight create must not steal the IME from the pinned
+              // footer), so it must not read as disabled. The busy affordance is
+              // the Start button's own spinner. An edit made mid-flight is not
+              // discarded: the creator cancels the attempt before it dispatches
+              // and keeps this draft (see `createSessionFromDraft`).
+              className="w-full px-2 py-2 text-base leading-[1.5rem] text-foreground"
+              style={[
+                promptInputStyle,
+                promptHeightStyle,
+                Platform.OS === 'android'
+                  ? { paddingHorizontal: PROMPT_INPUT_ANDROID_HORIZONTAL_INSET }
+                  : undefined,
+              ]}
+              onChangeText={handlePromptChange}
+              onSelectionChange={handlePromptSelectionChange}
+              hitSlop={
+                promptHitSlopDp > 0
+                  ? { top: promptHitSlopDp, right: 0, bottom: promptHitSlopDp, left: 0 }
+                  : undefined
               }
-            }}
-            onScroll={handlePromptScroll}
-            scrollEnabled={promptScrolls}
-            maxLength={PROMPT_INPUT_MAX_CHARS}
-            returnKeyType={returnSendsMessage ? 'send' : 'default'}
-            submitBehavior={returnSendsMessage ? 'submit' : 'newline'}
-            onSubmitEditing={returnSendsMessage ? handleReturnSubmit : undefined}
-            maxFontSizeMultiplier={1}
-            // Focus on arrival only when the form has nothing left to configure
-            // (the host resolves this) and no share payload prefills it: the
-            // keyboard it raises would otherwise shrink the frame past the
-            // repository, Environment and Advanced sections the session still
-            // needs before it can start.
-            autoFocus={takesFocusOnMount}
-            // Android's IME swaps the app for its full-screen extract editor in a
-            // landscape window; IME_FLAG_NO_FULLSCREEN keeps the field in place.
-            disableFullscreenUI
-          />
-          {promptFaded ? (
-            <Animated.View
-              className="absolute left-0 right-0"
-              pointerEvents="none"
-              style={[PROMPT_TOP_FADE_STYLE, promptTopFadeStyle]}
-            >
-              <LinearGradient
-                // The card's own color, so the slice fades into the surface
-                // behind it instead of drawing a bar of its own.
-                colors={[resolveAlphaColor(colors.card, 1), resolveAlphaColor(colors.card, 0)]}
-                start={{ x: 0.5, y: 0 }}
-                end={{ x: 0.5, y: 1 }}
-                style={PROMPT_TOP_FADE_FILL}
-              />
-            </Animated.View>
-          ) : null}
-        </View>
-        <View
-          onLayout={event => {
-            setBottomChromeHeight(event.nativeEvent.layout.height);
-          }}
-        >
-          {showsCounter ? (
-            <View className="flex-row justify-end px-1 pb-1">
-              {/* i18n-dup-ok: 'agentChat.composer.charactersRemaining_other' is this counted message's plural other category — the bare key carries that copy by i18next convention, and every catalog inflects the family by its own count rules. */}
-              <Text
-                className="text-xs font-normal text-muted-foreground"
-                accessibilityLabel={t('agentChat.composer.charactersRemaining', {
-                  count: counterRemaining,
-                })}
+              onContentSizeChange={event => {
+                const next = Math.round(event.nativeEvent.contentSize.height * 100) / 100;
+                setContentHeight(current => (current === next ? current : next));
+                if (!shouldEnableComposerInputScroll(next, promptHeight)) {
+                  // The draft fits again: the field is back at its top, where the
+                  // first line is whole.
+                  promptScrollOffset.value = 0;
+                  setPromptFaded(false);
+                }
+              }}
+              onScroll={handlePromptScroll}
+              scrollEnabled={promptScrolls}
+              inputAccessoryViewID={Platform.OS === 'ios' ? accessoryId : undefined}
+              maxLength={PROMPT_INPUT_MAX_CHARS}
+              returnKeyType={returnSendsMessage ? 'send' : 'default'}
+              submitBehavior={returnSendsMessage ? 'submit' : 'newline'}
+              onSubmitEditing={returnSendsMessage ? handleReturnSubmit : undefined}
+              maxFontSizeMultiplier={1}
+              // The app rewrites this field's text programmatically (voice
+              // transcript, paste, share prefill), so Android keeps the
+              // framework suggestion popup off — it crashes against rewritten
+              // text (see REWRITTEN_INPUT_AUTO_CORRECT).
+              autoCorrect={REWRITTEN_INPUT_AUTO_CORRECT}
+              // Focus on arrival only when the form has nothing left to configure
+              // (the host resolves this) and no share payload prefills it: the
+              // keyboard it raises would otherwise shrink the frame past the
+              // repository, Environment and Advanced sections the session still
+              // needs before it can start.
+              autoFocus={takesFocusOnMount}
+              // Android's IME swaps the app for its full-screen extract editor in a
+              // landscape window; IME_FLAG_NO_FULLSCREEN keeps the field in place.
+              disableFullscreenUI
+            />
+            {promptFaded ? (
+              <Animated.View
+                className="absolute left-0 right-0"
+                pointerEvents="none"
+                style={[PROMPT_TOP_FADE_STYLE, promptTopFadeStyle]}
               >
-                {counterRemaining}
-              </Text>
-            </View>
-          ) : null}
-          <NewSessionPromptControls
-            control={control}
-            voiceInput={voiceInput}
-            onAddAttachment={onAddAttachment}
-            pasteClipboard={pasteClipboard}
-          >
-            {returnSendsMessage ? (
-              <View className="ml-1">
-                <Pressable
-                  onPress={handleInsertNewline}
-                  disabled={control.draftMutationLocked}
-                  accessibilityRole="button"
-                  accessibilityLabel={t('agentChat.composer.insertNewline')}
-                  accessibilityState={{ disabled: control.draftMutationLocked }}
-                  style={{ minHeight: PROMPT_HIT_TARGET, minWidth: PROMPT_HIT_TARGET }}
-                  className={cn(
-                    'items-center justify-center rounded-full active:opacity-70',
-                    control.draftMutationLocked && 'opacity-50'
-                  )}
-                >
-                  <CornerDownLeft size={18} color={colors.mutedForeground} />
-                </Pressable>
-              </View>
+                <LinearGradient
+                  // The card's own color, so the slice fades into the surface
+                  // behind it instead of drawing a bar of its own.
+                  colors={[resolveAlphaColor(colors.card, 1), resolveAlphaColor(colors.card, 0)]}
+                  start={{ x: 0.5, y: 0 }}
+                  end={{ x: 0.5, y: 1 }}
+                  style={PROMPT_TOP_FADE_FILL}
+                />
+              </Animated.View>
             ) : null}
-          </NewSessionPromptControls>
+            {Platform.OS === 'ios' ? (
+              <Animated.View
+                className="absolute left-0 right-0"
+                pointerEvents="none"
+                style={[PROMPT_BOTTOM_FADE_STYLE, promptBottomFadeStyle]}
+              >
+                <LinearGradient
+                  // Transparent above and the card's own color at the cut edge,
+                  // so the line fades into the surface under it instead of ending
+                  // hard.
+                  colors={[resolveAlphaColor(colors.card, 0), resolveAlphaColor(colors.card, 1)]}
+                  start={{ x: 0.5, y: 0 }}
+                  end={{ x: 0.5, y: 1 }}
+                  style={PROMPT_BOTTOM_FADE_FILL}
+                />
+              </Animated.View>
+            ) : null}
+          </View>
+          <View
+            onLayout={event => {
+              setBottomChromeHeight(event.nativeEvent.layout.height);
+            }}
+          >
+            {showsCounter ? (
+              <RemainingCharactersCounter remaining={counterRemaining} className="px-1 pb-1" />
+            ) : null}
+            <NewSessionPromptControls
+              control={control}
+              voiceInput={voiceInput}
+              onAddAttachment={onAddAttachment}
+              pasteClipboard={pasteClipboard}
+            >
+              {returnSendsMessage ? (
+                <View className="ml-1">
+                  <Pressable
+                    onPress={handleInsertNewline}
+                    disabled={control.draftMutationLocked}
+                    accessibilityRole="button"
+                    accessibilityLabel={t('agentChat.composer.insertNewline')}
+                    accessibilityState={{ disabled: control.draftMutationLocked }}
+                    style={{ minHeight: PROMPT_HIT_TARGET, minWidth: PROMPT_HIT_TARGET }}
+                    className={cn(
+                      'items-center justify-center rounded-full active:opacity-70',
+                      control.draftMutationLocked && 'opacity-50'
+                    )}
+                  >
+                    <CornerDownLeft size={18} color={colors.mutedForeground} />
+                  </Pressable>
+                </View>
+              ) : null}
+            </NewSessionPromptControls>
+          </View>
         </View>
-      </View>
-    </View>
+      </InputFrame>
+      {Platform.OS === 'ios' ? (
+        /* eslint-disable-next-line typescript-eslint/no-deprecated -- the iOS Done bar needs the keyboard accessory view this SDK still exports */
+        <InputAccessoryView nativeID={accessoryId}>
+          <View className="flex-row justify-end border-t-[0.5px] border-hair-soft bg-background px-4">
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('common.done')}
+              onPress={() => {
+                Keyboard.dismiss();
+              }}
+              className={cn(
+                textActionTargetClass(),
+                'items-center justify-center px-3 active:opacity-70'
+              )}
+            >
+              <Text className="text-sm font-medium text-primary">{t('common.done')}</Text>
+            </Pressable>
+          </View>
+        </InputAccessoryView>
+      ) : null}
+    </>
   );
 }

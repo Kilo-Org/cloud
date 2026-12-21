@@ -35,6 +35,20 @@ describe('POST /api/auth/native/admission-challenge', () => {
     expect(mockIssueAdmissionChallenge).toHaveBeenCalledWith(expect.anything(), '203.0.113.7');
   });
 
+  it('answers a retryable 503 when a server secret cannot be read', async () => {
+    mockIssueAdmissionChallenge.mockRejectedValue(
+      Object.assign(new Error('STS did not return a usable bundle'), {
+        name: 'SecretUnavailableError',
+        reason: 'unavailable',
+      })
+    );
+
+    const response = await POST(createRequest({ 'x-vercel-forwarded-for': '203.0.113.7' }));
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('30');
+  });
+
   it('keeps one challenge bucket for one platform address', async () => {
     await POST(createRequest({ 'x-vercel-forwarded-for': '203.0.113.7' }));
     await POST(

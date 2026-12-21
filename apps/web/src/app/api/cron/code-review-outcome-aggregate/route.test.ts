@@ -1,8 +1,8 @@
 import { NextRequest } from 'next/server';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  CRON_SECRET: 'cron-secret',
-}));
+beforeEach(() => {
+  process.env.CRON_SECRET = 'cron-secret';
+});
 
 jest.mock('@/lib/code-reviews/telemetry/review-health-aggregate', () => ({
   collectCodeReviewOutcome: jest.fn(),
@@ -59,6 +59,25 @@ describe('GET /api/cron/code-review-outcome-aggregate', () => {
     );
   });
 
+  it('starts both collections concurrently', async () => {
+    let resolveOutcome!: (status: 'complete' | 'failed') => void;
+    outcomeMock.mockImplementation(
+      () =>
+        new Promise(resolve => {
+          resolveOutcome = resolve;
+        })
+    );
+
+    const responsePromise = GET(request('Bearer cron-secret'));
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    expect(outcomeMock).toHaveBeenCalledTimes(1);
+    expect(openStockMock).toHaveBeenCalledTimes(1);
+    resolveOutcome('complete');
+    const response = await responsePromise;
+    await expect(response.json()).resolves.toEqual({ collectionStatus: 'complete' });
+  });
+
   it('reports failed when either collection fails', async () => {
     outcomeMock.mockResolvedValue('failed');
 
@@ -74,7 +93,7 @@ describe('route module without CRON_SECRET', () => {
 
   it('imports and returns 401 without collecting', async () => {
     jest.resetModules();
-    jest.doMock('@kilocode/web-shared/lib/config.server', () => ({ CRON_SECRET: '' }));
+    delete process.env.CRON_SECRET;
     jest.doMock('@/lib/code-reviews/telemetry/review-health-aggregate', () => ({
       collectCodeReviewOutcome: isolatedOutcomeMock,
       collectCodeReviewOpenStock: isolatedOpenStockMock,

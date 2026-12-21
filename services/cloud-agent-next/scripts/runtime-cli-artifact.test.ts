@@ -1,6 +1,16 @@
 import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { ArtifactObjectStore } from '../src/sandbox-control/runtime-artifact-keys.js';
+import {
+  RUNTIME_ARTIFACT_STORAGE_PREFIX,
+  isRuntimeArtifactPayloadKey,
+  isValidRuntimeArtifactKey,
+  runtimeArtifactBaseKey,
+  runtimeArtifactCliSourceKey,
+  runtimeArtifactHandoffKey,
+  runtimeArtifactObjectKey,
+  runtimeArtifactReleaseKey,
+  type ArtifactObjectStore,
+} from '../src/sandbox-control/runtime-artifact-keys.js';
 import { PINNED_CLIS, downloadVerified, pinnedCliSourceKey } from './runtime-cli-artifact.js';
 
 const tarball = new TextEncoder().encode('fixture tarball');
@@ -45,6 +55,40 @@ function memoryStore(initial: Record<string, Uint8Array> = {}) {
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+describe('runtime artifact storage keys', () => {
+  it('keeps every published key on the v1 layout', () => {
+    const sha = 'a'.repeat(64);
+    const sourceSha = 'b'.repeat(40);
+    expect(RUNTIME_ARTIFACT_STORAGE_PREFIX).toBe('runtime-artifacts/v1/');
+    expect(runtimeArtifactObjectKey(sha)).toBe(`runtime-artifacts/v1/objects/${sha}`);
+    expect(runtimeArtifactReleaseKey(sha)).toBe(`runtime-artifacts/v1/releases/${sha}.json`);
+    expect(runtimeArtifactBaseKey(sha)).toBe(`runtime-artifacts/v1/bases/${sha}.json`);
+    expect(runtimeArtifactHandoffKey(sourceSha)).toBe(
+      `runtime-artifacts/v1/handoffs/${sourceSha}.json`
+    );
+    expect(runtimeArtifactCliSourceKey({ version: '1.2.3', sha256: sha })).toBe(
+      `runtime-artifacts/v1/sources/cli-linux-x64-baseline-1.2.3-${sha}.tgz`
+    );
+    expect(pinnedCliSourceKey({ version: '1.2.3', sha256: sha })).toBe(
+      `runtime-artifacts/v1/sources/cli-linux-x64-baseline-1.2.3-${sha}.tgz`
+    );
+  });
+
+  it('validates keys and classifies large payload keys from the shared layout', () => {
+    const sha = 'a'.repeat(64);
+    expect(isValidRuntimeArtifactKey(runtimeArtifactObjectKey(sha))).toBe(true);
+    expect(isValidRuntimeArtifactKey(runtimeArtifactReleaseKey(sha))).toBe(true);
+    expect(isValidRuntimeArtifactKey(`runtime-artifacts/v1/objects/${sha}/../escape`)).toBe(false);
+    expect(isValidRuntimeArtifactKey(`runtime-artifacts/v2/objects/${sha}`)).toBe(false);
+    expect(isRuntimeArtifactPayloadKey(runtimeArtifactObjectKey(sha))).toBe(true);
+    expect(
+      isRuntimeArtifactPayloadKey(runtimeArtifactCliSourceKey({ version: '1.2.3', sha256: sha }))
+    ).toBe(true);
+    expect(isRuntimeArtifactPayloadKey(runtimeArtifactReleaseKey(sha))).toBe(false);
+    expect(isRuntimeArtifactPayloadKey(runtimeArtifactHandoffKey('b'.repeat(40)))).toBe(false);
+  });
 });
 
 describe('CLI tarball download', () => {

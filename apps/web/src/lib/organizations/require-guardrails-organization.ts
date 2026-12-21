@@ -1,6 +1,6 @@
+import { isKiloEncryptEnabled } from '@kilocode/app-shared/organizations';
 import { getOrganizationById } from '@kilocode/web-shared/lib/organizations/organizations';
 import { TRPCError } from '@trpc/server';
-import { isKiloEncryptEnabled } from './kilo-encrypt';
 
 export async function requireGuardrailsOrganization(organizationId: string) {
   const organization = await getOrganizationById(organizationId);

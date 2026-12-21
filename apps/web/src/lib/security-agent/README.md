@@ -133,11 +133,12 @@ src/lib/security-reviews/
 | `getStats` | Query | Get summary statistics |
 | `triggerSync` | Mutation | **Manual trigger** to sync a specific repository |
 
-### Cron Job (`src/app/api/cron/sync-security-alerts/route.ts`)
+### Automated Sync Worker (`services/security-sync`)
 
-- Runs every 6 hours (configured in `vercel.json`)
-- Syncs all repositories for all enabled configurations
-- Sends heartbeat to BetterStack monitoring
+- Cloudflare Worker configured in `services/security-sync/wrangler.jsonc`
+- Cron `0 */6 * * *` dispatches sync messages for enabled owner configurations to the `security-sync-jobs` queue
+- Cron `15 * * * *` runs the security notification sweep
+- The `scheduled()` handler (dispatch and notification sweep) emits scheduled-job observability events; queue consumers do not
 
 ---
 
@@ -145,38 +146,57 @@ src/lib/security-reviews/
 
 ### Table: `security_findings`
 
-| Column | Type | Description |
-|---|---|---|
-| `id` | UUID | Primary key |
-| `owned_by_organization_id` | UUID | Organization owner (nullable) |
-| `owned_by_user_id` | TEXT | User owner (nullable) |
-| `platform_integration_id` | UUID | Reference to platform_integrations |
-| `repo_full_name` | TEXT | Repository full name (e.g., "owner/repo") |
-| `source` | TEXT | Source type: 'dependabot' |
-| `source_id` | TEXT | Alert number from source |
-| `severity` | TEXT | 'critical', 'high', 'medium', 'low' |
-| `ghsa_id` | TEXT | GitHub Security Advisory ID |
-| `cve_id` | TEXT | CVE ID (nullable) |
-| `package_name` | TEXT | Vulnerable package name |
-| `package_ecosystem` | TEXT | Package ecosystem (npm, pip, etc.) |
-| `vulnerable_version_range` | TEXT | Affected versions |
-| `patched_version` | TEXT | Fixed version (nullable) |
-| `manifest_path` | TEXT | Path to manifest file |
-| `title` | TEXT | Finding title |
-| `description` | TEXT | Full description |
-| `status` | TEXT | 'open', 'fixed', 'ignored' |
-| `ignored_reason` | TEXT | Reason for dismissal |
-| `fixed_at` | TIMESTAMP | When fixed |
-| `sla_due_at` | TIMESTAMP | SLA deadline |
-| `dependabot_html_url` | TEXT | Link to Dependabot alert |
-| `raw_data` | JSONB | Original API response |
-| `first_detected_at` | TIMESTAMP | When first seen |
-| `last_synced_at` | TIMESTAMP | Last sync time |
+| Column | Type | Nullability | Description |
+|---|---|---|---|
+| `id` | UUID | NOT NULL | Primary key |
+| `owned_by_organization_id` | UUID | Nullable | Organization owner, references `organizations.id` (`ON DELETE CASCADE`) |
+| `owned_by_user_id` | TEXT | Nullable | User owner, references `kilocode_users.id` (`ON DELETE CASCADE`) |
+| `platform_integration_id` | UUID | Nullable | Reference to `platform_integrations.id` (`ON DELETE SET NULL`) |
+| `repo_full_name` | TEXT | NOT NULL | Repository full name (e.g., "owner/repo") |
+| `provider_repository_id` | TEXT | Nullable | Immutable GitHub repository ID the finding was fetched through; null for older rows |
+| `source` | TEXT | NOT NULL | Source type: `'dependabot'`, `'pnpm_audit'`, `'github_issue'` |
+| `source_id` | TEXT | NOT NULL | Alert number from source |
+| `severity` | TEXT | NOT NULL | `'critical'`, `'high'`, `'medium'`, `'low'` |
+| `ghsa_id` | TEXT | Nullable | GitHub Security Advisory ID |
+| `cve_id` | TEXT | Nullable | CVE ID |
+| `package_name` | TEXT | NOT NULL | Vulnerable package name |
+| `package_ecosystem` | TEXT | NOT NULL | Package ecosystem (`npm`, `pip`, etc.) |
+| `vulnerable_version_range` | TEXT | Nullable | Affected versions |
+| `patched_version` | TEXT | Nullable | Fixed version |
+| `manifest_path` | TEXT | Nullable | Path to manifest file |
+| `title` | TEXT | NOT NULL | Finding title |
+| `description` | TEXT | Nullable | Full description |
+| `status` | TEXT | NOT NULL | `'open'`, `'fixed'`, `'ignored'`; defaults to `'open'` |
+| `ignored_reason` | TEXT | Nullable | Reason for dismissal |
+| `ignored_by` | TEXT | Nullable | Actor who ignored the finding |
+| `fixed_at` | TIMESTAMP | Nullable | When fixed |
+| `sla_due_at` | TIMESTAMP | Nullable | SLA deadline |
+| `dependabot_html_url` | TEXT | Nullable | Link to Dependabot alert |
+| `cwe_ids` | TEXT[] | Nullable | CWE classifications |
+| `cvss_score` | DECIMAL(3, 1) | Nullable | CVSS score (e.g., 9.8) |
+| `dependency_scope` | TEXT | Nullable | `'development'` or `'runtime'` |
+| `session_id` | TEXT | Nullable | Cloud agent session ID (`agent_xxx`) |
+| `cli_session_id` | TEXT | Nullable | Kilo CLI session ID (`ses_xxx`) |
+| `analysis_status` | TEXT | Nullable | `'pending'`, `'running'`, `'completed'`, or `'failed'` |
+| `analysis_started_at` | TIMESTAMP | Nullable | When analysis started |
+| `analysis_completed_at` | TIMESTAMP | Nullable | When analysis completed |
+| `analysis_error` | TEXT | Nullable | Error message if analysis failed |
+| `analysis` | JSONB | Nullable | LLM analysis result, populated when analysis completes |
+| `raw_data` | JSONB | Nullable | Original API response for debugging/future use |
+| `first_detected_at` | TIMESTAMP | NOT NULL | When first seen; defaults to `now()` |
+| `last_synced_at` | TIMESTAMP | NOT NULL | Last sync time; defaults to `now()` |
+| `created_at` | TIMESTAMP | NOT NULL | Row creation time; defaults to `now()` |
+| `updated_at` | TIMESTAMP | NOT NULL | Last update time; defaults to `now()` |
 
 **Constraints:**
 
-- Unique on `(repo_full_name, source, source_id)` - prevents duplicates
-- Check constraint: exactly one of `owned_by_organization_id` or `owned_by_user_id` must be set
+- Owner-scoped source uniqueness (partial unique indexes):
+  - `uq_security_findings_user_source` on `(owned_by_user_id, repo_full_name, source, source_id)` where `owned_by_user_id IS NOT NULL`
+  - `uq_security_findings_org_source` on `(owned_by_organization_id, repo_full_name, source, source_id)` where `owned_by_organization_id IS NOT NULL`
+- Repository-identity uniqueness (partial unique indexes keyed by the immutable repository ID):
+  - `uq_security_findings_user_repository_source` on `(owned_by_user_id, provider_repository_id, source, source_id)` where `owned_by_user_id IS NOT NULL AND provider_repository_id IS NOT NULL`
+  - `uq_security_findings_org_repository_source` on `(owned_by_organization_id, provider_repository_id, source, source_id)` where `owned_by_organization_id IS NOT NULL AND provider_repository_id IS NOT NULL`
+- Check constraint `security_findings_owner_check`: exactly one of `owned_by_organization_id` or `owned_by_user_id` must be set
 
 ---
 
@@ -234,11 +254,12 @@ and the initial sync above are the only way an owner becomes enabled.
 
 ### Automated Sync (cron)
 
-The cron job at `/api/cron/sync-security-alerts` runs every 6 hours and:
+The Cloudflare Worker in `services/security-sync` owns the scheduled sync path:
 
-1. Gets all enabled security review configurations
-2. For each, syncs all repositories
-3. Reports results to BetterStack
+1. The `0 */6 * * *` cron selects enabled `security_scan` owner configurations (`agent_configs` with `platform = 'github'` and `is_enabled = true`)
+2. It enqueues sync messages for each owner on the `security-sync-jobs` queue
+3. Queue consumers sync each owner's repositories and record results through structured logs and security command/ledger transitions
+4. The `15 * * * *` cron runs the security notification sweep
 
 ---
 

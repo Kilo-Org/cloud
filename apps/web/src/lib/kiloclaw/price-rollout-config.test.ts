@@ -7,30 +7,42 @@ function repoFile(path: string): string {
 
 describe('KiloClaw price rollout configuration examples', () => {
   it('distinguishes legacy recognized Stripe price IDs from current checkout price IDs', () => {
-    const examples = [
-      repoFile('.env.local.example'),
-      repoFile('apps/web/.env.development.local.example'),
-    ];
+    const envExample = repoFile('.env.local.example');
+    expect(envExample).toContain(
+      'STRIPE_KILOCLAW_2026_03_19_STANDARD_INTRO_PRICE_ID=price_test_kiloclaw_2026_03_19_standard_intro'
+    );
+    expect(envExample).toContain(
+      'STRIPE_KILOCLAW_2026_03_19_STANDARD_PRICE_ID=price_test_kiloclaw_2026_03_19_standard'
+    );
+    expect(envExample).toContain(
+      'STRIPE_KILOCLAW_2026_03_19_COMMIT_PRICE_ID=price_test_kiloclaw_2026_03_19_commit'
+    );
+    expect(envExample).toContain(
+      'STRIPE_KILOCLAW_2026_05_10_STANDARD_PRICE_ID=price_test_kiloclaw_2026_05_10_standard'
+    );
+    expect(envExample).toContain(
+      'STRIPE_KILOCLAW_2026_05_10_COMMIT_PRICE_ID=price_test_kiloclaw_2026_05_10_commit'
+    );
+    expect(envExample).not.toContain('STRIPE_KILOCLAW_STANDARD_FIRST_MONTH_COUPON_ID');
+    expect(envExample).not.toContain('STRIPE_KILOCLAW_2026_05_10_STANDARD_INTRO_PRICE_ID');
 
-    for (const envExample of examples) {
-      expect(envExample).toContain(
-        'STRIPE_KILOCLAW_2026_03_19_STANDARD_INTRO_PRICE_ID=price_test_kiloclaw_2026_03_19_standard_intro'
-      );
-      expect(envExample).toContain(
-        'STRIPE_KILOCLAW_2026_03_19_STANDARD_PRICE_ID=price_test_kiloclaw_2026_03_19_standard'
-      );
-      expect(envExample).toContain(
-        'STRIPE_KILOCLAW_2026_03_19_COMMIT_PRICE_ID=price_test_kiloclaw_2026_03_19_commit'
-      );
-      expect(envExample).toContain(
-        'STRIPE_KILOCLAW_2026_05_10_STANDARD_PRICE_ID=price_test_kiloclaw_2026_05_10_standard'
-      );
-      expect(envExample).toContain(
-        'STRIPE_KILOCLAW_2026_05_10_COMMIT_PRICE_ID=price_test_kiloclaw_2026_05_10_commit'
-      );
-      expect(envExample).not.toContain('STRIPE_KILOCLAW_STANDARD_FIRST_MONTH_COUPON_ID');
-      expect(envExample).not.toContain('STRIPE_KILOCLAW_2026_05_10_STANDARD_INTRO_PRICE_ID');
+    // Web local dev non-secret defaults now live centrally in config/env/local.yaml (`local:web`).
+    const localManifest = repoFile('config/env/local.yaml');
+    for (const [key, value] of [
+      [
+        'STRIPE_KILOCLAW_2026_03_19_STANDARD_INTRO_PRICE_ID',
+        'price_test_kiloclaw_2026_03_19_standard_intro',
+      ],
+      ['STRIPE_KILOCLAW_2026_03_19_STANDARD_PRICE_ID', 'price_test_kiloclaw_2026_03_19_standard'],
+      ['STRIPE_KILOCLAW_2026_03_19_COMMIT_PRICE_ID', 'price_test_kiloclaw_2026_03_19_commit'],
+      ['STRIPE_KILOCLAW_2026_05_10_STANDARD_PRICE_ID', 'price_test_kiloclaw_2026_05_10_standard'],
+      ['STRIPE_KILOCLAW_2026_05_10_COMMIT_PRICE_ID', 'price_test_kiloclaw_2026_05_10_commit'],
+    ]) {
+      expect(localManifest).toContain(`as: ${key}`);
+      expect(localManifest).toContain(`dev: ${value}`);
     }
+    expect(localManifest).not.toContain('STRIPE_KILOCLAW_STANDARD_FIRST_MONTH_COUPON_ID');
+    expect(localManifest).not.toContain('STRIPE_KILOCLAW_2026_05_10_STANDARD_INTRO_PRICE_ID');
   });
 
   it('removes stale coupon and current intro requirements from committed test config', () => {

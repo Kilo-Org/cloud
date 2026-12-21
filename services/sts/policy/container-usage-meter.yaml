@@ -1,0 +1,10 @@
+# The container-usage-meter Worker mints web:compute-balance-alert.send over the STS binding.
+# The legacy alert secret stays local.
+workload: container-usage-meter
+environments:
+  - production
+identity:
+  kind: worker-binding
+secrets: []
+scopes:
+  - web:compute-balance-alert.send

@@ -19,13 +19,19 @@ import {
   createPRComment,
   hasPRCommentWithMarker,
   updateCheckRun,
+  type GitHubInstallationClientScope,
 } from '@/lib/integrations/platforms/github/adapter';
 import {
   createMRNote,
   hasMRNoteWithMarker,
   setCommitStatus,
 } from '@/lib/integrations/platforms/gitlab/adapter';
-import { getGitLabInstanceUrl, resolveGitLabAccessToken } from './platform/gitlab-access';
+import {
+  ensureGitLabReviewInstance,
+  getGitLabInstanceUrl,
+  resolveGitLabAccessToken,
+} from './platform/gitlab-access';
+import { resolveGitLabCommitStatusRef } from '@/lib/integrations/platforms/gitlab/commit-status-ref';
 
 /** Identifies the billing notice comment Kilo posts on a pull request. */
 export const CODE_REVIEW_BILLING_NOTICE_MARKER = '<!-- kilo-billing-notice -->';
@@ -43,18 +49,18 @@ export const CODE_REVIEW_BILLING_CHECK_SUMMARY =
   'Review could not start because the account has insufficient credits.';
 
 /**
- * User-facing reason stored on a review whose organization must reconnect its
- * Claude billing link. Adding credits does not fix this state, so the copy names
- * the reconnect and the person who can perform it.
+ * User-facing reason stored on a review whose organization must link its Claude
+ * billing again. Adding credits does not fix this state, so the copy names the
+ * link and the person who can perform it.
  */
-export const CODE_REVIEW_RECONNECT_FAILURE_MESSAGE = `${CLAUDE_BILLING_RECONNECT_MESSAGE} An organization owner must reconnect Claude billing, then re-run the review.`;
+export const CODE_REVIEW_RECONNECT_FAILURE_MESSAGE = `${CLAUDE_BILLING_RECONNECT_MESSAGE} An organization owner must link Claude billing again, then re-run the review.`;
 
-/** GitHub check run title for a review that waits on a Claude billing reconnect. */
-export const CODE_REVIEW_RECONNECT_CHECK_TITLE = 'Reconnect Claude billing to run this review';
+/** GitHub check run title for a review that waits on a Claude billing link. */
+export const CODE_REVIEW_RECONNECT_CHECK_TITLE = 'Link Claude billing again to run this review';
 
 /** GitHub check run summary and GitLab commit status description. */
 export const CODE_REVIEW_RECONNECT_CHECK_SUMMARY =
-  'Review could not start because the organization must reconnect its Claude billing link.';
+  'Review could not start because the organization must link Claude billing again.';
 
 const CODE_REVIEW_BILLING_NOTICE_BODY = `${CODE_REVIEW_BILLING_NOTICE_MARKER}
 **Kilo Code Review could not run — your account is out of credits.**
@@ -63,7 +69,7 @@ const CODE_REVIEW_BILLING_NOTICE_BODY = `${CODE_REVIEW_BILLING_NOTICE_MARKER}
 
 type BillingNoticeReview = Pick<
   CloudAgentCodeReview,
-  'platform' | 'repo_full_name' | 'pr_number' | 'platform_project_id'
+  'platform' | 'repo_full_name' | 'pr_number' | 'platform_project_id' | 'gitlab_instance_url'
 >;
 
 /**
@@ -73,30 +79,55 @@ type BillingNoticeReview = Pick<
 export async function postCodeReviewBillingNotice(
   review: BillingNoticeReview,
   integration: PlatformIntegration,
-  options: { gitlabAccessToken?: string } = {}
+  options: {
+    gitlabAccessToken?: string;
+    clientScope?: GitHubInstallationClientScope;
+  } = {}
 ): Promise<boolean> {
   if (review.platform === PLATFORM.GITHUB) {
     if (!integration.platform_installation_id) return false;
     const [repoOwner, repoName] = review.repo_full_name.split('/');
     const appType = integration.github_app_type ?? 'standard';
-    const alreadyPosted = await hasPRCommentWithMarker(
-      integration.platform_installation_id,
-      repoOwner,
-      repoName,
-      review.pr_number,
-      CODE_REVIEW_BILLING_NOTICE_MARKER,
-      appType
-    );
+    const alreadyPosted = options.clientScope
+      ? await hasPRCommentWithMarker(
+          integration.platform_installation_id,
+          repoOwner,
+          repoName,
+          review.pr_number,
+          CODE_REVIEW_BILLING_NOTICE_MARKER,
+          appType,
+          options.clientScope
+        )
+      : await hasPRCommentWithMarker(
+          integration.platform_installation_id,
+          repoOwner,
+          repoName,
+          review.pr_number,
+          CODE_REVIEW_BILLING_NOTICE_MARKER,
+          appType
+        );
     if (alreadyPosted) return false;
 
-    await createPRComment(
-      integration.platform_installation_id,
-      repoOwner,
-      repoName,
-      review.pr_number,
-      CODE_REVIEW_BILLING_NOTICE_BODY,
-      appType
-    );
+    if (options.clientScope) {
+      await createPRComment(
+        integration.platform_installation_id,
+        repoOwner,
+        repoName,
+        review.pr_number,
+        CODE_REVIEW_BILLING_NOTICE_BODY,
+        appType,
+        options.clientScope
+      );
+    } else {
+      await createPRComment(
+        integration.platform_installation_id,
+        repoOwner,
+        repoName,
+        review.pr_number,
+        CODE_REVIEW_BILLING_NOTICE_BODY,
+        appType
+      );
+    }
     logExceptInTest(
       `[code-review-billing] Posted billing notice on ${review.repo_full_name}#${review.pr_number}`
     );
@@ -107,7 +138,11 @@ export async function postCodeReviewBillingNotice(
     const instanceUrl = getGitLabInstanceUrl(integration);
     const accessToken =
       options.gitlabAccessToken ??
-      (await resolveGitLabAccessToken(integration, review.platform_project_id));
+      (await resolveGitLabAccessToken(
+        integration,
+        review.platform_project_id,
+        review.gitlab_instance_url
+      ));
     const alreadyPosted = await hasMRNoteWithMarker(
       accessToken,
       review.repo_full_name,
@@ -176,14 +211,27 @@ async function closeProviderGate(
   }
 
   if (review.platform === PLATFORM.GITLAB) {
-    const accessToken = await resolveGitLabAccessToken(integration, review.platform_project_id);
+    const accessToken = await resolveGitLabAccessToken(
+      integration,
+      review.platform_project_id,
+      review.gitlab_instance_url
+    );
+    const instanceUrl = getGitLabInstanceUrl(integration);
+    const ref = await resolveGitLabCommitStatusRef({
+      accessToken,
+      projectId: review.platform_project_id ?? review.repo_full_name,
+      mergeRequestIid: review.pr_number,
+      sha: review.head_sha,
+      instanceUrl,
+      fallbackRef: review.head_ref,
+    });
     await setCommitStatus(
       accessToken,
       review.platform_project_id ?? review.repo_full_name,
       review.head_sha,
       'failed',
-      { targetUrl: detailsUrl, description: gate.title },
-      getGitLabInstanceUrl(integration)
+      { targetUrl: detailsUrl, description: gate.title, ref },
+      instanceUrl
     );
   }
 }
@@ -213,8 +261,15 @@ async function finalizeProviderFailure(
   }
   if (!integration) return;
 
+  let providerReview = review;
   try {
-    await closeProviderGate(review, integration, gate);
+    if (review.platform === PLATFORM.GITLAB) {
+      const instanceUrl = await ensureGitLabReviewInstance(integration, review);
+      if (!instanceUrl) return;
+      if (!review.gitlab_instance_url)
+        providerReview = { ...review, gitlab_instance_url: instanceUrl };
+    }
+    await closeProviderGate(providerReview, integration, gate);
   } catch (error) {
     errorExceptInTest(`[${tag}] Failed to close provider gate`, {
       reviewId: review.id,
@@ -229,7 +284,7 @@ async function finalizeProviderFailure(
   if (!notice) return;
 
   try {
-    await postCodeReviewBillingNotice(review, integration);
+    await postCodeReviewBillingNotice(providerReview, integration);
   } catch (error) {
     errorExceptInTest(`[${tag}] Failed to post billing notice`, {
       reviewId: review.id,
@@ -252,8 +307,8 @@ export async function finalizeCodeReviewBillingFailure(
 }
 
 /**
- * Record a review that waits on an organization's Claude billing reconnect.
- * The gate names the reconnect requirement. No pull-request notice is posted:
+ * Record a review that waits on an organization's Claude billing link.
+ * The gate names the link requirement. No pull-request notice is posted:
  * the billing notice names credits, and the check run and the stored review
  * message already explain the refusal.
  */

@@ -1,8 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SQL } from 'drizzle-orm';
 import { eq } from 'drizzle-orm';
+import { CLOUD_AGENT_FAILURE_RESPONSIBILITIES } from '@kilocode/app-shared/cloud-agent';
 import { getWorkerDb } from '@kilocode/db/client';
 import { cloud_agent_session_runs, cloud_agent_sessions } from '@kilocode/db/schema';
+import { RUNTIME_HARNESSES } from '@kilocode/session-ingest-contracts';
 
 const { getPgDbMock, loggerMock } = vi.hoisted(() => ({
   getPgDbMock: vi.fn(),
@@ -20,12 +22,14 @@ vi.mock('../logger.js', () => ({ logger: loggerMock }));
 import {
   AGENT_EXECUTION_METRIC,
   AGENT_FAILURE_METRIC,
+  AGENT_INTERRUPTION_METRIC,
   AGENT_SETUP_FAILURE_METRIC,
   COLLECTION_METRIC,
   PRODUCT_ORIGINS,
   RUNTIME_HARNESS_BUCKETS,
   assembleExecutionHeadlines,
   assembleFailureRows,
+  assembleInterruptionRows,
   assembleSetupFailureRows,
   executionOutcomeWindow,
   readOutcomeAggregate,
@@ -361,6 +365,182 @@ describe('failure breakdown assembly', () => {
   });
 });
 
+describe('interruption breakdown assembly', () => {
+  it('splits interrupted cells by responsibility and reason and leaves other statuses out', () => {
+    const cell = { generation: 'control', role: 'initial', origin: 'other' } as const;
+    const rows = assembleInterruptionRows([
+      runRow({
+        ...cell,
+        status: 'interrupted',
+        runCount: 6,
+        failureStage: 'interruption',
+        failureCode: 'user_interrupt',
+      }),
+      runRow({
+        ...cell,
+        status: 'interrupted',
+        runCount: 3,
+        failureStage: 'interruption',
+        failureCode: 'system_interrupt',
+      }),
+      runRow({
+        ...cell,
+        status: 'interrupted',
+        runCount: 1,
+        failureStage: 'interruption',
+        failureCode: 'container_shutdown',
+      }),
+      runRow({
+        ...cell,
+        status: 'interrupted',
+        runCount: 1,
+        failureStage: 'unknown',
+        failureCode: 'unclassified',
+      }),
+      runRow({
+        ...cell,
+        status: 'failed',
+        runCount: 9,
+        failureStage: 'agent_activity',
+        failureCode: 'assistant_error',
+        failureReason: 'rate_limited',
+      }),
+      runRow({ ...cell, status: 'completed', runCount: 4 }),
+      runRow({
+        ...cell,
+        status: 'interrupted',
+        runCount: 0,
+        failureStage: 'interruption',
+        failureCode: 'user_interrupt',
+      }),
+    ]);
+
+    expect(
+      rows.map(({ code, reason, responsibility, count }) => ({
+        code,
+        reason,
+        responsibility,
+        count,
+      }))
+    ).toEqual([
+      {
+        code: 'container_shutdown',
+        reason: 'container_shutdown',
+        responsibility: 'platform',
+        count: 1,
+      },
+      {
+        code: 'system_interrupt',
+        reason: 'system_interrupt',
+        responsibility: 'platform',
+        count: 3,
+      },
+      { code: 'unclassified', reason: 'unclassified', responsibility: 'unknown', count: 1 },
+      { code: 'user_interrupt', reason: 'user_interrupt', responsibility: 'user', count: 6 },
+    ]);
+    for (const row of rows) {
+      expect(row).toMatchObject({
+        status: 'interrupted',
+        generation: cell.generation,
+        role: cell.role,
+        productOrigin: cell.origin,
+        runtimeHarness: 'kilo',
+      });
+    }
+  });
+
+  it('accounts for every interrupted turn the headline already counts', () => {
+    const cell = { generation: 'control', role: 'initial', origin: 'other' } as const;
+    const runCounts: RunCountRow[] = [
+      runRow({
+        ...cell,
+        status: 'interrupted',
+        runCount: 6,
+        failureStage: 'interruption',
+        failureCode: 'user_interrupt',
+      }),
+      runRow({
+        ...cell,
+        status: 'interrupted',
+        runCount: 3,
+        failureStage: 'interruption',
+        failureCode: 'system_interrupt',
+      }),
+      runRow({ ...cell, status: 'completed', runCount: 5 }),
+    ];
+
+    const headline = assembleExecutionHeadlines(runCounts).find(
+      row => row.generation === 'control' && row.role === 'initial' && row.productOrigin === 'other'
+    );
+    expect(headline?.interrupted).toBe(9);
+    expect(assembleInterruptionRows(runCounts).reduce((sum, row) => sum + row.count, 0)).toBe(9);
+    expect(headline?.completed).toBe(5);
+  });
+
+  it('sums stored rows that project to the same emitted interruption dimensions', () => {
+    const cell = { generation: 'control', role: 'initial', origin: 'other' } as const;
+    const runCounts: RunCountRow[] = [
+      runRow({
+        ...cell,
+        status: 'interrupted',
+        runCount: 2,
+        failureStage: 'interruption',
+        failureCode: 'user_interrupt',
+      }),
+      runRow({
+        ...cell,
+        status: 'interrupted',
+        runCount: 3,
+        responsibility: 'user',
+        failureStage: 'unknown',
+        failureCode: 'user_interrupt',
+        failureReason: 'user_interrupt',
+      }),
+    ];
+
+    const rows = assembleInterruptionRows(runCounts);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      responsibility: 'user',
+      code: 'user_interrupt',
+      reason: 'user_interrupt',
+      count: 5,
+    });
+
+    const headline = assembleExecutionHeadlines(runCounts).find(
+      row => row.generation === 'control' && row.role === 'initial' && row.productOrigin === 'other'
+    );
+    expect(headline?.interrupted).toBe(5);
+    expect(rows.reduce((sum, row) => sum + row.count, 0)).toBe(5);
+  });
+
+  it('reports an unrecognized stored code as unknown instead of guessing an owner', () => {
+    const [row] = assembleInterruptionRows([
+      runRow({
+        generation: 'legacy',
+        role: 'initial',
+        origin: 'unknown',
+        status: 'interrupted',
+        runCount: 2,
+        failureStage: 'unknown',
+        failureCode: 'removed_failure_code',
+      }),
+    ]);
+
+    expect(row).toEqual({
+      generation: 'legacy',
+      role: 'initial',
+      productOrigin: 'unknown',
+      runtimeHarness: 'kilo',
+      status: 'interrupted',
+      responsibility: 'unknown',
+      code: 'removed_failure_code',
+      reason: 'unclassified',
+      count: 2,
+    });
+  });
+});
+
 describe('runtime harness split', () => {
   it('keeps Kilo v1, v2 and unreported runs in separate headline and failure rows', () => {
     const cell = { generation: 'control', role: 'initial', origin: 'other' } as const;
@@ -618,6 +798,95 @@ describe('runCloudAgentOutcomeCollection emission', () => {
     });
   });
 
+  it('emits one agent_interruption row per interrupted cell and leaves the headline unchanged', async () => {
+    getPgDbMock.mockReturnValue(
+      makeDb([
+        [
+          runRow({
+            generation: 'control',
+            role: 'initial',
+            origin: 'other',
+            status: 'interrupted',
+            runCount: 6,
+            failureStage: 'interruption',
+            failureCode: 'user_interrupt',
+          }),
+          runRow({
+            generation: 'control',
+            role: 'initial',
+            origin: 'other',
+            status: 'interrupted',
+            runCount: 3,
+            failureStage: 'interruption',
+            failureCode: 'system_interrupt',
+          }),
+          runRow({
+            generation: 'control',
+            role: 'initial',
+            origin: 'other',
+            status: 'completed',
+            runCount: 5,
+          }),
+        ],
+        [],
+      ]).db
+    );
+
+    await runCloudAgentOutcomeCollection({} as never, new Date('2026-02-01T00:10:00.000Z'));
+
+    const records = loggerMock.withFields.mock.calls.map(
+      ([fields]) => fields as Record<string, unknown>
+    );
+    const interruptions = records.filter(record => record.metric === AGENT_INTERRUPTION_METRIC);
+    expect(interruptions).toEqual([
+      {
+        metric: AGENT_INTERRUPTION_METRIC,
+        observedAt: '2026-02-01T00:10:00.000Z',
+        windowStart: '2026-02-01T00:00:00.000Z',
+        windowEnd: '2026-02-01T00:05:00.000Z',
+        generation: 'control',
+        role: 'initial',
+        productOrigin: 'other',
+        runtimeHarness: 'kilo',
+        status: 'interrupted',
+        responsibility: 'platform',
+        code: 'system_interrupt',
+        reason: 'system_interrupt',
+        count: 3,
+      },
+      {
+        metric: AGENT_INTERRUPTION_METRIC,
+        observedAt: '2026-02-01T00:10:00.000Z',
+        windowStart: '2026-02-01T00:00:00.000Z',
+        windowEnd: '2026-02-01T00:05:00.000Z',
+        generation: 'control',
+        role: 'initial',
+        productOrigin: 'other',
+        runtimeHarness: 'kilo',
+        status: 'interrupted',
+        responsibility: 'user',
+        code: 'user_interrupt',
+        reason: 'user_interrupt',
+        count: 6,
+      },
+    ]);
+    const headline = records.find(
+      record =>
+        record.metric === AGENT_EXECUTION_METRIC &&
+        record.generation === 'control' &&
+        record.role === 'initial' &&
+        record.productOrigin === 'other'
+    );
+    expect(headline).toMatchObject({
+      completed: 5,
+      platformFailed: 0,
+      providerFailed: 0,
+      userFailed: 0,
+      unknownFailed: 0,
+      interrupted: 9,
+    });
+  });
+
   it('emits a setup failure without a role and does not add it to the headline', async () => {
     getPgDbMock.mockReturnValue(
       makeDb([
@@ -694,5 +963,45 @@ describe('runCloudAgentOutcomeCollection emission', () => {
 describe('product origin vocabulary', () => {
   it('uses stored labels in the documented order', () => {
     expect([...PRODUCT_ORIGINS]).toEqual(['code-review', 'other', 'unknown']);
+  });
+});
+
+describe('shared enum derivation', () => {
+  it('derives runtime harness buckets from the canonical harness list', () => {
+    expect([...RUNTIME_HARNESS_BUCKETS]).toEqual([...RUNTIME_HARNESSES, 'unknown']);
+  });
+
+  it('derives SQL predicates from the canonical enum arrays', async () => {
+    const fake = makeDb([[], []]);
+    await readOutcomeAggregate(fake.db as never, { window, retentionCutoff: retentionCutoffIso });
+
+    const [runSelect] = fake.selects;
+    const render = (expression: SQL) =>
+      usageDb()
+        .select({ expression })
+        .from(cloud_agent_session_runs)
+        .innerJoin(
+          cloud_agent_sessions,
+          eq(
+            cloud_agent_sessions.cloud_agent_session_id,
+            cloud_agent_session_runs.cloud_agent_session_id
+          )
+        )
+        .toSQL();
+
+    const quoted = (values: readonly string[]) => values.map(value => `'${value}'`).join(', ');
+    const knownResponsibilities = CLOUD_AGENT_FAILURE_RESPONSIBILITIES.filter(
+      responsibility => responsibility !== 'unknown'
+    );
+
+    const responsibility = render(runSelect.responsibility as SQL);
+    expect(responsibility.sql).toContain(
+      `"failure_responsibility" not in (${quoted(knownResponsibilities)})`
+    );
+
+    const runtimeHarness = render(runSelect.runtimeHarness as SQL);
+    expect(runtimeHarness.sql).toContain(
+      `"cloud_agent_session_runs"."container"->>'runtimeHarness' in (${quoted(RUNTIME_HARNESSES)})`
+    );
   });
 });

@@ -1,0 +1,9 @@
+{
+  "authorization": "authorization",
+  "x-api-key": "apiKey",
+  "x-kilocode-organizationid": "organization",
+  "x-session-id": "session",
+  "x-session-affinity": "session",
+  "x-kilocode-taskid": "session",
+  "x-kilocode-machineid": "machine"
+}

@@ -14,6 +14,7 @@ import {
 } from './settings-options';
 
 type RepositoryRowProps = {
+  organizationId?: string;
   row: CloudAgentSettingsRepositoryRow;
   profiles: ProfileOption[];
   choices: SandboxAllocationChoice[];
@@ -28,6 +29,7 @@ type RepositoryRowProps = {
 };
 
 export function RepositoryRow({
+  organizationId,
   row,
   profiles,
   choices,
@@ -90,6 +92,7 @@ export function RepositoryRow({
             </p>
           ) : (
             <SandboxSelect
+              organizationId={organizationId}
               layout="compact"
               value={toSelectableAllocation(row.allocation)}
               choices={choices}

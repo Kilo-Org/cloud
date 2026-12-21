@@ -53,11 +53,13 @@ export function directoryIdOf(event: Event): string | null {
  * Maps one WorkOS directory event onto the app's internal endpoints and
  * applies it.
  *
- * The calls an event maps to run in order and stop at the first that is not
- * `applied`: a membership add whose group upsert conflicted has nothing to add
- * the user to. The caller commits the cursor only when every call applied, so
- * a partial event replays in full — which is safe, because every route is an
- * idempotent upsert keyed on a WorkOS identifier.
+ * An event stops at the first call that is not `applied`. A membership add
+ * issues its group and user upserts concurrently, because they touch
+ * independent rows and are idempotent, then adds the membership only once both
+ * applied: a conflicted prerequisite leaves nothing to add the user to. The
+ * caller commits the cursor only when every call applied, so a partial event
+ * replays in full — which is safe, because every route is an idempotent upsert
+ * keyed on a WorkOS identifier.
  *
  * Total, like `callApp`: an unexpected throw becomes an outcome for *this*
  * event rather than unwinding into the poll's catch, where it would be
@@ -151,12 +153,11 @@ async function dispatch(ctx: AppCallContext, event: Event): Promise<AttemptOutco
       });
 
     case 'dsync.user.created':
-      return upsertUser(ctx, event.data);
-
     case 'dsync.user.updated':
-      // `inactive` is the identity provider deprovisioning the person without
-      // removing them, so it revokes access rather than applying attributes.
-      return event.data.state === 'inactive'
+      // A non-active state is the identity provider withholding or
+      // deprovisioning the person without removing them, so it revokes access
+      // rather than provisioning an account or applying attributes.
+      return event.data.state !== 'active'
         ? revokeAllMemberships(ctx, event.data)
         : upsertUser(ctx, event.data);
 
@@ -167,14 +168,23 @@ async function dispatch(ctx: AppCallContext, event: Event): Promise<AttemptOutco
       return revokeAllMemberships(ctx, event.data);
 
     case 'dsync.group.user_added': {
+      // An inactive user is not provisioned or added to the group; revoke any
+      // existing memberships instead so removal tombstones are preserved.
+      if (event.data.user.state !== 'active') {
+        return revokeAllMemberships(ctx, event.data.user);
+      }
+
       // The payload carries the whole group and the whole user, which is every
       // field their upserts need, so both run first and the event no longer
       // depends on its `group.created` and `user.created` having been seen.
-      // Both are no-ops in the normal case.
-      const group = await upsertGroup(ctx, event.data.group);
+      // Both are no-ops in the normal case. They touch independent rows and are
+      // idempotent, so issue them concurrently; the membership add still waits
+      // until both prerequisites have applied.
+      const [group, user] = await Promise.all([
+        upsertGroup(ctx, event.data.group),
+        upsertUser(ctx, event.data.user),
+      ]);
       if (group.class !== 'applied') return group;
-
-      const user = await upsertUser(ctx, event.data.user);
       if (user.class !== 'applied') return user;
 
       const body: DirectoryMembership = {
@@ -217,7 +227,7 @@ async function dispatch(ctx: AppCallContext, event: Event): Promise<AttemptOutco
   }
 }
 
-function upsertGroup(ctx: AppCallContext, group: DirectoryGroup): Promise<AttemptOutcome> {
+async function upsertGroup(ctx: AppCallContext, group: DirectoryGroup): Promise<AttemptOutcome> {
   const body: DirectorySubOrganizationUpsert = {
     directoryId: group.directoryId,
     directoryIdpId: group.idpId,
@@ -232,15 +242,13 @@ function upsertGroup(ctx: AppCallContext, group: DirectoryGroup): Promise<Attemp
   });
 }
 
-function upsertUser(ctx: AppCallContext, user: DirectoryUser): Promise<AttemptOutcome> {
+async function upsertUser(ctx: AppCallContext, user: DirectoryUser): Promise<AttemptOutcome> {
   // The SDK types `email` nullable and the endpoint requires it, because a
   // Kilo account cannot exist without an address. A directory user without
   // one is terminal without a call: no request body can express it, and no
   // later event re-sends this one.
   if (user.email === null || user.email === '') {
-    return Promise.resolve(
-      terminalPayload('directory user carries no email, which the user upsert requires')
-    );
+    return terminalPayload('directory user carries no email, which the user upsert requires');
   }
 
   const body: DirectoryUserUpsert = {
@@ -262,7 +270,8 @@ function upsertUser(ctx: AppCallContext, user: DirectoryUser): Promise<AttemptOu
  * The directory user is in the path and its directory is in the body, which
  * scopes the revocation: an account that also belongs to another directory's
  * organization keeps those memberships. `DirectoryUser.directoryId` carries it
- * on both branches that reach here, the hard deletion and the inactive update.
+ * on every branch that reaches here: deletions, non-active users, and additions
+ * of inactive directory users.
  */
 function revokeAllMemberships(ctx: AppCallContext, user: DirectoryUser): Promise<AttemptOutcome> {
   const body: DirectoryUserRevokeAll = { directoryId: user.directoryId };

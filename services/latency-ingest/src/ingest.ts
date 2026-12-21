@@ -1,5 +1,9 @@
 import { isVersionBelow } from '@kilocode/app-shared/app-version';
+import { readBoundedBody } from '@kilocode/worker-utils';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
+import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { verifyKiloTokenForResource } from '@kilocode/worker-utils/kilo-token-policy';
+import { createUtsUserGate, userBearerFamily, type UserBearerEnv } from '@kilocode/worker-uts-auth';
 import * as z from 'zod';
 
 /** Reject a request whose raw body is larger than this before parsing it. */
@@ -47,14 +51,33 @@ const LatencySampleSchema = z
 
 const LatencyBatchSchema = z.object({ samples: z.array(LatencySampleSchema) }).strict();
 
+/**
+ * The one user route: one telemetry batch. The token is a session-bound UTS access token; a
+ * legacy Kilo JWT is verified against the account's signing secret, exactly as the API routes do.
+ */
+const latencyUserGate = createUtsUserGate({
+  audience: 'latency-ingest',
+  routes: {
+    telemetryWrite: {
+      scope: 'latency-ingest:telemetry.write',
+      requiresSession: true,
+      org: 'optional',
+    },
+  },
+});
+
 export type LatencyRateLimiter = {
   limit(options: { key: string }): Promise<{ success: boolean }>;
 };
 
-export type LatencyIngestDeps = {
+export type LatencyIngestDeps = UserBearerEnv & {
   rateLimiter: LatencyRateLimiter;
   minAppVersion: string;
   log(line: Record<string, unknown>): void;
+  /** The account signing secret, from the STS bundle (or local `.dev.vars`). */
+  readNextAuthSecret(): Promise<string | undefined>;
+  /** The request's own lifetime, for the verifier's feed scheduling. */
+  waitUntil(promise: Promise<unknown>): void;
 };
 
 /**
@@ -83,6 +106,7 @@ type LatencyIngestOutcome =
   | 'rate_limited'
   | 'payload_too_large'
   | 'invalid_body'
+  | 'auth_unavailable'
   | 'internal_error';
 
 const OUTCOME_BY_STATUS: Record<number, LatencyIngestOutcome> = {
@@ -93,6 +117,7 @@ const OUTCOME_BY_STATUS: Record<number, LatencyIngestOutcome> = {
   404: 'not_found',
   413: 'payload_too_large',
   429: 'rate_limited',
+  503: 'auth_unavailable',
 };
 
 /**
@@ -133,7 +158,7 @@ function errorResponse(status: number): Response {
  * The trusted dimension for the rate limiter. Cloudflare sets
  * `cf-connecting-ip` at the edge and overwrites any caller-supplied value, so
  * a caller cannot mint a new limiter bucket by rotating a header the way it
- * can rotate the unverified bearer. The header is absent only on a local
+ * can rotate an unverified bearer. The header is absent only on a local
  * request, where every caller shares the one fallback bucket.
  */
 function clientKey(request: Request): string {
@@ -141,40 +166,39 @@ function clientKey(request: Request): string {
 }
 
 /**
- * Read the request body, stopping as soon as it exceeds `MAX_PAYLOAD_BYTES`.
- * Returns null when the body is over the cap, so an oversized (or
- * chunked-encoded, content-length-less) payload is never buffered whole in the
- * isolate's memory. A read or cancel that rejects — a client aborting the
- * upload mid-stream — also returns null instead of escaping `handleLatencyIngest`
- * as an unhandled 500, the guard the sibling bounded reader keeps. The chunk
- * normalization mirrors that sibling at services/cloud-agent-next/src/server.ts,
- * because worker-configuration.d.ts types the stream's chunks as `any`.
+ * Verify the bearer before any telemetry is read. A UTS access token is verified against the
+ * revocation feed; a legacy Kilo JWT against the account signing secret, with the mode that has
+ * always admitted an audience-less legacy token. Neither family falls back into the other.
+ * `503` means the check could not run, so the client may retry; every other refusal is a plain
+ * `401`.
  */
-async function readBodyWithinCap(request: Request): Promise<string | null> {
-  const body = request.body;
-  if (body === null) {
-    return '';
-  }
-  const reader = body.getReader();
-  const decoder = new TextDecoder();
-  let text = '';
-  let total = 0;
-  try {
-    for (;;) {
-      const chunk = await reader.read();
-      if (chunk.done) {
-        return text + decoder.decode();
-      }
-      const bytes = new Uint8Array(chunk.value);
-      total += bytes.byteLength;
-      if (total > MAX_PAYLOAD_BYTES) {
-        await reader.cancel();
-        return null;
-      }
-      text += decoder.decode(bytes, { stream: true });
+async function authenticateBearer(
+  request: Request,
+  deps: LatencyIngestDeps
+): Promise<number | null> {
+  const token = extractBearerToken(request.headers.get('authorization'));
+  if (token === null) return 401;
+  if (userBearerFamily(token) === 'uts') {
+    const decision = await latencyUserGate.decide(token, deps, 'telemetryWrite', promise =>
+      deps.waitUntil(promise)
+    );
+    if (decision.kind === 'uts') return null;
+    if (decision.kind === 'refused') {
+      const status = decision.response.status;
+      return status === 503 ? 503 : 401;
     }
-  } catch {
+    return 401;
+  }
+  const secret = await deps.readNextAuthSecret();
+  if (secret === undefined || secret.length === 0) return 503;
+  try {
+    await verifyKiloTokenForResource(token, secret, {
+      audience: KILO_API_AUDIENCE,
+      mode: 'allow-legacy',
+    });
     return null;
+  } catch {
+    return 401;
   }
 }
 
@@ -205,13 +229,16 @@ async function routeLatencyIngest(
     return { response: errorResponse(404), dimensions: null };
   }
 
-  // The bearer is only the per-session identity: presence-checked as the
-  // caller's session signal and never logged. It is deliberately NOT the
-  // rate-limit key, because it is not verified here and a caller could rotate
-  // it to get a fresh bucket on every request.
-  const bearer = extractBearerToken(request.headers.get('authorization'));
-  if (!bearer) {
-    return { response: errorResponse(401), dimensions: null };
+  // The trusted edge-IP bound runs before any credential, feed or secret read, so an
+  // unauthenticated flood costs one limiter call and no verifier work.
+  const { success } = await deps.rateLimiter.limit({ key: clientKey(request) });
+  if (!success) {
+    return { response: errorResponse(429), dimensions: null };
+  }
+
+  const authFailure = await authenticateBearer(request, deps);
+  if (authFailure !== null) {
+    return { response: errorResponse(authFailure), dimensions: null };
   }
 
   const version = request.headers.get('x-kilo-app-version');
@@ -231,19 +258,20 @@ async function routeLatencyIngest(
     version,
   };
 
-  const { success } = await deps.rateLimiter.limit({ key: clientKey(request) });
-  if (!success) {
-    return { response: errorResponse(429), dimensions };
-  }
-
   const declaredLength = request.headers.get('content-length');
   if (declaredLength !== null && Number(declaredLength) > MAX_PAYLOAD_BYTES) {
     return { response: errorResponse(413), dimensions };
   }
 
-  const rawBody = await readBodyWithinCap(request);
-  if (rawBody === null) {
-    return { response: errorResponse(413), dimensions };
+  let rawBody: string;
+  if (request.body === null) {
+    rawBody = '';
+  } else {
+    const read = await readBoundedBody(request.body, MAX_PAYLOAD_BYTES);
+    if (!read.ok) {
+      return { response: errorResponse(413), dimensions };
+    }
+    rawBody = new TextDecoder().decode(read.bytes);
   }
 
   let body: unknown;

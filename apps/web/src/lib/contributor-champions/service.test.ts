@@ -1,4 +1,4 @@
-import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   contributor_champion_contributors,
@@ -8,16 +8,33 @@ import {
 } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
 import type { fetchWithBackoff as fetchWithBackoffType } from '@kilocode/web-shared/lib/fetchWithBackoff';
 import type { grantCreditForCategory as grantCreditForCategoryType } from '@kilocode/web-shared/lib/promotionalCredits';
 import type * as serviceModule from './service';
 
 const mockedFetchWithBackoff = jest.fn() as jest.MockedFunction<typeof fetchWithBackoffType>;
 const mockedGrantCredit = jest.fn() as jest.MockedFunction<typeof grantCreditForCategoryType>;
+const mockCreateGitHubEgressFetch = jest.fn();
 
+const originalEnv = process.env;
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  CONTRIBUTOR_CHAMPION_TEAM_EMAILS: '',
-  GITHUB_ADMIN_STATS_TOKEN: 'test-github-token',
+  STS_URL: '',
+  isConfirmedProductionRuntime: () => false,
+}));
+
+jest.mock('@kilocode/github-egress-client', () => ({
+  ...jest.requireActual<object>('@kilocode/github-egress-client'),
+  createGitHubEgressFetch: mockCreateGitHubEgressFetch,
+}));
+
+jest.mock('@kilocode/web-shared/lib/sts-deployment', () => ({
+  ...jest.requireActual<object>('@kilocode/web-shared/lib/sts-deployment'),
+  stsIssuerOfDeployment: () => 'https://sts.example.test',
+}));
+
+jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
+  stsServiceTokenFrom: async () => 'test-sts-token',
 }));
 
 jest.mock('@kilocode/web-shared/lib/fetchWithBackoff', () => ({
@@ -83,6 +100,111 @@ function jsonResponse(body: unknown, status = 200): Response {
   } as Response;
 }
 
+function rejectingBodyResponse(status: number): Response {
+  return new Response(
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.error(new Error('synthetic-body-stream-failure'));
+      },
+    }),
+    { status }
+  );
+}
+
+type GraphqlPullRequestAlias = { alias: string; prNumber: number };
+
+function parseGraphqlBody(init: RequestInit | undefined): {
+  query: string;
+  aliases: GraphqlPullRequestAlias[];
+} {
+  const rawBody = typeof init?.body === 'string' ? init.body : '';
+  const body = rawBody ? (JSON.parse(rawBody) as { query?: string }) : { query: undefined };
+  const query = body.query ?? '';
+  const aliases = Array.from(query.matchAll(/(\w+): pullRequest\(number: (\d+)\)/g), match => ({
+    alias: match[1] ?? '',
+    prNumber: Number(match[2]),
+  }));
+  return { query, aliases };
+}
+
+function graphqlCommit(email: string | null, login: string | null) {
+  return {
+    commit: {
+      author: {
+        email,
+        user: login === null ? null : { login },
+      },
+    },
+  };
+}
+
+function graphqlCommitsResponse(
+  init: RequestInit | undefined,
+  commitsByPrNumber: Record<number, Array<ReturnType<typeof graphqlCommit>>>
+): Response {
+  const repository: Record<string, unknown> = {};
+  for (const { alias, prNumber } of parseGraphqlBody(init).aliases) {
+    repository[alias] = {
+      commits: { nodes: commitsByPrNumber[prNumber] ?? [] },
+    };
+  }
+  return jsonResponse({ data: { repository } });
+}
+
+function sqlTemplateText(query: unknown): string {
+  const chunks = (query as { queryChunks?: unknown[] }).queryChunks ?? [];
+  return chunks
+    .map(chunk => {
+      if (typeof chunk === 'string') return chunk;
+      if (chunk && typeof chunk === 'object' && 'value' in chunk) {
+        const value = (chunk as { value: unknown }).value;
+        if (Array.isArray(value)) return value.map(String).join('');
+        return typeof value === 'string' ? value : '?';
+      }
+      return '?';
+    })
+    .join('');
+}
+
+async function runWithTransactionOperationCounts<T>(
+  run: () => Promise<T>
+): Promise<{ result: T; insertCalls: number; executeCalls: number }> {
+  const originalTransaction = db.transaction.bind(db);
+  let insertCalls = 0;
+  let executeCalls = 0;
+  const transactionSpy = jest.spyOn(db, 'transaction').mockImplementation(((
+    callback: (tx: unknown) => Promise<unknown>
+  ) =>
+    originalTransaction(async tx => {
+      const wrapped = new Proxy(tx, {
+        get(target, property, receiver) {
+          const value = Reflect.get(target, property, receiver);
+          if (typeof value !== 'function') return value;
+          if (property === 'insert') {
+            return (...args: unknown[]) => {
+              insertCalls += 1;
+              return value.apply(target, args);
+            };
+          }
+          if (property === 'execute') {
+            return (...args: unknown[]) => {
+              executeCalls += 1;
+              return value.apply(target, args);
+            };
+          }
+          return value.bind(target);
+        },
+      });
+      return await callback(wrapped);
+    })) as unknown as typeof db.transaction);
+  try {
+    const result = await run();
+    return { result, insertCalls, executeCalls };
+  } finally {
+    transactionSpy.mockRestore();
+  }
+}
+
 async function insertContributor(input: { login: string; allTimeContributions: number }) {
   const rows = await db
     .insert(contributor_champion_contributors)
@@ -141,6 +263,14 @@ async function readMembership(contributorId: string) {
 describe('contributor champions service', () => {
   beforeEach(async () => {
     jest.clearAllMocks();
+    mockCreateGitHubEgressFetch.mockReset();
+    process.env = {
+      ...originalEnv,
+      GITHUB_ADMIN_STATS_TOKEN: 'test-github-token',
+      CONTRIBUTOR_CHAMPION_TEAM_EMAILS: '',
+    };
+    // The egress route is chosen from the environment, so every test starts on the direct path.
+    delete process.env.GITHUB_EGRESS_ORIGIN;
     // eslint-disable-next-line drizzle/enforce-delete-with-where
     await db.delete(contributor_champion_memberships);
     // eslint-disable-next-line drizzle/enforce-delete-with-where
@@ -149,6 +279,10 @@ describe('contributor champions service', () => {
     await db.delete(contributor_champion_sync_state);
     // eslint-disable-next-line drizzle/enforce-delete-with-where
     await db.delete(contributor_champion_contributors);
+  });
+
+  afterEach(() => {
+    process.env = originalEnv;
   });
 
   it('computes suggested tier boundaries for contributor, ambassador, and champion', async () => {
@@ -257,8 +391,132 @@ describe('contributor champions service', () => {
     expect(reviewQueueAfter.map(row => row.contributorId)).not.toContain(contributorId);
   });
 
+  it.each([
+    [
+      'HTTP search failure',
+      () =>
+        new Response('synthetic-provider-body', {
+          status: 503,
+          statusText: 'synthetic-provider-status',
+        }),
+      'GitHub search PRs failed: 503',
+    ],
+    [
+      'malformed search JSON',
+      () => new Response('synthetic-provider-body'),
+      'GitHub search PRs returned an invalid response',
+    ],
+    [
+      'invalid search schema',
+      () => Response.json('synthetic-provider-body'),
+      'GitHub search PRs returned an invalid response',
+    ],
+  ] as const)(
+    'does not expose %s or advance the checkpoint',
+    async (_case, makeResponse, message) => {
+      mockedFetchWithBackoff.mockResolvedValueOnce(makeResponse());
+      const sync = syncContributorChampionData();
+      await expect(sync).rejects.toHaveProperty('message', message);
+      await expect(sync).rejects.not.toHaveProperty('cause');
+      expect(await db.select().from(contributor_champion_sync_state)).toEqual([]);
+    }
+  );
+
+  it('fails the sync without advancing the checkpoint if the commit response is malformed', async () => {
+    mockedFetchWithBackoff
+      .mockResolvedValueOnce(
+        Response.json({
+          total_count: 1,
+          items: [
+            {
+              number: 7101,
+              html_url: 'https://github.com/Kilo-Org/kilocode/pull/7101',
+              title: 'Synthetic contributor PR',
+              pull_request: { merged_at: daysAgo(1) },
+              user: { login: 'fixture-external-contributor', id: 999001, type: 'User' },
+            },
+          ],
+        })
+      )
+      .mockResolvedValueOnce(new Response('synthetic-provider-body'));
+
+    const sync = syncContributorChampionData();
+    await expect(sync).rejects.toHaveProperty(
+      'message',
+      'GitHub list PR commits returned an invalid response'
+    );
+    await expect(sync).rejects.not.toHaveProperty('cause');
+    expect(await db.select().from(contributor_champion_sync_state)).toEqual([]);
+    expect(await db.select().from(contributor_champion_events)).toEqual([]);
+  });
+
+  it('logs the sanitized GitHub error reason on a non-2xx search response', async () => {
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    mockedFetchWithBackoff.mockResolvedValueOnce(
+      new Response(JSON.stringify({ message: 'Bad credentials\u0007' }), {
+        status: 403,
+        headers: { 'x-github-request-id': 'ABCD:1234:5678' },
+      })
+    );
+    try {
+      await expect(syncContributorChampionData()).rejects.toHaveProperty(
+        'message',
+        'GitHub search PRs failed: 403'
+      );
+      expect(warnSpy).toHaveBeenCalledWith(
+        'GitHub admin request failed',
+        expect.objectContaining({
+          status: 403,
+          operation: 'search PRs',
+          githubErrorReason: 'bad_credentials',
+          requestId: 'ABCD:1234:5678',
+        })
+      );
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('keeps the null email fallback when the commit error body stream rejects', async () => {
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    mockedFetchWithBackoff
+      .mockResolvedValueOnce(
+        Response.json({
+          total_count: 1,
+          items: [
+            {
+              number: 7301,
+              html_url: 'https://github.com/Kilo-Org/kilocode/pull/7301',
+              title: 'Synthetic stream failure PR',
+              pull_request: { merged_at: daysAgo(1) },
+              user: { login: 'stream-failure-author', id: 999004, type: 'User' },
+            },
+          ],
+        })
+      )
+      .mockResolvedValueOnce(rejectingBodyResponse(403));
+    try {
+      const sync = await syncContributorChampionData();
+      expect(sync.fetchedMergedPullRequests).toBe(1);
+      const events = await db.select().from(contributor_champion_events);
+      expect(events).toHaveLength(1);
+      expect(events[0]?.github_author_login).toBe('stream-failure-author');
+      expect(events[0]?.github_author_email).toBeNull();
+      expect(warnSpy).toHaveBeenCalledWith(
+        'GitHub admin request failed',
+        expect.objectContaining({
+          status: 403,
+          operation: 'list PR commits',
+          githubErrorReason: 'body_read_failed',
+        })
+      );
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
   it('sync is idempotent, excludes team members, and updates rolling/all-time counts', async () => {
-    mockedFetchWithBackoff.mockImplementation(async url => {
+    mockedFetchWithBackoff.mockImplementation(async (url, init) => {
       const parsedUrl = toUrl(url);
       if (
         parsedUrl.pathname.endsWith('/search/issues') &&
@@ -299,13 +557,10 @@ describe('contributor champions service', () => {
         });
       }
 
-      if (parsedUrl.pathname.endsWith('/pulls/7101/commits')) {
-        return jsonResponse([
-          {
-            author: { login: 'external-contributor' },
-            commit: { author: { email: 'external-contributor@example.com' } },
-          },
-        ]);
+      if (parsedUrl.pathname === '/graphql') {
+        return graphqlCommitsResponse(init, {
+          7101: [graphqlCommit('external-contributor@example.com', 'external-contributor')],
+        });
       }
 
       if (
@@ -324,12 +579,25 @@ describe('contributor champions service', () => {
     const firstSync = await syncContributorChampionData();
     expect(firstSync.insertedContributionEvents).toBe(1);
     expect(firstSync.fetchedMergedPullRequests).toBe(1);
+    expect(mockedFetchWithBackoff).toHaveBeenNthCalledWith(
+      1,
+      expect.stringContaining('/search/issues'),
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          Authorization: 'Bearer test-github-token',
+          'User-Agent': 'kilo-cloud-web',
+        }),
+      }),
+      expect.objectContaining({
+        requestErrorMessage: 'GitHub contributor champions request failed',
+      })
+    );
 
     const firstEvents = await db.select().from(contributor_champion_events);
     expect(firstEvents).toHaveLength(1);
     expect(firstEvents[0]?.github_author_login).toBe('external-contributor');
 
-    mockedFetchWithBackoff.mockImplementation(async url => {
+    mockedFetchWithBackoff.mockImplementation(async (url, init) => {
       const parsedUrl = toUrl(url);
       if (
         parsedUrl.pathname.endsWith('/search/issues') &&
@@ -356,13 +624,10 @@ describe('contributor champions service', () => {
         });
       }
 
-      if (parsedUrl.pathname.endsWith('/pulls/7103/commits')) {
-        return jsonResponse([
-          {
-            author: { login: 'external-contributor' },
-            commit: { author: { email: 'external-contributor@example.com' } },
-          },
-        ]);
+      if (parsedUrl.pathname === '/graphql') {
+        return graphqlCommitsResponse(init, {
+          7103: [graphqlCommit('external-contributor@example.com', 'external-contributor')],
+        });
       }
 
       throw new Error(`Unexpected GitHub request in test: ${url}`);
@@ -378,7 +643,7 @@ describe('contributor champions service', () => {
     expect(contributorRow?.contributionsAllTime).toBe(2);
     expect(contributorRow?.contributions90d).toBe(2);
 
-    mockedFetchWithBackoff.mockImplementation(async url => {
+    mockedFetchWithBackoff.mockImplementation(async (url, init) => {
       const parsedUrl = toUrl(url);
       if (
         parsedUrl.pathname.endsWith('/search/issues') &&
@@ -405,13 +670,10 @@ describe('contributor champions service', () => {
         });
       }
 
-      if (parsedUrl.pathname.endsWith('/pulls/7103/commits')) {
-        return jsonResponse([
-          {
-            author: { login: 'external-contributor' },
-            commit: { author: { email: 'external-contributor@example.com' } },
-          },
-        ]);
+      if (parsedUrl.pathname === '/graphql') {
+        return graphqlCommitsResponse(init, {
+          7103: [graphqlCommit('external-contributor@example.com', 'external-contributor')],
+        });
       }
 
       throw new Error(`Unexpected GitHub request in test: ${url}`);
@@ -433,19 +695,15 @@ describe('contributor champions service', () => {
       credit_transaction_id: 'test-tx',
     });
 
-    mockedFetchWithBackoff.mockImplementation(async url => {
+    mockedFetchWithBackoff.mockImplementation(async (url, init) => {
       const parsedUrl = toUrl(url);
-      if (parsedUrl.pathname.endsWith('/pulls/7201/commits')) {
-        return jsonResponse([
-          {
-            author: { login: 'unrelated-maintainer' },
-            commit: { author: { email: 'redirected@example.com' } },
-          },
-          {
-            author: null,
-            commit: { author: { email: 'redirected@example.com' } },
-          },
-        ]);
+      if (parsedUrl.pathname === '/graphql') {
+        return graphqlCommitsResponse(init, {
+          7201: [
+            graphqlCommit('redirected@example.com', 'unrelated-maintainer'),
+            graphqlCommit('redirected@example.com', null),
+          ],
+        });
       }
 
       if (
@@ -498,22 +756,196 @@ describe('contributor champions service', () => {
     expect(mockedGrantCredit).not.toHaveBeenCalled();
   });
 
+  it('sync batches GraphQL commit author lookups and bulk-writes contributors and events', async () => {
+    const pullRequests = Array.from({ length: 26 }, (_, index) => ({
+      number: 7_900 + index,
+      login: index % 2 === 0 ? 'bulk-contributor-a' : 'bulk-contributor-b',
+    }));
+    const graphqlCalls: Array<{ url: string; init: RequestInit | undefined }> = [];
+
+    mockedFetchWithBackoff.mockImplementation(async (url, init) => {
+      const parsedUrl = toUrl(url);
+      if (parsedUrl.pathname.endsWith('/search/issues')) {
+        return jsonResponse({
+          total_count: pullRequests.length,
+          items: pullRequests.map(pullRequest => ({
+            number: pullRequest.number,
+            html_url: `https://github.com/Kilo-Org/kilocode/pull/${pullRequest.number}`,
+            title: `PR ${pullRequest.number}`,
+            pull_request: { merged_at: daysAgo(2) },
+            user: {
+              login: pullRequest.login,
+              id: 999_300 + pullRequest.number,
+              type: 'User',
+              html_url: `https://github.com/${pullRequest.login}`,
+            },
+          })),
+        });
+      }
+
+      if (parsedUrl.pathname === '/graphql') {
+        graphqlCalls.push({ url: parsedUrl.toString(), init });
+        const commitsByPrNumber: Record<number, Array<ReturnType<typeof graphqlCommit>>> = {};
+        for (const { prNumber } of parseGraphqlBody(init).aliases) {
+          const pullRequest = pullRequests.find(value => value.number === prNumber);
+          if (!pullRequest) throw new Error(`Unknown PR in GraphQL query: ${prNumber}`);
+          commitsByPrNumber[prNumber] = [
+            graphqlCommit(`${pullRequest.login}@example.com`, pullRequest.login),
+          ];
+        }
+        return graphqlCommitsResponse(init, commitsByPrNumber);
+      }
+
+      throw new Error(`Unexpected GitHub request in test: ${url}`);
+    });
+
+    const { result, insertCalls } = await runWithTransactionOperationCounts(() =>
+      syncContributorChampionData()
+    );
+
+    expect(result.insertedContributionEvents).toBe(26);
+    expect(result.fetchedMergedPullRequests).toBe(26);
+    expect(result.upsertedContributors).toBe(2);
+    expect(graphqlCalls).toHaveLength(2);
+    for (const call of graphqlCalls) {
+      expect(call.url).toBe('https://api.github.com/graphql');
+      expect(call.init?.method).toBe('POST');
+    }
+    expect(
+      graphqlCalls.flatMap(call => parseGraphqlBody(call.init).aliases.map(alias => alias.prNumber))
+    ).toHaveLength(26);
+    expect(
+      mockedFetchWithBackoff.mock.calls.some(call => toUrl(call[0]).pathname.includes('/pulls/'))
+    ).toBe(false);
+
+    // One team delete, one bulk contributor upsert, one bulk event insert, and sync state.
+    expect(insertCalls).toBe(3);
+    expect(await db.select().from(contributor_champion_contributors)).toHaveLength(2);
+    expect(await db.select().from(contributor_champion_events)).toHaveLength(26);
+  });
+
+  it('sync recomputes aggregates only for contributors touched by newly inserted events', async () => {
+    const untouchedId = await insertContributor({
+      login: 'untouched-contributor',
+      allTimeContributions: 42,
+    });
+    await insertEvent({
+      contributorId: untouchedId,
+      prNumber: 7_950,
+      mergedAt: daysAgo(8),
+      login: 'untouched-contributor',
+    });
+
+    const syncedLogin = 'touched-contributor';
+    const prNumber = 7_951;
+    mockedFetchWithBackoff.mockImplementation(async (url, init) => {
+      const parsedUrl = toUrl(url);
+      if (
+        parsedUrl.pathname.endsWith('/search/issues') &&
+        parsedUrl.searchParams.get('page') === '1'
+      ) {
+        return jsonResponse({
+          total_count: 1,
+          items: [
+            {
+              number: prNumber,
+              html_url: `https://github.com/Kilo-Org/kilocode/pull/${prNumber}`,
+              title: 'Touched contribution',
+              pull_request: { merged_at: daysAgo(2) },
+              user: {
+                login: syncedLogin,
+                id: 999_400,
+                type: 'User',
+                html_url: `https://github.com/${syncedLogin}`,
+              },
+            },
+          ],
+        });
+      }
+      if (parsedUrl.pathname === '/graphql') {
+        return graphqlCommitsResponse(init, {
+          [prNumber]: [graphqlCommit('touched@example.com', syncedLogin)],
+        });
+      }
+      throw new Error(`Unexpected GitHub request in test: ${url}`);
+    });
+
+    const firstSync = await syncContributorChampionData();
+    expect(firstSync.insertedContributionEvents).toBe(1);
+
+    const untouchedAfterFirstSync = await db.query.contributor_champion_contributors.findFirst({
+      where: eq(contributor_champion_contributors.id, untouchedId),
+    });
+    expect(untouchedAfterFirstSync?.all_time_contributions).toBe(42);
+
+    await db
+      .update(contributor_champion_contributors)
+      .set({ all_time_contributions: 99 })
+      .where(eq(contributor_champion_contributors.github_login, syncedLogin));
+    // Re-read the same PR: the event conflicts, so no aggregate recomputation should run.
+    // eslint-disable-next-line drizzle/enforce-delete-with-where
+    await db.delete(contributor_champion_sync_state);
+
+    const secondSync = await syncContributorChampionData();
+    expect(secondSync.insertedContributionEvents).toBe(0);
+
+    const touchedAfterSecondSync = await db.query.contributor_champion_contributors.findFirst({
+      where: eq(contributor_champion_contributors.github_login, syncedLogin),
+    });
+    expect(touchedAfterSecondSync?.all_time_contributions).toBe(99);
+    const untouchedAfterSecondSync = await db.query.contributor_champion_contributors.findFirst({
+      where: eq(contributor_champion_contributors.id, untouchedId),
+    });
+    expect(untouchedAfterSecondSync?.all_time_contributions).toBe(42);
+  });
+
+  it('keeps the profile badge query scoped to the current user without scanning all events', async () => {
+    const user = await insertTestUser({ google_user_email: 'scoped-badge@example.com' });
+    const contributorId = await insertContributor({
+      login: 'scoped-badge-contributor',
+      allTimeContributions: 1,
+    });
+    await insertEvent({
+      contributorId,
+      prNumber: 7_960,
+      mergedAt: daysAgo(1),
+      login: 'scoped-badge-contributor',
+      email: 'scoped-badge@example.com',
+    });
+    await db.insert(contributor_champion_memberships).values({
+      contributor_id: contributorId,
+      selected_tier: 'ambassador',
+      enrolled_tier: 'ambassador',
+      enrolled_at: daysAgo(1),
+    });
+
+    const executeSpy = jest.spyOn(db, 'execute');
+    try {
+      const badge = await getContributorChampionProfileBadgeForUser({ userId: user.id });
+      expect(badge?.tier).toBe('ambassador');
+      const queryText = executeSpy.mock.calls.map(call => sqlTemplateText(call[0])).join('\n');
+      expect(queryText).not.toMatch(/DISTINCT ON/i);
+      expect(queryText).toMatch(/CROSS JOIN LATERAL/i);
+      expect(queryText).toContain('linked_kilo_user_id');
+      expect(queryText).toContain('e.contributor_id = m.contributor_id');
+      expect(queryText).toContain('m.linked_kilo_user_id IS NULL');
+    } finally {
+      executeSpy.mockRestore();
+    }
+  });
+
   it('sync keeps the email of a commit the PR author is attributed for', async () => {
     await insertTestUser({ google_user_email: 'attributed@example.com' });
 
-    mockedFetchWithBackoff.mockImplementation(async url => {
+    mockedFetchWithBackoff.mockImplementation(async (url, init) => {
       const parsedUrl = toUrl(url);
-      if (parsedUrl.pathname.endsWith('/pulls/7202/commits')) {
-        return jsonResponse([
-          {
-            author: { login: 'unrelated-maintainer' },
-            commit: { author: { email: 'redirected@example.com' } },
-          },
-          {
-            author: { login: 'attributed-committer' },
-            commit: { author: { email: 'attributed@example.com' } },
-          },
-        ]);
+      if (parsedUrl.pathname === '/graphql') {
+        return graphqlCommitsResponse(init, {
+          7202: [
+            graphqlCommit('redirected@example.com', 'unrelated-maintainer'),
+            graphqlCommit('attributed@example.com', 'attributed-committer'),
+          ],
+        });
       }
 
       if (
@@ -1108,6 +1540,47 @@ describe('contributor champions service', () => {
     expect(mockedGrantCredit).toHaveBeenCalledTimes(1);
   });
 
+  it('refreshContributorChampionCredits reopens an expired window only once', async () => {
+    const user = await insertTestUser({ google_user_email: 'refresh-once@example.com' });
+    const contributorId = await insertLinkedContributor({
+      login: 'refresh-once',
+      email: 'refresh-once@example.com',
+    });
+    const expiredAt = daysAgo(31);
+
+    await db.insert(contributor_champion_memberships).values({
+      contributor_id: contributorId,
+      enrolled_tier: 'ambassador',
+      enrolled_at: daysAgo(60),
+      credit_amount_microdollars: 50_000_000,
+      linked_kilo_user_id: user.id,
+      credits_last_granted_at: expiredAt,
+      credits_window_granted_microdollars: 50_000_000,
+    });
+
+    mockedGrantCredit.mockResolvedValue({
+      success: true,
+      message: 'ok',
+      amount_usd: 50,
+      credit_transaction_id: 'test-tx',
+    });
+
+    const first = await refreshContributorChampionCredits();
+    expect(first).toEqual({ processed: 1, granted: 1, skippedNoUser: 0, errored: 0 });
+    expect(mockedGrantCredit).toHaveBeenCalledTimes(1);
+
+    const afterFirst = await readMembership(contributorId);
+    expect(afterFirst?.credits_last_granted_at).not.toBeNull();
+    expect(new Date(afterFirst!.credits_last_granted_at!).getTime()).toBeGreaterThan(
+      new Date(expiredAt).getTime()
+    );
+    expect(afterFirst?.credits_window_granted_microdollars).toBe(50_000_000);
+
+    const second = await refreshContributorChampionCredits();
+    expect(second).toEqual({ processed: 0, granted: 0, skippedNoUser: 0, errored: 0 });
+    expect(mockedGrantCredit).toHaveBeenCalledTimes(1);
+  });
+
   it('searchKiloUsersByEmail returns matching users', async () => {
     await insertTestUser({ google_user_email: 'findme@example.com', google_user_name: 'Find Me' });
     await insertTestUser({
@@ -1123,5 +1596,48 @@ describe('contributor champions service', () => {
   it('searchKiloUsersByEmail returns empty for short queries', async () => {
     const results = await searchKiloUsersByEmail('a');
     expect(results).toHaveLength(0);
+  });
+
+  it('routes contributor champion reads through the egress fetch when GITHUB_EGRESS_ORIGIN is set', async () => {
+    process.env.GITHUB_EGRESS_ORIGIN = 'https://egress.example.test';
+    const egressFetch = jest.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
+      jsonResponse({ total_count: 0, items: [] })
+    );
+    mockCreateGitHubEgressFetch.mockReturnValue(egressFetch);
+    mockedFetchWithBackoff.mockImplementation(async (input, init, options) => {
+      if (options?.fetch === undefined) {
+        throw new Error('the direct transport must not be used');
+      }
+      return options.fetch(input, init);
+    });
+
+    await syncContributorChampionData();
+
+    expect(egressFetch).toHaveBeenCalled();
+    expect(String(egressFetch.mock.calls[0]?.[0])).toContain(
+      'https://api.github.com/search/issues'
+    );
+    expect(mockCreateGitHubEgressFetch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        egressOrigin: 'https://egress.example.test',
+        caller: 'web',
+        organizationId: KILO_ORGANIZATION_ID,
+      })
+    );
+    mockedFetchWithBackoff.mockReset();
+  });
+
+  it('keeps contributor champion reads direct while GITHUB_EGRESS_ORIGIN is unset', async () => {
+    delete process.env.GITHUB_EGRESS_ORIGIN;
+    mockedFetchWithBackoff.mockResolvedValue(jsonResponse({ total_count: 0, items: [] }));
+
+    await syncContributorChampionData();
+
+    expect(mockedFetchWithBackoff).toHaveBeenCalled();
+    for (const call of mockedFetchWithBackoff.mock.calls) {
+      expect(call[2]?.fetch).toBeUndefined();
+    }
+    expect(mockCreateGitHubEgressFetch).not.toHaveBeenCalled();
+    mockedFetchWithBackoff.mockReset();
   });
 });

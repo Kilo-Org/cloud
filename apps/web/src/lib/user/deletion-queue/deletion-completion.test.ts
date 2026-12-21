@@ -1,11 +1,18 @@
-import { and, eq, inArray } from 'drizzle-orm';
-import { user_deletion_requests, user_deletion_steps } from '@kilocode/db/schema';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import {
+  user_deletion_activity,
+  user_deletion_audit_events,
+  user_deletion_requests,
+  user_deletion_steps,
+} from '@kilocode/db/schema';
+import {
+  UserDeletionAuditEventType,
   UserDeletionRequestStatus,
   UserDeletionStepKey,
   UserDeletionStepStatus,
 } from '@kilocode/db/schema-types';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
+import { USER_DELETION_CATALOG_VERSION } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import { catalogForVersion, teardownStepKeys } from '@/lib/user/deletion-queue/deletion-catalog';
 import {
   advanceDeletionGates,
@@ -40,6 +47,35 @@ describe('deletion completion gates', () => {
     await setStepsStatus(
       requestId,
       catalogForVersion(2)
+        .map(entry => entry.stepKey)
+        .filter(key => key !== UserDeletionStepKey.PylonContact),
+      { status: UserDeletionStepStatus.NotApplicable }
+    );
+    const claimToken = crypto.randomUUID();
+    await setStepsStatus(requestId, [UserDeletionStepKey.PylonContact], {
+      status: UserDeletionStepStatus.Running,
+      claim_token: claimToken,
+      claimed_until: new Date(Date.now() + 60_000).toISOString(),
+    });
+
+    const persisted = await persistHandlerOutcome({
+      requestId,
+      stepKey: UserDeletionStepKey.PylonContact,
+      claimToken,
+      outcome: { kind: 'not_applicable' },
+    });
+
+    expect(persisted.kind).toBe('applied');
+    const request = await loadRequest(requestId);
+    expect(request?.status).toBe(UserDeletionRequestStatus.Completed);
+  });
+
+  it('completes a current-catalog request after Iterable and every catalog task is persisted', async () => {
+    const requestId = await enqueueEmailOnly(USER_DELETION_CATALOG_VERSION);
+    await setRequestStatus(requestId, UserDeletionRequestStatus.Finalizing);
+    await setStepsStatus(
+      requestId,
+      catalogForVersion(USER_DELETION_CATALOG_VERSION)
         .map(entry => entry.stepKey)
         .filter(key => key !== UserDeletionStepKey.PylonContact),
       { status: UserDeletionStepStatus.NotApplicable }
@@ -185,6 +221,56 @@ describe('deletion completion gates', () => {
     expect(request?.target_email).toBeTruthy();
   });
 
+  it('advances and completes both gates in a single transaction', async () => {
+    const requestId = await enqueueEmailOnly();
+    await setRequestStatus(requestId, UserDeletionRequestStatus.InProgress);
+    await setStepsStatus(
+      requestId,
+      catalogForVersion(2).map(entry => entry.stepKey),
+      { status: UserDeletionStepStatus.Succeeded }
+    );
+
+    const transactionSpy = jest.spyOn(db, 'transaction');
+    try {
+      await advanceDeletionGates(requestId);
+      expect(transactionSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      transactionSpy.mockRestore();
+    }
+
+    const request = await loadRequest(requestId);
+    expect(request?.status).toBe(UserDeletionRequestStatus.Completed);
+    expect(request?.target_email).toBeNull();
+
+    const [auditTiming] = await db
+      .select({
+        ordered: sql<boolean>`
+          max(${user_deletion_audit_events.created_at}) FILTER (
+            WHERE ${user_deletion_audit_events.event_type} = ${UserDeletionAuditEventType.Completed}
+          ) > max(${user_deletion_audit_events.created_at}) FILTER (
+            WHERE ${user_deletion_audit_events.event_type} = ${UserDeletionAuditEventType.ReadyForCustomerReply}
+          )
+        `,
+      })
+      .from(user_deletion_audit_events)
+      .where(eq(user_deletion_audit_events.request_id, requestId));
+    expect(auditTiming?.ordered).toBe(true);
+
+    const [activityTiming] = await db
+      .select({
+        ordered: sql<boolean>`
+          max(${user_deletion_activity.created_at}) FILTER (
+            WHERE ${user_deletion_activity.event_type} = 'completed'
+          ) > max(${user_deletion_activity.created_at}) FILTER (
+            WHERE ${user_deletion_activity.event_type} = 'finalizing'
+          )
+        `,
+      })
+      .from(user_deletion_activity)
+      .where(eq(user_deletion_activity.request_id, requestId));
+    expect(activityTiming?.ordered).toBe(true);
+  });
+
   it('recovers a stuck finalizing request via the unclaimable sweep', async () => {
     const requestId = await enqueueEmailOnly();
     await setRequestStatus(requestId, UserDeletionRequestStatus.Finalizing);
@@ -214,7 +300,7 @@ describe('deletion completion gates', () => {
   });
 });
 
-async function enqueueEmailOnly(): Promise<string> {
+async function enqueueEmailOnly(catalogVersion = 2): Promise<string> {
   const admin = await insertTestUser({ is_admin: true });
   const user = await insertTestUser({
     google_user_email: `email-only-${crypto.randomUUID()}@example.com`,
@@ -222,6 +308,7 @@ async function enqueueEmailOnly(): Promise<string> {
   const [result] = await enqueueUserDeletionTargets({
     actor: { kiloUserId: admin.id },
     targets: [{ email: user.google_user_email }],
+    catalogVersion,
   });
   expect(result.status).toBe('enqueued');
   if (result.status !== 'enqueued') throw new Error('expected enqueued');

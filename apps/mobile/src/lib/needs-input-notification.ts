@@ -23,12 +23,11 @@
  * and the iOS interruption level from the same content field, so there is no
  * `Platform.OS` branch and no `.ios.`/`.android.` split.
  *
- * `planNeedsInputNotifications` is pure. `previous` is the caller's notified
- * set — the rows whose notification is currently posted — so a re-plan (on a
- * rows change or a route change) can tell a row that just raised from one that
- * was already raised, never re-posts a notification that is already on screen,
- * and still knows what to dismiss after a plan that publishes nothing. The
- * caller carries it forward as `previous - dismiss + publish`.
+ * `planNeedsInputNotifications` is pure. A re-plan (on a rows change or a route
+ * change) can tell a row that just raised from one already raised: an unchanged
+ * raise is not published again, and a raise whose shape changed is re-published
+ * in place under the same per-session identifier, not stacked as a second
+ * notification.
  */
 
 import * as Notifications from 'expo-notifications';
@@ -36,10 +35,10 @@ import { type AppState } from 'react-native';
 
 import {
   androidChannelIdForPushData,
-  genericPushContentForPushData,
   needsInputCategoryId,
   type PushData,
 } from '@kilocode/notifications';
+import { genericPushContentForPushData } from '@kilocode/notifications/i18n';
 
 import { type CachedActiveSession, isAttentionStatus } from '@/lib/active-sessions-live';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
@@ -47,6 +46,14 @@ import { postedRaiseChanged } from '@/lib/notification-raise';
 import { sessionDisplayTitle } from '@/lib/session-display-title';
 import { captureTelemetry } from '@/lib/telemetry/error-sink';
 import { getLanguageSnapshot, i18n } from '@/i18n';
+
+import {
+  clearPostedNeedsInputNotification,
+  markNeedsInputPosted,
+  needsInputSessionOfIdentifier,
+  notificationIdentifierForSession,
+  retireNeedsInputReplyResult,
+} from './needs-input-presentation';
 
 /** The two raise kinds a cached row can be in. */
 type NeedsInputAttentionKind = 'question' | 'permission';
@@ -142,43 +149,6 @@ export type NeedsInputPlanInput = {
    */
   previews?: NotificationPreviews;
 };
-
-/** The identifier a session's needs-input notification is posted and replaced under. */
-export function notificationIdentifierForSession(kiloSessionId: string): string {
-  return `needs-input:${kiloSessionId}`;
-}
-
-const IDENTIFIER_PREFIX = 'needs-input:';
-
-/**
- * True when a notification request identifier belongs to the app's own
- * needs-input post. The foreground handler reads it so it can suppress the
- * server's attention push without suppressing the app's own notification,
- * which carries the same parsed payload (both must dispatch the same actions).
- */
-export function isAppOwnedNeedsInputNotification(identifier: string | null | undefined): boolean {
-  return (identifier ?? '').startsWith(IDENTIFIER_PREFIX);
-}
-
-// The sessions whose app-owned needs-input notification is currently posted.
-// In-memory like the mount's notified set: a fresh process posts nothing until
-// the cached rows raise again, so a restart can only under-report (a duplicate
-// server push may show once), never suppress a raise that has no notification.
-const postedSessions = new Set<string>();
-
-/**
- * Whether the app's own needs-input notification for this session is currently
- * on screen. Read by the foreground handler to suppress the server's attention
- * push — the app's notification is already the presentation.
- */
-export function isNeedsInputNotificationPosted(kiloSessionId: string): boolean {
-  return postedSessions.has(kiloSessionId);
-}
-
-/** Drop the posted marker once the raise's presentation is gone (result or dismissal). */
-export function clearPostedNeedsInputNotification(kiloSessionId: string): void {
-  postedSessions.delete(kiloSessionId);
-}
 
 /** The raise kind, or null when the row is not waiting for input. */
 function attentionKindFor(status: string | null | undefined): NeedsInputAttentionKind | null {
@@ -307,13 +277,6 @@ export function planNeedsInputNotifications({
       const notifiedRow = alreadyNotified.has(sessionId)
         ? previous.find(previousRow => previousRow.sessionId === sessionId)
         : undefined;
-      // An already-notified raise is still waiting under its standing
-      // notification. Re-publish in place only when the shape the notification
-      // carries changed: the kind moved, the associated PR appeared or changed,
-      // or the preview choice did. A raise posted before the PR link reached the
-      // cache would otherwise never offer Open PR, a kind flip would keep
-      // offering the wrong controls, and a preference change would wait for the
-      // raise's next status change to reach the notification.
       if (shouldPublishForSession({ appState, pathname, sessionId })) {
         const candidate = toNotificationRow(row, kind, copyPreviews);
         if (needsRepublish(notifiedRow, candidate)) {
@@ -322,10 +285,6 @@ export function planNeedsInputNotifications({
       }
     }
   }
-  // A post whose session is already in `previous` replaces the notification on
-  // screen, so it must update it quietly (see `updates`). A session this plan
-  // dismisses is not one of those: the dismissal runs before the first post, so
-  // the notification the post creates is new and must alert like any first post.
   const dismissed = new Set(dismiss);
   const updates = publish
     .filter(
@@ -345,7 +304,9 @@ export function planNeedsInputNotifications({
  * choice, or, under `full` previews, the title the notification displays. The
  * title is compared only where it is shown: a raise that first posted while the
  * backend default title was still in place keeps that fallback until something
- * else re-publishes it, unless the title counts here.
+ * else re-publishes it, unless the title counts here. Without these checks, a
+ * raise posted before the PR link reached the cache would never offer Open PR,
+ * and a kind flip would keep offering the wrong controls.
  */
 function needsRepublish(
   notifiedRow: NeedsInputNotificationRow | undefined,
@@ -375,12 +336,6 @@ function pushDataForRow(
   };
 }
 
-/**
- * The copy an app-owned post carries. It follows the user's preview choice the
- * way the server's attention push does, because both carriers land on one OS
- * notification: only `full` puts the session title in the notification, and
- * `generic` uses the shared generic copy the push sends in the same mode.
- */
 function notificationContentForRow(row: NeedsInputNotificationRow) {
   if (row.previews === 'full') {
     return { title: row.title, body: i18n.t('agentChat.questionCard.title') };
@@ -398,6 +353,10 @@ function reportFailure(operation: 'publish' | 'dismiss', error: unknown): void {
     },
   });
 }
+
+const reportDismissFailure = (error: unknown): void => {
+  reportFailure('dismiss', error);
+};
 
 /**
  * Whether the OS lets the app post a notification now. The user can turn
@@ -422,11 +381,12 @@ async function canPostNotifications(): Promise<boolean> {
  * reached the OS, so the caller does not remember a raise that never appeared.
  *
  * `replacesPosted` marks a post that replaces a notification already on screen
- * (the plan's `updates`). It carries `sound: false`, and
- * `ExpoNotificationBuilder.applySoundsAndVibrations` then builds it silent —
- * which suppresses Android 8+'s channel sound too, since Android replays the
- * channel's sound on every `notify` of an existing notification. iOS reads the
- * same field and stays quiet as well.
+ * (the plan's `updates`). Such a post must update it quietly in every dimension
+ * the app controls, so it carries `sound: false` and drops the time-sensitive
+ * interruption level. `ExpoNotificationBuilder.applySoundsAndVibrations` then
+ * builds it silent — which suppresses Android 8+'s channel sound too, since
+ * Android replays the channel's sound on every `notify` of an existing
+ * notification. iOS reads the same field and stays quiet as well.
  */
 async function publishRow(
   row: NeedsInputNotificationRow,
@@ -434,6 +394,9 @@ async function publishRow(
 ): Promise<boolean> {
   const data = pushDataForRow(row);
   const content = notificationContentForRow(row);
+  // A reply's result left under a push's identifier belongs to the raise this
+  // post replaces, so it goes before the new raise is shown beside it.
+  await retireNeedsInputReplyResult(row.sessionId, reportDismissFailure);
   try {
     await Notifications.scheduleNotificationAsync({
       identifier: notificationIdentifierForSession(row.sessionId),
@@ -442,14 +405,13 @@ async function publishRow(
         body: content.body,
         data,
         categoryIdentifier: needsInputCategoryId({ kind: row.kind, hasPr: row.prUrl !== null }),
-        interruptionLevel: 'timeSensitive',
-        ...(replacesPosted ? { sound: false } : {}),
+        ...(replacesPosted ? { sound: false } : { interruptionLevel: 'timeSensitive' as const }),
       },
       // A channel-aware trigger delivers immediately on both platforms: Android
       // routes to the shared attention channel, iOS reads it as a null trigger.
       trigger: { channelId: androidChannelIdForPushData(data) },
     });
-    postedSessions.add(row.sessionId);
+    markNeedsInputPosted(row.sessionId);
     return true;
   } catch (error) {
     reportFailure('publish', error);
@@ -460,8 +422,10 @@ async function publishRow(
 async function dismissIdentifier(identifier: string): Promise<boolean> {
   try {
     await Notifications.dismissNotificationAsync(identifier);
-    if (identifier.startsWith(IDENTIFIER_PREFIX)) {
-      postedSessions.delete(identifier.slice(IDENTIFIER_PREFIX.length));
+    const postedSession = needsInputSessionOfIdentifier(identifier);
+    if (postedSession !== null) {
+      clearPostedNeedsInputNotification(postedSession);
+      await retireNeedsInputReplyResult(postedSession, reportDismissFailure);
     }
     return true;
   } catch (error) {

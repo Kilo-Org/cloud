@@ -131,7 +131,6 @@ describe('analysis lifecycle push emit wiring', () => {
       expect.objectContaining({ id: 'user-1' }),
       'nextauth-secret',
       'development',
-      undefined,
       'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
     );
     expect(extractSandboxAnalysis).toHaveBeenCalledWith(
@@ -144,6 +143,130 @@ describe('analysis lifecycle push emit wiring', () => {
       findingId: FINDING_ID,
       event: 'analysis_completed',
     });
+  });
+
+  it('defers the lifecycle push via waitUntil when a context is provided', async () => {
+    vi.mocked(getSecurityFindingById).mockResolvedValue({
+      id: FINDING_ID,
+      session_id: 'agent-123',
+      cli_session_id: 'ses-123',
+      ignored_reason: null,
+      analysis_status: 'running',
+      analysis: { triggeredByUserId: 'user-1' },
+      owned_by_organization_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    } as never);
+    vi.mocked(getActiveAnalysisAttemptToken).mockResolvedValue(ATTEMPT_TOKEN);
+    vi.mocked(getAnalysisActorById).mockResolvedValue({
+      id: 'user-1',
+      email: 'user@example.com',
+      name: 'User',
+      is_admin: false,
+    } as never);
+    vi.mocked(generateTriageToken).mockResolvedValue('api-token');
+    vi.mocked(extractSandboxAnalysis).mockResolvedValue({
+      isExploitable: false,
+      extractionStatus: 'succeeded',
+      exploitabilityReasoning: 'No reachable usage',
+      usageLocations: [],
+      suggestedFix: 'Upgrade package',
+      suggestedAction: 'dismiss',
+      summary: 'Not exploitable.',
+      rawMarkdown: '# Completed analysis',
+      analysisAt: '2026-01-01T00:00:00.000Z',
+    } as never);
+    vi.mocked(maybeAutoDismissCompletedAnalysis).mockResolvedValue(undefined);
+    vi.mocked(maybeAdmitAutoRemediationForCompletedAnalysis).mockResolvedValue({
+      admitted: false,
+      reason: 'monitor_required',
+    } as never);
+    vi.mocked(trackSecurityAnalysisCompleted).mockResolvedValue(undefined);
+    let releasePush!: () => void;
+    const pushGate = new Promise<void>(resolve => {
+      releasePush = resolve;
+    });
+    let pushResolved = false;
+    vi.mocked(dispatchSecurityLifecycleEventForFinding).mockImplementation(async () => {
+      await pushGate;
+      pushResolved = true;
+    });
+    const waitUntil = vi.fn();
+    const ctx = { waitUntil } as unknown as ExecutionContext;
+    const releaseTimer = setTimeout(releasePush, 0);
+
+    try {
+      await expect(
+        finalizeCompletedAnalysisCallbackFromEnv({
+          env,
+          findingId: FINDING_ID,
+          attemptToken: ATTEMPT_TOKEN,
+          payload: {
+            sessionId: 'session-123',
+            cloudAgentSessionId: 'agent-123',
+            executionId: 'exec-123',
+            status: 'completed',
+            lastAssistantMessageText: '# Completed analysis',
+          },
+          ctx,
+        })
+      ).resolves.toEqual({ status: 'completed-finalized' });
+      clearTimeout(releaseTimer);
+      expect(pushResolved).toBe(false);
+      expect(waitUntil).toHaveBeenCalledTimes(4);
+
+      releasePush();
+      await Promise.all(waitUntil.mock.calls.map(([task]) => task));
+      expect(pushResolved).toBe(true);
+      expect(dispatchSecurityLifecycleEventForFinding).toHaveBeenCalledWith({
+        env,
+        db,
+        findingId: FINDING_ID,
+        event: 'analysis_completed',
+        ctx,
+      });
+    } finally {
+      clearTimeout(releaseTimer);
+      releasePush();
+    }
+  });
+
+  it('catches deferred lifecycle push failures inside waitUntil tasks', async () => {
+    vi.mocked(getSecurityFindingById).mockResolvedValue({
+      id: FINDING_ID,
+      session_id: 'agent-123',
+      cli_session_id: null,
+      ignored_reason: null,
+      analysis_status: 'running',
+    } as never);
+    vi.mocked(getActiveAnalysisAttemptToken).mockResolvedValue(ATTEMPT_TOKEN);
+    vi.mocked(dispatchSecurityLifecycleEventForFinding).mockRejectedValue(new Error('push failed'));
+    const waitUntil = vi.fn();
+    const ctx = { waitUntil } as unknown as ExecutionContext;
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let tasks: Promise<void>[] = [];
+
+    try {
+      await expect(
+        finalizeFailedAnalysisCallbackFromEnv({
+          env,
+          findingId: FINDING_ID,
+          attemptToken: ATTEMPT_TOKEN,
+          payload: {
+            sessionId: 'session-123',
+            cloudAgentSessionId: 'agent-123',
+            executionId: 'exec-123',
+            status: 'failed',
+            errorMessage: 'upstream 503',
+          },
+          ctx,
+        })
+      ).resolves.toEqual({ status: 'failed-finalized' });
+      tasks = waitUntil.mock.calls.map(([task]) => task);
+      await expect(Promise.all(tasks)).resolves.toEqual([undefined]);
+    } finally {
+      errorSpy.mockRestore();
+    }
+
+    expect(tasks).toHaveLength(1);
   });
 
   it('emits analysis_failed when a completed callback result text is missing', async () => {

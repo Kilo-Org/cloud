@@ -4,7 +4,7 @@ import {
   ENKRYPT_RULE_RISK_CATEGORIES,
   ENKRYPT_RULE_SEVERITIES,
 } from '@kilocode/db/schema-types';
-import { guardrailSettings } from './report';
+import { EnkryptGuardrailReportSchema, guardrailSettings } from './report';
 
 describe('guardrailSettings', () => {
   it('reports each detector and its action, with only the size of authored text', () => {
@@ -12,7 +12,12 @@ describe('guardrailSettings', () => {
       status: 'ready',
       detectors: {
         injection_attack: { enabled: true, need_explanation: false },
-        pii: { enabled: true, entities: ['pii', 'secrets'] },
+        pii: {
+          enabled: true,
+          entities: [],
+          groups: ['personal_info', 'contact_info', 'api_key', 'credentials'],
+          exclude: ['password'],
+        },
         keyword_detector: { enabled: true, banned_keywords: ['Project Phoenix', 'Hydra'] },
         topic_detector: { enabled: true, topic: ['mergers'] },
         policy_violation: {
@@ -29,7 +34,11 @@ describe('guardrailSettings', () => {
       status: 'ready',
       detectors: [
         { detector: 'injection_attack', action: 'block' },
-        { detector: 'pii', action: 'log', pii_entities: ['pii', 'secrets'] },
+        {
+          detector: 'pii',
+          action: 'log',
+          pii_groups: ['personal_info', 'contact_info', 'api_key', 'credentials'],
+        },
         { detector: 'keyword_detector', action: 'block', banned_keyword_count: 2 },
         { detector: 'topic_detector', action: 'log', topic_count: 1 },
         { detector: 'policy_violation', action: 'block', policy_format: 'text' },
@@ -82,5 +91,50 @@ describe('guardrailSettings', () => {
       status: 'invalid',
       detectors: [],
     });
+  });
+});
+
+describe('EnkryptGuardrailReportSchema', () => {
+  const scan = {
+    scan: 'blocking',
+    part: 'conversation',
+    detectors_enabled: ['injection_attack'],
+    detectors_blocking: ['injection_attack'],
+    verdict_cache: 'hit',
+    total_characters: 100,
+    cached_characters: 60,
+    total_segments: 2,
+    cached_segments: 1,
+    omitted_attachments: 0,
+    scanned_characters: 40,
+    decision: 'allowed',
+    error: null,
+    detectors_fired: [],
+    attempts: 1,
+    credits_cost: 1,
+    latency_ms: 10,
+    chunks: 1,
+    verdict_cache_write: 'skipped',
+  };
+
+  function report(scanFields: Record<string, unknown>) {
+    return {
+      settings: null,
+      verdict: 'allow',
+      unavailable_reason: null,
+      added_latency_ms: 10,
+      scans: [{ ...scan, ...scanFields }],
+    };
+  }
+
+  it('parses a scan with unit counts', () => {
+    const parsed = EnkryptGuardrailReportSchema.parse(report({ total_units: 3, cached_units: 2 }));
+    expect(parsed.scans[0]).toMatchObject({ total_units: 3, cached_units: 2 });
+  });
+
+  it('parses a scan written before units were counted', () => {
+    const parsed = EnkryptGuardrailReportSchema.parse(report({}));
+    expect(parsed.scans[0]).not.toHaveProperty('total_units');
+    expect(parsed.scans[0]).not.toHaveProperty('cached_units');
   });
 });

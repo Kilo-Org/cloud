@@ -1,3 +1,5 @@
+import type { OrganizationDataRegion } from '@kilocode/db/schema-types';
+
 export type ModelRow = {
   modelId: string;
   modelName: string;
@@ -6,8 +8,6 @@ export type ModelRow = {
   sourceIndex: number;
   unavailableReason?: string;
 };
-
-export type PolicyPillVariant = 'trains' | 'retainsPrompts';
 
 export type ProviderRow = {
   providerSlug: string;
@@ -26,25 +26,31 @@ export type ProviderRow = {
 export type OfferingPricing = {
   promptPrice: string;
   completionPrice: string;
-  /** List price, set only when Kilo's custom pricing bills less than it. */
-  originalPromptPrice?: string;
-  originalCompletionPrice?: string;
 };
 
 export type ProviderOffering = OfferingPricing & {
+  openRouterRequired: boolean;
   providerSlug: string;
   providerDisplayName: string;
   providerIconUrl: string | null;
   trains: boolean;
   retainsPrompts: boolean;
+  safetyRetention: boolean;
   byokOnly?: boolean;
+  /** Why the offering is BYOK only, when the provider itself is not (see `IsKiloByokOnlyOffering`). */
+  byokOnlyDescription?: string;
+  /** The regions where inference can be pinned for this model and provider. */
+  inferenceRegions: OrganizationDataRegion[];
 };
 
 export type ProviderModelRow = OfferingPricing & {
+  openRouterRequired: boolean;
+  inferenceRegions: OrganizationDataRegion[];
   modelId: string;
   modelName: string;
   preferredIndex: number | undefined;
   sourceIndex: number;
   trains: boolean;
   retainsPrompts: boolean;
+  safetyRetention: boolean;
 };

@@ -3,13 +3,7 @@ import { organization_seats_purchases } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { and, desc, eq } from 'drizzle-orm';
 
-/**
- * Returns the most recently created seat purchase for an organization.
- *
- * organization_seats_purchases is append-only: every subscription event
- * (creation, renewal, cancellation) inserts a new row.  The most recently
- * created row therefore always reflects the current subscription state.
- */
+/** The append-only seat purchase table's latest row is the current subscription state. */
 export async function getMostRecentSeatPurchase(
   organizationId: Organization['id'],
   fromDb: typeof db = db
@@ -24,11 +18,15 @@ export async function getMostRecentSeatPurchase(
   return purchase || null;
 }
 
-/** Returns the most recently ended seat purchase by period end. Used for resubscribe flow. */
+/**
+ * Returns the most recently ended seat purchase by period end. Used for resubscribe flow.
+ * Like its sibling, it reads through the client the caller passes.
+ */
 export async function getMostRecentEndedSeatPurchase(
-  organizationId: Organization['id']
+  organizationId: Organization['id'],
+  fromDb: typeof db = db
 ): Promise<OrganizationSeatsPurchase | null> {
-  const [purchase] = await db
+  const [purchase] = await fromDb
     .select()
     .from(organization_seats_purchases)
     .where(

@@ -27,7 +27,11 @@ export function deriveAttachmentService(createdOnPlatform?: string): AttachmentS
 }
 
 function sanitizeLocalPathSegment(value: string): string {
-  return value.replace(/[^a-zA-Z0-9-_]/g, '-');
+  const sanitized = value.replace(/[^a-zA-Z0-9-_]/g, '-');
+  if (sanitized.length === 0) {
+    throw new Error('Invalid attachment path segment');
+  }
+  return sanitized;
 }
 
 function validateAttachments(attachments: Attachments): void {

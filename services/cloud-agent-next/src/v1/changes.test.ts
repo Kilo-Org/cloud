@@ -1,0 +1,388 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { WorkspaceSpecRecord } from '../control-plane/sandbox/workspace-spec.js';
+import type { Env } from '../types.js';
+import type { V1Auth } from './auth.js';
+import { readChangeFile, readChangesCapture } from './changes.js';
+import { parseQuery, V1Failure } from './errors.js';
+import { changesFileQuerySchema } from './schemas.js';
+import type { V1WorkspaceControl } from './workspace-peer.js';
+
+const mocks = vi.hoisted(() => ({
+  listWorkspaceChats: vi.fn(),
+  getSandboxSessionStub: vi.fn(),
+}));
+
+vi.mock('./workspaces.js', () => ({ listWorkspaceChats: mocks.listWorkspaceChats }));
+vi.mock('../sandbox-session/session-stub.js', () => ({
+  getSandboxSessionStub: mocks.getSandboxSessionStub,
+}));
+
+type ChangesControl = Pick<V1WorkspaceControl, 'getSavedWorktreeChanges' | 'getSavedWorktreeFile'>;
+
+const worktreeId = 'worktree_00000000-0000-4000-8000-000000000001';
+const repositoryWorkspace = { spec: { mode: 'repository' } } as WorkspaceSpecRecord;
+const blankWorkspace = { spec: { mode: 'blank' } } as WorkspaceSpecRecord;
+const env = {} as Env;
+const auth = { principal: { userId: 'user_test' } } as V1Auth;
+
+/** A saved capture whose files carry their own revisions, as the wrapper writes them. */
+const snapshot = {
+  schemaVersion: 2,
+  capturedAt: '2026-12-10T00:00:00.000Z',
+  revision: 101,
+  comparison: { baseRef: 'main', mergeBase: 'a'.repeat(40), head: 'b'.repeat(40) },
+  files: [
+    {
+      path: 'src/a.ts',
+      scope: 'uncommitted',
+      status: 'modified',
+      additions: 2,
+      deletions: 1,
+      tracked: true,
+      binary: false,
+      countsComplete: true,
+      revision: 9,
+    },
+    {
+      path: 'src/b.ts',
+      status: 'added',
+      additions: 3,
+      deletions: 0,
+      tracked: false,
+      binary: false,
+      countsComplete: true,
+      revision: 101,
+    },
+  ],
+  truncated: true,
+};
+
+function controlStub(overrides: { changes?: unknown; file?: unknown } = {}): {
+  getSavedWorktreeChanges: ReturnType<typeof vi.fn<ChangesControl['getSavedWorktreeChanges']>>;
+  getSavedWorktreeFile: ReturnType<typeof vi.fn<ChangesControl['getSavedWorktreeFile']>>;
+} {
+  return {
+    getSavedWorktreeChanges: vi.fn<ChangesControl['getSavedWorktreeChanges']>(
+      async (_worktreeId: string) =>
+        (overrides.changes ?? { snapshot: null }) as Awaited<
+          ReturnType<ChangesControl['getSavedWorktreeChanges']>
+        >
+    ),
+    getSavedWorktreeFile: vi.fn<ChangesControl['getSavedWorktreeFile']>(
+      async (_worktreeId: string, _query: unknown) =>
+        overrides.file as Awaited<ReturnType<ChangesControl['getSavedWorktreeFile']>>
+    ),
+  };
+}
+
+async function failure(promise: Promise<unknown>): Promise<V1Failure> {
+  try {
+    await promise;
+  } catch (error) {
+    if (error instanceof V1Failure) return error;
+    throw error;
+  }
+  throw new Error('Expected a refusal');
+}
+
+beforeEach(() => {
+  vi.restoreAllMocks();
+  mocks.listWorkspaceChats.mockReset().mockResolvedValue([]);
+  mocks.getSandboxSessionStub.mockReset();
+});
+
+describe('the passive change capture', () => {
+  it('lists each changed file with its own scope and revision, and no bytes or patches', async () => {
+    const control = controlStub({ changes: { snapshot } });
+
+    await expect(
+      readChangesCapture(env, auth, control, worktreeId, repositoryWorkspace)
+    ).resolves.toEqual({
+      revision: 101,
+      files: [
+        { path: 'src/a.ts', scope: 'uncommitted', revision: 9 },
+        { path: 'src/b.ts', revision: 101 },
+      ],
+      truncated: true,
+    });
+    expect(control.getSavedWorktreeChanges).toHaveBeenCalledExactlyOnceWith(worktreeId);
+    expect(control.getSavedWorktreeFile).not.toHaveBeenCalled();
+    expect(mocks.listWorkspaceChats).not.toHaveBeenCalled();
+    expect(mocks.getSandboxSessionStub).not.toHaveBeenCalled();
+  });
+
+  it('answers not captured when the owning object has no capture', async () => {
+    const control = controlStub();
+
+    await expect(
+      readChangesCapture(env, auth, control, worktreeId, repositoryWorkspace)
+    ).rejects.toMatchObject({
+      status: 409,
+      code: 'changes_not_captured',
+      options: { retryable: true },
+    });
+  });
+
+  it('keeps a Durable Object failure as a retryable 5xx, not as not captured', async () => {
+    const control = controlStub();
+    control.getSavedWorktreeChanges.mockRejectedValue(new Error('DO unavailable'));
+
+    await expect(
+      readChangesCapture(env, auth, control, worktreeId, repositoryWorkspace)
+    ).rejects.toMatchObject({
+      status: 503,
+      code: 'changes_unavailable',
+      options: { retryable: true, retryAfterSeconds: 2 },
+    });
+  });
+
+  it('refuses a blank sandbox without asking any Durable Object', async () => {
+    const control = controlStub();
+    const error = await failure(readChangesCapture(env, auth, control, worktreeId, blankWorkspace));
+    expect(error).toMatchObject({ status: 400, code: 'sandbox_has_no_repository' });
+    expect(await error.response().json()).toMatchObject({
+      error: { code: 'sandbox_has_no_repository', retryable: false },
+    });
+    expect(control.getSavedWorktreeChanges).not.toHaveBeenCalled();
+    expect(control.getSavedWorktreeFile).not.toHaveBeenCalled();
+  });
+});
+
+describe('the captured change file read', () => {
+  const file = {
+    schemaVersion: 1,
+    revision: 9,
+    path: 'src/a.ts',
+    scope: 'uncommitted',
+    diff: { status: 'available', patch: '@@ -1 +1 @@' },
+    content: { status: 'available', source: 'current', text: 'export const a = 1;\n' },
+  };
+  const result = {
+    status: 'available',
+    file,
+    capturedAt: snapshot.capturedAt,
+    comparison: snapshot.comparison,
+  };
+
+  it('selects the bytes and ETag of the exact (path, scope, file revision) tuple', async () => {
+    const control = controlStub({ file: result });
+
+    const response = await readChangeFile(env, auth, control, worktreeId, repositoryWorkspace, {
+      path: 'src/a.ts',
+      scope: 'uncommitted',
+      revision: 9,
+    });
+
+    expect(control.getSavedWorktreeFile).toHaveBeenCalledExactlyOnceWith(worktreeId, {
+      path: 'src/a.ts',
+      scope: 'uncommitted',
+      expectedRevision: 9,
+    });
+    expect(control.getSavedWorktreeChanges).not.toHaveBeenCalled();
+    expect(mocks.listWorkspaceChats).not.toHaveBeenCalled();
+    expect(mocks.getSandboxSessionStub).not.toHaveBeenCalled();
+    expect(response.status).toBe(200);
+    expect(response.headers.get('etag')).toBe('"9"');
+    expect(await response.text()).toBe('export const a = 1;\n');
+  });
+
+  it('answers a stale tuple with 409 revision_mismatch and the current revision', async () => {
+    const control = controlStub({ file: { status: 'stale', currentRevision: 12 } });
+
+    const error = await failure(
+      readChangeFile(env, auth, control, worktreeId, repositoryWorkspace, {
+        path: 'src/a.ts',
+        scope: 'uncommitted',
+        revision: 4,
+      })
+    );
+    expect(error).toMatchObject({
+      status: 409,
+      code: 'revision_mismatch',
+      options: { details: { currentRevision: 12 } },
+    });
+  });
+
+  it('answers a path outside the capture as not found and a missing capture as retryable', async () => {
+    const missing = controlStub({
+      file: { status: 'no_longer_listed', currentRevision: 101 },
+    });
+    await expect(
+      readChangeFile(env, auth, missing, worktreeId, repositoryWorkspace, {
+        path: 'src/gone.ts',
+        revision: 101,
+      })
+    ).rejects.toMatchObject({ status: 404, code: 'not_found' });
+    const [calledWorktree, query] = missing.getSavedWorktreeFile.mock.calls[0] ?? [];
+    expect(calledWorktree).toBe(worktreeId);
+    expect(query).toEqual({ path: 'src/gone.ts', expectedRevision: 101 });
+    expect(Object.keys(query ?? {})).not.toContain('scope');
+
+    const uncaptured = controlStub({ file: { status: 'not_captured' } });
+    await expect(
+      readChangeFile(env, auth, uncaptured, worktreeId, repositoryWorkspace, {
+        path: 'src/a.ts',
+        revision: 101,
+      })
+    ).rejects.toMatchObject({ status: 409, code: 'changes_not_captured' });
+  });
+
+  it('keeps a Durable Object file read failure as a retryable 503, not as not captured', async () => {
+    const control = controlStub();
+    control.getSavedWorktreeFile.mockRejectedValue(new Error('DO unavailable'));
+
+    await expect(
+      readChangeFile(env, auth, control, worktreeId, repositoryWorkspace, {
+        path: 'src/a.ts',
+        revision: 9,
+      })
+    ).rejects.toMatchObject({
+      status: 503,
+      code: 'changes_unavailable',
+      options: { retryable: true, retryAfterSeconds: 2 },
+    });
+    expect(control.getSavedWorktreeChanges).not.toHaveBeenCalled();
+  });
+
+  it('passes a scope that differs from the stored file through to the capture', async () => {
+    const control = controlStub({
+      file: { status: 'no_longer_listed', currentRevision: 101 },
+    });
+
+    // The stored file is uncommitted. A differing scope is passed through unchanged, so the
+    // capture identity does not match and the route reports the file as outside the capture.
+    await expect(
+      readChangeFile(env, auth, control, worktreeId, repositoryWorkspace, {
+        path: 'src/a.ts',
+        scope: 'against-base-branch',
+        revision: 9,
+      })
+    ).rejects.toMatchObject({ status: 404, code: 'not_found' });
+    expect(control.getSavedWorktreeFile).toHaveBeenCalledExactlyOnceWith(worktreeId, {
+      path: 'src/a.ts',
+      scope: 'against-base-branch',
+      expectedRevision: 9,
+    });
+  });
+});
+
+describe('the legacy session capture fallback', () => {
+  const fileResult = {
+    status: 'available',
+    file: {
+      schemaVersion: 1,
+      revision: 9,
+      path: 'src/a.ts',
+      scope: 'uncommitted',
+      diff: { status: 'available', patch: '@@ -1 +1 @@' },
+      content: { status: 'available', source: 'current', text: 'export const a = 1;\n' },
+    },
+    capturedAt: snapshot.capturedAt,
+    comparison: snapshot.comparison,
+  };
+
+  function legacySession() {
+    return {
+      getWorktreeChangeStates: vi.fn(async () => ({ snapshot, states: [] })),
+      getWorktreeFile: vi.fn(async () => fileResult),
+    };
+  }
+
+  it('seeds a session-local capture when the Sandbox object has none', async () => {
+    const control = controlStub();
+    const stub = legacySession();
+    mocks.listWorkspaceChats.mockResolvedValue([
+      { sessionId: 'ses_1', cloudAgentSessionId: 'workspace_session' },
+    ]);
+    mocks.getSandboxSessionStub.mockReturnValue(stub);
+
+    await expect(
+      readChangesCapture(env, auth, control, worktreeId, repositoryWorkspace)
+    ).resolves.toEqual({
+      revision: 101,
+      files: [
+        { path: 'src/a.ts', scope: 'uncommitted', revision: 9 },
+        { path: 'src/b.ts', revision: 101 },
+      ],
+      truncated: true,
+    });
+    expect(mocks.listWorkspaceChats).toHaveBeenCalledExactlyOnceWith(env, auth, worktreeId);
+    expect(mocks.getSandboxSessionStub).toHaveBeenCalledExactlyOnceWith(
+      env,
+      'user_test',
+      'workspace_session'
+    );
+    expect(stub.getWorktreeChangeStates).toHaveBeenCalledTimes(1);
+    expect(control.getSavedWorktreeChanges).toHaveBeenCalledExactlyOnceWith(worktreeId);
+  });
+
+  it('reads a file through a legacy session when the Sandbox object has no capture', async () => {
+    const control = controlStub({ file: { status: 'not_captured' } });
+    const stub = legacySession();
+    mocks.listWorkspaceChats.mockResolvedValue([
+      { sessionId: 'ses_1', cloudAgentSessionId: 'workspace_session' },
+    ]);
+    mocks.getSandboxSessionStub.mockReturnValue(stub);
+
+    const response = await readChangeFile(env, auth, control, worktreeId, repositoryWorkspace, {
+      path: 'src/a.ts',
+      scope: 'uncommitted',
+      revision: 9,
+    });
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('etag')).toBe('"9"');
+    expect(await response.text()).toBe('export const a = 1;\n');
+    expect(stub.getWorktreeFile).toHaveBeenCalledExactlyOnceWith({
+      path: 'src/a.ts',
+      scope: 'uncommitted',
+      expectedRevision: 9,
+    });
+  });
+
+  it('keeps a legacy session failure as a retryable 503, not as not captured', async () => {
+    const control = controlStub();
+    mocks.listWorkspaceChats.mockResolvedValue([
+      { sessionId: 'ses_1', cloudAgentSessionId: 'workspace_session' },
+    ]);
+    mocks.getSandboxSessionStub.mockReturnValue({
+      getWorktreeChangeStates: vi.fn(async () => {
+        throw new Error('Session DO unavailable');
+      }),
+    });
+
+    await expect(
+      readChangesCapture(env, auth, control, worktreeId, repositoryWorkspace)
+    ).rejects.toMatchObject({
+      status: 503,
+      code: 'changes_unavailable',
+      options: { retryable: true, retryAfterSeconds: 2 },
+    });
+  });
+});
+
+describe('the changed file query limits', () => {
+  const parse = (query: string) =>
+    parseQuery(changesFileQuerySchema, new URL(`https://example.test/changes/file?${query}`));
+
+  it('accepts the exact tuple and coerces the revision', () => {
+    expect(parse('path=src%2Fa.ts&scope=uncommitted&revision=9')).toEqual({
+      path: 'src/a.ts',
+      scope: 'uncommitted',
+      revision: 9,
+    });
+  });
+
+  it('refuses an unsafe path and an out-of-range revision', () => {
+    for (const query of [
+      'path=a%2F%2Fb&revision=1',
+      'path=a%2F..%2Fb&revision=1',
+      'path=..&revision=1',
+      'path=a%00b&revision=1',
+      'path=src%2Fa.ts&revision=9007199254740992',
+      'path=src%2Fa.ts&revision=0',
+    ]) {
+      expect(() => parse(query), query).toThrow(V1Failure);
+    }
+  });
+});

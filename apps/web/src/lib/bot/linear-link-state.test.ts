@@ -1,6 +1,6 @@
 import { describe, expect, test } from '@jest/globals';
 import crypto from 'node:crypto';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { createLinearBotLinkState, verifyLinearBotLinkState } from './linear-link-state';
 
 const USER_ID = 'kilo-user-1';
@@ -9,18 +9,21 @@ const ORGANIZATION_ID = 'org-linear-123';
 
 function signPayload(payload: object): string {
   const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url');
-  const sig = crypto.createHmac('sha256', NEXTAUTH_SECRET).update(encoded).digest('base64url');
+  const sig = crypto
+    .createHmac('sha256', getEnvVariable('NEXTAUTH_SECRET'))
+    .update(encoded)
+    .digest('base64url');
   return `${encoded}.${sig}`;
 }
 
 describe('linear bot-link state', () => {
-  test('round trips a payload', () => {
-    const state = createLinearBotLinkState({
+  test('round trips a payload', async () => {
+    const state = await createLinearBotLinkState({
       userId: USER_ID,
       platformIntegrationId: PLATFORM_INTEGRATION_ID,
       organizationId: ORGANIZATION_ID,
     });
-    expect(verifyLinearBotLinkState(state)).toEqual({
+    expect(await verifyLinearBotLinkState(state)).toEqual({
       userId: USER_ID,
       platformIntegrationId: PLATFORM_INTEGRATION_ID,
       organizationId: ORGANIZATION_ID,
@@ -28,29 +31,29 @@ describe('linear bot-link state', () => {
     });
   });
 
-  test('returns null for null state', () => {
-    expect(verifyLinearBotLinkState(null)).toBeNull();
+  test('returns null for null state', async () => {
+    expect(await verifyLinearBotLinkState(null)).toBeNull();
   });
 
-  test('returns null for malformed state', () => {
-    expect(verifyLinearBotLinkState('garbage')).toBeNull();
+  test('returns null for malformed state', async () => {
+    expect(await verifyLinearBotLinkState('garbage')).toBeNull();
   });
 
-  test('returns null when the signature is tampered with', () => {
-    const state = createLinearBotLinkState({
+  test('returns null when the signature is tampered with', async () => {
+    const state = await createLinearBotLinkState({
       userId: USER_ID,
       platformIntegrationId: PLATFORM_INTEGRATION_ID,
       organizationId: ORGANIZATION_ID,
     });
     const dotIndex = state.indexOf('.');
     expect(
-      verifyLinearBotLinkState(
+      await verifyLinearBotLinkState(
         `${state.slice(0, dotIndex)}.${'A'.repeat(state.length - dotIndex - 1)}`
       )
     ).toBeNull();
   });
 
-  test('returns null when the kind discriminator is missing', () => {
+  test('returns null when the kind discriminator is missing', async () => {
     // A correctly-signed payload that does not declare kind: 'linear-bot-link'
     // must be rejected. This guards against confusing install-flow states with
     // bot-link states.
@@ -62,10 +65,10 @@ describe('linear bot-link state', () => {
       iat: Math.floor(Date.now() / 1000),
       nonce: 'nonce',
     });
-    expect(verifyLinearBotLinkState(stateWithoutKind)).toBeNull();
+    expect(await verifyLinearBotLinkState(stateWithoutKind)).toBeNull();
   });
 
-  test('returns null when the kind discriminator is wrong', () => {
+  test('returns null when the kind discriminator is wrong', async () => {
     const stateWithWrongKind = signPayload({
       kind: 'github-bot-link',
       userId: USER_ID,
@@ -75,26 +78,26 @@ describe('linear bot-link state', () => {
       iat: Math.floor(Date.now() / 1000),
       nonce: 'nonce',
     });
-    expect(verifyLinearBotLinkState(stateWithWrongKind)).toBeNull();
+    expect(await verifyLinearBotLinkState(stateWithWrongKind)).toBeNull();
   });
 
-  test('returns null for expired states', () => {
+  test('returns null for expired states', async () => {
     const realNow = Date.now;
     try {
       Date.now = () => 1_000_000_000_000;
-      const state = createLinearBotLinkState({
+      const state = await createLinearBotLinkState({
         userId: USER_ID,
         platformIntegrationId: PLATFORM_INTEGRATION_ID,
         organizationId: ORGANIZATION_ID,
       });
       Date.now = () => 1_000_000_000_000 + 11 * 60 * 1000;
-      expect(verifyLinearBotLinkState(state)).toBeNull();
+      expect(await verifyLinearBotLinkState(state)).toBeNull();
     } finally {
       Date.now = realNow;
     }
   });
 
-  test('returns null when callbackPath is not a path', () => {
+  test('returns null when callbackPath is not a path', async () => {
     const state = signPayload({
       kind: 'linear-bot-link',
       userId: USER_ID,
@@ -104,6 +107,6 @@ describe('linear bot-link state', () => {
       iat: Math.floor(Date.now() / 1000),
       nonce: 'nonce',
     });
-    expect(verifyLinearBotLinkState(state)).toBeNull();
+    expect(await verifyLinearBotLinkState(state)).toBeNull();
   });
 });

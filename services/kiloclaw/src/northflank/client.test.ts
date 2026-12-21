@@ -19,14 +19,14 @@ import { getNorthflankConfig } from './config';
 import type { NorthflankClientConfig } from './client';
 
 const config: NorthflankClientConfig = {
-  ...getNorthflankConfig({
+  ...(await getNorthflankConfig({
     NF_API_TOKEN: 'nf-token',
     NF_API_BASE: 'https://api.northflank.com/v1',
     NF_REGION: 'us-central',
     NF_DEPLOYMENT_PLAN: 'nf-compute-200',
     NF_EDGE_HEADER_NAME: 'x-kiloclaw-edge',
     NF_EDGE_HEADER_VALUE: 'edge-secret',
-  } as never),
+  } as never)),
   redactValues: ['edge-secret', 'env-key-secret'],
 };
 

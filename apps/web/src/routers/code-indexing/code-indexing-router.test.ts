@@ -1,13 +1,35 @@
 import { describe, test, expect, beforeAll, afterAll, beforeEach } from '@jest/globals';
 import { randomUUID } from 'crypto';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { code_indexing_manifest } from '@kilocode/db/schema';
-import { eq, inArray } from 'drizzle-orm';
+import {
+  admin_action_audit_logs,
+  code_indexing_manifest,
+  kilocode_users,
+  organization_audit_logs,
+} from '@kilocode/db/schema';
+import { and, eq, inArray } from 'drizzle-orm';
 import type { Organization, User } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
-import { createCallerForUser } from '@/routers/test-utils';
+import {
+  setAdminAccessSinkForTest,
+  type AdminAccessEvent,
+} from '@kilocode/web-shared/lib/admin/admin-access-log';
+import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
+import {
+  ALLOWED_ADMIN_ADDRESS,
+  OFF_NETWORK_ADDRESS,
+  withEnforcedAdminNetwork,
+} from '@/tests/helpers/admin-network.helper';
+
+/** The one account the configured list enables; see the config mock below. */
+const ALLOWLISTED_USER_ID = '0b6f5c1e-7d1a-4c55-9a43-2f1b2b6d9e01';
+
+jest.mock('@kilocode/web-shared/lib/config.server', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/config.server'),
+  CODE_INDEXING_ENABLED_USER_IDS: '0b6f5c1e-7d1a-4c55-9a43-2f1b2b6d9e01',
+}));
 
 jest.mock('@/lib/code-indexing/availability.server', () => ({
   CODE_INDEXING_GONE_MESSAGE: 'Managed code indexing is no longer available.',
@@ -63,7 +85,7 @@ async function manifestFiles(organizationId: string): Promise<string[]> {
   return rows.map(row => row.filePath).sort();
 }
 
-describe('codeIndexing.deleteBeforeDate authorization', () => {
+describe('code index delete authorization', () => {
   let owner: User;
   let member: User;
   let admin: User;
@@ -91,8 +113,23 @@ describe('codeIndexing.deleteBeforeDate authorization', () => {
     await addUserToOrganization(organization.id, member.id, 'member');
   });
 
+  function auditRows(actorId: string) {
+    return db
+      .select()
+      .from(admin_action_audit_logs)
+      .where(
+        and(
+          eq(admin_action_audit_logs.actor_id, actorId),
+          eq(admin_action_audit_logs.target_id, organization.id)
+        )
+      );
+  }
+
   beforeEach(async () => {
     milvusDeletes().length = 0;
+    await db
+      .delete(admin_action_audit_logs)
+      .where(inArray(admin_action_audit_logs.actor_id, [owner.id, member.id, admin.id]));
     await db
       .delete(code_indexing_manifest)
       .where(
@@ -118,6 +155,82 @@ describe('codeIndexing.deleteBeforeDate authorization', () => {
           admin.id,
         ])
       );
+  });
+
+  test.each([
+    { filePaths: ['src/old.ts'] },
+    { gitBranch: 'main' },
+    { gitBranch: 'main', filePaths: [] },
+  ])('refuses a member bulk delete with filters %j', async filters => {
+    await insertManifestRow({
+      organizationId: organization.id,
+      kiloUserId: owner.id,
+      projectId: 'acme/app',
+      filePath: 'src/old.ts',
+      createdAt: OLD,
+    });
+
+    const caller = await createCallerForUser(member.id);
+    await expect(
+      caller.codeIndexing.delete({
+        organizationId: organization.id,
+        projectId: 'acme/app',
+        ...filters,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    expect(await manifestFiles(organization.id)).toEqual(['src/old.ts']);
+    expect(milvusDeletes()).toHaveLength(0);
+  });
+
+  test('lets an owner delete a whole project, auditing it and returning the actual row count', async () => {
+    for (const [projectId, filePath] of [
+      ['acme/app', 'src/old.ts'],
+      ['acme/app', 'src/recent.ts'],
+      ['acme/other', 'src/unrelated.ts'],
+    ] as const) {
+      await insertManifestRow({
+        organizationId: organization.id,
+        kiloUserId: owner.id,
+        projectId,
+        filePath,
+        createdAt: OLD,
+      });
+    }
+
+    const caller = await createCallerForUser(owner.id);
+    await expect(
+      caller.codeIndexing.delete({ organizationId: organization.id, projectId: 'acme/app' })
+    ).resolves.toEqual({ success: true, deletedFiles: 2 });
+
+    expect(await manifestFiles(organization.id)).toEqual(['src/unrelated.ts']);
+    expect(milvusDeletes()).toEqual([
+      {
+        collection_name: 'org_code_indexing',
+        filter: `organization_id == "${organization.id}" && project_id == "acme/app"`,
+      },
+    ]);
+    await expect(
+      db
+        .select({
+          actorId: organization_audit_logs.actor_id,
+          message: organization_audit_logs.message,
+          details: organization_audit_logs.details,
+        })
+        .from(organization_audit_logs)
+        .where(
+          and(
+            eq(organization_audit_logs.organization_id, organization.id),
+            eq(organization_audit_logs.action, 'organization.code_index.delete')
+          )
+        )
+    ).resolves.toEqual([
+      {
+        actorId: owner.id,
+        message: 'Requested deletion of indexed files from project acme/app',
+        details: { id: 'codeIndex.deleteRequested', projectId: 'acme/app' },
+      },
+    ]);
   });
 
   test('refuses an ordinary organization member and leaves the index intact', async () => {
@@ -179,9 +292,10 @@ describe('codeIndexing.deleteBeforeDate authorization', () => {
         filter: `organization_id == "${organization.id}" && created_at < ${CUTOFF.getTime()}`,
       },
     ]);
+    expect(await auditRows(owner.id)).toHaveLength(0);
   });
 
-  test('lets a Kilo administrator purge an organization index without a membership', async () => {
+  test('refuses a Kilo administrator purging an organization index without a membership', async () => {
     await insertManifestRow({
       organizationId: organization.id,
       kiloUserId: owner.id,
@@ -190,16 +304,22 @@ describe('codeIndexing.deleteBeforeDate authorization', () => {
       createdAt: OLD,
     });
 
-    const caller = await createCallerForUser(admin.id);
+    await withEnforcedAdminNetwork(async () => {
+      const caller = await createSessionCallerForUser(admin.id, { headers: ALLOWED_ADMIN_ADDRESS });
 
-    await expect(
-      caller.codeIndexing.deleteBeforeDate({ organizationId: organization.id, beforeDate: CUTOFF })
-    ).resolves.toEqual({ success: true });
+      await expect(
+        caller.codeIndexing.deleteBeforeDate({
+          organizationId: organization.id,
+          beforeDate: CUTOFF,
+        })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    });
 
-    expect(await manifestFiles(organization.id)).toEqual([]);
+    expect(await manifestFiles(organization.id)).toEqual(['src/old.ts']);
+    expect(await auditRows(admin.id)).toHaveLength(0);
   });
 
-  test('keeps personal cleanup available to an entitled account without an organization', async () => {
+  test('keeps personal cleanup available to an admitted staff browser session', async () => {
     await insertManifestRow({
       organizationId: admin.id,
       kiloUserId: admin.id,
@@ -215,14 +335,115 @@ describe('codeIndexing.deleteBeforeDate authorization', () => {
       createdAt: OLD,
     });
 
-    const caller = await createCallerForUser(admin.id);
+    await withEnforcedAdminNetwork(async () => {
+      const caller = await createSessionCallerForUser(admin.id, { headers: ALLOWED_ADMIN_ADDRESS });
 
-    await expect(caller.codeIndexing.deleteBeforeDate({ beforeDate: CUTOFF })).resolves.toEqual({
-      success: true,
+      await expect(caller.codeIndexing.deleteBeforeDate({ beforeDate: CUTOFF })).resolves.toEqual({
+        success: true,
+      });
     });
 
     expect(await manifestFiles(admin.id)).toEqual([]);
     expect(await manifestFiles(organization.id)).toEqual(['src/org.ts']);
+  });
+
+  test('keeps personal cleanup available to an admitted staff UTS browser session', async () => {
+    await insertManifestRow({
+      organizationId: admin.id,
+      kiloUserId: admin.id,
+      projectId: 'me/local',
+      filePath: 'src/old.ts',
+      createdAt: OLD,
+    });
+
+    await withEnforcedAdminNetwork(async () => {
+      const caller = await createSessionCallerForUser(admin.id, {
+        headers: ALLOWED_ADMIN_ADDRESS,
+        browserSessionFamily: 'uts',
+      });
+
+      await expect(caller.codeIndexing.deleteBeforeDate({ beforeDate: CUTOFF })).resolves.toEqual({
+        success: true,
+      });
+    });
+
+    expect(await manifestFiles(admin.id)).toEqual([]);
+  });
+
+  test('gives a staff bearer caller the ordinary personal refusal', async () => {
+    await insertManifestRow({
+      organizationId: admin.id,
+      kiloUserId: admin.id,
+      projectId: 'me/local',
+      filePath: 'src/old.ts',
+      createdAt: OLD,
+    });
+
+    const caller = await createCallerForUser(admin.id);
+
+    await expect(
+      caller.codeIndexing.deleteBeforeDate({ beforeDate: CUTOFF })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Code indexing is not enabled for this account',
+    });
+    expect(await manifestFiles(admin.id)).toEqual(['src/old.ts']);
+    expect(milvusDeletes()).toHaveLength(0);
+  });
+
+  test('refuses an off-network staff browser session before any personal index change', async () => {
+    await insertManifestRow({
+      organizationId: admin.id,
+      kiloUserId: admin.id,
+      projectId: 'me/local',
+      filePath: 'src/old.ts',
+      createdAt: OLD,
+    });
+
+    await withEnforcedAdminNetwork(async () => {
+      const caller = await createSessionCallerForUser(admin.id, { headers: OFF_NETWORK_ADDRESS });
+      const refusal = { code: 'FORBIDDEN', message: expect.stringContaining('Cloudflare WARP') };
+
+      await expect(
+        caller.codeIndexing.deleteBeforeDate({ beforeDate: CUTOFF })
+      ).rejects.toMatchObject(refusal);
+      // The per-file delete turns ordinary failures into `{ success: false }`,
+      // but passes the typed staff refusal through.
+      await expect(
+        caller.codeIndexing.delete({ projectId: 'me/local', filePaths: ['src/old.ts'] })
+      ).rejects.toMatchObject(refusal);
+    });
+
+    expect(await manifestFiles(admin.id)).toEqual(['src/old.ts']);
+    expect(milvusDeletes()).toHaveLength(0);
+  });
+
+  test('keeps the configured list working for a bearer caller without staff authority', async () => {
+    await insertTestUser({
+      id: ALLOWLISTED_USER_ID,
+      google_user_email: `code-index-allowlisted-${randomUUID().slice(0, 8)}@example.com`,
+    });
+    await insertManifestRow({
+      organizationId: ALLOWLISTED_USER_ID,
+      kiloUserId: ALLOWLISTED_USER_ID,
+      projectId: 'me/local',
+      filePath: 'src/old.ts',
+      createdAt: OLD,
+    });
+
+    try {
+      await withEnforcedAdminNetwork(async () => {
+        const caller = await createCallerForUser(ALLOWLISTED_USER_ID, {
+          headers: OFF_NETWORK_ADDRESS,
+        });
+        await expect(caller.codeIndexing.deleteBeforeDate({ beforeDate: CUTOFF })).resolves.toEqual(
+          { success: true }
+        );
+      });
+      expect(await manifestFiles(ALLOWLISTED_USER_ID)).toEqual([]);
+    } finally {
+      await db.delete(kilocode_users).where(eq(kilocode_users.id, ALLOWLISTED_USER_ID));
+    }
   });
 
   test('refuses the personal scope for an account without the entitlement', async () => {
@@ -268,10 +489,186 @@ describe('codeIndexing.deleteBeforeDate authorization', () => {
       caller.codeIndexing.delete({
         organizationId: organization.id,
         projectId: 'acme/app',
+        gitBranch: 'main',
         filePaths: ['src/old.ts'],
       })
     ).resolves.toEqual({ success: true, deletedFiles: 1 });
 
     expect(await manifestFiles(organization.id)).toEqual([]);
+    expect(await auditRows(member.id)).toHaveLength(0);
+  });
+
+  test('keeps a member per-file delete and refuses a staff non-member delete', async () => {
+    await insertManifestRow({
+      organizationId: organization.id,
+      kiloUserId: owner.id,
+      projectId: 'acme/app',
+      filePath: 'src/member.ts',
+      createdAt: OLD,
+    });
+
+    const memberCaller = await createCallerForUser(member.id);
+    await expect(
+      memberCaller.codeIndexing.delete({
+        organizationId: organization.id,
+        projectId: 'acme/app',
+        gitBranch: 'main',
+        filePaths: ['src/member.ts'],
+      })
+    ).resolves.toEqual({ success: true, deletedFiles: 1 });
+    expect(await auditRows(member.id)).toHaveLength(0);
+
+    await insertManifestRow({
+      organizationId: organization.id,
+      kiloUserId: owner.id,
+      projectId: 'acme/app',
+      filePath: 'src/staff.ts',
+      createdAt: OLD,
+    });
+    await withEnforcedAdminNetwork(async () => {
+      const staffCaller = await createSessionCallerForUser(admin.id, {
+        headers: ALLOWED_ADMIN_ADDRESS,
+      });
+      await expect(
+        staffCaller.codeIndexing.delete({
+          organizationId: organization.id,
+          projectId: 'acme/app',
+          gitBranch: 'main',
+          filePaths: ['src/staff.ts'],
+        })
+      ).resolves.toEqual({ success: false, deletedFiles: 0 });
+    });
+
+    expect(await manifestFiles(organization.id)).toEqual(['src/staff.ts']);
+    expect(await auditRows(admin.id)).toHaveLength(0);
+  });
+});
+
+describe('codeIndexing overrideUser staff reads', () => {
+  let owner: User;
+  let member: User;
+  let admin: User;
+  let organization: Organization;
+
+  beforeAll(async () => {
+    const suffix = randomUUID().slice(0, 8);
+    owner = await insertTestUser({
+      id: randomUUID(),
+      google_user_email: `code-index-override-owner-${suffix}@example.com`,
+    });
+    member = await insertTestUser({
+      id: randomUUID(),
+      google_user_email: `code-index-override-member-${suffix}@example.com`,
+    });
+    admin = await insertTestUser({
+      id: randomUUID(),
+      google_user_email: `code-index-override-admin-${suffix}@example.com`,
+      is_admin: true,
+    });
+    organization = await createTestOrganization(`Code Index Override ${suffix}`, owner.id, 0);
+    await insertManifestRow({
+      organizationId: organization.id,
+      kiloUserId: owner.id,
+      projectId: 'acme/app',
+      filePath: 'src/org.ts',
+      createdAt: RECENT,
+    });
+    await insertManifestRow({
+      organizationId: member.id,
+      kiloUserId: member.id,
+      projectId: 'me/local',
+      filePath: 'src/personal.ts',
+      createdAt: RECENT,
+    });
+  });
+
+  afterAll(async () => {
+    await db
+      .delete(code_indexing_manifest)
+      .where(inArray(code_indexing_manifest.organization_id, [organization.id, member.id]));
+  });
+
+  test('refuses a caller without the platform admin flag', async () => {
+    const caller = await createSessionCallerForUser(member.id);
+
+    await expect(
+      caller.codeIndexing.getOrganizationStats({ overrideUser: organization.id })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Only admins can use overrideUser parameter',
+    });
+  });
+
+  test('refuses a staff bearer caller with the permanent override denial', async () => {
+    const caller = await createCallerForUser(admin.id);
+
+    await expect(
+      caller.codeIndexing.getOrganizationStats({ overrideUser: organization.id })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'overrideUser is disabled while support access is enforced',
+    });
+  });
+
+  test('refuses overrideUser for every address without staff lookup or record', async () => {
+    const events: AdminAccessEvent[] = [];
+    setAdminAccessSinkForTest(event => events.push(event));
+    const refusal = {
+      code: 'FORBIDDEN',
+      message: 'overrideUser is disabled while support access is enforced',
+    };
+    try {
+      await withEnforcedAdminNetwork(async () => {
+        const caller = await createSessionCallerForUser(admin.id, { headers: OFF_NETWORK_ADDRESS });
+
+        await expect(
+          caller.codeIndexing.getOrganizationStats({ overrideUser: organization.id })
+        ).rejects.toMatchObject(refusal);
+        await expect(
+          caller.codeIndexing.getOrganizationStats({ overrideUser: 'nobody@example.com' })
+        ).rejects.toMatchObject(refusal);
+        await expect(
+          caller.codeIndexing.getOrganizationStats({ overrideUser: randomUUID() })
+        ).rejects.toMatchObject(refusal);
+      });
+    } finally {
+      setAdminAccessSinkForTest(null);
+    }
+    expect(events.filter(event => event.kind === 'kilo_admin_elevation')).toEqual([]);
+  });
+
+  test('refuses overrideUser for an admitted staff session without reading any index', async () => {
+    const events: AdminAccessEvent[] = [];
+    setAdminAccessSinkForTest(event => events.push(event));
+    const refusal = {
+      code: 'FORBIDDEN',
+      message: 'overrideUser is disabled while support access is enforced',
+    };
+    try {
+      await withEnforcedAdminNetwork(async () => {
+        const caller = await createSessionCallerForUser(admin.id, {
+          headers: ALLOWED_ADMIN_ADDRESS,
+        });
+
+        await expect(
+          caller.codeIndexing.getOrganizationStats({ overrideUser: organization.id })
+        ).rejects.toMatchObject(refusal);
+        await expect(
+          caller.codeIndexing.getOrganizationStats({ overrideUser: member.google_user_email })
+        ).rejects.toMatchObject(refusal);
+        await expect(
+          caller.codeIndexing.getProjectFiles({
+            overrideUser: member.id,
+            projectId: 'me/local',
+          })
+        ).rejects.toMatchObject(refusal);
+        await expect(
+          caller.codeIndexing.getOrganizationStats({ overrideUser: 'nobody@example.com' })
+        ).rejects.toMatchObject(refusal);
+      });
+    } finally {
+      setAdminAccessSinkForTest(null);
+    }
+    expect(events.filter(event => event.kind === 'kilo_admin_elevation')).toEqual([]);
   });
 });

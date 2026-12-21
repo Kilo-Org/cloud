@@ -1,23 +1,63 @@
 import { CodeReviewPublicationStatus } from '@kilocode/db/schema-types';
+import type { PlatformIntegration } from '@kilocode/db/schema';
 import { getIntegrationById } from '@/lib/integrations/db/platform-integrations';
-import { findKiloReviewComment } from '@/lib/integrations/platforms/github/adapter';
+import {
+  findKiloReviewComment,
+  type GitHubInstallationClientScope,
+} from '@/lib/integrations/platforms/github/adapter';
 import {
   claimCodeReviewAttemptPublicationOutcome,
   getCodeReviewAttemptPublicationStatus,
-  type RecordPublicationOutcomeResult,
+  type RecordPublicationOutcomeResult as PersistenceOutcome,
 } from '../db/code-reviews';
-import { classifyCodeReviewPublication } from './publication-status';
+import {
+  classifyCodeReviewPublication,
+  hasGenuineCurrentReviewSummary,
+} from './publication-status';
+import {
+  isCodeReviewPublicationProvider,
+  logCodeReviewPublicationOutcome,
+  type CodeReviewPublicationRecheckResult,
+} from './publication-outcome-log';
 
 const PUBLICATION_LOOKUP_TIMEOUT_MS = 10_000;
+/**
+ * A summary comment can become visible on GitHub a few seconds after the
+ * completion callback reports it missing. One re-read after this delay separates
+ * that measured false miss from a confirmed one.
+ */
+export const PUBLICATION_RECHECK_DELAY_MS = 2_000;
+/**
+ * The re-read, delay included, may add at most this much after the first read
+ * ends. It also never passes the shared lookup deadline.
+ */
+export const PUBLICATION_RECHECK_ADDED_WAIT_MS = 3_000;
 
 export const CODE_REVIEW_PUBLICATION_MISSING_SENTENCE =
   'The review finished, but the summary was not published to GitHub.';
 export const CODE_REVIEW_PUBLICATION_UNKNOWN_SENTENCE =
   'The review finished, but GitHub publication could not be verified.';
 
+export type SummaryPublicationObservation =
+  | { kind: 'found'; commentId: number; body: string }
+  | { kind: 'missing' }
+  | { kind: 'not_read' };
+
+export type RecordCodeReviewPublicationOutcome = {
+  result: PersistenceOutcome;
+  observation: SummaryPublicationObservation;
+};
+
+class PublicationLookupTimeoutError extends Error {
+  constructor() {
+    super('publication lookup timed out');
+    this.name = 'PublicationLookupTimeoutError';
+  }
+}
+
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('publication lookup timed out')), timeoutMs);
+    const timer = setTimeout(() => reject(new PublicationLookupTimeoutError()), timeoutMs);
     promise.then(
       value => {
         clearTimeout(timer);
@@ -29,6 +69,10 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
       }
     );
   });
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise<void>(resolve => setTimeout(resolve, ms));
 }
 
 /**
@@ -47,65 +91,151 @@ export async function recordCodeReviewPublicationOutcome(params: {
   reviewId: string;
   platform: string;
   platformIntegrationId: string | null;
+  integration?: PlatformIntegration | null;
+  clientScope?: GitHubInstallationClientScope;
   repoFullName: string;
   prNumber: number;
   previousSummaryBody: string | null;
   previousSummaryObserved: boolean | null;
   shouldPublish: boolean;
-}): Promise<RecordPublicationOutcomeResult> {
+}): Promise<RecordCodeReviewPublicationOutcome> {
+  const notRead: SummaryPublicationObservation = { kind: 'not_read' };
   try {
     const stored = await getCodeReviewAttemptPublicationStatus(params.attemptId);
-    if (stored !== null) return 'already_recorded';
+    if (stored !== null) return { result: 'already_recorded', observation: notRead };
   } catch {
-    return 'write_failed';
+    return { result: 'write_failed', observation: notRead };
   }
 
-  const claim = (status: CodeReviewPublicationStatus, sentence: string | null) =>
-    claimCodeReviewAttemptPublicationOutcome({
+  const claim = async (
+    status: CodeReviewPublicationStatus,
+    sentence: string | null,
+    recheckResult?: CodeReviewPublicationRecheckResult
+  ): Promise<PersistenceOutcome> => {
+    const result = await claimCodeReviewAttemptPublicationOutcome({
       attemptId: params.attemptId,
       reviewId: params.reviewId,
       status,
       sentence,
     });
+    // The claim is a compare-and-set on a null publication status, so only the
+    // delivery that stores the outcome emits the countable event.
+    if (result === 'recorded' && isCodeReviewPublicationProvider(params.platform)) {
+      logCodeReviewPublicationOutcome({
+        provider: params.platform,
+        status,
+        reviewId: params.reviewId,
+        attemptId: params.attemptId,
+        ...(recheckResult === undefined ? {} : { recheck: true, recheckResult }),
+      });
+    }
+    return result;
+  };
 
   if (!params.shouldPublish || params.platform !== 'github') {
-    return claim(CodeReviewPublicationStatus.NotApplicable, null);
+    return {
+      result: await claim(CodeReviewPublicationStatus.NotApplicable, null),
+      observation: notRead,
+    };
   }
 
+  let observation: SummaryPublicationObservation = notRead;
   try {
-    if (!params.platformIntegrationId) {
-      return claim(CodeReviewPublicationStatus.Unknown, CODE_REVIEW_PUBLICATION_UNKNOWN_SENTENCE);
-    }
-    const integration = await getIntegrationById(params.platformIntegrationId);
+    const integration =
+      params.integration !== undefined
+        ? params.integration
+        : params.platformIntegrationId
+          ? await getIntegrationById(params.platformIntegrationId)
+          : null;
     const installationId = integration?.platform_installation_id;
     if (!installationId) {
-      return claim(CodeReviewPublicationStatus.Unknown, CODE_REVIEW_PUBLICATION_UNKNOWN_SENTENCE);
+      return {
+        result: await claim(
+          CodeReviewPublicationStatus.Unknown,
+          CODE_REVIEW_PUBLICATION_UNKNOWN_SENTENCE
+        ),
+        observation,
+      };
     }
     const [owner, repo] = params.repoFullName.split('/');
-    const summary = await withTimeout(
-      findKiloReviewComment(
-        installationId,
-        owner,
-        repo,
-        params.prNumber,
-        integration.github_app_type ?? 'standard'
-      ),
-      PUBLICATION_LOOKUP_TIMEOUT_MS
-    );
-    const status = classifyCodeReviewPublication({
-      kind: 'summary',
-      summaryBody: summary?.body ?? null,
-      previousSummaryBody: params.previousSummaryBody,
-      previousSummaryObserved: params.previousSummaryObserved,
-    });
+    const deadline = Date.now() + PUBLICATION_LOOKUP_TIMEOUT_MS;
+    const readSummary = (readDeadline: number) =>
+      withTimeout(
+        findKiloReviewComment(
+          installationId,
+          owner,
+          repo,
+          params.prNumber,
+          integration.github_app_type ?? 'standard',
+          params.clientScope
+        ),
+        Math.max(0, readDeadline - Date.now())
+      );
+    const classify = (summaryBody: string | null) =>
+      classifyCodeReviewPublication({
+        kind: 'summary',
+        summaryBody,
+        previousSummaryBody: params.previousSummaryBody,
+        previousSummaryObserved: params.previousSummaryObserved,
+      });
+
+    const summary = await readSummary(deadline);
+    observation = summary
+      ? { kind: 'found', commentId: summary.commentId, body: summary.body }
+      : { kind: 'missing' };
+    const firstReadEnd = Date.now();
+    let status = classify(summary?.body ?? null);
+    let recheckResult: CodeReviewPublicationRecheckResult | undefined;
+
+    if (status === CodeReviewPublicationStatus.Missing) {
+      // A first read that found no published summary can still miss one GitHub
+      // made visible moments later. One extra read, delay included, adds at most
+      // three seconds and never passes the shared lookup deadline. A failed
+      // re-read keeps the first read's confirmed miss.
+      const recheckDeadline = Math.min(deadline, firstReadEnd + PUBLICATION_RECHECK_ADDED_WAIT_MS);
+      const waitMs = Math.min(PUBLICATION_RECHECK_DELAY_MS, recheckDeadline - Date.now());
+      if (waitMs > 0) await delay(waitMs);
+      if (Date.now() < recheckDeadline) {
+        try {
+          const reread = await readSummary(recheckDeadline);
+          observation = reread
+            ? { kind: 'found', commentId: reread.commentId, body: reread.body }
+            : { kind: 'missing' };
+          if (reread === null || !hasGenuineCurrentReviewSummary(reread.body)) {
+            recheckResult = 'empty';
+          } else {
+            recheckResult = 'found';
+            const rereadStatus = classify(reread.body);
+            // Only a summary that differs from the previous one proves this
+            // attempt published. An unchanged summary may be an older
+            // publication, so it keeps the confirmed miss.
+            if (
+              rereadStatus === CodeReviewPublicationStatus.Published ||
+              rereadStatus === CodeReviewPublicationStatus.Unknown
+            ) {
+              status = rereadStatus;
+            }
+          }
+        } catch (error) {
+          recheckResult = error instanceof PublicationLookupTimeoutError ? 'timeout' : 'error';
+        }
+      }
+    }
+
     const sentence =
       status === CodeReviewPublicationStatus.Missing
         ? CODE_REVIEW_PUBLICATION_MISSING_SENTENCE
         : status === CodeReviewPublicationStatus.Unknown
           ? CODE_REVIEW_PUBLICATION_UNKNOWN_SENTENCE
           : null;
-    return claim(status, sentence);
+    return { result: await claim(status, sentence, recheckResult), observation };
   } catch {
-    return claim(CodeReviewPublicationStatus.Unknown, CODE_REVIEW_PUBLICATION_UNKNOWN_SENTENCE);
+    return {
+      result: await claim(
+        CodeReviewPublicationStatus.Unknown,
+        CODE_REVIEW_PUBLICATION_UNKNOWN_SENTENCE
+      ),
+      observation,
+    };
   }
 }

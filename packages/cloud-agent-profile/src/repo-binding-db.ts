@@ -99,25 +99,16 @@ export async function findBinding(
 }
 
 /**
- * Delete a binding by ID.
- */
-export async function deleteBinding(db: ProfileDatabase, bindingId: string): Promise<void> {
-  await db
-    .delete(agent_environment_profile_repo_bindings)
-    .where(eq(agent_environment_profile_repo_bindings.id, bindingId));
-}
-
-/**
- * Delete the binding for an owner+repo+platform if present. Idempotent: absent
- * bindings are a no-op so a combined remove can run without a prior read.
+ * Delete the binding for an owner+repo+platform if present, returning the
+ * deleted rows. Idempotent: absent bindings return an empty list.
  */
 export async function deleteBindingForRepo(
   db: ProfileDatabase,
   owner: ProfileOwner,
   repoFullName: string,
   platform: RepositoryPlatform
-): Promise<void> {
-  await db
+) {
+  return db
     .delete(agent_environment_profile_repo_bindings)
     .where(
       and(
@@ -125,7 +116,8 @@ export async function deleteBindingForRepo(
         eq(agent_environment_profile_repo_bindings.platform, platform),
         buildBindingOwnerCondition(owner)
       )
-    );
+    )
+    .returning({ id: agent_environment_profile_repo_bindings.id });
 }
 
 /**

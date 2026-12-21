@@ -3,7 +3,7 @@ import type {
   GatewayModelMap,
   GatewayModelWithEndpoints,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
-import type { OpenRouterModel } from '@kilocode/web-shared/lib/organizations/organization-types';
+import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import {
   deleteCustomLlmForTest,
   insertCustomLlmForTest,
@@ -12,19 +12,29 @@ import {
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
   getVercelModelsMetadataFromDatabase: jest.fn(),
-  getVercelModelsFromDatabase: jest.fn(),
+  getVercelLanguageModelIdsFromDatabase: jest.fn(),
   isValidOpenRouterModelId: jest.fn(),
+  resolveOpenRouterModelAlias: jest.fn(async (modelId: string) => modelId),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel', () => ({
   mapModelIdToVercel: jest.fn(),
+  getVercelModelIdOverrides: jest.fn(async () => new Map()),
+  mapResolvedModelIdToVercel: jest.fn(
+    (modelId: string, overrides: ReadonlyMap<string, string>) => overrides.get(modelId) ?? modelId
+  ),
 }));
 
 import {
-  getVercelModelsFromDatabase,
+  getVercelLanguageModelIdsFromDatabase,
   getVercelModelsMetadataFromDatabase,
   isValidOpenRouterModelId,
+  resolveOpenRouterModelAlias,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
-import { mapModelIdToVercel } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
+import {
+  getVercelModelIdOverrides,
+  mapModelIdToVercel,
+  mapResolvedModelIdToVercel,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import { GEMMA_4_26B_A4B_IT_FREE_ID } from '@kilocode/web-shared/lib/ai-gateway/providers/google';
 import {
   addDirectByokCatalogAvailability,
@@ -33,12 +43,18 @@ import {
   getModelUserByokProviders,
   hasInferenceProviderUserByokForModel,
   isInferenceProviderUserByok,
+  type DirectByokCatalogServingKey,
 } from '@kilocode/web-shared/lib/ai-gateway/byok';
+import { normalizeAllowedVercelProviders } from '@kilocode/web-shared/lib/ai-gateway/byok/availability';
 
 const mockedGetVercelModelsMetadata = jest.mocked(getVercelModelsMetadataFromDatabase);
 const mockedMapModelIdToVercel = jest.mocked(mapModelIdToVercel);
 
-function makeModel(id: string): OpenRouterModel {
+const servedOverChatCompletions = new Map([
+  ['moonshotai/kimi-k2.6', [{ chatApis: ['chat_completions'], clientApi: 'chat_completions' }]],
+] satisfies Array<[string, DirectByokCatalogServingKey[]]>);
+
+function makeModel(id: string): OpenRouterCatalogModel {
   return {
     id,
     name: id,
@@ -62,15 +78,20 @@ function storedModel(id: string, providerNames: string[]): GatewayModelWithEndpo
 const metadata: GatewayModelMap = {
   'anthropic/claude-fixture': storedModel('anthropic/claude-fixture', ['anthropic', 'bedrock']),
   'openai/gpt-fixture': storedModel('openai/gpt-fixture', ['openai']),
-  'mistral/codestral-fixture': storedModel('mistral/codestral-fixture', ['mistral']),
+  'mistral/mistral-fixture': storedModel('mistral/mistral-fixture', ['mistral']),
   [GEMMA_4_26B_A4B_IT_FREE_ID]: storedModel(GEMMA_4_26B_A4B_IT_FREE_ID, ['anthropic']),
 };
 
 beforeEach(() => {
   jest.resetAllMocks();
   mockedMapModelIdToVercel.mockImplementation(async modelId => modelId);
+  jest.mocked(getVercelModelIdOverrides).mockResolvedValue(new Map());
+  jest
+    .mocked(mapResolvedModelIdToVercel)
+    .mockImplementation((modelId, overrides) => overrides.get(modelId) ?? modelId);
+  jest.mocked(resolveOpenRouterModelAlias).mockImplementation(async modelId => modelId);
   // Gateway keys are covered in model-providers.test.ts; keep them out of these cases.
-  jest.mocked(getVercelModelsFromDatabase).mockResolvedValue(new Set());
+  jest.mocked(getVercelLanguageModelIdsFromDatabase).mockResolvedValue(new Set());
   jest.mocked(isValidOpenRouterModelId).mockResolvedValue(false);
 });
 
@@ -80,17 +101,17 @@ describe('addUserByokAvailability', () => {
     const models = [
       makeModel('anthropic/claude-fixture'),
       makeModel('openai/gpt-fixture'),
-      makeModel('mistral/codestral-fixture'),
+      makeModel('mistral/mistral-fixture'),
       makeModel('absent/model'),
     ];
 
-    const result = await addUserByokAvailability(models, ['anthropic', 'codestral']);
+    const result = await addUserByokAvailability(models, ['anthropic', 'mistral']);
 
     expect(mockedGetVercelModelsMetadata).toHaveBeenCalledTimes(1);
     expect(result.map(model => [model.id, model.hasUserByokAvailable])).toEqual([
       ['anthropic/claude-fixture', true],
       ['openai/gpt-fixture', false],
-      ['mistral/codestral-fixture', true],
+      ['mistral/mistral-fixture', true],
       ['absent/model', false],
     ]);
     expect(result.map(model => model.name)).toEqual(models.map(model => model.name));
@@ -121,10 +142,10 @@ describe('addUserByokAvailability', () => {
     const models = [
       { ...makeModel('anthropic/claude-fixture'), isFree: true },
       { ...makeModel('openai/gpt-fixture'), isFree: true },
-      { ...makeModel('mistral/codestral-fixture'), isFree: false },
+      { ...makeModel('mistral/mistral-fixture'), isFree: false },
     ];
 
-    const result = await addUserByokAvailability(models, ['anthropic', 'codestral']);
+    const result = await addUserByokAvailability(models, ['anthropic', 'mistral']);
 
     expect(result.map(model => [model.hasUserByokAvailable, model.isFree])).toEqual([
       [true, false],
@@ -158,7 +179,7 @@ describe('addUserByokAvailability', () => {
     async providerId => {
       mockedGetVercelModelsMetadata.mockResolvedValue(metadata);
       jest
-        .mocked(getVercelModelsFromDatabase)
+        .mocked(getVercelLanguageModelIdsFromDatabase)
         .mockResolvedValue(new Set(['anthropic/claude-fixture']));
       jest.mocked(isValidOpenRouterModelId).mockResolvedValue(true);
       const models = [makeModel('anthropic/claude-fixture')];
@@ -204,12 +225,74 @@ describe('addUserByokAvailability', () => {
       model => ({ ...model, hasUserByokAvailable: false })
     );
 
-    const result = addDirectByokCatalogAvailability(models, new Set(['moonshotai/kimi-k2.6']));
+    const result = addDirectByokCatalogAvailability(models, servedOverChatCompletions);
 
     expect(result.map(model => [model.id, model.hasUserByokAvailable])).toEqual([
       ['moonshotai/kimi-k2.6', true],
       ['openai/gpt-fixture', false],
     ]);
+  });
+
+  describe('the client API a model only catalog-mode keys serve advertises', () => {
+    const reasoningOptions = [
+      { type: 'effort' as const, values: ['low' as const, 'high' as const] },
+    ];
+    const gpt: OpenRouterCatalogModel = {
+      ...makeModel('openai/gpt-fixture'),
+      hasUserByokAvailable: false,
+      opencode: { ai_sdk_provider: 'openai', reasoning_options: reasoningOptions },
+    };
+    const chatCompletionsKey: DirectByokCatalogServingKey = {
+      chatApis: ['chat_completions'],
+      clientApi: 'chat_completions',
+    };
+    const messagesKey: DirectByokCatalogServingKey = {
+      chatApis: ['messages'],
+      clientApi: 'messages',
+    };
+    const responsesKey: DirectByokCatalogServingKey = {
+      chatApis: ['chat_completions', 'responses'],
+      clientApi: 'chat_completions',
+    };
+
+    test.each([
+      {
+        name: 'the catalog API when a key serves it',
+        keys: [chatCompletionsKey, responsesKey],
+        expected: 'openai',
+      },
+      {
+        name: "the first key's client API when none serves the catalog API",
+        keys: [messagesKey, chatCompletionsKey],
+        expected: 'anthropic',
+      },
+      {
+        name: 'Chat Completions for a Chat Completions-only key',
+        keys: [chatCompletionsKey],
+        expected: undefined,
+      },
+    ] satisfies Array<{
+      name: string;
+      keys: DirectByokCatalogServingKey[];
+      expected: 'openai' | 'anthropic' | undefined;
+    }>)('is $name', ({ keys, expected }) => {
+      const [result] = addDirectByokCatalogAvailability([gpt], new Map([[gpt.id, keys]]));
+
+      expect(result.hasUserByokAvailable).toBe(true);
+      expect(result.opencode?.ai_sdk_provider).toBe(expected);
+      expect(result.opencode?.reasoning_options).toEqual(reasoningOptions);
+    });
+
+    test('keeps the catalog API when another BYOK key serves the model', () => {
+      const servedElsewhere = { ...gpt, hasUserByokAvailable: true };
+
+      const [result] = addDirectByokCatalogAvailability(
+        [servedElsewhere],
+        new Map([[gpt.id, [chatCompletionsKey]]])
+      );
+
+      expect(result.opencode).toEqual(gpt.opencode);
+    });
   });
 
   test('does not mark direct BYOK catalog models as free', () => {
@@ -218,11 +301,161 @@ describe('addUserByokAvailability', () => {
       { ...makeModel('openai/gpt-fixture'), isFree: true },
     ];
 
-    const result = addDirectByokCatalogAvailability(models, new Set(['moonshotai/kimi-k2.6']));
+    const result = addDirectByokCatalogAvailability(models, servedOverChatCompletions);
 
     expect(result[0]).toEqual({ ...models[0], hasUserByokAvailable: true, isFree: false });
     expect(result[1]).toBe(models[1]);
     expect(models[0].isFree).toBe(true);
+  });
+
+  describe('Vercel AI Gateway routing metadata preloading', () => {
+    const gatewayMetadata: GatewayModelMap = {
+      'anthropic/claude-fixture': storedModel('anthropic/claude-fixture', ['anthropic']),
+      'openai/gpt-fixture': storedModel('openai/gpt-fixture', ['openai']),
+      'empty/model': storedModel('empty/model', []),
+      'vertex/model': storedModel('vertex/model', ['vertexAnthropic']),
+    };
+
+    test('loads each routing metadata source at most once per catalog pass', async () => {
+      mockedGetVercelModelsMetadata.mockResolvedValue(gatewayMetadata);
+      jest
+        .mocked(getVercelLanguageModelIdsFromDatabase)
+        .mockResolvedValue(new Set(Object.keys(gatewayMetadata)));
+      const models = [
+        makeModel('anthropic/claude-fixture'),
+        makeModel('openai/gpt-fixture'),
+        makeModel('vertex/model'),
+      ];
+
+      const result = await addUserByokAvailability(
+        models,
+        ['anthropic', 'vercel-ai-gateway'],
+        () => new Set(['anthropic'])
+      );
+
+      expect(result.map(model => model.hasUserByokAvailable)).toEqual([true, false, false]);
+      expect(getVercelLanguageModelIdsFromDatabase).toHaveBeenCalledTimes(1);
+      expect(getVercelModelIdOverrides).toHaveBeenCalledTimes(1);
+      expect(mockedGetVercelModelsMetadata).toHaveBeenCalledTimes(1);
+    });
+
+    test('does not load Vercel routing metadata for an OpenRouter-only pass', async () => {
+      jest.mocked(isValidOpenRouterModelId).mockResolvedValue(true);
+      const models = [makeModel('anthropic/claude-fixture'), makeModel('openai/gpt-fixture')];
+
+      const result = await addUserByokAvailability(models, ['openrouter']);
+
+      expect(result.map(model => model.hasUserByokAvailable)).toEqual([true, true]);
+      expect(mockedGetVercelModelsMetadata).not.toHaveBeenCalled();
+      expect(getVercelLanguageModelIdsFromDatabase).not.toHaveBeenCalled();
+      expect(getVercelModelIdOverrides).not.toHaveBeenCalled();
+    });
+
+    test('does not load endpoint metadata for an unrestricted Vercel AI Gateway pass', async () => {
+      jest
+        .mocked(getVercelLanguageModelIdsFromDatabase)
+        .mockResolvedValue(new Set(['anthropic/claude-fixture', 'openai/gpt-fixture']));
+      const models = [makeModel('anthropic/claude-fixture'), makeModel('openai/gpt-fixture')];
+
+      const result = await addUserByokAvailability(models, ['vercel-ai-gateway']);
+
+      expect(result.map(model => model.hasUserByokAvailable)).toEqual([true, true]);
+      expect(mockedGetVercelModelsMetadata).not.toHaveBeenCalled();
+      expect(getVercelLanguageModelIdsFromDatabase).toHaveBeenCalledTimes(1);
+      expect(getVercelModelIdOverrides).toHaveBeenCalledTimes(1);
+    });
+
+    test('fails open when the resolved Vercel model has no endpoint metadata entry', async () => {
+      mockedGetVercelModelsMetadata.mockResolvedValue(gatewayMetadata);
+      jest
+        .mocked(getVercelLanguageModelIdsFromDatabase)
+        .mockResolvedValue(new Set(['missing/model']));
+
+      const [result] = await addUserByokAvailability(
+        [makeModel('missing/model')],
+        ['vercel-ai-gateway'],
+        () => new Set(['groq'])
+      );
+
+      expect(result.hasUserByokAvailable).toBe(true);
+    });
+
+    test.each([
+      ['empty endpoints', new Set(['groq'])],
+      ['a virtual-only allow-list', new Set(['virtual'])],
+    ] satisfies Array<[string, Set<string>]>)(
+      'rejects a listed model with %s',
+      async (_name, allowed) => {
+        mockedGetVercelModelsMetadata.mockResolvedValue(gatewayMetadata);
+        jest
+          .mocked(getVercelLanguageModelIdsFromDatabase)
+          .mockResolvedValue(new Set(['empty/model']));
+
+        const [result] = await addUserByokAvailability(
+          [makeModel('empty/model')],
+          ['vercel-ai-gateway'],
+          () => allowed
+        );
+
+        expect(result.hasUserByokAvailable).toBe(false);
+      }
+    );
+
+    test('normalizes vertexAnthropic endpoints to vertex for the allow-list', async () => {
+      mockedGetVercelModelsMetadata.mockResolvedValue(gatewayMetadata);
+      jest
+        .mocked(getVercelLanguageModelIdsFromDatabase)
+        .mockResolvedValue(new Set(['vertex/model']));
+
+      const [allowed] = await addUserByokAvailability(
+        [makeModel('vertex/model')],
+        ['vercel-ai-gateway'],
+        () => new Set(['google-vertex'])
+      );
+      const [denied] = await addUserByokAvailability(
+        [makeModel('vertex/model')],
+        ['vercel-ai-gateway'],
+        () => new Set(['groq'])
+      );
+
+      expect(allowed.hasUserByokAvailable).toBe(true);
+      expect(denied.hasUserByokAvailable).toBe(false);
+    });
+
+    test('resolves ~ aliases and admin overrides once per pass', async () => {
+      const overrideMetadata: GatewayModelMap = {
+        ...gatewayMetadata,
+        'override/model': storedModel('override/model', ['anthropic']),
+      };
+      mockedGetVercelModelsMetadata.mockResolvedValue(overrideMetadata);
+      jest.mocked(resolveOpenRouterModelAlias).mockResolvedValue('anthropic/claude-fixture');
+      jest
+        .mocked(getVercelModelIdOverrides)
+        .mockResolvedValue(new Map([['anthropic/claude-fixture', 'override/model']]));
+      jest
+        .mocked(getVercelLanguageModelIdsFromDatabase)
+        .mockResolvedValue(new Set(['override/model']));
+
+      const [result] = await addUserByokAvailability(
+        [makeModel('~latest')],
+        ['vercel-ai-gateway'],
+        () => new Set(['anthropic'])
+      );
+
+      expect(result.hasUserByokAvailable).toBe(true);
+      expect(resolveOpenRouterModelAlias).toHaveBeenCalledTimes(1);
+      expect(getVercelModelIdOverrides).toHaveBeenCalledTimes(1);
+    });
+  });
+});
+
+describe('normalizeAllowedVercelProviders', () => {
+  test('drops the virtual provider and maps provider slugs to Vercel ids', () => {
+    const normalized = normalizeAllowedVercelProviders(
+      new Set(['virtual', 'amazon-bedrock', 'google-vertex', 'z-ai', 'mistral'])
+    );
+
+    expect([...normalized].sort()).toEqual(['bedrock', 'mistral', 'vertex', 'zai']);
   });
 });
 
@@ -234,7 +467,7 @@ describe('hasInferenceProviderUserByokForModel', () => {
       hasInferenceProviderUserByokForModel('anthropic/claude-fixture', ['bedrock'])
     ).resolves.toBe(false);
     await expect(
-      hasInferenceProviderUserByokForModel('mistral/codestral-fixture', ['codestral', 'mistral'])
+      hasInferenceProviderUserByokForModel('mistral/mistral-fixture', ['mistral'])
     ).resolves.toBe(false);
   });
 
@@ -294,11 +527,10 @@ describe('isInferenceProviderUserByok', () => {
 });
 
 describe('getModelUserByokProviders', () => {
-  test('returns the deduped providers with codestral first', async () => {
+  test('returns the deduped providers', async () => {
     mockedGetVercelModelsMetadata.mockResolvedValue(metadata);
 
-    await expect(getModelUserByokProviders('mistral/codestral-fixture')).resolves.toEqual([
-      'codestral',
+    await expect(getModelUserByokProviders('mistral/mistral-fixture')).resolves.toEqual([
       'mistral',
     ]);
     await expect(getModelUserByokProviders('anthropic/claude-fixture')).resolves.toEqual([

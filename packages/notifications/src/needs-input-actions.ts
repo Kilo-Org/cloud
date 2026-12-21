@@ -2,9 +2,11 @@
  * Shared needs-input notification contract.
  *
  * The server and the mobile app must agree byte for byte on these ids: the
- * server registers the per-raise category (its id and the buttons it carries)
- * and the app's background action handler dispatches on the action id. Neither
- * side may derive an id from user copy, and no id may change with a translation.
+ * server derives the per-raise category id and sends it in the push payload,
+ * while the mobile app registers the OS notification categories on launch (from
+ * `needsInputCategoryDescriptors()`) and dispatches button actions on the action
+ * id. Neither side may derive an id from user copy, and no id may change with a
+ * translation.
  */
 
 /** Action ids attached to a needs-input notification button. */
@@ -30,6 +32,9 @@ export type NeedsInputKind = (typeof NEEDS_INPUT_KINDS)[number];
 
 const NEEDS_INPUT_CATEGORY_PREFIX = 'kilo-needs-input';
 
+export type NeedsInputCategoryId =
+  `${typeof NEEDS_INPUT_CATEGORY_PREFIX}:${NeedsInputKind}${'' | '-pr'}`;
+
 /**
  * The per-raise category id. `hasPr` adds the `-pr` suffix so a raise that can
  * open a pull request gets a category carrying the Open PR button.
@@ -40,12 +45,12 @@ export function needsInputCategoryId({
 }: {
   kind: NeedsInputKind;
   hasPr: boolean;
-}): string {
+}): NeedsInputCategoryId {
   return `${NEEDS_INPUT_CATEGORY_PREFIX}:${kind}${hasPr ? '-pr' : ''}`;
 }
 
 export interface NeedsInputCategoryDescriptor {
-  readonly id: string;
+  readonly id: NeedsInputCategoryId;
   readonly actionIds: readonly NeedsInputActionId[];
 }
 
@@ -63,7 +68,7 @@ const NEEDS_INPUT_ACTIONS_BY_KIND: Record<NeedsInputKind, readonly NeedsInputAct
 
 /**
  * The full category registry: one descriptor per (kind × hasPr) pair, each with
- * the exact id and ordered action ids the server must register.
+ * the exact id and ordered action ids the mobile app registers on launch.
  */
 export function needsInputCategoryDescriptors(): readonly NeedsInputCategoryDescriptor[] {
   return NEEDS_INPUT_KINDS.flatMap(kind =>

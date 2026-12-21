@@ -12,6 +12,7 @@ import {
   ScanSearch,
   Settings,
 } from 'lucide-react';
+import { MAX_SLA_DAYS, MIN_SLA_DAYS, isValidDayCount } from '@kilocode/app-shared/security-agent';
 import { RepositoryMultiSelect } from '@/components/code-reviews/RepositoryMultiSelect';
 import { ModelCombobox } from '@/components/shared/ModelCombobox';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -465,7 +466,7 @@ export function AgentStatusSection({
       ? `Sync Dependabot alerts every 6 hours for ${repositoryCount} ${repositoryCount === 1 ? 'repository' : 'repositories'}${slaEnabled ? ' and track SLAs' : ''}.`
       : 'Choose repositories below to begin syncing Dependabot alerts.'
     : availableRepositoryCount > 0
-      ? 'Turn on Security Agent to choose repositories and start syncing Dependabot alerts.'
+      ? 'Choose repositories below, then turn on Security Agent to start syncing Dependabot alerts.'
       : 'No repositories are available. Ensure GitHub App has access to your repositories.';
 
   return (
@@ -846,13 +847,13 @@ export function SlaSection({
                   <Input
                     id={`sla-${key}`}
                     type="number"
-                    min={1}
-                    max={365}
+                    min={MIN_SLA_DAYS}
+                    max={MAX_SLA_DAYS}
                     value={state.slaConfig[key]}
                     disabled={disabled}
                     onChange={event => {
                       const value = Number.parseInt(event.target.value, 10);
-                      if (Number.isNaN(value) || value < 1) return;
+                      if (!isValidDayCount(value)) return;
                       setState(current => ({
                         ...current,
                         slaConfig: { ...current.slaConfig, [key]: value },
@@ -902,13 +903,13 @@ export function SlaSection({
                   <Input
                     id="sla-notification-warning-days"
                     type="number"
-                    min={1}
-                    max={365}
+                    min={MIN_SLA_DAYS}
+                    max={MAX_SLA_DAYS}
                     value={state.slaNotificationWarningDays}
                     disabled={disabled}
                     onChange={event => {
                       const value = Number.parseInt(event.target.value, 10);
-                      if (Number.isNaN(value) || value < 1 || value > 365) return;
+                      if (!isValidDayCount(value)) return;
                       setState(current => ({ ...current, slaNotificationWarningDays: value }));
                     }}
                     className="w-24 text-center"

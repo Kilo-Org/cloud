@@ -1,9 +1,30 @@
-import { ReasoningDetailType } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/reasoning-details';
+import { ReasoningFormat } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/format';
+import {
+  ReasoningDetailType,
+  type ReasoningDetailUnion,
+} from '@kilocode/web-shared/lib/ai-gateway/custom-llm/reasoning-details';
 import { isClaudeModel } from '@kilocode/web-shared/lib/ai-gateway/providers/anthropic/claude-model';
 import type {
   MessageWithReasoning,
   OpenRouterChatCompletionRequest,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
+
+// Vercel streams MiniMax reasoning as `anthropic-claude-v1` with MiniMax's own signature, a hex
+// SHA-256. Anthropic signatures are long base64, so a hex one comes from another model, and
+// Anthropic rejects it with "Invalid `signature` in `thinking` block".
+const FOREIGN_ANTHROPIC_SIGNATURE = /^[0-9a-f]{64}$/i;
+
+// Reasoning another model produced earlier in the session, for example after Auto switched models.
+function isForeignReasoning(rd: ReasoningDetailUnion) {
+  if (rd.format && rd.format !== ReasoningFormat.AnthropicClaudeV1) {
+    return true;
+  }
+  return (
+    rd.type === ReasoningDetailType.Text &&
+    typeof rd.signature === 'string' &&
+    FOREIGN_ANTHROPIC_SIGNATURE.test(rd.signature)
+  );
+}
 
 export function fixOpenCodeDuplicateReasoning(
   requestedModel: string,
@@ -21,33 +42,32 @@ export function fixOpenCodeDuplicateReasoning(
     const encryptedDataSet = new Set<string>();
     const textSet = new Set<string>();
     const signatureSet = new Set<string>();
+    const isDuplicate = (seen: Set<string>, value: string) => {
+      if (seen.has(value)) {
+        requestMutated = true;
+        return true;
+      }
+      seen.add(value);
+      return false;
+    };
     msgWithReasoning.reasoning_details = msgWithReasoning.reasoning_details.filter(rd => {
-      if (rd.type === ReasoningDetailType.Encrypted && rd.data) {
-        if (!encryptedDataSet.has(rd.data)) {
-          encryptedDataSet.add(rd.data);
-          return true;
-        }
+      if (isClaudeModel(requestedModel) && isForeignReasoning(rd)) {
         requestMutated = true;
         return false;
+      }
+      if (rd.type === ReasoningDetailType.Encrypted && rd.data) {
+        return !isDuplicate(encryptedDataSet, rd.data);
       }
       if (rd.type === ReasoningDetailType.Text) {
         if (isClaudeModel(requestedModel) && !rd.signature) {
           requestMutated = true;
           return false;
         }
-        if (rd.signature) {
-          if (signatureSet.has(rd.signature)) {
-            requestMutated = true;
-            return false;
-          }
-          signatureSet.add(rd.signature);
+        if (rd.signature && isDuplicate(signatureSet, rd.signature)) {
+          return false;
         }
-        if (rd.text) {
-          if (textSet.has(rd.text)) {
-            requestMutated = true;
-            return false;
-          }
-          textSet.add(rd.text);
+        if (rd.text && isDuplicate(textSet, rd.text)) {
+          return false;
         }
         return true;
       }

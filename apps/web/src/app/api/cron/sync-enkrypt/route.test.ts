@@ -1,9 +1,3 @@
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  get CRON_SECRET() {
-    return mockCronSecret;
-  },
-}));
-
 jest.mock('@kilocode/worker-utils/scheduled-job-observability', () => ({
   ...jest.requireActual('@kilocode/worker-utils/scheduled-job-observability'),
   createScheduledJobRun: jest.fn(options => ({
@@ -28,7 +22,6 @@ import { EnkryptSyncError } from '@/lib/model-stats/enkrypt-errors';
 import { syncEnkryptBenchmarks } from '@/lib/model-stats/sync-enkrypt';
 import { GET, maxDuration } from './route';
 
-let mockCronSecret: string | undefined = 'cron-secret';
 const mockSync = jest.mocked(syncEnkryptBenchmarks);
 const counts = {
   fetchedCount: 6,
@@ -71,8 +64,11 @@ describe('GET /api/cron/sync-enkrypt', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockSync.mockReset();
-    mockCronSecret = 'cron-secret';
-    jest.replaceProperty(process, 'env', { NODE_ENV: 'test', VERCEL_ENV: 'preview' });
+    jest.replaceProperty(process, 'env', {
+      NODE_ENV: 'test',
+      VERCEL_ENV: 'preview',
+      CRON_SECRET: 'cron-secret',
+    });
   });
 
   afterEach(() => jest.restoreAllMocks());
@@ -103,7 +99,8 @@ describe('GET /api/cron/sync-enkrypt', () => {
   });
 
   it.each([undefined, ''])('rejects an unconfigured secret %p', async secret => {
-    mockCronSecret = secret;
+    if (secret === undefined) delete process.env.CRON_SECRET;
+    else process.env.CRON_SECRET = secret;
     const response = await GET(request(`Bearer ${secret}`));
 
     expect(response.status).toBe(401);
@@ -111,28 +108,6 @@ describe('GET /api/cron/sync-enkrypt', () => {
     expect(mockSync).not.toHaveBeenCalled();
     expect(createScheduledJobRun).not.toHaveBeenCalled();
     expect(emitScheduledJobEvent).not.toHaveBeenCalled();
-    expect(captureException).not.toHaveBeenCalled();
-  });
-
-  it('reports disabled as skipped without an ingestion or last-success timestamp', async () => {
-    mockSync.mockResolvedValue({ status: 'disabled' });
-    const response = await GET(request());
-
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ status: 'disabled' });
-    expect(emitScheduledJobEvent).toHaveBeenCalledTimes(1);
-    expect(emitScheduledJobEvent).toHaveBeenCalledWith(
-      expect.objectContaining({
-        job_name: 'web.sync_enkrypt',
-        outcome: 'succeeded',
-        status: 'disabled',
-        skipped: true,
-      })
-    );
-    const event = jest.mocked(emitScheduledJobEvent).mock.calls[0]?.[0];
-    expect(event).not.toHaveProperty('checked_at');
-    expect(event).not.toHaveProperty('last_success_at');
-    expect(event).not.toHaveProperty('updated_count');
     expect(captureException).not.toHaveBeenCalled();
   });
 
@@ -196,6 +171,7 @@ describe('GET /api/cron/sync-enkrypt', () => {
 
   it.each([
     { ...counts, matchedCount: 0, updatedCount: 0 },
+    { ...counts, matchedCount: 0, updatedCount: 0, unmatchedCount: 4 },
     { ...counts, updatedCount: 3 },
     { ...counts, fetchedCount: 7 },
   ])('rejects inconsistent successful counters: %p', async invalidCounts => {

@@ -1,16 +1,20 @@
-import type { NextRequest } from 'next/server';
 import { createHmac } from 'node:crypto';
 import { callerAddressFromHeaders } from '@/lib/auth/caller-address';
 import { checkFirewallRateLimit } from '@/lib/auth/firewall-rate-limit';
+import type { WebFirewallRateLimitId } from '@kilocode/web-shared/lib/firewall-rate-limit-manifest';
 import { findUserByNormalizedEmail, getWorkOSOrganization } from '@/lib/user';
 import { validateMagicLinkSignupEmail } from '@/lib/schemas/email';
 import { isEmailSignupDisabled } from '@/lib/auth/email-signup-switch';
-import { isBlockedTLD } from '@kilocode/web-shared/lib/user/server';
+import { isBlockedTLD } from '@kilocode/web-shared/lib/user/domain-gates';
 import { isEmailBlacklisted } from '@kilocode/web-shared/lib/blacklist-domains-config';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
-import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
+import {
+  resolveSsoAuthorityForDomain,
+  type SsoDomainAuthority,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import { getLowerDomainFromEmail, normalizeEmail } from '@kilocode/web-shared/lib/email-address';
-import type { AuthErrorType } from '@kilocode/web-shared/lib/auth/constants';
+import { isGmailDomain, type AuthErrorType } from '@kilocode/web-shared/lib/auth/constants';
 
 const MAGIC_LINK_EMAIL_RATE_LIMIT_ID = 'magic-link-email';
 const SIGN_IN_CODE_EMAIL_IP_RATE_LIMIT_ID = 'sign-in-code-email-ip';
@@ -25,8 +29,8 @@ const SIGN_IN_CODE_EMAIL_IP_RATE_LIMIT_ID = 'sign-in-code-email-ip';
  * - `magic-link-email` counts sends per normalized address.
  * - `sign-in-code-email-ip` counts sends per caller address.
  */
-function getMagicLinkEmailRateLimitKey(email: string): string {
-  const emailHash = createHmac('sha256', NEXTAUTH_SECRET)
+async function getMagicLinkEmailRateLimitKey(email: string): Promise<string> {
+  const emailHash = createHmac('sha256', await readNextAuthSecret())
     .update(normalizeEmail(email))
     .digest('base64url');
   return `magic-link-email:${emailHash}`;
@@ -36,32 +40,35 @@ function getMagicLinkEmailRateLimitKey(email: string): string {
  * Applies the per-address and per-caller firewall rules and reports whether the
  * send is refused. Every rule must answer `allowed`: an exhausted budget, a
  * rule that is not configured, and a limiter that cannot answer all refuse, so
- * an email leaves only when the budget was confirmed. The first refusal stops
- * the checks, leaving the remaining allowances unspent.
+ * an email leaves only when the budget was confirmed. Rules run in order so a
+ * per-address refusal never spends the caller's IP allowance.
  * Runs before the eligibility rules: these refusals cost nothing downstream.
+ *
+ * Exported so a caller can run this budget check before an expensive
+ * pre-eligibility step (the native OTP route runs it before device-proof
+ * admission) and then pass `sendBudgetAlreadyChecked` below, so the firewall
+ * allowance is spent exactly once per request.
  */
-async function isSendBudgetRefused(email: string, request: NextRequest): Promise<boolean> {
-  const checks = [
-    {
-      id: MAGIC_LINK_EMAIL_RATE_LIMIT_ID,
-      key: getMagicLinkEmailRateLimitKey(email),
-    },
-    {
-      id: SIGN_IN_CODE_EMAIL_IP_RATE_LIMIT_ID,
-      key: `${SIGN_IN_CODE_EMAIL_IP_RATE_LIMIT_ID}:${callerAddressFromHeaders(request.headers)}`,
-    },
-  ] as const;
+export async function isSendBudgetRefused(email: string, request: Request): Promise<boolean> {
+  const rules: Array<[WebFirewallRateLimitId, string]> = [
+    [MAGIC_LINK_EMAIL_RATE_LIMIT_ID, await getMagicLinkEmailRateLimitKey(email)],
+    [
+      SIGN_IN_CODE_EMAIL_IP_RATE_LIMIT_ID,
+      `${SIGN_IN_CODE_EMAIL_IP_RATE_LIMIT_ID}:${callerAddressFromHeaders(request.headers)}`,
+    ],
+  ];
 
-  for (const check of checks) {
-    const result = await checkFirewallRateLimit(check.id, {
+  for (const [ruleId, rateLimitKey] of rules) {
+    const decision = await checkFirewallRateLimit(ruleId, {
       source: 'email_signin_eligibility',
       request,
-      rateLimitKey: check.key,
+      rateLimitKey,
     });
-    if (result !== 'allowed') {
+    if (decision !== 'allowed') {
       return true;
     }
   }
+
   return false;
 }
 
@@ -86,13 +93,73 @@ export type DomainSignInEligibility =
  * rules (lowercase/no-plus) — those are the caller's concern.
  */
 export async function checkDomainSignInEligibility(
-  email: string
+  email: string,
+  options?: {
+    /**
+     * The account row the caller already loaded for this address. Pass it to skip the
+     * normalized-email lookup the check would otherwise repeat; eligibility then reads the
+     * same existing-user facts (presence and stored address) that lookup would return.
+     */
+    knownExistingUser?: { google_user_email: string };
+    /**
+     * The SSO authority for the domain being checked, already read by the caller in the
+     * same query that loaded the account. Pass it to skip the resolver read when it names
+     * the domain this check decides; a preloaded authority for another domain is ignored
+     * and the domain is resolved live, exactly as without the option.
+     */
+    preloadedSsoAuthority?: SsoDomainAuthority;
+  }
 ): Promise<DomainSignInEligibility> {
-  if (await isEmailBlacklisted(email)) {
+  const knownExistingUser = options?.knownExistingUser;
+  const preloadedSsoAuthority = options?.preloadedSsoAuthority;
+
+  // The domain whose authority can be resolved before the account lookup settles:
+  // the known account's stored domain when the caller supplied it, otherwise the
+  // presented address's domain. The blacklist lookup, the account lookup and this
+  // speculative resolve run in parallel; outcomes are evaluated below in the
+  // original precedence (blacklist, account faults, blocked TLD, SSO), so a
+  // refused or faulted earlier check still decides the result.
+  const inputDomain = getLowerDomainFromEmail(email);
+  const speculativeDomain =
+    knownExistingUser !== undefined
+      ? getLowerDomainFromEmail(knownExistingUser.google_user_email)
+      : inputDomain;
+  const normalizedSpeculativeDomain =
+    speculativeDomain !== null ? normalizeSsoDomain(speculativeDomain) : null;
+  const preloadedForSpeculative =
+    preloadedSsoAuthority !== undefined &&
+    normalizedSpeculativeDomain !== null &&
+    preloadedSsoAuthority.domain === normalizedSpeculativeDomain
+      ? preloadedSsoAuthority
+      : undefined;
+  // we don't need to check gmail domains for SSO for now.
+  // This is mostly an optimization so we don't hit the DB on every gmail login since they defacto aren't using SSO
+  const speculativeSso: Promise<SsoDomainAuthority | undefined> =
+    preloadedForSpeculative !== undefined
+      ? Promise.resolve(preloadedForSpeculative)
+      : speculativeDomain !== null && !isGmailDomain(speculativeDomain)
+        ? resolveSsoAuthorityForDomain(speculativeDomain)
+        : Promise.resolve(undefined);
+
+  const [blacklistResult, userResult, ssoResult] = await Promise.allSettled([
+    isEmailBlacklisted(email),
+    knownExistingUser !== undefined
+      ? Promise.resolve(knownExistingUser)
+      : findUserByNormalizedEmail(email),
+    speculativeSso,
+  ] as const);
+
+  if (blacklistResult.status === 'rejected') {
+    throw blacklistResult.reason;
+  }
+  if (blacklistResult.value) {
     return { ok: false, status: 403, errorCode: 'BLOCKED' };
   }
 
-  const existingUser = await findUserByNormalizedEmail(email);
+  if (userResult.status === 'rejected') {
+    throw userResult.reason;
+  }
+  const existingUser = userResult.value;
 
   // Block new signups from blocked TLDs (existing users can still sign in)
   if (!existingUser && (await isBlockedTLD(email))) {
@@ -101,10 +168,30 @@ export async function checkDomainSignInEligibility(
 
   const domainToCheck = getLowerDomainFromEmail(existingUser?.google_user_email ?? email);
 
-  // we don't need to check gmail domains for SSO for now.
-  // This is mostly an optimization so we don't hit the DB on every gmail login since they defacto aren't using SSO
-  if (domainToCheck && domainToCheck !== 'gmail.com') {
-    const ssoAuthority = await resolveSsoAuthorityForDomain(domainToCheck);
+  if (domainToCheck && !isGmailDomain(domainToCheck)) {
+    const normalizedDomainToCheck = normalizeSsoDomain(domainToCheck);
+    let ssoAuthority: SsoDomainAuthority;
+    if (
+      preloadedSsoAuthority !== undefined &&
+      normalizedDomainToCheck !== null &&
+      preloadedSsoAuthority.domain === normalizedDomainToCheck
+    ) {
+      ssoAuthority = preloadedSsoAuthority;
+    } else if (
+      normalizedDomainToCheck !== null &&
+      normalizedDomainToCheck === normalizedSpeculativeDomain
+    ) {
+      // The account lookup settled on the domain that was resolved speculatively.
+      if (ssoResult.status === 'rejected') {
+        throw ssoResult.reason;
+      }
+      ssoAuthority = ssoResult.value ?? (await resolveSsoAuthorityForDomain(domainToCheck));
+    } else {
+      // The stored account's domain differs from the presented address's domain,
+      // so the speculative authority names the wrong domain: resolve this one live.
+      ssoAuthority = await resolveSsoAuthorityForDomain(domainToCheck);
+    }
+
     if (ssoAuthority.status === 'misconfigured') {
       return { ok: false, status: 503, errorCode: 'SSO_ERROR' };
     }
@@ -169,9 +256,10 @@ export async function isNewAccountEligibleForMagicLink(email: string): Promise<b
  */
 export async function checkEmailSignInEligibility(
   email: string,
-  request: NextRequest
+  request: Request,
+  options: { sendBudgetAlreadyChecked?: boolean } = {}
 ): Promise<EmailSignInEligibility> {
-  if (await isSendBudgetRefused(email, request)) {
+  if (!options.sendBudgetAlreadyChecked && (await isSendBudgetRefused(email, request))) {
     return {
       ok: false,
       status: 429,

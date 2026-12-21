@@ -3,6 +3,8 @@ import {
   user_deletion_audit_events,
   user_deletion_requests,
   user_deletion_steps,
+  uts_web_authority_outbox,
+  uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import {
   UserDeletionAuditEventType,
@@ -13,12 +15,14 @@ import {
   type UserDeletionManualEvidence,
 } from '@kilocode/db/schema-types';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
+import { USER_DELETION_CATALOG_VERSION } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import { catalogForVersion } from '@/lib/user/deletion-queue/deletion-catalog';
 import {
   cancelPendingDeletionRequest,
   enqueueUserDeletionTargets,
   scrubControlPlanePii,
 } from '@/lib/user/deletion-queue/deletion-enqueue';
+import { DeletionRefusalCode } from '@/lib/user/deletion-queue/deletion-intake';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
 describe('enqueueUserDeletionTargets', () => {
@@ -45,13 +49,19 @@ describe('enqueueUserDeletionTargets', () => {
     expect(request?.user_id).toBe(user.id);
     expect(request?.target_email).toBe('queue-target@example.com');
     expect(request?.cloud_subject_resolution).toBe(UserDeletionCloudSubjectResolution.CurrentUser);
-    expect(request?.catalog_version).toBe(2);
+    expect(request?.catalog_version).toBe(USER_DELETION_CATALOG_VERSION);
+    expect(USER_DELETION_CATALOG_VERSION).toBe(4);
 
     const steps = await db
       .select()
       .from(user_deletion_steps)
       .where(eq(user_deletion_steps.request_id, result.requestId));
-    expect(steps).toHaveLength(catalogForVersion(2).length);
+    expect(steps.map(step => step.step_key).sort()).toEqual(
+      catalogForVersion(USER_DELETION_CATALOG_VERSION)
+        .map(entry => entry.stepKey)
+        .sort()
+    );
+    expect(steps.map(step => step.step_key)).toContain(UserDeletionStepKey.Iterable);
   });
 
   it('inserts the v1 catalog when catalogVersion is 1', async () => {
@@ -129,6 +139,27 @@ describe('enqueueUserDeletionTargets', () => {
       UserDeletionCloudSubjectResolution.AuthoritativeAbsence
     );
     expect(request?.requested_by_email).toBe('enqueue-actor@example.com');
+  });
+
+  it('rejects schema-invalid emails before touching the database', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const results = await enqueueUserDeletionTargets({
+      actor: { kiloUserId: admin.id },
+      targets: [
+        { email: 'user@' },
+        { email: '  user@  ' },
+        { email: 'user@', pylonTicket: 'bad ticket with spaces' },
+        { email: '', pylonTicket: 'bad ticket with spaces' },
+      ],
+    });
+    expect(results).toEqual([
+      { status: 'invalid', code: DeletionRefusalCode.MalformedEmail },
+      { status: 'invalid', code: DeletionRefusalCode.MalformedEmail },
+      { status: 'invalid', code: DeletionRefusalCode.MalformedEmail },
+      { status: 'invalid', code: DeletionRefusalCode.MalformedTicket },
+    ]);
+    const rows = await db.select().from(user_deletion_requests);
+    expect(rows).toHaveLength(0);
   });
 
   it('enqueues a ticket-only target without Pylon HTTP', async () => {
@@ -332,6 +363,43 @@ describe('enqueueUserDeletionTargets', () => {
     expect(request?.requested_by_email).toBeNull();
     expect(request?.user_id).toBeNull();
     expect(request?.cancelled_at).toBeTruthy();
+  });
+
+  it('cancels a pending request for a hold-enrolled account without throwing on outbox enqueue', async () => {
+    const previousCopy = process.env.UTS_BROWSER_SESSIONS;
+    process.env.UTS_BROWSER_SESSIONS = 'on';
+    try {
+      const admin = await insertTestUser({
+        is_admin: true,
+        google_user_email: 'cancel-hold-actor@example.com',
+      });
+      const user = await insertTestUser({ google_user_email: 'cancel-hold-me@example.com' });
+      await db.insert(uts_web_authority_versions).values({
+        stream: 'user',
+        subject: user.id,
+        source_version: 1,
+        hold_required: true,
+      });
+      const [enqueued] = await enqueueUserDeletionTargets({
+        actor: { kiloUserId: admin.id, email: admin.google_user_email },
+        targets: [{ email: user.google_user_email, trustedUserId: user.id }],
+      });
+      expect(enqueued.status).toBe('enqueued');
+      if (enqueued.status !== 'enqueued') return;
+      const cancelled = await cancelPendingDeletionRequest({
+        requestId: enqueued.requestId,
+        actorKiloUserId: admin.id,
+      });
+      expect(cancelled).toEqual({ cancelled: true });
+      const outbox = await db
+        .select()
+        .from(uts_web_authority_outbox)
+        .where(eq(uts_web_authority_outbox.subject, user.id));
+      expect(outbox).toEqual([]);
+    } finally {
+      if (previousCopy === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+      else process.env.UTS_BROWSER_SESSIONS = previousCopy;
+    }
   });
 });
 

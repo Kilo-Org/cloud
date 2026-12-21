@@ -1,4 +1,12 @@
 /* eslint-disable max-lines */
+import {
+  ANALYTICS_EVENT_SCHEMAS,
+  CONVERSATION_CREATED_EVENT as SHARED_CONVERSATION_CREATED_EVENT,
+  EXTENSION_ACTIVE_EVENT as SHARED_EXTENSION_ACTIVE_EVENT,
+  EXTENSION_SIGNED_IN_EVENT as SHARED_EXTENSION_SIGNED_IN_EVENT,
+  EXTENSION_SIGNED_OUT_EVENT as SHARED_EXTENSION_SIGNED_OUT_EVENT,
+  MESSAGE_SENT_EVENT as SHARED_MESSAGE_SENT_EVENT,
+} from '@kilocode/app-shared/analytics';
 import { describe, expect, it, vi } from 'vitest';
 
 interface MockClient {
@@ -37,8 +45,11 @@ import {
   ANALYTICS_LAST_ACTIVE_DAY_STORAGE_KEY,
   ANALYTICS_OPT_OUT_STORAGE_KEY,
   ANALYTICS_SURFACE,
+  CONVERSATION_CREATED_EVENT,
   EXTENSION_ACTIVE_EVENT,
+  EXTENSION_SIGNED_IN_EVENT,
   EXTENSION_SIGNED_OUT_EVENT,
+  MESSAGE_SENT_EVENT,
   captureDailyActive,
   captureEvent,
   getFirefoxUsageDataGranted,
@@ -241,51 +252,6 @@ describe('analytics gating', () => {
       })
     ).toBe(false);
   });
-
-  it('covers multi-gate combinations independently', async () => {
-    await resetModule();
-    const cases = [
-      {
-        firefoxUsageDataGranted: true,
-        hasApiKey: true,
-        hasEmail: true,
-        isDev: true,
-        optedOut: false,
-      },
-      {
-        firefoxUsageDataGranted: true,
-        hasApiKey: false,
-        hasEmail: true,
-        isDev: false,
-        optedOut: false,
-      },
-      {
-        firefoxUsageDataGranted: true,
-        hasApiKey: true,
-        hasEmail: false,
-        isDev: false,
-        optedOut: false,
-      },
-      {
-        firefoxUsageDataGranted: true,
-        hasApiKey: true,
-        hasEmail: true,
-        isDev: false,
-        optedOut: true,
-      },
-      {
-        firefoxUsageDataGranted: false,
-        hasApiKey: true,
-        hasEmail: true,
-        isDev: false,
-        optedOut: false,
-      },
-    ] as const;
-
-    for (const input of cases) {
-      expect(shouldStartAnalytics(input)).toBe(false);
-    }
-  });
 });
 
 describe('firefox usage data grant', () => {
@@ -441,6 +407,54 @@ describe('analytics client lifecycle', () => {
     await withEnv({ ...productionEnv, FIREFOX: 'true' }, async () => {
       await expect(initAnalytics(createStorage(false), EMAIL)).resolves.toBe(false);
       expect(mocks.clients).toHaveLength(0);
+    });
+  });
+
+  it.each([
+    ['missing API key', { DEV: false, FIREFOX: 'true', VITE_POSTHOG_API_KEY: '' }, EMAIL],
+    ['blank email', { ...productionEnv, FIREFOX: 'true' }, '   '],
+    ['dev build', { ...productionEnv, DEV: true, FIREFOX: 'true' }, EMAIL],
+  ] as const)('short-circuits async reads when %s vetoes', async (_label, env, email) => {
+    await resetModule();
+    const storage = createStorage(false);
+    const storageGet = vi.spyOn(storage, 'getItem');
+    const permissionsReader = vi.fn(() => true);
+    const versionReader = vi.fn(() => EXTENSION_VERSION);
+    __setFirefoxPermissionsReaderForTests(permissionsReader);
+    __setExtensionVersionReaderForTests(versionReader);
+
+    await withEnv(env, async () => {
+      await expect(initAnalytics(storage, email)).resolves.toBe(false);
+      expect(storageGet).not.toHaveBeenCalled();
+      expect(permissionsReader).not.toHaveBeenCalled();
+      expect(versionReader).not.toHaveBeenCalled();
+      expect(mocks.clients).toHaveLength(0);
+    });
+  });
+
+  it('starts all metadata reads concurrently while storage is pending', async () => {
+    await resetModule();
+    const storage = createDeferredStorage();
+    const permissionsReader = vi.fn(() => ({
+      data_collection: ['technicalAndInteraction'],
+    }));
+    const versionReader = vi.fn(() => EXTENSION_VERSION);
+    __setFirefoxPermissionsReaderForTests(permissionsReader);
+    __setExtensionVersionReaderForTests(versionReader);
+    const storageGet = vi.spyOn(storage, 'getItem');
+
+    await withEnv({ ...productionEnv, FIREFOX: 'true' }, async () => {
+      const initPromise = initAnalytics(storage, EMAIL);
+
+      // eslint-disable-next-line vitest/prefer-called-once -- the installed linter also requires CalledTimes
+      expect(storageGet).toHaveBeenCalledTimes(1);
+      // eslint-disable-next-line vitest/prefer-called-once -- the installed linter also requires CalledTimes
+      expect(permissionsReader).toHaveBeenCalledTimes(1);
+      // eslint-disable-next-line vitest/prefer-called-once -- the installed linter also requires CalledTimes
+      expect(versionReader).toHaveBeenCalledTimes(1);
+
+      storage.resolveGet(false);
+      await expect(initPromise).resolves.toBe(true);
     });
   });
 
@@ -761,6 +775,43 @@ describe('analytics user reset', () => {
   });
 });
 
+describe('shared analytics event contract', () => {
+  it('re-exports the canonical event names from @kilocode/app-shared/analytics', () => {
+    expect({
+      CONVERSATION_CREATED_EVENT,
+      EXTENSION_ACTIVE_EVENT,
+      EXTENSION_SIGNED_IN_EVENT,
+      EXTENSION_SIGNED_OUT_EVENT,
+      MESSAGE_SENT_EVENT,
+    }).toStrictEqual({
+      CONVERSATION_CREATED_EVENT: SHARED_CONVERSATION_CREATED_EVENT,
+      EXTENSION_ACTIVE_EVENT: SHARED_EXTENSION_ACTIVE_EVENT,
+      EXTENSION_SIGNED_IN_EVENT: SHARED_EXTENSION_SIGNED_IN_EVENT,
+      EXTENSION_SIGNED_OUT_EVENT: SHARED_EXTENSION_SIGNED_OUT_EVENT,
+      MESSAGE_SENT_EVENT: SHARED_MESSAGE_SENT_EVENT,
+    });
+  });
+
+  it('validates every runtime extension payload against the shared event schemas', () => {
+    const payloads = [
+      [MESSAGE_SENT_EVENT, { mode: 'safe' }],
+      [CONVERSATION_CREATED_EVENT, {}],
+      [CONVERSATION_CREATED_EVENT, { mode: 'agents' }],
+      [CONVERSATION_CREATED_EVENT, { surface: 'cloud-agent' }],
+      [EXTENSION_SIGNED_IN_EVENT, { source: 'device_auth' }],
+      [EXTENSION_SIGNED_OUT_EVENT, { reason: 'expired' }],
+      [EXTENSION_ACTIVE_EVENT, {}],
+    ] as const;
+
+    for (const [name, payload] of payloads) {
+      expect({
+        name,
+        valid: ANALYTICS_EVENT_SCHEMAS[name].safeParse(payload).success,
+      }).toStrictEqual({ name, valid: true });
+    }
+  });
+});
+
 describe('analytics in-flight race guard', () => {
   it('discards init when opt-out lands mid-flight', async () => {
     await resetModule();
@@ -772,6 +823,7 @@ describe('analytics in-flight race guard', () => {
       storage.resolveGet(true);
 
       await expect(initPromise).resolves.toBe(false);
+      expect(mocks.clients).toHaveLength(0);
       expect(mocks.clients.every(client => client.identify.mock.calls.length === 0)).toBe(true);
 
       captureEvent('message_sent', { mode: 'safe' });

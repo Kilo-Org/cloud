@@ -1,25 +1,25 @@
 import 'server-only';
 
-import { and, asc, desc, eq, inArray, isNotNull, max, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, max, sql } from 'drizzle-orm';
 
-import { encryptApiKey } from '@kilocode/web-shared/lib/ai-gateway/byok/encryption';
-import { BYOK_ENCRYPTION_KEY } from '@kilocode/web-shared/lib/config.server';
-import { codingPlanCredentialFingerprint } from '@/lib/coding-plans/credential-fingerprint';
+import type { ByokDataKey } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-client';
 import {
-  getCodingPlanValidationResult,
-  type CodingPlanCredentialValidationInput,
-  type CodingPlanCredentialValidationResult,
-  validateCodingPlanCredential,
-} from '@/lib/coding-plans/inventory-validation';
-import { getCodingPlanPrice, isCodingPlanId, type CodingPlanId } from '@/lib/coding-plans/pricing';
+  prepareCredentialReplacement,
+  type InventoryCredentialValidator,
+} from '@/lib/coding-plans/credential-replacement-preflight';
+import {
+  CLEARED_CODING_PLAN_INVENTORY_CREDENTIAL,
+  createCodingPlanInventoryDataKey,
+  sealCodingPlanInventoryCredential,
+} from '@/lib/coding-plans/inventory-credential-encryption';
+import { type CodingPlanId } from '@/lib/coding-plans/pricing';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import { coding_plan_key_inventory, coding_plan_subscriptions } from '@kilocode/db/schema';
 
-export type ManualRevocationStatus = 'revocation_pending' | 'revocation_failed';
+const logError = sentryLogger('coding-plans', 'error');
 
-type InventoryCredentialValidator = (
-  input: CodingPlanCredentialValidationInput
-) => Promise<CodingPlanCredentialValidationResult | boolean>;
+export type ManualRevocationStatus = 'revocation_pending' | 'revocation_failed';
 
 type ManualCredentialReplacementOptions = {
   validateCredential?: InventoryCredentialValidator;
@@ -122,7 +122,7 @@ export async function markCredentialManuallyRevoked(inventoryKeyId: string): Pro
     .update(coding_plan_key_inventory)
     .set({
       status: 'revoked',
-      encrypted_api_key: null,
+      ...CLEARED_CODING_PLAN_INVENTORY_CREDENTIAL,
       revoked_at: sql`now()`,
       revocation_attempt_count: sql`${coding_plan_key_inventory.revocation_attempt_count} + 1`,
       last_revocation_error: null,
@@ -142,81 +142,27 @@ export async function markCredentialManuallyRevoked(inventoryKeyId: string): Pro
 export async function replaceManualCredentialRevocation(
   inventoryKeyId: string,
   apiKey: string,
+  adminUserId: string,
   options: ManualCredentialReplacementOptions = {}
 ): Promise<void> {
-  if (!BYOK_ENCRYPTION_KEY) {
-    throw replacementError('BYOK encryption is not configured');
-  }
+  const { normalizedApiKey, replacementFingerprint, nextUpstreamUsageId } =
+    await prepareCredentialReplacement({
+      inventoryKeyId,
+      apiKey,
+      allowedStatuses: ['revocation_pending', 'revocation_failed'],
+      error: replacementError,
+      validateCredential: options.validateCredential,
+    });
 
-  const [credential] = await db
-    .select({
-      planId: coding_plan_key_inventory.plan_id,
-      providerId: coding_plan_key_inventory.provider_id,
-      upstreamPlanId: coding_plan_key_inventory.upstream_plan_id,
-      upstreamUsageId: coding_plan_key_inventory.upstream_usage_id,
-      credentialFingerprint: coding_plan_key_inventory.credential_fingerprint,
-    })
-    .from(coding_plan_key_inventory)
-    .where(
-      and(
-        eq(coding_plan_key_inventory.id, inventoryKeyId),
-        inArray(coding_plan_key_inventory.status, ['revocation_pending', 'revocation_failed'])
-      )
-    )
-    .limit(1);
-  if (!credential) {
-    throw replacementError('Credential is not eligible for replacement.');
-  }
-  if (!isCodingPlanId(credential.planId)) {
-    throw replacementError('Credential has an unsupported Coding Plan ID.');
-  }
-  const plan = getCodingPlanPrice(credential.planId);
-  if (!plan || plan.providerId !== credential.providerId) {
-    throw replacementError('Credential has an unsupported Coding Plan provider.');
-  }
-  const normalizedApiKey = apiKey.trim();
-  if (!normalizedApiKey) {
-    throw replacementError(`A replacement ${plan.providerName} API key is required.`);
-  }
-  const replacementFingerprint = codingPlanCredentialFingerprint(normalizedApiKey);
-  if (replacementFingerprint === credential.credentialFingerprint) {
-    throw replacementError(
-      `Replacement ${plan.providerName} credential must be different from the current credential.`
-    );
-  }
-
-  const [duplicateCredential] = await db
-    .select({ id: coding_plan_key_inventory.id })
-    .from(coding_plan_key_inventory)
-    .where(
-      and(
-        eq(coding_plan_key_inventory.credential_fingerprint, replacementFingerprint),
-        ne(coding_plan_key_inventory.id, inventoryKeyId)
-      )
-    )
-    .limit(1);
-  if (duplicateCredential) {
-    throw replacementError(
-      `Replacement ${plan.providerName} credential is already present in inventory.`
-    );
-  }
-
-  const validateCredential = options.validateCredential ?? validateCodingPlanCredential;
-  const validationResult = getCodingPlanValidationResult(
-    await validateCredential({
-      apiKey: normalizedApiKey,
-      planId: credential.planId,
-      providerId: plan.providerId,
-      upstreamPlanId: credential.upstreamPlanId,
-    })
-  );
-  if (
-    !validationResult.valid ||
-    (plan.providerId === 'byteplus-coding' && !validationResult.upstreamUsageId)
-  ) {
-    throw replacementError(
-      `Replacement ${plan.providerName} credential failed validation. Confirm plan access and supported model behavior, then try again.`
-    );
+  let dataKey: ByokDataKey;
+  try {
+    dataKey = await createCodingPlanInventoryDataKey(inventoryKeyId, adminUserId);
+  } catch (error) {
+    logError('Coding plan revocation replacement could not create a data key', {
+      inventoryKeyId,
+      error: error instanceof Error ? error.name : 'UnknownError',
+    });
+    throw replacementError('Unable to create an encryption key for the credential. Try again.');
   }
 
   let result: { rowCount?: number | null };
@@ -225,12 +171,9 @@ export async function replaceManualCredentialRevocation(
       .update(coding_plan_key_inventory)
       .set({
         status: 'available',
-        encrypted_api_key: encryptApiKey(normalizedApiKey, BYOK_ENCRYPTION_KEY),
+        ...sealCodingPlanInventoryCredential(normalizedApiKey, dataKey),
         credential_fingerprint: replacementFingerprint,
-        upstream_usage_id:
-          plan.providerId === 'byteplus-coding'
-            ? validationResult.upstreamUsageId
-            : credential.upstreamUsageId,
+        upstream_usage_id: nextUpstreamUsageId,
         assigned_to_user_id: null,
         assigned_at: null,
         revocation_requested_at: null,
@@ -265,7 +208,7 @@ export async function markCredentialManualRevocationFailed(
     .update(coding_plan_key_inventory)
     .set({
       status: 'revocation_failed',
-      encrypted_api_key: null,
+      ...CLEARED_CODING_PLAN_INVENTORY_CREDENTIAL,
       revocation_attempt_count: sql`${coding_plan_key_inventory.revocation_attempt_count} + 1`,
       last_revocation_error: sanitizedReason,
     })
@@ -286,7 +229,7 @@ export async function requeueManualCredentialRevocation(inventoryKeyId: string):
     .update(coding_plan_key_inventory)
     .set({
       status: 'revocation_pending',
-      encrypted_api_key: null,
+      ...CLEARED_CODING_PLAN_INVENTORY_CREDENTIAL,
       revocation_requested_at: sql`now()`,
       last_revocation_error: null,
     })

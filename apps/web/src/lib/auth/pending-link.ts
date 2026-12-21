@@ -1,20 +1,34 @@
 import 'server-only';
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { cookies } from 'next/headers';
 import * as z from 'zod';
-import { and, eq, isNull, sql } from 'drizzle-orm';
-import { db } from '@kilocode/web-shared/lib/drizzle';
-import { passkey_credentials, pending_auth_links, type PendingAuthLink } from '@kilocode/db/schema';
+import { and, eq, getTableColumns, isNull, sql } from 'drizzle-orm';
+import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import {
+  kilocode_users,
+  passkey_credentials,
+  pending_auth_links,
+  uts_auth_import_handoffs,
+  type PendingAuthLink,
+} from '@kilocode/db/schema';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
 import { allow_fake_login } from '@kilocode/web-shared/lib/constants';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import {
+  accountMailboxProofStanding,
   getUserAuthProviders,
   linkAccountToExistingUser,
   type CreateOrUpdateUserArgs,
   type DifferentOAuthFailure,
 } from '@/lib/user';
+import {
+  recordAcceptedUtsAccountImport,
+  settleExpiredUtsAuthHandoffs,
+} from '@/lib/auth/uts-account-import';
+import { hashOpaqueSecret } from './secret-hash';
+import { PENDING_LINK_FAILURES, type PendingLinkFailureReason } from '@kilocode/app-shared/auth';
+import type { SsoDomainAuthority } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 
 const useSecureCookies = NEXTAUTH_URL?.startsWith('https://') ?? false;
 export const PENDING_LINK_COOKIE = useSecureCookies
@@ -23,25 +37,17 @@ export const PENDING_LINK_COOKIE = useSecureCookies
 export const PENDING_LINK_TTL_MINUTES = 15;
 export const MAX_EMAIL_CODE_SENDS_PER_PENDING_LINK = 3;
 
-export type PendingLinkFailureReason =
-  | 'EXPIRED'
-  | 'WRONG_ACCOUNT'
-  | 'ACCOUNT-ALREADY-LINKED'
-  | 'PROVIDER-ALREADY-LINKED'
-  | 'LINKING-FAILED';
+export type { PendingLinkFailureReason };
 
 export type PendingLinkResult =
   | { status: 'linked'; provider: AuthProviderId }
   | { status: 'failed'; reason: PendingLinkFailureReason };
 
-export type PendingLinkSummary = {
+type PendingLinkSummaryBase = {
   provider: AuthProviderId;
-  /** The email address of the identity being attached. */
+  /** The email address of the identity being attached (the caller's own claim). */
   email: string;
   displayName: string | null;
-  /** The primary address of the account the identity attaches to. */
-  accountEmail: string;
-  methods: AuthProviderId[];
   emailCode: boolean;
   expiresAt: string;
   kind: PendingAuthLink['kind'];
@@ -49,10 +55,24 @@ export type PendingLinkSummary = {
   kiloUserId: string;
 };
 
+/**
+ * Pre-proof, the caller has not shown they own the target account, so the
+ * summary names only the identity being attached: no `accountEmail`, no
+ * `methods` of the target account leak to whoever holds the pending-link secret.
+ */
+export type PendingLinkSummary =
+  | (PendingLinkSummaryBase & { proven: false })
+  | (PendingLinkSummaryBase & {
+      proven: true;
+      /** The primary address of the account the identity attaches to. */
+      accountEmail: string;
+      methods: AuthProviderId[];
+    });
+
 const secretSchema = z.string().trim().min(1).max(512);
 
 export function hashPendingLinkSecret(secret: string): string {
-  return createHash('sha256').update(secret).digest('hex');
+  return hashOpaqueSecret(secret);
 }
 
 function parseSecret(secret: unknown): string | null {
@@ -60,20 +80,58 @@ function parseSecret(secret: unknown): string | null {
   return parsed.success ? parsed.data : null;
 }
 
+/**
+ * Deletes the rows no sign-in can use again: ones that lapsed more than a day
+ * ago, so a completion in flight is never cut short.
+ *
+ * This runs from the `cleanup-device-auth` cron, not from a creation. A sweep
+ * on the create path would repeat the same table-wide statement for every
+ * different-account sign-in, and a slow or failing sweep would then refuse a
+ * creation that only needed its own insert.
+ */
+export async function cleanupExpiredPendingAuthLinks(): Promise<number> {
+  const result = await db
+    .delete(pending_auth_links)
+    .where(sql`${pending_auth_links.expires_at} < NOW() - INTERVAL '1 day'`);
+  await settleExpiredUtsAuthHandoffs();
+  // Expiring a receipt removes its staged data, not the last unresolved mailbox fence.
+  // Keep only the newest expired fence per linked method until a newer proof supersedes it.
+  // Only the settlement transaction can clear an accepted handoff's settlement.
+  await db.execute(sql`
+    UPDATE ${uts_auth_import_handoffs} SET observation = NULL
+    WHERE id IN (
+      SELECT id FROM ${uts_auth_import_handoffs}
+      WHERE expires_at <= now() AND receipt_at IS NOT NULL
+        AND observation IS NOT NULL AND settlement IS NULL
+      ORDER BY expires_at LIMIT 128
+    ) AND ${uts_auth_import_handoffs.settlement} IS NULL AND ${uts_auth_import_handoffs.expires_at} <= now()
+  `);
+  await db.execute(sql`
+    DELETE FROM ${uts_auth_import_handoffs} WHERE id IN (
+      SELECT h.id FROM ${uts_auth_import_handoffs} AS h
+      WHERE h.expires_at <= now() AND h.settlement IS NULL AND (h.receipt_at IS NULL OR EXISTS (
+        SELECT 1 FROM ${uts_auth_import_handoffs} AS newer
+        WHERE newer.expires_at <= now() AND newer.receipt_provider = h.receipt_provider
+          AND newer.receipt_method = h.receipt_method
+          AND (newer.receipt_at, newer.id) > (h.receipt_at, h.id)
+      ))
+      ORDER BY h.expires_at LIMIT 128
+    ) AND ${uts_auth_import_handoffs.settlement} IS NULL AND ${uts_auth_import_handoffs.expires_at} <= now()
+  `);
+
+  return result.rowCount ?? 0;
+}
+
 export async function createPendingLink(params: {
   kiloUserId: string;
   kind: PendingAuthLink['kind'];
   identity: CreateOrUpdateUserArgs;
+  utsImportHandoffId?: string;
   emailCodeAllowed: boolean;
   callbackPath?: string | null;
 }): Promise<{ secret: string; pendingLink: PendingAuthLink }> {
   const secret = randomBytes(32).toString('base64url');
   const expiresAt = new Date(Date.now() + PENDING_LINK_TTL_MINUTES * 60 * 1000).toISOString();
-  // Rows are single-use and short-lived; drop those expired for a day so the
-  // table stays small without a separate job.
-  await db
-    .delete(pending_auth_links)
-    .where(sql`${pending_auth_links.expires_at} < NOW() - INTERVAL '1 day'`);
   const [row] = await db
     .insert(pending_auth_links)
     .values({
@@ -84,13 +142,17 @@ export async function createPendingLink(params: {
       provider_account_id: params.identity.provider_account_id,
       email: params.identity.google_user_email,
       avatar_url: params.identity.google_user_image_url,
+      uts_import_handoff_id: params.utsImportHandoffId,
       display_name: params.identity.display_name ?? null,
       hosted_domain: params.identity.hosted_domain,
       email_code_allowed: params.emailCodeAllowed,
       callback_path: params.callbackPath ?? null,
       expires_at: expiresAt,
     })
-    .returning();
+    .returning()
+    .catch(() => {
+      throw new Error('Failed to create pending auth link');
+    });
   if (!row) throw new Error('Failed to create pending auth link');
   return { secret, pendingLink: row };
 }
@@ -103,7 +165,8 @@ export async function createPendingLink(params: {
 export async function createPendingLinkForDifferentOAuth(
   identity: CreateOrUpdateUserArgs,
   failure: DifferentOAuthFailure,
-  callbackPath?: string | null
+  callbackPath?: string | null,
+  utsImportHandoffId?: string
 ): Promise<{ secret: string; pendingLink: PendingAuthLink } | null> {
   if (failure.providerAlreadyPresent) return null;
   return createPendingLink({
@@ -111,17 +174,9 @@ export async function createPendingLinkForDifferentOAuth(
     kind: 'existing_account',
     identity,
     emailCodeAllowed: failure.accountHasVerifiedPrimaryAddress,
+    utsImportHandoffId,
     callbackPath: callbackPath ?? null,
   });
-}
-
-async function findByHash(secretHash: string): Promise<PendingAuthLink | null> {
-  const [row] = await db
-    .select()
-    .from(pending_auth_links)
-    .where(eq(pending_auth_links.secret_hash, secretHash))
-    .limit(1);
-  return row ?? null;
 }
 
 function isLive(row: PendingAuthLink): boolean {
@@ -135,9 +190,14 @@ export async function getPendingLinkBySecret(secret: unknown): Promise<PendingAu
 }
 
 export async function getLivePendingLinkByHash(
-  secretHash: string
+  secretHash: string,
+  database: Pick<DrizzleTransaction, 'select'> = db
 ): Promise<PendingAuthLink | null> {
-  const row = await findByHash(secretHash);
+  const [row] = await database
+    .select()
+    .from(pending_auth_links)
+    .where(eq(pending_auth_links.secret_hash, secretHash))
+    .limit(1);
   return row && isLive(row) ? row : null;
 }
 
@@ -179,19 +239,29 @@ export function pendingLinkIdentity(row: PendingAuthLink): CreateOrUpdateUserArg
   };
 }
 
-export async function summarizePendingLink(row: PendingAuthLink): Promise<PendingLinkSummary> {
-  const account = await findUserById(row.kilo_user_id);
-  return {
+export async function summarizePendingLink(
+  row: PendingAuthLink,
+  proven: boolean
+): Promise<PendingLinkSummary> {
+  const base: PendingLinkSummaryBase = {
     provider: row.provider,
     email: row.email,
     displayName: row.display_name,
-    accountEmail: account?.google_user_email ?? row.email,
-    methods: await getPendingLinkMethods(row.kilo_user_id, row.provider),
     emailCode: row.email_code_allowed,
     expiresAt: new Date(row.expires_at).toISOString(),
     kind: row.kind,
     callbackPath: row.callback_path,
     kiloUserId: row.kilo_user_id,
+  };
+  if (!proven) {
+    return { ...base, proven: false };
+  }
+  const account = await findUserById(row.kilo_user_id);
+  return {
+    ...base,
+    proven: true,
+    accountEmail: account?.google_user_email ?? row.email,
+    methods: await getPendingLinkMethods(row.kilo_user_id, row.provider),
   };
 }
 
@@ -237,33 +307,45 @@ export async function releaseEmailCodeSend(secret: string): Promise<void> {
 
 export async function completePendingLink(
   secret: unknown,
-  resolvedUserId: string
+  resolvedUserId: string,
+  ssoAuthority?: SsoDomainAuthority | null
 ): Promise<PendingLinkResult> {
   const parsed = parseSecret(secret);
-  if (!parsed) return { status: 'failed', reason: 'EXPIRED' };
-  return completePendingLinkByHash(hashPendingLinkSecret(parsed), resolvedUserId);
+  if (!parsed) return { status: 'failed', reason: PENDING_LINK_FAILURES.expired };
+  return completePendingLinkByHash(hashPendingLinkSecret(parsed), resolvedUserId, ssoAuthority);
 }
 
-export async function completePendingLinkByHash(
+async function completePendingLinkByHash(
   secretHash: string,
-  resolvedUserId: string
+  resolvedUserId: string,
+  ssoAuthority?: SsoDomainAuthority | null
 ): Promise<PendingLinkResult> {
-  const row = await findByHash(secretHash);
-  if (!row || !isLive(row)) return { status: 'failed', reason: 'EXPIRED' };
-  if (resolvedUserId !== row.kilo_user_id) return { status: 'failed', reason: 'WRONG_ACCOUNT' };
-
-  const [claimed] = await db
+  const [row] = await db
     .update(pending_auth_links)
     .set({ consumed_at: sql`NOW()` })
+    .from(kilocode_users)
     .where(
       and(
-        eq(pending_auth_links.id, row.id),
+        eq(pending_auth_links.secret_hash, secretHash),
+        eq(pending_auth_links.kilo_user_id, resolvedUserId),
+        eq(kilocode_users.id, pending_auth_links.kilo_user_id),
         isNull(pending_auth_links.consumed_at),
         sql`${pending_auth_links.expires_at} > NOW()`
       )
     )
-    .returning();
-  if (!claimed) return { status: 'failed', reason: 'EXPIRED' };
+    .returning({
+      ...getTableColumns(pending_auth_links),
+      webSessionPepper: kilocode_users.web_session_pepper,
+      apiTokenPepper: kilocode_users.api_token_pepper,
+    });
+  if (!row) {
+    const live = await getLivePendingLinkByHash(secretHash);
+    if (!live) return { status: 'failed', reason: PENDING_LINK_FAILURES.expired };
+    if (live.kilo_user_id !== resolvedUserId) {
+      return { status: 'failed', reason: PENDING_LINK_FAILURES.wrongAccount };
+    }
+    return { status: 'failed', reason: PENDING_LINK_FAILURES.linkingFailed };
+  }
 
   const restoreClaim = async () => {
     await db
@@ -272,9 +354,60 @@ export async function completePendingLinkByHash(
       .where(and(eq(pending_auth_links.id, row.id), sql`${pending_auth_links.expires_at} > NOW()`));
   };
 
+  // The claim above is an autocommit UPDATE, so account recovery (which
+  // deletes only unclaimed pending links) can commit between the claim and
+  // the link insert and the provider would be re-attached to the recovered
+  // account. Capture the account's peppers at claim time and revalidate
+  // inside the linking transaction, under its user-row lock: recovery rotates
+  // both peppers under that same lock, so it either committed first and the
+  // comparison refuses, or it waits for the link and then deletes the
+  // provider with every other method.
   let linkResult: Awaited<ReturnType<typeof linkAccountToExistingUser>>;
   try {
-    linkResult = await linkAccountToExistingUser(row.kilo_user_id, pendingLinkIdentity(row));
+    linkResult = await linkAccountToExistingUser(
+      row.kilo_user_id,
+      pendingLinkIdentity(row),
+      {
+        assertAuthorized: async tx => {
+          const [owner] = await tx
+            .select({
+              id: kilocode_users.id,
+              google_user_email: kilocode_users.google_user_email,
+              webSessionPepper: kilocode_users.web_session_pepper,
+              apiTokenPepper: kilocode_users.api_token_pepper,
+            })
+            .from(kilocode_users)
+            .where(eq(kilocode_users.id, row.kilo_user_id))
+            .limit(1);
+          if (
+            !owner ||
+            owner.webSessionPepper !== row.webSessionPepper ||
+            owner.apiTokenPepper !== row.apiTokenPepper
+          ) {
+            return false;
+          }
+          // Re-evaluate mailbox-proof standing under the account-row lock: a quarantine or a
+          // withdrawn proof committed after the caller's pre-check must refuse the attach.
+          const standing = await accountMailboxProofStanding(tx, owner);
+          if (standing.quarantined) return false;
+          if (row.email_code_allowed && !standing.verified) return false;
+          const [pending] = await tx
+            .select({ id: pending_auth_links.id })
+            .from(pending_auth_links)
+            .where(
+              and(
+                eq(pending_auth_links.id, row.id),
+                eq(pending_auth_links.kilo_user_id, row.kilo_user_id),
+                sql`${pending_auth_links.consumed_at} IS NOT NULL`,
+                sql`${pending_auth_links.expires_at} > NOW()`
+              )
+            )
+            .limit(1);
+          return pending !== undefined;
+        },
+      },
+      ssoAuthority === undefined ? undefined : { ssoAuthority }
+    );
   } catch (error) {
     await restoreClaim();
     throw error;
@@ -282,13 +415,32 @@ export async function completePendingLinkByHash(
   if (!linkResult.success) {
     await restoreClaim();
     const reason: PendingLinkFailureReason =
-      linkResult.error === 'ACCOUNT-ALREADY-LINKED' ||
-      linkResult.error === 'PROVIDER-ALREADY-LINKED'
+      linkResult.error === PENDING_LINK_FAILURES.accountAlreadyLinked ||
+      linkResult.error === PENDING_LINK_FAILURES.providerAlreadyLinked
         ? linkResult.error
-        : 'LINKING-FAILED';
+        : PENDING_LINK_FAILURES.linkingFailed;
     return { status: 'failed', reason };
   }
+  await recordAcceptedUtsAccountImport(
+    row.kilo_user_id,
+    row,
+    row.uts_import_handoff_id ?? undefined
+  );
   return { status: 'linked', provider: row.provider };
+}
+
+/**
+ * A completion failure never reaches the sign-in response: it is reported as a
+ * failed link, so the sign-in still succeeds without the attach.
+ */
+async function completeFailClosed(
+  complete: () => Promise<PendingLinkResult>
+): Promise<PendingLinkResult> {
+  try {
+    return await complete();
+  } catch {
+    return { status: 'failed', reason: PENDING_LINK_FAILURES.linkingFailed };
+  }
 }
 
 /** The mobile 200-body field for a sign-in that carried a pending link token. */
@@ -297,11 +449,16 @@ export async function resolvePendingLinkForUser(
   resolvedUserId: string
 ): Promise<PendingLinkResult | undefined> {
   if (!secret) return undefined;
-  try {
-    return await completePendingLink(secret, resolvedUserId);
-  } catch {
-    return { status: 'failed', reason: 'LINKING-FAILED' };
-  }
+  return completeFailClosed(() => completePendingLink(secret, resolvedUserId));
+}
+
+/** The same mapping for a caller that stored only the pending link's secret hash. */
+export async function resolveStoredPendingLinkForUser(
+  secretHash: string | null,
+  resolvedUserId: string
+): Promise<PendingLinkResult | undefined> {
+  if (!secretHash) return undefined;
+  return completeFailClosed(() => completePendingLinkByHash(secretHash, resolvedUserId));
 }
 
 export async function setPendingLinkCookie(secret: string): Promise<void> {

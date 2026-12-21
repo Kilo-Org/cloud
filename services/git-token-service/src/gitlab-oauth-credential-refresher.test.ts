@@ -1,3 +1,4 @@
+import { testSts } from './sts-test-fixture';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   platform_integrations,
@@ -5,7 +6,9 @@ import {
   oauth_refresh_exchange_leases,
 } from '@kilocode/db/schema';
 import { GitLabCredentialCrypto } from './gitlab-credential-crypto.js';
+import { buildGitLabOAuthCredentialAad } from '@kilocode/worker-utils/gitlab-credential';
 import { GitLabOAuthCredentialRefresher } from './gitlab-oauth-credential-refresher.js';
+import { fakeKmsBinding } from './kms-test-fixture';
 
 const { getWorkerDbMock } = vi.hoisted(() => ({ getWorkerDbMock: vi.fn() }));
 
@@ -103,6 +106,7 @@ function installDatabase(rows: Array<Record<string, unknown> | undefined>) {
     credentialUpdates: [] as Record<string, unknown>[],
     integrationUpdates: [] as Record<string, unknown>[],
     leases: new Map<string, string>(),
+    leaseClaims: 0,
     releaseDenied: false,
   };
   const tx = {
@@ -114,6 +118,7 @@ function installDatabase(rows: Array<Record<string, unknown> | undefined>) {
         onConflictDoUpdate: vi.fn(() => ({
           returning: vi.fn(async () => {
             if (table !== oauth_refresh_exchange_leases) throw new Error('Unexpected table');
+            state.leaseClaims += 1;
             const credentialId = values.platform_oauth_credential_id as string;
             const attemptId = values.attempt_id as string;
             if (state.leases.has(credentialId)) return [];
@@ -180,6 +185,23 @@ function installDatabase(rows: Array<Record<string, unknown> | undefined>) {
   return state;
 }
 
+const NEW_ENVELOPES: Record<string, string> = {
+  access: 'new-access-envelope',
+  refresh: 'new-refresh-envelope',
+  'oauth-client-secret': 'new-client-secret-envelope',
+};
+
+/** Prepared seals that answer each kind with a fixed envelope, standing in for KMS or RSA. */
+function stubSeals(crypto: GitLabCredentialCrypto) {
+  const seal = vi.fn(async (kind: string, _plaintext: string) => NEW_ENVELOPES[kind] ?? kind);
+  const wipe = vi.fn();
+  const prepareSeals = vi.spyOn(crypto, 'prepareSeals').mockImplementation(async ({ aads }) => ({
+    status: 'available' as const,
+    seals: { aads, seal, wipe },
+  }));
+  return { prepareSeals, seal, wipe };
+}
+
 function refreshedTokenResponse() {
   return Response.json({
     access_token: 'new-access-token',
@@ -235,10 +257,14 @@ describe('GitLabOAuthCredentialRefresher', () => {
       transaction: (callback: (transaction: typeof tx) => unknown) => callback(tx),
     });
 
+    const crypto = new GitLabCredentialCrypto({});
+    stubSeals(crypto);
+
     await expect(
-      new GitLabOAuthCredentialRefresher({
-        HYPERDRIVE: { connectionString: 'postgres://test' } as Hyperdrive,
-      }).refresh(input)
+      new GitLabOAuthCredentialRefresher(
+        { HYPERDRIVE: { connectionString: 'postgres://test' } as Hyperdrive },
+        { crypto }
+      ).refresh(input)
     ).resolves.toEqual({ status: 'reconnect_required' });
   });
 
@@ -292,17 +318,16 @@ describe('GitLabOAuthCredentialRefresher', () => {
       transaction: (callback: (transaction: typeof tx) => unknown) => callback(tx),
     });
     const crypto = new GitLabCredentialCrypto({});
+    stubSeals(crypto);
     vi.spyOn(crypto, 'decrypt').mockResolvedValue({ status: 'available', token: 'refresh-token' });
-    vi.spyOn(crypto, 'encrypt')
-      .mockResolvedValueOnce({ status: 'available', ciphertext: 'new-access-envelope' })
-      .mockResolvedValueOnce({ status: 'available', ciphertext: 'new-refresh-envelope' });
 
     await expect(
       new GitLabOAuthCredentialRefresher(
         {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           HYPERDRIVE: { connectionString: 'postgres://test' } as Hyperdrive,
           GITLAB_CLIENT_ID: 'client-id',
-          GITLAB_CLIENT_SECRET: 'client-secret',
+          STS: testSts({ GITLAB_CLIENT_SECRET: 'client-secret' }),
         },
         {
           crypto,
@@ -386,11 +411,7 @@ describe('GitLabOAuthCredentialRefresher', () => {
     vi.spyOn(crypto, 'decrypt')
       .mockResolvedValueOnce({ status: 'available', token: 'refresh-token' })
       .mockResolvedValueOnce({ status: 'available', token: 'custom-client-secret' });
-    const encrypt = vi
-      .spyOn(crypto, 'encrypt')
-      .mockResolvedValueOnce({ status: 'available', ciphertext: 'new-access-envelope' })
-      .mockResolvedValueOnce({ status: 'available', ciphertext: 'new-refresh-envelope' })
-      .mockResolvedValueOnce({ status: 'available', ciphertext: 'new-client-secret-envelope' });
+    const { prepareSeals, seal } = stubSeals(crypto);
 
     await expect(
       new GitLabOAuthCredentialRefresher(
@@ -416,14 +437,12 @@ describe('GitLabOAuthCredentialRefresher', () => {
       credentialVersion: 2,
     });
 
-    expect(encrypt).toHaveBeenCalledTimes(3);
-    expect(encrypt.mock.calls[2]?.[0]).toEqual(
-      expect.objectContaining({
-        plaintext: 'custom-client-secret',
-        aad: expect.stringContaining('"credentialVersion":2'),
-      })
-    );
-    expect(encrypt.mock.calls[2]?.[0].aad).toContain('"kind":"oauth-client-secret"');
+    const aads = prepareSeals.mock.calls[0]?.[0].aads ?? {};
+    expect(Object.keys(aads)).toEqual(['access', 'refresh', 'oauth-client-secret']);
+    expect(aads['oauth-client-secret']).toContain('"credentialVersion":2');
+    expect(aads['oauth-client-secret']).toContain('"kind":"oauth-client-secret"');
+    expect(seal).toHaveBeenCalledTimes(3);
+    expect(seal).toHaveBeenCalledWith('oauth-client-secret', 'custom-client-secret');
     expect(credentialUpdates).toEqual([
       expect.objectContaining({
         access_token_encrypted: 'new-access-envelope',
@@ -439,10 +458,8 @@ describe('GitLabOAuthCredentialRefresher', () => {
     const row = loadedRow(input);
     const state = installDatabase([row]);
     const crypto = new GitLabCredentialCrypto({});
+    stubSeals(crypto);
     vi.spyOn(crypto, 'decrypt').mockResolvedValue({ status: 'available', token: 'refresh-token' });
-    vi.spyOn(crypto, 'encrypt')
-      .mockResolvedValueOnce({ status: 'available', ciphertext: 'new-access-envelope' })
-      .mockResolvedValueOnce({ status: 'available', ciphertext: 'new-refresh-envelope' });
     const depthDuringCall: number[] = [];
     const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
       depthDuringCall.push(state.depth);
@@ -453,9 +470,10 @@ describe('GitLabOAuthCredentialRefresher', () => {
     await expect(
       new GitLabOAuthCredentialRefresher(
         {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           HYPERDRIVE: { connectionString: 'postgres://test' } as Hyperdrive,
           GITLAB_CLIENT_ID: 'client-id',
-          GITLAB_CLIENT_SECRET: 'client-secret',
+          STS: testSts({ GITLAB_CLIENT_SECRET: 'client-secret' }),
         },
         {
           crypto,
@@ -473,6 +491,7 @@ describe('GitLabOAuthCredentialRefresher', () => {
     const row = loadedRow(input);
     const state = installDatabase([row]);
     const crypto = new GitLabCredentialCrypto({});
+    stubSeals(crypto);
     vi.spyOn(crypto, 'decrypt').mockResolvedValue({ status: 'available', token: 'refresh-token' });
     vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => {
       const controller = new AbortController();
@@ -495,9 +514,10 @@ describe('GitLabOAuthCredentialRefresher', () => {
     await expect(
       new GitLabOAuthCredentialRefresher(
         {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           HYPERDRIVE: { connectionString: 'postgres://test' } as Hyperdrive,
           GITLAB_CLIENT_ID: 'client-id',
-          GITLAB_CLIENT_SECRET: 'client-secret',
+          STS: testSts({ GITLAB_CLIENT_SECRET: 'client-secret' }),
         },
         {
           crypto,
@@ -523,9 +543,10 @@ describe('GitLabOAuthCredentialRefresher', () => {
     });
     const state = installDatabase([candidate, winner]);
     const crypto = new GitLabCredentialCrypto({});
-    // The refresh token is only read once the exchange already owns the
-    // credential, and here the winner's row replaces it before that.
-    vi.spyOn(crypto, 'decrypt').mockResolvedValueOnce({
+    stubSeals(crypto);
+    // Every unwrap answers the winner's token: the candidate's secrets are opened before
+    // the lease, and the winner's access token after the transaction.
+    vi.spyOn(crypto, 'decrypt').mockResolvedValue({
       status: 'available',
       token: 'winner-token',
     });
@@ -533,9 +554,10 @@ describe('GitLabOAuthCredentialRefresher', () => {
     await expect(
       new GitLabOAuthCredentialRefresher(
         {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           HYPERDRIVE: { connectionString: 'postgres://test' } as Hyperdrive,
           GITLAB_CLIENT_ID: 'client-id',
-          GITLAB_CLIENT_SECRET: 'client-secret',
+          STS: testSts({ GITLAB_CLIENT_SECRET: 'client-secret' }),
         },
         {
           crypto,
@@ -563,7 +585,8 @@ describe('GitLabOAuthCredentialRefresher', () => {
     });
     const state = installDatabase([candidate, winner]);
     const crypto = new GitLabCredentialCrypto({});
-    vi.spyOn(crypto, 'decrypt').mockResolvedValueOnce({
+    stubSeals(crypto);
+    vi.spyOn(crypto, 'decrypt').mockResolvedValue({
       status: 'available',
       token: 'winner-token',
     });
@@ -572,9 +595,10 @@ describe('GitLabOAuthCredentialRefresher', () => {
     await expect(
       new GitLabOAuthCredentialRefresher(
         {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           HYPERDRIVE: { connectionString: 'postgres://test' } as Hyperdrive,
           GITLAB_CLIENT_ID: 'client-id',
-          GITLAB_CLIENT_SECRET: 'client-secret',
+          STS: testSts({ GITLAB_CLIENT_SECRET: 'client-secret' }),
         },
         {
           crypto,
@@ -593,14 +617,16 @@ describe('GitLabOAuthCredentialRefresher', () => {
     const row = loadedRow(input);
     const state = installDatabase([row]);
     const crypto = new GitLabCredentialCrypto({});
+    stubSeals(crypto);
     vi.spyOn(crypto, 'decrypt').mockResolvedValue({ status: 'available', token: 'refresh-token' });
 
     await expect(
       new GitLabOAuthCredentialRefresher(
         {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           HYPERDRIVE: { connectionString: 'postgres://test' } as Hyperdrive,
           GITLAB_CLIENT_ID: 'client-id',
-          GITLAB_CLIENT_SECRET: 'client-secret',
+          STS: testSts({ GITLAB_CLIENT_SECRET: 'client-secret' }),
         },
         {
           crypto,
@@ -628,10 +654,8 @@ describe('GitLabOAuthCredentialRefresher', () => {
     const row = loadedRow(input);
     const state = installDatabase([row]);
     const crypto = new GitLabCredentialCrypto({});
+    stubSeals(crypto);
     vi.spyOn(crypto, 'decrypt').mockResolvedValue({ status: 'available', token: 'refresh-token' });
-    vi.spyOn(crypto, 'encrypt')
-      .mockResolvedValueOnce({ status: 'available', ciphertext: 'new-access-envelope' })
-      .mockResolvedValueOnce({ status: 'available', ciphertext: 'new-refresh-envelope' });
 
     const stalled = Promise.withResolvers<Response>();
     let providerCalls = 0;
@@ -641,9 +665,10 @@ describe('GitLabOAuthCredentialRefresher', () => {
     });
     const refresher = new GitLabOAuthCredentialRefresher(
       {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         HYPERDRIVE: { connectionString: 'postgres://test' } as Hyperdrive,
         GITLAB_CLIENT_ID: 'client-id',
-        GITLAB_CLIENT_SECRET: 'client-secret',
+        STS: testSts({ GITLAB_CLIENT_SECRET: 'client-secret' }),
       },
       {
         crypto,
@@ -675,14 +700,16 @@ describe('GitLabOAuthCredentialRefresher', () => {
     const state = installDatabase([row]);
     state.releaseDenied = true;
     const crypto = new GitLabCredentialCrypto({});
+    stubSeals(crypto);
     vi.spyOn(crypto, 'decrypt').mockResolvedValue({ status: 'available', token: 'refresh-token' });
 
     await expect(
       new GitLabOAuthCredentialRefresher(
         {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           HYPERDRIVE: { connectionString: 'postgres://test' } as Hyperdrive,
           GITLAB_CLIENT_ID: 'client-id',
-          GITLAB_CLIENT_SECRET: 'client-secret',
+          STS: testSts({ GITLAB_CLIENT_SECRET: 'client-secret' }),
         },
         {
           crypto,
@@ -698,5 +725,145 @@ describe('GitLabOAuthCredentialRefresher', () => {
       ).refresh(input)
     ).resolves.toEqual({ status: 'temporarily_unavailable' });
     expect(state.credentialUpdates).toEqual([]);
+  });
+
+  it.each([403, 503])(
+    'never claims the lease or spends the refresh token when the Cloud KMS pre-wrap fails with %s',
+    async status => {
+      const input = refreshInput();
+      const state = installDatabase([loadedRow(input)]);
+      const kms = fakeKmsBinding();
+      kms.failWith(status);
+      const crypto = new GitLabCredentialCrypto({ KMS_GCP: kms.binding });
+      vi.spyOn(crypto, 'decrypt').mockResolvedValue({
+        status: 'available',
+        token: 'refresh-token',
+      });
+      const providerFetch = vi.fn(async () => refreshedTokenResponse());
+
+      await expect(
+        new GitLabOAuthCredentialRefresher(
+          {
+            STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+            HYPERDRIVE: { connectionString: 'postgres://test' } as Hyperdrive,
+            GITLAB_CLIENT_ID: 'client-id',
+            STS: testSts({ GITLAB_CLIENT_SECRET: 'client-secret' }),
+          },
+          {
+            crypto,
+            now: () => new Date('2026-07-13T12:00:00.000Z'),
+            fetch: providerFetch as unknown as typeof fetch,
+          }
+        ).refresh(input)
+      ).resolves.toEqual({ status: 'temporarily_unavailable' });
+      expect(providerFetch).not.toHaveBeenCalled();
+      // The pre-wrap runs before the lease, so a failure never claims one.
+      expect(state.leaseClaims).toBe(0);
+      expect(state.leases.size).toBe(0);
+      expect(state.credentialUpdates).toEqual([]);
+      expect(state.integrationUpdates).toEqual([]);
+    }
+  );
+
+  it('seals the next generation locally under scm-oauth and wipes the unused DEKs', async () => {
+    const input = refreshInput();
+    const state = installDatabase([loadedRow(input)]);
+    const kms = fakeKmsBinding();
+    const crypto = new GitLabCredentialCrypto({ KMS_GCP: kms.binding });
+    vi.spyOn(crypto, 'decrypt').mockResolvedValue({ status: 'available', token: 'refresh-token' });
+    let kmsCallsAtExchange = -1;
+    const providerFetch = vi.fn(async () => {
+      kmsCallsAtExchange = kms.calls.length;
+      return refreshedTokenResponse();
+    });
+
+    await expect(
+      new GitLabOAuthCredentialRefresher(
+        {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          HYPERDRIVE: { connectionString: 'postgres://test' } as Hyperdrive,
+          GITLAB_CLIENT_ID: 'client-id',
+          STS: testSts({ GITLAB_CLIENT_SECRET: 'client-secret' }),
+        },
+        {
+          crypto,
+          now: () => new Date('2026-07-13T12:00:00.000Z'),
+          fetch: providerFetch as unknown as typeof fetch,
+        }
+      ).refresh(input)
+    ).resolves.toEqual({ status: 'available', token: 'new-access-token', credentialVersion: 2 });
+    // Both wraps finished before the exchange; the commit made no Cloud KMS call.
+    expect(kmsCallsAtExchange).toBe(2);
+    expect(kms.calls).toHaveLength(2);
+    const [update] = state.credentialUpdates;
+    expect(JSON.parse(String(update?.access_token_encrypted))).toMatchObject({
+      scheme: 'gcp-kms-aes-256-gcm',
+    });
+    expect(JSON.parse(String(update?.refresh_token_encrypted))).toMatchObject({
+      scheme: 'gcp-kms-aes-256-gcm',
+    });
+  });
+
+  it('unwraps a KMS refresh token before the lease and makes no KMS call inside a transaction', async () => {
+    const kms = fakeKmsBinding();
+    const base = refreshInput();
+    const refreshAad = buildGitLabOAuthCredentialAad({
+      credentialId: base.credential.id,
+      integrationId: base.credential.platform_integration_id,
+      providerBaseUrl: base.credential.provider_base_url,
+      owner: base.owner,
+      authorizedByUserId: base.credential.authorized_by_user_id,
+      credentialVersion: base.credential.credential_version,
+      kind: 'refresh',
+    });
+    const input = {
+      ...base,
+      credential: {
+        ...base.credential,
+        refresh_token_encrypted: await kms.seal('kms-refresh-token', refreshAad),
+      },
+    };
+    const state = installDatabase([loadedRow(input)]);
+    let kmsCallsInTransaction = 0;
+    const binding = {
+      fetch: (request: RequestInfo | URL, init?: RequestInit) => {
+        if (state.depth > 0) kmsCallsInTransaction += 1;
+        return kms.binding.fetch(request, init);
+      },
+    };
+    const crypto = new GitLabCredentialCrypto({ KMS_GCP: binding });
+    let exchangedRefreshToken: unknown;
+    let kmsCallsAtExchange = -1;
+    const providerFetch = vi.fn(async (_url: string, init?: RequestInit) => {
+      kmsCallsAtExchange = kms.calls.length;
+      // The test's own request body, built by `requestOAuthRefresh`.
+      const body = JSON.parse(typeof init?.body === 'string' ? init.body : '') as {
+        refresh_token: string;
+      };
+      exchangedRefreshToken = body.refresh_token;
+      return refreshedTokenResponse();
+    });
+    const callsBeforeRefresh = kms.calls.length;
+
+    await expect(
+      new GitLabOAuthCredentialRefresher(
+        {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          HYPERDRIVE: { connectionString: 'postgres://test' } as Hyperdrive,
+          GITLAB_CLIENT_ID: 'client-id',
+          STS: testSts({ GITLAB_CLIENT_SECRET: 'client-secret' }),
+        },
+        {
+          crypto,
+          now: () => new Date('2026-07-13T12:00:00.000Z'),
+          fetch: providerFetch as unknown as typeof fetch,
+        }
+      ).refresh(input)
+    ).resolves.toEqual({ status: 'available', token: 'new-access-token', credentialVersion: 2 });
+    expect(exchangedRefreshToken).toBe('kms-refresh-token');
+    // Two wraps and one unwrap, all before the lease; none during or after the exchange.
+    expect(kmsCallsAtExchange - callsBeforeRefresh).toBe(3);
+    expect(kms.calls.length).toBe(kmsCallsAtExchange);
+    expect(kmsCallsInTransaction).toBe(0);
   });
 });

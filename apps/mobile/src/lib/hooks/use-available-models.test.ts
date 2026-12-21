@@ -14,30 +14,44 @@ import {
 // module graph when importing from use-available-models.ts.
 vi.mock('expo-secure-store', () => ({}));
 vi.mock('@tanstack/react-query', () => ({}));
-vi.mock('@/lib/config', () => ({ API_BASE_URL: 'https://api.example.com' }));
+vi.mock('@/lib/config', () => ({
+  API_BASE_URL: 'https://api.example.com',
+  WEB_BASE_URL: 'https://api.example.com',
+}));
 vi.mock('@/lib/storage-keys', () => ({
   ACTIVE_USER_ID_KEY: 'active-user-id',
   AUTH_TOKEN_KEY: 'mock-token',
   ORGANIZATION_STORAGE_KEY: 'organization',
 }));
-vi.mock('@/lib/auth/token-owner', () => ({
-  getAuthTokenForRequest: () => Promise.resolve(null),
+vi.mock('@/lib/auth/uts-api', () => ({
+  kiloApiAccessToken: () => Promise.resolve('token-1'),
+}));
+vi.mock('@/lib/auth/uts-gateway', () => ({
+  fetchPersonalGatewayModels: () =>
+    fetch('https://api.example.com/api/v1/models', {
+      credentials: 'omit',
+      redirect: 'error',
+      headers: { Accept: 'application/json', Authorization: 'Bearer token-1' },
+    }),
 }));
 
 describe('toModelOptions', () => {
   it('passes pricing through to the ModelOption', () => {
     const pricing = { prompt: '0.00000175', completion: '0.000014' };
-    const result = toModelOptions({
-      data: [
-        {
-          id: 'priced/model',
-          name: 'Display: Priced Model',
-          pricing,
-          preferredIndex: 0,
-          opencode: { variants: { high: {} } },
-        },
-      ],
-    });
+    const result = toModelOptions(
+      {
+        data: [
+          {
+            id: 'priced/model',
+            name: 'Display: Priced Model',
+            pricing,
+            preferredIndex: 0,
+            opencode: { variants: { high: {} } },
+          },
+        ],
+      },
+      'en'
+    );
 
     expect(result).toHaveLength(1);
     expect(result[0]?.pricing).toEqual(pricing);
@@ -46,7 +60,44 @@ describe('toModelOptions', () => {
   });
 
   it('returns empty array for undefined data', () => {
-    expect(toModelOptions(undefined)).toEqual([]);
+    expect(toModelOptions(undefined, 'en')).toEqual([]);
+  });
+
+  it('re-sorts the non-preferred tail with the handed language', () => {
+    // Czech collation makes the "ch" in Schematron a letter after h, so it
+    // drops behind Seed; English keeps the plain S-t-i order. The call site
+    // hands `i18n.language` (the source the memo keys on), so the same rows
+    // sort differently per language with no other input.
+    const catalog = {
+      data: [
+        { id: 'c/seed', name: 'Seed 2.1 Turbo' },
+        { id: 'c/schematron', name: 'Schematron V2 Turbo' },
+      ],
+    };
+    expect(toModelOptions(catalog, 'en').map(option => option.id)).toEqual([
+      'c/schematron',
+      'c/seed',
+    ]);
+    expect(toModelOptions(catalog, 'cs').map(option => option.id)).toEqual([
+      'c/seed',
+      'c/schematron',
+    ]);
+  });
+
+  it('keeps a date-only retires_on on the option and drops an off-contract one', () => {
+    const options = toModelOptions(
+      {
+        data: [
+          { id: 'a', name: 'A', retires_on: '2026-07-01' },
+          { id: 'b', name: 'B', retires_on: '2026-07-01T00:00:00Z' },
+        ],
+      },
+      'en'
+    );
+    const byId = new Map(options.map(option => [option.id, option]));
+    expect(byId.get('a')?.retires_on).toBe('2026-07-01');
+    expect(byId.get('b')).toBeDefined();
+    expect(byId.get('b')?.retires_on).toBeUndefined();
   });
 });
 
@@ -79,6 +130,24 @@ describe('OpenRouterModelsResponseSchema', () => {
       data: [{ id: 'a', name: 'A', someUnknown: true }],
     });
     expect(parsed.data[0]).toEqual({ id: 'a', name: 'A' });
+  });
+
+  it('parses a date-only retires_on unchanged', () => {
+    const parsed = OpenRouterModelsResponseSchema.parse({
+      data: [{ id: 'a', name: 'A', retires_on: '2026-07-01' }],
+    });
+    expect(parsed.data[0]).toEqual({ id: 'a', name: 'A', retires_on: '2026-07-01' });
+  });
+
+  it('drops a non-string retires_on instead of rejecting the catalog', () => {
+    const parsed = OpenRouterModelsResponseSchema.parse({
+      data: [
+        { id: 'a', name: 'A', retires_on: null },
+        { id: 'b', name: 'B', retires_on: 42 },
+      ],
+    });
+    expect(parsed.data.map(entry => entry.id)).toEqual(['a', 'b']);
+    expect(parsed.data.map(entry => entry.retires_on)).toEqual([undefined, undefined]);
   });
 });
 
@@ -140,9 +209,6 @@ describe('model-catalog read failures', () => {
     );
   });
 
-  // A 401 is the answer a locked keychain or a sign-out teardown produces, so
-  // the shared network policy treats it as an expected answer: warning level,
-  // and `report: 'none'` because the global fetch wrapper already records it.
   it('files an expected 401 models answer as a warning, not an app error', async () => {
     fetchMock.mockResolvedValueOnce(refusal(401, 'Unauthorized'));
 
@@ -187,6 +253,59 @@ describe('model-catalog read failures', () => {
 
     expect(declaredTelemetry(error)).toMatchObject({
       fingerprint: ['models-fetch', 'models', 'http.500', 'shared_services'],
+    });
+  });
+
+  it('names a truncated models JSON body on HTTP 200 as an invalid-json warning', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('{"data":[{"id":"a"', { status: 200 }));
+
+    const error = await rejectionOf(() => fetchModels(undefined, 'member'));
+
+    expect(error.name).toBe('ModelCatalogInvalidJsonError');
+    expect(error.message).toBe('Failed to parse model catalog JSON: models');
+    expect(error.cause).toBeInstanceOf(SyntaxError);
+    expect(declaredTelemetry(error)).toEqual({
+      level: 'warning',
+      fingerprint: ['models-fetch', 'models', 'invalid-json', 'member'],
+      tags: {
+        'error.subsystem': 'model-catalog',
+        'error.operation': 'models',
+      },
+    });
+  });
+
+  it('names a schema-invalid models body on HTTP 200 as an invalid-schema error', async () => {
+    fetchMock.mockResolvedValueOnce(Response.json({ unexpected: true }, { status: 200 }));
+
+    const error = await rejectionOf(() => fetchModels(undefined, 'member'));
+
+    expect(error.name).toBe('ModelCatalogInvalidSchemaError');
+    expect(error.message).toBe('Model catalog JSON failed schema validation: models');
+    expect(error.cause).toBeInstanceOf(Error);
+    expect(declaredTelemetry(error)).toEqual({
+      level: 'error',
+      fingerprint: ['models-fetch', 'models', 'invalid-schema', 'member'],
+      tags: {
+        'error.subsystem': 'model-catalog',
+        'error.operation': 'models',
+      },
+    });
+  });
+
+  it('names a truncated org-defaults JSON body on HTTP 200 without an audience', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('{"defaultModel":"', { status: 200 }));
+
+    const error = await rejectionOf(() => fetchOrgDefaults('org_1'));
+
+    expect(error.name).toBe('ModelCatalogInvalidJsonError');
+    expect(error.cause).toBeInstanceOf(SyntaxError);
+    expect(declaredTelemetry(error)).toEqual({
+      level: 'warning',
+      fingerprint: ['models-fetch', 'org-defaults', 'invalid-json'],
+      tags: {
+        'error.subsystem': 'model-catalog',
+        'error.operation': 'org-defaults',
+      },
     });
   });
 

@@ -1,224 +1,133 @@
 /**
- * The Home widget refresh credential is renewed whenever a glanceable snapshot
- * publishes. A credential the server refuses must stop that loop for the rest
- * of the signed-in session, and a transport failure must stay a breadcrumb the
- * network layer records instead of becoming a Sentry event of its own.
+ * The Home widget's only credential is a UTS child grant, exchanged from the
+ * app's parent grant and renewed through the native module. A refused exchange
+ * stops the loop for the rest of the signed-in session.
+ *
+ * The shared policy runs for real: the payload the native bridge parses is the
+ * one production builds, so a change to the wake retry or the timeline is
+ * pinned here as well as in the policy's own suite.
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { MobileUtsError } from '@/lib/auth/uts-error';
 
-import { _resetHomeWidgetRefreshForTests, syncHomeWidgetRefresh } from './home-widget-refresh';
-
-const mocks = vi.hoisted(() => {
-  const configure = vi.fn();
-  const clear = vi.fn();
-  const getOperationEpoch = vi.fn(() => 0);
-  return {
-    captureException: vi.fn(),
-    widgetCredential: vi.fn(),
-    configure,
-    clear,
-    getOperationEpoch,
-    data: null as { snapshot: { status: string; scopeKey: string } } | null,
-    orgConfirmationEpoch: 0,
-    native: {
-      configure,
-      clear,
-      getOperationEpoch,
-      isCurrent: vi.fn().mockResolvedValue(true),
-      getData: vi.fn(),
-      getWidgetPushToken: vi.fn(),
-      setFixtureMode: vi.fn(),
-      widgetsChanged: vi.fn(),
-    },
-  };
-});
-
-vi.mock('@sentry/react-native', () => ({ captureException: mocks.captureException }));
-
-vi.mock('expo', () => ({ requireOptionalNativeModule: () => mocks.native }));
-
-vi.mock('@/lib/config', () => ({ API_BASE_URL: 'https://api.example.test' }));
-
-vi.mock('@/glanceable-android/live-update', () => ({
-  setWidgetSnapshot: vi.fn(),
-  end: vi.fn(),
-}));
-
-vi.mock('@/lib/auth/token-owner', () => ({ isSignOutTeardownActive: () => false }));
-
-vi.mock('@/lib/trpc', () => ({
-  trpcClient: {
-    activeSessions: { widgetCredential: { query: mocks.widgetCredential } },
-  },
-}));
-
-vi.mock('./cleanup', () => ({
-  getTerminalBlankEpoch: () => 0,
-  getGlanceableOrgConfirmationEpoch: () => mocks.orgConfirmationEpoch,
-  isGlanceableOrgLost: () => false,
-}));
-
-vi.mock('./fixture-hold', () => ({ isGlanceableFixtureHeld: () => false }));
-
-vi.mock('./home-widget-copy', () => ({ getHomeWidgetCopy: () => ({ locale: 'en' }) }));
-
-vi.mock('./scope', () => ({
-  getActiveUserId: vi.fn().mockResolvedValue(null),
-  getSelectedOrganizationId: vi.fn().mockResolvedValue(null),
-}));
-
-vi.mock('./home-widget-data', () => ({
-  getLastHomeWidgetData: () => mocks.data,
-  rememberHomeWidgetData: vi.fn(() => true),
-  subscribeHomeWidgetData: () => () => undefined,
-}));
-
-vi.mock('@kilocode/app-shared/glanceable-agents-snapshot', () => ({
-  buildGlanceableSnapshot: vi.fn(),
-  buildOpaqueScopeKey: (scope: { userId: string; organizationId: string | null }) =>
-    `${scope.userId}:${scope.organizationId ?? 'personal'}`,
-}));
-
-vi.mock('@kilocode/app-shared/home-widget', () => ({
-  EMPTY_HOME_WIDGET_DETAILS: {},
-  buildHomeWidgetPresentation: () => ({}),
-  buildHomeWidgetPresentationTimeline: () => [],
-  homeWidgetDataSchema: { safeParse: () => ({ success: false }) },
-  homeWidgetRefreshAt: () => 0,
-  homeWidgetResponseSchema: { safeParse: () => ({ success: false }) },
-}));
-
-const CONTEXT = { userId: 'user-1', organizationId: 'org-1' };
-const SCOPE_KEY = 'user-1:org-1';
-
-function trpcError(code: string, message: string): Error {
-  const error = new Error(message);
-  error.name = 'TRPCClientError';
-  return Object.assign(error, { data: { code } });
-}
-
-beforeEach(() => {
-  _resetHomeWidgetRefreshForTests();
-  mocks.widgetCredential.mockReset();
-  mocks.captureException.mockReset();
-  mocks.configure.mockReset().mockResolvedValue(undefined);
-  mocks.clear.mockReset().mockResolvedValue(undefined);
-  mocks.getOperationEpoch.mockReturnValue(0);
-  mocks.orgConfirmationEpoch = 0;
-  mocks.data = { snapshot: { status: 'active', scopeKey: SCOPE_KEY } };
-});
+import { configuredPayload, CONTEXT, mocks } from './home-widget-refresh-test-helpers';
+import {
+  clearHomeWidgetRefresh,
+  subscribeHomeWidgetRefreshCleared,
+  syncHomeWidgetRefresh,
+} from './home-widget-refresh';
 
 describe('syncHomeWidgetRefresh', () => {
-  it('asks once for a refused credential and reports it once until the session changes', async () => {
-    mocks.widgetCredential.mockRejectedValue(
-      trpcError('UNAUTHORIZED', 'Widget credential is no longer authorized')
-    );
-
-    await syncHomeWidgetRefresh(CONTEXT);
-    await syncHomeWidgetRefresh(CONTEXT);
-    await syncHomeWidgetRefresh(CONTEXT);
-
-    expect(mocks.widgetCredential).toHaveBeenCalledTimes(1);
-    expect(mocks.captureException).toHaveBeenCalledTimes(1);
-    expect(mocks.captureException.mock.calls[0]?.[1]).toMatchObject({
-      level: 'warning',
-      tags: {
-        'error.subsystem': 'home_widget',
-        'error.operation': 'widget_credential_revoked',
-      },
-    });
-    // The native widget drops the credential it can no longer use.
-    expect(mocks.clear).toHaveBeenCalled();
+  it('lets a clear that starts while provisioning win the operation epoch', async () => {
+    const pending = syncHomeWidgetRefresh(CONTEXT);
+    await clearHomeWidgetRefresh();
+    await pending;
     expect(mocks.configure).not.toHaveBeenCalled();
-
-    bumpAuthEpoch();
-    mocks.widgetCredential.mockResolvedValue({
-      token: 'renewed-token',
-      expiresAt: Date.now() + 30 * 86_400_000,
-    });
-
-    await syncHomeWidgetRefresh(CONTEXT);
-
-    expect(mocks.widgetCredential).toHaveBeenCalledTimes(2);
-    expect(mocks.configure).toHaveBeenCalledTimes(1);
   });
 
-  it('recovers once when a lost organization is confirmed again, without a sign-in', async () => {
-    // A refusal can mean the organization membership is gone; that is
-    // recoverable, so a confirmation releases the latch for the same session.
-    mocks.widgetCredential.mockRejectedValue(
-      trpcError('UNAUTHORIZED', 'Widget credential is no longer authorized')
-    );
-    await syncHomeWidgetRefresh(CONTEXT);
-    await syncHomeWidgetRefresh(CONTEXT);
-    expect(mocks.widgetCredential).toHaveBeenCalledTimes(1);
-    expect(mocks.captureException).toHaveBeenCalledTimes(1);
-
-    mocks.orgConfirmationEpoch += 1;
-    mocks.widgetCredential.mockResolvedValue({
-      token: 'restored-token',
-      expiresAt: Date.now() + 30 * 86_400_000,
+  it('releases a native org-loss refusal after an authoritative reconfirmation', async () => {
+    mocks.issue.mockResolvedValue({
+      token: 't',
+      refreshToken: 'r',
+      grantId: 'g',
+      userId: CONTEXT.userId,
+      accessExpiresAt: 1,
+      refreshExpiresAt: 2,
+      refreshLimited: false,
     });
-
+    mocks.orgConfirmationEpoch = 3;
     await syncHomeWidgetRefresh(CONTEXT);
-    expect(mocks.widgetCredential).toHaveBeenCalledTimes(2);
-    expect(mocks.configure).toHaveBeenCalledTimes(1);
-
-    // The renewed credential is cached, so later publishes configure without
-    // asking again: the released latch does not turn into a request loop.
+    expect(mocks.clearUtsRefusal).toHaveBeenCalledExactlyOnceWith(
+      'native:development:widget-reference',
+      expect.any(String)
+    );
+    mocks.orgConfirmationEpoch = 4;
     await syncHomeWidgetRefresh(CONTEXT);
-    expect(mocks.widgetCredential).toHaveBeenCalledTimes(2);
-    expect(mocks.configure).toHaveBeenCalledTimes(2);
+    expect(mocks.clearUtsRefusal).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('UTS Home widget refresh', () => {
+  const child = {
+    token: 'synthetic-widget-access',
+    refreshToken: 'synthetic-widget-refresh',
+    grantId: 'widget-grant',
+    userId: CONTEXT.userId,
+    accessExpiresAt: 1000,
+    refreshExpiresAt: 2000,
+    refreshLimited: false,
+  };
+
+  beforeEach(() => {
+    mocks.issue.mockResolvedValue(child);
   });
 
-  it('reports a non-tRPC error carrying an UNAUTHORIZED code and keeps publishing', async () => {
-    // The catch also covers the native configure call and the presentation
-    // builders, so a bare top-level code is not a server verdict on the
-    // credential: it must not silence refresh.
-    mocks.widgetCredential.mockRejectedValue(
-      Object.assign(new Error('widget store rejected the payload'), { code: 'UNAUTHORIZED' })
-    );
+  it('installs only the child at the canonical Web receiver and reuses protected native renewal state', async () => {
     await syncHomeWidgetRefresh(CONTEXT);
-
-    expect(mocks.captureException).toHaveBeenCalledTimes(1);
-    expect(mocks.captureException.mock.calls[0]?.[1]).toMatchObject({
-      tags: { 'error.subsystem': 'home_widget', 'error.operation': 'configure_native_refresh' },
+    expect(configuredPayload(0)).toMatchObject({
+      endpoint: 'http://localhost:3000/api/mobile/widgets',
+      uts: { key: 'native:development:widget-reference', ...child },
     });
-
-    mocks.widgetCredential.mockResolvedValue({
-      token: 'fresh-token',
-      expiresAt: Date.now() + 30 * 86_400_000,
-    });
+    expect(configuredPayload(0)).not.toHaveProperty('token');
+    mocks.native.prepareUtsWidgetGrant.mockResolvedValue('reuse');
     await syncHomeWidgetRefresh(CONTEXT);
-
-    expect(mocks.widgetCredential).toHaveBeenCalledTimes(2);
-    expect(mocks.configure).toHaveBeenCalledTimes(1);
+    expect(configuredPayload(1)).toHaveProperty('uts', {
+      key: 'native:development:widget-reference',
+    });
+    expect(mocks.issue).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps a transport failure a breadcrumb and still reports a real defect', async () => {
-    mocks.widgetCredential.mockRejectedValue(
-      Object.assign(new Error('fetch failed: Unable to resolve host'), { name: 'TRPCClientError' })
-    );
+  it('does not configure after a scope refusal', async () => {
+    mocks.issue.mockRejectedValueOnce(new MobileUtsError('invalid_scope'));
     await syncHomeWidgetRefresh(CONTEXT);
+    await syncHomeWidgetRefresh(CONTEXT);
+    expect(mocks.issue).toHaveBeenCalledTimes(1);
+    expect(mocks.configure).not.toHaveBeenCalled();
+    expect(mocks.clear).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps retrying without latching while the issuer offers no widget grant', async () => {
+    mocks.issue.mockRejectedValue(new MobileUtsError('invalid_request'));
+    await syncHomeWidgetRefresh(CONTEXT);
+    await syncHomeWidgetRefresh(CONTEXT);
+    expect(mocks.issue).toHaveBeenCalledTimes(2);
+    expect(mocks.configure).not.toHaveBeenCalled();
+    expect(mocks.clear).not.toHaveBeenCalled();
+    expect(mocks.revoke).not.toHaveBeenCalled();
     expect(mocks.captureException).not.toHaveBeenCalled();
+  });
 
-    // A deadline that expired while the app was suspended is a slow request,
-    // not a defect: the network layer owns that outcome too.
-    mocks.widgetCredential.mockRejectedValue(
-      Object.assign(new Error('Request timed out after 15000ms'), { name: 'RequestDeadlineError' })
-    );
-    await syncHomeWidgetRefresh(CONTEXT);
-    expect(mocks.captureException).not.toHaveBeenCalled();
-
-    mocks.widgetCredential.mockRejectedValue(new TypeError('Cannot read properties of undefined'));
-    await syncHomeWidgetRefresh(CONTEXT);
-
-    expect(mocks.captureException).toHaveBeenCalledTimes(1);
-    expect(mocks.captureException.mock.calls[0]?.[1]).toMatchObject({
-      tags: { 'error.subsystem': 'home_widget', 'error.operation': 'configure_native_refresh' },
+  it('revokes the returned child without publishing it after its generation is cleared', async () => {
+    const { promise, resolve } = Promise.withResolvers<typeof child>();
+    const exchangeStarted = Promise.withResolvers<undefined>();
+    mocks.issue.mockImplementationOnce(() => {
+      exchangeStarted.resolve(undefined);
+      return promise;
     });
+    const pending = syncHomeWidgetRefresh(CONTEXT);
+    await exchangeStarted.promise;
+    await clearHomeWidgetRefresh();
+    resolve(child);
+    await pending;
+    expect(mocks.revoke).toHaveBeenCalledExactlyOnceWith(child.refreshToken);
+    expect(mocks.configure).not.toHaveBeenCalled();
+  });
+
+  it('notifies clear subscribers after each successful sequential clear and skips failed clears', async () => {
+    const onCleared = vi.fn<() => void>();
+    const unsubscribe = subscribeHomeWidgetRefreshCleared(onCleared);
+    try {
+      await clearHomeWidgetRefresh();
+      await clearHomeWidgetRefresh();
+      expect(onCleared).toHaveBeenCalledTimes(2);
+
+      mocks.clear.mockRejectedValueOnce(new Error('clear failed'));
+      await clearHomeWidgetRefresh();
+      expect(onCleared).toHaveBeenCalledTimes(2);
+    } finally {
+      unsubscribe();
+    }
   });
 });

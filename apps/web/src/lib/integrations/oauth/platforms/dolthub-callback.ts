@@ -1,7 +1,7 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import {
@@ -14,10 +14,13 @@ import { PLATFORM } from '@/lib/integrations/core/constants';
 import { safeCallbackContext } from '@/lib/integrations/oauth/callback-safety';
 import {
   appendIntegrationOAuthRedirectQuery,
+  assertOAuthOrganizationSso,
   buildIntegrationOAuthRedirectPath,
   buildIntegrationOAuthRedirectPathFromState,
+  buildInteractiveOrganizationSsoContext,
   organizationAccessDenialErrorCode,
   parseOAuthStateOwner,
+  signedOrganizationScopeMismatchResponse,
 } from '@/lib/integrations/oauth/common';
 
 /**
@@ -28,10 +31,11 @@ import {
  */
 export async function handleDoltHubOAuthCallback(request: NextRequest) {
   try {
-    const { user, authFailedResponse } = await getUserFromAuth({ adminOnly: false });
-    if (authFailedResponse) {
+    const auth = await getUserFromAuth({ adminOnly: false });
+    if (auth.authFailedResponse) {
       return NextResponse.redirect(new URL('/users/sign_in', APP_URL));
     }
+    const user = auth.user;
 
     const searchParams = request.nextUrl.searchParams;
     const code = searchParams.get('code');
@@ -50,7 +54,7 @@ export async function handleDoltHubOAuthCallback(request: NextRequest) {
 
       return NextResponse.redirect(
         new URL(
-          buildIntegrationOAuthRedirectPathFromState(
+          await buildIntegrationOAuthRedirectPathFromState(
             PLATFORM.DOLTHUB,
             state,
             `error=${encodeURIComponent(error)}`
@@ -69,13 +73,17 @@ export async function handleDoltHubOAuthCallback(request: NextRequest) {
 
       return NextResponse.redirect(
         new URL(
-          buildIntegrationOAuthRedirectPathFromState(PLATFORM.DOLTHUB, state, 'error=missing_code'),
+          await buildIntegrationOAuthRedirectPathFromState(
+            PLATFORM.DOLTHUB,
+            state,
+            'error=missing_code'
+          ),
           APP_URL
         )
       );
     }
 
-    const verified = verifyOAuthState(state);
+    const verified = await verifyOAuthState(state);
     if (!verified) {
       captureMessage('DoltHub callback invalid or tampered state signature', {
         level: 'warning',
@@ -114,11 +122,18 @@ export async function handleDoltHubOAuthCallback(request: NextRequest) {
       return NextResponse.redirect(new URL('/integrations?error=invalid_state', APP_URL));
     }
 
+    const scopeMismatch = signedOrganizationScopeMismatchResponse(
+      auth,
+      owner.type === 'org' ? owner.id : undefined
+    );
+    if (scopeMismatch) return scopeMismatch;
+
     if (owner.type === 'org') {
       // The organization row stores the shared DoltHub access token, so
       // installing or replacing it needs the role that governs integrations,
       // not just membership.
-      await ensureOrganizationAccess({ user }, owner.id, ORGANIZATION_BILLING_ROLES);
+      await ensureMemberOrganizationAccess(user, owner.id, ORGANIZATION_BILLING_ROLES);
+      await assertOAuthOrganizationSso(buildInteractiveOrganizationSsoContext(auth), owner.id);
     } else if (user.id !== owner.id) {
       return NextResponse.redirect(new URL('/integrations?error=unauthorized', APP_URL));
     }
@@ -146,7 +161,7 @@ export async function handleDoltHubOAuthCallback(request: NextRequest) {
     if (denialCode) {
       return NextResponse.redirect(
         new URL(
-          buildIntegrationOAuthRedirectPathFromState(
+          await buildIntegrationOAuthRedirectPathFromState(
             PLATFORM.DOLTHUB,
             state,
             `error=${denialCode}`
@@ -166,7 +181,7 @@ export async function handleDoltHubOAuthCallback(request: NextRequest) {
 
     return NextResponse.redirect(
       new URL(
-        buildIntegrationOAuthRedirectPathFromState(
+        await buildIntegrationOAuthRedirectPathFromState(
           PLATFORM.DOLTHUB,
           state,
           'error=installation_failed'

@@ -1,3 +1,5 @@
+import { LANDING_URL } from '@kilocode/web-shared/lib/constants';
+
 /**
  * Origin checks for request admission.
  *
@@ -7,49 +9,65 @@
  */
 
 /**
- * Whether the request's `Origin` names the host it addressed.
+ * Resolve the origin a request addressed from proxy forwarding headers.
  *
- * Answers `undefined` when the request carries no `Origin`, so the caller can
- * fall back to Fetch Metadata.
+ * Prefers `x-forwarded-host` over `host`, uses the first `x-forwarded-proto`
+ * value (falling back to the request URL scheme), and returns `null` for
+ * malformed hosts or non-http(s) schemes. `fallbackOrigin` applies only when
+ * no host header is present, for callers that allow a configured origin.
+ */
+export function addressedOrigin(request: Request, fallbackOrigin?: string): string | null {
+  const host = request.headers.get('x-forwarded-host') ?? request.headers.get('host');
+  if (!host) return fallbackOrigin ?? null;
+
+  try {
+    const proto =
+      request.headers.get('x-forwarded-proto')?.split(',')[0]?.trim() ||
+      new URL(request.url).protocol.replace(/:$/, '');
+    if (proto !== 'http' && proto !== 'https') return null;
+    return new URL(`${proto}://${host}`).origin;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether the request's `Origin` names the origin it addressed.
+ *
+ * Answers `undefined` when the request carries no `Origin`, so the caller falls
+ * back to Fetch Metadata.
  */
 function originMatchesAddressedHost(request: Request): boolean | undefined {
   const origin = request.headers.get('origin');
   if (!origin) return undefined;
 
-  const host = request.headers.get('x-forwarded-host') ?? request.headers.get('host');
-  if (!host) return false;
+  const expected = addressedOrigin(request);
+  if (!expected) return false;
 
   try {
-    return new URL(origin).host === host;
+    return new URL(origin).origin === expected;
   } catch {
     return false;
   }
 }
 
 /**
- * Whether a state-changing request came from a page the app itself served.
- *
- * The Origin header carries its own scheme and host, so this compares it to the
- * request's forwarded host rather than a configured URL: the dev server binds
- * 0.0.0.0 and a local browser may use 127.0.0.1, which a configured origin
- * rejects. SameSite cookies already keep a cross-site POST from carrying the
- * pending-link cookie; this keeps the posture uniform across the route family.
- */
-export function isSameOrigin(request: Request): boolean {
-  return originMatchesAddressedHost(request) ?? false;
-}
-
-/**
- * Whether a form submission came from the app origin: `Origin`, which the
- * browser sends on every form POST, names the host it addressed, or
- * `Sec-Fetch-Site` reports this origin. A request that carries neither signal is
- * refused.
+ * Whether a state-changing request (a form submission or a `fetch` POST) came
+ * from the app origin: `Origin`, which the browser sends on every POST, names
+ * the host it addressed, or `Sec-Fetch-Site` reports this origin. When both are
+ * present they must agree: a host-matching `Origin` does not admit a submission
+ * whose Fetch Metadata reports a different origin, and `Sec-Fetch-Site: none`
+ * never passes. A request that carries neither signal is refused.
  */
 export function isSameOriginSubmission(request: Request): boolean {
   const originMatches = originMatchesAddressedHost(request);
-  if (originMatches !== undefined) return originMatches;
+  const fetchSite = request.headers.get('sec-fetch-site');
 
-  return request.headers.get('sec-fetch-site') === 'same-origin';
+  if (originMatches !== undefined) {
+    return originMatches && (fetchSite === null || fetchSite === 'same-origin');
+  }
+
+  return fetchSite === 'same-origin';
 }
 
 /**
@@ -72,4 +90,61 @@ export function isSameOriginNavigation(request: Request): boolean {
   if (originMatches === undefined) return fetchMetadataAdmits;
 
   return originMatches && (fetchSite === null || fetchMetadataAdmits);
+}
+
+/** The first-party origins a trusted navigation may arrive from. */
+const TRUSTED_FIRST_PARTY_ORIGINS: Record<string, true> = {
+  'https://kilo.ai': true,
+  'https://www.kilo.ai': true,
+  'https://app.kilo.ai': true,
+  'https://docs.kilo.ai': true,
+};
+
+/** The marketing origin a first-party page may navigate from. */
+function landingOrigin(): string | null {
+  try {
+    return new URL(LANDING_URL).origin;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether a user-activated top-level document navigation arrived from a trusted
+ * first-party Kilo origin on a sibling subdomain. This admits only a deliberate
+ * click (Fetch Metadata `navigate`/`document`/`?1`) from `same-site` whose
+ * `Referer` origin is on the explicit first-party allowlist. A missing or
+ * untrusted `Referer`, an `Origin` header that differs from the Referer origin,
+ * a cross-site arrival, or a navigation without user activation never passes,
+ * so callers keep their Continue interstitial for those arrivals. Callers must
+ * keep strictly same-origin admission for credential-bearing requests such as
+ * reauth.
+ */
+export function isTrustedFirstPartyDocumentNavigation(request: Request): boolean {
+  if (request.headers.get('sec-fetch-site') !== 'same-site') return false;
+  if (request.headers.get('sec-fetch-mode') !== 'navigate') return false;
+  if (request.headers.get('sec-fetch-dest') !== 'document') return false;
+  if (request.headers.get('sec-fetch-user') !== '?1') return false;
+  const referer = request.headers.get('referer');
+  if (!referer) return false;
+  let refererOrigin: string;
+  try {
+    refererOrigin = new URL(referer).origin;
+  } catch {
+    return false;
+  }
+  const landing = landingOrigin();
+  if (TRUSTED_FIRST_PARTY_ORIGINS[refererOrigin] !== true && refererOrigin !== landing)
+    return false;
+  const origin = request.headers.get('origin');
+  if (origin !== null) {
+    let originValue: string;
+    try {
+      originValue = new URL(origin).origin;
+    } catch {
+      return false;
+    }
+    if (originValue !== refererOrigin) return false;
+  }
+  return true;
 }

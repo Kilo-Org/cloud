@@ -5,7 +5,7 @@
  */
 import type { BenchmarkPair } from '@kilocode/auto-routing-contracts';
 import { DatabaseSync } from 'node:sqlite';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { drizzle } from 'drizzle-orm/d1';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import {
@@ -13,11 +13,14 @@ import {
   chargedEventInsertStatement,
   claimUserRequestedStatement,
   currentProfileContextFromConfig,
+  listReadyPlatformMeasurements,
+  loadProfileRowsForPairs,
+  lookupProfileStatuses,
   pendingRegisterUpsertStatement,
   pendingStatusInsertStatement,
   registerProfiles,
 } from './profiles';
-import { requeueFailedCurrentProfiles } from './db';
+import { requeueRetryableCurrentProfiles } from './db';
 
 const SCHEMA_SQL = `
   CREATE TABLE benchmark_profiles (
@@ -29,6 +32,11 @@ const SCHEMA_SQL = `
     status TEXT NOT NULL,
     run_id TEXT,
     failure_reason TEXT,
+    failure_class TEXT,
+    failure_attempts INTEGER NOT NULL DEFAULT 0,
+    model_failure_attempts INTEGER NOT NULL DEFAULT 0,
+    first_failed_at TEXT,
+    retry_after TEXT,
     invalidated_at TEXT,
     requested_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
@@ -65,6 +73,80 @@ function execSql(db: DatabaseSync, sqlText: string, params: readonly unknown[] =
 
 function runQuery(db: DatabaseSync, q: SqlQuery): void {
   execSql(db, q.sql, q.params);
+}
+
+function queryPlan(db: DatabaseSync, sqlText: string, params: readonly unknown[] = []): string {
+  return (
+    db.prepare(`EXPLAIN QUERY PLAN ${sqlText}`).all(...(params as never[])) as { detail: string }[]
+  )
+    .map(row => row.detail)
+    .join('\n');
+}
+
+type CapturedQuery = { sql: string; params: unknown[]; rowCount: number };
+
+/** Wraps the SQLite D1 harness to record every executed SQL statement and its row count. */
+function recordingD1(
+  sqlite: DatabaseSync,
+  captured: CapturedQuery[],
+  onRoundTrip: () => void = () => {}
+): D1Database {
+  const base = sqliteD1(sqlite, onRoundTrip);
+  const inners = new WeakMap<D1PreparedStatement, D1PreparedStatement>();
+  const records = new WeakMap<D1PreparedStatement, CapturedQuery>();
+  const prepareWith = (sqlText: string, params: unknown[]): D1PreparedStatement => {
+    const inner = base.prepare(sqlText).bind(...(params as never[]));
+    const record: CapturedQuery = { sql: sqlText, params, rowCount: -1 };
+    const statement = {
+      bind: (...values: unknown[]) => prepareWith(sqlText, values),
+      run: async () => {
+        const result = await inner.run();
+        record.rowCount = result.results.length;
+        captured.push(record);
+        return result;
+      },
+      all: async () => {
+        const result = await inner.all();
+        record.rowCount = result.results.length;
+        captured.push(record);
+        return result;
+      },
+      first: async (column?: string) => {
+        const result = column === undefined ? await inner.first() : await inner.first(column);
+        record.rowCount = result == null ? 0 : 1;
+        captured.push(record);
+        return result;
+      },
+      raw: async (options?: { columnNames?: boolean }) => {
+        const result =
+          options?.columnNames === true
+            ? await inner.raw({ columnNames: true })
+            : await inner.raw(undefined);
+        record.rowCount = result.length - (options?.columnNames ? 1 : 0);
+        captured.push(record);
+        return result;
+      },
+    } as unknown as D1PreparedStatement;
+    inners.set(statement, inner);
+    records.set(statement, record);
+    return statement;
+  };
+  return {
+    prepare: (sqlText: string) => prepareWith(sqlText, []),
+    batch: async (statements: D1PreparedStatement[]) => {
+      const result = await base.batch(
+        statements.map(statement => inners.get(statement) ?? statement)
+      );
+      statements.forEach((statement, index) => {
+        const record = records.get(statement);
+        if (!record) return;
+        record.rowCount = result[index]?.results.length ?? 0;
+        captured.push(record);
+      });
+      return result;
+    },
+    exec: base.exec.bind(base),
+  } as unknown as D1Database;
 }
 
 const eventValues = {
@@ -226,7 +308,13 @@ describe('registerProfiles multi-variant quota (migrated SQLite)', () => {
         applyBenchmarkMigrations(sqlite);
         const db = sqliteD1(sqlite);
         const orm = drizzle(db);
-        const config = { deciderRepetitions: 1 };
+        const config = {
+          router: 'efficient' as const,
+          minAccuracy: 0.7,
+          accuracyNoiseBand: 0.05,
+          productionTokenProfile: null,
+          switchHorizonTurns: null,
+        };
         const current = currentProfileContextFromConfig(config);
         const now = new Date('2026-10-18T12:00:00.000Z');
         const requested: BenchmarkPair = { model: 'test/multi-variant', variant: 'high' };
@@ -277,7 +365,13 @@ describe('registerProfiles multi-variant quota (migrated SQLite)', () => {
         applyBenchmarkMigrations(sqlite);
         const db = sqliteD1(sqlite);
         const orm = drizzle(db);
-        const config = { deciderRepetitions: 1 };
+        const config = {
+          router: 'efficient' as const,
+          minAccuracy: 0.7,
+          accuracyNoiseBand: 0.05,
+          productionTokenProfile: null,
+          switchHorizonTurns: null,
+        };
         const current = currentProfileContextFromConfig(config);
         const now = new Date('2026-10-18T12:00:00.000Z');
         const model = 'test/multi-variant';
@@ -314,11 +408,24 @@ describe('registerProfiles multi-variant quota (migrated SQLite)', () => {
           now,
         });
         expect(result.statuses).toEqual(
-          pairs.map(entry => ({
-            entry,
-            status: entry.variant === 'low' ? 'failed' : 'pending',
-            failureReason: entry.variant === 'low' ? 'previous failure' : null,
-          }))
+          pairs.map(entry =>
+            entry.variant === 'low'
+              ? {
+                  entry,
+                  status: 'failed',
+                  failureReason: 'previous failure',
+                  failure: {
+                    kind: 'retryable',
+                    failureClass: 'unknown',
+                    reason: 'previous failure',
+                    attempts: 1,
+                    firstFailedAt: now.toISOString(),
+                    lastFailedAt: now.toISOString(),
+                    retryAfter: now.toISOString(),
+                  },
+                }
+              : { entry, status: 'pending', failureReason: null }
+          )
         );
         expect(
           sqlite
@@ -449,7 +556,7 @@ describe('pendingRegisterUpsertStatement (real SQLite)', () => {
       },
     } as unknown as D1Database;
     expect(
-      await requeueFailedCurrentProfiles(
+      await requeueRetryableCurrentProfiles(
         binding,
         { engineIdentity: values.engine_identity, repetitions: values.repetitions },
         'user'
@@ -658,5 +765,324 @@ describe('claimUserRequestedStatement (real SQLite)', () => {
       .map(pair => ({ model: pair.model, variant: pair.variant ?? '' }))
       .sort((a, b) => a.model.localeCompare(b.model) || a.variant.localeCompare(b.variant));
     expect(marked).toEqual(expected);
+  });
+});
+
+describe('profile D1 round trips (migrated SQLite)', () => {
+  const config = {
+    router: 'efficient' as const,
+    minAccuracy: 0.7,
+    accuracyNoiseBand: 0.05,
+    productionTokenProfile: null,
+    switchHorizonTurns: null,
+  };
+  const now = new Date('2026-10-18T12:00:00.000Z');
+  const nowIso = now.toISOString();
+
+  it('registerProfiles uses at most 2 round trips with and without admissions', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    try {
+      applyBenchmarkMigrations(sqlite);
+      let roundTrips = 0;
+      const db = sqliteD1(sqlite, () => {
+        roundTrips += 1;
+      });
+      const pair: BenchmarkPair = { model: 'test/round-trip', variant: 'high' };
+
+      const first = await registerProfiles(db, config, {
+        ownerType: 'user',
+        ownerId: 'owner-a',
+        pairs: [pair],
+        now,
+      });
+      expect(first.statuses).toEqual([{ entry: pair, status: 'pending', failureReason: null }]);
+      expect(roundTrips).toBe(2);
+
+      roundTrips = 0;
+      const second = await registerProfiles(db, config, {
+        ownerType: 'user',
+        ownerId: 'owner-b',
+        pairs: [pair],
+        now,
+      });
+      expect(second.statuses).toEqual([{ entry: pair, status: 'pending', failureReason: null }]);
+      expect(roundTrips).toBe(2);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('lookupProfileStatuses uses 1 round trip without admissions and 2 when admitting stale rows', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    try {
+      applyBenchmarkMigrations(sqlite);
+      let roundTrips = 0;
+      const db = sqliteD1(sqlite, () => {
+        roundTrips += 1;
+      });
+      const missing: BenchmarkPair = { model: 'test/lookup-missing', variant: null };
+      const missingResult = await lookupProfileStatuses(db, config, {
+        pairs: [missing],
+        now,
+      });
+      expect(missingResult.statuses).toEqual([
+        {
+          entry: missing,
+          status: 'failed',
+          failureReason: 'Benchmark profile missing; retry to request it.',
+        },
+      ]);
+      expect(roundTrips).toBe(1);
+
+      const stale: BenchmarkPair = { model: 'test/lookup-stale', variant: null };
+      const current = currentProfileContextFromConfig(config);
+      execSql(
+        sqlite,
+        `INSERT INTO benchmark_profiles
+           (model, variant, engine_identity, repetitions, status, requested_at, updated_at)
+         VALUES (?, '', 'v-old:engine', ?, 'ready', ?, ?)`,
+        [stale.model, current.repetitions, nowIso, nowIso]
+      );
+
+      roundTrips = 0;
+      const staleResult = await lookupProfileStatuses(db, config, {
+        pairs: [stale],
+        now,
+      });
+      expect(staleResult.statuses).toEqual([
+        { entry: stale, status: 'pending', failureReason: null },
+      ]);
+      expect(roundTrips).toBe(2);
+    } finally {
+      sqlite.close();
+    }
+  });
+});
+
+describe('profile pair and current-engine reads (migrated SQLite)', () => {
+  const config = {
+    router: 'efficient' as const,
+    minAccuracy: 0.7,
+    accuracyNoiseBand: 0.05,
+    productionTokenProfile: null,
+    switchHorizonTurns: null,
+  };
+  const now = new Date('2026-10-18T12:00:00.000Z');
+  const nowIso = now.toISOString();
+  const current = currentProfileContextFromConfig(config);
+  let sqlite: DatabaseSync;
+
+  beforeEach(() => {
+    sqlite = new DatabaseSync(':memory:');
+    applyBenchmarkMigrations(sqlite);
+  });
+
+  afterEach(() => {
+    sqlite.close();
+  });
+
+  function insertProfile(input: {
+    router?: string;
+    model: string;
+    variant?: string;
+    status?: string;
+    engine?: string;
+    repetitions?: number;
+    runId?: string | null;
+    failureReason?: string | null;
+    failureClass?: string | null;
+    failureAttempts?: number;
+  }): void {
+    execSql(
+      sqlite,
+      `INSERT INTO benchmark_profiles
+         (router, model, variant, engine_identity, repetitions, status, run_id, failure_reason,
+          failure_class, failure_attempts, model_failure_attempts, first_failed_at,
+          requested_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
+      [
+        input.router ?? 'efficient',
+        input.model,
+        input.variant ?? '',
+        input.engine ?? current.engineIdentity,
+        input.repetitions ?? current.repetitions,
+        input.status ?? 'ready',
+        input.runId ?? null,
+        input.failureReason ?? null,
+        input.failureClass ?? null,
+        input.failureAttempts ?? 0,
+        input.failureReason == null ? null : nowIso,
+        nowIso,
+        nowIso,
+      ]
+    );
+  }
+
+  function expectPairQueries(captured: CapturedQuery[], expectedRowCounts: number[]): void {
+    const selects = captured.filter(
+      q =>
+        q.sql.trimStart().toLowerCase().startsWith('select') &&
+        q.sql.toLowerCase().includes('benchmark_profiles')
+    );
+    expect(selects.map(q => q.rowCount)).toEqual(expectedRowCounts);
+    for (const query of selects) {
+      expect(query.sql.toLowerCase()).toContain('json_each');
+      expect(query.params.length).toBeLessThan(10);
+      const plan = queryPlan(sqlite, query.sql);
+      expect(plan).not.toMatch(/\bSCAN benchmark_profiles\b/);
+      expect(plan).toContain('SEARCH benchmark_profiles USING');
+    }
+  }
+
+  it('loadProfileRowsForPairs filters exact variants and deduplicates pairs in SQL', async () => {
+    insertProfile({ model: 'load/m', variant: 'high', engine: 'v-old:engine' });
+    insertProfile({ model: 'load/m', variant: 'high' });
+    insertProfile({ model: 'load/m', variant: 'low' });
+    const captured: CapturedQuery[] = [];
+    const db = recordingD1(sqlite, captured);
+
+    const rows = await loadProfileRowsForPairs(db, 'efficient', [
+      { model: 'load/m', variant: 'high' },
+      { model: 'load/m', variant: 'high' },
+    ]);
+
+    expect(rows).toHaveLength(2);
+    expect(rows.every(row => row.model === 'load/m' && row.variant === 'high')).toBe(true);
+    expect(captured).toHaveLength(1);
+    expectPairQueries(captured, [2]);
+  });
+
+  it('lookupProfileStatuses queries exact current rows and short-circuits history', async () => {
+    insertProfile({ model: 'lookup/a', variant: 'high', status: 'ready' });
+    insertProfile({ model: 'lookup/a', variant: 'low', status: 'ready' });
+    insertProfile({ model: 'lookup/a', variant: 'high', status: 'ready', engine: 'v-old:engine' });
+    insertProfile({ model: 'lookup/b', status: 'ready', engine: 'v-old:engine' });
+    insertProfile({ model: 'lookup/c', variant: 'low', status: 'ready' });
+
+    const captured: CapturedQuery[] = [];
+    let roundTrips = 0;
+    const db = recordingD1(sqlite, captured, () => {
+      roundTrips += 1;
+    });
+
+    const result = await lookupProfileStatuses(db, config, {
+      pairs: [
+        { model: 'lookup/a', variant: 'high' },
+        { model: 'lookup/b', variant: null },
+        { model: 'lookup/c', variant: null },
+        { model: 'lookup/d', variant: null },
+      ],
+      now,
+    });
+
+    expect(result.statuses.map(status => status.status)).toEqual([
+      'ready',
+      'pending',
+      'failed',
+      'failed',
+    ]);
+    expect(roundTrips).toBe(2);
+    expectPairQueries(captured, [4, 1]);
+  });
+
+  it('registerProfiles keeps permanent siblings, free stale history, and charged new pairs', async () => {
+    insertProfile({
+      model: 'reg/permanent',
+      variant: 'high',
+      status: 'unavailable',
+      repetitions: current.repetitions + 1,
+      failureReason: 'Six proven runs failed.',
+      failureClass: 'provider_unavailable',
+      failureAttempts: 6,
+    });
+    insertProfile({ model: 'reg/stale', status: 'ready', engine: 'v-old:engine' });
+    insertProfile({ model: 'reg/stale', status: 'failed', repetitions: current.repetitions + 1 });
+    insertProfile({
+      model: 'reg/stale',
+      status: 'ready',
+      engine: 'v-old:engine',
+      repetitions: current.repetitions + 2,
+    });
+    insertProfile({ model: 'reg/unrelated', variant: 'low', status: 'ready' });
+
+    const captured: CapturedQuery[] = [];
+    let roundTrips = 0;
+    const db = recordingD1(sqlite, captured, () => {
+      roundTrips += 1;
+    });
+
+    const result = await registerProfiles(db, config, {
+      ownerType: 'user',
+      ownerId: 'owner-pairs',
+      pairs: [
+        { model: 'reg/permanent', variant: 'high' },
+        { model: 'reg/stale', variant: null },
+        { model: 'reg/unrelated', variant: null },
+        { model: 'reg/new', variant: null },
+      ],
+      now,
+    });
+
+    expect(result.statuses.map(status => status.status)).toEqual([
+      'failed',
+      'pending',
+      'pending',
+      'pending',
+    ]);
+    expect(roundTrips).toBe(2);
+    expectPairQueries(captured, [4, 3]);
+    expect(
+      sqlite
+        .prepare('SELECT model FROM profile_request_events ORDER BY model')
+        .all()
+        .map(row => (row as { model: string }).model)
+    ).toEqual(['reg/new', 'reg/unrelated']);
+    expect(
+      sqlite
+        .prepare(
+          "SELECT COUNT(*) AS n FROM benchmark_profiles WHERE model = 'reg/permanent' AND repetitions = ?"
+        )
+        .get(current.repetitions)
+    ).toEqual({ n: 0 });
+  });
+
+  it('lists ready platform pairs from the partial covering index', async () => {
+    insertProfile({ model: 'ready/b', variant: 'high', runId: 'run-1' });
+    insertProfile({ model: 'ready/a', runId: 'run-2' });
+    insertProfile({
+      model: 'ready/b',
+      variant: 'high',
+      runId: 'run-3',
+      engine: 'v-other:engine',
+      repetitions: current.repetitions + 1,
+    });
+    insertProfile({ model: 'ready/a', variant: 'low', runId: 'run-4' });
+    insertProfile({ model: 'ready/running', status: 'running', runId: 'run-5' });
+    insertProfile({ model: 'ready/failed', status: 'failed', runId: 'run-6' });
+    insertProfile({ model: 'ready/no-run', status: 'ready' });
+    insertProfile({ router: 'balanced', model: 'ready/other-router', runId: 'run-7' });
+    insertProfile({ model: 'kilo-auto/custom/mine', runId: 'run-8' });
+
+    const captured: CapturedQuery[] = [];
+    const db = recordingD1(sqlite, captured);
+
+    const pairs = await listReadyPlatformMeasurements(db, 'efficient');
+
+    expect(pairs).toEqual([
+      { model: 'ready/a', variant: null },
+      { model: 'ready/a', variant: 'low' },
+      { model: 'ready/b', variant: 'high' },
+    ]);
+    expect(captured).toHaveLength(1);
+    const query = captured[0];
+    // D1 plans partial-index eligibility at prepare time, so the ready status must be
+    // an inline SQL literal rather than a bound parameter.
+    expect(query.params).toEqual(['efficient']);
+    const plan = queryPlan(sqlite, query.sql, query.params);
+    expect(plan).toContain(
+      'SEARCH benchmark_profiles USING COVERING INDEX IX_benchmark_profiles_ready_pairs (router=?)'
+    );
+    expect(plan).not.toMatch(/\bSCAN benchmark_profiles\b/);
+    expect(plan).not.toContain('TEMP B-TREE');
   });
 });

@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { and, eq, inArray } from 'drizzle-orm';
 import { cloud_agent_pr_watch_activity } from '@kilocode/db/schema';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { redisClient } from '@kilocode/web-shared/lib/redis';
+import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { watchPrCiInboxRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import type { GitHubAppType } from '@/lib/integrations/platforms/github/app-selector';
 import {
@@ -35,9 +35,17 @@ export async function retainWatchPrCiEvent(input: {
 }) {
   const now = Date.now();
   const receipt = receiptSchema.parse({ deliveryId: input.deliveryId, event: input.event });
-  await redisClient.eval(
+  const redis = await getRedisClient();
+  await redis.eval(
     retainReceipt,
-    [watchPrCiInboxRedisKey({ ...input.event, appType: input.appType })],
+    [
+      watchPrCiInboxRedisKey({
+        installationId: receipt.event.installationId,
+        repositoryId: receipt.event.repositoryId,
+        headSha: receipt.event.sha,
+        appType: input.appType,
+      }),
+    ],
     [now, JSON.stringify(receipt), now - retentionSeconds * 1000, maxReceipts, retentionSeconds]
   );
 }
@@ -49,8 +57,10 @@ export async function readWatchPrCiEvents(input: {
   headSha: string;
   createdAt: string;
 }) {
-  const receipts = await redisClient.zrange<string[]>(
-    watchPrCiInboxRedisKey(input),
+  const headSha = input.headSha.toLowerCase();
+  const redis = await getRedisClient();
+  const receipts = await redis.zrange<string[]>(
+    watchPrCiInboxRedisKey({ ...input, headSha }),
     Math.max(Date.parse(input.createdAt), Date.now() - retentionSeconds * 1000),
     '+inf',
     { byScore: true, offset: 0, count: maxReceipts }
@@ -68,7 +78,7 @@ export async function readWatchPrCiEvents(input: {
     receipt =>
       receipt.event.installationId === input.installationId &&
       receipt.event.repositoryId === input.repositoryId &&
-      receipt.event.sha === input.headSha
+      receipt.event.sha === headSha
   );
 }
 

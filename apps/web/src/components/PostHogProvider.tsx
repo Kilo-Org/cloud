@@ -2,7 +2,7 @@
 
 import posthog from 'posthog-js';
 import { PostHogProvider as PHProvider, usePostHog } from 'posthog-js/react';
-import { useSession } from 'next-auth/react';
+import { useBrowserViewer } from '@/components/auth/UtsSessionProvider';
 import { Suspense, useEffect, useRef } from 'react';
 import { usePathname, useSearchParams } from 'next/navigation';
 import {
@@ -10,6 +10,7 @@ import {
   sanitizeAnalyticsUrl,
 } from '@kilocode/web-shared/lib/sanitize-analytics-url';
 import { sanitizePostHogEvent } from '@/lib/posthog-event-sanitizer';
+import { shouldDisableSessionRecording } from '@/lib/posthog-session-recording';
 
 export function PostHogProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
@@ -25,12 +26,13 @@ export function PostHogProvider({ children }: { children: React.ReactNode }) {
     const token = isProduction ? key : 'fake-token';
 
     posthog.init(token, {
-      api_host: '/ingest',
+      session_recording: { maskAllInputs: true, maskTextSelector: '*' },
+      api_host: 'https://e.kilo.ai',
       ui_host: 'https://us.posthog.com',
       disable_web_experiments: false,
       capture_pageview: false, // We capture pageviews manually
       capture_pageleave: true, // Enable pageleave capture
-      disable_session_recording: isSharedSessionPath(window.location.pathname),
+      disable_session_recording: shouldDisableSessionRecording(window.location.pathname),
       before_send: event => sanitizePostHogEvent(event),
       loaded: function (ph) {
         if (!isProduction) {
@@ -76,10 +78,10 @@ function PostHogPageView() {
 
   useEffect(() => {
     if (!pathname || !posthog) return;
-    if (isSharedSessionPath(pathname)) {
+    if (shouldDisableSessionRecording(pathname)) {
       posthog.stopSessionRecording();
-      return;
     }
+    if (isSharedSessionPath(pathname)) return;
     const url = sanitizeAnalyticsUrl(window.origin, pathname, searchParams.toString());
     posthog.capture('$pageview', { $current_url: url });
   }, [pathname, searchParams, posthog]);
@@ -97,10 +99,8 @@ function SuspendedPostHogPageView() {
 
 function IdentifyUser() {
   const posthog = usePostHog();
-  const { data: session, status } = useSession();
+  const { status, email, name } = useBrowserViewer();
   const previousStatusRef = useRef<string | undefined>(undefined);
-  const email = session?.user?.email;
-  const name = session?.user?.name;
 
   useEffect(() => {
     // Check if posthog is loaded before using it

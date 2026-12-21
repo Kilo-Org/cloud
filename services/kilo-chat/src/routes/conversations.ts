@@ -7,7 +7,6 @@ import type {
   MarkConversationReadResponse,
   OkResponse,
 } from '@kilocode/kilo-chat';
-import { withDORetry } from '@kilocode/worker-utils';
 import {
   createConversationFor,
   renameConversationFor,
@@ -82,11 +81,9 @@ export function registerConversationRoutes(
       return c.json({ error: 'Invalid cursor' }, 400);
     }
 
-    const { conversations, hasMore, nextCursor } = await withDORetry(
-      () => c.env.MEMBERSHIP_DO.get(c.env.MEMBERSHIP_DO.idFromName(callerId)),
-      stub => stub.listConversations({ sandboxId, limit, cursor }),
-      'MembershipDO.listConversations'
-    );
+    const { conversations, hasMore, nextCursor } = await c.env.MEMBERSHIP_DO.get(
+      c.env.MEMBERSHIP_DO.idFromName(callerId)
+    ).listConversations({ sandboxId, limit, cursor });
     return c.json({ conversations, hasMore, nextCursor } satisfies ConversationListResponse);
   });
 
@@ -100,11 +97,9 @@ export function registerConversationRoutes(
     const callerId = c.get('callerId');
 
     // Single RPC: getInfo returns members, so we check membership from the result.
-    const info = await withDORetry(
-      () => c.env.CONVERSATION_DO.get(c.env.CONVERSATION_DO.idFromName(conversationId)),
-      stub => stub.getInfo(),
-      'ConversationDO.getInfo'
-    );
+    const info = await c.env.CONVERSATION_DO.get(
+      c.env.CONVERSATION_DO.idFromName(conversationId)
+    ).getInfo();
     if (!info || !info.members.some(m => m.id === callerId)) {
       return c.json({ error: 'Forbidden' }, 403);
     }

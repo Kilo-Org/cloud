@@ -1,59 +1,20 @@
 import jwt from 'jsonwebtoken';
+import { isKiloResourceAudienceAllowed } from '@kilocode/worker-utils/kilo-token-policy';
 import { logRuntimeAuthorizationDiagnostic } from './runtime-authorization-diagnostics.js';
 import {
   RuntimeAuthorizationExpiredError,
   RuntimeAuthorizationRevokedError,
 } from '@kilocode/worker-utils/runtime-authorization';
 import {
+  isRuntimeTokenAudience,
   RuntimeAuthorizationSchema,
   type RuntimeAuthorization,
+  type RuntimeTokenDestination,
+  type RuntimeTokens,
 } from '@kilocode/worker-utils/runtime-authorization-contract';
 import { serializeSessionMetadata, type SessionMetadata } from '../persistence/session-metadata.js';
-import { z } from 'zod';
 
 export const RUNTIME_AUTHORIZATION_KEY = 'runtime_authorization';
-export const RUNTIME_AUTHORIZATION_RECOVERY_KEY = 'runtime_authorization_recovery';
-export const runtimeAuthorizationRecoveryLockSchema = z
-  .object({ expectedOldId: z.string().uuid(), recoveryId: z.string().uuid() })
-  .strict();
-export const RUNTIME_AUTHORIZATION_RECOVERY_DIAGNOSTICS_KEY =
-  'runtime_authorization_recovery_diagnostics';
-const recoveryDiagnosticsSchema = runtimeAuthorizationRecoveryLockSchema.extend({
-  startedAt: z.number().int().nonnegative(),
-  lastWarningAt: z.number().int().nonnegative().optional(),
-});
-// Observation-driven diagnostics only; this is never a lock expiry deadline.
-export const RUNTIME_AUTHORIZATION_RECOVERY_WARNING_MS = 5 * 60_000;
-
-export function inspectRuntimeAuthorizationRecoveryLock(
-  lock: z.infer<typeof runtimeAuthorizationRecoveryLockSchema>,
-  diagnostics: unknown,
-  now: number
-) {
-  const parsed = recoveryDiagnosticsSchema.safeParse(diagnostics);
-  const current =
-    parsed.success &&
-    parsed.data.expectedOldId === lock.expectedOldId &&
-    parsed.data.recoveryId === lock.recoveryId
-      ? parsed.data
-      : undefined;
-  // For legacy locks the true start is unknown; persist the first observation.
-  const startedAt = current?.startedAt ?? now;
-  const warn =
-    now - startedAt >= RUNTIME_AUTHORIZATION_RECOVERY_WARNING_MS &&
-    (current?.lastWarningAt === undefined ||
-      now - current.lastWarningAt >= RUNTIME_AUTHORIZATION_RECOVERY_WARNING_MS);
-  return {
-    diagnostics: {
-      ...lock,
-      startedAt,
-      ...(current?.lastWarningAt !== undefined ? { lastWarningAt: current.lastWarningAt } : {}),
-      ...(warn ? { lastWarningAt: now } : {}),
-    },
-    changed: !current || warn,
-    warn,
-  };
-}
 
 const RUNTIME_TOKEN_RENEWAL_WINDOW_MS = 5 * 60_000;
 
@@ -62,8 +23,72 @@ function runtimeAuthorizationId(value: unknown): string | null {
   return typeof value.id === 'string' ? value.id : null;
 }
 
+/**
+ * A permanent refusal: a caller without a destination asked for a runtime
+ * token. Tokens are issued per destination, so no retry or other member of the
+ * scope can serve it; the runtime credential proxy denies it.
+ */
+export class RuntimeTokenDestinationRequiredError extends Error {
+  constructor() {
+    super('Runtime token destination required');
+    this.name = 'RuntimeTokenDestinationRequiredError';
+  }
+}
+
+type SessionRuntimeTokens = Pick<SessionMetadata['auth'], 'kilocodeToken' | 'runtimeTokens'>;
+
+/**
+ * The metadata auth fields for one issuance. Per-destination tokens keep the
+ * `kilo-api` token in `kilocodeToken` too, for code that only reads the session
+ * credential's claims.
+ */
+export function runtimeTokenAuth(tokens: RuntimeTokens): SessionRuntimeTokens {
+  return { kilocodeToken: tokens['kilo-api'], runtimeTokens: tokens };
+}
+
+/**
+ * Runtime tokens that a Worker or Durable Object hands to another one. `token`
+ * is the `kilo-api` token. A sender from an earlier Worker version sends only
+ * `token`, which is then its combined token.
+ */
+export type DelegatedRuntimeTokens = { token: string; tokens?: RuntimeTokens };
+
+export function issuedRuntimeTokens(tokens: RuntimeTokens): Required<DelegatedRuntimeTokens> {
+  return { token: tokens['kilo-api'], tokens };
+}
+
+export function issuedRuntimeTokenAuth(issued: DelegatedRuntimeTokens): SessionRuntimeTokens {
+  return issued.tokens
+    ? runtimeTokenAuth(issued.tokens)
+    : { kilocodeToken: issued.token, runtimeTokens: undefined };
+}
+
+/** The issued token for one destination; its sender still checks the audience before sending. */
+export function issuedRuntimeToken(
+  issued: DelegatedRuntimeTokens,
+  destination: RuntimeTokenDestination
+): string {
+  return issued.tokens ? issued.tokens[destination] : issued.token;
+}
+
+/**
+ * Whether the destination's verifier can accept this token's audience. The
+ * runtime credential proxy never sends a token whose audience names only other
+ * services. A token without a readable audience is left to the destination's
+ * own verification, as before.
+ */
+export function runtimeTokenFitsDestination(
+  token: string,
+  destination: RuntimeTokenDestination
+): boolean {
+  const decoded = jwt.decode(token);
+  const aud = typeof decoded === 'object' && decoded !== null ? decoded.aud : undefined;
+  return isKiloResourceAudienceAllowed(aud, { audience: destination, mode: 'allow-legacy' });
+}
+
 export function hasModernRuntimeAuthorization(metadata: SessionMetadata): boolean {
   const token = metadata.auth.kilocodeToken;
+  if (metadata.auth.botRuntime) return true;
   if (!token) return false;
   const decoded = jwt.decode(token);
   return (
@@ -73,21 +98,6 @@ export function hasModernRuntimeAuthorization(metadata: SessionMetadata): boolea
     typeof decoded.runtimeAuthorization === 'object' &&
     decoded.runtimeAuthorization !== null
   );
-}
-
-export async function getRuntimeAuthorizationStatus(input: {
-  metadata: SessionMetadata | null;
-  getAuthorization: () => Promise<unknown>;
-  now?: number;
-}): Promise<'legacy' | 'active' | 'revoked'> {
-  const authorization = RuntimeAuthorizationSchema.safeParse(await input.getAuthorization());
-  if (authorization.success) {
-    return authorization.data.state === 'active' &&
-      Date.parse(authorization.data.delegationExpiresAt) <= (input.now ?? Date.now())
-      ? 'revoked'
-      : authorization.data.state;
-  }
-  return input.metadata && hasModernRuntimeAuthorization(input.metadata) ? 'revoked' : 'legacy';
 }
 
 export type RuntimeAuthorizationRecoveryState = {
@@ -131,7 +141,13 @@ export async function renewStoredRuntimeAuthorization(input: {
   putAuthorization: (authorization: RuntimeAuthorization) => Promise<void>;
   getMetadata: () => Promise<SessionMetadata | null>;
   putMetadata: (metadata: SessionMetadata) => Promise<void>;
-  renew: (authorization: RuntimeAuthorization) => Promise<{ token: string }>;
+  beforeRenew?: () => Promise<boolean>;
+  renew: (authorization: RuntimeAuthorization) => Promise<{ tokens: RuntimeTokens }>;
+  /**
+   * The service that receives the token. A caller from an earlier Worker
+   * version omits it, which is refused for a modern authorization.
+   */
+  destination: RuntimeTokenDestination | undefined;
   now?: number;
 }): Promise<string | null> {
   const metadata = input.metadata;
@@ -176,7 +192,20 @@ export async function renewStoredRuntimeAuthorization(input: {
     logRuntimeAuthorizationDiagnostic(metadata.identity.sessionId, 'renewal', 'delegation_expired');
     throw new RuntimeAuthorizationExpiredError();
   }
-  const token = metadata.auth.kilocodeToken;
+  const destination = input.destination;
+  if (destination === undefined) {
+    logRuntimeAuthorizationDiagnostic(
+      metadata.identity.sessionId,
+      'renewal',
+      'destination_required'
+    );
+    throw new RuntimeTokenDestinationRequiredError();
+  }
+  const auth = metadata.auth;
+  // Metadata without `runtimeTokens` holds one token for every destination from
+  // before per-destination tokens existed; it is reused only when its audience
+  // fits the requested destination.
+  const token = auth.runtimeTokens ? auth.runtimeTokens[destination] : auth.kilocodeToken;
   const decoded = token ? jwt.decode(token) : null;
   if (
     typeof decoded === 'object' &&
@@ -184,10 +213,12 @@ export async function renewStoredRuntimeAuthorization(input: {
     typeof decoded.exp === 'number' &&
     decoded.exp * 1000 > now + RUNTIME_TOKEN_RENEWAL_WINDOW_MS &&
     decoded.exp * 1000 <= Date.parse(authorization.data.delegationExpiresAt) &&
-    runtimeAuthorizationId(decoded.runtimeAuthorization) === authorization.data.id
+    runtimeAuthorizationId(decoded.runtimeAuthorization) === authorization.data.id &&
+    isRuntimeTokenAudience(decoded.aud, destination)
   ) {
     return token ?? null;
   }
+  if (input.beforeRenew && !(await input.beforeRenew())) return null;
   let postRenewalStateChanged = false;
   try {
     const renewed = await input.renew(authorization.data);
@@ -210,10 +241,10 @@ export async function renewStoredRuntimeAuthorization(input: {
     await input.putMetadata(
       serializeSessionMetadata({
         ...currentMetadata,
-        auth: { ...currentMetadata.auth, kilocodeToken: renewed.token },
+        auth: { ...currentMetadata.auth, ...runtimeTokenAuth(renewed.tokens) },
       })
     );
-    return renewed.token;
+    return renewed.tokens[destination];
   } catch (error) {
     logRuntimeAuthorizationDiagnostic(
       metadata.identity.sessionId,

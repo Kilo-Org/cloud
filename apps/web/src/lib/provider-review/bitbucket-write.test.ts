@@ -12,24 +12,140 @@ import {
   unresolveThread,
 } from './bitbucket-write';
 import { BITBUCKET_STALE_HEAD_REASON, BitbucketReviewError } from './bitbucket-authorization';
+import { listDiscussions, resetTaskEvidenceCacheForTest } from './bitbucket-read';
 
 const mockGetBitbucketWorkspaceAccessTokenStatus = jest.fn();
 const mockReadCachedRepositories = jest.fn();
+let mockRejectInlineWithNullRemaining = 0;
+
+jest.mock('./bitbucket-read', () => {
+  const actual = jest.requireActual('./bitbucket-read') as {
+    requestBitbucketJson: (
+      access: unknown,
+      path: string,
+      request?: { method?: string }
+    ) => Promise<unknown>;
+  };
+  return {
+    ...actual,
+    requestBitbucketJson: (access: unknown, path: string, request?: { method?: string }) => {
+      if (
+        mockRejectInlineWithNullRemaining > 0 &&
+        path.endsWith('/comments') &&
+        request?.method === 'POST'
+      ) {
+        mockRejectInlineWithNullRemaining -= 1;
+        if (mockRejectInlineWithNullRemaining === 0) return Promise.reject(null);
+      }
+      return actual.requestBitbucketJson(access, path, request);
+    },
+  };
+});
 
 jest.mock('@/lib/integrations/platforms/bitbucket/workspace-access-token-repository-cache', () => ({
   getBitbucketWorkspaceAccessTokenStatus: (...args: unknown[]) =>
     mockGetBitbucketWorkspaceAccessTokenStatus(...args),
   readCachedBitbucketWorkspaceAccessTokenRepositories: (input: unknown) =>
     mockReadCachedRepositories(input),
+  loadBitbucketWorkspaceAuthorizationSnapshot: async (input: {
+    expectedWorkspaceSlug?: string;
+  }) => {
+    const status = await mockGetBitbucketWorkspaceAccessTokenStatus('org_1');
+    const grantRow = {
+      metadata: {
+        displayName: 'Fixture',
+        workflowGrantId: '12345678-1234-4234-9234-123456789abc',
+      },
+      parsedMetadata: {
+        displayName: 'Fixture',
+        workflowGrantId: '12345678-1234-4234-9234-123456789abc',
+      },
+      createdByUserId: 'user_1',
+      member: true,
+      integrationEligible: true,
+    };
+    if (status.status === 'not_connected') {
+      return {
+        status: 'not_connected',
+        integrationId: null,
+        workspace: null,
+        repositories: null,
+        grantRow: null,
+      };
+    }
+    const workspace = status.workspace
+      ? { uuid: status.workspace.uuid, slug: status.workspace.slug }
+      : null;
+    if (status.status !== 'connected' || !workspace) {
+      return {
+        status: 'reconnect_required',
+        integrationId: status.integrationId ?? null,
+        workspace,
+        repositories: null,
+        grantRow,
+      };
+    }
+    const expected = input.expectedWorkspaceSlug?.toLowerCase();
+    const repositories =
+      expected === undefined || expected === workspace.slug.toLowerCase()
+        ? await mockReadCachedRepositories({
+            organizationId: 'org_1',
+            expectedIntegrationId: status.integrationId,
+          })
+        : null;
+    return {
+      status: 'connected',
+      integrationId: status.integrationId,
+      workspace,
+      repositories,
+      grantRow,
+    };
+  },
 }));
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   GIT_TOKEN_SERVICE_API_URL: 'https://token-service.example.com',
 }));
 
-jest.mock('@kilocode/web-shared/lib/tokens', () => ({
-  generateInternalServiceToken: jest.fn(() => 'svc-mock-token'),
+jest.mock('@/lib/auth/kilo-token-signing', () => ({
+  generateInternalServiceToken: jest.fn(async () => 'svc-mock-token'),
   TOKEN_EXPIRY: { fiveMinutes: 300 },
+}));
+
+jest.mock('@/lib/integrations/platforms/git-forge-grants', () => ({
+  ...jest.requireActual('@/lib/integrations/platforms/git-forge-grants'),
+  mintGitForgeToken: jest.fn(async () => ({ kind: 'ok', token: 'uts-fixture-token' })),
+}));
+
+// The release sender carries the UTS browser bearer beside the Web workload proof; the wire
+// suite proves that assembly, so this suite stands in for it.
+jest.mock('@/lib/integrations/platforms/git-token-service-auth', () => ({
+  gitTokenServiceAuth: jest.fn(async () => ({
+    headers: { Authorization: 'Bearer svc-mock-token' },
+  })),
+}));
+
+// The workspace grant read is the authorization layer's one DB lookup; the fixture ids in
+// this suite are not UUIDs, so it resolves from a stub row instead of the test database.
+jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
+  db: {
+    select: () => ({
+      from: () => ({
+        where: () => ({
+          limit: async () => [
+            {
+              metadata: {
+                displayName: 'Fixture',
+                workflowGrantId: '12345678-1234-4234-9234-123456789abc',
+              },
+              createdByUserId: 'user_1',
+              member: true,
+            },
+          ],
+        }),
+      }),
+    }),
+  },
 }));
 
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
@@ -75,8 +191,26 @@ async function captureRejection(promise: Promise<unknown>): Promise<BitbucketRev
   throw new Error('Expected the call to reject.');
 }
 
+/** Yield the event loop until a concurrent-call predicate holds. */
+async function waitUntil(predicate: () => boolean): Promise<void> {
+  for (let attempt = 0; attempt < 50; attempt++) {
+    if (predicate()) return;
+    await new Promise<void>(resolve => setImmediate(resolve));
+  }
+  throw new Error('Condition was not met.');
+}
+
+/** Drain pending microtasks and stream reads. */
+async function drainTasks(): Promise<void> {
+  for (let i = 0; i < 5; i++) {
+    await new Promise<void>(resolve => setImmediate(resolve));
+  }
+}
+
 beforeEach(() => {
   jest.clearAllMocks();
+  mockRejectInlineWithNullRemaining = 0;
+  resetTaskEvidenceCacheForTest();
   mockGetBitbucketWorkspaceAccessTokenStatus.mockResolvedValue({
     status: 'connected',
     integrationId: 'intg_1',
@@ -552,6 +686,219 @@ describe('submitReview', () => {
     expect(posts).toBe(1);
   });
 
+  it('posts inline comments with bounded concurrency', async () => {
+    let started = 0;
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let gateOpen = false;
+    const releases: Array<() => void> = [];
+    fetchMock.mockImplementation(async (url: string | URL, init?: RequestInit) => {
+      const full = url.toString();
+      if (full.includes('token-service.example.com')) {
+        return jsonResponse({ status: 'available', token: 'at-mock-token', workspace: WORKSPACE });
+      }
+      const parsed = new URL(full);
+      if (parsed.pathname.endsWith('/comments') && init?.method === 'POST') {
+        started += 1;
+        const id = started;
+        if (id === 1) return jsonResponse({ id });
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        if (!gateOpen) {
+          await new Promise<void>(resolve => releases.push(resolve));
+        }
+        inFlight -= 1;
+        return jsonResponse({ id });
+      }
+      return jsonResponse({});
+    });
+
+    const review = submitReview({
+      owner: ORG_OWNER,
+      workspace: 'acme',
+      repoSlug: 'repo',
+      prId: 12,
+      event: 'approve',
+      comments: Array.from({ length: 7 }, (_, index) => ({
+        path: 'a.ts',
+        side: 'RIGHT' as const,
+        line: index + 1,
+        body: `inline ${index}`,
+      })),
+    });
+
+    await waitUntil(() => started >= 6);
+    expect(started).toBe(6);
+    expect(maxInFlight).toBe(5);
+    gateOpen = true;
+    for (const release of releases) release();
+    await expect(review).resolves.toEqual({ done: true, replayed: false });
+    expect(started).toBe(7);
+    expect(maxInFlight).toBe(5);
+  });
+
+  it('stops scheduling inline comments after a failure and keeps in-flight successes for partial-apply detection', async () => {
+    let started = 0;
+    const releases: Array<() => void> = [];
+    fetchMock.mockImplementation(async (url: string | URL, init?: RequestInit) => {
+      const full = url.toString();
+      if (full.includes('token-service.example.com')) {
+        return jsonResponse({ status: 'available', token: 'at-mock-token', workspace: WORKSPACE });
+      }
+      const parsed = new URL(full);
+      if (parsed.pathname.endsWith('/comments') && init?.method === 'POST') {
+        started += 1;
+        const index = started;
+        if (index === 1) return jsonResponse({ id: index });
+        if (index === 2) {
+          return jsonResponse({ error: { message: 'inline position invalid' } }, 400);
+        }
+        await new Promise<void>(resolve => releases.push(resolve));
+        return jsonResponse({ id: index });
+      }
+      return jsonResponse({});
+    });
+
+    const review = submitReview({
+      owner: ORG_OWNER,
+      workspace: 'acme',
+      repoSlug: 'repo',
+      prId: 12,
+      event: 'approve',
+      comments: Array.from({ length: 7 }, (_, index) => ({
+        path: 'a.ts',
+        side: 'RIGHT' as const,
+        line: index + 1,
+        body: `inline ${index}`,
+      })),
+    });
+    let settled = false;
+    void review.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      }
+    );
+
+    await waitUntil(() => started === 6);
+    await drainTasks();
+    expect(settled).toBe(false);
+    expect(started).toBe(6);
+    for (const release of releases) release();
+    const error = await captureRejection(review);
+
+    expect(started).toBe(6);
+    expect(error.kind).toBe('retryable');
+    expect(error.retryable).toBe(true);
+    expect(error.message).toBe(
+      'Bitbucket applied part of this review before the request failed. Check the pull request before retrying.'
+    );
+  });
+
+  it('tracks a null inline rejection as a failure instead of treating it as no error', async () => {
+    mockRejectInlineWithNullRemaining = 2;
+
+    const error = await captureRejection(
+      submitReview({
+        owner: ORG_OWNER,
+        workspace: 'acme',
+        repoSlug: 'repo',
+        prId: 12,
+        event: 'approve',
+        comments: Array.from({ length: 3 }, (_, index) => ({
+          path: 'a.ts',
+          side: 'RIGHT' as const,
+          line: index + 1,
+          body: `inline ${index}`,
+        })),
+      })
+    );
+
+    expect(mockRejectInlineWithNullRemaining).toBe(0);
+    expect(error.kind).toBe('retryable');
+    expect(error.message).toBe(
+      'Bitbucket applied part of this review before the request failed. Check the pull request before retrying.'
+    );
+    const participantsWrite = bitbucketCalls().find(call =>
+      call.url.pathname.includes('/participants/')
+    );
+    expect(participantsWrite).toBeUndefined();
+  });
+
+  it('a retryable mid-batch rejection after a committed comment keeps the partial-apply reason', async () => {
+    let posts = 0;
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const full = url.toString();
+      if (full.includes('token-service.example.com')) {
+        return jsonResponse({ status: 'available', token: 'at-mock-token', workspace: WORKSPACE });
+      }
+      const parsed = new URL(full);
+      if (parsed.pathname.endsWith('/comments')) {
+        posts += 1;
+        return posts === 1
+          ? jsonResponse({ id: 101 })
+          : jsonResponse({ error: { message: 'provider unavailable' } }, 503);
+      }
+      return jsonResponse({});
+    });
+
+    const error = await captureRejection(
+      submitReview({
+        owner: ORG_OWNER,
+        workspace: 'acme',
+        repoSlug: 'repo',
+        prId: 12,
+        event: 'approve',
+        body: 'LGTM',
+        comments: [
+          { path: 'a.ts', side: 'RIGHT', line: 3, body: 'first' },
+          { path: 'b.ts', side: 'RIGHT', line: 4, body: 'second' },
+        ],
+      })
+    );
+
+    expect(error.kind).toBe('retryable');
+    expect(error.retryable).toBe(true);
+    expect(error.message).toBe(
+      'Bitbucket applied part of this review before the request failed. Check the pull request before retrying.'
+    );
+  });
+
+  it('refuses a summary-only review when the participants write is rejected without posting the comment', async () => {
+    let comments = 0;
+    fetchMock.mockImplementation(async (url: string | URL, init?: RequestInit) => {
+      const full = url.toString();
+      if (full.includes('token-service.example.com')) {
+        return jsonResponse({ status: 'available', token: 'at-mock-token', workspace: WORKSPACE });
+      }
+      const parsed = new URL(full);
+      if (parsed.pathname.includes('/participants/') && init?.method === 'PUT') {
+        return jsonResponse({ error: { message: 'forbidden' } }, 403);
+      }
+      if (parsed.pathname.endsWith('/comments') && init?.method === 'POST') {
+        comments += 1;
+      }
+      return jsonResponse({ id: 101 });
+    });
+
+    const error = await captureRejection(
+      submitReview({
+        owner: ORG_OWNER,
+        workspace: 'acme',
+        repoSlug: 'repo',
+        prId: 12,
+        event: 'approve',
+        body: 'LGTM',
+      })
+    );
+
+    expect(error.kind).toBe('forbidden');
+    expect(error.retryable).toBe(false);
+    expect(comments).toBe(0);
+  });
+
   it('a participants-write rejection after the whole batch committed is a partial apply too', async () => {
     fetchMock.mockImplementation(async (url: string | URL) => {
       const full = url.toString();
@@ -606,6 +953,26 @@ describe('resolveThread', () => {
     const put = bitbucketCalls().find(call => call.init.method === 'PUT');
     expect(put?.url.pathname).toBe('/2.0/repositories/acme/repo/pullrequests/12/tasks/7');
     expect(JSON.parse(String(put?.init.body))).toEqual({ state: 'RESOLVED' });
+  });
+
+  it('invalidates cached task evidence for the PR when a thread task changes state', async () => {
+    await listDiscussions(ORG_OWNER, 'acme', 'repo', 12);
+    await listDiscussions(ORG_OWNER, 'acme', 'repo', 12);
+    const taskCalls = () =>
+      bitbucketCalls().filter(call => call.url.pathname.endsWith('/pullrequests/12/tasks'));
+    expect(taskCalls()).toHaveLength(1);
+
+    await resolveThread({
+      owner: ORG_OWNER,
+      workspace: 'acme',
+      repoSlug: 'repo',
+      prId: 12,
+      threadId: '101',
+    });
+    expect(taskCalls()).toHaveLength(2);
+
+    await listDiscussions(ORG_OWNER, 'acme', 'repo', 12);
+    expect(taskCalls()).toHaveLength(3);
   });
 
   it('resolves the root comment task for a page-split fragment id', async () => {
@@ -778,6 +1145,61 @@ describe('resolveThread', () => {
     });
 
     expect(result).toEqual({ done: true, replayed: true });
+    expect(bitbucketCalls().some(call => call.init.method === 'PUT')).toBe(false);
+  });
+
+  it('overlaps the comment existence check with the first task page and stops when the comment is missing', async () => {
+    let commentStarted = false;
+    let tasksStarted = false;
+    let releaseComment!: () => void;
+    let releaseTasks!: () => void;
+    const commentGate = new Promise<void>(resolve => {
+      releaseComment = resolve;
+    });
+    const tasksGate = new Promise<void>(resolve => {
+      releaseTasks = resolve;
+    });
+    const taskPageRequests: string[] = [];
+    fetchMock.mockImplementation(async (url: string | URL) => {
+      const full = url.toString();
+      if (full.includes('token-service.example.com')) {
+        return jsonResponse({ status: 'available', token: 'at-mock-token', workspace: WORKSPACE });
+      }
+      const parsed = new URL(full);
+      if (parsed.pathname.endsWith('/comments/101')) {
+        commentStarted = true;
+        await commentGate;
+        return new Response(null, { status: 404 });
+      }
+      if (parsed.pathname.endsWith('/tasks')) {
+        tasksStarted = true;
+        taskPageRequests.push(parsed.toString());
+        await tasksGate;
+        return jsonResponse({
+          pagelen: 100,
+          values: [],
+          next: 'https://api.bitbucket.org/2.0/repositories/acme/repo/pullrequests/12/tasks?pagelen=100&page=2',
+        });
+      }
+      return jsonResponse({});
+    });
+
+    const pending = resolveThread({
+      owner: ORG_OWNER,
+      workspace: 'acme',
+      repoSlug: 'repo',
+      prId: 12,
+      threadId: '101',
+    });
+    await waitUntil(() => commentStarted && tasksStarted);
+    releaseComment();
+    releaseTasks();
+    const error = await captureRejection(pending);
+
+    expect(error.kind).toBe('not_found');
+    // Only the overlapped first page was fetched; the missing comment stops
+    // the walk and the task mutation.
+    expect(taskPageRequests).toHaveLength(1);
     expect(bitbucketCalls().some(call => call.init.method === 'PUT')).toBe(false);
   });
 

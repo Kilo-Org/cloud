@@ -16,8 +16,8 @@ import {
   aggregateLiveActivityRelevance,
   type GlanceableLiveActivityContentState,
   type PushData,
-  translatePush,
 } from '@kilocode/notifications';
+import { genericPushContentForPushData } from '@kilocode/notifications/i18n';
 
 import type { LiveActivityAlert, LiveActivityEvent } from './apns-live-activity';
 import type { ExpoPushMessage } from './expo-push';
@@ -267,81 +267,108 @@ export async function deliverGlanceableSnapshot(
   const timestampSeconds =
     deps.apnsTimestampSeconds ?? Math.floor(Date.parse(snapshot.updatedAt) / 1000);
 
-  // Read the iOS Expo rows first: they carry the only per-user locale on this
-  // path, and APNs requires a localized alert on a push-to-start. The
-  // data-only wake below reuses the same rows, so this costs no extra query.
-  const iosExpoTokens = await deps.listIosExpoTokens(params.userId, params.organizationId);
+  // The independent token reads run together. The iOS Expo rows carry the only
+  // per-user locale on this path (APNs requires a localized alert on a
+  // push-to-start), and the data-only wake below reuses the same rows.
+  const [iosExpoTokens, iosTokens, hasAndroidOngoing] = await Promise.all([
+    deps.listIosExpoTokens(params.userId, params.organizationId),
+    deps.listIosActivityTokens(params.userId, params.organizationId),
+    deps.hasAndroidOngoingToken(params.userId, params.organizationId),
+  ]);
   const locale = iosExpoTokens.find(row => row.locale !== null)?.locale ?? null;
 
-  const iosTokens = await deps.listIosActivityTokens(params.userId, params.organizationId);
   if (deps.isCurrent && !(await deps.isCurrent())) return;
+
+  const tasks: Promise<void>[] = [];
+
   const iosSends = apnsSendsForTokens(iosTokens, aggregate.eligible, aggregate.startable);
   if (iosSends.length > 0) {
-    await deps.sendIosLiveActivity(
-      iosSends,
-      contentState,
-      {
-        title: translatePush(locale, 'generic.title', undefined, 'Kilo'),
-        body: translatePush(
-          locale,
-          'generic.body.activeAgentsGlanceable',
-          undefined,
-          'Active agents have an update'
-        ),
-      },
-      timestampSeconds,
-      deps.isCurrent,
-      deps.beforeIosEnd,
-      deps.onIosEndRejected,
-      deps.onIosStarted,
-      aggregateLiveActivityRelevance(
-        aggregate.snapshot.needsInput,
-        aggregate.snapshot.newestResultAt
-      )
+    tasks.push(
+      (async () => {
+        await deps.sendIosLiveActivity(
+          iosSends,
+          contentState,
+          // The aggregate card is the Active Agents ongoing notification, so its
+          // alert reads that kind's own generic body: a scheduled brief has its own
+          // sentence and must not be what this card announces.
+          genericPushContentForPushData(aggregate.snapshot, locale),
+          timestampSeconds,
+          deps.isCurrent,
+          deps.beforeIosEnd,
+          deps.onIosEndRejected,
+          deps.onIosStarted,
+          aggregateLiveActivityRelevance(
+            aggregate.snapshot.needsInput,
+            aggregate.snapshot.newestResultAt
+          )
+        );
+      })()
     );
   }
 
   if (hasSessionCardIo(deps)) {
-    await deliverSessionCards(
-      {
-        userId: params.userId,
-        organizationId: params.organizationId,
-        sources: sessionCards,
-        updatedAt: snapshot.updatedAt,
-        timestampSeconds,
-        nowSeconds: Math.floor(Date.now() / 1000),
-      },
-      {
-        listIosSessionActivityTokens: deps.listIosSessionActivityTokens,
-        sendIosSessionLiveActivity: deps.sendIosSessionLiveActivity,
-        listAndroidSessionTokens: deps.listAndroidSessionTokens,
-        sendAndroidSessionLiveUpdate: deps.sendAndroidSessionLiveUpdate,
-        sessionCardMemory: deps.sessionCardMemory,
-        isCurrent: deps.isCurrent,
-      }
+    tasks.push(
+      deliverSessionCards(
+        {
+          userId: params.userId,
+          organizationId: params.organizationId,
+          sources: sessionCards,
+          updatedAt: snapshot.updatedAt,
+          timestampSeconds,
+          nowSeconds: Math.floor(Date.now() / 1000),
+        },
+        {
+          listIosSessionActivityTokens: deps.listIosSessionActivityTokens,
+          sendIosSessionLiveActivity: deps.sendIosSessionLiveActivity,
+          listAndroidSessionTokens: deps.listAndroidSessionTokens,
+          sendAndroidSessionLiveUpdate: deps.sendAndroidSessionLiveUpdate,
+          sessionCardMemory: deps.sessionCardMemory,
+          isCurrent: deps.isCurrent,
+        }
+      )
     );
   }
 
-  await deps.sendIosWidgetHints?.(params.userId, params.organizationId, deps.isCurrent);
+  if (deps.sendIosWidgetHints !== undefined) {
+    const sendIosWidgetHints = deps.sendIosWidgetHints;
+    tasks.push(
+      (async () => {
+        await sendIosWidgetHints(params.userId, params.organizationId, deps.isCurrent);
+      })()
+    );
+  }
 
   // iOS Expo tokens always need the data-only wake: it drives the widget
   // timeline through the background task while the app is not foregrounded.
-  if (deps.isCurrent && !(await deps.isCurrent())) return;
   if (iosExpoTokens.length > 0) {
-    await deps.sendExpoPush(
-      buildGlanceableExpoMessages(iosExpoTokens, snapshot, 'default'),
-      deps.isCurrent
+    tasks.push(
+      (async () => {
+        await deps.sendExpoPush(
+          buildGlanceableExpoMessages(iosExpoTokens, snapshot, 'default'),
+          deps.isCurrent
+        );
+      })()
     );
   }
 
-  if (await deps.hasAndroidOngoingToken(params.userId, params.organizationId)) {
-    const expoTokens = await deps.listAndroidExpoTokens(params.userId, params.organizationId);
-    if (deps.isCurrent && !(await deps.isCurrent())) return;
-    if (expoTokens.length > 0) {
-      await deps.sendExpoPush(
-        buildGlanceableExpoMessages(expoTokens, snapshot, 'high'),
-        deps.isCurrent
-      );
-    }
+  if (hasAndroidOngoing) {
+    tasks.push(
+      (async () => {
+        const expoTokens = await deps.listAndroidExpoTokens(params.userId, params.organizationId);
+        if (deps.isCurrent && !(await deps.isCurrent())) return;
+        if (expoTokens.length > 0) {
+          await deps.sendExpoPush(
+            buildGlanceableExpoMessages(expoTokens, snapshot, 'high'),
+            deps.isCurrent
+          );
+        }
+      })()
+    );
   }
+
+  // Settle every concurrent surface before rethrowing: a rejection must not
+  // leave sibling sends dangling after the caller records a failed window.
+  const results = await Promise.allSettled(tasks);
+  const failure = results.find(result => result.status === 'rejected');
+  if (failure !== undefined && failure.status === 'rejected') throw failure.reason;
 }

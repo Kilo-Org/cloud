@@ -1,0 +1,275 @@
+import {
+  UTS_AUTHORITY_VERSION_HEADER,
+  UTS_SERVICE_ACCOUNTS_HEADER,
+  UTS_ORG_SERVICE_ACCOUNT_CREATE_PATH,
+  UTS_ORGS_LIST_PATH,
+  UTS_ORGS_LIST_SCOPE,
+  UtsOrgServiceAccountCreateResponseSchema,
+  UTS_ORGS_PURPOSE_HEADER,
+  UTS_ORGS_PURPOSE_SIGNIN,
+  UTS_PENDING_WORKOS_INVITE_HEADER,
+  UTS_SIGNIN_ADMISSION_EXPLICIT,
+  UTS_SIGNIN_ADMISSION_HEADER,
+  UTS_SSO_RESOLVE_PATH,
+  UTS_SSO_RESOLVE_SCOPE,
+  UtsOrgsListResponseSchema,
+  UtsSsoResolveResponseSchema,
+  signInAdmissionOf,
+} from '@kilocode/uts-contracts';
+
+import type { WaitUntil } from '../db/client';
+import type { Env, UtsConfig } from '../env';
+import { readBoundedText } from '../request-body';
+import { postWeb, type WebBrokerProof } from '../web-internal';
+import type {
+  OrgsDirectory,
+  ServiceAccountCreator,
+  SignInOrgAdmission,
+  SsoAuthority,
+} from './ports';
+
+/** The step of the call that refused it; ids and outcomes only, never a token or an input. */
+type AuthorityStage = 'unavailable' | 'token' | 'request' | 'http' | 'response';
+
+/** A fixed category of a failed step; an error's own message may quote a response body. */
+type AuthorityError = 'timeout' | 'network' | 'threw' | 'invalid_json' | 'invalid_schema';
+
+/**
+ * One line for a call UTS refused. The request names an address domain, a WorkOS connection or an
+ * app organization, so it never reaches the line; neither does the STS token.
+ */
+function logAuthorityFailed(
+  event: 'uts.sso_authority.failed' | 'uts.orgs_directory.failed',
+  failure: {
+    stage: AuthorityStage;
+    reason: string;
+    elapsedMs: number;
+    status?: number;
+    deniedReason?: string;
+    error?: AuthorityError;
+  }
+): void {
+  console.error(
+    JSON.stringify({
+      event,
+      stage: failure.stage,
+      reason: failure.reason,
+      elapsedMs: failure.elapsedMs,
+      ...(failure.status === undefined ? {} : { status: failure.status }),
+      ...(failure.deniedReason === undefined ? {} : { deniedReason: failure.deniedReason }),
+      ...(failure.error === undefined ? {} : { error: failure.error }),
+    })
+  );
+}
+
+/**
+ * One live Web call for an authority answer: the STS token of the scope, the bounded POST to the
+ * route's origin, and the schema-validated body. `null` means the call failed; the caller treats
+ * it exactly as an answer it cannot tell, which refuses.
+ */
+async function readWebAnswer(
+  binding: Env['STS'],
+  config: UtsConfig,
+  context: WaitUntil,
+  call: { scope: string; path: string; body: unknown; headers?: Record<string, string> },
+  event: 'uts.sso_authority.failed' | 'uts.orgs_directory.failed',
+  brokerProof: WebBrokerProof
+): Promise<{ body: unknown; headers: Headers } | null> {
+  const startedAt = Date.now();
+  const elapsed = () => Date.now() - startedAt;
+  const posted = await postWeb(binding, config, context, { ...call, brokerProof });
+  if (posted.status === 'unavailable') {
+    logAuthorityFailed(event, {
+      stage: 'unavailable',
+      reason: posted.reason,
+      elapsedMs: elapsed(),
+    });
+    return null;
+  }
+  if (posted.status === 'token_failed') {
+    logAuthorityFailed(event, {
+      stage: 'token',
+      reason: posted.reason,
+      elapsedMs: elapsed(),
+      ...(posted.deniedReason === undefined ? {} : { deniedReason: posted.deniedReason }),
+      ...(posted.reason === 'threw' ? { error: 'threw' } : {}),
+    });
+    return null;
+  }
+  if (posted.status === 'request_failed') {
+    logAuthorityFailed(event, {
+      stage: 'request',
+      reason: 'failed',
+      elapsedMs: elapsed(),
+      error: posted.reason,
+    });
+    return null;
+  }
+  const response = posted.response;
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    logAuthorityFailed(event, {
+      stage: 'http',
+      reason: 'not_ok',
+      status: response.status,
+      elapsedMs: elapsed(),
+    });
+    return null;
+  }
+  let body: unknown;
+  try {
+    // A faulty Web answer must never buffer unbounded in the mint isolate: cap the body well
+    // above any authority answer (an orgs list included) and treat overflow as invalid.
+    const text = await readBoundedText(response.body, 256 * 1024);
+    if (text === null) throw new Error('authority response too large');
+    body = JSON.parse(text) as unknown;
+  } catch {
+    logAuthorityFailed(event, {
+      stage: 'response',
+      reason: 'invalid',
+      elapsedMs: elapsed(),
+      error: 'invalid_json',
+    });
+    return null;
+  }
+  return { body, headers: response.headers };
+}
+
+/**
+ * The live SSO authority of this environment, read from Web's `/api/internal/uts/sso/resolve`
+ * under the `web:uts-sso.resolve` STS scope. A failure answers `retry`, so every caller refuses
+ * rather than failing open.
+ */
+export function stsSsoAuthority(
+  binding: Env['STS'],
+  config: UtsConfig,
+  context: WaitUntil,
+  brokerProof: WebBrokerProof
+): SsoAuthority {
+  return async input => {
+    const answer = await readWebAnswer(
+      binding,
+      config,
+      context,
+      {
+        scope: UTS_SSO_RESOLVE_SCOPE,
+        path: UTS_SSO_RESOLVE_PATH,
+        body: input,
+        headers: { [UTS_AUTHORITY_VERSION_HEADER]: '1' },
+      },
+      'uts.sso_authority.failed',
+      brokerProof
+    );
+    const parsed = UtsSsoResolveResponseSchema.safeParse(answer?.body);
+    if (!parsed.success) return { outcome: 'retry' };
+    if (parsed.data.outcome === 'misconfigured')
+      console.warn(
+        JSON.stringify({ event: 'uts.sso_authority.misconfigured', reason: parsed.data.reason })
+      );
+    return parsed.data;
+  };
+}
+
+/**
+ * The live organizations of one account, read from Web's `/api/internal/uts/orgs/list` under the
+ * `web:uts-orgs.list` STS scope. A failure answers `retry`, so a picker never offers a stale or
+ * partial list.
+ */
+export function stsOrgsDirectory(
+  binding: Env['STS'],
+  config: UtsConfig,
+  context: WaitUntil,
+  brokerProof: WebBrokerProof
+): OrgsDirectory {
+  return async input => {
+    const answer = await readWebAnswer(
+      binding,
+      config,
+      context,
+      {
+        scope: UTS_ORGS_LIST_SCOPE,
+        path: UTS_ORGS_LIST_PATH,
+        body: input,
+        headers: {
+          [UTS_AUTHORITY_VERSION_HEADER]: '1',
+          [UTS_SERVICE_ACCOUNTS_HEADER]: '1',
+        },
+      },
+      'uts.orgs_directory.failed',
+      brokerProof
+    );
+    const parsed = UtsOrgsListResponseSchema.safeParse(answer?.body);
+    return parsed.success ? parsed.data : { outcome: 'retry' };
+  };
+}
+
+/**
+ * Creates a new Service Account for an organization on behalf of an owner/admin approving
+ * an inference-only Third-Party OAuth 2.1 consent request.
+ */
+export function stsServiceAccountCreator(
+  binding: Env['STS'],
+  config: UtsConfig,
+  context: WaitUntil,
+  brokerProof: WebBrokerProof
+): ServiceAccountCreator {
+  return async input => {
+    const answer = await readWebAnswer(
+      binding,
+      config,
+      context,
+      {
+        scope: UTS_ORGS_LIST_SCOPE,
+        path: UTS_ORG_SERVICE_ACCOUNT_CREATE_PATH,
+        body: input,
+      },
+      'uts.orgs_directory.failed',
+      brokerProof
+    );
+    const parsed = UtsOrgServiceAccountCreateResponseSchema.safeParse(answer?.body);
+    return parsed.success ? parsed.data : { outcome: 'retry' };
+  };
+}
+
+/**
+ * Live WorkOS sign-in admission for one imported account in one organization, read from Web's
+ * `/api/internal/uts/orgs/list`. The call negotiates the explicit body verdict
+ * (`x-uts-signin-admission: explicit-v1`) beside the sign-in purpose: a new Web answers
+ * `signInAdmission` in the body and drops the legacy header, an old Web ignores the negotiation
+ * header, keeps its strict legacy body, and attests a pending invitation by
+ * `x-uts-pending-workos-invite: 1` alone. `signInAdmissionOf` prefers the body verdict when one
+ * arrives and falls back to the header translation otherwise, so either pairing decides the
+ * same admission. A failed call or an unreadable body is `unavailable`, never an admission.
+ */
+export function stsSignInOrgAdmission(
+  binding: Env['STS'],
+  config: UtsConfig,
+  context: WaitUntil,
+  brokerProof: WebBrokerProof
+): SignInOrgAdmission {
+  return async input => {
+    const answer = await readWebAnswer(
+      binding,
+      config,
+      context,
+      {
+        scope: UTS_ORGS_LIST_SCOPE,
+        path: UTS_ORGS_LIST_PATH,
+        body: input,
+        headers: {
+          [UTS_ORGS_PURPOSE_HEADER]: UTS_ORGS_PURPOSE_SIGNIN,
+          [UTS_SIGNIN_ADMISSION_HEADER]: UTS_SIGNIN_ADMISSION_EXPLICIT,
+        },
+      },
+      'uts.orgs_directory.failed',
+      brokerProof
+    );
+    const parsed = UtsOrgsListResponseSchema.safeParse(answer?.body);
+    if (!parsed.success) return 'unavailable';
+    return signInAdmissionOf(
+      parsed.data,
+      input.appOrganizationId,
+      answer?.headers.get(UTS_PENDING_WORKOS_INVITE_HEADER) === '1'
+    );
+  };
+}

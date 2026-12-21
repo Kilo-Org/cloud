@@ -10,13 +10,23 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Avatar, AvatarImage, AvatarFallback } from '@radix-ui/react-avatar';
-import { ChevronsUpDown, FileDown, LogOut, Trash2, UserCog } from 'lucide-react';
-import { signOut } from 'next-auth/react';
+import {
+  ChevronsUpDown,
+  Factory,
+  FileDown,
+  KeyRound,
+  LogOut,
+  Monitor,
+  Trash2,
+  UserCog,
+} from 'lucide-react';
+import { useBrowserSignOut } from '@/lib/auth/browser-sign-out';
 import { useRouter } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
-import { useTRPC } from '@/lib/trpc/utils';
+import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
 
 type User = {
+  id: string;
   google_user_name: string;
   google_user_email: string;
   google_user_image_url: string;
@@ -25,6 +35,7 @@ type User = {
 type SidebarUserFooterProps = {
   user: User | null | undefined;
   isLoading: boolean;
+  factoryAvailable?: boolean;
 };
 
 // Get user initials for avatar fallback
@@ -36,8 +47,13 @@ function getUserInitials(name: string) {
   return name.slice(0, 2).toUpperCase();
 }
 
-export default function SidebarUserFooter({ user, isLoading }: SidebarUserFooterProps) {
+export default function SidebarUserFooter({
+  user,
+  isLoading,
+  factoryAvailable = false,
+}: SidebarUserFooterProps) {
   const trpc = useTRPC();
+  const trpcClient = useRawTRPCClient();
   const { data: exportUIAccess, isSuccess } = useQuery(
     trpc.userExports.uiAccess.queryOptions(undefined, {
       enabled: !isLoading && !!user,
@@ -51,8 +67,31 @@ export default function SidebarUserFooter({ user, isLoading }: SidebarUserFooter
     exportUIAccess?.enabled === true &&
     exportUIAccess.email === user?.google_user_email;
 
+  const factoryAccess = useQuery({
+    queryKey: ['factory', 'uiAccess', user?.id],
+    queryFn: ({ signal }) =>
+      trpcClient.factory.uiAccess.query(undefined, { signal, context: { skipBatch: true } }),
+    enabled: factoryAvailable && !isLoading && !!user,
+    staleTime: 0,
+    gcTime: 0,
+    refetchOnMount: 'always',
+    retry: false,
+  });
+  const showFactory =
+    factoryAvailable &&
+    !isLoading &&
+    factoryAccess.isSuccess &&
+    !factoryAccess.isPlaceholderData &&
+    factoryAccess.data.enabled &&
+    factoryAccess.data.email === user?.google_user_email;
+
   return (
-    <SidebarUserFooterView user={user} isLoading={isLoading} dataExportEnabled={showDataExport} />
+    <SidebarUserFooterView
+      user={user}
+      isLoading={isLoading}
+      dataExportEnabled={showDataExport}
+      factoryEnabled={showFactory}
+    />
   );
 }
 
@@ -60,15 +99,19 @@ export function SidebarUserFooterView({
   user,
   isLoading,
   dataExportEnabled = false,
-}: SidebarUserFooterProps & { dataExportEnabled?: boolean }) {
+  factoryEnabled = false,
+}: SidebarUserFooterProps & { dataExportEnabled?: boolean; factoryEnabled?: boolean }) {
   const router = useRouter();
+  const signOutBrowser = useBrowserSignOut();
 
   const handleLogout = async () => {
-    try {
-      await fetch('/api/auth/revoke-web-session', { method: 'POST' });
-    } finally {
-      await signOut({ callbackUrl: '/' });
-    }
+    await signOutBrowser({
+      callbackUrl: '/',
+      revokeAllBrowsers: true,
+      // The rendered account, so another tab's newer sign-in is refused with `session_changed`
+      // instead of being revoked.
+      ...(user ? { expectedUserId: user.id } : {}),
+    });
   };
 
   return (
@@ -107,10 +150,24 @@ export function SidebarUserFooterView({
             side="top"
             sideOffset={4}
           >
+            <DropdownMenuItem onClick={() => router.push('/profile')}>
+              <KeyRound className="h-4 w-4" />
+              Profile &amp; API Keys
+            </DropdownMenuItem>
             <DropdownMenuItem onClick={() => router.push('/connected-accounts')}>
               <UserCog className="h-4 w-4" />
               Connected Accounts
             </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => router.push('/account/sessions')}>
+              <Monitor className="h-4 w-4" />
+              My sessions
+            </DropdownMenuItem>
+            {factoryEnabled && (
+              <DropdownMenuItem onClick={() => router.push('/factory')}>
+                <Factory className="h-4 w-4" />
+                Factory
+              </DropdownMenuItem>
+            )}
             <DropdownMenuItem onClick={() => router.push('/data-exports')}>
               {dataExportEnabled === true ? (
                 <>

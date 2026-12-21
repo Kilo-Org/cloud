@@ -24,9 +24,8 @@ type FeatureValues = Record<OrganizationFeature, string>;
 
 function toFeatureValues(features: OrganizationFeatures): FeatureValues {
   return {
-    experimental_byok: features.experimental_byok.join('\n'),
-    enkrypt_output_guardrail: features.enkrypt_output_guardrail.join('\n'),
-    gateway_settings: features.gateway_settings.join('\n'),
+    byok_private_providers: features.byok_private_providers.join('\n'),
+    org_permission_policy: features.org_permission_policy.join('\n'),
   };
 }
 
@@ -46,9 +45,8 @@ function OrganizationFeaturesPreview({
 }) {
   const trpc = useTRPC();
   const parsed = OrganizationFeaturesInputSchema.safeParse({
-    experimental_byok: parseOrganizationIds(values.experimental_byok),
-    enkrypt_output_guardrail: parseOrganizationIds(values.enkrypt_output_guardrail),
-    gateway_settings: parseOrganizationIds(values.gateway_settings),
+    byok_private_providers: parseOrganizationIds(values.byok_private_providers),
+    org_permission_policy: parseOrganizationIds(values.org_permission_policy),
   });
   const features = parsed.success ? parsed.data : DEFAULT_ORGANIZATION_FEATURES;
   const hasOrganizations = ORGANIZATION_FEATURES.some(feature => features[feature].length > 0);
@@ -181,9 +179,8 @@ export function OrganizationFeaturesContent() {
   function handleSave() {
     if (!values) return;
     const parsed = OrganizationFeaturesInputSchema.safeParse({
-      experimental_byok: parseOrganizationIds(values.experimental_byok),
-      enkrypt_output_guardrail: parseOrganizationIds(values.enkrypt_output_guardrail),
-      gateway_settings: parseOrganizationIds(values.gateway_settings),
+      byok_private_providers: parseOrganizationIds(values.byok_private_providers),
+      org_permission_policy: parseOrganizationIds(values.org_permission_policy),
     });
     if (!parsed.success) {
       setValidationError(formatZodError(parsed.error));
@@ -197,10 +194,10 @@ export function OrganizationFeaturesContent() {
     <div className="grid w-full gap-6 xl:grid-cols-2 xl:items-start">
       <Card className="min-w-0">
         <CardHeader>
-          <CardTitle>Organization Features</CardTitle>
+          <CardTitle>Organization features</CardTitle>
           <CardDescription>
-            Enable gateway features for specific organizations, one organization ID per line.
-            Changes apply within about a minute.
+            Choose which organizations can use each feature. Enter one organization ID per line.
+            Changes take effect within about a minute.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-6">

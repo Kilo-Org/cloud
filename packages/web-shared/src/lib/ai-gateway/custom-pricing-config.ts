@@ -6,7 +6,7 @@ import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { EMPTY_CUSTOM_PRICING_CONFIG } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing.constants';
 
 /**
- * Returns the stored custom pricing, or no custom pricing when none is stored.
+ * Returns the stored custom pricing config, or the empty config when none is stored.
  * Throws on an invalid stored config, so the cached getter keeps its last valid
  * value.
  */

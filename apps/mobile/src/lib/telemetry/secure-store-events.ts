@@ -39,6 +39,30 @@ function secureStoreFailureFingerprint(operation: SecureStoreOperation): readonl
 const KEYCHAIN_INTERACTION_REFUSED_MESSAGE = 'User interaction is not allowed';
 
 /**
+ * The fixed English message expo-secure-store builds for `errSecNotAvailable`
+ * (right alongside the interaction-refused case above in
+ * `SecureStoreExceptions.swift`): the keychain is unavailable, another
+ * device-locked state with the same recovery contract — the next call after
+ * the state clears succeeds, and no event names a defect.
+ */
+const KEYCHAIN_NOT_AVAILABLE_MESSAGE = 'No keychain is available';
+
+/**
+ * True when iOS refused a keychain call because the device was locked (or had
+ * not been unlocked once since boot), or because no keychain is available.
+ * The refusal is a device state, not a failure: callers that own their own
+ * reporting skip it instead of filing an event. Total: an unrecognized value
+ * yields `false` and never throws.
+ */
+export function isKeychainInteractionRefused(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    (error.message.includes(KEYCHAIN_INTERACTION_REFUSED_MESSAGE) ||
+      error.message.includes(KEYCHAIN_NOT_AVAILABLE_MESSAGE))
+  );
+}
+
+/**
  * Report one failed SecureStore operation at warning level.
  *
  * The fingerprint and tags name the operation, never the raw native message.
@@ -64,7 +88,7 @@ export function reportSecureStoreFailure(operation: SecureStoreOperation, error:
   if (error instanceof ProtectedDataUnavailableError) {
     return;
   }
-  if (error instanceof Error && error.message.includes(KEYCHAIN_INTERACTION_REFUSED_MESSAGE)) {
+  if (isKeychainInteractionRefused(error)) {
     addTelemetryBreadcrumb({
       category: 'secure_store',
       level: 'warning',

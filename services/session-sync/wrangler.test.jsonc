@@ -1,10 +1,14 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  // Test configuration for vitest-pool-workers. Every value is local and synthetic.
+  // Test configuration for @cloudflare/vitest-plugin. Every value is local and synthetic.
   "name": "session-sync-test",
   "main": "src/index.ts",
   "compatibility_date": "2026-05-15",
-  "compatibility_flags": ["nodejs_compat", "service_binding_extra_handlers"],
+  "compatibility_flags": [
+    "nodejs_compat",
+    "service_binding_extra_handlers",
+    "webcrypto_modern_algorithms",
+  ],
   "rules": [
     {
       "type": "Text",
@@ -13,10 +17,8 @@
     },
   ],
   "vars": {
+    "STS_BROKER_CALLER_HMAC_KEY": "synthetic-sts-worker-test-broker-key",
     "ENVIRONMENT": "development",
-    "NEXTAUTH_SECRET": "nextauth-test-secret-0123456789abcdef",
-    "SESSION_SYNC_SECRET": "session-sync-test-secret-0123456789abcdef",
-    "INTERNAL_API_SECRET_PROD": "internal-test-secret-0123456789abcdef",
   },
   "ratelimits": [
     {

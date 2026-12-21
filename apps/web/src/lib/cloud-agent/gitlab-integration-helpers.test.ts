@@ -22,8 +22,13 @@ const mockUpdateRepositoriesForIntegration =
   jest.fn<(integrationId: string, repositories: unknown[]) => Promise<void>>();
 const mockFetchGitLabProjects =
   jest.fn<(accessToken: string, instanceUrl: string) => Promise<unknown[]>>();
+const mockLogExceptInTest = jest.fn<(message: string) => void>();
 
 // Wire up the mocks
+jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
+  logExceptInTest: mockLogExceptInTest,
+}));
+
 jest.mock('@/lib/integrations/gitlab-service', () => ({
   getGitLabIntegration: mockGetGitLabIntegration,
   getValidGitLabToken: mockGetValidGitLabToken,
@@ -696,6 +701,242 @@ describe('gitlab-integration-helpers', () => {
       expect(result.repositories).toEqual([
         { id: 2, name: 'new', fullName: 'org/new', private: false },
       ]);
+    });
+
+    const loggedFailureLine = (): unknown => {
+      const [message] = jest.mocked(mockLogExceptInTest).mock.calls[0] ?? [];
+      if (message === undefined) throw new Error('no failure line was logged');
+      return JSON.parse(message);
+    };
+
+    it('reports a GitLab rate limit as a retryable gitlab_status failure', async () => {
+      mockGetIntegrationForOrganization.mockResolvedValue(buildIntegration());
+      mockGetValidGitLabToken.mockResolvedValue('valid-token');
+      const { GitLabProjectsFetchError } =
+        await import('@/lib/integrations/platforms/gitlab/adapter');
+      mockFetchGitLabProjects.mockRejectedValue(
+        new GitLabProjectsFetchError(429, 'GitLab projects fetch failed: 429')
+      );
+
+      const { fetchGitLabRepositoriesForOrganization } =
+        await import('./gitlab-integration-helpers');
+
+      await expect(
+        fetchGitLabRepositoriesForOrganization('org-123', 'actor-123', true)
+      ).rejects.toMatchObject({
+        name: 'GitLabRepositoriesFetchError',
+        failure: { kind: 'gitlab_status', gitlabStatus: 429 },
+      });
+
+      expect(mockLogExceptInTest).toHaveBeenCalledTimes(1);
+      expect(loggedFailureLine()).toEqual({
+        event: 'gitlab.repositories_fetch_failed',
+        kind: 'gitlab_status',
+        gitlabStatus: 429,
+        retryable: true,
+      });
+    });
+
+    it('reports a credential-broker refusal with its broker status', async () => {
+      mockGetIntegrationForOrganization.mockResolvedValue(buildIntegration());
+      const { GitLabCredentialResolutionError } =
+        await import('@/lib/integrations/platforms/gitlab/credential-errors');
+      mockGetValidGitLabToken.mockRejectedValue(
+        new GitLabCredentialResolutionError('reconnect_required', {
+          code: 'UNAUTHORIZED',
+          message: 'GitLab integration must be reconnected',
+        })
+      );
+
+      const { fetchGitLabRepositoriesForOrganization } =
+        await import('./gitlab-integration-helpers');
+
+      await expect(
+        fetchGitLabRepositoriesForOrganization('org-123', 'actor-123', true)
+      ).rejects.toMatchObject({
+        failure: { kind: 'credential_broker', brokerStatus: 'reconnect_required' },
+      });
+
+      expect(mockLogExceptInTest).toHaveBeenCalledTimes(1);
+      expect(loggedFailureLine()).toEqual({
+        event: 'gitlab.repositories_fetch_failed',
+        kind: 'credential_broker',
+        brokerStatus: 'reconnect_required',
+        retryable: false,
+      });
+    });
+
+    it('gives an invalid project listing a stable reason', async () => {
+      mockGetIntegrationForOrganization.mockResolvedValue(buildIntegration());
+      mockGetValidGitLabToken.mockResolvedValue('valid-token');
+      const { GitLabProjectsResponseError } =
+        await import('@/lib/integrations/platforms/gitlab/adapter');
+      mockFetchGitLabProjects.mockRejectedValue(
+        new GitLabProjectsResponseError('GitLab projects fetch returned an invalid response')
+      );
+
+      const { fetchGitLabRepositoriesForOrganization } =
+        await import('./gitlab-integration-helpers');
+
+      await expect(
+        fetchGitLabRepositoriesForOrganization('org-123', 'actor-123', true)
+      ).rejects.toMatchObject({
+        failure: {
+          kind: 'other',
+          errorName: 'GitLabProjectsResponseError',
+          reason: 'invalid_response',
+        },
+      });
+
+      expect(mockLogExceptInTest).toHaveBeenCalledTimes(1);
+      expect(loggedFailureLine()).toEqual({
+        event: 'gitlab.repositories_fetch_failed',
+        kind: 'other',
+        errorName: 'GitLabProjectsResponseError',
+        reason: 'invalid_response',
+        retryable: false,
+      });
+    });
+
+    it('reports an unexpected failure as other and still rethrows it', async () => {
+      mockGetIntegrationForOrganization.mockResolvedValue(buildIntegration());
+      mockGetValidGitLabToken.mockResolvedValue('valid-token');
+      mockFetchGitLabProjects.mockRejectedValue(new Error('socket hang up'));
+
+      const { fetchGitLabRepositoriesForOrganization } =
+        await import('./gitlab-integration-helpers');
+
+      await expect(
+        fetchGitLabRepositoriesForOrganization('org-123', 'actor-123', true)
+      ).rejects.toMatchObject({
+        name: 'GitLabRepositoriesFetchError',
+        failure: { kind: 'other', errorName: 'Error' },
+      });
+
+      expect(mockLogExceptInTest).toHaveBeenCalledTimes(1);
+      expect(loggedFailureLine()).toEqual({
+        event: 'gitlab.repositories_fetch_failed',
+        kind: 'other',
+        errorName: 'Error',
+        retryable: false,
+      });
+    });
+
+    it('reports transient instance-host resolution as retryable', async () => {
+      mockGetIntegrationForOrganization.mockResolvedValue(buildIntegration());
+      mockGetValidGitLabToken.mockResolvedValue('valid-token');
+      const { GitLabInstanceUrlError } =
+        await import('@/lib/integrations/platforms/gitlab/instance-url');
+      mockFetchGitLabProjects.mockRejectedValue(
+        new GitLabInstanceUrlError('GitLab instance URL host could not be resolved.', {
+          transient: true,
+        })
+      );
+
+      const { fetchGitLabRepositoriesForOrganization } =
+        await import('./gitlab-integration-helpers');
+
+      await expect(
+        fetchGitLabRepositoriesForOrganization('org-123', 'actor-123', true)
+      ).rejects.toMatchObject({
+        failure: {
+          kind: 'other',
+          errorName: 'GitLabInstanceUrlError',
+          reason: 'transient_network',
+        },
+      });
+
+      expect(mockLogExceptInTest).toHaveBeenCalledTimes(1);
+      expect(loggedFailureLine()).toEqual({
+        event: 'gitlab.repositories_fetch_failed',
+        kind: 'other',
+        errorName: 'GitLabInstanceUrlError',
+        reason: 'transient_network',
+        retryable: true,
+      });
+    });
+
+    it('reports a permanent instance-URL error as not retryable', async () => {
+      mockGetIntegrationForOrganization.mockResolvedValue(buildIntegration());
+      mockGetValidGitLabToken.mockResolvedValue('valid-token');
+      const { GitLabInstanceUrlError } =
+        await import('@/lib/integrations/platforms/gitlab/instance-url');
+      mockFetchGitLabProjects.mockRejectedValue(
+        new GitLabInstanceUrlError('GitLab instance URL host is not allowed.')
+      );
+
+      const { fetchGitLabRepositoriesForOrganization } =
+        await import('./gitlab-integration-helpers');
+
+      await expect(
+        fetchGitLabRepositoriesForOrganization('org-123', 'actor-123', true)
+      ).rejects.toMatchObject({
+        failure: { kind: 'other', errorName: 'GitLabInstanceUrlError' },
+      });
+
+      expect(mockLogExceptInTest).toHaveBeenCalledTimes(1);
+      expect(loggedFailureLine()).toEqual({
+        event: 'gitlab.repositories_fetch_failed',
+        kind: 'other',
+        errorName: 'GitLabInstanceUrlError',
+        retryable: false,
+      });
+    });
+
+    it('reports a listing-budget timeout as retryable', async () => {
+      mockGetIntegrationForOrganization.mockResolvedValue(buildIntegration());
+      mockGetValidGitLabToken.mockResolvedValue('valid-token');
+      const { GitLabListingTimeoutError } =
+        await import('@/lib/integrations/platforms/gitlab/adapter');
+      mockFetchGitLabProjects.mockRejectedValue(
+        new GitLabListingTimeoutError(
+          'GitLab pagination limit exceeded: project listing did not finish within 60 s'
+        )
+      );
+
+      const { fetchGitLabRepositoriesForOrganization } =
+        await import('./gitlab-integration-helpers');
+
+      await expect(
+        fetchGitLabRepositoriesForOrganization('org-123', 'actor-123', true)
+      ).rejects.toMatchObject({
+        failure: { kind: 'other', errorName: 'GitLabListingTimeoutError', reason: 'timeout' },
+      });
+
+      expect(mockLogExceptInTest).toHaveBeenCalledTimes(1);
+      expect(loggedFailureLine()).toEqual({
+        event: 'gitlab.repositories_fetch_failed',
+        kind: 'other',
+        errorName: 'GitLabListingTimeoutError',
+        reason: 'timeout',
+        retryable: true,
+      });
+    });
+
+    it('reports an abort timeout as retryable', async () => {
+      mockGetIntegrationForOrganization.mockResolvedValue(buildIntegration());
+      mockGetValidGitLabToken.mockResolvedValue('valid-token');
+      const timeout = new Error('The operation was aborted due to timeout');
+      timeout.name = 'TimeoutError';
+      mockFetchGitLabProjects.mockRejectedValue(timeout);
+
+      const { fetchGitLabRepositoriesForOrganization } =
+        await import('./gitlab-integration-helpers');
+
+      await expect(
+        fetchGitLabRepositoriesForOrganization('org-123', 'actor-123', true)
+      ).rejects.toMatchObject({
+        failure: { kind: 'other', errorName: 'TimeoutError', reason: 'timeout' },
+      });
+
+      expect(mockLogExceptInTest).toHaveBeenCalledTimes(1);
+      expect(loggedFailureLine()).toEqual({
+        event: 'gitlab.repositories_fetch_failed',
+        kind: 'other',
+        errorName: 'TimeoutError',
+        reason: 'timeout',
+        retryable: true,
+      });
     });
 
     it('should return no repositories when the integration is suspended', async () => {

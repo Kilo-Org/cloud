@@ -11,7 +11,9 @@ import {
 } from '@/components/ui/select';
 import { X } from 'lucide-react';
 import { FilterGeneratorPopover } from './FilterGeneratorPopover';
+import { formatUtcDateTime } from './format';
 import { ORG_SCOPE_ALL_ORGS, ORG_SCOPE_SELF } from './useUsageDashboardState';
+import { PERSONAL_VIEW_ALL_USAGE, PERSONAL_VIEW_PERSONAL_ONLY } from './dashboard-state';
 import {
   COST_SOURCE_LABELS,
   DIMENSION_LABELS,
@@ -25,7 +27,7 @@ import {
   type MetricKey,
   type PeriodOption,
 } from './types';
-import type { DateRange, PersonalScope, UsageFilters } from './hooks';
+import { type DateRange, type PersonalScope, type UsageCoverage, type UsageFilters } from './hooks';
 
 type ActiveFilter = {
   dimension: Dimension;
@@ -33,13 +35,12 @@ type ActiveFilter = {
   value: string;
 };
 
-type OrganizationSummary = {
+export type OrganizationSummary = {
   organizationId: string;
   organizationName: string;
 };
 
-export const PERSONAL_VIEW_PERSONAL_ONLY = 'personal-only';
-export const PERSONAL_VIEW_ALL_USAGE = 'all-usage';
+export { PERSONAL_VIEW_ALL_USAGE, PERSONAL_VIEW_PERSONAL_ONLY } from './dashboard-state';
 
 /**
  * Personal-scope selector value. Semantically it is one of:
@@ -54,9 +55,26 @@ export const PERSONAL_VIEW_ALL_USAGE = 'all-usage';
  */
 export type PersonalView = string;
 
+/**
+ * Clamp a personal-view selection to an option the caller can actually pick.
+ * Unknown organization ids (for example from a stale or hand-edited deep link)
+ * fall back to personal-only so the selector label and scoped queries match.
+ */
+export function resolvePersonalView(
+  personalView: PersonalView,
+  organizations: readonly OrganizationSummary[]
+): PersonalView {
+  if (personalView === PERSONAL_VIEW_PERSONAL_ONLY || personalView === PERSONAL_VIEW_ALL_USAGE) {
+    return personalView;
+  }
+  return organizations.some(o => o.organizationId === personalView)
+    ? personalView
+    : PERSONAL_VIEW_PERSONAL_ONLY;
+}
+
 export type ViewAs = 'self' | 'org-wide';
 
-type UsageAnalyticsSidebarProps = {
+export type UsageAnalyticsSidebarProps = {
   context: 'personal' | 'organization';
   organizationId: string | null;
   /** Multi-org aggregate scope (parent + children) for value-suggestion queries. */
@@ -98,6 +116,14 @@ type UsageAnalyticsSidebarProps = {
   // Period
   period: PeriodOption;
   onPeriodChange: (value: PeriodOption) => void;
+  /**
+   * Whether to show the controls that only shape usage data: coverage,
+   * granularity, cost source, metric, dimension, and filters. Other tabs, such
+   * as compute charges, follow just the scope and period.
+   */
+  showUsageControls: boolean;
+  /** Built usage history; undefined while loading, null when nothing is built. */
+  coverage: UsageCoverage | null | undefined;
 
   // Granularity
   granularity: Granularity;
@@ -124,6 +150,36 @@ type UsageAnalyticsSidebarProps = {
   labelForDimensionValue: (dim: Dimension, value: string) => string;
 };
 
+export function personalViewLabelFor(
+  personalView: PersonalView,
+  organizations: readonly OrganizationSummary[]
+): string {
+  const resolved = resolvePersonalView(personalView, organizations);
+  if (resolved === PERSONAL_VIEW_PERSONAL_ONLY) return 'Personal';
+  if (resolved === PERSONAL_VIEW_ALL_USAGE) return 'All Usage';
+  return organizations.find(o => o.organizationId === resolved)?.organizationName ?? 'Organization';
+}
+
+export function orgScopeLabelFor({
+  orgScope,
+  pageOrganizationId,
+  pageOrganizationName,
+  childOrganizations,
+}: {
+  orgScope: string;
+  pageOrganizationId: string | null;
+  pageOrganizationName: string | null;
+  childOrganizations: readonly OrganizationSummary[];
+}): string {
+  const pageOrgLabel = pageOrganizationName ?? 'Organization';
+  if (orgScope === ORG_SCOPE_SELF) return 'My Usage';
+  if (orgScope === ORG_SCOPE_ALL_ORGS) return 'All Organizations';
+  if (orgScope === pageOrganizationId) return pageOrgLabel;
+  return (
+    childOrganizations.find(o => o.organizationId === orgScope)?.organizationName ?? 'Organization'
+  );
+}
+
 export function UsageAnalyticsSidebar({
   context,
   organizationId,
@@ -144,6 +200,8 @@ export function UsageAnalyticsSidebar({
   isOrgWideView,
   period,
   onPeriodChange,
+  showUsageControls,
+  coverage,
   granularity,
   onGranularityChange,
   granularityOptions,
@@ -167,6 +225,16 @@ export function UsageAnalyticsSidebar({
   // page and only when the caller may view org-wide usage.
   const showOrgScopeSelector = isOrgContext && canViewAllOrgUsers && !!pageOrganizationId;
   const pageOrgLabel = pageOrganizationName ?? 'Organization';
+  const resolvedPersonalView = resolvePersonalView(personalView, organizations);
+
+  const personalViewLabel = personalViewLabelFor(resolvedPersonalView, organizations);
+  const orgScopeLabel = orgScopeLabelFor({
+    orgScope,
+    pageOrganizationId,
+    pageOrganizationName,
+    childOrganizations,
+  });
+  const groupByLabel = groupBy === 'none' ? 'Date' : DIMENSION_LABELS[groupBy];
 
   const groupByOptions: (Dimension | 'none')[] = useMemo(() => {
     const opts: (Dimension | 'none')[] = [
@@ -192,9 +260,9 @@ export function UsageAnalyticsSidebar({
       <div className="flex flex-col gap-5 p-4 text-sm">
         {showPersonalViewSelector && (
           <Section title="Scope">
-            <Select value={personalView} onValueChange={onPersonalViewChange}>
-              <SelectTrigger className="w-full">
-                <SelectValue />
+            <Select value={resolvedPersonalView} onValueChange={onPersonalViewChange}>
+              <SelectTrigger className="w-full pointer-coarse:min-h-11" aria-label="Scope">
+                <SelectValue>{personalViewLabel}</SelectValue>
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value={PERSONAL_VIEW_PERSONAL_ONLY}>Personal</SelectItem>
@@ -212,8 +280,8 @@ export function UsageAnalyticsSidebar({
         {showOrgScopeSelector && pageOrganizationId && (
           <Section title="Scope">
             <Select value={orgScope} onValueChange={onOrgScopeChange}>
-              <SelectTrigger className="w-full">
-                <SelectValue />
+              <SelectTrigger className="w-full pointer-coarse:min-h-11" aria-label="Scope">
+                <SelectValue>{orgScopeLabel}</SelectValue>
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value={ORG_SCOPE_SELF}>My Usage</SelectItem>
@@ -233,8 +301,8 @@ export function UsageAnalyticsSidebar({
 
         <Section title="Period">
           <Select value={period} onValueChange={v => onPeriodChange(v as PeriodOption)}>
-            <SelectTrigger className="w-full">
-              <SelectValue />
+            <SelectTrigger className="w-full pointer-coarse:min-h-11" aria-label="Period">
+              <SelectValue>{PERIOD_LABELS[period]}</SelectValue>
             </SelectTrigger>
             <SelectContent>
               {(Object.keys(PERIOD_LABELS) as PeriodOption[]).map(p => (
@@ -244,137 +312,160 @@ export function UsageAnalyticsSidebar({
               ))}
             </SelectContent>
           </Select>
-        </Section>
-
-        <Section title="Granularity">
-          <Select value={granularity} onValueChange={v => onGranularityChange(v as Granularity)}>
-            <SelectTrigger className="w-full">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {granularityOptions.map(g => (
-                <SelectItem key={g} value={g}>
-                  {GRANULARITY_LABELS[g]}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </Section>
-
-        <Section title="Cost">
-          <Select value={costSource} onValueChange={v => onCostSourceChange(v as CostSource)}>
-            <SelectTrigger className="w-full">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {(Object.keys(COST_SOURCE_LABELS) as CostSource[]).map(source => (
-                <SelectItem key={source} value={source}>
-                  {COST_SOURCE_LABELS[source]}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </Section>
-
-        <Section title="View">
-          <div className="flex flex-col gap-2">
-            <LabeledRow label="Metric">
-              <Select value={chartMetric} onValueChange={v => onChartMetricChange(v as MetricKey)}>
-                <SelectTrigger className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {metricOptions.map(o => (
-                    <SelectItem key={o} value={o}>
-                      {metricLabelForCostSource(o, costSource)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </LabeledRow>
-            <LabeledRow label="Dimension">
-              <Select value={groupBy} onValueChange={v => onGroupByChange(v as Dimension | 'none')}>
-                <SelectTrigger className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {groupByOptions.map(o => (
-                    <SelectItem key={o} value={o}>
-                      {o === 'none' ? 'Date' : DIMENSION_LABELS[o]}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </LabeledRow>
-          </div>
-        </Section>
-
-        <Section
-          title="Filters"
-          trailing={
-            activeFilters.length > 0 ? (
-              <Button
-                variant="ghost"
-                size="sm"
-                className="h-6 px-2 text-xs"
-                onClick={onClearAllFilters}
-              >
-                Clear all
-              </Button>
-            ) : null
-          }
-        >
-          <div className="flex flex-col gap-2">
-            <FilterGeneratorPopover
-              organizationId={organizationId}
-              organizationIds={organizationIds}
-              dateRange={dateRange}
-              personalScope={personalScope}
-              viewAs={viewAs}
-              canFilterByUser={isOrgWideView}
-              activeFilters={filters}
-              onAdd={onAddFilter}
-              labelForDimensionValue={labelForDimensionValue}
-              metric="cost"
-              costSource={costSource}
-              granularity={granularity}
-            />
-            {activeFilters.length === 0 ? (
-              <p className="text-muted-foreground text-xs">No filters applied.</p>
-            ) : (
-              <ul className="flex flex-col gap-1">
-                {activeFilters.map(f => (
-                  <li
-                    key={`${f.dimension}-${f.direction}-${f.value}`}
-                    className="flex items-center gap-1"
-                  >
-                    <Badge
-                      variant={f.direction === 'exclude' ? 'destructive' : 'secondary'}
-                      className="min-w-0 flex-1 justify-start gap-1"
-                    >
-                      <span className="shrink-0 text-[10px] uppercase opacity-70">
-                        {f.direction === 'exclude' ? 'Not ' : ''}
-                        {DIMENSION_LABELS[f.dimension]}
-                      </span>
-                      <span className="min-w-0 truncate">
-                        {labelForDimensionValue(f.dimension, f.value)}
-                      </span>
-                    </Badge>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      className="h-6 w-6 shrink-0 p-0"
-                      onClick={() => onRemoveFilter(f)}
-                      aria-label="Remove filter"
-                    >
-                      <X className="h-3 w-3" />
-                    </Button>
-                  </li>
-                ))}
-              </ul>
+          {showUsageControls &&
+            coverage &&
+            Date.parse(coverage.endDate) < Date.parse(dateRange.endDate) && (
+              <p className="text-muted-foreground text-xs">
+                Usage after {formatUtcDateTime(coverage.endDate)} UTC may not appear yet.
+              </p>
             )}
-          </div>
         </Section>
+
+        {showUsageControls && (
+          <>
+            <Section title="Granularity">
+              <Select
+                value={granularity}
+                onValueChange={v => onGranularityChange(v as Granularity)}
+              >
+                <SelectTrigger className="w-full pointer-coarse:min-h-11" aria-label="Granularity">
+                  <SelectValue>{GRANULARITY_LABELS[granularity]}</SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  {granularityOptions.map(g => (
+                    <SelectItem key={g} value={g}>
+                      {GRANULARITY_LABELS[g]}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Section>
+
+            <Section title="Cost Basis">
+              <Select value={costSource} onValueChange={v => onCostSourceChange(v as CostSource)}>
+                <SelectTrigger className="w-full pointer-coarse:min-h-11" aria-label="Cost Basis">
+                  <SelectValue>{COST_SOURCE_LABELS[costSource]}</SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  {(Object.keys(COST_SOURCE_LABELS) as CostSource[]).map(source => (
+                    <SelectItem key={source} value={source}>
+                      {COST_SOURCE_LABELS[source]}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Section>
+
+            <Section title="Trends">
+              <div className="flex flex-col gap-2">
+                <LabeledRow label="Trend Metric">
+                  <Select
+                    value={chartMetric}
+                    onValueChange={v => onChartMetricChange(v as MetricKey)}
+                  >
+                    <SelectTrigger
+                      className="w-full pointer-coarse:min-h-11"
+                      aria-label="Trend Metric"
+                    >
+                      <SelectValue>{metricLabelForCostSource(chartMetric, costSource)}</SelectValue>
+                    </SelectTrigger>
+                    <SelectContent>
+                      {metricOptions.map(o => (
+                        <SelectItem key={o} value={o}>
+                          {metricLabelForCostSource(o, costSource)}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </LabeledRow>
+                <LabeledRow label="Group By">
+                  <Select
+                    value={groupBy}
+                    onValueChange={v => onGroupByChange(v as Dimension | 'none')}
+                  >
+                    <SelectTrigger className="w-full pointer-coarse:min-h-11" aria-label="Group By">
+                      <SelectValue>{groupByLabel}</SelectValue>
+                    </SelectTrigger>
+                    <SelectContent>
+                      {groupByOptions.map(o => (
+                        <SelectItem key={o} value={o}>
+                          {o === 'none' ? 'Date' : DIMENSION_LABELS[o]}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </LabeledRow>
+              </div>
+            </Section>
+
+            <Section
+              title="Filters"
+              trailing={
+                activeFilters.length > 0 ? (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="h-6 px-2 text-xs pointer-coarse:min-h-11 pointer-coarse:px-3"
+                    onClick={onClearAllFilters}
+                  >
+                    Clear all
+                  </Button>
+                ) : null
+              }
+            >
+              <div className="flex flex-col gap-2">
+                <FilterGeneratorPopover
+                  organizationId={organizationId}
+                  organizationIds={organizationIds}
+                  dateRange={dateRange}
+                  personalScope={personalScope}
+                  viewAs={viewAs}
+                  canFilterByUser={isOrgWideView}
+                  activeFilters={filters}
+                  onAdd={onAddFilter}
+                  labelForDimensionValue={labelForDimensionValue}
+                  metric="cost"
+                  costSource={costSource}
+                  granularity={granularity}
+                />
+                {activeFilters.length === 0 ? (
+                  <p className="text-muted-foreground text-xs">No filters applied.</p>
+                ) : (
+                  <ul className="flex flex-col gap-1">
+                    {activeFilters.map(f => (
+                      <li
+                        key={`${f.dimension}-${f.direction}-${f.value}`}
+                        className="flex items-center gap-1"
+                      >
+                        <Badge
+                          variant={f.direction === 'exclude' ? 'destructive' : 'secondary'}
+                          className="min-w-0 flex-1 justify-start gap-1"
+                        >
+                          <span className="shrink-0 text-[10px] uppercase opacity-70">
+                            {f.direction === 'exclude' ? 'Not ' : ''}
+                            {DIMENSION_LABELS[f.dimension]}
+                          </span>
+                          <span className="min-w-0 truncate">
+                            {labelForDimensionValue(f.dimension, f.value)}
+                          </span>
+                        </Badge>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="h-6 w-6 shrink-0 p-0 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+                          onClick={() => onRemoveFilter(f)}
+                          aria-label={`Remove ${f.direction === 'exclude' ? 'excluded ' : ''}${DIMENSION_LABELS[f.dimension]} filter ${labelForDimensionValue(f.dimension, f.value)}`}
+                        >
+                          <X className="h-3 w-3" />
+                        </Button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </Section>
+          </>
+        )}
       </div>
     </aside>
   );

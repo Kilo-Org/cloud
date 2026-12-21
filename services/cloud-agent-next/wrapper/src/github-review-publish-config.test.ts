@@ -6,8 +6,8 @@ import {
   resolveCommandGuardBashPermission,
 } from '../../src/session/command-guard.js';
 import {
+  applyGitHubReviewPublishConfig,
   buildGitHubReviewBashRules,
-  buildGitHubReviewPublishConfigContent,
 } from './github-review-publish-config.js';
 
 /** Production order: the worker guard map, then the appended review rules. */
@@ -200,23 +200,47 @@ describe('github review bash rules', () => {
   );
 
   it('renders the denies into the review session config content', () => {
-    const content = buildGitHubReviewPublishConfigContent({
-      configContentJson: JSON.stringify({
-        permission: { bash: reviewBashPermissions() },
+    const config = applyGitHubReviewPublishConfig(
+      {
+        autoupdate: false,
+        snapshot: false,
+        provider: { kilo: { options: { apiKey: 'token' } } },
+        permission: { read: 'allow', bash: reviewBashPermissions() },
         mcp: { code_review: { type: 'local', command: ['fake-publisher'] } },
-      }),
-      binaryPath: '/tmp/github-review-publish-mcp',
-    });
-    if (content === null) throw new Error('Expected review config content');
-    const config = JSON.parse(content);
-    const rendered = config.permission.bash;
+      },
+      '/tmp/github-review-publish-mcp'
+    );
+    expect(config.autoupdate).toBe(false);
+    expect(config.snapshot).toBe(false);
+    expect(config.provider).toEqual({ kilo: { options: { apiKey: 'token' } } });
+    const permission = config.permission as Record<string, unknown>;
+    expect(permission.read).toBe('allow');
+    const rendered = permission.bash as Record<string, string>;
     for (const { command } of COMMENT_WRITE_COMMANDS) {
       expect(resolveCommandGuardBashPermission(rendered, command)).toBe('deny');
     }
     for (const { command } of ALLOWED_COMMANDS) {
       expect(resolveCommandGuardBashPermission(rendered, command)).toBe('allow');
     }
-    expect(config.permission.code_review_publish_review_summary).toBe('allow');
-    expect(config.mcp.code_review.command).toEqual(['/tmp/github-review-publish-mcp']);
+    expect(permission.code_review_publish_review_summary).toBe('allow');
+    const mcp = config.mcp as Record<string, Record<string, unknown>>;
+    expect(mcp.code_review.command).toEqual(['/tmp/github-review-publish-mcp']);
+    // A Code Mode server's tools stay out of the model's tool list, and both
+    // the review skill and the wrapper's publication check name the listed tool.
+    expect(mcp.code_review.codemode).toBe(false);
+  });
+
+  it('keeps string and absent bash roots behind the review rules', () => {
+    const stringRoot = applyGitHubReviewPublishConfig(
+      { permission: { bash: 'deny' } },
+      '/tmp/github-review-publish-mcp'
+    );
+    expect((stringRoot.permission as Record<string, unknown>).bash).toMatchObject({
+      '*': 'deny',
+    });
+    const absentRoot = applyGitHubReviewPublishConfig({}, '/tmp/github-review-publish-mcp');
+    expect((absentRoot.permission as Record<string, unknown>).bash).toMatchObject({
+      '*': 'allow',
+    });
   });
 });

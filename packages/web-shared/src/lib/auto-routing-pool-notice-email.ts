@@ -1,11 +1,8 @@
+import { escapeHtml } from '@kilocode/app-shared/email-theme';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
-import { escapeHtml, RawHtml, renderTemplate } from '@kilocode/web-shared/lib/email';
+import { RawHtml, renderTemplate } from '@kilocode/web-shared/lib/email';
 import type { SendResult } from '@kilocode/web-shared/lib/email';
-import {
-  getEmailVerificationRecipient,
-  sendViaMailgun,
-} from '@kilocode/web-shared/lib/email-mailgun';
-import { verifyEmail } from '@kilocode/web-shared/lib/email-neverbounce';
+import { sendViaMailgun } from '@kilocode/web-shared/lib/email-mailgun';
 
 export type AutoRoutingPoolNoticeRouter = {
   id: string;
@@ -29,19 +26,12 @@ export async function sendAutoRoutingPoolNoticeEmail(params: {
   cutoverAt: string;
   routers: AutoRoutingPoolNoticeRouter[];
 }): Promise<SendResult> {
-  const verificationRecipient = getEmailVerificationRecipient(params.to);
-  if (
-    verificationRecipient &&
-    !(await verifyEmail(verificationRecipient, { suppressDiagnostics: true }))
-  ) {
-    return { sent: false, reason: 'neverbounce_rejected' };
-  }
   const routers = params.routers.map(router => {
     const label = router.organization ? router.organization.name : 'Your personal pool';
     const settingsUrl = router.organization
       ? `${NEXTAUTH_URL}/organizations/${encodeURIComponent(router.organization.id)}/providers-and-models`
       : `${NEXTAUTH_URL}/profile`;
-    return `<li style="margin: 0 0 12px"><strong>${escapeHtml(label)}:</strong> <code>${escapeHtml(router.modelId)}</code> · <a href="${escapeHtml(settingsUrl)}" style="color: #1a1a1a; text-decoration: underline">Manage</a></li>`;
+    return `<li style="margin: 0 0 12px"><strong>${escapeHtml(label)}:</strong> <code>${escapeHtml(router.modelId)}</code> · <a class="kc-strong" href="${escapeHtml(settingsUrl)}" style="color: #1a1a1a; text-decoration: underline">Manage</a></li>`;
   });
   const cutoverAt = `${new Intl.DateTimeFormat('en-US', {
     dateStyle: 'full',

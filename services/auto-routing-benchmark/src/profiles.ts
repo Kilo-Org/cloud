@@ -1,25 +1,28 @@
 import type {
   AutoRouter,
-  BenchmarkConfig,
   BenchmarkProfileEntryStatus,
+  BenchmarkProfileFailure,
   BenchmarkProfileQuotaError,
   BenchmarkProfileStatus,
   BenchmarkProfileStatusesResponse,
   BenchmarkPair,
+  PolicySettingSource,
 } from '@kilocode/auto-routing-contracts';
 import {
   BENCHMARK_PROFILE_FAILURE_REASON_MAX_LENGTH,
   MAX_POOL_ENTRIES,
   MeasuredAsModelIdSchema,
   benchmarkPairKey,
+  resolveEffectivePolicy,
 } from '@kilocode/auto-routing-contracts';
 import type { BatchItem } from 'drizzle-orm/batch';
-import { and, asc, eq, gte, inArray, isNotNull, or, sql } from 'drizzle-orm';
+import { and, asc, eq, getTableColumns, gte, inArray, isNotNull, or, sql } from 'drizzle-orm';
 import { drizzle, type DrizzleD1Database } from 'drizzle-orm/d1';
 import { benchmarkProfiles, profileRequestEvents } from './db-schema';
 import { variantFromStorage, variantToStorage } from './reasoning-effort';
 import { computeEngineIdentity } from './run';
 import { noLiveBenchmarkChunks } from './profile-entry-claims';
+import { parseProfileState, wireProfileFailure, wireProfileStatus } from './profile-failure';
 
 /** Rolling 24h owner admission limit per base router (charged new/retry only). */
 export const PROFILE_ADMISSION_LIMIT = 20;
@@ -39,8 +42,8 @@ export type CurrentProfileContext = {
 
 /**
  * Shared currency predicate: a profile row is current only when it was measured
- * (or is being measured) under the live decider engine identity and the saved
- * deciderRepetitions, for the same exact Pool entry (model + variant). Platform and
+ * (or is being measured) under the live decider engine identity and the router's
+ * decider repetitions, for the same exact Pool entry (model + variant). Platform and
  * owner-pool tables require it; custom routers serve an older ready row flagged
  * stale instead (ADR 0005).
  */
@@ -61,51 +64,84 @@ export function isCurrentBenchmarkProfile(
 }
 
 export function currentProfileContextFromConfig(
-  config: Pick<BenchmarkConfig, 'deciderRepetitions'> & Partial<Pick<BenchmarkConfig, 'router'>>
+  config: PolicySettingSource
 ): CurrentProfileContext {
   return {
-    router: config.router ?? 'efficient',
-    engineIdentity: computeEngineIdentity('decider', config.router ?? 'efficient'),
-    repetitions: config.deciderRepetitions,
+    router: config.router,
+    engineIdentity: computeEngineIdentity('decider', config.router),
+    repetitions: resolveEffectivePolicy(config).deciderRepetitions,
   };
 }
 
 export type AdmissionClass =
-  | { kind: 'report'; status: BenchmarkProfileStatus; failureReason?: string | null }
+  | {
+      kind: 'report';
+      status: BenchmarkProfileStatus;
+      failureReason?: string | null;
+      failure?: BenchmarkProfileFailure;
+    }
   | { kind: 'admit'; charged: boolean };
 
 /**
  * Pure classification of one entry against existing registry rows for that
  * exact pair. `retry` is true when the owner listed this entry in retryEntries.
+ * An explicit owner retry re-admits a retryable failed row and is charged. A
+ * permanently failed pair is only reported: the owner cannot re-admit it by
+ * paying, because re-admission is an explicit admin action after the catalog
+ * proves the model runnable today. Nothing re-admits a failed row automatically.
+ *
+ * The permanent verdict is scoped exactly like the attempt history and the paid
+ * quote/permit: (router, model, variant, engine identity), across repetition counts. A
+ * permanent row at another repetition count of the same engine therefore blocks this
+ * admission too — otherwise a new-repetition row would be admitted into a pair the
+ * permit path refuses. A row from another engine or router never blocks.
  */
 export function classifyProfileAdmission(
   entryRows: readonly ProfileRow[],
   current: CurrentProfileContext,
   entry: BenchmarkPair,
-  retry: boolean
+  retry: boolean,
+  hasHistory: boolean = entryRows.length > 0
 ): AdmissionClass {
   const currentRow = entryRows.find(row => isCurrentBenchmarkProfile(row, current, entry));
   if (currentRow) {
-    if (
-      currentRow.status === 'ready' ||
-      currentRow.status === 'pending' ||
-      currentRow.status === 'running'
-    ) {
-      return { kind: 'report', status: currentRow.status };
-    }
-    // failed
-    if (retry) {
+    const state = parseProfileState(currentRow);
+    const failure = wireProfileFailure(state);
+    if (!failure) return { kind: 'report', status: wireProfileStatus(state) };
+    if (retry && failure.kind === 'retryable') {
       return { kind: 'admit', charged: true };
     }
     return {
       kind: 'report',
       status: 'failed',
       failureReason: currentRow.failure_reason,
+      failure,
     };
   }
 
-  // No current row: stale history (free) or never seen (charged).
-  if (entryRows.length > 0) {
+  // No current row, but the pair may be permanently failed at another repetition count of
+  // this engine. Same rule as the quote and the permit: the pair, not the row, is
+  // unavailable until an explicit admin re-admission clears it.
+  const permanentSibling = entryRows.find(
+    row =>
+      (row.router ?? 'efficient') === (current.router ?? 'efficient') &&
+      row.model === entry.model &&
+      row.variant === variantToStorage(entry.variant) &&
+      row.engine_identity === current.engineIdentity &&
+      row.status === 'unavailable'
+  );
+  if (permanentSibling) {
+    const failure = wireProfileFailure(parseProfileState(permanentSibling));
+    return {
+      kind: 'report',
+      status: 'failed',
+      failureReason: permanentSibling.failure_reason,
+      ...(failure ? { failure } : {}),
+    };
+  }
+
+  // No current or permanently failed row: stale history (free) or never seen (charged).
+  if (hasHistory || entryRows.length > 0) {
     return { kind: 'admit', charged: false };
   }
   return { kind: 'admit', charged: true };
@@ -172,20 +208,189 @@ function entryKeyFromRow(row: Pick<ProfileRow, 'model' | 'variant'>): string {
   return benchmarkPairKey({ model: row.model, variant: variantFromStorage(row.variant) });
 }
 
+/**
+ * Deduplicated `(model, variant)` pairs for one `json_each` parameter. Keeping the
+ * requested pairs in a single bound JSON value keeps expanded pools far below
+ * D1's bound-parameter ceiling and makes SQLite drive the composite primary-key
+ * seek from the requested pairs instead of scanning every variant of a model.
+ */
+function requestedPairsJson(pairs: readonly BenchmarkPair[]): string {
+  const seen = new Set<string>();
+  const requested: Array<[string, string]> = [];
+  for (const pair of pairs) {
+    const key = benchmarkPairKey(pair);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    requested.push([pair.model, variantToStorage(pair.variant)]);
+  }
+  return JSON.stringify(requested);
+}
+
+function profileRowsForPairsStatement(
+  orm: DrizzleD1Database,
+  router: AutoRouter,
+  pairs: readonly BenchmarkPair[]
+) {
+  const wanted = requestedPairsJson(pairs);
+  return orm
+    .select(getTableColumns(benchmarkProfiles))
+    .from(sql`json_each(${wanted}) AS wanted`)
+    .crossJoin(benchmarkProfiles)
+    .where(
+      and(
+        eq(benchmarkProfiles.router, router),
+        sql`${benchmarkProfiles.model} = wanted.value ->> 0`,
+        sql`${benchmarkProfiles.variant} = wanted.value ->> 1`
+      )
+    );
+}
+
 export async function loadProfileRowsForPairs(
   db: D1Database,
   router: AutoRouter,
   pairs: readonly BenchmarkPair[]
 ): Promise<ProfileRow[]> {
-  const models = [...new Set(pairs.map(pair => pair.model))];
-  if (models.length === 0) return [];
-  const orm = drizzle(db);
-  const rows = await orm
-    .select()
-    .from(benchmarkProfiles)
-    .where(and(eq(benchmarkProfiles.router, router), inArray(benchmarkProfiles.model, models)));
-  const wanted = new Set(pairs.map(benchmarkPairKey));
-  return rows.filter(row => wanted.has(entryKeyFromRow(row)));
+  if (pairs.length === 0) return [];
+  return profileRowsForPairsStatement(drizzle(db), router, pairs);
+}
+
+type ProfileReadRow = Omit<ProfileRow, 'model' | 'router' | 'variant'> & {
+  model: string | null;
+  router: string | null;
+  variant: string | null;
+  requested_model?: string | null;
+  requested_variant?: string | null;
+  has_history?: number | boolean | null;
+};
+
+/**
+ * The admission pre-read returns only current-engine rows that can affect the
+ * admission verdict for a requested pair: the current repetition row (whatever
+ * its status) plus permanent (`unavailable`) siblings at any repetition count.
+ * A short-circuited EXISTS probe records whether any retained history exists for
+ * the exact pair when no such row joined, so stale history stays free without
+ * hydrating historical rows.
+ */
+function admissionReadStatement(
+  orm: DrizzleD1Database,
+  router: AutoRouter,
+  current: CurrentProfileContext,
+  pairs: readonly BenchmarkPair[]
+) {
+  const wanted = requestedPairsJson(pairs);
+  return orm
+    .select({
+      ...getTableColumns(benchmarkProfiles),
+      requested_model: sql<string>`wanted.value ->> 0`.as('requested_model'),
+      requested_variant: sql<string>`wanted.value ->> 1`.as('requested_variant'),
+      has_history: sql<number>`CASE WHEN ${benchmarkProfiles.model} IS NOT NULL THEN 1 ELSE EXISTS (
+        SELECT 1 FROM benchmark_profiles AS history
+        WHERE history.router = ${router}
+          AND history.model = wanted.value ->> 0
+          AND history.variant = wanted.value ->> 1
+      ) END`.as('has_history'),
+    })
+    .from(sql`json_each(${wanted}) AS wanted`)
+    .leftJoin(
+      benchmarkProfiles,
+      sql`${benchmarkProfiles.router} = ${router}
+       AND ${benchmarkProfiles.model} = wanted.value ->> 0
+       AND ${benchmarkProfiles.variant} = wanted.value ->> 1
+       AND ${benchmarkProfiles.engine_identity} = ${current.engineIdentity}
+       AND (${benchmarkProfiles.repetitions} = ${current.repetitions}
+            OR ${benchmarkProfiles.status} = 'unavailable')`
+    );
+}
+
+/**
+ * Status pre-read: one LEFT JOIN row per requested pair carrying only the exact
+ * current row (when present), plus the existence of any retained history for
+ * stale detection. The history probe is short-circuited when a current row
+ * joined.
+ */
+function statusReadStatement(
+  orm: DrizzleD1Database,
+  router: AutoRouter,
+  current: CurrentProfileContext,
+  pairs: readonly BenchmarkPair[]
+) {
+  const wanted = requestedPairsJson(pairs);
+  return orm
+    .select({
+      ...getTableColumns(benchmarkProfiles),
+      requested_model: sql<string>`wanted.value ->> 0`.as('requested_model'),
+      requested_variant: sql<string>`wanted.value ->> 1`.as('requested_variant'),
+      has_history: sql<number>`CASE WHEN ${benchmarkProfiles.model} IS NOT NULL THEN 1 ELSE EXISTS (
+        SELECT 1 FROM benchmark_profiles AS history
+        WHERE history.router = ${router}
+          AND history.model = wanted.value ->> 0
+          AND history.variant = wanted.value ->> 1
+      ) END`.as('has_history'),
+    })
+    .from(sql`json_each(${wanted}) AS wanted`)
+    .leftJoin(
+      benchmarkProfiles,
+      sql`${benchmarkProfiles.router} = ${router}
+       AND ${benchmarkProfiles.model} = wanted.value ->> 0
+       AND ${benchmarkProfiles.variant} = wanted.value ->> 1
+       AND ${benchmarkProfiles.engine_identity} = ${current.engineIdentity}
+       AND ${benchmarkProfiles.repetitions} = ${current.repetitions}`
+    );
+}
+
+/**
+ * Post-batch read of the exact five-column primary-key current rows for the
+ * admitted pairs. Driving from `json_each` with an explicit CROSS JOIN makes
+ * SQLite seek the composite primary key per pair instead of scanning retained
+ * history.
+ */
+function currentProfileRowsForPairsStatement(
+  orm: DrizzleD1Database,
+  router: AutoRouter,
+  current: CurrentProfileContext,
+  pairs: readonly BenchmarkPair[]
+) {
+  const wanted = requestedPairsJson(pairs);
+  return orm
+    .select(getTableColumns(benchmarkProfiles))
+    .from(sql`json_each(${wanted}) AS wanted`)
+    .crossJoin(benchmarkProfiles)
+    .where(
+      and(
+        eq(benchmarkProfiles.router, router),
+        sql`${benchmarkProfiles.model} = wanted.value ->> 0`,
+        sql`${benchmarkProfiles.variant} = wanted.value ->> 1`,
+        eq(benchmarkProfiles.engine_identity, current.engineIdentity),
+        eq(benchmarkProfiles.repetitions, current.repetitions)
+      )
+    );
+}
+
+function groupProfileReadRows(rows: readonly ProfileReadRow[]): {
+  byEntry: Map<string, ProfileRow[]>;
+  historyKeys: Set<string>;
+} {
+  const byEntry = new Map<string, ProfileRow[]>();
+  const historyKeys = new Set<string>();
+  for (const row of rows) {
+    const hasRequestedPair = row.requested_model !== undefined;
+    const model = hasRequestedPair ? row.requested_model : row.model;
+    if (model == null) continue;
+    const variantStorage = hasRequestedPair ? (row.requested_variant ?? '') : (row.variant ?? '');
+    const key = benchmarkPairKey({
+      model,
+      variant: variantFromStorage(variantStorage),
+    });
+    if (!hasRequestedPair || Number(row.has_history) === 1) {
+      historyKeys.add(key);
+    }
+    if (row.model == null) continue;
+    const profileRow = row as ProfileRow;
+    const list = byEntry.get(key);
+    if (list) list.push(profileRow);
+    else byEntry.set(key, [profileRow]);
+  }
+  return { byEntry, historyKeys };
 }
 
 export async function listReadyPlatformMeasurements(
@@ -198,7 +403,7 @@ export async function listReadyPlatformMeasurements(
     .where(
       and(
         eq(benchmarkProfiles.router, router),
-        eq(benchmarkProfiles.status, 'ready'),
+        sql`${benchmarkProfiles.status} = 'ready'`,
         isNotNull(benchmarkProfiles.run_id)
       )
     )
@@ -220,10 +425,13 @@ function groupRowsByEntry(rows: readonly ProfileRow[]): Map<string, ProfileRow[]
 }
 
 function statusFromRow(entry: BenchmarkPair, row: ProfileRow): BenchmarkProfileEntryStatus {
+  const state = parseProfileState(row);
+  const failure = wireProfileFailure(state);
   return {
     entry,
-    status: row.status,
-    failureReason: row.status === 'failed' ? boundFailureReason(row.failure_reason) : null,
+    status: wireProfileStatus(state),
+    failureReason: failure ? boundFailureReason(row.failure_reason) : null,
+    ...(failure ? { failure } : {}),
   };
 }
 
@@ -310,8 +518,9 @@ const PROFILE_PK_TARGET = [
 
 /**
  * Register-path upsert: insert a pending current row, or only transition an
- * existing current row from `failed` → `pending`. Never regresses
- * pending/running/ready or clears their provenance.
+ * existing current failed row, retryable or permanent, to `pending`. Never
+ * regresses pending/running/ready or clears their provenance. The failure
+ * history stays, so the retry budgets keep counting.
  */
 export function pendingRegisterUpsertStatement(
   orm: ReturnType<typeof drizzle>,
@@ -326,12 +535,13 @@ export function pendingRegisterUpsertStatement(
         status: 'pending',
         run_id: null,
         failure_reason: null,
+        retry_after: null,
         requested_at: values.requested_at,
         updated_at: values.updated_at,
         completed_at: null,
       },
       where: and(
-        eq(benchmarkProfiles.status, 'failed'),
+        inArray(benchmarkProfiles.status, ['failed', 'unavailable']),
         noLiveBenchmarkChunks({
           router: values.router ?? 'efficient',
           model: values.model,
@@ -445,8 +655,6 @@ export function chargedEventInsertStatement(
   );
 }
 
-type ProfileRequestEventRow = typeof profileRequestEvents.$inferSelect;
-
 type AdmissionQuotaScope = {
   ownerType: ProfileOwnerType;
   ownerId: string;
@@ -476,10 +684,7 @@ function admissionQuotaGuardStatement(orm: DrizzleD1Database, scope: AdmissionQu
   );
 }
 
-function recentAdmissionEvents(
-  orm: DrizzleD1Database,
-  scope: AdmissionQuotaScope
-): Promise<ProfileRequestEventRow[]> {
+function recentAdmissionEvents(orm: DrizzleD1Database, scope: AdmissionQuotaScope) {
   return orm
     .select()
     .from(profileRequestEvents)
@@ -526,7 +731,7 @@ export type RegisterProfilesInput = {
  */
 export async function registerProfiles(
   db: D1Database,
-  config: Pick<BenchmarkConfig, 'deciderRepetitions'> & Partial<Pick<BenchmarkConfig, 'router'>>,
+  config: PolicySettingSource,
   input: RegisterProfilesInput
 ): Promise<BenchmarkProfileStatusesResponse> {
   assertUniquePairs(input.pairs);
@@ -544,8 +749,18 @@ export async function registerProfiles(
     if (retryKeys.has(key)) throw new ProfileValidationError(`Duplicate retry pair: ${key}`);
     retryKeys.add(key);
   }
-  const existingRows = await loadProfileRowsForPairs(db, router, input.pairs);
-  const byEntry = groupRowsByEntry(existingRows);
+  const orm = drizzle(db);
+  const quotaScope: AdmissionQuotaScope = {
+    ownerType: input.ownerType,
+    ownerId: input.ownerId,
+    router,
+    windowStartIso,
+  };
+  const [preReadProfileRows, recentEvents] = await orm.batch([
+    admissionReadStatement(orm, router, current, input.pairs),
+    recentAdmissionEvents(orm, quotaScope),
+  ]);
+  const { byEntry, historyKeys } = groupProfileReadRows(preReadProfileRows as ProfileReadRow[]);
 
   type PlanItem = {
     entry: BenchmarkPair;
@@ -557,7 +772,8 @@ export async function registerProfiles(
       byEntry.get(benchmarkPairKey(entry)) ?? [],
       current,
       entry,
-      retryKeys.has(benchmarkPairKey(entry))
+      retryKeys.has(benchmarkPairKey(entry)),
+      historyKeys.has(benchmarkPairKey(entry))
     ),
   }));
 
@@ -574,14 +790,6 @@ export async function registerProfiles(
     else chargedModels.set(item.entry.model, [item.entry]);
   }
 
-  const orm = drizzle(db);
-  const quotaScope: AdmissionQuotaScope = {
-    ownerType: input.ownerType,
-    ownerId: input.ownerId,
-    router,
-    windowStartIso,
-  };
-  const recentEvents = await recentAdmissionEvents(orm, quotaScope);
   if (recentEvents.length + chargedModels.size > PROFILE_ADMISSION_LIMIT) {
     throw profileQuotaExceeded(recentEvents, now);
   }
@@ -624,8 +832,20 @@ export async function registerProfiles(
       stmts.push(admissionQuotaGuardStatement(orm, quotaScope));
     }
 
+    if (admissions.length > 0) {
+      stmts.push(
+        currentProfileRowsForPairsStatement(
+          orm,
+          router,
+          current,
+          admissions.map(a => a.entry)
+        )
+      );
+    }
+
+    let batchResults: readonly unknown[][];
     try {
-      await orm.batch(stmts as [BatchItem<'sqlite'>, ...BatchItem<'sqlite'>[]]);
+      batchResults = await orm.batch(stmts as [BatchItem<'sqlite'>, ...BatchItem<'sqlite'>[]]);
     } catch (error) {
       if (chargedModels.size === 0) throw error;
       const committedEvents = await recentAdmissionEvents(orm, quotaScope);
@@ -634,39 +854,34 @@ export async function registerProfiles(
       }
       throw error;
     }
+
+    // Derive reported statuses for admitted entries from post-batch rows so a
+    // guard-blocked concurrent admit reports the true current status.
+    const postRows =
+      admissions.length > 0 ? (batchResults[batchResults.length - 1] as ProfileRow[]) : [];
+    const postByEntry = groupRowsByEntry(postRows);
+
+    const statuses: BenchmarkProfileEntryStatus[] = plan.map(({ entry, classification }) => {
+      if (classification.kind === 'admit') {
+        const currentRow = (postByEntry.get(benchmarkPairKey(entry)) ?? []).find(row =>
+          isCurrentBenchmarkProfile(row, current, entry)
+        );
+        if (currentRow) return statusFromRow(entry, currentRow);
+        return pendingStatus(entry);
+      }
+      return {
+        entry,
+        status: classification.status,
+        failureReason:
+          classification.status === 'failed'
+            ? boundFailureReason(classification.failureReason)
+            : null,
+        ...(classification.failure ? { failure: classification.failure } : {}),
+      };
+    });
+
+    return { statuses };
   }
-
-  // Derive reported statuses for admitted entries from post-batch rows so a
-  // guard-blocked concurrent admit reports the true current status.
-  const postRows =
-    admissions.length > 0
-      ? await loadProfileRowsForPairs(
-          db,
-          router,
-          admissions.map(a => a.entry)
-        )
-      : [];
-  const postByEntry = groupRowsByEntry(postRows);
-
-  const statuses: BenchmarkProfileEntryStatus[] = plan.map(({ entry, classification }) => {
-    if (classification.kind === 'admit') {
-      const currentRow = (postByEntry.get(benchmarkPairKey(entry)) ?? []).find(row =>
-        isCurrentBenchmarkProfile(row, current, entry)
-      );
-      if (currentRow) return statusFromRow(entry, currentRow);
-      return pendingStatus(entry);
-    }
-    return {
-      entry,
-      status: classification.status,
-      failureReason:
-        classification.status === 'failed'
-          ? boundFailureReason(classification.failureReason)
-          : null,
-    };
-  });
-
-  return { statuses };
 }
 
 export type LookupProfileStatusesInput = {
@@ -684,7 +899,7 @@ export type LookupProfileStatusesInput = {
  */
 export async function lookupProfileStatuses(
   db: D1Database,
-  config: Pick<BenchmarkConfig, 'deciderRepetitions'> & Partial<Pick<BenchmarkConfig, 'router'>>,
+  config: PolicySettingSource,
   input: LookupProfileStatusesInput
 ): Promise<BenchmarkProfileStatusesResponse> {
   assertUniquePairs(input.pairs);
@@ -692,8 +907,9 @@ export async function lookupProfileStatuses(
   const router = current.router ?? 'efficient';
   const nowIso = (input.now ?? new Date()).toISOString();
 
-  const existingRows = await loadProfileRowsForPairs(db, router, input.pairs);
-  const byEntry = groupRowsByEntry(existingRows);
+  const orm = drizzle(db);
+  const preReadRows = await statusReadStatement(orm, router, current, input.pairs);
+  const { byEntry, historyKeys } = groupProfileReadRows(preReadRows as ProfileReadRow[]);
 
   const staleToAdmit: BenchmarkPair[] = [];
   /** Parallel to input.entries: pre-resolved status, or null when stale-admit pending. */
@@ -706,7 +922,7 @@ export async function lookupProfileStatuses(
       preStatuses.push(statusFromRow(entry, currentRow));
       continue;
     }
-    if (rows.length > 0) {
+    if (rows.length > 0 || historyKeys.has(benchmarkPairKey(entry))) {
       staleToAdmit.push(entry);
       preStatuses.push(null);
       continue;
@@ -714,16 +930,15 @@ export async function lookupProfileStatuses(
     preStatuses.push(missingStatus(entry));
   }
 
+  let postRows: ProfileRow[] = [];
   if (staleToAdmit.length > 0) {
-    const orm = drizzle(db);
-    const stmts = staleToAdmit.map(entry =>
+    const stmts: BatchItem<'sqlite'>[] = staleToAdmit.map(entry =>
       pendingStatusInsertStatement(orm, buildPendingUpsertValues(entry, current, nowIso))
     );
-    await orm.batch(stmts as unknown as [BatchItem<'sqlite'>, ...BatchItem<'sqlite'>[]]);
+    stmts.push(currentProfileRowsForPairsStatement(orm, router, current, staleToAdmit));
+    const batchResults = await orm.batch(stmts as [BatchItem<'sqlite'>, ...BatchItem<'sqlite'>[]]);
+    postRows = batchResults[batchResults.length - 1] as ProfileRow[];
   }
-
-  const postRows =
-    staleToAdmit.length > 0 ? await loadProfileRowsForPairs(db, router, staleToAdmit) : [];
   const postByEntry = groupRowsByEntry(postRows);
 
   const statuses: BenchmarkProfileEntryStatus[] = input.pairs.map((entry, i) => {

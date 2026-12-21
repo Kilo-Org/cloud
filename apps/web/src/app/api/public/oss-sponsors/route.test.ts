@@ -6,6 +6,21 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import type { OrganizationSettings } from '@kilocode/web-shared/lib/organizations/organization-base-types';
 
+jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
+
+// Without the in-process cache, every GET reads the rows the test inserted.
+jest.mock('@kilocode/web-shared/lib/cached-fetch', () => ({
+  createCachedFetch:
+    <T>(fetcher: () => Promise<T>, _ttlMs: number, fallback: T) =>
+    async () => {
+      try {
+        return await fetcher();
+      } catch {
+        return fallback;
+      }
+    },
+}));
+
 describe('GET /api/public/oss-sponsors', () => {
   afterEach(async () => {
     // eslint-disable-next-line drizzle/enforce-delete-with-where

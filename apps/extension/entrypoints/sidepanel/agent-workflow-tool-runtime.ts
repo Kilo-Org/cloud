@@ -1,24 +1,24 @@
 /* eslint-disable max-lines */
 import { z } from 'zod';
 import type { WorkflowToolCallEvent } from '@/src/shared/agent-conversation';
+import { TAB_BUSY_ERROR } from '@/src/shared/browser-caller';
+import type { BrowserCaller } from '@/src/shared/browser-caller';
 import type { EvalTabResult } from '@/src/shared/tab-debugger';
 import {
   MAX_WORKFLOW_COUNT,
-  MAX_WORKFLOW_NAME_LENGTH,
-  MAX_WORKFLOW_SCRIPT_LENGTH,
-  agentWorkflowParamSchema,
-  MAX_WORKFLOW_PARAM_COUNT,
+  agentWorkflowBaseSchema,
   searchAgentWorkflows,
   matchesWorkflowScope,
 } from '@/src/shared/agent-workflows';
 import {
   deleteAgentWorkflow,
-  loadAgentWorkflows,
+  loadAgentWorkflowById,
+  loadAgentWorkflowMetadata,
   loadWorkflowSettings,
 } from '@/src/shared/agent-workflows-storage';
 import { runWorkflow } from '@/src/shared/agent-workflow-runner';
 import type { WorkflowRunResult } from '@/src/shared/agent-workflow-runner';
-import type { ApprovalKind, ApprovalOutcome } from './pending-approval';
+import type { ApprovalDraft, ApprovalKind, ApprovalOutcome } from './pending-approval';
 
 type MaybePromise<Value> = Promise<Value> | Value;
 
@@ -34,30 +34,35 @@ export interface WorkflowToolContext {
     removeItem(key: string): void | Promise<void>;
   };
   readonly signal: AbortSignal;
-  readonly requestApproval: (
-    kind: ApprovalKind,
-    draft: Record<string, unknown>
-  ) => Promise<ApprovalOutcome>;
-  readonly evalInTab: (tabId: number, code: string) => Promise<EvalTabResult>;
+  readonly requestApproval: (kind: ApprovalKind, draft: ApprovalDraft) => Promise<ApprovalOutcome>;
+  readonly evalInTab: (
+    tabId: number,
+    code: string,
+    caller: BrowserCaller
+  ) => Promise<EvalTabResult>;
+  /**
+   * Takes the tab's lease for a run's caller before the run's first command,
+   * handing over this conversation's panel lease when it holds the tab — a run
+   * navigates to its start URL before it evaluates anything.
+   */
+  readonly claimTab: (tabId: number, caller: BrowserCaller) => Promise<boolean>;
+  readonly disposeBrowserCaller: (caller: BrowserCaller) => Promise<void>;
   readonly navigateTab: (tabId: number, url: string) => Promise<void>;
   readonly getTabUrl: (tabId: number) => Promise<string>;
 }
 
-const saveWorkflowArgsSchema = z.object({
-  description: z.string().max(300),
-  name: z.string().max(MAX_WORKFLOW_NAME_LENGTH),
-  params: z.array(agentWorkflowParamSchema).max(MAX_WORKFLOW_PARAM_COUNT).optional(),
-  pathPrefix: z.string().optional(),
-  scopeOrigin: z.string(),
-  // Optional so an update (workflowId set) can keep the stored script.
-  script: z.string().max(MAX_WORKFLOW_SCRIPT_LENGTH).optional(),
-  startUrl: z.string().optional(),
-  // A model often sends workflowId: "" for a create; a blank id means "no id", so coerce it to undefined instead of failing the update lookup.
-  workflowId: z
-    .string()
-    .optional()
-    .transform(value => (value === undefined || value.trim() === '' ? undefined : value)),
-});
+const saveWorkflowArgsSchema = agentWorkflowBaseSchema
+  .omit({ script: true })
+  .extend({
+    // Optional so an update (workflowId set) can keep the stored script.
+    script: agentWorkflowBaseSchema.shape.script.optional(),
+    // A model often sends workflowId: "" for a create; a blank id means "no id", so coerce it to undefined instead of failing the update lookup.
+    workflowId: z
+      .string()
+      .optional()
+      .transform(value => (value === undefined || value.trim() === '' ? undefined : value)),
+  })
+  .strip();
 
 const searchWorkflowsArgsSchema = z.object({
   query: z.string().optional(),
@@ -273,7 +278,7 @@ const executeSearchWorkflows = async (
     return { error: formatArgsError('search_workflows', parsed.error), ok: false };
   }
 
-  const workflows = await loadAgentWorkflows(ctx.storage);
+  const workflows = await loadAgentWorkflowMetadata(ctx.storage);
   const results = searchAgentWorkflows(workflows, ctx.selectedTabUrl, parsed.data.query);
 
   if (results.length === 0) {
@@ -312,8 +317,7 @@ const executeGetWorkflow = async (
     return { error: formatArgsError('get_workflow', parsed.error), ok: false };
   }
 
-  const workflows = await loadAgentWorkflows(ctx.storage);
-  const workflow = workflows.find(item => item.id === parsed.data.workflowId);
+  const workflow = await loadAgentWorkflowById(ctx.storage, parsed.data.workflowId);
 
   if (workflow === undefined) {
     return {
@@ -339,7 +343,7 @@ const executeSaveWorkflow = async (
     rawParsed.data.scopeOrigin
   );
 
-  const workflows = await loadAgentWorkflows(ctx.storage);
+  const workflows = await loadAgentWorkflowMetadata(ctx.storage);
   const existing =
     rawParsed.data.workflowId === undefined
       ? undefined
@@ -373,10 +377,23 @@ const executeSaveWorkflow = async (
   }
 
   // An update may omit script to keep the stored version.
+  let existingScript: string | undefined = rawParsed.data.script;
+  if (rawParsed.data.workflowId !== undefined && rawParsed.data.script === undefined) {
+    const stored = await loadAgentWorkflowById(ctx.storage, rawParsed.data.workflowId);
+    if (stored === undefined) {
+      return {
+        error:
+          'Workflow not found — the workflowId does not match any saved workflow. Use search_workflows to find it, or omit workflowId to create a new workflow.',
+        ok: false,
+      };
+    }
+    existingScript = stored.script;
+  }
+
   const parsed = {
     data: {
       ...rawParsed.data,
-      script: rawParsed.data.script ?? existing?.script ?? '',
+      script: existingScript ?? '',
       ...(resolvedStartUrl === undefined ? {} : { startUrl: resolvedStartUrl }),
     },
   };
@@ -459,8 +476,7 @@ const executeRunWorkflow = async (
 
   const { workflowId, dryRun = false, input } = parsed.data;
 
-  const workflows = await loadAgentWorkflows(ctx.storage);
-  const workflow = workflows.find(item => item.id === workflowId);
+  const workflow = await loadAgentWorkflowById(ctx.storage, workflowId);
 
   if (workflow === undefined) {
     return {
@@ -469,25 +485,43 @@ const executeRunWorkflow = async (
     };
   }
 
-  const result = await runWorkflow(
-    // EvalInTab resolves to the same type structurally but a tsc project-reference edge case
-    // Sees two different EvalTabResult declarations. Cast through Parameters to reconcile.
-    // eslint-disable-next-line typescript-eslint/no-unsafe-type-assertion -- required for tsc project-reference type identity
-    {
-      evalInTab: ctx.evalInTab,
-      getTabUrl: ctx.getTabUrl,
-      navigateTab: ctx.navigateTab,
-    } as Parameters<typeof runWorkflow>[0],
-    {
-      dryRun,
-      input,
-      signal: ctx.signal,
-      tabId: ctx.selectedTabId,
-      workflow,
+  // One caller per run: the tab lease and the ref registry belong to this run, not to the conversation.
+  const caller: BrowserCaller = { kind: 'workflow', runId: crypto.randomUUID() };
+  try {
+    /*
+     * The run navigates to its start URL before its first eval, so its lease has
+     * to be taken first: otherwise a run started while another caller holds the
+     * tab rewrites the page and invalidates that holder's refs. The claim also
+     * hands over the conversation's own panel lease, so a run_workflow in a turn
+     * that already used a browser tool does not queue behind its own turn.
+     */
+    if (!(await ctx.claimTab(ctx.selectedTabId, caller))) {
+      return { error: ctx.signal.aborted ? 'Run stopped.' : TAB_BUSY_ERROR, ok: false };
     }
-  );
 
-  return runResultToToolResult(result, dryRun, workflow.name);
+    const result = await runWorkflow(
+      // EvalInTab resolves to the same type structurally but a tsc project-reference edge case
+      // Sees two different EvalTabResult declarations. Cast through Parameters to reconcile.
+      // eslint-disable-next-line typescript-eslint/no-unsafe-type-assertion -- required for tsc project-reference type identity
+      {
+        evalInTab: (tabId: number, code: string) => ctx.evalInTab(tabId, code, caller),
+        getTabUrl: ctx.getTabUrl,
+        navigateTab: ctx.navigateTab,
+      } as Parameters<typeof runWorkflow>[0],
+      {
+        dryRun,
+        input,
+        signal: ctx.signal,
+        tabId: ctx.selectedTabId,
+        workflow,
+      }
+    );
+
+    return runResultToToolResult(result, dryRun, workflow.name);
+  } finally {
+    // The run is over for good: its lease and its refs go, so a waiting caller (another conversation, or a CLI agent) can take the tab.
+    await ctx.disposeBrowserCaller(caller);
+  }
 };
 
 const executeDeleteWorkflow = async (
@@ -507,8 +541,7 @@ const executeDeleteWorkflow = async (
     return { error: formatArgsError('delete_workflow', parsed.error), ok: false };
   }
 
-  const workflows = await loadAgentWorkflows(ctx.storage);
-  const workflow = workflows.find(item => item.id === parsed.data.workflowId);
+  const workflow = await deleteAgentWorkflow(ctx.storage, parsed.data.workflowId);
 
   if (workflow === undefined) {
     return {
@@ -516,8 +549,6 @@ const executeDeleteWorkflow = async (
       ok: false,
     };
   }
-
-  await deleteAgentWorkflow(ctx.storage, parsed.data.workflowId);
 
   // Name the deleted workflow so the transcript and the model can report the change.
   return { ok: true, value: { deleted: true, name: workflow.name, workflowId: workflow.id } };

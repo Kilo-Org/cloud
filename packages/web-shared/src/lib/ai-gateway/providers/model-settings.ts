@@ -1,17 +1,11 @@
+import { isErgoModel } from '@kilocode/web-shared/lib/ai-gateway/providers/amazon';
 import { isClaudeModel } from '@kilocode/web-shared/lib/ai-gateway/providers/anthropic/claude-model';
 import { isOpenAiModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openai';
-import { isQwenModel } from '@kilocode/web-shared/lib/ai-gateway/providers/qwen';
 import { isGrokModel } from '@kilocode/web-shared/lib/ai-gateway/providers/xai';
-import type {
-  CustomLlmProvider,
-  OpenCodePrompt,
-  OpenCodeSettings,
-  ReasoningOption,
-} from '@kilocode/db/schema-types';
+import type { OpenCodePrompt, OpenCodeSettings, ReasoningOption } from '@kilocode/db/schema-types';
 import { ReasoningEffortSchema } from '@kilocode/db/schema-types';
-import { isMinimaxModel } from '@kilocode/web-shared/lib/ai-gateway/providers/minimax';
-import type { DirectUserByokInferenceProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { isMuseModel } from '@kilocode/web-shared/lib/ai-gateway/providers/meta';
+import type { GatewayModelMap } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import {
   getOpenRouterModelsMetadataFromDatabase,
   getVercelModelsMetadataFromDatabase,
@@ -32,12 +26,22 @@ import {
 import { toLegacyVariants } from '@kilocode/web-shared/lib/ai-gateway/providers/legacy-variants';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 
+function resolveCatalogModelId(models: GatewayModelMap, model: string): string {
+  return Object.hasOwn(models, model) ? model : normalizeModelId(model);
+}
+
 export async function getOpenRouterReasoningOptions(
   model: string
 ): Promise<ReasoningOption[] | undefined> {
-  const models = await getOpenRouterModelsMetadataFromDatabase();
+  return reasoningOptionsFor(await getOpenRouterModelsMetadataFromDatabase(), model);
+}
+
+function reasoningOptionsFor(
+  models: GatewayModelMap,
+  model: string
+): ReasoningOption[] | undefined {
   // A suffixed id such as `:free` has no metadata of its own and resolves to its base id.
-  const resolvedModelId = Object.hasOwn(models, model) ? model : normalizeModelId(model);
+  const resolvedModelId = resolveCatalogModelId(models, model);
   const reasoning = models[resolvedModelId]?.reasoning;
   if (!reasoning) {
     return undefined;
@@ -62,14 +66,14 @@ export async function getOpenRouterReasoningOptions(
  * it. Undefined for models OpenRouter lists, including those without reasoning metadata.
  */
 async function getVercelOnlyReasoningOptions(
+  models: GatewayModelMap,
   model: string
 ): Promise<ReasoningOption[] | undefined> {
-  const openRouterModels = await getOpenRouterModelsMetadataFromDatabase();
-  const openRouterModelIds = Object.keys(openRouterModels);
+  const openRouterModelIds = Object.keys(models);
   if (
     // Without OpenRouter's models, every Vercel model would look Vercel-only.
     openRouterModelIds.length === 0 ||
-    (openRouterModels[model] ?? openRouterModels[normalizeModelId(model)])
+    Object.hasOwn(models, resolveCatalogModelId(models, model))
   ) {
     return undefined;
   }
@@ -94,9 +98,10 @@ export async function getModelReasoningOptions(
   model: string,
   allowFallback: boolean
 ): Promise<ReasoningOption[] | undefined> {
+  const openRouterModels = await getOpenRouterModelsMetadataFromDatabase();
   return (
-    (await getOpenRouterReasoningOptions(model)) ??
-    (await getVercelOnlyReasoningOptions(model)) ??
+    reasoningOptionsFor(openRouterModels, model) ??
+    (await getVercelOnlyReasoningOptions(openRouterModels, model)) ??
     (allowFallback ? getFallbackReasoningOptions(model) : undefined)
   );
 }
@@ -105,23 +110,15 @@ export async function getModelVariants(
   model: string,
   allowFallback: boolean
 ): Promise<OpenCodeSettings['variants']> {
-  return (await getGatewayOpenCodeSettings(model, allowFallback))?.variants;
+  return (await getGatewayOpenCodeSettings(model, allowFallback)).variants;
 }
 
-export function getAiSdkProvider(
-  model: string,
-  directProviderId: DirectUserByokInferenceProviderId | null
-): Exclude<CustomLlmProvider, 'openrouter' /*the default*/> | undefined {
-  if (directProviderId === 'morph-byok') {
-    return undefined;
-  }
-  if (directProviderId === 'opencode-go' && (isMinimaxModel(model) || isQwenModel(model))) {
-    return 'anthropic';
-  }
+// OpenRouter is the default, so a model with no AI SDK provider of its own gets `undefined`.
+export function getAiSdkProvider(model: string): 'anthropic' | 'openai' | undefined {
   if (isClaudeModel(model)) {
     return 'anthropic';
   }
-  if (isOpenAiModel(model) || isGrokModel(model) || isMuseModel(model)) {
+  if (isOpenAiModel(model) || isGrokModel(model) || isMuseModel(model) || isErgoModel(model)) {
     // OpenAI: "While Chat Completions remains supported, Responses is recommended for all new projects."
     // xAI: "The Responses API is the recommended way to interact with xAI models."
     return 'openai';
@@ -139,8 +136,8 @@ function getOpenCodePrompt(model: string): OpenCodePrompt | undefined {
 export async function getGatewayOpenCodeSettings(
   model: string,
   allowFallback: boolean
-): Promise<OpenCodeSettings | undefined> {
-  const ai_sdk_provider = getAiSdkProvider(model, null);
+): Promise<OpenCodeSettings> {
+  const ai_sdk_provider = getAiSdkProvider(model);
   const reasoning_options = await getModelReasoningOptions(model, allowFallback);
   const variants = toLegacyVariants(reasoning_options, ai_sdk_provider);
   const prompt = getOpenCodePrompt(model);

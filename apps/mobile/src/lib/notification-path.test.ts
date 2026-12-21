@@ -2,11 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { SECURITY_LIFECYCLE_EVENTS } from '@kilocode/notifications/schemas';
 
-import {
-  notificationDestinationForData,
-  notificationPathForData,
-  prPathForData,
-} from './notification-path';
+import { notificationPathForData, prPathForData } from './notification-path';
 
 describe('prPathForData', () => {
   it('routes a GitHub PR payload to the PR review route with via=push', () => {
@@ -64,57 +60,6 @@ describe('notificationPathForData', () => {
         url: '/agent-briefing',
       })
     ).toBe('/(app)/agent-briefing?via=push');
-  });
-
-  it.each([
-    {
-      type: 'chat.message',
-      sandboxId: 'sandbox-1',
-      conversationId: 'conversation-1',
-      messageId: 'm1',
-    },
-    { type: 'instance-lifecycle', event: 'ready', sandboxId: 'sandbox-1' },
-    { type: 'scheduled-action', event: 'scheduled_restart_notice', sandboxId: 'sandbox-1' },
-  ] as const)('keeps KiloClaw $type off the app router', data => {
-    // KiloClaw has no mobile screen, so it has no app href; its tap opens the
-    // matching web page instead.
-    expect(notificationPathForData(data)).toBeNull();
-    expect(notificationDestinationForData(data, 'https://app.example.com')).toMatchObject({
-      kind: 'external',
-    });
-  });
-
-  it('opens a KiloClaw conversation on its web chat', () => {
-    expect(
-      notificationDestinationForData(
-        {
-          type: 'chat.message',
-          sandboxId: 'sandbox-1',
-          conversationId: 'conv_1',
-          messageId: 'm1',
-        },
-        'https://app.kilo.ai'
-      )
-    ).toEqual({ kind: 'external', url: 'https://app.kilo.ai/claw/chat/conv_1' });
-  });
-
-  it.each([
-    { type: 'instance-lifecycle', event: 'ready', sandboxId: 'sandbox-1' },
-    { type: 'scheduled-action', event: 'scheduled_restart_notice', sandboxId: 'sandbox-1' },
-  ] as const)('opens a KiloClaw $type push on the instance page', data => {
-    expect(notificationDestinationForData(data, 'https://app.kilo.ai')).toEqual({
-      kind: 'external',
-      url: 'https://app.kilo.ai/claw',
-    });
-  });
-
-  it('leaves an app destination alone and ignores the web origin', () => {
-    expect(
-      notificationDestinationForData(
-        { type: 'cloud_agent_session', cliSessionId: 'ses_1' },
-        'https://app.kilo.ai'
-      )
-    ).toEqual({ kind: 'app', href: '/(app)/agent-chat/ses_1?via=push' });
   });
 
   it('routes cloud agent notifications to the matching agent session', () => {
@@ -177,6 +122,24 @@ describe('notificationPathForData', () => {
       })
     ).toBe('/(app)/(tabs)/(3_profile)/spend-alerts?org=org-spend&via=push');
   });
+
+  it.each([
+    ['passkey_added', '/(app)/(tabs)/(3_profile)/passkeys?via=push'],
+    ['passkey_removed', '/(app)/(tabs)/(3_profile)/passkeys?via=push'],
+    ['sign_in_method_linked', '/(app)/(tabs)/(3_profile)/login-methods?via=push'],
+    ['sign_in_method_unlinked', '/(app)/(tabs)/(3_profile)/login-methods?via=push'],
+    ['device_sign_in_approved', '/(app)/(tabs)/(3_profile)/device-sessions?via=push'],
+    ['new_sign_in', '/(app)/(tabs)/(3_profile)/device-sessions?via=push'],
+    ['api_key_reset', '/(app)/(tabs)/(3_profile)/device-sessions?via=push'],
+    ['browser_sessions_revoked', '/(app)/(tabs)/(3_profile)/device-sessions?via=push'],
+    ['device_session_revoked', '/(app)/(tabs)/(3_profile)/device-sessions?via=push'],
+    ['sign_in_reset_by_support', '/(app)/(tabs)/(3_profile)/login-methods?via=push'],
+  ] as const)(
+    'routes an account_security %s notice to the screen that reviews it',
+    (event, path) => {
+      expect(notificationPathForData({ type: 'account_security', event })).toBe(path);
+    }
+  );
 
   it('routes security_finding notifications for personal scope', () => {
     expect(

@@ -7,6 +7,7 @@ import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import {
   attemptLogoutReconciliation,
   awaitLogoutReconciliationSettled,
+  hasPendingPushUnregister,
 } from '@/lib/auth/logout-reconciliation';
 import { getResolvedLanguage } from '@/lib/hooks/use-language-preference';
 import {
@@ -106,7 +107,7 @@ export async function attemptPushRegistrationReconciliation(
   }
   lastAttemptAtMs = now;
   lastAttemptUserId = userId;
-  attemptInFlight = runReconciliation(locale);
+  attemptInFlight = runReconciliation(userId, locale);
   try {
     return await attemptInFlight;
   } finally {
@@ -114,7 +115,7 @@ export async function attemptPushRegistrationReconciliation(
   }
 }
 
-async function runReconciliation(locale: string): Promise<PushRegistrationOutcome> {
+async function runReconciliation(userId: string, locale: string): Promise<PushRegistrationOutcome> {
   const epoch = currentAuthEpoch();
 
   const deviceOutcome = await getDevicePushTokenOutcome();
@@ -128,6 +129,15 @@ async function runReconciliation(locale: string): Promise<PushRegistrationOutcom
     return { kind: 'lookup-failed' };
   }
   const token = deviceOutcome.token;
+
+  // A cleanup record that still owes this token an unregister (a failed
+  // logout, or a failed legacy-upgrade retirement) owns its row: registering
+  // now would let that record's retry delete the fresh row by its current
+  // version. The logout attempt above is spacing-spaced, so settle alone does
+  // not prove it ran; park until a later attempt clears the record.
+  if (await hasPendingPushUnregister(userId, token)) {
+    return { kind: 'register-failed' };
+  }
 
   const tokens = await trpcClient.user.getMyPushTokens.query().catch(() => null);
   if (tokens === null) {

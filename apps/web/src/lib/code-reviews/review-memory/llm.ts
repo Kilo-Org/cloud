@@ -1,4 +1,4 @@
-import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
+import { createOpenAICompatible, type OpenAICompatibleProvider } from '@ai-sdk/openai-compatible';
 import { generateText, jsonSchema, Output, zodSchema, type LanguageModel } from 'ai';
 import * as z from 'zod';
 
@@ -7,7 +7,7 @@ import { ensureBotUserForOrg } from '@/lib/bot-users/bot-user-service';
 import { DEFAULT_CODE_REVIEW_MODEL } from '@/lib/code-reviews/core/constants';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { FEATURE_HEADER } from '@kilocode/web-shared/lib/feature-detection';
-import { generateApiToken } from '@kilocode/web-shared/lib/tokens';
+import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import type { User } from '@kilocode/db/schema';
 import type { ReviewMemoryPlatform } from '@kilocode/db/schema-types';
@@ -59,6 +59,7 @@ type GenerateReviewMemoryStructuredOutputInput<OUTPUT> = {
   schema: z.ZodType<OUTPUT>;
   wireSchema?: z.ZodType;
   validate: (output: OUTPUT) => OUTPUT;
+  abortSignal?: AbortSignal;
 };
 
 export async function resolveReviewMemoryActor(owner: ReviewMemoryOwner): Promise<User> {
@@ -84,12 +85,12 @@ export async function resolveReviewMemoryModel(input: {
   return { modelSlug: parsed.data.model_slug || DEFAULT_CODE_REVIEW_MODEL };
 }
 
-export function createReviewMemoryGatewayProvider(input: {
+export async function createReviewMemoryGatewayProvider(input: {
   owner: ReviewMemoryOwner;
   actor: User;
   userAgent: string;
   fetch?: typeof globalThis.fetch;
-}) {
+}): Promise<OpenAICompatibleProvider> {
   const headers: Record<string, string> = {
     'User-Agent': input.userAgent,
     // Must be a value in FEATURE_VALUES or the gateway stores NULL (unattributed usage).
@@ -103,7 +104,11 @@ export function createReviewMemoryGatewayProvider(input: {
   return createOpenAICompatible({
     name: 'kilo-gateway',
     baseURL: `${APP_URL}/api/openrouter`,
-    apiKey: generateApiToken(input.actor, { internalApiUse: true }),
+    apiKey: await generateApiToken(
+      input.actor,
+      { internalApiUse: true },
+      { expiresIn: TOKEN_EXPIRY.oneHour }
+    ),
     headers,
     fetch: input.fetch,
     supportsStructuredOutputs: true,
@@ -118,6 +123,32 @@ export function createReviewMemoryGatewayProvider(input: {
       };
     },
   });
+}
+
+/**
+ * The one place that prepares a review-memory LLM call for an owner: resolve the
+ * actor, then the model, then mint a provider from that actor. Callers supply only
+ * their own user-agent label.
+ */
+export async function createReviewMemoryGatewayForOwner(input: {
+  owner: ReviewMemoryOwner;
+  platform: ReviewMemoryPlatform;
+  userAgent: string;
+}): Promise<{
+  modelSlug: string;
+  provider: OpenAICompatibleProvider;
+}> {
+  const actor = await resolveReviewMemoryActor(input.owner);
+  const { modelSlug } = await resolveReviewMemoryModel({
+    owner: input.owner,
+    platform: input.platform,
+  });
+  const provider = await createReviewMemoryGatewayProvider({
+    owner: input.owner,
+    actor,
+    userAgent: input.userAgent,
+  });
+  return { modelSlug, provider };
 }
 
 export async function generateReviewMemoryStructuredOutput<OUTPUT>(
@@ -151,6 +182,7 @@ ${JSON.stringify(transformedProviderSchema)}`;
       schema: wireSchema,
       name: input.schemaName,
     }),
+    abortSignal: input.abortSignal,
   });
 
   return {

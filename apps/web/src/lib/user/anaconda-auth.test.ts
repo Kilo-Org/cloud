@@ -59,10 +59,12 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
+  jest.replaceProperty(process, 'env', { ...process.env, UTS_BROWSER_SESSIONS: 'off' });
   mockCapture.mockReset();
 });
 
 afterEach(async () => {
+  jest.restoreAllMocks();
   if (createdUserIds.length === 0) return;
   await db
     .delete(user_auth_provider)
@@ -77,7 +79,7 @@ describe('Anaconda authentication persistence and tracking', () => {
       anacondaAccount,
       undefined,
       false,
-      new Headers({ 'x-forwarded-for': '203.0.113.70' })
+      new Headers({ 'x-vercel-forwarded-for': '203.0.113.70' })
     );
     expect(result.success).toBe(true);
     if (!result.success) return;
@@ -103,7 +105,7 @@ describe('Anaconda authentication persistence and tracking', () => {
       anacondaAccount,
       undefined,
       false,
-      new Headers({ 'x-forwarded-for': '203.0.113.71' })
+      new Headers({ 'x-vercel-forwarded-for': '203.0.113.71' })
     );
     expect(signupResult.success).toBe(true);
     if (!signupResult.success) return;

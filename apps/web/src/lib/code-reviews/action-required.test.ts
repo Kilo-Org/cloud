@@ -4,8 +4,10 @@ jest.mock('@kilocode/web-shared/lib/email', () => ({
   sendCodeReviewDisabledEmail: (...args: unknown[]) => mockSendCodeReviewDisabledEmail(...args),
 }));
 
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { Client, db } from '@kilocode/web-shared/lib/drizzle';
+import { computeDatabaseUrl } from '@kilocode/db';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { agentConfigLockKey } from '@/lib/agent-config/db/agent-configs';
 import {
   agent_configs,
   cloud_agent_code_reviews,
@@ -75,6 +77,24 @@ describe('classifyCodeReviewActionRequiredFailure', () => {
 
     expect(
       classifyCodeReviewActionRequiredFailure(
+        'Failed to create Project Access Token for GitLab code review on owner/repo. Error: Cannot create bot token for project 123. You need Maintainer role or higher.'
+      )
+    ).toBe('gitlab_project_access_required');
+
+    expect(
+      classifyCodeReviewActionRequiredFailure(
+        'Failed to create Project Access Token for GitLab code review on owner/repo. Error: Cannot create bot token for project 123. Check that the group plan and settings allow project access tokens.'
+      )
+    ).toBe('gitlab_project_access_required');
+
+    expect(
+      classifyCodeReviewActionRequiredFailure(
+        'Failed to create Project Access Token for GitLab code review on owner/repo. Error: Project 123 not found or Project Access Tokens are disabled for this project.'
+      )
+    ).toBe('gitlab_project_access_required');
+
+    expect(
+      classifyCodeReviewActionRequiredFailure(
         'Although you appear to have the correct authorization credentials, the `acme` organization has an IP allow list enabled, and 192.0.2.1 is not permitted.'
       )
     ).toBe('github_ip_allow_list');
@@ -132,6 +152,41 @@ describe('classifyCodeReviewActionRequiredFailure', () => {
     expect(
       classifyCodeReviewActionRequiredFailure(
         'GitLab rejected the connected credential while preparing this review of owner/repo. Reconnect the GitLab integration, then retry.'
+      )
+    ).toBeNull();
+    expect(
+      classifyCodeReviewActionRequiredFailure(
+        'Failed to create Project Access Token for GitLab code review on owner/repo. Error: GitLab credentials are temporarily unavailable'
+      )
+    ).toBeNull();
+    expect(
+      classifyCodeReviewActionRequiredFailure(
+        'Failed to create Project Access Token for GitLab code review on owner/repo. Error: GitLab project authorization is temporarily unavailable.'
+      )
+    ).toBeNull();
+    expect(
+      classifyCodeReviewActionRequiredFailure(
+        'Failed to create Project Access Token for GitLab code review on owner/repo. Error: GitLab create Project Access Token failed: 500'
+      )
+    ).toBeNull();
+    expect(
+      classifyCodeReviewActionRequiredFailure(
+        'Failed to create Project Access Token for GitLab code review on owner/repo. Error: GitLab create Project Access Token failed: 503'
+      )
+    ).toBeNull();
+    expect(
+      classifyCodeReviewActionRequiredFailure(
+        'Failed to create Project Access Token for GitLab code review on owner/repo. Error: GitLab create Project Access Token failed: 429'
+      )
+    ).toBeNull();
+    expect(
+      classifyCodeReviewActionRequiredFailure(
+        'Failed to create Project Access Token for GitLab code review on owner/repo. Error: GitLab create Project Access Token failed: 400'
+      )
+    ).toBeNull();
+    expect(
+      classifyCodeReviewActionRequiredFailure(
+        'Failed to create Project Access Token for GitLab code review on owner/repo. Error: fetch failed'
       )
     ).toBeNull();
     expect(classifyCodeReviewActionRequiredFailure('Rate limit exceeded: 429')).toBeNull();
@@ -370,6 +425,66 @@ describe('disableCodeReviewForActionRequiredFailure', () => {
     expect(mockSendCodeReviewDisabledEmail).toHaveBeenCalledTimes(2);
   });
 
+  it('waits on the canonical agent-config advisory lock before auto-disabling', async () => {
+    const owner = { type: 'user' as const, id: testUser.id, userId: testUser.id };
+    const lockKey = agentConfigLockKey(owner, 'code_review', 'github');
+    const blocker = new Client({ connectionString: computeDatabaseUrl() });
+    const monitor = new Client({ connectionString: computeDatabaseUrl() });
+    let pending: Promise<void> | undefined;
+    try {
+      await blocker.connect();
+      await monitor.connect();
+      await blocker.query('BEGIN');
+      await blocker.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [lockKey]);
+
+      let settled = false;
+      pending = disableCodeReviewForActionRequiredFailure({
+        owner,
+        platform: 'github',
+        reviewId: 'review-locked',
+        reason: 'github_installation_required',
+        errorMessage:
+          'GitHub token or active app installation required for this repository (no_installation_found)',
+      }).then(() => {
+        settled = true;
+      });
+
+      const deadline = Date.now() + 5_000;
+      let waitingOnAdvisoryLock = false;
+      while (Date.now() < deadline && !settled) {
+        const { rows } = await monitor.query<{ blocked: number }>(
+          `SELECT count(*)::int AS blocked
+             FROM pg_locks
+            WHERE NOT granted
+              AND locktype = 'advisory'
+              AND classid::bigint = ((hashtextextended($1, 0) >> 32) & 4294967295)
+              AND objid::bigint = (hashtextextended($1, 0) & 4294967295)`,
+          [lockKey]
+        );
+        if ((rows[0]?.blocked ?? 0) > 0) {
+          waitingOnAdvisoryLock = true;
+          break;
+        }
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+
+      expect(settled).toBe(false);
+      expect(waitingOnAdvisoryLock).toBe(true);
+
+      await blocker.query('COMMIT');
+      await pending;
+
+      const config = await getStoredConfig();
+      expect(config?.is_enabled).toBe(false);
+      expect(getCodeReviewActionRequiredState(config)?.reason).toBe('github_installation_required');
+    } finally {
+      await blocker.query('ROLLBACK').catch(() => undefined);
+      await blocker.end().catch(() => undefined);
+      await monitor.end().catch(() => undefined);
+      if (pending) await pending.catch(() => undefined);
+    }
+  });
+
   it('sends a new email when the action-required reason changes', async () => {
     const owner = { type: 'user' as const, id: testUser.id, userId: testUser.id };
 
@@ -446,6 +561,27 @@ describe('disableCodeReviewForActionRequiredFailure', () => {
     expect(config?.is_enabled).toBe(true);
     expect(getCodeReviewActionRequiredState(config)).toBeNull();
     expect(triggeringReview?.terminalReason).toBe('sandbox_error');
+    expect(mockSendCodeReviewDisabledEmail).not.toHaveBeenCalled();
+  });
+
+  it('returns null on a repository clone timeout when the agent config is missing', async () => {
+    await db
+      .delete(agent_configs)
+      .where(
+        and(
+          eq(agent_configs.owned_by_user_id, testUser.id),
+          eq(agent_configs.agent_type, 'code_review')
+        )
+      );
+
+    const result = await disableCodeReviewForRepeatedCloneTimeoutsToday({
+      owner: { type: 'user', id: testUser.id, userId: testUser.id },
+      platform: 'github',
+      reviewId: 'missing-config-review',
+      errorMessage: 'Repository clone timed out',
+    });
+
+    expect(result).toBeNull();
     expect(mockSendCodeReviewDisabledEmail).not.toHaveBeenCalled();
   });
 

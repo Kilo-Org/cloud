@@ -56,7 +56,7 @@ export function configurationMissing(): DeletionHandlerOutcome {
   return { kind: 'needs_attention', errorCode: 'configuration_missing' };
 }
 
-export function resourceHmac(id: string): string {
+export function resourceHmac(id: string): Promise<string> {
   return hmacResourceRef(id);
 }
 

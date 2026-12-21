@@ -8,7 +8,11 @@ import type {
   ToolPart,
   UserMessage,
 } from '@kilocode/app-shared/opencode';
-import { createChatProcessor } from './chat-processor';
+import {
+  createChatProcessor,
+  createSyntheticUserMessage,
+  syntheticUserTextPartId,
+} from './chat-processor';
 import type { ChatEvent } from './normalizer';
 import { createMemoryStorage } from './storage/memory';
 import { createJotaiStorage } from './storage/jotai';
@@ -690,6 +694,7 @@ describe('createChatProcessor', () => {
       expect(stored).toHaveLength(1);
       expect((stored[0] satisfies Part as ToolPart).state).toEqual({
         status: 'completed',
+        metadata: {},
         attachments: [],
       });
       expect(onToolAttachment).not.toHaveBeenCalled();
@@ -1076,6 +1081,85 @@ describe('createChatProcessor', () => {
       expect(textPart.synthetic).toBe(true);
     });
 
+    it('uses the canonical synthetic message and placeholder part shape', () => {
+      const storage = createMemoryStorage();
+      const processor = createChatProcessor(storage);
+
+      processor.synthesizeQueuedUserMessage({
+        messageId: 'msg-queued',
+        sessionId: 'ses-1',
+        content: 'hello',
+        createdAt: 100,
+      });
+
+      expect(storage.getMessageInfo('msg-queued')).toEqual({
+        id: 'msg-queued',
+        sessionID: 'ses-1',
+        role: 'user',
+        time: { created: 100 },
+        agent: '',
+        model: { providerID: '', modelID: '' },
+        synthetic: true,
+        queuedAt: 100,
+      });
+      expect(storage.getParts('msg-queued')).toEqual([
+        {
+          id: 'msg-queued-text',
+          sessionID: 'ses-1',
+          messageID: 'msg-queued',
+          type: 'text',
+          text: 'hello',
+          synthetic: true,
+        },
+      ]);
+      expect(syntheticUserTextPartId('msg-queued')).toBe('msg-queued-text');
+    });
+
+    it('createSyntheticUserMessage derives created time and omits unknown queuedAt', () => {
+      const { message, part } = createSyntheticUserMessage({
+        messageId: 'msg-1',
+        sessionId: 'ses-1',
+        text: 'hello',
+        queuedAt: 50,
+      });
+      expect(message).toEqual({
+        id: 'msg-1',
+        sessionID: 'ses-1',
+        role: 'user',
+        time: { created: 50 },
+        agent: '',
+        model: { providerID: '', modelID: '' },
+        synthetic: true,
+        queuedAt: 50,
+      });
+      expect(part).toEqual({
+        id: 'msg-1-text',
+        sessionID: 'ses-1',
+        messageID: 'msg-1',
+        type: 'text',
+        text: 'hello',
+        synthetic: true,
+      });
+
+      const optimistic = createSyntheticUserMessage({
+        messageId: 'msg-2',
+        sessionId: 'ses-1',
+        text: 'optimistic',
+      });
+      expect(optimistic.message).not.toHaveProperty('queuedAt');
+      expect(optimistic.message.time.created).toEqual(expect.any(Number));
+
+      const explicit = createSyntheticUserMessage({
+        messageId: 'msg-3',
+        sessionId: 'ses-1',
+        text: 'explicit',
+        createdAt: 10,
+        queuedAt: 50,
+      });
+      expect(explicit.message.time.created).toBe(10);
+      expect(explicit.message.queuedAt).toBe(50);
+    });
+
     it('is idempotent when the message already exists in storage', () => {
       const storage = createMemoryStorage();
       const processor = createChatProcessor(storage);
@@ -1115,6 +1199,14 @@ describe('createChatProcessor', () => {
       processor.process({ type: 'message.updated', info: authoritativeMsg });
 
       expect(storage.getMessageInfo('msg-1')).toEqual(authoritativeMsg);
+
+      processor.process({
+        type: 'message.part.updated',
+        part: makeTextPart('part-real', 'msg-1', 'authoritative text'),
+      });
+      expect(storage.getParts('msg-1')).toMatchObject([
+        { id: 'part-real', text: 'authoritative text' },
+      ]);
     });
 
     it('does nothing when content is undefined and storage has no existing message', () => {
@@ -1250,6 +1342,158 @@ describe.each([
       expect(storage.getParts(part.messageID)).toEqual([{ ...textless, text: 'streamed delta' }]);
     }
   );
+
+  it('does not rebuild the parts snapshot while streaming versioned events', () => {
+    const base = createStorage();
+    const wrapper = {
+      ...base,
+      getParts: jest.fn((id: string) => base.getParts(id)),
+      getPart: jest.fn((m: string, p: string) => base.getPart(m, p)),
+    };
+    const processor = createChatProcessor(wrapper);
+    const part = makeTextPart('part-1', 'msg-1', 'streamed');
+    processor.process({
+      type: 'message.updated',
+      info: makeUserMsg('msg-1'),
+      version: { sourceId, eventId: 1, cursor: 1 },
+    });
+    processor.process({
+      type: 'message.part.updated',
+      part,
+      version: { sourceId, eventId: 1, cursor: 1 },
+    });
+    for (let i = 0; i < 40; i++) {
+      processor.process({
+        type: 'message.part.delta',
+        sessionId: part.sessionID,
+        messageId: part.messageID,
+        partId: part.id,
+        field: 'text',
+        delta: 'x',
+        version: { sourceId, eventId: 1, cursor: 2 + i },
+      });
+    }
+    const textless = {
+      id: part.id,
+      sessionID: part.sessionID,
+      messageID: part.messageID,
+      type: 'reasoning' as const,
+      time: { start: 1, end: 4 },
+    } as Part;
+    for (let i = 0; i < 3; i++) {
+      processor.process({
+        type: 'message.part.updated',
+        part: textless,
+        version: { sourceId, eventId: 1, cursor: 42 + i },
+      });
+    }
+    // The same-cursor duplicate of the last textless write arrives: only the
+    // version presence check can drop it, and it must be present.
+    const accepted = processor.process({
+      type: 'message.part.updated',
+      part: textless,
+      version: { sourceId, eventId: 1, cursor: 44 },
+    });
+    expect(accepted).toBe(false);
+    expect(wrapper.getParts).not.toHaveBeenCalled();
+    expect(wrapper.getPart.mock.calls.length).toBeGreaterThanOrEqual(1);
+    const stored = base.getParts('msg-1');
+    expect(stored).toHaveLength(1);
+    expect((stored[0] satisfies Part as TextPart).text).toBe(`streamed${'x'.repeat(40)}`);
+  });
+
+  it('resolves same-cursor presence through hasPart when the storage provides it', () => {
+    const base = createStorage();
+    const hasPart = jest.fn(
+      (messageId: string, partId: string) =>
+        base.hasPart?.(messageId, partId) ?? base.getPart(messageId, partId) !== undefined
+    );
+    const getPart = jest.fn((messageId: string, partId: string) => base.getPart(messageId, partId));
+    const processor = createChatProcessor({ ...base, hasPart, getPart });
+    const part = makeTextPart('part-1', 'msg-1', 'streamed');
+    const version = { sourceId, eventId: 1, cursor: 10 };
+
+    processor.process({ type: 'message.part.updated', part, version });
+    hasPart.mockClear();
+    getPart.mockClear();
+
+    expect(processor.process({ type: 'message.part.updated', part, version })).toBe(false);
+    expect(hasPart).toHaveBeenCalledWith(part.messageID, part.id);
+    expect(getPart).not.toHaveBeenCalled();
+  });
+
+  it('accepts a same-cursor event when hasPart reports the part absent', () => {
+    const base = createStorage();
+    const hasPart = jest.fn(
+      (messageId: string, partId: string) =>
+        base.hasPart?.(messageId, partId) ?? base.getPart(messageId, partId) !== undefined
+    );
+    const getPart = jest.fn((messageId: string, partId: string) => base.getPart(messageId, partId));
+    const processor = createChatProcessor({ ...base, hasPart, getPart });
+    const part = makeTextPart('part-1', 'msg-1', 'streamed');
+    const version = { sourceId, eventId: 1, cursor: 10 };
+
+    processor.process({ type: 'message.part.updated', part, version });
+    base.deletePart(part.messageID, part.id);
+    hasPart.mockClear();
+    getPart.mockClear();
+
+    expect(processor.process({ type: 'message.part.updated', part, version })).toBe(true);
+    expect(hasPart).toHaveBeenCalledWith(part.messageID, part.id);
+    expect(getPart).not.toHaveBeenCalled();
+    expect((base.getPart(part.messageID, part.id) as Part & { text: string }).text).toBe(
+      'streamed'
+    );
+  });
+
+  it('falls back to getPart for same-cursor presence when the storage lacks hasPart', () => {
+    const base = createStorage();
+    const { hasPart: _hasPart, ...legacyStorage } = base;
+    const getPart = jest.fn((messageId: string, partId: string) => base.getPart(messageId, partId));
+    const processor = createChatProcessor({ ...legacyStorage, getPart });
+    const part = makeTextPart('part-1', 'msg-1', 'streamed');
+    const version = { sourceId, eventId: 1, cursor: 10 };
+
+    processor.process({ type: 'message.part.updated', part, version });
+    getPart.mockClear();
+
+    expect(processor.process({ type: 'message.part.updated', part, version })).toBe(false);
+    expect(getPart).toHaveBeenCalledWith(part.messageID, part.id);
+  });
+
+  it('re-accepts the part version after the versioned removal took the row out', () => {
+    const storage = createStorage();
+    const processor = createChatProcessor(storage);
+    const part = makeTextPart('part-1', 'msg-1', 'streamed');
+    processor.process({
+      type: 'message.part.updated',
+      part,
+      version: { sourceId, eventId: 1, cursor: 10 },
+    });
+    processor.process({
+      type: 'message.part.removed',
+      sessionId: part.sessionID,
+      messageId: part.messageID,
+      partId: part.id,
+      version: { sourceId, eventId: 1, cursor: 11 },
+    });
+    expect(storage.getParts('msg-1')).toEqual([]);
+    // The replay carries a cursor above the removal, so it stores the row again.
+    const replayed = { ...part, text: 'v2' };
+    processor.process({
+      type: 'message.part.updated',
+      part: replayed,
+      version: { sourceId, eventId: 1, cursor: 12 },
+    });
+    expect(storage.getParts('msg-1')).toEqual([replayed]);
+    // The same version again is dropped: the stored row makes it a duplicate.
+    processor.process({
+      type: 'message.part.updated',
+      part: replayed,
+      version: { sourceId, eventId: 1, cursor: 12 },
+    });
+    expect(storage.getParts('msg-1')).toEqual([replayed]);
+  });
 
   it.each(['text', 'reasoning'] as const)(
     'accepts an explicit authoritative empty %s string and rejects an older nonempty snapshot',
@@ -1537,6 +1781,28 @@ describe.each([
       expect(storage.getParts(part.messageID)).toEqual([{ ...part, text: 'new revision' }]);
     }
   );
+
+  it('rejects a stale message removal after deleting a message with a retained part tombstone', () => {
+    const storage = createStorage();
+    const processor = createChatProcessor(storage);
+    processor.process({
+      type: 'message.part.removed',
+      sessionId: 'ses-1',
+      messageId: 'msg-1',
+      partId: 'part-1',
+      version: { sourceId, eventId: 2, cursor: 20 },
+    });
+    storage.deleteMessage('msg-1');
+    expect(storageVersions.get(storage)?.messages.size).toBe(1);
+    expect(
+      processor.process({
+        type: 'message.removed',
+        sessionId: 'ses-1',
+        messageId: 'msg-1',
+        version: { sourceId, eventId: 1, cursor: 10 },
+      })
+    ).toBe(false);
+  });
 
   it('clears all row versions, tombstones and eviction floors for existing processors', () => {
     const storage = createStorage();

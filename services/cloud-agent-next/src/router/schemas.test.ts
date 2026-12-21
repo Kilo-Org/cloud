@@ -17,9 +17,12 @@ import {
   StartSessionOutput,
   StartSessionInput,
   SyncWorktreeBranchInput,
+  TransientErrorResponse,
   branchNameSchema,
 } from './schemas.js';
+import { RETRYABLE_RESULT_CODES } from '../shared/retryable-result-codes.js';
 import { parseCanonicalBitbucketCloneUrl } from '../types.js';
+import { SAFE_FAILURE_MESSAGE_MAX_LENGTH } from '../session/safe-failure-projection.js';
 
 const validMessageId = 'msg_018f1e2d3c4bAbCdEfGhIjKlMn';
 const validSessionId = 'workspace_12345678-1234-1234-1234-123456789012';
@@ -437,19 +440,27 @@ describe('sandbox preset input boundaries', () => {
     expect(StartSessionInput.parse(baseStartInput).runtime).toBeUndefined();
   });
 
-  it.each(['devcontainer', 'code-review'] as const)(
-    'rejects structured allocation combined with %s routing',
-    routing => {
-      const sandboxAllocation = getSandboxAllocationRequest('vercel-small');
-      expect(
-        PrepareSessionInput.safeParse({
-          ...prepare,
-          sandboxAllocation,
-          ...(routing === 'devcontainer' ? { devcontainer: true } : { createdOnPlatform: routing }),
-        }).success
-      ).toBe(false);
-    }
-  );
+  it('rejects a structured allocation combined with devcontainer routing', () => {
+    expect(
+      PrepareSessionInput.safeParse({
+        ...prepare,
+        sandboxAllocation: getSandboxAllocationRequest('vercel-small'),
+        devcontainer: true,
+      }).success
+    ).toBe(false);
+  });
+
+  it('leaves code-review allocation provenance to the prepare handler', () => {
+    // The schema cannot see the caller, so it admits the combination. The
+    // prepare handler accepts it only from the code-review workload or bot grant.
+    expect(
+      PrepareSessionInput.safeParse({
+        ...prepare,
+        sandboxAllocation: getSandboxAllocationRequest('vercel-small'),
+        createdOnPlatform: 'code-review',
+      }).success
+    ).toBe(true);
+  });
 
   it.each(['cloudflare-single', 'cloudflare-shared', 'vercel-small', 'vercel-large'] as const)(
     'preserves the finite %s preset in both prepare and grouped start',
@@ -469,8 +480,6 @@ describe('sandbox preset input boundaries', () => {
       { sandboxAllocation: 'vercel-large', devcontainer: true },
       { sandboxAllocation: 'vercel-medium' },
       { sandboxAllocation: 'isolated-standard', devcontainer: true },
-      { sandboxAllocation: 'cloudflare-single', createdOnPlatform: 'code-review' },
-      { sandboxAllocation: 'isolated-standard', createdOnPlatform: 'code-review' },
     ]) {
       expect(PrepareSessionInput.safeParse({ ...prepare, ...override }).success).toBe(false);
     }
@@ -514,7 +523,7 @@ describe('legacy live attachment input compatibility', () => {
         createdOnPlatform: 'code-review',
         sandboxAllocation: 'isolated-standard',
       }).success
-    ).toBe(false);
+    ).toBe(true);
   });
 
   it('accepts a GitHub integration id only with a legacy GitHub repository', () => {
@@ -603,6 +612,33 @@ describe('legacy live attachment input compatibility', () => {
     expect(PrepareSessionInput.safeParse({ ...input, platform: 'gitlab' }).success).toBe(false);
   });
 
+  it('validates the GitHub expected head commit on prepareSession', () => {
+    const input = {
+      prompt: 'Review the pull request',
+      mode: 'code',
+      model: 'claude-sonnet-4-5-20250929',
+      githubRepo: 'acme/repo',
+      upstreamBranch: 'refs/pull/42/head',
+    };
+    expect(
+      PrepareSessionInput.safeParse({ ...input, githubExpectedHeadSha: 'a'.repeat(40) }).success
+    ).toBe(true);
+    expect(
+      PrepareSessionInput.safeParse({ ...input, githubExpectedHeadSha: 'abc123' }).success
+    ).toBe(false);
+    expect(
+      PrepareSessionInput.safeParse({ ...input, githubExpectedHeadSha: 'A'.repeat(40) }).success
+    ).toBe(false);
+    expect(
+      PrepareSessionInput.safeParse({
+        ...input,
+        githubRepo: undefined,
+        gitUrl: 'https://example.com/acme/repo.git',
+        githubExpectedHeadSha: 'a'.repeat(40),
+      }).success
+    ).toBe(false);
+  });
+
   it('requires complete fenced context only for Bitbucket code-review sessions', () => {
     const input = {
       prompt: 'Review the pull request',
@@ -679,6 +715,91 @@ describe('legacy live attachment input compatibility', () => {
   });
 });
 
+describe('prepareSession prompt rule', () => {
+  const prepareInput = {
+    prompt: 'Implement the task',
+    mode: 'code' as const,
+    model: 'claude-sonnet-4-5-20250929',
+    githubRepo: 'acme/repo',
+  };
+
+  it('refuses a whitespace-only launch prompt and keeps a real one', () => {
+    for (const prompt of ['   ', '\n\t ']) {
+      const result = PrepareSessionInput.safeParse({ ...prepareInput, prompt });
+      expect(result.success).toBe(false);
+      if (!result.success) {
+        const issue = result.error.issues.find(entry => entry.message === 'Prompt is required');
+        expect(issue?.path).toEqual(['prompt']);
+      }
+    }
+    expect(PrepareSessionInput.parse(prepareInput).prompt).toBe('Implement the task');
+  });
+
+  it('refuses a whitespace-only prompt-type initialPayload', () => {
+    const result = PrepareSessionInput.safeParse({
+      ...prepareInput,
+      initialPayload: {
+        type: 'prompt',
+        prompt: '   ',
+        mode: 'code',
+        model: 'claude-sonnet-4-5-20250929',
+      },
+    });
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      const issue = result.error.issues.find(entry => entry.message === 'Prompt is required');
+      expect(issue?.path).toEqual(['initialPayload', 'prompt']);
+    }
+    expect(
+      PrepareSessionInput.safeParse({
+        ...prepareInput,
+        initialPayload: {
+          type: 'prompt',
+          prompt: 'Do the work',
+          mode: 'code',
+          model: 'claude-sonnet-4-5-20250929',
+        },
+      }).success
+    ).toBe(true);
+  });
+
+  it('keeps the attachment-only follow-up exemption on sendMessageV2', () => {
+    expect(
+      SendMessageV2Input.safeParse({
+        ...baseSendMessageInput,
+        prompt: '',
+        attachments: validAttachments,
+      }).success
+    ).toBe(true);
+  });
+
+  it('refuses a blank grouped start prompt and keeps a real one', () => {
+    for (const prompt of ['   ', '\n\t ', '']) {
+      const result = StartSessionInput.safeParse({
+        ...baseStartInput,
+        message: { ...baseStartInput.message, prompt },
+      });
+      expect(result.success).toBe(false);
+      if (!result.success) {
+        const issue = result.error.issues.find(entry => entry.message === 'Prompt is required');
+        expect(issue?.path).toEqual(['message', 'prompt']);
+      }
+    }
+    expect(StartSessionInput.parse(baseStartInput).message.prompt).toBe('continue');
+  });
+
+  it('accepts a files-only grouped start message, blank or whitespace prompt', () => {
+    for (const prompt of ['', '   ']) {
+      expect(
+        StartSessionInput.safeParse({
+          ...baseStartInput,
+          message: { prompt, attachments: validAttachments },
+        }).success
+      ).toBe(true);
+    }
+  });
+});
+
 describe('prepareSession clone-only variant', () => {
   const baseCloneInput = {
     mode: 'code',
@@ -710,6 +831,25 @@ describe('prepareSession clone-only variant', () => {
         cloneFromKiloSessionId: validKiloSessionId,
       }).success
     ).toBe(true);
+  });
+
+  it('limits workspace continuation to a full browser clone', () => {
+    const input = {
+      ...baseCloneInput,
+      autoInitiate: undefined,
+      cloneFromKiloSessionId: validKiloSessionId,
+      clientProvenance: 'browser',
+      createdOnPlatform: 'cloud-agent-web',
+      workspaceContinuation: true,
+    };
+    expect(PrepareSessionInput.parse(input)).toMatchObject({ workspaceContinuation: true });
+    expect(PrepareSessionInput.safeParse({ ...input, autoInitiate: true }).success).toBe(false);
+    expect(PrepareSessionInput.safeParse({ ...input, clientProvenance: 'mobile' }).success).toBe(
+      false
+    );
+    expect(
+      PrepareSessionInput.safeParse({ ...input, cloneUpToMessageId: validMessageId }).success
+    ).toBe(false);
   });
 
   it('rejects a clone-only prepare with a prompt', () => {
@@ -850,13 +990,27 @@ describe('sendMessageV2 input compatibility', () => {
     });
   });
 
-  it('rejects custom mode on a command payload without appendSystemPrompt', () => {
+  it('accepts custom mode on a command payload', () => {
+    // Whether the session has the appended system prompt `custom` runs is
+    // decided against the session's stored metadata, not by this input schema:
+    // a client resuming a custom-mode session sends the mode it stored.
     expect(
       SendMessageV2Input.safeParse({
         cloudAgentSessionId: validSessionId,
         payload: { type: 'command', command: 'compact', arguments: '', mode: 'custom' },
       }).success
-    ).toBe(false);
+    ).toBe(true);
+  });
+
+  it('accepts a variant key the model catalog may define', () => {
+    for (const variant of ['thinking', 'high-2', 'xhigh_1']) {
+      expect(
+        SendMessageV2Input.safeParse({
+          cloudAgentSessionId: validSessionId,
+          payload: { type: 'prompt', prompt: 'Try again', mode: 'code', model: 'm', variant },
+        }).success
+      ).toBe(true);
+    }
   });
 
   it('rejects attachment descriptors on nested command payloads', () => {
@@ -1059,6 +1213,7 @@ describe('getMessageResult contract', () => {
     status: 'completed' as const,
     createdAt: 1,
   };
+  const failure = { stage: 'agent_activity', code: 'assistant_error', retryable: false };
 
   it('requires an exact lookup input while rejecting invalid or unknown fields', () => {
     expect(GetMessageResultInput.safeParse({ cloudAgentSessionId: validSessionId }).success).toBe(
@@ -1084,7 +1239,7 @@ describe('getMessageResult contract', () => {
   });
 
   it('accepts public statuses and allowlisted structured result fields', () => {
-    for (const status of ['queued', 'running', 'completed', 'failed', 'interrupted']) {
+    for (const status of ['queued', 'running', 'completed']) {
       expect(GetMessageResultOutput.safeParse({ ...baseOutput, status }).success).toBe(true);
     }
     expect(
@@ -1106,31 +1261,56 @@ describe('getMessageResult contract', () => {
         acceptedAt: 3,
         terminalAt: 4,
         completionSource: 'wrapper_failure',
-        failure: {
-          stage: 'agent_activity',
-          code: 'assistant_error',
-          attempts: 2,
-          retryable: false,
-        },
+        failure: { ...failure, attempts: 2 },
       }).success
     ).toBe(true);
-  });
-
-  it('requires retryability on failed and interrupted failure details', () => {
     expect(
       GetMessageResultOutput.safeParse({
         ...baseOutput,
         status: 'interrupted',
-        failure: { retryable: true },
+        failure: { stage: 'agent_activity', code: 'user_interrupt', retryable: false },
       }).success
     ).toBe(true);
-    expect(
-      GetMessageResultOutput.safeParse({
-        ...baseOutput,
+  });
+
+  it.each(['failed', 'interrupted'])(
+    'requires failure stage, code, and retryability on %s',
+    status => {
+      for (const incompleteFailure of [
+        undefined,
+        { ...failure, stage: undefined },
+        { ...failure, code: undefined },
+        { ...failure, retryable: undefined },
+      ]) {
+        expect(
+          GetMessageResultOutput.safeParse({ ...baseOutput, status, failure: incompleteFailure })
+            .success
+        ).toBe(false);
+      }
+    }
+  );
+
+  it.each([
+    { branch: '', preparation: { status: 'running' } },
+    { branch: 'feature/example', preparation: { status: 'completed' } },
+    {
+      preparation: {
         status: 'failed',
-        failure: { code: 'assistant_error' },
-      }).success
-    ).toBe(false);
+        failedStepLabel: 'Clone repository',
+        reason: 'x'.repeat(SAFE_FAILURE_MESSAGE_MAX_LENGTH),
+      },
+    },
+  ])('accepts branch and safe preparation fields ($preparation.status)', fields => {
+    const output = { ...baseOutput, ...fields };
+    expect(GetMessageResultOutput.parse(output)).toEqual(output);
+  });
+
+  it.each([
+    { status: 'queued' },
+    { status: 'failed', command: 'echo test' },
+    { status: 'failed', reason: 'x'.repeat(SAFE_FAILURE_MESSAGE_MAX_LENGTH + 1) },
+  ])('rejects invalid preparation details ($status)', preparation => {
+    expect(GetMessageResultOutput.safeParse({ ...baseOutput, preparation }).success).toBe(false);
   });
 
   it('fails closed on contradictory lifecycle result fields', () => {
@@ -1138,9 +1318,14 @@ describe('getMessageResult contract', () => {
       { ...baseOutput, status: 'queued', acceptedAt: 2 },
       { ...baseOutput, status: 'queued', terminalAt: 2 },
       { ...baseOutput, status: 'running', completionSource: 'assistant_message_event' },
-      { ...baseOutput, status: 'queued', failure: { attempts: 1, retryable: true } },
-      { ...baseOutput, status: 'failed', assistant: { messageId: 'assistant_1', text: 'wrong' } },
-      { ...baseOutput, status: 'interrupted', gateResult: 'fail' },
+      { ...baseOutput, status: 'queued', failure },
+      {
+        ...baseOutput,
+        status: 'failed',
+        failure,
+        assistant: { messageId: 'assistant_1', text: 'wrong' },
+      },
+      { ...baseOutput, status: 'interrupted', failure, gateResult: 'fail' },
     ]) {
       expect(GetMessageResultOutput.safeParse(output).success).toBe(false);
     }
@@ -1158,14 +1343,14 @@ describe('getMessageResult contract', () => {
       GetMessageResultOutput.safeParse({
         ...baseOutput,
         status: 'failed',
-        failure: { attempts: -1 },
+        failure: { ...failure, attempts: -1 },
       }).success
     ).toBe(false);
     expect(
       GetMessageResultOutput.safeParse({
         ...baseOutput,
         status: 'failed',
-        failure: { error: 'token' },
+        failure: { ...failure, error: 'token' },
       }).success
     ).toBe(false);
     expect(
@@ -1289,6 +1474,28 @@ describe('stacked workspace inputs', () => {
       }).success
     ).toBe(false);
   });
+});
+
+describe('TransientErrorResponse', () => {
+  it('accepts WRAPPER_FINALIZING as a retryable transient error code', () => {
+    expect(
+      TransientErrorResponse.parse({
+        error: 'WRAPPER_FINALIZING',
+        message: 'finalizing',
+        retryable: true,
+      })
+    ).toEqual({ error: 'WRAPPER_FINALIZING', message: 'finalizing', retryable: true });
+  });
+
+  it.each(RETRYABLE_RESULT_CODES.map(code => [code] as const))(
+    'accepts every canonical retryable code %s',
+    code => {
+      expect(
+        TransientErrorResponse.safeParse({ error: code, message: 'transient', retryable: true })
+          .success
+      ).toBe(true);
+    }
+  );
 });
 
 describe('worktree branch operation additions', () => {

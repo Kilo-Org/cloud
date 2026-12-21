@@ -14,11 +14,51 @@ import {
 import { createChildOrganization } from '@/lib/organizations/organization-hierarchy';
 import { MAX_ORGANIZATIONS_PER_USER } from '@kilocode/web-shared/lib/organizations/organization-creation-limit';
 import { getOrCreateStripeCustomerIdForOrganization } from '@/lib/organizations/organization-billing';
-import { createCallerForUser } from '@/routers/test-utils';
+import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
 
 jest.mock('@/lib/organizations/organization-billing', () => ({
   getOrCreateStripeCustomerIdForOrganization: jest.fn().mockResolvedValue('cus_test_creation'),
 }));
+
+describe('child organization Anthropic user profile', () => {
+  test.each(['uprof_parent', null])(
+    'copies the parent profile id %p to a new child organization',
+    async parentProfileId => {
+      const user = await insertTestUser();
+      const parent = await createTestOrganization(
+        `Profile Parent ${crypto.randomUUID()}`,
+        user.id,
+        0
+      );
+      await db
+        .update(organizations)
+        .set({ anthropic_user_profile_id: parentProfileId })
+        .where(eq(organizations.id, parent.id));
+
+      const child = await createChildOrganization('Profile Child', parent.id);
+
+      expect(child.anthropic_user_profile_id).toBe(parentProfileId);
+      const [persisted] = await db
+        .select({ id: organizations.anthropic_user_profile_id })
+        .from(organizations)
+        .where(eq(organizations.id, child.id));
+      expect(persisted.id).toBe(parentProfileId);
+    }
+  );
+});
+
+describe('organization numeric id', () => {
+  test('assigns distinct numeric ids to new organizations from the column default', async () => {
+    const user = await insertTestUser();
+
+    const first = await createOrganization('Numeric Id A', user.id);
+    const second = await createOrganization('Numeric Id B', user.id);
+
+    expect(first.organization_numeric_id).toEqual(expect.any(Number));
+    expect(second.organization_numeric_id).toEqual(expect.any(Number));
+    expect(first.organization_numeric_id).not.toBe(second.organization_numeric_id);
+  });
+});
 
 describe('organization creation limit', () => {
   beforeEach(() => {
@@ -281,7 +321,7 @@ describe('organization creation limit', () => {
     for (let index = 0; index < MAX_ORGANIZATIONS_PER_USER - 1; index++) {
       await createOrganization(`Admin Existing ${index}`, user.id);
     }
-    const caller = await createCallerForUser(user.id);
+    const caller = await createSessionCallerForUser(user.id);
 
     await expect(
       caller.organizations.create({ name: 'Self-service over limit' })

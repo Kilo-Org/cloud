@@ -1,4 +1,5 @@
 import { describe, expect, it, spyOn } from 'bun:test';
+import { BITBUCKET_REVIEW_TARGET_ENV } from '../../src/shared/bitbucket-review-target.js';
 import { runBitbucketReviewCli } from './bitbucket-review-cli';
 import { buildWorktreeKiloEnvironment } from './control/worktree-runtime';
 
@@ -10,6 +11,7 @@ const firstHeadSha = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 const changedHeadSha = 'cccccccccccccccccccccccccccccccccccccccc';
 const pullRequestsUrl = `${API_ROOT}/repositories/acme-workspace/widgets/pullrequests`;
 const pullRequestUrl = `${pullRequestsUrl}/42`;
+const diffstatUrl = `${pullRequestUrl}/diffstat?pagelen=100`;
 const commentsUrl = `${pullRequestUrl}/comments`;
 
 const textEncoder = new TextEncoder();
@@ -30,7 +32,17 @@ function trustedEnv(): Record<string, string> {
     KILO_BITBUCKET_WORKSPACE_UUID: workspaceUuid,
     KILO_BITBUCKET_REPOSITORY_SLUG: 'widgets',
     KILO_BITBUCKET_REPOSITORY_UUID: repositoryUuid,
+    [BITBUCKET_REVIEW_TARGET_ENV]: JSON.stringify({
+      pullRequestId: 42,
+      expectedHeadSha: firstHeadSha,
+    }),
   };
+}
+
+function nonReviewEnv(): Record<string, string> {
+  const env = trustedEnv();
+  delete env[BITBUCKET_REVIEW_TARGET_ENV];
+  return env;
 }
 
 function inputStream(value: unknown): ReadableStream<Uint8Array> {
@@ -120,6 +132,19 @@ function pullRequestResponseWithoutRepositoryWorkspace(): Record<string, unknown
   return response;
 }
 
+const reviewerCommentAuthor = {
+  uuid: principalUuid,
+  display_name: 'Kilo Reviewer',
+  type: 'app_user',
+  kind: 'workspace_access_token',
+};
+const foreignCommentAuthor = {
+  uuid: '{ffffffff-ffff-4fff-8fff-ffffffffffff}',
+  display_name: 'Repo Owner',
+  type: 'user',
+  kind: 'user',
+};
+
 function commentResponse(
   id: number,
   body: string,
@@ -127,12 +152,14 @@ function commentResponse(
     inline?: { path: string; from?: number | null; to?: number | null; outdated?: boolean };
     deleted?: boolean;
     parentId?: number;
+    author?: Record<string, unknown>;
+    omitAuthor?: boolean;
   } = {}
 ): Record<string, unknown> {
   return {
     id,
     content: { raw: body },
-    user: { uuid: principalUuid, display_name: 'Kilo Reviewer' },
+    ...(options.omitAuthor ? {} : { user: options.author ?? reviewerCommentAuthor }),
     created_on: '2026-06-24T00:00:00.000Z',
     updated_on: '2026-06-24T00:00:00.000Z',
     deleted: options.deleted ?? false,
@@ -167,6 +194,13 @@ async function execute(
   return { exitCode, stdout: stdout.join(''), stderr: stderr.join('') };
 }
 
+function diffstatEntries(start: number, count: number) {
+  return Array.from({ length: count }, (_, index) => ({
+    new: { path: `src/file-${start + index}.ts` },
+    old: { path: `src/file-${start + index}.ts` },
+  }));
+}
+
 function providerFetch(options: {
   requests: RecordedRequest[];
   pullRequests?: Record<string, unknown>[];
@@ -175,6 +209,7 @@ function providerFetch(options: {
   createResponse?: Record<string, unknown>;
   updateTarget?: Record<string, unknown>;
   updateResponse?: Record<string, unknown>;
+  commitHash?: string;
 }): (url: string, init: RequestInit) => Promise<Response> {
   let pullRequestIndex = 0;
   return async (url, init) => {
@@ -186,10 +221,19 @@ function providerFetch(options: {
       pullRequestIndex += 1;
       return Response.json(response);
     }
-    if (url === `${pullRequestUrl}/diff` && method === 'GET') {
+    if (url === `${pullRequestUrl}/diff?binary=false` && method === 'GET') {
       return new Response(options.diff ?? 'diff --git a/widget.ts b/widget.ts\n', {
         headers: { 'Content-Type': 'text/plain; charset=utf-8' },
       });
+    }
+    if (url === diffstatUrl && method === 'GET') {
+      return Response.json({ values: [{ new: { path: 'src/widget.ts' } }] });
+    }
+    if (
+      url.startsWith(`${API_ROOT}/repositories/acme-workspace/widgets/commit/`) &&
+      method === 'GET'
+    ) {
+      return Response.json({ hash: options.commitHash ?? firstHeadSha });
     }
     if (url === `${commentsUrl}?pagelen=100` && method === 'GET') {
       return Response.json({ values: options.comments ?? [] });
@@ -289,7 +333,7 @@ describe('bb', () => {
         },
       },
       { ...trustedEnv(), BITBUCKET_TOKEN: 'opaque-bitbucket-token' },
-      {}
+      { [BITBUCKET_REVIEW_TARGET_ENV]: 'untrusted-inherited-value' }
     );
     const result = await execute(['pr', 'view', '42'], providerFetch({ requests }), undefined, env);
 
@@ -301,6 +345,7 @@ describe('bb', () => {
       'Bearer opaque-bitbucket-token'
     );
     expect(env.KILOCODE_TOKEN).toBe('opaque-kilo-token');
+    expect(env[BITBUCKET_REVIEW_TARGET_ENV]).toBe(trustedEnv()[BITBUCKET_REVIEW_TARGET_ENV]);
     expect(JSON.stringify(env)).not.toContain('secret-access-token');
   });
 
@@ -386,6 +431,31 @@ describe('bb', () => {
     });
   });
 
+  it('refuses to create a pull request in a review-target session', async () => {
+    const requests: RecordedRequest[] = [];
+    let branchReads = 0;
+    const result = await execute(
+      ['pr', 'create', '--title', 'Unexpected pull request'],
+      async (url, init) => {
+        requests.push({ url, init });
+        throw new Error(`unexpected request: ${init.method ?? 'GET'} ${url}`);
+      },
+      undefined,
+      trustedEnv(),
+      {
+        currentBranch: async () => {
+          branchReads += 1;
+          return 'feature/widgets';
+        },
+      }
+    );
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain('bb: review_target_forbidden\n');
+    expect(requests).toHaveLength(0);
+    expect(branchReads).toBe(0);
+  });
+
   it('returns the current branch pull request instead of creating a duplicate', async () => {
     const requests: RecordedRequest[] = [];
     const result = await execute(
@@ -398,7 +468,7 @@ describe('bb', () => {
         return Response.json({ values: [pullRequestResponse()] });
       },
       undefined,
-      trustedEnv(),
+      nonReviewEnv(),
       { currentBranch: async () => 'feature/widgets' }
     );
 
@@ -439,7 +509,7 @@ describe('bb', () => {
         throw new Error(`unexpected request: ${method} ${url}`);
       },
       undefined,
-      trustedEnv(),
+      nonReviewEnv(),
       { currentBranch: async () => 'feature/widgets' }
     );
 
@@ -563,7 +633,17 @@ describe('bb', () => {
 
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toContain('diff --git');
-    expect(requests.map(request => request.url)).toEqual([`${pullRequestUrl}/diff`]);
+    expect(requests.map(request => request.url)).toEqual([`${pullRequestUrl}/diff?binary=false`]);
+  });
+
+  it('rejects a partial diff response instead of printing a valid-looking prefix', async () => {
+    const result = await execute(['pr', 'diff', '42'], async () => {
+      return new Response('diff --git a/widget.ts b/widget.ts\n', { status: 206 });
+    });
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toBe('bb: incomplete_diff_response\n');
   });
 
   it('lists changed file paths from pull request diffstat', async () => {
@@ -571,10 +651,10 @@ describe('bb', () => {
     const redirect = `${API_ROOT}/repositories/acme-workspace/widgets/diffstat/main..feature/widgets?from_pullrequest_id=42`;
     const fetch = async (url: string, init: RequestInit): Promise<Response> => {
       requests.push({ url, init });
-      if (url === `${pullRequestUrl}/diffstat`) {
+      if (url === `${pullRequestUrl}/diffstat?pagelen=100`) {
         return new Response(null, { status: 302, headers: { Location: redirect } });
       }
-      if (url === redirect) {
+      if (url === `${redirect}&pagelen=100`) {
         return Response.json({
           values: [
             { new: { path: 'src/widget.ts' }, old: { path: 'src/widget.ts' } },
@@ -589,7 +669,173 @@ describe('bb', () => {
 
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toBe('src/widget.ts\nsrc/deleted.ts\n');
-    expect(requests.map(request => request.url)).toEqual([`${pullRequestUrl}/diffstat`, redirect]);
+    expect(requests.map(request => request.url)).toEqual([
+      `${pullRequestUrl}/diffstat?pagelen=100`,
+      `${redirect}&pagelen=100`,
+    ]);
+  });
+
+  it('accepts a large diffstat page without the comment page limit', async () => {
+    const requests: RecordedRequest[] = [];
+    const redirect = `${API_ROOT}/repositories/acme-workspace/widgets/diffstat/main..feature/widgets?from_pullrequest_id=42`;
+    const fetch = async (url: string, init: RequestInit): Promise<Response> => {
+      requests.push({ url, init });
+      if (url === `${pullRequestUrl}/diffstat?pagelen=100`) {
+        return new Response(null, { status: 302, headers: { Location: redirect } });
+      }
+      if (url === `${redirect}&pagelen=100`) {
+        return Response.json({ values: diffstatEntries(0, 149) });
+      }
+      throw new Error(`unexpected URL: ${url}`);
+    };
+
+    const result = await execute(['pr', 'diff', '42', '--name-only'], fetch);
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout.split('\n').filter(Boolean)).toHaveLength(149);
+    expect(result.stdout).toContain('src/file-0.ts');
+    expect(result.stdout).toContain('src/file-148.ts');
+  });
+
+  it('maps a diffstat 555 response to provider_response_too_large', async () => {
+    const result = await execute(['pr', 'diff', '42', '--name-only'], async url => {
+      if (url === `${pullRequestUrl}/diffstat?pagelen=100`) {
+        return new Response(null, { status: 555 });
+      }
+      throw new Error(`unexpected URL: ${url}`);
+    });
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toBe('bb: provider_response_too_large\n');
+  });
+
+  it('follows diffstat pages up to the total file limit', async () => {
+    const requests: RecordedRequest[] = [];
+    const redirect = `${API_ROOT}/repositories/acme-workspace/widgets/diffstat/main..feature/widgets?from_pullrequest_id=42`;
+    const nextBase = `${API_ROOT}/repositories/acme-workspace/widgets/diffstat/main..feature/widgets?from_pullrequest_id=42&page=2`;
+    const firstPage = `${redirect}&pagelen=100`;
+    const secondPage = `${nextBase}&pagelen=100`;
+    const fetch = async (url: string, init: RequestInit): Promise<Response> => {
+      requests.push({ url, init });
+      if (url === `${pullRequestUrl}/diffstat?pagelen=100`) {
+        return new Response(null, { status: 302, headers: { Location: redirect } });
+      }
+      if (url === firstPage) {
+        return Response.json({ values: diffstatEntries(0, 100), next: nextBase });
+      }
+      if (url === secondPage) {
+        return Response.json({ values: diffstatEntries(100, 49) });
+      }
+      throw new Error(`unexpected URL: ${url}`);
+    };
+
+    const result = await execute(['pr', 'diff', '42', '--name-only'], fetch);
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout.split('\n').filter(Boolean)).toHaveLength(149);
+    expect(requests.map(request => request.url)).toEqual([
+      `${pullRequestUrl}/diffstat?pagelen=100`,
+      firstPage,
+      secondPage,
+    ]);
+  });
+
+  it('rejects a diffstat page above the provider page ceiling', async () => {
+    const redirect = `${API_ROOT}/repositories/acme-workspace/widgets/diffstat/main..feature/widgets?from_pullrequest_id=42`;
+    const result = await execute(['pr', 'diff', '42', '--name-only'], async url => {
+      if (url === `${pullRequestUrl}/diffstat?pagelen=100`) {
+        return new Response(null, { status: 302, headers: { Location: redirect } });
+      }
+      if (url === `${redirect}&pagelen=100`) {
+        return Response.json({ values: diffstatEntries(0, 501) });
+      }
+      throw new Error(`unexpected URL: ${url}`);
+    });
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toBe('bb: diffstat_page_entry_limit_exceeded\n');
+  });
+
+  it('enforces the cumulative diffstat file limit even when paths repeat', async () => {
+    const endpoint = `${pullRequestUrl}/diffstat?pagelen=100`;
+    const requests: string[] = [];
+    const result = await execute(['pr', 'diff', '42', '--name-only'], async url => {
+      requests.push(url);
+      const page = requests.length;
+      return Response.json({
+        values: diffstatEntries(0, page < 3 ? 500 : 1),
+        next: page < 3 ? `${endpoint}&page=${page + 1}` : undefined,
+      });
+    });
+
+    expect(requests).toEqual([endpoint, `${endpoint}&page=2`, `${endpoint}&page=3`]);
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toBe('bb: diffstat_file_limit_exceeded\n');
+  });
+
+  it('enforces the cumulative diffstat byte limit below the other limits', async () => {
+    const endpoint = `${pullRequestUrl}/diffstat?pagelen=100`;
+    const padding = 'a'.repeat(900_000);
+    let pages = 0;
+    const result = await execute(['pr', 'diff', '42', '--name-only'], async () => {
+      pages++;
+      return Response.json({
+        padding,
+        values: diffstatEntries(pages, 1),
+        next: `${endpoint}&page=${pages + 1}`,
+      });
+    });
+
+    expect(pages).toBe(12);
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toBe('bb: diffstat_total_byte_limit_exceeded\n');
+  });
+
+  it.each([false, true])(
+    'handles a final-page continuation at the diffstat cap (%s)',
+    async more => {
+      const endpoint = `${pullRequestUrl}/diffstat?pagelen=100`;
+      const requests: string[] = [];
+      const result = await execute(['pr', 'diff', '42', '--name-only'], async url => {
+        const page = requests.push(url);
+        return Response.json({
+          values: diffstatEntries(page, 1),
+          next: page < 50 || more ? `${endpoint}&page=${page + 1}` : undefined,
+        });
+      });
+
+      expect(requests).toHaveLength(50);
+      expect(requests.at(-1)).toBe(`${endpoint}&page=50`);
+      if (more) {
+        expect(result.exitCode).toBe(1);
+        expect(result.stdout).toBe('');
+        expect(result.stderr).toBe('bb: diffstat_page_limit_exceeded\n');
+      } else {
+        expect(result.exitCode).toBe(0);
+        expect(result.stdout.trimEnd().split('\n')).toHaveLength(50);
+        expect(result.stderr).toBe('');
+      }
+    }
+  );
+
+  it('rejects a diffstat cycle without requesting the repeated page', async () => {
+    const endpoint = `${pullRequestUrl}/diffstat`;
+    const requests: string[] = [];
+    const result = await execute(['pr', 'diff', '42', '--name-only'], async url => {
+      const page = requests.push(url);
+      return Response.json({
+        values: diffstatEntries(page, 1),
+        next: page === 1 ? `${endpoint}?page=2` : endpoint,
+      });
+    });
+
+    expect(requests).toEqual([`${endpoint}?pagelen=100`, `${endpoint}?page=2&pagelen=100`]);
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toBe('bb: diffstat_pagination_cycle\n');
   });
 
   it('follows only a validated Bitbucket diff redirect for the same pull request', async () => {
@@ -597,10 +843,10 @@ describe('bb', () => {
     const redirect = `${API_ROOT}/repositories/acme-workspace/widgets/diff/main..feature/widgets?from_pullrequest_id=42&topic=true`;
     const fetch = async (url: string, init: RequestInit): Promise<Response> => {
       requests.push({ url, init });
-      if (url === `${pullRequestUrl}/diff`) {
+      if (url === `${pullRequestUrl}/diff?binary=false`) {
         return new Response(null, { status: 302, headers: { Location: redirect } });
       }
-      if (url === redirect) {
+      if (url === `${redirect}&binary=false`) {
         return new Response('diff --git a/widget.ts b/widget.ts\n', {
           headers: { 'Content-Type': 'text/plain' },
         });
@@ -611,7 +857,10 @@ describe('bb', () => {
     const result = await execute(['pr', 'diff', '42'], fetch);
 
     expect(result.exitCode).toBe(0);
-    expect(requests.map(request => request.url)).toEqual([`${pullRequestUrl}/diff`, redirect]);
+    expect(requests.map(request => request.url)).toEqual([
+      `${pullRequestUrl}/diff?binary=false`,
+      `${redirect}&binary=false`,
+    ]);
   });
 
   it('allows provider-added query parameters on same-PR diff redirects', async () => {
@@ -619,10 +868,10 @@ describe('bb', () => {
     const redirect = `${API_ROOT}/repositories/acme-workspace/widgets/diff/main..feature/widgets?from_pullrequest_id=42&topic=true&context=3`;
     const fetch = async (url: string, init: RequestInit): Promise<Response> => {
       requests.push({ url, init });
-      if (url === `${pullRequestUrl}/diff`) {
+      if (url === `${pullRequestUrl}/diff?binary=false`) {
         return new Response(null, { status: 302, headers: { Location: redirect } });
       }
-      if (url === redirect) {
+      if (url === `${redirect}&binary=false`) {
         return new Response('diff --git a/widget.ts b/widget.ts\n', {
           headers: { 'Content-Type': 'text/plain' },
         });
@@ -633,7 +882,10 @@ describe('bb', () => {
     const result = await execute(['pr', 'diff', '42'], fetch);
 
     expect(result.exitCode).toBe(0);
-    expect(requests.map(request => request.url)).toEqual([`${pullRequestUrl}/diff`, redirect]);
+    expect(requests.map(request => request.url)).toEqual([
+      `${pullRequestUrl}/diff?binary=false`,
+      `${redirect}&binary=false`,
+    ]);
   });
 
   it('follows Bitbucket diff redirects that use carriage return between commit hashes', async () => {
@@ -641,7 +893,32 @@ describe('bb', () => {
     const redirect = `${API_ROOT}/repositories/acme-workspace/widgets/diff/acme-workspace/widgets:b2baee27adc2%0D50c3b1607dd8`;
     const fetch = async (url: string, init: RequestInit): Promise<Response> => {
       requests.push({ url, init });
-      if (url === `${pullRequestUrl}/diff`) {
+      if (url === `${pullRequestUrl}/diff?binary=false`) {
+        return new Response(null, { status: 302, headers: { Location: redirect } });
+      }
+      if (url === `${redirect}?binary=false`) {
+        return new Response('diff --git a/widget.ts b/widget.ts\n', {
+          headers: { 'Content-Type': 'text/plain' },
+        });
+      }
+      throw new Error(`unexpected URL: ${url}`);
+    };
+
+    const result = await execute(['pr', 'diff', '42'], fetch);
+
+    expect(result.exitCode).toBe(0);
+    expect(requests.map(request => request.url)).toEqual([
+      `${pullRequestUrl}/diff?binary=false`,
+      `${redirect}?binary=false`,
+    ]);
+  });
+
+  it('sets one binary filter on a redirect that already carries one', async () => {
+    const requests: RecordedRequest[] = [];
+    const redirect = `${API_ROOT}/repositories/acme-workspace/widgets/diff/main..feature/widgets?from_pullrequest_id=42&binary=false`;
+    const fetch = async (url: string, init: RequestInit): Promise<Response> => {
+      requests.push({ url, init });
+      if (url === `${pullRequestUrl}/diff?binary=false`) {
         return new Response(null, { status: 302, headers: { Location: redirect } });
       }
       if (url === redirect) {
@@ -655,7 +932,36 @@ describe('bb', () => {
     const result = await execute(['pr', 'diff', '42'], fetch);
 
     expect(result.exitCode).toBe(0);
-    expect(requests.map(request => request.url)).toEqual([`${pullRequestUrl}/diff`, redirect]);
+    expect(requests.map(request => request.url)).toEqual([
+      `${pullRequestUrl}/diff?binary=false`,
+      redirect,
+    ]);
+  });
+
+  it('replaces conflicting binary filters on a diff redirect', async () => {
+    const requests: RecordedRequest[] = [];
+    const redirect = `${API_ROOT}/repositories/acme-workspace/widgets/diff/main..feature/widgets?from_pullrequest_id=42&binary=true&binary=false`;
+    const binaryExcluded = `${API_ROOT}/repositories/acme-workspace/widgets/diff/main..feature/widgets?from_pullrequest_id=42&binary=false`;
+    const fetch = async (url: string, init: RequestInit): Promise<Response> => {
+      requests.push({ url, init });
+      if (url === `${pullRequestUrl}/diff?binary=false`) {
+        return new Response(null, { status: 302, headers: { Location: redirect } });
+      }
+      if (url === binaryExcluded) {
+        return new Response('diff --git a/widget.ts b/widget.ts\n', {
+          headers: { 'Content-Type': 'text/plain' },
+        });
+      }
+      throw new Error(`unexpected URL: ${url}`);
+    };
+
+    const result = await execute(['pr', 'diff', '42'], fetch);
+
+    expect(result.exitCode).toBe(0);
+    expect(requests.map(request => request.url)).toEqual([
+      `${pullRequestUrl}/diff?binary=false`,
+      binaryExcluded,
+    ]);
   });
 
   it('rejects a diff redirect targeting a different pull request', async () => {
@@ -806,6 +1112,34 @@ describe('bb', () => {
     expect(result.stderr).not.toContain('secret-access-token');
   });
 
+  it('maps a Bitbucket too-large diff response to provider_response_too_large', async () => {
+    const result = await execute(
+      ['pr', 'diff', '42'],
+      async () => new Response(null, { status: 555 })
+    );
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toBe('bb: provider_response_too_large\n');
+  });
+
+  it('maps a Bitbucket too-large diff response after a redirect', async () => {
+    const requests: string[] = [];
+    const redirect = `${API_ROOT}/repositories/acme-workspace/widgets/diff/main..feature/widgets?from_pullrequest_id=42&topic=true`;
+    const result = await execute(['pr', 'diff', '42'], async url => {
+      requests.push(url);
+      if (requests.length === 1) {
+        return new Response(null, { status: 302, headers: { Location: redirect } });
+      }
+      return new Response(null, { status: 555 });
+    });
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toBe('bb: provider_response_too_large\n');
+    expect(requests).toEqual([`${pullRequestUrl}/diff?binary=false`, `${redirect}&binary=false`]);
+  });
+
   it('creates a comment after one immediate open and non-draft PR reread', async () => {
     const requests: RecordedRequest[] = [];
     const providerResponse = { id: 21, provider: 'accepted' };
@@ -817,6 +1151,7 @@ describe('bb', () => {
 
     expect(result.exitCode).toBe(0);
     expect(requests.map(request => `${request.init.method} ${request.url}`)).toEqual([
+      `GET ${diffstatUrl}`,
       `GET ${pullRequestUrl}`,
       `POST ${commentsUrl}`,
     ]);
@@ -843,8 +1178,9 @@ describe('bb', () => {
 
     expect(result.exitCode).toBe(0);
     expect(requests.map(request => `${request.init.method} ${request.url}`)).toEqual([
-      `GET ${pullRequestUrl}`,
+      `GET ${diffstatUrl}`,
       `GET ${commentsUrl}?pagelen=100`,
+      `GET ${pullRequestUrl}`,
       `POST ${commentsUrl}`,
     ]);
     expect(requestBody(requests.at(-1))).toEqual({ content: { raw: body } });
@@ -870,19 +1206,117 @@ describe('bb', () => {
     expect(result.exitCode).toBe(1);
     expect(result.stderr).toContain('bb: summary_already_exists\n');
     expect(requests.map(request => `${request.init.method} ${request.url}`)).toEqual([
-      `GET ${pullRequestUrl}`,
+      `GET ${diffstatUrl}`,
       `GET ${commentsUrl}?pagelen=100`,
     ]);
     expect(requests.some(request => request.init.method === 'POST')).toBe(false);
   });
 
-  it('creates a batch of comments after one immediate writable PR reread', async () => {
+  it('creates a summary when a heading comment belongs to another author', async () => {
+    const requests: RecordedRequest[] = [];
+    const body = '## Code Review Summary\n\n**Status:** No Issues Found';
+    const providerResponse = commentResponse(30, body);
+    const result = await execute(
+      ['comments', 'create', '42', '--input', '-'],
+      providerFetch({
+        requests,
+        comments: [
+          commentResponse(29, '## Code Review Summary\n\n**Status:** Not from this reviewer', {
+            author: foreignCommentAuthor,
+          }),
+        ],
+        createResponse: providerResponse,
+      }),
+      { body }
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(requests.map(request => `${request.init.method} ${request.url}`)).toEqual([
+      `GET ${diffstatUrl}`,
+      `GET ${commentsUrl}?pagelen=100`,
+      `GET ${pullRequestUrl}`,
+      `POST ${commentsUrl}`,
+    ]);
+    expect(requestBody(requests.at(-1))).toEqual({ content: { raw: body } });
+  });
+
+  it('creates a summary when a heading comment carries no author object', async () => {
+    const requests: RecordedRequest[] = [];
+    const body = '## Code Review Summary\n\n**Status:** No Issues Found';
+    const result = await execute(
+      ['comments', 'create', '42', '--input', '-'],
+      providerFetch({
+        requests,
+        comments: [
+          commentResponse(29, '## Code Review Summary\n\n**Status:** Unknown author', {
+            omitAuthor: true,
+          }),
+        ],
+        createResponse: commentResponse(30, body),
+      }),
+      { body }
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(requests.some(request => request.init.method === 'POST')).toBe(true);
+  });
+
+  it("refuses to update another author's heading comment", async () => {
+    const requests: RecordedRequest[] = [];
+    const result = await execute(
+      ['comments', 'update', '42', '30', '--input', '-'],
+      providerFetch({
+        requests,
+        updateTarget: commentResponse(30, '## Code Review Summary\n\n- Not this reviewer', {
+          author: foreignCommentAuthor,
+        }),
+      }),
+      { body: '## Code Review Summary\n\n- Replacement' }
+    );
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain('bb: comment_not_owned\n');
+    expect(result.stderr).toContain(
+      're-run comments list and update your own summary, or create one when none exists'
+    );
+    expect(requests.map(request => `${request.init.method} ${request.url}`)).toEqual([
+      `GET ${diffstatUrl}`,
+      `GET ${commentsUrl}/30`,
+    ]);
+  });
+
+  it("updates this reviewer's own summary in place", async () => {
+    const requests: RecordedRequest[] = [];
+    const providerResponse = commentResponse(30, '## Code Review Summary\n\n- Current finding');
+    const result = await execute(
+      ['comments', 'update', '42', '30', '--input', '-'],
+      providerFetch({
+        requests,
+        updateTarget: commentResponse(30, '## Code Review Summary\n\n- Old finding'),
+        updateResponse: providerResponse,
+      }),
+      { body: '## Code Review Summary\n\n- Current finding' }
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(requests.map(request => `${request.init.method} ${request.url}`)).toEqual([
+      `GET ${diffstatUrl}`,
+      `GET ${commentsUrl}/30`,
+      `GET ${pullRequestUrl}`,
+      `PUT ${commentsUrl}/30`,
+    ]);
+  });
+
+  it('rechecks the review head before each comment in a batch', async () => {
     const requests: RecordedRequest[] = [];
     let created = 0;
     const result = await execute(
       ['comments', 'create-batch', '42', '--input', '-'],
       async (url, init) => {
         requests.push({ url, init });
+        if (url === diffstatUrl && init.method === 'GET') {
+          return Response.json({ values: [{ new: { path: 'src/widget.ts' } }] });
+        }
         if (url === pullRequestUrl && (init.method ?? 'GET') === 'GET') {
           return Response.json(pullRequestResponse());
         }
@@ -904,15 +1338,17 @@ describe('bb', () => {
 
     expect(result.exitCode).toBe(0);
     expect(requests.map(request => `${request.init.method} ${request.url}`)).toEqual([
+      `GET ${diffstatUrl}`,
       `GET ${pullRequestUrl}`,
       `POST ${commentsUrl}`,
+      `GET ${pullRequestUrl}`,
       `POST ${commentsUrl}`,
     ]);
-    expect(requestBody(requests[1])).toEqual({
+    expect(requestBody(requests[2])).toEqual({
       content: { raw: 'First issue' },
       inline: { path: 'src/widget.ts', to: 7 },
     });
-    expect(requestBody(requests[2])).toEqual({
+    expect(requestBody(requests[4])).toEqual({
       content: { raw: 'Second issue' },
       inline: { path: 'src/widget.ts', to: 9 },
     });
@@ -958,7 +1394,7 @@ describe('bb', () => {
     expect(requests.some(request => request.init.method === 'POST')).toBe(false);
   });
 
-  it('does not compare the immediate write fence against a stored expected SHA', async () => {
+  it('stops publication when the provider head differs from the launch head', async () => {
     const requests: RecordedRequest[] = [];
     const providerResponse = commentResponse(21, 'Potential issue');
     const result = await execute(
@@ -971,9 +1407,145 @@ describe('bb', () => {
       { body: 'Potential issue' }
     );
 
-    expect(result.exitCode).toBe(0);
-    expect(JSON.parse(result.stdout)).toEqual(providerResponse);
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toBe('bb: review_head_changed\n');
+    expect(requests.some(request => request.init.method === 'POST')).toBe(false);
   });
+
+  it('accepts a short provider source hash that prefixes the launch head', async () => {
+    const requests: RecordedRequest[] = [];
+    const result = await execute(
+      ['comments', 'create', '42', '--input', '-'],
+      providerFetch({
+        requests,
+        pullRequests: [pullRequestResponse({ headSha: firstHeadSha.slice(0, 12) })],
+        commitHash: firstHeadSha,
+        createResponse: commentResponse(21, 'Potential issue'),
+      }),
+      { body: 'Potential issue' }
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(requests.some(request => request.url.includes('/commit/'))).toBe(true);
+    expect(requests.at(-1)?.init.method).toBe('POST');
+  });
+
+  it('rejects a short provider source hash that does not prefix the launch head', async () => {
+    const requests: RecordedRequest[] = [];
+    const result = await execute(
+      ['comments', 'create', '42', '--input', '-'],
+      providerFetch({
+        requests,
+        pullRequests: [pullRequestResponse({ headSha: changedHeadSha.slice(0, 12) })],
+        createResponse: commentResponse(21, 'Potential issue'),
+      }),
+      { body: 'Potential issue' }
+    );
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toBe('bb: review_head_changed\n');
+    expect(requests.some(request => request.url.includes('/commit/'))).toBe(false);
+    expect(requests.some(request => request.init.method === 'POST')).toBe(false);
+  });
+
+  it('rejects a short source hash whose full commit differs from the launch head', async () => {
+    const requests: RecordedRequest[] = [];
+    const result = await execute(
+      ['comments', 'create', '42', '--input', '-'],
+      providerFetch({
+        requests,
+        pullRequests: [pullRequestResponse({ headSha: firstHeadSha.slice(0, 12) })],
+        commitHash: changedHeadSha,
+        createResponse: commentResponse(21, 'Potential issue'),
+      }),
+      { body: 'Potential issue' }
+    );
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toBe('bb: review_head_changed\n');
+    expect(requests.some(request => request.url.includes('/commit/'))).toBe(true);
+    expect(requests.some(request => request.init.method === 'POST')).toBe(false);
+  });
+
+  it('stops a batch before the next write when its head changes', async () => {
+    const requests: RecordedRequest[] = [];
+    const result = await execute(
+      ['comments', 'create-batch', '42', '--input', '-'],
+      providerFetch({
+        requests,
+        pullRequests: [pullRequestResponse(), pullRequestResponse({ headSha: changedHeadSha })],
+        createResponse: commentResponse(41, 'First finding'),
+      }),
+      {
+        comments: [
+          { body: 'First finding', inline: { path: 'src/widget.ts', to: 7 } },
+          { body: 'Second finding', inline: { path: 'src/widget.ts', to: 9 } },
+        ],
+      }
+    );
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toBe('bb: review_head_changed\n');
+    expect(requests.map(request => `${request.init.method} ${request.url}`)).toEqual([
+      `GET ${diffstatUrl}`,
+      `GET ${pullRequestUrl}`,
+      `POST ${commentsUrl}`,
+      `GET ${pullRequestUrl}`,
+    ]);
+  });
+
+  it.each([
+    { target: undefined, error: 'review_target_required' },
+    { target: '{}', error: 'invalid_review_target' },
+    {
+      target: JSON.stringify({ pullRequestId: 43, expectedHeadSha: firstHeadSha }),
+      error: 'review_target_mismatch',
+    },
+  ])('requires a launch target for comment writes ($error)', async ({ target, error }) => {
+    const requests: RecordedRequest[] = [];
+    const result = await execute(
+      ['comments', 'create', '42', '--input', '-'],
+      providerFetch({ requests }),
+      { body: 'Potential issue' },
+      { ...trustedEnv(), [BITBUCKET_REVIEW_TARGET_ENV]: target }
+    );
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toBe(`bb: ${error}\n`);
+    expect(requests).toEqual([]);
+  });
+
+  it.each([
+    { command: ['create', '42'], input: { body: '## Code Review Summary' } },
+    { command: ['update', '42', '30'], input: { body: '## Code Review Summary' } },
+    {
+      command: ['create-batch', '42'],
+      input: { comments: [{ body: 'Finding', inline: { path: 'src/widget.ts', to: 7 } }] },
+    },
+  ])(
+    'blocks $command publication when the changed-file list is incomplete',
+    async ({ command, input }) => {
+      const requests: RecordedRequest[] = [];
+      const result = await execute(
+        ['comments', ...command, '--input', '-'],
+        async (url, init) => {
+          requests.push({ url, init });
+          if (url === diffstatUrl) {
+            return Response.json({ values: diffstatEntries(0, 1), next: `${diffstatUrl}&page=2` });
+          }
+          return Response.json({ values: diffstatEntries(1, 1), next: diffstatUrl });
+        },
+        input
+      );
+
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toBe('bb: diffstat_pagination_cycle\n');
+      expect(requests.map(request => `${request.init.method} ${request.url}`)).toEqual([
+        `GET ${diffstatUrl}`,
+        `GET ${diffstatUrl}&page=2`,
+      ]);
+    }
+  );
 
   it('updates an explicit comment after one immediate PR reread', async () => {
     const requests: RecordedRequest[] = [];
@@ -987,8 +1559,9 @@ describe('bb', () => {
 
     expect(result.exitCode).toBe(0);
     expect(requests.map(request => `${request.init.method} ${request.url}`)).toEqual([
-      `GET ${pullRequestUrl}`,
+      `GET ${diffstatUrl}`,
       `GET ${commentsUrl}/30`,
+      `GET ${pullRequestUrl}`,
       `PUT ${commentsUrl}/30`,
     ]);
     expect(requestBody(requests.at(-1))).toEqual({
@@ -1028,10 +1601,9 @@ describe('bb', () => {
 
   it('refuses to update a comment that is not the Code Review Summary', async () => {
     const requests: RecordedRequest[] = [];
-    const foreignComment = {
-      ...commentResponse(30, 'Looks good to me'),
-      user: { uuid: '{ffffffff-ffff-4fff-8fff-ffffffffffff}', display_name: 'Repo Owner' },
-    };
+    const foreignComment = commentResponse(30, 'Looks good to me', {
+      author: foreignCommentAuthor,
+    });
     const result = await execute(
       ['comments', 'update', '42', '30', '--input', '-'],
       providerFetch({ requests, updateTarget: foreignComment }),
@@ -1041,10 +1613,10 @@ describe('bb', () => {
     expect(result.exitCode).toBe(1);
     expect(result.stderr).toContain('bb: comment_not_owned\n');
     expect(result.stderr).toContain(
-      'only the existing Code Review Summary comment can be updated; create a new comment instead'
+      're-run comments list and update your own summary, or create one when none exists'
     );
     expect(requests.map(request => `${request.init.method} ${request.url}`)).toEqual([
-      `GET ${pullRequestUrl}`,
+      `GET ${diffstatUrl}`,
       `GET ${commentsUrl}/30`,
     ]);
   });
@@ -1090,8 +1662,9 @@ describe('bb', () => {
 
     expect(result.exitCode).toBe(0);
     expect(requests.map(request => `${request.init.method} ${request.url}`)).toEqual([
-      `GET ${pullRequestUrl}`,
+      `GET ${diffstatUrl}`,
       `GET ${commentsUrl}/30`,
+      `GET ${pullRequestUrl}`,
       `PUT ${commentsUrl}/30`,
     ]);
   });

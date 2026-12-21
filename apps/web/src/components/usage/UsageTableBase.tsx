@@ -1,7 +1,8 @@
 'use client';
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
+import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
 import { ChevronDown, ChevronRight, ChevronUp, ChevronsUpDown } from 'lucide-react';
 
@@ -29,6 +30,8 @@ type UsageTableBaseProps = {
   columns: UsageTableColumn[];
   data: UsageTableRow[];
   emptyMessage?: string;
+  /** Shows skeleton rows instead of the data or the empty message. */
+  loading?: boolean;
   headerContent?: React.ReactNode;
   headerActions?: React.ReactNode;
   /** When true, column headers become clickable to toggle sort. */
@@ -42,6 +45,7 @@ export function UsageTableBase({
   columns,
   data,
   emptyMessage = 'No data available',
+  loading = false,
   headerContent,
   headerActions,
   sortable = false,
@@ -51,6 +55,8 @@ export function UsageTableBase({
   const [sort, setSort] = useState<{ key: string; direction: SortDirection } | null>(
     defaultSort ?? null
   );
+  const [scrollRegionElement, setScrollRegionElement] = useState<HTMLDivElement | null>(null);
+  const [hasHorizontalOverflow, setHasHorizontalOverflow] = useState(false);
 
   const toggleRowExpansion = (rowKey: string) => {
     const newExpanded = new Set(expandedRows);
@@ -102,6 +108,51 @@ export function UsageTableBase({
     });
   }, [data, sortable, sort, columnByKey]);
 
+  useEffect(() => {
+    const region = scrollRegionElement;
+    if (!region) return;
+    let frame: number | null = null;
+
+    const measure = () => {
+      frame = null;
+      setHasHorizontalOverflow(region.scrollWidth > region.clientWidth + 1);
+    };
+
+    // Avoiding layout mutation inside a ResizeObserver callback prevents
+    // "ResizeObserver loop completed with undelivered notifications" errors.
+    const scheduleMeasure = () => {
+      if (frame !== null) return;
+      if (typeof requestAnimationFrame === 'function') {
+        frame = requestAnimationFrame(measure);
+      } else {
+        measure();
+      }
+    };
+
+    const cancelPendingMeasure = () => {
+      if (frame !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(frame);
+      }
+      frame = null;
+    };
+
+    measure();
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', scheduleMeasure);
+      return () => {
+        window.removeEventListener('resize', scheduleMeasure);
+        cancelPendingMeasure();
+      };
+    }
+    const observer = new ResizeObserver(scheduleMeasure);
+    observer.observe(region);
+    if (region.firstElementChild) observer.observe(region.firstElementChild);
+    return () => {
+      observer.disconnect();
+      cancelPendingMeasure();
+    };
+  }, [scrollRegionElement, columns, sortedData, loading]);
+
   const renderSortIcon = (columnKey: string, columnSortable: boolean) => {
     if (!sortable || !columnSortable) return null;
     if (sort?.key !== columnKey) {
@@ -125,12 +176,23 @@ export function UsageTableBase({
       </CardHeader>
 
       <CardContent className="p-0">
-        <div className="overflow-x-auto rounded-b-lg">
+        {hasHorizontalOverflow && (
+          <p className="text-muted-foreground px-2 pt-2 text-xs sm:px-6">
+            Scroll horizontally to see all columns.
+          </p>
+        )}
+        <div
+          ref={setScrollRegionElement}
+          className="focus-visible:ring-brand-primary/60 overflow-x-auto rounded-b-lg focus-visible:ring-2 focus-visible:outline-none"
+          role="region"
+          aria-label={`${title} table`}
+          tabIndex={0}
+        >
           <table className="w-full">
             <thead>
               <tr className="bg-background border-muted border-b">
                 {sortedData.some(row => row.expandable) && (
-                  <th className="text-muted-foreground w-12 px-6 py-3 text-left text-xs font-medium tracking-wider uppercase"></th>
+                  <th className="text-muted-foreground w-12 px-2 py-3 text-left text-xs font-medium tracking-wider uppercase sm:px-6"></th>
                 )}
                 {columns.map(column => {
                   const columnSortable = sortable && column.sortable !== false;
@@ -138,7 +200,7 @@ export function UsageTableBase({
                     <th
                       key={column.key}
                       className={cn(
-                        'text-muted-foreground px-6 py-3 text-xs font-medium tracking-wider uppercase',
+                        'text-muted-foreground px-2 py-3 text-xs font-medium tracking-wider uppercase sm:px-6',
                         column.align === 'right' ? 'text-right' : 'text-left',
                         columnSortable && 'hover:text-foreground cursor-pointer select-none'
                       )}
@@ -167,7 +229,7 @@ export function UsageTableBase({
                       onClick={row.expandable ? () => toggleRowExpansion(rowKey) : undefined}
                     >
                       {sortedData.some(r => r.expandable) && (
-                        <td className="px-6 py-4">
+                        <td className="px-2 py-3 sm:px-6 sm:py-4">
                           {row.expandable && (
                             <Button variant="ghost" size="sm" className="h-6 w-6 p-0">
                               {isExpanded ? (
@@ -190,7 +252,7 @@ export function UsageTableBase({
                         return (
                           <td
                             key={column.key}
-                            className={`text-muted-foreground px-6 py-4 text-sm whitespace-nowrap ${
+                            className={`text-muted-foreground px-2 py-3 text-xs whitespace-nowrap sm:px-6 sm:py-4 sm:text-sm ${
                               column.align === 'right' ? 'text-right' : 'text-left'
                             } ${
                               isLastRow && !isExpanded
@@ -234,7 +296,7 @@ export function UsageTableBase({
                                 return (
                                   <td
                                     key={column.key}
-                                    className={`text-muted-foreground px-6 py-4 text-sm whitespace-nowrap ${
+                                    className={`text-muted-foreground px-2 py-3 text-xs whitespace-nowrap sm:px-6 sm:py-4 sm:text-sm ${
                                       column.align === 'right' ? 'text-right' : 'text-left'
                                     } ${isFirstCol ? 'pl-14' : ''} ${
                                       isLastExpandedRow && isLastMainRow
@@ -262,8 +324,16 @@ export function UsageTableBase({
           </table>
         </div>
 
-        {sortedData.length === 0 && (
-          <div className="text-muted-foreground px-6 py-12 text-center">{emptyMessage}</div>
+        {loading ? (
+          <div className="space-y-2 px-6 py-4" role="status" aria-label="Loading">
+            {Array.from({ length: 6 }, (_, i) => (
+              <Skeleton key={i} className="h-8 w-full" />
+            ))}
+          </div>
+        ) : (
+          sortedData.length === 0 && (
+            <div className="text-muted-foreground px-6 py-12 text-center">{emptyMessage}</div>
+          )
         )}
       </CardContent>
     </Card>

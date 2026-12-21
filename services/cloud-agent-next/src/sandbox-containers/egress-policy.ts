@@ -1,31 +1,21 @@
-import { egressDomainSchema } from '@kilocode/worker-utils/egress-allowlist';
 import { z } from 'zod';
-
-export const nativeEgressAllowlistSchema = z
-  .array(egressDomainSchema)
-  .transform(domains => [...new Set(domains)].sort());
+import { nativeEgressAllowlistSchema } from '../sandbox-control/egress-policy.js';
+import { isolatedReadOnlyRepositorySchema } from '../shared/isolated-repository.js';
 
 export const nativeEgressPolicySchema = z
   .object({
     allocationRef: z.string().min(1),
     allowlist: nativeEgressAllowlistSchema.optional(),
     egressAudit: z.boolean().optional(),
+    isolatedReadOnlyRepository: isolatedReadOnlyRepositorySchema.optional(),
   })
   .refine(policy => policy.allowlist !== undefined || policy.egressAudit === true, {
     message: 'Container egress policy requires an allowlist or auditing',
-  });
+  })
+  .refine(
+    policy =>
+      policy.isolatedReadOnlyRepository === undefined ||
+      (policy.allowlist?.length === 0 && policy.egressAudit !== true)
+  );
 
 export type NativeEgressPolicy = z.infer<typeof nativeEgressPolicySchema>;
-
-export function isAllowedEgressUrl(url: URL, allowlist: readonly string[]): boolean {
-  if (
-    (url.protocol !== 'http:' && url.protocol !== 'https:') ||
-    url.port !== '' ||
-    url.username !== '' ||
-    url.password !== ''
-  ) {
-    return false;
-  }
-  const hostname = egressDomainSchema.safeParse(url.hostname);
-  return hostname.success && allowlist.includes(hostname.data);
-}

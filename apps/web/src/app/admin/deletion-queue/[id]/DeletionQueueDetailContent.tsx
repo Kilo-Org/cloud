@@ -34,12 +34,16 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
 import { cn } from '@/lib/utils';
-import { UserDeletionStepKey } from '@kilocode/db/schema-types';
+import { UserDeletionRequestStatus, UserDeletionStepKey } from '@kilocode/db/schema-types';
 import { USER_DELETION_ID_ONLY_CATALOG_VERSION } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import {
   deletionAttentionHint,
   deletionManualSearchHref,
 } from '@/lib/user/deletion-queue/deletion-hints';
+import {
+  isAttentionTaskStatus,
+  isSuccessfulTaskStatus,
+} from '@/lib/user/deletion-queue/deletion-types';
 import {
   deletionNotifyChannel,
   deletionNotifyStepSkipped,
@@ -160,12 +164,13 @@ export function DeletionQueueDetailContent({
           >
             <RefreshCw className={detailQuery.isFetching ? 'animate-spin' : undefined} /> Refresh
           </Button>
-          {request.status === 'pending' ? (
+          {request.status === UserDeletionRequestStatus.Pending ? (
             <Button variant="destructive" size="sm" onClick={() => setAction({ kind: 'cancel' })}>
               Cancel request
             </Button>
           ) : null}
-          {request.status === 'pending' && request.preflightAttentionCode ? (
+          {request.status === UserDeletionRequestStatus.Pending &&
+          request.preflightAttentionCode ? (
             <Button variant="secondary" size="sm" onClick={() => setAction({ kind: 'preflight' })}>
               Retry preflight
             </Button>
@@ -252,8 +257,7 @@ export function DeletionQueueDetailContent({
             <TableBody>
               {detail.tasks.map(task => {
                 const skipped = deletionNotifyStepSkipped(task.stepKey, notifyChannel);
-                const stuck =
-                  task.status === 'needs_attention' || task.status === 'manual_action_required';
+                const stuck = isAttentionTaskStatus(task.status);
                 const hint = stuck ? deletionAttentionHint(task.lastErrorCode) : null;
                 const search = stuck
                   ? deletionManualSearchHref({
@@ -417,9 +421,7 @@ function CompactDeletionDetail({
     tasks: detail.tasks,
   });
   const ticket = request.pylonTicket ? `#${request.pylonTicket.replace(/^#/, '')}` : null;
-  const stuckTask = detail.tasks.find(
-    task => task.status === 'needs_attention' || task.status === 'manual_action_required'
-  );
+  const stuckTask = detail.tasks.find(task => isAttentionTaskStatus(task.status));
   const attention =
     request.preflightAttentionCode || stuckTask
       ? deletionAttentionHint(request.preflightAttentionCode ?? stuckTask?.lastErrorCode)
@@ -593,7 +595,7 @@ function CompactDeletionDetail({
       </div>
 
       <div className="border-border flex shrink-0 items-center justify-between gap-2 border-t pt-3">
-        {request.status === 'pending' ? (
+        {request.status === UserDeletionRequestStatus.Pending ? (
           <Button variant="ghost" size="sm" onClick={() => onAction({ kind: 'cancel' })}>
             Cancel request
           </Button>
@@ -631,6 +633,7 @@ const PROGRESS_GROUPS = [
       UserDeletionStepKey.UsagePromptPrefixes,
       UserDeletionStepKey.Posthog,
       UserDeletionStepKey.Substack,
+      UserDeletionStepKey.Iterable,
     ],
   },
   {
@@ -661,11 +664,11 @@ const PROGRESS_GROUPS = [
 ] as const;
 
 function isFinishedTask(status: string): boolean {
-  return status === 'succeeded' || status === 'not_applicable' || status === 'manually_verified';
+  return isSuccessfulTaskStatus(status);
 }
 
 function isStuckTask(status: string): boolean {
-  return status === 'needs_attention' || status === 'manual_action_required';
+  return isAttentionTaskStatus(status);
 }
 
 function isOpenTask(status: string): boolean {

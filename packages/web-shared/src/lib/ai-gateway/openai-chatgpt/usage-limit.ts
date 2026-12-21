@@ -3,11 +3,10 @@ import * as z from 'zod';
 /**
  * Detection for the ChatGPT plan usage limit.
  *
- * OpenAI answers a delegated request that outran the plan allowance with HTTP
- * 429 and a small metadata body. The gateway writes that event to the
+ * OpenAI can report an exhausted plan allowance in a 429 response or a
+ * streamed admission refusal. The gateway writes that event to the
  * connection row, and the web app reads it on the next page load so it can show
- * the partner guideline's usage-limit modal. The error body itself is passed
- * through to the caller unchanged: the client still sees the upstream failure.
+ * the partner guideline's usage-limit modal even when another route serves the request.
  *
  * The recorded event is a notice, never a gate: requests keep reaching OpenAI,
  * which is the only authority on when the allowance returns. A request that
@@ -31,6 +30,12 @@ export const CHATGPT_USAGE_SETTINGS_URL = 'https://chatgpt.com/settings/usage';
 export const CHATGPT_BUSINESS_USAGE_LIMIT_CODE =
   'subscription_sharing_workplace_individual_usage_limit_exceeded';
 
+export const ChatGptSharingLimitCodeSchema = z.enum([
+  'subscription_sharing_usage_limit_exceeded',
+  CHATGPT_BUSINESS_USAGE_LIMIT_CODE,
+]);
+export type ChatGptSharingLimitCode = z.infer<typeof ChatGptSharingLimitCodeSchema>;
+
 /** The only status that carries a plan limit. */
 const USAGE_LIMIT_STATUS = 429;
 
@@ -41,12 +46,11 @@ const USAGE_LIMIT_STATUS = 429;
  * covers both the plan allowance and an app-specific weekly limit, which can be
  * exhausted while the plan still has allowance.
  */
-const USAGE_LIMIT_MARKERS: Record<string, true> = {
-  usage_limit_reached: true,
-  insufficient_quota: true,
-  subscription_sharing_usage_limit_exceeded: true,
-  [CHATGPT_BUSINESS_USAGE_LIMIT_CODE]: true,
-};
+const USAGE_LIMIT_MARKERS = new Set<string>([
+  'usage_limit_reached',
+  'insufficient_quota',
+  ...ChatGptSharingLimitCodeSchema.options,
+]);
 
 /**
  * How long a recorded limit stays visible when OpenAI reported no reset delay.
@@ -91,8 +95,16 @@ export function readChatGptUsageLimit(
   const metadata = parsed.data.detail ?? parsed.data.error;
   if (!metadata) return null;
 
+  return chatGptUsageLimitFromMetadata(metadata, now);
+}
+
+/** Shared between explicit HTTP 429s and validated pre-inference stream refusals. */
+export function chatGptUsageLimitFromMetadata(
+  metadata: z.infer<typeof usageLimitMetadataSchema>,
+  now: number = Date.now()
+): ChatGptUsageLimit | null {
   const code = [metadata.code, metadata.type].find(
-    marker => marker !== undefined && USAGE_LIMIT_MARKERS[marker] === true
+    marker => marker !== undefined && USAGE_LIMIT_MARKERS.has(marker)
   );
   if (code === undefined) return null;
 

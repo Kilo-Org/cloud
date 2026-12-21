@@ -1,25 +1,28 @@
-import { afterAll, afterEach, beforeAll, describe, expect, test } from '@jest/globals';
-import type { CustomPricingTiers } from '@kilocode/db/schema-types';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
+import { LOCAL_FAKE_TRANSCRIPTION_MODEL_IDS } from '@kilocode/app-shared/local-fake-llm';
+import type { ModelPricing } from '@kilocode/db/schema-types';
 import {
   hasBestEffortGuessDataCollectionRequirement,
+  isDeniedByProviderPrivacy,
   isFreeModel,
 } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
-import { LOCAL_FAKE_TRANSCRIPTION_MODEL_IDS } from '@kilocode/web-shared/lib/ai-gateway/local-fake-llm';
 import {
   customLlmDefinition,
   deleteCustomLlmForTest,
   insertCustomLlmForTest,
 } from '@kilocode/web-shared/tests/helpers/custom-llm.helper';
 
-const pricing: CustomPricingTiers = [
+const mockGetCustomPricingConfig = jest.fn(async () => ({ free_models: [] as string[] }));
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-pricing-config', () => ({
+  getCustomPricingConfig: () => mockGetCustomPricingConfig(),
+}));
+
+const pricing: ModelPricing = [
   {
     start_context_length: 0,
-    pricing: {
-      prompt_per_million: 2,
-      completion_per_million: 8,
-      input_cache_read_per_million: null,
-      input_cache_write_per_million: null,
-    },
+    input: 2,
+    output: 8,
   },
 ];
 
@@ -40,13 +43,15 @@ function stubFakeLlmEnvironment(where: 'local' | 'local-without-url' | 'on-verce
 
 afterEach(() => {
   jest.restoreAllMocks();
+  mockGetCustomPricingConfig.mockReset();
+  mockGetCustomPricingConfig.mockImplementation(async () => ({ free_models: [] }));
 });
 
 describe('isFreeModel', () => {
-  test('judges custom LLM ids by the same rules as other ids', () => {
-    expect(isFreeModel('acme/custom-model')).toBe(false);
-    expect(isFreeModel('acme/custom-model-free')).toBe(true);
-    expect(isFreeModel('stealth/custom-model')).toBe(true);
+  test('judges custom LLM ids by the same rules as other ids', async () => {
+    await expect(isFreeModel('acme/custom-model')).resolves.toBe(false);
+    await expect(isFreeModel('acme/custom-model-free')).resolves.toBe(true);
+    await expect(isFreeModel('stealth/custom-model')).resolves.toBe(true);
   });
 
   test.each([
@@ -54,34 +59,83 @@ describe('isFreeModel', () => {
     ['acme/x:free', true],
     ['stealth/model-alpha', true],
     ['anthropic/claude-haiku-4.5', false],
-  ])('judges %s -> %s without reading the environment', (model, expected) => {
-    expect(isFreeModel(model)).toBe(expected);
+  ])('judges %s -> %s without reading the environment', async (model, expected) => {
+    await expect(isFreeModel(model)).resolves.toBe(expected);
   });
 
-  test('charges nothing for the local fake models while the fake LLM is enabled', () => {
+  describe('configured free models', () => {
+    beforeEach(() => {
+      mockGetCustomPricingConfig.mockResolvedValue({
+        free_models: ['acme/promo-model'],
+      });
+    });
+
+    test('treats an exact id listed in free_models as free', async () => {
+      await expect(isFreeModel('acme/promo-model')).resolves.toBe(true);
+    });
+
+    test('matches a mixed-case id, such as a legacy custom LLM public id, ignoring case', async () => {
+      await expect(isFreeModel('Acme/Promo-Model')).resolves.toBe(true);
+    });
+
+    test('does not treat an id missing from free_models as free', async () => {
+      await expect(isFreeModel('acme/other-model')).resolves.toBe(false);
+    });
+
+    test.each([
+      'acme/promo-model-2',
+      'acme/promo',
+      'other/acme/promo-model',
+      'acme/promo-model/extra',
+      'acme/promo-model ',
+      ' acme/promo-model',
+    ])('matches whole ids, so %s is not free', async model => {
+      await expect(isFreeModel(model)).resolves.toBe(false);
+    });
+
+    test('still applies the built-in id rules', async () => {
+      await expect(isFreeModel('acme/x:free')).resolves.toBe(true);
+    });
+
+    test('makes a listed model count as free for data collection', async () => {
+      await expect(hasBestEffortGuessDataCollectionRequirement('acme/promo-model')).resolves.toBe(
+        true
+      );
+      await expect(hasBestEffortGuessDataCollectionRequirement('acme/promo-model-2')).resolves.toBe(
+        false
+      );
+    });
+
+    test('skips the config read for ids the built-in rules already free', async () => {
+      await expect(isFreeModel('openrouter/free')).resolves.toBe(true);
+      expect(mockGetCustomPricingConfig).not.toHaveBeenCalled();
+    });
+  });
+
+  test('charges nothing for the local fake models while the fake LLM is enabled', async () => {
     stubFakeLlmEnvironment('local');
 
-    expect(isFreeModel('fake-deterministic')).toBe(true);
-    expect(isFreeModel('kilo/fake-deterministic')).toBe(true);
+    await expect(isFreeModel('fake-deterministic')).resolves.toBe(true);
+    await expect(isFreeModel('kilo/fake-deterministic')).resolves.toBe(true);
     for (const model of LOCAL_FAKE_TRANSCRIPTION_MODEL_IDS) {
-      expect(isFreeModel(model)).toBe(true);
-      expect(isFreeModel(`kilo/${model}`)).toBe(true);
+      await expect(isFreeModel(model)).resolves.toBe(true);
+      await expect(isFreeModel(`kilo/${model}`)).resolves.toBe(true);
     }
   });
 
-  test('charges for the local fake ids once the fake LLM is not reachable', () => {
+  test('charges for the local fake ids once the fake LLM is not reachable', async () => {
     stubFakeLlmEnvironment('local-without-url');
 
-    expect(isFreeModel('fake-deterministic')).toBe(false);
+    await expect(isFreeModel('fake-deterministic')).resolves.toBe(false);
     for (const model of LOCAL_FAKE_TRANSCRIPTION_MODEL_IDS) {
-      expect(isFreeModel(model)).toBe(false);
+      await expect(isFreeModel(model)).resolves.toBe(false);
     }
   });
 
-  test('charges for the local fake ids on a deployment, where a fake is never served', () => {
+  test('charges for the local fake ids on a deployment, where a fake is never served', async () => {
     stubFakeLlmEnvironment('on-vercel');
 
-    expect(isFreeModel('fake-deterministic')).toBe(false);
+    await expect(isFreeModel('fake-deterministic')).resolves.toBe(false);
   });
 });
 
@@ -97,6 +151,10 @@ describe('hasBestEffortGuessDataCollectionRequirement', () => {
       'acme/training-model',
       customLlmDefinition({ pricing, may_train_on_prompts: true })
     );
+    await insertCustomLlmForTest(
+      'acme/custom-model-free',
+      customLlmDefinition({ pricing, may_train_on_prompts: false })
+    );
   });
 
   afterAll(async () => {
@@ -104,6 +162,7 @@ describe('hasBestEffortGuessDataCollectionRequirement', () => {
     await deleteCustomLlmForTest('acme/priced-custom-model');
     await deleteCustomLlmForTest('acme/no-training-model');
     await deleteCustomLlmForTest('acme/training-model');
+    await deleteCustomLlmForTest('acme/custom-model-free');
   });
 
   test.each([
@@ -111,6 +170,7 @@ describe('hasBestEffortGuessDataCollectionRequirement', () => {
     ['acme/priced-custom-model', true],
     ['acme/training-model', true],
     ['acme/no-training-model', false],
+    ['acme/custom-model-free', true],
     ['openrouter/free', true],
     ['openai/gpt-4o', false],
     ['fake-deterministic', false],
@@ -131,5 +191,22 @@ describe('hasBestEffortGuessDataCollectionRequirement', () => {
     await expect(hasBestEffortGuessDataCollectionRequirement('fake-deterministic')).resolves.toBe(
       false
     );
+  });
+
+  test.each([
+    ['acme/no-training-model', { zdr: true }, true],
+    ['acme/no-training-model', { data_collection: 'deny' as const }, false],
+    ['acme/no-training-model', { zdr: false }, false],
+    ['acme/no-training-model', undefined, false],
+    ['acme/training-model', { data_collection: 'deny' as const }, true],
+    ['acme/training-model', { zdr: true }, true],
+    ['openrouter/free', { zdr: true }, true],
+    ['openrouter/free', { data_collection: 'deny' as const }, true],
+    ['openai/gpt-4o', { zdr: true }, false],
+    ['openai/gpt-4o', { data_collection: 'deny' as const }, false],
+  ])('isDeniedByProviderPrivacy(%s, %j) -> %s', async (model, privacy, expected) => {
+    stubFakeLlmEnvironment('local-without-url');
+
+    await expect(isDeniedByProviderPrivacy(model, privacy)).resolves.toBe(expected);
   });
 });

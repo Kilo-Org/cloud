@@ -50,6 +50,7 @@ import {
   getOpenRouterTranscriptionModels,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
 import * as llmProxyRoute from './[...path]/route';
+import * as llmProxyV1betaRoute from '../v1beta/[...path]/route';
 import * as audioTranscriptionsRoute from './audio/transcriptions/route';
 import * as modelsByProviderRoute from './models-by-provider/route';
 import * as modelsRoute from './models/route';
@@ -125,6 +126,15 @@ describe('ai-gateway REST routes emit one api_timing line', () => {
 
     expect(response.status).toBe(400);
     expectSingleTimingLine('/api/v1/[...path]', 'POST');
+  });
+
+  test('POST /api/v1beta/[...path]', async () => {
+    const response = await llmProxyV1betaRoute.POST(
+      makeRequest('https://ai-gateway.kilo.ai/api/v1beta/not-a-path', 'POST', '{}')
+    );
+
+    expect(response.status).toBe(400);
+    expectSingleTimingLine('/api/v1beta/[...path]', 'POST');
   });
 
   test('GET /api/v1/models logs the pattern when the handler rejects', async () => {

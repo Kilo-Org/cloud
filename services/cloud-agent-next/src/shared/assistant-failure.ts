@@ -5,6 +5,20 @@ import type {
   CloudAgentProviderOwnership,
 } from '@kilocode/worker-utils/cloud-agent-failure';
 
+export const NATIVE_CHATGPT_USAGE_LIMIT_TYPE = 'provider.chatgpt-limit';
+/**
+ * The native runtime's own tokens for an exhausted allowance. They are explicit
+ * quota evidence from its `QuotaExceeded` branch: a `provider.rate-limit` 429
+ * does not prove a quota. `provider.quota` is absent because it arrives as a
+ * 402 and classifies as insufficient credits.
+ */
+const NATIVE_ACCOUNT_QUOTA_TYPES: ReadonlySet<string> = new Set([
+  'provider.free-limit',
+  'provider.budget-limit',
+  'provider.model-budget-limit',
+  'provider.go-limit',
+]);
+
 const ASSISTANT_FAILURE_MESSAGES = {
   insufficient_credits: 'Assistant request failed: insufficient credits',
   rate_limited: 'Assistant request was rate limited',
@@ -20,6 +34,10 @@ const ASSISTANT_FAILURE_MESSAGES = {
   content_filter: 'The model provider blocked the response under its content policy',
   structured_output: 'The model response did not match the required format',
   model_catalog_unavailable: 'The Kilo model catalog could not be loaded',
+  chatgpt_usage_limit: 'The ChatGPT usage limit was reached; check usage in ChatGPT settings',
+  account_quota_exceeded: 'The usage limit for this account is reached. Try again later',
+  organization_unavailable: 'The organization for this session is not available to this account',
+  variant_unsupported: 'The selected model does not support the selected variant',
   unknown: 'Assistant request failed',
 } as const satisfies Record<CloudAgentAssistantFailureReason, string>;
 const BYOK_INVALID_REQUEST_MESSAGE =
@@ -135,9 +153,36 @@ export function isAssistantInterrupt(source: unknown): boolean {
 export function missingAgentSlug(source: unknown): string | undefined {
   const message = assistantFailureText(source).replace(/^\[BYOK\] /, '');
   return (
-    /^Agent not found: "([a-z][a-z0-9-]{0,49})"\./.exec(message)?.[1] ??
+    // Kilo v1 ends the sentence with a period and may list available agents;
+    // Kilo v2's execution failure carries the bare sentence without one.
+    /^Agent not found: "([a-z][a-z0-9-]{0,49})"(?:\.|$)/.exec(message)?.[1] ??
     /^Agent "([a-z][a-z0-9-]{0,49})" was not found in the repository or profile$/.exec(message)?.[1]
   );
+}
+
+// Both the native error and the wrapper's safe message can pass through classification.
+// Rebuild from a closed set of causes. Never forward a runtime or stored error verbatim.
+export function catalogLoadMessage(source: string | null): string | undefined {
+  if (!source) return undefined;
+  const text = source.toLowerCase().replace(/^\[byok\] /, '');
+  const prefix = ASSISTANT_FAILURE_MESSAGES.model_catalog_unavailable;
+  const native =
+    /^(?:sessionrunnermodel\.(?:modelunavailableerror|modelnotselectederror): )?failed to load the kilo model catalog \((network|schema|http(?: \d{3})?)\)\. check your connection and credentials\.\s*$/.exec(
+      text
+    );
+  const safe = text.startsWith(prefix.toLowerCase())
+    ? /^ \((network error|unreadable response|http error|http \d{3})\)$/.exec(
+        text.slice(prefix.length)
+      )
+    : undefined;
+  const detail = native?.[1] ?? safe?.[1];
+  if (!detail) return undefined;
+  if (detail === 'network' || detail === 'network error') return `${prefix} (network error)`;
+  if (detail === 'schema' || detail === 'unreadable response')
+    return `${prefix} (unreadable response)`;
+  if (detail === 'http' || detail === 'http error') return `${prefix} (HTTP error)`;
+  if (detail.startsWith('http ')) return `${prefix} (${detail.toUpperCase()})`;
+  return undefined;
 }
 
 export function classifyAssistantFailure(
@@ -145,7 +190,8 @@ export function classifyAssistantFailure(
   defaultProviderOwnership: CloudAgentProviderOwnership = 'unknown'
 ): AssistantFailureClassification {
   const message = assistantFailureText(source).toLocaleLowerCase();
-  const gatewayErrorType = readGatewayErrorType(source);
+  const gatewayBody = readGatewayErrorBody(source);
+  const gatewayErrorType = gatewayBody?.errorType;
   const providerOwnership =
     /\[byok\]/i.test(message) || gatewayErrorType === 'byok_error'
       ? 'byok'
@@ -158,7 +204,13 @@ export function classifyAssistantFailure(
       providerOwnership,
     };
   }
-  const messageReason = classifyAssistantFailureText(message);
+  const isNativeChatGptUsageLimit =
+    typeof source === 'object' &&
+    source !== null &&
+    'type' in source &&
+    source.type === NATIVE_CHATGPT_USAGE_LIMIT_TYPE;
+  const catalogMessage = catalogLoadMessage(message);
+  const messageReason = classifyAssistantFailureText(message, catalogMessage);
   const specificMessageReason =
     messageReason !== 'unknown' &&
     messageReason !== 'invalid_request' &&
@@ -167,19 +219,25 @@ export function classifyAssistantFailure(
   // response body, so its wording can accidentally match a provider-reason
   // pattern (an `upstream_disconnect` body says "gateway timeout"). The
   // structured `error_type` is the origin tag and is read before that text.
+  // Explicit quota evidence is checked first so a generic 429 status cannot
+  // overwrite it.
   const reason =
+    (hasExplicitAccountQuota(source, gatewayBody) ? 'account_quota_exceeded' : undefined) ??
     classifyGatewayOrigin(gatewayErrorType) ??
-    (specificMessageReason
-      ? messageReason
-      : (classifySdkErrorName(source) ??
-        (gatewayErrorType === 'byok_error' ? classifySdkStatus(source) : undefined) ??
-        (messageReason !== 'unknown' ? messageReason : classifySdkStatus(source)) ??
-        'unknown'));
+    (isNativeChatGptUsageLimit ? 'chatgpt_usage_limit' : undefined) ??
+    (specificMessageReason ? messageReason : undefined) ??
+    classifySdkErrorName(source) ??
+    (gatewayErrorType === 'byok_error' ? classifySdkStatus(source) : undefined) ??
+    (messageReason !== 'unknown' ? messageReason : classifySdkStatus(source)) ??
+    'unknown';
   const terminalCode = assistantTerminalCode(reason);
 
   return {
     reason,
-    safeMessage: assistantFailureMessage(reason, providerOwnership),
+    safeMessage:
+      reason === 'model_catalog_unavailable' && catalogMessage
+        ? catalogMessage
+        : assistantFailureMessage(reason, providerOwnership),
     providerOwnership,
     ...(terminalCode === undefined ? {} : { terminalCode }),
   };
@@ -366,9 +424,98 @@ function classifySdkStatus(source: unknown): CloudAgentAssistantFailureReason | 
  * The body is provider-influenced on the passthrough path, so it is read only to
  * select a reason from a fixed set and is never retained or copied into a
  * message. The frame sanitizer bounds the body elsewhere; the read is bounded
- * again here so a large body is never parsed.
+ * again here so a large body is never parsed. The value stays equal to the
+ * shared conversation contract's response-body bound.
  */
-const GATEWAY_ERROR_BODY_MAX_LENGTH = 4096;
+const BOUNDED_ERROR_BODY_MAX_LENGTH = 4096;
+
+/**
+ * Bounded provider `code`/`type` values that name an exhausted quota rather
+ * than a transient per-minute rate limit. The value is accepted only from these
+ * exact fields: a provider that only returns an HTTP 429 stays unattributed.
+ */
+const PROVIDER_QUOTA_CODES: ReadonlySet<string> = new Set(['insufficient_quota']);
+
+/**
+ * The gateway's own allowance refusal is a 429 with this `error_type`. Because
+ * passthrough bodies keep upstream fields verbatim, the `account_quota` marker
+ * is accepted only in that exact shape.
+ */
+const GATEWAY_ACCOUNT_QUOTA_ERROR_TYPE = 'rate_limit_exceeded';
+const GATEWAY_ACCOUNT_QUOTA_STATUS = 429;
+
+type BoundedErrorBodyEvidence = {
+  errorType: string | undefined;
+  /** The gateway's allowance marker, accepted only in the shape it emits. */
+  accountQuota: boolean;
+  /** An explicit provider quota code, independent of the marker shape. */
+  providerQuota: boolean;
+};
+
+function hasProviderQuotaCode(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null) return false;
+  const record = value as Record<string, unknown>;
+  return (
+    (typeof record.code === 'string' && PROVIDER_QUOTA_CODES.has(record.code)) ||
+    (typeof record.type === 'string' && PROVIDER_QUOTA_CODES.has(record.type))
+  );
+}
+
+function bodyHttpStatus(record: Record<string, unknown>): number | undefined {
+  for (const value of [record.status, record.statusCode, record.code])
+    if (typeof value === 'number' && Number.isInteger(value)) return value;
+  return undefined;
+}
+
+/** Parse a bounded error body for the fixed evidence fields. */
+function parseBoundedErrorBody(
+  body: string,
+  status?: number
+): BoundedErrorBodyEvidence | undefined {
+  if (body.length === 0 || body.length > BOUNDED_ERROR_BODY_MAX_LENGTH) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return undefined;
+  }
+  if (typeof parsed !== 'object' || parsed === null) return undefined;
+  const record = parsed as Record<string, unknown>;
+  const errorType = typeof record.error_type === 'string' ? record.error_type : undefined;
+  const knownStatus = status ?? bodyHttpStatus(record);
+  return {
+    errorType,
+    // The gateway's own allowance marker, accepted only when the same body has
+    // the emitted rate-limit shape and no known non-429 status.
+    accountQuota:
+      record.account_quota === true &&
+      errorType === GATEWAY_ACCOUNT_QUOTA_ERROR_TYPE &&
+      (knownStatus === undefined || knownStatus === GATEWAY_ACCOUNT_QUOTA_STATUS),
+    providerQuota: hasProviderQuotaCode(record) || hasProviderQuotaCode(record.error),
+  };
+}
+
+/**
+ * True when an HTTP error body carries a confirmed account quota: the gateway's
+ * allowance marker in its emitted shape, or an explicit provider quota code.
+ * Used by the native error adapter, which sees the runtime's `response.body`
+ * but not the typed failure.
+ */
+export function hasAccountQuotaBodyEvidence(body: string | undefined, status?: number): boolean {
+  if (body === undefined) return false;
+  const evidence = parseBoundedErrorBody(body, status);
+  return evidence !== undefined && (evidence.accountQuota || evidence.providerQuota);
+}
+
+/**
+ * True when a bounded error body carries the gateway's fixed BYOK refusal tag.
+ * The native error adapter translates `response.body` into the v1 `responseBody`
+ * for this one tag only, so a translated error keeps BYOK ownership without
+ * carrying a body that could name another gateway origin.
+ */
+export function hasGatewayByokTag(body: string | undefined): boolean {
+  return body !== undefined && parseBoundedErrorBody(body)?.errorType === 'byok_error';
+}
 
 function classifyGatewayOrigin(
   errorType: string | undefined
@@ -383,30 +530,45 @@ function classifyGatewayOrigin(
   }
 }
 
-function readGatewayErrorType(source: unknown): string | undefined {
+function readGatewayErrorBody(source: unknown): BoundedErrorBodyEvidence | undefined {
   if (typeof source !== 'object' || source === null || !('data' in source)) return undefined;
   const data = source.data;
   if (typeof data !== 'object' || data === null || !('responseBody' in data)) return undefined;
   const body = data.responseBody;
-  if (
-    typeof body !== 'string' ||
-    body.length === 0 ||
-    body.length > GATEWAY_ERROR_BODY_MAX_LENGTH
-  ) {
-    return undefined;
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(body);
-  } catch {
-    return undefined;
-  }
-  if (typeof parsed !== 'object' || parsed === null || !('error_type' in parsed)) return undefined;
-  const errorType = parsed.error_type;
-  return typeof errorType === 'string' ? errorType : undefined;
+  if (typeof body !== 'string') return undefined;
+  const status =
+    'statusCode' in data && typeof data.statusCode === 'number' && Number.isInteger(data.statusCode)
+      ? data.statusCode
+      : undefined;
+  return parseBoundedErrorBody(body, status);
 }
 
-function classifyAssistantFailureText(message: string): CloudAgentAssistantFailureReason {
+/**
+ * Three bounded signals confirm a quota: the gateway's allowance marker or an
+ * explicit provider quota code in the error body, and the native runtime's
+ * quota tokens. Everything else, including an HTTP 429 from a provider, stays
+ * unattributed.
+ */
+function hasExplicitAccountQuota(
+  source: unknown,
+  body: BoundedErrorBodyEvidence | undefined
+): boolean {
+  if (
+    typeof source === 'object' &&
+    source !== null &&
+    'type' in source &&
+    typeof source.type === 'string' &&
+    NATIVE_ACCOUNT_QUOTA_TYPES.has(source.type)
+  ) {
+    return true;
+  }
+  return body?.accountQuota === true || body?.providerQuota === true;
+}
+
+function classifyAssistantFailureText(
+  message: string,
+  catalogMessage: string | undefined
+): CloudAgentAssistantFailureReason {
   const canonicalMessage = message.replace(/^\[byok\] /, '');
   if (canonicalMessage === BYOK_INVALID_REQUEST_MESSAGE.toLocaleLowerCase()) {
     return 'invalid_request';
@@ -415,12 +577,48 @@ function classifyAssistantFailureText(message: string): CloudAgentAssistantFailu
     reason => ASSISTANT_FAILURE_MESSAGES[reason].toLocaleLowerCase() === canonicalMessage
   );
   if (canonicalReason !== undefined) return canonicalReason;
-  // Kilo v2 reports a catalog load failure as `provider.no-route`. Only a 404
-  // is claimed: it means the catalog path is missing on the Kilo side (for
-  // example, refused by the runtime credential proxy). Other statuses keep
-  // their provider, authentication or unknown reasons below.
-  if (/\bfailed to load the kilo model catalog \(http 404\)/.test(message)) {
+  // Kilo v2 reports each team catalog failure kind with a fixed text that holds
+  // no identifiers. `organization_missing` means the account profile does not
+  // list the organization that admission accepted for the session, so a fresh
+  // session fails the same way. `unauthenticated`, `scope_conflict` and
+  // `personal_unavailable` mean the runtime credential or team scope is wrong.
+  // The platform owns all four kinds.
+  if (
+    /^(?:sessionrunnermodel\.modelunavailableerror: )?the selected kilo team is no longer available\./.test(
+      canonicalMessage
+    )
+  ) {
+    return 'organization_unavailable';
+  }
+  if (
+    /^(?:sessionrunnermodel\.modelunavailableerror: )?(?:not signed in to kilo gateway\. sign in to load the team model catalog|the selected kilo team conflicts with the team of the kilo token|this kilo account has no personal account\. select a team to load its model catalog)\./.test(
+      canonicalMessage
+    )
+  ) {
     return 'model_catalog_unavailable';
+  }
+  if (
+    /^(?:sessionrunnermodel\.modelunavailableerror: )?model unavailable:/.test(canonicalMessage)
+  ) {
+    return 'model_unavailable';
+  }
+  if (
+    /^(?:sessionrunnermodel\.variantunavailableerror: )?variant unavailable for /.test(
+      canonicalMessage
+    )
+  ) {
+    return 'variant_unsupported';
+  }
+  // The ChatGPT subscription route reports the plan limit, the subscription
+  // sharing limit and the workspace admin limit with these texts. Each limit
+  // belongs to the user's ChatGPT account, so a fresh session reaches it again.
+  // They are checked before the generic rate-limit and credit patterns.
+  if (
+    /\b(?:subscription sharing usage limit|chatgpt usage limit reached|usage limit your chatgpt workspace admin set)\b/.test(
+      message
+    )
+  ) {
+    return 'chatgpt_usage_limit';
   }
   if (/\b(payment required|insufficient (?:credits?|balance|funds))\b/.test(message)) {
     return 'insufficient_credits';
@@ -470,6 +668,22 @@ function classifyAssistantFailureText(message: string): CloudAgentAssistantFailu
   if (/\b(service unavailable|temporarily unavailable|overloaded|502|503|504)\b/.test(message)) {
     return 'provider_unavailable';
   }
+  // The v2 runtime reports a model stream frame it could not decode with one
+  // sentence: `Invalid <route> stream event`. It is the v2 equivalent of the
+  // v1 `AI_InvalidResponseDataError` name rule above: the runtime failed to
+  // decode the model response, so the cause is the model-serving path, not the
+  // request. The runtime's error-class name may prefix the sentence. The whole
+  // sentence is matched, not a fragment, so a message that merely quotes it
+  // keeps its own cause.
+  if (
+    /^(?:(?:ai|llm)\.error\.invalidprovideroutput: )?invalid [a-z0-9][a-z0-9._/-]{0,99} stream event\s*$/.test(
+      canonicalMessage
+    )
+  ) {
+    return 'provider_unavailable';
+  }
+  // Preserve the more specific authentication, rate limit and provider rules above.
+  if (catalogMessage) return 'model_catalog_unavailable';
   return 'unknown';
 }
 

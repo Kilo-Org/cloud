@@ -1,4 +1,6 @@
-import { type PushData } from './push-data';
+import { isAppVersionAtLeast } from '@kilocode/app-shared/app-version';
+
+import { classifyCloudAgentSessionPush, type PushData } from './push-data';
 
 /**
  * Android notification channels. Each push is routed to exactly one channel
@@ -11,7 +13,6 @@ export const ANDROID_NOTIFICATION_CHANNELS = [
   { id: 'needs-input', name: 'Needs input', importance: 'high', bypassDnd: true },
   { id: 'agent-progress', name: 'Agent progress', importance: 'default', bypassDnd: false },
   { id: 'agent-briefing', name: 'Agent brief', importance: 'default', bypassDnd: false },
-  { id: 'kiloclaw', name: 'KiloClaw activity', importance: 'default', bypassDnd: false },
   { id: 'balance', name: 'Balance alerts', importance: 'default', bypassDnd: false },
   { id: 'security', name: 'Security findings', importance: 'high', bypassDnd: false },
   // Importance is immutable after channel creation. A new ID replaces the
@@ -39,72 +40,77 @@ export type AndroidNotificationChannelId = (typeof ANDROID_NOTIFICATION_CHANNELS
 export const LEGACY_AGENT_ANDROID_CHANNEL_ID = 'agent';
 
 /**
- * The first mobile version that creates both split agent channels. `app_version`
- * on a push token is the build that created that device's channels, so a lower
- * version only has `LEGACY_AGENT_ANDROID_CHANNEL_ID`.
+ * The channel every Android build before the agent-channel split addressed the
+ * glanceable active-agents pushes with. Not in `ANDROID_NOTIFICATION_CHANNELS`
+ * for the reason given on `LEGACY_AGENT_ANDROID_CHANNEL_ID`.
+ */
+export const LEGACY_ACTIVE_AGENTS_ANDROID_CHANNEL_ID = 'active-agents';
+
+/**
+ * The channel `androidChannelIdForPushDataToAppVersion` falls back to for an
+ * agent briefing when the token's client predates `agent-briefing`. The id
+ * itself is current — every split build creates `agent-progress` (see
+ * `AGENT_CHANNEL_SPLIT_APP_VERSION`) — so this is not legacy vocabulary: it
+ * names the fallback role the resolver gives the channel, the one place a
+ * briefing goes to a channel the version gate, not the payload, chose.
  *
- * This must stay the version in `apps/mobile/app.config.ts` — the build this
- * branch ships. It cannot be a version that already reached users without the
- * split: `1.0.11` was released before the split channels existed, so a token
- * recorded there has no `needs-input`/`agent-progress` channel and Android 8+
- * would drop the push. Only the build configured here creates both channels, so
- * only that build and later may be addressed with them.
+ * The fallback is version-gated like any other channel, so it reaches only the
+ * tokens that already create it: `1.0.12` through `1.0.15`. A token older than
+ * the split gets no channel id at all — `agent-progress` does not exist on that
+ * build either — and the caller omits `channelId`, so Android posts to the
+ * app's default channel.
+ */
+export const BRIEFING_FALLBACK_CHANNEL_ID: AndroidNotificationChannelId = 'agent-progress';
+
+/**
+ * The first mobile build that creates both split agent channels. `app_version`
+ * on a push token is the build that created that device's channels, so a lower
+ * version has only `LEGACY_AGENT_ANDROID_CHANNEL_ID`: `1.0.11` was released
+ * before the split, so a token recorded there has no `needs-input`/
+ * `agent-progress` channel and Android 8+ would drop a push addressed to it.
  */
 export const AGENT_CHANNEL_SPLIT_APP_VERSION = '1.0.12';
 
-/** Both channel resolvers gate on the same first split-channel release. */
-export const ANDROID_AGENT_KIND_CHANNELS_MIN_APP_VERSION = AGENT_CHANNEL_SPLIT_APP_VERSION;
-
 /**
  * The first mobile version whose every build creates `agent-briefing`. Builds of
- * `1.0.15` shipped without it, so a lower version keeps the brief on
- * `agent-progress` (see `androidChannelIdForPushDataToAppVersion`).
+ * `1.0.15` shipped without it, so a version from `1.0.12` through `1.0.15`
+ * keeps the brief on `agent-progress` (see
+ * `androidChannelIdForPushDataToAppVersion`). The split channels start at
+ * `AGENT_CHANNEL_SPLIT_APP_VERSION`, so a pre-split token is below both gates:
+ * it also has no `agent-progress`, gets no channel id, and the push lands on the
+ * app's default channel.
  */
 export const AGENT_BRIEFING_CHANNEL_APP_VERSION = '1.0.16';
 
-/** Channels that only a build at or above the given version creates. */
-const ANDROID_CHANNEL_MIN_APP_VERSIONS: Partial<Record<AndroidNotificationChannelId, string>> = {
-  'needs-input': ANDROID_AGENT_KIND_CHANNELS_MIN_APP_VERSION,
-  'agent-progress': ANDROID_AGENT_KIND_CHANNELS_MIN_APP_VERSION,
+/**
+ * The first mobile version whose every build creates
+ * `followed-sessions-lock-screen`. Builds of `1.0.14` shipped both without it
+ * (release tags from before the channel existed) and with it, so a lower
+ * version must not be addressed with the id (see
+ * `androidChannelIdForPushDataToAppVersion`).
+ */
+export const FOLLOWED_SESSIONS_LOCK_SCREEN_APP_VERSION = '1.0.15';
+
+/**
+ * The minimum app version that creates each channel, or `undefined` when every
+ * build creates it. Total over the channel ids, so a channel added to
+ * `ANDROID_NOTIFICATION_CHANNELS` fails typecheck here until this map
+ * classifies it.
+ */
+const ANDROID_CHANNEL_MIN_APP_VERSIONS: Record<AndroidNotificationChannelId, string | undefined> = {
+  'needs-input': AGENT_CHANNEL_SPLIT_APP_VERSION,
+  'agent-progress': AGENT_CHANNEL_SPLIT_APP_VERSION,
   'agent-briefing': AGENT_BRIEFING_CHANNEL_APP_VERSION,
+  balance: undefined,
+  security: undefined,
+  'followed-sessions-lock-screen': FOLLOWED_SESSIONS_LOCK_SCREEN_APP_VERSION,
 };
-
-/**
- * Compare dotted-numeric versions (`1.10.0` > `1.9.9`, missing segments count
- * as zero). A version the server cannot parse sorts below every release, so a
- * client that cannot prove its age never receives a channel id it may not have
- * created.
- */
-export function comparePushAppVersions(a: string, b: string): number {
-  const left = a.split('.').map(segment => Number.parseInt(segment, 10) || 0);
-  const right = b.split('.').map(segment => Number.parseInt(segment, 10) || 0);
-  const length = Math.max(left.length, right.length);
-  for (let index = 0; index < length; index += 1) {
-    const delta = (left[index] ?? 0) - (right[index] ?? 0);
-    if (delta !== 0) {
-      return delta < 0 ? -1 : 1;
-    }
-  }
-  return 0;
-}
-
-/**
- * True when `current` is at or above `min`. An unknown version never clears the
- * gate, so a token without a recorded version is treated as an older build.
- */
-export function isPushAppVersionAtLeast(current: string | null | undefined, min: string): boolean {
-  if (!current) {
-    return false;
-  }
-  return comparePushAppVersions(current, min) >= 0;
-}
 
 /** A channel a server push may address, including pre-split channel ids. */
 export type AndroidPushChannelId =
   | AndroidNotificationChannelId
   | typeof LEGACY_AGENT_ANDROID_CHANNEL_ID
-  | 'chat'
-  | 'active-agents';
+  | typeof LEGACY_ACTIVE_AGENTS_ANDROID_CHANNEL_ID;
 
 /**
  * Resolve the channel a *server push* addresses for a token registered by
@@ -124,14 +130,34 @@ export function androidChannelIdForPushDataToAppVersion(
   switch (data.type) {
     case 'cloud_agent_session':
       return LEGACY_AGENT_ANDROID_CHANNEL_ID;
-    case 'chat.message':
-      return 'chat';
     case 'active_agents_glanceable':
-      return 'active-agents';
+      return LEGACY_ACTIVE_AGENTS_ANDROID_CHANNEL_ID;
     case 'agent_briefing':
-      return androidChannelIdForRegisteredClient('agent-progress', appVersion);
-    default:
+      return androidChannelIdForRegisteredClient(BRIEFING_FALLBACK_CHANNEL_ID, appVersion);
+    case 'session_live_update':
+      // Only some `1.0.14` builds created `followed-sessions-lock-screen` (see
+      // `FOLLOWED_SESSIONS_LOCK_SCREEN_APP_VERSION`), so a lower version cannot
+      // be addressed with it, and no legacy id exists under another name to
+      // redirect to. The push is data-only: the caller omits `channelId` and the
+      // client draws its own card.
       return undefined;
+    // Unreachable by construction, and named only so the switch stays total: a
+    // null app version already returned at the guard above, and each of these
+    // variants carries a channel no build gates by version, so the
+    // registered-client lookup returned it. A variant added here without an arm
+    // would instead fall into the exhaustiveness guard below.
+    case 'low_balance':
+    case 'spend_alert':
+    case 'security_finding':
+    case 'security_lifecycle':
+    case 'account_security':
+      return undefined;
+    default: {
+      // Exhaustiveness: a new push variant must be classified above, so one
+      // that only a version-gated channel accepts cannot silently lose it.
+      const _exhaustive: never = data;
+      return _exhaustive;
+    }
   }
 }
 
@@ -152,7 +178,7 @@ export function androidChannelIdForRegisteredClient(
   if (minAppVersion === undefined) {
     return channelId;
   }
-  return isPushAppVersionAtLeast(appVersion, minAppVersion) ? channelId : undefined;
+  return isAppVersionAtLeast(appVersion, minAppVersion) ? channelId : undefined;
 }
 
 /**
@@ -168,22 +194,20 @@ export type AgentNotificationKind = (typeof AGENT_NOTIFICATION_KINDS)[number];
 
 type AgentPushData = Extract<
   PushData,
-  { type: 'cloud_agent_session' | 'chat.message' | 'active_agents_glanceable' }
+  { type: 'cloud_agent_session' | 'active_agents_glanceable' }
 >;
 
 /** True for the push variants that are agent notifications and carry a kind. */
 function isAgentPushData(data: PushData): data is AgentPushData {
-  return (
-    data.type === 'cloud_agent_session' ||
-    data.type === 'chat.message' ||
-    data.type === 'active_agents_glanceable'
-  );
+  return data.type === 'cloud_agent_session' || data.type === 'active_agents_glanceable';
 }
 
 /**
  * The single needs-input rule for the counts the glanceable snapshot carries.
  * The push route and the local Android card both read it, so a snapshot with
- * work waiting on the user maps to the same kind in both places.
+ * work waiting on the user maps to the same kind in both places. The aggregate
+ * Live Activity card's relevance band reads it too, so the Lock Screen order
+ * cannot disagree with the kind.
  */
 export function agentNotificationKindForGlanceableSnapshot(snapshot: {
   needsInput: number;
@@ -195,12 +219,9 @@ export function agentNotificationKindForGlanceableSnapshot(snapshot: {
 function agentKindForAgentPush(data: AgentPushData): AgentNotificationKind {
   switch (data.type) {
     case 'cloud_agent_session':
-      // The schema default is 'status', applied at the producer's enforcement
-      // read site; an omitted category is a status update, not a question.
-      return data.category === 'attention' ? 'needs-input' : 'progress';
-    case 'chat.message':
-      // A reply in the user's conversation is what the user answers.
-      return 'needs-input';
+      // An omitted category is a status update, not a question: the shared
+      // classifier applies the schema default.
+      return classifyCloudAgentSessionPush(data) === 'attention' ? 'needs-input' : 'progress';
     case 'active_agents_glanceable':
       return agentNotificationKindForGlanceableSnapshot(data);
     default: {
@@ -211,16 +232,25 @@ function agentKindForAgentPush(data: AgentPushData): AgentNotificationKind {
   }
 }
 
-/** The named kind of a push, or null when it is not an agent notification. */
 export function agentNotificationKindForPushData(data: PushData): AgentNotificationKind | null {
   return isAgentPushData(data) ? agentKindForAgentPush(data) : null;
 }
 
-/** The Android channel that carries a kind. */
+/** The Android channel that carries each kind. Total, so a new kind fails typecheck. */
+const AGENT_KIND_CHANNEL: Record<AgentNotificationKind, AndroidNotificationChannelId> = {
+  'needs-input': 'needs-input',
+  progress: 'agent-progress',
+};
+
+/** The reverse of `AGENT_KIND_CHANNEL`: the kind each agent channel carries. */
+const AGENT_CHANNEL_KIND: ReadonlyMap<string, AgentNotificationKind> = new Map(
+  AGENT_NOTIFICATION_KINDS.map(kind => [AGENT_KIND_CHANNEL[kind], kind] as const)
+);
+
 export function androidChannelIdForAgentKind(
   kind: AgentNotificationKind
 ): AndroidNotificationChannelId {
-  return kind === 'needs-input' ? 'needs-input' : 'agent-progress';
+  return AGENT_KIND_CHANNEL[kind];
 }
 
 /**
@@ -233,14 +263,10 @@ export function androidChannelIdForAgentKind(
 export function agentNotificationKindForAndroidChannelId(
   channelId: string | null | undefined
 ): AgentNotificationKind | null {
-  switch (channelId) {
-    case 'needs-input':
-      return 'needs-input';
-    case 'agent-progress':
-      return 'progress';
-    default:
-      return null;
+  if (channelId == null) {
+    return null;
   }
+  return AGENT_CHANNEL_KIND.get(channelId) ?? null;
 }
 
 /**
@@ -272,20 +298,65 @@ export function iosMutableContentForPushData(data: PushData): boolean {
   return agentNotificationKindForPushData(data) === 'progress';
 }
 
+/**
+ * Relevance per spec "Presentation order": iOS shows the highest score in the
+ * Dynamic Island and orders the Lock Screen by it. Both producers use this.
+ */
+export const LIVE_ACTIVITY_RELEVANCE = {
+  sessionNeedsInput: 100,
+  aggregateNeedsInput: 80,
+  sessionActive: 60,
+  aggregate: 40,
+  sessionIdle: 20,
+} as const;
+
+/**
+ * The smallest positive gap between adjacent values of a relevance band
+ * table; throws when the values cannot space two bands apart (fewer than two
+ * distinct values). A bands-less tie-break would make every recency score
+ * non-finite and serialize an absent `relevance-score` in its place, so a
+ * degenerate table fails loudly rather than silently degrading every score.
+ */
+export function liveActivityBandStep(bands: readonly number[]): number {
+  const sorted = [...bands].sort((a, b) => a - b);
+  let smallest = Number.POSITIVE_INFINITY;
+  for (let index = 1; index < sorted.length; index += 1) {
+    // Both operands exist by the loop bounds; the fallbacks only satisfy the
+    // index checker and are guarded below by the positive-gap test.
+    const gap = (sorted[index] ?? 0) - (sorted[index - 1] ?? 0);
+    if (gap > 0 && gap < smallest) smallest = gap;
+  }
+  if (!Number.isFinite(smallest)) {
+    throw new Error(
+      'LIVE_ACTIVITY_RELEVANCE bands must have at least two distinct values to derive the tie-break limit'
+    );
+  }
+  return smallest;
+}
+
+/**
+ * The bound of the recency tie-break term (`recencyTerm` in
+ * `session-live-activity.ts`), one below the band step: a tie-break that
+ * stays under the smallest gap can never promote a score into the next band.
+ * Derive the tie-break from the band table, never hardcode 19.
+ */
+export const LIVE_ACTIVITY_TIE_BREAK_LIMIT =
+  liveActivityBandStep(Object.values(LIVE_ACTIVITY_RELEVANCE)) - 1;
+
 /** Map a push payload to the Android channel that should carry it. */
 export function androidChannelIdForPushData(data: PushData): AndroidNotificationChannelId {
   if (isAgentPushData(data)) {
     return androidChannelIdForAgentKind(agentKindForAgentPush(data));
   }
   switch (data.type) {
-    case 'instance-lifecycle':
-    case 'scheduled-action':
-      return 'kiloclaw';
     case 'low_balance':
     case 'spend_alert':
       return 'balance';
+    // Every installed build created the `security` channel, so an
+    // account-security notice never falls back to the default channel.
     case 'security_finding':
     case 'security_lifecycle':
+    case 'account_security':
       return 'security';
     case 'agent_briefing':
       return 'agent-briefing';

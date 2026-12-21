@@ -10,9 +10,14 @@
  * closed — through `runNeedsInputInteraction` (the same mobile session manager
  * the in-app blocking card drives), and this module replaces the acted-on
  * notification with the result: the confirmation, the retryable failure with
- * the actions kept, or the unavailable body with no buttons. Only the
- * retryable failure keeps the raise's time-sensitive break-through — the
- * user's own action has been taken, so its confirmation stays quiet.
+ * the actions kept, the empty-answer body with the actions kept, or the
+ * unavailable body with no buttons. Only the retryable failure keeps the
+ * raise's time-sensitive break-through — the user's own action has been taken,
+ * so its confirmation stays quiet. Every result is posted with `sound: false`
+ * for the same reason: Android replays the attention channel's sound on every
+ * notify of an existing notification, and a reply result is posted under the
+ * acted-on identifier while an approve result replaces an app-owned
+ * notification, so both are exactly that in-place notify.
  */
 
 import { z } from 'zod';
@@ -21,35 +26,34 @@ import * as Notifications from 'expo-notifications';
 
 import {
   androidChannelIdForPushData,
-  genericPushContentForPushData,
+  ANSWER_DRAFT_MAX_LENGTH,
   NEEDS_INPUT_ACTION_IDS,
   type NeedsInputActionId,
   needsInputCategoryDescriptors,
   type PushData,
   pushDataSchema,
 } from '@kilocode/notifications';
+import { genericPushContentForPushData } from '@kilocode/notifications/i18n';
 
 import * as Sentry from '@sentry/react-native';
 
 import { getLanguageSnapshot, i18n } from '@/i18n';
-import { WEB_BASE_URL } from '@/lib/config';
+import { hasVisibleComposerText } from '@/lib/composer-text';
+import { rememberNeedsInputReplyDraft } from '@/lib/needs-input-reply-draft';
 
-import { openClawNotificationWebUrl } from './claw-notification';
 import { type PendingDeepLinkOptions, setPendingDeepLink } from './deep-link-launch';
 import {
   type NeedsInputAction,
   type NeedsInputActionOutcome,
 } from './notification-action-interaction';
-import {
-  notificationDestinationForData,
-  notificationPathForData,
-  prPathForData,
-} from './notification-path';
+import { notificationPathForData, prPathForData } from './notification-path';
 import {
   clearPostedNeedsInputNotification,
+  markNeedsInputReplyResult,
   notificationIdentifierForSession,
-  type NotificationPreviews,
-} from './needs-input-notification';
+} from './needs-input-presentation';
+import { type NotificationPreviews } from './needs-input-notification';
+import { finishHandlingNotificationResponse } from './notification-response-completion';
 
 /** Register one category per (raise kind × hasPr) descriptor. */
 export async function registerNeedsInputCategories(): Promise<void> {
@@ -139,6 +143,11 @@ export type NeedsInputActionDeps = {
    * which was produced under the choice at that moment.
    */
   readPreviews?: () => NotificationPreviews | undefined;
+  /**
+   * Defaults to the native report that ends the response on iOS (see
+   * `notification-response-completion.ts`); called once the dispatch settles.
+   */
+  finishHandlingResponse?: (key: string) => void;
 };
 
 /** The shape of the s4 entry point, kept as an annotation on the lazy load. */
@@ -194,10 +203,12 @@ const headlessStringDataSchema = z.string();
  * the JS response listener and the registered background task
  * (ExpoHandlingDelegate.handleNotificationResponse), so one tap can arrive
  * twice. Concurrent dispatches of one response share the first one — an action
- * answers once, and a body tap opens its destination once; once it settles, a
- * later tap — on the replaced result notification — is answered again, except
- * that a KiloClaw page already opened for that response identity is not opened
- * a second time by a late second delivery of the same tap.
+ * answers once, and a body tap stashes its destination once; once it settles, a
+ * later tap — on the replaced result notification — is answered again.
+ *
+ * When the shared dispatch settles, with a result or an error, the response is
+ * reported finished: iOS keeps the app running for a background action only
+ * until then.
  */
 // eslint-disable-next-line promise-function-async -- passthrough dispatch: one interaction per tap shares an in-flight promise
 export function handleNeedsInputNotificationResponse(
@@ -209,17 +220,17 @@ export function handleNeedsInputNotificationResponse(
   if (inFlight) {
     return inFlight;
   }
-  const dispatch = trackDispatch(key, dispatchNeedsInputResponse(response, deps));
+  const dispatch = trackDispatch(
+    key,
+    dispatchNeedsInputResponse(response, deps),
+    deps.finishHandlingResponse ?? finishHandlingNotificationResponse
+  );
   inFlightDispatches.set(key, dispatch);
   return dispatch;
 }
 
-// One dispatch per tap: the in-flight dispatch for each OS response, keyed by
-// its notification identifier and action. A body tap is deduped like an action
-// button, because Expo delivers a warm-background tap to both the JS listener
-// and the registered background task — and the tap's side effect is a browser
-// open, which must happen once. Entries are removed on settle so a retry tap on
-// the replaced notification runs again.
+// One in-flight dispatch per OS response, keyed by its notification identifier
+// and action; removed on settle so a retry tap runs again.
 const inFlightDispatches = new Map<string, Promise<boolean>>();
 
 /** The OS identity of a response: its notification identifier and action id. */
@@ -227,61 +238,21 @@ function responseDispatchKey(response: Notifications.NotificationResponse): stri
   return `${response.notification.request.identifier}:${response.actionIdentifier}`;
 }
 
-/** Forget the in-flight dispatch once it settles, without disturbing its result. */
-async function trackDispatch(key: string, dispatch: Promise<boolean>): Promise<boolean> {
-  try {
-    const result = await dispatch;
-    inFlightDispatches.delete(key);
-    return result;
-  } catch (error) {
-    inFlightDispatches.delete(key);
-    throw error;
-  }
-}
-
-// How long a response identity is remembered as having opened its page. Expo
-// can deliver one body tap as two responses that are not concurrent — the JS
-// listener first, then the registered background task once the first dispatch
-// settled — and both deliveries land within seconds of each other. The window
-// covers that race and nothing longer, so a person tapping the same,
-// still-present notification again a while later opens the page again.
-const OPENED_EXTERNAL_TTL_MS = 10 * 1000;
-
-// Oldest-first, so a full memory drops the least recently opened page.
-const OPENED_EXTERNAL_MEMORY_SIZE = 32;
-
-/** When each response identity last opened its external page. */
-const openedExternalPages = new Map<string, number>();
-
 /**
- * True when this dispatch is the first for the response's identity, false when
- * the same tap already opened its page. Expired entries are pruned on the way
- * in, and the memory stays bounded so a long session cannot grow it.
+ * Forget the in-flight dispatch once it settles, without disturbing its result,
+ * and report the response finished.
  */
-function claimExternalOpen(key: string, now: number): boolean {
-  for (const [seen, openedAt] of openedExternalPages) {
-    if (now - openedAt <= OPENED_EXTERNAL_TTL_MS) {
-      // Insertion order runs oldest first: every later entry is newer.
-      break;
-    }
-    openedExternalPages.delete(seen);
+async function trackDispatch(
+  key: string,
+  dispatch: Promise<boolean>,
+  finishHandlingResponse: (key: string) => void
+): Promise<boolean> {
+  try {
+    return await dispatch;
+  } finally {
+    inFlightDispatches.delete(key);
+    finishHandlingResponse(key);
   }
-  if (openedExternalPages.has(key)) {
-    return false;
-  }
-  openedExternalPages.set(key, now);
-  if (openedExternalPages.size > OPENED_EXTERNAL_MEMORY_SIZE) {
-    const oldest = openedExternalPages.keys().next().value;
-    if (oldest !== undefined) {
-      openedExternalPages.delete(oldest);
-    }
-  }
-  return true;
-}
-
-/** Clear the opened-page memory between tests; it is process-wide state. */
-export function _resetOpenedExternalPagesForTests(): void {
-  openedExternalPages.clear();
 }
 
 async function dispatchNeedsInputResponse(
@@ -317,6 +288,7 @@ async function dispatchNeedsInputResponse(
         await dismissResponseNotification(response);
         return true;
       }
+      restoreReplyDraftFromData(data);
       // An unparseable PR URL falls back to the session route: the user still
       // lands on the raise instead of nowhere.
       setPendingDeepLink(
@@ -331,6 +303,7 @@ async function dispatchNeedsInputResponse(
         await dismissResponseNotification(response);
         return true;
       }
+      restoreReplyDraftFromData(data);
       setPendingDeepLink(
         notificationPathForData(data),
         'notification',
@@ -343,30 +316,20 @@ async function dispatchNeedsInputResponse(
     }
   }
 
-  // Any other identifier keeps the existing tap behaviour.
   if (data === null) {
     return false;
   }
-  const destination = notificationDestinationForData(data, WEB_BASE_URL);
-  if (destination === null) {
+  const href = notificationPathForData(data);
+  if (href === null) {
     return false;
   }
   Notifications.clearLastNotificationResponse();
-  if (destination.kind === 'external') {
-    // A KiloClaw push has no mobile screen: its tap opens the web page in the
-    // in-app browser, with the retry affordance a failed open offers. One tap
-    // can arrive twice, and a second delivery lands after the in-flight map
-    // has forgotten the first, so the page is claimed by response identity.
-    if (claimExternalOpen(responseDispatchKey(response), Date.now())) {
-      void openClawNotificationWebUrl(destination.url);
-    }
-    return false;
-  }
+  restoreReplyDraftFromData(data);
   // Always stash: the gated consumer in `_layout.tsx` owns every navigation.
   // `router.navigate` queues rather than throws when the router is unmounted,
   // so a tap while at the consent/force-update/login gate would navigate past
   // the gate and be dropped by the root redirect.
-  setPendingDeepLink(destination.href, 'notification', pendingDeepLinkOptionsForData(data));
+  setPendingDeepLink(href, 'notification', pendingDeepLinkOptionsForData(data));
   return false;
 }
 
@@ -437,14 +400,46 @@ export function pendingDeepLinkOptionsForData(data: PushData): PendingDeepLinkOp
   return { organizationId: data.organizationId ?? null, sessionBound: true };
 }
 
-async function dismissResponseNotification(
-  response: Notifications.NotificationResponse
-): Promise<void> {
+/**
+ * Hand the answer an undelivered reply parked in the result's payload to the
+ * session's composer, so the tap opens the raise with the person's text
+ * already typed instead of losing it. Only a retryable reply carries a draft;
+ * every other result has none, and the tap changes nothing.
+ */
+export function restoreReplyDraftFromData(data: PushData): void {
+  if (data.type !== 'cloud_agent_session' || data.answerDraft === undefined) {
+    return;
+  }
+  rememberNeedsInputReplyDraft(data.cliSessionId, data.answerDraft);
+}
+
+/** Dismiss one notification, reporting a failure and never rejecting. */
+async function dismissNotificationContaining(identifier: string): Promise<void> {
   try {
-    await Notifications.dismissNotificationAsync(response.notification.request.identifier);
+    await Notifications.dismissNotificationAsync(identifier);
   } catch (error) {
     reportActionFailure('dismiss', error);
   }
+}
+
+/**
+ * Whether the OS still shows this notification. An unreadable tray counts as
+ * not shown, which keeps the other identifier: one duplicate is better than
+ * clearing the only carrier left.
+ */
+async function isStillPresented(identifier: string): Promise<boolean> {
+  try {
+    const presented = await Notifications.getPresentedNotificationsAsync();
+    return presented.some(notification => notification.request.identifier === identifier);
+  } catch {
+    return false;
+  }
+}
+
+async function dismissResponseNotification(
+  response: Notifications.NotificationResponse
+): Promise<void> {
+  await dismissNotificationContaining(response.notification.request.identifier);
 }
 
 type ResultPresentation = {
@@ -456,7 +451,8 @@ type ResultPresentation = {
   /**
    * The raise's Focus break-through, kept only while the result still needs
    * the user (the retryable failure). A confirmation of the user's own action
-   * (`ok` / `unavailable`) is ordinary progress and must not break through.
+   * (`ok` / `unavailable`) and a non-answer (`empty`) are ordinary progress and
+   * must not break through.
    */
   interruptionLevel: 'timeSensitive' | null;
 };
@@ -484,6 +480,16 @@ function resultPresentationFor(
         body: i18n.t('notifications.needsInputAction.unavailable'),
         categoryIdentifier: null,
         raiseCleared: true,
+        interruptionLevel: null,
+      };
+    }
+    case 'empty': {
+      return {
+        body: i18n.t('notifications.needsInputAction.empty'),
+        // The raise still waits for an answer, so the actions stay and the
+        // person can tap Reply again.
+        categoryIdentifier: originalCategoryIdentifier ?? null,
+        raiseCleared: false,
         interruptionLevel: null,
       };
     }
@@ -522,6 +528,39 @@ function resultTitleFor(args: {
   return args.actedOnTitle ?? i18n.t('notifications.category.agentAttentionTitle');
 }
 
+/**
+ * The payload the posted result carries.
+ *
+ * A reply that failed retryably keeps the text the person typed in the result's
+ * own payload, so a tap on that result hands the text back to the composer: the
+ * failure is the only outcome where the raise still waits for the answer, and
+ * the typed text would otherwise be lost with the tray row. The text stays out
+ * of the body — the result is visible wherever the raise was — and is capped at
+ * the length the push schema admits.
+ */
+function resumeAnswerDraft(
+  data: NeedsInputRaiseData,
+  args: { outcome: NeedsInputActionOutcome; action: NeedsInputAction; text: string | undefined }
+): NeedsInputRaiseData {
+  const { outcome, action, text } = args;
+  // The acted-on payload may already carry an earlier attempt's draft, because
+  // a retryable result is the notification the next tap reads. Only the failure
+  // of a reply that had text may carry one, so every other result drops the
+  // field instead of inheriting a stale answer.
+  const carried =
+    outcome === 'retryable' &&
+    action === 'reply' &&
+    text !== undefined &&
+    hasVisibleComposerText(text)
+      ? text.slice(0, ANSWER_DRAFT_MAX_LENGTH)
+      : undefined;
+  if (carried === undefined) {
+    const { answerDraft: _previousDraft, ...rest } = data;
+    return rest;
+  }
+  return { ...data, answerDraft: carried };
+}
+
 async function runAnswerAction(args: {
   response: Notifications.NotificationResponse;
   data: NeedsInputRaiseData;
@@ -557,19 +596,29 @@ async function runAnswerAction(args: {
     clearPostedNeedsInputNotification(data.cliSessionId);
   }
 
-  await replaceNotification({
-    resultIdentifier: notificationIdentifierForSession(data.cliSessionId),
-    originalIdentifier: response.notification.request.identifier,
+  const identities = resultIdentities(response, data);
+  const posted = await replaceNotification({
+    ...identities,
     title: resultTitleFor({
       previews: deps.readPreviews?.(),
       actedOnTitle: response.notification.request.content.title,
       data,
     }),
     body: presentation.body,
-    data,
+    data: resumeAnswerDraft(data, { outcome, action, text: response.userText }),
     categoryIdentifier: presentation.categoryIdentifier,
     interruptionLevel: presentation.interruptionLevel,
   });
+  if (
+    posted &&
+    identities.resultIdentifier !== notificationIdentifierForSession(data.cliSessionId)
+  ) {
+    // The result sits under a push's identifier, which the session's plan does
+    // not name: it is recorded so the plan retires it with the raise. A post
+    // that never landed leaves nothing to retire, and recording it there would
+    // make the plan dismiss the acted-on push the failure has to keep.
+    markNeedsInputReplyResult(data.cliSessionId, identities.resultIdentifier);
+  }
 
   if (presentation.raiseCleared) {
     // The raise is over for the user. The glanceable surfaces count the tray
@@ -590,34 +639,86 @@ async function refreshGlanceableAfterAnswer(deps: NeedsInputActionDeps): Promise
 }
 
 /**
- * Replace the acted-on notification with the action's result. The result is
- * posted under `notificationIdentifierForSession` — the identifier the next
- * sync's plan dismisses — and the notification the user actually acted on is
- * dismissed when it is a different one (a server push carries an OS-assigned
- * identifier), so one raise never ends with two notifications.
+ * Where the result goes, which notification it replaces, and which one must
+ * survive a failed post.
  *
- * `interruptionLevel` is outcome-derived: the retryable failure keeps the
- * raise's time-sensitive break-through because it still needs the user; the
- * `ok` / `unavailable` confirmations are quiet.
+ * The result is normally posted under `notificationIdentifierForSession` — the
+ * identifier the next sync's plan dismisses — and the notification the user
+ * acted on is dismissed when it is a different one (a server push carries an
+ * OS-assigned identifier).
+ *
+ * An inline Reply is the exception. Android keeps the replied notification on
+ * screen for the reply (`LIFETIME_EXTENDED_BY_DIRECT_REPLY`) and ignores a
+ * dismissal of it, so the raise would end with two notifications. Only a post
+ * under its own identifier ends that, so the result replaces it in place, and
+ * the session's identifier is the one dismissed. iOS removes a replied
+ * notification itself, and a post under its identifier is an ordinary post, so
+ * both platforms take the same path.
+ *
+ * `keptIdentifier` is the notification the user tapped. It is the only carrier
+ * of the outcome when the result post fails, so it is never dismissed — though
+ * it may already be gone on iOS, where the OS removes a replied notification
+ * itself, which is why a failed post weighs the other identifier against what
+ * the OS still presents. That other identifier may go, because in the
+ * inline-reply shape it is the app-owned session raise, and leaving it on
+ * screen duplicates the session.
+ */
+function resultIdentities(
+  response: Notifications.NotificationResponse,
+  data: NeedsInputRaiseData
+): { resultIdentifier: string; replacedIdentifier: string; keptIdentifier: string } {
+  const actedOn = response.notification.request.identifier;
+  const session = notificationIdentifierForSession(data.cliSessionId);
+  return response.userText === undefined
+    ? { resultIdentifier: session, replacedIdentifier: actedOn, keptIdentifier: actedOn }
+    : { resultIdentifier: actedOn, replacedIdentifier: session, keptIdentifier: actedOn };
+}
+
+/**
+ * Replace a notification with the action's result: post the result under
+ * `resultIdentifier`, and dismiss `replacedIdentifier` when it is a different
+ * one, so one raise never ends with two notifications.
+ *
+ * The dismissal of `replacedIdentifier` follows a post that landed. After a
+ * rejected post the acted-on notification (`keptIdentifier`) is always kept —
+ * with no result in existence it carries the outcome and, for a retryable
+ * result, the Approve/Reply actions the user retries with — and the other
+ * identifier is dismissed only while the acted-on one is still presented: iOS
+ * removes a replied notification itself, while Android keeps it, so there the
+ * acted-on push is the retry carrier and the app-owned session raise is the
+ * duplicate that goes.
+ *
+ * Resolves to whether the result post landed, so the caller records a reply
+ * result only for a notification that exists.
+ *
+ * The result is posted with `sound: false`. Android replays the attention
+ * channel's sound on every notify of a notification that already exists, and a
+ * reply result is posted under the acted-on identifier while an approve result
+ * replaces an app-owned notification — both are exactly that in-place notify,
+ * so a sound here would announce the user's own tap back to them. iOS replaces
+ * silently when the request carries no sound, which matches.
  */
 async function replaceNotification(args: {
   resultIdentifier: string;
-  originalIdentifier: string;
+  replacedIdentifier: string;
+  keptIdentifier: string;
   title: string;
   body: string;
   data: NeedsInputRaiseData;
   categoryIdentifier: string | null;
   interruptionLevel: 'timeSensitive' | null;
-}): Promise<void> {
+}): Promise<boolean> {
   const {
     resultIdentifier,
-    originalIdentifier,
+    replacedIdentifier,
+    keptIdentifier,
     title,
     body,
     data,
     categoryIdentifier,
     interruptionLevel,
   } = args;
+  let posted = false;
   try {
     await Notifications.scheduleNotificationAsync({
       identifier: resultIdentifier,
@@ -625,6 +726,7 @@ async function replaceNotification(args: {
         title,
         body,
         data,
+        sound: false,
         ...(categoryIdentifier === null ? {} : { categoryIdentifier }),
         ...(interruptionLevel === null ? {} : { interruptionLevel }),
       },
@@ -632,16 +734,30 @@ async function replaceNotification(args: {
       // routes to the shared attention channel, iOS reads it as a null trigger.
       trigger: { channelId: androidChannelIdForPushData(data) },
     });
+    posted = true;
   } catch (error) {
     reportActionFailure('publish', error);
   }
-  if (originalIdentifier !== resultIdentifier) {
-    try {
-      await Notifications.dismissNotificationAsync(originalIdentifier);
-    } catch (error) {
-      reportActionFailure('dismiss', error);
+  if (posted) {
+    if (replacedIdentifier !== resultIdentifier) {
+      await dismissNotificationContaining(replacedIdentifier);
     }
+    return true;
   }
+  // No result exists. The notification the user acted on carries the outcome and,
+  // for a retryable result, the Approve/Reply actions the user retries with, so a
+  // failed post never dismisses it. The other identifier is the app-owned session
+  // raise in the inline-reply shape; it goes too only while the OS confirms the
+  // acted-on notification is still on screen. iOS removes a replied notification
+  // itself, so there the session raise is the only carrier left and stays.
+  if (
+    replacedIdentifier !== resultIdentifier &&
+    replacedIdentifier !== keptIdentifier &&
+    (await isStillPresented(keptIdentifier))
+  ) {
+    await dismissNotificationContaining(replacedIdentifier);
+  }
+  return false;
 }
 
 function reportActionFailure(

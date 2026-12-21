@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { z } from 'zod';
 import { fileURLToPath } from 'node:url';
-import { assertGenerator, checkWatchdog } from './perf-identity.mjs';
+import { assertGenerator, checkWatchdog, credentialFreeEnvironment } from './perf-identity.mjs';
 import { finalizeClusterResult, populationMatches } from './perf-common.mjs';
 
 const safePath = z.string().regex(/^\/[a-zA-Z0-9_./-]+$/);
@@ -89,12 +89,7 @@ if (operatorManifest) {
   }
   checkWatchdog(operatorManifest, Date.now(), true);
 }
-const sshEnvironment = { ...process.env };
-delete sshEnvironment.SESSION_SYNC_LOADTEST_CF_TOKEN;
-delete sshEnvironment.CLOUDFLARE_API_TOKEN;
-delete sshEnvironment.SESSION_SYNC_LOADTEST_OPERATOR_TOKEN;
-delete sshEnvironment.CLOUDFLARE_API_KEY;
-delete sshEnvironment.CLOUDFLARE_EMAIL;
+const sshEnvironment = credentialFreeEnvironment();
 function ssh(node, args, collect = true) {
   const child = spawn(
     'ssh',

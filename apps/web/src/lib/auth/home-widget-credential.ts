@@ -1,20 +1,21 @@
 import 'server-only';
 
 import type { User } from '@kilocode/db/schema';
-import {
-  device_refresh_tokens,
-  device_sessions,
-  kilocode_users,
-  organization_memberships,
-  organizations,
-} from '@kilocode/db/schema';
+
+import { device_refresh_tokens, device_sessions, kilocode_users } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { loadEffectiveMembershipRows } from '@kilocode/web-shared/lib/organizations/effective-membership';
+import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
+import { kiloApiBearerFamily } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
+import { liveDeviceSessionCondition } from '@kilocode/db/device-session-condition';
 import { and, eq, gt, isNull } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { getResourceDelegationAuthority } from './resource-delegation';
+import { authenticateUtsHomeWidget, type HomeWidgetPrincipal } from './home-widget-uts-receiver';
+import { checkDomainSignInEligibility } from './email-signin-eligibility';
 
 export const HOME_WIDGET_AUDIENCE = 'kilo-home-widget';
 export const HOME_WIDGET_CREDENTIAL_SECONDS = 30 * 24 * 60 * 60;
@@ -24,7 +25,9 @@ const claimsSchema = z
     widgetUserId: z.string().min(1),
     apiTokenPepper: z.string().nullable(),
     organizationId: z.uuid().nullable(),
-    deviceSessionId: z.uuid().optional(),
+    // Every minted credential carries a device session: the issuer refuses an
+    // authority without one, so the verifier always rechecks that session.
+    deviceSessionId: z.uuid(),
     env: z.string(),
     tokenPurpose: z.literal('home-widget'),
     aud: z.literal(HOME_WIDGET_AUDIENCE),
@@ -33,7 +36,6 @@ const claimsSchema = z
   })
   .strict();
 type WidgetClaims = z.infer<typeof claimsSchema>;
-export type HomeWidgetPrincipal = { userId: string; organizationId: string | null };
 
 function unauthorized(): never {
   throw new TRPCError({
@@ -42,58 +44,95 @@ function unauthorized(): never {
   });
 }
 
+type WidgetPrincipalRow = Pick<
+  User,
+  'id' | 'blocked_at' | 'blocked_reason' | 'api_token_pepper' | 'google_user_email'
+>;
+
+async function loadWidgetPrincipal(
+  claims: Pick<WidgetClaims, 'widgetUserId' | 'deviceSessionId'>
+): Promise<WidgetPrincipalRow | undefined> {
+  // A user, live device session, and unconsumed refresh token are all required;
+  // inner joins collapse the three reads into one round trip and yield no row
+  // when any link is missing, revoked, consumed, or expired.
+  const [principal] = await db
+    .select({
+      id: kilocode_users.id,
+      blocked_at: kilocode_users.blocked_at,
+      blocked_reason: kilocode_users.blocked_reason,
+      api_token_pepper: kilocode_users.api_token_pepper,
+      google_user_email: kilocode_users.google_user_email,
+    })
+    .from(kilocode_users)
+    .innerJoin(
+      device_sessions,
+      liveDeviceSessionCondition({
+        deviceSessionId: claims.deviceSessionId,
+        userId: claims.widgetUserId,
+      })
+    )
+    .innerJoin(
+      device_refresh_tokens,
+      and(
+        eq(device_refresh_tokens.device_session_id, device_sessions.id),
+        isNull(device_refresh_tokens.consumed_at),
+        gt(device_refresh_tokens.expires_at, new Date().toISOString())
+      )
+    )
+    .where(eq(kilocode_users.id, claims.widgetUserId))
+    .limit(1);
+  return principal;
+}
+
+function assertActivePrincipal(
+  principal: WidgetPrincipalRow | undefined,
+  claims: Pick<WidgetClaims, 'apiTokenPepper'>
+): asserts principal is WidgetPrincipalRow {
+  if (
+    !principal ||
+    principal.blocked_at ||
+    principal.blocked_reason ||
+    principal.api_token_pepper !== claims.apiTokenPepper
+  ) {
+    unauthorized();
+  }
+}
+
 async function assertCurrentPrincipal(
   claims: Pick<
     WidgetClaims,
     'widgetUserId' | 'apiTokenPepper' | 'deviceSessionId' | 'organizationId'
   >
 ): Promise<void> {
-  const user = await db.query.kilocode_users.findFirst({
-    where: eq(kilocode_users.id, claims.widgetUserId),
-  });
-  if (
-    !user ||
-    user.blocked_at ||
-    user.blocked_reason ||
-    user.api_token_pepper !== claims.apiTokenPepper
-  ) {
-    unauthorized();
-  }
-  if (claims.deviceSessionId !== undefined) {
-    const session = await db.query.device_sessions.findFirst({
-      where: and(
-        eq(device_sessions.id, claims.deviceSessionId),
-        eq(device_sessions.kilo_user_id, user.id),
-        isNull(device_sessions.revoked_at)
-      ),
-    });
-    if (!session) unauthorized();
-    // Sessions have no expires_at. Their live, unconsumed refresh credential
-    // defines the device-auth lifetime; widgets never consume or rotate it.
-    const refresh = await db.query.device_refresh_tokens.findFirst({
-      where: and(
-        eq(device_refresh_tokens.device_session_id, session.id),
-        isNull(device_refresh_tokens.consumed_at),
-        gt(device_refresh_tokens.expires_at, new Date().toISOString())
-      ),
-    });
-    if (!refresh) unauthorized();
-  }
+  const principalPromise = loadWidgetPrincipal(claims);
   if (claims.organizationId !== null) {
-    const organization = await db.query.organizations.findFirst({
-      where: and(eq(organizations.id, claims.organizationId), isNull(organizations.deleted_at)),
-    });
-    const membership = await db.query.organization_memberships.findFirst({
-      where: and(
-        eq(organization_memberships.kilo_user_id, user.id),
-        eq(organization_memberships.organization_id, claims.organizationId)
-      ),
-    });
-    if (!organization || !membership) unauthorized();
+    // The same effective-membership rule the minting context and UTS use: a role inherited from
+    // a live parent organization reads here exactly as it read when the credential was minted.
+    // The principal lookup and both live policy reads are independent, so overlap them.
+    const [principal, memberships, policy] = await Promise.all([
+      principalPromise,
+      loadEffectiveMembershipRows(claims.widgetUserId, claims.organizationId),
+      // Widget receipt answers to the live organization SSO policy, not only
+      // the SSO method the credential was minted under.
+      resolveEffectiveOrganizationSsoPolicy(claims.organizationId),
+    ]);
+    assertActivePrincipal(principal, claims);
+    if (memberships.length === 0) unauthorized();
+    if (policy.status !== 'not_required') unauthorized();
+    return;
   }
+  const principal = await principalPromise;
+  assertActivePrincipal(principal, claims);
+  // A personal legacy credential carries no SSO provenance, so it answers
+  // to the account domain's live sign-in eligibility exactly as a device
+  // session renewal does: a domain that became SSO-required (or blocked)
+  // after minting refuses it.
+  const eligibility = await checkDomainSignInEligibility(principal.google_user_email, {
+    knownExistingUser: { google_user_email: principal.google_user_email },
+  });
+  if (!eligibility.ok) unauthorized();
 }
 
-/** Only native device sessions receive this long-lived read credential; each read rechecks that session. */
 export async function issueHomeWidgetCredential(
   user: User,
   organizationId: string | null,
@@ -114,23 +153,30 @@ export async function issueHomeWidgetCredential(
   }
   const now = Math.floor(Date.now() / 1000);
   if (authority.expiresAt !== undefined && authority.expiresAt <= now) unauthorized();
+  // The widget never outlives the shorter source authority: a copied
+  // short-lived access credential cannot extend read authority to 30 days.
+  const widgetExpiresAt =
+    authority.expiresAt !== undefined
+      ? Math.min(now + HOME_WIDGET_CREDENTIAL_SECONDS, authority.expiresAt)
+      : now + HOME_WIDGET_CREDENTIAL_SECONDS;
+  if (widgetExpiresAt <= now) unauthorized();
   const claims = {
     widgetUserId: authority.user.id,
     apiTokenPepper: authority.user.api_token_pepper,
     organizationId,
-    ...(authority.deviceSessionId === undefined
-      ? {}
-      : { deviceSessionId: authority.deviceSessionId }),
+    deviceSessionId: authority.deviceSessionId,
     env: process.env.NODE_ENV,
     tokenPurpose: 'home-widget' as const,
     aud: HOME_WIDGET_AUDIENCE,
     iat: now,
-    exp: now + HOME_WIDGET_CREDENTIAL_SECONDS,
+    exp: widgetExpiresAt,
   };
   const validated = claimsSchema.parse(claims);
   await assertCurrentPrincipal(validated);
   return {
-    token: jwt.sign(validated, NEXTAUTH_SECRET, { algorithm: 'HS256' }),
+    token: jwt.sign(validated, await readNextAuthSecret(), {
+      algorithm: 'HS256',
+    }),
     expiresAt: validated.exp * 1000,
   };
 }
@@ -139,12 +185,29 @@ export async function issueHomeWidgetCredential(
 export async function authenticateHomeWidget(
   requestHeaders: Headers
 ): Promise<HomeWidgetPrincipal> {
-  const bearer = requestHeaders.get('authorization')?.match(/^Bearer (\S+)$/i)?.[1];
-  if (!bearer) unauthorized();
+  const authorization = requestHeaders.get('authorization');
+  const bearer = authorization?.match(/^Bearer (\S+)$/i)?.[1];
+  if (!authorization || !bearer) unauthorized();
+  if (kiloApiBearerFamily(bearer) === 'uts') {
+    const principal = await authenticateUtsHomeWidget(authorization, bearer);
+    if (principal !== null) return principal;
+    unauthorized();
+  }
+  let secret: string;
+  try {
+    secret = await readNextAuthSecret();
+  } catch {
+    // A secret-provider or configuration outage says nothing about the credential: answer it as
+    // retryable so the client keeps its otherwise valid widget credential.
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Widget credential verification is temporarily unavailable',
+    });
+  }
   let claims: WidgetClaims;
   try {
     claims = claimsSchema.parse(
-      jwt.verify(bearer, NEXTAUTH_SECRET, {
+      jwt.verify(bearer, secret, {
         algorithms: ['HS256'],
         audience: HOME_WIDGET_AUDIENCE,
       })
@@ -163,5 +226,11 @@ export async function authenticateHomeWidget(
     unauthorized();
   }
   await assertCurrentPrincipal(claims);
-  return { userId: claims.widgetUserId, organizationId: claims.organizationId };
+  return {
+    userId: claims.widgetUserId,
+    organizationId: claims.organizationId,
+    grantId: null,
+    grantRevision: null,
+    grantExpiresAt: null,
+  };
 }

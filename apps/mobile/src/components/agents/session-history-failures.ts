@@ -7,43 +7,90 @@
  * without importing the tRPC client.
  */
 
+import {
+  type SessionSnapshotFailureKind,
+  sessionSnapshotFailureMessage,
+} from '@kilocode/cloud-agent-sdk/snapshot-page';
+
 import { TELEMETRY_DESCRIPTION_KEY, type TelemetryDescription } from '@/lib/telemetry/error-sink';
+
+/** One typed worker failure of the paged transcript read. */
+export type SessionHistoryFailureKind = SessionSnapshotFailureKind;
+
+/**
+ * tRPC-style code per failure kind. Keyed by the SDK's failure union so adding
+ * a kind there fails the type check here instead of drifting silently.
+ */
+const HISTORY_FAILURE_CODES = {
+  retryable_failure: 'INTERNAL_SERVER_ERROR',
+  too_large: 'UNPROCESSABLE_CONTENT',
+  invalid_data: 'UNPROCESSABLE_CONTENT',
+} as const satisfies Record<SessionSnapshotFailureKind, string>;
+
+type HistoryFailure<K extends SessionSnapshotFailureKind> = {
+  kind: K;
+  message: string;
+  code: (typeof HISTORY_FAILURE_CODES)[K];
+};
+
+function historyFailure<K extends SessionSnapshotFailureKind>(kind: K): HistoryFailure<K> {
+  return {
+    kind,
+    message: sessionSnapshotFailureMessage(kind).message,
+    code: HISTORY_FAILURE_CODES[kind],
+  };
+}
 
 /**
  * Message and tRPC-style code for a typed worker failure of the paged read.
  * One source for the preview's error state and the manager's snapshot replay:
- * `retryable_failure` stays retryable, the terminal kinds do not.
+ * `retryable_failure` stays retryable, the terminal kinds do not. Messages
+ * come from the SDK's canonical failure descriptions.
  */
 export const SESSION_HISTORY_FAILURES = {
-  retryable_failure: {
-    kind: 'retryable_failure',
-    message: 'Session history temporarily unavailable',
-    code: 'INTERNAL_SERVER_ERROR',
-  },
-  too_large: {
-    kind: 'too_large',
-    message: 'Session history too large to load',
-    code: 'UNPROCESSABLE_CONTENT',
-  },
-  invalid_data: {
-    kind: 'invalid_data',
-    message: 'Session history is unavailable',
-    code: 'UNPROCESSABLE_CONTENT',
-  },
-} as const;
-
-/** One typed worker failure of the paged transcript read. */
-export type SessionHistoryFailureKind = keyof typeof SESSION_HISTORY_FAILURES;
+  retryable_failure: historyFailure('retryable_failure'),
+  too_large: historyFailure('too_large'),
+  invalid_data: historyFailure('invalid_data'),
+} as const satisfies { [K in SessionSnapshotFailureKind]: HistoryFailure<K> };
 
 /**
- * The failures a retry cannot recover: the stored page is oversize or
- * unreadable, so the same read answers the same way every time. A retryable
- * failure is absent by design — offering Retry for it is correct.
+ * The reader copy key for each kind a retry cannot recover, keyed by the kind
+ * so a kind added later fails the type check here instead of borrowing the
+ * unreadable-data line.
  */
-export const TERMINAL_SESSION_HISTORY_FAILURE_MESSAGES: readonly string[] = [
-  SESSION_HISTORY_FAILURES.too_large.message,
-  SESSION_HISTORY_FAILURES.invalid_data.message,
-];
+const TERMINAL_HISTORY_COPY_KEY = {
+  too_large: 'agentChat.session.historyTooLarge',
+  invalid_data: 'agentChat.session.historyUnavailable',
+} as const satisfies Record<Exclude<SessionSnapshotFailureKind, 'retryable_failure'>, string>;
+
+/** A kind a retry cannot recover. */
+type TerminalSessionHistoryFailureKind = keyof typeof TERMINAL_HISTORY_COPY_KEY;
+
+/**
+ * The reader copy key for a failure kind, so the terminal state names the
+ * failure from its type instead of matching the wire's English message. The
+ * English `message` stays the wire identity of the row itself.
+ */
+function sessionHistoryFailureCopyKey(
+  kind: TerminalSessionHistoryFailureKind
+): (typeof TERMINAL_HISTORY_COPY_KEY)[TerminalSessionHistoryFailureKind] {
+  return TERMINAL_HISTORY_COPY_KEY[kind];
+}
+
+/**
+ * The reader's copy and retryability for a typed transcript-read failure. The
+ * retryable kind names this app's own temporary outage and keeps its Retry;
+ * a terminal kind names a stored page a retry re-reads unchanged. The raw
+ * string stays in `detail` for Copy.
+ */
+export function sessionHistoryFailureCopy(kind: SessionHistoryFailureKind): {
+  copyKey: string;
+  retryable: boolean;
+} {
+  return kind === 'retryable_failure'
+    ? { copyKey: 'agentChat.session.historyTemporarilyUnavailable', retryable: true }
+    : { copyKey: sessionHistoryFailureCopyKey(kind), retryable: false };
+}
 
 /**
  * A typed worker failure, carrying the `code` the query error readers classify

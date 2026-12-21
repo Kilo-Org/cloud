@@ -5,10 +5,21 @@ import { sendMagicLinkEmail } from '@kilocode/web-shared/lib/email';
 import { verifyTurnstileJWT } from '@/lib/auth/verify-turnstile-jwt';
 import * as z from 'zod';
 import { checkEmailSignInEligibility } from '@/lib/auth/email-signin-eligibility';
+import { isSameOriginSubmission } from '@/lib/auth/same-origin';
+import { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
+import { safeReturnPath } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+
+const MAX_CALLBACK_URL_LENGTH = 2048;
 
 const requestSchema = z.object({
   email: z.string().email(),
-  callbackUrl: z.string().optional(),
+  callbackUrl: z
+    .string()
+    .max(MAX_CALLBACK_URL_LENGTH)
+    .refine(value => safeReturnPath(value) !== null && isValidCallbackPath(value), {
+      message: 'Invalid callbackUrl',
+    })
+    .optional(),
 });
 
 /**
@@ -22,6 +33,10 @@ const requestSchema = z.object({
  * For EXISTING users (sign-in), these restrictions are NOT enforced.
  */
 export async function POST(request: NextRequest) {
+  if (!isSameOriginSubmission(request)) {
+    return NextResponse.json({ error: 'INVALID_ORIGIN' }, { status: 403 });
+  }
+
   const body: unknown = await request.json().catch(() => undefined);
   const validation = requestSchema.safeParse(body);
 
@@ -36,28 +51,21 @@ export async function POST(request: NextRequest) {
   }
 
   const eligibility = await checkEmailSignInEligibility(email, request);
-  if (!eligibility.ok) {
-    return NextResponse.json(eligibility.body, { status: eligibility.status });
-  }
-
-  const magicLink = await createMagicLinkToken(email);
-  const result = await sendMagicLinkEmail(magicLink, callbackUrl);
-
-  if (!result.sent) {
-    if (result.reason === 'neverbounce_rejected') {
+  if (eligibility.ok) {
+    const magicLink = await createMagicLinkToken(email);
+    const result = await sendMagicLinkEmail(magicLink, callbackUrl);
+    if (!result.sent) {
       return NextResponse.json(
-        {
-          success: false,
-          error: 'Unable to deliver email to this address. Please use a different email.',
-        },
-        { status: 400 }
+        { success: false, error: 'An internal error occurred. Please try again later.' },
+        { status: 500 }
       );
     }
-    // provider_not_configured — internal issue, don't blame the user's email
-    return NextResponse.json(
-      { success: false, error: 'An internal error occurred. Please try again later.' },
-      { status: 500 }
-    );
+  } else if (
+    eligibility.errorCode !== 'INVALID_EMAIL' &&
+    eligibility.errorCode !== 'BLOCKED' &&
+    eligibility.errorCode !== 'EMAIL-SIGNUP-DISABLED'
+  ) {
+    return NextResponse.json(eligibility.body, { status: eligibility.status });
   }
 
   return NextResponse.json({

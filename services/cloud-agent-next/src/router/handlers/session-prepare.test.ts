@@ -43,6 +43,7 @@ function environmentLoad(
 const {
   mergeProfileConfigurationMock,
   getBuiltinAgentSettingsMock,
+  getCloudAgentUserSettingsMock,
   loadEnvironmentForSessionMock,
   assertKiloModelAvailableMock,
   assertBitbucketRepositoryAccessMock,
@@ -57,6 +58,12 @@ const {
 } = vi.hoisted(() => ({
   mergeProfileConfigurationMock: vi.fn().mockResolvedValue({}),
   getBuiltinAgentSettingsMock: vi.fn().mockResolvedValue({}),
+  getCloudAgentUserSettingsMock: vi.fn().mockResolvedValue({
+    builtinAgents: {},
+    modelContextLimits: {},
+    webSearchPreference: 'default',
+    autoGit: { autoCommit: true, autoBranch: true },
+  }),
   loadEnvironmentForSessionMock: vi.fn().mockResolvedValue({ status: 'none' }),
   parentSpawnContextMock: vi.fn().mockResolvedValue({
     token: 'trusted-parent-model-token',
@@ -115,6 +122,9 @@ vi.mock('@kilocode/cloud-agent-profile', async importActual => {
     ...actual,
     mergeProfileConfiguration: mergeProfileConfigurationMock,
     getBuiltinAgentSettings: getBuiltinAgentSettingsMock,
+    getCloudAgentUserSettings: getCloudAgentUserSettingsMock,
+    getAutoGitSettings: async () => ({ autoCommit: true, autoBranch: true }),
+    getWebSearchPreference: async () => 'default',
     loadEnvironmentForSession: loadEnvironmentForSessionMock,
   };
 });
@@ -145,6 +155,53 @@ vi.mock('../../session/session-registration.js', () => ({
 vi.mock('../../sandbox-session/session-stub.js', () => ({
   getSandboxSessionStub: getSandboxSessionStubMock,
 }));
+// The fake workspace has adopted its authority from the creating chat's
+// metadata, so these tests keep describing workspaces through that chat.
+vi.mock('../../control-plane/workspace/workspace-stub.js', async () => {
+  const { isWorkspaceAnchorMetadata, workspaceEgressFromMetadata } =
+    await import('../../cloud-agent-authority.js');
+  const { CurrentSessionMetadataSchema } = await import('../../persistence/session-metadata.js');
+  const anchor = async (env: unknown, ownerId: string, sessionId: string) =>
+    (await getSandboxSessionStubMock(
+      env,
+      ownerId,
+      sessionId
+    ).getMetadata()) as SessionMetadata | null;
+  return {
+    getWorkspaceStub: (env: unknown, ownerId: string, sessionId: string) => ({
+      getSpawnContext: async (authority: unknown) => {
+        const context = await getSandboxSessionStubMock(
+          env,
+          ownerId,
+          sessionId
+        ).getCloudAgentSpawnContext(authority);
+        const metadata = await anchor(env, ownerId, sessionId);
+        return {
+          ...context,
+          egress: metadata
+            ? workspaceEgressFromMetadata(CurrentSessionMetadataSchema.parse(metadata))
+            : undefined,
+        };
+      },
+      describe: async () => {
+        const metadata = await anchor(env, ownerId, sessionId);
+        return metadata?.allowSubagentSessions === true && isWorkspaceAnchorMetadata(metadata)
+          ? {
+              state: 'active',
+              authorizationId: '12345678-1234-4234-8234-123456789abc',
+              worktreeId: metadata.workspace?.worktreeId ?? null,
+              organizationId: metadata.identity.orgId ?? null,
+            }
+          : {
+              state: 'unestablished',
+              authorizationId: null,
+              worktreeId: null,
+              organizationId: null,
+            };
+      },
+    }),
+  };
+});
 vi.mock('../../balance-validation.js', () => ({
   validateBalanceOnly: vi.fn(async () => ({ success: true })),
 }));
@@ -225,6 +282,12 @@ describe('prepareSession operation-ledger admission gate', () => {
     }));
     mergeProfileConfigurationMock.mockResolvedValue({});
     getBuiltinAgentSettingsMock.mockResolvedValue({});
+    getCloudAgentUserSettingsMock.mockResolvedValue({
+      builtinAgents: {},
+      modelContextLimits: {},
+      webSearchPreference: 'default',
+      autoGit: { autoCommit: true, autoBranch: true },
+    });
     loadEnvironmentForSessionMock.mockResolvedValue({ status: 'none' });
     assertKiloModelAvailableMock.mockResolvedValue(undefined);
     assertBitbucketRepositoryAccessMock.mockResolvedValue(undefined);
@@ -304,40 +367,79 @@ describe('prepareSession operation-ledger admission gate', () => {
     expect(parsed).not.toHaveProperty('allowSubagentSessions');
   });
 
-  it.each(['workspace:new-chat'])(
-    'derives child lineage from authority and requires a ledger operation key for %s',
-    async url => {
+  it('derives child lineage from authority for a new-chat callback in a worktree', async () => {
+    const url = 'workspace:new-chat';
+    useSessionMetadata([
+      [
+        WORKSPACE_PARENT_ID,
+        callbackMetadata(WORKSPACE_PARENT_ID, { worktreeId: WORKSPACE_WORKTREE_ID }),
+      ],
+    ]);
+    const context = createContext();
+    context.authToken = jwt.sign({ aud: 'cloud-agent-next' }, 'fixture');
+    const authority = {
+      version: 1,
+      ownerId: context.userId ?? 'user-123',
+      parentSessionId: 'workspace_12345678-1234-4234-8234-123456789abc',
+      organizationId: null,
+      authorizationId: '12345678-1234-4234-8234-123456789abc',
+      expiresAt: Math.floor(Date.now() / 1000) + 24 * 3600,
+    } satisfies NonNullable<TRPCContext['cloudAgentAuthority']>;
+    context.cloudAgentAuthority = authority;
+    const caller = router.createCaller(context);
+    await caller.prepareSession({
+      prompt: 'child',
+      callbackTarget: { url, launchingSessionId: WORKSPACE_PARENT_ID },
+      mode: 'code',
+      model: 'kilo/test-model',
+      githubRepo: 'acme/repo',
+      autoInitiate: true,
+      operationKey: OPERATION_KEY,
+      createdOnPlatform: 'cloud-agent',
+    });
+    const [request, registration, options] = createSessionWithLedgerMock.mock.calls[0];
+    expect(request.parentCloudAgentSessionId).toBe(authority.parentSessionId);
+    expect(request).not.toHaveProperty('allowSubagentSessions');
+    expect(request.options.createdOnPlatform).toBe('cloud-agent-web');
+    expect(request.options.callbackTarget).toEqual({
+      url,
+      launchingSessionId: WORKSPACE_PARENT_ID,
+    });
+    expect(registration.cloudAgentAuthority).toEqual(context.cloudAgentAuthority);
+    expect(options.operationKey).toBe(OPERATION_KEY);
+    expect(startNewSessionMock).not.toHaveBeenCalled();
+    expect(registerNewSessionMock).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, WORKSPACE_PARENT_ID])(
+    'rejects new-chat callbacks from a standalone parent (launching session: %s)',
+    async launchingSessionId => {
+      useSessionMetadata([[WORKSPACE_PARENT_ID, callbackMetadata(WORKSPACE_PARENT_ID)]]);
       const context = createContext();
       context.authToken = jwt.sign({ aud: 'cloud-agent-next' }, 'fixture');
-      const authority = {
+      context.cloudAgentAuthority = {
         version: 1,
-        ownerId: context.userId ?? 'user-123',
-        parentSessionId: 'workspace_12345678-1234-4234-8234-123456789abc',
+        ownerId: 'test-user-123',
+        parentSessionId: WORKSPACE_PARENT_ID,
         organizationId: null,
         authorizationId: '12345678-1234-4234-8234-123456789abc',
         expiresAt: Math.floor(Date.now() / 1000) + 24 * 3600,
-      } satisfies NonNullable<TRPCContext['cloudAgentAuthority']>;
-      context.cloudAgentAuthority = authority;
-      const caller = router.createCaller(context);
-      await caller.prepareSession({
-        prompt: 'child',
-        callbackTarget: { url },
-        mode: 'code',
-        model: 'kilo/test-model',
-        githubRepo: 'acme/repo',
-        autoInitiate: true,
-        operationKey: OPERATION_KEY,
-        createdOnPlatform: 'cloud-agent',
+      };
+      await expect(
+        router.createCaller(context).prepareSession({
+          prompt: 'child',
+          callbackTarget: { url: 'workspace:new-chat', launchingSessionId },
+          mode: 'code',
+          model: 'kilo/test-model',
+          githubRepo: 'acme/repo',
+          autoInitiate: true,
+          operationKey: OPERATION_KEY,
+        })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: 'A new-chat callback requires a worktree',
       });
-      const [request, registration, options] = createSessionWithLedgerMock.mock.calls[0];
-      expect(request.parentCloudAgentSessionId).toBe(authority.parentSessionId);
-      expect(request).not.toHaveProperty('allowSubagentSessions');
-      expect(request.options.createdOnPlatform).toBe('cloud-agent-web');
-      expect(request.options.callbackTarget).toEqual({ url });
-      expect(registration.cloudAgentAuthority).toEqual(context.cloudAgentAuthority);
-      expect(options.operationKey).toBe(OPERATION_KEY);
-      expect(startNewSessionMock).not.toHaveBeenCalled();
-      expect(registerNewSessionMock).not.toHaveBeenCalled();
+      expect(createSessionWithLedgerMock).not.toHaveBeenCalled();
     }
   );
 
@@ -383,7 +485,6 @@ describe('prepareSession operation-ledger admission gate', () => {
 
   it.each([
     ['a target in another workspace', { worktreeId: 'worktree_other' }],
-    ['a child target', { parentId: WORKSPACE_PARENT_ID }],
     ['a target that cannot spawn children', { allowSubagentSessions: false }],
   ])('rejects a workspace session callback with %s', async (_label, override) => {
     useSessionMetadata([
@@ -395,7 +496,6 @@ describe('prepareSession operation-ledger admission gate', () => {
         WORKSPACE_TARGET_ID,
         callbackMetadata(WORKSPACE_TARGET_ID, {
           worktreeId: 'worktreeId' in override ? override.worktreeId : WORKSPACE_WORKTREE_ID,
-          parentId: 'parentId' in override ? override.parentId : undefined,
           allowSubagentSessions:
             'allowSubagentSessions' in override ? override.allowSubagentSessions : true,
         }),
@@ -428,7 +528,7 @@ describe('prepareSession operation-ledger admission gate', () => {
     expect(createSessionWithLedgerMock).not.toHaveBeenCalled();
   });
 
-  it('rejects a workspace session callback when the authority parent metadata is unavailable', async () => {
+  it('rejects a workspace session callback when the workspace authority is unavailable', async () => {
     useSessionMetadata([
       [
         WORKSPACE_TARGET_ID,
@@ -789,6 +889,40 @@ describe('prepareSession operation-ledger admission gate', () => {
     });
   });
 
+  it('updates an unbound session without a tenant access lookup', async () => {
+    const tryUpdate = vi.fn().mockResolvedValue({ success: true });
+    getSandboxSessionStubMock.mockReturnValue({ tryUpdate } as never);
+
+    await expect(
+      router.createCaller(createContext()).updateSession({
+        cloudAgentSessionId: 'workspace_12345678-1234-4234-8234-123456789abc',
+      })
+    ).resolves.toEqual({ success: true });
+    expect(requireCurrentSessionAccessMock).not.toHaveBeenCalled();
+    expect(tryUpdate).toHaveBeenCalledWith({ callbackTarget: undefined });
+  });
+
+  it('checks the session tenant before updating a session for an organization-bound legacy token', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    requireCurrentSessionAccessMock.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'Credential is bound to another organization' })
+    );
+    const context = { ...createContext(), legacyTokenOrganizationId: organizationId };
+
+    await expect(
+      router.createCaller(context).updateSession({
+        cloudAgentSessionId: 'workspace_12345678-1234-4234-8234-123456789abc',
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(requireCurrentSessionAccessMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        cloudAgentSessionId: 'workspace_12345678-1234-4234-8234-123456789abc',
+        expectedOrganizationId: organizationId,
+      })
+    );
+    expect(getSandboxSessionStubMock).not.toHaveBeenCalled();
+  });
+
   it('retains normal repository and model access checks for interactive parents', async () => {
     const input = {
       prompt: 'parent',
@@ -847,6 +981,86 @@ describe('prepareSession operation-ledger admission gate', () => {
       expect.any(Object),
       expect.any(Object)
     );
+  });
+
+  it('adapts the GitHub expected head commit into grouped repository identity', () => {
+    const githubExpectedHeadSha = '0123456789abcdef0123456789abcdef01234567';
+    const request = prepareInputToSessionCreateRequest(
+      PrepareSessionInput.parse({
+        prompt: 'Review the pull request',
+        mode: 'code',
+        model: 'claude-3',
+        githubRepo: 'acme/repo',
+        githubPullRequestNumber: 12,
+        githubExpectedHeadSha,
+        upstreamBranch: 'refs/pull/12/head',
+        createdOnPlatform: 'code-review',
+      })
+    );
+
+    expect(request.repository).toEqual({
+      type: 'github',
+      repo: 'acme/repo',
+      githubAccessPurpose: 'workflow',
+      pullRequestNumber: 12,
+      expectedHeadSha: githubExpectedHeadSha,
+      branch: 'refs/pull/12/head',
+    });
+  });
+
+  it('adapts the GitLab merge request IID into grouped repository identity for a code review', () => {
+    const request = prepareInputToSessionCreateRequest(
+      PrepareSessionInput.parse({
+        prompt: 'Test prompt',
+        mode: 'code',
+        model: 'claude-3',
+        gitUrl: 'https://gitlab.example.com/acme/widgets.git',
+        platform: 'gitlab',
+        gitlabMergeRequestIid: 7,
+        upstreamBranch: 'main',
+        createdOnPlatform: 'code-review',
+      })
+    );
+
+    expect(request.repository).toEqual({
+      type: 'gitlab',
+      url: 'https://gitlab.example.com/acme/widgets.git',
+      mergeRequestIid: 7,
+      branch: 'main',
+    });
+  });
+
+  it.each([
+    [
+      'a generic git repository',
+      { gitUrl: 'https://git.example.com/acme/widgets.git', createdOnPlatform: 'code-review' },
+    ],
+    [
+      'a GitLab session without the code-review origin',
+      { gitUrl: 'https://gitlab.example.com/acme/widgets.git', platform: 'gitlab' },
+    ],
+    [
+      'a GitLab session with a composed origin',
+      {
+        gitUrl: 'https://gitlab.example.com/acme/widgets.git',
+        platform: 'gitlab',
+        createdOnPlatform: 'cloud-agent-web',
+      },
+    ],
+  ])('rejects the GitLab merge request IID for %s', (_label, overrides) => {
+    const result = PrepareSessionInput.safeParse({
+      prompt: 'Test prompt',
+      mode: 'code',
+      model: 'claude-3',
+      upstreamBranch: 'main',
+      gitlabMergeRequestIid: 7,
+      ...overrides,
+    });
+    expect(result.success).toBe(false);
+    if (!result.success)
+      expect(
+        result.error.issues.some(issue => issue.path.join('.') === 'gitlabMergeRequestIid')
+      ).toBe(true);
   });
 
   it('preserves trusted mobile provenance on internally authenticated preparation', async () => {
@@ -1130,6 +1344,11 @@ describe('prepareSession operation-ledger admission gate', () => {
     const unresolved = prepareInputToSessionCreateRequest(PrepareSessionInput.parse(input));
     expect(registerNewSessionMock.mock.calls[0]?.[0]).toEqual({
       ...unresolved,
+      finalization: {
+        ...unresolved.finalization,
+        autoCommit: true,
+        autoBranch: true,
+      },
       profile: {
         ...unresolved.profile,
         resolved: {

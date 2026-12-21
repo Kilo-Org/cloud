@@ -37,7 +37,14 @@ export {
   type OrphanVolumeContextProtections,
   type OrphanVolumeSubscriptionContext,
 } from './kiloclaw-orphan-volume';
-export { computeDatabaseUrl, getDatabaseClientConfig } from './database-url';
+export {
+  computeDatabaseUrl,
+  DatabaseTlsPolicyError,
+  getDatabaseClientConfig,
+  postgresConnectionTarget,
+  selectedPostgresUrlVariable,
+  type PostgresConnectionTarget,
+} from './database-url';
 export {
   createOrFindSecurityAgentCommandByOperationKey,
   createSecurityAgentCommand,
@@ -58,6 +65,8 @@ export {
   type TransitionSecurityAgentCommandInput,
 } from './security-agent-command-repository';
 export {
+  activeCanonicalGitHubInstallation,
+  organizationWorkflowGitHubConnectionEligibility,
   organizationWorkflowGitHubConnectionSql,
   organizationWorkflowGitHubPreferenceSql,
 } from './organization-github-connection';
@@ -84,4 +93,15 @@ export {
   type TerminalRenewalFailureRepository,
   type WaiveTerminalRenewalFailureInput,
 } from './kiloclaw-terminal-renewal-failure-repository';
+export {
+  createSessionAssociatedPr,
+  sessionAssociatedPr,
+  selectSessionAssociatedPrColumns,
+  selectSessionAssociatedPrRefreshColumns,
+  type SessionAssociatedPrQueryOptions,
+} from './session-associated-pr';
+export {
+  pushRegistrationVersionMatchesSql,
+  pushRegistrationVersionSql,
+} from './push-registration-version';
 export { and, eq, inArray, like, lt, ne, or, sql } from 'drizzle-orm';

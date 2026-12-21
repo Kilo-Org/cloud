@@ -33,7 +33,7 @@ export function SummarySection({
     : undefined;
 
   const gridColsClass = showActiveUsers
-    ? 'grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5'
+    ? 'grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5 [&>*:last-child]:col-span-2 sm:[&>*:last-child]:col-span-1'
     : 'grid grid-cols-2 gap-3 sm:grid-cols-4';
 
   return (

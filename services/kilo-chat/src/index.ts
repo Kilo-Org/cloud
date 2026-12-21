@@ -1,15 +1,21 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { Hono } from 'hono';
 import pLimit from 'p-limit';
-import { withDORetry } from '@kilocode/worker-utils';
 import { cors } from 'hono/cors';
 import { useWorkersLogger } from 'workers-tagged-logger';
 import type { MiddlewareHandler } from 'hono';
 import { logger, withLogTags } from './util/logger';
 import { formatError } from '@kilocode/worker-utils';
-import { authMiddleware } from './auth';
+import {
+  createInternalRpcReceiver,
+  type InternalRpcRouteContract,
+} from '@kilocode/worker-utils/internal-service-receiver';
+import {
+  STS_KILO_CHAT_MESSAGES_POST_AS_USER,
+  STS_KILO_CHAT_SANDBOX_DESTROY,
+} from '@kilocode/sts-contracts';
+import { authMiddleware, kiloChatUserGate } from './auth';
 import { botAuthMiddleware } from './auth-bot';
-import { internalApiMiddleware } from './auth-internal';
 import type { AuthContext } from './auth';
 import { decodeConversationCursor, type ConversationCursor } from '@kilocode/kilo-chat';
 import { registerConversationRoutes } from './routes/conversations';
@@ -78,6 +84,11 @@ app.use('*', async (c, next) => {
 
 app.get('/health', c => c.json({ ok: true }));
 
+// RFC 9728 metadata that every UTS 401 challenge names; 404 while the verifier is unconfigured.
+app.get('/.well-known/oauth-protected-resource', c =>
+  kiloChatUserGate.metadata({ environment: c.env.WORKER_ENV, feed: c.env.UTS_FEED })
+);
+
 app.use('/v1/*', authMiddleware);
 registerConversationRoutes(app);
 registerSandboxReadRoutes(app);
@@ -109,10 +120,29 @@ app.get('/v1/attachments/:id/url', handleAttachmentGetUrl);
 app.use('/bot/v1/sandboxes/:sandboxId/*', botAuthMiddleware);
 registerBotRoutes(app);
 
-// Internal HTTP routes — `x-internal-api-key` shared-secret auth, called
-// server-to-server by trusted callers (e.g. the Next.js cloud web app).
-app.use('/internal/*', internalApiMiddleware);
+// Internal HTTP routes, called server-to-server by trusted callers (e.g. the Next.js cloud web
+// app). `registerInternalRoutes` mounts post-message-as-user's own guard on that operation.
 registerInternalRoutes(app);
+
+const kiloChatRpcReceiver = createInternalRpcReceiver({
+  receiver: 'kilo-chat',
+  audience: STS_KILO_CHAT_MESSAGES_POST_AS_USER.audience,
+});
+
+const POST_MESSAGE_RPC_ROUTE = {
+  label: 'rpc_post_message_as_user',
+  scope: STS_KILO_CHAT_MESSAGES_POST_AS_USER.scope,
+  workloads: ['cloudflare-webhook-agent-ingest'],
+} as const satisfies InternalRpcRouteContract;
+
+const DESTROY_SANDBOX_RPC_ROUTE = {
+  label: 'rpc_destroy_sandbox_data',
+  scope: STS_KILO_CHAT_SANDBOX_DESTROY.scope,
+  workloads: ['kiloclaw'],
+} as const satisfies InternalRpcRouteContract;
+
+const RPC_CALLER_REFUSED = 'KiloChat RPC caller refused';
+const RPC_AUTH_UNAVAILABLE = 'KiloChat RPC authentication unavailable';
 
 export class KiloChatService extends WorkerEntrypoint<Env> {
   async fetch(request: Request): Promise<Response> {
@@ -121,31 +151,59 @@ export class KiloChatService extends WorkerEntrypoint<Env> {
 
   /**
    * Internal RPC: post a message into the user-bot conversation on behalf
-   * of the user. Used by webhook-agent-ingest for webhook-to-chat delivery
-   * and reusable for other internal flows (e.g. onboarding warmup).
+   * of the user. Used by webhook-agent-ingest for webhook-to-chat delivery.
    *
    * Auto-creates the conversation by default if the user has never opened
    * one. Pass `autoCreateConversation: false` to fail when none exists.
    */
-  async postMessageAsUser(params: PostMessageAsUserParams): Promise<PostMessageAsUserResult> {
-    // Wrap in withLogTags so logger.setTags inside the helper actually
-    // propagates. Without an active context (HTTP middleware or wrap),
-    // setTags is a silent no-op for AsyncLocalStorage-backed loggers.
-    return await withLogTags({ source: 'kilo-chat-rpc:postMessageAsUser' }, () =>
-      postMessageAsUser(this.env, { waitUntil: p => this.ctx.waitUntil(p) }, params)
+  async postMessageAsUser(
+    params: PostMessageAsUserParams,
+    auth?: unknown
+  ): Promise<PostMessageAsUserResult> {
+    return await withLogTags(
+      { source: 'kilo-chat-rpc:postMessageAsUser' },
+      async (): Promise<PostMessageAsUserResult> => {
+        const options = {
+          waitUntil: (p: Promise<unknown>) => this.ctx.waitUntil(p),
+          mode: 'enforce',
+          expectedCaller: POST_MESSAGE_RPC_ROUTE.workloads[0],
+        };
+        const admission = await kiloChatRpcReceiver.admit(
+          auth,
+          this.env,
+          POST_MESSAGE_RPC_ROUTE,
+          options
+        );
+        if (admission.status === 'refused') {
+          return { ok: false, code: 'forbidden', error: RPC_CALLER_REFUSED };
+        }
+        if (admission.status === 'unavailable') {
+          return { ok: false, code: 'internal', error: RPC_AUTH_UNAVAILABLE };
+        }
+        return postMessageAsUser(this.env, options, params);
+      }
     );
   }
 
   async destroySandboxData(
-    sandboxId: string
+    sandboxId: string,
+    auth?: unknown
   ): Promise<{ ok: boolean; conversationsDeleted: number; failedConversations: string[] }> {
-    return await withLogTags({ source: 'kilo-chat-rpc:destroySandboxData' }, () => {
+    return await withLogTags({ source: 'kilo-chat-rpc:destroySandboxData' }, async () => {
+      const admission = await kiloChatRpcReceiver.admit(auth, this.env, DESTROY_SANDBOX_RPC_ROUTE, {
+        waitUntil: p => this.ctx.waitUntil(p),
+        mode: 'enforce',
+        expectedCaller: DESTROY_SANDBOX_RPC_ROUTE.workloads[0],
+      });
+      if (admission.status !== 'admitted') {
+        throw new Error(admission.status === 'refused' ? RPC_CALLER_REFUSED : RPC_AUTH_UNAVAILABLE);
+      }
       logger.setTags({ sandboxId });
-      return this.destroySandboxDataImpl(sandboxId);
+      return this.#destroySandboxDataImpl(sandboxId);
     });
   }
 
-  private async destroySandboxDataImpl(
+  async #destroySandboxDataImpl(
     sandboxId: string
   ): Promise<{ ok: boolean; conversationsDeleted: number; failedConversations: string[] }> {
     const botId = `bot:kiloclaw:${sandboxId}`;
@@ -154,11 +212,9 @@ export class KiloChatService extends WorkerEntrypoint<Env> {
     const PAGE_SIZE = 100;
     let cursor: ConversationCursor | null = null;
     while (true) {
-      const page = await withDORetry(
-        () => this.env.MEMBERSHIP_DO.get(this.env.MEMBERSHIP_DO.idFromName(botId)),
-        stub => stub.listConversations({ sandboxId, limit: PAGE_SIZE, cursor }),
-        'MembershipDO.listConversations'
-      );
+      const page = await this.env.MEMBERSHIP_DO.get(
+        this.env.MEMBERSHIP_DO.idFromName(botId)
+      ).listConversations({ sandboxId, limit: PAGE_SIZE, cursor });
       for (const c of page.conversations) {
         allConversationIds.push(c.conversationId);
       }
@@ -174,13 +230,14 @@ export class KiloChatService extends WorkerEntrypoint<Env> {
     const results = await Promise.allSettled(
       allConversationIds.map(conversationId =>
         limit(async () => {
-          // Not wrapped in withDORetry: destroyAndReturnMembers mutates then
-          // returns the member list, so a retry after a successful first call
-          // would observe an empty DO and skip the human MembershipDO cleanup
-          // below. On transport failure we let Promise.allSettled record this
-          // conversation as failed so the caller can retry the whole sandbox
-          // sweep (which is itself idempotent — already-destroyed DOs just
-          // report no members and the final bot-membership sweep still runs).
+          // Deliberately not marked retryable: destroyAndReturnMembers mutates
+          // then returns the member list, so a retry after a successful first
+          // call would observe an empty DO and skip the human MembershipDO
+          // cleanup below. On transport failure we let Promise.allSettled
+          // record this conversation as failed so the caller can retry the
+          // whole sandbox sweep (which is itself idempotent — already-destroyed
+          // DOs just report no members and the final bot-membership sweep still
+          // runs).
           const stub = this.env.CONVERSATION_DO.get(
             this.env.CONVERSATION_DO.idFromName(conversationId)
           );
@@ -189,11 +246,9 @@ export class KiloChatService extends WorkerEntrypoint<Env> {
           if (destroyed) {
             await Promise.all(
               destroyed.members.map(member =>
-                withDORetry(
-                  () => this.env.MEMBERSHIP_DO.get(this.env.MEMBERSHIP_DO.idFromName(member.id)),
-                  stub => stub.removeConversation(conversationId),
-                  'MembershipDO.removeConversation'
-                )
+                this.env.MEMBERSHIP_DO.get(
+                  this.env.MEMBERSHIP_DO.idFromName(member.id)
+                ).removeConversation(conversationId)
               )
             );
           }
@@ -216,11 +271,9 @@ export class KiloChatService extends WorkerEntrypoint<Env> {
     await botMembership.removeConversationsBySandbox(sandboxId);
 
     // Wipe persisted bot + conversation status for this sandbox.
-    await withDORetry(
-      () => this.env.SANDBOX_STATUS_DO.get(this.env.SANDBOX_STATUS_DO.idFromName(sandboxId)),
-      stub => stub.destroy(),
-      'SandboxStatusDO.destroy'
-    );
+    await this.env.SANDBOX_STATUS_DO.get(
+      this.env.SANDBOX_STATUS_DO.idFromName(sandboxId)
+    ).destroy();
 
     return {
       ok: failedConversations.length === 0,

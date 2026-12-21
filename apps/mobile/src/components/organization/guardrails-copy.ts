@@ -1,0 +1,27 @@
+import { type TFunction } from 'i18next';
+
+import { type GuardrailsIssue, type InputDetectorId } from '@/lib/organization/guardrails-draft';
+
+export const INPUT_DETECTOR_LABELS = {
+  injection_attack: 'organizationGuardrails.detector.promptInjection.label',
+  pii: 'organizationGuardrails.detector.pii.label',
+} as const satisfies Record<InputDetectorId, string>;
+
+export function inputDetectorDescription(t: TFunction, id: InputDetectorId): string {
+  return id === 'pii'
+    ? t('organizationGuardrails.detector.pii.description', {
+        personalExamples: t('organizationGuardrails.pii.personalData.description'),
+        secretExamples: t('organizationGuardrails.pii.secrets.description'),
+      })
+    : t('organizationGuardrails.detector.promptInjection.description');
+}
+
+const ISSUE_KEYS = {
+  inputDetectorRequired: 'organizationGuardrails.inputDetectorRequired',
+  piiGroupRequired: 'organizationGuardrails.piiEntityRequired',
+} satisfies Record<GuardrailsIssue, string>;
+
+/** The sentence that explains why a draft cannot be saved. */
+export function issueMessage(t: TFunction, issue: GuardrailsIssue): string {
+  return t(ISSUE_KEYS[issue]);
+}

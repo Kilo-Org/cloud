@@ -7,8 +7,8 @@ import type { Continued } from '../src/core/queue.js';
  *
  * A queued message and a late tool result are both answered without anybody
  * calling `ask`, and `session.continued` is where a caller sees that happen.
- * Reading it correctly is subtler than it looks — see `over` — which is why the
- * two runs that do it share one copy rather than keeping two in step.
+ * Reading it correctly is subtler than it looks — see `watch` — which is why
+ * every run that does it shares one copy rather than keeping several in step.
  */
 
 /** What one round the session ran on its own said, and which message it answers. */
@@ -33,25 +33,25 @@ const over = (one: Continued): boolean => {
   return event?.kind === 'done' && event.stop !== 'tools';
 };
 
-/**
- * The rounds that were refused rather than answered. Empty is the healthy shape.
- *
- * One array for the module, because one process is one live run: each of these
- * files is its own `ttsx` invocation, so there is nothing to share it with.
- */
-const refused: (readonly string[])[] = [];
-
 /** A watch that has started: what it has seen, and the wait for the rest. */
 interface Watching {
   /** The rounds seen so far. Complete once `done` has answered. */
   readonly rounds: readonly Round[];
+  /** The rounds that were refused rather than answered. Empty is the healthy shape. */
+  readonly refused: readonly string[];
   /** Waits for `count` rounds or for the deadline, and gives back the rounds. */
   readonly done: Effect.Effect<readonly Round[]>;
+  /** Stops the watcher, leaving what it has already seen in `rounds`. */
+  readonly stop: Effect.Effect<void>;
 }
 
 /**
  * Starts watching the rounds a session runs on its own, and hands back the
  * wait for them.
+ *
+ * With a `count` it stops after that many ended rounds, refused ones included.
+ * Without one it watches for as long as the session does, and the caller stops
+ * it with `stop`.
  *
  * **Nothing goes around the reading of `session.continued`.** Both
  * `Effect.timeout(...)` and `Stream.interruptAfter` read the same and are not:
@@ -60,22 +60,33 @@ interface Watching {
  * ends at once with nothing or waits forever on a queue no publisher can reach.
  * Measured against a live session on 2026-09-05, both ways, three times.
  *
- * So the reading is forked bare, and the deadline is on the waiting for it,
- * where a race costs nothing. What was collected before the deadline is
- * reported rather than thrown away with the failure: two rounds of three is a
- * far better failure to read than none.
+ * So the reading is forked bare, the deadline is a plain sleep forked beside it
+ * when the watch starts, and the race is on awaiting both, where a race costs
+ * nothing. What was collected before the deadline is reported rather than
+ * thrown away with the failure: two rounds of three is a far better failure to
+ * read than none.
+ *
+ * Refusals are kept on the returned watch rather than in module state, so
+ * concurrent conversations never share them.
  */
 const watch = (
   session: SessionHandle,
-  count: number,
+  count: number | undefined,
   within: Duration.Input = '180 seconds'
-): Effect.Effect<Watching, never, Scope.Scope> => {
-  const rounds: Round[] = [];
-  let ended = 0;
-  const held = { answering: [] as readonly string[], text: '' };
-  const reading = Stream.runForEach(
-    Stream.takeUntil(session.continued, one => over(one) && ++ended === count),
-    (one: Continued) =>
+): Effect.Effect<Watching, never, Scope.Scope> =>
+  Effect.gen(function* () {
+    const rounds: Round[] = [];
+    const refused: string[] = [];
+    let ended = 0;
+    const held = { answering: [] as readonly string[], text: '' };
+    const stream =
+      count === undefined
+        ? session.continued
+        : Stream.takeUntil(
+            session.continued,
+            one => (over(one) || 'failed' in one) && ++ended === count
+          );
+    const reading = Stream.runForEach(stream, (one: Continued) =>
       Effect.sync(() => {
         held.answering = one.answering;
         const event = eventIn(one);
@@ -85,22 +96,29 @@ const watch = (
         /* A refused round is one message's bad news, not the end of the feed.
            The run says so rather than waiting for words that never come. */
         if ('failed' in one) {
-          refused.push(one.answering);
+          refused.push(String(one.failed));
         }
         if (over(one) || 'failed' in one) {
           rounds.push({ answering: held.answering, text: held.text });
           held.text = '';
         }
       })
-  );
-  return Effect.map(Effect.forkScoped(reading), (fiber): Watching => ({
-    rounds,
-    done: Effect.raceFirst(Fiber.await(fiber), Effect.sleep(within)).pipe(
-      Effect.andThen(Fiber.interrupt(fiber)),
-      Effect.as(rounds as readonly Round[])
-    ),
-  }));
-};
+    );
+    const fiber = yield* Effect.forkScoped(reading);
+    const deadline = yield* Effect.forkScoped(Effect.sleep(within));
+    const stop = Effect.andThen(Fiber.interrupt(fiber), Fiber.interrupt(deadline)).pipe(
+      Effect.asVoid
+    );
+    return {
+      rounds,
+      refused,
+      stop,
+      done: Effect.raceFirst(Fiber.await(fiber), Fiber.await(deadline)).pipe(
+        Effect.andThen(stop),
+        Effect.as(rounds as readonly Round[])
+      ),
+    };
+  });
 
 export type { Round, Watching };
-export { eventIn, over, refused, watch };
+export { eventIn, over, watch };

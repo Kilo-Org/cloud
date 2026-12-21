@@ -1,13 +1,10 @@
 /* eslint-disable import/no-nodejs-modules, jest/no-conditional-in-test, max-lines */
 import { expect, test } from '@playwright/test';
-import type { BrowserContext, Page } from '@playwright/test';
+import type { Page } from '@playwright/test';
 import { rm } from 'node:fs/promises';
 import { mockKiloApi } from './kilo-api-fixture';
-import {
-  launchExtensionContext,
-  seedExtensionAuth,
-  startFixtureServer,
-} from './extension-context-fixture';
+import { launchExtensionContext, startFixtureServer } from './extension-context-fixture';
+import { openAuthedSidePanel } from './side-panel-e2e-helpers';
 import {
   createNewConversation,
   delayConversationStoreHydration,
@@ -19,17 +16,8 @@ import {
   requireSelectedTargetTabId,
   requireTwoOptionLabels,
   waitForActiveConversationSelectedTabId,
+  waitForConversationStoreHydrationHold,
 } from './tab-selection-e2e-helpers';
-
-const openAuthedSidePanel = async (context: BrowserContext, extensionId: string): Promise<Page> => {
-  const sidePanel = await context.newPage();
-  await sidePanel.goto(`chrome-extension://${extensionId}/sidepanel.html`);
-  await seedExtensionAuth(sidePanel);
-  await sidePanel.reload();
-  await expect(sidePanel.getByLabel('New conversation')).toBeEnabled();
-
-  return sidePanel;
-};
 
 const waitForSettledTargetLabel = async (sidePanel: Page): Promise<string> => {
   await expect.poll(() => getSelectedTargetTabLabel(sidePanel), { timeout: 10_000 }).not.toBe('');
@@ -240,16 +228,20 @@ test('hydration race preserves a manual pick and freeze survives reload', async 
 
     // PRECONDITION: pick must be persisted before reload/hydration delay.
     await waitForActiveConversationSelectedTabId(sidePanel, pickedTabId);
-
     await delayConversationStoreHydration(sidePanel);
     await sidePanel.reload();
 
-    // Avoid storage reads while hydration is held — they match the delay filter and
-    // Consume the one-shot hold (deadlock with app hydration). Write-gate sanity:
-    // Storage writes are gated on isLoaded and are proven post-release below.
-    await releaseConversationStoreHydrationUntilReady(sidePanel);
+    // During the hold the controls stay disabled and the stored manual pick is untouched.
+    await waitForConversationStoreHydrationHold(sidePanel);
+    await expect(sidePanel.getByLabel('New conversation')).toBeDisabled();
+    await expect(sidePanel.getByLabel('Target tab')).toBeDisabled();
+    await expect(sidePanel.getByLabel('Message agent')).toBeDisabled();
+    await expect
+      .poll(() => getActiveConversationSelectedTabId(sidePanel), { timeout: 10_000 })
+      .toBe(pickedTabId);
 
-    // A7(b) POST-RELEASE: selector and storage still show the picked tab.
+    // After release, selector and storage still show the picked tab.
+    await releaseConversationStoreHydrationUntilReady(sidePanel);
     await expect
       .poll(() => getSelectedTargetTabLabel(sidePanel), { timeout: 10_000 })
       .toBe(pickedLabel);
@@ -272,8 +264,16 @@ test('hydration race preserves a manual pick and freeze survives reload', async 
 
     await otherPage.bringToFront();
     await sidePanel.reload();
-    await releaseConversationStoreHydrationUntilReady(sidePanel);
 
+    // The re-armed hold keeps controls disabled and the stored manual pick untouched.
+    await waitForConversationStoreHydrationHold(sidePanel);
+    await expect(sidePanel.getByLabel('New conversation')).toBeDisabled();
+    await expect(sidePanel.getByLabel('Target tab')).toBeDisabled();
+    await expect
+      .poll(() => getActiveConversationSelectedTabId(sidePanel), { timeout: 10_000 })
+      .toBe(pickedTabId);
+
+    await releaseConversationStoreHydrationUntilReady(sidePanel);
     await expect
       .poll(() => getSelectedTargetTabLabel(sidePanel), { timeout: 10_000 })
       .toBe(pickedLabel);

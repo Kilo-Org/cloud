@@ -3,14 +3,18 @@
   "name": "user-data-export-test",
   "main": "src/index.ts",
   "compatibility_date": "2026-06-10",
-  "compatibility_flags": ["nodejs_compat", "service_binding_extra_handlers"],
+  "compatibility_flags": [
+    "nodejs_compat",
+    "service_binding_extra_handlers",
+    "webcrypto_modern_algorithms",
+  ],
   "vars": {
-    "INTERNAL_API_SECRET": "test-token",
-    "NEXTAUTH_SECRET": "test-nextauth-secret",
-    "R2_ACCESS_KEY_ID": "test-access-key",
-    "R2_SECRET_ACCESS_KEY": "test-secret-key",
+    "STS_BROKER_CALLER_HMAC_KEY": "synthetic-user-data-export-test-broker-key",
     "R2_ACCOUNT_ID": "test-account",
     "R2_BUCKET_NAME": "test-user-data-exports",
+    "WORKER_ENV": "development",
+    "STS_ENVIRONMENT": "production",
+    "STS_RESOURCE_ORIGIN": "https://worker.local",
   },
   "r2_buckets": [{ "binding": "EXPORT_BUCKET", "bucket_name": "user-data-export-test" }],
   "queues": {

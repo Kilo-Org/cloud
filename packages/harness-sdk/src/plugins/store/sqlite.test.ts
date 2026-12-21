@@ -1,10 +1,11 @@
 import { DatabaseSync } from 'node:sqlite';
 import { Effect, Layer, Option } from 'effect';
 import { expect, it } from 'vitest';
+import { EFFORTS } from '../../core/model.js';
 import { SessionStore, type SessionStoreService } from '../../core/storage.js';
 import { migrations } from './migrations.js';
 import { layerNodeStore } from './node.js';
-import { textOf } from '../../core/turn.js';
+import { textOf, type Turn, type TurnPart } from '../../core/turn.js';
 
 const database = (): DatabaseSync => new DatabaseSync(':memory:');
 
@@ -115,6 +116,18 @@ it('leaves an already migrated database alone when it is opened again', async ()
   expect(migrations.length).toBeGreaterThan(1);
 });
 
+it('indexes parts by turn on a database migrated from the previous version', async () => {
+  const { db } = oneVersionBehind();
+  await use(db, () => Effect.void);
+
+  const indexes = db.prepare("PRAGMA index_list('parts')").all();
+  expect(indexes).toContainEqual(expect.objectContaining({ name: 'parts_turn_id' }));
+  const plan = db.prepare('EXPLAIN QUERY PLAN SELECT id FROM parts WHERE turn_id = ?').all('trn_1');
+  expect(plan).toEqual([
+    expect.objectContaining({ detail: 'SEARCH parts USING INDEX parts_turn_id (turn_id=?)' }),
+  ]);
+});
+
 it('reads the turns back in the order they were appended', async () => {
   const db = database();
   const loaded = await use(db, store =>
@@ -174,6 +187,117 @@ it('reads the parts of a turn back in the order they were written', async () => 
   expect(loaded[0]?.parts).toEqual(written);
 });
 
+it('round-trips every part kind and optional field across write chunks', async () => {
+  const db = database();
+  const varied: readonly TurnPart[] = [
+    { id: 'prt_000', kind: 'reasoning', body: 'plain' },
+    { id: 'prt_001', kind: 'reasoning', body: 'signed', signature: 'sig_one' },
+    { id: 'prt_002', kind: 'image', body: 'ZW5j', media: 'image/png' },
+    { id: 'prt_003', kind: 'toolCall', body: '{}', callId: 'call_1', name: 'read' },
+    { id: 'prt_004', kind: 'toolResult', body: 'ok', callId: 'call_1', failed: false },
+    { id: 'prt_005', kind: 'toolResult', body: 'bad', callId: 'call_2', failed: true },
+    { id: 'prt_006', kind: 'summary', body: 'sum' },
+    { id: 'prt_007', kind: 'redacted', body: 'enc' },
+  ];
+  const filler: readonly TurnPart[] = Array.from({ length: 96 }, (_, index) => ({
+    id: `prt_${String(index + varied.length).padStart(3, '0')}`,
+    kind: 'text' as const,
+    body: `filler ${String(index)}`,
+  }));
+  const parts = [...varied, ...filler];
+  const written: readonly Turn[] = parts.map((part, index) => ({
+    id: `trn_${String(index).padStart(3, '0')}`,
+    sessionId: session.id,
+    role: index % 2 === 0 ? 'user' : 'assistant',
+    parts: [part],
+  }));
+
+  const loaded = await use(db, store =>
+    Effect.gen(function* () {
+      yield* store.create(session);
+      yield* store.append({ sessionId: session.id, turns: written, prompted: 0 });
+      return yield* store.load(session.id);
+    })
+  );
+
+  expect(loaded).toEqual(written);
+});
+
+it('copies each inserted row once while splitting an exchange into chunks', async () => {
+  class CountingRows<T> extends Array<T> {
+    static copied = 0;
+
+    override slice(start?: number, end?: number): CountingRows<T> {
+      const result = super.slice(start, end);
+      CountingRows.copied += result.length;
+      return result;
+    }
+  }
+
+  const db = database();
+  const parts: readonly TurnPart[] = Array.from({ length: 129 }, (_, index) => ({
+    id: `prt_${String(index).padStart(3, '0')}`,
+    kind: 'text' as const,
+    body: `row ${String(index)}`,
+  }));
+  const turns = new CountingRows<Turn>();
+  turns.push({ id: 'trn_1', sessionId: session.id, role: 'user', parts });
+  CountingRows.copied = 0;
+
+  await use(db, store =>
+    Effect.gen(function* () {
+      yield* store.create(session);
+      yield* store.append({ sessionId: session.id, turns, prompted: 0 });
+    })
+  );
+
+  /* The turn row and each of the 129 part rows copied exactly once; re-slicing
+     the tail each time would copy every remaining row again on every batch. */
+  expect(CountingRows.copied).toBe(parts.length + 1);
+});
+
+it('rolls back every chunk of an exchange when a later part fails', async () => {
+  const db = database();
+  const result = await use(db, store =>
+    Effect.gen(function* () {
+      yield* store.create(session);
+      yield* store.append({
+        sessionId: session.id,
+        turns: [
+          {
+            id: 'trn_seed',
+            sessionId: session.id,
+            role: 'user',
+            parts: [{ id: 'prt_seed', kind: 'text', body: 'seed' }],
+          },
+        ],
+        prompted: 5,
+      });
+      const parts: readonly TurnPart[] = Array.from({ length: 33 }, (_, index) => ({
+        id: index === 32 ? 'prt_seed' : `prt_bad_${String(index).padStart(2, '0')}`,
+        kind: 'text' as const,
+        body: `bad ${String(index)}`,
+      }));
+      const failed = yield* Effect.flip(
+        store.append({
+          sessionId: session.id,
+          turns: [{ id: 'trn_bad', sessionId: session.id, role: 'assistant', parts }],
+          prompted: 99,
+        })
+      );
+      return {
+        failed,
+        loaded: yield* store.load(session.id),
+        read: yield* store.read(session.id),
+      };
+    })
+  );
+
+  expect(result.failed).toMatchObject({ operation: 'append' });
+  expect(result.loaded.map(turn => turn.id)).toEqual(['trn_seed']);
+  expect(Option.getOrThrow(result.read)).toMatchObject({ prompted: 5 });
+});
+
 it('gives back the options a session was opened with, absent ones included', async () => {
   const db = database();
   const read = await use(db, store =>
@@ -189,6 +313,24 @@ it('gives back the options a session was opened with, absent ones included', asy
     model: 'claude-opus-5',
     effort: 'high',
   });
+});
+
+it('stores every canonical effort level', async () => {
+  const db = database();
+  const stored = await use(db, store =>
+    Effect.gen(function* () {
+      const efforts: string[] = [];
+      for (const [index, effort] of EFFORTS.entries()) {
+        const id = `ses_effort_${String(index)}`;
+        yield* store.create({ ...session, id, effort });
+        const read = Option.getOrThrow(yield* store.read(id));
+        efforts.push(read.effort ?? '');
+      }
+      return efforts;
+    })
+  );
+
+  expect(stored).toEqual([...EFFORTS]);
 });
 
 it('answers with nothing for a session it has never heard of', async () => {

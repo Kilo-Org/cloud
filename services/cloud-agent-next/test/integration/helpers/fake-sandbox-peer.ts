@@ -1,5 +1,13 @@
 import type { ControlPlaneSandboxPeer } from '../../../src/control-plane/session/session-do.js';
-import type { ControlRuntimeCredentialProxyFence } from '../../../src/control-plane/sandbox/sandbox-do.js';
+import type {
+  FactoryStopFence,
+  FactoryStopResult,
+} from '../../../src/control-plane/factory-stop.js';
+import type { ControlRuntimeCredentialProxyFenceScope } from '../../../src/control-plane/sandbox/session-peers.js';
+import {
+  initialAllocationState,
+  type AllocationView,
+} from '../../../src/control-plane/sandbox/allocation.js';
 import type {
   PreviewSandboxScope,
   PreviewTargetResult,
@@ -22,6 +30,13 @@ import type {
  * `prepare`/`deliver` results deterministically.
  */
 export class FakeSandboxPeer implements ControlPlaneSandboxPeer {
+  /** No Session Sync in the synthetic peer unless a test binds a lease in the Session DO. */
+  async ensureHostedLease() {
+    return { kind: 'unavailable' as const, code: 'not_configured' };
+  }
+  async ensureSessionSyncLeaseForSession() {
+    return { kind: 'unavailable' as const };
+  }
   async getWorktreeChanges() {
     return { snapshot: null };
   }
@@ -48,9 +63,12 @@ export class FakeSandboxPeer implements ControlPlaneSandboxPeer {
   deliverDelayMs = 0;
   deliverError: Error | null = null;
   statusError: Error | null = null;
+  /** Optional status queues: each call throws the next error, else returns the next view. */
+  statusErrors: Error[] = [];
+  statusViews: ControlPlaneRouteView[] = [];
   readonly statusCalls: string[] = [];
   /** Optional fence returned by `getRuntimeCredentialProxyFence` (H4 tests). */
-  runtimeCredentialProxyFence: ControlRuntimeCredentialProxyFence | null = null;
+  runtimeCredentialProxyFence: ControlRuntimeCredentialProxyFenceScope | null = null;
   /** The snapshot returned by `getStatusSnapshot` (B10 badge tests). */
   statusSnapshot: SandboxStatusSnapshot = {
     status: 'sleeping',
@@ -125,17 +143,39 @@ export class FakeSandboxPeer implements ControlPlaneSandboxPeer {
   async status(payload: { sessionId: string }) {
     this.statusCalls.push(payload.sessionId);
     if (this.statusError !== null) throw this.statusError;
+    const error = this.statusErrors.shift();
+    if (error !== undefined) throw error;
     return {
       sessionId: payload.sessionId,
-      view: injectAttempt(this.prepareView, this.attemptId),
+      view: injectAttempt(this.statusViews.shift() ?? this.prepareView, this.attemptId),
       workspacePreparing: this.workspacePreparing,
       workspaceStopEpoch: this.stopEpoch,
       workspaceStopAt: this.stopAt,
     };
   }
 
-  async getRuntimeCredentialProxyFence(): Promise<ControlRuntimeCredentialProxyFence | null> {
+  async getRuntimeCredentialProxyFence(): Promise<ControlRuntimeCredentialProxyFenceScope | null> {
     return this.runtimeCredentialProxyFence;
+  }
+
+  async stopFactoryAllocation(_input: FactoryStopFence): Promise<FactoryStopResult> {
+    return 'confirmed';
+  }
+
+  async getAllocationState(): Promise<AllocationView> {
+    const fence = this.runtimeCredentialProxyFence;
+    return {
+      ...initialAllocationState(),
+      provider: 'cloudflare-containers',
+      configuration: null,
+      ...(fence && {
+        kind: 'connected',
+        allocationId: fence.allocationId,
+        connectionId: fence.connectionId,
+        providerRef: fence.providerInstanceId,
+        wrapperId: fence.wrapperInstanceId,
+      }),
+    };
   }
 
   /** The synthetic peer never has an accepted scope handle. */
@@ -175,6 +215,7 @@ export class FakeSandboxPeer implements ControlPlaneSandboxPeer {
   previewTargetResult: PreviewTargetResult = {
     status: 'ok',
     coordinates: {
+      transport: 'durable-object',
       provider: 'cloudflare-containers',
       logicalSandboxId: 'sbx',
       allocationRef: 'sbx',

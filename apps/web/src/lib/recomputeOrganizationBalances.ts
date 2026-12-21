@@ -17,13 +17,13 @@ import {
   credit_transactions,
   microdollar_usage,
   exa_usage_log,
-  enkrypt_usage,
+  enkrypt_usage_v2,
   compute_usage_charge,
   type Organization,
 } from '@kilocode/db/schema';
-import { eq, and, asc, gt } from 'drizzle-orm';
+import { eq, and, asc, gt, sql } from 'drizzle-orm';
 import { type Result, failureResult, successResult } from '@kilocode/web-shared/lib/maybe-result';
-import { computeExpiration } from '@kilocode/db/credit-expiration';
+import { computeExpiration, ORGANIZATION_CREDIT_ACTOR } from '@kilocode/db/credit-expiration';
 import { bulkUpdate } from '@/lib/utils/bulkUpdate';
 import { mergeSortedByCreatedAt } from '@/lib/user/recompute-balances';
 
@@ -88,17 +88,20 @@ export async function recomputeOrganizationBalances(args: {
 
   const enkryptUsage = await db
     .select({
-      cost: enkrypt_usage.charged_microdollars,
-      created_at: enkrypt_usage.created_at,
+      cost: enkrypt_usage_v2.charged_microdollars,
+      created_at: enkrypt_usage_v2.created_at,
     })
-    .from(enkrypt_usage)
+    .from(enkrypt_usage_v2)
     .where(
       and(
-        eq(enkrypt_usage.organization_id, args.organizationId),
-        gt(enkrypt_usage.charged_microdollars, 0)
+        eq(
+          enkrypt_usage_v2.organization_numeric_id,
+          sql`(select ${organizations.organization_numeric_id} from ${organizations} where ${organizations.id} = ${args.organizationId})`
+        ),
+        gt(enkrypt_usage_v2.charged_microdollars, 0)
       )
     )
-    .orderBy(asc(enkrypt_usage.created_at));
+    .orderBy(asc(enkrypt_usage_v2.created_at));
 
   const computeUsage = await db
     .select({
@@ -199,7 +202,7 @@ export async function recomputeOrganizationBalances(args: {
           expiringTransactions,
           { id: org.id, microdollars_used: cumulativeUsage },
           lastExpirationTime,
-          'system'
+          ORGANIZATION_CREDIT_ACTOR
         ).newBaselines,
       ]);
 
@@ -224,10 +227,13 @@ export async function recomputeOrganizationBalances(args: {
     .filter(t => t.baseline !== (t.db ?? 0));
 
   const new_microdollars_used = cumulativeUsage;
-  const credit_transactions_sum = creditTransactions.reduce(
-    (acc, txn) => acc + txn.amount_microdollars,
-    0
-  );
+  // Kilo Pass consumption debits mirror usage already counted in microdollars_used and never
+  // change total_microdollars_acquired, so they are not acquired credit.
+  const credit_transactions_sum = creditTransactions
+    .filter(
+      txn => !(txn.amount_microdollars < 0 && txn.credit_category?.startsWith('kpo:consumption:'))
+    )
+    .reduce((acc, txn) => acc + txn.amount_microdollars, 0);
   // Preserve the user-visible balance while correcting microdollars_used from the ledger.
   // If microdollars_used drifted, total_acquired shifts to compensate, and an
   // accounting_adjustment transaction reconciles the ledger to match.
@@ -276,7 +282,7 @@ async function applyOrganizationBalanceUpdates(
 
     if (updates.accounting_error_mUsd !== 0) {
       await tx.insert(credit_transactions).values({
-        kilo_user_id: 'system',
+        kilo_user_id: ORGANIZATION_CREDIT_ACTOR,
         organization_id: updates.org.id,
         amount_microdollars: updates.accounting_error_mUsd,
         is_free: true,

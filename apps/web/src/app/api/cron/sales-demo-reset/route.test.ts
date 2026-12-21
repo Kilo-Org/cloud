@@ -2,9 +2,9 @@ import { NextRequest } from 'next/server';
 
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  CRON_SECRET: 'cron-secret',
-}));
+beforeEach(() => {
+  process.env.CRON_SECRET = 'cron-secret';
+});
 
 // Create + reset each run a full 30-day populate step, so a single test case
 // needs more than the default 5s budget.
@@ -17,7 +17,6 @@ import {
   exa_usage_log,
   kilocode_users,
   microdollar_usage,
-  microdollar_usage_daily,
   microdollar_usage_metadata,
   organization_groups,
   organization_group_memberships,
@@ -49,9 +48,6 @@ async function deleteAllSalesDemoOrgs() {
     .where(inArray(microdollar_usage_metadata.id, usageIds));
   await db.delete(credit_transactions).where(inArray(credit_transactions.organization_id, ids));
   await db.delete(microdollar_usage).where(inArray(microdollar_usage.organization_id, ids));
-  await db
-    .delete(microdollar_usage_daily)
-    .where(inArray(microdollar_usage_daily.organization_id, ids));
   await db
     .delete(organization_user_usage)
     .where(inArray(organization_user_usage.organization_id, ids));

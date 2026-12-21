@@ -10,10 +10,7 @@ import {
   revokeProjectAccessToken,
 } from './adapter';
 import { mutateGitLabMetadataInTransaction } from './metadata-mutation';
-import {
-  GitLabProjectAccessTokenCredentialRowSchema,
-  GitLabProjectAccessTokenMetadataSchema,
-} from '@kilocode/worker-utils/gitlab-credential';
+import { GitLabProjectAccessTokenMetadataSchema } from '@kilocode/worker-utils/gitlab-credential';
 
 export type StoredProjectCredential = {
   credentialId: string;
@@ -27,6 +24,18 @@ export type StoredProjectCredential = {
 type ProjectCredentialRef = { credentialId: string; credentialVersion: number };
 
 export type ProjectCredentialRetirement = 'retired' | 'retained';
+
+/**
+ * A conditional write found a different stored credential than the one it named.
+ * Callers that narrowed their write to one credential map this to a retained
+ * outcome; callers that did not must fail the operation.
+ */
+export class ProjectCredentialReplacedError extends Error {
+  constructor() {
+    super('GitLab project access token was replaced concurrently');
+    this.name = 'ProjectCredentialReplacedError';
+  }
+}
 
 export function readGitLabAccountId(
   integration: Pick<PlatformIntegration, 'platform_account_id' | 'platform_installation_id'>
@@ -48,19 +57,31 @@ export function readProjectRevocationStatus(error: unknown): number | undefined 
   return undefined;
 }
 
-function projectTokenMap(metadata: Readonly<Record<string, unknown>>): Record<string, unknown> {
+function projectTokenMap(
+  metadata: Readonly<Record<string, unknown>>
+): Record<string, unknown> | null {
   const value = metadata.project_tokens;
-  return typeof value === 'object' && value !== null && !Array.isArray(value) ? { ...value } : {};
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
 }
 
-async function deleteProjectTokenMetadataEntry(
+async function deleteProjectTokenMetadataEntries(
   tx: DrizzleTransaction,
-  input: { integrationId: string; projectId: string }
+  input: { integrationId: string; projectIds: readonly string[] }
 ): Promise<void> {
   await mutateGitLabMetadataInTransaction(tx, input.integrationId, currentMetadata => {
     const projectTokens = projectTokenMap(currentMetadata);
-    delete projectTokens[input.projectId];
-    return { set: { project_tokens: projectTokens } };
+    if (!projectTokens) return null;
+    const remaining = { ...projectTokens };
+    let removed = false;
+    for (const projectId of input.projectIds) {
+      if (!Object.hasOwn(remaining, projectId)) continue;
+      delete remaining[projectId];
+      removed = true;
+    }
+    if (!removed) return null;
+    return { set: { project_tokens: remaining } };
   });
 }
 
@@ -70,7 +91,10 @@ export async function deleteStoredProjectCredential(input: {
   credential: ProjectCredentialRef;
 }): Promise<void> {
   await db.transaction(async tx => {
-    await deleteProjectTokenMetadataEntry(tx, input);
+    await deleteProjectTokenMetadataEntries(tx, {
+      integrationId: input.integrationId,
+      projectIds: [input.projectId],
+    });
     const deleted = await tx
       .delete(platform_access_token_credentials)
       .where(
@@ -84,7 +108,7 @@ export async function deleteStoredProjectCredential(input: {
       )
       .returning({ id: platform_access_token_credentials.id });
     if (deleted.length !== 1) {
-      throw new Error('GitLab project access token was replaced concurrently');
+      throw new ProjectCredentialReplacedError();
     }
   });
 }
@@ -101,7 +125,23 @@ export async function deleteStoredProjectTokenMetadataEntry(input: {
   integrationId: string;
   projectId: string;
 }): Promise<void> {
-  await db.transaction(tx => deleteProjectTokenMetadataEntry(tx, input));
+  await deleteStoredProjectTokenMetadataEntries({
+    integrationId: input.integrationId,
+    projectIds: [input.projectId],
+  });
+}
+
+/**
+ * Removes the legacy plaintext metadata entries of several project tokens in
+ * one advisory-locked metadata transaction and one JSONB update. Entries absent
+ * from the live metadata are skipped, and an empty input opens no transaction.
+ */
+export async function deleteStoredProjectTokenMetadataEntries(input: {
+  integrationId: string;
+  projectIds: readonly string[];
+}): Promise<void> {
+  if (input.projectIds.length === 0) return;
+  await db.transaction(tx => deleteProjectTokenMetadataEntries(tx, input));
 }
 
 export async function markStoredProjectCredentialUnusable(input: {
@@ -128,7 +168,7 @@ export async function markStoredProjectCredentialUnusable(input: {
       )
       .limit(1);
     if (!row) {
-      throw new Error('GitLab project access token was replaced concurrently');
+      throw new ProjectCredentialReplacedError();
     }
     const providerMetadata = GitLabProjectAccessTokenMetadataSchema.parse({
       ...GitLabProjectAccessTokenMetadataSchema.parse(row.provider_metadata),
@@ -148,7 +188,7 @@ export async function markStoredProjectCredentialUnusable(input: {
       )
       .returning({ id: platform_access_token_credentials.id });
     if (updated.length !== 1) {
-      throw new Error('GitLab project access token was replaced concurrently');
+      throw new ProjectCredentialReplacedError();
     }
   });
 }
@@ -194,66 +234,4 @@ export async function retireStoredProjectCredential(input: {
     credential: input.credential,
   });
   return 'retired';
-}
-
-export async function retireProjectCredentialsForReplacedAccount(input: {
-  integrationId: string;
-  userToken: string;
-  instanceUrl: string;
-  currentAccountId: string;
-}): Promise<{ retired: number; retained: number }> {
-  const rows = await db
-    .select()
-    .from(platform_access_token_credentials)
-    .where(
-      and(
-        eq(platform_access_token_credentials.platform_integration_id, input.integrationId),
-        eq(platform_access_token_credentials.provider_credential_type, 'project_access_token')
-      )
-    );
-
-  let retired = 0;
-  let retained = 0;
-  for (const row of rows) {
-    const parsed = GitLabProjectAccessTokenCredentialRowSchema.safeParse(row);
-    if (!parsed.success) continue;
-    if (parsed.data.provider_metadata.authorizedAccountId === input.currentAccountId) continue;
-    const tokenId = Number(parsed.data.provider_metadata.providerCredentialId);
-    if (!Number.isSafeInteger(tokenId)) continue;
-
-    const outcome = await retireStoredProjectCredential({
-      integrationId: input.integrationId,
-      projectId: parsed.data.provider_resource_id,
-      credential: {
-        credentialId: parsed.data.id,
-        credentialVersion: parsed.data.credential_version,
-        tokenId,
-        expiresAt: parsed.data.provider_metadata.expiresOn,
-        authorizedAccountId: readProjectCredentialAccountId(parsed.data.provider_metadata),
-        unusable: parsed.data.provider_metadata.unusableReason !== undefined,
-      },
-      userToken: input.userToken,
-      instanceUrl: input.instanceUrl,
-    }).catch(error => {
-      logExceptInTest(
-        '[retireProjectCredentialsForReplacedAccount] Row changed during retirement',
-        {
-          integrationId: input.integrationId,
-          projectId: parsed.data.provider_resource_id,
-          error: error instanceof Error ? error.message : String(error),
-        }
-      );
-      return 'retained' as const;
-    });
-    if (outcome === 'retired') retired += 1;
-    else retained += 1;
-  }
-
-  logExceptInTest('[retireProjectCredentialsForReplacedAccount] Retirement finished', {
-    integrationId: input.integrationId,
-    currentAccountId: input.currentAccountId,
-    retired,
-    retained,
-  });
-  return { retired, retained };
 }

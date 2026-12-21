@@ -10,14 +10,7 @@ import { computeInstanceLabel, formatComputeDuration, formatComputeRunTime } fro
 export type SessionComputeCharges =
   inferRouterOutputs<RootRouter>['computeBilling']['sessionCharges'];
 
-export function SessionComputeRuns({
-  charges,
-  idleRate,
-}: {
-  charges: SessionComputeCharges;
-  /** The current sandbox size and rate, shown before any compute is recorded. */
-  idleRate?: string;
-}) {
+export function SessionComputeRuns({ charges }: { charges: SessionComputeCharges }) {
   const total = formatSessionTotalCost(charges.amountMicrodollars / 1_000_000);
   const runCount = charges.runs.length + (charges.earlierRuns?.count ?? 0);
   if (runCount === 0) {
@@ -29,7 +22,7 @@ export function SessionComputeRuns({
         <span className="size-4 shrink-0" aria-hidden="true" />
         <span className="font-medium">Compute</span>
         <span className="text-muted-foreground min-w-0 flex-1 truncate text-xs">
-          {idleRate ? `${idleRate} · No usage yet` : 'No usage yet'}
+          {charges.hasUnchargedUsage ? 'No charge' : 'No usage yet'}
         </span>
         <span className="shrink-0 font-mono tabular-nums">{total}</span>
       </section>
@@ -61,6 +54,9 @@ export function SessionComputeRuns({
         </span>
         <span className="shrink-0 font-mono tabular-nums">{total}</span>
       </summary>
+      {charges.hasUnchargedUsage && (
+        <p className="text-muted-foreground text-xs">Additional compute ran at no charge.</p>
+      )}
       <ul className="grid grid-cols-[auto_minmax(0,1fr)_auto] gap-x-3 gap-y-2 pt-1 pb-2 pl-7 text-xs">
         {charges.runs.map((run, index) => (
           <li

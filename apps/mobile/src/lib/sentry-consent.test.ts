@@ -49,30 +49,23 @@ describe('sentryOptionsForConsent', () => {
     });
   });
 
-  it('enables masked replay and screenshots, never view-hierarchy, when consent is accepted', () => {
-    const options = sentryOptionsForConsent(true);
-
-    expect(options.attachScreenshot).toBe(true);
-    expect(options.attachViewHierarchy).toBe(false);
-    expect(options.replaysSessionSampleRate).toBe(0.1);
-    expect(options.replaysOnErrorSampleRate).toBe(1);
-    expect(options.tracesSampleRate).toBe(0.1);
+  it('keeps replay, screenshots, profiling, and view-hierarchy off with 2% tracing when consent is accepted', () => {
+    expect(sentryOptionsForConsent(true)).toEqual({
+      replaysSessionSampleRate: 0,
+      replaysOnErrorSampleRate: 0,
+      tracesSampleRate: 0.02,
+      profilesSampleRate: 0,
+      attachScreenshot: false,
+      attachViewHierarchy: false,
+    });
   });
 
   it('sets tracesSampleRate to 0 when optional consent is declined', () => {
     expect(sentryOptionsForConsent(false).tracesSampleRate).toBe(0);
   });
 
-  it('sets tracesSampleRate to 0.1 when optional consent is accepted', () => {
-    expect(sentryOptionsForConsent(true).tracesSampleRate).toBe(0.1);
-  });
-
-  it('sets profilesSampleRate to 0 when optional consent is declined', () => {
-    expect(sentryOptionsForConsent(false).profilesSampleRate).toBe(0);
-  });
-
-  it('sets profilesSampleRate above 0 when optional consent is accepted', () => {
-    expect(sentryOptionsForConsent(true).profilesSampleRate).toBeGreaterThan(0);
+  it('sets tracesSampleRate to 0.02 when optional consent is accepted', () => {
+    expect(sentryOptionsForConsent(true).tracesSampleRate).toBe(0.02);
   });
 });
 

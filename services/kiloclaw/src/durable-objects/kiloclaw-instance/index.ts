@@ -9,7 +9,13 @@
  */
 
 import { DurableObject } from 'cloudflare:workers';
+import { retryable } from 'cloudflare:durable-objects';
 import type { KiloClawEnv } from '../../types';
+import { kiloChatSandboxDestroyAuth } from '../../kilo-chat-binding';
+import {
+  assertWritableKiloClawEnvelope,
+  assertWritableKiloClawEnvelopes,
+} from '../../kms-envelope';
 import { getInstanceById, getInstanceByIdIncludingDestroyed, getWorkerDb } from '../../db';
 import type { OpenclawFileWriteValidation } from '../gateway-controller-types';
 import type {
@@ -27,6 +33,7 @@ import type {
 import {
   DEFAULT_INSTANCE_FEATURES,
   DEFAULT_VECTOR_MEMORY_MODEL,
+  GOOGLE_CREDENTIALS_TARGET_CHANGED,
   ProviderStateSchema,
 } from '../../schemas/instance-config';
 import type { FlyVolume, FlyVolumeSnapshot } from '../../fly/types';
@@ -100,6 +107,7 @@ import {
   getProviderRegion,
   getRuntimeId,
   getStorageId,
+  INSTANCE_READY_EMAIL_RESET,
   loadState,
   storageUpdate,
   syncProviderStateForStorage,
@@ -133,11 +141,6 @@ import {
   syncMorningBriefingConfigToPostgresHelper,
   syncTrackedImageTagToPostgresHelper,
 } from './postgres';
-import {
-  dispatchReadyPush,
-  LIFECYCLE_NOTIFICATION_RESET,
-  maybeDispatchStartFailurePush,
-} from './lifecycle-push';
 import { runScheduledActionApply } from './scheduled-action-apply';
 import { legacyDoKeysForIdentity } from '../../lib/instance-routing';
 import {
@@ -217,6 +220,7 @@ type PendingRegistryCleanup = {
 const PENDING_REGISTRY_CLEANUP_KEY = 'pendingRegistryCleanup';
 const SKIP_PROVISION_RESERVATION_RELEASE_KEY = 'skipProvisionReservationRelease';
 const REGISTRY_CLEANUP_RETRY_MS = 60_000;
+const CLAIM_TTL_MS = 60_000;
 
 const JSON_LOG_STRING_ESCAPES: Record<string, string> = {
   '\b': '\\b',
@@ -243,8 +247,23 @@ function formatJsonLogString(value: string): string {
 }
 
 export class KiloClawInstance extends DurableObject<KiloClawEnv> {
+  /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
+  static {
+    // Pure reads only: loadState() hydrates in-memory fields from storage and
+    // these three return that state (plus the provider adapter's static
+    // capabilities) without writing storage or calling a provider.
+    // getStatus/getDebugState stay unmarked: they dispatch a live Fly check.
+    retryable(
+      this.prototype.getProviderMetadata,
+      this.prototype.getGmailOidcEmail,
+      this.prototype.getConfig
+    );
+  }
+  /* oxlint-enable typescript/unbound-method */
+
   private s: InstanceMutableState = createMutableState();
   private startInProgress = false;
+  private instanceReadyEmailClaimUntil = 0;
 
   // Kept as `loadState` for backward compat with tests that cast to access private methods.
   private async loadState(): Promise<void> {
@@ -582,13 +601,6 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
       lastStartErrorMessage: message,
       lastStartErrorAt: now,
     });
-    await maybeDispatchStartFailurePush(
-      this.env,
-      this.s,
-      this.ctx,
-      'provider_start_failed',
-      message
-    );
   }
 
   private async markRestartFailedFromProvider(message: string): Promise<void> {
@@ -855,6 +867,8 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
   ): Promise<{ sandboxId: string }> {
     const provisionStart = performance.now();
     await this.loadState();
+    assertWritableKiloClawEnvelopes(this.env, config.encryptedSecrets);
+    assertWritableKiloClawEnvelopes(this.env, config.channels);
 
     if (this.s.status === 'destroying') {
       throw new Error('Cannot provision: instance is being destroyed');
@@ -866,12 +880,15 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
       throw new Error('Cannot provision: instance is restoring from snapshot');
     }
 
-    // For instance-keyed DOs (instanceId provided), derive sandboxId from instanceId.
-    // For legacy userId-keyed DOs, derive from userId.
-    const sandboxId = opts?.instanceId
-      ? sandboxIdFromInstanceId(opts.instanceId)
-      : sandboxIdFromUserId(userId);
     const isNew = !this.s.status;
+    // Keep sandboxId immutable across re-provisions so KMS AADs bound to this DO never drift.
+    // For new instance-keyed DOs, derive from instanceId; for legacy userId-keyed DOs, from userId.
+    const sandboxId =
+      !isNew && this.s.sandboxId
+        ? this.s.sandboxId
+        : opts?.instanceId
+          ? sandboxIdFromInstanceId(opts.instanceId)
+          : sandboxIdFromUserId(userId);
     if (opts?.instanceId && !opts.freshProvision && isNew) {
       throw Object.assign(new Error('Instance not provisioned'), {
         status: 404,
@@ -987,7 +1004,7 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
             pendingDestroyMachineId: null,
             pendingDestroyVolumeId: null,
             pendingPostgresMarkOnFinalize: false,
-            ...LIFECYCLE_NOTIFICATION_RESET,
+            ...INSTANCE_READY_EMAIL_RESET,
           })
         )
       : syncProviderStateForStorage(
@@ -1025,7 +1042,7 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
       this.s.pendingDestroyMachineId = null;
       this.s.pendingDestroyVolumeId = null;
       this.s.pendingPostgresMarkOnFinalize = false;
-      Object.assign(this.s, LIFECYCLE_NOTIFICATION_RESET);
+      Object.assign(this.s, INSTANCE_READY_EMAIL_RESET);
     }
     this.s.loaded = true;
 
@@ -1325,7 +1342,11 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
 
     if (this.s.channelsApplyPending) {
       try {
-        const patch = buildChannelConfigPatch(this.env, this.s.channels);
+        const patch = await buildChannelConfigPatch(
+          this.env,
+          this.s.sandboxId ?? '',
+          this.s.channels
+        );
         if (patch) {
           await gateway.patchOpenclawConfig(this.s, this.env, patch);
         }
@@ -1524,7 +1545,11 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
     if (Object.keys(secretsPatch).length > 0) {
       if (includesAddition && this.s.status === 'running' && getRuntimeId(this.s)) {
         try {
-          const configPatch = buildChannelConfigPatch(this.env, this.s.channels);
+          const configPatch = await buildChannelConfigPatch(
+            this.env,
+            this.s.sandboxId ?? '',
+            this.s.channels
+          );
           if (configPatch) {
             await gateway.patchOpenclawConfig(this.s, this.env, configPatch);
           }
@@ -1565,6 +1590,7 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
     meta?: Record<string, CustomSecretMeta>
   ): Promise<{ configured: SecretFieldKey[] }> {
     await this.loadState();
+    assertWritableKiloClawEnvelopes(this.env, patch);
 
     // Separate catalog secrets (keyed by field key) from custom secrets
     // (keyed directly by env var name).
@@ -1640,9 +1666,6 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
       }
     }
 
-    const hasChannels = Object.keys(channelsSubset).length > 0;
-    this.s.channels = hasChannels ? (channelsSubset as PersistedState['channels']) : null;
-
     // Build cleaned catalog secrets (non-null only)
     const cleanedSecrets: Record<string, EncryptedEnvelope> = {};
     for (const [key, value] of Object.entries(currentSecrets)) {
@@ -1663,6 +1686,10 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
       const envName = FIELD_KEY_TO_ENV_VAR.get(key) ?? key;
       remappedSecrets[envName] = value;
     }
+    assertWritableKiloClawEnvelopes(this.env, remappedSecrets);
+
+    const hasChannels = Object.keys(channelsSubset).length > 0;
+    this.s.channels = hasChannels ? (channelsSubset as PersistedState['channels']) : null;
     const hasSecrets = Object.keys(remappedSecrets).length > 0;
     this.s.encryptedSecrets = hasSecrets ? remappedSecrets : null;
 
@@ -1716,9 +1743,14 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
    * Does NOT restart the machine; the caller should prompt the user to restart.
    */
   async updateGoogleCredentials(
-    credentials: GoogleCredentials
+    credentials: GoogleCredentials,
+    expectedSandboxId?: string
   ): Promise<{ googleConnected: boolean }> {
     await this.loadState();
+    if (expectedSandboxId !== undefined && this.s.sandboxId !== expectedSandboxId) {
+      throw new Error(GOOGLE_CREDENTIALS_TARGET_CHANGED);
+    }
+    assertWritableKiloClawEnvelope(this.env, credentials.gogConfigTarball);
 
     this.s.googleCredentials = credentials;
     this.s.gmailPushOidcEmail = credentials.gmailPushOidcEmail ?? null;
@@ -2098,7 +2130,7 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
 
     const isFlyProvider = this.s.provider === 'fly';
     if (isFlyProvider) {
-      const flyConfig = getFlyConfig(this.env, this.s);
+      const flyConfig = await getFlyConfig(this.env, this.s);
 
       // If the DO has identity but lost its machine ID, try to recover it
       // from Fly metadata before creating a duplicate machine.
@@ -2413,14 +2445,10 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
     this.s.status = 'starting';
     this.s.startingAt = Date.now();
     this.s.pendingStartReason = options?.reason ?? null;
-    // Re-arm the failure push flag so this start attempt can trigger its own
-    // notification even if a previous attempt already sent one.
-    this.s.startFailurePushSentForAttempt = false;
     await this.persist({
       status: 'starting',
       startingAt: this.s.startingAt,
       pendingStartReason: this.s.pendingStartReason,
-      startFailurePushSentForAttempt: false,
     });
     await this.scheduleAlarm();
 
@@ -2756,7 +2784,10 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
     // for this sandbox. Failure is non-fatal — orphaned data is unreachable.
     if (this.env.KILO_CHAT && this.s.sandboxId) {
       try {
-        const result = await this.env.KILO_CHAT.destroySandboxData(this.s.sandboxId);
+        const result = await this.env.KILO_CHAT.destroySandboxData(
+          this.s.sandboxId,
+          await kiloChatSandboxDestroyAuth(this.env, this.ctx)
+        );
         if (!result.ok) {
           doWarn(this.s, 'kilo-chat sandbox cleanup partially failed (non-fatal)', {
             failedConversations: result.failedConversations,
@@ -2771,7 +2802,7 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
 
     const destroyRctx = createReconcileContext(this.s, this.env, 'destroy');
     if (this.s.provider === 'fly') {
-      const flyConfig = getFlyConfig(this.env, this.s);
+      const flyConfig = await getFlyConfig(this.env, this.s);
       await tryDeleteMachine(flyConfig, this.ctx, this.s, destroyRctx);
       await tryDeleteVolume(flyConfig, this.ctx, this.s, destroyRctx);
     } else {
@@ -2982,7 +3013,6 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
     restoreStartedAt: string | null;
     pendingRestoreVolumeId: string | null;
     instanceReadyEmailSent: boolean;
-    startFailurePushSentForAttempt: boolean;
     envKeyAppDOKey: string | null;
     envKeyAppDOFlyAppName: string | null;
     envKeyAppDOKeySet: boolean | null;
@@ -3077,7 +3107,6 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
       restoreStartedAt: this.s.restoreStartedAt,
       pendingRestoreVolumeId: this.s.pendingRestoreVolumeId,
       instanceReadyEmailSent: this.s.instanceReadyEmailSent,
-      startFailurePushSentForAttempt: this.s.startFailurePushSentForAttempt,
       envKeyAppDOKey,
       envKeyAppDOFlyAppName: envKeyDiag?.flyAppName ?? null,
       envKeyAppDOKeySet: envKeyDiag?.envKeySet ?? null,
@@ -3116,39 +3145,61 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
   }
 
   /**
-   * Atomically check-and-set the instance ready flag. Returns shouldNotify: true
-   * on the first call per provision lifecycle, false on all subsequent calls.
-   * Used by the controller checkin handler to trigger the one-time "instance
-   * ready" email and mobile push.
+   * Atomically claim the one-time instance ready notification. Returns
+   * shouldNotify: true on the first call per provision lifecycle, false on all
+   * subsequent or concurrent calls. The flag is only persisted once the
+   * notification succeeds via confirmInstanceReadyEmailSent().
    */
   async tryMarkInstanceReady(): Promise<{
     shouldNotify: boolean;
     userId: string | null;
   }> {
     await this.loadState();
-    if (this.s.instanceReadyEmailSent) {
+    if (this.s.instanceReadyEmailSent || this.instanceReadyEmailClaimUntil > Date.now()) {
       return { shouldNotify: false, userId: this.s.userId };
     }
-
-    this.s.instanceReadyEmailSent = true;
-    await this.persist({ instanceReadyEmailSent: true });
 
     // If the instance was provisioned more than 6 hours ago, don't notify.
     if (this.s.provisionedAt && this.s.provisionedAt < Date.now() - 1000 * 60 * 60 * 6) {
+      this.s.instanceReadyEmailSent = true;
+      await this.persist({ instanceReadyEmailSent: true });
       return { shouldNotify: false, userId: this.s.userId };
     }
 
-    // Mobile push fires fire-and-forget so the checkin response isn't blocked
-    // on the notifications RPC. Email dispatch happens via the controller route.
-    this.ctx.waitUntil(dispatchReadyPush(this.env, this.s));
-
+    this.instanceReadyEmailClaimUntil = Date.now() + CLAIM_TTL_MS;
     return { shouldNotify: true, userId: this.s.userId };
+  }
+
+  /**
+   * Persist that the instance ready email was delivered and release the claim.
+   */
+  async confirmInstanceReadyEmailSent(): Promise<void> {
+    await this.loadState();
+    this.instanceReadyEmailClaimUntil = 0;
+    if (this.s.instanceReadyEmailSent) {
+      return;
+    }
+    const previous = this.s.instanceReadyEmailSent;
+    this.s.instanceReadyEmailSent = true;
+    try {
+      await this.persist({ instanceReadyEmailSent: true });
+    } catch (error) {
+      this.s.instanceReadyEmailSent = previous;
+      throw error;
+    }
+  }
+
+  /**
+   * Release a failed claim so a subsequent check-in retries the notification.
+   */
+  async releaseInstanceReadyEmailClaim(): Promise<void> {
+    this.instanceReadyEmailClaimUntil = 0;
   }
 
   async listVolumeSnapshots(): Promise<FlyVolumeSnapshot[]> {
     await this.loadState();
     if (!this.s.flyVolumeId) return [];
-    const flyConfig = getFlyConfig(this.env, this.s);
+    const flyConfig = await getFlyConfig(this.env, this.s);
     return fly.listVolumeSnapshots(flyConfig, this.s.flyVolumeId);
   }
 
@@ -3165,7 +3216,7 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
     volumes: (FlyVolume & { isCurrent: boolean })[];
   }> {
     await this.loadState();
-    const flyConfig = getFlyConfig(this.env, this.s);
+    const flyConfig = await getFlyConfig(this.env, this.s);
     const allVolumes = await fly.listVolumes(flyConfig);
     // Filter out destroyed/destroying volumes
     const usable = allVolumes.filter(v => v.state !== 'destroyed' && v.state !== 'destroying');
@@ -3207,7 +3258,7 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
     }
 
     // Validate that the volume exists in this app
-    const flyConfig = getFlyConfig(this.env, this.s);
+    const flyConfig = await getFlyConfig(this.env, this.s);
     let volume: FlyVolume;
     try {
       volume = await fly.getVolume(flyConfig, newVolumeId);
@@ -3315,7 +3366,7 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
         throw new Error('Cannot resize: no Fly volume is associated with this instance');
       }
       await fly.extendVolume(
-        getFlyConfig(this.env, this.s),
+        await getFlyConfig(this.env, this.s),
         this.s.flyVolumeId,
         targetTier.volumeSizeGb
       );
@@ -3750,7 +3801,7 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
       throw new Error('Cannot destroy machine: instance is not in restoring state');
     }
     if (this.s.flyMachineId) {
-      const flyConfig = getFlyConfig(this.env, this.s);
+      const flyConfig = await getFlyConfig(this.env, this.s);
       try {
         await fly.destroyMachine(flyConfig, this.s.flyMachineId, true);
         console.log(`[DO] Machine destroyed for restore: ${this.s.flyMachineId}`);
@@ -4368,7 +4419,7 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
         this.s.adminMachineSizeOverride === null &&
         this.s.flyMachineId
       ) {
-        const flyConfig = getFlyConfig(this.env, this.s);
+        const flyConfig = await getFlyConfig(this.env, this.s);
         const machine = await fly.getMachine(flyConfig, this.s.flyMachineId);
         if (machine.config?.guest) {
           const parsedSize = parseMachineSizeFromFlyGuest(machine.config.guest);
@@ -4731,7 +4782,7 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
         return;
       }
 
-      const flyConfig = getFlyConfig(this.env, this.s);
+      const flyConfig = await getFlyConfig(this.env, this.s);
       const reconcileResult = await reconcileWithFly(
         flyConfig,
         this.ctx,

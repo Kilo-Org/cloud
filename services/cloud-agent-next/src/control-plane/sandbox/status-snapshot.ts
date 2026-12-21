@@ -1,5 +1,5 @@
 /**
- * B10 projection from the V2 allocation state into the public
+ * The projection from the V2 allocation state into the public
  * `SandboxStatusSnapshot` (spec "Sandbox Status"). It reads the V2
  * `AllocationView`, never the legacy allocation/health aggregate, so the old
  * model cannot leak back in through this path.
@@ -7,7 +7,9 @@
  * This is a passive snapshot: `observedAt` is creation time, not a fresh probe.
  */
 import { CLOUDFLARE_CONTAINERS_DEFAULT_INSTANCE } from '@kilocode/worker-utils/sandbox-allocation';
+import { AWS_EC2_INSTANCE_TYPE } from '@kilocode/worker-utils/aws-ec2';
 import { CODE_REVIEW_CONTAINERS_INSTANCE } from '../../sandbox-containers/instance-size.js';
+import { PROVIDER_DESCRIPTORS } from '../../shared/sandbox-provider.js';
 import {
   getSandboxProviderLabel,
   type SandboxRuntimeMetadata,
@@ -47,9 +49,16 @@ function observedRuntime(
     configuration?.provider === 'cloudflare-containers'
       ? (configuration.instance ?? CLOUDFLARE_CONTAINERS_DEFAULT_INSTANCE)
       : CLOUDFLARE_CONTAINERS_DEFAULT_INSTANCE;
+  const awsInstanceType =
+    allocation.provider === 'aws-ec2'
+      ? configuration?.provider === 'aws-ec2'
+        ? (configuration.instanceType ?? AWS_EC2_INSTANCE_TYPE)
+        : AWS_EC2_INSTANCE_TYPE
+      : undefined;
   return {
     sandboxType:
       allocation.provider === 'cloudflare-containers' ? containersSandboxType(instance) : 'unknown',
+    ...(awsInstanceType === undefined ? {} : { instanceType: awsInstanceType }),
     kiloCliVersion: matched?.kiloCliVersion ?? null,
     wrapperVersion: matched?.wrapperVersion ?? null,
     startedAt: null,
@@ -66,7 +75,7 @@ export function projectAllocationStatusSnapshot(
     observedAt,
     inactivityTimeoutMs,
     estimatedSleepAt: null,
-    ...(allocation?.provider === 'cloudflare-containers' || allocation?.provider === 'vercel'
+    ...(allocation !== null && !PROVIDER_DESCRIPTORS[allocation.provider].retired
       ? { runtime: observedRuntime(allocation, runtimeIdentity) }
       : {}),
   };

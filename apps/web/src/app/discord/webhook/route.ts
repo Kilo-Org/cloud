@@ -3,11 +3,14 @@ import type { NextRequest } from 'next/server';
 import { after, NextResponse } from 'next/server';
 import { InteractionType, InteractionResponseType } from 'discord-interactions';
 import { verifyDiscordRequest } from '@/lib/discord/verify-request';
-import { DISCORD_BOT_TOKEN, DISCORD_PUBLIC_KEY } from '@kilocode/web-shared/lib/config.server';
-import { redisClient } from '@kilocode/web-shared/lib/redis';
+import { DISCORD_PUBLIC_KEY } from '@kilocode/web-shared/lib/config.server';
+import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { discordGatewayMessageRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import { processDiscordBotMessage } from '@/lib/discord-bot';
+import { readDiscordBotToken } from '@/lib/discord-bot/credentials';
+import { isPlatformIntegrationActive } from '@/lib/integrations/core/health';
 import {
+  getInstallationByGuildId,
   postDiscordMessage,
   addDiscordReaction,
   removeDiscordReaction,
@@ -45,7 +48,11 @@ export async function POST(request: NextRequest) {
   // Check if this is a forwarded Gateway event (from our Gateway listener)
   const gatewayToken = request.headers.get('x-discord-gateway-token');
   if (gatewayToken) {
-    if (!DISCORD_BOT_TOKEN || !timingSafeTokenEqual(gatewayToken, DISCORD_BOT_TOKEN)) {
+    const botToken = await readDiscordBotToken().catch(() => null);
+    if (botToken === null) {
+      return new NextResponse('Service unavailable', { status: 503 });
+    }
+    if (!botToken || !timingSafeTokenEqual(gatewayToken, botToken)) {
       return new NextResponse('Unauthorized', { status: 401 });
     }
 
@@ -66,7 +73,8 @@ export async function POST(request: NextRequest) {
     }
 
     try {
-      const accepted = await redisClient.set(
+      const redis = await getRedisClient();
+      const accepted = await redis.set(
         discordGatewayMessageRedisKey(event.botUserId, event.data.id),
         '1',
         { nx: true, ex: MESSAGE_ACCEPTANCE_TTL_SECONDS }
@@ -135,6 +143,17 @@ async function processGatewayMessage(event: ForwardedGatewayEvent) {
 
   const { content, channel_id: channelId, guild_id: guildId, author, id: messageId } = message;
 
+  // A suspended connection must not react, reply, or start a session, so the
+  // status is resolved before any visible side effect.
+  const installation = await getInstallationByGuildId(guildId);
+  if (!installation || !isPlatformIntegrationActive(installation)) {
+    console.log('[DiscordBot:Webhook] Refused gateway message for inactive installation', {
+      guildId,
+      integrationStatus: installation?.integration_status ?? null,
+    });
+    return;
+  }
+
   const cleanedText = stripDiscordBotMention(content, event.botUserId);
 
   // Resolve user mentions to display names
@@ -155,6 +174,31 @@ async function processGatewayMessage(event: ForwardedGatewayEvent) {
 
   const responseTimeMs = Date.now() - startTime;
   console.log(`[DiscordBot:Webhook] Bot processing completed in ${responseTimeMs}ms`);
+
+  // Defence in depth: the bot re-checks the installation, and the status can
+  // change between the lookup above and the model call.
+  if (result.error === 'installation_not_active') {
+    console.log('[DiscordBot:Webhook] Skipped reply for inactive installation', { guildId });
+    // The processing reaction was added before the model call, so it is removed
+    // here too: this return ends the work for the message, and the hourglass
+    // would otherwise stay on it with nothing left to replace it.
+    let removal = await removeDiscordReaction(channelId, messageId, PROCESSING_EMOJI);
+    // A 429, a 5xx, or a transport error leaves the reaction in place, so the
+    // removal gets the same single retry as the reply path below.
+    if (!removal.ok) {
+      removal = await removeDiscordReaction(channelId, messageId, PROCESSING_EMOJI);
+    }
+    if (!removal.ok) {
+      // No reply follows, so the operator report is the only record of the
+      // hourglass that stayed on the message.
+      console.error('[DiscordBot:Webhook] Failed to remove processing reaction', {
+        guildId,
+        messageId,
+        error: removal.error,
+      });
+    }
+    return;
+  }
 
   // Post the response as a reply to the original message
   const responseWithDevInfo = result.response + getDevUserSuffix();

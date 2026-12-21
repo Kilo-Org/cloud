@@ -1,4 +1,12 @@
-import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   type LayoutChangeEvent,
   PixelRatio,
@@ -11,7 +19,11 @@ import {
 
 import { ShortCenteredBandProvider } from '@/components/centered-state-band';
 import { useStateSurface } from '@/components/centered-state-surface';
-import { RefreshProgress } from '@/components/ui/refresh-progress';
+import {
+  REFRESH_PROGRESS_REDUCED_MOTION_HEIGHT,
+  RefreshProgress,
+} from '@/components/ui/refresh-progress';
+import { useProvidedMotionPolicy } from '@/lib/a11y/motion-context';
 import {
   getCenteredStateBandStyle,
   getCenteredStateLayout,
@@ -43,24 +55,36 @@ type MeasuredViewport = { frame: StateFrame; surface: StateFrame };
  * Centered data state (empty, status, error) inside the band a screen surface
  * reserves.
  *
- * The state paints from its first frame: a hidden data state is a blank body,
- * which reads as a broken screen. That first frame and the measured one use one
- * placement — centered in the band the scroller shows, above the surface's
- * bottom reserve — so a state never moves after it is first painted. The layout
- * engine produces the pending placement from the caller's reserve alone, and
- * `getCenteredStateLayout` produces the same numbers once the surface, the
- * scroller and the content have reported their sizes.
+ * The state paints from its first frame wherever the band it will occupy can be
+ * known at once: a hidden data state is a blank body, which reads as a broken
+ * screen. The first frame and the measured one use one placement — centered in
+ * the band the scroller shows, above the surface's bottom reserve — so a state
+ * never moves after it is first painted. The layout engine produces the pending
+ * placement from the caller's reserve alone, and `getCenteredStateLayout`
+ * produces the same numbers once the surface, the scroller and the content have
+ * reported their sizes.
  *
  * The pending placement is the band placement for a band that starts at the
  * scroller's top and ends at the scroller's bottom, which is every band a screen
  * paints. A reserved top inset moves the band's top below the scroller's top and
  * a native-filled viewport moves its bottom below the scroller's bottom; the
  * estimate has no scroller frame to follow either of them, so those bands keep
- * the content back until the scroller reports its own frame. The measurement
- * answers inside the commit that mounts the scroller, so the state paints placed
- * rather than at a position the measurement then corrects. It also paints at the
- * estimate whenever a measurement cannot place it at all, because a state that
- * never appears is worse than one placed by the estimate.
+ * the content back until the scroller reports its own frame. A surface whose
+ * native geometry is still arriving is such a band too, for the same reason: any
+ * placement built before the probe reports moves when the safe-area answer
+ * lands, so the content waits one commit for the frame. The scroller's own
+ * layout event starts the one measurement of that layout — one request per
+ * layout, not one from the ref callback beside one from a mount effect, which
+ * the token guard could only discard. On a band that can be estimated, the
+ * state paints at the estimate and takes the measured placement as soon as the
+ * native answer arrives, and the two placements are the same position. On a
+ * band that cannot be estimated, that same answer is what first places it. It
+ * also paints at the estimate whenever a measurement cannot place it at all,
+ * because a state that doesn't appear is worse than one placed by the estimate
+ * — except on a surface whose native geometry never reports at all, where the
+ * content stays back rather than paint a position the probe would contradict
+ * the moment it answers; the probe failing is reported and visible, a silently
+ * misplaced state is not.
  */
 export function CenteredState({
   children,
@@ -72,6 +96,11 @@ export function CenteredState({
   const surface = useStateSurface();
   const windowSize = useWindowDimensions();
   const shortBand = isShortViewport(windowSize.width, windowSize.height);
+  const reducedMotion = useProvidedMotionPolicy()?.reducedMotion ?? false;
+  // The box `RefreshProgress` reserves above the caller's children under reduced
+  // motion — exactly the decoration the placement must look past, so the visible
+  // stack centres in the band rather than the box that carries it.
+  const topReserve = refreshControl && reducedMotion ? REFRESH_PROGRESS_REDUCED_MOTION_HEIGHT : 0;
   // The clip the band lives in: the window, in the same window coordinates the
   // scroller reports through `measureInWindow`. Measured bands carry sub-pixel
   // noise — a re-measure of the same layout can report a different fraction of
@@ -96,6 +125,11 @@ export function CenteredState({
   // yet, or bounds that name no area. A band that cannot be estimated needs this
   // to tell a measurement in flight from one that will never arrive.
   const [unplaceable, setUnplaceable] = useState(false);
+  // Whether any placement has painted at least once. A surface whose node is
+  // briefly detached reports a null frame and the hook maps that to a pending
+  // source; the geometry it had is the geometry it still has, so the placement
+  // already painted stays rather than hiding the body again.
+  const [hasPainted, setHasPainted] = useState(false);
 
   const register = surface?.register;
   useLayoutEffect(() => register?.(), [register]);
@@ -158,20 +192,25 @@ export function CenteredState({
     setContentHeight(PixelRatio.roundToNearestPixel(event.nativeEvent.layout.height));
   }, []);
 
-  const capture = useCallback(
-    (node: ScrollViewInstance | null) => {
-      scrollRef.current = node;
-      measure();
+  // Record the node and nothing else. A measurement started here would race the
+  // scroller's own layout event, which the same mount fires: both requests are
+  // started before either native answer arrives, so the token guard would
+  // discard one of them on every mount. The callback depends on nothing, so a
+  // window-height change cannot re-create it, detach the node and mark the
+  // state unplaceable on the way back.
+  const capture = useCallback((node: ScrollViewInstance | null) => {
+    scrollRef.current = node;
+  }, []);
+
+  // The change of band invalidates a measurement still in flight, and so does
+  // the unmount: a result that describes the previous band, or a component that
+  // is gone, must not publish over newer state.
+  useLayoutEffect(
+    () => () => {
+      requestRef.current += 1;
     },
     [measure]
   );
-
-  useLayoutEffect(() => {
-    measure();
-    return () => {
-      requestRef.current += 1;
-    };
-  }, [measure]);
 
   // The stored viewport carries the band it was measured against, and the window
   // frame is a fresh object on every dimension change, so compare the band
@@ -202,6 +241,7 @@ export function CenteredState({
       bottomInset,
       nativeViewportFillsSurface,
       nativeViewportBottom: boundsBottom,
+      topReserve,
     };
     if (contentHeight === null) {
       return getCenteredStateBandStyle(band);
@@ -219,6 +259,7 @@ export function CenteredState({
     measuredViewport,
     nativeViewportFillsSurface,
     topInset,
+    topReserve,
   ]);
   // The pending placement centers in the scroller and carries the caller's
   // bottom reserve, so the band the surface reserved (the fixed tab bar) stays
@@ -231,13 +272,39 @@ export function CenteredState({
   // for the scroller's frame instead of painting a position the measurement
   // would correct. The estimate still lands whenever a measurement cannot place
   // the state, so a state never stays hidden.
-  const estimateFits = topInset === 0 && !nativeViewportFillsSurface;
+  //
+  // A surface whose own geometry is still arriving (`source: 'pending'`) is
+  // such a band too: its resolved insets are 0/0 until the native probe
+  // reports, and the probe's safe-area answer moves the band bottom on any
+  // device with a home bar, so any placement built while it is pending
+  // provably disagrees with the measured one there. The measured review-list
+  // empty state centered below its final position on the push and jumped up
+  // when the probe answered (explorer:android layout-jump). The ordering is
+  // reachable in both directions — the scroller can measure before the probe
+  // (`NativeStateSurface` installs its capture only on focus) or after — so
+  // the hold applies to the measured placement as well, not only to the
+  // estimate. `unplaceable` still paints the estimate when the scroller itself
+  // cannot measure; a surface whose native geometry never reports keeps the
+  // content back instead, per the class docstring above.
+  const surfacePending = surface?.source === 'pending';
+  const estimateFits = topInset === 0 && !nativeViewportFillsSurface && !surfacePending;
+  // The hold covers only a surface that has never placed anything: once a
+  // placement has painted, a pending window is a re-measure of the same
+  // geometry, and the painted placement stays (see `hasPainted`).
+  const holdForSurface = surfacePending && !hasPainted;
   const placement = useMemo(() => {
-    if (layout) {
+    if (layout && !holdForSurface) {
       return layout;
     }
-    return estimateFits || unplaceable ? getPendingCenteredStateStyle(bottomInset) : null;
-  }, [bottomInset, estimateFits, layout, unplaceable]);
+    return estimateFits || unplaceable
+      ? getPendingCenteredStateStyle(bottomInset, topReserve)
+      : null;
+  }, [bottomInset, estimateFits, holdForSurface, layout, topReserve, unplaceable]);
+  useEffect(() => {
+    if (placement !== null && !hasPainted) {
+      setHasPainted(true);
+    }
+  }, [placement, hasPainted]);
   const contentStyle = useMemo(
     () => (placement ? { flexGrow: 1, ...placement } : undefined),
     [placement]

@@ -9,13 +9,14 @@ import {
   microdollar_usage_metadata,
   type User,
 } from '@kilocode/db/schema';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import type { FailureResult } from '@kilocode/web-shared/lib/maybe-result';
 import type { FakeR2ClientModule } from '@kilocode/web-shared/tests/helpers/fake-r2.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { recordAdminAction } from '@/lib/admin/admin-action-audit';
-import { GET } from './route';
+import { recordAdminAction } from '@kilocode/web-shared/lib/admin/admin-action-audit';
+import { APP_URL } from '@kilocode/web-shared/lib/constants';
+import { GET, maxDuration } from './route';
 
 jest.mock('next/server', () => {
   const actual = jest.requireActual('next/server');
@@ -26,10 +27,13 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromAuth: jest.fn(),
 }));
 
-jest.mock('@/lib/admin/admin-action-audit', () => ({
-  ...jest.requireActual('@/lib/admin/admin-action-audit'),
-  recordAdminAction: jest.fn().mockResolvedValue(undefined),
-}));
+// The spy keeps the real recorder, so the route's audit scope sees the row it writes.
+jest.mock('@kilocode/web-shared/lib/admin/admin-action-audit', () => {
+  const actual = jest.requireActual<
+    Record<string, unknown> & { recordAdminAction: typeof recordAdminAction }
+  >('@kilocode/web-shared/lib/admin/admin-action-audit');
+  return { ...actual, recordAdminAction: jest.fn(actual.recordAdminAction) };
+});
 
 jest.mock('@kilocode/web-shared/lib/r2/create-client', () =>
   jest
@@ -74,18 +78,26 @@ async function insertUsage(rows: UsageRow[], { withMetadata = true } = {}) {
   return inserted;
 }
 
-function createRequest(overrides: Record<string, string> = {}) {
+function createRequest(
+  overrides: Record<string, string> = {},
+  headers: Record<string, string> = { 'sec-fetch-site': 'same-origin' }
+) {
   const params = new URLSearchParams({
     userId: TEST_USER_ID,
     startDate: '2026-08-01',
     endDate: '2026-08-01',
     ...overrides,
   });
-  return new NextRequest(`http://localhost:3000/admin/api/provider-metadata/download?${params}`);
+  return new NextRequest(`${APP_URL}/admin/api/provider-metadata/download?${params}`, {
+    headers,
+  });
 }
 
-async function download(overrides: Record<string, string> = {}) {
-  const response = await GET(createRequest(overrides));
+async function download(
+  overrides: Record<string, string> = {},
+  headers: Record<string, string> = { 'sec-fetch-site': 'same-origin' }
+) {
+  const response = await GET(createRequest(overrides, headers));
   expect(response.status).toBe(200);
   return unzipSync(new Uint8Array(await response.arrayBuffer()));
 }
@@ -95,6 +107,27 @@ function exportedIds(entries: Record<string, Uint8Array>) {
     .map(name => name.match(/_([0-9a-f-]{36})\.json$/)?.[1])
     .filter(id => id !== undefined);
 }
+
+const crossOriginHeaders: Array<[string, Record<string, string>]> = [
+  ['a cross-site request', { 'sec-fetch-site': 'cross-site' }],
+  ['a same-site request', { 'sec-fetch-site': 'same-site' }],
+  ['a direct request', { 'sec-fetch-site': 'none' }],
+  ['a request with no provenance headers', {}],
+  ['a foreign Origin', { origin: 'https://evil.example' }],
+  ['an opaque Origin', { origin: 'null' }],
+  [
+    'a contradictory app Origin with cross-site fetch metadata',
+    { origin: APP_URL, 'sec-fetch-site': 'cross-site' },
+  ],
+  [
+    'a contradictory app Origin with same-site fetch metadata',
+    { origin: APP_URL, 'sec-fetch-site': 'same-site' },
+  ],
+  [
+    'a contradictory foreign Origin with same-origin fetch metadata',
+    { origin: 'https://evil.example', 'sec-fetch-site': 'same-origin' },
+  ],
+];
 
 describe('GET /admin/api/provider-metadata/download', () => {
   let admin: User;
@@ -126,6 +159,30 @@ describe('GET /admin/api/provider-metadata/download', () => {
       .where(inArray(microdollar_usage_metadata.id, usageIds));
     await db.delete(microdollar_usage).where(eq(microdollar_usage.kilo_user_id, TEST_USER_ID));
     await db.delete(kilocode_users).where(inArray(kilocode_users.id, [admin.id, plainAdmin.id]));
+  });
+
+  it.each(crossOriginHeaders)(
+    'refuses %s before authentication, data access, or auditing',
+    async (_label, headers) => {
+      mockedGetUserFromAuth.mockClear();
+      const send = jest.spyOn(fakeR2, 'send');
+
+      const response = await GET(createRequest({}, headers));
+
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ error: 'Cross-origin request refused' });
+      expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
+      expect(mockedRecordAdminAction).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+    }
+  );
+
+  it('admits a download carrying the app Origin and same-origin fetch metadata', async () => {
+    await insertUsage([{}]);
+
+    const entries = await download({}, { origin: APP_URL, 'sec-fetch-site': 'same-origin' });
+
+    expect(exportedIds(entries)).toHaveLength(1);
   });
 
   it('returns the auth failure without reading rows or auditing', async () => {
@@ -204,6 +261,76 @@ describe('GET /admin/api/provider-metadata/download', () => {
     expect(response.status).toBe(400);
     expect(await response.json()).toEqual({ error });
     expect(mockedRecordAdminAction).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      'missing date bounds without a direct lookup',
+      { userId: TEST_USER_ID, startDate: '', endDate: '' },
+    ],
+    ['a model prefix without a selective filter', { userId: '', model: 'anthropic/' }],
+    [
+      'an unscoped export over one day',
+      { userId: '', model: '', startDate: '2026-08-01', endDate: '2026-08-02' },
+    ],
+    [
+      'a user-scoped export over 31 days',
+      { userId: TEST_USER_ID, model: '', startDate: '2026-08-01', endDate: '2026-09-01' },
+    ],
+    [
+      'a user-scoped export over 31 days in early years',
+      { userId: TEST_USER_ID, model: '', startDate: '0099-12-01', endDate: '0100-01-02' },
+    ],
+  ])('rejects %s before querying rows or auditing', async (_label, overrides) => {
+    const selectSpy = jest.spyOn(readDb, 'select');
+
+    const response = await GET(createRequest(overrides));
+
+    expect(response.status).toBe(400);
+    const usageSelects = selectSpy.mock.calls.filter(([fields]) =>
+      Object.values(fields as Record<string, unknown>).some(
+        field =>
+          field !== null &&
+          typeof field === 'object' &&
+          'table' in field &&
+          field.table === microdollar_usage
+      )
+    );
+    expect(usageSelects).toHaveLength(0);
+    expect(mockedRecordAdminAction).not.toHaveBeenCalled();
+  });
+
+  it('allows direct id lookups without date bounds', async () => {
+    const [row] = await insertUsage([{}]);
+
+    const response = await GET(
+      createRequest({ id: row.id, userId: '', model: '', startDate: '', endDate: '' })
+    );
+
+    expect(response.status).toBe(200);
+    const entries = unzipSync(new Uint8Array(await response.arrayBuffer()));
+    expect(exportedIds(entries)).toEqual([row.id]);
+  });
+
+  it('allows direct session lookups without date bounds', async () => {
+    const [row] = await insertUsage([{}]);
+    await db.insert(microdollar_usage_metadata).values({
+      id: row.id,
+      session_id: 'session-direct-lookup',
+    });
+
+    const response = await GET(
+      createRequest({
+        userId: '',
+        startDate: '',
+        endDate: '',
+        sessionId: 'session-direct-lookup',
+      })
+    );
+
+    expect(response.status).toBe(200);
+    const entries = unzipSync(new Uint8Array(await response.arrayBuffer()));
+    expect(exportedIds(entries)).toEqual([row.id]);
   });
 
   it('returns 404 without auditing when no usage matches', async () => {
@@ -312,8 +439,8 @@ describe('GET /admin/api/provider-metadata/download', () => {
   it('filters by session ID through microdollar_usage_metadata', async () => {
     const [inSession, otherSession] = await insertUsage([{}, {}]);
     await db.insert(microdollar_usage_metadata).values([
-      { id: inSession.id, message_id: 'message-1', session_id: 'session-1' },
-      { id: otherSession.id, message_id: 'message-2', session_id: 'session-2' },
+      { id: inSession.id, session_id: 'session-1' },
+      { id: otherSession.id, session_id: 'session-2' },
     ]);
 
     const response = await GET(createRequest({ sessionId: 'session-1' }));
@@ -346,7 +473,7 @@ describe('GET /admin/api/provider-metadata/download', () => {
     const send = fakeR2.send.bind(fakeR2);
     jest.spyOn(fakeR2, 'send').mockImplementation(async command => {
       if (command instanceof GetObjectCommand && command.input.Key === `${rows[0].id}.json`) {
-        offsetMs = 800_000;
+        offsetMs = maxDuration * 1000;
       }
       return send(command);
     });

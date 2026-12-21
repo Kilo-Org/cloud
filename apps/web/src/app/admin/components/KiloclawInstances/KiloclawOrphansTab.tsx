@@ -1,7 +1,7 @@
 'use client';
 
-import { useMemo, useState } from 'react';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMemo, useState, type Dispatch, type SetStateAction } from 'react';
+import { useIsMutating, useMutation, useQueryClient } from '@tanstack/react-query';
 import { format, subDays } from 'date-fns';
 import Link from 'next/link';
 import { AlertTriangle, HardDrive, Loader2, Search, Trash2 } from 'lucide-react';
@@ -257,7 +257,17 @@ function VolumeClassificationBadge({
   );
 }
 
-function OrphanVolumesSection() {
+type BulkProgress = { done: number; total: number } | null;
+
+function OrphanVolumesSection({
+  bulkProgress,
+  setBulkProgress,
+  navigationDisabled,
+}: {
+  bulkProgress: BulkProgress;
+  setBulkProgress: Dispatch<SetStateAction<BulkProgress>>;
+  navigationDisabled: boolean;
+}) {
   const trpc = useTRPC();
 
   const [destroyedAfterInput, setDestroyedAfterInput] = useState(
@@ -275,7 +285,6 @@ function OrphanVolumesSection() {
   const [showErrors, setShowErrors] = useState(false);
   const [selectedVolumeIds, setSelectedVolumeIds] = useState<Set<string>>(new Set());
   const [bulkConfirmOpen, setBulkConfirmOpen] = useState(false);
-  const [bulkProgress, setBulkProgress] = useState<{ done: number; total: number } | null>(null);
   const [isContinuingScan, setIsContinuingScan] = useState(false);
 
   const findOrphanVolumes = useMutation(
@@ -691,14 +700,18 @@ function OrphanVolumesSection() {
                         />
                       </TableCell>
                       <TableCell>
-                        <Link
-                          href={`/admin/users/${encodeURIComponent(volume.user_id)}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-blue-600 hover:underline"
-                        >
-                          {volume.user_email || volume.user_id}
-                        </Link>
+                        {navigationDisabled ? (
+                          <span aria-disabled="true" className="text-muted-foreground">
+                            {volume.user_email || volume.user_id}
+                          </span>
+                        ) : (
+                          <Link
+                            href={`/admin/users/${encodeURIComponent(volume.user_id)}`}
+                            className="text-blue-600 hover:underline"
+                          >
+                            {volume.user_email || volume.user_id}
+                          </Link>
+                        )}
                         <div className="text-muted-foreground font-mono text-xs">
                           {volume.sandbox_id}
                         </div>
@@ -904,6 +917,7 @@ export function KiloclawOrphansTab() {
   } | null>(null);
   const [selectedSandboxId, setSelectedSandboxId] = useState<string | null>(null);
   const [destroyTarget, setDestroyTarget] = useState<OrphanRow | null>(null);
+  const [bulkProgress, setBulkProgress] = useState<BulkProgress>(null);
 
   const detectOrphans = useMutation(
     trpc.admin.kiloclawInstances.detectOrphans.mutationOptions({
@@ -944,6 +958,19 @@ export function KiloclawOrphansTab() {
       },
     })
   );
+
+  const volumeScansPending = useIsMutating({
+    mutationKey: trpc.admin.kiloclawInstances.findOrphanVolumes.mutationKey(),
+  });
+  const volumeDestroysPending = useIsMutating({
+    mutationKey: trpc.admin.kiloclawInstances.destroyOrphanVolume.mutationKey(),
+  });
+  const navigationDisabled =
+    detectOrphans.isPending ||
+    destroyOrphan.isPending ||
+    bulkProgress !== null ||
+    volumeScansPending > 0 ||
+    volumeDestroysPending > 0;
 
   const summary = useMemo(() => {
     return {
@@ -1084,14 +1111,18 @@ export function KiloclawOrphansTab() {
                   {scanResult.orphans.map(orphan => (
                     <TableRow key={orphan.id}>
                       <TableCell>
-                        <Link
-                          href={`/admin/users/${encodeURIComponent(orphan.user_id)}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-blue-600 hover:underline"
-                        >
-                          {orphan.user_email || orphan.user_id}
-                        </Link>
+                        {navigationDisabled ? (
+                          <span aria-disabled="true" className="text-muted-foreground">
+                            {orphan.user_email || orphan.user_id}
+                          </span>
+                        ) : (
+                          <Link
+                            href={`/admin/users/${encodeURIComponent(orphan.user_id)}`}
+                            className="text-blue-600 hover:underline"
+                          >
+                            {orphan.user_email || orphan.user_id}
+                          </Link>
+                        )}
                         <div className="text-muted-foreground font-mono text-xs">{orphan.id}</div>
                       </TableCell>
                       <TableCell>
@@ -1158,7 +1189,11 @@ export function KiloclawOrphansTab() {
         </CardContent>
       </Card>
 
-      <OrphanVolumesSection />
+      <OrphanVolumesSection
+        bulkProgress={bulkProgress}
+        setBulkProgress={setBulkProgress}
+        navigationDisabled={navigationDisabled}
+      />
 
       <TroubleshootingEventsDialog
         sandboxId={selectedSandboxId}

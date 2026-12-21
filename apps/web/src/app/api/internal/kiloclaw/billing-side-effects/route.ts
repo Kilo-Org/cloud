@@ -1,4 +1,3 @@
-import { timingSafeEqual } from '@kilocode/encryption';
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
@@ -8,12 +7,12 @@ import {
   type BillingCorrelationContext,
 } from '@kilocode/worker-utils/kiloclaw-billing-observability';
 
-import { INTERNAL_API_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { authorizeInternalRouteRequest } from '@/lib/internal-api-auth';
 import { send as sendEmail } from '@kilocode/web-shared/lib/email';
 import { maybePerformAutoTopUp } from '@kilocode/web-shared/lib/autoTopUp';
 import { ensureAutoIntroSchedule } from '@/lib/kiloclaw/stripe-handlers';
 import { isIntroPriceId } from '@kilocode/web-shared/lib/kiloclaw/stripe-price-ids.server';
-import { client as stripe } from '@kilocode/web-shared/lib/stripe-client';
+import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import { enqueueAffiliateEventForUser } from '@/lib/impact/affiliate-events';
 import { logImpactReferralDebug } from '@/lib/impact/debug';
 import { projectPendingKiloPassBonusMicrodollars } from '@/lib/kiloclaw/credit-billing';
@@ -391,16 +390,20 @@ function getActionLogFields(body: z.infer<typeof BodySchema>): {
 
 export async function POST(request: NextRequest) {
   const correlation = readBillingCorrelationHeaders(request.headers) ?? undefined;
-  const secret = request.headers.get('x-internal-api-key');
-  if (!INTERNAL_API_SECRET || !secret || !timingSafeEqual(secret, INTERNAL_API_SECRET)) {
+  const admitted = await authorizeInternalRouteRequest(
+    request,
+    'kiloclaw_billing_side_effects',
+    'kiloclaw_billing_side_effects'
+  );
+  if (admitted instanceof NextResponse) {
     logBillingSideEffect('error', 'Rejected billing side effect request', {
       ...correlation,
       event: 'request_rejected',
       outcome: 'failed',
-      statusCode: 401,
+      statusCode: admitted.status,
       error: 'Unauthorized',
     });
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    return admitted;
   }
 
   const rawBody: unknown = await request.json().catch(() => null);
@@ -453,6 +456,7 @@ export async function POST(request: NextRequest) {
         break;
 
       case 'ensure_auto_intro_schedule': {
+        const stripe = await getStripeClient();
         const liveSub = await stripe.subscriptions.retrieve(parsed.data.input.stripeSubscriptionId);
         const priceId = liveSub.items.data[0]?.price?.id;
         if (!priceId || !isIntroPriceId(priceId) || liveSub.schedule) {

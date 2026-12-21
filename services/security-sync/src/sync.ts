@@ -7,6 +7,7 @@
 
 import { z } from 'zod';
 import { eq, and, asc, desc, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
+import type { GitHubEgressFetch } from '@kilocode/github-egress-client';
 import {
   organizationWorkflowGitHubConnectionSql,
   organizationWorkflowGitHubPreferenceSql,
@@ -16,6 +17,7 @@ import {
   type SecurityAgentCommandOwner,
 } from '@kilocode/db';
 import type { WorkerDb } from '@kilocode/db/client';
+import { fenceInstallationWorkGrants } from '@kilocode/db/unattended-work-grants';
 import {
   agent_configs,
   github_app_installations,
@@ -33,23 +35,36 @@ import {
   type PlatformRepository,
 } from '@kilocode/db/schema-types';
 import {
+  DEFAULT_SECURITY_AGENT_CONFIG,
+  SecurityAgentConfigSchema,
   decideAutoAnalysisEligibility,
+  getSlaForSeverity,
   type AutoAnalysisMinSeverity,
+  type SecurityAgentConfig,
 } from '@kilocode/worker-utils/security-auto-analysis-policy';
 import {
   SECURITY_FINDING_AUDIT_SYSTEM_ACTOR,
   deriveSecurityFindingAuditEventKey,
   insertSecurityFindingAuditEvent,
-  type SecurityFindingAuditEventFinding,
-  type SecurityFindingAuditOwner,
   type SecurityFindingAuditWriterDb,
 } from '@kilocode/worker-utils/security-finding-audit';
+import {
+  findingOwnerPredicate,
+  ownerAuditKeyPart,
+  securitySeveritySchema,
+  supersedeDuplicateFindingsInRepositories,
+  toAuditEventFinding,
+  toSecurityFindingAuditOwner,
+  upsertSecurityFindingResultSchema,
+  type UpsertSecurityFindingResult,
+} from './security-finding-supersession';
 import {
   SecurityNotificationPolicySchema,
   isOpenFindingEligibleForNewFindingNotification,
   type SecurityNotificationPolicy,
 } from '@kilocode/worker-utils/security-notification-policy';
 import { resolveNotificationRecipientUserIds } from './notifications/recipients';
+import { errorClass, GitHubApiError, redactedRepoRef } from './log-redaction.js';
 
 const SecurityFindingSource = { DEPENDABOT: 'dependabot' } as const;
 
@@ -63,7 +78,6 @@ const SecurityFindingStatus = {
 } as const;
 type SecurityFindingStatus = (typeof SecurityFindingStatus)[keyof typeof SecurityFindingStatus];
 
-const securitySeveritySchema = z.enum(['critical', 'high', 'medium', 'low']);
 type SecuritySeverity = z.infer<typeof securitySeveritySchema>;
 
 const dependabotAlertStateSchema = z.enum(['open', 'fixed', 'dismissed', 'auto_dismissed']);
@@ -129,41 +143,6 @@ type ParsedSecurityFinding = {
   dependency_scope: 'development' | 'runtime' | null;
 };
 
-type SecurityAgentConfig = {
-  sla_critical_days: number;
-  sla_high_days: number;
-  sla_medium_days: number;
-  sla_low_days: number;
-  repository_selection_mode: 'all' | 'selected';
-  selected_repository_ids?: number[];
-  auto_analysis_enabled: boolean;
-  auto_analysis_min_severity: AutoAnalysisMinSeverity;
-  auto_analysis_include_existing: boolean;
-};
-
-const securityAgentConfigSchema = z.object({
-  sla_critical_days: z.number(),
-  sla_high_days: z.number(),
-  sla_medium_days: z.number(),
-  sla_low_days: z.number(),
-  repository_selection_mode: z.enum(['all', 'selected']),
-  selected_repository_ids: z.array(z.number()).optional(),
-  auto_analysis_enabled: z.boolean(),
-  auto_analysis_min_severity: z.enum(['critical', 'high', 'medium', 'all']),
-  auto_analysis_include_existing: z.boolean(),
-});
-
-const DEFAULT_SLA_CONFIG: SecurityAgentConfig = {
-  sla_critical_days: 15,
-  sla_high_days: 30,
-  sla_medium_days: 45,
-  sla_low_days: 90,
-  repository_selection_mode: 'all',
-  auto_analysis_enabled: false,
-  auto_analysis_min_severity: 'high',
-  auto_analysis_include_existing: false,
-};
-
 type SecurityReviewOwner =
   | { organizationId: string; userId?: never }
   | { userId: string; organizationId?: never };
@@ -172,6 +151,13 @@ export const SECURITY_SYNC_OWNER_BUDGET_MS = 8 * 60 * 1000;
 /** Outlives the 15-minute queue consumer wall time, so a live chunk is never taken over. */
 export const SECURITY_SYNC_LEASE_TTL_MS = 20 * 60 * 1000;
 export const SECURITY_SYNC_NO_PROGRESS_CHUNK_LIMIT = 2;
+
+const PartialRepoSyncSchema = z.object({
+  repoFullName: z.string().min(1),
+  processedSourceIds: z.array(z.string()),
+  errors: z.number().int().nonnegative().default(0),
+});
+type PartialRepoSyncProgress = z.infer<typeof PartialRepoSyncSchema>;
 
 const SyncRunProgressSchema = z.object({
   runId: z.string().min(1),
@@ -185,6 +171,7 @@ const SyncRunProgressSchema = z.object({
   reauthRequired: z.boolean(),
   noProgressChunks: z.number().int().nonnegative().default(0),
   chunkIndex: z.number().int().nonnegative().optional(),
+  partialRepo: PartialRepoSyncSchema.optional(),
 });
 
 type SyncRunProgress = z.infer<typeof SyncRunProgressSchema>;
@@ -225,23 +212,26 @@ export type SyncResult = {
   holderRunId?: string | null;
 };
 
+type AlertsDisabledReason =
+  | 'dependabot_alerts_disabled'
+  | 'dependabot_alerts_not_available'
+  | 'repository_archived';
+
 type FetchAlertsResult =
   | { status: 'success'; alerts: DependabotAlertRaw[] }
   | { status: 'repo_not_found' }
-  | { status: 'alerts_disabled'; httpStatus: number; bodyExcerpt: string }
+  | { status: 'alerts_disabled'; httpStatus: number; reason: AlertsDisabledReason }
   | { status: 'access_blocked' }
   | { status: 'auth_invalid' };
 
-const ALERTS_DISABLED_BODY_EXCERPT_LIMIT = 200;
-
-/** Collapse whitespace, redact token-shaped values, then bound the excerpt. */
-function redactAlertsDisabledBody(body: string): string {
-  return body
-    .replace(/\s+/g, ' ')
-    .replace(/bearer\s+\S+/gi, 'bearer [redacted]')
-    .replace(/gh[pousr]_[A-Za-z0-9]+/g, '[redacted]')
-    .replace(/github_pat_[A-Za-z0-9_]+/g, '[redacted]')
-    .slice(0, ALERTS_DISABLED_BODY_EXCERPT_LIMIT);
+/** Classify the GitHub refusal without retaining any of its body text. */
+function classifyAlertsDisabledBody(body: string): AlertsDisabledReason {
+  const normalized = body.toLowerCase();
+  if (normalized.includes('dependabot alerts are disabled')) return 'dependabot_alerts_disabled';
+  if (normalized.includes('dependabot alerts are not available')) {
+    return 'dependabot_alerts_not_available';
+  }
+  return 'repository_archived';
 }
 
 function createEmptySyncResult(): SyncResult {
@@ -282,7 +272,8 @@ function toSyncRunProgress(
   result: SyncResult,
   completedRepos: string[],
   chunkIndex: number,
-  noProgressChunks: number
+  noProgressChunks: number,
+  partialRepo?: PartialRepoSyncProgress
 ): SyncRunProgressWrite {
   return {
     runId,
@@ -296,6 +287,7 @@ function toSyncRunProgress(
     reauthRequired: result.reauthRequired,
     noProgressChunks,
     chunkIndex,
+    ...(partialRepo ? { partialRepo } : {}),
   };
 }
 
@@ -775,27 +767,26 @@ function analysisOwnerStateFilter(owner: SecurityReviewOwner) {
   return eq(security_analysis_owner_state.owned_by_user_id, owner.userId);
 }
 
-function findingOwnerPredicate(owner: SecurityReviewOwner) {
-  if (isOrgOwner(owner)) {
-    return eq(security_findings.owned_by_organization_id, owner.organizationId);
+/** The alert's fixed fields differ from the older ID-less row that holds its name and number. */
+class LegacyFindingMismatchError extends Error {
+  constructor() {
+    super('Older finding without a repository ID does not match this alert');
+    this.name = 'LegacyFindingMismatchError';
   }
-  return eq(security_findings.owned_by_user_id, owner.userId);
 }
 
-function findingOwnerConflictTarget(owner: SecurityReviewOwner) {
-  return isOrgOwner(owner)
-    ? sql`(${sql.identifier(security_findings.owned_by_organization_id.name)}, ${sql.identifier(security_findings.repo_full_name.name)}, ${sql.identifier(security_findings.source.name)}, ${sql.identifier(security_findings.source_id.name)}) WHERE ${sql.identifier(security_findings.owned_by_organization_id.name)} IS NOT NULL`
-    : sql`(${sql.identifier(security_findings.owned_by_user_id.name)}, ${sql.identifier(security_findings.repo_full_name.name)}, ${sql.identifier(security_findings.source.name)}, ${sql.identifier(security_findings.source_id.name)}) WHERE ${sql.identifier(security_findings.owned_by_user_id.name)} IS NOT NULL`;
-}
-
-function findingOwnerPartitionColumn(owner: SecurityReviewOwner) {
-  return isOrgOwner(owner)
+function findingRepositoryConflictTarget(owner: SecurityReviewOwner) {
+  const ownerColumn = isOrgOwner(owner)
     ? security_findings.owned_by_organization_id
     : security_findings.owned_by_user_id;
+  return sql`(${sql.identifier(ownerColumn.name)}, ${sql.identifier(security_findings.provider_repository_id.name)}, ${sql.identifier(security_findings.source.name)}, ${sql.identifier(security_findings.source_id.name)}) WHERE ${sql.identifier(ownerColumn.name)} IS NOT NULL AND ${sql.identifier(security_findings.provider_repository_id.name)} IS NOT NULL`;
 }
 
 type EnabledOwnerConfig = {
   owner: SecurityReviewOwner;
+  configId: string;
+  configRevision: number;
+  selectedRepositoryIds: number[] | undefined;
   platformIntegrationId: string;
   installationId: string;
   repositories: string[];
@@ -819,7 +810,7 @@ export async function getOwnerConfig(
     .select({
       id: agent_configs.id,
       config: agent_configs.config,
-      is_enabled: agent_configs.is_enabled,
+      revision: agent_configs.config_revision,
     })
     .from(agent_configs)
     .where(
@@ -881,7 +872,7 @@ export async function getOwnerConfig(
 
   const repoNameToId = new Map(allRepos.map(r => [r.full_name, r.id]));
 
-  const parsed = securityAgentConfigSchema.partial().safeParse(agentConfig.config);
+  const parsed = SecurityAgentConfigSchema.partial().safeParse(agentConfig.config);
   if (!parsed.success) {
     console.warn('Invalid security agent config, skipping owner', { error: parsed.error.message });
     return null;
@@ -932,11 +923,17 @@ export async function getOwnerConfig(
 
   return {
     owner,
+    configId: agentConfig.id,
+    configRevision: agentConfig.revision,
+    selectedRepositoryIds:
+      securityConfig.repository_selection_mode === 'selected'
+        ? securityConfig.selected_repository_ids
+        : undefined,
     platformIntegrationId: integration.id,
     installationId: integration.platform_installation_id,
     repositories: selectedRepos,
     repoNameToId,
-    slaConfig: { ...DEFAULT_SLA_CONFIG, ...securityConfig },
+    slaConfig: { ...DEFAULT_SECURITY_AGENT_CONFIG, ...securityConfig },
     notificationPolicy,
     autoAnalysisEnabledAt: ownerStates[0]?.autoAnalysisEnabledAt ?? null,
     authInvalidAt: integration.authInvalidAt,
@@ -951,28 +948,58 @@ function isRecentTimestamp(value: string | null | undefined, windowMs: number): 
   return Number.isFinite(timestamp) && Date.now() - timestamp < windowMs;
 }
 
+/**
+ * GitHub answered the installation-token mint with "installation not found" while the stored
+ * association is active. GitHub is then the only source that knows the installation is gone:
+ * another mint cannot succeed, and the owner has to reconnect the App.
+ *
+ * Both identifying properties survive the service-binding call because both Workers enable
+ * `enhanced_error_serialization`; the class name is checked first so another error that happens
+ * to carry a status is never read as this one.
+ */
+function isGitHubInstallationGoneTokenError(error: unknown): boolean {
+  if (!(error instanceof Error) || error.name !== 'GitHubTokenGenerationError') return false;
+  const failure = error as { status?: unknown; reason?: unknown };
+  return failure.status === 404 || failure.reason === 'no_installation_found';
+}
+
+/**
+ * The reason recorded with `auth_invalid_at`; the web surfaces the marker as a request to
+ * reconnect, so this value is diagnostics and never user copy.
+ */
+type IntegrationAuthInvalidReason = 'github_dependabot_401' | 'github_installation_not_found';
+
 async function markIntegrationAuthInvalid(
   db: WorkerDb,
-  platformIntegrationId: string
+  platformIntegrationId: string,
+  reason: IntegrationAuthInvalidReason
 ): Promise<void> {
   try {
     const now = new Date().toISOString();
-    await db
-      .update(platform_integrations)
-      .set({
-        auth_invalid_at: now,
-        auth_invalid_reason: 'github_dependabot_401',
-        updated_at: now,
-      })
-      .where(
-        and(
-          eq(platform_integrations.id, platformIntegrationId),
-          sql`(${platform_integrations.auth_invalid_at} IS NULL OR ${platform_integrations.auth_invalid_at} < now() - ${AUTH_INVALID_WRITE_THROTTLE_MS} * interval '1 millisecond')`
+    await db.transaction(async tx => {
+      const affected = await tx
+        .update(platform_integrations)
+        .set({
+          auth_invalid_at: now,
+          auth_invalid_reason: reason,
+          updated_at: now,
+        })
+        .where(
+          and(
+            eq(platform_integrations.id, platformIntegrationId),
+            sql`(${platform_integrations.auth_invalid_at} IS NULL OR ${platform_integrations.auth_invalid_at} < now() - ${AUTH_INVALID_WRITE_THROTTLE_MS} * interval '1 millisecond')`
+          )
         )
+        .returning({ id: platform_integrations.id });
+      await fenceInstallationWorkGrants(
+        tx,
+        affected.map(row => row.id)
       );
+    });
   } catch (error) {
     console.error('Failed to mark GitHub integration auth invalid', {
-      error: error instanceof Error ? error.message : String(error),
+      error_code: 'AUTH_INVALID_MARK_FAILED',
+      ...errorClass(error),
       platformIntegrationId,
     });
   }
@@ -1005,17 +1032,22 @@ async function clearIntegrationAuthInvalid(
   }
 }
 
+/**
+ * Fetch alerts through GitHub's repository-ID route. GitHub resolves the immutable ID
+ * (not the mutable name) under the installation token, so every returned alert belongs
+ * to `repositoryId`; GitHub's own pagination links use this same route.
+ */
 export async function fetchAllDependabotAlerts(
   token: string,
-  repoOwner: string,
-  repoName: string
+  repositoryId: number,
+  githubFetch: typeof fetch = fetch
 ): Promise<FetchAlertsResult> {
   const allAlerts: DependabotAlertRaw[] = [];
-  let url: string | null =
-    `https://api.github.com/repos/${repoOwner}/${repoName}/dependabot/alerts?per_page=100`;
+  const routePrefix = `https://api.github.com/repositories/${repositoryId}/dependabot/alerts?`;
+  let url: string | null = `${routePrefix}per_page=100`;
 
   while (url) {
-    const response = await fetch(url, {
+    const response = await githubFetch(url, {
       headers: {
         Authorization: `Bearer ${token}`,
         Accept: 'application/vnd.github+json',
@@ -1039,29 +1071,30 @@ export async function fetchAllDependabotAlerts(
 
     if (!response.ok) {
       const body = await response.text();
+      const refusal = body.toLowerCase();
 
       if (
         (response.status === 403 || response.status === 422) &&
-        body.includes('repository access blocked')
+        refusal.includes('repository access blocked')
       ) {
         return { status: 'access_blocked' };
       }
 
       if (
         (response.status === 403 || response.status === 422) &&
-        (body.includes('Dependabot alerts are disabled') ||
-          body.includes('Dependabot alerts are not available') ||
-          body.includes('archived repositories') ||
-          body.includes('archived repository'))
+        (refusal.includes('dependabot alerts are disabled') ||
+          refusal.includes('dependabot alerts are not available') ||
+          refusal.includes('archived repositories') ||
+          refusal.includes('archived repository'))
       ) {
         return {
           status: 'alerts_disabled',
           httpStatus: response.status,
-          bodyExcerpt: redactAlertsDisabledBody(body),
+          reason: classifyAlertsDisabledBody(body),
         };
       }
 
-      throw new Error(`GitHub API error ${response.status} for ${repoOwner}/${repoName}`);
+      throw new GitHubApiError(response.status, 'fetch_dependabot_alerts', repositoryId);
     }
 
     const json: unknown = await response.json();
@@ -1071,12 +1104,15 @@ export async function fetchAllDependabotAlerts(
     // Follow pagination via Link header
     const linkHeader = response.headers.get('link');
     url = parseLinkNext(linkHeader);
+    if (url !== null && !url.startsWith(routePrefix)) {
+      throw new Error(`GitHub pagination left repository ${repositoryId}`);
+    }
 
     // Check rate limit
     const remaining = response.headers.get('x-ratelimit-remaining');
     if (remaining !== null && Number(remaining) < 100) {
       console.warn(
-        `GitHub API rate limit low: ${remaining} remaining for ${repoOwner}/${repoName}`
+        `GitHub API rate limit low: ${remaining} remaining for repository ${repositoryId}`
       );
     }
   }
@@ -1133,71 +1169,11 @@ function parseDependabotAlert(alert: DependabotAlertRaw): ParsedSecurityFinding 
   };
 }
 
-function getSlaForSeverity(config: SecurityAgentConfig, severity: SecuritySeverity): number {
-  switch (severity) {
-    case 'critical':
-      return config.sla_critical_days;
-    case 'high':
-      return config.sla_high_days;
-    case 'medium':
-      return config.sla_medium_days;
-    case 'low':
-      return config.sla_low_days;
-  }
-}
-
 function calculateSlaDueAt(firstDetectedAt: string, slaDays: number): string {
   const date = new Date(firstDetectedAt);
   date.setDate(date.getDate() + slaDays);
   return date.toISOString();
 }
-
-const securityFindingStatusSchema = z.enum([
-  SecurityFindingStatus.OPEN,
-  SecurityFindingStatus.FIXED,
-  SecurityFindingStatus.IGNORED,
-]);
-
-const dbTimestampSchema = z
-  .union([z.string(), z.date()])
-  .transform(value =>
-    value instanceof Date ? value.toISOString() : new Date(value).toISOString()
-  );
-const nullableDbTimestampSchema = dbTimestampSchema.nullable();
-
-const upsertSecurityFindingResultSchema = z.object({
-  findingId: z.string().uuid(),
-  wasInserted: z.boolean(),
-  previousStatus: securityFindingStatusSchema.nullable(),
-  previousSeverity: securitySeveritySchema.nullable(),
-  effectiveStatus: securityFindingStatusSchema,
-  effectiveSeverity: securitySeveritySchema,
-  findingCreatedAt: dbTimestampSchema,
-  ownedByUserId: z.string().nullable(),
-  ownedByOrganizationId: z.string().uuid().nullable(),
-  source: z.string(),
-  sourceId: z.string(),
-  repoFullName: z.string(),
-  title: z.string(),
-  packageName: z.string(),
-  packageEcosystem: z.string(),
-  manifestPath: z.string().nullable(),
-  patchedVersion: z.string().nullable(),
-  ghsaId: z.string().nullable(),
-  cveId: z.string().nullable(),
-  cweIds: z.array(z.string()).nullable(),
-  cvssScore: z.union([z.string(), z.number()]).nullable(),
-  dependabotHtmlUrl: z.string().nullable(),
-  firstDetectedAt: dbTimestampSchema,
-  fixedAt: nullableDbTimestampSchema,
-  slaDueAt: nullableDbTimestampSchema,
-});
-
-type UpsertSecurityFindingResult = z.infer<typeof upsertSecurityFindingResultSchema>;
-const supersededSecurityFindingResultSchema = upsertSecurityFindingResultSchema.extend({
-  canonicalFindingId: z.string().uuid(),
-});
-type SupersededSecurityFindingResult = z.infer<typeof supersededSecurityFindingResultSchema>;
 
 async function upsertSecurityFinding(
   db: Pick<WorkerDb, 'execute'>,
@@ -1206,10 +1182,13 @@ async function upsertSecurityFinding(
     owner: SecurityReviewOwner;
     platformIntegrationId: string;
     repoFullName: string;
+    /** Immutable GitHub repository ID the finding was fetched through. */
+    repositoryId: number;
     slaDueAt: string;
   }
 ): Promise<UpsertSecurityFindingResult> {
-  const { finding, owner, platformIntegrationId, repoFullName, slaDueAt } = params;
+  const { finding, owner, platformIntegrationId, repoFullName, repositoryId, slaDueAt } = params;
+  const providerRepositoryId = String(repositoryId);
   const ownerOrganizationId = isOrgOwner(owner) ? owner.organizationId : null;
   const ownerUserId = isOrgOwner(owner) ? null : owner.userId;
 
@@ -1222,19 +1201,7 @@ async function upsertSecurityFinding(
         OR ${security_findings.platform_integration_id} IS DISTINCT FROM EXCLUDED.${sql.identifier(security_findings.platform_integration_id.name)}
       )`;
 
-  const result = await db.execute<Record<string, unknown>>(sql`
-    WITH existing_match AS (
-      SELECT ${security_findings.id} AS id,
-             ${security_findings.status} AS previous_status,
-             ${security_findings.severity} AS previous_severity
-      FROM ${security_findings}
-      WHERE ${security_findings.repo_full_name} = ${repoFullName}
-        AND ${security_findings.source} = ${finding.source}
-        AND ${security_findings.source_id} = ${finding.source_id}
-        AND ${findingOwnerPredicate(owner)}
-      FOR UPDATE
-    ),
-    eligible_input AS (
+  const eligibleInput = sql`
       SELECT 1
       FROM ${platform_integrations}
       LEFT JOIN ${github_app_installations}
@@ -1245,14 +1212,86 @@ async function upsertSecurityFinding(
           SELECT 1
           FROM jsonb_array_elements(COALESCE(${github_app_installations.repositories}, ${platform_integrations.repositories}, '[]'::jsonb)) AS repository
           WHERE lower(repository->>'full_name') = lower(${repoFullName})
-        )
+            AND jsonb_typeof(repository->'id') = 'number'
+            AND (repository->>'id') = ${providerRepositoryId}
+        )`;
+
+  const proven = sql`${security_findings.provider_repository_id} = ${providerRepositoryId}`;
+  const legacy = sql`${security_findings.repo_full_name} = ${repoFullName} AND ${security_findings.provider_repository_id} IS NULL`;
+  const sameAlert = sql`${security_findings.source} = ${finding.source}
+        AND ${security_findings.source_id} = ${finding.source_id}
+        AND ${findingOwnerPredicate(owner)}`;
+  // An older row without an ID is adopted by the first ID observation only when the alert's fixed
+  // fields match what that row recorded, and only once (WHERE the ID is still NULL), so two syncs
+  // cannot race. On any mismatch (a replacement repository reusing the name) the older row is
+  // left untouched and this alert is skipped. Every write below is keyed by the immutable ID.
+  const observed = sql`${JSON.stringify(finding.raw_data)}::jsonb`;
+  const stored = sql`${security_findings.raw_data}`;
+  const adoption = await db.execute<Record<string, unknown>>(sql`
+    WITH adopted AS (
+      UPDATE ${security_findings}
+      SET ${sql.identifier(security_findings.provider_repository_id.name)} = ${providerRepositoryId}
+      WHERE ${legacy}
+        AND ${sameAlert}
+        AND EXISTS (${eligibleInput})
+        AND NOT EXISTS (SELECT 1 FROM ${security_findings} AS proven_row
+          WHERE proven_row.provider_repository_id = ${providerRepositoryId}
+            AND proven_row.source = ${finding.source}
+            AND proven_row.source_id = ${finding.source_id}
+            AND ${isOrgOwner(owner) ? sql`proven_row.owned_by_organization_id = ${owner.organizationId}` : sql`proven_row.owned_by_user_id = ${owner.userId}`})
+        AND (${stored}->>'number') = (${observed}->>'number')
+        AND (${stored}->>'created_at') = (${observed}->>'created_at')
+        AND (${stored}->'security_advisory'->>'ghsa_id') IS NOT DISTINCT FROM (${observed}->'security_advisory'->>'ghsa_id')
+        AND (${stored}->'dependency'->'package'->>'name') IS NOT DISTINCT FROM (${observed}->'dependency'->'package'->>'name')
+        AND (${stored}->'dependency'->>'manifest_path') IS NOT DISTINCT FROM (${observed}->'dependency'->>'manifest_path')
+      RETURNING ${security_findings.id}
+    )
+    SELECT
+      EXISTS (SELECT 1 FROM adopted) AS "adopted",
+      EXISTS (${eligibleInput}) AS "eligible",
+      EXISTS (SELECT 1 FROM ${security_findings} WHERE ${legacy} AND ${sameAlert})
+      AND NOT EXISTS (SELECT 1 FROM ${security_findings} WHERE ${proven} AND ${sameAlert})
+      AS "legacyPresent"
+  `);
+  const { adopted, eligible, legacyPresent } = z
+    .object({ adopted: z.boolean(), eligible: z.boolean(), legacyPresent: z.boolean() })
+    .parse(adoption.rows[0]);
+  // A repository lost during the fetch fails like the by-ID path below: no success, no freshness.
+  if (!eligible) throw new Error('Repository is no longer eligible for this integration');
+  if (legacyPresent && !adopted) {
+    // A concurrent sync may have adopted the row first; this statement's snapshot still saw it
+    // without an ID. Re-read once: only a row still lacking this ID is a real field mismatch.
+    const reread = await db.execute<Record<string, unknown>>(sql`
+      SELECT EXISTS (SELECT 1 FROM ${security_findings} WHERE ${proven} AND ${sameAlert}) AS "adopted"
+    `);
+    if (!z.object({ adopted: z.boolean() }).parse(reread.rows[0]).adopted) {
+      throw new LegacyFindingMismatchError();
+    }
+  }
+  const rowKey = proven;
+
+  // A concurrent first insert of the same ID-keyed row makes this statement's ON CONFLICT
+  // update skip (its existing_match snapshot is empty). Rerun once so the newer observation
+  // is applied; a second miss is a retryable failure, never a success.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const result = await db.execute<Record<string, unknown>>(sql`
+    WITH existing_match AS (
+      SELECT ${security_findings.id} AS id,
+             ${security_findings.status} AS previous_status,
+             ${security_findings.severity} AS previous_severity
+      FROM ${security_findings}
+      WHERE ${rowKey}
+        AND ${sameAlert}
+      FOR UPDATE
     ),
+    eligible_input AS (${eligibleInput}),
     upserted AS (
       INSERT INTO ${security_findings} (
         ${sql.identifier(security_findings.owned_by_organization_id.name)},
         ${sql.identifier(security_findings.owned_by_user_id.name)},
         ${sql.identifier(security_findings.platform_integration_id.name)},
         ${sql.identifier(security_findings.repo_full_name.name)},
+        ${sql.identifier(security_findings.provider_repository_id.name)},
         ${sql.identifier(security_findings.source.name)},
         ${sql.identifier(security_findings.source_id.name)},
         ${sql.identifier(security_findings.severity.name)},
@@ -1282,6 +1321,7 @@ async function upsertSecurityFinding(
         ${ownerUserId},
         ${platformIntegrationId},
         ${repoFullName},
+        ${providerRepositoryId},
         ${finding.source},
         ${finding.source_id},
         ${finding.severity},
@@ -1307,8 +1347,21 @@ async function upsertSecurityFinding(
         ${finding.dependency_scope}
       FROM eligible_input
       LEFT JOIN existing_match ON true
-      ON CONFLICT ${findingOwnerConflictTarget(owner)} DO UPDATE
+      ON CONFLICT ${findingRepositoryConflictTarget(owner)} DO UPDATE
       SET
+        -- Follow a rename unless an older row already holds the new name for this alert.
+        ${sql.identifier(security_findings.repo_full_name.name)} = CASE
+          WHEN EXISTS (
+            SELECT 1 FROM ${security_findings} AS holder
+            WHERE holder.repo_full_name = EXCLUDED.${sql.identifier(security_findings.repo_full_name.name)}
+              AND holder.source = EXCLUDED.${sql.identifier(security_findings.source.name)}
+              AND holder.source_id = EXCLUDED.${sql.identifier(security_findings.source_id.name)}
+              AND holder.owned_by_user_id IS NOT DISTINCT FROM EXCLUDED.${sql.identifier(security_findings.owned_by_user_id.name)}
+              AND holder.owned_by_organization_id IS NOT DISTINCT FROM EXCLUDED.${sql.identifier(security_findings.owned_by_organization_id.name)}
+              AND holder.id <> ${security_findings.id}
+          ) THEN ${security_findings.repo_full_name}
+          ELSE EXCLUDED.${sql.identifier(security_findings.repo_full_name.name)}
+        END,
         ${sql.identifier(security_findings.platform_integration_id.name)} = EXCLUDED.${sql.identifier(security_findings.platform_integration_id.name)},
         ${sql.identifier(security_findings.severity.name)} = EXCLUDED.${sql.identifier(security_findings.severity.name)},
         ${sql.identifier(security_findings.ghsa_id.name)} = EXCLUDED.${sql.identifier(security_findings.ghsa_id.name)},
@@ -1347,7 +1400,11 @@ async function upsertSecurityFinding(
         ${sql.identifier(security_findings.dependency_scope.name)} = EXCLUDED.${sql.identifier(security_findings.dependency_scope.name)},
         ${sql.identifier(security_findings.last_synced_at.name)} = now(),
         ${sql.identifier(security_findings.updated_at.name)} = now()
-      WHERE EXISTS (SELECT 1 FROM existing_match) AND ${materialChangePredicate}
+      WHERE EXISTS (SELECT 1 FROM existing_match)
+        AND (
+          ${materialChangePredicate}
+          OR ${security_findings.repo_full_name} IS DISTINCT FROM EXCLUDED.${sql.identifier(security_findings.repo_full_name.name)}
+        )
       RETURNING
         ${security_findings.id} AS id,
         (xmax = 0) AS was_inserted,
@@ -1373,6 +1430,12 @@ async function upsertSecurityFinding(
         ${security_findings.sla_due_at} AS sla_due_at,
         ${security_findings.created_at} AS created_at
     )
+    SELECT
+      (SELECT EXISTS (SELECT 1 FROM eligible_input)) AS "eligible",
+      (SELECT EXISTS (SELECT 1 FROM existing_match)) AS "matched",
+      result.*
+    FROM (SELECT 1) AS one
+    LEFT JOIN (
     SELECT
       upserted.id AS "findingId",
       upserted.was_inserted AS "wasInserted",
@@ -1408,12 +1471,23 @@ async function upsertSecurityFinding(
     FROM upserted
     LEFT JOIN existing_match ON existing_match.id = upserted.id
     LIMIT 1
+    ) AS result ON true
   `);
 
-  const upserted = result.rows[0];
-  if (upserted) return upsertSecurityFindingResultSchema.parse(upserted);
+    const { eligible, matched, ...upserted } = z
+      .object({ eligible: z.boolean(), matched: z.boolean() })
+      .passthrough()
+      .parse(result.rows[0]);
+    // The integration or its repository list changed before the write: nothing was stored.
+    if (!eligible) throw new Error('Repository is no longer eligible for this integration');
+    if (upserted.findingId != null) return upsertSecurityFindingResultSchema.parse(upserted);
+    if (matched) return readUnchangedFinding();
+  }
+  throw new Error('Concurrent security finding write; retry the sync');
 
-  const fallback = await db.execute<Record<string, unknown>>(sql`
+  // The row existed and the observation changed nothing material.
+  async function readUnchangedFinding(): Promise<UpsertSecurityFindingResult> {
+    const fallback = await db.execute<Record<string, unknown>>(sql`
     SELECT
       ${security_findings.id} AS "findingId",
       false AS "wasInserted",
@@ -1441,53 +1515,14 @@ async function upsertSecurityFinding(
       ${security_findings.fixed_at} AS "fixedAt",
       ${security_findings.sla_due_at} AS "slaDueAt"
     FROM ${security_findings}
-    WHERE ${security_findings.repo_full_name} = ${repoFullName}
-      AND ${security_findings.source} = ${finding.source}
-      AND ${security_findings.source_id} = ${finding.source_id}
-      AND ${findingOwnerPredicate(owner)}
+    WHERE ${rowKey}
+      AND ${sameAlert}
     LIMIT 1
   `);
-  const recovered = fallback.rows[0];
-  if (!recovered) throw new Error('Failed to upsert security finding');
-  return upsertSecurityFindingResultSchema.parse(recovered);
-}
-
-function toSecurityFindingAuditOwner(owner: SecurityReviewOwner): SecurityFindingAuditOwner {
-  return isOrgOwner(owner)
-    ? { type: 'organization', organizationId: owner.organizationId }
-    : { type: 'user', userId: owner.userId };
-}
-
-function ownerAuditKeyPart(owner: SecurityReviewOwner): string {
-  return isOrgOwner(owner) ? `organization:${owner.organizationId}` : `user:${owner.userId}`;
-}
-
-function toAuditEventFinding(
-  upserted: UpsertSecurityFindingResult
-): SecurityFindingAuditEventFinding {
-  return {
-    id: upserted.findingId,
-    owned_by_user_id: upserted.ownedByUserId,
-    owned_by_organization_id: upserted.ownedByOrganizationId,
-    source: upserted.source,
-    source_id: upserted.sourceId,
-    repo_full_name: upserted.repoFullName,
-    title: upserted.title,
-    severity: upserted.effectiveSeverity,
-    status: upserted.effectiveStatus,
-    package_name: upserted.packageName,
-    package_ecosystem: upserted.packageEcosystem,
-    manifest_path: upserted.manifestPath,
-    patched_version: upserted.patchedVersion,
-    ghsa_id: upserted.ghsaId,
-    cve_id: upserted.cveId,
-    cwe_ids: upserted.cweIds,
-    cvss_score: upserted.cvssScore,
-    dependabot_html_url: upserted.dependabotHtmlUrl,
-    first_detected_at: upserted.firstDetectedAt,
-    fixed_at: upserted.fixedAt,
-    sla_due_at: upserted.slaDueAt,
-  };
+    const recovered = fallback.rows[0];
+    if (!recovered) throw new Error('Failed to upsert security finding');
+    return upsertSecurityFindingResultSchema.parse(recovered);
+  }
 }
 
 async function writeSyncFindingAuditEvents(
@@ -1847,111 +1882,12 @@ async function supersedeDuplicateFindings(
   repoFullName: string,
   owner: SecurityReviewOwner
 ): Promise<SupersedeResult> {
-  const ownerPartitionColumn = findingOwnerPartitionColumn(owner);
-  const result = await db.execute<Record<string, unknown>>(sql`
-      WITH ranked AS (
-        SELECT
-          id,
-          status AS previous_status,
-          severity AS previous_severity,
-          ROW_NUMBER() OVER (
-            PARTITION BY ${ownerPartitionColumn}, repo_full_name, source, ghsa_id, package_name, manifest_path
-            ORDER BY CASE WHEN source_id ~ '^[0-9]+$' THEN source_id::int ELSE 0 END DESC
-          ) AS rn,
-          FIRST_VALUE(id) OVER (
-            PARTITION BY ${ownerPartitionColumn}, repo_full_name, source, ghsa_id, package_name, manifest_path
-            ORDER BY CASE WHEN source_id ~ '^[0-9]+$' THEN source_id::int ELSE 0 END DESC
-          ) AS canonical_id
-        FROM security_findings
-        WHERE repo_full_name = ${repoFullName}
-          AND ${findingOwnerPredicate(owner)}
-          AND source = 'dependabot'
-          AND ghsa_id IS NOT NULL
-          AND status = 'open'
-      ),
-      superseded AS (
-        UPDATE security_findings
-        SET
-          status = 'ignored',
-          ignored_reason = 'superseded:' || ranked.canonical_id,
-          ignored_by = 'system',
-          updated_at = now()
-        FROM ranked
-        WHERE security_findings.id = ranked.id
-          AND ranked.rn > 1
-        RETURNING
-          security_findings.id AS "findingId",
-          false AS "wasInserted",
-          ranked.previous_status AS "previousStatus",
-          ranked.previous_severity AS "previousSeverity",
-          security_findings.status AS "effectiveStatus",
-          security_findings.severity AS "effectiveSeverity",
-          security_findings.created_at AS "findingCreatedAt",
-          security_findings.owned_by_user_id AS "ownedByUserId",
-          security_findings.owned_by_organization_id AS "ownedByOrganizationId",
-          security_findings.source AS "source",
-          security_findings.source_id AS "sourceId",
-          security_findings.repo_full_name AS "repoFullName",
-          security_findings.title AS "title",
-          security_findings.package_name AS "packageName",
-          security_findings.package_ecosystem AS "packageEcosystem",
-          security_findings.manifest_path AS "manifestPath",
-          security_findings.patched_version AS "patchedVersion",
-          security_findings.ghsa_id AS "ghsaId",
-          security_findings.cve_id AS "cveId",
-          security_findings.cwe_ids AS "cweIds",
-          security_findings.cvss_score AS "cvssScore",
-          security_findings.dependabot_html_url AS "dependabotHtmlUrl",
-          security_findings.first_detected_at AS "firstDetectedAt",
-          security_findings.fixed_at AS "fixedAt",
-          security_findings.sla_due_at AS "slaDueAt",
-          ranked.canonical_id AS "canonicalFindingId"
-      )
-      SELECT * FROM superseded
-    `);
-  const superseded = result.rows.map(row => supersededSecurityFindingResultSchema.parse(row));
-  const occurredAt = new Date().toISOString();
-  for (const finding of superseded) {
-    await writeSupersededFindingAuditEvent(db, { owner, finding, occurredAt });
-  }
+  const superseded = await supersedeDuplicateFindingsInRepositories(db, {
+    owner,
+    repoFullNames: [repoFullName],
+  });
   const supersededFindingIds = superseded.map(r => r.findingId);
   return { count: supersededFindingIds.length, supersededFindingIds };
-}
-
-async function writeSupersededFindingAuditEvent(
-  db: SecurityFindingAuditWriterDb,
-  params: {
-    owner: SecurityReviewOwner;
-    finding: SupersededSecurityFindingResult;
-    occurredAt: string;
-  }
-): Promise<void> {
-  const { owner, finding, occurredAt } = params;
-  await insertSecurityFindingAuditEvent(db, {
-    owner: toSecurityFindingAuditOwner(owner),
-    finding: toAuditEventFinding(finding),
-    actor: SECURITY_FINDING_AUDIT_SYSTEM_ACTOR,
-    action: SecurityAuditLogAction.FindingSuperseded,
-    occurredAt,
-    eventKey: deriveSecurityFindingAuditEventKey([
-      ownerAuditKeyPart(owner),
-      finding.findingId,
-      SecurityAuditLogAction.FindingSuperseded,
-      finding.canonicalFindingId,
-    ]),
-    sourceContext: SecurityFindingAuditSourceContext.SecuritySync,
-    snapshotExtras: { canonical_finding_id: finding.canonicalFindingId },
-    beforeState: { status: finding.previousStatus ?? SecurityFindingStatus.OPEN },
-    afterState: {
-      status: finding.effectiveStatus,
-      reason_code: 'superseded',
-      canonical_finding_id: finding.canonicalFindingId,
-    },
-    metadata: {
-      repo_full_name: finding.repoFullName,
-      source_alert_number: finding.sourceId,
-    },
-  });
 }
 
 /**
@@ -2040,113 +1976,41 @@ async function writeAuditLog(
   });
 }
 
-async function pruneStaleReposFromConfig(
+async function pruneSelectedRepos(
   db: WorkerDb,
-  owner: SecurityReviewOwner,
-  staleRepoNames: string[],
-  repoNameToId: Map<string, number>
+  config: EnabledOwnerConfig,
+  staleRepoNames: string[]
 ): Promise<void> {
-  if (staleRepoNames.length === 0) return;
+  const selectedIds = config.selectedRepositoryIds;
+  if (!selectedIds?.length) return;
 
   const staleIds = new Set(
-    staleRepoNames.map(name => repoNameToId.get(name)).filter((id): id is number => id != null)
+    staleRepoNames
+      .map(name => config.repoNameToId.get(name))
+      .filter((id): id is number => id != null)
   );
-  if (staleIds.size === 0) return;
-
-  const rows = await db
-    .select({
-      id: agent_configs.id,
-      config: agent_configs.config,
-      is_enabled: agent_configs.is_enabled,
+  const accessibleIds =
+    config.missingSelectedRepoCount > 0 ? new Set(config.repoNameToId.values()) : null;
+  const prunedIds = selectedIds.filter(
+    id => !staleIds.has(id) && (!accessibleIds || accessibleIds.has(id))
+  );
+  const removedCount = selectedIds.length - prunedIds.length;
+  if (removedCount === 0) return;
+  const { rowCount } = await db
+    .update(agent_configs)
+    .set({
+      config: sql`jsonb_set(${agent_configs.config}, '{selected_repository_ids}', ${JSON.stringify(prunedIds)}::jsonb)`,
+      config_revision: sql`${agent_configs.config_revision} + 1`,
+      updated_at: sql`now()`,
     })
-    .from(agent_configs)
     .where(
       and(
-        eq(agent_configs.agent_type, 'security_scan'),
-        eq(agent_configs.platform, 'github'),
-        ownerFilter(owner)
+        eq(agent_configs.id, config.configId),
+        eq(agent_configs.config_revision, config.configRevision),
+        eq(agent_configs.is_enabled, true)
       )
-    )
-    .limit(1);
-
-  if (rows.length === 0) return;
-
-  const parsed = securityAgentConfigSchema.partial().safeParse(rows[0].config);
-  if (!parsed.success) {
-    console.warn('Invalid security agent config, skipping prune', { error: parsed.error.message });
-    return;
-  }
-  const config = parsed.data;
-  if (
-    config.repository_selection_mode !== 'selected' ||
-    !config.selected_repository_ids ||
-    config.selected_repository_ids.length === 0
-  ) {
-    return;
-  }
-
-  const prunedIds = config.selected_repository_ids.filter(id => !staleIds.has(id));
-  if (prunedIds.length === config.selected_repository_ids.length) return;
-
-  const updatedConfig = { ...config, selected_repository_ids: prunedIds };
-  await db
-    .update(agent_configs)
-    .set({ config: updatedConfig, updated_at: sql`now()` })
-    .where(eq(agent_configs.id, rows[0].id));
-
-  console.warn(
-    `Pruned ${config.selected_repository_ids.length - prunedIds.length} stale repo(s) from config`
-  );
-}
-
-/** Remove selected_repository_ids that are no longer accessible via the GitHub installation.
- *  Unlike pruneStaleReposFromConfig (which prunes by repo name after sync), this handles
- *  repos that silently vanished from the installation and were never synced at all. */
-async function pruneMissingSelectedRepos(
-  db: WorkerDb,
-  owner: SecurityReviewOwner,
-  accessibleRepoIds: Set<number>
-): Promise<void> {
-  const rows = await db
-    .select({
-      id: agent_configs.id,
-      config: agent_configs.config,
-    })
-    .from(agent_configs)
-    .where(
-      and(
-        eq(agent_configs.agent_type, 'security_scan'),
-        eq(agent_configs.platform, 'github'),
-        ownerFilter(owner)
-      )
-    )
-    .limit(1);
-
-  if (rows.length === 0) return;
-
-  const parsed = securityAgentConfigSchema.partial().safeParse(rows[0].config);
-  if (!parsed.success) return;
-  const config = parsed.data;
-
-  if (
-    config.repository_selection_mode !== 'selected' ||
-    !config.selected_repository_ids ||
-    config.selected_repository_ids.length === 0
-  ) {
-    return;
-  }
-
-  const prunedIds = config.selected_repository_ids.filter(id => accessibleRepoIds.has(id));
-  if (prunedIds.length === config.selected_repository_ids.length) return;
-
-  const removedCount = config.selected_repository_ids.length - prunedIds.length;
-  const updatedConfig = { ...config, selected_repository_ids: prunedIds };
-  await db
-    .update(agent_configs)
-    .set({ config: updatedConfig, updated_at: sql`now()` })
-    .where(eq(agent_configs.id, rows[0].id));
-
-  console.warn(`Pruned ${removedCount} inaccessible repo ID(s) from config`);
+    );
+  if (rowCount) console.warn(`Pruned ${removedCount} inaccessible repo ID(s) from config`);
 }
 
 export function selectRepositoriesForSync(
@@ -2157,17 +2021,42 @@ export function selectRepositoriesForSync(
   return config.repoNameToId.has(repoFullName) ? [repoFullName] : [];
 }
 
+function selectedRepositoryId(
+  config: Pick<EnabledOwnerConfig, 'repoNameToId'>,
+  repoFullName: string
+): number {
+  const repositoryId = config.repoNameToId.get(repoFullName);
+  if (repositoryId === undefined) {
+    // This error can surface as an invocation exception, which the runtime logs.
+    throw new Error(`Repository ${redactedRepoRef(repoFullName)} is not in the installation`);
+  }
+  return repositoryId;
+}
+
+type TokenCacheInvalidation = {
+  invalidateToken?: (
+    installationId: string,
+    appType?: 'standard' | 'lite',
+    expectedIntegrationId?: string,
+    allowAuthenticationRecovery?: boolean
+  ) => void;
+};
+
 export async function syncOwner(params: {
   db: WorkerDb;
-  gitTokenService: GitTokenService;
+  gitTokenService: GitTokenService & TokenCacheInvalidation;
   owner: SecurityReviewOwner;
   runId: string;
   trigger?: 'scheduled' | 'manual';
   actor?: { id: string; email?: string | null; name?: string | null };
   repoFullName?: string;
-  notificationMaterializationEnabled?: boolean;
   budgetMs?: number;
   chunkIndex?: number;
+  /**
+   * Resolves the job's installation-token GitHub route. Called only in a repository sync, at the
+   * first GitHub read, so a disabled or stale no-op never needs egress configuration.
+   */
+  githubEgress?: () => Promise<GitHubEgressFetch | null>;
 }): Promise<SyncResult> {
   const { db: database, gitTokenService, owner, runId, actor, repoFullName } = params;
   const trigger = params.trigger ?? 'scheduled';
@@ -2270,7 +2159,8 @@ export async function syncOwner(params: {
         parsedProgress !== null &&
         (parsedProgress.completedRepos.length > 0 ||
           parsedProgress.chunkIndex !== undefined ||
-          parsedProgress.noProgressChunks > 0);
+          parsedProgress.noProgressChunks > 0 ||
+          parsedProgress.partialRepo !== undefined);
       previousProgress = resumed ? parsedProgress : null;
       console.info('Security sync run claim acquired', {
         runId,
@@ -2312,7 +2202,7 @@ export async function syncOwner(params: {
     console.warn('Manual sync repository is not accessible for owner, skipping', {
       runId,
       owner,
-      repoFullName,
+      repo_ref: redactedRepoRef(repoFullName),
     });
     await recordSecurityAgentRepositorySyncFailure(database, {
       owner: toSecurityAgentCommandOwner(owner),
@@ -2337,44 +2227,54 @@ export async function syncOwner(params: {
   }
 
   const completedRepos = new Set(previousProgress?.completedRepos ?? []);
-  const remainingRepositories = repositories.filter(name => !completedRepos.has(name));
+  const incompleteRepositories = repositories.filter(name => !completedRepos.has(name));
+  const partialRepoFullName = previousProgress?.partialRepo?.repoFullName;
+  const remainingRepositories =
+    partialRepoFullName && incompleteRepositories.includes(partialRepoFullName)
+      ? [
+          partialRepoFullName,
+          ...incompleteRepositories.filter(name => name !== partialRepoFullName),
+        ]
+      : incompleteRepositories;
   const totalResult = createEmptySyncResult();
   if (previousProgress) {
     applySyncRunProgress(totalResult, previousProgress);
   }
+  const deadlineAt = params.budgetMs === undefined ? undefined : startTime + params.budgetMs;
+  let partialRepo: PartialRepoSyncProgress | null =
+    previousProgress?.partialRepo &&
+    remainingRepositories.includes(previousProgress.partialRepo.repoFullName)
+      ? previousProgress.partialRepo
+      : null;
+  let partiallyProcessedThisPass = 0;
   let firstError: Error | null = null;
   let successfulRepos = 0;
   let processedThisPass = 0;
   let incompleteFailures = 0;
   let exhaustedBudget = false;
   let nextRepo: string | null = null;
-  const notificationPolicy = params.notificationMaterializationEnabled
-    ? config.notificationPolicy
-    : null;
-  const notificationRecipientUserIds = notificationPolicy
+  const notificationPolicy = config.notificationPolicy;
+  const notificationRecipientUserIds = notificationPolicy?.new_finding_notifications_enabled
     ? await resolveNotificationRecipientUserIds(database, owner)
     : [];
 
   for (const selectedRepoFullName of remainingRepositories) {
-    if (
-      processedThisPass > 0 &&
-      params.budgetMs !== undefined &&
-      Date.now() - startTime >= params.budgetMs
-    ) {
+    if (processedThisPass > 0 && deadlineAt !== undefined && Date.now() >= deadlineAt) {
       exhaustedBudget = true;
       nextRepo = selectedRepoFullName;
       break;
     }
 
     const remainingBudgetMs =
-      params.budgetMs === undefined
-        ? null
-        : Math.max(0, params.budgetMs - (Date.now() - startTime));
+      deadlineAt === undefined ? null : Math.max(0, deadlineAt - Date.now());
     const repoStartedAt = Date.now();
-    let outcome: 'synced' | 'skipped' | 'auth_invalid' | 'stale' | 'error' = 'synced';
+    const repoRef = redactedRepoRef(selectedRepoFullName);
+    let outcome: 'synced' | 'skipped' | 'auth_invalid' | 'stale' | 'error' | 'budget' = 'synced';
+    const resumedPartialRepo =
+      partialRepo?.repoFullName === selectedRepoFullName ? partialRepo : null;
     console.info('Security sync repo started', {
       runId,
-      repoFullName: selectedRepoFullName,
+      repo_ref: repoRef,
       remainingBudgetMs,
       chunkIndex,
     });
@@ -2389,10 +2289,17 @@ export async function syncOwner(params: {
         runId,
         platformIntegrationId: config.platformIntegrationId,
         repoFullName: selectedRepoFullName,
+        repositoryId: selectedRepositoryId(config, selectedRepoFullName),
         slaConfig: config.slaConfig,
         notificationPolicy,
         notificationRecipientUserIds,
         autoAnalysisEnabledAt: config.autoAnalysisEnabledAt,
+        githubEgress: params.githubEgress,
+        deadlineAt,
+        alreadyProcessedSourceIds: resumedPartialRepo
+          ? new Set(resumedPartialRepo.processedSourceIds)
+          : undefined,
+        priorPartialErrors: resumedPartialRepo?.errors ?? 0,
       });
       totalResult.synced += repoResult.synced;
       totalResult.errors += repoResult.errors;
@@ -2401,6 +2308,23 @@ export async function syncOwner(params: {
       totalResult.authInvalidRepos.push(...repoResult.authInvalidRepos);
       totalResult.reauthRequired = totalResult.reauthRequired || repoResult.reauthRequired;
       totalResult.staleRepos.push(...repoResult.staleRepos);
+
+      if (repoResult.partial) {
+        partialRepo = {
+          repoFullName: selectedRepoFullName,
+          processedSourceIds: repoResult.processedSourceIds ?? [],
+          errors: (resumedPartialRepo?.errors ?? 0) + repoResult.errors,
+        };
+        partiallyProcessedThisPass += repoResult.newlyProcessedCount ?? 0;
+        exhaustedBudget = true;
+        nextRepo = selectedRepoFullName;
+        outcome = 'budget';
+        break;
+      }
+
+      if (partialRepo?.repoFullName === selectedRepoFullName) {
+        partialRepo = null;
+      }
       successfulRepos++;
       completedRepos.add(selectedRepoFullName);
       processedThisPass++;
@@ -2414,6 +2338,14 @@ export async function syncOwner(params: {
       }
 
       if (repoResult.reauthRequired) {
+        if (repoResult.commandResultCode !== undefined) {
+          totalResult.commandResultCode = repoResult.commandResultCode;
+        }
+        break;
+      }
+      if (repoResult.commandResultCode !== undefined) {
+        outcome = 'error';
+        totalResult.commandResultCode = repoResult.commandResultCode;
         break;
       }
     } catch (error) {
@@ -2424,17 +2356,21 @@ export async function syncOwner(params: {
         repoFullName: selectedRepoFullName,
         failureCode: 'SYNC_FAILED',
       });
-      console.error(`Failed to sync ${selectedRepoFullName}`, {
-        error: error instanceof Error ? error.message : String(error),
+      console.error(`Failed to sync repo ${repoRef}`, {
+        repo_ref: repoRef,
+        ...errorClass(error),
       });
       if (!firstError && error instanceof Error) {
         firstError = error;
+      }
+      if (resumedPartialRepo) {
+        partialRepo = null;
       }
       processedThisPass++;
     } finally {
       console.info('Security sync repo finished', {
         runId,
-        repoFullName: selectedRepoFullName,
+        repo_ref: repoRef,
         durationMs: Date.now() - repoStartedAt,
         outcome,
         remainingBudgetMs,
@@ -2446,9 +2382,11 @@ export async function syncOwner(params: {
   const remainingRepoCount = repositories.filter(name => !completedRepos.has(name)).length;
   if (exhaustedBudget && remainingRepoCount > 0 && !totalResult.reauthRequired) {
     const admission = previousProgress?.noProgressChunks ?? 0;
-    const noProgressChunks = successfulRepos > 0 ? 0 : admission + 1;
+    const madeProgress = successfulRepos > 0 || partiallyProcessedThisPass > 0;
+    const noProgressChunks = madeProgress ? 0 : admission + 1;
     const stoppedForNoProgress = noProgressChunks >= SECURITY_SYNC_NO_PROGRESS_CHUNK_LIMIT;
 
+    const lastCompletedRepo = [...completedRepos].at(-1) ?? null;
     if (!stoppedForNoProgress) {
       console.info('Security sync owner budget exhausted; continuation required', {
         runId,
@@ -2456,12 +2394,10 @@ export async function syncOwner(params: {
         remainingRepoCount,
         durationMs: Date.now() - startTime,
         budgetMs: params.budgetMs ?? null,
-        remainingBudgetMs:
-          params.budgetMs === undefined
-            ? null
-            : Math.max(0, params.budgetMs - (Date.now() - startTime)),
-        lastCompletedRepo: [...completedRepos].at(-1) ?? null,
-        nextRepo,
+        remainingBudgetMs: deadlineAt === undefined ? null : Math.max(0, deadlineAt - Date.now()),
+        lastCompletedRepoRef:
+          lastCompletedRepo === null ? null : redactedRepoRef(lastCompletedRepo),
+        nextRepoRef: nextRepo === null ? null : redactedRepoRef(nextRepo),
         chunkIndex,
         noProgressChunks,
         stoppedForNoProgress,
@@ -2515,7 +2451,14 @@ export async function syncOwner(params: {
     const written = await writeSyncRunProgress(
       database,
       owner,
-      toSyncRunProgress(runId, totalResult, [...completedRepos], chunkIndex, noProgressChunks)
+      toSyncRunProgress(
+        runId,
+        totalResult,
+        [...completedRepos],
+        chunkIndex,
+        noProgressChunks,
+        partialRepo ?? undefined
+      )
     );
     if (!written.written) {
       const miss = await classifyOwnerMutationMiss(database, owner, runId, chunkIndex);
@@ -2562,24 +2505,18 @@ export async function syncOwner(params: {
 
   // Prune stale configured repositories regardless of trigger so manual and scheduled
   // sync do not disagree about owner configuration after GitHub reports permanent loss.
-  if (totalResult.staleRepos.length > 0) {
+  // A denied token mint, and a mint GitHub rejected as a gone installation, never reached a
+  // repository access check, so a saved selection that is missing from the installation snapshot
+  // cannot be classified as inaccessible by this run.
+  if (
+    totalResult.commandResultCode !== 'GITHUB_TOKEN_DENIED' &&
+    totalResult.commandResultCode !== 'GITHUB_AUTH_INVALID' &&
+    (totalResult.staleRepos.length > 0 || config.missingSelectedRepoCount > 0)
+  ) {
     try {
-      await pruneStaleReposFromConfig(database, owner, totalResult.staleRepos, config.repoNameToId);
+      await pruneSelectedRepos(database, config, totalResult.staleRepos);
     } catch (error) {
       console.error('Failed to prune stale repos from config', {
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-  }
-
-  // Prune selected repo IDs that silently vanished from the installation. Owner config
-  // inspection already loaded full accessible repositories for both sync scopes.
-  if (config.missingSelectedRepoCount > 0) {
-    try {
-      const accessibleRepoIds = new Set(config.repoNameToId.values());
-      await pruneMissingSelectedRepos(database, owner, accessibleRepoIds);
-    } catch (error) {
-      console.error('Failed to prune missing selected repos from config', {
         error: error instanceof Error ? error.message : String(error),
       });
     }
@@ -2606,8 +2543,10 @@ export async function syncOwner(params: {
       },
     });
   } catch (error) {
-    console.error('Failed to write audit log', {
-      error: error instanceof Error ? error.message : String(error),
+    console.error('Security sync audit write failed', {
+      runId,
+      repository_count: repositories.length,
+      ...errorClass(error),
     });
   }
 
@@ -2673,9 +2612,9 @@ export async function syncOwner(params: {
     findingsSynced: totalResult.synced,
     errors: totalResult.errors,
     skippedRepos: totalResult.skipped,
-    authInvalidRepos: totalResult.authInvalidRepos,
+    authInvalidRepos: totalResult.authInvalidRepos.map(redactedRepoRef),
     reauthRequired: totalResult.reauthRequired,
-    staleRepos: totalResult.staleRepos,
+    staleRepos: totalResult.staleRepos.map(redactedRepoRef),
     missingSelectedRepos: config.missingSelectedRepoCount,
     durationMs: Date.now() - startTime,
   };
@@ -2694,20 +2633,38 @@ export async function syncOwner(params: {
   return { ...totalResult, remainingRepoCount: 0 };
 }
 
+type RepoSyncResult = SyncResult & {
+  /** The invocation deadline stopped finding processing before the repo finished. */
+  partial?: boolean;
+  /** All source IDs attempted for this repo, including previous partial chunks. */
+  processedSourceIds?: string[];
+  /** Source IDs attempted in this pass. */
+  newlyProcessedCount?: number;
+};
+
 async function syncRepo(params: {
   db: WorkerDb;
-  gitTokenService: GitTokenService;
+  gitTokenService: GitTokenService & TokenCacheInvalidation;
   installationId: string;
   githubAppType: 'standard' | 'lite';
   owner: SecurityReviewOwner;
   runId: string;
   platformIntegrationId: string;
   repoFullName: string;
+  repositoryId: number;
   slaConfig: SecurityAgentConfig;
   notificationPolicy: SecurityNotificationPolicy | null;
   notificationRecipientUserIds: string[];
   autoAnalysisEnabledAt: string | null;
-}): Promise<SyncResult> {
+  /** Resolves this repository's installation-token GitHub route at the first read. */
+  githubEgress?: () => Promise<GitHubEgressFetch | null>;
+  /** Stops finding processing cleanly at this epoch millisecond. */
+  deadlineAt?: number;
+  /** Alerts already handled by an earlier partial pass of this repo. */
+  alreadyProcessedSourceIds?: ReadonlySet<string>;
+  /** Finding errors already counted by earlier partial passes of this repo. */
+  priorPartialErrors?: number;
+}): Promise<RepoSyncResult> {
   const {
     db: database,
     gitTokenService,
@@ -2717,34 +2674,86 @@ async function syncRepo(params: {
     runId,
     platformIntegrationId,
     repoFullName,
+    repositoryId,
     slaConfig,
     notificationPolicy,
     notificationRecipientUserIds,
   } = params;
   const commandOwner = toSecurityAgentCommandOwner(owner);
   await recordSecurityAgentRepositorySyncAttempt(database, { owner: commandOwner, repoFullName });
-  const token = await gitTokenService.getToken(
-    installationId,
-    githubAppType,
-    platformIntegrationId,
-    true
-  );
+  let token: string;
+  try {
+    token = await gitTokenService.getToken(
+      installationId,
+      githubAppType,
+      platformIntegrationId,
+      true
+    );
+  } catch (error) {
+    // The stored association is active, but GitHub answered the mint with "installation not
+    // found". Only GitHub knows the installation is gone: another mint cannot succeed, so record
+    // the repository and the integration, stop the run and let the queue message finish. Failing
+    // it would retry a permanent answer until the attempts run out, and the owner would never be
+    // asked to reconnect.
+    if (isGitHubInstallationGoneTokenError(error)) {
+      console.warn('GitHub App installation no longer exists; skipping repo sync', {
+        error_code: 'GITHUB_AUTH_INVALID',
+        platformIntegrationId,
+        repo_ref: redactedRepoRef(repoFullName),
+      });
+      await recordSecurityAgentRepositorySyncFailure(database, {
+        owner: commandOwner,
+        repoFullName,
+        failureCode: 'GITHUB_AUTH_INVALID',
+      });
+      await markIntegrationAuthInvalid(
+        database,
+        platformIntegrationId,
+        'github_installation_not_found'
+      );
+      return {
+        ...createAuthInvalidSyncResult([repoFullName]),
+        commandResultCode: 'GITHUB_AUTH_INVALID',
+      };
+    }
+    // The token service has no usable association for this installation. Minting again for the
+    // other repositories would only repeat the denial, so record it once and stop the run.
+    if (!(error instanceof Error && error.name === 'GitHubInstallationAccessDeniedError')) {
+      throw error;
+    }
+    console.warn('GitHub token mint was denied for this installation; skipping repo sync', {
+      error_code: 'GITHUB_TOKEN_DENIED',
+      platformIntegrationId,
+      repo_ref: redactedRepoRef(repoFullName),
+    });
+    await recordSecurityAgentRepositorySyncFailure(database, {
+      owner: commandOwner,
+      repoFullName,
+      failureCode: 'GITHUB_TOKEN_DENIED',
+    });
+    return {
+      ...createEmptySyncResult(),
+      errors: 1,
+      commandResultCode: 'GITHUB_TOKEN_DENIED',
+    };
+  }
   const result = createEmptySyncResult();
 
-  const [repoOwner, repoName] = repoFullName.split('/');
-  if (!repoOwner || !repoName) {
-    throw new Error(`Invalid repo full name: ${repoFullName}`);
-  }
-
-  const fetchResult = await fetchAllDependabotAlerts(token, repoOwner, repoName);
+  const githubEgress = (await params.githubEgress?.()) ?? null;
+  const fetchResult = await fetchAllDependabotAlerts(
+    token,
+    repositoryId,
+    githubEgress ?? undefined
+  );
 
   if (fetchResult.status === 'auth_invalid') {
     console.warn('GitHub installation needs reauthorization; skipping repo sync', {
       platformIntegrationId,
       installationId,
-      repoFullName,
+      repo_ref: redactedRepoRef(repoFullName),
     });
-    await markIntegrationAuthInvalid(database, platformIntegrationId);
+    gitTokenService.invalidateToken?.(installationId, githubAppType, platformIntegrationId, true);
+    await markIntegrationAuthInvalid(database, platformIntegrationId, 'github_dependabot_401');
     await recordSecurityAgentRepositorySyncFailure(database, {
       owner: commandOwner,
       repoFullName,
@@ -2754,7 +2763,7 @@ async function syncRepo(params: {
   }
 
   if (fetchResult.status === 'repo_not_found') {
-    console.warn(`Repository ${repoFullName} no longer exists, marking as stale`);
+    console.warn(`Repository ${redactedRepoRef(repoFullName)} no longer exists, marking as stale`);
     result.staleRepos.push(repoFullName);
     await recordSecurityAgentRepositorySyncFailure(database, {
       owner: commandOwner,
@@ -2765,11 +2774,11 @@ async function syncRepo(params: {
   }
 
   if (fetchResult.status === 'alerts_disabled') {
-    console.info(`Dependabot alerts disabled for ${repoFullName}, skipping`, {
+    console.info(`Dependabot alerts disabled for ${redactedRepoRef(repoFullName)}, skipping`, {
       runId,
-      repoFullName,
+      repo_ref: redactedRepoRef(repoFullName),
       httpStatus: fetchResult.httpStatus,
-      bodyExcerpt: fetchResult.bodyExcerpt,
+      reason: fetchResult.reason,
     });
     result.skipped = 1;
     await recordSecurityAgentRepositorySyncFailure(database, {
@@ -2781,7 +2790,7 @@ async function syncRepo(params: {
   }
 
   if (fetchResult.status === 'access_blocked') {
-    console.warn(`Repository ${repoFullName} access blocked, marking as stale`);
+    console.warn(`Repository ${redactedRepoRef(repoFullName)} access blocked, marking as stale`);
     result.staleRepos.push(repoFullName);
     await recordSecurityAgentRepositorySyncFailure(database, {
       owner: commandOwner,
@@ -2795,10 +2804,19 @@ async function syncRepo(params: {
 
   const findings = fetchResult.alerts.map(alert => parseDependabotAlert(alert));
   console.info(`Fetched ${fetchResult.alerts.length} alerts, parsed ${findings.length} findings`, {
-    repo: repoFullName,
+    repo_ref: redactedRepoRef(repoFullName),
   });
 
+  const processedSourceIds = new Set(params.alreadyProcessedSourceIds ?? []);
+  let newlyProcessedCount = 0;
+  let stoppedEarly = false;
+
   for (const finding of findings) {
+    if (params.alreadyProcessedSourceIds?.has(finding.source_id)) continue;
+    if (params.deadlineAt !== undefined && Date.now() >= params.deadlineAt) {
+      stoppedEarly = true;
+      break;
+    }
     try {
       const slaDays = getSlaForSeverity(slaConfig, finding.severity);
       const slaDueAt = calculateSlaDueAt(finding.first_detected_at, slaDays);
@@ -2810,6 +2828,7 @@ async function syncRepo(params: {
           owner,
           platformIntegrationId,
           repoFullName,
+          repositoryId,
           slaDueAt,
         });
 
@@ -2837,9 +2856,37 @@ async function syncRepo(params: {
             recipientUserIds: notificationRecipientUserIds,
           });
         }
+
+        if (upserted.repoFullName !== repoFullName) {
+          // The rename could not follow: an older row without an ID holds the new name for this
+          // alert. The state is stored under the previous name, which may now point at another
+          // repository, so drop any unclaimed analysis job in this same transaction; a later
+          // sync re-queues it normally once the conflict clears.
+          await tx
+            .delete(security_analysis_queue)
+            .where(
+              and(
+                eq(security_analysis_queue.finding_id, upserted.findingId),
+                inArray(security_analysis_queue.queue_status, ['queued', 'pending'])
+              )
+            );
+          await tx
+            .update(security_findings)
+            .set({ analysis_status: null, updated_at: sql`now()` })
+            .where(
+              and(
+                eq(security_findings.id, upserted.findingId),
+                eq(security_findings.analysis_status, 'pending')
+              )
+            );
+        }
       });
       if (!upserted) throw new Error('Failed to upsert security finding');
 
+      if (upserted.repoFullName !== repoFullName) {
+        // The owner needs attention: never report the blocked rename as a successful sync.
+        throw new Error('Renamed repository conflicts with an older finding');
+      }
       await syncAutoAnalysisQueueForFinding(database, {
         owner,
         findingId: upserted.findingId,
@@ -2854,13 +2901,40 @@ async function syncRepo(params: {
         autoAnalysisIncludeExisting: slaConfig.auto_analysis_include_existing,
       });
       result.synced++;
+      processedSourceIds.add(finding.source_id);
+      newlyProcessedCount++;
     } catch (error) {
+      if (error instanceof LegacyFindingMismatchError) {
+        // Fail closed: the older row keeps its history and this alert is not stored.
+        result.skipped++;
+        processedSourceIds.add(finding.source_id);
+        newlyProcessedCount++;
+        console.warn(
+          `Skipped an alert that does not match the older finding for ${redactedRepoRef(repoFullName)}`,
+          {
+            alertNumber: finding.source_id,
+            reason: 'legacy_finding_mismatch',
+          }
+        );
+        continue;
+      }
       result.errors++;
-      console.error(`Error upserting finding for ${repoFullName}`, {
+      console.error('Security finding upsert failed', {
+        repo_ref: redactedRepoRef(repoFullName),
         alertNumber: finding.source_id,
-        error: error instanceof Error ? error.message : String(error),
+        ...errorClass(error),
       });
     }
+  }
+
+  if (stoppedEarly) {
+    console.info('Security sync repo paused for owner budget', {
+      runId,
+      repo_ref: redactedRepoRef(repoFullName),
+      processedCount: processedSourceIds.size,
+      totalAlertCount: findings.length,
+      errors: result.errors,
+    });
   }
 
   let supersedeResult: SupersedeResult = { count: 0, supersededFindingIds: [] };
@@ -2874,7 +2948,9 @@ async function syncRepo(params: {
   });
   const { count: supersededCount, supersededFindingIds } = supersedeResult;
   if (supersededCount > 0) {
-    console.info(`Superseded ${supersededCount} duplicate finding(s) for ${repoFullName}`);
+    console.info(
+      `Superseded ${supersededCount} duplicate finding(s) for ${redactedRepoRef(repoFullName)}`
+    );
     const dequeued = await dequeueSupersededFindings(database, supersededFindingIds);
     if (dequeued > 0) {
       console.info(`Dequeued ${dequeued} superseded finding(s) from auto-analysis queue`);
@@ -2885,13 +2961,22 @@ async function syncRepo(params: {
     finalizedNewFindingNotifications.cancelled > 0
   ) {
     console.info('Finalized staged Security Agent Notifications', {
-      repoFullName,
+      repo_ref: redactedRepoRef(repoFullName),
       pending: finalizedNewFindingNotifications.pending,
       cancelled: finalizedNewFindingNotifications.cancelled,
     });
   }
 
-  if (result.errors > 0) {
+  if (stoppedEarly) {
+    return {
+      ...result,
+      partial: true,
+      processedSourceIds: [...processedSourceIds],
+      newlyProcessedCount,
+    };
+  }
+
+  if (result.errors > 0 || (params.priorPartialErrors ?? 0) > 0) {
     await recordSecurityAgentRepositorySyncFailure(database, {
       owner: commandOwner,
       repoFullName,

@@ -19,8 +19,9 @@ import {
  * Where an environment keeps its repositories. A V1 row has one repository in
  * the identity columns and a null `repositories`; a V2 row has one or more in
  * `repositories` and null identity columns. The database check allows exactly
- * these two shapes. This module is the only code that reads or writes the V2
- * column: every write and every read goes through `environmentRepositoriesSchema`.
+ * these two shapes. `environmentRepositoriesSchema` is the canonical validator
+ * for the `repositories` column; other modules such as the environment setup
+ * service also read and write the column directly.
  */
 
 function badRequest(message: string): TRPCError {
@@ -100,9 +101,18 @@ export function planRepositoriesUpdate(
   };
 }
 
+type EnvironmentIdentityColumnsView = Pick<
+  CloudAgentEnvironment,
+  | 'platform'
+  | 'repo_full_name'
+  | 'gitlab_clone_url'
+  | 'bitbucket_workspace_uuid'
+  | 'bitbucket_repository_uuid'
+>;
+
 /** The stored identity of a V1 row, in the shape every comparison uses. */
 export function repositoryIdentityOf(
-  environment: CloudAgentEnvironment
+  environment: EnvironmentIdentityColumnsView
 ): EnvironmentRepositoryIdentity {
   switch (environment.platform) {
     case 'github':
@@ -128,7 +138,9 @@ export function repositoryIdentityOf(
 }
 
 /** The canonical path of a V1 row, which its clone URL is built from. */
-export function repositoryPathOf(environment: CloudAgentEnvironment): string {
+export function repositoryPathOf(
+  environment: Pick<CloudAgentEnvironment, 'repo_full_name'>
+): string {
   if (environment.repo_full_name === null) throw corruptIdentity();
   return environment.repo_full_name;
 }
@@ -146,6 +158,43 @@ function identityOfEntry(entry: EnvironmentRepositoryEntry): EnvironmentReposito
         repositoryUuid: entry.bitbucketRepositoryUuid,
       };
   }
+}
+
+/**
+ * One repository of an environment as a sandbox that clones it needs it: the
+ * identity a credential is resolved for, the display path, and the canonical
+ * clone URL. `cloneUrl` is populated for GitLab, whose identity carries it, and
+ * is null for GitHub and Bitbucket whose clone URLs are derived elsewhere.
+ */
+export type EnvironmentSandboxRepository = {
+  identity: EnvironmentRepositoryIdentity;
+  repoFullName: string;
+  cloneUrl: string | null;
+};
+
+/** The repositories of a V1 or V2 row, for a sandbox that clones all of them. */
+export function sandboxRepositoriesOf(
+  environment: Pick<CloudAgentEnvironment, 'repositories'> & EnvironmentIdentityColumnsView
+): EnvironmentSandboxRepository[] {
+  const repositories = readRepositories(environment);
+  if (repositories !== null) {
+    return repositories.map(entry => {
+      const identity = identityOfEntry(entry);
+      return {
+        identity,
+        repoFullName: entry.repoFullName,
+        cloneUrl: identity.platform === 'gitlab' ? identity.cloneUrl : null,
+      };
+    });
+  }
+  const identity = repositoryIdentityOf(environment);
+  return [
+    {
+      identity,
+      repoFullName: repositoryPathOf(environment),
+      cloneUrl: identity.platform === 'gitlab' ? identity.cloneUrl : null,
+    },
+  ];
 }
 
 /** The session view of one V2 repository. */

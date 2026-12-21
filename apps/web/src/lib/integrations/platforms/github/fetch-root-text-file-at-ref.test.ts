@@ -10,18 +10,20 @@ process.env.GITHUB_APP_PRIVATE_KEY = 'test-private-key';
 process.env.GITHUB_LITE_APP_ID = 'test-lite-app-id';
 process.env.GITHUB_LITE_APP_PRIVATE_KEY = 'test-lite-private-key';
 
-const mockGetContent = jest.fn();
+const mockRequest = jest.fn();
 const mockGet = jest.fn();
 
 jest.mock('@octokit/rest', () => ({
   Octokit: jest.fn().mockImplementation(() => ({
-    repos: { getContent: mockGetContent, get: mockGet },
+    request: mockRequest,
+    repos: { get: mockGet },
   })),
 }));
 
 import {
   decodeGitHubBase64Content,
   fetchGitHubRepositorySize,
+  fetchGitHubRepositoryDefaultBranchSha,
   fetchGitHubRootTextFileAtRef,
 } from './adapter';
 
@@ -30,7 +32,7 @@ function httpError(status: number) {
 }
 
 beforeEach(() => {
-  mockGetContent.mockReset();
+  mockRequest.mockReset();
   mockGet.mockReset();
 });
 
@@ -54,7 +56,7 @@ describe('fetchGitHubRootTextFileAtRef', () => {
   };
 
   it('fetches and decodes a root text file at the requested ref', async () => {
-    mockGetContent.mockResolvedValueOnce({
+    mockRequest.mockResolvedValueOnce({
       data: {
         type: 'file',
         encoding: 'base64',
@@ -65,28 +67,48 @@ describe('fetchGitHubRootTextFileAtRef', () => {
     const result = await fetchGitHubRootTextFileAtRef(params);
 
     expect(result).toBe('# Review policy\nFlag only regressions.');
-    expect(mockGetContent).toHaveBeenCalledWith({
+    expect(mockRequest).toHaveBeenCalledWith('GET /repos/{owner}/{repo}/contents/REVIEW.md', {
       owner: 'acme',
       repo: 'widgets',
-      path: 'REVIEW.md',
       ref: 'main',
+      request: { signal: expect.any(AbortSignal) },
+    });
+  });
+
+  it('keeps a nested content path with literal separators', async () => {
+    mockRequest.mockResolvedValueOnce({
+      data: {
+        type: 'file',
+        encoding: 'base64',
+        content: Buffer.from('# Nested policy').toString('base64'),
+      },
+    });
+
+    await expect(fetchGitHubRootTextFileAtRef({ ...params, path: 'docs/REVIEW.md' })).resolves.toBe(
+      '# Nested policy'
+    );
+    expect(mockRequest).toHaveBeenCalledWith('GET /repos/{owner}/{repo}/contents/docs/REVIEW.md', {
+      owner: 'acme',
+      repo: 'widgets',
+      ref: 'main',
+      request: { signal: expect.any(AbortSignal) },
     });
   });
 
   it('returns null for 404 responses', async () => {
-    mockGetContent.mockRejectedValueOnce(httpError(404));
+    mockRequest.mockRejectedValueOnce(httpError(404));
 
     await expect(fetchGitHubRootTextFileAtRef(params)).resolves.toBeNull();
   });
 
   it('returns null for directory responses', async () => {
-    mockGetContent.mockResolvedValueOnce({ data: [] });
+    mockRequest.mockResolvedValueOnce({ data: [] });
 
     await expect(fetchGitHubRootTextFileAtRef(params)).resolves.toBeNull();
   });
 
   it('returns null for unsupported non-base64 file responses', async () => {
-    mockGetContent.mockResolvedValueOnce({
+    mockRequest.mockResolvedValueOnce({
       data: {
         type: 'file',
         encoding: 'none',
@@ -99,9 +121,31 @@ describe('fetchGitHubRootTextFileAtRef', () => {
 
   it('throws non-404 API failures', async () => {
     const error = httpError(500);
-    mockGetContent.mockRejectedValueOnce(error);
+    mockRequest.mockRejectedValueOnce(error);
 
     await expect(fetchGitHubRootTextFileAtRef(params)).rejects.toBe(error);
+  });
+});
+
+it('resolves the default branch head with literal ref separators', async () => {
+  mockGet.mockResolvedValueOnce({ data: { default_branch: 'policy/main' } });
+  mockRequest.mockResolvedValueOnce({ data: { object: { sha: 'a'.repeat(40) } } });
+  await expect(
+    fetchGitHubRepositoryDefaultBranchSha({
+      token: 'synthetic-token',
+      owner: 'acme',
+      repo: 'guidelines',
+    })
+  ).resolves.toBe('a'.repeat(40));
+  expect(mockGet).toHaveBeenCalledWith({
+    owner: 'acme',
+    repo: 'guidelines',
+    request: { signal: expect.any(AbortSignal) },
+  });
+  expect(mockRequest).toHaveBeenCalledWith('GET /repos/{owner}/{repo}/git/ref/heads/policy/main', {
+    owner: 'acme',
+    repo: 'guidelines',
+    request: { signal: expect.any(AbortSignal) },
   });
 });
 

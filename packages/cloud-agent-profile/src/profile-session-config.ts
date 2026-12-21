@@ -1,7 +1,13 @@
 import type { WorkerDb } from '@kilocode/db';
 import { agent_environment_profiles } from '@kilocode/db/schema';
-import { and, eq } from 'drizzle-orm';
-import type { EncryptedEnvelope } from '@kilocode/encryption';
+import { and, eq, or } from 'drizzle-orm';
+import {
+  anyEncryptedEnvelopeSchema,
+  bindEnvelopeAad,
+  buildAgentProfileNetworkSecretAad,
+  buildAgentProfileVarAad,
+  type AadBoundEnvelope,
+} from '@kilocode/encryption';
 import type { AgentConfig } from '@kilocode/db/schema-types';
 import { getEffectiveDefaultProfileId, getDefaultProfileId } from './profile-service';
 import { getBindingForRepo } from './repo-binding-service';
@@ -10,10 +16,14 @@ import { getCommandsForSession } from './profile-commands-service';
 import {
   getMcpServersForSession,
   type McpServerForSession,
-  type StoredMcpSecretValue,
+  type SessionMcpSecretValue,
 } from './profile-mcp-service';
 import { getSkillsForSession, type SkillForSession } from './profile-skills-service';
-import { getAgentsForSession, type AgentForSession } from './profile-agents-service';
+import {
+  getAgentsForSession,
+  type AgentForSession,
+  type SessionAgents,
+} from './profile-agents-service';
 import {
   getKiloCommandsForSession,
   type KiloCommandForSession,
@@ -24,8 +34,10 @@ import {
 } from './profile-instructions-service';
 import { appliesRepoBindings, resolveProfileLayers } from './profile-resolution';
 import { buildOwnershipCondition } from './profile-utils';
-import { encryptedEnvelopeSchema, type EnvironmentSessionLayer } from './environment-contracts';
+import type { EnvironmentSessionLayer } from './environment-contracts';
 import type { ProfileOwner } from './types';
+import type { NetworkSecrets } from '@kilocode/worker-utils/network-secrets';
+import { storedNetworkSecret } from './network-secret-storage';
 
 export class ProfileNotFoundError extends Error {
   constructor(public profileId: string) {
@@ -69,6 +81,12 @@ export type MergeProfileConfigurationArgs = {
   owner: ProfileOwner;
   /** When in org context, enables selecting a personal profile and using effective default. */
   userId?: string;
+  /**
+   * Whether the effective default may be the user's personal default. Defaults
+   * to true; an organization-scoped credential sets false so only the
+   * organization default applies.
+   */
+  includePersonalDefault?: boolean;
   repoFullName?: string;
   platform?: 'github' | 'gitlab';
   /**
@@ -84,7 +102,7 @@ export type MergeProfileConfigurationArgs = {
    */
   envVars?: Record<string, string>;
   setupCommands?: string[];
-  encryptedSecrets?: Record<string, EncryptedEnvelope>;
+  encryptedSecrets?: Record<string, AadBoundEnvelope>;
   mcpServers?: Record<string, ClientMcpServerValue>;
   runtimeSkills?: InlineSkillInput[];
   runtimeAgents?: InlineAgentInput[];
@@ -102,6 +120,7 @@ export type EnvironmentInlineArgs = Pick<
 >;
 
 export type MergeProfileConfigurationResult = {
+  networkSecrets?: NetworkSecrets;
   envVars?: Record<string, string>;
   setupCommands?: string[];
   /** The environment's start commands. Only an environment supplies them. */
@@ -111,10 +130,16 @@ export type MergeProfileConfigurationResult = {
    * They run only in an environment build; the rest are session setup commands.
    */
   environmentSetupCommandCount?: number;
-  encryptedSecrets?: Record<string, EncryptedEnvelope>;
+  /** Legacy RSA envelopes, or KMS envelopes bound to their row AAD. */
+  encryptedSecrets?: Record<string, AadBoundEnvelope>;
   mcpServers?: McpServerForSession[];
   skills?: MergedSkillForSession[];
   agents?: MergedAgentForSession[];
+  /**
+   * Stored profile agents left out because their id belongs to the CLI, so the
+   * caller can record which stored rows stopped applying.
+   */
+  skippedAgentSlugs?: string[];
   kiloCommands?: KiloCommandForSession[];
   /**
    * The profile that claimed the active layer: the explicit pick or effective
@@ -134,28 +159,17 @@ async function verifyProfileIdAccessible(
   owner: ProfileOwner,
   userId?: string
 ): Promise<void> {
-  // Check direct ownership.
-  const [asOwner] = await db
+  // In org context, a user may also select their personal profile.
+  const ownership =
+    owner.type === 'organization' && userId
+      ? or(buildOwnershipCondition(owner), buildOwnershipCondition({ type: 'user', id: userId }))
+      : buildOwnershipCondition(owner);
+  const [accessible] = await db
     .select({ id: agent_environment_profiles.id })
     .from(agent_environment_profiles)
-    .where(and(eq(agent_environment_profiles.id, profileId), buildOwnershipCondition(owner)))
+    .where(and(eq(agent_environment_profiles.id, profileId), ownership))
     .limit(1);
-  if (asOwner) return;
-
-  // In org context, a user may also select their personal profile.
-  if (owner.type === 'organization' && userId) {
-    const [asPersonal] = await db
-      .select({ id: agent_environment_profiles.id })
-      .from(agent_environment_profiles)
-      .where(
-        and(
-          eq(agent_environment_profiles.id, profileId),
-          buildOwnershipCondition({ type: 'user', id: userId })
-        )
-      )
-      .limit(1);
-    if (asPersonal) return;
-  }
+  if (accessible) return;
 
   throw new ProfileNotFoundError(profileId);
 }
@@ -166,7 +180,8 @@ async function verifyProfileIdAccessible(
  */
 type Layer = {
   envVars: Record<string, string>;
-  secrets: Record<string, EncryptedEnvelope>;
+  secrets: Record<string, AadBoundEnvelope>;
+  networkSecrets: NetworkSecrets;
   commands: string[];
   mcpServers: McpServerForSession[];
   skills: SkillForSession[];
@@ -176,21 +191,35 @@ type Layer = {
 };
 
 type ProfileLayerData = {
+  profileId: string;
   vars: Awaited<ReturnType<typeof getVarsForSession>>;
   commands: string[];
   mcpServers: McpServerForSession[];
   skills: SkillForSession[];
-  agents: AgentForSession[];
+  agents: SessionAgents;
   kiloCommands: KiloCommandForSession[];
   instructions: InstructionForSession[];
 };
 
 function profileToLayer(data: ProfileLayerData): Layer {
   const envVars: Record<string, string> = {};
-  const secrets: Record<string, EncryptedEnvelope> = {};
+  const secrets: Record<string, AadBoundEnvelope> = {};
+  const networkSecrets: NetworkSecrets = {};
   for (const variable of data.vars) {
-    if (variable.isSecret) {
-      secrets[variable.key] = encryptedEnvelopeSchema.parse(JSON.parse(variable.value));
+    if (variable.delivery === 'network') {
+      networkSecrets[variable.key] = storedNetworkSecret(
+        {
+          ...variable,
+          allowedHosts: variable.allowedHosts ?? null,
+          locations: variable.locations ?? null,
+        },
+        () => buildAgentProfileNetworkSecretAad(data.profileId, variable.key)
+      );
+    } else if (variable.isSecret) {
+      secrets[variable.key] = bindEnvelopeAad(
+        anyEncryptedEnvelopeSchema.parse(JSON.parse(variable.value)),
+        () => buildAgentProfileVarAad(data.profileId, variable.key)
+      );
     } else {
       envVars[variable.key] = variable.value;
     }
@@ -198,10 +227,11 @@ function profileToLayer(data: ProfileLayerData): Layer {
   return {
     envVars,
     secrets,
+    networkSecrets,
     commands: [...data.commands],
     mcpServers: [...data.mcpServers],
     skills: [...data.skills],
-    agents: [...data.agents],
+    agents: [...data.agents.agents],
     kiloCommands: [...data.kiloCommands],
     instructions: [...data.instructions],
   };
@@ -247,6 +277,7 @@ function inlineToLayer(args: EnvironmentInlineArgs): Layer | null {
   return {
     envVars: { ...(envVars ?? {}) },
     secrets: { ...(encryptedSecrets ?? {}) },
+    networkSecrets: {},
     commands: setupCommands ? [...setupCommands] : [],
     mcpServers: mcpServers ? clientRecordToMcpServers(mcpServers) : [],
     skills: (runtimeSkills ?? []).map(s =>
@@ -271,12 +302,14 @@ function environmentToLayer(environment: EnvironmentSessionLayer | undefined): L
   const hasContent =
     Object.keys(environment.envVars ?? {}).length > 0 ||
     Object.keys(environment.encryptedSecrets ?? {}).length > 0 ||
+    Object.keys(environment.networkSecrets ?? {}).length > 0 ||
     (environment.setupCommands?.length ?? 0) > 0;
   if (!hasContent) return null;
 
   return {
     envVars: { ...(environment.envVars ?? {}) },
     secrets: { ...(environment.encryptedSecrets ?? {}) },
+    networkSecrets: { ...(environment.networkSecrets ?? {}) },
     commands: environment.setupCommands ? [...environment.setupCommands] : [],
     mcpServers: [],
     skills: [],
@@ -288,9 +321,13 @@ function environmentToLayer(environment: EnvironmentSessionLayer | undefined): L
 
 /**
  * Reduce layers into a single result. Precedence: later layer wins per key.
- * A later layer's key deletes the opposite representation of the same key from
- * earlier layers, so an environment secret cannot outlive a higher plaintext
- * override (and the reverse). Within one layer the secret representation wins.
+ * `envVars`, `secrets`, and `networkSecrets` are mutually exclusive
+ * representations of the same key space. A key contributed by a later layer in
+ * any representation deletes that key from the other two representations in
+ * earlier layers, so a lower-priority value cannot outlive a higher override.
+ * Within one layer the precedence is `networkSecrets` over `secrets` over
+ * `envVars`: `envVars` entries are skipped when `secrets` or `networkSecrets`
+ * has the key, and `networkSecrets` delete same-key `secrets`.
  *
  * Disabled MCP servers (`enabled === false`) are skipped — they neither
  * contribute nor shadow an enabled entry of the same name in an earlier
@@ -299,7 +336,8 @@ function environmentToLayer(environment: EnvironmentSessionLayer | undefined): L
  */
 function mergeLayers(layers: Layer[]): MergeProfileConfigurationResult {
   const envVars: Record<string, string> = {};
-  const secrets: Record<string, EncryptedEnvelope> = {};
+  const secrets: Record<string, AadBoundEnvelope> = {};
+  const networkSecrets: NetworkSecrets = {};
   const commands: string[] = [];
   const mcpByName = new Map<string, McpServerForSession>();
   const skillByName = new Map<string, MergedSkillForSession>();
@@ -308,13 +346,25 @@ function mergeLayers(layers: Layer[]): MergeProfileConfigurationResult {
   const instructionByName = new Map<string, MergedInstructionForSession>();
 
   for (const layer of layers) {
-    for (const key of Object.keys(layer.envVars)) delete secrets[key];
-    for (const key of Object.keys(layer.secrets)) delete envVars[key];
+    for (const key of Object.keys(layer.envVars)) {
+      delete secrets[key];
+      delete networkSecrets[key];
+    }
+    for (const key of Object.keys(layer.secrets)) {
+      delete envVars[key];
+      delete networkSecrets[key];
+    }
+    for (const key of Object.keys(layer.networkSecrets)) {
+      delete envVars[key];
+      delete secrets[key];
+    }
     for (const [key, value] of Object.entries(layer.envVars)) {
-      if (Object.hasOwn(layer.secrets, key)) continue;
+      if (Object.hasOwn(layer.secrets, key) || Object.hasOwn(layer.networkSecrets, key)) continue;
       envVars[key] = value;
     }
     Object.assign(secrets, layer.secrets);
+    Object.assign(networkSecrets, layer.networkSecrets);
+    for (const key of Object.keys(layer.networkSecrets)) delete secrets[key];
     commands.push(...layer.commands);
     for (const server of layer.mcpServers) {
       if (!server.enabled) continue;
@@ -346,6 +396,7 @@ function mergeLayers(layers: Layer[]): MergeProfileConfigurationResult {
     envVars: Object.keys(envVars).length > 0 ? envVars : undefined,
     setupCommands: commands.length > 0 ? commands : undefined,
     encryptedSecrets: Object.keys(secrets).length > 0 ? secrets : undefined,
+    ...(Object.keys(networkSecrets).length > 0 ? { networkSecrets } : {}),
     mcpServers: mcpByName.size > 0 ? Array.from(mcpByName.values()) : undefined,
     skills: skillByName.size > 0 ? Array.from(skillByName.values()) : undefined,
     agents: agentBySlug.size > 0 ? Array.from(agentBySlug.values()) : undefined,
@@ -354,35 +405,76 @@ function mergeLayers(layers: Layer[]): MergeProfileConfigurationResult {
   };
 }
 
+/** How much a resolution may infer beyond the profile the caller named. */
+type ProfileResolutionMode = 'implicit-defaults' | 'explicit-only';
+
+/**
+ * The session and Web configuration: the repository binding and the owner's
+ * default profile fill the slots the caller did not name.
+ */
 export async function mergeProfileConfiguration(
   db: WorkerDb,
   args: MergeProfileConfigurationArgs
 ): Promise<MergeProfileConfigurationResult> {
+  return mergeProfileLayers(db, args, 'implicit-defaults');
+}
+
+/**
+ * The explicit-profile-only configuration: only the profile the caller names is
+ * layered. A repository binding and the owner's default profile are never
+ * resolved, so a caller that names no profile gets no profile configuration at
+ * all. A sandbox uses this, because it may only run the profile it names.
+ */
+export async function mergeExplicitProfileConfiguration(
+  db: WorkerDb,
+  args: MergeProfileConfigurationArgs
+): Promise<MergeProfileConfigurationResult> {
+  return mergeProfileLayers(db, args, 'explicit-only');
+}
+
+async function mergeProfileLayers(
+  db: WorkerDb,
+  args: MergeProfileConfigurationArgs,
+  mode: ProfileResolutionMode
+): Promise<MergeProfileConfigurationResult> {
   const { profileId, owner, userId, repoFullName, platform } = args;
+  const implicit = mode === 'implicit-defaults';
   // A V2 environment has no single repository, so the repository binding does
   // not apply. The implicit default still does.
   const binds = appliesRepoBindings(args.environment);
 
-  // Look up the inputs to resolution.
-  const repoBindingProfileId =
-    binds && repoFullName && platform
-      ? await getBindingForRepo(db, owner, repoFullName, platform)
+  // Look up the inputs to resolution. The repository binding is independent of
+  // the top-profile lookup, so run them concurrently.
+  const repoBindingLookup =
+    implicit && binds && repoFullName && platform
+      ? getBindingForRepo(db, owner, repoFullName, platform)
+      : Promise.resolve(null);
+
+  const topProfileLookup = (async () => {
+    if (profileId) {
+      await verifyProfileIdAccessible(db, profileId, owner, userId);
+      return { explicitOverrideProfileId: profileId, effectiveDefaultProfileId: null };
+    }
+
+    // Default fills the top slot when no explicit pick is made — even if a
+    // repo binding is also present, in which case the default layers on top.
+    // The environment version does not affect the default. An explicit-only
+    // resolution never reads one.
+    const effectiveDefaultProfileId = implicit
+      ? owner.type === 'organization' && userId
+        ? await getEffectiveDefaultProfileId(db, userId, owner.id, {
+            includePersonalDefault: args.includePersonalDefault,
+          })
+        : await getDefaultProfileId(db, owner)
       : null;
+    return { explicitOverrideProfileId: null, effectiveDefaultProfileId };
+  })();
 
-  let explicitOverrideProfileId: string | null = null;
-  if (profileId) {
-    await verifyProfileIdAccessible(db, profileId, owner, userId);
-    explicitOverrideProfileId = profileId;
-  }
-
-  // Default fills the top slot when no explicit pick is made — even if a
-  // repo binding is also present, in which case the default layers on top.
-  // The environment version does not affect the default.
-  const effectiveDefaultProfileId = explicitOverrideProfileId
-    ? null
-    : owner.type === 'organization' && userId
-      ? await getEffectiveDefaultProfileId(db, userId, owner.id)
-      : await getDefaultProfileId(db, owner);
+  const [repoBindingProfileId, topProfile] = await Promise.all([
+    repoBindingLookup,
+    topProfileLookup,
+  ]);
+  const { explicitOverrideProfileId, effectiveDefaultProfileId } = topProfile;
 
   const { base, top } = resolveProfileLayers({
     repoBindingProfileId,
@@ -454,11 +546,13 @@ export async function mergeProfileConfiguration(
   const startCommands = args.environment?.startCommands ?? [];
   const environmentSetupCommandCount =
     args.environment === undefined ? undefined : (args.environment.setupCommands?.length ?? 0);
+  const skippedAgentSlugs = profileData.flatMap(data => data.agents.skippedSlugs);
   return {
     ...mergeLayers(layers),
     ...(startCommands.length > 0 ? { startCommands: [...startCommands] } : {}),
     ...(environmentSetupCommandCount === undefined ? {} : { environmentSetupCommandCount }),
     ...(resolvedProfileId ? { resolvedProfileId } : {}),
+    ...(skippedAgentSlugs.length > 0 ? { skippedAgentSlugs } : {}),
   };
 }
 
@@ -472,14 +566,14 @@ export type ClientMcpServerValue =
   | {
       type: 'local';
       command: string[];
-      environment?: Record<string, StoredMcpSecretValue>;
+      environment?: Record<string, SessionMcpSecretValue>;
       enabled?: boolean;
       timeout?: number;
     }
   | {
       type: 'remote';
       url: string;
-      headers?: Record<string, StoredMcpSecretValue>;
+      headers?: Record<string, SessionMcpSecretValue>;
       enabled?: boolean;
       timeout?: number;
     };

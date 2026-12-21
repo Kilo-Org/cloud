@@ -1,5 +1,5 @@
 /**
- * B10 port of the legacy worktree-runtime cleanup onto the V2 Sandbox DO
+ * The legacy worktree-runtime cleanup, ported onto the V2 Sandbox DO
  * (spec §6 "Billing, credentials and deletion", Shared Worktrees rule 13).
  *
  * The journal, the completion semantics and the "incomplete stays retryable"
@@ -28,7 +28,7 @@ import {
 import type { AllocationState } from './allocation.js';
 import type { RouteRecord } from './routes.js';
 
-export const WORKTREE_DELETION_PREFIX = 'worktree_deletion/';
+const WORKTREE_DELETION_PREFIX = 'worktree_deletion/';
 
 export const controlPlaneWorktreeDeletionInputSchema = canDestroyCloudAgentWorktreeSandboxSchema
   .extend({ sessionIds: z.array(sessionIdSchema) })
@@ -44,6 +44,7 @@ const journalSchema = z
     destroyed: z.boolean(),
     completed: z.boolean().default(false),
     exclusiveTeardown: z.boolean().default(false),
+    retainedGeneration: z.string().nullable().optional(),
   })
   .strict();
 export type WorktreeRuntimeDeletionJournal = z.infer<typeof journalSchema>;
@@ -61,9 +62,7 @@ export async function loadWorktreeDeletionJournal(
   storage: DurableObjectStorage,
   worktreeId: string
 ): Promise<WorktreeRuntimeDeletionJournal | undefined> {
-  return journalSchema
-    .optional()
-    .parse(await storage.get(`${WORKTREE_DELETION_PREFIX}${worktreeId}`));
+  return journalSchema.optional().parse(await storage.get(journalKey(worktreeId)));
 }
 
 /**
@@ -86,8 +85,22 @@ function journalKey(worktreeId: string): string {
   return `${WORKTREE_DELETION_PREFIX}${worktreeId}`;
 }
 
+/** True once the worktree's deletion has started: its journal exists, whatever it says. */
+export function worktreeDeletionStarted(
+  kv: Pick<DurableObjectStorage['kv'], 'get'>,
+  worktreeId: string
+): boolean {
+  return kv.get(journalKey(worktreeId)) !== undefined;
+}
+
 /** What the queue-free provider phase must do, or the terminal result. */
-export type WorktreeDeletionAction = 'replay' | 'complete' | 'stop' | 'observe' | 'shared';
+export type WorktreeDeletionAction =
+  | 'replay'
+  | 'complete'
+  | 'destroy'
+  | 'stop'
+  | 'observe'
+  | 'shared';
 
 export type WorktreeDeletionPlan = {
   action: WorktreeDeletionAction;
@@ -106,17 +119,62 @@ export type WorktreeDeletionBeginInput = {
   storage: DurableObjectStorage;
   allocation: AllocationState;
   hasConnection: boolean;
+  retainedGeneration?: string | null;
 };
+
+/**
+ * True when the journal records a confirmed deletion. Journals persisted before
+ * `finishWorktreeDeletion` wrote `completed: true` recorded completion only as
+ * `resourcesCleaned` (and `destroyed` for an exclusive teardown); treating them
+ * as completed keeps already-stored Durable Object KV state valid.
+ */
+export function worktreeDeletionCompleted(
+  journal: WorktreeRuntimeDeletionJournal | undefined,
+  options: { exclusive?: boolean } = {}
+): boolean {
+  if (journal === undefined) return false;
+  const exclusive = options.exclusive ?? journal.exclusiveTeardown;
+  if (exclusive && !journal.destroyed) return false;
+  return journal.completed || journal.resourcesCleaned;
+}
+
+function deletionJournalState(
+  previous: WorktreeRuntimeDeletionJournal | undefined,
+  requestSessionIds: readonly string[],
+  exclusive: boolean
+) {
+  const sessionIds = [...new Set([...(previous?.sessionIds ?? []), ...requestSessionIds])];
+  const manifestCoversRequest =
+    previous !== undefined && previous.sessionIds.length === sessionIds.length;
+  const scopedCleanupConfirmed =
+    manifestCoversRequest && worktreeDeletionCompleted(previous, { exclusive: false });
+  return {
+    sessionIds,
+    scopedCleanupConfirmed,
+    replay: manifestCoversRequest && worktreeDeletionCompleted(previous, { exclusive }),
+  };
+}
+
+/** True when a retried deletion only replays its already-confirmed cleanup. */
+export function worktreeDeletionIsReplay(
+  previous: WorktreeRuntimeDeletionJournal | undefined,
+  requestSessionIds: readonly string[],
+  exclusive: boolean
+): boolean {
+  return deletionJournalState(previous, requestSessionIds, exclusive).replay;
+}
 
 export async function beginWorktreeDeletion(
   input: WorktreeDeletionBeginInput
 ): Promise<WorktreeDeletionPlan> {
   const { request, exclusive, storage, allocation, hasConnection } = input;
   const previous = await loadWorktreeDeletionJournal(storage, request.worktreeId);
-  const sessionIds = [...new Set([...(previous?.sessionIds ?? []), ...request.sessionIds])];
-  const scopedCleanupConfirmed =
-    previous?.resourcesCleaned === true && previous.sessionIds.length === sessionIds.length;
-  if (scopedCleanupConfirmed && (!exclusive || previous.destroyed)) {
+  const { sessionIds, scopedCleanupConfirmed, replay } = deletionJournalState(
+    previous,
+    request.sessionIds,
+    exclusive
+  );
+  if (replay && previous) {
     return {
       action: 'replay',
       journal: previous,
@@ -132,8 +190,24 @@ export async function beginWorktreeDeletion(
     destroyed: previous?.destroyed ?? false,
     completed: false,
     exclusiveTeardown: exclusive || (previous?.exclusiveTeardown ?? false),
+    retainedGeneration:
+      previous?.retainedGeneration !== undefined
+        ? previous.retainedGeneration
+        : exclusive
+          ? input.retainedGeneration
+          : undefined,
   };
   await storage.put(journalKey(request.worktreeId), journal);
+
+  if (journal.retainedGeneration) {
+    return {
+      action: 'destroy',
+      journal,
+      exclusive,
+      allocationId: allocation.allocationId,
+      providerRef: null,
+    };
+  }
 
   if (allocation.kind === 'stopped') {
     // FIX 1: `stopped` alone is not proof. Only a null unconfirmed ref means the
@@ -207,7 +281,8 @@ export async function finishWorktreeDeletion(
     // FIX 2: a terminal allocation can still hold stale routes/grants; the
     // caller has revoked them by the time this runs.
     resourcesCleaned: true,
-    destroyed: plan.exclusive,
+    destroyed: plan.exclusive || plan.journal.destroyed,
+    completed: true,
   };
   await storage.put(journalKey(worktreeId), journal);
   return journal;

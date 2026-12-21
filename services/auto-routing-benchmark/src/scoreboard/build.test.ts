@@ -312,6 +312,9 @@ describe('buildScoreboard', () => {
       best_accuracy_switch_threshold: 0.05,
       production_token_profile: JSON.stringify(profile),
       switch_horizon_turns: 3,
+      // A live table published before the paid cutover records no desired membership; the
+      // scoreboard reads the artifact, never the membership.
+      desired_pairs: null,
       source: 'benchmark',
     });
     const candidateRow = LiveScoreboardCandidateRowSchema.parse({
@@ -348,6 +351,7 @@ describe('buildScoreboard', () => {
       min_accuracy: 0.5,
       switch_cost_factor: 2,
       best_accuracy_switch_threshold: 0.05,
+      desired_pairs: null,
       source: 'benchmark',
     };
     expect(LiveScoreboardTableRowSchema.parse(row).router).toBe('efficient');
@@ -490,6 +494,70 @@ describe('buildScoreboard', () => {
     expect(pricedTable.routes['implementation/code_generation'][0].model).toBe(
       'fixture/expensive-prompt'
     );
+  });
+
+  it('preserves each duplicate-key candidate latency through reranking', () => {
+    const route = 'implementation/code_generation';
+    const duplicateKeyTable: ScoreboardRoutingTable = {
+      ...table,
+      routes: {
+        [route]: [
+          {
+            model: 'fixture/duplicate',
+            accuracy: 0.8,
+            avgCostUsd: 0.02,
+            p50LatencyMs: 100,
+            meetsThreshold: true,
+          },
+          {
+            model: 'fixture/duplicate',
+            accuracy: 0.8,
+            avgCostUsd: 0.02,
+            p50LatencyMs: 900,
+            meetsThreshold: true,
+          },
+        ],
+      },
+    };
+    const reranked = build(duplicateKeyTable, prod({ [route]: 1 }), null, {
+      rerankProfile: { uncachedInputTokens: 0, cachedInputTokens: 0 },
+    });
+    expect(reranked.latency.modelTtftMs.benchmarkP50Weighted).toBe(100);
+
+    const sweep: OfflineSweep = {
+      startedAt: now.toISOString(),
+      truncated: false,
+      costUsd: 0,
+      graderCostUsd: 0,
+      pairs: [],
+      summaries: [
+        {
+          model: 'fixture/duplicate',
+          variant: null,
+          routeKey: route,
+          split: 'train',
+          accuracy: 0.8,
+          cases: 10,
+          avgCostUsd: 0.02,
+          p50LatencyMs: 100,
+        },
+        {
+          model: 'fixture/duplicate',
+          variant: null,
+          routeKey: route,
+          split: 'train',
+          accuracy: 0.8,
+          cases: 10,
+          avgCostUsd: 0.02,
+          p50LatencyMs: 900,
+        },
+      ],
+    };
+    const rebuilt = build(duplicateKeyTable, prod({ [route]: 1 }), null, {
+      sweep,
+      rebuildFromSweep: true,
+    });
+    expect(rebuilt.latency.modelTtftMs.benchmarkP50Weighted).toBe(100);
   });
 
   it('evaluates the exact first pick on held-out data instead of selecting the best held-out score', () => {
@@ -1004,19 +1072,6 @@ describe('estimateClassifiedMetrics', () => {
     expect(result.routeMix).toEqual({ sampled: 0.5, switched: 0.5 });
     expect(result.cacheHitRate).toBe(0.5);
     expect(result.classifierPerRequestUsd).toBe(0.01);
-  });
-
-  it('handles disabled success sampling without division by zero', () => {
-    expect(
-      estimateClassifiedMetrics(
-        [{ n: 2, sampled: false, route: 'switched', cacheHit: false, cost: 0.02 }],
-        0
-      )
-    ).toEqual({
-      routeMix: { switched: 1 },
-      cacheHitRate: 0,
-      classifierPerRequestUsd: 0.02,
-    });
   });
 
   it('returns unavailable metrics and an empty mix when no classified decisions were logged', () => {

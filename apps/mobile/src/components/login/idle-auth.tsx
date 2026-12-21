@@ -1,41 +1,48 @@
 /* eslint-disable max-lines -- the idle login screen owns every provider control, the SSO recovery block, the pending-link switch, and the email/OTP switch in one surface */
 import { isAvailableAsync as isAppleAuthAvailableAsync } from 'expo-apple-authentication';
+import { useRouter } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Platform, Pressable, View } from 'react-native';
 import { toast } from 'sonner-native';
-import * as WebBrowser from 'expo-web-browser';
 
 import { EmailOtpForm } from '@/components/login/email-otp-form';
 import { PendingLinkAuth } from '@/components/login/pending-link-auth';
 import { ProviderButtons } from '@/components/login/provider-buttons';
 import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
 import { FormField } from '@/components/ui/form-field';
+import { RowChevron } from '@/components/ui/row-chevron';
 import { Text } from '@/components/ui/text';
-import {
-  INLINE_LINK_BOX_CLASS,
-  INLINE_LINK_CONNECTOR_CLASS,
-  INLINE_LINK_ROW_CLASS,
-  inlineLinkHitSlop,
-} from '@/lib/a11y/tap-target';
+import { LEGAL_LINK_BOX_CLASS, LEGAL_LINK_ROW_CLASS } from '@/lib/a11y/tap-target';
 import { type PendingLinkOffer } from '@/lib/auth/native-auth-contract';
 import { pendingLinkOptions } from '@/lib/auth/pending-link';
-import { useNativeAuth } from '@/lib/auth/use-native-auth';
+import { type EmailCodeRefusal, useNativeAuth } from '@/lib/auth/use-native-auth';
 import { passkeysSupported } from '@/lib/auth/passkey-client';
-import { PRIVACY_URL, TERMS_URL } from '@/lib/config';
-import { setLoginEmailDraft, setSsoRecoveryDraft, type SsoRecoveryDraft } from '@/lib/login-draft';
+import {
+  beginLoginEmail,
+  holdLoginEmail,
+  holdSsoRecovery,
+  type SsoRecoveryDraft,
+} from '@/lib/login-draft';
+import { type LegalDocument } from '@/lib/legal-document';
 import { cn } from '@/lib/utils';
 
-/** The two links the legal sentence exposes as custom accessibility actions. */
-const LEGAL_LINK_ACTIONS = [
-  { name: 'openTerms', labelKey: 'login.terms', url: TERMS_URL },
-  { name: 'openPrivacy', labelKey: 'common.privacyPolicy', url: PRIVACY_URL },
-] as const;
+/**
+ * Keeps the refusal that no further code can clear: an address no account holds (`link_required`),
+ * and one whose codes are stopped (`codes_stopped`). A resent code never arrives and typing another
+ * cannot succeed for either, so clearing the message on a code edit or a resend would leave the
+ * person with the dead end and no control naming the way out. The other refusals (a wrong code, an
+ * exhausted code, a retryable failure) still retire on that step.
+ */
+const survivesCodeStepRetry = (refusal: EmailCodeRefusal | undefined) =>
+  refusal?.deadEnd === true ? refusal : undefined;
 
 export function IdleAuth({
   start,
   initialEmail = '',
   initialSsoRecovery = null,
+  compact = false,
   onBusyChange,
   onSignInStart,
   pendingLink = null,
@@ -44,9 +51,11 @@ export function IdleAuth({
   onClearPendingLink,
   onBelowFieldHeightChange,
 }: Readonly<{
-  start: (mode: 'signin' | 'sso', ssoEmail?: string, pendingLinkToken?: string) => Promise<void>;
+  start: (mode: 'signin' | 'sso', email?: string, pendingLinkToken?: string) => Promise<void>;
   initialEmail?: string;
   initialSsoRecovery?: SsoRecoveryDraft | null;
+  /** Tightens the vertical rhythm on short viewports so the legal footer stays in view. */
+  compact?: boolean;
   onBusyChange?: (busy: boolean) => void;
   /** Fires as a user-initiated sign-in attempt begins, before any request, so
    *  the shell can dismiss a stale error from the previous attempt. */
@@ -90,25 +99,30 @@ export function IdleAuth({
       : undefined
   );
   const { t } = useTranslation();
-  // The wrapper's label: the translated parts joined the way the row renders
-  // them, so the catalog owns every space in the sentence. `termsPrefix` ends
-  // with whatever separator the locale puts before the Terms link — a space
-  // where words are space-separated, nothing in Chinese — `termsConnector`
-  // carries the conjunction with its own spacing, and the suffix is the
-  // sentence's final punctuation. The link inside the sentence reads
-  // `termsInSentence`, the form the locale's consent verb governs, while
-  // `login.terms` is the noun phrase the link announces on its own.
-  const legalSentence =
-    `${t('login.termsPrefix')}${t('login.termsInSentence')}${t('login.termsConnector')}` +
-    `${t('common.privacyPolicy')}${t('login.termsSuffix')}`;
+  const router = useRouter();
+  // The legal documents render in their own native screen, so a reader stays in
+  // the app and no store reviewer lands on the marketing site from sign-in.
+  const openLegalDocument = (document: LegalDocument) => {
+    router.push({ pathname: '/(auth)/legal/[document]', params: { document } });
+  };
   const [view, setView] = useState<'main' | 'otp'>('main');
-  const [verifyError, setVerifyError] = useState<string | undefined>(undefined);
+  /**
+   * The code step's last verify refusal. A refusal without the dead-end tag is retryable, so
+   * typing or a resend retires it; one tagged `deadEnd` outlives both, because the dead end it
+   * reports — an address no account holds, or one whose codes are stopped — is not something
+   * another code can clear. Only Back, entering the step afresh, or a pending link taking over
+   * ends it.
+   */
+  const [verifyRefusal, setVerifyRefusal] = useState<EmailCodeRefusal | undefined>(undefined);
   // Bumps on every user step that retires a refusal (edit, resend, back), so a
   // slow refusal from an earlier attempt cannot re-appear after the user moved on.
   const verifyAttemptRef = useRef(0);
   const [appleAvailable, setAppleAvailable] = useState(false);
   const [browserAuthStarting, setBrowserAuthStarting] = useState(false);
   const emailRef = useRef(initialEmail);
+  // Derived emphasis only: the field stays uncontrolled, so this boolean tracks
+  // whether it holds non-whitespace text without owning its value.
+  const [hasEmail, setHasEmail] = useState(/\S/.test(initialEmail));
   const browserAuthStartingRef = useRef(false);
 
   const reportBelowFieldHeight = useCallback(
@@ -182,7 +196,7 @@ export function IdleAuth({
   useEffect(() => {
     if (pendingLinkToken) {
       verifyAttemptRef.current += 1;
-      setVerifyError(undefined);
+      setVerifyRefusal(undefined);
       setView('main');
     }
   }, [pendingLinkToken]);
@@ -200,14 +214,14 @@ export function IdleAuth({
   // change event re-seeds the draft).
   useEffect(() => {
     if (initialEmail) {
-      setLoginEmailDraft(initialEmail);
+      holdLoginEmail(initialEmail);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- one-shot seed on mount
   }, []);
 
   // Keep the module-level draft in sync so an RTL reload can persist it.
   useEffect(() => {
-    setSsoRecoveryDraft(ssoRecovery);
+    holdSsoRecovery(ssoRecovery);
   }, [ssoRecovery]);
 
   const handleSendCode = async (email: string) => {
@@ -219,7 +233,7 @@ export function IdleAuth({
     const ok = await requestEmailCode(email);
     if (ok) {
       verifyAttemptRef.current += 1;
-      setVerifyError(undefined);
+      setVerifyRefusal(undefined);
       setView('otp');
     }
   };
@@ -249,7 +263,9 @@ export function IdleAuth({
     setBrowserAuthStarting(true);
     onSignInStart?.();
     try {
-      await start('signin', undefined, pendingLink?.token);
+      // Read the live ref at press time: typing updates emailRef without re-rendering IdleAuth.
+      const currentEmail = pendingLink ? pendingLink.email : emailRef.current;
+      await start('signin', currentEmail, pendingLink?.token);
     } finally {
       browserAuthStartingRef.current = false;
       setBrowserAuthStarting(false);
@@ -278,8 +294,17 @@ export function IdleAuth({
         busy={busy}
         // A resend that fails has no field to sit under here, and the pending-link options are off
         // screen, so the code step shows that refusal in its own slot. Without a pending link the
-        // hook toasts it instead and this stays the verify message alone.
-        error={verifyError ?? pendingLinkFailure?.message}
+        // hook toasts it instead and this stays the verify message alone. The newest refusal wins:
+        // a terminal verify refusal is kept on the step, so it must not mask a resend failure that
+        // lands after it, which would make the tap look like it did nothing.
+        error={pendingLinkFailure?.message ?? verifyRefusal?.message}
+        // The refusal's data tag decides, never the message: every refusal whose copy
+        // names the other sign-in methods — a wrong code, an address no account
+        // holds, and codes stopped for an address — shows that control. The handler
+        // is always passed, so a missing tag only hides it.
+        recovery={verifyRefusal?.recovery}
+        onAlternativeSignIn={() => void startBrowserAuth()}
+        alternativeSignInStarting={browserAuthStarting}
         onVerify={code => {
           const attempt = verifyAttemptRef.current;
           void (async () => {
@@ -288,31 +313,38 @@ export function IdleAuth({
             // code (clearing the message), requested a resend, or gone back.
             // Only the attempt this refusal belongs to may write its message.
             if (!outcome.ok && attempt === verifyAttemptRef.current) {
-              setVerifyError(outcome.message);
+              // The refusal is the newest word on the step, so an older resend
+              // failure must not stay in the slot ahead of it.
+              clearPendingLinkFailure();
+              setVerifyRefusal(outcome);
             }
           })();
         }}
         onCodeChange={() => {
-          // Editing the code retires the refusal message above the field and
-          // disowns any verify attempt still in flight for the old code.
+          // Editing the code retires a retryable refusal and disowns any verify
+          // attempt still in flight for the old code; the tagged one stays, since
+          // this address gets no code that typing here could make right.
           verifyAttemptRef.current += 1;
-          setVerifyError(undefined);
+          setVerifyRefusal(survivesCodeStepRetry);
           clearPendingLinkFailure();
         }}
-        onResend={() => {
+        onResend={async () => {
+          // A resend is still only a code: it cannot clear the dead end it reports
+          // for an address the OTP route silently refused, so the refusal and its
+          // options control survive a failed resend and a successful one alike.
           verifyAttemptRef.current += 1;
-          setVerifyError(undefined);
+          setVerifyRefusal(survivesCodeStepRetry);
           clearPendingLinkFailure();
-          void (async () => {
-            const ok = await requestEmailCode(otpEmail);
-            if (ok) {
-              toast.success(t('login.codeSent'));
-            }
-          })();
+          const ok = await requestEmailCode(otpEmail);
+          if (ok) {
+            toast.success(t('login.codeSent'));
+          }
+          // The code field empties only when a code was actually sent.
+          return ok;
         }}
         onBack={() => {
           verifyAttemptRef.current += 1;
-          setVerifyError(undefined);
+          setVerifyRefusal(undefined);
           clearPendingLinkFailure();
           setView('main');
         }}
@@ -322,11 +354,10 @@ export function IdleAuth({
   }
 
   const ssoBlock = ssoRecovery && (
-    <View className="gap-2 rounded-md border border-border bg-card p-3">
+    <Card>
       <Text>{t('login.organizationUsesSso')}</Text>
       <Button
         size="lg"
-        className="flex-row gap-2"
         disabled={authBusy}
         loading={browserAuthStarting}
         onPress={() => void startSsoAuth(ssoRecovery.email)}
@@ -344,7 +375,7 @@ export function IdleAuth({
       >
         <Text>{t('login.useDifferentEmail')}</Text>
       </Button>
-    </View>
+    </Card>
   );
 
   const providerHandlers = {
@@ -392,201 +423,187 @@ export function IdleAuth({
   }
 
   return (
-    <View className="gap-3">
-      {ssoBlock}
+    <View className={compact ? 'gap-3' : 'gap-6'}>
+      {/* The controls split into a tight provider section and a roomier email
+          form, with the 'or' divider between them, so the provider actions and
+          the field read as distinct steps instead of one flat stack. */}
+      <View className={compact ? 'gap-3' : 'gap-4'}>
+        {ssoBlock}
 
-      <ProviderButtons
-        showApple={showApple}
-        showGoogle={googleConfigured}
-        showPasskey={showPasskey}
-        busy={busy}
-        disabled={authBusy}
-        {...providerHandlers}
-      />
+        {showDivider && (
+          <View className={compact ? 'gap-2' : 'gap-2.5'}>
+            <ProviderButtons
+              showApple={showApple}
+              showGoogle={googleConfigured}
+              showPasskey={showPasskey}
+              busy={busy}
+              disabled={authBusy}
+              {...providerHandlers}
+            />
+          </View>
+        )}
 
-      {showDivider && (
-        // The border token is 7% white in dark, a hairline that all but
-        // vanishes on the near-black background; the outline button carries
-        // neutral-700 for the same reason, so the rule keeps the weight it has
-        // in the light scheme.
-        <View className="flex-row items-center gap-3">
-          <View className="h-px flex-1 bg-border dark:bg-neutral-700" />
-          <Text variant="muted" className="text-xs">
-            {t('login.or')}
-          </Text>
-          <View className="h-px flex-1 bg-border dark:bg-neutral-700" />
+        {showDivider && (
+          // The default border token vanishes into the warm light canvas and
+          // the near-black dark surface, so the rule takes a concrete neutral
+          // hairline that keeps the same readable weight in both schemes.
+          <View className="flex-row items-center gap-3">
+            <View className="h-px flex-1 bg-neutral-300 dark:bg-neutral-700" />
+            <Text variant="muted" className="text-xs">
+              {t('login.or')}
+            </Text>
+            <View className="h-px flex-1 bg-neutral-300 dark:bg-neutral-700" />
+          </View>
+        )}
+
+        <View className={compact ? 'gap-2' : 'gap-3'}>
+          <FormField
+            label={t('login.emailAddress')}
+            // The hook stores a catalog key, not a message: translating here keeps
+            // the inline error in the active language after the picker switches it.
+            error={emailErrorKey ? t(emailErrorKey) : undefined}
+            placeholder={t('login.emailPlaceholder')}
+            keyboardType="email-address"
+            autoCapitalize="none"
+            autoCorrect={false}
+            autoComplete="email"
+            textContentType="emailAddress"
+            // Seed from the live ref, not the mount-time draft: the field remounts
+            // when an address error (or SSO recovery) returns the view from OTP, and
+            // an uncontrolled field reads `defaultValue` only on mount. Using the
+            // ref keeps the rejected address visible under its own error instead of
+            // blanking the field while `emailRef` still holds it.
+            defaultValue={emailRef.current || undefined}
+            // Small-phone IME (Defect B / QB-A1): the IME's Go key must submit
+            // the same way the "Continue" button does, instead of only
+            // dismissing the keyboard as `actionDone` previously did.
+            returnKeyType="go"
+            onSubmitEditing={() => {
+              if (!authBusy) {
+                void handleSendCode(emailRef.current);
+              }
+            }}
+            onChangeText={value => {
+              emailRef.current = value;
+              setHasEmail(/\S/.test(value));
+              // Clear the validation message as soon as the user starts fixing it.
+              clearEmailError();
+              beginLoginEmail(value);
+            }}
+            // The field block grows when it renders a message under the input, and
+            // the input's own frame says where that message starts.
+            containerOnLayout={event => {
+              setEmailBlockHeight(event.nativeEvent.layout.height);
+            }}
+            onLayout={event => {
+              const { height, y } = event.nativeEvent.layout;
+              setEmailInputBottom(y + height);
+            }}
+            className="bg-card dark:bg-card"
+          />
+          {/* The action's own box, so what the keyboard can cover below the input is
+              the message (the field block past the input) plus this action. The
+              legal row and the remaining options stay out of it, so they never lift
+              the field. */}
+          <View
+            onLayout={event => {
+              setEmailActionHeight(event.nativeEvent.layout.height);
+            }}
+          >
+            <Button
+              // Continue stays on the primary Button chrome in every state, so
+              // its action role never changes. While the field is empty it
+              // wears the borderless disabled-primary fill, which keeps the
+              // white label above 4.5:1, and promotes to the full primary
+              // accent fill once an address is entered or a send is in flight.
+              variant="default"
+              size="lg"
+              className={
+                hasEmail || busy === 'otp-send' ? undefined : 'bg-primary-disabled shadow-none'
+              }
+              disabled={authBusy}
+              loading={busy === 'otp-send'}
+              onPress={() => void handleSendCode(emailRef.current)}
+              accessibilityLabel={t('login.continueWithEmail')}
+            >
+              <Text
+                // Button's generic muted-disabled face swaps the primary label
+                // ink to muted ink, which is the same tone as the disabled
+                // primary fill; keep the primary-foreground ink whenever the
+                // empty field wears that fill so the label stays above 4.5:1.
+                className={hasEmail || busy === 'otp-send' ? undefined : 'text-primary-foreground'}
+              >
+                {t('common.continue')}
+              </Text>
+            </Button>
+          </View>
+          <Button
+            // A secondary text action that opens the browser sign-in options.
+            // The muted ink and direction-aware chevron give it a tappable
+            // affordance without an underline that clips RTL diacritics, and
+            // keep it quieter than the primary Continue action.
+            variant="ghost"
+            className="active:opacity-60"
+            disabled={authBusy}
+            onPress={() => {
+              void startBrowserAuth();
+            }}
+            accessibilityLabel={t('login.moreSignInOptions')}
+          >
+            <Text className="text-ink2">{t('login.moreSignInOptions')}</Text>
+            <RowChevron />
+          </Button>
         </View>
-      )}
-
-      <FormField
-        label={t('login.emailAddress')}
-        // The hook stores a catalog key, not a message: translating here keeps
-        // the inline error in the active language after the picker switches it.
-        error={emailErrorKey ? t(emailErrorKey) : undefined}
-        placeholder={t('login.emailPlaceholder')}
-        keyboardType="email-address"
-        autoCapitalize="none"
-        autoCorrect={false}
-        autoComplete="email"
-        textContentType="emailAddress"
-        // Seed from the live ref, not the mount-time draft: the field remounts
-        // when an address error (or SSO recovery) returns the view from OTP, and
-        // an uncontrolled field reads `defaultValue` only on mount. Using the
-        // ref keeps the rejected address visible under its own error instead of
-        // blanking the field while `emailRef` still holds it.
-        defaultValue={emailRef.current || undefined}
-        // Small-phone IME (Defect B / QB-A1): the IME's Go key must submit
-        // the same way the "Continue" button does, instead of only
-        // dismissing the keyboard as `actionDone` previously did.
-        returnKeyType="go"
-        onSubmitEditing={() => {
-          if (!authBusy) {
-            void handleSendCode(emailRef.current);
-          }
-        }}
-        onChangeText={value => {
-          emailRef.current = value;
-          // Clear the validation message as soon as the user starts fixing it.
-          clearEmailError();
-          setLoginEmailDraft(value);
-        }}
-        // The field block grows when it renders a message under the input, and
-        // the input's own frame says where that message starts.
-        containerOnLayout={event => {
-          setEmailBlockHeight(event.nativeEvent.layout.height);
-        }}
-        onLayout={event => {
-          const { height, y } = event.nativeEvent.layout;
-          setEmailInputBottom(y + height);
-        }}
-      />
-      {/* The action's own box, so what the keyboard can cover below the input is
-          the message (the field block past the input) plus this action. The
-          legal row and the remaining options stay out of it, so they never lift
-          the field. */}
-      <View
-        onLayout={event => {
-          setEmailActionHeight(event.nativeEvent.layout.height);
-        }}
-      >
-        <Button
-          size="lg"
-          className="flex-row gap-2"
-          disabled={authBusy}
-          loading={busy === 'otp-send'}
-          onPress={() => void handleSendCode(emailRef.current)}
-          accessibilityLabel={t('login.continueWithEmail')}
-        >
-          {/* The primary action's label takes the provider rows' 17pt label size;
-              at the button variant's 14pt the filled Continue read weaker than
-              the two outlined ways in below it. The variant keeps the weight
-              (`font-semibold`) and the brand fill. */}
-          <Text className="text-[17px]">{t('common.continue')}</Text>
-        </Button>
       </View>
-      {/* The sentence is one accessible element: Android's screen reader does
-            not keep the row's visual order once the line wraps (in pt-BR the
-            tree read the Privacy link before Terms), so the wrapper carries the
-            whole visible-order sentence as its label and exposes each link as a
-            custom accessibility action. The children keep their classes and
-            hit slops — the row's layout and the links' 44pt touch targets are
-            unchanged — and `no-hide-descendants` (plus
-            `accessibilityElementsHidden` for iOS) removes the flattened links
-            from the tree, leaving the wrapper the only focusable node. */}
-      <View
-        accessible
-        accessibilityRole="text"
-        accessibilityLabel={legalSentence}
-        accessibilityActions={LEGAL_LINK_ACTIONS.map(action => ({
-          name: action.name,
-          label: t(action.labelKey),
-        }))}
-        onAccessibilityAction={event => {
-          const action = LEGAL_LINK_ACTIONS.find(
-            item => item.name === event.nativeEvent.actionName
-          );
-          if (action) {
-            void WebBrowser.openBrowserAsync(action.url);
-          }
-        }}
-        className={cn('flex-row flex-wrap items-center justify-center', INLINE_LINK_ROW_CLASS)}
-      >
-        {/* The sentence is a row of nodes, not one Text with nested handlers: an
-            inline link's own box is what the control-size audit measures, so
-            each link carries the shared inline-link box and its own per-side
-            reach — 4dp toward the connector, 12dp away — which still adds to
-            44pt from the 28dp floor. The box adds no height to the line (its
-            28dp floor is cancelled by the shared layout-neutral form), so the
-            only gaps between the words are the sentence's own spaces, and the
-            connector's min-width keeps both 4dp facing reaches apart in a
-            catalog with a short conjunction. The 12.25dp `text-sm` copy is
-            DESIGN.md's label step: the smaller `text-xs` sat below every other
-            line on the screen and its 8dp wrapped-line gap left the two lines
-            of the sentence reading as separate items. The row's 5dp margin
-            still holds the links' vertical reach clear of the buttons above and
-            below. A long locale wraps the sentence, so the row also keeps the
-            shared wrapped-line gap (`INLINE_LINK_LINE_GAP_CLASS`); a sentence
-            that fits one line never sees it. */}
-
-        <Text
-          importantForAccessibility="no-hide-descendants"
-          accessibilityElementsHidden
-          className="text-sm text-muted-foreground"
-        >
-          {t('login.termsPrefix')}
+      {/* The legal notice is its own trailing group spaced below the sign-in
+          controls and scrolling clear of the form on compact screens and when
+          the keyboard is open. */}
+      <View className="gap-1">
+        {/* A concise consent lead-in sits above the two standalone legal links,
+            so the document names appear once, on the controls that open them.
+            One `Text` lets the platform lay out LTR, RTL, and unspaced scripts
+            in one flow, with the catalog owning the whole line. */}
+        <Text variant="muted" className="text-center">
+          {t('login.termsLeadIn')}
         </Text>
-        <Pressable
-          importantForAccessibility="no-hide-descendants"
-          accessibilityElementsHidden
-          className={INLINE_LINK_BOX_CLASS}
-          hitSlop={inlineLinkHitSlop('start')}
-          accessibilityRole="link"
-          accessibilityLabel={t('login.termsInSentence')}
-          onPress={() => void WebBrowser.openBrowserAsync(TERMS_URL)}
-        >
-          <Text className="text-sm text-primary underline">{t('login.termsInSentence')}</Text>
-        </Pressable>
-        <Text
-          importantForAccessibility="no-hide-descendants"
-          accessibilityElementsHidden
-          className={cn('text-sm text-muted-foreground', INLINE_LINK_CONNECTOR_CLASS)}
-        >
-          {t('login.termsConnector')}
-        </Text>
-        <Pressable
-          importantForAccessibility="no-hide-descendants"
-          accessibilityElementsHidden
-          className={INLINE_LINK_BOX_CLASS}
-          hitSlop={inlineLinkHitSlop('end')}
-          accessibilityRole="link"
-          accessibilityLabel={t('common.privacyPolicy')}
-          onPress={() => void WebBrowser.openBrowserAsync(PRIVACY_URL)}
-        >
-          <Text className="text-sm text-primary underline">{t('common.privacyPolicy')}</Text>
-        </Pressable>
-        <Text
-          importantForAccessibility="no-hide-descendants"
-          accessibilityElementsHidden
-          className="text-sm text-muted-foreground"
-        >
-          {t('login.termsSuffix')}
-        </Text>
+        {/* The two legal documents are controls of their own below the caption,
+            never words split across a flex row. Each link carries the shared
+            48dp legal-link box on its own accessibility node in the flow, with
+            no hitSlop or negative margin to overlap neighbouring buttons, and
+            each Pressable is directly focusable in reading order. The row sizes
+            to its content and centres itself: a full-width row centring its
+            children would leave the link labels off the form's start-aligned
+            content column on wide screens, where that block is centred. */}
+        <View className={cn(LEGAL_LINK_ROW_CLASS, 'justify-center self-center')}>
+          <Pressable
+            accessibilityRole="link"
+            accessibilityLabel={t('common.termsOfService')}
+            className={cn(LEGAL_LINK_BOX_CLASS, 'active:opacity-70')}
+            onPress={() => {
+              openLegalDocument('terms');
+            }}
+          >
+            <Text className="text-sm text-ink2">{t('common.termsOfService')}</Text>
+          </Pressable>
+          <Text
+            accessible={false}
+            importantForAccessibility="no"
+            className="text-sm text-muted-foreground"
+          >
+            ·
+          </Text>
+          <Pressable
+            accessibilityRole="link"
+            accessibilityLabel={t('common.privacyPolicy')}
+            className={cn(LEGAL_LINK_BOX_CLASS, 'active:opacity-70')}
+            onPress={() => {
+              openLegalDocument('privacy');
+            }}
+          >
+            <Text className="text-sm text-ink2">{t('common.privacyPolicy')}</Text>
+          </Pressable>
+        </View>
       </View>
-      <Button
-        // A text action that opens the browser sign-in options. It wears the
-        // same underlined primary link treatment as the Terms and Privacy
-        // Policy links above, so it reads as tappable rather than as plain bold
-        // text with no affordance.
-        variant="link"
-        className="active:opacity-60"
-        disabled={authBusy}
-        onPress={() => {
-          void startBrowserAuth();
-        }}
-        accessibilityLabel={t('login.moreSignInOptions')}
-      >
-        <Text className="underline">{t('login.moreSignInOptions')}</Text>
-      </Button>
     </View>
   );
 }

@@ -79,6 +79,13 @@ export function requestRoute(request: Request): string {
   if (/^\/internal\/users\/[^/]+\/erase$/.test(path)) {
     return `${request.method} /internal/users/:id/erase`;
   }
+  const hosted = /^\/internal\/sessions\/[^/]+\/(precreate|advance-lease|metadata)$/.exec(path);
+  if (hosted) return `${request.method} /internal/sessions/:id/${hosted[1]}`;
+  if (/^\/internal\/sessions\/[^/]+$/.test(path)) {
+    return `${request.method} /internal/sessions/:id`;
+  }
+  const summary = /^\/internal\/users\/[^/]+\/sessions\/(summaries|list|lookup)$/.exec(path);
+  if (summary) return `${request.method} /internal/users/:id/sessions/${summary[1]}`;
   const match = /^\/v1\/sessions\/[^/]+(?:\/(entities|batches|blobs|status)(?:\/[^/]+)?)?$/.exec(
     path
   );

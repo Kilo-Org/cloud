@@ -6,6 +6,7 @@ import {
 } from '@kilocode/db/github-identity';
 import { encryptUserGithubTokenEnvelope } from './user-token-envelope';
 import { storeGitHubIdentity } from './identity-store';
+import type { GitHubForgeGrantConsent } from './forge-grant';
 
 const InputSchema = z
   .object({
@@ -99,7 +100,8 @@ async function authenticateToken(token: string) {
 
 export async function connectProvidedGitHubToken(
   userId: string,
-  input: z.infer<typeof ProvidedGitHubTokenInputSchema>
+  input: z.infer<typeof ProvidedGitHubTokenInputSchema>,
+  forgeGrantConsent?: GitHubForgeGrantConsent
 ) {
   try {
     const { user, expiresAt } = await authenticateToken(input.token);
@@ -110,7 +112,7 @@ export async function connectProvidedGitHubToken(
         credential_source: 'provided_token',
         github_user_id: user.id.toString(),
         github_login: user.login,
-        access_token_encrypted: encryptUserGithubTokenEnvelope(input.token, {
+        access_token_encrypted: await encryptUserGithubTokenEnvelope(input.token, {
           kiloUserId: userId,
           githubUserId: user.id.toString(),
           tokenType: 'access',
@@ -119,7 +121,8 @@ export async function connectProvidedGitHubToken(
         refresh_token_encrypted: null,
         refresh_token_expires_at: null,
       },
-      input.expected
+      input.expected,
+      forgeGrantConsent
     );
   } catch (error) {
     if (error instanceof ProvidedGitHubTokenError) throw error;

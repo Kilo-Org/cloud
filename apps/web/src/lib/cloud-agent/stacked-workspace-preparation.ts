@@ -4,6 +4,7 @@ import { TRPCError } from '@trpc/server';
 import { and, eq, isNotNull, isNull } from 'drizzle-orm';
 import type { db as WebDb } from '@kilocode/web-shared/lib/drizzle';
 import { cli_sessions_v2, cloud_agent_worktrees } from '@kilocode/db/schema';
+import { CLOUD_AGENT_STACK_TARGET_DENIED } from '@kilocode/worker-utils/cloud-agent-authority';
 import { normalizeGitUrl } from '@kilocode/worker-utils/normalize-git-url';
 
 import {
@@ -25,7 +26,6 @@ type SessionMetadataReader = {
     githubIntegrationId?: string;
     bitbucketWorkspaceUuid?: string;
     bitbucketRepositoryUuid?: string;
-    gitlabProject?: string;
   }>;
 };
 
@@ -152,7 +152,8 @@ type ParentWorkspace = {
  */
 async function readParentWorkspace(
   db: Database,
-  parentWorktreeId: string
+  parentWorktreeId: string,
+  userId: string
 ): Promise<ParentWorkspace> {
   const [root] = await db
     .select({
@@ -163,6 +164,7 @@ async function readParentWorkspace(
     .from(cli_sessions_v2)
     .where(
       and(
+        eq(cli_sessions_v2.kilo_user_id, userId),
         eq(cli_sessions_v2.cloud_agent_worktree_id, parentWorktreeId),
         isNull(cli_sessions_v2.parent_session_id),
         isNotNull(cli_sessions_v2.cloud_agent_session_id)
@@ -266,7 +268,7 @@ function deriveRepository(params: {
   }
 
   if (platform === 'gitlab') {
-    const project = metadata.gitlabProject ?? repositoryPath(gitUrl);
+    const project = repositoryPath(gitUrl);
     if (project === null) {
       throw new TRPCError({
         code: 'PRECONDITION_FAILED',
@@ -337,12 +339,18 @@ export async function resolveStackedWorkspaceSource(params: {
   worktreeId: string;
 }): Promise<ResolvedStackedWorkspace> {
   await assertParentScope(params.db, params.worktreeId, params.userId, params.organizationId);
-  const root = await readParentWorkspace(params.db, params.worktreeId);
+  const root = await readParentWorkspace(params.db, params.worktreeId, params.userId);
 
   let metadata: Awaited<ReturnType<SessionMetadataReader['getSession']>>;
   try {
     metadata = await params.client.getSession(root.rootCloudAgentSessionId);
   } catch (error) {
+    if (error instanceof Error && error.message === CLOUD_AGENT_STACK_TARGET_DENIED) {
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: CLOUD_AGENT_STACK_TARGET_DENIED,
+      });
+    }
     throw new TRPCError({
       code: 'PRECONDITION_FAILED',
       message: 'Could not read the branch of that workspace. Try again.',

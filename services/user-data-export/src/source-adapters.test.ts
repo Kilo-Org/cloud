@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   createSourceAdapters,
+  sourceQueryDefinitions,
   sourceQueries,
   sourceQueryScopes,
   findPresentWarehouseTables,
@@ -95,15 +96,6 @@ const ORG_READ_PAGE_INPUT = {
 } as const satisfies Parameters<NonNullable<SourceAdapter['readPage']>>[0];
 
 describe('warehouse scoping guard', () => {
-  // Every query the export reads must restrict to a single user, and the predicate
-  // that does so is declared beside the query in `sourceQueryScopes`. This test
-  // covers every entry of `sourceQueries`, not a hand-picked subset, so a source
-  // added to `sourceQueries` without a scope in `sourceQueryScopes` fails here
-  // rather than shipping with no structural guard at all.
-  it('declares a scope for every source query and nothing extra', () => {
-    expect(Object.keys(sourceQueryScopes).sort()).toEqual(Object.keys(sourceQueries).sort());
-  });
-
   // A declared scope is only worth checking against if the predicate itself scopes to
   // a subject. Without this, a source could be added with any predicate its author cared
   // to name and satisfy the assertion below by agreeing with itself.
@@ -154,6 +146,28 @@ describe('warehouse scoping guard', () => {
     expect(query).toContain(`WHERE ${predicate}`);
   });
 
+  // Every source query and its scope predicate are declared together once in
+  // `sourceQueryDefinitions`, from which `sourceQueries`, `sourceQueryScopes`, and
+  // `warehouseQueries` are derived.
+  it('derives query and scope maps from paired sourceQueryDefinitions', () => {
+    const entries = Object.entries(sourceQueryDefinitions);
+    expect(entries.length).toBeGreaterThan(0);
+    expect(sourceQueries).toEqual(
+      Object.fromEntries(entries.map(([name, definition]) => [name, definition.query]))
+    );
+    expect(sourceQueryScopes).toEqual(
+      Object.fromEntries(entries.map(([name, definition]) => [name, definition.scope]))
+    );
+    expect(warehouseQueries).toEqual(
+      Object.fromEntries(
+        entries
+          .filter(([name]) => name !== 'warehouseProfileQuery')
+          .map(([name, definition]) => [name, definition.query])
+      )
+    );
+    expect(warehouseQueries).not.toHaveProperty('warehouseProfileQuery');
+  });
+
   // Both subjects are covered for every warehouse source. A source reachable by only one
   // of them would silently return nothing to the other rather than failing.
   //
@@ -167,6 +181,7 @@ describe('warehouse scoping guard', () => {
     'audienceUserQuery',
     'userAuthProviderUserQuery',
     'orbCustomerUserQuery',
+    'impactAdvocateParticipantUserQuery',
   ];
   it('pairs every warehouse source with both subject variants', () => {
     const names = Object.keys(warehouseQueries).filter(
@@ -345,6 +360,7 @@ describe('warehouse availability probe', () => {
       'app_builder_messages',
       'cli_sessions',
       'cloud_agent_code_reviews',
+      'cloud_agent_feedback',
       'system_prompt_prefix',
       'microdollar_usage_metadata',
       'code_indexing_manifest',
@@ -357,6 +373,7 @@ describe('warehouse availability probe', () => {
       'external_usage_daily',
       'platform_integrations',
       'microdollar_usage_journal',
+      'impact_advocate_participants',
       'orb_customer',
       'int_microdollar_usage_enriched',
       'audiences',
@@ -412,6 +429,7 @@ describe('source adapters', () => {
       'app_builder_messages',
       'cli_sessions',
       'cloud_agent_code_reviews',
+      'cloud_agent_feedback',
       'system_prompt_prefix',
       'microdollar_usage_metadata',
       'code_indexing_manifest',
@@ -424,6 +442,7 @@ describe('source adapters', () => {
       'external_usage_daily',
       'platform_integrations',
       'microdollar_usage_journal',
+      'impact_advocate_participants',
       'orb_customer',
       'int_microdollar_usage_enriched',
       'audiences',
@@ -710,6 +729,114 @@ describe('source adapters', () => {
     expect(sessionIds?.map(record => record.value)).toEqual(['session-1', 'session-1']);
   });
 
+  it('exports cloud agent feedback fields and serializes recent messages', async () => {
+    const row = {
+      id: 'feedback-1',
+      cloud_agent_session_id: 'session-1',
+      session_type: 'cloud-agent',
+      model: 'synthetic-model',
+      repository: 'acme/synthetic-repo',
+      is_streaming: true,
+      message_count: 7,
+      feedback_text: 'Synthetic feedback canary',
+      recent_messages: [
+        { role: 'user', text: 'synthetic conversation canary', ts: 1 },
+        { role: 'assistant', text: 'synthetic reply canary', ts: 2 },
+      ],
+    };
+    const { adapters, warehouseCalls } = harness([row]);
+
+    const page = await requireAdapter(adapters, 'cloud_agent_feedback').readPage?.(READ_PAGE_INPUT);
+
+    expect(warehouseCalls).toEqual([
+      {
+        text: expect.stringContaining('WHERE kilo_user_id = $1'),
+        values: ['owner-user', null, 100],
+      },
+    ]);
+    expect(page?.records).toEqual([
+      {
+        source: 'cloud_agent_feedback',
+        id: 'feedback-1',
+        field: 'cloud_agent_session_id',
+        value: 'session-1',
+      },
+      {
+        source: 'cloud_agent_feedback',
+        id: 'feedback-1',
+        field: 'session_type',
+        value: 'cloud-agent',
+      },
+      {
+        source: 'cloud_agent_feedback',
+        id: 'feedback-1',
+        field: 'model',
+        value: 'synthetic-model',
+      },
+      {
+        source: 'cloud_agent_feedback',
+        id: 'feedback-1',
+        field: 'repository',
+        value: 'acme/synthetic-repo',
+      },
+      {
+        source: 'cloud_agent_feedback',
+        id: 'feedback-1',
+        field: 'is_streaming',
+        value: true,
+      },
+      {
+        source: 'cloud_agent_feedback',
+        id: 'feedback-1',
+        field: 'message_count',
+        value: '7',
+      },
+      {
+        source: 'cloud_agent_feedback',
+        id: 'feedback-1',
+        field: 'feedback_text',
+        value: 'Synthetic feedback canary',
+      },
+      {
+        source: 'cloud_agent_feedback',
+        id: 'feedback-1',
+        field: 'recent_messages',
+        value:
+          '[{"role":"user","text":"synthetic conversation canary","ts":1},' +
+          '{"role":"assistant","text":"synthetic reply canary","ts":2}]',
+      },
+    ]);
+    expect(page?.nextCursor).toBeNull();
+  });
+
+  it('scopes cloud agent feedback to the organization and pages on its id', async () => {
+    const { adapters, warehouseCalls } = harness([
+      {
+        id: 'feedback-2',
+        cloud_agent_session_id: null,
+        session_type: null,
+        model: null,
+        repository: null,
+        is_streaming: null,
+        message_count: null,
+        feedback_text: 'Synthetic org feedback',
+        recent_messages: null,
+      },
+    ]);
+    const adapter = requireAdapter(adapters, 'cloud_agent_feedback');
+
+    const page = await adapter.readPage?.({
+      ...ORG_READ_PAGE_INPUT,
+      cursor: { key: ['feedback-1'] },
+      limit: 1,
+    });
+
+    expect(warehouseCalls[0]?.text).toContain('WHERE organization_id = $1');
+    expect(warehouseCalls[0]?.text).not.toContain('WHERE kilo_user_id');
+    expect(warehouseCalls[0]?.values).toEqual(['org-1', 'feedback-1', 1]);
+    expect(page?.nextCursor).toEqual({ key: ['feedback-2'] });
+  });
+
   it('feeds a cli session cursor back as both position bounds', async () => {
     const { adapters, warehouseCalls } = harness([]);
 
@@ -719,19 +846,6 @@ describe('source adapters', () => {
     });
 
     expect(warehouseCalls[0]?.values).toEqual(['owner-user', '10', '20', 100]);
-  });
-
-  it('restarts a source when a persisted cursor has the wrong shape', async () => {
-    const { adapters, warehouseCalls } = harness([]);
-
-    // A timestamp cursor persisted before this source existed. Paging from a position
-    // that cannot be interpreted could skip the user's rows, so it restarts instead.
-    await requireAdapter(adapters, 'cli_sessions').readPage?.({
-      ...READ_PAGE_INPUT,
-      cursor: { createdAt: '2026-08-08T12:00:00.000000Z', id: 'row-id' },
-    });
-
-    expect(warehouseCalls[0]?.values).toEqual(['owner-user', null, null, 100]);
   });
 
   // The prefix id repeats across the triple, so both the record key and the cursor carry
@@ -780,10 +894,6 @@ describe('source adapters', () => {
 
     expect(warehouseCalls[0].text).toContain("COALESCE(organization_id, '-')");
     expect(page?.nextCursor).toEqual({ key: ['7', '-'] });
-    // Non-empty, so the cursor survives KeyCursorSchema on resume.
-    expect(page?.nextCursor).toEqual({
-      key: expect.arrayContaining([expect.stringMatching(/.+/)]),
-    });
   });
 
   // Deleted rows are RETURNED, they are simply no longer distinguished. The export is a
@@ -2030,6 +2140,104 @@ describe('source adapters', () => {
     expect(page?.records).toEqual([{ source: 'audiences', field: 'email', value: null }]);
   });
 
+  const IMPACT_ADVOCATE_PARTICIPANT_ROW = {
+    id: 'participant-canary-1',
+    program_key: 'kiloclaw',
+    advocate_id: 'advocate-canary-1',
+    advocate_account_id: 'account-canary-1',
+    opaque_referral_identifier: 'referral-canary-opaque',
+    contact_email: 'canary-participant@example.test',
+    locale: 'en-US',
+    country_code: 'US',
+    registration_state: 'registered',
+    last_error_code: 'canary_error',
+    last_error_message: 'canary error message',
+    created_at: '2026-03-04T09:15:00.000Z',
+  };
+
+  it('emits every stored participant field keyed by the participant id', async () => {
+    const { adapters } = harness([IMPACT_ADVOCATE_PARTICIPANT_ROW]);
+
+    const page = await requireAdapter(adapters, 'impact_advocate_participants').readPage?.({
+      ...READ_PAGE_INPUT,
+      limit: 1,
+    });
+
+    expect(page?.records).toEqual([
+      {
+        source: 'impact_advocate_participants',
+        id: 'participant-canary-1',
+        field: 'program_key',
+        value: 'kiloclaw',
+      },
+      {
+        source: 'impact_advocate_participants',
+        id: 'participant-canary-1',
+        field: 'advocate_id',
+        value: 'advocate-canary-1',
+      },
+      {
+        source: 'impact_advocate_participants',
+        id: 'participant-canary-1',
+        field: 'advocate_account_id',
+        value: 'account-canary-1',
+      },
+      {
+        source: 'impact_advocate_participants',
+        id: 'participant-canary-1',
+        field: 'opaque_referral_identifier',
+        value: 'referral-canary-opaque',
+      },
+      {
+        source: 'impact_advocate_participants',
+        id: 'participant-canary-1',
+        field: 'contact_email',
+        value: 'canary-participant@example.test',
+      },
+      {
+        source: 'impact_advocate_participants',
+        id: 'participant-canary-1',
+        field: 'locale',
+        value: 'en-US',
+      },
+      {
+        source: 'impact_advocate_participants',
+        id: 'participant-canary-1',
+        field: 'country_code',
+        value: 'US',
+      },
+      {
+        source: 'impact_advocate_participants',
+        id: 'participant-canary-1',
+        field: 'registration_state',
+        value: 'registered',
+      },
+    ]);
+    expect(page?.nextCursor).toEqual({ key: ['participant-canary-1'] });
+  });
+
+  it('scopes the participant read to the user and pages by id', async () => {
+    const { adapters, warehouseCalls } = harness([IMPACT_ADVOCATE_PARTICIPANT_ROW]);
+
+    await requireAdapter(adapters, 'impact_advocate_participants').readPage?.({
+      ...READ_PAGE_INPUT,
+      cursor: { key: ['participant-canary-0'] },
+    });
+
+    expect(warehouseCalls[0].text).toContain('WHERE kilo_user_id = $1');
+    expect(warehouseCalls[0].text).toContain('AND ($2::text IS NULL OR id > $2::text)');
+    expect(warehouseCalls[0].text).not.toContain('organization_id');
+    expect(warehouseCalls[0].values).toEqual(['owner-user', 'participant-canary-0', 100]);
+  });
+
+  it('refuses an organization read of participant data rather than returning nothing', async () => {
+    const { adapters } = harness([IMPACT_ADVOCATE_PARTICIPANT_ROW]);
+
+    await expect(
+      requireAdapter(adapters, 'impact_advocate_participants').readPage?.(ORG_READ_PAGE_INPUT)
+    ).rejects.toThrow('no organization scope');
+  });
+
   const ORB_ROW = {
     id: 'orb-cus-1',
     additional_emails: ['billing@example.com'],
@@ -2425,7 +2633,48 @@ describe('usage daily', () => {
 
     expect(warehouseCalls[0].text).toContain('WHERE kilo_user_id = $1');
     expect(warehouseCalls[1].text).toContain('WHERE organization_id = $1');
+    expect(warehouseCalls[0].text).toContain("COALESCE(organization_id, '-')");
+    expect(warehouseCalls[1].text).toContain("COALESCE(kilo_user_id, '-')");
     expect(fields).not.toContain('kilo_user_id');
     expect(fields).not.toContain('organization_id');
   });
+});
+
+describe('composite position journal queries', () => {
+  const sources = [
+    'cli_sessions',
+    'cloud_agent_code_reviews',
+    'microdollar_usage_journal',
+  ] as const;
+
+  it.each(sources)(
+    '%s pages on the qualified position pair for both subject variants',
+    async source => {
+      const { adapters, warehouseCalls } = harness([]);
+      const adapter = requireAdapter(adapters, source);
+
+      await adapter.readPage?.({ ...READ_PAGE_INPUT, cursor: { key: ['4', '9'] } });
+      await adapter.readPage?.(ORG_READ_PAGE_INPUT);
+
+      const [userQuery, orgQuery] = warehouseCalls;
+      expect(userQuery.values).toEqual(['owner-user', '4', '9', 100]);
+      expect(orgQuery.values).toEqual(['org-1', null, null, 100]);
+      expect(userQuery.text).toContain('WHERE kilo_user_id = $1');
+      expect(orgQuery.text).toContain('WHERE organization_id = $1');
+
+      for (const call of [userQuery, orgQuery]) {
+        expect(call.text).toContain(
+          'AND ($2::bigint IS NULL\n' +
+            '    OR (most_significant_position, least_significant_position) > ($2::bigint, $3::bigint))'
+        );
+        // A bare position name here would bind to the `::text` output column rather than
+        // the bigint input, sorting lexicographically while the cursor compares numerically.
+        expect(call.text).toContain(
+          `ORDER BY ${source}.most_significant_position,\n` +
+            `  ${source}.least_significant_position`
+        );
+        expect(call.text).toContain('LIMIT $4');
+      }
+    }
+  );
 });

@@ -29,10 +29,12 @@ async function sendToBedrock(base_url: string) {
   global.fetch = fetchMock;
 
   const result = await upstreamRequest({
-    chatApi: 'chat_completions',
     search: '',
     method: 'POST',
-    body: { model: 'openai.gpt-oss-120b-1:0', messages: [{ role: 'user', content: 'hi' }] },
+    request: {
+      kind: 'chat_completions',
+      body: { model: 'openai.gpt-oss-120b-1:0', messages: [{ role: 'user', content: 'hi' }] },
+    },
     extraHeaders: { 'x-definition-header': 'definition' },
     provider: buildDirectProvider(
       'custom',

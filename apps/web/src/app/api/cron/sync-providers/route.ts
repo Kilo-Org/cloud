@@ -1,3 +1,4 @@
+import { cronAuthorizationRefusal } from '@/lib/cron-auth';
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import {
@@ -6,8 +7,6 @@ import {
   createScheduledJobRun,
   emitScheduledJobEvent,
 } from '@kilocode/worker-utils/scheduled-job-observability';
-import { CRON_SECRET } from '@kilocode/web-shared/lib/config.server';
-import { alertIfSyncStale } from '@/lib/providers/openrouter/sync-providers-stale-alert';
 import { syncAndStoreProviders } from '@/lib/providers/openrouter/sync-providers';
 
 // The cron job runs every 5 minutes, so if increasing the timeout beyond 4 minutes
@@ -15,21 +14,13 @@ import { syncAndStoreProviders } from '@/lib/providers/openrouter/sync-providers
 export const maxDuration = 240;
 
 export async function GET(request: NextRequest) {
-  const authHeader = request.headers.get('authorization');
-  if (!CRON_SECRET || authHeader !== `Bearer ${CRON_SECRET}`) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
+  const refusal = await cronAuthorizationRefusal(request);
+  if (refusal) return refusal;
 
   const run = createScheduledJobRun({
     jobName: 'web.sync_providers',
     environment: process.env.VERCEL_ENV ?? process.env.NODE_ENV,
   });
-
-  try {
-    await alertIfSyncStale('providers');
-  } catch (error) {
-    console.error('[sync-providers] stale full-sync alert escaped', error);
-  }
 
   try {
     const summary = await syncAndStoreProviders();

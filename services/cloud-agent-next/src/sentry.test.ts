@@ -1,0 +1,1106 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as Sentry from '@sentry/cloudflare';
+import type { ErrorEvent } from '@sentry/core';
+import {
+  RuntimeAuthorizationExpiredError,
+  RuntimeAuthorizationRevokedError,
+} from '@kilocode/worker-utils/runtime-authorization';
+import { getTRPCErrorFromUnknown, TRPCError } from '@trpc/server';
+import { HTTPException } from 'hono/http-exception';
+import { ZodError } from 'zod';
+import { DrizzleQueryError } from 'drizzle-orm/errors';
+import { logger, withLogTags } from './logger.js';
+import { ContainersLaunchInterruptedError } from './sandbox-containers/launch-interrupted.js';
+import { CLOUD_AGENT_PARENT_AUTHORITY_DENIED } from './cloud-agent-authority.js';
+import {
+  captureCloudAgentException,
+  cloudAgentSentryOptions,
+  instrumentCloudAgentDurableObject,
+  instrumentCloudAgentWorker,
+  invalidateDurableObjectSentryOptionsCache,
+  shouldCaptureCloudAgentException,
+} from './sentry.js';
+import {
+  getSentryConfig,
+  invalidateSentryConfigCache,
+  SENTRY_ERROR_OPTIONS,
+} from './shared/sentry.js';
+import type { Env } from './types.js';
+
+const sentryInstrumentMock = vi.hoisted(() => ({ instrument: vi.fn() }));
+
+vi.mock('@sentry/cloudflare', async importOriginal => {
+  const actual = await importOriginal<typeof Sentry>();
+  return {
+    ...actual,
+    instrumentDurableObjectWithSentry:
+      sentryInstrumentMock.instrument as unknown as typeof actual.instrumentDurableObjectWithSentry,
+  };
+});
+
+afterEach(() => {
+  // The SDK keeps one client per isolate. Each test needs its own transport, so
+  // drop the cached client instead of reusing the client of an earlier test.
+  delete (globalThis as { __SENTRY_CLOUDFLARE_CLIENT__?: unknown }).__SENTRY_CLOUDFLARE_CLIENT__;
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+const telemetryEnv = {
+  CLOUD_AGENT_SENTRY_DSN: `https://public${String.fromCharCode(64)}o1.ingest.sentry.io/42`,
+  CLOUD_AGENT_SENTRY_ENVIRONMENT: 'test',
+  CF_VERSION_METADATA: { id: 'worker-version' },
+};
+
+function memoryOptions() {
+  const events: ErrorEvent[] = [];
+  const options: Sentry.CloudflareOptions = {
+    ...cloudAgentSentryOptions(telemetryEnv),
+    transport: () => ({
+      send: async envelope => {
+        for (const [header, payload] of envelope[1]) {
+          if (header.type === 'event') events.push(payload as ErrorEvent);
+        }
+        return { statusCode: 200 };
+      },
+      flush: async () => true,
+    }),
+  };
+  return { events, options };
+}
+
+function executionContext() {
+  const pending: Promise<unknown>[] = [];
+  return {
+    pending,
+    ctx: {
+      waitUntil(promise: Promise<unknown>) {
+        pending.push(promise);
+      },
+      passThroughOnException() {},
+      props: {},
+    } as ExecutionContext,
+  };
+}
+
+/** Mirrors pg-protocol: the wire label is set as an own `name`. */
+class DatabaseError extends Error {
+  readonly code: string;
+
+  constructor(code: string) {
+    super('private-database-message');
+    this.name = 'error';
+    this.code = code;
+  }
+}
+
+describe('Cloud Agent exception policy', () => {
+  it('does not report expected authentication, billing, or input errors', () => {
+    for (const code of ['UNAUTHORIZED', 'FORBIDDEN', 'BAD_REQUEST', 'PAYMENT_REQUIRED'] as const) {
+      expect(shouldCaptureCloudAgentException(new TRPCError({ code }))).toBe(false);
+    }
+    expect(shouldCaptureCloudAgentException(new HTTPException(400))).toBe(false);
+    expect(shouldCaptureCloudAgentException(new HTTPException(503))).toBe(true);
+    expect(shouldCaptureCloudAgentException(new TRPCError({ code: 'INTERNAL_SERVER_ERROR' }))).toBe(
+      true
+    );
+    expect(shouldCaptureCloudAgentException(new TypeError('Unexpected bug'))).toBe(true);
+  });
+
+  it('does not report a deliberate Cloud Agent authority refusal', () => {
+    const denial = new Error(CLOUD_AGENT_PARENT_AUTHORITY_DENIED);
+    expect(shouldCaptureCloudAgentException(denial, 'workspace')).toBe(false);
+    expect(shouldCaptureCloudAgentException(denial, 'session')).toBe(false);
+    expect(
+      shouldCaptureCloudAgentException(
+        new Error(`Cloud Agent delegation failed: ${CLOUD_AGENT_PARENT_AUTHORITY_DENIED}`),
+        'workspace'
+      )
+    ).toBe(false);
+    expect(
+      shouldCaptureCloudAgentException(new Error('Workspace launch failed'), 'workspace')
+    ).toBe(true);
+    const event: ErrorEvent = {
+      type: undefined,
+      exception: { values: [{ type: 'Error', value: 'Cloud Agent internal error' }] },
+    };
+    const hint = { originalException: denial };
+    expect(cloudAgentSentryOptions(telemetryEnv, 'workspace').beforeSend?.(event, hint)).toBeNull();
+  });
+
+  it('does not report a lost client or Durable Object connection', () => {
+    expect(shouldCaptureCloudAgentException(new Error('Network connection lost.'))).toBe(false);
+  });
+
+  it('does not report a tRPC internal error caused by a lost connection', () => {
+    const error = getTRPCErrorFromUnknown(new Error('Network connection lost.'));
+    expect(error.code).toBe('INTERNAL_SERVER_ERROR');
+    expect(shouldCaptureCloudAgentException(error)).toBe(false);
+  });
+
+  it.each(['Durable Object reset because its code was updated.', 'Unexpected bug'])(
+    'still reports a tRPC internal error caused by %j',
+    message => {
+      const error = getTRPCErrorFromUnknown(new Error(message));
+      expect(shouldCaptureCloudAgentException(error)).toBe(true);
+    }
+  );
+
+  it('still reports server faults that resemble a connection loss', () => {
+    expect(shouldCaptureCloudAgentException(new Error('Network connection lost'))).toBe(true);
+    expect(shouldCaptureCloudAgentException(new Error('Network connection lost. Details'))).toBe(
+      true
+    );
+    expect(
+      shouldCaptureCloudAgentException(
+        new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Network connection lost.' })
+      )
+    ).toBe(true);
+    expect(shouldCaptureCloudAgentException(new HTTPException(500))).toBe(true);
+  });
+
+  it.each([new RuntimeAuthorizationRevokedError(), new RuntimeAuthorizationExpiredError()])(
+    'drops $name only on the Durable Object side',
+    error => {
+      expect(shouldCaptureCloudAgentException(error, 'session')).toBe(false);
+      expect(shouldCaptureCloudAgentException(error, 'worker')).toBe(true);
+      const trpcError = getTRPCErrorFromUnknown(error);
+      expect(trpcError.code).toBe('INTERNAL_SERVER_ERROR');
+      expect(shouldCaptureCloudAgentException(trpcError, 'worker')).toBe(true);
+      const event: ErrorEvent = {
+        type: undefined,
+        exception: { values: [{ type: error.name, value: error.message }] },
+      };
+      const hint = { originalException: error };
+      expect(cloudAgentSentryOptions(telemetryEnv, 'session').beforeSend?.(event, hint)).toBeNull();
+      expect(cloudAgentSentryOptions(telemetryEnv).beforeSend?.(event, hint)).not.toBeNull();
+    }
+  );
+
+  it.each([
+    ['sandbox-control', new ZodError([])],
+    ['sandbox-container', new Error('container lease update timed out')],
+    ['session', new Error('Session message hydration is unavailable')],
+    ['session', new Error('Runtime credential proxy scope resolution unavailable')],
+  ] as const)('still reports %s failures without an excluded class: %s', (component, error) => {
+    expect(shouldCaptureCloudAgentException(error, component)).toBe(true);
+  });
+
+  it('drops only typed launch cancellation from sandbox-container reports', () => {
+    const cancellation = new ContainersLaunchInterruptedError();
+    const event: ErrorEvent = {
+      type: undefined,
+      exception: { values: [{ type: cancellation.name, value: cancellation.message }] },
+    };
+    const container = cloudAgentSentryOptions(telemetryEnv, 'sandbox-container');
+    expect(container.beforeSend?.(event, { originalException: cancellation })).toBeNull();
+    expect(
+      container.beforeSend?.(event, { originalException: new Error(cancellation.message) })
+    ).not.toBeNull();
+    expect(
+      cloudAgentSentryOptions(telemetryEnv).beforeSend?.(event, { originalException: cancellation })
+    ).not.toBeNull();
+  });
+
+  it('disables reporting when configuration is missing or malformed', () => {
+    expect(cloudAgentSentryOptions({})).toMatchObject({ enabled: false, dsn: '' });
+    expect(cloudAgentSentryOptions({ CLOUD_AGENT_SENTRY_DSN: 'not-a-dsn' })).toMatchObject({
+      enabled: false,
+      dsn: '',
+    });
+  });
+
+  it('keeps the existing error path when capture itself fails', () => {
+    vi.spyOn(Sentry.Scope.prototype, 'captureException').mockImplementation(() => {
+      throw new Error('Sentry is unavailable');
+    });
+    expect(() =>
+      captureCloudAgentException(new Error('Original bug'), { operation: 'http' })
+    ).not.toThrow();
+  });
+
+  it('keeps the exception and known correlation ID if durable identity cannot be read', async () => {
+    const options = cloudAgentSentryOptions(
+      telemetryEnv,
+      'sandbox-control',
+      { sandboxId: 'sandbox_one' },
+      () => {
+        throw new Error('private-storage-failure');
+      }
+    );
+    const sent = await options.beforeSend?.(
+      { type: undefined, exception: { values: [{ value: 'private-exception' }] } },
+      {}
+    );
+    expect(sent?.tags).toEqual({ component: 'sandbox-control', sandboxId: 'sandbox_one' });
+    expect(sent).not.toHaveProperty('user');
+    expect(sent?.exception?.values?.[0]?.value).toBe(
+      'Cloud Agent internal error; inspect correlated logs for details'
+    );
+  });
+});
+
+describe('Cloud Agent Worker SDK capture', () => {
+  it.each(['fetch', 'queue', 'scheduled'] as const)(
+    'isolates overlapping %s calls when the second call flushes before the first',
+    async handler => {
+      const events: ErrorEvent[] = [];
+      const transport = vi.fn(async (input: string, init: RequestInit) => {
+        expect(new URL(input).origin).toBe('https://o1.ingest.sentry.io');
+        expect(new URL(input).pathname).toBe('/api/42/envelope/');
+        expect(init.method).toBe('POST');
+        if (typeof init.body !== 'string') throw new Error('Expected a serialized Sentry envelope');
+        const lines = init.body.split('\n');
+        for (let index = 1; index < lines.length; index += 2) {
+          const header = JSON.parse(lines[index]) as { type: string };
+          expect(header.type).toBe('event');
+          events.push(JSON.parse(lines[index + 1]) as ErrorEvent);
+        }
+        return new Response('', { status: 200 });
+      });
+      vi.stubGlobal('fetch', transport);
+      const first = {
+        started: Promise.withResolvers<void>(),
+        release: Promise.withResolvers<void>(),
+        ...executionContext(),
+      };
+      const second = {
+        started: Promise.withResolvers<void>(),
+        release: Promise.withResolvers<void>(),
+        ...executionContext(),
+      };
+      async function report(sessionId: string): Promise<void> {
+        const call = sessionId === 'workspace_first' ? first : second;
+        try {
+          await withLogTags({ source: handler }, async () => {
+            logger.setTags({
+              userId: call === first ? 'oauth/google:12345' : 'user-second',
+              orgId: call === first ? '(personal)' : 'org-second',
+              sessionId,
+              sandboxId: `${sessionId}_sandbox`,
+              email: 'private-email',
+              prompt: 'private-prompt',
+            });
+            call.started.resolve();
+            await call.release.promise;
+            throw new TypeError('private-request-failure');
+          });
+        } catch (error) {
+          captureCloudAgentException(getTRPCErrorFromUnknown(error), {
+            operation: handler,
+            messageId: `${sessionId}_message`,
+          });
+        }
+      }
+      const worker = instrumentCloudAgentWorker({
+        async fetch(request: Request, _env: Env, _ctx: ExecutionContext) {
+          await report(new URL(request.url).pathname.slice(1));
+          return new Response('Internal error', { status: 500 });
+        },
+        async queue(batch: MessageBatch<unknown>, _env: Env, _ctx: ExecutionContext) {
+          await report(batch.queue);
+        },
+        async scheduled(controller: ScheduledController, _env: Env, _ctx: ExecutionContext) {
+          await report(controller.cron);
+        },
+      });
+      async function dispatch(sessionId: string, ctx: ExecutionContext): Promise<void> {
+        if (handler === 'fetch') {
+          const response = await worker.fetch(
+            new Request(`https://worker.example/${sessionId}`),
+            telemetryEnv as Env,
+            ctx
+          );
+          expect(response.status).toBe(500);
+          await response.text();
+        } else if (handler === 'queue') {
+          await worker.queue(
+            { queue: sessionId, messages: [] } as unknown as MessageBatch<unknown>,
+            telemetryEnv as Env,
+            ctx
+          );
+        } else {
+          await worker.scheduled(
+            { cron: sessionId, scheduledTime: Date.now() } as ScheduledController,
+            telemetryEnv as Env,
+            ctx
+          );
+        }
+      }
+      const firstCompletion = dispatch('workspace_first', first.ctx);
+      const secondCompletion = dispatch('workspace_second', second.ctx);
+      await Promise.all([first.started.promise, second.started.promise]);
+      second.release.resolve();
+      await secondCompletion;
+      await Promise.all(second.pending);
+      expect(events).toHaveLength(1);
+      first.release.resolve();
+      await firstCompletion;
+      await Promise.all(first.pending);
+      expect(transport).toHaveBeenCalledTimes(2);
+      expect(events.map(event => event.contexts?.cloud_agent)).toEqual([
+        {
+          component: 'worker',
+          operation: handler,
+          sessionId: 'workspace_second',
+          sandboxId: 'workspace_second_sandbox',
+          messageId: 'workspace_second_message',
+          errorClass: 'TRPCError',
+          causeClasses: 'TypeError',
+          trpcCode: 'INTERNAL_SERVER_ERROR',
+        },
+        {
+          component: 'worker',
+          operation: handler,
+          sessionId: 'workspace_first',
+          sandboxId: 'workspace_first_sandbox',
+          messageId: 'workspace_first_message',
+          errorClass: 'TRPCError',
+          causeClasses: 'TypeError',
+          trpcCode: 'INTERNAL_SERVER_ERROR',
+        },
+      ]);
+      expect(events.map(event => event.user)).toEqual([
+        { id: 'user-second' },
+        { id: 'oauth/google:12345' },
+      ]);
+      expect(events.map(event => event.tags)).toEqual([
+        {
+          component: 'worker',
+          operation: handler,
+          orgId: 'org-second',
+          sessionId: 'workspace_second',
+          sandboxId: 'workspace_second_sandbox',
+          errorClass: 'TRPCError',
+          causeClasses: 'TypeError',
+          trpcCode: 'INTERNAL_SERVER_ERROR',
+        },
+        {
+          component: 'worker',
+          operation: handler,
+          orgId: '(personal)',
+          sessionId: 'workspace_first',
+          sandboxId: 'workspace_first_sandbox',
+          errorClass: 'TRPCError',
+          causeClasses: 'TypeError',
+          trpcCode: 'INTERNAL_SERVER_ERROR',
+        },
+      ]);
+      expect(events.every(event => event.release === 'worker-version')).toBe(true);
+      expect(JSON.stringify(events)).not.toContain('private-');
+    }
+  );
+
+  it.each([undefined, '', 'not-a-dsn'])(
+    'calls raw handlers without changing scope or synchronous behavior when DSN is %j',
+    dsn => {
+      const scopes: ReturnType<typeof Sentry.getCurrentScope>[] = [];
+      const response = new Response('raw');
+      const error = new TypeError('Raw queue fault');
+      const transport = vi.fn();
+      vi.stubGlobal('fetch', transport);
+      const worker = instrumentCloudAgentWorker({
+        fetch(_request: Request, _env: Env, _ctx: ExecutionContext) {
+          scopes.push(Sentry.getCurrentScope());
+          return response;
+        },
+        queue(_batch: MessageBatch<unknown>, _env: Env, _ctx: ExecutionContext): void {
+          scopes.push(Sentry.getCurrentScope());
+          throw error;
+        },
+        scheduled(_controller: ScheduledController, _env: Env, _ctx: ExecutionContext): void {
+          scopes.push(Sentry.getCurrentScope());
+        },
+      });
+      const scope = Sentry.getCurrentScope();
+      const env = { CLOUD_AGENT_SENTRY_DSN: dsn } as Env;
+      const { ctx, pending } = executionContext();
+      expect(worker.fetch(new Request('https://worker.example/'), env, ctx)).toBe(response);
+      expect(() =>
+        worker.queue({ queue: 'test', messages: [] } as unknown as MessageBatch<unknown>, env, ctx)
+      ).toThrow(error);
+      expect(
+        worker.scheduled(
+          { cron: 'test', scheduledTime: Date.now() } as ScheduledController,
+          env,
+          ctx
+        )
+      ).toBeUndefined();
+      expect(scopes).toHaveLength(3);
+      for (const handlerScope of scopes) expect(handlerScope).toBe(scope);
+      expect(pending).toEqual([]);
+      expect(transport).not.toHaveBeenCalled();
+    }
+  );
+
+  it('captures an uncaught request exception with a readable stack and safe metadata', async () => {
+    const { events, options } = memoryOptions();
+    const worker = Sentry.withSentry((_env: Env) => options, {
+      async fetch(_request: Request, _env: Env, _ctx: ExecutionContext) {
+        Sentry.getCurrentScope().setUser({
+          id: 'private-sdk-user',
+          email: 'private-email',
+          username: 'private-username',
+          ip_address: '203.0.113.14',
+        });
+        throw new TypeError('private-prompt-and-token');
+      },
+    });
+    const { ctx, pending } = executionContext();
+    await expect(
+      worker.fetch(
+        new Request('https://worker.example/stream?ticket=private-ticket'),
+        telemetryEnv as Env,
+        ctx
+      )
+    ).rejects.toThrow('private-prompt-and-token');
+    await Promise.all(pending);
+    expect(events).toHaveLength(1);
+    expect(options.dataCollection).toEqual({
+      userInfo: false,
+      cookies: false,
+      httpHeaders: false,
+      httpBodies: [],
+      urlQueryParams: { allow: [] },
+      genAI: { inputs: false, outputs: false },
+      databaseQueryData: false,
+      graphQL: { document: false, variables: false },
+      queues: false,
+    });
+    expect(events[0]).not.toHaveProperty('user');
+    expect(events[0]?.tags).not.toHaveProperty('orgId');
+    expect(events[0]?.release).toBe('worker-version');
+    expect(events[0]?.exception?.values?.[0]?.type).toBe('TypeError');
+    expect(events[0]?.exception?.values?.[0]?.stacktrace?.frames?.length).toBeGreaterThan(0);
+    expect(JSON.stringify(events)).not.toContain('private-');
+    expect(JSON.stringify(events)).not.toContain('203.0.113.14');
+  });
+
+  // An identity whose read throws makes the sanitize step inside beforeSend fail.
+  const throwingIdentity = () => ({
+    get sessionId(): string {
+      throw new Error('unreadable identity');
+    },
+  });
+
+  // A throw from a synchronous beforeSend makes core 10 capture the error as an
+  // internal event that skips beforeSend; a rejected promise does not.
+  it('sends no event when the Worker beforeSend fails', async () => {
+    // The SDK never reads `status`; the hook's capture filter does.
+    const unreadable = new HTTPException(500, { message: 'private-prompt-and-token' });
+    Object.defineProperty(unreadable, 'status', {
+      get(): never {
+        throw new Error('unreadable status');
+      },
+    });
+    const itemTypes: string[] = [];
+    const options: Sentry.CloudflareOptions = {
+      ...cloudAgentSentryOptions(telemetryEnv),
+      transport: () => ({
+        send: async envelope => {
+          for (const [header] of envelope[1]) itemTypes.push(String(header.type));
+          return { statusCode: 200 };
+        },
+        flush: async () => true,
+      }),
+    };
+    let client: ReturnType<typeof Sentry.getClient>;
+    const worker = Sentry.withSentry((_env: Env) => options, {
+      async fetch(_request: Request, _env: Env, _ctx: ExecutionContext) {
+        client = Sentry.getClient();
+        throw unreadable;
+      },
+    });
+    const { ctx, pending } = executionContext();
+    await expect(
+      worker.fetch(new Request('https://worker.example/send'), telemetryEnv as Env, ctx)
+    ).rejects.toBe(unreadable);
+    await Promise.all(pending);
+    await expect(client?.flush(2000)).resolves.toBe(true);
+
+    expect(itemTypes).not.toContain('event');
+  });
+
+  it('keeps the sanitized event when the log line fails', async () => {
+    const event: ErrorEvent = {
+      type: undefined,
+      exception: { values: [{ type: 'Error', value: 'defect' }] },
+    };
+    const hint = { originalException: new Error('defect') };
+    const expected = cloudAgentSentryOptions(telemetryEnv).beforeSend?.(event, hint);
+    expect(expected).not.toBeNull();
+    vi.spyOn(logger, 'withFields').mockImplementation(() => {
+      throw new Error('logger failed');
+    });
+
+    expect(cloudAgentSentryOptions(telemetryEnv).beforeSend?.(event, hint)).toEqual(expected);
+    const withIdentity = cloudAgentSentryOptions(telemetryEnv, 'worker', {}, () => ({}));
+    await expect(Promise.resolve(withIdentity.beforeSend?.(event, hint))).resolves.toEqual(
+      expected
+    );
+  });
+
+  it('resolves beforeSend to null when the sanitize step throws', async () => {
+    const event: ErrorEvent = {
+      type: undefined,
+      exception: { values: [{ type: 'Error', value: 'private-value' }] },
+    };
+    const hint = { originalException: new Error('defect') };
+
+    const withIdentity = cloudAgentSentryOptions(telemetryEnv, 'session', {}, throwingIdentity);
+    await expect(Promise.resolve(withIdentity.beforeSend?.(event, hint))).resolves.toBeNull();
+
+    const unreadable: ErrorEvent = {
+      type: undefined,
+      get exception(): ErrorEvent['exception'] {
+        throw new Error('unreadable exception');
+      },
+    };
+    expect(cloudAgentSentryOptions(telemetryEnv).beforeSend?.(unreadable, hint)).toBeNull();
+    expect(SENTRY_ERROR_OPTIONS.beforeSend(unreadable)).toBeNull();
+  });
+
+  // Reproducing the sampled trace through `withSentry` under the Node test runner
+  // sent no transaction even before the sampler, so this pins the options: the
+  // sampler outranks an incoming decision.
+  it('samples no trace even when an incoming trace header asks for sampling', () => {
+    const options = cloudAgentSentryOptions(telemetryEnv);
+    expect(
+      options.tracesSampler?.({
+        name: 'send message',
+        attributes: {},
+        parentSampled: true,
+        inheritOrSampleWith: () => 1,
+      } as Parameters<NonNullable<Sentry.CloudflareOptions['tracesSampler']>>[0])
+    ).toBe(0);
+  });
+
+  it.each([
+    ['Network connection lost.', 0],
+    ['Internal defect', 1],
+  ] as const)(
+    'sends %j through the handled and unhandled capture paths only for a server fault',
+    async (message, expectedEvents) => {
+      const { events, options } = memoryOptions();
+      const error = new Error(message);
+      const worker = Sentry.withSentry((_env: Env) => options, {
+        async fetch(_request: Request, _env: Env, _ctx: ExecutionContext) {
+          captureCloudAgentException(error, { operation: 'http' });
+          throw error;
+        },
+      });
+      const { ctx, pending } = executionContext();
+      await expect(
+        worker.fetch(new Request('https://worker.example/trpc/send'), telemetryEnv as Env, ctx)
+      ).rejects.toThrow(message);
+      await Promise.all(pending);
+      expect(events).toHaveLength(expectedEvents);
+    }
+  );
+
+  it('captures handled internal failures once and excludes expected tRPC failures', async () => {
+    const { events, options } = memoryOptions();
+    const worker = Sentry.withSentry((_env: Env) => options, {
+      async fetch(_request: Request, _env: Env, _ctx: ExecutionContext) {
+        captureCloudAgentException(new TRPCError({ code: 'UNAUTHORIZED' }), {
+          operation: 'send',
+        });
+        const error = new Error('private-message');
+        const context = {
+          operation: 'send',
+          sessionId: 'workspace_one',
+          userId: 'authenticated-kilo-user',
+          orgId: 'validated-org',
+        };
+        captureCloudAgentException(error, context);
+        captureCloudAgentException(error, context);
+        return new Response('Internal error', { status: 500 });
+      },
+    });
+    const { ctx, pending } = executionContext();
+    expect(
+      (
+        await worker.fetch(
+          new Request('https://worker.example/trpc/send'),
+          telemetryEnv as Env,
+          ctx
+        )
+      ).status
+    ).toBe(500);
+    await Promise.all(pending);
+    expect(events).toHaveLength(1);
+    expect(events[0]?.user).toEqual({ id: 'authenticated-kilo-user' });
+    expect(events[0]?.tags).toMatchObject({ orgId: 'validated-org', sessionId: 'workspace_one' });
+    expect(events[0]?.contexts?.cloud_agent).toEqual({
+      component: 'worker',
+      operation: 'send',
+      sessionId: 'workspace_one',
+      errorClass: 'Error',
+    });
+  });
+
+  it('captures queue and scheduled faults without changing retries or rejection behavior', async () => {
+    const { events, options } = memoryOptions();
+    const worker = Sentry.withSentry((_env: Env) => options, {
+      async queue(_batch: MessageBatch, _env: Env, _ctx: ExecutionContext) {
+        throw new Error('Queue fault');
+      },
+      async scheduled(_controller: ScheduledController, _env: Env, _ctx: ExecutionContext) {
+        throw new Error('Scheduled fault');
+      },
+    });
+    const { ctx, pending } = executionContext();
+    await expect(
+      worker.queue({ queue: 'test', messages: [] } as unknown as MessageBatch, {} as Env, ctx)
+    ).rejects.toThrow('Queue fault');
+    await expect(
+      worker.scheduled(
+        { cron: 'test', scheduledTime: Date.now() } as ScheduledController,
+        telemetryEnv as Env,
+        ctx
+      )
+    ).rejects.toThrow('Scheduled fault');
+    await Promise.all(pending);
+    expect(events).toHaveLength(2);
+  });
+
+  it('sends class and platform facts for stackless failures without their text', async () => {
+    const { events, options } = memoryOptions();
+    const drizzle = new DrizzleQueryError(
+      'select private-column',
+      ['private-param'],
+      new DatabaseError('23505')
+    );
+    const platformError = Object.assign(new Error('Durable Object is overloaded.'), {
+      retryable: false,
+      overloaded: true,
+    });
+    // Both failures reach the capture without a stack, so the envelope has no frames.
+    drizzle.stack = undefined;
+    platformError.stack = undefined;
+    const worker = Sentry.withSentry((_env: Env) => options, {
+      async fetch(_request: Request, _env: Env, _ctx: ExecutionContext) {
+        captureCloudAgentException(drizzle, { operation: 'send' });
+        captureCloudAgentException(platformError, { operation: 'http' });
+        return new Response('ok');
+      },
+    });
+    const { ctx, pending } = executionContext();
+    expect(
+      (
+        await worker.fetch(
+          new Request('https://worker.example/trpc/send'),
+          telemetryEnv as Env,
+          ctx
+        )
+      ).status
+    ).toBe(200);
+    await Promise.all(pending);
+
+    expect(events).toHaveLength(2);
+    const pg = events.find(event => event.contexts?.cloud_agent?.sqlState === '23505');
+    expect(pg?.contexts?.cloud_agent).toMatchObject({
+      component: 'worker',
+      operation: 'send',
+      errorClass: 'DrizzleQueryError',
+      causeClasses: 'DatabaseError',
+      sqlState: '23505',
+    });
+    expect(pg?.tags).toMatchObject({ sqlState: '23505' });
+    expect(pg?.fingerprint).toEqual(['pg', '23505', 'send']);
+    expect(pg?.exception?.values?.[0]?.stacktrace?.frames ?? []).toEqual([]);
+
+    const platform = events.find(event => event.contexts?.cloud_agent?.cfKind === 'overloaded');
+    expect(platform?.contexts?.cloud_agent).toMatchObject({
+      component: 'worker',
+      operation: 'http',
+      errorClass: 'Error',
+      cfKind: 'overloaded',
+      retryable: false,
+      overloaded: true,
+    });
+    expect(platform?.fingerprint).toEqual(['cf', 'overloaded', 'http']);
+    expect(platform?.exception?.values?.[0]?.stacktrace?.frames ?? []).toEqual([]);
+    expect(JSON.stringify(events)).not.toContain('private-');
+  });
+
+  it('keeps the event when an unreadable cause meets the log-tag capture scope', async () => {
+    const events: ErrorEvent[] = [];
+    const transport = vi.fn(async (_input: string, init: RequestInit) => {
+      if (typeof init.body !== 'string') throw new Error('Expected a serialized Sentry envelope');
+      const lines = init.body.split('\n');
+      for (let index = 1; index < lines.length; index += 2) {
+        const header = JSON.parse(lines[index]) as { type: string };
+        if (header.type === 'event') events.push(JSON.parse(lines[index + 1]) as ErrorEvent);
+      }
+      return new Response('', { status: 200 });
+    });
+    vi.stubGlobal('fetch', transport);
+    const unreadableCause = new TypeError('private-request-failure');
+    Object.defineProperty(unreadableCause, 'cause', {
+      get(): never {
+        throw new Error('private-cause-failure');
+      },
+    });
+    const worker = instrumentCloudAgentWorker({
+      async fetch(_request: Request, _env: Env, _ctx: ExecutionContext) {
+        withLogTags({ source: 'fetch' }, () => {
+          logger.setTags({
+            sessionId: 'workspace_cause',
+            orgId: '(personal)',
+            userId: 'user-cause',
+          });
+          captureCloudAgentException(unreadableCause, { operation: 'http' });
+          captureCloudAgentException(new TypeError('private-benign-failure'), {
+            operation: 'send',
+          });
+        });
+        return new Response('Internal error', { status: 500 });
+      },
+      async queue() {},
+      async scheduled() {},
+    });
+    const { ctx, pending } = executionContext();
+    const response = await worker.fetch(
+      new Request('https://worker.example/trpc/send'),
+      telemetryEnv as Env,
+      ctx
+    );
+    expect(response.status).toBe(500);
+    await response.text();
+    await Promise.all(pending);
+
+    expect(events).toHaveLength(2);
+    const benign = events.find(event => event.contexts?.cloud_agent?.operation === 'send');
+    expect(benign?.contexts?.cloud_agent).toMatchObject({
+      component: 'worker',
+      operation: 'send',
+      sessionId: 'workspace_cause',
+      errorClass: 'TypeError',
+    });
+    expect(benign?.user).toEqual({ id: 'user-cause' });
+    const unreadable = events.find(event => event.contexts?.cloud_agent?.operation === 'http');
+    expect(unreadable?.contexts?.cloud_agent).toEqual({
+      component: 'worker',
+      operation: 'http',
+      errorClass: 'TypeError',
+    });
+    expect(JSON.stringify(events)).not.toContain('private-');
+  });
+});
+
+describe('Cloud Agent Durable Object instrumentation', () => {
+  class ProbeDurableObject {
+    readonly ctx: unknown;
+    readonly env: unknown;
+
+    constructor(ctx: unknown, env: unknown) {
+      this.ctx = ctx;
+      this.env = env;
+    }
+
+    readValue(): number {
+      return 42;
+    }
+  }
+
+  function fakeInstrument(
+    _options: unknown,
+    DurableObjectClass: new (ctx: unknown, env: unknown) => object
+  ) {
+    return class extends DurableObjectClass {};
+  }
+
+  function installInstrumentMock() {
+    sentryInstrumentMock.instrument.mockClear();
+    sentryInstrumentMock.instrument.mockImplementation(fakeInstrument);
+  }
+
+  type OptionsCallback = (env: Env) => Sentry.CloudflareOptions;
+
+  it('instruments a Durable Object class once and reuses shared client options', () => {
+    installInstrumentMock();
+    invalidateDurableObjectSentryOptionsCache();
+    const Instrumented = instrumentCloudAgentDurableObject(
+      ProbeDurableObject as never,
+      'session'
+    ) as unknown as new (ctx: DurableObjectState, env: Env) => ProbeDurableObject;
+    const ctx = { id: { name: 'workspace_once' } } as DurableObjectState;
+    const env = telemetryEnv as Env;
+    const first = new Instrumented(ctx, env);
+    const second = new Instrumented(ctx, env);
+    expect(first).toBeInstanceOf(ProbeDurableObject);
+    expect(second).toBeInstanceOf(ProbeDurableObject);
+    expect(sentryInstrumentMock.instrument).toHaveBeenCalledTimes(1);
+    const optionsCallback = sentryInstrumentMock.instrument.mock.calls[0]?.[0] as OptionsCallback;
+    const firstOptions = optionsCallback(env);
+    const secondOptions = optionsCallback(env);
+    expect(secondOptions).toBe(firstOptions);
+    expect(firstOptions.cacheClient).not.toBe(false);
+  });
+
+  it('walks and wraps a fresh prototype once across Durable Object instances', () => {
+    installInstrumentMock();
+    class FreshDurableObject extends ProbeDurableObject {
+      count(): number {
+        return 1;
+      }
+    }
+    const getOwnPropertyNames = vi.spyOn(Object, 'getOwnPropertyNames');
+    const Instrumented = instrumentCloudAgentDurableObject(
+      FreshDurableObject as never,
+      'session'
+    ) as unknown as new (ctx: DurableObjectState, env: Env) => FreshDurableObject;
+    const ctx = { id: { name: 'workspace_walk' } } as DurableObjectState;
+    const env = telemetryEnv as Env;
+    new Instrumented(ctx, env);
+    getOwnPropertyNames.mockClear();
+    new Instrumented(ctx, env);
+    const prototypeCalls = getOwnPropertyNames.mock.calls.filter(
+      ([value]) => value === FreshDurableObject.prototype
+    );
+    expect(prototypeCalls).toHaveLength(0);
+  });
+
+  it('isolates shared options by active Durable Object instance and component', async () => {
+    installInstrumentMock();
+    class ContextProbeDurableObject extends ProbeDurableObject {
+      async observe(
+        options: Sentry.CloudflareOptions,
+        error: Error,
+        waitFor?: Promise<void>
+      ): Promise<ErrorEvent | null> {
+        if (waitFor) await waitFor;
+        const event = await options.beforeSend?.(
+          {
+            type: undefined,
+            exception: { values: [{ type: 'Error', value: 'private-value' }] },
+          },
+          { originalException: error }
+        );
+        return event ?? null;
+      }
+    }
+    const SessionProbe = instrumentCloudAgentDurableObject(
+      ContextProbeDurableObject as never,
+      'session'
+    ) as unknown as new (ctx: DurableObjectState, env: Env) => ContextProbeDurableObject;
+    const SandboxProbe = instrumentCloudAgentDurableObject(
+      ContextProbeDurableObject as never,
+      'sandbox-control'
+    ) as unknown as new (ctx: DurableObjectState, env: Env) => ContextProbeDurableObject;
+    const env = telemetryEnv as Env;
+    const session = new SessionProbe(
+      { id: { name: 'private-owner:workspace_one' } } as DurableObjectState,
+      env
+    );
+    const sandbox = new SandboxProbe({ id: { name: 'sandbox_one' } } as DurableObjectState, env);
+    const optionsCallback = sentryInstrumentMock.instrument.mock.calls[0]?.[0] as OptionsCallback;
+    const options = optionsCallback(env);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    const sessionCall = session.observe(options, new Error('session failure'), gate);
+    const sandboxCall = sandbox.observe(options, new Error('sandbox failure'), gate);
+    release();
+    const [sessionEvent, sandboxEvent] = await Promise.all([sessionCall, sandboxCall]);
+    expect(sessionEvent).not.toBeNull();
+    expect(sandboxEvent).not.toBeNull();
+    expect(sessionEvent?.contexts?.cloud_agent).toMatchObject({
+      component: 'session',
+      sessionId: 'workspace_one',
+    });
+    expect(sandboxEvent?.contexts?.cloud_agent).toMatchObject({
+      component: 'sandbox-control',
+      sandboxId: 'sandbox_one',
+    });
+  });
+
+  it('propagates Durable Object context during construction', async () => {
+    installInstrumentMock();
+    let constructionEvent: Promise<ErrorEvent | null> | undefined;
+    class ConstructorProbeDurableObject extends ProbeDurableObject {
+      constructor(ctx: DurableObjectState, env: Env) {
+        super(ctx, env);
+        const optionsCallback = sentryInstrumentMock.instrument.mock
+          .calls[0]?.[0] as OptionsCallback;
+        const options = optionsCallback(env);
+        constructionEvent = Promise.resolve(
+          options.beforeSend?.(
+            {
+              type: undefined,
+              exception: { values: [{ type: 'Error', value: 'private-value' }] },
+            },
+            { originalException: new Error('constructor failure') }
+          ) ?? null
+        );
+      }
+    }
+    const Instrumented = instrumentCloudAgentDurableObject(
+      ConstructorProbeDurableObject as never,
+      'sandbox-control'
+    ) as unknown as new (ctx: DurableObjectState, env: Env) => ConstructorProbeDurableObject;
+    new Instrumented(
+      { id: { name: 'sandbox_constructor' } } as DurableObjectState,
+      telemetryEnv as Env
+    );
+    const event = await constructionEvent;
+    expect(event?.contexts?.cloud_agent).toMatchObject({
+      component: 'sandbox-control',
+      sandboxId: 'sandbox_constructor',
+    });
+  });
+
+  it('reads the active Durable Object context through shared Worker options', async () => {
+    installInstrumentMock();
+    const workerOptions = cloudAgentSentryOptions(telemetryEnv);
+    class SharedWorkerOptionsProbe extends ProbeDurableObject {
+      async observe(options: Sentry.CloudflareOptions): Promise<ErrorEvent | null> {
+        const event = await options.beforeSend?.(
+          {
+            type: undefined,
+            exception: { values: [{ type: 'Error', value: 'private-value' }] },
+          },
+          { originalException: new Error('session failure') }
+        );
+        return event ?? null;
+      }
+    }
+    const Instrumented = instrumentCloudAgentDurableObject(
+      SharedWorkerOptionsProbe as never,
+      'session'
+    ) as unknown as new (ctx: DurableObjectState, env: Env) => SharedWorkerOptionsProbe;
+    const session = new Instrumented(
+      { id: { name: 'private-owner:workspace_shared' } } as DurableObjectState,
+      telemetryEnv as Env
+    );
+    const event = await session.observe(workerOptions);
+    expect(event?.contexts?.cloud_agent).toMatchObject({
+      component: 'session',
+      sessionId: 'workspace_shared',
+    });
+  });
+
+  it('reads the active Worker context through shared Durable Object options', async () => {
+    installInstrumentMock();
+    invalidateDurableObjectSentryOptionsCache();
+    class SharedDurableObjectOptionsProbe extends ProbeDurableObject {}
+    const Instrumented = instrumentCloudAgentDurableObject(
+      SharedDurableObjectOptionsProbe as never,
+      'session'
+    ) as unknown as new (ctx: DurableObjectState, env: Env) => SharedDurableObjectOptionsProbe;
+    new Instrumented(
+      { id: { name: 'workspace_worker' } } as DurableObjectState,
+      telemetryEnv as Env
+    );
+    const optionsCallback = sentryInstrumentMock.instrument.mock.calls[0]?.[0] as OptionsCallback;
+    const durableObjectOptions = optionsCallback(telemetryEnv as Env);
+    let workerEvent: ErrorEvent | null | undefined;
+    const worker = instrumentCloudAgentWorker({
+      async fetch(_request: Request, _env: Env, _ctx: ExecutionContext) {
+        workerEvent = await durableObjectOptions.beforeSend?.(
+          {
+            type: undefined,
+            contexts: { cloud_agent: { component: 'session', sessionId: 'private-stale' } },
+            exception: { values: [{ type: 'Error', value: 'private-value' }] },
+          },
+          { originalException: new Error('worker failure') }
+        );
+        return new Response('ok');
+      },
+      async queue() {},
+      async scheduled() {},
+    });
+    const { ctx, pending } = executionContext();
+    await worker.fetch(new Request('https://worker.example/shared'), telemetryEnv as Env, ctx);
+    await Promise.all(pending);
+    expect(workerEvent?.contexts?.cloud_agent).toMatchObject({ component: 'worker' });
+  });
+
+  it('caches Durable Object Sentry options with expiry, bounds, and invalidation', () => {
+    installInstrumentMock();
+    invalidateDurableObjectSentryOptionsCache();
+    class OptionsCacheProbeDurableObject extends ProbeDurableObject {}
+    const Instrumented = instrumentCloudAgentDurableObject(
+      OptionsCacheProbeDurableObject as never,
+      'session'
+    ) as unknown as new (ctx: DurableObjectState, env: Env) => OptionsCacheProbeDurableObject;
+    const ctx = { id: { name: 'workspace_cache' } } as DurableObjectState;
+    new Instrumented(ctx, telemetryEnv as Env);
+    const optionsCallback = sentryInstrumentMock.instrument.mock.calls[0]?.[0] as OptionsCallback;
+    const env = telemetryEnv as Env;
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000);
+    try {
+      const first = optionsCallback(env);
+      expect(optionsCallback({ ...env })).toBe(first);
+      invalidateDurableObjectSentryOptionsCache();
+      const afterInvalidation = optionsCallback(env);
+      expect(afterInvalidation).not.toBe(first);
+      now.mockReturnValue(1_000 + 60_001);
+      const afterExpiry = optionsCallback(env);
+      expect(afterExpiry).not.toBe(afterInvalidation);
+      invalidateDurableObjectSentryOptionsCache();
+      const fixedNow = 200_000;
+      now.mockReturnValue(fixedNow);
+      const oldest = optionsCallback({ ...env, CF_VERSION_METADATA: { id: 'release-0' } });
+      for (let index = 1; index < 17; index += 1) {
+        optionsCallback({ ...env, CF_VERSION_METADATA: { id: `release-${index}` } });
+      }
+      expect(optionsCallback({ ...env, CF_VERSION_METADATA: { id: 'release-0' } })).not.toBe(
+        oldest
+      );
+    } finally {
+      now.mockRestore();
+      invalidateDurableObjectSentryOptionsCache();
+    }
+  });
+
+  it('caches parsed Sentry configuration with expiry, bounds, and invalidation', () => {
+    invalidateSentryConfigCache();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000);
+    try {
+      const first = getSentryConfig(telemetryEnv);
+      expect(getSentryConfig({ ...telemetryEnv })).toBe(first);
+      invalidateSentryConfigCache();
+      const afterInvalidation = getSentryConfig(telemetryEnv);
+      expect(afterInvalidation).not.toBe(first);
+      now.mockReturnValue(1_000 + 60_001);
+      const afterExpiry = getSentryConfig(telemetryEnv);
+      expect(afterExpiry).not.toBe(afterInvalidation);
+      for (let index = 0; index < 64; index += 1) {
+        getSentryConfig({
+          CLOUD_AGENT_SENTRY_DSN: telemetryEnv.CLOUD_AGENT_SENTRY_DSN,
+          CLOUD_AGENT_SENTRY_ENVIRONMENT: `env-${index}`,
+        });
+      }
+      expect(getSentryConfig(telemetryEnv)).not.toBe(afterExpiry);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('parses a repeated Sentry configuration only once', () => {
+    invalidateSentryConfigCache();
+    const OriginalURL = URL;
+    let parses = 0;
+    vi.stubGlobal(
+      'URL',
+      new Proxy(OriginalURL, {
+        construct(target, args) {
+          parses += 1;
+          return Reflect.construct(target, args);
+        },
+      })
+    );
+    try {
+      const first = getSentryConfig(telemetryEnv);
+      for (let index = 0; index < 10; index += 1) {
+        expect(getSentryConfig({ ...telemetryEnv })).toBe(first);
+      }
+      expect(parses).toBe(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});

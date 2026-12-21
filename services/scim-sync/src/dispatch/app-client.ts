@@ -2,6 +2,8 @@ import type { z } from 'zod';
 
 import { DirectorySyncConflictBodySchema, isTerminalConflictCode } from '@kilocode/scim-contracts';
 
+import type { WebInternalCredential } from '@kilocode/worker-utils/web-internal-credential';
+
 import { REQUEST_TIMEOUT_MS } from '../util/constants';
 
 /**
@@ -46,26 +48,13 @@ const APPLIED: AttemptOutcome = { class: 'applied', status: null, code: null, re
 export type AppCallContext = {
   /** `BACKEND_API_URL`. */
   origin: string;
-  /** `INTERNAL_API_SECRET`, sent as `x-internal-api-key`. */
-  apiKey: string;
   /**
-   * Vercel's automation bypass for the origin, sent as
-   * `x-vercel-protection-bypass` when set.
-   *
-   * Staging needs it and production does not: `staging-app.kilo.ai` has
-   * Deployment Protection enabled, so Vercel's edge answers every request
-   * with its own 401 — `{"error":{"message":"Protected deployment"}}` and a
-   * redirect to Vercel SSO — before Next.js runs, and no
-   * `x-internal-api-key` can clear that. `app.kilo.ai` is unprotected and
-   * answers the app's own `{"error":"Unauthorized"}`, so it needs nothing.
-   *
-   * Optional, and absent means the header is omitted rather than sent empty:
-   * production binds no such secret, and an empty value would be a rejected
-   * bypass rather than no bypass. Mirrors
-   * `packages/worker-utils/src/usage-writer-client.ts`, which reaches the
-   * same origin from `usage-ingest` for the same reason.
+   * The credential header for one call (`webInternalCredential`): in
+   * production and the local stack an STS `web:scim.sync` bearer, elsewhere the
+   * `INTERNAL_API_SECRET` as `x-internal-api-key`. Resolved per call, so a
+   * drain that outlives one token presents a fresh one.
    */
-  protectionBypass?: string;
+  credential: () => Promise<WebInternalCredential>;
 };
 
 type CallInit = {
@@ -127,17 +116,26 @@ export async function callApp(ctx: AppCallContext, init: CallInit): Promise<Atte
 
   const url = `${ctx.origin}${init.path}`;
 
+  // No credential is an operator problem (STS down or refusing, a wrong
+  // switch value, a missing secret), never a property of the event: hold the
+  // cursor and retry, without spending a request. A rejected secret read
+  // propagates to the poll, as it did when the poll read the secret itself.
+  const credential = await ctx.credential();
+  if (credential.kind === 'unavailable') {
+    return {
+      class: 'unavailable',
+      status: null,
+      code: null,
+      reason: `${init.method} ${init.path} has no app credential: ${credential.reason}`,
+    };
+  }
+
   let response: Response;
   try {
     response = await fetch(url, {
       method: init.method,
       headers: {
-        'x-internal-api-key': ctx.apiKey,
-        // Only when configured: an empty value is a *rejected* bypass rather
-        // than no bypass, and the unprotected origin needs none.
-        ...(ctx.protectionBypass === undefined || ctx.protectionBypass === ''
-          ? {}
-          : { 'x-vercel-protection-bypass': ctx.protectionBypass }),
+        [credential.header]: credential.value,
         ...(init.body === undefined ? {} : { 'content-type': 'application/json' }),
       },
       ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
@@ -145,8 +143,8 @@ export async function callApp(ctx: AppCallContext, init: CallInit): Promise<Atte
       // Never follow a redirect. `x-internal-api-key` is a custom header, so
       // it is *not* stripped when a redirect crosses origins: a 3xx from
       // `BACKEND_API_URL` or an intermediary in front of it would hand the
-      // shared internal secret to whatever origin the `Location` names, and
-      // the body that origin returned would then be parsed as the route's
+      // credential to whatever origin the `Location` names, and the body that
+      // origin returned would then be parsed as the route's
       // response. `'manual'` rather than `'error'` so the status is a value
       // here and the classification below can name it.
       redirect: 'manual',

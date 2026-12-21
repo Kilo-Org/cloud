@@ -1,6 +1,7 @@
 import 'server-only';
 
-import { KiloPassCadence, KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
+import type { KiloPassCadence, KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
+import { parseKiloPassCadence, parseKiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { getKiloPassPriceMetadataForId } from '@kilocode/web-shared/lib/kilo-pass/stripe-price-ids.server';
 import type Stripe from 'stripe';
 
@@ -20,20 +21,6 @@ export type KiloPassPriceMetadata = {
 export type KiloPassPriceMetadataWithPriceId = KiloPassPriceMetadata & {
   priceId: string;
 };
-
-function parseKiloPassTier(value: string | null | undefined): KiloPassTier | null {
-  if (!value) return null;
-  if (value === 'tier_19') return KiloPassTier.Tier19;
-  if (value === 'tier_49') return KiloPassTier.Tier49;
-  if (value === 'tier_199') return KiloPassTier.Tier199;
-  return null;
-}
-
-function parseKiloPassCadence(value: string | null | undefined): KiloPassCadence | null {
-  if (value === KiloPassCadence.Monthly) return KiloPassCadence.Monthly;
-  if (value === KiloPassCadence.Yearly) return KiloPassCadence.Yearly;
-  return null;
-}
 
 type InvoiceLinePriceCandidate = {
   tier: KiloPassTier;

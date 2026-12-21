@@ -1,0 +1,151 @@
+import { describe, expect, it } from 'vitest';
+import {
+  mintFeedRpcProof,
+  mintFeedRpcProofV2,
+  readFeedRpcSecretKeys,
+  verifyFeedRpcProof,
+  type FeedRpcTarget,
+} from './feed-rpc-auth';
+
+const CURRENT = '0123456789abcdef0123456789abcdef';
+const PREVIOUS = 'fedcba9876543210fedcba9876543210';
+const NOW = 7 * 30_000 + 29_999;
+const SIGNER_KEYS: FeedRpcTarget = {
+  entrypoint: 'SignerKeys',
+  method: 'jwks',
+  environment: 'development',
+  caller: 'uts-feed-local',
+};
+const HEAD: FeedRpcTarget = { ...SIGNER_KEYS, entrypoint: 'FeedReads', method: 'head' };
+const VECTOR = 'FIfiovfjNWM94GyHU6jHFOMZn3LXCGOSavg6sPHAC80';
+
+describe('feed RPC proofs', () => {
+  it('verifies v2 only with the correct prefix, key and target', async () => {
+    const v1 = VECTOR;
+    const v2 = await mintFeedRpcProofV2(CURRENT, SIGNER_KEYS, NOW);
+    const encoder = new TextEncoder();
+    const key = await crypto.subtle.importKey(
+      'raw',
+      encoder.encode(CURRENT),
+      { name: 'HMAC', hash: 'SHA-384' },
+      false,
+      ['sign']
+    );
+    const message = encoder.encode(
+      'v2\nUtsFeedRpc\nSignerKeys\njwks\ndevelopment\nuts-feed-local\n7'
+    );
+    const mac = new Uint8Array(await crypto.subtle.sign('HMAC', key, message));
+    const tag = btoa(String.fromCharCode(...mac))
+      .replaceAll('+', '-')
+      .replaceAll('/', '_');
+    expect(v2).toBe(`v2.${tag}`);
+    expect(await verifyFeedRpcProof([PREVIOUS, CURRENT], SIGNER_KEYS, v2, NOW)).toBe(true);
+    expect(await verifyFeedRpcProof([PREVIOUS], SIGNER_KEYS, v2, NOW)).toBe(false);
+    expect(await verifyFeedRpcProof([CURRENT], HEAD, v2, NOW)).toBe(false);
+    for (const proof of [
+      v1.slice(1),
+      `v2.${v1}`,
+      v2.slice(3),
+      v2.slice(0, -1),
+      `v1.${v2.slice(3)}`,
+    ]) {
+      expect(await verifyFeedRpcProof([CURRENT], SIGNER_KEYS, proof, NOW)).toBe(false);
+    }
+  });
+
+  it('emits v2 HMAC-SHA-384 by default and still verifies canonical v1 HMAC-SHA256', async () => {
+    const minted = await mintFeedRpcProof(CURRENT, SIGNER_KEYS, NOW);
+    expect(minted).toBe(await mintFeedRpcProofV2(CURRENT, SIGNER_KEYS, NOW));
+    expect(await verifyFeedRpcProof([CURRENT], SIGNER_KEYS, minted, NOW)).toBe(true);
+    expect(await verifyFeedRpcProof([CURRENT], SIGNER_KEYS, VECTOR, NOW)).toBe(true);
+  });
+
+  it.each([-2, -1, 0, 1, 2])('checks proofs %i buckets from the verifier clock', async offset => {
+    expect(await verifyFeedRpcProof([CURRENT], SIGNER_KEYS, VECTOR, NOW + offset * 30_000)).toBe(
+      Math.abs(offset) <= 1
+    );
+  });
+
+  const otherTargets: FeedRpcTarget[] = [
+    { ...HEAD, method: 'list' },
+    SIGNER_KEYS,
+    { ...HEAD, entrypoint: 'WidgetGrantReads', method: 'status' },
+    { ...HEAD, environment: 'production' },
+    { ...HEAD, caller: 'uts-feed' },
+  ];
+  it.each(otherTargets)(
+    'rejects a head proof for $entrypoint.$method ($environment, $caller)',
+    async target => {
+      const proof = await mintFeedRpcProof(CURRENT, HEAD, NOW);
+      expect(await verifyFeedRpcProof([CURRENT], target, proof, NOW)).toBe(false);
+    }
+  );
+
+  it('accepts a rotating previous key and refuses it after removal', async () => {
+    const proof = await mintFeedRpcProof(PREVIOUS, SIGNER_KEYS, NOW);
+    expect(await verifyFeedRpcProof([CURRENT, PREVIOUS], SIGNER_KEYS, proof, NOW)).toBe(true);
+    expect(await verifyFeedRpcProof([CURRENT], SIGNER_KEYS, proof, NOW)).toBe(false);
+  });
+
+  it('refuses malformed, noncanonical and incorrect proofs', async () => {
+    const invalid = [
+      undefined,
+      null,
+      {},
+      42,
+      '',
+      `${VECTOR}=`,
+      `${VECTOR.slice(0, -1)}1`,
+      `A${VECTOR.slice(1)}`,
+    ];
+    for (const proof of invalid) {
+      expect(await verifyFeedRpcProof([CURRENT], SIGNER_KEYS, proof, NOW)).toBe(false);
+    }
+  });
+
+  it.each(['', ' '.repeat(32), 'a'.repeat(31), 'b'.repeat(513), `${CURRENT} key`])(
+    'rejects a malformed key rather than signing or verifying with it',
+    async key => {
+      await expect(mintFeedRpcProof(key, SIGNER_KEYS, NOW)).rejects.toThrow();
+      expect(await verifyFeedRpcProof([CURRENT, key], SIGNER_KEYS, VECTOR, NOW)).toBe(false);
+    }
+  );
+
+  it('refuses proofs when no verification key was provided', async () => {
+    expect(await verifyFeedRpcProof([], SIGNER_KEYS, VECTOR, NOW)).toBe(false);
+  });
+});
+
+describe('readFeedRpcSecretKeys', () => {
+  it('distinguishes absence, a previous-only rotation and trimmed current/previous keys', async () => {
+    expect(readFeedRpcSecretKeys({})).toEqual({ status: 'absent' });
+    expect(readFeedRpcSecretKeys({ UTS_FEED_RPC_HMAC_KEY_PREVIOUS: PREVIOUS })).toEqual({
+      status: 'configured',
+      keys: [PREVIOUS],
+    });
+    expect(
+      readFeedRpcSecretKeys({
+        UTS_FEED_RPC_HMAC_KEY: ` ${CURRENT}\n`,
+        UTS_FEED_RPC_HMAC_KEY_PREVIOUS: PREVIOUS,
+      })
+    ).toEqual({ status: 'configured', keys: [CURRENT, PREVIOUS] });
+    expect(await mintFeedRpcProof(` ${CURRENT}\n`, SIGNER_KEYS, NOW)).toBe(
+      await mintFeedRpcProofV2(CURRENT, SIGNER_KEYS, NOW)
+    );
+  });
+
+  it('fails closed if either explicitly configured key is malformed', () => {
+    expect(
+      readFeedRpcSecretKeys({
+        UTS_FEED_RPC_HMAC_KEY: '  ',
+        UTS_FEED_RPC_HMAC_KEY_PREVIOUS: PREVIOUS,
+      })
+    ).toEqual({ status: 'misconfigured', name: 'UTS_FEED_RPC_HMAC_KEY', length: 0 });
+    expect(
+      readFeedRpcSecretKeys({
+        UTS_FEED_RPC_HMAC_KEY: CURRENT,
+        UTS_FEED_RPC_HMAC_KEY_PREVIOUS: '  short  ',
+      })
+    ).toEqual({ status: 'misconfigured', name: 'UTS_FEED_RPC_HMAC_KEY_PREVIOUS', length: 5 });
+  });
+});

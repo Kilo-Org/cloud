@@ -1,8 +1,9 @@
 import 'server-only';
 
-import { Octokit } from '@octokit/rest';
+import type { Octokit } from '@octokit/rest';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
+import type { GitHubEgressFetch } from '@kilocode/github-egress-client';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { user_github_app_tokens, type PlatformIntegration } from '@kilocode/db/schema';
 import { isExpiredProvidedToken } from '@kilocode/db/github-identity';
@@ -11,6 +12,8 @@ import {
   type CollaboratorPermission,
   type GitHubAppType,
 } from '@/lib/integrations/platforms/github/adapter';
+import { gitHubEgressFetchForInstallation } from '@/lib/integrations/platforms/github/egress';
+import { createGitHubOctokit } from '@/lib/integrations/platforms/github/octokit';
 import { lastLinkedPage } from '@/lib/integrations/platforms/github/link-header';
 import {
   getGitHubUserAccessToken,
@@ -512,7 +515,12 @@ export type FixReviewSelectionDeps = {
     appType: GitHubAppType,
     expectedIntegrationId: string
   ) => Promise<{ token: string }>;
-  createCommentClient: (token: string, target: FixReviewTarget) => FixReviewCommentClient;
+  getEgressFetch: (installationId: string) => Promise<GitHubEgressFetch | null>;
+  createCommentClient: (
+    token: string,
+    target: FixReviewTarget,
+    egress: GitHubEgressFetch | null
+  ) => FixReviewCommentClient;
 };
 
 /**
@@ -548,9 +556,10 @@ const defaultDeps: FixReviewSelectionDeps = {
   getInitiatorIdentity: getFixReviewInitiatorIdentity,
   getUserAccessToken: getGitHubUserAccessToken,
   generateInstallationToken: generateGitHubInstallationToken,
-  createCommentClient: (token, target) =>
+  getEgressFetch: gitHubEgressFetchForInstallation,
+  createCommentClient: (token, target, egress) =>
     createFixReviewCommentClient(
-      new Octokit({ auth: token, userAgent: 'kilo-fix-review' }),
+      createGitHubOctokit({ auth: token, userAgent: 'kilo-fix-review', egress }),
       target
     ),
 };
@@ -602,8 +611,9 @@ async function resolveCommentClient(input: {
       appType,
       integration.id
     );
+    const egress = await input.deps.getEgressFetch(integration.platform_installation_id);
     return {
-      client: input.deps.createCommentClient(token, target),
+      client: input.deps.createCommentClient(token, target, egress),
       initiator,
     };
   }
@@ -615,7 +625,7 @@ async function resolveCommentClient(input: {
     throw new FixReviewCredentialUnavailableError();
   }
   return {
-    client: input.deps.createCommentClient(credential.credential.token, target),
+    client: input.deps.createCommentClient(credential.credential.token, target, null),
     userCredential: credential.credential,
     initiator,
   };

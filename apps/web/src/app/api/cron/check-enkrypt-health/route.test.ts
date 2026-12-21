@@ -1,13 +1,3 @@
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  get CRON_SECRET() {
-    return mockCronSecret;
-  },
-  get ENKRYPT_SYNC_ENABLED() {
-    return mockEnabled;
-  },
-  ENKRYPT_API_KEY: 'test-key',
-}));
-
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   db: {
     select: jest.fn(() => ({ from: jest.fn(() => ({ where: mockRead })) })),
@@ -45,8 +35,6 @@ import { sendAdminSlackNotification } from '@kilocode/web-shared/lib/slack/admin
 import vercelConfig from '../../../../../vercel.json';
 import { GET, maxDuration } from './route';
 
-let mockCronSecret: string | undefined = 'cron-secret';
-let mockEnabled = true;
 const mockRead = jest.fn<Promise<unknown[]>, []>();
 const mockHealth = jest.mocked(getEnkryptSyncHealth);
 const sensitive = 'sensitive-header-body-SQL-parameters';
@@ -117,9 +105,12 @@ describe('GET /api/cron/check-enkrypt-health', () => {
         jest.requireActual<typeof EnkryptStatus>('@/lib/model-stats/enkrypt-status')
           .getEnkryptSyncHealth
       );
-    mockCronSecret = 'cron-secret';
-    mockEnabled = true;
-    jest.replaceProperty(process, 'env', { NODE_ENV: 'test', VERCEL_ENV: 'production' });
+    jest.replaceProperty(process, 'env', {
+      NODE_ENV: 'test',
+      VERCEL_ENV: 'production',
+      CRON_SECRET: 'cron-secret',
+      ENKRYPT_API_KEY: 'test-key',
+    });
     jest.useFakeTimers().setSystemTime(new Date(now));
   });
 
@@ -156,22 +147,11 @@ describe('GET /api/cron/check-enkrypt-health', () => {
   });
 
   it.each([undefined, ''])('rejects an unconfigured secret %p', async secret => {
-    mockCronSecret = secret;
+    if (secret === undefined) delete process.env.CRON_SECRET;
+    else process.env.CRON_SECRET = secret;
     expect((await GET(request(`Bearer ${secret}`))).status).toBe(401);
     expect(mockHealth).not.toHaveBeenCalled();
     expect(createScheduledJobRun).not.toHaveBeenCalled();
-  });
-
-  it('returns disabled without reading state', async () => {
-    mockEnabled = false;
-    const response = await GET(request());
-    expect(response.status).toBe(200);
-    expect(response.headers.get('Cache-Control')).toBe('no-store');
-    expect(await response.json()).toEqual({ ...unavailable, status: 'disabled', reason: null });
-    expect(db.select).not.toHaveBeenCalled();
-    expect(emitScheduledJobEvent).toHaveBeenCalledWith(
-      expect.objectContaining({ outcome: 'succeeded', status: 'disabled', skipped: true })
-    );
   });
 
   it('reports a zero-change successful check as healthy using only explicit primary fields', async () => {
@@ -325,15 +305,9 @@ describe('GET /api/cron/check-enkrypt-health', () => {
   });
 
   it('leaves monitoring external while preserving daily 04:00 UTC ingestion and six-hour catalog sync', () => {
-    expect(vercelConfig.crons.filter(cron => cron.path.includes('enkrypt'))).toEqual([
-      { path: '/api/cron/sync-enkrypt', schedule: '0 4 * * *' },
-    ]);
     expect(
       Object.values(vercelConfig.schedules).filter(schedule => schedule.path.includes('enkrypt'))
-    ).toEqual([]);
-    expect(vercelConfig.crons.filter(cron => cron.path === '/api/cron/sync-model-stats')).toEqual(
-      []
-    );
+    ).toEqual([{ schedule: '0 4 * * *', path: '/api/cron/sync-enkrypt', requestMethod: 'GET' }]);
     expect(vercelConfig.schedules['sync-model-stats']).toEqual({
       schedule: '0 */6 * * *',
       path: '/api/cron/sync-model-stats',

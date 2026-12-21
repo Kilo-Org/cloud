@@ -3,6 +3,7 @@ import type {
   OpenRouterPlugin,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
+import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 
 // Plugins OpenRouter does not bill separately. Every other plugin id, including
 // ids added later, is removed.
@@ -15,10 +16,6 @@ const FREE_PDF_PARSER_PLUGIN = {
   pdf: { engine: 'cloudflare-ai' },
 } satisfies OpenRouterPlugin;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 function isFreePlugin(plugin: unknown): plugin is OpenRouterPlugin {
   return isRecord(plugin) && typeof plugin.id === 'string' && FREE_PLUGIN_IDS.has(plugin.id);
 }
@@ -28,6 +25,23 @@ function getServerToolType(tool: unknown): string | null {
     return null;
   }
   return tool.type === 'function' || tool.type === 'custom' ? null : tool.type;
+}
+
+// An array is used as is and a single value is wrapped, so the predicate and the mutator always
+// inspect the same list.
+function toPluginArray(value: unknown): unknown[] {
+  return value === undefined || value === null ? [] : Array.isArray(value) ? value : [value];
+}
+
+/** Whether the request asks for a plugin or server tool that a gateway bills separately. */
+export function requestsPaidServerFeatures(request: GatewayRequest): boolean {
+  // The request body is unvalidated client JSON, so its declared types are not trusted here.
+  const body: { tools?: unknown; plugins?: unknown } = request.body;
+  const plugins = toPluginArray(body.plugins);
+  return (
+    plugins.some(plugin => !isFreePlugin(plugin)) ||
+    (Array.isArray(body.tools) && body.tools.some(tool => getServerToolType(tool) !== null))
+  );
 }
 
 /**
@@ -47,15 +61,10 @@ export function removePaidServerFeatures(
   // The request body is unvalidated client JSON, so its declared types are not trusted here.
   const body: { tools?: unknown; tool_choice?: unknown } = requestToMutate.body;
   const { tools, tool_choice } = body;
-  const plugins: unknown = requestToMutate.body.plugins;
-
-  const requestedPlugins: unknown[] =
-    plugins === undefined || plugins === null ? [] : Array.isArray(plugins) ? plugins : [plugins];
-  const removedPlugins = requestedPlugins.filter(plugin => !isFreePlugin(plugin));
-  const keptPlugins: OpenRouterPlugin[] = [
-    ...requestedPlugins.filter(isFreePlugin),
-    ...(provider.type === 'openrouter' ? [FREE_PDF_PARSER_PLUGIN] : []),
-  ];
+  const requestedPlugins = toPluginArray(requestToMutate.body.plugins);
+  const keptPlugins = requestedPlugins.filter(isFreePlugin);
+  const removedPluginCount = requestedPlugins.length - keptPlugins.length;
+  if (provider.type === 'openrouter') keptPlugins.push(FREE_PDF_PARSER_PLUGIN);
   if (keptPlugins.length > 0) {
     requestToMutate.body.plugins = keptPlugins;
   } else {
@@ -81,7 +90,7 @@ export function removePaidServerFeatures(
     }
   }
 
-  if (removedPlugins.length === 0 && removedToolTypes.length === 0) {
+  if (removedPluginCount === 0 && removedToolTypes.length === 0) {
     return;
   }
   console.warn(
@@ -90,8 +99,8 @@ export function removePaidServerFeatures(
       userId,
       model: requestedModel,
       requestKind: requestToMutate.kind,
-      removedPlugins,
-      removedToolTypes,
+      removedPluginCount,
+      removedToolCount: removedToolTypes.length,
     }
   );
 }

@@ -1,4 +1,3 @@
-import { byocVercelOwnerFields, VERCEL_BYOC_REQUIRED_MESSAGE } from '../byoc/vercel-owner.js';
 /**
  * Worker-side projections from the public grouped create/send inputs onto the
  * control-plane V2 Durable Object RPCs.
@@ -10,9 +9,11 @@ import { byocVercelOwnerFields, VERCEL_BYOC_REQUIRED_MESSAGE } from '../byoc/ver
  * across call sites.
  */
 import {
+  getAwsEc2AllocationInstanceType,
   getSandboxAllocationInstance,
-  getSandboxAllocationResources,
 } from '@kilocode/worker-utils/sandbox-allocation';
+import { byocOwnerFields } from '../byoc/owner.js';
+import { AWS_EC2_INSTANCE_TYPE } from '@kilocode/worker-utils/aws-ec2';
 import type { ControlPlanePromptPayload } from '../shared/control-plane-protocol.js';
 import type { ControlPlaneSandboxSelection } from '../control-plane/session/sandbox-selection.js';
 import type {
@@ -20,14 +21,20 @@ import type {
   ExecutionTurnSubmission,
   SessionFinalization,
 } from '../execution/types.js';
-import type { SessionMetadata } from '../persistence/session-metadata.js';
+import {
+  VERCEL_RUNTIME_RETIRED_MESSAGE,
+  type SessionMetadata,
+} from '../persistence/session-metadata.js';
 import type { Env, SandboxId } from '../types.js';
 import type { SessionId } from '../types/ids.js';
 import { buildSandboxBillingInput } from '../container-usage-context.js';
 import { buildSignedPromptAttachments } from '../execution/attachment-prompt-parts.js';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { dispatchedKilocodeModelId } from '../persistence/model-utils.js';
 import { CODE_REVIEW_CONTAINERS_INSTANCE } from '../sandbox-containers/instance-size.js';
 import { createMessageId } from './message-id.js';
+import { isMappedAgentMode } from '../shared/agent-modes.js';
+import { logger } from '../logger.js';
 import {
   buildSessionMetadataFromRegistration,
   type GroupedRegisterSessionInput,
@@ -64,6 +71,8 @@ export class ControlPlaneMessageInputError extends Error {
  */
 export async function buildControlPlaneMessagePayload(input: {
   env: Env;
+  /** The invocation's context, for a secret read's bundle revalidation. */
+  ctx?: SecretsExecutionContext;
   userId: string;
   sessionId: SessionId;
   metadata: SessionMetadata;
@@ -78,6 +87,7 @@ export async function buildControlPlaneMessagePayload(input: {
     input.turn.type === 'prompt'
       ? await buildSignedPromptAttachments({
           env: input.env,
+          ctx: input.ctx,
           userId: input.userId,
           sessionId: input.sessionId,
           attachments: input.turn.attachments,
@@ -90,6 +100,13 @@ export async function buildControlPlaneMessagePayload(input: {
   if (mode === undefined || (input.turn.type === 'prompt' && model === undefined)) {
     throw new ControlPlaneMessageInputError('Session is missing a valid agent selection');
   }
+  // `custom` mode runs the session's own appended system prompt, so it is only
+  // valid on a session created in it: that create is what proved the prompt
+  // exists, and a message cannot add one. Repeating the stored mode is the
+  // normal case — a client that resumes the session sends the mode it stored.
+  if (mode === 'custom' && input.metadata.agent?.mode !== 'custom') {
+    throw new ControlPlaneMessageInputError('Custom mode requires a system prompt on the session');
+  }
   // Variants are model-specific. Only inherit the stored variant when the turn
   // keeps the stored model; an override that switches models must not pair the
   // new model with a variant meant for the old one.
@@ -99,11 +116,22 @@ export async function buildControlPlaneMessagePayload(input: {
       dispatchedKilocodeModelId(input.metadata.agent?.model);
   const variant =
     input.agentOverride?.variant ?? (keepsStoredModel ? input.metadata.agent?.variant : undefined);
+  // The automatic git defaults are recorded at creation and apply to every
+  // later turn of that session. A turn that names a value still wins, so a
+  // client can opt out of auto-commit for one message.
+  const storedFinalization = input.metadata.finalization;
+  const finalization = {
+    autoCommit: input.finalization?.autoCommit ?? storedFinalization?.autoCommit,
+    condenseOnComplete: input.finalization?.condenseOnComplete,
+  };
   return buildControlPlanePromptPayload({
     messageId,
     turn: input.turn,
     attachments,
-    finalization: input.finalization,
+    finalization:
+      finalization.autoCommit === undefined && finalization.condenseOnComplete === undefined
+        ? undefined
+        : finalization,
     agent: {
       mode,
       ...(model === undefined ? {} : { model }),
@@ -138,6 +166,17 @@ export function buildControlPlanePromptPayload(input: {
           arguments: input.turn.arguments,
         };
   const dispatchedModel = dispatchedKilocodeModelId(input.agent.model);
+  // Keep the mode the caller selected. The v2 harness maps the agent-less
+  // `custom` mode to Code; a v1 session still receives the original slug, where
+  // a repository agent named `custom` can run.
+  if (isMappedAgentMode(input.agent.mode)) {
+    logger
+      .withFields({
+        logTag: 'cloud_agent_mode_mapped',
+        mode: input.agent.mode,
+      })
+      .info('Cloud Agent custom mode selected');
+  }
   return {
     messageId: input.messageId,
     ...(input.attachments.length > 0 ? { attachments: input.attachments } : {}),
@@ -178,23 +217,10 @@ export function buildControlPlaneSandboxSelection(
   const sandboxKind = metadata.workspace?.sandboxKind;
   const binding = metadata.workspace?.sandboxProviderBinding;
   const byoc =
-    binding?.kind === 'vercel' && binding.source.kind === 'byoc'
-      ? { ...byocVercelOwnerFields(binding.source), credentialId: binding.source.credentialId }
+    binding && 'source' in binding && binding.source.kind === 'byoc'
+      ? { ...byocOwnerFields(binding.source), credentialId: binding.source.credentialId }
       : undefined;
-  if (provider === 'vercel') {
-    if (!byoc) throw new ControlPlaneRegistrationError(VERCEL_BYOC_REQUIRED_MESSAGE);
-    const resources = getSandboxAllocationResources(allocation ?? 'vercel-small');
-    return {
-      provider,
-      configuration: resources === undefined ? { provider } : { provider, resources },
-      byoc,
-      ...(sandboxKind ? { sandboxKind } : {}),
-    };
-  }
-  const billing = buildSandboxBillingInput(metadata, sandboxId);
-  const pinned = {
-    billing,
-    ...(sandboxKind ? { sandboxKind } : {}),
+  const egress = {
     ...(metadata.workspace?.egressMode === undefined
       ? {}
       : { egressMode: metadata.workspace.egressMode }),
@@ -204,6 +230,30 @@ export function buildControlPlaneSandboxSelection(
     ...(metadata.workspace?.egressAudit === undefined
       ? {}
       : { egressAudit: metadata.workspace.egressAudit }),
+  };
+  if (provider === 'vercel')
+    throw new ControlPlaneRegistrationError(VERCEL_RUNTIME_RETIRED_MESSAGE);
+  if (provider === 'aws-ec2') {
+    if (!byoc) throw new ControlPlaneRegistrationError('AWS requires a customer connection');
+    const instanceType = getAwsEc2AllocationInstanceType(allocation);
+    // The legacy size is the launch template default. Omitting it keeps a stored
+    // selection and a retry after a rolling deploy on the same registration intent.
+    return {
+      provider,
+      configuration:
+        instanceType === undefined || instanceType === AWS_EC2_INSTANCE_TYPE
+          ? { provider }
+          : { provider, instanceType },
+      byoc,
+      ...(sandboxKind ? { sandboxKind } : {}),
+      ...egress,
+    };
+  }
+  const billing = buildSandboxBillingInput(metadata, sandboxId);
+  const pinned = {
+    billing,
+    ...(sandboxKind ? { sandboxKind } : {}),
+    ...egress,
   };
   switch (provider) {
     case 'cloudflare-containers': {

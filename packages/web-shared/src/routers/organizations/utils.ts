@@ -1,27 +1,35 @@
-import type { Organization } from '@kilocode/db/schema';
-import { organization_memberships, organizations } from '@kilocode/db/schema';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import type { Organization, User } from '@kilocode/db/schema';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
+
 import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import { getOrganizationById } from '@kilocode/web-shared/lib/organizations/organizations';
-import { supportStepUpPort } from '@kilocode/web-shared/lib/admin/support-step-up';
+import { requireSupportWriteUseStepUp } from '@kilocode/web-shared/lib/admin/support-step-up';
 import {
   ORGANIZATION_BILLING_ROLES,
   ORGANIZATION_MANAGE_ROLES,
-  ORGANIZATION_PARENT_ACCESS_ROLES,
+  ORGANIZATION_ROLE_PRIORITY,
 } from '@kilocode/app-shared/organizations';
-import { baseProcedure } from '@kilocode/web-shared/lib/trpc/init';
+import { baseProcedure, requireStaffAuthority } from '@kilocode/web-shared/lib/trpc/init';
+
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
+import type {
+  StaffAdmission,
+  StaffAuthorization,
+} from '@kilocode/web-shared/lib/admin/admin-guard';
+import type { StepUpRequirementPayload } from '@kilocode/web-shared/lib/admin/privileged-access';
+import { requireStaffAuthorityForRequest } from '@kilocode/web-shared/lib/user/server';
+import type { FailureResult } from '@kilocode/web-shared/lib/maybe-result';
+import type { AdminNetworkDenialReason } from '@kilocode/web-shared/lib/admin/admin-network';
+import type { NextResponse } from 'next/server';
 import {
-  elevateViaKiloAdmin,
   organizationTarget,
-  organizationsTarget,
   recordKiloAdminElevation,
   type KiloAdminElevationReason,
 } from '@kilocode/web-shared/lib/admin/admin-access-log';
+
+import { runOrganizationMutationAudit } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import {
   findSupportAllowEntry,
-  isSupportAccessEnabled,
   supportStandInRole,
   type OrganizationAccess,
   type SupportDecision,
@@ -36,116 +44,64 @@ import {
   latestSupportGrantStatus,
   organizationState,
   recordSupportWriteUse,
+  type SupportResolution,
 } from '@kilocode/web-shared/lib/admin/support-access-resolver';
 import { TRPCError } from '@trpc/server';
-import { and, eq, inArray, isNull, type SQL } from 'drizzle-orm';
-import { alias, type AnyPgColumn, type SelectedFields } from 'drizzle-orm/pg-core';
-import * as z from 'zod';
-import { activeOrganizationJoinCondition } from '@kilocode/worker-utils/organization-membership';
-import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
+import { inArray } from 'drizzle-orm';
 
-const parentOrganizations = alias(organizations, 'parent_organizations');
+import * as z from 'zod';
+import {
+  callerRoleFields,
+  loadEffectiveMembershipRows,
+  loadEffectiveMembershipRowsWithOrganization,
+  selectCallerRoleRows,
+  type CallerRoleRow,
+} from '@kilocode/web-shared/lib/organizations/effective-membership';
+import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
+import {
+  assertOrganizationSso,
+  resolveEffectiveOrganizationSsoPolicies,
+  type EffectiveOrganizationSsoPolicy,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  admitsSsoPolicy,
+  browserSsoProof,
+  interactiveSsoProof,
+  type SsoProof,
+} from '@kilocode/app-shared/organizations/sso-policy';
+
 const warnSupportLookupFailure = sentryLogger('support_access_lookup', 'error');
 
 export const OrganizationIdInputSchema = z.object({
-  organizationId: z.uuid(),
+  organizationId: z.uuid().toLowerCase(),
 });
 
-/** Matches the caller's organizations by id, used by {@link selectCallerRoleRows}. */
-type OrganizationIdFilter = (column: AnyPgColumn) => SQL;
-
-const callerRoleFields = {
-  role: organization_memberships.role,
-  organizationId: organizations.id,
-} as const;
-
-const callerRoleWithOrganizationFields = {
-  ...callerRoleFields,
-  organization: organizations,
-} as const;
-
-type CallerRoleRow = {
-  role: OrganizationRole;
-  organizationId: Organization['id'];
-};
-
-type CallerRoleRowWithOrganization = CallerRoleRow & { organization: Organization };
-
-/**
- * The caller's membership roles in the organizations matched by
- * `organizationFilter`: a direct membership in a live organization, plus the
- * roles inherited from a live parent organization. The membership,
- * live-organization and inheritable-role rules live only here, so the role
- * check and the organization fetch cannot drift.
- *
- * The selection is a compile-time argument: Drizzle cannot build its query
- * types from a generic selection, so the overloads declare the projection and
- * the implementation takes the selection loosely. The organization overload
- * comes first because a wider object is assignable to the narrower one.
- */
-async function selectCallerRoleRows(
-  kiloUserId: string,
-  organizationFilter: OrganizationIdFilter,
-  fields: typeof callerRoleWithOrganizationFields
-): Promise<CallerRoleRowWithOrganization[]>;
-async function selectCallerRoleRows(
-  kiloUserId: string,
-  organizationFilter: OrganizationIdFilter,
-  fields: typeof callerRoleFields
-): Promise<CallerRoleRow[]>;
-async function selectCallerRoleRows(
-  kiloUserId: string,
-  organizationFilter: OrganizationIdFilter,
-  fields: SelectedFields
-): Promise<unknown[]> {
-  const [directRows, inheritedRows] = await Promise.all([
-    db
-      .select(fields)
-      .from(organization_memberships)
-      .innerJoin(
-        organizations,
-        activeOrganizationJoinCondition(organization_memberships.organization_id)
-      )
-      .where(
-        and(
-          eq(organization_memberships.kilo_user_id, kiloUserId),
-          organizationFilter(organization_memberships.organization_id)
-        )
-      ),
-    db
-      .select(fields)
-      .from(organizations)
-      .innerJoin(
-        parentOrganizations,
-        and(
-          eq(parentOrganizations.id, organizations.parent_organization_id),
-          isNull(parentOrganizations.deleted_at)
-        )
-      )
-      .innerJoin(
-        organization_memberships,
-        and(
-          eq(organization_memberships.organization_id, organizations.parent_organization_id),
-          eq(organization_memberships.kilo_user_id, kiloUserId),
-          inArray(organization_memberships.role, ORGANIZATION_PARENT_ACCESS_ROLES)
-        )
-      )
-      .where(and(organizationFilter(organizations.id), isNull(organizations.deleted_at))),
-  ]);
-
-  return [...directRows, ...inheritedRows];
+/** The allowed-roles default: an absent or empty filter means the full priority order. */
+function defaultedAllowedRoles(roles?: readonly OrganizationRole[]): readonly OrganizationRole[] {
+  return roles && roles.length > 0 ? roles : ORGANIZATION_ROLE_PRIORITY;
 }
 
-const rolePriority = ['owner', 'admin', 'billing_manager', 'member'] satisfies OrganizationRole[];
+/**
+ * The one highest-role rule: the first role in ORGANIZATION_ROLE_PRIORITY that
+ * the caller holds and the caller's allowed-role filter permits.
+ */
+function highestOrganizationRole(
+  roles: readonly OrganizationRole[],
+  allowedRoles?: readonly OrganizationRole[]
+): OrganizationRole | null {
+  const allowed = defaultedAllowedRoles(allowedRoles);
+  return (
+    ORGANIZATION_ROLE_PRIORITY.find(role => allowed.includes(role) && roles.includes(role)) ?? null
+  );
+}
 
 export function effectiveMembershipRole(
   rows: { role: OrganizationRole }[],
-  roles?: OrganizationRole[]
+  roles?: readonly OrganizationRole[]
 ): OrganizationRole | null {
-  const allowedRoles = roles && roles.length > 0 ? roles : rolePriority;
-  return (
-    rolePriority.find(role => allowedRoles.includes(role) && rows.some(row => row.role === role)) ??
-    null
+  return highestOrganizationRole(
+    rows.map(row => row.role),
+    roles
   );
 }
 
@@ -160,7 +116,7 @@ export function settle<T>(
 
 export async function observeMembershipRole(
   loader: () => Promise<{ role: OrganizationRole }[]>,
-  roles?: OrganizationRole[]
+  roles?: readonly OrganizationRole[]
 ): Promise<{
   membershipRole: OrganizationRole | null;
   wouldPassWithoutAdmin: boolean | null;
@@ -176,64 +132,10 @@ export async function observeMembershipRole(
   }
 }
 
-async function observeBatchMembershipRoles(
-  loader: () => Promise<Map<string, OrganizationRole[]>>
-): Promise<Map<string, OrganizationRole[]> | null> {
-  try {
-    return await loader();
-  } catch {
-    return null;
-  }
-}
+/** The successful `getUserFromAuth` result a REST or server-component caller holds. */
+export type OrganizationRestAuth = Parameters<typeof requireStaffAuthorityForRequest>[0];
 
-export async function loadEffectiveMembershipRows(
-  userId: string,
-  organizationId: Organization['id']
-): Promise<CallerRoleRow[]> {
-  return selectCallerRoleRows(userId, column => eq(column, organizationId), callerRoleFields);
-}
-
-export async function loadEffectiveMembershipRowsWithOrganization(
-  userId: string,
-  organizationId: Organization['id']
-): Promise<{ role: OrganizationRole; organization: Organization }[]> {
-  const [directRows, inheritedRows] = await Promise.all([
-    db
-      .select({ role: organization_memberships.role, organization: organizations })
-      .from(organization_memberships)
-      .innerJoin(
-        organizations,
-        activeOrganizationJoinCondition(organization_memberships.organization_id)
-      )
-      .where(
-        and(
-          eq(organization_memberships.kilo_user_id, userId),
-          eq(organization_memberships.organization_id, organizationId)
-        )
-      ),
-    db
-      .select({ role: organization_memberships.role, organization: organizations })
-      .from(organizations)
-      .innerJoin(
-        parentOrganizations,
-        and(
-          eq(parentOrganizations.id, organizations.parent_organization_id),
-          isNull(parentOrganizations.deleted_at)
-        )
-      )
-      .innerJoin(
-        organization_memberships,
-        and(
-          eq(organization_memberships.organization_id, organizations.parent_organization_id),
-          eq(organization_memberships.kilo_user_id, userId),
-          inArray(organization_memberships.role, ORGANIZATION_PARENT_ACCESS_ROLES)
-        )
-      )
-      .where(and(eq(organizations.id, organizationId), isNull(organizations.deleted_at))),
-  ]);
-
-  return [...directRows, ...inheritedRows];
-}
+type CallerRoleRowWithOrganization = CallerRoleRow & { organization: Organization };
 
 export type OrganizationAccessContext = Pick<
   TRPCContext,
@@ -247,28 +149,93 @@ export type OrganizationAccessContext = Pick<
   | 'trpcPath'
   | 'trpcType'
   | 'webSessionId'
+  | 'webSessionPepper'
+  | 'adminAdmission'
+  | 'stepUpClaims'
+  | 'userBearerFamily'
+  | 'organizationId'
+  | 'signedOrganizationId'
+  | 'utsPersonalScopeOnly'
+  | 'utsInteractiveSso'
+  | 'browserSso'
+  | 'fromDb'
 > & {
   auditSurface?: 'trpc' | 'rest' | 'server-component';
   auditMethod?: string;
   delegatedWorkload?: boolean;
+  /**
+   * Set by a REST or server-component caller. Its staff branch then admits
+   * through `requireStaffAuthorityForRequest` with `headersList` and
+   * `auditMethod`, and a refusal carries the adapter's response
+   * ({@link StaffRequestRefusal}).
+   */
+  restAuth?: OrganizationRestAuth;
 };
 
+/**
+ * The organization access context of a REST handler or server component: the
+ * successful `getUserFromAuth` result plus the request's own headers and
+ * method, so a staff admission checks the network and binds its proof to this
+ * request. Never build a tRPC context for such a caller.
+ */
+export function organizationRestAccessContext(
+  auth: OrganizationRestAuth,
+  request: { headers: Headers; method?: string; surface?: 'rest' | 'server-component' }
+): OrganizationAccessContext & {
+  credential: OrganizationRestAuth['credential'];
+  headersList: Headers;
+  userBearerFamily?: 'uts';
+  organizationId?: string;
+} {
+  return {
+    user: auth.user,
+    tokenSource: auth.tokenSource,
+    internalApiUse: auth.internalApiUse,
+    credential: auth.credential,
+    webSessionId: auth.webSessionId,
+    webSessionPepper: auth.webSessionPepper,
+    ...(auth.signedOrganizationId !== undefined && {
+      signedOrganizationId: auth.signedOrganizationId,
+    }),
+    ...(auth.utsPersonalScopeOnly === true && { utsPersonalScopeOnly: true as const }),
+    ...(auth.userBearerFamily === 'uts' && {
+      userBearerFamily: 'uts' as const,
+      organizationId: auth.organizationId,
+      ...(auth.utsInteractiveSso !== undefined && {
+        utsInteractiveSso: auth.utsInteractiveSso,
+      }),
+    }),
+    ...(auth.webSessionId !== undefined &&
+      auth.userBearerFamily !== 'uts' && {
+        browserSso: {
+          ...(auth.ssoSourceOrganizationId !== undefined && {
+            ssoOrganizationId: auth.ssoSourceOrganizationId,
+          }),
+          ...(auth.browserSessionSsoOrganization !== undefined && {
+            workosOrganizationId: auth.browserSessionSsoOrganization,
+          }),
+        },
+      }),
+    headersList: request.headers,
+    restAuth: auth,
+    auditSurface: request.surface ?? 'rest',
+    auditMethod: request.method,
+    delegatedWorkload: auth.cloudAgentAuthority !== undefined,
+  };
+}
+
 export type ResolveOrganizationAccessOptions = {
-  roles?: OrganizationRole[];
+  roles?: readonly OrganizationRole[];
   /** Exact REST route pattern or inventory key. Defaults to the tRPC path. */
   supportKey?: string | null;
   supportActionId?: string | null;
   surface?: SupportSurface;
-  /** Required for a REST write; tRPC derives it from the procedure type. */
+  /** Overrides the action class derived from the procedure type or request method. */
   requiredActionClass?: SupportActionClass;
   /** Telemetry reason for the elevation event. Defaults to the tRPC reason. */
   auditReason?: KiloAdminElevationReason;
-  /** `ensureOrganizationAccessAndFetchOrg` attributes the attempt before the fetch. */
-  skipOrganizationLiveness?: boolean;
   /** Reuse a membership read the caller already performed. */
   membershipRows?: { role: OrganizationRole }[];
-  /** Reuse a liveness check the caller already performed. */
-  organizationIsLive?: boolean;
 };
 
 function supportKeyFor(
@@ -280,12 +247,96 @@ function supportKeyFor(
   return { surface, key };
 }
 
+/**
+ * The action class of the request, which is both the staff admission's class
+ * and the class a support grant must cover: a tRPC mutation, or a REST request
+ * other than GET or HEAD (or one whose method is unknown), is a write. A
+ * server-component render is a read.
+ */
 function requiredActionClassFor(
-  ctx: OrganizationAccessContext,
-  options: ResolveOrganizationAccessOptions
+  ctx: Pick<OrganizationAccessContext, 'trpcPath' | 'trpcType' | 'auditSurface' | 'auditMethod'>,
+  options: Pick<ResolveOrganizationAccessOptions, 'requiredActionClass'>
 ): SupportActionClass {
   if (options.requiredActionClass) return options.requiredActionClass;
-  return ctx.trpcType === 'mutation' ? 'support_write' : 'support_read';
+  if (ctx.trpcPath !== undefined) {
+    return ctx.trpcType === 'mutation' ? 'support_write' : 'support_read';
+  }
+  if (ctx.auditSurface === 'server-component') return 'support_read';
+  const method = ctx.auditMethod?.toUpperCase();
+  return method === 'GET' || method === 'HEAD' ? 'support_read' : 'support_write';
+}
+
+/**
+ * A refused REST or server-component staff admission, carried as the cause of
+ * the `TRPCError` the organization helpers throw. The route answers with
+ * `response` (the adapter's 401 or 403, with the step-up requirement when one
+ * applies) instead of a generic denial. `adminNetworkDenial` is set when the
+ * admin network allowlist refused the request, so a page can show that reason.
+ */
+export class StaffRequestRefusal extends Error {
+  constructor(
+    readonly response: NextResponse<FailureResult<string>>,
+    readonly stepUp: StepUpRequirementPayload | undefined,
+    readonly adminNetworkDenial?: AdminNetworkDenialReason
+  ) {
+    super('Staff admission refused');
+    this.name = 'StaffRequestRefusal';
+  }
+}
+
+/**
+ * What a staff admission hands the organization helpers. `stepUp` and
+ * `decision` are present only for a tRPC admission, whose request proof a
+ * support write then reuses instead of spending a second one.
+ */
+export type OrganizationStaffAdmission = Pick<StaffAdmission, 'user'> &
+  Partial<Pick<StaffAdmission, 'stepUp' | 'decision'>>;
+
+/**
+ * The one staff admission for acting on an organization without a qualifying
+ * membership role: primary role re-read, browser session, network, then
+ * `authorize`, then the step-up proof for the request's action class against
+ * this one organization. A write is `support_write`, whose proof is bound to
+ * this operation and organization and is spent once.
+ *
+ * `authorize` receives the primary row and runs before the proof: it holds
+ * the liveness and grant checks, so a request it refuses never prompts for or
+ * spends a proof. It runs on every call.
+ *
+ * The tRPC adapter memoizes the proof per procedure call, so a middleware and
+ * a resolver that both call this share one admission; call this rather than
+ * `requireStaffAuthority` so the memo key is identical. A REST caller sets
+ * `ctx.restAuth` and calls this at most once per request.
+ */
+export async function requireOrganizationStaffAuthority(
+  ctx: OrganizationAccessContext,
+  organizationId: Organization['id'],
+  actionClass: SupportActionClass = requiredActionClassFor(ctx, {}),
+  authorize?: StaffAuthorization
+): Promise<OrganizationStaffAdmission> {
+  const target = { kind: 'organization', id: organizationId } as const;
+  if (!ctx.restAuth) return requireStaffAuthority(ctx, { actionClass, target, authorize });
+
+  const admitted = await requireStaffAuthorityForRequest(ctx.restAuth, {
+    actionClass,
+    target,
+    authorize,
+    surface: ctx.auditSurface === 'server-component' ? 'server-component' : 'rest',
+    requestHeaders: ctx.headersList,
+    requestMethod: ctx.auditMethod,
+  });
+  if (admitted.authFailedResponse) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Admin access required',
+      cause: new StaffRequestRefusal(
+        admitted.authFailedResponse,
+        admitted.stepUp,
+        admitted.adminNetworkDenial
+      ),
+    });
+  }
+  return { user: admitted.user };
 }
 
 function supportActionIdFor(
@@ -307,7 +358,12 @@ function supportAccessReasonFor(params: {
   if (params.decision === 'deny_not_allowlisted' || params.decision === 'deny_never_list') {
     return 'support_access_not_allowlisted';
   }
-  if (params.decision === 'deny_action_class') return 'support_access_action_class';
+  // Both a too-weak grant and a grant whose role cannot stand in for the
+  // request are reported to the client as the action-class refusal; a distinct
+  // client code is deliberately not added.
+  if (params.decision === 'deny_action_class' || params.decision === 'deny_actor_permission') {
+    return 'support_access_action_class';
+  }
   return 'support_grant_required';
 }
 
@@ -337,97 +393,152 @@ function deniedAccessError(params: {
 }
 
 /**
+ * The single refusal for a caller that holds no effective membership role: a
+ * soft-deleted organization reads as missing, and a caller that is a member of
+ * a live organization gets the role-specific sentence.
+ */
+async function organizationRoleDeniedError(
+  rows: { role: OrganizationRole }[],
+  organizationId: Organization['id']
+): Promise<TRPCError> {
+  if (rows.length === 0 && (await organizationState(organizationId)) === 'deleted') {
+    return new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
+  }
+  return new TRPCError({
+    code: 'UNAUTHORIZED',
+    message:
+      rows.length > 0
+        ? 'You do not have the required organizational role to access this feature'
+        : 'You do not have access to this organization',
+  });
+}
+
+/** What {@link resolveOrganizationAccess} admitted, with the actor that holds it. */
+type ResolvedOrganizationAccess = {
+  access: OrganizationAccess;
+  /** The authenticated row for a member; the current primary row for staff. */
+  user: User;
+  /** For staff, the live row the admission read when the caller asked for it. */
+  organization: Organization | null;
+};
+
+/** The access, its actor and the live organization row. */
+export type OrganizationAccessWithOrganization = ResolvedOrganizationAccess & {
+  organization: Organization;
+};
+
+/**
  * The single support-access decision point for organization access.
  *
- * - A real membership role always passes and never queries a grant.
- * - OFF keeps today's `is_admin` -> `owner` shortcut.
- * - ON admits only `member` or an active, allowlisted `SupportContext`; admins
- *   who are real members keep their real role.
+ * - A real membership role the request allows always passes, for staff too,
+ *   and never reaches a staff check or a grant.
+ * - Every other staff path passes {@link requireOrganizationStaffAuthority}:
+ *   primary role, browser session and network first, then the liveness and
+ *   grant checks, and the step-up proof only once those approved the request.
+ * - OFF then keeps today's `is_admin` -> `owner` shortcut.
+ * - ON admits only an active, allowlisted `SupportContext`, and never over an
+ *   existing membership.
  */
 export async function resolveOrganizationAccess(
   ctx: OrganizationAccessContext,
   organizationId: Organization['id'],
   options: ResolveOrganizationAccessOptions = {}
 ): Promise<OrganizationAccess> {
+  return (await resolveAccess(ctx, organizationId, options, false)).access;
+}
+
+/**
+ * {@link resolveOrganizationAccess} plus the organization row and the actor.
+ * A member gets the organization from its own membership rows. For staff, the
+ * admission's liveness check reads the full row once, before the proof, and
+ * it is returned only after the admission succeeded.
+ */
+export async function resolveOrganizationAccessAndFetchOrg(
+  ctx: OrganizationAccessContext,
+  organizationId: Organization['id'],
+  options: Omit<ResolveOrganizationAccessOptions, 'membershipRows'> & {
+    membershipRows: CallerRoleRowWithOrganization[];
+  }
+): Promise<OrganizationAccessWithOrganization> {
+  const resolved = await resolveAccess(ctx, organizationId, options, true);
+  const { access } = resolved;
+  const organization =
+    access.kind === 'member'
+      ? options.membershipRows.find(row => row.role === access.role)?.organization
+      : resolved.organization;
+  if (!organization) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
+  }
+  return { ...resolved, organization };
+}
+
+function membershipRowsOrThrow(
+  outcome: { ok: true; value: { role: OrganizationRole }[] } | { ok: false; error: unknown },
+  ctx: OrganizationAccessContext
+): { role: OrganizationRole }[] {
+  if (outcome.ok) return outcome.value;
+  if (!ctx.user.is_admin) throw outcome.error;
+  // An unreadable membership could otherwise look like a non-member and
+  // produce a misleading grant-required denial.
+  throw supportLookupFailedError();
+}
+
+async function resolveAccess(
+  ctx: OrganizationAccessContext,
+  organizationId: Organization['id'],
+  options: ResolveOrganizationAccessOptions,
+  readOrganization: boolean
+): Promise<ResolvedOrganizationAccess> {
+  // The credential's own tenant decides before the membership read or any staff admission, so a
+  // credential bound elsewhere never reads or acts in this organization through any resolver.
+  assertSignedOrganizationTarget(ctx, organizationId);
   let rows: { role: OrganizationRole }[];
-  let membershipObserved = true;
+  let sso: { ok: true; value: void } | { ok: false; error: unknown } | null = null;
   if (options.membershipRows) {
     rows = options.membershipRows;
+  } else if (ctx.fromDb) {
+    // The local read replica answers both reads concurrently. Only a granting
+    // replica membership is trusted; an empty or failed read falls back to the
+    // primary for both the membership and the SSO policy so lag cannot deny a
+    // new member and primary membership is never paired with a replica policy.
+    const [replicaRows, replicaSso] = await Promise.all([
+      settle(loadEffectiveMembershipRows(ctx.user.id, organizationId, ctx.fromDb)),
+      settle(assertOrganizationSso(ctx, organizationId, ctx.fromDb)),
+    ]);
+    if (replicaRows.ok && effectiveMembershipRole(replicaRows.value, options.roles)) {
+      rows = replicaRows.value;
+      sso = replicaSso;
+    } else {
+      const [primaryRows, primarySso] = await Promise.all([
+        settle(loadEffectiveMembershipRows(ctx.user.id, organizationId)),
+        settle(assertOrganizationSso(ctx, organizationId)),
+      ]);
+      rows = membershipRowsOrThrow(primaryRows, ctx);
+      sso = primarySso;
+    }
   } else {
-    try {
-      rows = await loadEffectiveMembershipRows(ctx.user.id, organizationId);
-    } catch (membershipError) {
-      if (!ctx.user.is_admin) throw membershipError;
-      if (isSupportAccessEnabled()) {
-        // ON must fail closed: an unreadable membership could otherwise look
-        // like a non-member and produce a misleading grant-required denial.
-        throw supportLookupFailedError();
-      }
-      // OFF: elevation telemetry must never be the reason a request fails.
-      membershipObserved = false;
-      rows = [];
-    }
+    const [primaryRows, primarySso] = await Promise.all([
+      settle(loadEffectiveMembershipRows(ctx.user.id, organizationId)),
+      settle(assertOrganizationSso(ctx, organizationId)),
+    ]);
+    rows = membershipRowsOrThrow(primaryRows, ctx);
+    sso = primarySso;
   }
-  const enabled = isSupportAccessEnabled();
-  const isAdmin = ctx.user.is_admin;
   const role = effectiveMembershipRole(rows, options.roles);
-  if (role && (!isAdmin || enabled)) {
-    return { kind: 'member', role };
+  if (role) {
+    if (sso === null) {
+      // Caller-supplied membership rows may come from the primary (or a
+      // transaction), so read the policy from the primary too rather than
+      // pairing primary membership with a lagging replica policy.
+      await assertOrganizationSso(ctx, organizationId);
+    } else if (!sso.ok) {
+      throw sso.error;
+    }
+    return { access: { kind: 'member', role }, user: ctx.user, organization: null };
   }
 
-  if (!isAdmin) {
-    if (rows.length === 0 && (await organizationState(organizationId)) === 'deleted') {
-      throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
-    }
-    throw new TRPCError({
-      code: 'UNAUTHORIZED',
-      message:
-        rows.length > 0
-          ? 'You do not have the required organizational role to access this feature'
-          : 'You do not have access to this organization',
-    });
-  }
-
-  if (!enabled) {
-    const observation = {
-      membershipRole: membershipObserved ? effectiveMembershipRole(rows) : null,
-      wouldPassWithoutAdmin: membershipObserved ? role !== null : null,
-    };
-    if (!options.skipOrganizationLiveness) {
-      const organizationResult = settle(
-        db
-          .select({ id: organizations.id })
-          .from(organizations)
-          .where(and(eq(organizations.id, organizationId), isNull(organizations.deleted_at)))
-          .limit(1)
-      );
-      const result = await organizationResult;
-      if (!result.ok) {
-        // Parent ordering: a lookup failure is attributed before rethrowing.
-        await recordKiloAdminElevation(ctx, {
-          reason: options.auditReason ?? 'organization_access',
-          target: organizationTarget(organizationId),
-          ...observation,
-        });
-        throw result.error;
-      }
-      if (!result.value[0]) {
-        throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
-      }
-    }
-    await recordKiloAdminElevation(ctx, {
-      reason: options.auditReason ?? 'organization_access',
-      target: organizationTarget(organizationId),
-      ...observation,
-    });
-    return { kind: 'legacy_admin', role: 'owner' };
-  }
-
-  if (!options.skipOrganizationLiveness) {
-    const live = options.organizationIsLive ?? (await isLiveOrganization(organizationId));
-    if (!live) {
-      throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
-    }
+  if (!ctx.user.is_admin) {
+    throw await organizationRoleDeniedError(rows, organizationId);
   }
 
   if (rows.length > 0) {
@@ -439,87 +550,138 @@ export async function resolveOrganizationAccess(
     });
   }
 
+  const requiredActionClass = requiredActionClassFor(ctx, options);
+  const auditReason = options.auditReason ?? 'organization_access';
+  const target = organizationTarget(organizationId);
+  const observation = {
+    membershipRole: effectiveMembershipRole(rows),
+    wouldPassWithoutAdmin: false,
+  };
+
   const { surface, key } = supportKeyFor(ctx, options);
   const supportActionId = supportActionIdFor(ctx, options, key);
-  let evaluation;
-  try {
-    evaluation = await evaluateSupportAccess({
-      actorKiloUserId: ctx.user.id,
-      organizationId,
-      requiredActionClass: requiredActionClassFor(ctx, options),
-      roles: options.roles,
-      surface,
-      key,
-      supportActionId,
-    });
-  } catch {
-    throw supportLookupFailedError();
-  }
+  // The grant this request's admission approved, set by `authorize` below.
+  const approved: { resolution: SupportResolution | null } = { resolution: null };
+  // The live row `authorize` read; returned only once the admission succeeded.
+  const loaded: { organization: Organization | null } = { organization: null };
+  const isLive = async (): Promise<boolean> => {
+    if (!readOrganization) return isLiveOrganization(organizationId);
+    loaded.organization = await getOrganizationById(organizationId);
+    return loaded.organization !== null;
+  };
 
-  if (evaluation.access) {
-    if (evaluation.access.actionClass === 'support_write') {
-      const entry = key
-        ? findSupportAllowEntry({ surface, key, actionClass: 'support_write' })
-        : undefined;
-      if (entry?.stepUp === 'fresh') {
-        await supportStepUpPort.requireFresh({
-          userId: ctx.user.id,
-          action: 'support_write_use',
-          credential: ctx.credential,
-          webSessionId: ctx.webSessionId ?? null,
-          route: ctx.trpcPath ?? null,
-          method: ctx.trpcType ?? null,
-          surface,
-        });
+  const staff = await requireOrganizationStaffAuthority(
+    ctx,
+    organizationId,
+    requiredActionClass,
+    async actor => {
+      const actorCtx = { ...ctx, user: actor };
+      if (!(await isLive())) {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
       }
-      await recordSupportWriteUse({
-        grantId: evaluation.access.grantId,
-        actorKiloUserId: ctx.user.id,
-        grantOrganizationId: evaluation.access.inheritedFromOrganizationId ?? organizationId,
-        targetOrganizationId: organizationId,
-        supportActionId: evaluation.access.supportActionId,
-      });
-    }
-    await recordKiloAdminElevation(ctx, {
-      reason: options.auditReason ?? 'organization_access',
-      target: organizationTarget(organizationId),
-      membershipRole: membershipObserved ? effectiveMembershipRole(rows) : null,
-      wouldPassWithoutAdmin: membershipObserved ? role !== null : null,
-      supportDecision: evaluation.decision,
-      supportGrantId: evaluation.grantId,
-      supportActionId,
-      inventoryId: evaluation.access.inventoryId,
-      supportInheritedFromOrganizationId: evaluation.access.inheritedFromOrganizationId,
-    });
-    return evaluation.access;
-  }
+      let evaluation: SupportResolution;
+      try {
+        evaluation = await evaluateSupportAccess({
+          actorKiloUserId: actor.id,
+          organizationId,
+          requiredActionClass,
+          roles: options.roles,
+          surface,
+          key,
+          supportActionId,
+        });
+      } catch {
+        throw supportLookupFailedError();
+      }
+      if (evaluation.access) {
+        approved.resolution = evaluation;
+        return;
+      }
 
-  let grantStatus: 'expired' | 'revoked' | null = null;
-  if (evaluation.decision === 'deny_no_grant') {
-    try {
-      grantStatus = await latestSupportGrantStatus({
-        actorKiloUserId: ctx.user.id,
-        organizationId,
+      let grantStatus: 'expired' | 'revoked' | null = null;
+      if (evaluation.decision === 'deny_no_grant') {
+        try {
+          grantStatus = await latestSupportGrantStatus({
+            actorKiloUserId: actor.id,
+            organizationId,
+          });
+        } catch {
+          throw supportLookupFailedError();
+        }
+      }
+      await recordKiloAdminElevation(actorCtx, {
+        reason: auditReason,
+        target,
+        ...observation,
+        supportDecision: evaluation.decision,
+        supportGrantId: evaluation.grantId,
+        supportActionId,
+        inventoryId: null,
+        supportInheritedFromOrganizationId: evaluation.inheritedFromOrganizationId,
       });
-    } catch {
-      throw supportLookupFailedError();
+      throw deniedAccessError({
+        decision: evaluation.decision,
+        grantStatus,
+      });
+    }
+  );
+  const actorCtx = { ...ctx, user: staff.user };
+  const resolved = (access: OrganizationAccess): ResolvedOrganizationAccess => ({
+    access,
+    user: staff.user,
+    organization: loaded.organization,
+  });
+
+  const resolution = approved.resolution;
+
+  const access = resolution?.access;
+  if (!resolution || !access) {
+    throw new Error('A staff admission returned without an approved support grant');
+  }
+  if (access.actionClass === 'support_write') {
+    const entry = key
+      ? findSupportAllowEntry({ surface, key, actionClass: 'support_write' })
+      : undefined;
+    let firstUseInRequest = true;
+    if (entry?.stepUp === 'fresh') {
+      // The admission spent this write's proof and its decision covers this
+      // write, so this records the use without a second spend; it still
+      // refuses while step-up is switched off.
+      firstUseInRequest = await requireSupportWriteUseStepUp({
+        userId: staff.user.id,
+        organizationId,
+        upstreamStepUpState: staff.stepUp,
+        upstreamStepUpDecision: staff.decision ?? undefined,
+        claimStore: ctx.stepUpClaims,
+        claimKey: `${organizationId}:${surface}:${key ?? ''}`,
+        credential: ctx.credential,
+        webSessionId: ctx.webSessionId ?? null,
+        route: ctx.trpcPath ?? null,
+        method: ctx.trpcType ?? null,
+        surface,
+      });
+    }
+    if (firstUseInRequest) {
+      await recordSupportWriteUse({
+        grantId: access.grantId,
+        actorKiloUserId: staff.user.id,
+        grantOrganizationId: access.inheritedFromOrganizationId ?? organizationId,
+        targetOrganizationId: organizationId,
+        supportActionId: access.supportActionId,
+      });
     }
   }
-  await recordKiloAdminElevation(ctx, {
-    reason: options.auditReason ?? 'organization_access',
-    target: organizationTarget(organizationId),
-    membershipRole: membershipObserved ? effectiveMembershipRole(rows) : null,
-    wouldPassWithoutAdmin: membershipObserved ? role !== null : null,
-    supportDecision: evaluation.decision,
-    supportGrantId: evaluation.grantId,
+  await recordKiloAdminElevation(actorCtx, {
+    reason: auditReason,
+    target,
+    ...observation,
+    supportDecision: resolution.decision,
+    supportGrantId: resolution.grantId,
     supportActionId,
-    inventoryId: null,
-    supportInheritedFromOrganizationId: evaluation.inheritedFromOrganizationId,
+    inventoryId: access.inventoryId,
+    supportInheritedFromOrganizationId: access.inheritedFromOrganizationId,
   });
-  throw deniedAccessError({
-    decision: evaluation.decision,
-    grantStatus,
-  });
+  return resolved(access);
 }
 
 /**
@@ -529,7 +691,7 @@ export async function resolveOrganizationAccess(
  * does not resolve, audit, or deny a second time.
  */
 export function organizationAccessRole(
-  ctx: TRPCContext,
+  ctx: Pick<OrganizationAccessContext, 'trpcPath'>,
   access: OrganizationAccess
 ): OrganizationRole {
   return access.kind === 'support' ? supportRoleForCurrentSurface(ctx, access) : access.role;
@@ -537,15 +699,15 @@ export function organizationAccessRole(
 
 /**
  * Returns a role for the caller, admitting a support grant only when the exact
- * procedure is on the allowlist. Use this instead of `ensureOrganizationAccess`
- * on allowlisted reads and writes.
+ * procedure is on the allowlist.
  */
 export async function ensureOrganizationAccess(
-  ctx: TRPCContext,
+  ctx: OrganizationAccessContext,
   organizationId: Organization['id'],
-  roles?: OrganizationRole[]
+  roles?: readonly OrganizationRole[],
+  membershipRows?: { role: OrganizationRole }[]
 ): Promise<OrganizationRole> {
-  const access = await resolveOrganizationAccess(ctx, organizationId, { roles });
+  const access = await resolveOrganizationAccess(ctx, organizationId, { roles, membershipRows });
   const role = organizationAccessRole(ctx, access);
   if (roles && roles.length > 0 && !roles.includes(role)) {
     throw new TRPCError({
@@ -557,27 +719,44 @@ export async function ensureOrganizationAccess(
 }
 
 /**
+ * {@link ensureOrganizationAccess} that also returns the observed admission, so
+ * a resolver-level write can tell a real membership from a staff or support
+ * admission without a second read.
+ */
+export async function resolveOrganizationAccessWithRoles(
+  ctx: OrganizationAccessContext,
+  organizationId: Organization['id'],
+  roles: readonly OrganizationRole[]
+): Promise<OrganizationAccess> {
+  const access = await resolveOrganizationAccess(ctx, organizationId, { roles });
+  const role = organizationAccessRole(ctx, access);
+  if (!roles.includes(role)) {
+    throw new TRPCError({
+      code: 'UNAUTHORIZED',
+      message: 'You do not have the required organizational role to access this feature',
+    });
+  }
+  return access;
+}
+
+/**
  * Membership-only gate for surfaces where a support grant can never stand in
  * (the fake `is_admin: false` contexts and credential issuers).
+ *
+ * The credential's own tenant constraints decide beside this call, not inside it: a resolver that
+ * names its organization in its input checks {@link assertSignedOrganizationTarget} before this
+ * read and applies {@link assertOrganizationSso} after it, so a production call passes the request
+ * context to both. A caller with no credential keeps the plain membership gate.
  */
 export async function ensureMemberOrganizationAccess(
   user: { id: string },
   organizationId: Organization['id'],
-  roles?: OrganizationRole[]
+  roles?: readonly OrganizationRole[]
 ): Promise<OrganizationRole> {
   const rows = await loadEffectiveMembershipRows(user.id, organizationId);
   const role = effectiveMembershipRole(rows, roles);
-  if (role) return role;
-  if (rows.length === 0 && (await organizationState(organizationId)) === 'deleted') {
-    throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
-  }
-  throw new TRPCError({
-    code: 'UNAUTHORIZED',
-    message:
-      rows.length > 0
-        ? 'You do not have the required organizational role to access this feature'
-        : 'You do not have access to this organization',
-  });
+  if (!role) throw await organizationRoleDeniedError(rows, organizationId);
+  return role;
 }
 
 export async function requireLiveOrganization(organizationId: Organization['id']): Promise<void> {
@@ -594,7 +773,7 @@ export async function requireLiveOrganization(organizationId: Organization['id']
 export async function requireLiveOrganizationForPlatformAdmin(
   ctx: TRPCContext,
   organizationId: Organization['id'],
-  roles?: OrganizationRole[]
+  roles?: readonly OrganizationRole[]
 ): Promise<void> {
   await requireLiveOrganization(organizationId);
   const observation = await observeMembershipRole(
@@ -614,7 +793,10 @@ export async function requireLiveOrganizationForPlatformAdmin(
  * after the organization middleware therefore keeps least privilege: the
  * middleware may admit a read, but a later `manage` assertion still fails.
  */
-function supportRoleForCurrentSurface(ctx: TRPCContext, access: SupportContext): OrganizationRole {
+function supportRoleForCurrentSurface(
+  ctx: Pick<OrganizationAccessContext, 'trpcPath'>,
+  access: SupportContext
+): OrganizationRole {
   if (ctx.trpcPath === undefined) {
     throw new TRPCError({
       code: 'UNAUTHORIZED',
@@ -635,13 +817,6 @@ function supportRoleForCurrentSurface(ctx: TRPCContext, access: SupportContext):
   return supportStandInRole(entry);
 }
 
-/**
- * Resolves the caller's effective role for each of `organizationIds` in a fixed
- * number of queries (vs one per org). Mirrors {@link ensureOrganizationAccess}:
- * admins get 'owner' everywhere, otherwise direct memberships are unioned with
- * roles inherited from a parent org (owner/billing_manager). Orgs the caller has
- * no access to are simply absent from the returned map.
- */
 function groupRolesByOrganization(rows: CallerRoleRow[]): Map<string, OrganizationRole[]> {
   const rolesByOrg = new Map<string, OrganizationRole[]>();
   for (const row of rows) {
@@ -652,95 +827,79 @@ function groupRolesByOrganization(rows: CallerRoleRow[]): Map<string, Organizati
   return rolesByOrg;
 }
 
+/**
+ * Resolves the caller's effective role for each of `organizationIds` in a fixed
+ * number of queries instead of one per organization.
+ *
+ * A signed credential binds the whole batch, so every requested organization
+ * must equal it before any membership row is read.
+ *
+ * The role is the highest one among the caller's direct and inherited
+ * membership rows (a parent org owner, admin, or billing_manager inherits on
+ * its children; only live organizations contribute rows). Organizations
+ * without such a role are absent from the returned map.
+ *
+ * With support access OFF, a platform admin whose memberships do not give an
+ * allowed role in every requested organization passes the staff admission
+ * once for the batch (`support_read`, no single organization target), and
+ * then every live organization (not deleted) gets `owner`; the elevation is
+ * recorded once with reason `organization_access_batch`. Only queries batch
+ * organization roles: a write needs a proof bound to one organization, so a
+ * staff batch outside a query is refused.
+ *
+ * This batch path never consults a support grant. Grants are resolved per
+ * organization by {@link resolveOrganizationAccess} against the procedure
+ * allowlist, even when a procedure also accepts a batch of organizations.
+ */
 export async function getOrganizationsAccessRoles(
   ctx: TRPCContext,
-  organizationIds: Organization['id'][],
-  roles?: OrganizationRole[]
+  organizationIds: Organization['id'][]
 ): Promise<Map<string, OrganizationRole>> {
-  const uniqueIds = Array.from(new Set(organizationIds));
+  // The same organization may arrive in either UUID case; one canonical spelling keys the
+  // returned role map, so every caller that canonicalizes the id it supplied finds its role.
+  const uniqueIds = Array.from(new Set(organizationIds.map(id => id.toLowerCase())));
   const result = new Map<string, OrganizationRole>();
   if (uniqueIds.length === 0) {
     return result;
   }
-  if (isSupportAccessEnabled()) {
-    const rolesByOrg = groupRolesByOrganization(
-      await selectCallerRoleRows(
-        ctx.user.id,
-        column => inArray(column, uniqueIds),
-        callerRoleFields
-      )
-    );
-    for (const [organizationId, roles] of rolesByOrg) {
-      const best = rolePriority.find(role => roles.includes(role));
-      if (best) result.set(organizationId, best);
-    }
-    return result;
+  // The credential's own tenant decides before membership, for every
+  // organization in the batch. An unbound caller keeps its multi-org lookup.
+  for (const organizationId of uniqueIds) {
+    assertSignedOrganizationTarget(ctx, organizationId);
   }
-
-  if (ctx.user.is_admin) {
-    // Only organizations that exist and are live are elevated, matching
-    // getOrganizationById.
-    const [liveOrgRows, rolesByOrg] = await Promise.all([
-      db
-        .select({ id: organizations.id })
-        .from(organizations)
-        .where(and(inArray(organizations.id, uniqueIds), isNull(organizations.deleted_at))),
-      observeBatchMembershipRoles(async () =>
-        groupRolesByOrganization(
-          await selectCallerRoleRows(
-            ctx.user.id,
-            column => inArray(column, uniqueIds),
-            callerRoleFields
-          )
-        )
-      ),
-    ]);
-    const liveIds = liveOrgRows.map(row => row.id);
-    if (liveIds.length === 0) {
-      return result;
-    }
-    const grant = await elevateViaKiloAdmin(ctx, {
-      reason: 'organization_access_batch',
-      target: organizationsTarget(liveIds),
-      grant: 'owner',
-      membershipRole: null,
-      wouldPassWithoutAdmin:
-        rolesByOrg === null
-          ? null
-          : liveIds.every(
-              id =>
-                effectiveMembershipRole(
-                  (rolesByOrg.get(id) ?? []).map(role => ({ role })),
-                  roles
-                ) !== null
-            ),
-    });
-    for (const id of liveIds) result.set(id, grant);
-    return result;
-  }
-
   const rolesByOrg = groupRolesByOrganization(
     await selectCallerRoleRows(ctx.user.id, column => inArray(column, uniqueIds), callerRoleFields)
   );
-  for (const [organizationId, roles] of rolesByOrg) {
-    const best = rolePriority.find(role => roles.includes(role));
+  for (const [organizationId, memberRoles] of rolesByOrg) {
+    const best = highestOrganizationRole(memberRoles);
     if (best) result.set(organizationId, best);
   }
   return result;
 }
 
 /**
- * Batched variant of {@link ensureOrganizationAccess} for many orgs at once.
- * Throws unless the caller has an allowed role on *every* org in the list.
+ * Batched access check over {@link getOrganizationsAccessRoles}: throws
+ * `UNAUTHORIZED` unless every requested organization carries one of the allowed
+ * roles. It consults no support grant, as that helper documents.
  */
 export async function ensureOrganizationsAccess(
   ctx: TRPCContext,
   organizationIds: Organization['id'][],
-  roles?: OrganizationRole[]
+  roles?: readonly OrganizationRole[]
 ): Promise<void> {
-  const accessByOrg = await getOrganizationsAccessRoles(ctx, organizationIds, roles);
-  const allowedRoles = roles && roles.length > 0 ? roles : rolePriority;
-  for (const organizationId of new Set(organizationIds)) {
+  // One canonical UUID spelling drives the tenant check, the role map and the SSO policy, so the
+  // same organization arrives as one id however the caller spelled it.
+  const uniqueIds = [...new Set(organizationIds.map(id => id.toLowerCase()))];
+  // The credential's own tenant constraints decide before membership: a signed organization must
+  // be the one the batch names, and every organization in the batch answers to its live SSO
+  // policy for an interactive bearer. A non-SSO organization admits every interactive credential.
+  for (const organizationId of uniqueIds) {
+    assertSignedOrganizationTarget(ctx, organizationId);
+  }
+  const accessByOrg = await getOrganizationsAccessRoles(ctx, uniqueIds);
+
+  const allowedRoles = defaultedAllowedRoles(roles);
+  for (const organizationId of uniqueIds) {
     const role = accessByOrg.get(organizationId);
     if (!role || !allowedRoles.includes(role)) {
       throw new TRPCError({
@@ -749,141 +908,253 @@ export async function ensureOrganizationsAccess(
       });
     }
   }
+  await assertOrganizationsSso(ctx, uniqueIds);
 }
 
+/**
+ * The organization, for a caller with an allowed membership role or, for
+ * staff, once {@link resolveOrganizationAccessAndFetchOrg} admitted the staff
+ * branch; the staff row is the one the admission read.
+ */
 export async function ensureOrganizationAccessAndFetchOrg(
-  ctx: TRPCContext,
+  ctx: OrganizationAccessContext,
   organizationId: Organization['id'],
-  roles?: OrganizationRole[]
+  roles?: readonly OrganizationRole[]
 ): Promise<Organization> {
-  if (ctx.user.is_admin && !isSupportAccessEnabled()) {
-    const organizationResult = settle(
-      db
-        .select()
-        .from(organizations)
-        .where(and(eq(organizations.id, organizationId), isNull(organizations.deleted_at)))
-    );
-    const observation = await observeMembershipRole(
-      () => loadEffectiveMembershipRows(ctx.user.id, organizationId),
-      roles
-    );
-    await recordKiloAdminElevation(ctx, {
-      reason: 'organization_fetch',
-      target: organizationTarget(organizationId),
-      ...observation,
-    });
-    const rowsResult = await organizationResult;
-    if (!rowsResult.ok) throw rowsResult.error;
-    const [organization] = rowsResult.value;
-    if (!organization) {
-      throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
-    }
-    return organization;
-  }
-
   const rows = await loadEffectiveMembershipRowsWithOrganization(ctx.user.id, organizationId);
-  const role = effectiveMembershipRole(rows, roles);
-  if (role) {
-    const organization = rows.find(row => row.role === role)?.organization;
-    if (organization) return organization;
-  }
-
-  if (ctx.user.is_admin) {
-    const organization = await getOrganizationById(organizationId);
-    if (!organization) {
-      throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
-    }
-    await resolveOrganizationAccess(ctx, organizationId, {
-      roles,
-      auditReason: 'organization_fetch',
-      membershipRows: rows,
-      organizationIsLive: true,
-    });
-    return organization;
-  }
-
-  if (rows.length === 0 && (await organizationState(organizationId)) === 'deleted') {
-    throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
-  }
-  throw new TRPCError({
-    code: 'UNAUTHORIZED',
-    message:
-      rows.length > 0
-        ? 'You do not have the required organizational role to access this feature'
-        : 'You do not have access to this organization',
+  const { organization } = await resolveOrganizationAccessAndFetchOrg(ctx, organizationId, {
+    roles,
+    auditReason: 'organization_fetch',
+    membershipRows: rows,
   });
+  return organization;
 }
 
 // Custom procedure that ensures user has access to the organization (any role)
-export const organizationMemberProcedure = baseProcedure
-  .input(OrganizationIdInputSchema)
-  .use(async ({ ctx, next, input }) => {
-    try {
-      const organizationAccess = await resolveOrganizationAccess(ctx, input.organizationId);
-      if (process.env.NODE_ENV === 'development') {
-        console.log('[organizationMemberProcedure] Access granted, calling next');
-      }
-      return next({ ctx: { organizationAccess } });
-    } catch (error) {
-      if (process.env.NODE_ENV === 'development') {
-        console.error('[organizationMemberProcedure] Error in middleware', {
-          error,
-          errorMessage: error instanceof Error ? error.message : String(error),
-          errorCode: error instanceof TRPCError ? error.code : 'unknown',
-          errorStack: error instanceof Error ? error.stack : undefined,
-        });
-      }
-      throw error;
+/**
+ * A signed credential names the organization its target-bound procedure may act in. The input
+ * target must equal it before membership or trial middleware runs, so a credential bound by a
+ * legacy API token or a UTS bearer never acts in another organization. A personal credential
+ * signs none and keeps its existing behavior.
+ */
+export function assertSignedOrganizationTarget(
+  ctx: {
+    signedOrganizationId?: string;
+    utsSignedOrganizationId?: string;
+    utsPersonalScopeOnly?: true;
+  },
+  organizationId: string
+): void {
+  // A personal MCP grant consented to no organization at all: any organization
+  // target is outside its signed tenant, whether the input or a stored row named it.
+  if (ctx.utsPersonalScopeOnly === true) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+  }
+  const signed = ctx.signedOrganizationId ?? ctx.utsSignedOrganizationId;
+  // The same organization may arrive in either UUID case; canonical spelling decides.
+  if (signed !== undefined && signed.toLowerCase() !== organizationId.toLowerCase()) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+  }
+}
+
+/**
+ * The tenant rule for a procedure whose organization target is optional. A credential bound to an
+ * organization acts only in that organization, so an omitted or null target is refused: the
+ * procedure would otherwise fall through to the caller's personal namespace and read or write a
+ * personal credential the tenant scope never covers. A personal credential signs none and keeps
+ * its personal behavior. Call this before the resolver reads anything, beside
+ * {@link assertSignedOrganizationTarget}, which decides the target when it is named.
+ */
+export function assertSignedOrganizationScope(
+  ctx: {
+    signedOrganizationId?: string;
+    utsSignedOrganizationId?: string;
+    utsPersonalScopeOnly?: true;
+  },
+  organizationId: string | null | undefined
+): void {
+  if (ctx.utsPersonalScopeOnly === true) {
+    if (organizationId !== undefined && organizationId !== null) {
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'Organization does not match the credential',
+      });
     }
-  });
+    return;
+  }
+  const signed = ctx.signedOrganizationId ?? ctx.utsSignedOrganizationId;
+  if (signed === undefined) return;
+  if (organizationId === undefined || organizationId === null) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+  }
+  assertSignedOrganizationTarget(ctx, organizationId);
+}
+
+export { assertOrganizationSso };
+
+/**
+ * {@link assertOrganizationSso} for a batch: one read of every named organization's live policy
+ * instead of one read per organization, and the same admission rule per organization.
+ */
+export async function assertOrganizationsSso(
+  ctx: Pick<
+    OrganizationAccessContext,
+    'userBearerFamily' | 'utsInteractiveSso' | 'signedOrganizationId' | 'browserSso'
+  >,
+  organizationIds: readonly string[]
+): Promise<void> {
+  if (organizationIds.length === 0) return;
+  const sso = ctx.utsInteractiveSso;
+  let proof: SsoProof;
+  if (ctx.userBearerFamily === 'uts' && sso !== undefined) {
+    proof = interactiveSsoProof({
+      amr: sso.amr,
+      tokenOrganizationId: ctx.signedOrganizationId,
+      workosOrganizationId: sso.ssoOrganizationId,
+    });
+  } else {
+    // Browser credentials: one live policy read for the batch, enforced
+    // against the session's verified SSO provenance per organization.
+    if (ctx.browserSso === undefined) return;
+    proof = browserSsoProof({
+      kiloSourceOrganizationId: ctx.browserSso.ssoOrganizationId,
+      workosOrganizationId: ctx.browserSso.workosOrganizationId,
+    });
+  }
+  const canonicalIds = organizationIds.map(organizationId => organizationId.toLowerCase());
+  let policies: Map<string, EffectiveOrganizationSsoPolicy>;
+  try {
+    policies = await resolveEffectiveOrganizationSsoPolicies(canonicalIds);
+  } catch {
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Organization SSO policy is unavailable',
+    });
+  }
+  for (const organizationId of canonicalIds) {
+    const policy = policies.get(organizationId);
+    if (policy === undefined || !admitsSsoPolicy(policy, proof)) {
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'This organization requires SSO sign-in',
+      });
+    }
+  }
+}
+
+type OrganizationProcedureOptions = {
+  roles?: readonly OrganizationRole[];
+  subscriptionGuard: boolean;
+};
+
+function createOrganizationProcedure(options: OrganizationProcedureOptions) {
+  return baseProcedure
+    .input(OrganizationIdInputSchema)
+    .use(async ({ ctx, next, input, type, path }) => {
+      assertSignedOrganizationTarget(ctx, input.organizationId);
+      const organizationAccess = await resolveOrganizationAccess(
+        ctx,
+        input.organizationId,
+        options.roles === undefined ? undefined : { roles: options.roles }
+      );
+      const nextCtx: { organizationAccess: OrganizationAccess } = { organizationAccess };
+      const proceed = async () => {
+        if (options.subscriptionGuard) {
+          await requireActiveSubscriptionOrTrial(input.organizationId);
+        }
+        return next({ ctx: nextCtx });
+      };
+      const shouldAudit =
+        organizationAccess.kind !== 'member' && (options.subscriptionGuard || type === 'mutation');
+      if (!shouldAudit) {
+        return proceed();
+      }
+      return runOrganizationMutationAudit(
+        ctx,
+        { organizationId: input.organizationId, path, access: organizationAccess },
+        proceed
+      );
+    });
+}
+
+export const organizationMemberProcedure = createOrganizationProcedure({
+  subscriptionGuard: false,
+});
 
 // Member procedure that also enforces trial/subscription status on mutations
-export const organizationMemberMutationProcedure = baseProcedure
-  .input(OrganizationIdInputSchema)
-  .use(async ({ ctx, next, input }) => {
-    const organizationAccess = await resolveOrganizationAccess(ctx, input.organizationId);
-    await requireActiveSubscriptionOrTrial(input.organizationId);
-    return next({ ctx: { organizationAccess } });
-  });
+export const organizationMemberMutationProcedure = createOrganizationProcedure({
+  subscriptionGuard: true,
+});
 
 // Ensures the caller can manage the organization (owner or admin).
-export const organizationAdminProcedure = baseProcedure
-  .input(OrganizationIdInputSchema)
-  .use(async ({ ctx, next, input }) => {
-    const organizationAccess = await resolveOrganizationAccess(ctx, input.organizationId, {
-      roles: ORGANIZATION_MANAGE_ROLES,
-    });
-    return next({ ctx: { organizationAccess } });
-  });
+export const organizationAdminProcedure = createOrganizationProcedure({
+  roles: ORGANIZATION_MANAGE_ROLES,
+  subscriptionGuard: false,
+});
 
 // Owner/admin procedure that also enforces trial/subscription status on mutations
-export const organizationAdminMutationProcedure = baseProcedure
-  .input(OrganizationIdInputSchema)
-  .use(async ({ ctx, next, input }) => {
-    const organizationAccess = await resolveOrganizationAccess(ctx, input.organizationId, {
-      roles: ORGANIZATION_MANAGE_ROLES,
-    });
-    await requireActiveSubscriptionOrTrial(input.organizationId);
-    return next({ ctx: { organizationAccess } });
-  });
+export const organizationAdminMutationProcedure = createOrganizationProcedure({
+  roles: ORGANIZATION_MANAGE_ROLES,
+  subscriptionGuard: true,
+});
 
 // Custom procedure that ensures user has owner or billing_manager access to the organization
-export const organizationBillingProcedure = baseProcedure
-  .input(OrganizationIdInputSchema)
-  .use(async ({ ctx, next, input }) => {
-    const organizationAccess = await resolveOrganizationAccess(ctx, input.organizationId, {
-      roles: ORGANIZATION_BILLING_ROLES,
-    });
-    return next({ ctx: { organizationAccess } });
-  });
+export const organizationBillingProcedure = createOrganizationProcedure({
+  roles: ORGANIZATION_BILLING_ROLES,
+  subscriptionGuard: false,
+});
 
 // Owner or billing_manager procedure that also enforces trial/subscription status on mutations
-export const organizationBillingMutationProcedure = baseProcedure
+export const organizationBillingMutationProcedure = createOrganizationProcedure({
+  roles: ORGANIZATION_BILLING_ROLES,
+  subscriptionGuard: true,
+});
+
+// Membership-only procedures for payment, credential, and OAuth surfaces on the
+// support never-list (SUPPORT_NEVER_KEYS): only a real direct or inherited
+// membership passes, so neither a staff admission nor a support grant stands in.
+export const organizationMemberOnlyMutationProcedure = baseProcedure
   .input(OrganizationIdInputSchema)
   .use(async ({ ctx, next, input }) => {
-    const organizationAccess = await resolveOrganizationAccess(ctx, input.organizationId, {
-      roles: ORGANIZATION_BILLING_ROLES,
-    });
+    assertSignedOrganizationTarget(ctx, input.organizationId);
+    await ensureMemberOrganizationAccess(ctx.user, input.organizationId);
+    await assertOrganizationSso(ctx, input.organizationId);
     await requireActiveSubscriptionOrTrial(input.organizationId);
-    return next({ ctx: { organizationAccess } });
+    return next();
+  });
+
+export const organizationBillingMemberProcedure = baseProcedure
+  .input(OrganizationIdInputSchema)
+  .use(async ({ ctx, next, input }) => {
+    assertSignedOrganizationTarget(ctx, input.organizationId);
+    await ensureMemberOrganizationAccess(
+      ctx.user,
+      input.organizationId,
+      ORGANIZATION_BILLING_ROLES
+    );
+    await assertOrganizationSso(ctx, input.organizationId);
+    return next();
+  });
+
+export const organizationBillingMemberMutationProcedure = baseProcedure
+  .input(OrganizationIdInputSchema)
+  .use(async ({ ctx, next, input }) => {
+    assertSignedOrganizationTarget(ctx, input.organizationId);
+    await ensureMemberOrganizationAccess(
+      ctx.user,
+      input.organizationId,
+      ORGANIZATION_BILLING_ROLES
+    );
+    await assertOrganizationSso(ctx, input.organizationId);
+    await requireActiveSubscriptionOrTrial(input.organizationId);
+    return next();
   });

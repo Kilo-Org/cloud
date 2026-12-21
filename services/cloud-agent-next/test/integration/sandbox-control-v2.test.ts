@@ -20,10 +20,9 @@ import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { type ContainerUsageRpcMethods } from '@kilocode/container-usage';
-import type {
-  SandboxControlV2,
-  StoredProviderPin,
-} from '../../src/control-plane/sandbox/sandbox-do.js';
+import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
+import type { StoredProviderPin } from '../../src/control-plane/sandbox/provider-adapters.js';
+import { readProviderPin as readStoredProviderPin } from '../../src/control-plane/sandbox/provider-pin.js';
 import {
   allocation as allocationTable,
   routes as routesTable,
@@ -37,15 +36,9 @@ import type {
 import { ProviderCreationError } from '../../src/sandbox-control/provider.js';
 import { ContainerCapacityUnavailableError } from '../../src/container-concurrency.js';
 import { containerLimitError } from '../../src/container-limit-test-helpers.js';
-import { BILLING_HEARTBEAT_CALLBACK as VERCEL_BILLING_SETTLEMENT_CALLBACK } from '../../src/metered-billing-lifecycle.js';
 import { encodeCloudflareProviderRef } from '../../src/sandbox-control/provider-ref.js';
 import type { ContainersLaunchInput } from '../../src/sandbox-containers/SandboxContainers.js';
-import {
-  VERCEL_BILLING_SCHEDULE_KEY,
-  type BillingScheduleEntries,
-} from '../../src/sandbox-control/billing-schedule.js';
 import { CONTROL_PLANE_TIMERS } from '../../src/shared/control-plane-timers.js';
-import { RUNTIME_BASE_ABI } from '../../src/sandbox-control/runtime-release.js';
 import { logger } from '../../src/logger.js';
 import { encryptWithPublicKey } from '../../src/utils/encryption.js';
 import { FakeWrapper } from './helpers/fake-wrapper.js';
@@ -53,6 +46,24 @@ import { createFakeCredentialBroker, installFakeSandboxEnv } from './helpers/fak
 import { FakeSessionPeer, createRuntimeProxyMintingPeer } from './helpers/fake-session-peer.js';
 import { waitFor } from './wait-for.js';
 import { SandboxStatusSnapshotSchema } from '../../src/shared/sandbox-status.js';
+import {
+  readWorkspaceSnapshotAllocation,
+  writeWorkspaceSnapshotAllocation,
+} from '../../src/control-plane/sandbox/workspace-snapshot.js';
+import { initialAllocationState } from '../../src/control-plane/sandbox/allocation.js';
+import {
+  seedAllocation,
+  restart,
+  sandboxDb,
+  watchBackground,
+  alarmAt,
+  holdQueue,
+  observeAlarmWrites,
+  rearm,
+  expireAllocation,
+  setEnv,
+} from './helpers/sandbox-control.js';
+import { installFakeProvider, setTimers } from './helpers/sandbox-seams.js';
 
 const SANDBOX_ID = 'sbx__control_v2_smoke';
 const CUTOVER_SANDBOX_ID = 'sbx__control_v2_cutover';
@@ -60,33 +71,9 @@ const CUSTOM_ALLOCATION_NAME = 'usr-shared-allocation-name';
 const LEGACY_ALLOCATION_NAME = 'usr-legacy-shared-allocation';
 const MINUTE = 60 * 1000;
 const TIMERS = CONTROL_PLANE_TIMERS.sandbox;
-const VERCEL_RUNTIME_DESCRIPTOR = JSON.stringify({
-  format: 1,
-  bootstrap: 1,
-  platform: { os: 'linux', arch: 'x64', libc: 'glibc', cpu: 'baseline' },
-  abi: RUNTIME_BASE_ABI,
-  cliVersion: '7.8.1',
-  cliExecutable: 'package/bin/kilo',
-  wrapperSdkVersion: '7.8.1',
-  protocol: '1',
-  artifacts: [
-    { role: 'cli', sha256: 'a'.repeat(64), transferBytes: 1, expandedBytes: 1, fileCount: 1 },
-    { role: 'control', sha256: 'b'.repeat(64), transferBytes: 1, expandedBytes: 1, fileCount: 1 },
-  ],
-  caps: { maxTransferBytes: 100, maxExpandedBytes: 100, maxFileCount: 10 },
-  inventory: [
-    ['cli', 'package/bin/kilo', 0o755, 1, 'a'.repeat(64)],
-    ['control', 'usr/local/bin/wrapper', 0o755, 1, 'b'.repeat(64)],
-  ],
-});
-const VERCEL_RUNTIME_ENV = {
-  RUNTIME_RELEASE_DESCRIPTOR: VERCEL_RUNTIME_DESCRIPTOR,
-  RUNTIME_RELEASE_BUCKET: {
-    async head() {
-      return { size: 1 };
-    },
-  },
-};
+// Storage written by the retired Vercel billing continuation.
+const RETIRED_VERCEL_BILLING_SCHEDULE_KEY = 'vercel-billing:schedule:v1';
+const RETIRED_VERCEL_BILLING_CALLBACK = 'billingHeartbeatTick';
 
 type SandboxControlNamespace = DurableObjectNamespace<SandboxControlV2>;
 const sandboxNamespace = (env as unknown as { SANDBOX_CONTROL: SandboxControlNamespace })
@@ -102,6 +89,8 @@ type FakeProviderOptions = {
   gateCreate?: boolean;
   gateLaunch?: boolean;
   gateStop?: boolean;
+  /** Expose the connected-sandbox renewal the sandbox heartbeat prefers. */
+  connectedLease?: boolean;
 };
 
 type FakeProvider = {
@@ -114,6 +103,8 @@ type FakeProvider = {
   stopResults: StopResult[];
   leaseCalls: number[];
   leaseRefs: string[];
+  renewalCalls: number[];
+  renewalRefs: string[];
   createGates: Array<(value: { providerRef: string }) => void>;
   launchGates: Array<(error?: unknown) => void>;
   stopGates: Array<(result: StopResult) => void>;
@@ -130,6 +121,8 @@ function createFakeProvider(options: FakeProviderOptions = {}): FakeProvider {
     stopResults: [],
     leaseCalls: [],
     leaseRefs: [],
+    renewalCalls: [],
+    renewalRefs: [],
     createGates: [],
     launchGates: [],
     stopGates: [],
@@ -175,6 +168,14 @@ function createFakeProvider(options: FakeProviderOptions = {}): FakeProvider {
       provider.leaseCalls.push(ms);
       provider.leaseRefs.push(ref);
     },
+    ...(options.connectedLease
+      ? {
+          async renewConnectedLease(ref: string, ms: number) {
+            provider.renewalCalls.push(ms);
+            provider.renewalRefs.push(ref);
+          },
+        }
+      : {}),
     async applyContainedCredentials() {},
     async logs() {
       return '';
@@ -201,7 +202,32 @@ type StartOptions = {
   sandboxKind?: StoredProviderPin['sandboxKind'];
   /** Shrink sandbox timers (e.g. `providerCreateMs`) for expiry tests. */
   timers?: Partial<typeof TIMERS>;
+  /** Replaces the runtime-release reader, so a preflight failure can be driven. */
+  runtimeReleaseBucket?: { head(key: string): Promise<{ size: number } | null> };
 };
+
+/** Settles with the call's answer, or fails if the call is still waiting after a second. */
+function beforeQueue<T>(call: Promise<T>): Promise<T> {
+  return Promise.race([
+    call,
+    new Promise<never>((_resolve, reject) =>
+      setTimeout(() => reject(new Error('The call waited on the serial queue')), 1_000)
+    ),
+  ]);
+}
+
+/** The background work of each sandbox `startAllocation` started, by sandbox id. */
+const backgrounds = new Map<string, ReturnType<typeof watchBackground>>();
+
+/**
+ * Waits until the background work of a sandbox `startAllocation` started has finished. An eviction
+ * since then leaves the watcher on the old instance, so a test that evicts cannot use this.
+ */
+async function settleBackground(sandboxId = SANDBOX_ID): Promise<void> {
+  const background = backgrounds.get(sandboxId);
+  if (background === undefined) throw new Error(`No allocation started for ${sandboxId}`);
+  await background.settled();
+}
 
 /** Injects the fake adapter, then triggers `ensure` through a real DO RPC so
  * `ctx.waitUntil` effects keep a valid event context. */
@@ -213,26 +239,18 @@ async function startAllocation(
   const stub = sandboxNamespace.getByName(sandboxId);
   await runInDurableObject(stub, async (instance, state) => {
     await instance.getAllocationState();
-    if (options.provider === 'vercel') Object.assign(instance.env, VERCEL_RUNTIME_ENV);
-    if (options.meter !== undefined) await state.storage.put('control_plane_owner', 'owner-1');
-    Object.assign(instance, {
-      createProviderAdapter: () => provider.adapter,
-      provider: provider.adapter,
-      ...(options.billingAdmissionMs === undefined
-        ? {}
-        : { sandboxTimers: () => ({ ...TIMERS, billingAdmissionMs: options.billingAdmissionMs }) }),
-      ...(options.meter === undefined
-        ? {}
-        : {
-            env: {
-              ...instance.env,
-              ...(options.meter === undefined ? {} : { CONTAINER_USAGE_METER: options.meter }),
-            },
-          }),
-      ...(options.timers === undefined
-        ? {}
-        : { sandboxTimers: () => ({ ...TIMERS, ...options.timers }) }),
-    });
+    backgrounds.get(sandboxId)?.stop();
+    backgrounds.set(sandboxId, watchBackground(state));
+    if (options.runtimeReleaseBucket !== undefined)
+      setEnv(instance, { RUNTIME_RELEASE_BUCKET: options.runtimeReleaseBucket });
+    if (options.meter !== undefined) {
+      await state.storage.put('control_plane_owner', 'owner-1');
+      setEnv(instance, { CONTAINER_USAGE_METER: options.meter });
+    }
+    installFakeProvider(instance, provider.adapter);
+    if (options.billingAdmissionMs !== undefined)
+      setTimers(instance, { billingAdmissionMs: options.billingAdmissionMs });
+    if (options.timers !== undefined) setTimers(instance, options.timers);
   });
   if (options.preparingRoute !== undefined) {
     await insertPreparingRoute(stub, {
@@ -365,34 +383,31 @@ async function connectAndHello(
   return { wrapper, credential, allocationId };
 }
 
-type AllocationWriteCounter = {
-  allocationWriteCount: number;
-  writeAllocation: (state: unknown) => Promise<void>;
-};
-
 /**
- * Counts allocation-row writes (`writeAllocation`) while `action` runs. The
- * counter is installed on the live instance and read back on the same instance,
- * so it observes the writes produced by the socket turn under test.
+ * Counts SQL writes to the allocation row while `action` runs, at the storage the DO writes
+ * through, so it observes the writes produced by the socket turn under test.
  */
 async function countAllocationWrites(
   stub: DurableObjectStub<SandboxControlV2>,
   action: () => Promise<void>
 ): Promise<number> {
-  await runInDurableObject(stub, instance => {
-    const counter = instance as unknown as AllocationWriteCounter;
-    const original = counter.writeAllocation.bind(instance);
-    counter.allocationWriteCount = 0;
-    counter.writeAllocation = async state => {
-      counter.allocationWriteCount += 1;
-      await original(state);
+  let writes = 0;
+  const restore = await runInDurableObject(stub, (_instance, state) => {
+    const exec = state.storage.sql.exec;
+    state.storage.sql.exec = ((query: string, ...bindings: unknown[]) => {
+      if (/^\s*(insert into|update) "allocation"/i.test(query)) writes += 1;
+      return exec.call(state.storage.sql, query, ...bindings);
+    }) as typeof exec;
+    return () => {
+      state.storage.sql.exec = exec;
     };
   });
-  await action();
-  return runInDurableObject(
-    stub,
-    instance => (instance as unknown as AllocationWriteCounter).allocationWriteCount
-  );
+  try {
+    await action();
+  } finally {
+    await runInDurableObject(stub, () => restore());
+  }
+  return writes;
 }
 
 /**
@@ -447,76 +462,126 @@ async function captureRouteFailures<T>(
 }
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   await reset();
 });
 
 describe('SandboxControlV2 allocation lifecycle', () => {
-  it.each([
-    { stage: 'create', failure: { failFirstCreate: true } },
-    { stage: 'launch', failure: { failFirstLaunch: 'transient launch failure' } },
-  ])(
-    'refreshes the durable Vercel name after a $stage failure and retry tick',
-    async ({ failure }) => {
-      const provider = createFakeProvider(failure);
-      const stub = await startAllocation(provider, {
-        provider: 'vercel',
-        preparingRoute: 'workspace_vercel_retry',
-      });
-      await waitFor(() => expect(provider.createInputs).toHaveLength(1));
-      const first = provider.createInputs[0];
-      if (!first) throw new Error('Missing first Vercel create');
-      await waitFor(async () => {
-        const state = await readState(stub);
-        expect(state.kind).toBe('creating');
-        expect(state.allocationId).not.toBe(first.intentId);
-        expect(state.providerRef).toBeNull();
-      });
-      const waiting = await readState(stub);
-      expect(JSON.parse((await readProviderPin(stub)) ?? '{}').allocationName).toBe(
-        `sbx-${waiting.allocationId?.replaceAll('-', '')}`
-      );
+  it('retries transient provider admission on the same allocation and credential', async () => {
+    const provider = createFakeProvider();
+    let validations = 0;
+    provider.adapter.validateWrapperAdmission = async () => {
+      if (++validations === 1) throw new Error('temporary provider read failure');
+    };
+    const stub = await startAllocation(provider);
+    await awaitStarting(provider, stub);
+    const before = await readState(stub);
+    const identity = launchIdentity(provider);
+    const first = await FakeWrapper.connect({
+      sandboxId: SANDBOX_ID,
+      credential: identity.credential,
+    });
+    expect(
+      await first.hello({ wrapperId: 'wr_first', allocationId: identity.allocationId })
+    ).toBeNull();
+    expect(provider.stopCalls).toHaveLength(0);
+    expect(await readState(stub)).toMatchObject({
+      kind: 'starting',
+      allocationId: before.allocationId,
+      providerRef: before.providerRef,
+      firstConnectDeadlineAt: before.firstConnectDeadlineAt,
+    });
+    const { wrapper } = await connectAndHello(provider, stub, 'wr_reconnected');
+    expect(validations).toBe(2);
+    expect(provider.createCalls).toBe(1);
+    expect(provider.stopCalls).toHaveLength(0);
+    wrapper.close();
+  });
 
-      await setDeadline(stub, { create_deadline_at: Date.now() - 1 });
-      await runAlarm(stub);
-      await waitFor(async () => expect((await readState(stub)).kind).toBe('starting'));
-      expect(provider.createInputs).toHaveLength(2);
-      const second = provider.createInputs[1];
-      if (!second) throw new Error('Missing retried Vercel create');
-      expect(second.intentId).not.toBe(waiting.allocationId);
-      expect(second.allocationName).toBe(`sbx-${second.intentId.replaceAll('-', '')}`);
-      expect(second.allocationName).not.toBe(first.allocationName);
-      expect((await stub.status({ sessionId: 'workspace_vercel_retry' })).view.state).not.toBe(
-        'failed'
-      );
-      await evictAllDurableObjects();
-      expect(JSON.parse((await readProviderPin(stub)) ?? '{}').allocationName).toBe(
-        second.allocationName
-      );
+  it.each([
+    { code: 'invalid_configuration', reason: 'invalid_configuration' },
+    { code: 'cleanup_required', reason: 'provider_cleanup_required' },
+  ] as const)(
+    'stops a permanent provider $code before welcoming its wrapper',
+    async ({ code, reason }) => {
+      const provider = createFakeProvider();
+      provider.adapter.validateWrapperAdmission = async () => {
+        throw new ProviderCreationError(code);
+      };
+      const stub = await startAllocation(provider, { preparingRoute: 'waiting' });
+      await awaitStarting(provider, stub);
+      const identity = launchIdentity(provider);
+      const wrapper = await FakeWrapper.connect({
+        sandboxId: SANDBOX_ID,
+        credential: identity.credential,
+      });
+      expect(
+        await wrapper.hello({ wrapperId: 'wr_mismatch', allocationId: identity.allocationId })
+      ).toBeNull();
+      await waitFor(() => expect(provider.stopCalls).toHaveLength(1));
+      expect((await stub.status({ sessionId: 'waiting' })).view).toMatchObject({
+        state: 'failed',
+        reason,
+      });
+      expect(provider.createCalls).toBe(1);
     }
   );
 
-  it('uses a new durable Vercel sandbox name for each allocation', async () => {
-    const provider = createFakeProvider();
-    const stub = await startAllocation(provider, { provider: 'vercel' });
-    await awaitStarting(provider, stub);
-    const first = provider.createInputs[0];
-    if (!first) throw new Error('Missing first Vercel create');
-    await stub.reportProviderGone();
-    await waitFor(async () => expect((await readState(stub)).kind).toBe('stopped'));
-    await startAllocation(provider, { provider: 'vercel' });
-    await waitFor(() => expect(provider.createInputs).toHaveLength(2));
-    const second = provider.createInputs[1];
-    expect(second?.allocationName).not.toBe(first.allocationName);
-    const saved = JSON.parse((await readProviderPin(stub)) ?? '{}');
-    expect(saved.allocationName).toBe(second?.allocationName);
-    await evictAllDurableObjects();
-    expect(JSON.parse((await readProviderPin(stub)) ?? '{}').allocationName).toBe(
-      second?.allocationName
-    );
-  });
+  it.each(['initial', 'resumed'] as const)(
+    'fails an %s launch that requires repair without confirming its stop',
+    async phase => {
+      const provider = createFakeProvider({ gateStop: true });
+      if (phase === 'initial') {
+        provider.adapter.launch = async () => {
+          throw new ProviderCreationError('cleanup_required');
+        };
+      }
+      const stub = await startAllocation(provider, { preparingRoute: 'waiting' });
+      if (phase === 'resumed') {
+        await awaitStarting(provider, stub);
+        provider.adapter.reconcileLaunch = async () => {
+          throw new ProviderCreationError('cleanup_required');
+        };
+        await runAlarm(stub);
+      }
+      await waitFor(() => expect(provider.stopCalls).toHaveLength(1));
+      expect((await stub.status({ sessionId: 'waiting' })).view).toMatchObject({
+        state: 'failed',
+        reason: 'provider_cleanup_required',
+      });
+      expect(await readState(stub)).toMatchObject({
+        kind: 'stopping',
+        providerRef: provider.refs[0],
+      });
+      expect(provider.createCalls).toBe(1);
+    }
+  );
+
+  it.each(['provider_lifetime_exhausted', 'byoc_aws_proxy_expired'] as const)(
+    'arms a durable deadline and reports %s before cleanup',
+    async reason => {
+      const provider = createFakeProvider({ gateStop: true });
+      let deadline = Date.now() + 5_000;
+      provider.adapter.allocationDeadline = async () => ({ at: deadline, reason });
+      const stub = await startAllocation(provider, { preparingRoute: 'waiting' });
+      await awaitStarting(provider, stub);
+      const { wrapper } = await connectAndHello(provider, stub);
+      expect(await readAlarm(stub)).toBe(deadline);
+      deadline = Date.now() - 1;
+      await runAlarm(stub);
+      await waitFor(() => expect(provider.stopCalls).toHaveLength(1));
+      expect((await stub.status({ sessionId: 'waiting' })).view).toMatchObject({
+        state: 'failed',
+        reason,
+      });
+      expect(await readState(stub)).toMatchObject({ kind: 'stopping' });
+      expect(provider.createCalls).toBe(1);
+      wrapper.close();
+    }
+  );
+
   it.each([
-    { provider: 'vercel' },
     { provider: 'cloudflare-containers' },
     { provider: 'cloudflare-containers', instance: 'standard-3' },
     { provider: 'cloudflare-containers', instance: 'standard-4' },
@@ -572,7 +637,10 @@ describe('SandboxControlV2 allocation lifecycle', () => {
         ).toBeGreaterThan(active.estimatedSleepAt!)
       );
       await evictAllDurableObjects();
-      await stub.reportProviderGone();
+      // The new instance stops the sandbox through the provider, so it gets the fake one again.
+      await runInDurableObject(stub, instance => installFakeProvider(instance, provider.adapter));
+      wrapper.close();
+      await expireAllocation(stub);
       await waitFor(() =>
         expect(frames.at(-1)?.data).toMatchObject({ status: 'sleeping', estimatedSleepAt: null })
       );
@@ -598,7 +666,6 @@ describe('SandboxControlV2 allocation lifecycle', () => {
       expect(reconnectedSnapshot.runtime).toEqual(expectedRuntime);
       expect((await stub.getStatusSnapshot()).runtime).toEqual(expectedRuntime);
       reconnected.close();
-      wrapper.close();
     }
   );
 
@@ -607,12 +674,16 @@ describe('SandboxControlV2 allocation lifecycle', () => {
     await runInDurableObject(stub, async (instance, state) => {
       await instance.getAllocationState();
       await state.storage.put('control_plane_owner', 'owner-1');
-      const allocationReader = instance as unknown as {
-        readAllocation: () => Promise<unknown>;
-      };
-      const read = vi
-        .spyOn(allocationReader, 'readAllocation')
-        .mockRejectedValueOnce(new Error('Allocation unavailable'));
+      // The next read of the allocation row fails in storage.
+      const exec = state.storage.sql.exec;
+      let failed = false;
+      const read = vi.spyOn(state.storage.sql, 'exec').mockImplementation((query, ...bindings) => {
+        if (!failed && /^\s*select .* from "allocation"/i.test(query)) {
+          failed = true;
+          throw new Error('Allocation unavailable');
+        }
+        return exec.call(state.storage.sql, query, ...bindings);
+      });
       try {
         await expect(
           instance.fetch(
@@ -627,6 +698,24 @@ describe('SandboxControlV2 allocation lifecycle', () => {
         read.mockRestore();
       }
     });
+  });
+
+  it('reports a sandbox with no allocation separately from an owner mismatch', async () => {
+    const stub = sandboxNamespace.getByName('sbx__status_no_allocation');
+    const request = (ownerId: string) =>
+      new Request(
+        `https://sandbox.test/status-stream?ownerId=${ownerId}&sessionId=workspace_status`,
+        { headers: { Upgrade: 'websocket' } }
+      );
+    // Registered but never prepared: no owner is stored, so the refusal is about the
+    // missing sandbox rather than the caller's identity.
+    expect((await stub.fetch(request('owner-1'))).status).toBe(409);
+    expect(
+      await runInDurableObject(
+        stub,
+        (_instance, state) => state.getWebSockets('sandbox-status').length
+      )
+    ).toBe(0);
   });
 
   it('rejects a status subscription without the registered sandbox owner', async () => {
@@ -686,55 +775,62 @@ describe('SandboxControlV2 allocation lifecycle', () => {
     );
   });
 
-  it('fails a persisted retired Cloudflare pin after eviction without retrying or waiting for the route deadline', async () => {
-    const sandboxId = 'sbx__retired_pin_after_eviction';
-    const provider = createFakeProvider({ failFirstCreate: true });
-    const stub = await startAllocation(provider, {
-      sandboxId,
-      provider: 'cloudflare',
-    });
-    await waitFor(async () => expect((await readState(stub)).kind).toBe('stopped'));
-    expect(JSON.parse((await readProviderPin(stub)) ?? '{}').provider).toBe('cloudflare');
+  it.each([
+    ['Cloudflare', 'cloudflare'],
+    ['Vercel', 'vercel'],
+  ] as const)(
+    'fails a persisted retired %s pin after eviction without retrying or waiting for the route deadline',
+    async (label, retiredProvider) => {
+      const sandboxId = `sbx__retired_pin_after_eviction_${retiredProvider}`;
+      const provider = createFakeProvider({ failFirstCreate: true });
+      const stub = await startAllocation(provider, {
+        sandboxId,
+        provider: retiredProvider,
+      });
+      await waitFor(async () => expect((await readState(stub)).kind).toBe('stopped'));
+      expect(JSON.parse((await readProviderPin(stub)) ?? '{}').provider).toBe(retiredProvider);
 
-    await evictAllDurableObjects();
+      await evictAllDurableObjects();
 
-    const sessionId = 'workspace_retired_pin';
-    await insertPreparingRoute(stub, {
-      sessionId,
-      attemptDeadlineAt: Date.now() + MINUTE,
-    });
-    const directPrepare = {
-      spec: {
+      const sessionId = `workspace_retired_pin_${retiredProvider}`;
+      await insertPreparingRoute(stub, {
         sessionId,
-        kiloSessionId: `kilo-${sessionId}`,
-        directory: `/workspace/${sessionId}`,
-        attemptId: `${sessionId}-a1`,
-      },
-      credentials: {
-        userId: 'owner-1',
-        kiloSessionId: `kilo-${sessionId}`,
-        kiloToken: RUNTIME_AUTHORIZED_KILO_TOKEN,
-      },
-    };
-    expect(await stub.prepare(directPrepare)).toMatchObject({ state: 'preparing' });
+        attemptDeadlineAt: Date.now() + MINUTE,
+      });
+      const directPrepare = {
+        spec: {
+          sessionId,
+          kiloSessionId: `kilo-${sessionId}`,
+          directory: `/workspace/${sessionId}`,
+          attemptId: `${sessionId}-a1`,
+        },
+        credentials: {
+          userId: 'owner-1',
+          kiloSessionId: `kilo-${sessionId}`,
+          kiloToken: RUNTIME_AUTHORIZED_KILO_TOKEN,
+        },
+      };
+      expect(await stub.prepare(directPrepare)).toMatchObject({ state: 'preparing' });
 
-    await waitFor(async () =>
-      expect((await stub.status({ sessionId })).view).toMatchObject({
-        state: 'failed',
-        reason: 'invalid_configuration',
-      })
-    );
-    const stopped = await readState(stub);
-    expect(stopped.kind).toBe('stopped');
-    expect(stopped.allocationId).toBeNull();
-    expect(await readAlarm(stub)).toBeNull();
-    expect(JSON.parse((await readProviderPin(stub)) ?? '{}').provider).toBe('cloudflare');
-    expect(await stub.getProviderRuntime()).toEqual({
-      provider: 'cloudflare',
-      allocationName: sandboxId,
-    });
-    expect((await stub.getStatusSnapshot()).provider).toBe('Cloudflare');
-  });
+      await waitFor(async () =>
+        expect((await stub.status({ sessionId })).view).toMatchObject({
+          state: 'failed',
+          reason: 'invalid_configuration',
+        })
+      );
+      const stopped = await readState(stub);
+      expect(stopped.kind).toBe('stopped');
+      expect(stopped.allocationId).toBeNull();
+      expect(await readAlarm(stub)).toBeNull();
+      expect(JSON.parse((await readProviderPin(stub)) ?? '{}').provider).toBe(retiredProvider);
+      expect(stopped.provider).toBe(retiredProvider);
+      // Vercel named each allocation uniquely; Cloudflare reused the sandbox id.
+      expect(JSON.parse((await readProviderPin(stub)) ?? '{}').allocationName).toEqual(
+        retiredProvider === 'cloudflare' ? sandboxId : expect.stringMatching(/^sbx-[0-9a-f]{32}$/)
+      );
+      expect((await stub.getStatusSnapshot()).provider).toBe(label);
+    }
+  );
 
   it('fails a container limit denial from the sandbox start without retrying the create', async () => {
     const provider = createFakeProvider({ gateLaunch: true });
@@ -782,31 +878,30 @@ describe('SandboxControlV2 allocation lifecycle', () => {
       provider.createCalls += 1;
       throw new ProviderCreationError('meter_unavailable');
     };
-    const stub = await startAllocation(provider, {
-      provider: 'cloudflare-containers',
-      configuration: { provider: 'cloudflare-containers', instance: 'standard-4' },
-      preparingRoute: 'waiting',
-    });
-    await waitFor(() => expect(provider.createCalls).toBe(1));
-    await waitFor(async () => {
-      await runInDurableObject(stub, instance => {
-        expect((instance as unknown as { createInFlight: boolean }).createInFlight).toBe(false);
-      });
-    });
     let releasePreflight: () => void = () => {};
+    let holdPreflight = false;
     let enteredPreflight = false;
     const preflight = new Promise<void>(resolve => {
       releasePreflight = resolve;
     });
-    await runInDurableObject(stub, instance => {
-      Object.assign(instance, {
-        wrapperLaunchEnv: async () => {
-          enteredPreflight = true;
-          await preflight;
-          return {};
+    const stub = await startAllocation(provider, {
+      provider: 'cloudflare-containers',
+      configuration: { provider: 'cloudflare-containers', instance: 'standard-4' },
+      preparingRoute: 'waiting',
+      // The retry's runtime preflight waits here until the test releases it.
+      runtimeReleaseBucket: {
+        async head() {
+          if (holdPreflight) {
+            enteredPreflight = true;
+            await preflight;
+          }
+          return { size: 1 };
         },
-      });
+      },
     });
+    await waitFor(() => expect(provider.createCalls).toBe(1));
+    await settleBackground();
+    holdPreflight = true;
     await setDeadline(stub, { create_deadline_at: Date.now() - 1 });
     await runAlarm(stub);
     await waitFor(() => expect(enteredPreflight).toBe(true));
@@ -839,11 +934,7 @@ describe('SandboxControlV2 allocation lifecycle', () => {
     } finally {
       await releaseGate(stub, releasePreflight);
     }
-    await waitFor(async () => {
-      await runInDurableObject(stub, instance => {
-        expect((instance as unknown as { createInFlight: boolean }).createInFlight).toBe(false);
-      });
-    });
+    await settleBackground();
     expect(provider.createCalls).toBe(1);
     expect(provider.launchEnvs).toHaveLength(0);
   });
@@ -929,14 +1020,13 @@ describe('SandboxControlV2 allocation lifecycle', () => {
     await runInDurableObject(stub, () => {
       rejectCreate(new ProviderCreationError('meter_unavailable'));
     });
-    await waitFor(async () => {
-      await runInDurableObject(stub, instance => {
-        expect((instance as unknown as { createInFlight: boolean }).createInFlight).toBe(false);
-      });
-    });
+    await settleBackground();
     await runInDurableObject(stub, async (_instance, state) => {
       if (!deadline.allocation) throw new Error('Missing allocation snapshot');
       drizzle(state.storage).update(allocationTable).set(deadline.allocation).run();
+      // A cold start keeps an alarm that is already set, so the reconstruction
+      // path this test covers starts with the alarm lost.
+      await state.storage.deleteAlarm();
     });
     await evictDurableObject(stub);
     await runInDurableObject(stub, async (instance, state) => {
@@ -953,6 +1043,57 @@ describe('SandboxControlV2 allocation lifecycle', () => {
       reason: 'billing_unavailable',
     });
     expect(provider.createCalls).toBe(1);
+  });
+
+  it('keeps the billing admission retry after a storage retry', async () => {
+    const provider = createFakeProvider();
+    const create = provider.adapter.create;
+    provider.adapter.create = async intent => {
+      if (provider.createCalls === 0) {
+        provider.createCalls += 1;
+        throw new ProviderCreationError('meter_unavailable');
+      }
+      return create(intent);
+    };
+    let reads = 0;
+    const stub = await startAllocation(provider, {
+      provider: 'cloudflare-containers',
+      configuration: { provider: 'cloudflare-containers', instance: 'standard-4' },
+      preparingRoute: 'waiting',
+      preparingRouteDeadlineAt: Date.now() + TIMERS.routePreparationMs,
+      runtimeReleaseBucket: {
+        async head() {
+          reads += 1;
+          if (reads === 1) {
+            throw new Error('head: We encountered an internal error. Please try again. (10001)');
+          }
+          return { size: 1 };
+        },
+      },
+    });
+
+    // The storage failure pauses without reaching billing.
+    await waitFor(async () =>
+      expect((await readState(stub)).createStorageRetry).toMatchObject({ retries: 1, paused: true })
+    );
+    await setDeadline(stub, { create_deadline_at: Date.now() - 1 });
+    await runAlarm(stub);
+
+    // The first provider call then fails on the meter: the storage retry did not
+    // spend the ordinary attempt, so the admission retry still applies instead
+    // of an immediate billing_unavailable.
+    await waitFor(async () => {
+      expect(provider.createCalls).toBe(1);
+      expect((await readState(stub)).createAttempt).toBe(1);
+      expect((await stub.status({ sessionId: 'waiting' })).view.state).toBe('preparing');
+    });
+    await waitFor(async () => expect((await readState(stub)).kind).toBe('creating'));
+    await setDeadline(stub, { create_deadline_at: Date.now() - 1 });
+    await runAlarm(stub);
+
+    await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
+    expect(provider.createCalls).toBe(2);
+    expect((await stub.status({ sessionId: 'waiting' })).view.state).toBe('preparing');
   });
 
   it('retries a transient native meter outage within the original preparation attempt', async () => {
@@ -1247,7 +1388,11 @@ describe('SandboxControlV2 allocation lifecycle', () => {
       expect(await readAlarm(stub)).toBe(deadline);
       if (mode === 'malformed') wrapper.sendRaw('{bad');
       if (mode === 'heartbeat') wrapper.heartbeat(true);
-      await stub.reportProviderGone();
+      // Stopped with no provider stop call, as a teardown that found the sandbox gone leaves it.
+      await runInDurableObject(stub, async (instance, state) => {
+        seedAllocation(state, initialAllocationState());
+        await rearm(instance);
+      });
       expect((await readState(stub)).kind).toBe('stopped');
       expect(await readAlarm(stub)).toBe(deadline);
       await runInDurableObject(stub, (_instance, state) => {
@@ -1273,7 +1418,10 @@ describe('SandboxControlV2 allocation lifecycle', () => {
     const stub = await startAllocation(provider);
     await awaitStarting(provider, stub);
     const { credential } = launchIdentity(provider);
-    await stub.reportProviderGone();
+    // Stopped with no provider stop call, as a teardown that found the sandbox gone leaves it.
+    await runInDurableObject(stub, (_instance, state) =>
+      seedAllocation(state, initialAllocationState())
+    );
     await startAllocation(provider);
     await waitFor(() => expect(provider.launchEnvs).toHaveLength(2));
     await waitFor(async () => expect((await readState(stub)).kind).toBe('starting'));
@@ -1306,12 +1454,20 @@ describe('SandboxControlV2 allocation lifecycle', () => {
     );
     expect(verifySandboxLaunchCredential(credential, secret)).not.toBeNull();
     const before = await readState(stub);
+    const fields = vi.spyOn(logger, 'withFields');
     const rejected = await FakeWrapper.connect({
       sandboxId: SANDBOX_ID,
       credential,
       path: `/sandbox-control/${SANDBOX_ID}`,
     });
     expect(await rejected.next()).toEqual({ type: 'shutdown', reason: 'hello_rejected' });
+    expect(fields).toHaveBeenCalledWith(
+      expect.objectContaining({
+        diagnosticEvent: 'hello_admission',
+        reason: 'credential_mismatch',
+        accepted: false,
+      })
+    );
     await expect(rejected.waitForClose()).resolves.toBe(1008);
     expect(await readState(stub)).toEqual(before);
     expect(await runInDurableObject(stub, (_instance, state) => state.getWebSockets().length)).toBe(
@@ -1319,7 +1475,7 @@ describe('SandboxControlV2 allocation lifecycle', () => {
     );
   });
 
-  it('records a distinct hello admission reason for each rejection at the validator', async () => {
+  it('records a distinct admission reason for each rejection at the validator', async () => {
     const provider = createFakeProvider();
     const stub = await startAllocation(provider);
     await awaitStarting(provider, stub);
@@ -1329,16 +1485,14 @@ describe('SandboxControlV2 allocation lifecycle', () => {
     const rawCredential = verifySandboxLaunchCredential(credential, secret)?.credential;
     if (!rawCredential) throw new Error('Launch credential did not verify');
     const records = await runInDurableObject(stub, async (instance, state) => {
+      // The preview tunnel admission hands the presented credential to the validator unchanged,
+      // so it reaches every reason, a missing credential included.
       const validate = (id: string, presented: string | null) =>
-        (
-          instance as unknown as {
-            validateAllocationCredential(a: string, c: string | null): Promise<boolean>;
-          }
-        ).validateAllocationCredential(id, presented);
+        instance.admitPreviewTunnel(id, presented as string);
       const captured: Record<string, unknown>[] = [];
       const withFields = vi.spyOn(logger, 'withFields').mockImplementation(fields => {
         const bounded = fields as unknown as Record<string, unknown>;
-        if (bounded.diagnosticEvent === 'hello_admission') captured.push(bounded);
+        if (bounded.diagnosticEvent === 'preview_tunnel_admission') captured.push(bounded);
         return logger;
       });
       const info = vi.spyOn(logger, 'info').mockImplementation(() => {});
@@ -1397,27 +1551,24 @@ describe('SandboxControlV2 allocation lifecycle', () => {
     const stub = await startAllocation(provider);
     await awaitStarting(provider, stub);
     const { allocationId } = launchIdentity(provider);
-    const records = await runInDurableObject(stub, async instance => {
-      const captured: Record<string, unknown>[] = [];
-      const withFields = vi.spyOn(logger, 'withFields').mockImplementation(fields => {
-        const bounded = fields as unknown as Record<string, unknown>;
-        if (bounded.diagnosticEvent === 'allocation_transition') captured.push(bounded);
-        return logger;
-      });
-      const info = vi.spyOn(logger, 'info').mockImplementation(() => {});
-      try {
-        await instance.reportProviderGone();
-        await instance.ensureAllocation();
-      } finally {
-        withFields.mockRestore();
-        info.mockRestore();
-      }
-      return captured;
+    const records: Record<string, unknown>[] = [];
+    const withFields = vi.spyOn(logger, 'withFields').mockImplementation(fields => {
+      const bounded = fields as unknown as Record<string, unknown>;
+      if (bounded.diagnosticEvent === 'allocation_transition') records.push(bounded);
+      return logger;
     });
-    const reset = records.find(record => record.event === 'provider-gone');
+    const info = vi.spyOn(logger, 'info').mockImplementation(() => {});
+    try {
+      await expireAllocation(stub);
+      await stub.ensureAllocation();
+    } finally {
+      withFields.mockRestore();
+      info.mockRestore();
+    }
+    const reset = records.find(record => record.to === 'stopped');
     expect(reset).toMatchObject({
-      from: 'starting',
-      to: 'stopped',
+      event: 'stop-result',
+      from: 'stopping',
       fromAllocationId: allocationId,
       toAllocationId: null,
     });
@@ -1469,6 +1620,33 @@ describe('SandboxControlV2 allocation lifecycle', () => {
     });
     expect(JSON.stringify(closed)).not.toMatch(/https?:\/\/|Bearer |secret|token/i);
     expect(await readState(stub)).toMatchObject({ kind: 'disconnected' });
+  });
+
+  it('names the sandbox on queued and direct Sandbox DO log records', async () => {
+    const provider = createFakeProvider();
+    const stub = await startAllocation(provider);
+    await awaitStarting(provider, stub);
+    const records: Record<string, unknown>[] = [];
+    const log = vi.spyOn(console, 'log').mockImplementation((record: unknown) => {
+      if (typeof record === 'object' && record !== null) {
+        records.push(record as Record<string, unknown>);
+      }
+    });
+    try {
+      // The expiry runs on the serial queue; the tunnel admission is a direct RPC read.
+      await expireAllocation(stub);
+      await stub.admitPreviewTunnel('alloc-unknown', 'credential-unknown');
+    } finally {
+      log.mockRestore();
+    }
+    const transition = records.find(record => record.diagnosticEvent === 'allocation_transition');
+    expect(transition?.tags).toMatchObject({ sandboxId: SANDBOX_ID });
+    const admission = records.find(record => record.diagnosticEvent === 'preview_tunnel_admission');
+    expect(admission).toMatchObject({
+      sandboxId: SANDBOX_ID,
+      accepted: false,
+      reason: 'allocation_stopped',
+    });
   });
 
   it('does not accept a late hello after its deadline or move allocation and route state', async () => {
@@ -1632,7 +1810,8 @@ describe('SandboxControlV2 allocation lifecycle', () => {
       expect(send).not.toHaveBeenCalled();
     });
     expect(await readState(stub)).toEqual(current);
-    await stub.reportProviderGone();
+    legacy.close();
+    await expireAllocation(stub);
     await runInDurableObject(stub, async instance => {
       const send = vi.fn();
       const terminal = {
@@ -1663,7 +1842,7 @@ describe('SandboxControlV2 allocation lifecycle', () => {
       await awaitStarting(provider, stub);
       await connectAndHello(provider, stub);
       const current = await readState(stub);
-      await runInDurableObject(stub, async instance => {
+      const sent = await runInDurableObject(stub, async (instance, state) => {
         const attachment = {
           credential: null,
           allocationId: current.allocationId,
@@ -1678,23 +1857,32 @@ describe('SandboxControlV2 allocation lifecycle', () => {
           serializeAttachment: (next: object) => Object.assign(attachment, next),
           send,
         } as unknown as WebSocket;
-        const target = instance as unknown as { applyEvent(event: unknown): Promise<void> };
-        const apply = target.applyEvent.bind(instance);
-        const spy = vi.spyOn(target, 'applyEvent').mockImplementation(async event => {
-          await apply(event);
-          if (identity === 'socket') attachment.connectionId = 'superseded';
-          else await apply({ type: 'provider-gone', at: Date.now() });
-        });
+        const exec = state.storage.sql.exec;
+        if (identity === 'socket') {
+          // The socket is superseded once the heartbeat's liveness is written.
+          state.storage.sql.exec = ((query: string, ...bindings: unknown[]) => {
+            const cursor = exec.call(state.storage.sql, query, ...bindings);
+            if (/^\s*(insert into|update) "allocation"/i.test(query)) {
+              attachment.connectionId = 'superseded';
+            }
+            return cursor;
+          }) as typeof exec;
+        } else {
+          // An idle heartbeat stops the allocation it was applied to.
+          seedAllocation(state, { ...current, lastActivityAt: 1 });
+        }
         try {
           await instance.webSocketMessage(
             socket,
             JSON.stringify({ type: 'heartbeat', active: false, degraded: false })
           );
-          expect(send).not.toHaveBeenCalled();
         } finally {
-          spy.mockRestore();
+          state.storage.sql.exec = exec;
         }
+        return send.mock.calls.map(([frame]) => JSON.parse(String(frame)).type as string);
       });
+      expect(sent).not.toContain('heartbeat_ack');
+      if (identity === 'allocation') expect((await readState(stub)).kind).not.toBe('connected');
     }
   );
 
@@ -1706,7 +1894,13 @@ describe('SandboxControlV2 allocation lifecycle', () => {
 
     const starting = await readState(stub);
     expect(starting.provider).toBe('cloudflare-containers');
-    expect(await readAlarm(stub)).toBe(starting.firstConnectDeadlineAt);
+    // An earlier obligation, such as the artifact sweep, can already be
+    // pending; the start deadline is only the later bound.
+    expect(starting.firstConnectDeadlineAt).not.toBeNull();
+    const armedForStart = await readAlarm(stub);
+    expect(armedForStart).not.toBeNull();
+    expect(armedForStart!).toBeLessThanOrEqual(starting.firstConnectDeadlineAt!);
+    expect(armedForStart!).toBeGreaterThan(Date.now());
 
     const { credential, allocationId } = launchIdentity(provider);
     expect(credential.length).toBeGreaterThan(0);
@@ -1719,7 +1913,12 @@ describe('SandboxControlV2 allocation lifecycle', () => {
     expect(state.wrapperId).toBe('wr_hello');
     expect(state.allocationId).toBe(allocationId);
     expect(state.providerRef).toBe(provider.refs[0]);
-    expect(await readAlarm(stub)).toBe((state.lastFrameAt ?? 0) + TIMERS.heartbeatMs);
+    // The unbound-socket hello deadline armed at the upgrade can still be
+    // pending; the heartbeat watchdog is only the later bound.
+    const armed = await readAlarm(stub);
+    expect(armed).not.toBeNull();
+    expect(armed!).toBeLessThanOrEqual((state.lastFrameAt ?? 0) + TIMERS.heartbeatMs);
+    expect(armed!).toBeGreaterThan(Date.now());
   });
 
   it('passes billing and containment into the create intent', async () => {
@@ -1784,7 +1983,12 @@ describe('SandboxControlV2 allocation lifecycle', () => {
     expect(state.wrapperId).toBe('wr_reconnect');
     // M3: reconnecting refreshes liveness but must not extend the idle window.
     expect(state.lastActivityAt).toBe(disconnected.lastActivityAt);
-    expect(await readAlarm(stub)).toBe((state.lastFrameAt ?? 0) + TIMERS.heartbeatMs);
+    // The reconnect deadline armed before the hello may still be pending; a
+    // pending alarm is kept rather than replaced by the later watchdog.
+    const armed = await readAlarm(stub);
+    expect(armed).not.toBeNull();
+    expect(armed!).toBeLessThanOrEqual((state.lastFrameAt ?? 0) + TIMERS.heartbeatMs);
+    expect(armed!).toBeGreaterThan(Date.now());
     expect(provider.stopCalls).toEqual([]);
   });
 
@@ -1938,21 +2142,38 @@ describe('SandboxControlV2 allocation lifecycle', () => {
     expect((await readState(stub)).lastActivityAt).toBe(activityBefore);
   });
 
+  it('renews an active heartbeat through the connected lease when the provider offers it', async () => {
+    const provider = createFakeProvider({ connectedLease: true });
+    const stub = await startAllocation(provider);
+    await awaitLaunch(provider);
+    const { wrapper } = await connectAndHello(provider, stub);
+    const ref = (await readState(stub)).providerRef;
+    expect(ref).not.toBeNull();
+
+    wrapper.heartbeat(true);
+    await waitFor(() => expect(provider.renewalCalls).toEqual([TIMERS.providerLeaseMs]));
+
+    expect(provider.renewalRefs).toEqual([ref]);
+    // The heartbeat renewal must not fall back to the strict launch lease.
+    expect(provider.leaseCalls).toEqual([]);
+    expect((await readState(stub)).kind).toBe('connected');
+  });
+
   it('logs a failed lease renewal without disconnecting the allocation', async () => {
     const provider = createFakeProvider();
     const stub = await startAllocation(provider);
     await awaitLaunch(provider);
-    await connectAndHello(provider, stub);
+    const { wrapper } = await connectAndHello(provider, stub);
 
-    await runInDurableObject(stub, async instance => {
-      const renewal = vi
-        .spyOn(provider.adapter, 'ensureLeaseAtLeast')
-        .mockRejectedValue(new Error('provider lease failed'));
-      const withFields = vi.spyOn(logger, 'withFields').mockReturnValue(logger);
-      const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
-      try {
-        await (instance as unknown as { runLease(): Promise<void> }).runLease();
-
+    const renewal = vi
+      .spyOn(provider.adapter, 'ensureLeaseAtLeast')
+      .mockRejectedValue(new Error('provider lease failed'));
+    const withFields = vi.spyOn(logger, 'withFields').mockReturnValue(logger);
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    try {
+      // An active heartbeat renews the lease.
+      wrapper.heartbeat(true);
+      await waitFor(() =>
         expect(withFields).toHaveBeenCalledWith(
           expect.objectContaining({
             diagnosticEvent: 'lease_renewal_failed',
@@ -1960,15 +2181,15 @@ describe('SandboxControlV2 allocation lifecycle', () => {
             errorName: 'Error',
             cause: 'provider_lease_failed',
           })
-        );
-        expect(warn).toHaveBeenCalledWith('Sandbox control diagnostic');
-        expect((await instance.getAllocationState()).kind).toBe('connected');
-      } finally {
-        renewal.mockRestore();
-        withFields.mockRestore();
-        warn.mockRestore();
-      }
-    });
+        )
+      );
+      expect(warn).toHaveBeenCalledWith('Sandbox control diagnostic');
+      expect((await readState(stub)).kind).toBe('connected');
+    } finally {
+      renewal.mockRestore();
+      withFields.mockRestore();
+      warn.mockRestore();
+    }
   });
 
   it('persists liveness on the heartbeat, not on every event frame', async () => {
@@ -1993,19 +2214,12 @@ describe('SandboxControlV2 allocation lifecycle', () => {
 
     const persisted = await readState(stub);
     expect(persisted.lastFrameAt).toBeGreaterThanOrEqual(frameSentAt);
-    expect(await readAlarm(stub)).toBe((persisted.lastFrameAt ?? 0) + TIMERS.heartbeatMs);
-  });
-
-  it('stops immediately when the provider reports the sandbox gone', async () => {
-    const provider = createFakeProvider();
-    const stub = await startAllocation(provider);
-    await awaitLaunch(provider);
-    await connectAndHello(provider, stub);
-
-    await runInDurableObject(stub, instance => instance.reportProviderGone());
-
-    await waitFor(async () => expect((await readState(stub)).kind).toBe('stopped'));
-    expect(await readAlarm(stub)).toBeNull();
+    // The heartbeat moves the watchdog later. A pending earlier alarm is kept,
+    // so the heartbeat must not have postponed it.
+    const armed = await readAlarm(stub);
+    expect(armed).not.toBeNull();
+    expect(armed!).toBeLessThanOrEqual((persisted.lastFrameAt ?? 0) + TIMERS.heartbeatMs);
+    expect(armed!).toBeGreaterThan(Date.now());
   });
 
   it('retries a failed create while a route attempt deadline remains', async () => {
@@ -2032,7 +2246,13 @@ describe('SandboxControlV2 allocation lifecycle', () => {
     await waitFor(async () => expect((await readState(stub)).kind).toBe('starting'));
     state = await readState(stub);
     expect(state.allocationId).not.toBe(firstAllocationId);
-    expect(await readAlarm(stub)).toBe(state.firstConnectDeadlineAt);
+    // The retry pause armed before the create may still be pending; it must
+    // not be moved to the later first-connect deadline.
+    expect(state.firstConnectDeadlineAt).not.toBeNull();
+    const armed = await readAlarm(stub);
+    expect(armed).not.toBeNull();
+    expect(armed!).toBeLessThanOrEqual(state.firstConnectDeadlineAt!);
+    expect(armed!).toBeGreaterThan(Date.now());
   });
 
   it('stops after a failed create when only a passed route deadline remains', async () => {
@@ -2214,40 +2434,7 @@ describe('SandboxControlV2 allocation lifecycle', () => {
     }
   );
 
-  it('reports versions observed at upgrade for a Vercel allocation with an unknown type', async () => {
-    const provider = createFakeProvider();
-    const stub = await startAllocation(provider, { provider: 'vercel' });
-    await awaitLaunch(provider);
-    await runInDurableObject(stub, (_instance, state) =>
-      state.storage.put('control_plane_owner', 'owner-1')
-    );
-    const { credential, allocationId } = launchIdentity(provider);
-    const wrapper = await FakeWrapper.connect({
-      sandboxId: SANDBOX_ID,
-      credential,
-      kiloCliVersion: '7.4.20',
-      wrapperVersion: '2.4.0',
-    });
-    expect(await wrapper.hello({ wrapperId: 'wr_vercel', allocationId })).toMatchObject({
-      type: 'welcome',
-    });
-
-    expect(await stub.getStatusSnapshot()).toMatchObject({
-      provider: 'Vercel',
-      runtime: {
-        sandboxType: 'unknown',
-        kiloCliVersion: '7.4.20',
-        wrapperVersion: '2.4.0',
-        startedAt: null,
-        stoppedAt: null,
-      },
-    });
-    wrapper.close();
-  });
-
   it.each([
-    { provider: 'vercel', resources: { vcpus: 2, memory: 4096 } },
-    { provider: 'vercel', resources: { vcpus: 4, memory: 8192 } },
     { provider: 'cloudflare-containers', instance: 'standard-3' },
     { provider: 'cloudflare-containers', instance: 'standard-4' },
   ] as const)('reads the persisted $provider configuration after eviction', async configuration => {
@@ -2278,11 +2465,9 @@ describe('SandboxControlV2 allocation lifecycle', () => {
     expect(after.providerRef).toBe(before.providerRef);
     expect(after.allocationId).toBe(allocationId);
     expect(after.provider).toBe('cloudflare-containers');
-    const runtime = await runInDurableObject(stub, instance => instance.getProviderRuntime());
-    expect(runtime).toEqual({
-      provider: 'cloudflare-containers',
-      allocationName: CUSTOM_ALLOCATION_NAME,
-    });
+    expect(JSON.parse((await readProviderPin(stub)) ?? '{}').allocationName).toBe(
+      CUSTOM_ALLOCATION_NAME
+    );
     const pin = await readProviderPin(stub);
     expect(pin === null ? null : JSON.parse(pin)).toMatchObject({
       provider: 'cloudflare-containers',
@@ -2301,7 +2486,7 @@ describe('SandboxControlV2 allocation lifecycle', () => {
     await runInDurableObject(stub, async instance => {
       await instance.getAllocationState();
       // Observe the lease call without hiding the rebuild assertion above.
-      Object.assign(instance, { provider: provider.adapter });
+      installFakeProvider(instance, provider.adapter);
     });
 
     const reconnected = await FakeWrapper.connect({ sandboxId: SANDBOX_ID, credential });
@@ -2364,10 +2549,7 @@ describe('SandboxControlV2 allocation lifecycle', () => {
     const provider = createFakeProvider();
     await runInDurableObject(stub, async instance => {
       await instance.getAllocationState();
-      Object.assign(instance, {
-        createProviderAdapter: () => provider.adapter,
-        provider: provider.adapter,
-      });
+      installFakeProvider(instance, provider.adapter);
       await instance.ensureAllocation({
         provider: 'cloudflare',
         allocationName: LEGACY_ALLOCATION_NAME,
@@ -2386,8 +2568,7 @@ describe('SandboxControlV2 allocation lifecycle', () => {
       allocationName: LEGACY_ALLOCATION_NAME,
       configuration: { provider: 'cloudflare' },
     });
-    const runtime = await runInDurableObject(stub, instance => instance.getProviderRuntime());
-    expect(runtime).toEqual({ provider: 'cloudflare', allocationName: LEGACY_ALLOCATION_NAME });
+    expect(stopping.provider).toBe('cloudflare');
 
     // Move the backstop into the past and let the alarm run the stop ladder.
     await setDeadline(stub, { stop_at: Date.now() - 1 });
@@ -2427,13 +2608,18 @@ describe('SandboxControlV2 allocation lifecycle', () => {
       }
     }
 
+    let stopAt: number | null | undefined;
     await waitFor(async () => {
       const state = await readState(stub);
       expect(state.kind).toBe('stopped');
       expect(state.providerRef).toBeNull();
       expect(state.unconfirmedProviderRef).toBe(provider.refs[0]);
+      stopAt = state.stopAt;
     });
-    expect(await readAlarm(stub)).toBeNull();
+    expect(stopAt).toBeGreaterThan(Date.now());
+    const armedAlarm = await readAlarm(stub);
+    expect(armedAlarm).not.toBeNull();
+    expect(armedAlarm).toBeLessThanOrEqual(stopAt!);
     expect(provider.stopCalls).toHaveLength(maxAttempts);
   });
 
@@ -2454,8 +2640,8 @@ describe('SandboxControlV2 allocation lifecycle', () => {
       await state.storage.delete('control_plane_generation');
       await state.storage.put('provider_kind', 'vercel');
       await state.storage.put('billing_input', billing);
-      await state.storage.put(VERCEL_BILLING_SCHEDULE_KEY, {
-        [VERCEL_BILLING_SETTLEMENT_CALLBACK]: {
+      await state.storage.put(RETIRED_VERCEL_BILLING_SCHEDULE_KEY, {
+        [RETIRED_VERCEL_BILLING_CALLBACK]: {
           dueAtMs,
           payload: 'generation-1',
         },
@@ -2466,10 +2652,12 @@ describe('SandboxControlV2 allocation lifecycle', () => {
     stub = sandboxNamespace.getByName(sandboxId);
     await stub.getAllocationState();
     const retained = await runInDurableObject(stub, async (_instance, state) => ({
-      schedule: await state.storage.get<BillingScheduleEntries>(VERCEL_BILLING_SCHEDULE_KEY),
+      schedule: await state.storage.get<Record<string, { dueAtMs: number }>>(
+        RETIRED_VERCEL_BILLING_SCHEDULE_KEY
+      ),
       acknowledgement: await state.storage.get('container-usage:start-ack-generation:v1'),
     }));
-    expect(retained.schedule?.[VERCEL_BILLING_SETTLEMENT_CALLBACK]?.dueAtMs).toBe(dueAtMs);
+    expect(retained.schedule?.[RETIRED_VERCEL_BILLING_CALLBACK]?.dueAtMs).toBe(dueAtMs);
     expect(retained.acknowledgement).toBe('generation-1');
     expect(await readAlarm(stub)).toBeNull();
     const { enforcementRequested: _retiredFlag, ...expectedBilling } = billing;
@@ -2517,6 +2705,303 @@ describe('SandboxControlV2 allocation lifecycle', () => {
   }, 20_000);
 });
 
+describe('SandboxControlV2 cold-start alarm', () => {
+  const alarmScheduleLines = (spy: { mock: { calls: unknown[][] } }) =>
+    spy.mock.calls
+      .map(([fields]) => fields as { diagnosticEvent?: string })
+      .filter(fields => fields.diagnosticEvent === 'alarm_schedule');
+
+  it('keeps an earlier pending alarm instead of re-arming it', async () => {
+    const provider = createFakeProvider();
+    const stub = await startAllocation(provider, {
+      preparingRoute: 'waiting',
+      preparingRouteDeadlineAt: Date.now() + TIMERS.routePreparationMs,
+    });
+    await awaitStarting(provider, stub);
+    // The allocation owns its own deadlines, all later than this alarm, so a
+    // constructor re-arm would move the alarm later and cancel its delivery.
+    const pending = Date.now() + 10_000;
+    await runInDurableObject(stub, (_instance, state) => state.storage.setAlarm(pending));
+    const scheduled = vi.spyOn(logger, 'withFields');
+
+    await evictDurableObject(stub);
+    await readState(stub);
+
+    expect(await readAlarm(stub)).toBe(pending);
+    // A cold start that keeps the pending alarm writes nothing, so the
+    // diagnostic stays at one line per write.
+    expect(alarmScheduleLines(scheduled)).toEqual([]);
+  });
+
+  it('arms a missing alarm on a cold start', async () => {
+    const provider = createFakeProvider();
+    const stub = await startAllocation(provider, { preparingRoute: 'waiting' });
+    await awaitStarting(provider, stub);
+    const armed = await readAlarm(stub);
+    expect(armed).not.toBeNull();
+    await runInDurableObject(stub, (_instance, state) => state.storage.deleteAlarm());
+    const scheduled = vi.spyOn(logger, 'withFields');
+
+    await evictDurableObject(stub);
+    await readState(stub);
+
+    expect(await readAlarm(stub)).toBe(armed);
+    expect(alarmScheduleLines(scheduled)).toEqual([
+      expect.objectContaining({
+        entrypoint: 'SandboxControl',
+        objectName: SANDBOX_ID,
+        source: 'cold_start',
+        alarmAt: armed,
+        replacedAt: null,
+      }),
+    ]);
+  });
+
+  it('records a task arm with the object and both instants', async () => {
+    const provider = createFakeProvider();
+    const stub = await startAllocation(provider, { preparingRoute: 'waiting' });
+    await awaitStarting(provider, stub);
+    const scheduled = vi.spyOn(logger, 'withFields');
+
+    const written = await runInDurableObject(stub, async (instance, state) => {
+      const stopped = initialAllocationState();
+      seedAllocation(state, stopped);
+      const later = Date.now() + 5 * MINUTE;
+      await state.storage.setAlarm(later);
+      const replacedAt = await state.storage.getAlarm();
+      await rearm(instance);
+      return { replacedAt, alarmAt: await state.storage.getAlarm() };
+    });
+
+    expect(written.replacedAt).not.toBeNull();
+    expect(written.alarmAt).not.toBe(written.replacedAt);
+    expect(alarmScheduleLines(scheduled)).toEqual([
+      expect.objectContaining({
+        entrypoint: 'SandboxControl',
+        objectName: SANDBOX_ID,
+        source: 'arm',
+        alarmAt: written.alarmAt,
+        replacedAt: written.replacedAt,
+      }),
+    ]);
+  });
+
+  it('keeps a stopped allocation retry across a cold start and starts it on the alarm', async () => {
+    const provider = createFakeProvider();
+    const stub = await startAllocation(provider, {
+      preparingRoute: 'waiting',
+      preparingRouteDeadlineAt: Date.now() + TIMERS.routePreparationMs,
+    });
+    await awaitStarting(provider, stub);
+    // A stopped allocation with attempt time on its route retries every
+    // providerCreateRetryMs. The incident re-armed this instant on each cold
+    // start, so the retry never ran.
+    const retryAt = await runInDurableObject(stub, async (instance, state) => {
+      const stopped = initialAllocationState();
+      seedAllocation(state, stopped);
+      await rearm(instance);
+      return state.storage.getAlarm();
+    });
+    expect(retryAt).not.toBeNull();
+    expect(retryAt!).toBeGreaterThan(Date.now());
+    expect(retryAt!).toBeLessThanOrEqual(Date.now() + TIMERS.providerCreateRetryMs);
+
+    await evictDurableObject(stub);
+    await readState(stub);
+    expect(await readAlarm(stub)).toBe(retryAt);
+
+    // The eviction drops the injected adapter; restore it to observe the create.
+    await runInDurableObject(stub, async instance => {
+      await instance.getAllocationState();
+      installFakeProvider(instance, provider.adapter);
+    });
+    const creates = provider.createCalls;
+    await runAlarm(stub);
+    await waitFor(() => expect(provider.createCalls).toBe(creates + 1));
+    expect(['creating', 'starting']).toContain((await readState(stub)).kind);
+  });
+
+  it('advances a later alarm to the stop that retires legacy credential grants', async () => {
+    const provider = createFakeProvider();
+    const stub = await startAllocation(provider, { preparingRoute: 'waiting' });
+    await awaitStarting(provider, stub);
+    const later = Date.now() + 5 * MINUTE;
+    const armed = await runInDurableObject(stub, async (instance, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      await db
+        .update(routesTable)
+        .set({ grant: '{"legacy":true}' })
+        .where(eq(routesTable.session_id, 'waiting'));
+      await state.storage.setAlarm(later);
+      await restart(instance, state, fresh => installFakeProvider(fresh, provider.adapter));
+      return state.storage.getAlarm();
+    });
+
+    expect(armed).not.toBeNull();
+    expect(armed!).toBeLessThan(later);
+    expect(armed!).toBeLessThanOrEqual(Date.now());
+    expect((await readState(stub)).kind).toBe('stopping');
+  });
+
+  it('keeps an alarm that is already due when it retires legacy credential grants', async () => {
+    const provider = createFakeProvider();
+    const stub = await startAllocation(provider, { preparingRoute: 'waiting' });
+    await awaitStarting(provider, stub);
+    const armed = await runInDurableObject(stub, async (instance, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      await db
+        .update(routesTable)
+        .set({ grant: '{"legacy":true}' })
+        .where(eq(routesTable.session_id, 'waiting'));
+      // The runtime clamps a past instant to now, so this is the due alarm.
+      await state.storage.setAlarm(Date.now() - MINUTE);
+      const due = await state.storage.getAlarm();
+      await restart(instance, state, fresh => installFakeProvider(fresh, provider.adapter));
+      return { due, after: await state.storage.getAlarm() };
+    });
+
+    expect(armed.due).not.toBeNull();
+    expect(armed.after).toBe(armed.due);
+  });
+
+  it('keeps a recently due alarm when the cold-start stop instant is earlier', async () => {
+    const provider = createFakeProvider();
+    const stub = await startAllocation(provider, { preparingRoute: 'waiting' });
+    await awaitStarting(provider, stub);
+    const outcome = await runInDurableObject(stub, async (instance, state) => {
+      await state.storage.setAlarm(Date.now() - 1_000);
+      const due = await state.storage.getAlarm();
+      if (due === null) throw new Error('Expected a due alarm');
+      const current = await instance.getAllocationState();
+      seedAllocation(state, {
+        ...current,
+        kind: 'stopping',
+        stopAttempt: 1,
+        stopPending: true,
+        stopAt: due - 1_000,
+      });
+      const writes: number[] = [];
+      observeAlarmWrites(state, () => writes.push(Date.now()));
+      await restart(instance, state, fresh => installFakeProvider(fresh, provider.adapter));
+      return { due, after: await state.storage.getAlarm(), writes };
+    });
+
+    expect(outcome.after).toBe(outcome.due);
+    expect(outcome.writes).toEqual([]);
+  });
+});
+
+describe('SandboxControlV2 pending alarm', () => {
+  it('keeps a due alarm when a heartbeat re-arm computes a later instant', async () => {
+    const provider = createFakeProvider();
+    const stub = await startAllocation(provider);
+    await awaitStarting(provider, stub);
+    await connectAndHello(provider, stub);
+    const outcome = await runInDurableObject(stub, async (instance, state) => {
+      await state.storage.setAlarm(Date.now() - MINUTE);
+      const due = await state.storage.getAlarm();
+      const socket = state.getWebSockets()[0];
+      if (!socket) throw new Error('Missing wrapper socket');
+      const reArmed: Array<number | null> = [];
+      // Each heartbeat refreshes lastFrameAt, so the recomputed watchdog
+      // instant moves later. The due delivery must survive every re-arm.
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        await instance.webSocketMessage(
+          socket,
+          JSON.stringify({ type: 'heartbeat', active: true, degraded: false })
+        );
+        reArmed.push(await state.storage.getAlarm());
+      }
+      // The runtime clears the delivered alarm before it invokes the handler.
+      await state.storage.deleteAlarm();
+      await instance.alarm();
+      return { due, reArmed, next: await state.storage.getAlarm() };
+    });
+
+    expect(outcome.due).not.toBeNull();
+    expect(outcome.reArmed).toEqual([outcome.due, outcome.due, outcome.due]);
+    expect(outcome.next).not.toBeNull();
+    expect(outcome.next!).toBeGreaterThan(Date.now());
+  }, 20_000);
+
+  it('keeps a due alarm when a stopped route retry re-arms a later instant', async () => {
+    const provider = createFakeProvider();
+    const stub = await startAllocation(provider, {
+      preparingRoute: 'waiting',
+      preparingRouteDeadlineAt: Date.now() + TIMERS.routePreparationMs,
+    });
+    await awaitStarting(provider, stub);
+    const creates = provider.createCalls;
+    const outcome = await runInDurableObject(stub, async (instance, state) => {
+      seedAllocation(state, initialAllocationState());
+      await state.storage.setAlarm(Date.now() - MINUTE);
+      const due = await state.storage.getAlarm();
+      const reArmed: Array<number | null> = [];
+      // A stopped allocation with a retryable route computes a fresh
+      // now + providerCreateRetryMs on every event.
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        await instance.endWakeup('waiting', `wakeup-${attempt}`);
+        reArmed.push(await state.storage.getAlarm());
+      }
+      // The runtime clears the delivered alarm before it invokes the handler.
+      await state.storage.deleteAlarm();
+      await instance.alarm();
+      return { due, reArmed, next: await state.storage.getAlarm() };
+    });
+
+    expect(outcome.due).not.toBeNull();
+    expect(outcome.reArmed).toEqual([outcome.due, outcome.due, outcome.due]);
+    // The kept delivery runs the route retry the alarm was armed for.
+    await waitFor(() => expect(provider.createCalls).toBe(creates + 1));
+    expect(outcome.next).not.toBeNull();
+    expect(outcome.next!).toBeGreaterThan(Date.now());
+  }, 20_000);
+
+  it('advances a later alarm to an earlier stop on a non-handler re-arm', async () => {
+    const provider = createFakeProvider();
+    const stub = await startAllocation(provider, { preparingRoute: 'waiting' });
+    await awaitStarting(provider, stub);
+    const later = Date.now() + 5 * MINUTE;
+    const outcome = await runInDurableObject(stub, async (instance, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      await db
+        .update(routesTable)
+        .set({ grant: '{"legacy":true}' })
+        .where(eq(routesTable.session_id, 'waiting'));
+      // Keep the stop alarm in the future so the runtime does not deliver it while the test
+      // observes a routine re-arm; an already-due alarm is clamped to a new instant when armed.
+      const current = await instance.getAllocationState();
+      const stopAt = Date.now() + TIMERS.providerStopAttemptMs;
+      seedAllocation(state, {
+        ...initialAllocationState(),
+        kind: 'stopping',
+        allocationId: current.allocationId,
+        providerRef: current.providerRef,
+        stopAttempt: 1,
+        stopPending: true,
+        stopAt,
+      });
+      await state.storage.setAlarm(later);
+      const fresh = await restart(instance, state, next =>
+        installFakeProvider(next, provider.adapter)
+      );
+      const armed = await state.storage.getAlarm();
+      // A routine re-arm must not push the urgent stop back.
+      await fresh.endWakeup('waiting', 'wakeup-1');
+      return {
+        armed,
+        after: await state.storage.getAlarm(),
+        kind: (await fresh.getAllocationState()).kind,
+      };
+    });
+
+    expect(outcome.armed).not.toBeNull();
+    expect(outcome.armed!).toBeLessThan(later);
+    expect(outcome.after).toBe(outcome.armed);
+    expect(outcome.kind).toBe('stopping');
+  }, 20_000);
+});
+
 describe('SandboxControlV2 allocation egress policy', () => {
   const sandboxId = `ses-${'a'.repeat(48)}`;
   const firstSessionId = 'workspace_11111111-1111-4111-8111-111111111111';
@@ -2524,13 +3009,10 @@ describe('SandboxControlV2 allocation egress policy', () => {
   const baseline = [
     'api.bitbucket.org',
     'api.github.com',
-    'backend.example.com',
     'bitbucket.org',
     'codeload.github.com',
-    'gateway.example.com',
     'github.com',
     'gitlab.com',
-    'ingest.example.com',
     'media.githubusercontent.com',
     'objects.githubusercontent.com',
     'raw.githubusercontent.com',
@@ -2562,9 +3044,8 @@ describe('SandboxControlV2 allocation egress policy', () => {
         KILO_SESSION_INGEST_URL: 'https://ingest.example.com',
         ...extraEnv,
       });
+      installFakeProvider(instance, provider.adapter);
       Object.assign(instance, {
-        createProviderAdapter: () => provider.adapter,
-        provider: provider.adapter,
         sessionPeerFor: (_ownerId: string, sessionId: string) => {
           const recording = peer.forSession(sessionId);
           const minting = mintsRuntimeProxy(sessionId);
@@ -2643,7 +3124,7 @@ describe('SandboxControlV2 allocation egress policy', () => {
     }
   );
 
-  it('pins the configured provider origin during prepare', async () => {
+  it('keeps the Worker provider origin behind the runtime facade during prepare', async () => {
     const provider = createFakeProvider();
     const { stub } = await configureEgressSandbox(provider, sandboxId, {
       KILO_OPENROUTER_BASE: 'https://token-provider.example.com/api',
@@ -2651,13 +3132,9 @@ describe('SandboxControlV2 allocation egress policy', () => {
     const input = prepareInput(firstSessionId, { egressMode: 'allowlist' });
     expect(await stub.prepare(input)).toMatchObject({ state: 'preparing' });
     await awaitStarting(provider, stub);
-    expect(JSON.parse((await readProviderPin(stub)) ?? '{}').egressAllowlist).toEqual(
-      [
-        ...baseline.filter(domain => domain !== 'gateway.example.com'),
-        'git.example.com',
-        'token-provider.example.com',
-      ].sort()
-    );
+    const list = JSON.parse((await readProviderPin(stub)) ?? '{}').egressAllowlist;
+    expect(list).toEqual([...baseline, 'git.example.com'].sort());
+    expect(list).not.toContain('token-provider.example.com');
   });
 
   it('compiles mode-only deny policy for a placed isolated container', async () => {
@@ -2675,18 +3152,6 @@ describe('SandboxControlV2 allocation egress policy', () => {
       sandboxKind: 'isolated',
       egressAllowlist: baseline,
     });
-  });
-
-  it('allows explicit unrestricted on a non-container allocation without compiling a policy', async () => {
-    const provider = createFakeProvider();
-    await configureEgressSandbox(provider);
-    const stub = await startAllocation(provider, {
-      sandboxId,
-      provider: 'vercel',
-      egressMode: 'unrestricted',
-    });
-    await awaitStarting(provider, stub);
-    expect(JSON.parse((await readProviderPin(stub)) ?? '{}').egressAllowlist).toBeUndefined();
   });
 
   it.each([undefined, 'unrestricted', 'allowlist'] as const)(
@@ -2720,27 +3185,22 @@ describe('SandboxControlV2 allocation egress policy', () => {
       expect(await readState(stub)).toEqual(before);
       expect(await readProviderPin(stub)).toBe(rawPin);
       const launches: ContainersLaunchInput[] = [];
-      await runInDurableObject(stub, async instance => {
-        const reconstructed = instance as unknown as {
-          provider: ProviderAdapter;
-          providerPin: StoredProviderPin;
-        };
-        expect(reconstructed.providerPin.egressAllowlist).toEqual(expected);
-        expect(reconstructed.providerPin.egressAudit).toBe(true);
-        Object.assign(instance, {
-          env: {
-            ...instance.env,
-            SANDBOX_CONTAINERS: {
-              getByName: (id: string) => {
-                expect(id).toBe(sandboxId);
-                return {
-                  launchWrapper: async (input: ContainersLaunchInput) => {
-                    launches.push(input);
-                    return { startSource: 'image' as const };
-                  },
-                  ensureLeaseAtLeast: async () => undefined,
-                };
-              },
+      await runInDurableObject(stub, async (instance, state) => {
+        // A cold start builds its adapter from the pin as the DO reads it back.
+        const pin = await readStoredProviderPin(sandboxDb(state), sandboxId);
+        expect(pin?.egressAllowlist).toEqual(expected);
+        expect(pin?.egressAudit).toBe(true);
+        setEnv(instance, {
+          SANDBOX_CONTAINERS: {
+            getByName: (id: string) => {
+              expect(id).toBe(sandboxId);
+              return {
+                launchWrapper: async (input: ContainersLaunchInput) => {
+                  launches.push(input);
+                  return { startSource: 'image' as const };
+                },
+                ensureLeaseAtLeast: async () => undefined,
+              };
             },
           },
         });
@@ -2749,7 +3209,7 @@ describe('SandboxControlV2 allocation egress policy', () => {
           containment: false,
           instanceId: 'reconstructed-allocation',
         });
-        await reconstructed.provider.launch(ref, {
+        await instance.providerFor(pin!).launch(ref, {
           command: supervisorStartup(),
           env: {},
         });
@@ -2917,6 +3377,98 @@ describe('SandboxControlV2 allocation egress policy', () => {
     }
   );
 
+  /** Rewrites the pin to the previous baseline and restarts the DO, which reads it back. */
+  async function installPreviousBaseline(
+    stub: DurableObjectStub<SandboxControlV2>,
+    provider: FakeProvider
+  ) {
+    const raw = await readProviderPin(stub);
+    if (!raw) throw new Error('Missing provider pin');
+    const pin = JSON.parse(raw) as StoredProviderPin;
+    pin.egressAllowlist = [
+      ...(pin.egressAllowlist ?? []),
+      'backend.example.com',
+      'gateway.example.com',
+      'ingest.example.com',
+    ].sort();
+    const encoded = JSON.stringify(pin);
+    await runInDurableObject(stub, async (_instance, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      db.update(allocationTable)
+        .set({ provider_pin: encoded })
+        .where(eq(allocationTable.id, 'current'))
+        .run();
+    });
+    await evictDurableObject(stub);
+    await configureEgressSandbox(provider);
+    return encoded;
+  }
+
+  it('preserves an active deployed egress pin and allocation across eviction', async () => {
+    const provider = createFakeProvider();
+    const { stub } = await configureEgressSandbox(provider);
+    const request = {
+      egressMode: 'allowlist' as const,
+      egressAllowlist: ['packages.example.com'],
+      egressAudit: true,
+    };
+    await stub.prepare(prepareInput(firstSessionId, request));
+    await awaitStarting(provider, stub);
+    const before = await readState(stub);
+    const stored = await installPreviousBaseline(stub, provider);
+    expect(await stub.prepare(prepareInput(nextSessionId, request))).toMatchObject({
+      state: 'preparing',
+    });
+    expect(await readState(stub)).toEqual(before);
+    expect(await readProviderPin(stub)).toBe(stored);
+    expect(provider.createCalls).toBe(1);
+    expect(provider.stopCalls).toEqual([]);
+  });
+
+  it.each([
+    { egressAllowlist: [] },
+    { egressAllowlist: ['packages.example.com', 'other.example.com'] },
+    { egressMode: 'unrestricted' as const, egressAllowlist: undefined },
+    { egressAudit: false },
+  ])('rejects a changed request against a deployed old-baseline pin: %j', async change => {
+    const provider = createFakeProvider();
+    const { stub } = await configureEgressSandbox(provider);
+    const request = {
+      egressMode: 'allowlist' as const,
+      egressAllowlist: ['packages.example.com'],
+      egressAudit: true,
+    };
+    await stub.prepare(prepareInput(firstSessionId, request));
+    await awaitStarting(provider, stub);
+    const before = await readState(stub);
+    const stored = await installPreviousBaseline(stub, provider);
+    expect(
+      await stub.prepare(prepareInput(nextSessionId, { ...request, ...change }))
+    ).toMatchObject({ state: 'failed', reason: 'invalid_configuration' });
+    expect(await readState(stub)).toEqual(before);
+    expect(await readProviderPin(stub)).toBe(stored);
+    expect(provider.createCalls).toBe(1);
+  });
+
+  it('uses the corrected baseline after the old allocation stops', async () => {
+    const provider = createFakeProvider();
+    const { stub } = await configureEgressSandbox(provider);
+    const request = { egressMode: 'allowlist' as const, egressAllowlist: ['packages.example.com'] };
+    await stub.prepare(prepareInput(firstSessionId, request));
+    await awaitStarting(provider, stub);
+    await installPreviousBaseline(stub, provider);
+    await stub.release({ sessionId: firstSessionId });
+    await expireAllocation(stub);
+    await waitFor(async () => expect((await readState(stub)).kind).toBe('stopped'));
+    expect(await stub.prepare(prepareInput(nextSessionId, request))).toMatchObject({
+      state: 'preparing',
+    });
+    await waitFor(() => expect(provider.createCalls).toBe(2));
+    expect(JSON.parse((await readProviderPin(stub)) ?? '{}').egressAllowlist).toEqual(
+      [...baseline, 'git.example.com', 'packages.example.com'].sort()
+    );
+  });
+
   it('accepts an identical normalized active prepare policy without replacing the allocation', async () => {
     const provider = createFakeProvider();
     const { stub } = await configureEgressSandbox(provider);
@@ -3011,10 +3563,26 @@ describe('SandboxControlV2 allocation egress policy', () => {
     expect(provider.createCalls).toBe(0);
   });
 
+  it('rejects an unknown ensure provider as an invalid configuration without pinning it', async () => {
+    const provider = createFakeProvider();
+    const { stub } = await configureEgressSandbox(provider);
+    const before = await readState(stub);
+    const pin = await readProviderPin(stub);
+    await expect(
+      startAllocation(provider, {
+        sandboxId,
+        // A provider id that a newer deployment knows.
+        provider: 'newer-provider' as StoredProviderPin['provider'],
+      })
+    ).rejects.toThrow('Sandbox configuration is invalid or unsupported');
+    expect(await readState(stub)).toEqual(before);
+    expect(await readProviderPin(stub)).toBe(pin);
+    expect(provider.createCalls).toBe(0);
+  });
+
   it.each(
     [
       { provider: 'cloudflare' as const, sandboxKind: undefined },
-      { provider: 'vercel' as const, sandboxKind: undefined },
       { provider: 'cloudflare-containers' as const, sandboxKind: 'shared' as const },
       { provider: 'cloudflare-containers' as const, sandboxKind: 'code-review' as const },
     ].flatMap(placement =>
@@ -3061,16 +3629,13 @@ describe('SandboxControlV2 allocation egress policy', () => {
     await stub.prepare(prepareInput(firstSessionId, { egressAudit: true }));
     await awaitStarting(provider, stub);
     const pin = JSON.parse((await readProviderPin(stub)) ?? '{}') as StoredProviderPin;
-    await runInDurableObject(stub, async (instance, state) => {
+    await runInDurableObject(stub, async (_instance, state) => {
       const db = drizzle(state.storage, { logger: false });
       await db
         .update(allocationTable)
         .set({ provider_pin: JSON.stringify({ ...pin, ...placement }) })
         .where(eq(allocationTable.id, 'current'));
-      const persisted = instance as unknown as {
-        readProviderPin(): Promise<StoredProviderPin | null>;
-      };
-      await expect(persisted.readProviderPin()).rejects.toThrow(
+      await expect(readStoredProviderPin(db, state.id.name ?? state.id.toString())).rejects.toThrow(
         'Sandbox configuration is invalid or unsupported'
       );
     });
@@ -3138,9 +3703,8 @@ describe('SandboxControlV2 prepare frame secrets', () => {
       installFakeSandboxEnv(instance, createFakeCredentialBroker(), {
         AGENT_ENV_VARS_PRIVATE_KEY: privateKey,
       });
+      installFakeProvider(instance, provider.adapter);
       Object.assign(instance, {
-        createProviderAdapter: () => provider.adapter,
-        provider: provider.adapter,
         sessionPeerFor: (_ownerId: string, sessionId: string) => ({
           ...peer.forSession(sessionId),
           issueRuntimeCredentialProxyGrant: fence =>
@@ -3477,24 +4041,21 @@ describe('SandboxControlV2 previewTarget', () => {
     });
   }
 
-  it('answers an unrouted session as not_running and never enqueues', async () => {
-    const stub = sandboxNamespace.getByName(`${SANDBOX_ID}__preview`);
-    const observed = await runInDurableObject(stub, async (instance, state) => {
-      await state.storage.put('control_plane_owner', PREVIEW_OWNER);
-      const target = instance as unknown as {
-        enqueue: (task: () => Promise<unknown>) => Promise<unknown>;
-      };
-      let enqueueCalls = 0;
-      const original = target.enqueue.bind(instance);
-      target.enqueue = task => {
-        enqueueCalls += 1;
-        return original(task);
-      };
-      const result = await instance.previewTarget(previewScope());
-      return { result, enqueueCalls };
+  it('answers an unrouted session as not_running and never waits on the queue', async () => {
+    const provider = createFakeProvider();
+    const stub = await startAllocation(provider, { sandboxId: `${SANDBOX_ID}__preview` });
+    await runInDurableObject(stub, (_instance, state) =>
+      state.storage.put('control_plane_owner', PREVIEW_OWNER)
+    );
+    const result = await runInDurableObject(stub, async instance => {
+      const release = await holdQueue(instance, provider.adapter);
+      try {
+        return await beforeQueue(instance.previewTarget(previewScope()));
+      } finally {
+        await release();
+      }
     });
-    expect(observed.result).toEqual({ status: 'not_running' });
-    expect(observed.enqueueCalls).toBe(0);
+    expect(result).toEqual({ status: 'not_running' });
   });
 
   it('resolves a connected container preview by workspace scope across absent, failed and preparing routes', async () => {
@@ -3579,23 +4140,195 @@ describe('SandboxControlV2 previewTarget', () => {
     expect(await readPreviewRoute(stub, PREVIEW_SESSION)).toEqual(seeded);
   });
 
-  it('answers an unrouted preview service inquiry as not_running and never enqueues', async () => {
-    const stub = sandboxNamespace.getByName(`${SANDBOX_ID}__preview_services`);
-    const observed = await runInDurableObject(stub, async (instance, state) => {
-      await state.storage.put('control_plane_owner', PREVIEW_OWNER);
-      const target = instance as unknown as {
-        enqueue: (task: () => Promise<unknown>) => Promise<unknown>;
-      };
-      let enqueueCalls = 0;
-      const original = target.enqueue.bind(instance);
-      target.enqueue = task => {
-        enqueueCalls += 1;
-        return original(task);
-      };
-      const result = await instance.previewServices(previewScope());
-      return { result, enqueueCalls };
+  it('answers an unrouted preview service inquiry as not_running and never waits on the queue', async () => {
+    const provider = createFakeProvider();
+    const stub = await startAllocation(provider, { sandboxId: `${SANDBOX_ID}__preview_services` });
+    await runInDurableObject(stub, (_instance, state) =>
+      state.storage.put('control_plane_owner', PREVIEW_OWNER)
+    );
+    const result = await runInDurableObject(stub, async instance => {
+      const release = await holdQueue(instance, provider.adapter);
+      try {
+        return await beforeQueue(instance.previewServices(previewScope()));
+      } finally {
+        await release();
+      }
     });
-    expect(observed.result).toEqual({ services: [], status: 'not_running' });
-    expect(observed.enqueueCalls).toBe(0);
+    expect(result).toEqual({ services: [], status: 'not_running' });
+  });
+});
+
+describe('SandboxControlV2 commit-read timeout', () => {
+  const SESSION_ID = 'workspace_33333333-3333-4333-8333-333333333333';
+  const WORKSPACE_ID = 'worktree_00000000-0000-4000-8000-000000000001';
+
+  const diskAllocation = (allocationId: string) => ({
+    allocationId,
+    runtimeIdentity: JSON.stringify({ mode: 'downloaded', image: 'runtime-free' }),
+    owner: {
+      sandboxId: SANDBOX_ID,
+      workspaceId: WORKSPACE_ID,
+      directory: '/workspace/app',
+      userId: 'user-1',
+    },
+    restore: { sourceAllocationId: 'alloc-source', confirmed: true },
+  });
+
+  async function seedDiskAllocation(
+    stub: DurableObjectStub<SandboxControlV2>,
+    allocationId: string
+  ): Promise<void> {
+    await runInDurableObject(stub, (_instance, state) => {
+      writeWorkspaceSnapshotAllocation(
+        drizzle(state.storage, { logger: false }),
+        diskAllocation(allocationId)
+      );
+    });
+  }
+
+  function readDiskAllocation(stub: DurableObjectStub<SandboxControlV2>) {
+    return runInDurableObject(stub, (_instance, state) =>
+      readWorkspaceSnapshotAllocation(drizzle(state.storage, { logger: false }))
+    );
+  }
+
+  it('passes the gate to the launch env only when the Worker opts in', async () => {
+    const cases = [
+      { sandboxId: `${SANDBOX_ID}__commit_gate_absent`, gate: undefined, expected: undefined },
+      { sandboxId: `${SANDBOX_ID}__commit_gate_zero`, gate: '0', expected: undefined },
+      { sandboxId: `${SANDBOX_ID}__commit_gate_on`, gate: '1', expected: '1' },
+    ] as const;
+
+    for (const scenario of cases) {
+      const provider = createFakeProvider();
+      const stub = sandboxNamespace.getByName(scenario.sandboxId);
+      await runInDurableObject(stub, instance => {
+        setEnv(instance, { CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE: scenario.gate });
+      });
+
+      await startAllocation(provider, {
+        sandboxId: scenario.sandboxId,
+        preparingRoute: `workspace_gate_${scenario.sandboxId}`,
+      });
+      await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
+      expect(provider.launchEnvs[0]?.CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE).toBe(
+        scenario.expected
+      );
+    }
+  });
+
+  it('preserves a commit-read timeout across the snapshot restore handler and the passive view', async () => {
+    const provider = createFakeProvider();
+    const stub = await startAllocation(provider, { preparingRoute: SESSION_ID });
+    await awaitStarting(provider, stub);
+    const { wrapper, allocationId } = await connectAndHello(provider, stub);
+    await seedDiskAllocation(stub, allocationId);
+
+    const frame = {
+      type: 'session.failed' as const,
+      sessionId: SESSION_ID,
+      step: 'restore' as const,
+      reason: 'workspace_setup_failed' as const,
+      subtype: 'commit_read_timeout' as const,
+    };
+    const { failures } = await captureRouteFailures(async () => {
+      wrapper.send(frame);
+      await waitFor(async () =>
+        expect((await stub.status({ sessionId: SESSION_ID })).view.state).toBe('failed')
+      );
+      // A retransmit of the same frame must not add a second canonical diagnostic.
+      wrapper.send(frame);
+      await new Promise(resolve => setTimeout(resolve, 50));
+    });
+
+    expect(failures).toEqual([
+      expect.objectContaining({
+        diagnosticEvent: 'route_failed',
+        stage: 'wrapper_reported',
+        reason: 'workspace_setup_failed',
+        subtype: 'commit_read_timeout',
+        attemptId: `${SESSION_ID}-a1`,
+      }),
+    ]);
+    // The passive failed view is read back from the persisted subtype column.
+    await expect(stub.status({ sessionId: SESSION_ID })).resolves.toMatchObject({
+      view: {
+        state: 'failed',
+        reason: 'workspace_setup_failed',
+        subtype: 'commit_read_timeout',
+      },
+    });
+    // Recovery record and the no-relaunch behavior are unchanged: the restore
+    // provenance is kept and the failure only adds the recovery entry.
+    const disk = await readDiskAllocation(stub);
+    expect(disk?.restore).toMatchObject({ sourceAllocationId: 'alloc-source', confirmed: true });
+    expect(disk?.recovery).toMatchObject({
+      allocationId,
+      reason: 'workspace_wrapper_failed',
+    });
+  });
+
+  it('keeps other restore failures on the snapshot-start subtype', async () => {
+    const provider = createFakeProvider();
+    const stub = await startAllocation(provider, { preparingRoute: SESSION_ID });
+    await awaitStarting(provider, stub);
+    const { wrapper, allocationId } = await connectAndHello(provider, stub);
+    await seedDiskAllocation(stub, allocationId);
+
+    const { failures } = await captureRouteFailures(async () => {
+      wrapper.send({
+        type: 'session.failed',
+        sessionId: SESSION_ID,
+        step: 'restore',
+        reason: 'workspace_setup_failed',
+        subtype: 'git_clone_timeout',
+      });
+      await waitFor(async () =>
+        expect((await stub.status({ sessionId: SESSION_ID })).view.state).toBe('failed')
+      );
+    });
+
+    expect(failures).toEqual([
+      expect.objectContaining({
+        diagnosticEvent: 'route_failed',
+        stage: 'wrapper_reported',
+        subtype: 'workspace_snapshot_start_failed',
+      }),
+    ]);
+    await expect(stub.status({ sessionId: SESSION_ID })).resolves.toMatchObject({
+      view: { state: 'failed', subtype: 'workspace_snapshot_start_failed' },
+    });
+  });
+});
+
+describe('SandboxControlV2 alarm fault isolation', () => {
+  it('keeps arming the alarm when one obligation throws', async () => {
+    const provider = createFakeProvider();
+    const stub = await startAllocation(provider, { sandboxId: 'sbx__alarm_fault_isolation' });
+    await awaitStarting(provider, stub);
+    // The first untagged socket read of the alarm is the unbound-socket sweep; the
+    // failure log below names the obligation it reached.
+    await runInDurableObject(stub, (_instance, state) => {
+      const getWebSockets = state.getWebSockets.bind(state);
+      let failed = false;
+      state.getWebSockets = (tag?: string) => {
+        if (tag === undefined && !failed) {
+          failed = true;
+          throw new Error('socket sweep unavailable');
+        }
+        return getWebSockets(tag);
+      };
+    });
+    const failures = vi.spyOn(logger, 'withFields');
+
+    await alarmAt(stub);
+
+    expect(failures).toHaveBeenCalledWith(
+      expect.objectContaining({
+        diagnosticEvent: 'sandbox_alarm_obligation_failed',
+        obligation: 'expire-unbound-sockets',
+      })
+    );
+    expect(await readAlarm(stub)).not.toBeNull();
   });
 });

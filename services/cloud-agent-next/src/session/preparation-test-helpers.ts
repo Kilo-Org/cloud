@@ -1,10 +1,10 @@
 import { materializePreparationEvent } from './preparation-history.js';
 import type { PreparationAttempt, PreparationStepSnapshot } from '../shared/protocol.js';
-import type { EventQueries } from './queries/index.js';
+import type { SessionEventQueries } from '../control-plane/session/event-queries.js';
 import type { StoredEvent } from '../websocket/types.js';
 
-/** Entity-keyed in-memory stand-in for the preparation slice of EventQueries. */
-export function createMemoryEventQueries(): EventQueries {
+/** Entity-keyed in-memory stand-in for the preparation slice of SessionEventQueries. */
+export function createMemoryEventQueries(): SessionEventQueries {
   const rows = new Map<string, StoredEvent>();
   let nextId = 1;
   return {
@@ -34,7 +34,7 @@ export function createMemoryEventQueries(): EventQueries {
         .filter(([entityId]) => entityId.startsWith(prefix))
         .map(([, row]) => row)
         .sort((a, b) => a.timestamp - b.timestamp || a.id - b.id),
-  } as unknown as EventQueries;
+  } as unknown as SessionEventQueries;
 }
 
 export function storedEvent(
@@ -45,7 +45,7 @@ export function storedEvent(
 
 /** Materialize a running attempt with one running kilo_server step. */
 export function seedRunningAttempt(
-  eventQueries: EventQueries,
+  eventQueries: SessionEventQueries,
   options: { attemptId?: string; startedAt?: number } = {}
 ): { attemptId: string; lastEventAt: number } {
   const attemptId = options.attemptId ?? 'attempt-1';
@@ -78,7 +78,7 @@ export function seedRunningAttempt(
 }
 
 export function readAttempt(
-  eventQueries: EventQueries,
+  eventQueries: SessionEventQueries,
   attemptId: string
 ): Omit<PreparationAttempt, 'steps'> {
   const row = eventQueries.findByEntityId(`preparation/attempt/${attemptId}`);
@@ -87,7 +87,7 @@ export function readAttempt(
 }
 
 export function readStep(
-  eventQueries: EventQueries,
+  eventQueries: SessionEventQueries,
   attemptId: string,
   stepId: string
 ): PreparationStepSnapshot {

@@ -1,11 +1,33 @@
 import { afterEach, describe, expect, test } from 'bun:test';
+import { chmodSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type {
   ControlPlaneWorktreeDeletionRequestFrame,
   ControlPlaneWrapperFrame,
 } from '../../../src/shared/control-plane-protocol.js';
-import { deleteWorktree, type WorktreeKiloCleanupClient } from '../control/delete-worktree.js';
+import {
+  createWorktreeKiloCleanupClient,
+  deleteWorktree,
+  prepareWorktreeDeletion,
+  type WorktreeKiloCleanupClient,
+} from '../control/delete-worktree.js';
+import {
+  forgetSessionObligations,
+  readSessionObligations,
+  rememberSessionObligations,
+} from '../kilo-api.js';
 import { resetSessionDirectoryState } from '../control/session-directories.js';
-import { resetDirectoryOperationState } from '../control/worktree-operations.js';
+import {
+  resetDirectoryOperationState,
+  runDirectoryOperation,
+} from '../control/worktree-operations.js';
+import {
+  createWorktreeGitExecutor,
+  invalidateChangesRemoteRefreshCache,
+  refreshChangesRemotes,
+} from '../control/worktree-git-operations.js';
+import { worktreeDeletePayloadSchema } from '../../../src/shared/sandbox-control-protocol.js';
 import {
   controlDiagnosticFieldsSchema,
   type ControlDiagnosticFields,
@@ -30,6 +52,7 @@ function deletionRequest(
 afterEach(() => {
   resetDirectoryOperationState();
   resetSessionDirectoryState();
+  invalidateChangesRemoteRefreshCache(directory);
 });
 
 function fixture() {
@@ -70,6 +93,51 @@ function harness(overrides: Partial<ControlPlaneWorktreeDeletionDeps> = {}) {
 function deferred() {
   return Promise.withResolvers<void>();
 }
+
+describe('worktree changes refresh cache invalidation', () => {
+  test('evicts entries cached while the deletion fence was draining', async () => {
+    const f = fixture();
+    const refreshStarted = deferred();
+    const releaseRefresh = deferred();
+    const refreshCached = deferred();
+    const activeGate = deferred();
+    let fetchCalls = 0;
+    const executor = createWorktreeGitExecutor({
+      directory,
+      now: () => 1_000,
+      runGit: async args => {
+        if (!args.includes('fetch')) throw new Error(`unexpected git ${args.join(' ')}`);
+        fetchCalls += 1;
+        if (fetchCalls === 1) {
+          refreshStarted.resolve();
+          await releaseRefresh.promise;
+        }
+        return { stdout: '', stderr: '', exitCode: 0 };
+      },
+    });
+
+    const active = runDirectoryOperation(directory, async () => {
+      await refreshChangesRemotes(executor, { baseRef: 'origin/main' });
+      refreshCached.resolve();
+      await activeGate.promise;
+    });
+    await refreshStarted.promise;
+
+    const preparation = prepareWorktreeDeletion(
+      { worktreeId, directory, sessionIds: [] },
+      { clients: [f.client], assertDirectory: async () => undefined }
+    );
+    releaseRefresh.resolve();
+    await refreshCached.promise;
+    expect(fetchCalls).toBe(1);
+
+    activeGate.resolve();
+    await active;
+    await preparation;
+    await refreshChangesRemotes(executor, { baseRef: 'origin/main' });
+    expect(fetchCalls).toBe(2);
+  });
+});
 
 describe('worktree cleanup timing', () => {
   test.each([false, true])('retains aggregate timing fields on failure=%s', async fail => {
@@ -136,17 +204,20 @@ function batchedDeletionFixture(count: number) {
   const reads = new Map<string, number>();
   let activeLookups = 0;
   let activeStops = 0;
+  let activeDeletions = 0;
   let maxLookups = 0;
   let maxStops = 0;
+  let maxDeletions = 0;
   let lookupCount = 0;
   let stopCount = 0;
+  let deletionCount = 0;
   for (const id of ids) f.sessions.set(id, { id, directory });
   const client: WorktreeKiloCleanupClient = {
     ...f.client,
     getSession: async (dir, id) => {
       const read = (reads.get(id) ?? 0) + 1;
       reads.set(id, read);
-      if (read === 2) {
+      if (read === 1) {
         const index = ids.indexOf(id);
         activeLookups++;
         lookupCount++;
@@ -185,8 +256,15 @@ function batchedDeletionFixture(count: number) {
     deleteSession: async (dir, id) => {
       events.push(`delete:${id}`);
       const index = ids.indexOf(id);
+      activeDeletions++;
+      deletionCount++;
+      maxDeletions = Math.max(maxDeletions, activeDeletions);
       deletionStarted[index].resolve();
-      await deletions[index].promise;
+      try {
+        await deletions[index].promise;
+      } finally {
+        activeDeletions--;
+      }
       await f.client.deleteSession(dir, id);
     },
     disposeDirectory: async () => {
@@ -224,30 +302,38 @@ function batchedDeletionFixture(count: number) {
     run,
     maxLookups: () => maxLookups,
     maxStops: () => maxStops,
+    maxDeletions: () => maxDeletions,
     lookupCount: () => lookupCount,
     stopCount: () => stopCount,
+    deletionCount: () => deletionCount,
   };
 }
 
 describe('direct worktree deletion batches', () => {
-  test('bounds both phases at eight and preserves preparation and deletion barriers', async () => {
+  test('bounds discovery, process, and deletion batches at eight with barriers', async () => {
     const f = batchedDeletionFixture(17);
     const result = f.run();
     await f.lookupStarted[7].promise;
-    expect(f.events).toEqual([
-      'validate',
-      ...f.ids.flatMap(id => [`abort:${id}`, `children:${id}`]),
-    ]);
+    await flushMicrotasks();
+    expect(f.events).toEqual(['validate']);
     for (const offset of [0, 8, 16]) {
       const end = Math.min(offset + 8, f.ids.length);
+      const batch = f.ids.slice(offset, end);
       await f.lookupStarted[end - 1].promise;
       for (let index = end - 1; index > offset; index--) f.lookups[index].resolve();
       await flushMicrotasks();
       expect(f.maxLookups()).toBe(8);
       expect(f.lookupCount()).toBe(end);
-      expect(f.stopCount()).toBe(0);
+      expect(f.events.filter(event => event.startsWith('abort:'))).toEqual(
+        f.ids.slice(0, offset).map(id => `abort:${id}`)
+      );
       expect(f.events).not.toContain('terminals');
       f.lookups[offset].resolve();
+      await flushMicrotasks();
+      expect(f.events.filter(event => batch.some(id => event.endsWith(`:${id}`)))).toEqual([
+        ...batch.map(id => `abort:${id}`),
+        ...batch.map(id => `children:${id}`),
+      ]);
     }
     await f.stopStarted[7].promise;
     for (const offset of [0, 8, 16]) {
@@ -260,24 +346,31 @@ describe('direct worktree deletion batches', () => {
       expect(f.events).not.toContain('detachTerminals');
       expect(f.events).not.toContain('remove');
       f.stops[offset].resolve();
-    }
-    for (let index = f.ids.length - 1; index >= 0; index--) {
-      await f.deletionStarted[index].promise;
       await flushMicrotasks();
-      expect(f.events.filter(event => event.startsWith('delete:'))).toEqual(
-        f.ids
-          .slice(index)
-          .reverse()
-          .map(id => `delete:${id}`)
-      );
-      expect(f.events).not.toContain('remove');
-      f.deletions[index].resolve();
+    }
+    await f.deletionStarted[7].promise;
+    for (const offset of [0, 8, 16]) {
+      const end = Math.min(offset + 8, f.ids.length);
+      await f.deletionStarted[end - 1].promise;
+      for (let index = end - 1; index > offset; index--) f.deletions[index].resolve();
+      await flushMicrotasks();
+      expect(f.maxDeletions()).toBe(8);
+      expect(f.deletionCount()).toBe(end);
+      expect(f.events).not.toContain('dispose');
+      f.deletions[offset].resolve();
+      await flushMicrotasks();
     }
     expect(await result).toEqual({ deleted: true, sessionIds: f.ids });
-    expect(f.events.slice(1 + f.ids.length * 2)).toEqual([
+    const discoveryEvents = [0, 8, 16].flatMap(offset => {
+      const batch = f.ids.slice(offset, offset + 8);
+      return [...batch.map(id => `abort:${id}`), ...batch.map(id => `children:${id}`)];
+    });
+    expect(f.events).toEqual([
+      'validate',
+      ...discoveryEvents,
       'detachTerminals',
       'terminals',
-      ...[...f.ids].reverse().map(id => `delete:${id}`),
+      ...f.ids.map(id => `delete:${id}`),
       'dispose',
       'retire',
       'validate',
@@ -285,7 +378,113 @@ describe('direct worktree deletion batches', () => {
     ]);
   });
 
-  for (const phase of ['lookup', 'process'] as const) {
+  test('reuses discovered owners and confirms each session once per client', async () => {
+    const f = fixture();
+    const ids = [sessionId(0), sessionId(1), sessionId(2)];
+    for (const id of ids) f.sessions.set(id, { id, directory });
+    const lookups = new Map<string, number>();
+    const events: string[] = [];
+    const clients = [0, 1].map(clientIndex => {
+      const client: WorktreeKiloCleanupClient = {
+        ...f.client,
+        getSession: async (dir, id) => {
+          const key = `${clientIndex}:${id}`;
+          lookups.set(key, (lookups.get(key) ?? 0) + 1);
+          events.push(`get:${clientIndex}:${id}`);
+          return f.client.getSession(dir, id);
+        },
+        stopSessionProcesses: async (_dir, id) => {
+          events.push(`stop:${id}`);
+        },
+        deleteSession: async (dir, id) => {
+          events.push(`delete:${id}`);
+          await f.client.deleteSession(dir, id);
+        },
+        closeTerminals: async () => undefined,
+        disposeDirectory: async () => undefined,
+      };
+      return client;
+    });
+    await deleteWorktree(
+      { worktreeId, directory, sessionIds: ids },
+      {
+        clients,
+        assertDirectory: async () => undefined,
+        removeDirectory: async () => undefined,
+      }
+    );
+    expect([...lookups.values()]).toEqual(Array.from({ length: ids.length * 2 }, () => 2));
+    const firstStop = events.indexOf(`stop:${ids[0]}`);
+    expect(events.slice(0, firstStop).filter(event => event.startsWith('get:'))).toHaveLength(
+      ids.length * 2
+    );
+  });
+
+  test('deletes children before parents even when both are listed', async () => {
+    const f = fixture();
+    const child = sessionId(0);
+    const parent = sessionId(1);
+    for (const id of [child, parent]) f.sessions.set(id, { id, directory });
+    const started = deferred();
+    const release = deferred();
+    const events: string[] = [];
+    const client: WorktreeKiloCleanupClient = {
+      ...f.client,
+      children: async (_dir, id) => (id === parent ? [{ id: child, directory }] : []),
+      deleteSession: async (dir, id) => {
+        events.push(`start:${id}`);
+        started.resolve();
+        if (id === child) await release.promise;
+        events.push(`end:${id}`);
+        await f.client.deleteSession(dir, id);
+      },
+    };
+    const run = deleteWorktree(
+      { worktreeId, directory, sessionIds: [child, parent] },
+      {
+        clients: [client],
+        assertDirectory: async () => undefined,
+        removeDirectory: async () => undefined,
+      }
+    );
+    try {
+      await started.promise;
+      await flushMicrotasks();
+      expect(events).toEqual([`start:${child}`]);
+    } finally {
+      release.resolve();
+    }
+    expect(await run).toEqual({ deleted: true, sessionIds: [child, parent] });
+    expect(events).toEqual([`start:${child}`, `end:${child}`, `start:${parent}`, `end:${parent}`]);
+  });
+
+  test('terminates safely when reported children form a cycle', async () => {
+    const f = fixture();
+    const first = sessionId(0);
+    const second = sessionId(1);
+    for (const id of [first, second]) f.sessions.set(id, { id, directory });
+    const deleted: string[] = [];
+    const client: WorktreeKiloCleanupClient = {
+      ...f.client,
+      children: async (_dir, id) => [{ id: id === first ? second : first, directory }],
+      deleteSession: async (dir, id) => {
+        deleted.push(id);
+        await f.client.deleteSession(dir, id);
+      },
+    };
+    const result = await deleteWorktree(
+      { worktreeId, directory, sessionIds: [first, second] },
+      {
+        clients: [client],
+        assertDirectory: async () => undefined,
+        removeDirectory: async () => undefined,
+      }
+    );
+    expect(result).toEqual({ deleted: true, sessionIds: [first, second] });
+    expect(deleted.sort()).toEqual([first, second]);
+  });
+
+  for (const phase of ['discovery', 'process'] as const) {
     test(`${phase} failure also waits for sibling owners of the same session`, async () => {
       const f = fixture();
       const id = sessionId(0);
@@ -299,7 +498,7 @@ describe('direct worktree deletion batches', () => {
         return {
           ...f.client,
           getSession: async (dir, session) => {
-            if (++reads === 2 && phase === 'lookup') {
+            if (++reads === 1 && phase === 'discovery') {
               started[index].resolve();
               await gate.promise;
             }
@@ -366,23 +565,21 @@ describe('direct worktree deletion batches', () => {
       );
       await f.lookupStarted[7].promise;
       if (phase === 'process') {
-        for (const lookup of f.lookups.slice(0, 8)) lookup.resolve();
-        await f.lookupStarted[8].promise;
-        f.lookups[8].resolve();
+        for (const lookup of f.lookups) lookup.resolve();
         await f.stopStarted[7].promise;
       }
-      const gates = phase === 'lookup' ? f.lookups : f.stops;
+      const gates = phase === 'discovery' ? f.lookups : f.stops;
       gates[0].reject(failure);
       for (const gate of gates.slice(1, 7)) gate.resolve();
       await gates[0].promise.catch(() => undefined);
       await flushMicrotasks();
       expect(settled).toBe(false);
-      expect(phase === 'lookup' ? f.lookupCount() : f.stopCount()).toBe(8);
+      expect(phase === 'discovery' ? f.lookupCount() : f.stopCount()).toBe(8);
       expect(f.events).not.toContain('detachTerminals');
       expect(f.events).not.toContain('remove');
       gates[7].resolve();
       expect(await result).toBe(failure);
-      expect(phase === 'lookup' ? f.lookupCount() : f.stopCount()).toBe(8);
+      expect(phase === 'discovery' ? f.lookupCount() : f.stopCount()).toBe(8);
       expect(f.maxLookups()).toBe(8);
       expect(f.maxStops()).toBe(phase === 'process' ? 8 : 0);
       expect(f.events.some(event => event.startsWith('delete:'))).toBe(false);
@@ -474,4 +671,143 @@ describe('control-plane wrapper worktree deletion (R2)', () => {
       { type: 'worktree.result', requestId: 'req-invalid', ok: false, error: { retryable: true } },
     ]);
   });
+
+  test('accepts legacy-shaped session ids and rejects wrong-length ids in the manifest', () => {
+    const payload = (id: string) => ({ worktreeId, directory, sessionIds: [id] });
+
+    expect(worktreeDeletePayloadSchema.safeParse(payload(`ses_${'z'.repeat(26)}`)).success).toBe(
+      true
+    );
+    expect(worktreeDeletePayloadSchema.safeParse(payload(`ses_${'z'.repeat(25)}`)).success).toBe(
+      false
+    );
+    expect(worktreeDeletePayloadSchema.safeParse(payload(`ses_${'z'.repeat(27)}`)).success).toBe(
+      false
+    );
+  });
+});
+
+function startCleanupStub() {
+  const deleted = new Set<string>();
+  const sessions = new Map<string, string>();
+  const server = Bun.serve({
+    port: 0,
+    async fetch(request) {
+      const url = new URL(request.url);
+      const target = /^\/session\/([^/]+)(\/[a-z]+)?$/.exec(url.pathname);
+      if (url.pathname === '/api/session' && request.method === 'GET') {
+        return Response.json({ data: [], cursor: {} });
+      }
+      if (target && request.method === 'GET' && target[2] === '/children') {
+        return Response.json([]);
+      }
+      if (target && request.method === 'GET') {
+        const id = decodeURIComponent(target[1]);
+        const sessionDirectory = sessions.get(id);
+        if (deleted.has(id) || sessionDirectory === undefined) {
+          return Response.json(
+            { _tag: 'SessionNotFoundError', sessionID: id, message: 'not found' },
+            { status: 404 }
+          );
+        }
+        return Response.json({ id, directory: sessionDirectory });
+      }
+      if (target && target[2] === '/abort' && request.method === 'POST') {
+        return Response.json(true);
+      }
+      if (url.pathname === '/pty' && request.method === 'GET') {
+        return Response.json([]);
+      }
+      if (url.pathname === '/instance/dispose' && request.method === 'POST') {
+        return Response.json(true);
+      }
+      if (/^\/background-process\/session\/[^/]+\/stop$/.test(url.pathname)) {
+        return Response.json(true);
+      }
+      if (target && request.method === 'DELETE') {
+        deleted.add(decodeURIComponent(target[1]));
+        return Response.json(true);
+      }
+      return new Response(null, { status: 404 });
+    },
+  });
+  return {
+    server,
+    sessions,
+    deleted,
+    client: createWorktreeKiloCleanupClient({ url: server.url.toString() }),
+  };
+}
+
+describe('worktree deletion clears the session ruleset marker', () => {
+  const homes: string[] = [];
+
+  afterEach(() => {
+    for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true });
+  });
+
+  test('deleting the worktree removes the marker of its session', async () => {
+    const id = sessionId(0);
+    const permission = [{ permission: 'edit', pattern: '*', action: 'deny' as const }];
+    // Outstanding markers live under $HOME, so the test owns their directory.
+    const home = mkdtempSync(join(tmpdir(), 'worktree-delete-home-'));
+    homes.push(home);
+    const originalHome = process.env.HOME;
+    process.env.HOME = home;
+    const stub = startCleanupStub();
+    stub.sessions.set(id, directory);
+    try {
+      await rememberSessionObligations(id, { permission });
+      expect(await readSessionObligations(id)).toEqual({ permission });
+
+      await deleteWorktree(
+        { worktreeId, directory, sessionIds: [id] },
+        { clients: [stub.client], removeDirectory: async () => undefined }
+      );
+
+      expect(stub.deleted.has(id)).toBe(true);
+      expect(await readSessionObligations(id)).toBeUndefined();
+    } finally {
+      await stub.server.stop(true);
+      await forgetSessionObligations(id).catch(() => undefined);
+      if (originalHome === undefined) delete process.env.HOME;
+      else process.env.HOME = originalHome;
+    }
+  });
+
+  test.skipIf(process.getuid?.() === 0)(
+    'a marker that cannot be removed does not fail the deletion',
+    async () => {
+      const id = sessionId(1);
+      const permission = [{ permission: 'edit', pattern: '*', action: 'deny' as const }];
+      const home = mkdtempSync(join(tmpdir(), 'worktree-delete-home-'));
+      homes.push(home);
+      const rulesets = join(home, '.kilo-control', 'rulesets');
+      const originalHome = process.env.HOME;
+      process.env.HOME = home;
+      let readOnly = false;
+      const stub = startCleanupStub();
+      stub.sessions.set(id, directory);
+      try {
+        await rememberSessionObligations(id, { permission });
+        chmodSync(rulesets, 0o500);
+        readOnly = true;
+
+        const result = await deleteWorktree(
+          { worktreeId, directory, sessionIds: [id] },
+          { clients: [stub.client], removeDirectory: async () => undefined }
+        );
+
+        expect(result).toEqual({ deleted: true, sessionIds: [id] });
+        expect(stub.deleted.has(id)).toBe(true);
+        expect(await readSessionObligations(id)).toEqual({ permission });
+      } finally {
+        if (readOnly) chmodSync(rulesets, 0o700);
+        await stub.server.stop(true);
+        await forgetSessionObligations(id).catch(() => undefined);
+        if (originalHome === undefined) delete process.env.HOME;
+        else process.env.HOME = originalHome;
+      }
+    }
+  );
 });

@@ -9,13 +9,14 @@ process.env.STRIPE_KILOCLAW_2026_03_19_COMMIT_PRICE_ID ||= 'price_legacy_commit'
 process.env.STRIPE_KILOCLAW_2026_05_10_STANDARD_PRICE_ID ||= 'price_current_standard';
 process.env.STRIPE_KILOCLAW_2026_05_10_COMMIT_PRICE_ID ||= 'price_current_commit';
 process.env.KILOCLAW_API_URL ||= 'https://claw.test';
-process.env.INTERNAL_API_SECRET ||= 'test-secret';
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import {
+  device_sessions,
   kiloclaw_inbound_email_aliases,
   kiloclaw_inbound_email_reserved_aliases,
   kiloclaw_instances,
@@ -23,6 +24,11 @@ import {
   kiloclaw_subscriptions,
 } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
+import jwt from 'jsonwebtoken';
+import { NextResponse } from 'next/server';
+import type * as UserServerModule from '@kilocode/web-shared/lib/user/server';
+import { SessionCheckUnavailableError } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { KILOCLAW_GOOGLE_SETUP_AUDIENCE } from '@/lib/auth/kilo-token-signing';
 import {
   LEGACY_KILOCLAW_PRICE_VERSION,
   PersonalSubscriptionCollapseUQConflictError,
@@ -44,6 +50,16 @@ type KiloClawClientMock = {
   __startMock: AnyMock;
 };
 
+jest.mock('@kilocode/web-shared/lib/user/server', () => {
+  const actual = jest.requireActual<typeof UserServerModule>(
+    '@kilocode/web-shared/lib/user/server'
+  );
+  return {
+    ...actual,
+    getUserFromSessionForCredentialIssuance: jest.fn(),
+  };
+});
+
 jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
   const stripeMock = {
     subscriptions: { retrieve: jest.fn(), update: jest.fn(), list: jest.fn() },
@@ -59,7 +75,7 @@ jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
     billingPortal: { sessions: { create: jest.fn() } },
     invoices: { list: jest.fn() },
   };
-  return { client: stripeMock };
+  return { getStripeClient: async () => stripeMock };
 });
 
 jest.mock('@kilocode/web-shared/lib/kiloclaw/stripe-price-ids.server', () => ({
@@ -104,7 +120,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => {
   return {
     ...actual,
     KILOCLAW_API_URL: 'https://claw.test',
-    INTERNAL_API_SECRET: 'test-secret',
+    KILOCLAW_LEGACY_WORKER_URL: 'https://claw.test',
   };
 });
 
@@ -153,7 +169,16 @@ jest.mock('@/lib/kiloclaw/install-dispatch', () => {
   };
 });
 
-let createCaller: (ctx: { user: Awaited<ReturnType<typeof insertTestUser>> }) => {
+let createCaller: (ctx: {
+  user: Awaited<ReturnType<typeof insertTestUser>>;
+  authViaToken?: boolean;
+  credential?: 'session' | 'uts_session';
+  deviceSessionId?: string;
+  signedOrganizationId?: string;
+  utsPersonalScopeOnly?: true;
+}) => {
+  listAllInstances: () => Promise<Array<{ id: string; organizationId: string | null }>>;
+  getGoogleSetupCommand: () => Promise<{ command: string }>;
   getStatus: () => Promise<unknown>;
   latestVersion: (input?: { currentImageTag?: string }) => Promise<unknown>;
   fileTree: (input?: { path?: string }) => Promise<unknown>;
@@ -182,12 +207,26 @@ let createCaller: (ctx: { user: Awaited<ReturnType<typeof insertTestUser>> }) =>
         messageId: string;
         conversationCreated: boolean;
       }
-    | { ok: false; code: 'no_instance' }
+    | { ok: false; code: 'no_instance' | 'refused' | 'retryable' | 'unconfirmed' }
   >;
 };
 const kiloclawClientMock = jest.requireMock<KiloClawClientMock>(
   '@/lib/kiloclaw/kiloclaw-internal-client'
 );
+const userServerMock = jest.requireMock<typeof UserServerModule>(
+  '@kilocode/web-shared/lib/user/server'
+);
+
+const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
+
+beforeEach(() => {
+  process.env.INTERNAL_API_SECRET = 'test-secret';
+});
+
+afterEach(() => {
+  if (originalInternalApiSecret === undefined) delete process.env.INTERNAL_API_SECRET;
+  else process.env.INTERNAL_API_SECRET = originalInternalApiSecret;
+});
 
 beforeAll(async () => {
   const mod = await import('@/routers/kiloclaw-router');
@@ -199,6 +238,17 @@ async function createActivePersonalInstance(userId: string): Promise<string> {
   await db.insert(kiloclaw_instances).values({
     id: instanceId,
     user_id: userId,
+    sandbox_id: `ki_${instanceId.replace(/-/g, '')}`,
+  });
+  return instanceId;
+}
+
+async function createActiveOrgInstance(userId: string, organizationId: string): Promise<string> {
+  const instanceId = crypto.randomUUID();
+  await db.insert(kiloclaw_instances).values({
+    id: instanceId,
+    user_id: userId,
+    organization_id: organizationId,
     sandbox_id: `ki_${instanceId.replace(/-/g, '')}`,
   });
   return instanceId;
@@ -232,6 +282,43 @@ function wttrLocationResponse(params: {
     { status: 200, headers: { 'Content-Type': 'application/json' } }
   );
 }
+
+describe('kiloclawRouter listAllInstances scope', () => {
+  beforeEach(async () => {
+    await cleanupDbForTest();
+    kiloclawClientMock.__getStatusMock.mockReset();
+    kiloclawClientMock.__getStatusMock.mockResolvedValue({
+      status: 'running',
+      botName: null,
+      botEmoji: null,
+    });
+  });
+
+  it('lists every context for a browser session but only the scoped context for delegated credentials', async () => {
+    const user = await insertTestUser({
+      google_user_email: `kiloclaw-listall-test-${Math.random()}@example.com`,
+    });
+    const organization = await createTestOrganization('ListAll Scope Org', user.id, 0);
+    const personalId = await createActivePersonalInstance(user.id);
+    const orgId = await createActiveOrgInstance(user.id, organization.id);
+
+    const all = await createCaller({ user }).listAllInstances();
+    expect(all.map(instance => instance.id).sort()).toEqual([orgId, personalId].sort());
+
+    const personalOnly = await createCaller({
+      user,
+      utsPersonalScopeOnly: true,
+    }).listAllInstances();
+    expect(personalOnly.map(instance => instance.id)).toEqual([personalId]);
+    expect(personalOnly.every(instance => instance.organizationId === null)).toBe(true);
+
+    const orgOnly = await createCaller({
+      user,
+      signedOrganizationId: organization.id,
+    }).listAllInstances();
+    expect(orgOnly.map(instance => instance.id)).toEqual([orgId]);
+  });
+});
 
 describe('kiloclawRouter validateWeatherLocation', () => {
   let fetchSpy: jest.SpiedFunction<typeof fetch>;
@@ -1034,4 +1121,162 @@ describe('kiloclawRouter installFromSource', () => {
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     expect(installDispatchMock.__dispatchInstallFromSource).not.toHaveBeenCalled();
   });
+});
+
+describe('kiloclawRouter getGoogleSetupCommand', () => {
+  const mockCredentialSession = jest.mocked(userServerMock.getUserFromSessionForCredentialIssuance);
+
+  beforeEach(() => {
+    mockCredentialSession.mockReset();
+  });
+
+  it.each(['11111111-1111-4111-8111-111111111111', undefined])(
+    'emits :v2 with verified scoped setup token preserving authenticated device context %s',
+    async deviceSessionId => {
+      await cleanupDbForTest();
+      const user = await insertTestUser({ api_token_pepper: 'setup-command-pepper' });
+      if (deviceSessionId) {
+        await db.insert(device_sessions).values({ id: deviceSessionId, kilo_user_id: user.id });
+      }
+      mockCredentialSession.mockResolvedValue({ user, authFailedResponse: null });
+      const instanceId = await createActivePersonalInstance(user.id);
+      await db.insert(kiloclaw_subscriptions).values({
+        user_id: user.id,
+        instance_id: instanceId,
+        plan: 'trial',
+        status: 'trialing',
+        trial_ends_at: new Date(Date.now() + 86400000).toISOString(),
+      });
+      const result = await createCaller({
+        user,
+        credential: 'session',
+        deviceSessionId,
+      }).getGoogleSetupCommand();
+      const token = result.command.match(/--token="([^"]+)"/)?.[1];
+      expect(token).toBeDefined();
+      if (!token) throw new Error('Expected setup command credential');
+      const verified = await userServerMock.getUserFromInstanceSetupBearer(
+        new Headers({ Authorization: `Bearer ${token}` }),
+        KILOCLAW_GOOGLE_SETUP_AUDIENCE
+      );
+      expect(verified).toMatchObject({
+        user: expect.objectContaining({ id: user.id }),
+        instanceId,
+        organizationId: null,
+      });
+      const decoded = jwt.decode(token);
+      if (
+        !decoded ||
+        typeof decoded === 'string' ||
+        typeof decoded.exp !== 'number' ||
+        typeof decoded.iat !== 'number'
+      ) {
+        throw new Error('Expected setup credential lifetime');
+      }
+      expect(decoded.deviceSessionId).toBe(deviceSessionId);
+      expect(decoded.aud).toBe(KILOCLAW_GOOGLE_SETUP_AUDIENCE);
+      expect(decoded.exp - decoded.iat).toBe(3600);
+      expect(result.command).toContain('docker pull ghcr.io/kilo-org/google-setup:v2');
+      expect(result.command).toContain(
+        'docker run -it --network host ghcr.io/kilo-org/google-setup:v2'
+      );
+      expect(result.command).toContain(`--instance-id=${instanceId}`);
+    }
+  );
+
+  it('rejects with NOT_FOUND when the anchored personal instance is destroyed', async () => {
+    await cleanupDbForTest();
+    const user = await insertTestUser({ api_token_pepper: 'setup-no-instance-pepper' });
+    mockCredentialSession.mockResolvedValue({ user, authFailedResponse: null });
+    const destroyedInstanceId = await createActivePersonalInstance(user.id);
+    await db
+      .update(kiloclaw_instances)
+      .set({ destroyed_at: new Date().toISOString() })
+      .where(eq(kiloclaw_instances.id, destroyedInstanceId));
+    await db.insert(kiloclaw_subscriptions).values({
+      user_id: user.id,
+      instance_id: destroyedInstanceId,
+      plan: 'trial',
+      status: 'trialing',
+      trial_ends_at: new Date(Date.now() + 86400000).toISOString(),
+    });
+    await expect(
+      createCaller({ user, credential: 'session' }).getGoogleSetupCommand()
+    ).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+  });
+
+  it('rejects missing browser credential provenance, stale sessions, and preserves retry metadata when unavailable', async () => {
+    await cleanupDbForTest();
+    const user = await insertTestUser({ api_token_pepper: 'setup-stale-session-pepper' });
+    const instanceId = await createActivePersonalInstance(user.id);
+    await db.insert(kiloclaw_subscriptions).values({
+      user_id: user.id,
+      instance_id: instanceId,
+      plan: 'trial',
+      status: 'trialing',
+      trial_ends_at: new Date(Date.now() + 86400000).toISOString(),
+    });
+
+    await expect(createCaller({ user }).getGoogleSetupCommand()).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    expect(mockCredentialSession).not.toHaveBeenCalled();
+
+    mockCredentialSession.mockResolvedValueOnce({
+      user: null,
+      authFailedResponse: NextResponse.json(
+        { success: false, error: 'Unauthorized' },
+        { status: 401 }
+      ),
+    });
+    await expect(
+      createCaller({ user, credential: 'session' }).getGoogleSetupCommand()
+    ).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
+
+    mockCredentialSession.mockResolvedValueOnce({
+      user: null,
+      authFailedResponse: NextResponse.json(
+        { success: false, error: 'Unavailable' },
+        { status: 503 }
+      ),
+      sessionCheckUnavailable: { retryAfterSeconds: 5 },
+    });
+    const unavailableError = await createCaller({ user, credential: 'session' })
+      .getGoogleSetupCommand()
+      .catch((error: unknown) => error);
+    expect(unavailableError).toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    expect((unavailableError as { cause?: unknown }).cause).toBeInstanceOf(
+      SessionCheckUnavailableError
+    );
+    expect(
+      (unavailableError as { cause: SessionCheckUnavailableError }).cause.retryAfterSeconds
+    ).toBe(5);
+  });
+
+  it.each([
+    ['bare runtime bearer token', undefined],
+    ['device-session bearer token', '11111111-1111-4111-8111-111111111111'],
+  ])(
+    'rejects %s from minting setup tokens without a browser session',
+    async (_label, deviceSessionId) => {
+      await cleanupDbForTest();
+      const user = await insertTestUser({ api_token_pepper: 'setup-runtime-reject-pepper' });
+      const instanceId = await createActivePersonalInstance(user.id);
+      await db.insert(kiloclaw_subscriptions).values({
+        user_id: user.id,
+        instance_id: instanceId,
+        plan: 'trial',
+        status: 'trialing',
+        trial_ends_at: new Date(Date.now() + 86400000).toISOString(),
+      });
+      await expect(
+        createCaller({ user, authViaToken: true, deviceSessionId }).getGoogleSetupCommand()
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      expect(mockCredentialSession).not.toHaveBeenCalled();
+    }
+  );
 });

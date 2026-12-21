@@ -22,9 +22,6 @@ jest.mock('./usage-publisher', () => ({
   enqueueUsage: jest.fn(async () => ({ kind: 'accepted' })),
 }));
 jest.mock('./providers/upstream-request', () => ({ fetchGeneration: jest.fn() }));
-jest.mock('./custom-pricing-config', () => ({
-  getCustomPricingConfig: async () => ({ models: [] }),
-}));
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/utils.server'),
   errorExceptInTest: jest.fn(),
@@ -66,7 +63,7 @@ function createRequest(
   isStreaming: boolean,
   provider: 'vercel' | 'openrouter' = 'vercel'
 ) {
-  const capture = createAiProviderMetadataCapture(USAGE_ID);
+  const capture = createAiProviderMetadataCapture(USAGE_ID, null);
   if (!capture) throw new Error('Expected configured provider metadata capture');
   const decision: ProviderRoutingDecision = {
     requested_model: MODEL,
@@ -79,7 +76,6 @@ function createRequest(
         outcome: 'selected',
         gateway: provider,
         bounded_spending: true,
-        organization_disabled_vercel_ai_gateway: false,
         kilo_ignored_providers: ['synthetic-ignored'],
       },
     ],
@@ -101,10 +97,8 @@ function createRequest(
     fraudHeaders: getFraudDetectionHeaders(new Headers()),
     requested_model: MODEL,
     is_free: false,
-    custom_llm_pricing: null,
-    promptInfo: { system_prompt_prefix: '', system_prompt_length: 0, user_prompt_prefix: '' },
-    max_tokens: null,
-    has_middle_out_transform: null,
+    pricing: null,
+    promptInfo: { system_prompt_kind: null },
     isStreaming,
     prior_microdollar_usage: 0,
     project_id: null,
@@ -238,8 +232,8 @@ function expectBilling(hasError = false, cost = 2000) {
 beforeEach(() => {
   jest.replaceProperty(process, 'env', {
     ...process.env,
-    VERCEL_TARGET_ENV: 'staging',
-    VERCEL_ENV: 'preview',
+    VERCEL_TARGET_ENV: 'production',
+    VERCEL_ENV: 'production',
     R2_ACCOUNT_ID: 'test-metadata-account',
     R2_AI_PROVIDER_METADATA_BUCKET_NAME: BUCKET,
     R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID: 'test-metadata-access-key',

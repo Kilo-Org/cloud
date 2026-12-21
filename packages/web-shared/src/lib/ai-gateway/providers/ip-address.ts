@@ -1,25 +1,42 @@
 const ipv4Pattern =
   /^(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}$/;
-const zero = BigInt(0);
-const allBits = BigInt('0xffff');
 
-function toBigInt(value: string): bigint {
-  return BigInt(value);
-}
-
-function ipv4ToNumber(address: string): number | null {
-  if (!ipv4Pattern.test(address)) return null;
+function ipv4ToNumberUnchecked(address: string): number {
   const parts = address.split('.').map(Number);
   return ((parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | parts[3]) >>> 0;
 }
 
-function inIpv4Cidr(address: string, base: string, prefix: number): boolean {
-  const value = ipv4ToNumber(address);
-  const baseValue = ipv4ToNumber(base);
-  if (value === null || baseValue === null) return false;
-  const mask = prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0;
-  return (value & mask) === (baseValue & mask);
+function ipv4ToNumber(address: string): number | null {
+  return ipv4Pattern.test(address) ? ipv4ToNumberUnchecked(address) : null;
 }
+
+type Ipv4Range = readonly [network: number, mask: number];
+
+const IPV4_NON_PUBLIC: readonly Ipv4Range[] = (
+  [
+    ['0.0.0.0', 8],
+    ['10.0.0.0', 8],
+    ['100.64.0.0', 10],
+    ['127.0.0.0', 8],
+    ['169.254.0.0', 16],
+    ['172.16.0.0', 12],
+    ['192.0.0.0', 24],
+    ['192.0.2.0', 24],
+    ['192.31.196.0', 24],
+    ['192.52.193.0', 24],
+    ['192.88.99.0', 24],
+    ['192.168.0.0', 16],
+    ['198.18.0.0', 15],
+    ['198.51.100.0', 24],
+    ['192.175.48.0', 24],
+    ['203.0.113.0', 24],
+    ['224.0.0.0', 4],
+    ['240.0.0.0', 4],
+  ] as const
+).map(([base, prefix]) => {
+  const mask = (0xffffffff << (32 - prefix)) >>> 0;
+  return [(ipv4ToNumberUnchecked(base) & mask) >>> 0, mask] as const;
+});
 
 function normalizeIpLiteral(value: string): string {
   if (value.startsWith('[') && value.endsWith(']')) {
@@ -28,46 +45,107 @@ function normalizeIpLiteral(value: string): string {
   return value;
 }
 
-function parseIpv6(address: string): bigint[] | null {
+function parseHexGroup(part: string): number {
+  const length = part.length;
+  if (length === 0 || length > 4) return -1;
+  let value = 0;
+  for (let index = 0; index < length; index += 1) {
+    const code = part.charCodeAt(index);
+    let digit: number;
+    if (code >= 48 && code <= 57) {
+      digit = code - 48;
+    } else if (code >= 97 && code <= 102) {
+      digit = code - 87;
+    } else if (code >= 65 && code <= 70) {
+      digit = code - 55;
+    } else {
+      return -1;
+    }
+    value = (value << 4) | digit;
+  }
+  return value;
+}
+
+function parseIpv6Parts(value: string): number[] | null {
+  if (!value) return [];
+  const parts = value.split(':');
+  const values = new Array<number>(parts.length);
+  for (let index = 0; index < parts.length; index += 1) {
+    const parsed = parseHexGroup(parts[index]);
+    if (parsed < 0) return null;
+    values[index] = parsed;
+  }
+  return values;
+}
+
+function parseIpv6(address: string): number[] | null {
   const normalized = normalizeIpLiteral(address).toLowerCase();
   if (!normalized.includes(':')) return null;
   if (normalized.includes('.')) return null;
   const parts = normalized.split('::');
   if (parts.length > 2) return null;
-  const parseParts = (value: string): Array<bigint | null> => {
-    if (!value) return [];
-    return value.split(':').map(part => {
-      if (!/^[0-9a-f]{1,4}$/.test(part)) return null;
-      return BigInt(`0x${part}`);
-    });
-  };
-  const left = parseParts(parts[0] ?? '');
-  const right = parseParts(parts[1] ?? '');
-  if (left.includes(null) || right.includes(null)) return null;
-  const leftValues = left.filter((part): part is bigint => part !== null);
-  const rightValues = right.filter((part): part is bigint => part !== null);
-  if (parts.length === 1) {
-    if (leftValues.length !== 8) return null;
-    return leftValues;
+  const left = parseIpv6Parts(parts[0] ?? '');
+  if (!left) return null;
+  if (parts.length === 1) return left.length === 8 ? left : null;
+  const right = parseIpv6Parts(parts[1] ?? '');
+  if (!right) return null;
+  if (left.length + right.length >= 8) return null;
+  const result = new Array<number>(8).fill(0);
+  for (let index = 0; index < left.length; index += 1) {
+    result[index] = left[index];
   }
-  if (leftValues.length + rightValues.length >= 8) return null;
-  return [
-    ...leftValues,
-    ...Array<bigint>(8 - leftValues.length - rightValues.length).fill(zero),
-    ...rightValues,
-  ];
+  const offset = 8 - right.length;
+  for (let index = 0; index < right.length; index += 1) {
+    result[offset + index] = right[index];
+  }
+  return result;
 }
 
-function inIpv6Prefix(address: string, prefix: bigint[], prefixBits: number): boolean {
-  const parsed = parseIpv6(address);
-  if (!parsed || prefix.length !== 8) return false;
+type Ipv6PrefixCheck = readonly (readonly [word: number, mask: number, network: number])[];
+
+const IPV6_WORD_MASKS: readonly number[] = Array.from({ length: 17 }, (_, bits) =>
+  bits === 0 ? 0 : (0xffff << (16 - bits)) & 0xffff
+);
+
+function makeIpv6Prefix(prefixBits: number, words: readonly number[]): Ipv6PrefixCheck {
+  const entries: Array<readonly [number, number, number]> = [];
   let remaining = prefixBits;
-  for (let index = 0; index < 8; index += 1) {
-    if (remaining <= 0) return true;
+  for (let index = 0; index < 8 && remaining > 0; index += 1) {
     const bits = Math.min(remaining, 16);
-    const mask = bits === 16 ? allBits : (allBits << BigInt(16 - bits)) & allBits;
-    if ((parsed[index] & mask) !== (prefix[index] & mask)) return false;
+    const mask = IPV6_WORD_MASKS[bits];
+    entries.push([index, mask, ((words[index] ?? 0) & mask) >>> 0]);
     remaining -= bits;
+  }
+  return entries;
+}
+
+function ipv6Prefix(prefixBits: number, ...words: number[]): Ipv6PrefixCheck {
+  return makeIpv6Prefix(prefixBits, words);
+}
+
+const IPV6_NON_PUBLIC: readonly Ipv6PrefixCheck[] = [
+  ipv6Prefix(128, 0, 0, 0, 0, 0, 0, 0, 0),
+  ipv6Prefix(128, 0, 0, 0, 0, 0, 0, 0, 1),
+  ipv6Prefix(96, 0, 0, 0, 0, 0, 0xffff, 0, 0),
+  ipv6Prefix(7, 0xfc00),
+  ipv6Prefix(10, 0xfe80),
+  ipv6Prefix(8, 0xff00),
+  ipv6Prefix(32, 0x2001, 0xdb8),
+  ipv6Prefix(32, 0x2001),
+  ipv6Prefix(48, 0x2001, 0x2),
+  ipv6Prefix(28, 0x2001, 0x10),
+  ipv6Prefix(28, 0x2001, 0x20),
+  // 6to4 embeds an IPv4 address, such as 2002:7f00:1:: for 127.0.0.1.
+  ipv6Prefix(16, 0x2002),
+  ipv6Prefix(20, 0x3fff),
+];
+
+const IPV6_GLOBAL_UNICAST = ipv6Prefix(3, 0x2000);
+
+function matchesIpv6Prefix(address: readonly number[], prefix: Ipv6PrefixCheck): boolean {
+  for (let index = 0; index < prefix.length; index += 1) {
+    const [word, mask, network] = prefix[index];
+    if ((address[word] & mask) !== network) return false;
   }
   return true;
 }
@@ -77,79 +155,19 @@ export function isIpAddress(value: string): boolean {
 }
 
 export function isPublicIp(address: string): boolean {
-  if (ipv4Pattern.test(address)) {
-    return !(
-      inIpv4Cidr(address, '0.0.0.0', 8) ||
-      inIpv4Cidr(address, '10.0.0.0', 8) ||
-      inIpv4Cidr(address, '100.64.0.0', 10) ||
-      inIpv4Cidr(address, '127.0.0.0', 8) ||
-      inIpv4Cidr(address, '169.254.0.0', 16) ||
-      inIpv4Cidr(address, '172.16.0.0', 12) ||
-      inIpv4Cidr(address, '192.0.0.0', 24) ||
-      inIpv4Cidr(address, '192.0.2.0', 24) ||
-      inIpv4Cidr(address, '192.88.99.0', 24) ||
-      inIpv4Cidr(address, '192.168.0.0', 16) ||
-      inIpv4Cidr(address, '198.18.0.0', 15) ||
-      inIpv4Cidr(address, '198.51.100.0', 24) ||
-      inIpv4Cidr(address, '203.0.113.0', 24) ||
-      inIpv4Cidr(address, '224.0.0.0', 4) ||
-      inIpv4Cidr(address, '240.0.0.0', 4)
-    );
+  const ipv4 = ipv4ToNumber(address);
+  if (ipv4 !== null) {
+    for (let index = 0; index < IPV4_NON_PUBLIC.length; index += 1) {
+      const [network, mask] = IPV4_NON_PUBLIC[index];
+      if ((ipv4 & mask) >>> 0 === network) return false;
+    }
+    return true;
   }
 
-  const normalized = normalizeIpLiteral(address).toLowerCase();
-  const parsed = parseIpv6(normalized);
+  const parsed = parseIpv6(address);
   if (!parsed) return false;
-  if (inIpv6Prefix(normalized, [zero, zero, zero, zero, zero, zero, zero, zero], 128)) return false;
-  if (inIpv6Prefix(normalized, [zero, zero, zero, zero, zero, zero, zero, BigInt(1)], 128))
-    return false;
-  if (inIpv6Prefix(normalized, [zero, zero, zero, zero, zero, allBits, zero, zero], 96))
-    return false;
-  if (inIpv6Prefix(normalized, [toBigInt('0xfc00'), zero, zero, zero, zero, zero, zero, zero], 7))
-    return false;
-  if (inIpv6Prefix(normalized, [toBigInt('0xfe80'), zero, zero, zero, zero, zero, zero, zero], 10))
-    return false;
-  if (inIpv6Prefix(normalized, [toBigInt('0xff00'), zero, zero, zero, zero, zero, zero, zero], 8))
-    return false;
-  if (
-    inIpv6Prefix(
-      normalized,
-      [toBigInt('0x2001'), toBigInt('0xdb8'), zero, zero, zero, zero, zero, zero],
-      32
-    )
-  )
-    return false;
-  if (inIpv6Prefix(normalized, [toBigInt('0x2001'), zero, zero, zero, zero, zero, zero, zero], 32))
-    return false;
-  if (
-    inIpv6Prefix(
-      normalized,
-      [toBigInt('0x2001'), toBigInt('0x2'), zero, zero, zero, zero, zero, zero],
-      48
-    )
-  )
-    return false;
-  if (
-    inIpv6Prefix(
-      normalized,
-      [toBigInt('0x2001'), toBigInt('0x10'), zero, zero, zero, zero, zero, zero],
-      28
-    )
-  )
-    return false;
-  if (
-    inIpv6Prefix(
-      normalized,
-      [toBigInt('0x2001'), toBigInt('0x20'), zero, zero, zero, zero, zero, zero],
-      28
-    )
-  )
-    return false;
-  if (inIpv6Prefix(normalized, [toBigInt('0x3fff'), zero, zero, zero, zero, zero, zero, zero], 20))
-    return false;
-  return inIpv6Prefix(
-    normalized,
-    [toBigInt('0x2000'), zero, zero, zero, zero, zero, zero, zero],
-    3
-  );
+  for (let index = 0; index < IPV6_NON_PUBLIC.length; index += 1) {
+    if (matchesIpv6Prefix(parsed, IPV6_NON_PUBLIC[index])) return false;
+  }
+  return matchesIpv6Prefix(parsed, IPV6_GLOBAL_UNICAST);
 }

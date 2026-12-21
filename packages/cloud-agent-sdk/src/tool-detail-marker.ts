@@ -1,38 +1,27 @@
-import { z } from 'zod';
+import { readToolDetailMarker } from '@kilocode/session-ingest-contracts';
 import type { Part } from './types';
+import { toolStateOf } from './part-utils';
 
 /**
- * Client side of the Cloud Agent tool display projection
- * (`services/cloud-agent-next/src/shared/tool-display-projection.ts`).
- *
- * History pages and replay can carry completed tools as bounded previews.
- * A preview has a `cloudDetail` marker. The marker is a lookup hint for the
- * separately authorized detail read, never permission to read it.
+ * Client side of the Cloud Agent tool display projection. The marker contract
+ * is owned by `@kilocode/session-ingest-contracts` so the agent worker producer
+ * and this client consumer share one definition.
  */
-export type ToolDisplayMode = 'full' | 'preview';
+export {
+  readToolDetailMarker,
+  TOOL_DETAIL_MARKER_FIELD,
+  TOOL_DISPLAY_PROJECTION_VERSION,
+  toolDetailMarkerSchema,
+  toolDisplayModeSchema,
+  type ToolDetailMarker,
+  type ToolDisplayMode,
+} from '@kilocode/session-ingest-contracts';
 
-export const TOOL_DETAIL_MARKER_FIELD = 'cloudDetail';
-
-export const toolDetailMarkerSchema = z.object({
-  version: z.literal(1),
-  revision: z.number().int().nonnegative(),
-  omitted: z.array(z.string()),
-  omittedCount: z.number().int().nonnegative(),
-  omittedBytes: z.number().int().nonnegative(),
-  summary: z.object({ paths: z.array(z.string()).optional() }).optional(),
-});
-export type ToolDetailMarker = z.infer<typeof toolDetailMarkerSchema>;
-
-/** Returns the preview marker of a tool part, or `undefined` for complete data. */
-export function readToolDetailMarker(part: unknown): ToolDetailMarker | undefined {
-  if (typeof part !== 'object' || part === null) return undefined;
-  const parsed = toolDetailMarkerSchema.safeParse(Reflect.get(part, TOOL_DETAIL_MARKER_FIELD));
-  return parsed.success ? parsed.data : undefined;
-}
-
-function settledToolIdentity(part: Part): string | undefined {
-  if (part.type !== 'tool' || part.state.status !== 'completed') return undefined;
-  return JSON.stringify([part.callID, part.state.time.start, part.state.time.end]);
+function settledToolState(part: Part) {
+  if (part.type !== 'tool') return undefined;
+  const state = toolStateOf(part);
+  if (state === null || state.status !== 'completed') return undefined;
+  return state;
 }
 
 /**
@@ -41,8 +30,16 @@ function settledToolIdentity(part: Part): string | undefined {
  * for the same call; a different or newer call, or any complete update, does.
  */
 export function isPreviewOfStoredTool(existing: Part, incoming: Part): boolean {
+  if (incoming.type !== 'tool' || existing.type !== 'tool') return false;
   if (readToolDetailMarker(incoming) === undefined || readToolDetailMarker(existing) !== undefined)
     return false;
-  const identity = settledToolIdentity(incoming);
-  return identity !== undefined && identity === settledToolIdentity(existing);
+  const incomingState = settledToolState(incoming);
+  if (incomingState === undefined) return false;
+  const existingState = settledToolState(existing);
+  return (
+    existingState !== undefined &&
+    incoming.callID === existing.callID &&
+    incomingState.time?.start === existingState.time?.start &&
+    incomingState.time?.end === existingState.time?.end
+  );
 }

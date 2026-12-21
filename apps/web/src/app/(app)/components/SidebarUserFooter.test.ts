@@ -1,9 +1,14 @@
-import React from 'react';
+import { createRequire } from 'node:module';
+import React, { act } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import type { Root } from 'react-dom/client';
 
 const mockUseQuery = jest.fn();
 const mockQueryOptions = jest.fn((_input, options) => options);
+const mockFactoryQuery = jest.fn();
 const mockPush = jest.fn();
+const mockSignOut = jest.fn();
+const mockToastError = jest.fn();
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
@@ -11,38 +16,94 @@ jest.mock('@tanstack/react-query', () => ({
   useQuery: (...args: unknown[]) => mockUseQuery(...args),
 }));
 jest.mock('@/lib/trpc/utils', () => ({
-  useTRPC: () => ({ userExports: { uiAccess: { queryOptions: mockQueryOptions } } }),
+  useTRPC: () => ({
+    userExports: { uiAccess: { queryOptions: mockQueryOptions } },
+    kiloPass: { getSidebarPromoEligibility: { queryOptions: mockQueryOptions } },
+  }),
+  useRawTRPCClient: () => ({ factory: { uiAccess: { query: mockFactoryQuery } } }),
 }));
-jest.mock('next/navigation', () => ({ useRouter: () => ({ push: mockPush }) }));
-jest.mock('next-auth/react', () => ({ signOut: jest.fn() }));
-jest.mock('@/components/ui/sidebar', () => ({
-  SidebarFooter: ({ children }: { children: React.ReactNode }) => children,
+jest.mock('next/navigation', () => ({
+  useRouter: () => ({ push: mockPush }),
+  usePathname: () => '/profile',
 }));
+jest.mock('@/hooks/useUser', () => ({
+  useUser: () => ({
+    data: {
+      id: 'oauth/sidebar-user',
+      google_user_email: 'export-user@example.com',
+      google_user_name: 'Export User',
+      google_user_image_url: '',
+    },
+    isLoading: false,
+  }),
+}));
+jest.mock('@/hooks/useKiloClaw', () => ({
+  useKiloClawNavState: () => ({ isSuccess: false }),
+}));
+jest.mock('@/components/HeaderLogo', () => () => null);
+jest.mock('./OrganizationSwitcher', () => () => null);
+jest.mock('./SidebarMenuList', () => () => null);
+jest.mock('./SidebarPromoBanner', () => () => null);
+jest.mock('next-auth/react', () => ({
+  signOut: (...args: unknown[]) => mockSignOut(...args),
+}));
+jest.mock('sonner', () => ({
+  toast: { error: (...args: unknown[]) => mockToastError(...args) },
+}));
+jest.mock('@/components/ui/sidebar', () => {
+  const Content = ({ children }: { children: React.ReactNode }) => children;
+  return {
+    Sidebar: (props: Record<string, unknown> & { children: React.ReactNode }) =>
+      React.createElement(
+        'div',
+        { 'data-factory-leaked': String('factoryAvailable' in props) },
+        props.children
+      ),
+    SidebarContent: Content,
+    SidebarHeader: Content,
+    SidebarRail: () => null,
+    SidebarFooter: Content,
+  };
+});
 jest.mock('@/components/ui/dropdown-menu', () => {
   const Content = ({ children }: { children: React.ReactNode }) => children;
+  function Item({
+    children,
+    disabled,
+    onClick,
+  }: {
+    children: React.ReactNode;
+    disabled?: boolean;
+    onClick: React.MouseEventHandler<HTMLButtonElement>;
+  }) {
+    return React.createElement('button', { type: 'button', disabled, onClick }, children);
+  }
   return {
     DropdownMenu: Content,
     DropdownMenuContent: Content,
-    DropdownMenuItem: Content,
+    DropdownMenuItem: Item,
     DropdownMenuTrigger: Content,
     DropdownMenuSeparator: () => null,
   };
 });
 
 const user = {
+  id: 'oauth/sidebar-user',
   google_user_email: 'export-user@example.com',
   google_user_name: 'Export User',
   google_user_image_url: '',
 };
 
-describe('SidebarUserFooter export entry shared by personal and organization sidebars', () => {
+describe('SidebarUserFooter account menu shared by personal and organization sidebars', () => {
   beforeEach(() => {
     jest.clearAllMocks();
   });
 
-  async function renderFooter(isLoading = false) {
+  async function renderFooter(isLoading = false, currentUser = user, factoryAvailable = true) {
     const { default: SidebarUserFooter } = await import('./SidebarUserFooter');
-    return renderToStaticMarkup(React.createElement(SidebarUserFooter, { user, isLoading }));
+    return renderToStaticMarkup(
+      React.createElement(SidebarUserFooter, { user: currentUser, isLoading, factoryAvailable })
+    );
   }
 
   it('shows the export entry only for a successful enabled result for this user', async () => {
@@ -102,4 +163,407 @@ describe('SidebarUserFooter export entry shared by personal and organization sid
       expect.objectContaining({ enabled: false })
     );
   });
+
+  it('disables the Factory query and hides Factory when unavailable even with a cached positive result', async () => {
+    mockUseQuery.mockReturnValue({
+      isSuccess: true,
+      data: { enabled: true, email: user.google_user_email },
+    });
+
+    const html = await renderFooter(false, user, false);
+
+    expect(mockUseQuery.mock.lastCall?.[0].enabled).toBe(false);
+    expect(html).not.toContain('>Factory</button>');
+    expect(html).toContain('Request data export');
+    expect(html).toContain('Connected Accounts');
+    expect(html).toContain('Sign out');
+  });
+
+  it('personal sidebar forwards factoryAvailable=false to the footer without leaking it to the sidebar DOM props', async () => {
+    mockUseQuery.mockReturnValue({
+      isSuccess: true,
+      data: { enabled: true, email: user.google_user_email },
+    });
+    const { default: PersonalAppSidebar } = await import('./PersonalAppSidebar');
+    const html = renderToStaticMarkup(
+      React.createElement(PersonalAppSidebar, { factoryAvailable: false })
+    );
+
+    expect(html).toContain('data-factory-leaked="false"');
+    expect(mockUseQuery.mock.lastCall?.[0].enabled).toBe(false);
+    expect(html).not.toContain('>Factory</button>');
+    expect(html).toContain('Connected Accounts');
+  });
+
+  it('personal sidebar forwards factoryAvailable=true to the footer without leaking it to the sidebar DOM props', async () => {
+    mockUseQuery.mockReturnValue({
+      isSuccess: true,
+      data: { enabled: true, email: user.google_user_email },
+    });
+    const { default: PersonalAppSidebar } = await import('./PersonalAppSidebar');
+    const html = renderToStaticMarkup(
+      React.createElement(PersonalAppSidebar, { factoryAvailable: true })
+    );
+
+    expect(html).toContain('data-factory-leaked="false"');
+    expect(mockUseQuery.mock.lastCall?.[0].enabled).toBe(true);
+    expect(html).toContain('>Factory</button>');
+  });
+
+  it('shows Factory only for visibility matching the current account and keeps the ID out of the request', async () => {
+    mockUseQuery.mockReturnValue({
+      isSuccess: true,
+      data: { enabled: true, email: user.google_user_email },
+    });
+
+    expect(await renderFooter()).toContain('>Factory</button>');
+    const options = mockUseQuery.mock.lastCall?.[0];
+    expect(options.enabled).toBe(true);
+    expect(options.retry).toBe(false);
+    expect(options.queryKey).toEqual(['factory', 'uiAccess', user.id]);
+    const signal = new AbortController().signal;
+    await options.queryFn({ signal });
+    expect(mockFactoryQuery).toHaveBeenCalledWith(undefined, {
+      signal,
+      context: { skipBatch: true },
+    });
+
+    const otherUser = { ...user, id: 'other-user', google_user_email: 'other@example.com' };
+    expect(await renderFooter(false, otherUser)).not.toContain('>Factory</button>');
+    expect(mockUseQuery.mock.lastCall?.[0].queryKey).toEqual(['factory', 'uiAccess', otherUser.id]);
+
+    expect(await renderFooter(true)).not.toContain('>Factory</button>');
+    expect(mockUseQuery.mock.lastCall?.[0].enabled).toBe(false);
+  });
+
+  it.each([
+    { isSuccess: false },
+    { isSuccess: false, data: { enabled: true, email: user.google_user_email } },
+    { isSuccess: true, data: { enabled: false } },
+    {
+      isSuccess: true,
+      isPlaceholderData: true,
+      data: { enabled: true, email: user.google_user_email },
+    },
+  ])('hides Factory without affecting other account links for visibility %j', async visibility => {
+    mockUseQuery.mockReturnValue(visibility);
+
+    const html = await renderFooter();
+
+    expect(html).not.toContain('>Factory</button>');
+    expect(html).toContain('Connected Accounts');
+  });
+});
+
+it.each([
+  { label: 'pending', result: { isSuccess: false, isPending: true } },
+  {
+    label: 'disabled',
+    result: { isSuccess: true, data: { enabled: false, email: user.google_user_email } },
+  },
+  {
+    label: 'enabled',
+    result: { isSuccess: true, data: { enabled: true, email: user.google_user_email } },
+  },
+  {
+    label: 'retryable error',
+    result: { isSuccess: false, isError: true, error: new Error('Temporary failure') },
+  },
+  {
+    label: 'non-retryable error',
+    result: { isSuccess: false, isError: true, error: new Error('Forbidden') },
+  },
+])(
+  'shows Profile & API Keys in the footer menu when optional access queries are $label',
+  async ({ result }) => {
+    mockUseQuery.mockReturnValue(result);
+
+    const { default: SidebarUserFooter } = await import('./SidebarUserFooter');
+    const html = renderToStaticMarkup(
+      React.createElement(SidebarUserFooter, { user, isLoading: false })
+    );
+
+    expect(html).toContain('Profile &amp; API Keys');
+    expect(html).toContain('Connected Accounts');
+    expect(html).toContain('My sessions');
+    expect(html).toContain('Sign out');
+  }
+);
+
+it('omits Profile & API Keys while loading or without a user', async () => {
+  const { SidebarUserFooterView } = await import('./SidebarUserFooter');
+  const loading = renderToStaticMarkup(
+    React.createElement(SidebarUserFooterView, { user, isLoading: true })
+  );
+  const emptyNull = renderToStaticMarkup(
+    React.createElement(SidebarUserFooterView, { user: null, isLoading: false })
+  );
+  const emptyUndefined = renderToStaticMarkup(
+    React.createElement(SidebarUserFooterView, { user: undefined, isLoading: false })
+  );
+
+  expect(loading).not.toContain('Profile &amp; API Keys');
+  expect(loading).not.toContain('Sign out');
+  expect(emptyNull).toBe('');
+  expect(emptyUndefined).toBe('');
+});
+
+it('renders My sessions in the footer menu and opens the personal sessions page', async () => {
+  const requireFromHere = createRequire(__filename);
+  const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
+  const { parseHTML } = requireFromNext('linkedom') as {
+    parseHTML: (html: string) => { window: typeof globalThis; document: Document };
+  };
+  const { SidebarUserFooterView } = await import('./SidebarUserFooter');
+
+  expect(
+    renderToStaticMarkup(React.createElement(SidebarUserFooterView, { user, isLoading: false }))
+  ).toContain('My sessions');
+
+  const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>');
+  const container = document.getElementById('root');
+  if (!container) throw new Error('Missing test root');
+  const globals = {
+    window,
+    document,
+    HTMLElement: window.HTMLElement,
+    Element: window.Element,
+    Node: window.Node,
+    Event: window.Event,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  const saved = Object.keys(globals).map(
+    name => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const
+  );
+  let root: Root | undefined;
+
+  try {
+    document.oninput = null;
+    Object.assign(globalThis, globals);
+    const { createRoot } = await import('react-dom/client');
+    const mountedRoot = createRoot(container);
+    root = mountedRoot;
+    await act(async () => {
+      mountedRoot.render(React.createElement(SidebarUserFooterView, { user, isLoading: false }));
+    });
+    const item = [...container.querySelectorAll('button')].find(
+      candidate => candidate.textContent?.trim() === 'My sessions'
+    );
+    if (!item) throw new Error('My sessions is not usable');
+
+    await act(async () => item.click());
+
+    expect(mockPush).toHaveBeenCalledWith('/account/sessions');
+    mockPush.mockClear();
+    const profileItem = [...container.querySelectorAll('button')].find(
+      candidate => candidate.textContent?.trim() === 'Profile & API Keys'
+    );
+    if (!profileItem) throw new Error('Profile & API Keys is not usable');
+    await act(async () => profileItem.click());
+    expect(mockPush).toHaveBeenCalledWith('/profile');
+  } finally {
+    try {
+      await act(async () => root?.unmount());
+    } finally {
+      for (const [name, descriptor] of saved) {
+        if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+        else Reflect.deleteProperty(globalThis, name);
+      }
+    }
+  }
+});
+
+it('keeps the footer Sign out usable when UTS ends the handle but cannot publish yet', async () => {
+  const requireFromHere = createRequire(__filename);
+  const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
+  const { parseHTML } = requireFromNext('linkedom') as {
+    parseHTML: (html: string) => { window: typeof globalThis; document: Document };
+  };
+  const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>');
+  const container = document.getElementById('root');
+  if (!container) throw new Error('Missing test root');
+  const assign = jest.fn();
+  const globals = {
+    window,
+    document,
+    HTMLElement: window.HTMLElement,
+    Element: window.Element,
+    Node: window.Node,
+    Event: window.Event,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  const saved = [...Object.keys(globals), 'location'].map(
+    name => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const
+  );
+  const end = '/api/auth/uts/end';
+  // The server commits the revocation inside the end transaction and hands back a receipt this
+  // browser presents to publish the retirement.
+  const receipt = 'r'.repeat(43);
+  const prepared = () => Response.json({ status: 'prepared', receipt });
+  const ended = () => Response.json({ status: 'ended' });
+  const endPrepare = {
+    method: 'POST',
+    cache: 'no-store',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ action: 'prepare', revokeAllBrowsers: true, expectedUserId: user.id }),
+  };
+  const endCommit = {
+    method: 'POST',
+    cache: 'no-store',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ action: 'commit', receipt }),
+  };
+  let root: Root | undefined;
+  let restoreFetch: (() => void) | undefined;
+
+  const signOutControl = () => {
+    const button = [...container.querySelectorAll('button')].find(
+      item => item.textContent?.trim() === 'Sign out'
+    );
+    if (!button || button.hasAttribute('disabled')) throw new Error('Sign out is not usable');
+    return button;
+  };
+
+  try {
+    document.oninput = null;
+    Object.assign(globalThis, globals);
+    Object.defineProperty(window, 'location', { configurable: true, value: { assign } });
+    mockSignOut.mockClear();
+    mockToastError.mockClear();
+    const fetchSpy = jest.spyOn(globalThis, 'fetch');
+    restoreFetch = () => fetchSpy.mockRestore();
+    fetchSpy
+      .mockRejectedValue(new Error('Unexpected fetch after the sign-out retry'))
+      .mockResolvedValueOnce(prepared())
+      // The route answers this when the end it committed cannot be published yet; the browser
+      // stays here, unconfirmed, until a later attempt settles it.
+      .mockResolvedValueOnce(new Response(null, { status: 503, headers: { 'Retry-After': '7' } }))
+      .mockResolvedValueOnce(prepared())
+      .mockResolvedValueOnce(ended());
+
+    // Load React DOM after installing linkedom's globals.
+    const { createRoot } = await import('react-dom/client');
+    // Defer the component and hook so their UI/NextAuth collaborators are already mocked.
+    const { BrowserSessionModeContext } = await import('@/lib/auth/browser-sign-out');
+    const { SidebarUserFooterView } = await import('./SidebarUserFooter');
+    const mountedRoot = createRoot(container);
+    root = mountedRoot;
+    await act(async () => {
+      mountedRoot.render(
+        React.createElement(
+          BrowserSessionModeContext.Provider,
+          { value: 'uts' },
+          React.createElement(SidebarUserFooterView, { user, isLoading: false })
+        )
+      );
+    });
+
+    await act(async () => signOutControl().click());
+    expect(fetchSpy.mock.calls).toEqual([
+      [end, endPrepare],
+      [end, endCommit],
+    ]);
+    expect(assign).not.toHaveBeenCalled();
+    expect(mockToastError).toHaveBeenCalledWith(
+      "Sign-out isn't confirmed yet.",
+      expect.objectContaining({ action: expect.objectContaining({ label: 'Try again' }) })
+    );
+    expect(container.textContent).toContain(user.google_user_email);
+
+    await act(async () => signOutControl().click());
+    expect(fetchSpy.mock.calls).toEqual([
+      [end, endPrepare],
+      [end, endCommit],
+      [end, endPrepare],
+      [end, endCommit],
+    ]);
+    expect(assign).toHaveBeenCalledTimes(1);
+    expect(assign).toHaveBeenCalledWith('/');
+    expect(mockSignOut).not.toHaveBeenCalled();
+  } finally {
+    try {
+      await act(async () => root?.unmount());
+    } finally {
+      restoreFetch?.();
+      for (const [name, descriptor] of saved) {
+        if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+        else Reflect.deleteProperty(globalThis, name);
+      }
+    }
+  }
+});
+
+it('binds the footer sign-out to the rendered account so a newer sign-in is never revoked', async () => {
+  const requireFromHere = createRequire(__filename);
+  const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
+  const { parseHTML } = requireFromNext('linkedom') as {
+    parseHTML: (html: string) => { window: typeof globalThis; document: Document };
+  };
+  const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>');
+  const container = document.getElementById('root');
+  if (!container) throw new Error('Missing test root');
+  const globals = {
+    window,
+    document,
+    HTMLElement: window.HTMLElement,
+    Element: window.Element,
+    Node: window.Node,
+    Event: window.Event,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  const saved = Object.keys(globals).map(
+    name => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const
+  );
+  let root: Root | undefined;
+  let restoreFetch: (() => void) | undefined;
+
+  try {
+    document.oninput = null;
+    Object.assign(globalThis, globals);
+    mockSignOut.mockClear();
+    mockToastError.mockClear();
+    const fetchSpy = jest.spyOn(globalThis, 'fetch');
+    restoreFetch = () => fetchSpy.mockRestore();
+    // Another tab signed in as someone else before this retry: the server refuses it.
+    fetchSpy.mockResolvedValue(
+      new Response(JSON.stringify({ error: 'session_changed' }), { status: 409 })
+    );
+
+    // React DOM and the component read the DOM globals at load time, so they load after linkedom
+    // installs them; a static import would capture the node environment instead.
+    const { createRoot } = await import('react-dom/client');
+    const { SidebarUserFooterView } = await import('./SidebarUserFooter');
+    const mountedRoot = createRoot(container);
+    root = mountedRoot;
+    await act(async () => {
+      mountedRoot.render(React.createElement(SidebarUserFooterView, { user, isLoading: false }));
+    });
+    const button = [...container.querySelectorAll('button')].find(
+      item => item.textContent?.trim() === 'Sign out'
+    );
+    if (!button) throw new Error('Sign out is not usable');
+    await act(async () => button.click());
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // The retry names the account this footer rendered, so the replacement session stays intact.
+    expect(fetchSpy).toHaveBeenCalledWith('/api/auth/revoke-web-session', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ expectedUserId: user.id }),
+    });
+    expect(mockSignOut).not.toHaveBeenCalled();
+  } finally {
+    try {
+      await act(async () => root?.unmount());
+    } finally {
+      restoreFetch?.();
+      for (const [name, descriptor] of saved) {
+        if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+        else Reflect.deleteProperty(globalThis, name);
+      }
+    }
+  }
 });

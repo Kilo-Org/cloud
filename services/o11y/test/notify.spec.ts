@@ -1,8 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import {
   buildSlackMessage,
+  type AlertPayload,
   type SloAlertPayload,
-  type ContainerCapacityAlertPayload,
   type QueueBacklogAlertPayload,
 } from '../src/alerting/notify';
 
@@ -51,6 +51,20 @@ describe('buildSlackMessage — SLO error_rate alert', () => {
     expect(providerField).toEqual({ type: 'plain_text', text: 'Provider:\ncustom-public' });
     expect(modelField).toEqual({ type: 'plain_text', text: 'Model:\nvendor/family-latest' });
   });
+
+  it('links the verified error-rate runbook on page alerts', () => {
+    const text = JSON.stringify(buildSlackMessage(alert));
+    expect(text).toContain('Next step:');
+    expect(text).toContain(
+      'Runbook: https://github.com/Kilo-Org/on-call/blob/main/runbooks/vercel-gateway-error-rate-slo-breach.md'
+    );
+  });
+
+  it('hands route mitigation to the gateway owner instead of failing over', () => {
+    const text = JSON.stringify(buildSlackMessage(alert));
+    expect(text).toContain('send the affected route to the gateway owner');
+    expect(text).not.toMatch(/fail over/i);
+  });
 });
 
 describe('buildSlackMessage — SLO ttfb alert', () => {
@@ -77,6 +91,27 @@ describe('buildSlackMessage — SLO ttfb alert', () => {
   it('includes TICKET severity label in header', () => {
     const msg = buildSlackMessage(alert) as { blocks: Array<{ text?: { text: string } }> };
     expect(msg.blocks[0].text?.text).toContain('TICKET');
+  });
+
+  it('keeps ticket guidance out of the message', () => {
+    const text = JSON.stringify(buildSlackMessage(alert));
+    expect(text).not.toContain('Next step:');
+    expect(text).not.toContain('Runbook:');
+  });
+
+  it('links the TTFB runbook and never the error-rate runbook on page alerts', () => {
+    const text = JSON.stringify(buildSlackMessage({ ...alert, severity: 'page' }));
+    expect(text).toContain('Next step:');
+    expect(text).toContain(
+      'Runbook: https://github.com/Kilo-Org/on-call/blob/main/runbooks/o11y-ttfb-latency-slo-breach.md'
+    );
+    expect(text).not.toContain('vercel-gateway-error-rate-slo-breach.md');
+  });
+
+  it('keeps the TTFB next step read-only', () => {
+    const text = JSON.stringify(buildSlackMessage({ ...alert, severity: 'page' }));
+    expect(text).toContain('send the affected route to the gateway owner');
+    expect(text).not.toMatch(/fail over/i);
   });
 });
 
@@ -109,121 +144,125 @@ describe('buildSlackMessage — queue_backlog alert', () => {
     const queueIdField = msg.blocks[1].fields?.[0] as { type?: string; text?: string };
     expect(queueIdField.type).toBe('plain_text');
     expect(queueIdField.text).toBe('Queue ID:\n965459cfc1a349c190bb813855a65b02');
+    expect(JSON.stringify(msg)).toContain('Next step:');
+  });
+
+  it('keeps ticket backlog messages free of page guidance', () => {
+    const text = JSON.stringify(buildSlackMessage({ ...alert, severity: 'ticket' }));
+    expect(text).not.toContain('Next step:');
+  });
+
+  it('renders the runbook in the page blocks and the notification fallback', () => {
+    const runbookUrl =
+      'https://github.com/Kilo-Org/on-call/blob/main/runbooks/session-ingest-health-and-rollout.md';
+    const text = JSON.stringify(buildSlackMessage({ ...alert, runbookUrl }));
+    // One link in the message blocks, one in the `text` fallback.
+    expect(text.split(runbookUrl)).toHaveLength(3);
+    expect(text).toContain(`Runbook: ${runbookUrl}`);
+  });
+
+  it('keeps the usage queue metadata on ticket messages', () => {
+    const text = JSON.stringify(
+      buildSlackMessage({
+        ...alert,
+        severity: 'ticket',
+        queueName: 'usage-ingest-processing-eu',
+        runbookUrl: 'https://example.test/usage-runbook',
+      })
+    );
+    expect(text).toContain('usage-ingest-processing-eu');
+    expect(text).toContain('Runbook: https://example.test/usage-runbook');
+    expect(text).not.toContain('Next step:');
   });
 });
 
-describe('buildSlackMessage — container_capacity alert', () => {
-  const alert: ContainerCapacityAlertPayload = {
-    alertType: 'container_capacity',
-    severity: 'page',
-    provider: 'cloudflare',
-    model: 'cloud-agent-next-sandbox',
-    clientName: 'containers',
-    usedInstances: 241,
-    maxInstances: 250,
-    utilizationFraction: 0.964,
-    thresholdFraction: 0.95,
-  };
-
-  it('includes PAGE severity label in header', () => {
-    const msg = buildSlackMessage(alert) as { blocks: Array<{ text?: { text: string } }> };
-    expect(msg.blocks[0].text?.text).toContain('PAGE');
-  });
-
-  it('includes Container Capacity in header', () => {
-    const msg = buildSlackMessage(alert) as { blocks: Array<{ text?: { text: string } }> };
-    expect(msg.blocks[0].text?.text).toContain('Container Capacity');
-  });
-
-  it('includes application name', () => {
-    const msg = buildSlackMessage(alert) as {
-      blocks: Array<{ fields?: Array<{ text: string }>; text?: { text: string } }>;
-    };
-    const allText = msg.blocks.flatMap(b => [
-      b.text?.text ?? '',
-      ...(b.fields?.map(f => f.text) ?? []),
-    ]);
-    expect(allText.some(t => t.includes('cloud-agent-next-sandbox'))).toBe(true);
-  });
-
-  it('renders application and container names as plain text', () => {
-    const msg = buildSlackMessage({
-      ...alert,
+describe('buildSlackMessage — automation framing', () => {
+  const pageAlerts: AlertPayload[] = [
+    {
+      alertType: 'error_rate',
+      severity: 'page',
+      provider: 'openai',
+      model: 'gpt-4',
+      clientName: 'kilo-gateway',
+      burnRate: 15.1,
+      burnRateThreshold: 14.4,
+      windowMinutes: 5,
+      totalRequests: 10_000,
+      slo: 0.999,
+      currentRate: 0.02,
+    },
+    {
+      alertType: 'ttfb',
+      severity: 'page',
+      provider: 'anthropic',
+      model: 'claude-3',
+      clientName: 'kilo-gateway',
+      burnRate: 1.2,
+      burnRateThreshold: 1.0,
+      windowMinutes: 360,
+      totalRequests: 5_000,
+      slo: 0.95,
+      currentTtfbFraction: 0.08,
+      ttfbThresholdMs: 2000,
+    },
+    {
+      alertType: 'container_capacity',
+      severity: 'page',
+      provider: 'cloudflare',
       model: 'cloud-agent-next-sandbox',
-      clientName: 'pool-a',
-    }) as {
-      blocks: Array<{
-        fields?: Array<{ type: string; text: string }>;
-        text?: { type: string; text: string };
-      }>;
-    };
-    expect(msg.blocks[1].fields?.[0]).toEqual({
-      type: 'plain_text',
-      text: 'Application:\ncloud-agent-next-sandbox',
-    });
-    expect(msg.blocks[2].text).toEqual({ type: 'plain_text', text: 'Container: pool-a' });
+      clientName: 'containers',
+      allocatedInstances: 5_001,
+      thresholdCount: 5_000,
+      counts: { running: 5_001, provisioning: 0, stopping: 0 },
+    },
+    {
+      alertType: 'queue_backlog',
+      severity: 'page',
+      provider: 'cloudflare',
+      model: '965459cfc1a349c190bb813855a65b02',
+      clientName: 'queues',
+      backlogCount: 50_000,
+      backlogBytes: 1,
+      thresholdCount: 50_000,
+    },
+  ];
+
+  it('starts every page payload with bot: and carries entity, action and runbook', () => {
+    for (const page of pageAlerts) {
+      const body = buildSlackMessage(page) as {
+        text?: string;
+        blocks: Array<{ text?: { text: string } }>;
+      };
+      expect(body.text?.startsWith('bot: ')).toBe(true);
+      expect(body.text).toContain('Affected: ');
+      expect(body.text).toContain('Next step: ');
+      expect(body.blocks[0].text?.text.startsWith('bot: ')).toBe(true);
+    }
   });
 
-  it('includes used/max instances', () => {
-    const msg = buildSlackMessage(alert) as {
-      blocks: Array<{ fields?: Array<{ text: string }>; text?: { text: string } }>;
-    };
-    const allText = msg.blocks.flatMap(b => [
-      b.text?.text ?? '',
-      ...(b.fields?.map(f => f.text) ?? []),
-    ]);
-    expect(allText.some(t => t.includes('241') && t.includes('250'))).toBe(true);
+  it('escapes the affected entity in the page fallback', () => {
+    const body = buildSlackMessage({
+      alertType: 'error_rate',
+      severity: 'page',
+      provider: 'evil<&>corp',
+      model: 'gpt-4',
+      clientName: 'kilo-gateway',
+      burnRate: 15.1,
+      burnRateThreshold: 14.4,
+      windowMinutes: 5,
+      totalRequests: 10_000,
+      slo: 0.999,
+      currentRate: 0.02,
+    }) as { text?: string };
+    expect(body.text).toContain('Affected: evil&lt;&amp;&gt;corp/gpt-4');
+    expect(body.text).not.toContain('evil<&>corp');
   });
 
-  it('includes utilization percentage', () => {
-    const msg = buildSlackMessage(alert) as {
-      blocks: Array<{ fields?: Array<{ text: string }>; text?: { text: string } }>;
-    };
-    const allText = msg.blocks.flatMap(b => [
-      b.text?.text ?? '',
-      ...(b.fields?.map(f => f.text) ?? []),
-    ]);
-    // 96.4% utilization
-    expect(allText.some(t => t.includes('96.4'))).toBe(true);
-  });
-
-  it('includes threshold percentage', () => {
-    const msg = buildSlackMessage(alert) as {
-      blocks: Array<{ fields?: Array<{ text: string }>; text?: { text: string } }>;
-    };
-    const allText = msg.blocks.flatMap(b => [
-      b.text?.text ?? '',
-      ...(b.fields?.map(f => f.text) ?? []),
-    ]);
-    // 95.0% threshold
-    expect(allText.some(t => t.includes('95.0'))).toBe(true);
-  });
-
-  it('includes health breakdown when available', () => {
-    const alertWithHealth: ContainerCapacityAlertPayload = {
-      ...alert,
-      health: { active: 230, healthy: 5, starting: 6 },
-    };
-    const msg = buildSlackMessage(alertWithHealth) as {
-      blocks: Array<{ fields?: Array<{ text: string }>; text?: { text: string } }>;
-    };
-    const allText = msg.blocks.flatMap(b => [
-      b.text?.text ?? '',
-      ...(b.fields?.map(f => f.text) ?? []),
-    ]);
-    expect(allText.some(t => t.includes('230'))).toBe(true);
-  });
-
-  it('includes INFO severity label for an info-tier alert', () => {
-    const infoAlert: ContainerCapacityAlertPayload = {
-      ...alert,
-      severity: 'info',
-      usedInstances: 60,
-      maxInstances: 100,
-      utilizationFraction: 0.6,
-      thresholdFraction: 0.6,
-    };
-    const msg = buildSlackMessage(infoAlert) as { blocks: Array<{ text?: { text: string } }> };
-    expect(msg.blocks[0].text?.text).toContain('INFO');
+  it('leaves ticket payloads as blocks only, without the bot: prefix', () => {
+    for (const page of pageAlerts) {
+      const body = buildSlackMessage({ ...page, severity: 'ticket' }) as Record<string, unknown>;
+      expect(Object.keys(body)).toEqual(['blocks']);
+      expect(JSON.stringify(body)).not.toContain('bot: ');
+    }
   });
 });

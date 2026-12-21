@@ -40,6 +40,10 @@ function summary(
     routeKey,
     accuracy,
     avgCostUsd,
+    avgInputTokens: null,
+    avgCachedInputTokens: null,
+    avgOutputTokens: null,
+    avgReasoningTokens: null,
     avgLatencyMs: 100,
     p50LatencyMs: 90,
     p95LatencyMs: 120,
@@ -249,11 +253,11 @@ describe('buildCustomRoutingTable', () => {
 
 describe('assembleCustomRoutingTable', () => {
   const config = {
-    deciderRepetitions: 1,
+    router: 'efficient' as const,
     minAccuracy: 0.7,
-    switchCostFactor: 3,
-    bestAccuracySwitchThreshold: 0.05,
-    lowConfidenceThreshold: 0.8,
+    accuracyNoiseBand: 0.05,
+    productionTokenProfile: null,
+    switchHorizonTurns: null,
   };
 
   beforeEach(() => {
@@ -297,7 +301,7 @@ describe('assembleCustomRoutingTable', () => {
     ]);
     expect(listReadyCurrentProfilesForEntries).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ engineIdentity: engine, repetitions: 1 }),
+      expect.objectContaining({ engineIdentity: engine, repetitions: 3 }),
       expect.any(Array)
     );
     expect(result.table).not.toBeNull();
@@ -305,7 +309,9 @@ describe('assembleCustomRoutingTable', () => {
       { entry: { model: 'vendor/m', variant: 'xhigh' }, runId: 'run-x' },
       { entry: { model: 'vendor/m', variant: 'max' }, runId: 'run-m' },
     ]);
-    expect(result.table?.lowConfidenceThreshold).toBe(0.8);
+    // lowConfidenceThreshold is a fixed policy setting (null): the resolved
+    // policy value overrides no stored knob.
+    expect(result.table?.lowConfidenceThreshold).toBeNull();
     expect(result.table!.routes['implementation/code_generation']).toHaveLength(2);
   });
 });

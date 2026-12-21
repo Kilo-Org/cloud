@@ -1,0 +1,100 @@
+import { request, createServer } from 'node:https';
+import { once } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import {
+  createHostCertificates,
+  createProxyAuthority,
+  type HostTlsMaterial,
+} from './host-certificates.js';
+import { fetchAtAddress, type HttpsRequestFactory } from './https-transport.js';
+
+let directory: string;
+let certificates: Awaited<ReturnType<typeof createHostCertificates>>;
+let material: HostTlsMaterial;
+beforeAll(async () => {
+  directory = await mkdtemp(join(tmpdir(), 'ec2-host-transport-'));
+  certificates = await createHostCertificates(directory, await createProxyAuthority(directory));
+  material = await certificates.certificate('api.github.com');
+});
+afterAll(async () => {
+  await certificates?.close();
+  if (directory) await rm(directory, { recursive: true, force: true });
+});
+
+describe('actual pinned HTTPS transport', () => {
+  it.each(['DELETE', 'OPTIONS'])('frames a streamed %s body on the wire', async method => {
+    const server = createServer(
+      { key: material.privateKey, cert: material.certificate },
+      async (incoming, response) => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of incoming) chunks.push(chunk);
+        response.end(
+          JSON.stringify({
+            framing: incoming.headers['transfer-encoding'],
+            body: Buffer.concat(chunks).toString(),
+          })
+        );
+      }
+    );
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing server address');
+    try {
+      const response = await fetchAtAddress(
+        new Request('https://api.github.com/fixture', { method, body: 'fixture' }),
+        '1.1.1.1',
+        options =>
+          request({
+            ...options,
+            hostname: '127.0.0.1',
+            port: address.port,
+            ca: certificates.authority,
+          })
+      );
+      await expect(response.json()).resolves.toEqual({ framing: 'chunked', body: 'fixture' });
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
+
+  it('rejects an invalid WHATWG status without throwing from its response callback', async () => {
+    const server = createServer(
+      { key: material.privateKey, cert: material.certificate },
+      (_incoming, response) => {
+        response.writeHead(600).end('nonstandard upstream status');
+      }
+    );
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing server address');
+    const factory: HttpsRequestFactory = options => {
+      expect(options.hostname).toBe('1.1.1.1');
+      expect(options.servername).toBe('api.github.com');
+      return request({
+        ...options,
+        hostname: '127.0.0.1',
+        port: address.port,
+        ca: certificates.authority,
+      });
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await expect(
+        Promise.race([
+          fetchAtAddress(new Request('https://api.github.com/fixture'), '1.1.1.1', factory),
+          new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(() => reject(new Error('response conversion stalled')), 1000);
+          }),
+        ])
+      ).rejects.toThrow('connection_failed');
+    } finally {
+      if (timer) clearTimeout(timer);
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
+});

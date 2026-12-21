@@ -8,9 +8,10 @@ import {
 } from '@kilocode/harness-sdk/plugins/remote-mcp';
 
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
-import { getAuthTokenForRequest } from '@/lib/auth/token-owner';
+import { kiloMcpAccessToken } from '@/lib/auth/uts-api';
 import { KILO_MCP_URL } from '@/lib/config';
-import { getItem, removeItem, setItem } from '@/lib/persist/encrypted-kv';
+import { getItem, removeItem, setItem, setItemWithSignal } from '@/lib/persist/encrypted-kv';
+import { withMcpSseProbeMarking } from '@/lib/telemetry/mcp-sse-probe';
 import { KILO_MCP_SERVER_ID } from './mcp-server-namespace';
 import { type ChatPlace } from './scope';
 
@@ -78,13 +79,10 @@ function kiloServer(url: string): RemoteMcpServer {
  */
 const kiloToken = (): Effect.Effect<string, RemoteMcpError> =>
   Effect.tryPromise({
-    try: async () => {
-      const token = await getAuthTokenForRequest();
-      if (token === null) {
-        throw new Error('the app is signed out');
-      }
-      return token;
-    },
+    // The Kilo tools server names its own resource and scope: the app's first-party grant holds
+    // `kilo-mcp:catalog.invoke`, so the discovery presents that bearer rather than a Kilo API
+    // identity token, and the calls the tools make are admitted too.
+    try: () => kiloMcpAccessToken(),
     catch: cause =>
       new RemoteMcpError({ serverId: KILO_MCP_SERVER_ID, kind: 'unauthorized', cause }),
   });
@@ -113,8 +111,18 @@ function publish(state: KiloMcpState): void {
   }
 }
 
-/** The answer already discovered for one account and one auth epoch. */
-let cached: { readonly key: string; readonly state: KiloMcpState } | undefined = undefined;
+/** The answer already discovered for one account and one auth epoch, and the discovery that produced it. */
+let cached:
+  | { readonly key: string; readonly discovery: number; readonly state: KiloMcpState }
+  | undefined = undefined;
+
+/**
+ * The discovery that owns the state the screens draw, so a call failure can
+ * invalidate only its own answer: a tool call keeps the deps it was discovered
+ * with (`packages/harness-sdk/src/plugins/remote-mcp/client.ts:124-130`), so an
+ * outstanding call from a replaced discovery outlives its replacement.
+ */
+let published: { readonly key: string; readonly discovery: number } | undefined = undefined;
 
 /**
  * The discovery already running for one key and one deadline, so two callers
@@ -156,12 +164,18 @@ const keyFor = (place: ChatPlace): string =>
  * failure is not published under the new one, exactly as its tools are not.
  */
 const lostConnection =
-  (started: number) =>
+  (started: number, discovery: number) =>
   (error: RemoteMcpError): void => {
     if (started !== generation) {
       return;
     }
+    /* A replacement discovery owns the screens now: its answer is not the one
+       this call contradicts, so the failure is not published for it. */
+    if (published === undefined || published.discovery !== discovery) {
+      return;
+    }
     cached = undefined;
+    published = undefined;
     publish(failed(error));
   };
 
@@ -170,10 +184,10 @@ const lostConnection =
  *
  * A server that named tools keeps them for the account and the epoch, so the
  * next chat does not open a second connection for the same list. A server that
- * answered with none is the one answer that must be asked again: the empty
- * sheet offers no Retry, so a catalog that was mid-deploy when the first chat
- * asked would leave every chat after it on "No tools available" until the app
- * was restarted. The next ask reconnects and says what the server offers now.
+ * answered with none is the one answer that must not stand in for later asks: it
+ * is not cached, so the next ask reconnects and reports what the server offers
+ * now — the same ask the sheet's Retry makes — and a catalog that was mid-deploy
+ * when the first chat asked does not leave every chat after it stuck.
  */
 const reusable = (state: KiloMcpState): boolean =>
   state.status !== 'ready' || state.tools.length > 0;
@@ -192,10 +206,10 @@ async function connect(place: ChatPlace, timeoutMs: number, id: number): Promise
   }
   const state = await Effect.runPromise(
     remoteMcpTools(kiloServer(url), {
-      fetch,
+      fetch: withMcpSseProbeMarking(fetch),
       token: kiloToken,
       discoverTimeoutMs: timeoutMs,
-      onCallFailure: lostConnection(started),
+      onCallFailure: lostConnection(started, id),
     }).pipe(
       Effect.match({ onFailure: failed, onSuccess: ready }),
       Effect.catchCause(cause =>
@@ -210,7 +224,8 @@ async function connect(place: ChatPlace, timeoutMs: number, id: number): Promise
      A later discovery answers for the screen now, so this one answers only its
      own caller. */
   if (started === generation && id === nextAttempt) {
-    cached = reusable(state) ? { key, state } : undefined;
+    cached = reusable(state) ? { key, discovery: id, state } : undefined;
+    published = { key, discovery: id };
     publish(state);
   }
   return state;
@@ -223,6 +238,7 @@ async function attempt(place: ChatPlace, timeoutMs: number): Promise<KiloMcpStat
        discovery may have published over it since, so the answer served is
        published too. */
     if (snapshot !== cached.state) {
+      published = { key: cached.key, discovery: cached.discovery };
       publish(cached.state);
     }
     return cached.state;
@@ -237,6 +253,7 @@ async function attempt(place: ChatPlace, timeoutMs: number): Promise<KiloMcpStat
     return { status: 'idle' };
   }
   publish({ status: 'connecting' });
+  published = undefined;
   const id = (nextAttempt += 1);
   const promise = connect(place, timeoutMs, id);
   const entry = { id, key, timeoutMs, promise };
@@ -252,14 +269,11 @@ async function attempt(place: ChatPlace, timeoutMs: number): Promise<KiloMcpStat
 
 /**
  * Who is waiting for a discovery, which is the only thing that sets its
- * deadline. `automatic` is the four-second bound an open gets: a chat must not
- * wait on a server that has not answered by then. `retry` is the fifteen-second
- * bound a person's Retry gets, because they asked for it and the failure is what
- * is being given another chance.
+ * deadline. `automatic` is what a chat opening asks for; `retry` is what a
+ * person pressing Retry asks for.
  */
 export type KiloMcpRequest = 'automatic' | 'retry';
 
-/** The deadline for one request: the person's Retry waits longer than an open. */
 const deadlineFor = (request: KiloMcpRequest): number =>
   request === 'retry' ? RETRY_TIMEOUT_MS : AUTOMATIC_TIMEOUT_MS;
 
@@ -275,12 +289,13 @@ const deadlineFor = (request: KiloMcpRequest): number =>
  * followed a Retry wait the Retry's fifteen seconds.
  *
  * A failure is not cached as an answer: asking again reconnects. Neither is an
- * answer with no tools in it, because the empty sheet offers no Retry and the
- * next chat asking is what makes a transient empty catalog recoverable. A call
- * made while one is already running joins it when it asked for the same
- * deadline. One with another deadline opens its own connection, so an open that
- * meets a Retry keeps its four seconds and a Retry that meets an open keeps its
- * fifteen; the later discovery is the one the screen draws.
+ * answer with no tools in it, so the next ask — an automatic one, or the
+ * sheet's Retry — reconnects and reports what the server offers now, which is
+ * what makes a transient empty catalog recoverable. A call made while one is
+ * already running joins it when it asked for the same deadline. One with
+ * another deadline opens its own connection, so an open that meets a Retry
+ * keeps its four seconds and a Retry that meets an open keeps its fifteen; the
+ * later discovery is the one the screen draws.
  */
 export async function ensureKiloMcp(
   place: ChatPlace,
@@ -320,6 +335,7 @@ export function watchKiloMcp(listener: () => void): () => void {
 export function forgetKiloMcp(): void {
   generation += 1;
   cached = undefined;
+  published = undefined;
   inFlight = undefined;
   publish({ status: 'idle' });
 }
@@ -332,15 +348,32 @@ export function forgetKiloMcp(): void {
  * value is written under the session id, exactly as the unanswered question is.
  */
 export async function mcpEnabledFor(sessionId: string): Promise<boolean> {
-  return (await getItem(PREFERENCE_SCOPE, sessionId)) !== OFF;
+  return (await mcpChoiceFor(sessionId)) !== false;
 }
 
-export async function setMcpEnabled(sessionId: string, enabled: boolean): Promise<void> {
+/**
+ * The choice on disk, or null when the person never made one.
+ *
+ * Null is not "off": the switch draws its own default for a chat nobody chose
+ * for, and the default is on, so a chat with no stored value must not read as
+ * an off choice.
+ */
+export async function mcpChoiceFor(sessionId: string): Promise<boolean | null> {
+  return (await getItem(PREFERENCE_SCOPE, sessionId)) === OFF ? false : null;
+}
+
+export async function setMcpEnabled(
+  sessionId: string,
+  enabled: boolean,
+  signal?: AbortSignal
+): Promise<void> {
   if (enabled) {
-    await removeItem(PREFERENCE_SCOPE, sessionId);
+    await removeItem(PREFERENCE_SCOPE, sessionId, signal);
     return;
   }
-  await setItem(PREFERENCE_SCOPE, sessionId, OFF);
+  await (signal === undefined
+    ? setItem(PREFERENCE_SCOPE, sessionId, OFF)
+    : setItemWithSignal(PREFERENCE_SCOPE, sessionId, { value: OFF, signal }));
 }
 
 /** Carries the setting across a model switch, which opens a new session. */

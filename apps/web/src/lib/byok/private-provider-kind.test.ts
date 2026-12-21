@@ -1,0 +1,338 @@
+import { describe, expect, test } from '@jest/globals';
+import {
+  ByokPrivateProviderConnectionSchemas,
+  ByokPrivateProviderTypeSchema,
+  type ByokPrivateProviderConnection,
+} from '@kilocode/db/schema-types';
+import { getByokPrivateProviderModelsUrl } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/route';
+import {
+  buildPrivateProviderConnection,
+  toPrivateModelRow,
+  toPrivateProviderForm,
+  type PrivateProviderForm,
+} from './private-provider-form';
+import {
+  PRIVATE_PROVIDER_TYPE_SPECS,
+  canImportPrivateProviderModels,
+  countAdvancedProviderSettings,
+  countModelOverrides,
+  credentialsTypeForType,
+  formatTokenCount,
+  getModelEndpoint,
+  getModelFieldVisibility,
+  getProviderFieldVisibility,
+  hasVertexMistralInGlobalLocation,
+  sendsPromptCacheKeyOver,
+  suggestBedrockEndpoint,
+  suggestVertexEndpoint,
+} from './private-provider-kind';
+
+const MODEL = { id: 'm', internal_id: 'm', context_length: 1000, max_completion_tokens: 100 };
+
+function formOf(type: PrivateProviderForm['type'], change: Partial<PrivateProviderForm> = {}) {
+  return {
+    ...toPrivateProviderForm(null),
+    type,
+    name: 'P',
+    base_url: 'https://api.example.com/v1',
+    region: 'us-east-1',
+    project: 'my-project',
+    location: 'global',
+    models: [toPrivateModelRow(MODEL)],
+    ...change,
+  };
+}
+
+describe('PRIVATE_PROVIDER_TYPE_SPECS', () => {
+  test('offers the credentials types each type stores, the first as the default', () => {
+    for (const type of ByokPrivateProviderTypeSchema.options) {
+      expect(PRIVATE_PROVIDER_TYPE_SPECS[type].credentialsTypes).toEqual(
+        ByokPrivateProviderConnectionSchemas[type].shape.credentials_type.options
+      );
+    }
+    expect(PRIVATE_PROVIDER_TYPE_SPECS.standard.credentialsTypes).toEqual([
+      'api_key',
+      'x-api-key',
+      'service_account',
+    ]);
+    expect(PRIVATE_PROVIDER_TYPE_SPECS.bedrock.credentialsTypes[0]).toBe('aws_bedrock');
+  });
+
+  test('labels each type', () => {
+    expect(
+      ByokPrivateProviderTypeSchema.options.map(type => PRIVATE_PROVIDER_TYPE_SPECS[type].label)
+    ).toEqual(['Standard (OpenAI, Anthropic, Gemini)', 'Amazon Bedrock', 'Google Vertex AI']);
+  });
+});
+
+describe('credentialsTypeForType', () => {
+  test('keeps a credentials type the type takes, else takes its default', () => {
+    expect(credentialsTypeForType('standard', 'x-api-key')).toBe('x-api-key');
+    expect(credentialsTypeForType('standard', 'aws_bedrock')).toBe('api_key');
+    expect(credentialsTypeForType('vertex', 'x-api-key')).toBe('service_account');
+    expect(credentialsTypeForType('bedrock', 'api_key')).toBe('api_key');
+  });
+});
+
+describe('getProviderFieldVisibility', () => {
+  test('shows each type its own connection settings', () => {
+    const shown = (type: PrivateProviderForm['type']) => {
+      const visible = getProviderFieldVisibility(formOf(type));
+      return Object.entries({
+        baseUrl: visible.baseUrl,
+        region: visible.region,
+        vertexLocation: visible.vertexLocation,
+        apiKinds: visible.apiKinds !== null,
+        reasoningFormat: visible.reasoningFormat,
+        promptCacheKey: visible.promptCacheKey,
+        maxCompletionTokens: visible.maxCompletionTokens,
+        fullRequestUrl: visible.fullRequestUrl,
+      })
+        .filter(([, value]) => value)
+        .map(([key]) => key);
+    };
+
+    expect(shown('standard')).toEqual([
+      'baseUrl',
+      'apiKinds',
+      'reasoningFormat',
+      'promptCacheKey',
+      'maxCompletionTokens',
+      'fullRequestUrl',
+    ]);
+    expect(shown('bedrock')).toEqual(['region']);
+    expect(shown('vertex')).toEqual(['vertexLocation']);
+  });
+
+  test('offers every API to a standard provider', () => {
+    expect(getProviderFieldVisibility(formOf('standard')).apiKinds).toEqual([
+      'chat_completions',
+      'messages',
+      'responses',
+      'generate_content',
+    ]);
+  });
+
+  test('shows the settings of the chosen APIs only', () => {
+    const visibility = (change: Partial<PrivateProviderForm>) => {
+      const visible = getProviderFieldVisibility(formOf('standard', change));
+      return {
+        reasoningFormat: visible.reasoningFormat,
+        promptCacheKey: visible.promptCacheKey,
+        maxCompletionTokens: visible.maxCompletionTokens,
+      };
+    };
+
+    expect(visibility({ api_kinds: ['chat_completions'] })).toEqual({
+      reasoningFormat: true,
+      promptCacheKey: true,
+      maxCompletionTokens: true,
+    });
+    expect(visibility({ api_kinds: ['responses', 'messages'] })).toEqual({
+      reasoningFormat: false,
+      promptCacheKey: true,
+      maxCompletionTokens: false,
+    });
+    expect(visibility({ api_kinds: ['messages'] })).toEqual({
+      reasoningFormat: false,
+      promptCacheKey: false,
+      maxCompletionTokens: false,
+    });
+  });
+
+  test('offers a credentials type choice only where there is one', () => {
+    expect(getProviderFieldVisibility(formOf('vertex')).credentialsTypes).toBeNull();
+    expect(getProviderFieldVisibility(formOf('standard')).credentialsTypes).toEqual([
+      'api_key',
+      'x-api-key',
+      'service_account',
+    ]);
+    expect(getProviderFieldVisibility(formOf('bedrock')).credentialsTypes).toEqual([
+      'aws_bedrock',
+      'api_key',
+    ]);
+  });
+});
+
+describe('importing models', () => {
+  const connection = (form: PrivateProviderForm): ByokPrivateProviderConnection => {
+    const credentialsType = PRIVATE_PROVIDER_TYPE_SPECS[form.type].credentialsTypes[0];
+    const result = buildPrivateProviderConnection(form, credentialsType);
+    if (!result.success) throw new Error(result.errors.join('\n'));
+    return result.data;
+  };
+
+  test('is offered exactly where the provider can list its models', () => {
+    const azureLike = formOf('standard', {
+      base_url: 'https://acme.openai.azure.com/openai/v1?api-version=preview',
+      api_kinds: ['responses', 'chat_completions'],
+    });
+    const forms = [
+      ...ByokPrivateProviderTypeSchema.options.map(type => formOf(type)),
+      formOf('standard', { disable_url_suffix: true }),
+      azureLike,
+    ];
+
+    for (const form of forms) {
+      expect([form.type, canImportPrivateProviderModels(form)]).toEqual([
+        form.type,
+        getByokPrivateProviderModelsUrl(connection(form)) !== null,
+      ]);
+      expect(getProviderFieldVisibility(form).importModels).toBe(
+        canImportPrivateProviderModels(form)
+      );
+    }
+    expect(canImportPrivateProviderModels(formOf('standard'))).toBe(true);
+    expect(canImportPrivateProviderModels(azureLike)).toBe(true);
+    expect(canImportPrivateProviderModels(formOf('vertex'))).toBe(false);
+    expect(canImportPrivateProviderModels(formOf('standard', { disable_url_suffix: true }))).toBe(
+      false
+    );
+    expect(canImportPrivateProviderModels(formOf('bedrock'))).toBe(true);
+  });
+});
+
+describe('model defaults', () => {
+  test('suggests the Bedrock endpoint from the upstream id', () => {
+    expect(suggestBedrockEndpoint('global.anthropic.claude-sonnet-5')).toBe('runtime-messages');
+    expect(suggestBedrockEndpoint('zai.glm-5')).toBe('mantle-chat');
+  });
+
+  test('suggests the Vertex AI endpoint from the upstream id', () => {
+    expect(suggestVertexEndpoint('claude-sonnet-4-5@20250929')).toBe('raw-predict-messages');
+    expect(suggestVertexEndpoint('gemini-3-pro')).toBe('openapi-chat-and-generate-content');
+    expect(suggestVertexEndpoint('mistral-medium-3')).toBe('raw-predict-chat');
+    expect(suggestVertexEndpoint('codestral-2')).toBe('raw-predict-chat');
+    expect(suggestVertexEndpoint('zai-org/glm-5-maas')).toBe('openapi-chat');
+  });
+
+  test('flags Mistral models in the global Vertex AI location', () => {
+    const mistral = toPrivateModelRow({ ...MODEL, internal_id: 'mistral-medium-3' });
+
+    expect(hasVertexMistralInGlobalLocation(formOf('vertex', { models: [mistral] }))).toBe(true);
+    expect(
+      hasVertexMistralInGlobalLocation(
+        formOf('vertex', { models: [mistral], location: 'us-central1' })
+      )
+    ).toBe(false);
+    expect(hasVertexMistralInGlobalLocation(formOf('vertex'))).toBe(false);
+  });
+});
+
+describe('getModelFieldVisibility', () => {
+  test('switching providers never reuses an endpoint from another type', () => {
+    const row = toPrivateModelRow({ ...MODEL, endpoint: 'runtime-responses' });
+    expect(getModelEndpoint(row, 'bedrock')).toBe('runtime-responses');
+    expect(getModelEndpoint(row, 'vertex')).toBe('openapi-chat');
+    expect(getModelEndpoint(row, 'standard')).toBeNull();
+    expect(getModelEndpoint({ ...row, endpoint: 'openapi-chat' }, 'bedrock')).toBe('mantle-chat');
+  });
+
+  test('shows reasoning settings for reasoning models, and an effort map that is set', () => {
+    const reasoning = toPrivateModelRow({ ...MODEL, flags: ['reasoning'] });
+    const mapped = { ...toPrivateModelRow(MODEL), reasoning_effort_map: [] };
+
+    expect(getModelFieldVisibility(reasoning, formOf('standard'))).toMatchObject({
+      reasoningOptions: true,
+      reasoningEffortMap: true,
+    });
+    expect(getModelFieldVisibility(mapped, formOf('standard')).reasoningEffortMap).toBe(true);
+  });
+});
+
+describe('counting settings', () => {
+  test('counts only overrides that can be saved for the current provider and APIs', () => {
+    const row = toPrivateModelRow({
+      ...MODEL,
+      api_kinds: ['responses', 'chat_completions'],
+      send_prompt_cache_key: false,
+      send_max_completion_tokens: true,
+      reasoning_format: 'reasoning',
+      extra_headers: {},
+    });
+    expect(
+      countModelOverrides(row, formOf('standard', { api_kinds: ['chat_completions', 'responses'] }))
+    ).toBe(5);
+    expect(countModelOverrides(row, formOf('standard', { api_kinds: ['responses'] }))).toBe(3);
+    expect(
+      countModelOverrides(row, formOf('standard', { api_kinds: ['chat_completions', 'messages'] }))
+    ).toBe(5);
+    expect(countModelOverrides(row, formOf('vertex'))).toBe(1);
+  });
+
+  test('counts the advanced provider settings that apply and differ from their defaults', () => {
+    expect(countAdvancedProviderSettings(formOf('standard'))).toBe(0);
+    expect(
+      countAdvancedProviderSettings(
+        formOf('standard', {
+          api_kinds: ['chat_completions', 'responses'],
+          reasoning_format: 'reasoning',
+          send_prompt_cache_key: true,
+          send_max_completion_tokens: true,
+          disable_url_suffix: true,
+          extra_body: '{}',
+        })
+      )
+    ).toBe(5);
+    expect(
+      countAdvancedProviderSettings(
+        formOf('standard', {
+          api_kinds: ['messages'],
+          reasoning_format: 'reasoning',
+          send_max_completion_tokens: true,
+        })
+      )
+    ).toBe(0);
+    expect(
+      countAdvancedProviderSettings(
+        formOf('standard', {
+          api_kinds: ['messages', 'generate_content'],
+        })
+      )
+    ).toBe(0);
+    // Hidden settings do not count.
+    expect(
+      countAdvancedProviderSettings(
+        formOf('bedrock', {
+          reasoning_format: 'reasoning',
+          send_prompt_cache_key: true,
+          send_max_completion_tokens: true,
+          disable_url_suffix: true,
+        })
+      )
+    ).toBe(0);
+  });
+
+  test('counts the overrides of a model', () => {
+    const row = toPrivateModelRow(MODEL);
+
+    expect(countModelOverrides(row)).toBe(0);
+    expect(countModelOverrides({ ...row, serve_catalog_models: false, extra_body: '' })).toBe(2);
+    expect(countModelOverrides({ ...row, endpoint: 'mantle-chat' })).toBe(0);
+  });
+});
+
+describe('sendsPromptCacheKeyOver', () => {
+  test('applies to Chat Completions and Responses only', () => {
+    expect(sendsPromptCacheKeyOver(['messages', 'responses'])).toBe(true);
+    expect(sendsPromptCacheKeyOver(['chat_completions'])).toBe(true);
+    expect(sendsPromptCacheKeyOver(['messages'])).toBe(false);
+    expect(sendsPromptCacheKeyOver(['messages', 'generate_content'])).toBe(false);
+    expect(sendsPromptCacheKeyOver(['chat_completions', 'generate_content'])).toBe(true);
+  });
+});
+
+describe('formatTokenCount', () => {
+  test.each([
+    ['128000', '128K'],
+    ['202752', '203K'],
+    ['1000000', '1M'],
+    ['1048576', '1.05M'],
+    ['512', '512'],
+    ['', null],
+    ['0', null],
+    ['abc', null],
+  ])('formats %s as %s', (value, expected) => {
+    expect(formatTokenCount(value)).toBe(expected);
+  });
+});

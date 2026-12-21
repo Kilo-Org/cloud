@@ -2,17 +2,23 @@ import { TRPCError } from '@trpc/server';
 import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
 import { hasOrganizationAccess } from '@kilocode/worker-utils';
 import { z } from 'zod';
-import { resolveSecret } from '../../auth.js';
+import { stsBrokerProof, readCloudAgentNextSecret } from '../../secrets.js';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { DEFAULT_BACKEND_URL } from '../../constants.js';
 import { getPgDb } from '../../db/pg.js';
+import { getCloudAgentWorkspace } from './hosted-workspace-access.js';
 import { logger } from '../../logger.js';
 import {
   readWorkspacePullRequestSummaries,
+  workspacePullRequestKey,
   workspacePullRequestSummarySchema,
   type WorkspacePullRequestSummary,
 } from '../../session/workspace-pull-request.js';
 import type { Env } from '../../types.js';
+import { STS_WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH } from '@kilocode/sts-contracts';
+import { webInternalCredential } from '../../web-internal-auth.js';
 import { protectedProcedure } from '../auth.js';
+import { requireInteractiveSessionSso } from '../../interactive-session-sso.js';
 
 const REFRESH_PATH = '/api/internal/cloud-agent-next/hosted-workspace-pull-request/refresh';
 const REFRESH_TIMEOUT_MS = 110_000;
@@ -57,7 +63,7 @@ export const refreshHostedWorkspacePullRequest = protectedProcedure
   .input(refreshHostedWorkspacePullRequestInput)
   .output(refreshHostedWorkspacePullRequestOutput)
   .mutation(async ({ input, ctx }) => {
-    const workspace = await ctx.env.SESSION_INGEST.getCloudAgentWorkspace({
+    const workspace = await getCloudAgentWorkspace(ctx, {
       kiloUserId: ctx.userId,
       workspaceId: input.workspaceId,
       sessionLimit: 1,
@@ -73,18 +79,23 @@ export const refreshHostedWorkspacePullRequest = protectedProcedure
       if (!allowed) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Workspace access denied' });
       }
+      await requireInteractiveSessionSso(ctx.env, workspace.organizationId);
     }
 
-    const refresh = await requestWorkspacePullRequestRefresh(ctx.env, {
-      workspaceId: input.workspaceId,
-      userId: workspace.userId,
-      organizationId: workspace.organizationId,
-    });
+    const refresh = await requestWorkspacePullRequestRefresh(
+      ctx.env,
+      {
+        workspaceId: input.workspaceId,
+        userId: workspace.userId,
+        organizationId: workspace.organizationId,
+      },
+      ctx.executionCtx
+    );
     const summaries = await readWorkspacePullRequestSummaries(ctx.env, {
       userId: ctx.userId,
-      workspaces: [{ workspaceId: input.workspaceId }],
+      workspaces: [workspace],
     });
-    const pullRequest = summaries.get(input.workspaceId) ?? null;
+    const pullRequest = summaries.get(workspacePullRequestKey(workspace)) ?? null;
 
     return {
       workspaceId: input.workspaceId,
@@ -95,24 +106,37 @@ export const refreshHostedWorkspacePullRequest = protectedProcedure
 
 async function requestWorkspacePullRequestRefresh(
   env: Env,
-  body: { workspaceId: string; userId: string; organizationId: string | null }
+  body: { workspaceId: string; userId: string; organizationId: string | null },
+  ctx?: SecretsExecutionContext
 ): Promise<RefreshResult> {
-  const secret = await resolveSecret(env.INTERNAL_API_SECRET);
-  if (!secret) {
-    logger.error('hosted workspace PR refresh unavailable: internal API secret is not configured');
-    return { status: 'unavailable', retryAt: null };
-  }
-
   const backendUrl = (env.KILOCODE_BACKEND_BASE_URL ?? DEFAULT_BACKEND_URL)
     .trim()
     .replace(/\/+$/, '');
+  const url = `${backendUrl}${REFRESH_PATH}`;
+  const credential = await webInternalCredential({
+    sts: env.STS,
+    brokerProof: () => stsBrokerProof(env),
+    production: env.ENVIRONMENT === 'production',
+    url,
+    token: STS_WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH,
+    legacySecret: () => readCloudAgentNextSecret(env, 'INTERNAL_API_SECRET', ctx),
+    ctx,
+  });
+  if (credential.kind === 'unavailable') {
+    logger
+      .withFields({
+        credentialReason: credential.reason,
+      })
+      .error('hosted workspace PR refresh unavailable: no credential for the web app');
+    return { status: 'unavailable', retryAt: null };
+  }
 
   try {
-    const response = await fetch(`${backendUrl}${REFRESH_PATH}`, {
+    const response = await fetch(url, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        'x-internal-api-key': secret,
+        ...credential.headers,
       },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS),

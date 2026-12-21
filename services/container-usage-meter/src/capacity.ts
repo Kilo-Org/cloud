@@ -4,7 +4,7 @@ import {
   organizations,
   type WorkerDb,
 } from '@kilocode/db';
-import { and, count, eq, gt, like, ne, notLike, sql, type SQL } from 'drizzle-orm';
+import { and, eq, gt, like, ne, notLike, or, sql, type SQL } from 'drizzle-orm';
 import type { RecordStartInput } from '@kilocode/container-usage';
 
 export const USER_CONTAINER_LIMIT = 20;
@@ -23,6 +23,7 @@ const CODE_REVIEW_SERVICE_PATTERN = '%code-review%';
 type Transaction = Parameters<Parameters<WorkerDb['transaction']>[0]>[0];
 type CapacityRequest = Pick<RecordStartInput, 'subject' | 'actor' | 'instanceId' | 'metadata'>;
 type CapacitySubject = RecordStartInput['subject'];
+type CapacityStateRow = { balance?: bigint | number | string } & Record<string, unknown>;
 
 type CapacityScope = {
   subject: CapacitySubject;
@@ -42,16 +43,30 @@ function isExempt(request: CapacityRequest): boolean {
 
 /**
  * A human start counts against the user's cross-account cap and, for an
- * organization, the organization cap. A bot keeps its billing account's cap.
+ * organization, the organization cap. A personal bot start counts against its
+ * user's cap, while an organization bot keeps only the organization cap.
+ * Human and personal bot intervals share one per-user cap.
  */
 function capacityScopes(request: CapacityRequest): CapacityScope[] {
   const scopes: CapacityScope[] = [];
-  if (request.actor.type === 'user') {
+  const userId =
+    request.actor.type === 'user'
+      ? request.actor.id
+      : request.subject.type === 'user'
+        ? request.subject.id
+        : undefined;
+  if (userId) {
     scopes.push({
-      subject: { type: 'user', id: request.actor.id },
-      filter: and(
-        eq(container_usage_interval.actor_type, 'user'),
-        eq(container_usage_interval.actor_id, request.actor.id)
+      subject: { type: 'user', id: userId },
+      filter: or(
+        and(
+          eq(container_usage_interval.actor_type, 'user'),
+          eq(container_usage_interval.actor_id, userId)
+        ),
+        and(
+          eq(container_usage_interval.subject_type, 'user'),
+          eq(container_usage_interval.subject_id, userId)
+        )
       ),
       limit: balance =>
         balance < FUNDED_CONTAINER_MINIMUM_MICRODOLLARS
@@ -59,15 +74,14 @@ function capacityScopes(request: CapacityRequest): CapacityScope[] {
           : USER_CONTAINER_LIMIT,
     });
   }
-  if (request.subject.type === 'org' || request.actor.type === 'bot') {
-    const organization = request.subject.type === 'org';
+  if (request.subject.type === 'org') {
     scopes.push({
       subject: request.subject,
       filter: and(
-        eq(container_usage_interval.subject_type, request.subject.type),
+        eq(container_usage_interval.subject_type, 'org'),
         eq(container_usage_interval.subject_id, request.subject.id)
       ),
-      limit: () => (organization ? ORGANIZATION_CONTAINER_LIMIT : USER_CONTAINER_LIMIT),
+      limit: () => ORGANIZATION_CONTAINER_LIMIT,
     });
   }
   return scopes;
@@ -76,52 +90,76 @@ function capacityScopes(request: CapacityRequest): CapacityScope[] {
 /**
  * Serializes admissions that share a cap. The lock is held until the
  * transaction ends, so the next admission counts the interval this one opens.
- * Sorted keys keep two admissions from waiting on each other.
+ * Sorted keys acquired in one ordered statement keep two admissions from
+ * waiting on each other while avoiding a round trip per scope.
  */
 async function lockScopes(tx: Transaction, scopes: CapacityScope[]): Promise<void> {
   const keys = [
     ...new Set(scopes.map(scope => `container-capacity:${scope.subject.type}:${scope.subject.id}`)),
   ].sort();
-  for (const key of keys) {
-    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`);
-  }
+  await tx.execute(sql`
+    WITH ordered_keys AS MATERIALIZED (
+      SELECT lock_key, ord
+      FROM unnest(${sql.param(keys)}::text[]) WITH ORDINALITY AS t(lock_key, ord)
+      ORDER BY ord
+    )
+    SELECT pg_advisory_xact_lock(hashtextextended(lock_key, 0))
+    FROM ordered_keys
+  `);
 }
 
-async function countLiveContainers(
+function liveContainersPredicate(instanceId: string, filter: SQL | undefined): SQL {
+  const predicates: SQL[] = [
+    eq(container_usage_interval.status, 'open'),
+    gt(container_usage_interval.last_seen_at, LIVE_INTERVAL_WINDOW),
+    like(container_usage_interval.service, CLOUD_AGENT_SERVICE_PATTERN),
+    notLike(container_usage_interval.service, CODE_REVIEW_SERVICE_PATTERN),
+    notLike(container_usage_interval.instance_id, 'crv-%'),
+    sql`coalesce(${container_usage_interval.metadata}->>'origin', '') <> 'code-review'`,
+    // A restarted sandbox can still have an open interval from its previous container.
+    ne(container_usage_interval.instance_id, instanceId),
+  ];
+  if (filter) predicates.unshift(filter);
+  return sql.join(predicates, sql` AND `);
+}
+
+/**
+ * Reads the account balance (for humans and personal bots) and every scoped live-container count
+ * in one statement after the locks are held. Scalar subqueries keep the same
+ * partial-index scans as separate count queries without extra round trips.
+ */
+async function readCapacityState(
   tx: Transaction,
-  instanceId: string,
-  filter: SQL | undefined
-): Promise<number> {
-  const [row] = await tx
-    .select({ live: count() })
-    .from(container_usage_interval)
-    .where(
-      and(
-        filter,
-        eq(container_usage_interval.status, 'open'),
-        gt(container_usage_interval.last_seen_at, LIVE_INTERVAL_WINDOW),
-        like(container_usage_interval.service, CLOUD_AGENT_SERVICE_PATTERN),
-        notLike(container_usage_interval.service, CODE_REVIEW_SERVICE_PATTERN),
-        notLike(container_usage_interval.instance_id, 'crv-%'),
-        sql`coalesce(${container_usage_interval.metadata}->>'origin', '') <> 'code-review'`,
-        // A restarted sandbox can still have an open interval from its previous container.
-        ne(container_usage_interval.instance_id, instanceId)
-      )
-    );
-  return row?.live ?? 0;
-}
-
-async function readAccountBalance(tx: Transaction, subject: CapacitySubject): Promise<number> {
-  const account = subject.type === 'org' ? organizations : kilocode_users;
-  const [row] = await tx
-    .select({
-      balance: sql`${account.total_microdollars_acquired} - ${account.microdollars_used}`.mapWith(
-        Number
-      ),
-    })
-    .from(account)
-    .where(eq(account.id, subject.id));
-  return row?.balance ?? 0;
+  request: CapacityRequest,
+  scopes: CapacityScope[]
+): Promise<{ balance: number; live: number[] }> {
+  const fields: SQL[] = [];
+  const needsBalance =
+    request.actor.type === 'user' ||
+    (request.actor.type === 'bot' && request.subject.type === 'user');
+  if (needsBalance) {
+    const account = request.subject.type === 'org' ? organizations : kilocode_users;
+    fields.push(sql`
+      coalesce((
+        SELECT ${account.total_microdollars_acquired} - ${account.microdollars_used}
+        FROM ${account}
+        WHERE ${eq(account.id, request.subject.id)}
+      ), 0)::bigint AS balance
+    `);
+  }
+  scopes.forEach((scope, index) => {
+    fields.push(sql`
+      (SELECT count(*)
+       FROM ${container_usage_interval}
+       WHERE ${liveContainersPredicate(request.instanceId, scope.filter)})::int AS live_${sql.raw(String(index))}
+    `);
+  });
+  const result = await tx.execute<CapacityStateRow>(sql`SELECT ${sql.join(fields, sql`, `)}`);
+  const row = result.rows[0];
+  return {
+    balance: Number(row?.balance ?? 0),
+    live: scopes.map((_, index) => Number(row?.[`live_${index}`] ?? 0)),
+  };
 }
 
 /**
@@ -136,10 +174,10 @@ export async function checkContainerCapacity(
   if (isExempt(request)) return undefined;
   const scopes = capacityScopes(request);
   await lockScopes(tx, scopes);
-  const balance = request.actor.type === 'user' ? await readAccountBalance(tx, request.subject) : 0;
-  for (const scope of scopes) {
-    const limit = scope.limit(balance);
-    const live = await countLiveContainers(tx, request.instanceId, scope.filter);
+  const state = await readCapacityState(tx, request, scopes);
+  for (const [index, scope] of scopes.entries()) {
+    const limit = scope.limit(state.balance);
+    const live = state.live[index] ?? 0;
     if (live < limit) continue;
     console.warn(
       JSON.stringify({

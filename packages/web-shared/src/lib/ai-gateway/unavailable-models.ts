@@ -21,8 +21,34 @@ const getConfiguredUnavailableModelIds = createCachedFetch(readUnavailableModelI
   name: 'unavailableModelIds',
 });
 
+// Derive the sets once per cached config array so callers that memoize by
+// input identity (the enhanced catalog) see a stable Set until the config
+// snapshot itself refreshes.
+const configuredSets = new WeakMap<readonly string[], ReadonlySet<string>>();
+const unavailableSets = new WeakMap<readonly string[], ReadonlySet<string>>();
+
+export async function getConfiguredUnavailableModelIdSet(): Promise<ReadonlySet<string>> {
+  const configured = await getConfiguredUnavailableModelIds();
+  let set = configuredSets.get(configured);
+  if (!set) {
+    set = new Set(configured);
+    configuredSets.set(configured, set);
+  }
+  return set;
+}
+
+export async function isConfiguredUnavailableModel(modelId: string): Promise<boolean> {
+  return (await getConfiguredUnavailableModelIdSet()).has(modelId);
+}
+
 export async function getUnavailableModelIds(): Promise<ReadonlySet<string>> {
-  return new Set([AUTO_SMALL_TARGET_MODELS.free, ...(await getConfiguredUnavailableModelIds())]);
+  const configured = await getConfiguredUnavailableModelIds();
+  let set = unavailableSets.get(configured);
+  if (!set) {
+    set = new Set([AUTO_SMALL_TARGET_MODELS.free, ...configured]);
+    unavailableSets.set(configured, set);
+  }
+  return set;
 }
 
 export async function isUnavailableModel(modelId: string): Promise<boolean> {

@@ -34,17 +34,31 @@ export type GitLabOAuthStatePayload = z.infer<typeof GitLabOAuthStatePayloadSche
 export type VerifiedGitLabOAuthState = Omit<GitLabOAuthStatePayload, 'instanceUrl'> & {
   instanceUrl: string;
   userId: string;
+  /** See `VerifiedOAuthState.appShell`. */
+  appShell?: boolean;
 };
 
-export function createGitLabOAuthState(payload: GitLabOAuthStatePayload, userId: string): string {
+export async function createGitLabOAuthState(
+  payload: GitLabOAuthStatePayload,
+  userId: string,
+  options: { appShell?: boolean } = {}
+): Promise<string> {
   const encodedPayload = Buffer.from(JSON.stringify(payload)).toString('base64url');
-  return createOAuthState(`${GITLAB_OAUTH_STATE_PREFIX}${encodedPayload}`, userId, undefined, {
-    provider: 'gitlab',
-  });
+  return await createOAuthState(
+    `${GITLAB_OAUTH_STATE_PREFIX}${encodedPayload}`,
+    userId,
+    undefined,
+    {
+      provider: 'gitlab',
+      appShell: options.appShell,
+    }
+  );
 }
 
-export function verifyGitLabOAuthState(state: string | null): VerifiedGitLabOAuthState | null {
-  const verified = verifyOAuthState(state);
+export async function verifyGitLabOAuthState(
+  state: string | null
+): Promise<VerifiedGitLabOAuthState | null> {
+  const verified = await verifyOAuthState(state);
   if (!verified?.owner.startsWith(GITLAB_OAUTH_STATE_PREFIX)) return null;
   if (verified.provider !== 'gitlab') return null;
 
@@ -60,6 +74,7 @@ export function verifyGitLabOAuthState(state: string | null): VerifiedGitLabOAut
       ...parsed.data,
       instanceUrl: parsed.data.instanceUrl ?? DEFAULT_GITLAB_OAUTH_INSTANCE_URL,
       userId: verified.userId,
+      ...(verified.appShell ? { appShell: true } : {}),
     };
   } catch {
     return null;

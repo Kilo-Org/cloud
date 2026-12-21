@@ -3,13 +3,20 @@ import { env, evictAllDurableObjects, reset, runInDurableObject } from 'cloudfla
 import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import type { CloudAgentQueueReport } from '@kilocode/worker-utils/cloud-agent-queue-report';
+import { CloudAgentQueueReportSchema } from '@kilocode/worker-utils/cloud-agent-queue-report';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CallbackJob } from '../../src/callbacks/types.js';
 import type { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
 import { controlPlaneMessages } from '../../src/control-plane/session/sqlite-schema.js';
 import { logger } from '../../src/logger.js';
 import { parseSessionMetadata } from '../../src/persistence/session-metadata.js';
-import type { ControlPlanePromptPayload } from '../../src/shared/control-plane-protocol.js';
+import { parsePendingRunReport } from '../../src/sandbox-session/report-outbox.js';
+import { createMessageId } from '../../src/session/message-id.js';
+import { CLOUD_AGENT_COMPUTE_ACCOUNT_LIMIT_CODE_ENV } from '../../src/telemetry/control-plane-failure.js';
+import type {
+  ControlPlaneEvent,
+  ControlPlanePromptPayload,
+} from '../../src/shared/control-plane-protocol.js';
 import { CONTROL_PLANE_TIMERS } from '../../src/shared/control-plane-timers.js';
 import { FakeSandboxPeer } from './helpers/fake-sandbox-peer.js';
 import { waitFor } from './wait-for.js';
@@ -54,6 +61,15 @@ function promptPayload(messageId: string, prompt = 'hello'): ControlPlanePromptP
     messageId,
     turn: { type: 'prompt', prompt },
     agent: { mode: 'code', model: 'test/model' },
+  };
+}
+
+/** A command turn may carry no model, so the message has no admitted model. */
+function commandPayload(messageId: string): ControlPlanePromptPayload {
+  return {
+    messageId,
+    turn: { type: 'command', command: 'review', arguments: '' },
+    agent: { mode: 'code' },
   };
 }
 
@@ -120,13 +136,15 @@ async function readAlarm(stub: DurableObjectStub<SandboxSessionV2>): Promise<num
 
 async function setup(callbackUrl = 'https://callback.test/hook'): Promise<{
   sessionId: string;
+  kiloSessionId: string;
   stub: DurableObjectStub<SandboxSessionV2>;
   peer: FakeSandboxPeer;
 }> {
   const sessionId = newSessionId();
+  const sessionKiloSessionId = kiloSessionId();
   const sandboxId = `ses-${crypto.randomUUID().replaceAll('-', '')}`;
   const stub = sessions.getByName(sessionId);
-  const sessionMetadata = metadata({ sessionId, kiloSessionId: kiloSessionId(), sandboxId });
+  const sessionMetadata = metadata({ sessionId, kiloSessionId: sessionKiloSessionId, sandboxId });
   sessionMetadata.callback = { target: { url: callbackUrl } };
   await stub.registerSessionFromMetadata({
     metadata: sessionMetadata,
@@ -135,11 +153,36 @@ async function setup(callbackUrl = 'https://callback.test/hook'): Promise<{
   const peer = new FakeSandboxPeer();
   peer.prepareView = peer.view('ready');
   await installPeer(stub, peer);
-  return { sessionId, stub, peer };
+  return { sessionId, kiloSessionId: sessionKiloSessionId, stub, peer };
 }
 
 afterEach(async () => {
   await reset();
+});
+
+describe('session alarm fault isolation', () => {
+  it('still arms the alarm after an earlier obligation throws', async () => {
+    const { stub } = await setup();
+    let failureObserved = false;
+    let armedAfterFailure = 0;
+    await runInDurableObject(stub, instance => {
+      const internals = instance as unknown as {
+        repairOutboxes(): Promise<void>;
+        armAlarm(): Promise<void>;
+      };
+      internals.repairOutboxes = async () => {
+        failureObserved = true;
+        throw new Error('report queue unavailable');
+      };
+      internals.armAlarm = async () => {
+        if (failureObserved) armedAfterFailure += 1;
+      };
+    });
+
+    await expect(runInDurableObject(stub, instance => instance.alarm())).resolves.toBeUndefined();
+    // Later obligations may re-arm as well; the finally re-arm must be one of them.
+    expect(armedAfterFailure).toBeGreaterThanOrEqual(1);
+  });
 });
 
 describe('SandboxSessionV2 reports and callbacks', () => {
@@ -200,6 +243,91 @@ describe('SandboxSessionV2 reports and callbacks', () => {
     }
   );
 
+  it('keeps the specific sentence on the public callback and the real subtype in the report', async () => {
+    const { stub, peer } = await setup();
+    const captured = await installCapturedQueues(stub);
+    peer.prepareView = { state: 'preparing', attemptId: peer.attemptId };
+    await stub.send(promptPayload('m1'));
+
+    const failed = {
+      state: 'failed' as const,
+      attemptId: peer.attemptId,
+      reason: 'workspace_setup_failed' as const,
+      subtype: 'commit_read_timeout' as const,
+    };
+    peer.prepareView = failed;
+    await stub.onRoute(failed);
+    await flush(stub);
+
+    // The internal queue report keeps the real subtype and its diagnostic.
+    expect(captured.reports).toHaveLength(1);
+    expect(captured.reports[0]?.run).toMatchObject({
+      status: 'failed',
+      failureCode: 'workspace_setup_failed',
+      workspaceFailureSubtype: 'commit_read_timeout',
+      diagnostic: { errorMessageRedacted: 'Reading the repository commit timed out' },
+    });
+    // The public callback keeps the legacy subtype but names the exact cause, so
+    // an arbitrary receiver is not dropped by a strict reader.
+    expect(captured.callbacks).toHaveLength(1);
+    expect(captured.callbacks[0]?.payload).toMatchObject({
+      status: 'failed',
+      errorMessage: 'Reading the repository commit timed out',
+      failure: {
+        stage: 'pre_dispatch',
+        code: 'workspace_setup_failed',
+        subtype: 'workspace_setup_unknown',
+        message: 'Reading the repository commit timed out',
+      },
+    });
+  });
+
+  it('retains and repairs a commit-read report while the launch gate is absent', async () => {
+    const { stub, peer } = await setup();
+    const reports: CloudAgentQueueReport[] = [];
+    let attempts = 0;
+    await installQueues(
+      stub,
+      async report => {
+        attempts += 1;
+        if (attempts === 1) throw new Error('report queue down');
+        reports.push(report);
+      },
+      async () => {}
+    );
+    peer.prepareView = { state: 'preparing', attemptId: peer.attemptId };
+    await stub.send(promptPayload('m1'));
+    const failed = {
+      state: 'failed' as const,
+      attemptId: peer.attemptId,
+      reason: 'workspace_setup_failed' as const,
+      subtype: 'commit_read_timeout' as const,
+    };
+    peer.prepareView = failed;
+    await stub.onRoute(failed);
+    await flush(stub);
+
+    // The first send failed: nothing was delivered and the outbox keeps the
+    // report with its retry alarm armed.
+    expect(reports).toHaveLength(0);
+    expect(await readAlarm(stub)).not.toBeNull();
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      for (const [key, value] of state.storage.kv.list({ prefix: 'report_outbox:' })) {
+        const entry = value as { report: CloudAgentQueueReport; attempts: number; dueAt: number };
+        state.storage.kv.put(key, { ...entry, dueAt: Date.now() - 1 });
+      }
+    });
+    await flush(stub);
+
+    expect(attempts).toBeGreaterThanOrEqual(2);
+    expect(reports).toHaveLength(1);
+    const repaired = reports[0];
+    expect(repaired?.run.workspaceFailureSubtype).toBe('commit_read_timeout');
+    // The repaired report still parses with the compatible updated reader.
+    expect(CloudAgentQueueReportSchema.safeParse(repaired).success).toBe(true);
+  });
+
   it('captures a lost preparing route without attributing queued work to the replacement', async () => {
     const { stub, peer } = await setup();
     const captured = await installCapturedQueues(stub);
@@ -224,6 +352,64 @@ describe('SandboxSessionV2 reports and callbacks', () => {
     expect(peer.deliverCalls).toHaveLength(0);
     expect(captured.reports).toHaveLength(1);
     expect(captured.reports[0]?.run).toMatchObject({ status: 'failed', container });
+  });
+
+  it('logs a bounded reason when a preparing route becomes unknown', async () => {
+    const { stub, peer } = await setup();
+    const attemptId = peer.attemptId;
+    peer.prepareView = { state: 'preparing', attemptId };
+    await runInDurableObject(stub, async instance => {
+      const fields = vi.spyOn(logger, 'withFields');
+      try {
+        await instance.send(promptPayload('m1'));
+        await instance.onRoute({ state: 'unknown' });
+        expect(
+          fields.mock.calls
+            .map(([record]) => record)
+            .filter(
+              record =>
+                record.diagnosticEvent === 'session_startup_finished' &&
+                record.attemptId === attemptId
+            )
+        ).toEqual([
+          expect.objectContaining({ outcome: 'failed', reason: 'preparation_incomplete' }),
+        ]);
+      } finally {
+        fields.mockRestore();
+      }
+    });
+  });
+
+  it('logs one startup outcome for an immediate failure without a preparation row', async () => {
+    const { sessionId, stub, peer } = await setup();
+    peer.prepareView = {
+      state: 'failed',
+      attemptId: peer.attemptId,
+      reason: 'byoc_credential_missing',
+    };
+    await runInDurableObject(stub, async instance => {
+      const fields = vi.spyOn(logger, 'withFields');
+      try {
+        await instance.send(promptPayload('m1'));
+        await instance.onRoute(peer.prepareView);
+        const startups = fields.mock.calls
+          .map(([record]) => record)
+          .filter(record => record.diagnosticEvent === 'session_startup_finished');
+        expect(startups).toEqual([
+          expect.objectContaining({
+            sessionId,
+            attemptId: peer.attemptId,
+            outcome: 'failed',
+            reason: 'byoc_credential_missing',
+            durationMs: expect.any(Number),
+          }),
+        ]);
+        expect(startups[0]).not.toHaveProperty('preparationMs');
+      } finally {
+        fields.mockRestore();
+      }
+    });
+    expect(await messageStatus(stub, 'm1')).toBe('failed');
   });
 
   it('captures a new immediate preparation failure after a previously failed attempt', async () => {
@@ -294,7 +480,7 @@ describe('SandboxSessionV2 reports and callbacks', () => {
     const { sessionId, stub, peer } = await setup();
     let captured = await installCapturedQueues(stub);
     const original = {
-      provider: 'vercel' as const,
+      provider: 'cloudflare-containers' as const,
       sandboxId: 'sandbox-1',
       allocationId: 'allocation-1',
       instanceId: 'physical-session-1',
@@ -373,8 +559,9 @@ describe('SandboxSessionV2 reports and callbacks', () => {
 
     await runInDurableObject(stub, async (instance, state) => {
       const dueAt = Date.now() - 1;
-      await state.storage.put('control_plane_transport_recovery_at', dueAt);
-      Object.assign(instance, { transportRecoveryAt: dueAt });
+      const recovery = { dueAt, since: dueAt - 15_000 };
+      await state.storage.put('control_plane_transport_recovery_at', recovery);
+      Object.assign(instance, { transportRecovery: recovery });
       await instance.alarm();
     });
     expect(await messageStatus(stub, 'm1')).toBe('running');
@@ -421,8 +608,9 @@ describe('SandboxSessionV2 reports and callbacks', () => {
 
     await runInDurableObject(stub, async (instance, state) => {
       const dueAt = Date.now() - 1;
-      await state.storage.put('control_plane_transport_recovery_at', dueAt);
-      Object.assign(instance, { transportRecoveryAt: dueAt });
+      const recovery = { dueAt, since: dueAt - 15_000 };
+      await state.storage.put('control_plane_transport_recovery_at', recovery);
+      Object.assign(instance, { transportRecovery: recovery });
       await instance.alarm();
     });
     expect(await messageStatus(stub, 'm1')).toBe('running');
@@ -519,12 +707,46 @@ describe('SandboxSessionV2 reports and callbacks', () => {
     );
   });
   it('writes one report per terminal message and one batch callback under the session id', async () => {
-    const { sessionId, stub } = await setup();
+    const { sessionId, kiloSessionId, stub } = await setup();
     const captured = await installCapturedQueues(stub);
 
     await stub.send(promptPayload('m1'));
     await stub.send(promptPayload('m2'));
     await waitFor(async () => expect(await messageStatus(stub, 'm2')).toBe('running'));
+    await stub.onEvents({
+      events: [
+        ...['m1', 'm2'].map((id, index) => ({
+          type: 'message.updated',
+          properties: {
+            info: { id, sessionID: kiloSessionId, role: 'user', time: { created: index + 1 } },
+          },
+        })),
+        {
+          type: 'message.updated',
+          properties: {
+            info: {
+              id: 'msg_assistant',
+              sessionID: kiloSessionId,
+              role: 'assistant',
+              parentID: 'm2',
+              time: { created: 3 },
+            },
+          },
+        },
+        {
+          type: 'message.part.updated',
+          properties: {
+            part: {
+              id: 'prt_answer',
+              messageID: 'msg_assistant',
+              sessionID: kiloSessionId,
+              type: 'text',
+              text: 'Answer for m2',
+            },
+          },
+        },
+      ],
+    });
 
     await stub.onOutcome({
       sessionId,
@@ -553,10 +775,23 @@ describe('SandboxSessionV2 reports and callbacks', () => {
       status: 'completed',
       messageId: 'm2',
       gateResult: 'fail',
+      lastAssistantMessageText: 'Answer for m2',
+    });
+    await evictAllDurableObjects();
+    const earlierResult = await stub.getMessageResult('m1');
+    expect(earlierResult).toMatchObject({ type: 'found', result: { status: 'completed' } });
+    expect(earlierResult).not.toHaveProperty('result.assistant');
+    expect(await stub.getMessageResult('m2')).toMatchObject({
+      type: 'found',
+      result: {
+        status: 'completed',
+        assistant: { messageId: 'msg_assistant', text: 'Answer for m2' },
+        branch: 'kilo/test-branch',
+      },
     });
   });
 
-  it('writes a failed report with its stage/code and one callback for a failure batch', async () => {
+  it('writes failed reports and matches polling failures to the batch callback', async () => {
     const { stub, peer } = await setup();
     const captured = await installCapturedQueues(stub);
 
@@ -581,10 +816,129 @@ describe('SandboxSessionV2 reports and callbacks', () => {
       expect(report.run.diagnostic).toBeDefined();
     }
     expect(captured.callbacks).toHaveLength(1);
-    expect(captured.callbacks[0]?.payload.status).toBe('failed');
-    expect(captured.callbacks[0]?.payload.clientError).toMatchObject({
-      code: 'WORKSPACE_SETUP_FAILED',
-      retryable: true,
+    const callback = captured.callbacks[0]?.payload;
+    const failure = {
+      stage: 'pre_dispatch',
+      code: 'workspace_setup_failed',
+      subtype: 'git_rate_limited',
+    };
+    expect(callback).toMatchObject({
+      messageId: 'm2',
+      status: 'failed',
+      failure,
+      clientError: { code: 'WORKSPACE_SETUP_FAILED', retryable: true },
+    });
+    const result = await stub.getMessageResult('m2');
+    expect(result).toMatchObject({ type: 'found', result: { messageId: 'm2', status: 'failed' } });
+    expect(result).toHaveProperty('result.failure', {
+      ...callback?.failure,
+      retryable: callback?.clientError?.retryable,
+    });
+    expect(await stub.getMessageResult('m1')).toMatchObject({
+      type: 'found',
+      result: { messageId: 'm1', status: 'failed', failure },
+    });
+  });
+
+  it('matches the polling failure to the callback for a BYOK assistant rate limit', async () => {
+    const { sessionId, stub } = await setup();
+    const captured = await installCapturedQueues(stub);
+
+    await stub.send(promptPayload('m1'));
+    await waitFor(async () => expect(await messageStatus(stub, 'm1')).toBe('running'));
+    await stub.onOutcome({
+      sessionId,
+      status: 'failed',
+      reason: 'Assistant request was rate limited',
+      assistantReason: 'rate_limited',
+      providerOwnership: 'byok',
+      lastMessageId: 'm1',
+    });
+    await flush(stub);
+
+    expect(captured.callbacks).toHaveLength(1);
+    const callback = captured.callbacks[0]?.payload;
+    expect(callback).toMatchObject({
+      messageId: 'm1',
+      status: 'failed',
+      failure: {
+        stage: 'agent_activity',
+        code: 'assistant_error',
+        assistantReason: 'rate_limited',
+        providerOwnership: 'byok',
+      },
+      clientError: { retryable: expect.any(Boolean) },
+    });
+    const result = await stub.getMessageResult('m1');
+    expect(result).toMatchObject({ type: 'found', result: { messageId: 'm1', status: 'failed' } });
+    expect(result).toHaveProperty('result.failure', {
+      ...callback?.failure,
+      retryable: callback?.clientError?.retryable,
+    });
+  });
+
+  it('reports managed ownership for an assistant rate limit on an admitted model', async () => {
+    const { sessionId, stub } = await setup();
+    const captured = await installCapturedQueues(stub);
+
+    await stub.send(promptPayload('m1'));
+    await waitFor(async () => expect(await messageStatus(stub, 'm1')).toBe('running'));
+    await stub.onOutcome({
+      sessionId,
+      status: 'failed',
+      reason: 'Assistant request was rate limited',
+      assistantReason: 'rate_limited',
+      // The wrapper classifies no BYOK marker as unknown; the admitted model
+      // decides that the throttled key is Kilo-managed.
+      providerOwnership: 'unknown',
+      lastMessageId: 'm1',
+    });
+    await flush(stub);
+
+    expect(captured.callbacks).toHaveLength(1);
+    const callback = captured.callbacks[0]?.payload;
+    expect(callback).toMatchObject({
+      messageId: 'm1',
+      status: 'failed',
+      failure: {
+        stage: 'agent_activity',
+        code: 'assistant_error',
+        assistantReason: 'rate_limited',
+        providerOwnership: 'managed',
+      },
+    });
+    const result = await stub.getMessageResult('m1');
+    expect(result).toHaveProperty('result.failure', {
+      ...callback?.failure,
+      retryable: callback?.clientError?.retryable,
+    });
+  });
+
+  it('leaves assistant rate-limit ownership unqualified without an admitted model', async () => {
+    const { sessionId, stub } = await setup();
+    const captured = await installCapturedQueues(stub);
+
+    await stub.send(commandPayload('m1'));
+    await waitFor(async () => expect(await messageStatus(stub, 'm1')).toBe('running'));
+    await stub.onOutcome({
+      sessionId,
+      status: 'failed',
+      reason: 'Assistant request was rate limited',
+      assistantReason: 'rate_limited',
+      providerOwnership: 'unknown',
+      lastMessageId: 'm1',
+    });
+    await flush(stub);
+
+    expect(captured.callbacks).toHaveLength(1);
+    expect(captured.callbacks[0]?.payload).toMatchObject({
+      messageId: 'm1',
+      status: 'failed',
+      failure: {
+        code: 'assistant_error',
+        assistantReason: 'rate_limited',
+        providerOwnership: 'unknown',
+      },
     });
   });
 
@@ -610,6 +964,129 @@ describe('SandboxSessionV2 reports and callbacks', () => {
     expect(captured.callbacks[0]?.payload.clientError).toMatchObject({
       code: 'USER_INTERRUPT',
       retryable: false,
+    });
+  });
+
+  it('keeps the legacy quota classification until the compute account limit code gate is enabled', async () => {
+    const { stub, peer } = await setup();
+    const captured = await installCapturedQueues(stub);
+    peer.prepareView = {
+      state: 'failed',
+      attemptId: peer.attemptId,
+      reason: 'byoc_aws_quota_exceeded',
+    };
+
+    await stub.send(promptPayload('m1'));
+    await stub.onRoute(peer.prepareView);
+    await flush(stub);
+
+    const report = captured.reports.find(candidate => candidate.run.messageId === 'm1');
+    expect(report?.run).toMatchObject({
+      status: 'failed',
+      failureStage: 'pre_dispatch',
+      failureCode: 'container_limit_reached',
+      failureResponsibility: 'user',
+      failureReason: 'container_limit_reached',
+      diagnostic: {
+        errorMessageRedacted:
+          'Concurrent container limit reached. Stop an existing container before starting another.',
+      },
+    });
+    expect(captured.callbacks[0]?.payload).toMatchObject({
+      status: 'failed',
+      errorMessage: expect.stringContaining('AWS account reached an EC2 quota limit'),
+      failure: {
+        stage: 'pre_dispatch',
+        code: 'container_limit_reached',
+      },
+    });
+  });
+
+  it('persists and replays the enabled compute account limit code through the report outbox', async () => {
+    const { stub, peer } = await setup();
+    const reports: CloudAgentQueueReport[] = [];
+    const callbacks: CallbackJob[] = [];
+    let attempts = 0;
+    await runInDurableObject(stub, instance => {
+      instance.env[CLOUD_AGENT_COMPUTE_ACCOUNT_LIMIT_CODE_ENV] = '1';
+    });
+    await installQueues(
+      stub,
+      async report => {
+        attempts += 1;
+        if (attempts === 1) throw new Error('report queue down');
+        reports.push(report);
+      },
+      async job => {
+        callbacks.push(job);
+      }
+    );
+    peer.prepareView = {
+      state: 'failed',
+      attemptId: peer.attemptId,
+      reason: 'byoc_aws_quota_exceeded',
+    };
+
+    await stub.send(promptPayload('m1'));
+    await stub.onRoute(peer.prepareView);
+    await flush(stub);
+
+    expect(reports).toHaveLength(0);
+    const entries = await runInDurableObject(stub, (_instance, state) =>
+      Array.from(state.storage.kv.list({ prefix: 'report_outbox:' }))
+    );
+    expect(entries).toHaveLength(1);
+    const pending = parsePendingRunReport(entries[0]?.[1]);
+    expect(pending?.report.run).toMatchObject({
+      messageId: 'm1',
+      failureCode: 'compute_account_limit_reached',
+      failureResponsibility: 'user',
+      failureReason: 'compute_account_limit_reached',
+      diagnostic: { errorMessageRedacted: 'Compute account limit reached' },
+    });
+    expect(CloudAgentQueueReportSchema.safeParse(pending?.report).success).toBe(true);
+
+    const callback = callbacks[0]?.payload;
+    expect(callback).toMatchObject({
+      status: 'failed',
+      errorMessage: expect.stringContaining('AWS account reached an EC2 quota limit'),
+      failure: {
+        stage: 'pre_dispatch',
+        code: 'compute_account_limit_reached',
+        message: expect.stringContaining('compute account reached its quota limit'),
+      },
+      clientError: {
+        code: 'COMPUTE_ACCOUNT_LIMIT_REACHED',
+        retryable: false,
+      },
+    });
+    const result = await stub.getMessageResult('m1');
+    expect(result).toMatchObject({
+      type: 'found',
+      result: {
+        status: 'failed',
+        failure: {
+          stage: 'pre_dispatch',
+          code: 'container_limit_reached',
+          message: expect.stringContaining('compute account reached its quota limit'),
+          retryable: false,
+        },
+      },
+    });
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      for (const [key, value] of state.storage.kv.list({ prefix: 'report_outbox:' })) {
+        const entry = value as { report: CloudAgentQueueReport; attempts: number; dueAt: number };
+        state.storage.kv.put(key, { ...entry, dueAt: Date.now() - 1 });
+      }
+    });
+    await flush(stub);
+
+    expect(reports).toHaveLength(1);
+    expect(reports[0]?.run).toMatchObject({
+      messageId: 'm1',
+      failureCode: 'compute_account_limit_reached',
+      failureReason: 'compute_account_limit_reached',
     });
   });
 
@@ -756,6 +1233,130 @@ describe('SandboxSessionV2 reports and callbacks', () => {
     expect(callbacks).toHaveLength(1);
   });
 
+  it('matches each completed turn to its callback after a mid-turn synthetic message and a follow-up', async () => {
+    const { sessionId, kiloSessionId, stub } = await setup();
+    const captured = await installCapturedQueues(stub);
+    const promptId = createMessageId();
+    const source = {
+      version: 'v2',
+      session: {
+        id: kiloSessionId,
+        location: { directory: '/workspace/app' },
+        time: { created: 1, updated: 2 },
+      },
+    };
+    const conversationMessage = (
+      message: Record<string, unknown>,
+      parentID?: string
+    ): ControlPlaneEvent => ({
+      type: 'conversation.message.updated',
+      properties: {
+        sessionID: kiloSessionId,
+        source,
+        message,
+        ...(parentID === undefined ? {} : { parentID }),
+      },
+    });
+    const assistant = (id: string, text: string, parentID: string, created = 2) =>
+      conversationMessage(
+        {
+          id,
+          type: 'assistant',
+          time: { created, completed: created + 1 },
+          content: [{ type: 'text', text }],
+        },
+        parentID
+      );
+
+    await stub.send(promptPayload(promptId));
+    await waitFor(async () => expect(await messageStatus(stub, promptId)).toBe('running'));
+    await stub.onEvents({
+      events: [
+        conversationMessage({ id: promptId, type: 'user', time: { created: 1 }, text: 'hello' }),
+        assistant('msg_assistant_early', 'Start Docker in the background.', promptId),
+        conversationMessage({
+          id: 'msg_synthetic',
+          type: 'synthetic',
+          time: { created: 2 },
+          text: 'Background task finished.',
+        }),
+        assistant('msg_assistant_final', 'Final answer', 'msg_synthetic'),
+      ],
+    });
+    await stub.onOutcome({
+      sessionId,
+      status: 'completed',
+      lastMessageId: promptId,
+      gateResult: 'pass',
+    });
+    await flush(stub);
+
+    expect(captured.callbacks).toHaveLength(1);
+    const firstCallback = captured.callbacks[0]?.payload;
+    expect(firstCallback).toMatchObject({
+      messageId: promptId,
+      status: 'completed',
+      lastAssistantMessageText: 'Final answer',
+      lastSeenBranch: 'kilo/test-branch',
+      gateResult: 'pass',
+    });
+    const firstResult = await stub.getMessageResult(promptId);
+    expect(firstResult).toMatchObject({
+      type: 'found',
+      result: {
+        messageId: promptId,
+        status: 'completed',
+        assistant: {
+          messageId: 'msg_assistant_final',
+          text: firstCallback?.lastAssistantMessageText,
+        },
+        branch: firstCallback?.lastSeenBranch,
+        gateResult: firstCallback?.gateResult,
+      },
+    });
+
+    const followUpId = createMessageId();
+    await stub.send(promptPayload(followUpId, 'follow-up'));
+    await waitFor(async () => expect(await messageStatus(stub, followUpId)).toBe('running'));
+    await stub.onEvents({
+      events: [
+        conversationMessage({
+          id: followUpId,
+          type: 'user',
+          time: { created: 4 },
+          text: 'follow-up',
+        }),
+        assistant('msg_assistant_follow_up', 'Follow-up answer', followUpId, 5),
+      ],
+    });
+    await stub.onOutcome({ sessionId, status: 'completed', lastMessageId: followUpId });
+    await flush(stub);
+
+    expect(captured.callbacks).toHaveLength(2);
+    const followUpCallback = captured.callbacks[1]?.payload;
+    expect(followUpCallback).toMatchObject({
+      messageId: followUpId,
+      status: 'completed',
+      lastAssistantMessageText: 'Follow-up answer',
+      lastSeenBranch: 'kilo/test-branch',
+    });
+    const followUpResult = await stub.getMessageResult(followUpId);
+    expect(followUpResult).toMatchObject({
+      type: 'found',
+      result: {
+        messageId: followUpId,
+        status: 'completed',
+        assistant: {
+          messageId: 'msg_assistant_follow_up',
+          text: followUpCallback?.lastAssistantMessageText,
+        },
+        branch: followUpCallback?.lastSeenBranch,
+      },
+    });
+    expect(followUpResult).not.toHaveProperty('result.gateResult');
+    expect(await stub.getMessageResult(promptId)).toEqual(firstResult);
+  });
+
   it('attributes initial and follow-up turns to the runtime harness the connected wrapper reported', async () => {
     const { sessionId, stub, peer } = await setup();
     const captured = await installCapturedQueues(stub);
@@ -787,9 +1388,7 @@ describe('SandboxSessionV2 reports and callbacks', () => {
         await running('follow-up');
         await instance.onOutcome({ sessionId, status: 'completed', lastMessageId: 'follow-up' });
         await instance.alarm();
-        return withFields.mock.calls
-          .map(call => call[0] as Record<string, unknown>)
-          .filter(fields => fields.diagnosticEvent === 'session_message_committed');
+        return withFields.mock.calls.map(call => call[0] as Record<string, unknown>);
       } finally {
         withFields.mockRestore();
         info.mockRestore();
@@ -803,9 +1402,27 @@ describe('SandboxSessionV2 reports and callbacks', () => {
         captured.reports.find(report => report.run.messageId === messageId)?.run
       ).toMatchObject({ status: 'completed', container: connected });
       expect(committed).toContainEqual(
-        expect.objectContaining({ messageId, toState: 'completed', runtimeHarness: 'kilo2' })
+        expect.objectContaining({
+          diagnosticEvent: 'session_message_committed',
+          messageId,
+          toState: 'completed',
+          runtimeHarness: 'kilo2',
+        })
       );
     }
+    expect(
+      committed.filter(fields => fields.diagnosticEvent === 'session_startup_finished')
+    ).toEqual([
+      expect.objectContaining({
+        sessionId,
+        attemptId: peer.attemptId,
+        allocationId: connected.allocationId,
+        provider: connected.provider,
+        outcome: 'ready',
+        durationMs: expect.any(Number),
+        preparationMs: expect.any(Number),
+      }),
+    ]);
   });
 
   it('emits the session_message_committed diagnostic for accepted and terminal transitions', async () => {

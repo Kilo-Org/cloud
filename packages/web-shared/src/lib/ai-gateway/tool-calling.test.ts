@@ -5,10 +5,25 @@ import type {
   OpenRouterChatCompletionRequest,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import {
+  dropToolStrictProperties,
   repairChatCompletionsTools,
+  normalizeToolCallIds,
   repairMessagesTools,
   sanitizeBinaryToolResults,
 } from './tool-calling';
+
+let warnSpy: jest.SpyInstance;
+let debugSpy: jest.SpyInstance;
+
+beforeEach(() => {
+  warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  debugSpy = jest.spyOn(console, 'debug').mockImplementation(() => {});
+});
+
+afterEach(() => {
+  warnSpy.mockRestore();
+  debugSpy.mockRestore();
+});
 
 function createRequest(
   overrides: Partial<OpenRouterChatCompletionRequest> = {}
@@ -20,18 +35,35 @@ function createRequest(
   };
 }
 
+describe('dropToolStrictProperties', () => {
+  it('logs one count of changed tools and stays silent on a second pass', () => {
+    const request = createRequest({
+      tools: [
+        { type: 'function', function: { name: 'first', strict: true } },
+        { type: 'function', function: { name: 'second', strict: false } },
+        { type: 'function', function: { name: 'unchanged' } },
+      ],
+    });
+
+    dropToolStrictProperties(request);
+    dropToolStrictProperties(request);
+
+    expect(request.tools).toEqual([
+      { type: 'function', function: { name: 'first' } },
+      { type: 'function', function: { name: 'second' } },
+      { type: 'function', function: { name: 'unchanged' } },
+    ]);
+    expect(warnSpy.mock.calls).toEqual([
+      [
+        '[dropToolStrictProperties] removed function tool strict properties',
+        { changedToolCount: 2 },
+      ],
+    ]);
+  });
+});
+
 describe('repairChatCompletionsTools', () => {
   describe('legacy function calling diagnostics', () => {
-    let debugSpy: jest.SpyInstance;
-
-    beforeEach(() => {
-      debugSpy = jest.spyOn(console, 'debug').mockImplementation(() => {});
-    });
-
-    afterEach(() => {
-      debugSpy.mockRestore();
-    });
-
     it.each([
       {
         name: 'assistant function call',
@@ -147,6 +179,7 @@ describe('repairChatCompletionsTools', () => {
       repairChatCompletionsTools(request);
 
       expect(debugSpy).not.toHaveBeenCalled();
+      expect(warnSpy).not.toHaveBeenCalled();
       expect(request).toEqual(original);
     });
 
@@ -347,6 +380,16 @@ describe('repairChatCompletionsTools', () => {
 
       repairChatCompletionsTools(request);
 
+      expect(warnSpy.mock.calls).toEqual([
+        [
+          '[repairChatCompletionsTools] repaired tool history',
+          {
+            removedDuplicateToolUseCount: 0,
+            insertedToolResultCount: 2,
+            removedToolResultCount: 0,
+          },
+        ],
+      ]);
       expect(request.messages).toHaveLength(6);
       expect(request.messages[2]).toEqual({
         role: 'tool',
@@ -694,6 +737,16 @@ describe('repairChatCompletionsTools', () => {
 
       repairChatCompletionsTools(request);
 
+      expect(warnSpy.mock.calls).toEqual([
+        [
+          '[repairChatCompletionsTools] repaired tool history',
+          {
+            removedDuplicateToolUseCount: 1,
+            insertedToolResultCount: 0,
+            removedToolResultCount: 2,
+          },
+        ],
+      ]);
       // Duplicate tool calls removed (2 unique), duplicate results removed
       expect(request.messages).toHaveLength(4);
       const assistantMsg = request.messages[1];
@@ -778,7 +831,7 @@ describe('sanitizeBinaryToolResults', () => {
       }
     });
 
-    it('should replace text parts in array content containing NUL characters', () => {
+    it('should summarize multipart and string replacements together', () => {
       const request: GatewayRequest = {
         kind: 'chat_completions',
         body: createRequest({
@@ -797,18 +850,29 @@ describe('sanitizeBinaryToolResults', () => {
               content: [
                 { type: 'text', text: 'clean text' },
                 { type: 'text', text: 'has\0nul' },
+                { type: 'text', text: 'also\0binary\0' },
               ],
             },
+            { role: 'tool', tool_call_id: 'call_1', content: 'binary\0data' },
           ],
         }),
       };
 
       sanitizeBinaryToolResults(request);
 
+      expect(warnSpy.mock.calls).toEqual([
+        [
+          '[sanitizeBinaryToolResults] replaced binary tool result text',
+          { requestKind: 'chat_completions', replacedTextCount: 3 },
+        ],
+      ]);
       const toolMsg = request.body.messages[2];
       if (toolMsg.role === 'tool' && Array.isArray(toolMsg.content)) {
-        expect(toolMsg.content[0]).toEqual({ type: 'text', text: 'clean text' });
-        expect(toolMsg.content[1]).toEqual({ type: 'text', text: EXPECTED_REPLACEMENT });
+        expect(toolMsg.content).toEqual([
+          { type: 'text', text: 'clean text' },
+          { type: 'text', text: EXPECTED_REPLACEMENT },
+          { type: 'text', text: EXPECTED_REPLACEMENT },
+        ]);
       }
     });
 
@@ -832,6 +896,7 @@ describe('sanitizeBinaryToolResults', () => {
 
       sanitizeBinaryToolResults(request);
 
+      expect(warnSpy).not.toHaveBeenCalled();
       const toolMsg = request.body.messages[2];
       if (toolMsg.role === 'tool') {
         expect(toolMsg.content).toBe('normal content');
@@ -922,6 +987,12 @@ describe('sanitizeBinaryToolResults', () => {
 
       sanitizeBinaryToolResults(request);
 
+      expect(warnSpy.mock.calls).toEqual([
+        [
+          '[sanitizeBinaryToolResults] replaced binary tool result text',
+          { requestKind: 'responses', replacedTextCount: 1 },
+        ],
+      ]);
       const items = request.body.input as Array<{ type: string; output?: unknown }>;
       expect(items[1].output).toEqual([
         { type: 'input_text', text: 'clean' },
@@ -951,6 +1022,83 @@ describe('sanitizeBinaryToolResults', () => {
 
       const items = request.body.input as Array<{ type: string; output?: unknown }>;
       expect(items[1].output).toBe('binary\0data');
+    });
+  });
+
+  describe('generate_content format', () => {
+    function createGenerateContentRequest(
+      response: Record<string, unknown>,
+      name = 'read'
+    ): Extract<GatewayRequest, { kind: 'generate_content' }> {
+      return {
+        kind: 'generate_content',
+        body: {
+          model: 'test-model',
+          contents: [
+            { role: 'model', parts: [{ functionCall: { name, args: {} } }] },
+            { role: 'user', parts: [{ functionResponse: { name, response } }] },
+          ],
+        },
+      };
+    }
+
+    function responseOf(request: ReturnType<typeof createGenerateContentRequest>) {
+      return request.body.contents?.[1].parts?.[0].functionResponse?.response;
+    }
+
+    it.each(['output', 'content'])(
+      'should replace a read functionResponse %s containing NUL characters',
+      key => {
+        const request = createGenerateContentRequest({ [key]: 'binary\0data', other: 'kept' });
+
+        sanitizeBinaryToolResults(request);
+
+        expect(responseOf(request)).toEqual({ [key]: EXPECTED_REPLACEMENT, other: 'kept' });
+      }
+    );
+
+    it('should replace NUL strings at any depth', () => {
+      const request = createGenerateContentRequest({
+        result: { lines: ['ok', 'bin\0ary'], output: 'binary\0data' },
+      });
+
+      sanitizeBinaryToolResults(request);
+
+      expect(warnSpy.mock.calls).toEqual([
+        [
+          '[sanitizeBinaryToolResults] replaced binary tool result text',
+          { requestKind: 'generate_content', replacedTextCount: 2 },
+        ],
+      ]);
+      expect(responseOf(request)).toEqual({
+        result: { lines: ['ok', EXPECTED_REPLACEMENT], output: EXPECTED_REPLACEMENT },
+      });
+    });
+
+    it('should keep clean read results and results of other functions', () => {
+      const clean = createGenerateContentRequest({ output: 'clean output' });
+      const other = createGenerateContentRequest({ output: 'binary\0data' }, 'execute_command');
+
+      sanitizeBinaryToolResults(clean);
+      sanitizeBinaryToolResults(other);
+
+      expect(responseOf(clean)).toEqual({ output: 'clean output' });
+      expect(responseOf(other)).toEqual({ output: 'binary\0data' });
+    });
+
+    it('should tolerate requests without contents, parts or a response', () => {
+      const request: GatewayRequest = {
+        kind: 'generate_content',
+        body: {
+          model: 'm',
+          contents: [{ role: 'user' }, { parts: [{ functionResponse: { name: 'read' } }] }],
+        },
+      };
+
+      expect(() => sanitizeBinaryToolResults(request)).not.toThrow();
+      expect(() =>
+        sanitizeBinaryToolResults({ kind: 'generate_content', body: { model: 'm' } })
+      ).not.toThrow();
     });
   });
 
@@ -1023,6 +1171,12 @@ describe('sanitizeBinaryToolResults', () => {
 
       sanitizeBinaryToolResults(request);
 
+      expect(warnSpy.mock.calls).toEqual([
+        [
+          '[sanitizeBinaryToolResults] replaced binary tool result text',
+          { requestKind: 'messages', replacedTextCount: 1 },
+        ],
+      ]);
       if (request.kind === 'messages') {
         const msg = request.body.messages[1];
         if (msg.role === 'user' && Array.isArray(msg.content)) {
@@ -1216,6 +1370,18 @@ describe('sanitizeBinaryToolResults', () => {
 
       repairMessagesTools(request);
 
+      expect(warnSpy.mock.calls).toEqual([
+        [
+          '[repairMessagesTools] repaired tool history',
+          {
+            removedDuplicateToolUseCount: 0,
+            insertedToolResultCount: 1,
+            removedToolResultCount: 0,
+            relocatedToolResultCount: 0,
+            removedEmptyUserMessageCount: 0,
+          },
+        ],
+      ]);
       expect(request.messages[1]).toEqual({
         role: 'user',
         content: [
@@ -1333,7 +1499,66 @@ describe('sanitizeBinaryToolResults', () => {
       });
     });
 
-    it('should preserve content arrays with no duplicates', () => {
+    it('logs only at debug for relocations and empty messages when all calls and results match', () => {
+      const request: GatewayMessagesRequest = {
+        model: 'test-model',
+        max_tokens: 1024,
+        messages: [
+          {
+            role: 'assistant',
+            content: [
+              { type: 'tool_use', id: 'tu_1', name: 'read', input: {} },
+              { type: 'tool_use', id: 'tu_2', name: 'read', input: {} },
+              { type: 'tool_use', id: 'tu_3', name: 'read', input: {} },
+            ],
+          },
+          {
+            role: 'user',
+            content: [
+              { type: 'tool_result', tool_use_id: 'tu_1', content: 'first' },
+              { type: 'text', text: 'Continue' },
+              { type: 'tool_result', tool_use_id: 'tu_2', content: 'second' },
+            ],
+          },
+          {
+            role: 'user',
+            content: [{ type: 'tool_result', tool_use_id: 'tu_3', content: 'third' }],
+          },
+          { role: 'user', content: [] },
+        ],
+      };
+
+      repairMessagesTools(request);
+
+      expect(debugSpy.mock.calls).toEqual([
+        [
+          '[repairMessagesTools] repaired tool history',
+          {
+            removedDuplicateToolUseCount: 0,
+            insertedToolResultCount: 0,
+            removedToolResultCount: 0,
+            relocatedToolResultCount: 2,
+            removedEmptyUserMessageCount: 2,
+          },
+        ],
+      ]);
+      expect(request.messages).toHaveLength(2);
+      expect(request.messages[1]).toEqual({
+        role: 'user',
+        content: [
+          { type: 'tool_result', tool_use_id: 'tu_1', content: 'first' },
+          { type: 'tool_result', tool_use_id: 'tu_2', content: 'second' },
+          { type: 'tool_result', tool_use_id: 'tu_3', content: 'third' },
+          { type: 'text', text: 'Continue' },
+        ],
+      });
+      repairMessagesTools(request);
+
+      expect(debugSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy).not.toHaveBeenCalled();
+    });
+
+    it('should preserve valid history without logging a repair', () => {
       const request: GatewayRequest = {
         kind: 'messages',
         body: {
@@ -1354,17 +1579,13 @@ describe('sanitizeBinaryToolResults', () => {
           ],
         } as GatewayMessagesRequest,
       };
+      const original = structuredClone(request.body);
 
       repairMessagesTools(request.body);
 
-      if (request.kind !== 'messages') throw new Error('expected messages');
-      expect(request.body.messages[0]).toEqual({
-        role: 'assistant',
-        content: [
-          { type: 'text', text: 'hi' },
-          { type: 'tool_use', id: 'tu_1', name: 'read', input: {} },
-        ],
-      });
+      expect(debugSpy).not.toHaveBeenCalled();
+      expect(warnSpy).not.toHaveBeenCalled();
+      expect(request.body).toEqual(original);
     });
 
     it('should handle string content assistant messages (no content array)', () => {
@@ -1379,5 +1600,41 @@ describe('sanitizeBinaryToolResults', () => {
 
       expect(() => repairMessagesTools(request.body)).not.toThrow();
     });
+  });
+});
+
+describe('normalizeToolCallIds for generate_content', () => {
+  it('rewrites the ids of function calls and responses the filter selects', () => {
+    const request: GatewayRequest = {
+      kind: 'generate_content',
+      body: {
+        model: 'm',
+        contents: [
+          {
+            role: 'model',
+            parts: [
+              { text: 'hi' },
+              { functionCall: { id: 'call|1', name: 'f' } },
+              { functionCall: { name: 'g' } },
+              { functionCall: { id: 'ok_2', name: 'h' } },
+            ],
+          },
+          {
+            role: 'user',
+            parts: [{ functionResponse: { id: 'call|1', name: 'f', response: {} } }],
+          },
+          { role: 'user' },
+        ],
+      },
+    };
+
+    normalizeToolCallIds(request, id => id.includes('|'));
+
+    const [model, user] = request.body.contents ?? [];
+    const normalized = model.parts?.[1].functionCall?.id;
+    expect(normalized).toMatch(/^[0-9a-f]{64}$/);
+    expect(model.parts?.[2].functionCall).toEqual({ name: 'g' });
+    expect(model.parts?.[3].functionCall?.id).toBe('ok_2');
+    expect(user.parts?.[0].functionResponse?.id).toBe(normalized);
   });
 });

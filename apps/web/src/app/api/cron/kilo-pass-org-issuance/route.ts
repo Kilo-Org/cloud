@@ -1,16 +1,17 @@
+import { cronAuthorizationRefusal } from '@/lib/cron-auth';
 import { NextResponse } from 'next/server';
-import { CRON_SECRET } from '@kilocode/web-shared/lib/config.server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { dispatchOrganizationPassBlockedNotifications } from '@/lib/kilo-pass-org/notifications';
 import { runOrganizationPassIssuanceCron } from '@/lib/kilo-pass-org/service';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 
-if (!CRON_SECRET) throw new Error('CRON_SECRET is not configured in environment variables');
-
 export async function GET(request: Request) {
-  if (request.headers.get('authorization') !== `Bearer ${CRON_SECRET}`) {
-    sentryLogger('cron', 'warning')('SECURITY: Invalid organization Pass issuance authorization');
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  const refusal = await cronAuthorizationRefusal(request);
+  if (refusal) {
+    if (refusal.status === 401) {
+      sentryLogger('cron', 'warning')('SECURITY: Invalid organization Pass issuance authorization');
+    }
+    return refusal;
   }
   const summary = await runOrganizationPassIssuanceCron(db);
   for (const failure of summary.failures) {

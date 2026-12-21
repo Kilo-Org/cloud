@@ -22,7 +22,12 @@ const stored: CodeReviewStoredConfig = {
     },
   ],
   disableReviewMd: true,
+  reviewGuidelineSourceRepositories: ['acme/guidelines'],
   manuallyAddedRepositories: [{ id: 9, name: 'manual', full_name: 'manual/repo', private: true }],
+  excludedBaseBranches: ['release'],
+  repositoryExcludedBaseBranches: [
+    { repositoryId: 101, repoFullName: 'acme/api', branches: ['release'] },
+  ],
   council: {
     enabled: true,
     aggregation_strategy: 'unanimous',
@@ -41,6 +46,47 @@ const stored: CodeReviewStoredConfig = {
 };
 
 describe('applyCodeReviewConfigPatch', () => {
+  it('preserves omitted guideline sources and accepts replacing or clearing the allowlist', () => {
+    expect(
+      applyCodeReviewConfigPatch(stored, { reviewStyle: 'strict' })
+        .reviewGuidelineSourceRepositories
+    ).toEqual(['acme/guidelines']);
+    expect(
+      applyCodeReviewConfigPatch(stored, { reviewGuidelineSourceRepositories: ['acme/other'] })
+        .reviewGuidelineSourceRepositories
+    ).toEqual(['acme/other']);
+    expect(
+      applyCodeReviewConfigPatch(stored, { reviewGuidelineSourceRepositories: [] })
+        .reviewGuidelineSourceRepositories
+    ).toEqual([]);
+  });
+  it('preserves omitted branch exclusions and lets a patch replace or clear each list', () => {
+    expect(
+      applyCodeReviewConfigPatch(stored, { reviewStyle: 'strict' }).excludedBaseBranches
+    ).toEqual(['release']);
+    expect(
+      applyCodeReviewConfigPatch(stored, { excludedBaseBranches: ['develop'] }).excludedBaseBranches
+    ).toEqual(['develop']);
+    expect(
+      applyCodeReviewConfigPatch(stored, { excludedBaseBranches: [] }).excludedBaseBranches
+    ).toEqual([]);
+
+    const replacement = [
+      { repositoryId: 'bitbucket-uuid-1', repoFullName: 'ws/repo', branches: ['main'] },
+    ];
+    expect(
+      applyCodeReviewConfigPatch(stored, { repositoryExcludedBaseBranches: replacement })
+        .repositoryExcludedBaseBranches
+    ).toEqual(replacement);
+    expect(
+      applyCodeReviewConfigPatch(stored, { repositoryExcludedBaseBranches: [] })
+        .repositoryExcludedBaseBranches
+    ).toEqual([]);
+    expect(
+      applyCodeReviewConfigPatch(stored, { reviewStyle: 'strict' }).repositoryExcludedBaseBranches
+    ).toEqual(stored.repositoryExcludedBaseBranches);
+  });
+
   it('preserves every field of `stored` when the patch is empty', () => {
     const merged = applyCodeReviewConfigPatch(stored, {});
     expect(merged).toEqual(stored);
@@ -139,7 +185,6 @@ describe('applyCodeReviewConfigPatch', () => {
   it('ignores explicit `undefined` values in the patch (preserves stored)', () => {
     const merged = applyCodeReviewConfigPatch(stored, {
       reviewStyle: undefined,
-      // Cast to satisfy the partial type at the test call site.
       council: undefined,
     });
     expect(merged.reviewStyle).toBe(stored.reviewStyle);

@@ -127,12 +127,14 @@ pnpm dev:status                              # services and ports
 pnpm dev:stop
 ```
 
-- `KILO_DEV_WITHOUT` in the env file skips agents services that fake-LLM sessions
-  on public repositories do not need: notifications, event-service,
-  webhook-agent-ingest, scim-sync, and git-token-service. The usage meter must run:
-  compute admission fails closed without it, even for fake inference. Add services back with
-  `--without=<smaller list>`. `--without=` starts everything, but the full agents
-  stack does not fit in the cap.
+- `KILO_DEV_WITHOUT` in the env file skips agents services that fake-LLM
+  sessions on public repositories do not need: notifications, event-service and
+  git-token-service. SCIM sync and webhook ingest are opt-in companions
+  (`dev:start cloud-agent-extras` or by service name), not part of the default
+  stack. The usage meter must run: compute admission fails closed without it,
+  even for fake inference. Add services back with `--without=<smaller list>`.
+  `--without=` starts everything, but the full agents stack does not fit in the
+  cap.
 - GitHub-backed repositories need git-token-service and
   GitHub App credentials, which the sandbox does not have.
 - `--no-attach` returns once services are up: about 50 s for `app`. The first
@@ -331,6 +333,19 @@ iptables -t nat -S PREROUTING | grep 'dport 53'
 pgrep -a dnsmasq
 docker exec <sandbox container> git ls-remote https://github.com/octocat/Hello-World.git
 ```
+
+## Docker build TLS trust
+
+If the image build reports an unknown issuer while downloading `glab` from
+`gitlab.com`, check that `NODE_EXTRA_CA_CERTS` points to the readable CA file
+provided by the sandbox. This is the sandbox's HTTPS inspection CA, not a
+GitLab certificate. The local Docker wrapper installs it in development images,
+including images with a platform-qualified `FROM` line.
+
+If the generated wrapper is stale, rerun `bash .kilo/cloud-agent-setup.sh`.
+`--resume` does not regenerate the wrapper. Restart the local Cloud Agent Worker
+and wait for `Container image(s) ready`. Do not disable certificate verification
+or add the sandbox CA to the production Dockerfile.
 
 ## Pitfalls
 

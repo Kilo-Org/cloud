@@ -4,12 +4,17 @@ import * as SecureStore from '@/lib/auth/secure-store';
 import { Platform } from 'react-native';
 import * as z from 'zod';
 
+import { buildClientMetadataHeaders } from '@/lib/client-metadata';
 import {
   API_BASE_URL,
   NATIVE_ADMISSION_DEV_SENTINEL,
   PLAY_INTEGRITY_PROJECT_NUMBER,
 } from '@/lib/config';
 import { ATTEST_KEY_ID_KEY } from '@/lib/storage-keys';
+import {
+  recordAppAttestRecoveryBreadcrumb,
+  reportAppAttestFailure,
+} from '@/lib/telemetry/app-attest-events';
 
 /** Must match `DEV_SENTINEL_PAYLOAD` in the web admission module. */
 export const DEV_SENTINEL_PAYLOAD = 'native-admission-dev-sentinel';
@@ -23,8 +28,13 @@ export type AdmissionPayload = {
 };
 
 /**
- * Error thrown when the admission challenge endpoint is unreachable
- * (5xx or network error).  Callers map this to a retryable sign-in message.
+ * Error thrown when the admission challenge could not be obtained: the
+ * endpoint answers a non-ok response, or the request or its body is aborted at
+ * the `ADMISSION_CHALLENGE_TIMEOUT_MS` deadline. Any other failure of the
+ * challenge request keeps its own error, and `getAdmission` rethrows a provider
+ * failure rather than converting it; `resolveAdmission` in
+ * `resolve-admission.ts` normalizes those errors into this sentinel. Callers
+ * map this to a retryable sign-in message.
  */
 export const ADMISSION_CHALLENGE_FAILED = 'admission_challenge_failed';
 
@@ -45,18 +55,45 @@ export function hasAttestationCapability(): boolean {
   return false;
 }
 
+/**
+ * Upper bound on the challenge request, response body included.
+ *
+ * A challenge that never answers holds the caller's in-flight sign-in guard, so
+ * the control stays disabled with no message for the rest of the process. The
+ * timer aborts the request instead of racing a promise, which releases the
+ * connection and also ends a body read that stalls after the headers arrive.
+ */
+export const ADMISSION_CHALLENGE_TIMEOUT_MS = 15_000;
+
 async function requestChallenge(): Promise<{ challenge: string }> {
-  const response = await fetch(`${API_BASE_URL}/api/auth/native/admission-challenge`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ platform: Platform.OS === 'ios' ? 'ios' : 'android' }),
-  });
+  const controller = new AbortController();
+  const deadline = setTimeout(() => {
+    controller.abort();
+  }, ADMISSION_CHALLENGE_TIMEOUT_MS);
 
-  if (!response.ok) {
-    throw new Error(ADMISSION_CHALLENGE_FAILED);
+  try {
+    const response = await fetch(`${API_BASE_URL}/api/auth/native/admission-challenge`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...buildClientMetadataHeaders() },
+      body: JSON.stringify({ platform: Platform.OS === 'ios' ? 'ios' : 'android' }),
+      signal: controller.signal,
+    });
+
+    if (!response.ok) {
+      throw new Error(ADMISSION_CHALLENGE_FAILED);
+    }
+
+    // The body read is inside this try so an abort that lands after the
+    // headers arrived still reads as the retryable sentinel below.
+    return AdmissionChallengeResponseSchema.parse(await response.json());
+  } catch (error) {
+    // Any transport failure, including the deadline above, is retryable: the
+    // caller must offer another attempt rather than submit a proof-less token
+    // request. A schema rejection keeps its own error; the caller normalizes it.
+    throw controller.signal.aborted ? new Error(ADMISSION_CHALLENGE_FAILED) : error;
+  } finally {
+    clearTimeout(deadline);
   }
-
-  return AdmissionChallengeResponseSchema.parse(await response.json());
 }
 
 export const AdmissionChallengeResponseSchema = z.object({ challenge: z.string().min(1) });
@@ -65,6 +102,28 @@ const invalidKeyErrorSchema = z.object({ code: z.literal('ERR_APP_INTEGRITY_INVA
 
 function isInvalidKeyError(error: unknown): boolean {
   return invalidKeyErrorSchema.safeParse(error).success;
+}
+
+const invalidInputErrorSchema = z.object({ code: z.literal('ERR_APP_INTEGRITY_INVALID_INPUT') });
+
+function isInvalidInputError(error: unknown): boolean {
+  return invalidInputErrorSchema.safeParse(error).success;
+}
+
+/**
+ * Run one native App Attest call, reporting a genuine rejection before it
+ * propagates. The rejection is unchanged for the caller.
+ */
+async function callNativeStep<T>(
+  step: 'generateKey' | 'attestKey',
+  run: () => Promise<T>
+): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    reportAppAttestFailure(step, error);
+    throw error;
+  }
 }
 
 /**
@@ -78,6 +137,13 @@ function isInvalidKeyError(error: unknown): boolean {
  * An `invalidKey` rejection means the stored key id no longer resolves — the
  * app was reinstalled, or restored onto another device. Clear it and re-attest
  * once, so the device is not stuck asserting against a key that is gone.
+ *
+ * Treat `invalidInput` on a stored-key assertion the same way: the bridge
+ * hashes every challenge to 32 bytes, so retry with a fresh key once. Both
+ * recoverable codes leave a breadcrumb naming the native code, so a recovered
+ * key rotation is visible on the next event's trail without opening an
+ * `App Attest failure` issue the fresh-key retry already repaired. When the
+ * fresh-key retry itself fails, its own step files the event.
  */
 async function getAppleAdmission(challenge: string): Promise<AdmissionPayload> {
   const storedKeyId = await SecureStore.getItemAsync(ATTEST_KEY_ID_KEY);
@@ -92,20 +158,36 @@ async function getAppleAdmission(challenge: string): Promise<AdmissionPayload> {
         keyId: storedKeyId,
       };
     } catch (error) {
-      if (!isInvalidKeyError(error)) {
+      if (!isInvalidKeyError(error) && !isInvalidInputError(error)) {
+        reportAppAttestFailure('generateAssertion', error);
         throw error;
       }
+      recordAppAttestRecoveryBreadcrumb('generateAssertion', error);
       await SecureStore.deleteItemAsync(ATTEST_KEY_ID_KEY);
     }
   }
 
-  const keyId = await AppIntegrity.generateKeyAsync();
-  const payload = await AppIntegrity.attestKeyAsync(keyId, challenge);
-  // Store only after a successful attestation. A stored id whose attestation
-  // never reached the server would assert against a key the server does not know.
-  await SecureStore.setItemAsync(ATTEST_KEY_ID_KEY, keyId);
+  return attestFreshAppleKey(challenge);
+}
 
+/** Generate and attest one new Secure Enclave key, reporting a genuine failure. */
+async function attestFreshAppleKey(challenge: string): Promise<AdmissionPayload> {
+  const keyId = await callNativeStep('generateKey', () => AppIntegrity.generateKeyAsync());
+  const payload = await callNativeStep('attestKey', () =>
+    AppIntegrity.attestKeyAsync(keyId, challenge)
+  );
+
+  // The key id is persisted only once an endpoint has stored the key
+  // server-side. Storing it here would make the next request assert against a
+  // key the server has never seen and be refused with ADMISSION_REQUIRED.
   return { platform: 'ios', kind: 'attestation', challenge, payload, keyId };
+}
+
+/** Persist a fresh iOS App Attest key id once a server endpoint has stored it. */
+export async function persistAttestKey(keyId: string): Promise<void> {
+  if (Platform.OS === 'ios') {
+    await SecureStore.setItemAsync(ATTEST_KEY_ID_KEY, keyId);
+  }
 }
 
 // The Play Integrity token provider is prepared once per app launch. Hold the
@@ -113,16 +195,69 @@ async function getAppleAdmission(challenge: string): Promise<AdmissionPayload> {
 // failure so the next attempt retries instead of awaiting a rejected promise.
 let integrityProvider: Promise<void> | undefined = undefined;
 
-async function prepareIntegrityProvider(projectNumber: string): Promise<void> {
+const PROVIDER_INVALID_CODE = 'ERR_APP_INTEGRITY_PROVIDER_INVALID';
+
+const providerInvalidErrorSchema = z.object({ code: z.literal(PROVIDER_INVALID_CODE) });
+
+/**
+ * One token request on the shared provider.
+ *
+ * The Expo module keeps whichever provider it prepared, so Play Integrity's
+ * `PROVIDER_INVALID` would fail every later request the same way. That exact
+ * promise is dropped before rethrowing, and only that one: a replacement
+ * another caller already started survives. Every other failure keeps the
+ * provider as it was.
+ */
+async function requestIntegrityToken(projectNumber: string, requestHash: string): Promise<string> {
   integrityProvider ??= AppIntegrity.prepareIntegrityTokenProviderAsync(projectNumber);
+  const provider = integrityProvider;
   try {
-    await integrityProvider;
+    await provider;
   } catch (error) {
-    // Drop the rejected promise so the next sign-in retries preparation
-    // instead of awaiting a promise that can only reject.
-    integrityProvider = undefined;
+    if (integrityProvider === provider) {
+      integrityProvider = undefined;
+    }
     throw error;
   }
+
+  try {
+    return await AppIntegrity.requestIntegrityCheckAsync(requestHash);
+  } catch (error) {
+    if (providerInvalidErrorSchema.safeParse(error).success && integrityProvider === provider) {
+      integrityProvider = undefined;
+    }
+    throw error;
+  }
+}
+
+/**
+ * One token request, plus at most one replacement for the invalid-provider code.
+ *
+ * The replacement is the only retry: the Expo module keeps the provider it
+ * prepared, so anything else means the device cannot attest right now and
+ * another prepare would not change that.
+ */
+async function requestIntegrityTokenWithReplacement(
+  projectNumber: string,
+  requestHash: string
+): Promise<string> {
+  try {
+    return await requestIntegrityToken(projectNumber, requestHash);
+  } catch (error) {
+    if (!providerInvalidErrorSchema.safeParse(error).success) {
+      throw error;
+    }
+  }
+  return requestIntegrityToken(projectNumber, requestHash);
+}
+
+export async function requestPlayIntegrityToken(requestHash: string): Promise<string> {
+  const projectNumber = PLAY_INTEGRITY_PROJECT_NUMBER;
+  if (!projectNumber) {
+    throw new Error('Play Integrity project number is not configured');
+  }
+  const token = await requestIntegrityTokenWithReplacement(projectNumber, requestHash);
+  return token;
 }
 
 /**
@@ -133,11 +268,10 @@ async function prepareIntegrityProvider(projectNumber: string): Promise<void> {
  * string, which is what the server recomputes.
  */
 async function getAndroidAdmission(challenge: string): Promise<AdmissionPayload> {
-  if (!PLAY_INTEGRITY_PROJECT_NUMBER) {
+  const projectNumber = PLAY_INTEGRITY_PROJECT_NUMBER;
+  if (!projectNumber) {
     throw new Error('Play Integrity project number is not configured');
   }
-
-  await prepareIntegrityProvider(PLAY_INTEGRITY_PROJECT_NUMBER);
 
   const requestHash = await digestStringAsync(CryptoDigestAlgorithm.SHA256, challenge, {
     encoding: CryptoEncoding.BASE64,
@@ -147,18 +281,18 @@ async function getAndroidAdmission(challenge: string): Promise<AdmissionPayload>
     platform: 'android',
     kind: 'assertion',
     challenge,
-    payload: await AppIntegrity.requestIntegrityCheckAsync(requestHash),
+    payload: await requestIntegrityTokenWithReplacement(projectNumber, requestHash),
   };
 }
 
 /**
  * Drop the stored key id when the server refuses admission.
  *
- * The client stores the key id as soon as `attestKeyAsync` resolves, which says
- * nothing about whether the server accepted and persisted the key. When it did
- * not, every later sign-in asserts against a key the server has never seen and
- * is refused forever. Clearing the id makes the next attempt re-attest, which
- * Apple still has to sign, so this weakens nothing.
+ * The client stores the key id after a token request the server accepted. When
+ * the server still refuses an assertion, every later sign-in would otherwise
+ * assert against the refused key and be refused forever. Clearing the id makes
+ * the next attempt re-attest, which Apple still has to sign, so this weakens
+ * nothing.
  */
 export async function clearAttestKeyOnRefusal(errorCode: string | undefined): Promise<void> {
   if (errorCode === 'ADMISSION_REQUIRED' && Platform.OS === 'ios') {

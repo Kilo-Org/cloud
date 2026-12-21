@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import type { AgentMode } from './agent-conversation';
+import { REMOTE_MCP_TOOL_PREFIX } from './agent-conversation';
+import type { AgentMode, RemoteMcpAgentToolName } from './agent-conversation';
 import type { KiloGatewayToolDefinition } from './kilo-api-client';
 import type { RemoteMcpCachedTool, RemoteMcpServer } from './remote-mcp';
 
@@ -19,7 +20,6 @@ export interface RemoteMcpToolBuildResult {
 export type RemoteMcpToolRouteResolution =
   | { readonly ok: true; readonly route: RemoteMcpToolRoute }
   | { readonly error: string; readonly ok: false };
-type RemoteMcpGatewayToolName = `mcp_${string}`;
 
 const MAX_REMOTE_MCP_TOOLS = 128;
 export const MAX_REMOTE_MCP_RESULT_CHARS = 64 * 1024;
@@ -38,16 +38,16 @@ const isModeAllowedServer = (mode: AgentMode, server: RemoteMcpServer): boolean 
 const getMappedToolName = (
   server: RemoteMcpServer,
   tool: RemoteMcpCachedTool
-): RemoteMcpGatewayToolName | undefined => {
+): RemoteMcpAgentToolName | undefined => {
   if (!sourceNamePattern.test(server.slug) || !sourceNamePattern.test(tool.name)) {
     return undefined;
   }
 
-  return `mcp_${server.slug}_${tool.name}`;
+  return `${REMOTE_MCP_TOOL_PREFIX}${server.slug}_${tool.name}`;
 };
 
 const toGatewayToolDefinition = (
-  name: RemoteMcpGatewayToolName,
+  name: RemoteMcpAgentToolName,
   server: RemoteMcpServer,
   tool: RemoteMcpCachedTool
 ): KiloGatewayToolDefinition => ({

@@ -1,8 +1,8 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { QueryObserverResult, RefetchOptions } from '@tanstack/react-query';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { getKiloApiBaseUrl } from '@/src/shared/auth';
-import type { StoredAuth } from '@/src/shared/auth';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { SignedInAccount } from '@/src/shared/account-credential';
+import { EXTENSION_UTS_SCOPES } from '@/src/shared/uts-scopes';
 import type { KiloGatewayModelOption } from '@/src/shared/kilo-api-client';
 import {
   addModelFavorite,
@@ -10,28 +10,42 @@ import {
   fetchModelPreferences,
   removeModelFavorite,
 } from '@/src/shared/model-preferences-client';
+import type { ModelPreferencesLastSelected } from '@/src/shared/model-preferences-client';
+import { createSerialAsyncChain } from '@/src/shared/serial-async-chain';
 import { getModelPreferencesQueryKey } from '@/src/shared/side-panel-query-options';
 import {
   applyFavoriteToggleCompletionUi,
-  createSerialAsyncChain,
   deriveModelPreferencesStatus,
   emptyFavoriteIds,
   reduceTerminalLatch,
   runOptimisticFavoriteToggle,
 } from './model-preferences-state';
-import type { ModelPreferencesStatus } from './model-preferences-state';
+import type {
+  FavoriteToggleCompletionOutcome,
+  ModelPreferencesStatus,
+} from './model-preferences-state';
+import { useAccountCredential } from './account-credential-context';
 
-const apiBaseUrl = getKiloApiBaseUrl();
 const fetchFromWindow = (input: string, init?: RequestInit): Promise<Response> =>
   fetch(input, init);
 
 const queryKeyFingerprint = (queryKey: readonly string[]): string => queryKey.join('\0');
 
+interface ModelPreferencesUiState {
+  readonly keyFingerprint: string;
+  readonly terminalLatched: boolean;
+  readonly toggleError: boolean;
+}
+
 export interface UseModelPreferencesResult {
   readonly favorites: ReadonlySet<string>;
-  readonly refetch: (
-    options?: RefetchOptions
-  ) => Promise<QueryObserverResult<{ favorites: string[]; lastSelected: unknown }>>;
+  readonly lastSelected: ModelPreferencesLastSelected | null;
+  readonly refetch: (options?: RefetchOptions) => Promise<
+    QueryObserverResult<{
+      favorites: string[];
+      lastSelected: ModelPreferencesLastSelected | null;
+    }>
+  >;
   readonly status: ModelPreferencesStatus;
   readonly toggleError: boolean;
   readonly toggleFavorite: (model: KiloGatewayModelOption) => void;
@@ -39,62 +53,67 @@ export interface UseModelPreferencesResult {
 
 export const useModelPreferences = ({
   auth,
+  enabled = true,
   organizationId,
 }: {
-  readonly auth: StoredAuth;
+  readonly auth: SignedInAccount;
+  readonly enabled?: boolean;
   readonly organizationId: string | undefined;
 }): UseModelPreferencesResult => {
   const queryClient = useQueryClient();
+  const credential = useAccountCredential();
   const queryKey = useMemo(
-    () => getModelPreferencesQueryKey({ organizationId, token: auth.token }),
-    [auth.token, organizationId]
+    () => getModelPreferencesQueryKey({ organizationId, token: auth.identity }),
+    [auth.identity, organizationId]
   );
   const keyFingerprint = queryKeyFingerprint(queryKey);
-  const previousKeyRef = useRef(keyFingerprint);
-  const [terminalLatched, setTerminalLatched] = useState(false);
-  const [toggleError, setToggleError] = useState(false);
-  const terminalLatchedRef = useRef(terminalLatched);
-  const toggleErrorRef = useRef(toggleError);
+  const [uiState, setUiState] = useState<ModelPreferencesUiState>(() => ({
+    keyFingerprint,
+    terminalLatched: false,
+    toggleError: false,
+  }));
   /* One serial chain for the hook lifetime (favorites are user-global). */
   const chainRef = useRef(createSerialAsyncChain());
 
-  terminalLatchedRef.current = terminalLatched;
-  toggleErrorRef.current = toggleError;
-
-  if (previousKeyRef.current !== keyFingerprint) {
-    previousKeyRef.current = keyFingerprint;
-    setTerminalLatched(latched => reduceTerminalLatch(latched, { type: 'key-changed' }));
-    setToggleError(false);
-  }
-
   const query = useQuery({
-    queryFn: ({ signal }) =>
+    enabled: enabled && auth.identity !== '',
+    queryFn: async ({ signal }) =>
       fetchModelPreferences({
-        apiBaseUrl,
+        apiBaseUrl: credential.apiBaseUrl,
         fetch: fetchFromWindow,
         organizationId,
         signal,
-        token: auth.token,
+        token: await credential.tokenFor(EXTENSION_UTS_SCOPES.modelPreferencesRead),
       }),
     queryKey,
+    staleTime: 5 * 60_000,
   });
 
-  useEffect(() => {
-    if (query.isSuccess) {
-      setTerminalLatched(latched => reduceTerminalLatch(latched, { type: 'query-success' }));
-    }
-  }, [query.dataUpdatedAt, query.isSuccess]);
+  useLayoutEffect(() => {
+    setUiState(previous => {
+      const reset = previous.keyFingerprint !== keyFingerprint;
+      let terminalLatched = reset ? false : previous.terminalLatched;
+      if (query.isSuccess) {
+        terminalLatched = reduceTerminalLatch(terminalLatched, { type: 'query-success' });
+      } else if (query.isError) {
+        terminalLatched = reduceTerminalLatch(terminalLatched, {
+          classification: classifyModelPreferencesError(query.error),
+          type: 'query-error',
+        });
+      }
+      const toggleError = reset ? false : previous.toggleError;
 
-  useEffect(() => {
-    if (!query.isError) {
-      return;
-    }
+      return !reset &&
+        terminalLatched === previous.terminalLatched &&
+        toggleError === previous.toggleError
+        ? previous
+        : { keyFingerprint, terminalLatched, toggleError };
+    });
+  }, [keyFingerprint, query.dataUpdatedAt, query.error, query.isError, query.isSuccess]);
 
-    const classification = classifyModelPreferencesError(query.error);
-    setTerminalLatched(latched =>
-      reduceTerminalLatch(latched, { classification, type: 'query-error' })
-    );
-  }, [query.error, query.isError]);
+  const terminalLatched =
+    uiState.keyFingerprint === keyFingerprint ? uiState.terminalLatched : false;
+  const toggleError = uiState.keyFingerprint === keyFingerprint ? uiState.toggleError : false;
 
   const status = deriveModelPreferencesStatus({
     isError: query.isError,
@@ -120,71 +139,61 @@ export const useModelPreferences = ({
 
       /* Capture at enqueue: stale-guard UI; cache ops keep this query key. */
       const enqueuedFingerprint = keyFingerprint;
-      const enqueuedOrganizationId = organizationId;
       const enqueuedQueryKey = [...queryKey];
-      const enqueuedToken = auth.token;
 
       void chainRef.current.enqueue(async () => {
         const cached = queryClient.getQueryData<{ favorites: readonly string[] }>(enqueuedQueryKey);
         const isFavorite = (cached?.favorites ?? []).includes(model.id);
         const result = await runOptimisticFavoriteToggle({
           modelId: model.id,
-          mutate: () =>
-            isFavorite
+          mutate: async () => {
+            const token = await credential.tokenFor(EXTENSION_UTS_SCOPES.modelPreferencesWrite);
+            return isFavorite
               ? removeModelFavorite({
-                  apiBaseUrl,
+                  apiBaseUrl: credential.apiBaseUrl,
                   fetch: fetchFromWindow,
                   model: model.id,
-                  organizationId: enqueuedOrganizationId,
-                  token: enqueuedToken,
+                  token,
                 })
               : addModelFavorite({
-                  apiBaseUrl,
+                  apiBaseUrl: credential.apiBaseUrl,
                   fetch: fetchFromWindow,
                   model: model.id,
-                  organizationId: enqueuedOrganizationId,
-                  token: enqueuedToken,
-                }),
+                  token,
+                });
+          },
           queryClient,
           queryKey: enqueuedQueryKey,
         });
 
-        const next = result.ok
-          ? applyFavoriteToggleCompletionUi({
-              activeKeyFingerprint: previousKeyRef.current,
-              enqueuedKeyFingerprint: enqueuedFingerprint,
-              outcome: { ok: true },
-              ui: {
-                terminalLatched: terminalLatchedRef.current,
-                toggleError: toggleErrorRef.current,
-              },
-            })
-          : applyFavoriteToggleCompletionUi({
-              activeKeyFingerprint: previousKeyRef.current,
-              enqueuedKeyFingerprint: enqueuedFingerprint,
-              outcome: {
-                classification: classifyModelPreferencesError(result.error),
-                ok: false,
-              },
-              ui: {
-                terminalLatched: terminalLatchedRef.current,
-                toggleError: toggleErrorRef.current,
-              },
-            });
+        const outcome: FavoriteToggleCompletionOutcome = result.ok
+          ? { ok: true }
+          : {
+              classification: classifyModelPreferencesError(result.error),
+              ok: false,
+            };
 
-        if (!next.applied) {
-          return;
-        }
-
-        setTerminalLatched(next.terminalLatched);
-        setToggleError(next.toggleError);
+        setUiState(previous => {
+          const next = applyFavoriteToggleCompletionUi({
+            activeKeyFingerprint: previous.keyFingerprint,
+            enqueuedKeyFingerprint: enqueuedFingerprint,
+            outcome,
+            ui: previous,
+          });
+          return next.applied &&
+            (next.terminalLatched !== previous.terminalLatched ||
+              next.toggleError !== previous.toggleError)
+            ? { ...previous, terminalLatched: next.terminalLatched, toggleError: next.toggleError }
+            : previous;
+        });
       });
     },
-    [auth.token, keyFingerprint, organizationId, queryClient, queryKey, status]
+    [credential, keyFingerprint, queryClient, queryKey, status]
   );
 
   return {
     favorites,
+    lastSelected: query.data?.lastSelected ?? null,
     refetch: query.refetch,
     status,
     toggleError,

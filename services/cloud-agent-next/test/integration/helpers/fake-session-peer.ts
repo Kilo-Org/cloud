@@ -1,8 +1,8 @@
+import type { SandboxControlV2 } from '../../../src/control-plane/sandbox/sandbox-do.js';
 import type {
-  SandboxControlV2,
   ControlPlaneSessionPeer,
   ControlRuntimeCredentialProxyFence,
-} from '../../../src/control-plane/sandbox/sandbox-do.js';
+} from '../../../src/control-plane/sandbox/session-peers.js';
 import {
   createRuntimeProxyGrant,
   issueRuntimeCredentialProxyHandle,
@@ -31,6 +31,7 @@ export type RecordedWorkspaceStop = {
  */
 export class FakeSessionPeer {
   readonly routeUpdates: RecordedRouteUpdate[] = [];
+  readonly workspacePreparationSettled: string[] = [];
   readonly events: RecordedEvents[] = [];
   readonly outcomes: ControlPlaneOutcome[] = [];
   readonly workspaceStops: RecordedWorkspaceStop[] = [];
@@ -39,7 +40,13 @@ export class FakeSessionPeer {
   readonly worktreeChanges: Array<{ sessionId: string; notification: WorktreeChangesReady }> = [];
   /** Every notification in arrival order, across kinds. */
   readonly received: Array<{
-    kind: 'route' | 'events' | 'outcome' | 'workspace_stopped' | 'worktree_changes';
+    kind:
+      | 'route'
+      | 'events'
+      | 'outcome'
+      | 'workspace_stopped'
+      | 'worktree_changes'
+      | 'workspace-preparation-settled';
     sessionId: string;
   }> = [];
   /** Delegation expiry this peer reports, so handoff selection is controllable. */
@@ -49,6 +56,11 @@ export class FakeSessionPeer {
   forSession(sessionId: string): ControlPlaneSessionPeer {
     return {
       onRoute: async update => {
+        if (update.state === 'workspace-preparation-settled') {
+          this.received.push({ kind: update.state, sessionId });
+          this.workspacePreparationSettled.push(sessionId);
+          return;
+        }
         this.received.push({ kind: 'route', sessionId });
         this.routeUpdates.push({ sessionId, update });
       },
@@ -91,10 +103,12 @@ export class FakeSessionPeer {
  */
 export function createRuntimeProxyMintingPeer(
   env: Pick<Env, 'NEXTAUTH_SECRET'>,
-  identity: (sessionId: string) => { userId: string; kiloSessionId: string }
+  identity: (sessionId: string) => { userId: string; kiloSessionId: string },
+  leaseMs = 24 * 60 * 60_000
 ): (sessionId: string) => ControlPlaneSessionPeer {
   return sessionId => ({
     onRoute: async () => undefined,
+    recordWorkspaceReset: async () => false,
     onWorkspaceStopped: async () => undefined,
     onEvents: async () => undefined,
     onOutcome: async () => undefined,
@@ -121,7 +135,7 @@ export function createRuntimeProxyMintingPeer(
         // equal to the threshold would make a sibling's no-mint decision depend
         // on whether its prepare crosses a wall-clock second boundary (the JWT
         // `exp` is second-granular), which is nondeterministic.
-        leaseExpiresAt: now + 24 * 60 * 60_000,
+        leaseExpiresAt: now + leaseMs,
         state: 'active',
         issuedAt: now,
       });
@@ -143,7 +157,11 @@ export function installFakeRuntimeProxyPeer(
     const peer = peerFor(ownerId, sessionId);
     if (peer === null) return null;
     return {
+      changeWakeup: (command, scope) =>
+        peer.changeWakeup?.(command, scope) ??
+        Promise.resolve({ ok: false, error: 'No wakeup peer' }),
       onRoute: update => peer.onRoute(update),
+      recordWorkspaceReset: input => peer.recordWorkspaceReset(input),
       onWorkspaceStopped: payload => peer.onWorkspaceStopped(payload),
       onEvents: notification => peer.onEvents(notification),
       onOutcome: outcome => peer.onOutcome(outcome),

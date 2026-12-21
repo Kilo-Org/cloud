@@ -1,10 +1,13 @@
 import 'server-only';
 
 import { captureException } from '@sentry/nextjs';
-import { INTERNAL_API_SECRET } from '@kilocode/web-shared/lib/config.server';
-import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import type { UsageRecordInsertResult } from './processUsage.types';
-import { UsageRecordResponseSchema, type UsageRecordRequest } from '@kilocode/usage-contracts';
+import { postUsageRegionHandoff, prepareUsageRegionHandoff } from './usage-region-handoff';
+import {
+  UsageRecordResponseSchema,
+  toUsageRecordWireBody,
+  type UsageRecordRequest,
+} from '@kilocode/usage-contracts';
 
 /**
  * Client for handing the AI-gateway usage write to a Frankfurt-local endpoint.
@@ -72,29 +75,25 @@ function isRetryableError(error: unknown): boolean {
 export async function recordUsageInPrimaryRegion(
   payload: UsageRecordRequest
 ): Promise<RemoteUsageRecordOutcome> {
-  if (!INTERNAL_API_SECRET) {
-    return { kind: 'unavailable', reason: 'missing_internal_api_secret' };
+  // The mint wait is taken out of the first attempt's budget, so the whole handoff stays
+  // within the attempts' timeouts.
+  const prepared = await prepareUsageRegionHandoff(USAGE_RECORD_PATH);
+  if (prepared.kind === 'unavailable') {
+    return { kind: 'unavailable', reason: prepared.reason };
   }
-  if (!APP_URL) {
-    return { kind: 'unavailable', reason: 'missing_app_url' };
-  }
+  const { handoff } = prepared;
 
-  const url = new URL(USAGE_RECORD_PATH, APP_URL).toString();
-  const body = JSON.stringify(payload);
+  const body = JSON.stringify(toUsageRecordWireBody(payload));
   let lastReason = 'unknown';
+  const firstAttemptTimeoutMs = ATTEMPT_TIMEOUT_MS - handoff.elapsedMs;
 
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     try {
-      const response = await fetch(url, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'x-internal-api-key': INTERNAL_API_SECRET,
-          'x-usage-write-source': 'region_handoff',
-        },
+      const response = await postUsageRegionHandoff({
+        handoff,
         body,
-        signal: AbortSignal.timeout(ATTEMPT_TIMEOUT_MS),
-        cache: 'no-store',
+        timeoutMs: attempt === 1 ? firstAttemptTimeoutMs : ATTEMPT_TIMEOUT_MS,
+        headers: { 'x-usage-write-source': 'region_handoff' },
       });
 
       if (!response.ok) {

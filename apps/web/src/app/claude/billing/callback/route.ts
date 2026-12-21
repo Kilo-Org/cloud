@@ -1,12 +1,15 @@
 import 'server-only';
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
+import { TRPCError } from '@trpc/server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { byok_api_keys } from '@kilocode/db/schema';
 import { ClaudeBillingConnectionStatus } from '@kilocode/db/schema-types';
 import { and, eq, isNull } from 'drizzle-orm';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
+import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { assertSignedOrganizationScope } from '@kilocode/web-shared/routers/organizations/utils';
 import { claude_billing_connections } from '@kilocode/db/schema';
 import {
   activateClaudeBillingGrant,
@@ -22,11 +25,8 @@ import {
   CLAUDE_BILLING_CALLBACK_PATH,
   claudeBillingOutcomeParam,
 } from '@/lib/claude-billing/constants';
-import {
-  canManageClaudeBillingOrganization,
-  isClaudeBillingOrganizationMember,
-} from '@/lib/claude-billing/access';
-import { isClaudePlatformOAuthEnabled } from '@kilocode/web-shared/lib/auth/claude/feature-flag.server';
+import { canManageClaudeBillingOrganization } from '@/lib/claude-billing/access';
+import { claudeBillingSsoContext } from '@/lib/claude-billing/sso';
 
 /**
  * Completes a Claude billing connection. The pending cookie must belong to the
@@ -53,46 +53,77 @@ function errorOutcome(error: string): string {
 
 /** The person may still complete the connection they started. */
 async function mayComplete(owner: ClaudeBillingOwner, userId: string): Promise<boolean> {
-  if (owner.kind === 'personal') return owner.kiloUserId === userId;
-  if (owner.kind === 'shared_services') {
-    return await canManageClaudeBillingOrganization(userId, owner.organizationId);
-  }
-  return (
-    owner.kiloUserId === userId &&
-    (await isClaudeBillingOrganizationMember(userId, owner.organizationId))
-  );
+  return owner.kind === 'personal'
+    ? owner.kiloUserId === userId
+    : await canManageClaudeBillingOrganization(userId, owner.organizationId);
 }
 
 export async function GET(request: NextRequest) {
+  if (request.headers.has('authorization')) {
+    return NextResponse.json(
+      { error: 'Authorization header is not allowed' },
+      { status: 403, headers: { 'Cache-Control': 'no-store' } }
+    );
+  }
   const params = request.nextUrl.searchParams;
-  const pending = await consumeClaudeBillingPending();
   // The standard authorized session, so a blocked account or a revoked web
   // session cannot complete a link: the person is reported before the code is
   // exchanged and before the connection row, the grant, or the stored key change.
-  const { user, authorizationRefused } = await getUserFromAuth({ adminOnly: false });
-  if (authorizationRefused) {
+  const auth = await getUserFromSessionForCredentialIssuance({
+    requestHeaders: request.headers,
+  });
+  // A session check that could not run keeps the pending cookie and changes
+  // nothing, rather than treating the person as signed out.
+  if (auth.sessionCheckUnavailable) return auth.authFailedResponse;
+  const pending = await consumeClaudeBillingPending();
+  if (auth.authorizationRefused) {
     return outcomeRedirect(
       validateReturnPath(pending?.returnPath ?? '/byok') ?? '/byok',
       pending?.owner ?? { kind: 'personal' },
       'forbidden'
     );
   }
-  if (!pending || !user || pending.kiloUserId !== user.id) {
+  if (!pending || !auth.user || pending.kiloUserId !== auth.user.id) {
     return outcomeRedirect('/byok', { kind: 'personal' }, 'failed');
   }
-  const { owner } = pending;
+  const { user } = auth;
+  const owner: ClaudeBillingOwner =
+    pending.owner.kind === 'organization'
+      ? {
+          kind: 'organization',
+          organizationId: pending.owner.organizationId.toLowerCase(),
+        }
+      : pending.owner;
   const returnPath = validateReturnPath(pending.returnPath) ?? '/byok';
 
   // auth.claude.com returns the state with every outcome, including a refusal.
   if (params.get('state') !== pending.state) {
     return outcomeRedirect(returnPath, owner, 'failed');
   }
-  if (!(await isClaudePlatformOAuthEnabled(user.google_user_email))) {
+  try {
+    assertSignedOrganizationScope(
+      auth,
+      owner.kind === 'organization' ? owner.organizationId : undefined
+    );
+  } catch (error) {
+    if (!(error instanceof TRPCError)) throw error;
     return outcomeRedirect(returnPath, owner, 'forbidden');
   }
-  // Membership and role can change while the person is on Claude's approval page.
+  // Role can change while the person is on Claude's approval page.
   if (!(await mayComplete(owner, user.id))) {
     return outcomeRedirect(returnPath, owner, 'forbidden');
+  }
+  if (owner.kind === 'organization') {
+    try {
+      await assertOrganizationSso(claudeBillingSsoContext(auth), owner.organizationId);
+    } catch (error) {
+      if (!(error instanceof TRPCError)) throw error;
+      return outcomeRedirect(
+        returnPath,
+        owner,
+        error.code === 'SERVICE_UNAVAILABLE' ? 'failed' : 'forbidden'
+      );
+    }
   }
   const error = params.get('error');
   if (error) return outcomeRedirect(returnPath, owner, errorOutcome(error));
@@ -123,7 +154,7 @@ export async function GET(request: NextRequest) {
           connected_at: new Date().toISOString(),
           last_refusal_code: null,
           last_refusal_at: null,
-          // The person who linked it last; a shared-services link is gated on them.
+          // The person who linked it last; an organization link is gated on them.
           created_by: user.id,
         })
         .where(
@@ -138,7 +169,7 @@ export async function GET(request: NextRequest) {
       // A personal link replaces the person's stored Anthropic API key: they no
       // longer share one, and Kilo never uses a dormant key it did not need. An
       // organization key stays, because it still serves that organization's
-      // other requests.
+      // requests.
       if (owner.kind === 'personal') {
         await tx
           .delete(byok_api_keys)

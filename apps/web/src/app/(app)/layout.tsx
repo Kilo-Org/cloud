@@ -11,6 +11,8 @@ import { PrefetchedOrganizations } from './components/PrefetchedOrganizations';
 import { PlatformPresenceMount } from './components/PlatformPresenceMount';
 import { LegacySessionDatabasePurge } from '@/components/LegacySessionDatabasePurge';
 import { CustomerSourceSurvey } from '@/components/CustomerSourceSurvey';
+import { MaintenanceBanner } from './components/MaintenanceBanner';
+import { factoryEnabled } from '@/lib/factory/runtime';
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   return (
     <RoleTestingProvider>
@@ -29,10 +31,11 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
               <div className="flex min-h-screen w-full">
                 {/* An empty sidebar holds its width so the page does not shift when it streams in. */}
                 <Suspense fallback={<Sidebar />}>
-                  <AppSidebar />
+                  <AppSidebar factoryAvailable={factoryEnabled()} />
                 </Suspense>
                 <SidebarInset>
                   <AppTopbar />
+                  <MaintenanceBanner />
                   <main id="main-content" tabIndex={-1} className="bg-background w-full flex-1">
                     {children}
                   </main>

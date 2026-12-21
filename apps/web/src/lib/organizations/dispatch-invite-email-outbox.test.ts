@@ -1,0 +1,225 @@
+import { describe, expect, jest, test } from '@jest/globals';
+import type { ExternalSideEffectOutboxRow } from '@kilocode/db/schema';
+import type * as EmailModule from '@kilocode/web-shared/lib/email';
+import type * as OutboxModule from '@kilocode/db/external-side-effect-outbox';
+import type * as DispatcherModule from './dispatch-invite-email-outbox';
+
+jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: {} }));
+jest.mock('@kilocode/web-shared/lib/email', () => ({
+  sendOrganizationInviteEmail: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
+  sentryLogger: jest.fn(() => jest.fn()),
+}));
+jest.mock('@kilocode/db/external-side-effect-outbox', () => ({
+  claimDueInviteEmails: jest.fn(),
+  markInviteEmailDelivered: jest.fn(),
+  markInviteEmailRetry: jest.fn(),
+  reclaimStaleInviteEmails: jest.fn(),
+}));
+
+// This repo's transform does not hoist `jest.mock` above static imports, so
+// the mocked modules and the module under test are required after the mocks
+// are registered.
+const { sendOrganizationInviteEmail } = jest.requireMock<typeof EmailModule>(
+  '@kilocode/web-shared/lib/email'
+);
+const {
+  claimDueInviteEmails,
+  markInviteEmailDelivered,
+  markInviteEmailRetry,
+  reclaimStaleInviteEmails,
+} = jest.requireMock<typeof OutboxModule>('@kilocode/db/external-side-effect-outbox');
+const { dispatchQueuedInviteEmails } = jest.requireActual<typeof DispatcherModule>(
+  './dispatch-invite-email-outbox'
+);
+
+const sendEmail = jest.mocked(sendOrganizationInviteEmail);
+const claim = jest.mocked(claimDueInviteEmails);
+const markDelivered = jest.mocked(markInviteEmailDelivered);
+const markRetry = jest.mocked(markInviteEmailRetry);
+const reclaim = jest.mocked(reclaimStaleInviteEmails);
+
+function makeRow(
+  index: number,
+  overrides: Partial<ExternalSideEffectOutboxRow> = {}
+): ExternalSideEffectOutboxRow {
+  const invitationId = `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
+  return {
+    id: `10000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+    operation: 'send_org_invite_email',
+    invitation_id: invitationId,
+    payload: {
+      invitationId,
+      to: `invitee-${index}@example.com`,
+      organizationName: 'Acme',
+      inviterName: 'Ada',
+      acceptInviteUrl: `https://example.com/accept-invite/${index}`,
+    },
+    status: 'sending',
+    attempts: 1,
+    next_attempt_at: null,
+    claimed_at: `2026-01-01T00:00:${String(index).padStart(2, '0')}.000Z`,
+    created_at: '2026-01-01T00:00:00.000Z',
+    delivered_at: null,
+    last_error: null,
+    ...overrides,
+  } as ExternalSideEffectOutboxRow;
+}
+
+function claimToken(row: ExternalSideEffectOutboxRow): string {
+  if (!row.claimed_at) throw new Error('expected row to have a claim token');
+  return row.claimed_at;
+}
+
+function resetMocks() {
+  jest.resetAllMocks();
+  reclaim.mockResolvedValue([]);
+  markDelivered.mockImplementation(async (_db, { id }) => makeRow(0, { id, status: 'delivered' }));
+  markRetry.mockResolvedValue({ outcome: 'retried', row: makeRow(0) });
+}
+
+async function flush() {
+  await new Promise(resolve => setImmediate(resolve));
+}
+
+describe('dispatchQueuedInviteEmails', () => {
+  test('dispatches claimed rows with bounded concurrency', async () => {
+    resetMocks();
+    const rows = Array.from({ length: 10 }, (_, index) => makeRow(index + 1));
+    claim.mockResolvedValueOnce(rows).mockResolvedValue([]);
+
+    let inFlight = 0;
+    let peak = 0;
+    const pendingSends: Array<() => void> = [];
+    sendEmail.mockImplementation(async () => {
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      await new Promise<void>(resolve => pendingSends.push(resolve));
+      inFlight -= 1;
+      return { sent: true } as const;
+    });
+
+    const drain = dispatchQueuedInviteEmails({ limit: rows.length, concurrency: 4 });
+    await flush();
+
+    expect(peak).toBe(4);
+    expect(pendingSends).toHaveLength(4);
+
+    while (pendingSends.length > 0) {
+      const resolvers = pendingSends.splice(0);
+      for (const resolve of resolvers) resolve();
+      await flush();
+    }
+
+    await expect(drain).resolves.toEqual({
+      reclaimed: 0,
+      claimed: 10,
+      delivered: 10,
+      retried: 0,
+      failed: 0,
+    });
+    expect(peak).toBe(4);
+  });
+
+  test('fences delivery and retry marks; counts null delivery as delivered', async () => {
+    resetMocks();
+    const [first, second, third] = [makeRow(1), makeRow(2), makeRow(3)];
+    claim.mockResolvedValueOnce([first, second, third]).mockResolvedValue([]);
+    markDelivered.mockResolvedValueOnce(null);
+
+    sendEmail.mockImplementation(async ({ to }) => {
+      if (to === second.payload.to) throw new Error('mailgun down');
+      if (to === third.payload.to) {
+        return { sent: false, reason: 'provider_not_configured' } as const;
+      }
+      return { sent: true } as const;
+    });
+    markRetry.mockImplementation(async (_db, { id }) =>
+      id === second.id
+        ? { outcome: 'failed', row: second }
+        : { outcome: 'retried', row: makeRow(0) }
+    );
+
+    await expect(dispatchQueuedInviteEmails({ limit: 3, concurrency: 3 })).resolves.toEqual({
+      reclaimed: 0,
+      claimed: 3,
+      delivered: 1,
+      retried: 1,
+      failed: 1,
+    });
+
+    expect(markDelivered).toHaveBeenCalledWith(expect.anything(), {
+      id: first.id,
+      claimedAt: claimToken(first),
+    });
+    expect(markRetry).toHaveBeenCalledWith(expect.anything(), {
+      id: second.id,
+      claimedAt: claimToken(second),
+      error: 'mailgun down',
+    });
+    expect(markRetry).toHaveBeenCalledWith(expect.anything(), {
+      id: third.id,
+      claimedAt: claimToken(third),
+      error: 'provider_not_configured',
+    });
+  });
+
+  test('aggregates exact counts across batches with out-of-order completion', async () => {
+    resetMocks();
+    const batchOne = [makeRow(1), makeRow(2), makeRow(3)];
+    const batchTwo = [makeRow(4), makeRow(5)];
+    claim.mockResolvedValueOnce(batchOne).mockResolvedValueOnce(batchTwo).mockResolvedValue([]);
+
+    const pendingSends: Array<() => void> = [];
+    sendEmail.mockImplementation(async ({ to }) => {
+      await new Promise<void>(resolve => pendingSends.push(resolve));
+      if (to === batchOne[1].payload.to) throw new Error('transient');
+      if (to === batchTwo[1].payload.to) {
+        return { sent: false, reason: 'provider_not_configured' } as const;
+      }
+      return { sent: true } as const;
+    });
+    markRetry.mockImplementation(async (_db, { id }) =>
+      id === batchTwo[1].id
+        ? { outcome: 'failed', row: batchTwo[1] }
+        : { outcome: 'retried', row: batchOne[1] }
+    );
+
+    const drain = dispatchQueuedInviteEmails({ limit: 5, concurrency: 2 });
+    await flush();
+    // Complete batch one in reverse order.
+    for (const resolve of pendingSends.splice(0).reverse()) resolve();
+    await flush();
+    for (const resolve of pendingSends.splice(0)) resolve();
+    await flush();
+    for (const resolve of pendingSends.splice(0)) resolve();
+
+    await expect(drain).resolves.toEqual({
+      reclaimed: 0,
+      claimed: 5,
+      delivered: 3,
+      retried: 1,
+      failed: 1,
+    });
+  });
+
+  test('fails unclaimed rows without sending and clamps concurrency to one', async () => {
+    resetMocks();
+    const unclaimed = makeRow(1, { claimed_at: null });
+    const claimed = makeRow(2);
+    claim.mockResolvedValueOnce([unclaimed, claimed]).mockResolvedValue([]);
+    sendEmail.mockResolvedValue({ sent: true });
+
+    await expect(dispatchQueuedInviteEmails({ limit: 2, concurrency: 0 })).resolves.toEqual({
+      reclaimed: 0,
+      claimed: 2,
+      delivered: 1,
+      retried: 0,
+      failed: 1,
+    });
+
+    expect(sendEmail).toHaveBeenCalledTimes(1);
+    expect(sendEmail).toHaveBeenCalledWith(expect.objectContaining({ to: claimed.payload.to }));
+  });
+});

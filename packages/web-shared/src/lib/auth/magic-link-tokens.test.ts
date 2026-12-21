@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from '@jest/globals';
+import { describe, it, expect, beforeEach, jest } from '@jest/globals';
 import {
   createMagicLinkToken,
   createSignInCode,
@@ -11,9 +11,12 @@ import {
   verifyAndConsumeMagicLinkToken,
 } from './magic-link-tokens';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { sql, eq, and, isNull } from 'drizzle-orm';
-import { magic_link_tokens } from '@kilocode/db/schema';
-import { createHash } from 'crypto';
+import { kilocode_users, magic_link_tokens } from '@kilocode/db/schema';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { createHash, createHmac } from 'crypto';
+import { SecretUnavailableError } from '@kilocode/secrets-client';
 
 /**
  * Reserve then immediately commit a sign-in code — the no-settlement shape the
@@ -44,7 +47,91 @@ describe('Magic Link Tokens', () => {
     await db.execute(sql`DELETE FROM magic_link_tokens WHERE email = ${testEmail}`);
   });
 
+  it('refuses both mint paths without a signer', async () => {
+    const env = jest.replaceProperty(process, 'env', { ...process.env });
+    const priorRead = globalThis.__kilocodeServerSecretRead;
+    delete process.env.NEXTAUTH_SECRET;
+    globalThis.__kilocodeServerSecretRead = undefined;
+    try {
+      await expect(createMagicLinkToken(testEmail)).rejects.toThrow(
+        'The Web token signer is not configured'
+      );
+      await expect(createSignInCode(testEmail)).rejects.toThrow(
+        'The Web token signer is not configured'
+      );
+      expect(
+        await db.select().from(magic_link_tokens).where(eq(magic_link_tokens.email, testEmail))
+      ).toEqual([]);
+    } finally {
+      globalThis.__kilocodeServerSecretRead = priorRead;
+      env.restore();
+    }
+  });
+
+  it('stores a sign-in code HMAC using the exact selected signer bytes', async () => {
+    const priorRead = globalThis.__kilocodeServerSecretRead;
+    const selected = ' selected sign-in code signer fixture ';
+    installServerSecretRead(
+      Object.assign(
+        async (name: string, env: string) => (name === 'NEXTAUTH_SECRET' ? selected : env),
+        { fromSts: (name: string) => name === 'NEXTAUTH_SECRET' }
+      )
+    );
+    try {
+      const { code, challengeId } = await createSignInCode(testEmail);
+      const tokenHash = createHmac('sha256', selected).update(`${testEmail}:${code}`).digest('hex');
+      expect(
+        await db.select().from(magic_link_tokens).where(eq(magic_link_tokens.email, testEmail))
+      ).toEqual([expect.objectContaining({ challenge_id: challengeId, token_hash: tokenHash })]);
+      await expect(verifyAndConsumeSignInCode(testEmail, code, challengeId)).resolves.toBe('ok');
+    } finally {
+      globalThis.__kilocodeServerSecretRead = priorRead;
+    }
+  });
+
   describe('createMagicLinkToken', () => {
+    it.each([
+      ['', 'missing'],
+      [' \t ', 'missing'],
+      ['denied', 'denied'],
+    ])(
+      'does not mint or store a token for an unusable selected signer (%j)',
+      async (value, reason) => {
+        const priorRead = globalThis.__kilocodeServerSecretRead;
+        try {
+          installServerSecretRead(
+            Object.assign(
+              async (name: string, env: string) => {
+                if (name !== 'NEXTAUTH_SECRET') return env;
+                if (value === 'denied') {
+                  throw new SecretUnavailableError('denied', {
+                    cause: new Error('private provider diagnostics'),
+                  });
+                }
+                return value;
+              },
+              { fromSts: (name: string) => name === 'NEXTAUTH_SECRET' }
+            )
+          );
+          const attempts = [createMagicLinkToken(testEmail), createSignInCode(testEmail)];
+          await Promise.all(
+            attempts.map(async attempt => {
+              await expect(attempt).rejects.toMatchObject({
+                name: 'SecretUnavailableError',
+                reason,
+              });
+              await expect(attempt).rejects.not.toHaveProperty('cause');
+            })
+          );
+          expect(
+            await db.select().from(magic_link_tokens).where(eq(magic_link_tokens.email, testEmail))
+          ).toEqual([]);
+        } finally {
+          globalThis.__kilocodeServerSecretRead = priorRead;
+        }
+      }
+    );
+
     it('should create a magic link token with plaintext and hash', async () => {
       const result = await createMagicLinkToken(testEmail);
 
@@ -87,12 +174,16 @@ describe('Magic Link Tokens', () => {
   });
 
   describe('getMagicLinkUrl', () => {
-    it('does not include email addresses in magic link URLs', async () => {
+    it('keeps the token in the fragment and the callback URL in the query', async () => {
       const token = await createMagicLinkToken(testEmail);
-      const url = new URL(getMagicLinkUrl(token));
+      const callbackUrl = '/users/after-sign-in?source=example#next';
+      const url = new URL(getMagicLinkUrl(token, callbackUrl));
 
       expect(url.pathname).toBe('/auth/verify-magic-link');
-      expect(url.searchParams.get('token')).toBe(token.plaintext_token);
+      expect(new URLSearchParams(url.hash.slice(1)).get('token')).toBe(token.plaintext_token);
+      expect(url.searchParams.get('callbackUrl')).toBe(callbackUrl);
+      expect(url.search).not.toContain(token.plaintext_token);
+      expect(url.searchParams.has('token')).toBe(false);
       expect(url.searchParams.has('email')).toBe(false);
       expect(url.toString()).not.toContain(encodeURIComponent(testEmail));
     });
@@ -151,6 +242,34 @@ describe('Magic Link Tokens', () => {
       // Second consumption should fail
       const secondVerify = await verifyAndConsumeMagicLinkToken(created.plaintext_token);
       expect(secondVerify).toBeNull();
+    });
+
+    it('captures the web-session pepper in force at consume', async () => {
+      const user = await insertTestUser({
+        google_user_email: testEmail,
+        web_session_pepper: 'pepper-at-consume',
+      });
+      try {
+        const created = await createMagicLinkToken(testEmail);
+        const verified = await verifyAndConsumeMagicLinkToken(created.plaintext_token);
+        expect(verified?.webSessionPepperAtConsume).toBe('pepper-at-consume');
+
+        // A later rotation (an account recovery) does not change the capture:
+        // the issuer compares it against the current pepper and refuses.
+        await db
+          .update(kilocode_users)
+          .set({ web_session_pepper: 'pepper-after-recovery' })
+          .where(eq(kilocode_users.id, user.id));
+        expect(verified?.webSessionPepperAtConsume).toBe('pepper-at-consume');
+      } finally {
+        await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+      }
+    });
+
+    it('captures null when no account row exists for the mailbox', async () => {
+      const created = await createMagicLinkToken(testEmail);
+      const verified = await verifyAndConsumeMagicLinkToken(created.plaintext_token);
+      expect(verified?.webSessionPepperAtConsume).toBeNull();
     });
 
     it('should not verify expired tokens', async () => {
@@ -367,6 +486,77 @@ describe('Magic Link Tokens', () => {
         .from(magic_link_tokens)
         .where(eq(magic_link_tokens.email, testEmail));
       expect(rows[0]?.consumed_at).toBeNull();
+    });
+
+    it('legacy guesses never lock out a challenge-bound redemption', async () => {
+      const { code, challengeId } = await createSignInCode(testEmail);
+      // An attacker who knows only the email spends the legacy allowance.
+      await db
+        .update(magic_link_tokens)
+        .set({ legacy_attempts: 5 })
+        .where(eq(magic_link_tokens.email, testEmail));
+
+      // Legacy mode stays exhausted...
+      expect(await reserveSignInCode(testEmail, code)).toBe('too_many_attempts');
+      // ...while the challenge holder still redeems the valid code.
+      const result = await reserveSignInCode(testEmail, code, challengeId);
+      expect(result).toBe('ok');
+    });
+
+    it('five wrong challenge-less guesses block legacy redemption but not the challenge holder', async () => {
+      const { code, challengeId } = await createSignInCode(testEmail);
+      const wrongCode = code === '000000' ? '111111' : '000000';
+
+      for (let i = 0; i < 5; i++) {
+        expect(await reserveSignInCode(testEmail, wrongCode)).toBe('invalid');
+      }
+      expect(await reserveSignInCode(testEmail, code)).toBe('too_many_attempts');
+
+      const [row] = await db
+        .select({
+          attempts: magic_link_tokens.attempts,
+          legacy_attempts: magic_link_tokens.legacy_attempts,
+        })
+        .from(magic_link_tokens)
+        .where(eq(magic_link_tokens.email, testEmail));
+      expect(row).toEqual({ attempts: 0, legacy_attempts: 5 });
+
+      expect(await reserveSignInCode(testEmail, code, challengeId)).toBe('ok');
+    });
+
+    it('decoy rows carry the normal budget but no presented code redeems', async () => {
+      const { code, challengeId } = await createSignInCode(testEmail, { decoy: true });
+
+      const wrongCode = code === '000000' ? '111111' : '000000';
+      // Five wrong guesses spend the budget like a real challenge...
+      for (let i = 0; i < 5; i++) {
+        expect(await reserveSignInCode(testEmail, wrongCode, challengeId)).toBe('invalid');
+      }
+      // ...and neither the undispatched code nor any other now redeems.
+      expect(await reserveSignInCode(testEmail, code, challengeId)).toBe('too_many_attempts');
+
+      const rows = await db
+        .select()
+        .from(magic_link_tokens)
+        .where(eq(magic_link_tokens.email, testEmail));
+      expect(rows[0]?.token_hash.startsWith('decoy:')).toBe(true);
+      expect(rows[0]?.attempts).toBe(5);
+      expect(rows[0]?.consumed_at).toBeNull();
+    });
+
+    it('never spends a challenge budget against a different delivered address', async () => {
+      const { code, challengeId } = await createSignInCode(testEmail);
+      const wrongCode = code === '000000' ? '111111' : '000000';
+
+      const result = await reserveSignInCode('other-' + testEmail, wrongCode, challengeId);
+      expect(result).toBe('invalid');
+
+      const rows = await db
+        .select()
+        .from(magic_link_tokens)
+        .where(eq(magic_link_tokens.email, testEmail));
+      expect(rows[0]?.attempts).toBe(0);
+      expect(rows[0]?.legacy_attempts).toBe(0);
     });
 
     it('returns invalid for an expired code', async () => {
@@ -708,6 +898,7 @@ describe('Magic Link Tokens', () => {
         }
 
         expect(await reserveSignInCode(testEmail, code)).toBe('too_many_attempts');
+        // The legacy allowance is spent, but the challenge holder still redeems.
         expect(await verifyAndConsumeSignInCode(testEmail, code, challengeId)).toBe('ok');
       });
 
@@ -720,25 +911,38 @@ describe('Magic Link Tokens', () => {
         }
 
         expect(await reserveSignInCode(testEmail, code, challengeId)).toBe('too_many_attempts');
-        expect(await verifyAndConsumeSignInCode(testEmail, code)).toBe('ok');
+        expect(await verifyAndConsumeSignInCode(testEmail, code)).toBe('too_many_attempts');
       });
 
-      it('serializes one wrong-guess allowance across both modes', async () => {
+      it('serializes independent wrong-guess allowances per mode', async () => {
         const { code, challengeId } = await createSignInCode(testEmail);
         const wrongCode = code === '000000' ? '111111' : '000000';
-        const results = await Promise.all(
-          Array.from({ length: 20 }, async (_, index) => ({
-            mode: index % 2 === 0 ? 'challenge' : 'legacy',
-            result: await reserveSignInCode(
-              testEmail,
-              wrongCode,
-              index % 2 === 0 ? challengeId : undefined
-            ),
-          }))
-        );
 
-        expect(results.filter(result => result.result === 'invalid')).toHaveLength(5);
-        expect(results.filter(result => result.result === 'too_many_attempts')).toHaveLength(15);
+        // Phase 1: 10 concurrent legacy guesses serialize to 5 invalid + 5 exhausted
+        // without touching the challenge allowance (`attempts` stays 0).
+        const legacyResults = await Promise.all(
+          Array.from({ length: 10 }, () => reserveSignInCode(testEmail, wrongCode))
+        );
+        expect(legacyResults.filter(result => result === 'invalid')).toHaveLength(5);
+        expect(legacyResults.filter(result => result === 'too_many_attempts')).toHaveLength(5);
+
+        const [afterLegacy] = await db
+          .select({
+            attempts: magic_link_tokens.attempts,
+            legacy_attempts: magic_link_tokens.legacy_attempts,
+            consumed_at: magic_link_tokens.consumed_at,
+          })
+          .from(magic_link_tokens)
+          .where(eq(magic_link_tokens.email, testEmail));
+        expect(afterLegacy).toEqual({ attempts: 0, legacy_attempts: 5, consumed_at: null });
+
+        // Phase 2: 10 concurrent challenge guesses still receive their full independent
+        // 5-guess allowance even after legacy is exhausted.
+        const challengeResults = await Promise.all(
+          Array.from({ length: 10 }, () => reserveSignInCode(testEmail, wrongCode, challengeId))
+        );
+        expect(challengeResults.filter(result => result === 'invalid')).toHaveLength(5);
+        expect(challengeResults.filter(result => result === 'too_many_attempts')).toHaveLength(5);
 
         const [row] = await db
           .select({
@@ -748,8 +952,7 @@ describe('Magic Link Tokens', () => {
           })
           .from(magic_link_tokens)
           .where(eq(magic_link_tokens.email, testEmail));
-        expect(row?.attempts + (row?.legacy_attempts ?? 0)).toBe(5);
-        expect(row?.consumed_at).toBeNull();
+        expect(row).toEqual({ attempts: 5, legacy_attempts: 5, consumed_at: null });
 
         expect(await reserveSignInCode(testEmail, wrongCode, challengeId)).toBe(
           'too_many_attempts'
@@ -757,7 +960,7 @@ describe('Magic Link Tokens', () => {
         expect(await reserveSignInCode(testEmail, wrongCode)).toBe('too_many_attempts');
       });
 
-      it('spends one wrong-guess allowance across both modes', async () => {
+      it('spends independent wrong-guess allowances per mode', async () => {
         const { code, challengeId } = await createSignInCode(testEmail);
         const wrongCode = code === '000000' ? '111111' : '000000';
 
@@ -768,11 +971,6 @@ describe('Magic Link Tokens', () => {
           expect(await reserveSignInCode(testEmail, wrongCode)).toBe('invalid');
         }
 
-        expect(await reserveSignInCode(testEmail, wrongCode, challengeId)).toBe(
-          'too_many_attempts'
-        );
-        expect(await reserveSignInCode(testEmail, wrongCode)).toBe('too_many_attempts');
-
         const [row] = await db
           .select({
             attempts: magic_link_tokens.attempts,
@@ -782,7 +980,7 @@ describe('Magic Link Tokens', () => {
           .where(eq(magic_link_tokens.email, testEmail));
         expect(row).toEqual({ attempts: 3, legacy_attempts: 2 });
 
-        // Spending the allowance never denies the holder of the correct code.
+        // Neither allowance is spent, so the challenge holder still redeems.
         expect(await verifyAndConsumeSignInCode(testEmail, code, challengeId)).toBe('ok');
       });
 

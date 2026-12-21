@@ -1,236 +1,257 @@
-import { describe, expect, it } from '@jest/globals';
+import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { eq } from 'drizzle-orm';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   cloud_billing_sku,
-  microdollar_usage,
   compute_usage_charge,
+  microdollar_usage,
   organizations,
   spend_alert_deliveries,
-  spend_alert_hourly,
+  spend_alert_rule_state,
   spend_alert_rules,
   spend_alert_settings,
+  type NewSpendAlertRule,
 } from '@kilocode/db/schema';
-import { backfillComputeSpendAlerts } from './compute-backfill';
-import { createSpendAlertSweepStore, runSpendAlertSweep, sweepHourlyBuckets } from './sweep';
+import { provisionComputeUsageChargePartitions } from '@/lib/usage-partitions';
+import { organizationScopeKey, personalScopeKey } from './settings';
+import { createSpendAlertSweepStore, runSpendAlertSweep } from './sweep';
 
-const HOUR_MS = 3_600_000;
+const now = new Date('2026-06-15T12:30:00Z');
+const skuId = `compute-alert-${crypto.randomUUID()}`;
 
-async function fixture() {
-  const user = await insertTestUser();
-  const skuId = `compute-alert-${crypto.randomUUID()}`;
-  await db.insert(cloud_billing_sku).values({
-    id: skuId,
-    name: 'Compute alert fixture',
-    unit: 'second',
-    rate_cents_per_unit: '1',
-  });
-  const now = new Date();
-  now.setUTCMinutes(30, 0, 0);
-  return { user, skuId, now };
+function hoursAgo(hours: number) {
+  return new Date(now.getTime() - hours * 3_600_000).toISOString();
 }
 
-describe('compute spend alert PostgreSQL rollup', () => {
-  it.each(['personal', 'organization'] as const)(
-    'fires one %s threshold from compute alone and rebuilds without double counting',
-    async scope => {
-      const { user, skuId, now } = await fixture();
-      const orgId = scope === 'organization' ? crypto.randomUUID() : null;
-      if (orgId !== null) {
-        await db.insert(organizations).values({
-          id: orgId,
-          name: 'Compute alert organization',
-          created_by_kilo_user_id: user.id,
-        });
-      }
-      const scopeKey = orgId === null ? `user:${user.id}` : `org:${orgId}`;
-      const settingsId = crypto.randomUUID();
-      await db.insert(spend_alert_settings).values({
-        id: settingsId,
-        scope_key: scopeKey,
-        kilo_user_id: orgId === null ? user.id : null,
-        organization_id: orgId,
-        enabled: true,
-      });
-      await db.insert(spend_alert_rules).values({
-        settings_id: settingsId,
-        kind: 'threshold',
-        threshold_microdollars: 5_000_000,
-        window_hours: 24,
-      });
-      await db.insert(compute_usage_charge).values({
-        usage_source: 'compute-alert-test',
-        usage_source_id: crypto.randomUUID(),
-        user_id: orgId === null ? user.id : null,
-        organization_id: orgId,
-        cloud_billing_sku_id: skuId,
-        quantity: '600',
-        rate_cents_per_unit: '1',
-        amount_microdollars: 6_000_000,
-        created_at: now.toISOString(),
-      });
-      const store = createSpendAlertSweepStore(db);
-      await runSpendAlertSweep(db, { store }, { now });
-      await runSpendAlertSweep(db, { store }, { now });
-      const deliveries = await db
-        .select()
-        .from(spend_alert_deliveries)
-        .where(eq(spend_alert_deliveries.scope_key, scopeKey));
-      expect(deliveries).toHaveLength(1);
-      expect(deliveries[0].kind).toBe('threshold');
-      const buckets = await db
-        .select()
-        .from(spend_alert_hourly)
-        .where(eq(spend_alert_hourly.scope_key, scopeKey));
-      expect(buckets).toHaveLength(1);
-      expect(buckets[0].cost_microdollars).toBe(6_000_000);
-    }
-  );
+function charge(userId: string | null, orgId: string | null, hours: number, amount: number) {
+  return {
+    usage_source: 'compute-alert-test',
+    usage_source_id: crypto.randomUUID(),
+    user_id: userId,
+    organization_id: orgId,
+    cloud_billing_sku_id: skuId,
+    quantity: String(amount / 10_000),
+    rate_cents_per_unit: '1',
+    amount_microdollars: amount,
+    created_at: hoursAgo(hours),
+  };
+}
 
-  it('combines model and compute spend in one bucket without double counting on rebuild', async () => {
-    const { user, skuId, now } = await fixture();
-    await db.insert(microdollar_usage).values({
+async function fixture(
+  scope: 'personal' | 'organization',
+  rule: Omit<NewSpendAlertRule, 'settings_id'>
+) {
+  const user = await insertTestUser();
+  const orgId = scope === 'organization' ? crypto.randomUUID() : null;
+  if (orgId !== null) {
+    await db.insert(organizations).values({
+      id: orgId,
+      name: 'Compute alert organization',
+      created_by_kilo_user_id: user.id,
+    });
+  }
+  const scopeKey = orgId === null ? personalScopeKey(user.id) : organizationScopeKey(orgId);
+  const payerUserId = orgId === null ? user.id : null;
+  const [settings] = await db
+    .insert(spend_alert_settings)
+    .values({
+      scope_key: scopeKey,
+      kilo_user_id: payerUserId,
+      organization_id: orgId,
+      enabled: true,
+    })
+    .returning();
+  const [storedRule] = await db
+    .insert(spend_alert_rules)
+    .values({
+      settings_id: settings.id,
+      ...rule,
+    })
+    .returning();
+  return {
+    scopeKey,
+    ruleId: storedRule.id,
+    compute: (hours: number, amount: number) => charge(payerUserId, orgId, hours, amount),
+    model: (hours: number, cost: number) => ({
       kilo_user_id: user.id,
-      cost: 2_000_000,
+      organization_id: orgId,
+      cost,
       input_tokens: 1,
       output_tokens: 1,
       cache_write_tokens: 0,
       cache_hit_tokens: 0,
-      created_at: now.toISOString(),
-    });
-    await db.insert(compute_usage_charge).values({
-      usage_source: 'compute-alert-test',
-      usage_source_id: crypto.randomUUID(),
-      user_id: user.id,
-      cloud_billing_sku_id: skuId,
-      quantity: '300',
+      created_at: hoursAgo(hours),
+    }),
+    deliveries: () =>
+      db
+        .select()
+        .from(spend_alert_deliveries)
+        .where(eq(spend_alert_deliveries.scope_key, scopeKey)),
+  };
+}
+
+describe('PostgreSQL spend alert sweep', () => {
+  beforeAll(async () => {
+    const { errors } = await provisionComputeUsageChargePartitions(db, new Date(hoursAgo(721)));
+    expect(errors).toEqual([]);
+  });
+
+  beforeEach(async () => {
+    // Start with unbuilt model hours and no candidates left over from other tests.
+    await cleanupDbForTest();
+    await db.insert(cloud_billing_sku).values({
+      id: skuId,
+      name: 'Compute alert fixture',
+      unit: 'second',
       rate_cents_per_unit: '1',
-      amount_microdollars: 3_000_000,
-      created_at: now.toISOString(),
     });
-    await sweepHourlyBuckets(db, { now });
-    await sweepHourlyBuckets(db, { now });
-    const buckets = await db
-      .select()
-      .from(spend_alert_hourly)
-      .where(eq(spend_alert_hourly.scope_key, `user:${user.id}`));
-    expect(buckets).toHaveLength(1);
-    expect(buckets[0].cost_microdollars).toBe(5_000_000);
   });
 
   it.each(['personal', 'organization'] as const)(
-    'backfills only compute scopes, including historical model spend for %s payers',
+    'fires one %s threshold from compute alone and re-arms when disabled',
     async scope => {
-      const { user, skuId, now } = await fixture();
-      const other = await insertTestUser();
-      const orgId = scope === 'organization' ? crypto.randomUUID() : null;
-      if (orgId)
-        await db.insert(organizations).values({
-          id: orgId,
-          name: 'Backfill payer',
-          created_by_kilo_user_id: user.id,
-        });
-      const scopeKey = orgId ? `org:${orgId}` : `user:${user.id}`;
-      const historical = new Date(now.getTime() - 719 * HOUR_MS);
-      const hour = new Date(historical);
-      hour.setUTCMinutes(0, 0, 0);
-      await db.insert(microdollar_usage).values([
-        {
-          kilo_user_id: user.id,
-          organization_id: orgId,
-          cost: 2_000_000,
-          input_tokens: 1,
-          output_tokens: 1,
-          cache_write_tokens: 0,
-          cache_hit_tokens: 0,
-          created_at: historical.toISOString(),
-        },
-        {
-          kilo_user_id: other.id,
-          cost: 9_000_000,
-          input_tokens: 1,
-          output_tokens: 1,
-          cache_write_tokens: 0,
-          cache_hit_tokens: 0,
-          created_at: historical.toISOString(),
-        },
+      const { scopeKey, ruleId, compute, deliveries } = await fixture(scope, {
+        kind: 'threshold',
+        threshold_microdollars: 5_000_000,
+        window_hours: 24,
+      });
+      await db.insert(compute_usage_charge).values(compute(0, 6_000_000));
+      const store = createSpendAlertSweepStore(db);
+      await runSpendAlertSweep(db, { store }, { now });
+      await runSpendAlertSweep(db, { store }, { now });
+      expect(await deliveries()).toMatchObject([
+        { kind: 'threshold', payload: { valueMicrodollars: 6_000_000 } },
       ]);
-      await db.insert(compute_usage_charge).values({
-        usage_source: 'compute-backfill-test',
-        usage_source_id: crypto.randomUUID(),
-        user_id: orgId ? null : user.id,
-        organization_id: orgId,
-        cloud_billing_sku_id: skuId,
-        quantity: '300',
-        rate_cents_per_unit: '1',
-        amount_microdollars: 3_000_000,
-        created_at: historical.toISOString(),
-      });
-      // Deliberately stale: a full rebuild would change this unrelated payer.
-      await db.insert(spend_alert_hourly).values({
-        scope_key: `user:${other.id}`,
-        hour_start: hour.toISOString(),
-        cost_microdollars: 1,
-      });
-      const progress: string[] = [];
-      await backfillComputeSpendAlerts(db, now, { onProgress: scope => progress.push(scope) });
-      expect(progress).toContain(scopeKey);
-      const resumed: string[] = [];
-      await backfillComputeSpendAlerts(db, now, {
-        afterScope: scopeKey,
-        onProgress: scope => resumed.push(scope),
-      });
-      expect(resumed.every(scope => scope > scopeKey)).toBe(true);
-      await backfillComputeSpendAlerts(db, now);
-      const affected = await db
+
+      const setEnabled = (enabled: boolean) =>
+        db
+          .update(spend_alert_settings)
+          .set({ enabled })
+          .where(eq(spend_alert_settings.scope_key, scopeKey));
+      await setEnabled(false);
+      await runSpendAlertSweep(db, { store }, { now });
+      const [state] = await db
         .select()
-        .from(spend_alert_hourly)
-        .where(eq(spend_alert_hourly.scope_key, scopeKey));
-      expect(affected).toHaveLength(1);
-      expect(affected[0].cost_microdollars).toBe(5_000_000);
-      const unrelated = await db
-        .select()
-        .from(spend_alert_hourly)
-        .where(eq(spend_alert_hourly.scope_key, `user:${other.id}`));
-      expect(unrelated[0].cost_microdollars).toBe(1);
+        .from(spend_alert_rule_state)
+        .where(eq(spend_alert_rule_state.rule_id, ruleId));
+      expect(state.firing).toBe(false);
+      expect(await deliveries()).toHaveLength(1);
+
+      // A new episode in the same hour needs its own dedupe key.
+      await setEnabled(true);
+      const later = new Date(now.getTime() + 5 * 60_000);
+      await runSpendAlertSweep(db, { store }, { now: later });
+      await runSpendAlertSweep(db, { store }, { now: later });
+      expect(await deliveries()).toHaveLength(2);
     }
   );
 
+  it.each(['personal', 'organization'] as const)(
+    'combines current and historical model and compute spend in the %s 30-day window',
+    async scope => {
+      const { scopeKey, model, compute, deliveries } = await fixture(scope, {
+        kind: 'threshold',
+        threshold_microdollars: 10_000_000,
+        window_hours: 720,
+      });
+      await db
+        .insert(microdollar_usage)
+        .values([model(0, 1_000_000), model(719, 2_000_000), model(721, 20_000_000)]);
+      await db
+        .insert(compute_usage_charge)
+        .values([compute(0, 3_000_000), compute(719, 4_000_000), compute(721, 30_000_000)]);
+      const store = createSpendAlertSweepStore(db);
+      const snapshot = (await store.loadScopeSnapshots([scopeKey], now)).get(scopeKey);
+      expect(snapshot?.currentHourMicrodollars).toBe(4_000_000);
+      expect(snapshot?.windowMicrodollars[720]).toBe(10_000_000);
+      await runSpendAlertSweep(db, { store }, { now });
+      expect(await deliveries()).toMatchObject([
+        { kind: 'threshold', payload: { valueMicrodollars: 10_000_000, windowHours: 720 } },
+      ]);
+    }
+  );
+
+  it('evaluates enabled scopes even without recent usage and skips disabled idle and unsaved scopes', async () => {
+    const rule = {
+      kind: 'threshold',
+      threshold_microdollars: 5_000_000,
+      window_hours: 168,
+    } as const;
+    const historical = await fixture('personal', rule);
+    const idle = await fixture('personal', rule);
+    const disabled = await fixture('personal', rule);
+    await db
+      .update(spend_alert_settings)
+      .set({ enabled: false })
+      .where(eq(spend_alert_settings.scope_key, disabled.scopeKey));
+    const unsaved = await insertTestUser();
+    await db
+      .insert(compute_usage_charge)
+      .values([
+        historical.compute(48, 6_000_000),
+        historical.compute(192, 8_000_000),
+        disabled.compute(0, 9_000_000),
+        charge(unsaved.id, null, 0, 10_000_000),
+      ]);
+
+    const store = createSpendAlertSweepStore(db);
+    const load = jest.spyOn(store, 'loadScopeSnapshots');
+    await runSpendAlertSweep(db, { store }, { now });
+    const candidates = load.mock.calls.flatMap(([keys]) => keys);
+    expect(candidates).toContain(historical.scopeKey);
+    expect(candidates).toContain(idle.scopeKey);
+    expect(candidates).not.toContain(disabled.scopeKey);
+    expect(candidates).not.toContain(personalScopeKey(unsaved.id));
+    expect(await historical.deliveries()).toMatchObject([
+      { kind: 'threshold', payload: { valueMicrodollars: 6_000_000, windowHours: 168 } },
+    ]);
+  });
+
+  it('uses the correct history for mixed monthly and daily rules in the same sweep', async () => {
+    const daily = await fixture('personal', {
+      kind: 'threshold',
+      threshold_microdollars: 1_000_000,
+      window_hours: 24,
+    });
+    const monthly = await fixture('organization', {
+      kind: 'threshold',
+      threshold_microdollars: 1_000_000,
+      window_hours: 720,
+    });
+    await db
+      .insert(microdollar_usage)
+      .values([daily.model(24, 5_000_000), daily.model(0, 500_000), monthly.model(500, 2_000_000)]);
+    const store = createSpendAlertSweepStore(db);
+    await runSpendAlertSweep(db, { store }, { now });
+    expect(await daily.deliveries()).toHaveLength(0);
+    expect(await monthly.deliveries()).toMatchObject([
+      { payload: { valueMicrodollars: 2_000_000, windowHours: 720 } },
+    ]);
+  });
+
   it('includes historical compute in the anomaly baseline and fires once for a compute-only increase', async () => {
-    const { user, skuId, now } = await fixture();
-    const scopeKey = `user:${user.id}`;
-    const settingsId = crypto.randomUUID();
+    const { scopeKey, compute, deliveries } = await fixture('personal', {
+      kind: 'anomaly',
+      multiplier_basis_points: 300,
+    });
     await db
-      .insert(spend_alert_settings)
-      .values({ id: settingsId, scope_key: scopeKey, kilo_user_id: user.id, enabled: true });
-    await db
-      .insert(spend_alert_rules)
-      .values({ settings_id: settingsId, kind: 'anomaly', multiplier_basis_points: 300 });
-    await db.insert(compute_usage_charge).values(
-      Array.from({ length: 25 }, (_, hour) => ({
-        usage_source: 'compute-alert-test',
-        usage_source_id: crypto.randomUUID(),
-        user_id: user.id,
-        cloud_billing_sku_id: skuId,
-        quantity: hour === 0 ? '600' : '100',
-        rate_cents_per_unit: '1',
-        amount_microdollars: hour === 0 ? 6_000_000 : 1_000_000,
-        created_at: new Date(now.getTime() - hour * HOUR_MS).toISOString(),
-      }))
-    );
-    await sweepHourlyBuckets(db, { now, lookbackHours: 336 });
+      .insert(compute_usage_charge)
+      .values([
+        ...Array.from({ length: 24 }, (_, hour) => compute(hour + 1, 1_000_000)),
+        compute(0, 6_000_000),
+      ]);
     const store = createSpendAlertSweepStore(db);
     const snapshot = (await store.loadScopeSnapshots([scopeKey], now)).get(scopeKey);
     expect(snapshot?.baselineHourlyMicrodollars).toBe(1_000_000);
     expect(snapshot?.currentHourMicrodollars).toBe(6_000_000);
     await runSpendAlertSweep(db, { store }, { now });
     await runSpendAlertSweep(db, { store }, { now });
-    const deliveries = await db
-      .select()
-      .from(spend_alert_deliveries)
-      .where(eq(spend_alert_deliveries.scope_key, scopeKey));
-    expect(deliveries).toHaveLength(1);
-    expect(deliveries[0].kind).toBe('anomaly');
+    expect(await deliveries()).toMatchObject([
+      {
+        kind: 'anomaly',
+        payload: { baselineHourlyMicrodollars: 1_000_000, valueMicrodollars: 6_000_000 },
+      },
+    ]);
   });
 });

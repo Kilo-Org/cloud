@@ -1,5 +1,7 @@
 import { NextRequest } from 'next/server';
-import type { User } from '@kilocode/db';
+import { admin_action_audit_logs, type User } from '@kilocode/db';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { eq } from 'drizzle-orm';
 import {
   getBenchmarkConfig,
   updateBenchmarkConfig,
@@ -37,23 +39,29 @@ function putRequest(body: unknown) {
 const validConfig = {
   router: 'efficient' as const,
   accuracyNoiseBand: 0.05,
-  frontierMinAccuracyDelta: 0,
   classifierModels: ['google/gemini-2.5-flash-lite'],
   deciderModels: [{ id: 'openai/gpt-5-mini' }],
   minAccuracy: 0.7,
-  switchCostFactor: 3,
-  bestAccuracySwitchThreshold: 0.05,
   productionTokenProfile: null,
   switchHorizonTurns: null,
-  lowConfidenceThreshold: null,
   benchmarkUserId: null,
   benchmarkOrgId: null,
-  classifierRepetitions: 1,
-  deciderRepetitions: 1,
-  classifierMaxP95LatencyMs: 1000,
   updatedAt: null,
   updatedBy: null,
 };
+
+// Fixed policy settings a previously deployed admin UI still sends. The
+// contract has no field for them, so a PUT body carrying them parses with the
+// keys stripped before the config is forwarded.
+const LEGACY_FIXED_POLICY_KEYS = [
+  'frontierMinAccuracyDelta',
+  'switchCostFactor',
+  'bestAccuracySwitchThreshold',
+  'lowConfidenceThreshold',
+  'classifierRepetitions',
+  'deciderRepetitions',
+  'classifierMaxP95LatencyMs',
+] as const;
 
 describe('PUT /admin/api/auto-routing/benchmark-config', () => {
   beforeEach(() => {
@@ -93,23 +101,62 @@ describe('PUT /admin/api/auto-routing/benchmark-config', () => {
     expect(mockGetBenchmarkConfig).not.toHaveBeenCalled();
   });
 
+  it('forwards an overload Retry-After from the worker reply', async () => {
+    mockGetBenchmarkConfig.mockResolvedValue({
+      status: 503,
+      body: {
+        error: 'Service temporarily overloaded',
+        message: 'Benchmark database is temporarily overloaded; retry shortly.',
+      },
+      retryAfterSeconds: 5,
+    });
+
+    const response = await GET();
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('5');
+    await expect(response.json()).resolves.toEqual({
+      error: 'Service temporarily overloaded',
+      message: 'Benchmark database is temporarily overloaded; retry shortly.',
+    });
+  });
+
   it('forwards frontier config updates and accuracy settings', async () => {
     await PUT(
       putRequest({
         ...validConfig,
         router: 'frontier',
         accuracyNoiseBand: 0.02,
-        frontierMinAccuracyDelta: 0,
       })
     );
     expect(mockUpdateBenchmarkConfig).toHaveBeenCalledWith(
       expect.objectContaining({
         router: 'frontier',
         accuracyNoiseBand: 0.02,
-        frontierMinAccuracyDelta: 0,
       }),
       'admin@kilocode.ai'
     );
+  });
+
+  it('strips the legacy fixed policy keys from a PUT body and still returns 200', async () => {
+    const response = await PUT(
+      putRequest({
+        ...validConfig,
+        frontierMinAccuracyDelta: 0,
+        switchCostFactor: 3,
+        bestAccuracySwitchThreshold: 0.05,
+        lowConfidenceThreshold: 0.8,
+        classifierRepetitions: 1,
+        deciderRepetitions: 1,
+        classifierMaxP95LatencyMs: 1000,
+      })
+    );
+    expect(response.status).toBe(200);
+    const forwarded = mockUpdateBenchmarkConfig.mock.calls[0]?.[0];
+    expect(forwarded).toMatchObject({ router: 'efficient', accuracyNoiseBand: 0.05 });
+    for (const key of LEGACY_FIXED_POLICY_KEYS) {
+      expect(forwarded).not.toHaveProperty(key);
+    }
   });
 
   it('rejects a schema-invalid config with 400', async () => {
@@ -117,5 +164,27 @@ describe('PUT /admin/api/auto-routing/benchmark-config', () => {
     expect(response.status).toBe(400);
     await expect(response.json()).resolves.toEqual({ error: 'Invalid benchmark config' });
     expect(mockUpdateBenchmarkConfig).not.toHaveBeenCalled();
+  });
+
+  it('records an update row naming the admin and the router', async () => {
+    await db
+      .delete(admin_action_audit_logs)
+      .where(eq(admin_action_audit_logs.actor_id, adminUserFixture().id));
+
+    const response = await PUT(putRequest({ ...validConfig, router: 'frontier' }));
+
+    expect(response.status).toBe(200);
+    const rows = await db
+      .select()
+      .from(admin_action_audit_logs)
+      .where(eq(admin_action_audit_logs.actor_id, adminUserFixture().id));
+    expect(rows).toEqual([
+      expect.objectContaining({
+        action: 'auto_routing.benchmark_config.update',
+        outcome: 'success',
+        message: '/admin/api/auto-routing/benchmark-config',
+        metadata: { router: 'frontier' },
+      }),
+    ]);
   });
 });

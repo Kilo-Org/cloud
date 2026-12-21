@@ -1,19 +1,24 @@
-import { type User } from '@kilocode/db/schema';
+import { maintenance_windows, type User } from '@kilocode/db/schema';
+import { and, asc, eq, gt, lte, sql } from 'drizzle-orm';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { isMaintenanceWindowVisibleToPlans } from '@kilocode/web-shared/lib/maintenance/audience';
 import { type BalanceForUser, getBalanceForUser } from '@kilocode/web-shared/lib/user/balance';
 import { FIRST_TOPUP_BONUS_AMOUNT, APP_URL } from '@kilocode/web-shared/lib/constants';
-import { getUserOrganizationsWithSeats } from '@kilocode/web-shared/lib/organizations/organizations';
-import type { UserOrganizationWithSeats } from '@kilocode/web-shared/lib/organizations/organization-types';
-import { summarizeUserPayments } from '@kilocode/web-shared/lib/creditTransactions';
 import {
-  hasOrganizationEverPaid,
-  hasUserEverPaid,
+  getUserOrganizationsForNotifications,
+  type NotificationOrganization,
+} from '@kilocode/web-shared/lib/organizations/organizations';
+import {
+  hasUserPaidPersonallyWithNoPaidOrganization,
+  summarizeUserPayments,
 } from '@kilocode/web-shared/lib/creditTransactions';
 
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
+import { hadAutocompleteUsageInNovember2026 } from '@/lib/autocomplete-november-usage';
 
 /** Pre-fetched data shared across notification generators to avoid duplicate DB queries. */
 type NotificationContext = {
-  userOrganizations: UserOrganizationWithSeats[];
+  userOrganizations: NotificationOrganization[];
   isInTeam: boolean;
   balance: BalanceForUser;
 };
@@ -50,6 +55,18 @@ export function passesLegacyExtensionGate(
   return isLegacyExtension;
 }
 
+// Returned instead of a 401 so clients holding a revoked or expired credential
+// tell the user to sign in again rather than silently showing nothing. Clients
+// persist dismissed and read ids indefinitely, so the id rotates daily to keep
+// the notice from being suppressed for good after one dismissal.
+export function reauthenticateNotification(now = new Date()): KiloNotification {
+  return {
+    id: `reauthenticate-${now.toISOString().slice(0, 10)}`,
+    title: 'Authentication failed',
+    message: 'Please reauthenticate to Kilo.',
+  };
+}
+
 export const normalUnconditionalNotifications: KiloNotification[] = [
   //If you need to check or personalize the notification, see examples at the bottom of this file
   //if you just want a simple straightforward global message, add it here.
@@ -73,14 +90,6 @@ export const normalUnconditionalNotifications: KiloNotification[] = [
     },
     showIn: ['extension', 'cli'],
   },
-  {
-    id: 'mercury-autocomplete-retired-nov-12',
-    title: 'Mercury Autocomplete Is Being Retired',
-    message:
-      'Autocomplete with Inception Mercury is being retired. Autocomplete will switch to Codestral automatically; no action needed.',
-    showIn: ['extension'],
-    expiresAt: '2026-12-12T08:00:00Z',
-  },
 ];
 
 export async function generateUserNotifications(
@@ -91,13 +100,13 @@ export async function generateUserNotifications(
   // This eliminates ~5 redundant queries per request (2× userHasOrganizations,
   // 3× getUserOrganizationsWithSeats, 2× getBalanceForUser → 1+1 queries).
   const [userOrganizations, balance] = await Promise.all([
-    getUserOrganizationsWithSeats(user.id),
+    getUserOrganizationsForNotifications(user.id),
     getBalanceForUser(user),
   ]);
   const ctx: NotificationContext = {
     userOrganizations,
     // Replaces the old userHasOrganizations() LIMIT-1 existence check; acceptable
-    // because getUserOrganizationsWithSeats is already needed by other generators.
+    // because the organization projection is already needed by other generators.
     isInTeam: userOrganizations.length > 0,
     balance,
   };
@@ -111,6 +120,8 @@ export async function generateUserNotifications(
     generateAutoTopUpNotification,
     generateAutoTopUpOrgsNotification,
     generateKiloPassNotification,
+    generateAutocompleteRemovedNotification,
+    generateMaintenanceWindowNotifications,
   ];
 
   const resolvedConditionalNotifications = (
@@ -135,12 +146,12 @@ async function generateLowCreditNotification(
   const { balance } = ctx.balance;
 
   if (balance >= 2) return [];
-  const payments = await summarizeUserPayments(user.id);
+  const offerFirstTopupBonus =
+    FIRST_TOPUP_BONUS_AMOUNT > 0 && !(await summarizeUserPayments(user.id)).payments_count;
 
-  const message =
-    !payments.payments_count && FIRST_TOPUP_BONUS_AMOUNT > 0
-      ? `Your credit balance is low. Top up now and get $${FIRST_TOPUP_BONUS_AMOUNT} extra on your first purchase! Add any amount of credits and we'll add $${FIRST_TOPUP_BONUS_AMOUNT} on top instantly.`
-      : 'Your credit balance is low. Add credits to continue using the service without interruption.';
+  const message = offerFirstTopupBonus
+    ? `Your credit balance is low. Top up now and get $${FIRST_TOPUP_BONUS_AMOUNT} extra on your first purchase! Add any amount of credits and we'll add $${FIRST_TOPUP_BONUS_AMOUNT} on top instantly.`
+    : 'Your credit balance is low. Add credits to continue using the service without interruption.';
 
   return [
     {
@@ -148,10 +159,9 @@ async function generateLowCreditNotification(
       title: 'Low Credit Balance',
       message,
       action: {
-        actionText:
-          !payments.payments_count && FIRST_TOPUP_BONUS_AMOUNT > 0
-            ? `Add Credits & Get $${FIRST_TOPUP_BONUS_AMOUNT} Free`
-            : 'Add Credits',
+        actionText: offerFirstTopupBonus
+          ? `Add Credits & Get $${FIRST_TOPUP_BONUS_AMOUNT} Free`
+          : 'Add Credits',
         actionURL: `${APP_URL}/profile`,
       },
     },
@@ -162,14 +172,13 @@ async function generateAutoTopUpNotification(
   user: User,
   ctx: NotificationContext
 ): Promise<KiloNotification[]> {
-  if (!(await hasUserEverPaid(user.id))) {
+  if (
+    !(await hasUserPaidPersonallyWithNoPaidOrganization(
+      user.id,
+      ctx.userOrganizations.map(org => org.organizationId)
+    ))
+  ) {
     return [];
-  }
-
-  for (const org of ctx.userOrganizations) {
-    if (await hasOrganizationEverPaid(org.organizationId)) {
-      return [];
-    }
   }
 
   return [
@@ -253,4 +262,68 @@ async function generateKiloPassNotification(
       showIn: ['cli', 'extension'],
     },
   ];
+}
+
+const AUTOCOMPLETE_REMOVED_NOTIFICATION: KiloNotification = {
+  id: 'autocomplete-removed-dec-2026',
+  title: 'Autocomplete has been retired',
+  message:
+    "We've retired autocomplete in Kilo because Mistral deprecated Codestral and Inception wound down its Mercury API. If you relied on autocomplete as you coded, we're sorry for the disruption.",
+  showIn: ['extension'],
+  expiresAt: '2027-01-15T00:00:00Z',
+};
+
+async function generateAutocompleteRemovedNotification(
+  user: User,
+  _ctx: NotificationContext
+): Promise<KiloNotification[]> {
+  const { expiresAt } = AUTOCOMPLETE_REMOVED_NOTIFICATION;
+  if (expiresAt && new Date(expiresAt) <= new Date()) return [];
+  return (await hadAutocompleteUsageInNovember2026(user.user_numeric_id))
+    ? [AUTOCOMPLETE_REMOVED_NOTIFICATION]
+    : [];
+}
+
+async function generateMaintenanceWindowNotifications(
+  _user: User,
+  ctx: NotificationContext
+): Promise<KiloNotification[]> {
+  const nowIso = new Date().toISOString();
+  const windows = await db
+    .select({
+      id: maintenance_windows.id,
+      title: maintenance_windows.title,
+      body: maintenance_windows.body,
+      affected_services: maintenance_windows.affected_services,
+      audience: maintenance_windows.audience,
+      starts_at: maintenance_windows.starts_at,
+      ends_at: maintenance_windows.ends_at,
+    })
+    .from(maintenance_windows)
+    .where(
+      and(
+        eq(maintenance_windows.status, 'scheduled'),
+        lte(
+          maintenance_windows.starts_at,
+          sql`${nowIso}::timestamptz + (${maintenance_windows.notice_lead_hours} * interval '1 hour')`
+        ),
+        gt(maintenance_windows.ends_at, nowIso)
+      )
+    )
+    .orderBy(asc(maintenance_windows.starts_at));
+
+  const plans = ctx.userOrganizations.map(org => org.plan);
+
+  return windows
+    .filter(window => isMaintenanceWindowVisibleToPlans(window.audience, plans))
+    .map(window => {
+      const upcoming = new Date(window.starts_at).getTime() > Date.now();
+      return {
+        id: `maintenance-${window.id}`,
+        title: `${upcoming ? 'Scheduled maintenance' : 'Maintenance in progress'}: ${window.title}`,
+        message: `Scheduled maintenance affecting ${window.affected_services.join(', ')} is ${upcoming ? 'planned' : 'in progress'} until ${new Date(window.ends_at).toUTCString()}.${window.body ? ` ${window.body}` : ''}`,
+        showIn: ['extension', 'cli'] as ('extension' | 'cli')[],
+        expiresAt: new Date(window.ends_at).toISOString(),
+      };
+    });
 }

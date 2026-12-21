@@ -1,0 +1,75 @@
+# The production Cloud Agent Next Worker uses STS for runtime inference delegation and renewal.
+# NEXTAUTH_SECRET and CLOUD_AGENT_STREAM_TICKET_SECRET resolve from /shared; the rest live in
+# /workloads/cloud-agent-next.
+# Only names the Worker reads are granted: its deployment still holds GITHUB_APP_PRIVATE_KEY,
+# GITHUB_LITE_APP_PRIVATE_KEY, SSEC_KEY and R2_SECRET_ACCESS_KEY as unused plain secrets, which are
+# deleted rather than copied (src/secrets.ts).
+# Production pins every shared-key arm to STS: INTERNAL_CREDENTIAL_ACCEPT is `sts-only`, the
+# /internal/* routes take only STS, Session Ingest uses binding identity, and both web senders
+# (BYOC_LOOKUP_SENDER_AUTH, PR_REFRESH_SENDER_AUTH) are `sts`, so no production path reads
+# INTERNAL_API_SECRET. Local `pnpm dev` and the e2e profiles keep their shared-key arms. A rollback
+# that re-admits the shared key must restore this grant first, because production reads every
+# secret over STS and the retained plain Worker secret and Secrets Store binding are no runtime
+# fallback.
+# Over the same binding it reads and writes BYOC credentials and refreshes hosted workspace pull
+# requests at the web app, and sends its callbacks: bot session, security analysis and code review
+# agent status to the web app, and execution to Webhook Agent Ingest, one scope each.
+#
+# It also mints the GitHub egress REST service token for the hosted-workspace pull-request read,
+# only for an enrolled workspace organization. Sandbox traffic keeps its provider route; nothing in
+# this Worker forwards a sandbox-selected GitHub request through the shared egress.
+workload: cloud-agent-next
+environments:
+  - production
+identity:
+  kind: worker-binding
+secrets:
+  - NEXTAUTH_SECRET
+  - CLOUD_AGENT_STREAM_TICKET_SECRET
+  - CLOUD_AGENT_PREVIEW_SESSION_SECRET
+  # Retained temporarily as an explicit workload-bundle exception solely for already-persisted
+  # pre-cutover SandboxDO / SessionDO snapshots (`cloud-agent-env`). Fresh session admission and
+  # fresh Postgres reads (`byoc-credentials`, `cloud-agent-env`) reject legacy RSA when KMS_GCP
+  # is bound. Retire after explicit DO snapshot inventory/rewrap or an enforced expiry cutoff
+  # (with `[cloud-agent-kms] legacy_rsa_decrypt_used` telemetry as supporting evidence only).
+  - AGENT_ENV_VARS_PRIVATE_KEY
+  - R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID
+  - R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY
+  # AWS BYOC onboarding and every EC2 launch or resume: the bootstrap principal, its role, the
+  # pinned release manifest and the approved host images.
+  - AWS_BYOC_CREDENTIALS
+  - AWS_BYOC_KILO_ROLE_ARN
+  - AWS_EC2_BYOC_RELEASE
+  - AWS_EC2_HOST_AMI_IDS
+scopes:
+  - web:byoc-credentials.read
+  - web:byoc-credentials.write
+  - web:hosted-workspace-pull-requests.refresh
+  - web:bot-session.callback
+  - web:bot-link.validate
+  - web:cloud-agent-bot.authorize
+  - web:security-analysis.callback
+  - web:code-review.agent-callback
+  - web:cloud-agent-automation.authorize
+  - webhook-agent-ingest:execution.callback
+  - session-sync:hosted-lifecycle.write
+  - session-sync:summaries.read
+  - github-egress-rest:cloud-agent-next
+  - uts:runtime-handle.issue
+  - uts:runtime-handle.verify
+  # Unified STS-authenticated PAT lookup (`POST /internal/pats/lookup`); UTS scopes the answer to
+  # `cloud-agent-next:sandboxes.v1.*` by caller workload.
+  - uts:pats.lookup
+  - uts:preview-session.issue
+  - uts:preview-session.verify
+  - uts:token-exchange
+  - uts:delegation-renew
+  - uts:work-grant.runtime
+  - uts:discord-stream.register
+  - uts:discord-stream.redeem
+  - uts-feed:revocation.read
+  - git-token-service:rpc.tokens.read
+  - git-token-service:rpc.cloud-agent
+  - session-ingest:rpc.cloud-agent
+  - uts:tickets.redeem
+  - webhook-agent-ingest:runtime-admission.authorize

@@ -1,20 +1,51 @@
 import 'server-only';
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
+import {
+  controlPersonalRuntime,
+  usesLegacyPersonalRuntimeControl,
+} from '@/lib/cloud-agent-next/personal-runtime-control';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { assertSignedOrganizationScope } from '@kilocode/web-shared/routers/organizations/utils';
 import { sandboxSelectionCapabilitiesSchema } from '@kilocode/worker-utils/sandbox-allocation';
 import {
   createCloudAgentNextClient,
   createCloudAgentNextClientForModel,
   rethrowCloudAgentError,
+  rethrowCloudAgentInterruptError,
+  type CloudAgentNextClient,
+  type GetSessionOutput,
 } from '@/lib/cloud-agent-next/cloud-agent-client';
 import { computeCloudAgentNextBalanceCheckEligibility } from '@/lib/cloud-agent-next/balance-check-eligibility';
 import { isPublicRepoUrlEnabled } from '@/lib/cloud-agent-next/public-repo-url';
 import { releaseRefusedSend } from '@/lib/cloud-agent-next/release-refused-send';
 import { rethrowAsTerminalError } from '@/lib/cloud-agent-next/terminal-errors';
+import { terminalClientFailureSchema } from '@/lib/cloud-agent-next/terminal-client-failure';
+import { sandboxStatusStreamFailureSchema } from '@/lib/cloud-agent-next/sandbox-status-stream-failure';
+import { chatStreamTicketFailureSchema } from '@/lib/cloud-agent-next/chat-stream-ticket-failure';
 import { createWorktreeChat } from '@/lib/cloud-agent-next/worktree-chat';
 import { assertSessionWorktree } from '@/lib/cloud-agent-next/worktree-review-access';
 import { createCloudAgentControlToken } from '@/lib/cloud-agent-next/request-control-token';
+import { mintWorkspaceBrowserAdmission } from '@/lib/cloud-agent-next/workspace-browser-admission';
+import { WORKSPACE_PARENT_SCOPE } from '@kilocode/worker-utils/workspace-sidebar-grant';
+import {
+  createNativeUtsSessionClient,
+  readNativeUtsSession,
+  usesNativeUtsRuntimeRead,
+} from '@/lib/cloud-agent-next/personal-session-read';
+import {
+  readPersonalUtsSession,
+  readPersonalUtsStackedWorkspaceSource,
+  usesPersonalUtsRuntimeRead,
+  usesPersonalUtsStackedWorkspaceRead,
+} from '@/lib/cloud-agent-next/personal-session-read';
+import { readScopedPendingInteractions } from '@/lib/cloud-agent-next/pending-interactions';
+import {
+  queryScopedMessageResult,
+  queryScopedPreviewOptions,
+  queryScopedSessionMessagesPage,
+} from '@/lib/cloud-agent-next/scoped-browser-read';
 import { fetchGitHubRepositoriesForUser } from '@/lib/cloud-agent/github-integration-helpers';
-import { resolveGitHubIntegrationIdForRepository } from '@/lib/cloud-agent/github-integration-resolution';
+import { resolveGitHubPrepareParams } from '@/lib/cloud-agent-next/github-prepare-params';
 import {
   getGitLabInstanceUrlForUser,
   buildGitLabCloneUrl,
@@ -99,21 +130,84 @@ import {
 } from '@/lib/r2/cloud-agent-pending-uploads';
 import * as z from 'zod';
 import { PLATFORM } from '@/lib/integrations/core/constants';
-import { signPreviewTicket, signStreamTicket } from '@/lib/cloud-agent/stream-ticket';
-import { buildPreviewOpenUrl, buildPreviewUrlTemplate } from '@/lib/cloud-agent/preview-open-url';
+import { mintTerminalTicket, type EntryTicketAuth } from '@/lib/cloud-agent/uts-entry-ticket';
+import { issuePreviewOpen, buildPreviewUrlTemplate } from '@/lib/cloud-agent/preview-open-url';
 import { verifyUserOwnsPreviewWorktree } from '@/lib/cloud-agent-next/preview-worktree-access';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { verifyUserOwnsSessionV2ByCloudAgentId } from '@/lib/cloud-agent/session-ownership';
 import { TRPCError } from '@trpc/server';
+import { normalizeGitLabInstanceUrl } from '@kilocode/worker-utils/gitlab-url';
 import { getBalanceForUser } from '@kilocode/web-shared/lib/user/balance';
-import { isMobileClient } from '@kilocode/web-shared/lib/trpc/min-version';
-import { backgroundActivityInventorySchema } from '@kilocode/session-ingest-contracts';
+import { APP_CLIENT_HEADER, isMobileClient } from '@kilocode/web-shared/lib/app-headers';
+import {
+  agentBoardSchema,
+  backgroundActivityInventorySchema,
+} from '@kilocode/session-ingest-contracts';
 import { buildCloudAgentNextEligibility } from './cloud-agent-next-eligibility';
 import {
   getWorktreeChangesOutputSchema,
   getWorktreeFileOutputSchema,
   refreshWorktreeChangesOutputSchema,
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
+import {
+  deleteWorkspaceArtifactOutputSchema,
+  getWorkspaceArtifactDownloadUrlOutputSchema,
+  listWorkspaceArtifactsOutputSchema,
+  workspaceArtifactDeleteInputSchema,
+  workspaceArtifactDownloadInputSchema,
+  workspaceArtifactSessionInputSchema,
+} from '@kilocode/worker-utils/cloud-agent-workspace-artifacts';
+import {
+  withControlPlaneReadBudget,
+  controlPlaneReadBudgetMs,
+} from '@/lib/control-plane-read-budget';
+import {
+  WORKER_CALL_REPLAY_DEADLINE_MS,
+  type WorkerCallBudget,
+} from '@/lib/cloud-agent-next/worker-call-scope';
+import { WORKER_SESSION_NOT_FOUND_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
+import { observeArtifactPathRefusal } from '@kilocode/web-shared/lib/trpc/artifact-path-refusal';
+import {
+  passiveSessionReadTrpcError,
+  sessionItemNotFoundError,
+  sessionReadNotRegisteredError,
+  sessionReadPreconditionTrpcError,
+  sessionReadTrpcError,
+} from '@/lib/session-trpc-errors';
+
+/**
+ * Retryable copy for a cloud-agent read that did not settle inside the mobile
+ * procedure budget. Fixed text: never the worker's own message.
+ */
+const SESSION_STATE_UNAVAILABLE_MESSAGE = 'Session state is temporarily unavailable. Try again.';
+const SESSION_MESSAGES_UNAVAILABLE_MESSAGE =
+  'Session messages are temporarily unavailable. Try again.';
+const WORKSPACE_ARTIFACTS_UNAVAILABLE_MESSAGE =
+  'Workspace artifacts are temporarily unavailable. Try again.';
+const WORKSPACE_ARTIFACT_NOT_FOUND_MESSAGE = 'Workspace artifact not found';
+const SESSION_NOT_FOUND_MESSAGE = WORKER_SESSION_NOT_FOUND_MESSAGE;
+const BRANCH_LISTING_UNAVAILABLE_MESSAGE = 'Repository branches took too long to load. Try again.';
+
+function messageResultUnavailable(): TRPCError {
+  return new TRPCError({
+    code: 'SERVICE_UNAVAILABLE',
+    message: 'Message result is temporarily unavailable. Try again.',
+  });
+}
+
+function sessionMessagesUnavailable(): TRPCError {
+  return new TRPCError({
+    code: 'SERVICE_UNAVAILABLE',
+    message: SESSION_MESSAGES_UNAVAILABLE_MESSAGE,
+  });
+}
+
+function previewOptionsUnavailable(): TRPCError {
+  return new TRPCError({
+    code: 'SERVICE_UNAVAILABLE',
+    message: 'Preview options are unavailable. Try again.',
+  });
+}
 
 function buildTerminalUrl(params: {
   cloudAgentSessionId: string;
@@ -128,17 +222,14 @@ function buildTerminalUrl(params: {
   return `/terminal?${search.toString()}`;
 }
 
-function createTerminalTicket(params: {
+async function createTerminalTicket(params: {
+  headers: Headers | undefined;
   userId: string;
   cloudAgentSessionId: string;
   ptyId: string;
+  auth?: EntryTicketAuth;
 }) {
-  const signed = signStreamTicket({
-    purpose: 'terminal',
-    userId: params.userId,
-    cloudAgentSessionId: params.cloudAgentSessionId,
-    ptyId: params.ptyId,
-  });
+  const signed = await mintTerminalTicket(params);
 
   return {
     wsUrl: buildTerminalUrl({
@@ -155,7 +246,7 @@ async function assertUserOwnsSession(
   userId: string,
   cloudAgentSessionId: string,
   expectedWorktreeId?: string
-): Promise<void> {
+): Promise<{ kiloSessionId: string }> {
   const sessionOwnership = await verifyUserOwnsSessionV2ByCloudAgentId(
     db,
     userId,
@@ -175,7 +266,60 @@ async function assertUserOwnsSession(
       expectedWorktreeId,
     });
   }
+  return sessionOwnership;
 }
+
+type SessionAuthorizationContext = {
+  user: Parameters<typeof createCloudAgentControlToken>[0];
+  headersList?: Headers;
+};
+
+/**
+ * Session ownership and the request's control token are independent reads, so
+ * they overlap. Callers must still await this before constructing a Worker
+ * client or issuing any Worker RPC.
+ */
+async function authorizeSessionWithControlToken(
+  ctx: SessionAuthorizationContext,
+  cloudAgentSessionId: string,
+  expectedWorktreeId?: string
+): Promise<{ kiloSessionId: string; authToken: string }> {
+  const [ownership, authToken] = await Promise.all([
+    assertUserOwnsSession(ctx.user.id, cloudAgentSessionId, expectedWorktreeId),
+    createCloudAgentControlToken(ctx.user, ctx.headersList),
+  ]);
+  return { ...ownership, authToken };
+}
+
+/**
+ * Personal runtime controls take the UTS path with a session-scoped grant, so
+ * only callers on the legacy path may mint the request's control token here.
+ */
+async function authorizePersonalRuntimeControl(
+  ctx: SessionAuthorizationContext & Parameters<typeof usesLegacyPersonalRuntimeControl>[0],
+  sessionId: string
+): Promise<string | undefined> {
+  if (!usesLegacyPersonalRuntimeControl(ctx)) {
+    await assertUserOwnsSession(ctx.user.id, sessionId);
+    return undefined;
+  }
+  return (await authorizeSessionWithControlToken(ctx, sessionId)).authToken;
+}
+
+/**
+ * Personal procedures refuse organization-scoped credentials before any input
+ * parse or side effect.
+ */
+const personalProcedure = baseProcedure.use(async ({ ctx, next }) => {
+  assertSignedOrganizationScope(ctx, undefined);
+  return next();
+});
+
+/** Counts a path refusal from the raw request, then lets the input parse refuse it. */
+const artifactProcedure = personalProcedure.use(async ({ getRawInput, next }) => {
+  observeArtifactPathRefusal(await getRawInput());
+  return next();
+});
 
 /**
  * Cloud Agent Next Router (Personal Context)
@@ -190,7 +334,7 @@ async function assertUserOwnsSession(
  * the WebSocket connection.
  */
 export const cloudAgentNextRouter = createTRPCRouter({
-  getSandboxSelectionOptions: baseProcedure
+  getSandboxSelectionOptions: personalProcedure
     .input(
       z.object({
         devcontainer: z.boolean().optional(),
@@ -214,20 +358,52 @@ export const cloudAgentNextRouter = createTRPCRouter({
    * The session is in "prepared" state and can be initiated via
    * initiateFromPreparedSession.
    */
-  prepareSession: baseProcedure
+  prepareSession: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
     .input(personalPrepareSessionNextSchema)
     .output(basePrepareSessionNextOutputSchema)
-    .mutation(async ({ ctx, input }) => {
+    .mutation(async ({ ctx, input, signal }) => {
+      // The mobile control plane gives the whole create 15 s from ingress. A
+      // keyed create may replay one connect inside that window; a browser
+      // caller has no such deadline, so only the replay is cut at it.
+      const ingressAt = Date.now();
+      const elapsedMs =
+        ctx.controlPlaneStartedAt === undefined ? 0 : performance.now() - ctx.controlPlaneStartedAt;
+      const replaySafe =
+        input.autoInitiate === true &&
+        typeof input.operationKey === 'string' &&
+        input.operationKey.length > 0;
+      const workerBudget: WorkerCallBudget | undefined = replaySafe
+        ? {
+            signal,
+            ...(ctx.controlPlaneStartedAt === undefined
+              ? { replayDeadlineAt: ingressAt + WORKER_CALL_REPLAY_DEADLINE_MS }
+              : {
+                  deadlineAt: ingressAt + Math.max(0, WORKER_CALL_REPLAY_DEADLINE_MS - elapsedMs),
+                }),
+          }
+        : undefined;
       const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
       const eligibility = await computeCloudAgentNextBalanceCheckEligibility({
         fromDb: db,
         user: ctx.user,
         modelId: input.model,
       });
-      const client = createCloudAgentNextClientForModel(authToken, eligibility);
+      const sidebarParentAdmission =
+        ctx.scopedUtsBrowserSession === true &&
+        !ctx.cloudAgentAuthority &&
+        !ctx.headersList?.has('authorization')
+          ? await mintWorkspaceBrowserAdmission(ctx, WORKSPACE_PARENT_SCOPE)
+          : undefined;
+      const client = createCloudAgentNextClientForModel(authToken, {
+        ...eligibility,
+        ...(ctx.cloudAgentAuthority && { delegatedAuthority: true }),
+        ...(sidebarParentAdmission === undefined ? {} : { sidebarParentAdmission }),
+      });
 
       const {
         gitlabProject,
+        expectedGitLabInstanceUrl,
         githubRepo,
         githubIntegrationId,
         publicRepoUrl,
@@ -242,7 +418,9 @@ export const cloudAgentNextRouter = createTRPCRouter({
           ? undefined
           : await resolveStackedWorkspaceSource({
               db,
-              client,
+              client: ctx.cloudAgentAuthority
+                ? { getSession: id => client.getSession(id, undefined, stackOnWorktreeId) }
+                : client,
               userId: ctx.user.id,
               worktreeId: stackOnWorktreeId,
             });
@@ -298,6 +476,15 @@ export const cloudAgentNextRouter = createTRPCRouter({
         }
       } else if (gitlabProject) {
         const instanceUrl = await getGitLabInstanceUrlForUser(ctx.user.id);
+        if (
+          expectedGitLabInstanceUrl &&
+          expectedGitLabInstanceUrl !== normalizeGitLabInstanceUrl(instanceUrl)
+        ) {
+          throw new TRPCError({
+            code: 'PRECONDITION_FAILED',
+            message: 'The connected GitLab instance does not match the source repository.',
+          });
+        }
         const gitUrl = buildGitLabCloneUrl(gitlabProject, instanceUrl);
         gitParams = { gitUrl, platform: PLATFORM.GITLAB };
         repository = {
@@ -315,30 +502,19 @@ export const cloudAgentNextRouter = createTRPCRouter({
         gitParams = { gitUrl: publicRepoUrl };
         repository = { platform: 'git', fullName: publicRepoUrl, canonicalUrl: publicRepoUrl };
       } else {
-        // The runtime's repository preflight runs only when the request names
-        // the integration that owns the repository, so resolve it for the
-        // caller here. An explicitly supplied id wins, and an unresolvable
-        // repository stays unqualified (the previous behaviour) rather than
-        // refusing a request the runtime can still serve.
-        const resolvedIntegrationId =
-          githubIntegrationId ??
-          (githubRepo === undefined
-            ? null
-            : await resolveGitHubIntegrationIdForRepository(
-                { type: 'user', id: ctx.user.id },
-                githubRepo
-              ));
-        gitParams = {
+        gitParams = await resolveGitHubPrepareParams({
+          userId: ctx.user.id,
           githubRepo,
-          githubIntegrationId: resolvedIntegrationId ?? undefined,
-          platform: PLATFORM.GITHUB,
-        };
+          ...(githubIntegrationId === undefined ? {} : { githubIntegrationId }),
+        });
         if (githubRepo) {
           repository = {
             platform: 'github',
             fullName: githubRepo,
             canonicalUrl: `https://github.com/${githubRepo}`,
-            ...(resolvedIntegrationId ? { githubIntegrationId: resolvedIntegrationId } : {}),
+            ...(gitParams.githubIntegrationId
+              ? { githubIntegrationId: gitParams.githubIntegrationId }
+              : {}),
           };
         }
       }
@@ -368,15 +544,20 @@ export const cloudAgentNextRouter = createTRPCRouter({
       }
 
       try {
-        return await client.prepareSession({
-          ...restInput,
-          ...gitParams,
-          ...stackedFields,
-          attachments,
-          createdOnPlatform: 'cloud-agent-web',
-          githubAccessPurpose: 'agent',
-          clientProvenance: isMobileClient(ctx.headersList) ? 'mobile' : 'browser',
-        });
+        return await client.prepareSession(
+          {
+            ...restInput,
+            ...gitParams,
+            ...stackedFields,
+            attachments,
+            createdOnPlatform: 'cloud-agent-web',
+            githubAccessPurpose: 'agent',
+            clientProvenance: isMobileClient(ctx.headersList?.get(APP_CLIENT_HEADER))
+              ? 'mobile'
+              : 'browser',
+          },
+          workerBudget
+        );
       } catch (error) {
         // Both dispatch paths route a worker's answer through the same helper,
         // which acts only on a definite refusal and only for the rows this
@@ -391,7 +572,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
       }
     }),
 
-  createWorktreeChat: baseProcedure
+  createWorktreeChat: personalProcedure
     .input(baseCreateWorktreeChatNextSchema)
     .output(baseCreateWorktreeChatNextOutputSchema)
     .mutation(({ ctx, input }) =>
@@ -399,8 +580,14 @@ export const cloudAgentNextRouter = createTRPCRouter({
         user: ctx.user,
         headersList: ctx.headersList,
         sourceKiloSessionId: input.sourceKiloSessionId,
+        cloudAgentSessionId: input.cloudAgentSessionId,
         operationKey: input.operationKey,
         kiloSessionId: input.kiloSessionId,
+        browser: {
+          scopedUtsBrowserSession: ctx.scopedUtsBrowserSession,
+          webSessionId: ctx.webSessionId,
+          utsBrowserSession: ctx.utsBrowserSession,
+        },
       })
     ),
 
@@ -410,12 +597,12 @@ export const cloudAgentNextRouter = createTRPCRouter({
    * Returns immediately with execution info and WebSocket URL for streaming.
    * The client connects to the streamUrl separately to receive events.
    */
-  initiateFromPreparedSession: baseProcedure
+  initiateFromPreparedSession: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
     .input(baseInitiateFromPreparedSessionNextSchema)
     .output(baseInitiateSessionNextOutputSchema)
     .mutation(async ({ ctx, input }) => {
-      await assertUserOwnsSession(ctx.user.id, input.cloudAgentSessionId);
-      const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
+      const { authToken } = await authorizeSessionWithControlToken(ctx, input.cloudAgentSessionId);
       const client = createCloudAgentNextClient(authToken);
 
       // No token fetch needed: prepare and initiate happen back-to-back,
@@ -434,7 +621,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
    * List the sessions directly created by the current workspace-scoped parent.
    * Requires the delegated parent authority; the Worker re-validates lineage.
    */
-  listChildSessions: baseProcedure
+  listChildSessions: personalProcedure
     .input(baseListChildSessionsNextSchema)
     .output(baseListChildSessionsNextOutputSchema)
     .query(async ({ ctx, input }) => {
@@ -454,14 +641,33 @@ export const cloudAgentNextRouter = createTRPCRouter({
    * Returns immediately with execution info and WebSocket URL for streaming.
    * The client connects to the streamUrl separately to receive events.
    */
-  sendMessage: baseProcedure
+  sendMessage: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
     .input(baseSendMessageNextSchema)
     .output(baseInitiateSessionNextOutputSchema)
     .mutation(async ({ ctx, input }) => {
-      await assertUserOwnsSession(ctx.user.id, input.cloudAgentSessionId, input.expectedWorktreeId);
-      const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
-      let modelId = input.payload.model;
-      if (modelId === undefined) {
+      const explicitModel = input.payload.model;
+      let authToken: string;
+      let eligibility: { isFree: boolean; hasUserByokAvailable: boolean };
+      if (explicitModel) {
+        const [, token, computed] = await Promise.all([
+          assertUserOwnsSession(ctx.user.id, input.cloudAgentSessionId, input.expectedWorktreeId),
+          createCloudAgentControlToken(ctx.user, ctx.headersList),
+          computeCloudAgentNextBalanceCheckEligibility({
+            fromDb: db,
+            user: ctx.user,
+            modelId: explicitModel,
+          }),
+        ]);
+        authToken = token;
+        eligibility = computed;
+      } else {
+        const [, token] = await Promise.all([
+          assertUserOwnsSession(ctx.user.id, input.cloudAgentSessionId, input.expectedWorktreeId),
+          createCloudAgentControlToken(ctx.user, ctx.headersList),
+        ]);
+        authToken = token;
+        let modelId: string | undefined;
         try {
           modelId = (
             await createCloudAgentNextClient(authToken).getSession(input.cloudAgentSessionId)
@@ -470,17 +676,18 @@ export const cloudAgentNextRouter = createTRPCRouter({
           // A failed fallback read must not bypass balance checks.
           modelId = undefined;
         }
-      }
-      const client = createCloudAgentNextClientForModel(
-        authToken,
-        modelId
+        eligibility = modelId
           ? await computeCloudAgentNextBalanceCheckEligibility({
               fromDb: db,
               user: ctx.user,
               modelId,
             })
-          : { isFree: false, hasUserByokAvailable: false }
-      );
+          : { isFree: false, hasUserByokAvailable: false };
+      }
+      const client = createCloudAgentNextClientForModel(authToken, {
+        ...eligibility,
+        ...(ctx.cloudAgentAuthority && { delegatedAuthority: true }),
+      });
 
       // Tokens are refreshed inside cloud-agent-next (GitHub App installation
       // for GitHub, GIT_TOKEN_SERVICE for managed GitLab).
@@ -525,62 +732,76 @@ export const cloudAgentNextRouter = createTRPCRouter({
    * for delegated Cloud Agent authority, where the Worker re-checks direct-child
    * lineage. Ownership checks stay mandatory for both paths.
    */
-  getMessageResult: baseProcedure
+  getMessageResult: personalProcedure
     .input(baseGetMessageResultNextSchema)
     .output(baseGetMessageResultNextOutputSchema.nullable())
-    .query(async ({ ctx, input }) => {
+    .query(async ({ ctx, input, signal }) => {
       if (ctx.cloudAgentAuthority === undefined && input.expectedWorktreeId === undefined) {
         throw new TRPCError({
           code: 'BAD_REQUEST',
           message: 'expectedWorktreeId is required',
         });
       }
-      await assertUserOwnsSession(ctx.user.id, input.cloudAgentSessionId, input.expectedWorktreeId);
-      const client = createCloudAgentNextClient(
-        await createCloudAgentControlToken(ctx.user, ctx.headersList)
-      );
-      return await client.getMessageResult({
+      const read = {
         cloudAgentSessionId: input.cloudAgentSessionId,
         messageId: input.messageId,
-      });
+      };
+      if (ctx.scopedUtsBrowserSession === true && ctx.cloudAgentAuthority === undefined) {
+        await assertUserOwnsSession(
+          ctx.user.id,
+          input.cloudAgentSessionId,
+          input.expectedWorktreeId
+        );
+        return await queryScopedMessageResult(ctx, read, messageResultUnavailable, signal);
+      }
+      const { authToken } = await authorizeSessionWithControlToken(
+        ctx,
+        input.cloudAgentSessionId,
+        input.expectedWorktreeId
+      );
+      return await createCloudAgentNextClient(authToken).getMessageResult(read);
     }),
 
-  getWorktreeChanges: baseProcedure
+  getWorktreeChanges: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .input(baseWorktreeChangesNextSchema)
     .output(getWorktreeChangesOutputSchema)
     .query(async ({ ctx, input }) => {
-      await assertUserOwnsSession(ctx.user.id, input.cloudAgentSessionId);
-      const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
+      const { authToken } = await authorizeSessionWithControlToken(ctx, input.cloudAgentSessionId);
       const client = createCloudAgentNextClient(authToken);
       return await client.getWorktreeChanges(input.cloudAgentSessionId);
     }),
 
-  refreshWorktreeChanges: baseProcedure
+  refreshWorktreeChanges: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
     .input(baseWorktreeChangesNextSchema)
     .output(refreshWorktreeChangesOutputSchema)
     .mutation(async ({ ctx, input }) => {
-      await assertUserOwnsSession(ctx.user.id, input.cloudAgentSessionId);
-      const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
+      const { authToken } = await authorizeSessionWithControlToken(ctx, input.cloudAgentSessionId);
       const client = createCloudAgentNextClient(authToken);
       return await client.refreshWorktreeChanges(input.cloudAgentSessionId);
     }),
 
-  getWorktreeFile: baseProcedure
+  getWorktreeFile: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .input(baseWorktreeFileNextSchema)
     .output(getWorktreeFileOutputSchema)
     .query(async ({ ctx, input }) => {
-      await assertUserOwnsSession(ctx.user.id, input.cloudAgentSessionId);
-      const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
+      const { authToken } = await authorizeSessionWithControlToken(ctx, input.cloudAgentSessionId);
       const client = createCloudAgentNextClient(authToken);
       return await client.getWorktreeFile(input);
     }),
 
-  getStackedWorkspaceSource: baseProcedure
+  getStackedWorkspaceSource: personalProcedure
     .input(baseGetStackedWorkspaceSourceNextSchema)
     .output(baseStackedWorkspaceSourceNextOutputSchema)
     .query(async ({ ctx, input }) => {
-      const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
-      const client = createCloudAgentNextClient(authToken);
+      const client =
+        usesPersonalUtsStackedWorkspaceRead(ctx) && ctx.cloudAgentAuthority === undefined
+          ? { getSession: (id: string) => readPersonalUtsStackedWorkspaceSource(ctx, id) }
+          : createCloudAgentNextClient(
+              await createCloudAgentControlToken(ctx.user, ctx.headersList)
+            );
       const parent = await resolveStackedWorkspaceSource({
         db,
         client,
@@ -590,7 +811,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
       return parent.source;
     }),
 
-  syncWorktreeBranch: baseProcedure
+  syncWorktreeBranch: personalProcedure
     .input(baseSyncWorktreeBranchNextSchema)
     .output(baseSyncWorktreeBranchNextOutputSchema)
     .mutation(async ({ ctx, input }) => {
@@ -602,10 +823,11 @@ export const cloudAgentNextRouter = createTRPCRouter({
         userId: ctx.user.id,
         cloudAgentSessionId: input.cloudAgentSessionId,
         operation: 'sync',
+        scoped: Boolean(ctx.cloudAgentAuthority),
       });
     }),
 
-  restackWorktreeBranch: baseProcedure
+  restackWorktreeBranch: personalProcedure
     .input(baseRestackWorktreeBranchNextSchema)
     .output(baseRestackWorktreeBranchNextOutputSchema)
     .mutation(async ({ ctx, input }) => {
@@ -617,23 +839,124 @@ export const cloudAgentNextRouter = createTRPCRouter({
         userId: ctx.user.id,
         cloudAgentSessionId: input.cloudAgentSessionId,
         operation: 'restack',
+        scoped: Boolean(ctx.cloudAgentAuthority),
       });
     }),
 
-  createTerminal: baseProcedure
+  listWorkspaceArtifacts: personalProcedure
+    .input(workspaceArtifactSessionInputSchema)
+    .output(listWorkspaceArtifactsOutputSchema)
+    .query(async ({ ctx, input }) => {
+      const { authToken } = await authorizeSessionWithControlToken(ctx, input.cloudAgentSessionId);
+      const client = createCloudAgentNextClient(authToken);
+      const readStartedAt = performance.now();
+      try {
+        return await client.listWorkspaceArtifacts(input.cloudAgentSessionId);
+      } catch (error) {
+        throw (
+          sessionReadNotRegisteredError(error, WORKSPACE_ARTIFACTS_UNAVAILABLE_MESSAGE, {
+            path: ctx.trpcPath,
+            startedAt: readStartedAt,
+          }) ??
+          sessionReadTrpcError(
+            error,
+            {
+              notFound: SESSION_NOT_FOUND_MESSAGE,
+              unavailable: WORKSPACE_ARTIFACTS_UNAVAILABLE_MESSAGE,
+            },
+            { path: ctx.trpcPath, startedAt: readStartedAt }
+          ) ??
+          error
+        );
+      }
+    }),
+
+  getWorkspaceArtifactDownloadUrl: artifactProcedure
+    .input(workspaceArtifactDownloadInputSchema)
+    .output(getWorkspaceArtifactDownloadUrlOutputSchema)
+    .query(async ({ ctx, input }) => {
+      const { authToken } = await authorizeSessionWithControlToken(ctx, input.cloudAgentSessionId);
+      const client = createCloudAgentNextClient(authToken);
+      const readStartedAt = performance.now();
+      try {
+        return await client.getWorkspaceArtifactDownloadUrl(
+          input.cloudAgentSessionId,
+          input.relativePath
+        );
+      } catch (error) {
+        const record = { path: ctx.trpcPath, startedAt: readStartedAt };
+        // A NOT_FOUND here is the Worker's session-absence answer for a session
+        // that is still registering, or a permanent refusal such as a missing
+        // artifact or a retired workspace. Only the session state is retryable;
+        // the others keep the Worker's own message with a 404.
+        throw (
+          sessionReadNotRegisteredError(error, WORKSPACE_ARTIFACTS_UNAVAILABLE_MESSAGE, record, {
+            workerMessage: WORKER_SESSION_NOT_FOUND_MESSAGE,
+          }) ??
+          sessionItemNotFoundError(error) ??
+          sessionReadTrpcError(
+            error,
+            {
+              notFound: WORKSPACE_ARTIFACT_NOT_FOUND_MESSAGE,
+              unavailable: WORKSPACE_ARTIFACTS_UNAVAILABLE_MESSAGE,
+            },
+            record
+          ) ??
+          error
+        );
+      }
+    }),
+
+  deleteWorkspaceArtifact: artifactProcedure
+    .input(workspaceArtifactDeleteInputSchema)
+    .output(deleteWorkspaceArtifactOutputSchema)
+    .mutation(async ({ ctx, input }) => {
+      const { authToken } = await authorizeSessionWithControlToken(ctx, input.cloudAgentSessionId);
+      const client = createCloudAgentNextClient(authToken);
+      return await client.deleteWorkspaceArtifact(input);
+    }),
+
+  reportTerminalClientFailure: personalProcedure
+    .input(terminalClientFailureSchema)
+    .mutation(({ input }) => {
+      console.warn('cloud_agent_terminal_client_failure', { code: input.code });
+    }),
+
+  reportSandboxStatusStreamFailure: personalProcedure
+    .input(sandboxStatusStreamFailureSchema)
+    .mutation(({ input }) => {
+      console.warn('cloud_agent_sandbox_status_stream_failure', { code: input.code });
+    }),
+
+  reportChatStreamTicketFailure: personalProcedure
+    .input(chatStreamTicketFailureSchema)
+    .mutation(({ input }) => {
+      console.warn('cloud_agent_chat_stream_ticket_failure', { code: input.code });
+    }),
+
+  createTerminal: personalProcedure
     .input(baseCreateTerminalNextSchema)
     .output(baseCreateTerminalNextOutputSchema)
     .mutation(async ({ ctx, input }) => {
-      await assertUserOwnsSession(ctx.user.id, input.cloudAgentSessionId);
+      const { authToken } = await authorizeSessionWithControlToken(ctx, input.cloudAgentSessionId);
 
       try {
-        const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
         const client = createCloudAgentNextClient(authToken);
         const result = await client.createTerminal(input);
-        const terminalTicket = createTerminalTicket({
+        // The ticket names the PTY, so it is minted after the create. A PTY nobody can open is
+        // closed before the error returns, so it does not keep the sandbox busy and a retry
+        // does not leave a second shell running.
+        const terminalTicket = await createTerminalTicket({
+          headers: ctx.headersList,
           userId: ctx.user.id,
           cloudAgentSessionId: input.cloudAgentSessionId,
           ptyId: result.pty.id,
+          auth: ctx,
+        }).catch(async (error: unknown) => {
+          await client
+            .closeTerminal({ cloudAgentSessionId: input.cloudAgentSessionId, ptyId: result.pty.id })
+            .catch(() => undefined);
+          throw error;
         });
 
         return {
@@ -646,7 +969,8 @@ export const cloudAgentNextRouter = createTRPCRouter({
       }
     }),
 
-  createPreview: baseProcedure
+  createPreview: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
     .input(baseCreatePreviewNextSchema)
     .output(baseCreatePreviewNextOutputSchema)
     .mutation(async ({ ctx, input }) => {
@@ -671,12 +995,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
         await assertUserOwnsSession(ctx.user.id, target.cloudAgentSessionId);
       }
 
-      const { ticket, expiresAt } = signPreviewTicket({
-        userId: ctx.user.id,
-        port: input.port,
-        ...target,
-      });
-      return { url: buildPreviewOpenUrl(ticket, input.path), expiresAt };
+      return issuePreviewOpen({ userId: ctx.user.id, port: input.port, ...target }, input.path);
     }),
 
   /**
@@ -687,11 +1006,50 @@ export const cloudAgentNextRouter = createTRPCRouter({
   getPreviewOptions: baseProcedure
     .input(basePreviewOptionsNextSchema)
     .output(basePreviewOptionsNextOutputSchema)
-    .query(async ({ ctx, input }) => {
+    .query(async ({ ctx, input, signal }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
       const target = previewTargetFromInput(input);
       if (target === null) return { enabled: false };
-      const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
-      const options = await createCloudAgentNextClient(authToken)
+      if (
+        input.organizationId === undefined &&
+        ctx.scopedUtsBrowserSession === true &&
+        ctx.cloudAgentAuthority === undefined
+      ) {
+        try {
+          const options = await queryScopedPreviewOptions(
+            ctx,
+            target,
+            previewOptionsUnavailable,
+            signal
+          );
+          if (!options.enabled) return { enabled: false };
+          return { enabled: true, urlTemplate: buildPreviewUrlTemplate(options.hostTemplate) };
+        } catch (error) {
+          // The browser session is stale or the session is not this user's: that refusal is
+          // terminal for the target, and hiding preview is the same answer the legacy path gives.
+          // A transient UTS or Worker failure must surface so the query retries after recovery,
+          // and a scoped refusal never retries with the legacy control token.
+          if (
+            error instanceof TRPCError &&
+            (error.code === 'UNAUTHORIZED' || error.code === 'FORBIDDEN')
+          ) {
+            return { enabled: false };
+          }
+          console.warn('[cloud-agent-next.getPreviewOptions] Scoped read failed:', {
+            error: error instanceof Error ? error.message : String(error),
+          });
+          throw error instanceof TRPCError
+            ? error
+            : new TRPCError({
+                code: 'SERVICE_UNAVAILABLE',
+                message: 'Preview options are temporarily unavailable. Try again.',
+                cause: error,
+              });
+        }
+      }
+      const options = await createCloudAgentNextClient(
+        await createCloudAgentControlToken(ctx.user, ctx.headersList)
+      )
         .getPreviewOptions({
           ...target,
           organizationId: input.organizationId,
@@ -711,13 +1069,15 @@ export const cloudAgentNextRouter = createTRPCRouter({
    * cached availability gate above, this read is on demand and its failures
    * propagate: a failed scan must not look like "no services".
    */
-  listPreviewServices: baseProcedure
+  listPreviewServices: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .input(baseListPreviewServicesNextSchema)
     .output(baseListPreviewServicesNextOutputSchema)
     .query(async ({ ctx, input }) => {
       const target = previewTargetFromInput(input);
       if (target === null)
         throw new TRPCError({ code: 'BAD_REQUEST', message: 'Missing preview target' });
+      let authToken: string | undefined;
       if (target.worktreeId !== undefined) {
         const ownsWorktree = await verifyUserOwnsPreviewWorktree(
           db,
@@ -731,33 +1091,35 @@ export const cloudAgentNextRouter = createTRPCRouter({
           });
         }
       } else if (target.cloudAgentSessionId !== undefined) {
-        await assertUserOwnsSession(ctx.user.id, target.cloudAgentSessionId);
+        authToken = (await authorizeSessionWithControlToken(ctx, target.cloudAgentSessionId))
+          .authToken;
       }
-      const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
-      return await createCloudAgentNextClient(authToken).listPreviewServices(target);
+      const token = authToken ?? (await createCloudAgentControlToken(ctx.user, ctx.headersList));
+      return await createCloudAgentNextClient(token).listPreviewServices(target);
     }),
 
-  refreshTerminalTicket: baseProcedure
+  refreshTerminalTicket: personalProcedure
     .input(baseRefreshTerminalTicketNextSchema)
     .output(baseRefreshTerminalTicketNextOutputSchema)
     .mutation(async ({ ctx, input }) => {
       await assertUserOwnsSession(ctx.user.id, input.cloudAgentSessionId);
 
-      return createTerminalTicket({
+      return await createTerminalTicket({
+        headers: ctx.headersList,
         userId: ctx.user.id,
         cloudAgentSessionId: input.cloudAgentSessionId,
         ptyId: input.ptyId,
+        auth: ctx,
       });
     }),
 
-  resizeTerminal: baseProcedure
+  resizeTerminal: personalProcedure
     .input(baseResizeTerminalNextSchema)
     .output(baseResizeTerminalNextOutputSchema)
     .mutation(async ({ ctx, input }) => {
-      await assertUserOwnsSession(ctx.user.id, input.cloudAgentSessionId);
+      const { authToken } = await authorizeSessionWithControlToken(ctx, input.cloudAgentSessionId);
 
       try {
-        const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
         const client = createCloudAgentNextClient(authToken);
         return await client.resizeTerminal(input);
       } catch (error) {
@@ -765,14 +1127,13 @@ export const cloudAgentNextRouter = createTRPCRouter({
       }
     }),
 
-  closeTerminal: baseProcedure
+  closeTerminal: personalProcedure
     .input(baseCloseTerminalNextSchema)
     .output(baseCloseTerminalNextOutputSchema)
     .mutation(async ({ ctx, input }) => {
-      await assertUserOwnsSession(ctx.user.id, input.cloudAgentSessionId);
+      const { authToken } = await authorizeSessionWithControlToken(ctx, input.cloudAgentSessionId);
 
       try {
-        const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
         const client = createCloudAgentNextClient(authToken);
         return await client.closeTerminal(input);
       } catch (error) {
@@ -783,7 +1144,8 @@ export const cloudAgentNextRouter = createTRPCRouter({
   /**
    * Generate a presigned URL for uploading a canonical Cloud Agent attachment.
    */
-  getAttachmentUploadUrl: baseProcedure
+  getAttachmentUploadUrl: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
     .input(cloudAgentGetAttachmentUploadUrlSchema)
     .mutation(async ({ ctx, input }) => {
       return generateCloudAgentAttachmentUploadUrl({
@@ -801,7 +1163,8 @@ export const cloudAgentNextRouter = createTRPCRouter({
    * Personal scope only: the key prefix is derived from the caller (author).
    * No org mirror — remote CLI sessions are personal.
    */
-  getAttachmentDownloadUrl: baseProcedure
+  getAttachmentDownloadUrl: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
     .input(cloudAgentGetAttachmentDownloadUrlSchema)
     .mutation(async ({ ctx, input }) => {
       return generateCloudAgentAttachmentDownloadUrl({
@@ -816,7 +1179,8 @@ export const cloudAgentNextRouter = createTRPCRouter({
    * consuming the per-message quota before the 24-hour reaper would have
    * cleared them. Scoped to the caller's own pending rows only.
    */
-  releasePendingUploads: baseProcedure
+  releasePendingUploads: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
     .input(cloudAgentReleasePendingUploadsSchema)
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
@@ -827,7 +1191,8 @@ export const cloudAgentNextRouter = createTRPCRouter({
   /**
    * Interrupt a running session by killing all associated processes.
    */
-  interruptSession: baseProcedure
+  interruptSession: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
     .input(baseInterruptSessionNextSchema)
     .output(
       z.object({
@@ -837,11 +1202,18 @@ export const cloudAgentNextRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      await assertUserOwnsSession(ctx.user.id, input.sessionId);
-      const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
-      const client = createCloudAgentNextClient(authToken);
-
-      return await client.interruptSession(input.sessionId);
+      const authToken = await authorizePersonalRuntimeControl(ctx, input.sessionId);
+      return controlPersonalRuntime(
+        ctx,
+        'interruptSession',
+        input,
+        z.object({ success: z.boolean(), message: z.string(), processesFound: z.boolean() }),
+        async () => {
+          const token =
+            authToken ?? (await createCloudAgentControlToken(ctx.user, ctx.headersList));
+          return createCloudAgentNextClient(token).interruptSession(input.sessionId);
+        }
+      ).catch(rethrowCloudAgentInterruptError);
     }),
 
   /**
@@ -849,16 +1221,57 @@ export const cloudAgentNextRouter = createTRPCRouter({
    * workspace has none. A non-null value is what makes "Start fresh" available
    * on the failure state of a workspace snapshot start.
    */
-  getWorkspaceSnapshotRecovery: baseProcedure
+  getWakeup: personalProcedure
+    .input(z.object({ sessionId: z.string().min(1) }).strict())
+    .query(async ({ ctx, input, signal }) => {
+      const ingressAt = Date.now();
+      const { authToken } = await authorizeSessionWithControlToken(ctx, input.sessionId);
+      const client = createCloudAgentNextClient(authToken);
+      const readBudgetMs = controlPlaneReadBudgetMs(ctx);
+      const readStartedAt = performance.now();
+      try {
+        return await withControlPlaneReadBudget({
+          clock: ctx,
+          message: SESSION_STATE_UNAVAILABLE_MESSAGE,
+          read: () =>
+            client.getWakeup(input.sessionId, {
+              signal,
+              ...(readBudgetMs === null
+                ? { replayDeadlineAt: ingressAt + WORKER_CALL_REPLAY_DEADLINE_MS }
+                : { deadlineAt: Date.now() + readBudgetMs }),
+            }),
+        });
+      } catch (error) {
+        const messages = {
+          notFound: SESSION_NOT_FOUND_MESSAGE,
+          unavailable: SESSION_STATE_UNAVAILABLE_MESSAGE,
+        };
+        const record = { path: ctx.trpcPath, startedAt: readStartedAt };
+        throw (
+          sessionReadTrpcError(error, messages, record) ??
+          sessionReadPreconditionTrpcError(error, messages.unavailable, record) ??
+          error
+        );
+      }
+    }),
+
+  cancelWakeup: personalProcedure
+    .input(z.object({ sessionId: z.string().min(1), id: z.string().min(1).max(128) }).strict())
+    .mutation(async ({ ctx, input }) => {
+      const { authToken } = await authorizeSessionWithControlToken(ctx, input.sessionId);
+      const client = createCloudAgentNextClient(authToken);
+      return client.cancelWakeup(input.sessionId, input.id);
+    }),
+
+  getWorkspaceSnapshotRecovery: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .input(z.object({ sessionId: z.string().min(1) }).strict())
     .output(
       z.union([z.object({ capturedAt: z.number().int().nonnegative().nullable() }), z.null()])
     )
     .query(async ({ ctx, input }) => {
-      await assertUserOwnsSession(ctx.user.id, input.sessionId);
-      const client = createCloudAgentNextClient(
-        await createCloudAgentControlToken(ctx.user, ctx.headersList)
-      );
+      const { authToken } = await authorizeSessionWithControlToken(ctx, input.sessionId);
+      const client = createCloudAgentNextClient(authToken);
       return await client.getWorkspaceSnapshotRecovery(input.sessionId);
     }),
 
@@ -867,14 +1280,13 @@ export const cloudAgentNextRouter = createTRPCRouter({
    * environment snapshot or the base image. Only an explicit user action may
    * discard the workspace changes made since the snapshot was captured.
    */
-  removeWorkspaceSnapshot: baseProcedure
+  removeWorkspaceSnapshot: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
     .input(z.object({ sessionId: z.string().min(1) }).strict())
     .output(z.object({ success: z.literal(true) }))
     .mutation(async ({ ctx, input }) => {
-      await assertUserOwnsSession(ctx.user.id, input.sessionId);
-      const client = createCloudAgentNextClient(
-        await createCloudAgentControlToken(ctx.user, ctx.headersList)
-      );
+      const { authToken } = await authorizeSessionWithControlToken(ctx, input.sessionId);
+      const client = createCloudAgentNextClient(authToken);
       return await client.removeWorkspaceSnapshot(input.sessionId);
     }),
 
@@ -883,132 +1295,353 @@ export const cloudAgentNextRouter = createTRPCRouter({
    * active run; a missing id or the accepted current message returns
    * `{ dropped: false }`.
    */
-  cancelQueuedMessage: baseProcedure
+  cancelQueuedMessage: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
     .input(baseCancelQueuedMessageNextSchema)
     .output(z.object({ dropped: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      await assertUserOwnsSession(ctx.user.id, input.sessionId);
-      const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
-      const client = createCloudAgentNextClient(authToken);
-
-      return await client.cancelQueuedMessage(input.sessionId, input.messageId);
+      const authToken = await authorizePersonalRuntimeControl(ctx, input.sessionId);
+      return controlPersonalRuntime(
+        ctx,
+        'cancelQueuedMessage',
+        input,
+        z.object({ dropped: z.boolean() }),
+        async () => {
+          const token =
+            authToken ?? (await createCloudAgentControlToken(ctx.user, ctx.headersList));
+          return createCloudAgentNextClient(token).cancelQueuedMessage(
+            input.sessionId,
+            input.messageId
+          );
+        }
+      );
     }),
 
-  answerQuestion: baseProcedure
+  answerQuestion: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
     .input(baseAnswerQuestionNextSchema)
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      await assertUserOwnsSession(ctx.user.id, input.sessionId);
-      const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
-      const client = createCloudAgentNextClient(authToken);
-      return await client.answerQuestion(input);
+      const authToken = await authorizePersonalRuntimeControl(ctx, input.sessionId);
+      try {
+        return await controlPersonalRuntime(
+          ctx,
+          'answerQuestion',
+          input,
+          z.object({ success: z.boolean() }),
+          async () => {
+            const token =
+              authToken ?? (await createCloudAgentControlToken(ctx.user, ctx.headersList));
+            return createCloudAgentNextClient(token).answerQuestion(input);
+          }
+        );
+      } catch (error) {
+        rethrowCloudAgentError(error);
+      }
     }),
 
-  rejectQuestion: baseProcedure
+  rejectQuestion: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
     .input(baseRejectQuestionNextSchema)
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      await assertUserOwnsSession(ctx.user.id, input.sessionId);
-      const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
-      const client = createCloudAgentNextClient(authToken);
-      return await client.rejectQuestion(input);
+      const authToken = await authorizePersonalRuntimeControl(ctx, input.sessionId);
+      try {
+        return await controlPersonalRuntime(
+          ctx,
+          'rejectQuestion',
+          input,
+          z.object({ success: z.boolean() }),
+          async () => {
+            const token =
+              authToken ?? (await createCloudAgentControlToken(ctx.user, ctx.headersList));
+            return createCloudAgentNextClient(token).rejectQuestion(input);
+          }
+        );
+      } catch (error) {
+        rethrowCloudAgentError(error);
+      }
     }),
 
-  answerPermission: baseProcedure
+  answerPermission: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
     .input(baseAnswerPermissionNextSchema)
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      await assertUserOwnsSession(ctx.user.id, input.sessionId);
-      const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
-      const client = createCloudAgentNextClient(authToken);
-      return await client.answerPermission(input);
+      const authToken = await authorizePersonalRuntimeControl(ctx, input.sessionId);
+      return controlPersonalRuntime(
+        ctx,
+        'answerPermission',
+        input,
+        z.object({ success: z.boolean() }),
+        async () => {
+          const token =
+            authToken ?? (await createCloudAgentControlToken(ctx.user, ctx.headersList));
+          return createCloudAgentNextClient(token).answerPermission(input);
+        }
+      );
     }),
 
   /**
    * Get session state from cloud-agent-next DO.
    * Returns sanitized session info (no secrets).
    */
-  getSession: baseProcedure
+  getSession: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .input(baseGetSessionNextSchema)
     .output(baseGetSessionNextOutputSchema)
     .query(async ({ ctx, input }) => {
-      const [, authToken] = await Promise.all([
-        assertUserOwnsSession(ctx.user.id, input.cloudAgentSessionId),
-        createCloudAgentControlToken(ctx.user, ctx.headersList),
-      ]);
-      const client = createCloudAgentNextClient(authToken);
+      let read: (signal: AbortSignal) => Promise<GetSessionOutput>;
+      // A verified native UTS request decides by family before any selector and never enters
+      // the legacy control-token mint.
+      if (ctx.userBearerFamily === 'uts') {
+        if (!usesNativeUtsRuntimeRead(ctx, null)) {
+          throw new TRPCError({
+            code: 'SERVICE_UNAVAILABLE',
+            message: SESSION_STATE_UNAVAILABLE_MESSAGE,
+          });
+        }
+        await assertUserOwnsSession(ctx.user.id, input.cloudAgentSessionId);
+        read = () => readNativeUtsSession(ctx, input.cloudAgentSessionId);
+      } else if (usesPersonalUtsRuntimeRead(ctx, null)) {
+        await assertUserOwnsSession(ctx.user.id, input.cloudAgentSessionId);
+        read = signal => readPersonalUtsSession(ctx, input.cloudAgentSessionId, signal);
+      } else {
+        const [, authToken] = await Promise.all([
+          assertUserOwnsSession(ctx.user.id, input.cloudAgentSessionId),
+          createCloudAgentControlToken(ctx.user, ctx.headersList),
+        ]);
+        const client = createCloudAgentNextClient(authToken);
+        read = () => client.getSession(input.cloudAgentSessionId);
+      }
 
-      return await client.getSession(input.cloudAgentSessionId);
+      const readStartedAt = performance.now();
+      try {
+        return await withControlPlaneReadBudget({
+          clock: ctx,
+          message: SESSION_STATE_UNAVAILABLE_MESSAGE,
+          read,
+        });
+      } catch (error) {
+        throw (
+          sessionReadTrpcError(
+            error,
+            {
+              notFound: SESSION_NOT_FOUND_MESSAGE,
+              unavailable: SESSION_STATE_UNAVAILABLE_MESSAGE,
+            },
+            { path: ctx.trpcPath, startedAt: readStartedAt }
+          ) ?? error
+        );
+      }
     }),
 
-  getEgressAudit: baseProcedure
+  getEgressAudit: personalProcedure
     .input(baseGetEgressAuditNextSchema)
     .output(baseGetEgressAuditNextOutputSchema)
     .query(async ({ ctx, input }) => {
-      await assertUserOwnsSession(ctx.user.id, input.cloudAgentSessionId);
-      return await createCloudAgentNextClient(
-        await createCloudAgentControlToken(ctx.user, ctx.headersList)
-      ).getEgressAudit(input);
+      const { authToken } = await authorizeSessionWithControlToken(ctx, input.cloudAgentSessionId);
+      return await createCloudAgentNextClient(authToken).getEgressAudit(input);
     }),
 
-  getSessionMessagesPage: baseProcedure
+  getSessionMessagesPage: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionHistoryHydrate })
     .input(baseGetSessionMessagesPageNextSchema)
     .output(baseGetSessionMessagesPageNextOutputSchema)
-    .query(async ({ ctx, input }) => {
-      await assertUserOwnsSession(ctx.user.id, input.sessionId);
-      const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
-      return createCloudAgentNextClient(authToken).getSessionMessagesPage(input);
+    .query(async ({ ctx, input, signal }) => {
+      const scopedSession =
+        ctx.scopedUtsBrowserSession === true && ctx.cloudAgentAuthority === undefined;
+      let ownership: { kiloSessionId: string };
+      let legacyAuthToken: string | undefined;
+      if (ctx.userBearerFamily !== 'uts' && !scopedSession) {
+        const [authorized, token] = await Promise.all([
+          assertUserOwnsSession(ctx.user.id, input.sessionId),
+          createCloudAgentControlToken(ctx.user, ctx.headersList),
+        ]);
+        ownership = authorized;
+        legacyAuthToken = token;
+      } else {
+        ownership = await assertUserOwnsSession(ctx.user.id, input.sessionId);
+      }
+      const { kiloSessionId: rootKiloSessionId } = ownership;
+      // A first page may import stored history, so the scoped path asks for the hydration scope.
+      // Scoped hydration reads only the workspace root; a child session keeps the existing
+      // child-history path, chosen here and never as a retry after a scoped refusal.
+      const scoped =
+        scopedSession &&
+        (input.kiloSessionId === undefined || input.kiloSessionId === rootKiloSessionId);
+      // A native UTS bearer forwards its own hydration-scoped token; a delegated authority is
+      // refused here rather than falling back to the legacy control token.
+      let client: Pick<CloudAgentNextClient, 'getSessionMessagesPage'> | null;
+      if (ctx.userBearerFamily === 'uts') {
+        if (ctx.cloudAgentAuthority !== undefined) {
+          throw new TRPCError({
+            code: 'SERVICE_UNAVAILABLE',
+            message: SESSION_MESSAGES_UNAVAILABLE_MESSAGE,
+          });
+        }
+        client = createNativeUtsSessionClient(ctx);
+      } else {
+        client = scoped
+          ? null
+          : createCloudAgentNextClient(
+              legacyAuthToken ?? (await createCloudAgentControlToken(ctx.user, ctx.headersList))
+            );
+      }
+
+      const readStartedAt = performance.now();
+      try {
+        return await withControlPlaneReadBudget({
+          clock: ctx,
+          message: SESSION_MESSAGES_UNAVAILABLE_MESSAGE,
+          read: budget =>
+            client === null
+              ? queryScopedSessionMessagesPage(
+                  ctx,
+                  input,
+                  sessionMessagesUnavailable,
+                  signal === undefined ? budget : AbortSignal.any([signal, budget])
+                )
+              : client.getSessionMessagesPage(input),
+        });
+      } catch (error) {
+        throw (
+          sessionReadTrpcError(
+            error,
+            {
+              notFound: SESSION_NOT_FOUND_MESSAGE,
+              unavailable: SESSION_MESSAGES_UNAVAILABLE_MESSAGE,
+            },
+            { path: ctx.trpcPath, startedAt: readStartedAt }
+          ) ?? error
+        );
+      }
     }),
 
-  getBackgroundActivity: baseProcedure
+  getBackgroundActivity: personalProcedure
     .input(z.object({ cloudAgentSessionId: z.string().regex(/^workspace_[\w-]+$/) }).strict())
-    .output(backgroundActivityInventorySchema)
-    .query(async ({ ctx, input }) => {
-      await assertUserOwnsSession(ctx.user.id, input.cloudAgentSessionId);
-      const token = await createCloudAgentControlToken(ctx.user, ctx.headersList);
-      return createCloudAgentNextClient(token).getBackgroundActivity(input.cloudAgentSessionId);
+    .output(backgroundActivityInventorySchema.nullable())
+    .query(async ({ ctx, input, signal }) => {
+      const ingressAt = Date.now();
+      const { authToken } = await authorizeSessionWithControlToken(ctx, input.cloudAgentSessionId);
+      const client = createCloudAgentNextClient(authToken);
+      const readBudgetMs = controlPlaneReadBudgetMs(ctx);
+      const readStartedAt = performance.now();
+      try {
+        return await withControlPlaneReadBudget({
+          clock: ctx,
+          message: SESSION_STATE_UNAVAILABLE_MESSAGE,
+          read: () =>
+            client.getBackgroundActivity(input.cloudAgentSessionId, {
+              signal,
+              ...(readBudgetMs === null
+                ? { replayDeadlineAt: ingressAt + WORKER_CALL_REPLAY_DEADLINE_MS }
+                : { deadlineAt: Date.now() + readBudgetMs }),
+            }),
+        });
+      } catch (error) {
+        const messages = {
+          notFound: SESSION_NOT_FOUND_MESSAGE,
+          unavailable: SESSION_STATE_UNAVAILABLE_MESSAGE,
+        };
+        throw (
+          passiveSessionReadTrpcError(error, messages, {
+            path: ctx.trpcPath,
+            startedAt: readStartedAt,
+          }) ?? error
+        );
+      }
+    }),
+
+  getAgentBoard: personalProcedure
+    .input(z.object({ cloudAgentSessionId: z.string().regex(/^workspace_[\w-]+$/) }).strict())
+    .output(agentBoardSchema.nullable())
+    .query(async ({ ctx, input, signal }) => {
+      const ingressAt = Date.now();
+      const { authToken } = await authorizeSessionWithControlToken(ctx, input.cloudAgentSessionId);
+      const client = createCloudAgentNextClient(authToken);
+      const readBudgetMs = controlPlaneReadBudgetMs(ctx);
+      const readStartedAt = performance.now();
+      try {
+        return await withControlPlaneReadBudget({
+          clock: ctx,
+          message: SESSION_STATE_UNAVAILABLE_MESSAGE,
+          read: () =>
+            client.getAgentBoard(input.cloudAgentSessionId, {
+              signal,
+              ...(readBudgetMs === null
+                ? { replayDeadlineAt: ingressAt + WORKER_CALL_REPLAY_DEADLINE_MS }
+                : { deadlineAt: Date.now() + readBudgetMs }),
+            }),
+        });
+      } catch (error) {
+        const messages = {
+          notFound: SESSION_NOT_FOUND_MESSAGE,
+          unavailable: SESSION_STATE_UNAVAILABLE_MESSAGE,
+        };
+        throw (
+          passiveSessionReadTrpcError(error, messages, {
+            path: ctx.trpcPath,
+            startedAt: readStartedAt,
+          }) ?? error
+        );
+      }
     }),
 
   /** Complete stored details for an expanded tool preview; authorized on every read. */
-  getSessionToolPartDetail: baseProcedure
+  getSessionToolPartDetail: personalProcedure
     .input(baseGetSessionToolPartDetailNextSchema)
     .output(baseGetSessionToolPartDetailNextOutputSchema)
     .query(async ({ ctx, input }) => {
-      await assertUserOwnsSession(ctx.user.id, input.sessionId);
-      const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
+      const { authToken } = await authorizeSessionWithControlToken(ctx, input.sessionId);
       return createCloudAgentNextClient(authToken).getSessionToolPartDetail(input);
     }),
 
-  getSandboxStatus: baseProcedure
+  getSandboxStatus: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .input(baseGetSandboxStatusNextSchema)
     .output(baseGetSandboxStatusNextOutputSchema)
     .query(async ({ ctx, input }) => {
-      await assertUserOwnsSession(ctx.user.id, input.cloudAgentSessionId).catch(() => {
-        throw new TRPCError({
-          code: 'FORBIDDEN',
-          message: 'Session not found or access denied',
-        });
+      const [, authToken] = await Promise.all([
+        assertUserOwnsSession(ctx.user.id, input.cloudAgentSessionId).catch(() => {
+          throw new TRPCError({
+            code: 'FORBIDDEN',
+            message: 'Session not found or access denied',
+          });
+        }),
+        createCloudAgentControlToken(ctx.user, ctx.headersList),
+      ]);
+      const client = createCloudAgentNextClient(authToken);
+      return await withControlPlaneReadBudget({
+        clock: ctx,
+        message: 'Sandbox status is temporarily unavailable. Try again.',
+        read: () => client.getSandboxStatus(input.cloudAgentSessionId),
       });
-      return await createCloudAgentNextClient(
-        await createCloudAgentControlToken(ctx.user, ctx.headersList)
-      ).getSandboxStatus(input.cloudAgentSessionId);
     }),
 
   /**
    * Read the interactions a session currently waits on. Ownership is checked
    * first, so a foreign session fails instead of reading an empty set.
    */
-  getPendingInteractions: baseProcedure
+  getPendingInteractions: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentPendingInteractionsRead })
     .input(baseGetPendingInteractionsNextSchema)
     .output(baseGetPendingInteractionsNextOutputSchema)
     .query(async ({ ctx, input }) => {
-      await assertUserOwnsSession(ctx.user.id, input.cloudAgentSessionId);
-      const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
+      if (
+        'scopedUtsBrowserSession' in ctx &&
+        ctx.scopedUtsBrowserSession === true &&
+        ctx.cloudAgentAuthority === undefined
+      ) {
+        await assertUserOwnsSession(ctx.user.id, input.cloudAgentSessionId);
+        return await readScopedPendingInteractions(ctx, input.cloudAgentSessionId);
+      }
+      const { authToken } = await authorizeSessionWithControlToken(ctx, input.cloudAgentSessionId);
       const client = createCloudAgentNextClient(authToken);
       return await client.getPendingInteractions(input.cloudAgentSessionId);
     }),
 
-  checkEligibility: baseProcedure.query(async ({ ctx }) => {
+  checkEligibility: personalProcedure.query(async ({ ctx }) => {
     const { balance } = await getBalanceForUser(ctx.user);
     return buildCloudAgentNextEligibility(balance);
   }),
@@ -1016,7 +1649,11 @@ export const cloudAgentNextRouter = createTRPCRouter({
   /**
    * List GitHub repositories available for cloud agent sessions.
    */
-  listGitHubRepositories: baseProcedure
+  listGitHubRepositories: personalProcedure
+    .meta({
+      uts: KILO_API_UTS_SCOPES.hostedRepositoriesRead,
+      utsAlternate: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+    })
     .input(
       z.object({
         forceRefresh: z.boolean().optional().default(false),
@@ -1065,7 +1702,8 @@ export const cloudAgentNextRouter = createTRPCRouter({
   /**
    * List GitLab repositories available for cloud agent sessions.
    */
-  listGitLabRepositories: baseProcedure
+  listGitLabRepositories: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.hostedRepositoriesRead })
     .input(
       z.object({
         forceRefresh: z.boolean().optional().default(false),
@@ -1110,7 +1748,8 @@ export const cloudAgentNextRouter = createTRPCRouter({
    * (FORBIDDEN) — never an empty success. `organizationId` is not an
    * accepted field: the org endpoint owns that context.
    */
-  listRepositoryBranches: baseProcedure
+  listRepositoryBranches: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.hostedRepositoriesRead })
     .input(
       z
         .object({
@@ -1121,10 +1760,15 @@ export const cloudAgentNextRouter = createTRPCRouter({
     )
     .output(ProviderBranchListingSchema)
     .query(async ({ ctx, input }) =>
-      listProviderRepositoryBranches({
-        platform: input.platform,
-        userId: ctx.user.id,
-        repositoryFullName: input.repository.fullName,
+      withControlPlaneReadBudget({
+        clock: ctx,
+        message: BRANCH_LISTING_UNAVAILABLE_MESSAGE,
+        read: () =>
+          listProviderRepositoryBranches({
+            platform: input.platform,
+            userId: ctx.user.id,
+            repositoryFullName: input.repository.fullName,
+          }),
       })
     ),
 });

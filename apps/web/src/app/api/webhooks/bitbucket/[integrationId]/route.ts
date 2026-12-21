@@ -3,7 +3,8 @@ import { z } from 'zod';
 import { and, eq, sql } from 'drizzle-orm';
 import { agent_configs, platform_integrations } from '@kilocode/db/schema';
 import { CodeReviewAgentConfigSchema } from '@kilocode/db/schema-types';
-import { BITBUCKET_CODE_REVIEW_WEBHOOK_SIGNING_KEYS } from '@kilocode/web-shared/lib/config.server';
+import { BITBUCKET_MAX_REPOSITORY_ITEMS } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
 import { getUnblockedBotUserForOrg } from '@/lib/bot-users/bot-user-service';
@@ -28,6 +29,7 @@ import {
 } from '@/lib/integrations/platforms/bitbucket/webhook-signing';
 import {
   completeBitbucketWebhookEventInTransaction,
+  type BitbucketWebhookEventKey,
   getGreatestProcessedBitbucketObservation,
   insertOrLoadBitbucketWebhookEvent,
   loadBitbucketWebhookEventInTransaction,
@@ -35,8 +37,13 @@ import {
   type BitbucketAuthoritativeObservation,
   type BitbucketWebhookIdentity,
 } from '@/lib/integrations/platforms/bitbucket/webhook-events';
+import { WebhookBodyTooLargeError, readBoundedRawBody } from '@/lib/webhook-body';
+import {
+  automatedReviewBranchExclusion,
+  type BranchExclusionScope,
+} from '@/lib/code-reviews/core/branch-exclusions';
+import { logBranchExclusionSkip } from '@/lib/code-reviews/core/branch-exclusion-log';
 
-const MAX_WEBHOOK_BODY_BYTES = 256_000;
 const BITBUCKET_PULL_REQUEST_EVENTS = new Set([
   'pullrequest:created',
   'pullrequest:updated',
@@ -86,54 +93,17 @@ type SelectedRepository = {
   fullName: string;
 };
 
+type CurrentLifecycleSelection = {
+  selectedRepository: SelectedRepository;
+  config: z.infer<typeof CodeReviewAgentConfigSchema>;
+};
+
 type TransactionResult = {
   cancelledReviews: CancelledReviewRow[];
   reviewId?: string;
   created: boolean;
+  branchExclusionScope?: BranchExclusionScope;
 };
-
-class WebhookBodyTooLargeError extends Error {}
-
-async function readBoundedRawBody(request: NextRequest): Promise<Uint8Array> {
-  const contentLength = request.headers.get('content-length');
-  if (
-    contentLength &&
-    (!/^\d+$/.test(contentLength) || Number(contentLength) > MAX_WEBHOOK_BODY_BYTES)
-  ) {
-    throw new WebhookBodyTooLargeError();
-  }
-  if (!request.body) return new Uint8Array();
-
-  const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let totalBytes = 0;
-  try {
-    while (true) {
-      const chunk = await reader.read();
-      if (chunk.done) break;
-      totalBytes += chunk.value.byteLength;
-      if (totalBytes > MAX_WEBHOOK_BODY_BYTES) {
-        try {
-          await reader.cancel();
-        } catch {
-          // The request remains rejected when stream cancellation fails.
-        }
-        throw new WebhookBodyTooLargeError();
-      }
-      chunks.push(chunk.value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-
-  const body = new Uint8Array(totalBytes);
-  let offset = 0;
-  for (const chunk of chunks) {
-    body.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return body;
-}
 
 function normalizeBitbucketUuid(value: string | null): string | null {
   if (!value) return null;
@@ -142,22 +112,23 @@ function normalizeBitbucketUuid(value: string | null): string | null {
   return parsed.success ? parsed.data : null;
 }
 
-function selectedRepositoryFromConfig(
+function selectedRepositoryFromParsedConfig(
   integrationRepositories: unknown,
-  configValue: unknown,
+  config: z.infer<typeof CodeReviewAgentConfigSchema>,
   workspaceSlug: string,
   repositoryUuid: string
 ): SelectedRepository | null {
-  const config = CodeReviewAgentConfigSchema.safeParse(configValue);
   if (
-    !config.success ||
-    config.data.repository_selection_mode !== 'selected' ||
-    !config.data.selected_repository_ids?.includes(repositoryUuid)
+    config.repository_selection_mode !== 'selected' ||
+    !config.selected_repository_ids?.includes(repositoryUuid)
   ) {
     return null;
   }
 
-  const repositories = z.array(CachedRepositorySchema).safeParse(integrationRepositories);
+  const repositories = z
+    .array(CachedRepositorySchema)
+    .max(BITBUCKET_MAX_REPOSITORY_ITEMS)
+    .safeParse(integrationRepositories);
   if (!repositories.success) return null;
   const repository = repositories.data.find(candidate => candidate.id === repositoryUuid);
   if (!repository) return null;
@@ -173,6 +144,22 @@ function selectedRepositoryFromConfig(
   return { uuid: repository.id, fullName: repository.full_name };
 }
 
+function selectedRepositoryFromConfig(
+  integrationRepositories: unknown,
+  configValue: unknown,
+  workspaceSlug: string,
+  repositoryUuid: string
+): SelectedRepository | null {
+  const config = CodeReviewAgentConfigSchema.safeParse(configValue);
+  if (!config.success) return null;
+  return selectedRepositoryFromParsedConfig(
+    integrationRepositories,
+    config.data,
+    workspaceSlug,
+    repositoryUuid
+  );
+}
+
 async function selectedRepositoryFromCurrentLifecycleState(
   tx: DrizzleTransaction,
   input: {
@@ -183,7 +170,7 @@ async function selectedRepositoryFromCurrentLifecycleState(
     repositoryUuid: string;
     repositoryFullName: string;
   }
-): Promise<SelectedRepository | null> {
+): Promise<CurrentLifecycleSelection | null> {
   const [integration] = await tx
     .select()
     .from(platform_integrations)
@@ -221,18 +208,25 @@ async function selectedRepositoryFromCurrentLifecycleState(
     .limit(1);
   if (!config?.is_enabled) return null;
 
-  const selectedRepository = selectedRepositoryFromConfig(
+  const parsedConfig = CodeReviewAgentConfigSchema.safeParse(config.config);
+  if (!parsedConfig.success) return null;
+
+  const selectedRepository = selectedRepositoryFromParsedConfig(
     integration.repositories,
-    config.config,
+    parsedConfig.data,
     currentWorkspaceSlug.data,
     input.repositoryUuid
   );
-  return selectedRepository?.fullName === input.repositoryFullName ? selectedRepository : null;
+  if (selectedRepository?.fullName !== input.repositoryFullName) return null;
+  return { selectedRepository, config: parsedConfig.data };
 }
 
-async function safelyRecordFailure(eventId: string, safeCode: string): Promise<void> {
+async function safelyRecordFailure(
+  event: BitbucketWebhookEventKey,
+  safeCode: string
+): Promise<void> {
   try {
-    await recordBitbucketWebhookFailure(eventId, safeCode);
+    await recordBitbucketWebhookFailure(event, safeCode);
   } catch {
     return;
   }
@@ -246,7 +240,8 @@ async function interruptCancelledReviews(cancelledReviews: CancelledReviewRow[])
         codeReviewWorkerClient.cancelReview(
           review.id,
           'Bitbucket pull request state superseded this review',
-          review.latestActiveAttemptId ?? undefined
+          review.latestActiveAttemptId ?? undefined,
+          'superseded'
         )
       )
   );
@@ -322,7 +317,9 @@ export async function POST(request: NextRequest, context: RouteContext) {
 
   let keyring;
   try {
-    keyring = parseBitbucketWebhookSigningKeyring(BITBUCKET_CODE_REVIEW_WEBHOOK_SIGNING_KEYS);
+    keyring = parseBitbucketWebhookSigningKeyring(
+      await readServerSecret('BITBUCKET_CODE_REVIEW_WEBHOOK_SIGNING_KEYS')
+    );
   } catch {
     return NextResponse.json({ error: 'Webhook unavailable' }, { status: 503 });
   }
@@ -391,11 +388,11 @@ export async function POST(request: NextRequest, context: RouteContext) {
   try {
     codeReviewerBot = await getUnblockedBotUserForOrg(organizationId, 'code-review');
   } catch {
-    await safelyRecordFailure(event.id, 'bot_unavailable');
+    await safelyRecordFailure(event, 'bot_unavailable');
     return NextResponse.json({ error: 'Code Reviewer bot unavailable' }, { status: 503 });
   }
   if (!codeReviewerBot) {
-    await safelyRecordFailure(event.id, 'bot_unavailable');
+    await safelyRecordFailure(event, 'bot_unavailable');
     return NextResponse.json({ error: 'Code Reviewer bot unavailable' }, { status: 503 });
   }
 
@@ -416,11 +413,11 @@ export async function POST(request: NextRequest, context: RouteContext) {
       pullRequestId: payload.pullrequest.id,
     });
   } catch {
-    await safelyRecordFailure(event.id, 'temporarily_unavailable');
+    await safelyRecordFailure(event, 'temporarily_unavailable');
     return NextResponse.json({ error: 'Provider read failed' }, { status: 503 });
   }
   if (!providerResult.success) {
-    await safelyRecordFailure(event.id, providerResult.reason);
+    await safelyRecordFailure(event, providerResult.reason);
     return NextResponse.json({ error: 'Provider read failed' }, { status: 503 });
   }
 
@@ -432,7 +429,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
     pullRequest.source.repositoryFullName !== selectedRepository.fullName ||
     pullRequest.destination.repositoryFullName !== selectedRepository.fullName
   ) {
-    await safelyRecordFailure(event.id, 'invalid_provider_state');
+    await safelyRecordFailure(event, 'invalid_provider_state');
     return NextResponse.json({ error: 'Provider state invalid' }, { status: 503 });
   }
 
@@ -459,13 +456,13 @@ export async function POST(request: NextRequest, context: RouteContext) {
       const lifecycleLockKey = bitbucketCodeReviewerLifecycleLockKey(integration.id);
       await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${lifecycleLockKey}, 0))`);
 
-      const currentEvent = await loadBitbucketWebhookEventInTransaction(tx, event.id);
+      const currentEvent = await loadBitbucketWebhookEventInTransaction(tx, event);
       if (!currentEvent) throw new Error('Bitbucket webhook event not found');
       if (currentEvent.processed) {
         return { cancelledReviews: [], created: false };
       }
 
-      const currentSelectedRepository = await selectedRepositoryFromCurrentLifecycleState(tx, {
+      const currentLifecycle = await selectedRepositoryFromCurrentLifecycleState(tx, {
         organizationId,
         integrationId: integration.id,
         workspaceUuid,
@@ -473,10 +470,16 @@ export async function POST(request: NextRequest, context: RouteContext) {
         repositoryUuid: selectedRepository.uuid,
         repositoryFullName: selectedRepository.fullName,
       });
-      if (!currentSelectedRepository) {
-        await completeBitbucketWebhookEventInTransaction(tx, event.id, observation);
+      if (!currentLifecycle) {
+        await completeBitbucketWebhookEventInTransaction(tx, event, observation);
         return { cancelledReviews: [], created: false };
       }
+      // Match against the config read inside this transaction, not the snapshot taken before it:
+      // an exclusion added while the provider read was in flight must still apply to this delivery.
+      const branchExclusionScope = automatedReviewBranchExclusion(currentLifecycle.config, {
+        repositoryId: currentLifecycle.selectedRepository.uuid,
+        headBranch: pullRequest.source.branch,
+      });
 
       const pullRequestLockKey = [
         'bitbucket-code-review',
@@ -496,34 +499,36 @@ export async function POST(request: NextRequest, context: RouteContext) {
         identity
       );
       if (isOlderObservation(observation.updatedOn, greatestProcessed)) {
-        await completeBitbucketWebhookEventInTransaction(tx, event.id, observation);
+        await completeBitbucketWebhookEventInTransaction(tx, event, observation);
         return { cancelledReviews: [], created: false };
       }
 
       const providerIsReady = pullRequest.state === 'OPEN' && !pullRequest.draft;
       if (!providerIsReady) {
         const cancelledReviews = await cancelActiveReviewsForPRInTransaction(tx, reviewScope);
-        await completeBitbucketWebhookEventInTransaction(tx, event.id, observation);
+        await completeBitbucketWebhookEventInTransaction(tx, event, observation);
         return { cancelledReviews, created: false };
       }
 
       if (BITBUCKET_TERMINAL_DELIVERY_EVENTS.has(eventKey)) {
-        await completeBitbucketWebhookEventInTransaction(tx, event.id, observation);
+        await completeBitbucketWebhookEventInTransaction(tx, event, observation);
         return { cancelledReviews: [], created: false };
       }
 
-      const existingReview = await findExistingReviewInTransaction(
-        tx,
-        reviewScope,
-        pullRequest.source.sha
-      );
-      if (existingReview) {
-        await completeBitbucketWebhookEventInTransaction(tx, event.id, observation);
-        return {
-          cancelledReviews: [],
-          reviewId: existingReview.id,
-          created: false,
-        };
+      if (branchExclusionScope === null) {
+        const existingReview = await findExistingReviewInTransaction(
+          tx,
+          reviewScope,
+          pullRequest.source.sha
+        );
+        if (existingReview) {
+          await completeBitbucketWebhookEventInTransaction(tx, event, observation);
+          return {
+            cancelledReviews: [],
+            reviewId: existingReview.id,
+            created: false,
+          };
+        }
       }
 
       const cancelledReviews = await cancelSupersededReviewsForPRInTransaction(
@@ -531,6 +536,13 @@ export async function POST(request: NextRequest, context: RouteContext) {
         reviewScope,
         pullRequest.source.sha
       );
+      if (branchExclusionScope !== null) {
+        // Superseded cancellation runs first, exactly as for a reviewed push, so an excluded
+        // delivery still cancels stale reviews and never leaves one stuck. The exclusion result
+        // is carried out to be logged once, after this transaction commits.
+        await completeBitbucketWebhookEventInTransaction(tx, event, observation);
+        return { cancelledReviews, created: false, branchExclusionScope };
+      }
       const createdReview = await createCodeReviewIfAbsentInTransaction(tx, reviewScope, {
         owner: ownerWithBot,
         platformIntegrationId: integration.id,
@@ -543,9 +555,10 @@ export async function POST(request: NextRequest, context: RouteContext) {
         headRef: pullRequest.source.branch,
         headSha: pullRequest.source.sha,
         platform: 'bitbucket',
+        providerRepositoryId: selectedRepository.uuid,
         triggerSource: 'webhook',
       });
-      await completeBitbucketWebhookEventInTransaction(tx, event.id, observation);
+      await completeBitbucketWebhookEventInTransaction(tx, event, observation);
       return {
         cancelledReviews,
         reviewId: createdReview.reviewId,
@@ -553,12 +566,15 @@ export async function POST(request: NextRequest, context: RouteContext) {
       };
     });
   } catch {
-    await safelyRecordFailure(event.id, 'processing_failed');
+    await safelyRecordFailure(event, 'processing_failed');
     return NextResponse.json({ error: 'Webhook processing failed' }, { status: 503 });
   }
 
   await interruptCancelledReviews(transactionResult.cancelledReviews);
   await settleCancelledReviews(transactionResult.cancelledReviews);
+  if (transactionResult.branchExclusionScope) {
+    logBranchExclusionSkip(reviewScope, transactionResult.branchExclusionScope);
+  }
   if (transactionResult.created) {
     if (transactionResult.reviewId) {
       // Best-effort ledger admission (P1-A-07c): the review row already

@@ -1,21 +1,41 @@
-import { createCallerForUser } from '@/routers/test-utils';
+import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
+import { appShellProceduresRouter } from '@/routers/app-shell-procedures-router';
+import { organizationsRouter } from './organization-router';
+import { KILO_API_MCP_CALL_SCOPE } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   credit_transactions,
+  organization_audit_logs,
   organization_invitations,
   organization_memberships,
   organizations,
 } from '@kilocode/db/schema';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, count, desc, eq, inArray } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   createOrganization,
   addUserToOrganization,
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import type { User, Organization } from '@kilocode/db/schema';
+import { renameAnthropicUserProfile } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/api';
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/api', () => ({
+  renameAnthropicUserProfile: jest.fn().mockResolvedValue(undefined),
+}));
+
+const mockIsClaudeOperatorConfigured = jest.fn(() => true);
+jest.mock('@kilocode/web-shared/lib/ai-gateway/claude-billing/operator', () => ({
+  isClaudeOperatorConfigured: () => mockIsClaudeOperatorConfigured(),
+}));
 
 jest.mock('@/lib/organizations/organization-billing', () => ({
   getOrCreateStripeCustomerIdForOrganization: jest.fn().mockResolvedValue('cus_test_child_org'),
+}));
+
+const mockScheduleGitForgeAutoEnroll = jest.fn().mockResolvedValue(undefined);
+jest.mock('@/lib/integrations/platforms/git-forge-auto-enroll', () => ({
+  ...jest.requireActual('@/lib/integrations/platforms/git-forge-auto-enroll'),
+  scheduleGitForgeAutoEnroll: (...args: unknown[]) => mockScheduleGitForgeAutoEnroll(...args),
 }));
 
 // Test users and organization will be created dynamically
@@ -182,27 +202,14 @@ describe('organizations trpc router', () => {
       });
     });
 
-    it('should return organization for admin user even if not a member', async () => {
-      const caller = await createCallerForUser(adminUser.id);
-      const result = await caller.organizations.withMembers({
-        organizationId: testOrganization.id,
-      });
+    it('refuses an admin user outside the organization without a support grant', async () => {
+      const caller = await createSessionCallerForUser(adminUser.id);
 
-      expect(result).toMatchObject({
-        id: testOrganization.id,
-        name: 'Test Organization',
-        members: expect.arrayContaining([
-          expect.objectContaining({
-            id: regularUser.id,
-            role: 'owner',
-            status: 'active',
-          }),
-          expect.objectContaining({
-            id: memberUser.id,
-            role: 'member',
-            status: 'active',
-          }),
-        ]),
+      await expect(
+        caller.organizations.withMembers({ organizationId: testOrganization.id })
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        cause: expect.objectContaining({ supportAccessReason: 'support_grant_required' }),
       });
     });
 
@@ -510,7 +517,7 @@ describe('organizations trpc router', () => {
             'require_seats',
             'created_by_kilo_user_id',
             'deleted_at',
-            'sso_domain',
+            'sso_domains',
             'parent_organization_id',
             'plan',
             'free_trial_end_at',
@@ -582,7 +589,7 @@ describe('organizations trpc router', () => {
             'require_seats',
             'created_by_kilo_user_id',
             'deleted_at',
-            'sso_domain',
+            'sso_domains',
             'parent_organization_id',
             'plan',
             'free_trial_end_at',
@@ -598,6 +605,8 @@ describe('organizations trpc router', () => {
           ].sort()
         );
         expect(ownerResult).toHaveProperty('stripe_customer_id', 'cus_dto_org');
+        expect(ownerResult).not.toHaveProperty('anthropic_user_profile_id');
+        expect(ownerResult).not.toHaveProperty('organization_numeric_id');
 
         const ownerActive = ownerResult.members.find(
           m => m.status === 'active' && m.id === member.id
@@ -633,6 +642,15 @@ describe('organizations trpc router', () => {
           ].sort()
         );
         expect(ownerInvited).toHaveProperty('inviteToken', 'dto-invite-token');
+
+        const delegated = organizationsRouter.createCaller({
+          user: owner,
+          userBearerFamily: 'uts',
+          utsVerifiedScope: KILO_API_MCP_CALL_SCOPE,
+          signedOrganizationId: org.id,
+        });
+        const delegatedResult = await delegated.withMembers({ organizationId: org.id });
+        expect(delegatedResult).toEqual(memberResult);
       } finally {
         await db
           .delete(organization_invitations)
@@ -643,6 +661,20 @@ describe('organizations trpc router', () => {
   });
 
   describe('list procedure', () => {
+    it('refuses the organization picker on a personal delegated MCP call', async () => {
+      const delegated = organizationsRouter.createCaller({
+        user: regularUser,
+        userBearerFamily: 'uts',
+        utsVerifiedScope: KILO_API_MCP_CALL_SCOPE,
+        utsPersonalScopeOnly: true,
+      });
+      await expect(delegated.list()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      const interactive = await createSessionCallerForUser(regularUser.id);
+      expect(await interactive.organizations.list()).toEqual(
+        expect.arrayContaining([expect.objectContaining({ organizationId: testOrganization.id })])
+      );
+    });
+
     it('nests only inherited direct children under eligible direct memberships', async () => {
       const parentOwner = await insertTestUser({
         google_user_email: 'list-parent-owner@example.com',
@@ -756,6 +788,103 @@ describe('organizations trpc router', () => {
     });
   });
 
+  it('schedules silent forge enrollment only for a UTS browser session', async () => {
+    mockScheduleGitForgeAutoEnroll.mockClear();
+
+    const webSessionId = crypto.randomUUID();
+    const cookie = 'kilo-web-authority-stale=old; kilo-web-authority-current=new';
+    const sessionCaller = await createSessionCallerForUser(regularUser.id, {
+      browserSessionFamily: 'uts',
+      webSessionId,
+      headers: { cookie },
+    });
+    await sessionCaller.organizations.list();
+    expect(mockScheduleGitForgeAutoEnroll).toHaveBeenCalledTimes(1);
+    expect(mockScheduleGitForgeAutoEnroll).toHaveBeenCalledWith({
+      user: expect.objectContaining({ id: regularUser.id }),
+      headersList: expect.any(Headers),
+      webSessionId,
+    });
+    expect(mockScheduleGitForgeAutoEnroll.mock.calls[0][0].headersList.get('cookie')).toBe(cookie);
+
+    mockScheduleGitForgeAutoEnroll.mockClear();
+    const bearerCaller = await createCallerForUser(regularUser.id);
+    await bearerCaller.organizations.list();
+    expect(mockScheduleGitForgeAutoEnroll).not.toHaveBeenCalled();
+  });
+
+  it('uses the parent trial deadline and only offers parent checkout to parent billing members', async () => {
+    const trialEndsAt = '2020-03-10T12:00:00.000Z';
+    const [parent] = await db
+      .insert(organizations)
+      .values({
+        name: 'Billing Parent',
+        plan: 'enterprise',
+        free_trial_end_at: trialEndsAt,
+        require_seats: true,
+      })
+      .returning();
+    const [child] = await db
+      .insert(organizations)
+      .values({
+        name: 'Child Trial',
+        parent_organization_id: parent.id,
+        require_seats: false,
+        free_trial_end_at: '2099-01-01T00:00:00.000Z',
+      })
+      .returning();
+
+    try {
+      await addUserToOrganization(parent.id, regularUser.id, 'billing_manager');
+      await addUserToOrganization(child.id, memberUser.id, 'owner');
+      const parentBillingCaller = await createCallerForUser(regularUser.id);
+      const childOwnerCaller = await createCallerForUser(memberUser.id);
+      const input = { organizationId: child.id };
+
+      const parentTrial = await parentBillingCaller.organizations.trialStatus({
+        organizationId: parent.id,
+      });
+      expect(parentTrial).toMatchObject({ status: 'trial_expired_hard', trialEndsAt });
+      await expect(parentBillingCaller.organizations.trialStatus(input)).resolves.toMatchObject({
+        status: parentTrial.status,
+        daysRemaining: parentTrial.daysRemaining,
+        trialEndsAt,
+        isParentManaged: true,
+        checkoutOrganization: { id: parent.id, name: parent.name, plan: 'enterprise' },
+      });
+      const shellCaller = appShellProceduresRouter.createCaller({
+        user: regularUser,
+        headersList: new Headers(),
+      });
+      await expect(shellCaller.organizations.trialStatus(input)).resolves.toMatchObject({
+        status: parentTrial.status,
+        daysRemaining: parentTrial.daysRemaining,
+        trialEndsAt,
+        checkoutOrganization: null,
+      });
+      await expect(childOwnerCaller.organizations.trialStatus(input)).resolves.toMatchObject({
+        status: parentTrial.status,
+        daysRemaining: parentTrial.daysRemaining,
+        trialEndsAt,
+        checkoutOrganization: null,
+      });
+      await expect(
+        childOwnerCaller.organizations.subscription.getSubscriptionStripeUrl({
+          ...input,
+          seats: 1,
+          cancelUrl: 'https://example.com/organizations',
+          billingCycle: 'annual',
+        })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: 'Manage the seat subscription through the parent organization.',
+      });
+    } finally {
+      await db.delete(organizations).where(eq(organizations.id, child.id));
+      await db.delete(organizations).where(eq(organizations.id, parent.id));
+    }
+  });
+
   describe('createChild procedure', () => {
     it('allows an organization admin to create an empty child organization', async () => {
       const parentOwner = await insertTestUser({
@@ -788,8 +917,10 @@ describe('organizations trpc router', () => {
           parent_organization_id: parentOrganization.id,
           require_seats: false,
           free_trial_end_at: null,
-          settings: expect.objectContaining({ suppress_trial_messaging: true }),
         });
+        expect(result.organization.settings).not.toHaveProperty('suppress_trial_messaging');
+        expect(result.organization).not.toHaveProperty('organization_numeric_id');
+        expect(result.organization).not.toHaveProperty('anthropic_user_profile_id');
 
         const memberships = await db
           .select({ id: organization_memberships.id })
@@ -916,35 +1047,163 @@ describe('organizations trpc router', () => {
         .where(eq(organizations.id, testOrganization.id));
     });
 
-    it('should update organization name for admin user even if not owner', async () => {
-      const caller = await createCallerForUser(adminUser.id);
-      const newName = 'Admin Updated Organization';
+    it('refuses a non-member admin updating the organization name', async () => {
+      const caller = await createSessionCallerForUser(adminUser.id);
 
-      const result = await caller.organizations.update({
-        organizationId: testOrganization.id,
-        name: newName,
-      });
+      await expect(
+        caller.organizations.update({
+          organizationId: testOrganization.id,
+          name: 'Admin Updated Organization',
+        })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
 
-      expect(result).toEqual({
-        organization: {
-          id: testOrganization.id,
-          name: newName,
-        },
-      });
-
-      // Verify the organization was actually updated in the database
       const updatedOrg = await db
         .select()
         .from(organizations)
         .where(eq(organizations.id, testOrganization.id));
+      expect(updatedOrg[0].name).toBe('Test Organization');
+    });
 
-      expect(updatedOrg[0].name).toBe(newName);
+    it('should write an organization settings audit row when the name changes', async () => {
+      const caller = await createCallerForUser(regularUser.id);
+      const oldName = 'Test Organization';
+      const newName = 'Audited Rename Organization';
+
+      const [{ value: rowsBefore }] = await db
+        .select({ value: count() })
+        .from(organization_audit_logs)
+        .where(
+          and(
+            eq(organization_audit_logs.organization_id, testOrganization.id),
+            eq(organization_audit_logs.action, 'organization.settings.change')
+          )
+        );
+
+      await caller.organizations.update({
+        organizationId: testOrganization.id,
+        name: newName,
+      });
+
+      const rows = await db
+        .select()
+        .from(organization_audit_logs)
+        .where(
+          and(
+            eq(organization_audit_logs.organization_id, testOrganization.id),
+            eq(organization_audit_logs.action, 'organization.settings.change')
+          )
+        )
+        .orderBy(desc(organization_audit_logs.created_at));
+
+      const expectedMessage = `Renamed organization from "${oldName}" to "${newName}"`;
+      const renameRow = rows.find(row => row.message === expectedMessage);
+      expect(rows).toHaveLength(rowsBefore + 1);
+      expect(renameRow).toBeDefined();
+      expect(renameRow?.actor_id).toBe(regularUser.id);
+      expect(renameRow?.actor_email).toBe(regularUser.google_user_email);
+      expect(renameRow?.actor_name).toBe(regularUser.google_user_name);
 
       // Reset the name for other tests
       await db
         .update(organizations)
-        .set({ name: 'Test Organization' })
+        .set({ name: oldName })
         .where(eq(organizations.id, testOrganization.id));
+    });
+
+    describe('Anthropic user profile name sync', () => {
+      let profileOrganization: Organization;
+      let subOrganization: Organization;
+
+      beforeEach(async () => {
+        jest.mocked(renameAnthropicUserProfile).mockClear();
+        mockIsClaudeOperatorConfigured.mockReturnValue(true);
+        profileOrganization = await createOrganization('Profile Rename Org', regularUser.id);
+        subOrganization = await createOrganization('Profile Rename Sub Org', regularUser.id);
+        await db
+          .update(organizations)
+          .set({ anthropic_user_profile_id: 'uprof_rename' })
+          .where(eq(organizations.id, profileOrganization.id));
+        await db
+          .update(organizations)
+          .set({
+            parent_organization_id: profileOrganization.id,
+            anthropic_user_profile_id: 'uprof_rename',
+          })
+          .where(eq(organizations.id, subOrganization.id));
+      });
+
+      afterEach(async () => {
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: null })
+          .where(eq(organizations.id, subOrganization.id));
+        await db
+          .delete(organizations)
+          .where(inArray(organizations.id, [subOrganization.id, profileOrganization.id]));
+      });
+
+      it('renames the profile of a root organization', async () => {
+        const caller = await createCallerForUser(regularUser.id);
+        await caller.organizations.update({
+          organizationId: profileOrganization.id,
+          name: 'Renamed Profile Org',
+        });
+        expect(renameAnthropicUserProfile).toHaveBeenCalledWith(
+          'uprof_rename',
+          'Renamed Profile Org'
+        );
+      });
+
+      it('does not rename the shared profile when a sub-organization is renamed', async () => {
+        const caller = await createCallerForUser(regularUser.id);
+        await caller.organizations.update({
+          organizationId: subOrganization.id,
+          name: 'Renamed Sub Org',
+        });
+        expect(renameAnthropicUserProfile).not.toHaveBeenCalled();
+      });
+
+      it('does not rename when the Claude operator is not configured', async () => {
+        mockIsClaudeOperatorConfigured.mockReturnValue(false);
+        const caller = await createCallerForUser(regularUser.id);
+        await caller.organizations.update({
+          organizationId: profileOrganization.id,
+          name: 'Renamed Unconfigured Org',
+        });
+        expect(renameAnthropicUserProfile).not.toHaveBeenCalled();
+      });
+    });
+
+    it('should write no audit row when the name does not change', async () => {
+      const caller = await createCallerForUser(regularUser.id);
+      const currentName = 'Test Organization';
+
+      const [{ value: rowsBefore }] = await db
+        .select({ value: count() })
+        .from(organization_audit_logs)
+        .where(
+          and(
+            eq(organization_audit_logs.organization_id, testOrganization.id),
+            eq(organization_audit_logs.action, 'organization.settings.change')
+          )
+        );
+
+      await caller.organizations.update({
+        organizationId: testOrganization.id,
+        name: currentName,
+      });
+
+      const [{ value: rowsAfter }] = await db
+        .select({ value: count() })
+        .from(organization_audit_logs)
+        .where(
+          and(
+            eq(organization_audit_logs.organization_id, testOrganization.id),
+            eq(organization_audit_logs.action, 'organization.settings.change')
+          )
+        );
+
+      expect(rowsAfter).toBe(rowsBefore);
     });
 
     it('should throw UNAUTHORIZED error for organization member (non-owner)', async () => {

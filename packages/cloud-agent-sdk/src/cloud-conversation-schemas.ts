@@ -4,12 +4,18 @@ import {
   kiloSdkUserMessageSchema,
   kiloSdkPartSchema,
   sessionIdSchema,
+  cloudAgentSessionIdSchema as canonicalCloudAgentSessionIdSchema,
   kilo2ConversationSourceSchema,
   kilo2MessageSchema,
   customerBillingFailureSchema,
+  toolDisplayModeSchema,
+  repairPartText,
+  repairPartPatchFiles,
+  repairCompletedToolMetadata,
 } from '@kilocode/session-ingest-contracts';
-import { PREPARATION_OUTPUT_TAIL_MAX_BYTES } from './limits';
-import { readKilo2Messages } from './kilo2-source-messages';
+import { associatedPrBackwardCompatSchema } from '@kilocode/app-shared/cloud-agent';
+import { preparationStepSchema } from './preparation-step';
+import { projectKilo2Message } from './kilo2-source-messages';
 import type {
   CloudAgentSessionId,
   CloudSessionSnapshotPage,
@@ -56,22 +62,11 @@ export const cloudSessionMetadataSchema = z.object({
   preparedAt: z.number().optional(),
   initiatedAt: z.number().optional(),
   routeReady: z.boolean().optional(),
+  /** Session Sync refused hosted storage for this chat, so its history cannot be saved. */
+  hostedStorageLimit: z.boolean().optional(),
   prompt: z.string().optional(),
   initialMessageId: z.string().optional(),
-  associatedPr: z
-    .object({
-      url: z.string(),
-      number: z.number(),
-      state: z.string(),
-      title: z.string().nullable(),
-      headSha: z.string().nullable(),
-      lastSyncedAt: z.string(),
-      platform: z.string().optional(),
-      reviewDecision: z.enum(['approved', 'changes_requested', 'review_required']).nullable(),
-      reviewDecisionPending: z.boolean(),
-    })
-    .nullable()
-    .optional(),
+  associatedPr: associatedPrBackwardCompatSchema.nullable().optional(),
   totalCostMicrodollars: z.number().finite().nonnegative().nullable().optional(),
   createdOnPlatform: z.string().nullable().optional(),
   profileId: z.string().nullable().optional(),
@@ -159,6 +154,9 @@ const cloudMessageSchema = z.discriminatedUnion('role', [
   kiloSdkAssistantMessageSchema,
 ]);
 
+// The worker sends a user Stop as this string (worker-utils `user_interrupt`), not a structured error.
+const USER_INTERRUPT_ERROR = /^(\[BYOK\] )?The message was interrupted by the user$/;
+
 export function normalizeAssistantMessageError(value: unknown): unknown {
   if (
     typeof value !== 'object' ||
@@ -177,13 +175,12 @@ export function normalizeAssistantMessageError(value: unknown): unknown {
     decoded = undefined;
   }
   const parsed = kiloSdkAssistantMessageSchema.shape.error.safeParse(decoded);
-  return {
-    ...value,
-    error:
-      parsed.success && parsed.data !== undefined
-        ? parsed.data
-        : { name: 'UnknownError', data: { message: value.error } },
-  };
+  let error: unknown;
+  if (parsed.success && parsed.data !== undefined) error = parsed.data;
+  else if (USER_INTERRUPT_ERROR.test(value.error))
+    error = { name: 'MessageAbortedError', data: { message: value.error } };
+  else error = { name: 'UnknownError', data: { message: value.error } };
+  return { ...value, error };
 }
 
 export const cloudMessageInfoSchema = z.preprocess(
@@ -207,66 +204,27 @@ export const cloudMessageInfoSchema = z.preprocess(
 );
 
 export const cloudMessagePartSchema = z.preprocess(
-  value => {
-    if (typeof value !== 'object' || value === null || !('type' in value)) return value;
-    if ((value.type === 'text' || value.type === 'reasoning') && !('text' in value)) {
-      return { ...value, text: '' };
-    }
-    if (value.type === 'patch' && !('files' in value)) {
-      return { ...value, files: [] };
-    }
-    if (
-      value.type === 'tool' &&
-      'state' in value &&
-      typeof value.state === 'object' &&
-      value.state !== null &&
-      'status' in value.state &&
-      value.state.status === 'completed' &&
-      !('metadata' in value.state)
-    ) {
-      return { ...value, state: { ...value.state, metadata: {} } };
-    }
-    return value;
-  },
+  value => repairCompletedToolMetadata(repairPartPatchFiles(repairPartText(value))),
   z.custom<Part>(value => kiloSdkPartSchema.safeParse(value).success)
 );
 
 export const cloudSessionMessagesPageInputSchema = z.object({
-  sessionId: z.string().pipe(z.templateLiteral(['workspace_', z.uuid()])),
+  sessionId: z.string().pipe(canonicalCloudAgentSessionIdSchema),
   kiloSessionId: sessionIdSchema.optional(),
   cursor: z.string().min(1).optional(),
   limit: z.number().int().min(1).max(100).optional(),
   /** `preview` bounds completed tool bodies; read them with the tool-detail procedure. */
-  toolDisplay: z.enum(['full', 'preview']).optional(),
+  toolDisplay: toolDisplayModeSchema.optional(),
 });
 
 /**
- * A preparation step snapshot as the page carries it. `schemas.ts` validates
- * the same shape for a live `preparing` event; this copy keeps the page's
- * attempts complete, including their steps, through the page transform.
+ * The page's copy of one preparation attempt, steps included, so the page
+ * transform can carry them through. Each step is validated with the exact
+ * schema the live `preparing` event uses, so the two boundaries cannot drift:
+ * the rows the page carries are already inside the live bounds (the
+ * control-plane route caps each detail line, ingest guards the capture time to
+ * an integer, and the page strips output tails).
  */
-const preparationPageStepSchema = z.object({
-  id: z.string(),
-  key: z.string(),
-  kind: z.enum(['phase', 'setup_command']),
-  label: z.string(),
-  status: z.enum(['running', 'completed', 'failed']),
-  startedAt: z.number(),
-  startedRevision: z.number().optional(),
-  parentStepId: z.string().optional(),
-  completedAt: z.number().optional(),
-  revision: z.number(),
-  latestDetail: z.string().optional(),
-  snapshotCapturedAt: z.number().optional(),
-  safeError: z.string().optional(),
-  command: z.string().optional(),
-  commandIndex: z.number().optional(),
-  commandCount: z.number().optional(),
-  outputTail: z.string().max(PREPARATION_OUTPUT_TAIL_MAX_BYTES).optional(),
-  outputTruncated: z.boolean().optional(),
-  exitCode: z.number().optional(),
-});
-
 export const preparationAttemptPageSchema = z.object({
   id: z.string(),
   triggerMessageId: z.string(),
@@ -275,7 +233,7 @@ export const preparationAttemptPageSchema = z.object({
   completedAt: z.number().optional(),
   safeError: z.string().optional(),
   revision: z.number(),
-  steps: z.array(preparationPageStepSchema),
+  steps: z.array(preparationStepSchema),
 });
 
 /**
@@ -318,27 +276,77 @@ const cloudV1MessagesPageWireSchema = z.object({
   queuedMessages: z.array(queuedMessageSnapshotSchema).optional(),
 });
 
-export const cloudSessionMessagesPageWireSchema = z
-  .union([
-    cloudV1MessagesPageWireSchema,
-    cloudV1MessagesPageWireSchema.extend({
-      source: kilo2ConversationSourceSchema,
-      messages: z.array(z.object({ message: z.unknown(), parentID: z.string().optional() })),
-    }),
-  ])
-  .nullable();
-export type CloudSessionMessagesWirePage = z.infer<typeof cloudSessionMessagesPageWireSchema>;
+/** Native v2 pages carry a conversation source and `{ message, parentID }` rows. */
+const cloudV2MessagesPageWireSchema = cloudV1MessagesPageWireSchema.extend({
+  source: kilo2ConversationSourceSchema,
+  messages: z.array(z.object({ message: z.unknown(), parentID: z.string().optional() })),
+});
+
+type CloudSessionMessagesWirePageInput =
+  | z.input<typeof cloudV1MessagesPageWireSchema>
+  | z.input<typeof cloudV2MessagesPageWireSchema>;
+type CloudSessionMessagesWirePageOutput =
+  | z.output<typeof cloudV1MessagesPageWireSchema>
+  | z.output<typeof cloudV2MessagesPageWireSchema>;
+export type CloudSessionMessagesWirePage = CloudSessionMessagesWirePageOutput | null;
+
+type CloudSessionMessagesWirePageValue = Exclude<CloudSessionMessagesWirePage, null>;
+
+function isV2WirePage(
+  page: CloudSessionMessagesWirePageValue
+): page is z.output<typeof cloudV2MessagesPageWireSchema> {
+  return page.source?.version === 'v2';
+}
+
+// Dispatch on the source version instead of asking a union to try both full-page
+// schemas: a v2 page must not pay for a failing v1 parse (and vice versa).
+const cloudSessionMessagesPageWireSchemaImpl = z.unknown().transform((value, ctx) => {
+  if (value === null) return null;
+  if (typeof value !== 'object' || Array.isArray(value)) {
+    ctx.addIssue({ code: 'custom', message: 'Expected a message page object or null' });
+    return z.NEVER;
+  }
+  const source = 'source' in value ? (value as { source?: unknown }).source : undefined;
+  if (
+    source !== undefined &&
+    (typeof source !== 'object' || source === null || Array.isArray(source))
+  ) {
+    ctx.addIssue({ code: 'custom', path: ['source'], message: 'Invalid conversation source' });
+    return z.NEVER;
+  }
+  const version = source === undefined ? 'v1' : (source as { version?: unknown }).version;
+  if (version !== 'v1' && version !== 'v2') {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['source', 'version'],
+      message: 'Unknown conversation source version',
+    });
+    return z.NEVER;
+  }
+  const parsed =
+    version === 'v2'
+      ? cloudV2MessagesPageWireSchema.safeParse(value)
+      : cloudV1MessagesPageWireSchema.safeParse(value);
+  if (!parsed.success) {
+    for (const issue of parsed.error.issues) {
+      ctx.addIssue(issue as Parameters<typeof ctx.addIssue>[0]);
+    }
+    return z.NEVER;
+  }
+  return parsed.data;
+});
+
+export const cloudSessionMessagesPageWireSchema =
+  cloudSessionMessagesPageWireSchemaImpl as unknown as z.ZodType<
+    CloudSessionMessagesWirePage,
+    CloudSessionMessagesWirePageInput | null
+  >;
 
 export const cloudSessionMessagesPageSchema = cloudSessionMessagesPageWireSchema.transform(
   (page): CloudSessionSnapshotPage | null => {
     if (page === null) return null;
-    if (page.source?.version === 'v2') {
-      const native = cloudV1MessagesPageWireSchema
-        .extend({
-          source: kilo2ConversationSourceSchema,
-          messages: z.array(z.object({ message: z.unknown(), parentID: z.string().optional() })),
-        })
-        .parse(page);
+    if (isV2WirePage(page)) {
+      const native = page;
       const messages: CloudSessionSnapshotPage['messages'] = [];
       let omittedItemCount = native.omittedItemCount;
       if (native.source.session.id !== native.info.id)
@@ -349,21 +357,22 @@ export const cloudSessionMessagesPageSchema = cloudSessionMessagesPageWireSchema
           omittedItemCount++;
           continue;
         }
-        const display = readKilo2Messages(native.source.session, [parsed.data])[0];
+        // The per-message guard keeps a projection failure from failing the whole page.
+        const display = projectKilo2Message(native.source.session, parsed.data, item.parentID);
         if (!display) {
-          // A compaction still in progress is shown once it completes; any
-          // other message the projection cannot show is an omitted item.
+          // Compactions project a stable marker for every status (pending, running,
+          // completed, failed), and shell lifecycle records intentionally have no
+          // display part, so neither counts as omitted; every other unprojectable
+          // message does.
           if (parsed.data.type !== 'compaction' && parsed.data.type !== 'shell') omittedItemCount++;
           continue;
         }
-        if (display.info.role === 'assistant' && item.parentID !== undefined)
-          display.info.parentID = item.parentID;
         messages.push(display);
       }
       const { source, ...metadata } = native;
       return { ...metadata, sourceVersion: source.version, messages, omittedItemCount };
     }
-    const v1 = cloudV1MessagesPageWireSchema.parse(page);
+    const v1 = page;
     const messages: CloudSessionSnapshotPage['messages'] = [];
     let omittedItemCount = page.omittedItemCount;
     for (const message of v1.messages) {
@@ -387,6 +396,7 @@ export const cloudSessionMessagesPageSchema = cloudSessionMessagesPageWireSchema
       }
       messages.push({ info: info.data, parts });
     }
-    return { ...page, messages, omittedItemCount };
+    const { source: _wireSource, ...metadata } = v1;
+    return { ...metadata, sourceVersion: 'v1', messages, omittedItemCount };
   }
 ) satisfies z.ZodType<CloudSessionSnapshotPage | null>;

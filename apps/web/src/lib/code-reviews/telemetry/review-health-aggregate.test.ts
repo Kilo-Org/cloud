@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getWorkerDb } from '@kilocode/db/client';
+import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import {
   REVIEW_COLLECTION_METRIC,
   REVIEW_OPEN_METRIC,
@@ -22,7 +23,7 @@ import {
   type ReviewWindow,
 } from './review-health-aggregate';
 
-jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: {} }));
+jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: {}, readDb: {} }));
 
 const window: ReviewWindow = {
   start: '2026-02-01T00:05:00.000Z',
@@ -57,8 +58,14 @@ type FakeResults = {
   terminalMissing?: number;
 };
 
-function fakeDatabase(results: FakeResults) {
+function fakeDatabase(results: FakeResults, deferred = false) {
+  const started: string[] = [];
+  const releases: Array<() => void> = [];
   return {
+    started,
+    releaseAll() {
+      for (const release of releases.splice(0)) release();
+    },
     select(selection: Record<string, unknown>) {
       const isTerminalMissing = 'terminalMissingOutcomeTime' in selection;
       const isLatency = 'startedSampleCount' in selection;
@@ -83,20 +90,40 @@ function fakeDatabase(results: FakeResults) {
           return chain;
         },
         then: (resolve, reject) => {
-          if (chain.hasGroup) {
-            if (results.statusRows instanceof Error) return reject(results.statusRows);
-            return resolve(results.statusRows ?? []);
-          }
-          if (isTerminalMissing) {
-            return resolve([{ terminalMissingOutcomeTime: results.terminalMissing ?? 0 }]);
-          }
-          const value = isLatency
-            ? results.latencyRow
-            : isPublication
-              ? (results.publicationRow ?? zeroPublicationCounts)
-              : results.openCounts;
-          if (value instanceof Error) return reject(value);
-          return resolve([value]);
+          const settle = () => {
+            if (chain.hasGroup) {
+              if (results.statusRows instanceof Error) return reject(results.statusRows);
+              return resolve(results.statusRows ?? []);
+            }
+            if (isTerminalMissing) {
+              return resolve([{ terminalMissingOutcomeTime: results.terminalMissing ?? 0 }]);
+            }
+            const value = isLatency
+              ? results.latencyRow
+              : isPublication
+                ? (results.publicationRow ?? zeroPublicationCounts)
+                : results.openCounts;
+            if (value instanceof Error) return reject(value);
+            return resolve([value]);
+          };
+          if (!deferred) return settle();
+          started.push(
+            isTerminalMissing
+              ? 'terminalMissing'
+              : isLatency
+                ? 'latency'
+                : isPublication
+                  ? 'publication'
+                  : chain.hasGroup
+                    ? 'status'
+                    : 'open'
+          );
+          return new Promise<void>(done => {
+            releases.push(() => {
+              settle();
+              done();
+            });
+          });
         },
       };
       return chain;
@@ -189,6 +216,32 @@ describe('review outcome assembly', () => {
     expect(classifyReviewReason('assistant_invalid_request_byok')).toBe('benign');
     expect(classifyReviewReason('assistant_invalid_request')).toBe('system');
   });
+
+  it('counts a confirmed account quota outside the system failures', () => {
+    expect(classifyReviewReason('assistant_account_quota_exceeded')).toBe('benign');
+    expect(classifyReviewReason('compute_account_limit_reached')).toBe('benign');
+    // An unattributed limit stays a system failure, and so does a managed one:
+    // ownership alone is not proof of a quota.
+    expect(classifyReviewReason('assistant_rate_limited')).toBe('system');
+    expect(classifyReviewReason('assistant_rate_limited_managed')).toBe('system');
+  });
+
+  it('reports a confirmed account quota as a benign failed-review reason', () => {
+    const { headline, reasons } = assembleReviewOutcome([
+      outcomeRow({
+        status: 'failed',
+        terminalReason: 'assistant_account_quota_exceeded',
+        rowCount: 2,
+      }),
+      outcomeRow({ status: 'failed', terminalReason: 'assistant_rate_limited', rowCount: 1 }),
+    ]);
+
+    expect(headline).toEqual({ completed: 0, failed: 3, cancelled: 0, interrupted: 0 });
+    expect(reasons).toEqual([
+      { reason: 'assistant_account_quota_exceeded', reasonClass: 'benign', count: 2 },
+      { reason: 'assistant_rate_limited', reasonClass: 'system', count: 1 },
+    ]);
+  });
 });
 
 describe('review window', () => {
@@ -203,14 +256,14 @@ describe('review window', () => {
     });
   });
 
-  it('keeps the Vercel cron cadence equal to the bucket width', () => {
+  it('keeps the Vercel schedule cadence equal to the bucket width', () => {
     const config = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'vercel.json'), 'utf8')) as {
-      crons: { path: string; schedule: string }[];
+      schedules: Record<string, { path: string; schedule: string }>;
     };
-    const cronSchedule = config.crons.find(
-      cron => cron.path === '/api/cron/code-review-outcome-aggregate'
+    const schedule = Object.values(config.schedules).find(
+      entry => entry.path === '/api/cron/code-review-outcome-aggregate'
     )?.schedule;
-    expect(cronSchedule).toBe(`*/${REVIEW_BUCKET_MINUTES} * * * *`);
+    expect(schedule).toBe(`*/${REVIEW_BUCKET_MINUTES} * * * *`);
   });
 });
 
@@ -502,6 +555,50 @@ describe('review collection wiring', () => {
     });
     expect(record).not.toHaveProperty('windowStart');
     expect(record).not.toHaveProperty('pendingCount');
+  });
+
+  it('defaults both collectors to readDb for read-only queries', async () => {
+    const database = fakeDatabase({
+      statusRows: [],
+      latencyRow: zeroLatency,
+      openCounts: zeroOpenCounts,
+      terminalMissing: 0,
+    });
+    Object.assign(readDb as object, database);
+
+    const outcome = await collectCodeReviewOutcome(new Date('2026-02-01T00:12:00.000Z'));
+    const openStock = await collectCodeReviewOpenStock(new Date('2026-02-01T00:10:00.000Z'));
+
+    expect(outcome).toBe('complete');
+    expect(openStock).toBe('complete');
+  });
+
+  it('starts all outcome queries concurrently', async () => {
+    const database = fakeDatabase({ statusRows: [], latencyRow: zeroLatency }, true);
+
+    const promise = collectCodeReviewOutcome(
+      new Date('2026-02-01T00:12:00.000Z'),
+      database as never
+    );
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    expect(database.started.sort()).toEqual(['latency', 'publication', 'status']);
+    database.releaseAll();
+    await expect(promise).resolves.toBe('complete');
+  });
+
+  it('starts both open-stock queries concurrently', async () => {
+    const database = fakeDatabase({ openCounts: zeroOpenCounts, terminalMissing: 0 }, true);
+
+    const promise = collectCodeReviewOpenStock(
+      new Date('2026-02-01T00:10:00.000Z'),
+      database as never
+    );
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    expect(database.started.sort()).toEqual(['open', 'terminalMissing']);
+    database.releaseAll();
+    await expect(promise).resolves.toBe('complete');
   });
 
   it('emits one review_open collection error and no open row when a query throws', async () => {

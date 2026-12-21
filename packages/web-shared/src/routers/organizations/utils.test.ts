@@ -1,24 +1,59 @@
-import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
+jest.mock('@kilocode/app-shared/organizations/sso-policy', () => {
+  const actual = jest.requireActual<typeof SsoPolicy>(
+    '@kilocode/app-shared/organizations/sso-policy'
+  );
+  return {
+    ...actual,
+    interactiveSsoProof: jest.fn(actual.interactiveSsoProof),
+    browserSsoProof: jest.fn(actual.browserSsoProof),
+  };
+});
+
+import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import {
+  assertSignedOrganizationScope,
   ensureMemberOrganizationAccess,
   ensureOrganizationAccess,
   ensureOrganizationAccessAndFetchOrg,
   ensureOrganizationsAccess,
   getOrganizationsAccessRoles,
+  organizationAdminMutationProcedure,
+  organizationAdminProcedure,
+  organizationBillingMutationProcedure,
+  organizationBillingProcedure,
+  organizationMemberMutationProcedure,
+  organizationMemberOnlyMutationProcedure,
+  organizationMemberProcedure,
   requireLiveOrganizationForPlatformAdmin,
   resolveOrganizationAccess,
+  StaffRequestRefusal,
+  type OrganizationAccessContext,
 } from './utils';
+import { TRPCError } from '@trpc/server';
 import {
   setAdminAccessSinkForTest,
   type AdminAccessEvent,
 } from '@kilocode/web-shared/lib/admin/admin-access-log';
-import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
+import { supportStepUpPort } from '@kilocode/web-shared/lib/admin/support-step-up';
+import { setAdminStepUpEnabledForTest } from '@kilocode/web-shared/lib/config.server';
+
+import { evaluateSupportAccess } from '@kilocode/web-shared/lib/admin/support-access-resolver';
+import type * as SsoPolicy from '@kilocode/app-shared/organizations/sso-policy';
+import type { AdminStepUpDecision } from '@kilocode/web-shared/lib/admin/privileged-access';
+import {
+  createCallerFactory,
+  createTRPCRouter,
+  type TRPCContext,
+} from '@kilocode/web-shared/lib/trpc/init';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import {
+  admin_action_audit_logs,
   kilocode_users,
   organization_memberships,
+  organization_sso_domains,
   organizations,
   passkey_credentials,
   session_step_up_proofs,
@@ -26,14 +61,20 @@ import {
   support_access_grants,
   type User,
 } from '@kilocode/db/schema';
-import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
-import { and, eq } from 'drizzle-orm';
+
+import { hashStepUpBinding, hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
+import { and, eq, inArray } from 'drizzle-orm';
+
+const mockedSsoPolicy = jest.requireMock<jest.Mocked<typeof SsoPolicy>>(
+  '@kilocode/app-shared/organizations/sso-policy'
+);
 
 /**
- * `is_admin` on these helpers is the escape hatch that lets a Kilo employee read
- * any customer organization from a plain `baseProcedure`. It bypasses both
- * `admin_access` guard choke points, so the audit trail depends entirely on the
- * `kilo_admin_elevation` emit inside each branch.
+ * `is_admin` on these helpers lets a Kilo employee act on a customer
+ * organization from a plain `baseProcedure`. That staff branch passes the one
+ * staff admission (browser session, network, primary role row, step-up) before
+ * it grants anything, and the audit trail is the `kilo_admin_elevation` emit
+ * after it. A qualifying membership never reaches either.
  */
 describe('organization access kilo_admin_elevation telemetry', () => {
   let events: AdminAccessEvent[];
@@ -51,14 +92,31 @@ describe('organization access kilo_admin_elevation telemetry', () => {
     await db.delete(organizations);
   });
 
+  /** A staff browser session; the staff admission refuses any other credential. */
   function ctxFor(user: User): TRPCContext {
     return {
       user,
+      authViaToken: false,
+      credential: 'session',
+      webSessionId: 'test-web-session',
+      tokenSource: null,
+      ip: '203.0.113.7',
+      trpcPath: 'organizations.getSettings',
+      trpcType: 'query',
+      stepUpClaims: new Set<string>(),
+    };
+  }
+
+  function bearerCtxFor(user: User): TRPCContext {
+    return {
+      user,
       authViaToken: true,
+      credential: 'human_bearer',
       tokenSource: 'cloud-agent',
       ip: '203.0.113.7',
       trpcPath: 'organizations.getSettings',
       trpcType: 'query',
+      stepUpClaims: new Set<string>(),
     };
   }
 
@@ -87,35 +145,9 @@ describe('organization access kilo_admin_elevation telemetry', () => {
         ensureOrganizationAccessAndFetchOrg(ctxFor(admin), organization.id)
       ).rejects.toMatchObject({ code: 'NOT_FOUND' });
 
-      // The fetch helper attributes the attempt before resolving it; the
-      // access helper records nothing because no elevation was granted.
-      const elevationEvents = events.filter(event => event.kind === 'kilo_admin_elevation');
-      expect(elevationEvents).toHaveLength(1);
-      expect(elevationEvents[0]).toMatchObject({ reason: 'organization_fetch' });
-    });
-
-    test('a batched admin resolution elevates only live organizations', async () => {
-      const admin = await insertTestUser({ is_admin: true });
-      const active = await orgOwnedByAnotherUser();
-      const alsoActive = await orgOwnedByAnotherUser();
-      const deleted = await orgOwnedByAnotherUser();
-      await softDeleteOrganization(deleted.id);
-
-      const roles = await getOrganizationsAccessRoles(ctxFor(admin), [
-        active.id,
-        alsoActive.id,
-        deleted.id,
-      ]);
-
-      expect(roles.get(active.id)).toBe('owner');
-      expect(roles.get(alsoActive.id)).toBe('owner');
-      expect(roles.has(deleted.id)).toBe(false);
-      const elevationEvents = events.filter(event => event.kind === 'kilo_admin_elevation');
-      expect(elevationEvents).toHaveLength(1);
-      expect(elevationEvents[0]).toMatchObject({
-        reason: 'organization_access_batch',
-        target: 'organizations:2',
-      });
+      // Both helpers check liveness before the step-up stage and grant
+      // nothing, so neither records an elevation.
+      expect(events.filter(event => event.kind === 'kilo_admin_elevation')).toHaveLength(0);
     });
 
     test('a batched admin resolution records no elevation when every organization is deleted', async () => {
@@ -128,65 +160,81 @@ describe('organization access kilo_admin_elevation telemetry', () => {
       expect(roles.size).toBe(0);
       expect(events).toHaveLength(0);
     });
-
-    test('the batched guard rejects a request that names a deleted organization', async () => {
-      const admin = await insertTestUser({ is_admin: true });
-      const active = await orgOwnedByAnotherUser();
-      const deleted = await orgOwnedByAnotherUser();
-      await softDeleteOrganization(deleted.id);
-
-      await expect(
-        ensureOrganizationsAccess(ctxFor(admin), [active.id, deleted.id])
-      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
-      await expect(ensureOrganizationsAccess(ctxFor(admin), [active.id])).resolves.toBeUndefined();
-    });
   });
 
-  test('ensureOrganizationAccess records the org an admin reached without membership', async () => {
-    const admin = await insertTestUser({ is_admin: true, is_super_admin: true });
+  test('a refused REST staff admission carries the adapter response', async () => {
+    const admin = await insertTestUser({ is_admin: true });
     const organization = await orgOwnedByAnotherUser();
+    const restCtx: OrganizationAccessContext = {
+      user: admin,
+      restAuth: { user: admin, authFailedResponse: null, credential: 'human_bearer' },
+      auditSurface: 'rest',
+      auditMethod: 'GET',
+      headersList: new Headers(),
+    };
 
-    await expect(ensureOrganizationAccess(ctxFor(admin), organization.id)).resolves.toBe('owner');
+    const refusal = await ensureOrganizationAccess(restCtx, organization.id).catch(
+      (error: unknown) => error
+    );
 
-    const elevationEvents = events.filter(event => event.kind === 'kilo_admin_elevation');
-    expect(elevationEvents).toHaveLength(1);
-    expect(elevationEvents[0]).toMatchObject({
-      event: 'admin_access',
-      surface: 'trpc',
-      kind: 'kilo_admin_elevation',
-      kiloUserId: admin.id,
-      adminTier: 'super_admin',
-      authVia: 'token',
-      tokenSource: 'cloud-agent',
-      route: 'organizations.getSettings',
-      method: 'query',
-      ip: '203.0.113.7',
-      reason: 'organization_access',
-      target: `organization:${organization.id}`,
-    });
+    if (!(refusal instanceof TRPCError) || !(refusal.cause instanceof StaffRequestRefusal)) {
+      throw new Error('expected a TRPCError carrying a StaffRequestRefusal');
+    }
+    expect(refusal.code).toBe('FORBIDDEN');
+    expect(refusal.cause.response.status).toBe(403);
+    expect(refusal.cause.stepUp).toMatchObject({ code: 'BEARER_NOT_ALLOWED' });
+    expect(events.filter(event => event.kind === 'kilo_admin_elevation')).toHaveLength(0);
   });
 
-  test('ensureOrganizationAccess does not label a REST caller as a tRPC request', async () => {
-    // Route handlers such as `/api/cloud-agent/sessions/stream-ticket` and
-    // `/api/auto-routing/custom-routers` call this helper with a hand-rolled
-    // `{ user }`. Labelling those `surface:"trpc"`/`authVia:"session"` would
-    // hide a token-authenticated admin read behind a web-console-looking event.
+  test('a bare context without browser-session provenance never gets staff authority', async () => {
     const admin = await insertTestUser({ is_admin: true });
     const organization = await orgOwnedByAnotherUser();
 
-    await expect(ensureOrganizationAccess({ user: admin }, organization.id)).resolves.toBe('owner');
-
-    const elevationEvents = events.filter(event => event.kind === 'kilo_admin_elevation');
-    expect(elevationEvents).toHaveLength(1);
-    expect(elevationEvents[0]).toMatchObject({
-      surface: 'rest',
-      kind: 'kilo_admin_elevation',
-      kiloUserId: admin.id,
-      route: null,
-      method: null,
-      reason: 'organization_access',
-      target: `organization:${organization.id}`,
+    await expect(ensureOrganizationAccess({ user: admin }, organization.id)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      cause: expect.objectContaining({ code: 'BEARER_NOT_ALLOWED' }),
     });
+    expect(events.filter(event => event.kind === 'kilo_admin_elevation')).toHaveLength(0);
+  });
+
+  test('a bearer staff credential is refused on every staff branch before any grant', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const organization = await orgOwnedByAnotherUser();
+    const bearerRefusal = {
+      code: 'FORBIDDEN',
+      cause: expect.objectContaining({ code: 'BEARER_NOT_ALLOWED' }),
+    };
+
+    await expect(
+      ensureOrganizationAccess(bearerCtxFor(admin), organization.id)
+    ).rejects.toMatchObject(bearerRefusal);
+    await expect(
+      ensureOrganizationAccessAndFetchOrg(bearerCtxFor(admin), organization.id)
+    ).rejects.toMatchObject(bearerRefusal);
+    expect(events.filter(event => event.kind === 'kilo_admin_elevation')).toHaveLength(0);
+  });
+
+  test('a staff user with a qualifying membership keeps the real role without admission', async () => {
+    // A bearer credential would be refused by the staff admission, so a
+    // resolved role proves the membership authorized on its own.
+    const admin = await insertTestUser({ is_admin: true });
+    const organization = await orgOwnedByAnotherUser();
+    await db.insert(organization_memberships).values({
+      organization_id: organization.id,
+      kilo_user_id: admin.id,
+      role: 'member',
+    });
+
+    await expect(ensureOrganizationAccess(bearerCtxFor(admin), organization.id)).resolves.toBe(
+      'member'
+    );
+    await expect(
+      getOrganizationsAccessRoles(bearerCtxFor(admin), [organization.id])
+    ).resolves.toEqual(new Map([[organization.id, 'member']]));
+    await expect(
+      ensureOrganizationAccessAndFetchOrg(bearerCtxFor(admin), organization.id)
+    ).resolves.toMatchObject({ id: organization.id });
+    expect(events).toHaveLength(0);
   });
 
   function failMembershipQueries() {
@@ -210,42 +258,19 @@ describe('organization access kilo_admin_elevation telemetry', () => {
     });
   }
 
-  test('a membership observation failure never fails the admin request', async () => {
+  test('an unreadable membership fails the batch request closed', async () => {
     const admin = await insertTestUser({ is_admin: true });
     const organization = await orgOwnedByAnotherUser();
 
     const selectSpy = failMembershipQueries();
     try {
-      await expect(ensureOrganizationAccess(ctxFor(admin), organization.id)).resolves.toBe('owner');
+      await expect(getOrganizationsAccessRoles(ctxFor(admin), [organization.id])).rejects.toThrow(
+        'membership query failed'
+      );
     } finally {
       selectSpy.mockRestore();
     }
-
-    expect(events.find(event => event.kind === 'kilo_admin_elevation')).toMatchObject({
-      kind: 'kilo_admin_elevation',
-      membershipRole: null,
-      wouldPassWithoutAdmin: null,
-    });
-  });
-
-  test('a membership observation failure never fails the batch admin request', async () => {
-    const admin = await insertTestUser({ is_admin: true });
-    const organization = await orgOwnedByAnotherUser();
-
-    const selectSpy = failMembershipQueries();
-    let roles: Map<string, string>;
-    try {
-      roles = await getOrganizationsAccessRoles(ctxFor(admin), [organization.id]);
-    } finally {
-      selectSpy.mockRestore();
-    }
-
-    expect(roles.get(organization.id)).toBe('owner');
-    expect(events.find(event => event.kind === 'kilo_admin_elevation')).toMatchObject({
-      kind: 'kilo_admin_elevation',
-      membershipRole: null,
-      wouldPassWithoutAdmin: null,
-    });
+    expect(events).toHaveLength(0);
   });
 
   test('ensureOrganizationAccess stays silent for a member resolving their own org', async () => {
@@ -261,77 +286,14 @@ describe('organization access kilo_admin_elevation telemetry', () => {
     expect(events).toHaveLength(0);
   });
 
-  test('getOrganizationsAccessRoles records one event carrying the batch breadth', async () => {
-    const admin = await insertTestUser({ is_admin: true });
-    const first = await orgOwnedByAnotherUser();
-    const second = await orgOwnedByAnotherUser();
-
-    const roles = await getOrganizationsAccessRoles(ctxFor(admin), [
-      first.id,
-      second.id,
-      second.id,
-    ]);
-
-    expect(roles.get(first.id)).toBe('owner');
-    expect(roles.get(second.id)).toBe('owner');
-    const elevationEvents = events.filter(event => event.kind === 'kilo_admin_elevation');
-    expect(elevationEvents).toHaveLength(1);
-    expect(elevationEvents[0]).toMatchObject({
-      kind: 'kilo_admin_elevation',
-      reason: 'organization_access_batch',
-      target: 'organizations:2',
-    });
-  });
-
-  test('batch observation honors required roles instead of any membership', async () => {
-    const admin = await insertTestUser({ is_admin: true });
-    const organization = await orgOwnedByAnotherUser();
-    await db.insert(organization_memberships).values({
-      organization_id: organization.id,
-      kilo_user_id: admin.id,
-      role: 'member',
-    });
-
-    await getOrganizationsAccessRoles(ctxFor(admin), [organization.id], ['owner']);
-
-    expect(events.find(event => event.kind === 'kilo_admin_elevation')).toMatchObject({
-      kind: 'kilo_admin_elevation',
-      reason: 'organization_access_batch',
-      membershipRole: null,
-      wouldPassWithoutAdmin: false,
-    });
-  });
-
-  test('ensureOrganizationAccessAndFetchOrg records the org an admin fetched', async () => {
-    const admin = await insertTestUser({ is_admin: true });
-    const organization = await orgOwnedByAnotherUser();
-
-    const fetched = await ensureOrganizationAccessAndFetchOrg(ctxFor(admin), organization.id);
-
-    expect(fetched.id).toBe(organization.id);
-    const elevationEvents = events.filter(event => event.kind === 'kilo_admin_elevation');
-    expect(elevationEvents).toHaveLength(1);
-    expect(elevationEvents[0]).toMatchObject({
-      kind: 'kilo_admin_elevation',
-      reason: 'organization_fetch',
-      target: `organization:${organization.id}`,
-    });
-  });
-
-  test('ensureOrganizationAccessAndFetchOrg records an admin probing a missing org', async () => {
+  test('ensureOrganizationAccessAndFetchOrg refuses an admin probing a missing org', async () => {
     const admin = await insertTestUser({ is_admin: true });
     const missingId = crypto.randomUUID();
 
     await expect(ensureOrganizationAccessAndFetchOrg(ctxFor(admin), missingId)).rejects.toThrow(
       /Organization not found/
     );
-
-    const elevationEvents = events.filter(event => event.kind === 'kilo_admin_elevation');
-    expect(elevationEvents).toHaveLength(1);
-    expect(elevationEvents[0]).toMatchObject({
-      reason: 'organization_fetch',
-      target: `organization:${missingId}`,
-    });
+    expect(events.filter(event => event.kind === 'kilo_admin_elevation')).toHaveLength(0);
   });
 
   test('denies direct membership in a soft-deleted organization', async () => {
@@ -425,27 +387,19 @@ describe('organization access kilo_admin_elevation telemetry', () => {
   });
 });
 
-function setSupportEnabled(enabled: boolean) {
-  if (enabled) process.env.SUPPORT_ACCESS_ENABLED = 'true';
-  else delete process.env.SUPPORT_ACCESS_ENABLED;
-}
-
 describe('binary support organization access', () => {
   let events: AdminAccessEvent[];
-  const originalAdminStepUp = process.env.ADMIN_STEP_UP_ENABLED;
 
   beforeEach(() => {
     events = [];
     setAdminAccessSinkForTest(event => events.push(event));
-    setSupportEnabled(false);
-    process.env.ADMIN_STEP_UP_ENABLED = 'true';
+    setAdminStepUpEnabledForTest(true);
   });
 
   afterEach(async () => {
-    setSupportEnabled(false);
-    if (originalAdminStepUp === undefined) delete process.env.ADMIN_STEP_UP_ENABLED;
-    else process.env.ADMIN_STEP_UP_ENABLED = originalAdminStepUp;
+    setAdminStepUpEnabledForTest(undefined);
     setAdminAccessSinkForTest(null);
+
     // eslint-disable-next-line drizzle/enforce-delete-with-where
     await db.delete(support_access_grant_events);
     // eslint-disable-next-line drizzle/enforce-delete-with-where
@@ -456,6 +410,17 @@ describe('binary support organization access', () => {
     await db.delete(organizations);
   });
 
+  /**
+   * A staff actor with a live session proof for `writeSessionId`, which the
+   * staff admission needs for any read while step-up is on. Writes add an
+   * operation proof through {@link writeCtxWithStepUp}.
+   */
+  async function staffAdmin(overrides: Partial<User> = {}) {
+    const admin = await insertTestUser({ is_admin: true, ...overrides });
+    await insertStepUpProof(admin.id, await enroll(admin.id));
+    return admin;
+  }
+
   async function orgAndAdmin() {
     const owner = await insertTestUser({ is_admin: false });
     const organization = await createTestOrganization(
@@ -463,7 +428,7 @@ describe('binary support organization access', () => {
       owner.id,
       0
     );
-    const admin = await insertTestUser({ is_admin: true });
+    const admin = await staffAdmin();
     return { organization, admin };
   }
 
@@ -523,11 +488,18 @@ describe('binary support organization access', () => {
     return grant;
   }
 
+  /**
+   * A staff browser session for an allowlisted read. The staff admission needs
+   * a live session proof while step-up is on; {@link staffAdmin} mints one.
+   */
   function readCtx(user: User): TRPCContext {
     return {
       user,
+      credential: 'session',
+      webSessionId: writeSessionId,
       trpcPath: 'organizations.usageStats',
       trpcType: 'query',
+      stepUpClaims: new Set<string>(),
     };
   }
 
@@ -549,33 +521,57 @@ describe('binary support organization access', () => {
     userId: string,
     credentialId: string,
     verifiedAt = new Date(),
-    expiresAt = new Date(Date.now() + 15 * 60_000)
+    expiresAt = new Date(Date.now() + 15 * 60_000),
+    binding?: { route: string; organizationId: string }
   ) {
+    const purpose = binding ? 'operation' : 'session';
     await db.insert(session_step_up_proofs).values({
       kilo_user_id: userId,
       session_id_hash: hashWebSessionId(writeSessionId),
       method: 'webauthn_uv',
       passkey_credential_id: credentialId,
-      purpose: 'session',
+      purpose,
+      action_binding_hash: binding
+        ? hashStepUpBinding('support_write', {
+            surface: 'trpc',
+            route: binding.route,
+            method: 'mutation',
+            target: { kind: 'organization', id: binding.organizationId },
+          })
+        : null,
       verified_at: verifiedAt.toISOString(),
       expires_at: expiresAt.toISOString(),
     });
   }
 
-  async function writeCtxWithStepUpForPath(user: User, trpcPath: string): Promise<TRPCContext> {
+  async function writeCtxWithStepUpForPath(
+    user: User,
+    trpcPath: string,
+    organizationId?: string
+  ): Promise<TRPCContext> {
     const credentialId = await enroll(user.id);
-    await insertStepUpProof(user.id, credentialId);
+    if (organizationId) {
+      await insertStepUpProof(user.id, credentialId, undefined, undefined, {
+        route: trpcPath,
+        organizationId,
+      });
+    }
     return {
       user,
       credential: 'session',
       webSessionId: writeSessionId,
       trpcPath,
       trpcType: 'mutation',
+      stepUpClaims: new Set<string>(),
     };
   }
 
-  async function writeCtxWithStepUp(user: User): Promise<TRPCContext> {
-    return writeCtxWithStepUpForPath(user, 'organizations.settings.updateDefaultModel');
+  async function writeCtxWithStepUp(user: User, organizationId?: string): Promise<TRPCContext> {
+    return writeCtxWithStepUpForPath(
+      user,
+      'organizations.settings.updateDefaultModel',
+      organizationId
+    );
   }
 
   function failGrantLookupQueries() {
@@ -599,58 +595,7 @@ describe('binary support organization access', () => {
     });
   }
 
-  test('OFF keeps the legacy owner shortcut without querying grants', async () => {
-    const { organization, admin } = await orgAndAdmin();
-    const selectSpy = failGrantLookupQueries();
-    try {
-      await expect(ensureOrganizationAccess(readCtx(admin), organization.id)).resolves.toBe(
-        'owner'
-      );
-    } finally {
-      selectSpy.mockRestore();
-    }
-    const event = events.find(event => event.kind === 'kilo_admin_elevation');
-    expect(event).toMatchObject({ reason: 'organization_access' });
-    expect(event).toMatchObject({ supportDecision: null });
-  });
-
-  test('OFF records the elevation before rethrowing an organization lookup failure', async () => {
-    const { organization, admin } = await orgAndAdmin();
-    const originalSelect = db.select.bind(db);
-    const selectSpy = jest.spyOn(db, 'select').mockImplementation((...args) => {
-      const builder = originalSelect(...args);
-      return new Proxy(builder, {
-        get(target, property, receiver) {
-          if (property === 'from') {
-            return (table: Parameters<typeof target.from>[0]) => {
-              if (table === organizations) {
-                const failing = {
-                  where: () => failing,
-                  limit: () => Promise.reject(new Error('organization lookup failed')),
-                };
-                return failing as never;
-              }
-              return target.from(table);
-            };
-          }
-          const value = Reflect.get(target, property, receiver);
-          return typeof value === 'function' ? value.bind(target) : value;
-        },
-      });
-    });
-    try {
-      await expect(ensureOrganizationAccess(readCtx(admin), organization.id)).rejects.toThrow(
-        'organization lookup failed'
-      );
-    } finally {
-      selectSpy.mockRestore();
-    }
-    const event = events.find(event => event.kind === 'kilo_admin_elevation');
-    expect(event).toMatchObject({ reason: 'organization_access' });
-  });
-
   test('ON denies an admin without a grant with a specific code', async () => {
-    setSupportEnabled(true);
     const { organization, admin } = await orgAndAdmin();
 
     await expect(ensureOrganizationAccess(readCtx(admin), organization.id)).rejects.toMatchObject({
@@ -660,7 +605,6 @@ describe('binary support organization access', () => {
   });
 
   test('ON admits an allowlisted read with a read grant', async () => {
-    setSupportEnabled(true);
     const { organization, admin } = await orgAndAdmin();
     await insertGrant({
       actorKiloUserId: admin.id,
@@ -674,7 +618,6 @@ describe('binary support organization access', () => {
   });
 
   test('ON admits an allowlisted write only with an approved write grant', async () => {
-    setSupportEnabled(true);
     const { organization, admin } = await orgAndAdmin();
     const approver = await insertTestUser({ is_admin: true });
     await insertGrant({
@@ -683,13 +626,12 @@ describe('binary support organization access', () => {
       actionClass: 'support_write',
       approverKiloUserId: approver.id,
     });
-    const writeCtx = await writeCtxWithStepUp(admin);
+    const writeCtx = await writeCtxWithStepUp(admin, organization.id);
 
     await expect(ensureOrganizationAccess(writeCtx, organization.id)).resolves.toBe('admin');
   });
 
   test('ON write use rejects a bearer credential', async () => {
-    setSupportEnabled(true);
     const { organization, admin } = await orgAndAdmin();
     const approver = await insertTestUser({ is_admin: true });
     await insertGrant({
@@ -716,7 +658,6 @@ describe('binary support organization access', () => {
   });
 
   test('ON write use requires a fresh proof', async () => {
-    setSupportEnabled(true);
     const { organization, admin } = await orgAndAdmin();
     const approver = await insertTestUser({ is_admin: true });
     await insertGrant({
@@ -744,8 +685,257 @@ describe('binary support organization access', () => {
     });
   });
 
+  async function approveWriteGrant(actorKiloUserId: string, organizationId: string) {
+    const approver = await insertTestUser({ is_admin: true });
+    return insertGrant({
+      actorKiloUserId,
+      organizationId,
+      actionClass: 'support_write',
+      approverKiloUserId: approver.id,
+    });
+  }
+
+  /**
+   * What the `adminProcedure` middleware leaves on the context once it has
+   * admitted the request and spent one operation proof for the exact tRPC
+   * route.
+   */
+  function upstreamAdmission(
+    user: User,
+    decision: AdminStepUpDecision
+  ): NonNullable<TRPCContext['adminAdmission']> {
+    return {
+      user,
+      stepUp: {
+        status: 'fresh',
+        method: 'webauthn_uv',
+        verifiedAt: new Date().toISOString(),
+        expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
+      },
+      decision,
+    };
+  }
+
+  function writeCtxFor(
+    user: User,
+    adminAdmission?: TRPCContext['adminAdmission'],
+    trpcPath = 'organizations.settings.updateDefaultModel'
+  ): TRPCContext {
+    return {
+      user,
+      credential: 'session',
+      webSessionId: writeSessionId,
+      trpcPath,
+      trpcType: 'mutation',
+      stepUpClaims: new Set<string>(),
+      ...(adminAdmission ? { adminAdmission } : {}),
+    };
+  }
+
+  async function unconsumedProofCount(userId: string) {
+    const proofs = await db
+      .select({ consumedAt: session_step_up_proofs.consumed_at })
+      .from(session_step_up_proofs)
+      .where(
+        and(
+          eq(session_step_up_proofs.kilo_user_id, userId),
+          eq(session_step_up_proofs.purpose, 'operation')
+        )
+      );
+    return proofs.filter(proof => proof.consumedAt === null).length;
+  }
+
+  test('a fresh upstream step-up is reused instead of claiming a second proof', async () => {
+    const { organization, admin } = await orgAndAdmin();
+    const grant = await approveWriteGrant(admin.id, organization.id);
+
+    // No operation proof is minted here: the upstream middleware already spent
+    // one, so a second claim would demand a prompt the caller cannot answer.
+    const requireFreshSpy = jest.spyOn(supportStepUpPort, 'requireFresh');
+    try {
+      await expect(
+        ensureOrganizationAccess(
+          writeCtxFor(
+            admin,
+            upstreamAdmission(admin, {
+              actionClass: 'support_write',
+              target: { kind: 'organization', id: organization.id },
+            })
+          ),
+          organization.id
+        )
+      ).resolves.toBe('admin');
+      expect(requireFreshSpy).not.toHaveBeenCalled();
+    } finally {
+      requireFreshSpy.mockRestore();
+    }
+
+    const [use] = await db
+      .select()
+      .from(support_access_grant_events)
+      .where(
+        and(
+          eq(support_access_grant_events.grant_id, grant.id),
+          eq(support_access_grant_events.event_type, 'used_write')
+        )
+      );
+    expect(use).toMatchObject({
+      organization_id: organization.id,
+      action_class: 'support_write',
+      performed_by_kilo_user_id: admin.id,
+    });
+  });
+
+  test('the staff admission spends the one proof bound to the organization', async () => {
+    const { organization, admin } = await orgAndAdmin();
+    await approveWriteGrant(admin.id, organization.id);
+    const writeCtx = await writeCtxWithStepUp(admin, organization.id);
+
+    // The admission claims the proof; the support write use then reuses the
+    // admission's decision instead of asking for a second proof.
+    const requireFreshSpy = jest.spyOn(supportStepUpPort, 'requireFresh');
+    try {
+      await expect(ensureOrganizationAccess(writeCtx, organization.id)).resolves.toBe('admin');
+      expect(requireFreshSpy).not.toHaveBeenCalled();
+    } finally {
+      requireFreshSpy.mockRestore();
+    }
+    expect(await unconsumedProofCount(admin.id)).toBe(0);
+
+    // Another procedure call (a second tRPC batch element has its own claim
+    // set) cannot reuse that admission or the spent proof.
+    await expect(
+      ensureOrganizationAccess({ ...writeCtx, stepUpClaims: new Set<string>() }, organization.id)
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      cause: expect.objectContaining({ code: 'MFA_REQUIRED' }),
+    });
+  });
+
+  test('an upstream admission for another organization is not reused', async () => {
+    const { organization, admin } = await orgAndAdmin();
+    const grant = await approveWriteGrant(admin.id, organization.id);
+
+    // The request was already verified once, for another target; it is
+    // refused instead of being asked for a second proof.
+    for (const id of [null, crypto.randomUUID()]) {
+      await expect(
+        ensureOrganizationAccess(
+          writeCtxFor(
+            admin,
+            upstreamAdmission(admin, {
+              actionClass: 'support_write',
+              target: { kind: 'organization', id },
+            })
+          ),
+          organization.id
+        )
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        cause: expect.objectContaining({ kind: 'different_operation' }),
+      });
+    }
+    const uses = await db
+      .select()
+      .from(support_access_grant_events)
+      .where(
+        and(
+          eq(support_access_grant_events.grant_id, grant.id),
+          eq(support_access_grant_events.event_type, 'used_write')
+        )
+      );
+    expect(uses).toEqual([]);
+  });
+
+  test('resolving organization access twice in one request', async () => {
+    const { organization, admin } = await orgAndAdmin();
+    const grant = await approveWriteGrant(admin.id, organization.id);
+    const middlewareCtx = await writeCtxWithStepUp(admin, organization.id);
+    const handlerCtx: TRPCContext = { ...middlewareCtx, organizationAccess: undefined };
+
+    const requireFreshSpy = jest.spyOn(supportStepUpPort, 'requireFresh');
+    try {
+      await expect(ensureOrganizationAccess(middlewareCtx, organization.id)).resolves.toBe('admin');
+      await expect(ensureOrganizationAccess(handlerCtx, organization.id)).resolves.toBe('admin');
+      expect(requireFreshSpy).not.toHaveBeenCalled();
+    } finally {
+      requireFreshSpy.mockRestore();
+    }
+    expect(await unconsumedProofCount(admin.id)).toBe(0);
+
+    const uses = await db
+      .select()
+      .from(support_access_grant_events)
+      .where(
+        and(
+          eq(support_access_grant_events.grant_id, grant.id),
+          eq(support_access_grant_events.event_type, 'used_write')
+        )
+      );
+    expect(uses).toHaveLength(1);
+  });
+
+  test('resolving organization access in two requests', async () => {
+    const { organization, admin } = await orgAndAdmin();
+    const grant = await approveWriteGrant(admin.id, organization.id);
+    const firstCtx = await writeCtxWithStepUp(admin, organization.id);
+    const secondCtx = await writeCtxWithStepUp(admin, organization.id);
+
+    await expect(ensureOrganizationAccess(firstCtx, organization.id)).resolves.toBe('admin');
+    await expect(ensureOrganizationAccess(secondCtx, organization.id)).resolves.toBe('admin');
+    expect(await unconsumedProofCount(admin.id)).toBe(0);
+
+    const uses = await db
+      .select()
+      .from(support_access_grant_events)
+      .where(
+        and(
+          eq(support_access_grant_events.grant_id, grant.id),
+          eq(support_access_grant_events.event_type, 'used_write')
+        )
+      );
+    expect(uses).toHaveLength(2);
+  });
+
+  test('a support write use is still refused while step-up is switched off', async () => {
+    setAdminStepUpEnabledForTest(false);
+
+    const { organization, admin } = await orgAndAdmin();
+    await approveWriteGrant(admin.id, organization.id);
+    const writeCtx = await writeCtxWithStepUp(admin, organization.id);
+
+    await expect(ensureOrganizationAccess(writeCtx, organization.id)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Step-up must be enabled for this support access change',
+      cause: expect.objectContaining({
+        code: 'MFA_REQUIRED',
+        actionClass: 'support_write',
+        purpose: 'operation',
+        maxAgeSeconds: 300,
+      }),
+    });
+  });
+
+  test('a read grant request never claims a write proof', async () => {
+    const { organization, admin } = await orgAndAdmin();
+    await insertGrant({
+      actorKiloUserId: admin.id,
+      organizationId: organization.id,
+      actionClass: 'support_read',
+    });
+
+    const requireFreshSpy = jest.spyOn(supportStepUpPort, 'requireFresh');
+    try {
+      await expect(ensureOrganizationAccess(readCtx(admin), organization.id)).resolves.toBe(
+        'member'
+      );
+      expect(requireFreshSpy).not.toHaveBeenCalled();
+    } finally {
+      requireFreshSpy.mockRestore();
+    }
+  });
+
   test('ON write use rejects an expired proof as MFA_EXPIRED', async () => {
-    setSupportEnabled(true);
     const { organization, admin } = await orgAndAdmin();
     const approver = await insertTestUser({ is_admin: true });
     await insertGrant({
@@ -759,7 +949,8 @@ describe('binary support organization access', () => {
       admin.id,
       credentialId,
       new Date(Date.now() - 2 * 60 * 60_000),
-      new Date(Date.now() - 60_000)
+      new Date(Date.now() - 60_000),
+      { route: 'organizations.settings.updateDefaultModel', organizationId: organization.id }
     );
 
     await expect(
@@ -780,7 +971,6 @@ describe('binary support organization access', () => {
   });
 
   test('ON write use fails closed when step-up evaluation throws', async () => {
-    setSupportEnabled(true);
     const { organization, admin } = await orgAndAdmin();
     const approver = await insertTestUser({ is_admin: true });
     await insertGrant({
@@ -828,30 +1018,35 @@ describe('binary support organization access', () => {
     }
   });
 
-  test('ON read grants still work with a bearer credential', async () => {
-    setSupportEnabled(true);
+  test('ON read grants refuse a bearer credential before the grant lookup', async () => {
     const { organization, admin } = await orgAndAdmin();
     await insertGrant({
       actorKiloUserId: admin.id,
       organizationId: organization.id,
       actionClass: 'support_read',
     });
-
-    await expect(
-      ensureOrganizationAccess(
-        {
-          user: admin,
-          credential: 'human_bearer',
-          trpcPath: 'organizations.usageStats',
-          trpcType: 'query',
-        },
-        organization.id
-      )
-    ).resolves.toBe('member');
+    const selectSpy = failGrantLookupQueries();
+    try {
+      await expect(
+        ensureOrganizationAccess(
+          {
+            user: admin,
+            credential: 'human_bearer',
+            trpcPath: 'organizations.usageStats',
+            trpcType: 'query',
+          },
+          organization.id
+        )
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        cause: expect.objectContaining({ code: 'BEARER_NOT_ALLOWED' }),
+      });
+    } finally {
+      selectSpy.mockRestore();
+    }
   });
 
   test('ON denies GitHub install cancellation through support', async () => {
-    setSupportEnabled(true);
     const { organization, admin } = await orgAndAdmin();
     const approver = await insertTestUser({ is_admin: true });
     await insertGrant({
@@ -872,8 +1067,7 @@ describe('binary support organization access', () => {
     });
   });
 
-  test('ON denies a read grant on a write procedure', async () => {
-    setSupportEnabled(true);
+  test('ON denies a read grant on a write procedure without spending a proof', async () => {
     const { organization, admin } = await orgAndAdmin();
     await insertGrant({
       actorKiloUserId: admin.id,
@@ -882,19 +1076,34 @@ describe('binary support organization access', () => {
     });
 
     await expect(
-      ensureOrganizationAccess(
-        {
-          user: admin,
-          trpcPath: 'organizations.settings.updateDefaultModel',
-          trpcType: 'mutation',
-        },
-        organization.id
-      )
-    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      ensureOrganizationAccess(await writeCtxWithStepUp(admin, organization.id), organization.id)
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      cause: expect.objectContaining({ supportAccessReason: 'support_access_action_class' }),
+    });
+    expect(await unconsumedProofCount(admin.id)).toBe(1);
+  });
+
+  test('ON a write without any grant neither prompts for nor spends a proof', async () => {
+    const { organization, admin } = await orgAndAdmin();
+
+    await expect(
+      ensureOrganizationAccess(writeCtxFor(admin), organization.id)
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      cause: expect.objectContaining({ supportAccessReason: 'support_grant_required' }),
+    });
+
+    await expect(
+      ensureOrganizationAccess(await writeCtxWithStepUp(admin, organization.id), organization.id)
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      cause: expect.objectContaining({ supportAccessReason: 'support_grant_required' }),
+    });
+    expect(await unconsumedProofCount(admin.id)).toBe(1);
   });
 
   test('ON picks the write grant even when a longer read grant exists', async () => {
-    setSupportEnabled(true);
     const { organization, admin } = await orgAndAdmin();
     const approver = await insertTestUser({ is_admin: true });
     await insertGrant({
@@ -910,12 +1119,11 @@ describe('binary support organization access', () => {
     });
 
     await expect(
-      ensureOrganizationAccess(await writeCtxWithStepUp(admin), organization.id)
+      ensureOrganizationAccess(await writeCtxWithStepUp(admin, organization.id), organization.id)
     ).resolves.toBe('admin');
   });
 
   test('ON denies a never-list surface with any grant', async () => {
-    setSupportEnabled(true);
     const { organization, admin } = await orgAndAdmin();
     await insertGrant({
       actorKiloUserId: admin.id,
@@ -925,7 +1133,7 @@ describe('binary support organization access', () => {
     });
 
     await expect(
-      resolveOrganizationAccess({ user: admin, trpcType: 'POST' }, organization.id, {
+      resolveOrganizationAccess(await writeCtxWithStepUp(admin, organization.id), organization.id, {
         surface: 'rest',
         supportKey: '/api/organizations/[id]/user-tokens',
         requiredActionClass: 'support_write',
@@ -934,10 +1142,10 @@ describe('binary support organization access', () => {
       code: 'FORBIDDEN',
       cause: expect.objectContaining({ supportAccessReason: 'support_access_not_allowlisted' }),
     });
+    expect(await unconsumedProofCount(admin.id)).toBe(1);
   });
 
   test('ON denies expired and revoked grants with specific codes', async () => {
-    setSupportEnabled(true);
     const expired = await orgAndAdmin();
     await insertGrant({
       actorKiloUserId: expired.admin.id,
@@ -968,7 +1176,6 @@ describe('binary support organization access', () => {
   });
 
   test('ON fails closed when the grant lookup fails', async () => {
-    setSupportEnabled(true);
     const { organization, admin } = await orgAndAdmin();
     const selectSpy = failGrantLookupQueries();
     try {
@@ -985,27 +1192,21 @@ describe('binary support organization access', () => {
     }
   });
 
-  test('a real member keeps access in both states', async () => {
-    for (const enabled of [false, true]) {
-      setSupportEnabled(enabled);
-      const owner = await insertTestUser({ is_admin: false });
-      const organization = await createTestOrganization(
-        `support-member-${crypto.randomUUID()}`,
-        owner.id,
-        0
-      );
-      await expect(ensureOrganizationAccess({ user: owner }, organization.id)).resolves.toBe(
-        'owner'
-      );
-      // eslint-disable-next-line drizzle/enforce-delete-with-where
-      await db.delete(organization_memberships);
-      // eslint-disable-next-line drizzle/enforce-delete-with-where
-      await db.delete(organizations);
-    }
+  test('a real member keeps access', async () => {
+    const owner = await insertTestUser({ is_admin: false });
+    const organization = await createTestOrganization(
+      `support-member-${crypto.randomUUID()}`,
+      owner.id,
+      0
+    );
+    await expect(ensureOrganizationAccess({ user: owner }, organization.id)).resolves.toBe('owner');
+    // eslint-disable-next-line drizzle/enforce-delete-with-where
+    await db.delete(organization_memberships);
+    // eslint-disable-next-line drizzle/enforce-delete-with-where
+    await db.delete(organizations);
   });
 
   test('an admin with a real membership uses the real role when ON', async () => {
-    setSupportEnabled(true);
     const { organization, admin } = await orgAndAdmin();
     await db.insert(organization_memberships).values({
       organization_id: organization.id,
@@ -1026,9 +1227,8 @@ describe('binary support organization access', () => {
   });
 
   test('a superadmin can use an emergency write grant', async () => {
-    setSupportEnabled(true);
     const { organization } = await orgAndAdmin();
-    const superadmin = await insertTestUser({ is_admin: true, is_super_admin: true });
+    const superadmin = await staffAdmin({ is_super_admin: true });
     const now = new Date();
     await db.insert(support_access_grants).values({
       actor_kilo_user_id: superadmin.id,
@@ -1044,12 +1244,54 @@ describe('binary support organization access', () => {
     });
 
     await expect(
-      ensureOrganizationAccess(await writeCtxWithStepUp(superadmin), organization.id)
+      ensureOrganizationAccess(
+        await writeCtxWithStepUp(superadmin, organization.id),
+        organization.id
+      )
     ).resolves.toBe('admin');
   });
 
+  test('an emergency grant stops admitting once its actor is no longer a superadmin', async () => {
+    const { organization } = await orgAndAdmin();
+    const superadmin = await staffAdmin({ is_super_admin: true });
+    const now = new Date();
+    const [grant] = await db
+      .insert(support_access_grants)
+      .values({
+        actor_kilo_user_id: superadmin.id,
+        organization_id: organization.id,
+        action_class: 'support_write',
+        grant_kind: 'emergency',
+        status: 'active',
+        reason: 'production incident mitigation',
+        requested_duration_seconds: 600,
+        issued_at: now.toISOString(),
+        expires_at: new Date(now.getTime() + 10 * 60 * 1000).toISOString(),
+        review_required: true,
+      })
+      .returning();
+    const evaluate = () =>
+      evaluateSupportAccess({
+        actorKiloUserId: superadmin.id,
+        organizationId: organization.id,
+        requiredActionClass: 'support_write',
+        roles: undefined,
+        surface: 'trpc',
+        key: 'organizations.withMembers',
+        supportActionId: null,
+      });
+    expect((await evaluate()).grantId).toBe(grant!.id);
+
+    // Still a platform admin, no longer a superadmin, and the grant row is still active.
+    await db
+      .update(kilocode_users)
+      .set({ is_super_admin: false })
+      .where(eq(kilocode_users.id, superadmin.id));
+
+    await expect(evaluate()).resolves.toMatchObject({ decision: 'deny_no_grant', grantId: null });
+  });
+
   test('the fetch helper admits an allowlisted read when ON', async () => {
-    setSupportEnabled(true);
     const { organization, admin } = await orgAndAdmin();
     await insertGrant({
       actorKiloUserId: admin.id,
@@ -1066,7 +1308,6 @@ describe('binary support organization access', () => {
   });
 
   test('ON reports not-allowlisted, not expired, when an old grant is expired', async () => {
-    setSupportEnabled(true);
     const { organization, admin } = await orgAndAdmin();
     await insertGrant({
       actorKiloUserId: admin.id,
@@ -1076,7 +1317,7 @@ describe('binary support organization access', () => {
     });
 
     await expect(
-      resolveOrganizationAccess({ user: admin, trpcType: 'POST' }, organization.id, {
+      resolveOrganizationAccess(writeCtxFor(admin), organization.id, {
         surface: 'rest',
         supportKey: '/api/organizations/[id]/user-tokens',
         requiredActionClass: 'support_write',
@@ -1088,7 +1329,6 @@ describe('binary support organization access', () => {
   });
 
   test('ON reports action-class when a write is requested with only an active read grant', async () => {
-    setSupportEnabled(true);
     const { organization, admin } = await orgAndAdmin();
     await insertGrant({
       actorKiloUserId: admin.id,
@@ -1113,23 +1353,39 @@ describe('binary support organization access', () => {
     });
 
     await expect(
-      ensureOrganizationAccess(
-        {
-          user: admin,
-          trpcPath: 'organizations.settings.updateDefaultModel',
-          trpcType: 'mutation',
-        },
-        organization.id
-      )
+      ensureOrganizationAccess(writeCtxFor(admin), organization.id)
     ).rejects.toMatchObject({
       code: 'FORBIDDEN',
       cause: expect.objectContaining({ supportAccessReason: 'support_access_action_class' }),
     });
   });
 
+  test('ON denies an owner-only read when the grant cannot stand in for the role', async () => {
+    const { organization, admin } = await orgAndAdmin();
+    const grant = await insertGrant({
+      actorKiloUserId: admin.id,
+      organizationId: organization.id,
+      actionClass: 'support_read',
+    });
+
+    // The `organizations.usageStats` allow-list entry stands in for `member`,
+    // which cannot satisfy an owner-only role set.
+    await expect(
+      ensureOrganizationAccess(readCtx(admin), organization.id, ['owner'])
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      cause: expect.objectContaining({ supportAccessReason: 'support_access_action_class' }),
+    });
+
+    expect(events.find(event => event.kind === 'kilo_admin_elevation')).toMatchObject({
+      supportDecision: 'deny_actor_permission',
+      supportGrantId: grant.id,
+      supportInheritedFromOrganizationId: null,
+    });
+  });
+
   test('ON admits an allowlisted read on a child through a grant on its parent', async () => {
-    setSupportEnabled(true);
-    const admin = await insertTestUser({ is_admin: true });
+    const admin = await staffAdmin();
     const { parent, child } = await parentAndChild();
     const grant = await insertGrant({
       actorKiloUserId: admin.id,
@@ -1157,8 +1413,7 @@ describe('binary support organization access', () => {
   });
 
   test('ON denies a write on a child with only a read grant on its parent', async () => {
-    setSupportEnabled(true);
-    const admin = await insertTestUser({ is_admin: true });
+    const admin = await staffAdmin();
     const { parent, child } = await parentAndChild();
     await insertGrant({
       actorKiloUserId: admin.id,
@@ -1166,24 +1421,14 @@ describe('binary support organization access', () => {
       actionClass: 'support_read',
     });
 
-    await expect(
-      ensureOrganizationAccess(
-        {
-          user: admin,
-          trpcPath: 'organizations.settings.updateDefaultModel',
-          trpcType: 'mutation',
-        },
-        child.id
-      )
-    ).rejects.toMatchObject({
+    await expect(ensureOrganizationAccess(writeCtxFor(admin), child.id)).rejects.toMatchObject({
       code: 'FORBIDDEN',
       cause: expect.objectContaining({ supportAccessReason: 'support_access_action_class' }),
     });
   });
 
   test('ON admits a write on a child through a fresh step-up and a write grant on its parent', async () => {
-    setSupportEnabled(true);
-    const admin = await insertTestUser({ is_admin: true });
+    const admin = await staffAdmin();
     const approver = await insertTestUser({ is_admin: true });
     const { parent, child } = await parentAndChild();
     const grant = await insertGrant({
@@ -1193,9 +1438,9 @@ describe('binary support organization access', () => {
       approverKiloUserId: approver.id,
     });
 
-    await expect(ensureOrganizationAccess(await writeCtxWithStepUp(admin), child.id)).resolves.toBe(
-      'admin'
-    );
+    await expect(
+      ensureOrganizationAccess(await writeCtxWithStepUp(admin, child.id), child.id)
+    ).resolves.toBe('admin');
 
     const evidence = await db
       .select()
@@ -1214,8 +1459,7 @@ describe('binary support organization access', () => {
   });
 
   test('ON inherited write on a child still rejects a bearer credential', async () => {
-    setSupportEnabled(true);
-    const admin = await insertTestUser({ is_admin: true });
+    const admin = await staffAdmin();
     const approver = await insertTestUser({ is_admin: true });
     const { parent, child } = await parentAndChild();
     await insertGrant({
@@ -1242,8 +1486,7 @@ describe('binary support organization access', () => {
   });
 
   test('ON inherited write on a child still requires a fresh proof', async () => {
-    setSupportEnabled(true);
-    const admin = await insertTestUser({ is_admin: true });
+    const admin = await staffAdmin();
     const approver = await insertTestUser({ is_admin: true });
     const { parent, child } = await parentAndChild();
     await insertGrant({
@@ -1272,8 +1515,7 @@ describe('binary support organization access', () => {
   });
 
   test('a grant on a child does not cover its parent or sibling', async () => {
-    setSupportEnabled(true);
-    const admin = await insertTestUser({ is_admin: true });
+    const admin = await staffAdmin();
     const { parent, child } = await parentAndChild();
     const sibling = await createTestOrganization(
       `support-sibling-${crypto.randomUUID()}`,
@@ -1296,8 +1538,7 @@ describe('binary support organization access', () => {
   });
 
   test('a parent grant does not cover a detached or deleted child', async () => {
-    setSupportEnabled(true);
-    const admin = await insertTestUser({ is_admin: true });
+    const admin = await staffAdmin();
     const { parent, child } = await parentAndChild();
     await insertGrant({
       actorKiloUserId: admin.id,
@@ -1322,8 +1563,7 @@ describe('binary support organization access', () => {
   });
 
   test('a parent grant does not cover a child once the parent is deleted', async () => {
-    setSupportEnabled(true);
-    const admin = await insertTestUser({ is_admin: true });
+    const admin = await staffAdmin();
     const { parent, child } = await parentAndChild();
     await insertGrant({
       actorKiloUserId: admin.id,
@@ -1342,8 +1582,7 @@ describe('binary support organization access', () => {
   });
 
   test('ON reports expired and revoked parent grants for a child', async () => {
-    setSupportEnabled(true);
-    const expiredAdmin = await insertTestUser({ is_admin: true });
+    const expiredAdmin = await staffAdmin();
     const expiredOrgs = await parentAndChild();
     await insertGrant({
       actorKiloUserId: expiredAdmin.id,
@@ -1358,7 +1597,7 @@ describe('binary support organization access', () => {
       cause: expect.objectContaining({ supportAccessReason: 'support_grant_expired' }),
     });
 
-    const revokedAdmin = await insertTestUser({ is_admin: true });
+    const revokedAdmin = await staffAdmin();
     const revokedOrgs = await parentAndChild();
     await insertGrant({
       actorKiloUserId: revokedAdmin.id,
@@ -1375,8 +1614,7 @@ describe('binary support organization access', () => {
   });
 
   test('ON reports denied action-class telemetry with the inherited parent', async () => {
-    setSupportEnabled(true);
-    const admin = await insertTestUser({ is_admin: true });
+    const admin = await staffAdmin();
     const { parent, child } = await parentAndChild();
     const grant = await insertGrant({
       actorKiloUserId: admin.id,
@@ -1384,16 +1622,7 @@ describe('binary support organization access', () => {
       actionClass: 'support_read',
     });
 
-    await expect(
-      ensureOrganizationAccess(
-        {
-          user: admin,
-          trpcPath: 'organizations.settings.updateDefaultModel',
-          trpcType: 'mutation',
-        },
-        child.id
-      )
-    ).rejects.toMatchObject({
+    await expect(ensureOrganizationAccess(writeCtxFor(admin), child.id)).rejects.toMatchObject({
       code: 'FORBIDDEN',
       cause: expect.objectContaining({ supportAccessReason: 'support_access_action_class' }),
     });
@@ -1407,8 +1636,7 @@ describe('binary support organization access', () => {
   });
 
   test('ON reports not-allowlisted denial telemetry with the inherited parent', async () => {
-    setSupportEnabled(true);
-    const admin = await insertTestUser({ is_admin: true });
+    const admin = await staffAdmin();
     const { parent, child } = await parentAndChild();
     const grant = await insertGrant({
       actorKiloUserId: admin.id,
@@ -1418,7 +1646,7 @@ describe('binary support organization access', () => {
 
     await expect(
       ensureOrganizationAccess(
-        { user: admin, trpcPath: 'organizations.notAllowlisted', trpcType: 'query' },
+        { ...readCtx(admin), trpcPath: 'organizations.notAllowlisted' },
         child.id
       )
     ).rejects.toMatchObject({
@@ -1435,8 +1663,7 @@ describe('binary support organization access', () => {
   });
 
   test("a deleted parent's expired grant does not report expired for the child", async () => {
-    setSupportEnabled(true);
-    const admin = await insertTestUser({ is_admin: true });
+    const admin = await staffAdmin();
     const { parent, child } = await parentAndChild();
     await insertGrant({
       actorKiloUserId: admin.id,
@@ -1456,8 +1683,7 @@ describe('binary support organization access', () => {
   });
 
   test('an active but time-expired parent grant does not admit the child', async () => {
-    setSupportEnabled(true);
-    const admin = await insertTestUser({ is_admin: true });
+    const admin = await staffAdmin();
     const { parent, child } = await parentAndChild();
     await insertGrant({
       actorKiloUserId: admin.id,
@@ -1473,8 +1699,7 @@ describe('binary support organization access', () => {
   });
 
   test('a child grant is preferred over a parent grant', async () => {
-    setSupportEnabled(true);
-    const admin = await insertTestUser({ is_admin: true });
+    const admin = await staffAdmin();
     const { parent, child } = await parentAndChild();
     await insertGrant({
       actorKiloUserId: admin.id,
@@ -1497,9 +1722,7 @@ describe('binary support organization access', () => {
   });
 
   test('a blocked or non-admin actor with a parent grant is denied on the child', async () => {
-    setSupportEnabled(true);
-
-    const blocked = await insertTestUser({ is_admin: true });
+    const blocked = await staffAdmin();
     const blockedOrgs = await parentAndChild();
     await insertGrant({
       actorKiloUserId: blocked.id,
@@ -1517,10 +1740,10 @@ describe('binary support organization access', () => {
       ensureOrganizationAccess(readCtx(blockedUser!), blockedOrgs.child.id)
     ).rejects.toMatchObject({
       code: 'FORBIDDEN',
-      cause: expect.objectContaining({ supportAccessReason: 'support_grant_required' }),
+      message: 'Admin access required',
     });
 
-    const demoted = await insertTestUser({ is_admin: true });
+    const demoted = await staffAdmin();
     const demotedOrgs = await parentAndChild();
     await insertGrant({
       actorKiloUserId: demoted.id,
@@ -1540,8 +1763,7 @@ describe('binary support organization access', () => {
   });
 
   test('ON denies a never-list surface on a child even with a parent write grant', async () => {
-    setSupportEnabled(true);
-    const admin = await insertTestUser({ is_admin: true });
+    const admin = await staffAdmin();
     const approver = await insertTestUser({ is_admin: true });
     const { parent, child } = await parentAndChild();
     await insertGrant({
@@ -1552,7 +1774,7 @@ describe('binary support organization access', () => {
     });
 
     await expect(
-      resolveOrganizationAccess({ user: admin, trpcType: 'POST' }, child.id, {
+      resolveOrganizationAccess(writeCtxFor(admin), child.id, {
         surface: 'rest',
         supportKey: '/api/organizations/[id]/user-tokens',
         requiredActionClass: 'support_write',
@@ -1563,22 +1785,7 @@ describe('binary support organization access', () => {
     });
   });
 
-  test('OFF keeps the legacy owner shortcut on a child with a parent grant', async () => {
-    const admin = await insertTestUser({ is_admin: true });
-    const { parent, child } = await parentAndChild();
-    await insertGrant({
-      actorKiloUserId: admin.id,
-      organizationId: parent.id,
-      actionClass: 'support_read',
-    });
-
-    await expect(ensureOrganizationAccess(readCtx(admin), child.id)).resolves.toBe('owner');
-    const event = events.find(event => event.kind === 'kilo_admin_elevation');
-    expect(event).toMatchObject({ supportDecision: null });
-  });
-
   test('ON fails closed when the membership read fails for an admin', async () => {
-    setSupportEnabled(true);
     const { organization, admin } = await orgAndAdmin();
     const originalSelect = db.select.bind(db);
     const selectSpy = jest.spyOn(db, 'select').mockImplementation((...args) => {
@@ -1613,7 +1820,6 @@ describe('binary support organization access', () => {
   });
 
   test('member-only never admits a grant but admits a real admin member', async () => {
-    setSupportEnabled(true);
     const { organization, admin } = await orgAndAdmin();
     await insertGrant({
       actorKiloUserId: admin.id,
@@ -1636,7 +1842,6 @@ describe('binary support organization access', () => {
   });
 
   test('ON batch roles contain only real memberships', async () => {
-    setSupportEnabled(true);
     const { organization, admin } = await orgAndAdmin();
     const other = await orgAndAdmin();
     await db.insert(organization_memberships).values({
@@ -1656,7 +1861,6 @@ describe('binary support organization access', () => {
   });
 
   test('ON denies an active grant after the admin is demoted or blocked', async () => {
-    setSupportEnabled(true);
     const demoted = await orgAndAdmin();
     await insertGrant({
       actorKiloUserId: demoted.admin.id,
@@ -1691,20 +1895,8 @@ describe('binary support organization access', () => {
       ensureOrganizationAccess(readCtx(blockedUser!), blocked.organization.id)
     ).rejects.toMatchObject({
       code: 'FORBIDDEN',
-      cause: expect.objectContaining({ supportAccessReason: 'support_grant_required' }),
+      message: 'Admin access required',
     });
-  });
-
-  test('the fetch helper keeps the OFF owner shortcut', async () => {
-    const { organization, admin } = await orgAndAdmin();
-    await expect(
-      ensureOrganizationAccessAndFetchOrg(
-        { ...readCtx(admin), trpcPath: 'codeIndexing.search' },
-        organization.id
-      )
-    ).resolves.toMatchObject({ id: organization.id });
-    const event = events.find(event => event.kind === 'kilo_admin_elevation');
-    expect(event).toMatchObject({ reason: 'organization_fetch' });
   });
 
   test('platform operations record no support decision', async () => {
@@ -1713,5 +1905,882 @@ describe('binary support organization access', () => {
     const event = events.find(event => event.kind === 'kilo_admin_elevation');
     expect(event).toMatchObject({ reason: 'organization_access' });
     expect(event).toMatchObject({ supportDecision: null });
+  });
+});
+
+describe('organizationMemberProcedure replica membership read', () => {
+  const router = createTRPCRouter({
+    ping: organizationMemberProcedure.query(({ ctx }) => ctx.user.id),
+  });
+  const createCaller = createCallerFactory(router);
+
+  afterEach(async () => {
+    jest.restoreAllMocks();
+    // eslint-disable-next-line drizzle/enforce-delete-with-where
+    await db.delete(organization_memberships);
+    // eslint-disable-next-line drizzle/enforce-delete-with-where
+    await db.delete(organizations);
+  });
+
+  function ctxFor(user: User, fromDb?: TRPCContext['fromDb']): TRPCContext {
+    return { user, authViaToken: false, tokenSource: null, ip: null, fromDb };
+  }
+
+  /** Wraps every query builder so each execution is delayed and overlapping reads are counted. */
+  function trackingSelect() {
+    let active = 0;
+    let maxActive = 0;
+    const wrap = <T extends object>(builder: T): T =>
+      new Proxy(builder, {
+        get(target, property) {
+          if (property === 'then') {
+            return (
+              onFulfilled?: (value: unknown) => unknown,
+              onRejected?: (reason: unknown) => unknown
+            ) => {
+              active += 1;
+              maxActive = Math.max(maxActive, active);
+              return new Promise<void>(resolve => setImmediate(resolve))
+                .then(() => Promise.resolve(target as Promise<unknown>))
+                .then(
+                  value => {
+                    active -= 1;
+                    return onFulfilled ? onFulfilled(value) : value;
+                  },
+                  reason => {
+                    active -= 1;
+                    return onRejected ? onRejected(reason) : Promise.reject(reason);
+                  }
+                );
+            };
+          }
+          const value: unknown = Reflect.get(target, property);
+          if (typeof value !== 'function') return value;
+          return (...args: unknown[]) => {
+            const result: unknown = value.apply(target, args);
+            return result !== null && typeof result === 'object' ? wrap(result as object) : result;
+          };
+        },
+      }) as T;
+    return { wrap, maxActive: () => maxActive };
+  }
+
+  /** A read client whose every query chain resolves to the given rows, or throws on `select`. */
+  function fakeReplica(outcome: 'empty' | 'throws') {
+    const select = jest.fn(() => {
+      if (outcome === 'throws') throw new Error('replica unavailable');
+      const chain: unknown = new Proxy(() => chain, {
+        get: (_target, property) =>
+          property === 'then' ? (resolve: (rows: unknown[]) => void) => resolve([]) : () => chain,
+      });
+      return chain;
+    });
+    return { select, client: { select } as unknown as TRPCContext['fromDb'] };
+  }
+
+  /** A read client whose every query chain resolves to the given rows. */
+  function fakeReplicaWithRows(rows: unknown[]) {
+    const select = jest.fn(() => {
+      const chain: unknown = new Proxy(() => chain, {
+        get: (_target, property) =>
+          property === 'then'
+            ? (resolve: (value: unknown[]) => void) => resolve(rows)
+            : () => chain,
+      });
+      return chain;
+    });
+    return { select, client: { select } as unknown as TRPCContext['fromDb'] };
+  }
+
+  async function member() {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await createTestOrganization(
+      `replica-member-${crypto.randomUUID()}`,
+      user.id,
+      0
+    );
+    return { user, organization };
+  }
+
+  test('a granting replica read admits the member without reading the primary', async () => {
+    const { user, organization } = await member();
+    const select = db.select.bind(db);
+    const replicaSelect = jest.fn(select);
+    const primarySelect = jest.spyOn(db, 'select');
+    const fromDb = { select: replicaSelect } as unknown as TRPCContext['fromDb'];
+
+    await expect(
+      createCaller(ctxFor(user, fromDb)).ping({ organizationId: organization.id })
+    ).resolves.toBe(user.id);
+
+    expect(replicaSelect).toHaveBeenCalled();
+    expect(primarySelect).not.toHaveBeenCalled();
+  });
+
+  test('a replica read that grants no role falls back to the primary', async () => {
+    const { user, organization } = await member();
+    const replica = fakeReplica('empty');
+    const primarySelect = jest.spyOn(db, 'select');
+
+    await expect(
+      createCaller(ctxFor(user, replica.client)).ping({ organizationId: organization.id })
+    ).resolves.toBe(user.id);
+
+    expect(replica.select).toHaveBeenCalled();
+    expect(primarySelect).toHaveBeenCalled();
+  });
+
+  test('a replica role excluded by the requested roles falls back to the primary', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await createTestOrganization(
+      `replica-role-${crypto.randomUUID()}`,
+      user.id,
+      0
+    );
+    const replica = fakeReplicaWithRows([{ role: 'member', organizationId: organization.id }]);
+    const primarySelect = jest.spyOn(db, 'select');
+
+    const access = await resolveOrganizationAccess(ctxFor(user, replica.client), organization.id, {
+      roles: ['owner'],
+    });
+
+    expect(access).toEqual({ kind: 'member', role: 'owner' });
+    expect(replica.select).toHaveBeenCalled();
+    expect(primarySelect).toHaveBeenCalled();
+  });
+
+  test('a failed replica read falls back to the primary', async () => {
+    const { user, organization } = await member();
+    const replica = fakeReplica('throws');
+
+    await expect(
+      createCaller(ctxFor(user, replica.client)).ping({ organizationId: organization.id })
+    ).resolves.toBe(user.id);
+
+    expect(replica.select).toHaveBeenCalled();
+  });
+
+  test('a non-member is still rejected when the replica returns no rows', async () => {
+    const { organization } = await member();
+    const outsider = await insertTestUser({ is_admin: false });
+    const replica = fakeReplica('empty');
+
+    await expect(
+      createCaller(ctxFor(outsider, replica.client)).ping({ organizationId: organization.id })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    expect(replica.select).toHaveBeenCalled();
+  });
+
+  test('without a replica client the primary is read', async () => {
+    const { user, organization } = await member();
+    const primarySelect = jest.spyOn(db, 'select');
+
+    await expect(
+      createCaller(ctxFor(user)).ping({ organizationId: organization.id })
+    ).resolves.toBe(user.id);
+    expect(primarySelect).toHaveBeenCalled();
+  });
+
+  async function requireSso(organizationId: string) {
+    await db.insert(organization_sso_domains).values({
+      organization_id: organizationId,
+      domain: `sso-${crypto.randomUUID()}.example.test`,
+    });
+  }
+
+  test('runs replica membership and SSO checks concurrently without primary reads', async () => {
+    const { user, organization } = await member();
+    await requireSso(organization.id);
+    const boundSelect = db.select.bind(db);
+    const tracker = trackingSelect();
+    const replicaSelect = jest.fn((...args: Parameters<typeof boundSelect>) =>
+      tracker.wrap(boundSelect(...args))
+    );
+    const primarySelect = jest.spyOn(db, 'select');
+    const fromDb = { select: replicaSelect } as unknown as TRPCContext['fromDb'];
+
+    await expect(
+      createCaller({
+        ...ctxFor(user, fromDb),
+        userBearerFamily: 'uts',
+        utsInteractiveSso: { amr: ['sso'] },
+      }).ping({ organizationId: organization.id })
+    ).resolves.toBe(user.id);
+
+    expect(replicaSelect).toHaveBeenCalled();
+    expect(tracker.maxActive()).toBeGreaterThanOrEqual(2);
+    expect(primarySelect).not.toHaveBeenCalled();
+  });
+
+  test('enforces an SSO refusal from the replica client without primary reads', async () => {
+    const { user, organization } = await member();
+    await requireSso(organization.id);
+    const boundSelect = db.select.bind(db);
+    const replicaSelect = jest.fn((...args: Parameters<typeof boundSelect>) =>
+      boundSelect(...args)
+    );
+    const primarySelect = jest.spyOn(db, 'select');
+    const fromDb = { select: replicaSelect } as unknown as TRPCContext['fromDb'];
+
+    await expect(
+      createCaller({
+        ...ctxFor(user, fromDb),
+        userBearerFamily: 'uts',
+        utsInteractiveSso: { amr: undefined },
+      }).ping({ organizationId: organization.id })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(primarySelect).not.toHaveBeenCalled();
+  });
+
+  test('a non-granting replica read falls back to parallel primary membership and SSO reads', async () => {
+    const { user, organization } = await member();
+    await requireSso(organization.id);
+    const replica = fakeReplica('empty');
+    const originalSelect = db.select.bind(db);
+    const tracker = trackingSelect();
+    const primarySelect = jest
+      .spyOn(db, 'select')
+      .mockImplementation((...args) => tracker.wrap(originalSelect(...args)));
+
+    await expect(
+      createCaller({
+        ...ctxFor(user, replica.client),
+        userBearerFamily: 'uts',
+        utsInteractiveSso: { amr: ['sso'] },
+      }).ping({ organizationId: organization.id })
+    ).resolves.toBe(user.id);
+
+    expect(replica.select).toHaveBeenCalled();
+    expect(primarySelect).toHaveBeenCalled();
+    expect(tracker.maxActive()).toBeGreaterThanOrEqual(2);
+  });
+
+  test('a non-member on an SSO-required organization gets the membership refusal', async () => {
+    const { organization } = await member();
+    const outsider = await insertTestUser({ is_admin: false });
+    await requireSso(organization.id);
+
+    await expect(
+      createCaller({
+        ...ctxFor(outsider),
+        userBearerFamily: 'uts',
+        utsInteractiveSso: { amr: undefined },
+      }).ping({ organizationId: organization.id })
+    ).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+      message: 'You do not have access to this organization',
+    });
+  });
+
+  test('caller-supplied membership rows use the primary SSO policy, not the replica', async () => {
+    const { user, organization } = await member();
+    await requireSso(organization.id);
+    const replica = fakeReplica('empty');
+    const primarySelect = jest.spyOn(db, 'select');
+
+    await expect(
+      resolveOrganizationAccess(
+        {
+          ...ctxFor(user, replica.client),
+          userBearerFamily: 'uts',
+          utsInteractiveSso: { amr: undefined },
+        },
+        organization.id,
+        { membershipRows: [{ role: 'owner' }] }
+      )
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    expect(replica.select).not.toHaveBeenCalled();
+    expect(primarySelect).toHaveBeenCalled();
+  });
+});
+
+/**
+ * The credential's own tenant constraints decide before membership: a signed organization must
+ * equal the one the procedure names, and an interactive UTS bearer answers to that organization's
+ * live SSO policy once the procedure resolves it.
+ */
+describe('organization credential binding', () => {
+  const router = createTRPCRouter({
+    memberPing: organizationMemberProcedure.query(({ ctx }) => ctx.user.id),
+    memberMutation: organizationMemberMutationProcedure.mutation(({ ctx }) => ctx.user.id),
+    memberOnlyMutation: organizationMemberOnlyMutationProcedure.mutation(({ ctx }) => ctx.user.id),
+  });
+  const createCaller = createCallerFactory(router);
+
+  afterEach(async () => {
+    // eslint-disable-next-line drizzle/enforce-delete-with-where
+    await db.delete(organization_memberships);
+    // eslint-disable-next-line drizzle/enforce-delete-with-where
+    await db.delete(organizations);
+  });
+
+  function utsCtx(user: User, extra: Partial<TRPCContext> = {}): TRPCContext {
+    return {
+      user,
+      authViaToken: true,
+      tokenSource: null,
+      ip: null,
+      userBearerFamily: 'uts',
+      ...extra,
+    };
+  }
+
+  async function ownedOrganization(userId: string) {
+    return createTestOrganization(`binding-${crypto.randomUUID()}`, userId, 0);
+  }
+
+  async function requireSso(organizationId: string) {
+    await db.insert(organization_sso_domains).values({
+      organization_id: organizationId,
+      domain: `sso-${crypto.randomUUID()}.example.test`,
+    });
+  }
+
+  test('refuses a personal bearer without SSO on an SSO-required organization', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+
+    await expect(
+      createCaller(utsCtx(user, { utsInteractiveSso: { amr: ['google'] } })).memberPing({
+        organizationId: organization.id,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  test('denies the SSO refusal before a mutation runs', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+
+    await expect(
+      createCaller(utsCtx(user, { utsInteractiveSso: { amr: undefined } })).memberMutation({
+        organizationId: organization.id,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  test('reaches the membership-only surfaces only after the SSO policy admits', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+
+    await expect(
+      createCaller(utsCtx(user, { utsInteractiveSso: { amr: ['google'] } })).memberOnlyMutation({
+        organizationId: organization.id,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  test('admits a personal bearer whose SSO session covers the organization', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+
+    await expect(
+      createCaller(utsCtx(user, { utsInteractiveSso: { amr: ['sso'] } })).memberPing({
+        organizationId: organization.id,
+      })
+    ).resolves.toBe(user.id);
+  });
+
+  test('refuses a personal bearer whose SSO session signed through another organization', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+    await db
+      .update(organizations)
+      .set({ external_org_id: 'org_target' })
+      .where(eq(organizations.id, organization.id));
+
+    await expect(
+      createCaller(
+        utsCtx(user, {
+          utsInteractiveSso: { amr: ['sso'], ssoOrganizationId: 'org_other' },
+        })
+      ).memberPing({ organizationId: organization.id })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  test('admits a personal bearer whose SSO session signed through this organization', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+    await db
+      .update(organizations)
+      .set({ external_org_id: 'org_target' })
+      .where(eq(organizations.id, organization.id));
+
+    await expect(
+      createCaller(
+        utsCtx(user, {
+          utsInteractiveSso: { amr: ['sso'], ssoOrganizationId: 'org_target' },
+        })
+      ).memberPing({ organizationId: organization.id })
+    ).resolves.toBe(user.id);
+  });
+
+  test('admits a personal bearer minted before provenance was recorded', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+    await db
+      .update(organizations)
+      .set({ external_org_id: 'org_target' })
+      .where(eq(organizations.id, organization.id));
+
+    await expect(
+      createCaller(utsCtx(user, { utsInteractiveSso: { amr: ['sso'] } })).memberPing({
+        organizationId: organization.id,
+      })
+    ).resolves.toBe(user.id);
+  });
+
+  test('admits a personal bearer to an organization without an SSO policy', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+
+    await expect(
+      createCaller(utsCtx(user, { utsInteractiveSso: { amr: undefined } })).memberPing({
+        organizationId: organization.id,
+      })
+    ).resolves.toBe(user.id);
+  });
+
+  test('refuses a signed organization when the procedure names another', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const signed = await ownedOrganization(user.id);
+    const other = await ownedOrganization(user.id);
+
+    await expect(
+      createCaller(utsCtx(user, { signedOrganizationId: signed.id })).memberPing({
+        organizationId: other.id,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  test('admits a signed organization the procedure names', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+
+    await expect(
+      createCaller(utsCtx(user, { signedOrganizationId: organization.id })).memberPing({
+        organizationId: organization.id,
+      })
+    ).resolves.toBe(user.id);
+  });
+
+  test('keeps an unbound personal bearer on the membership check', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+
+    await expect(
+      createCaller(utsCtx(user)).memberPing({ organizationId: organization.id })
+    ).resolves.toBe(user.id);
+  });
+
+  test('refuses a signed organization in a batch that names another', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const signed = await ownedOrganization(user.id);
+    const other = await ownedOrganization(user.id);
+
+    await expect(
+      ensureOrganizationsAccess(utsCtx(user, { signedOrganizationId: signed.id }), [other.id])
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      ensureOrganizationsAccess(utsCtx(user, { signedOrganizationId: signed.id }), [signed.id])
+    ).resolves.toBeUndefined();
+  });
+
+  test('the batched role resolver refuses a batch that names another signed organization', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const signed = await ownedOrganization(user.id);
+    const other = await ownedOrganization(user.id);
+
+    await expect(
+      getOrganizationsAccessRoles(utsCtx(user, { signedOrganizationId: signed.id }), [
+        signed.id,
+        other.id,
+      ])
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+    await expect(
+      getOrganizationsAccessRoles(utsCtx(user, { signedOrganizationId: signed.id }), [signed.id])
+    ).resolves.toEqual(new Map([[signed.id, 'owner']]));
+    // An unbound caller keeps its multi-organization lookup.
+    await expect(getOrganizationsAccessRoles(utsCtx(user), [signed.id, other.id])).resolves.toEqual(
+      new Map([
+        [signed.id, 'owner'],
+        [other.id, 'owner'],
+      ])
+    );
+  });
+
+  test('the batched access check accepts either UUID case for the organization it signs', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const signed = await ownedOrganization(user.id);
+
+    // Owning the organization would admit it on membership alone; the casing must not decide.
+    await expect(
+      ensureOrganizationsAccess(utsCtx(user, { signedOrganizationId: signed.id }), [
+        signed.id.toUpperCase(),
+      ])
+    ).resolves.toBeUndefined();
+  });
+
+  test('a tenant-bound credential names its target on a procedure whose target is optional', () => {
+    const signed = crypto.randomUUID();
+    const refusal = 'Organization does not match the credential';
+
+    for (const ctx of [{ signedOrganizationId: signed }, { utsSignedOrganizationId: signed }]) {
+      expect(() => assertSignedOrganizationScope(ctx, undefined)).toThrow(refusal);
+      expect(() => assertSignedOrganizationScope(ctx, null)).toThrow(refusal);
+      expect(() => assertSignedOrganizationScope(ctx, signed.toUpperCase())).not.toThrow();
+      expect(() => assertSignedOrganizationScope(ctx, crypto.randomUUID())).toThrow(refusal);
+    }
+    // A personal credential signs no organization and keeps its personal namespace.
+    expect(() => assertSignedOrganizationScope({}, undefined)).not.toThrow();
+    expect(() => assertSignedOrganizationScope({}, null)).not.toThrow();
+  });
+
+  test('a personal MCP grant fails closed on every organization target', () => {
+    const refusal = 'Organization does not match the credential';
+    const ctx = { utsPersonalScopeOnly: true as const };
+    expect(() => assertSignedOrganizationScope(ctx, crypto.randomUUID())).toThrow(refusal);
+    expect(() => assertSignedOrganizationScope(ctx, undefined)).not.toThrow();
+    expect(() => assertSignedOrganizationScope(ctx, null)).not.toThrow();
+  });
+
+  test('a personal MCP grant is refused organization access even as a member', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await expect(
+      ensureOrganizationAccess(utsCtx(user, { utsPersonalScopeOnly: true }), organization.id)
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  test('builds the interactive SSO proof once for a batch of organizations', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const first = await ownedOrganization(user.id);
+    const second = await ownedOrganization(user.id);
+    const proofSpy = mockedSsoPolicy.interactiveSsoProof;
+    proofSpy.mockClear();
+
+    await expect(
+      ensureOrganizationsAccess(utsCtx(user, { utsInteractiveSso: { amr: ['sso'] } }), [
+        first.id,
+        second.id,
+      ])
+    ).resolves.toBeUndefined();
+    expect(proofSpy).toHaveBeenCalledTimes(1);
+    proofSpy.mockClear();
+  });
+
+  test('builds the browser SSO proof once for a batch of organizations', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const first = await ownedOrganization(user.id);
+    const second = await ownedOrganization(user.id);
+    const proofSpy = mockedSsoPolicy.browserSsoProof;
+    proofSpy.mockClear();
+
+    await expect(
+      ensureOrganizationsAccess({ ...utsCtx(user), userBearerFamily: undefined, browserSso: {} }, [
+        first.id,
+        second.id,
+      ])
+    ).resolves.toBeUndefined();
+    expect(proofSpy).toHaveBeenCalledTimes(1);
+    proofSpy.mockClear();
+  });
+
+  test('refuses a personal bearer on an SSO-required organization in a batch', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+
+    await expect(
+      ensureOrganizationsAccess(utsCtx(user, { utsInteractiveSso: { amr: undefined } }), [
+        organization.id,
+      ])
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      ensureOrganizationsAccess(utsCtx(user, { utsInteractiveSso: { amr: ['sso'] } }), [
+        organization.id,
+      ])
+    ).resolves.toBeUndefined();
+  });
+
+  test('the support-aware resolver binds the signed organization before the staff branch', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const signed = await ownedOrganization(admin.id);
+    const other = await ownedOrganization(admin.id);
+
+    await expect(
+      ensureOrganizationAccess(utsCtx(admin, { signedOrganizationId: signed.id }), other.id)
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+    await expect(
+      ensureOrganizationAccess(utsCtx(admin, { signedOrganizationId: signed.id }), signed.id)
+    ).resolves.toBe('owner');
+  });
+
+  test('the support-aware resolver binds the signed organization for a plain member', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const signed = await ownedOrganization(user.id);
+    const other = await ownedOrganization(user.id);
+
+    // Owning both organizations would admit either one on membership alone; the credential decides.
+    await expect(
+      ensureOrganizationAccess(utsCtx(user, { signedOrganizationId: signed.id }), other.id)
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      ensureOrganizationAccess(utsCtx(user, { signedOrganizationId: signed.id }), signed.id)
+    ).resolves.toBe('owner');
+  });
+
+  test('the support-aware resolver enforces the organization SSO policy', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+
+    await expect(
+      ensureOrganizationAccess(
+        utsCtx(user, { utsInteractiveSso: { amr: undefined } }),
+        organization.id
+      )
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      ensureOrganizationAccess(
+        utsCtx(user, { utsInteractiveSso: { amr: ['sso'] } }),
+        organization.id
+      )
+    ).resolves.toBe('owner');
+  });
+});
+
+/**
+ * The three access helpers share one refusal (`organizationRoleDeniedError`):
+ * a soft-deleted organization reads as missing, and a caller that is a member
+ * of a live organization gets the role-specific sentence. Every case here goes
+ * through a public helper, so the shared error stays the only implementation.
+ */
+describe('organization no-role refusal', () => {
+  afterEach(async () => {
+    // eslint-disable-next-line drizzle/enforce-delete-with-where
+    await db.delete(organization_memberships);
+    // eslint-disable-next-line drizzle/enforce-delete-with-where
+    await db.delete(organizations);
+  });
+
+  function ctxFor(user: User): TRPCContext {
+    return {
+      user,
+      authViaToken: true,
+      tokenSource: 'cloud-agent',
+      ip: '203.0.113.7',
+      trpcPath: 'organizations.getSettings',
+      trpcType: 'query',
+    };
+  }
+
+  async function orgOwnedByAnotherUser() {
+    const owner = await insertTestUser({ is_admin: false });
+    return createTestOrganization(`no-role-${crypto.randomUUID()}`, owner.id, 0);
+  }
+
+  async function softDeleteOrganization(organizationId: string) {
+    await db
+      .update(organizations)
+      .set({ deleted_at: new Date().toISOString() })
+      .where(eq(organizations.id, organizationId));
+  }
+
+  test('a non-member of a live organization gets the access denial', async () => {
+    const organization = await orgOwnedByAnotherUser();
+    const stranger = await insertTestUser({ is_admin: false });
+
+    await expect(
+      ensureMemberOrganizationAccess({ id: stranger.id }, organization.id)
+    ).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+      message: 'You do not have access to this organization',
+    });
+  });
+
+  test('a non-member of a soft-deleted organization reads as missing', async () => {
+    const organization = await orgOwnedByAnotherUser();
+    await softDeleteOrganization(organization.id);
+    const stranger = await insertTestUser({ is_admin: false });
+
+    await expect(
+      ensureMemberOrganizationAccess({ id: stranger.id }, organization.id)
+    ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Organization not found' });
+  });
+
+  test('a member without the required role gets the role-specific denial', async () => {
+    const organization = await orgOwnedByAnotherUser();
+    const member = await insertTestUser({ is_admin: false });
+    await db.insert(organization_memberships).values({
+      organization_id: organization.id,
+      kilo_user_id: member.id,
+      role: 'member',
+    });
+
+    await expect(
+      ensureMemberOrganizationAccess({ id: member.id }, organization.id, ['owner'])
+    ).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+      message: 'You do not have the required organizational role to access this feature',
+    });
+    await expect(
+      ensureMemberOrganizationAccess({ id: member.id }, organization.id, ['member'])
+    ).resolves.toBe('member');
+  });
+
+  test('the support-aware resolver denies a live non-member with the access denial', async () => {
+    const organization = await orgOwnedByAnotherUser();
+    const stranger = await insertTestUser({ is_admin: false });
+
+    await expect(ensureOrganizationAccess(ctxFor(stranger), organization.id)).rejects.toMatchObject(
+      {
+        code: 'UNAUTHORIZED',
+        message: 'You do not have access to this organization',
+      }
+    );
+  });
+
+  test('the fetch helper denies a live non-member with the access denial', async () => {
+    const organization = await orgOwnedByAnotherUser();
+    const stranger = await insertTestUser({ is_admin: false });
+
+    await expect(
+      ensureOrganizationAccessAndFetchOrg(ctxFor(stranger), organization.id)
+    ).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+      message: 'You do not have access to this organization',
+    });
+  });
+
+  test('the fetch helper reads a soft-deleted organization as missing', async () => {
+    const organization = await orgOwnedByAnotherUser();
+    await softDeleteOrganization(organization.id);
+    const stranger = await insertTestUser({ is_admin: false });
+
+    await expect(
+      ensureOrganizationAccessAndFetchOrg(ctxFor(stranger), organization.id)
+    ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Organization not found' });
+  });
+});
+
+/**
+ * All six organization builders record one `organization.elevated_write` row
+ * when a Kilo admin writes without a role, and nothing for a real member. A
+ * handler's own `runElevatedOrganizationWrite` is the one row, never
+ * duplicated.
+ */
+describe('organization builders staff elevation audit', () => {
+  const actorIds: string[] = [];
+  const router = createTRPCRouter({
+    memberPing: organizationMemberProcedure.mutation(({ ctx }) => ctx.user.id),
+    adminPing: organizationAdminProcedure.mutation(({ ctx }) => ctx.user.id),
+    billingPing: organizationBillingProcedure.mutation(({ ctx }) => ctx.user.id),
+    memberMutationPing: organizationMemberMutationProcedure.mutation(({ ctx }) => ctx.user.id),
+    adminMutationPing: organizationAdminMutationProcedure.mutation(({ ctx }) => ctx.user.id),
+    billingMutationPing: organizationBillingMutationProcedure.mutation(({ ctx }) => ctx.user.id),
+  });
+  const createCaller = createCallerFactory(router);
+  const procedures = [
+    {
+      name: 'memberPing',
+      run: (caller: ReturnType<typeof createCaller>, organizationId: string) =>
+        caller.memberPing({ organizationId }),
+    },
+    {
+      name: 'adminPing',
+      run: (caller: ReturnType<typeof createCaller>, organizationId: string) =>
+        caller.adminPing({ organizationId }),
+    },
+    {
+      name: 'billingPing',
+      run: (caller: ReturnType<typeof createCaller>, organizationId: string) =>
+        caller.billingPing({ organizationId }),
+    },
+    {
+      name: 'memberMutationPing',
+      run: (caller: ReturnType<typeof createCaller>, organizationId: string) =>
+        caller.memberMutationPing({ organizationId }),
+    },
+    {
+      name: 'adminMutationPing',
+      run: (caller: ReturnType<typeof createCaller>, organizationId: string) =>
+        caller.adminMutationPing({ organizationId }),
+    },
+    {
+      name: 'billingMutationPing',
+      run: (caller: ReturnType<typeof createCaller>, organizationId: string) =>
+        caller.billingMutationPing({ organizationId }),
+    },
+  ];
+
+  afterEach(async () => {
+    if (actorIds.length > 0) {
+      await db
+        .delete(admin_action_audit_logs)
+        .where(inArray(admin_action_audit_logs.actor_id, actorIds));
+      actorIds.length = 0;
+    }
+    // eslint-disable-next-line drizzle/enforce-delete-with-where
+    await db.delete(organization_memberships);
+    // eslint-disable-next-line drizzle/enforce-delete-with-where
+    await db.delete(organizations);
+  });
+
+  function ctxFor(user: User): TRPCContext {
+    return {
+      user,
+      authViaToken: false,
+      credential: 'session',
+      webSessionId: 'test-web-session',
+      tokenSource: null,
+      ip: '203.0.113.7',
+      trpcPath: 'organizations.ping',
+      trpcType: 'mutation',
+      stepUpClaims: new Set<string>(),
+    };
+  }
+
+  async function newUser(isAdmin: boolean) {
+    const user = await insertTestUser({ is_admin: isAdmin });
+    actorIds.push(user.id);
+    return user;
+  }
+
+  function auditRowsFor(actorId: string, organizationId: string) {
+    return db
+      .select()
+      .from(admin_action_audit_logs)
+      .where(
+        and(
+          eq(admin_action_audit_logs.actor_id, actorId),
+          eq(admin_action_audit_logs.target_id, organizationId)
+        )
+      );
+  }
+
+  test.each(procedures)('a member $name records no row', async ({ run }) => {
+    const member = await newUser(false);
+    const organization = await createTestOrganization(
+      `audit-member-${crypto.randomUUID()}`,
+      member.id,
+      0
+    );
+
+    await expect(run(createCaller(ctxFor(member)), organization.id)).resolves.toBe(member.id);
+    expect(await auditRowsFor(member.id, organization.id)).toHaveLength(0);
   });
 });

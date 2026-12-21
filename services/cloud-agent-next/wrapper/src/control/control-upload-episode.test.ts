@@ -143,6 +143,36 @@ describe('native upload episode projection', () => {
     expect(putBody).toContain('secret-detail');
   });
 
+  it('projects and accounts a terminal session.execution deadline_expired diagnostic', async () => {
+    const { lines, projector } = collectLines();
+    let firstBody = '';
+    const diagnostics = createControlDiagnostics({
+      uploadUrl: UPLOAD_URL,
+      uploadGrant: UPLOAD_GRANT,
+      projector,
+      fetch: (_url, init) => {
+        firstBody = typeof init.body === 'string' ? init.body : '';
+        return Promise.resolve(new Response(null, { status: 204 }));
+      },
+      now: () => 1,
+    });
+    for (let index = 0; index < 513; index += 1) {
+      diagnostics.onDiagnostic('session.execution', { phase: 'deadline_expired' });
+    }
+    expect(lines).toHaveLength(513);
+    expect(lines[0]).toContain('"phase":"deadline_expired"');
+    await diagnostics.flush();
+    const batch = JSON.parse(firstBody) as {
+      droppedRecords: number;
+      droppedTerminalRecords: number;
+      records: Array<{ event: string; fields: { phase?: string } }>;
+    };
+    expect(batch.droppedRecords).toBe(1);
+    expect(batch.droppedTerminalRecords).toBe(1);
+    expect(batch.records[0]?.event).toBe('session.execution');
+    expect(batch.records[0]?.fields.phase).toBe('deadline_expired');
+  });
+
   it('keeps the per-attempt console line when the gate is unset', async () => {
     const { lines, projector } = collectLines(false);
     const errors: string[] = [];

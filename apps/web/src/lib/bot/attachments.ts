@@ -10,15 +10,20 @@ import {
   type CloudAgentImageAllowedType,
 } from '@/lib/cloud-agent/constants';
 import {
-  admitPendingUpload,
+  admitPendingUploads,
   linkAttachmentsForDispatch,
   releasePendingUploads,
   releaseUnadmittedUploads,
+  updatePendingUploadByteSize,
 } from '@/lib/r2/cloud-agent-pending-uploads';
-import { r2Client, r2CloudAgentAttachmentsBucketName } from '@kilocode/web-shared/lib/r2/client';
+import { PendingUploadQuotaRefusalError } from '@/lib/r2/pending-upload-quota-refusal';
+import { getR2Client, r2CloudAgentAttachmentsBucketName } from '@kilocode/web-shared/lib/r2/client';
 import { captureException } from '@sentry/nextjs';
 import type { Attachment, Message } from 'chat';
 import { randomUUID } from 'crypto';
+import pLimit from 'p-limit';
+
+export const BOT_ATTACHMENT_UPLOAD_CONCURRENCY = 3;
 
 const DOCUMENT_ALLOWED_TYPES = [
   'application/pdf',
@@ -36,9 +41,10 @@ type UploadableAttachment = {
 
 /**
  * How the bot reads an attachment body. A platform that can authorize its own
- * attachment URL passes `fetchAttachmentUrl`, so the body is read under the size
- * cap and the transfer stops as soon as the cap is passed; other platforms fall
- * back to the adapter's `fetchData`, which returns the whole body at once.
+ * attachment URL passes `fetchAttachmentUrl`, and that body is read under the
+ * size cap. A body the adapter has already fetched is checked against the cap.
+ * The adapter's `fetchData` is used when the platform states a size, and its
+ * body is checked against the cap too.
  */
 export type AttachmentRetrievalOptions = {
   fetchAttachmentUrl?: (url: string) => Promise<Response>;
@@ -117,6 +123,11 @@ function attachmentTooLargeError(label: string, byteLength: number): Error {
   return new Error(
     `Attachment ${label} exceeds ${CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES / (1024 * 1024)}MB limit (${(byteLength / (1024 * 1024)).toFixed(1)}MB)`
   );
+}
+
+/** The error for a body the cap cannot accept because the platform stated no size. */
+function attachmentUnreadableBodyError(label: string): Error {
+  return new Error(`Attachment ${label} could not be verified under the attachment size limit`);
 }
 
 /**
@@ -200,9 +211,10 @@ async function readAttachmentUrl(
 
 /**
  * Read one attachment's bytes under `CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES`.
- * The platform URL is preferred when the caller can authorize it, because only
- * a streamed read can give up part-way; an already-fetched body and the
- * adapter's own `fetchData` are checked after they arrive.
+ * The platform URL is preferred when the caller can authorize it, so the body
+ * is streamed under the cap. An already-materialized body is checked against
+ * the cap; the adapter's own `fetchData` is used when the platform states a
+ * size, and the arriving body is checked against the cap as well.
  */
 async function readAttachmentBody(
   attachment: Attachment,
@@ -210,8 +222,13 @@ async function readAttachmentBody(
   options: AttachmentRetrievalOptions
 ): Promise<Buffer> {
   if (attachment.data !== undefined) {
-    // Already in memory: nothing is transferred, so only the cap applies.
+    // Already in memory: nothing is transferred, so the cap applies, and the
+    // resident length is checked before the body is copied into a Buffer.
     const data = attachment.data;
+    const residentLength = Buffer.isBuffer(data) ? data.byteLength : data.size;
+    if (residentLength > CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES) {
+      throw attachmentTooLargeError(label, residentLength);
+    }
     const body = Buffer.isBuffer(data) ? data : Buffer.from(await data.arrayBuffer());
     if (body.byteLength > CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES) {
       throw attachmentTooLargeError(label, body.byteLength);
@@ -225,6 +242,16 @@ async function readAttachmentBody(
   }
 
   if (typeof attachment.fetchData === 'function') {
+    // `fetchData` returns the whole body at once, so require the size the
+    // platform states and check the arriving body against the cap as well.
+    const statedSize = attachment.size;
+    if (
+      typeof statedSize !== 'number' ||
+      !Number.isFinite(statedSize) ||
+      statedSize > CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES
+    ) {
+      throw attachmentUnreadableBodyError(label);
+    }
     const data = await attachment.fetchData();
     if (data.byteLength > CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES) {
       throw attachmentTooLargeError(label, data.byteLength);
@@ -273,6 +300,31 @@ function isLedgerRefusal(error: unknown): error is TRPCError {
   return error instanceof TRPCError && error.code === 'BAD_REQUEST';
 }
 
+/** An admission refusal that freed capacity could allow a later pass to admit. */
+function isQuotaRefusal(error: unknown): boolean {
+  return error instanceof PendingUploadQuotaRefusalError;
+}
+
+type AttachmentUploadSlot = {
+  attachment: Attachment;
+  mimeType: CloudAgentAttachmentAllowedType;
+  attachmentId: string;
+  label: string;
+  objectKey: string;
+  freshObjectKey: string;
+  declaredSize: number;
+};
+
+type AttachmentOutcome =
+  | { kind: 'uploaded'; filename: string; objectKey: string }
+  | { kind: 'declined'; filename: string };
+
+type AdmissionInput = { index: number; slot: AttachmentUploadSlot };
+
+type AdmittedSlot = AdmissionInput & { admittedKey: string };
+
+type QuotaRefusedAdmission = AdmissionInput & { error: TRPCError };
+
 /**
  * Upload supported Slack attachments to the canonical Cloud Agent attachment
  * location and return one ordered reference for the initial session prompt.
@@ -300,77 +352,196 @@ export async function extractAndUploadAttachments(
   if (uploadableAttachments.length === 0) return undefined;
 
   const messageUuid = randomUUID();
-  const uploaded: { filename: string; objectKey: string }[] = [];
-  const declinedFilenames: string[] = [];
-
-  for (const { attachment, mimeType } of uploadableAttachments) {
+  const keyPrefix = `${userId}/cloud-agent/${messageUuid}`;
+  const slots: AttachmentUploadSlot[] = uploadableAttachments.map(({ attachment, mimeType }) => {
     const attachmentId = randomUUID();
     const extension = CLOUD_AGENT_ATTACHMENT_MIME_TO_EXTENSION[mimeType];
     const filename = `${attachmentId}.${extension}`;
-    const label = attachment.name ?? filename;
-    const keyPrefix = `${userId}/cloud-agent/${messageUuid}`;
-    // Drawn once, so the reservation and the size refresh address one key.
-    const admittedUpload = {
-      kiloUserId: userId,
-      messageUuid,
+    return {
+      attachment,
+      mimeType,
       attachmentId,
+      label: attachment.name ?? filename,
       objectKey: `${keyPrefix}/${filename}`,
       freshObjectKey: `${keyPrefix}/${randomUUID()}.${extension}`,
+      declaredSize:
+        typeof attachment.size === 'number' && Number.isFinite(attachment.size)
+          ? attachment.size
+          : CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES,
     };
-    let admittedKey: string | undefined;
+  });
 
+  const outcomes: (AttachmentOutcome | undefined)[] = slots.map(() => undefined);
+  const admissionInputs: AdmissionInput[] = [];
+  const declineSlot = (index: number, slot: AttachmentUploadSlot) => {
+    outcomes[index] = {
+      kind: 'declined',
+      filename: describeDeclinedAttachment(slot.attachment),
+    };
+  };
+
+  for (const [index, slot] of slots.entries()) {
+    if (
+      typeof slot.attachment.size === 'number' &&
+      slot.attachment.size > CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES
+    ) {
+      const error = attachmentTooLargeError(slot.label, slot.attachment.size);
+      declineSlot(index, slot);
+      logAttachmentFailure('upload-bot-attachment', error);
+      continue;
+    }
+    admissionInputs.push({ index, slot });
+  }
+
+  const admitBatch = async (
+    batch: AdmissionInput[]
+  ): Promise<{ admitted: AdmittedSlot[]; quotaRefused: QuotaRefusedAdmission[] }> => {
+    if (batch.length === 0) return { admitted: [], quotaRefused: [] };
     try {
-      if (
-        typeof attachment.size === 'number' &&
-        attachment.size > CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES
-      ) {
-        throw attachmentTooLargeError(label, attachment.size);
-      }
-
-      // Reserve before the retrieval. The ledger owns the per-account ceiling
-      // and the reaper's lease, so a file the account cannot take is declined
-      // without downloading it.
-      admittedKey = await admitPendingUpload({
-        ...admittedUpload,
-        byteSize: typeof attachment.size === 'number' ? attachment.size : 0,
-      });
-
-      const data = await readAttachmentBody(attachment, label, options);
-
-      // Record the size the body actually has. The same ids and key suffix
-      // refresh the reserved row in place, keeping its key.
-      admittedKey = await admitPendingUpload({ ...admittedUpload, byteSize: data.byteLength });
-
-      await r2Client.send(
-        new PutObjectCommand({
-          Bucket: r2CloudAgentAttachmentsBucketName,
-          Key: admittedKey,
-          Body: data,
-          ContentType: mimeType,
-          ContentLength: data.byteLength,
-          Metadata: { userId, messageUuid, attachmentId },
-        })
+      const admissions = await admitPendingUploads(
+        batch.map(({ slot }) => ({
+          kiloUserId: userId,
+          messageUuid,
+          attachmentId: slot.attachmentId,
+          objectKey: slot.objectKey,
+          freshObjectKey: slot.freshObjectKey,
+          byteSize: slot.declaredSize,
+        }))
       );
-
-      uploaded.push({
-        filename: admittedKey.slice(admittedKey.lastIndexOf('/') + 1),
-        objectKey: admittedKey,
-      });
+      const admitted: AdmittedSlot[] = [];
+      const quotaRefused: QuotaRefusedAdmission[] = [];
+      for (const [admissionIndex, input] of batch.entries()) {
+        const { index, slot } = input;
+        const admission = admissions[admissionIndex];
+        if (admission?.admitted) {
+          admitted.push({ index, slot, admittedKey: admission.objectKey });
+          continue;
+        }
+        const error = admission?.error;
+        if (error && isQuotaRefusal(error)) {
+          quotaRefused.push({ index, slot, error });
+          continue;
+        }
+        declineSlot(index, slot);
+        if (isLedgerRefusal(error)) {
+          // A ledger bound is an expected answer to this message, not an
+          // incident.
+          console.warn('[KiloBot] Attachment not forwarded:', error.message);
+        } else {
+          logAttachmentFailure('upload-bot-attachment', error);
+        }
+      }
+      return { admitted, quotaRefused };
     } catch (error) {
-      // A row whose write failed holds ceiling budget without an object, so
-      // give it back now instead of waiting for its lease to lapse.
-      if (admittedKey) await discardPendingUploads(userId, [admittedKey]);
-      // Whatever the cause, this file is not in the run: name it so the model
-      // does not answer as if it received every file the user referenced, and
-      // the other files of the message still go through.
-      declinedFilenames.push(describeDeclinedAttachment(attachment));
+      for (const { index, slot } of batch) {
+        declineSlot(index, slot);
+      }
       if (isLedgerRefusal(error)) {
-        // A ledger bound is an expected answer to this message, not an
-        // incident.
         console.warn('[KiloBot] Attachment not forwarded:', error.message);
       } else {
         logAttachmentFailure('upload-bot-attachment', error);
       }
+      return { admitted: [], quotaRefused: [] };
+    }
+  };
+
+  let { admitted: admittedSlots, quotaRefused } = await admitBatch(admissionInputs);
+  const limit = pLimit(BOT_ATTACHMENT_UPLOAD_CONCURRENCY);
+  let r2ClientPromise: ReturnType<typeof getR2Client> | undefined;
+  const getClient = () => {
+    if (!r2ClientPromise) {
+      r2ClientPromise = getR2Client().catch(error => {
+        // A transient secret-resolution failure must not poison every later
+        // attachment in this message.
+        r2ClientPromise = undefined;
+        throw error;
+      });
+    }
+    return r2ClientPromise;
+  };
+
+  while (admittedSlots.length > 0 || quotaRefused.length > 0) {
+    const failedKeys: { index: number; admittedKey: string }[] = [];
+    if (admittedSlots.length > 0) {
+      await Promise.all(
+        admittedSlots.map(({ index, slot, admittedKey }) =>
+          limit(async () => {
+            try {
+              const data = await readAttachmentBody(slot.attachment, slot.label, options);
+
+              if (data.byteLength !== slot.declaredSize) {
+                await updatePendingUploadByteSize({
+                  kiloUserId: userId,
+                  objectKey: admittedKey,
+                  byteSize: data.byteLength,
+                });
+              }
+
+              await (
+                await getClient()
+              ).send(
+                new PutObjectCommand({
+                  Bucket: r2CloudAgentAttachmentsBucketName,
+                  Key: admittedKey,
+                  Body: data,
+                  ContentType: slot.mimeType,
+                  ContentLength: data.byteLength,
+                  Metadata: { userId, messageUuid, attachmentId: slot.attachmentId },
+                })
+              );
+
+              outcomes[index] = {
+                kind: 'uploaded',
+                filename: admittedKey.slice(admittedKey.lastIndexOf('/') + 1),
+                objectKey: admittedKey,
+              };
+            } catch (error) {
+              // A row whose write failed holds ceiling budget without an object,
+              // so give it back now instead of waiting for its lease to lapse.
+              failedKeys.push({ index, admittedKey });
+              declineSlot(index, slot);
+              if (isLedgerRefusal(error)) {
+                console.warn('[KiloBot] Attachment not forwarded:', error.message);
+              } else {
+                logAttachmentFailure('upload-bot-attachment', error);
+              }
+            }
+          })
+        )
+      );
+    }
+
+    if (failedKeys.length > 0) {
+      failedKeys.sort((left, right) => left.index - right.index);
+      await discardPendingUploads(
+        userId,
+        failedKeys.map(entry => entry.admittedKey)
+      );
+    }
+
+    if (quotaRefused.length === 0) break;
+    if (failedKeys.length === 0) {
+      // No capacity was freed, so the remaining bound refusals stand.
+      for (const { index, slot, error } of quotaRefused) {
+        declineSlot(index, slot);
+        console.warn('[KiloBot] Attachment not forwarded:', error.message);
+      }
+      break;
+    }
+
+    // A failed row released capacity the batch had reserved before any body
+    // was read, so reconsider the slots the ledger refused for quota.
+    ({ admitted: admittedSlots, quotaRefused } = await admitBatch(quotaRefused));
+  }
+
+  const uploaded: { filename: string; objectKey: string }[] = [];
+  const declinedFilenames: string[] = [];
+  for (const outcome of outcomes) {
+    if (!outcome) continue;
+    if (outcome.kind === 'uploaded') {
+      uploaded.push({ filename: outcome.filename, objectKey: outcome.objectKey });
+    } else {
+      declinedFilenames.push(outcome.filename);
     }
   }
 

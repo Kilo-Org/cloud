@@ -5,7 +5,7 @@ import type {
 } from './cloud-agent-attachments';
 
 jest.mock('@kilocode/web-shared/lib/r2/client', () => ({
-  r2Client: {},
+  getR2Client: async () => ({}),
   r2CloudAgentAttachmentsBucketName: 'attachment-bucket',
 }));
 

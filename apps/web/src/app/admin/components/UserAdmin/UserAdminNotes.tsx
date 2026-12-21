@@ -18,12 +18,17 @@ import { useMutation } from '@tanstack/react-query';
 import { useRouter } from 'next/navigation';
 import { useTRPC } from '@/lib/trpc/utils';
 import type { UserAdminNote } from '@kilocode/db/schema';
-import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
+import {
+  isGoneOrDeletingBlockedReason,
+  isRetiredInternalBotBlockedReason,
+} from '@kilocode/db/user-soft-delete-reasons';
 import { formatDate } from '@/lib/admin-utils';
 import type { NoteWithAdminUser, UserDetailProps } from '@/types/admin';
 
 export function UserAdminNotes(user: UserDetailProps) {
-  const isGoneOrDeleting = isGoneOrDeletingBlockedReason(user.blocked_reason);
+  const isBlockLocked =
+    isGoneOrDeletingBlockedReason(user.blocked_reason) ||
+    isRetiredInternalBotBlockedReason(user.blocked_reason);
   const [notes, setNotes] = useState<NoteWithAdminUser[]>(user.admin_notes || []);
   const [noteToDelete, setNoteToDelete] = useState<UserAdminNote | null>(null);
   const [noteContent, setNoteContent] = useState('');
@@ -88,14 +93,14 @@ export function UserAdminNotes(user: UserDetailProps) {
     const unblockNote = noteContent.trim() || 'No reason provided';
 
     try {
-      await addNoteMutation.mutateAsync({
-        kilo_user_id: user.id,
-        noteContent: `User unblocked: ${unblockNote}`,
-      });
-
       await updateUserMutation.mutateAsync({
         userId: user.id,
         blocked_reason: null,
+      });
+
+      await addNoteMutation.mutateAsync({
+        kilo_user_id: user.id,
+        noteContent: `User unblocked: ${unblockNote}`,
       });
 
       setNoteContent('');
@@ -130,7 +135,7 @@ export function UserAdminNotes(user: UserDetailProps) {
           <div className="space-y-4">
             <div className="space-y-2">
               <Label htmlFor="new-note">
-                {isGoneOrDeleting
+                {isBlockLocked
                   ? 'Add a new note'
                   : user.blocked_reason
                     ? 'Add a new note or unblock user'
@@ -141,7 +146,7 @@ export function UserAdminNotes(user: UserDetailProps) {
                 value={noteContent}
                 onChange={e => setNoteContent(e.target.value)}
                 placeholder={
-                  user.blocked_reason && !isGoneOrDeleting
+                  user.blocked_reason && !isBlockLocked
                     ? 'Type your note here or provide a reason for unblocking...'
                     : 'Type your note here...'
                 }
@@ -157,7 +162,7 @@ export function UserAdminNotes(user: UserDetailProps) {
                 >
                   {addNoteMutation.isPending ? 'Adding...' : 'Add Note'}
                 </Button>
-                {isGoneOrDeleting ? null : user.blocked_reason ? (
+                {isBlockLocked ? null : user.blocked_reason ? (
                   <Button
                     onClick={handleUnblockUser}
                     disabled={updateUserMutation.isPending || addNoteMutation.isPending}

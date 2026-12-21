@@ -4,38 +4,34 @@ import { getProviderInput } from '@kilocode/web-shared/tests/helpers/get-provide
 import { onlyRoute } from '@kilocode/web-shared/tests/helpers/get-provider-result.helper';
 import { applyProviderSpecificLogic } from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
 import { EmptyFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
-import { encryptApiKey } from '@kilocode/web-shared/lib/ai-gateway/byok/encryption';
-import { BYOK_ENCRYPTION_KEY } from '@kilocode/web-shared/lib/config.server';
 import { createAnonymousContext } from '@kilocode/web-shared/lib/anonymous';
 import { resetCustomLlmCacheForTest } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import type { User } from '@kilocode/db/schema';
-import type { CustomPricingTiers } from '@kilocode/db/schema-types';
+import type { ModelPricing } from '@kilocode/db/schema-types';
+import { useFakeByokKms } from '@kilocode/web-shared/tests/helpers/byok-kms.helper';
 import {
   customLlmDefinition,
   deleteCustomLlmForTest,
   insertCustomLlmForTest,
   publicCustomLlmDefinition,
+  testCustomLlmCredentialsEnvelope,
 } from '@kilocode/web-shared/tests/helpers/custom-llm.helper';
 
 const ORG_ID = '00000000-0000-4000-8000-000000000001';
 const OTHER_ORG_ID = '00000000-0000-4000-8000-000000000002';
 const user = { id: 'user-id' } as User;
-const pricing: CustomPricingTiers = [
+const pricing: ModelPricing = [
   {
     start_context_length: 0,
-    pricing: {
-      prompt_per_million: 1,
-      completion_per_million: 2,
-      input_cache_read_per_million: null,
-      input_cache_write_per_million: null,
-    },
+    input: 1,
+    output: 2,
   },
 ];
-const encryptedApiKey = encryptApiKey(
-  JSON.stringify({ type: 'api_key', api_key: 'sk-upstream' }),
-  BYOK_ENCRYPTION_KEY
-);
+const encryptedApiKey = testCustomLlmCredentialsEnvelope({
+  type: 'api_key',
+  api_key: 'sk-upstream',
+});
 
 function providerInput(
   requestedModel: string,
@@ -52,6 +48,8 @@ function providerInput(
     organizationId,
   };
 }
+
+useFakeByokKms();
 
 describe('getProvider with public custom LLMs', () => {
   beforeAll(async () => {
@@ -73,6 +71,17 @@ describe('getProvider with public custom LLMs', () => {
     await insertCustomLlmForTest(
       'acme/private-model-free',
       customLlmDefinition({ organization_ids: [ORG_ID] }),
+      encryptedApiKey
+    );
+    await insertCustomLlmForTest(
+      'acme/authenticated-public-model-free',
+      publicCustomLlmDefinition(['acme'], {
+        public: {
+          inference_providers: ['acme'],
+          description: 'A public custom LLM',
+          require_authentication: true,
+        },
+      }),
       encryptedApiKey
     );
     await insertCustomLlmForTest(
@@ -112,6 +121,7 @@ describe('getProvider with public custom LLMs', () => {
     await deleteCustomLlmForTest('acme/public-web-model-free');
     await deleteCustomLlmForTest('acme/private-model-free');
     await deleteCustomLlmForTest('acme/multi-api-model');
+    await deleteCustomLlmForTest('acme/authenticated-public-model-free');
     await deleteCustomLlmForTest('acme/unpriced-public-model');
     await deleteCustomLlmForTest('acme/unpriced-private-model');
     await deleteCustomLlmForTest('acme/priced-public-model');
@@ -243,6 +253,27 @@ describe('getProvider with public custom LLMs', () => {
     }
   );
 
+  test('serves a free public custom LLM that requires authentication only to signed-in callers', async () => {
+    expect(
+      await onlyRoute(
+        await getProvider(
+          getProviderInput(providerInput('acme/authenticated-public-model-free', user, undefined))
+        )
+      )
+    ).toMatchObject({ provider: { type: 'custom-public' }, isFree: true });
+    await expect(
+      getProvider(
+        getProviderInput(
+          providerInput(
+            'acme/authenticated-public-model-free',
+            createAnonymousContext('127.0.0.1'),
+            undefined
+          )
+        )
+      )
+    ).resolves.toEqual({ kind: 'custom-llm-unavailable' });
+  });
+
   test('refuses an unpriced public custom LLM without a free id to an anonymous caller', async () => {
     await expect(
       getProvider(
@@ -312,20 +343,20 @@ describe('getProvider with public custom LLMs', () => {
     });
     const result = await onlyRoute(await getProvider(getProviderInput({ ...input, request })));
     jest.spyOn(console, 'warn').mockImplementation(() => undefined);
-    await applyProviderSpecificLogic(
-      result.provider,
+    await applyProviderSpecificLogic({
+      provider: result.provider,
       requestedModel,
-      request,
-      {},
-      result.userByok,
-      EmptyFraudDetectionHeaders,
-      caller.id,
-      organizationId ?? null,
-      null,
-      null,
-      false,
-      null
-    );
+      requestToMutate: request,
+      extraHeaders: {},
+      userByok: result.userByok,
+      originalHeaders: EmptyFraudDetectionHeaders,
+      userId: caller.id,
+      organizationId: organizationId ?? null,
+      sessionId: null,
+      taskId: null,
+      isNonTrialEnterprise: false,
+      dataRegion: null,
+    });
     return request.body;
   }
 

@@ -154,3 +154,52 @@ describe('review memory listProposalsPage pagination', () => {
     expect(proposals.map(proposal => proposal.repo_full_name)).toEqual(['acme/five', 'acme/four']);
   });
 });
+
+describe('review memory updateProposal input limits', () => {
+  let userId: string;
+
+  beforeEach(async () => {
+    const user = await insertTestUser();
+    userId = user.id;
+  });
+
+  afterEach(async () => {
+    await db.delete(code_review_memory_proposals);
+    await db.delete(kilocode_users);
+  });
+
+  const baseInput = {
+    platform: 'github' as const,
+    proposalId: '00000000-0000-4000-8000-000000000000',
+    title: 'Title',
+    rationale: 'Rationale',
+    proposedMarkdown: 'Body',
+  };
+
+  it('rejects proposal fields above the shared limits', async () => {
+    const caller = await createCallerForUser(userId);
+
+    await expect(
+      caller.reviewMemory.updateProposal({ ...baseInput, title: 't'.repeat(141) })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(
+      caller.reviewMemory.updateProposal({ ...baseInput, rationale: 'r'.repeat(1_501) })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(
+      caller.reviewMemory.updateProposal({ ...baseInput, proposedMarkdown: 'm'.repeat(4_001) })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  it('accepts proposal fields at the shared limits', async () => {
+    const caller = await createCallerForUser(userId);
+
+    await expect(
+      caller.reviewMemory.updateProposal({
+        ...baseInput,
+        title: 't'.repeat(140),
+        rationale: 'r'.repeat(1_500),
+        proposedMarkdown: 'm'.repeat(4_000),
+      })
+    ).rejects.not.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+});

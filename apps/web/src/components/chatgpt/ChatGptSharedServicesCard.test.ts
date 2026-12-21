@@ -72,6 +72,35 @@ describe('ChatGptSharedServicesCardView', () => {
     expect(html).not.toContain(CONNECT_LABEL);
   });
 
+  it('shows the Use for requests switch beside the Connected badge while enabled', async () => {
+    const html = await render({ status: connectedStatus({ enabled: true }) });
+
+    expect(html).toContain('Use for requests');
+    expect(html).toContain('role="switch"');
+    expect(html).toContain('aria-checked="true"');
+    expect(html).toContain('>Connected<');
+    expect(html).not.toContain('Turned off');
+  });
+
+  it('shows the Turned off badge and note, with the switch off, when disabled', async () => {
+    const html = await render({ status: connectedStatus({ enabled: false }) });
+
+    expect(html).toContain('>Turned off<');
+    expect(html).toContain('Shared services do not use this account until it is turned back on.');
+    expect(html).toContain('Use for requests');
+    expect(html).toContain('aria-checked="false"');
+    expect(html).not.toContain('>Connected<');
+    expect(html).toContain('Disconnect');
+  });
+
+  it('does not show the switch for a failed connection', async () => {
+    const html = await render({
+      status: { state: 'error', errorMessage: 'Reconnect to continue.' },
+    });
+
+    expect(html).not.toContain('Use for requests');
+  });
+
   it('offers reconnect and disconnect for a failed connection', async () => {
     const html = await render({
       status: {
@@ -83,6 +112,38 @@ describe('ChatGptSharedServicesCardView', () => {
     expect(html).toContain('Your ChatGPT connection has expired. Reconnect to continue.');
     expect(html).toContain('Reconnect');
     expect(html).toContain('Disconnect');
+  });
+
+  it('shows the reconnect requirement when the connector account is gone', async () => {
+    const html = await render({
+      status: {
+        state: 'reconnect_required',
+        email: 'shared@example.com',
+        subject: 'subject-1',
+        connectedAt: CONNECTED_AT,
+        errorMessage:
+          'The account that connected the shared-services ChatGPT connection for this organization is no longer available. An organization owner or admin can reconnect it.',
+      },
+    });
+
+    expect(html).toContain('Needs reconnect');
+    expect(html).toContain(
+      'The account that connected the shared-services ChatGPT connection for this organization is no longer available. An organization owner or admin can reconnect it.'
+    );
+    expect(html).toContain('Reconnect');
+    expect(html).toContain('Disconnect');
+    expect(html).not.toContain(USAGE_LINK_SUMMARY);
+  });
+
+  it('falls back to its own reconnect copy when the status carries no message', async () => {
+    const html = await render({
+      status: { state: 'reconnect_required', email: 'shared@example.com' },
+    });
+
+    expect(html).toContain('An organization owner or admin can reconnect it.');
+    expect(html).not.toContain(
+      'The shared services ChatGPT connection is not available. Reconnect to continue.'
+    );
   });
 
   it('shows the usage-limit message for a current plan limit', async () => {

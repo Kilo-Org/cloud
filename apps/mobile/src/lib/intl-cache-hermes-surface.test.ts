@@ -37,7 +37,7 @@ describe('Hermes Intl surface', () => {
 
       for (const language of SUPPORTED_LANGUAGES) {
         prewarmIntl(language);
-        expect(format.formatMoney(1234.5, language)).toBeTruthy();
+        expect(format.formatPrefixedMoney(1234.5, language)).toBeTruthy();
         expect(format.formatNumber(3, language)).toBeTruthy();
         expect(format.formatPercent(0.5, language)).toBeTruthy();
         expect(format.formatList(['a', 'b', 'c'], language)).toBeTruthy();
@@ -56,8 +56,11 @@ describe('Hermes Intl surface', () => {
       const { i18n } = await import('@/i18n');
       prewarmIntl('ru');
       await i18n.changeLanguage('ru');
-      const few = i18n.t('prReview.hunkRows.fileLoadedCount', { count: 2, displayCount: '2' });
-      const many = i18n.t('prReview.hunkRows.fileLoadedCount', { count: 5, displayCount: '5' });
+      const few = i18n.t('prReview.fileNavigator.fileLoadedCount', { count: 2, displayCount: '2' });
+      const many = i18n.t('prReview.fileNavigator.fileLoadedCount', {
+        count: 5,
+        displayCount: '5',
+      });
       expect(few).not.toBe(many);
     },
     allLanguagesTimeoutMs

@@ -1,8 +1,5 @@
 import pLimit from 'p-limit';
-import {
-  normalizeModelId,
-  openRouterModelsMetadataSource,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
+import { openRouterModelsMetadataSource } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
 import {
   assertMinimumCount,
   getMetadata,
@@ -11,6 +8,7 @@ import {
 import {
   formatModelIds,
   gatewayModelEndpointsSource,
+  getOpenRouterAliasTarget,
   joinGatewayModelEndpoints,
   openRouterGatewayModelsSource,
   readStoredGatewayModels,
@@ -29,24 +27,52 @@ import { OpenRouterProvidersResponse } from '@kilocode/web-shared/lib/ai-gateway
 import { fetchModelsForProvider } from '@/lib/providers/openrouter/fetch-provider-models';
 import { modelsByProvider, ai_gateway_config } from '@kilocode/db/schema';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
-import { desc, lt, sql } from 'drizzle-orm';
+import { desc, eq, lt } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
 import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
 import { logAutoModelChangesForAllOrgs } from '@/lib/organizations/auto-model-change-log';
+import { computeSnapshotDiff } from '@/lib/providers/openrouter/snapshot-diff';
+import {
+  lockSnapshotPublication,
+  preserveModelAccessOnCatalogChange,
+} from '@/lib/organizations/model-allow-list';
 import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import {
+  LatestAliasTargetsConfigSchema,
   VercelModelIdOverridesConfigSchema,
+  type LatestAliasTarget,
   type VercelModelIdOverride,
 } from '@kilocode/db/schema-types';
-import { recordSyncCompleted } from '@/lib/providers/openrouter/sync-providers-stale-alert';
+import {
+  applyLatestAliasTargets,
+  getLatestAliasTargets,
+  readLatestAliasTargets,
+  updateLatestAliasTargets,
+  type LatestAliasTargets,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/latest-alias-targets';
+import {
+  aliasTargetsIdentity,
+  promoteAliasTargets,
+  type AliasPromotionResult,
+} from '@/lib/providers/openrouter/sync-alias-pins';
+import { lockAliasPromotionWrite } from '@/lib/auto-routing-custom-routers';
+import { recordSyncCompleted } from '@/lib/providers/sync-state';
 import { ATTRIBUTION_HEADERS } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/attribution-headers';
 import {
   applyFreeEndpointDataPolicy,
   getOpenRouterFreeEndpoints,
 } from '@/lib/providers/openrouter/free-endpoint-data-policy';
-import { injectVercelModels } from '@/lib/providers/openrouter/inject-vercel-models';
-import { withWorstProviderDataPolicy } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/model-data-policy';
+import {
+  injectVercelModels,
+  type ProviderModelData,
+} from '@/lib/providers/openrouter/inject-vercel-models';
+import { withSnapshotDataPolicy } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/model-data-policy';
+import { openRouterModelPolicy, openRouterZdrSource, type ZdrRoutes } from './endpoint-retention';
+import { getSnapshotModelVariantId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
+import { TRAINING_POLICY_TTL_MS } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/training-policy';
+import { MODELS_BY_PROVIDER_SNAPSHOT_TTL_MS } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-snapshot.server';
+import { getModelDisplayPricing } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/display-pricing';
 import { getUnavailableModelIds } from '@kilocode/web-shared/lib/ai-gateway/unavailable-models';
 import {
   getVercelModelIdOverrides,
@@ -54,23 +80,17 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import { buildVercelModelIdOverrides } from '@/lib/providers/openrouter/vercel-model-id-overrides';
 import { loadModelsDevCatalog } from '@/lib/providers/direct-byok/models-dev';
-import { injectSupportedFimModels } from '@kilocode/web-shared/lib/ai-gateway/supported-fim-models';
-import { injectVirtualModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/virtual-models';
-import type { OpenRouterModel as CatalogModel } from '@kilocode/web-shared/lib/organizations/organization-types';
+import {
+  injectVirtualModels,
+  snapshotModelKey,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/virtual-models';
+import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import {
   fetchCustomLlmsFromDatabase,
   type CustomLlm,
 } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import { buildPublicCustomLlmSnapshotModels } from '@/lib/providers/openrouter/public-custom-llm-snapshot';
 import { injectDirectByokProviders } from '@/lib/providers/openrouter/inject-direct-byok-providers';
-
-/**
- * Advisory lock key hashed from a stable identifier. Serializes concurrent
- * calls to `applySnapshotChangesAndAudit` so two overlapping syncs cannot
- * both read the same "previous" snapshot and emit duplicate system audit
- * logs for the same diff. Auto-releases on transaction commit/rollback.
- */
-const SYNC_PROVIDERS_SNAPSHOT_LOCK_KEY = 'sync-providers:snapshot';
 
 export const openRouterProvidersSource: MetadataSource<OpenRouterProvider[]> = {
   url: 'https://openrouter.ai/api/frontend/v1/all-providers',
@@ -132,22 +152,38 @@ export async function fetchGatewayModels(
   return joined.models;
 }
 
-async function syncProviders(params: {
-  providers: OpenRouterProvider[];
-  openRouterModels: GatewayModelMap;
-  openRouterCatalogModels: CatalogModel[];
-  vercelModels: GatewayModelMap;
-  vercelModelIdOverrides: VercelModelIdOverrides;
-  customLlms: CustomLlm[];
-}) {
-  const {
-    providers,
-    openRouterModels,
-    openRouterCatalogModels,
-    vercelModels,
-    vercelModelIdOverrides,
-    customLlms,
-  } = params;
+/**
+ * Stores the price Kilo shows for the listing, its undiscounted peak price, so consumers of the
+ * snapshot never see a discounted or off-peak price.
+ */
+export function withDisplayPricing(model: OpenRouterModel): OpenRouterModel {
+  if (!model.endpoint) return model;
+  const pricing = getModelDisplayPricing(model.endpoint.pricing) ?? model.endpoint.pricing;
+  const displayPricing = model.endpoint.pricing.display_pricing;
+  return {
+    ...model,
+    endpoint: {
+      ...model.endpoint,
+      pricing: {
+        prompt: pricing.prompt,
+        completion: pricing.completion,
+        ...(model.output_modalities.includes('transcription') &&
+          displayPricing && {
+            display_pricing: displayPricing,
+          }),
+      },
+    },
+  };
+}
+
+/**
+ * Fetches every provider's own model listing. This is the only network fan-out the sync performs,
+ * and it depends on nothing about the alias targets, so a cycle that has to render the snapshot
+ * twice fetches each provider once.
+ */
+export async function fetchProviderModelData(
+  providers: readonly OpenRouterProvider[]
+): Promise<ProviderModelData> {
   if (providers.length === 0) {
     throw new Error('No providers found in OpenRouter response');
   }
@@ -158,8 +194,7 @@ async function syncProviders(params: {
 
   console.log('Fetching models for all providers...');
 
-  // Fetch models for each provider and collect relationships
-  const providerModelData = await Promise.all(
+  return Promise.all(
     providers.map(provider =>
       limit(async () => {
         const models = await fetchModelsForProvider(provider);
@@ -176,13 +211,92 @@ async function syncProviders(params: {
       })
     )
   );
+}
+
+/** Apply policy to the cloned cards before merging Vercel's guarantees, and index routing restrictions. */
+function applyOpenRouterPolicies(
+  providerModelData: ProviderModelData,
+  openRouterModels: GatewayModelMap,
+  zdrRoutes: ZdrRoutes | null
+) {
+  const mixedProvidersByModel = new Map<string, string[]>();
+  for (const data of providerModelData) {
+    const { provider, models } = data;
+    const mixed = new Set<string>();
+    for (const [id, cards] of Map.groupBy(models, getSnapshotModelVariantId)) {
+      const { restricted, retention } = openRouterModelPolicy(
+        id,
+        cards,
+        provider,
+        openRouterModels,
+        zdrRoutes
+      );
+      if (restricted) {
+        mixed.add(id);
+        const slugs = mixedProvidersByModel.get(id) ?? [];
+        slugs.push(provider.slug);
+        mixedProvidersByModel.set(id, slugs);
+      }
+      for (const { endpoint } of cards) {
+        if (!endpoint) continue;
+        delete endpoint.provider_slug;
+        if (restricted) endpoint.provider_display_name = provider.displayName;
+        endpoint.data_policy = {
+          training: restricted ? false : endpoint.data_policy?.training,
+          ...retention,
+        };
+      }
+    }
+    data.mixedTrainingModelIds = mixed;
+  }
+  return mixedProvidersByModel;
+}
+
+function removeUnavailableModelVariants(
+  providerModelData: ProviderModelData,
+  unavailableModelIds: ReadonlySet<string>
+): void {
+  for (const data of providerModelData) {
+    data.models = data.models.filter(
+      model => !unavailableModelIds.has(getSnapshotModelVariantId(model))
+    );
+  }
+}
+
+/**
+ * The snapshot the given alias targets produce. The injection helpers below rewrite the fan-out in
+ * place, so every call works on its own copy: a refused promotion re-renders the snapshot from the
+ * targets another run stored.
+ */
+export async function renderProviders(params: {
+  providerModelData: ProviderModelData;
+  openRouterModels: GatewayModelMap;
+  zdrRoutes: ZdrRoutes | null;
+  openRouterCatalogModels: OpenRouterCatalogModel[];
+  vercelModels: GatewayModelMap;
+  vercelModelIdOverrides: VercelModelIdOverrides;
+  customLlms: CustomLlm[];
+}): Promise<NormalizedOpenRouterResponse> {
+  const {
+    openRouterModels,
+    openRouterCatalogModels,
+    vercelModels,
+    vercelModelIdOverrides,
+    customLlms,
+  } = params;
+  const providerModelData = structuredClone(params.providerModelData);
   const unavailableModelIds = await getUnavailableModelIds();
   const openRouterFreeEndpoints = getOpenRouterFreeEndpoints(
     providerModelData,
     unavailableModelIds
   );
+  const mixedProvidersByModel = applyOpenRouterPolicies(
+    providerModelData,
+    openRouterModels,
+    params.zdrRoutes
+  );
 
-  injectVercelModels({
+  await injectVercelModels({
     vercelModels,
     openRouterCatalogModels,
     openRouterModelIds: [
@@ -194,7 +308,7 @@ async function syncProviders(params: {
     updatedAt: new Date().toISOString(),
   });
 
-  const mappedExtraModels = buildPublicCustomLlmSnapshotModels(
+  const mappedExtraModels = await buildPublicCustomLlmSnapshotModels(
     customLlms,
     unavailableModelIds,
     new Date().toISOString()
@@ -212,16 +326,20 @@ async function syncProviders(params: {
     }
   }
 
-  injectSupportedFimModels(providerModelData);
-
-  applyFreeEndpointDataPolicy({
-    providerModelData,
-    openRouterFreeEndpoints,
-  });
+  // Remove before virtual model discovery and family deduplication so an unavailable
+  // :free card cannot hide or replace an available standard offering.
+  removeUnavailableModelVariants(providerModelData, unavailableModelIds);
 
   injectVirtualModels({
     providerModelData,
     catalogModels: openRouterCatalogModels,
+    storedModels: openRouterModels,
+    unavailableModelIds,
+  });
+
+  await applyFreeEndpointDataPolicy({
+    providerModelData,
+    openRouterFreeEndpoints,
     storedModels: openRouterModels,
     unavailableModelIds,
   });
@@ -231,12 +349,18 @@ async function syncProviders(params: {
 
   // Create simplified structure with providers containing their models directly
   const normalizedProviders: NormalizedProvider[] = filteredProviderModelData.map(data => {
-    // Deduplicate models within each provider by slug
+    // Keep distinct alias variants even when the same provider serves their base.
     const uniqueModelsMap = new Map<string, OpenRouterModel>();
     data.models.forEach(model => {
-      // A model may show a ZDR route even though the same provider also offers data-retaining routes.
-      const normalizedModel = withWorstProviderDataPolicy(model, data.provider.dataPolicy);
-      uniqueModelsMap.set(normalizeModelId(model.slug), normalizedModel);
+      const id = getSnapshotModelVariantId(model);
+      const target = getOpenRouterAliasTarget(openRouterModels, id) ?? id;
+      const source = data.mixedTrainingModelIds?.has(target)
+        ? 'endpoints'
+        : data.trainingPolicySource;
+      const normalizedModel = withDisplayPricing(
+        withSnapshotDataPolicy(model, data.provider.dataPolicy, source)
+      );
+      uniqueModelsMap.set(snapshotModelKey(model), normalizedModel);
     });
     const uniqueModels = Array.from(uniqueModelsMap.values());
 
@@ -255,6 +379,7 @@ async function syncProviders(params: {
         privacyPolicyURL: data.provider.dataPolicy.privacyPolicyURL,
       },
       headquarters: data.provider.headquarters,
+      // Vercel's inference regions are routing guarantees, not a datacenter inventory.
       datacenters: data.provider.datacenters,
       icon: data.provider.icon,
       models: uniqueModels, // Use deduplicated and sorted models
@@ -293,18 +418,30 @@ async function syncProviders(params: {
   }
 
   // Sort providers by name
-  const sortedProviders = (await injectDirectByokProviders(allProviders)).sort((a, b) =>
-    a.name.localeCompare(b.name)
+  const sortedProviders = (await injectDirectByokProviders(allProviders, openRouterModels)).sort(
+    (a, b) => a.name.localeCompare(b.name)
   );
 
   // Calculate total models across all providers
   const totalModels = sortedProviders.reduce((sum, provider) => sum + provider.models.length, 0);
 
+  // A gateway without a cached alias pin can send the alias itself upstream.
+  for (const id of Object.keys(openRouterModels)) {
+    const target = getOpenRouterAliasTarget(openRouterModels, id);
+    const mixedProviders = target && mixedProvidersByModel.get(target);
+    if (mixedProviders) mixedProvidersByModel.set(id, mixedProviders);
+  }
+  const since = Date.now();
   const result: NormalizedOpenRouterResponse = {
     providers: sortedProviders,
+    openRouterDenyDataCollection: [...mixedProvidersByModel].map(([id, mixedProviders]) => ({
+      id,
+      mixedProviders,
+      since,
+    })),
     total_providers: sortedProviders.length,
     total_models: totalModels,
-    generated_at: new Date().toISOString(),
+    generated_at: new Date(since).toISOString(),
   };
 
   return result;
@@ -315,7 +452,7 @@ async function generateVercelModelIdOverrides(
   vercelModels: GatewayModelMap
 ): Promise<VercelModelIdOverride[] | null> {
   try {
-    return buildVercelModelIdOverrides({
+    return await buildVercelModelIdOverrides({
       modelsDevCatalog: await loadModelsDevCatalog(),
       openrouterModelIds: new Set(Object.keys(openrouterModels)),
       vercelModelIds: new Set(Object.keys(vercelModels)),
@@ -339,6 +476,80 @@ async function storeVercelModelIdOverrides(overrides: VercelModelIdOverride[]) {
     });
 }
 
+/** Read from the primary, since the stored targets carry pending switches across runs. */
+async function generateLatestAliasTargets(
+  openRouterModels: GatewayModelMap,
+  openRouterCatalogModels: readonly OpenRouterCatalogModel[]
+): Promise<{ previous: LatestAliasTargets; next: LatestAliasTarget[] } | null> {
+  try {
+    const previous = await readLatestAliasTargets(db);
+    const next = updateLatestAliasTargets({
+      previous,
+      models: openRouterModels,
+      createdAtMs: new Map(
+        openRouterCatalogModels
+          .filter(model => model.created > 0)
+          .map(model => [model.id, model.created * 1000])
+      ),
+      nowMs: Date.now(),
+    });
+    return { previous, next };
+  } catch (err) {
+    console.error('[sync-providers] generating latest alias targets failed', err);
+    captureException(err, { tags: { component: 'sync-providers-latest-alias-targets' } });
+    return null;
+  }
+}
+
+/**
+ * Refuses a snapshot too small to be a real catalog. Every render is checked, so the snapshot the
+ * sync stores is one the same guard accepted, including the snapshot a refused promotion renders.
+ */
+function assertPlausibleSnapshot(snapshot: NormalizedOpenRouterResponse) {
+  if (snapshot.total_providers < 10) {
+    throw new Error(`Suspicious: total number of providers is ${snapshot.total_providers} < 10`);
+  }
+  if (snapshot.total_models < 100) {
+    throw new Error(`Suspicious: total number of models is ${snapshot.total_models} < 100`);
+  }
+}
+
+/** Publish a routing restriction before lifting a warning, and retire it only after old
+ * catalog caches have expired. Called under the publication lock, including on manual syncs. */
+export function stageTrainingRestrictions(
+  snapshot: NormalizedOpenRouterResponse,
+  previous: NormalizedOpenRouterResponse | null,
+  now: number
+) {
+  const restrictions = snapshot.openRouterDenyDataCollection;
+  if (!restrictions) return;
+  const prior = new Map(previous?.openRouterDenyDataCollection?.map(rule => [rule.id, rule]));
+  const pending = new Map<string, string[]>();
+  for (const rule of restrictions) {
+    rule.since = prior.get(rule.id)?.since ?? now;
+    prior.delete(rule.id);
+    if (now - rule.since < TRAINING_POLICY_TTL_MS) pending.set(rule.id, rule.mixedProviders);
+  }
+  for (const rule of prior.values()) {
+    const releaseAfter = rule.releaseAfter ?? now + MODELS_BY_PROVIDER_SNAPSHOT_TTL_MS;
+    if (releaseAfter > now) restrictions.push({ ...rule, releaseAfter });
+  }
+  if (!pending.size) return;
+  // Only the mixed provider depends on the new routing guard. Other providers may
+  // already serve this model without training, including for teams that require it.
+  for (const provider of snapshot.providers) {
+    if (provider.byokOnly) continue;
+    for (const model of provider.models) {
+      if (
+        model.endpoint?.data_policy &&
+        pending.get(getSnapshotModelVariantId(model))?.includes(provider.slug)
+      ) {
+        model.endpoint.data_policy = { training: true, retainsPrompts: true };
+      }
+    }
+  }
+}
+
 /**
  * Apply a freshly-synced OpenRouter snapshot to the database and emit
  * per-org audit log entries describing how it affects each enterprise
@@ -349,25 +560,48 @@ async function storeVercelModelIdOverrides(overrides: VercelModelIdOverride[]) {
  * this with a new synthetic snapshot, and assert on the resulting rows in
  * `organization_audit_logs`.
  *
- * Concurrency safety: a transaction-scoped Postgres advisory lock
- * (`pg_advisory_xact_lock`) is taken before the previous-snapshot read so
- * two overlapping sync runs cannot both observe the same "previous" row
- * and emit duplicate system audit logs for the same diff. The lock is
- * released automatically on commit/rollback.
+ * Concurrency safety: the snapshot publication lock (`lockSnapshotPublication`) is taken before
+ * the previous-snapshot read so two overlapping sync runs cannot both observe the same "previous"
+ * row and emit duplicate system audit logs for the same diff. Policy edits take the same lock
+ * in shared mode, so they see the catalog and access changes together.
+ *
+ * `aliasTargets` are the targets the snapshot was rendered from. A later promotion can commit
+ * between that render and this write, so when given, the stored targets are compared under the
+ * same lock and a mismatch stores nothing: the snapshot must never name an alias target the
+ * database has replaced. The next sync cycle renders the newer targets.
+ *
+ * After the snapshot commits, `logAutoModelChangesForAllOrgs` audits the availability changes.
  */
 export async function applySnapshotChangesAndAudit(params: {
   providers: NormalizedOpenRouterResponse;
+  aliasTargets?: readonly LatestAliasTarget[];
 }): Promise<{
   id: number;
   data: NormalizedOpenRouterResponse;
   previousSnapshot: NormalizedOpenRouterResponse | null;
 }> {
-  const { providers } = params;
+  const { providers, aliasTargets } = params;
 
-  const { row, previousSnapshot } = await db.transaction(async tx => {
-    await tx.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtext(${SYNC_PROVIDERS_SNAPSHOT_LOCK_KEY}))`
-    );
+  const { row, previousSnapshot, diff } = await db.transaction(async tx => {
+    await lockSnapshotPublication(tx);
+
+    if (aliasTargets) {
+      // A promotion takes the same key exclusively, so no promotion can commit between this
+      // comparison and the insert. The snapshot can therefore never name a target the database has
+      // already replaced.
+      await lockAliasPromotionWrite(tx);
+      const [configRow] = await tx
+        .select({ config: ai_gateway_config.latest_alias_targets })
+        .from(ai_gateway_config)
+        .where(eq(ai_gateway_config.id, 1))
+        .limit(1);
+      const stored = configRow?.config
+        ? LatestAliasTargetsConfigSchema.parse(configRow.config)
+        : null;
+      if (aliasTargetsIdentity(stored?.aliases ?? []) !== aliasTargetsIdentity(aliasTargets)) {
+        throw new Error('stored alias targets moved while the snapshot was rendered');
+      }
+    }
 
     const [previousSnapshotRow] = await tx
       .select({ data: modelsByProvider.data })
@@ -375,23 +609,55 @@ export async function applySnapshotChangesAndAudit(params: {
       .orderBy(desc(modelsByProvider.id))
       .limit(1);
     const previousSnapshot = previousSnapshotRow?.data ?? null;
+    stageTrainingRestrictions(providers, previousSnapshot, Date.now());
+    const diff = computeSnapshotDiff(previousSnapshot, providers);
+    await preserveModelAccessOnCatalogChange(
+      tx,
+      previousSnapshot ? new Set(diff.oldModelProvidersIndex.keys()) : null,
+      new Set(diff.newModelProvidersIndex.keys())
+    );
 
     const results = await tx
       .insert(modelsByProvider)
       .values({ data: providers })
       .returning({ id: modelsByProvider.id, data: modelsByProvider.data });
     await tx.delete(modelsByProvider).where(lt(modelsByProvider.id, results[0].id));
-    return { row: results[0], previousSnapshot };
+    return { row: results[0], previousSnapshot, diff };
   });
 
   try {
-    await logAutoModelChangesForAllOrgs(previousSnapshot, providers);
+    await logAutoModelChangesForAllOrgs(diff);
   } catch (err) {
     console.error('[sync-providers] auto-change audit logging failed', err);
     captureException(err, { tags: { component: 'sync-providers-auto-audit' } });
   }
 
   return { id: row.id, data: row.data, previousSnapshot };
+}
+
+/**
+ * The snapshot a cycle stores after its promotion attempt. A committed promotion keeps the
+ * prospective snapshot it already validated. A refused one re-renders from the targets the
+ * promotion observed under the exclusive lock, or, when it never took that lock, from the ones the
+ * primary now holds: a target can only move under that lock or the fence this cycle failed to take,
+ * so the snapshot never publishes a move no pool witnessed. `render` is the caller's fan-out-free
+ * renderer, and its result passes the same plausibility check as the prospective snapshot.
+ */
+export async function resolveSnapshot(params: {
+  prospective: NormalizedOpenRouterResponse;
+  promotion: AliasPromotionResult;
+  render: (targets: LatestAliasTargets) => Promise<NormalizedOpenRouterResponse>;
+}): Promise<{ providers: NormalizedOpenRouterResponse; aliasTargets: LatestAliasTarget[] }> {
+  if (params.promotion.written) {
+    return { providers: params.prospective, aliasTargets: [...(params.promotion.targets ?? [])] };
+  }
+  console.warn(
+    '[sync-providers] alias targets were not promoted; this cycle keeps the stored targets'
+  );
+  const targets = params.promotion.targets ?? [...(await readLatestAliasTargets(db)).values()];
+  const rendered = await params.render(new Map(targets.map(entry => [entry.alias, entry])));
+  assertPlausibleSnapshot(rendered);
+  return { providers: rendered, aliasTargets: [...targets] };
 }
 
 export async function syncAndStoreProviders() {
@@ -401,6 +667,11 @@ export async function syncAndStoreProviders() {
   const vercelModels = await fetchGatewayModels(VERCEL_AI_GATEWAY, vercelGatewayModelsSource);
 
   const openrouterProviders = await getMetadata(openRouterProvidersSource, readDb);
+  const zdrRoutes = await getMetadata(openRouterZdrSource, readDb).catch((err: unknown) => {
+    captureException(err, { tags: { component: 'sync-providers-zdr-endpoints' } });
+    console.warn('[sync-providers] ZDR endpoints unavailable; using provider and card policies');
+    return null;
+  });
 
   const openRouterCatalog = await getMetadata(openRouterModelsMetadataSource, readDb);
 
@@ -417,28 +688,54 @@ export async function syncAndStoreProviders() {
       )
     : await getVercelModelIdOverrides();
 
-  const providers = await syncProviders({
-    providers: openrouterProviders,
+  const generatedLatestAliasTargets = await generateLatestAliasTargets(
     openRouterModels,
-    openRouterCatalogModels: openRouterCatalog.data,
-    vercelModels,
-    vercelModelIdOverrides,
-    customLlms: await fetchCustomLlmsFromDatabase(),
-  });
+    openRouterCatalog.data
+  );
 
-  if (providers.total_providers < 10) {
-    throw new Error(`Suspicious: total number of providers is ${providers.total_providers} < 10`);
-  }
+  const customLlms = await fetchCustomLlmsFromDatabase();
 
-  if (providers.total_models < 100) {
-    throw new Error(`Suspicious: total number of models is ${providers.total_models} < 100`);
+  // One network fan-out per cycle. A refused promotion re-renders its snapshot from the targets
+  // another run stored, and that must not repeat hundreds of provider fetches.
+  const providerModelData = await fetchProviderModelData(openrouterProviders);
+  const buildProviders = (targets: LatestAliasTargets) =>
+    renderProviders({
+      providerModelData,
+      zdrRoutes,
+      openRouterModels: applyLatestAliasTargets(openRouterModels, targets),
+      openRouterCatalogModels: openRouterCatalog.data,
+      vercelModels,
+      vercelModelIdOverrides,
+      customLlms,
+    });
+
+  // The prospective snapshot, validated before anything is written, so a suspicious sync leaves the
+  // stored alias targets and pins untouched.
+  const prospectiveTargets: LatestAliasTargets = generatedLatestAliasTargets
+    ? new Map(generatedLatestAliasTargets.next.map(entry => [entry.alias, entry]))
+    : await getLatestAliasTargets();
+  let providers = await buildProviders(prospectiveTargets);
+  assertPlausibleSnapshot(providers);
+  let snapshotTargets: readonly LatestAliasTarget[] | null = null;
+
+  if (generatedLatestAliasTargets) {
+    const promotion = await promoteAliasTargets(generatedLatestAliasTargets);
+    const resolved = await resolveSnapshot({
+      prospective: providers,
+      promotion,
+      render: buildProviders,
+    });
+    providers = resolved.providers;
+    snapshotTargets = resolved.aliasTargets;
   }
 
   if (generatedVercelModelIdOverrides) {
     await storeVercelModelIdOverrides(generatedVercelModelIdOverrides);
   }
-
-  const result = await applySnapshotChangesAndAudit({ providers });
+  const result = await applySnapshotChangesAndAudit({
+    providers,
+    ...(snapshotTargets ? { aliasTargets: snapshotTargets } : {}),
+  });
 
   const completed_at = await recordSyncCompleted('providers');
 

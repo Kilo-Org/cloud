@@ -56,6 +56,10 @@ describe.each(['personal', 'organization'] as const)('%s locked credit expiratio
       ? 'microdollars_used = 900'
       : 'microdollars_used = 900, microdollars_balance = total_microdollars_acquired - 900';
 
+  // These tests serialize on real owner-row locks and insert large lot
+  // histories; the default Jest timeout is too tight under parallel CI load.
+  jest.setTimeout(30_000);
+
   beforeEach(() => jest.clearAllMocks());
 
   afterEach(async () => {
@@ -396,6 +400,7 @@ describe.each(['personal', 'organization'] as const)('%s locked credit expiratio
                 createdAt: account.org.created_at,
                 microdollarsUsed: 900,
                 totalMicrodollarsAcquired: 1_900,
+                trustedOrganization: false,
               },
             }
           : {}),

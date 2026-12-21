@@ -1,20 +1,28 @@
 import { Hono } from 'hono';
 import jwt from 'jsonwebtoken';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Env } from '../types.js';
 import type { HonoContext } from '../hono-context.js';
-import { selectedRuntimeCli } from '../shared/runtime-distribution.js';
+import { RUNTIME_BUN_PATH, selectedRuntimeCli } from '../shared/runtime-distribution.js';
+import { CONTROL_SUPERVISOR_PATH, ENVIRONMENT_BUILDER_PATH } from './container-paths.js';
+import { shellQuote } from '../kilo/utils.js';
+import { FRESH_ALLOCATION_VERSION } from '../shared/control-plane-runtime-contract.js';
 import { classifyControlPlaneFailure } from '../telemetry/control-plane-failure.js';
 import { loadRuntimeRelease } from './runtime-release-loader.js';
 import { downloadedStartup } from './downloaded-startup.js';
+import { supportsIsolatedReadOnlyRepository } from './cloudflare-containers-provider.js';
 import { newSandboxHarness, selectStartup } from './startup-selection.js';
-import { RetiredSandboxProviderError } from './retired-cloudflare-provider.js';
+import { RetiredSandboxProviderError } from './retired-provider.js';
 import {
   mintRuntimeArtifactGrant,
   validateRuntimeArtifactGrant,
 } from './runtime-artifact-grant.js';
 import { registerRuntimeArtifactRoutes } from './runtime-artifact-routes.js';
-import { STARTUP_FAILURES, registerStartupFailureRoute } from './startup-failure.js';
+import {
+  STARTUP_FAILURES,
+  registerStartupFailureRoute,
+  startupFailureReportSchema,
+} from './startup-failure.js';
 import { mintSandboxLaunchCredential } from './credential.js';
 import {
   RUNTIME_BASE_ABI,
@@ -79,7 +87,7 @@ const scopedDownloaded = { mode: 'downloaded', image: 'runtime-free', descriptor
 
 describe('startup selection and preflight', () => {
   it('requires a release descriptor instead of falling back to an image runtime', () => {
-    for (const provider of ['cloudflare-containers', 'vercel'] as const)
+    for (const provider of ['cloudflare-containers', 'aws-ec2'] as const)
       expect(() => selectStartup({}, provider)).toThrow('configuration');
   });
   it.each([
@@ -89,26 +97,29 @@ describe('startup selection and preflight', () => {
   ] as const)('rejects unsupported configuration before provider work: %s', (env, provider) => {
     expect(() => selectStartup(env, provider)).toThrow('configuration');
   });
-  it('rejects the retired SDK provider for a new allocation', () => {
-    expect(() => selectStartup({}, 'cloudflare')).toThrow(RetiredSandboxProviderError);
-    expect(() =>
-      selectStartup(
-        { RUNTIME_STARTUP_MODE: 'downloaded', RUNTIME_RELEASE_DESCRIPTOR: text },
-        'cloudflare'
-      )
-    ).toThrow(RetiredSandboxProviderError);
-  });
-  it('always selects the downloaded runtime-free image for Vercel', () => {
+  it.each(['cloudflare', 'vercel'] as const)(
+    'rejects the retired %s provider for a new allocation',
+    provider => {
+      expect(() => selectStartup({}, provider)).toThrow(RetiredSandboxProviderError);
+      expect(() =>
+        selectStartup(
+          { RUNTIME_STARTUP_MODE: 'downloaded', RUNTIME_RELEASE_DESCRIPTOR: text },
+          provider
+        )
+      ).toThrow(RetiredSandboxProviderError);
+    }
+  );
+  it('always selects the downloaded runtime-free image for customer compute', () => {
     for (const env of [
       {},
       { RUNTIME_STARTUP_MODE: 'preinstalled' },
       { RUNTIME_STARTUP_MODE: 'invalid', NATIVE_RUNTIME_IMAGE: 'all-in-one' },
       { RUNTIME_STARTUP_MODE: 'downloaded', NATIVE_RUNTIME_IMAGE: 'all-in-one' },
     ] as const)
-      expect(selectStartup({ ...env, RUNTIME_RELEASE_DESCRIPTOR: text }, 'vercel')).toEqual(
+      expect(selectStartup({ ...env, RUNTIME_RELEASE_DESCRIPTOR: text }, 'aws-ec2')).toEqual(
         scopedDownloaded
       );
-    expect(() => selectStartup({ RUNTIME_STARTUP_MODE: 'downloaded' }, 'vercel')).toThrow(
+    expect(() => selectStartup({ RUNTIME_STARTUP_MODE: 'downloaded' }, 'aws-ec2')).toThrow(
       'configuration'
     );
   });
@@ -258,53 +269,15 @@ describe('startup selection and preflight', () => {
       RetiredSandboxProviderError
     );
   });
-  it('ignores the native cohort and configured scope for Vercel', () => {
-    expect(selectStartup(scopedEnv, 'vercel', { preparingRoutes: [orgRoute] })).toEqual(
+  it('ignores the native cohort and configured scope for customer compute', () => {
+    expect(selectStartup(scopedEnv, 'aws-ec2', { preparingRoutes: [orgRoute] })).toEqual(
       scopedDownloaded
     );
-    expect(selectStartup(scopedEnv, 'vercel', {})).toEqual(scopedDownloaded);
+    expect(selectStartup(scopedEnv, 'aws-ec2', {})).toEqual(scopedDownloaded);
     expect(
-      selectStartup(scopedEnv, 'vercel', { preparingRoutes: [{ ...orgRoute, orgId: otherOrgId }] })
-    ).toEqual(scopedDownloaded);
-    expect(
-      selectStartup({ ...scopedEnv, RUNTIME_INTERACTIVE_ORG_IDS: '*' }, 'vercel', isolatedCohort)
+      selectStartup(scopedEnv, 'aws-ec2', { preparingRoutes: [{ ...orgRoute, orgId: otherOrgId }] })
     ).toEqual(scopedDownloaded);
   });
-  it('rejects obsolete interactive startup scope without fallback', () => {
-    for (const [env, provider] of [
-      [
-        {
-          ...scopedEnv,
-          RUNTIME_INTERACTIVE_ORG_IDS: '*',
-          RUNTIME_STARTUP_MODE: 'preinstalled',
-          NATIVE_RUNTIME_IMAGE: 'all-in-one',
-        },
-        'cloudflare-containers',
-      ],
-    ] as const)
-      expect(() => selectStartup(env, provider, isolatedCohort)).toThrow('configuration');
-  });
-  it('rejects an empty obsolete startup scope', () => {
-    expect(() =>
-      selectStartup(
-        { ...scopedEnv, RUNTIME_INTERACTIVE_ORG_IDS: '' },
-        'cloudflare-containers',
-        isolatedCohort
-      )
-    ).toThrow('configuration');
-  });
-  it.each(['*', 'not-a-uuid', `${interactiveOrgId},*`])(
-    'rejects a non-UUID or wildcard interactive scope: %s',
-    ids => {
-      expect(() =>
-        selectStartup(
-          { ...scopedEnv, RUNTIME_INTERACTIVE_ORG_IDS: ids },
-          'cloudflare-containers',
-          isolatedCohort
-        )
-      ).toThrow('configuration');
-    }
-  );
   it('checks both payload objects and leaves storage failures transient', async () => {
     const keys: string[] = [];
     await expect(
@@ -358,17 +331,16 @@ describe('startup selection and preflight', () => {
         deadlineAt,
         mainProcess,
       });
-      expect(
-        command.argv.some(arg =>
-          arg.includes(
-            mainProcess === 'environment-builder'
-              ? 'kilocode-environment-builder.js'
-              : 'kilocode-control-plane-supervisor.sh'
-          )
-        )
-      ).toBe(true);
+      const launch =
+        command.argv[2]?.split('\n').find(line => line.startsWith('exec /usr/bin/env -i ')) ?? '';
+      const expectedLaunch =
+        mainProcess === 'environment-builder'
+          ? `${RUNTIME_BUN_PATH} ${shellQuote(ENVIRONMENT_BUILDER_PATH)}`
+          : `/bin/sh ${shellQuote(CONTROL_SUPERVISOR_PATH)}`;
+      expect(launch.endsWith(expectedLaunch)).toBe(true);
       expect(command.argv[0]).toBe('/bin/sh');
       expect(command.user).toBe('root');
+      expect(command.deadlineAt).toBe(deadlineAt);
       expect(command.argv.every(arg => new TextEncoder().encode(arg).byteLength < 128 * 1024)).toBe(
         true
       );
@@ -435,7 +407,6 @@ describe('runtime harness selection', () => {
   const webCohort = { ...isolatedCohort, preparingRoutes: [webRoute] };
   const kilo2Env = {
     ...scopedEnv,
-    RUNTIME_INTERACTIVE_ORG_IDS: undefined,
     RUNTIME_KILO2_ORG_IDS: interactiveOrgId,
     RUNTIME_RELEASE_DESCRIPTOR_KILO2: kilo2Text,
   };
@@ -481,9 +452,101 @@ describe('runtime harness selection', () => {
       permanentReason: 'invalid_configuration',
     });
   });
+  it('requires the actual content-addressed runtime to declare fresh allocation support', async () => {
+    const release: RuntimeReleaseDescriptor = {
+      ...descriptor,
+      freshAllocation: FRESH_ALLOCATION_VERSION,
+    };
+    const start = async (value: RuntimeReleaseDescriptor, inline = false) => {
+      const bytes = serializeRuntimeRelease(value);
+      const digest = await crypto.subtle.digest('SHA-256', new Uint8Array(bytes).buffer);
+      return downloadedStartup({
+        requireFreshAllocation: true,
+        env: {
+          WORKER_URL: 'https://worker.test',
+          NEXTAUTH_SECRET: secret,
+          RUNTIME_RELEASE_BUCKET: {
+            async head() {
+              return { size: 1 };
+            },
+            async get() {
+              return { size: bytes.length, body: new Blob([new Uint8Array(bytes)]).stream() };
+            },
+          } as unknown as R2Bucket,
+        },
+        descriptor: inline ? new TextDecoder().decode(bytes) : Buffer.from(digest).toString('hex'),
+        sandboxId: isolatedSandboxId,
+        allocationId: crypto.randomUUID(),
+        deadlineAt: Date.now() + 10_000,
+      });
+    };
+    await expect(start(descriptor)).rejects.toMatchObject({
+      permanentReason: 'invalid_configuration',
+    });
+    await expect(start(release, true)).rejects.toMatchObject({
+      permanentReason: 'invalid_configuration',
+    });
+    await expect(
+      start({ ...kilo2Descriptor, freshAllocation: FRESH_ALLOCATION_VERSION })
+    ).rejects.toMatchObject({ permanentReason: 'invalid_configuration' });
+    await expect(start(release)).resolves.toMatchObject({ runtimeArtifactHashes: hashes });
+  });
+  it('uses the Sandbox v1 Kilo2 descriptor for isolated provider readiness', async () => {
+    const bytes = serializeRuntimeRelease({
+      ...kilo2Descriptor,
+      freshAllocation: FRESH_ALLOCATION_VERSION,
+    });
+    const digest = await crypto.subtle.digest('SHA-256', new Uint8Array(bytes).buffer);
+    const env = {
+      ENVIRONMENT: 'development',
+      WORKER_URL: 'https://worker.test',
+      NEXTAUTH_SECRET: secret,
+      RUNTIME_RELEASE_DESCRIPTOR: text,
+      RUNTIME_RELEASE_DESCRIPTOR_KILO2: Buffer.from(digest).toString('hex'),
+      RUNTIME_HANDLE_ISSUER: 'uts',
+      SANDBOX_GRANT_ISSUER: 'uts',
+      SESSION_SYNC: {},
+      STS: { mintTokens() {} },
+      SANDBOX_CONTAINERS: {
+        getByName: () => ({
+          async supportsIsolatedReadOnlyRepository() {
+            return true;
+          },
+        }),
+      },
+      RUNTIME_RELEASE_BUCKET: {
+        async head() {
+          return { size: 1 };
+        },
+        async get() {
+          return { size: bytes.length, body: new Blob([new Uint8Array(bytes)]).stream() };
+        },
+      },
+    } as unknown as Env;
+    const gateway = vi.fn(() =>
+      Promise.resolve(Response.json({ isolatedRepositoryInferenceVersion: 1 }))
+    );
+    vi.stubGlobal('fetch', gateway);
+    await expect(supportsIsolatedReadOnlyRepository(env, isolatedSandboxId)).resolves.toBe(true);
+    expect(gateway).toHaveBeenCalledWith(
+      expect.objectContaining({ pathname: '/api/v1/isolated/ready' }),
+      expect.objectContaining({ redirect: 'manual' })
+    );
+    gateway.mockImplementationOnce(() =>
+      Promise.resolve(Response.json({ isolatedRepositoryInferenceVersion: 0 }))
+    );
+    await expect(supportsIsolatedReadOnlyRepository(env, isolatedSandboxId)).resolves.toBe(false);
+    await expect(
+      supportsIsolatedReadOnlyRepository(
+        { ...env, RUNTIME_RELEASE_DESCRIPTOR_KILO2: undefined },
+        isolatedSandboxId
+      )
+    ).resolves.toBe(false);
+    vi.unstubAllGlobals();
+  });
   it('selects v2 only for web routes that all belong to one listed organization', () => {
     expect(newSandboxHarness(kilo2Env, 'cloudflare-containers', webCohort)).toBe('kilo2');
-    expect(newSandboxHarness(kilo2Env, 'vercel', { preparingRoutes: [webRoute] })).toBe('kilo2');
+    expect(newSandboxHarness(kilo2Env, 'aws-ec2', { preparingRoutes: [webRoute] })).toBe('kilo2');
     for (const preparingRoutes of [
       [{ ...webRoute, orgId: otherOrgId }],
       [{}],
@@ -500,19 +563,125 @@ describe('runtime harness selection', () => {
       })
     ).toBe('kilo');
   });
+  it.each([undefined, '', otherOrgId])(
+    'selects v2 for web accounts with organization %s when the scope is all accounts',
+    orgId => {
+      const env = { ...kilo2Env, RUNTIME_KILO2_ORG_IDS: '*' };
+      for (const provider of ['cloudflare-containers', 'aws-ec2'] as const) {
+        expect(
+          newSandboxHarness(env, provider, {
+            ...webCohort,
+            preparingRoutes: [{ billingOrigin: 'cloud-agent-web', orgId }],
+          })
+        ).toBe('kilo2');
+      }
+    }
+  );
+  it('keeps v1 for missing routes and non-isolated native sandboxes with all accounts enabled', () => {
+    const env = { ...kilo2Env, RUNTIME_KILO2_ORG_IDS: '*' };
+    for (const provider of ['cloudflare-containers', 'aws-ec2'] as const) {
+      expect(newSandboxHarness(env, provider)).toBe('kilo');
+      expect(newSandboxHarness(env, provider, { ...webCohort, preparingRoutes: [] })).toBe('kilo');
+    }
+    expect(
+      newSandboxHarness(env, 'cloudflare-containers', { ...webCohort, sandboxKind: 'shared' })
+    ).toBe('kilo');
+  });
   it.each(['code-review', 'desktop', 'agent-manager', 'slack', 'unknown', '', undefined])(
-    'keeps v1 for a listed organization when the origin is %s',
+    'keeps v1 regardless of account scope when the origin is %s',
     billingOrigin => {
       const route = { ...webRoute, billingOrigin, createdOnPlatform: 'cloud-agent-web' };
-      for (const provider of ['cloudflare-containers', 'vercel'] as const) {
+      for (const provider of ['cloudflare-containers', 'aws-ec2'] as const) {
         for (const preparingRoutes of [[route], [webRoute, route], [route, webRoute]]) {
-          expect(newSandboxHarness(kilo2Env, provider, { ...webCohort, preparingRoutes })).toBe(
-            'kilo'
-          );
+          for (const ids of [interactiveOrgId, '*'])
+            expect(
+              newSandboxHarness({ ...kilo2Env, RUNTIME_KILO2_ORG_IDS: ids }, provider, {
+                ...webCohort,
+                preparingRoutes,
+              })
+            ).toBe('kilo');
         }
       }
     }
   );
+  it.each([
+    'cloud-agent-web',
+    'code-review',
+    'desktop',
+    'agent-manager',
+    'slack',
+    'cloud-agent',
+    undefined,
+  ])('selects v2 from origin %s for an all-session organization', billingOrigin => {
+    const env = { ...kilo2Env, RUNTIME_KILO2_ALL_SESSION_ORG_IDS: interactiveOrgId };
+    for (const provider of ['cloudflare-containers', 'aws-ec2'] as const)
+      expect(
+        newSandboxHarness(env, provider, {
+          ...webCohort,
+          preparingRoutes: [{ ...orgRoute, billingOrigin }],
+        })
+      ).toBe('kilo2');
+  });
+  it('keeps v1 outside the all-session scope and for mixed or missing cohorts', () => {
+    const env = { ...kilo2Env, RUNTIME_KILO2_ALL_SESSION_ORG_IDS: otherOrgId };
+    const reviewRoute = { ...orgRoute, billingOrigin: 'code-review' };
+    for (const preparingRoutes of [
+      [reviewRoute],
+      [{ ...reviewRoute, orgId: otherOrgId }],
+      [reviewRoute, { ...reviewRoute, orgId: otherOrgId }],
+      [{ billingOrigin: 'code-review' }],
+      [],
+    ])
+      expect(
+        newSandboxHarness(env, 'cloudflare-containers', { ...webCohort, preparingRoutes })
+      ).toBe('kilo');
+    expect(
+      newSandboxHarness(
+        { ...env, RUNTIME_KILO2_ALL_SESSION_ORG_IDS: '*', RUNTIME_KILO2_ORG_IDS: '*' },
+        'aws-ec2',
+        { ...webCohort, preparingRoutes: [{ billingOrigin: 'code-review' }] }
+      )
+    ).toBe('kilo2');
+  });
+  it('admits the code-review native class for an all-session organization', () => {
+    const env = { ...kilo2Env, RUNTIME_KILO2_ALL_SESSION_ORG_IDS: interactiveOrgId };
+    const preparingRoutes = [{ ...orgRoute, billingOrigin: 'code-review' }];
+    expect(
+      newSandboxHarness(env, 'cloudflare-containers', {
+        ...webCohort,
+        preparingRoutes,
+        sandboxKind: 'code-review',
+      })
+    ).toBe('kilo2');
+    expect(
+      newSandboxHarness(
+        { ...env, RUNTIME_KILO2_ALL_SESSION_ORG_IDS: undefined },
+        'cloudflare-containers',
+        { ...webCohort, preparingRoutes, sandboxKind: 'code-review' }
+      )
+    ).toBe('kilo');
+  });
+  it('requires native isolation outside the all-session scope', () => {
+    const env = { ...kilo2Env, RUNTIME_KILO2_ALL_SESSION_ORG_IDS: otherOrgId };
+    const preparingRoutes = [{ ...orgRoute, billingOrigin: 'code-review' }];
+    expect(
+      newSandboxHarness(env, 'cloudflare-containers', {
+        ...webCohort,
+        preparingRoutes,
+        sandboxKind: 'shared',
+      })
+    ).toBe('kilo');
+    expect(newSandboxHarness(env, 'aws-ec2', { preparingRoutes })).toBe('kilo');
+  });
+  it('rejects an invalid all-session organization list', () => {
+    expect(() =>
+      newSandboxHarness(
+        { ...kilo2Env, RUNTIME_KILO2_ALL_SESSION_ORG_IDS: 'not-an-organization' },
+        'aws-ec2',
+        { ...webCohort, preparingRoutes: [{ ...orgRoute, billingOrigin: 'code-review' }] }
+      )
+    ).toThrow('configuration');
+  });
   it('keeps v1 when its list is unset or empty and rejects retired startup paths', () => {
     for (const ids of [undefined, ''])
       expect(
@@ -527,14 +696,7 @@ describe('runtime harness selection', () => {
     );
     expect(() =>
       newSandboxHarness(
-        { ...kilo2Env, RUNTIME_INTERACTIVE_ORG_IDS: otherOrgId },
-        'cloudflare-containers',
-        webCohort
-      )
-    ).toThrow('configuration');
-    expect(() =>
-      newSandboxHarness(
-        { ...kilo2Env, RUNTIME_KILO2_ORG_IDS: '*' },
+        { ...kilo2Env, RUNTIME_KILO2_ORG_IDS: `*,${interactiveOrgId}` },
         'cloudflare-containers',
         webCohort
       )
@@ -690,8 +852,35 @@ describe('startup failure admission', () => {
     );
     for (const [body, status] of [
       [JSON.stringify({ allocationId, code: 'artifact_invalid' }), 204],
+      [JSON.stringify({ allocationId, code: 'environment_restore_unavailable' }), 204],
+      [JSON.stringify({ allocationId, code: 'environment_restore_failed' }), 204],
+      [
+        JSON.stringify({
+          allocationId,
+          code: 'install_interrupted',
+          lock: 'held',
+          lockHolderPid: 42,
+          lockHolderCommand: 'sh',
+          stage: 'lock',
+          causeCode: 'ENOSPC',
+        }),
+        204,
+      ],
       [JSON.stringify({ allocationId: crypto.randomUUID(), code: 'artifact_invalid' }), 400],
       [JSON.stringify({ allocationId, code: 'unknown' }), 400],
+      [JSON.stringify({ allocationId, code: 'install_interrupted', lock: 'unknown' }), 400],
+      [
+        // Text outside the fixed vocabularies cannot fail the report; the
+        // boundary replaces it with `unknown` instead of forwarding it.
+        JSON.stringify({
+          allocationId,
+          code: 'install_interrupted',
+          lockHolderCommand: 'customer process',
+          stage: 'customer_step',
+          causeCode: 'E_CUSTOM',
+        }),
+        204,
+      ],
       ['x'.repeat(1025), 413],
     ] as const)
       expect(
@@ -703,7 +892,137 @@ describe('startup failure admission', () => {
           )
         ).status
       ).toBe(status);
-    expect(dispatches).toBe(1);
+    expect(dispatches).toBe(5);
+  });
+  it('propagates Durable Object RPC failures to the app error handler', async () => {
+    const app = new Hono<HonoContext>();
+    let handled: unknown;
+    app.onError((err, c) => {
+      handled = err;
+      return c.text('Internal error', 500);
+    });
+    registerStartupFailureRoute(app);
+    const failure = new Error('Durable Object unavailable');
+    const env = {
+      NEXTAUTH_SECRET: secret,
+      SANDBOX_CONTROL: {
+        getByName() {
+          throw failure;
+        },
+      },
+    } as unknown as Env;
+    const allocationId = crypto.randomUUID();
+    const token = mintSandboxLaunchCredential(
+      { sandboxId: 'sbx_test', allocationId, credential: 'a'.repeat(64) },
+      secret
+    );
+    const response = await app.request(
+      '/sandbox-control/sbx_test/startup-failure',
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ allocationId, code: 'artifact_invalid' }),
+      },
+      env
+    );
+    expect(response.status).toBe(500);
+    expect(handled).toBe(failure);
+  });
+  it('forwards the bounded lock diagnostic for the failure line', async () => {
+    const app = new Hono<HonoContext>();
+    registerStartupFailureRoute(app);
+    const forwarded: unknown[] = [];
+    const env = {
+      NEXTAUTH_SECRET: secret,
+      SANDBOX_CONTROL: {
+        getByName() {
+          return {
+            async reportStartupFailure(input: unknown) {
+              forwarded.push(input);
+              return true;
+            },
+          };
+        },
+      },
+    } as unknown as Env;
+    const allocationId = crypto.randomUUID();
+    const token = mintSandboxLaunchCredential(
+      { sandboxId: 'sbx_test', allocationId, credential: 'a'.repeat(64) },
+      secret
+    );
+    const response = await app.request(
+      '/sandbox-control/sbx_test/startup-failure',
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          allocationId,
+          code: 'install_interrupted',
+          lock: 'held',
+          lockHolderPid: 42,
+          lockHolderCommand: 'sh',
+          stage: 'lock',
+        }),
+      },
+      env
+    );
+    expect(response.status).toBe(204);
+    expect(forwarded).toEqual([
+      {
+        allocationId,
+        code: 'install_interrupted',
+        credential: 'a'.repeat(64),
+        lock: 'held',
+        lockHolderPid: 42,
+        lockHolderCommand: 'sh',
+        stage: 'lock',
+      },
+    ]);
+  });
+  it('replaces text outside the fixed diagnostic vocabulary with unknown', () => {
+    const parsed = startupFailureReportSchema.parse({
+      allocationId: crypto.randomUUID(),
+      code: 'install_interrupted',
+      lock: 'held',
+      lockHolderPid: 12,
+      lockHolderCommand: 'customer-process',
+      stage: 'customer_step',
+      causeCode: 'E_CUSTOM',
+    });
+    expect(parsed).toMatchObject({
+      lockHolderCommand: 'unknown',
+      stage: 'unknown',
+      causeCode: 'unknown',
+    });
+  });
+  it.each([
+    ['a number', 42],
+    ['an object', { name: 'sh' }],
+    ['an array', ['sh']],
+    ['null', null],
+    ['a boolean', true],
+  ])('replaces %s diagnostic value with unknown', (_label, value) => {
+    const parsed = startupFailureReportSchema.parse({
+      allocationId: crypto.randomUUID(),
+      code: 'install_interrupted',
+      lockHolderCommand: value,
+      stage: value,
+      causeCode: value,
+    });
+    expect(parsed).toMatchObject({
+      lockHolderCommand: 'unknown',
+      stage: 'unknown',
+      causeCode: 'unknown',
+    });
+  });
+  it('rejects an unknown diagnostic key', () => {
+    expect(
+      startupFailureReportSchema.safeParse({
+        allocationId: crypto.randomUUID(),
+        code: 'install_interrupted',
+        processName: 'customer-process',
+      }).success
+    ).toBe(false);
   });
   it('maps only permanent codes to the public pre-dispatch contract', () => {
     for (const value of Object.values(STARTUP_FAILURES)) {
@@ -714,5 +1033,13 @@ describe('startup failure admission', () => {
         });
     }
     expect(STARTUP_FAILURES.base_incompatible.reason).toBeNull();
+    // The exhausted-retry reason is not a startup code, so the loop above never
+    // covers it: pin its telemetry classification exactly.
+    expect(classifyControlPlaneFailure('runtime_startup_failed', 'pre_dispatch', 'failed')).toEqual(
+      {
+        stage: 'pre_dispatch',
+        code: 'wrapper_start_failed',
+      }
+    );
   });
 });

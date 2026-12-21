@@ -8,24 +8,114 @@ type RowVersion = {
   sessionId: string;
 };
 
+export type StorageVersions = {
+  rows: Map<string, RowVersion>;
+  messages: Map<string, ChatEventVersion>;
+  removals: Map<string, RowVersion>;
+  removalFloors: Map<string, Map<string, number>>;
+  rowsByMessageKey: Map<string, Set<string>>;
+  sessionsByMessageId: Map<string, Set<string>>;
+};
+
 const MAX_REMOVAL_VERSIONS = 512;
-const storageVersions = new WeakMap<
-  SessionStorage,
-  {
-    rows: Map<string, RowVersion>;
-    messages: Map<string, ChatEventVersion>;
-    removals: Map<string, RowVersion>;
-    removalFloors: Map<string, Map<string, number>>;
+const storageVersions = new WeakMap<SessionStorage, StorageVersions>();
+
+// This module owns the row-key grammar, so callers never hand-build the keys.
+export function messageVersionKey(sessionId: string, messageId: string): string {
+  return `${sessionId}\u0000${messageId}`;
+}
+
+export function rowVersionKey(messageKey: string, partId: string | undefined): string {
+  return partId === undefined ? messageKey : `${messageKey}\u0000${partId}`;
+}
+
+export function createStorageVersions(): StorageVersions {
+  return {
+    rows: new Map(),
+    messages: new Map(),
+    removals: new Map(),
+    removalFloors: new Map(),
+    rowsByMessageKey: new Map(),
+    sessionsByMessageId: new Map(),
+  };
+}
+
+function addRowToIndexes(versions: StorageVersions, key: string, row: RowVersion): void {
+  const messageKey = messageVersionKey(row.sessionId, row.messageId);
+  let rowKeys = versions.rowsByMessageKey.get(messageKey);
+  if (!rowKeys) {
+    rowKeys = new Set();
+    versions.rowsByMessageKey.set(messageKey, rowKeys);
   }
->();
+  rowKeys.add(key);
+  let sessionIds = versions.sessionsByMessageId.get(row.messageId);
+  if (!sessionIds) {
+    sessionIds = new Set();
+    versions.sessionsByMessageId.set(row.messageId, sessionIds);
+  }
+  sessionIds.add(row.sessionId);
+}
+
+function removeRowFromIndexes(versions: StorageVersions, key: string, row: RowVersion): void {
+  const messageKey = messageVersionKey(row.sessionId, row.messageId);
+  const rowKeys = versions.rowsByMessageKey.get(messageKey);
+  if (!rowKeys) return;
+  rowKeys.delete(key);
+  if (rowKeys.size > 0) return;
+  versions.rowsByMessageKey.delete(messageKey);
+  const sessionIds = versions.sessionsByMessageId.get(row.messageId);
+  if (!sessionIds) return;
+  sessionIds.delete(row.sessionId);
+  if (sessionIds.size === 0) versions.sessionsByMessageId.delete(row.messageId);
+}
+
+function removeRow(versions: StorageVersions, key: string): void {
+  const row = versions.rows.get(key);
+  if (!row) return;
+  versions.rows.delete(key);
+  removeRowFromIndexes(versions, key, row);
+}
+
+function releaseMessageVersionIfUnreferenced(versions: StorageVersions, messageKey: string): void {
+  const rowKeys = versions.rowsByMessageKey.get(messageKey);
+  if (rowKeys && rowKeys.size > 0) return;
+  versions.messages.delete(messageKey);
+}
+
+export function setRowVersion(versions: StorageVersions, key: string, row: RowVersion): void {
+  const previous = versions.rows.get(key);
+  if (previous) removeRowFromIndexes(versions, key, previous);
+  versions.rows.set(key, row);
+  addRowToIndexes(versions, key, row);
+
+  versions.removals.delete(key);
+  if (row.removed) {
+    versions.removals.set(key, row);
+    if (versions.removals.size > MAX_REMOVAL_VERSIONS) evictOldestRemoval(versions);
+  }
+
+  const messageKey = messageVersionKey(row.sessionId, row.messageId);
+  const latest = versions.messages.get(messageKey);
+  if (!latest || latest.sourceId !== row.version.sourceId || latest.cursor < row.version.cursor) {
+    versions.messages.set(messageKey, row.version);
+  }
+}
 
 function forgetMessageVersions(sessionStorage: SessionStorage, messageId: string): void {
   const versions = storageVersions.get(sessionStorage);
   if (!versions) return;
-  for (const [key, row] of versions.rows) {
-    if (row.messageId !== messageId) continue;
-    versions.messages.delete(`${row.sessionId}\u0000${messageId}`);
-    if (!row.removed) versions.rows.delete(key);
+  const sessionIds = versions.sessionsByMessageId.get(messageId);
+  if (!sessionIds) return;
+  for (const sessionId of [...sessionIds]) {
+    const messageKey = messageVersionKey(sessionId, messageId);
+    const rowKeys = versions.rowsByMessageKey.get(messageKey);
+    if (rowKeys) {
+      for (const key of [...rowKeys]) {
+        const row = versions.rows.get(key);
+        if (row && !row.removed) removeRow(versions, key);
+      }
+    }
+    releaseMessageVersionIfUnreferenced(versions, messageKey);
   }
 }
 
@@ -36,21 +126,48 @@ function forgetPartVersion(
 ): void {
   const versions = storageVersions.get(sessionStorage);
   if (!versions) return;
-  for (const [key, row] of versions.rows) {
+  const sessionIds = versions.sessionsByMessageId.get(messageId);
+  if (!sessionIds) return;
+  for (const sessionId of [...sessionIds]) {
+    const messageKey = messageVersionKey(sessionId, messageId);
+    const key = rowVersionKey(messageKey, partId);
+    const row = versions.rows.get(key);
+    if (!row || row.messageId !== messageId || row.removed) continue;
+    removeRow(versions, key);
+    // The part row is still in storage here, so `partId` itself is among the
+    // ids: any other id means the message keeps another part.
     if (
-      row.messageId === messageId &&
-      key === `${row.sessionId}\u0000${messageId}\u0000${partId}` &&
-      !row.removed
+      !sessionStorage.getMessageInfo(messageId) &&
+      !sessionStorage.getPartIds(messageId).some(id => id !== partId)
     ) {
-      versions.rows.delete(key);
-      if (
-        !sessionStorage.getMessageInfo(messageId) &&
-        sessionStorage.getParts(messageId).every(part => part.id === partId)
-      ) {
-        versions.messages.delete(`${row.sessionId}\u0000${messageId}`);
-      }
+      releaseMessageVersionIfUnreferenced(versions, messageKey);
     }
   }
+}
+
+/**
+ * Evicts the oldest removal tombstone once the removal map exceeds
+ * `MAX_REMOVAL_VERSIONS`. The evicted message's stored version is dropped only
+ * when no row key names that message, and the per-source floor advances so an
+ * older page cannot resurrect it.
+ */
+export function evictOldestRemoval(versions: StorageVersions): void {
+  const oldest = versions.removals.entries().next().value;
+  if (!oldest) return;
+  const [oldKey, oldRow] = oldest;
+  versions.removals.delete(oldKey);
+  removeRow(versions, oldKey);
+  const oldMessageKey = messageVersionKey(oldRow.sessionId, oldRow.messageId);
+  releaseMessageVersionIfUnreferenced(versions, oldMessageKey);
+  let sourceFloors = versions.removalFloors.get(oldRow.sessionId);
+  if (!sourceFloors) {
+    sourceFloors = new Map();
+    versions.removalFloors.set(oldRow.sessionId, sourceFloors);
+  }
+  sourceFloors.set(
+    oldRow.version.sourceId,
+    Math.max(sourceFloors.get(oldRow.version.sourceId) ?? 0, oldRow.version.cursor)
+  );
 }
 
 export { MAX_REMOVAL_VERSIONS, storageVersions, forgetMessageVersions, forgetPartVersion };

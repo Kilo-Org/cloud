@@ -353,6 +353,39 @@ test('Substack deletes the exact match and 401s expired-substack', async () => {
   });
 });
 
+test('Iterable forget follows ok / 429-iterable / fail-iterable / redirect-iterable', async () => {
+  await withMock(async origin => {
+    const forget = (email: string) =>
+      requestJson(origin, '/api/users/forget', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'api-key': 'local-test' },
+        body: JSON.stringify({ email }),
+        redirect: 'manual',
+      });
+
+    const accepted = await forget('ok@local.test');
+    assert.equal(accepted.status, 200);
+    assert.equal((accepted.body as { code?: string }).code, 'Success');
+
+    const limited = await forget('429-iterable@local.test');
+    assert.equal(limited.status, 429);
+    assert.equal((limited.body as { detail?: string }).detail, 'rate limited');
+
+    const failed = await forget('fail-iterable@local.test');
+    assert.equal(failed.status, 500);
+
+    const redirect = await forget('redirect-iterable@local.test');
+    assert.equal(redirect.status, 302);
+
+    const missing = await requestJson(origin, '/api/users/forget', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(missing.status, 400);
+  });
+});
+
 test('Customer.io DELETE follows 429-cio / fail-cio / ok scenarios', async () => {
   await withMock(async origin => {
     const limited = await requestJson(origin, '/api/v1/customers/429-cio%40local.test', {

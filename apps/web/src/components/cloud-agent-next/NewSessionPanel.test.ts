@@ -2,7 +2,14 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@j
 import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
+import { QueryClient, QueryClientProvider, type UseQueryOptions } from '@tanstack/react-query';
+import type * as ReactQueryModule from '@tanstack/react-query';
+import { TRPCClientError } from '@trpc/client';
+import { createStore, Provider } from 'jotai';
+import type * as JotaiModule from 'jotai';
 import type { EnvironmentSummary } from '@kilocode/cloud-agent-profile';
+import type { StackedWorkspaceSource } from './stacked-workspace-preparation';
+import { stackedWorkspaceTargetAtom } from './store/stacked-workspace-atoms';
 
 import type { NewSessionPanel as NewSessionPanelComponent } from './NewSessionPanel';
 
@@ -10,6 +17,18 @@ import type { NewSessionPanel as NewSessionPanelComponent } from './NewSessionPa
 
 const mockRouterPush = jest.fn();
 const mockQueryOptions = jest.fn<(options: unknown) => void>();
+type MockModelPreferences = {
+  lastSelected: { model: string; variant?: string } | null | undefined;
+  isLoading: boolean;
+  setLastSelected: jest.Mock;
+};
+let mockModelPreferences: MockModelPreferences = {
+  lastSelected: null,
+  isLoading: false,
+  setLastSelected: jest.fn(),
+};
+let mockModelComboboxValue: string | undefined;
+const mockStorage = new Map<string, string>();
 const mockQueryClient = {
   setQueryData: jest.fn(),
   invalidateQueries: jest.fn(),
@@ -18,7 +37,14 @@ const mockQueryClient = {
 };
 const mockCreateLocalSession = jest.fn((_draft: unknown) => 'local-session-1');
 const mockReleaseMutate = jest.fn(async (_input: unknown) => undefined);
+let mockEligibility: { isEligible: boolean; accessLevel: 'full' | 'limited'; balance: number } = {
+  isEligible: true,
+  accessLevel: 'full',
+  balance: 0,
+};
+let mockProfile: unknown;
 let mockEnvironmentListFailed = true;
+let mockGetStackedWorkspaceSource: (() => Promise<StackedWorkspaceSource>) | undefined;
 let mockUploadUrlRequest:
   | { messageUuid: string; attachmentId: string; contentLength: number }
   | undefined;
@@ -78,7 +104,7 @@ function mockQueryResult(options: { __testKind?: string }) {
     refetch: jest.fn(async () => ({ data: undefined })),
   };
   if (kind.endsWith('checkEligibility')) {
-    return { ...base, data: { isEligible: true, accessLevel: 'full', balance: 0 } };
+    return { ...base, data: mockEligibility };
   }
   if (kind.endsWith('listGitHubRepositories')) {
     return { ...base, data: { repositories: mockRepositories, integrationInstalled: true } };
@@ -95,7 +121,7 @@ function mockQueryResult(options: { __testKind?: string }) {
   if (kind.endsWith('recentRepositories')) {
     return { ...base, data: { repositories: [] } };
   }
-  if (kind === 'cloudAgentNext.getSandboxSelectionOptions') {
+  if (kind.endsWith('cloudAgentNext.getSandboxSelectionOptions')) {
     return {
       ...base,
       data: {
@@ -111,7 +137,7 @@ function mockQueryResult(options: { __testKind?: string }) {
   if (kind === 'computeBilling.rates') {
     return { ...base, data: [{ instance: 'standard-3', hourlyUsd: 0.18, available: true }] };
   }
-  if (kind === 'computeBilling.personalBillingMode') {
+  if (kind === 'computeBilling.containerPolicy') {
     return mockBillingMode
       ? { ...base, data: { billingMode: mockBillingMode } }
       : { ...base, isError: true };
@@ -137,15 +163,26 @@ function mockMutationResult(options: { __testKind?: string }) {
   return { mutateAsync: jest.fn(async () => undefined), isPending: false };
 }
 
-jest.mock('@tanstack/react-query', () => ({
-  useQuery: (options: { __testKind?: string }) => mockQueryResult(options),
-  useMutation: (options: { __testKind?: string }) => mockMutationResult(options),
-  useQueryClient: () => mockQueryClient,
-}));
+jest.mock('@tanstack/react-query', () => {
+  const actual = jest.requireActual<typeof ReactQueryModule>('@tanstack/react-query');
+  return {
+    ...actual,
+    useQuery: (options: UseQueryOptions & { __testKind?: string }) =>
+      mockGetStackedWorkspaceSource && options.queryKey[0] === 'stacked-workspace-source'
+        ? actual.useQuery(options)
+        : mockQueryResult(options),
+    useMutation: (options: { __testKind?: string }) => mockMutationResult(options),
+    useQueryClient: () => mockQueryClient,
+  };
+});
 
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => mockCreateTrpc(),
-  useRawTRPCClient: () => ({}),
+  useRawTRPCClient: () => ({
+    organizations: {
+      cloudAgentNext: { getStackedWorkspaceSource: { query: mockGetStackedWorkspaceSource } },
+    },
+  }),
 }));
 
 jest.mock('next/navigation', () => ({
@@ -155,13 +192,12 @@ jest.mock('next/navigation', () => ({
 }));
 
 jest.mock('jotai', () => ({
-  atom: () => ({}),
-  useAtom: () => [null, jest.fn()],
+  ...jest.requireActual<typeof JotaiModule>('jotai'),
   useSetAtom: () => jest.fn(),
 }));
 
 jest.mock('@/components/cloud-agent/store/session-form-atoms', () => ({
-  selectedProfileIdAtom: {},
+  selectedProfileIdAtom: jest.requireActual<typeof JotaiModule>('jotai').atom(null),
   resetSessionFormAtom: {},
 }));
 
@@ -181,7 +217,7 @@ jest.mock('./local-sessions/LocalSessionsProvider', () => ({
 jest.mock('@/hooks/useCloudAgentProfiles', () => ({
   useProfiles: () => ({ data: [] }),
   useCombinedProfiles: () => ({ data: undefined }),
-  useProfile: () => ({ data: undefined }),
+  useProfile: () => ({ data: mockProfile }),
   useRepoBindings: () => ({ data: [] }),
 }));
 
@@ -193,25 +229,59 @@ jest.mock('@/app/api/organizations/hooks', () => ({
   useOrganizationDefaults: () => ({ data: undefined }),
 }));
 
+const mockDefaultModelCatalog = {
+  data: [
+    {
+      id: 'model-1',
+      name: 'Model One',
+      isFree: true,
+      mayTrainOnYourPrompts: false,
+      hasUserByokAvailable: false,
+      opencode: { variants: {} },
+    },
+    {
+      id: 'model-2',
+      name: 'Model Two',
+      isFree: false,
+      mayTrainOnYourPrompts: false,
+      hasUserByokAvailable: false,
+      opencode: { variants: {} },
+    },
+    {
+      id: 'model-3',
+      name: 'Model Three',
+      isFree: true,
+      mayTrainOnYourPrompts: false,
+      hasUserByokAvailable: false,
+      opencode: { variants: {} },
+    },
+  ],
+};
+let mockModelCatalog: { data: unknown[] } | undefined = mockDefaultModelCatalog;
+let mockModelCatalogError: Error | null = null;
+
 jest.mock('@/lib/hooks/use-openrouter-models', () => ({
   useModelSelectorList: () => ({
-    data: {
-      data: [
-        {
-          id: 'model-1',
-          name: 'Model One',
-          isFree: true,
-          mayTrainOnYourPrompts: false,
-          hasUserByokAvailable: false,
-          opencode: { variants: {} },
-        },
-      ],
-    },
+    data: mockModelCatalog,
+    isLoading: false,
+    error: mockModelCatalogError,
   }),
 }));
 
 jest.mock('@/lib/hooks/use-model-preferences', () => ({
-  useModelPreferences: () => ({ lastSelected: undefined, setLastSelected: jest.fn() }),
+  useModelPreferences: () => mockModelPreferences,
+}));
+
+jest.mock('@/lib/localStorage', () => ({
+  safeLocalStorage: {
+    getItem: (key: string) => mockStorage.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      mockStorage.set(key, value);
+    },
+    removeItem: (key: string) => {
+      mockStorage.delete(key);
+    },
+  },
 }));
 
 jest.mock(
@@ -228,9 +298,31 @@ jest.mock('@kilocode/cloud-agent-sdk/message-id', () => ({
 
 jest.mock('@/components/SetPageTitle', () => ({ SetPageTitle: () => null }));
 jest.mock('./CloudAgentModeCombobox', () => ({
-  CloudAgentModeCombobox: () => null,
+  CloudAgentModeCombobox: ({
+    onValueChange,
+    customOptions,
+  }: {
+    onValueChange: (value: string) => void;
+    customOptions?: { value: string; label: string }[];
+  }) =>
+    createElement(
+      'div',
+      null,
+      (customOptions ?? []).map(option =>
+        createElement(
+          'button',
+          { key: option.value, onClick: () => onValueChange(option.value) },
+          option.label
+        )
+      )
+    ),
 }));
-jest.mock('@/components/shared/ModelCombobox', () => ({ ModelCombobox: () => null }));
+jest.mock('@/components/shared/ModelCombobox', () => ({
+  ModelCombobox: ({ value }: { value?: string }) => {
+    mockModelComboboxValue = value;
+    return null;
+  },
+}));
 jest.mock('@/components/shared/VariantCombobox', () => ({ VariantCombobox: () => null }));
 jest.mock('@/components/shared/InsufficientBalanceBanner', () => ({
   InsufficientBalanceBanner: () => null,
@@ -284,6 +376,27 @@ type LinkedomParseHtml = (html: string) => {
     HTMLElement: typeof HTMLElement;
   };
 };
+
+function installMockWindowStorage() {
+  const storage = {
+    getItem: (key: string) => mockStorage.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      mockStorage.set(key, value);
+    },
+    removeItem: (key: string) => {
+      mockStorage.delete(key);
+    },
+    clear: () => mockStorage.clear(),
+    key: (index: number) => Array.from(mockStorage.keys())[index] ?? null,
+    get length() {
+      return mockStorage.size;
+    },
+  };
+  Object.defineProperty(globalThis.window, 'localStorage', {
+    configurable: true,
+    value: storage,
+  });
+}
 
 function installLinkedomDom(): { cleanup: () => void; container: HTMLElement } {
   const requireFromHere = createRequire(__filename);
@@ -569,6 +682,130 @@ describe.each(scenarios)('$label NewSessionPanel context layout', scenario => {
   });
 });
 
+describe('NewSessionPanel stacked workspace preflight', () => {
+  it('blocks button and keyboard submission after a denied refresh and keeps the target removable', async () => {
+    jest.clearAllMocks();
+    mockRepositories = [mockRepository];
+    mockEnvironments = [];
+    mockEnvironmentListFailed = false;
+    const target = {
+      worktreeId: 'worktree_11111111-1111-4111-8111-111111111111',
+      branch: 'feat/parent',
+      repository: mockRepository.fullName,
+      prNumber: null,
+      organizationId: 'org-123',
+    };
+    const source: StackedWorkspaceSource = {
+      worktreeId: target.worktreeId,
+      repository: target.repository,
+      gitUrl: `https://github.com/${target.repository}`,
+      platform: 'github',
+      branch: target.branch,
+      prNumber: target.prNumber,
+      basePushed: true,
+      githubIntegrationId: mockRepository.platformIntegrationId,
+      providerInput: { githubRepo: target.repository },
+    };
+    const message =
+      'The GitHub organization IP allow list blocks Kilo from reading this branch. Ask a GitHub organization administrator to review the allow list.';
+    const denial = TRPCClientError.from({
+      error: {
+        code: -32003,
+        message,
+        data: { code: 'FORBIDDEN', httpStatus: 403, upstreamCode: 'github_ip_allow_list' },
+      },
+    });
+    const lookup = jest.fn<() => Promise<StackedWorkspaceSource>>().mockResolvedValueOnce(source);
+    mockGetStackedWorkspaceSource = lookup;
+
+    const store = createStore();
+    store.set(stackedWorkspaceTargetAtom, target);
+    const queryClient = new QueryClient();
+    const queryKey = ['stacked-workspace-source', target.organizationId, target.worktreeId];
+    const dom = installLinkedomDom();
+    const root = createRoot(dom.container);
+
+    try {
+      act(() => {
+        root.render(
+          createElement(
+            Provider,
+            { store },
+            createElement(
+              QueryClientProvider,
+              { client: queryClient },
+              createElement(NewSessionPanel, { organizationId: target.organizationId })
+            )
+          )
+        );
+      });
+      await waitForStartButton(dom.container);
+      expect(queryClient.getQueryState(queryKey)).toMatchObject({
+        status: 'success',
+        data: source,
+      });
+
+      lookup.mockRejectedValueOnce(denial);
+      await act(async () => {
+        await queryClient.refetchQueries({ queryKey });
+        await new Promise(resolve => setTimeout(resolve, 0));
+      });
+
+      expect(queryClient.getQueryState(queryKey)).toMatchObject({
+        status: 'error',
+        data: source,
+        error: denial,
+      });
+      expect(
+        Array.from(dom.container.querySelectorAll('[role="status"]'), node => node.textContent)
+      ).toContain(message);
+      const startButton = dom.container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Start session"]'
+      );
+      const textarea = dom.container.querySelector('textarea');
+      if (!startButton || !textarea) throw new Error('Session submission controls missing');
+      expect(startButton.hasAttribute('disabled')).toBe(true);
+
+      act(() => startButton.click());
+      expect(mockCreateLocalSession).not.toHaveBeenCalled();
+      expect(store.get(stackedWorkspaceTargetAtom)).toEqual(target);
+
+      const shortcut = Object.assign(new Event('keydown', { bubbles: true, cancelable: true }), {
+        key: 'Enter',
+        ctrlKey: true,
+      });
+      // React uses its legacy input-event path when the test DOM is installed after import.
+      Object.assign(textarea, { attachEvent: jest.fn(), detachEvent: jest.fn() });
+      act(() => {
+        textarea.dispatchEvent(new Event('focusin', { bubbles: true }));
+        try {
+          textarea.dispatchEvent(shortcut);
+        } finally {
+          textarea.dispatchEvent(new Event('focusout', { bubbles: true }));
+        }
+      });
+      expect(shortcut.defaultPrevented).toBe(true);
+      expect(mockCreateLocalSession).not.toHaveBeenCalled();
+      expect(mockRouterPush).not.toHaveBeenCalled();
+      expect(store.get(stackedWorkspaceTargetAtom)).toEqual(target);
+
+      const removeButton = dom.container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Remove stacked workspace"]'
+      );
+      if (!removeButton) throw new Error('Stack target removal control missing');
+      act(() => removeButton.click());
+      expect(store.get(stackedWorkspaceTargetAtom)).toBeNull();
+      expect(dom.container.textContent).not.toContain(message);
+      await waitForStartButton(dom.container);
+    } finally {
+      act(() => root.unmount());
+      queryClient.clear();
+      dom.cleanup();
+      mockGetStackedWorkspaceSource = undefined;
+    }
+  });
+});
+
 describe('NewSessionPanel compute price', () => {
   async function renderContext(organizationId?: string) {
     jest.clearAllMocks();
@@ -613,16 +850,14 @@ describe('NewSessionPanel compute price', () => {
     }
   });
 
-  it('shows no price and runs no pricing queries for organizations', async () => {
-    mockBillingMode = 'shadow';
+  it('shows the organization price from organization selection', async () => {
+    mockBillingMode = 'paid';
     const { context, cleanup } = await renderContext('org-123');
     try {
-      expect(context?.textContent).not.toContain('Compute');
-      expect(mockQueryOptions).not.toHaveBeenCalledWith(
+      expect(context?.textContent).toContain('Compute price');
+      expect(mockQueryOptions).toHaveBeenCalledWith(
         expect.objectContaining({
-          __testKind: expect.stringMatching(
-            /getSandboxSelectionOptions$|^computeBilling\.(rates|personalBillingMode)$/
-          ),
+          __testKind: 'organizations.cloudAgentNext.getSandboxSelectionOptions',
         })
       );
     } finally {
@@ -722,4 +957,325 @@ describe.each([
       expect(mockRouterPush).toHaveBeenCalledTimes(1);
     });
   }
+});
+
+describe('NewSessionPanel submitted model gating', () => {
+  const agentCases = [
+    {
+      label: 'requires more credits for the pinned model',
+      model: 'model-2',
+      blocked: true,
+    },
+    {
+      // The default seeding picks model-1, the first free entry, so pinning a
+      // different free model shows that the agent's model decides the gate.
+      label: 'accepts the pinned model within the composer rules',
+      model: 'model-3',
+      blocked: false,
+    },
+  ] as const;
+
+  it.each(agentCases)('$label', async ({ model, blocked }) => {
+    jest.clearAllMocks();
+    mockEligibility = { isEligible: false, accessLevel: 'limited', balance: 0 };
+    mockProfile = {
+      agents: [
+        {
+          slug: 'pinned-agent',
+          name: 'Pinned Agent',
+          config: { description: 'test agent', mode: 'primary', model },
+        },
+      ],
+    };
+    mockEnvironmentListFailed = false;
+    mockRepositories = [mockRepository];
+    mockEnvironments = [];
+    const dom = installLinkedomDom();
+    const root = createRoot(dom.container);
+    let mounted = true;
+
+    try {
+      act(() => {
+        root.render(createElement(NewSessionPanel));
+      });
+      await waitForStartButton(dom.container);
+
+      const agentButton = Array.from(dom.container.querySelectorAll('button')).find(
+        button => button.textContent === 'Pinned Agent'
+      );
+      if (!agentButton) throw new Error('Pinned agent button missing');
+      act(() => {
+        agentButton.click();
+      });
+
+      let gatingButton: HTMLButtonElement | null = null;
+      for (let attempt = 0; attempt < 80; attempt += 1) {
+        await act(async () => {
+          await new Promise(resolve => setTimeout(resolve, 0));
+        });
+        gatingButton = dom.container.querySelector<HTMLButtonElement>(
+          'button[aria-label="Start session"]'
+        );
+        if (gatingButton && gatingButton.hasAttribute('disabled') === blocked) break;
+      }
+      if (!gatingButton) throw new Error('Start session button missing after agent selection');
+      expect(gatingButton.hasAttribute('disabled')).toBe(blocked);
+      if (blocked) {
+        expect(dom.container.textContent).toContain('uses a model that needs credits');
+      } else {
+        expect(dom.container.textContent).not.toContain('uses a model that needs credits');
+      }
+
+      act(() => gatingButton.click());
+      if (blocked) {
+        expect(mockCreateLocalSession).not.toHaveBeenCalled();
+        expect(mockRouterPush).not.toHaveBeenCalled();
+      } else {
+        expect(mockCreateLocalSession).toHaveBeenCalledTimes(1);
+        expect(mockRouterPush).toHaveBeenCalledTimes(1);
+        expect(mockRouterPush).toHaveBeenCalledWith('/cloud/chat?sessionId=local-session-1');
+      }
+
+      act(() => root.unmount());
+      mounted = false;
+    } finally {
+      if (mounted) act(() => root.unmount());
+      dom.cleanup();
+      mockEligibility = { isEligible: true, accessLevel: 'full', balance: 0 };
+      mockProfile = undefined;
+    }
+  });
+
+  const pinnedAgentProfile = {
+    agents: [
+      {
+        slug: 'pinned-agent',
+        name: 'Pinned Agent',
+        config: { description: 'test agent', mode: 'primary', model: 'model-3' },
+      },
+    ],
+  };
+
+  function renderLimitedPanel({ withAgent = true }: { withAgent?: boolean } = {}) {
+    mockEligibility = { isEligible: false, accessLevel: 'limited', balance: 0 };
+    mockProfile = withAgent ? pinnedAgentProfile : undefined;
+    mockEnvironmentListFailed = false;
+    mockRepositories = [mockRepository];
+    mockEnvironments = [];
+    const dom = installLinkedomDom();
+    const root = createRoot(dom.container);
+    act(() => {
+      root.render(createElement(NewSessionPanel));
+    });
+    return { dom, root };
+  }
+
+  async function settle() {
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+  }
+
+  async function selectPinnedAgent(container: HTMLElement) {
+    const agentButton = Array.from(container.querySelectorAll('button')).find(
+      button => button.textContent === 'Pinned Agent'
+    );
+    if (!agentButton) throw new Error('Pinned agent button missing');
+    act(() => {
+      agentButton.click();
+    });
+    await settle();
+  }
+
+  afterEach(() => {
+    mockModelCatalog = mockDefaultModelCatalog;
+    mockModelCatalogError = null;
+  });
+
+  it('shows a credit note only once the model catalog has loaded', async () => {
+    jest.clearAllMocks();
+    mockModelCatalog = undefined;
+    const { dom, root } = renderLimitedPanel();
+
+    try {
+      await settle();
+      expect(dom.container.textContent).not.toContain('needs credits');
+      expect(
+        dom.container
+          .querySelector<HTMLButtonElement>('button[aria-label="Start session"]')
+          ?.hasAttribute('disabled')
+      ).toBe(true);
+
+      await selectPinnedAgent(dom.container);
+      expect(dom.container.textContent).not.toContain('needs credits');
+      expect(dom.container.textContent).not.toContain('model list did not load');
+      expect(
+        dom.container
+          .querySelector<HTMLButtonElement>('button[aria-label="Start session"]')
+          ?.hasAttribute('disabled')
+      ).toBe(true);
+
+      // Once the catalog arrives, the free pin keeps start available with no note.
+      mockModelCatalog = mockDefaultModelCatalog;
+      act(() => {
+        root.render(createElement(NewSessionPanel));
+      });
+      await waitForStartButton(dom.container);
+      expect(dom.container.textContent).not.toContain('needs credits');
+      expect(dom.container.textContent).not.toContain('model list did not load');
+      expect(
+        dom.container
+          .querySelector<HTMLButtonElement>('button[aria-label="Start session"]')
+          ?.hasAttribute('disabled')
+      ).toBe(false);
+    } finally {
+      act(() => root.unmount());
+      dom.cleanup();
+      mockEligibility = { isEligible: true, accessLevel: 'full', balance: 0 };
+      mockProfile = undefined;
+    }
+  });
+
+  it('explains that the model list did not load', async () => {
+    jest.clearAllMocks();
+    mockModelCatalog = undefined;
+    mockModelCatalogError = new Error('catalog');
+    const { dom, root } = renderLimitedPanel({ withAgent: false });
+
+    try {
+      await settle();
+      expect(dom.container.textContent).toContain('model list did not load');
+      expect(dom.container.textContent).not.toContain('needs credits');
+      expect(
+        dom.container
+          .querySelector<HTMLButtonElement>('button[aria-label="Start session"]')
+          ?.hasAttribute('disabled')
+      ).toBe(true);
+
+      mockProfile = pinnedAgentProfile;
+      act(() => {
+        root.render(createElement(NewSessionPanel));
+      });
+      await selectPinnedAgent(dom.container);
+      expect(dom.container.textContent).toContain('model list did not load');
+      expect(dom.container.textContent).not.toContain('needs credits');
+      expect(
+        dom.container
+          .querySelector<HTMLButtonElement>('button[aria-label="Start session"]')
+          ?.hasAttribute('disabled')
+      ).toBe(true);
+    } finally {
+      act(() => root.unmount());
+      dom.cleanup();
+      mockEligibility = { isEligible: true, accessLevel: 'full', balance: 0 };
+      mockProfile = undefined;
+    }
+  });
+});
+
+describe('NewSessionPanel model preferences', () => {
+  const staleModelKey = 'cloud-agent:last-used-model:personal';
+  const staleVariantsKey = 'cloud-agent:last-used-variants:personal';
+
+  function reset() {
+    jest.clearAllMocks();
+    mockEligibility = { isEligible: true, accessLevel: 'full', balance: 0 };
+    mockProfile = undefined;
+    mockBillingMode = undefined;
+    mockRepositories = [mockRepository];
+    mockEnvironments = [];
+    mockEnvironmentListFailed = false;
+    mockModelCatalog = mockDefaultModelCatalog;
+    mockModelCatalogError = null;
+    mockModelPreferences = {
+      lastSelected: null,
+      isLoading: false,
+      setLastSelected: jest.fn(),
+    };
+    mockModelComboboxValue = undefined;
+    mockStorage.clear();
+  }
+
+  async function settle() {
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+  }
+
+  afterEach(() => {
+    mockModelCatalog = mockDefaultModelCatalog;
+    mockModelPreferences = {
+      lastSelected: null,
+      isLoading: false,
+      setLastSelected: jest.fn(),
+    };
+    mockStorage.clear();
+  });
+
+  it('ignores stale localStorage model preferences when the server has none', async () => {
+    reset();
+    mockModelCatalog = {
+      data: mockDefaultModelCatalog.data.map(model =>
+        model.id === 'model-1'
+          ? { ...model, opencode: { variants: { medium: {}, high: {} } } }
+          : model
+      ),
+    };
+    mockStorage.set(staleModelKey, 'model-2');
+    mockStorage.set(staleVariantsKey, JSON.stringify({ 'model-1': 'high' }));
+    const dom = installLinkedomDom();
+    installMockWindowStorage();
+    const root = createRoot(dom.container);
+
+    try {
+      act(() => root.render(createElement(NewSessionPanel)));
+      const startButton = await waitForStartButton(dom.container);
+      expect(mockModelComboboxValue).toBe('model-1');
+
+      act(() => startButton.click());
+      const draft = mockCreateLocalSession.mock.calls[0]?.[0] as {
+        request: { input: { model?: string; variant?: string } };
+      };
+      expect(draft.request.input.model).toBe('model-1');
+      expect(draft.request.input.variant).toBe('medium');
+      expect(mockModelPreferences.setLastSelected).toHaveBeenCalledWith({
+        model: 'model-1',
+        variant: 'medium',
+      });
+    } finally {
+      act(() => root.unmount());
+      dom.cleanup();
+    }
+  });
+
+  it('waits for server model preferences before seeding a fallback model', async () => {
+    reset();
+    const setLastSelected = jest.fn();
+    mockModelPreferences = {
+      lastSelected: null,
+      isLoading: true,
+      setLastSelected,
+    };
+    const dom = installLinkedomDom();
+    installMockWindowStorage();
+    const root = createRoot(dom.container);
+
+    try {
+      act(() => root.render(createElement(NewSessionPanel)));
+      await settle();
+      expect(mockModelComboboxValue).toBe('');
+
+      mockModelPreferences = {
+        lastSelected: { model: 'model-3' },
+        isLoading: false,
+        setLastSelected,
+      };
+      act(() => root.render(createElement(NewSessionPanel)));
+      await settle();
+      expect(mockModelComboboxValue).toBe('model-3');
+    } finally {
+      act(() => root.unmount());
+      dom.cleanup();
+    }
+  });
 });

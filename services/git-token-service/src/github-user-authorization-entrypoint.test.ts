@@ -1,17 +1,36 @@
+import { testSts } from './sts-test-fixture';
+import { RPC_TEST_PROPS, RPC_TEST_STS_ENV, withCloudAgentRpcTokens } from './rpc-test-auth';
+import { GitHubIdentityConflictError } from '@kilocode/db/github-identity';
 import {
   BITBUCKET_REPOSITORY_LIST_AUDIENCE,
   GITHUB_USER_ACCESS_TOKEN_AUDIENCE,
   signKiloToken,
 } from '@kilocode/worker-utils';
 import { signModernKiloToken } from '@kilocode/worker-utils/kilo-token-policy';
+import { GITHUB_INSTALLATION_LOGIN_REPAIR_COOLDOWN_SECONDS } from '@kilocode/worker-utils/github-authorization';
 import {
   GITHUB_USER_AUTHORIZATION_DISCONNECT_AUDIENCE,
   KILO_API_AUDIENCE,
   KILO_GATEWAY_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
-import { createHmac } from 'node:crypto';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createHmac, generateKeyPairSync } from 'node:crypto';
+import { STS_GIT_TOKEN_SERVICE_ROUTES } from '@kilocode/sts-contracts';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as GitHubEgressModule from './github-egress.js';
 import type * as GitHubTokenServiceModule from './github-token-service.js';
+import type * as InstallationLookupModule from './installation-lookup-service.js';
+
+vi.mock('./github-egress.js', async importOriginal => {
+  const actual = await importOriginal<typeof GitHubEgressModule>();
+  const directRoutes = { forInstallation: async () => null };
+  return {
+    ...actual,
+    createGitHubEgressRoutes: ((env, ctx, options) => {
+      if (options === undefined && env.HYPERDRIVE === undefined) return directRoutes;
+      return actual.createGitHubEgressRoutes(env, ctx, options);
+    }) satisfies typeof actual.createGitHubEgressRoutes,
+  };
+});
 
 const serviceMocks = vi.hoisted(() => ({
   findManagedInstallationForRepo: vi.fn(),
@@ -19,7 +38,6 @@ const serviceMocks = vi.hoisted(() => ({
   updateAccountLogin: vi.fn(),
   getTokenForRepo: vi.fn(),
   getRepositoryOnlyToken: vi.fn(),
-  refreshInstallationAccountLoginIfDue: vi.fn(),
   selectUserAuthorization: vi.fn(),
   disconnectUserAuthorization: vi.fn(),
   getUserAccessToken: vi.fn(),
@@ -35,16 +53,19 @@ vi.mock('cloudflare:workers', () => ({
   },
 }));
 
-vi.mock('./github-token-service.js', async importOriginal => ({
-  ...(await importOriginal<typeof GitHubTokenServiceModule>()),
-  GitHubTokenService: class GitHubTokenService {
-    getTokenForRepo = serviceMocks.getTokenForRepo;
-    getRepositoryOnlyToken = serviceMocks.getRepositoryOnlyToken;
-    refreshInstallationAccountLoginIfDue = serviceMocks.refreshInstallationAccountLoginIfDue;
-  },
-}));
+vi.mock('./github-token-service.js', async importOriginal => {
+  const actual = await importOriginal<typeof GitHubTokenServiceModule>();
+  return {
+    ...actual,
+    GitHubTokenService: class extends actual.GitHubTokenService {
+      getTokenForRepo = serviceMocks.getTokenForRepo;
+      getRepositoryOnlyToken = serviceMocks.getRepositoryOnlyToken;
+    },
+  };
+});
 
-vi.mock('./installation-lookup-service.js', () => ({
+vi.mock('./installation-lookup-service.js', async importOriginal => ({
+  ...(await importOriginal<typeof InstallationLookupModule>()),
   InstallationLookupService: class InstallationLookupService {
     findManagedInstallationForRepo = serviceMocks.findManagedInstallationForRepo;
     findRefreshCandidates = serviceMocks.findRefreshCandidates;
@@ -64,24 +85,72 @@ vi.mock('./gitlab-lookup-service.js', () => ({
   GitLabLookupService: class GitLabLookupService {},
 }));
 
+vi.mock('./github-task-resources.js', () => ({
+  GitHubTaskResources: class GitHubTaskResources {
+    async issue(_owner: string, _repo: string) {
+      return {
+        revision: 1,
+        scopeId: 'scope-1',
+        repository: { id: 101, nodeId: 'R_1', owner: 'acme', name: 'repo' },
+        taskRef: 'refs/heads/task',
+      };
+    }
+  },
+  GitHubTaskResourceError: class GitHubTaskResourceError extends Error {},
+}));
+
 const disconnectExpected = { authorizationId: null, credentialVersion: null };
 
 import handler, { GitTokenRPCEntrypoint } from './index.js';
 import { GitHubSessionCapabilityCodec } from './github-session-capability.js';
-import { GitHubRepositoryPermissionsUnavailableError } from './github-token-service.js';
+import {
+  GitHubRepositoryPermissionsUnavailableError,
+  GitHubTokenService,
+} from './github-token-service.js';
 
-function createService(): GitTokenRPCEntrypoint {
-  return new GitTokenRPCEntrypoint(
-    {} as ExecutionContext,
-    {
-      GITHUB_APP_SLUG: 'kiloconnect',
-      GITHUB_APP_BOT_USER_ID: '240665456',
-    } as CloudflareEnv
+const rpcContext = { props: RPC_TEST_PROPS } as unknown as ExecutionContext;
+
+function rpcEntrypoint(ctx: ExecutionContext, env: CloudflareEnv): GitTokenRPCEntrypoint {
+  return withCloudAgentRpcTokens(
+    new GitTokenRPCEntrypoint(ctx, { ...RPC_TEST_STS_ENV, ...env } as CloudflareEnv)
   );
 }
 
+function createService(): GitTokenRPCEntrypoint {
+  return rpcEntrypoint(rpcContext, {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+    GITHUB_APP_CLIENT_ID: 'synthetic-client',
+    STS: testSts({ GITHUB_APP_CLIENT_SECRET: 'synthetic-secret' }),
+    GITHUB_APP_SLUG: 'kiloconnect',
+    GITHUB_APP_BOT_USER_ID: '240665456',
+  } as CloudflareEnv);
+}
+
 describe('GitTokenRPCEntrypoint.getCloudAgentAuthForRepo', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
   beforeEach(() => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string) => {
+        const path = new URL(input).pathname;
+        if (path === '/repos/acme/repo')
+          return Response.json({
+            id: 101,
+            node_id: 'R_repo',
+            name: 'repo',
+            owner: { login: 'acme' },
+          });
+        if (path.endsWith('/token/scoped'))
+          return Response.json({
+            token: 'scoped-user-token',
+            installation: { repository_selection: 'selected' },
+          });
+        throw new Error('Unexpected synthetic request');
+      })
+    );
     vi.clearAllMocks();
     serviceMocks.findManagedInstallationForRepo.mockResolvedValue({
       success: true,
@@ -110,7 +179,7 @@ describe('GitTokenRPCEntrypoint.getCloudAgentAuthForRepo', () => {
     expect(serviceMocks.selectUserAuthorization).not.toHaveBeenCalled();
     expect(result).toMatchObject({
       success: true,
-      githubToken: 'installation-token',
+      githubToken: 'repository-only-token',
       source: 'installation',
       gitAuthor: {
         name: 'kiloconnect[bot]',
@@ -119,16 +188,15 @@ describe('GitTokenRPCEntrypoint.getCloudAgentAuthForRepo', () => {
     });
   });
 
-  it('pins repository-only installation authority at issuance and every redemption despite available user authorization', async () => {
+  it('preserves repository-only legacy authority while denying user attachment escalation', async () => {
     const key = Buffer.alloc(32, 7).toString('base64');
-    const service = new GitTokenRPCEntrypoint(
-      {} as ExecutionContext,
-      {
-        GITHUB_APP_SLUG: 'kiloconnect',
-        GITHUB_APP_BOT_USER_ID: '240665456',
-        SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: key,
-      } as unknown as CloudflareEnv
-    );
+    const service = rpcEntrypoint(rpcContext, {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      GITHUB_APP_SLUG: 'kiloconnect',
+      GITHUB_APP_BOT_USER_ID: '240665456',
+      GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS: 'user_1',
+      STS: testSts({ SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: key }),
+    } as unknown as CloudflareEnv);
     const issued = await service.issueGitHubSessionCapability({
       githubRepo: 'acme/repo',
       userId: 'user_1',
@@ -141,76 +209,174 @@ describe('GitTokenRPCEntrypoint.getCloudAgentAuthForRepo', () => {
       version: 2,
       source: 'installation',
       permissionScope: 'repository',
-      owner: 'acme',
-      repo: 'repo',
-      outboundContainerId: 'allocation-1',
     });
-    for (const [requestMethod, requestUrl] of [
-      ['POST', 'https://api.github.com/graphql'],
-      ['PATCH', 'https://api.github.com/repos/acme/repo/issues/1'],
-    ]) {
-      expect(
-        await service.redeemGitHubSessionCapability({
-          capability: issued.capability,
-          outboundContainerId: 'allocation-1',
-          requestMethod,
-          requestUrl,
-        })
-      ).toMatchObject({
-        success: true,
-        source: 'installation',
-        authorization: 'Bearer repository-only-token',
-      });
-    }
+    serviceMocks.getRepositoryOnlyToken.mockClear();
     for (const requestUrl of [
-      'https://api.github.com/orgs/acme/members/octocat',
-      'https://api.github.com/repos/foreign/private',
+      'https://api.github.com/graphql',
+      'https://api.github.com/repos/acme/repo/issues',
+      'https://uploads.github.com/user-attachments/assets?repository_id=101',
     ]) {
       expect(
         await service.redeemGitHubSessionCapability({
           capability: issued.capability,
           outboundContainerId: 'allocation-1',
-          requestMethod: 'GET',
+          requestMethod: 'POST',
           requestUrl,
+          ...(requestUrl.endsWith('/graphql')
+            ? {
+                requestContentType: 'application/json',
+                requestBody: new TextEncoder().encode(
+                  JSON.stringify({
+                    query: 'query { repository(owner: "acme", name: "repo") { id } }',
+                  })
+                ),
+              }
+            : {}),
         })
-      ).toEqual({ success: false, reason: 'repository_mismatch' });
+      ).toMatchObject(
+        requestUrl.includes('uploads.github.com')
+          ? { success: false, reason: 'invalid_upstream_request' }
+          : { success: true, source: 'installation', authorization: 'Bearer repository-only-token' }
+      );
     }
-    expect(
-      await service.redeemGitHubSessionCapability({
-        capability: issued.capability,
-        outboundContainerId: 'allocation-1',
-        requestMethod: 'POST',
-        requestUrl:
-          'https://uploads.github.com/user-attachments/assets?name=screenshot.png&repository_id=1145038391',
-      })
-    ).toEqual({ success: false, reason: 'invalid_upstream_request' });
-    expect(serviceMocks.getRepositoryOnlyToken).toHaveBeenCalledTimes(3);
-    expect(serviceMocks.getRepositoryOnlyToken).toHaveBeenCalledWith('123', 'repo', 'standard', {
-      contents: 'write',
-      pull_requests: 'write',
-    });
+    expect(serviceMocks.getRepositoryOnlyToken).toHaveBeenCalledTimes(2);
     expect(serviceMocks.getTokenForRepo).not.toHaveBeenCalled();
     expect(serviceMocks.selectUserAuthorization).not.toHaveBeenCalled();
-    expect(
-      await service.redeemGitHubSessionCapability({
-        capability: issued.capability,
-        outboundContainerId: 'allocation-2',
-        requestMethod: 'GET',
-        requestUrl: 'https://api.github.com/repos/acme/repo',
-      })
-    ).toEqual({ success: false, reason: 'container_mismatch' });
-    expect(serviceMocks.getRepositoryOnlyToken).toHaveBeenCalledTimes(3);
   });
 
-  it('preserves recoverable permission lookup failures through capability issuance and redemption', async () => {
-    const service = new GitTokenRPCEntrypoint(
-      {} as ExecutionContext,
-      {
-        GITHUB_APP_SLUG: 'kiloconnect',
-        GITHUB_APP_BOT_USER_ID: '240665456',
-        SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
-      } as unknown as CloudflareEnv
+  it('seals the personal signing tuple into a v2 capability and returns it once', async () => {
+    const key = Buffer.alloc(32, 7).toString('base64');
+    const service = rpcEntrypoint(rpcContext, {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      GITHUB_APP_SLUG: 'kiloconnect',
+      GITHUB_APP_BOT_USER_ID: '240665456',
+      GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS: 'user_1',
+      STS: testSts({ SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: key }),
+    } as unknown as CloudflareEnv);
+    serviceMocks.selectUserAuthorization.mockResolvedValueOnce({
+      selected: true,
+      token: 'user-token',
+      credentialSource: 'github_app',
+      gitAuthor: { name: 'octocat', email: '42+octocat@users.noreply.github.com' },
+      gitSigning: {
+        authorizationId: '11111111-1111-4111-8111-111111111111',
+        githubUserId: '42',
+        connectionGeneration: '22222222-2222-4222-8222-222222222222',
+        signingKeyVersion: 3,
+        publicKey: 'ssh-ed25519 AAAA',
+        email: '42+octocat@users.noreply.github.com',
+      },
+    });
+
+    const issued = await service.issueGitHubSessionCapability({
+      githubRepo: 'acme/repo',
+      userId: 'user_1',
+      outboundContainerId: 'allocation-1',
+      allowUserAuthorization: true,
+    });
+    if (!issued.success) throw new Error('Expected a personal capability');
+    expect(issued).toMatchObject({
+      source: 'user',
+    });
+    expect(issued.gitSigning).toEqual({
+      authorizationId: '11111111-1111-4111-8111-111111111111',
+      connectionGeneration: '22222222-2222-4222-8222-222222222222',
+      signingKeyVersion: 3,
+      publicKey: 'ssh-ed25519 AAAA',
+      email: '42+octocat@users.noreply.github.com',
+    });
+    expect(new GitHubSessionCapabilityCodec(key).decode(issued.capability)).toMatchObject({
+      version: 2,
+      source: 'user',
+      signing: {
+        authorizationId: '11111111-1111-4111-8111-111111111111',
+        githubUserId: '42',
+        connectionGeneration: '22222222-2222-4222-8222-222222222222',
+        signingKeyVersion: 3,
+      },
+    });
+    expect(serviceMocks.selectUserAuthorization).toHaveBeenCalledWith(
+      expect.objectContaining({ allowCommitSigning: true })
     );
+  });
+
+  it('never seals or returns signing for a task-scoped capability', async () => {
+    const key = Buffer.alloc(32, 7).toString('base64');
+    const service = rpcEntrypoint(rpcContext, {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      GITHUB_APP_SLUG: 'kiloconnect',
+      GITHUB_APP_BOT_USER_ID: '240665456',
+      GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS: 'user_1',
+      STS: testSts({ SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: key }),
+    } as unknown as CloudflareEnv);
+    serviceMocks.selectUserAuthorization.mockResolvedValueOnce({
+      selected: true,
+      token: 'user-token',
+      credentialSource: 'github_app',
+      gitAuthor: { name: 'octocat', email: '42+octocat@users.noreply.github.com' },
+      gitSigning: {
+        authorizationId: '11111111-1111-4111-8111-111111111111',
+        githubUserId: '42',
+        connectionGeneration: '22222222-2222-4222-8222-222222222222',
+        signingKeyVersion: 3,
+        publicKey: 'ssh-ed25519 AAAA',
+        email: '42+octocat@users.noreply.github.com',
+      },
+    });
+
+    const issued = await service.issueGitHubSessionCapability({
+      githubRepo: 'acme/repo',
+      userId: 'user_1',
+      outboundContainerId: 'allocation-1',
+      allowUserAuthorization: true,
+      taskScope: { scopeId: 'scope-1', taskRef: 'refs/heads/task' },
+    });
+    if (!issued.success) throw new Error('Expected a task capability');
+    expect(issued).not.toHaveProperty('gitSigning');
+    const claims = new GitHubSessionCapabilityCodec(key).decode(issued.capability);
+    expect(claims.version).toBe(3);
+    expect(claims).not.toHaveProperty('signing');
+    expect(serviceMocks.selectUserAuthorization).toHaveBeenCalledWith(
+      expect.objectContaining({ allowCommitSigning: false })
+    );
+  });
+
+  it('withholds and does not seal signing the authorization decision did not grant', async () => {
+    const key = Buffer.alloc(32, 7).toString('base64');
+    const service = rpcEntrypoint(rpcContext, {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      GITHUB_APP_SLUG: 'kiloconnect',
+      GITHUB_APP_BOT_USER_ID: '240665456',
+      STS: testSts({ SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: key }),
+    } as unknown as CloudflareEnv);
+    serviceMocks.selectUserAuthorization.mockResolvedValueOnce({
+      selected: true,
+      token: 'user-token',
+      credentialSource: 'github_app',
+      gitAuthor: { name: 'octocat', email: '42+octocat@users.noreply.github.com' },
+    });
+    const issued = await service.issueGitHubSessionCapability({
+      githubRepo: 'acme/repo',
+      userId: 'user_1',
+      outboundContainerId: 'allocation-1',
+      allowUserAuthorization: true,
+    });
+    if (!issued.success) throw new Error('Expected a personal capability');
+    expect(issued).not.toHaveProperty('gitSigning');
+    expect(new GitHubSessionCapabilityCodec(key).decode(issued.capability)).not.toHaveProperty(
+      'signing'
+    );
+  });
+
+  it('preserves recoverable permission lookup failures through native resolution and capability issuance', async () => {
+    const service = rpcEntrypoint(rpcContext, {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      GITHUB_APP_SLUG: 'kiloconnect',
+      GITHUB_APP_BOT_USER_ID: '240665456',
+      STS: testSts({
+        SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
+      }),
+    } as unknown as CloudflareEnv);
     const params = {
       githubRepo: 'acme/repo',
       userId: 'user_1',
@@ -226,25 +392,14 @@ describe('GitTokenRPCEntrypoint.getCloudAgentAuthForRepo', () => {
       reason: 'repository_permissions_unavailable',
     });
 
-    const issued = await service.issueGitHubSessionCapability(params);
-    if (!issued.success) throw new Error('Expected repository capability');
-    const redemption = {
-      capability: issued.capability,
-      outboundContainerId: 'allocation-1',
-      requestMethod: 'POST',
-      requestUrl: 'https://api.github.com/graphql',
-    };
     serviceMocks.getRepositoryOnlyToken.mockRejectedValueOnce(
       new GitHubRepositoryPermissionsUnavailableError()
     );
-    expect(await service.redeemGitHubSessionCapability(redemption)).toEqual({
+    expect(await service.getCloudAgentAuthForRepo(params)).toEqual({
       success: false,
       reason: 'repository_permissions_unavailable',
     });
-    expect(await service.redeemGitHubSessionCapability(redemption)).toMatchObject({
-      success: true,
-      authorization: 'Bearer repository-only-token',
-    });
+    expect(await service.issueGitHubSessionCapability(params)).toMatchObject({ success: true });
     expect(serviceMocks.getTokenForRepo).not.toHaveBeenCalled();
     expect(serviceMocks.selectUserAuthorization).not.toHaveBeenCalled();
   });
@@ -258,7 +413,7 @@ describe('GitTokenRPCEntrypoint.getCloudAgentAuthForRepo', () => {
     expect(serviceMocks.selectUserAuthorization).not.toHaveBeenCalled();
     expect(result).toMatchObject({
       success: true,
-      githubToken: 'installation-token',
+      githubToken: 'repository-only-token',
       source: 'installation',
     });
   });
@@ -282,6 +437,19 @@ describe('GitTokenRPCEntrypoint.getCloudAgentAuthForRepo', () => {
         email: '240665456+kiloconnect[bot]@users.noreply.github.com',
       },
     });
+  });
+
+  it('preserves the legacy connected identity without depending on the scoped-token endpoint', async () => {
+    vi.mocked(fetch).mockResolvedValue(new Response(null, { status: 403 }));
+    await expect(
+      createService().getCloudAgentAuthForRepo({
+        githubRepo: 'acme/repo',
+        userId: 'user_1',
+        allowUserAuthorization: true,
+      })
+    ).resolves.toMatchObject({ success: true, githubToken: 'user-token', source: 'user' });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(serviceMocks.getTokenForRepo).not.toHaveBeenCalled();
   });
 
   it('repairs stale login metadata before resolving fenced Cloud Agent auth', async () => {
@@ -313,7 +481,10 @@ describe('GitTokenRPCEntrypoint.getCloudAgentAuthForRepo', () => {
         },
       ],
     });
-    serviceMocks.refreshInstallationAccountLoginIfDue.mockResolvedValue('acme');
+    vi.spyOn(
+      GitHubTokenService.prototype,
+      'refreshInstallationAccountLoginIfDue'
+    ).mockResolvedValueOnce('acme');
     serviceMocks.updateAccountLogin.mockResolvedValue(true);
     vi.spyOn(console, 'log').mockImplementation(() => {});
 
@@ -330,23 +501,294 @@ describe('GitTokenRPCEntrypoint.getCloudAgentAuthForRepo', () => {
     );
   });
 
-  it.each(['credential_unreadable', 'credential_configuration_error'] as const)(
-    'uses installation identity when selection reports %s',
+  it.each([
+    'no_user_authorization',
+    'revoked',
+    'refresh_failed',
+    'insufficient_user_access',
+    'credential_unreadable',
+    'credential_configuration_error',
+  ] as const)(
+    'uses repository-scoped bot auth for initial selection when personal auth reports %s',
     async reason => {
       serviceMocks.selectUserAuthorization.mockResolvedValueOnce({ selected: false, reason });
-
       const result = await createService().getCloudAgentAuthForRepo({
         githubRepo: 'acme/repo',
         userId: 'user_1',
         allowUserAuthorization: true,
       });
-
       expect(result).toMatchObject({
         success: true,
-        githubToken: 'installation-token',
         source: 'installation',
+        githubToken: 'repository-only-token',
         fallbackReason: reason,
       });
+      expect(serviceMocks.getRepositoryOnlyToken).toHaveBeenCalledWith('123', 'repo', 'standard', {
+        contents: 'write',
+        pull_requests: 'write',
+      });
+      expect(serviceMocks.getTokenForRepo).not.toHaveBeenCalled();
+      expect(fetch).not.toHaveBeenCalled();
+    }
+  );
+
+  it('uses the lite bot without requiring personal authorization', async () => {
+    serviceMocks.findManagedInstallationForRepo.mockResolvedValueOnce({
+      success: true,
+      installationId: '123',
+      accountLogin: 'acme',
+      githubAppType: 'lite',
+      repoName: 'repo',
+    });
+    await expect(
+      createService().getCloudAgentAuthForRepo({
+        githubRepo: 'acme/repo',
+        userId: 'user_1',
+        allowUserAuthorization: true,
+      })
+    ).resolves.toMatchObject({
+      success: true,
+      source: 'installation',
+      fallbackReason: 'lite_installation',
+    });
+    expect(serviceMocks.selectUserAuthorization).not.toHaveBeenCalled();
+  });
+
+  it('keeps using authorized bot access when installation permissions do not support personal authorization', async () => {
+    serviceMocks.findManagedInstallationForRepo.mockResolvedValueOnce({
+      success: true,
+      installationId: '123',
+      accountLogin: 'acme',
+      githubAppType: 'standard',
+      repoName: 'repo',
+      permissions: { contents: 'read', pull_requests: 'read' },
+    });
+    await expect(
+      createService().getCloudAgentAuthForRepo({
+        githubRepo: 'acme/repo',
+        userId: 'user_1',
+        allowUserAuthorization: true,
+      })
+    ).resolves.toMatchObject({
+      success: true,
+      source: 'installation',
+      fallbackReason: 'insufficient_user_access',
+    });
+    expect(serviceMocks.selectUserAuthorization).not.toHaveBeenCalled();
+  });
+});
+
+describe('Git broker HTTP route boundaries', () => {
+  const origin = 'https://git-token-service.example.test';
+  const secret = 'fixture-git-token-route-signing';
+  const env = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+    WORKER_ENV: 'development',
+    STS: testSts({ NEXTAUTH_SECRET: secret }),
+  } as CloudflareEnv;
+
+  it.each(Object.keys(STS_GIT_TOKEN_SERVICE_ROUTES))('%s refuses non-POST requests', async path => {
+    const response = await handler.fetch(new Request(`${origin}${path}`), env);
+    expect(response.status).toBe(405);
+  });
+
+  it.each(Object.keys(STS_GIT_TOKEN_SERVICE_ROUTES))(
+    '%s refuses the broad service audience as user authority',
+    async path => {
+      const { token } = await signKiloToken({
+        userId: 'fixture-user',
+        secret,
+        audience: 'git-token-service',
+        expiresInSeconds: 300,
+      });
+      const response = await handler.fetch(
+        new Request(`${origin}${path}`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ userId: 'other-user', organizationId: 'other-org' }),
+        }),
+        env
+      );
+      expect(response.status).toBe(401);
+    }
+  );
+
+  it.each(['/internal/gitlab/credentials/extra', '/internal/bitbucket', '/constructor'])(
+    '%s is not an HTTP broker route',
+    async path => {
+      const response = await handler.fetch(
+        new Request(`${origin}${path}`, { method: 'POST' }),
+        env
+      );
+      expect(response.status).toBe(404);
+    }
+  );
+});
+
+describe('Cloud Agent create authorization after an installation lookup miss', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    ['transient failure', 503, { detail: 'fixture-only-provider-response' }, 'incomplete'],
+    ['unusable metadata', 200, { detail: 'fixture-only-provider-response' }, 'incomplete'],
+    ['confirmed missing installation', 404, {}, 'denied'],
+    ['confirmed lookup miss after refresh', 200, { account: { login: 'other-owner' } }, 'denied'],
+  ] as const)(
+    'preserves the outcome of %s during cooldown and can retry after expiry',
+    async (_case, status, data, outcome) => {
+      vi.clearAllMocks();
+      const github = vi.fn(async () => Response.json(data, { status }));
+      vi.stubGlobal('fetch', github);
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+      const cache = new Map<string, { value: string; expiresAt: number }>();
+      let now = 0;
+      const env = {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        GITHUB_APP_ID: '1',
+        STS: testSts({
+          GITHUB_APP_PRIVATE_KEY: privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+        }),
+        TOKEN_CACHE: {
+          get: async (key: string) => {
+            const entry = cache.get(key);
+            return entry && now < entry.expiresAt ? entry.value : null;
+          },
+          put: async (key: string, value: string, options: { expirationTtl: number }) => {
+            cache.set(key, { value, expiresAt: now + options.expirationTtl });
+          },
+        },
+      } as unknown as CloudflareEnv;
+      serviceMocks.findManagedInstallationForRepo.mockResolvedValue({
+        success: false,
+        reason: 'no_installation_found',
+      });
+      serviceMocks.findRefreshCandidates.mockResolvedValue({
+        success: true,
+        candidates: [
+          {
+            integrationId: 'integration-1',
+            installationId: '123',
+            accountLogin: 'other-owner',
+            githubAppType: 'standard',
+          },
+        ],
+      });
+      const params = {
+        githubRepo: 'example/repo',
+        userId: 'user-1',
+        accessPurpose: 'workflow',
+      } as const;
+
+      const authorize = () => rpcEntrypoint(rpcContext, env).authorizeCloudAgentGitHubRepo(params);
+      const reason =
+        outcome === 'incomplete' ? 'installation_login_repair_incomplete' : 'no_installation_found';
+      await expect(authorize()).resolves.toEqual({ success: false, reason });
+      now = GITHUB_INSTALLATION_LOGIN_REPAIR_COOLDOWN_SECONDS - 1;
+      await expect(authorize()).resolves.toEqual({ success: false, reason });
+
+      expect(github).toHaveBeenCalledOnce();
+      expect(JSON.stringify([warn.mock.calls, error.mock.calls])).not.toContain(
+        'fixture-only-provider-response'
+      );
+      if (outcome === 'incomplete') {
+        now++;
+        github.mockResolvedValueOnce(Response.json({ account: { login: 'example' } }));
+        serviceMocks.updateAccountLogin.mockResolvedValueOnce(true);
+        serviceMocks.findManagedInstallationForRepo
+          .mockResolvedValueOnce({ success: false, reason: 'no_installation_found' })
+          .mockResolvedValueOnce({ success: true });
+        vi.spyOn(console, 'log').mockImplementation(() => {});
+        await expect(authorize()).resolves.toEqual({ success: true });
+        expect(github).toHaveBeenCalledTimes(2);
+        expect(serviceMocks.updateAccountLogin).toHaveBeenCalledExactlyOnceWith(
+          'integration-1',
+          'example'
+        );
+      }
+    }
+  );
+});
+
+describe('Cloud Agent create authorization parity with capability issuance', () => {
+  const service = () =>
+    rpcEntrypoint(rpcContext, {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      GITHUB_APP_SLUG: 'example-app',
+      GITHUB_APP_BOT_USER_ID: '123',
+      STS: testSts({
+        SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
+      }),
+    } as unknown as CloudflareEnv);
+  // Session create sends these fields for an unpinned repository; the grant adds the
+  // allocation and, for interactive origins, personal authorization.
+  const createCheck = {
+    githubRepo: 'acme/repo',
+    userId: 'user_1',
+    accessPurpose: 'workflow',
+  } as const;
+  const grant = {
+    ...createCheck,
+    outboundContainerId: 'allocation-1',
+    allowUserAuthorization: true,
+  } as const;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    serviceMocks.findRefreshCandidates.mockResolvedValue({ success: true, candidates: [] });
+    serviceMocks.selectUserAuthorization.mockResolvedValue({
+      selected: true,
+      token: 'user-token',
+      gitAuthor: { name: 'Example User', email: 'user-1@example.com' },
+    });
+  });
+
+  it('accepts a repository with an installation at create and at a personally authorized grant', async () => {
+    serviceMocks.findManagedInstallationForRepo.mockResolvedValue({
+      success: true,
+      installationId: '123',
+      accountLogin: 'acme',
+      githubAppType: 'standard',
+      repoName: 'repo',
+      permissions: { contents: 'write', pull_requests: 'write' },
+    });
+    const rpc = service();
+
+    await expect(rpc.authorizeCloudAgentGitHubRepo(createCheck)).resolves.toEqual({
+      success: true,
+    });
+    await expect(rpc.issueGitHubSessionCapability(grant)).resolves.toMatchObject({
+      success: true,
+      source: 'user',
+    });
+  });
+
+  it.each([
+    ['no_installation_found', 'no_installation_found'],
+    ['ambiguous_installation', 'no_installation_found'],
+    ['repository_not_installed', 'repository_not_installed'],
+  ] as const)(
+    'rejects a lookup that reports %s at create and at a personally authorized grant',
+    async (lookupReason, reason) => {
+      serviceMocks.findManagedInstallationForRepo.mockResolvedValue({
+        success: false,
+        reason: lookupReason,
+      });
+      const rpc = service();
+
+      await expect(rpc.authorizeCloudAgentGitHubRepo(createCheck)).resolves.toEqual({
+        success: false,
+        reason,
+      });
+      await expect(rpc.issueGitHubSessionCapability(grant)).resolves.toMatchObject({
+        success: false,
+        reason,
+      });
+      expect(serviceMocks.selectUserAuthorization).not.toHaveBeenCalled();
     }
   );
 });
@@ -354,23 +796,28 @@ describe('GitTokenRPCEntrypoint.getCloudAgentAuthForRepo', () => {
 describe('fetch disconnect endpoint', () => {
   const jwtSecret = 'test-secret-that-is-at-least-32-characters';
   const env = {
-    NEXTAUTH_SECRET: { get: async () => jwtSecret } as SecretsStoreSecret,
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+    WORKER_ENV: 'development',
+    STS: testSts({ NEXTAUTH_SECRET: jwtSecret }),
   } as CloudflareEnv;
   const authorizationHeader = async (userId: string, audience?: string): Promise<string> => {
     const { token } = await signKiloToken({
       userId,
-      pepper: null,
       secret: jwtSecret,
-      expiresInSeconds: 60 * 60,
+      expiresInSeconds: 5 * 60,
       ...(audience ? { audience } : {}),
     });
     return `Bearer ${token}`;
   };
-  const modernAuthorizationHeader = async (userId: string, audience: string): Promise<string> => {
+  const modernAuthorizationHeader = async (
+    userId: string,
+    audience: string,
+    expiresInSeconds = 5 * 60
+  ): Promise<string> => {
     const { token } = await signModernKiloToken({
       userId,
       secret: jwtSecret,
-      expiresInSeconds: 60 * 60,
+      expiresInSeconds,
       audience,
       tokenPurpose: 'internal-service',
       credentialExchange: false,
@@ -379,18 +826,19 @@ describe('fetch disconnect endpoint', () => {
   };
   const rawAuthorizationHeader = (
     aud: unknown,
-    claims: { exp?: number; version?: number } = {}
+    claims: Record<string, unknown> & { exp?: number; version?: number; iat?: number } = {}
   ): string => {
     const now = Math.floor(Date.now() / 1000);
+    const iat = 'iat' in claims ? claims.iat : now;
     const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
     const payload = Buffer.from(
       JSON.stringify({
-        version: claims.version ?? 3,
+        version: 3,
         kiloUserId: 'user_1',
-        apiTokenPepper: null,
         aud,
-        iat: now,
-        exp: claims.exp ?? now + 60 * 60,
+        exp: (iat ?? now) + 5 * 60,
+        ...claims,
+        iat,
       })
     ).toString('base64url');
     const token = `${header}.${payload}.${createHmac('sha256', jwtSecret)
@@ -398,6 +846,19 @@ describe('fetch disconnect endpoint', () => {
       .digest('base64url')}`;
     return `Bearer ${token}`;
   };
+
+  const disconnectWith = (authorization: string) =>
+    handler.fetch(
+      new Request(
+        'https://git-token-service.kilosessions.ai/internal/github-user-authorizations/disconnect',
+        {
+          method: 'POST',
+          body: JSON.stringify(disconnectExpected),
+          headers: { 'Content-Type': 'application/json', Authorization: authorization },
+        }
+      ),
+      env
+    );
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -410,7 +871,11 @@ describe('fetch disconnect endpoint', () => {
       const response = await handler.fetch(
         new Request(
           'https://git-token-service.kilosessions.ai/internal/github-user-authorizations/disconnect',
-          { method: 'POST', body: JSON.stringify(disconnectExpected), headers }
+          {
+            method: 'POST',
+            body: JSON.stringify(disconnectExpected),
+            headers,
+          }
         ),
         env
       );
@@ -435,6 +900,79 @@ describe('fetch disconnect endpoint', () => {
       ),
       env
     );
+
+    expect(response.status).toBe(401);
+    expect(serviceMocks.disconnectUserAuthorization).not.toHaveBeenCalled();
+  });
+
+  it('accepts the legacy audience-less internal assertion', async () => {
+    const response = await disconnectWith(await authorizationHeader('user_1'));
+
+    expect(response.status).toBe(200);
+    expect(serviceMocks.disconnectUserAuthorization).toHaveBeenCalledWith(
+      'user_1',
+      disconnectExpected
+    );
+  });
+
+  it.each([
+    [
+      'a revoked audience-less user token',
+      () =>
+        signKiloToken({ userId: 'user_1', pepper: null, secret: jwtSecret, expiresInSeconds: 300 }),
+    ],
+    [
+      'a user token with a pepper claim and the disconnect audience',
+      () =>
+        signKiloToken({
+          userId: 'user_1',
+          pepper: 'pepper-current',
+          secret: jwtSecret,
+          expiresInSeconds: 300,
+          audience: GITHUB_USER_AUTHORIZATION_DISCONNECT_AUDIENCE,
+        }),
+    ],
+  ])('rejects %s', async (_name, sign) => {
+    const { token } = await sign();
+    const response = await disconnectWith(`Bearer ${token}`);
+
+    expect(response.status).toBe(401);
+    expect(serviceMocks.disconnectUserAuthorization).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['an audience-less assertion living longer than five minutes', undefined, { exp: 0 }],
+    ['an audience-less assertion issued in the future', undefined, { iat: 120 }],
+    [
+      'an audience-less assertion with a purpose',
+      undefined,
+      {
+        tokenPurpose: 'delegated-workload',
+      },
+    ],
+    ['an audience-less assertion without an issue time', undefined, { iat: null }],
+    [
+      'a disconnect-audience assertion living longer than five minutes',
+      GITHUB_USER_AUTHORIZATION_DISCONNECT_AUDIENCE,
+      {
+        exp: 0,
+      },
+    ],
+    [
+      'a claimless human-api token with the disconnect audience',
+      GITHUB_USER_AUTHORIZATION_DISCONNECT_AUDIENCE,
+      {
+        tokenPurpose: 'human-api',
+      },
+    ],
+  ])('rejects %s', async (_name, aud, shape) => {
+    const now = Math.floor(Date.now() / 1000);
+    const claims: Record<string, unknown> = {};
+    if ('exp' in shape) claims.exp = now + 301;
+    if ('iat' in shape) claims.iat = shape.iat === null ? undefined : now + Number(shape.iat);
+    if ('tokenPurpose' in shape) claims.tokenPurpose = shape.tokenPurpose;
+    if ('iat' in shape && shape.iat !== null) claims.exp = now + Number(shape.iat) + 300;
+    const response = await disconnectWith(rawAuthorizationHeader(aud, claims));
 
     expect(response.status).toBe(401);
     expect(serviceMocks.disconnectUserAuthorization).not.toHaveBeenCalled();
@@ -550,8 +1088,10 @@ describe('fetch disconnect endpoint', () => {
 
   it('returns a sanitized availability error when JWT secret resolution fails', async () => {
     const unavailableEnv = {
-      NEXTAUTH_SECRET: { get: async () => Promise.reject(new Error('secret store unavailable')) },
-    } as unknown as CloudflareEnv;
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      ...env,
+      STS: testSts({}),
+    } as CloudflareEnv;
     const response = await handler.fetch(
       new Request(
         'https://git-token-service.kilosessions.ai/internal/github-user-authorizations/disconnect',
@@ -610,30 +1150,6 @@ describe('fetch disconnect endpoint', () => {
     expect(unrelated.status).toBe(404);
   });
 
-  it('accepts a local string JWT secret value', async () => {
-    const localEnv = { NEXTAUTH_SECRET: jwtSecret } as unknown as CloudflareEnv;
-    const response = await handler.fetch(
-      new Request(
-        'https://git-token-service.kilosessions.ai/internal/github-user-authorizations/disconnect',
-        {
-          method: 'POST',
-          body: JSON.stringify(disconnectExpected),
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: await authorizationHeader('user_1'),
-          },
-        }
-      ),
-      localEnv
-    );
-
-    expect(response.status).toBe(200);
-    expect(serviceMocks.disconnectUserAuthorization).toHaveBeenCalledWith(
-      'user_1',
-      disconnectExpected
-    );
-  });
-
   it('rejects a request body that attempts to select another disconnect owner', async () => {
     const response = await handler.fetch(
       new Request(
@@ -674,12 +1190,37 @@ describe('fetch disconnect endpoint', () => {
     expect(response.status).toBe(502);
     await expect(response.json()).resolves.toEqual({ error: 'disconnect_failed' });
   });
+
+  it('reports a precondition mismatch as a conflict', async () => {
+    serviceMocks.disconnectUserAuthorization.mockRejectedValueOnce(
+      new GitHubIdentityConflictError()
+    );
+    const response = await handler.fetch(
+      new Request(
+        'https://git-token-service.kilosessions.ai/internal/github-user-authorizations/disconnect',
+        {
+          method: 'POST',
+          body: JSON.stringify(disconnectExpected),
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: await authorizationHeader('user_1'),
+          },
+        }
+      ),
+      env
+    );
+
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toEqual({ error: 'connection_conflict' });
+  });
 });
 
 describe('fetch user-access-token endpoint', () => {
   const jwtSecret = 'test-secret-that-is-at-least-32-characters';
   const env = {
-    NEXTAUTH_SECRET: { get: async () => jwtSecret } as SecretsStoreSecret,
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+    WORKER_ENV: 'development',
+    STS: testSts({ NEXTAUTH_SECRET: jwtSecret }),
   } as CloudflareEnv;
   const tokenFor = async (userId: string, audience?: string): Promise<string> => {
     const { token } = await signKiloToken({
@@ -723,7 +1264,10 @@ describe('fetch user-access-token endpoint', () => {
           },
           body: JSON.stringify({ op: 'fetch' }),
         }),
-        { ...env, GITHUB_USER_TOKEN_SOURCE_METADATA_ENABLED: String(enabled) }
+        {
+          ...env,
+          GITHUB_USER_TOKEN_SOURCE_METADATA_ENABLED: String(enabled),
+        }
       );
       expect(response.status).toBe(200);
       const { credentialSource: _source, refreshSupported: _refresh, ...legacy } = credential;
@@ -737,7 +1281,10 @@ describe('fetch user-access-token endpoint', () => {
       const response = await handler.fetch(
         new Request(
           'https://git-token-service.kilosessions.ai/internal/github-user-authorizations/token',
-          { method: 'POST', headers }
+          {
+            method: 'POST',
+            headers,
+          }
         ),
         env
       );

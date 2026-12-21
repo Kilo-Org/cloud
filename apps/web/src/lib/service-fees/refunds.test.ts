@@ -282,6 +282,20 @@ function creditNote(params: {
   } as ServiceFeeCreditNoteObservation;
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function flushAsyncWork() {
+  await new Promise<void>(resolve => setTimeout(resolve, 0));
+}
+
 function createStripeMock(
   options: {
     refundPages?: Array<{ data: Stripe.Refund[]; has_more: boolean }>;
@@ -293,7 +307,19 @@ function createStripeMock(
     invoiceLines?: Stripe.InvoiceLineItem[];
     listCreditNotes?: () => Promise<ServiceFeeRefundPage<ServiceFeeCreditNoteObservation>>;
   } = {}
-): ServiceFeeRefundStripeClient & { refunds: { list: jest.Mock; create: jest.Mock } } {
+): ServiceFeeRefundStripeClient & {
+  refunds: { list: jest.Mock; create: jest.Mock };
+  creditNotes: {
+    list: jest.Mock;
+    listLineItems: jest.Mock<
+      (
+        id: string,
+        params?: { limit?: number; starting_after?: string }
+      ) => Promise<ServiceFeeRefundPage<Stripe.CreditNoteLineItem>>
+    >;
+  };
+  invoices: { listLineItems: jest.Mock };
+} {
   const refundPages = options.refundPages ?? [];
   let refundPageIndex = 0;
   const listRefunds = jest.fn(async () => {
@@ -1030,10 +1056,146 @@ describe('observeServiceFeeChargeRefunded', () => {
       outcome: 'charged',
     });
 
-    const retry = await observeServiceFeeCreditNote({ store, creditNote: second, stripe });
+    const retry = await observeServiceFeeCreditNote({
+      store,
+      creditNote: second,
+      stripe,
+    });
     expect(retry.assessment).toMatchObject({
       refundedProductMinor: 10_000,
       refundedFeeMinor: 500,
+    });
+  });
+
+  test('short-circuits invoice line lookups when no non-void credit notes exist', async () => {
+    const withoutNotesStore = createMemoryRefundStore();
+    await persistSettledAssessment(withoutNotesStore);
+    const withoutNotesStripe = createStripeMock({ creditNotes: [] });
+    const withoutNotesSendAlert = jest.fn(
+      async (_input: UnresolvedServiceFeeRefundAllocationAlertInput) => undefined
+    );
+
+    const withoutNotes = await observeServiceFeeChargeRefunded({
+      store: withoutNotesStore,
+      charge: charge({
+        amount_refunded: 2_000,
+        refunds: { data: [refund({ id: 're_no_notes', amount: 2_000 })], has_more: false },
+      }),
+      stripe: withoutNotesStripe,
+      deps: { sendAlert: withoutNotesSendAlert },
+    });
+
+    expect(withoutNotes.status).toBe('unresolved');
+    expect(withoutNotesStripe.creditNotes.list).toHaveBeenCalledTimes(1);
+    expect(withoutNotesStripe.invoices.listLineItems).not.toHaveBeenCalled();
+    expect(withoutNotesStripe.creditNotes.listLineItems).not.toHaveBeenCalled();
+
+    const voidNoteStore = createMemoryRefundStore();
+    await persistSettledAssessment(voidNoteStore);
+    const voidNote = creditNote({ id: 'cn_void_only', status: 'void', lines: [] });
+    const voidNoteStripe = createStripeMock({ creditNotes: [voidNote] });
+    const voidNoteSendAlert = jest.fn(
+      async (_input: UnresolvedServiceFeeRefundAllocationAlertInput) => undefined
+    );
+
+    const voidNoteResult = await observeServiceFeeChargeRefunded({
+      store: voidNoteStore,
+      charge: charge({
+        amount_refunded: 2_000,
+        refunds: { data: [refund({ id: 're_void_note', amount: 2_000 })], has_more: false },
+      }),
+      stripe: voidNoteStripe,
+      deps: { sendAlert: voidNoteSendAlert },
+    });
+
+    expect(voidNoteResult.status).toBe('unresolved');
+    expect(voidNoteStripe.invoices.listLineItems).not.toHaveBeenCalled();
+    expect(voidNoteStripe.creditNotes.listLineItems).not.toHaveBeenCalled();
+  });
+
+  test('runs independent credit-note and invoice line Stripe lookups concurrently', async () => {
+    const store = createMemoryRefundStore();
+    await persistSettledAssessment(store);
+    const firstNote = creditNote({ id: 'cn_parallel_a', lines: [], hasMore: true });
+    const secondNote = creditNote({ id: 'cn_parallel_b', lines: [], hasMore: true });
+    const creditListStarted = deferred<void>();
+    const creditListGate = deferred<ServiceFeeRefundPage<ServiceFeeCreditNoteObservation>>();
+    const invoiceLinesStarted = deferred<void>();
+    const invoiceLinesGate = deferred<ServiceFeeRefundPage<Stripe.InvoiceLineItem>>();
+    const firstNoteLinesStarted = deferred<void>();
+    const firstNoteLinesGate = deferred<ServiceFeeRefundPage<Stripe.CreditNoteLineItem>>();
+    const secondNoteLinesStarted = deferred<void>();
+    const secondNoteLinesGate = deferred<ServiceFeeRefundPage<Stripe.CreditNoteLineItem>>();
+
+    const listCreditNotes = jest.fn(async () => {
+      creditListStarted.resolve(undefined);
+      return creditListGate.promise;
+    });
+    const listCreditNoteLines = jest.fn(
+      async (id: string, _params?: { limit?: number; starting_after?: string }) => {
+        if (id === firstNote.id) {
+          firstNoteLinesStarted.resolve(undefined);
+          return firstNoteLinesGate.promise;
+        }
+        if (id === secondNote.id) {
+          secondNoteLinesStarted.resolve(undefined);
+          return secondNoteLinesGate.promise;
+        }
+        throw new Error(`unexpected credit note ${id}`);
+      }
+    );
+    const listInvoiceLines = jest.fn(async () => {
+      invoiceLinesStarted.resolve(undefined);
+      return invoiceLinesGate.promise;
+    });
+    const stripe: ServiceFeeRefundStripeClient = {
+      refunds: { list: jest.fn(async () => ({ data: [], has_more: false })) },
+      creditNotes: { list: listCreditNotes, listLineItems: listCreditNoteLines },
+      invoices: { listLineItems: listInvoiceLines },
+    };
+
+    const observation = observeServiceFeeCreditNote({
+      store,
+      creditNote: firstNote,
+      stripe,
+    });
+
+    await creditListStarted.promise;
+    await flushAsyncWork();
+    expect(listInvoiceLines).toHaveBeenCalledTimes(1);
+
+    creditListGate.resolve({ data: [firstNote, secondNote], has_more: false });
+    await firstNoteLinesStarted.promise;
+    await secondNoteLinesStarted.promise;
+    await flushAsyncWork();
+    expect(listCreditNoteLines).toHaveBeenCalledTimes(2);
+    expect(listCreditNoteLines).toHaveBeenCalledWith(firstNote.id, { limit: 100 });
+    expect(listCreditNoteLines).toHaveBeenCalledWith(secondNote.id, { limit: 100 });
+
+    invoiceLinesGate.resolve({
+      data: [invoiceLine(PRODUCT_LINE_ID, 10_000, false), invoiceLine(FEE_LINE_ID, 500, true)],
+      has_more: false,
+    });
+    firstNoteLinesGate.resolve({
+      data: [
+        creditNoteLine('cnli_parallel_p1', PRODUCT_LINE_ID, 2_000),
+        creditNoteLine('cnli_parallel_f1', FEE_LINE_ID, 100),
+      ],
+      has_more: false,
+    });
+    secondNoteLinesGate.resolve({
+      data: [
+        creditNoteLine('cnli_parallel_p2', PRODUCT_LINE_ID, 3_000),
+        creditNoteLine('cnli_parallel_f2', FEE_LINE_ID, 150),
+      ],
+      has_more: false,
+    });
+
+    const result = await observation;
+    expect(result.status).toBe('allocated');
+    expect(result.assessment).toMatchObject({
+      refundedProductMinor: 5_000,
+      refundedFeeMinor: 250,
     });
   });
 });
@@ -1106,6 +1268,20 @@ describe('isServiceFeeOnlyRefundedCharge', () => {
     await expect(
       isServiceFeeOnlyRefundedCharge({ charge: feeCharge, chargedFeeMinor: 500, stripe })
     ).resolves.toBe(false);
+  });
+
+  test('is true when the charge reports more refunded than the listed fee-only refunds', async () => {
+    const stripe = createStripeMock({
+      refundPages: [{ data: [feeOnly('re_fee', 100)], has_more: false }],
+    });
+
+    await expect(
+      isServiceFeeOnlyRefundedCharge({
+        charge: { ...feeCharge, amount_refunded: 200 },
+        chargedFeeMinor: 500,
+        stripe,
+      })
+    ).resolves.toBe(true);
   });
 
   test('is false for a fully refunded charge or no charged fee, without listing refunds', async () => {

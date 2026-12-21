@@ -107,7 +107,7 @@ export async function listPairingRequests(
     }
   }
 
-  const flyConfig = getFlyConfig(env, state);
+  const flyConfig = await getFlyConfig(env, state);
 
   const result = await fly.execCommand(
     flyConfig,
@@ -220,7 +220,7 @@ export async function approvePairingRequest(
     };
   }
 
-  const flyConfig = getFlyConfig(env, state);
+  const flyConfig = await getFlyConfig(env, state);
   const result = await fly.execCommand(
     flyConfig,
     flyMachineId,
@@ -317,7 +317,7 @@ export async function listDevicePairingRequests(
     }
   }
 
-  const flyConfig = getFlyConfig(env, state);
+  const flyConfig = await getFlyConfig(env, state);
 
   const result = await fly.execCommand(
     flyConfig,
@@ -425,7 +425,7 @@ export async function approveDevicePairingRequest(
     };
   }
 
-  const flyConfig = getFlyConfig(env, state);
+  const flyConfig = await getFlyConfig(env, state);
   const result = await fly.execCommand(
     flyConfig,
     flyMachineId,
@@ -491,7 +491,7 @@ export async function runDoctor(
     return { success: false, output: 'Instance is not running' };
   }
 
-  const flyConfig = getFlyConfig(env, state);
+  const flyConfig = await getFlyConfig(env, state);
 
   const result = await fly.execCommand(
     flyConfig,

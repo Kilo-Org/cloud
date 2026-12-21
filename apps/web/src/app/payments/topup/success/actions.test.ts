@@ -2,12 +2,16 @@ import Stripe from 'stripe';
 
 import { db, cleanupDbForTest } from '@kilocode/web-shared/lib/drizzle';
 import { credit_transactions, organization_memberships, organizations } from '@kilocode/db/schema';
-import { eq } from 'drizzle-orm';
-import { createOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
+import { and, eq } from 'drizzle-orm';
+import {
+  addUserToOrganization,
+  createOrganization,
+} from '@kilocode/web-shared/lib/organizations/organizations';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { fetchTopUpTransactionForStripeSession } from './actions';
+import { invalidateTopUpSessionCache } from './session-lookup';
 
 jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
   const stripeMock = {
@@ -17,7 +21,7 @@ jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
       },
     },
   };
-  return { client: stripeMock, __stripeMock: stripeMock };
+  return { getStripeClient: async () => stripeMock, __stripeMock: stripeMock };
 });
 
 jest.mock('@kilocode/web-shared/lib/user/server');
@@ -36,7 +40,8 @@ function makeSession(params: {
   paymentIntentId?: string | null;
   latestChargeId?: string | null;
 }): Stripe.Checkout.Session {
-  const paymentIntentId = params.paymentIntentId ?? 'pi_test_1';
+  const paymentIntentId =
+    params.paymentIntentId === undefined ? 'pi_test_1' : params.paymentIntentId;
   return {
     id: params.id ?? 'cs_test_1',
     object: 'checkout.session',
@@ -76,6 +81,7 @@ async function insertLedgerRow(params: {
 }
 
 beforeEach(() => {
+  invalidateTopUpSessionCache();
   stripeMock.checkout.sessions.retrieve.mockReset();
   mockedGetUserFromAuth.mockReset();
 });
@@ -309,6 +315,295 @@ describe('fetchTopUpTransactionForStripeSession', () => {
 
     await expect(fetchTopUpTransactionForStripeSession('cs_test_1')).resolves.toEqual({
       status: 'unavailable',
+    });
+  });
+
+  it('returns nothing for an organization purchase to staff without a membership', async () => {
+    const owner = await insertTestUser();
+    const staff = await insertTestUser({ is_admin: true });
+    const organization = await createTestOrganization('Top-up org', owner.id, 0);
+    await insertLedgerRow({
+      kiloUserId: owner.id,
+      organizationId: organization.id,
+      stripePaymentId: 'pi_test_org_staff_outsider',
+    });
+    mockedGetUserFromAuth.mockResolvedValue({ user: staff, authFailedResponse: null });
+    stripeMock.checkout.sessions.retrieve.mockResolvedValue(
+      makeSession({
+        metadata: { kiloUserId: owner.id, organizationId: organization.id },
+        paymentIntentId: 'pi_test_org_staff_outsider',
+      })
+    );
+
+    await expect(fetchTopUpTransactionForStripeSession('cs_test_1')).resolves.toEqual({
+      status: 'unavailable',
+    });
+  });
+
+  it('reuses cached paid session facts and authenticates once per polling call', async () => {
+    const buyer = await insertTestUser();
+    mockedGetUserFromAuth.mockResolvedValue({ user: buyer, authFailedResponse: null });
+    stripeMock.checkout.sessions.retrieve.mockResolvedValue(
+      makeSession({ metadata: { kiloUserId: buyer.id } })
+    );
+
+    await expect(fetchTopUpTransactionForStripeSession('cs_test_1')).resolves.toEqual({
+      status: 'pending',
+    });
+    await expect(fetchTopUpTransactionForStripeSession('cs_test_1')).resolves.toEqual({
+      status: 'pending',
+    });
+
+    expect(stripeMock.checkout.sessions.retrieve).toHaveBeenCalledTimes(1);
+    expect(mockedGetUserFromAuth).toHaveBeenCalledTimes(2);
+    expect(mockedGetUserFromAuth).toHaveBeenCalledWith({
+      adminOnly: false,
+      requestMethod: 'POST',
+    });
+  });
+
+  it('reuses cached session facts for an organization without re-authenticating', async () => {
+    const owner = await insertTestUser();
+    const billingManager = await insertTestUser();
+    const organization = await createTestOrganization('Top-up org', owner.id, 0);
+    await addUserToOrganization(organization.id, billingManager.id, 'billing_manager');
+    mockedGetUserFromAuth.mockResolvedValue({ user: billingManager, authFailedResponse: null });
+    stripeMock.checkout.sessions.retrieve.mockResolvedValue(
+      makeSession({
+        metadata: { kiloUserId: owner.id, organizationId: organization.id },
+        paymentIntentId: 'pi_test_org_pending',
+      })
+    );
+
+    await expect(fetchTopUpTransactionForStripeSession('cs_test_1')).resolves.toEqual({
+      status: 'pending',
+    });
+    await expect(fetchTopUpTransactionForStripeSession('cs_test_1')).resolves.toEqual({
+      status: 'pending',
+    });
+
+    expect(stripeMock.checkout.sessions.retrieve).toHaveBeenCalledTimes(1);
+    expect(mockedGetUserFromAuth).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates a cached organization session when billing access is lost', async () => {
+    const owner = await insertTestUser();
+    const billingManager = await insertTestUser();
+    const organization = await createTestOrganization('Top-up org', owner.id, 0);
+    await addUserToOrganization(organization.id, billingManager.id, 'billing_manager');
+    mockedGetUserFromAuth.mockResolvedValue({ user: billingManager, authFailedResponse: null });
+    stripeMock.checkout.sessions.retrieve.mockResolvedValue(
+      makeSession({
+        metadata: { kiloUserId: owner.id, organizationId: organization.id },
+        paymentIntentId: 'pi_test_org_access',
+      })
+    );
+
+    await expect(fetchTopUpTransactionForStripeSession('cs_test_1')).resolves.toEqual({
+      status: 'pending',
+    });
+
+    await db
+      .delete(organization_memberships)
+      .where(
+        and(
+          eq(organization_memberships.organization_id, organization.id),
+          eq(organization_memberships.kilo_user_id, billingManager.id)
+        )
+      );
+
+    await expect(fetchTopUpTransactionForStripeSession('cs_test_1')).resolves.toEqual({
+      status: 'unavailable',
+    });
+    expect(stripeMock.checkout.sessions.retrieve).toHaveBeenCalledTimes(1);
+
+    await addUserToOrganization(organization.id, billingManager.id, 'billing_manager');
+    await expect(fetchTopUpTransactionForStripeSession('cs_test_1')).resolves.toEqual({
+      status: 'pending',
+    });
+    expect(stripeMock.checkout.sessions.retrieve).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not cache sessions that are unpaid, lack payment ids, or hit Stripe errors', async () => {
+    const buyer = await insertTestUser();
+    mockedGetUserFromAuth.mockResolvedValue({ user: buyer, authFailedResponse: null });
+    stripeMock.checkout.sessions.retrieve.mockResolvedValue(
+      makeSession({
+        id: 'cs_test_unpaid',
+        metadata: { kiloUserId: buyer.id },
+        paymentStatus: 'open',
+        paymentIntentId: 'pi_test_unpaid',
+      })
+    );
+
+    await expect(fetchTopUpTransactionForStripeSession('cs_test_unpaid')).resolves.toEqual({
+      status: 'pending',
+    });
+    await expect(fetchTopUpTransactionForStripeSession('cs_test_unpaid')).resolves.toEqual({
+      status: 'pending',
+    });
+    expect(stripeMock.checkout.sessions.retrieve).toHaveBeenCalledTimes(2);
+
+    stripeMock.checkout.sessions.retrieve.mockReset();
+    stripeMock.checkout.sessions.retrieve.mockResolvedValue(
+      makeSession({
+        id: 'cs_test_no_payment',
+        metadata: { kiloUserId: buyer.id },
+        paymentIntentId: null,
+      })
+    );
+    await expect(fetchTopUpTransactionForStripeSession('cs_test_no_payment')).resolves.toEqual({
+      status: 'pending',
+    });
+    await expect(fetchTopUpTransactionForStripeSession('cs_test_no_payment')).resolves.toEqual({
+      status: 'pending',
+    });
+    expect(stripeMock.checkout.sessions.retrieve).toHaveBeenCalledTimes(2);
+
+    stripeMock.checkout.sessions.retrieve.mockReset();
+    stripeMock.checkout.sessions.retrieve.mockRejectedValue(
+      new Stripe.errors.StripeConnectionError({
+        type: 'api_error',
+        message: 'An error occurred with our connection to Stripe.',
+      })
+    );
+    await expect(fetchTopUpTransactionForStripeSession('cs_test_error')).resolves.toEqual({
+      status: 'pending',
+    });
+    await expect(fetchTopUpTransactionForStripeSession('cs_test_error')).resolves.toEqual({
+      status: 'pending',
+    });
+    expect(stripeMock.checkout.sessions.retrieve).toHaveBeenCalledTimes(2);
+  });
+
+  it('expires cached session facts after the configured TTL', async () => {
+    const buyer = await insertTestUser();
+    mockedGetUserFromAuth.mockResolvedValue({ user: buyer, authFailedResponse: null });
+    stripeMock.checkout.sessions.retrieve.mockResolvedValue(
+      makeSession({ metadata: { kiloUserId: buyer.id } })
+    );
+    process.env.STRIPE_SESSION_CACHE_TTL_MS = '1000';
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    try {
+      await fetchTopUpTransactionForStripeSession('cs_test_1');
+      nowSpy.mockReturnValue(1_000_500);
+      await fetchTopUpTransactionForStripeSession('cs_test_1');
+      expect(stripeMock.checkout.sessions.retrieve).toHaveBeenCalledTimes(1);
+
+      nowSpy.mockReturnValue(1_001_000);
+      await fetchTopUpTransactionForStripeSession('cs_test_1');
+      expect(stripeMock.checkout.sessions.retrieve).toHaveBeenCalledTimes(2);
+    } finally {
+      nowSpy.mockRestore();
+      delete process.env.STRIPE_SESSION_CACHE_TTL_MS;
+    }
+  });
+
+  it('evicts the oldest cached session when the cache reaches its size bound', async () => {
+    const buyer = await insertTestUser();
+    mockedGetUserFromAuth.mockResolvedValue({ user: buyer, authFailedResponse: null });
+    stripeMock.checkout.sessions.retrieve.mockImplementation(async (id: string) =>
+      makeSession({
+        id,
+        metadata: { kiloUserId: buyer.id },
+        paymentIntentId: `pi_${id}`,
+      })
+    );
+    process.env.STRIPE_SESSION_CACHE_MAX_ENTRIES = '2';
+    try {
+      await fetchTopUpTransactionForStripeSession('cs_test_1');
+      await fetchTopUpTransactionForStripeSession('cs_test_2');
+      await fetchTopUpTransactionForStripeSession('cs_test_3');
+      expect(stripeMock.checkout.sessions.retrieve).toHaveBeenCalledTimes(3);
+
+      await fetchTopUpTransactionForStripeSession('cs_test_1');
+      expect(stripeMock.checkout.sessions.retrieve).toHaveBeenCalledTimes(4);
+
+      await fetchTopUpTransactionForStripeSession('cs_test_3');
+      expect(stripeMock.checkout.sessions.retrieve).toHaveBeenCalledTimes(4);
+    } finally {
+      delete process.env.STRIPE_SESSION_CACHE_MAX_ENTRIES;
+    }
+  });
+
+  it('keeps cached session facts isolated per user', async () => {
+    const buyer = await insertTestUser();
+    const otherCaller = await insertTestUser();
+    mockedGetUserFromAuth.mockResolvedValue({ user: buyer, authFailedResponse: null });
+    stripeMock.checkout.sessions.retrieve.mockResolvedValue(
+      makeSession({ metadata: { kiloUserId: buyer.id }, paymentIntentId: 'pi_test_isolated' })
+    );
+
+    await expect(fetchTopUpTransactionForStripeSession('cs_test_1')).resolves.toEqual({
+      status: 'pending',
+    });
+
+    mockedGetUserFromAuth.mockResolvedValue({ user: otherCaller, authFailedResponse: null });
+    await expect(fetchTopUpTransactionForStripeSession('cs_test_1')).resolves.toEqual({
+      status: 'unavailable',
+    });
+    expect(stripeMock.checkout.sessions.retrieve).toHaveBeenCalledTimes(2);
+
+    mockedGetUserFromAuth.mockResolvedValue({ user: buyer, authFailedResponse: null });
+    await expect(fetchTopUpTransactionForStripeSession('cs_test_1')).resolves.toEqual({
+      status: 'pending',
+    });
+    expect(stripeMock.checkout.sessions.retrieve).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates cached session facts once the ledger row is found', async () => {
+    const buyer = await insertTestUser();
+    mockedGetUserFromAuth.mockResolvedValue({ user: buyer, authFailedResponse: null });
+    stripeMock.checkout.sessions.retrieve.mockResolvedValue(
+      makeSession({ metadata: { kiloUserId: buyer.id }, paymentIntentId: 'pi_test_found' })
+    );
+
+    await expect(fetchTopUpTransactionForStripeSession('cs_test_1')).resolves.toEqual({
+      status: 'pending',
+    });
+    const transactionId = await insertLedgerRow({
+      kiloUserId: buyer.id,
+      organizationId: null,
+      stripePaymentId: 'pi_test_found',
+    });
+    await expect(fetchTopUpTransactionForStripeSession('cs_test_1')).resolves.toEqual({
+      status: 'found',
+      transaction: { id: transactionId, organizationId: null, amountMicrodollars: 20_000_000 },
+    });
+    expect(stripeMock.checkout.sessions.retrieve).toHaveBeenCalledTimes(1);
+
+    await db.delete(credit_transactions).where(eq(credit_transactions.id, transactionId));
+    await expect(fetchTopUpTransactionForStripeSession('cs_test_1')).resolves.toEqual({
+      status: 'pending',
+    });
+    expect(stripeMock.checkout.sessions.retrieve).toHaveBeenCalledTimes(2);
+  });
+
+  it('resolves an organization purchase for staff who hold a real billing role', async () => {
+    const owner = await insertTestUser();
+    const staff = await insertTestUser({ is_admin: true });
+    const organization = await createTestOrganization('Top-up org', owner.id, 0);
+    await addUserToOrganization(organization.id, staff.id, 'billing_manager');
+    const transactionId = await insertLedgerRow({
+      kiloUserId: owner.id,
+      organizationId: organization.id,
+      stripePaymentId: 'pi_test_org_staff_member',
+    });
+    mockedGetUserFromAuth.mockResolvedValue({ user: staff, authFailedResponse: null });
+    stripeMock.checkout.sessions.retrieve.mockResolvedValue(
+      makeSession({
+        metadata: { kiloUserId: owner.id, organizationId: organization.id },
+        paymentIntentId: 'pi_test_org_staff_member',
+      })
+    );
+
+    await expect(fetchTopUpTransactionForStripeSession('cs_test_1')).resolves.toEqual({
+      status: 'found',
+      transaction: {
+        id: transactionId,
+        organizationId: organization.id,
+        amountMicrodollars: 20_000_000,
+      },
     });
   });
 });

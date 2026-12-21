@@ -1,9 +1,9 @@
 /**
  * Pure, platform-agnostic purchase presentation and status helpers.
  *
- * Shared by the web and mobile apps so both import one source of truth for
- * which purchase UI a platform, storefront, and product may show. This module
- * performs no I/O and imports no server or mobile code.
+ * Shared by the web and mobile apps so both import one source of truth for the
+ * purchase UI that a platform, a product and the Stripe-managed flag decide. The
+ * module performs no I/O and imports no server or mobile code.
  */
 
 /** Kilo Pass plan title. Consumed by mobile and E2E; keep exact. */
@@ -34,40 +34,70 @@ export const PURCHASE_STATUS_CLASSES = [
 export type PurchaseStatusClass = (typeof PURCHASE_STATUS_CLASSES)[number];
 
 /** Stripe subscription statuses a Kilo Pass row can hold. */
-export type KiloPassSubscriptionStatus =
-  | 'active'
-  | 'incomplete'
-  | 'trialing'
-  | 'past_due'
-  | 'canceled'
-  | 'incomplete_expired'
-  | 'unpaid'
-  | 'paused';
+export const KILO_PASS_SUBSCRIPTION_STATUSES = [
+  'active',
+  'incomplete',
+  'trialing',
+  'past_due',
+  'canceled',
+  'incomplete_expired',
+  'unpaid',
+  'paused',
+] as const;
+export type KiloPassSubscriptionStatus = (typeof KILO_PASS_SUBSCRIPTION_STATUSES)[number];
 
-export type PurchaseCtaAction = 'none' | 'open_web' | 'open_native';
+/** Terminal Stripe subscription statuses that mean a Kilo Pass has ended. */
+export const KILO_PASS_ENDED_SUBSCRIPTION_STATUSES = [
+  'canceled',
+  'unpaid',
+  'incomplete_expired',
+] as const;
+export type KiloPassEndedSubscriptionStatus =
+  (typeof KILO_PASS_ENDED_SUBSCRIPTION_STATUSES)[number];
 
-export type PurchasePresentationCta = {
-  action: PurchaseCtaAction;
-  /** Relative web path the CTA opens, or null when there is no web target. */
-  webPath: string | null;
-};
+export function isKiloPassSubscriptionEndedStatus(
+  status: string
+): status is KiloPassEndedSubscriptionStatus {
+  return (KILO_PASS_ENDED_SUBSCRIPTION_STATUSES as readonly string[]).includes(status);
+}
 
-export type PurchasePresentationReason =
-  | 'credits_not_sold_on_ios'
-  | 'kilo_pass_not_sold_in_app'
-  | 'unsupported_combination'
-  | null;
+/**
+ * A CTA result is a pure value: a `none` CTA carries no web target, and an
+ * `open_web` CTA always carries a relative web path.
+ */
+export type PurchasePresentationCta =
+  | { readonly action: 'none'; readonly webPath: null }
+  | { readonly action: 'open_web'; readonly webPath: string };
 
-export type PurchasePresentation = {
-  kind: PurchasePresentationKind;
-  reason: PurchasePresentationReason;
-  cta: PurchasePresentationCta;
-  /** Echoed from the input. Does not change the presentation kind. */
-  program: string | null;
-};
+export const PURCHASE_CTA_ACTIONS = ['none', 'open_web'] as const;
+export type PurchaseCtaAction = (typeof PURCHASE_CTA_ACTIONS)[number];
+
+export const PURCHASE_PRESENTATION_REASONS = [
+  'credits_not_sold_on_ios',
+  'kilo_pass_not_sold_in_app',
+  'unsupported_combination',
+] as const;
+export type PurchasePresentationReasonLiteral = (typeof PURCHASE_PRESENTATION_REASONS)[number];
+
+export type PurchasePresentationReason = PurchasePresentationReasonLiteral | null;
+
+export type PurchasePresentation =
+  | {
+      kind: 'web_management';
+      reason: null;
+      readonly cta: PurchasePresentationCta;
+      program: string | null;
+    }
+  | {
+      kind: 'unavailable';
+      reason: Exclude<PurchasePresentationReason, null>;
+      readonly cta: PurchasePresentationCta;
+      program: string | null;
+    };
 
 export type ResolvePurchasePresentationInput = {
   platform: PurchasePlatform | null | undefined;
+  /** Carried for callers; does not affect the resolved outcome today. */
   storefront: PurchaseStorefront | null | undefined;
   product: PurchaseProduct;
   program?: string | null;
@@ -84,8 +114,15 @@ function webCta(webPath: string): PurchasePresentationCta {
   return { action: 'open_web', webPath };
 }
 
+function unavailable(
+  reason: Exclude<PurchasePresentationReason, null>,
+  program: string | null
+): PurchasePresentation {
+  return { kind: 'unavailable', reason, cta: NO_CTA, program };
+}
+
 /**
- * Resolve which purchase UI a platform, storefront, and product may show.
+ * Resolve which purchase UI a platform, product, and the Stripe-managed flag may show.
  *
  * Pure: no I/O, no imports of server or mobile code. `program` is echoed and
  * never changes the kind.
@@ -98,7 +135,7 @@ export function resolvePurchasePresentation(
 
   // Credits are not sold in the iOS app.
   if (product === 'credits' && platform === 'ios') {
-    return { kind: 'unavailable', reason: 'credits_not_sold_on_ios', cta: NO_CTA, program };
+    return unavailable('credits_not_sold_on_ios', program);
   }
 
   // Credits on Android are managed on the web.
@@ -118,11 +155,28 @@ export function resolvePurchasePresentation(
   }
 
   if (product === 'kilo_pass' && (platform === 'ios' || platform === 'android')) {
-    return { kind: 'unavailable', reason: 'kilo_pass_not_sold_in_app', cta: NO_CTA, program };
+    return unavailable('kilo_pass_not_sold_in_app', program);
   }
 
   // Any other combo, including a missing platform, is unavailable.
-  return { kind: 'unavailable', reason: 'unsupported_combination', cta: NO_CTA, program };
+  return unavailable('unsupported_combination', program);
+}
+
+const KILO_PASS_STATUS_CLASSES = {
+  active: 'healthy',
+  incomplete: 'pending',
+  trialing: 'pending',
+  past_due: 'retryable',
+  canceled: 'terminal',
+  incomplete_expired: 'terminal',
+  unpaid: 'terminal',
+  paused: 'inactive',
+} satisfies Record<KiloPassSubscriptionStatus, PurchaseStatusClass>;
+
+function isKiloPassSubscriptionStatus(status: string): status is KiloPassSubscriptionStatus {
+  // `KILO_PASS_SUBSCRIPTION_STATUSES` is the canonical list; keep the status
+  // class map complete against it.
+  return (KILO_PASS_SUBSCRIPTION_STATUSES as readonly string[]).includes(status);
 }
 
 /**
@@ -136,21 +190,5 @@ export function mapKiloPassStatusToClass(
 ): PurchaseStatusClass {
   if (!options.hasSubscription) return 'inactive';
 
-  switch (status) {
-    case 'active':
-      return 'healthy';
-    case 'incomplete':
-    case 'trialing':
-      return 'pending';
-    case 'past_due':
-      return 'retryable';
-    case 'canceled':
-    case 'incomplete_expired':
-    case 'unpaid':
-      return 'terminal';
-    case 'paused':
-      return 'inactive';
-    default:
-      return 'inactive';
-  }
+  return isKiloPassSubscriptionStatus(status) ? KILO_PASS_STATUS_CLASSES[status] : 'inactive';
 }

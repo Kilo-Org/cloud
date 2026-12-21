@@ -1,22 +1,19 @@
 import 'server-only';
 
 import { captureException } from '@sentry/nextjs';
-import {
-  kilocode_users,
-  organizations,
-  stripe_early_fraud_warning_cases,
-} from '@kilocode/db/schema';
+import { stripe_early_fraud_warning_cases } from '@kilocode/db/schema';
 import {
   StripeEarlyFraudWarningCaseStatus,
   StripeEarlyFraudWarningOwnerClassification,
-  type StripeEarlyFraudWarningOwnerClassification as OwnerClassification,
 } from '@kilocode/db/schema-types';
-import { goneOrDeletingBlockedReasonSql } from '@kilocode/db/user-soft-delete';
-import { and, eq, isNull, not, or } from 'drizzle-orm';
 import type Stripe from 'stripe';
 
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { client } from '@kilocode/web-shared/lib/stripe-client';
+import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
+import {
+  resolveStripeCustomerOwner,
+  type StripeCustomerOwnerResolution as OwnerResolution,
+} from './customer-owner';
 
 type StripeReference = string | { id: string } | null | undefined;
 
@@ -31,13 +28,6 @@ type ObserveEarlyFraudWarningParams = {
   eventId: string;
   eventCreated: number;
   earlyFraudWarning: EarlyFraudWarningReference;
-};
-
-type OwnerResolution = {
-  classification: OwnerClassification;
-  kiloUserId: string | null;
-  organizationId: string | null;
-  reason: string;
 };
 
 type ReviewCaseValues = {
@@ -61,74 +51,13 @@ function stripeReferenceId(reference: StripeReference): string | null {
   return reference?.id || null;
 }
 
-async function resolveOwner(
-  database: DrizzleTransaction,
-  customerId: string | null
-): Promise<OwnerResolution> {
-  if (!customerId) {
-    return {
-      classification: StripeEarlyFraudWarningOwnerClassification.Unmatched,
-      kiloUserId: null,
-      organizationId: null,
-      reason: 'Warned charge has no Stripe customer; manual review required',
-    };
-  }
-
-  // Keep the case insert ordered with softDeleteUser's link scrubbing for matched user rows.
-  const personalOwners = await database
-    .select({ id: kilocode_users.id })
-    .from(kilocode_users)
-    .where(
-      and(
-        eq(kilocode_users.stripe_customer_id, customerId),
-        or(
-          isNull(kilocode_users.blocked_reason),
-          not(goneOrDeletingBlockedReasonSql(kilocode_users.blocked_reason))
-        )
-      )
-    )
-    .limit(2)
-    .for('update');
-  const organizationOwners = await database
-    .select({ id: organizations.id })
-    .from(organizations)
-    .where(and(eq(organizations.stripe_customer_id, customerId), isNull(organizations.deleted_at)))
-    .limit(2);
-
-  if (personalOwners.length === 1 && organizationOwners.length === 0) {
-    return {
-      classification: StripeEarlyFraudWarningOwnerClassification.Personal,
-      kiloUserId: personalOwners[0].id,
-      organizationId: null,
-      reason: 'Observation only: canonical personal owner matched; manual review required',
-    };
-  }
-
-  if (personalOwners.length === 0 && organizationOwners.length === 1) {
-    return {
-      classification: StripeEarlyFraudWarningOwnerClassification.Organization,
-      kiloUserId: null,
-      organizationId: organizationOwners[0].id,
-      reason: 'Organization-owned warning; manual review required',
-    };
-  }
-
-  if (personalOwners.length === 0 && organizationOwners.length === 0) {
-    return {
-      classification: StripeEarlyFraudWarningOwnerClassification.Unmatched,
-      kiloUserId: null,
-      organizationId: null,
-      reason: 'No canonical customer owner matched; manual review required',
-    };
-  }
-
-  return {
-    classification: StripeEarlyFraudWarningOwnerClassification.Ambiguous,
-    kiloUserId: null,
-    organizationId: null,
-    reason: 'Canonical customer ownership is ambiguous; manual review required',
-  };
-}
+const earlyFraudWarningOwnerReasons = {
+  noCustomer: 'Warned charge has no Stripe customer; manual review required',
+  personal: 'Observation only: canonical personal owner matched; manual review required',
+  organization: 'Organization-owned warning; manual review required',
+  unmatched: 'No canonical customer owner matched; manual review required',
+  ambiguous: 'Canonical customer ownership is ambiguous; manual review required',
+};
 
 async function persistReviewCase(
   database: typeof db | DrizzleTransaction,
@@ -189,6 +118,7 @@ export async function observeStripeEarlyFraudWarningCreated({
     return null;
   }
 
+  const client = await getStripeClient();
   let charge: Stripe.Charge;
   try {
     charge = await client.charges.retrieve(chargeId);
@@ -222,7 +152,11 @@ export async function observeStripeEarlyFraudWarningCreated({
   }
 
   await db.transaction(async tx => {
-    const owner = await resolveOwner(tx, stripeReferenceId(charge.customer));
+    const owner = await resolveStripeCustomerOwner({
+      database: tx,
+      customerId: stripeReferenceId(charge.customer),
+      reasons: earlyFraudWarningOwnerReasons,
+    });
     await persistReviewCase(tx, {
       eventId,
       earlyFraudWarningId: earlyFraudWarning.id,

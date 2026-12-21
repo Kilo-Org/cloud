@@ -1,10 +1,10 @@
-import { authOptions } from '@/lib/user/next-auth-options';
-import { getUserFromAuthOrRedirect } from '@kilocode/web-shared/lib/user/server';
-import { getServerSession } from 'next-auth';
+import type { User } from '@kilocode/db/schema';
+import { getBrowserSignInOrRedirect } from '@kilocode/web-shared/lib/user/server';
 import { redirect } from 'next/navigation';
 import {
   acceptOrganizationInvite,
   ORGANIZATION_INVITATION_SSO_AUTHENTICATION_REQUIRED,
+  type InvitationAuthenticationContext,
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { ensureHasValidStytch } from '@/lib/user';
 import { InviteSignOutButton } from './InviteSignOutButton';
@@ -13,18 +13,28 @@ type AcceptInvitePageProps = {
   params: Promise<{ token: string }>;
 };
 
+/**
+ * The account accepting the invitation and how its browser session signed in, from one read, so
+ * a bearer credential, another cookie of the browser or a later read never speaks for the
+ * account; a session that read could not check is the retry page, never an acceptance without
+ * provenance.
+ */
+async function invitationSignIn(
+  signInUrl: string
+): Promise<{ user: User; authentication: InvitationAuthenticationContext }> {
+  const { user, authProvider, ssoSourceOrganizationId } =
+    await getBrowserSignInOrRedirect(signInUrl);
+  return { user, authentication: { provider: authProvider, ssoSourceOrganizationId } };
+}
+
 export default async function AcceptInvitePage({ params }: AcceptInvitePageProps) {
   const { token } = await params;
   const callbackPath = `/users/accept-invite/${encodeURIComponent(token)}`;
-  const user = await getUserFromAuthOrRedirect(
+  const { user, authentication } = await invitationSignIn(
     `/users/sign_in?callbackPath=${encodeURIComponent(callbackPath)}`
   );
 
-  const session = await getServerSession(authOptions);
-  const result = await acceptOrganizationInvite(user.id, token, {
-    provider: session?.authProvider,
-    ssoSourceOrganizationId: session?.ssoSourceOrganizationId,
-  });
+  const result = await acceptOrganizationInvite(user.id, token, authentication);
 
   if (result.success) {
     // we need to set user to be styched if they're not so they don't get styched since they were invited to an org
@@ -48,7 +58,11 @@ export default async function AcceptInvitePage({ params }: AcceptInvitePageProps
             ? 'Sign out and sign in through your organization SSO to accept this invitation.'
             : 'Unable to find or process the invitation. It may have expired or already been used.'}
         </p>
-        <InviteSignOutButton callbackPath={callbackPath} requireSso={requiresSso} />
+        <InviteSignOutButton
+          callbackPath={callbackPath}
+          requireSso={requiresSso}
+          expectedUserId={user.id}
+        />
       </div>
     </div>
   );

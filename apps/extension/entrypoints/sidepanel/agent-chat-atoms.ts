@@ -2,6 +2,9 @@ import { atom, getDefaultStore } from 'jotai';
 import { atomFamily } from 'jotai-family';
 import type { ContextUsage } from '@/src/shared/context-usage';
 import type { RemoteMcpStore } from '@/src/shared/remote-mcp';
+import { conversationStoreAtom } from '@/src/shared/agent-conversation-tabs';
+
+export { conversationStoreAtom };
 
 /*
  * Shared remote MCP servers, hydrated from storage. Settings mutates it and the
@@ -75,4 +78,12 @@ export const clearPerConversationAtoms = (): void => {
   const store = getDefaultStore();
   store.set(runningConversationIdsAtom, []);
   store.set(compactingConversationIdsAtom, []);
+  // The shared remote MCP servers carry the previous account's credentials.
+  // The next account must start from an empty store and hydrate its own.
+  store.set(remoteMcpStoreAtom, { servers: [] });
+  /*
+   * Drop the active conversation store so a different account cannot read the
+   * previous account's active conversation id or mode.
+   */
+  store.set(conversationStoreAtom, undefined);
 };

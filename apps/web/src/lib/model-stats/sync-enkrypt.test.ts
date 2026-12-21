@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { setTimeout } from 'node:timers/promises';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { invalidateModelStatsCache } from '@kilocode/web-shared/lib/model-stats/model-stats-cache';
 import { insertTestModelStats } from '@/tests/helpers/model-stats.helper';
 import { ENKRYPT_REVIEWED_CASES, ENKRYPT_SCORE_EXAMPLES } from '@/tests/fixtures/enkrypt-scores';
@@ -18,18 +19,6 @@ import {
 import type * as EnkryptIdentity from './enkrypt-identity';
 import { getEnkryptSyncHealth } from './enkrypt-status';
 import { syncEnkryptBenchmarks } from './sync-enkrypt';
-
-let mockApiKey: string | undefined = 'test-key';
-let mockEnabled = true;
-
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  get ENKRYPT_API_KEY() {
-    return mockApiKey;
-  },
-  get ENKRYPT_SYNC_ENABLED() {
-    return mockEnabled;
-  },
-}));
 
 jest.mock('node:timers/promises', () => ({ setTimeout: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/model-stats/model-stats-cache', () => ({
@@ -83,7 +72,8 @@ async function expectFailure(
   expect(result).not.toHaveProperty('cause');
   expect(result.stack).not.toContain('unsafe-marker');
   expect(JSON.stringify(result)).not.toContain('unsafe-marker');
-  if (mockApiKey?.trim()) expect(JSON.stringify(result)).not.toContain(mockApiKey);
+  const apiKey = process.env.ENKRYPT_API_KEY;
+  if (apiKey?.trim()) expect(JSON.stringify(result)).not.toContain(apiKey);
   return result;
 }
 
@@ -185,8 +175,7 @@ describe('syncEnkryptBenchmarks with PostgreSQL', () => {
   }
 
   beforeEach(async () => {
-    mockEnabled = true;
-    mockApiKey = 'test-key';
+    jest.replaceProperty(process, 'env', { ...process.env, ENKRYPT_API_KEY: 'test-key' });
     jest.mocked(invalidateModelStatsCache).mockReset();
     mockDelay.mockReset().mockResolvedValue(undefined);
     mockMatch
@@ -243,6 +232,8 @@ describe('syncEnkryptBenchmarks with PostgreSQL', () => {
   });
 
   it('merges only Enkrypt JSONB and atomically stores last success and safe counts', async () => {
+    const apiKey = '  synthetic+key%:/=  ';
+    process.env.ENKRYPT_API_KEY = apiKey;
     await seedSuccess();
     mockFetch.mockResolvedValueOnce(
       Response.json({
@@ -331,7 +322,7 @@ describe('syncEnkryptBenchmarks with PostgreSQL', () => {
     });
     expect(mockFetch).toHaveBeenCalledWith('https://api.enkryptai.com/leaderboard/v2/scores', {
       method: 'GET',
-      headers: { apikey: 'test-key', 'X-Enkrypt-Leaderboard-Mode': 'public' },
+      headers: { apikey: apiKey, 'X-Enkrypt-Leaderboard-Mode': 'public' },
       signal: expect.any(AbortSignal),
       redirect: 'error',
       cache: 'no-store',
@@ -735,10 +726,10 @@ describe('syncEnkryptBenchmarks with PostgreSQL', () => {
     expect(stored?.benchmarks?.enkrypt).toBeDefined();
   });
 
-  it.each([undefined, '', '   '])(
-    'rejects missing key %# without fetch or database access',
+  it.each([undefined, '', '   ', 'prefix\nsynthetic-enkrypt-header-marker'])(
+    'rejects an unusable key %# without fetch or database access',
     async key => {
-      mockApiKey = key;
+      process.env.ENKRYPT_API_KEY = key;
       const calls = [
         jest.spyOn(db, 'insert'),
         jest.spyOn(db, 'select'),
@@ -751,19 +742,58 @@ describe('syncEnkryptBenchmarks with PostgreSQL', () => {
     }
   );
 
-  it('is disabled without fetch, database access, or configuration validation', async () => {
-    mockEnabled = false;
-    mockApiKey = undefined;
-    const calls = [
-      jest.spyOn(db, 'insert'),
-      jest.spyOn(db, 'select'),
-      jest.spyOn(db, 'update'),
-      jest.spyOn(db, 'transaction'),
-    ];
-    expect(await syncEnkryptBenchmarks()).toEqual({ status: 'disabled' });
-    expect(mockFetch).not.toHaveBeenCalled();
-    for (const call of calls) expect(call).not.toHaveBeenCalled();
+  it('uses the selected STS key instead of the configured environment key', async () => {
+    const key = 'synthetic-sts+key%:/=';
+    const previous = globalThis.__kilocodeServerSecretRead;
+    const read = jest.fn(async (_name: string, _fallback: string) => key);
+    installServerSecretRead(
+      Object.assign(read, { fromSts: (name: string) => name === 'ENKRYPT_API_KEY' })
+    );
+    try {
+      expect(await syncEnkryptBenchmarks()).toMatchObject({ status: 'succeeded' });
+      expect(read).toHaveBeenCalledWith('ENKRYPT_API_KEY', '');
+      expect(mockFetch).toHaveBeenCalledWith(
+        'https://api.enkryptai.com/leaderboard/v2/scores',
+        expect.objectContaining({
+          headers: { apikey: key, 'X-Enkrypt-Leaderboard-Mode': 'public' },
+        })
+      );
+    } finally {
+      globalThis.__kilocodeServerSecretRead = previous;
+    }
   });
+
+  it.each([
+    ['blank key', ' \t'],
+    ['malformed key', 'unsafe-marker\r\nkey'],
+    ['read failure', new Error('unsafe-marker from the secret reader')],
+  ])(
+    'reports a fixed configuration error for a selected STS %s without falling back',
+    async (_label, key) => {
+      const previous = globalThis.__kilocodeServerSecretRead;
+      const read = jest.fn(async (_name: string, _fallback: string) => {
+        if (key instanceof Error) throw key;
+        return key;
+      });
+      installServerSecretRead(
+        Object.assign(read, { fromSts: (name: string) => name === 'ENKRYPT_API_KEY' })
+      );
+      try {
+        const calls = [
+          jest.spyOn(db, 'insert'),
+          jest.spyOn(db, 'select'),
+          jest.spyOn(db, 'update'),
+          jest.spyOn(db, 'transaction'),
+        ];
+        await expectFailure(syncEnkryptBenchmarks(), 'configuration');
+        expect(read).toHaveBeenCalledWith('ENKRYPT_API_KEY', '');
+        expect(mockFetch).not.toHaveBeenCalled();
+        for (const call of calls) expect(call).not.toHaveBeenCalled();
+      } finally {
+        globalThis.__kilocodeServerSecretRead = previous;
+      }
+    }
+  );
 
   it.each([
     { status: 301, category: 'upstream', attempts: 1 },

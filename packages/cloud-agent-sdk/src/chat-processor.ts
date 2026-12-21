@@ -7,7 +7,13 @@ import {
 } from './part-utils';
 import type { ChatEvent } from './normalizer';
 import type { SessionStorage } from './storage/types';
-import { MAX_REMOVAL_VERSIONS, storageVersions } from './storage/versions';
+import {
+  storageVersions,
+  createStorageVersions,
+  setRowVersion,
+  messageVersionKey,
+  rowVersionKey,
+} from './storage/versions';
 import type { UserMessage, TextPart, Part } from '@kilocode/app-shared/opencode';
 
 type ChatProcessor = {
@@ -35,17 +41,12 @@ function acceptVersion(sessionStorage: SessionStorage, event: ChatEvent): boolea
     info?.sessionID ?? part?.sessionID ?? ('sessionId' in event ? event.sessionId : '');
   const messageId = info?.id ?? part?.messageID ?? ('messageId' in event ? event.messageId : '');
   const partId = part?.id ?? ('partId' in event ? event.partId : undefined);
-  const messageKey = `${sessionId}\u0000${messageId}`;
-  const key = partId === undefined ? messageKey : `${messageKey}\u0000${partId}`;
+  const messageKey = messageVersionKey(sessionId, messageId);
+  const key = rowVersionKey(messageKey, partId);
   let versions = storageVersions.get(sessionStorage);
   if (!versions && !event.version) return true;
   if (!versions) {
-    versions = {
-      rows: new Map(),
-      messages: new Map(),
-      removals: new Map(),
-      removalFloors: new Map(),
-    };
+    versions = createStorageVersions();
     storageVersions.set(sessionStorage, versions);
   }
   const previous = versions.rows.get(key);
@@ -70,11 +71,20 @@ function acceptVersion(sessionStorage: SessionStorage, event: ChatEvent): boolea
   if (current) {
     if (current.sourceId === version.sourceId) {
       if (version.cursor < current.cursor) return false;
-      const rowPresent =
-        partId === undefined
-          ? sessionStorage.getMessageInfo(messageId) !== undefined
-          : sessionStorage.getParts(messageId).some(value => value.id === partId);
-      if (version.cursor === current.cursor && (previous?.removed || rowPresent)) return false;
+      // Presence is only read here, so resolve it lazily: most events move the
+      // cursor and can never dedupe, and resolving it eagerly would read (and
+      // on the snapshot backends, rebuild) the message's whole part list per
+      // event.
+      if (version.cursor === current.cursor) {
+        if (previous?.removed) return false;
+        const rowPresent =
+          partId === undefined
+            ? sessionStorage.getMessageInfo(messageId) !== undefined
+            : sessionStorage.hasPart
+              ? sessionStorage.hasPart(messageId, partId)
+              : sessionStorage.getPart(messageId, partId) !== undefined;
+        if (rowPresent) return false;
+      }
     } else if (current.eventId !== undefined && version.eventId === undefined) {
       return false;
     }
@@ -92,40 +102,7 @@ function acceptVersion(sessionStorage: SessionStorage, event: ChatEvent): boolea
     messageId,
     sessionId,
   };
-  versions.rows.set(key, row);
-  versions.removals.delete(key);
-  if (row.removed) {
-    versions.removals.set(key, row);
-    if (versions.removals.size > MAX_REMOVAL_VERSIONS) {
-      const oldest = versions.removals.entries().next().value;
-      if (oldest) {
-        const [oldKey, oldRow] = oldest;
-        versions.removals.delete(oldKey);
-        versions.rows.delete(oldKey);
-        const oldMessageKey = `${oldRow.sessionId}\u0000${oldRow.messageId}`;
-        if (
-          ![...versions.rows.keys()].some(
-            rowKey => rowKey === oldMessageKey || rowKey.startsWith(`${oldMessageKey}\u0000`)
-          )
-        ) {
-          versions.messages.delete(oldMessageKey);
-        }
-        let sourceFloors = versions.removalFloors.get(oldRow.sessionId);
-        if (!sourceFloors) {
-          sourceFloors = new Map();
-          versions.removalFloors.set(oldRow.sessionId, sourceFloors);
-        }
-        sourceFloors.set(
-          oldRow.version.sourceId,
-          Math.max(sourceFloors.get(oldRow.version.sourceId) ?? 0, oldRow.version.cursor)
-        );
-      }
-    }
-  }
-  const latest = versions.messages.get(messageKey);
-  if (!latest || latest.sourceId !== version.sourceId || latest.cursor < version.cursor) {
-    versions.messages.set(messageKey, version);
-  }
+  setRowVersion(versions, key, row);
   return true;
 }
 
@@ -158,14 +135,60 @@ type ChatProcessorOptions = {
     | undefined;
 };
 
-function hasTextField(part: { text?: string } | unknown): part is { text: string } {
-  return typeof part === 'object' && part !== null && 'text' in part;
+function hasTextField(part: unknown): part is { text: string } {
+  return (
+    typeof part === 'object' && part !== null && 'text' in part && typeof part.text === 'string'
+  );
 }
 
 function isSyntheticPart(part: unknown): boolean {
   return (
     typeof part === 'object' && part !== null && 'synthetic' in part && part.synthetic === true
   );
+}
+
+/**
+ * The placeholder text-part id used by synthetic user messages. Optimistic
+ * send and queued synthesis share it so they produce the same part; the
+ * `synthetic: true` flag, not this id suffix, drives reconciliation when a
+ * non-synthetic part of the same type arrives.
+ */
+export function syntheticUserTextPartId(messageId: string): string {
+  return `${messageId}-text`;
+}
+
+/**
+ * Build the synthetic user message and placeholder text part shared by
+ * optimistic sends and queued-message synthesis. `time.created` prefers an
+ * explicit creation time, then `queuedAt`, then now; `queuedAt` is only
+ * included when known.
+ */
+export function createSyntheticUserMessage(input: {
+  messageId: string;
+  sessionId: string;
+  text: string;
+  createdAt?: number | undefined;
+  queuedAt?: number | undefined;
+}): { message: UserMessage; part: TextPart } {
+  const message: UserMessage = {
+    id: input.messageId,
+    sessionID: input.sessionId,
+    role: 'user',
+    time: { created: input.createdAt ?? input.queuedAt ?? Date.now() },
+    agent: '',
+    model: { providerID: '', modelID: '' },
+    synthetic: true,
+    ...(input.queuedAt === undefined ? {} : { queuedAt: input.queuedAt }),
+  };
+  const part: TextPart = {
+    id: syntheticUserTextPartId(input.messageId),
+    sessionID: input.sessionId,
+    messageID: input.messageId,
+    type: 'text',
+    text: input.text,
+    synthetic: true,
+  };
+  return { message, part };
 }
 
 function emitToolAttachmentsBeforeStrip(
@@ -249,8 +272,7 @@ function createChatProcessor(
             stripped.text === '' &&
             !isSyntheticPart(stripped)
           ) {
-            const existingParts = sessionStorage.getParts(stripped.messageID);
-            const existing = existingParts.find(p => p.id === stripped.id);
+            const existing = sessionStorage.getPart(stripped.messageID, stripped.id);
             if (existing && hasTextField(existing) && existing.text.length > 0) {
               if (!event.version) break;
               stripped = { ...stripped, text: existing.text };
@@ -304,27 +326,19 @@ function createChatProcessor(
       // synthetic flag) and its non-synthetic parts drop this placeholder part
       // (`upsertPartDroppingStaleSyntheticParts`), so a confirmed record wins
       // the role and the parts.
-      const syntheticMessage: UserMessage = {
-        id: messageId,
-        sessionID: sessionId,
-        role: 'user',
-        time: { created: createdAt ?? Date.now() },
-        agent: '',
-        model: { providerID: '', modelID: '' },
-        synthetic: true,
-        ...(createdAt === undefined ? {} : { queuedAt: createdAt }),
-      };
-      sessionStorage.upsertMessage(syntheticMessage);
-
-      const syntheticPart: TextPart = {
-        id: `${messageId}-text`,
-        sessionID: sessionId,
-        messageID: messageId,
-        type: 'text',
+      const { message: syntheticMessage, part: syntheticPart } = createSyntheticUserMessage({
+        messageId,
+        sessionId,
         text: content,
-        synthetic: true,
+        createdAt,
+        queuedAt: createdAt,
+      });
+      const synthesize = () => {
+        sessionStorage.upsertMessage(syntheticMessage);
+        sessionStorage.upsertPart(messageId, syntheticPart);
       };
-      sessionStorage.upsertPart(messageId, syntheticPart);
+      if (sessionStorage.batch) sessionStorage.batch(synthesize);
+      else synthesize();
     },
   };
 }

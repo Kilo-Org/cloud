@@ -2,8 +2,7 @@ import type { SessionCredentialGrant } from '../../sandbox-control/session-crede
 
 /**
  * Pure decisions for the runtime-proxy canonical handle: setting it across every
- * member row, choosing the member a proactive handoff should mint through, and
- * telling whether a release leaves a shared handle in use. Kept free of DO
+ * member row and choosing the member a proactive handoff should mint through. Kept free of DO
  * storage so the rules are unit-testable and the call sites stay thin.
  */
 
@@ -20,19 +19,6 @@ export function memberHandleForSession(
 ): string | null {
   return (
     grant.kilo.runtimeProxy?.members.find(member => member.sessionId === sessionId)?.handle ?? null
-  );
-}
-
-/** The handle a released route holds, if its scope still shares that handle. */
-export function sharedCanonicalHandleSurvivesRelease(
-  grant: SessionCredentialGrant | null,
-  sessionId: string
-): boolean {
-  const members = grant?.kilo.runtimeProxy?.members ?? [];
-  const released = members.find(member => member.sessionId === sessionId);
-  if (released === undefined) return false;
-  return members.some(
-    member => member.sessionId !== sessionId && member.handle === released.handle
   );
 }
 

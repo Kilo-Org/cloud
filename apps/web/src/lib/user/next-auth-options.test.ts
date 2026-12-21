@@ -1,57 +1,110 @@
-import type * as watchwoodModule from '@/lib/auth/watchwood';
 import type * as linkingModule from '@/lib/account-linking-session';
 import type * as userModule from '@/lib/user';
 import type * as userServerModule from '@kilocode/web-shared/lib/user/server';
+import type * as domainGatesModule from '@kilocode/web-shared/lib/user/domain-gates';
+import type * as signInContextModule from '@/lib/auth/sign-in-context';
+import type * as securityNoticesModule from '@/lib/security-notices';
+import type * as utilsModule from '@kilocode/web-shared/lib/utils.server';
+import type * as utsAccountImportModule from '@/lib/auth/uts-account-import';
+
+const mockSecurityLog = jest.fn();
+
+jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
+  ...jest.requireActual<typeof utilsModule>('@kilocode/web-shared/lib/utils.server'),
+  sentryLogger:
+    (source: string, severity?: string) =>
+    (message: string, ...args: unknown[]) =>
+      mockSecurityLog(source, severity, message, ...args),
+}));
 
 jest.mock('next/headers', () => ({ cookies: jest.fn(), headers: jest.fn() }));
-jest.mock('@/lib/auth/watchwood', () => ({
-  ...jest.requireActual<typeof watchwoodModule>('@/lib/auth/watchwood'),
-  readWatchwoodSignupAssessment: jest.fn(),
+jest.mock('@/lib/auth/uts-account-import', () => {
+  const actual = jest.requireActual<typeof utsAccountImportModule>('@/lib/auth/uts-account-import');
+  return {
+    ...actual,
+    utsAuthMethodReceipt: jest.fn(actual.utsAuthMethodReceipt),
+    recordAcceptedUtsAccountImport: jest.fn(actual.recordAcceptedUtsAccountImport),
+  };
+});
+jest.mock('@/lib/user/sso', () => ({
+  processSSOUserLogin: jest.fn(),
+  verifyWorkOsSignInAuthority: jest.fn(async () => ({
+    organizationId: 'org-local',
+    workOSOrganizationId: 'workos-org',
+  })),
 }));
-jest.mock('@/lib/user/sso', () => ({ processSSOUserLogin: jest.fn() }));
 jest.mock('@/lib/user', () => ({
   ...jest.requireActual<typeof userModule>('@/lib/user'),
   findAndSyncExistingUser: jest.fn(
     jest.requireActual<typeof userModule>('@/lib/user').findAndSyncExistingUser
   ),
+  findExistingUserByAuthProvider: jest.fn(
+    jest.requireActual<typeof userModule>('@/lib/user').findExistingUserByAuthProvider
+  ),
 }));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   ...jest.requireActual<typeof userServerModule>('@kilocode/web-shared/lib/user/server'),
-  getUserFromSession: jest.fn(),
+  getUserFromSessionForCredentialIssuance: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/user/domain-gates', () => ({
+  ...jest.requireActual<typeof domainGatesModule>('@kilocode/web-shared/lib/user/domain-gates'),
   isBlockedTLD: jest.fn(),
 }));
 jest.mock('@/lib/account-linking-session', () => ({
   ...jest.requireActual<typeof linkingModule>('@/lib/account-linking-session'),
   getAccountLinkingSession: jest.fn(),
 }));
+jest.mock('@/lib/auth/sign-in-context', () => ({
+  ...jest.requireActual<typeof signInContextModule>('@/lib/auth/sign-in-context'),
+  recordSignInContext: jest.fn(
+    jest.requireActual<typeof signInContextModule>('@/lib/auth/sign-in-context').recordSignInContext
+  ),
+}));
+jest.mock('@/lib/security-notices', () => ({
+  ...jest.requireActual<typeof securityNoticesModule>('@/lib/security-notices'),
+  scheduleSecurityNotice: jest.fn(),
+}));
 
-import { describe, test, expect } from '@jest/globals';
+import { beforeAll, beforeEach, describe, test, expect } from '@jest/globals';
+import { NextRequest } from 'next/server';
+import { recordSignInContext } from '@/lib/auth/sign-in-context';
+import { withWebSignInDevice } from '@/lib/auth/web-sign-in-device';
+import { scheduleSecurityNotice } from '@/lib/security-notices';
 import { cookies, headers } from 'next/headers';
-import { readWatchwoodSignupAssessment } from '@/lib/auth/watchwood';
-import { processSSOUserLogin } from '@/lib/user/sso';
+import { processSSOUserLogin, verifyWorkOsSignInAuthority } from '@/lib/user/sso';
 import { getAccountLinkingSession } from '@/lib/account-linking-session';
 import * as userServer from '@kilocode/web-shared/lib/user/server';
+import * as domainGates from '@kilocode/web-shared/lib/user/domain-gates';
 import * as userLib from '@/lib/user';
 import { sessionAuthOptions } from '@kilocode/web-shared/lib/user/server';
 import {
   parseLinkedInProfileName,
   parseAnacondaProfile,
   parseOpenAiProfile,
+  parseWorkOsProfile,
   profileProvesEmailOwnership,
   githubEmailsProveOwnership,
-  authOptions,
+  readAuthOptions,
   parseSignInRedirectContext,
   getInvitationTokenFromCallbackPath,
   preserveSignInRedirectContext,
 } from '@/lib/user/next-auth-options';
+import { revokeWebSessionById } from '@kilocode/web-shared/lib/web-session-revocation';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { clearEmailBlacklistCache } from '@kilocode/web-shared/lib/blacklist-domains-config';
 import { createSignInTicket } from '@/lib/auth/passkey';
 import getSignInCallbackUrl from '@/lib/getSignInCallbackUrl';
 import {
+  auth_audit_logs,
+  blacklisted_domains,
+  kilocode_users,
   openai_chatgpt_connections,
+  organization_sso_domains,
   organizations,
   passkey_sign_in_tickets,
   user_auth_provider,
+  user_sign_in_contexts,
+  web_session_revoked_sessions,
 } from '@kilocode/db/schema';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import {
@@ -59,10 +112,12 @@ import {
   insertTestUserAndGoogleAuth,
 } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { and, eq, isNull } from 'drizzle-orm';
-import type { Account, Profile } from 'next-auth';
-import type { JWT } from 'next-auth/jwt';
+import type { Account, NextAuthOptions, Profile } from 'next-auth';
+import { encode as encodeNextAuthToken, type JWT } from 'next-auth/jwt';
 import jwt from 'jsonwebtoken';
-import { NEXTAUTH_SECRET, OPENAI_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
+import { hkdfSync } from 'node:crypto';
+import { OPENAI_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import {
   OPENAI_IDENTITY_SCOPE,
   OPENAI_ISSUER,
@@ -70,7 +125,20 @@ import {
   OPENAI_TOKEN_SHARING_SCOPE,
 } from '@kilocode/web-shared/lib/auth/openai/config';
 import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants';
+import { useFakeByokKms } from '@kilocode/web-shared/tests/helpers/byok-kms.helper';
 import { getOpenAiChatGptConnection } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
+import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
+import { authAuditEmailHash } from '@/lib/auth/auth-audit';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import {
+  recordAcceptedUtsAccountImport,
+  utsAuthMethodReceipt,
+} from '@/lib/auth/uts-account-import';
+
+let authOptions: NextAuthOptions;
+beforeAll(async () => {
+  authOptions = await readAuthOptions();
+});
 
 /**
  * This test verifies the LinkedIn profile name parsing logic
@@ -131,13 +199,103 @@ describe('parseLinkedInProfileName', () => {
 });
 
 describe('Discord OAuth provider', () => {
-  test('configures the issuer for Discord authorization responses', () => {
-    expect(authOptions.providers.find(provider => provider.id === 'discord')).toMatchObject({
+  test('configures the issuer for Discord authorization responses', async () => {
+    const options = await readAuthOptions('discord');
+    expect(options.providers).toHaveLength(1);
+    expect(options.providers[0]).toMatchObject({
+      id: 'discord',
       authorization: 'https://discord.com/api/oauth2/authorize?scope=identify+email',
       token: 'https://discord.com/api/oauth2/token',
       userinfo: 'https://discord.com/api/users/@me',
       options: { issuer: 'https://discord.com' },
     });
+  });
+
+  test('switches client id and secret together from a JSON secret pair', async () => {
+    const priorRead = globalThis.__kilocodeServerSecretRead;
+    try {
+      installServerSecretRead(async (name, env) =>
+        name === 'DISCORD_OAUTH_CLIENT_SECRET'
+          ? '{"clientId":"1576007028156006440","clientSecret":"sec"}'
+          : env
+      );
+      const options = await readAuthOptions('discord');
+      expect(options.providers[0]).toMatchObject({
+        options: { clientId: '1576007028156006440', clientSecret: 'sec' },
+      });
+
+      installServerSecretRead(async (name, env) =>
+        name === 'DISCORD_OAUTH_CLIENT_SECRET' ? '{"clientSecret":"sec"}' : env
+      );
+      await expect(readAuthOptions('discord')).rejects.toThrow(
+        'DISCORD_OAUTH_CLIENT_SECRET JSON must hold a clientId and clientSecret'
+      );
+    } finally {
+      globalThis.__kilocodeServerSecretRead = priorRead;
+    }
+  });
+
+  test('proves the client that built the provider even when the secret rotates mid-callback', async () => {
+    const priorRead = globalThis.__kilocodeServerSecretRead;
+    const priorEnv = process.env;
+    let discordSecret = '{"clientId":"1576007028156006440","clientSecret":"sec"}';
+    const secretReads: string[] = [];
+    try {
+      installServerSecretRead(async (name, env) => {
+        secretReads.push(name);
+        return name === 'DISCORD_OAUTH_CLIENT_SECRET' ? discordSecret : env;
+      });
+      const options = await readAuthOptions('discord');
+      discordSecret = '{"clientId":"rotated-client","clientSecret":"rotated-secret"}';
+      secretReads.length = 0;
+      process.env = {
+        ...priorEnv,
+        VERCEL_ENV: 'development',
+        VERCEL_TARGET_ENV: 'development',
+        VERCEL: undefined,
+        UTS_BROWSER_SESSIONS: 'on',
+      };
+
+      const subject = `discord-${crypto.randomUUID()}`;
+      const email = `${subject}@example.com`;
+      const user = await insertTestUser({ google_user_email: email });
+      await db.insert(user_auth_provider).values({
+        kilo_user_id: user.id,
+        provider: 'discord',
+        provider_account_id: subject,
+        email,
+        avatar_url: '',
+        hosted_domain: hosted_domain_specials.discord,
+      });
+      const account: Account = { provider: 'discord', providerAccountId: subject, type: 'oauth' };
+      jest
+        .mocked(utsAuthMethodReceipt)
+        .mockReturnValueOnce(Promise.resolve({ observedAt: new Date().toISOString() }));
+      jest.mocked(recordAcceptedUtsAccountImport).mockResolvedValueOnce(undefined);
+
+      await options.callbacks!.jwt!({
+        token: {},
+        account,
+        user: { id: user.id, email, name: 'Discord User' },
+        profile: { id: subject, email, verified: true } as Profile,
+        trigger: 'signIn',
+        isNewUser: false,
+        session: undefined,
+      });
+
+      const readObservation = jest.mocked(recordAcceptedUtsAccountImport).mock.calls.at(-1)?.[2];
+      if (typeof readObservation !== 'function') throw new Error('Missing observation reader');
+      await expect(readObservation()).resolves.toMatchObject({
+        provider: 'discord',
+        subject,
+        issuer: 'https://discord.com',
+        clientId: '1576007028156006440',
+      });
+      expect(secretReads).not.toContain('DISCORD_OAUTH_CLIENT_SECRET');
+    } finally {
+      process.env = priorEnv;
+      globalThis.__kilocodeServerSecretRead = priorRead;
+    }
   });
 });
 
@@ -188,8 +346,11 @@ describe('Anaconda OAuth provider', () => {
     expect(() => parseAnacondaProfile(profile)).toThrow();
   });
 
-  test('registers discovery, ID tokens, OIDC checks, and client secret POST authentication', () => {
-    expect(authOptions.providers.find(provider => provider.id === 'anaconda')).toMatchObject({
+  test('registers discovery, ID tokens, OIDC checks, and client secret POST authentication', async () => {
+    const options = await readAuthOptions('anaconda');
+    expect(options.providers).toHaveLength(1);
+    expect(options.providers[0]).toMatchObject({
+      id: 'anaconda',
       issuer: 'https://auth.anaconda.com/api/auth',
       wellKnown: 'https://anaconda.com/.well-known/openid-configuration',
       authorization: { params: { scope: 'openid profile email' } },
@@ -238,8 +399,10 @@ describe('OpenAI (ChatGPT) OAuth provider', () => {
     expect(() => parseOpenAiProfile(profile)).toThrow();
   });
 
-  test('registers the registered callback path, ID tokens, OIDC checks and confidential-client auth', () => {
-    const provider = authOptions.providers.find(p => p.id === 'openai') as unknown as
+  test('registers the registered callback path, ID tokens, OIDC checks and confidential-client auth', async () => {
+    const options = await readAuthOptions('openai');
+    expect(options.providers).toHaveLength(1);
+    const provider = options.providers[0] as unknown as
       | {
           id: string;
           name: string;
@@ -271,12 +434,38 @@ describe('OpenAI (ChatGPT) OAuth provider', () => {
     expect(provider?.client.redirect_uris).toEqual([OPENAI_REDIRECT_URI]);
     expect(provider?.token.request).toBeInstanceOf(Function);
   });
+
+  test('reads the legacy client secret lazily without changing its bytes', async () => {
+    async function currentSecret() {
+      const options = await readAuthOptions('openai');
+      const provider = options.providers.find(p => p.id === 'openai');
+      if (provider?.type !== 'oauth') throw new Error('Expected an OpenAI OAuth provider');
+      return provider.clientSecret;
+    }
+    const secret = '  synthetic+client%:/=  ';
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      OPENAI_CLIENT_SECRET: secret,
+    });
+    try {
+      await expect(currentSecret()).resolves.toBe(secret);
+      delete process.env.OPENAI_CLIENT_SECRET;
+      await expect(currentSecret()).resolves.toBe('');
+    } finally {
+      env.restore();
+    }
+  });
 });
 
 describe('sessionAuthOptions', () => {
   test('reads a session with the same configuration as authOptions', async () => {
-    expect(authOptions.secret).toBe(sessionAuthOptions.secret);
-    expect(authOptions.logger).toBe(sessionAuthOptions.logger);
+    expect(authOptions.secret).toBe((await userServer.readSessionAuthOptions()).secret);
+    expect(authOptions.providers).toEqual([]);
+    // Sign-in adds one step to `error`: it records an OAuth callback refusal.
+    expect(authOptions.logger).toEqual({
+      ...sessionAuthOptions.logger,
+      error: expect.any(Function),
+    });
     expect(authOptions.pages).toBe(sessionAuthOptions.pages);
     expect(authOptions.debug).toBe(sessionAuthOptions.debug);
     // Server reads keep the per-session claim; the browser-facing session
@@ -287,6 +476,45 @@ describe('sessionAuthOptions', () => {
     const token = { kiloUserId: 'user-id', version: 3 } as JWT;
     await expect(authOptions.callbacks?.jwt?.({ token } as never)).resolves.toBe(token);
     await expect(sessionAuthOptions.callbacks.jwt({ token } as never)).resolves.toBe(token);
+  });
+
+  test('a revoked webSessionId cannot be renewed by the legacy jwt session read', async () => {
+    const user = await insertTestUser();
+    const webSessionId = `revoked-legacy-${crypto.randomUUID()}`;
+    try {
+      const liveToken = { kiloUserId: user.id, version: 3, webSessionId } as JWT;
+      await expect(authOptions.callbacks?.jwt?.({ token: liveToken } as never)).resolves.toBe(
+        liveToken
+      );
+
+      await revokeWebSessionById(
+        user.id,
+        webSessionId,
+        new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)
+      );
+
+      // No trigger is the rolling-renewal read: it must throw so NextAuth
+      // clears the cookie instead of re-signing the revoked id with a fresh
+      // exp that would outlive the revocation row.
+      await expect(
+        authOptions.callbacks?.jwt?.({
+          token: { kiloUserId: user.id, version: 3, webSessionId },
+        } as never)
+      ).rejects.toThrow('Web session revoked');
+
+      // A session update (`POST /api/auth/session`) is also a rolling
+      // renewal: it must not resurrect the revoked id either.
+      await expect(
+        authOptions.callbacks?.jwt?.({
+          token: { kiloUserId: user.id, version: 3, webSessionId },
+          trigger: 'update',
+        } as never)
+      ).rejects.toThrow('Web session revoked');
+    } finally {
+      await db
+        .delete(web_session_revoked_sessions)
+        .where(eq(web_session_revoked_sessions.kilo_user_id, user.id));
+    }
   });
 
   test('server reads expose webSessionId and the browser response strips it', async () => {
@@ -307,10 +535,85 @@ describe('sessionAuthOptions', () => {
     expect(browserSession).not.toHaveProperty('webSessionId');
     expect(browserSession).not.toHaveProperty('webSessionPepper');
   });
+
+  test('reads the OpenAI environment fallback without changing its bytes', async () => {
+    const previous = process.env.OPENAI_CLIENT_SECRET;
+    const legacy = '  legacy+openai=fixture  ';
+    process.env.OPENAI_CLIENT_SECRET = legacy;
+    try {
+      const options = await readAuthOptions('openai');
+      expect(options.providers.find(provider => provider.id === 'openai')).toMatchObject({
+        clientSecret: legacy,
+      });
+    } finally {
+      if (previous === undefined) delete process.env.OPENAI_CLIENT_SECRET;
+      else process.env.OPENAI_CLIENT_SECRET = previous;
+    }
+  });
+
+  test('decodes a browser session with the selected NextAuth signer', async () => {
+    const priorRead = globalThis.__kilocodeServerSecretRead;
+    const selected = 'selected-session-fixture';
+    try {
+      installServerSecretRead(async (name, env) => (name === 'NEXTAUTH_SECRET' ? selected : env));
+
+      const signIn = await readAuthOptions();
+      if (!signIn.secret) throw new Error('Expected a session signer');
+      const token = await encodeNextAuthToken({
+        token: { sub: 'fixture-user' },
+        secret: signIn.secret,
+      });
+      const session = await userServer.readSessionAuthOptions();
+      await expect(session.jwt.decode({ token, secret: session.secret })).resolves.toMatchObject({
+        sub: 'fixture-user',
+      });
+      expect(session.secret).toBe(selected);
+    } finally {
+      globalThis.__kilocodeServerSecretRead = priorRead;
+    }
+  });
+
+  test('uses selected session and provider credentials without falling back on a failed read', async () => {
+    const priorRead = globalThis.__kilocodeServerSecretRead;
+    const missing = new Error('Selected provider credential is missing');
+    try {
+      installServerSecretRead(async (name, env) => {
+        if (name === 'NEXTAUTH_SECRET') return 'selected-session-secret';
+        if (name === 'OPENAI_CLIENT_SECRET') return 'selected-openai-secret';
+        return env;
+      });
+      const options = await readAuthOptions('openai');
+      expect(options.secret).toBe('selected-session-secret');
+      expect(options.providers.find(provider => provider.id === 'openai')).toMatchObject({
+        clientSecret: 'selected-openai-secret',
+      });
+
+      installServerSecretRead(async (name, env) => {
+        if (name === 'DISCORD_OAUTH_CLIENT_SECRET') throw missing;
+        return env;
+      });
+      await expect(readAuthOptions('discord')).rejects.toBe(missing);
+    } finally {
+      globalThis.__kilocodeServerSecretRead = priorRead;
+    }
+  });
 });
 
 describe('OpenAI (ChatGPT) sign-in connection persistence', () => {
-  const jwtCallback = authOptions.callbacks?.jwt;
+  const jwtCallback: NonNullable<NonNullable<NextAuthOptions['callbacks']>['jwt']> = params =>
+    authOptions.callbacks!.jwt!(params);
+  const kms = useFakeByokKms();
+  const priorEnv = process.env;
+
+  // The sign-in is the legacy combined OAuth flow, which a serving deployment replaces with the
+  // scoped ChatGPT browser handoff.
+  beforeEach(() => {
+    process.env = { ...priorEnv, VERCEL_TARGET_ENV: 'preview' };
+  });
+
+  afterEach(() => {
+    process.env = priorEnv;
+  });
 
   async function seedOpenAiUser(sub: string) {
     const email = `openai-${crypto.randomUUID()}@example.com`;
@@ -385,7 +688,7 @@ describe('OpenAI (ChatGPT) sign-in connection persistence', () => {
     expect(row?.is_enabled).toBe(true);
   });
 
-  test('persists an organization connection when the profile carries the organization', async () => {
+  test('an ordinary sign-in writes only the personal row even when the profile carries an organization id', async () => {
     const sub = `subject-${crypto.randomUUID()}`;
     const { user, email } = await seedOpenAiUser(sub);
     const organization = await createTestOrganization(
@@ -395,12 +698,17 @@ describe('OpenAI (ChatGPT) sign-in connection persistence', () => {
     );
 
     const args = openAiSignInArgs(user.id, email, sub);
+    // Provider profile fields never select an organization row: only a
+    // server-derived link-session owner (the signIn callback) may.
     (args.profile as Record<string, unknown>).openAiChatGptOrganizationId = organization.id;
 
     await jwtCallback!(args);
 
     await expect(
       getOpenAiChatGptConnection({ kiloUserId: user.id, organizationId: organization.id })
+    ).resolves.toBeNull();
+    await expect(
+      getOpenAiChatGptConnection({ kiloUserId: user.id, organizationId: null })
     ).resolves.toMatchObject({
       access_token: 'signin-access-token',
       refresh_token: 'signin-refresh-token',
@@ -463,6 +771,50 @@ describe('OpenAI (ChatGPT) sign-in connection persistence', () => {
       access_token: 'signin-access-token',
       refresh_token: 'signin-refresh-token',
     });
+  });
+
+  test('seals the delegated connection for the signing-in user into the envelope', async () => {
+    const sub = `subject-${crypto.randomUUID()}`;
+    const { user, email } = await seedOpenAiUser(sub);
+
+    await jwtCallback!(openAiSignInArgs(user.id, email, sub));
+
+    const [row] = await db
+      .select()
+      .from(openai_chatgpt_connections)
+      .where(
+        and(
+          eq(openai_chatgpt_connections.kilo_user_id, user.id),
+          isNull(openai_chatgpt_connections.organization_id)
+        )
+      );
+    expect(row?.encrypted_connection_envelope).not.toBeNull();
+    expect(JSON.stringify(row?.encrypted_connection_envelope)).not.toContain('signin-access-token');
+    expect(JSON.stringify(row?.encrypted_connection_envelope)).not.toContain(
+      'signin-refresh-token'
+    );
+    expect(kms.requests.find(request => request.path === '/data-key')?.body).toMatchObject({
+      owner_type: 'user',
+      owner_id: user.id,
+      provider_id: 'openai-chatgpt-oauth:personal',
+      actor_user_id: user.id,
+      key_id: row?.encrypted_connection_envelope?.key_id,
+    });
+  });
+
+  test('does not fail the sign-in when the KMS service cannot create a data key', async () => {
+    const sub = `subject-${crypto.randomUUID()}`;
+    const { user, email } = await seedOpenAiUser(sub);
+    kms.fail('/data-key');
+
+    const token = await jwtCallback!(openAiSignInArgs(user.id, email, sub));
+
+    expect(token.kiloUserId).toBe(user.id);
+    const rows = await db
+      .select()
+      .from(openai_chatgpt_connections)
+      .where(eq(openai_chatgpt_connections.kilo_user_id, user.id));
+    expect(rows).toHaveLength(0);
   });
 
   test('does not fail the sign-in when storing the connection fails', async () => {
@@ -528,6 +880,27 @@ describe('profileProvesEmailOwnership', () => {
 
   test('rejects a GitHub profile without the email list proof', () => {
     expect(profileProvesEmailOwnership({ login: 'octocat' }, 'github')).toBe(false);
+  });
+
+  test('accepts a Google profile only for a Gmail address or a Workspace account', () => {
+    expect(
+      profileProvesEmailOwnership({ email_verified: true, email: 'User@Gmail.com' }, 'google')
+    ).toBe(true);
+    expect(
+      profileProvesEmailOwnership(
+        { email_verified: true, email: 'user@corp.test', hd: 'corp.test' },
+        'google'
+      )
+    ).toBe(true);
+    expect(
+      profileProvesEmailOwnership({ email_verified: true, email: 'user@corp.test' }, 'google')
+    ).toBe(false);
+    expect(
+      profileProvesEmailOwnership(
+        { email_verified: false, email: 'user@corp.test', hd: 'corp.test' },
+        'google'
+      )
+    ).toBe(false);
   });
 
   test('keeps the generic claim rule for GitLab', () => {
@@ -682,7 +1055,6 @@ describe('preserveSignInRedirectContext', () => {
 describe('WorkOS sign-in callback', () => {
   const callbackPath = '/users/accept-invite/invite-token';
   const requestHeaders = new Headers({ 'accept-language': 'en-US', 'x-vercel-ip-country': 'US' });
-  const watchwood = { status: 'assessed', riskScore: 0.4, latencyMs: 12, assessedAt: 123 } as const;
   const signInArgs = {
     user: { id: 'workos-user', email: 'user@example.com', name: 'Test User', image: null },
     account: { provider: 'workos', providerAccountId: 'workos-user', type: 'oauth' as const },
@@ -690,6 +1062,9 @@ describe('WorkOS sign-in callback', () => {
   };
 
   beforeEach(() => {
+    // This suite calls the callbacks directly, without the browser authority the sign-in route
+    // establishes; a serving deployment refuses that as SIGN-IN-UNFINISHED.
+    process.env.VERCEL_TARGET_ENV = 'preview';
     const callbackUrl = getSignInCallbackUrl({ callbackPath });
     jest.mocked(cookies).mockResolvedValue({
       get: (name: string) => {
@@ -700,22 +1075,22 @@ describe('WorkOS sign-in callback', () => {
     } as Awaited<ReturnType<typeof cookies>>);
     jest.mocked(headers).mockResolvedValue(requestHeaders as Awaited<ReturnType<typeof headers>>);
     jest.mocked(getAccountLinkingSession).mockResolvedValue(null);
-    jest.mocked(readWatchwoodSignupAssessment).mockResolvedValue(watchwood);
     jest.mocked(processSSOUserLogin).mockResolvedValue(true);
-    jest.mocked(userLib.findAndSyncExistingUser).mockResolvedValue(null);
-    jest.mocked(userServer.isBlockedTLD).mockResolvedValue(false);
+    jest.mocked(userLib.findExistingUserByAuthProvider).mockResolvedValue(null);
+    jest.mocked(domainGates.isBlockedTLD).mockResolvedValue(false);
   });
 
   afterEach(() => {
+    delete process.env.VERCEL_TARGET_ENV;
     jest
-      .mocked(userLib.findAndSyncExistingUser)
+      .mocked(userLib.findExistingUserByAuthProvider)
       .mockImplementation(
-        jest.requireActual<typeof userModule>('@/lib/user').findAndSyncExistingUser
+        jest.requireActual<typeof userModule>('@/lib/user').findExistingUserByAuthProvider
       );
     jest.clearAllMocks();
   });
 
-  test('forwards the Watchwood assessment, tracking context and invitation token', async () => {
+  test('forwards the tracking context and invitation token', async () => {
     await expect(authOptions.callbacks!.signIn!(signInArgs)).resolves.toBe(true);
 
     expect(processSSOUserLogin).toHaveBeenCalledTimes(1);
@@ -723,9 +1098,50 @@ describe('WorkOS sign-in callback', () => {
       expect.objectContaining({ provider: 'workos', google_user_email: 'user@example.com' }),
       requestHeaders,
       'impact-click',
-      expect.objectContaining({ watchwood, locale: 'en-US', countryCode: 'US' }),
+      expect.objectContaining({ locale: 'en-US', countryCode: 'US' }),
       'invite-token'
     );
+  });
+
+  test('refuses a foreign-tenant WorkOS callback before parking any continuation', async () => {
+    // Parked proofs run only where UTS browser sign-ins are served.
+    const previousUts = process.env.UTS_BROWSER_SESSIONS;
+    const previousTarget = process.env.VERCEL_TARGET_ENV;
+    const previousVercel = process.env.VERCEL;
+    const previousEnv = process.env.VERCEL_ENV;
+    process.env.UTS_BROWSER_SESSIONS = 'on';
+    delete process.env.VERCEL_TARGET_ENV;
+    delete process.env.VERCEL;
+    delete process.env.VERCEL_ENV;
+    jest
+      .mocked(verifyWorkOsSignInAuthority)
+      .mockRejectedValueOnce(new Error('SSO sign-in organization does not match'));
+    try {
+      const result = await authOptions.callbacks!.signIn!({
+        ...signInArgs,
+        user: { ...signInArgs.user, email: 'user@foreign.example.com' },
+        profile: { organization_id: 'other-tenant-org', connection_id: 'conn-other' },
+      } as never);
+      expect(typeof result === 'string' && result).toContain('error=OAUTH_ERROR');
+      expect(result).not.toContain('/users/sign_in/finish');
+    } finally {
+      if (previousUts === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+      else process.env.UTS_BROWSER_SESSIONS = previousUts;
+      if (previousTarget === undefined) delete process.env.VERCEL_TARGET_ENV;
+      else process.env.VERCEL_TARGET_ENV = previousTarget;
+      if (previousVercel === undefined) delete process.env.VERCEL;
+      else process.env.VERCEL = previousVercel;
+      if (previousEnv === undefined) delete process.env.VERCEL_ENV;
+      else process.env.VERCEL_ENV = previousEnv;
+    }
+    expect(verifyWorkOsSignInAuthority).toHaveBeenCalledWith(
+      expect.objectContaining({
+        provider: 'workos',
+        organization_id: 'other-tenant-org',
+        connection_id: 'conn-other',
+      })
+    );
+    expect(processSSOUserLogin).not.toHaveBeenCalled();
   });
 
   test('preserves the invitation callback on an SSO error redirect', async () => {
@@ -740,28 +1156,75 @@ describe('WorkOS sign-in callback', () => {
     expect(redirect.searchParams.get('callbackPath')).toBe(callbackPath);
   });
 
-  test('does not forward the invitation or Watchwood context during account linking', async () => {
+  test('refuses an SSO link callback instead of signing in again', async () => {
+    const owner = await insertTestUser({
+      google_user_email: `workos-link-${crypto.randomUUID()}@workos-link.example`,
+    });
     jest.mocked(getAccountLinkingSession).mockResolvedValue({
-      existingUserId: 'existing-user',
+      existingUserId: owner.id,
       targetProvider: 'workos',
+      webSessionIdHash: hashWebSessionId('web-session-sso-link'),
       createdAt: Date.now(),
     });
-    jest
-      .mocked(userServer.getUserFromSession)
-      .mockResolvedValue({ id: 'existing-user' } as Awaited<
-        ReturnType<typeof userServer.getUserFromSession>
-      >);
+    jest.mocked(userServer.getUserFromSessionForCredentialIssuance).mockResolvedValue({
+      user: owner,
+      authFailedResponse: null,
+      webSessionId: 'web-session-sso-link',
+    } as Awaited<ReturnType<typeof userServer.getUserFromSessionForCredentialIssuance>>);
 
-    await expect(authOptions.callbacks!.signIn!(signInArgs)).resolves.toBe(true);
-    expect(processSSOUserLogin).toHaveBeenCalledTimes(1);
-    expect(processSSOUserLogin).toHaveBeenCalledWith(
-      expect.objectContaining({ provider: 'workos' }),
-      requestHeaders,
-      null,
-      { watchwood: undefined },
-      undefined
+    await expect(authOptions.callbacks!.signIn!(signInArgs)).resolves.toBe(
+      '/connected-accounts?error=LINKING-FAILED'
     );
-    expect(readWatchwoodSignupAssessment).not.toHaveBeenCalled();
+    expect(processSSOUserLogin).not.toHaveBeenCalled();
+  });
+
+  test('accepts the first SSO sign-in without reading the account it creates, and leaves its row to the session', async () => {
+    const providerAccountId = `workos-${crypto.randomUUID()}`;
+    let createdUserId: string | undefined;
+    // Account reads fail once the account exists: a read after the SSO login
+    // committed could only turn a sign-in that succeeded into an error.
+    const readFailure = new Error('account read failed');
+    const findUser = jest.spyOn(db.query.kilocode_users, 'findFirst');
+    const select = jest.spyOn(db, 'select');
+    jest.mocked(processSSOUserLogin).mockImplementation(async () => {
+      const created = await insertTestUser({
+        google_user_email: `sso-first-${crypto.randomUUID()}@example.com`,
+      });
+      await db.insert(user_auth_provider).values({
+        kilo_user_id: created.id,
+        provider: 'workos',
+        provider_account_id: providerAccountId,
+        email: created.google_user_email,
+        avatar_url: '',
+        hosted_domain: null,
+      });
+      createdUserId = created.id;
+      findUser.mockRejectedValue(readFailure);
+      select.mockImplementation(() => {
+        throw readFailure;
+      });
+      return true;
+    });
+
+    try {
+      await expect(
+        authOptions.callbacks!.signIn!({
+          ...signInArgs,
+          account: { ...signInArgs.account, providerAccountId },
+        })
+      ).resolves.toBe(true);
+    } finally {
+      findUser.mockRestore();
+      select.mockRestore();
+    }
+
+    expect(createdUserId).toBeDefined();
+    expect(
+      await db
+        .select()
+        .from(auth_audit_logs)
+        .where(eq(auth_audit_logs.user_id, createdUserId ?? ''))
+    ).toEqual([]);
   });
 });
 
@@ -775,37 +1238,56 @@ describe('Sign-in verification address', () => {
     process.env = { ...originalEnv };
     delete process.env.VERCEL;
     delete process.env.VERCEL_ENV;
+    process.env.VERCEL_TARGET_ENV = 'preview';
+    mockSecurityLog.mockClear();
   });
 
   afterEach(() => {
     process.env = originalEnv;
+    jest.restoreAllMocks();
   });
 
-  async function signInWithTurnstile(turnstileIp: string, requestHeaders: Headers) {
+  async function signInWithTurnstile(
+    turnstileIp: string,
+    requestHeaders: Headers,
+    {
+      token,
+      domain = 'gmail.com',
+      callbackUrlCookie,
+    }: { token?: string; domain?: string; callbackUrlCookie?: string } = {}
+  ) {
     const user = await insertTestUserAndGoogleAuth({
-      google_user_email: `turnstile-${crypto.randomUUID()}@gmail.com`,
+      google_user_email: `turnstile-${crypto.randomUUID()}@${domain}`,
       google_user_name: 'Turnstile User',
     });
     const now = Math.floor(Date.now() / 1000);
-    const verification = jwt.sign(
-      { guid: turnstileGuid, ip: turnstileIp, iat: now, exp: now + 3600 },
-      NEXTAUTH_SECRET,
-      { algorithm: 'HS256' }
-    );
+    const verification =
+      token ??
+      jwt.sign(
+        { guid: turnstileGuid, ip: turnstileIp, iat: now, exp: now + 3600 },
+        Buffer.from(
+          hkdfSync('sha256', getEnvVariable('NEXTAUTH_SECRET'), '', 'kilo:turnstile-jwt:v1', 32)
+        ),
+        { algorithm: 'HS256', keyid: 'hkdf-v1' }
+      );
 
     jest.mocked(cookies).mockResolvedValue({
-      get: (name: string) => (name === 'turnstile_jwt' ? { name, value: verification } : undefined),
+      get: (name: string) =>
+        name === 'turnstile_jwt'
+          ? { name, value: verification }
+          : name === 'next-auth.callback-url' && callbackUrlCookie !== undefined
+            ? { name, value: callbackUrlCookie }
+            : undefined,
       delete: jest.fn(),
     } as unknown as Awaited<ReturnType<typeof cookies>>);
     jest.mocked(headers).mockResolvedValue(requestHeaders as Awaited<ReturnType<typeof headers>>);
     jest.mocked(getAccountLinkingSession).mockResolvedValue(null);
-    jest.mocked(readWatchwoodSignupAssessment).mockResolvedValue(undefined);
     jest
-      .mocked(userLib.findAndSyncExistingUser)
+      .mocked(userLib.findExistingUserByAuthProvider)
       .mockImplementation(
-        jest.requireActual<typeof userModule>('@/lib/user').findAndSyncExistingUser
+        jest.requireActual<typeof userModule>('@/lib/user').findExistingUserByAuthProvider
       );
-    jest.mocked(userServer.isBlockedTLD).mockResolvedValue(false);
+    jest.mocked(domainGates.isBlockedTLD).mockResolvedValue(false);
 
     const profile = {
       sub: `subject-${user.id}`,
@@ -835,10 +1317,16 @@ describe('Sign-in verification address', () => {
     ).resolves.toBe(true);
   });
 
-  test('accepts a single-entry forwarded header for the recorded address', async () => {
+  test('accepts a matching client address and logs only provider and outcome', async () => {
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+
     await expect(
       signInWithTurnstile('203.0.113.7', new Headers({ 'x-forwarded-for': '203.0.113.7' }))
     ).resolves.toBe(true);
+
+    expect(
+      log.mock.calls.filter(([message]) => message === 'Turnstile verification validated')
+    ).toEqual([['Turnstile verification validated', { provider: 'google', outcome: 'validated' }]]);
   });
 
   test('accepts the platform address when Vercel labels a multi-entry chain', async () => {
@@ -855,6 +1343,22 @@ describe('Sign-in verification address', () => {
     ).resolves.toBe(true);
   });
 
+  test('refuses an invalid token and omits the verification error details', async () => {
+    const result = await signInWithTurnstile('203.0.113.7', new Headers(), {
+      token: 'invalid-fixture-token',
+    });
+
+    expect(result).toContain('error=INVALID_VERIFICATION');
+    expect(mockSecurityLog.mock.calls).toEqual([
+      [
+        'turnstile-auth',
+        undefined,
+        'SECURITY: Invalid Turnstile JWT',
+        { provider: 'google', outcome: 'invalid_token' },
+      ],
+    ]);
+  });
+
   test('refuses a client address that differs from the recorded one', async () => {
     const result = await signInWithTurnstile(
       '203.0.113.7',
@@ -862,6 +1366,14 @@ describe('Sign-in verification address', () => {
     );
 
     expect(result).toContain('error=IP_MISMATCH');
+    expect(mockSecurityLog.mock.calls).toEqual([
+      [
+        'turnstile-auth',
+        undefined,
+        'SECURITY: IP mismatch',
+        { provider: 'google', outcome: 'address_mismatch' },
+      ],
+    ]);
   });
 
   test('refuses an unlabelled forwarded chain when Vercel labels the sign-in', async () => {
@@ -882,6 +1394,36 @@ describe('Sign-in verification address', () => {
     );
 
     expect(result).toContain('error=IP_MISMATCH');
+    expect(mockSecurityLog.mock.calls).toEqual([
+      [
+        'turnstile-auth',
+        undefined,
+        'SECURITY: IP mismatch',
+        { provider: 'google', outcome: 'address_unresolved' },
+      ],
+    ]);
+  });
+
+  test('refuses a blocked email and omits the address and account details', async () => {
+    const domain = 'blocked-sign-in.example';
+    await db.insert(blacklisted_domains).values({ domain });
+    clearEmailBlacklistCache();
+
+    try {
+      const result = await signInWithTurnstile('203.0.113.7', new Headers(), { domain });
+      expect(result).toContain('error=BLOCKED');
+      expect(mockSecurityLog.mock.calls).toEqual([
+        [
+          'auth',
+          'warning',
+          'SECURITY: Blocked sign-in email',
+          { provider: 'google', outcome: 'blocked_email' },
+        ],
+      ]);
+    } finally {
+      await db.delete(blacklisted_domains).where(eq(blacklisted_domains.domain, domain));
+      clearEmailBlacklistCache();
+    }
   });
 });
 
@@ -899,14 +1441,15 @@ type PasskeyProviderConfig = {
   authorize?: (credentials: { ticket: string } | undefined) => unknown;
 };
 
+let passkeyOptions: NextAuthOptions;
+
 /**
  * next-auth v4 keeps a CredentialsProvider's user config under `options` until
- * the request-scoped normalization merges it onto the provider, so the raw
- * `authOptions.providers` entries for both `email` and `passkey` read
- * `id: 'credentials'`. Resolve the user config the way next-auth does.
+ * the request-scoped normalization merges it onto the provider. The raw
+ * entry reads `id: 'credentials'`.
  */
 function passkeyProviderConfigs(): PasskeyProviderConfig[] {
-  return authOptions.providers.map(candidate => ({
+  return passkeyOptions.providers.map(candidate => ({
     id: candidate.id,
     ...((candidate as { options?: PasskeyProviderConfig }).options ?? {}),
   }));
@@ -923,23 +1466,46 @@ function getPasskeyAuthorize() {
 }
 
 describe('passkey provider', () => {
+  const priorEnv = process.env;
+
+  // The passkey callbacks are exercised directly; a serving deployment hands them to the scoped
+  // browser authority, which needs the sign-in route's browser authority.
+  beforeEach(() => {
+    process.env = { ...priorEnv, VERCEL_TARGET_ENV: 'preview' };
+  });
+
+  afterEach(() => {
+    process.env = priorEnv;
+  });
+
+  beforeAll(async () => {
+    passkeyOptions = await readAuthOptions('passkey');
+  });
+
   test('registers a passkey credentials provider that exchanges a ticket', () => {
-    expect(passkeyProviderConfigs().find(candidate => candidate.id === 'passkey')).toMatchObject({
-      name: 'Passkey',
-      credentials: { ticket: expect.anything() },
-    });
+    expect(passkeyProviderConfigs()).toEqual([
+      expect.objectContaining({
+        id: 'passkey',
+        name: 'Passkey',
+        credentials: { ticket: expect.anything() },
+      }),
+    ]);
   });
 
   test('a ticket authorizes its owner and a replayed ticket mints no session', async () => {
     const authorize = getPasskeyAuthorize();
-    const user = await insertTestUser({ google_user_name: 'Passkey Owner' });
+    const user = await insertTestUser({
+      google_user_name: 'Passkey Owner',
+      web_session_pepper: 'passkey-owner-pepper',
+    });
     const ticket = await createSignInTicket(user.id);
 
-    await expect(authorize({ ticket })).resolves.toEqual({
+    await expect(authorize({ ticket })).resolves.toMatchObject({
       id: user.id,
       email: user.google_user_email,
       name: 'Passkey Owner',
       image: user.google_user_image_url,
+      webSessionPepperAtConsume: user.web_session_pepper,
     });
 
     // A ticket is single-use: the atomic redemption consumed the row, so the
@@ -968,6 +1534,34 @@ describe('passkey provider', () => {
     await expect(authorize({ ticket })).resolves.toBeNull();
   });
 
+  test('the jwt callback refuses a ticket consumed before a recovery rotated the pepper', async () => {
+    const user = await insertTestUser({
+      google_user_name: 'Recovery Race User',
+      web_session_pepper: 'pre-recovery-pepper',
+    });
+    const ticket = await createSignInTicket(user.id);
+    const authorized = await getPasskeyAuthorize()({ ticket });
+    if (!authorized) throw new Error('ticket did not authorize');
+
+    // Account recovery lands between ticket consumption and JWT issuance.
+    await db
+      .update(kilocode_users)
+      .set({ web_session_pepper: 'post-recovery-pepper' })
+      .where(eq(kilocode_users.id, user.id));
+
+    await expect(
+      authOptions.callbacks!.jwt!({
+        token: {},
+        account: { provider: 'passkey', providerAccountId: user.id, type: 'credentials' },
+        user: authorized,
+        trigger: 'signIn',
+        profile: undefined,
+        isNewUser: false,
+        session: undefined,
+      } as never)
+    ).rejects.toThrow('Sign-in superseded by account recovery');
+  });
+
   test('the jwt callback resolves a passkey by user id and sets the session claims', async () => {
     const user = await insertTestUser({
       google_user_name: 'Passkey Jwt User',
@@ -990,5 +1584,304 @@ describe('passkey provider', () => {
     expect(token.webSessionPepper).toBe('passkey-web-session-pepper');
     // 32 random bytes, base64url, minted only on the sign-in trigger.
     expect(token.webSessionId).toMatch(/^[A-Za-z0-9_-]{43}$/);
+  });
+
+  describe('parseWorkOsProfile', () => {
+    test('IdP raw attributes cannot supply the organization or connection ids', () => {
+      const profile = parseWorkOsProfile({
+        id: 'user-1',
+        email: 'victim@example.com',
+        raw_attributes: {
+          organization_id: 'org_evil',
+          connection_id: 'conn_evil',
+        },
+      });
+      expect(profile.organization_id).toBeNull();
+      expect(profile.connection_id).toBeNull();
+    });
+
+    test('top-level WorkOS exchange fields supply the organization and connection ids', () => {
+      const profile = parseWorkOsProfile({
+        id: 'user-1',
+        email: 'user@example.com',
+        organization_id: 'org_1',
+        connection_id: 'conn_1',
+        raw_attributes: { organization_id: 'org_evil', connection_id: 'conn_evil' },
+      });
+      expect(profile.organization_id).toBe('org_1');
+      expect(profile.connection_id).toBe('conn_1');
+    });
+  });
+
+  async function signInRows(userId: string) {
+    return db
+      .select()
+      .from(auth_audit_logs)
+      .where(and(eq(auth_audit_logs.user_id, userId), eq(auth_audit_logs.action, 'auth.sign_in')));
+  }
+
+  test('a sign-in writes its one success row when the jwt callback issues the session', async () => {
+    const user = await insertTestUser();
+    const ticket = await createSignInTicket(user.id);
+
+    await expect(getPasskeyAuthorize()({ ticket })).resolves.toMatchObject({ id: user.id });
+    expect(await signInRows(user.id)).toEqual([]);
+
+    await authOptions.callbacks!.jwt!({
+      token: {},
+      account: { provider: 'passkey', providerAccountId: user.id, type: 'credentials' },
+      user: { id: user.id, email: user.google_user_email },
+      trigger: 'signIn',
+      profile: undefined,
+      isNewUser: false,
+      session: undefined,
+    } as never);
+
+    expect(await signInRows(user.id)).toEqual([
+      expect.objectContaining({
+        outcome: 'success',
+        method: 'passkey',
+        failure_reason: null,
+        subject_email_hash: await authAuditEmailHash(user.google_user_email),
+      }),
+    ]);
+  });
+
+  test('a jwt callback that fails after the account resolved writes one failure row and rethrows', async () => {
+    // A WorkOS session needs the domain's SSO authority, which this domain lacks.
+    const user = await insertTestUser();
+    jest.mocked(userLib.findExistingUserByAuthProvider).mockResolvedValueOnce(user);
+
+    await expect(
+      authOptions.callbacks!.jwt!({
+        token: {},
+        account: { provider: 'workos', providerAccountId: `workos-${user.id}`, type: 'oauth' },
+        user: { id: user.id, email: user.google_user_email, name: 'SSO User', image: null },
+        trigger: 'signIn',
+        profile: undefined,
+        isNewUser: false,
+        session: undefined,
+      } as never)
+    ).rejects.toThrow('does not have one active SSO authority');
+
+    expect(await signInRows(user.id)).toEqual([
+      expect.objectContaining({
+        outcome: 'failure',
+        method: 'workos',
+        failure_reason: 'session_issue_failed',
+      }),
+    ]);
+  });
+
+  test('an authorize that throws after spending the ticket records a failure for its owner', async () => {
+    const user = await insertTestUser();
+    const ticket = await createSignInTicket(user.id);
+    const lookupError = new Error('account read failed');
+    const findUser = jest
+      .spyOn(db.query.kilocode_users, 'findFirst')
+      .mockRejectedValueOnce(lookupError);
+
+    await expect(
+      getPasskeyAuthorize()({ ticket }).finally(() => findUser.mockRestore())
+    ).rejects.toBe(lookupError);
+
+    expect(await signInRows(user.id)).toEqual([
+      expect.objectContaining({
+        outcome: 'failure',
+        method: 'passkey',
+        failure_reason: 'internal_error',
+      }),
+    ]);
+  });
+});
+
+describe('new sign-in check on browser sign-in', () => {
+  const jwtCallback: NonNullable<NonNullable<NextAuthOptions['callbacks']>['jwt']> = params =>
+    authOptions.callbacks!.jwt!(params);
+  const mockRecordSignInContext = jest.mocked(recordSignInContext);
+
+  beforeEach(() => {
+    mockRecordSignInContext.mockClear();
+    jest.mocked(scheduleSecurityNotice).mockClear();
+  });
+
+  function passkeySignIn(user: { id: string; google_user_email: string }) {
+    return {
+      token: {},
+      account: { provider: 'passkey', providerAccountId: user.id, type: 'credentials' },
+      user: { id: user.id, email: user.google_user_email },
+      trigger: 'signIn',
+      profile: undefined,
+      isNewUser: false,
+      session: undefined,
+    } as never;
+  }
+
+  /** Runs the jwt callback as the NextAuth route runs it, inside the device scope. */
+  async function signInThroughRoute(user: { id: string; google_user_email: string }) {
+    let token: JWT | undefined;
+    const request = new NextRequest('https://app.kilo.ai/api/auth/callback/passkey', {
+      method: 'POST',
+      headers: { 'x-vercel-forwarded-for': '203.0.113.45', 'x-vercel-ip-country': 'DE' },
+    });
+    const response = await withWebSignInDevice(request, async () => {
+      token = await jwtCallback(passkeySignIn(user));
+      return new Response(null, { status: 200 });
+    });
+    return { token, response };
+  }
+
+  test('records the browser and network of a sign-in and sets the device cookie', async () => {
+    const user = await insertTestUser();
+
+    const { token, response } = await signInThroughRoute(user);
+
+    expect(token?.kiloUserId).toBe(user.id);
+    expect(response.headers.get('set-cookie')).toContain('__Host-kilo-device=');
+    const contexts = await db
+      .select({ kind: user_sign_in_contexts.kind })
+      .from(user_sign_in_contexts)
+      .where(eq(user_sign_in_contexts.user_id, user.id));
+    expect(contexts.map(row => row.kind).sort()).toEqual(['device', 'history', 'network']);
+  });
+
+  test('a session read records nothing', async () => {
+    const user = await insertTestUser();
+    const request = new NextRequest('https://app.kilo.ai/api/auth/session');
+
+    const response = await withWebSignInDevice(request, async () => {
+      await jwtCallback({ token: { kiloUserId: user.id } } as never);
+      return new Response(null, { status: 200 });
+    });
+
+    expect(response.headers.get('set-cookie')).toBeNull();
+    expect(mockRecordSignInContext).not.toHaveBeenCalled();
+  });
+
+  test('a failed detection does not fail the sign-in', async () => {
+    const user = await insertTestUser();
+    mockRecordSignInContext.mockRejectedValueOnce(new Error('database unavailable'));
+
+    const { token } = await signInThroughRoute(user);
+
+    expect(token?.kiloUserId).toBe(user.id);
+    expect(token?.webSessionId).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(mockRecordSignInContext).toHaveBeenCalledTimes(1);
+    expect(scheduleSecurityNotice).not.toHaveBeenCalled();
+  });
+});
+
+describe('refused sign-in profile mutation isolation', () => {
+  const priorEnv = process.env;
+
+  beforeEach(() => {
+    process.env = { ...priorEnv, VERCEL_TARGET_ENV: 'preview' };
+    jest.mocked(cookies).mockResolvedValue({
+      get: () => undefined,
+      delete: jest.fn(),
+    } as unknown as Awaited<ReturnType<typeof cookies>>);
+    jest.mocked(headers).mockResolvedValue(new Headers() as Awaited<ReturnType<typeof headers>>);
+    jest.mocked(getAccountLinkingSession).mockResolvedValue(null);
+    jest.mocked(domainGates.isBlockedTLD).mockResolvedValue(false);
+    jest
+      .mocked(userLib.findExistingUserByAuthProvider)
+      .mockImplementation(
+        jest.requireActual<typeof userModule>('@/lib/user').findExistingUserByAuthProvider
+      );
+  });
+
+  afterEach(() => {
+    process.env = priorEnv;
+    jest.restoreAllMocks();
+  });
+
+  test('leaves profile fields untouched when a blocked account attempts sign-in', async () => {
+    const user = await insertTestUserAndGoogleAuth({
+      google_user_email: `blocked-profile-${crypto.randomUUID()}@gmail.com`,
+      google_user_name: '',
+      google_user_image_url: 'https://lh3.googleusercontent.com/a/original-blocked',
+      blocked_reason: 'abuse',
+    });
+
+    const result = await authOptions.callbacks!.signIn!({
+      user: {
+        id: user.id,
+        email: user.google_user_email,
+        name: 'Blocked Updated Name',
+        image: 'https://lh3.googleusercontent.com/a/mutated-blocked',
+      },
+      account: { provider: 'google', providerAccountId: `google-${user.id}`, type: 'oauth' },
+      profile: {
+        sub: `google-${user.id}`,
+        email: user.google_user_email,
+        email_verified: true,
+        name: 'Blocked Updated Name',
+        picture: 'https://lh3.googleusercontent.com/a/mutated-blocked',
+      } as Profile,
+    });
+
+    expect(result).toContain('error=BLOCKED');
+    const persistedUser = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, user.id),
+    });
+    const providerRow = await db.query.user_auth_provider.findFirst({
+      where: and(
+        eq(user_auth_provider.kilo_user_id, user.id),
+        eq(user_auth_provider.provider, 'google')
+      ),
+    });
+    expect(persistedUser?.google_user_name).toBe('');
+    expect(persistedUser?.google_user_image_url).toBe(
+      'https://lh3.googleusercontent.com/a/original-blocked'
+    );
+    expect(providerRow?.avatar_url).toBe('https://lh3.googleusercontent.com/a/original-blocked');
+  });
+
+  test('leaves profile fields untouched when an SSO-enforced domain refuses a non-WorkOS sign-in', async () => {
+    const domain = `sso-refused-${crypto.randomUUID().slice(0, 8)}.example`;
+    const user = await insertTestUserAndGoogleAuth({
+      google_user_email: `employee@${domain}`,
+      google_user_name: '',
+      google_user_image_url: 'https://lh3.googleusercontent.com/a/original-sso',
+    });
+    const org = await createTestOrganization(`SSO Org ${domain}`, user.id, 0);
+    await db.insert(organization_sso_domains).values({ organization_id: org.id, domain });
+
+    try {
+      const result = await authOptions.callbacks!.signIn!({
+        user: {
+          id: user.id,
+          email: user.google_user_email,
+          name: 'SSO Updated Name',
+          image: 'https://lh3.googleusercontent.com/a/mutated-sso',
+        },
+        account: { provider: 'google', providerAccountId: `google-${user.id}`, type: 'oauth' },
+        profile: {
+          sub: `google-${user.id}`,
+          email: user.google_user_email,
+          email_verified: true,
+          name: 'SSO Updated Name',
+          picture: 'https://lh3.googleusercontent.com/a/mutated-sso',
+        } as Profile,
+      });
+
+      expect(result).toBe(`/users/sign_in?domain=${encodeURIComponent(domain)}`);
+      const persistedUser = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, user.id),
+      });
+      const providerRow = await db.query.user_auth_provider.findFirst({
+        where: and(
+          eq(user_auth_provider.kilo_user_id, user.id),
+          eq(user_auth_provider.provider, 'google')
+        ),
+      });
+      expect(persistedUser?.google_user_name).toBe('');
+      expect(persistedUser?.google_user_image_url).toBe(
+        'https://lh3.googleusercontent.com/a/original-sso'
+      );
+      expect(providerRow?.avatar_url).toBe('https://lh3.googleusercontent.com/a/original-sso');
+    } finally {
+      await db.delete(organizations).where(eq(organizations.id, org.id));
+    }
   });
 });

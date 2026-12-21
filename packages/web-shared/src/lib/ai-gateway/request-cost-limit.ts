@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { CustomPricingConfig, PreferredProviderOrderConfig } from '@kilocode/db/schema-types';
+import type { PreferredProviderOrderConfig } from '@kilocode/db/schema-types';
 import { getOpenRouterModelsMetadataFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import type {
   GatewayModelMap,
@@ -11,14 +11,9 @@ import {
   pickerModelPricing,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
 import { getPreferredProviderOrderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order-config';
+import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import {
-  formatPricePerToken,
-  getCustomPricing,
-} from '@kilocode/web-shared/lib/ai-gateway/custom-pricing.constants';
-import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
-import type { OpenRouterModel } from '@kilocode/web-shared/lib/organizations/organization-types';
-import {
-  getModelDisplayPricing,
+  getWorstCaseModelPricing,
   type EndpointPricing,
 } from './providers/openrouter/display-pricing';
 import type { OpenRouterProviderConfig } from './providers/openrouter/types';
@@ -26,48 +21,10 @@ import {
   getVercelModelIdOverrides,
   mapResolvedModelIdToVercel,
 } from './providers/vercel/mapModelIdToVercel';
-import { applyCustomPricingToPricing } from './custom-pricing';
-
-type RateTier = {
-  start_context_length: number;
-  pricing: {
-    prompt_per_million: number;
-    completion_per_million: number;
-    input_cache_read_per_million: number | null;
-    input_cache_write_per_million: number | null;
-  };
-};
-
-function tierPricing(tier: RateTier): EndpointPricing {
-  const { pricing } = tier;
-  return {
-    prompt: formatPricePerToken(pricing.prompt_per_million),
-    completion: formatPricePerToken(pricing.completion_per_million),
-    input_cache_read: formatPricePerToken(
-      pricing.input_cache_read_per_million ?? pricing.prompt_per_million
-    ),
-    input_cache_write: formatPricePerToken(
-      pricing.input_cache_write_per_million ?? pricing.prompt_per_million
-    ),
-    request: '0',
-  };
-}
-
-function ratesForTier(tier: RateTier, requestCost: number): TextPricingRates {
-  const rates = pricedRates(tierPricing(tier));
-  if (!rates) throw new Error('Model has invalid billed pricing');
-  return { ...rates, requestCost };
-}
-function tierAtInputLength(
-  tiers: readonly RateTier[],
-  inputTokenCeiling: number
-): RateTier | undefined {
-  let selected: RateTier | undefined;
-  for (const tier of tiers) {
-    if (tier.start_context_length <= inputTokenCeiling) selected = tier;
-  }
-  return selected;
-}
+import {
+  getVercelPricingMetadata,
+  type VercelPricingMetadata,
+} from './providers/gateway-endpoint-pricing';
 
 function combineRates(a: TextPricingRates, b: TextPricingRates): TextPricingRates {
   return {
@@ -77,48 +34,27 @@ function combineRates(a: TextPricingRates, b: TextPricingRates): TextPricingRate
   };
 }
 
-function pickerRequestPrice(
+async function pickerRequestPrice(
   modelId: string,
   models: GatewayModelMap,
-  catalog: OpenRouterModel[],
+  catalog: OpenRouterCatalogModel[],
   preferredProviderOrderConfig: PreferredProviderOrderConfig,
-  customPricingConfig: CustomPricingConfig,
-  inputTokenCeiling: number
-): TextPricingRates {
+  vercelPricingMetadata: VercelPricingMetadata
+): Promise<TextPricingRates> {
   const extra = pickerExtraModel(modelId);
   const model = extra ?? catalog.find(entry => entry.id === modelId);
   if (!model) throw new Error('Model pricing is unavailable');
-  const pickerPricing = applyCustomPricingToPricing(
-    customPricingConfig,
-    model.id,
-    extra ? model.pricing : pickerModelPricing(model, models, preferredProviderOrderConfig)
+  return textPricingRates(
+    extra
+      ? model.pricing
+      : await pickerModelPricing(
+          model,
+          models,
+          preferredProviderOrderConfig,
+          vercelPricingMetadata,
+          'worstCase'
+        )
   );
-  return applyTieredPricingRates(
-    modelId,
-    textPricingRates(pickerPricing),
-    customPricingConfig,
-    inputTokenCeiling
-  );
-}
-
-/**
- * Replaces picker rates with the custom pricing tier that applies at
- * `inputTokenCeiling`, as billing selects it; a fallback-only tier can only
- * raise the rates.
- */
-export function applyTieredPricingRates(
-  modelId: string,
-  pickerRates: TextPricingRates,
-  customPricingConfig: CustomPricingConfig,
-  inputTokenCeiling: number
-): TextPricingRates {
-  const customPricing = getCustomPricing(customPricingConfig, modelId);
-  const customTier = customPricing
-    ? tierAtInputLength(customPricing.pricing, inputTokenCeiling)
-    : undefined;
-  if (!customTier) return pickerRates;
-  const tierRates = ratesForTier(customTier, pickerRates.requestCost);
-  return customPricing?.fallbackOnly ? combineRates(pickerRates, tierRates) : tierRates;
 }
 
 export type RequestCostLimitResult = {
@@ -317,12 +253,12 @@ export async function enforceRequestCostLimit(
   const parsed = boundedRequestSchema.safeParse(body);
   if (!parsed.success) return refused(boundedRefusal(parsed.error));
   try {
-    const [models, rawCatalog, preferredProviderOrderConfig, customPricingConfig] =
+    const [models, rawCatalog, preferredProviderOrderConfig, vercelPricingMetadata] =
       await Promise.all([
         getOpenRouterModelsMetadataFromDatabase(),
         getRawOpenRouterModels(),
         getPreferredProviderOrderConfig(),
-        getCustomPricingConfig(),
+        getVercelPricingMetadata(),
       ]);
     const requestedMetadata = Object.hasOwn(models, model) ? models[model] : undefined;
     const aliasTarget = model.startsWith('~') ? requestedMetadata?.alias_target?.slug : undefined;
@@ -341,28 +277,27 @@ export async function enforceRequestCostLimit(
     if (
       aliasTarget &&
       parsed.data.model !== model &&
+      parsed.data.model !== aliasTarget &&
       parsed.data.model !==
         mapResolvedModelIdToVercel(aliasTarget, await getVercelModelIdOverrides())
     )
       return refused('Model alias target changed before bounded spending admission');
 
     const inputTokenCeiling = requestTextBytes(body) + 2048;
-    const requestedPrice = pickerRequestPrice(
+    const requestedPrice = await pickerRequestPrice(
       model,
       models,
       rawCatalog.data,
       preferredProviderOrderConfig,
-      customPricingConfig,
-      inputTokenCeiling
+      vercelPricingMetadata
     );
     const targetPrice = aliasTarget
-      ? pickerRequestPrice(
+      ? await pickerRequestPrice(
           aliasTarget,
           models,
           rawCatalog.data,
           preferredProviderOrderConfig,
-          customPricingConfig,
-          inputTokenCeiling
+          vercelPricingMetadata
         )
       : undefined;
     const price = targetPrice
@@ -428,27 +363,16 @@ function worstRates(rates: readonly (TextPricingRates | null)[]): TextPricingRat
 
 /**
  * The rates a stored model may be billed at: every route at both its stored price and its
- * undiscounted list price, plus its most expensive billed tier, so a bound built from them covers
- * whichever route serves the request at whichever price it is quoted. `null` when the catalog
- * cannot price every one of them.
+ * undiscounted list price, so a bound built from them covers whichever route serves the request at
+ * whichever price it is quoted. `null` when the catalog cannot price every one of them.
  */
-function storedModelWorstRates(
-  metadata: GatewayModelWithEndpoints,
-  customPricingConfig: CustomPricingConfig
-): TextPricingRates | null {
-  const routes = worstRates(
+function storedModelWorstRates(metadata: GatewayModelWithEndpoints): TextPricingRates | null {
+  return worstRates(
     metadata.endpoints.flatMap(endpoint => [
       pricedRates(endpoint.pricing),
-      pricedRates(getModelDisplayPricing(endpoint.pricing)),
+      pricedRates(getWorstCaseModelPricing(endpoint.pricing)),
     ])
   );
-  const tiers = worstRates(
-    (getCustomPricing(customPricingConfig, metadata.id)?.pricing ?? []).map(tier =>
-      pricedRates(tierPricing(tier))
-    )
-  );
-  if (!routes) return null;
-  return tiers ? combineRates(routes, tiers) : routes;
 }
 
 /** Output-token allowance for one System One answer, covering its generation and envelope. */
@@ -464,10 +388,9 @@ export const SYSTEM_ONE_MAX_OUTPUT_TOKENS = 16_384;
  */
 export function systemOneRequestCostBound(
   metadata: GatewayModelWithEndpoints,
-  request: { state: unknown; questions: Record<string, unknown> },
-  customPricingConfig: CustomPricingConfig
+  request: { state: unknown; questions: Record<string, unknown> }
 ): number | null {
-  const price = storedModelWorstRates(metadata, customPricingConfig);
+  const price = storedModelWorstRates(metadata);
   if (!price) return null;
   const questionBytes = Buffer.byteLength(JSON.stringify(request.questions) ?? '', 'utf8');
   const inputTokenCeiling =

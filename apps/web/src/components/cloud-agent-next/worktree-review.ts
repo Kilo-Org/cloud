@@ -16,7 +16,7 @@ import {
   sameWorktreeReviewScope,
   updateWorktreeReviewComment,
   isValidWorktreeReviewPath,
-  worktreeReviewPayloadSchema,
+  parseWorktreeReviewMessage,
   type ParsedWorktreeReview,
   type WorktreeReviewAnchor,
   type WorktreeReviewCapture,
@@ -46,6 +46,7 @@ export {
   sameWorktreeReviewCapture,
   sameWorktreeReviewScope,
   updateWorktreeReviewComment,
+  parseWorktreeReviewMessage,
   type ParsedWorktreeReview,
   type WorktreeReviewAnchor,
   type WorktreeReviewCapture,
@@ -403,30 +404,4 @@ export function rebaseWorktreeReviewCommentsForFile(
     const next = rebaseWorktreeReviewComment(comment, capture, file, diff);
     return next ? [next] : [comment];
   });
-}
-
-export function parseWorktreeReviewMessage(text: string): ParsedWorktreeReview | null {
-  if (!text.startsWith(`${WORKTREE_REVIEW_PROMPT_INTRO}\n\n`)) return null;
-  let value: unknown;
-  try {
-    value = JSON.parse(text.slice(WORKTREE_REVIEW_PROMPT_INTRO.length + 2));
-  } catch {
-    return null;
-  }
-  const parsed = worktreeReviewPayloadSchema.safeParse(value);
-  if (!parsed.success) return null;
-  const comments = parsed.data.comments.map(comment => ({
-    id: comment.id,
-    anchor: {
-      ...comment.anchor,
-      capture: {
-        ...comment.anchor.capture,
-        organizationId: comment.anchor.capture.organizationId,
-      },
-    },
-    text: comment.text,
-  }));
-  if (getWorktreeReviewCommentsError(comments)) return null;
-  const overall = parsed.data.overall?.trim() || undefined;
-  return { overall, comments };
 }

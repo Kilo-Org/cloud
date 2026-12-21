@@ -8,6 +8,7 @@ import {
   openRouterToVercelInferenceProviderId,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import type {
+  NormalizedProvider,
   OpenRouterModel,
   OpenRouterProvider,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
@@ -23,7 +24,7 @@ import { normalizePublicInferenceProvider } from '@/lib/public-inference-provide
 import { getSnapshotModelVariantId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 
 export type ProviderModelData = Array<{
-  provider: OpenRouterProvider;
+  provider: Omit<NormalizedProvider, 'models'>;
   models: OpenRouterModel[];
   trainingPolicySource?: 'provider' | 'endpoints';
   mixedTrainingModelIds?: ReadonlySet<string>;
@@ -41,6 +42,19 @@ function getUniqueModels(providerModelData: ProviderModelData) {
 
 function getVercelEndpointProviderId(endpoint: Endpoint) {
   return normalizeVercelInferenceProviderIdForRouting(endpoint.provider_name ?? endpoint.tag);
+}
+
+function mergeProviderHeadquarters(
+  provider: ProviderData['provider'],
+  endpoints: readonly Endpoint[]
+) {
+  const headquarters = new Set(endpoints.flatMap(endpoint => endpoint.headquarters_country ?? []));
+  // Prefer Vercel for the single-country field: it accounts for parent-company
+  // ownership, making it less susceptible to “Singapore washing”.
+  const preferred = [...headquarters].sort()[0];
+  if (provider.headquarters) headquarters.add(provider.headquarters);
+  if (preferred) provider.headquarters = preferred;
+  if (headquarters.size) provider.headquartersCountries = [...headquarters].sort();
 }
 
 function toVercelEndpointModel(
@@ -69,7 +83,7 @@ type VercelOnlyProviderMetadata = {
   privacyPolicyURL: string;
 };
 
-/** Vercel's API has no provider metadata, so known providers are listed here. */
+/** Vercel's API does not provide terms and privacy links. */
 const vercelOnlyProviderMetadata = new Map<string, VercelOnlyProviderMetadata>(
   Object.entries({
     boundless: {
@@ -463,6 +477,14 @@ export async function injectVercelModels({
   providerModelData.push(
     ...[...vercelOnlyProviders.values()].map(({ providerData }) => providerData)
   );
+  const endpointsByProvider = Map.groupBy(
+    Object.values(vercelModels).flatMap(model => model.endpoints),
+    getVercelEndpointProviderId
+  );
+  for (const { provider } of providerModelData) {
+    const id = openRouterToVercelInferenceProviderId(provider.slug);
+    mergeProviderHeadquarters(provider, endpointsByProvider.get(id) ?? []);
+  }
   if (vercelOnlyOfferings.length > 0 || vercelOnlyProviders.size > 0) {
     console.warn(
       '[injectVercelModels] Added %d Vercel-only models and %d Vercel-only providers: %s',

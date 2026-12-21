@@ -3255,6 +3255,7 @@ export const NormalizedProvider = z.object({
     privacyPolicyURL: z.string().optional(),
   }),
   headquarters: z.string().optional(),
+  headquartersCountries: z.array(z.string()).optional(),
   datacenters: z.array(z.string()).optional(),
   icon: z
     .object({
@@ -4952,6 +4953,7 @@ export const EndpointSchema = z.object({
   // Vercel AI Gateway endpoint data policy flags; OpenRouter does not set them.
   has_zdr: z.boolean().optional().catch(undefined),
   has_no_training: z.boolean().optional().catch(undefined),
+  headquarters_country: VercelCountryCodeSchema.optional().catch(undefined),
   /** Vercel AI Gateway: the regions the endpoint can be pinned to; OpenRouter does not set it. */
   inference_regions: z.array(EndpointInferenceRegionSchema).optional().catch(undefined),
 });

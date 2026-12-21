@@ -44,6 +44,15 @@ export {
   type UtsAccessTokenClaims,
   type UtsFeedBinding,
 };
+export {
+  LATENCY_INGEST_AUDIENCE,
+  LATENCY_INGEST_DEPLOYMENTS,
+  LATENCY_INGEST_DEVELOPMENT_ORIGIN,
+  LATENCY_INGEST_DEVELOPMENT_PORT,
+  LATENCY_INGEST_ORIGINS,
+  LATENCY_INGEST_PRODUCTION_ORIGIN,
+  LATENCY_INGEST_TELEMETRY_WRITE_SCOPE,
+} from '@kilocode/uts-contracts';
 
 import { runWithFeedAuthWaitUntil } from './feed-auth';
 export {

@@ -135,8 +135,9 @@ describe('request parameters', () => {
     const request = new Request('http://localhost/token', {
       method: 'POST',
       body: endless,
+      duplex: 'half',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    });
+    } as RequestInit & { duplex: 'half' });
     expect(request.headers.get('Content-Length')).toBeNull();
     expect(await readForm(request)).toEqual({
       status: 'invalid',
@@ -158,8 +159,9 @@ describe('request parameters', () => {
           controller.close();
         },
       }),
+      duplex: 'half',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    });
+    } as RequestInit & { duplex: 'half' });
     expect(await readForm(request)).toMatchObject({ status: 'invalid' });
   });
 

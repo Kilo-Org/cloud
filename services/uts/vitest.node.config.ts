@@ -12,7 +12,9 @@ export default defineConfig({
           name: 'unit',
           environment: 'node',
           include: ['test/unit/**/*.test.ts', ...NODE_RUNTIME_TEST_FILES],
-          exclude: [...WORKERS_UNIT_TEST_FILES],
+          exclude: WORKERS_UNIT_TEST_FILES.filter(
+            file => file !== 'test/unit/oauth-params.test.ts'
+          ),
           testTimeout: 20_000,
         },
       },

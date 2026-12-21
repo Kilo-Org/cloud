@@ -15,6 +15,7 @@ import type { UtsEnvironment } from './environment';
 import { UTS_ACCESS_TOKEN_LIFETIME_SECONDS, audienceOfScope } from './token';
 import { UTS_RUNTIME_DELEGATION_ACTOR, UTS_TOKEN_EXCHANGE_ACTOR } from './exchange';
 import { UTS_KEYS_REVOKE_KID_SCOPE, UTS_KEYS_STAFF_LIST } from './key-revocation';
+import { LATENCY_INGEST_AUDIENCE, LATENCY_INGEST_TELEMETRY_WRITE_SCOPE } from './latency-ingest';
 import { UTS_RECOVERY_CLEAR_SCOPE } from './credential-recovery';
 import {
   SESSION_INGEST_RUNTIME_TOKEN_MAX_LIFETIME_SECONDS,
@@ -1181,8 +1182,8 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   // Client latency telemetry (`apps/mobile/src/lib/telemetry/latency-ingest.ts`): each sample
   // batch is sent with the caller's own scoped token; the ingest Worker verifies it before it
   // writes a line, and the session claim keeps the identity a real sign-in.
-  'latency-ingest:telemetry.write': firstPartyScope(
-    'latency-ingest',
+  [LATENCY_INGEST_TELEMETRY_WRITE_SCOPE]: firstPartyScope(
+    LATENCY_INGEST_AUDIENCE,
     [MOBILE, CLI, EXTENSION, BFF],
     { requiresSession: true }
   ),

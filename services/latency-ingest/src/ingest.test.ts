@@ -6,6 +6,14 @@ import { isVersionBelow } from '@kilocode/app-shared/app-version';
 import type { BundleBinding } from '@kilocode/secrets-client';
 import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { signKiloToken } from '@kilocode/worker-utils/kilo-token';
+import {
+  LATENCY_INGEST_AUDIENCE,
+  LATENCY_INGEST_DEPLOYMENTS,
+  LATENCY_INGEST_DEVELOPMENT_ORIGIN,
+  LATENCY_INGEST_DEVELOPMENT_PORT,
+  LATENCY_INGEST_PRODUCTION_ORIGIN,
+  LATENCY_INGEST_TELEMETRY_WRITE_SCOPE,
+} from '@kilocode/worker-uts-auth';
 import { createUtsFixture, type UtsFixture } from '@kilocode/worker-uts-auth/testing';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
@@ -17,7 +25,7 @@ import {
 } from './ingest.js';
 import worker, { type LatencyIngestEnv } from './index.js';
 
-const ENDPOINT = 'https://latency.kiloapps.io/v1/latency';
+const ENDPOINT = `${LATENCY_INGEST_PRODUCTION_ORIGIN}/v1/latency`;
 const NEXTAUTH_SECRET = 'synthetic-latency-secret-0123456789abcdef';
 const legacyBearer = async (userId: string) =>
   (
@@ -37,6 +45,18 @@ const OTHER_BEARER = await legacyBearer('user-latency-2');
 const WRANGLER_JSONC = fileURLToPath(new URL('../wrangler.jsonc', import.meta.url));
 /** The app config that carries the version the store build reports. */
 const APP_CONFIG_TS = fileURLToPath(new URL('../../../apps/mobile/app.config.ts', import.meta.url));
+/** The STS policy that grants this Worker's secret bundle. */
+const STS_POLICY = fileURLToPath(new URL('../../sts/policy/latency-ingest.yaml', import.meta.url));
+/** The mobile URL contract's committed production default. */
+const MOBILE_URL_CONTRACT = fileURLToPath(
+  new URL('../../../apps/mobile/src/lib/url-contract.js', import.meta.url)
+);
+/** The mobile local env template. */
+const MOBILE_ENV_EXAMPLE = fileURLToPath(
+  new URL(`../../../apps/mobile/${['.env', 'local', 'example'].join('.')}`, import.meta.url)
+);
+/** The local development env config. */
+const LOCAL_ENV_CONFIG = fileURLToPath(new URL('../../../config/env/local.yaml', import.meta.url));
 
 /**
  * Read the value a deploy would ship. The JSONC file has comments and trailing
@@ -629,7 +649,7 @@ describe('handleLatencyIngest rate-limit key', () => {
 });
 
 describe('handleLatencyIngest bearer admission', () => {
-  const SCOPE = 'latency-ingest:telemetry.write';
+  const SCOPE = LATENCY_INGEST_TELEMETRY_WRITE_SCOPE;
   // One fixture per environment: the handler's module-level gate keeps one verifier per
   // environment for the isolate, so a second key set under the same environment is unknown.
   let fixture: UtsFixture;
@@ -637,7 +657,7 @@ describe('handleLatencyIngest bearer admission', () => {
     fixture = await createUtsFixture('development');
   });
   const utsToken = (claims: Record<string, unknown> = {}) =>
-    fixture.mint({ aud: 'latency-ingest', scope: SCOPE, sub: 'user-uts', ...claims });
+    fixture.mint({ aud: LATENCY_INGEST_AUDIENCE, scope: SCOPE, sub: 'user-uts', ...claims });
 
   afterEach(() => {
     fixture.setAvailable(true);
@@ -697,7 +717,11 @@ describe('handleLatencyIngest bearer admission', () => {
     // this request is the cold one that must observe the unavailable feed.
     const unavailable = await createUtsFixture('production');
     const { deps } = makeDeps({ environment: 'production', feed: unavailable.feed });
-    const token = await unavailable.mint({ aud: 'latency-ingest', scope: SCOPE, sub: 'user-uts' });
+    const token = await unavailable.mint({
+      aud: LATENCY_INGEST_AUDIENCE,
+      scope: SCOPE,
+      sub: 'user-uts',
+    });
 
     unavailable.setAvailable(false);
     const response = await handleLatencyIngest(
@@ -786,7 +810,7 @@ describe('worker entrypoint', () => {
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toMatchObject({
       status: 'ok',
-      service: 'latency-ingest',
+      service: LATENCY_INGEST_DEPLOYMENTS.production,
     });
   });
 
@@ -895,5 +919,45 @@ describe('MIN_APP_VERSION contract with the mobile app', () => {
     const appVersion = readAppVersion();
 
     expect(isVersionBelow(appVersion, minAppVersion)).toBe(false);
+  });
+});
+
+describe('latency-ingest identity and origin contract drift guards', () => {
+  it('keeps wrangler names, route, dev port and binding callers on the contract', () => {
+    const source = readFileSync(WRANGLER_JSONC, 'utf8');
+    const productionName = /^\s{2}"name"\s*:\s*"([^"]+)"/m.exec(source)?.[1];
+    const localName = /"local"\s*:\s*\{[\s\S]*?"name"\s*:\s*"([^"]+)"/.exec(source)?.[1];
+    expect(productionName).toBe(LATENCY_INGEST_DEPLOYMENTS.production);
+    expect(localName).toBe(LATENCY_INGEST_DEPLOYMENTS.development);
+    expect(source).toContain(`"pattern": "${new URL(LATENCY_INGEST_PRODUCTION_ORIGIN).host}"`);
+    const devBlock = /"dev"\s*:\s*\{([\s\S]*?)\}/.exec(source)?.[1] ?? '';
+    expect(devBlock).toContain(`"port": ${LATENCY_INGEST_DEVELOPMENT_PORT}`);
+    const callerPattern = /"props"\s*:\s*\{\s*"caller"\s*:\s*"([^"]+)"/g;
+    const callers = [...source.matchAll(callerPattern)].map(match => match[1]);
+    expect(callers).toEqual([
+      LATENCY_INGEST_DEPLOYMENTS.production,
+      LATENCY_INGEST_DEPLOYMENTS.production,
+      LATENCY_INGEST_DEPLOYMENTS.development,
+    ]);
+  });
+
+  it('keeps the STS policy workload on the production deployment name', () => {
+    const source = readFileSync(STS_POLICY, 'utf8');
+    expect(/^workload:\s*(\S+)/m.exec(source)?.[1]).toBe(LATENCY_INGEST_DEPLOYMENTS.production);
+  });
+
+  it('keeps the mobile production default and local templates on the shared origins', () => {
+    const urlContract = readFileSync(MOBILE_URL_CONTRACT, 'utf8');
+    expect(/export const LATENCY_INGEST_URL_DEFAULT = '([^']+)'/.exec(urlContract)?.[1]).toBe(
+      LATENCY_INGEST_PRODUCTION_ORIGIN
+    );
+    const mobileEnv = readFileSync(MOBILE_ENV_EXAMPLE, 'utf8');
+    expect(/^LATENCY_INGEST_URL=(.*)$/m.exec(mobileEnv)?.[1]).toBe(
+      LATENCY_INGEST_DEVELOPMENT_ORIGIN
+    );
+    const localEnv = readFileSync(LOCAL_ENV_CONFIG, 'utf8');
+    expect(/LOCAL_MOBILE_LATENCY_INGEST_URL:[\s\S]*?dev:\s*(\S+)/.exec(localEnv)?.[1]).toBe(
+      LATENCY_INGEST_DEVELOPMENT_ORIGIN
+    );
   });
 });

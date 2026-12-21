@@ -1676,6 +1676,7 @@ describe('FeedReader entrypoint', () => {
     'kilo-ai-attribution',
     'kilo-chat',
     'kilo-mcp',
+    'latency-ingest',
     'notifications',
     'session-ingest',
     'session-sync',

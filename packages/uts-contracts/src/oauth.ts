@@ -10,6 +10,7 @@ import {
   KILO_MCP_AUDIENCE,
   UTS_ACCOUNT_AUDIENCE,
 } from './scopes';
+import { LATENCY_INGEST_AUDIENCE, LATENCY_INGEST_ORIGINS } from './latency-ingest';
 import { UtsAuthorizationDetailsSchema } from './authorization-details';
 import { UTS_MAX_TOKENS_PER_CALL, UtsAudienceSchema, UtsScopeSchema } from './token';
 
@@ -125,7 +126,7 @@ export const UTS_RESOURCE_ORIGINS: Readonly<
     'https://session-sync.kiloapps.io': 'session-sync',
     'https://notifications.kiloapps.io': 'notifications',
     'https://events.kiloapps.io': 'event-service',
-    'https://latency.kiloapps.io': 'latency-ingest',
+    [LATENCY_INGEST_ORIGINS.production]: LATENCY_INGEST_AUDIENCE,
     'https://chat.kiloapps.io': 'kilo-chat',
     'https://ingest.kilosessions.ai': 'session-ingest',
     'https://user-data-export.kilosessions.ai': 'user-data-export',
@@ -146,7 +147,7 @@ export const UTS_RESOURCE_ORIGINS: Readonly<
     'http://localhost:8817': 'session-sync',
     'http://localhost:8804': 'notifications',
     'http://localhost:8809': 'event-service',
-    'http://localhost:8816': 'latency-ingest',
+    [LATENCY_INGEST_ORIGINS.development]: LATENCY_INGEST_AUDIENCE,
     'http://localhost:8808': 'kilo-chat',
     'http://localhost:8821': 'session-ingest',
     'http://localhost:8818': 'user-data-export',

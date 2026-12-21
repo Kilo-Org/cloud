@@ -1,7 +1,9 @@
-import type {
-  EnkryptUsageBatchQueueMessage,
-  EnkryptUsageQueueMessage,
-  ExaUsageQueueMessage,
+import {
+  type ENKRYPT_USAGE_BATCH_QUEUE_KIND,
+  type EnkryptUsageBatchQueueMessage,
+  type EnkryptUsageQueueMessage,
+  type ExaUsageQueueMessage,
+  type TaggedUsageQueueKind,
 } from '@kilocode/usage-contracts';
 import { logSafely, queueMetrics } from './diagnostics';
 import { authorizePublish, type PublishAuthFields } from './publish-auth';
@@ -14,7 +16,7 @@ type TaggedUsageQueueMessage =
   | ExaUsageQueueMessage;
 
 export type TaggedUsageIngress<Message extends TaggedUsageQueueMessage> = {
-  kind: 'enkrypt_usage' | 'exa_usage';
+  kind: Exclude<TaggedUsageQueueKind, typeof ENKRYPT_USAGE_BATCH_QUEUE_KIND>;
   path: '/enkrypt-usage' | '/exa-usage';
   maxBytes: number;
   /** Wraps a valid bare record in its envelope, or returns the bounded rejection log fields. */

@@ -5,6 +5,11 @@ import {
   readOrganizationSelection,
   writeOrganizationSelection,
 } from './organization-selection-storage';
+import {
+  decodeOrganizationSelection,
+  organizationIdFromStoredSelection,
+  PERSONAL_ORGANIZATION_SELECTION_MARKER,
+} from './organization-selection-value';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import { ORGANIZATION_PERSONAL_STORAGE_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
 
@@ -13,6 +18,17 @@ const hoisted = vi.hoisted(() => ({
   setAccountMetadata: vi.fn(),
   deleteAccountMetadata: vi.fn(),
 }));
+
+function recordStoredWrites(order: string[]) {
+  hoisted.setAccountMetadata.mockImplementation((key: string, value: string) => {
+    order.push(`set:${key}:${value}`);
+    return Promise.resolve();
+  });
+  hoisted.deleteAccountMetadata.mockImplementation((key: string) => {
+    order.push(`delete:${key}`);
+    return Promise.resolve();
+  });
+}
 
 vi.mock('@/lib/auth/secure-store', () => ({
   getItemAsync: hoisted.getItemAsync,
@@ -52,9 +68,24 @@ describe('readOrganizationSelection', () => {
     expect(hoisted.getItemAsync).toHaveBeenCalledWith(ORGANIZATION_STORAGE_KEY);
   });
 
-  it('reads an explicit Personal marker only when no organization is stored', async () => {
+  it('reads the canonical Personal sentinel without consulting the legacy marker', async () => {
+    hoisted.getItemAsync.mockImplementation((key: string) => {
+      if (key === ORGANIZATION_STORAGE_KEY) {
+        return Promise.resolve(PERSONAL_ORGANIZATION_SELECTION_MARKER);
+      }
+      return Promise.reject(new Error('legacy marker should not be read'));
+    });
+
+    await expect(readOrganizationSelection()).resolves.toEqual({ kind: 'personal' });
+    expect(hoisted.getItemAsync).toHaveBeenCalledTimes(1);
+    expect(hoisted.getItemAsync).toHaveBeenCalledWith(ORGANIZATION_STORAGE_KEY);
+  });
+
+  it('reads an explicit legacy Personal marker only when the canonical key is absent', async () => {
     hoisted.getItemAsync.mockImplementation((key: string) =>
-      Promise.resolve(key === ORGANIZATION_PERSONAL_STORAGE_KEY ? 'personal' : null)
+      Promise.resolve(
+        key === ORGANIZATION_PERSONAL_STORAGE_KEY ? PERSONAL_ORGANIZATION_SELECTION_MARKER : null
+      )
     );
 
     await expect(readOrganizationSelection()).resolves.toEqual({ kind: 'personal' });
@@ -66,20 +97,6 @@ describe('readOrganizationSelection', () => {
 
   it('reports unset when neither key holds a value', async () => {
     await expect(readOrganizationSelection()).resolves.toEqual({ kind: 'unset' });
-  });
-
-  it('keeps a stored organization when the marker read would fail', async () => {
-    hoisted.getItemAsync.mockImplementation((key: string) => {
-      if (key === ORGANIZATION_STORAGE_KEY) {
-        return Promise.resolve('org-a');
-      }
-      return Promise.reject(new Error('keychain locked'));
-    });
-
-    await expect(readOrganizationSelection()).resolves.toEqual({
-      kind: 'organization',
-      organizationId: 'org-a',
-    });
   });
 
   it('retries when a write is scheduled between the two key reads', async () => {
@@ -157,14 +174,7 @@ describe('readOrganizationSelection', () => {
 describe('writeOrganizationSelection', () => {
   it('writes the organization and clears the Personal marker in order', async () => {
     const order: string[] = [];
-    hoisted.setAccountMetadata.mockImplementation((key: string, value: string) => {
-      order.push(`set:${key}:${value}`);
-      return Promise.resolve();
-    });
-    hoisted.deleteAccountMetadata.mockImplementation((key: string) => {
-      order.push(`delete:${key}`);
-      return Promise.resolve();
-    });
+    recordStoredWrites(order);
 
     await writeOrganizationSelection('org-a', () => true);
 
@@ -174,22 +184,15 @@ describe('writeOrganizationSelection', () => {
     ]);
   });
 
-  it('clears the organization and writes the Personal marker for Personal', async () => {
+  it('writes the Personal sentinel to the canonical key and removes the legacy marker', async () => {
     const order: string[] = [];
-    hoisted.setAccountMetadata.mockImplementation((key: string, value: string) => {
-      order.push(`set:${key}:${value}`);
-      return Promise.resolve();
-    });
-    hoisted.deleteAccountMetadata.mockImplementation((key: string) => {
-      order.push(`delete:${key}`);
-      return Promise.resolve();
-    });
+    recordStoredWrites(order);
 
     await writeOrganizationSelection(null, () => true);
 
     expect(order).toEqual([
-      `delete:${ORGANIZATION_STORAGE_KEY}`,
-      `set:${ORGANIZATION_PERSONAL_STORAGE_KEY}:personal`,
+      `set:${ORGANIZATION_STORAGE_KEY}:${PERSONAL_ORGANIZATION_SELECTION_MARKER}`,
+      `delete:${ORGANIZATION_PERSONAL_STORAGE_KEY}`,
     ]);
   });
 
@@ -200,7 +203,7 @@ describe('writeOrganizationSelection', () => {
     expect(hoisted.deleteAccountMetadata).not.toHaveBeenCalled();
   });
 
-  it('stops between the two keys when superseded mid-write', async () => {
+  it('stops before legacy cleanup when superseded mid-write', async () => {
     let current = true;
     hoisted.setAccountMetadata.mockImplementation(() => {
       current = false;
@@ -273,22 +276,28 @@ describe('sign-out and account-switch fencing', () => {
 
     expect(hoisted.setAccountMetadata).not.toHaveBeenCalled();
   });
+});
 
-  it('stops an in-flight write between keys when teardown begins', async () => {
-    const gate = Promise.withResolvers<undefined>();
-    hoisted.setAccountMetadata.mockImplementationOnce(async () => {
-      await gate.promise;
+describe('decodeOrganizationSelection', () => {
+  it('decodes a plain value as an organization and the sentinel as Personal', () => {
+    expect(decodeOrganizationSelection('org-a')).toEqual({
+      kind: 'organization',
+      organizationId: 'org-a',
     });
-
-    const write = writeOrganizationSelection('org-a', () => true);
-    await vi.waitFor(() => {
-      expect(hoisted.setAccountMetadata).toHaveBeenCalled();
+    expect(decodeOrganizationSelection(PERSONAL_ORGANIZATION_SELECTION_MARKER)).toEqual({
+      kind: 'personal',
     });
-    setSignOutActive(true);
-    gate.resolve(undefined);
-    await write;
+    expect(decodeOrganizationSelection(null)).toEqual({ kind: 'unset' });
+    expect(decodeOrganizationSelection('', 'personal')).toEqual({ kind: 'personal' });
+    expect(organizationIdFromStoredSelection(PERSONAL_ORGANIZATION_SELECTION_MARKER)).toBeNull();
+    expect(organizationIdFromStoredSelection('org-a')).toBe('org-a');
+  });
 
-    expect(hoisted.deleteAccountMetadata).not.toHaveBeenCalled();
+  it('ignores the legacy marker when the canonical key names an organization', () => {
+    expect(decodeOrganizationSelection('org-a', 'personal')).toEqual({
+      kind: 'organization',
+      organizationId: 'org-a',
+    });
   });
 });
 

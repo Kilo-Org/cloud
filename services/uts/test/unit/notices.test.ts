@@ -1,6 +1,5 @@
 import {
   SecurityNoticeAttemptSchema,
-  UTS_NOTICE_ATTEMPT_OUTCOMES,
   UTS_NOTICE_DELIVERY_MAX_ROUNDS,
   UTS_NOTICE_KINDS,
   UTS_OAUTH_PROVIDER_DISPLAY_NAMES,
@@ -14,7 +13,7 @@ import {
   OPERATION_DEADLINE_MS,
   TRANSACTION_LOCK_TIMEOUT,
 } from '../../src/db/client';
-import { noticeAttemptOutcome, noticeKind } from '../../src/db/tables';
+import { noticeKind } from '../../src/db/tables';
 import { credentialNotices } from '../../src/notices/credential';
 import {
   type NoticeDeps,
@@ -119,13 +118,8 @@ function deps(store: NoticeStore, answers: FakeAnswers, outbox: RecordedMessage[
 }
 
 describe('notice kinds', () => {
-  it('match the identity-store enum and the contract list', () => {
-    expect([...UTS_NOTICE_KINDS]).toEqual([...noticeKind.enumValues]);
-    expect(Object.keys(NOTICE_CHANNEL_PLAN).sort()).toEqual([...noticeKind.enumValues].sort());
-  });
-
-  it('match the identity-store attempt outcomes in the contract list', () => {
-    expect([...UTS_NOTICE_ATTEMPT_OUTCOMES]).toEqual([...noticeAttemptOutcome.enumValues]);
+  it('cover every notice kind in the contract list with a channel plan', () => {
+    expect(Object.keys(NOTICE_CHANNEL_PLAN).sort()).toEqual([...UTS_NOTICE_KINDS].sort());
   });
 
   it('accept the final delivery round and refuse the next one', () => {

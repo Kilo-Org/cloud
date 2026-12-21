@@ -34,10 +34,13 @@ export function bearerChallenge(metadataUrl: string | null, insufficientScope?: 
   const code = insufficientScope === undefined ? 'invalid_token' : 'insufficient_scope';
   const scope = insufficientScope === undefined ? '' : `, scope="${insufficientScope}"`;
   const metadata = metadataUrl === null ? '' : `, resource_metadata="${metadataUrl}"`;
+  const body: Record<string, string> =
+    insufficientScope === undefined ? { error: code } : { error: code, scope: insufficientScope };
   return {
     status: insufficientScope === undefined ? 401 : 403,
     code,
     header: `Bearer error="${code}"${scope}${metadata}`,
+    body,
   };
 }
 

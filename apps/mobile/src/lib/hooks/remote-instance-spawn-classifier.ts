@@ -30,6 +30,7 @@ import {
   createRemoteSessionOnConnection,
   parseCreateSessionResponse,
 } from '@kilocode/cloud-agent-sdk/create-session';
+import { SESSION_OWNER_NOT_FOUND_ERROR } from '@kilocode/session-ingest-contracts';
 
 export type { CreateRemoteSessionInput };
 
@@ -65,14 +66,6 @@ export type { CreateRemoteSessionInput };
  * If a future DO timing change makes them reachable, the comment is the
  * place to revisit — not a silent mislabel.
  */
-
-/**
- * Exact-match constant for the DO's literal "instance disconnected" string
- * (`UserConnectionDO.ts:735`). Special-cased to `retryable` because
- * semantically the instance disconnected, which is the same recovery path
- * as a transport failure.
- */
-export const SESSION_OWNER_NOT_FOUND_LITERAL = 'Session owner not found';
 
 /**
  * Clone/import delivered-error literals from the CLI `create_session` reply.
@@ -208,12 +201,12 @@ export function classifyCreateSessionResult(
   }
 
   // Delivered bare-string error: special-case the DO's vanished-connection
-  // literal to `retryable` (see SESSION_OWNER_NOT_FOUND_LITERAL).
+  // literal (the shared session owner not found contract) to `retryable`.
   if (cause instanceof CommandDeliveredError) {
-    if (cause.message === SESSION_OWNER_NOT_FOUND_LITERAL) {
+    if (cause.message === SESSION_OWNER_NOT_FOUND_ERROR) {
       return {
         status: 'retryable',
-        reason: SESSION_OWNER_NOT_FOUND_LITERAL,
+        reason: SESSION_OWNER_NOT_FOUND_ERROR,
         cause,
       };
     }

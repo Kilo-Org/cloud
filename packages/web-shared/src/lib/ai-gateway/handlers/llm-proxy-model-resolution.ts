@@ -5,6 +5,7 @@ import {
 import { after, type NextResponse } from 'next/server';
 import {
   AUTO_DECISION_HEADER,
+  AUTO_ROUTING_CLASSIFIER_MODEL,
   customRouterModelId,
   isCustomRouterModelId,
   isVirtualAutoModelId,
@@ -743,7 +744,7 @@ export function billLegacyClassifierCost(
         await logMicrodollarUsage(
           {
             messageId: null,
-            model: 'auto-routing/classifier',
+            model: AUTO_ROUTING_CLASSIFIER_MODEL,
             responseContent: '',
             hasError: false,
             inference_provider: null,

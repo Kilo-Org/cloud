@@ -2,12 +2,19 @@ import 'server-only';
 import { createHash, createSign } from 'node:crypto';
 import { captureMessage } from '@sentry/nextjs';
 import {
+  GOOGLE_PLAY_INTEGRITY_ENDPOINTS,
+  GOOGLE_PLAY_INTEGRITY_SCOPE,
+  GOOGLE_PLAY_INTEGRITY_TOKEN_REFRESH_MARGIN_MS,
+  GOOGLE_PLAY_INTEGRITY_VERDICT_LABELS,
+  ServiceAccountKeySchema,
+  type ServiceAccountKey,
+} from '@kilocode/uts-contracts';
+import {
   GOOGLE_PLAY_INTEGRITY_PACKAGE_NAME,
   GOOGLE_PLAY_INTEGRITY_CERT_DIGESTS,
   isConfirmedProductionRuntime,
 } from '@kilocode/web-shared/lib/config.server';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
-import { z } from 'zod';
 import { invalidateVercelWifAccessToken, mintVercelWifAccessToken } from '../gcp/vercel-wif-auth';
 import { countAdmissionCondition } from './native-admission-counters';
 
@@ -19,15 +26,13 @@ import { countAdmissionCondition } from './native-admission-counters';
  * surfaces the infrastructure fault as a 5xx instead of refusing the device.
  */
 
-const PLAY_INTEGRITY_API_BASE = 'https://playintegrity.googleapis.com/v1';
 const PLAY_INTEGRITY_ENV_NAME = 'GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY';
 /** The service account production impersonates through Vercel OIDC. */
 const PLAY_INTEGRITY_SERVICE_ACCOUNT =
   'play-integrity-server@kilo-app-integrity.iam.gserviceaccount.com';
-const PLAY_INTEGRITY_SCOPE = 'https://www.googleapis.com/auth/playintegrity';
 const PLAY_INTEGRITY_WIF = {
   serviceAccountEmail: PLAY_INTEGRITY_SERVICE_ACCOUNT,
-  scopes: [PLAY_INTEGRITY_SCOPE],
+  scopes: [GOOGLE_PLAY_INTEGRITY_SCOPE],
 };
 
 /** Abort budget for both outbound Google calls. */
@@ -59,9 +64,6 @@ async function readBoundedVerdict(response: Response): Promise<unknown> {
   return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
 }
 
-/** Refresh the cached access token this long before its actual expiry. */
-const TOKEN_EXPIRY_MARGIN_MS = 5 * 60 * 1000;
-
 /**
  * Access-token cache keyed by service-account email. Google tokens are
  * reusable for about an hour, so verification mints a token only when the
@@ -79,14 +81,6 @@ const accessTokenCache = new Map<
  * changes, and re-parsing it only to read `client_email` makes every
  * cached-token admission pay a full-document parse.
  */
-const serviceAccountKeySchema = z.object({
-  client_email: z.string(),
-  private_key: z.string(),
-  token_uri: z.string().nullish(),
-});
-
-type ServiceAccountKey = z.infer<typeof serviceAccountKeySchema>;
-
 let serviceAccountKeyCache: { raw: string; parsed: ServiceAccountKey } | null = null;
 
 /**
@@ -99,7 +93,7 @@ function parseServiceAccountKey(raw: string): ServiceAccountKey {
     return serviceAccountKeyCache.parsed;
   }
 
-  const parsed = serviceAccountKeySchema.parse(JSON.parse(raw));
+  const parsed = ServiceAccountKeySchema.parse(JSON.parse(raw));
   serviceAccountKeyCache = { raw, parsed };
   return parsed;
 }
@@ -111,7 +105,7 @@ export function resetAccessTokenCacheForTests(): void {
 }
 
 // Required integrity labels per the plan
-const REQUIRED_INTEGRITY_LABEL = 'MEETS_DEVICE_INTEGRITY';
+const REQUIRED_INTEGRITY_LABEL = GOOGLE_PLAY_INTEGRITY_VERDICT_LABELS.meetsDeviceIntegrity;
 
 export type PlayIntegrityError =
   | 'INVALID_TOKEN'
@@ -148,16 +142,16 @@ export type PlayIntegrityDiagnostics = {
 };
 
 /** Google's `appRecognitionVerdict` values this module distinguishes by name. */
-const PLAY_RECOGNIZED = 'PLAY_RECOGNIZED';
-const UNRECOGNIZED_VERSION = 'UNRECOGNIZED_VERSION';
-const UNEVALUATED = 'UNEVALUATED';
+const PLAY_RECOGNIZED = GOOGLE_PLAY_INTEGRITY_VERDICT_LABELS.playRecognized;
+const UNRECOGNIZED_VERSION = GOOGLE_PLAY_INTEGRITY_VERDICT_LABELS.unrecognizedVersion;
+const UNEVALUATED = GOOGLE_PLAY_INTEGRITY_VERDICT_LABELS.unevaluated;
 
 /** Integrity labels Google may put in `deviceRecognitionVerdict`. */
 const KNOWN_INTEGRITY_LABELS = [
   REQUIRED_INTEGRITY_LABEL,
-  'MEETS_BASIC_INTEGRITY',
-  'MEETS_STRONG_INTEGRITY',
-  'MEETS_VIRTUAL_INTEGRITY',
+  GOOGLE_PLAY_INTEGRITY_VERDICT_LABELS.meetsBasicIntegrity,
+  GOOGLE_PLAY_INTEGRITY_VERDICT_LABELS.meetsStrongIntegrity,
+  GOOGLE_PLAY_INTEGRITY_VERDICT_LABELS.meetsVirtualIntegrity,
 ] as const;
 
 function classifyAppRecognition(verdict: string | undefined): PlayIntegrityAppRecognition {
@@ -196,7 +190,7 @@ async function requestAccessToken(
   const claimSet = Buffer.from(
     JSON.stringify({
       iss: clientEmail,
-      scope: PLAY_INTEGRITY_SCOPE,
+      scope: GOOGLE_PLAY_INTEGRITY_SCOPE,
       aud: tokenUri,
       exp: now + 3600,
       iat: now,
@@ -253,7 +247,7 @@ async function getAccessToken(
         // verify call that follows.
         accessTokenCache.set(clientEmail, {
           token,
-          refreshAt: refreshAt - TOKEN_EXPIRY_MARGIN_MS,
+          refreshAt: refreshAt - GOOGLE_PLAY_INTEGRITY_TOKEN_REFRESH_MARGIN_MS,
         });
       }
       return token;
@@ -371,11 +365,11 @@ export async function verifyPlayIntegrity(
       accessToken = minted.accessToken;
     } else {
       const saKey = parseServiceAccountKey(config.serviceAccountKey);
-      clientEmail = saKey.client_email;
+      clientEmail = saKey.clientEmail;
       accessToken = await getAccessToken(
         clientEmail,
-        saKey.private_key,
-        saKey.token_uri || 'https://oauth2.googleapis.com/token'
+        saKey.privateKeyPem,
+        saKey.tokenUri || GOOGLE_PLAY_INTEGRITY_ENDPOINTS.tokenUri
       );
     }
   } catch (err) {
@@ -386,7 +380,7 @@ export async function verifyPlayIntegrity(
   // Google requires the app's package name as the resource path on the decode
   // endpoint; the project number alone is rejected.
   const response = await fetch(
-    `${PLAY_INTEGRITY_API_BASE}/${encodeURIComponent(config.expectedPackageName)}:decodeIntegrityToken`,
+    `${GOOGLE_PLAY_INTEGRITY_ENDPOINTS.apiBase}/${encodeURIComponent(config.expectedPackageName)}:decodeIntegrityToken`,
     {
       method: 'POST',
       headers: {

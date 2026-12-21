@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { listDirectoriesOnConnection } from '@kilocode/cloud-agent-sdk/list-directories';
 import { CommandDeliveredError } from '@kilocode/cloud-agent-sdk/user-web-connection';
+import { SESSION_OWNER_NOT_FOUND_ERROR } from '@kilocode/session-ingest-contracts';
 
 import { createKiloAppQueryClient } from '@/lib/query-client';
 import { setTelemetrySink, type TelemetryEvent } from '@/lib/telemetry/error-sink';
@@ -139,11 +140,15 @@ describe('useListDirectories error reporting', () => {
     unmount();
   });
 
+  it('tracks the shared session-owner-not-found wire literal', () => {
+    expect(SESSION_OWNER_NOT_FOUND_ERROR).toBe('Session owner not found');
+  });
+
   it('sends no event when the session owner is gone: the picker renders its retryable state', async () => {
     listFn.mockResolvedValue({
       ok: false,
       reason: 'transport',
-      cause: new CommandDeliveredError('Session owner not found'),
+      cause: new CommandDeliveredError(SESSION_OWNER_NOT_FOUND_ERROR),
     });
     const { api, unmount } = await mount();
 

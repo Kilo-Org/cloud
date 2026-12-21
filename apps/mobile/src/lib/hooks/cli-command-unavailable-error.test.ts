@@ -4,6 +4,7 @@ import {
   CommandDeliveredError,
   UserWebCommandError,
 } from '@kilocode/cloud-agent-sdk/user-web-connection';
+import { SESSION_OWNER_NOT_FOUND_ERROR } from '@kilocode/session-ingest-contracts';
 
 import { cliCommandUnavailableError } from '@/lib/hooks/cli-command-unavailable-error';
 import { reportAppError } from '@/lib/telemetry/app-error-reporting';
@@ -28,6 +29,10 @@ function installSinks() {
 }
 
 describe('cliCommandUnavailableError reporting', () => {
+  it('tracks the shared session-owner-not-found wire literal', () => {
+    expect(SESSION_OWNER_NOT_FOUND_ERROR).toBe('Session owner not found');
+  });
+
   it.each([
     [
       'session owner changed',
@@ -44,7 +49,7 @@ describe('cliCommandUnavailableError reporting', () => {
         message: 'Model catalog request already pending',
       }),
     ],
-    ['session owner not found', new CommandDeliveredError('Session owner not found')],
+    ['session owner not found', new CommandDeliveredError(SESSION_OWNER_NOT_FOUND_ERROR)],
     ['connection lost during reconnect', new Error('Connection lost during reconnect')],
     ['command timed out', new Error('Command timed out')],
     ['websocket not connected', new Error('WebSocket is not connected')],

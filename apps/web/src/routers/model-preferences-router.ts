@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { eq, sql } from 'drizzle-orm';
 import { user_model_preferences } from '@kilocode/db/schema';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { getAvailableModelsForOrganization } from '@kilocode/web-shared/lib/organizations/organization-models';
 import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 
@@ -44,7 +44,7 @@ async function getAllowedModelIdsForOrg(
       allowNonMember: true,
     },
     'member',
-    { countryCode: null }
+    { countryCode: null, includeEnkrypt: false, fromDb: readDb }
   );
   return new Set(response.data.map(model => model.id));
 }
@@ -66,20 +66,27 @@ export const modelPreferencesRouter = createTRPCRouter({
         await ensureOrganizationAccess(ctx, organizationId);
       }
 
-      const [allowed, row] = await Promise.all([
-        getAllowedModelIdsForOrg(organizationId, ctx.user.id),
-        db.query.user_model_preferences.findFirst({
-          where: eq(user_model_preferences.user_id, ctx.user.id),
-        }),
-      ]);
+      const row = await db.query.user_model_preferences.findFirst({
+        where: eq(user_model_preferences.user_id, ctx.user.id),
+      });
 
-      const favorites = (row?.favorites ?? []).filter(id => isAllowed(id, allowed));
-      const lastSelected =
-        row?.last_selected && isAllowed(row.last_selected.model, allowed)
-          ? row.last_selected
-          : null;
+      const favorites = row?.favorites ?? [];
+      if (favorites.length === 0 && !row?.last_selected) {
+        return { favorites: [], lastSelected: null };
+      }
 
-      return { favorites, lastSelected };
+      if (!organizationId) {
+        return { favorites, lastSelected: row?.last_selected ?? null };
+      }
+
+      const allowed = await getAllowedModelIdsForOrg(organizationId, ctx.user.id);
+      return {
+        favorites: favorites.filter(id => isAllowed(id, allowed)),
+        lastSelected:
+          row?.last_selected && isAllowed(row.last_selected.model, allowed)
+            ? row.last_selected
+            : null,
+      };
     }),
 
   setLastSelected: baseProcedure

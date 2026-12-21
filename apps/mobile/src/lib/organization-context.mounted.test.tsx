@@ -11,15 +11,14 @@ import {
   type OrganizationSelection,
   useOrganization,
 } from '@/lib/organization-context';
+import { PERSONAL_ORGANIZATION_SELECTION_MARKER } from '@/lib/organization-selection-value';
 import { ORGANIZATION_PERSONAL_STORAGE_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
 import { createTestQueryClient, renderWithProviders, waitFor } from '@/test/render-with-providers';
 
 const ORG_KEY = ORGANIZATION_STORAGE_KEY;
 /**
- * The settled "Personal was chosen" marker, shared with the provider and the
- * sign-out cleanup. It is a SECOND key so an explicit Personal choice survives
- * the organization key's deletion, which now means 'not chosen yet' rather
- * than Personal.
+ * The legacy "Personal was chosen" marker. The canonical Personal state now
+ * lives in `ORG_KEY`; the legacy key is still cleaned up on every write/clear.
  */
 const MARKER_KEY = ORGANIZATION_PERSONAL_STORAGE_KEY;
 
@@ -257,35 +256,41 @@ describe('OrganizationProvider default organization', () => {
     expect(scope().organizationId).toBe('org-a');
   });
 
-  it('writes the explicit Personal marker when Personal is chosen while already auto-resolved', async () => {
+  it('writes the explicit Personal sentinel when Personal is chosen while already auto-resolved', async () => {
     list.mockResolvedValue([]);
     await mount();
     await waitFor(() => scope().isLoaded);
     expect(scope()).toMatchObject({ organizationId: null, isLoaded: true });
     // Auto-resolved Personal from an empty list is not an explicit choice, so
     // no marker is written yet.
-    expect(savedMetadata.has(MARKER_KEY)).toBe(false);
+    expect(savedMetadata.has(ORG_KEY)).toBe(false);
     await act(() => {
       scope().setOrganizationId(null);
     });
     // Selecting Personal explicitly must record the choice even though the
     // published id did not change, or a later list with organizations would
     // move the person back to one on the next launch.
-    await waitFor(() => savedMetadata.get(MARKER_KEY) === 'personal');
-    expect(savedMetadata.has(ORG_KEY)).toBe(false);
+    await waitFor(() => savedMetadata.get(ORG_KEY) === PERSONAL_ORGANIZATION_SELECTION_MARKER);
+    expect(savedMetadata.has(MARKER_KEY)).toBe(false);
     expect(scope()).toMatchObject({ organizationId: null, isLoaded: true });
   });
 
-  it('keeps an explicit Personal marker across a re-mount with organizations available', async () => {
-    savedMetadata.set(MARKER_KEY, 'personal');
+  it('keeps an explicit legacy Personal marker across a re-mount with organizations available', async () => {
+    savedMetadata.set(MARKER_KEY, PERSONAL_ORGANIZATION_SELECTION_MARKER);
     list.mockResolvedValue([orgA]);
     const first = await mount();
     await waitFor(() => scope().isLoaded);
     expect(scope()).toMatchObject({ organizationId: null, isLoaded: true, error: null });
-    // An explicit Personal choice is not overridden by the default, so the
-    // organization key stays absent for every other scope reader too.
     expect(savedMetadata.has(ORG_KEY)).toBe(false);
     unmount(first);
+    await mount();
+    await waitFor(() => scope().isLoaded);
+    expect(scope()).toMatchObject({ organizationId: null, isLoaded: true, error: null });
+  });
+
+  it('keeps an explicit canonical Personal sentinel across a re-mount with organizations available', async () => {
+    savedMetadata.set(ORG_KEY, PERSONAL_ORGANIZATION_SELECTION_MARKER);
+    list.mockResolvedValue([orgA]);
     await mount();
     await waitFor(() => scope().isLoaded);
     expect(scope()).toMatchObject({ organizationId: null, isLoaded: true, error: null });
@@ -428,7 +433,7 @@ describe('OrganizationProvider restoration fencing', () => {
       names.resolve([orgA]);
     });
     expect(scope()).toMatchObject({ organizationId: null, isLoaded: true });
-    expect(savedMetadata.get(MARKER_KEY)).toBe('personal');
+    expect(savedMetadata.get(ORG_KEY)).toBe(PERSONAL_ORGANIZATION_SELECTION_MARKER);
   });
 });
 
@@ -445,7 +450,7 @@ describe('OrganizationProvider persistence', () => {
     expect(scope()).toMatchObject({ organizationId: 'org-a', error: null });
   });
 
-  it('deletes the organization key and writes the Personal marker', async () => {
+  it('writes the Personal sentinel to the canonical key', async () => {
     savedMetadata.set(ORG_KEY, 'org-a');
     await mount();
     await waitFor(() => scope().isLoaded);
@@ -453,8 +458,8 @@ describe('OrganizationProvider persistence', () => {
       scope().setOrganizationId(null);
     });
     await waitFor(() => !scope().isSaving);
-    expect(savedMetadata.has(ORG_KEY)).toBe(false);
-    expect(savedMetadata.get(MARKER_KEY)).toBe('personal');
+    expect(savedMetadata.get(ORG_KEY)).toBe(PERSONAL_ORGANIZATION_SELECTION_MARKER);
+    expect(savedMetadata.has(MARKER_KEY)).toBe(false);
     expect(scope()).toMatchObject({ organizationId: null, error: null });
   });
 
@@ -538,8 +543,8 @@ describe('OrganizationProvider deleted membership', () => {
       selection: { status: 'personal-chosen' },
     });
     // Personal is written as an explicit choice, so the dead id never returns.
-    await waitFor(() => savedMetadata.get(MARKER_KEY) === 'personal');
-    expect(savedMetadata.has(ORG_KEY)).toBe(false);
+    await waitFor(() => savedMetadata.get(ORG_KEY) === PERSONAL_ORGANIZATION_SELECTION_MARKER);
+    expect(savedMetadata.has(MARKER_KEY)).toBe(false);
     // The switch happened after the answer, never before it.
     const firstLoaded = publications.find(value => value.loaded);
     expect(firstLoaded?.id).toBeNull();

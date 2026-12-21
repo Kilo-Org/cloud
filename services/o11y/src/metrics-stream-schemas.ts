@@ -79,6 +79,6 @@ export type MetricsStreamRecord<Fields extends Record<string, MetricsStreamField
 export type ApiMetricsStreamRecord = MetricsStreamRecord<typeof API_METRICS_STREAM_SCHEMA>;
 export type SessionMetricsStreamRecord = MetricsStreamRecord<typeof SESSION_METRICS_STREAM_SCHEMA>;
 
-export type MetricsStreamRecordFor<Stream extends MetricsStream> = MetricsStreamRecord<
-  (typeof METRICS_STREAM_SCHEMAS)[Stream]
->;
+export type MetricsStreamRecordFor<Stream extends MetricsStream> = Stream extends MetricsStream
+  ? MetricsStreamRecord<(typeof METRICS_STREAM_SCHEMAS)[Stream]>
+  : never;

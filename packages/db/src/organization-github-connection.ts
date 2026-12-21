@@ -3,6 +3,11 @@ import { alias } from 'drizzle-orm/pg-core';
 
 import { platform_integrations } from './schema';
 
+export const GITHUB_SHARED_INSTALLATION_APPROVAL_METADATA_KEY =
+  'github_shared_installation_approval';
+
+type SqlExpression = AnyColumn | SQL;
+
 const siblingAliasName = 'sibling';
 const claimingAliasName = 'claimed';
 const canonicalClaimAliasName = 'canonical_claim';
@@ -142,6 +147,112 @@ export function organizationWorkflowGitHubConnectionSql(): SQL {
  */
 export function organizationWorkflowGitHubPreferenceSql(): SQL {
   return sql`(${platform_integrations.github_connection_role} = 'workflow') IS TRUE`;
+}
+
+/**
+ * Whether an association was independently approved for a shared installation.
+ * An explicit admission record or the current allowlist is sufficient.
+ */
+export function independentGitHubSharingApprovalSql(
+  metadata: SqlExpression,
+  organizationId: SqlExpression,
+  legacyApprovedOrganizationIds: readonly string[]
+): SQL {
+  const approved = sql`(COALESCE(NULLIF(${metadata}, 'null'::jsonb), '{}'::jsonb) ->> ${GITHUB_SHARED_INSTALLATION_APPROVAL_METADATA_KEY}) = 'true'`;
+  if (legacyApprovedOrganizationIds.length === 0) return approved;
+  const legacyIds = sql.join(
+    legacyApprovedOrganizationIds.map(organizationIdValue => sql`${organizationIdValue}`),
+    sql`, `
+  );
+  return sql`(${approved} OR ${organizationId} IN (${legacyIds}))`;
+}
+
+/**
+ * Whether the organization is in the review family of the workflow holder. The
+ * predicate mirrors `getGitHubReviewOrganizationFamily`: a live holder belongs
+ * to its own family, and to its live root's family when its parent is live.
+ */
+export function organizationInReviewFamilySql(holderOrganizationId: SQL, organizationId: SQL): SQL {
+  return sql`EXISTS (
+    SELECT 1
+    FROM organizations holder
+    WHERE holder.id = ${holderOrganizationId}
+      AND holder.deleted_at IS NULL
+      AND (
+        ${organizationId} = holder.id
+        OR EXISTS (
+          SELECT 1
+          FROM organizations root
+          WHERE root.id = COALESCE(holder.parent_organization_id, holder.id)
+            AND root.deleted_at IS NULL
+            AND (
+              ${organizationId} = root.id
+              OR EXISTS (
+                SELECT 1
+                FROM organizations child
+                WHERE child.id = ${organizationId}
+                  AND child.parent_organization_id = root.id
+                  AND child.deleted_at IS NULL
+              )
+            )
+        )
+      )
+  )`;
+}
+
+/**
+ * Whether the organization belongs to a live workflow family holding this
+ * canonical installation. Used by runtime authorization as well as review
+ * assignment admission so family grants expire with the family.
+ */
+export function githubInstallationWorkflowFamilySql(
+  githubInstallationId: SqlExpression,
+  organizationId: SqlExpression
+): SQL {
+  return sql`EXISTS (
+    SELECT 1
+    FROM platform_integrations workflow
+    WHERE workflow.github_installation_id = ${githubInstallationId}
+      AND workflow.platform = 'github'
+      AND workflow.github_connection_role = 'workflow'
+      AND workflow.owned_by_organization_id IS NOT NULL
+      AND ${organizationInReviewFamilySql(
+        sql`workflow.owned_by_organization_id`,
+        sql`${organizationId}`
+      )}
+  )`;
+}
+
+type SharedInstallationConnection = {
+  readonly github_connection_role: SqlExpression;
+  readonly metadata: SqlExpression;
+  readonly owned_by_organization_id: SqlExpression;
+  readonly github_installation_id: SqlExpression;
+};
+
+/**
+ * Whether a connection may use shared-installation access. Personal, workflow,
+ * and roleless associations keep their existing rules; an agent-only row needs
+ * an active workflow family holding the same canonical installation unless it
+ * was independently approved.
+ */
+export function githubInstallationSharingAdmissionSql(
+  connection: SharedInstallationConnection,
+  legacyApprovedOrganizationIds: readonly string[]
+): SQL {
+  return sql`(
+    ${connection.owned_by_organization_id} IS NULL
+    OR ${connection.github_connection_role} IS DISTINCT FROM 'agent_only'
+    OR ${independentGitHubSharingApprovalSql(
+      connection.metadata,
+      connection.owned_by_organization_id,
+      legacyApprovedOrganizationIds
+    )}
+    OR ${githubInstallationWorkflowFamilySql(
+      connection.github_installation_id,
+      connection.owned_by_organization_id
+    )}
+  )`;
 }
 
 /**

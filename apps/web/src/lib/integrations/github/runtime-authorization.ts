@@ -10,16 +10,15 @@ import {
   organizations,
   platform_integrations,
 } from '@kilocode/db/schema';
-import { organizationWorkflowGitHubConnectionSql } from '@kilocode/db';
 import {
-  githubInstallationWorkflowFamilySql,
-  hasGitHubReviewRepositoryAssignmentForOrganization,
-  independentGitHubSharingApprovalSql,
-} from '@/lib/integrations/github/review-repository-assignments';
+  githubInstallationSharingAdmissionSql,
+  organizationWorkflowGitHubConnectionSql,
+} from '@kilocode/db';
+import { hasGitHubReviewRepositoryAssignmentForOrganization } from '@/lib/integrations/github/review-repository-assignments';
 import { parseSharedGitHubInstallationOrganizationIds } from '@/lib/integrations/github/multiple-installations';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
-import { and, eq, inArray, isNull, notExists, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, notExists, or } from 'drizzle-orm';
 
 export type GitHubRuntimeAuthorizationRejectionReason =
   | 'missing_association'
@@ -266,18 +265,14 @@ function queryRuntimeAssociations(params: {
               // holding the same canonical installation, unless that access
               // was independently approved. Personal and workflow rows keep
               // their existing rules.
-              or(
-                isNull(platform_integrations.owned_by_organization_id),
-                sql`${platform_integrations.github_connection_role} <> 'agent_only'`,
-                independentGitHubSharingApprovalSql(
-                  platform_integrations.metadata,
-                  platform_integrations.owned_by_organization_id,
-                  legacyApprovedOrganizationIds
-                ),
-                githubInstallationWorkflowFamilySql(
-                  platform_integrations.github_installation_id,
-                  platform_integrations.owned_by_organization_id
-                )
+              githubInstallationSharingAdmissionSql(
+                {
+                  github_connection_role: platform_integrations.github_connection_role,
+                  metadata: platform_integrations.metadata,
+                  owned_by_organization_id: platform_integrations.owned_by_organization_id,
+                  github_installation_id: platform_integrations.github_installation_id,
+                },
+                legacyApprovedOrganizationIds
               )
             )
           : or(

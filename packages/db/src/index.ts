@@ -65,6 +65,11 @@ export {
   type TransitionSecurityAgentCommandInput,
 } from './security-agent-command-repository';
 export {
+  GITHUB_SHARED_INSTALLATION_APPROVAL_METADATA_KEY,
+  githubInstallationSharingAdmissionSql,
+  githubInstallationWorkflowFamilySql,
+  independentGitHubSharingApprovalSql,
+  organizationInReviewFamilySql,
   organizationWorkflowGitHubConnectionSql,
   organizationWorkflowGitHubPreferenceSql,
 } from './organization-github-connection';

@@ -1,6 +1,7 @@
 import * as z from 'zod';
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import {
+  githubInstallationSharingAdmissionSql,
   organizationWorkflowGitHubConnectionSql,
   organizationWorkflowGitHubPreferenceSql,
 } from '@kilocode/db';
@@ -117,11 +118,22 @@ export class GitHubInstallationAccessDeniedError extends Error {
   }
 }
 
+function parseLegacyApprovedOrganizationIds(value: string | undefined): readonly string[] {
+  if (!value) return [];
+  const ids = value
+    .split(',')
+    .map(id => id.trim())
+    .filter(Boolean);
+  const parsed = z.array(z.string().uuid()).safeParse(ids);
+  return parsed.success ? parsed.data : [];
+}
+
 function buildAuthorizedInstallationsQuery(
   db: WorkerDb,
   params: FindInstallationParams,
   repoOwner: string | undefined,
-  authorizationMode: 'generic' | 'managed'
+  authorizationMode: 'generic' | 'managed',
+  legacyApprovedOrganizationIds: readonly string[]
 ) {
   const accountLoginFilter =
     repoOwner === undefined
@@ -222,7 +234,18 @@ function buildAuthorizedInstallationsQuery(
           authorizationMode === 'managed' &&
             params.accessPurpose === 'agent' &&
             params.expectedIntegrationId !== undefined
-            ? eq(platform_integrations.github_connection_role, 'agent_only')
+            ? and(
+                eq(platform_integrations.github_connection_role, 'agent_only'),
+                githubInstallationSharingAdmissionSql(
+                  {
+                    github_connection_role: platform_integrations.github_connection_role,
+                    metadata: platform_integrations.metadata,
+                    owned_by_organization_id: platform_integrations.owned_by_organization_id,
+                    github_installation_id: platform_integrations.github_installation_id,
+                  },
+                  legacyApprovedOrganizationIds
+                )
+              )
             : undefined
         ),
         eq(platform_integrations.integration_type, 'app'),
@@ -289,35 +312,67 @@ function buildAuthorizedInstallationsQuery(
     );
 }
 
-export function buildInstallationLookupQuery(db: WorkerDb, params: FindInstallationParams) {
+export function buildInstallationLookupQuery(
+  db: WorkerDb,
+  params: FindInstallationParams,
+  legacyApprovedOrganizationIds: readonly string[] = []
+) {
   const [repoOwner = ''] = params.githubRepo.split('/');
-  return buildAuthorizedInstallationsQuery(db, params, repoOwner, 'generic').limit(
-    params.expectedIntegrationId === undefined ? 2 : 1
-  );
+  return buildAuthorizedInstallationsQuery(
+    db,
+    params,
+    repoOwner,
+    'generic',
+    legacyApprovedOrganizationIds
+  ).limit(params.expectedIntegrationId === undefined ? 2 : 1);
 }
 
 export function buildInstallationRefreshCandidatesQuery(
   db: WorkerDb,
   params: FindInstallationParams,
-  authorizationMode: 'generic' | 'managed' = 'generic'
+  authorizationMode: 'generic' | 'managed' = 'generic',
+  legacyApprovedOrganizationIds: readonly string[] = []
 ) {
-  return buildAuthorizedInstallationsQuery(db, params, undefined, authorizationMode).limit(
-    MAX_INSTALLATION_LOGIN_REFRESH_CANDIDATES
-  );
+  return buildAuthorizedInstallationsQuery(
+    db,
+    params,
+    undefined,
+    authorizationMode,
+    legacyApprovedOrganizationIds
+  ).limit(MAX_INSTALLATION_LOGIN_REFRESH_CANDIDATES);
 }
 
-export function buildManagedInstallationLookupQuery(db: WorkerDb, params: FindInstallationParams) {
+export function buildManagedInstallationLookupQuery(
+  db: WorkerDb,
+  params: FindInstallationParams,
+  legacyApprovedOrganizationIds: readonly string[] = []
+) {
   const [repoOwner = ''] = params.githubRepo.split('/');
-  return buildAuthorizedInstallationsQuery(db, params, repoOwner, 'managed').limit(
-    params.expectedIntegrationId === undefined ? 2 : 1
-  );
+  return buildAuthorizedInstallationsQuery(
+    db,
+    params,
+    repoOwner,
+    'managed',
+    legacyApprovedOrganizationIds
+  ).limit(params.expectedIntegrationId === undefined ? 2 : 1);
 }
+
+type InstallationLookupEnvironment = {
+  HYPERDRIVE?: { connectionString: string };
+  GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS?: string;
+};
 
 export class InstallationLookupService {
+  private readonly legacyApprovedOrganizationIds: readonly string[];
+
   constructor(
-    private env: { HYPERDRIVE?: { connectionString: string } },
+    private env: InstallationLookupEnvironment,
     private database?: WorkerDb
-  ) {}
+  ) {
+    this.legacyApprovedOrganizationIds = parseLegacyApprovedOrganizationIds(
+      env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS
+    );
+  }
 
   isConfigured(): boolean {
     return Boolean(this.env.HYPERDRIVE);
@@ -363,7 +418,11 @@ export class InstallationLookupService {
       return validationFailure;
     }
 
-    const rows = await buildInstallationLookupQuery(this.getDb(), params);
+    const rows = await buildInstallationLookupQuery(
+      this.getDb(),
+      params,
+      this.legacyApprovedOrganizationIds
+    );
 
     if (params.expectedIntegrationId !== undefined) {
       const selected = ExactManagedInstallationLookupResultSchema.safeParse(rows[0]);
@@ -431,7 +490,8 @@ export class InstallationLookupService {
       this.getDb(),
       { ...params, githubRepo: '' },
       undefined,
-      'generic'
+      'generic',
+      this.legacyApprovedOrganizationIds
     ).limit(1);
     const selected = ExactManagedInstallationLookupResultSchema.extend({
       repositories: z.array(z.object({ id: z.number() })).nullable(),
@@ -475,7 +535,8 @@ export class InstallationLookupService {
     const rows = await buildInstallationRefreshCandidatesQuery(
       this.getDb(),
       params,
-      authorizationMode
+      authorizationMode,
+      this.legacyApprovedOrganizationIds
     );
     return {
       success: true,
@@ -763,7 +824,11 @@ export class InstallationLookupService {
       return { success: false, reason: 'invalid_repo_format' };
     }
 
-    const rows = await buildManagedInstallationLookupQuery(this.getDb(), params);
+    const rows = await buildManagedInstallationLookupQuery(
+      this.getDb(),
+      params,
+      this.legacyApprovedOrganizationIds
+    );
     if (params.expectedIntegrationId !== undefined) {
       const selected = ExactManagedInstallationLookupResultSchema.safeParse(rows[0]);
       if (!selected.success || !this.matchesExpectedIntegration(selected.data, params)) {
@@ -831,10 +896,14 @@ export class InstallationLookupService {
     const validationFailure = this.validateParams(params);
     if (validationFailure) return validationFailure;
 
-    const rows = await buildManagedInstallationLookupQuery(this.getDb(), {
-      ...params,
-      accessPurpose: 'workflow',
-    });
+    const rows = await buildManagedInstallationLookupQuery(
+      this.getDb(),
+      {
+        ...params,
+        accessPurpose: 'workflow',
+      },
+      this.legacyApprovedOrganizationIds
+    );
     const selected = ExactManagedInstallationLookupResultSchema.safeParse(rows[0]);
     if (!selected.success || !this.matchesExpectedAssociation(selected.data, params)) {
       return { success: false, reason: 'integration_mismatch' };

@@ -1,3 +1,4 @@
+import type * as ReviewRepositoryAssignments from '@/lib/integrations/github/review-repository-assignments';
 import {
   assertGitHubInstallationRuntimeAuthorized,
   filterAuthorizedGitHubInstallationIntegrationIds,
@@ -15,9 +16,9 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: { select: jest.fn() }
 const mockHasGitHubReviewRepositoryAssignmentForOrganization = jest.fn();
 
 jest.mock('@/lib/integrations/github/review-repository-assignments', () => {
-  const actual = jest.requireActual<
-    typeof import('@/lib/integrations/github/review-repository-assignments')
-  >('@/lib/integrations/github/review-repository-assignments');
+  const actual = jest.requireActual<typeof ReviewRepositoryAssignments>(
+    '@/lib/integrations/github/review-repository-assignments'
+  );
   return {
     ...actual,
     hasGitHubReviewRepositoryAssignmentForOrganization: (

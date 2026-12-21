@@ -500,6 +500,11 @@ vars:
     production: 9d278969-5453-4ae3-a51f-a8d2274a7b56
     targets:
       - worker:git-token-service
+  GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS:
+    description: Cloudflare Worker Wrangler non-secret variable `GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS`.
+    production: 9d278969-5453-4ae3-a51f-a8d2274a7b56,30f1620a-4aad-4456-bf4d-550f335e6f55
+    targets:
+      - worker:git-token-service
   GITLAB_CLIENT_ID:
     description: Cloudflare Worker Wrangler non-secret variable `GITLAB_CLIENT_ID`.
     production: 1af99d7521316c04e99f06aceac76b6c7fe062825472ff336feccbf08cefe6ed

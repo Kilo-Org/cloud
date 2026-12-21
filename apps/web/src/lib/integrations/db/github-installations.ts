@@ -135,7 +135,7 @@ function isCanonicalInstallationId(value: string): boolean {
 }
 
 function mergeIntegrationMetadataSql(patch: Record<string, unknown>) {
-  return sql`COALESCE(${platform_integrations.metadata}, '{}'::jsonb) || ${JSON.stringify(patch)}::jsonb`;
+  return sql`COALESCE(NULLIF(${platform_integrations.metadata}, 'null'::jsonb), '{}'::jsonb) || ${JSON.stringify(patch)}::jsonb`;
 }
 
 function mergeRepositoryCache(

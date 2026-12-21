@@ -578,6 +578,52 @@ describe('GitHub installation persistence', () => {
     ).resolves.toMatchObject({ github_connection_role: 'workflow' });
   });
 
+  test('gates worker lookups for family-admitted agent access on the current family or allowlist', async () => {
+    const { buildManagedInstallationLookupQuery } = jest.requireActual(
+      '../../../../../../services/git-token-service/src/installation-lookup-service'
+    );
+    const root = await createTestOrganization('Worker family root', ownerId, 0);
+    const holder = await createTestOrganization('Worker family holder', otherOwnerId, 0);
+    const child = await createTestOrganization('Worker family child', otherOwnerId, 0);
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: root.id })
+      .where(inArray(organizations.id, [holder.id, child.id]));
+    process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = '';
+
+    const holderConnection = await connectVerifiedGitHubInstallation(
+      { type: 'org', id: holder.id },
+      data('991201')
+    );
+    const childConnection = await connectVerifiedGitHubInstallation(
+      { type: 'org', id: child.id },
+      { ...data('991201'), kiloUserId: otherOwnerId }
+    );
+    if (!holderConnection.ok || !childConnection.ok) {
+      throw new Error('Expected family connections to succeed');
+    }
+    const params = {
+      githubRepo: 'acme/repo',
+      userId: otherOwnerId,
+      orgId: child.id,
+      expectedIntegrationId: childConnection.integrationId,
+      accessPurpose: 'agent',
+    };
+
+    await expect(buildManagedInstallationLookupQuery(db, params)).resolves.toMatchObject([
+      { id: childConnection.integrationId },
+    ]);
+
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: null })
+      .where(eq(organizations.id, child.id));
+    await expect(buildManagedInstallationLookupQuery(db, params)).resolves.toEqual([]);
+    await expect(
+      buildManagedInstallationLookupQuery(db, params, [child.id])
+    ).resolves.toMatchObject([{ id: childConnection.integrationId }]);
+  });
+
   test('keeps mixed-owner workflow selection independent of the oldest agent-only connection', async () => {
     const organizationA = await createTestOrganization('Mixed workflow A', ownerId, 0);
     const organizationB = await createTestOrganization('Mixed workflow B', otherOwnerId, 0);
@@ -2929,6 +2975,36 @@ describe('GitHub installation persistence', () => {
       .from(platform_integrations)
       .where(eq(platform_integrations.id, first.integrationId));
     expect(after).toMatchObject({ role: 'agent_only', updatedAt: before.updatedAt });
+  });
+
+  test('merges demotion approval metadata into a JSON null value', async () => {
+    const predecessor = await createTestOrganization('Metadata null predecessor', ownerId, 0);
+    const successor = await createTestOrganization('Metadata null successor', otherOwnerId, 0);
+    const first = await connectVerifiedGitHubInstallation(
+      { type: 'org', id: predecessor.id },
+      data('990115')
+    );
+    if (!first.ok) throw new Error('Expected the predecessor organization to connect');
+    await db
+      .update(platform_integrations)
+      .set({
+        integration_status: 'active',
+        auth_invalid_at: new Date().toISOString(),
+        metadata: sql`'null'::jsonb`,
+      })
+      .where(eq(platform_integrations.id, first.integrationId));
+
+    const second = await connectVerifiedGitHubInstallation(
+      { type: 'org', id: successor.id },
+      { ...data('990115'), kiloUserId: otherOwnerId }
+    );
+    expect(second).toEqual({ ok: true, integrationId: expect.any(String) });
+
+    const [after] = await db
+      .select({ metadata: platform_integrations.metadata })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, first.integrationId));
+    expect(after?.metadata).toEqual({ github_shared_installation_approval: true });
   });
 
   test('reconnects an earlier shared-installation organization as a secondary association', async () => {

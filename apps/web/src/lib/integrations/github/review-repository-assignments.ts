@@ -6,16 +6,23 @@ import {
   organizations,
   platform_integrations,
 } from '@kilocode/db/schema';
-import { and, eq, inArray, isNull, or, sql, type AnyColumn, type SQL } from 'drizzle-orm';
+import { and, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
+import {
+  GITHUB_SHARED_INSTALLATION_APPROVAL_METADATA_KEY,
+  githubInstallationWorkflowFamilySql,
+  organizationInReviewFamilySql,
+} from '@kilocode/db';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { platformIntegrationHealthSql } from '@/lib/integrations/core/health';
 import { canOrganizationCreateSharedGitHubConnection } from '@/lib/integrations/github/multiple-installations';
 import type { PlatformIntegration } from '@kilocode/db/schema';
 
-export const GITHUB_SHARED_INSTALLATION_APPROVAL_METADATA_KEY =
-  'github_shared_installation_approval';
-
-type SqlExpression = AnyColumn | SQL;
+export {
+  GITHUB_SHARED_INSTALLATION_APPROVAL_METADATA_KEY,
+  githubInstallationWorkflowFamilySql,
+  organizationInReviewFamilySql,
+};
+export { independentGitHubSharingApprovalSql } from '@kilocode/db';
 
 /**
  * Whether an association was independently approved for a shared installation.
@@ -33,20 +40,6 @@ export function hasIndependentGitHubSharingApproval(
       ? (metadata as Record<string, unknown>)
       : null;
   return record?.[GITHUB_SHARED_INSTALLATION_APPROVAL_METADATA_KEY] === true;
-}
-
-export function independentGitHubSharingApprovalSql(
-  metadata: SqlExpression,
-  organizationId: SqlExpression,
-  legacyApprovedOrganizationIds: readonly string[]
-): SQL {
-  const approved = sql`(COALESCE(${metadata}, '{}'::jsonb) ->> ${GITHUB_SHARED_INSTALLATION_APPROVAL_METADATA_KEY}) = 'true'`;
-  if (legacyApprovedOrganizationIds.length === 0) return approved;
-  const legacyIds = sql.join(
-    legacyApprovedOrganizationIds.map(organizationIdValue => sql`${organizationIdValue}`),
-    sql`, `
-  );
-  return sql`(${approved} OR ${organizationId} IN (${legacyIds}))`;
 }
 
 type AssignmentDb = typeof db | DrizzleTransaction;
@@ -195,62 +188,6 @@ export async function findGitHubReviewRepositoryAssignment(
     )
     .limit(1);
   return assignment ?? null;
-}
-
-/**
- * Whether the organization is in the review family of the workflow holder. The
- * predicate mirrors `getGitHubReviewOrganizationFamily`: a live holder belongs
- * to its own family, and to its live root's family when its parent is live.
- */
-export function organizationInReviewFamilySql(holderOrganizationId: SQL, organizationId: SQL): SQL {
-  return sql`EXISTS (
-    SELECT 1
-    FROM organizations holder
-    WHERE holder.id = ${holderOrganizationId}
-      AND holder.deleted_at IS NULL
-      AND (
-        ${organizationId} = holder.id
-        OR EXISTS (
-          SELECT 1
-          FROM organizations root
-          WHERE root.id = COALESCE(holder.parent_organization_id, holder.id)
-            AND root.deleted_at IS NULL
-            AND (
-              ${organizationId} = root.id
-              OR EXISTS (
-                SELECT 1
-                FROM organizations child
-                WHERE child.id = ${organizationId}
-                  AND child.parent_organization_id = root.id
-                  AND child.deleted_at IS NULL
-              )
-            )
-        )
-      )
-  )`;
-}
-
-/**
- * Whether the organization belongs to a live workflow family holding this
- * canonical installation. Used by runtime authorization as well as review
- * assignment admission so family grants expire with the family.
- */
-export function githubInstallationWorkflowFamilySql(
-  githubInstallationId: SqlExpression,
-  organizationId: SqlExpression
-): SQL {
-  return sql`EXISTS (
-    SELECT 1
-    FROM platform_integrations workflow
-    WHERE workflow.github_installation_id = ${githubInstallationId}
-      AND workflow.platform = ${PLATFORM.GITHUB}
-      AND workflow.github_connection_role = 'workflow'
-      AND workflow.owned_by_organization_id IS NOT NULL
-      AND ${organizationInReviewFamilySql(
-        sql`workflow.owned_by_organization_id`,
-        sql`${organizationId}`
-      )}
-  )`;
 }
 
 function reviewAssignmentWorkflowFamilySql(): SQL {

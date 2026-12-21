@@ -12,8 +12,21 @@ const params = {
   orgId: '00000000-0000-4000-8000-000000000001',
 };
 
-function buildQuery() {
+function buildQuery(
+  options: {
+    managed?: boolean;
+    input?: typeof params;
+    legacyApprovedOrganizationIds?: readonly string[];
+  } = {}
+) {
   const db = getWorkerDb('postgres://unused:unused@localhost:0/unused');
+  if (options.managed) {
+    return buildManagedInstallationLookupQuery(
+      db,
+      options.input ?? params,
+      options.legacyApprovedOrganizationIds
+    ).toSQL();
+  }
   return buildInstallationLookupQuery(db, params).toSQL();
 }
 
@@ -149,6 +162,27 @@ describe('buildInstallationLookupQuery', () => {
       buildManagedInstallationLookupQuery(db, { ...agent, accessPurpose: 'workflow' }).toSQL()
         .params
     ).not.toContain('agent_only');
+  });
+
+  it('requires shared-installation approval or a live workflow family for agent-only associations', () => {
+    const legacyOrganizationId = '00000000-0000-4000-8000-000000000099';
+    const agent = {
+      ...params,
+      accessPurpose: 'agent' as const,
+      expectedIntegrationId: '00000000-0000-4000-8000-000000000002',
+    };
+
+    const query = buildQuery({
+      managed: true,
+      input: agent,
+      legacyApprovedOrganizationIds: [legacyOrganizationId],
+    });
+
+    expect(query.sql).toContain('COALESCE(NULLIF(');
+    expect(query.sql).toContain('FROM platform_integrations workflow');
+    expect(query.sql).toContain('FROM organizations holder');
+    expect(query.params).toContain('github_shared_installation_approval');
+    expect(query.params).toContain(legacyOrganizationId);
   });
 
   it('uses a supplied integration ID as an exact personal authorization fence', () => {

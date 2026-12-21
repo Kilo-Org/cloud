@@ -2,6 +2,7 @@
 // and its detail sheet. Ported from the web's `environment-build-display.ts`:
 // the same states map to the same meaning, and a reason the table below does
 // not cover reads as the web's own generic failure sentence.
+import { isEnvironmentBuildActive } from '@kilocode/cloud-agent-sdk/environment-build-status';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import { type TFunction } from 'i18next';
 
@@ -9,22 +10,10 @@ export type EnvironmentBuildStatusRow =
   inferRouterOutputs<MobileRouter>['cloudEnvironments']['buildStatus'];
 export type EnvironmentBuildSummaryRow = NonNullable<EnvironmentBuildStatusRow['latestBuild']>;
 
-const ACTIVE_STATES = {
-  queued: true,
-  preparing: true,
-  capturing: true,
-  publishing: true,
-  stopping: true,
-  succeeded: false,
-  failed: false,
-  canceled: false,
-  obsolete: false,
-} satisfies Record<EnvironmentBuildSummaryRow['state'], boolean>;
-
 export function isBuildActive(
   summary: EnvironmentBuildSummaryRow | null | undefined
 ): summary is EnvironmentBuildSummaryRow {
-  return summary !== null && summary !== undefined && ACTIVE_STATES[summary.state];
+  return summary !== null && summary !== undefined && isEnvironmentBuildActive(summary.state);
 }
 
 /** The one line that names what a build is doing now, or how it ended. */

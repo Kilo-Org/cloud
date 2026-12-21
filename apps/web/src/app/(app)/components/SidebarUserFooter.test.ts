@@ -16,19 +16,55 @@ jest.mock('@tanstack/react-query', () => ({
   useQuery: (...args: unknown[]) => mockUseQuery(...args),
 }));
 jest.mock('@/lib/trpc/utils', () => ({
-  useTRPC: () => ({ userExports: { uiAccess: { queryOptions: mockQueryOptions } } }),
+  useTRPC: () => ({
+    userExports: { uiAccess: { queryOptions: mockQueryOptions } },
+    kiloPass: { getSidebarPromoEligibility: { queryOptions: mockQueryOptions } },
+  }),
   useRawTRPCClient: () => ({ factory: { uiAccess: { query: mockFactoryQuery } } }),
 }));
-jest.mock('next/navigation', () => ({ useRouter: () => ({ push: mockPush }) }));
+jest.mock('next/navigation', () => ({
+  useRouter: () => ({ push: mockPush }),
+  usePathname: () => '/profile',
+}));
+jest.mock('@/hooks/useUser', () => ({
+  useUser: () => ({
+    data: {
+      id: 'oauth/sidebar-user',
+      google_user_email: 'export-user@example.com',
+      google_user_name: 'Export User',
+      google_user_image_url: '',
+    },
+    isLoading: false,
+  }),
+}));
+jest.mock('@/hooks/useKiloClaw', () => ({
+  useKiloClawNavState: () => ({ isSuccess: false }),
+}));
+jest.mock('@/components/HeaderLogo', () => () => null);
+jest.mock('./OrganizationSwitcher', () => () => null);
+jest.mock('./SidebarMenuList', () => () => null);
+jest.mock('./SidebarPromoBanner', () => () => null);
 jest.mock('next-auth/react', () => ({
   signOut: (...args: unknown[]) => mockSignOut(...args),
 }));
 jest.mock('sonner', () => ({
   toast: { error: (...args: unknown[]) => mockToastError(...args) },
 }));
-jest.mock('@/components/ui/sidebar', () => ({
-  SidebarFooter: ({ children }: { children: React.ReactNode }) => children,
-}));
+jest.mock('@/components/ui/sidebar', () => {
+  const Content = ({ children }: { children: React.ReactNode }) => children;
+  return {
+    Sidebar: (props: Record<string, unknown> & { children: React.ReactNode }) =>
+      React.createElement(
+        'div',
+        { 'data-factory-leaked': String('factoryAvailable' in props) },
+        props.children
+      ),
+    SidebarContent: Content,
+    SidebarHeader: Content,
+    SidebarRail: () => null,
+    SidebarFooter: Content,
+  };
+});
 jest.mock('@/components/ui/dropdown-menu', () => {
   const Content = ({ children }: { children: React.ReactNode }) => children;
   function Item({
@@ -63,10 +99,10 @@ describe('SidebarUserFooter account menu shared by personal and organization sid
     jest.clearAllMocks();
   });
 
-  async function renderFooter(isLoading = false, currentUser = user) {
+  async function renderFooter(isLoading = false, currentUser = user, factoryAvailable = true) {
     const { default: SidebarUserFooter } = await import('./SidebarUserFooter');
     return renderToStaticMarkup(
-      React.createElement(SidebarUserFooter, { user: currentUser, isLoading })
+      React.createElement(SidebarUserFooter, { user: currentUser, isLoading, factoryAvailable })
     );
   }
 
@@ -128,6 +164,52 @@ describe('SidebarUserFooter account menu shared by personal and organization sid
     );
   });
 
+  it('disables the Factory query and hides Factory when unavailable even with a cached positive result', async () => {
+    mockUseQuery.mockReturnValue({
+      isSuccess: true,
+      data: { enabled: true, email: user.google_user_email },
+    });
+
+    const html = await renderFooter(false, user, false);
+
+    expect(mockUseQuery.mock.lastCall?.[0].enabled).toBe(false);
+    expect(html).not.toContain('>Factory</button>');
+    expect(html).toContain('Request data export');
+    expect(html).toContain('Connected Accounts');
+    expect(html).toContain('Sign out');
+  });
+
+  it('personal sidebar forwards factoryAvailable=false to the footer without leaking it to the sidebar DOM props', async () => {
+    mockUseQuery.mockReturnValue({
+      isSuccess: true,
+      data: { enabled: true, email: user.google_user_email },
+    });
+    const { default: PersonalAppSidebar } = await import('./PersonalAppSidebar');
+    const html = renderToStaticMarkup(
+      React.createElement(PersonalAppSidebar, { factoryAvailable: false })
+    );
+
+    expect(html).toContain('data-factory-leaked="false"');
+    expect(mockUseQuery.mock.lastCall?.[0].enabled).toBe(false);
+    expect(html).not.toContain('>Factory</button>');
+    expect(html).toContain('Connected Accounts');
+  });
+
+  it('personal sidebar forwards factoryAvailable=true to the footer without leaking it to the sidebar DOM props', async () => {
+    mockUseQuery.mockReturnValue({
+      isSuccess: true,
+      data: { enabled: true, email: user.google_user_email },
+    });
+    const { default: PersonalAppSidebar } = await import('./PersonalAppSidebar');
+    const html = renderToStaticMarkup(
+      React.createElement(PersonalAppSidebar, { factoryAvailable: true })
+    );
+
+    expect(html).toContain('data-factory-leaked="false"');
+    expect(mockUseQuery.mock.lastCall?.[0].enabled).toBe(true);
+    expect(html).toContain('>Factory</button>');
+  });
+
   it('shows Factory only for visibility matching the current account and keeps the ID out of the request', async () => {
     mockUseQuery.mockReturnValue({
       isSuccess: true,
@@ -136,6 +218,8 @@ describe('SidebarUserFooter account menu shared by personal and organization sid
 
     expect(await renderFooter()).toContain('>Factory</button>');
     const options = mockUseQuery.mock.lastCall?.[0];
+    expect(options.enabled).toBe(true);
+    expect(options.retry).toBe(false);
     expect(options.queryKey).toEqual(['factory', 'uiAccess', user.id]);
     const signal = new AbortController().signal;
     await options.queryFn({ signal });

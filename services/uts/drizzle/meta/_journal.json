@@ -1051,6 +1051,13 @@
       "when": 1797635600000,
       "tag": "0149_service_account_authorization_code_delete",
       "breakpoints": true
+    },
+    {
+      "idx": 150,
+      "version": "7",
+      "when": 1797636000000,
+      "tag": "0150_managed_service_account_credential_indexes",
+      "breakpoints": true
     }
   ]
 }

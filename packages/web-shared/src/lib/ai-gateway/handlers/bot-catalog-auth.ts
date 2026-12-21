@@ -1,7 +1,6 @@
 import 'server-only';
 import { waitUntil } from '@vercel/functions';
 import { and, eq, inArray } from 'drizzle-orm';
-import { decodeJwt } from 'jose';
 import { NextResponse } from 'next/server';
 import {
   DEFAULT_BENCHMARK_ORG_ID,
@@ -19,8 +18,7 @@ import {
   UTS_FEED_HTTPS_WORKLOADS,
   resourceOriginOf,
 } from '@kilocode/uts-contracts';
-import { createVerifier, MAX_AUTHORIZATION_LENGTH, type Verifier } from '@kilocode/verify';
-import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
+import { createVerifier, type Verifier } from '@kilocode/verify';
 import {
   activeOrganizationJoinCondition,
   directOrganizationMembershipCondition,
@@ -31,6 +29,7 @@ import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import { KILO_API_RESOURCE_METADATA_PATH } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { utsEnvironmentTransport } from '@kilocode/web-shared/lib/user/uts-environment-transport';
+import { matchAuthorizationBearer } from './catalog-bearer-attempt';
 
 const BENCHMARK_BOT = {
   workload: 'auto-routing-benchmark',
@@ -58,31 +57,24 @@ function buildVerifier(audience: Audience): Verifier<false> | null {
 // Unverified claims only select this verifier or a terminal refusal, never admit a request.
 // Check each fragment so a merged duplicate Authorization cannot slip into the old path.
 function catalogBotAttempt(authorization: string) {
-  for (const value of authorization.slice(0, MAX_AUTHORIZATION_LENGTH).split(',')) {
-    const token = extractBearerToken(value);
-    if (token === null) continue;
-    try {
-      const { scope, client_id: clientId, req } = decodeJwt(token);
-      if (
-        clientId === BOUNCER_WATCH_BOT.workload ||
-        req === BOUNCER_WATCH_BOT.workload ||
-        scope === KILO_API_WATCH_CATALOG_SCOPE
-      ) {
-        return BOUNCER_WATCH_BOT;
-      }
-      if (
-        clientId === BENCHMARK_BOT.workload ||
-        req === BENCHMARK_BOT.workload ||
-        scope === KILO_API_BENCHMARK_CATALOG_SCOPE ||
-        scope === KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE
-      ) {
-        return BENCHMARK_BOT;
-      }
-    } catch {
-      // Decoding here only identifies a verifier. A valid bearer is still required below.
+  return matchAuthorizationBearer(authorization, ({ scope, client_id: clientId, req }) => {
+    if (
+      clientId === BOUNCER_WATCH_BOT.workload ||
+      req === BOUNCER_WATCH_BOT.workload ||
+      scope === KILO_API_WATCH_CATALOG_SCOPE
+    ) {
+      return BOUNCER_WATCH_BOT;
     }
-  }
-  return null;
+    if (
+      clientId === BENCHMARK_BOT.workload ||
+      req === BENCHMARK_BOT.workload ||
+      scope === KILO_API_BENCHMARK_CATALOG_SCOPE ||
+      scope === KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE
+    ) {
+      return BENCHMARK_BOT;
+    }
+    return null;
+  });
 }
 
 function refuse(status: number, error: string, retryAfter?: string) {

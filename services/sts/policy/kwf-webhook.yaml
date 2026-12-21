@@ -1,6 +1,5 @@
-# The KWF webhook receiver verifies inbound GitHub webhook deliveries with its shared secret,
-# authenticates incident intake deliveries (Axiom, o11y, Sentry), and resolves release tags to
-# commit SHAs with read-only GitHub tokens.
+# The KWF webhook receiver verifies inbound GitHub webhook deliveries with its shared secret and
+# authenticates incident intake deliveries (Axiom, o11y, Sentry).
 workload: kwf-webhook
 environments: [production]
 identity:
@@ -13,19 +12,3 @@ secrets:
   - KWF_O11Y_INTAKE_TOKEN
   - KWF_SENTRY_INTAKE_SECRET
 scopes: []
-# Disjoint grants require an explicit repository and cannot be combined into a multi-repo token.
-dynamic:
-  - grant: github-app-token
-    installation: kwf-readonly
-    repositories:
-      - Kilo-Org/cloud
-    permissions:
-      contents: read
-    maxPerHour: 60
-  - grant: github-app-token
-    installation: kwf-readonly
-    repositories:
-      - Kilo-Org/bouncer
-    permissions:
-      contents: read
-    maxPerHour: 60

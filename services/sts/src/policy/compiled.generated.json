@@ -3203,7 +3203,8 @@
       "subject": "104246656482200768197"
     },
     "secrets": [
-      "KWF_SLACK_ALERT_WEBHOOK_URL"
+      "KWF_SLACK_ALERT_WEBHOOK_URL",
+      "KWF_AXIOM_ANNOTATIONS_READ_TOKEN"
     ],
     "scopes": [],
     "dynamic": [
@@ -3212,17 +3213,6 @@
         "installation": "kwf-readonly",
         "repositories": [
           "Kilo-Org/cloud"
-        ],
-        "permissions": {
-          "contents": "read"
-        },
-        "maxPerHour": 60
-      },
-      {
-        "grant": "github-app-token",
-        "installation": "kwf-readonly",
-        "repositories": [
-          "Kilo-Org/bouncer"
         ],
         "permissions": {
           "contents": "read"
@@ -3381,31 +3371,7 @@
       "KWF_O11Y_INTAKE_TOKEN",
       "KWF_SENTRY_INTAKE_SECRET"
     ],
-    "scopes": [],
-    "dynamic": [
-      {
-        "grant": "github-app-token",
-        "installation": "kwf-readonly",
-        "repositories": [
-          "Kilo-Org/cloud"
-        ],
-        "permissions": {
-          "contents": "read"
-        },
-        "maxPerHour": 60
-      },
-      {
-        "grant": "github-app-token",
-        "installation": "kwf-readonly",
-        "repositories": [
-          "Kilo-Org/bouncer"
-        ],
-        "permissions": {
-          "contents": "read"
-        },
-        "maxPerHour": 60
-      }
-    ]
+    "scopes": []
   },
   "latency-ingest.yaml": {
     "workload": "latency-ingest",

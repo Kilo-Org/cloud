@@ -2667,13 +2667,6 @@ describe('the shipped KWF security workload policies', () => {
   };
   const fixerGrants = kwfReadonlyGrants(fixerPermissions, 240);
   const launcherGrants = kwfReadonlyGrants(fixerPermissions, 120);
-  const contentsReadGrants = ['Kilo-Org/cloud', 'Kilo-Org/bouncer'].map(repository => ({
-    grant: 'github-app-token',
-    installation: 'kwf-readonly',
-    repositories: [repository],
-    permissions: { contents: 'read' },
-    maxPerHour: 60,
-  }));
   const publisherGrants = ['Kilo-Org/cloud', 'Kilo-Org/bouncer', 'Kilo-Org/kilocode'].map(
     repository => ({
       grant: 'github-app-token',
@@ -2779,7 +2772,7 @@ describe('the shipped KWF security workload policies', () => {
       ],
       audiences: [],
       scopes: [],
-      dynamic: contentsReadGrants,
+      dynamic: [],
       environmentGrants: {},
     });
     expect(policyIndex.get('development', 'kwf-webhook')).toBeNull();
@@ -2795,10 +2788,18 @@ describe('the shipped KWF security workload policies', () => {
         serviceAccountEmail: 'kwf-incident-tick@kilocode.iam.gserviceaccount.com',
         subject: '104246656482200768197',
       },
-      secrets: ['KWF_SLACK_ALERT_WEBHOOK_URL'],
+      secrets: ['KWF_SLACK_ALERT_WEBHOOK_URL', 'KWF_AXIOM_ANNOTATIONS_READ_TOKEN'],
       audiences: [],
       scopes: [],
-      dynamic: contentsReadGrants,
+      dynamic: [
+        {
+          grant: 'github-app-token',
+          installation: 'kwf-readonly',
+          repositories: ['Kilo-Org/cloud'],
+          permissions: { contents: 'read' },
+          maxPerHour: 60,
+        },
+      ],
       environmentGrants: {},
     });
     expect(policyIndex.get('development', 'kwf-incident-tick')).toBeNull();

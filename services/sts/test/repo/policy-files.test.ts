@@ -294,7 +294,10 @@ describe('policy files', () => {
       'KWF_O11Y_INTAKE_TOKEN',
       'KWF_SENTRY_INTAKE_SECRET',
     ]);
-    expect(secretsOf('kwf-incident-tick')).toEqual(slackOnly);
+    expect(secretsOf('kwf-incident-tick')).toEqual([
+      'KWF_SLACK_ALERT_WEBHOOK_URL',
+      'KWF_AXIOM_ANNOTATIONS_READ_TOKEN',
+    ]);
     expect(secretsOf('kwf-publisher')).toEqual([
       'KWF_GPG_SIGNING_KEY',
       'KWF_SLACK_ALERT_WEBHOOK_URL',
@@ -368,21 +371,21 @@ describe('policy files', () => {
     }
   });
 
-  it('grants kwf-webhook and kwf-incident-tick contents-only read tokens on cloud and bouncer', () => {
+  it('grants kwf-incident-tick only a contents-read token on cloud and kwf-webhook none', () => {
     const policies = loadPolicies(shippedPolicySources());
-    for (const workload of ['kwf-webhook', 'kwf-incident-tick']) {
-      const policy = policies.get('production', workload);
-      if (policy === null) throw new Error(`${workload}: missing production policy`);
-      expect(githubAppTokenGrants(policy), workload).toEqual(
-        ['Kilo-Org/cloud', 'Kilo-Org/bouncer'].map(repository => ({
-          grant: 'github-app-token',
-          installation: 'kwf-readonly',
-          repositories: [repository],
-          permissions: { contents: 'read' },
-          maxPerHour: 60,
-        }))
-      );
-    }
+    const tick = policies.get('production', 'kwf-incident-tick');
+    const webhook = policies.get('production', 'kwf-webhook');
+    if (tick === null || webhook === null) throw new Error('missing production KWF policy');
+    expect(githubAppTokenGrants(tick)).toEqual([
+      {
+        grant: 'github-app-token',
+        installation: 'kwf-readonly',
+        repositories: ['Kilo-Org/cloud'],
+        permissions: { contents: 'read' },
+        maxPerHour: 60,
+      },
+    ]);
+    expect(githubAppTokenGrants(webhook)).toEqual([]);
   });
 
   it('grants kwf-publisher disjoint write tokens on the three installed repositories without KWF_GITHUB_PAT', () => {

@@ -35,9 +35,10 @@ import {
   buildSecurityFindingAuditHumanActor,
   deriveSecurityFindingAuditEventKey,
   insertSecurityFindingAuditEvent,
+  securityFindingAuditOwnerKeyPart,
+  toSecurityFindingAuditOwner,
   type SecurityFindingAuditActor,
   type SecurityFindingAuditEventFinding,
-  type SecurityFindingAuditOwner,
   type SecurityFindingAuditWriterDb,
 } from '@kilocode/worker-utils/security-finding-audit';
 import {
@@ -315,22 +316,6 @@ function ownerValues(owner: QueueOwner) {
   };
 }
 
-function toFindingAuditOwner(finding: SecurityFindingRecord): SecurityFindingAuditOwner {
-  if (finding.owned_by_organization_id) {
-    return { type: 'organization', organizationId: finding.owned_by_organization_id };
-  }
-  if (finding.owned_by_user_id) {
-    return { type: 'user', userId: finding.owned_by_user_id };
-  }
-  throw new Error('Security remediation finding has no audit owner');
-}
-
-function findingAuditOwnerKey(finding: SecurityFindingRecord): string {
-  if (finding.owned_by_organization_id) return `organization:${finding.owned_by_organization_id}`;
-  if (finding.owned_by_user_id) return `user:${finding.owned_by_user_id}`;
-  throw new Error('Security remediation finding has no audit owner');
-}
-
 function toFindingAuditRecord(finding: SecurityFindingRecord): SecurityFindingAuditEventFinding {
   return finding;
 }
@@ -357,13 +342,13 @@ async function writeRemediationFindingAuditEvent(
   }
 ): Promise<void> {
   await insertSecurityFindingAuditEvent(db, {
-    owner: toFindingAuditOwner(params.finding),
+    owner: toSecurityFindingAuditOwner(params.finding),
     finding: toFindingAuditRecord(params.finding),
     actor: params.actor,
     action: params.action,
     occurredAt: params.occurredAt,
     eventKey: deriveSecurityFindingAuditEventKey([
-      findingAuditOwnerKey(params.finding),
+      securityFindingAuditOwnerKeyPart(params.finding),
       params.finding.id,
       params.action,
       params.attempt.id,

@@ -7,7 +7,8 @@ import {
   SECURITY_FINDING_AUDIT_SYSTEM_ACTOR,
   deriveSecurityFindingAuditEventKey,
   insertSecurityFindingAuditEvent,
-  type SecurityFindingAuditOwner,
+  securityFindingAuditOwnerKeyPart,
+  toSecurityFindingAuditOwner,
   type SecurityFindingAuditWriterDb,
 } from '@kilocode/worker-utils/security-finding-audit';
 import { sql, type SQL } from 'drizzle-orm';
@@ -140,28 +141,6 @@ const terminalAuditFindingColumns = sql`
 
 const ignoredReasonGuard = sql`(ignored_reason IS NULL OR ignored_reason NOT LIKE 'superseded:%')`;
 
-function toAnalysisAuditOwner(
-  finding: Pick<TerminalAuditFinding, 'owned_by_user_id' | 'owned_by_organization_id'>
-): SecurityFindingAuditOwner {
-  if (finding.owned_by_organization_id) {
-    return { type: 'organization', organizationId: finding.owned_by_organization_id };
-  }
-  if (finding.owned_by_user_id) {
-    return { type: 'user', userId: finding.owned_by_user_id };
-  }
-  throw new Error('Security analysis finding has no audit owner');
-}
-
-function analysisAuditOwnerKey(
-  finding: Pick<TerminalAuditFinding, 'owned_by_user_id' | 'owned_by_organization_id'>
-): string {
-  if (finding.owned_by_organization_id) {
-    return `organization:${finding.owned_by_organization_id}`;
-  }
-  if (finding.owned_by_user_id) return `user:${finding.owned_by_user_id}`;
-  throw new Error('Security analysis finding has no audit owner');
-}
-
 async function insertTerminalAnalysisAuditEvent(
   db: SecurityFindingAuditWriterDb,
   params: {
@@ -189,13 +168,13 @@ async function insertTerminalAnalysisAuditEvent(
   const suggestedAction = sandboxAnalysis?.suggestedAction ?? analysis?.triage?.suggestedAction;
 
   await insertSecurityFindingAuditEvent(db, {
-    owner: toAnalysisAuditOwner(finding),
+    owner: toSecurityFindingAuditOwner(finding),
     finding,
     actor: SECURITY_FINDING_AUDIT_SYSTEM_ACTOR,
     action,
     occurredAt,
     eventKey: deriveSecurityFindingAuditEventKey([
-      analysisAuditOwnerKey(finding),
+      securityFindingAuditOwnerKeyPart(finding),
       finding.id,
       action,
       params.attemptToken,

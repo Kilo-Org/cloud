@@ -22,8 +22,9 @@ import {
 import {
   deriveSecurityFindingAuditEventKey,
   insertSecurityFindingAuditEvents,
+  securityFindingAuditOwnerKeyPart,
+  toSecurityFindingAuditOwner,
   type SecurityFindingAuditHumanActor,
-  type SecurityFindingAuditOwner,
 } from '@kilocode/worker-utils/security-finding-audit';
 import type {
   DependabotAlertRaw,
@@ -63,16 +64,6 @@ function ownerConflictTarget(owner: Owner): SQL {
   return owner.type === 'org'
     ? sql`(${sql.identifier(security_findings.owned_by_organization_id.name)}, ${sql.identifier(security_findings.repo_full_name.name)}, ${sql.identifier(security_findings.source.name)}, ${sql.identifier(security_findings.source_id.name)}) WHERE ${sql.identifier(security_findings.owned_by_organization_id.name)} IS NOT NULL`
     : sql`(${sql.identifier(security_findings.owned_by_user_id.name)}, ${sql.identifier(security_findings.repo_full_name.name)}, ${sql.identifier(security_findings.source.name)}, ${sql.identifier(security_findings.source_id.name)}) WHERE ${sql.identifier(security_findings.owned_by_user_id.name)} IS NOT NULL`;
-}
-
-function toSecurityFindingAuditOwner(owner: Owner): SecurityFindingAuditOwner {
-  return owner.type === 'org'
-    ? { type: 'organization', organizationId: owner.id }
-    : { type: 'user', userId: owner.id };
-}
-
-function ownerAuditKeyPart(owner: Owner): string {
-  return owner.type === 'org' ? `organization:${owner.id}` : `user:${owner.id}`;
 }
 
 type CreateFindingParams = ParsedSecurityFinding & {
@@ -764,8 +755,12 @@ export async function deleteFindingsByRepository(params: {
       throw new Error('Failed to build finding delete predicate');
     }
 
-    const ownerForAudit = toSecurityFindingAuditOwner(ownerConverted);
-    const ownerKeyPart = ownerAuditKeyPart(ownerConverted);
+    const ownerForAudit = toSecurityFindingAuditOwner(
+      ownerConverted.type === 'org'
+        ? { organizationId: ownerConverted.id }
+        : { userId: ownerConverted.id }
+    );
+    const ownerKeyPart = securityFindingAuditOwnerKeyPart(ownerForAudit);
 
     // One transaction for the whole delete: either every finding of the repository
     // is removed with its audit event, or none is. Findings are processed in chunks

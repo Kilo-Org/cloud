@@ -10,9 +10,12 @@ import {
   buildSecurityFindingAuditHumanActor,
   buildSecurityFindingAuditLogValues,
   buildSecurityFindingAuditSnapshot,
+  SECURITY_FINDING_AUDIT_OWNER_REQUIRED_MESSAGE,
   deriveSecurityFindingAuditEventKey,
   insertSecurityFindingAuditEvent,
   insertSecurityFindingAuditEvents,
+  securityFindingAuditOwnerKeyPart,
+  toSecurityFindingAuditOwner,
   type NewSecurityFindingAuditLogValues,
   type SecurityFindingAuditBatchWriterDb,
   type SecurityFindingAuditEventFinding,
@@ -453,5 +456,59 @@ describe('security finding audit contract', () => {
       ])
     ).rejects.toThrow('owner does not match');
     expect(insert).not.toHaveBeenCalled();
+  });
+});
+
+describe('security finding audit owner helpers', () => {
+  const organizationId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+
+  it('derives the audit owner from scope owners', () => {
+    expect(toSecurityFindingAuditOwner({ organizationId })).toEqual({
+      type: 'organization',
+      organizationId,
+    });
+    expect(toSecurityFindingAuditOwner({ userId: 'user_123' })).toEqual({
+      type: 'user',
+      userId: 'user_123',
+    });
+  });
+
+  it('derives the audit owner from finding rows, preferring organization ownership', () => {
+    expect(
+      toSecurityFindingAuditOwner({
+        owned_by_organization_id: organizationId,
+        owned_by_user_id: 'user_123',
+      })
+    ).toEqual({ type: 'organization', organizationId });
+    expect(
+      toSecurityFindingAuditOwner({
+        owned_by_organization_id: null,
+        owned_by_user_id: 'user_123',
+      })
+    ).toEqual({ type: 'user', userId: 'user_123' });
+  });
+
+  it('rejects sources without an owner', () => {
+    expect(() =>
+      toSecurityFindingAuditOwner({ owned_by_organization_id: null, owned_by_user_id: null })
+    ).toThrow(SECURITY_FINDING_AUDIT_OWNER_REQUIRED_MESSAGE);
+    expect(() => securityFindingAuditOwnerKeyPart({})).toThrow(
+      SECURITY_FINDING_AUDIT_OWNER_REQUIRED_MESSAGE
+    );
+  });
+
+  it('formats the canonical audit key prefix for both owner kinds', () => {
+    expect(securityFindingAuditOwnerKeyPart({ organizationId })).toBe(
+      `organization:${organizationId}`
+    );
+    expect(securityFindingAuditOwnerKeyPart({ owned_by_user_id: 'user_123' })).toBe(
+      'user:user_123'
+    );
+    expect(
+      deriveSecurityFindingAuditEventKey([
+        securityFindingAuditOwnerKeyPart({ organizationId }),
+        finding.id,
+      ])
+    ).toBe(`security_finding_audit:v1:organization%3A${organizationId}:${finding.id}`);
   });
 });

@@ -434,12 +434,15 @@ describe('GitLab OAuth integration writer', () => {
         platform_account_id: 'new-provider-id',
         platform_account_login: 'new-login',
         metadata: expect.objectContaining({
-          webhook_secret: 'preserved-webhook-secret',
-          configured_webhooks: ['42'],
           auth_type: 'oauth',
         }),
       })
     );
+    const replacedAccountSecret = (updatedIntegration.metadata as Record<string, unknown> | null)
+      ?.webhook_secret;
+    expect(replacedAccountSecret).not.toBe('preserved-webhook-secret');
+    expect(replacedAccountSecret).toMatch(/^[0-9a-f]{64}$/);
+    expect(updatedIntegration.metadata).not.toHaveProperty('configured_webhooks');
     expect(updatedIntegration.metadata).not.toHaveProperty('access_token');
     expect(updatedIntegration.metadata).not.toHaveProperty('refresh_token');
   });
@@ -990,6 +993,7 @@ describe('GitLab OAuth integration writer', () => {
         metadata: {
           gitlab_instance_url: providerBaseUrl,
           webhook_secret: 'preserved-webhook-secret',
+          configured_webhooks: ['42'],
           auth_type: 'oauth',
           uts_forge_grant: { grant_id: '238a9b15-98de-4725-8f31-ce816725e00f' },
         },
@@ -1020,6 +1024,12 @@ describe('GitLab OAuth integration writer', () => {
     expect(reconnected.auth_invalid_reason).toBeNull();
     expect(reconnected.metadata).toHaveProperty('uts_forge_grant', null);
     expect(readGitLabForgeGrantBinding(reconnected.metadata)).toBeNull();
+    expect(reconnected.metadata).toEqual(
+      expect.objectContaining({
+        webhook_secret: 'preserved-webhook-secret',
+        configured_webhooks: ['42'],
+      })
+    );
   });
 
   it('keeps a kept project token when the reconnect grants no api scope', async () => {

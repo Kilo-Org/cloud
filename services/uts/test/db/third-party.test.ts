@@ -2955,8 +2955,8 @@ describe('dynamic client registration storage and 24h unconsented cleanup', () =
     // Attach an active consent to consentedId.
     await owner.query(
       `INSERT INTO uts.third_party_consents
-         (account_id, client_id, scopes, gate_pass_id, gate_pass_action)
-       VALUES ($1, $2, ARRAY['kilo-mcp:catalog.invoke']::text[], $3, 'third_party_approve')`,
+         (account_id, client_id, scopes, gate_pass_id)
+       VALUES ($1, $2, ARRAY['kilo-mcp:catalog.invoke']::text[], $3)`,
       [accountId, consentedId, gatePass]
     );
 

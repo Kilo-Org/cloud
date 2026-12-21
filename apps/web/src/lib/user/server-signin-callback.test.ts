@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
-import { createHash, hkdfSync, randomUUID } from 'crypto';
+import { createHash, createHmac, hkdfSync, randomUUID } from 'crypto';
 import { setImmediate as nextMacrotask } from 'node:timers/promises';
 
 const cookieStore = new Map<string, { name: string; value: string }>();
@@ -1609,7 +1609,9 @@ describe('sign-in audit rows', () => {
         action: 'auth.sign_in',
         outcome: 'success',
         userId: account.id,
-        ip: '203.0.113.7',
+        ipHash: createHmac('sha256', getEnvVariable('NEXTAUTH_SECRET'))
+          .update('auth-audit-ip:v1:203.0.113.0/24')
+          .digest('base64url'),
       }),
     ]);
     expect(JSON.stringify({ rows, events })).not.toContain(account.google_user_email.split('@')[0]);
@@ -1790,7 +1792,9 @@ describe('OAuth callback refusals before the signIn callback', () => {
         method: 'github',
         failureReason: 'provider_error',
         stored: false,
-        ip: '203.0.113.7',
+        ipHash: createHmac('sha256', getEnvVariable('NEXTAUTH_SECRET'))
+          .update('auth-audit-ip:v1:203.0.113.0/24')
+          .digest('base64url'),
       }),
     ]);
     const logged = JSON.stringify(events);

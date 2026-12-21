@@ -419,7 +419,7 @@ it('drops privileges and gives each case a sanitized environment and private sta
   });
 });
 
-it.each(['', '0', '-1', '1.5', 'abc', '4294967296'])(
+it.each(['', '0', '-1', '1.5', 'abc', '4294967295', '4294967296'])(
   'fails closed at startup when BENCH_UID is invalid (%s)',
   async value => {
     vi.stubEnv('BENCH_UID', value);

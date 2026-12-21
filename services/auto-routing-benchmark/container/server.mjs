@@ -28,7 +28,7 @@ function parseBenchId(name) {
     throw new Error(`${name} must be a positive 32-bit integer`);
   }
   const value = Number(raw);
-  if (!Number.isSafeInteger(value) || value <= 0 || value > 0xffffffff) {
+  if (!Number.isSafeInteger(value) || value <= 0 || value >= 0xffffffff) {
     throw new Error(`${name} must be a positive 32-bit integer`);
   }
   return value;

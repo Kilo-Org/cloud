@@ -25,6 +25,14 @@ import {
   type SecurityFindingAnalysis,
   type SecurityRemediationSignal,
 } from './presentation';
+import {
+  ACTIVE_REMEDIATION_ATTEMPT_STATUSES,
+  AUTOMATIC_REMEDIATION_DEDUPE_STATUSES,
+  RETRYABLE_REMEDIATION_TERMINAL_STATUSES,
+  getEffectiveRemediationStatus,
+  isAutomaticRemediationDedupeStatus,
+  isRetryableRemediationTerminalStatus,
+} from './remediation-status';
 
 type SandboxAnalysis = NonNullable<SecurityFindingAnalysis['sandboxAnalysis']>;
 type Triage = NonNullable<SecurityFindingAnalysis['triage']>;
@@ -690,6 +698,53 @@ describe('isActiveRemediationStatus', () => {
       expect(isActiveRemediationStatus(status)).toBe(false);
     }
   );
+});
+
+describe('canonical remediation status groupings', () => {
+  it('keeps the exact active, automatic-dedupe, and retryable-terminal members', () => {
+    expect([...ACTIVE_REMEDIATION_ATTEMPT_STATUSES]).toEqual(['queued', 'launching', 'running']);
+    expect([...AUTOMATIC_REMEDIATION_DEDUPE_STATUSES]).toEqual([
+      'queued',
+      'launching',
+      'running',
+      'pr_opened',
+      'blocked',
+      'no_changes_needed',
+    ]);
+    expect([...RETRYABLE_REMEDIATION_TERMINAL_STATUSES]).toEqual([
+      'failed',
+      'blocked',
+      'no_changes_needed',
+      'cancelled',
+    ]);
+  });
+
+  it('classifies statuses from the canonical groupings', () => {
+    for (const status of ACTIVE_REMEDIATION_ATTEMPT_STATUSES) {
+      expect(isActiveRemediationStatus(status)).toBe(true);
+    }
+    for (const status of AUTOMATIC_REMEDIATION_DEDUPE_STATUSES) {
+      expect(isAutomaticRemediationDedupeStatus(status)).toBe(true);
+    }
+    for (const status of RETRYABLE_REMEDIATION_TERMINAL_STATUSES) {
+      expect(isRetryableRemediationTerminalStatus(status)).toBe(true);
+    }
+    expect(isAutomaticRemediationDedupeStatus('failed')).toBe(false);
+    expect(isRetryableRemediationTerminalStatus('pr_opened')).toBe(false);
+    expect(isRetryableRemediationTerminalStatus(null)).toBe(false);
+  });
+
+  it('resolves the effective status from the latest attempt before the summary', () => {
+    expect(
+      getEffectiveRemediationStatus({
+        status: 'pr_opened',
+        latestAttempt: { status: 'running' },
+      })
+    ).toBe('running');
+    expect(getEffectiveRemediationStatus({ status: 'queued', latestAttempt: null })).toBe('queued');
+    expect(getEffectiveRemediationStatus({ latestAttempt: {} })).toBeNull();
+    expect(getEffectiveRemediationStatus(null)).toBeNull();
+  });
 });
 
 describe('formatRemediationOrigin', () => {

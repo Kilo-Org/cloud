@@ -169,6 +169,7 @@ jest.mock('@/lib/cloud-agent/session-sync-summaries', () => {
   >;
   return {
     ...actual,
+    hostedSummariesConfigured: jest.fn(() => false),
     getHostedSessionSummaries: jest.fn(async (_scope: unknown, ids: readonly string[]) => ({
       ok: true,
       value: ids.map(id => ({
@@ -935,6 +936,31 @@ describe('cliSessionsV2 worktree projections and session deletion', () => {
 });
 
 describe('cliSessionsV2 latest run outcomes', () => {
+  const UNRELATED_SESSION_ID = `ses_${'f'.repeat(26)}`;
+  const UNRELATED_WORKSPACE_ID = 'workspace_ffffffff-ffff-4fff-8fff-ffffffffffff';
+  const UNRELATED_TERMINAL_AT = '2027-01-01T01:00:00.000Z';
+
+  async function insertUnrelatedFailedRun() {
+    await insertSession({
+      session_id: UNRELATED_SESSION_ID,
+      cloud_agent_session_id: UNRELATED_WORKSPACE_ID,
+    });
+    await db.insert(cloud_agent_sessions).values({
+      cloud_agent_session_id: UNRELATED_WORKSPACE_ID,
+      kilo_session_id: UNRELATED_SESSION_ID,
+      initial_message_id: 'msg_unrelated_initial',
+      created_at: INITIAL_TIME,
+    });
+    await db.insert(cloud_agent_session_runs).values({
+      cloud_agent_session_id: UNRELATED_WORKSPACE_ID,
+      message_id: 'msg_unrelated_latest',
+      status: 'failed',
+      failure_code: 'assistant_error',
+      queued_at: '2027-01-01T00:00:00.000Z',
+      terminal_at: UNRELATED_TERMINAL_AT,
+    });
+  }
+
   async function insertRuns(runs: Omit<NewCloudAgentSessionRun, 'cloud_agent_session_id'>[]) {
     await db.insert(cloud_agent_sessions).values({
       cloud_agent_session_id: WORKSPACE_ID,
@@ -1005,6 +1031,72 @@ describe('cliSessionsV2 latest run outcomes', () => {
       expect(mockGetRuntimeSession).not.toHaveBeenCalled();
     }
   );
+
+  it('returns the requested runtime older completed outcome, not a newer unrelated failure, from single-table reads', async () => {
+    await insertRuns([
+      {
+        message_id: 'msg_requested_latest',
+        status: 'completed',
+        failure_code: null,
+        queued_at: LATER_TIME,
+        terminal_at: '2026-08-26T02:00:00.000Z',
+      },
+    ]);
+    await insertUnrelatedFailedRun();
+
+    const expected = {
+      latest_run_status: 'completed',
+      latest_run_failure_kind: null,
+      latest_run_terminal_at: '2026-08-26T02:00:00.000Z',
+    };
+    const caller = createCaller({ user });
+    expect(await caller.get({ session_id: SESSION_ID })).toMatchObject(expected);
+    expect(
+      await caller.getByCloudAgentSessionId({ cloud_agent_session_id: WORKSPACE_ID })
+    ).toMatchObject(expected);
+
+    mockGetRuntimeSession.mockResolvedValueOnce({
+      sessionId: WORKSPACE_ID,
+      userId: USER_ID,
+      execution: null,
+      timestamp: 1,
+      version: 1,
+    });
+    expect(await caller.getWithRuntimeState({ session_id: SESSION_ID })).toMatchObject(expected);
+  });
+
+  it('returns null run fields for a local session alongside an unrelated failed runtime', async () => {
+    const localSessionId = `ses_${'e'.repeat(26)}`;
+    await insertSession({ session_id: localSessionId, cloud_agent_session_id: null });
+    await insertUnrelatedFailedRun();
+
+    expect(await createCaller({ user }).get({ session_id: localSessionId })).toMatchObject({
+      latest_run_status: null,
+      latest_run_failure_kind: null,
+      latest_run_terminal_at: null,
+    });
+  });
+
+  it('returns null run fields for a runtime with no runs alongside an unrelated failed runtime', async () => {
+    await db.insert(cloud_agent_sessions).values({
+      cloud_agent_session_id: WORKSPACE_ID,
+      kilo_session_id: SESSION_ID,
+      initial_message_id: 'msg_initial',
+      created_at: INITIAL_TIME,
+    });
+    await insertUnrelatedFailedRun();
+
+    const expected = {
+      latest_run_status: null,
+      latest_run_failure_kind: null,
+      latest_run_terminal_at: null,
+    };
+    const caller = createCaller({ user });
+    expect(await caller.get({ session_id: SESSION_ID })).toMatchObject(expected);
+    expect(
+      await caller.getByCloudAgentSessionId({ cloud_agent_session_id: WORKSPACE_ID })
+    ).toMatchObject(expected);
+  });
 
   it('returns a workspace whose chats exist only in the manifest', async () => {
     const manifestWorktreeId = 'worktree_cccccccc-cccc-4ccc-8ccc-cccccccccccc';

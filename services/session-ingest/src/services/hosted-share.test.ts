@@ -4,6 +4,7 @@ import {
   SESSION_TRANSCRIPT_CLAIMS_HEADER,
   type SessionTranscriptClaims,
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
+import { decodeJwt } from 'jose';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { testSts } from '../sts-test-fixture';
 import {
@@ -469,6 +470,26 @@ describe('hosted share production transcript credentials', () => {
     expect(headers[0]?.authorization).toMatch(/^SessionTranscript /);
     expect(headers[0]?.[SESSION_TRANSCRIPT_CLAIMS_HEADER]).toBeUndefined();
   });
+
+  it.each([
+    [undefined, 'production'],
+    ['staging', 'production'],
+    ['development', 'development'],
+  ] as const)(
+    'normalizes WORKER_ENV %s to the legacy credential env %s',
+    async (workerEnv, expected) => {
+      const { binding, headers } = sessionSyncBinding({ withLateBatch: false });
+      const env: HostedShareEnv = {
+        ...envWith(binding),
+        ...(workerEnv === undefined ? {} : { WORKER_ENV: workerEnv }),
+      };
+
+      await expect(readHostedSessionRevision(env, identity)).resolves.toBe(6);
+      const authorization = headers[0]?.authorization ?? '';
+      expect(authorization).toMatch(/^SessionTranscript /);
+      expect(decodeJwt(authorization.split(' ')[1] ?? '').env).toBe(expected);
+    }
+  );
 });
 
 describe('hosted share revision', () => {

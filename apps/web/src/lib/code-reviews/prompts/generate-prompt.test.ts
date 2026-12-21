@@ -10,6 +10,7 @@ import {
 import type { ExistingReviewState } from './generate-prompt';
 import {
   REVIEW_INSTRUCTIONS_FILE,
+  cleanReviewInstructions,
   normalizeRepositoryReviewInstructions,
 } from './repository-review-instructions';
 import { REVIEW_SUMMARY_HISTORY_START } from '../summary/history';
@@ -410,6 +411,21 @@ describe('normalizeRepositoryReviewInstructions', () => {
       `[${REVIEW_INSTRUCTIONS_FILE} truncated after 20000 characters.]`
     );
     expect(normalized?.truncated).toBe(true);
+  });
+
+  it('removes only unsafe control characters and preserves Unicode while cleaning without per-character splitting', () => {
+    const unsafeCodes = [0, 8, 11, 12, 14, 31, 127];
+    const safeCodes = [9, 10, 32, 126, 0x00a0, 0x20ac];
+    const unsafe = unsafeCodes.map(code => String.fromCharCode(code)).join('');
+    const safe = safeCodes.map(code => String.fromCharCode(code)).join('');
+    const raw = ` \r\n${unsafe}a${safe}b\r\nc\r d\u0001 `;
+    const splitSpy = jest.spyOn(String.prototype, 'split');
+    const result = cleanReviewInstructions(raw);
+    const splitCalled = splitSpy.mock.calls.length > 0;
+    splitSpy.mockRestore();
+
+    expect(splitCalled).toBe(false);
+    expect(result).toBe(`a${safe}b\nc\n d`);
   });
 });
 

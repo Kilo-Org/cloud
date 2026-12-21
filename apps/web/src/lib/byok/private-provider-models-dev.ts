@@ -19,7 +19,7 @@ import {
   loadModelsDevCatalog,
   normalizeRawModel,
   toRawModel,
-  ModalitySchema,
+  ModelsDevModelSchema,
   ModelsDevProviderSchema,
   type ModelsDevCatalog,
   type ModelsDevModel,
@@ -298,38 +298,15 @@ function parseProvider(entry: unknown): ModelsDevProvider | null {
 
 /**
  * The fields of a provider summary need only shallow validation: pricing and reasoning options
- * are never read, so their expensive schemas and transforms are skipped.
+ * are never read, so their expensive schemas and transforms are skipped. Every other field is
+ * derived from the canonical schemas so catalog additions are not silently dropped.
  */
-const ModelsDevSummaryModelSchema = z.object({
-  id: z.string(),
-  name: z.string().optional(),
-  reasoning: z.boolean().optional(),
-  status: z.enum(['alpha', 'beta', 'deprecated']).optional().catch(undefined),
-  limit: z
-    .object({
-      context: z.number().optional(),
-      output: z.number().optional(),
-    })
-    .optional(),
-  modalities: z
-    .object({
-      input: z.array(ModalitySchema).optional(),
-      output: z.array(ModalitySchema).optional(),
-    })
-    .optional(),
-  tool_call: z.boolean().optional(),
-  provider: z
-    .object({ npm: z.string().optional(), api: z.string().optional() })
-    .optional()
-    .catch(undefined),
-  canonical_model_id: z.string().optional().catch(undefined),
+const ModelsDevSummaryModelSchema = ModelsDevModelSchema.omit({
+  cost: true,
+  reasoning_options: true,
 });
 
-const ModelsDevSummaryProviderSchema = z.object({
-  name: z.string().optional().catch(undefined),
-  npm: z.string().optional().catch(undefined),
-  api: z.string().optional().catch(undefined),
-  env: z.array(z.string()).optional().catch(undefined),
+const ModelsDevSummaryProviderSchema = ModelsDevProviderSchema.extend({
   models: z.record(z.string(), ModelsDevSummaryModelSchema),
 });
 

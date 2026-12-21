@@ -9,10 +9,13 @@ export type WorkspaceSessionCache =
 export function cachedWorkspaceCloudSessionId(
   sessionId: string,
   organizationId: string | null,
+  userId: string,
   caches: readonly (readonly [readonly unknown[], WorkspaceSessionCache | undefined])[]
 ): string | null {
   for (const [key, data] of caches) {
-    if (!data || sidebarQueryInput(key)?.organizationId !== organizationId) continue;
+    const input = sidebarQueryInput(key);
+    if (!data || !input || input.organizationId !== organizationId || input.userId !== userId)
+      continue;
     const workspaces =
       'pages' in data ? data.pages.flatMap(page => page.workspaces) : data.workspaces;
     for (const workspace of workspaces) {

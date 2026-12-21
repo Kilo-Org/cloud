@@ -8,6 +8,7 @@ import { rootRouter } from '@/routers/root-router';
 import {
   createdOnPlatformForFilter,
   sidebarListInput,
+  sidebarUserQueryKey,
   sidebarWorkspaceListInput,
   workspaceFoldersQueryKey,
 } from '../hooks/sidebar-queries';
@@ -66,20 +67,27 @@ async function prefetchSidebar(
     gitUrl: projectFilter.length > 0 ? projectFilter : undefined,
   };
   const foldersOptions = trpc.workspaceFolders.list.queryOptions({ organizationId });
+  const listOptions = trpc.cliSessionsV2.list.queryOptions(
+    sidebarListInput({ updatedSince, ...filters })
+  );
+  const workspacesOptions = trpc.cliSessionsV2.listWorkspaces.infiniteQueryOptions(
+    sidebarWorkspaceListInput(filters),
+    { getNextPageParam: lastPage => lastPage.nextCursor ?? undefined }
+  );
   await Promise.all([
-    queryClient.query(
-      trpc.cliSessionsV2.list.queryOptions(sidebarListInput({ updatedSince, ...filters }))
-    ),
+    queryClient.query({
+      ...listOptions,
+      queryKey: sidebarUserQueryKey(listOptions.queryKey, userId),
+    }),
     queryClient.query({
       ...foldersOptions,
       queryKey: workspaceFoldersQueryKey(foldersOptions.queryKey, userId),
     }),
     queryClient
-      .fetchInfiniteQuery(
-        trpc.cliSessionsV2.listWorkspaces.infiniteQueryOptions(sidebarWorkspaceListInput(filters), {
-          getNextPageParam: lastPage => lastPage.nextCursor ?? undefined,
-        })
-      )
+      .fetchInfiniteQuery({
+        ...workspacesOptions,
+        queryKey: sidebarUserQueryKey(workspacesOptions.queryKey, userId),
+      })
       .catch(() => undefined),
   ]);
 }

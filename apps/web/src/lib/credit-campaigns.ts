@@ -124,7 +124,7 @@ export async function grantCreditCampaignBonus(
       // boundary race, missing amount). Log for investigation.
       captureException(new Error(grant.message), {
         tags: { source: 'credit_campaign_grant_fail', slug },
-        extra: { userId: user.id, email: user.google_user_email },
+        extra: { userId: user.id },
       });
       return { granted: false, reason: 'error' };
     }
@@ -132,7 +132,7 @@ export async function grantCreditCampaignBonus(
   } catch (error) {
     captureException(error, {
       tags: { source: 'credit_campaign_grant', slug },
-      extra: { userId: user.id, email: user.google_user_email },
+      extra: { userId: user.id },
     });
     return { granted: false, reason: 'error' };
   }

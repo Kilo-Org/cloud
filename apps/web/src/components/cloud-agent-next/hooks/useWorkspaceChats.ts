@@ -6,6 +6,7 @@ import type { CloudAgentWorktreeId } from '@kilocode/session-ingest-contracts';
 import type { StoredSession } from '../types';
 import { OPEN_CHAT_TAB_PAGE_SIZE } from '../worktree-chat-tabs';
 import type { WorkspaceSummary } from './useWorkspaceSummaries';
+import { sidebarUserQueryKey } from './sidebar-queries';
 import { workspaceChatToStoredSession } from './sidebar-workspace-model';
 
 export const CLOSED_CHAT_TAB_PAGE_SIZE = 20;
@@ -70,11 +71,13 @@ export function mergeWorkspaceChats(
 
 export function useWorkspaceChats({
   organizationId,
+  userId,
   worktreeId,
   workspace,
   currentSessionId,
 }: {
   organizationId: string | null;
+  userId?: string;
   worktreeId: CloudAgentWorktreeId | null;
   workspace: WorkspaceSummary | undefined;
   currentSessionId: string | null;
@@ -82,22 +85,26 @@ export function useWorkspaceChats({
   const trpc = useTRPC();
   const [requestedHistory, setRequestedHistory] = useState<string | null>(null);
   const scope = worktreeId ? { organizationId, worktreeId } : null;
-  const scopeKey = scope ? JSON.stringify(scope) : null;
+  const scopeKey = scope ? JSON.stringify([scope, userId ?? null]) : null;
   const historyRequested = scopeKey !== null && requestedHistory === scopeKey;
   const requestClosedHistory = useCallback(() => setRequestedHistory(scopeKey), [scopeKey]);
+  const openOptions = trpc.cliSessionsV2.workspaceChats.infiniteQueryOptions(
+    scope ? { ...scope, tabState: 'open', limit: OPEN_CHAT_TAB_PAGE_SIZE } : skipToken,
+    { getNextPageParam: page => page.nextCursor ?? undefined }
+  );
   const open = useInfiniteQuery({
-    ...trpc.cliSessionsV2.workspaceChats.infiniteQueryOptions(
-      scope ? { ...scope, tabState: 'open', limit: OPEN_CHAT_TAB_PAGE_SIZE } : skipToken,
-      { getNextPageParam: page => page.nextCursor ?? undefined }
-    ),
+    ...openOptions,
+    queryKey: sidebarUserQueryKey(openOptions.queryKey, userId),
     staleTime: 5_000,
     retry: retryChatPage,
   });
+  const closedOptions = trpc.cliSessionsV2.workspaceChats.infiniteQueryOptions(
+    scope ? { ...scope, tabState: 'closed', limit: CLOSED_CHAT_TAB_PAGE_SIZE } : skipToken,
+    { getNextPageParam: page => page.nextCursor ?? undefined }
+  );
   const closed = useInfiniteQuery({
-    ...trpc.cliSessionsV2.workspaceChats.infiniteQueryOptions(
-      scope ? { ...scope, tabState: 'closed', limit: CLOSED_CHAT_TAB_PAGE_SIZE } : skipToken,
-      { getNextPageParam: page => page.nextCursor ?? undefined }
-    ),
+    ...closedOptions,
+    queryKey: sidebarUserQueryKey(closedOptions.queryKey, userId),
     enabled: historyRequested,
     staleTime: 5_000,
     retry: retryChatPage,
@@ -106,11 +113,13 @@ export function useWorkspaceChats({
     page.chats.some(chat => chat.sessionId === currentSessionId)
   );
   const needsCurrent = currentInOpen === false || (currentInOpen === undefined && open.isError);
+  const currentOptions = trpc.cliSessionsV2.workspaceChats.infiniteQueryOptions(
+    scope && currentSessionId ? { ...scope, sessionId: currentSessionId, limit: 1 } : skipToken,
+    { getNextPageParam: () => undefined }
+  );
   const current = useInfiniteQuery({
-    ...trpc.cliSessionsV2.workspaceChats.infiniteQueryOptions(
-      scope && currentSessionId ? { ...scope, sessionId: currentSessionId, limit: 1 } : skipToken,
-      { getNextPageParam: () => undefined }
-    ),
+    ...currentOptions,
+    queryKey: sidebarUserQueryKey(currentOptions.queryKey, userId),
     enabled: scope !== null && currentSessionId !== null && needsCurrent,
     staleTime: 5_000,
   });

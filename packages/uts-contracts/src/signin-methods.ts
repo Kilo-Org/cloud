@@ -5,6 +5,7 @@ import {
 } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import { UTS_ENDPOINTS, type UtsEnvironment } from './environment';
+import { isGmailEmailDomain } from './email-address';
 
 /**
  * Sign-in through OAuth and OpenID Connect providers, WorkOS SSO, and the email link and code, on
@@ -40,9 +41,35 @@ export const UTS_OAUTH_PROVIDER_DISPLAY_NAMES: Readonly<Record<UtsOAuthProvider,
   linkedin: 'LinkedIn',
 };
 
-/** The issuer identifiers OpenAI and Anthropic ID tokens carry; Web pins the same strings. */
+/**
+ * The issuer identifiers the OAuth/OpenID Connect providers carry; Web and UTS pin the same
+ * strings.
+ */
+export const UTS_GOOGLE_ISSUER = 'https://accounts.google.com';
 export const UTS_OPENAI_ISSUER = 'https://auth.openai.com';
 export const UTS_ANTHROPIC_ISSUER = 'https://identity.anthropic.com/users';
+export const UTS_ANACONDA_ISSUER = 'https://auth.anaconda.com/api/auth';
+export const UTS_APPLE_ISSUER = 'https://appleid.apple.com';
+export const UTS_GITHUB_ISSUER = 'https://github.com/login/oauth';
+export const UTS_GITLAB_ISSUER = 'https://gitlab.com';
+export const UTS_DISCORD_ISSUER = 'https://discord.com';
+export const UTS_LINKEDIN_ISSUER = 'https://www.linkedin.com/oauth';
+
+/** The WorkOS proof issuer label; WorkOS issues no OIDC token, so it labels the proof's origin. */
+export const UTS_WORKOS_ISSUER = 'https://api.workos.com';
+
+/** The issuer identifier of each UTS OAuth provider. */
+export const UTS_OAUTH_PROVIDER_ISSUERS: Readonly<Record<UtsOAuthProvider, string>> = {
+  google: UTS_GOOGLE_ISSUER,
+  openai: UTS_OPENAI_ISSUER,
+  anthropic: UTS_ANTHROPIC_ISSUER,
+  anaconda: UTS_ANACONDA_ISSUER,
+  apple: UTS_APPLE_ISSUER,
+  github: UTS_GITHUB_ISSUER,
+  gitlab: UTS_GITLAB_ISSUER,
+  discord: UTS_DISCORD_ISSUER,
+  linkedin: UTS_LINKEDIN_ISSUER,
+};
 
 /** The default token endpoint OpenAI's discovery document names, pinned on both sides. */
 export const UTS_OPENAI_TOKEN_ENDPOINT = 'https://auth.openai.com/api/accounts/oauth/token';
@@ -70,7 +97,8 @@ export function providerSubjectKeys(
 
 /** Whether Google is authoritative for a normalized address with `email_verified` already checked. */
 export function googleEmailIsAuthoritative(email: string, hasHostedDomain: boolean): boolean {
-  return email.endsWith('@gmail.com') || email.endsWith('@googlemail.com') || hasHostedDomain;
+  const at = email.lastIndexOf('@');
+  return (at !== -1 && isGmailEmailDomain(email.slice(at + 1))) || hasHostedDomain;
 }
 
 /** Starts a provider sign-in: a redirect to the provider. */

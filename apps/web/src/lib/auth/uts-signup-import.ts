@@ -3,6 +3,7 @@ import {
   googleEmailIsAuthoritative,
   ImportedIdentitySchema,
   providerSubjectKeys,
+  UTS_OAUTH_PROVIDER_ISSUERS,
   type AccountImportContinuityRead,
   type UtsEnvironment,
   type UtsOAuthProvider,
@@ -61,15 +62,9 @@ export type SignupImportPlan =
   | { importable: false; reason: string; retry?: true };
 
 const PROVIDER_ISSUER: Readonly<Record<UtsOAuthProvider, string>> = {
-  google: 'https://accounts.google.com',
-  github: 'https://github.com/login/oauth',
-  discord: 'https://discord.com',
-  gitlab: 'https://gitlab.com',
-  apple: 'https://appleid.apple.com',
+  ...UTS_OAUTH_PROVIDER_ISSUERS,
   openai: OPENAI_ISSUER,
   anthropic: CLAUDE_OIDC_ISSUER,
-  anaconda: 'https://auth.anaconda.com/api/auth',
-  linkedin: 'https://www.linkedin.com/oauth',
 };
 
 const PROVIDER_HOSTED_DOMAIN: Readonly<Record<UtsOAuthProvider, string>> = {

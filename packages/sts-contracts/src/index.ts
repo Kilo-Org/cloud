@@ -4,6 +4,7 @@ export * from './audit';
 export * from './audit-relay';
 export * from './credential-issuance';
 export * from './token';
+export * from './model-eval-ingest';
 export * from './manager-auth';
 export * from './scopes';
 export { BotKeyRecordSchema, type BotKeyRecord } from './service-names';

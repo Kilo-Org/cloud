@@ -11,6 +11,10 @@ import {
   CLOUD_AGENT_PENDING_UPLOAD_PURGE_BATCH,
   CLOUD_AGENT_PENDING_UPLOADS_MAX_PER_ACCOUNT,
 } from '@/lib/cloud-agent/constants';
+import {
+  pendingUploadAccountQuotaRefusal,
+  pendingUploadMessageQuotaRefusal,
+} from '@/lib/r2/pending-upload-quota-refusal';
 import { cloud_agent_pending_uploads } from '@kilocode/db/schema';
 
 const CLOUD_AGENT_PENDING_UPLOAD_TTL_MS = 24 * 60 * 60 * 1000;
@@ -97,19 +101,13 @@ export async function admitPendingUpload({
     const messagePendingCount = countRows[0]?.messagePendingCount ?? 0;
 
     if (messagePendingCount >= CLOUD_AGENT_ATTACHMENT_MAX_COUNT) {
-      throw new TRPCError({
-        code: 'BAD_REQUEST',
-        message: `Maximum ${CLOUD_AGENT_ATTACHMENT_MAX_COUNT} attachments allowed per message`,
-      });
+      throw pendingUploadMessageQuotaRefusal();
     }
 
     const accountPendingCount = countRows[0]?.accountPendingCount ?? 0;
 
     if (accountPendingCount >= CLOUD_AGENT_PENDING_UPLOADS_MAX_PER_ACCOUNT) {
-      throw new TRPCError({
-        code: 'BAD_REQUEST',
-        message: `Maximum ${CLOUD_AGENT_PENDING_UPLOADS_MAX_PER_ACCOUNT} uploads allowed per account`,
-      });
+      throw pendingUploadAccountQuotaRefusal();
     }
 
     const sizeRefusal = pendingUploadByteSizeRefusal(byteSize);
@@ -260,10 +258,7 @@ export async function admitPendingUploads(
       if (messagePendingCount >= CLOUD_AGENT_ATTACHMENT_MAX_COUNT) {
         results[index] = {
           admitted: false,
-          error: new TRPCError({
-            code: 'BAD_REQUEST',
-            message: `Maximum ${CLOUD_AGENT_ATTACHMENT_MAX_COUNT} attachments allowed per message`,
-          }),
+          error: pendingUploadMessageQuotaRefusal(),
         };
         continue;
       }
@@ -274,10 +269,7 @@ export async function admitPendingUploads(
       if (accountPendingCount >= CLOUD_AGENT_PENDING_UPLOADS_MAX_PER_ACCOUNT) {
         results[index] = {
           admitted: false,
-          error: new TRPCError({
-            code: 'BAD_REQUEST',
-            message: `Maximum ${CLOUD_AGENT_PENDING_UPLOADS_MAX_PER_ACCOUNT} uploads allowed per account`,
-          }),
+          error: pendingUploadAccountQuotaRefusal(),
         };
         continue;
       }

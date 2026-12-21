@@ -331,14 +331,11 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     // with no compiled grant, or no grant for the named installation, is refused.
     const index = (this.constructor as typeof GithubAppTokenDO).policyIndexOverride ?? policyIndex;
     const bundledPolicy = index.get(input.environment, caller.workload);
-    const candidates =
-      bundledPolicy === null
-        ? []
-        : githubAppTokenGrants(bundledPolicy).filter(
-            grant => grant.installation === input.grant.installation
-          );
+    if (bundledPolicy === null) return { status: 'denied', reason: 'grant_not_allowed' };
+    const candidates = githubAppTokenGrants(bundledPolicy).filter(
+      grant => grant.installation === input.grant.installation
+    );
     if (candidates.length === 0) return { status: 'denied', reason: 'grant_not_allowed' };
-    if (bundledPolicy === null) return UNAVAILABLE;
     const currentPolicyIdentityDigest = await policyIdentityDigest(bundledPolicy);
     if (
       input.policyIdentityDigest !== undefined &&

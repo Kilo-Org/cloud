@@ -171,10 +171,14 @@ describe('dispatchMaintenanceNotices', () => {
     expect(await notificationRows(window.id, 'notice')).toHaveLength(0);
     expect(await notificationRows(window.id, 'cancellation')).toHaveLength(0);
     const [row] = await db
-      .select({ completed: maintenance_windows.cancellations_completed_at })
+      .select({
+        noticesCompleted: maintenance_windows.notices_completed_at,
+        cancellationsCompleted: maintenance_windows.cancellations_completed_at,
+      })
       .from(maintenance_windows)
       .where(eq(maintenance_windows.id, window.id));
-    expect(row.completed).not.toBeNull();
+    expect(row.cancellationsCompleted).not.toBeNull();
+    expect(row.noticesCompleted).toBeNull();
   });
 
   it('emails a cancellation once for a window that already sent notices', async () => {

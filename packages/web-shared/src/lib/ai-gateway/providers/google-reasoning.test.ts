@@ -91,6 +91,18 @@ describe('applyGeminiReasoningRequestTransform thinking config', () => {
     });
   });
 
+  it('prefers reasoning_effort over the reasoning object effort', () => {
+    const body = request({ reasoning: { effort: 'low' }, reasoning_effort: 'high' });
+
+    applyGeminiReasoningRequestTransform(body);
+
+    expect(body).not.toHaveProperty('reasoning_effort');
+    expect(body).not.toHaveProperty('reasoning');
+    expect(body).toMatchObject({
+      google: { thinking_config: { thinking_level: 'high', include_thoughts: true } },
+    });
+  });
+
   it('leaves thinking alone when the reasoning object turns reasoning off', () => {
     const body = request({ reasoning: { enabled: false } });
 

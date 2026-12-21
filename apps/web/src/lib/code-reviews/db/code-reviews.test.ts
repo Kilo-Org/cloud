@@ -1116,6 +1116,10 @@ describe('review identity', () => {
       },
       is_enabled: true,
       created_by: firstUser.id,
+      runtime_state: {
+        code_review_action_required: { reason: 'byok_invalid_key' },
+        keep_me: { preserved: true },
+      },
     });
     const reviewId = await createCodeReview({
       owner: { type: 'org', id: organizationId, userId: firstUser.id },
@@ -1140,7 +1144,7 @@ describe('review identity', () => {
     });
 
     const [config] = await db
-      .select({ isEnabled: agent_configs.is_enabled })
+      .select({ isEnabled: agent_configs.is_enabled, runtimeState: agent_configs.runtime_state })
       .from(agent_configs)
       .where(
         and(
@@ -1165,6 +1169,7 @@ describe('review identity', () => {
       }),
     ]);
     expect(config?.isEnabled).toBe(false);
+    expect(config?.runtimeState).toEqual({ keep_me: { preserved: true } });
     expect(review?.status).toBe('cancelled');
     expect(storedAttempt?.status).toBe('cancelled');
 

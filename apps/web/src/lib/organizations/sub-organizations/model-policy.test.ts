@@ -5,6 +5,7 @@ import type {
   NormalizedProvider,
   OrganizationSettings,
 } from '@kilocode/db/schema-types';
+import { DEFAULT_ORGANIZATION_GROUP_POLICIES } from '@kilocode/web-shared/lib/organizations/group-policies/organization-group-policies.server';
 
 import {
   summarizeSubOrganizationModelPolicies,
@@ -451,7 +452,7 @@ describe('sub-organization model policy summary', () => {
     ]);
   });
 
-  it('uses legacy default all for a missing settings row and preserves missing group policies', async () => {
+  it('uses the canonical default policy for a missing settings row and preserves missing group policies', async () => {
     const result = await summarize({
       groupRows: [
         {
@@ -462,11 +463,32 @@ describe('sub-organization model policy summary', () => {
         },
       ],
     });
+    const explicitCanonical = await summarize({
+      defaultPolicyRows: [
+        {
+          organizationId: PARENT_ID,
+          policyRevision: 0,
+          defaultPolicies: DEFAULT_ORGANIZATION_GROUP_POLICIES,
+        },
+        {
+          organizationId: CHILD_ID,
+          policyRevision: 0,
+          defaultPolicies: DEFAULT_ORGANIZATION_GROUP_POLICIES,
+        },
+      ],
+    });
 
     expect(result.children[0]?.defaultPolicy).toEqual({
       configured: null,
       effectiveGrant: { mode: 'all', selectedModelCount: 0, selectedProviderCount: 0 },
     });
+    expect(result.parent.defaultPolicy.effectiveGrant).toEqual(
+      explicitCanonical.parent.defaultPolicy.effectiveGrant
+    );
+    expect(result.children[0]?.defaultPolicy.effectiveGrant).toEqual(
+      explicitCanonical.children[0]?.defaultPolicy.effectiveGrant
+    );
+    expect(result.children[0]?.divergence).toEqual(explicitCanonical.children[0]?.divergence);
     expect(result.children[0]?.groupPolicies).toMatchObject({
       policyRevision: 0,
       groupCount: 1,

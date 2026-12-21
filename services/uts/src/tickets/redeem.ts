@@ -22,6 +22,7 @@ import {
   originalConnectionLive,
   selectedOrgAuthorityIsCurrent,
 } from '../subjects/selected-sso';
+import { liveRefreshGrant, ticketEligibility } from './predicates';
 import type { RedeemTicketResult } from './store';
 
 type Ticket = typeof tickets.$inferSelect;
@@ -46,22 +47,18 @@ const accts = tableColumns(accounts);
 const browsers = tableColumns(browserSessions);
 const revokes = tableColumns(revocations);
 
-const refreshGrantLiveSql = sql.raw(`
+const refreshGrantLiveSql = sql`
   SELECT
-    ${refreshGr.col('id')} AS id,
-    ${refreshGr.col('selectedSsoConnection')} AS connection,
-    ${refreshGr.col('selectedSsoOrganization')} AS organization,
-    ${refreshGr.col('selectedSsoActivation')} AS activation,
-    floor(extract(epoch FROM least(${refreshGr.col('expiresAt')}, ${refreshGr.col('idleExpiresAt')})))::double precision AS expires_at
-  FROM ${refreshGr.table}
-  INNER JOIN ${devices.table} ON ${devices.col('id')} = ${refreshGr.col('deviceSessionId')}
-  INNER JOIN ${accts.table} ON ${accts.col('id')} = ${refreshGr.col('accountId')}
-  WHERE ${refreshGr.col('status')} = 'active'
-    AND ${refreshGr.col('expiresAt')} > now()
-    AND ${refreshGr.col('idleExpiresAt')} > now()
-    AND ${devices.col('status')} = 'active'
-    AND ${accts.col('status')} = 'active'
-`);
+    ${sql.raw(refreshGr.col('id'))} AS id,
+    ${sql.raw(refreshGr.col('selectedSsoConnection'))} AS connection,
+    ${sql.raw(refreshGr.col('selectedSsoOrganization'))} AS organization,
+    ${sql.raw(refreshGr.col('selectedSsoActivation'))} AS activation,
+    floor(extract(epoch FROM least(${sql.raw(refreshGr.col('expiresAt'))}, ${sql.raw(refreshGr.col('idleExpiresAt'))})))::double precision AS expires_at
+  FROM ${sql.raw(refreshGr.table)}
+  INNER JOIN ${sql.raw(devices.table)} ON ${sql.raw(devices.col('id'))} = ${sql.raw(refreshGr.col('deviceSessionId'))}
+  INNER JOIN ${sql.raw(accts.table)} ON ${sql.raw(accts.col('id'))} = ${sql.raw(refreshGr.col('accountId'))}
+  WHERE ${liveRefreshGrant}
+`;
 
 const browserSessionLiveSql = sql.raw(`
   SELECT
@@ -191,7 +188,8 @@ export async function redeemTicket(
       },
     });
   }
-  if (ticket.status === 'consumed') {
+  const eligibility = ticketEligibility({ ...ticket, unexpired }, { audience, purpose, resource });
+  if (eligibility.outcome === 'consumed') {
     const [updated] = await tx
       .update(tickets)
       .set({ deniedAuditedAt: sql`now()` })
@@ -205,16 +203,8 @@ export async function redeemTicket(
     if (updated) await audit('reused', 'ticket used before');
     return { outcome: 'unknown' };
   }
-  if (!unexpired) return { outcome: 'unknown' };
-  const mismatch =
-    ticket.audience !== audience
-      ? 'audience mismatch'
-      : ticket.purpose !== purpose
-        ? 'purpose mismatch'
-        : ticket.resource !== resource
-          ? 'resource mismatch'
-          : null;
-  if (mismatch !== null) {
+  if (eligibility.outcome === 'expired') return { outcome: 'unknown' };
+  if (eligibility.outcome === 'mismatch') {
     const [updated] = await tx
       .update(tickets)
       .set({ deniedAuditedAt: sql`now()` })
@@ -228,7 +218,7 @@ export async function redeemTicket(
         )
       )
       .returning({ status: tickets.status });
-    if (updated) await audit('denied', mismatch);
+    if (updated) await audit('denied', eligibility.detail);
     return { outcome: 'unknown' };
   }
   const sourceExpiresAt = await liveSourceExpiry(tx, ticket, authority, sessionSso);

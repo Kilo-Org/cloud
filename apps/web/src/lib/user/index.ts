@@ -1,6 +1,6 @@
 import { getTrustedSignupClientIp } from '@/lib/auth/trusted-signup-ip';
 import { deleteStepUpRowsForUser } from '@kilocode/web-shared/lib/admin/step-up-store';
-import { SIGN_IN_METHOD_REFUSAL_CODES } from '@kilocode/app-shared/auth';
+import { PENDING_LINK_FAILURES, SIGN_IN_METHOD_REFUSAL_CODES } from '@kilocode/app-shared/auth';
 import { UpstreamApiError } from '@kilocode/web-shared/lib/trpc/transport';
 import { createStripeCustomer, deleteStripeCustomer } from '@kilocode/web-shared/lib/stripe-client';
 import { randomUUID } from 'crypto';
@@ -24,6 +24,8 @@ import {
   WebAuthorityHoldUnavailable,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+import { getUserUUID } from '@kilocode/web-shared/lib/user/server';
+import { getIndexStorage } from '@/lib/code-indexing/storage';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import {
   backfillSearchableDisplayName,
@@ -1921,7 +1923,7 @@ export async function linkAccountToExistingUser(
   if (!linkResult.success) {
     // ACCOUNT-ALREADY-LINKED and PROVIDER-ALREADY-LINKED are expected user
     // errors; only LINKING-FAILED indicates a system failure worth Sentry.
-    if (linkResult.error === 'LINKING-FAILED') {
+    if (linkResult.error === PENDING_LINK_FAILURES.linkingFailed) {
       captureException(new Error(`Account linking failed: ${linkResult.error}`), {
         tags: {
           operation: 'account_linking',
@@ -2227,6 +2229,7 @@ export async function assertUserCanBeSoftDeleted(userId: string): Promise<void> 
  * - payment_methods (soft-deleted, address/name/IP fields nulled)
  * - App Store account token and retained Kilo Pass store purchase/event token fields
  * - user_feedback (FK nulled)
+ * - cloud_agent_feedback (deleted, including feedback text and recent messages)
  * - user_data_exports and their multipart/outbox state (external object keys
  *   are copied to durable deletion tombstones for Worker cleanup)
  * - Stripe early-fraud-warning/dispute retained user links (FK nulled)
@@ -3106,10 +3109,41 @@ export async function anonymizeCloudUserData(
   await tx.delete(user_moderation_mutes).where(eq(user_moderation_mutes.blocker_user_id, userId));
   await tx.delete(user_terms_acceptances).where(eq(user_terms_acceptances.kilo_user_id, userId));
 
-  // Code indexing data
+  // Code indexing data. Personal index vectors live in the vector store under
+  // the derived personal index id; purge them before dropping the manifest rows
+  // so a storage failure rolls back the deletion and can be retried. Accounts
+  // without personal-index metadata skip storage entirely.
+  const personalIndexId = getUserUUID(user);
+  const [personalIndexManifest] = await tx
+    .select({ id: code_indexing_manifest.id })
+    .from(code_indexing_manifest)
+    .where(eq(code_indexing_manifest.organization_id, personalIndexId))
+    .limit(1);
+  const [personalIndexSearch] = await tx
+    .select({ id: code_indexing_search.id })
+    .from(code_indexing_search)
+    .where(eq(code_indexing_search.organization_id, personalIndexId))
+    .limit(1);
+  if (personalIndexManifest || personalIndexSearch) {
+    await getIndexStorage().deleteOrganizationIndex(personalIndexId);
+  }
   await tx.delete(source_embeddings).where(eq(source_embeddings.kilo_user_id, userId));
-  await tx.delete(code_indexing_search).where(eq(code_indexing_search.kilo_user_id, userId));
-  await tx.delete(code_indexing_manifest).where(eq(code_indexing_manifest.kilo_user_id, userId));
+  await tx
+    .delete(code_indexing_search)
+    .where(
+      or(
+        eq(code_indexing_search.kilo_user_id, userId),
+        eq(code_indexing_search.organization_id, personalIndexId)
+      )
+    );
+  await tx
+    .delete(code_indexing_manifest)
+    .where(
+      or(
+        eq(code_indexing_manifest.kilo_user_id, userId),
+        eq(code_indexing_manifest.organization_id, personalIndexId)
+      )
+    );
 
   // ── 3. Anonymize PII in retained tables ──────────────────────────────
 
@@ -3390,10 +3424,7 @@ export async function anonymizeCloudUserData(
     .set({ kilo_user_id: null })
     .where(eq(user_feedback.kilo_user_id, userId));
 
-  await tx
-    .update(cloud_agent_feedback)
-    .set({ kilo_user_id: null })
-    .where(eq(cloud_agent_feedback.kilo_user_id, userId));
+  await tx.delete(cloud_agent_feedback).where(eq(cloud_agent_feedback.kilo_user_id, userId));
   await tx
     .update(stripe_early_fraud_warning_cases)
     .set({ kilo_user_id: null })
@@ -3780,9 +3811,9 @@ export async function getWorkOSOrganization(domain: string) {
 }
 
 type LinkAuthErrors =
-  | 'ACCOUNT-ALREADY-LINKED'
-  | 'PROVIDER-ALREADY-LINKED'
-  | 'LINKING-FAILED'
+  | typeof PENDING_LINK_FAILURES.accountAlreadyLinked
+  | typeof PENDING_LINK_FAILURES.providerAlreadyLinked
+  | typeof PENDING_LINK_FAILURES.linkingFailed
   | 'SIGNUP-UNAVAILABLE';
 /** `linkedAt` is when the link row was written, or null when the identical account was already linked. */
 export type LinkAuthProviderResult = Result<{ linkedAt: string | null }, LinkAuthErrors>;
@@ -3810,7 +3841,7 @@ export async function linkAuthProviderToUser(
   );
 
   if (existing_kilo_user_id && existing_kilo_user_id !== kiloUserId) {
-    return failureResult('ACCOUNT-ALREADY-LINKED');
+    return failureResult(PENDING_LINK_FAILURES.accountAlreadyLinked);
   }
 
   // Check if user already has this provider linked
@@ -3827,7 +3858,7 @@ export async function linkAuthProviderToUser(
     if (existingProvider.provider_account_id === authProviderData.provider_account_id) {
       return successResult({ linkedAt: null });
     }
-    return failureResult('PROVIDER-ALREADY-LINKED');
+    return failureResult(PENDING_LINK_FAILURES.providerAlreadyLinked);
   }
   if (await requiresWebAuthorityHold(kiloUserId)) throw new WebAuthorityHoldUnavailable();
 
@@ -3869,7 +3900,7 @@ export async function linkAuthProviderToUser(
     if (txHooks?.assertAuthorized && !(await txHooks.assertAuthorized(tx))) return null;
     // Auto-link authorization can lock the SSO domain. Take the identity lock second, as signup does.
     if (openAiHmac && (await isBlockedOpenAiIdentity(openAiHmac, 'link', tx)))
-      return 'ACCOUNT-ALREADY-LINKED' as const;
+      return PENDING_LINK_FAILURES.accountAlreadyLinked;
     const rows = await insert(tx);
     if (rows.length > 0 && webAuthorityEnabled()) await advanceUserAuthorityVersion(tx, kiloUserId);
     if (rows.length > 0 && txHooks?.afterLinkInTx) await txHooks.afterLinkInTx(tx);
@@ -3879,12 +3910,12 @@ export async function linkAuthProviderToUser(
     ? await withWebAuthorityWriter(linkLocked)
     : await db.transaction(linkLocked);
   if (linkedRows === 'unavailable') return failureResult('SIGNUP-UNAVAILABLE');
-  if (linkedRows === null) return failureResult('LINKING-FAILED');
-  if (linkedRows === 'ACCOUNT-ALREADY-LINKED') return failureResult(linkedRows);
+  if (linkedRows === null) return failureResult(PENDING_LINK_FAILURES.linkingFailed);
+  if (linkedRows === PENDING_LINK_FAILURES.accountAlreadyLinked) return failureResult(linkedRows);
   const [newAuthProvider] = linkedRows;
 
   if (!newAuthProvider) {
-    return failureResult('LINKING-FAILED');
+    return failureResult(PENDING_LINK_FAILURES.linkingFailed);
   }
 
   return successResult({ linkedAt: newAuthProvider.created_at });

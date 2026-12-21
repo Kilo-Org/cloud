@@ -49,7 +49,12 @@ function refSort(transactions: ExpiringTransaction[]): ExpiringTransaction[] {
     );
 }
 
-function refExposure(transaction: ExpiringTransaction): number {
+function refExposure(
+  transaction: Pick<
+    ExpiringTransaction,
+    'amount_microdollars' | 'consumed_microdollars' | 'retired_microdollars'
+  >
+): number {
   return Math.max(
     0,
     transaction.amount_microdollars -
@@ -124,12 +129,22 @@ function refExpiration(
 }
 
 function refEarliestUnexpiredExpiry(
-  transactions: ReadonlyArray<Pick<ExpiringTransaction, 'id' | 'expiry_date'>>,
+  transactions: ReadonlyArray<
+    Pick<
+      ExpiringTransaction,
+      | 'id'
+      | 'expiry_date'
+      | 'amount_microdollars'
+      | 'consumed_microdollars'
+      | 'retired_microdollars'
+    >
+  >,
   expiredTransactionIds: ReadonlySet<string | null | undefined>
 ): string | null {
   let earliest: string | null = null;
   for (const transaction of transactions) {
     if (expiredTransactionIds.has(transaction.id)) continue;
+    if (refExposure(transaction) === 0) continue;
     const expiry = transaction.expiry_date;
     if (expiry === null) continue;
     if (earliest === null || refExpiryMillis(expiry) < refExpiryMillis(earliest)) earliest = expiry;
@@ -138,6 +153,48 @@ function refEarliestUnexpiredExpiry(
 }
 
 const NOW = new Date('2026-05-01T00:00:00.000Z');
+
+describe('earliestUnexpiredExpiry', () => {
+  it('ignores fully consumed and retired lots when selecting the next expiration', () => {
+    const lots = [
+      makeLot({
+        id: 'exhausted',
+        amount_microdollars: 100,
+        consumed_microdollars: 40,
+        retired_microdollars: 60,
+        expiry_date: '2026-01-01T00:00:00.000Z',
+      }),
+      makeLot({
+        id: 'live',
+        amount_microdollars: 100,
+        consumed_microdollars: 40,
+        retired_microdollars: 50,
+        expiry_date: '2026-02-01T00:00:00.000Z',
+      }),
+    ];
+
+    expect(earliestUnexpiredExpiry(lots, new Set())).toBe('2026-02-01T00:00:00.000Z');
+  });
+
+  it('excludes lots expired during the current reconciliation', () => {
+    const lots = [
+      makeLot({
+        id: 'expiring-now',
+        amount_microdollars: 100,
+        expiry_date: '2026-01-01T00:00:00.000Z',
+      }),
+      makeLot({
+        id: 'later',
+        amount_microdollars: 100,
+        expiry_date: '2026-02-01T00:00:00.000Z',
+      }),
+    ];
+
+    expect(earliestUnexpiredExpiry(lots, new Set(['expiring-now']))).toBe(
+      '2026-02-01T00:00:00.000Z'
+    );
+  });
+});
 
 describe('credit expiration equivalence with pairwise reference', () => {
   const edgeCases: { name: string; lots: ExpiringTransaction[]; entity: Entity }[] = [

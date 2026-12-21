@@ -423,11 +423,63 @@ function toTrpcFailure(status: number, body: TrpcErrorBody | null, path: string)
  * mutation (e.g. two agent profiles from one request). Safe to surface — no
  * token in it.
  */
-function ambiguousMutationFailure(path: string): JsonRpcFailure {
+function ambiguousMutationFailure(path: string, options?: ErrorOptions): JsonRpcFailure {
   return new JsonRpcFailure(
     INTERNAL_ERROR,
     `Could not reach the Kilo API for "${path}". This mutation may or may not have been applied — check the current state before retrying.`,
-    { path, ambiguous: true }
+    { path, ambiguous: true },
+    options
+  );
+}
+
+const SAFE_ERROR_CODE = /^[A-Z][A-Z0-9_]{0,40}$/;
+const SAFE_ERROR_NAME = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
+
+/**
+ * Extract only a bounded machine error code (for example `ECONNREFUSED` from
+ * a fetch `cause.code`) for structured diagnostics. Never returns messages or
+ * arbitrary thrown values, which may contain URLs, tokens, or payload text.
+ */
+function diagnosticErrorCode(error: unknown): string | undefined {
+  const candidates = [error, (error as { cause?: unknown } | null)?.cause];
+  for (const candidate of candidates) {
+    if (typeof candidate !== 'object' || candidate === null) continue;
+    const code = (candidate as { code?: unknown }).code;
+    if (typeof code === 'string' && SAFE_ERROR_CODE.test(code)) return code;
+  }
+  return undefined;
+}
+
+function diagnosticErrorName(error: unknown): string {
+  if (error instanceof Error && SAFE_ERROR_NAME.test(error.name)) return error.name;
+  return 'NonError';
+}
+
+/**
+ * Emit one closed-vocabulary diagnostic for a rejected upstream fetch. The raw
+ * error message and request URL are never logged: both can contain credentials
+ * or request data.
+ */
+function logUpstreamFetchFailure(input: {
+  path: string;
+  kind: CatalogRow['kind'];
+  method: string;
+  aborted: boolean;
+  error: unknown;
+  trace?: TraceContext;
+}): void {
+  const errorCode = diagnosticErrorCode(input.error);
+  console.error(
+    JSON.stringify({
+      event: 'kilo_mcp.upstream_fetch.failed',
+      path: input.path,
+      kind: input.kind,
+      method: input.method,
+      aborted: input.aborted,
+      errorName: diagnosticErrorName(input.error),
+      ...(errorCode !== undefined ? { errorCode } : {}),
+      ...(input.trace !== undefined ? { traceId: input.trace.traceId } : {}),
+    })
   );
 }
 
@@ -782,18 +834,27 @@ async function fetchCatalogCallAfterAuthority(options: {
   let response: Response;
   try {
     response = await fetchImpl(url.toString(), init);
-  } catch {
+  } catch (error) {
+    logUpstreamFetchFailure({
+      path,
+      kind: row.kind,
+      method: postInput ? 'POST' : 'GET',
+      aborted: options.signal?.aborted === true || diagnosticErrorName(error) === 'AbortError',
+      error,
+      trace: options.trace,
+    });
     if (row.kind === 'mutation') {
       // The request may have reached apps/web before the connection failed, so
       // the write's outcome is unknown: say so instead of telling the agent to
       // retry blindly.
-      throw ambiguousMutationFailure(path);
+      throw ambiguousMutationFailure(path, { cause: error });
     }
     // Network-level failure: retryable, and safe to surface — no token in it.
     throw new JsonRpcFailure(
       INTERNAL_ERROR,
       `Could not reach the Kilo API for "${path}". Retry the call.`,
-      { path, retryable: true }
+      { path, retryable: true },
+      { cause: error }
     );
   }
 

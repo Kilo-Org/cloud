@@ -32,8 +32,18 @@ export const CODE_REVIEW_STATUS_LABELS: Record<CodeReviewStatus, string> = {
 // everywhere this was duplicated (mobile's CANCELLABLE_STATUSES, web's
 // polling/cancel-button gates) — one underlying set, two names for the two
 // call-site meanings.
-const IN_FLIGHT_STATUSES = new Set<CodeReviewStatus>(['pending', 'queued', 'running']);
-const RETRIGGERABLE_STATUSES = new Set<CodeReviewStatus>(['failed', 'cancelled', 'interrupted']);
+export const CODE_REVIEW_IN_FLIGHT_STATUSES = ['pending', 'queued', 'running'] as const;
+export const CODE_REVIEW_TERMINAL_STATUSES = [
+  'completed',
+  'failed',
+  'cancelled',
+  'interrupted',
+] as const;
+export const CODE_REVIEW_RETRIGGERABLE_STATUSES = ['failed', 'cancelled', 'interrupted'] as const;
+
+const IN_FLIGHT_STATUSES = new Set<CodeReviewStatus>(CODE_REVIEW_IN_FLIGHT_STATUSES);
+const TERMINAL_STATUSES = new Set<CodeReviewStatus>(CODE_REVIEW_TERMINAL_STATUSES);
+const RETRIGGERABLE_STATUSES = new Set<CodeReviewStatus>(CODE_REVIEW_RETRIGGERABLE_STATUSES);
 
 export function isCodeReviewStatus(status: string): status is CodeReviewStatus {
   return (CODE_REVIEW_STATUSES as readonly string[]).includes(status);
@@ -47,6 +57,12 @@ export const isCancellableReviewStatus = isInFlightReviewStatus;
 
 export function isRetriggerableReviewStatus(status: string): boolean {
   return isCodeReviewStatus(status) && RETRIGGERABLE_STATUSES.has(status);
+}
+
+export type TerminalCodeReviewStatus = (typeof CODE_REVIEW_TERMINAL_STATUSES)[number];
+
+export function isTerminalReviewStatus(status: string): status is TerminalCodeReviewStatus {
+  return isCodeReviewStatus(status) && TERMINAL_STATUSES.has(status);
 }
 
 // A cancelled review whose `terminal_reason` is `superseded` was replaced by a

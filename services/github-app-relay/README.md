@@ -1,21 +1,26 @@
 # GitHub App relay
 
 A small Node service on one GCP VM with a fixed public IP on the Kilo-Org GitHub IP allow list.
-Its single purpose is forwarding production Kilo STS's pinned Kilo Maintainer GitHub App token
-calls (installation lookup, token creation, and token revocation) for Cloudflare Workers whose own
+Its single purpose is forwarding production Kilo STS's pinned GitHub App token calls
+(installation lookup, token creation, and token revocation) for Cloudflare Workers whose own
 egress the allow list refuses.
+
+The allowed GitHub Apps — `kilo-maintainer`, the read-only and cap-limited workflow Apps,
+`kilo-release-committer`, and `kilo-env-sync` — and each App's pinned installation id, owner,
+and slug are defined in `STS_GITHUB_APP_RELAY_INSTALLATIONS` in
+`packages/sts-contracts/src/github-app-token.ts`.
 
 STS (`services/sts`) is the only caller. It holds no GitHub private key and stores no token.
 
 ## Routes
 
-Three exact paths under `/sts-github-app`, zero query parameters, no dot segments, no encoded
-slashes, and no redirects. Every upstream call goes to the fixed origin `https://api.github.com`:
+Exact paths under `/sts-github-app`, zero query parameters, no dot segments, no encoded slashes,
+and no redirects. Every upstream call goes to the fixed origin `https://api.github.com`:
 
 | Method & Path | Upstream GitHub endpoint | Purpose |
 |---|---|---|
-| `GET /sts-github-app/orgs/Kilo-Org/installation` | `GET /orgs/Kilo-Org/installation` | Look up installation `109297838` for `kilo-maintainer` |
-| `POST /sts-github-app/app/installations/109297838/access_tokens` | `POST /app/installations/109297838/access_tokens` | Mint a scoped installation token (`<= 4 KiB` JSON `{ repositories, permissions }`) |
+| `GET /sts-github-app/orgs/Kilo-Org/installation` | `GET /orgs/Kilo-Org/installation` | Look up the installation for the App named by the JWT `iss` |
+| `POST /sts-github-app/app/installations/<installation id>/access_tokens` | `POST /app/installations/<installation id>/access_tokens` | Mint a scoped installation token (`<= 4 KiB` JSON `{ repositories, permissions }`) for one configured App |
 | `DELETE /sts-github-app/installation/token` | `DELETE /installation/token` | Revoke an unverified installation token |
 
 `GET /healthz` answers `ok\n` without credentials and without a log line. Any other path returns
@@ -30,19 +35,19 @@ slashes, and no redirects. Every upstream call goes to the fixed origin `https:/
   refused with `401`, and if no production verifier is configured every route fails closed with
   `403 not_allowed`.
 - `Authorization`:
-  - On `GET` and `POST`: a short-lived `RS256` GitHub App JWT (`iss: Iv23liaoCOSZgYYc58tR`,
-    lifetime `<= 600 s`).
+  - On `GET` and `POST`: a short-lived `RS256` GitHub App JWT (`iss` matching a configured App's
+    pinned `clientId`, lifetime `<= 600 s`).
   - On `DELETE`: a GitHub installation token (`token <credential>` or `Bearer <credential>`).
 - **Provenance headers:**
   - Every GitHub-forwarded response (200/201/204 and passthrough 401/403/404/422/429 errors) is
     stamped with `x-kilo-relay-upstream: github` and never carries `x-kilo-relay-error`.
   - Every relay-originated refusal (400/401/403/405/413/502/503) carries `x-kilo-relay-error` and
     never carries `x-kilo-relay-upstream`.
-- Upstream `200` responses are verified against `id: 109297838`, `app_slug: kilo-maintainer`, and
-  `account.login: Kilo-Org`. Upstream `201` responses are verified for
-  `repository_selection: "selected"`, exact case-insensitive repository match under `Kilo-Org/`,
-  exact permission match (plus implicit `metadata: read`), and `<= 1 h` expiry; an unverified token
-  is revoked best-effort and rejected with `502`.
+- Upstream `200` responses are verified against the configured installation matching the App JWT's
+  `iss`: its pinned `id`, `app_slug`, and `account.login: Kilo-Org`. Upstream `201` responses are
+  verified for `repository_selection: "selected"`, exact case-insensitive repository match under
+  the pinned owner, exact permission match (plus implicit `metadata: read`), and `<= 1 h` expiry;
+  an unverified token is revoked best-effort and rejected with `502`.
 
 ## Logs
 

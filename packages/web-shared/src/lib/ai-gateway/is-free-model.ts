@@ -1,3 +1,4 @@
+import type { CustomLlmDefinition } from '@kilocode/db/schema-types';
 import { KILO_AUTO_FREE_MODEL } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import { isOpenRouterFreeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import {
@@ -34,12 +35,24 @@ export async function isFreeModel(model: string): Promise<boolean> {
 }
 
 /**
- * Free models are assumed to train on prompts, and so are custom LLMs unless
- * their definition sets `may_train_on_prompts: false`.
+ * Whether a custom LLM may train on prompts. Free ids always count as training,
+ * even if an unvalidated definition sets `may_train_on_prompts: false`; paid
+ * custom LLMs train by default unless the definition opts out.
+ */
+export function customLlmMayTrainOnPrompts(
+  definition: Pick<CustomLlmDefinition, 'may_train_on_prompts'>,
+  isFree: boolean
+): boolean {
+  return isFree || definition.may_train_on_prompts !== false;
+}
+
+/**
+ * Free models are assumed to train on prompts, and so are custom LLMs according
+ * to `customLlmMayTrainOnPrompts`.
  */
 export async function hasBestEffortGuessDataCollectionRequirement(model: string): Promise<boolean> {
   const customLlm = await findCustomLlm(model);
-  if (customLlm) return customLlm.definition.may_train_on_prompts !== false;
+  if (customLlm) return customLlmMayTrainOnPrompts(customLlm.definition, await isFreeModel(model));
   return await isFreeModel(model);
 }
 

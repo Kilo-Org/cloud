@@ -15,8 +15,10 @@ import { WORKSPACE_STALE_STATUS_MS } from '@/lib/cloud-agent/workspace-activity'
 import {
   sidebarQueryScopeKey,
   sidebarScopeKey,
+  sidebarUserQueryKey,
   type sidebarWorkspaceListInput,
 } from './sidebar-queries';
+import { sidebarQueryInput } from './sidebar-query-scope';
 import { MAX_STACK_ANCESTRY } from '../workspace-stacks';
 
 export type WorkspaceListData = inferRouterOutputs<RootRouter>['cliSessionsV2']['listWorkspaces'];
@@ -35,15 +37,20 @@ export function getWorkspaceSummaryRefetchInterval(
   return status === 'busy' || status === 'retry' || workspace.hasOpenRun ? 30_000 : false;
 }
 
-export function useWorkspaceSummaries(input: ReturnType<typeof sidebarWorkspaceListInput>) {
+export function useWorkspaceSummaries(
+  input: ReturnType<typeof sidebarWorkspaceListInput>,
+  userId?: string
+) {
   const trpc = useTRPC();
+  const options = trpc.cliSessionsV2.listWorkspaces.infiniteQueryOptions(input, {
+    getNextPageParam: lastPage => lastPage.nextCursor ?? undefined,
+  });
   const query = useInfiniteQuery({
-    ...trpc.cliSessionsV2.listWorkspaces.infiniteQueryOptions(input, {
-      getNextPageParam: lastPage => lastPage.nextCursor ?? undefined,
-    }),
+    ...options,
+    queryKey: sidebarUserQueryKey(options.queryKey, userId),
     staleTime: 5_000,
     placeholderData: (previous, query) =>
-      query && sidebarQueryScopeKey(query.queryKey) === sidebarScopeKey(input)
+      query && sidebarQueryScopeKey(query.queryKey) === sidebarScopeKey(input, userId)
         ? previous
         : undefined,
   });
@@ -60,16 +67,19 @@ export function useWorkspaceSummaries(input: ReturnType<typeof sidebarWorkspaceL
   };
 }
 
-function queryOrganizationId(queryKey: readonly unknown[]): unknown {
-  const options = queryKey[1];
-  if (!options || typeof options !== 'object' || !('input' in options)) return undefined;
-  const input = options.input;
-  return input && typeof input === 'object' && 'organizationId' in input
-    ? input.organizationId
-    : undefined;
+function queryMatchesScope(
+  queryKey: readonly unknown[],
+  organizationId: string | null,
+  userId?: string
+): boolean {
+  const input = sidebarQueryInput(queryKey);
+  return !!input && input.organizationId === organizationId && input.userId === userId;
 }
 
-export function useCachedWorkspaceSummaries(organizationId: string | null): WorkspaceSummary[] {
+export function useCachedWorkspaceSummaries(
+  organizationId: string | null,
+  userId?: string
+): WorkspaceSummary[] {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const cache = queryClient.getQueryCache();
@@ -83,7 +93,8 @@ export function useCachedWorkspaceSummaries(organizationId: string | null): Work
     [...cache.findAll(listFilter), ...cache.findAll(summaryFilter)]
       .filter(
         query =>
-          query.state.data !== undefined && queryOrganizationId(query.queryKey) === organizationId
+          query.state.data !== undefined &&
+          queryMatchesScope(query.queryKey, organizationId, userId)
       )
       .map(query => `${query.queryHash}:${query.state.dataUpdateCount}`)
       .join('|');
@@ -92,14 +103,14 @@ export function useCachedWorkspaceSummaries(organizationId: string | null): Work
     const lists = queryClient
       .getQueriesData<InfiniteData<WorkspaceListData>>(listFilter)
       .flatMap(([key, data]) =>
-        data && queryOrganizationId(key) === organizationId
+        data && queryMatchesScope(key, organizationId, userId)
           ? [{ key, workspaces: data.pages.flatMap(page => page.workspaces) }]
           : []
       );
     const summaries = queryClient
       .getQueriesData<WorkspaceSummariesData>(summaryFilter)
       .flatMap(([key, data]) =>
-        data && queryOrganizationId(key) === organizationId
+        data && queryMatchesScope(key, organizationId, userId)
           ? [{ key, workspaces: data.workspaces }]
           : []
       );
@@ -112,7 +123,7 @@ export function useCachedWorkspaceSummaries(organizationId: string | null): Work
     for (const source of sources)
       for (const workspace of source.workspaces) byId.set(workspace.worktreeId, workspace);
     return [...byId.values()];
-  }, [organizationId, queryClient, trpc, version]);
+  }, [organizationId, queryClient, trpc, userId, version]);
 }
 
 export function getMissingWorkspaceAncestorIds(
@@ -145,16 +156,18 @@ export function getMissingWorkspaceAncestorIds(
 
 export function useWorkspaceSummaryLookup({
   organizationId,
+  userId,
   worktreeIds,
   enabled = true,
 }: {
   organizationId: string | null;
+  userId?: string;
   worktreeIds: readonly string[];
   enabled?: boolean;
 }) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
-  const cached = useCachedWorkspaceSummaries(organizationId);
+  const cached = useCachedWorkspaceSummaries(organizationId, userId);
   const missing = useMemo(
     () =>
       getMissingWorkspaceAncestorIds(worktreeIds, cached).flatMap(id => {
@@ -187,7 +200,7 @@ export function useWorkspaceSummaryLookup({
   const initialDataUpdatedAt = () => {
     const times = new Map<string, number>();
     const retainTime = (key: readonly unknown[], rows: readonly WorkspaceSummary[]) => {
-      if (queryOrganizationId(key) !== organizationId) return;
+      if (!queryMatchesScope(key, organizationId, userId)) return;
       const updatedAt = queryClient.getQueryState(key)?.dataUpdatedAt ?? 0;
       for (const row of rows)
         times.set(row.worktreeId, Math.max(times.get(row.worktreeId) ?? 0, updatedAt));
@@ -209,12 +222,14 @@ export function useWorkspaceSummaryLookup({
     return Math.min(...(initialData?.workspaces ?? []).map(row => times.get(row.worktreeId) ?? 0));
   };
   const lookupIds = missing.length > 0 ? missing.slice(0, 200) : requestedIds;
+  const options = trpc.cliSessionsV2.workspaceSummaries.queryOptions(
+    lookupIds.length > 0 && enabled
+      ? { organizationId, worktreeIds: lookupIds, includeAncestors: true }
+      : skipToken
+  );
   const query = useQuery({
-    ...trpc.cliSessionsV2.workspaceSummaries.queryOptions(
-      lookupIds.length > 0 && enabled
-        ? { organizationId, worktreeIds: lookupIds, includeAncestors: true }
-        : skipToken
-    ),
+    ...options,
+    queryKey: sidebarUserQueryKey(options.queryKey, userId),
     initialData,
     initialDataUpdatedAt,
     staleTime: 30_000,

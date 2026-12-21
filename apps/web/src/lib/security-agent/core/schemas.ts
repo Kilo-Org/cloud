@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { SlaDayCountSchema } from '@kilocode/app-shared/security-agent';
 import {
   SecurityNotificationSeveritySchema,
   SecurityNotificationWarningDaysSchema,
@@ -48,10 +49,10 @@ export const SaveSecurityConfigInputSchema = z.object({
    * `config_revision` or the save conflicts.
    */
   expectedRevision: z.number().int().positive().nullable(),
-  slaCriticalDays: z.number().int().min(1).max(365).optional(),
-  slaHighDays: z.number().int().min(1).max(365).optional(),
-  slaMediumDays: z.number().int().min(1).max(365).optional(),
-  slaLowDays: z.number().int().min(1).max(365).optional(),
+  slaCriticalDays: SlaDayCountSchema.optional(),
+  slaHighDays: SlaDayCountSchema.optional(),
+  slaMediumDays: SlaDayCountSchema.optional(),
+  slaLowDays: SlaDayCountSchema.optional(),
   slaEnabled: z.boolean().optional(),
   autoSyncEnabled: z.boolean().optional(),
   repositorySelectionMode: RepositorySelectionModeSchema.optional(),

@@ -213,12 +213,15 @@ export type PasskeySignInResult =
  * the lazy import), the assertion check, then the one completing statement. `sessionTokenHash` is
  * the new session's credential; the caller returns it to its own client (a cookie, or a native
  * sign-in that keeps it server-side to read the session).
+ *
+ * Each database lease is bounded to its own statement, and the request's held connection is
+ * released before outbound resolver calls so a slow Web response never pins a pooled connection or
+ * spends its operation deadline.
  */
 export async function signInWithPasskeyAssertion(
   response: AuthenticationResponse,
   challenge: ResponseChallenge,
   deps: SignInDeps,
-  store: SignInStore,
   network: Parameters<SignInStore['completeSignIn']>[0]['network'],
   sessionTokenHash: Uint8Array,
   options: { native?: boolean } = {}
@@ -241,81 +244,116 @@ export async function signInWithPasskeyAssertion(
     credentialId: Buffer.from(response.rawId, 'base64url'),
     sessionTokenHash: null,
   };
-  let local = await store.readAssertion(assertion);
-  const resolve = local.outcome === 'unknown_passkey' ? deps.methods.resolve : undefined;
-  const exact = {
-    provider: 'passkey' as const,
-    subject: response.rawId,
-    rpId: deps.config.relyingParty.rpId,
-  };
-  let proof: Pick<
-    StoredPasskey,
-    'accountId' | 'publicKey' | 'signCount' | 'userHandle' | 'transports'
-  >;
-  if (local.outcome === 'ok') {
-    proof = local;
-  } else {
-    if (resolve === undefined || local.outcome !== 'unknown_passkey') {
+  const run = async (): Promise<PasskeySignInResult> => {
+    const local = await deps.signIn(store => store.readAssertion(assertion));
+    const resolve = local.outcome === 'unknown_passkey' ? deps.methods.resolve : undefined;
+    const exact = {
+      provider: 'passkey' as const,
+      subject: response.rawId,
+      rpId: deps.config.relyingParty.rpId,
+    };
+    let proof: Pick<
+      StoredPasskey,
+      'accountId' | 'publicKey' | 'signCount' | 'userHandle' | 'transports'
+    >;
+    if (local.outcome === 'ok') {
+      proof = local;
+    } else {
+      if (resolve === undefined || local.outcome !== 'unknown_passkey') {
+        return {
+          outcome: local.outcome === 'unknown_passkey' ? 'unknown_passkey' : 'unknown_challenge',
+        };
+      }
+      // No database connection or operation deadline may stay held across Web's resolver.
+      deps.releaseStore?.();
+      const source = await resolve({ ...exact, phase: 'verify' });
+      if (source.outcome === 'retry') return { outcome: 'temporarily_unavailable' };
+      // Only a credential neither store holds is unknown: the sign-in page then tells the browser's
+      // passkey provider to drop it (WebAuthn Level 3 `signalUnknownCredential`). Web's other
+      // answers (a blocked account, a pending step) name a passkey that exists.
+      if (source.outcome !== 'credential') {
+        return { outcome: source.outcome === 'missing' ? 'unknown_passkey' : 'passkey_refused' };
+      }
+      proof = {
+        accountId: source.accountId,
+        publicKey: Buffer.from(source.publicKey, 'base64url'),
+        signCount: BigInt(source.signCount),
+        userHandle: Buffer.from(source.userHandle, 'base64url'),
+        transports: [],
+      };
+    }
+    const result = await verifyAssertion(
+      response,
+      challenge.challenge,
+      proof,
+      deps,
+      'sign_in',
+      expectedOrigins
+    );
+    if (result === null) {
+      if (local.outcome === 'ok') {
+        await deps.signIn(store =>
+          store.recordPasskeyFailure(
+            deps.config.environment,
+            local.passkeyId,
+            'sign_in',
+            'assertion invalid'
+          )
+        );
+      }
+      return { outcome: 'passkey_refused' };
+    }
+    if (resolve !== undefined) {
+      // A verify phase that touched the store must not keep its connection for the settle call.
+      deps.releaseStore?.();
+      const settled = await resolve({ ...exact, phase: 'settle' });
+      if (settled.outcome === 'retry') return { outcome: 'temporarily_unavailable' };
+      if (settled.outcome !== 'ready' || settled.accountId !== proof.accountId)
+        return { outcome: 'passkey_refused' };
+      return await deps.signIn(async (store): Promise<PasskeySignInResult> => {
+        const reread = await store.readAssertion(assertion);
+        if (
+          reread.outcome !== 'ok' ||
+          reread.accountId !== proof.accountId ||
+          !Buffer.from(reread.publicKey).equals(proof.publicKey) ||
+          !Buffer.from(reread.userHandle).equals(proof.userHandle) ||
+          (result.newCount <= reread.signCount &&
+            (result.newCount !== 0n || reread.signCount !== 0n))
+        ) {
+          return { outcome: 'passkey_refused' };
+        }
+        return await completePasskeySignIn(
+          store,
+          reread,
+          result,
+          deps,
+          challenge,
+          sessionTokenHash,
+          network
+        );
+      });
+    }
+    if (local.outcome !== 'ok') {
       return {
         outcome: local.outcome === 'unknown_passkey' ? 'unknown_passkey' : 'unknown_challenge',
       };
     }
-    const source = await resolve({ ...exact, phase: 'verify' });
-    if (source.outcome === 'retry') return { outcome: 'temporarily_unavailable' };
-    // Only a credential neither store holds is unknown: the sign-in page then tells the browser's
-    // passkey provider to drop it (WebAuthn Level 3 `signalUnknownCredential`). Web's other
-    // answers (a blocked account, a pending step) name a passkey that exists.
-    if (source.outcome !== 'credential') {
-      return { outcome: source.outcome === 'missing' ? 'unknown_passkey' : 'passkey_refused' };
-    }
-    proof = {
-      accountId: source.accountId,
-      publicKey: Buffer.from(source.publicKey, 'base64url'),
-      signCount: BigInt(source.signCount),
-      userHandle: Buffer.from(source.userHandle, 'base64url'),
-      transports: [],
-    };
-  }
-  const result = await verifyAssertion(
-    response,
-    challenge.challenge,
-    proof,
-    deps,
-    'sign_in',
-    expectedOrigins
-  );
-  if (result === null) {
-    if (local.outcome === 'ok') {
-      await store.recordPasskeyFailure(
-        deps.config.environment,
-        local.passkeyId,
-        'sign_in',
-        'assertion invalid'
-      );
-    }
-    return { outcome: 'passkey_refused' };
-  }
-  if (resolve !== undefined) {
-    const settled = await resolve({ ...exact, phase: 'settle' });
-    if (settled.outcome === 'retry') return { outcome: 'temporarily_unavailable' };
-    if (settled.outcome !== 'ready' || settled.accountId !== proof.accountId)
-      return { outcome: 'passkey_refused' };
-    local = await store.readAssertion(assertion);
-    if (
-      local.outcome !== 'ok' ||
-      local.accountId !== proof.accountId ||
-      !Buffer.from(local.publicKey).equals(proof.publicKey) ||
-      !Buffer.from(local.userHandle).equals(proof.userHandle) ||
-      (result.newCount <= local.signCount && (result.newCount !== 0n || local.signCount !== 0n))
-    ) {
-      return { outcome: 'passkey_refused' };
-    }
-  }
-  if (local.outcome !== 'ok') {
-    return {
-      outcome: local.outcome === 'unknown_passkey' ? 'unknown_passkey' : 'unknown_challenge',
-    };
-  }
+    return await deps.signIn(store =>
+      completePasskeySignIn(store, local, result, deps, challenge, sessionTokenHash, network)
+    );
+  };
+  return deps.withStoreScope === undefined ? run() : deps.withStoreScope(run);
+}
+
+async function completePasskeySignIn(
+  store: SignInStore,
+  local: StoredPasskey,
+  result: { newCount: bigint; backedUp: boolean },
+  deps: SignInDeps,
+  challenge: ResponseChallenge,
+  sessionTokenHash: Uint8Array,
+  network: Parameters<SignInStore['completeSignIn']>[0]['network']
+): Promise<PasskeySignInResult> {
   const signedIn = await store.completeSignIn({
     challengeHash: challenge.hash,
     passkeyId: local.passkeyId,

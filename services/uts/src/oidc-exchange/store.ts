@@ -2,6 +2,8 @@ import { Buffer } from 'node:buffer';
 import { randomUUID } from 'node:crypto';
 import { and, desc, eq, or, sql, type SQL } from 'drizzle-orm';
 import {
+  UTS_GITLAB_ISSUER,
+  UTS_GOOGLE_ISSUER,
   UTS_OIDC_DEFAULT_TTL_SECONDS,
   UTS_OIDC_MAX_TTL_SECONDS,
   UTS_OIDC_MIN_TTL_SECONDS,
@@ -68,11 +70,11 @@ const MULTI_TENANT_ISSUER_RULES: Record<
     subjectPattern: /^repo:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+:/,
     requiredNumericClaims: ['repository_id', 'repository_owner_id'],
   },
-  'https://gitlab.com': {
+  [UTS_GITLAB_ISSUER]: {
     subjectPattern: /^project_path:[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+:ref_type:/,
     requiredNumericClaims: ['project_id', 'namespace_id'],
   },
-  'https://accounts.google.com': {
+  [UTS_GOOGLE_ISSUER]: {
     // Require exact numeric Google subject ID (no wildcards) so any Google account cannot match.
     subjectPattern: /^\d{10,30}$/,
   },

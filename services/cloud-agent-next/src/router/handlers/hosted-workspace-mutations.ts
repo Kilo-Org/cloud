@@ -664,8 +664,11 @@ export async function reconcilePersonalSessionDeletes(env: Env): Promise<void> {
   const db = getPgDb(env);
   const ledger = operation_ledgers;
   const retired = cli_session_retirements;
-  const due = db.$with('due').as(
-    db
+  // Claim the bounded batch in one transaction: lock the due rows, then update
+  // exactly the ids this transaction selected. A nested LIMIT subquery in the
+  // UPDATE could be evaluated more than once, claiming more than eight rows.
+  const claimed = await db.transaction(async tx => {
+    const due = await tx
       .select({ id: ledger.id })
       .from(ledger)
       .innerJoin(
@@ -688,26 +691,30 @@ export async function reconcilePersonalSessionDeletes(env: Env): Promise<void> {
             and(
               eq(ledger.intent, 'delete_workspace_session'),
               sql`NOT EXISTS (SELECT 1 FROM ${cli_sessions_v2}
-          WHERE ${cli_sessions_v2.kilo_user_id} = ${ledger.kilo_user_id}
-            AND ${cli_sessions_v2.session_id} = ${retired.session_id})`
+            WHERE ${cli_sessions_v2.kilo_user_id} = ${ledger.kilo_user_id}
+              AND ${cli_sessions_v2.session_id} = ${retired.session_id})`
             )
           )
         )
       )
       .orderBy(asc(ledger.lease_expires_at), asc(ledger.id))
       .limit(8)
-      .for('update', { of: ledger, skipLocked: true })
-  );
-  const claimed = await db
-    .with(due)
-    .update(ledger)
-    .set({
-      status: 'reconcile_pending',
-      lease_expires_at: sql`now() + make_interval(secs => ${DELETE_LEDGER_LEASE_SECONDS})`,
-    })
-    .from(due)
-    .where(eq(ledger.id, due.id))
-    .returning();
+      .for('update', { of: ledger, skipLocked: true });
+    if (due.length === 0) return [];
+    return tx
+      .update(ledger)
+      .set({
+        status: 'reconcile_pending',
+        lease_expires_at: sql`now() + make_interval(secs => ${DELETE_LEDGER_LEASE_SECONDS})`,
+      })
+      .where(
+        inArray(
+          ledger.id,
+          due.map(row => row.id)
+        )
+      )
+      .returning();
+  });
 
   const outcomes = await Promise.allSettled(
     claimed.map(async row => {

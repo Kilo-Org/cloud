@@ -30,8 +30,14 @@ import {
   insertWorkGrantRetirements,
   type WorkGrantRetirement,
 } from '@kilocode/db/unattended-work-grants';
+import {
+  clearCodeReviewActionRequiredRuntimeState,
+  lockAgentConfigForOwner,
+  type AgentConfigOwner,
+} from './agent-config-lock';
 
-export type AgentConfigOwner = { type: 'org'; id: string } | { type: 'user'; id: string };
+export { agentConfigLockKey, lockAgentConfigForOwner } from './agent-config-lock';
+export type { AgentConfigOwner } from './agent-config-lock';
 
 /** One stored agent configuration row, as the reader below returns it. */
 export type AgentConfigRow = typeof agent_configs.$inferSelect;
@@ -410,9 +416,7 @@ function createDeferredSettlementController(
     heldTx: DrizzleTransaction,
     settlementOptions?: DeferredSettlementOptions
   ): Promise<DeferredWorkGrantSettlement> => {
-    await heldTx.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-config:${input.owner.type}:${input.owner.id}:${input.platform}:${input.agentType}`}, 0))`
-    );
+    await lockAgentConfigForOwner(heldTx, input.owner, input.agentType, input.platform);
     const [current] = await heldTx
       .select()
       .from(agent_configs)
@@ -549,7 +553,14 @@ export async function upsertAgentConfigForOwner(
   const updateSet = {
     config: nextConfig,
     updated_at: new Date().toISOString(),
-    ...(data.isEnabled !== undefined ? { is_enabled: data.isEnabled } : {}),
+    ...(data.isEnabled !== undefined
+      ? {
+          is_enabled: data.isEnabled,
+          ...(data.agentType === 'code_review'
+            ? { runtime_state: clearCodeReviewActionRequiredRuntimeState() }
+            : {}),
+        }
+      : {}),
     ...(data.platform === 'gitlab' && data.agentType === 'code_review'
       ? {
           config_revision: sql`${agent_configs.config_revision} + CASE WHEN
@@ -583,8 +594,7 @@ export async function upsertAgentConfigForOwner(
   try {
     written = await withPreparedConsent(prepared, preEnrolled =>
       db.transaction(async tx => {
-        const ownerKey = `agent-config:${data.owner.type}:${data.owner.id}:${data.platform}:${data.agentType}`;
-        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${ownerKey}, 0))`);
+        await lockAgentConfigForOwner(tx, data.owner, data.agentType, data.platform);
         const [predecessor] = await tx
           .select()
           .from(agent_configs)
@@ -698,9 +708,7 @@ export async function createOrEnableAgentConfigForOwner(data: {
   try {
     outcome = await withPreparedConsent(prepared, preEnrolled =>
       db.transaction(async tx => {
-        await tx.execute(
-          sql`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-config:${data.owner.type}:${data.owner.id}:${data.platform}:${data.agentType}`}, 0))`
-        );
+        await lockAgentConfigForOwner(tx, data.owner, data.agentType, data.platform);
         await assertAgentConfigCanBeEnabled({
           owner: data.owner,
           platform: data.platform,
@@ -723,6 +731,9 @@ export async function createOrEnableAgentConfigForOwner(data: {
             target: agentConfigConflictTarget(data.owner),
             set: {
               is_enabled: true,
+              ...(data.agentType === 'code_review'
+                ? { runtime_state: clearCodeReviewActionRequiredRuntimeState() }
+                : {}),
               ...(data.platform === 'gitlab' && data.agentType === 'code_review'
                 ? {
                     config_revision: sql`${agent_configs.config_revision} + CASE WHEN ${agent_configs.is_enabled} THEN 0 ELSE 1 END`,
@@ -788,9 +799,7 @@ export async function setAgentEnabledForOwner(
   try {
     written = await withPreparedConsent(prepared, preEnrolled =>
       db.transaction(async tx => {
-        await tx.execute(
-          sql`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-config:${owner.type}:${owner.id}:${platform}:${agentType}`}, 0))`
-        );
+        await lockAgentConfigForOwner(tx, owner, agentType, platform);
         const [predecessor] = await tx
           .select()
           .from(agent_configs)
@@ -804,10 +813,15 @@ export async function setAgentEnabledForOwner(
           executor: tx,
         });
         const apply = await workGrantConsent?.(tx, preEnrolled);
+        const clearActionRequiredAtomically =
+          agentType === 'code_review' && !options.deferRetirements;
         const [row] = await tx
           .update(agent_configs)
           .set({
             is_enabled: isEnabled,
+            ...(clearActionRequiredAtomically
+              ? { runtime_state: clearCodeReviewActionRequiredRuntimeState() }
+              : {}),
             ...(platform === 'gitlab' && agentType === 'code_review'
               ? {
                   config_revision: sql`${agent_configs.config_revision} + CASE WHEN ${agent_configs.is_enabled} = ${isEnabled} THEN 0 ELSE 1 END`,
@@ -828,21 +842,29 @@ export async function setAgentEnabledForOwner(
               row: heldRow,
               workGrantConsent,
               prepareSettlementRow: async (heldTx, current, settlementOptions) => {
-                if (
-                  platform !== 'gitlab' ||
-                  agentType !== 'code_review' ||
-                  !settlementOptions?.removeGitLabProjectIds?.length
-                ) {
+                const removedProjectIds = settlementOptions?.removeGitLabProjectIds ?? [];
+                const shouldPruneConfig =
+                  platform === 'gitlab' &&
+                  agentType === 'code_review' &&
+                  removedProjectIds.length > 0;
+                // A deferred GitLab enable clears the action-required marker here,
+                // inside the settlement transaction, so a failed enrolment leaves the
+                // previous disabled/action-required row intact while a successful
+                // settlement commits the enabled flag and cleared marker atomically.
+                if (!shouldPruneConfig && agentType !== 'code_review') {
                   return heldRow;
                 }
-                const prunedConfig = removeGitLabProjectsFromConfig(
-                  current.config,
-                  settlementOptions.removeGitLabProjectIds
-                );
                 const [updated] = await heldTx
                   .update(agent_configs)
                   .set({
-                    config: prunedConfig,
+                    ...(shouldPruneConfig
+                      ? {
+                          config: removeGitLabProjectsFromConfig(current.config, removedProjectIds),
+                        }
+                      : {}),
+                    ...(agentType === 'code_review'
+                      ? { runtime_state: clearCodeReviewActionRequiredRuntimeState() }
+                      : {}),
                     updated_at: new Date().toISOString(),
                   })
                   .where(eq(agent_configs.id, current.id))

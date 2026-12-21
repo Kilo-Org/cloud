@@ -8,6 +8,7 @@ import {
   AuditEventSchema,
   decodeAuditBatch,
   encodeAuditBatch,
+  encodePrevalidatedAuditBatchJson,
 } from '@kilocode/sts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -110,6 +111,27 @@ async function encodeWithSplits(events: AuditEvent[], fromSeq = 1): Promise<Uint
     return [
       ...(await encodeWithSplits(events.slice(0, middle), fromSeq)),
       ...(await encodeWithSplits(events.slice(middle), fromSeq + middle)),
+    ];
+  }
+}
+
+/** As `encodeWithSplits`, for prevalidated event JSON text as the relay encodes a database read. */
+async function encodeRawWithSplits(rawEventJsons: string[], fromSeq = 1): Promise<Uint8Array[]> {
+  try {
+    return [
+      await encodePrevalidatedAuditBatchJson({
+        stream: 'uts-development-shard-3',
+        fromSeq,
+        toSeq: fromSeq + rawEventJsons.length - 1,
+        rawEventJsons,
+      }),
+    ];
+  } catch (error) {
+    if (!(error instanceof AuditBatchTooLargeError) || rawEventJsons.length === 1) throw error;
+    const middle = Math.ceil(rawEventJsons.length / 2);
+    return [
+      ...(await encodeRawWithSplits(rawEventJsons.slice(0, middle), fromSeq)),
+      ...(await encodeRawWithSplits(rawEventJsons.slice(middle), fromSeq + middle)),
     ];
   }
 }
@@ -510,9 +532,12 @@ describe('relay batches', () => {
     );
     expect(rows.map(row => String(row.id))).toEqual(expected.rows.map(row => row.id_text));
 
-    const read = rows.map(row => row.event);
-    const messages = await encodeWithSplits(read);
-    await expectMessagesCarry(messages, read);
+    const rawEvents = rows.map(row => row.event);
+    const messages = await encodeRawWithSplits(rawEvents);
+    await expectMessagesCarry(
+      messages,
+      rawEvents.map(raw => AuditEventSchema.parse(JSON.parse(raw)))
+    );
     console.info(
       `500 mixed mint rows -> ${messages.length} messages of ${messages
         .map(message => message.byteLength)

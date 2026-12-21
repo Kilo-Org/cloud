@@ -20,7 +20,7 @@ import {
   PR_OBSERVATION_LIMIT,
   prMergeabilitySchema,
   prObservationsSchema,
-  reducePrObservation,
+  reducePrObservations,
   type PrObservationEvent,
   type PrObservations,
 } from './pr-observations';
@@ -480,6 +480,7 @@ export async function fetchPullRequestObservations(
   };
 
   let invalidSourceItems = false;
+  const checkEvents: PrObservationEvent[] = [];
   if (checkRunsPage) {
     for (const run of checkRunsPage.items) {
       const event = checkRunEvent(input, run);
@@ -487,7 +488,7 @@ export async function fetchPullRequestObservations(
         invalidSourceItems = true;
         continue;
       }
-      working = reducePrObservation(working, headSha, event) ?? working;
+      checkEvents.push(event);
     }
   }
   if (statusesPage) {
@@ -497,8 +498,11 @@ export async function fetchPullRequestObservations(
         invalidSourceItems = true;
         continue;
       }
-      working = reducePrObservation(working, headSha, event) ?? working;
+      checkEvents.push(event);
     }
+  }
+  if (checkEvents.length > 0) {
+    working = reducePrObservations(working, headSha, checkEvents) ?? working;
   }
   working.checksTruncated ||= invalidSourceItems;
   working.checksObserved = Boolean(checkRunsPage && statusesPage);
@@ -510,9 +514,8 @@ export async function fetchPullRequestObservations(
     working.threadsUnknown = false;
     working.threadsTruncated = reviews.truncated;
     working.threadsComplete = false;
-    for (const thread of reviews.threads) {
-      working = reducePrObservation(working, headSha, threadEvent(input, thread)) ?? working;
-    }
+    const threadEvents = reviews.threads.map(thread => threadEvent(input, thread));
+    working = reducePrObservations(working, headSha, threadEvents) ?? working;
     working.threadsComplete = !working.threadsUnknown && !working.threadsTruncated;
   }
 

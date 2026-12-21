@@ -37,6 +37,10 @@ import { PLATFORM, GITHUB_EVENT, GITHUB_ACTION } from '@/lib/integrations/core/c
 import { handleGitHubReviewCommentReply } from '@/lib/code-reviews/review-memory/github-feedback';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
+  isSecretUnavailableError,
+  secretUnavailableResponse,
+} from '@kilocode/web-shared/lib/server-secret';
+import {
   logWebhookEvent,
   releaseWebhookEvent,
   updateWebhookEvent,
@@ -168,7 +172,22 @@ async function processGitHubWebhook(
     state.rawBody = rawBody;
     const signature = request.headers.get('x-hub-signature-256') || '';
 
-    const signatureStatus = await verifyGitHubWebhookSignature(rawBody, signature, appType);
+    let signatureStatus;
+    try {
+      signatureStatus = await verifyGitHubWebhookSignature(rawBody, signature, appType);
+    } catch (error) {
+      if (
+        isSecretUnavailableError(error) &&
+        error instanceof Error &&
+        'reason' in error &&
+        error.reason === 'unavailable' &&
+        'retryable' in error &&
+        error.retryable === true
+      ) {
+        return secretUnavailableResponse();
+      }
+      throw error;
+    }
     if (signatureStatus !== 'valid') {
       if (signatureStatus === 'unconfigured') {
         logExceptInTest(`GitHub ${appType} app webhook secret is not configured${logSuffix}`);

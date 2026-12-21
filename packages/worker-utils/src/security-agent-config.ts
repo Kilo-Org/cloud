@@ -1,5 +1,6 @@
 import * as z from 'zod';
 import { SecuritySeverity } from '@kilocode/db/schema-types';
+import { SlaDayCountSchema } from '@kilocode/app-shared/security-agent';
 import {
   DEFAULT_SECURITY_NOTIFICATION_POLICY,
   SecurityNotificationSeveritySchema,
@@ -25,10 +26,10 @@ export const AUTO_ANALYSIS_MAX_ATTEMPTS = 5;
 
 export const SecurityAgentConfigSchema = z
   .object({
-    sla_critical_days: z.number().int().positive().default(15),
-    sla_high_days: z.number().int().positive().default(30),
-    sla_medium_days: z.number().int().positive().default(45),
-    sla_low_days: z.number().int().positive().default(90),
+    sla_critical_days: SlaDayCountSchema.default(15),
+    sla_high_days: SlaDayCountSchema.default(30),
+    sla_medium_days: SlaDayCountSchema.default(45),
+    sla_low_days: SlaDayCountSchema.default(90),
     sla_enabled: z.boolean().catch(DEFAULT_SECURITY_NOTIFICATION_POLICY.sla_enabled),
     auto_sync_enabled: z.boolean().default(true),
     repository_selection_mode: z.enum(['all', 'selected']).default('all'),

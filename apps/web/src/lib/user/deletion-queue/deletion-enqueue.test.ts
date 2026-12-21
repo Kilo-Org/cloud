@@ -22,6 +22,7 @@ import {
   enqueueUserDeletionTargets,
   scrubControlPlanePii,
 } from '@/lib/user/deletion-queue/deletion-enqueue';
+import { DeletionRefusalCode } from '@/lib/user/deletion-queue/deletion-intake';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
 describe('enqueueUserDeletionTargets', () => {
@@ -138,6 +139,27 @@ describe('enqueueUserDeletionTargets', () => {
       UserDeletionCloudSubjectResolution.AuthoritativeAbsence
     );
     expect(request?.requested_by_email).toBe('enqueue-actor@example.com');
+  });
+
+  it('rejects schema-invalid emails before touching the database', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const results = await enqueueUserDeletionTargets({
+      actor: { kiloUserId: admin.id },
+      targets: [
+        { email: 'user@' },
+        { email: '  user@  ' },
+        { email: 'user@', pylonTicket: 'bad ticket with spaces' },
+        { email: '', pylonTicket: 'bad ticket with spaces' },
+      ],
+    });
+    expect(results).toEqual([
+      { status: 'invalid', code: DeletionRefusalCode.MalformedEmail },
+      { status: 'invalid', code: DeletionRefusalCode.MalformedEmail },
+      { status: 'invalid', code: DeletionRefusalCode.MalformedEmail },
+      { status: 'invalid', code: DeletionRefusalCode.MalformedTicket },
+    ]);
+    const rows = await db.select().from(user_deletion_requests);
+    expect(rows).toHaveLength(0);
   });
 
   it('enqueues a ticket-only target without Pylon HTTP', async () => {

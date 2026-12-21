@@ -18,6 +18,7 @@ import type { SessionSnapshotFailure } from './snapshot-page';
 import { removePendingRequest, upsertByRequestId } from './pending-requests';
 import { statusMessageFor } from './status-copy';
 import { isPreparationCancellation } from './preparation-attempts';
+import { PREPARATION_STEP_KEYS, isNonFatalCommandPhaseKey } from './preparation-steps';
 import { PREPARATION_OUTPUT_TAIL_MAX_BYTES } from './limits';
 import {
   PREPARATION_MAX_ATTEMPTS,
@@ -602,12 +603,12 @@ function createServiceState(initialConfig: ServiceStateConfig): ServiceState {
       notify();
       return;
     }
-    if (event.step === 'ready') {
+    if (event.step === PREPARATION_STEP_KEYS.ready) {
       cloudStatus = { type: 'ready' };
       setupLog = [];
       if (event.branch) config.onBranchChanged?.(event.branch);
       config.onPreparationReady?.();
-    } else if (event.step === 'failed') {
+    } else if (event.step === PREPARATION_STEP_KEYS.failed) {
       if (isPreparationCancellation(event.message)) {
         settlePreparationCancellation();
       } else {
@@ -619,9 +620,8 @@ function createServiceState(initialConfig: ServiceStateConfig): ServiceState {
     } else {
       cloudStatus = { type: 'preparing', step: event.step, message: event.message };
       if (
-        (event.step === 'setup_commands' ||
-          event.step === 'session_setup_commands' ||
-          event.step === 'start_commands') &&
+        (event.step === PREPARATION_STEP_KEYS.setupCommands ||
+          isNonFatalCommandPhaseKey(event.step)) &&
         event.message
       ) {
         setupLog = [...setupLog.slice(-(PREPARATION_MAX_SETUP_LOG_ENTRIES - 1)), event.message];

@@ -65,7 +65,8 @@ function relayReadWithWaiting(shard: number | SQL, limit: number | SQL) {
       LIMIT ${limit}
     ) AS event
   )
-  SELECT watermark.last_seq AS watermark_seq, event.id, event.txid, event.event,
+  SELECT watermark.last_seq AS watermark_seq, event.id, event.txid, event.event::text AS event,
+    event.event ->> 'source' AS source,
     CASE WHEN event.id IS NOT NULL THEN false
     ELSE (
       SELECT waiting_candidate.id
@@ -88,14 +89,28 @@ export const RELAY_READ = new PgDialect().sqlToQuery(
 const CombinedWaitingSchema = z.looseObject({ waiting_behind_horizon: z.boolean() });
 
 /**
- * One relay-read row: only the columns the relay consumes (`id`, `txid`, the validated
- * `event` envelope, the watermark it was read against, and the waiting probe). The full
- * table row remains `AuditEventRowSchema` above for `SELECT *` readers and the drift test.
+ * UTS sources `AuditEventSchema` accepts. The table check also admits the retired `staging`
+ * source, so the relay rejects any other source here before sending the row.
+ */
+const AuditEventSource = z.enum(['kilo:uts:development', 'kilo:uts:production']);
+
+/**
+ * Audit event JSON text from the `jsonb` column (`jsonb::text` is always valid JSON). The
+ * table's insert checks validate its structure, and the source check rejects any source
+ * `AuditEventSchema` does not accept.
+ */
+const EventJsonText = z.string().min(1);
+
+/**
+ * One relay-read row: only the columns the relay consumes (`id`, `txid`, the raw event JSON
+ * text and its source, the watermark it was read against, and the waiting probe). The full table
+ * row remains `AuditEventRowSchema` above for `SELECT *` readers and the drift test.
  */
 export const RelayReadRowSchema = z.strictObject({
   id: z.bigint(),
   txid: z.bigint(),
-  event: AuditEventSchema,
+  event: EventJsonText,
+  source: AuditEventSource,
   watermark_seq: z.bigint(),
   waiting_behind_horizon: z.boolean(),
 });
@@ -199,6 +214,7 @@ type AdvanceAndReadRow = AdvanceRow & {
   id: string | bigint | null;
   txid: string | bigint | null;
   event: unknown;
+  source: unknown;
   waiting_behind_horizon: boolean;
 };
 
@@ -279,7 +295,8 @@ const ADVANCE_AND_READ_QUERY = DIALECT.sqlToQuery(sql`
     cur.last_seq AS current_seq,
     cur.horizon,
     moved.last_seq AS moved_seq,
-    batch.id, batch.txid, batch.event,
+    batch.id, batch.txid, batch.event::text AS event,
+    batch.event ->> 'source' AS source,
     CASE
       WHEN batch.id IS NOT NULL THEN false
       WHEN moved.last_seq IS NULL THEN false
@@ -336,7 +353,8 @@ function preparedFor(db: UtsDb): PreparedQueries {
 const DrizzleRelayEventRowSchema = z.object({
   id: DecimalBigint,
   txid: DecimalBigint,
-  event: AuditEventSchema,
+  event: EventJsonText,
+  source: AuditEventSource,
 });
 
 /** The relay's outbox port over the identity store. */
@@ -417,6 +435,7 @@ export function identityStoreOutbox(store: IdentityStore): AuditOutbox {
         if (to.txid >= BigInt(first.horizon)) throw invalidWatermark();
         return false;
       }
+      const watermarkSeq = DecimalBigint.parse(first.moved_seq);
       if (first.id === null) {
         return {
           status: 'empty',
@@ -426,8 +445,12 @@ export function identityStoreOutbox(store: IdentityStore): AuditOutbox {
       const events = rows.map(row => DrizzleRelayEventRowSchema.parse(row));
       return {
         status: 'rows',
-        watermarkSeq: BigInt(first.moved_seq),
-        rows: events,
+        watermarkSeq,
+        rows: events.map(row => ({
+          txid: row.txid,
+          id: row.id,
+          event: row.event,
+        })),
       };
     },
   };

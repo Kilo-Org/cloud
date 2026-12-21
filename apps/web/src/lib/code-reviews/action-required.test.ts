@@ -4,8 +4,10 @@ jest.mock('@kilocode/web-shared/lib/email', () => ({
   sendCodeReviewDisabledEmail: (...args: unknown[]) => mockSendCodeReviewDisabledEmail(...args),
 }));
 
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { Client, db } from '@kilocode/web-shared/lib/drizzle';
+import { computeDatabaseUrl } from '@kilocode/db';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { agentConfigLockKey } from '@/lib/agent-config/db/agent-configs';
 import {
   agent_configs,
   cloud_agent_code_reviews,
@@ -421,6 +423,66 @@ describe('disableCodeReviewForActionRequiredFailure', () => {
     state = getCodeReviewActionRequiredState(await getStoredConfig());
     expect(state?.emailSentAt).toBeTruthy();
     expect(mockSendCodeReviewDisabledEmail).toHaveBeenCalledTimes(2);
+  });
+
+  it('waits on the canonical agent-config advisory lock before auto-disabling', async () => {
+    const owner = { type: 'user' as const, id: testUser.id, userId: testUser.id };
+    const lockKey = agentConfigLockKey(owner, 'code_review', 'github');
+    const blocker = new Client({ connectionString: computeDatabaseUrl() });
+    const monitor = new Client({ connectionString: computeDatabaseUrl() });
+    let pending: Promise<void> | undefined;
+    try {
+      await blocker.connect();
+      await monitor.connect();
+      await blocker.query('BEGIN');
+      await blocker.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [lockKey]);
+
+      let settled = false;
+      pending = disableCodeReviewForActionRequiredFailure({
+        owner,
+        platform: 'github',
+        reviewId: 'review-locked',
+        reason: 'github_installation_required',
+        errorMessage:
+          'GitHub token or active app installation required for this repository (no_installation_found)',
+      }).then(() => {
+        settled = true;
+      });
+
+      const deadline = Date.now() + 5_000;
+      let waitingOnAdvisoryLock = false;
+      while (Date.now() < deadline && !settled) {
+        const { rows } = await monitor.query<{ blocked: number }>(
+          `SELECT count(*)::int AS blocked
+             FROM pg_locks
+            WHERE NOT granted
+              AND locktype = 'advisory'
+              AND classid::bigint = ((hashtextextended($1, 0) >> 32) & 4294967295)
+              AND objid::bigint = (hashtextextended($1, 0) & 4294967295)`,
+          [lockKey]
+        );
+        if ((rows[0]?.blocked ?? 0) > 0) {
+          waitingOnAdvisoryLock = true;
+          break;
+        }
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+
+      expect(settled).toBe(false);
+      expect(waitingOnAdvisoryLock).toBe(true);
+
+      await blocker.query('COMMIT');
+      await pending;
+
+      const config = await getStoredConfig();
+      expect(config?.is_enabled).toBe(false);
+      expect(getCodeReviewActionRequiredState(config)?.reason).toBe('github_installation_required');
+    } finally {
+      await blocker.query('ROLLBACK').catch(() => undefined);
+      await blocker.end().catch(() => undefined);
+      await monitor.end().catch(() => undefined);
+      if (pending) await pending.catch(() => undefined);
+    }
   });
 
   it('sends a new email when the action-required reason changes', async () => {

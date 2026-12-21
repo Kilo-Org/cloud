@@ -4,10 +4,7 @@ import type Stripe from 'stripe';
 
 import { getOrganizationKiloPassMetadata } from '@kilocode/web-shared/lib/kilo-pass-org/stripe-metadata';
 import { getKiloPassMetadataFromStripeMetadata } from '@kilocode/web-shared/lib/kilo-pass/stripe-handlers-metadata';
-import {
-  sendMissedServiceFeeAlert,
-  type MissedServiceFeeAlertInput,
-} from '@kilocode/web-shared/lib/service-fees/alerts';
+import type { MissedServiceFeeAlertInput } from '@kilocode/web-shared/lib/service-fees/alerts';
 import {
   markServiceFeeAssessmentCharged,
   markServiceFeeAssessmentMissed,
@@ -42,6 +39,13 @@ import {
   SERVICE_FEE_SUPPORTED_CURRENCY,
   type ServiceFeeFlow,
 } from '@kilocode/web-shared/lib/service-fees/types';
+import { failureCodeFromUnknown } from '@kilocode/web-shared/lib/service-fees/values';
+import {
+  alertSafely,
+  customerId,
+  loadSubscription,
+  unixToDate,
+} from '@/lib/service-fees/stripe-helpers';
 
 export type KiloPassInvoiceCreatedStripe = InvoiceLineItemListClient & {
   prices?: StripePriceTaxReader['prices'];
@@ -388,21 +392,6 @@ function taxPrincipalFromLines(
   return priceId ? { kind: 'price', priceId } : { kind: 'inline' };
 }
 
-async function loadSubscription(
-  invoice: Stripe.Invoice,
-  stripe: KiloPassInvoiceCreatedStripe
-): Promise<Stripe.Subscription | null> {
-  const reference = invoice.parent?.subscription_details?.subscription;
-  if (!reference) return null;
-  if (typeof reference !== 'string') return reference;
-  if (!stripe.subscriptions?.retrieve) return null;
-  try {
-    return await stripe.subscriptions.retrieve(reference);
-  } catch {
-    return null;
-  }
-}
-
 async function persistMissed(params: {
   store: ServiceFeeAssessmentStore;
   assessmentKey: string;
@@ -453,66 +442,11 @@ async function persistMissed(params: {
   }
 }
 
-async function alertSafely(params: {
-  assessmentKey: string;
-  flow: ServiceFeeFlow;
-  kiloUserId?: string | null;
-  organizationId?: string | null;
-  stripeInvoiceId?: string | null;
-  livemode?: boolean;
-  eligibleSubtotalMinor: number;
-  expectedFeeMinor: number;
-  failureCode: string;
-  deps: KiloPassInvoiceCreatedDependencies;
-  now: Date;
-}): Promise<void> {
-  const sendAlert = params.deps.sendAlert ?? sendMissedServiceFeeAlert;
-  try {
-    await sendAlert({
-      assessmentKey: params.assessmentKey,
-      flow: params.flow,
-      kiloUserId: params.kiloUserId,
-      organizationId: params.organizationId,
-      stripeInvoiceId: params.stripeInvoiceId,
-      livemode: params.livemode,
-      eligibleSubtotalMinor: params.eligibleSubtotalMinor,
-      expectedFeeMinor: params.expectedFeeMinor,
-      currency: SERVICE_FEE_SUPPORTED_CURRENCY,
-      failureCode: params.failureCode,
-      attemptedAt: params.now,
-    });
-  } catch {
-    // Slack/Sentry failure must not change invoice-created outcome.
-  }
-}
-
 function invoiceStripeIds(invoice: Stripe.Invoice): ServiceFeeStripeIds {
   return {
     stripeInvoiceId: invoice.id,
     stripeCustomerId: customerId(invoice.customer),
   };
-}
-
-function customerId(
-  customer: string | Stripe.Customer | Stripe.DeletedCustomer | null | undefined
-): string | null {
-  if (typeof customer === 'string' && customer.trim()) return customer;
-  if (customer && typeof customer === 'object' && 'id' in customer && customer.id) {
-    return customer.id;
-  }
-  return null;
-}
-
-function unixToDate(value: number | null | undefined): Date | null {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return null;
-  return new Date(value * 1000);
-}
-
-function failureCodeFromUnknown(error: unknown, fallback: string): string {
-  if (error instanceof Error && /^[a-z][a-z0-9_]{0,99}$/.test(error.message)) {
-    return error.message;
-  }
-  return fallback;
 }
 
 function skipped(): KiloPassInvoiceCreatedResult {

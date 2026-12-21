@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { PENDING_LINK_FAILURES } from '@kilocode/app-shared/auth';
 import {
   getPendingLinkBySecret,
   readPendingLinkSecret,
@@ -14,7 +15,7 @@ export const GET = withRestTiming('/api/auth/pending-link', async () => {
   const secret = await readPendingLinkSecret();
   const row = secret ? await getPendingLinkBySecret(secret) : null;
   if (!row) {
-    return NextResponse.json({ error: 'EXPIRED' }, { status: 404, headers });
+    return NextResponse.json({ error: PENDING_LINK_FAILURES.expired }, { status: 404, headers });
   }
   // Only the target account's own session proves ownership. Anyone else (no
   // session, a different user, or a session check that could not complete)

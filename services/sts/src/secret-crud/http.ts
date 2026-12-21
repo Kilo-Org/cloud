@@ -14,6 +14,7 @@ import {
 import { plainRpcResult } from '@kilocode/uts-contracts';
 import { createLocalJWKSet, jwtVerify } from 'jose';
 import type { WaitUntil } from '../broker';
+import { SECRET_CRUD_LEDGER_DEADLINE_MS } from '../constants';
 import { mintDoCapability } from '../dos/capability-auth';
 import {
   bundleObjectName,
@@ -26,6 +27,7 @@ import type { Env, StsConfig } from '../env';
 import { InfisicalClient } from '../infisical/client';
 import { signManagerAssertion } from '../infisical/sign-manager-assertion';
 import type { PolicyIndex } from '../policy/load';
+import { callWithDeadline } from '../rpc';
 import type { TokenJwk } from '../tokens/key-ring';
 import type { BodyReadResult } from '../types';
 import { secretCrudAttemptedAction, secretCrudTargetEnvironment, serveSecretCrud } from './serve';
@@ -163,29 +165,38 @@ export async function handleSecretCrudRequest(params: {
   // Both credentials verified above: only now is the body read. An oversized, stalled or
   // unparsable body is an authenticated refusal, audited with the staff subject and path
   // alone — the unparsed body itself never enters the record.
-  const auditInvalidRequest = async () =>
-    await getSecretCrudStub(env, config).recordAudit(
-      {
-        action: 'denied',
-        actorSub: staffResult.staff.sub,
-        outcome: 'denied',
-        attemptedAction: secretCrudAttemptedAction(pathname),
-        targetEnvironment: secretCrudTargetEnvironment(pathname),
-        refusalReason: 'invalid_request',
-      },
-      true,
-      await mintDoCapability(env, 'SecretCrudDO', 'recordAudit', secretCrudObjectName(config))
+  const auditInvalidRequest = async (): Promise<boolean> => {
+    const outcome = await callWithDeadline(
+      async () =>
+        await getSecretCrudStub(env, config).recordAudit(
+          {
+            action: 'denied',
+            actorSub: staffResult.staff.sub,
+            outcome: 'denied',
+            attemptedAction: secretCrudAttemptedAction(pathname),
+            targetEnvironment: secretCrudTargetEnvironment(pathname),
+            refusalReason: 'invalid_request',
+          },
+          true,
+          await mintDoCapability(env, 'SecretCrudDO', 'recordAudit', secretCrudObjectName(config))
+        ),
+      SECRET_CRUD_LEDGER_DEADLINE_MS
     );
+    if (outcome.status !== 'answered') return false;
+    const value = outcome.value;
+    return !(typeof value === 'object' && value !== null && 'reason' in value);
+  };
+  const unavailableAudit = () => json({ status: 'unavailable', retryAfterSeconds: 30 });
   const read = await params.readBody();
   if (read.status !== 'ok') {
-    await auditInvalidRequest();
+    if (!(await auditInvalidRequest())) return unavailableAudit();
     return json({ status: 'invalid_request' }, read.status === 'timed_out' ? 408 : 413);
   }
   let body: unknown;
   try {
     body = JSON.parse(read.text);
   } catch {
-    await auditInvalidRequest();
+    if (!(await auditInvalidRequest())) return unavailableAudit();
     return json({ status: 'invalid_request' });
   }
 

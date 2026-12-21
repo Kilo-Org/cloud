@@ -1,4 +1,7 @@
-import type { GithubAppPermissionLevel } from '@kilocode/sts-contracts';
+import {
+  isOrganizationOnlyGithubAppPermissions,
+  type GithubAppPermissionLevel,
+} from '@kilocode/sts-contracts';
 import type { GithubAppTokenGrant } from '../policy/schema';
 
 /** Omitted request fields take the grant's full list; nothing is widened. */
@@ -38,7 +41,16 @@ export function narrowGithubAppTokenGrant(
       return null;
     permissions[name] = level;
   }
-  if (repositories.length === 0 || Object.keys(permissions).length === 0) return null;
+  if (Object.keys(permissions).length === 0) return null;
+  // During alarm revocation revalidation (`allowImplicitMetadataRead === true`), an org-only
+  // token minted with zero repository permissions records `repositories: []` and stays covered
+  // as long as the installation still grants those org-only permissions.
+  const allowEmptyOrgOnlyRepositories =
+    allowImplicitMetadataRead &&
+    request.repositories !== undefined &&
+    request.repositories.length === 0 &&
+    isOrganizationOnlyGithubAppPermissions(permissions);
+  if (repositories.length === 0 && !allowEmptyOrgOnlyRepositories) return null;
   return { repositories, permissions };
 }
 

@@ -9,6 +9,7 @@ import {
   user_auth_provider,
 } from '@kilocode/db/schema';
 import { getDeliveredEmailAddress, normalizeEmail } from '@kilocode/web-shared/lib/email-address';
+import { isGmailEmailDomain } from '@kilocode/uts-contracts';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
@@ -145,8 +146,9 @@ export async function resetAccountToMagicLink(
     // normalized domain but preserve alias tokens owned by a different account.
     const normalizedAccountEmail = normalizeEmail(user.email);
     const accountDomain = normalizedAccountEmail.slice(normalizedAccountEmail.lastIndexOf('@') + 1);
-    const candidateDomains =
-      accountDomain === 'gmail.com' ? ['gmail.com', 'googlemail.com'] : [accountDomain];
+    const candidateDomains = isGmailEmailDomain(accountDomain)
+      ? ['gmail.com', 'googlemail.com']
+      : [accountDomain];
     const candidates = await tx
       .select({ token_hash: magic_link_tokens.token_hash, email: magic_link_tokens.email })
       .from(magic_link_tokens)

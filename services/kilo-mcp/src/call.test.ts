@@ -880,6 +880,100 @@ describe('callCatalogEndpoint', () => {
     expect((error as Error).message).not.toContain('tok_123');
   });
 
+  it('logs structured diagnostics and preserves the fetch error cause for query failures', async () => {
+    const logged: string[] = [];
+    const spy = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+      logged.push(args.map(String).join(' '));
+    });
+    try {
+      const thrown = new TypeError('fetch failed: https://tok_123@secret.invalid');
+      Object.assign(thrown, {
+        cause: Object.assign(new Error('connect tok_123'), { code: 'ECONNREFUSED' }),
+      });
+      const fetchImpl = vi.fn(async () => {
+        throw thrown;
+      });
+      const controller = new AbortController();
+      controller.abort();
+      const trace = {
+        traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
+        traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+      };
+      const error = await callCatalogEndpoint({
+        catalog: testCatalog,
+        path: 'organizations.list',
+        input: undefined,
+        auth,
+        webBaseUrl: WEB_BASE_URL,
+        fetchImpl,
+        signal: controller.signal,
+        trace,
+      }).catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(JsonRpcFailure);
+      expect((error as JsonRpcFailure).data).toMatchObject({
+        path: 'organizations.list',
+        retryable: true,
+      });
+      expect((error as Error).message).toContain('Retry the call');
+      expect((error as Error).cause).toBe(thrown);
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(logged[0]!)).toEqual({
+        event: 'kilo_mcp.upstream_fetch.failed',
+        path: 'organizations.list',
+        kind: 'query',
+        method: 'GET',
+        aborted: true,
+        errorName: 'TypeError',
+        errorCode: 'ECONNREFUSED',
+        traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+      });
+      expect(logged[0]).not.toContain('tok_123');
+      expect(logged[0]).not.toContain('secret.invalid');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('logs bounded diagnostics and preserves non-Error causes for mutation failures', async () => {
+    const logged: string[] = [];
+    const spy = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+      logged.push(args.map(String).join(' '));
+    });
+    try {
+      const thrown = { code: 'TOK_123 secret', message: 'https://tok_123@secret.invalid' };
+      const fetchImpl = vi.fn(async () => {
+        throw thrown;
+      });
+      const error = await callCatalogEndpoint({
+        catalog: testCatalog,
+        path: 'organizations.create',
+        input: { name: 'acme' },
+        auth,
+        webBaseUrl: WEB_BASE_URL,
+        fetchImpl,
+      }).catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(JsonRpcFailure);
+      expect((error as JsonRpcFailure).data).toMatchObject({ ambiguous: true });
+      expect((error as JsonRpcFailure).data?.['retryable']).toBeUndefined();
+      expect((error as Error).cause).toBe(thrown);
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(logged[0]!)).toEqual({
+        event: 'kilo_mcp.upstream_fetch.failed',
+        path: 'organizations.create',
+        kind: 'mutation',
+        method: 'POST',
+        aborted: false,
+        errorName: 'NonError',
+      });
+      expect(logged[0]).not.toContain('tok_123');
+      expect(logged[0]).not.toContain('secret.invalid');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('rejects a 200 response without a tRPC result body', async () => {
     const fetchImpl = vi.fn(async () => upstreamResponse({ nonsense: true }));
     await expect(

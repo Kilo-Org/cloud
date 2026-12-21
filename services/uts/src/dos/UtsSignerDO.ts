@@ -9,6 +9,7 @@ import { z } from 'zod';
 import { readConfig, type Env, type UtsConfig } from '../env';
 import {
   SignableClaimsSchema,
+  SignableIdTokenBaseClaimsSchema,
   SignableIdTokenClaimsSchema,
   SignableLogoutTokenClaimsSchema,
   UTS_ID_TOKEN_TYPE,
@@ -17,6 +18,7 @@ import {
   UTS_MAX_TOKEN_LIFETIME_SECONDS,
   UTS_TOKEN_ALG,
   UTS_TOKEN_TYPE,
+  accessTokenAtHash,
   type SignableClaims,
 } from '../keys/claims';
 import { generateSigningKey, importSigningKey } from '../keys/ed25519';
@@ -86,6 +88,13 @@ export type SignResult =
 export type SignManyResult =
   | { status: 'signed'; kid: string; tokens: string[] }
   | { status: 'refused'; reason: SignRefusal | 'invalid_batch' | 'invalid_continuation' }
+  | SigningUnavailable
+  | Misconfigured;
+
+/** `signManyWithIdToken`: the minted access tokens and the ID token signed under one `kid`. */
+export type SignManyWithIdTokenResult =
+  | { status: 'signed'; kid: string; tokens: string[]; idToken: string }
+  | { status: 'refused'; reason: SignRefusal | 'invalid_batch' }
   | SigningUnavailable
   | Misconfigured;
 
@@ -182,9 +191,9 @@ async function signWith(loaded: Loaded, claims: SignableClaims): Promise<string>
 /**
  * One of the 16 UTS token signers (design 5.7). It generates its own Ed25519 keys and keeps them
  * in its own storage. Workers RPC exposes every public method of the class, so the only public
- * members are `publicKeys`, `sign`, `signMany`, `signCommittedBatch`, `signIdToken`,
- * `signLogoutToken`, `removeKid` and the platform's `alarm`; the signing key is never sent over
- * RPC.
+ * members are `publicKeys`, `sign`, `signMany`, `signManyWithIdToken`, `signCommittedBatch`,
+ * `signIdToken`, `signLogoutToken`, `removeKid` and the platform's `alarm`; the signing key is
+ * never sent over RPC.
  * An alarm rotates the signing key every 30 days, creates the next key at each rotation, and drops
  * a retired key once its window ends.
  */
@@ -279,13 +288,50 @@ export class UtsSignerDO extends DurableObject<Env> {
   async signMany(claims: unknown, auth?: string): Promise<SignManyResult> {
     const denied = await this.#authorize('signMany', auth);
     if (denied !== null) return denied;
-    const admitted = this.#admitBatch(claims);
+    const admitted = this.#admitBatch(claims, Math.floor(Date.now() / 1000));
     if (!Array.isArray(admitted)) return admitted;
     const phase = await this.#current();
     if (phase.status === 'refused') return { status: 'misconfigured', reason: phase.reason };
     const tokens = await Promise.all(admitted.map(item => signWith(phase, item)));
     const kid = phase.state.current.kid;
     return await this.#withPublishedKey(kid, () => ({ status: 'signed', kid, tokens }) as const);
+  }
+
+  /**
+   * Signs the access-token batch and one OIDC ID token in a single call, with the same key and
+   * `kid`. Both claim sets pass their checks before any signature is made; the ID-token base
+   * claims must not carry `at_hash`, which is computed here from the first signed access token.
+   */
+  async signManyWithIdToken(
+    claims: unknown,
+    idTokenBaseClaims: unknown,
+    auth?: string
+  ): Promise<SignManyWithIdTokenResult> {
+    const denied = await this.#authorize('signManyWithIdToken', auth);
+    if (denied !== null) return denied;
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const admitted = this.#admitBatch(claims, nowSeconds);
+    if (!Array.isArray(admitted)) return admitted;
+    const idAdmission = this.#admitToken(idTokenBaseClaims, nowSeconds, {
+      schema: SignableIdTokenBaseClaimsSchema,
+      maxLifetimeSeconds: UTS_MAX_ID_TOKEN_LIFETIME_SECONDS,
+    });
+    if (idAdmission.status === 'refused') return idAdmission;
+    const phase = await this.#current();
+    if (phase.status === 'refused') return { status: 'misconfigured', reason: phase.reason };
+    const kid = phase.state.current.kid;
+    const tokens = await Promise.all(admitted.map(item => signWith(phase, item)));
+    const idClaims = SignableIdTokenClaimsSchema.parse({
+      ...idAdmission.claims,
+      at_hash: await accessTokenAtHash(tokens[0] ?? ''),
+    });
+    const idToken = await new SignJWT(idClaims)
+      .setProtectedHeader({ alg: UTS_TOKEN_ALG, typ: ID_TOKEN.typ, kid })
+      .sign(phase.signingKey);
+    return await this.#withPublishedKey(
+      kid,
+      () => ({ status: 'signed', kid, tokens, idToken }) as const
+    );
   }
 
   /**
@@ -334,7 +380,7 @@ export class UtsSignerDO extends DurableObject<Env> {
   ): Promise<SignManyResult> {
     const denied = await this.#authorize('signCommittedBatch', auth);
     if (denied !== null) return denied;
-    const admitted = this.#admitBatch(claims);
+    const admitted = this.#admitBatch(claims, Math.floor(Date.now() / 1000));
     if (!Array.isArray(admitted)) return admitted;
     const issuance = z.uuid().safeParse(admitted[0]?.jti);
     if (
@@ -349,10 +395,12 @@ export class UtsSignerDO extends DurableObject<Env> {
     return await this.#continueIssuance(issuance.data, admitted, continuation);
   }
 
-  #admitBatch(claims: unknown): SignableClaims[] | Extract<SignManyResult, { status: 'refused' }> {
+  #admitBatch(
+    claims: unknown,
+    nowSeconds: number
+  ): SignableClaims[] | { status: 'refused'; reason: SignRefusal | 'invalid_batch' } {
     const batch = ClaimBatchSchema.safeParse(claims);
     if (!batch.success) return { status: 'refused', reason: 'invalid_batch' };
-    const nowSeconds = Math.floor(Date.now() / 1000);
     const admitted: SignableClaims[] = [];
     for (const item of batch.data) {
       const admission = this.#admit(item, nowSeconds);

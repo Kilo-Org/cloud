@@ -234,6 +234,39 @@ describe('do rpc auth: signer', () => {
       reason: 'unauthorized',
     });
   });
+
+  it('gates signManyWithIdToken with its own method token', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const idBase = {
+      iss: config.endpoints.issuer,
+      sub: 'user-test',
+      aud: 'https://client.example.com/oauth/client.json',
+      iat: now,
+      exp: now + 300,
+      auth_time: now - 30,
+      amr: ['pwd'],
+      nonce: 'n-0S6_WzA2Mj',
+      email: 'user@example.com',
+      email_verified: true,
+    };
+    await expect(
+      signer().signManyWithIdToken([claims()], idBase, token(PRIMARY, signerTarget('signMany')))
+    ).resolves.toEqual({ status: 'refused', reason: 'unauthorized' });
+    await expect(
+      signer().signManyWithIdToken(
+        [claims()],
+        idBase,
+        token(WRONG, signerTarget('signManyWithIdToken'))
+      )
+    ).resolves.toEqual({ status: 'refused', reason: 'unauthorized' });
+    await expect(
+      signer().signManyWithIdToken(
+        [claims()],
+        idBase,
+        token(PRIMARY, signerTarget('signManyWithIdToken'))
+      )
+    ).resolves.toMatchObject({ status: 'signed' });
+  });
 });
 
 describe('do rpc auth: feed', () => {

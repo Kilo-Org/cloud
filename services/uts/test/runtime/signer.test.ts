@@ -1,5 +1,6 @@
 import { runInDurableObject } from 'cloudflare:test';
 import { signerOfTokenKid, UtsPublicJwkSchema } from '@kilocode/uts-contracts';
+import { Buffer } from 'node:buffer';
 import { createLocalJWKSet, decodeProtectedHeader, jwtVerify } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SIGNING_CONTINUATION_MS } from '../../src/dos/signing-continuations';
@@ -75,6 +76,13 @@ function idClaims(overrides: Record<string, unknown> = {}): Record<string, unkno
     email_verified: true,
     ...overrides,
   };
+}
+
+/** The ID-token claim set before `at_hash`, as `signManyWithIdToken` takes it. */
+function idBaseClaims(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  const base = idClaims();
+  delete base.at_hash;
+  return { ...base, ...overrides };
 }
 
 async function verify(token: string) {
@@ -424,6 +432,78 @@ describe('ID tokens', () => {
   it('refuses a caller whose RPC auth names another method', async () => {
     expect(
       await signer().signIdToken(idClaims(), fixtureRpcAuth('signer', 'signMany', SIGNER))
+    ).toEqual({ status: 'refused', reason: 'unauthorized' });
+  });
+
+  it('signs access tokens and the ID token in one call, hashing the first access token', async () => {
+    const result = await signer().signManyWithIdToken(
+      [claims(), claims({ scope: 'gateway:chat.write' })],
+      idBaseClaims(),
+      fixtureRpcAuth('signer', 'signManyWithIdToken', SIGNER)
+    );
+    if (result.status !== 'signed') throw new Error(`not signed: ${result.status}`);
+    const { current } = await storedState();
+    expect(result.kid).toBe(current.kid);
+    expect(result.tokens).toHaveLength(2);
+    for (const [index, token] of result.tokens.entries()) {
+      expect(decodeProtectedHeader(token)).toMatchObject({ kid: current.kid, typ: 'at+jwt' });
+      expect((await verify(token)).payload.scope).toBe(
+        index === 0 ? 'gateway:models.read' : 'gateway:chat.write'
+      );
+    }
+    expect(decodeProtectedHeader(result.idToken)).toEqual({
+      alg: 'EdDSA',
+      typ: 'JWT',
+      kid: current.kid,
+    });
+    const { payload } = await jwtVerify(result.idToken, createLocalJWKSet(await keySet()), {
+      issuer: config.endpoints.issuer,
+      audience: CLIENT_ID,
+      typ: 'JWT',
+      algorithms: ['EdDSA'],
+    });
+    const digest = new Uint8Array(
+      await crypto.subtle.digest('SHA-512', new TextEncoder().encode(result.tokens[0] ?? ''))
+    );
+    expect(payload.at_hash).toBe(Buffer.from(digest.subarray(0, 32)).toString('base64url'));
+    expect(payload).toMatchObject({
+      iss: config.endpoints.issuer,
+      sub: 'user-test',
+      aud: CLIENT_ID,
+      amr: ['pwd'],
+      nonce: 'n-0S6_WzA2Mj',
+    });
+  });
+
+  it('refuses signManyWithIdToken before signing on bad claims or a pre-supplied at_hash', async () => {
+    const auth = fixtureRpcAuth('signer', 'signManyWithIdToken', SIGNER);
+    expect(
+      await signer().signManyWithIdToken(
+        [claims()],
+        idBaseClaims({ at_hash: 'p2LHG4H-8pYDc0hyVOo3iIHvZJUqe9tbj3jESOuXbkY' }),
+        auth
+      )
+    ).toEqual({ status: 'refused', reason: 'invalid_claims' });
+    expect(
+      await signer().signManyWithIdToken([claims()], idBaseClaims({ extra: 'claim' }), auth)
+    ).toEqual({ status: 'refused', reason: 'invalid_claims' });
+    expect(
+      await signer().signManyWithIdToken(
+        [claims({ iss: 'https://uts.kiloapps.io' })],
+        idBaseClaims(),
+        auth
+      )
+    ).toEqual({ status: 'refused', reason: 'issuer_mismatch' });
+    expect(await signer().signManyWithIdToken([], idBaseClaims(), auth)).toEqual({
+      status: 'refused',
+      reason: 'invalid_batch',
+    });
+    expect(
+      await signer().signManyWithIdToken(
+        [claims()],
+        idBaseClaims(),
+        fixtureRpcAuth('signer', 'signMany', SIGNER)
+      )
     ).toEqual({ status: 'refused', reason: 'unauthorized' });
   });
 });

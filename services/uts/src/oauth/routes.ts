@@ -116,8 +116,10 @@ import {
 import {
   type IdTokenSignerAccess,
   type SignerAccess,
+  type SignerWithIdTokenAccess,
   idTokenSignerAccess,
   signerAccess,
+  signerWithIdTokenAccess,
 } from '../token/mint';
 import {
   securityPrincipalResolver,
@@ -176,6 +178,8 @@ export type OAuthDeps = {
   /** The denied rows of refused grants (`src/oauth/refusals.ts`). */
   refusals: TokenRefusals;
   sign: SignerAccess;
+  /** Signs access tokens and the OIDC ID Token in one signer RPC. */
+  signWithIdToken?: SignerWithIdTokenAccess;
   /**
    * Signs an OIDC ID Token with the grant's signer object. Absent only in a test that wires no
    * signer for it: an OIDC code exchange then fails closed.
@@ -436,6 +440,7 @@ export function oauthService(
         now: Date.now,
       },
       sign: signer,
+      signWithIdToken: signerWithIdTokenAccess(env, config, ctx),
       signIdToken: idTokenSignerAccess(env, config, ctx),
       signerKeys: shardAccessTokenKeys(env, config),
       scopes,
@@ -733,12 +738,17 @@ async function handleOtherOAuthRequest(
   switch (pathname) {
     case UTS_SIGNED_IN_PATH:
       return await handleSignedInPage(request, signIn);
-    case UTS_AUTHORIZE_PATH:
-      return await handleAuthorize(request, {
-        ...deps,
-        ...secret,
-        ...(sealKey === undefined ? {} : { sealKey }),
-      });
+    case UTS_AUTHORIZE_PATH: {
+      const authorize = () =>
+        handleAuthorize(request, {
+          ...deps,
+          ...secret,
+          ...(sealKey === undefined ? {} : { sealKey }),
+        });
+      return deps.withStoreScope === undefined
+        ? await authorize()
+        : await deps.withStoreScope(authorize);
+    }
     case UTS_PAR_PATH:
       // Served only where pushed requests can be sealed, as the metadata lists it.
       if (sealKey === undefined) return null;

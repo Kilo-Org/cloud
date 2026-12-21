@@ -8,6 +8,7 @@ import {
   UtsProcedureTargetSchema,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
+import { base64url } from '../token/credentials';
 
 /** Design 5.7 header: `alg: EdDSA`, `typ: at+jwt`, and the signing key's `kid`. */
 export const UTS_TOKEN_ALG = 'EdDSA';
@@ -100,38 +101,61 @@ const ClientAudienceSchema = z
     'aud must be a client URL, not a service name'
   );
 
+/** The ID-token claim fields shared by the base and full claim schemas. */
+const IdTokenBaseClaims = {
+  iss: z.url(),
+  sub: z.string().min(1).max(255),
+  aud: ClientAudienceSchema,
+  iat: IdTokenNumericDateSchema,
+  exp: IdTokenNumericDateSchema,
+  auth_time: IdTokenNumericDateSchema,
+  // Keep DO RPC admission tolerant of legacy UTS method names during deploy/rollback skew;
+  // `idTokenClaims` in `src/token/mint.ts` enforces IANA RFC 8176 values via `rfc8176AmrOf`.
+  amr: z.array(z.string().min(1)).min(1).max(8).optional(),
+  acr: UtsAcrSchema.optional(),
+  // Matches the `authorization_codes_nonce_check` the nonce was stored under.
+  nonce: z
+    .string()
+    .min(1)
+    .max(512)
+    .refine(nonce => !/\p{Cc}/u.test(nonce), 'nonce must not contain control characters')
+    .optional(),
+  email: z.string().min(1).optional(),
+  email_verified: z.boolean().optional(),
+} as const;
+
 /**
- * The claims of a UTS ID token, exactly (OIDC Core 2 and 3.1.3.6): `iss sub aud iat exp auth_time
- * amr acr nonce at_hash email email_verified`. `acr` is the sign-in's level, optional so a token
- * minted before UTS emitted it still verifies. `aud` is the client's URL `client_id`, never a UTS
- * service name, so no access-token verifier accepts an ID token and no ID-token claim set passes
- * `SignableClaimsSchema`. `at_hash` is the base64url left half of the access token's SHA-512 digest
- * (the Ed25519 hash, OpenID Connect Token Hash Algorithm Implementer's Guide, table 1): 32 bytes.
+ * The ID-token claim set before `at_hash`: everything the signer validates before signing the
+ * access tokens, so a single signer RPC can compute `at_hash` from the first signed access token.
+ */
+export const SignableIdTokenBaseClaimsSchema = z
+  .strictObject(IdTokenBaseClaims)
+  .refine(
+    claims =>
+      claims.exp > claims.iat && claims.exp - claims.iat <= UTS_MAX_ID_TOKEN_LIFETIME_SECONDS,
+    'id_token lifetime must be 1..600s'
+  )
+  .refine(
+    claims => (claims.email === undefined) === (claims.email_verified === undefined),
+    'email and email_verified come together'
+  );
+export type SignableIdTokenBaseClaims = z.infer<typeof SignableIdTokenBaseClaimsSchema>;
+
+/**
+ * The claims of a UTS ID token, exactly (OIDC Core 2 and token endpoint requirements): `iss sub
+ * aud iat exp auth_time amr acr nonce at_hash email email_verified`. `acr` is the sign-in's
+ * level, optional so a token minted before UTS emitted it still verifies. `aud` is the client's
+ * URL `client_id`, never a UTS service name, so no access-token verifier accepts an ID token and
+ * no ID-token claim set passes `SignableClaimsSchema`. `at_hash` is the base64url left half of
+ * the access token's SHA-512 digest (the Ed25519 hash, OpenID Connect Token Hash Algorithm
+ * Implementer's Guide, table 1): 32 bytes.
  * `email` and `email_verified` come only with the `email` scope, and always together. `amr` holds
  * only IANA-registered RFC 8176 values and is absent when no registered value applies.
  */
 export const SignableIdTokenClaimsSchema = z
   .strictObject({
-    iss: z.url(),
-    sub: z.string().min(1).max(255),
-    aud: ClientAudienceSchema,
-    iat: IdTokenNumericDateSchema,
-    exp: IdTokenNumericDateSchema,
-    auth_time: IdTokenNumericDateSchema,
-    // Keep DO RPC admission tolerant of legacy UTS method names during deploy/rollback skew;
-    // `idTokenClaims` in `src/token/mint.ts` enforces IANA RFC 8176 values via `rfc8176AmrOf`.
-    amr: z.array(z.string().min(1)).min(1).max(8).optional(),
-    acr: UtsAcrSchema.optional(),
-    // Matches the `authorization_codes_nonce_check` the nonce was stored under.
-    nonce: z
-      .string()
-      .min(1)
-      .max(512)
-      .refine(nonce => !/\p{Cc}/u.test(nonce), 'nonce must not contain control characters')
-      .optional(),
+    ...IdTokenBaseClaims,
     at_hash: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
-    email: z.string().min(1).optional(),
-    email_verified: z.boolean().optional(),
   })
   .refine(
     claims =>
@@ -143,6 +167,17 @@ export const SignableIdTokenClaimsSchema = z
     'email and email_verified come together'
   );
 export type SignableIdTokenClaims = z.infer<typeof SignableIdTokenClaimsSchema>;
+
+/**
+ * The `at_hash` of a signed access token (OpenID Connect Token Hash Algorithms, table 1): for
+ * EdDSA over Ed25519, the base64url left half of the SHA-512 digest of its ASCII octets.
+ */
+export async function accessTokenAtHash(accessToken: string): Promise<string> {
+  const digest = new Uint8Array(
+    await crypto.subtle.digest('SHA-512', new TextEncoder().encode(accessToken))
+  );
+  return base64url(digest.subarray(0, 32));
+}
 
 /**
  * The claims of a UTS Logout Token, exactly (OIDC Back-Channel Logout 1.0 section 2.4): `iss sub

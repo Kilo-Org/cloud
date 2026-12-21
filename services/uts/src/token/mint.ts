@@ -20,20 +20,22 @@ import {
   signerRpcIdentity,
 } from '../dos/rpc-auth';
 import { getSignerStub } from '../dos/stubs';
-import type { SignManyResult, SignResult } from '../dos/UtsSignerDO';
+import type { SignManyResult, SignManyWithIdTokenResult, SignResult } from '../dos/UtsSignerDO';
 import type { Env, UtsConfig } from '../env';
 import type { Minted } from '../grants/store';
 import { rfc8176AmrOf } from '../keys/amr';
 import {
+  type SignableIdTokenBaseClaims,
   type SignableIdTokenClaims,
   type SignableLogoutTokenClaims,
   SignableIdTokenClaimsSchema,
+  SignableIdTokenBaseClaimsSchema,
   SignableLogoutTokenClaimsSchema,
   UTS_MAX_ID_TOKEN_LIFETIME_SECONDS,
   UTS_MAX_LOGOUT_TOKEN_LIFETIME_SECONDS,
+  accessTokenAtHash,
 } from '../keys/claims';
 import { signerForGrant } from '../keys/signer-choice';
-import { base64url } from './credentials';
 
 /**
  * Access tokens for one mint statement: one token per scope, each with one audience and one
@@ -160,11 +162,11 @@ export function signerAccess(
 }
 
 /**
- * The ID Token claims of an authorization code exchange that chose an OIDC scope (OIDC Core 2 and
- * 3.1.3.6): `aud` is the client, and `at_hash` binds `accessToken`, the response's first token. For
- * EdDSA over Ed25519 that hash is the base64url left half of the SHA-512 digest of its ASCII
- * octets (OpenID Connect Token Hash Algorithms, table 1). `amr` carries the sign-in's RFC 8176
- * values, never the UTS method names access tokens carry.
+ * The ID Token claims of an OIDC authorization code exchange: `aud` is the client, and `at_hash`
+ * binds `accessToken`, the response's first token. For EdDSA over Ed25519 that hash is the
+ * base64url left half of the SHA-512 digest of its ASCII octets (OpenID Connect Token Hash
+ * Algorithms, table 1). `amr` carries the sign-in's RFC 8176 values, never the UTS method names
+ * access tokens carry.
  */
 export async function idTokenClaims(
   config: UtsConfig,
@@ -173,12 +175,26 @@ export async function idTokenClaims(
   accessToken: string,
   nowSeconds: number
 ): Promise<SignableIdTokenClaims> {
-  const digest = new Uint8Array(
-    await crypto.subtle.digest('SHA-512', new TextEncoder().encode(accessToken))
-  );
+  return SignableIdTokenClaimsSchema.parse({
+    ...idTokenBaseClaims(config, clientId, minted, nowSeconds),
+    at_hash: await accessTokenAtHash(accessToken),
+  });
+}
+
+/**
+ * The ID Token base claims of an OIDC authorization code exchange, before `at_hash`: `aud` is the
+ * client, and `amr` carries the sign-in's RFC 8176 values, never the UTS method names access
+ * tokens carry.
+ */
+export function idTokenBaseClaims(
+  config: UtsConfig,
+  clientId: string,
+  minted: Minted,
+  nowSeconds: number
+): SignableIdTokenBaseClaims {
   const oidc = minted.oidc;
   const amr = rfc8176AmrOf(minted.amr);
-  return SignableIdTokenClaimsSchema.parse({
+  return SignableIdTokenBaseClaimsSchema.parse({
     iss: config.endpoints.issuer,
     sub: minted.subjectId,
     aud: clientId,
@@ -188,7 +204,6 @@ export async function idTokenClaims(
     ...(amr.length === 0 ? {} : { amr }),
     acr: acrOfAmr(minted.amr),
     ...(oidc?.nonce == null ? {} : { nonce: oidc.nonce }),
-    at_hash: base64url(digest.subarray(0, 32)),
     ...(oidc?.email == null
       ? {}
       : { email: oidc.email.address, email_verified: oidc.email.verified }),
@@ -229,6 +244,63 @@ export type IdTokenSignerAccess = (
   grantId: string,
   claims: SignableIdTokenClaims
 ) => Promise<IdTokenSignOutcome>;
+
+export type SignWithIdTokenOutcome =
+  | { status: 'signed'; tokens: string[]; idToken: string }
+  | { status: 'unavailable' }
+  | { status: 'misconfigured'; reason?: string };
+
+export type SignerWithIdTokenAccess = (
+  grantId: string,
+  claims: readonly UtsAccessTokenClaims[],
+  idTokenBase: SignableIdTokenBaseClaims
+) => Promise<SignWithIdTokenOutcome>;
+
+/**
+ * Signs the access tokens and the ID Token in one signer RPC, computing `at_hash` from the first
+ * signed access token inside the signer object under the same key and `kid`.
+ */
+export function signerWithIdTokenAccess(
+  env: Env,
+  config: UtsConfig,
+  ctx?: SecretsExecutionContext
+): SignerWithIdTokenAccess {
+  return async (grantId, claims, idTokenBase) => {
+    const signer = signerForGrant(grantId);
+    let result: SignManyWithIdTokenResult;
+    try {
+      const deadlineAt = Date.now() + SIGNER_SIGN_DEADLINE_MS;
+      const auth = doRpcAuthParam(
+        await mintDoRpcAuth(env, config, ctx, {
+          class: UTS_SIGNER_DO_CLASS,
+          method: 'signManyWithIdToken',
+          object: signerRpcIdentity(config, signer),
+        })
+      );
+      if (auth === 'unavailable') return { status: 'unavailable' };
+      result = await withCallScope({ deadlineAt }, () =>
+        plainRpcResult(
+          getSignerStub(env, config, signer, {
+            retry: stubRetryForDeadline(deadlineAt),
+          }).signManyWithIdToken(claims, idTokenBase, auth)
+        )
+      );
+    } catch (error) {
+      console.error(
+        JSON.stringify({ event: 'uts.mint.sign_failed', signer, error: String(error) })
+      );
+      return { status: 'unavailable' };
+    }
+    if (result.status === 'signed') {
+      return { status: 'signed', tokens: result.tokens, idToken: result.idToken };
+    }
+    if (result.status === 'unavailable') return result;
+    console.error(
+      JSON.stringify({ event: 'uts.mint.sign_refused', signer, reason: result.reason })
+    );
+    return { status: 'misconfigured', reason: result.reason };
+  };
+}
 
 /** Signs one Logout Token with the signer object its `sid` picks. */
 export type LogoutTokenSignerAccess = (

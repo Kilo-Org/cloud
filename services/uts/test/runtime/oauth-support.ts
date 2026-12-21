@@ -13,7 +13,7 @@ import type { FeedEntry } from '../../src/revocation/entries';
 import type { FeedPublish, PublishOutcome } from '../../src/revocation/publish';
 import type { ScopeRegistry } from '../../src/scopes/policy';
 import { shardAccessTokenKeys } from '../../src/signer-keys';
-import { idTokenSignerAccess, signerAccess } from '../../src/token/mint';
+import { idTokenSignerAccess, signerAccess, signerWithIdTokenAccess } from '../../src/token/mint';
 import { unavailableAuthorityPorts } from '../db/sso-stub';
 import { config, env, noSignInMethods } from './test-env';
 
@@ -240,6 +240,7 @@ export function oauthDeps(
       now: Date.now,
     },
     sign: signerAccess(env, config),
+    signWithIdToken: signerWithIdTokenAccess(env, config),
     signIdToken: idTokenSignerAccess(env, config),
     signerKeys: shardAccessTokenKeys(env, config),
     scopes: testScopes,

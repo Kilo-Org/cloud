@@ -83,7 +83,7 @@ export async function createPreview(
     credential: auth.previewCredential,
     nonce: crypto.randomUUID(),
   })
-    .setProtectedHeader({ alg: 'HS256', typ: 'JWT' })
+    .setProtectedHeader({ alg: 'HS384', typ: 'JWT' })
     .setIssuedAt(issuedAt)
     .setExpirationTime(expiresAt)
     .setAudience(UTS_PREVIEW_TICKET_AUDIENCE)

@@ -137,7 +137,7 @@ export async function issueRuntimeCredentialProxyHandle(
       exp,
     },
     secret,
-    { algorithm: 'HS256' }
+    { algorithm: 'HS384' }
   );
 }
 

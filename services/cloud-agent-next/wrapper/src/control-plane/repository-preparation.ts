@@ -88,8 +88,8 @@ export function isSingleBranchCloneEligible(
     noCheckout ||
     spec.branch === undefined ||
     spec.branchMode === 'default' ||
-    (spec.branchMode === 'working' &&
-      (spec.createdOnPlatform === 'webhook' || spec.createdOnPlatform === 'scheduled'))
+    spec.branchMode === 'working' ||
+    spec.branchMode === 'observed'
   );
 }
 
@@ -294,6 +294,18 @@ export function createRepositoryPreparation(
       isSyntheticReviewRef(spec.branch) &&
       spec.branchMode !== 'working';
     const useSingleBranch = isSingleBranchCloneEligible(spec);
+    // Two-step bitmap-backed blobless clone: cloning HEAD with --depth=1 lets
+    // GitHub/GitLab serve all working-tree blobs from a precomputed reachability
+    // bitmap in one packfile instead of forcing checkout to issue a 20k+ individual
+    // blob promisor fetch. Step 2 then unshallows commit/tree metadata bloblessly
+    // while remote.origin.fetch is still restricted to the single default branch.
+    const useBitmapBlobless = useBlobless && useSingleBranch;
+    const isFilterRejectedOutput = (res: ExecResult): boolean =>
+      res.exitCode !== 0 &&
+      !res.terminationReason &&
+      /(?:filter(?:ing)?[^\r\n]*(?:not supported|not recognized|rejected)|(?:does not support|unsupported|invalid)[^\r\n]*filter)/i.test(
+        `${res.stderr}\n${res.stdout}`
+      );
     const startedAt = Date.now();
     let cloneAttempts = 0;
     let filterRejected = false;
@@ -305,8 +317,12 @@ export function createRepositoryPreparation(
           ...gitConfigArgs,
           'clone',
           '--progress',
-          ...(useBlobless && !filterRejected ? ['--filter=blob:none'] : []),
-          ...(useSingleBranch ? ['--single-branch', '--no-tags'] : []),
+          ...(useBitmapBlobless
+            ? ['--depth=1', '--single-branch', '--no-tags']
+            : [
+                ...(useBlobless && !filterRejected ? ['--filter=blob:none'] : []),
+                ...(useSingleBranch ? ['--single-branch', '--no-tags'] : []),
+              ]),
           ...(noCheckout ? ['--no-checkout'] : []),
           cloneUrl,
           directory,
@@ -331,15 +347,7 @@ export function createRepositoryPreparation(
         onProgress(`Retrying clone (attempt ${attempt} of ${CLONE_RETRY_ATTEMPTS})`);
       }
       let cloned = await runClone();
-      if (
-        useBlobless &&
-        !filterRejected &&
-        cloned.exitCode !== 0 &&
-        !cloned.terminationReason &&
-        /(?:filter(?:ing)?[^\r\n]*(?:not supported|not recognized|rejected)|(?:does not support|unsupported|invalid)[^\r\n]*filter)/i.test(
-          `${cloned.stderr}\n${cloned.stdout}`
-        )
-      ) {
+      if (useBlobless && !useBitmapBlobless && !filterRejected && isFilterRejectedOutput(cloned)) {
         filterRejected = true;
         log(`control-plane blobless clone rejected; retrying full clone session=${spec.sessionId}`);
         cloned = await runClone();
@@ -355,10 +363,45 @@ export function createRepositoryPreparation(
       await sleep(CLONE_RETRY_BACKOFF_MS[attempt - 1] ?? 0, signal);
     }
     if (lastError) throw lastError;
+    if (useBitmapBlobless) {
+      const shallowCheck = await runGit(['rev-parse', '--is-shallow-repository'], {
+        cwd: directory,
+        env,
+        inheritEnv: false,
+        signal,
+      });
+      signal.throwIfAborted();
+      if (shallowCheck.exitCode === 0 && shallowCheck.stdout.trim() === 'true') {
+        const fetchConfigArgs = managedGitHubPreparationGitArgs(spec, 'fetch');
+        let unshallowed = await runNetworkGit(
+          [...fetchConfigArgs, 'fetch', '--no-tags', '--filter=blob:none', '--unshallow', 'origin'],
+          { cwd: directory, env, inheritEnv: false, signal },
+          redact,
+          signal
+        );
+        signal.throwIfAborted();
+        if (isFilterRejectedOutput(unshallowed)) {
+          filterRejected = true;
+          log(
+            `control-plane blobless unshallow rejected; retrying full unshallow session=${spec.sessionId}`
+          );
+          unshallowed = await runNetworkGit(
+            [...fetchConfigArgs, 'fetch', '--no-tags', '--unshallow', 'origin'],
+            { cwd: directory, env, inheritEnv: false, signal },
+            redact,
+            signal
+          );
+          signal.throwIfAborted();
+        }
+        if (unshallowed.exitCode !== 0) {
+          throw gitOperationError(unshallowed, 'clone', redact, gitRoute);
+        }
+      }
+    }
     if (useSingleBranch) {
-      // Restore normal fetch refspec and tag behavior after the narrowed clone so
-      // in-session fetches, Sync/Restack, and tag lookups work identically to a
-      // full-ref clone without downloading unrelated remote branches up front.
+      // Restore normal fetch refspec and tag behavior after the narrowed clone and
+      // single-branch unshallow so in-session fetches, Sync/Restack, and tag lookups
+      // work identically to a full-ref clone without downloading unrelated branches.
       const refspec = await runGit(
         ['config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*'],
         { cwd: directory, env, inheritEnv: false, signal }

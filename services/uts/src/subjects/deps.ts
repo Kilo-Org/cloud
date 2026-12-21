@@ -1,4 +1,9 @@
-import { type WaitUntil, withIdentityStore } from '../db/client';
+import {
+  type IdentityStore,
+  type IdentityStoreSession,
+  type WaitUntil,
+  withIdentityStore,
+} from '../db/client';
 import type { Env, UtsConfig } from '../env';
 import { identityStoreBinding } from '../grants/binding';
 import { feedPublisher } from '../revocation/publish';
@@ -17,7 +22,8 @@ export function subjectDeps(
   env: Env,
   context: WaitUntil,
   config: UtsConfig,
-  ssoAuthority?: SsoAuthority
+  ssoAuthority?: SsoAuthority,
+  session?: IdentityStoreSession
 ): SubjectDeps | null {
   const binding = identityStoreBinding(env);
   if (binding.kind === 'unprovisioned') return null;
@@ -28,7 +34,8 @@ export function subjectDeps(
     binding.connectionString,
     undefined,
     undefined,
-    ssoAuthority
+    ssoAuthority,
+    session
   );
 }
 
@@ -78,19 +85,22 @@ function connectSubjectDeps(
   connectionString: string,
   importContinuity?: ImportContinuity,
   additionalBulkProviders?: readonly string[],
-  ssoAuthority?: SsoAuthority
+  ssoAuthority?: SsoAuthority,
+  session?: IdentityStoreSession
 ): SubjectDeps {
+  const run = session === undefined ? undefined : session.access;
   return {
     environment: config.environment,
     rpId: config.relyingParty.rpId,
-    subjects: work =>
-      withIdentityStore(connectionString, context, store =>
-        work(
-          identityStoreSubjects(store, importContinuity, additionalBulkProviders, true, {
-            sso: subjectSsoAuthority(env, config, context, ssoAuthority),
-          })
-        )
-      ),
+    subjects: work => {
+      const subjectsOf = (store: IdentityStore) =>
+        identityStoreSubjects(store, importContinuity, additionalBulkProviders, true, {
+          sso: subjectSsoAuthority(env, config, context, ssoAuthority),
+        });
+      return run === undefined
+        ? withIdentityStore(connectionString, context, store => work(subjectsOf(store)))
+        : run(store => work(subjectsOf(store)));
+    },
     publish: feedPublisher(env, config, context),
   };
 }

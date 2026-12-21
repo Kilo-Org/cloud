@@ -1,11 +1,16 @@
 import { and, eq, isNotNull, isNull } from 'drizzle-orm';
-import { type WaitUntil, withIdentityStore } from '../db/client';
+import {
+  createIdentityStoreSession,
+  type IdentityStoreRun,
+  type IdentityStoreSession,
+  type WaitUntil,
+  withIdentityStore,
+} from '../db/client';
 import { accounts, signInMethods } from '../db/schema';
 import type { Env, UtsConfig } from '../env';
 import { identityStoreBinding } from '../grants/binding';
 import { fetchIssuerJwks } from '../oidc-exchange/ssrf-jwks';
 import { subjectDeps } from '../subjects/deps';
-import type { OperationRow } from '../subjects/store';
 import type { Window } from '../windows';
 import type { SsfTransmitter } from './config';
 import type { SsfDeps, SubjectLookup } from './receiver';
@@ -25,9 +30,17 @@ const MAX_ACCOUNTS_PER_SUBJECT = 8;
  * can carry no verified email; such a method matches the account's primary email instead, which
  * stays inside the transmitter's own connection because the method must still belong to it.
  */
-export function lookupSsfAccounts(connectionString: string, context: WaitUntil) {
+export function lookupSsfAccounts(
+  connectionString: string,
+  context: WaitUntil,
+  session?: IdentityStoreSession
+) {
+  const run: IdentityStoreRun =
+    session === undefined
+      ? work => withIdentityStore(connectionString, context, work)
+      : session.access;
   return (transmitter: SsfTransmitter, lookup: SubjectLookup): Promise<string[]> =>
-    withIdentityStore(connectionString, context, store =>
+    run(store =>
       store.drizzle(async db => {
         const m = signInMethods;
         const provider = eq(m.provider, transmitter.provider);
@@ -91,7 +104,11 @@ export function ssfDeps(
   transmitters: readonly SsfTransmitter[]
 ): SsfDeps {
   const binding = identityStoreBinding(env);
-  const subjects = subjectDeps(env, context, config);
+  const session =
+    binding.kind === 'unprovisioned'
+      ? null
+      : createIdentityStoreSession(binding.connectionString, context);
+  const subjects = session === null ? null : subjectDeps(env, context, config, undefined, session);
   return {
     environment: config.environment,
     audience: config.endpoints.issuer,
@@ -99,16 +116,12 @@ export function ssfDeps(
     jwks: (issuer, forceRefresh) =>
       fetchIssuerJwks(issuer, { forceRefresh, metadata: 'ssf-configuration' }),
     store:
-      binding.kind === 'unprovisioned' || subjects === null
+      binding.kind === 'unprovisioned' || subjects === null || session === null
         ? null
         : {
-            accounts: lookupSsfAccounts(binding.connectionString, context),
-            applyOperations: inputs =>
-              subjects.subjects(async store => {
-                const rows: OperationRow[] = [];
-                for (const input of inputs) rows.push(await store.applyOperation(input));
-                return rows;
-              }),
+            accounts: lookupSsfAccounts(binding.connectionString, context, session),
+            applyOperations: inputs => subjects.subjects(store => store.applyOperations(inputs)),
+            withScope: work => session.scope(work),
             publish: subjects.publish,
           },
     refusals,

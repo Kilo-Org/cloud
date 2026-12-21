@@ -29,7 +29,7 @@ import {
   thirdPartyGrantFamilies,
 } from '../db/schema';
 import { type FeedMode, revokeThirdPartyFamilies } from '../grants/end';
-import { grantFeedExpiry, type FeedEntry } from '../revocation/entries';
+import { entryKey, grantFeedExpiry, type FeedEntry } from '../revocation/entries';
 import { feedEntriesOfTransaction } from '../revocation/store';
 import { base64url } from '../token/credentials';
 import { lockSubject } from './authority-locks';
@@ -554,11 +554,21 @@ export function blockInFeed(tx: UtsDb, subject: string, keepMinutes: number) {
   `);
 }
 
+function filterNewFeedEntries(
+  entries: readonly FeedEntry[],
+  baseline: ReadonlySet<string> | undefined
+): FeedEntry[] {
+  return baseline === undefined
+    ? [...entries]
+    : entries.filter(entry => !baseline.has(entryKey(entry)));
+}
+
 async function applyUnheld(
   tx: UtsDb,
   input: OperationInput,
   operationId: string,
-  feedMode: FeedMode
+  feedMode: FeedMode,
+  entryBaseline?: ReadonlySet<string>
 ): Promise<OperationRow> {
   const { operation, subject, reason, sourceVersion } = input;
   const dbOperation = operationNames[operation];
@@ -578,7 +588,10 @@ async function applyUnheld(
     // Do not republish a historical block entry after the account was later unblocked: once the
     // feed's shorter unblock marker expires, replaying the old block would re-block an active
     // account.
-    const feedEntries = await replayFeedEntries(tx, subject, repeated);
+    const feedEntries = filterNewFeedEntries(
+      await replayFeedEntries(tx, subject, repeated),
+      entryBaseline
+    );
     return { outcome: 'already_applied', feedEntries };
   }
   const [account] = await tx
@@ -732,11 +745,14 @@ async function applyUnheld(
       .set({ statusVersion: version })
       .where(and(target, sql`${a.statusVersion} < ${version}::bigint`));
   }
-  const feedEntries = await feedEntriesOfTransaction(tx);
+  const feedEntries = filterNewFeedEntries(await feedEntriesOfTransaction(tx), entryBaseline);
   if (operation === 'end-browser-sessions') {
-    const seen = new Set(feedEntries.map(entry => `${entry.kind}\0${entry.id}`));
-    for (const entry of await liveBrowserSessionFeedEntries(tx, subject)) {
-      if (!seen.has(`${entry.kind}\0${entry.id}`)) feedEntries.push(entry);
+    const seen = new Set(feedEntries.map(entry => entryKey(entry)));
+    for (const entry of filterNewFeedEntries(
+      await liveBrowserSessionFeedEntries(tx, subject),
+      entryBaseline
+    )) {
+      if (!seen.has(entryKey(entry))) feedEntries.push(entry);
     }
   }
   if (reason === 'account_deleted') {
@@ -758,7 +774,8 @@ async function applyUnheld(
 export async function applySubjectOperation(
   tx: UtsDb,
   input: OperationInput,
-  feedMode: FeedMode = 'credential'
+  feedMode: FeedMode = 'credential',
+  entryBaseline?: ReadonlySet<string>
 ): Promise<OperationRow> {
   if (!operationAllowed(input)) rejectAuthorityEffect('22023');
   // A generic web account-deleted revoke never deletes a reserved UTS-native or bot account:
@@ -786,9 +803,18 @@ export async function applySubjectOperation(
           error:
             effect.error === 'account_deleted' ? 'account_deleted' : 'credential_recovery_required',
         }
-      : { outcome: effect.outcome, feedEntries: effect.feedEntries };
+      : {
+          outcome: effect.outcome,
+          feedEntries: filterNewFeedEntries(effect.feedEntries, entryBaseline),
+        };
   if (effect.kind === 'held') await restoreHeldAccount(tx, subject, effect.intentId);
-  const result = await applyUnheld(tx, { ...input, operationId }, operationId, feedMode);
+  const result = await applyUnheld(
+    tx,
+    { ...input, operationId },
+    operationId,
+    feedMode,
+    entryBaseline
+  );
   if (effect.kind === 'held') {
     const feedEntries: FeedEntry[] = 'feedEntries' in result ? result.feedEntries : [];
     await settleAuthorityEffect(tx, {

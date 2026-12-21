@@ -451,13 +451,35 @@ export class TokenKeySetDO extends DurableObject<Env> {
       const imported = await importJWK(parsed.data, alg, { extractable: false });
       return imported instanceof CryptoKey ? imported : null;
     }
-    // PEM PKCS#8: try EdDSA first, then ML-DSA-87.
-    for (const alg of [ACCESS_TOKEN_ALGORITHM, 'ML-DSA-87'] as const) {
+    // PEM PKCS#8: try EdDSA via jose first, then ML-DSA-87 directly via WebCrypto (127-byte RFC
+    // 9881 seed-only PKCS#8 PEM fits well under Cloudflare's 5,120-byte binding limit).
+    try {
+      const imported = await importPKCS8(trimmed, ACCESS_TOKEN_ALGORITHM);
+      if (imported instanceof CryptoKey) return imported;
+    } catch {
+      // Fall through to ML-DSA-87 PKCS#8 import.
+    }
+    const pemLines = trimmed.split(/\r?\n/).map(line => line.trim());
+    if (
+      pemLines.length >= 3 &&
+      pemLines[0].startsWith('-----BEGIN ') &&
+      pemLines[0].endsWith('-----') &&
+      pemLines[pemLines.length - 1].startsWith('-----END ') &&
+      pemLines[pemLines.length - 1].endsWith('-----')
+    ) {
       try {
-        const imported = await importPKCS8(trimmed, alg);
+        const b64 = pemLines.slice(1, -1).join('');
+        const der = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+        const imported = await crypto.subtle.importKey(
+          'pkcs8',
+          der,
+          { name: 'ML-DSA-87' },
+          false,
+          ['sign']
+        );
         if (imported instanceof CryptoKey) return imported;
       } catch {
-        continue;
+        return null;
       }
     }
     return null;

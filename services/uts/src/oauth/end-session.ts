@@ -12,14 +12,8 @@ import { isSameOriginPost } from '../signin/requests';
 import { endSessionCookie, sessionCookieValue } from '../signin/session';
 import type { SignInAccess } from '../signin/store';
 import type { ThirdPartyClients } from '../third-party/clients';
-import { matchesRegisteredThirdPartyRedirect } from '../third-party/metadata';
 import { base64url, sha256 } from '../token/credentials';
-import {
-  identifyClient,
-  isPreregisteredThirdPartyRedirect,
-  isRegisteredRedirect,
-  isRegisteredWebRedirect,
-} from './clients';
+import { identifyClient, isRegisteredClientRedirect } from './clients';
 import { classifyFailure } from './errors';
 import { verifyIdTokenHint } from './id-token-hint';
 import { type Params, paramsOf, readForm } from './params';
@@ -108,12 +102,16 @@ async function registeredReturn(
 ): Promise<boolean | Response> {
   const web = firstPartyClient(clientId);
   if (web?.kind === 'confidential_web') {
-    return isRegisteredWebRedirect(web, deps.config.environment, uri);
+    return isRegisteredClientRedirect({ kind: 'confidential_web', client: web }, uri, deps.config);
   }
   const identity = identifyClient(clientId);
   if (identity.kind === 'unknown') return false;
   if (identity.kind === 'first_party') {
-    return isRegisteredRedirect(identity.client, uri, deps.config);
+    return isRegisteredClientRedirect(
+      { kind: 'first_party', client: identity.client },
+      uri,
+      deps.config
+    );
   }
   const resolved = await deps.clients(clientId, requestNetwork(request).clientIp);
   switch (resolved.kind) {
@@ -124,9 +122,13 @@ async function registeredReturn(
     case 'refused':
       return false;
     case 'client':
-      return isPreregisteredThirdPartyClientId(clientId)
-        ? isPreregisteredThirdPartyRedirect(uri)
-        : matchesRegisteredThirdPartyRedirect(resolved.client.redirectUris, uri);
+      return isRegisteredClientRedirect(
+        isPreregisteredThirdPartyClientId(clientId)
+          ? { kind: 'preregistered_third_party' }
+          : { kind: 'third_party', redirectUris: resolved.client.redirectUris },
+        uri,
+        deps.config
+      );
   }
 }
 

@@ -54,7 +54,6 @@ import {
 import {
   type ThirdPartyRedirectKind,
   isAllowedThirdPartyRedirect,
-  matchesRegisteredThirdPartyRedirect,
   thirdPartyRedirectKind,
 } from '../third-party/metadata';
 import { randomCredential, sha256 } from '../token/credentials';
@@ -63,9 +62,7 @@ import {
   type RedirectRule,
   identifyClient,
   clientServedIn,
-  isPreregisteredThirdPartyRedirect,
-  isRegisteredRedirect,
-  isRegisteredWebRedirect,
+  isRegisteredClientRedirect,
 } from './clients';
 import { jktOfParameter } from './dpop';
 import { classifyFailure, oauthError, temporarilyUnavailable } from './errors';
@@ -668,7 +665,13 @@ async function authorize(
         'redirect_uri is required once'
       );
     }
-    if (!isRegisteredRedirect(identity.client, redirectUri, deps.config)) {
+    if (
+      !isRegisteredClientRedirect(
+        { kind: 'first_party', client: identity.client },
+        redirectUri,
+        deps.config
+      )
+    ) {
       return directError(
         effectiveRequest,
         appOriginOf(deps.config.environment),
@@ -755,9 +758,13 @@ async function authorize(
       redirectUri = record.redirectUris[0];
     } else {
       redirectUri = redirectParam.value;
-      const validRedirect = preregistered
-        ? isPreregisteredThirdPartyRedirect(redirectUri)
-        : matchesRegisteredThirdPartyRedirect(record.redirectUris, redirectUri);
+      const validRedirect = isRegisteredClientRedirect(
+        preregistered
+          ? { kind: 'preregistered_third_party' }
+          : { kind: 'third_party', redirectUris: record.redirectUris },
+        redirectUri,
+        deps.config
+      );
       if (!validRedirect) {
         return directError(
           effectiveRequest,
@@ -788,7 +795,13 @@ async function authorize(
         'redirect_uri is required once'
       );
     }
-    if (!isRegisteredWebRedirect(webClient, deps.config.environment, redirectUri)) {
+    if (
+      !isRegisteredClientRedirect(
+        { kind: 'confidential_web', client: webClient },
+        redirectUri,
+        deps.config
+      )
+    ) {
       return directError(
         effectiveRequest,
         appOriginOf(deps.config.environment),

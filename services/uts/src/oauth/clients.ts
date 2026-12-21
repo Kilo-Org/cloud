@@ -14,6 +14,7 @@ import { matchesPrivateUseRedirect } from '../signin/native/redirect';
 import {
   THIRD_PARTY_CLIENT_ID_MAX_LENGTH,
   THIRD_PARTY_CLIENT_ID_PATTERN,
+  matchesRegisteredThirdPartyRedirect,
 } from '../third-party/metadata';
 import { oauthError } from './errors';
 import type { Params } from './params';
@@ -221,4 +222,35 @@ export function isRegisteredWebRedirect(
 ): boolean {
   if (client.redirectUris[environment].includes(redirectUri)) return true;
   return environment === 'development' && isKiloWebLoopbackRedirect(redirectUri);
+}
+
+/**
+ * The client-kind dispatch whose redirect URIs `redirectUri` is checked against. Callers resolve
+ * the client first; this keeps authorization and logout enforcement on one rule set.
+ */
+export type ClientRedirectTarget =
+  | {
+      kind: 'confidential_web';
+      client: Extract<UtsFirstPartyClient, { kind: 'confidential_web' }>;
+    }
+  | { kind: 'first_party'; client: FirstPartyClient }
+  | { kind: 'preregistered_third_party' }
+  | { kind: 'third_party'; redirectUris: readonly string[] };
+
+/** True when `redirectUri` is registered for `target`'s client kind. */
+export function isRegisteredClientRedirect(
+  target: ClientRedirectTarget,
+  redirectUri: string,
+  config: Pick<UtsConfig, 'environment' | 'extensionRedirectUris'>
+): boolean {
+  switch (target.kind) {
+    case 'confidential_web':
+      return isRegisteredWebRedirect(target.client, config.environment, redirectUri);
+    case 'first_party':
+      return isRegisteredRedirect(target.client, redirectUri, config);
+    case 'preregistered_third_party':
+      return isPreregisteredThirdPartyRedirect(redirectUri);
+    case 'third_party':
+      return matchesRegisteredThirdPartyRedirect(target.redirectUris, redirectUri);
+  }
 }

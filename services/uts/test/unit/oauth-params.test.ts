@@ -12,6 +12,7 @@ import {
   UTS_SCOPE_REGISTRY,
   UTS_THIRD_PARTY_OAUTH_DOCS_URL,
   audienceOfResource,
+  firstPartyClient,
   gatewayEndpointResource,
   isKiloExtensionRedirect,
   isKiloExtensionReleaseRedirect,
@@ -20,7 +21,12 @@ import {
 } from '@kilocode/uts-contracts';
 import type * as UtsContracts from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
-import { clientServedIn, identifyClient, isRegisteredRedirect } from '../../src/oauth/clients';
+import {
+  clientServedIn,
+  identifyClient,
+  isRegisteredClientRedirect,
+  isRegisteredRedirect,
+} from '../../src/oauth/clients';
 import {
   acrRequestOf,
   audiencesOfResources,
@@ -594,6 +600,69 @@ describe('clients', () => {
     expect(isRegisteredRedirect(identity.client, chrome.replace('abcd', 'bbbb'), config)).toBe(
       false
     );
+  });
+
+  it('routes every client kind through the shared redirect validator', () => {
+    const cli = identifyClient('kilo-cli');
+    const web = firstPartyClient('kilo-web');
+    if (cli.kind !== 'first_party' || web?.kind !== 'confidential_web') {
+      throw new Error('expected kilo-cli and kilo-web');
+    }
+    const config = { environment: 'development' as const };
+    const webRedirect = web.redirectUris.development[0];
+    if (webRedirect === undefined) throw new Error('kilo-web has a development redirect');
+    expect(
+      isRegisteredClientRedirect(
+        { kind: 'first_party', client: cli.client },
+        'http://127.0.0.1:4100/callback',
+        config
+      )
+    ).toBe(true);
+    expect(
+      isRegisteredClientRedirect(
+        { kind: 'first_party', client: cli.client },
+        'http://127.0.0.1:4100/other',
+        config
+      )
+    ).toBe(false);
+    expect(
+      isRegisteredClientRedirect({ kind: 'confidential_web', client: web }, webRedirect, config)
+    ).toBe(true);
+    expect(
+      isRegisteredClientRedirect(
+        { kind: 'confidential_web', client: web },
+        'https://evil.example/callback',
+        config
+      )
+    ).toBe(false);
+    expect(
+      isRegisteredClientRedirect(
+        { kind: 'preregistered_third_party' },
+        'http://127.0.0.1:5555/callback',
+        config
+      )
+    ).toBe(true);
+    expect(
+      isRegisteredClientRedirect(
+        { kind: 'preregistered_third_party' },
+        'https://third-party.example/callback',
+        config
+      )
+    ).toBe(false);
+    expect(
+      isRegisteredClientRedirect(
+        { kind: 'third_party', redirectUris: ['https://third-party.example/callback'] },
+        'https://third-party.example/callback',
+        config
+      )
+    ).toBe(true);
+    expect(
+      isRegisteredClientRedirect(
+        { kind: 'third_party', redirectUris: ['https://third-party.example/callback'] },
+        'https://third-party.example/other',
+        config
+      )
+    ).toBe(false);
   });
 
   it('registers the released extension builds in production without a switch', () => {

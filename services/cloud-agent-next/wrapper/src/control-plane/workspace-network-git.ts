@@ -338,7 +338,10 @@ async function bundleReviewTree(
     options
   );
   if (ref.exitCode !== 0) return ref;
-  return input.runRemote([...input.remoteConfig, 'bundle', 'create', bundle, treeRef], options);
+  return input.runRemote(
+    [...input.remoteConfig, 'bundle', 'create', '--progress', bundle, treeRef],
+    options
+  );
 }
 
 /**
@@ -363,7 +366,13 @@ export async function fetchIsolatedWorkspace(
   const expandReview = ref === REVIEW_ALL_HEADS_REFSPEC;
   const historyStep = input.reviewHistoryStep;
   const branches = ref === undefined || expandReview;
-  const localFetchFlags = ref === undefined ? ['--prune'] : ['--no-tags'];
+  // Git suppresses progress over pipes unless forced. Rebuilding the command
+  // must not leave an inactivity-bounded transfer silent until it completes.
+  const progress =
+    input.options.inactivityTimeoutMs !== undefined || historyStep || expandReview
+      ? ['--progress']
+      : [];
+  const localFetchFlags = [...progress, ref === undefined ? '--prune' : '--no-tags'];
   const branch = ref === undefined || ref.startsWith('refs/') ? ref : `refs/heads/${ref}`;
   const fetchRef = branches ? '+refs/heads/*:refs/heads/*' : `${branch}:refs/kilo/fetched`;
   try {
@@ -386,7 +395,7 @@ export async function fetchIsolatedWorkspace(
         ...input.remoteConfig,
         'fetch',
         '--no-write-fetch-head',
-        ...(historyStep || expandReview ? ['--progress'] : []),
+        ...progress,
         // The scratch repository starts empty, so use an absolute window.
         ...(historyStep === REVIEW_HISTORY_STEPS[0]
           ? [`--depth=${1 + BITMAP_CLONE_HISTORY_DEEPEN + REVIEW_HISTORY_DEEPEN}`]
@@ -446,6 +455,7 @@ export async function fetchIsolatedWorkspace(
           ...(blobless ? ['--no-lazy-fetch'] : []),
           'bundle',
           'create',
+          ...progress,
           bundle,
           ...(blobless ? ['--filter=blob:none'] : []),
           ...(branches ? ['--branches', '--tags'] : ['refs/kilo/fetched']),

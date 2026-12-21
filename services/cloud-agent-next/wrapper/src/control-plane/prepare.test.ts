@@ -1959,6 +1959,11 @@ describe('createPreparationManager', () => {
           expect(local('rev-parse', 'HEAD')).toBe(head);
           expect(local('rev-parse', 'origin/main')).toBe(seed('rev-parse', 'main'));
           expect(local('branch', '-r')).not.toContain('origin/unrelated');
+          // A retry reuses this unstamped default-branch fallback. The target
+          // is still missing, so it must not trigger an all-heads fetch.
+          expect(await prepare('deleted-base')).toMatchObject({ type: 'session.ready' });
+          expect(local('rev-parse', 'HEAD')).toBe(head);
+          expect(local('branch', '-r')).not.toContain('origin/unrelated');
           await fs.rm(directory, { recursive: true });
           expect(await prepare('unrelated-tag')).toMatchObject({ type: 'session.ready' });
           expect(local('rev-parse', 'HEAD')).toBe(head);

@@ -322,6 +322,36 @@ it('negotiates incremental isolated fetches without creating a bundle', async ()
   }
 });
 
+it('reports progress over a pipe for an isolated provider head fetch', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'workspace-review-progress-'));
+  try {
+    const fixture = await createFetchFixture(root, 2, false, true);
+    const { source, checkout, env } = fixture;
+    const head = await advanceFetchFixture(fixture);
+    await gitOutput(source, ['update-ref', 'refs/pull/42/head', head], env);
+    let remoteProgress = '';
+    const input = isolatedFetchInput(
+      fixture,
+      async (args, _options, result) => {
+        if (args.includes('fetch')) remoteProgress = result.stderr;
+      },
+      []
+    );
+    const result = await fetchIsolatedWorkspace(
+      {
+        ...input,
+        options: { ...input.options, inactivityTimeoutMs: 120_000, onOutput: () => {} },
+      },
+      'refs/pull/42/head'
+    );
+    expect(result.exitCode).toBe(0);
+    expect(await gitOutput(checkout, ['rev-parse', 'FETCH_HEAD'], env)).toBe(head);
+    expect(remoteProgress).toMatch(/(?:Counting|Receiving) objects:\s+\d+%/);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
 it.each(REVIEW_HISTORY_STEPS)(
   'preserves both tips on an isolated review retry with %s',
   async reviewHistoryStep => {

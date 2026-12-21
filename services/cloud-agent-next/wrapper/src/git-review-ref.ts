@@ -430,9 +430,19 @@ export async function checkoutSyntheticReviewRef(options: GitReviewRefOptions): 
       probeOptions(options, REVIEW_COMMIT_ID_MAX_OUTPUT_BYTES)
     );
     if (base.exitCode === 1) {
-      const expanded = await expandClone();
-      if (expanded.exitCode !== 0)
-        throw gitOperationError(expanded, 'checkout', redact, options.route);
+      // An unstamped default-branch fallback also lacks the target. Only
+      // expand here if clone actually selected a same-named tag.
+      const tag = await options.runGit(
+        ['show-ref', '--verify', '--quiet', `refs/tags/${reviewBaseBranch}`],
+        probeOptions(options, REVIEW_COMMIT_ID_MAX_OUTPUT_BYTES)
+      );
+      if (tag.exitCode === 0) {
+        const expanded = await expandClone();
+        if (expanded.exitCode !== 0)
+          throw gitOperationError(expanded, 'checkout', redact, options.route);
+      } else if (tag.exitCode !== 1) {
+        throw gitOperationError(tag, 'checkout', redact, options.route);
+      }
     } else if (base.exitCode !== 0) {
       throw gitOperationError(base, 'checkout', redact, options.route);
     } else {

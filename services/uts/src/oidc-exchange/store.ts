@@ -15,16 +15,14 @@ import type { JtiUse } from '../bff/client-auth';
 import type { IdentityStore, UtsDb } from '../db/client';
 import {
   accounts,
-  authorityHolds,
   dpopProofs,
   oidcTrustPolicies,
   revocations,
-  subjectOperations,
   subjectTombstones,
 } from '../db/tables';
 import type { DpopProof } from '../oauth/dpop';
 import { lockSubjectShared } from '../subjects/authority-locks';
-import { orgAuthorityUnavailable } from '../subjects/selected-sso';
+import { authorityFenceSql, orgAuthorityUnavailable } from '../subjects/selected-sso';
 import { grantFeedExpiry } from '../revocation/entries';
 import { isValidOidcSubjectPattern } from './match';
 import { isAllowedOidcHttpsUrl } from './ssrf-jwks';
@@ -177,19 +175,6 @@ export interface WorkloadOidcDelegatedExchangeInput {
   serviceAccountActive: boolean;
 }
 
-function subjectAuthorityFencedSql(botUserId: string, authorityVersion: number | undefined): SQL {
-  const preparedHold = sql`exists (
-    select 1 from ${authorityHolds} h
-    where h.subject = ${botUserId} and h.state = 'prepared'
-  )`;
-  if (authorityVersion === undefined) return preparedHold;
-  return sql`(${preparedHold} or exists (
-    select 1 from ${subjectOperations} so
-    where so.target = ${botUserId}
-      and so.source_version > ${String(authorityVersion)}::bigint
-  ))`;
-}
-
 /**
  * Audited, subject-locked delegated exchange for a `workload-oidc` MCP subject token.
  * Mirrors `exchangeDelegated` in `src/token/delegated-store.ts`:
@@ -231,7 +216,7 @@ export async function exchangeWorkloadOidcDelegated(
       } else {
         // Post-lock fresh statement so concurrent authority changes are always visible.
         const { rows: fenceRows } = await tx.execute<{ authority_fenced: boolean }>(sql`
-          select (${subjectAuthorityFencedSql(input.botUserId, input.authorityVersion)}) as authority_fenced
+          select (${authorityFenceSql(input.botUserId, input.authorityVersion)}) as authority_fenced
         `);
         if (fenceRows[0]?.authority_fenced === true) orgAuthorityUnavailable();
         // Post-lock fresh statement so concurrent subject/kid revocations are always visible.
@@ -678,7 +663,7 @@ export async function touchOidcPolicyAndConsumeReplay(
       subject_revoked: boolean;
     }>(sql`
       select
-        (${subjectAuthorityFencedSql(input.botUserId, input.authorityVersion)}) as authority_fenced,
+        (${authorityFenceSql(input.botUserId, input.authorityVersion)}) as authority_fenced,
         (
           exists (
             select 1 from ${subjectTombstones} t

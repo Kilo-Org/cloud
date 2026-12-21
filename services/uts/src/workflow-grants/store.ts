@@ -28,7 +28,6 @@ import {
 import {
   accounts,
   auditEvents,
-  authorityHolds,
   retiredWorkflowMigrations,
   revocations,
   workflowGrants,
@@ -57,6 +56,7 @@ import {
   orgAuthorityRole,
   orgAuthorityUnavailable,
   originalConnectionLive,
+  preparedHoldSql,
   selectedOrgAuthorityIsCurrent,
   selectedOrgSsoRequirement,
 } from '../subjects/selected-sso';
@@ -391,10 +391,7 @@ export async function migrateGitForgeGrant(
   }>(sql`
     SELECT ${accounts.status} AS account_status,
       (${subjectNotRevoked(sql`${input.authorizedAt}::timestamptz`)}) AS not_revoked,
-      EXISTS (
-        SELECT 1 FROM ${authorityHolds} AS h
-        WHERE h.subject = ${input.accountId} AND h.state = 'prepared'
-      ) AS held
+      ${preparedHoldSql(input.accountId)} AS held
     FROM (SELECT 1) AS anchor
     LEFT JOIN ${accounts} ON ${accounts.id} = ${input.accountId}`);
   const subject = rows[0];

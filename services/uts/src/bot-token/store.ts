@@ -16,11 +16,11 @@ import {
   type WaitUntil,
   withIdentityStore,
 } from '../db/client';
-import { accounts, authorityHolds, subjectOperations } from '../db/schema';
+import { accounts } from '../db/schema';
 import { roleAllowsScopes } from '../grants/refresh-queries';
 import { orgMembershipOf, type OrgsDirectory } from '../sso-authority/ports';
 import { lockSubjectShared } from '../subjects/authority-locks';
-import { orgAuthorityUnavailable } from '../subjects/selected-sso';
+import { authorityFenceSql, orgAuthorityUnavailable } from '../subjects/selected-sso';
 import { botAccountRevoked } from './revocation';
 
 export type BotTokenInput = {
@@ -85,18 +85,7 @@ function botTokenStore(orgs: OrgsDirectory, runTransaction: RunBotTokenTransacti
         // one round trip: the anchor keeps the row when the account is absent, so a prepared
         // hold still answers the retryable refusal.
         await lockSubjectShared(tx, input.accountId);
-        const preparedHold = sql`EXISTS (
-            SELECT 1 FROM ${authorityHolds} AS h
-            WHERE h.subject = ${input.accountId} AND h.state = 'prepared'
-          )`;
-        const fenced =
-          authorityVersion === undefined
-            ? preparedHold
-            : sql`(${preparedHold} OR EXISTS (
-                SELECT 1 FROM ${subjectOperations} AS so
-                WHERE so.target = ${input.accountId}
-                  AND so.source_version > ${String(authorityVersion)}::bigint
-              ))`;
+        const fenced = authorityFenceSql(input.accountId, authorityVersion);
         const { rows } = await tx.execute<{
           account_status: string | null;
           revoked: boolean;

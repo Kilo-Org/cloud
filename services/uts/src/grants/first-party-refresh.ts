@@ -15,6 +15,7 @@ import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
 import { tryLockSubjectShared } from '../subjects/authority-locks';
 import {
   authorityForBoundRow,
+  authorityVersionFenceSql,
   cliOrgAuthorityIsCurrent,
   isCliOrgPermissionPolicy,
   orgAuthorityRole,
@@ -134,14 +135,7 @@ async function subjectHoldState(
   authorityVersion?: number
 ): Promise<'temporary' | 'held' | 'fenced' | null> {
   if (!(await tryLockSubjectShared(tx, subject))) return 'temporary';
-  const versionFenced =
-    authorityVersion === undefined
-      ? sql`false`
-      : sql`EXISTS (
-          SELECT 1 FROM uts.subject_operations
-          WHERE target = ${subject}
-            AND source_version > ${String(authorityVersion)}::bigint
-        )`;
+  const versionFenced = authorityVersionFenceSql(subject, authorityVersion);
   const { rows } = await tx.execute<{
     savedStatus: string | null;
     hasHold: boolean;

@@ -266,6 +266,44 @@ describe('cloud-agent pending-upload ledger', () => {
     expect(rows).toHaveLength(CLOUD_AGENT_ATTACHMENT_MAX_COUNT);
   });
 
+  it('refreshes a pending row at the per-account ceiling without consuming another slot', async () => {
+    const kiloUserId = `ca-user-${crypto.randomUUID()}`;
+    const messageUuid = crypto.randomUUID();
+    const attachmentId = crypto.randomUUID();
+    const objectKey = buildObjectKey(kiloUserId, messageUuid, attachmentId);
+
+    for (let i = 0; i < CLOUD_AGENT_PENDING_UPLOADS_MAX_PER_ACCOUNT; i++) {
+      const rowMessageUuid = i === 0 ? messageUuid : crypto.randomUUID();
+      const rowAttachmentId = i === 0 ? attachmentId : crypto.randomUUID();
+      await admit({
+        kiloUserId,
+        messageUuid: rowMessageUuid,
+        attachmentId: rowAttachmentId,
+        objectKey: buildObjectKey(kiloUserId, rowMessageUuid, rowAttachmentId),
+        byteSize: 1,
+      });
+    }
+
+    const retried = await admit({
+      kiloUserId,
+      messageUuid,
+      attachmentId,
+      objectKey,
+      byteSize: 99,
+    });
+
+    expect(retried).toBe(objectKey);
+    const rows = await db
+      .select()
+      .from(cloud_agent_pending_uploads)
+      .where(eq(cloud_agent_pending_uploads.kilo_user_id, kiloUserId));
+    expect(rows).toHaveLength(CLOUD_AGENT_PENDING_UPLOADS_MAX_PER_ACCOUNT);
+    expect(rows.find(row => row.object_key === objectKey)).toMatchObject({
+      status: 'pending',
+      byte_size: 99,
+    });
+  });
+
   it('admits a fresh key after the client released the key before a retry', async () => {
     mockSend.mockResolvedValue({});
     const kiloUserId = `ca-user-${crypto.randomUUID()}`;
@@ -1599,6 +1637,7 @@ describe('cloud-agent pending-upload ledger', () => {
       },
     ]);
 
+    expect(results).toHaveLength(2);
     for (const result of results) {
       expect(result).toMatchObject({ admitted: false });
       if (!result?.admitted) {

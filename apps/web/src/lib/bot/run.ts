@@ -151,7 +151,7 @@ async function processMessage({
     });
 
     if (!result.startedCloudAgentSession) {
-      // The run never handed these files to a session, so release their
+      // The run never handed these files to a session, so reclaim their
       // pending rows and objects now. The reclaim starts before the reply and
       // is still awaited before returning, so the user is not held behind
       // storage work and the invocation does not leave it behind.

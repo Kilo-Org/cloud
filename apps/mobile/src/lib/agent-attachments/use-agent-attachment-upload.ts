@@ -685,7 +685,9 @@ export function useAgentAttachmentUpload(
         deleteCacheOwnedFile(chip.localUri);
       }
       // Release the admitted pending-ledger row (if the presign already
-      // admitted one) so the removed chip stops consuming the quota.
+      // admitted one) so the removed chip stops counting against the
+      // per-message bound. Its release lease keeps the account slot until the
+      // lease lapses and the reaper marks the row reaped.
       const remoteKey = chip?.remoteKey;
       if (remoteKey !== undefined) {
         void runBestEffort(async () => {
@@ -749,38 +751,20 @@ export function useAgentAttachmentUpload(
 
   const retryAttachment = useCallback(
     (id: string) => {
-      const attachment = attachments.find(item => item.id === id);
+      const attachment = attachmentsRef.current.find(item => item.id === id);
       if (!attachment || attachment.terminal || attachment.status !== 'error') {
         // Terminal chips have no retry affordance, and only an error chip is
-        // retryable: bailing here makes a second Retry tap during the release
-        // window a no-op, so it can never presign a second key.
+        // retryable. Reading the live ref makes a second Retry tap a no-op
+        // because the first tap flips the chip to 'uploading' synchronously.
         return;
       }
-      const priorRemoteKey = attachment.remoteKey;
-      // Release the prior admitted key before re-presigning so a Retry swaps
-      // one pending-ledger row instead of appending a second one (the
-      // per-message cap is 5). A retryable failure itself never releases:
-      // only an explicit Retry releases and re-presigns. The release is
-      // best-effort, matching remove/leave: a failed release leaves the row
-      // for the 24-hour reaper and the retry still proceeds. Transition out
-      // of the error state synchronously so the chip stops advertising Retry.
+      // Re-presign with the same attachment id and message path without
+      // releasing the admitted key. The ledger refreshes the existing pending
+      // row in place, so Retry keeps one quota slot and the same object key.
       updateAttachment(id, { status: 'uploading', error: undefined, progress: 0 });
-      void (async () => {
-        if (priorRemoteKey !== undefined) {
-          await runBestEffort(async () => {
-            await releasePendingUploads({ organizationId, objectKeys: [priorRemoteKey] });
-          });
-        }
-        // Re-check liveness after the release await: a Remove, reset, or leave
-        // in that window clears the id, and starting the upload then would
-        // presign a key nobody can release.
-        if (!liveIdsRef.current.has(attachment.id)) {
-          return;
-        }
-        void startUpload(attachment, pathRef.current);
-      })();
+      void startUpload(attachment, pathRef.current);
     },
-    [attachments, startUpload, organizationId, updateAttachment]
+    [startUpload, updateAttachment]
   );
 
   const reset = useCallback(() => {

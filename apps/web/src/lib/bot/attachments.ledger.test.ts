@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, describe, expect, it, jest } from '@jest/globals';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import type { Attachment, Message } from 'chat';
 import type {
   discardUploadedAttachments as DiscardUploadedAttachments,
@@ -86,12 +86,16 @@ describe('bot attachment uploads against the pending-upload ledger', () => {
     linkUploadedAttachments = uploader.linkUploadedAttachments;
   });
 
+  beforeEach(() => {
+    mockSend.mockReset();
+    mockSend.mockResolvedValue({});
+  });
+
   afterEach(async () => {
     await db
       .delete(cloud_agent_pending_uploads)
       .where(like(cloud_agent_pending_uploads.kilo_user_id, 'bot-user-%'));
     jest.clearAllMocks();
-    mockSend.mockResolvedValue({});
   });
 
   it('refuses a bot upload once the account holds its live-upload ceiling', async () => {
@@ -152,9 +156,9 @@ describe('bot attachment uploads against the pending-upload ledger', () => {
 
     await discardUploadedAttachments(kiloUserId, uploaded);
 
-    // The released claim keeps each key until the presigned URL expires, so a
-    // late object stays attributable and the reaper deletes it afterwards.
-    expect((await rowsFor(kiloUserId)).map(row => row.status)).toEqual(['released', 'released']);
+    // Bot writes have no presigned URL, so deleting each object reaps its row
+    // immediately and returns the account slot.
+    expect((await rowsFor(kiloUserId)).map(row => row.status)).toEqual(['reaped', 'reaped']);
     const deletedKeys = mockSend.mock.calls
       .filter(([command]) => command.name === 'DeleteObjectsCommand')
       .flatMap(([command]) => (command.input.Delete?.Objects ?? []).map(object => object.Key))
@@ -306,5 +310,24 @@ describe('bot attachment uploads against the pending-upload ledger', () => {
       status: 'pending',
       byte_size: 5,
     });
+  });
+
+  it('returns the account slot when a discarded bot upload is cleaned up', async () => {
+    const kiloUserId = `bot-user-${crypto.randomUUID()}`;
+    await seedPendingRows(kiloUserId, CLOUD_AGENT_PENDING_UPLOADS_MAX_PER_ACCOUNT - 1);
+
+    const first = await extractAndUploadAttachments(
+      createMessage([createAttachment('first.md', 'first')]),
+      kiloUserId
+    );
+    expect(first?.attachments?.files).toHaveLength(1);
+
+    await discardUploadedAttachments(kiloUserId, first);
+
+    const second = await extractAndUploadAttachments(
+      createMessage([createAttachment('second.md', 'second')]),
+      kiloUserId
+    );
+    expect(second?.attachments?.files).toHaveLength(1);
   });
 });

@@ -525,14 +525,14 @@ export async function extractAndUploadAttachments(
 
     if (failedBeforeWrite.length > 0) {
       failedBeforeWrite.sort((left, right) => left.index - right.index);
-      await reapFailedPendingUploads(
+      await reapDiscardedPendingUploads(
         userId,
         failedBeforeWrite.map(entry => entry.admittedKey)
       );
     }
     if (failedWrite.length > 0) {
       failedWrite.sort((left, right) => left.index - right.index);
-      await discardPendingUploads(
+      await releaseAmbiguousWriteUploads(
         userId,
         failedWrite.map(entry => entry.admittedKey)
       );
@@ -575,17 +575,11 @@ export async function extractAndUploadAttachments(
   };
 }
 
-/** Delete pending ledger rows and their objects, never throwing. */
-async function discardPendingUploads(kiloUserId: string, objectKeys: string[]): Promise<void> {
-  try {
-    await releasePendingUploads(kiloUserId, objectKeys);
-  } catch (error) {
-    logAttachmentFailure('discard-bot-attachments', error);
-  }
-}
-
-/** Reap failed reservations immediately so their quota is available again. */
-async function reapFailedPendingUploads(kiloUserId: string, objectKeys: string[]): Promise<void> {
+/** Claim and delete pending ledger rows immediately, never throwing. */
+async function reapDiscardedPendingUploads(
+  kiloUserId: string,
+  objectKeys: string[]
+): Promise<void> {
   try {
     await reapPendingUploads(kiloUserId, objectKeys);
   } catch (error) {
@@ -593,17 +587,31 @@ async function reapFailedPendingUploads(kiloUserId: string, objectKeys: string[]
   }
 }
 
+/** Release rows whose object write may still be in flight, never throwing. */
+async function releaseAmbiguousWriteUploads(
+  kiloUserId: string,
+  objectKeys: string[]
+): Promise<void> {
+  try {
+    await releasePendingUploads(kiloUserId, objectKeys);
+  } catch (error) {
+    logAttachmentFailure('discard-bot-attachments', error);
+  }
+}
+
 /**
  * Delete the objects of a bot run that never handed them to a Cloud Agent
- * session. Rows a session already linked are left alone, so an accepted
- * session keeps its attachments.
+ * session. Bot writes go straight to R2 with no presigned URL, so deleting an
+ * object can reap its row immediately and return its account slot. Rows a
+ * session already linked are left alone, so an accepted session keeps its
+ * attachments.
  */
 export async function discardUploadedAttachments(
   userId: string,
   uploaded: UploadedBotAttachments | undefined
 ): Promise<void> {
   if (!uploaded || uploaded.objectKeys.length === 0) return;
-  await discardPendingUploads(userId, uploaded.objectKeys);
+  await reapDiscardedPendingUploads(userId, uploaded.objectKeys);
 }
 
 /**

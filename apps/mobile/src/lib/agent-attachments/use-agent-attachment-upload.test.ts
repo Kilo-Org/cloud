@@ -1983,7 +1983,7 @@ describe('useAgentAttachmentUpload — release of admitted keys (Steps 4/5)', ()
     renderer.unmount();
   });
 
-  it('releases the prior admitted key before re-presigning on Retry', async () => {
+  it('reuses the admitted key on Retry without releasing it', async () => {
     const renderer = await mountHook();
     await addDocument();
     await act(async () => {
@@ -1997,6 +1997,10 @@ describe('useAgentAttachmentUpload — release of admitted keys (Steps 4/5)', ()
     }
     expect(chip.remoteKey).toBe('org/2026/08/uuid/doc.pdf');
     expect(hoisted.releasePendingUploads).not.toHaveBeenCalled();
+    const firstAttempt = hoisted.uploadOne.mock.calls[0]?.[0] as {
+      attachmentId?: string;
+      path?: string;
+    };
 
     // The retried attempt gets a fresh pending promise to resolve.
     const retried = new Promise<{ key: string }>((resolve, reject) => {
@@ -2005,28 +2009,21 @@ describe('useAgentAttachmentUpload — release of admitted keys (Steps 4/5)', ()
     });
     hoisted.uploadOne.mockReturnValueOnce(retried);
 
-    // Record how many presigns had already run when the release fires: the
-    // release must precede the retry's re-presign, or the stale row is still
-    // pending when the replacement row is admitted and the cap can trip.
-    let presignsBeforeRelease = -1;
-    hoisted.releasePendingUploads.mockImplementation(() => {
-      presignsBeforeRelease = hoisted.uploadOne.mock.calls.length;
-    });
-
     await act(async () => {
       hookApi().retryAttachment(id);
       await settle();
     });
 
-    // One released row (the prior key) plus one fresh presign: the pending
-    // count stays the same instead of growing one row per retry.
-    expect(hoisted.releasePendingUploads).toHaveBeenCalledTimes(1);
-    expect(hoisted.releasePendingUploads).toHaveBeenCalledWith({
-      organizationId: undefined,
-      objectKeys: ['org/2026/08/uuid/doc.pdf'],
-    });
+    // Retry re-presigns the same attachment and message so the ledger
+    // refreshes its existing pending row instead of adding another row.
+    expect(hoisted.releasePendingUploads).not.toHaveBeenCalled();
     expect(hoisted.uploadOne).toHaveBeenCalledTimes(2);
-    expect(presignsBeforeRelease).toBe(1);
+    expect(hoisted.uploadOne.mock.calls[1]?.[0]).toEqual(
+      expect.objectContaining({
+        attachmentId: firstAttempt.attachmentId,
+        path: firstAttempt.path,
+      })
+    );
 
     await act(async () => {
       resolveUpload?.({ key: 'org/2026/08/uuid/doc.pdf' });

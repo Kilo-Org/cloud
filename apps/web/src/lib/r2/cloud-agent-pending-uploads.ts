@@ -85,10 +85,17 @@ export async function admitPendingUpload({
     const accountCountCondition = not(
       and(eq(cloud_agent_pending_uploads.status, 'pending'), sameAttachmentInMessage) ?? sql`false`
     );
+    const sameAttachmentPendingInMessage = and(
+      eq(cloud_agent_pending_uploads.status, 'pending'),
+      sameAttachmentInMessage
+    );
     const countRows = await tx
       .select({
         messagePendingCount: sql<number>`(count(*) filter (where ${messageCountCondition}))::int`,
         accountPendingCount: sql<number>`(count(*) filter (where ${accountCountCondition}))::int`,
+        sameAttachmentPendingCount: sql<number>`(count(*) filter (where ${
+          sameAttachmentPendingInMessage ?? sql`false`
+        }))::int`,
       })
       .from(cloud_agent_pending_uploads)
       .where(
@@ -138,39 +145,40 @@ export async function admitPendingUpload({
     if (refreshedKey !== undefined) return refreshedKey;
 
     // A concurrent release (or link/reaper claim) took the matched pending row
-    // after the count, or a failed reaper delete put it back to pending. The
-    // fallback insert adds a fresh row, so count every pending row in the
-    // message and every pending or released row in the account, including the
-    // row the refresh missed.
-    const fallbackCountRows = await tx
-      .select({
-        messagePendingCount: sql<number>`(count(*) filter (where ${and(
-          eq(cloud_agent_pending_uploads.message_uuid, messageUuid),
-          eq(cloud_agent_pending_uploads.status, 'pending')
-        )}))::int`,
-        accountPendingCount: sql<number>`count(*)::int`,
-      })
-      .from(cloud_agent_pending_uploads)
-      .where(
-        and(
-          eq(cloud_agent_pending_uploads.kilo_user_id, kiloUserId),
-          inArray(cloud_agent_pending_uploads.status, ['pending', 'released'])
-        )
-      );
-    if ((fallbackCountRows[0]?.messagePendingCount ?? 0) >= CLOUD_AGENT_ATTACHMENT_MAX_COUNT) {
-      throw new TRPCError({
-        code: 'BAD_REQUEST',
-        message: `Maximum ${CLOUD_AGENT_ATTACHMENT_MAX_COUNT} attachments allowed per message`,
-      });
-    }
-    if (
-      (fallbackCountRows[0]?.accountPendingCount ?? 0) >=
-      CLOUD_AGENT_PENDING_UPLOADS_MAX_PER_ACCOUNT
-    ) {
-      throw new TRPCError({
-        code: 'BAD_REQUEST',
-        message: `Maximum ${CLOUD_AGENT_PENDING_UPLOADS_MAX_PER_ACCOUNT} uploads allowed per account`,
-      });
+    // after the count, or a failed reaper delete put it back to pending. Only
+    // a pending same-attachment row was excluded from the first count, so the
+    // recount is needed only when one existed and the refresh missed it.
+    if ((countRows[0]?.sameAttachmentPendingCount ?? 0) > 0) {
+      const fallbackCountRows = await tx
+        .select({
+          messagePendingCount: sql<number>`(count(*) filter (where ${and(
+            eq(cloud_agent_pending_uploads.message_uuid, messageUuid),
+            eq(cloud_agent_pending_uploads.status, 'pending')
+          )}))::int`,
+          accountPendingCount: sql<number>`count(*)::int`,
+        })
+        .from(cloud_agent_pending_uploads)
+        .where(
+          and(
+            eq(cloud_agent_pending_uploads.kilo_user_id, kiloUserId),
+            inArray(cloud_agent_pending_uploads.status, ['pending', 'released'])
+          )
+        );
+      if ((fallbackCountRows[0]?.messagePendingCount ?? 0) >= CLOUD_AGENT_ATTACHMENT_MAX_COUNT) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: `Maximum ${CLOUD_AGENT_ATTACHMENT_MAX_COUNT} attachments allowed per message`,
+        });
+      }
+      if (
+        (fallbackCountRows[0]?.accountPendingCount ?? 0) >=
+        CLOUD_AGENT_PENDING_UPLOADS_MAX_PER_ACCOUNT
+      ) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: `Maximum ${CLOUD_AGENT_PENDING_UPLOADS_MAX_PER_ACCOUNT} uploads allowed per account`,
+        });
+      }
     }
 
     const row = {

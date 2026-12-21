@@ -1,7 +1,7 @@
 /**
- * Guards the concurrent partial index for account-wide pending upload counts:
- * `IDX_cloud_agent_pending_uploads_user_pending` on
- * `cloud_agent_pending_uploads (kilo_user_id) WHERE "cloud_agent_pending_uploads"."status" = 'pending'`.
+ * Guards the concurrent partial index for account-wide live upload counts:
+ * `IDX_cloud_agent_pending_uploads_user_live` on
+ * `cloud_agent_pending_uploads (kilo_user_id) WHERE "cloud_agent_pending_uploads"."status" IN ('pending', 'released')`.
  * Like `migration-journal.test.ts` this reads generated files and schema
  * definitions only, so it runs without a database.
  */
@@ -13,9 +13,10 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as schema from './schema';
 
-const MIGRATION_TAG = '0528_cloud_agent_pending_uploads_user_pending_index';
+const MIGRATION_TAG = '0545_cloud_agent_pending_uploads_user_live_index';
 const MIGRATION_FILE = `${MIGRATION_TAG}.sql`;
-const INDEX_NAME = 'IDX_cloud_agent_pending_uploads_user_pending';
+const INDEX_NAME = 'IDX_cloud_agent_pending_uploads_user_live';
+const LEGACY_INDEX_NAME = 'IDX_cloud_agent_pending_uploads_user_pending';
 
 type IndexColumn = { name: string; order: string; nulls: string };
 type DeclaredIndex = {
@@ -66,12 +67,12 @@ type PendingUploadRow = {
 };
 
 /**
- * Deterministic structural work model for an account-wide pending upload count
- * (`kilo_user_id = $1 AND status = 'pending'`). With the partial index, only
- * the user's active pending rows are probed; without it, the composite user
+ * Deterministic structural work model for an account-wide live upload count
+ * (`kilo_user_id = $1 AND status IN ('pending', 'released')`). With the partial
+ * index, only the user's live rows are probed; without it, the composite user
  * index scans every historical row retained for that user and heap-filters.
  */
-function pendingCountWork(
+function liveCountWork(
   indexes: Map<string, DeclaredIndex>,
   rows: PendingUploadRow[],
   kiloUserId: string
@@ -79,31 +80,31 @@ function pendingCountWork(
   const partialIndex = [...indexes.values()].find(
     index =>
       index.concurrently === true &&
-      index.where?.sql === `"cloud_agent_pending_uploads"."status" = 'pending'` &&
+      index.where?.sql === `"cloud_agent_pending_uploads"."status" IN ('pending', 'released')` &&
       index.columns.length === 1 &&
       index.columns[0]?.name === 'kilo_user_id'
   );
   const userRows = rows.filter(row => row.kilo_user_id === kiloUserId);
-  const pendingRows = userRows.filter(row => row.status === 'pending');
+  const liveRows = userRows.filter(row => row.status === 'pending' || row.status === 'released');
 
-  return partialIndex ? pendingRows.length + 1 : userRows.length + 1;
+  return partialIndex ? liveRows.length + 1 : userRows.length + 1;
 }
 
-describe('cloud_agent_pending_uploads user pending index', () => {
-  it('declares the concurrent partial index on active pending uploads per user', () => {
+describe('cloud_agent_pending_uploads user live index', () => {
+  it('declares the concurrent partial index on live uploads per user', () => {
     const indexes = indexDefinitions(schema.cloud_agent_pending_uploads);
     expect(indexes.get(INDEX_NAME)).toEqual({
       columns: [{ name: 'kilo_user_id', order: 'asc', nulls: 'last' }],
       unique: false,
       concurrently: true,
       where: {
-        sql: `"cloud_agent_pending_uploads"."status" = 'pending'`,
+        sql: `"cloud_agent_pending_uploads"."status" IN ('pending', 'released')`,
         params: [],
       },
     });
   });
 
-  it('keeps existing cloud_agent_pending_uploads indexes and constraints unchanged', () => {
+  it('keeps the other cloud_agent_pending_uploads indexes and constraints unchanged', () => {
     const indexes = indexDefinitions(schema.cloud_agent_pending_uploads);
     expect([...indexes.keys()]).toEqual([
       'IDX_cloud_agent_pending_uploads_user_message_status',
@@ -148,10 +149,10 @@ describe('cloud_agent_pending_uploads user pending index', () => {
     const entry = journal.entries.find(candidate => candidate.tag === MIGRATION_TAG);
     expect(entry).toBeDefined();
     if (!entry) throw new Error('missing journal entry');
-    expect(entry.idx).toBe(528);
+    expect(entry.idx).toBe(545);
     const previous = journal.entries.find(candidate => candidate.idx === entry.idx - 1);
     if (!previous) throw new Error('missing previous journal entry');
-    expect(previous.tag).toBe('0527_claude_billing_connections_owner_lookup_indexes');
+    expect(previous.tag).toBe('0544_operation_ledgers_hosted_delete_due_index');
     for (const earlier of journal.entries.slice(0, journal.entries.indexOf(entry))) {
       expect(entry.when).toBeGreaterThan(earlier.when);
     }
@@ -182,7 +183,7 @@ describe('cloud_agent_pending_uploads user pending index', () => {
       name: INDEX_NAME,
       columns: [{ expression: 'kilo_user_id', isExpression: false, asc: true, nulls: 'last' }],
       isUnique: false,
-      where: `"cloud_agent_pending_uploads"."status" = 'pending'`,
+      where: `"cloud_agent_pending_uploads"."status" IN ('pending', 'released')`,
       concurrently: true,
       method: 'btree',
       with: {},
@@ -221,8 +222,9 @@ describe('cloud_agent_pending_uploads user pending index', () => {
       'COMMIT;',
       'SET statement_timeout = 0;',
       'SET lock_timeout = 0;',
+      `DROP INDEX CONCURRENTLY IF EXISTS "${LEGACY_INDEX_NAME}";`,
       `DROP INDEX CONCURRENTLY IF EXISTS "${INDEX_NAME}";`,
-      `CREATE INDEX CONCURRENTLY "${INDEX_NAME}" ON "cloud_agent_pending_uploads" USING btree ("kilo_user_id") WHERE "cloud_agent_pending_uploads"."status" = 'pending';`,
+      `CREATE INDEX CONCURRENTLY "${INDEX_NAME}" ON "cloud_agent_pending_uploads" USING btree ("kilo_user_id") WHERE "cloud_agent_pending_uploads"."status" IN ('pending', 'released');`,
       'RESET lock_timeout;',
       'RESET statement_timeout;',
       'BEGIN;',
@@ -237,38 +239,44 @@ describe('cloud_agent_pending_uploads user pending index', () => {
     expect(sql).not.toMatch(/CREATE (?:UNIQUE )?INDEX CONCURRENTLY[^;]*IF NOT EXISTS/);
   });
 
-  it('matches the production account-wide pending upload count query', () => {
+  it('matches the production account-wide live upload count query', () => {
     const root = path.join(__dirname, '..', '..', '..');
     const source = fs.readFileSync(
       path.join(root, 'apps/web/src/lib/r2/cloud-agent-pending-uploads.ts'),
       'utf-8'
     );
     expect(source).toContain('eq(cloud_agent_pending_uploads.kilo_user_id, kiloUserId)');
+    expect(source).toContain(
+      "inArray(cloud_agent_pending_uploads.status, ['pending', 'released'])"
+    );
     expect(source).toContain("eq(cloud_agent_pending_uploads.status, 'pending')");
     expect(source).toContain('pg_advisory_xact_lock');
     expect(source).toContain('accountCountCondition');
     expect(source).toContain('messageCountCondition');
   });
 
-  it('reduces structural pending-count work by excluding historical upload rows', () => {
+  it('reduces structural live-count work by excluding historical upload rows', () => {
     const rows: PendingUploadRow[] = [];
     for (let upload = 0; upload < 10000; upload++) {
       rows.push({
         kilo_user_id: 'user-a',
-        status: upload % 3 === 0 ? 'linked' : upload % 3 === 1 ? 'released' : 'reaped',
+        status: upload % 2 === 0 ? 'linked' : 'reaped',
       });
     }
     for (let upload = 0; upload < 5; upload++) {
       rows.push({ kilo_user_id: 'user-a', status: 'pending' });
     }
+    for (let upload = 0; upload < 2; upload++) {
+      rows.push({ kilo_user_id: 'user-a', status: 'released' });
+    }
     rows.push({ kilo_user_id: 'user-b', status: 'pending' });
 
     const indexes = indexDefinitions(schema.cloud_agent_pending_uploads);
-    const indexed = pendingCountWork(indexes, rows, 'user-a');
-    const unindexed = pendingCountWork(new Map(), rows, 'user-a');
+    const indexed = liveCountWork(indexes, rows, 'user-a');
+    const unindexed = liveCountWork(new Map(), rows, 'user-a');
 
     expect(indexes.get(INDEX_NAME)?.concurrently).toBe(true);
-    expect(indexed).toBe(6);
+    expect(indexed).toBe(8);
     expect(unindexed).toBe(rows.length - 1 + 1);
     expect(indexed).toBeLessThan(unindexed / 1000);
   });

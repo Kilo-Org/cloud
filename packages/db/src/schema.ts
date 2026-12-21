@@ -8827,10 +8827,11 @@ export type NewCloudAgentSession = typeof cloud_agent_sessions.$inferInsert;
  * Kilo Bot upload path); send-time finalization flips the matching rows to
  * 'linked' in one transaction. A client release claims its own 'pending' rows
  * as 'released', which keeps the object key until the presigned-URL TTL passes
- * so a late PUT is still attributable; a released row counts against neither
- * the per-message nor the per-account ceiling. A cron reaper deletes the R2
- * objects behind every non-linked state, 'pending' and 'released', whose lease
- * has expired, recording each claimed row as 'reaped'. kilo_user_id is text()
+ * so a late PUT is still attributable; a released row counts against the
+ * per-account ceiling until the reaper marks it 'reaped', but not against the
+ * per-message ceiling. A cron reaper deletes the R2 objects behind every
+ * non-linked state, 'pending' and 'released', whose lease has expired,
+ * recording each claimed row as 'reaped'. kilo_user_id is text()
  * because user IDs are not always UUIDs (OAuth users).
  */
 export const cloud_agent_pending_uploads = pgTable(
@@ -8859,14 +8860,15 @@ export const cloud_agent_pending_uploads = pgTable(
       .on(table.expires_at)
       .concurrently()
       .where(sql`${table.status} IN ('pending', 'released')`),
-    // Account-wide pending counts under the per-user advisory lock filter on
-    // `kilo_user_id` and `status = 'pending'`. The composite user index above
-    // orders `message_uuid` ahead of `status`, and historical non-pending rows
-    // are retained indefinitely, so index only active pending rows per user.
-    index('IDX_cloud_agent_pending_uploads_user_pending')
+    // Account-wide live upload counts under the per-user advisory lock filter
+    // on `kilo_user_id` and `status IN ('pending', 'released')`. The composite
+    // user index above orders `message_uuid` ahead of `status`, and historical
+    // linked/reaped rows are retained indefinitely, so index only rows that
+    // still hold account quota per user.
+    index('IDX_cloud_agent_pending_uploads_user_live')
       .on(table.kilo_user_id)
       .concurrently()
-      .where(sql`${table.status} = 'pending'`),
+      .where(sql`${table.status} IN ('pending', 'released')`),
     check(
       'cloud_agent_pending_uploads_status_check',
       sql`${table.status} IN ('pending', 'linked', 'released', 'reaped')`

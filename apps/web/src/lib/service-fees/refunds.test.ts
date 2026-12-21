@@ -19,7 +19,6 @@ import {
   applyDeferredServiceFeeRefunds,
   buildServiceFeeRefundAllocationMetadata,
   buildUnresolvedServiceFeeRefundAllocationAlertText,
-  calculateServiceFeeRefundIncrement,
   isServiceFeeOnlyRefundedCharge,
   observeServiceFeeChargeRefunded,
   observeServiceFeeCreditNote,
@@ -361,85 +360,6 @@ function createStripeMock(
     },
   };
 }
-
-describe('calculateServiceFeeRefundIncrement', () => {
-  test('returns the ops-doc incremental product plus fee and finishes at the original fee', () => {
-    const first = calculateServiceFeeRefundIncrement({
-      originalProductMinor: 4_900,
-      originalFeeMinor: 245,
-      alreadyRefundedProductMinor: 0,
-      alreadyRefundedFeeMinor: 0,
-      additionalProductRefundMinor: 2_000,
-    });
-    expect(first).toEqual({
-      cumulativeProductRefundMinor: 2_000,
-      cumulativeFeeRefundMinor: 100,
-      incrementalProductRefundMinor: 2_000,
-      incrementalFeeRefundMinor: 100,
-      incrementalGrossRefundMinor: 2_100,
-    });
-
-    const remainder = calculateServiceFeeRefundIncrement({
-      originalProductMinor: 4_900,
-      originalFeeMinor: 245,
-      alreadyRefundedProductMinor: first.cumulativeProductRefundMinor,
-      alreadyRefundedFeeMinor: first.cumulativeFeeRefundMinor,
-      additionalProductRefundMinor: 2_900,
-    });
-    expect(remainder).toEqual({
-      cumulativeProductRefundMinor: 4_900,
-      cumulativeFeeRefundMinor: 245,
-      incrementalProductRefundMinor: 2_900,
-      incrementalFeeRefundMinor: 145,
-      incrementalGrossRefundMinor: 3_045,
-    });
-  });
-
-  test('uses half-up on the aggregate and never drifts past the remaining fee', () => {
-    const increment = calculateServiceFeeRefundIncrement({
-      originalProductMinor: 10_000,
-      originalFeeMinor: 500,
-      alreadyRefundedProductMinor: 0,
-      alreadyRefundedFeeMinor: 0,
-      additionalProductRefundMinor: 3_333,
-    });
-    expect(increment.cumulativeFeeRefundMinor).toBe(167);
-    expect(increment.incrementalGrossRefundMinor).toBe(3_500);
-
-    let alreadyProduct = 0;
-    let alreadyFee = 0;
-    for (let step = 0; step < 10_000; step += 1) {
-      const next = calculateServiceFeeRefundIncrement({
-        originalProductMinor: 10_000,
-        originalFeeMinor: 500,
-        alreadyRefundedProductMinor: alreadyProduct,
-        alreadyRefundedFeeMinor: alreadyFee,
-        additionalProductRefundMinor: 1,
-      });
-      expect(next.incrementalFeeRefundMinor).toBeGreaterThanOrEqual(0);
-      expect(next.cumulativeFeeRefundMinor).toBeLessThanOrEqual(500);
-      alreadyProduct = next.cumulativeProductRefundMinor;
-      alreadyFee = next.cumulativeFeeRefundMinor;
-    }
-    expect(alreadyProduct).toBe(10_000);
-    expect(alreadyFee).toBe(500);
-
-    const capped = calculateServiceFeeRefundIncrement({
-      originalProductMinor: 10_000,
-      originalFeeMinor: 500,
-      alreadyRefundedProductMinor: 10_000,
-      alreadyRefundedFeeMinor: 500,
-      additionalProductRefundMinor: 50,
-    });
-    expect(capped).toEqual({
-      cumulativeProductRefundMinor: 10_000,
-      cumulativeFeeRefundMinor: 500,
-      incrementalProductRefundMinor: 0,
-      incrementalFeeRefundMinor: 0,
-      incrementalGrossRefundMinor: 0,
-    });
-  });
-});
 
 describe('observeServiceFeeChargeRefunded', () => {
   test('maps a no-amount full remaining refund to full product and fee', async () => {

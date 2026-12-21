@@ -9,7 +9,14 @@ import type {
   NetworkSecretPolicy,
   NetworkSecrets,
 } from '@kilocode/worker-utils/network-secrets';
+import {
+  ENVIRONMENT_KEY_PATTERN,
+  ENVIRONMENT_LIMITS as SHARED_ENVIRONMENT_LIMITS,
+  isReservedEnvironmentKey,
+} from '@kilocode/app-shared/agent-profile';
 import { MASKED_SECRET_VALUE, type ProfileOwner } from './types';
+
+export { ENVIRONMENT_KEY_PATTERN, isReservedEnvironmentKey };
 
 export const ENVIRONMENT_SECRET_PLACEHOLDER = '<unchanged>';
 
@@ -47,51 +54,9 @@ export type EnvironmentRepositoryEntry = z.infer<typeof environmentRepositoryEnt
  * secret plaintext may be longer than a plaintext var.
  */
 export const ENVIRONMENT_LIMITS = {
-  MAX_NAME_LENGTH: 100,
-  MAX_KEY_LENGTH: 128,
-  MAX_PLAINTEXT_VALUE_LENGTH: 256,
-  MAX_SECRET_VALUE_LENGTH: 8192,
-  MAX_VARS: 50,
-  MAX_COMMANDS: 1,
+  ...SHARED_ENVIRONMENT_LIMITS,
   MAX_COMMAND_LENGTH: SETUP_SCRIPT_LIMITS.MAX_LENGTH,
 } as const;
-
-export const ENVIRONMENT_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
-
-/**
- * Keys the sandbox runtime owns. Mirrors `RESERVED_ENV_VARS` and
- * `CONTROL_RUNTIME_RESERVED_ENV_VARS` in
- * `services/cloud-agent-next/src/shared/runtime-environment.ts`, plus the
- * runtime-owned prefixes there. The profile package must not import from the
- * service, so the list is mirrored here; `environment-contracts.test.ts`
- * guards the documented contents.
- */
-const RESERVED_ENV_VAR_NAMES: ReadonlySet<string> = new Set([
-  'HOME',
-  'SESSION_ID',
-  'SESSION_HOME',
-  'pnpm_config_store_dir',
-  'SANDBOX_CONTROL_CREDENTIAL',
-  'SANDBOX_CONTROL_URL',
-  'PROVIDER_INSTANCE_ID',
-  'CONTROL_LOG_UPLOAD_URL',
-  'CONTROL_LOG_UPLOAD_GRANT',
-  'CONTROL_WRAPPER_INSTANCE_ID',
-  'CLOUD_AGENT_SENTRY_DSN',
-  'CLOUD_AGENT_SENTRY_ENVIRONMENT',
-  'SANDBOX_TRANSFER_URL',
-  'SANDBOX_TRANSFER_GRANT',
-  'CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE',
-]);
-
-const RESERVED_ENV_VAR_PREFIXES = ['XDG_', 'KILO', 'OPENCODE'] as const;
-
-export function isReservedEnvironmentKey(key: string): boolean {
-  return (
-    RESERVED_ENV_VAR_NAMES.has(key) ||
-    RESERVED_ENV_VAR_PREFIXES.some(prefix => key.startsWith(prefix))
-  );
-}
 
 export type EnvironmentRepositoryIdentity =
   | { platform: 'github'; repoFullName: string }

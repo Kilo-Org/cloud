@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest';
 
 import {
   AGENT_SLUG_PATTERN,
+  ENVIRONMENT_KEY_PATTERN,
+  ENVIRONMENT_LIMITS,
   isRedundantAgentSlug,
+  isReservedEnvironmentKey,
   MAX_AGENT_DESCRIPTION_LENGTH,
   MAX_AGENT_NAME_LENGTH,
   MAX_AGENT_SLUG_LENGTH,
@@ -10,6 +13,8 @@ import {
   PERMISSION_TOOLS,
   readDisabledTools,
   readWholeToolAction,
+  RESERVED_ENVIRONMENT_KEY_NAMES,
+  RESERVED_ENVIRONMENT_KEY_PREFIXES,
   type PermissionTool,
 } from './agent-profile';
 
@@ -145,5 +150,38 @@ describe('agent validation bounds', () => {
     expect(MAX_AGENT_SLUG_LENGTH).toBe(50);
     expect(MAX_AGENT_NAME_LENGTH).toBe(100);
     expect(MAX_AGENT_DESCRIPTION_LENGTH).toBe(2000);
+  });
+});
+
+describe('reserved environment keys', () => {
+  it('rejects every canonical runtime-owned name and prefix', () => {
+    expect(RESERVED_ENVIRONMENT_KEY_NAMES).toContain('CLOUD_AGENT_SENTRY_DSN');
+    for (const key of RESERVED_ENVIRONMENT_KEY_NAMES) {
+      expect(isReservedEnvironmentKey(key)).toBe(true);
+    }
+    for (const prefix of RESERVED_ENVIRONMENT_KEY_PREFIXES) {
+      expect(isReservedEnvironmentKey(`${prefix}_TEST`)).toBe(true);
+    }
+  });
+
+  it('matches stored keys exactly, unlike the upper-casing mobile wrapper', () => {
+    expect(isReservedEnvironmentKey('pnpm_config_store_dir')).toBe(true);
+    expect(isReservedEnvironmentKey('PNPM_CONFIG_STORE_DIR')).toBe(false);
+    expect(isReservedEnvironmentKey('HOME')).toBe(true);
+    expect(isReservedEnvironmentKey('home')).toBe(false);
+  });
+
+  it('allows tokens the sandbox does not own', () => {
+    for (const key of ['API_KEY', 'GH_TOKEN', 'SENTRY_DSN', 'SENTRY_ENVIRONMENT']) {
+      expect(isReservedEnvironmentKey(key)).toBe(false);
+    }
+  });
+
+  it('shares the environment key pattern and bounds', () => {
+    expect(ENVIRONMENT_KEY_PATTERN.test('API_KEY')).toBe(true);
+    expect(ENVIRONMENT_KEY_PATTERN.test('1ABC')).toBe(false);
+    expect(ENVIRONMENT_LIMITS.MAX_KEY_LENGTH).toBe(128);
+    expect(ENVIRONMENT_LIMITS.MAX_PLAINTEXT_VALUE_LENGTH).toBe(256);
+    expect(ENVIRONMENT_LIMITS.MAX_VARS).toBe(50);
   });
 });

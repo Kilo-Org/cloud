@@ -71,6 +71,59 @@ export const MAX_AGENT_SLUG_LENGTH = 50;
 export const MAX_AGENT_NAME_LENGTH = 100;
 export const MAX_AGENT_DESCRIPTION_LENGTH = 2000;
 
+/**
+ * Environment validation bounds shared by the server contracts, database
+ * schema, and editors.
+ */
+export const ENVIRONMENT_LIMITS = {
+  MAX_NAME_LENGTH: 100,
+  MAX_KEY_LENGTH: 128,
+  MAX_PLAINTEXT_VALUE_LENGTH: 256,
+  MAX_SECRET_VALUE_LENGTH: 8192,
+  MAX_VARS: 50,
+  MAX_COMMANDS: 1,
+} as const;
+
+export const ENVIRONMENT_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * Keys the sandbox runtime owns. Mirrors `RESERVED_ENV_VARS` and
+ * `CONTROL_RUNTIME_RESERVED_ENV_VARS` in
+ * `services/cloud-agent-next/src/shared/runtime-environment.ts`, plus the
+ * runtime-owned prefixes there.
+ */
+export const RESERVED_ENVIRONMENT_KEY_NAMES = [
+  'HOME',
+  'SESSION_ID',
+  'SESSION_HOME',
+  'pnpm_config_store_dir',
+  'SANDBOX_CONTROL_CREDENTIAL',
+  'SANDBOX_CONTROL_URL',
+  'PROVIDER_INSTANCE_ID',
+  'CONTROL_LOG_UPLOAD_URL',
+  'CONTROL_LOG_UPLOAD_GRANT',
+  'CONTROL_WRAPPER_INSTANCE_ID',
+  'CLOUD_AGENT_SENTRY_DSN',
+  'CLOUD_AGENT_SENTRY_ENVIRONMENT',
+  'SANDBOX_TRANSFER_URL',
+  'SANDBOX_TRANSFER_GRANT',
+  'CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE',
+] as const;
+
+export const RESERVED_ENVIRONMENT_KEY_PREFIXES = ['XDG_', 'KILO', 'OPENCODE'] as const;
+
+const RESERVED_ENVIRONMENT_KEY_NAME_SET: ReadonlySet<string> = new Set(
+  RESERVED_ENVIRONMENT_KEY_NAMES
+);
+
+/** Whether the sandbox runtime owns this key, matching the stored key exactly. */
+export function isReservedEnvironmentKey(key: string): boolean {
+  return (
+    RESERVED_ENVIRONMENT_KEY_NAME_SET.has(key) ||
+    RESERVED_ENVIRONMENT_KEY_PREFIXES.some(prefix => key.startsWith(prefix))
+  );
+}
+
 /** Tools the editors expose as disableable per agent. */
 export const PERMISSION_TOOLS = [
   'read',

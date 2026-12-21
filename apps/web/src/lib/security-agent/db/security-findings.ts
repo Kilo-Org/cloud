@@ -273,78 +273,6 @@ export async function upsertSecurityFinding(
   }
 }
 
-/**
- * GitHub sometimes creates a new Dependabot alert (new alert number) for the
- * same GHSA/package/manifest when an advisory is updated. Keep the newest
- * alert open and mark older duplicates as ignored with a superseded reference.
- */
-export type SupersedeResult = { count: number; supersededFindingIds: string[] };
-
-export async function supersedeDuplicateFindings(
-  repoFullName: string,
-  securityOwner: SecurityReviewOwner
-): Promise<SupersedeResult> {
-  try {
-    const owner = toOwner(securityOwner);
-    const ownerPartitionColumn =
-      owner.type === 'org'
-        ? security_findings.owned_by_organization_id
-        : security_findings.owned_by_user_id;
-    const { rows } = await db.execute<{ id: string }>(sql`
-    WITH ranked AS (
-      SELECT
-        ${security_findings.id} AS id,
-        ROW_NUMBER() OVER (
-          PARTITION BY ${ownerPartitionColumn},
-                       ${security_findings.repo_full_name},
-                       ${security_findings.source},
-                       ${security_findings.ghsa_id},
-                       ${security_findings.package_name},
-                       ${security_findings.manifest_path}
-          ORDER BY CASE WHEN ${security_findings.source_id} ~ '^[0-9]+$' THEN ${security_findings.source_id}::int ELSE 0 END DESC
-        ) AS rn,
-        FIRST_VALUE(${security_findings.id}) OVER (
-          PARTITION BY ${ownerPartitionColumn},
-                       ${security_findings.repo_full_name},
-                       ${security_findings.source},
-                       ${security_findings.ghsa_id},
-                       ${security_findings.package_name},
-                       ${security_findings.manifest_path}
-          ORDER BY CASE WHEN ${security_findings.source_id} ~ '^[0-9]+$' THEN ${security_findings.source_id}::int ELSE 0 END DESC
-        ) AS canonical_id
-      FROM ${security_findings}
-      WHERE ${security_findings.repo_full_name} = ${repoFullName}
-        AND ${ownerFindingPredicate(owner)}
-        AND ${security_findings.source} = 'dependabot'
-        AND ${security_findings.ghsa_id} IS NOT NULL
-        AND ${security_findings.status} = 'open'
-    ),
-    superseded AS (
-      UPDATE ${security_findings}
-      SET
-        ${sql.identifier(security_findings.status.name)} = 'ignored',
-        ${sql.identifier(security_findings.ignored_reason.name)} = 'superseded:' || ranked.canonical_id,
-        ${sql.identifier(security_findings.ignored_by.name)} = 'system',
-        ${sql.identifier(security_findings.updated_at.name)} = now()
-      FROM ranked
-      WHERE ${security_findings.id} = ranked.id
-        AND ranked.rn > 1
-      RETURNING ${security_findings.id}
-    )
-    SELECT id FROM superseded
-  `);
-
-    const supersededFindingIds = rows.map(r => r.id);
-    return { count: supersededFindingIds.length, supersededFindingIds };
-  } catch (error) {
-    captureException(error, {
-      tags: { operation: 'supersedeDuplicateFindings' },
-      extra: { repoFullName, securityOwner },
-    });
-    throw error;
-  }
-}
-
 export async function getSecurityFindingById(findingId: string): Promise<SecurityFinding | null> {
   try {
     const [finding] = await db
@@ -637,43 +565,6 @@ export async function listSecurityFindings(
   }
 }
 
-export async function countSecurityFindings(params: {
-  owner: SecurityReviewOwner;
-  status?: SecurityFindingStatusFilter;
-  severity?: SecuritySeverity;
-  repoFullName?: string;
-}): Promise<number> {
-  try {
-    const { owner, status, severity, repoFullName } = params;
-    const ownerConverted = toOwner(owner);
-
-    const conditions: Array<SQL | undefined> = [ownerFindingPredicate(ownerConverted)];
-
-    if (status) {
-      conditions.push(findingStatusPredicate(status));
-    }
-    if (severity) {
-      conditions.push(eq(security_findings.severity, severity));
-    }
-    if (repoFullName) {
-      conditions.push(eq(security_findings.repo_full_name, repoFullName));
-    }
-
-    const result = await db
-      .select({ count: count() })
-      .from(security_findings)
-      .where(and(...conditions));
-
-    return result[0]?.count || 0;
-  } catch (error) {
-    captureException(error, {
-      tags: { operation: 'countSecurityFindings' },
-      extra: { params },
-    });
-    throw error;
-  }
-}
-
 export async function getSecurityFindingsSummary(params: {
   owner: SecurityReviewOwner;
   repoFullName?: string;
@@ -751,25 +642,6 @@ export async function getSecurityFindingsSummary(params: {
     captureException(error, {
       tags: { operation: 'getSecurityFindingsSummary' },
       extra: { params },
-    });
-    throw error;
-  }
-}
-
-export async function getRepositoriesWithFindings(owner: SecurityReviewOwner): Promise<string[]> {
-  try {
-    const ownerConverted = toOwner(owner);
-
-    const repos = await db
-      .selectDistinct({ repo_full_name: security_findings.repo_full_name })
-      .from(security_findings)
-      .where(ownerFindingPredicate(ownerConverted));
-
-    return repos.map(r => r.repo_full_name);
-  } catch (error) {
-    captureException(error, {
-      tags: { operation: 'getRepositoriesWithFindings' },
-      extra: { owner },
     });
     throw error;
   }

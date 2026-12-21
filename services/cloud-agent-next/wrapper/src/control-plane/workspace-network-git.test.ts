@@ -5,7 +5,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { git, type ExecResult, type ProcessOptions } from '../utils.js';
 import { fetchIsolatedWorkspace, setIsolatedWorkspaceHead } from './workspace-network-git.js';
-import { REVIEW_ALL_HEADS_REFSPEC } from '../git-review-ref.js';
+import { REVIEW_ALL_HEADS_REFSPEC, REVIEW_HISTORY_STEPS } from '../git-review-ref.js';
 import { handOverWorkspace, runWorkloadGit } from './workload-identity.js';
 
 type GitRunner = (args: string[], options: ProcessOptions) => Promise<ExecResult>;
@@ -62,6 +62,7 @@ async function createFetchFixture(
       ? [
           'clone',
           '--filter=blob:none',
+          ...(shallow ? ['--depth=1'] : []),
           '--no-checkout',
           '--no-local',
           '--quiet',
@@ -320,6 +321,46 @@ it('negotiates incremental isolated fetches without creating a bundle', async ()
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+it.each(REVIEW_HISTORY_STEPS)(
+  'preserves both tips on an isolated review retry with %s',
+  async reviewHistoryStep => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'workspace-review-deepen-'));
+    try {
+      const fixture = await createFetchFixture(root, 4, true, true);
+      const { source, checkout, env, oldRevision } = fixture;
+      const local = (...args: string[]) => gitOutput(checkout, args, env);
+      const head = await advanceFetchFixture(fixture);
+      await gitOutput(source, ['update-ref', 'refs/pull/42/head', head], env);
+      await local('fetch', '--no-tags', 'origin', 'refs/pull/42/head');
+      expect(await local('rev-list', '--count', 'origin/main')).toBe('1');
+      const localCalls: string[][] = [];
+      const input = isolatedFetchInput(fixture, async () => {}, localCalls);
+      const result = await fetchIsolatedWorkspace(
+        { ...input, reviewHistoryStep },
+        'refs/heads/main'
+      );
+      expect(result.exitCode).toBe(0);
+      expect(await local('rev-list', '--count', 'origin/main')).toBe('4');
+      expect(await local('rev-parse', 'FETCH_HEAD')).toBe(head);
+      expect(await local('rev-parse', 'origin/main')).toBe(oldRevision);
+      expect(await local('remote')).toBe('origin');
+      expect(localCalls.flat().join(' ')).not.toContain(input.remoteUrl);
+      const historical = await gitOutput(source, ['rev-parse', 'HEAD:file-0.txt'], env);
+      expect(
+        (
+          await git(['--no-lazy-fetch', 'cat-file', '-e', historical], {
+            cwd: checkout,
+            env,
+            inheritEnv: false,
+          })
+        ).exitCode
+      ).not.toBe(0);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  }
+);
 
 it('expands an isolated blobless review without downloading unrelated or historical blobs', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'workspace-review-expand-'));

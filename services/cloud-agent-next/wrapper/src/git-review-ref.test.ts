@@ -639,6 +639,7 @@ describe('git review refs', () => {
     expect(branchHeadsFetched).toBe(true);
     expect(gitCalls).toContainEqual([
       'fetch',
+      '--progress',
       '--no-tags',
       '--filter=blob:none',
       'origin',

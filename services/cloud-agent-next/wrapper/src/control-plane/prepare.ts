@@ -63,6 +63,7 @@ import {
 import {
   checkoutSyntheticReviewRef,
   isSyntheticReviewRef,
+  REVIEW_HISTORY_STEPS,
   type ReviewCheckoutProbe,
   type ReviewCheckoutSnapshot,
 } from '../git-review-ref.js';
@@ -100,6 +101,7 @@ import {
   createRepositoryPreparation,
   isSingleBranchCloneEligible,
   managedGitHubPreparationGitArgs,
+  reviewCloneBase,
   type RunSetupCommand,
 } from './repository-preparation.js';
 import { createStepBudget, type StepBudget } from './step-budget.js';
@@ -665,6 +667,9 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     const sessionHome = options.env?.SESSION_HOME;
     const isolated = {
       remoteUrl: credentialFreeGitUrl(repo.url),
+      reviewHistoryStep: args.includes('--no-write-fetch-head')
+        ? REVIEW_HISTORY_STEPS.find(step => args.includes(step))
+        : undefined,
       expectedHeadSha: root.spec.expectedHeadSha,
       remoteConfig: managedGitHubPreparationGitArgs(root.spec, 'fetch'),
       remoteEnv: {
@@ -1002,7 +1007,10 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         },
         workspacePath: directory,
         branchName: branch,
-        reviewBaseBranch: review?.cloneScope === 'review_base' ? spec.reviewBaseBranch : undefined,
+        // Reusing an unstamped clone skips onCloneAttempt, but the alias and
+        // comparison history may still need to be prepared on this attempt.
+        reviewBaseBranch:
+          review && review.cloneScope !== 'default_branch' ? reviewCloneBase(spec) : undefined,
         signal,
         redact,
         route: gitRoute,

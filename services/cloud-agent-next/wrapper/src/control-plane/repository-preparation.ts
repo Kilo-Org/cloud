@@ -36,6 +36,7 @@ import {
 export const SETUP_COMMAND_INACTIVITY_TIMEOUT_MS = 5 * 60_000;
 export const SETUP_COMMAND_HARD_TIMEOUT_MS = 8 * 60_000;
 export const LOCAL_GIT_TIMEOUT_MS = 30_000;
+export const BITMAP_CLONE_HISTORY_DEEPEN = 200;
 /** Spec §7 "Clone or fetch": network errors get 3 attempts with backoff. */
 const CLONE_RETRY_ATTEMPTS = 3;
 const CLONE_RETRY_BACKOFF_MS = [1_000, 2_000];
@@ -190,6 +191,21 @@ export type CloneInput = {
   onProgress: (detail?: string) => void;
 };
 
+/** Eligibility is the same for a new clone and an unstamped checkout retry. */
+export function reviewCloneBase(
+  spec: Pick<
+    ControlPlaneRouteSpec,
+    'createdOnPlatform' | 'git' | 'branch' | 'branchMode' | 'reviewBaseBranch'
+  >
+): string | undefined {
+  return spec.createdOnPlatform === 'code-review' &&
+    spec.branchMode === undefined &&
+    spec.branch !== undefined &&
+    matchesProviderReviewRef(spec.git?.platform, spec.branch)
+    ? spec.reviewBaseBranch
+    : undefined;
+}
+
 export type SetupCommandsInput = {
   commands: readonly string[];
   /** Which list these commands came from; reported on every setup event. */
@@ -304,7 +320,6 @@ export function createRepositoryPreparation(
     // blob promisor fetch. Step 2 then deepens recent commit/tree metadata bloblessly
     // (--deepen=200, ~0.5s) while remote.origin.fetch is still single-branch, avoiding
     // full --unshallow tree walks across 18k+ commits that time out under concurrent load.
-    const BITMAP_CLONE_HISTORY_DEEPEN = 200;
     const useBitmapBlobless = useBlobless && useSingleBranch && spec.baseSha === undefined;
     const isFilterRejectedOutput = (res: ExecResult): boolean =>
       res.exitCode !== 0 &&
@@ -314,13 +329,7 @@ export function createRepositoryPreparation(
       );
     // Clone the target; the provider's synthetic head (including forks) is
     // fetched separately, never by source branch.
-    let reviewBase =
-      useSingleBranch &&
-      noCheckout &&
-      spec.branchMode === undefined &&
-      matchesProviderReviewRef(spec.git.platform, spec.branch ?? '')
-        ? spec.reviewBaseBranch
-        : undefined;
+    let reviewBase = useSingleBranch ? reviewCloneBase(spec) : undefined;
     const startedAt = Date.now();
     let cloneAttempts = 0;
     let filterRejected = false;

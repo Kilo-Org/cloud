@@ -3,7 +3,13 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { ExecResult, ProcessOptions } from '../utils.js';
-import { REVIEW_ALL_HEADS_REFSPEC, verifiedLocalReviewCommit } from '../git-review-ref.js';
+import {
+  REVIEW_ALL_HEADS_REFSPEC,
+  REVIEW_HISTORY_DEEPEN,
+  REVIEW_HISTORY_STEPS,
+  verifiedLocalReviewCommit,
+} from '../git-review-ref.js';
+import { BITMAP_CLONE_HISTORY_DEEPEN } from './repository-preparation.js';
 import {
   closePinnedDescriptor,
   openPinnedDirectory,
@@ -298,6 +304,7 @@ async function grantWorkloadReadAccess(scratch: string, bare: string, gid: numbe
 type IsolatedWorkspaceGit = {
   remoteUrl: string;
   expectedHeadSha?: string;
+  reviewHistoryStep?: (typeof REVIEW_HISTORY_STEPS)[number];
   remoteConfig: string[];
   remoteEnv: Record<string, string>;
   options: ProcessOptions;
@@ -354,13 +361,14 @@ export async function fetchIsolatedWorkspace(
   // An unstamped review retry may need the advertised refs of a normal clone.
   // Only recognize the fixed refspec, never forward an arbitrary mapping.
   const expandReview = ref === REVIEW_ALL_HEADS_REFSPEC;
+  const historyStep = input.reviewHistoryStep;
   const branches = ref === undefined || expandReview;
   const localFetchFlags = ref === undefined ? ['--prune'] : ['--no-tags'];
   const branch = ref === undefined || ref.startsWith('refs/') ? ref : `refs/heads/${ref}`;
   const fetchRef = branches ? '+refs/heads/*:refs/heads/*' : `${branch}:refs/kilo/fetched`;
   try {
     let blobless = false;
-    if (expandReview) {
+    if (expandReview || historyStep) {
       const filter = await input.runLocal(
         ['config', '--get', 'remote.origin.partialclonefilter'],
         input.options
@@ -370,7 +378,7 @@ export async function fetchIsolatedWorkspace(
       blobless = filter.exitCode === 0 && filter.stdout.trim() === 'blob:none';
     }
     // A promisor pack cannot serve as a complete local seed.
-    const seed = blobless ? null : await readLocalSeed(input, scratch);
+    const seed = blobless || historyStep ? null : await readLocalSeed(input, scratch);
     await createBareRepository(bare);
     if (seed !== null) await seedBareRepository(bare, seed);
     const fetched = await input.runRemote(
@@ -378,6 +386,11 @@ export async function fetchIsolatedWorkspace(
         ...input.remoteConfig,
         'fetch',
         '--no-write-fetch-head',
+        ...(historyStep || expandReview ? ['--progress'] : []),
+        // The scratch repository starts empty, so use an absolute window.
+        ...(historyStep === REVIEW_HISTORY_STEPS[0]
+          ? [`--depth=${1 + BITMAP_CLONE_HISTORY_DEEPEN + REVIEW_HISTORY_DEEPEN}`]
+          : []),
         ...(blobless ? ['--filter=blob:none'] : []),
         ...(ref === undefined ? [] : ['--no-tags']),
         '--',
@@ -387,6 +400,41 @@ export async function fetchIsolatedWorkspace(
       { ...remoteOptions, cwd: bare }
     );
     if (fetched.exitCode !== 0) return fetched;
+    if (historyStep) {
+      // Bundle import cannot move an existing shallow boundary. Serve the
+      // scratch history locally, without changing FETCH_HEAD, the pinned
+      // target ref or the workload's persistent promisor configuration.
+      await grantWorkloadReadAccess(scratch, bare, input.workloadGid);
+      const remote = path.basename(scratch);
+      return await input.runLocal(
+        [
+          '-c',
+          'protocol.file.allow=always',
+          '-c',
+          `remote.${remote}.url=${bare}`,
+          ...(blobless
+            ? [
+                '-c',
+                `remote.${remote}.promisor=true`,
+                '-c',
+                `remote.${remote}.partialclonefilter=blob:none`,
+              ]
+            : []),
+          'fetch',
+          '--progress',
+          '--no-tags',
+          '--no-write-fetch-head',
+          '--refmap=',
+          historyStep,
+          '--upload-pack',
+          "git --no-lazy-fetch -c safe.directory='*' -c uploadpack.allowFilter=true upload-pack",
+          '--',
+          remote,
+          'refs/kilo/fetched',
+        ],
+        input.options
+      );
+    }
     const localRef = branches
       ? REVIEW_ALL_HEADS_REFSPEC
       : branch?.startsWith('refs/heads/')

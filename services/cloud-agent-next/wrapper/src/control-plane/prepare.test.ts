@@ -1809,20 +1809,35 @@ describe('createPreparationManager', () => {
         for (const distance of distances) {
           const branch = `refs/pull/${distance}/head`;
           const directory = path.join(root, `workspace-${distance}`);
-          const harness = createHarness(timers({ cloneMs: 10_000 }));
-          harness.setGit((args, options) =>
-            processUtils.git(args, { ...options, env, inheritEnv: false })
-          );
-          await harness.manager.prepare(
-            routeSpec({
-              directory,
-              branch,
-              createdOnPlatform: 'code-review',
-              reviewBaseBranch: 'stack/parent',
-              git: { url: `file://${root}`, platform: 'github' },
-            })
-          );
+          const spec = routeSpec({
+            directory,
+            branch,
+            createdOnPlatform: 'code-review',
+            reviewBaseBranch: 'stack/parent',
+            git: { url: `file://${root}`, platform: 'github' },
+          });
+          const runGit = (args: string[], options?: ProcessOptions) =>
+            processUtils.git(args, { ...options, env, inheritEnv: false });
+          if (distance === 250) {
+            // Fail after clone but before the target alias and merge-base check.
+            const first = createHarness(timers({ cloneMs: 10_000 }));
+            first.setGit((args, options) =>
+              args[0] === 'show-ref' ? result(128) : runGit(args, options)
+            );
+            await first.manager.prepare(spec);
+            expect(lastFrame(first.frames)).toMatchObject({ type: 'session.failed' });
+          }
+          const harness = createHarness(timers({ cloneMs: 10_000 }), {
+            hasGit: existsSync(path.join(directory, '.git')),
+          });
+          harness.setGit(runGit);
+          await harness.manager.prepare(spec);
           expect(lastFrame(harness.frames)).toMatchObject({ type: 'session.ready' });
+          if (distance === 250)
+            expect(harness.gitCalls.some(args => args.includes('clone'))).toBe(false);
+          expect(git(directory, 'symbolic-ref', 'refs/remotes/origin/HEAD')).toBe(
+            'refs/remotes/origin/stack/parent'
+          );
           expect(git(directory, 'rev-parse', 'HEAD')).toBe(git(root, 'rev-parse', branch));
           expect(git(directory, 'merge-base', 'origin/stack/parent', 'HEAD')).toBe(
             git(root, 'rev-parse', `${branch}^`)
@@ -1839,6 +1854,11 @@ describe('createPreparationManager', () => {
           const count = Number(git(directory, 'rev-list', '--count', 'origin/stack/parent'));
           if (distance === 10) expect(count).toBe(201);
           if (distance === 250) expect(count).toBeLessThan(tip);
+          for (const args of harness.gitCalls.filter(args =>
+            args.includes('--no-write-fetch-head')
+          )) {
+            expect(args).toContain('--progress');
+          }
         }
       } finally {
         await fs.rm(root, { recursive: true, force: true });

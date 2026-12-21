@@ -30,6 +30,8 @@ const ROOT_GITATTRIBUTES = '.gitattributes';
 const TREE_ENTRY_PATTERN = /^[0-7]{6} blob ([0-9a-f]{40}|[0-9a-f]{64})\t\.gitattributes\0$/;
 const FULL_COMMIT_SHA_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 export const REVIEW_ALL_HEADS_REFSPEC = '+refs/heads/*:refs/remotes/origin/*';
+export const REVIEW_HISTORY_DEEPEN = 800;
+export const REVIEW_HISTORY_STEPS = [`--deepen=${REVIEW_HISTORY_DEEPEN}`, '--unshallow'] as const;
 
 type GitRunner = (args: string[], opts?: ProcessOptions) => Promise<ExecResult>;
 
@@ -334,7 +336,7 @@ async function recoverReviewMergeBase(
 ): Promise<void> {
   const redact = options.redact ?? redactSecrets;
   const local = probeOptions(options, REVIEW_COMMIT_ID_MAX_OUTPUT_BYTES);
-  for (const depth of ['--deepen=800', '--unshallow']) {
+  for (const depth of REVIEW_HISTORY_STEPS) {
     const common = await options.runGit(
       ['--no-lazy-fetch', 'merge-base', `refs/remotes/origin/${baseBranch}`, checkoutTarget],
       local
@@ -354,6 +356,7 @@ async function recoverReviewMergeBase(
     const fetched = await options.runGit(
       [
         'fetch',
+        '--progress',
         '--no-tags',
         '--no-write-fetch-head',
         '--refmap=',
@@ -400,7 +403,14 @@ export async function checkoutSyntheticReviewRef(options: GitReviewRefOptions): 
   let narrow = options.singleBranchClone === true;
   const expandClone = async () => {
     const expanded = await options.runGit(
-      ['fetch', '--no-tags', '--filter=blob:none', 'origin', REVIEW_ALL_HEADS_REFSPEC],
+      [
+        'fetch',
+        '--progress',
+        '--no-tags',
+        '--filter=blob:none',
+        'origin',
+        REVIEW_ALL_HEADS_REFSPEC,
+      ],
       longGitOptions(
         options.workspacePath,
         options.signal,

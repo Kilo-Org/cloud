@@ -45,6 +45,14 @@ describe('Axiom deploy annotation wiring', () => {
       assert.ok(needs.includes(target.needs), `${target.job} must need ${target.needs}`);
       assert.match(String(job.if), /Kilo-Org\/cloud/);
       assert.match(String(job.if), /refs\/heads\/main/);
+      // Explicit gate, never implicit success(): a skipped transitive
+      // ancestor (kilo-app always skips reuse or validate) would otherwise
+      // skip the annotation on every successful release.
+      assert.match(String(job.if), /!cancelled\(\)/, `${target.job} must gate on !cancelled()`);
+      assert.ok(
+        String(job.if).includes(`needs.${target.needs}.result == 'success'`),
+        `${target.job} must explicitly require ${target.needs} success`
+      );
       assert.equal(job.permissions['id-token'], 'write');
       assert.equal(job.permissions.contents, 'read');
 

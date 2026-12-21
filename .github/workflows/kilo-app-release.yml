@@ -1201,7 +1201,10 @@ jobs:
   # Axiom token (ci-kilo-app-release) and annotates; it installs nothing.
   annotate-release:
     needs: [check-changes, build-and-submit]
-    if: github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud'
+    # Explicit success gate like publish-kwf-e2e-apk: implicit success() would
+    # skip this job on every run, because a successful release always skips
+    # either `reuse` or `validate` upstream of build-and-submit.
+    if: ${{ !cancelled() && needs.build-and-submit.result == 'success' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud' }}
     environment: release
     permissions:
       contents: read

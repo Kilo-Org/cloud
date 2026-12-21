@@ -507,7 +507,9 @@ jobs:
   # Axiom token (ci-cloud-extension-release) and annotates; it installs nothing.
   annotate-release:
     needs: [build-artifacts, release]
-    if: github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud'
+    # Explicit success gate, not implicit success(): a skipped transitive
+    # ancestor must never silently skip the annotation.
+    if: ${{ !cancelled() && needs.release.result == 'success' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud' }}
     environment: release
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 10

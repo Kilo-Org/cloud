@@ -60,6 +60,7 @@ export type FailureReason =
   | 'dpop_htm_mismatch'
   | 'dpop_htu_mismatch'
   | 'dpop_iat'
+  | 'dpop_replayed'
   | 'jwks_unavailable'
   | 'bootstrap_unavailable'
   | 'feed_unavailable'

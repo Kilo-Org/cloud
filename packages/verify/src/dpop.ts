@@ -24,7 +24,40 @@ export type DpopFailureReason =
   | 'dpop_ath_mismatch'
   | 'dpop_htm_mismatch'
   | 'dpop_htu_mismatch'
-  | 'dpop_iat';
+  | 'dpop_iat'
+  | 'dpop_replayed';
+
+/**
+ * Single-use `jti` replay guard for DPoP proofs (RFC 9449 §11.1). Returns `true` when `jti` was
+ * fresh and recorded, or `false` when it has already been seen inside its validity window.
+ */
+export type DpopReplayCheck = (jti: string, iat: number) => boolean | Promise<boolean>;
+
+/**
+ * Bounded per-isolate DPoP `jti` replay cache covering the ±`TOKEN_CLOCK_SKEW_SECONDS` proof
+ * validity window. Evicts expired entries first, then oldest entries when at `maxEntries`.
+ */
+export function createDpopReplayCache(maxEntries = 10_000): DpopReplayCheck {
+  const seen = new Map<string, number>();
+  return (jti: string, iat: number): boolean => {
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const existing = seen.get(jti);
+    if (existing !== undefined && existing > nowSeconds) return false;
+    if (seen.size >= maxEntries) {
+      for (const [key, exp] of seen) {
+        if (exp <= nowSeconds) seen.delete(key);
+        if (seen.size < maxEntries) break;
+      }
+      if (seen.size >= maxEntries) {
+        const oldest = seen.keys().next().value;
+        if (oldest !== undefined) seen.delete(oldest);
+      }
+    }
+    const expiresAt = Math.max(nowSeconds, iat) + TOKEN_CLOCK_SKEW_SECONDS * 2;
+    seen.set(jti, expiresAt);
+    return true;
+  };
+}
 
 export type DpopRequestInput = {
   /** Value of the HTTP `DPoP` request header, or null when absent. */
@@ -198,6 +231,7 @@ export async function verifyDpopProof(input: {
   method: string;
   url: string;
   nowSeconds?: number;
+  consumeJti?: DpopReplayCheck;
 }): Promise<DpopProofVerifyResult> {
   const { proof, method, url } = input;
   if (proof.length === 0 || proof.length > DPOP_MAX_PROOF_LENGTH || proof.includes(',')) {
@@ -213,7 +247,8 @@ export async function verifyDpopProof(input: {
   const claims = DpopClaimsSchema.safeParse(jws.payload);
   if (!claims.success) return { ok: false, reason: 'dpop_invalid' };
 
-  if (claims.data.htm.toUpperCase() !== method.toUpperCase()) {
+  // RFC 9110 section 9.1 / RFC 9449 section 4.3: HTTP method tokens are case-sensitive.
+  if (claims.data.htm !== method) {
     return { ok: false, reason: 'dpop_htm_mismatch' };
   }
   const expectedHtu = canonicalTargetUrl(url);
@@ -229,6 +264,9 @@ export async function verifyDpopProof(input: {
     return { ok: false, reason: 'dpop_invalid' };
   }
   const jkt = await computeJwkThumbprint(header.data.jwk);
+  if (input.consumeJti !== undefined && !(await input.consumeJti(claims.data.jti, claims.data.iat))) {
+    return { ok: false, reason: 'dpop_replayed' };
+  }
   return {
     ok: true,
     jkt,
@@ -240,8 +278,8 @@ export async function verifyDpopProof(input: {
 
 /**
  * Verifies an RFC 9449 §7.1 resource-server DPoP proof bound to an access token carrying
- * `cnf.jkt`: checks `htm`, `htu`, `iat`, signature, `jkt === expectedJkt`, and required
- * `ath === base64url(SHA-256(accessToken))`.
+ * `cnf.jkt`: checks `htm`, `htu`, `iat`, signature, `jkt === expectedJkt`, required
+ * `ath === base64url(SHA-256(accessToken))`, and optional single-use `jti` replay protection.
  */
 export async function verifyResourceDpopProof(input: {
   proof: string;
@@ -250,10 +288,18 @@ export async function verifyResourceDpopProof(input: {
   accessToken: string;
   expectedJkt: string;
   nowSeconds?: number;
+  consumeJti?: DpopReplayCheck;
 }): Promise<
   { ok: true; jkt: string; jti: string; iat: number } | { ok: false; reason: DpopFailureReason }
 > {
-  const checked = await verifyDpopProof(input);
+  // Check cryptographic proof + binding before recording `jti` so a forged binding cannot poison
+  // replay state for another token.
+  const checked = await verifyDpopProof({
+    proof: input.proof,
+    method: input.method,
+    url: input.url,
+    nowSeconds: input.nowSeconds,
+  });
   if (!checked.ok) return checked;
   if (!constantTimeEqual(checked.jkt, input.expectedJkt)) {
     return { ok: false, reason: 'dpop_jkt_mismatch' };
@@ -264,6 +310,9 @@ export async function verifyResourceDpopProof(input: {
   const expectedAth = await computeDpopAth(input.accessToken);
   if (!constantTimeEqual(checked.ath, expectedAth)) {
     return { ok: false, reason: 'dpop_ath_mismatch' };
+  }
+  if (input.consumeJti !== undefined && !(await input.consumeJti(checked.jti, checked.iat))) {
+    return { ok: false, reason: 'dpop_replayed' };
   }
   return { ok: true, jkt: checked.jkt, jti: checked.jti, iat: checked.iat };
 }

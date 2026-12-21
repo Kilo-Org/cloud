@@ -158,7 +158,13 @@ describe('access token claims', () => {
     ['the service profile', serviceClaims(), true],
     ['unknown claims', serviceClaims({ future_claim: { nested: 'x' }, extra: 1 }), true],
     ['valid RFC 9449 cnf.jkt', serviceClaims({ cnf: { jkt: 'A'.repeat(43) } }), true],
+    [
+      'non-canonical RFC 9449 cnf.jkt (non-zero trailing padding bits)',
+      serviceClaims({ cnf: { jkt: `${'A'.repeat(42)}B` } }),
+      false,
+    ],
     ['malformed RFC 9449 cnf.jkt', serviceClaims({ cnf: { jkt: 'x' } }), false],
+    ['forward-compatible RFC 7800 cnf member', serviceClaims({ cnf: { x5t: 'abc' } }), true],
     [
       'a user token with org, sid, act, amr',
       serviceClaims({

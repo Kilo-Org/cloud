@@ -35,11 +35,13 @@ export {
   DPOP_MAX_PROOF_LENGTH,
   computeDpopAth,
   computeJwkThumbprint,
+  createDpopReplayCache,
   verifyDpopProof,
   verifyResourceDpopProof,
   type DpopFailureReason,
   type DpopProofVerifyResult,
   type DpopPublicJwk,
+  type DpopReplayCheck,
   type DpopRequestInput,
 } from './dpop';
 export type { WaitUntil } from './flight';

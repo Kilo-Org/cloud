@@ -44,7 +44,7 @@ import {
   VERIFIER_RETRY_AFTER_SECONDS,
   WEBHOOK_MAX_BODY_BYTES,
 } from './constants';
-import { verifyDpopProof } from '@kilocode/verify';
+import { createDpopReplayCache, verifyDpopProof } from '@kilocode/verify';
 import {
   recordDbMigrationLeaseDenial,
   serveDbMigrationLease,
@@ -570,6 +570,9 @@ function bundleRouteResponse(result: BundleResult | RouteRefusal): Response {
  * verifier's own reason; its name never reaches the policy check. The body is read only after the
  * token verified.
  */
+/** Per-isolate bounded DPoP `jti` replay cache for `POST /v1/token` (RFC 9449 §11.1). */
+const stsDpopReplay = createDpopReplayCache();
+
 async function tokenRequest(
   request: Request,
   env: Env,
@@ -596,8 +599,25 @@ async function tokenRequest(
           proof: dpopHeader,
           method: request.method,
           url: `${config.issuer}${STS_TOKEN_HTTP_PATH}`,
+          consumeJti: stsDpopReplay,
         });
-        if (!checked.ok) return { status: 'invalid_request' };
+        if (!checked.ok) {
+          console.warn(
+            JSON.stringify({
+              event: 'sts.token.dpop_refused',
+              reason: checked.reason,
+              workload: caller.workload,
+            })
+          );
+          recordDenial(env, config, waitUntil, {
+            kind: 'token',
+            channel: 'http',
+            reason: checked.reason,
+            actor: caller.workload,
+            claims: caller.claims,
+          });
+          return { status: 'invalid_request' };
+        }
         if (typeof body !== 'object' || body === null || Array.isArray(body)) {
           return { status: 'invalid_request' };
         }

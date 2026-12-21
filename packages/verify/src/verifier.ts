@@ -15,7 +15,12 @@ import {
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import { createBootstrap, type Bootstrap, type UtsBootstrapSource } from './bootstrap';
-import { verifyResourceDpopProof, type DpopRequestInput } from './dpop';
+import {
+  createDpopReplayCache,
+  verifyResourceDpopProof,
+  type DpopReplayCheck,
+  type DpopRequestInput,
+} from './dpop';
 import { createFailures, type FailureReason, type VerifyFailure } from './failure';
 import { handOff, newCallScope, type CallScope, type WaitUntil } from './flight';
 import {
@@ -140,6 +145,11 @@ export type VerifierConfig = {
    * service publishes no such document; its challenges then name none.
    */
   resourceMetadataUrl?: string;
+  /**
+   * Optional single-use DPoP `jti` replay guard (RFC 9449 §11.1). Defaults to a bounded
+   * per-verifier in-memory TTL cache covering the ±60s `iat` skew window.
+   */
+  dpopReplay?: DpopReplayCheck;
   sts?: {
     /** Exact `iss` of STS tokens, such as `STS_ISSUERS.production`; `https:`, or `http:` on localhost. */
     issuer: string;
@@ -601,6 +611,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
   const audience = config.audience;
   const environment = config.environment;
   const failures = createFailures(config.resourceMetadataUrl);
+  const dpopReplay = config.dpopReplay ?? createDpopReplayCache();
   const sts: StsIssuer | null =
     config.sts === undefined
       ? null
@@ -974,6 +985,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
         url: dpop.url,
         accessToken: token,
         expectedJkt,
+        consumeJti: dpopReplay,
       });
       return verified.ok ? null : failures.invalidDpopToken(verified.reason);
     }

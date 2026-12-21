@@ -112,7 +112,9 @@ const EnvVarsSchema = z
     /**
      * RFC 9449 section 6.1 sender-constrained access tokens. `on` emits `cnf.jkt` and
      * `token_type: 'DPoP'` on access tokens minted with a verified DPoP proof; absent or `off`
-     * (default) emits Bearer access tokens so resource servers can upgrade `@kilocode/verify` first.
+     * (default) emits Bearer access tokens. Before enabling `on`, every target resource server
+     * must pass the `Request` (or `ctx.dpop`) into `@kilocode/verify` and accept `Authorization:
+     * DPoP`, and first-party clients must present `Authorization: DPoP` with a `DPoP` proof.
      */
     UTS_BIND_DPOP_ACCESS_TOKENS: z.enum(['on', 'off']).optional(),
     /**

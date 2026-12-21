@@ -144,11 +144,14 @@ export const AccessTokenHeaderSchema = z.looseObject({
 /** JWT NumericDate in whole seconds. */
 const NumericDateSchema = z.number().int().nonnegative();
 
-/** RFC 7638 base64url SHA-256 JWK thumbprint (43 unpadded chars, 32 bytes). */
-export const DpopJktSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
+/** Canonical RFC 7638 base64url SHA-256 JWK thumbprint (43 unpadded chars, zero trailing bits). */
+export const DpopJktSchema = z.string().regex(/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/);
 
-/** RFC 9449 section 6.1 `cnf` claim binding an access token to a DPoP public key thumbprint. */
-export const DpopConfirmationSchema = z.strictObject({ jkt: DpopJktSchema });
+/**
+ * RFC 9449 section 6.1 `cnf` claim. Loose so future RFC 7800 confirmation members remain
+ * forward-compatible while strictly validating `jkt` whenever present.
+ */
+export const DpopConfirmationSchema = z.looseObject({ jkt: DpopJktSchema.optional() });
 export type DpopConfirmation = z.infer<typeof DpopConfirmationSchema>;
 
 /** RFC 8693 actor: one entry per delegation hop, the outermost entry is the current actor. */

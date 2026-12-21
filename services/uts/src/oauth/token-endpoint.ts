@@ -1,4 +1,5 @@
 import {
+  KILO_API_HOME_WIDGET_SCOPE,
   KILO_CLI_CLIENT_ID,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_WEB_CLIENT_ID,
@@ -957,7 +958,19 @@ async function refresh(request: Request, params: Params, deps: TokenDeps): Promi
       return result.outcome === 'temporarily_unavailable'
         ? temporarilyUnavailable()
         : refuseStoredGrant(deps, 'refresh_token', client, result.outcome);
-    return await completeMint(deps, client, grantId, result, null, 'refresh_token', proof.jkt);
+    // Home-widget grants use the Bearer-only `HomeWidgetGrantResponseSchema` on initial exchange;
+    // keep their refresh tokens Bearer as well so exchange and refresh stay consistent.
+    const isHomeWidget =
+      result.scopes.length === 1 && result.scopes[0] === KILO_API_HOME_WIDGET_SCOPE;
+    return await completeMint(
+      deps,
+      client,
+      grantId,
+      result,
+      null,
+      'refresh_token',
+      isHomeWidget ? undefined : proof.jkt
+    );
   }
 
   const refused = refuseThirdPartyProof(request);

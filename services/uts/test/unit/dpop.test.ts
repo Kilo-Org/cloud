@@ -274,10 +274,10 @@ describe('DPoP proof verification', () => {
       endpoints: { issuer, jwksUri: `${issuer}/jwks` },
     } as never;
 
-    // Presenting a cnf.jkt-bound token as Bearer (or without a DPoP proof) fails closed.
+    // Presenting a cnf.jkt-bound token as Bearer (or without a DPoP proof) fails closed with a DPoP challenge.
     expect(
       await checkAccountBearer(`Bearer ${token}`, UTS_PATS_MANAGE_SCOPE, cfg, keys, now)
-    ).toEqual({ status: 'invalid' });
+    ).toEqual({ status: 'invalid_dpop', reason: 'dpop_required' });
 
     // Presenting with Authorization: DPoP + valid DPoP proof (matching htm, htu, jkt, ath) succeeds.
     const ath = await computeDpopAth(token);
@@ -297,5 +297,14 @@ describe('DPoP proof verification', () => {
         url: `${issuer}/pats`,
       })
     ).toMatchObject({ status: 'ok', caller: { accountId: 'user-1' } });
+
+    // Replaying the exact same DPoP proof `jti` is rejected.
+    expect(
+      await checkAccountBearer(`DPoP ${token}`, UTS_PATS_MANAGE_SCOPE, cfg, keys, now, {
+        proof: dpopProof,
+        method: 'POST',
+        url: `${issuer}/pats`,
+      })
+    ).toEqual({ status: 'invalid_dpop', reason: 'dpop_replayed' });
   });
 });

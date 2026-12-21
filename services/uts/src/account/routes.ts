@@ -37,6 +37,7 @@ import {
   credentialInvalid,
   credentialMissing,
   dependencyUnavailable,
+  dpopCredentialInvalid,
   insufficientScope,
   methodNotAllowed,
 } from './responses';
@@ -654,6 +655,8 @@ export async function handleAccountRequest(
       return credentialMissing(deps.config);
     case 'invalid':
       return credentialInvalid(deps.config, 'the access token is not valid for this route');
+    case 'invalid_dpop':
+      return dpopCredentialInvalid(deps.config, 'a valid DPoP proof is required for this token');
     case 'client_not_allowed':
       return accountError('access_denied', 403, 'this client may not use this route');
     case 'insufficient_scope':

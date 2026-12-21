@@ -195,7 +195,11 @@ jobs:
       - name: Setup pnpm
         run: |
           set -euo pipefail
-          pkg_mgr=$(node -p 'require("./engine/package.json").packageManager')
+          pkg_mgr=$(node -p 'require("./engine/package.json").packageManager ?? ""')
+          if [[ -z "$pkg_mgr" || "$pkg_mgr" != pnpm@* ]]; then
+            echo "::error::engine/package.json must declare a pnpm@<version> packageManager (got '$pkg_mgr')" >&2
+            exit 1
+          fi
           pnpm_spec="${pkg_mgr%%+*}"
           if command -v corepack >/dev/null 2>&1; then
             COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack enable pnpm

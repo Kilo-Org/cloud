@@ -974,62 +974,63 @@ describe('event-service WebSocket connection tickets', () => {
     expect(workerEntry).not.toHaveProperty('TICKET_MINT_BUDGET_MS');
   });
 
-  it('answers the retryable status when the platform drops the mint hop', async () => {
-    // A cold unique object (the first use of every ticket id) can be answered
-    // with a transient platform failure. The mint did not run, so a retry can
-    // still succeed and the client's reconnect must not be told the mint is
-    // broken.
-    const namespace = ticketNamespace();
-    const realGet = namespace.get.bind(namespace);
-    const get = vi.spyOn(namespace, 'get').mockImplementation((id, options) =>
-      id.name === undefined
-        ? ({
-            mint: async () => {
-              throw Object.assign(
-                new Error('Durable Object is overloaded. Too much data queued.'),
-                {
-                  overloaded: true,
-                }
-              );
-            },
-          } as unknown as DurableObjectStub<ConnectionTicketDO>)
-        : realGet(id, options)
-    );
-    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
-    const token = await chatToken('user-ticket-transient-mint');
-    let res: Response;
-    try {
-      res = await SELF.fetch('https://events.test/connect-ticket', {
-        method: 'POST',
-        headers: { authorization: `Bearer ${token}` },
-      });
-      expect(res.status).toBe(503);
-      await expect(res.json()).resolves.toEqual({ error: 'Ticket mint failed' });
-      const reasons = log.mock.calls
-        .map(call => call[0])
-        .filter((line): line is string => typeof line === 'string')
-        .flatMap(line => {
-          try {
-            return [JSON.parse(line) as Record<string, unknown>];
-          } catch {
-            return [];
-          }
-        })
-        .filter(line => line.route === '/connect-ticket');
-      expect(reasons).toEqual([
-        expect.objectContaining({
-          status: 503,
-          outcome: 'mint_unavailable',
-          stage: 'do_mint',
-          reason: 'do_overloaded',
-        }),
-      ]);
-      expect(JSON.stringify(log.mock.calls)).not.toContain('Durable Object');
-    } finally {
-      get.mockRestore();
-      log.mockRestore();
+  it.each([false, true])(
+    'answers the retryable status when the platform drops the mint hop (overloaded flag: %s)',
+    async overloaded => {
+      // A cold unique object (the first use of every ticket id) can be answered
+      // with a transient platform failure. The mint did not run, so a retry can
+      // still succeed and the client's reconnect must not be told the mint is
+      // broken.
+      const namespace = ticketNamespace();
+      const realGet = namespace.get.bind(namespace);
+      const get = vi.spyOn(namespace, 'get').mockImplementation((id, options) =>
+        id.name === undefined
+          ? ({
+              mint: async () => {
+                throw Object.assign(
+                  new Error('Durable Object is overloaded. Too much data queued.'),
+                  overloaded ? { overloaded: true } : {}
+                );
+              },
+            } as unknown as DurableObjectStub<ConnectionTicketDO>)
+          : realGet(id, options)
+      );
+      const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      const token = await chatToken('user-ticket-transient-mint');
+      let res: Response;
+      try {
+        res = await SELF.fetch('https://events.test/connect-ticket', {
+          method: 'POST',
+          headers: { authorization: `Bearer ${token}` },
+        });
+        expect(res.status).toBe(503);
+        await expect(res.json()).resolves.toEqual({ error: 'Ticket mint failed' });
+        const reasons = log.mock.calls
+          .map(call => call[0])
+          .filter((line): line is string => typeof line === 'string')
+          .flatMap(line => {
+            try {
+              return [JSON.parse(line) as Record<string, unknown>];
+            } catch {
+              return [];
+            }
+          })
+          .filter(line => line.route === '/connect-ticket');
+        expect(reasons).toEqual([
+          expect.objectContaining({
+            status: 503,
+            outcome: 'mint_unavailable',
+            stage: 'do_mint',
+            reason: 'do_overloaded',
+          }),
+        ]);
+        expect(JSON.stringify(log.mock.calls)).not.toContain('Durable Object');
+      } finally {
+        get.mockRestore();
+        log.mockRestore();
+      }
     }
-  });
+  );
 
   it('distinguishes a legacy auth dependency failure from a rejected mint without changing the response', async () => {
     const token = await chatToken('user-ticket-auth-failure');

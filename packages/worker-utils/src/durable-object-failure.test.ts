@@ -166,6 +166,23 @@ describe('classifyDurableObjectFailure', () => {
     ).toBe('retryable');
   });
 
+  it('lets the overloaded flag win over non-overload message families', () => {
+    expect(
+      classifyDurableObjectFailure(
+        Object.assign(new Error('Durable Object reset because its code was updated.'), {
+          overloaded: true,
+        })
+      )
+    ).toBe('overloaded');
+    expect(
+      classifyDurableObjectFailure(
+        Object.assign(new Error('Durable Object is overloaded. Too much data queued.'), {
+          overloaded: true,
+        })
+      )
+    ).toBe('queued_bytes');
+  });
+
   it('returns undefined for application errors and non-errors', () => {
     expect(classifyDurableObjectFailure(new Error('Session not found'))).toBeUndefined();
     expect(classifyDurableObjectFailure(null)).toBeUndefined();

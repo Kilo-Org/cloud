@@ -107,26 +107,6 @@ function matchesPlatformRule(message: string, rule: PlatformFailureRule): boolea
   return rule.exact ? message === rule.match : message.startsWith(rule.match);
 }
 
-/**
- * Classify a Durable Object platform failure, or `undefined` when `error` is
- * not a transient platform failure (for example an application error or a
- * non-error value). Never returns or mutates the original platform text.
- */
-export function classifyDurableObjectFailure(error: unknown): DurableObjectFailureKind | undefined {
-  if (error === null || typeof error !== 'object') return undefined;
-  if ('message' in error && typeof error.message === 'string') {
-    const message = error.message;
-    const rule = PLATFORM_FAILURE_RULES.find(candidate => matchesPlatformRule(message, candidate));
-    if (rule) return rule.kind;
-  }
-  // Cloudflare marks an infrastructure overload with `overloaded` rather than
-  // `retryable` (an overload must not be retried immediately), and it may drop
-  // either flag when the exception crosses an RPC boundary.
-  if ('overloaded' in error && error.overloaded === true) return 'overloaded';
-  if ('retryable' in error && error.retryable === true) return 'retryable';
-  return undefined;
-}
-
 const OVERLOAD_FAILURE_KINDS: ReadonlySet<DurableObjectFailureKind> = new Set([
   'queued_requests',
   'queued_bytes',
@@ -135,6 +115,29 @@ const OVERLOAD_FAILURE_KINDS: ReadonlySet<DurableObjectFailureKind> = new Set([
   'account_rate',
   'overloaded',
 ]);
+
+/**
+ * Classify a Durable Object platform failure, or `undefined` when `error` is
+ * not a transient platform failure (for example an application error or a
+ * non-error value). Never returns or mutates the original platform text.
+ */
+export function classifyDurableObjectFailure(error: unknown): DurableObjectFailureKind | undefined {
+  if (error === null || typeof error !== 'object') return undefined;
+  // Cloudflare marks an infrastructure overload with `overloaded` rather than
+  // `retryable` (an overload must not be retried immediately), and it may drop
+  // either flag when the exception crosses an RPC boundary. The overload flag
+  // takes precedence over non-overload message families (for example resets),
+  // while overload message rules still select their specific subcategory.
+  const overloaded = 'overloaded' in error && error.overloaded === true;
+  if ('message' in error && typeof error.message === 'string') {
+    const message = error.message;
+    const rule = PLATFORM_FAILURE_RULES.find(candidate => matchesPlatformRule(message, candidate));
+    if (rule && (!overloaded || OVERLOAD_FAILURE_KINDS.has(rule.kind))) return rule.kind;
+  }
+  if (overloaded) return 'overloaded';
+  if ('retryable' in error && error.retryable === true) return 'retryable';
+  return undefined;
+}
 
 /** True when `error` is a Durable Object infrastructure or queue overload. */
 export function isOverloadedDurableObjectFailure(error: unknown): boolean {

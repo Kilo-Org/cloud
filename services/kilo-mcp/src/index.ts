@@ -191,21 +191,20 @@ const INTERNAL_ERROR = -32000;
 /** The library already authenticated the request; this is the post-auth "no Kilo token bound" case. */
 const UNAUTHORIZED = -32001;
 
-const LEGACY_PROTOCOL_VERSION = '2025-11-25';
+const LEGACY_PROTOCOL_VERSIONS_ORDERED = ['2025-11-25', '2025-06-18', '2025-03-26'] as const;
+const LEGACY_PROTOCOL_VERSION = LEGACY_PROTOCOL_VERSIONS_ORDERED[0];
+const OLDEST_LEGACY_PROTOCOL_VERSION =
+  LEGACY_PROTOCOL_VERSIONS_ORDERED[LEGACY_PROTOCOL_VERSIONS_ORDERED.length - 1];
 export const SUPPORTED_PROTOCOL_VERSIONS_ORDERED = [
   MODERN_PROTOCOL_VERSION,
-  '2025-11-25',
-  '2025-06-18',
-  '2025-03-26',
+  ...LEGACY_PROTOCOL_VERSIONS_ORDERED,
 ] as const;
 const SUPPORTED_PROTOCOL_VERSIONS: Readonly<Record<string, true>> = Object.fromEntries(
   SUPPORTED_PROTOCOL_VERSIONS_ORDERED.map(version => [version, true as const])
 );
-const LEGACY_PROTOCOL_VERSIONS: Readonly<Record<string, true>> = {
-  '2025-03-26': true,
-  '2025-06-18': true,
-  '2025-11-25': true,
-};
+const LEGACY_PROTOCOL_VERSIONS: Readonly<Record<string, true>> = Object.fromEntries(
+  LEGACY_PROTOCOL_VERSIONS_ORDERED.map(version => [version, true as const])
+);
 const TOOLS_WITH_PATH_HEADER: Readonly<Record<string, true>> = {
   call: true,
   call_protected: true,
@@ -1142,7 +1141,7 @@ async function handleRpcMessage(
   const trace = extractTraceContext(message.params);
   const effectiveProtocolVersion = isModern
     ? MODERN_PROTOCOL_VERSION
-    : (headerProtocolVersion ?? '2025-03-26');
+    : (headerProtocolVersion ?? OLDEST_LEGACY_PROTOCOL_VERSION);
 
   // Notifications carry no id and get no JSON-RPC response body.
   if (id === null && method.startsWith('notifications/')) {

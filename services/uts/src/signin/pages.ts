@@ -1088,6 +1088,7 @@ export function deviceApprovalPage(
     organizations: ReadonlyMap<string, string>;
     lines: ConsentView['lines'];
     picker: OrganizationPicker;
+    authorizationDetails?: readonly string[];
   },
   /** The first-party page's proof of the code, source and browser it showed (src/signin/script.ts). */
   approvalBinding?: string,
@@ -1142,6 +1143,15 @@ export function deviceApprovalPage(
     thirdParty === undefined || cannotApprove
       ? device.scopes.map(scope => `<li><code>${escapeHtml(scope)}</code></li>`).join('')
       : '';
+  // RFC 9396 section 5: surface authorization_details alongside the scope list before approval.
+  const requestedDetails =
+    thirdParty?.authorizationDetails === undefined || thirdParty.authorizationDetails.length === 0
+      ? ''
+      : `\n<dt>How the app says it will use this access</dt><dd><ul id="device-authorization-details">${thirdParty.authorizationDetails
+          .map(line => `<li>${escapeHtml(line)}</li>`)
+          .join(
+            ''
+          )}</ul><p class="hint">The app sent these details. Kilo records them with the access but does not limit the access to them: allowing grants all the access requested above.</p></dd>`;
   const linkNotice =
     source === 'link' && !noPasskeyBlocked
       ? `\n<p id="device-link-notice">This code came in a link, so approving asks for your passkey. No passkey? <a id="type-code" href="${UTS_DEVICE_VERIFICATION_PATH}">Type the code from your device</a> instead.</p>`
@@ -1231,7 +1241,7 @@ ${organizationDetails}
 <dt>Requested</dt><dd>${escapeHtml(device.createdAt.toISOString())}</dd>
 <dt>From</dt><dd>${escapeHtml(place === '' ? 'unknown location' : place)}</dd>
 <dt>Device</dt><dd>${escapeHtml(device.userAgent ?? 'unknown')}</dd>
-${thirdParty === undefined || cannotApprove ? `<dt>Access</dt><dd><ul>${scopes}</ul></dd>` : ''}
+${thirdParty === undefined || cannotApprove ? `<dt>Access</dt><dd><ul>${scopes}</ul></dd>` : ''}${requestedDetails}
 </dl>
 ${organizationNotice}
 ${noOrganization}

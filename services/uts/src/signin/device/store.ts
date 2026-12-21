@@ -15,7 +15,10 @@ import {
 import { codeIssuanceAllowed, grantIssuanceAllowed } from '../../grants/limits';
 import { personalSsoFromBrowser } from '../../grants/personal-sso';
 import { grantAuthority } from '../../grants/refresh-queries';
-import { createThirdPartyFamily } from '../../grants/third-party-family';
+import {
+  createThirdPartyFamily,
+  storedAuthorizationDetails,
+} from '../../grants/third-party-family';
 import { identifyClient } from '../../oauth/clients';
 import { accountOnlyRefusal, clientScopeRefusal, orgScopeRefusal } from '../../scopes/policy';
 import { grantConsent } from '../../third-party/consent-store';
@@ -74,13 +77,17 @@ export async function createDeviceCode(
     )) >= 5
   )
     return { outcome: 'too_many_pending' };
+  const serializedDetails =
+    input.authorizationDetails == null ? null : JSON.stringify(input.authorizationDetails);
   const {
     rows: [created],
   } = await tx.execute<{ expires_at: string; poll_interval_seconds: number }>(sql`
     insert into ${c} (${col(c.deviceCodeHash)}, ${col(c.userCodeHash)}, ${col(c.clientId)}, ${col(c.scopes)},
-      ${col(c.orgId)}, ${col(c.expiresAt)}, ${col(c.userAgent)}, ${col(c.clientIp)}, ${col(c.asn)}, ${col(c.country)}, ${col(c.city)})
+      ${col(c.orgId)}, ${col(c.expiresAt)}, ${col(c.userAgent)}, ${col(c.clientIp)}, ${col(c.asn)}, ${col(c.country)}, ${col(c.city)},
+      ${col(c.resources)}, ${col(c.authorizationDetails)})
     values (${bytes(input.deviceCodeHash)}, ${bytes(input.userCodeHash)}, ${input.clientId}, ${sql.param(input.scopes)}::uts.scope_set,
-      ${input.orgId}, now() + interval '10 minutes', ${userAgent}, ${clientIp}, ${asn}, ${country}, ${city})
+      ${input.orgId}, now() + interval '10 minutes', ${userAgent}, ${clientIp}, ${asn}, ${country}, ${city},
+      ${sql.param(input.resources ?? null)}::text[], ${serializedDetails}::jsonb)
     on conflict on constraint device_codes_user_code_hash_key do nothing
     returning ${c.expiresAt}, ${c.pollIntervalSeconds}
   `);
@@ -172,6 +179,7 @@ export async function readDeviceCode(
         clientId: c.clientId,
         scopes: c.scopes,
         orgId: c.orgId,
+        authorizationDetails: c.authorizationDetails,
         createdAt: c.createdAt,
         expiresAt: c.expiresAt,
         userAgent: c.userAgent,
@@ -184,7 +192,7 @@ export async function readDeviceCode(
       .where(pendingUserCode(entry.userCodeHash))
   );
   if (result.outcome !== 'found') return { outcome: result.outcome };
-  const { id: deviceCodeId, ...code } = result.row;
+  const { id: deviceCodeId, authorizationDetails: rawAuthorizationDetails, ...code } = result.row;
   if (code.accountEmail === null) throw new Error('pending device code has no account email');
   const context = await approvalContext(tx, live, entry.rpId);
   const organization =
@@ -215,6 +223,7 @@ export async function readDeviceCode(
     hasFreshStepUp: context.hasFreshStepUp,
     sessionId: live.id,
     ...(organization === undefined ? {} : { organization }),
+    ...storedAuthorizationDetails(rawAuthorizationDetails),
   };
   return identifyClient(code.clientId).kind === 'third_party'
     ? { ...view, outcome: 'pending_third_party' }
@@ -341,6 +350,8 @@ export async function decideDeviceCode(
       clientId: c.clientId,
       scopes: c.scopes,
       orgId: c.orgId,
+      resources: c.resources,
+      authorizationDetails: c.authorizationDetails,
       country: c.country,
       city: c.city,
     })
@@ -464,9 +475,8 @@ export async function decideDeviceCode(
     }
     if (!(await grantIssuanceAllowed(tx, accountId, code.clientId))) return 'grant_limit';
     // The device approval proved the organization above (its required SSO proof and the
-    // redemption's own re-check), so the grant carries that decision. A device code carries no
-    // RFC 8707 resources, so its consent names none (`resources` NULL) and reuses only a consent
-    // that named none.
+    // redemption's own re-check). Persist the device code's RFC 8707 `resources` on the consent and
+    // require explicit review whenever RFC 9396 `authorization_details` are present.
     consent = await grantConsent(
       tx,
       {
@@ -475,6 +485,8 @@ export async function decideDeviceCode(
         clientId: code.clientId,
         orgId,
         scopes: code.scopes,
+        ...(code.resources !== null ? { resources: code.resources } : {}),
+        ...(code.authorizationDetails !== null ? { requiresReview: true } : {}),
       },
       authority,
       sessionSso
@@ -574,6 +586,7 @@ export async function decideDeviceCode(
       selectedSsoConnection: ssoProof?.connection ?? null,
       selectedSsoOrganization: ssoProof?.organization ?? null,
       ssoOrganizationId: live.ssoOrganizationId,
+      ...storedAuthorizationDetails(code.authorizationDetails),
     });
   }
   const auditId = await writeSignInAudit(

@@ -11,7 +11,10 @@ import {
 } from '@kilocode/db/github-identity';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { getRedisClient } from '@kilocode/web-shared/lib/redis';
-import { githubUserSigningKeyGenerationRateLimitRedisKey } from '@kilocode/web-shared/lib/redis-keys';
+import {
+  githubUserSigningKeyGenerationLockRedisKey,
+  githubUserSigningKeyGenerationRateLimitRedisKey,
+} from '@kilocode/web-shared/lib/redis-keys';
 import { isGitHubUserSigningKeyEnabled } from './personal-commit-signing';
 import { GitHubSigningKeyKmsError, getGitHubSigningKeyManager } from './signing-key-kms';
 import {
@@ -48,6 +51,15 @@ export type GitHubSigningKeyFailureReason =
 
 export const SIGNING_KEY_GENERATION_RATE_LIMIT = 5;
 export const SIGNING_KEY_GENERATION_RATE_LIMIT_WINDOW_SECONDS = 3600;
+
+const SIGNING_KEY_GENERATION_LEASE_TTL_MS = 60_000;
+
+const RELEASE_SIGNING_KEY_GENERATION_LEASE_SCRIPT = `
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  return redis.call('DEL', KEYS[1])
+end
+return 0
+`;
 
 /** Fixed reasons only: key material and AWS messages never reach the message. */
 export class GitHubSigningKeyError extends Error {
@@ -95,9 +107,46 @@ async function requireSigningKeyFeature(kiloUserId: string): Promise<void> {
 }
 
 /**
+ * Entered before KMS work for one user, so concurrent requests do not create
+ * duplicate keys or consume quota. Held in Redis rather than a database
+ * transaction so no connection or identity lock spans the KMS calls.
+ */
+async function acquireSigningKeyGenerationLease(kiloUserId: string): Promise<string> {
+  const token = crypto.randomUUID();
+  try {
+    const redis = await getRedisClient();
+    const result = await redis.set(githubUserSigningKeyGenerationLockRedisKey(kiloUserId), token, {
+      nx: true,
+      px: SIGNING_KEY_GENERATION_LEASE_TTL_MS,
+    });
+    if (result === null) throw signingKeyDenied('connection_conflict');
+    if (result !== 'OK') throw new Error('invalid redis reply');
+    return token;
+  } catch (error) {
+    if (error instanceof GitHubSigningKeyError) throw error;
+    throw signingKeyDenied('key_service_unavailable');
+  }
+}
+
+async function releaseSigningKeyGenerationLease(kiloUserId: string, token: string): Promise<void> {
+  try {
+    const redis = await getRedisClient();
+    await redis.eval(
+      RELEASE_SIGNING_KEY_GENERATION_LEASE_SCRIPT,
+      [githubUserSigningKeyGenerationLockRedisKey(kiloUserId)],
+      [token]
+    );
+  } catch {
+    logExceptInTest(JSON.stringify({ event: 'github_user_signing_key_lease_release_failed' }));
+  }
+}
+
+/**
  * Claims one unit of the per-user KMS key generation quota. The counter is
  * keyed by user and window, so rotating or removing does not reset it. Fails
  * closed before CreateKey when Redis is unavailable or replies invalidly.
+ * INCR and EXPIRE run in one transaction so a counted request never leaves a
+ * TTL-less bucket behind.
  */
 async function claimSigningKeyGenerationQuota(kiloUserId: string): Promise<void> {
   try {
@@ -105,12 +154,14 @@ async function claimSigningKeyGenerationQuota(kiloUserId: string): Promise<void>
     const bucket = Math.floor(Date.now() / windowMs);
     const key = githubUserSigningKeyGenerationRateLimitRedisKey(kiloUserId, bucket);
     const redis = await getRedisClient();
-    const count = await redis.incr(key);
+    const result = await redis
+      .multi()
+      .incr(key)
+      .expire(key, SIGNING_KEY_GENERATION_RATE_LIMIT_WINDOW_SECONDS * 2)
+      .exec();
+    const count = Array.isArray(result) ? result[0] : undefined;
     if (typeof count !== 'number' || !Number.isInteger(count) || count < 1) {
       throw new Error('invalid redis reply');
-    }
-    if (count === 1) {
-      await redis.expire(key, SIGNING_KEY_GENERATION_RATE_LIMIT_WINDOW_SECONDS * 2);
     }
     if (count > SIGNING_KEY_GENERATION_RATE_LIMIT) {
       throw signingKeyDenied('rate_limited');
@@ -119,6 +170,34 @@ async function claimSigningKeyGenerationQuota(kiloUserId: string): Promise<void>
     if (error instanceof GitHubSigningKeyError) throw error;
     throw signingKeyDenied('key_service_unavailable');
   }
+}
+
+function requireExpectedSigningKeyRow(
+  row: typeof user_github_app_tokens.$inferSelect | undefined,
+  expected: SigningKeyWrite['expected']
+): asserts row is typeof user_github_app_tokens.$inferSelect {
+  if (!row || row.id !== expected.authorizationId) {
+    throw signingKeyDenied('connection_conflict');
+  }
+  if (row.signing_key_version !== expected.signingKeyVersion) {
+    throw signingKeyDenied('connection_conflict');
+  }
+}
+
+/** Rejects stale, disconnected or forbidden requests before any Redis or KMS work. */
+async function precheckSigningKeyWrite(input: SigningKeyWrite): Promise<void> {
+  const [row] = await db
+    .select()
+    .from(user_github_app_tokens)
+    .where(
+      and(
+        eq(user_github_app_tokens.kilo_user_id, input.kiloUserId),
+        eq(user_github_app_tokens.github_app_type, 'standard')
+      )
+    )
+    .limit(1);
+  requireExpectedSigningKeyRow(row, input.expected);
+  requireConnectedAuthorization(row);
 }
 
 type SigningKeyUpdate = {
@@ -137,7 +216,8 @@ type SigningKeyUpdate = {
  */
 async function updateUserSigningKey(
   input: SigningKeyWrite,
-  buildUpdate: (row: typeof user_github_app_tokens.$inferSelect) => SigningKeyUpdate
+  buildUpdate: (row: typeof user_github_app_tokens.$inferSelect) => SigningKeyUpdate,
+  options: { requireConnected?: boolean } = {}
 ): Promise<{
   authorizationId: string;
   signingKeyVersion: number;
@@ -158,12 +238,8 @@ async function updateUserSigningKey(
           )
         )
         .limit(1);
-      if (!row || row.id !== input.expected.authorizationId) {
-        throw signingKeyDenied('connection_conflict');
-      }
-      if (row.signing_key_version !== input.expected.signingKeyVersion) {
-        throw signingKeyDenied('connection_conflict');
-      }
+      requireExpectedSigningKeyRow(row, input.expected);
+      if (options.requireConnected) requireConnectedAuthorization(row);
 
       const update = buildUpdate(row);
       if (update.signing_key_encrypted !== null) {
@@ -246,11 +322,12 @@ export async function generateGitHubUserSigningKey(
   updatedAt: string;
 }> {
   await requireSigningKeyFeature(kiloUserId);
+  await precheckSigningKeyWrite({ kiloUserId, expected: input.expected });
 
   let created: { keyArn: string; publicKey: string } | undefined;
   let unregisteredKeyArn: string | undefined;
   const updatedAt = new Date().toISOString();
-  let updated: {
+  let completed: {
     authorizationId: string;
     signingKeyVersion: number;
     publicKey: string;
@@ -258,25 +335,9 @@ export async function generateGitHubUserSigningKey(
     retiredKmsKeyArn: string | null;
   };
   try {
-    updated = await db.transaction(async tx => {
-      await lockGitHubIdentityWrites(tx, kiloUserId);
-      const [row] = await tx
-        .select()
-        .from(user_github_app_tokens)
-        .where(
-          and(
-            eq(user_github_app_tokens.kilo_user_id, kiloUserId),
-            eq(user_github_app_tokens.github_app_type, 'standard')
-          )
-        )
-        .limit(1);
-      if (!row || row.id !== input.expected.authorizationId) {
-        throw signingKeyDenied('connection_conflict');
-      }
-      if (row.signing_key_version !== input.expected.signingKeyVersion) {
-        throw signingKeyDenied('connection_conflict');
-      }
-      requireConnectedAuthorization(row);
+    const leaseToken = await acquireSigningKeyGenerationLease(kiloUserId);
+    try {
+      await precheckSigningKeyWrite({ kiloUserId, expected: input.expected });
       await claimSigningKeyGenerationQuota(kiloUserId);
 
       try {
@@ -294,38 +355,27 @@ export async function generateGitHubUserSigningKey(
         throw signingKeyDenied('key_service_unavailable');
       }
 
-      const [rowUpdated] = await tx
-        .update(user_github_app_tokens)
-        .set({
+      const generated = created;
+      const updated = await updateUserSigningKey(
+        { kiloUserId, expected: input.expected },
+        () => ({
           signing_key_encrypted: null,
-          signing_key_kms_key_arn: created.keyArn,
-          signing_public_key: created.publicKey,
+          signing_key_kms_key_arn: generated.keyArn,
+          signing_public_key: generated.publicKey,
           signing_key_updated_at: updatedAt,
-          signing_key_version: sql`${user_github_app_tokens.signing_key_version} + 1`,
-          updated_at: updatedAt,
-        })
-        .where(
-          and(
-            eq(user_github_app_tokens.id, row.id),
-            eq(user_github_app_tokens.signing_key_version, input.expected.signingKeyVersion)
-          )
-        )
-        .returning({
-          authorizationId: user_github_app_tokens.id,
-          signingKeyVersion: user_github_app_tokens.signing_key_version,
-          publicKey: user_github_app_tokens.signing_public_key,
-          updatedAt: user_github_app_tokens.signing_key_updated_at,
-        });
-      if (!rowUpdated) throw signingKeyDenied('connection_conflict');
-      const retiredKmsKeyArn =
-        row.signing_key_kms_key_arn !== null && row.signing_key_kms_key_arn !== created.keyArn
-          ? row.signing_key_kms_key_arn
-          : null;
-      if (retiredKmsKeyArn !== null) {
-        await enqueueGitHubSigningKeyCleanup(tx, retiredKmsKeyArn, 'replaced');
-      }
-      return { ...rowUpdated, publicKey: created.publicKey, retiredKmsKeyArn };
-    });
+        }),
+        { requireConnected: true }
+      );
+      completed = {
+        authorizationId: updated.authorizationId,
+        signingKeyVersion: updated.signingKeyVersion,
+        publicKey: updated.publicKey ?? generated.publicKey,
+        updatedAt: updated.updatedAt,
+        retiredKmsKeyArn: updated.retiredKmsKeyArn,
+      };
+    } finally {
+      await releaseSigningKeyGenerationLease(kiloUserId, leaseToken);
+    }
   } catch (error) {
     if (created !== undefined) {
       await retireUnusedKey(kiloUserId, created.keyArn);
@@ -337,14 +387,14 @@ export async function generateGitHubUserSigningKey(
     }
     throw error;
   }
-  if (updated.retiredKmsKeyArn !== null) {
-    await completeGitHubSigningKeyCleanup(updated.retiredKmsKeyArn);
+  if (completed.retiredKmsKeyArn !== null) {
+    await completeGitHubSigningKeyCleanup(completed.retiredKmsKeyArn);
   }
   return {
-    authorizationId: updated.authorizationId,
-    signingKeyVersion: updated.signingKeyVersion,
-    publicKey: updated.publicKey,
-    updatedAt: normalizeTimestamp(updated.updatedAt) ?? updatedAt,
+    authorizationId: completed.authorizationId,
+    signingKeyVersion: completed.signingKeyVersion,
+    publicKey: completed.publicKey,
+    updatedAt: normalizeTimestamp(completed.updatedAt) ?? updatedAt,
   };
 }
 

@@ -1453,19 +1453,18 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
   async #scheduleAlarm(now: number, relayFailed: boolean): Promise<void> {
     const candidates: number[] = [];
 
-    const nextExpiry = this.#db
-      .select({ expiresAt: schema.dbMigrationLease.expiresAt })
-      .from(schema.dbMigrationLease)
-      .where(
-        and(
-          inArray(schema.dbMigrationLease.state, ['pending', 'active']),
-          isNull(schema.dbMigrationLease.dropCause)
+    for (const state of ['pending', 'active'] as const) {
+      const nextExpiry = this.#db
+        .select({ expiresAt: schema.dbMigrationLease.expiresAt })
+        .from(schema.dbMigrationLease)
+        .where(
+          and(eq(schema.dbMigrationLease.state, state), isNull(schema.dbMigrationLease.dropCause))
         )
-      )
-      .orderBy(asc(schema.dbMigrationLease.expiresAt))
-      .limit(1)
-      .get();
-    if (nextExpiry !== undefined) candidates.push(nextExpiry.expiresAt);
+        .orderBy(asc(schema.dbMigrationLease.expiresAt))
+        .limit(1)
+        .get();
+      if (nextExpiry !== undefined) candidates.push(nextExpiry.expiresAt);
+    }
 
     const nextRetry = this.#db
       .select({ dropRetryAt: schema.dbMigrationLease.dropRetryAt })

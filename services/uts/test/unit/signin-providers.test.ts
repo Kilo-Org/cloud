@@ -437,6 +437,61 @@ describe('OpenID Connect identity', () => {
     });
   });
 
+  it('answers retryable when the provider JWKS body cannot be read or is oversized', async () => {
+    const token = await idToken({ sub: 'user-1', nonce: 'n-1', email: 'person@gmail.com' });
+
+    const unreadable = testSpec();
+    standIn({
+      [unreadable.endpoints.jwks]: () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.error(new Error('connection reset'));
+            },
+          }),
+          { status: 200 }
+        ),
+    });
+    await expect(verifyIdToken(unreadable, 'client-1', token)).rejects.toMatchObject({
+      failure: { kind: 'retryable', reason: 'jwks_unreachable' },
+    });
+    vi.restoreAllMocks();
+
+    const oversized = testSpec();
+    standIn({
+      [oversized.endpoints.jwks]: () =>
+        new Response(JSON.stringify({ keys: [publicJwk], pad: 'x'.repeat(70_000) }), {
+          status: 200,
+        }),
+    });
+    await expect(verifyIdToken(oversized, 'client-1', token)).rejects.toMatchObject({
+      failure: { kind: 'retryable', reason: 'jwks_unreachable' },
+    });
+  });
+
+  it('answers a stalled provider JWKS body as a retryable timeout', async () => {
+    const spec = testSpec();
+    const token = await idToken({ sub: 'user-1', nonce: 'n-1', email: 'person@gmail.com' });
+    const stalled = new ReadableStream<Uint8Array>({
+      pull() {
+        // Never yields: the provider stops after the response headers.
+      },
+    });
+    standIn({
+      [spec.endpoints.jwks]: () => new Response(stalled, { status: 200 }),
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const pending = expect(verifyIdToken(spec, 'client-1', token)).rejects.toMatchObject({
+        failure: { kind: 'retryable', reason: 'jwks_timeout' },
+      });
+      await vi.advanceTimersByTimeAsync(10_000);
+      await pending;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps a valid name when the picture is unusable', async () => {
     const spec = testSpec();
     oidcStandIn(

@@ -1358,11 +1358,15 @@ arrive in a URL:
 The endpoints are fixed in `src/signin/providers/specs.ts`, checked against each provider's
 OpenID Connect discovery document or API reference; nothing is discovered per request. An ID
 token is verified against the provider's key set (signature, `iss`, `aud`, `exp`, `iat` and the
-flow's `nonce`); `jose` keeps each key set per isolate for 10 minutes (`cacheMaxAge`) and
-refetches it on an unknown `kid` at most once per 30 seconds (`cooldownDuration`). UTS sends the
-nonce to every OpenID Connect provider. Each spec's `idTokenNonce` says whether the ID token must
-carry it: `required` refuses a token without it; `if_present` (LinkedIn only, whose ID token has
-no `nonce`) accepts a token without it, and both refuse a token with another nonce. Without PKCE
+flow's `nonce`). Sign-in providers, the OpenAI back-channel logout receiver and the SSRF-guarded
+issuer key-set fetches (`src/oidc-exchange/ssrf-jwks.ts`) share one in-isolate JWKS cache
+(`src/jwks-cache.ts`): a key set is kept for 5 minutes, a failed fetch backs off for 30 seconds,
+and an unknown `kid` or failed signature triggers one forced refresh at most once per 30 seconds.
+A provider's unreadable or oversized JWKS body is a retryable upstream failure. UTS sends the
+nonce to every OpenID Connect provider. Each spec's
+`idTokenNonce` says whether the ID token must carry it: `required` refuses a token without it;
+`if_present` (LinkedIn only, whose ID token has no `nonce`) accepts a token without it, and both
+refuse a token with another nonce. Without PKCE
 or a nonce, the state and the flow's binder cookie still stop a forged callback. They do not stop
 a stolen LinkedIn code injected into the thief's own flow: LinkedIn accepts a code for 30 minutes
 (its authorization code lifetime), so that is the replay window of a code that leaks. The mint

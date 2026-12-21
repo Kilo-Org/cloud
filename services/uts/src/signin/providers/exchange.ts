@@ -9,7 +9,7 @@ import {
   importPKCS8,
   jwtVerify,
 } from 'jose';
-import { fetchWithTimeout } from '@kilocode/worker-utils';
+import { fetchWithTimeout, withTimeoutSignal } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import {
   cacheJwks,
@@ -376,47 +376,42 @@ const JwksDocumentSchema = z.object({
 });
 
 async function fetchProviderJwks(jwksUrl: string): Promise<readonly JWK[]> {
-  let response: Response;
-  try {
-    response = await fetchWithTimeout(
-      fetch,
-      jwksUrl,
-      {
+  return await withTimeoutSignal(CALL_TIMEOUT_MS, async signal => {
+    let response: Response;
+    try {
+      response = await fetch(jwksUrl, {
         method: 'GET',
         redirect: 'manual',
         headers: { Accept: 'application/json', 'User-Agent': USER_AGENT },
-      },
-      CALL_TIMEOUT_MS
-    );
-  } catch (error) {
-    if (error instanceof Error && error.name === 'TimeoutError') {
-      throw new errors.JWKSTimeout();
+        signal,
+      });
+    } catch (error) {
+      if (signal.aborted) throw new errors.JWKSTimeout();
+      throw error;
     }
-    throw error;
-  }
-  if (!response.ok) {
-    void response.body?.cancel().catch(() => undefined);
-    throw new Error(`JWKS fetch failed with HTTP ${response.status}`);
-  }
-  let text: string | null;
-  try {
-    text = await readBoundedText(response.body, PROVIDER_RESPONSE_MAX_BYTES);
-  } catch (error) {
-    if (error instanceof Error && error.name === 'TimeoutError') {
-      throw new errors.JWKSTimeout();
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => undefined);
+      throw new Error(`JWKS fetch failed with HTTP ${response.status}`);
     }
-    throw new errors.JWKSInvalid('JWKS body unreadable');
-  }
-  if (text === null) throw new errors.JWKSInvalid('JWKS response too large');
-  let parsedJson: unknown;
-  try {
-    parsedJson = JSON.parse(text);
-  } catch {
-    throw new errors.JWKSInvalid('JWKS JSON invalid');
-  }
-  const parsed = JwksDocumentSchema.safeParse(parsedJson);
-  if (!parsed.success) throw new errors.JWKSInvalid('JWKS shape invalid');
-  return parsed.data.keys as JWK[];
+    let text: string | null;
+    try {
+      text = await readBoundedText(response.body, PROVIDER_RESPONSE_MAX_BYTES, signal);
+    } catch {
+      if (signal.aborted) throw new errors.JWKSTimeout();
+      // A body-read failure is a transport failure the caller can retry, not a malformed key set.
+      throw new Error('JWKS body unreadable');
+    }
+    if (text === null) throw new Error('JWKS response too large');
+    let parsedJson: unknown;
+    try {
+      parsedJson = JSON.parse(text);
+    } catch {
+      throw new errors.JWKSInvalid('JWKS JSON invalid');
+    }
+    const parsed = JwksDocumentSchema.safeParse(parsedJson);
+    if (!parsed.success) throw new errors.JWKSInvalid('JWKS shape invalid');
+    return parsed.data.keys as JWK[];
+  });
 }
 
 async function loadProviderJwks(

@@ -822,7 +822,8 @@ async function deliverResult(callback, outcome, context, onRetrying) {
       category = 'http_error';
     } catch (error) {
       category =
-        error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')
+        (error instanceof Error || error instanceof DOMException) &&
+        (error.name === 'TimeoutError' || error.name === 'AbortError')
           ? 'timeout'
           : 'network_error';
     }

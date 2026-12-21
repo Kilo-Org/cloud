@@ -1,7 +1,10 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
   "plugins": ["typescript", "nextjs"],
-  "jsPlugins": [{ "name": "drizzle", "specifier": "./oxlint-plugin-drizzle.js" }],
+  "jsPlugins": [
+    { "name": "drizzle", "specifier": "./oxlint-plugin-drizzle.js" },
+    { "name": "anti-slop", "specifier": "./tools/oxlint/anti-slop/index.ts" }
+  ],
   "options": {
     "typeAware": true
   },
@@ -118,7 +121,8 @@
     "@next/next/no-script-component-in-head": "error",
     "drizzle/enforce-delete-with-where": ["error", { "drizzleObjectName": ["db", "ctx.db"] }],
     "drizzle/enforce-update-with-where": ["error", { "drizzleObjectName": ["db", "ctx.db"] }],
-    "drizzle/credential-delete-owner": "error"
+    "drizzle/credential-delete-owner": "error",
+    "anti-slop/no-error-only-timeout-abort-narrowing": "error"
   },
   "overrides": [
     {
@@ -272,6 +276,13 @@
         "@typescript-eslint/no-unsafe-assignment": "off",
         "@typescript-eslint/no-unsafe-return": "off",
         "@typescript-eslint/unbound-method": "off"
+      }
+    },
+    {
+      // This retired kiloclaw path is end-of-life and repository tooling must not edit it.
+      "files": ["apps/web/src/lib/kiloclaw/kilo-chat-internal-client.ts"],
+      "rules": {
+        "anti-slop/no-error-only-timeout-abort-narrowing": "off"
       }
     },
     {

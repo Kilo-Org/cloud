@@ -306,7 +306,10 @@ async function resolveSharedSessionForRequest(
   try {
     return await resolveSessionShareToken(c.env, shareToken, undefined, requestContext(c));
   } catch (error) {
-    if (c.req.raw.signal.aborted || (error instanceof Error && error.name === 'AbortError')) {
+    if (
+      c.req.raw.signal.aborted ||
+      ((error instanceof Error || error instanceof DOMException) && error.name === 'AbortError')
+    ) {
       throw error;
     }
     if (!(error instanceof ShareLookupUnavailableError)) throw error;

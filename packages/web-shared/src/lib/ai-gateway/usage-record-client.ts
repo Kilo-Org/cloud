@@ -69,7 +69,9 @@ function isRetryableStatus(status: number): boolean {
  * own conflict handling recognises the collision and recovers the identity.
  */
 function isRetryableError(error: unknown): boolean {
-  return !(error instanceof Error) || error.name !== 'TimeoutError';
+  return (
+    !(error instanceof Error || error instanceof DOMException) || error.name !== 'TimeoutError'
+  );
 }
 
 export async function recordUsageInPrimaryRegion(
@@ -124,7 +126,8 @@ export async function recordUsageInPrimaryRegion(
         return { kind: 'ok', result: parsed.data.result };
       }
     } catch (error) {
-      lastReason = error instanceof Error ? error.name : 'fetch_failed';
+      lastReason =
+        error instanceof Error || error instanceof DOMException ? error.name : 'fetch_failed';
       if (!isRetryableError(error)) break;
     }
 

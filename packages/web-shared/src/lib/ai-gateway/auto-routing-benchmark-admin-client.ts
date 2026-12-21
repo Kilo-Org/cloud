@@ -462,7 +462,8 @@ async function postPaidBenchmark<T>(
       ...(credential.redirect ? { redirect: credential.redirect } : {}),
     });
   } catch (error) {
-    const timedOut = error instanceof Error && error.name === 'TimeoutError';
+    const timedOut =
+      (error instanceof Error || error instanceof DOMException) && error.name === 'TimeoutError';
     return {
       ok: false,
       status: timedOut ? 504 : 502,

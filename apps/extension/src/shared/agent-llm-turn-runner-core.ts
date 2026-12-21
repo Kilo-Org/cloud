@@ -70,7 +70,7 @@ const withReasoningDetails = <ToolCall extends ToolCallEvent>(
 };
 
 const isAbortError = (error: unknown): boolean =>
-  error instanceof Error && error.name === 'AbortError';
+  (error instanceof Error || error instanceof DOMException) && error.name === 'AbortError';
 
 const isHighEffort = (thinkingEffort: string | undefined): boolean =>
   thinkingEffort === 'high' || thinkingEffort === 'xhigh' || thinkingEffort === 'max';

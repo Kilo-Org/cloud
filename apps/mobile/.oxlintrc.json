@@ -359,6 +359,7 @@
     "anti-slop/no-reflect-get": "error",
     "anti-slop/no-runtime-typeof": "error",
     "anti-slop/no-unknown-returns": "error",
+    "anti-slop/no-error-only-timeout-abort-narrowing": "error",
     "zod-utils/no-inline-zod-schema": "error",
     "rn-modal-backdrop/require-backdrop": "error",
     "no-destructive-alert/no-destructive-alert": "error",

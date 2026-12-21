@@ -2661,7 +2661,10 @@ export async function validateGitLabInstance(
       };
     }
 
-    if (error instanceof Error && error.name === 'TimeoutError') {
+    if (
+      (error instanceof Error || error instanceof DOMException) &&
+      error.name === 'TimeoutError'
+    ) {
       return {
         valid: false,
         error: 'Connection timed out. Please verify the URL is accessible.',

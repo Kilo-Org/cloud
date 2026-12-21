@@ -54,6 +54,7 @@
     "anti-slop/no-reflect-get": "error",
     "anti-slop/no-runtime-typeof": "error",
     "anti-slop/no-unknown-returns": "error",
+    "anti-slop/no-error-only-timeout-abort-narrowing": "error",
     "zod-utils/no-inline-zod-schema": "error",
 
     // oxlint 1.88 implements many of the rules the categories above select and

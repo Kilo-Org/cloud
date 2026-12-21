@@ -198,6 +198,16 @@ describe('recordUsageInPrimaryRegion', () => {
     expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 
+  test('never retries a DOMException timeout from AbortSignal.timeout', async () => {
+    const timeout = new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+    mockFetch.mockRejectedValue(timeout);
+
+    const outcome = await recordUsageInPrimaryRegion(payload);
+
+    expect(outcome).toEqual({ kind: 'unavailable', reason: 'TimeoutError' });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
   // Guards the invariant the incident violated: the attempt budget has to clear the
   // endpoint's tail, and stay inside its maxDuration of 150s.
   test('keeps the attempt timeout above the observed p95 and below maxDuration', () => {

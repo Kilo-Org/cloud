@@ -53,7 +53,10 @@ export async function getPreviewCandidateComparisons({
     denied = await deniedModels(eligibleCandidates.map(pair => pair.model));
   } catch (error) {
     console.warn('Auto routing preview comparison candidates unavailable', {
-      reason: error instanceof Error && error.name === 'TimeoutError' ? 'timeout' : 'policy_failed',
+      reason:
+        (error instanceof Error || error instanceof DOMException) && error.name === 'TimeoutError'
+          ? 'timeout'
+          : 'policy_failed',
     });
     return unavailable('policy_check_failed');
   }

@@ -1236,7 +1236,7 @@ export class NativeSyncClient {
       // A canceled read says nothing about the transcript, whichever signal canceled it.
       if (
         (error instanceof NativeSyncError && error.code === 'request_canceled') ||
-        (error instanceof Error && error.name === 'AbortError')
+        ((error instanceof Error || error instanceof DOMException) && error.name === 'AbortError')
       )
         return undefined;
       snapshotFailures += 1;

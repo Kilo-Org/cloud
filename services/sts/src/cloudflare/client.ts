@@ -243,7 +243,8 @@ async function cloudflareFetch(
       CLOUDFLARE_FETCH_TIMEOUT_MS
     );
   } catch (error) {
-    const timedOut = error instanceof Error && error.name === 'TimeoutError';
+    const timedOut =
+      (error instanceof Error || error instanceof DOMException) && error.name === 'TimeoutError';
     throw new CloudflareTransportError(
       timedOut ? 'cloudflare request timed out' : 'cloudflare request failed'
     );

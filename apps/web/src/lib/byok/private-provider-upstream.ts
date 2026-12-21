@@ -148,7 +148,10 @@ export async function fetchByokPrivateProvider({
     if (error instanceof UpstreamUrlPolicyError) {
       throw new ByokPrivateProviderRequestError(URL_POLICY_MESSAGES[error.rejection]);
     }
-    if (error instanceof Error && error.name === 'TimeoutError') {
+    if (
+      (error instanceof Error || error instanceof DOMException) &&
+      error.name === 'TimeoutError'
+    ) {
       throw new ByokPrivateProviderRequestError(
         `The private provider did not respond within ${Math.ceil(timeoutMs / 1000)} seconds.`
       );

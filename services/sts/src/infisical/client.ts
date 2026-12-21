@@ -263,7 +263,8 @@ async function managerFetch(
     );
   } catch (error) {
     if (error instanceof ManagerUnreachableError) throw error;
-    const timedOut = error instanceof Error && error.name === 'TimeoutError';
+    const timedOut =
+      (error instanceof Error || error instanceof DOMException) && error.name === 'TimeoutError';
     throw new ManagerUnreachableError(
       timedOut ? 'manager request timed out' : 'manager request failed',
       null

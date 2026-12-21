@@ -27,7 +27,9 @@ export function classifyDestination(
 }
 
 function isTimeoutReason(reason: unknown) {
-  return reason instanceof Error && reason.name === 'TimeoutError';
+  return (
+    (reason instanceof Error || reason instanceof DOMException) && reason.name === 'TimeoutError'
+  );
 }
 
 function isCancelledSignal(signal: AbortSignal) {
@@ -37,8 +39,13 @@ function isCancelledSignal(signal: AbortSignal) {
 function isDnsFailure(error: unknown, signal: AbortSignal): boolean {
   if (isCancelledSignal(signal)) return false;
   if (error instanceof EgressTransportError) return error.code === 'dns_unavailable';
-  if (error instanceof Error && error.name === 'TimeoutError') return true;
-  if (error instanceof Error && error.name === 'AbortError' && signal.aborted)
+  if ((error instanceof Error || error instanceof DOMException) && error.name === 'TimeoutError')
+    return true;
+  if (
+    (error instanceof Error || error instanceof DOMException) &&
+    error.name === 'AbortError' &&
+    signal.aborted
+  )
     return isTimeoutReason(signal.reason);
   return false;
 }

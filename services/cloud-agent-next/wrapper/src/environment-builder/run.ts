@@ -308,7 +308,8 @@ export async function runEnvironmentBuild(deps: BuildRunDeps): Promise<Environme
         } catch (error) {
           const aborted =
             error === targetSignal.reason ||
-            (error instanceof Error && error.name === 'AbortError');
+            ((error instanceof Error || error instanceof DOMException) &&
+              error.name === 'AbortError');
           if (target.repoFullName === undefined || aborted) throw error;
           const detail =
             error instanceof DefaultBranchResolutionError ? error.message : 'clone failed';

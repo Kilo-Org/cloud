@@ -177,7 +177,8 @@ export class ManagerClient {
         MANAGER_FETCH_TIMEOUT_MS
       );
     } catch (error) {
-      const timedOut = error instanceof Error && error.name === 'TimeoutError';
+      const timedOut =
+        (error instanceof Error || error instanceof DOMException) && error.name === 'TimeoutError';
       throw new ManagerError({
         status: 'unreachable',
         detail: timedOut ? 'manager request timed out' : 'manager request failed',

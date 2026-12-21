@@ -93,7 +93,8 @@ export async function postWeb(
     return {
       status: 'request_failed',
       reason:
-        error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')
+        (error instanceof Error || error instanceof DOMException) &&
+        (error.name === 'TimeoutError' || error.name === 'AbortError')
           ? 'timeout'
           : 'network',
     };

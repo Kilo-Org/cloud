@@ -1,0 +1,8 @@
+{
+  "plugins": ["typescript"],
+  "jsPlugins": [{ "name": "anti-slop", "specifier": "../../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "anti-slop/no-error-only-timeout-abort-narrowing": "error"
+  }
+}

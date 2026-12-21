@@ -112,7 +112,8 @@ export async function postCloudflareAnalyticsGraphql(args: {
     });
   } catch (error) {
     const timedOut =
-      error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError');
+      (error instanceof Error || error instanceof DOMException) &&
+      (error.name === 'AbortError' || error.name === 'TimeoutError');
     throw new args.ErrorClass(
       timedOut ? 'timeout' : 'network_error',
       timedOut

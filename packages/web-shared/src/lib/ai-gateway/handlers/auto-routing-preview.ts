@@ -195,7 +195,10 @@ async function resolvePreviewCurrentModel(
     return model ? { model, variant: currentModel.variant } : null;
   } catch (error) {
     console.warn('Auto routing preview current model unavailable', {
-      reason: error instanceof Error && error.name === 'TimeoutError' ? 'timeout' : 'lookup_failed',
+      reason:
+        (error instanceof Error || error instanceof DOMException) && error.name === 'TimeoutError'
+          ? 'timeout'
+          : 'lookup_failed',
     });
     return null;
   }

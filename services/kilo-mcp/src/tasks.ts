@@ -178,6 +178,8 @@ const GetSessionMessagesPageOutputSchema = z.looseObject({
 const PendingQuestionItemSchema = z.looseObject({
   question: z.string().optional(),
   header: z.string().optional(),
+  multiple: z.boolean().optional(),
+  custom: z.boolean().optional(),
   options: z
     .array(
       z.looseObject({
@@ -331,13 +333,6 @@ function epochMsToIso(value: number | null | undefined): string | undefined {
   return new Date(value).toISOString();
 }
 
-/** Extract deterministic creation timestamp from a `msg_<12-hex-ms>...` ID when present. */
-function timestampFromMessageId(messageId: string | undefined): string | undefined {
-  if (!messageId || !MESSAGE_ID_REGEX.test(messageId)) return undefined;
-  const ms = Number.parseInt(messageId.slice(4, 16), 16);
-  return epochMsToIso(ms);
-}
-
 function messageResultToTask(
   taskId: string,
   msg: z.infer<typeof GetMessageResultOutputSchema>,
@@ -348,9 +343,7 @@ function messageResultToTask(
   const statusMessage =
     failureSummary ?? (typeof title === 'string' && title.length > 0 ? title : undefined);
   const createdAt =
-    epochMsToIso(msg.createdAt ?? msg.queuedAt ?? msg.acceptedAt) ??
-    timestampFromMessageId(msg.messageId) ??
-    STABLE_UNKNOWN_TIMESTAMP;
+    epochMsToIso(msg.createdAt ?? msg.queuedAt ?? msg.acceptedAt) ?? STABLE_UNKNOWN_TIMESTAMP;
   const lastUpdatedAt = epochMsToIso(msg.terminalAt ?? msg.acceptedAt ?? msg.queuedAt) ?? createdAt;
   return {
     taskId,
@@ -374,10 +367,7 @@ function sessionFallbackToTask(
     historyOutcome?.statusMessage ??
     (typeof exec?.error === 'string' && exec.error.length > 0 ? exec.error : undefined) ??
     (typeof session.title === 'string' && session.title.length > 0 ? session.title : undefined);
-  const createdAt =
-    epochMsToIso(exec?.startedAt) ??
-    timestampFromMessageId(session.initialMessageId) ??
-    STABLE_UNKNOWN_TIMESTAMP;
+  const createdAt = epochMsToIso(exec?.startedAt) ?? STABLE_UNKNOWN_TIMESTAMP;
   const lastUpdatedAt = epochMsToIso(exec?.lastHeartbeat) ?? createdAt;
   return {
     taskId: session.sessionId,
@@ -639,14 +629,34 @@ function interactionsToInputRequests(
       const key = `q_${idx}`;
       const label = q.question ?? q.header ?? `Question ${idx + 1}`;
       promptLines.push(`${idx + 1}. ${label}`);
-      const enumValues =
+      const optionLabels =
         q.options && q.options.length > 0 ? q.options.map(opt => opt.label) : undefined;
-      properties[key] = {
-        type: 'string',
-        title: q.header ?? `Question ${idx + 1}`,
-        description: label,
-        ...(enumValues ? { enum: enumValues } : {}),
-      };
+      // Per QuestionInfo contract, `custom` defaults to true unless explicitly false.
+      // Only constrain with JSON Schema `enum` when custom free-text answers are disallowed.
+      const restrictToOptions = q.custom === false && optionLabels !== undefined;
+      const description =
+        !restrictToOptions && optionLabels !== undefined
+          ? `${label} (Suggested options: ${optionLabels.join(', ')})`
+          : label;
+      const title = q.header ?? `Question ${idx + 1}`;
+      properties[key] =
+        q.multiple === true
+          ? {
+              type: 'array',
+              title,
+              description,
+              minItems: 1,
+              items: {
+                type: 'string',
+                ...(restrictToOptions ? { enum: optionLabels } : {}),
+              },
+            }
+          : {
+              type: 'string',
+              title,
+              description,
+              ...(restrictToOptions ? { enum: optionLabels } : {}),
+            };
       required.push(key);
     });
     requests[interaction.id] = {

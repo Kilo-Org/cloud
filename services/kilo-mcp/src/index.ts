@@ -1207,6 +1207,7 @@ async function runTool(
         };
       }
       if (elicitation.action === 'decline' || elicitation.action === 'cancel') {
+        await deps.protectedRequests?.cancelProtectedRequest?.(verifiedState.rid, auth.sessionId);
         return {
           kind: 'tool_result',
           result: {

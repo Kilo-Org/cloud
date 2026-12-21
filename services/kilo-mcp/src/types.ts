@@ -240,6 +240,11 @@ export type ProtectedRequestsApi = {
     code: string;
     nowIso: string;
   }): Promise<OtpSubmitOutcome>;
+  /**
+   * Explicitly invalidate a pending protected request owned by `sessionId`
+   * (for example, when the user declines or cancels an MRTR OTP elicitation).
+   */
+  cancelProtectedRequest?(id: string, sessionId: string): Promise<void>;
 };
 
 /**

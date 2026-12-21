@@ -85,6 +85,7 @@ function makeFakeProtectedStore(): {
   let seq = 0;
   let attempts = 0;
   const used = new Set<string>();
+  const invalidated = new Set<string>();
   const store: ProtectedRequestsApi = {
     async createProtectedRequest(req) {
       seq += 1;
@@ -97,11 +98,18 @@ function makeFakeProtectedStore(): {
       if (!row || sessionId !== ADMIN_AUTH.sessionId || used.has(id)) {
         return { status: 'gone' };
       }
+      if (invalidated.has(id)) return { status: 'invalidated' };
       return { status: 'pending' };
+    },
+    async cancelProtectedRequest(id, sessionId) {
+      if (sessionId === ADMIN_AUTH.sessionId && !used.has(id)) {
+        invalidated.add(id);
+      }
     },
     async verifyOtpAndClaim(input) {
       const row = created.find(c => c.id === input.id);
       if (!row || used.has(input.id)) return { status: 'not_pending' };
+      if (invalidated.has(input.id)) return { status: 'invalidated' };
       if (input.code !== '123456') {
         attempts += 1;
         return { status: 'bad_code', attemptsRemaining: Math.max(0, 3 - attempts) };
@@ -356,6 +364,21 @@ describe('SEP-2322 MRTR + Form Elicitation for OTP-protected calls', () => {
     expect(declined.result.resultType).toBe('complete');
     expect(declined.result.isError).toBe(true);
     expect(declined.result.content[0]?.text).toContain('cancelled');
+
+    // Declined request is invalidated in the store and cannot be redeemed later with accept + OTP
+    const replayAfterDecline = (await (
+      await handler(
+        modernCallProtected({
+          requestState: r1.result.requestState,
+          inputResponses: {
+            [OTP_ELICITATION_KEY]: { action: 'accept', content: { otp: '123456' } },
+          },
+        }),
+        ADMIN_AUTH
+      )
+    ).json()) as { result: { isError?: boolean; content: Array<{ text: string }> } };
+    expect(replayAfterDecline.result.isError).toBe(true);
+    expect(replayAfterDecline.result.content[0]?.text).toContain('cancelled');
 
     // Final wrong OTP (attemptsRemaining === 0) returns terminal error instead of doomed input_required
     const exhaustedStore: ProtectedRequestsApi = {

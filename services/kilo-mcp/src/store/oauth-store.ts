@@ -235,6 +235,20 @@ export class KiloMcpOAuthStore
     return { status: 'pending' };
   }
 
+  async cancelProtectedRequest(id: string, sessionId: string): Promise<void> {
+    this.db
+      .update(mcpProtectedRequests)
+      .set({ status: 'invalidated' })
+      .where(
+        and(
+          eq(mcpProtectedRequests.id, id),
+          eq(mcpProtectedRequests.session_id, sessionId),
+          eq(mcpProtectedRequests.status, 'pending')
+        )
+      )
+      .run();
+  }
+
   async verifyOtpAndClaim(input: {
     id: string;
     sessionId: string;

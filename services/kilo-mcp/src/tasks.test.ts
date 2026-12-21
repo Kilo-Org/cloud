@@ -1032,7 +1032,20 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
               interactions: [
                 {
                   requestId: 'q_req_1',
-                  questions: [{ header: 'Deploy', question: 'Deploy to staging?' }],
+                  questions: [
+                    {
+                      header: 'Deploy',
+                      question: 'Deploy to staging?',
+                      custom: false,
+                      options: [{ label: 'Yes' }, { label: 'No' }],
+                    },
+                    {
+                      header: 'Targets',
+                      question: 'Select target regions',
+                      multiple: true,
+                      options: [{ label: 'fra1' }, { label: 'sfo1' }],
+                    },
+                  ],
                 },
               ],
             },
@@ -1151,27 +1164,42 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
     expect(failed.result.result.content[0]?.text).toContain('OOM');
 
     // 5. working child with pending questions surfaces status: 'input_required' + inputRequests
+    //    honoring both `custom: false` (enum) and `multiple: true` (array without blocking custom values)
     const waiting = (await (
       await modern('tasks/get', { taskId: CHILD_ID_2 }, { 'Mcp-Name': CHILD_ID_2 })
     ).json()) as {
       result: {
         status: string;
         pollIntervalMs: number;
-        inputRequests: Record<string, { method: string }>;
+        inputRequests: Record<
+          string,
+          {
+            method: string;
+            params: { requestedSchema: { properties: Record<string, Record<string, unknown>> } };
+          }
+        >;
       };
     };
     expect(waiting.result.status).toBe('input_required');
     expect(waiting.result.pollIntervalMs).toBe(5000);
     expect(waiting.result.inputRequests['q_req_1']?.method).toBe('elicitation/create');
+    const qProps = waiting.result.inputRequests['q_req_1']?.params.requestedSchema.properties;
+    expect(qProps?.['q_0']).toMatchObject({ type: 'string', enum: ['Yes', 'No'] });
+    expect(qProps?.['q_1']).toMatchObject({
+      type: 'array',
+      minItems: 1,
+      items: { type: 'string' },
+    });
+    expect((qProps?.['q_1']?.['items'] as Record<string, unknown>)['enum']).toBeUndefined();
 
-    // 6. tasks/update answers pending question and ignores unknown keys, returning empty ack
+    // 6. tasks/update answers pending questions and ignores unknown keys, returning empty ack
     const updated = (await (
       await modern(
         'tasks/update',
         {
           taskId: CHILD_ID_2,
           inputResponses: {
-            q_req_1: { action: 'accept', content: { q_0: 'Yes' } },
+            q_req_1: { action: 'accept', content: { q_0: 'Yes', q_1: ['fra1', 'sfo1'] } },
             stale_key: { action: 'accept', content: { q_0: 'Ignored' } },
           },
         },
@@ -1183,7 +1211,7 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
     expect(answered[0]).toMatchObject({
       sessionId: CHILD_ID_2,
       questionId: 'q_req_1',
-      answers: [['Yes']],
+      answers: [['Yes'], ['fra1', 'sfo1']],
     });
 
     // 7. tasks/cancel returns empty ack in 2026-07-28
@@ -1282,5 +1310,40 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
     );
     const body = (await res.json()) as { error?: { code: number } };
     expect(body.error?.code).toBe(-32000);
+  });
+
+  it('uses a deterministic epoch fallback (never mis-decoding shifted msg_* prefixes into far-future years) when upstream timestamps are absent', async () => {
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      );
+      if (url.pathname === '/api/trpc/cloudAgentNext.getSession') {
+        return Response.json({
+          result: {
+            data: { sessionId: CHILD_ID_1, initialMessageId: MSG_ID_1, execution: null },
+          },
+        });
+      }
+      if (url.pathname === '/api/trpc/cloudAgentNext.getMessageResult') {
+        return Response.json({
+          result: {
+            data: { cloudAgentSessionId: CHILD_ID_1, messageId: MSG_ID_1, status: 'completed' },
+          },
+        });
+      }
+      return new Response('not found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const first = await getMcpTask(
+      { auth: CHILD_AUTH, catalog: CATALOG, webBaseUrl: 'https://app.kilo.ai', fetchImpl },
+      CHILD_ID_1
+    );
+    const second = await getMcpTask(
+      { auth: CHILD_AUTH, catalog: CATALOG, webBaseUrl: 'https://app.kilo.ai', fetchImpl },
+      CHILD_ID_1
+    );
+    expect(first.createdAt).toBe('1970-01-01T00:00:00.000Z');
+    expect(first.lastUpdatedAt).toBe('1970-01-01T00:00:00.000Z');
+    expect(second.createdAt).toBe(first.createdAt);
   });
 });

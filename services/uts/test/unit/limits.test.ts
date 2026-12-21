@@ -215,6 +215,24 @@ describe('anonymous sign-in write limit', () => {
     expect(anonymousWriteRetryAfter(network, 'passkey_sign_in_challenge', start)).toBeNull();
   });
 
+  it('limits dynamic client registrations to 10 per IPv4 /24 and IPv6 /48, apart from metadata fetches', () => {
+    const start = 4_500_000;
+    for (let i = 0; i < 10; i++) {
+      expect(anonymousWriteRetryAfter(`198.51.20.${10 + i}`, 'client_registration', start)).toBeNull();
+    }
+    expect(anonymousWriteRetryAfter('198.51.20.99', 'client_registration', start + 15_000)).toBe(45);
+    expect(anonymousWriteRetryAfter('198.51.21.10', 'client_registration', start)).toBeNull();
+    expect(anonymousWriteRetryAfter('198.51.20.10', 'client_metadata_fetch', start)).toBeNull();
+
+    for (let i = 0; i < 10; i++) {
+      expect(
+        anonymousWriteRetryAfter(`2001:db8:abcd:${i + 1}::1`, 'client_registration', start)
+      ).toBeNull();
+    }
+    expect(anonymousWriteRetryAfter('2001:db8:abcd:ffff::2', 'client_registration', start + 20_000)).toBe(40);
+    expect(anonymousWriteRetryAfter('2001:db8:abce:1::1', 'client_registration', start)).toBeNull();
+  });
+
   it('gives passkey sign-in challenges their own 60 a minute, so page views leave the email starts', () => {
     const start = 5_500_000;
     const office = '198.51.11.11';

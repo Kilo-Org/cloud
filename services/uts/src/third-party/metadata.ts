@@ -7,7 +7,8 @@ import { readBoundedBody, withTimeoutSignal } from '@kilocode/worker-utils';
  * draft-ietf-oauth-client-id-metadata-document). A third-party client's id is the HTTPS URL of a
  * JSON document that names the client and its redirect URIs. UTS fetches the document itself,
  * checks that it names the same URL, and caches it in the identity store per its HTTP cache
- * headers. Dynamic client registration stays off.
+ * headers. Loopback-only public dynamic client registration (`POST /register`, `register.ts`) is
+ * also available for local clients without a hosted metadata document.
  *
  * The fetch is a request UTS makes to a URL anyone can choose, so it is guarded:
  * - the URL is HTTPS on the default port, with a path, without credentials, a query or a

@@ -136,10 +136,8 @@ function parseRegistrationPayload(raw: unknown): ParsedRegistration {
     ok: true,
     clientName: data.client_name ?? DEFAULT_DYNAMIC_CLIENT_NAME,
     redirectUris: redirectResult.data,
-    grantTypes: data.grant_types ?? [
-      UTS_GRANT_TYPES.authorizationCode,
-      UTS_GRANT_TYPES.refreshToken,
-    ],
+    // RFC 7591 section 2: omitted `grant_types` defaults to `["authorization_code"]`.
+    grantTypes: data.grant_types ?? [UTS_GRANT_TYPES.authorizationCode],
     responseTypes: data.response_types ?? ['code'],
   };
 }

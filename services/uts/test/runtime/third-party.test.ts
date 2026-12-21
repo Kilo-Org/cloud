@@ -3695,6 +3695,7 @@ describe('loopback-only dynamic client registration (POST /register)', () => {
           'http://[::1]:8080/cb',
           'http://localhost:3000/callback',
         ],
+        grant_types: ['authorization_code', 'refresh_token'],
         ignored_extra_field: 'dropped',
       }),
       {
@@ -3744,7 +3745,10 @@ describe('loopback-only dynamic client registration (POST /register)', () => {
       }
     );
     expect(minimal.status).toBe(201);
-    expect(await minimal.json()).toMatchObject({ client_name: 'Local app' });
+    expect(await minimal.json()).toMatchObject({
+      client_name: 'Local app',
+      grant_types: ['authorization_code'],
+    });
   });
 
   it('rejects non-loopback redirects with invalid_redirect_uri and invalid metadata with invalid_client_metadata', async () => {

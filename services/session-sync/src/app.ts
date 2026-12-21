@@ -39,7 +39,7 @@ import {
   type Result,
   type SyncError,
 } from './protocol';
-import { rateLimit } from './rate-limit';
+import { RATE_LIMIT_RETRY_AFTER, rateLimit } from './rate-limit';
 import {
   diagnostic,
   phase,
@@ -66,7 +66,7 @@ function json(body: unknown, status: number): Response {
 function failure(error: SyncError): Response {
   const response = json(errorBody(error), ERROR_STATUS[error.code]);
   if (error.code === 'tenant_unavailable') response.headers.set('Retry-After', '60');
-  if (error.code === 'rate_limited') response.headers.set('Retry-After', '60');
+  if (error.code === 'rate_limited') response.headers.set('Retry-After', RATE_LIMIT_RETRY_AFTER);
   if (error.code === 'service_overloaded') response.headers.set('Retry-After', '3');
   return response;
 }

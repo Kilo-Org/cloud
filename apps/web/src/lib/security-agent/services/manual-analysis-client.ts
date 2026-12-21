@@ -13,8 +13,11 @@ import {
   ManualAnalysisStartSuccessResponseSchema,
   type ManualAnalysisStartRequest,
 } from '@kilocode/worker-utils/security-auto-analysis-policy';
+import type { SecurityReviewOwner } from '../core/types';
 
-type ManualAnalysisStartParams = Omit<ManualAnalysisStartRequest, 'schemaVersion'>;
+type ManualAnalysisStartParams = Omit<ManualAnalysisStartRequest, 'schemaVersion' | 'owner'> & {
+  owner: SecurityReviewOwner;
+};
 
 export async function submitManualAnalysisStart(
   params: ManualAnalysisStartParams

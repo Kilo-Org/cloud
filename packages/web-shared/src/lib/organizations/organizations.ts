@@ -23,6 +23,7 @@ import {
   type OrganizationRole,
   type UserOrganizationWithSeats,
   type OrganizationMember,
+  type PublicOrganizationMember,
   type AcceptInviteResult,
   type OrganizationSettings,
   OrganizationSettingsSchema,
@@ -703,7 +704,8 @@ async function insertOrganizationMembership(
     userId: User['id'];
     role: OrganizationRole;
     invitedBy?: string | null;
-  }
+  },
+  options?: { skipGroupPolicyRevision?: boolean }
 ): Promise<boolean> {
   const [targetUser] = await tx
     .select({
@@ -762,7 +764,7 @@ async function insertOrganizationMembership(
   // revision (and taking the org-wide policy advisory lock) on a no-op insert
   // would serialize every SSO re-login on one row. Skip both when nothing was
   // inserted.
-  if (added)
+  if (added && !options?.skipGroupPolicyRevision)
     await bumpOrganizationGroupPolicyRevision(tx, membership.organizationId, membership.userId);
   return added;
 }
@@ -771,11 +773,12 @@ export async function addUserToOrganization(
   organizationId: Organization['id'],
   userId: User['id'],
   role: OrganizationRole,
-  txn?: DrizzleTransaction
+  txn?: DrizzleTransaction,
+  options?: { skipGroupPolicyRevision?: boolean }
 ): Promise<boolean> {
-  if (txn) return insertOrganizationMembership(txn, { organizationId, userId, role });
+  if (txn) return insertOrganizationMembership(txn, { organizationId, userId, role }, options);
   return withWebAuthorityWriter(tx =>
-    insertOrganizationMembership(tx, { organizationId, userId, role })
+    insertOrganizationMembership(tx, { organizationId, userId, role }, options)
   );
 }
 
@@ -790,6 +793,22 @@ export async function clearOrganizationMembershipRemoval(
       and(
         eq(organization_membership_removals.organization_id, organizationId),
         eq(organization_membership_removals.kilo_user_id, userId)
+      )
+    );
+}
+
+export async function clearOrganizationMembershipRemovals(
+  tx: DrizzleTransaction,
+  organizationIds: readonly Organization['id'][],
+  userId: User['id']
+): Promise<void> {
+  if (organizationIds.length === 0) return;
+  await tx
+    .delete(organization_membership_removals)
+    .where(
+      and(
+        eq(organization_membership_removals.kilo_user_id, userId),
+        inArray(organization_membership_removals.organization_id, [...organizationIds])
       )
     );
 }
@@ -872,6 +891,24 @@ export async function lockOrganizationMembershipMutation(
   await tx.execute(
     sql`SELECT pg_advisory_xact_lock(hashtextextended(${organizationId} || ':' || ${userId}, 0))`
   );
+}
+
+export async function lockOrganizationMembershipMutations(
+  tx: DrizzleTransaction,
+  organizationIds: readonly Organization['id'][],
+  userId: User['id']
+): Promise<void> {
+  if (organizationIds.length === 0) return;
+  const ids = [...new Set(organizationIds)].sort();
+  await tx.execute(sql`
+    WITH ordered_locks AS MATERIALIZED (
+      SELECT org_id
+      FROM unnest(${sql.param(ids)}::text[]) WITH ORDINALITY AS u(org_id, ord)
+      ORDER BY ord
+    )
+    SELECT pg_advisory_xact_lock(hashtextextended(org_id || ':' || ${userId}, 0))
+    FROM ordered_locks
+  `);
 }
 
 /** Writers that already hold a user row must not wait for a sign-in holding this key. */
@@ -1633,6 +1670,49 @@ export async function getOrganizationMembers(
   ];
 
   return members;
+}
+
+export async function getPublicOrganizationMembers(
+  organizationId: Organization['id'],
+  fromDb: DrizzleConnection = db
+): Promise<PublicOrganizationMember[]> {
+  const [activeMembers, pendingInvitations] = await Promise.all([
+    fromDb
+      .select({
+        id: organization_memberships.kilo_user_id,
+        name: kilocode_users.google_user_name,
+        email: kilocode_users.google_user_email,
+        imageUrl: kilocode_users.google_user_image_url,
+        role: organization_memberships.role,
+        inviteDate: organization_memberships.created_at,
+      })
+      .from(organization_memberships)
+      .innerJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
+      .where(
+        and(
+          eq(organization_memberships.organization_id, organizationId),
+          eq(kilocode_users.is_bot, false)
+        )
+      ),
+    fromDb
+      .select({
+        email: organization_invitations.email,
+        role: organization_invitations.role,
+        inviteDate: organization_invitations.created_at,
+        emailStatus: external_side_effect_outbox.status,
+      })
+      .from(organization_invitations)
+      .leftJoin(
+        external_side_effect_outbox,
+        eq(external_side_effect_outbox.invitation_id, organization_invitations.id)
+      )
+      .where(liveInvitationCondition(organizationId)),
+  ]);
+
+  return [
+    ...activeMembers.map(member => ({ ...member, status: 'active' as const })),
+    ...pendingInvitations.map(invitation => ({ ...invitation, status: 'invited' as const })),
+  ];
 }
 
 export const ORGANIZATION_INVITATION_SSO_AUTHENTICATION_REQUIRED =

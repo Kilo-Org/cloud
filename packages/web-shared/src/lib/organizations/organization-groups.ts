@@ -77,6 +77,7 @@ type NamedGroupPolicyLink = {
 
 export {
   bumpOrganizationGroupPolicyRevision,
+  lockOrganizationGroupPolicies,
   lockOrganizationGroupPolicy,
   type CanonicalOrganizationGroupPolicySettings,
 } from '@kilocode/web-shared/lib/organizations/group-policies/organization-group-policies.server';

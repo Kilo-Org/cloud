@@ -164,6 +164,9 @@ import { UTS_ACCESS_TOKEN_TYPE_URN } from './exchange';
 import { BotTokenRequestSchema } from './bot-token';
 import {
   BOT_EMAIL_DOMAIN,
+  DEFAULT_BENCHMARK_BOT_SLUG,
+  DEFAULT_BENCHMARK_ORG_ID,
+  DEFAULT_BENCHMARK_USER_ID,
   INTERNAL_BOT_PAYER_ORGANIZATION_ID,
   INTERNAL_BOT_SLUG_PATTERN,
   INTERNAL_BOT_USER_ID_PATTERN,
@@ -174,6 +177,8 @@ import {
   SERVICE_ACCOUNT_USER_ID_PREFIX,
   ServiceAccountUserIdSchema,
   UTS_BOT_ACCOUNT_PATTERN,
+  UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
+  UTS_CI_TOKEN_MAX_LIFETIME_SECONDS,
   internalBotUserEmail,
   internalBotUserId,
   isServiceAccountUserId,
@@ -2567,6 +2572,14 @@ describe('the canonical bot identity contract', () => {
   it('derives internal bot ids, emails and patterns from one identity contract', () => {
     expect(INTERNAL_BOT_USER_ID_PREFIX).toBe('bot-internal-');
     expect(INTERNAL_BOT_PAYER_ORGANIZATION_ID).toBe(KILO_CI_BOT_PAYER_ORGANIZATION_ID);
+    expect(DEFAULT_BENCHMARK_ORG_ID).toBe(INTERNAL_BOT_PAYER_ORGANIZATION_ID);
+    expect(DEFAULT_BENCHMARK_USER_ID).toBe(internalBotUserId(DEFAULT_BENCHMARK_BOT_SLUG));
+    expect(UTS_CI_TOKEN_MAX_LIFETIME_SECONDS).toBe(UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS);
+    expect(INTERNAL_BOT_SLUG_PATTERN.source).toBe('^[a-z0-9][a-z0-9-]{0,40}$');
+    expect(INTERNAL_BOT_USER_ID_PATTERN.source).toBe('^bot-internal-[a-z0-9][a-z0-9-]{0,40}$');
+    expect(UTS_BOT_ACCOUNT_PATTERN.source).toBe(
+      '^(?:bot-internal-[a-z0-9][a-z0-9-]{0,40}|bot-(?:webhook|ci)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$'
+    );
     expect(internalBotUserId('deploy-bot')).toBe('bot-internal-deploy-bot');
     expect(internalBotUserEmail('deploy-bot')).toBe('deploy-bot-internal-bot@kilocode.internal');
     expect(INTERNAL_BOT_SLUG_PATTERN.test('deploy-bot')).toBe(true);

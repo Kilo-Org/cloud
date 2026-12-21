@@ -20,6 +20,7 @@ import {
 } from '@kilocode/sts-contracts';
 import {
   BotKeyRecordSchema,
+  PatRecordSchema,
   STS_SECRET_CRUD,
   STS_SECRET_CRUD_APPROVE,
   UTS_SCOPE_PATTERN,
@@ -3044,6 +3045,30 @@ describe('client vs server UTS access-token claim schemas', () => {
     expect(PatSummarySchema.safeParse({ ...summary, sso_org: null }).success).toBe(true);
     const { sso_org: _omitted, ...legacySummary } = summary;
     expect(PatSummarySchema.safeParse(legacySummary).success).toBe(true);
+  });
+});
+
+describe('the canonical PAT lookup record', () => {
+  it('aliases the sts-contracts schema by reference', () => {
+    expect(UtsPatRecordSchema).toBe(PatRecordSchema);
+  });
+
+  it('validates lookup results with the canonical strict record shape', () => {
+    const record = {
+      patId: '22222222-2222-4222-8222-222222222222',
+      subject: 'user-1',
+      audience: 'kilo-gateway',
+      scope: 'kilo-gateway:inference',
+      org: '11111111-1111-4111-8111-111111111111',
+      expiresAt: 1_800_000_000,
+    };
+    expect(UtsPatLookupResultSchema.safeParse({ status: 'found', record }).success).toBe(true);
+    expect(
+      UtsPatLookupResultSchema.safeParse({
+        status: 'found',
+        record: { ...record, audience: '1gateway' },
+      }).success
+    ).toBe(false);
   });
 });
 

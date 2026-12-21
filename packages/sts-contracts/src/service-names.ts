@@ -110,6 +110,30 @@ export const BotKeyRecordSchema = z.strictObject({
 });
 export type BotKeyRecord = z.infer<typeof BotKeyRecordSchema>;
 
+/**
+ * What UTS holds for a live PAT (`expiresAt` in seconds). `scopes` and `ssoOrg` are optional so
+ * deployed readers accept both legacy single-scope answers and expanded multi-scope / SSO-proven
+ * answers during expand-and-contract rollouts.
+ */
+export const PatRecordSchema = z
+  .strictObject({
+    patId: z.string().min(1),
+    subject: z.string().min(1),
+    audience: z.string().regex(UTS_SERVICE_NAME_PATTERN),
+    scope: z.string().regex(UTS_SCOPE_PATTERN),
+    scopes: z.array(z.string().regex(UTS_SCOPE_PATTERN)).min(1).optional(),
+    org: z.string().min(1).nullable(),
+    ssoOrg: z.string().min(1).nullable().optional(),
+    expiresAt: z.number().int().nonnegative(),
+  })
+  .refine(
+    record =>
+      record.scope.startsWith(`${record.audience}:`) &&
+      (record.scopes === undefined || record.scopes.includes(record.scope)),
+    { message: 'PAT scope must match audience and be included in scopes when scopes is present' }
+  );
+export type PatRecord = z.infer<typeof PatRecordSchema>;
+
 export function stsScope<A extends string, S extends string>(
   audience: A,
   name: S

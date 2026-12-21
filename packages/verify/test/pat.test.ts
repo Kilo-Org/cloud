@@ -1,3 +1,4 @@
+import { PatRecordSchema as CanonicalPatRecordSchema } from '@kilocode/sts-contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   MAX_PENDING_LOOKUPS,
@@ -9,6 +10,7 @@ import {
   PAT_POSITIVE_TTL_MS,
   PAT_PREFIX,
   PAT_SHARED_CACHE_TIMEOUT_MS,
+  PatRecordSchema,
   createPatString,
   createVerifier,
   hashPat,
@@ -781,6 +783,24 @@ describe('merging and the per-address limit', () => {
     for (let i = 0; i < PAT_LOOKUPS_PER_SECOND_PER_ADDRESS; i++) await verify(createPatString());
     expect(await verify(createPatString())).toMatchObject({ status: 429 });
     expect(await verify()).toMatchObject({ ok: true });
+  });
+});
+
+describe('canonical PAT record schema', () => {
+  it('aliases the sts-contracts schema by reference', () => {
+    expect(PatRecordSchema).toBe(CanonicalPatRecordSchema);
+  });
+
+  it('rejects malformed audience values accepted by the looser STS audience schema', () => {
+    const record = {
+      patId: 'pat-1',
+      subject: 'user-1',
+      audience: '1gateway',
+      scope: '1gateway:inference',
+      org: null,
+      expiresAt: 1_900_000_000,
+    };
+    expect(PatRecordSchema.safeParse(record).success).toBe(false);
   });
 });
 

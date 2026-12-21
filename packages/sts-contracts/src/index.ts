@@ -6,7 +6,12 @@ export * from './credential-issuance';
 export * from './token';
 export * from './manager-auth';
 export * from './scopes';
-export { BotKeyRecordSchema, type BotKeyRecord } from './service-names';
+export {
+  BotKeyRecordSchema,
+  PatRecordSchema,
+  type BotKeyRecord,
+  type PatRecord,
+} from './service-names';
 export * from './deploy-token';
 export * from './github-app-token';
 export * from './canary';

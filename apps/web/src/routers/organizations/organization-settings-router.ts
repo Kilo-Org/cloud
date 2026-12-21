@@ -17,7 +17,11 @@ import { listAvailableModelsProcedure } from '@kilocode/web-shared/routers/organ
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
-import type { AuditDataCollectionTag } from '@kilocode/app-shared/organizations';
+import {
+  MODE_SLUG_MAX_LENGTH,
+  MODE_SLUG_PATTERN,
+  type AuditDataCollectionTag,
+} from '@kilocode/app-shared/organizations';
 import {
   modelAllowListChanges,
   modelSelectionFromSettings,
@@ -372,8 +376,11 @@ const SetOrganizationAutoRouteInputSchema = OrganizationIdInputSchema.extend({
   mode_slug: z
     .string()
     .min(1)
-    .max(50)
-    .regex(/^[a-z0-9-]+$/, 'Mode slug must contain only lowercase letters, numbers, and hyphens'),
+    .max(MODE_SLUG_MAX_LENGTH)
+    .regex(
+      MODE_SLUG_PATTERN,
+      'Mode slug must contain only lowercase letters, numbers, and hyphens'
+    ),
   model_id: z.string().min(1).max(200),
 });
 
@@ -381,8 +388,11 @@ const ClearOrganizationAutoRouteInputSchema = OrganizationIdInputSchema.extend({
   mode_slug: z
     .string()
     .min(1)
-    .max(50)
-    .regex(/^[a-z0-9-]+$/, 'Mode slug must contain only lowercase letters, numbers, and hyphens'),
+    .max(MODE_SLUG_MAX_LENGTH)
+    .regex(
+      MODE_SLUG_PATTERN,
+      'Mode slug must contain only lowercase letters, numbers, and hyphens'
+    ),
 });
 
 const ConfigureOrganizationDefaultBehaviorInputSchema = OrganizationIdInputSchema.extend({

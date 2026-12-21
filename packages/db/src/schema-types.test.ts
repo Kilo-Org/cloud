@@ -5,6 +5,7 @@ import {
 } from '@kilocode/app-shared/organizations/model-access';
 import {
   ENKRYPT_PII_GROUPS as APP_SHARED_ENKRYPT_PII_GROUPS,
+  MODE_TOOL_GROUPS as APP_SHARED_MODE_TOOL_GROUPS,
   ORGANIZATION_ROLES as APP_SHARED_ORGANIZATION_ROLES,
 } from '@kilocode/app-shared/organizations';
 import {
@@ -40,6 +41,7 @@ import {
   ReasoningEffortSchema,
   OrganizationAutoModelSettingsSchema,
   OrganizationBrowserAllowedOriginSchema,
+  OrganizationModeConfigSchema,
   ORGANIZATION_ROLES,
   OrganizationSettingsSchema,
   normalizeOrganizationBrowserOrigin,
@@ -1625,5 +1627,24 @@ describe('Enkrypt guardrail contracts', () => {
 describe('organization role contract', () => {
   it('re-exports the canonical role list by reference', () => {
     expect(ORGANIZATION_ROLES).toBe(APP_SHARED_ORGANIZATION_ROLES);
+  });
+});
+
+describe('OrganizationModeConfigSchema tool groups', () => {
+  it('accepts exactly the canonical tool groups', () => {
+    for (const group of APP_SHARED_MODE_TOOL_GROUPS) {
+      expect(
+        OrganizationModeConfigSchema.safeParse({
+          roleDefinition: 'Role',
+          groups: [group],
+        }).success
+      ).toBe(true);
+    }
+    expect(
+      OrganizationModeConfigSchema.safeParse({
+        roleDefinition: 'Role',
+        groups: ['unknown-group'],
+      }).success
+    ).toBe(false);
   });
 });

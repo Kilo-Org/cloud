@@ -12,7 +12,13 @@ import {
   MAX_AGENT_DESCRIPTION_LENGTH,
   RESERVED_AGENT_SLUGS,
 } from '@kilocode/app-shared/agent-profile';
-import { AUDIT_REGION_TAGS, ENKRYPT_PII_GROUPS } from '@kilocode/app-shared/organizations';
+import {
+  AUDIT_REGION_TAGS,
+  ENKRYPT_PII_GROUPS,
+  MODE_SLUG_MAX_LENGTH,
+  MODE_SLUG_PATTERN,
+  MODE_TOOL_GROUPS,
+} from '@kilocode/app-shared/organizations';
 import {
   CUSTOM_ROUTER_MODEL_PREFIX,
   KILO_AUTO_MODEL_NAMESPACE_PREFIX,
@@ -1440,9 +1446,12 @@ export const MAX_ORGANIZATION_AUTO_ROUTES = 100;
 const OrganizationAutoModelRouteSlugSchema = z
   .string()
   .min(1, 'Organization Auto route slug is required')
-  .max(50, 'Organization Auto route slug must be less than 50 characters')
+  .max(
+    MODE_SLUG_MAX_LENGTH,
+    `Organization Auto route slug must be less than ${MODE_SLUG_MAX_LENGTH} characters`
+  )
   .regex(
-    /^[a-z0-9-]+$/,
+    MODE_SLUG_PATTERN,
     'Organization Auto route slug must contain only lowercase letters, numbers, and hyphens'
   );
 
@@ -2083,7 +2092,7 @@ export type OrganizationGroupPolicies = OrganizationGroupPolicy[];
 
 export type NamedOrganizationPolicyKind = 'agent_permissions' | 'client_configuration';
 
-const GroupNameSchema = z.enum(['read', 'edit', 'browser', 'command', 'mcp']);
+const GroupNameSchema = z.enum(MODE_TOOL_GROUPS);
 
 const EditGroupConfigSchema = z.object({
   fileRegex: z.string().min(1, 'File regex cannot be empty'),

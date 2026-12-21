@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
-import { MODE_SLUG_MAX_LENGTH, modeSlugFromName } from './mode-slug';
+import {
+  MODE_NAME_MAX_LENGTH,
+  MODE_SLUG_MAX_LENGTH,
+  MODE_SLUG_PATTERN,
+  MODE_TOOL_GROUPS,
+  modeSlugFromName,
+} from './mode-slug';
 
 /** A decomposed name: `Co` + combining acute accent + `digo`. */
 const DECOMPOSED_CODIGO = 'Co\u0301digo';
@@ -14,6 +20,19 @@ const LONG_NAME_SLUG = 'analytics-reporting-pipeline-throughput-timeline';
 
 /** A name that folds to 56 characters, so its trim has to drop a whole word. */
 const LONG_NAME_WITH_FULL_WORDS = 'alpha bravo charlie delta echo foxtrot golf hotel indigo';
+
+describe('organization mode rules', () => {
+  it('keeps the canonical tool group order', () => {
+    expect(MODE_TOOL_GROUPS).toEqual(['read', 'edit', 'browser', 'command', 'mcp']);
+  });
+
+  it('keeps the server bounds aligned with the slug derivation', () => {
+    expect(MODE_NAME_MAX_LENGTH).toBe(100);
+    expect(MODE_SLUG_MAX_LENGTH).toBe(50);
+    expect(MODE_SLUG_PATTERN.test(modeSlugFromName('Security Reviewer'))).toBe(true);
+    expect(MODE_SLUG_PATTERN.test('Security Reviewer')).toBe(false);
+  });
+});
 
 describe('modeSlugFromName', () => {
   it('folds a name into lowercase words joined by one hyphen', () => {

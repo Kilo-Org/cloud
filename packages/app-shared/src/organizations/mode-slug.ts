@@ -1,3 +1,14 @@
+/** The tool groups an organization mode may enable, in the order forms present them. */
+export const MODE_TOOL_GROUPS = ['read', 'edit', 'browser', 'command', 'mcp'] as const;
+
+export type ModeToolGroup = (typeof MODE_TOOL_GROUPS)[number];
+
+/** The server's mode-name bound. */
+export const MODE_NAME_MAX_LENGTH = 100;
+
+/** The server's mode-slug character set. */
+export const MODE_SLUG_PATTERN = /^[a-z0-9-]+$/;
+
 /**
  * The server's mode-slug bound. The server refuses a slug longer than this, or
  * one holding a character outside `a-z`, `0-9` and `-`. Every slug this module

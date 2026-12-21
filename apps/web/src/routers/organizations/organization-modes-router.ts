@@ -9,7 +9,9 @@ import {
   resolveOrganizationAccessWithRoles,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import {
+  MODE_NAME_MAX_LENGTH,
   MODE_SLUG_MAX_LENGTH,
+  MODE_SLUG_PATTERN,
   ORGANIZATION_MANAGE_ROLES,
 } from '@kilocode/app-shared/organizations';
 import { TRPCError } from '@trpc/server';
@@ -70,12 +72,15 @@ const CreateModeInputSchema = OrganizationIdInputSchema.extend({
   name: z
     .string()
     .min(1, 'Mode name is required')
-    .max(100, 'Mode name must be 100 characters or fewer'),
+    .max(MODE_NAME_MAX_LENGTH, `Mode name must be ${MODE_NAME_MAX_LENGTH} characters or fewer`),
   slug: z
     .string()
     .min(1, 'Mode slug is required')
     .max(MODE_SLUG_MAX_LENGTH, `Mode slug must be ${MODE_SLUG_MAX_LENGTH} characters or fewer`)
-    .regex(/^[a-z0-9-]+$/, 'Mode slug must contain only lowercase letters, numbers, and hyphens'),
+    .regex(
+      MODE_SLUG_PATTERN,
+      'Mode slug must contain only lowercase letters, numbers, and hyphens'
+    ),
   config: ModeConfigInputSchema.optional(),
   route_model: RouteModelInputSchema,
 });
@@ -85,13 +90,13 @@ const UpdateModeInputSchema = OrganizationIdInputSchema.extend({
   name: z
     .string()
     .min(1, 'Mode name is required')
-    .max(100, 'Mode name must be 100 characters or fewer')
+    .max(MODE_NAME_MAX_LENGTH, `Mode name must be ${MODE_NAME_MAX_LENGTH} characters or fewer`)
     .optional(),
   slug: z
     .string()
     .min(1, 'Mode slug is required')
     .max(MODE_SLUG_MAX_LENGTH, `Mode slug must be ${MODE_SLUG_MAX_LENGTH} characters or fewer`)
-    .regex(/^[a-z0-9-]+$/, 'Mode slug must contain only lowercase letters, numbers, and hyphens')
+    .regex(MODE_SLUG_PATTERN, 'Mode slug must contain only lowercase letters, numbers, and hyphens')
     .optional(),
   config: ModeConfigInputSchema.optional(),
   route_model: RouteModelInputSchema,

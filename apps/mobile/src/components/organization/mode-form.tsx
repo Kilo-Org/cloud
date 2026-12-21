@@ -1,5 +1,11 @@
 /* eslint-disable max-lines -- one form: the wrapper that owns the durable draft, the loading shape it gates a create on, and the body that seeds from it */
-import { MODE_SLUG_MAX_LENGTH, modeSlugFromName } from '@kilocode/app-shared/organizations';
+import {
+  MODE_NAME_MAX_LENGTH,
+  MODE_SLUG_MAX_LENGTH,
+  MODE_TOOL_GROUPS,
+  modeSlugFromName,
+  type ModeToolGroup,
+} from '@kilocode/app-shared/organizations';
 import { type Href, useRouter } from 'expo-router';
 import { Fragment, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -8,9 +14,6 @@ import { View } from 'react-native';
 import {
   isOrgModeFormDirty,
   isOrgModeFormDraft,
-  MODE_TOOL_GROUPS,
-  type ModeToolGroup,
-  ORG_MODE_NAME_MAX_LENGTH,
   type OrgMode,
   orgModeConfigInput,
   type OrgModeFormDraft,
@@ -366,7 +369,7 @@ function ModeFormBody({
               label={t('organization.modes.nameLabel')}
               required
               defaultValue={values.name}
-              maxLength={ORG_MODE_NAME_MAX_LENGTH}
+              maxLength={MODE_NAME_MAX_LENGTH}
               disabled={busy}
               error={errorFor('name')}
               onChangeText={value => {

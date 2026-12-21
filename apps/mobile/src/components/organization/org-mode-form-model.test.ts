@@ -1,4 +1,4 @@
-import { MODE_SLUG_MAX_LENGTH } from '@kilocode/app-shared/organizations';
+import { MODE_SLUG_MAX_LENGTH, MODE_TOOL_GROUPS } from '@kilocode/app-shared/organizations';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -235,6 +235,15 @@ describe('isOrgModeFormDirty', () => {
 });
 
 describe('orgModeFormValues', () => {
+  it('round-trips every canonical tool group through the form and back', () => {
+    const mode = storedMode({ groups: [...MODE_TOOL_GROUPS] });
+
+    expect(orgModeFormValues(mode).groups).toEqual([...MODE_TOOL_GROUPS]);
+    expect(orgModeConfigInput(orgModeFormValues(mode), 'update').groups).toEqual([
+      ...MODE_TOOL_GROUPS,
+    ]);
+  });
+
   it('reads a stored config into the form, keeping the edit restriction', () => {
     expect(orgModeFormValues(storedMode())).toEqual({
       name: 'Architect',

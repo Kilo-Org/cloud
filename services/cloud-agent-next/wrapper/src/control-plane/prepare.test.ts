@@ -2350,15 +2350,15 @@ describe('createPreparationManager', () => {
       expect(lastFrame(harness.frames)?.type).toBe('session.ready');
     });
 
-    it('falls back to plain unshallow when server rejects --filter=blob:none during bitmap unshallow', async () => {
+    it('falls back to plain deepen when server rejects --filter=blob:none during bitmap deepen', async () => {
       const harness = createHarness();
-      const unshallowCalls: string[][] = [];
+      const deepenCalls: string[][] = [];
       harness.setGit(args => {
         if (args[0] === 'rev-parse' && args[1] === '--is-shallow-repository') {
           return { ...result(0), stdout: 'true\n' };
         }
-        if (args.includes('--unshallow')) {
-          unshallowCalls.push(args);
+        if (args.includes('--deepen=200')) {
+          deepenCalls.push(args);
           return args.includes('--filter=blob:none')
             ? result(128, 'fatal: filtering not recognized by server')
             : result(0);
@@ -2372,9 +2372,9 @@ describe('createPreparationManager', () => {
           branch: 'refs/pull/12/head',
         })
       );
-      expect(unshallowCalls).toHaveLength(2);
-      expect(unshallowCalls[0]).toContain('--filter=blob:none');
-      expect(unshallowCalls[1]).not.toContain('--filter=blob:none');
+      expect(deepenCalls).toHaveLength(2);
+      expect(deepenCalls[0]).toContain('--filter=blob:none');
+      expect(deepenCalls[1]).not.toContain('--filter=blob:none');
       expect(harness.logs.some(line => line.includes('mode=blobless_fallback attempts=1'))).toBe(
         true
       );

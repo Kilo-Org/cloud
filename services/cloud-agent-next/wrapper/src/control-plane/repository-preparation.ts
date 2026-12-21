@@ -297,8 +297,10 @@ export function createRepositoryPreparation(
     // Two-step bitmap-backed blobless clone: cloning HEAD with --depth=1 lets
     // GitHub/GitLab serve all working-tree blobs from a precomputed reachability
     // bitmap in one packfile instead of forcing checkout to issue a 20k+ individual
-    // blob promisor fetch. Step 2 then unshallows commit/tree metadata bloblessly
-    // while remote.origin.fetch is still restricted to the single default branch.
+    // blob promisor fetch. Step 2 then deepens recent commit/tree metadata bloblessly
+    // (--deepen=200, ~0.5s) while remote.origin.fetch is still single-branch, avoiding
+    // full --unshallow tree walks across 18k+ commits that time out under concurrent load.
+    const BITMAP_CLONE_HISTORY_DEEPEN = 200;
     const useBitmapBlobless = useBlobless && useSingleBranch;
     const isFilterRejectedOutput = (res: ExecResult): boolean =>
       res.exitCode !== 0 &&
@@ -373,34 +375,35 @@ export function createRepositoryPreparation(
       signal.throwIfAborted();
       if (shallowCheck.exitCode === 0 && shallowCheck.stdout.trim() === 'true') {
         const fetchConfigArgs = managedGitHubPreparationGitArgs(spec, 'fetch');
-        let unshallowed = await runNetworkGit(
-          [...fetchConfigArgs, 'fetch', '--no-tags', '--filter=blob:none', '--unshallow', 'origin'],
+        const deepenArg = `--deepen=${BITMAP_CLONE_HISTORY_DEEPEN}`;
+        let deepened = await runNetworkGit(
+          [...fetchConfigArgs, 'fetch', '--no-tags', '--filter=blob:none', deepenArg, 'origin'],
           { cwd: directory, env, inheritEnv: false, signal },
           redact,
           signal
         );
         signal.throwIfAborted();
-        if (isFilterRejectedOutput(unshallowed)) {
+        if (isFilterRejectedOutput(deepened)) {
           filterRejected = true;
           log(
-            `control-plane blobless unshallow rejected; retrying full unshallow session=${spec.sessionId}`
+            `control-plane blobless deepen rejected; retrying full deepen session=${spec.sessionId}`
           );
-          unshallowed = await runNetworkGit(
-            [...fetchConfigArgs, 'fetch', '--no-tags', '--unshallow', 'origin'],
+          deepened = await runNetworkGit(
+            [...fetchConfigArgs, 'fetch', '--no-tags', deepenArg, 'origin'],
             { cwd: directory, env, inheritEnv: false, signal },
             redact,
             signal
           );
           signal.throwIfAborted();
         }
-        if (unshallowed.exitCode !== 0) {
-          throw gitOperationError(unshallowed, 'clone', redact, gitRoute);
+        if (deepened.exitCode !== 0) {
+          throw gitOperationError(deepened, 'clone', redact, gitRoute);
         }
       }
     }
     if (useSingleBranch) {
       // Restore normal fetch refspec and tag behavior after the narrowed clone and
-      // single-branch unshallow so in-session fetches, Sync/Restack, and tag lookups
+      // single-branch deepen so in-session fetches, Sync/Restack, and tag lookups
       // work identically to a full-ref clone without downloading unrelated branches.
       const refspec = await runGit(
         ['config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*'],

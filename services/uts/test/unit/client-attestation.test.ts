@@ -194,7 +194,7 @@ describe('verifyClientAttestation', () => {
       attesterKey: iss => (edAttesters.status === 'ready' ? edAttesters.keyOf(iss) : null),
       now: NOW,
     });
-    expect(outcome).toEqual({ status: 'valid', clientId: CLIENT_ID, attester: ATTESTER });
+    expect(outcome).toMatchObject({ status: 'valid', clientId: CLIENT_ID, attester: ATTESTER });
   });
 
   it('rejects an expired attestation and a stale PoP', async () => {

@@ -6,7 +6,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { handleRequest } from '../../src/http';
-import { sealContinuationV2 } from '../../src/signin/continuation-seal';
+import { hkdfSync } from 'node:crypto';
 import {
   approvalSession,
   deviceRenewalReturnTo,
@@ -493,7 +493,7 @@ function cookiePair(setCookie: string): string {
 const CONTINUATION_COOKIE =
   /^__Host-uts_device_([0-9a-f]{32})=BCDFGHJK; Path=\/; Max-Age=600; Secure; HttpOnly; SameSite=Lax$/;
 
-const SEALED_DEVICE_RETURN = /^\/device\?continuation=[A-Za-z0-9_-]{48}$/;
+const SEALED_DEVICE_RETURN = /^\/device\?continuation=[A-Za-z0-9_-]{50}$/;
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -4540,8 +4540,22 @@ describe('email routes', () => {
   it('opens a sealed code only on a finished sign-in, and strips it from every page way back', async () => {
     const key = new Uint8Array(32);
     const sealed = await sealedReturnPath(key, 'BCDFGHJK');
-    const v2 = await sealContinuationV2(key, 'kilo-uts-device-continuation', 'BCDFGHJK');
-    for (const returnTo of [sealed, `/device?continuation=${v2}`]) {
+    const v1Label = Buffer.from('kilo-uts-device-continuation');
+    const v1Key = await crypto.subtle.importKey(
+      'raw',
+      hkdfSync('sha256', key, '', v1Label, 32),
+      'AES-GCM',
+      false,
+      ['encrypt']
+    );
+    const v1Iv = new Uint8Array(12);
+    const v1Ct = await crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv: v1Iv, additionalData: v1Label },
+      v1Key,
+      Buffer.from('BCDFGHJK')
+    );
+    const legacyV1 = Buffer.concat([v1Iv, new Uint8Array(v1Ct)]).toString('base64url');
+    for (const returnTo of [sealed, `/device?continuation=${legacyV1}`]) {
       const byCode = methodsWith({
         verifyEmailCode: async () => ({
           outcome: 'signed_in',

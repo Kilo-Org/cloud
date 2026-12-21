@@ -4,12 +4,11 @@ import {
   STS_SESSION_SYNC_TRANSCRIPT_READ,
 } from '@kilocode/sts-contracts';
 import {
+  createSessionTranscriptClaims,
   encodeSessionTranscriptClaims,
   SESSION_TRANSCRIPT_CLAIMS_HEADER,
-  SESSION_TRANSCRIPT_TOKEN_AUDIENCE,
-  SESSION_TRANSCRIPT_TOKEN_ISSUER,
   SESSION_TRANSCRIPT_TOKEN_SCHEME,
-  SESSION_TRANSCRIPT_TOKEN_TTL_SECONDS,
+  signSessionTranscriptToken,
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { createSessionSyncInternalClient } from '@kilocode/worker-utils/session-sync-internal-client';
 import { readStsToken, type StsBinding } from '@kilocode/worker-utils/sts-sender';
@@ -21,7 +20,6 @@ import {
   type NativeSnapshotSession,
 } from '@kilocode/cloud-agent-sdk/native-sync-snapshot';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
-import { SignJWT } from 'jose';
 import { stsBrokerProof, readSessionIngestSecret, type SessionIngestSecretsEnv } from '../secrets';
 
 /**
@@ -64,10 +62,6 @@ function mintsTokens(sts: HostedShareEnv['STS']): sts is StsBinding {
   return sts !== undefined && typeof (sts as { mintTokens?: unknown }).mintTokens === 'function';
 }
 
-function sessionSyncEnvironment(env: Pick<HostedShareEnv, 'WORKER_ENV'>): string {
-  return env.WORKER_ENV === 'development' ? 'development' : 'production';
-}
-
 /** The header-only credential Session Sync admits on its transcript read routes. */
 type TranscriptCredential =
   | { kind: 'legacy'; token: string }
@@ -92,18 +86,15 @@ async function transcriptToken(
     // A retryable STS outage and a denied mint both leave no credential: the caller answers its
     // existing `unavailable` share result and never falls back to the shared secret.
     if (read.kind !== 'token') return null;
-    const now = Math.floor(Date.now() / 1000);
+    const claims = createSessionTranscriptClaims({
+      ...identity,
+      environment: env.WORKER_ENV,
+      now: Math.floor(Date.now() / 1000),
+    });
     return {
       kind: 'sts',
       token: read.token,
-      claimsHeader: encodeSessionTranscriptClaims({
-        sub: identity.userId,
-        sessionID: identity.sessionId,
-        ...(identity.organizationId ? { organizationID: identity.organizationId } : {}),
-        env: sessionSyncEnvironment(env),
-        iat: now,
-        exp: now + SESSION_TRANSCRIPT_TOKEN_TTL_SECONDS,
-      }),
+      claimsHeader: encodeSessionTranscriptClaims(claims),
     };
   }
   let secret: string;
@@ -113,19 +104,14 @@ async function transcriptToken(
     return null;
   }
   if (!secret) return null;
-  const now = Math.floor(Date.now() / 1000);
-  const token = await new SignJWT({
-    sessionID: identity.sessionId,
-    ...(identity.organizationId ? { organizationID: identity.organizationId } : {}),
-    env: sessionSyncEnvironment(env),
-  })
-    .setProtectedHeader({ alg: 'HS256' })
-    .setIssuer(SESSION_TRANSCRIPT_TOKEN_ISSUER)
-    .setAudience(SESSION_TRANSCRIPT_TOKEN_AUDIENCE)
-    .setSubject(identity.userId)
-    .setIssuedAt(now)
-    .setExpirationTime(now + SESSION_TRANSCRIPT_TOKEN_TTL_SECONDS)
-    .sign(new TextEncoder().encode(secret));
+  const token = await signSessionTranscriptToken(
+    createSessionTranscriptClaims({
+      ...identity,
+      environment: env.WORKER_ENV,
+      now: Math.floor(Date.now() / 1000),
+    }),
+    secret
+  );
   return { kind: 'legacy', token };
 }
 

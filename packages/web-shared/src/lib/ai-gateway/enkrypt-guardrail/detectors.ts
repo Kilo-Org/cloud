@@ -111,8 +111,9 @@ export function enforcedEnkryptInputDetectors(
   detectors: EnkryptInputDetectors
 ): EnkryptInputDetectors {
   const enforced = createDefaultEnkryptInputDetectors();
-  enforced.injection_attack = detectors.injection_attack;
-  enforced.pii = detectors.pii;
+  for (const id of ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS) {
+    Object.assign(enforced, { [id]: detectors[id] });
+  }
   return enforced;
 }
 

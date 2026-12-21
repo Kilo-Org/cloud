@@ -67,8 +67,8 @@ import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const COMMIT = /^[0-9a-f]{40}$/;
-// The workflow fingerprint is a sha256 hex digest of the staging workflow.
-const FINGERPRINT = /^[0-9a-f]{64}$/;
+// The workflow fingerprint is a sha512 hex digest (128 chars; legacy 64-char sha256 accepted during rollout).
+const FINGERPRINT = /^[0-9a-f]{64}(?:[0-9a-f]{64})?$/;
 
 // One page per 100 entries, five pages per list: a project with more has a
 // shape this selector does not understand, and staging (no commit) is safe.

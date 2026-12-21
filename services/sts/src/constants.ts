@@ -128,6 +128,14 @@ export const VERIFIER_RETRY_AFTER_SECONDS = 30;
 /** A bundle object call failed (an error, a reset or the deadline): the caller retries after this. */
 export const BUNDLE_OBJECT_RETRY_AFTER_SECONDS = 30;
 
+/**
+ * A bundle object call whose connection dropped outright: the isolation the platform lost is
+ * reconnectable at once, so an unconditional Worker RPC read retries after this instead of 30 s.
+ * The secrets client's own first backoff is also 5 s, so this hint never makes a cold isolate
+ * retry sooner than its backoff already allows; repeated failures keep doubling past it.
+ */
+export const BUNDLE_OBJECT_NETWORK_LOSS_RETRY_AFTER_SECONDS = 5;
+
 /** A mint request is at most 8 audience and scope pairs; anything above this is refused unread. */
 export const TOKEN_REQUEST_MAX_BODY_BYTES = 4 * 1024;
 

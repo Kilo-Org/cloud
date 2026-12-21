@@ -8,12 +8,14 @@ import {
   type MintResult,
   type SecretCrudChallengeLookupResult,
 } from '@kilocode/sts-contracts';
+import { isNetworkConnectionLost } from '@kilocode/worker-utils';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { z } from 'zod';
 import { recordDenial, type BundleDenial } from './audit/denials';
 import { verifyBrokerCaller } from './broker-auth';
 import {
   BUNDLE_OBJECT_DEADLINE_MS,
+  BUNDLE_OBJECT_NETWORK_LOSS_RETRY_AFTER_SECONDS,
   BUNDLE_OBJECT_RETRY_AFTER_SECONDS,
   SECRET_CRUD_CHALLENGE_DEADLINE_MS,
 } from './constants';
@@ -296,7 +298,10 @@ export async function serveWorkerCall(
 /**
  * One hop to the workload's bundle object. Deliberately not retried: a delivery appends an audit
  * row, so a retry after a committed append would audit the same read twice. A failed hop answers
- * `unavailable`; the caller keeps its copy and retries after 30 seconds.
+ * `unavailable`; the caller keeps its copy and retries after 30 seconds — after 5 seconds when
+ * the hop's connection dropped outright on an unconditional Worker RPC read, where the caller
+ * holds no copy and the lost connection is reconnectable at once. Conditional revalidations
+ * (the caller still holds a bundle), HTTP callers, deadlines and every other failure keep 30 s.
  *
  * The hop is bounded by `BUNDLE_OBJECT_DEADLINE_MS` (`options.deadlineMs` overrides it), after
  * which STS answers `unavailable` (`callWithDeadline`). The bundle object finishes its own work,
@@ -359,9 +364,16 @@ export async function serveBundle(
       elapsedMs,
     });
   }
+  const connectionLost =
+    outcome.status === 'failed' &&
+    options.channel === 'worker_rpc' &&
+    request.ifNoneMatch === undefined &&
+    isNetworkConnectionLost(outcome.error);
   return {
     status: 'unavailable',
     reason: 'internal',
-    retryAfterSeconds: BUNDLE_OBJECT_RETRY_AFTER_SECONDS,
+    retryAfterSeconds: connectionLost
+      ? BUNDLE_OBJECT_NETWORK_LOSS_RETRY_AFTER_SECONDS
+      : BUNDLE_OBJECT_RETRY_AFTER_SECONDS,
   };
 }

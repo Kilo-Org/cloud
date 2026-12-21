@@ -1108,6 +1108,51 @@ describe('event-service WebSocket connection tickets', () => {
     20_000
   );
 
+  it('allocates no ticket object when the signer bundle recovers after the deadline', async () => {
+    // A cold isolate whose bundle read answers only after the 8 s mint budget: the route
+    // answers its retryable 503 at the deadline, and the late recovery must not go on to
+    // allocate a ticket object for a ticket nobody receives.
+    const released = Promise.withResolvers<void>();
+    serveBundle(() =>
+      released.promise.then(
+        () =>
+          ({
+            status: 'ok',
+            workload: 'event-service',
+            environment: 'production',
+            etag: '"0123456789abcdef"',
+            stale: false,
+            fetchedAt: '2026-11-27T00:00:00.000Z',
+            secrets: { NEXTAUTH_SECRET: { value: TEST_JWT_SECRET, version: 1 } },
+            missing: [],
+          }) as const
+      )
+    );
+    const allocate = vi.spyOn(ticketNamespace(), 'newUniqueId');
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const token = await chatToken('user-ticket-late-recovery');
+    try {
+      const res = await SELF.fetch('https://events.test/connect-ticket', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(res.status).toBe(503);
+      await expect(res.json()).resolves.toEqual({ error: 'Ticket mint failed' });
+
+      released.resolve();
+      // Give the still-running request work time to finish authentication and (without the
+      // deadline guard) allocate its ticket object.
+      await new Promise(resolve => setTimeout(resolve, 500));
+      expect(allocate).not.toHaveBeenCalled();
+    } finally {
+      released.resolve();
+      allocate.mockRestore();
+      error.mockRestore();
+      log.mockRestore();
+    }
+  }, 20_000);
+
   it('answers 503 when the legacy signer read is transiently unavailable', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);

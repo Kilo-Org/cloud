@@ -120,10 +120,10 @@ export type TimingErrorInfo = { code?: string; status?: number; reason?: string 
  * status (`data.httpStatus` wins over the code mapping), and `reason` a slug
  * from the error's structured `data.reason` / `reason` fields. A server-side
  * `TRPCError` carries structured context on `cause` instead of `data`, so a
- * plain-object cause's own `reason` applies too — but never its status: a
- * wrapped upstream error's status is not the status tRPC returned, so `status`
- * derives only from `data.httpStatus`, the error's own `httpStatus`, or the
- * tRPC code mapping.
+ * plain-object cause's own `reason` applies too (including one nested under a
+ * plain-object `failure`) — but never its status: a wrapped upstream error's
+ * status is not the status tRPC returned, so `status` derives only from
+ * `data.httpStatus`, the error's own `httpStatus`, or the tRPC code mapping.
  */
 export function extractTimingError(error: unknown): TimingErrorInfo {
   if (error === null || typeof error !== 'object') return {};
@@ -132,6 +132,12 @@ export function extractTimingError(error: unknown): TimingErrorInfo {
     record.data !== null && typeof record.data === 'object' ? { ...record.data } : {};
   const cause: Record<string, unknown> =
     record.cause !== null && typeof record.cause === 'object' ? { ...record.cause } : {};
+  const failure: Record<string, unknown> =
+    cause.failure !== null && typeof cause.failure === 'object'
+      ? { ...cause.failure }
+      : record.failure !== null && typeof record.failure === 'object'
+        ? { ...record.failure }
+        : {};
   const rawCode = typeof record.code === 'string' ? record.code : data.code;
   const code =
     typeof rawCode === 'string' && Object.hasOwn(TRPC_ERROR_CODE_STATUS, rawCode)
@@ -147,7 +153,9 @@ export function extractTimingError(error: unknown): TimingErrorInfo {
       : code !== undefined
         ? TRPC_ERROR_CODE_STATUS[code]
         : undefined;
-  const reason = normalizeTimingReason(data.reason ?? record.reason ?? cause.reason);
+  const reason = normalizeTimingReason(
+    data.reason ?? record.reason ?? cause.reason ?? failure.reason
+  );
   return {
     ...(code !== undefined ? { code } : {}),
     ...(status !== undefined ? { status } : {}),

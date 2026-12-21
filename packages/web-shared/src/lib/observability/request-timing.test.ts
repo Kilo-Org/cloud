@@ -261,6 +261,20 @@ describe('extractTimingError / normalizeTimingReason', () => {
         cause: { httpStatus: 500, status: 500, reason: 'Invalid Input!' },
       })
     ).toEqual({ code: 'SERVICE_UNAVAILABLE', status: 503 });
+    // Subclasses that nest the slug under a plain-object `failure` keep it,
+    // whether the failure hangs off the cause or the error itself.
+    expect(
+      extractTimingError({
+        code: 'FORBIDDEN',
+        cause: { failure: { kind: 'refused', reason: 'insecure_url' } },
+      })
+    ).toEqual({ code: 'FORBIDDEN', status: 403, reason: 'insecure_url' });
+    expect(
+      extractTimingError({
+        code: 'FORBIDDEN',
+        failure: { kind: 'refused', reason: 'insecure_url' },
+      })
+    ).toEqual({ code: 'FORBIDDEN', status: 403, reason: 'insecure_url' });
   });
 
   test('prefers data.httpStatus and drops unknown codes and unsafe reasons', () => {

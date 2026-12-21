@@ -38,15 +38,18 @@ function runTiming(
 
 let savedLogging: string | undefined;
 let savedSampleRate: string | undefined;
+let savedFailureSampleRate: string | undefined;
 let savedDeploymentId: string | undefined;
 let logSpy: jest.SpiedFunction<typeof console.log>;
 
 beforeEach(() => {
   savedLogging = process.env.TRPC_TIMING_LOGGING;
   savedSampleRate = process.env.TRPC_TIMING_SAMPLE_RATE;
+  savedFailureSampleRate = process.env.TRPC_TIMING_FAILURE_SAMPLE_RATE;
   savedDeploymentId = process.env.VERCEL_DEPLOYMENT_ID;
   process.env.TRPC_TIMING_LOGGING = '1';
   delete process.env.TRPC_TIMING_SAMPLE_RATE;
+  delete process.env.TRPC_TIMING_FAILURE_SAMPLE_RATE;
   delete process.env.VERCEL_DEPLOYMENT_ID;
   logSpy = jest.spyOn(console, 'log').mockImplementation(() => {});
 });
@@ -56,6 +59,8 @@ afterEach(() => {
   else process.env.TRPC_TIMING_LOGGING = savedLogging;
   if (savedSampleRate === undefined) delete process.env.TRPC_TIMING_SAMPLE_RATE;
   else process.env.TRPC_TIMING_SAMPLE_RATE = savedSampleRate;
+  if (savedFailureSampleRate === undefined) delete process.env.TRPC_TIMING_FAILURE_SAMPLE_RATE;
+  else process.env.TRPC_TIMING_FAILURE_SAMPLE_RATE = savedFailureSampleRate;
   if (savedDeploymentId === undefined) delete process.env.VERCEL_DEPLOYMENT_ID;
   else process.env.VERCEL_DEPLOYMENT_ID = savedDeploymentId;
   jest.restoreAllMocks();

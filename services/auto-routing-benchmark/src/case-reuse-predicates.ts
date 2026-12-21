@@ -11,7 +11,7 @@
 /** Decider run slots that may contribute reusable evidence (running only for adoption). */
 export function deciderRunScopeSql(input: {
   runAlias?: string;
-  routerSql: string;
+  routerSql?: string;
   engineIdentitySql: string;
   includeRunning?: boolean;
 }): string {
@@ -19,8 +19,9 @@ export function deciderRunScopeSql(input: {
   const statuses = input.includeRunning
     ? `'completed', 'failed', 'running'`
     : `'completed', 'failed'`;
-  return `${run}.kind = 'decider' AND ${run}.status IN (${statuses})
-      AND ${run}.router = ${input.routerSql} AND ${run}.engine_identity = ${input.engineIdentitySql}`;
+  const router = input.routerSql === undefined ? '' : ` AND ${run}.router = ${input.routerSql}`;
+  return `${run}.kind = 'decider' AND ${run}.status IN (${statuses})${router}
+      AND ${run}.engine_identity = ${input.engineIdentitySql}`;
 }
 
 /** A profile invalidation fences every run of that exact router/engine/repetitions/model/variant. */

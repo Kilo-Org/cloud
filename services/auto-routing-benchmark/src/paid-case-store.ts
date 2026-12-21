@@ -840,6 +840,12 @@ export function enqueuePaidCaseBatchStatements(
   // Revision/invalidation compatibility stays the controller's check; this predicate
   // only refuses to advertise a case that has no valid evidence at all.
   const minimumRevisions = JSON.stringify(input.eligibility?.minimumRevisions ?? {});
+  // Eligibility is optional for focused callers: without it the router scope is omitted
+  // rather than filtered against an unbound router, while the revision floor stays empty
+  // and the invalidation fence anchors to the source run's own router.
+  const reuseBinds = input.eligibility
+    ? [minimumRevisions, input.eligibility.router]
+    : [minimumRevisions];
   const reused = `(run.result_usable = 1
     AND run.status IN ('settled', 'cancelled', 'failed')
     AND EXISTS (
@@ -857,7 +863,7 @@ export function enqueuePaidCaseBatchStatements(
         })}
         AND ${deciderRunScopeSql({
           runAlias: 'source',
-          routerSql: '?',
+          routerSql: input.eligibility ? '?' : undefined,
           engineIdentitySql: 'run.engine_identity',
         })}
         -- Same invalidation fence: a draw taken before the pair was invalidated at this
@@ -996,12 +1002,10 @@ export function enqueuePaidCaseBatchStatements(
       )
       .bind(
         input.requestId,
-        minimumRevisions,
-        input.eligibility?.router ?? '',
         // The reused predicate is evaluated in both the status and reason CASEs, so its
-        // two placeholders bind twice in the same left-to-right order.
-        minimumRevisions,
-        input.eligibility?.router ?? '',
+        // placeholders bind twice in the same left-to-right order.
+        ...reuseBinds,
+        ...reuseBinds,
         PAID_CASE_UNUSABLE_REASON,
         at,
         plan

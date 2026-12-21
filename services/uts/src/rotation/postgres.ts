@@ -1,5 +1,6 @@
 import pg from 'pg';
 import { SCRAM_VERIFIER_PATTERN, scramVerifier } from '@kilocode/worker-utils';
+import { isLoopbackHost } from './config';
 
 /** The primary's direct endpoint, read from the primary Hyperdrive config's origin. */
 export type DirectTarget = { host: string; port: number; database: string };
@@ -34,13 +35,12 @@ type Session = { status: 'open'; client: pg.Client } | { status: 'auth_failed' }
  * verification, and no setting here turns that off.
  */
 export function directClientConfig(target: DirectTarget, login: string): pg.ClientConfig {
-  const loopback = target.host === '127.0.0.1' || target.host === 'localhost';
   return {
     host: target.host,
     port: target.port,
     database: target.database,
     user: login,
-    ssl: loopback ? false : { rejectUnauthorized: true },
+    ssl: isLoopbackHost(target.host) ? false : { rejectUnauthorized: true },
     connectionTimeoutMillis: CONNECT_TIMEOUT_MS,
     application_name: 'uts-login-rotation',
   };

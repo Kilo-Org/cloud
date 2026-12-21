@@ -59,14 +59,21 @@ export function scrubBrowserSentryBreadcrumb(breadcrumb: Breadcrumb): Breadcrumb
   return scrubSentryBreadcrumb(stripBreadcrumbUrls(breadcrumb));
 }
 
-function redactEmailsDeep(value: unknown, seen = new WeakSet<object>()): unknown {
+function redactEmailsDeep(value: unknown, seen = new WeakMap<object, unknown>()): unknown {
   if (typeof value === 'string') return value.replace(EMAIL_PATTERN, '[Filtered]');
-  if (value === null || typeof value !== 'object' || seen.has(value)) return value;
-  seen.add(value);
-  if (Array.isArray(value)) return value.map(item => redactEmailsDeep(item, seen));
-  return Object.fromEntries(
-    Object.entries(value).map(([key, item]) => [key, redactEmailsDeep(item, seen)])
-  );
+  if (value === null || typeof value !== 'object') return value;
+  const existing = seen.get(value);
+  if (existing !== undefined) return existing;
+  if (Array.isArray(value)) {
+    const redacted: unknown[] = [];
+    seen.set(value, redacted);
+    for (const item of value) redacted.push(redactEmailsDeep(item, seen));
+    return redacted;
+  }
+  const redacted: Record<string, unknown> = {};
+  seen.set(value, redacted);
+  for (const [key, item] of Object.entries(value)) redacted[key] = redactEmailsDeep(item, seen);
+  return redacted;
 }
 
 export function scrubBrowserSentryEvent(event: ErrorEvent): ErrorEvent | null {

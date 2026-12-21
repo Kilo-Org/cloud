@@ -70,6 +70,26 @@ describe('scrubBrowserSentryEvent', () => {
     expect(serialized).toContain('[Filtered]');
   });
 
+  it('redacts emails in shared references and cyclic extra objects', () => {
+    const shared = { owner: 'shared@example.com' };
+    const cyclic: Record<string, unknown> = { owner: 'cycle@example.com' };
+    cyclic.self = cyclic;
+    const result = scrubBrowserSentryEvent(
+      baseEvent({ extra: { first: shared, second: shared, cyclic } })
+    );
+    expect(result).not.toBeNull();
+    const extra = result?.extra as
+      | {
+          first?: { owner?: string };
+          second?: { owner?: string };
+          cyclic?: { owner?: string; self?: unknown };
+        }
+      | undefined;
+    expect(extra?.first?.owner).toBe('[Filtered]');
+    expect(extra?.second?.owner).toBe('[Filtered]');
+    expect(extra?.cyclic?.owner).toBe('[Filtered]');
+  });
+
   it('drops ResizeObserver loop noise', () => {
     const event = baseEvent({
       exception: {

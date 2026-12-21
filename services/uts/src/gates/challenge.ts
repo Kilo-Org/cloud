@@ -1,4 +1,4 @@
-import type { UtsAcr } from '@kilocode/uts-contracts';
+import { UTS_BROWSER_REAUTH_MAX_AGE_SECONDS, type UtsAcr } from '@kilocode/uts-contracts';
 import { jsonResponse } from '../responses';
 
 /**
@@ -14,9 +14,6 @@ import { jsonResponse } from '../responses';
  * passkey check) and retries. `max_age` is the 10-minute window, so an RFC 9470 client asks the
  * authorization server for a sign-in at most that old.
  */
-
-/** Design 5.11: a gate accepts a sign-in or a passkey check at most this old. */
-export const GATE_WINDOW_SECONDS = 600;
 
 const DESCRIPTION = 'sign in again or complete a passkey check, then retry within 10 minutes';
 
@@ -47,6 +44,10 @@ export function gateRequiredResponse(): Response {
   return jsonResponse(
     { error: 'insufficient_user_authentication', error_description: DESCRIPTION },
     401,
-    { 'WWW-Authenticate': stepUpChallenge(DESCRIPTION, { maxAge: GATE_WINDOW_SECONDS }) }
+    {
+      'WWW-Authenticate': stepUpChallenge(DESCRIPTION, {
+        maxAge: UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
+      }),
+    }
   );
 }

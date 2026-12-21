@@ -8,7 +8,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import type { UtsDb } from '../db/client';
-import { accounts, type browserSessions, dpopProofs, revocations } from '../db/schema';
+import { accounts, type browserSessions, dpopProofs, revocations, stepUps } from '../db/schema';
 import type { OrgAuthority } from '../sso-authority/ports';
 import { originalConnectionLive, preparedHoldAccountMaskSql } from '../subjects/selected-sso';
 
@@ -25,8 +25,18 @@ export const browserSessionAbsoluteInterval = sql`make_interval(days => ${UTS_BR
 export const browserSessionTouchInterval = sql`make_interval(secs => ${BROWSER_SESSION_TOUCH_SECONDS})`;
 /** The staff-mint step-up window, in SQL: a passkey proof bound to the staff purpose. */
 export const staffStepUpInterval = sql`make_interval(secs => ${UTS_BROWSER_STAFF_STEP_UP_MAX_AGE_SECONDS})`;
-/** The Tier B recent-sign-in window, in SQL. */
-export const recentSignInInterval = sql`make_interval(secs => ${UTS_BROWSER_REAUTH_MAX_AGE_SECONDS})`;
+/** The credential-gate window, in SQL: gate-pass expiry and gate step-up freshness. */
+export const gateWindowInterval = sql`make_interval(secs => ${UTS_BROWSER_REAUTH_MAX_AGE_SECONDS})`;
+
+/** SQL: a fresh gate step-up of the browser session, unexpired and not bound to a device. */
+export function freshGateStepUpSql(accountId: string, browserSessionId: string) {
+  return sql`${stepUps.accountId} = ${accountId}
+    AND ${stepUps.browserSessionId} = ${browserSessionId}
+    AND ${stepUps.deviceSessionId} IS NULL
+    AND ${stepUps.purpose} = 'gate'
+    AND ${stepUps.completedAt} > now() - ${gateWindowInterval}
+    AND ${stepUps.expiresAt} > now()`;
+}
 
 /**
  * The raw-SQL session conditions over the `bs`/`a` aliases every snapshot statement uses:

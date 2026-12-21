@@ -1,5 +1,5 @@
 import { KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE } from '@kilocode/uts-contracts';
-import { and, count, eq, exists, gt, isNull, sql } from 'drizzle-orm';
+import { and, count, eq, exists, gt, sql } from 'drizzle-orm';
 import { auditClientId, writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import {
@@ -27,7 +27,7 @@ import {
   selectedOrgSsoFromBrowser,
 } from '../subjects/selected-sso';
 import { claimDeniedAudit } from '../token/denied-audit';
-import { recentSignInInterval, subjectNotRevoked } from '../bff/session-queries';
+import { freshGateStepUpSql, gateWindowInterval, subjectNotRevoked } from '../bff/session-queries';
 import type {
   GrantConsentInput,
   GrantConsentResult,
@@ -144,21 +144,12 @@ export async function grantConsent(
   const [gate] = await tx
     .select({
       recent: sql<boolean>`${browserSessions.tokenHash} IS NOT NULL
-      AND ${browserSessions.authTime} > now() - ${recentSignInInterval} AND ${browserSessions.authTime} <= now()`,
+      AND ${browserSessions.authTime} > now() - ${gateWindowInterval} AND ${browserSessions.authTime} <= now()`,
       passkey: sql<boolean>`${exists(
         tx
           .select({ accountId: stepUps.accountId })
           .from(stepUps)
-          .where(
-            and(
-              eq(stepUps.accountId, session.accountId),
-              eq(stepUps.browserSessionId, session.id),
-              isNull(stepUps.deviceSessionId),
-              eq(stepUps.purpose, 'gate'),
-              gt(stepUps.completedAt, sql`now() - ${recentSignInInterval}`),
-              gt(stepUps.expiresAt, sql`now()`)
-            )
-          )
+          .where(freshGateStepUpSql(session.accountId, session.id))
       )}`,
     })
     .from(browserSessions)
@@ -193,7 +184,7 @@ export async function grantConsent(
   const gatePass = await tx.execute(sql`INSERT INTO ${gatePasses} (
     account_id, browser_session_id, tier, action, satisfied_by, expires_at, status, consumed_at
   ) VALUES (${session.accountId}, ${session.id}, 'b', 'third_party_approve',
-    ${sql.param(checks)}::uts.gate_check[], now() + interval '10 minutes', 'consumed', now()) RETURNING id`);
+    ${sql.param(checks)}::uts.gate_check[], now() + ${gateWindowInterval}, 'consumed', now()) RETURNING id`);
   const passId: unknown = gatePass.rows[0]?.id;
   if (typeof passId !== 'string') throw new Error('consent gate insert returned no ID');
   await tx.execute(sql`INSERT INTO ${thirdPartyConsents} (id, account_id, client_id, org_id, scopes, gate_pass_id, selected_sso_activation, service_account_id, resources, requires_review)

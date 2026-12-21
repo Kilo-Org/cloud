@@ -71,8 +71,10 @@ export const CreatePatRequestSchema = z
   );
 export type CreatePatRequest = z.infer<typeof CreatePatRequestSchema>;
 
+type PatScopeRequest = { scope?: string | undefined; scopes?: readonly string[] | undefined };
+
 /** Deduplicated, canonically sorted (ascending byte order) non-empty scope list from a parsed `CreatePatRequest`. */
-export function requestedPatScopes(request: CreatePatRequest): readonly [string, ...string[]] {
+export function requestedPatScopes(request: PatScopeRequest): readonly [string, ...string[]] {
   const raw =
     request.scopes !== undefined
       ? request.scopes

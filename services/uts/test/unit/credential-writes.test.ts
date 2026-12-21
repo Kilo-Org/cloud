@@ -2,6 +2,7 @@ import {
   KILO_WEB_CLIENT_ID,
   UTS_CREDENTIAL_CREATES_PER_HOUR,
   UTS_CREDENTIAL_LIVE_LIMIT,
+  requestedPatScopes,
 } from '@kilocode/uts-contracts';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -17,10 +18,19 @@ import {
 } from '../../src/account/credential-writes';
 
 const sso = vi.hoisted(() => ({ live: true }));
+const audit = vi.hoisted(() => ({
+  events: [] as { type: string; attributes: Record<string, unknown> }[],
+}));
 
 vi.mock('../../src/audit/write', () => ({
   auditClientId: async (clientId: string) => clientId,
-  writeAuditEvent: async () => 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+  writeAuditEvent: async (
+    _tx: unknown,
+    input: { type: string; attributes: Record<string, unknown> }
+  ) => {
+    audit.events.push(input);
+    return 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+  },
 }));
 vi.mock('../../src/signin/gates-store', () => ({
   tierBChecks: async () => ['recent_sign_in'],
@@ -61,6 +71,7 @@ const state = {
   keepRows: [] as Row[],
   calls: [] as string[],
   quotaQueries: [] as { sql: string; params: unknown[] }[],
+  patInserts: [] as { sql: string; params: unknown[] }[],
 };
 
 function selectBuilder(fields: Record<string, unknown>) {
@@ -205,6 +216,7 @@ function execute(query: unknown) {
   }
   if (sql.includes('personal_access_tokens')) {
     state.calls.push('insert-pat');
+    state.patInserts.push({ sql, params });
     return createdRows();
   }
   if (sql.includes('org_bot_keys')) {
@@ -318,6 +330,8 @@ beforeEach(() => {
   state.keepRows = [{ id: KEY_ID }];
   state.calls = [];
   state.quotaQueries = [];
+  state.patInserts = [];
+  audit.events = [];
 });
 
 describe('createPat', () => {
@@ -351,6 +365,57 @@ describe('createPat', () => {
     expect(query).toContain('"status" = \'active\'');
     expect(query).toContain('"expires_at" > now()');
     expect(query).toContain('"created_at" > now() - interval \'1 hour\'');
+  });
+
+  it('stores canonical scopes and derives audience from the canonical primary scope', async () => {
+    const result = await createPat(
+      db,
+      {
+        ...patInput,
+        scope: 'uts:probe.read',
+        scopes: ['uts:probe.read', 'gateway:routes.read', 'gateway:routes.read'],
+      },
+      null
+    );
+
+    expect(result.outcome).toBe('created');
+    expect(state.patInserts).toHaveLength(1);
+    const { params } = state.patInserts[0];
+    expect(params).toContain('gateway:routes.read');
+    expect(params).toContain('{gateway:routes.read,uts:probe.read}');
+    expect(params).toContain('gateway');
+    expect(params).not.toContain('uts');
+    expect(audit.events).toHaveLength(1);
+    expect(audit.events[0]).toMatchObject({
+      type: 'ai.kilo.uts.pat.created',
+      attributes: {
+        audience: 'gateway',
+        scope: 'gateway:routes.read',
+        scopes: ['gateway:routes.read', 'uts:probe.read'],
+      },
+    });
+  });
+
+  it('rejects an empty multi-scope list instead of falling back to the legacy scope', async () => {
+    await expect(
+      createPat(
+        db,
+        {
+          ...patInput,
+          scopes: [] as unknown as readonly [string, ...string[]],
+        },
+        null
+      )
+    ).rejects.toThrow('CreatePatRequest requires at least one scope');
+    expect(state.patInserts).toHaveLength(0);
+  });
+
+  it('accepts readonly scope lists from the shared contract', () => {
+    const scopes = ['gateway:routes.read', 'uts:probe.read'] as const;
+    expect(requestedPatScopes({ scope: 'uts:probe.read', scopes })).toEqual([
+      'gateway:routes.read',
+      'uts:probe.read',
+    ]);
   });
 
   it('reports limit_reached before rate_limited', async () => {

@@ -12,6 +12,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { createHash } from 'node:crypto';
 import { USER_CODE_ALPHABET } from './device/user-code';
+import { TURNSTILE_RESPONSE_FIELD } from './email/turnstile';
 import { RANDOM_CREDENTIAL } from '../token/credentials';
 
 /**
@@ -45,6 +46,8 @@ const SCRIPT = `'use strict';
   const CONFIRM_START = ${JSON.stringify(UTS_SECRET_CRUD_CONFIRM_START_PATH)};
   const CONFIRM_FINISH = ${JSON.stringify(UTS_SECRET_CRUD_CONFIRM_FINISH_PATH)};
   const STEP_UP_CONTEXT = ${JSON.stringify(UTS_PASSKEY_STEP_UP_CONTEXT_HEADER)};
+  const TURNSTILE_FIELD = ${JSON.stringify(TURNSTILE_RESPONSE_FIELD)};
+  const TURNSTILE_FIELD_SELECTOR = 'input[name="' + TURNSTILE_FIELD + '"]';
   const CREDENTIAL = new RegExp(${JSON.stringify(RANDOM_CREDENTIAL.source)});
   const CODE_ALPHABET = ${JSON.stringify(USER_CODE_ALPHABET)};
   const TRANSPORTS = ['ble', 'hybrid', 'internal', 'nfc', 'usb', 'smart-card', 'cable'];
@@ -1515,7 +1518,7 @@ const SCRIPT = `'use strict';
   const turnstileInterrupts = new Map();
   const clearTurnstileToken = form => {
     if (!form) return;
-    for (const field of form.querySelectorAll('input[name="cf-turnstile-response"]')) {
+    for (const field of form.querySelectorAll(TURNSTILE_FIELD_SELECTOR)) {
       field.value = '';
     }
   };
@@ -1547,7 +1550,7 @@ const SCRIPT = `'use strict';
     const widget = form.querySelector('.cf-turnstile');
     const required = form.getAttribute('data-turnstile') === 'required';
     const token = () => {
-      for (const field of form.querySelectorAll('input[name="cf-turnstile-response"]')) {
+      for (const field of form.querySelectorAll(TURNSTILE_FIELD_SELECTOR)) {
         if (field.value !== '') return field.value;
       }
       return '';
@@ -1651,13 +1654,13 @@ const SCRIPT = `'use strict';
       callback: token => {
         const form = turnstileForms.get(box);
         if (!form || typeof token !== 'string' || token === '') return;
-        const fields = form.querySelectorAll('input[name="cf-turnstile-response"]');
+        const fields = form.querySelectorAll(TURNSTILE_FIELD_SELECTOR);
         let field = fields[0] ?? null;
         for (let index = 1; index < fields.length; index += 1) fields[index].value = '';
         if (!field) {
           field = document.createElement('input');
           field.type = 'hidden';
-          field.name = 'cf-turnstile-response';
+          field.name = TURNSTILE_FIELD;
           form.appendChild(field);
         }
         field.value = token;

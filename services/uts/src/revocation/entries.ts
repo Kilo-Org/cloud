@@ -5,7 +5,8 @@ import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { revocationKind } from '../db/tables';
 
-export const grantFeedExpiry = sql`now() + interval '20 minutes'`;
+const grace = sql`interval '20 minutes'`;
+export const [grantFeedExpiry, grantFeedCutoff] = [sql`now() + ${grace}`, sql`now() - ${grace}`];
 
 type RevocationKind = (typeof revocationKind.enumValues)[number];
 type IdKind = Exclude<RevocationKind, 'subject'>;

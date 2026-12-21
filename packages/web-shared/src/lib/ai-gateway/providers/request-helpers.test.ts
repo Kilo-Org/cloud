@@ -1,6 +1,7 @@
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import {
   applyThinkingToggleAndReasoningEffort,
+  hasChatCompletionsReasoningDisableSignal,
   isReasoningExplicitlyDisabled,
 } from './request-helpers';
 
@@ -99,6 +100,21 @@ describe('isReasoningExplicitlyDisabled', () => {
 
   test.each(cases)('%j is %s', (body, expected) => {
     expect(isReasoningExplicitlyDisabled(chatRequest(body))).toBe(expected);
+  });
+
+  const chatDisableCases: [
+    Partial<Extract<GatewayRequest, { kind: 'chat_completions' }>['body']>,
+    boolean,
+  ][] = [
+    [{ enable_thinking: false }, true],
+    [{ thinking: { type: 'disabled' } }, true],
+    [{ enable_thinking: true, thinking: { type: 'enabled' } }, false],
+    [{ reasoning: { enabled: false } }, false],
+    [{ reasoning: { effort: 'none' } }, false],
+  ];
+
+  test.each(chatDisableCases)('chat disable signal body %j is %s', (body, expected) => {
+    expect(hasChatCompletionsReasoningDisableSignal(chatRequest(body).body)).toBe(expected);
   });
 
   test.each([

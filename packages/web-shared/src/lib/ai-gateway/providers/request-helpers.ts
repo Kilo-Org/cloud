@@ -37,6 +37,18 @@ export function removeChatCompletionsMessageNames(request: OpenRouterChatComplet
   }
 }
 
+/**
+ * Chat Completions disable signals that sit outside OpenRouter's `reasoning`
+ * object and survive request rewriting. Shared by request rewriting and partner
+ * routing so the two cannot drift.
+ */
+export function hasChatCompletionsReasoningDisableSignal(
+  body: Extract<GatewayRequest, { kind: 'chat_completions' }>['body']
+) {
+  // Alibaba and Bytedance disable reasoning outside the OpenRouter reasoning object.
+  return body.enable_thinking === false || body.thinking?.type === 'disabled';
+}
+
 export function isReasoningExplicitlyDisabled(request: GatewayRequest) {
   if (request.kind === 'messages') {
     return request.body.thinking?.type === 'disabled';
@@ -55,8 +67,7 @@ export function isReasoningExplicitlyDisabled(request: GatewayRequest) {
   }
   return (
     (request.body.reasoning?.effort ?? request.body.reasoning_effort) === 'none' ||
-    request.body.enable_thinking === false || // Alibaba
-    request.body.thinking?.type === 'disabled' // Bytedance
+    hasChatCompletionsReasoningDisableSignal(request.body)
   );
 }
 

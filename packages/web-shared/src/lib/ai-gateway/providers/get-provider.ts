@@ -79,7 +79,10 @@ import { isKiloCatalogModelId } from '@kilocode/web-shared/lib/ai-gateway/byok/s
 import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import * as z from 'zod';
 import { getReasoningEffort } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/request-helpers';
-import { isReasoningExplicitlyDisabled } from '@kilocode/web-shared/lib/ai-gateway/providers/request-helpers';
+import {
+  hasChatCompletionsReasoningDisableSignal,
+  isReasoningExplicitlyDisabled,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/request-helpers';
 import { getSupportedReasoningEfforts } from '@kilocode/web-shared/lib/ai-gateway/providers/legacy-variants';
 import {
   ReasoningDetailsTransform,
@@ -557,9 +560,7 @@ function getUpstreamReasoningEffort(
     const effort = request.body.reasoning_effort ?? request.body.reasoning?.effort;
     if (effort) return effort;
     // The transform drops the reasoning object, so a disable inside it never reaches the upstream.
-    const disabledOutsideReasoningObject =
-      request.body.enable_thinking === false || request.body.thinking?.type === 'disabled';
-    return disabledOutsideReasoningObject ? 'none' : null;
+    return hasChatCompletionsReasoningDisableSignal(request.body) ? 'none' : null;
   }
   if (isReasoningExplicitlyDisabled(request)) return 'none';
   return getReasoningEffort(request);

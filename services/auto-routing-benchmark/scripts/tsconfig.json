@@ -14,6 +14,7 @@
     "router-runtime.ts",
     "router-isolated-worker.ts",
     "render-deployed-custom-table.ts",
-    "screen-candidates.ts"
+    "screen-candidates.ts",
+    "capture-probe-templates.ts"
   ]
 }

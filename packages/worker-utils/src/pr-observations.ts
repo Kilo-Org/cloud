@@ -211,6 +211,179 @@ export function normalizePrObservationEvent(
   return null;
 }
 
+export function reducePrObservations(
+  raw: unknown,
+  currentHeadSha: string | null,
+  events: readonly PrObservationEvent[]
+): PrObservations | null {
+  const parsed = prObservationsSchema.safeParse(raw);
+  if (events.length === 0) return parsed.success ? parsed.data : null;
+  let state: PrObservations | null = parsed.success
+    ? parsed.data
+    : {
+        ...createEmptyPrObservations(),
+        threadsUnknown: raw != null,
+        checksTruncated: raw != null,
+        threadsTruncated: raw != null,
+      };
+  let stateIsValid = parsed.success;
+
+  const checkIndexByKey = new Map<string, number>();
+  const rootIndex = new Map<string, number>();
+  const threadIndexById = new Map<string, number[]>();
+
+  const indexState = () => {
+    checkIndexByKey.clear();
+    rootIndex.clear();
+    threadIndexById.clear();
+    if (!state) return;
+    state.checks.forEach((check, index) => {
+      if (!checkIndexByKey.has(check.key)) checkIndexByKey.set(check.key, index);
+    });
+    state.threads.forEach((thread, index) => {
+      if (!rootIndex.has(thread.rootId)) rootIndex.set(thread.rootId, index);
+      if (thread.threadId !== null) {
+        const bucket = threadIndexById.get(thread.threadId);
+        if (bucket) bucket.push(index);
+        else threadIndexById.set(thread.threadId, [index]);
+      }
+    });
+  };
+  indexState();
+
+  const resetIfNull = () => {
+    if (state !== null) return;
+    state = createEmptyPrObservations();
+    stateIsValid = true;
+    indexState();
+  };
+
+  const addThreadId = (threadId: string, index: number) => {
+    const bucket = threadIndexById.get(threadId);
+    if (bucket) bucket.push(index);
+    else threadIndexById.set(threadId, [index]);
+  };
+
+  const removeThreadId = (threadId: string, index: number) => {
+    const bucket = threadIndexById.get(threadId);
+    if (!bucket) return;
+    const position = bucket.indexOf(index);
+    if (position !== -1) bucket.splice(position, 1);
+    if (bucket.length === 0) threadIndexById.delete(threadId);
+  };
+
+  for (const event of events) {
+    if (event.kind === 'check') {
+      if (event.sha !== currentHeadSha?.toLowerCase()) {
+        if (!stateIsValid) state = null;
+        continue;
+      }
+      resetIfNull();
+      const current = state as PrObservations;
+      if (current.headSha !== event.sha) {
+        current.headSha = event.sha;
+        current.checks = [];
+        current.checksTruncated = false;
+        current.checksObserved = false;
+        current.checksComplete = false;
+        if (current.mergeability?.headSha !== event.sha) current.mergeability = undefined;
+        checkIndexByKey.clear();
+      }
+      const index = checkIndexByKey.get(event.check.key);
+      const old = index === undefined ? undefined : current.checks[index];
+      const next = { ...event.check };
+      next.outcome ??= resolvePrCheckOutcome(next);
+      next.failed = next.outcome === 'failed';
+      if (old && index !== undefined) {
+        const nextId = BigInt(next.id);
+        const oldId = BigInt(old.id);
+        if (nextId < oldId || (nextId === oldId && next.attempt < old.attempt)) {
+          stateIsValid = true;
+          continue;
+        }
+        if (nextId === oldId && next.attempt === old.attempt) {
+          if (old.at && (!next.at || Date.parse(next.at) < Date.parse(old.at))) {
+            stateIsValid = true;
+            continue;
+          }
+          if (next.at === old.at && next.phase < old.phase) {
+            stateIsValid = true;
+            continue;
+          }
+          if (next.at === old.at && next.phase === old.phase) {
+            next.failed ||= old.failed;
+            if (old.failed || old.outcome === 'failed') {
+              next.failed = true;
+              next.outcome = 'failed';
+            }
+          }
+        }
+        current.checks[index] = next;
+      } else if (current.checks.length < PR_OBSERVATION_LIMIT) {
+        checkIndexByKey.set(event.check.key, current.checks.length);
+        current.checks.push(next);
+      } else current.checksTruncated = true;
+      stateIsValid = true;
+      continue;
+    }
+
+    resetIfNull();
+    const current = state as PrObservations;
+    current.threadsObserved = true;
+    let oldIndex: number | undefined;
+    if (event.rootId !== null) oldIndex = rootIndex.get(event.rootId);
+    if (event.threadId !== null) {
+      const bucket = threadIndexById.get(event.threadId);
+      if (bucket) {
+        for (const index of bucket) {
+          if (
+            current.threads[index]?.threadId === event.threadId &&
+            (oldIndex === undefined || index < oldIndex)
+          ) {
+            oldIndex = index;
+          }
+        }
+      }
+    }
+    const old = oldIndex === undefined ? undefined : current.threads[oldIndex];
+    if (!event.rootId && !old) {
+      current.threadsUnknown = true;
+      stateIsValid = true;
+      continue;
+    }
+    if (old && oldIndex !== undefined) {
+      if (event.fromComment) {
+        if (event.state === 'unknown') {
+          old.state = 'unknown';
+          current.threadsTruncated = true;
+        }
+        stateIsValid = true;
+        continue;
+      }
+      if (event.threadId && old.threadId !== event.threadId) {
+        if (old.threadId !== null) removeThreadId(old.threadId, oldIndex);
+        old.threadId = event.threadId;
+        addThreadId(event.threadId, oldIndex);
+      }
+      // GitHub supplies no resolution revision; this cache reflects the last received action.
+      old.state = event.state;
+    } else if (event.rootId) {
+      if (current.threads.length < PR_OBSERVATION_LIMIT) {
+        const newIndex = current.threads.length;
+        current.threads.push({
+          rootId: event.rootId,
+          threadId: event.threadId,
+          state: event.state,
+        });
+        if (!rootIndex.has(event.rootId)) rootIndex.set(event.rootId, newIndex);
+        if (event.threadId !== null) addThreadId(event.threadId, newIndex);
+      } else current.threadsTruncated = true;
+    }
+    stateIsValid = true;
+  }
+  return state;
+}
+
 export function reducePrObservation(
   raw: unknown,
   currentHeadSha: string | null,

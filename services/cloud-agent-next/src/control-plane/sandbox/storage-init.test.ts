@@ -11,7 +11,7 @@ import {
 import { CONTROL_PLANE_TIMERS } from '../../shared/control-plane-timers.js';
 import type { Platform } from './platform.js';
 import type { StoredProviderPin } from './provider-adapters.js';
-import { listRoutes, listRouteSessionIds } from './routes.js';
+import { deleteRoute, listRoutes, listRouteSessionIds } from './routes.js';
 import { initializeStorage, type StorageInitOwners } from './storage-init.js';
 import migrations from './drizzle/migrations.js';
 
@@ -219,6 +219,7 @@ async function fixture(
   return {
     sqlite,
     db,
+    storage,
     statements,
     kvStore,
     kvDeletes,
@@ -429,6 +430,26 @@ describe('listRouteSessionIds', () => {
     );
     expect(f.scopeGrantSelects()).toHaveLength(0);
     expect(parseSpy).toHaveBeenCalledTimes(0);
+  });
+});
+
+describe('deleteRoute', () => {
+  it('deletes the session startup command failure note with the route', async () => {
+    const noteKey = `command_failure_note:${SESSION_ID}`;
+    const otherNoteKey = 'command_failure_note:workspace_other';
+    const f = await fixture({
+      routes: [{ sessionId: SESSION_ID }, { sessionId: 'workspace_other' }],
+      kv: {
+        [noteKey]: { attemptId: 'attempt-0', note: 'startup failed' },
+        [otherNoteKey]: { attemptId: 'attempt-1', note: 'keep' },
+      },
+    });
+
+    await deleteRoute(f.db, f.storage.kv, SESSION_ID);
+
+    expect(f.kvStore.has(noteKey)).toBe(false);
+    expect(f.kvStore.has(otherNoteKey)).toBe(true);
+    expect(f.routes().some(route => route.session_id === SESSION_ID)).toBe(false);
   });
 });
 

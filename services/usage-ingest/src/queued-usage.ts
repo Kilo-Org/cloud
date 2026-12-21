@@ -2,13 +2,14 @@ import {
   EnkryptUsageBatchQueueMessageSchema,
   EnkryptUsageQueueMessageSchema,
   ExaUsageQueueMessageSchema,
+  USAGE_QUEUE_ENVELOPE_VERSION,
   UsageRecordRequestSchema,
+  isTaggedUsageQueueKind,
   type EnkryptUsageWrite,
   type ExaUsageRecord,
   type LlmUsageQueueMessage,
+  type TaggedUsageQueueKind,
 } from '@kilocode/usage-contracts';
-
-type TaggedKind = 'enkrypt_usage' | 'enkrypt_usage_batch' | 'exa_usage';
 
 export type QueuedUsage =
   | { kind: 'llm'; usage: LlmUsageQueueMessage }
@@ -17,13 +18,9 @@ export type QueuedUsage =
   | { kind: 'exa_usage'; record: ExaUsageRecord }
   | {
       kind: 'invalid';
-      usageKind: 'llm' | TaggedKind | 'unknown';
+      usageKind: 'llm' | TaggedUsageQueueKind | 'unknown';
       reason: 'invalid_event' | 'unsupported_kind';
     };
-
-function isTaggedKind(kind: unknown): kind is TaggedKind {
-  return kind === 'enkrypt_usage' || kind === 'enkrypt_usage_batch' || kind === 'exa_usage';
-}
 
 /**
  * LLM usage is published untagged, and its ingress schema strips unknown keys, so a body with its
@@ -37,10 +34,10 @@ export function parseQueuedUsage(body: unknown): QueuedUsage {
       : { kind: 'invalid', usageKind: 'llm', reason: 'invalid_event' };
   }
   const tagged: { kind?: unknown; v?: unknown } = body;
-  if (!isTaggedKind(tagged.kind)) {
+  if (!isTaggedUsageQueueKind(tagged.kind)) {
     return { kind: 'invalid', usageKind: 'unknown', reason: 'unsupported_kind' };
   }
-  if (tagged.v !== 1) {
+  if (tagged.v !== USAGE_QUEUE_ENVELOPE_VERSION) {
     return { kind: 'invalid', usageKind: tagged.kind, reason: 'unsupported_kind' };
   }
   if (tagged.kind === 'exa_usage') {

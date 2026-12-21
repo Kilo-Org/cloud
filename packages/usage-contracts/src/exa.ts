@@ -1,6 +1,10 @@
 import { z } from 'zod';
 
-import { taggedQueueMessageSchema } from './queue-envelope';
+import {
+  EXA_USAGE_QUEUE_KIND,
+  createTaggedQueueMessage,
+  taggedQueueMessageSchema,
+} from './queue-envelope';
 
 export const EXA_USAGE_WRITE_PATH = '/api/internal/exa-usage/record';
 
@@ -84,8 +88,13 @@ export type ExaUsageWriteResponse = z.infer<typeof ExaUsageWriteResponseSchema>;
 
 /** Envelope carrying an `ExaUsageRecordSchema` record on the shared usage queue. */
 export const ExaUsageQueueMessageSchema = taggedQueueMessageSchema(
-  'exa_usage',
+  EXA_USAGE_QUEUE_KIND,
   ExaUsageRecordSchema
 );
 
 export type ExaUsageQueueMessage = z.infer<typeof ExaUsageQueueMessageSchema>;
+
+/** Builds the canonical queue envelope for one Exa usage record. */
+export function createExaUsageQueueMessage(record: ExaUsageRecord): ExaUsageQueueMessage {
+  return createTaggedQueueMessage(EXA_USAGE_QUEUE_KIND, record);
+}

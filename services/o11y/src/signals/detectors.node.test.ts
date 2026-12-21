@@ -459,20 +459,22 @@ describe('mechanism bound', () => {
     expect(payload.fingerprint).toBe(finding.fingerprint);
   });
 
-  it('keeps an oversized refusal reason mechanism <= 200 chars without colliding distinct reasons', () => {
-    const longReason = (tail: string) => `${'r'.repeat(300)}${tail}`;
-    const findingsFor = (tail: string) =>
+  it('keeps an oversized refusal reason mechanism <= 200 chars by collapsing it to other', () => {
+    const findingsFor = (reason: string) =>
       detectNewRefusalReason(
         rowsForActors(['a', 'b', 'c'], {
           status: 403,
           event: 'sign_in_settled',
-          reason: longReason(tail),
+          reason,
         }),
         { priorRefusalKeys: new Set(), windowMinutes: 60 }
       );
-    const first = findingsFor('X')[0];
-    const second = findingsFor('Y')[0];
-    expect(first?.mechanism.length).toBeLessThanOrEqual(MAX_MECHANISM_CHARS);
+    const oversized = findingsFor('r'.repeat(300))[0];
+    expect(oversized?.mechanism.length).toBeLessThanOrEqual(MAX_MECHANISM_CHARS);
+    expect(oversized?.mechanism).toContain('reason:other');
+    // Distinct safe reasons keep distinct slugs and fingerprints.
+    const first = findingsFor('sso_domain_mismatch')[0];
+    const second = findingsFor('mfa_required')[0];
     expect(first?.mechanism).not.toBe(second?.mechanism);
     expect(first?.fingerprint).not.toBe(second?.fingerprint);
   });
@@ -498,11 +500,14 @@ describe('wire redaction contract', () => {
 
   it('no detector finding carries a raw UUID, email, or opaque token', () => {
     const zeroRoute = `/api/users/${UUID}/sessions`;
-    const zero = detectZeroSuccess(rowsForActors(['a', 'b', 'c'], { route: zeroRoute, status: 500 }), {
-      workedPrior7d: new Set([servedKey('POST', normalizeRoute(zeroRoute))]),
-      windowMinutes: 15,
-      surface: 'api',
-    });
+    const zero = detectZeroSuccess(
+      rowsForActors(['a', 'b', 'c'], { route: zeroRoute, status: 500 }),
+      {
+        workedPrior7d: new Set([servedKey('POST', normalizeRoute(zeroRoute))]),
+        windowMinutes: 15,
+        surface: 'api',
+      }
+    );
     const refusalByEvent = detectNewRefusalReason(
       rowsForActors(['a', 'b', 'c'], {
         route: `/invite/${EMAIL}/accept`,

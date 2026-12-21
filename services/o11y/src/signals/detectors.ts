@@ -26,7 +26,6 @@ import {
   filterSignalRows,
   isEmailLike,
   isFailureStatus,
-  isOpaqueTokenLike,
   isSuccessStatus,
   isUuidLike,
   normalizeRoute,
@@ -286,7 +285,14 @@ export function boundedRefusalSlug(value: string | undefined): string {
   const slug = value.trim().toLowerCase();
   if (slug === '') return '';
   if (slug.length > MAX_REFUSAL_SLUG_CHARS) return 'other';
-  if (isEmailLike(slug) || isUuidLike(slug) || isOpaqueTokenLike(slug)) return 'other';
+  if (isEmailLike(slug) || isUuidLike(slug)) return 'other';
+  // An opaque token hides inside one long mixed alphanumeric run between
+  // separators (`tok_9f8e7d6c...`); word-like codes (`token_revoked_v3`)
+  // split into short runs and stay readable slugs.
+  const hasOpaqueRun = slug
+    .split(/[_.:-]+/)
+    .some(part => part.length >= 12 && /\d/.test(part) && /[a-z]/.test(part));
+  if (hasOpaqueRun) return 'other';
   return REFUSAL_SLUG_PATTERN.test(slug) ? slug : 'other';
 }
 

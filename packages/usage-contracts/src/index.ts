@@ -17,7 +17,17 @@ export {
   KiloOrganizationIdSchema,
 } from './schema-types';
 export type { AbuseClassification, GatewayApiKind, KiloOrganizationId } from './schema-types';
-export { taggedQueueMessageSchema } from './queue-envelope';
+export {
+  ENKRYPT_USAGE_BATCH_QUEUE_KIND,
+  ENKRYPT_USAGE_QUEUE_KIND,
+  EXA_USAGE_QUEUE_KIND,
+  TAGGED_USAGE_QUEUE_KINDS,
+  USAGE_QUEUE_ENVELOPE_VERSION,
+  createTaggedQueueMessage,
+  isTaggedUsageQueueKind,
+  taggedQueueMessageSchema,
+} from './queue-envelope';
+export type { TaggedUsageQueueKind } from './queue-envelope';
 export {
   EXA_ALLOWED_PATHS,
   EXA_MAX_COST_MICRODOLLARS_PER_CALL,
@@ -27,6 +37,7 @@ export {
   ExaUsageQueueMessageSchema,
   ExaUsageRecordSchema,
   ExaUsageWriteResponseSchema,
+  createExaUsageQueueMessage,
   isExaAllowedPath,
 } from './exa';
 export type {
@@ -49,6 +60,8 @@ export {
   EnkryptUsageWriteSchema,
   MAX_ENKRYPT_CREDITS_PER_CALL,
   MAX_ENKRYPT_USAGE_BATCH_SIZE,
+  createEnkryptUsageBatchQueueMessage,
+  createEnkryptUsageQueueMessage,
 } from './enkrypt';
 export type {
   EnkryptDetectorId,

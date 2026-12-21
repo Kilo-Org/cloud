@@ -1,6 +1,7 @@
 import { sql, type SQL } from 'drizzle-orm';
+import { AUTO_ROUTING_CLASSIFIER_MODEL } from '@kilocode/auto-routing-contracts';
 
-export const ROUTING_CLASSIFIER_MODEL = 'auto-routing/classifier';
+export const ROUTING_CLASSIFIER_MODEL = AUTO_ROUTING_CLASSIFIER_MODEL;
 
 /** The routing rollup's membership rule, independent of labels and outcomes. */
 export function isAutoRoutingUsageCohort(autoModelId: SQL, isClassifier: SQL): SQL<boolean> {

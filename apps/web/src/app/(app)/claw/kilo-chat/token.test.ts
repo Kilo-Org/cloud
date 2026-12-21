@@ -160,30 +160,56 @@ it.each([
   }
 );
 
-it.each([401, 403] as const)(
-  'latches a %s Chat refusal instead of refetching on every call',
-  async status => {
-    mockFetch.mockResolvedValueOnce(Response.json({ error: 'refused' }, { status }));
+const stale = () => Response.json({ error: 'uts_session_stale' }, { status: 401 });
+const denied = () => Response.json({ error: 'denied' }, { status: 403 });
 
-    await expect(getKiloChatToken()).rejects.toThrow(`${status}`);
-    jest.setSystemTime(NOW + 60 * 60 * 1000);
-    await expect(getKiloChatToken()).rejects.toThrow(`${status}`);
-    await expect(getKiloChatToken()).rejects.toThrow(`${status}`);
-    expect(mockFetch).toHaveBeenCalledTimes(1);
-  }
-);
+it('latches a 403 Chat refusal instead of refetching on every call', async () => {
+  mockFetch.mockImplementation(() => Promise.resolve(denied()));
 
-it.each([401, 403] as const)(
-  'latches a %s Event refusal as a WebSocket auth failure',
-  async status => {
-    mockFetch.mockResolvedValueOnce(Response.json({ error: 'refused' }, { status }));
+  await expect(getKiloChatToken()).rejects.toThrow('403');
+  jest.setSystemTime(NOW + 60 * 60 * 1000);
+  await expect(getKiloChatToken()).rejects.toThrow('403');
+  expect(mockFetch).toHaveBeenCalledTimes(1);
+});
 
-    await expect(getKiloChatEventServiceToken()).rejects.toThrow(WebSocketAuthError);
-    jest.setSystemTime(NOW + 60 * 60 * 1000);
-    await expect(getKiloChatEventServiceToken()).rejects.toThrow(WebSocketAuthError);
-    expect(mockFetch).toHaveBeenCalledTimes(1);
-  }
-);
+it('latches a 403 Event refusal as a WebSocket auth failure', async () => {
+  mockFetch.mockImplementation(() => Promise.resolve(denied()));
+
+  await expect(getKiloChatEventServiceToken()).rejects.toThrow(WebSocketAuthError);
+  jest.setSystemTime(NOW + 60 * 60 * 1000);
+  await expect(getKiloChatEventServiceToken()).rejects.toThrow(WebSocketAuthError);
+  expect(mockFetch).toHaveBeenCalledTimes(1);
+});
+
+it('latches a persistent 401 after two backed-off retries', async () => {
+  mockFetch.mockImplementation(() => Promise.resolve(stale()));
+
+  await expect(getKiloChatEventServiceToken()).rejects.not.toThrow(WebSocketAuthError);
+  jest.setSystemTime(NOW + 4_999);
+  await expect(getKiloChatEventServiceToken()).rejects.toThrow('cooldown');
+  jest.setSystemTime(NOW + 5_000);
+  await expect(getKiloChatEventServiceToken()).rejects.not.toThrow(WebSocketAuthError);
+  jest.setSystemTime(NOW + 15_000);
+  await expect(getKiloChatEventServiceToken()).rejects.toThrow(WebSocketAuthError);
+  jest.setSystemTime(NOW + 60 * 60 * 1000);
+  await expect(getKiloChatEventServiceToken()).rejects.toThrow('uts_session_stale');
+  expect(mockFetch).toHaveBeenCalledTimes(3);
+});
+
+it('recovers a 401 raised while another tab writes the session authority', async () => {
+  mockFetch
+    .mockResolvedValueOnce(stale())
+    .mockResolvedValueOnce(stale())
+    .mockResolvedValueOnce(uts('chat-token'));
+
+  await expect(getKiloChatToken()).rejects.toThrow('401');
+  jest.setSystemTime(NOW + 5_000);
+  await expect(getKiloChatToken()).rejects.toThrow('401');
+  jest.setSystemTime(NOW + 15_000);
+  expect(await getKiloChatToken()).toBe('chat-token');
+  expect(await getKiloChatToken()).toBe('chat-token');
+  expect(mockFetch).toHaveBeenCalledTimes(3);
+});
 
 it.each([
   [CHAT, invalidateKiloChatToken, getKiloChatToken],
@@ -191,11 +217,9 @@ it.each([
   [CHAT, clearKiloChatToken, getKiloChatToken],
   [EVENT, clearKiloChatToken, getKiloChatEventServiceToken],
 ] as const)('recovers a refused %s mint after an explicit invalidate', async (path, reset, get) => {
-  mockFetch
-    .mockResolvedValueOnce(Response.json({ error: 'refused' }, { status: 401 }))
-    .mockResolvedValueOnce(uts('signed-in-token'));
+  mockFetch.mockResolvedValueOnce(denied()).mockResolvedValueOnce(uts('signed-in-token'));
 
-  await expect(get()).rejects.toThrow('401');
+  await expect(get()).rejects.toThrow('403');
   reset();
   expect(await get()).toBe('signed-in-token');
   expect(mockFetch.mock.calls.map(call => call[0])).toEqual([path, path]);
@@ -224,10 +248,8 @@ it('escalates the transient backoff, honoring Retry-After, until a mint succeeds
   expect(mockFetch).toHaveBeenCalledTimes(4);
 });
 
-it('stops an Event Service client after one bounded re-mint when the session is refused', async () => {
-  mockFetch.mockImplementation(() =>
-    Promise.resolve(Response.json({ error: 'Unauthorized' }, { status: 401 }))
-  );
+it('stops an Event Service client after one bounded recovery when the session is refused', async () => {
+  mockFetch.mockImplementation(() => Promise.resolve(stale()));
   const client = new EventServiceClient({
     url: 'https://events.invalid',
     getToken: getKiloChatEventServiceToken,
@@ -240,7 +262,9 @@ it('stops an Event Service client after one bounded re-mint when the session is 
   await client.connect();
   await jest.advanceTimersByTimeAsync(60 * 60 * 1000);
 
-  expect(mockFetch.mock.calls.map(call => call[0])).toEqual([EVENT, EVENT]);
+  // Three 401s latch the mint; the client's single auth recovery re-mints
+  // once more (three 401s again), then stops for good.
+  expect(mockFetch.mock.calls.map(call => call[0])).toEqual(Array(6).fill(EVENT));
   client.disconnect();
 });
 

@@ -11,15 +11,22 @@ type CachedToken = {
 /**
  * One mint's lifecycle. `unauthenticated` is terminal: the session cannot mint
  * a token, so retrying only hammers the endpoint until `invalidate()`.
+ * `staleRefusals` counts 401s in the current failure streak.
  */
 type TokenState =
   | { kind: 'idle' }
   | ({ kind: 'cached' } & CachedToken)
-  | { kind: 'backoff'; retryAt: number; failures: number }
+  | { kind: 'backoff'; retryAt: number; failures: number; staleRefusals: number }
   | { kind: 'unauthenticated'; error: KiloChatTokenUnauthenticatedError };
 
 const RETRY_BACKOFF_MS = 5_000;
 const MAX_RETRY_BACKOFF_MS = 5 * 60 * 1000;
+/**
+ * The mint answers 401 `uts_session_stale` both for a dead session and while
+ * another tab's authority write is in flight, which settles within seconds.
+ * Retry a 401 this many times on the normal backoff before latching.
+ */
+const MAX_STALE_SESSION_RETRIES = 2;
 const EARLY_REFRESH_FRACTION = 1 / 6;
 const MAX_EARLY_REFRESH_MS = 5 * 60 * 1000;
 
@@ -32,34 +39,28 @@ export function kiloChatRefreshAt(receivedAt: number, expiresAt: number): number
 class TokenFetchError extends Error {
   constructor(
     message: string,
+    readonly status: number,
     readonly retryAt: number
   ) {
     super(message);
   }
 }
 
-/** The session cannot mint a token (401/403); retrying cannot succeed until sign-in. */
-class KiloChatTokenUnauthenticatedError extends Error {
-  constructor(
-    message: string,
-    readonly status: 401 | 403
-  ) {
-    super(message);
-  }
-}
+/** The session cannot mint a token; retrying cannot succeed until sign-in. */
+class KiloChatTokenUnauthenticatedError extends Error {}
 
 async function fetchToken(path: string, requireIssuer: boolean): Promise<CachedToken> {
   const res = await fetch(path, { method: 'POST' });
   if (!res.ok) {
     const body = await res.text().catch(() => '');
-    const message = `Failed to fetch kilo-chat token: ${res.status} ${body}`;
-    if (res.status === 401 || res.status === 403) {
-      throw new KiloChatTokenUnauthenticatedError(message, res.status);
-    }
     const retryAfter = res.headers.get('Retry-After');
     const delayMs = retryAfter !== null && /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000 : 0;
     const retryAt = Date.now() + (Number.isSafeInteger(delayMs) ? delayMs : 0);
-    throw new TokenFetchError(message, retryAt);
+    throw new TokenFetchError(
+      `Failed to fetch kilo-chat token: ${res.status} ${body}`,
+      res.status,
+      retryAt
+    );
   }
   const data: unknown = await res.json();
   const parsed = kiloChatTokenResponseSchema.parse(data);
@@ -73,8 +74,14 @@ async function fetchToken(path: string, requireIssuer: boolean): Promise<CachedT
 }
 
 function nextState(previous: TokenState, error: unknown): TokenState {
-  if (error instanceof KiloChatTokenUnauthenticatedError) {
-    return { kind: 'unauthenticated', error };
+  const status = error instanceof TokenFetchError ? error.status : null;
+  const staleRefusals =
+    (previous.kind === 'backoff' ? previous.staleRefusals : 0) + (status === 401 ? 1 : 0);
+  if (
+    error instanceof TokenFetchError &&
+    (status === 403 || staleRefusals > MAX_STALE_SESSION_RETRIES)
+  ) {
+    return { kind: 'unauthenticated', error: new KiloChatTokenUnauthenticatedError(error.message) };
   }
   const failures = previous.kind === 'backoff' ? previous.failures + 1 : 1;
   const delayMs = Math.min(MAX_RETRY_BACKOFF_MS, RETRY_BACKOFF_MS * 2 ** (failures - 1));
@@ -82,7 +89,7 @@ function nextState(previous: TokenState, error: unknown): TokenState {
     Date.now() + delayMs,
     error instanceof TokenFetchError ? error.retryAt : 0
   );
-  return { kind: 'backoff', retryAt, failures };
+  return { kind: 'backoff', retryAt, failures, staleRefusals };
 }
 
 function createTokenCache(path: string, requireIssuer = false) {
@@ -110,8 +117,9 @@ function createTokenCache(path: string, requireIssuer = false) {
           return entry;
         })
         .catch(error => {
-          if (requested === generation) state = nextState(state, error);
-          throw error;
+          if (requested !== generation) throw error;
+          state = nextState(state, error);
+          throw state.kind === 'unauthenticated' ? state.error : error;
         })
         .finally(() => {
           if (requested === generation) inflight = null;

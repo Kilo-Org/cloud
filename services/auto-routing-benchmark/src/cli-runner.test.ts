@@ -13,6 +13,7 @@ import {
   caseInferenceProxyProblem,
   catalogLoadFailureDetail,
   checkPaidCaseAdmission,
+  containerRunBody,
   containerScopeKey,
   debugRunCli,
   decodeContainerScopeHeader,
@@ -240,6 +241,18 @@ describe('runDeciderCaseViaCli', () => {
 
     const request = fetch.mock.calls[0]?.[0];
     await expect(readJsonBody(request)).resolves.toMatchObject({ variant: 'high' });
+  });
+
+  it('containerRunBody resolves legacy reasoningEffort when variant is absent', () => {
+    expect(
+      containerRunBody({
+        model: 'vendor/model',
+        benchCase,
+        kiloToken: 'kilo-user-token',
+        kiloApiUrl: 'https://example.test',
+        reasoningEffort: 'high',
+      }).variant
+    ).toBe('high');
   });
 
   it('falls back to legacy reasoningEffort when the request variant is explicitly null', async () => {

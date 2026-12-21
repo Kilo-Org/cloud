@@ -99,6 +99,12 @@ function classificationFromRouteKey(routeKey: string): ClassifierOutput | null {
   return parsed.success ? parsed.data : null;
 }
 
+// Sticky identity for a decision, including legacy effort-only decisions (whose
+// variant resolves from reasoningEffort). During a rolling deploy an old worker
+// still running the previous release sees those decisions as variant: null, so
+// it misses the sticky_immediate fast path, re-classifies once, and rewrites the
+// sticky entry with variant: null; this transient classifier churn self-heals
+// once the rollout finishes.
 function decisionVariant(decision: AutoRoutingDecision): string | null {
   return resolveVariantIdentity(decision);
 }

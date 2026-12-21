@@ -298,6 +298,8 @@ type ContainerRunRequest = {
   kiloApiUrl: string;
   orgId?: string | null;
   variant?: string | null;
+  /** @deprecated Prefer `variant`. Same value; kept for call-site compatibility. */
+  reasoningEffort?: string | null;
   inferenceProxy?: CaseInferenceProxy;
   resultCallback?: {
     url: string;
@@ -381,11 +383,7 @@ export function containerRunBody(request: ContainerRunRequest) {
  */
 export async function runDeciderCaseViaCli(
   env: Env,
-  params: ContainerRunRequest & {
-    instanceName: string;
-    /** @deprecated Prefer `variant`. Same value; kept for call-site compatibility. */
-    reasoningEffort?: string | null;
-  }
+  params: ContainerRunRequest & { instanceName: string }
 ): Promise<CliRunResult> {
   const { instanceName, model } = params;
   const variant = resolveVariantIdentity(params);

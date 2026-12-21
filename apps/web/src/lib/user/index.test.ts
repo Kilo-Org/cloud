@@ -2688,6 +2688,127 @@ describe('User', () => {
       }
     });
 
+    it('fully revokes a WorkOS claim when a pending mailbox proof correction targets a replaced method', async () => {
+      const flags = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        UTS_BROWSER_SESSIONS: 'on',
+      });
+      const user = await insertTestUser({
+        google_user_email: `workos-correction-${randomUUID()}@example.com`,
+        api_token_pepper: 'api-pepper-before-correction',
+      });
+      try {
+        await db.insert(user_auth_provider).values({
+          kilo_user_id: user.id,
+          provider: 'email',
+          provider_account_id: user.google_user_email,
+          email: user.google_user_email,
+          avatar_url: '',
+          hosted_domain: null,
+        });
+        await db.insert(uts_mailbox_proof_corrections).values({
+          id: randomUUID(),
+          user_id: user.id,
+          provider: 'email',
+          provider_account_id: user.google_user_email,
+          expected_verified_email: user.google_user_email,
+          observed_at: new Date().toISOString(),
+        });
+        const sessionId = await liveDeviceSession(user.id);
+
+        const settled = await db.transaction(tx =>
+          settleWorkosMethod(
+            tx,
+            user,
+            {
+              google_user_email: user.google_user_email,
+              google_user_name: 'SSO User',
+              google_user_image_url: '',
+              hosted_domain: 'example.com',
+              provider: 'workos',
+              provider_account_id: `workos-correction-${user.id}`,
+              organization_id: 'org_1',
+              connection_id: 'conn_1',
+            },
+            { workosConnectionId: 'conn_1' }
+          )
+        );
+
+        expect(settled.user.api_token_pepper).not.toBe('api-pepper-before-correction');
+        expect(settled.revokedDeviceSessionIds).toContain(sessionId);
+        expect(await deviceSessionRevokedAt(sessionId)).not.toBeNull();
+      } finally {
+        flags.restore();
+        await db
+          .delete(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, user.id));
+        await db
+          .delete(uts_web_authority_versions)
+          .where(eq(uts_web_authority_versions.subject, user.id));
+      }
+    });
+
+    it('fully revokes a WorkOS claim when a handoff receipt withdraws a replaced method proof', async () => {
+      const flags = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        UTS_BROWSER_SESSIONS: 'on',
+      });
+      const user = await insertTestUser({
+        google_user_email: `workos-handoff-${randomUUID()}@example.com`,
+        api_token_pepper: 'api-pepper-before-handoff',
+      });
+      try {
+        await db.insert(user_auth_provider).values({
+          kilo_user_id: user.id,
+          provider: 'email',
+          provider_account_id: user.google_user_email,
+          email: user.google_user_email,
+          avatar_url: '',
+          hosted_domain: null,
+        });
+        await db.insert(uts_auth_import_handoffs).values({
+          id: randomUUID(),
+          user_id: user.id,
+          expires_at: new Date(Date.now() + 60_000).toISOString(),
+          cancelled: false,
+          receipt_provider: 'email',
+          receipt_method: user.google_user_email,
+          receipt_at: new Date().toISOString(),
+        });
+        const sessionId = await liveDeviceSession(user.id);
+
+        const settled = await db.transaction(tx =>
+          settleWorkosMethod(
+            tx,
+            user,
+            {
+              google_user_email: user.google_user_email,
+              google_user_name: 'SSO User',
+              google_user_image_url: '',
+              hosted_domain: 'example.com',
+              provider: 'workos',
+              provider_account_id: `workos-handoff-${user.id}`,
+              organization_id: 'org_1',
+              connection_id: 'conn_1',
+            },
+            { workosConnectionId: 'conn_1' }
+          )
+        );
+
+        expect(settled.user.api_token_pepper).not.toBe('api-pepper-before-handoff');
+        expect(settled.revokedDeviceSessionIds).toContain(sessionId);
+        expect(await deviceSessionRevokedAt(sessionId)).not.toBeNull();
+      } finally {
+        flags.restore();
+        await db
+          .delete(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, user.id));
+        await db
+          .delete(uts_web_authority_versions)
+          .where(eq(uts_web_authority_versions.subject, user.id));
+      }
+    });
+
     it('fully revokes a WorkOS claim when a replaced method proof is non-production while serving production', async () => {
       const flags = jest.replaceProperty(process, 'env', {
         ...process.env,

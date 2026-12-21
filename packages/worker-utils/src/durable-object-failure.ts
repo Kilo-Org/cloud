@@ -17,8 +17,11 @@
 
 const NETWORK_CONNECTION_LOST_MESSAGE = 'Network connection lost.';
 
+const ACCOUNT_OVERLOADED_MESSAGE =
+  'Your account is generating too much load on Durable Objects. Please back off and try again later.';
+
 const TRANSIENT_PLATFORM_MESSAGES: readonly string[] = [
-  'Your account is generating too much load on Durable Objects. Please back off and try again later.',
+  ACCOUNT_OVERLOADED_MESSAGE,
   "Durable Object's isolate exceeded its memory limit and was reset.",
   'Internal error while starting up Durable Object storage caused object to be reset',
   'Internal error in Durable Object storage caused object to be reset',
@@ -61,6 +64,21 @@ export function isTransientDurableObjectFailure(error: unknown): boolean {
     message.startsWith(OVERLOADED_PREFIX) ||
     BROKEN_PLATFORM_MESSAGE.test(message) ||
     TRANSIENT_PLATFORM_MESSAGES.some(candidate => message.startsWith(candidate))
+  );
+}
+
+/**
+ * True only when `error` is a Durable Object overload: the platform's
+ * `overloaded` flag (when it survives the RPC boundary) or the documented
+ * overload texts. Transient resets and dropped connections are intentionally
+ * excluded so callers can distinguish backpressure from other failures.
+ */
+export function isDurableObjectOverloaded(error: unknown): boolean {
+  if (error === null || typeof error !== 'object') return false;
+  if ('overloaded' in error && error.overloaded === true) return true;
+  if (!('message' in error) || typeof error.message !== 'string') return false;
+  return (
+    error.message.startsWith(OVERLOADED_PREFIX) || error.message === ACCOUNT_OVERLOADED_MESSAGE
   );
 }
 

@@ -4,6 +4,7 @@ export { withCallScope, stubRetryForDeadline } from './call-scope.js';
 export type { CallScope, StubRetry } from './call-scope.js';
 
 export {
+  isDurableObjectOverloaded,
   isTransientDurableObjectFailure,
   isTransientR2Failure,
   isDurableObjectRetryDeadline,

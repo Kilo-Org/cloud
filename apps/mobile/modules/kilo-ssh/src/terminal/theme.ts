@@ -44,7 +44,7 @@ export function parseColor(value: string): number {
   const unsigned = Number.parseInt(argb, 16);
   // The native theme carries a signed 32-bit ARGB int, so reinterpret the
   // unsigned value in that range.
-  return unsigned > 0x7fff_ffff ? unsigned - 0x1_0000_0000 : unsigned;
+  return unsigned > 2_147_483_647 ? unsigned - 4_294_967_296 : unsigned;
 }
 
 export function resolveTheme(theme: TerminalTheme = {}): NativeTerminalTheme {

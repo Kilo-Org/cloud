@@ -43,8 +43,17 @@ const config: Config = {
     '^@/(.*)$': '<rootDir>/src/$1',
     '^server-only$': '<rootDir>/src/tests/setup/__mocks__/server-only.js',
   },
-  roots: ['<rootDir>', '<rootDir>/../../packages/web-shared', '<rootDir>/../ai-gateway'],
-  testMatch: ['**/src/**/*.test.ts', '<rootDir>/../../packages/db/src/**/*.test.ts'],
+  roots: [
+    '<rootDir>',
+    '<rootDir>/../../packages/web-shared',
+    '<rootDir>/../ai-gateway',
+    '<rootDir>/../../dev/seed',
+  ],
+  testMatch: [
+    '**/src/**/*.test.ts',
+    '<rootDir>/../../packages/db/src/**/*.test.ts',
+    '<rootDir>/../../dev/seed/lib/coding-plan-inventory-credential.test.ts',
+  ],
   testPathIgnorePatterns: [
     '<rootDir>/../../.kilocode/',
     '<rootDir>/../../services/cloud-agent-next/',

@@ -1,3 +1,5 @@
+import { createHmac } from 'node:crypto';
+
 import type { CodingPlanInventoryCredentialEnvelope } from '@kilocode/db/schema-types';
 
 import { createByokEnvelope } from './byok';
@@ -14,6 +16,35 @@ export function inventoryKmsContext(inventoryId: string) {
     owner_id: KILO_ORGANIZATION_ID,
     provider_id: INVENTORY_KMS_PROVIDER_ID,
   } as const;
+}
+
+/**
+ * Reads `BYOK_ENCRYPTION_KEY` after validating that it is base64 for 32 bytes. Returns the raw
+ * environment string because application fingerprints use it verbatim as the HMAC key.
+ */
+export function requireCodingPlanInventoryEncryptionKey(): string {
+  const fingerprintKey = process.env.BYOK_ENCRYPTION_KEY;
+  if (!fingerprintKey) {
+    throw new Error('BYOK_ENCRYPTION_KEY is not configured');
+  }
+
+  if (Buffer.from(fingerprintKey, 'base64').length !== 32) {
+    throw new Error('BYOK_ENCRYPTION_KEY must decode to 32 bytes');
+  }
+  return fingerprintKey;
+}
+
+// Mirrors apps/web/src/lib/coding-plans/credential-fingerprint.ts; seeds cannot import that
+// server-only module.
+export function codingPlanInventoryCredentialFingerprint(
+  fingerprintKey: string,
+  plaintext: string
+): string {
+  if (!fingerprintKey) {
+    throw new Error('BYOK encryption is not configured');
+  }
+
+  return createHmac('sha256', fingerprintKey).update(plaintext).digest('hex');
 }
 
 /**

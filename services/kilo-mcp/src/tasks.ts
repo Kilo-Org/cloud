@@ -632,32 +632,42 @@ function interactionsToInputRequests(
       const optionLabels =
         q.options && q.options.length > 0 ? q.options.map(opt => opt.label) : undefined;
       // Per QuestionInfo contract, `custom` defaults to true unless explicitly false.
-      // Only constrain with JSON Schema `enum` when custom free-text answers are disallowed.
-      const restrictToOptions = q.custom === false && optionLabels !== undefined;
-      const description =
-        !restrictToOptions && optionLabels !== undefined
-          ? `${label} (Suggested options: ${optionLabels.join(', ')})`
-          : label;
+      const allowCustom = q.custom !== false;
       const title = q.header ?? `Question ${idx + 1}`;
-      properties[key] =
-        q.multiple === true
-          ? {
-              type: 'array',
-              title,
-              description,
-              minItems: 1,
-              items: {
-                type: 'string',
-                ...(restrictToOptions ? { enum: optionLabels } : {}),
-              },
-            }
-          : {
-              type: 'string',
-              title,
-              description,
-              ...(restrictToOptions ? { enum: optionLabels } : {}),
-            };
-      required.push(key);
+      if (q.multiple === true && optionLabels !== undefined) {
+        // MCP Elicitation (SEP-1330) permits arrays ONLY as multi-select enums
+        // (`items: { type: 'string', enum: [...] }`); free-text answers use a
+        // separate optional string field when `custom` is permitted.
+        properties[key] = {
+          type: 'array',
+          title,
+          description: label,
+          items: { type: 'string', enum: optionLabels },
+          ...(!allowCustom ? { minItems: 1 } : {}),
+        };
+        if (allowCustom) {
+          properties[`${key}_custom`] = {
+            type: 'string',
+            title: `${title} (Custom)`,
+            description: 'Optional custom answer in addition to or instead of the listed options.',
+          };
+        } else {
+          required.push(key);
+        }
+      } else {
+        const restrictToOptions = !allowCustom && optionLabels !== undefined;
+        const description =
+          !restrictToOptions && optionLabels !== undefined
+            ? `${label} (Suggested options: ${optionLabels.join(', ')})`
+            : label;
+        properties[key] = {
+          type: 'string',
+          title,
+          description,
+          ...(restrictToOptions ? { enum: optionLabels } : {}),
+        };
+        required.push(key);
+      }
     });
     requests[interaction.id] = {
       method: 'elicitation/create',
@@ -822,9 +832,16 @@ export async function updateMcpTaskModern(
     const content = response.content ?? {};
     const answers: string[][] = interaction.questions.map((_q, idx) => {
       const val = content[`q_${idx}`];
-      if (Array.isArray(val)) return val.map(v => String(v));
-      if (typeof val === 'string' && val.length > 0) return [val];
-      return [];
+      const customVal = content[`q_${idx}_custom`];
+      const selected = Array.isArray(val)
+        ? val.map(v => String(v)).filter(v => v.length > 0)
+        : typeof val === 'string' && val.trim().length > 0
+          ? [val.trim()]
+          : [];
+      if (typeof customVal === 'string' && customVal.trim().length > 0) {
+        selected.push(customVal.trim());
+      }
+      return selected;
     });
     await fetchChildProcedure(options, 'answerQuestion', {
       sessionId: taskId,

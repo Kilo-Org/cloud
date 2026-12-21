@@ -1185,23 +1185,34 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
     expect(waiting.result.inputRequests['q_req_1']?.method).toBe('elicitation/create');
     const qProps = waiting.result.inputRequests['q_req_1']?.params.requestedSchema.properties;
     expect(qProps?.['q_0']).toMatchObject({ type: 'string', enum: ['Yes', 'No'] });
+    // Multi-select with default custom:true emits a valid SEP-1330 multi-select enum array + optional custom string field
     expect(qProps?.['q_1']).toMatchObject({
       type: 'array',
-      minItems: 1,
-      items: { type: 'string' },
+      items: { type: 'string', enum: ['fra1', 'sfo1'] },
     });
-    expect(
-      (qProps?.['q_1']?.['items'] as Record<string, unknown> | undefined)?.['enum']
-    ).toBeUndefined();
+    expect(qProps?.['q_1_custom']).toMatchObject({ type: 'string' });
+    // Every emitted elicitation property must be a valid MCP primitive or multi-select enum
+    for (const prop of Object.values(qProps ?? {})) {
+      if (prop['type'] === 'array') {
+        expect(
+          Array.isArray((prop['items'] as Record<string, unknown> | undefined)?.['enum'])
+        ).toBe(true);
+      } else {
+        expect(['string', 'number', 'integer', 'boolean']).toContain(prop['type']);
+      }
+    }
 
-    // 6. tasks/update answers pending questions and ignores unknown keys, returning empty ack
+    // 6. tasks/update answers pending questions (combining multi-select + custom) and ignores unknown keys
     const updated = (await (
       await modern(
         'tasks/update',
         {
           taskId: CHILD_ID_2,
           inputResponses: {
-            q_req_1: { action: 'accept', content: { q_0: 'Yes', q_1: ['fra1', 'sfo1'] } },
+            q_req_1: {
+              action: 'accept',
+              content: { q_0: 'Yes', q_1: ['fra1'], q_1_custom: 'iad1' },
+            },
             stale_key: { action: 'accept', content: { q_0: 'Ignored' } },
           },
         },
@@ -1213,7 +1224,7 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
     expect(answered[0]).toMatchObject({
       sessionId: CHILD_ID_2,
       questionId: 'q_req_1',
-      answers: [['Yes'], ['fra1', 'sfo1']],
+      answers: [['Yes'], ['fra1', 'iad1']],
     });
 
     // 7. tasks/cancel returns empty ack in 2026-07-28

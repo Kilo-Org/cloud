@@ -1242,8 +1242,8 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `USER_TENANT_SESSIONS` | `worker:session-sync`, `worker:session-sync-local` | — | `10000` | Cloudflare Worker Wrangler non-secret variable `USER_TENANT_SESSIONS`. |
 | `UTS_ACCOUNT_IMPORT_DRAIN` | `vercel:kilocode-app` | — | `all` | Production UTS account import drain mode. |
 | `UTS_ACCOUNT_IMPORT_PROVIDERS` | `vercel:kilocode-app` | — | `apple,claude,openai,anaconda,linkedin` | Production non-secret Vercel config for UTS_ACCOUNT_IMPORT_PROVIDERS. |
-| `UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS` | `worker:uts` | — | `{"apple":{"sourceEnvironment":"production","basis":"same_regi…` | Cloudflare Worker Wrangler non-secret variable `UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS`. |
-| `UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS` | `worker:uts` | — | `{"apple":"sha256:2ad932c7c220f3d6c0a8b0a743f2f0cb0ae2c74fb70f…` | Cloudflare Worker Wrangler non-secret variable `UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS`. |
+| `UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS` | `worker:uts` | — | `bundled:production` | Cloudflare Worker Wrangler non-secret variable `UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS`. |
+| `UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS` | `worker:uts` | — | `bundled:production` | Cloudflare Worker Wrangler non-secret variable `UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS`. |
 | `UTS_BROWSER_DBSC` | `vercel:kilocode-app` | — | `on` | Feature flag enabling Device Bound Session Credentials (DBSC) registration on UTS browser sign-in callbacks. |
 | `UTS_BROWSER_SESSIONS` | `vercel:kilocode-app` | — | `on` | Production non-secret Vercel config for UTS_BROWSER_SESSIONS. |
 | `UTS_ENVIRONMENT` | `worker:uts`, `worker:uts-feed` | — | `production` | Cloudflare Worker Wrangler non-secret variable `UTS_ENVIRONMENT`. |

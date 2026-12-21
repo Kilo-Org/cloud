@@ -299,9 +299,16 @@ export type Env = {
   UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS?: string;
   /** `on` enforces the synced SSO domain policy at the account import boundary. */
   UTS_ACCOUNT_IMPORT_SSO_POLICY_MODE?: string;
-  /** Exact production registration pairs with approved owned-account evidence. Unset disables continuity. */
+  /**
+   * Exact production registration pairs with approved owned-account evidence, inline JSON or the
+   * `bundled:production` selector derived from `import-continuity-evidence.json`. Unset disables
+   * continuity.
+   */
   UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS?: string;
-  /** Digests of the reviewed registration evidence for the registrations this Worker serves. */
+  /**
+   * Digests of the reviewed registration evidence for the registrations this Worker serves, inline
+   * JSON or `bundled:production`.
+   */
   UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS?: string;
   /**
    * The one app user id the production account read and import admit.

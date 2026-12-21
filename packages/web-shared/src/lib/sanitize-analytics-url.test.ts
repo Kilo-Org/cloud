@@ -315,6 +315,100 @@ describe('sanitizeAnalyticsUrl', () => {
     expect(encoded).not.toContain('secret');
   });
 
+  it('sanitizes query and fragment tokens separated from their URL by whitespace', () => {
+    expect(
+      sanitizeAnalyticsText('Open https://app.kilo.ai/users/sign_in ?token=secret and continue')
+    ).toBe('Open https://app.kilo.ai/users/sign_in and continue');
+    expect(sanitizeAnalyticsText('Open https://app.kilo.ai/x #confirm_code=secret')).toBe(
+      'Open https://app.kilo.ai/x'
+    );
+    expect(
+      sanitizeAnalyticsUrlValue('https://app.kilo.ai/x #confirm_code=secret&request_id=req_1')
+    ).toBe('https://app.kilo.ai/x#request_id=req_1');
+    expect(sanitizeAnalyticsText('Open https://app.kilo.ai/x ?foo=bar')).toBe(
+      'Open https://app.kilo.ai/x ?foo=bar'
+    );
+    expect(sanitizeAnalyticsText('https://app.kilo.ai/x? token=secret')).toBe(
+      'https://app.kilo.ai/x'
+    );
+    expect(sanitizeAnalyticsText('https://app.kilo.ai/x ? token=secret')).toBe(
+      'https://app.kilo.ai/x'
+    );
+    expect(sanitizeAnalyticsText('https://app.kilo.ai/x# confirm_code=secret')).toBe(
+      'https://app.kilo.ai/x'
+    );
+    expect(sanitizeAnalyticsText('https://app.kilo.ai/x # confirm_code=secret')).toBe(
+      'https://app.kilo.ai/x'
+    );
+    expect(sanitizeAnalyticsUrlValue('https://app.kilo.ai/x? token=secret')).toBe(
+      'https://app.kilo.ai/x'
+    );
+    expect(sanitizeAnalyticsText('https://app.kilo.ai/x ? foo=bar')).toBe(
+      'https://app.kilo.ai/x ? foo=bar'
+    );
+    expect(sanitizeAnalyticsText('https://app.kilo.ai/x? foo=bar')).toBe(
+      'https://app.kilo.ai/x? foo=bar'
+    );
+  });
+
+  it('keeps trailing prose after URLs without queries or fragments', () => {
+    expect(sanitizeAnalyticsText('https://app.kilo.ai/share/abc123 for R&D')).toBe(
+      'https://app.kilo.ai/share/:share_id for R&D'
+    );
+    expect(sanitizeAnalyticsText('/s/abc123 for R&D')).toBe('/s/:share_token for R&D');
+    expect(sanitizeAnalyticsText('https://app.kilo.ai/docs = value')).toBe(
+      'https://app.kilo.ai/docs = value'
+    );
+    expect(sanitizeAnalyticsText('https://app.kilo.ai/docs?token=secret for R&D')).toBe(
+      'https://app.kilo.ai/docs for R&D'
+    );
+  });
+
+  it('sanitizes embedded URLs with grouping characters and trims trailing delimiters', () => {
+    expect(sanitizeAnalyticsText('See https://app.kilo.ai/x?filter=(open)&token=secret')).toBe(
+      'See https://app.kilo.ai/x?filter=%28open%29'
+    );
+    expect(
+      sanitizeAnalyticsText('See https://app.kilo.ai/x?filters[status]=open&token=secret')
+    ).toBe('See https://app.kilo.ai/x?filters%5Bstatus%5D=open');
+    expect(sanitizeAnalyticsText('(https://app.kilo.ai/x?token=secret)')).toBe(
+      '(https://app.kilo.ai/x)'
+    );
+    expect(sanitizeAnalyticsText('[https://app.kilo.ai/x?token=secret]')).toBe(
+      '[https://app.kilo.ai/x]'
+    );
+    expect(sanitizeAnalyticsText('Open https://app.kilo.ai/x?token=secret).')).toBe(
+      'Open https://app.kilo.ai/x).'
+    );
+    expect(sanitizeAnalyticsText('See https://en.wikipedia.org/wiki/Foo_(bar)?token=secret')).toBe(
+      'See https://en.wikipedia.org/wiki/Foo_(bar)'
+    );
+  });
+
+  it('preserves encoded plus signs when rewriting fragments', () => {
+    expect(sanitizeAnalyticsUrlValue('https://app.kilo.ai/x#note=a%2Bb&token=secret')).toBe(
+      'https://app.kilo.ai/x#note=a%2Bb'
+    );
+    expect(sanitizeAnalyticsUrlValue('https://app.kilo.ai/x#note=a+b&token=secret')).toBe(
+      'https://app.kilo.ai/x#note=a+b'
+    );
+    expect(sanitizeAnalyticsUrlValue('https://app.kilo.ai/x#note=a%2Bb%26token%3Dsecret')).toBe(
+      'https://app.kilo.ai/x#note=a%2Bb'
+    );
+  });
+
+  it('keeps trailing prose containing equals outside sanitized URLs', () => {
+    expect(sanitizeAnalyticsText('https://app.kilo.ai/docs?token=secret version=2')).toBe(
+      'https://app.kilo.ai/docs version=2'
+    );
+    expect(sanitizeAnalyticsUrlValue('https://app.kilo.ai/docs?token=secret version=2')).toBe(
+      'https://app.kilo.ai/docs version=2'
+    );
+    expect(sanitizeAnalyticsText('https://app.kilo.ai/docs?token=secret version=2&foo=bar')).toBe(
+      'https://app.kilo.ai/docs?foo=bar'
+    );
+  });
+
   it('keeps root-relative values unchanged when nothing needs redaction', () => {
     expect(sanitizeAnalyticsUrlValue('/workloads/web')).toBe('/workloads/web');
     expect(sanitizeAnalyticsUrlValue('/credits?tab=usage')).toBe('/credits?tab=usage');

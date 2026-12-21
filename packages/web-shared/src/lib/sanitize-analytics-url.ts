@@ -95,13 +95,43 @@ export function sanitizeAnalyticsPathname(pathname: string): string {
   return redactCapabilityPaths(pathname);
 }
 
-const EMBEDDED_ABSOLUTE_URL = /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*:\/\/[^\s"'<>`()[\]{}]+/gi;
-const EMBEDDED_PROTOCOL_RELATIVE_URL = /(^|[\s"'=([<,`)])(\/\/[^\s"'<>`()[\]{}]+)/g;
-const EMBEDDED_ROOT_RELATIVE_URL = /(^|[\s"'=([<,`)])(\/(?![/])[^\s"'<>`()[\]{}]*)/g;
+const EMBEDDED_ABSOLUTE_URL = /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*:\/\/[^\s"'<>`]+/gi;
+const EMBEDDED_PROTOCOL_RELATIVE_URL = /(^|[\s"'=([<,`)])(\/\/[^\s"'<>`]+)/g;
+const EMBEDDED_ROOT_RELATIVE_URL = /(^|[\s"'=([<,`)])(\/(?![/])[^\s"'<>`]*)/g;
+const URL_DELIMITER_PAIRS: Record<string, string> = {
+  ')': '(',
+  ']': '[',
+  '}': '{',
+};
 
 function isAnotherUrlToken(token: string): boolean {
   const trimmed = token.replace(/^[^a-z0-9/]+/i, '');
   return /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) || trimmed.startsWith('//');
+}
+
+function trimTrailingUrlDelimiters(url: string): string {
+  let bodyEnd = url.length;
+  while (bodyEnd > 0 && /[.,;:!]/.test(url[bodyEnd - 1])) bodyEnd -= 1;
+  let end = bodyEnd;
+  while (end > 0) {
+    const close = url[end - 1];
+    const open = URL_DELIMITER_PAIRS[close];
+    if (!open) break;
+    let balance = 0;
+    for (let i = 0; i < end; i += 1) {
+      if (url[i] === open) balance += 1;
+      else if (url[i] === close) balance -= 1;
+    }
+    if (balance >= 0) break;
+    end -= 1;
+  }
+  return end === bodyEnd ? url : url.slice(0, end);
+}
+
+function isQueryContinuationToken(token: string): boolean {
+  const separator = token.indexOf('&');
+  if (separator === -1) return false;
+  return separator === 0 || token.indexOf('=', separator) !== -1;
 }
 
 function extendUrlToken(
@@ -110,7 +140,7 @@ function extendUrlToken(
   urlEnd: number
 ): { text: string; end: number } {
   const url = value.slice(urlStart, urlEnd);
-  if (!/[?#]/.test(url)) return { text: url, end: urlEnd };
+  let hasQueryOrFragment = /[?#]/.test(url);
 
   let cursor = urlEnd;
   let lastQualifiedEnd = urlEnd;
@@ -123,15 +153,30 @@ function extendUrlToken(
     const token = tokenMatch[0];
     const tokenEnd = tokenStart + token.length;
     if (isAnotherUrlToken(token)) break;
-    const continuesParam = /[=&]/.test(value[cursor - 1] ?? '');
-    const trimmed = token.replace(/^[^a-z0-9/]+/i, '');
-    if (trimmed.startsWith('/')) {
-      if (!continuesParam && (!token.includes('&') || token.includes('?'))) break;
+
+    const startsQueryOrFragment = token.startsWith('?') || token.startsWith('#');
+    if (!hasQueryOrFragment) {
+      if (lastQualifiedEnd !== cursor || !startsQueryOrFragment) break;
+      hasQueryOrFragment = true;
       lastQualifiedEnd = tokenEnd;
       cursor = tokenEnd;
       continue;
     }
-    if (continuesParam || /[&=]/.test(token)) lastQualifiedEnd = tokenEnd;
+
+    const continuesParam = /[?&#=]/.test(value[cursor - 1] ?? '');
+    if (lastQualifiedEnd === cursor && (startsQueryOrFragment || token.startsWith('='))) {
+      lastQualifiedEnd = tokenEnd;
+      cursor = tokenEnd;
+      continue;
+    }
+    const trimmed = token.replace(/^[^a-z0-9/]+/i, '');
+    if (trimmed.startsWith('/')) {
+      if (!continuesParam && (!isQueryContinuationToken(token) || token.includes('?'))) break;
+      lastQualifiedEnd = tokenEnd;
+      cursor = tokenEnd;
+      continue;
+    }
+    if (continuesParam || isQueryContinuationToken(token)) lastQualifiedEnd = tokenEnd;
     cursor = tokenEnd;
   }
 
@@ -151,14 +196,21 @@ function sanitizeTextUrls(
   pattern.lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(value)) !== null) {
-    const urlText = match[urlGroup];
-    const urlStart = match.index + match[0].length - urlText.length;
+    const matchedUrl = match[urlGroup];
+    const urlStart = match.index + match[0].length - matchedUrl.length;
     if (urlStart < last) {
       pattern.lastIndex = match.index + match[0].length;
       continue;
     }
+    const urlText = trimTrailingUrlDelimiters(matchedUrl);
+    if (!urlText) {
+      pattern.lastIndex = match.index + match[0].length;
+      continue;
+    }
     const extended = extendUrlToken(value, urlStart, urlStart + urlText.length);
-    out += value.slice(last, urlStart) + sanitizeParsedUrl(extended.text, keepRelative);
+    const parsedText = extended.text.replace(/\s+(?=[?#])/g, '').replace(/([?#])\s+/g, '$1');
+    const sanitized = sanitizeParsedUrl(parsedText, keepRelative);
+    out += value.slice(last, urlStart) + (sanitized === parsedText ? extended.text : sanitized);
     last = extended.end;
     pattern.lastIndex = extended.end;
   }
@@ -224,25 +276,33 @@ type FragmentSanitization = { value: string; removed: boolean };
 
 const MAX_FRAGMENT_DECODE_DEPTH = 16;
 
+function decodeFragmentRun(run: string): string {
+  return run
+    .split(/(%2[bB])/g)
+    .map(part => {
+      if (/^%2[bB]$/.test(part)) return part;
+      try {
+        return decodeURIComponent(part);
+      } catch {
+        return part.replace(/%[0-9a-fA-F]{2}/g, escape => {
+          try {
+            return decodeURIComponent(escape);
+          } catch {
+            return escape;
+          }
+        });
+      }
+    })
+    .join('');
+}
+
 function decodeFragmentPercent(value: string): string | null {
   if (!/%[0-9a-fA-F]{2}/.test(value)) return null;
   let changed = false;
   const decoded = value.replace(/(?:%[0-9a-fA-F]{2})+/g, run => {
-    try {
-      const next = decodeURIComponent(run);
-      if (next !== run) changed = true;
-      return next;
-    } catch {
-      return run.replace(/%[0-9a-fA-F]{2}/g, part => {
-        try {
-          const next = decodeURIComponent(part);
-          if (next !== part) changed = true;
-          return next;
-        } catch {
-          return part;
-        }
-      });
-    }
+    const next = decodeFragmentRun(run);
+    if (next !== run) changed = true;
+    return next;
   });
   return changed ? decoded : null;
 }

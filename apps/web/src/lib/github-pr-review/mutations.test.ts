@@ -4,6 +4,18 @@
 import { z } from 'zod';
 
 import {
+  AUTO_MERGE_METHODS as SHARED_AUTO_MERGE_METHODS,
+  AutoMergeMethodSchema as SharedAutoMergeMethodSchema,
+  CommentPositionSchema as SharedCommentPositionSchema,
+  MERGE_METHODS as SHARED_MERGE_METHODS,
+  MergeMethodSchema as SharedMergeMethodSchema,
+  REACTION_CONTENTS as SHARED_REACTION_CONTENTS,
+  ReactionContentSchema as SharedReactionContentSchema,
+  REVIEW_EVENTS as SHARED_REVIEW_EVENTS,
+  ReviewEventSchema as SharedReviewEventSchema,
+  ReviewSideSchema as SharedReviewSideSchema,
+} from '@kilocode/app-shared/pr-review';
+import {
   AUTO_MERGE_METHODS,
   AutoMergeMethodSchema,
   CommentPositionSchema,
@@ -72,6 +84,19 @@ describe('GitHub PR review mutation enums', () => {
   it('accepts only LEFT/RIGHT for review side', () => {
     expect(ReviewSideSchema.safeParse('LEFT').success).toBe(true);
     expect(ReviewSideSchema.safeParse('right').success).toBe(false);
+  });
+
+  it('re-exports the canonical enums and schemas from app-shared', () => {
+    expect(REACTION_CONTENTS).toBe(SHARED_REACTION_CONTENTS);
+    expect(REVIEW_EVENTS).toBe(SHARED_REVIEW_EVENTS);
+    expect(MERGE_METHODS).toBe(SHARED_MERGE_METHODS);
+    expect(AUTO_MERGE_METHODS).toBe(SHARED_AUTO_MERGE_METHODS);
+    expect(ReactionContentSchema).toBe(SharedReactionContentSchema);
+    expect(ReviewEventSchema).toBe(SharedReviewEventSchema);
+    expect(MergeMethodSchema).toBe(SharedMergeMethodSchema);
+    expect(AutoMergeMethodSchema).toBe(SharedAutoMergeMethodSchema);
+    expect(ReviewSideSchema).toBe(SharedReviewSideSchema);
+    expect(CommentPositionSchema).toBe(SharedCommentPositionSchema);
   });
 });
 

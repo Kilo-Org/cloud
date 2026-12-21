@@ -2,6 +2,8 @@ import { useQuery } from '@tanstack/react-query';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { type ReactNode, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
+import { MERGE_METHODS } from '@kilocode/app-shared/pr-review';
+
 import { ActivityIndicator } from '@/components/ui/activity-indicator';
 
 import { CenteredState } from '@/components/centered-state';
@@ -40,7 +42,7 @@ type Params = {
   instance?: string;
 };
 
-const MERGE_METHODS = new Set<PrMergeMethod>(['merge', 'squash', 'rebase']);
+const MERGE_METHODS_SET = new Set<PrMergeMethod>(MERGE_METHODS);
 
 /**
  * Merge formSheet route. Reads the PR + mode/method from params, fetches the
@@ -77,7 +79,7 @@ export function PrReviewMergeScreen() {
   const number = Number.parseInt(rawNumber, 10);
 
   const mode = params.mode === 'enable-auto-merge' ? 'enable-auto-merge' : 'merge';
-  const method: PrMergeMethod = MERGE_METHODS.has(params.method as PrMergeMethod)
+  const method: PrMergeMethod = MERGE_METHODS_SET.has(params.method as PrMergeMethod)
     ? (params.method as PrMergeMethod)
     : 'merge';
   const sheetTitle =

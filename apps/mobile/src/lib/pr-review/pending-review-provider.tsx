@@ -11,6 +11,7 @@ import {
 } from 'react';
 import { z } from 'zod';
 
+import { ReviewSideSchema } from '@kilocode/app-shared/pr-review';
 import { type ProviderPrRef, providerPrRefKey } from '@kilocode/app-shared/provider-review';
 
 import { clearDraft, loadDraft, prReviewDraftKey, saveDraft } from '@/lib/persist/drafts';
@@ -29,7 +30,7 @@ import { useDraftFlushOnBackground } from '@/lib/persist/use-draft-flush';
 const PendingReviewItemSchema = z.object({
   id: z.string(),
   path: z.string(),
-  side: z.union([z.literal('LEFT'), z.literal('RIGHT')]),
+  side: ReviewSideSchema,
   line: z.number(),
   startLine: z.number().optional(),
   body: z.string(),

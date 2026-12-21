@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { REACTION_CONTENTS } from '@kilocode/app-shared/pr-review';
+
 import { REACTION_EMOJI, reactionLabel, selectReactionPills } from './reaction-pills';
 import { REVIEW_REACTION_CONTENTS } from './review-discussion-types';
 
@@ -44,6 +46,7 @@ describe('selectReactionPills', () => {
 describe('REACTION_EMOJI and reactionLabel', () => {
   it('cover all 8 REVIEW_REACTION_CONTENTS', () => {
     expect(REVIEW_REACTION_CONTENTS).toHaveLength(8);
+    expect(REVIEW_REACTION_CONTENTS).toBe(REACTION_CONTENTS);
     for (const content of REVIEW_REACTION_CONTENTS) {
       expect(REACTION_EMOJI[content]).toBeTruthy();
       expect(typeof REACTION_EMOJI[content]).toBe('string');

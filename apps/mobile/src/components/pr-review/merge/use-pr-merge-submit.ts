@@ -1,6 +1,7 @@
 import * as Haptics from 'expo-haptics';
 import { notificationHaptic } from '@/lib/haptics';
 import { type TFunction } from 'i18next';
+import { type AutoMergeMethod } from '@kilocode/app-shared/pr-review';
 import { type ProviderPrPlatform } from '@kilocode/app-shared/provider-review';
 import { type RefObject, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -161,7 +162,7 @@ export function usePrMergeSubmit({
     if (prRef) {
       return { expectedHeadSha: headSha };
     }
-    const autoMethod: 'MERGE' | 'SQUASH' | 'REBASE' = (() => {
+    const autoMethod: AutoMergeMethod = (() => {
       if (method === 'merge') {
         return 'MERGE';
       }

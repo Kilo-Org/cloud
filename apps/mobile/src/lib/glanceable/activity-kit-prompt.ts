@@ -11,6 +11,7 @@ import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { getTerminalBlankEpoch } from '@/lib/glanceable/cleanup';
 import { getLastGlanceableSnapshot, getLocalScopeKey } from '@/lib/glanceable/persist';
 import { forEachSink } from '@/lib/glanceable/sink-registry';
+import { organizationIdFromStoredSelection } from '@/lib/organization-selection-value';
 import { ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
 
 /**
@@ -52,10 +53,12 @@ async function replayVerifiedSnapshot(admit: () => boolean): Promise<void> {
   let userId: string | null = null;
   let organizationId: string | null = null;
   try {
-    [userId, organizationId] = await Promise.all([
+    const [storedUserId, storedOrganization] = await Promise.all([
       SecureStore.getItemAsync(ACTIVE_USER_ID_KEY),
       SecureStore.getItemAsync(ORGANIZATION_STORAGE_KEY),
     ]);
+    userId = storedUserId;
+    organizationId = organizationIdFromStoredSelection(storedOrganization);
   } catch {
     // A failed organization read must not be treated as the personal scope.
     return;

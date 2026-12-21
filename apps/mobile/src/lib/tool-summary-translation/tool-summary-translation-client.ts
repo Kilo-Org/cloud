@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { isSupportedLanguage, LANGUAGE_ENDONYMS } from '@/i18n/languages';
 import { readStoredValue } from '@/lib/auth/secure-store-value';
 import { gatewayAccessToken, gatewayOrigin } from '@/lib/auth/uts-api';
+import { organizationIdFromStoredSelection } from '@/lib/organization-selection-value';
 import { ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
 
 /**
@@ -135,7 +136,9 @@ export async function requestToolSummaryTranslations({
     return nullResults(texts.length);
   }
   // The organization scope the translation is attributed to; null is personal.
-  const organizationId = await readStoredValue(ORGANIZATION_STORAGE_KEY);
+  const organizationId = organizationIdFromStoredSelection(
+    await readStoredValue(ORGANIZATION_STORAGE_KEY)
+  );
   // Both reads await a secure store, long enough for a sign-out, a profile
   // switch or an opt-out to land. The fence was captured when the batch was
   // taken, so a moved epoch or generation means the token and the organization
@@ -151,7 +154,7 @@ export async function requestToolSummaryTranslations({
     'Content-Type': 'application/json',
     'X-KILOCODE-FEATURE': FEATURE_VALUE,
   };
-  if (organizationId && organizationId !== '') {
+  if (organizationId !== null) {
     headers['X-KiloCode-OrganizationId'] = organizationId;
   }
 

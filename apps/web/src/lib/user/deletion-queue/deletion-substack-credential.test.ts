@@ -102,7 +102,7 @@ describe('serializeSubstackCredential', () => {
 });
 
 describe('testSubstackCredentialMaterial', () => {
-  const publication = 'https://newsletter.example.com';
+  const publication = 'https://kilocode.substack.com';
   let replacedEnv: { restore(): void };
 
   beforeEach(() => {
@@ -483,6 +483,19 @@ describe('testSubstackCredentialMaterial', () => {
     });
   });
 
+  it('reports substack_publication_invalid instead of fetching a disallowed host', async () => {
+    process.env.SUBSTACK_PUBLICATION_URL = 'https://newsletter.example.com';
+    const fetchSpy = jest.spyOn(globalThis, 'fetch');
+
+    await expect(testSubstackCredentialMaterial('connect.sid=abc123', RFC_SECRET)).resolves.toEqual(
+      {
+        result: { status: 'error', errorCode: 'substack_publication_invalid' },
+        refreshedCookie: null,
+      }
+    );
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
   it('maps a blocked reauth redirect to substack_redirect_blocked', async () => {
     jest
       .spyOn(globalThis, 'fetch')
@@ -500,7 +513,7 @@ describe('testSubstackCredentialMaterial', () => {
 describe('Substack credential storage', () => {
   beforeEach(async () => {
     await cleanupDbForTest();
-    process.env.SUBSTACK_PUBLICATION_URL = 'https://newsletter.example.com';
+    process.env.SUBSTACK_PUBLICATION_URL = 'https://kilocode.substack.com';
   });
 
   afterEach(() => {
@@ -807,5 +820,10 @@ describe('Substack credential storage', () => {
   it('defaults the publication to blog.kilo.ai', () => {
     delete process.env.SUBSTACK_PUBLICATION_URL;
     expect(getSubstackPublicationUrl()).toBe('https://blog.kilo.ai');
+  });
+
+  it('normalizes the configured publication through the shared resolver', () => {
+    process.env.SUBSTACK_PUBLICATION_URL = 'https://kilocode.substack.com/';
+    expect(getSubstackPublicationUrl()).toBe('https://kilocode.substack.com');
   });
 });

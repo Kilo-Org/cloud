@@ -1,4 +1,5 @@
 import {
+  USER_DELETION_DEFAULT_SUBSTACK_PUBLICATION_URL,
   USER_DELETION_SUBSTACK_TIMEOUT_MS,
   USER_DELETION_SUBSTACK_USER_AGENT,
 } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
@@ -19,6 +20,45 @@ export type SubstackReauthFailure =
 export type SubstackReauthResult =
   | { ok: true; cookie: string; cookieChanged: boolean; method: 'totp' | null }
   | { ok: false; cookie: string; cookieChanged: boolean; failure: SubstackReauthFailure };
+
+export function resolvePublicationBaseUrl(input: string): string {
+  const trimmed = input.trim();
+  if (!trimmed) return USER_DELETION_DEFAULT_SUBSTACK_PUBLICATION_URL;
+
+  let hostname: string;
+  let localBaseUrl: string | undefined;
+  try {
+    const url = /^https?:\/\//i.test(trimmed) ? new URL(trimmed) : new URL(`https://${trimmed}`);
+    if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.username || url.password) {
+      throw new Error('invalid');
+    }
+    hostname = url.hostname.toLowerCase();
+    const isLoopback = hostname === '127.0.0.1' || hostname === 'localhost';
+    if (isLoopback && process.env.NODE_ENV !== 'production') {
+      localBaseUrl = `${url.protocol}//${url.host}`;
+    } else if (url.port && url.port !== '80' && url.port !== '443') {
+      throw new Error('invalid');
+    }
+  } catch {
+    throw new Error('Invalid Substack publication URL.');
+  }
+
+  if (localBaseUrl) return localBaseUrl;
+
+  if (hostname !== 'localhost' && hostname !== '127.0.0.1' && !hostname.includes('.')) {
+    hostname = `${hostname}.substack.com`;
+  }
+  if (!isAllowedPublicationHost(hostname)) {
+    throw new Error('Publication URL must be blog.kilo.ai or a substack.com host.');
+  }
+  return `https://${hostname}`;
+}
+
+function isAllowedPublicationHost(hostname: string): boolean {
+  return (
+    hostname === 'blog.kilo.ai' || hostname === 'substack.com' || hostname.endsWith('.substack.com')
+  );
+}
 
 export function parseCookieHeader(cookie: string): Map<string, string> {
   const jar = new Map<string, string>();

@@ -207,6 +207,12 @@ function deviceReturnOf(
   };
 }
 
+/** True for a device-page return path that holds a sealed code the email hash key must open. */
+export function isSealedContinuation(path: string): boolean {
+  const device = deviceReturnOf(path);
+  return device !== null && device.sealed !== null;
+}
+
 /** The internal query parameter that binds a device renewal, server-side only. */
 const RENEWAL_PARAM = 'uts_device_renew';
 

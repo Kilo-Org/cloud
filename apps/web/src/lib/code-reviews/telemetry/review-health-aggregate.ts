@@ -6,6 +6,7 @@ import {
 } from '@kilocode/db/schema-types';
 import { readDb, type db } from '@kilocode/web-shared/lib/drizzle';
 import {
+  codeReviewActivityTimestampSql,
   NON_TERMINAL_CODE_REVIEW_STATUSES,
   STALE_QUEUED_CODE_REVIEW_MINUTES,
   staleQueuedCodeReviewCutoffSql,
@@ -142,7 +143,7 @@ export function reviewOpenCountsQuery(database: Database) {
         number | null
       >`(extract(epoch from (now() - (min(${cloud_agent_code_reviews.created_at}) filter (where ${cloud_agent_code_reviews.status} = 'pending')))) * 1000)::double precision`,
       staleQueuedClaimCount: sql<number>`(count(*) filter (where ${cloud_agent_code_reviews.status} = 'queued' and ${cloud_agent_code_reviews.updated_at} < ${staleQueuedCodeReviewCutoffSql()}))::int`,
-      runningOverNinetyMinutes: sql<number>`(count(*) filter (where ${cloud_agent_code_reviews.status} = 'running' and coalesce(${cloud_agent_code_reviews.started_at}, ${cloud_agent_code_reviews.updated_at}, ${cloud_agent_code_reviews.created_at}) < ${staleRunningCodeReviewCutoffSql()}))::int`,
+      runningOverNinetyMinutes: sql<number>`(count(*) filter (where ${cloud_agent_code_reviews.status} = 'running' and ${codeReviewActivityTimestampSql()} < ${staleRunningCodeReviewCutoffSql()}))::int`,
     })
     .from(cloud_agent_code_reviews)
     .where(inArray(cloud_agent_code_reviews.status, [...NON_TERMINAL_CODE_REVIEW_STATUSES]));

@@ -2,6 +2,7 @@ import type { db as defaultDb } from '@kilocode/web-shared/lib/drizzle';
 import { sql } from '@kilocode/web-shared/lib/drizzle';
 import { cloud_agent_code_reviews } from '@kilocode/db/schema';
 import { CODE_REVIEW_BENIGN_TERMINAL_REASONS } from '@kilocode/db/schema-types';
+import { codeReviewActivityTimestampSql } from '@/lib/code-reviews/dispatch/dispatch-constants';
 import {
   ERROR_SPIKE_RATE_THRESHOLD,
   ERROR_SPIKE_WINDOW_MINUTES,
@@ -70,12 +71,12 @@ function startedReviewsCteSql(windowMinutes: number) {
         status,
         terminal_reason,
         error_message,
-        COALESCE(started_at, updated_at, created_at) AS started_at_effective,
+        ${codeReviewActivityTimestampSql()} AS started_at_effective,
         COALESCE(completed_at, updated_at) AS completed_at_effective
       FROM ${cloud_agent_code_reviews}
       WHERE status NOT IN ('pending', 'queued')
         AND COALESCE(terminal_reason, '') <> 'abandoned'
-        AND COALESCE(started_at, updated_at, created_at) >= NOW() - (${windowMinutes} * INTERVAL '1 minute')
+        AND ${codeReviewActivityTimestampSql()} >= NOW() - (${windowMinutes} * INTERVAL '1 minute')
     )
   `;
 }

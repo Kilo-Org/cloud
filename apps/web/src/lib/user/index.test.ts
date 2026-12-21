@@ -398,9 +398,15 @@ function chatGptConnectionColumns(accessToken: string) {
 }
 
 const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
+const originalVercel = process.env.VERCEL;
+const originalVercelEnv = process.env.VERCEL_ENV;
 
 beforeEach(() => {
   process.env.INTERNAL_API_SECRET = 'test-internal-secret';
+  // The test env file labels itself as a Vercel environment; clear the labels so
+  // local signup tests exercise the forwarded-hop fallback unless they opt in.
+  delete process.env.VERCEL;
+  delete process.env.VERCEL_ENV;
   mockDeliverAccountImport.mockReset().mockResolvedValue({ result: { outcome: 'imported' } });
   mockLoadWebAccountMirror
     .mockReset()
@@ -427,6 +433,10 @@ afterEach(() => {
   globalThis.__kilocodeBouncerAuth = undefined;
   if (originalInternalApiSecret === undefined) delete process.env.INTERNAL_API_SECRET;
   else process.env.INTERNAL_API_SECRET = originalInternalApiSecret;
+  if (originalVercel === undefined) delete process.env.VERCEL;
+  else process.env.VERCEL = originalVercel;
+  if (originalVercelEnv === undefined) delete process.env.VERCEL_ENV;
+  else process.env.VERCEL_ENV = originalVercelEnv;
 });
 
 describe('User', () => {
@@ -1746,7 +1756,7 @@ describe('User', () => {
             },
             undefined,
             false,
-            new Headers({ 'x-forwarded-for': '203.0.113.61' })
+            new Headers({ 'x-vercel-forwarded-for': '203.0.113.61' })
           );
 
           expect(result.success).toBe(true);
@@ -1776,7 +1786,7 @@ describe('User', () => {
           },
           undefined,
           false,
-          new Headers({ 'x-forwarded-for': '203.0.113.62' })
+          new Headers({ 'x-vercel-forwarded-for': '203.0.113.62' })
         );
 
         expect(result.success).toBe(true);
@@ -12164,6 +12174,9 @@ describe('User', () => {
     });
 
     test('signup_ip trusts the platform header, not a spoofed forwarded hop', async () => {
+      mockRecordAffiliateAttributionAndQueueParentEvent.mockResolvedValue(null);
+      mockSignupDecide.mockResolvedValue({ enforced: false, flags: [] });
+      mockUtsEmailExists.mockReset().mockResolvedValue(false);
       const email = `signup-ip-${randomUUID()}@example.test`;
       const result = await createOrUpdateUser(
         {

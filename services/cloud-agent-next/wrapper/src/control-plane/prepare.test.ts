@@ -1788,7 +1788,7 @@ describe('createPreparationManager', () => {
         expect(harness.gitCalls[0]).toEqual([
           'clone',
           '--progress',
-          '--filter=blob:none',
+          '--depth=1',
           '--single-branch',
           '--no-tags',
           '--no-checkout',
@@ -2127,6 +2127,9 @@ describe('createPreparationManager', () => {
       ['webhook', 'gitlab', 'token', true],
       ['webhook', 'bitbucket', 'plain-token', false],
       ['cloud-agent', 'github', 'token', false],
+      ['cloud-agent-web', 'github', 'token', false],
+      ['cloud-agent', 'gitlab', 'token', false],
+      ['cloud-agent', 'bitbucket', 'kbb1.capability', false],
       [undefined, 'github', 'token', false],
     ] as const)(
       'gates blobless clone for origin=%s platform=%s token=%s',
@@ -2140,11 +2143,11 @@ describe('createPreparationManager', () => {
         );
 
         const clone = harness.gitCalls.find(args => args[0] === 'clone');
-        expect(clone?.includes('--filter=blob:none')).toBe(blobless);
+        expect(clone?.includes('--depth=1')).toBe(blobless);
         expect(clone?.includes('--single-branch')).toBe(blobless);
         expect(clone?.includes('--no-tags')).toBe(blobless);
         expect(clone).not.toContain('--no-checkout');
-        expect(clone).not.toContain('--depth');
+        expect(clone).not.toContain('--filter=blob:none');
         expect(lastFrame(harness.frames)?.type).toBe('session.ready');
       }
     );
@@ -2193,7 +2196,7 @@ describe('createPreparationManager', () => {
       );
 
       const clone = harness.gitCalls.find(args => args.includes('clone'));
-      expect(clone).toContain('--filter=blob:none');
+      expect(clone).toContain('--depth=1');
       expect(clone).toContain('--single-branch');
       expect(clone).toContain('--no-tags');
       expect(harness.gitCalls).toContainEqual([
@@ -2319,12 +2322,12 @@ describe('createPreparationManager', () => {
       ]);
     });
 
-    it('retries a rejected filter once without it', async () => {
+    it('retries a rejected filter once without it on explicit-branch blobless clones', async () => {
       const harness = createHarness();
       const spec = routeSpec({
-        createdOnPlatform: 'code-review',
+        createdOnPlatform: 'webhook',
         git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
-        branch: 'refs/pull/12/head',
+        branch: 'release/v2',
       });
       let clones = 0;
       harness.setGit(args => {
@@ -2340,9 +2343,39 @@ describe('createPreparationManager', () => {
       expect(cloneCalls).toHaveLength(2);
       expect(cloneCalls[0]).toContain('--filter=blob:none');
       expect(cloneCalls[1]).not.toContain('--filter=blob:none');
-      expect(cloneCalls[1]).toContain('--no-checkout');
       expect(harness.gitCalls).not.toContainEqual(['config', '--get', 'remote.origin.promisor']);
       expect(harness.logs.some(line => line.includes('mode=blobless_fallback attempts=2'))).toBe(
+        true
+      );
+      expect(lastFrame(harness.frames)?.type).toBe('session.ready');
+    });
+
+    it('falls back to plain deepen when server rejects --filter=blob:none during bitmap deepen', async () => {
+      const harness = createHarness();
+      const deepenCalls: string[][] = [];
+      harness.setGit(args => {
+        if (args[0] === 'rev-parse' && args[1] === '--is-shallow-repository') {
+          return { ...result(0), stdout: 'true\n' };
+        }
+        if (args.includes('--deepen=200')) {
+          deepenCalls.push(args);
+          return args.includes('--filter=blob:none')
+            ? result(128, 'fatal: filtering not recognized by server')
+            : result(0);
+        }
+        return result(0);
+      });
+      await harness.manager.prepare(
+        routeSpec({
+          createdOnPlatform: 'code-review',
+          git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
+          branch: 'refs/pull/12/head',
+        })
+      );
+      expect(deepenCalls).toHaveLength(2);
+      expect(deepenCalls[0]).toContain('--filter=blob:none');
+      expect(deepenCalls[1]).not.toContain('--filter=blob:none');
+      expect(harness.logs.some(line => line.includes('mode=blobless_fallback attempts=1'))).toBe(
         true
       );
       expect(lastFrame(harness.frames)?.type).toBe('session.ready');
@@ -2353,7 +2386,8 @@ describe('createPreparationManager', () => {
       harness.setClone(result(128, 'fatal: server does not support filter'));
       await harness.manager.prepare(
         routeSpec({
-          createdOnPlatform: 'code-review',
+          createdOnPlatform: 'webhook',
+          branch: 'release/v2',
           git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
         })
       );
@@ -2373,7 +2407,8 @@ describe('createPreparationManager', () => {
       });
       await harness.manager.prepare(
         routeSpec({
-          createdOnPlatform: 'code-review',
+          createdOnPlatform: 'webhook',
+          branch: 'release/v2',
           git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
         })
       );
@@ -2396,19 +2431,18 @@ describe('createPreparationManager', () => {
         clones++;
         signal = options?.signal;
         if (clones === 1) return result(128, 'fatal: server does not support filter');
-        return new Promise<ExecResult>(resolve => {
-          options?.signal?.addEventListener(
-            'abort',
-            () => resolve(result(128, 'filter rejected')),
-            {
-              once: true,
-            }
-          );
-        });
+        const deferred = Promise.withResolvers<ExecResult>();
+        options?.signal?.addEventListener(
+          'abort',
+          () => deferred.resolve(result(128, 'filter rejected')),
+          { once: true }
+        );
+        return deferred.promise;
       });
       await harness.manager.prepare(
         routeSpec({
-          createdOnPlatform: 'code-review',
+          createdOnPlatform: 'webhook',
+          branch: 'release/v2',
           git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
         })
       );

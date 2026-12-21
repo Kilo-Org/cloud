@@ -63,7 +63,7 @@ export function mintSandboxTransferGrant(
     },
     secret,
     {
-      algorithm: 'HS256',
+      algorithm: 'HS384',
       audience: SANDBOX_TRANSFER_GRANT_AUDIENCE,
       expiresIn: SANDBOX_TRANSFER_GRANT_SECONDS,
     }
@@ -111,7 +111,7 @@ export function mintControlLogUploadGrant(identity: ControlLogIdentity, secret: 
     { type: 'control_log_upload', identity: controlLogIdentitySchema.parse(identity) },
     secret,
     {
-      algorithm: 'HS256',
+      algorithm: 'HS384',
       audience: CONTROL_LOG_GRANT_AUDIENCE,
       expiresIn: CONTROL_LOG_GRANT_SECONDS,
     }

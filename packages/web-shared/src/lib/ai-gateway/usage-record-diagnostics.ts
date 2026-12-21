@@ -7,6 +7,7 @@ import { getVercelExecutionRegion } from '@kilocode/worker-utils/vercel-executio
 import { CLASSIFICATION_SOURCE_CODES, ROUTING_OUTCOME_CODES } from '@kilocode/usage-contracts';
 import type { RoutingUsageMetadata } from '@kilocode/usage-contracts';
 import type { CoreUsage, UsageMetaData, UsageRecordWriteOutcome } from './processUsage.types';
+import { autoModelTier } from './auto-model';
 import { routingLookupFields } from './routing-usage-lookups';
 
 export type UsageRecordObservationContext = {
@@ -49,12 +50,7 @@ const rankingFields = [
 function routingFieldCoverage(model: CoreUsage['model'], metadata: RoutingCoverageMetadata) {
   const { auto_model, routing_outcome, classification_source, model_switched, switch_reason } =
     metadata;
-  const tier =
-    auto_model === 'kilo-auto/frontier'
-      ? 'frontier'
-      : auto_model === 'kilo-auto/efficient' || auto_model === 'kilo-auto/balanced'
-        ? 'efficient'
-        : null;
+  const tier = autoModelTier(auto_model);
   if (
     tier === null ||
     model === 'auto-routing/classifier' ||

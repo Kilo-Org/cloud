@@ -702,85 +702,86 @@ async function reconcileWorkosSignIn(
     return reserved ? { outcome: 'refused', reason: 'email_reserved' } : retry;
 
   try {
-    const settled = await withWebAuthorityWriter(async tx => {
-      // Canonical order for a membership write: the membership mutation, the group-policy advisory
-      // lock and the organization row the first settings row takes a key share on, the SSO domain
-      // authority, then the account row.
-      await lockOrganizationMembershipMutation(tx, input.appOrganizationId, accountId);
-      const memberBefore = await tx.query.organization_memberships.findFirst({
-        where: and(
-          eq(organization_memberships.organization_id, input.appOrganizationId),
-          eq(organization_memberships.kilo_user_id, accountId)
-        ),
-        columns: { organization_id: true },
-      });
-      if (!memberBefore) {
-        await lockOrganizationGroupPolicy(tx, input.appOrganizationId);
-        await tx
-          .select({ id: organizations.id })
-          .from(organizations)
-          .where(eq(organizations.id, input.appOrganizationId))
-          .for('key share');
-      }
-      await lockSsoDomainAuthorities(tx, [input.domain]);
-      const [locked] = await tx.select().from(users).where(eq(users.id, accountId)).for('update');
-      if (!locked) return { outcome: 'refused', reason: 'account_missing' } as const;
+    const settled = await withWebAuthorityWriter(
+      async tx => {
+        // Canonical order for a membership write: the membership mutation, the group-policy advisory
+        // lock and the organization row the first settings row takes a key share on, the SSO domain
+        // authority, then the account row.
+        await lockOrganizationMembershipMutation(tx, input.appOrganizationId, accountId);
+        const memberBefore = await tx.query.organization_memberships.findFirst({
+          where: and(
+            eq(organization_memberships.organization_id, input.appOrganizationId),
+            eq(organization_memberships.kilo_user_id, accountId)
+          ),
+          columns: { organization_id: true },
+        });
+        if (!memberBefore) {
+          await lockOrganizationGroupPolicy(tx, input.appOrganizationId);
+          await tx
+            .select({ id: organizations.id })
+            .from(organizations)
+            .where(eq(organizations.id, input.appOrganizationId))
+            .for('key share');
+        }
+        await lockSsoDomainAuthorities(tx, [input.domain]);
+        const [locked] = await tx.select().from(users).where(eq(users.id, accountId)).for('update');
+        if (!locked) return { outcome: 'refused', reason: 'account_missing' } as const;
 
-      const authority = await resolveSsoAuthorityForDomain(input.domain, tx);
-      if (
-        authority.status !== 'required' ||
-        authority.sourceOrganizationId !== input.appOrganizationId
-      )
-        return { outcome: 'refused', reason: 'sso_policy_changed' } as const;
+        const authority = await resolveSsoAuthorityForDomain(input.domain, tx);
+        if (
+          authority.status !== 'required' ||
+          authority.sourceOrganizationId !== input.appOrganizationId
+        )
+          return { outcome: 'refused', reason: 'sso_policy_changed' } as const;
 
-      const methodOwner = await tx.query.user_auth_provider.findFirst({
-        where: exactProviderKey('workos', input.subject),
-        columns: { kilo_user_id: true },
-      });
-      // A concurrent callback can link the exact subject after the pre-lock lookup, so the locked
-      // state decides: an already-linked account only refreshes its proof.
-      const alreadyLinked = methodOwner?.kilo_user_id === locked.id;
-      if (exactId !== undefined && !alreadyLinked)
-        return { outcome: 'refused', reason: 'workos_subject_moved' } as const;
-      if (exactId === undefined) {
-        // The mailbox still names this account, and nothing else.
-        if (getDeliveredEmailAddress(locked.google_user_email) !== deliveredEmail)
-          return { outcome: 'refused', reason: 'mailbox_changed' } as const;
-        const ambiguous = await tx
-          .select({ id: users.id })
-          .from(users)
-          .where(and(primaryMailboxIndex(deliveredEmail), ne(users.id, locked.id)))
-          .limit(1);
-        if (ambiguous.length !== 0)
-          return { outcome: 'refused', reason: 'account_ambiguous' } as const;
-        if (methodOwner && !alreadyLinked)
-          return { outcome: 'refused', reason: 'workos_subject_taken' } as const;
-      }
+        const methodOwner = await tx.query.user_auth_provider.findFirst({
+          where: exactProviderKey('workos', input.subject),
+          columns: { kilo_user_id: true },
+        });
+        // A concurrent callback can link the exact subject after the pre-lock lookup, so the locked
+        // state decides: an already-linked account only refreshes its proof.
+        const alreadyLinked = methodOwner?.kilo_user_id === locked.id;
+        if (exactId !== undefined && !alreadyLinked)
+          return { outcome: 'refused', reason: 'workos_subject_moved' } as const;
+        if (exactId === undefined) {
+          // The mailbox still names this account, and nothing else.
+          if (getDeliveredEmailAddress(locked.google_user_email) !== deliveredEmail)
+            return { outcome: 'refused', reason: 'mailbox_changed' } as const;
+          const ambiguous = await tx
+            .select({ id: users.id })
+            .from(users)
+            .where(and(primaryMailboxIndex(deliveredEmail), ne(users.id, locked.id)))
+            .limit(1);
+          if (ambiguous.length !== 0)
+            return { outcome: 'refused', reason: 'account_ambiguous' } as const;
+          if (methodOwner && !alreadyLinked)
+            return { outcome: 'refused', reason: 'workos_subject_taken' } as const;
+        }
 
-      const identityRefusal = workosIdentityRefusal(locked, input);
-      if (identityRefusal) return { outcome: 'refused', reason: identityRefusal } as const;
-      const fence = await deletionFenceVerdict({
-        email: locked.google_user_email,
-        userId: locked.id,
-        executor: tx,
-        precomputed: precomputedHmac,
-      });
-      // A fence that cannot be evaluated is retried, never reported as a deletion.
-      if (fence === 'unavailable') return retry;
-      if (fence === 'active')
-        return { outcome: 'refused', reason: 'account_deletion_requested' } as const;
+        const identityRefusal = workosIdentityRefusal(locked, input);
+        if (identityRefusal) return { outcome: 'refused', reason: identityRefusal } as const;
+        const fence = await deletionFenceVerdict({
+          email: locked.google_user_email,
+          userId: locked.id,
+          executor: tx,
+          precomputed: precomputedHmac,
+        });
+        // A fence that cannot be evaluated is retried, never reported as a deletion.
+        if (fence === 'unavailable') return retry;
+        if (fence === 'active')
+          return { outcome: 'refused', reason: 'account_deletion_requested' } as const;
 
-      // Single SQL statement checks authority version, pending intents/outbox, mailbox correction,
-      // active import handoff, and org removal under the row lock (replaces 6 serial DB queries).
-      const authorityOn = webAuthorityEnabled();
-      const { rows: fenceRows } = await tx.execute<{
-        auth_deleted: boolean | null;
-        auth_mailbox_unconfirmed: boolean | null;
-        pending_authority: boolean;
-        has_correction: boolean;
-        has_handoff: boolean;
-        has_removal: boolean;
-      }>(sql`
+        // Single SQL statement checks authority version, pending intents/outbox, mailbox correction,
+        // active import handoff, and org removal under the row lock (replaces 6 serial DB queries).
+        const authorityOn = webAuthorityEnabled();
+        const { rows: fenceRows } = await tx.execute<{
+          auth_deleted: boolean | null;
+          auth_mailbox_unconfirmed: boolean | null;
+          pending_authority: boolean;
+          has_correction: boolean;
+          has_handoff: boolean;
+          has_removal: boolean;
+        }>(sql`
         SELECT
           ${
             authorityOn
@@ -821,105 +822,107 @@ async function reconcileWorkosSignIn(
               AND ${organization_membership_removals.kilo_user_id} = ${locked.id}
           ) AS has_removal
       `);
-      const lockFence = fenceRows[0];
-      if (lockFence?.auth_deleted)
-        return { outcome: 'refused', reason: 'account_deleted' } as const;
-      if (lockFence?.auth_mailbox_unconfirmed)
-        return { outcome: 'refused', reason: 'mailbox_unconfirmed' } as const;
-      if (lockFence?.pending_authority) return retry;
-      if (lockFence?.has_correction)
-        return { outcome: 'refused', reason: 'mailbox_proof_correction' } as const;
-      if (lockFence?.has_handoff) return retry;
-      // An active membership supersedes any leftover removal tombstone. A removed non-member is
-      // refused unless an explicitly authorized, newer WorkOS restoration invitation is waiting;
-      // that invitation restores membership only upon acceptance, never during sign-in.
-      const restoring = !memberBefore && lockFence?.has_removal === true;
-      if (
-        restoring &&
-        !(await hasPendingWorkosRestorationInvite(
-          input.appOrganizationId,
-          {
-            id: locked.id,
-            email: locked.google_user_email,
-            normalizedEmail: locked.normalized_email,
-          },
-          tx
-        ))
-      )
-        return { outcome: 'refused', reason: 'organization_removed' } as const;
-
-      // Every write below commits together or not at all. An already-linked account refreshes its
-      // proof instead of replacing its methods again, which would end the other callback's session.
-      const linked = alreadyLinked
-        ? undefined
-        : await settleWorkosMethod(
-            tx,
-            locked,
+        const lockFence = fenceRows[0];
+        if (lockFence?.auth_deleted)
+          return { outcome: 'refused', reason: 'account_deleted' } as const;
+        if (lockFence?.auth_mailbox_unconfirmed)
+          return { outcome: 'refused', reason: 'mailbox_unconfirmed' } as const;
+        if (lockFence?.pending_authority) return retry;
+        if (lockFence?.has_correction)
+          return { outcome: 'refused', reason: 'mailbox_proof_correction' } as const;
+        if (lockFence?.has_handoff) return retry;
+        // An active membership supersedes any leftover removal tombstone. A removed non-member is
+        // refused unless an explicitly authorized, newer WorkOS restoration invitation is waiting;
+        // that invitation restores membership only upon acceptance, never during sign-in.
+        const restoring = !memberBefore && lockFence?.has_removal === true;
+        if (
+          restoring &&
+          !(await hasPendingWorkosRestorationInvite(
+            input.appOrganizationId,
             {
-              provider: 'workos',
-              provider_account_id: input.subject,
-              google_user_email: locked.google_user_email,
-              google_user_name: input.name ?? '',
-              google_user_image_url: input.imageUrl ?? '',
-              hosted_domain: input.domain,
-              display_name: null,
+              id: locked.id,
+              email: locked.google_user_email,
+              normalizedEmail: locked.normalized_email,
             },
-            { proof, workosConnectionId: proof.workosConnectionId ?? null }
+            tx
+          ))
+        )
+          return { outcome: 'refused', reason: 'organization_removed' } as const;
+
+        // Every write below commits together or not at all. An already-linked account refreshes its
+        // proof instead of replacing its methods again, which would end the other callback's session.
+        const linked = alreadyLinked
+          ? undefined
+          : await settleWorkosMethod(
+              tx,
+              locked,
+              {
+                provider: 'workos',
+                provider_account_id: input.subject,
+                google_user_email: locked.google_user_email,
+                google_user_name: input.name ?? '',
+                google_user_image_url: input.imageUrl ?? '',
+                hosted_domain: input.domain,
+                display_name: null,
+              },
+              { proof, workosConnectionId: proof.workosConnectionId ?? null }
+            );
+        if (alreadyLinked) {
+          await persistUtsSignInProof(
+            tx,
+            locked.id,
+            { provider: 'workos', provider_account_id: input.subject },
+            proof
           );
-      if (alreadyLinked) {
-        await persistUtsSignInProof(
-          tx,
-          locked.id,
-          { provider: 'workos', provider_account_id: input.subject },
-          proof
-        );
-        const backfilledName = syncSsoDisplayName(
-          locked.google_user_name,
-          input.name,
-          [locked.google_user_email, input.email],
-          { userEdited: locked.display_name_edited_at !== null }
-        );
-        const validatedImageUrl = validHttpsImageUrl(input.imageUrl);
-        const imageUrlChanged =
-          locked.avatar_edited_at === null &&
-          validatedImageUrl !== null &&
-          locked.google_user_image_url !== validatedImageUrl;
-        if (backfilledName !== null) {
-          await tx
-            .update(users)
-            .set({ google_user_name: backfilledName })
-            .where(eq(users.id, locked.id));
+          const backfilledName = syncSsoDisplayName(
+            locked.google_user_name,
+            input.name,
+            [locked.google_user_email, input.email],
+            { userEdited: locked.display_name_edited_at !== null }
+          );
+          const validatedImageUrl = validHttpsImageUrl(input.imageUrl);
+          const imageUrlChanged =
+            locked.avatar_edited_at === null &&
+            validatedImageUrl !== null &&
+            locked.google_user_image_url !== validatedImageUrl;
+          if (backfilledName !== null) {
+            await tx
+              .update(users)
+              .set({ google_user_name: backfilledName })
+              .where(eq(users.id, locked.id));
+          }
+          if (imageUrlChanged) {
+            await tx
+              .update(users)
+              .set({ google_user_image_url: validatedImageUrl })
+              .where(and(eq(users.id, locked.id), isNull(users.avatar_edited_at)));
+          }
         }
-        if (imageUrlChanged) {
-          await tx
-            .update(users)
-            .set({ google_user_image_url: validatedImageUrl })
-            .where(and(eq(users.id, locked.id), isNull(users.avatar_edited_at)));
-        }
-      }
-      if (!restoring) {
-        await addSsoUserToOrganization(input.appOrganizationId, locked.id, {
-          isNewUser: false,
-          tx,
-        });
-        if (!memberBefore) {
-          const membership = await tx.query.organization_memberships.findFirst({
-            where: and(
-              eq(organization_memberships.organization_id, input.appOrganizationId),
-              eq(organization_memberships.kilo_user_id, locked.id)
-            ),
-            columns: { organization_id: true },
+        if (!restoring) {
+          await addSsoUserToOrganization(input.appOrganizationId, locked.id, {
+            isNewUser: false,
+            tx,
           });
-          if (!membership) throw new WorkosMembershipMissingError();
+          if (!memberBefore) {
+            const membership = await tx.query.organization_memberships.findFirst({
+              where: and(
+                eq(organization_memberships.organization_id, input.appOrganizationId),
+                eq(organization_memberships.kilo_user_id, locked.id)
+              ),
+              columns: { organization_id: true },
+            });
+            if (!membership) throw new WorkosMembershipMissingError();
+          }
         }
-      }
-      return {
-        outcome: 'settled',
-        id: locked.id,
-        linked,
-        admission: restoring ? 'pending_workos_invite' : 'member',
-      } as const;
-    });
+        return {
+          outcome: 'settled',
+          id: locked.id,
+          linked,
+          admission: restoring ? 'pending_workos_invite' : 'member',
+        } as const;
+      },
+      { awaitDelivery: true }
+    );
     if (settled.outcome === 'refused') return settled;
     if (settled.outcome === 'retry') return retry;
     if (settled.linked) {

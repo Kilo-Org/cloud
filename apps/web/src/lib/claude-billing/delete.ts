@@ -18,6 +18,10 @@ import {
   type ClaudeBillingOwner,
   type UnreferencedClaudeBillingPayer,
 } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
+import {
+  ANTHROPIC_OAUTH_BETA,
+  ANTHROPIC_VERSION,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/anthropic/request-headers';
 import { CLAUDE_API_BASE_URL } from '@kilocode/web-shared/lib/auth/claude/config';
 import { classifyHttpStatus } from '@/lib/user/deletion-queue/deletion-http';
 
@@ -42,8 +46,8 @@ async function deleteClaudeUserProfileRemote(
       method: 'DELETE',
       headers: {
         Authorization: `Bearer ${await getClaudeOperatorToken()}`,
-        'anthropic-beta': 'oauth-2025-04-20',
-        'anthropic-version': '2023-06-01',
+        'anthropic-beta': ANTHROPIC_OAUTH_BETA,
+        'anthropic-version': ANTHROPIC_VERSION,
       },
       redirect: 'manual',
       signal: AbortSignal.timeout(timeoutMs),

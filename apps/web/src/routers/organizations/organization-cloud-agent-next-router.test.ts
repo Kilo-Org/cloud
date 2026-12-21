@@ -602,6 +602,10 @@ let createMountedCaller: (ctx: {
         cloudAgentSessionId: string;
         relativePath: string;
       }) => Promise<unknown>;
+      getSession: (input: {
+        organizationId: string;
+        cloudAgentSessionId: string;
+      }) => Promise<unknown>;
     };
   };
 };
@@ -1062,6 +1066,174 @@ describe('organizationCloudAgentNextRouter board and activity session read failu
 
       expect(thrown).toBeInstanceOf(SessionReadUnavailableError);
       expect(thrown).toMatchObject({ code: 'SERVICE_UNAVAILABLE', message: unavailableMessage });
+    } finally {
+      log.mockRestore();
+    }
+  });
+});
+
+describe('organizationCloudAgentNextRouter ordinary Worker denial', () => {
+  const user = { id: 'oauth/org-denial-owner', is_admin: false } as User;
+  const cloudAgentSessionId = 'workspace_12345678-1234-4234-9234-123456789abc';
+  const SENTINEL = 'WORKER403_PRIVATE_SENTINEL_do_not_leak';
+
+  function workerError(code: string, httpStatus: number, retryable: boolean) {
+    const message = `Worker ${code} ${SENTINEL}`;
+    return new TRPCClientError(message, {
+      result: {
+        error: {
+          code: -32003,
+          message,
+          data: {
+            code,
+            httpStatus,
+            retryable,
+            clientError: { code, message, retryable },
+          },
+        },
+      },
+    });
+  }
+
+  function rejectOnce(procedure: string, error: Error) {
+    switch (procedure) {
+      case 'getWorktreeChanges':
+        mockGetWorktreeChanges.mockRejectedValueOnce(error);
+        return;
+      case 'listWorkspaceArtifacts':
+        mockListWorkspaceArtifacts.mockRejectedValueOnce(error);
+        return;
+      case 'getBackgroundActivity':
+        mockGetBackgroundActivity.mockRejectedValueOnce(error);
+        return;
+      case 'getSession':
+        mockGetSession.mockRejectedValueOnce(error);
+        return;
+      case 'getSessionMessagesPage':
+        mockGetSessionMessagesPage.mockRejectedValueOnce(error);
+        return;
+      case 'getAgentBoard':
+        mockGetAgentBoard.mockRejectedValueOnce(error);
+        return;
+      default:
+        throw new Error(`unknown procedure ${procedure}`);
+    }
+  }
+
+  function inputFor(procedure: string): Record<string, string> {
+    return procedure === 'getSessionMessagesPage'
+      ? { organizationId: ORGANIZATION_ID, sessionId: cloudAgentSessionId }
+      : { organizationId: ORGANIZATION_ID, cloudAgentSessionId };
+  }
+
+  async function fetchProcedure(procedure: string) {
+    const { organizationCloudAgentNextRouter } =
+      await import('./organization-cloud-agent-next-router');
+    const url = new URL(`http://localhost/api/trpc/${procedure}`);
+    url.searchParams.set('input', JSON.stringify(inputFor(procedure)));
+    return fetchRequestHandler({
+      endpoint: '/api/trpc',
+      req: new Request(url),
+      router: organizationCloudAgentNextRouter,
+      createContext: async () => ({ user }),
+    });
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockEnsureOrganizationAccess.mockReset().mockResolvedValue('member');
+    mockVerifyOrgOwnsSessionV2ByCloudAgentId
+      .mockReset()
+      .mockResolvedValue({ kiloSessionId: 'ses_12345678901234567890123456' });
+    mockGetWorktreeChanges.mockReset();
+    mockListWorkspaceArtifacts.mockReset();
+    mockGetBackgroundActivity.mockReset();
+    mockGetSession.mockReset();
+    mockGetSessionMessagesPage.mockReset();
+    mockGetAgentBoard.mockReset();
+  });
+
+  it.each([
+    'getWorktreeChanges',
+    'listWorkspaceArtifacts',
+    'getBackgroundActivity',
+    'getSession',
+    'getSessionMessagesPage',
+    'getAgentBoard',
+  ] as const)('preserves ordinary organization Worker denial as 403 on %s', async procedure => {
+    rejectOnce(procedure, workerError('FORBIDDEN', 403, false));
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      const response = await fetchProcedure(procedure);
+      const text = await response.text();
+      const body = JSON.parse(text) as { error: { message: string; data: { code: string } } };
+      const counted = log.mock.calls
+        .map(([line]) => String(line))
+        .filter(line => line.includes('session_read_unavailable'));
+
+      expect(response.status).toBe(403);
+      expect(body.error.data.code).toBe('FORBIDDEN');
+      expect(body.error.message).toBe('Session access denied');
+      expect(text).not.toContain(SENTINEL);
+      expect(counted).toHaveLength(0);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('keeps a delegated Worker denial an internal error', async () => {
+    const scopedAuthority: CloudAgentAuthority = {
+      version: 1,
+      ownerId: user.id,
+      parentSessionId: 'workspace_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      organizationId: ORGANIZATION_ID,
+      authorizationId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+    };
+    mockGetSession.mockRejectedValueOnce(workerError('FORBIDDEN', 403, false));
+
+    await expect(
+      createMountedCaller({
+        user,
+        cloudAgentAuthority: scopedAuthority,
+      }).organizations.cloudAgentNext.getSession({
+        organizationId: ORGANIZATION_ID,
+        cloudAgentSessionId,
+      })
+    ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+    expect(mockGetSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps an unknown Worker 500 an internal error', async () => {
+    mockGetSession.mockRejectedValueOnce(workerError('INTERNAL_SERVER_ERROR', 500, false));
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      const response = await fetchProcedure('getSession');
+      const body = (await response.json()) as { error: { data: { code: string } } };
+
+      expect(response.status).toBe(500);
+      expect(body.error.data.code).toBe('INTERNAL_SERVER_ERROR');
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('keeps a Worker unavailable answer retryable', async () => {
+    mockGetSession.mockRejectedValueOnce(workerError('SERVICE_UNAVAILABLE', 503, true));
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      const response = await fetchProcedure('getSession');
+      const body = (await response.json()) as {
+        error: { message: string; data: { code: string } };
+      };
+      const counted = log.mock.calls
+        .map(([line]) => String(line))
+        .filter(line => line.includes('session_read_unavailable'));
+
+      expect(response.status).toBe(503);
+      expect(body.error.data.code).toBe('SERVICE_UNAVAILABLE');
+      expect(body.error.message).toBe('Session state is temporarily unavailable. Try again.');
+      expect(counted).toHaveLength(1);
     } finally {
       log.mockRestore();
     }

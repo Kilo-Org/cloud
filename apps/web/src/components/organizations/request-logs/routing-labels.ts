@@ -102,7 +102,8 @@ const PAYER_LABELS: Record<
 const PROMOTIONAL_MODEL_PROVIDER = "the promotional model's provider";
 
 const SENT_TO_LABELS: Record<
-  Exclude<ProviderType, 'direct-byok' | 'partner'> | 'inception',
+  // Stored routing decisions can still name a removed route: Inception, and Mistral (autocomplete).
+  Exclude<ProviderType, 'direct-byok' | 'partner'> | 'inception' | 'mistral',
   string
 > = {
   openrouter: 'OpenRouter',

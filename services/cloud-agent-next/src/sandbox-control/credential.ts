@@ -29,7 +29,7 @@ export function mintSandboxLaunchCredential(
       aud: LAUNCH_AUDIENCE,
     }),
     secret,
-    { algorithm: 'HS256', noTimestamp: true }
+    { algorithm: 'HS384', noTimestamp: true }
   );
 }
 

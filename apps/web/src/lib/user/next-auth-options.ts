@@ -8,6 +8,7 @@ import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import type { CreateOrUpdateUserArgs, CreateOrUpdateUserTrackingContext } from '@/lib/user';
 import { createOrUpdateUser, findExistingUserByAuthProvider } from '@/lib/user';
 import { preferredProfileDisplayName } from '@/lib/user/profile-image-url';
+import { TURNSTILE_VERIFICATION_COOKIE_NAME } from '@/lib/auth/turnstile-verification';
 import {
   verifyTurnstileJwtValue,
   type TurnstileJwtPayload,
@@ -1711,7 +1712,7 @@ const baseAuthOptions = {
           let captchaGuid: string | null = null;
           if (!isFakeLogin && !isEmailAuth && account.provider !== 'workos') {
             const captcha = await verifyTurnstileJwtValue(
-              (await cookies()).get('turnstile_jwt')?.value,
+              (await cookies()).get(TURNSTILE_VERIFICATION_COOKIE_NAME)?.value,
               attempt.request.headers
             );
             if (!captcha.ok) return redirectUrlForCode(turnstileFailureCode[captcha.reason]);
@@ -1957,8 +1958,8 @@ const baseAuthOptions = {
         let verifiedToken: TurnstileJwtPayload | null = null;
         if (!isFakeLogin && !isEmailAuth && !isAccountLinking) {
           const userCookies = await cookies();
-          const turnstileJwtCookie = userCookies.get('turnstile_jwt');
-          userCookies.delete('turnstile_jwt');
+          const turnstileJwtCookie = userCookies.get(TURNSTILE_VERIFICATION_COOKIE_NAME);
+          userCookies.delete(TURNSTILE_VERIFICATION_COOKIE_NAME);
 
           const verification = await verifyTurnstileJwtValue(
             turnstileJwtCookie?.value,

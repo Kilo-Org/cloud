@@ -197,9 +197,15 @@ describe('createRepositoryPreparation real-git single-branch refspec restoration
       await run(bare, ['init', '--bare', '--initial-branch=main']);
       await run(bare, ['config', 'uploadpack.allowFilter', 'true']);
       await run(seed, ['init', '--initial-branch=main']);
-      await fs.writeFile(path.join(seed, 'README.md'), 'main\n');
+      await fs.writeFile(path.join(seed, 'README.md'), 'main-1\n');
       await run(seed, ['add', '.']);
-      await run(seed, ['commit', '-m', 'init main']);
+      await run(seed, ['commit', '-m', 'commit 1']);
+      await fs.writeFile(path.join(seed, 'README.md'), 'main-2\n');
+      await run(seed, ['add', '.']);
+      await run(seed, ['commit', '-m', 'commit 2']);
+      await fs.writeFile(path.join(seed, 'README.md'), 'main-3\n');
+      await run(seed, ['add', '.']);
+      await run(seed, ['commit', '-m', 'commit 3']);
       await run(seed, ['tag', 'v1.0.0']);
       await run(seed, ['remote', 'add', 'origin', pathToFileURL(bare).href]);
       await run(seed, ['push', 'origin', 'main', 'v1.0.0']);
@@ -242,7 +248,11 @@ describe('createRepositoryPreparation real-git single-branch refspec restoration
       });
 
       expect(cloned.singleBranch).toBe(true);
-      // Unrelated branch and tag were NOT downloaded during clone.
+      // Two-step bitmap clone + bounded blobless deepen fetches recent commits with promisor set.
+      expect(await run(target, ['rev-parse', '--is-shallow-repository'])).toBe('false');
+      expect(await run(target, ['rev-list', '--count', 'HEAD'])).toBe('3');
+      expect(await run(target, ['config', '--get', 'remote.origin.promisor'])).toBe('true');
+      // Unrelated branch and tag were NOT downloaded during clone or single-branch deepen.
       expect(
         (
           await git(['show-ref', '--verify', '--quiet', 'refs/remotes/origin/kwf/unrelated'], {

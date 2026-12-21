@@ -177,7 +177,10 @@ const transcriptionsEndpoint: UsageEndpoint<ParsedTranscriptionRequest> = {
   },
 
   accountAndRespond: upstream =>
-    accountAndRewriteUsageResponse(upstream, countAndStoreTranscriptionUsage),
+    accountAndRewriteUsageResponse(upstream, {
+      mode: 'clone',
+      countAndStoreUsage: countAndStoreTranscriptionUsage,
+    }),
 };
 
 export async function handleAudioTranscriptionsRequest(

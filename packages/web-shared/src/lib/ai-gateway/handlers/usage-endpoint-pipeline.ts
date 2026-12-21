@@ -16,9 +16,11 @@ import { validateFeatureHeader, FEATURE_HEADER } from '@kilocode/web-shared/lib/
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
 import type { AnonymousUserContext } from '@kilocode/web-shared/lib/anonymous';
 import type {
+  JustTheCostsUsageStats,
   MicrodollarUsageContext,
   MicrodollarUsageStats,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
+import type { ReadResponseBody } from '@kilocode/web-shared/lib/ai-gateway/processUsage.shared';
 import type { BYOKResult, Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import type { ByokKeysUnreadable } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import { resolveByokKiloCreditsFallback } from '@kilocode/web-shared/lib/ai-gateway/byok/kilo-credits-fallback';
@@ -79,6 +81,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/o11y/api-metrics.server';
 import {
   responseUsageContext,
+  rewriteBilledResponse_UsageEndpoint,
   rewriteModelResponse_UsageEndpoint,
 } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.usageEndpoints';
 import { archivedResponseIds } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.shared';
@@ -499,49 +502,101 @@ export async function handleUsageEndpointRequest<Body>(
   });
 }
 
+type UsageAccountingStats = {
+  statsPromise: Promise<Pick<MicrodollarUsageStats, 'inference_provider' | 'messageId'> | null>;
+};
+
+type UsageEndpointAccounting =
+  | {
+      /** Accounts a clone so the original response remains readable. */
+      mode: 'clone';
+      countAndStoreUsage: (
+        response: Response,
+        usageContext: MicrodollarUsageContext,
+        requestSpan: Span,
+        provider: Provider
+      ) => UsageAccountingStats;
+    }
+  | {
+      /** Accounts the response body in place, for responses whose body is also the rewritten one. */
+      mode: 'single-read';
+      countAndStoreUsage: (
+        response: Response,
+        usageContext: MicrodollarUsageContext,
+        requestSpan: Span,
+        provider: Provider
+      ) => UsageAccountingStats & {
+        bodyPromise: Promise<ReadResponseBody | null>;
+        pricedStatsPromise: Promise<Pick<JustTheCostsUsageStats, 'cost_mUsd'> | null>;
+      };
+    };
+
 /**
- * Starts usage accounting on a clone of the response, then answers with a readable upstream
- * error or the rewritten response.
+ * Starts usage accounting on the response, then answers with a readable upstream error or the
+ * rewritten response. Clone mode keeps the original body available for the ordinary rewrite;
+ * single-read mode hands the accounting body to the billed response rewrite.
  */
 export async function accountAndRewriteUsageResponse(
   upstream: UsageEndpointUpstreamResponse,
-  countAndStoreUsage: (
-    response: Response,
-    usageContext: MicrodollarUsageContext,
-    requestSpan: Span,
-    provider: Provider
-  ) => {
-    statsPromise: Promise<Pick<MicrodollarUsageStats, 'inference_provider' | 'messageId'> | null>;
-  }
+  accounting: UsageEndpointAccounting
 ): Promise<NextResponseType<unknown>> {
   const { response, usageContext, provider, userByok } = upstream;
-  // Reading the body is side-effectful, so accounting reads a clone.
-  const accounting = countAndStoreUsage(
-    response.clone(),
-    usageContext,
-    upstream.requestSpan,
-    provider
-  );
+  // Reading the body is side-effectful, so clone mode accounting reads a clone, and a
+  // single-read error response is cloned before accounting so makeErrorReadable can read it.
+  const errorResponse =
+    accounting.mode === 'single-read'
+      ? response.status >= 400
+        ? response.clone()
+        : null
+      : response;
+  const accounted =
+    accounting.mode === 'clone'
+      ? {
+          mode: 'clone' as const,
+          statsPromise: accounting.countAndStoreUsage(
+            response.clone(),
+            usageContext,
+            upstream.requestSpan,
+            provider
+          ).statsPromise,
+        }
+      : {
+          mode: 'single-read' as const,
+          ...accounting.countAndStoreUsage(response, usageContext, upstream.requestSpan, provider),
+        };
   const responseIds = archivedResponseIds(
     upstream.usageId,
     upstream.vercelRequestId,
-    accounting.statsPromise.then(stats => stats?.messageId)
+    accounted.statsPromise.then(stats => stats?.messageId)
   );
   emitApiMetricsForResponse(
     upstream.metricsParams,
-    accounting.statsPromise,
+    accounted.statsPromise,
     upstream.requestStartedAt
   );
 
-  const readableError = await makeErrorReadable({
-    provider: provider.type,
-    requestedModel: upstream.requestedModelLowerCased,
-    request: null,
-    response,
-    userByokProviderIds: userByok?.map(byok => byok.providerId) ?? null,
-    responseIds,
-  });
-  if (readableError) return readableError;
+  if (errorResponse) {
+    const readableError = await makeErrorReadable({
+      provider: provider.type,
+      requestedModel: upstream.requestedModelLowerCased,
+      request: null,
+      response: errorResponse,
+      userByokProviderIds: userByok?.map(byok => byok.providerId) ?? null,
+      responseIds,
+    });
+    if (readableError) return readableError;
+  }
+
+  if (accounted.mode === 'single-read') {
+    return await rewriteBilledResponse_UsageEndpoint({
+      response,
+      body: accounted.bodyPromise,
+      billed: accounted.pricedStatsPromise,
+      usageContext: responseUsageContext(usageContext),
+      responseIds,
+      vercelRequestId: upstream.vercelRequestId,
+    });
+  }
 
   return await rewriteModelResponse_UsageEndpoint({
     response,

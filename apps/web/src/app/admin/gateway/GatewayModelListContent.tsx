@@ -125,7 +125,8 @@ export function GatewayModelListContent({
   }
 
   const hasStoredConfig = Boolean(data?.config);
-  const hasChanges = !sameOrder(models, savedModels);
+  const displayedModels = ordered ? models : models.toSorted();
+  const hasChanges = !sameOrder(displayedModels, ordered ? savedModels : savedModels.toSorted());
   const customInputId = `${list}-custom-model`;
 
   return (
@@ -135,13 +136,13 @@ export function GatewayModelListContent({
           <CardTitle>{title}</CardTitle>
           <CardDescription>{description}</CardDescription>
         </CardHeader>
-        <CardContent className="flex flex-col gap-4">
-          <Table>
+        <CardContent className="flex flex-col gap-3">
+          <Table className="max-sm:[&_:is(th,td)]:px-1 [&_td]:py-0.5 [&_th]:h-8 [&_tr]:h-8">
             <TableHeader>
               <TableRow>
-                {ordered && <TableHead className="w-12">#</TableHead>}
+                {ordered && <TableHead className="w-px sm:w-12">#</TableHead>}
                 <TableHead>Model</TableHead>
-                <TableHead className="w-32 text-right">Actions</TableHead>
+                <TableHead className="w-px text-right">Actions</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -155,7 +156,7 @@ export function GatewayModelListContent({
                   </TableCell>
                 </TableRow>
               )}
-              {models.map((model, index) => {
+              {displayedModels.map((model, index) => {
                 const name = catalogNames.get(model);
                 return (
                   <TableRow key={model}>
@@ -165,8 +166,8 @@ export function GatewayModelListContent({
                       </TableCell>
                     )}
                     <TableCell>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono text-sm">{model}</span>
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                        <span className="font-mono text-sm wrap-anywhere">{model}</span>
                         {name && <span className="text-muted-foreground text-sm">{name}</span>}
                         {!name && catalogQuery.isSuccess && (
                           <Badge variant="secondary">Not in catalog</Badge>
@@ -250,7 +251,7 @@ export function GatewayModelListContent({
             </pre>
           )}
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <Button
               onClick={handleSave}
               disabled={mutation.isPending || (!hasChanges && hasStoredConfig)}

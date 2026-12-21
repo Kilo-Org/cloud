@@ -225,6 +225,16 @@ it.each([
   ]);
 });
 
+it('allows process.env captured as an object property for identity comparison', () => {
+  expect(
+    unapprovedEnvironmentReads(
+      'fixture.ts',
+      'const dependencies = { env: process.env, secretRead: undefined };',
+      {}
+    )
+  ).toEqual([]);
+});
+
 const enrolled = new Set<string>(WEB_PRODUCTION_SECRET_NAMES);
 
 function unapprovedEnvironmentReads(file: string, text: string, exceptions: Record<string, true>) {

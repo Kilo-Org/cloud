@@ -145,11 +145,8 @@ function readEffort(
 function describeReasoningEffort(
   kind: GatewayRequest['kind']
 ): ReasoningEffortKindDescriptor | undefined {
-  return (
-    REASONING_EFFORT_DESCRIPTORS as Partial<
-      Record<GatewayRequest['kind'], ReasoningEffortKindDescriptor>
-    >
-  )[kind];
+  if (!Object.hasOwn(REASONING_EFFORT_DESCRIPTORS, kind)) return undefined;
+  return REASONING_EFFORT_DESCRIPTORS[kind];
 }
 
 /** The reasoning effort a request carries for its API kind, or null when it carries none. */

@@ -5,6 +5,7 @@ import type {
   GeminiThinkingLevel,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import { applyReasoningEffortMap, withReasoningEffortMap } from './reasoning-effort-map';
+import { getReasoningEffort } from '@kilocode/web-shared/lib/ai-gateway/providers/reasoning-effort';
 
 function generateContent(
   thinkingLevel: string
@@ -101,6 +102,19 @@ describe('applyReasoningEffortMap for generate_content', () => {
       reasoning: { effort: 'high' },
       reasoning_effort: 'low',
     });
+  });
+
+  test('ignores prototype-named API kinds', () => {
+    for (const kind of ['toString', 'constructor', '__proto__']) {
+      const request = {
+        kind,
+        body: { model: 'm', messages: [] },
+      } as unknown as GatewayRequest;
+
+      expect(getReasoningEffort(request)).toBeNull();
+      expect(() => applyReasoningEffortMap(request, { high: 'low' })).not.toThrow();
+      expect(withReasoningEffortMap(request, { high: 'low' })).toBe(request);
+    }
   });
 
   test('uses the @google/genai 3.9.0 thinking level types', () => {

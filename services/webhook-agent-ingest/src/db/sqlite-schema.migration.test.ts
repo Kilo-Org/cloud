@@ -1,9 +1,9 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { getTableConfig } from 'drizzle-orm/sqlite-core';
+import { SQLiteSyncDialect, getTableConfig } from 'drizzle-orm/sqlite-core';
 import { describe, expect, it } from 'vitest';
-import { requests } from './sqlite-schema';
+import { PROCESS_STATUSES, requests } from './sqlite-schema';
 
 type Row = Record<string, unknown>;
 
@@ -157,6 +157,20 @@ describe('trigger config migrations', () => {
 });
 
 describe('requests status and created_at covering index', () => {
+  it('derives the process_status enum and CHECK constraint from PROCESS_STATUSES', () => {
+    const tableConfig = getTableConfig(requests);
+    const statusColumn = tableConfig.columns.find(column => column.name === 'process_status');
+    expect(statusColumn?.enumValues).toEqual([...PROCESS_STATUSES]);
+
+    const statusCheck = tableConfig.checks.find(check => check.name === 'process_status_check');
+    expect(statusCheck).toBeDefined();
+    const checkSql = new SQLiteSyncDialect().sqlToQuery(statusCheck!.value).sql;
+    expect(checkSql).toBe(
+      `process_status in (${PROCESS_STATUSES.map(status => `'${status}'`).join(', ')})`
+    );
+    expect(checkSql).toBe("process_status in ('captured', 'inprogress', 'success', 'failed')");
+  });
+
   it('defines the covering composite index in the Drizzle schema', () => {
     const index = getTableConfig(requests).indexes.find(
       tableIndex => tableIndex.config.name === 'idx_requests_status_created_at_id'
@@ -194,7 +208,7 @@ describe('requests status and created_at covering index', () => {
           id, timestamp, method, path, headers, body, process_status, created_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
       );
-      const statuses = ['captured', 'inprogress', 'success', 'failed'] as const;
+      const statuses = PROCESS_STATUSES;
       for (let i = 0; i < 40; i++) {
         insertRequest.run(
           `request-${i}`,

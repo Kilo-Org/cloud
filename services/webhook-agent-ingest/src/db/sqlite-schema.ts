@@ -2,6 +2,15 @@ import type { WebhookBodySchema } from '@kilocode/worker-utils/webhook-body-vali
 import { sqliteTable, text, integer, index, check } from 'drizzle-orm/sqlite-core';
 import { sql } from 'drizzle-orm';
 
+/** Canonical ordered list of webhook request process statuses; schema, constraint, and type derive from it. */
+export const PROCESS_STATUSES = ['captured', 'inprogress', 'success', 'failed'] as const;
+
+export type ProcessStatus = (typeof PROCESS_STATUSES)[number];
+
+const PROCESS_STATUS_CHECK_SQL = sql.raw(
+  `process_status in (${PROCESS_STATUSES.map(status => `'${status}'`).join(', ')})`
+);
+
 export const requests = sqliteTable(
   'requests',
   {
@@ -20,7 +29,7 @@ export const requests = sqliteTable(
     started_at: text('started_at'),
     completed_at: text('completed_at'),
     process_status: text('process_status', {
-      enum: ['captured', 'inprogress', 'success', 'failed'],
+      enum: [...PROCESS_STATUSES],
     })
       .notNull()
       .default('captured'),
@@ -43,10 +52,7 @@ export const requests = sqliteTable(
       sql`${table.created_at} desc`,
       table.id
     ),
-    check(
-      'process_status_check',
-      sql`process_status in ('captured', 'inprogress', 'success', 'failed')`
-    ),
+    check('process_status_check', PROCESS_STATUS_CHECK_SQL),
   ]
 );
 

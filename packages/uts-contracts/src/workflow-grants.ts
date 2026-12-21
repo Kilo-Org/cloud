@@ -163,7 +163,7 @@ export const UTS_WORKFLOW_GRANT_MAX_SCOPES = 8;
 export const WorkflowGrantMigrateGitForgeRequestSchema = z.strictObject({
   user_id: z.string().min(1).max(255),
   scopes: z.array(UtsScopeSchema).min(1).max(UTS_WORKFLOW_GRANT_MAX_SCOPES),
-  org: z.uuid().nullable().optional(),
+  org: canonicalUuid.nullable().optional(),
   /** When the connection's owner last authorized it; the grant dies with a later revocation. */
   authorized_at: z.iso.datetime(),
   /**
@@ -180,14 +180,14 @@ export const WorkflowGrantMigrateGitForgeResponseSchema = z.strictObject({ grant
  */
 export const WorkflowGrantMigrateGitForgeRevokeRequestSchema = z.union([
   z.strictObject({
-    grant_id: z.uuid(),
+    grant_id: canonicalUuid,
     user_id: z.string().min(1).max(255),
   }),
   z.strictObject({
     idempotency_key: z.string().min(1).max(255),
     user_id: z.string().min(1).max(255),
     scopes: z.array(UtsScopeSchema).min(1).max(UTS_WORKFLOW_GRANT_MAX_SCOPES),
-    org: z.uuid().nullable().optional(),
+    org: canonicalUuid.nullable().optional(),
   }),
 ]);
 export const WorkflowGrantMigrateGitForgeRevokeResponseSchema = z.strictObject({
@@ -229,7 +229,7 @@ export async function deriveMigratedGitForgeGrantId(input: {
     MIGRATED_GIT_FORGE_GRANT_DOMAIN,
     input.environment,
     input.accountId,
-    input.org ?? '',
+    input.org?.toLowerCase() ?? '',
     [...input.scopes].sort().join(','),
     input.idempotencyKey,
   ]);

@@ -48,6 +48,7 @@ export const GLANCEABLE_STALE_MS = 1_800_000;
  * cap cannot drift between the surfaces.
  */
 export const GLANCEABLE_TITLE_LIMIT = 120;
+export const ACTIVE_AGENTS_LIVE_ACTIVITY_NAME = 'ActiveAgentsLiveActivity';
 
 export const GLANCEABLE_SNAPSHOT_STATUSES = [
   'waiting',

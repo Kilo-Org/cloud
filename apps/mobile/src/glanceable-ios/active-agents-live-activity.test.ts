@@ -7,8 +7,14 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { type LiveActivityEnvironment } from 'expo-widgets';
 
-import { activeAgentsLiveActivityLayout } from './active-agents-live-activity';
+import { activeAgentsLiveActivityLayout, LIVE_ACTIVITY_NAME } from './active-agents-live-activity';
 import { buildGlanceableLiveActivityContentState } from './view-props';
+
+describe('Live Activity registration', () => {
+  it('uses the shared Active Agents Live Activity name', () => {
+    expect(LIVE_ACTIVITY_NAME).toBe('ActiveAgentsLiveActivity');
+  });
+});
 
 function mockComponent(kind: string) {
   return Object.assign((props: Record<string, unknown>) => ({ kind, props }), { kind });

@@ -8,6 +8,7 @@
  */
 
 import {
+  ACTIVE_AGENTS_LIVE_ACTIVITY_NAME,
   glanceableStatusKind,
   isEligibleGlanceableWork,
   isStartableGlanceableWork,
@@ -61,9 +62,6 @@ export function aggregateCardWork(build: GlanceableBuild): {
   const eligible = followedLive ? startable : isEligibleGlanceableWork(snapshot);
   return { snapshot, eligible, startable };
 }
-
-/** Matches the first argument to `createLiveActivity` in the widget extension. */
-const ACTIVE_AGENTS_LIVE_ACTIVITY_NAME = 'ActiveAgentsLiveActivity';
 
 /**
  * The APNs Live Activity `content-state`. expo-widgets wraps the renderable

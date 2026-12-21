@@ -113,4 +113,24 @@ describe('@kilocode/notifications root entry', () => {
     expect(manifest.exports?.['./schemas']).toBe('./src/schemas.ts');
     expect(manifest.exports?.['./i18n']).toBe('./src/i18n-entry.ts');
   });
+
+  it('re-exports the shared notification-preference contract', async () => {
+    const root = await import('./index');
+
+    expect([...root.NOTIFICATION_PREFERENCE_CATEGORY_KEYS]).toEqual([
+      'chatMessages',
+      'agentAttention',
+      'agentUpdates',
+      'sessionStatus',
+      'kiloclawActivity',
+      'balanceAlerts',
+      'spendAlerts',
+      'securityFindings',
+    ]);
+    expect([...root.NOTIFICATION_PREVIEW_MODES]).toEqual(['generic', 'full']);
+    expect(root.DEFAULT_NOTIFICATION_PREVIEW_MODE).toBe('generic');
+    expect(root.notificationPreviewModeSchema.safeParse('generic').success).toBe(true);
+    expect(root.notificationPreviewModeSchema.safeParse('full').success).toBe(true);
+    expect(root.notificationPreviewModeSchema.safeParse('other').success).toBe(false);
+  });
 });

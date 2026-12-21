@@ -1,3 +1,4 @@
+import { NOTIFICATION_PREFERENCE_CATEGORY_KEYS } from '@kilocode/notifications';
 import { QueryClient } from '@tanstack/react-query';
 import { describe, expect, it } from 'vitest';
 
@@ -43,6 +44,14 @@ describe('NOTIFICATION_CATEGORY_KEYS', () => {
       'spendAlerts',
       'securityFindings',
     ]);
+  });
+
+  it('derives the rendered categories from the shared preference contract', () => {
+    expect([...NOTIFICATION_CATEGORY_KEYS]).toEqual(
+      NOTIFICATION_PREFERENCE_CATEGORY_KEYS.filter(
+        categoryKey => categoryKey !== 'chatMessages' && categoryKey !== 'kiloclawActivity'
+      )
+    );
   });
 });
 

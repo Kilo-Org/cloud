@@ -5,12 +5,19 @@ import {
   RECORDED_NOTIFICATION_PUSH_TYPES,
   notificationHistoryEntryForPushData,
 } from './notification-history';
+import { NOTIFICATION_PREFERENCE_CATEGORY_KEYS } from './notification-preferences';
 import { pushDataSchema, type PushData } from './push-data';
 
 /** Every kind the push schema can carry, read from the schema itself. */
 const ALL_PUSH_KINDS = pushDataSchema.options.map(option => option.shape.type.value);
 
 describe('notificationHistoryEntryForPushData', () => {
+  it('keeps every history category inside the shared preference categories', () => {
+    for (const category of NOTIFICATION_HISTORY_CATEGORIES) {
+      expect(NOTIFICATION_PREFERENCE_CATEGORY_KEYS).toContain(category);
+    }
+  });
+
   it('records the message kinds and leaves every OS-only surface and the account notice out', () => {
     const unrecorded = ALL_PUSH_KINDS.filter(
       kind => !(RECORDED_NOTIFICATION_PUSH_TYPES as readonly string[]).includes(kind)

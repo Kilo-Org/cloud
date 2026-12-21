@@ -1,3 +1,8 @@
+import {
+  NOTIFICATION_PREFERENCE_CATEGORY_KEYS,
+  type NotificationPreferenceCategoryKey,
+  type NotificationPreviewMode,
+} from '@kilocode/notifications';
 import { hashKey, type QueryClient } from '@tanstack/react-query';
 
 import { nextMutationGeneration } from '@/lib/hooks/mutation-generations';
@@ -14,29 +19,28 @@ import { nextMutationGeneration } from '@/lib/hooks/mutation-generations';
  */
 export const DEFAULT_NOTIFICATION_PREFERENCE = true as const;
 
-/** tRPC keys for the per-category toggles on the dedicated Notifications screen. */
-export const NOTIFICATION_CATEGORY_KEYS = [
-  'agentAttention',
-  'agentUpdates',
-  'sessionStatus',
-  'balanceAlerts',
-  'spendAlerts',
-  'securityFindings',
-] as const;
+/** Categories the shared API exposes without mobile copy, so mobile omits them. */
+const MOBILE_EXCLUDED_NOTIFICATION_CATEGORIES: ReadonlySet<NotificationPreferenceCategoryKey> =
+  new Set(['chatMessages', 'kiloclawActivity']);
 
-export type NotificationCategoryKey = (typeof NOTIFICATION_CATEGORY_KEYS)[number];
+/** tRPC keys for the per-category toggles on the dedicated Notifications screen. */
+export type NotificationCategoryKey = Exclude<
+  NotificationPreferenceCategoryKey,
+  'chatMessages' | 'kiloclawActivity'
+>;
+
+export const NOTIFICATION_CATEGORY_KEYS: readonly NotificationCategoryKey[] =
+  NOTIFICATION_PREFERENCE_CATEGORY_KEYS.filter(
+    (key): key is NotificationCategoryKey => !MOBILE_EXCLUDED_NOTIFICATION_CATEGORIES.has(key)
+  );
 
 /** Full shape of a single row in the tRPC cache for `getNotificationPreferences`. */
-export type NotificationPreferences = Readonly<{
-  agentAttention: boolean;
-  agentUpdates: boolean;
-  sessionStatus: boolean;
-  balanceAlerts: boolean;
-  spendAlerts: boolean;
-  securityFindings: boolean;
-  agentPushEnabled: boolean;
-  notificationPreviews?: 'generic' | 'full';
-}>;
+export type NotificationPreferences = Readonly<
+  Record<NotificationCategoryKey, boolean> & {
+    agentPushEnabled: boolean;
+    notificationPreviews?: NotificationPreviewMode;
+  }
+>;
 
 type NotificationPreferencesSnapshot =
   | NotificationPreferences
@@ -100,13 +104,11 @@ export function deriveGateSettled({
 function defaultPreferences(
   overrides: Partial<NotificationPreferences> = {}
 ): NotificationPreferences {
+  const categories = Object.fromEntries(
+    NOTIFICATION_CATEGORY_KEYS.map(key => [key, DEFAULT_NOTIFICATION_PREFERENCE] as const)
+  ) as Record<NotificationCategoryKey, boolean>;
   return {
-    agentAttention: DEFAULT_NOTIFICATION_PREFERENCE,
-    agentUpdates: DEFAULT_NOTIFICATION_PREFERENCE,
-    sessionStatus: DEFAULT_NOTIFICATION_PREFERENCE,
-    balanceAlerts: DEFAULT_NOTIFICATION_PREFERENCE,
-    spendAlerts: DEFAULT_NOTIFICATION_PREFERENCE,
-    securityFindings: DEFAULT_NOTIFICATION_PREFERENCE,
+    ...categories,
     agentPushEnabled: DEFAULT_NOTIFICATION_PREFERENCE,
     ...overrides,
   };

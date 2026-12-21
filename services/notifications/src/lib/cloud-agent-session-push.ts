@@ -8,6 +8,7 @@ import {
   type CloudAgentSessionCategory,
   type DispatchPushInput,
   type DispatchPushOutcome,
+  type NotificationPreferenceCategoryKey,
   type SendCloudAgentSessionNotificationParams,
   type SendCloudAgentSessionNotificationResult,
   type SendSessionReadyNotificationParams,
@@ -61,25 +62,31 @@ export function raiseIdForWaitingRow(row: {
   return Number.isFinite(time) ? new Date(time).toISOString() : null;
 }
 
+/**
+ * How the push-worker's per-category gate fields project onto the shared
+ * persisted category keys. Keeping the mapping keyed by the shared union means
+ * a category renamed or removed in `@kilocode/notifications` fails typecheck
+ * here instead of drifting from the API.
+ */
+const USER_NOTIFICATION_PREFERENCE_CATEGORY_BY_FIELD = {
+  agentPushEnabled: 'agentUpdates',
+  agentAttentionEnabled: 'agentAttention',
+  sessionStatusEnabled: 'sessionStatus',
+  balanceAlertsEnabled: 'balanceAlerts',
+  spendAlertsEnabled: 'spendAlerts',
+  securityFindingsEnabled: 'securityFindings',
+} as const satisfies Record<string, NotificationPreferenceCategoryKey>;
+
 /** Per-category preference columns, shared with the rest of the notification pipeline. */
 export type UserNotificationPreferences = {
-  agentPushEnabled: boolean;
-  agentAttentionEnabled: boolean;
-  sessionStatusEnabled: boolean;
-  balanceAlertsEnabled: boolean;
-  spendAlertsEnabled: boolean;
-  securityFindingsEnabled: boolean;
+  [Field in keyof typeof USER_NOTIFICATION_PREFERENCE_CATEGORY_BY_FIELD]: boolean;
 };
 
 /** Default-on value used when a preference read returns no row. */
-export const DEFAULT_USER_NOTIFICATION_PREFERENCES: UserNotificationPreferences = {
-  agentPushEnabled: true,
-  agentAttentionEnabled: true,
-  sessionStatusEnabled: true,
-  balanceAlertsEnabled: true,
-  spendAlertsEnabled: true,
-  securityFindingsEnabled: true,
-};
+export const DEFAULT_USER_NOTIFICATION_PREFERENCES: UserNotificationPreferences =
+  Object.fromEntries(
+    Object.keys(USER_NOTIFICATION_PREFERENCE_CATEGORY_BY_FIELD).map(field => [field, true] as const)
+  ) as UserNotificationPreferences;
 
 const TITLE_MAX_LENGTH = 80;
 

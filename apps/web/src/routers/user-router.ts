@@ -1,4 +1,10 @@
 import {
+  DEFAULT_NOTIFICATION_PREVIEW_MODE,
+  NOTIFICATION_PREFERENCE_CATEGORY_KEYS,
+  notificationPreviewModeSchema,
+  type NotificationPreferenceCategoryKey,
+} from '@kilocode/notifications';
+import {
   KILO_API_MCP_CALL_SCOPE,
   KILO_API_UTS_SCOPES,
   UTS_BROWSER_METHOD_ADD_DEFAULT_RETURN_PATH,
@@ -783,20 +789,9 @@ async function enrichDeductionsWithInstanceNames(
   });
 }
 
-// The eight notification category keys are owned by the mobile app:
-// `NOTIFICATION_CATEGORY_KEYS` / `NotificationCategoryKey` in
-// `apps/mobile/src/lib/hooks/agent-push-preference.ts`. The server hard-codes
-// the same string literals; do not define a duplicate server category-key type.
-const NOTIFICATION_CATEGORY_KEYS = [
-  'chatMessages',
-  'agentAttention',
-  'agentUpdates',
-  'sessionStatus',
-  'kiloclawActivity',
-  'balanceAlerts',
-  'spendAlerts',
-  'securityFindings',
-] as const;
+// The eight notification category keys and preview modes are owned by the shared
+// notifications package so the web API, mobile app, and workers cannot drift.
+// `NOTIFICATION_PREFERENCE_CATEGORY_KEYS` keeps the persisted API order.
 
 /** Machine-readable reason a gated category is unavailable. The client owns the
  *  wording: it maps each code to a catalog key, so the row reads in the reader's
@@ -810,10 +805,7 @@ type NotificationCapability = {
   available: boolean;
   unavailableReasonCode: NotificationCapabilityReason | null;
 };
-type NotificationCapabilities = Record<
-  (typeof NOTIFICATION_CATEGORY_KEYS)[number],
-  NotificationCapability
->;
+type NotificationCapabilities = Record<NotificationPreferenceCategoryKey, NotificationCapability>;
 
 const ALWAYS_AVAILABLE_CAPABILITY: NotificationCapability = {
   available: true,
@@ -858,18 +850,17 @@ async function computeNotificationCapabilities(userId: string): Promise<Notifica
   const hasOrganization = organizations.length > 0;
   const hasSecurityConfig = securityConfigs.length > 0;
   const hasKiloclawInstance = kiloclawInstances.length > 0;
+  // Every signed-in account has a personal scope, so spend alerts are always
+  // available; the spend view offers the same switch for that scope.
+  const alwaysAvailable = Object.fromEntries(
+    NOTIFICATION_PREFERENCE_CATEGORY_KEYS.map(key => [key, ALWAYS_AVAILABLE_CAPABILITY] as const)
+  ) as NotificationCapabilities;
 
   return {
-    chatMessages: ALWAYS_AVAILABLE_CAPABILITY,
-    agentAttention: ALWAYS_AVAILABLE_CAPABILITY,
-    agentUpdates: ALWAYS_AVAILABLE_CAPABILITY,
-    sessionStatus: ALWAYS_AVAILABLE_CAPABILITY,
+    ...alwaysAvailable,
     balanceAlerts: hasOrganization
       ? ALWAYS_AVAILABLE_CAPABILITY
       : unavailableCapability('organizationRequired'),
-    // Every signed-in account has a personal scope, so spend alerts are always
-    // available; the spend view offers the same switch for that scope.
-    spendAlerts: ALWAYS_AVAILABLE_CAPABILITY,
     securityFindings: hasSecurityConfig
       ? ALWAYS_AVAILABLE_CAPABILITY
       : unavailableCapability('securityAgentRequired'),
@@ -3113,7 +3104,7 @@ export const userRouter = createTRPCRouter({
         balanceAlerts: row?.balance_alerts_enabled ?? true,
         spendAlerts: row?.spend_alerts_enabled ?? true,
         securityFindings: row?.security_findings_enabled ?? true,
-        notificationPreviews: row?.notification_previews ?? 'generic',
+        notificationPreviews: row?.notification_previews ?? DEFAULT_NOTIFICATION_PREVIEW_MODE,
         agentPushEnabled,
         capabilities,
       };
@@ -3158,7 +3149,7 @@ export const userRouter = createTRPCRouter({
         balanceAlerts: z.boolean().optional(),
         spendAlerts: z.boolean().optional(),
         securityFindings: z.boolean().optional(),
-        notificationPreviews: z.enum(['generic', 'full']).optional(),
+        notificationPreviews: notificationPreviewModeSchema.optional(),
         // Legacy shipped-client input: still accepted and writes the same column as `agentUpdates`.
         agentPushEnabled: z.boolean().optional(),
       })
@@ -3248,7 +3239,7 @@ export const userRouter = createTRPCRouter({
         balanceAlerts: row?.balance_alerts_enabled ?? true,
         spendAlerts: row?.spend_alerts_enabled ?? true,
         securityFindings: row?.security_findings_enabled ?? true,
-        notificationPreviews: row?.notification_previews ?? 'generic',
+        notificationPreviews: row?.notification_previews ?? DEFAULT_NOTIFICATION_PREVIEW_MODE,
         agentPushEnabled: effectiveAgentPush,
       };
     }),

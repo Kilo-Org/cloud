@@ -9,6 +9,7 @@ export * from './needs-input-actions';
 export * from './non-empty-string';
 export * from './notification-events';
 export * from './notification-history';
+export * from './notification-preferences';
 export * from './push-data';
 export * from './push-i18n-keys';
 export * from './push-presentation';

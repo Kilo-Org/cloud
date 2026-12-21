@@ -35,7 +35,9 @@ import { type AppState } from 'react-native';
 
 import {
   androidChannelIdForPushData,
+  DEFAULT_NOTIFICATION_PREVIEW_MODE,
   needsInputCategoryId,
+  type NotificationPreviewMode,
   type PushData,
 } from '@kilocode/notifications';
 import { genericPushContentForPushData } from '@kilocode/notifications/i18n';
@@ -64,7 +66,7 @@ type NeedsInputAttentionKind = 'question' | 'permission';
  * — the server's default, and the fallback here — shows the shared generic
  * copy.
  */
-export type NotificationPreviews = 'generic' | 'full';
+export type NotificationPreviews = NotificationPreviewMode;
 
 /** One published notification, as the next plan remembers it. */
 export type NeedsInputNotificationRow = {
@@ -83,7 +85,7 @@ export type NeedsInputNotificationRow = {
    * re-posts the standing notification with the new copy instead of leaving the
    * previous copy in place.
    */
-  previews: NotificationPreviews;
+  previews: NotificationPreviewMode;
 };
 
 export type NeedsInputNotificationPlan = {
@@ -147,7 +149,7 @@ export type NeedsInputPlanInput = {
    * predates the column: the plan then posts the server's own default,
    * `generic`.
    */
-  previews?: NotificationPreviews;
+  previews?: NotificationPreviewMode;
 };
 
 /** The raise kind, or null when the row is not waiting for input. */
@@ -196,7 +198,7 @@ export function shouldPublishForSession({
 function toNotificationRow(
   row: CachedActiveSession,
   kind: NeedsInputAttentionKind,
-  previews: NotificationPreviews
+  previews: NotificationPreviewMode
 ): NeedsInputNotificationRow {
   return {
     sessionId: row.id,
@@ -272,7 +274,7 @@ export function planNeedsInputNotifications({
     // posts the server's own default, `generic`: the fallback then matches what
     // the server push would show, and unlike the attention gate it never
     // withholds a post the user still wants.
-    const copyPreviews: NotificationPreviews = previews ?? 'generic';
+    const copyPreviews: NotificationPreviewMode = previews ?? DEFAULT_NOTIFICATION_PREVIEW_MODE;
     for (const [sessionId, { row, kind }] of attention) {
       const notifiedRow = alreadyNotified.has(sessionId)
         ? previous.find(previousRow => previousRow.sessionId === sessionId)

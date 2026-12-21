@@ -1,4 +1,8 @@
 /* eslint-disable max-lines -- notification settings keep OS permission, registration, and preference mutations together. */
+import {
+  DEFAULT_NOTIFICATION_PREVIEW_MODE,
+  type NotificationPreviewMode,
+} from '@kilocode/notifications';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import { hashKey, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import * as Application from 'expo-application';
@@ -380,7 +384,9 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
   // tried to set so the inline retry can re-attempt it.
   const [isPreviewPending, setIsPreviewPending] = useState(false);
   const [previewErrorCode, setPreviewErrorCode] = useState<string | undefined>(undefined);
-  const [previewIntent, setPreviewIntent] = useState<'generic' | 'full'>('generic');
+  const [previewIntent, setPreviewIntent] = useState<NotificationPreviewMode>(
+    DEFAULT_NOTIFICATION_PREVIEW_MODE
+  );
 
   const {
     data: permissionGranted = false,
@@ -594,7 +600,7 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
   );
 
   const handlePreviewChange = useCallback(
-    (next: 'generic' | 'full') => {
+    (next: NotificationPreviewMode) => {
       setPreviewErrorCode(undefined);
       setPreviewIntent(next);
       setIsPreviewPending(true);
@@ -703,7 +709,7 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
   // Message-preview row: a single string-enum control rendered from the server
   // value with no optimistic flip. UNAUTHORIZED is a terminal failure (the row
   // stays disabled with no retry); any other mutation error is retryable.
-  const previewValue = preferences?.notificationPreviews ?? 'generic';
+  const previewValue = preferences?.notificationPreviews ?? DEFAULT_NOTIFICATION_PREVIEW_MODE;
   const previewIsFull = previewValue === 'full';
   const previewTerminal = previewErrorCode === 'UNAUTHORIZED';
   const previewDisabled = !notificationsEnabled || isPreviewPending || previewTerminal;

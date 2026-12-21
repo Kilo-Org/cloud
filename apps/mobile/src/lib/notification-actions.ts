@@ -30,6 +30,7 @@ import {
   NEEDS_INPUT_ACTION_IDS,
   type NeedsInputActionId,
   needsInputCategoryDescriptors,
+  type NotificationPreviewMode,
   type PushData,
   pushDataSchema,
 } from '@kilocode/notifications';
@@ -52,7 +53,6 @@ import {
   markNeedsInputReplyResult,
   notificationIdentifierForSession,
 } from './needs-input-presentation';
-import { type NotificationPreviews } from './needs-input-notification';
 import { finishHandlingNotificationResponse } from './notification-response-completion';
 
 /** Register one category per (raise kind × hasPr) descriptor. */
@@ -142,7 +142,7 @@ export type NeedsInputActionDeps = {
    * and the result keeps the title of the notification the user acted on,
    * which was produced under the choice at that moment.
    */
-  readPreviews?: () => NotificationPreviews | undefined;
+  readPreviews?: () => NotificationPreviewMode | undefined;
   /**
    * Defaults to the native report that ends the response on iOS (see
    * `notification-response-completion.ts`); called once the dispatch settles.
@@ -518,7 +518,7 @@ function resultPresentationFor(
  * the choice at post time.
  */
 function resultTitleFor(args: {
-  previews: NotificationPreviews | undefined;
+  previews: NotificationPreviewMode | undefined;
   actedOnTitle: string | null | undefined;
   data: NeedsInputRaiseData;
 }): string {

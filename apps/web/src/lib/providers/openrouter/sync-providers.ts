@@ -383,7 +383,7 @@ export async function renderProviders(params: {
       },
       headquarters: data.provider.headquarters,
       // Vercel's inference regions are routing guarantees, not a datacenter inventory.
-      datacenters: data.provider.datacenters && [...new Set(data.provider.datacenters)].sort(),
+      datacenters: data.provider.datacenters,
       icon: data.provider.icon,
       models: uniqueModels, // Use deduplicated and sorted models
     };

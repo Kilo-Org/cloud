@@ -8,6 +8,8 @@ const widgets =
 
 // One entry per legacy occurrence. Delete the matching entry in the same PR as the remediation.
 const baseline = [
+  // Temporary until AWS account 098250135336 admin applies HttpsListener SslPolicy via stack-policy override (REM-06).
+  'PQC-018 ALB services/github-egress/deploy/aws/template.egress.json',
   'PQC-028 SHA-1 apps/web/src/components/ImpactIdentify.tsx',
   'PQC-028 SHA-1 apps/web/src/lib/ai-attribution-service.ts',
   'PQC-028 SHA-1 apps/web/src/lib/impact/index.ts',

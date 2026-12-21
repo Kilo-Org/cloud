@@ -192,6 +192,82 @@ describe('sanitizeAnalyticsUrl', () => {
     ).toBe('See https://app.kilo.ai/docs?tab=usage#section and /credits?page=2');
   });
 
+  it('sanitizes a full URL value whose query contains spaces', () => {
+    expect(sanitizeAnalyticsUrlValue('https://app.kilo.ai/users/sign_in?q=a b&token=secret')).toBe(
+      'https://app.kilo.ai/users/sign_in?q=a+b'
+    );
+    expect(sanitizeAnalyticsText('https://app.kilo.ai/users/sign_in?q=a b&token=secret')).toBe(
+      'https://app.kilo.ai/users/sign_in?q=a+b'
+    );
+  });
+
+  it('sanitizes a full URL value whose spaced query continues with other parameters', () => {
+    const pathValue = 'https://app.kilo.ai/users/sign_in?q=a b&callbackPath=/home&token=url_secret';
+    const urlValue =
+      'https://app.kilo.ai/users/sign_in?q=a b&redirect=https://app.kilo.ai/home&token=url_secret';
+
+    expect(sanitizeAnalyticsUrlValue(pathValue)).toBe(
+      'https://app.kilo.ai/users/sign_in?q=a+b&callbackPath=%2Fhome'
+    );
+    expect(sanitizeAnalyticsUrlValue(urlValue)).toBe(
+      'https://app.kilo.ai/users/sign_in?q=a+b&redirect=https%3A%2F%2Fapp.kilo.ai%2Fhome'
+    );
+    expect(sanitizeAnalyticsText(pathValue)).toBe(
+      'https://app.kilo.ai/users/sign_in?q=a+b&callbackPath=%2Fhome'
+    );
+    expect(sanitizeAnalyticsText(urlValue)).toBe(
+      'https://app.kilo.ai/users/sign_in?q=a+b&redirect=https%3A%2F%2Fapp.kilo.ai%2Fhome'
+    );
+    expect(
+      sanitizeAnalyticsText('Docs https://app.kilo.ai/users/sign_in?q=a b&token=text_secret')
+    ).toBe('Docs https://app.kilo.ai/users/sign_in?q=a+b');
+  });
+
+  it('keeps prose that starts with a URL or path', () => {
+    expect(sanitizeAnalyticsText('https://app.kilo.ai/docs is updated')).toBe(
+      'https://app.kilo.ai/docs is updated'
+    );
+    expect(sanitizeAnalyticsText('/workloads/web status')).toBe('/workloads/web status');
+    expect(sanitizeAnalyticsUrlValue('/workloads/web status')).toBe('/workloads/web status');
+    expect(sanitizeAnalyticsText('/s/example is cool')).toBe('/s/:share_token is cool');
+  });
+
+  it('keeps root-relative values unchanged when nothing needs redaction', () => {
+    expect(sanitizeAnalyticsUrlValue('/workloads/web')).toBe('/workloads/web');
+    expect(sanitizeAnalyticsUrlValue('/credits?tab=usage')).toBe('/credits?tab=usage');
+  });
+
+  it('filters encoded and suffixed fragment parameters', () => {
+    expect(
+      sanitizeAnalyticsUrlValue('https://app.kilo.ai/admin/secrets#confirm_code%3Dsecret')
+    ).toBe('https://app.kilo.ai/admin/secrets');
+    expect(
+      sanitizeAnalyticsUrlValue(
+        'https://app.kilo.ai/admin/secrets#access_token=one&id_token=two&refresh_token=three&request_id=req_1'
+      )
+    ).toBe('https://app.kilo.ai/admin/secrets#request_id=req_1');
+    expect(
+      sanitizeAnalyticsUrlValue('https://app.kilo.ai/admin/secrets#foo%3Dbar%26token%3Dsecret')
+    ).toBe('https://app.kilo.ai/admin/secrets#foo=bar');
+    expect(
+      sanitizeAnalyticsUrlValue(
+        'https://app.kilo.ai/admin/secrets#confirm_code%3Dsecret&request_id=req_1'
+      )
+    ).toBe('https://app.kilo.ai/admin/secrets#request_id=req_1');
+  });
+
+  it('sanitizes embedded protocol-relative URLs in text', () => {
+    expect(sanitizeAnalyticsText('See //app.kilo.ai/users/sign_in?token=secret&foo=bar')).toBe(
+      'See //app.kilo.ai/users/sign_in?foo=bar'
+    );
+    expect(sanitizeAnalyticsText('Open //app.kilo.ai/s/some.share.token')).toBe(
+      'Open //app.kilo.ai/s/:share_token'
+    );
+    expect(sanitizeAnalyticsUrlValue('//app.kilo.ai/users/sign_in?token=secret&foo=bar')).toBe(
+      '//app.kilo.ai/users/sign_in?foo=bar'
+    );
+  });
+
   it('leaves neighboring paths unchanged', () => {
     expect(sanitizeAnalyticsUrl('https://app.kilo.ai', '/sessions/abc', '')).toBe(
       'https://app.kilo.ai/sessions/abc'

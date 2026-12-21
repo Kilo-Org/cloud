@@ -321,6 +321,46 @@ describe('sanitizePostHogEvent', () => {
     ]);
   });
 
+  it('sanitizes spaced URL values and keeps relative values unchanged', () => {
+    const event = sanitizePostHogEvent({
+      uuid: 'test-event',
+      event: '$autocapture',
+      properties: {
+        $current_url: 'https://app.kilo.ai/users/sign_in?q=a b&token=url_value',
+        $el_text: 'Open //app.kilo.ai/users/sign_in?token=text_value',
+        attr__aria_label:
+          'https://app.kilo.ai/users/sign_in?q=a b&callbackPath=/home&token=aria_value',
+        'attr__data-url': 'https://app.kilo.ai/callback?q=a b&token=attr_value',
+        attr__placeholder: '/workloads/web',
+        $elements: [
+          {
+            tag_name: 'a',
+            'attr__data-url':
+              'https://app.kilo.ai/callback?q=a b&redirect=https://app.kilo.ai/home&token=element_value',
+            attr__placeholder: '/workloads/web status',
+          },
+        ],
+      },
+    });
+
+    expect(JSON.stringify(event)).not.toContain('_value');
+    expect(event.properties.$current_url).toBe('https://app.kilo.ai/users/sign_in?q=a+b');
+    expect(event.properties.$el_text).toBe('Open //app.kilo.ai/users/sign_in');
+    expect(event.properties.attr__aria_label).toBe(
+      'https://app.kilo.ai/users/sign_in?q=a+b&callbackPath=%2Fhome'
+    );
+    expect(event.properties['attr__data-url']).toBe('https://app.kilo.ai/callback?q=a+b');
+    expect(event.properties.attr__placeholder).toBe('/workloads/web');
+    expect(event.properties.$elements).toEqual([
+      {
+        tag_name: 'a',
+        'attr__data-url':
+          'https://app.kilo.ai/callback?q=a+b&redirect=https%3A%2F%2Fapp.kilo.ai%2Fhome',
+        attr__placeholder: '/workloads/web status',
+      },
+    ]);
+  });
+
   it('passes through missing events', () => {
     expect(sanitizePostHogEvent(null)).toBeNull();
   });

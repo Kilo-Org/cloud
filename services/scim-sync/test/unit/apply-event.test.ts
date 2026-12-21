@@ -2,7 +2,8 @@ import type { Event } from '@workos-inc/node';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { AppCallContext } from '../../src/dispatch/app-client';
-import { applyEvent } from '../../src/dispatch/apply-event';
+import { applyEvent, directoryIdOf } from '../../src/dispatch/apply-event';
+import { DSYNC_EVENT_TAXONOMY, DSYNC_EVENTS, isDsyncActivation } from '../../src/dsync-events';
 
 const ctx: AppCallContext = {
   origin: 'https://app.test',
@@ -269,5 +270,46 @@ describe('applyEvent dsync.user.created', () => {
     expect(calls).toEqual([
       { method: 'DELETE', path: '/api/internal/scim/users/dir_usr_01/memberships' },
     ]);
+  });
+});
+
+describe('directory sync event taxonomy', () => {
+  it('derives the exact allowlist and directory-id field for every event', () => {
+    expect(DSYNC_EVENTS).toEqual([
+      'dsync.activated',
+      'dsync.deleted',
+      'dsync.user.created',
+      'dsync.user.updated',
+      'dsync.user.deleted',
+      'dsync.group.created',
+      'dsync.group.updated',
+      'dsync.group.deleted',
+      'dsync.group.user_added',
+      'dsync.group.user_removed',
+    ]);
+
+    for (const name of DSYNC_EVENTS) {
+      const entry = DSYNC_EVENT_TAXONOMY[name];
+      const event = {
+        id: `evt_${name}`,
+        event: name,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        data: { id: 'directory_from_id', directoryId: 'directory_from_directoryId' },
+      } as unknown as Event;
+
+      expect(directoryIdOf(event)).toBe(
+        entry.directoryIdField === 'id' ? 'directory_from_id' : 'directory_from_directoryId'
+      );
+      expect(isDsyncActivation(name)).toBe(name === 'dsync.activated');
+    }
+
+    expect(
+      directoryIdOf({
+        id: 'evt_unknown',
+        event: 'dsync.token.created',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        data: { id: 'token_1' },
+      } as unknown as Event)
+    ).toBeNull();
   });
 });

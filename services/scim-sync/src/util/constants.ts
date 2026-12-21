@@ -2,8 +2,6 @@
  * Shared constants for the SCIM sync service
  */
 
-import type { EventName } from '@workos-inc/node';
-
 /**
  * The WorkOS Events API is scoped to the environment its API key belongs to,
  * and WorkOS prescribes a single serial consumer of the stream, so the
@@ -18,29 +16,7 @@ export const LAST_POLL_KEY = 'lastPoll';
 export const CURSOR_KEY = 'cursor';
 export const SEED_CURSOR_KEY = 'seed_cursor';
 
-/**
- * Directory Sync events, as named by the SDK's `EventName` union. Listing them
- * is required: the Events API rejects a request with no `events` filter, and
- * the filter is an allowlist, so an event type missing here is never returned.
- *
- * These ten match both the SDK's union and the published catalog at
- * https://workos.com/docs/events. The SDK also names `dsync.token.created` and
- * `dsync.token.revoked`; they stay out because their payload describes a
- * directory token, which no route here accepts, so listing them would only
- * return events this worker has to park.
- */
-export const DSYNC_EVENTS: EventName[] = [
-  'dsync.activated',
-  'dsync.deleted',
-  'dsync.user.created',
-  'dsync.user.updated',
-  'dsync.user.deleted',
-  'dsync.group.created',
-  'dsync.group.updated',
-  'dsync.group.deleted',
-  'dsync.group.user_added',
-  'dsync.group.user_removed',
-];
+export { DSYNC_EVENTS } from '../dsync-events';
 
 /**
  * Events requested per poll. 100 is the documented maximum of the Events API's

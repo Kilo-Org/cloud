@@ -52,8 +52,9 @@ const webauthn = () => (library ??= import('@simplewebauthn/server'));
  * * `POST /signin/passkey/options` stores a challenge (one statement) and answers the options.
  * * `POST /signin/passkey/verify` reads the challenge and the passkey (one statement), verifies
  *   the response in the Worker, and records the result (one statement): the session, the
- *   registration or the step-up, which consumes the challenge. Both statements share one
- *   connection.
+ *   registration or the step-up, which consumes the challenge. Local sign-in shares one
+ *   connection across both statements; a lazy-import sign-in releases it before Web resolution
+ *   and re-reads on a fresh lease before completing.
  *
  * Every ceremony requires user verification, as the web app's passkeys do today. The relying
  * party comes from configuration (`WEBAUTHN_RP_ID`, `WEBAUTHN_ORIGINS`), never from the request.
@@ -293,15 +294,13 @@ async function verifySignIn(
   request: Request,
   body: Extract<Verified, { ceremony: 'sign_in' }>,
   challenge: ResponseChallenge,
-  deps: SignInDeps,
-  store: SignInStore
+  deps: SignInDeps
 ): Promise<Response> {
   const sessionToken = randomCredential();
   const result = await signInWithPasskeyAssertion(
     body.response,
     challenge,
     deps,
-    store,
     requestNetwork(request),
     await sha256(sessionToken)
   );
@@ -459,7 +458,11 @@ export async function handlePasskeyVerify(request: Request, deps: SignInDeps): P
   if (body.ceremony === 'sign_in') {
     const challenge = await challengeHashOf(body.response.response.clientDataJSON);
     if (challenge === null) return refused('unknown_challenge');
-    return await inStore(deps, store => verifySignIn(request, body, challenge, deps, store));
+    try {
+      return await verifySignIn(request, body, challenge, deps);
+    } catch (error) {
+      return failureResponse(error, 'passkey_verify');
+    }
   }
   const sessionTokenHash = await sessionHashOf(request);
   if (sessionTokenHash === null) return refused('no_session');

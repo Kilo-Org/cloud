@@ -4,7 +4,7 @@
  * Kept apart from the download itself, which pulls in the platform file system:
  * these are pure, so a screen test can exercise them without an Expo runtime.
  */
-export { DOWNLOAD_CODE_LENGTH, DOWNLOAD_CODE_PATTERN } from '@kilocode/app-shared/utils';
+export { DOWNLOAD_CODE_PATTERN } from '@kilocode/app-shared/utils';
 
 /**
  * What to show when a download call fails. A rejected input arrives as the

@@ -70,6 +70,7 @@ import type {
 import type { CloudAgentFailureResponsibility } from '@kilocode/app-shared/cloud-agent';
 import {
   ACTIVE_USER_EXPORT_STATUSES,
+  LEASED_USER_EXPORT_STATUSES,
   USER_EXPORT_STATUSES,
   type UserExportStatus,
 } from './user-data-export-file';
@@ -968,6 +969,9 @@ const USER_EXPORT_STATUSES_SQL = USER_EXPORT_STATUSES.map(status => `'${status}'
 const ACTIVE_USER_EXPORT_STATUSES_SQL = ACTIVE_USER_EXPORT_STATUSES.map(
   status => `'${status}'`
 ).join(', ');
+const LEASED_USER_EXPORT_STATUSES_SQL = LEASED_USER_EXPORT_STATUSES.map(
+  status => `'${status}'`
+).join(', ');
 
 /**
  * Durable control-plane state for an asynchronous user data export. Export
@@ -1051,7 +1055,7 @@ export const user_data_exports = pgTable(
       .where(sql`${table.organization_id} IS NOT NULL`),
     index('IDX_user_data_exports_lease_expiry')
       .on(table.lease_expires_at, table.id)
-      .where(sql`${table.status} IN ('processing', 'finalizing')`),
+      .where(sql`${table.status} IN (${sql.raw(LEASED_USER_EXPORT_STATUSES_SQL)})`),
     index('IDX_user_data_exports_ready_expiry')
       .on(table.expires_at, table.id)
       .where(sql`${table.status} = 'ready'`),

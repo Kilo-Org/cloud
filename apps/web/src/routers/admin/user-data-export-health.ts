@@ -1,4 +1,8 @@
-import { isActiveUserExportStatus, type UserExportStatus } from '@kilocode/app-shared/utils';
+import {
+  isActiveUserExportStatus,
+  isLeasedUserExportStatus,
+  type UserExportStatus,
+} from '@kilocode/app-shared/utils';
 
 export type ExportStatus = UserExportStatus;
 export type ExportEmailStatus = 'pending' | 'sending' | 'sent' | 'failed';
@@ -90,14 +94,9 @@ export function classifyExportHealth(input: ExportHealthInput, asOf: string): Ex
   else if (input.status === 'expired') execution = 'expired';
   else if (expiryDue) execution = 'expiry_due';
   else if (input.status === 'ready') execution = 'ready';
-  else if (
-    (input.status === 'processing' || input.status === 'finalizing') &&
-    expiredLease &&
-    input.attemptCount >= 5
-  )
+  else if (isLeasedUserExportStatus(input.status) && expiredLease && input.attemptCount >= 5)
     execution = 'lease_attempts_exhausted';
-  else if ((input.status === 'processing' || input.status === 'finalizing') && expiredLease)
-    execution = 'lease_recovery_due';
+  else if (isLeasedUserExportStatus(input.status) && expiredLease) execution = 'lease_recovery_due';
   else if (input.status === 'processing' && !input.hasWorkerLease) execution = 'inconsistent';
   else if (input.status === 'processing') execution = 'processing';
   else if (input.status === 'finalizing' && input.hasWorkerLease)
@@ -171,13 +170,9 @@ export function classifyExportHealth(input: ExportHealthInput, asOf: string): Ex
     automaticWork: {
       workerClaim: active && (!input.leaseExpiresAt || expiredLease),
       reconcileToQueued:
-        (input.status === 'processing' || input.status === 'finalizing') &&
-        expiredLease &&
-        input.attemptCount < 5,
+        isLeasedUserExportStatus(input.status) && expiredLease && input.attemptCount < 5,
       reconcileToFailed:
-        (input.status === 'processing' || input.status === 'finalizing') &&
-        expiredLease &&
-        input.attemptCount >= 5,
+        isLeasedUserExportStatus(input.status) && expiredLease && input.attemptCount >= 5,
       dispatchCurrentOutbox:
         input.currentOutboxSentAt === null &&
         input.currentOutboxAvailableAt !== null &&

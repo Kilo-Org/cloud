@@ -9,6 +9,8 @@ import {
   getRefetchInterval,
   hasActiveExports,
   isActiveUserExportStatus,
+  isLeasedUserExportStatus,
+  LEASED_USER_EXPORT_STATUSES,
   USER_EXPORT_STATUSES,
   USER_EXPORTS_POLL_INTERVAL_MS,
   type UserExport,
@@ -105,6 +107,12 @@ describe('shared data export contract', () => {
     ]);
     expect(ACTIVE_USER_EXPORT_STATUSES).toEqual(['queued', 'processing', 'finalizing']);
     expect(ACTIVE_USER_EXPORT_STATUSES.every(isActiveUserExportStatus)).toBe(true);
+    expect(LEASED_USER_EXPORT_STATUSES).toEqual(['processing', 'finalizing']);
+    expect(ACTIVE_USER_EXPORT_STATUSES.filter(status => status !== 'queued')).toEqual(
+      LEASED_USER_EXPORT_STATUSES
+    );
+    expect(LEASED_USER_EXPORT_STATUSES.every(isLeasedUserExportStatus)).toBe(true);
+    expect(isLeasedUserExportStatus('queued')).toBe(false);
   });
 
   it('shares one eight-digit download code rule', () => {

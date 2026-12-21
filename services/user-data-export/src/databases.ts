@@ -2,6 +2,7 @@ import { databaseTypeParsers, getWorkerDb, pg } from '@kilocode/db/client';
 import { organizationExportAccess } from '@kilocode/db/organization-export-access';
 import {
   ACTIVE_USER_EXPORT_STATUSES,
+  LEASED_USER_EXPORT_STATUSES,
   type UserExportStatus,
 } from '@kilocode/db/user-data-export-file';
 import { sql } from 'drizzle-orm';
@@ -30,11 +31,9 @@ function liveOutboxClaim(claim: OutboxClaim) {
 const ACTIVE_USER_EXPORT_STATUSES_SQL = ACTIVE_USER_EXPORT_STATUSES.map(
   status => `'${status}'`
 ).join(', ');
-const LEASED_USER_EXPORT_STATUSES_SQL = ACTIVE_USER_EXPORT_STATUSES.filter(
-  status => status !== 'queued'
-)
-  .map(status => `'${status}'`)
-  .join(', ');
+const LEASED_USER_EXPORT_STATUSES_SQL = LEASED_USER_EXPORT_STATUSES.map(
+  status => `'${status}'`
+).join(', ');
 
 export type ExportJob = {
   id: string;

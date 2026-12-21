@@ -25,6 +25,16 @@ export function isActiveUserExportStatus(status: UserExportStatus): boolean {
   return (ACTIVE_USER_EXPORT_STATUSES as readonly UserExportStatus[]).includes(status);
 }
 
+/** In-flight statuses that can hold a worker lease. */
+export const LEASED_USER_EXPORT_STATUSES = [
+  'processing',
+  'finalizing',
+] as const satisfies readonly UserExportStatus[];
+
+export function isLeasedUserExportStatus(status: UserExportStatus): boolean {
+  return (LEASED_USER_EXPORT_STATUSES as readonly UserExportStatus[]).includes(status);
+}
+
 /**
  * Digits in an emailed download code.
  *

@@ -6,6 +6,7 @@ import { EXPORT_FILE_SCHEMA_VERSION } from '@kilocode/db/user-data-export-file';
 import {
   ACTIVE_USER_EXPORT_STATUSES,
   isActiveUserExportStatus,
+  LEASED_USER_EXPORT_STATUSES,
   USER_EXPORT_STATUSES,
 } from '@kilocode/app-shared/utils';
 import { dispatchUserDataExport } from '@/lib/user-data-export-worker-client';
@@ -45,11 +46,9 @@ const RecoveryInputSchema = z.object({
 const ACTIVE_USER_EXPORT_STATUSES_SQL = ACTIVE_USER_EXPORT_STATUSES.map(
   status => `'${status}'`
 ).join(', ');
-const LEASED_USER_EXPORT_STATUSES_SQL = ACTIVE_USER_EXPORT_STATUSES.filter(
-  status => status !== 'queued'
-)
-  .map(status => `'${status}'`)
-  .join(', ');
+const LEASED_USER_EXPORT_STATUSES_SQL = LEASED_USER_EXPORT_STATUSES.map(
+  status => `'${status}'`
+).join(', ');
 const TERMINAL_USER_EXPORT_STATUSES_SQL = USER_EXPORT_STATUSES.filter(
   status => !isActiveUserExportStatus(status)
 )

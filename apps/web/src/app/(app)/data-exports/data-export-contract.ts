@@ -8,6 +8,8 @@ import {
   DOWNLOAD_CODE_LENGTH,
   DOWNLOAD_CODE_PATTERN,
   isActiveUserExportStatus,
+  isLeasedUserExportStatus,
+  LEASED_USER_EXPORT_STATUSES,
   USER_EXPORT_STATUSES,
   type UserExportStatus,
 } from '@kilocode/app-shared/utils';
@@ -17,6 +19,8 @@ export {
   DOWNLOAD_CODE_LENGTH,
   DOWNLOAD_CODE_PATTERN,
   isActiveUserExportStatus,
+  isLeasedUserExportStatus,
+  LEASED_USER_EXPORT_STATUSES,
   USER_EXPORT_STATUSES,
   type UserExportStatus,
 };

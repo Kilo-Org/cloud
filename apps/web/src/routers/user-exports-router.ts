@@ -6,6 +6,7 @@ import { TRPCError } from '@trpc/server';
 import { sql } from 'drizzle-orm';
 import * as z from 'zod';
 import {
+  ACTIVE_USER_EXPORT_STATUSES,
   DOWNLOAD_CODE_PATTERN,
   type UserExportStatus,
 } from '@/app/(app)/data-exports/data-export-contract';
@@ -81,6 +82,15 @@ const EXPORT_ROLES = ORGANIZATION_EXPORT_ROLES;
  */
 const EXPORT_ROLES_SQL = sql.join(
   EXPORT_ROLES.map(role => sql`${role}`),
+  sql`, `
+);
+
+/**
+ * Derived from the shared lifecycle list so the duplicate-export guard and the
+ * status enum cannot drift apart.
+ */
+const ACTIVE_USER_EXPORT_STATUSES_SQL = sql.join(
+  ACTIVE_USER_EXPORT_STATUSES.map(status => sql`${status}`),
   sql`, `
 );
 
@@ -354,7 +364,7 @@ async function createExportRequest(
         -- Only short-circuit on an in-progress export (return it instead of starting a
         -- duplicate generation). A completed/ready export must not block requesting a
         -- fresh one; that is governed solely by the re-request throttle below.
-        AND exports.status IN ('queued', 'processing', 'finalizing')
+        AND exports.status IN (${ACTIVE_USER_EXPORT_STATUSES_SQL})
       ORDER BY exports.created_at DESC, exports.id DESC
       LIMIT 1
     `);

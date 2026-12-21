@@ -128,9 +128,7 @@ export const EXPORT_FILE_SCHEMA_VERSION = 9;
 
 export {
   ACTIVE_USER_EXPORT_STATUSES,
-  DOWNLOAD_CODE_LENGTH,
-  DOWNLOAD_CODE_PATTERN,
-  isActiveUserExportStatus,
+  LEASED_USER_EXPORT_STATUSES,
   USER_EXPORT_STATUSES,
   type UserExportStatus,
 } from '@kilocode/app-shared/utils';

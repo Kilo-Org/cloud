@@ -79,6 +79,21 @@ it('claims one generation with the owner, subject kind and pending status in the
   expect(personal.params).toEqual(['export-id', 7, 'generate', 'owner-id']);
 });
 
+it('only fails a lease held by an export in a leased status', async () => {
+  const state = createStateDb({ connectionString: 'state-fixture' });
+  execute.mockResolvedValueOnce({ rows: [] });
+  await state.markLeasedExportFailed({
+    exportId: 'export-id',
+    generation: 7,
+    leaseToken: 'lease-token',
+    failureCode: 'failed',
+    redactedMessage: 'The export failed.',
+  });
+  const query = new PgDialect().sqlToQuery(execute.mock.calls[0]?.[0] as SQL);
+  expect(query.sql).toContain("status IN ('processing', 'finalizing')");
+  expect(query.sql).not.toContain("'queued'");
+});
+
 it('releases a claim with a bounded backoff rather than dropping the dispatch', async () => {
   const state = createStateDb({ connectionString: 'postgres://state.invalid/export_fixture' });
   execute.mockResolvedValueOnce({ rows: [] });

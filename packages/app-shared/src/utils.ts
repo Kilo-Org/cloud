@@ -128,6 +128,8 @@ export {
   DOWNLOAD_CODE_LENGTH,
   DOWNLOAD_CODE_PATTERN,
   isActiveUserExportStatus,
+  isLeasedUserExportStatus,
+  LEASED_USER_EXPORT_STATUSES,
   USER_EXPORT_STATUSES,
   type UserExportStatus,
 } from './data-export-contract';

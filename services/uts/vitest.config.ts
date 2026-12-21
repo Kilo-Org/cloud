@@ -43,6 +43,12 @@ export default defineConfig({
     include: ['test/runtime/**/*.test.ts', ...WORKERS_UNIT_TEST_FILES],
     exclude: [...NODE_RUNTIME_TEST_FILES],
     testTimeout: 20_000,
+    // Bound concurrent Worker isolates so cold Durable Object starts stay inside their call deadlines.
+    maxWorkers: 4,
+    // The Workers pool sends transformed modules to workerd over its control WebSocket, and its
+    // fs cache inlines every cached module of a test's graph into one warm-module snapshot. That
+    // snapshot can exceed workerd's message limit for the large runtime tests; transform per run.
+    fsModuleCache: false,
     // Console calls write to the runtime's output instead of going to vitest as worker RPC calls.
     // A console call inside a Durable Object is sent on that object's behalf; when a test aborts
     // the object (`state.abort`) before the send lands, the send is cancelled and the call never

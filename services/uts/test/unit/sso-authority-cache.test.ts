@@ -245,6 +245,123 @@ describe('memoizeSsoAuthority', () => {
     expect(inner).toHaveBeenCalledTimes(1);
   });
 
+  it('polls plain data in a Worker isolate without the navigator global', async () => {
+    vi.stubGlobal('navigator', undefined);
+    vi.stubGlobal('WebSocketPair', class {});
+    const deferred = Promise.withResolvers<UtsSsoResolveResponse>();
+    const inner = vi.fn(() => deferred.promise);
+    const sso = memoizeSsoAuthority(inner);
+    const owner = sso(request);
+    const waiter = sso(request);
+    let settled = false;
+    void waiter.then(() => {
+      settled = true;
+    });
+    deferred.resolve(ok);
+    expect(await owner).toEqual(ok);
+    await flushMicrotasks();
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(settled).toBe(true);
+    expect(await waiter).toEqual(ok);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(inner).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses callbacks when the WebSocketPair global is present but undefined', async () => {
+    vi.stubGlobal('navigator', { userAgent: 'Node.js/24' });
+    vi.stubGlobal('WebSocketPair', undefined);
+    const deferred = Promise.withResolvers<UtsSsoResolveResponse>();
+    const inner = vi.fn(() => deferred.promise);
+    const sso = memoizeSsoAuthority(inner);
+    const owner = sso(request);
+    const waiter = sso(request);
+    let settled = false;
+    void waiter.then(() => {
+      settled = true;
+    });
+    deferred.resolve(ok);
+    expect(await owner).toEqual(ok);
+    await flushMicrotasks();
+    expect(settled).toBe(true);
+    expect(await waiter).toEqual(ok);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(inner).toHaveBeenCalledTimes(1);
+  });
+
+  it('polls plain data when navigator is null or its user agent is unreadable', async () => {
+    vi.stubGlobal('WebSocketPair', undefined);
+    vi.stubGlobal('navigator', null);
+    const deferred = Promise.withResolvers<UtsSsoResolveResponse>();
+    const inner = vi.fn(() => deferred.promise);
+    const sso = memoizeSsoAuthority(inner);
+    const owner = sso(request);
+    const waiter = sso(request);
+    let settled = false;
+    void waiter.then(() => {
+      settled = true;
+    });
+    deferred.resolve(ok);
+    expect(await owner).toEqual(ok);
+    await flushMicrotasks();
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(settled).toBe(true);
+    expect(await waiter).toEqual(ok);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(inner).toHaveBeenCalledTimes(1);
+  });
+
+  it('polls plain data when the navigator user agent getter throws', async () => {
+    vi.stubGlobal('WebSocketPair', undefined);
+    vi.stubGlobal('navigator', {
+      get userAgent(): string {
+        throw new Error('unreadable');
+      },
+    });
+    const deferred = Promise.withResolvers<UtsSsoResolveResponse>();
+    const inner = vi.fn(() => deferred.promise);
+    const sso = memoizeSsoAuthority(inner);
+    const owner = sso(request);
+    const waiter = sso(request);
+    let settled = false;
+    void waiter.then(() => {
+      settled = true;
+    });
+    deferred.resolve(ok);
+    expect(await owner).toEqual(ok);
+    await flushMicrotasks();
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(settled).toBe(true);
+    expect(await waiter).toEqual(ok);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(inner).toHaveBeenCalledTimes(1);
+  });
+
+  it('polls plain data when the Workers runtime is detected by its WebSocketPair global', async () => {
+    vi.stubGlobal('navigator', { userAgent: 'Node.js/24' });
+    vi.stubGlobal('WebSocketPair', class {});
+    const deferred = Promise.withResolvers<UtsSsoResolveResponse>();
+    const inner = vi.fn(() => deferred.promise);
+    const sso = memoizeSsoAuthority(inner);
+    const owner = sso(request);
+    const waiter = sso(request);
+    let settled = false;
+    void waiter.then(() => {
+      settled = true;
+    });
+    deferred.resolve(ok);
+    expect(await owner).toEqual(ok);
+    await flushMicrotasks();
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(settled).toBe(true);
+    expect(await waiter).toEqual(ok);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(inner).toHaveBeenCalledTimes(1);
+  });
+
   it('bounds a Worker waiter’s timer allocations while the owner keeps heartbeating', async () => {
     vi.stubGlobal('navigator', { userAgent: 'Cloudflare-Workers' });
     const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');

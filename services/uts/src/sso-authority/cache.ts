@@ -26,10 +26,24 @@ const INFLIGHT_POLL_MAX_MS = 250;
 /**
  * Whether another request's callback may wake a waiter. workerd drops a continuation or a
  * settlement registered by another request, so its path polls the plain-data slot; Node and
- * Vercel promises outlive the request that created them and can use callbacks.
+ * Vercel promises outlive the request that created them and can use callbacks. A Workers-only
+ * global catches the runtime even if a compatibility layer or a test names another user agent,
+ * and an unreadable user agent falls back to plain-data polling.
  */
 function canNotifyWaiters(): boolean {
-  return typeof navigator === 'undefined' || !navigator.userAgent.includes('Cloudflare-Workers');
+  if (typeof (globalThis as { WebSocketPair?: unknown }).WebSocketPair !== 'undefined') {
+    return false;
+  }
+  try {
+    const nav = (globalThis as { navigator?: { readonly userAgent?: unknown } | null }).navigator;
+    if (nav === undefined) return true;
+    const userAgent = nav?.userAgent;
+    if (typeof userAgent !== 'string') return false;
+    if (userAgent.includes('Cloudflare-Workers')) return false;
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -131,7 +145,6 @@ function memoizedPort<Request, Response>(
       inflightReads.clear();
     },
     memoize: (inner: (request: Request) => Promise<Response>) => {
-      const notifyWaiters = canNotifyWaiters();
       return async (request: Request): Promise<Response> => {
         const key = keyOf(request);
         if (key === null) return await inner(request);
@@ -169,15 +182,16 @@ function memoizedPort<Request, Response>(
               if (waitNow >= staleAt) return undefined;
               const wakeAt = Math.min(deadline, staleAt);
               const slept = Promise.withResolvers<void>();
-              if (notifyWaiters) {
+              const waiters = target.waiters;
+              if (waiters !== null) {
                 const wake = () => slept.resolve();
                 const timer = setTimeout(wake, Math.max(1, wakeAt - waitNow));
-                target.waiters?.add(wake);
+                waiters.add(wake);
                 try {
                   await slept.promise;
                 } finally {
                   clearTimeout(timer);
-                  target.waiters?.delete(wake);
+                  waiters.delete(wake);
                 }
               } else {
                 // Worker path: only this request's own timer touches this request's promise;
@@ -235,6 +249,7 @@ function memoizedPort<Request, Response>(
         generations.set(key, generation);
         trim(generations, MAX_CACHE_ENTRIES * 2);
         const startedAt = Date.now();
+        const notifyWaiters = coalesce && canNotifyWaiters();
         const slot: InflightSlot<Response> | null = coalesce
           ? {
               startedAt,

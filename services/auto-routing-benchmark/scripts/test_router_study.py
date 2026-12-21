@@ -881,7 +881,7 @@ class ProspectiveBudget(unittest.TestCase):
                 db.execute("INSERT INTO router_runs VALUES (?, 'pilot', 'finished',0)", (row["run"],))
                 db.execute("INSERT INTO requests VALUES (?,?, '0.2','0.1',1,'settled',?,1)", (request_id, row["run"], str(receipt)))
                 db.execute("INSERT INTO router_requests VALUES (?, 'solver')", (request_id,))
-        parser = {"revision": router_study.helper("router-replay").MINI_REVISION, "files": {"parser.py": "hash"}, "model_settings": {}, "action_regex": "bash"}
+        parser = {"revision": router_study.helper("router-replay").mini_revision(), "files": {"parser.py": "hash"}, "model_settings": {}, "action_regex": "bash"}
         evidence = {"schema": "router-protocol-pilot-v2", "manifest_sha256": router_study.digest(manifest), "execution_plan_sha256": router_study.digest(plan), "prospective_grant_id": "bounded-two", "passed": True, "runs": [row["run"] for row in plan["runs"][:2]], "parser": parser, "evidence_files": files, "failures": [], "observations": observations, "total_cost_usd": "0.2"}
         evidence_path = root / "pilot.json"
         evidence_path.write_text(json.dumps(evidence))

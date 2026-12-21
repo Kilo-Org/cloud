@@ -10,7 +10,7 @@ import socket
 import subprocess
 from unittest.mock import patch
 
-MINI_REVISION = '04d809ceab9df28f9adaed044884180159172930'
+STUDY_CONFIG = Path(__file__).resolve().parent.parent / 'repo-study' / 'study.json'
 
 _ledger_spec = importlib.util.spec_from_file_location('router_ledger', Path(__file__).with_name('router-ledger.py'))
 CAMPAIGN = importlib.util.module_from_spec(_ledger_spec)
@@ -36,6 +36,14 @@ def load(path):
     return json.loads(Path(path).read_text())
 
 
+def mini_revision():
+    config = load(STUDY_CONFIG)
+    revision = config.get('mini_revision') if isinstance(config, dict) else None
+    if not isinstance(revision, str) or not revision:
+        raise ValueError('Study configuration must define mini_revision')
+    return revision
+
+
 @contextmanager
 def no_network():
     attempts = []
@@ -53,7 +61,7 @@ def parsers(mini_root):
     mini_root = Path(mini_root).resolve(strict=True)
     revision = subprocess.check_output(['git', '-C', str(mini_root), 'rev-parse', 'HEAD'], text=True).strip()
     dirty = subprocess.check_output(['git', '-C', str(mini_root), 'status', '--porcelain', '--untracked-files=no'], text=True).strip()
-    if revision != MINI_REVISION or dirty:
+    if revision != mini_revision() or dirty:
         raise ValueError('Replay requires the unchanged pinned mini-SWE-agent source')
     from minisweagent.models.openrouter_textbased_model import OpenRouterTextbasedModel, OpenRouterTextbasedModelConfig
     from minisweagent.models.openrouter_model import OpenRouterModel, OpenRouterModelConfig

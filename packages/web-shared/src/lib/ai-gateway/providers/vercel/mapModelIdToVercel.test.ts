@@ -121,6 +121,25 @@ describe('mapModelIdToVercel', () => {
   });
 });
 
+describe('Jev model IDs', () => {
+  it.each(['1.13', '1.16', '2.0'])('round-trips Jev %s between gateways', version => {
+    const openRouterId = `typesafe/jev-${version}`;
+    const vercelId = `typesafe-ai/jev-${version}.0`;
+    expect(mapResolvedModelIdToVercelWithoutOverrides(openRouterId)).toBe(vercelId);
+    expect(mapVercelModelIdToOpenRouter(vercelId, new Map())).toBe(openRouterId);
+  });
+
+  it.each(['typesafe/jev-router', 'typesafe/jev-1.16:free', 'typesafe/jev-1.16.1'])(
+    'leaves %s unchanged',
+    id => expect(mapResolvedModelIdToVercelWithoutOverrides(id)).toBe(id)
+  );
+
+  it('does not collapse a nonzero Vercel patch version', () => {
+    const id = 'typesafe-ai/jev-1.16.1';
+    expect(mapVercelModelIdToOpenRouter(id, new Map())).toBe(id);
+  });
+});
+
 describe('mapVercelModelIdToOpenRouter', () => {
   const overrideMap = new Map(overrides.map(o => [o.openrouter_model_id, o.vercel_model_id]));
 

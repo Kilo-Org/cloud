@@ -60,7 +60,7 @@ describe('getModelGateways', () => {
       .mockResolvedValue(new Set(['anthropic/claude-opus-5', 'qwen/qwen3-max', 'acme/or-only']));
     jest
       .mocked(getOpenRouterSystemOneModelIdsFromDatabase)
-      .mockResolvedValue(new Set(['acme/system-one']));
+      .mockResolvedValue(new Set(['typesafe/jev-1.16']));
     jest.mocked(getKiloEmbeddingModelCatalogFromDatabase).mockResolvedValue({
       defaultModel: 'openai/text-embedding-3-small',
       models: [
@@ -77,7 +77,7 @@ describe('getModelGateways', () => {
         'anthropic/claude-opus-5': 'language',
         'alibaba/qwen3-max': 'language',
         'openai/text-embedding-3-small': 'embedding',
-        'acme/system-one': 'evaluation',
+        'typesafe-ai/jev-1.16.0': 'evaluation',
       })
     );
   });
@@ -110,7 +110,7 @@ describe('getModelGateways', () => {
       'vercel',
       'openrouter',
     ]);
-    await expect(getModelGateways('acme/system-one')).resolves.toEqual(['vercel', 'openrouter']);
+    await expect(getModelGateways('typesafe/jev-1.16')).resolves.toEqual(['vercel', 'openrouter']);
   });
 
   it('lists OpenRouter for transcription models', async () => {

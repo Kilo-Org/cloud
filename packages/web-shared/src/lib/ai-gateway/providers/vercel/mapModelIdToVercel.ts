@@ -53,6 +53,9 @@ function replaceModelPrefix(
 /** The Vercel model ID derived from the built-in rules, ignoring admin overrides. */
 export function mapResolvedModelIdToVercelWithoutOverrides(modelId: string): string {
   const internalId = isAutoSmallFreeModel(modelId) ? AUTO_SMALL_FREE_MODEL_UPSTREAM_ID : modelId;
+  // Vercel includes the zero patch version that OpenRouter omits for Jev.
+  const jev = /^typesafe\/jev-(\d+\.\d+)$/.exec(internalId);
+  if (jev) return `typesafe-ai/jev-${jev[1]}.0`;
   return replaceModelPrefix(internalId, vercelModelPrefixMapping);
 }
 
@@ -74,7 +77,11 @@ export function mapVercelModelIdToOpenRouter(
   const overriddenIds = [...overrides]
     .filter(([, overrideVercelModelId]) => overrideVercelModelId === vercelModelId)
     .map(([openRouterModelId]) => openRouterModelId);
-  return [...overriddenIds, replaceModelPrefix(vercelModelId, openRouterModelPrefixMapping)].find(
+  const jev = /^typesafe-ai\/jev-(\d+\.\d+)\.0$/.exec(vercelModelId);
+  const builtInId = jev
+    ? `typesafe/jev-${jev[1]}`
+    : replaceModelPrefix(vercelModelId, openRouterModelPrefixMapping);
+  return [...overriddenIds, builtInId].find(
     openRouterModelId => mapResolvedModelIdToVercel(openRouterModelId, overrides) === vercelModelId
   );
 }

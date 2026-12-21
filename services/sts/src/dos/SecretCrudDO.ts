@@ -176,7 +176,10 @@ function parseCursor(cursor: string | undefined): { createdAt: number; id: strin
 const SECRET_CHANGE_REQUEST_TABLE: SecretCrudTableSpec = {
   name: 'secret_change_requests',
   columns: SECRET_CHANGE_COLUMNS,
-  indexes: [{ name: 'idx_secret_change_status_created', columns: ['status', 'created_at'] }],
+  indexes: [
+    { name: 'idx_secret_change_status_created', columns: ['status', 'created_at'] },
+    { name: 'idx_secret_change_created_id', columns: ['created_at', 'id'] },
+  ],
 };
 
 const SECRET_CRUD_TABLES: readonly SecretCrudTableSpec[] = [
@@ -660,7 +663,7 @@ export class SecretCrudDO extends DurableObject<Env> {
     const history =
       params.activeCursor === undefined
         ? read(
-            `SELECT * FROM secret_change_requests WHERE status NOT IN ${ACTIVE_STATUSES} ORDER BY created_at DESC LIMIT ?`,
+            `SELECT * FROM secret_change_requests WHERE status NOT IN ${ACTIVE_STATUSES} ORDER BY created_at DESC, id DESC LIMIT ?`,
             params.limit
           )
         : [];

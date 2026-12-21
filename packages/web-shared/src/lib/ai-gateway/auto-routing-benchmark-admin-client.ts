@@ -1,8 +1,6 @@
 import {
   DEFAULT_AUTO_ROUTER,
   type AutoRouter,
-  BenchmarkProfileQuotaErrorSchema,
-  BenchmarkProfileStatusesResponseSchema,
   BenchmarkRegistryResponseSchema,
   BenchmarkRoutingTableResponseSchema,
   BenchmarkConfigResponseSchema,
@@ -41,7 +39,6 @@ import {
   type BenchmarkConfig,
   type AliasPromotionRequest,
   type BenchmarkPair,
-  type BenchmarkProfileQuotaError,
   type BenchmarkSchedulerOverrides,
   type BenchmarkKind,
   type BenchmarkQueueSelector,
@@ -52,19 +49,16 @@ import {
   type OwnerType,
   type PaidBenchmarkAdminRequestStatus,
   type PaidBenchmarkWorkerRequest,
-  type PoolEntry,
 } from '@kilocode/auto-routing-contracts';
 import { AUTO_ROUTING_BENCHMARK_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
 import { parseInternalServiceEndpoint } from '@kilocode/web-shared/lib/internal-service-url';
 import * as z from 'zod';
 import {
   createWorkerAdminFetch,
-  ErrorBodySchema,
   parseRetryAfterSeconds,
   WORKER_ADMIN_TIMEOUT_MS,
   WORKER_TOKEN_UNAVAILABLE_ERROR,
   workerAdminCredential,
-  type ErrorBody,
 } from './worker-admin-fetch';
 
 /**
@@ -254,65 +248,6 @@ export function getBenchmarkRoutingTable(
     { method: 'GET', signal },
     BenchmarkRoutingTableResponseSchema
   );
-}
-
-export type RegisterOwnerBenchmarkProfilesResult =
-  | { ok: true }
-  | { ok: false; status: 429; quota: BenchmarkProfileQuotaError }
-  | { ok: false; status: number; error: ErrorBody };
-
-export async function registerOwnerBenchmarkProfiles(
-  request: {
-    router: AutoRouter;
-    ownerType: OwnerType;
-    ownerId: string;
-    entries: PoolEntry[];
-  },
-  signal: AbortSignal = AbortSignal.timeout(5_000)
-): Promise<RegisterOwnerBenchmarkProfilesResult> {
-  const endpoint = parseInternalServiceEndpoint(
-    AUTO_ROUTING_BENCHMARK_WORKER_URL,
-    `/admin/profiles/register?router=${request.router}`
-  );
-  const credential = endpoint
-    ? await workerAdminCredential(endpoint, 'benchmarkAdminWrite', signal)
-    : null;
-  if (!endpoint || credential?.kind === 'unconfigured') {
-    return {
-      ok: false,
-      status: 500,
-      error: { error: 'Auto routing benchmark worker is not configured' },
-    };
-  }
-  if (credential?.kind !== 'ready') {
-    // A spent deadline answers as the request would have: an abort.
-    signal.throwIfAborted();
-    return { ok: false, status: 503, error: { error: WORKER_TOKEN_UNAVAILABLE_ERROR } };
-  }
-  const response = await fetch(endpoint.toString(), {
-    method: 'POST',
-    headers: {
-      authorization: credential.authorization,
-      'content-type': 'application/json',
-    },
-    body: JSON.stringify(request),
-    signal,
-    ...(credential.redirect ? { redirect: credential.redirect } : {}),
-  });
-  const body: unknown = await response.json().catch(() => null);
-  if (response.ok && BenchmarkProfileStatusesResponseSchema.safeParse(body).success) {
-    return { ok: true };
-  }
-  if (response.status === 429) {
-    const quota = BenchmarkProfileQuotaErrorSchema.safeParse(body);
-    if (quota.success) return { ok: false, status: 429, quota: quota.data };
-  }
-  const error = ErrorBodySchema.safeParse(body);
-  return {
-    ok: false,
-    status: response.ok ? 502 : response.status,
-    error: error.success ? error.data : { error: `Request failed: ${response.status}` },
-  };
 }
 
 export function getCustomRouterStatus(request: CustomRouterBenchmarkContext) {

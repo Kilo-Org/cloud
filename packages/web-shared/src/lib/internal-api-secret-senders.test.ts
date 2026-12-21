@@ -17,10 +17,7 @@ import { captureException } from '@sentry/nextjs';
 import type { InternalDispatchSpendAlertRequest } from '@kilocode/notifications/schemas';
 import type { UsageRecordRequest } from '@kilocode/usage-contracts';
 import * as z from 'zod';
-import {
-  registerOwnerBenchmarkProfiles,
-  requestPaidBenchmarkQuote,
-} from './ai-gateway/auto-routing-benchmark-admin-client';
+import { requestPaidBenchmarkQuote } from './ai-gateway/auto-routing-benchmark-admin-client';
 import { createWorkerAdminFetch } from './ai-gateway/worker-admin-fetch';
 import { recordUsageInPrimaryRegion } from './ai-gateway/usage-record-client';
 import { deliverCreditEventWireBody } from './bouncer/client';
@@ -158,22 +155,6 @@ describe('when STS cannot deliver the secret', () => {
     await expect(
       fetchAdmin('adminRead', '/admin/x', { method: 'GET' }, z.object({ ok: z.literal(true) }))
     ).resolves.toEqual({ status: 500, body: { error: 'Worker is not configured' } });
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it('benchmark profile registration answers not configured without a request', async () => {
-    await expect(
-      registerOwnerBenchmarkProfiles({
-        router: 'efficient',
-        ownerType: 'user',
-        ownerId: 'user-1',
-        entries: [],
-      })
-    ).resolves.toEqual({
-      ok: false,
-      status: 500,
-      error: { error: 'Auto routing benchmark worker is not configured' },
-    });
     expect(fetchMock).not.toHaveBeenCalled();
   });
 

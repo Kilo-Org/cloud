@@ -10,7 +10,6 @@ import {
   getBenchmarkRegistry,
   requeueBenchmarkRegistry,
   readmitBenchmarkProfile,
-  registerOwnerBenchmarkProfiles,
 } from './auto-routing-benchmark-admin-client';
 import { installAutoRoutingSender } from './auto-routing-sender';
 
@@ -450,60 +449,11 @@ describe('auto routing benchmark admin client', () => {
     ]);
   });
 
-  it('registers owner profiles for the requested base router', async () => {
+  it('resolves the config path from an endpoint with a trailing slash', async () => {
     mockFetch.mockResolvedValue({
       ok: true,
       status: 200,
-      json: async () => ({ statuses: [] }),
-    });
-
-    const result = await registerOwnerBenchmarkProfiles({
-      router: 'frontier',
-      ownerType: 'org',
-      ownerId: 'org-1',
-      entries: [{ model: 'anthropic/claude-sonnet-4' }],
-    });
-
-    expect(result).toEqual({ ok: true });
-    const [url, init] = mockFetch.mock.calls[0] as [string, RequestInit];
-    expect(url).toBe(
-      'https://benchmark-worker.example.com/admin/profiles/register?router=frontier'
-    );
-    expect(JSON.parse(init.body as string)).toEqual({
-      router: 'frontier',
-      ownerType: 'org',
-      ownerId: 'org-1',
-      entries: [{ model: 'anthropic/claude-sonnet-4' }],
-    });
-    expect(init.signal).toBeInstanceOf(AbortSignal);
-  });
-
-  it('keeps the worker error for a rejected profile registration', async () => {
-    mockFetch.mockResolvedValue({
-      ok: false,
-      status: 400,
-      json: async () => ({ error: 'Custom profiles are only supported by the efficient router' }),
-    });
-
-    const result = await registerOwnerBenchmarkProfiles({
-      router: 'frontier',
-      ownerType: 'user',
-      ownerId: 'user-1',
-      entries: [{ model: 'anthropic/claude-sonnet-4' }],
-    });
-
-    expect(result).toEqual({
-      ok: false,
-      status: 400,
-      error: { error: 'Custom profiles are only supported by the efficient router' },
-    });
-  });
-
-  it('resolves the registration path from an endpoint with a trailing slash', async () => {
-    mockFetch.mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: async () => ({ statuses: [] }),
+      json: async () => configResponse,
     });
     jest.resetModules();
     jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
@@ -512,18 +462,10 @@ describe('auto routing benchmark admin client', () => {
     const clientWithTrailingSlash = await import('./auto-routing-benchmark-admin-client');
     jest.dontMock('@kilocode/web-shared/lib/config.server');
 
-    const result = await clientWithTrailingSlash.registerOwnerBenchmarkProfiles({
-      router: 'frontier',
-      ownerType: 'org',
-      ownerId: 'org-1',
-      entries: [{ model: 'anthropic/claude-sonnet-4' }],
-    });
+    await clientWithTrailingSlash.getBenchmarkConfig();
 
-    expect(result).toEqual({ ok: true });
     const [url] = mockFetch.mock.calls[0] as [string, RequestInit];
-    expect(url).toBe(
-      'https://benchmark-worker.example.com/admin/profiles/register?router=frontier'
-    );
+    expect(url).toBe('https://benchmark-worker.example.com/admin/config?router=efficient');
   });
 
   it('requires an https or loopback benchmark worker endpoint', async () => {
@@ -535,17 +477,9 @@ describe('auto routing benchmark admin client', () => {
     const clientWithRejectedEndpoint = await import('./auto-routing-benchmark-admin-client');
     jest.dontMock('@kilocode/web-shared/lib/config.server');
 
-    const result = await clientWithRejectedEndpoint.registerOwnerBenchmarkProfiles({
-      router: 'efficient',
-      ownerType: 'user',
-      ownerId: 'user-1',
-      entries: [{ model: 'anthropic/claude-sonnet-4' }],
-    });
-
-    expect(result).toEqual({
-      ok: false,
+    await expect(clientWithRejectedEndpoint.getBenchmarkConfig()).resolves.toEqual({
       status: 500,
-      error: { error: 'Auto routing benchmark worker is not configured' },
+      body: { error: 'Auto routing benchmark worker is not configured' },
     });
     expect(mockFetch).not.toHaveBeenCalled();
   });
@@ -565,88 +499,12 @@ describe('auto routing benchmark admin client', () => {
       body: { error: 'Auto routing benchmark worker is not configured' },
     });
     await expect(
-      unconfigured.registerOwnerBenchmarkProfiles({
-        router: 'efficient',
-        ownerType: 'user',
-        ownerId: 'user-1',
-        entries: [{ model: 'anthropic/claude-sonnet-4' }],
-      })
-    ).resolves.toEqual({
-      ok: false,
-      status: 500,
-      error: { error: 'Auto routing benchmark worker is not configured' },
-    });
-    await expect(
       unconfigured.pausePaidBenchmarkAdminRequest('00000000-0000-4000-8000-000000000001')
     ).resolves.toEqual({
       status: 500,
       body: { error: 'Auto routing benchmark worker is not configured' },
     });
     expect(mockFetch).not.toHaveBeenCalled();
-  });
-
-  it('applies an abort deadline to profile registration', async () => {
-    const controller = new AbortController();
-    const timeout = jest.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
-    mockFetch.mockImplementation((_url: string, init: RequestInit) => {
-      const { promise, reject } = Promise.withResolvers<Response>();
-      // The secret read awaits before fetch, so the deadline can already have fired by now.
-      if (init.signal?.aborted) reject(init.signal.reason);
-      init.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
-      return promise;
-    });
-
-    try {
-      const pending = registerOwnerBenchmarkProfiles({
-        router: 'efficient',
-        ownerType: 'user',
-        ownerId: 'user-1',
-        entries: [{ model: 'anthropic/claude-sonnet-4' }],
-      });
-      const rejection = expect(pending).rejects.toThrow('Benchmark admission timed out');
-      controller.abort(new DOMException('Benchmark admission timed out', 'TimeoutError'));
-
-      await rejection;
-      expect(timeout).toHaveBeenCalledWith(5_000);
-      expect(mockFetch.mock.calls[0]?.[1].signal).toBe(controller.signal);
-    } finally {
-      timeout.mockRestore();
-    }
-  });
-
-  it('keeps the caller deadline active while reading the registration response body', async () => {
-    const controller = new AbortController();
-    const bodyStarted = Promise.withResolvers<void>();
-    mockFetch.mockImplementation(async (_url: string, init: RequestInit) => ({
-      ok: true,
-      status: 200,
-      json: () =>
-        new Promise<never>((_resolve, reject) => {
-          init.signal?.addEventListener('abort', () => reject(init.signal?.reason), {
-            once: true,
-          });
-          bodyStarted.resolve();
-        }),
-    }));
-
-    const pending = registerOwnerBenchmarkProfiles(
-      {
-        router: 'efficient',
-        ownerType: 'user',
-        ownerId: 'user-1',
-        entries: [{ model: 'anthropic/claude-sonnet-4' }],
-      },
-      controller.signal
-    );
-    await bodyStarted.promise;
-    controller.abort(new DOMException('Benchmark admission timed out', 'TimeoutError'));
-
-    await expect(pending).resolves.toEqual({
-      ok: false,
-      status: 502,
-      error: { error: 'Request failed: 200' },
-    });
-    expect(mockFetch.mock.calls[0]?.[1].signal).toBe(controller.signal);
   });
 
   it('carries the Retry-After of an overloaded paid-benchmark reply', async () => {

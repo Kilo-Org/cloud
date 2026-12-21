@@ -38,8 +38,7 @@ function isKilocodeDomain(email: string): boolean {
 const emailFormatSchema = z.email();
 
 /**
- * The magic link signup rules, shared by `validateMagicLinkSignupEmail` and
- * `magicLinkSignupEmailSchema` so both enforce the same rule set.
+ * The magic link signup rules enforced by `validateMagicLinkSignupEmail`.
  */
 const isSyntacticallyValid = (email: string): boolean => emailFormatSchema.safeParse(email).success;
 const isLowercase = (email: string): boolean => email === email.toLowerCase();
@@ -66,12 +65,3 @@ export function validateMagicLinkSignupEmail(email: string): {
   }
   return { valid: true, error: null };
 }
-
-export const magicLinkSignupEmailSchema = z
-  .email({ message: 'Please enter a valid email address' })
-  .refine(isLowercase, {
-    message: 'Email address must be lowercase',
-  })
-  .refine(hasAllowedPlus, {
-    message: 'Email address cannot contain a + character',
-  });

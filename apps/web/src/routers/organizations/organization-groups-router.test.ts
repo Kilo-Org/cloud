@@ -2,8 +2,33 @@ import { createCallerForUser } from '@/routers/test-utils';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { Client, db } from '@kilocode/web-shared/lib/drizzle';
 import { organization_groups, type Organization, type User } from '@kilocode/db/schema';
+
+async function captureQueries<T>(run: () => Promise<T>): Promise<{ result: T; queries: string[] }> {
+  const queries: string[] = [];
+  const original = Client.prototype.query as unknown as (
+    this: InstanceType<typeof Client>,
+    ...args: unknown[]
+  ) => unknown;
+  const spy = jest.spyOn(Client.prototype, 'query').mockImplementation(function (
+    this: InstanceType<typeof Client>,
+    ...args: unknown[]
+  ) {
+    const [config] = args;
+    if (typeof config === 'string') queries.push(config);
+    else if (config && typeof config === 'object' && 'text' in config) {
+      const { text } = config as { text: unknown };
+      if (typeof text === 'string') queries.push(text);
+    }
+    return original.apply(this, args);
+  } as unknown as typeof Client.prototype.query);
+  try {
+    return { result: await run(), queries };
+  } finally {
+    spy.mockRestore();
+  }
+}
 
 /**
  * The list procedure hands out the manager shape to exactly the roles the group
@@ -104,6 +129,46 @@ describe('organization groups tRPC router', () => {
 
       expect(result.access).toBe('member');
       expect(result.canEdit).toBe(false);
+    });
+
+    it('uses the access resolved by the procedure middleware instead of querying again', async () => {
+      const caller = await createCallerForUser(owner.id);
+
+      const { result, queries } = await captureQueries(() =>
+        caller.organizations.groups.list({ organizationId: organization.id })
+      );
+
+      expect(result.access).toBe('manager');
+      const membershipQueries = queries.filter(query => /\borganization_memberships\b/.test(query));
+      expect(membershipQueries).toHaveLength(1);
+    });
+  });
+
+  describe('get', () => {
+    it('loads only the requested group with a bounded lookup', async () => {
+      const caller = await createCallerForUser(owner.id);
+
+      const { result, queries } = await captureQueries(() =>
+        caller.organizations.groups.get({ organizationId: organization.id, groupId })
+      );
+
+      expect(result.group.id).toBe(groupId);
+      const groupQueries = queries.filter(query =>
+        /from\s+"?organization_groups"?(?:\s|$)/i.test(query)
+      );
+      expect(groupQueries).toHaveLength(1);
+      expect(groupQueries[0]).toMatch(/limit/i);
+    });
+
+    it('returns NOT_FOUND when the group does not exist', async () => {
+      const caller = await createCallerForUser(owner.id);
+
+      await expect(
+        caller.organizations.groups.get({
+          organizationId: organization.id,
+          groupId: '00000000-0000-4000-8000-000000000000',
+        })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
     });
   });
 

@@ -259,7 +259,14 @@ describe('DPoP proof verification', () => {
       requestedKid === kid
         ? {
             status: 'found' as const,
-            key: { kty: 'OKP' as const, crv: 'Ed25519' as const, x: signerPub.x!, kid, alg: 'EdDSA' as const, use: 'sig' as const },
+            key: {
+              kty: 'OKP' as const,
+              crv: 'Ed25519' as const,
+              x: signerPub.x!,
+              kid,
+              alg: 'EdDSA' as const,
+              use: 'sig' as const,
+            },
           }
         : { status: 'unknown' as const };
     const cfg = {

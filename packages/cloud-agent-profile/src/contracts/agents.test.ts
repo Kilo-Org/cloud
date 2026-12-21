@@ -32,6 +32,26 @@ describe('agentUpdateInputSchema slug', () => {
   });
 });
 
+describe('agent config contracts', () => {
+  test('accepts realistic permission maps and options through create and update inputs', () => {
+    const config = {
+      model: 'anthropic/claude-sonnet-4',
+      permission: {
+        bash: { 'git status': 'allow', 'npm test': 'ask' },
+        edit: 'allow',
+      },
+      options: { temperature: 0.2, provider: { openai: { reasoningEffort: 'high' } } },
+    };
+
+    expect(agentCreateInputSchema.parse({ slug: 'reviewer', name: 'Reviewer', config })).toEqual({
+      slug: 'reviewer',
+      name: 'Reviewer',
+      config,
+    });
+    expect(agentUpdateInputSchema.parse({ config })).toEqual({ config });
+  });
+});
+
 describe('BUILTIN_AGENT_SLUGS', () => {
   test('holds exactly the CLI-owned ids', () => {
     expect([...BUILTIN_AGENT_SLUGS].sort()).toEqual([...RESERVED_AGENT_SLUGS].sort());

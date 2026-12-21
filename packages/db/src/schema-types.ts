@@ -2121,15 +2121,70 @@ export type EditGroupConfig = z.infer<typeof EditGroupConfigSchema>;
 const PermissionActionSchema = z.enum(['allow', 'ask', 'deny']);
 const PermissionActionOrNullSchema = z.union([PermissionActionSchema, z.null()]);
 
+export const MAX_PERMISSION_TOOLS = 64;
+export const MAX_PERMISSION_PATTERNS = 256;
+export const MAX_PERMISSION_KEY_LENGTH = 256;
+export const MAX_PERMISSION_JSON_BYTES = 64 * 1024;
+
 /**
  * Permission rule: either a single action, or a per-pattern map of glob →
  * action. Used for tools like `read`, `edit`, `bash` that accept per-path
  * restrictions.
  */
-const PermissionRuleSchema = z.union([
-  PermissionActionOrNullSchema,
-  z.record(z.string(), PermissionActionOrNullSchema),
-]);
+const PermissionPatternMapSchema = z
+  .record(z.string().max(MAX_PERMISSION_KEY_LENGTH), PermissionActionOrNullSchema)
+  .refine(
+    patterns => Object.keys(patterns).length <= MAX_PERMISSION_PATTERNS,
+    `Permission rule may contain at most ${MAX_PERMISSION_PATTERNS} patterns`
+  );
+
+const PermissionRuleSchema = z.union([PermissionActionOrNullSchema, PermissionPatternMapSchema]);
+
+const PermissionConfigObjectSchema = z
+  .object({
+    read: PermissionRuleSchema.optional(),
+    edit: PermissionRuleSchema.optional(),
+    glob: PermissionRuleSchema.optional(),
+    grep: PermissionRuleSchema.optional(),
+    list: PermissionRuleSchema.optional(),
+    bash: PermissionRuleSchema.optional(),
+    task: PermissionRuleSchema.optional(),
+    external_directory: PermissionRuleSchema.optional(),
+    // Action-only (no per-pattern sub-targets) — matches CLI shape.
+    todowrite: PermissionActionOrNullSchema.optional(),
+    question: PermissionActionOrNullSchema.optional(),
+    webfetch: PermissionActionOrNullSchema.optional(),
+    websearch: PermissionActionOrNullSchema.optional(),
+    codesearch: PermissionActionOrNullSchema.optional(),
+    doom_loop: PermissionActionOrNullSchema.optional(),
+    lsp: PermissionRuleSchema.optional(),
+    skill: PermissionRuleSchema.optional(),
+    agent_manager: PermissionRuleSchema.optional(),
+  })
+  .catchall(PermissionRuleSchema)
+  .superRefine((permission, ctx) => {
+    const toolKeys = Object.keys(permission);
+    if (toolKeys.length > MAX_PERMISSION_TOOLS) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `Permission config may contain at most ${MAX_PERMISSION_TOOLS} tools`,
+      });
+      return;
+    }
+    if (toolKeys.some(key => key.length > MAX_PERMISSION_KEY_LENGTH)) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `Permission keys may be at most ${MAX_PERMISSION_KEY_LENGTH} characters`,
+      });
+      return;
+    }
+    if (jsonByteLength(permission) > MAX_PERMISSION_JSON_BYTES) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `Permission config must be at most ${MAX_PERMISSION_JSON_BYTES} bytes of JSON`,
+      });
+    }
+  });
 
 /**
  * Permission config. Either a bare action (shorthand for "all tools at this
@@ -2138,28 +2193,7 @@ const PermissionRuleSchema = z.union([
  */
 export const PermissionConfigSchema = z.union([
   PermissionActionSchema,
-  z
-    .object({
-      read: PermissionRuleSchema.optional(),
-      edit: PermissionRuleSchema.optional(),
-      glob: PermissionRuleSchema.optional(),
-      grep: PermissionRuleSchema.optional(),
-      list: PermissionRuleSchema.optional(),
-      bash: PermissionRuleSchema.optional(),
-      task: PermissionRuleSchema.optional(),
-      external_directory: PermissionRuleSchema.optional(),
-      // Action-only (no per-pattern sub-targets) — matches CLI shape.
-      todowrite: PermissionActionOrNullSchema.optional(),
-      question: PermissionActionOrNullSchema.optional(),
-      webfetch: PermissionActionOrNullSchema.optional(),
-      websearch: PermissionActionOrNullSchema.optional(),
-      codesearch: PermissionActionOrNullSchema.optional(),
-      doom_loop: PermissionActionOrNullSchema.optional(),
-      lsp: PermissionRuleSchema.optional(),
-      skill: PermissionRuleSchema.optional(),
-      agent_manager: PermissionRuleSchema.optional(),
-    })
-    .catchall(PermissionRuleSchema),
+  PermissionConfigObjectSchema,
 ]);
 
 export type PermissionAction = z.infer<typeof PermissionActionSchema>;
@@ -2167,6 +2201,104 @@ export type PermissionRule = z.infer<typeof PermissionRuleSchema>;
 export type PermissionConfig = z.infer<typeof PermissionConfigSchema>;
 
 const AgentVisibilitySchema = z.enum(['subagent', 'primary', 'all']);
+
+export const MAX_AGENT_OPTIONS_DEPTH = 32;
+export const MAX_AGENT_OPTIONS_TOTAL_KEYS = 2000;
+export const MAX_AGENT_OPTIONS_TOTAL_NODES = 5000;
+export const MAX_AGENT_OPTIONS_KEY_LENGTH = 256;
+export const MAX_AGENT_OPTIONS_JSON_BYTES = 128 * 1024;
+
+const AGENT_OPTIONS_SIZE_MESSAGE = `options must be at most ${MAX_AGENT_OPTIONS_JSON_BYTES} bytes of JSON`;
+
+function jsonEncodedStringByteLength(value: string, max: number): number {
+  let bytes = 2;
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code === 0x22 || code === 0x5c) {
+      bytes += 2;
+    } else if (code < 0x20) {
+      bytes += code === 8 || code === 9 || code === 10 || code === 12 || code === 13 ? 2 : 6;
+    } else if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(index + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        index += 1;
+      } else {
+        bytes += 6;
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      bytes += 6;
+    } else {
+      bytes += 3;
+    }
+    if (bytes > max) return bytes;
+  }
+  return bytes;
+}
+
+function jsonPrimitiveByteLength(value: unknown, max: number): number {
+  if (value === null) return 4;
+  if (typeof value === 'string') return jsonEncodedStringByteLength(value, max);
+  if (typeof value === 'boolean') return value ? 4 : 5;
+  if (typeof value === 'number') return Number.isFinite(value) ? String(value).length : 4;
+  if (typeof value === 'bigint') return String(value).length;
+  return 4;
+}
+
+/** Bounds `options` before anything serializes it, without recursive descent. */
+function agentOptionsLimitError(options: Record<string, unknown>): string | null {
+  let nodes = 0;
+  let totalKeys = 0;
+  let bytes = 0;
+  const stack: Array<{ value: unknown; depth: number }> = [{ value: options, depth: 0 }];
+  while (stack.length > 0) {
+    const { value, depth } = stack.pop()!;
+    nodes += 1;
+    if (nodes > MAX_AGENT_OPTIONS_TOTAL_NODES) {
+      return `options may contain at most ${MAX_AGENT_OPTIONS_TOTAL_NODES} values`;
+    }
+    if (depth > MAX_AGENT_OPTIONS_DEPTH) {
+      return `options may be nested at most ${MAX_AGENT_OPTIONS_DEPTH} levels deep`;
+    }
+    if (Array.isArray(value)) {
+      bytes += 2 + Math.max(0, value.length - 1);
+      if (bytes > MAX_AGENT_OPTIONS_JSON_BYTES) return AGENT_OPTIONS_SIZE_MESSAGE;
+      for (let index = value.length - 1; index >= 0; index -= 1) {
+        stack.push({ value: value[index], depth: depth + 1 });
+      }
+      continue;
+    }
+    if (typeof value === 'object' && value !== null) {
+      const object = value as Record<string, unknown>;
+      const keys = Object.keys(object);
+      totalKeys += keys.length;
+      if (totalKeys > MAX_AGENT_OPTIONS_TOTAL_KEYS) {
+        return `options may contain at most ${MAX_AGENT_OPTIONS_TOTAL_KEYS} keys`;
+      }
+      bytes += 2 + Math.max(0, keys.length - 1);
+      if (bytes > MAX_AGENT_OPTIONS_JSON_BYTES) return AGENT_OPTIONS_SIZE_MESSAGE;
+      for (let index = keys.length - 1; index >= 0; index -= 1) {
+        const key = keys[index];
+        if (key.length > MAX_AGENT_OPTIONS_KEY_LENGTH) {
+          return `options keys may be at most ${MAX_AGENT_OPTIONS_KEY_LENGTH} characters`;
+        }
+        const remaining = MAX_AGENT_OPTIONS_JSON_BYTES - bytes;
+        bytes += jsonEncodedStringByteLength(key, remaining) + 1;
+        if (bytes > MAX_AGENT_OPTIONS_JSON_BYTES) return AGENT_OPTIONS_SIZE_MESSAGE;
+        stack.push({ value: object[key], depth: depth + 1 });
+      }
+      continue;
+    }
+    const remaining = MAX_AGENT_OPTIONS_JSON_BYTES - bytes;
+    bytes += jsonPrimitiveByteLength(value, remaining);
+    if (bytes > MAX_AGENT_OPTIONS_JSON_BYTES) return AGENT_OPTIONS_SIZE_MESSAGE;
+  }
+  return null;
+}
 
 /** Hex `#RRGGBB` or one of the CLI's theme literals. */
 const AgentColorSchema = z.union([
@@ -2199,9 +2331,20 @@ export const AgentConfigSchema = z
   // Variant keys are model-specific (each model defines its own
   // `opencode.variants` map), so a `variant` without a `model` has no
   // anchor — reject it instead of silently dropping it at runtime.
-  .refine(c => !c.variant || (typeof c.model === 'string' && c.model.length > 0), {
-    message: 'variant requires a model — variants are model-specific',
-    path: ['variant'],
+  .superRefine((config, ctx) => {
+    if (config.variant && !(typeof config.model === 'string' && config.model.length > 0)) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'variant requires a model — variants are model-specific',
+        path: ['variant'],
+      });
+    }
+    if (config.options !== undefined) {
+      const optionsError = agentOptionsLimitError(config.options);
+      if (optionsError !== null) {
+        ctx.addIssue({ code: 'custom', message: optionsError, path: ['options'] });
+      }
+    }
   });
 
 export type AgentVisibility = z.infer<typeof AgentVisibilitySchema>;

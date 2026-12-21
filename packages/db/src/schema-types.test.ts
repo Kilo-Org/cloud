@@ -43,6 +43,15 @@ import {
   ORGANIZATION_ROLES,
   OrganizationSettingsSchema,
   normalizeOrganizationBrowserOrigin,
+  AgentConfigSchema,
+  PermissionConfigSchema,
+  MAX_AGENT_OPTIONS_DEPTH,
+  MAX_AGENT_OPTIONS_JSON_BYTES,
+  MAX_AGENT_OPTIONS_KEY_LENGTH,
+  MAX_PERMISSION_JSON_BYTES,
+  MAX_PERMISSION_KEY_LENGTH,
+  MAX_PERMISSION_PATTERNS,
+  MAX_PERMISSION_TOOLS,
 } from './schema-types';
 import type { GatewayModel } from './schema-types';
 
@@ -1625,5 +1634,80 @@ describe('Enkrypt guardrail contracts', () => {
 describe('organization role contract', () => {
   it('re-exports the canonical role list by reference', () => {
     expect(ORGANIZATION_ROLES).toBe(APP_SHARED_ORGANIZATION_ROLES);
+  });
+});
+
+describe('AgentConfigSchema bounds', () => {
+  it('accepts realistic permission maps and nested options', () => {
+    expect(
+      AgentConfigSchema.safeParse({
+        model: 'anthropic/claude-sonnet-4',
+        permission: {
+          bash: { 'git status': 'allow', 'npm test': 'ask' },
+          edit: 'allow',
+        },
+        options: { temperature: 0.2, provider: { openai: { reasoningEffort: 'high' } } },
+      }).success
+    ).toBe(true);
+  });
+
+  it('rejects too many permission tools, patterns, and over-long keys', () => {
+    const tooManyTools = Object.fromEntries(
+      Array.from({ length: MAX_PERMISSION_TOOLS + 1 }, (_, index) => [`custom_${index}`, 'allow'])
+    );
+    const tooManyPatterns = Object.fromEntries(
+      Array.from({ length: MAX_PERMISSION_PATTERNS + 1 }, (_, index) => [`cmd_${index}`, 'allow'])
+    );
+    const overLongPatternKey = { bash: { ['x'.repeat(MAX_PERMISSION_KEY_LENGTH + 1)]: 'allow' } };
+
+    expect(PermissionConfigSchema.safeParse(tooManyTools).success).toBe(false);
+    expect(PermissionConfigSchema.safeParse({ bash: tooManyPatterns }).success).toBe(false);
+    expect(PermissionConfigSchema.safeParse(overLongPatternKey).success).toBe(false);
+  });
+
+  it('rejects permission configs over the serialized byte budget', () => {
+    const longPrefix = 'x'.repeat(MAX_PERMISSION_KEY_LENGTH - 4);
+    const patterns = Object.fromEntries(
+      Array.from({ length: MAX_PERMISSION_PATTERNS }, (_, index) => [
+        `${String(index).padStart(4, '0')}${longPrefix}`,
+        'allow',
+      ])
+    );
+
+    expect(PermissionConfigSchema.safeParse({ bash: patterns }).success).toBe(false);
+  });
+
+  it('rejects options that exceed depth, key length, or serialized size bounds', () => {
+    let deep: Record<string, unknown> = { leaf: true };
+    for (let index = 0; index < MAX_AGENT_OPTIONS_DEPTH + 1; index += 1) {
+      deep = { nested: deep };
+    }
+
+    expect(AgentConfigSchema.safeParse({ options: deep }).success).toBe(false);
+    expect(
+      AgentConfigSchema.safeParse({
+        options: { ['k'.repeat(MAX_AGENT_OPTIONS_KEY_LENGTH + 1)]: true },
+      }).success
+    ).toBe(false);
+    expect(
+      AgentConfigSchema.safeParse({
+        options: { blob: 'x'.repeat(MAX_AGENT_OPTIONS_JSON_BYTES) },
+      }).success
+    ).toBe(false);
+  });
+
+  it('rejects permission payloads over the serialized byte budget only by size', () => {
+    const longPrefix = 'x'.repeat(MAX_PERMISSION_KEY_LENGTH - 4);
+    const patterns = Object.fromEntries(
+      Array.from({ length: MAX_PERMISSION_PATTERNS }, (_, index) => [
+        `${String(index).padStart(4, '0')}${longPrefix}`,
+        'allow',
+      ])
+    );
+    const serializedBytes = new TextEncoder().encode(JSON.stringify({ bash: patterns })).byteLength;
+
+    expect(serializedBytes).toBeGreaterThan(MAX_PERMISSION_JSON_BYTES);
+    expect(PermissionConfigSchema.safeParse({ bash: 'allow' }).success).toBe(true);
+    expect(PermissionConfigSchema.safeParse({ bash: patterns }).success).toBe(false);
   });
 });

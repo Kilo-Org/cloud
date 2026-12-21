@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { parseFrontmatter } from './frontmatter';
+import { MAX_FRONTMATTER_NESTING_DEPTH, parseFrontmatter } from './frontmatter';
 
 describe('parseFrontmatter', () => {
   test('preserves prototype-like keys as data and detects duplicates', () => {
@@ -175,5 +175,21 @@ describe('parseFrontmatter', () => {
       status: 'error',
       message: 'Duplicate key "description" in frontmatter',
     });
+  });
+
+  test('rejects frontmatter nested beyond the maximum depth', () => {
+    const lines = ['---'];
+    for (let depth = 0; depth <= MAX_FRONTMATTER_NESTING_DEPTH; depth += 1) {
+      const suffix = depth === MAX_FRONTMATTER_NESTING_DEPTH ? ' value' : '';
+      lines.push(`${'  '.repeat(depth)}key${depth}:${suffix}`);
+    }
+    lines.push('---', 'Body');
+
+    const result = parseFrontmatter(lines.join('\n'));
+
+    expect(result.status).toBe('error');
+    if (result.status === 'error') {
+      expect(result.message).toContain('maximum depth');
+    }
   });
 });

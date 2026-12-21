@@ -18,6 +18,9 @@ type SourceLine = {
 
 class FrontmatterError extends Error {}
 
+/** Deepest nested map accepted in one frontmatter document. */
+export const MAX_FRONTMATTER_NESTING_DEPTH = 64;
+
 function splitIndentedLines(block: string): SourceLine[] {
   const lines: SourceLine[] = [];
   for (const raw of block.split('\n')) {
@@ -169,8 +172,14 @@ function splitKeyValue(text: string): { key: string; rest: string } {
 function parseMap(
   lines: SourceLine[],
   start: number,
-  indent: number
+  indent: number,
+  depth = 0
 ): [Record<string, unknown>, number] {
+  if (depth >= MAX_FRONTMATTER_NESTING_DEPTH) {
+    throw new FrontmatterError(
+      `Frontmatter nesting exceeds the maximum depth of ${MAX_FRONTMATTER_NESTING_DEPTH}`
+    );
+  }
   const result = Object.create(null) as Record<string, unknown>;
   let index = start;
   while (index < lines.length) {
@@ -189,7 +198,7 @@ function parseMap(
       continue;
     }
     if (index < lines.length && lines[index].indent > indent) {
-      const [nested, next] = parseMap(lines, index, lines[index].indent);
+      const [nested, next] = parseMap(lines, index, lines[index].indent, depth + 1);
       result[key] = nested;
       index = next;
       continue;

@@ -173,36 +173,88 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+export const MAX_IMPORT_FIELD_CHANGE_DEPTH = 16;
+export const MAX_IMPORT_FIELD_CHANGE_PATH_LENGTH = 256;
+export const MAX_IMPORT_FIELD_CHANGES_PER_ITEM = 100;
+
 function valuesEqual(a: unknown, b: unknown): boolean {
   if (a === b) return true;
-  if (isPlainObject(a) && isPlainObject(b)) {
-    const aKeys = Object.keys(a);
-    if (aKeys.length !== Object.keys(b).length) return false;
-    return aKeys.every(
-      key => Object.prototype.hasOwnProperty.call(b, key) && valuesEqual(a[key], b[key])
-    );
+  const stack: Array<[unknown, unknown]> = [[a, b]];
+  while (stack.length > 0) {
+    const [left, right] = stack.pop()!;
+    if (left === right) continue;
+    if (Array.isArray(left) && Array.isArray(right)) {
+      if (left.length !== right.length) return false;
+      for (let index = left.length - 1; index >= 0; index -= 1) {
+        stack.push([left[index], right[index]]);
+      }
+      continue;
+    }
+    if (isPlainObject(left) && isPlainObject(right)) {
+      const leftKeys = Object.keys(left);
+      if (leftKeys.length !== Object.keys(right).length) return false;
+      for (const key of leftKeys) {
+        if (!Object.prototype.hasOwnProperty.call(right, key)) return false;
+        stack.push([left[key], right[key]]);
+      }
+      continue;
+    }
+    return false;
   }
-  if (Array.isArray(a) && Array.isArray(b)) {
-    return a.length === b.length && a.every((value, index) => valuesEqual(value, b[index]));
-  }
-  return false;
+  return true;
 }
 
-function collectFieldChanges(
+function collapseFieldChange(
   before: unknown,
   after: unknown,
   path: string,
   changes: ImportFieldChange[]
 ): void {
+  if (changes.length >= MAX_IMPORT_FIELD_CHANGES_PER_ITEM) return;
   if (valuesEqual(before, after)) return;
+  changes.push({ field: path, before: before ?? null, after: after ?? null });
+}
+
+/**
+ * Emits field-level diffs for normal items and collapses deeper, wider, or
+ * over-long subtrees to one parent-path change so preview size stays bounded.
+ */
+export function collectFieldChanges(
+  before: unknown,
+  after: unknown,
+  path: string,
+  changes: ImportFieldChange[],
+  depth = 0
+): void {
+  if (changes.length >= MAX_IMPORT_FIELD_CHANGES_PER_ITEM) return;
+  if (before === after) return;
   if (isPlainObject(before) && isPlainObject(after)) {
     const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
+    const childPathTooLong = [...keys].some(key => {
+      const childPath = path ? `${path}.${key}` : key;
+      return childPath.length > MAX_IMPORT_FIELD_CHANGE_PATH_LENGTH;
+    });
+    if (
+      depth >= MAX_IMPORT_FIELD_CHANGE_DEPTH ||
+      path.length >= MAX_IMPORT_FIELD_CHANGE_PATH_LENGTH ||
+      childPathTooLong ||
+      keys.size > MAX_IMPORT_FIELD_CHANGES_PER_ITEM - changes.length
+    ) {
+      collapseFieldChange(before, after, path, changes);
+      return;
+    }
     for (const key of keys) {
-      collectFieldChanges(before[key], after[key], path ? `${path}.${key}` : key, changes);
+      collectFieldChanges(
+        before[key],
+        after[key],
+        path ? `${path}.${key}` : key,
+        changes,
+        depth + 1
+      );
     }
     return;
   }
-  changes.push({ field: path, before: before ?? null, after: after ?? null });
+  collapseFieldChange(before, after, path, changes);
 }
 
 function buildCategoryPreview<TCurrent, TImported, TCanonical>(

@@ -1176,6 +1176,99 @@ describe('queued outbox dispatch locking and batching', () => {
     expect(executedQueries[0]).toContain('impact_conversion_reports');
     expect(executedQueries[0]).toContain('RETURNING report.id');
   });
+
+  test('dispatches claimed conversion reports without per-report findFirst point reads', async () => {
+    const { sendImpactConversionPayload } = jest.requireMock('@/lib/impact');
+    const dialect = new PgDialect();
+    const executedQueries: string[] = [];
+    const payload = {
+      CampaignId: 'campaign-1',
+      ActionTrackerId: 42,
+      EventDate: '2026-01-01T00:00:00.000Z',
+      OrderId: 'order-1',
+    };
+    mockExecute.mockImplementation(async (query: unknown) => {
+      executedQueries.push(dialect.sqlToQuery(query as SQL).sql);
+      return {
+        rows: [
+          {
+            id: 'report-deliver',
+            conversion_id: 'conv-1',
+            attempt_count: 1,
+            request_payload: payload,
+          },
+          {
+            id: 'report-retry',
+            conversion_id: 'conv-2',
+            attempt_count: 2,
+            request_payload: payload,
+          },
+          {
+            id: 'report-fail',
+            conversion_id: 'conv-3',
+            attempt_count: 0,
+            request_payload: payload,
+          },
+          {
+            id: 'report-invalid',
+            conversion_id: 'conv-4',
+            attempt_count: 0,
+            request_payload: null,
+          },
+        ],
+      };
+    });
+    sendImpactConversionPayload.mockReset();
+    sendImpactConversionPayload
+      .mockResolvedValueOnce({ ok: true, delivery: 'accepted', responseBody: 'accepted' })
+      .mockResolvedValueOnce({
+        ok: false,
+        failureKind: 'http_5xx',
+        statusCode: 503,
+        responseBody: 'unavailable',
+        error: 'unavailable',
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        failureKind: 'http_4xx',
+        statusCode: 400,
+        responseBody: 'bad request',
+        error: 'bad request',
+      });
+
+    const summary = await dispatchQueuedImpactConversionReports({ limit: 10 });
+
+    expect(summary).toEqual({ claimed: 4, delivered: 1, retried: 1, failed: 2 });
+    expect(executedQueries[0]).toContain(
+      'RETURNING report.id, report.conversion_id, report.request_payload, report.attempt_count'
+    );
+    expect(mockFindFirst).not.toHaveBeenCalled();
+    expect(sendImpactConversionPayload).toHaveBeenCalledTimes(3);
+    expect(mockUpdateSet).toHaveBeenCalledWith(
+      expect.objectContaining({
+        state: ImpactConversionReportState.Delivered,
+        attempt_count: 2,
+      })
+    );
+    expect(mockUpdateSet).toHaveBeenCalledWith(
+      expect.objectContaining({
+        state: ImpactConversionReportState.Retrying,
+        attempt_count: 3,
+      })
+    );
+    expect(mockUpdateSet).toHaveBeenCalledWith(
+      expect.objectContaining({
+        state: ImpactConversionReportState.Failed,
+        attempt_count: 1,
+      })
+    );
+    expect(mockUpdateSet).toHaveBeenCalledWith(
+      expect.objectContaining({
+        state: ImpactConversionReportState.Failed,
+        response_payload: { error: 'missing_request_payload' },
+      })
+    );
+  });
 });
 
 describe('dispatchImpactConversionReportById result persistence', () => {

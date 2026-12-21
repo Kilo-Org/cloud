@@ -8,6 +8,7 @@ import {
   GithubAppPermissionMapSchema,
   STS_GITHUB_APP_RELAY,
   STS_GITHUB_APP_RELAY_INSTALLATIONS,
+  isOrganizationOnlyGithubAppPermissions,
   stsGithubAppRelayInstallationByClientId,
   type GithubAppPermissionLevel,
   type StsGithubAppRelayInstallationName,
@@ -335,8 +336,8 @@ type ValidatedAccessTokenReply = {
   token: string;
   expires_at: string;
   permissions: Record<string, GithubAppPermissionLevel>;
-  repositories: { full_name: string }[];
-  repository_selection: 'selected';
+  repositories?: { full_name: string }[];
+  repository_selection: 'selected' | 'all';
 };
 
 export type AccessTokenValidationFailureCheck =
@@ -350,6 +351,7 @@ export type AccessTokenValidationFailureCheck =
   | 'repositories_mismatch'
   | 'permissions_invalid'
   | 'extra_permission'
+  | 'permission_level_mismatch'
   | 'missing_permission';
 
 export type UpstreamRepositorySelection = 'selected' | 'all' | 'absent' | 'other';
@@ -443,18 +445,63 @@ function validateAccessTokenReply(
   if (new Date(expiresAt).toISOString().slice(0, 19) !== expiresAtRaw.slice(0, 19)) {
     return fail('invalid_expiry');
   }
-  if (selection !== 'selected') {
-    return fail('selection_not_selected');
-  }
-  if (!Array.isArray(rawRepos)) {
-    return fail('repositories_missing');
-  }
   if (
     typeof rawPermissions !== 'object' ||
     rawPermissions === null ||
     Array.isArray(rawPermissions)
   ) {
     return fail('permissions_invalid');
+  }
+
+  const orgOnly = isOrganizationOnlyGithubAppPermissions(requestedPermissions);
+  const hasReturnedRepos = Array.isArray(rawRepos) && rawRepos.length > 0;
+  // GitHub omits `repositories` and grants no implicit `metadata: read` when only organization
+  // permissions are requested. Any repository permission (including `metadata: read`) remains
+  // forbidden when `repositories` is absent or empty.
+  const isOrgOnlyUnscoped = orgOnly && !hasReturnedRepos;
+
+  const permissions: Record<string, GithubAppPermissionLevel> = {};
+  for (const name of Object.keys(rawPermissions)) {
+    const level: unknown = Reflect.get(rawPermissions, name);
+    if (level !== 'read' && level !== 'write') return fail('permissions_invalid');
+    if (!isOrgOnlyUnscoped && name === 'metadata' && level === 'read') {
+      permissions[name] = level;
+      continue;
+    }
+    if (!Object.hasOwn(requestedPermissions, name)) return fail('extra_permission');
+    if (requestedPermissions[name] !== level) return fail('permission_level_mismatch');
+    permissions[name] = level;
+  }
+  for (const [name, level] of Object.entries(requestedPermissions)) {
+    if (!Object.hasOwn(permissions, name) || permissions[name] !== level) {
+      return fail('missing_permission');
+    }
+  }
+
+  if (isOrgOnlyUnscoped) {
+    if (rawRepos !== undefined && !Array.isArray(rawRepos)) {
+      return fail('repositories_mismatch');
+    }
+    if (selection !== 'selected' && selection !== 'all') {
+      return fail('selection_not_selected');
+    }
+    return {
+      ok: true,
+      reply: {
+        token: unverifiedToken,
+        expires_at: expiresAtRaw,
+        permissions,
+        ...(Array.isArray(rawRepos) ? { repositories: [] } : {}),
+        repository_selection: selection,
+      },
+    };
+  }
+
+  if (selection !== 'selected') {
+    return fail('selection_not_selected');
+  }
+  if (!Array.isArray(rawRepos)) {
+    return fail('repositories_missing');
   }
 
   const expectedRepos = new Set(requestedRepos.map(name => `${owner}/${name}`.toLowerCase()));
@@ -474,21 +521,6 @@ function validateAccessTokenReply(
     repositories.push({ full_name: fullName });
   }
   if (repositories.length !== expectedRepos.size) return fail('repositories_mismatch');
-
-  const permissions: Record<string, GithubAppPermissionLevel> = {};
-  for (const name of Object.keys(rawPermissions)) {
-    const level: unknown = Reflect.get(rawPermissions, name);
-    if (level !== 'read' && level !== 'write') return fail('permissions_invalid');
-    if (name === 'metadata' && level === 'read') {
-      permissions[name] = level;
-      continue;
-    }
-    if (requestedPermissions[name] !== level) return fail('extra_permission');
-    permissions[name] = level;
-  }
-  for (const [name, level] of Object.entries(requestedPermissions)) {
-    if (permissions[name] !== level) return fail('missing_permission');
-  }
 
   return {
     ok: true,

@@ -180,7 +180,7 @@ import {
   BOT_LAUNCH_CONSUMED_KEY,
   createBotSessionRuntime,
 } from '../../session/bot-session-runtime.js';
-import type { WrapperPty } from '../../terminal/types.js';
+import type { TerminalPty as WrapperPty } from '../../shared/terminal-contracts.js';
 import type { OperationResult } from '../../persistence/types.js';
 import {
   CurrentSessionMetadataSchema,

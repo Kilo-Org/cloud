@@ -59,6 +59,11 @@ import {
 } from '@/lib/cloud-agent/constants';
 import { PREVIEW_PORT_MAX, PREVIEW_PORT_MIN } from '@cloud-agent-shared/preview-port';
 import { previewTargetSchema, type PreviewTarget } from '@cloud-agent-shared/preview-target';
+import {
+  terminalPtyIdSchema,
+  terminalPtySchema,
+  terminalSizeSchema,
+} from '@cloud-agent-shared/terminal-contracts';
 
 export {
   SandboxStatusSnapshotSchema as baseGetSandboxStatusNextOutputSchema,
@@ -826,26 +831,11 @@ export const baseWorktreeFileNextSchema = worktreeFileQuerySchema.extend(
   baseWorktreeChangesNextSchema.shape
 );
 
-export const cloudAgentTerminalSizeSchema = z.object({
-  cols: z.number().int().min(2).max(500),
-  rows: z.number().int().min(2).max(200),
-});
+export const cloudAgentTerminalSizeSchema = terminalSizeSchema;
 
-export const cloudAgentTerminalPtyIdSchema = z
-  .string()
-  .min(1)
-  .max(128)
-  .regex(/^[a-zA-Z0-9_-]+$/);
+export const cloudAgentTerminalPtyIdSchema = terminalPtyIdSchema;
 
-export const cloudAgentTerminalPtySchema = z.object({
-  id: cloudAgentTerminalPtyIdSchema,
-  title: z.string(),
-  command: z.string(),
-  args: z.array(z.string()),
-  cwd: z.string(),
-  status: z.enum(['running', 'exited']),
-  pid: z.number().int(),
-});
+export const cloudAgentTerminalPtySchema = terminalPtySchema;
 
 export const baseCreateTerminalNextSchema = z
   .object({

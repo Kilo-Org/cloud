@@ -24,6 +24,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { logToFile } from './utils.js';
 import { kiloClientConfig, kiloServerHeaders, type KiloServer } from './kilo-server-auth.js';
+import type { TerminalPty, TerminalSize } from '../../src/shared/terminal-contracts.js';
 import {
   boundSlashCommandCatalog,
   toSlashCommandInfo,
@@ -694,20 +695,8 @@ export type NetworkWait = {
   restored: boolean;
 };
 
-export type WrapperPty = {
-  id: string;
-  title: string;
-  command: string;
-  args: string[];
-  cwd: string;
-  status: 'running' | 'exited';
-  pid: number;
-};
-
-export type WrapperPtySize = {
-  cols: number;
-  rows: number;
-};
+export type WrapperPty = TerminalPty;
+export type WrapperPtySize = TerminalSize;
 
 /**
  * Whether two directory strings name the same place. The native server stores

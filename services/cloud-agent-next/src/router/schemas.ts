@@ -55,6 +55,13 @@ import {
 import { GetEgressAuditInputSchema } from '../shared/egress-audit.js';
 import { mcpServersRecordSchema } from '../shared/prepare-session-limits.js';
 import { bitbucketReviewTargetSchema } from '../shared/bitbucket-review-target.js';
+import {
+  terminalPtyIdSchema as PtyIdSchema,
+  terminalSizeSchema as TerminalSizeSchema,
+  terminalPtySchema as TerminalPtySchema,
+} from '../shared/terminal-contracts.js';
+
+export { PtyIdSchema, TerminalSizeSchema, TerminalPtySchema };
 
 export { GetEgressAuditResponseSchema as GetEgressAuditOutput } from '../shared/egress-audit.js';
 export type { GetEgressAuditResponse } from '../shared/egress-audit.js';
@@ -376,27 +383,6 @@ export const SendMessageV2Input = z
   });
 
 export type SendMessageV2InputPayload = z.infer<typeof SendMessageV2Payload>;
-
-export const PtyIdSchema = z
-  .string()
-  .min(1)
-  .max(128)
-  .regex(/^[a-zA-Z0-9_-]+$/, 'Invalid PTY ID format');
-
-export const TerminalSizeSchema = z.object({
-  cols: z.number().int().min(2).max(500),
-  rows: z.number().int().min(2).max(200),
-});
-
-export const TerminalPtySchema = z.object({
-  id: PtyIdSchema,
-  title: z.string(),
-  command: z.string(),
-  args: z.array(z.string()),
-  cwd: z.string(),
-  status: z.enum(['running', 'exited']),
-  pid: z.number().int(),
-});
 
 export const CreateTerminalInput = z
   .object({

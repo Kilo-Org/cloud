@@ -18,8 +18,16 @@ import {
   StartSessionInput,
   SyncWorktreeBranchInput,
   TransientErrorResponse,
+  PtyIdSchema,
+  TerminalPtySchema,
+  TerminalSizeSchema,
   branchNameSchema,
 } from './schemas.js';
+import {
+  terminalPtyIdSchema,
+  terminalPtySchema,
+  terminalSizeSchema,
+} from '../shared/terminal-contracts.js';
 import { RETRYABLE_RESULT_CODES } from '../shared/retryable-result-codes.js';
 import { parseCanonicalBitbucketCloneUrl } from '../types.js';
 import { SAFE_FAILURE_MESSAGE_MAX_LENGTH } from '../session/safe-failure-projection.js';
@@ -1538,5 +1546,34 @@ describe('worktree branch operation additions', () => {
     ).toBe(false);
     expect(AdoptWorktreeBaseInput.safeParse({ ...valid, baseSha: 'abc' }).success).toBe(false);
     expect(AdoptWorktreeBaseInput.safeParse({ ...valid, baseBranch: '' }).success).toBe(false);
+  });
+});
+
+describe('terminal contracts', () => {
+  it('derives router schemas from the canonical terminal contracts', () => {
+    expect(PtyIdSchema).toBe(terminalPtyIdSchema);
+    expect(TerminalSizeSchema).toBe(terminalSizeSchema);
+    expect(TerminalPtySchema).toBe(terminalPtySchema);
+  });
+
+  it('keeps PTY ID, size, and status validation bounds', () => {
+    expect(PtyIdSchema.safeParse('pty_123').success).toBe(true);
+    expect(PtyIdSchema.safeParse('pty.invalid').success).toBe(false);
+    expect(PtyIdSchema.safeParse('a'.repeat(128)).success).toBe(true);
+    expect(PtyIdSchema.safeParse('a'.repeat(129)).success).toBe(false);
+    expect(TerminalSizeSchema.safeParse({ cols: 2, rows: 200 }).success).toBe(true);
+    expect(TerminalSizeSchema.safeParse({ cols: 1, rows: 2 }).success).toBe(false);
+    expect(TerminalSizeSchema.safeParse({ cols: 2, rows: 201 }).success).toBe(false);
+    const pty = {
+      id: 'pty_123',
+      title: 't',
+      command: 'c',
+      args: [],
+      cwd: '/',
+      status: 'running',
+      pid: 1,
+    };
+    expect(TerminalPtySchema.safeParse(pty).success).toBe(true);
+    expect(TerminalPtySchema.safeParse({ ...pty, status: 'paused' }).success).toBe(false);
   });
 });

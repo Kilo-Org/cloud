@@ -680,6 +680,58 @@ describe('createSpendAlertSweepStore batched reads', () => {
     expect(database.statements).toHaveLength(0);
   });
 
+  it('reads standard and monthly scopes in one aggregate statement', async () => {
+    const database = storeDatabase(
+      [
+        ruleRow('user:standard', { windowHours: 24 }),
+        ruleRow('user:monthly', { windowHours: 720 }),
+        ruleRow('user:anomaly', {
+          ruleId: 'user:anomaly-anomaly',
+          kind: 'anomaly',
+          windowHours: null,
+          thresholdMicrodollars: null,
+          multiplierBasisPoints: 300,
+        }),
+      ],
+      [
+        totalsRow('user:standard', { window_24: 11, window_720: 99 }),
+        totalsRow('user:monthly', { window_720: 88 }),
+        totalsRow('user:anomaly', { current_hour: 5 }),
+      ]
+    );
+    const store = createSpendAlertSweepStore(database.database);
+
+    const snapshots = await store.loadScopeSnapshots(
+      ['user:standard', 'user:monthly', 'user:anomaly'],
+      NOW
+    );
+
+    expect(database.statements).toHaveLength(2);
+    const { sql: text, params } = new PgDialect().sqlToQuery(database.statements[1] as SQL);
+    expect(params).toContainEqual(['standard', 'anomaly']);
+    expect(params).toContainEqual(['monthly']);
+    expect(text).toContain('greatest(lo');
+    expect(snapshots.get('user:standard')?.windowMicrodollars).toEqual({ 24: 11 });
+    expect(snapshots.get('user:monthly')?.windowMicrodollars).toEqual({ 720: 88 });
+    expect(snapshots.get('user:anomaly')?.windowMicrodollars).toEqual({});
+  });
+
+  it('skips the spend transaction when every configured scope is disabled', async () => {
+    const database = storeDatabase(
+      [ruleRow('user:disabled', { enabled: false })],
+      [totalsRow('user:disabled', { current_hour: 9 })]
+    );
+    const store = createSpendAlertSweepStore(database.database);
+
+    const snapshots = await store.loadScopeSnapshots(['user:disabled'], NOW);
+
+    expect(database.statements).toHaveLength(0);
+    expect(snapshots.get('user:disabled')).toMatchObject({
+      enabled: false,
+      currentHourMicrodollars: 0,
+    });
+  });
+
   it('does not read at all for a batch whose keys name no scope', async () => {
     const database = storeDatabase([ruleRow('user:a')], []);
     const store = createSpendAlertSweepStore(database.database);

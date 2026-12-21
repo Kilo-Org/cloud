@@ -327,7 +327,7 @@ export async function evaluateScope(
 // ---------------------------------------------------------------------------
 
 /**
- * One settings+rules+state read and at most two aggregate queries per batch.
+ * One settings+rules+state read and at most one aggregate query per batch.
  * Only scopes with a monthly threshold need more than the baseline's 14 days.
  */
 export function createSpendAlertSweepStore(database: Db): SpendAlertSweepStore {
@@ -414,15 +414,17 @@ export function createSpendAlertSweepStore(database: Db): SpendAlertSweepStore {
         if (threshold?.windowHours === 720) monthly.push(key);
         else standard.push(key);
       }
-      const totalsByScope = await database.transaction(async tx => {
-        // During an outage the unbuilt range can cover the entire alert window.
-        // Abort a slow read instead of deciding alerts from incomplete totals.
-        await tx.execute(sql`SET LOCAL statement_timeout = '30s'`);
-        const totals = await readSpendTotals(tx, standard, now);
-        const monthlyTotals = await readSpendTotals(tx, monthly, now, { includeMonthly: true });
-        for (const [key, spend] of monthlyTotals) totals.set(key, spend);
-        return totals;
-      });
+      const totalsByScope: Awaited<ReturnType<typeof readSpendTotals>> =
+        standard.length === 0 && monthly.length === 0
+          ? new Map()
+          : await database.transaction(async tx => {
+              // During an outage the unbuilt range can cover the entire alert window.
+              // Abort a slow read instead of deciding alerts from incomplete totals.
+              await tx.execute(sql`SET LOCAL statement_timeout = '30s'`);
+              return readSpendTotals(tx, [...standard, ...monthly], now, {
+                monthlyScopeKeys: monthly,
+              });
+            });
 
       for (const [scopeKey, enabled] of enabledByScope) {
         const rules = rulesByScope.get(scopeKey) ?? [];

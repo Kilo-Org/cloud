@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  AUTHORITY_EFFECT_KIND,
   CredentialRemovalRequestSchema,
   CredentialResetRequestSchema,
   EmailSyncRequestSchema,
@@ -24,11 +25,23 @@ const Effect = z.union([
   z
     .strictObject({ kind: SubjectOperationSchema, body: SubjectOperationRequestSchema })
     .refine(effect => reasonAllowed(effect.kind, effect.body.reason)),
-  z.strictObject({ kind: z.literal('email'), body: EmailSyncRequestSchema }),
-  z.strictObject({ kind: z.literal('credential-removal'), body: CredentialRemovalRequestSchema }),
-  z.strictObject({ kind: z.literal('credential-reset'), body: CredentialResetRequestSchema }),
-  z.strictObject({ kind: z.literal('workos-relink'), body: WorkosRelinkRequestSchema }),
-  z.strictObject({ kind: z.literal('membership-removed'), body: MembershipRemovedRequestSchema }),
+  z.strictObject({ kind: z.literal(AUTHORITY_EFFECT_KIND.email), body: EmailSyncRequestSchema }),
+  z.strictObject({
+    kind: z.literal(AUTHORITY_EFFECT_KIND.credentialRemoval),
+    body: CredentialRemovalRequestSchema,
+  }),
+  z.strictObject({
+    kind: z.literal(AUTHORITY_EFFECT_KIND.credentialReset),
+    body: CredentialResetRequestSchema,
+  }),
+  z.strictObject({
+    kind: z.literal(AUTHORITY_EFFECT_KIND.workosRelink),
+    body: WorkosRelinkRequestSchema,
+  }),
+  z.strictObject({
+    kind: z.literal(AUTHORITY_EFFECT_KIND.membershipRemoved),
+    body: MembershipRemovedRequestSchema,
+  }),
 ]);
 
 /** Ordered effects with the exact subjects and versions Web reserved before its mutation. */

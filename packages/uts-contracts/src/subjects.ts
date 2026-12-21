@@ -591,15 +591,37 @@ export function utsOrganizationDisplayName(name: string, organizationId: string)
   return full.slice(0, splitsPair ? UTS_ORGANIZATION_NAME_MAX - 1 : UTS_ORGANIZATION_NAME_MAX);
 }
 
+/** The canonical authority effect kinds, shared by the wire contracts and the effect producers. */
+export const AUTHORITY_EFFECT_KIND = {
+  email: 'email',
+  credentialRemoval: 'credential-removal',
+  credentialReset: 'credential-reset',
+  workosRelink: 'workos-relink',
+  membershipRemoved: 'membership-removed',
+} as const;
+
 /** The path segment of each authority sync: `POST /internal/authority/<kind>`. */
 export const AuthorityKindSchema = z.enum([
-  'email',
-  'credential-removal',
-  'credential-reset',
-  'workos-relink',
-  'membership-removed',
+  AUTHORITY_EFFECT_KIND.email,
+  AUTHORITY_EFFECT_KIND.credentialRemoval,
+  AUTHORITY_EFFECT_KIND.credentialReset,
+  AUTHORITY_EFFECT_KIND.workosRelink,
+  AUTHORITY_EFFECT_KIND.membershipRemoved,
 ]);
 export type AuthorityKind = z.infer<typeof AuthorityKindSchema>;
+
+/**
+ * The authority effect kinds that remove or replace a credential. The hold commit recovery guard
+ * and the effect producers share this set; membership removals and subject operations are not
+ * credential effects.
+ */
+export const AUTHORITY_CREDENTIAL_EFFECT_KINDS = [
+  AUTHORITY_EFFECT_KIND.email,
+  AUTHORITY_EFFECT_KIND.credentialRemoval,
+  AUTHORITY_EFFECT_KIND.credentialReset,
+  AUTHORITY_EFFECT_KIND.workosRelink,
+] as const;
+export type AuthorityCredentialEffectKind = (typeof AUTHORITY_CREDENTIAL_EFFECT_KINDS)[number];
 
 /**
  * `applied`, `already_applied` (the same `operation_id`, an effect that already holds, or a

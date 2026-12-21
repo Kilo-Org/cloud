@@ -1,5 +1,5 @@
 import type { UtsEnvironment, WebAuthorityHeartbeatRequest } from '@kilocode/uts-contracts';
-import { and, eq, gt, sql } from 'drizzle-orm';
+import { and, eq, exists, gt, sql } from 'drizzle-orm';
 import type { IdentityStore, UtsDb } from '../db/client';
 import { webAuthorityReadiness } from '../db/schema';
 
@@ -16,6 +16,11 @@ export function freshReadiness(db: UtsDb, environment: string, generation?: numb
           : eq(webAuthorityReadiness.generation, String(generation))
       )
     );
+}
+
+/** Whether the environment's authority readiness is fresh, for raw-SQL existence checks. */
+export function freshReadinessExists(db: UtsDb, environment: string, generation?: number) {
+  return exists(freshReadiness(db, environment, generation));
 }
 
 export async function renewReadiness(

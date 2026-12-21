@@ -1,5 +1,5 @@
 import type { AuthorityHoldPrepare } from '@kilocode/uts-contracts';
-import type { SQL } from 'drizzle-orm';
+import { sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it } from 'vitest';
 import type { IdentityStore, UtsDb } from '../../src/db/client';
@@ -75,6 +75,9 @@ function fixture(
       for(value: unknown) {
         forClause = value;
         return builder;
+      },
+      getSQL() {
+        return sql`select 1 from ${table as SQLWrapper} where ${condition}`;
       },
       then<TResult1 = unknown[], TResult2 = never>(
         onFulfilled?: ((value: unknown[]) => TResult1 | PromiseLike<TResult1>) | null,

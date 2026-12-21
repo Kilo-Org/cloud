@@ -1,3 +1,4 @@
+import { AUTHORITY_EFFECT_KIND } from '@kilocode/uts-contracts';
 import { and, eq, sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
@@ -22,7 +23,7 @@ import { revokeEverything } from './revoke-store';
 import type { CredentialResetInput, SyncRow } from './store';
 
 const operation = 'credential_reset_sync';
-const effectKind = 'credential-reset';
+const effectKind = AUTHORITY_EFFECT_KIND.credentialReset;
 const m = signInMethods;
 const k = passkeyCredentials;
 

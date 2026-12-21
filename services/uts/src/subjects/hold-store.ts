@@ -1,4 +1,5 @@
 import {
+  AUTHORITY_CREDENTIAL_EFFECT_KINDS,
   AuthorityHoldStateSchema,
   type AuthorityHoldAnswer,
   type AuthorityHoldCancelAnswer,
@@ -16,11 +17,10 @@ import {
   passkeyCredentials,
   signInMethods,
   subjectOperations,
-  webAuthorityReadiness,
 } from '../db/schema';
 import { lockSubject } from './authority-locks';
 import { authorityEffectDigest, maskHeldAccount, restoreHeldAccount } from './held-effects';
-import { freshReadiness } from './readiness-store';
+import { freshReadiness, freshReadinessExists } from './readiness-store';
 import type { AuthorityHoldInput } from './store';
 
 const readinessExpired = Symbol();
@@ -83,10 +83,11 @@ async function prepare(
       prior.applied_count AS prior_count,
       prior.batch_digest AS prior_digest,
       (prior.batch_digest = ${digest}) AS prior_matches,
-      (${requireFreshHold} AND prior.subject IS DISTINCT FROM ${subject}::text AND NOT EXISTS (
-        SELECT 1 FROM ${webAuthorityReadiness}
-        WHERE environment = ${environment} AND fresh_until > clock_timestamp()
-      )) AS heartbeat_stale,
+      (
+        ${requireFreshHold}
+        AND prior.subject IS DISTINCT FROM ${subject}::text
+        AND NOT ${freshReadinessExists(tx, environment)}
+      ) AS heartbeat_stale,
       EXISTS (
         SELECT 1 FROM ${h} AS pending
         WHERE pending.subject = ${subject} AND pending.state = 'prepared'
@@ -246,7 +247,10 @@ export async function authorityHold(
               rows: [recovery],
             } = await tx.execute<{ required: boolean }>(sql`
               SELECT EXISTS (SELECT 1 FROM ${accounts} WHERE id = ${subject} AND credential_import_version IS NOT NULL)
-              AND EXISTS (SELECT 1 FROM ${e} WHERE intent_id = ${intentId} AND effect_kind IN ('email', 'credential-removal', 'credential-reset', 'workos-relink'))
+              AND EXISTS (SELECT 1 FROM ${e} WHERE intent_id = ${intentId} AND effect_kind IN (${sql.join(
+                AUTHORITY_CREDENTIAL_EFFECT_KINDS.map(kind => sql`${kind}`),
+                sql`, `
+              )}))
               AND NOT EXISTS (SELECT 1 FROM ${signInMethods} WHERE account_id = ${subject}
                 UNION ALL SELECT 1 FROM ${passkeyCredentials} WHERE account_id = ${subject}) AS required
             `);

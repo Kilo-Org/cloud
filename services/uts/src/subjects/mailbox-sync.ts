@@ -1,3 +1,4 @@
+import { AUTHORITY_EFFECT_KIND } from '@kilocode/uts-contracts';
 import { and, eq, ne, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { writeAuditEvent, writeAuditEvents } from '../audit/write';
 import type { UtsDb } from '../db/client';
@@ -53,6 +54,7 @@ import {
 import type { EmailSyncInput, SyncRow } from './store';
 
 const operation = 'email_sync';
+const effectKind = AUTHORITY_EFFECT_KIND.email;
 const emailTaken = { outcome: 'retry_later', error: 'email_taken' } as const;
 const recoveryError = 'credential_recovery_required';
 const a = accounts;
@@ -399,7 +401,7 @@ export async function syncPrimaryEmail(
     operationId,
     subject,
     workload,
-    kind: 'email',
+    kind: effectKind,
     body,
   });
   if (effect.kind === 'replay')
@@ -439,7 +441,7 @@ export async function syncPrimaryEmail(
         await settleAuthorityEffect(tx, {
           subject,
           operationId,
-          effectKind: 'email',
+          effectKind,
           hold: effect,
           result: { outcome: applied.outcome, feedEntries: [] },
         });
@@ -451,7 +453,7 @@ export async function syncPrimaryEmail(
     await settleAuthorityEffect(tx, {
       subject,
       operationId,
-      effectKind: 'email',
+      effectKind,
       hold: effect,
       result,
     });

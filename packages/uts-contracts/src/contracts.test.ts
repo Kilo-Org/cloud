@@ -91,6 +91,7 @@ import {
   AccountCheckAnswerSchema,
   AccountCheckRequestSchema,
   AccountImportRequestSchema,
+  AUTHORITY_CREDENTIAL_EFFECT_KINDS,
   AuthorityKindSchema,
   aaguidOrNull,
   rfc9562AaguidOrNull,
@@ -2199,8 +2200,16 @@ describe('the membership-removed authority sync', () => {
     notify: ['oauth/google:2'],
   };
 
+  it('keeps the credential effect kinds aligned with every authority kind except membership removal', () => {
+    const nonCredential = new Set(['membership-removed']);
+    expect([...AUTHORITY_CREDENTIAL_EFFECT_KINDS].sort()).toEqual(
+      AuthorityKindSchema.options.filter(kind => !nonCredential.has(kind)).sort()
+    );
+  });
+
   it('is an authority kind whose body names one org, its change and who to notify', () => {
     expect(AuthorityKindSchema.safeParse('membership-removed').success).toBe(true);
+    expect(AUTHORITY_CREDENTIAL_EFFECT_KINDS).not.toContain('membership-removed');
     expect(MembershipRemovedRequestSchema.safeParse(request).success).toBe(true);
     expect(
       MembershipRemovedRequestSchema.safeParse({ ...request, change: 'demoted', notify: [] })
@@ -2254,6 +2263,7 @@ describe('the credential-reset authority sync', () => {
 
   it('is an authority kind whose body names only the mailbox the reset keeps', () => {
     expect(AuthorityKindSchema.safeParse('credential-reset').success).toBe(true);
+    expect(AUTHORITY_CREDENTIAL_EFFECT_KINDS).toContain('credential-reset');
     expect(CredentialResetRequestSchema.safeParse(request).success).toBe(true);
   });
 

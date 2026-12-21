@@ -36,6 +36,11 @@ import {
 } from './owner';
 import { specificRefusalCodesFor } from './refusal';
 import { classifyConnectionConnectorColumns, type ConnectionConnector } from '../connector';
+import {
+  claudeBillingByokEligibilityOwnerKey,
+  invalidateAllClaudeBillingByokEligibility,
+  invalidateClaudeBillingByokEligibility,
+} from './byok-eligibility-cache';
 
 export type { ClaudeBillingOwner } from './owner';
 
@@ -202,6 +207,7 @@ export async function activateClaudeBillingGrant(
     .update(claude_billing_connection_grants)
     .set({ payer_connection_id: payerConnectionId, created_by: createdBy, removed_at: null })
     .where(claudeBillingGrantOwnerWhere(owner));
+  invalidateClaudeBillingByokEligibility(claudeBillingByokEligibilityOwnerKey(owner));
 }
 
 /**
@@ -530,7 +536,7 @@ export async function shareClaudeBillingConnection(
   createdBy: string,
   onDb: DrizzleConnection = db
 ): Promise<ClaudeBillingConnectionRow> {
-  return await withClaudeBillingPayerLock(
+  const shared = await withClaudeBillingPayerLock(
     sourceOwner,
     async (tx, source) => {
       if (!source || source.connection.status !== ClaudeBillingConnectionStatus.Connected) {
@@ -615,6 +621,9 @@ export async function shareClaudeBillingConnection(
     },
     onDb
   );
+  invalidateClaudeBillingByokEligibility(claudeBillingByokEligibilityOwnerKey(sourceOwner));
+  invalidateClaudeBillingByokEligibility(claudeBillingByokEligibilityOwnerKey(targetOwner));
+  return shared;
 }
 
 async function deletePersonalAnthropicByokKey(
@@ -688,7 +697,7 @@ export async function removeClaudeBillingGrant(
   owner: ClaudeBillingOwner,
   onDb: DrizzleConnection = db
 ): Promise<UnreferencedClaudeBillingPayer | null> {
-  return await withClaudeBillingPayerLock(
+  const removed = await withClaudeBillingPayerLock(
     owner,
     async (tx, connection) => {
       if (!connection) return null;
@@ -726,6 +735,8 @@ export async function removeClaudeBillingGrant(
     },
     onDb
   );
+  invalidateClaudeBillingByokEligibility(claudeBillingByokEligibilityOwnerKey(owner));
+  return removed;
 }
 
 function ownerToInput(owner: ClaudeBillingOwner): ClaudeBillingOwnerInput {
@@ -1036,6 +1047,7 @@ export async function removeUserClaudeBillingGrants(
       }
     }
   });
+  invalidateAllClaudeBillingByokEligibility();
 }
 
 /**
@@ -1095,6 +1107,7 @@ export async function markClaudeBillingUnavailable(
     },
     onDb
   );
+  invalidateAllClaudeBillingByokEligibility();
 }
 
 /** Records a refusal that leaves the connection usable, such as a spend limit. */

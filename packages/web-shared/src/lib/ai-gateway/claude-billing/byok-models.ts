@@ -7,6 +7,12 @@ import { isLatestAliasId } from '@kilocode/web-shared/lib/ai-gateway/providers/g
 import { isClaudeOperatorConfigured } from './operator';
 import { resolveClaudeBillingModel } from './routing';
 import { getGrantedClaudeBillingConnection, type ClaudeBillingOwner } from './store';
+import {
+  claudeBillingByokEligibilityCacheGeneration,
+  claudeBillingByokEligibilityOwnerKey,
+  readClaudeBillingByokEligibilityCache,
+  writeClaudeBillingByokEligibilityCache,
+} from './byok-eligibility-cache';
 
 const ANTHROPIC_MODEL_PREFIX = /^anthropic\//i;
 
@@ -23,6 +29,12 @@ export type ClaudeBillingByokEligibility =
       kind: 'active';
       tagModels<T extends ByokTagModel>(models: T[]): Promise<T[]>;
     };
+
+const INACTIVE_ELIGIBILITY: ClaudeBillingByokEligibility = { kind: 'inactive' };
+const ACTIVE_ELIGIBILITY: ClaudeBillingByokEligibility = {
+  kind: 'active',
+  tagModels: tagConnectedClaudeBillingModels,
+};
 
 async function tagConnectedClaudeBillingModels<T extends ByokTagModel>(models: T[]): Promise<T[]> {
   const candidates: number[] = [];
@@ -59,13 +71,19 @@ async function tagConnectedClaudeBillingModels<T extends ByokTagModel>(models: T
 export async function prepareClaudeBillingByokEligibility(
   owner: ClaudeBillingOwner
 ): Promise<ClaudeBillingByokEligibility> {
-  if (!isClaudeOperatorConfigured()) return { kind: 'inactive' };
+  if (!isClaudeOperatorConfigured()) return INACTIVE_ELIGIBILITY;
+
+  const ownerKey = claudeBillingByokEligibilityOwnerKey(owner);
+  const cached = readClaudeBillingByokEligibilityCache(ownerKey);
+  if (cached !== null) return cached ? ACTIVE_ELIGIBILITY : INACTIVE_ELIGIBILITY;
+
+  const generation = claudeBillingByokEligibilityCacheGeneration();
   // A lagging replica only delays the badge, which later page loads recompute.
+  // Database errors propagate without being cached so the next request retries.
   const granted = await getGrantedClaudeBillingConnection(owner, readDb);
-  if (granted?.connection.status !== ClaudeBillingConnectionStatus.Connected) {
-    return { kind: 'inactive' };
-  }
-  return { kind: 'active', tagModels: tagConnectedClaudeBillingModels };
+  const active = granted?.connection.status === ClaudeBillingConnectionStatus.Connected;
+  writeClaudeBillingByokEligibilityCache(ownerKey, active, generation);
+  return active ? ACTIVE_ELIGIBILITY : INACTIVE_ELIGIBILITY;
 }
 
 /**

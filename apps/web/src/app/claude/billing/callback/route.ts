@@ -15,6 +15,10 @@ import {
   activateClaudeBillingGrant,
   type ClaudeBillingOwner,
 } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
+import {
+  claudeBillingByokEligibilityOwnerKey,
+  invalidateClaudeBillingByokEligibility,
+} from '@kilocode/web-shared/lib/ai-gateway/claude-billing/byok-eligibility-cache';
 import { consumeClaudeBillingPending } from '@/lib/claude-billing/pending';
 import { validateReturnPath } from '@/lib/integrations/validate-return-path';
 import {
@@ -185,6 +189,9 @@ export async function GET(request: NextRequest) {
   } catch {
     return outcomeRedirect(returnPath, owner, 'failed');
   }
+  // Invalidate after the transaction commits so a concurrent catalog read
+  // cannot cache the pre-approval connection state.
+  invalidateClaudeBillingByokEligibility(claudeBillingByokEligibilityOwnerKey(owner));
 
   return outcomeRedirect(returnPath, owner, 'connected');
 }

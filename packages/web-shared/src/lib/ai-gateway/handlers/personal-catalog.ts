@@ -6,14 +6,8 @@ import {
   type EnabledByokProvider,
 } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import { withoutUnservableByokOnlyModels } from '@kilocode/web-shared/lib/ai-gateway/catalog-visibility';
-import {
-  prepareClaudeBillingByokEligibility,
-  tagClaudeBillingByokModels,
-} from '@kilocode/web-shared/lib/ai-gateway/claude-billing/byok-models';
-import {
-  prepareOpenAiChatGptByokEligibility,
-  tagOpenAiChatGptByokModels,
-} from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing';
+import { prepareClaudeBillingByokEligibility } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/byok-models';
+import { prepareOpenAiChatGptByokEligibility } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing';
 import {
   getDirectByokCatalogServingForKeys,
   getDirectByokModels,
@@ -38,18 +32,26 @@ export async function tagPersonalByokAvailability(
   models: OpenRouterCatalogModel[],
   enabledKeys?: readonly EnabledByokProvider[]
 ) {
-  const keys = enabledKeys ?? (await getEnabledByokProviders(readDb, { type: 'user', id: userId }));
+  const keysPromise =
+    enabledKeys !== undefined
+      ? Promise.resolve(enabledKeys)
+      : getEnabledByokProviders(readDb, { type: 'user', id: userId });
+  const [keys, chatGptEligibility, claudeEligibility] = await Promise.all([
+    keysPromise,
+    prepareOpenAiChatGptByokEligibility({ kiloUserId: userId, organizationId: null }),
+    prepareClaudeBillingByokEligibility({ kind: 'personal', kiloUserId: userId }),
+  ]);
   const providerIds = keys.map(key => key.providerId);
   const [modelsWithKeys, directServing] = await Promise.all([
     addUserByokAvailability(models, providerIds),
     getDirectByokCatalogServingForKeys(keys),
   ]);
   const withKeys = addDirectByokCatalogAvailability(modelsWithKeys, directServing);
-  const withChatGpt = await tagOpenAiChatGptByokModels(
-    { kiloUserId: userId, organizationId: null },
-    withKeys
-  );
-  return tagClaudeBillingByokModels({ kind: 'personal', kiloUserId: userId }, withChatGpt);
+  const withChatGpt =
+    chatGptEligibility.kind === 'active' ? await chatGptEligibility.tagModels(withKeys) : withKeys;
+  return claudeEligibility.kind === 'active'
+    ? await claudeEligibility.tagModels(withChatGpt)
+    : withChatGpt;
 }
 
 /**

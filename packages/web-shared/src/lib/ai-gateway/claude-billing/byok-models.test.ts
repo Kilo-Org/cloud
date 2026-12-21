@@ -18,6 +18,11 @@ import { isClaudeOperatorConfigured } from './operator';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { resolveClaudeBillingModel } from './routing';
 import { prepareClaudeBillingByokEligibility, tagClaudeBillingByokModels } from './byok-models';
+import {
+  claudeBillingByokEligibilityOwnerKey,
+  invalidateClaudeBillingByokEligibility,
+  resetClaudeBillingByokEligibilityCacheForTest,
+} from './byok-eligibility-cache';
 
 const owner = { kind: 'personal', kiloUserId: 'user-1' } as const;
 const models = [
@@ -46,6 +51,7 @@ function granted(row: ClaudeBillingConnectionRow | null): ClaudeBillingGrantedCo
 
 describe('prepareClaudeBillingByokEligibility', () => {
   beforeEach(() => {
+    resetClaudeBillingByokEligibilityCacheForTest();
     jest.mocked(isClaudeOperatorConfigured).mockReset().mockReturnValue(true);
     jest.mocked(resolveClaudeBillingModel).mockClear();
     jest
@@ -81,10 +87,72 @@ describe('prepareClaudeBillingByokEligibility', () => {
     ]);
     expect(getGrantedClaudeBillingConnection).toHaveBeenCalledTimes(1);
   });
+
+  it('caches active and inactive eligibility across repeated reads until invalidated', async () => {
+    await expect(prepareClaudeBillingByokEligibility(owner)).resolves.toMatchObject({
+      kind: 'active',
+    });
+    await expect(prepareClaudeBillingByokEligibility(owner)).resolves.toMatchObject({
+      kind: 'active',
+    });
+    expect(getGrantedClaudeBillingConnection).toHaveBeenCalledTimes(1);
+
+    invalidateClaudeBillingByokEligibility(claudeBillingByokEligibilityOwnerKey(owner));
+    jest.mocked(getGrantedClaudeBillingConnection).mockResolvedValue(null);
+    await expect(prepareClaudeBillingByokEligibility(owner)).resolves.toEqual({
+      kind: 'inactive',
+    });
+    await expect(prepareClaudeBillingByokEligibility(owner)).resolves.toEqual({
+      kind: 'inactive',
+    });
+    expect(getGrantedClaudeBillingConnection).toHaveBeenCalledTimes(2);
+  });
+
+  it('shares one cache entry for organization owners that differ only in case', async () => {
+    const upper = { kind: 'organization', organizationId: 'ORG-1' } as const;
+    const lower = { kind: 'organization', organizationId: 'org-1' } as const;
+
+    await prepareClaudeBillingByokEligibility(upper);
+    await prepareClaudeBillingByokEligibility(lower);
+
+    expect(getGrantedClaudeBillingConnection).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not cache a database error', async () => {
+    jest
+      .mocked(getGrantedClaudeBillingConnection)
+      .mockRejectedValueOnce(new Error('database unavailable'))
+      .mockResolvedValue(granted(connection(ClaudeBillingConnectionStatus.Connected)));
+
+    await expect(prepareClaudeBillingByokEligibility(owner)).rejects.toThrow(
+      'database unavailable'
+    );
+    await expect(prepareClaudeBillingByokEligibility(owner)).resolves.toMatchObject({
+      kind: 'active',
+    });
+    expect(getGrantedClaudeBillingConnection).toHaveBeenCalledTimes(2);
+  });
+
+  it('discards an in-flight read that a mutation invalidated', async () => {
+    const pendingRead = Promise.withResolvers<ClaudeBillingGrantedConnection | null>();
+    jest
+      .mocked(getGrantedClaudeBillingConnection)
+      .mockReturnValueOnce(pendingRead.promise)
+      .mockResolvedValue(granted(connection(ClaudeBillingConnectionStatus.Connected)));
+
+    const pending = prepareClaudeBillingByokEligibility(owner);
+    invalidateClaudeBillingByokEligibility(claudeBillingByokEligibilityOwnerKey(owner));
+    pendingRead.resolve(granted(connection(ClaudeBillingConnectionStatus.Connected)));
+    await pending;
+
+    await prepareClaudeBillingByokEligibility(owner);
+    expect(getGrantedClaudeBillingConnection).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('tagClaudeBillingByokModels', () => {
   beforeEach(() => {
+    resetClaudeBillingByokEligibilityCacheForTest();
     jest.mocked(isClaudeOperatorConfigured).mockReset().mockReturnValue(true);
     jest.mocked(resolveClaudeBillingModel).mockClear();
     jest

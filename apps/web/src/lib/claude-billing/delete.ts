@@ -18,6 +18,10 @@ import {
   type ClaudeBillingOwner,
   type UnreferencedClaudeBillingPayer,
 } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
+import {
+  claudeBillingByokEligibilityOwnerKey,
+  invalidateClaudeBillingByokEligibility,
+} from '@kilocode/web-shared/lib/ai-gateway/claude-billing/byok-eligibility-cache';
 import { CLAUDE_API_BASE_URL } from '@kilocode/web-shared/lib/auth/claude/config';
 import { classifyHttpStatus } from '@/lib/user/deletion-queue/deletion-http';
 
@@ -123,9 +127,14 @@ export async function unlinkAndRemoveClaudeBillingGrant(
   timeoutMs = 15_000
 ): Promise<ClaudeBillingRemoval> {
   if (!operatorConfigured()) {
-    return { unlink: NO_UNLINK, unreferencedPayer: await removeClaudeBillingGrant(owner) };
+    const removal = {
+      unlink: NO_UNLINK,
+      unreferencedPayer: await removeClaudeBillingGrant(owner),
+    };
+    invalidateClaudeBillingByokEligibility(claudeBillingByokEligibilityOwnerKey(owner));
+    return removal;
   }
-  return await withClaudeBillingPayerLock(owner, async tx => {
+  const removal = await withClaudeBillingPayerLock(owner, async tx => {
     const retiring = await findRetiringClaudeBillingPayer(owner, tx);
     const unlink = retiring
       ? await unlinkClaudeUserProfile(retiring.userProfileId, timeoutMs)
@@ -136,6 +145,8 @@ export async function unlinkAndRemoveClaudeBillingGrant(
     // `unlinked` and `missing` both leave nothing to end at Anthropic.
     return { unlink, unreferencedPayer: await removeClaudeBillingGrant(owner, tx) };
   });
+  invalidateClaudeBillingByokEligibility(claudeBillingByokEligibilityOwnerKey(owner));
+  return removal;
 }
 
 export async function cleanupRemovedClaudeProfilesForUser(

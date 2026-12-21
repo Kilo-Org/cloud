@@ -1,10 +1,10 @@
 /**
- * Unit tests for the pure helpers in credit-campaigns.ts. Pins the
+ * Unit tests for the helpers in credit-campaigns.ts. Pins the
  * monetary attribution decision for admin-managed URL campaigns:
- * which `/c/<slug>` callback paths qualify, and which campaigns are
- * eligible to grant at signup. DB-integrated helpers
- * (lookupCampaignBySlug, grantCreditCampaignBonus) are exercised in
- * integration tests elsewhere.
+ * which `/c/<slug>` callback paths qualify, which campaigns are
+ * eligible to grant at signup, and which fields grant failures report.
+ * DB-integrated lookup helpers are exercised in integration tests
+ * elsewhere.
  */
 
 import {
@@ -16,9 +16,9 @@ import {
 } from './credit-campaigns';
 
 const mockLimit = jest.fn();
-const mockWhere = jest.fn(() => ({ limit: mockLimit }));
-const mockFrom = jest.fn(() => ({ where: mockWhere }));
-const mockSelect = jest.fn(() => ({ from: mockFrom }));
+const mockWhere = jest.fn();
+const mockFrom = jest.fn();
+const mockSelect = jest.fn();
 const mockGrant = jest.fn();
 const mockCapture = jest.fn();
 
@@ -273,9 +273,9 @@ describe('grantCreditCampaignBonus error reporting', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    mockSelect.mockImplementation(() => ({ from: mockFrom }));
-    mockFrom.mockImplementation(() => ({ where: mockWhere }));
-    mockWhere.mockImplementation(() => ({ limit: mockLimit }));
+    mockSelect.mockReturnValue({ from: mockFrom });
+    mockFrom.mockReturnValue({ where: mockWhere });
+    mockWhere.mockReturnValue({ limit: mockLimit });
   });
 
   it('does not attach the user email when a grant fails unexpectedly', async () => {

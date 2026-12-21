@@ -24,8 +24,8 @@ import {
   savePolicyComputed,
 } from './db';
 import { catalogCandidatePrices, fetchBenchmarkModelCatalog } from './platform-models';
+import { currentProfileContextFromConfig } from './profiles';
 import { variantFromStorage } from './reasoning-effort';
-import { computeEngineIdentity } from './run';
 import {
   PLATFORM_SUBSCRIPTION_OWNER,
   loadSubscriptionSnapshot,
@@ -410,11 +410,7 @@ async function optimizeRegistryThresholds(
   router: AutoRouter,
   profile: ProductionTokenProfile | null
 ): Promise<ThresholdOptimization | null> {
-  const current = {
-    router,
-    engineIdentity: computeEngineIdentity('decider', router),
-    repetitions: resolveEffectivePolicy(config).deciderRepetitions,
-  };
+  const current = currentProfileContextFromConfig(config);
   const catalog = await fetchBenchmarkModelCatalog(env);
   const desired = snapshotPairs(
     await loadSubscriptionSnapshot(env.BENCH_DB, router, PLATFORM_SUBSCRIPTION_OWNER),

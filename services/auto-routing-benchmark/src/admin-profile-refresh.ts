@@ -2,7 +2,6 @@ import {
   AutoRouterSchema,
   RefreshBenchmarkProfilesRequestSchema,
   resolveBenchmarkIdentity,
-  resolveEffectivePolicy,
 } from '@kilocode/auto-routing-contracts';
 import { zodJsonValidator } from '@kilocode/worker-utils';
 import type { Context, Hono } from 'hono';
@@ -11,7 +10,7 @@ import { getBenchmarkConfig } from './config';
 import { fetchExecutableBenchmarkModelCatalog } from './executable-models';
 import type { HonoEnv } from './hono-env';
 import { ProfileRefreshConflictError, refreshCurrentProfiles } from './profile-refresh';
-import { computeEngineIdentity } from './run';
+import { currentProfileContextFromConfig } from './profiles';
 import { requestContext } from './secrets';
 
 type RefreshRequest = z.infer<typeof RefreshBenchmarkProfilesRequestSchema>;
@@ -42,9 +41,7 @@ async function refreshProfiles(
       await refreshCurrentProfiles(
         c.env.BENCH_DB,
         {
-          router,
-          engineIdentity: computeEngineIdentity('decider', router),
-          repetitions: resolveEffectivePolicy(config).deciderRepetitions,
+          ...currentProfileContextFromConfig(config),
           entries: request.entries,
           mode: forcedMode ?? mode,
         },

@@ -91,6 +91,7 @@ import {
   lookupCustomRouterStatusesBatch,
 } from './custom-routers';
 import {
+  currentProfileContextFromConfig,
   lookupProfileStatuses,
   listReadyPlatformMeasurements,
   ProfileConfigMissingError,
@@ -721,11 +722,7 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
     if (!config) {
       return c.json({ error: 'benchmark config not set: save it in the admin panel first' }, 400);
     }
-    const current = {
-      router,
-      engineIdentity: computeEngineIdentity('decider', router),
-      repetitions: resolveEffectivePolicy(config).deciderRepetitions,
-    };
+    const current = currentProfileContextFromConfig(config);
     // Fences pending rows out of both counters; a missing marker fails closed in the readers.
     const cutoverAt = await readBenchmarkCutover(c.env.BENCH_DB);
     const [platform, user, platformEntries, failedEntries, requeueablePlatformFailed] =
@@ -774,9 +771,7 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
         }
         reports.push(
           await planPromptTransportRemeasure(c.env.BENCH_DB, {
-            router: selected,
-            engineIdentity: computeEngineIdentity('decider', selected),
-            repetitions: resolveEffectivePolicy(config).deciderRepetitions,
+            ...currentProfileContextFromConfig(config),
             revision: ACTIVE_MEASUREMENT_REVISION,
             action,
             prices,
@@ -806,11 +801,7 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
     }
     const requeued = await requeueRetryableCurrentProfiles(
       c.env.BENCH_DB,
-      {
-        router,
-        engineIdentity: computeEngineIdentity('decider', router),
-        repetitions: resolveEffectivePolicy(config).deciderRepetitions,
-      },
+      currentProfileContextFromConfig(config),
       body.scope,
       undefined,
       { ignoreBackoff }

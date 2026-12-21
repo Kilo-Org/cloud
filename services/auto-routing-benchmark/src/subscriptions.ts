@@ -3,7 +3,6 @@ import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   benchmarkPairKey,
   resolveBenchmarkIdentity,
-  resolveEffectivePolicy,
   type AutoRouter,
   type BenchmarkConfig,
   type BenchmarkPair,
@@ -14,8 +13,8 @@ import { platformRegistryEntries, type BenchmarkModelCatalogSchema } from './pla
 import { getBenchmarkConfig } from './config';
 import { listReadyCurrentProfilesForEntries } from './db';
 import { platformCoverageStatements } from './paid-case-store';
+import { currentProfileContextFromConfig } from './profiles';
 import { variantToStorage } from './reasoning-effort';
-import { computeEngineIdentity } from './run';
 
 const PairSchema = z.object({ model: z.string().min(1), variant: z.string().nullable() });
 const SnapshotSchema = z.array(
@@ -357,8 +356,7 @@ async function admitSubscriptionPairs(
   assertPlatformSubscriptionOwner(owner);
   const now = new Date().toISOString();
   if (!pairs.length) return;
-  const engineIdentity = computeEngineIdentity('decider', config.router);
-  const repetitions = resolveEffectivePolicy(config).deciderRepetitions;
+  const { engineIdentity, repetitions } = currentProfileContextFromConfig(config);
   const claims = pairs.map(pair =>
     db
       .prepare(
@@ -681,11 +679,7 @@ export async function servingSubscriptionSnapshot(
   const candidates = snapshotPairs(snapshot);
   const ready = await listReadyCurrentProfilesForEntries(
     db,
-    {
-      router: config.router,
-      engineIdentity: computeEngineIdentity('decider', config.router),
-      repetitions: resolveEffectivePolicy(config).deciderRepetitions,
-    },
+    currentProfileContextFromConfig(config),
     candidates
   );
   const readyKeys = new Set(

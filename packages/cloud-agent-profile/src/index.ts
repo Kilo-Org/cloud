@@ -324,6 +324,8 @@ export {
   getCloudAgentBuiltinAgent,
   normalizeBuiltinAgentSettings,
   hasBuiltinAgentSettings,
+  parsePersistedBuiltinAgentSettings,
+  mergeBuiltinAgentSettingsPreservingUnknown,
   MAX_BUILTIN_AGENT_MODEL_LENGTH,
   MAX_BUILTIN_AGENT_VARIANT_LENGTH,
   type CloudAgentBuiltinAgentDefinition,

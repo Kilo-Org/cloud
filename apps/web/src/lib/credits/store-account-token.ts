@@ -1,5 +1,12 @@
 import { TRPCError } from '@trpc/server';
 
+import {
+  APP_STORE_ACCOUNT_TOKEN_MISMATCH_MESSAGE,
+  APP_STORE_PURCHASE_NOT_LINKED_TO_ACCOUNT_MESSAGE,
+  GOOGLE_PLAY_ACCOUNT_TOKEN_MISMATCH_MESSAGE,
+  GOOGLE_PLAY_PURCHASE_NOT_LINKED_TO_ACCOUNT_MESSAGE,
+} from '@kilocode/app-shared/commerce';
+
 /**
  * Account-token assertions shared by the Kilo Pass store flow and the one-off
  * credit-pack store flow.
@@ -9,16 +16,6 @@ import { TRPCError } from '@trpc/server';
  * `app_store_account_token` (the same column both stores use). The messages are
  * shared verbatim so the mobile client maps either flow to the same copy.
  */
-
-export const APP_STORE_ACCOUNT_TOKEN_MISMATCH_MESSAGE =
-  'App Store purchase account token does not match the signed-in user.';
-export const APP_STORE_PURCHASE_NOT_LINKED_TO_ACCOUNT_MESSAGE =
-  "This App Store purchase isn't linked to your Kilo account. Make sure you're signed in to the Apple ID that made the purchase, then try again.";
-
-export const GOOGLE_PLAY_ACCOUNT_TOKEN_MISMATCH_MESSAGE =
-  'Google Play purchase account token does not match the signed-in user.';
-export const GOOGLE_PLAY_PURCHASE_NOT_LINKED_TO_ACCOUNT_MESSAGE =
-  "This Google Play purchase isn't linked to your Kilo account. Make sure you're signed in to the Google account that made the purchase, then try again.";
 
 type StoreAccountTokenAssertionParams = {
   appAccountToken: string | null;

@@ -24,25 +24,3 @@ export function gatewayBalanceRead(input: {
   if (input.benchmark) return { fresh: true, fundUsage: false };
   return { fresh: false, fundUsage: true };
 }
-
-/**
- * The pre-provider payer decision a benchmark request may rotate on.
- *
- * Only an authoritative credit refusal — the account cannot fund this call — is
- * `payment_refused`. Identity, membership and allowance failures are `payer_unavailable`, which
- * the Worker keeps and pauses rather than rotating. A provider response never reaches this
- * function, so a provider 402 can never become a rotatable refusal.
- */
-export type PayerRefusalReason = 'payment_refused' | 'payer_unavailable';
-
-export function benchmarkPayerRefusal(input: {
-  /** `paidUsageRejection` produced a refusal for this route. */
-  creditsBlocked: boolean;
-  /** The signed payer identity resolved to a billable account. */
-  payerResolved: boolean;
-  /** The organization membership/allowance behind the payer is usable. */
-  membershipUsable: boolean;
-}): PayerRefusalReason | null {
-  if (!input.payerResolved || !input.membershipUsable) return 'payer_unavailable';
-  return input.creditsBlocked ? 'payment_refused' : null;
-}

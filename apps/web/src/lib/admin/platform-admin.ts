@@ -1,11 +1,9 @@
 import 'server-only';
 
-import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants';
-
-export const platformAdminDomains = [
-  hosted_domain_specials.kilocode_admin,
-  'anaconda.com',
-] as const;
+import {
+  CORPORATE_EMAIL_DOMAINS,
+  hosted_domain_specials,
+} from '@kilocode/web-shared/lib/auth/constants';
 
 /**
  * Exact eligibility rule for Kilo production platform-admin domains.
@@ -22,7 +20,7 @@ export const platformAdminDomains = [
  * against freshly loaded rows.
  */
 export function isEligibleForPlatformAdmin(email: string, hostedDomain: string | null): boolean {
-  return platformAdminDomains.some(
+  return CORPORATE_EMAIL_DOMAINS.some(
     domain => hostedDomain === domain && email.endsWith(`@${domain}`)
   );
 }

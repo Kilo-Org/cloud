@@ -70,6 +70,16 @@ export const BOT_SESSION_APPLICATIONS = {
 } as const satisfies Record<string, { platform: BotRuntimePlatform; purpose: BotRuntimePurpose }>;
 export type BotSessionApplication = keyof typeof BOT_SESSION_APPLICATIONS;
 
+/**
+ * The gateway inference scope each bot application carries, or null when the platform has none.
+ * Bot consent, the scope registry and the exchange policy all derive from this table.
+ */
+export const BOT_INFERENCE_SCOPES = {
+  slack: 'kilo-gateway:slack.inference',
+  'github-bot': 'kilo-gateway:github-bot.inference',
+  discord: null,
+} as const satisfies Record<BotSessionApplication, string | null>;
+
 export function botSessionScope(
   application: BotSessionApplication,
   operation: BotSessionOperation

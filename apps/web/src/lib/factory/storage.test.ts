@@ -2,8 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
-import { factoryPgConfig, type FactoryDatabase } from './database';
-import { changeFactoryGrant, hasFactoryGrant } from './grants';
+import { kilocode_users } from '@kilocode/db/schema';
+import { db as cloudDb } from '@kilocode/web-shared/lib/drizzle';
+import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { factoryRouter } from '@/routers/factory-router';
+import { factoryBlobStore } from './blob';
+import { getFactoryBrowserAccess } from './browser-access';
+import { factoryPgConfig, openFactoryDatabase } from './database';
 import {
   cleanAbandonedFactoryInstructions,
   pinFactoryInstructions,
@@ -12,13 +18,19 @@ import {
   type FactoryBlobStore,
 } from './instructions';
 import { applyFactoryMigrations, migrateFactoryDatabase } from './migrate';
-import { attemptInstructions, factoryJournal, instructionVersions } from './schema';
+import { attemptInstructions, factoryAccessGrants, instructionVersions } from './schema';
+
+jest.mock('./blob', () => ({ factoryBlobStore: jest.fn() }));
+jest.mock('./database', () => ({
+  ...jest.requireActual('./database'),
+  openFactoryDatabase: jest.fn(),
+}));
 
 describe('Factory storage with real PostgreSQL', () => {
   const databaseName = `factory_test_${randomUUID().replaceAll('-', '')}`;
   let admin: pg.Client | undefined;
   let client: pg.Client | undefined;
-  let db: FactoryDatabase;
+  let db: ReturnType<typeof openFactoryDatabase>['db'];
   let created = false;
 
   beforeAll(async () => {
@@ -36,10 +48,13 @@ describe('Factory storage with real PostgreSQL', () => {
     await client.connect();
     await applyFactoryMigrations(client);
     await applyFactoryMigrations(client);
-    db = drizzle(client);
+    const pool = new pg.Pool({ ...config, database: databaseName });
+    pool.on('error', () => console.error('Idle Factory test connection failed'));
+    db = drizzle(pool);
   });
 
   afterAll(async () => {
+    await db?.$client.end();
     await client?.end();
     try {
       if (created) await admin?.query(`DROP DATABASE "${databaseName}"`);
@@ -58,34 +73,48 @@ describe('Factory storage with real PostgreSQL', () => {
     ).rejects.toThrow('dedicated factory database');
   });
 
-  it('grants and revokes access with exactly one journal entry per change', async () => {
-    expect(await hasFactoryGrant(db, 'oauth/tester')).toBe(false);
-    expect(await changeFactoryGrant(db, 'grant', 'operator', 'oauth/tester')).toBe(true);
-    expect(await changeFactoryGrant(db, 'grant', 'operator', 'oauth/tester')).toBe(false);
-    expect(await hasFactoryGrant(db, 'oauth/tester')).toBe(true);
-    expect(await changeFactoryGrant(db, 'revoke', 'operator', 'oauth/tester')).toBe(true);
-    expect(await hasFactoryGrant(db, 'oauth/tester')).toBe(false);
-    const entries = await db
-      .select()
-      .from(factoryJournal)
-      .where(eq(factoryJournal.target, 'oauth/tester'));
-    expect(entries.map(({ actor, action }) => [actor, action]).sort()).toEqual([
-      ['operator', 'access.granted'],
-      ['operator', 'access.revoked'],
-    ]);
-  });
-
-  it('rolls back the access change if the journal insert fails', async () => {
-    await db.execute(
-      "alter table factory.journal add constraint test_actor check (actor <> 'rejected')"
-    );
+  it('checks the Cloud primary on each browser request, never historical grants or session flags', async () => {
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      FACTORY_ENABLED: 'true',
+      FACTORY_DATABASE_URL: databaseName,
+    });
+    jest.mocked(openFactoryDatabase).mockReturnValue({ db, pool: db.$client });
     try {
-      await expect(
-        changeFactoryGrant(db, 'grant', 'rejected', 'must-not-be-granted')
-      ).rejects.toThrow();
-      expect(await hasFactoryGrant(db, 'must-not-be-granted')).toBe(false);
+      const legacy = await insertTestUser({ is_admin: true });
+      await db.insert(factoryAccessGrants).values({ userId: legacy.id });
+      const ordinary = await insertTestUser();
+      const elevated = await insertTestUser({ is_admin: true, is_super_admin: true });
+      const blocked = await insertTestUser({
+        is_admin: true,
+        can_access_factory: true,
+        blocked_reason: 'blocked',
+      });
+      const suspended = await insertTestUser({
+        is_admin: true,
+        can_access_factory: true,
+        blocked_at: '2026-01-01T00:00:00Z',
+      });
+      for (const id of [legacy.id, ordinary.id, elevated.id, blocked.id, suspended.id, 'missing']) {
+        await expect(getFactoryBrowserAccess(id, 'session')).resolves.toBe('denied');
+      }
+      expect(openFactoryDatabase).not.toHaveBeenCalled();
+      expect(factoryBlobStore).not.toHaveBeenCalled();
+
+      const user = await insertTestUser({ is_admin: true, can_access_factory: true });
+      const session = createCallerFactory(factoryRouter)({ user, credential: 'uts_session' });
+      await expect(session.uiAccess()).resolves.toEqual({
+        enabled: true,
+        email: user.google_user_email,
+      });
+      await cloudDb
+        .update(kilocode_users)
+        .set({ can_access_factory: false })
+        .where(eq(kilocode_users.id, user.id));
+      await expect(session.uiAccess()).resolves.toEqual({ enabled: false });
+      expect(factoryBlobStore).toHaveBeenCalledTimes(1);
     } finally {
-      await db.execute('alter table factory.journal drop constraint test_actor');
+      env.restore();
     }
   });
 
@@ -149,7 +178,7 @@ describe('Factory storage with real PostgreSQL', () => {
     const second = await storeFactoryInstructions(db, store, 'second');
     const attemptId = `attempt-${randomUUID()}`;
     const statements: string[] = [];
-    const loggedDb = drizzle(client!, {
+    const loggedDb = drizzle(db.$client, {
       logger: { logQuery: query => statements.push(query) },
     });
     const pinStatements = () =>

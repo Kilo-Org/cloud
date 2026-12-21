@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   BuiltinAgentSettingsInputSchema,
   BuiltinAgentSettingsSchema,
+  mergeBuiltinAgentSettingsPreservingUnknown,
   normalizeBuiltinAgentSettings,
+  parsePersistedBuiltinAgentSettings,
 } from './builtin-agents';
 
 describe('builtin agent settings', () => {
@@ -40,5 +42,43 @@ describe('builtin agent settings', () => {
   it('drops empty and disallowed rows instead of persisting them', () => {
     const parsed = BuiltinAgentSettingsSchema.parse({ plan: {}, code: { disable: true } });
     expect(normalizeBuiltinAgentSettings(parsed)).toEqual({});
+  });
+
+  it('tolerates N-1 persisted fixtures and HEAD fixtures with newer slugs and fields', () => {
+    const nMinusOneFixture = {
+      explore: { model: 'kilo/anthropic/claude-haiku-4.5' },
+      plan: { disable: true },
+    };
+    expect(parsePersistedBuiltinAgentSettings(nMinusOneFixture)).toEqual(nMinusOneFixture);
+
+    const headFixture = {
+      plan: { disable: true, reasoningEffort: 'high' },
+      futureAgent: { model: 'kilo/anthropic/claude-opus-4.5' },
+      explore: { model: 42 },
+      compaction: { model: 'kilo/anthropic/claude-haiku-4.5', variant: 'low' },
+      code: { model: 'kilo/anthropic/claude-sonnet-4.5', disable: true },
+    };
+    expect(parsePersistedBuiltinAgentSettings(headFixture)).toEqual({
+      plan: { disable: true },
+      compaction: { model: 'kilo/anthropic/claude-haiku-4.5', variant: 'low' },
+      code: { model: 'kilo/anthropic/claude-sonnet-4.5' },
+    });
+    expect(parsePersistedBuiltinAgentSettings(null)).toEqual({});
+    expect(parsePersistedBuiltinAgentSettings(['futureAgent'])).toEqual({});
+  });
+
+  it('preserves unknown slugs and unknown override fields when merging known settings', () => {
+    const merged = mergeBuiltinAgentSettingsPreservingUnknown(
+      {
+        plan: { disable: true, reasoningEffort: 'high' },
+        futureAgent: { model: 'kilo/anthropic/claude-opus-4.5', extra: true },
+        explore: { model: 'kilo/anthropic/claude-haiku-4.5' },
+      },
+      { plan: { model: 'kilo/anthropic/claude-sonnet-4.5' } }
+    );
+    expect(merged).toEqual({
+      futureAgent: { model: 'kilo/anthropic/claude-opus-4.5', extra: true },
+      plan: { reasoningEffort: 'high', model: 'kilo/anthropic/claude-sonnet-4.5' },
+    });
   });
 });

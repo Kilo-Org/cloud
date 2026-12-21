@@ -35,6 +35,8 @@ const logError = sentryLogger('bouncer-usage-event-outbox', 'error');
 
 /** Total rows one pass may claim; also bounds the reclaim and purge batches. */
 const DEFAULT_CLAIM_LIMIT = 200;
+/** Rows dispatched at once per cron pass; matches the shared claim batch size. */
+const DEFAULT_DISPATCH_CONCURRENCY = 10;
 
 /**
  * Persisted JSON is untrusted at the dispatch boundary (an older deploy may have written it). Check
@@ -67,6 +69,7 @@ const usageOutboxConfig: DurableOutboxConfig<
   },
   deliver: body => deliverUsageEventWireBody(body),
   eventName: 'usage-event',
+  laneKey: row => row.id,
   logFields: outboxLogFields,
   logWarning,
   logError,
@@ -115,10 +118,18 @@ export async function deliverBouncerUsageEventNow(requestId: string): Promise<bo
 export async function dispatchQueuedBouncerUsageEvents(params?: {
   limit?: number;
   budgetMs?: number;
+  concurrency?: number;
 }): Promise<BouncerUsageEventOutboxDispatchSummary> {
   const limit = params?.limit ?? DEFAULT_CLAIM_LIMIT;
   const budgetMs = params?.budgetMs ?? DURABLE_OUTBOX_DEFAULT_BUDGET_MS;
-  return dispatchDurableOutboxPass(usageOutboxConfig, { limit, budgetMs });
+  const requestedConcurrency = params?.concurrency;
+  const concurrency =
+    requestedConcurrency === undefined ||
+    !Number.isFinite(requestedConcurrency) ||
+    requestedConcurrency < 1
+      ? DEFAULT_DISPATCH_CONCURRENCY
+      : Math.floor(requestedConcurrency);
+  return dispatchDurableOutboxPass(usageOutboxConfig, { limit, budgetMs, concurrency });
 }
 
 function outboxLogFields(

@@ -3,12 +3,14 @@ import { defineTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { toClientUser } from './client-user';
 
 describe('toClientUser', () => {
-  it('drops the credential, store-token, and numeric id columns', () => {
+  it('drops credentials, internal identifiers and Factory authorization state', () => {
     const user = defineTestUser({
       api_token_pepper: 'api-pepper',
       web_session_pepper: 'web-pepper',
       app_store_account_token: crypto.randomUUID(),
       user_numeric_id: 42,
+      is_admin: true,
+      can_access_factory: true,
     });
 
     const clientUser = toClientUser(user);
@@ -17,6 +19,7 @@ describe('toClientUser', () => {
     expect(clientUser).not.toHaveProperty('web_session_pepper');
     expect(clientUser).not.toHaveProperty('app_store_account_token');
     expect(clientUser).not.toHaveProperty('user_numeric_id');
+    expect(clientUser).not.toHaveProperty('can_access_factory');
     expect(clientUser.id).toBe(user.id);
     expect(clientUser.google_user_email).toBe(user.google_user_email);
   });
@@ -27,6 +30,6 @@ describe('toClientUser', () => {
     expect(toClientUser(user)).toEqual(
       expect.objectContaining({ is_admin: true, kiloclaw_early_access: true })
     );
-    expect(Object.keys(toClientUser(user))).toHaveLength(Object.keys(user).length - 4);
+    expect(Object.keys(toClientUser(user))).toHaveLength(Object.keys(user).length - 5);
   });
 });

@@ -23,6 +23,8 @@ import type { V1RouteId } from '../../src/v1/scopes.js';
 import { registerV1Routes } from '../../src/v1/routes.js';
 import { conflict, notFound, unavailable } from '../../src/v1/errors.js';
 import { admitWorkspaceCompute } from '../../src/v1/admission.js';
+import * as containersProvider from '../../src/sandbox-control/cloudflare-containers-provider.js';
+import * as workspaceScm from '../../src/control-plane/sandbox/workspace-scm.js';
 import type { WorkspaceSpecPayload } from '../../src/control-plane/sandbox/workspace-spec.js';
 import type { HonoContext } from '../../src/hono-context.js';
 import { gitCredential, type SandboxHandle } from '../../src/v1/workspaces.js';
@@ -915,6 +917,103 @@ it('admits only org-bound Factory calls on the selected routes, without interact
   await expect(admit(token, ORG_ID)).rejects.toMatchObject({ status: 503 });
 });
 
+it('preflights the live Factory grant without claiming an operation or starting a workspace', async () => {
+  const verify = liveGrant();
+  const token = await workflow();
+  const provider = vi.spyOn(containersProvider, 'supportsIsolatedReadOnlyRepository');
+  const repository = vi.spyOn(workspaceScm, 'preflightIsolatedReadOnlyWorkspaceScm');
+  provider.mockResolvedValueOnce(true);
+  repository.mockResolvedValueOnce({ integrationId: crypto.randomUUID(), repositoryId: 42 });
+  try {
+    const response = await http(
+      token,
+      'POST',
+      '/v1/sandboxes/preflight',
+      { repositoryPolicy: 'isolated-read-only', repositories: [approvedRepository] },
+      factoryHeaders,
+      { ...env, SANDBOX_V1_ENABLED_IDS: ORG_ID, SANDBOX_V1_MANAGED_COMPUTE_IDS: ORG_ID }
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      organizationId: ORG_ID,
+      repository: approvedRepository.fullName.toLowerCase(),
+      repositoryPolicy: 'isolated-read-only',
+      provider: 'kilo-managed',
+      model: 'anthropic/claude-sonnet-4.6',
+    });
+    expect(verify).toHaveBeenCalledOnce();
+    expect(repository).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: ORG_ID,
+      repository: approvedRepository.fullName.toLowerCase(),
+      userId: USER,
+    });
+    expect(mocks.claim).not.toHaveBeenCalled();
+    expect(mocks.createSandbox).not.toHaveBeenCalled();
+    expect(mocks.createChat).not.toHaveBeenCalled();
+  } finally {
+    provider.mockRestore();
+    repository.mockRestore();
+  }
+});
+
+it('refuses an authenticated Factory preflight when local provider controls are unavailable', async () => {
+  const verify = liveGrant();
+  const response = await http(
+    await workflow(),
+    'POST',
+    '/v1/sandboxes/preflight',
+    { repositoryPolicy: 'isolated-read-only', repositories: [approvedRepository] },
+    factoryHeaders,
+    {
+      ...env,
+      SANDBOX_V1_ENABLED_IDS: ORG_ID,
+      SANDBOX_V1_MANAGED_COMPUTE_IDS: ORG_ID,
+      WORKER_URL: 'http://localhost:8794',
+    }
+  );
+  expect(verify).toHaveBeenCalledOnce();
+  expect(response.status).toBe(503);
+  expect(await response.json()).toMatchObject({
+    error: { code: 'repository_policy_unavailable', retryable: true },
+  });
+  expect(mocks.claim).not.toHaveBeenCalled();
+  expect(mocks.createSandbox).not.toHaveBeenCalled();
+  expect(mocks.createChat).not.toHaveBeenCalled();
+});
+
+it('refuses Factory preflight for a different organization or repository, or an unavailable verifier', async () => {
+  const verify = liveGrant();
+  const token = await workflow();
+  const preflight = '/v1/sandboxes/preflight';
+  const body = { repositoryPolicy: 'isolated-read-only', repositories: [approvedRepository] };
+
+  const wrongOrg = await http(token, 'POST', preflight, body, {
+    'x-kilocode-organizationid': crypto.randomUUID(),
+  });
+  expect(wrongOrg.status).toBe(403);
+  expect(await wrongOrg.json()).toMatchObject({ error: { code: 'org_mismatch' } });
+  expect(verify).not.toHaveBeenCalled();
+
+  const wrongRepo = await http(
+    token,
+    'POST',
+    preflight,
+    { ...body, repositories: [{ ...approvedRepository, fullName: 'org/other' }] },
+    factoryHeaders
+  );
+  expect(wrongRepo.status).toBe(403);
+  expect(await wrongRepo.json()).toMatchObject({ error: { code: 'repository_not_authorized' } });
+
+  verify.mockResolvedValueOnce(new Response(null, { status: 503 }));
+  const unavailable = await http(token, 'POST', preflight, body, factoryHeaders);
+  expect(unavailable.status).toBe(503);
+  expect(await unavailable.json()).toMatchObject({
+    error: { code: 'organization_policy_unavailable', retryable: true },
+  });
+  expect(mocks.claim).not.toHaveBeenCalled();
+  expect(mocks.createSandbox).not.toHaveBeenCalled();
+});
+
 it('logs only allowlisted Factory admission fields', async () => {
   liveGrant();
   const token = await workflow();
@@ -1412,7 +1511,8 @@ function http(
   method: string,
   path: string,
   body?: object | string,
-  extraHeaders?: HeadersInit
+  extraHeaders?: HeadersInit,
+  requestEnv = env
 ) {
   const headers = request(token).headers;
   new Headers(extraHeaders).forEach((value, name) => headers.set(name, value));
@@ -1426,7 +1526,7 @@ function http(
         ? {}
         : { body: typeof body === 'string' ? body : JSON.stringify(body) }),
     },
-    env,
+    requestEnv,
     ctx
   );
 }

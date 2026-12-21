@@ -1688,7 +1688,8 @@ describe('queued usage accounting', () => {
             expect(db.execute).toHaveBeenCalledTimes(1);
           }
           expect(outbox.enqueueBouncerUsageEvent).toHaveBeenCalledTimes(reportsUsage ? 1 : 0);
-          expect(bouncer.deliverBouncerUsageEventNow).toHaveBeenCalledTimes(reportsUsage ? 1 : 0);
+          // Without a request lifetime the committed row stays pending for the cron drainer.
+          expect(bouncer.deliverBouncerUsageEventNow).not.toHaveBeenCalled();
         }
         expect(report).not.toHaveBeenCalled();
         expect(sentry.captureMessage).not.toHaveBeenCalled();
@@ -1827,6 +1828,83 @@ describe('queued usage accounting', () => {
     expect(report).toHaveBeenCalledTimes(1);
     expect(lifecycle.errors).toEqual([]);
   });
+});
+
+test('post-commit Bouncer delivery is deferred without blocking the accounting write', async () => {
+  process.env.VERCEL_TARGET_ENV = 'preview';
+  process.env.VERCEL_ENV = 'preview';
+  process.env.VERCEL_REGION = 'fra1';
+  const delivery = Promise.withResolvers<boolean>();
+  bouncer.deliverBouncerUsageEventNow.mockImplementation(() => delivery.promise);
+  const lifecycle = requestLifetime();
+
+  const record = await Promise.race([
+    lifecycle.run(() =>
+      logMicrodollarUsageAndReportToBouncer(
+        { ...stats },
+        {
+          ...context,
+          bouncer: {
+            requestId: 'synthetic-request',
+            occurredAt: new Date(),
+            accountId: 'user:synthetic',
+            spendWatch: true,
+            clientAttributed: false,
+            requestedLogprobs: false,
+            samples: 1,
+            promptSimHash: null,
+          },
+        }
+      )
+    ),
+    new Promise<'blocked'>(resolve => setImmediate(() => resolve('blocked'))),
+  ]);
+
+  expect(record).toMatchObject({ status: 'recorded' });
+  expect(outbox.enqueueBouncerUsageEvent).toHaveBeenCalledTimes(1);
+
+  lifecycle.close();
+  const drain = lifecycle.drain();
+  await new Promise(resolve => setImmediate(resolve));
+  expect(bouncer.deliverBouncerUsageEventNow).toHaveBeenCalledTimes(1);
+  delivery.resolve(true);
+  await drain;
+  expect(lifecycle.errors).toEqual([]);
+});
+
+test('post-commit Bouncer delivery registers from inside a late after() callback', async () => {
+  process.env.VERCEL_TARGET_ENV = 'preview';
+  process.env.VERCEL_ENV = 'preview';
+  process.env.VERCEL_REGION = 'fra1';
+  const lifecycle = requestLifetime();
+  let record: Awaited<ReturnType<typeof logMicrodollarUsageAndReportToBouncer>> = null;
+
+  lifecycle.run(() =>
+    after(async () => {
+      record = await logMicrodollarUsageAndReportToBouncer(
+        { ...stats },
+        {
+          ...context,
+          bouncer: {
+            requestId: 'synthetic-request',
+            occurredAt: new Date(),
+            accountId: 'user:synthetic',
+            spendWatch: true,
+            clientAttributed: false,
+            requestedLogprobs: false,
+            samples: 1,
+            promptSimHash: null,
+          },
+        }
+      );
+    })
+  );
+  lifecycle.close();
+  await lifecycle.drain();
+
+  expect(record).toMatchObject({ status: 'recorded' });
+  expect(bouncer.deliverBouncerUsageEventNow).toHaveBeenCalledTimes(1);
+  expect(lifecycle.errors).toEqual([]);
 });
 
 test('unexpected post-commit Bouncer failure preserves recorded accounting and cron ownership', async () => {

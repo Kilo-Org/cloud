@@ -2439,6 +2439,7 @@ export async function anonymizeCloudUserData(
       can_manage_credits: false,
       can_export_api_request_logs: false,
       can_use_internal_read_proxy: false,
+      can_access_factory: false,
       customer_source: null,
       signup_ip: null,
       external_id: null,

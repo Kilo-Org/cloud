@@ -77,6 +77,18 @@ async function unlinkBeforeProfileDelete(userProfileId: string, timeoutMs: numbe
   if (unlink.kind === 'needs_console') throw new ClaudeProfileDeletionError(false);
 }
 
+/**
+ * Deletes a profile that never got linked to a billing connection row, directly
+ * at Anthropic. Unlike retiring a payer there is no link to end first.
+ */
+export async function deleteUnlinkedClaudeUserProfile(
+  userProfileId: string,
+  timeoutMs = 15_000
+): Promise<void> {
+  if (!operatorConfigured()) return;
+  await deleteClaudeUserProfileRemote(userProfileId, timeoutMs);
+}
+
 export async function retireUnreferencedClaudeBillingPayer(
   payer: UnreferencedClaudeBillingPayer,
   options: {

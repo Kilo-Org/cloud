@@ -31,6 +31,8 @@ export const AuthorizationServerMetadataSchema = z.looseObject({
   code_challenge_methods_supported: z.array(z.string().min(1)).optional(),
   /** RFC 8628, section 4. */
   device_authorization_endpoint: z.url().optional(),
+  /** RFC 7591, section 3: dynamic client registration endpoint. */
+  registration_endpoint: z.url().optional(),
   /** RFC 9126, section 5. */
   pushed_authorization_request_endpoint: z.url().optional(),
   token_endpoint_auth_methods_supported: z.array(z.string().min(1)).optional(),

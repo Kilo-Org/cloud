@@ -698,7 +698,7 @@ describe('gateway models audience authentication', () => {
   );
 
   test('verifies the Gateway JWT and feed, then applies catalog and account policy', async () => {
-    const user = await insertTestUser({ is_admin: true });
+    const user = await insertTestUser({ is_admin: true, can_access_factory: true });
     const blocked = await insertTestUser({ blocked_reason: 'fixture-block' });
     const revoked = crypto.randomUUID();
     const list = {
@@ -734,7 +734,12 @@ describe('gateway models audience authentication', () => {
     expect(bootstrap).toHaveBeenCalledTimes(1);
     expect(mockUtsTransport).toHaveBeenCalledTimes(1);
     const auth = await getGatewayUserFromAuth(currentHeaders);
-    expect(auth.user).toMatchObject({ id: user.id, is_admin: false, can_manage_credits: false });
+    expect(auth.user).toMatchObject({
+      id: user.id,
+      is_admin: false,
+      can_manage_credits: false,
+      can_access_factory: false,
+    });
 
     const cases = [
       ['signature', await fixture.foreignToken(claims), 401],

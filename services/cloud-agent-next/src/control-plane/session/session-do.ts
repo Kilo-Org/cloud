@@ -3455,7 +3455,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
     if (this.hasFactoryGrant() || this.metadata?.auth.runtimeCredentialKind === 'uts-inference')
       return null;
-    if (this.hasSharedScope()) {
+    if (this.metadata?.auth.botRuntime !== true && this.hasSharedScope()) {
       // A caller without a destination cannot be served: tokens are issued per
       // destination, so it never asks the scope members.
       if (target === undefined) {

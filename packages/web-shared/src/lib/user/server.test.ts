@@ -920,6 +920,7 @@ describe('getUserFromAuth', () => {
       can_manage_credits: false,
       can_export_api_request_logs: false,
       can_use_internal_read_proxy: false,
+      can_access_factory: false,
       api_token_pepper: 'primary-privilege-overlay-pepper',
     });
     mockHeaders.mockResolvedValue(
@@ -928,13 +929,14 @@ describe('getUserFromAuth', () => {
       })
     );
     // The replica still shows every privilege flag; the primary row (the same
-    // row this fixture inserted) says all four are false.
+    // row this fixture inserted) says all are false.
     jest.mocked(findUserById).mockImplementationOnce(async () => ({
       ...user,
       can_view_sessions: true,
       can_manage_credits: true,
       can_export_api_request_logs: true,
       can_use_internal_read_proxy: true,
+      can_access_factory: true,
     }));
 
     const result = await getUserFromAuth({ adminOnly: false });
@@ -946,6 +948,7 @@ describe('getUserFromAuth', () => {
       can_manage_credits: false,
       can_export_api_request_logs: false,
       can_use_internal_read_proxy: false,
+      can_access_factory: false,
     });
   });
 

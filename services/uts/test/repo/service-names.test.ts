@@ -162,7 +162,7 @@ describe('shared service names', () => {
       requiresSession: true,
     });
     expect(STS_SECRET_CRUD_APPROVE_SCOPE).toBe(leaf.STS_SECRET_CRUD_APPROVE.scope);
-    expect(UTS_STAFF_AUTHORIZATION_HEADER.toLowerCase()).toBe(STS_STAFF_AUTHORIZATION_HEADER);
+    expect(UTS_STAFF_AUTHORIZATION_HEADER).toBe(STS_STAFF_AUTHORIZATION_HEADER);
     expect(UTS_STAFF_AUTHORIZATION_HEADER).toBe('X-Uts-Staff-Authorization');
 
     const requestId = '123e4567-e89b-42d3-a456-426614174000';

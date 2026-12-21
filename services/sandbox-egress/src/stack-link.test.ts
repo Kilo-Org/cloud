@@ -123,11 +123,19 @@ const row = () =>
     decision: 'allowed',
   });
 
+type FakeSocketEvent = {
+  data: unknown;
+  code?: number;
+  reason?: string;
+  error?: unknown;
+  message?: unknown;
+};
+
 class FakeSocket implements LinkSocket {
   sent: AwsStackProxyMessage[] = [];
   readyState = 1;
   closed?: number;
-  private listeners = new Map<string, Array<(event: { data: unknown }) => void>>();
+  private listeners = new Map<string, Array<(event: FakeSocketEvent) => void>>();
   constructor(readonly url: string) {}
   send(data: string) {
     if (this.closed !== undefined) throw new Error('closed');
@@ -138,15 +146,31 @@ class FakeSocket implements LinkSocket {
     if (this.closed !== undefined) return;
     this.readyState = 3;
     this.closed = code;
-    for (const listener of this.listeners.get('close') ?? []) listener({ data: undefined });
+    for (const listener of this.listeners.get('close') ?? [])
+      listener({ data: undefined, code, reason: '' });
   }
-  addEventListener(type: string, listener: (event: { data: unknown }) => void) {
+  emitError(error: unknown) {
+    for (const listener of this.listeners.get('error') ?? []) listener({ data: undefined, error });
+  }
+  addEventListener(type: string, listener: (event: FakeSocketEvent) => void) {
     this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]);
   }
   receive(message: AwsStackProxyWorkerMessage | string) {
     const data = typeof message === 'string' ? message : JSON.stringify(message);
     for (const listener of this.listeners.get('message') ?? []) listener({ data });
   }
+}
+
+type FailureLog = {
+  event: string;
+  reason: string;
+  detail?: string;
+  suppressed: number;
+};
+
+function parseFailureLog(line: string | undefined): FailureLog {
+  if (!line) throw new Error('Expected a failure log line');
+  return JSON.parse(line) as FailureLog;
 }
 
 function link(overrides: Partial<Parameters<typeof createStackLink>[0]> = {}) {
@@ -1392,6 +1416,146 @@ describe('stack proxy link', () => {
       reason: 'host_mismatch',
     });
     lease.release();
+    await f.stop();
+  });
+
+  it('logs a bounded session_error when connecting throws', async () => {
+    const lines: string[] = [];
+    const secret = 'secretTokenValue0123456789abcdefghijklmno';
+    const f = link({
+      connect: () => {
+        throw new Error(`connect failed Bearer ${secret}\n${'detail '.repeat(60)}`);
+      },
+      reconnectDelayMs: () => 60_000,
+      now: () => 1_000,
+      log: line => lines.push(line),
+    });
+    await vi.waitFor(() => expect(lines).toHaveLength(1));
+    const event = parseFailureLog(lines[0]);
+    expect(event).toMatchObject({
+      event: 'aws_stack_proxy_link_failure',
+      reason: 'session_error',
+      suppressed: 0,
+    });
+    expect(event.detail).toContain('connect failed');
+    expect(event.detail).not.toContain(secret);
+    expect(event.detail).not.toMatch(/[\r\n]/);
+    expect(event.detail?.length).toBeLessThanOrEqual(200);
+    await f.stop();
+    expect(lines).toHaveLength(1);
+  });
+
+  it('logs proof_error once without logging the nonce or duplicating the close', async () => {
+    const lines: string[] = [];
+    const f = link({
+      prove: vi.fn(async () => {
+        throw new Error(`proof rejected for ${nonce}`);
+      }),
+      log: line => lines.push(line),
+    });
+    const [socket] = f.sockets;
+    if (!socket) throw new Error('Missing socket');
+    socket.receive({ type: 'challenge', nonce });
+    await vi.waitFor(() => expect(lines).toHaveLength(1));
+    const event = parseFailureLog(lines[0]);
+    expect(event).toMatchObject({
+      event: 'aws_stack_proxy_link_failure',
+      reason: 'proof_error',
+      suppressed: 0,
+    });
+    expect(event.detail).toContain('proof rejected');
+    expect(lines[0]).not.toContain(nonce);
+    expect(socket.closed).toBe(4400);
+    await f.stop();
+    expect(lines).toHaveLength(1);
+  });
+
+  it('logs socket_error without duplicating the following close event', async () => {
+    const lines: string[] = [];
+    const f = link({ log: line => lines.push(line) });
+    const [socket] = f.sockets;
+    if (!socket) throw new Error('Missing socket');
+    socket.emitError(new Error('socket boom\nsecond line'));
+    await vi.waitFor(() => expect(lines).toHaveLength(1));
+    const event = parseFailureLog(lines[0]);
+    expect(event).toMatchObject({
+      event: 'aws_stack_proxy_link_failure',
+      reason: 'socket_error',
+      suppressed: 0,
+    });
+    expect(event.detail).toContain('socket boom second line');
+    expect(socket.closed).toBeDefined();
+    await f.stop();
+    expect(lines).toHaveLength(1);
+  });
+
+  it('rate-limits failures per reason and resets after a ready link', async () => {
+    const lines: string[] = [];
+    let clock = 1_000;
+    const f = link({ log: line => lines.push(line), now: () => clock });
+    const first = f.sockets[0];
+    if (!first) throw new Error('Missing first socket');
+    first.receive('not json');
+    await vi.waitFor(() => expect(f.sockets).toHaveLength(2));
+    const second = f.sockets[1];
+    if (!second) throw new Error('Missing second socket');
+    second.receive('not json');
+    await vi.waitFor(() => expect(f.sockets).toHaveLength(3));
+    expect(lines).toHaveLength(1);
+    const third = f.sockets[2];
+    if (!third) throw new Error('Missing third socket');
+    clock += 60_001;
+    third.receive('not json');
+    await vi.waitFor(() => expect(lines).toHaveLength(2));
+    expect(parseFailureLog(lines[1])).toMatchObject({
+      reason: 'protocol_error',
+      suppressed: 1,
+    });
+    await vi.waitFor(() => expect(f.sockets).toHaveLength(4));
+    const fourth = f.sockets[3];
+    if (!fourth) throw new Error('Missing fourth socket');
+    await handshake(fourth);
+    fourth.close(4409);
+    await vi.waitFor(() => expect(f.sockets).toHaveLength(5));
+    const fifth = f.sockets[4];
+    if (!fifth) throw new Error('Missing fifth socket');
+    fifth.receive('not json');
+    await vi.waitFor(() => expect(lines).toHaveLength(4));
+    const reasons = lines.map(line => parseFailureLog(line));
+    expect(reasons.map(event => event.reason)).toEqual([
+      'protocol_error',
+      'protocol_error',
+      'socket_closed',
+      'protocol_error',
+    ]);
+    expect(reasons[3]?.suppressed).toBe(0);
+    await f.stop();
+  });
+
+  it('emits no failure log on clean shutdown', async () => {
+    const lines: string[] = [];
+    const f = link({ log: line => lines.push(line) });
+    const [socket] = f.sockets;
+    if (!socket) throw new Error('Missing socket');
+    await handshake(socket);
+    await f.stop();
+    expect(lines).toEqual([]);
+  });
+
+  it('logs stale_link before closing a link that stops renewing', async () => {
+    vi.useFakeTimers();
+    const lines: string[] = [];
+    const f = link({ log: line => lines.push(line) });
+    const [socket] = f.sockets;
+    if (!socket) throw new Error('Missing socket');
+    await handshake(socket);
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(socket.closed).toBe(4408);
+    await vi.waitFor(() => expect(lines).toHaveLength(1));
+    expect(parseFailureLog(lines[0])).toMatchObject({
+      reason: 'stale_link',
+      suppressed: 0,
+    });
     await f.stop();
   });
 

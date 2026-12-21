@@ -2,7 +2,9 @@
  * PostHog tracking utilities for code-indexing feature
  *
  * This module provides wide-event style tracking for all code-indexing operations.
- * Events are designed to capture comprehensive context for analytics and debugging.
+ * Every payload is built from an explicit allowlist of non-sensitive properties:
+ * search text, repository paths, branch names, file paths, and user emails must
+ * never leave the process through analytics or error tracking.
  */
 
 import PostHogClient from '@kilocode/web-shared/lib/posthog';
@@ -11,17 +13,16 @@ import { captureException } from '@sentry/nextjs';
 const posthogClient = PostHogClient();
 
 type BaseCodeIndexingEvent = {
-  distinctId: string;
   organizationId: string;
   userId: string;
   projectId?: string;
 };
 
 type CodeIndexingSearchEvent = BaseCodeIndexingEvent & {
-  query: string;
-  path?: string;
-  preferBranch?: string;
-  fallbackBranch: string;
+  hasQuery: boolean;
+  hasPath: boolean;
+  hasPreferBranch: boolean;
+  hasFallbackBranch: boolean;
   excludeFilesCount: number;
   resultsCount: number;
   hasResults: boolean;
@@ -29,7 +30,7 @@ type CodeIndexingSearchEvent = BaseCodeIndexingEvent & {
 
 type CodeIndexingDeleteEvent = BaseCodeIndexingEvent & {
   projectId: string;
-  gitBranch?: string;
+  hasGitBranch: boolean;
   filePathsCount?: number;
   deletedFiles: number;
   success: boolean;
@@ -37,7 +38,7 @@ type CodeIndexingDeleteEvent = BaseCodeIndexingEvent & {
 
 type CodeIndexingManifestEvent = BaseCodeIndexingEvent & {
   projectId: string;
-  gitBranch: string;
+  hasGitBranch: boolean;
   totalFiles: number;
 };
 
@@ -65,150 +66,173 @@ type CodeIndexingDeleteBeforeDateEvent = BaseCodeIndexingEvent & {
 
 type CodeIndexingUpsertEvent = BaseCodeIndexingEvent & {
   projectId: string;
-  filePath: string;
-  gitBranch: string;
+  hasGitBranch: boolean;
   isBaseBranch: boolean;
   chunksProcessed: number;
   fileSizeBytes: number;
   success: boolean;
 };
 
-export function trackCodeIndexingSearch(properties: CodeIndexingSearchEvent): void {
+type SanitizedProperties = Record<string, string | number | boolean | undefined>;
+
+function captureCodeIndexingEvent(params: {
+  event: string;
+  source: string;
+  distinctId: string;
+  properties: SanitizedProperties;
+}): void {
   try {
     posthogClient.capture({
-      distinctId: properties.distinctId,
-      event: 'code_indexing_search',
-      properties: {
-        ...properties,
-        feature: 'code-indexing',
-        operation: 'search',
-      },
+      distinctId: params.distinctId,
+      event: params.event,
+      properties: params.properties,
     });
   } catch (error) {
     captureException(error, {
-      tags: { source: 'posthog_code_indexing_search' },
-      extra: { properties },
+      tags: { source: params.source },
+      extra: { properties: params.properties },
     });
   }
+}
+
+export function trackCodeIndexingSearch(properties: CodeIndexingSearchEvent): void {
+  captureCodeIndexingEvent({
+    event: 'code_indexing_search',
+    source: 'posthog_code_indexing_search',
+    distinctId: properties.userId,
+    properties: {
+      organizationId: properties.organizationId,
+      userId: properties.userId,
+      projectId: properties.projectId,
+      hasQuery: properties.hasQuery,
+      hasPath: properties.hasPath,
+      hasPreferBranch: properties.hasPreferBranch,
+      hasFallbackBranch: properties.hasFallbackBranch,
+      excludeFilesCount: properties.excludeFilesCount,
+      resultsCount: properties.resultsCount,
+      hasResults: properties.hasResults,
+      feature: 'code-indexing',
+      operation: 'search',
+    },
+  });
 }
 
 export function trackCodeIndexingDelete(properties: CodeIndexingDeleteEvent): void {
-  try {
-    posthogClient.capture({
-      distinctId: properties.distinctId,
-      event: 'code_indexing_delete',
-      properties: {
-        ...properties,
-        feature: 'code-indexing',
-        operation: 'delete',
-        deleteType: properties.gitBranch
-          ? properties.filePathsCount
-            ? 'files'
-            : 'branch'
-          : 'project',
-      },
-    });
-  } catch (error) {
-    captureException(error, {
-      tags: { source: 'posthog_code_indexing_delete' },
-      extra: { properties },
-    });
-  }
+  const deleteType = properties.hasGitBranch
+    ? properties.filePathsCount
+      ? 'files'
+      : 'branch'
+    : 'project';
+
+  captureCodeIndexingEvent({
+    event: 'code_indexing_delete',
+    source: 'posthog_code_indexing_delete',
+    distinctId: properties.userId,
+    properties: {
+      organizationId: properties.organizationId,
+      userId: properties.userId,
+      projectId: properties.projectId,
+      hasGitBranch: properties.hasGitBranch,
+      filePathsCount: properties.filePathsCount,
+      deletedFiles: properties.deletedFiles,
+      success: properties.success,
+      deleteType,
+      feature: 'code-indexing',
+      operation: 'delete',
+    },
+  });
 }
 
 export function trackCodeIndexingManifest(properties: CodeIndexingManifestEvent): void {
-  try {
-    posthogClient.capture({
-      distinctId: properties.distinctId,
-      event: 'code_indexing_manifest',
-      properties: {
-        ...properties,
-        feature: 'code-indexing',
-        operation: 'get_manifest',
-      },
-    });
-  } catch (error) {
-    captureException(error, {
-      tags: { source: 'posthog_code_indexing_manifest' },
-      extra: { properties },
-    });
-  }
+  captureCodeIndexingEvent({
+    event: 'code_indexing_manifest',
+    source: 'posthog_code_indexing_manifest',
+    distinctId: properties.userId,
+    properties: {
+      organizationId: properties.organizationId,
+      userId: properties.userId,
+      projectId: properties.projectId,
+      hasGitBranch: properties.hasGitBranch,
+      totalFiles: properties.totalFiles,
+      feature: 'code-indexing',
+      operation: 'get_manifest',
+    },
+  });
 }
 
 export function trackCodeIndexingStats(properties: CodeIndexingStatsEvent): void {
-  try {
-    posthogClient.capture({
-      distinctId: properties.distinctId,
-      event: 'code_indexing_stats',
-      properties: {
-        ...properties,
-        feature: 'code-indexing',
-        operation: 'get_stats',
-      },
-    });
-  } catch (error) {
-    captureException(error, {
-      tags: { source: 'posthog_code_indexing_stats' },
-      extra: { properties },
-    });
-  }
+  captureCodeIndexingEvent({
+    event: 'code_indexing_stats',
+    source: 'posthog_code_indexing_stats',
+    distinctId: properties.userId,
+    properties: {
+      organizationId: properties.organizationId,
+      userId: properties.userId,
+      projectsCount: properties.projectsCount,
+      totalChunks: properties.totalChunks,
+      totalFiles: properties.totalFiles,
+      totalSizeKb: properties.totalSizeKb,
+      isAdminOverride: properties.isAdminOverride,
+      feature: 'code-indexing',
+      operation: 'get_stats',
+    },
+  });
 }
 
 export function trackCodeIndexingProjectFiles(properties: CodeIndexingProjectFilesEvent): void {
-  try {
-    posthogClient.capture({
-      distinctId: properties.distinctId,
-      event: 'code_indexing_project_files',
-      properties: {
-        ...properties,
-        feature: 'code-indexing',
-        operation: 'get_project_files',
-      },
-    });
-  } catch (error) {
-    captureException(error, {
-      tags: { source: 'posthog_code_indexing_project_files' },
-      extra: { properties },
-    });
-  }
+  captureCodeIndexingEvent({
+    event: 'code_indexing_project_files',
+    source: 'posthog_code_indexing_project_files',
+    distinctId: properties.userId,
+    properties: {
+      organizationId: properties.organizationId,
+      userId: properties.userId,
+      projectId: properties.projectId,
+      page: properties.page,
+      pageSize: properties.pageSize,
+      totalFiles: properties.totalFiles,
+      totalPages: properties.totalPages,
+      isAdminOverride: properties.isAdminOverride,
+      feature: 'code-indexing',
+      operation: 'get_project_files',
+    },
+  });
 }
 
 export function trackCodeIndexingDeleteBeforeDate(
   properties: CodeIndexingDeleteBeforeDateEvent
 ): void {
-  try {
-    posthogClient.capture({
-      distinctId: properties.distinctId,
-      event: 'code_indexing_delete_before_date',
-      properties: {
-        ...properties,
-        feature: 'code-indexing',
-        operation: 'delete_before_date',
-      },
-    });
-  } catch (error) {
-    captureException(error, {
-      tags: { source: 'posthog_code_indexing_delete_before_date' },
-      extra: { properties },
-    });
-  }
+  captureCodeIndexingEvent({
+    event: 'code_indexing_delete_before_date',
+    source: 'posthog_code_indexing_delete_before_date',
+    distinctId: properties.userId,
+    properties: {
+      organizationId: properties.organizationId,
+      userId: properties.userId,
+      beforeDate: properties.beforeDate,
+      success: properties.success,
+      feature: 'code-indexing',
+      operation: 'delete_before_date',
+    },
+  });
 }
 
 export function trackCodeIndexingUpsert(properties: CodeIndexingUpsertEvent): void {
-  try {
-    posthogClient.capture({
-      distinctId: properties.distinctId,
-      event: 'code_indexing_upsert',
-      properties: {
-        ...properties,
-        feature: 'code-indexing',
-        operation: 'upsert',
-      },
-    });
-  } catch (error) {
-    captureException(error, {
-      tags: { source: 'posthog_code_indexing_upsert' },
-      extra: { properties },
-    });
-  }
+  captureCodeIndexingEvent({
+    event: 'code_indexing_upsert',
+    source: 'posthog_code_indexing_upsert',
+    distinctId: properties.userId,
+    properties: {
+      organizationId: properties.organizationId,
+      userId: properties.userId,
+      projectId: properties.projectId,
+      hasGitBranch: properties.hasGitBranch,
+      isBaseBranch: properties.isBaseBranch,
+      chunksProcessed: properties.chunksProcessed,
+      fileSizeBytes: properties.fileSizeBytes,
+      success: properties.success,
+      feature: 'code-indexing',
+      operation: 'upsert',
+    },
+  });
 }

@@ -15,7 +15,7 @@ import type { SecurityReviewOwner } from '../core/types';
 import { captureException } from '@sentry/nextjs';
 import { REPORTABLE_SECURITY_FINDING_AUDIT_ACTIONS } from '@kilocode/worker-utils/security-finding-audit';
 import type { OrganizationAccess } from '@kilocode/web-shared/lib/admin/support-access';
-import { platformAdminDomains } from '@/lib/admin/platform-admin';
+import { CORPORATE_EMAIL_DOMAINS } from '@kilocode/web-shared/lib/auth/constants';
 
 export { SecurityAuditLogAction };
 
@@ -141,7 +141,7 @@ export function canCallerReadStaffAuditActors(access: OrganizationAccess): boole
   return access.kind === 'legacy_admin';
 }
 
-const platformAdminEmailSuffixes = platformAdminDomains.map(domain => `@${domain}`);
+const platformAdminEmailSuffixes = CORPORATE_EMAIL_DOMAINS.map(domain => `@${domain}`);
 
 /** Whether the mailbox belongs to an eligible platform-admin domain. */
 function isPlatformAdminActorEmail(actorEmail: string | null): boolean {

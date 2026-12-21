@@ -18,6 +18,16 @@ import { isClaudeOperatorConfigured } from './operator';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { resolveClaudeBillingModel } from './routing';
 import { prepareClaudeBillingByokEligibility, tagClaudeBillingByokModels } from './byok-models';
+import {
+  CLAUDE_BILLING_BYOK_ELIGIBILITY_CACHE_MAX_ENTRIES,
+  CLAUDE_BILLING_BYOK_ELIGIBILITY_CACHE_TTL_MS,
+  claudeBillingByokEligibilityCacheGeneration,
+  claudeBillingByokEligibilityOwnerKey,
+  invalidateClaudeBillingByokEligibility,
+  readClaudeBillingByokEligibilityCache,
+  resetClaudeBillingByokEligibilityCacheForTest,
+  writeClaudeBillingByokEligibilityCache,
+} from './byok-eligibility-cache';
 
 const owner = { kind: 'personal', kiloUserId: 'user-1' } as const;
 const models = [
@@ -46,6 +56,7 @@ function granted(row: ClaudeBillingConnectionRow | null): ClaudeBillingGrantedCo
 
 describe('prepareClaudeBillingByokEligibility', () => {
   beforeEach(() => {
+    resetClaudeBillingByokEligibilityCacheForTest();
     jest.mocked(isClaudeOperatorConfigured).mockReset().mockReturnValue(true);
     jest.mocked(resolveClaudeBillingModel).mockClear();
     jest
@@ -81,10 +92,97 @@ describe('prepareClaudeBillingByokEligibility', () => {
     ]);
     expect(getGrantedClaudeBillingConnection).toHaveBeenCalledTimes(1);
   });
+
+  it('reuses cached eligibility for repeated catalog requests by the same owner', async () => {
+    await expect(prepareClaudeBillingByokEligibility(owner)).resolves.toMatchObject({
+      kind: 'active',
+    });
+    await expect(prepareClaudeBillingByokEligibility(owner)).resolves.toMatchObject({
+      kind: 'active',
+    });
+    expect(getGrantedClaudeBillingConnection).toHaveBeenCalledTimes(1);
+  });
+
+  it('coalesces concurrent misses for the same owner into one connection read', async () => {
+    let resolveRead!: (value: ClaudeBillingGrantedConnection | null) => void;
+    const pending = new Promise<ClaudeBillingGrantedConnection | null>(resolve => {
+      resolveRead = resolve;
+    });
+    jest
+      .mocked(getGrantedClaudeBillingConnection)
+      .mockReturnValueOnce(pending as ReturnType<typeof getGrantedClaudeBillingConnection>);
+
+    const first = prepareClaudeBillingByokEligibility(owner);
+    const second = prepareClaudeBillingByokEligibility(owner);
+    resolveRead(granted(connection(ClaudeBillingConnectionStatus.Connected)));
+
+    await expect(first).resolves.toMatchObject({ kind: 'active' });
+    await expect(second).resolves.toMatchObject({ kind: 'active' });
+    expect(getGrantedClaudeBillingConnection).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not cache a rejected read and allows the next call to retry', async () => {
+    jest
+      .mocked(getGrantedClaudeBillingConnection)
+      .mockRejectedValueOnce(new Error('replica read failed'))
+      .mockResolvedValueOnce(granted(connection(ClaudeBillingConnectionStatus.Connected)));
+
+    await expect(prepareClaudeBillingByokEligibility(owner)).rejects.toThrow('replica read failed');
+    await expect(prepareClaudeBillingByokEligibility(owner)).resolves.toMatchObject({
+      kind: 'active',
+    });
+    expect(getGrantedClaudeBillingConnection).toHaveBeenCalledTimes(2);
+  });
+
+  it('reads the connection again after the owner is invalidated', async () => {
+    await prepareClaudeBillingByokEligibility(owner);
+    invalidateClaudeBillingByokEligibility(claudeBillingByokEligibilityOwnerKey(owner));
+    await prepareClaudeBillingByokEligibility(owner);
+    expect(getGrantedClaudeBillingConnection).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not write a stale result when a mutation invalidates an in-flight read', async () => {
+    let markReadStarted!: () => void;
+    const readStarted = new Promise<void>(resolve => {
+      markReadStarted = resolve;
+    });
+    let resolveRead!: (value: ClaudeBillingGrantedConnection | null) => void;
+    const pendingRead = new Promise<ClaudeBillingGrantedConnection | null>(resolve => {
+      resolveRead = resolve;
+    });
+    jest.mocked(getGrantedClaudeBillingConnection).mockImplementationOnce(async () => {
+      markReadStarted();
+      return await pendingRead;
+    });
+
+    const inFlight = prepareClaudeBillingByokEligibility(owner);
+    await readStarted;
+    invalidateClaudeBillingByokEligibility(claudeBillingByokEligibilityOwnerKey(owner));
+    resolveRead(granted(connection(ClaudeBillingConnectionStatus.Connected)));
+    await expect(inFlight).resolves.toMatchObject({ kind: 'active' });
+    expect(
+      readClaudeBillingByokEligibilityCache(claudeBillingByokEligibilityOwnerKey(owner))
+    ).toBeNull();
+
+    await prepareClaudeBillingByokEligibility(owner);
+    expect(getGrantedClaudeBillingConnection).toHaveBeenCalledTimes(2);
+  });
+
+  it('shares cached eligibility across organization id casing', async () => {
+    const upper = { kind: 'organization', organizationId: 'ORG-ABC' } as const;
+    const lower = { kind: 'organization', organizationId: 'org-abc' } as const;
+    expect(claudeBillingByokEligibilityOwnerKey(upper)).toBe('org:org-abc');
+    expect(claudeBillingByokEligibilityOwnerKey(lower)).toBe('org:org-abc');
+
+    await prepareClaudeBillingByokEligibility(upper);
+    await prepareClaudeBillingByokEligibility(lower);
+    expect(getGrantedClaudeBillingConnection).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('tagClaudeBillingByokModels', () => {
   beforeEach(() => {
+    resetClaudeBillingByokEligibilityCacheForTest();
     jest.mocked(isClaudeOperatorConfigured).mockReset().mockReturnValue(true);
     jest.mocked(resolveClaudeBillingModel).mockClear();
     jest
@@ -169,6 +267,17 @@ describe('tagClaudeBillingByokModels', () => {
     expect(catalog[1]).toEqual({ id: 'anthropic/claude-sonnet-4.6', isFree: true });
   });
 
+  it('skips the eligibility lookup when no model needs tagging or normalization', async () => {
+    const catalog = [
+      { id: 'openai/gpt-5', isFree: true },
+      { id: 'anthropic/claude-already', hasUserByokAvailable: true, isFree: false },
+    ];
+
+    await expect(tagClaudeBillingByokModels(owner, catalog)).resolves.toBe(catalog);
+    expect(getGrantedClaudeBillingConnection).not.toHaveBeenCalled();
+    expect(resolveClaudeBillingModel).not.toHaveBeenCalled();
+  });
+
   it('returns the original array when no model needs tagging or normalization', async () => {
     const catalog = [
       { id: 'openai/gpt-5', isFree: true },
@@ -180,5 +289,43 @@ describe('tagClaudeBillingByokModels', () => {
     expect(jest.mocked(resolveClaudeBillingModel).mock.calls.map(([id]) => id)).toEqual([
       '~openai/gpt-5',
     ]);
+  });
+});
+
+describe('claudeBillingByokEligibilityCache', () => {
+  beforeEach(() => {
+    resetClaudeBillingByokEligibilityCacheForTest();
+  });
+
+  it('expires an entry after the TTL', () => {
+    const key = 'user:user-1';
+    writeClaudeBillingByokEligibilityCache(
+      key,
+      true,
+      claudeBillingByokEligibilityCacheGeneration(),
+      1_000
+    );
+
+    const expiresAt = 1_000 + CLAUDE_BILLING_BYOK_ELIGIBILITY_CACHE_TTL_MS;
+    expect(readClaudeBillingByokEligibilityCache(key, expiresAt - 1)).toBe(true);
+    expect(readClaudeBillingByokEligibilityCache(key, expiresAt)).toBeNull();
+  });
+
+  it('bounds the cache and evicts the least recently used entry', () => {
+    const generation = claudeBillingByokEligibilityCacheGeneration();
+    const keys = Array.from(
+      { length: CLAUDE_BILLING_BYOK_ELIGIBILITY_CACHE_MAX_ENTRIES },
+      (_value, index) => `owner-${index}`
+    );
+    for (const key of keys) {
+      writeClaudeBillingByokEligibilityCache(key, true, generation, 1_000);
+    }
+
+    expect(readClaudeBillingByokEligibilityCache(keys[0], 1_000)).toBe(true);
+    writeClaudeBillingByokEligibilityCache('owner-extra', true, generation, 1_000);
+
+    expect(readClaudeBillingByokEligibilityCache(keys[0], 1_000)).toBe(true);
+    expect(readClaudeBillingByokEligibilityCache(keys[1], 1_000)).toBeNull();
+    expect(readClaudeBillingByokEligibilityCache('owner-extra', 1_000)).toBe(true);
   });
 });

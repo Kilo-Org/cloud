@@ -375,14 +375,10 @@ const EXCEPTIONS = {
     signals: { 'verify-library': 1, 'helper-call': 1, 'helper-import': 1 },
     pins: ["'@kilocode/verify'", "'@kilocode/worker-utils/runtime-proxy-attestation'"],
   },
-  'packages/web-shared/src/lib/ai-gateway/handlers/organization-models.ts': {
-    reason: `${sharedWeb}: bounds the bearer read for dispatch in Gateway and calls the existing exact runtime verifier`,
+  'packages/web-shared/src/lib/ai-gateway/handlers/catalog-bearer-attempt.ts': {
+    reason: `${sharedWeb}: bounds the authorization input for dispatch in Gateway and selects the catalog verifier from unverified claims`,
     signals: { 'verify-library': 1 },
-    pins: [
-      '@kilocode/verify/limits',
-      'KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE',
-      'getUserFromRuntimeUtsBearer',
-    ],
+    pins: ["'@kilocode/verify/limits'"],
   },
   'services/latency-ingest/src/ingest.ts': {
     reason:

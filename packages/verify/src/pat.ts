@@ -1,4 +1,4 @@
-import { AudienceSchema, ScopeSchema } from '@kilocode/sts-contracts';
+import { PatRecordSchema } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import {
   WaiterGate,
@@ -54,27 +54,7 @@ export const MAX_INSTANCE_ENTRIES = 10_000;
 /** Hard size bound of the per-address window bookkeeping; the oldest window goes first. */
 export const MAX_TRACKED_ADDRESSES = 10_000;
 
-/**
- * What UTS holds for an active PAT (`expiresAt` in seconds). `scopes` and `ssoOrg` are optional
- * so readers accept both legacy single-scope answers and expanded multi-scope / SSO-proven answers.
- */
-export const PatRecordSchema = z
-  .strictObject({
-    patId: z.string().min(1),
-    subject: z.string().min(1),
-    audience: AudienceSchema,
-    scope: ScopeSchema,
-    scopes: z.array(ScopeSchema).min(1).optional(),
-    org: z.string().min(1).nullable(),
-    ssoOrg: z.string().min(1).nullable().optional(),
-    expiresAt: z.number().int().nonnegative(),
-  })
-  .refine(
-    record =>
-      record.scope.startsWith(`${record.audience}:`) &&
-      (record.scopes === undefined || record.scopes.includes(record.scope)),
-    { message: 'PAT scope must match audience and be included in scopes when scopes is present' }
-  );
+export { PatRecordSchema };
 export type PatRecord = z.infer<typeof PatRecordSchema>;
 
 /** Effective scopes carried by a PAT record, returning a fresh copy so callers cannot mutate cached entries. */

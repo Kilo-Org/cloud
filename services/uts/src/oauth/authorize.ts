@@ -26,7 +26,9 @@ import {
   parseAuthorizationDetails,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
+import type { ClientAttesters } from '../attest/client-attestation';
 import type { AttestationService } from '../attest/gate';
+import type { DpopNonceRead } from './dpop-nonce';
 import {
   browserRecoveryCodeChallenge,
   verifyBrowserRecoveryRequest,
@@ -371,6 +373,10 @@ export type AuthorizeDeps = {
    * purpose. Absent where it is not configured.
    */
   sealKey?: SealKey;
+  /** Trusted client attesters for `attest_jwt_client_auth` on `POST /par`. */
+  clientAttesters?: () => ClientAttesters;
+  /** Memoized DPoP server-nonce state for `POST /par` `DPoP` headers and attestation challenges. */
+  dpopNonce?: DpopNonceRead;
 };
 
 /** Marks a content-negotiated `/authorize` error so caches never serve one caller's shape to another. */

@@ -42,8 +42,11 @@ export const MAX_PUSHED_PARAMS_LENGTH = 3072;
 const RESOLUTIONS_PER_NETWORK = 60;
 const resolutionWindows = new Map<string, Window>();
 
+const OPAQUE_ID_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+const pushWindows = new Map<string, Window>();
+
 const PushedRequestSchema = z.strictObject({
-  id: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+  id: z.string().regex(OPAQUE_ID_PATTERN),
   clientId: z.string().min(1),
   /** Unix seconds after which the URI is refused. */
   exp: z.number().int().positive(),
@@ -54,7 +57,45 @@ export function isPushedRequestUri(value: string): boolean {
   return value.startsWith(UTS_PAR_REQUEST_URI_PREFIX);
 }
 
-/** The `request_uri` of `params`, pushed by `clientId`, valid for `UTS_PAR_EXPIRES_IN_SECONDS`. */
+/** Per-network push budget matching the resolution budget so anonymous PAR writes stay bounded. */
+export function pushedRequestWriteRetryAfter(
+  clientIp: string | null,
+  nowMs: number
+): number | null {
+  return windowRetryAfter(
+    pushWindows,
+    RESOLUTIONS_PER_NETWORK,
+    anonymousWriter(clientIp) ?? 'unknown',
+    nowMs
+  );
+}
+
+/**
+ * Stores a pushed authorization request server-side in `uts.pushed_authorization_requests` and
+ * returns a short opaque RFC 9126 `request_uri` (75 chars total: URN prefix + 43-char random id).
+ */
+export async function storePushedRequestUri(
+  grants: GrantsAccess,
+  clientId: string,
+  params: URLSearchParams,
+  nowMs: number
+): Promise<string> {
+  const id = randomCredential();
+  const requestHash = await sha256(id);
+  const expiresAt = new Date(nowMs + UTS_PAR_EXPIRES_IN_SECONDS * 1000);
+  const stored = await grants(store =>
+    store.storePushedRequest({
+      requestHash,
+      clientId,
+      params: params.toString(),
+      expiresAt,
+    })
+  );
+  if (!stored) throw new Error('pushed request hash collision');
+  return `${UTS_PAR_REQUEST_URI_PREFIX}${id}`;
+}
+
+/** Legacy AES-GCM sealed `request_uri` builder kept for zero-downtime rollover tests. */
 export async function sealPushedRequest(
   key: Uint8Array,
   clientId: string,
@@ -83,9 +124,10 @@ export type PushedRequestResolution =
   | { status: 'failed' };
 
 /**
- * Opens `requestUri` for `clientId` and spends it (RFC 9126 section 4). The id is spent only after
- * the client and expiry checks pass, so a client that names another's URI cannot use it up, and
- * only while `clientIp`'s network is under its per-minute cap.
+ * Resolves `requestUri` for `clientId` and spends it atomically (RFC 9126 section 4).
+ * - Short 43-char opaque URIs are consumed directly from `uts.pushed_authorization_requests`.
+ * - Longer legacy AES-GCM sealed URIs remain accepted during zero-downtime rollouts while
+ *   `sealKey` is configured.
  */
 export async function resolvePushedRequest(
   sealKey: SealKey | undefined,
@@ -95,11 +137,37 @@ export async function resolvePushedRequest(
   clientIp: string | null,
   nowMs: number
 ): Promise<PushedRequestResolution> {
+  if (!isPushedRequestUri(requestUri)) return { status: 'refused' };
+  const suffix = requestUri.slice(UTS_PAR_REQUEST_URI_PREFIX.length);
+  if (!/^[A-Za-z0-9_-]+$/.test(suffix)) return { status: 'refused' };
+
+  if (OPAQUE_ID_PATTERN.test(suffix)) {
+    const retryAfterSeconds = windowRetryAfter(
+      resolutionWindows,
+      RESOLUTIONS_PER_NETWORK,
+      anonymousWriter(clientIp) ?? 'unknown',
+      nowMs
+    );
+    if (retryAfterSeconds !== null) return { status: 'rate_limited', retryAfterSeconds };
+    try {
+      const requestHash = await sha256(suffix);
+      const storedParams = await grants(store =>
+        store.consumePushedRequest({ requestHash, clientId })
+      );
+      return storedParams !== null
+        ? { status: 'resolved', params: new URLSearchParams(storedParams) }
+        : { status: 'refused' };
+    } catch (error) {
+      return classifyFailure(error, 'authorize') === 'retryable'
+        ? { status: 'unavailable' }
+        : { status: 'failed' };
+    }
+  }
+
+  // Legacy sealed request_uri drain path.
   if (sealKey?.status === 'unavailable') return { status: 'unavailable' };
-  if (sealKey === undefined || !isPushedRequestUri(requestUri)) return { status: 'refused' };
-  const sealed = requestUri.slice(UTS_PAR_REQUEST_URI_PREFIX.length);
-  if (!/^[A-Za-z0-9_-]+$/.test(sealed)) return { status: 'refused' };
-  const plain = await openContinuation(sealKey.key, PURPOSE, sealed);
+  if (sealKey === undefined) return { status: 'refused' };
+  const plain = await openContinuation(sealKey.key, PURPOSE, suffix);
   if (plain === null) return { status: 'refused' };
   let value: unknown;
   try {
@@ -118,8 +186,6 @@ export async function resolvePushedRequest(
     nowMs
   );
   if (retryAfterSeconds !== null) return { status: 'rate_limited', retryAfterSeconds };
-  // The row outlives the URI by the clock skew the other single-use ids allow, so no isolate whose
-  // clock runs behind still accepts the URI once its row is gone.
   const expiresAt = new Date((pushed.data.exp + CLIENT_ASSERTION_SKEW_SECONDS) * 1000);
   let fresh: boolean;
   try {

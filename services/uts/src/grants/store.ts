@@ -35,7 +35,13 @@ import {
   type PersonalDomainSsoMode,
   type PersonalGrantSso,
 } from './personal-sso';
-import { consumeJtiUse, REFRESH_GRANT_LOCK_TIMEOUT_MS } from './refresh-queries';
+import {
+  consumeJtiUse,
+  consumePushedAuthorizationRequest,
+  insertPushedAuthorizationRequest,
+  REFRESH_GRANT_LOCK_TIMEOUT_MS,
+  type StorePushedRequestInput,
+} from './refresh-queries';
 import { refreshThirdParty, revokeRefresh } from './third-party-refresh';
 import { exchangeWidget } from './widget';
 
@@ -320,6 +326,8 @@ export type GrantStore = {
    * the `dpop_proofs` ledger until it expires; false when the id was used before.
    */
   consumeJti(use: JtiUse): Promise<boolean>;
+  storePushedRequest(input: StorePushedRequestInput): Promise<boolean>;
+  consumePushedRequest(input: { requestHash: Uint8Array; clientId: string }): Promise<string | null>;
 };
 
 /** Runs `work` with the grant store of one request's identity-store connection. */
@@ -476,5 +484,8 @@ export function identityStoreGrants(
     },
 
     consumeJti: use => store.drizzle(db => consumeJtiUse(db, use)),
+    storePushedRequest: input => store.drizzle(db => insertPushedAuthorizationRequest(db, input)),
+    consumePushedRequest: input =>
+      store.drizzle(db => consumePushedAuthorizationRequest(db, input)),
   };
 }

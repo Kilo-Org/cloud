@@ -1,31 +1,49 @@
-import { UTS_PAR_EXPIRES_IN_SECONDS, firstPartyClient } from '@kilocode/uts-contracts';
+import {
+  UTS_PAR_EXPIRES_IN_SECONDS,
+  UTS_PAR_PATH,
+  firstPartyClient,
+} from '@kilocode/uts-contracts';
 import { authenticateWebClient } from '../bff/client-auth';
 import { webClientUnavailable } from '../bff/responses';
 import { jsonResponse } from '../responses';
+import { requestNetwork } from '../signin/network';
+import { base64url } from '../token/credentials';
 import { type AuthorizeDeps, validatePushedAuthorization } from './authorize';
-import { failureResponse, oauthError } from './errors';
+import { verifyDpopProof } from './dpop';
+import { issueDpopNonce } from './dpop-nonce';
+import { failureResponse, invalidDpopProof, oauthError, temporarilyUnavailable } from './errors';
 import { readForm } from './params';
-import { MAX_PUSHED_PARAMS_LENGTH, sealPushedRequest } from './pushed-request';
-import { multipleClientAuthentication, publicClientAuthRefusal } from './token-endpoint';
+import {
+  MAX_PUSHED_PARAMS_LENGTH,
+  pushedRequestWriteRetryAfter,
+  storePushedRequestUri,
+} from './pushed-request';
+import {
+  clientAttestationRefusal,
+  mixedClientAttestation,
+  multipleClientAuthentication,
+  publicClientAuthRefusal,
+} from './token-endpoint';
 
 /**
  * POST /par: the pushed authorization request endpoint (RFC 9126). The client sends the
  * parameters of an authorization request in a form body and authenticates as it would at the token
- * endpoint: `kilo-web` by its `private_key_jwt` assertion, every public client by `client_id`
- * alone. The request passes every check `/authorize` makes before its hand-off, and the answer is
- * a `request_uri` that `/authorize` accepts once, beside the same `client_id`, for
+ * endpoint: `kilo-web` by `private_key_jwt`, public clients by `client_id` or
+ * `attest_jwt_client_auth`. First-party clients may also bind a DPoP key via the HTTP `DPoP`
+ * header (RFC 9449 section 10.1) in place of or alongside `dpop_jkt`. The validated request is
+ * stored server-side and answered with a short opaque one-time `request_uri` valid for
  * `UTS_PAR_EXPIRES_IN_SECONDS` (src/oauth/pushed-request.ts).
  */
 
 /** The client authentication parameters, which are not part of the pushed request. */
 const CLIENT_AUTH_PARAMS = ['client_assertion', 'client_assertion_type'] as const;
+const DPOP_REPLAY_LIFETIME_SECONDS = 121;
 
 const clientAuthFailed = () => oauthError('invalid_client', 400, 'client authentication failed');
 
 export async function handlePushedAuthorization(
   request: Request,
-  deps: AuthorizeDeps,
-  sealKey: Uint8Array
+  deps: AuthorizeDeps
 ): Promise<Response> {
   if (request.method !== 'POST') {
     return oauthError('invalid_request', 405, 'use POST', { Allow: 'POST' });
@@ -37,6 +55,10 @@ export async function handlePushedAuthorization(
   if (form.status === 'invalid') return oauthError('invalid_request', 400, form.description);
   const { params } = form;
 
+  const mixed = mixedClientAttestation(request, params);
+  if (mixed !== null) return mixed;
+
+  let authenticatedWeb = false;
   // RFC 9126 section 2: the client authenticates as at the token endpoint.
   try {
     const auth = await authenticateWebClient(
@@ -65,6 +87,7 @@ export async function handlePushedAuthorization(
       if (auth.status === 'refused') return clientAuthFailed();
       const assertion = auth.assertion;
       if (!(await deps.grants(grants => grants.consumeJti(assertion)))) return clientAuthFailed();
+      authenticatedWeb = true;
     }
   } catch (error) {
     return failureResponse(error, 'par');
@@ -76,16 +99,92 @@ export async function handlePushedAuthorization(
   }
   const pushed = new URLSearchParams(form.searchParams);
   for (const name of CLIENT_AUTH_PARAMS) pushed.delete(name);
+
+  // RFC 9449 section 10.1: optional `DPoP` header binds `dpop_jkt` for first-party public clients.
+  let dpopProofToConsume: { jkt: Uint8Array; jti: string; expiresAt: Date } | null = null;
+  if (request.headers.get('DPoP') !== null) {
+    const rawClientId = params.one('client_id');
+    const firstParty =
+      rawClientId.status === 'present' ? firstPartyClient(rawClientId.value) : null;
+    if (authenticatedWeb || firstParty === null || firstParty.kind === 'confidential_web') {
+      return invalidDpopProof('DPoP header on /par is only supported for first-party public clients');
+    }
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const nonceState =
+      deps.dpopNonce === undefined ? { status: 'off' as const } : await deps.dpopNonce();
+    if (nonceState.status === 'unavailable') return temporarilyUnavailable();
+    const checked = await verifyDpopProof(
+      request,
+      'POST',
+      `${deps.config.endpoints.issuer}${UTS_PAR_PATH}`,
+      nowSeconds,
+      nonceState.status === 'on' ? nonceState : undefined
+    );
+    if (checked.status === 'use_dpop_nonce' && nonceState.status === 'on') {
+      return oauthError('use_dpop_nonce', 400, 'DPoP proof requires a fresh server nonce', {
+        'DPoP-Nonce': await issueDpopNonce(nonceState, nowSeconds),
+      });
+    }
+    if (checked.status !== 'valid') {
+      return invalidDpopProof(checked.status === 'invalid' ? checked.reason : 'DPoP proof invalid');
+    }
+    const headerJkt = base64url(checked.proof.jkt);
+    const bodyJkt = params.one('dpop_jkt');
+    if (bodyJkt.status === 'repeated') {
+      return oauthError('invalid_request', 400, 'dpop_jkt must not repeat');
+    }
+    if (bodyJkt.status === 'present' && bodyJkt.value !== headerJkt) {
+      return invalidDpopProof('DPoP proof key does not match dpop_jkt');
+    }
+    if (bodyJkt.status === 'absent') {
+      pushed.set('dpop_jkt', headerJkt);
+    }
+    dpopProofToConsume = {
+      jkt: checked.proof.jkt,
+      jti: checked.proof.jti,
+      expiresAt: new Date(
+        (Math.max(checked.proof.iat, nowSeconds) + DPOP_REPLAY_LIFETIME_SECONDS) * 1000
+      ),
+    };
+  }
+
   if (pushed.toString().length > MAX_PUSHED_PARAMS_LENGTH) {
     return oauthError('invalid_request', 400, 'the pushed request is too large');
   }
-  return await validatePushedAuthorization(request, pushed, deps, async clientId =>
-    jsonResponse(
-      {
-        request_uri: await sealPushedRequest(sealKey, clientId, pushed, Date.now()),
-        expires_in: UTS_PAR_EXPIRES_IN_SECONDS,
-      },
-      201
-    )
-  );
+
+  return await validatePushedAuthorization(request, pushed, deps, async clientId => {
+    const nowMs = Date.now();
+    if (!authenticatedWeb) {
+      const retryAfter = pushedRequestWriteRetryAfter(requestNetwork(request).clientIp, nowMs);
+      if (retryAfter !== null) {
+        return oauthError('temporarily_unavailable', 429, 'too many pushed requests from this network', {
+          'Retry-After': String(retryAfter),
+        });
+      }
+      const attestationRefused = await clientAttestationRefusal(
+        request,
+        params,
+        deps.config.endpoints.issuer,
+        deps.clientAttesters,
+        { grants: deps.grants, dpopNonce: deps.dpopNonce, endpoint: 'par' }
+      );
+      if (attestationRefused !== null) return attestationRefused;
+    }
+    try {
+      if (dpopProofToConsume !== null) {
+        const fresh = await deps.grants(grants => grants.consumeJti(dpopProofToConsume));
+        if (!fresh) return invalidDpopProof('DPoP proof was already used');
+      }
+      const requestUri = await storePushedRequestUri(deps.grants, clientId, pushed, nowMs);
+      return jsonResponse(
+        {
+          request_uri: requestUri,
+          expires_in: UTS_PAR_EXPIRES_IN_SECONDS,
+        },
+        201
+      );
+    } catch (error) {
+      return failureResponse(error, 'par');
+    }
+  });
 }

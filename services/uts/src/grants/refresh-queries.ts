@@ -12,6 +12,7 @@ import {
   accounts,
   deviceSessions,
   dpopProofs,
+  pushedAuthorizationRequests,
   refreshGrants as refreshGrantsTable,
   thirdPartyClients,
   thirdPartyConsents,
@@ -165,6 +166,58 @@ export async function consumeJtiUse(tx: UtsDb, { jkt, jti, expiresAt }: JtiUse):
     .onConflictDoNothing({ target: [dpopProofs.jkt, dpopProofs.jti] })
     .returning({ jti: dpopProofs.jti });
   return rows.length !== 0;
+}
+
+export type StorePushedRequestInput = {
+  requestHash: Uint8Array;
+  clientId: string;
+  params: string;
+  expiresAt: Date;
+};
+
+export async function insertPushedAuthorizationRequest(
+  tx: UtsDb,
+  input: StorePushedRequestInput
+): Promise<boolean> {
+  const rows = await tx
+    .insert(pushedAuthorizationRequests)
+    .values({
+      requestHash: Buffer.from(
+        input.requestHash.buffer,
+        input.requestHash.byteOffset,
+        input.requestHash.byteLength
+      ),
+      clientId: input.clientId,
+      params: input.params,
+      expiresAt: input.expiresAt.toISOString(),
+    })
+    .onConflictDoNothing({ target: [pushedAuthorizationRequests.requestHash] })
+    .returning({ clientId: pushedAuthorizationRequests.clientId });
+  return rows.length !== 0;
+}
+
+export async function consumePushedAuthorizationRequest(
+  tx: UtsDb,
+  input: { requestHash: Uint8Array; clientId: string }
+): Promise<string | null> {
+  const hash = Buffer.from(
+    input.requestHash.buffer,
+    input.requestHash.byteOffset,
+    input.requestHash.byteLength
+  );
+  const rows = await tx
+    .update(pushedAuthorizationRequests)
+    .set({ consumedAt: sql`now()` })
+    .where(
+      and(
+        eq(pushedAuthorizationRequests.requestHash, hash),
+        eq(pushedAuthorizationRequests.clientId, input.clientId),
+        sql`${pushedAuthorizationRequests.consumedAt} IS NULL`,
+        sql`${pushedAuthorizationRequests.expiresAt} > now()`
+      )
+    )
+    .returning({ params: pushedAuthorizationRequests.params });
+  return rows[0]?.params ?? null;
 }
 
 export async function readFirstPartyRefresh(

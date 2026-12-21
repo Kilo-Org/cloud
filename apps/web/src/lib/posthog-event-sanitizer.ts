@@ -38,8 +38,7 @@ function sanitizeTextValue(value: unknown): unknown {
 }
 
 function sanitizeAttributeValue(value: unknown): unknown {
-  const urlValue = sanitizeAnalyticsUrlValue(value);
-  return urlValue !== value ? urlValue : sanitizeTextValue(value);
+  return sanitizeTextValue(sanitizeAnalyticsUrlValue(value));
 }
 
 function sanitizeAttributeRecord(attributes: Properties): Properties {

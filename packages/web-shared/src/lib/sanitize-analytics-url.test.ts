@@ -230,6 +230,89 @@ describe('sanitizeAnalyticsUrl', () => {
     expect(sanitizeAnalyticsText('/workloads/web status')).toBe('/workloads/web status');
     expect(sanitizeAnalyticsUrlValue('/workloads/web status')).toBe('/workloads/web status');
     expect(sanitizeAnalyticsText('/s/example is cool')).toBe('/s/:share_token is cool');
+    expect(sanitizeAnalyticsText('https://app.kilo.ai/docs?token=secret is cool')).toBe(
+      'https://app.kilo.ai/docs is cool'
+    );
+    expect(sanitizeAnalyticsText('/workloads/web?token=secret status')).toBe(
+      '/workloads/web status'
+    );
+  });
+
+  it('sanitizes each embedded URL without swallowing adjacent URLs or spaced parameters', () => {
+    expect(
+      sanitizeAnalyticsText(
+        'See https://app.kilo.ai/docs?tab=1 https://app.kilo.ai/callback?token=secret'
+      )
+    ).toBe('See https://app.kilo.ai/docs?tab=1 https://app.kilo.ai/callback');
+    expect(
+      sanitizeAnalyticsText('Docs https://app.kilo.ai/users/sign_in?q=a b c&token=secret')
+    ).toBe('Docs https://app.kilo.ai/users/sign_in?q=a+b+c');
+    expect(
+      sanitizeAnalyticsUrlValue('https://app.kilo.ai/users/sign_in?q=foo bar /baz&token=secret')
+    ).toBe('https://app.kilo.ai/users/sign_in?q=foo+bar+%2Fbaz');
+    expect(
+      sanitizeAnalyticsUrlValue(
+        'https://app.kilo.ai/docs?tab=1 )https://app.kilo.ai/callback?token=secret'
+      )
+    ).toBe('https://app.kilo.ai/docs?tab=1 )https://app.kilo.ai/callback');
+  });
+
+  it('normalizes parsed paths and fragments before sanitizing', () => {
+    expect(sanitizeAnalyticsUrlValue('https://app.kilo.ai/s/./TOKEN')).toBe(
+      'https://app.kilo.ai/s/:share_token'
+    );
+    expect(sanitizeAnalyticsUrlValue('https://app.kilo.ai/s\\TOKEN')).toBe(
+      'https://app.kilo.ai/s/:share_token'
+    );
+    expect(sanitizeAnalyticsUrlValue('https://app.kilo.ai/x#confirm_code\n=secret')).toBe(
+      'https://app.kilo.ai/x'
+    );
+    expect(sanitizeAnalyticsUrlValue('https://app.kilo.ai/x#confirm_code\t=secret')).toBe(
+      'https://app.kilo.ai/x'
+    );
+  });
+
+  it('sanitizes newline- and tab-separated URLs without merging them or dropping trailing text', () => {
+    expect(
+      sanitizeAnalyticsText(
+        'https://app.kilo.ai/docs?tab=1\nhttps://app.kilo.ai/callback?token=secret'
+      )
+    ).toBe('https://app.kilo.ai/docs?tab=1\nhttps://app.kilo.ai/callback');
+    expect(
+      sanitizeAnalyticsText(
+        'https://app.kilo.ai/docs?tab=1\thttps://app.kilo.ai/callback?token=secret'
+      )
+    ).toBe('https://app.kilo.ai/docs?tab=1\thttps://app.kilo.ai/callback');
+    expect(sanitizeAnalyticsText('https://app.kilo.ai/docs?token=secret\nstatus')).toBe(
+      'https://app.kilo.ai/docs\nstatus'
+    );
+    expect(sanitizeAnalyticsText('https://app.kilo.ai/docs?token=secret\tstatus')).toBe(
+      'https://app.kilo.ai/docs\tstatus'
+    );
+    expect(sanitizeAnalyticsText('https://app.kilo.ai/docs\nstatus')).toBe(
+      'https://app.kilo.ai/docs\nstatus'
+    );
+    expect(sanitizeAnalyticsUrlValue('https://app.kilo.ai/docs?token=secret\nstatus')).toBe(
+      'https://app.kilo.ai/docs\nstatus'
+    );
+    expect(sanitizeAnalyticsUrlValue('https://app.kilo.ai/x#confirm_code=\nsecret')).toBe(
+      'https://app.kilo.ai/x'
+    );
+  });
+
+  it('sanitizes mixed, malformed, and nested percent-encoded fragments', () => {
+    expect(sanitizeAnalyticsUrlValue('https://app.kilo.ai/x#foo%3Dbar%26token=supersecret')).toBe(
+      'https://app.kilo.ai/x#foo=bar'
+    );
+    const malformed = String(
+      sanitizeAnalyticsUrlValue('https://app.kilo.ai/x#100%&confirm_code%3Dsupersecret')
+    );
+    expect(malformed).not.toContain('supersecret');
+    expect(malformed).not.toContain('confirm_code');
+    let deeplyEncoded = 'confirm_code=secret';
+    for (let i = 0; i < 8; i += 1) deeplyEncoded = encodeURIComponent(deeplyEncoded);
+    const encoded = String(sanitizeAnalyticsUrlValue(`https://app.kilo.ai/x#${deeplyEncoded}`));
+    expect(encoded).not.toContain('secret');
   });
 
   it('keeps root-relative values unchanged when nothing needs redaction', () => {

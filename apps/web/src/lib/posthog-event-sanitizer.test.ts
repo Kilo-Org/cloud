@@ -361,6 +361,19 @@ describe('sanitizePostHogEvent', () => {
     ]);
   });
 
+  it('removes capability paths from attributes whose URL also loses query parameters', () => {
+    const event = sanitizePostHogEvent({
+      uuid: 'test-event',
+      event: '$autocapture',
+      properties: {
+        attr__href: `https://app.kilo.ai/docs?email=user%40example.com#/s/${SENTINEL} status`,
+      },
+    });
+
+    expect(JSON.stringify(event)).not.toContain(SENTINEL);
+    expect(event.properties.attr__href).toBe('https://app.kilo.ai/docs#/s/:share_token status');
+  });
+
   it('passes through missing events', () => {
     expect(sanitizePostHogEvent(null)).toBeNull();
   });

@@ -95,49 +95,85 @@ export function sanitizeAnalyticsPathname(pathname: string): string {
   return redactCapabilityPaths(pathname);
 }
 
-const EMBEDDED_ABSOLUTE_URL =
-  /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*:\/\/[^\s"'<>`()[\]{}]+(?: [^\s"'<>`()[\]{}]*[&=][^\s"'<>`()[\]{}]*)*/gi;
-const EMBEDDED_PROTOCOL_RELATIVE_URL =
-  /(^|[\s"'=([<,`])(\/\/[^\s"'<>`()[\]{}]+(?: [^\s"'<>`()[\]{}]*[&=][^\s"'<>`()[\]{}]*)*)/g;
-const EMBEDDED_ROOT_RELATIVE_URL =
-  /(^|[\s"'=([<,`])(\/(?![/])[^\s"'<>`()[\]{}]*(?: [^\s"'<>`()[\]{}]*[&=][^\s"'<>`()[\]{}]*)*)/g;
-const ANOTHER_URL_START = /[\s"'([<,`](?:[a-z][a-z0-9+.-]*:\/\/|\/)/i;
+const EMBEDDED_ABSOLUTE_URL = /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*:\/\/[^\s"'<>`()[\]{}]+/gi;
+const EMBEDDED_PROTOCOL_RELATIVE_URL = /(^|[\s"'=([<,`)])(\/\/[^\s"'<>`()[\]{}]+)/g;
+const EMBEDDED_ROOT_RELATIVE_URL = /(^|[\s"'=([<,`)])(\/(?![/])[^\s"'<>`()[\]{}]*)/g;
 
-function startsAnotherUrl(value: string): boolean {
-  const whitespaceIndex = value.search(/\s/);
-  return whitespaceIndex !== -1 && ANOTHER_URL_START.test(value.slice(whitespaceIndex));
+function isAnotherUrlToken(token: string): boolean {
+  const trimmed = token.replace(/^[^a-z0-9/]+/i, '');
+  return /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) || trimmed.startsWith('//');
 }
 
-function extractRawPath(value: string): string | null {
-  if (value.startsWith('/')) {
-    if (value.startsWith('//')) {
-      const match = /^\/\/[^/?#]*(\/[^?#]*)?/.exec(value);
-      return match ? (match[1] ?? '/') : null;
+function extendUrlToken(
+  value: string,
+  urlStart: number,
+  urlEnd: number
+): { text: string; end: number } {
+  const url = value.slice(urlStart, urlEnd);
+  if (!/[?#]/.test(url)) return { text: url, end: urlEnd };
+
+  let cursor = urlEnd;
+  let lastQualifiedEnd = urlEnd;
+  while (cursor < value.length) {
+    const whitespace = /^\s+/.exec(value.slice(cursor));
+    if (!whitespace) break;
+    const tokenStart = cursor + whitespace[0].length;
+    const tokenMatch = /^\S+/.exec(value.slice(tokenStart));
+    if (!tokenMatch) break;
+    const token = tokenMatch[0];
+    const tokenEnd = tokenStart + token.length;
+    if (isAnotherUrlToken(token)) break;
+    const continuesParam = /[=&]/.test(value[cursor - 1] ?? '');
+    const trimmed = token.replace(/^[^a-z0-9/]+/i, '');
+    if (trimmed.startsWith('/')) {
+      if (!continuesParam && (!token.includes('&') || token.includes('?'))) break;
+      lastQualifiedEnd = tokenEnd;
+      cursor = tokenEnd;
+      continue;
     }
-    const end = value.search(/[?#]/);
-    return end === -1 ? value : value.slice(0, end);
+    if (continuesParam || /[&=]/.test(token)) lastQualifiedEnd = tokenEnd;
+    cursor = tokenEnd;
   }
-  const withAuthority = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*(\/[^?#]*)?/i.exec(value);
-  if (withAuthority) return withAuthority[1] ?? '/';
-  const withoutAuthority = /^[a-z][a-z0-9+.-]*:([^?#]*)/i.exec(value);
-  return withoutAuthority ? withoutAuthority[1] : null;
+
+  return lastQualifiedEnd === urlEnd
+    ? { text: url, end: urlEnd }
+    : { text: value.slice(urlStart, lastQualifiedEnd), end: lastQualifiedEnd };
 }
 
-function extractRawFragment(value: string): string {
-  const fragmentStart = value.indexOf('#');
-  return fragmentStart === -1 ? '' : value.slice(fragmentStart + 1);
+function sanitizeTextUrls(
+  value: string,
+  pattern: RegExp,
+  urlGroup: number,
+  keepRelative: boolean
+): string {
+  let out = '';
+  let last = 0;
+  pattern.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(value)) !== null) {
+    const urlText = match[urlGroup];
+    const urlStart = match.index + match[0].length - urlText.length;
+    if (urlStart < last) {
+      pattern.lastIndex = match.index + match[0].length;
+      continue;
+    }
+    const extended = extendUrlToken(value, urlStart, urlStart + urlText.length);
+    out += value.slice(last, urlStart) + sanitizeParsedUrl(extended.text, keepRelative);
+    last = extended.end;
+    pattern.lastIndex = extended.end;
+  }
+  return out + value.slice(last);
 }
 
 function sanitizeParsedUrl(value: string, keepRelative: boolean): string {
   try {
     const baseOrigin = typeof window === 'undefined' ? 'https://example.test' : window.origin;
     const url = new URL(value, baseOrigin);
-    const rawPath = extractRawPath(value) ?? url.pathname;
+    const rawPath = url.pathname;
     const rawSearch = url.searchParams.toString();
-    const rawFragment = extractRawFragment(value);
+    const rawFragment = url.hash.slice(1);
     const sanitizedPathname = redactCapabilityPaths(rawPath);
-    const sensitivePath =
-      SENSITIVE_PATHS.has(url.pathname) || SENSITIVE_PATHS.has(sanitizedPathname);
+    const sensitivePath = SENSITIVE_PATHS.has(rawPath) || SENSITIVE_PATHS.has(sanitizedPathname);
     const sanitizedSearch = sensitivePath ? '' : sanitizeSearchParams(rawSearch);
     const sanitizedFragment = sensitivePath ? '' : sanitizeAnalyticsFragment(rawFragment);
 
@@ -165,26 +201,17 @@ function sanitizeParsedUrl(value: string, keepRelative: boolean): string {
 }
 
 export function sanitizeAnalyticsText(value: string): string {
-  if (
-    /\s/.test(value) &&
-    (HTTP_URL.test(value) || ABSOLUTE_URL.test(value) || value.startsWith('/')) &&
-    !startsAnotherUrl(value)
-  ) {
-    const sanitizedUrl = sanitizeParsedUrl(value, value.startsWith('/'));
-    if (sanitizedUrl !== value) {
-      return redactCapabilityPaths(sanitizedUrl);
-    }
-  }
-  const sanitized = value
-    .replace(EMBEDDED_ABSOLUTE_URL, match => sanitizeParsedUrl(match, false))
-    .replace(
+  const sanitized = sanitizeTextUrls(
+    sanitizeTextUrls(
+      sanitizeTextUrls(value, EMBEDDED_ABSOLUTE_URL, 0, false),
       EMBEDDED_PROTOCOL_RELATIVE_URL,
-      (_match, prefix: string, url: string) => `${prefix}${sanitizeParsedUrl(url, true)}`
-    )
-    .replace(
-      EMBEDDED_ROOT_RELATIVE_URL,
-      (_match, prefix: string, url: string) => `${prefix}${sanitizeParsedUrl(url, true)}`
-    );
+      2,
+      true
+    ),
+    EMBEDDED_ROOT_RELATIVE_URL,
+    2,
+    true
+  );
   return redactCapabilityPaths(sanitized);
 }
 
@@ -195,44 +222,61 @@ export function sanitizeAnalyticsText(value: string): string {
  */
 type FragmentSanitization = { value: string; removed: boolean };
 
-function sanitizeFragmentString(fragment: string, depth: number): FragmentSanitization {
-  if (depth >= 5) return { value: fragment, removed: false };
-  if (!fragment.includes('=')) {
-    if (!/%3d/i.test(fragment) && !/%25/i.test(fragment)) {
-      return { value: fragment, removed: false };
-    }
-    let decoded: string;
+const MAX_FRAGMENT_DECODE_DEPTH = 16;
+
+function decodeFragmentPercent(value: string): string | null {
+  if (!/%[0-9a-fA-F]{2}/.test(value)) return null;
+  let changed = false;
+  const decoded = value.replace(/(?:%[0-9a-fA-F]{2})+/g, run => {
     try {
-      decoded = decodeURIComponent(fragment);
+      const next = decodeURIComponent(run);
+      if (next !== run) changed = true;
+      return next;
     } catch {
-      return { value: fragment, removed: false };
+      return run.replace(/%[0-9a-fA-F]{2}/g, part => {
+        try {
+          const next = decodeURIComponent(part);
+          if (next !== part) changed = true;
+          return next;
+        } catch {
+          return part;
+        }
+      });
     }
-    if (decoded === fragment) return { value: fragment, removed: false };
-    const nested = sanitizeFragmentString(decoded, depth + 1);
-    return { value: nested.removed ? nested.value : fragment, removed: nested.removed };
+  });
+  return changed ? decoded : null;
+}
+
+function sanitizeFragmentString(fragment: string, depth: number): FragmentSanitization {
+  if (depth >= MAX_FRAGMENT_DECODE_DEPTH) {
+    return decodeFragmentPercent(fragment) === null
+      ? { value: fragment, removed: false }
+      : { value: '', removed: true };
   }
+
+  let decoded = fragment;
+  let layers = 0;
+  while (depth + layers < MAX_FRAGMENT_DECODE_DEPTH) {
+    const next = decodeFragmentPercent(decoded);
+    if (next === null) break;
+    decoded = next;
+    layers += 1;
+  }
+  if (depth + layers >= MAX_FRAGMENT_DECODE_DEPTH && decodeFragmentPercent(decoded) !== null) {
+    return { value: '', removed: true };
+  }
+  if (!decoded.includes('=')) return { value: fragment, removed: false };
 
   let removed = false;
   const sanitized = new URLSearchParams();
-  new URLSearchParams(fragment).forEach((value, key) => {
-    if (key.includes('=') || key.includes('&') || /%(?:3d|26|25)/i.test(key)) {
-      const nestedInput = value ? `${key}&${value}` : key;
-      const nested = sanitizeFragmentString(nestedInput, depth + 1);
-      if (nested.removed) removed = true;
-      if (nested.value) {
-        new URLSearchParams(nested.value).forEach((nestedValue, nestedKey) => {
-          sanitized.append(nestedKey, nestedValue);
-        });
-      }
-      return;
-    }
+  new URLSearchParams(decoded).forEach((value, key) => {
     if (isSensitiveParamName(key)) {
       removed = true;
       return;
     }
     let nextValue = value;
-    if (value.includes('=') || /%(?:3d|26|25)/i.test(value)) {
-      const nested = sanitizeFragmentString(value, depth + 1);
+    if (nextValue.includes('=') || nextValue.includes('&')) {
+      const nested = sanitizeFragmentString(nextValue, depth + layers + 1);
       if (nested.removed) {
         removed = true;
         nextValue = nested.value;
@@ -301,29 +345,25 @@ export function sanitizeAnalyticsUrl(
 
 export function sanitizeAnalyticsUrlValue(value: unknown): unknown {
   if (typeof value !== 'string') return value;
-  const hasWhitespace = /\s/.test(value);
+  if (/\s/.test(value)) return sanitizeAnalyticsText(value);
 
   const isHttp = HTTP_URL.test(value);
   const isProtocolRelative = value.startsWith('//');
   const isRootRelative = value.startsWith('/') && !isProtocolRelative;
   const isAbsolute = ABSOLUTE_URL.test(value);
   if (!isHttp && !isRootRelative && !isProtocolRelative && !isAbsolute) {
-    return hasWhitespace ? sanitizeAnalyticsText(value) : value;
-  }
-  if (hasWhitespace && startsAnotherUrl(value)) {
-    return sanitizeAnalyticsText(value);
+    return value;
   }
 
   try {
     const baseOrigin = typeof window === 'undefined' ? 'http://localhost' : window.origin;
     const url = new URL(value, baseOrigin);
     if (isHttp || isRootRelative || isProtocolRelative) {
-      const rawPath = extractRawPath(value) ?? url.pathname;
+      const rawPath = url.pathname;
       const rawSearch = url.searchParams.toString();
-      const rawFragment = extractRawFragment(value);
+      const rawFragment = url.hash.slice(1);
       const sanitizedPathname = redactCapabilityPaths(rawPath);
-      const sensitivePath =
-        SENSITIVE_PATHS.has(url.pathname) || SENSITIVE_PATHS.has(sanitizedPathname);
+      const sensitivePath = SENSITIVE_PATHS.has(rawPath) || SENSITIVE_PATHS.has(sanitizedPathname);
       const sanitizedSearch = sensitivePath ? '' : sanitizeSearchParams(rawSearch);
       const sanitizedFragment = sensitivePath ? '' : sanitizeAnalyticsFragment(rawFragment);
       if (
@@ -331,21 +371,21 @@ export function sanitizeAnalyticsUrlValue(value: unknown): unknown {
         sanitizedSearch === rawSearch &&
         sanitizedFragment === rawFragment
       ) {
-        return value;
+        return redactCapabilityPaths(value);
       }
       const suffix = `${sanitizedSearch ? `?${sanitizedSearch}` : ''}${
         sanitizedFragment ? `#${sanitizedFragment}` : ''
       }`;
       if (isProtocolRelative) {
-        return `//${url.host}${sanitizedPathname}${suffix}`;
+        return redactCapabilityPaths(`//${url.host}${sanitizedPathname}${suffix}`);
       }
       if (isRootRelative) {
-        return `${url.origin}${sanitizedPathname}${suffix}`;
+        return redactCapabilityPaths(`${url.origin}${sanitizedPathname}${suffix}`);
       }
-      return `${url.protocol}//${url.host}${sanitizedPathname}${suffix}`;
+      return redactCapabilityPaths(`${url.protocol}//${url.host}${sanitizedPathname}${suffix}`);
     }
 
-    return sanitizeParsedUrl(value, false);
+    return redactCapabilityPaths(sanitizeParsedUrl(value, false));
   } catch {
     return value;
   }

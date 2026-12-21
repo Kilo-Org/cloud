@@ -2,6 +2,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { AWS_EC2_OPTIONAL_IMAGE_ID_PATTERN } from '../../../../packages/worker-utils/src/aws-patterns.ts';
+import {
+  AWS_STACK_PROXY_VM_ADDRESS,
+  AWS_STACK_PROXY_VM_PORT,
+} from '../../../../packages/worker-utils/src/aws-stack-proxy-endpoint.ts';
 
 const template = JSON.parse(readFileSync(new URL('template.ec2.json', import.meta.url), 'utf8'));
 const publicResolvers = JSON.parse(
@@ -18,7 +22,8 @@ const controller = statements('ControllerRole');
 const proxy = statements('ProxyRole');
 const actions = role => Object.values(role).flatMap(statement => [statement.Action].flat());
 const ofType = type => Object.values(resources).filter(({ Type }) => Type === type);
-const PROXY_ADDRESS = '10.84.0.10';
+const PROXY_ADDRESS = AWS_STACK_PROXY_VM_ADDRESS;
+const PROXY_PORT = AWS_STACK_PROXY_VM_PORT;
 
 test('sandboxes have no route, AWS DNS or AWS identity, only the stack proxy', () => {
   assert.equal(template.Metadata.KiloProvider, 'aws-ec2');
@@ -77,11 +82,20 @@ test('sandboxes have no route, AWS DNS or AWS identity, only the stack proxy', (
     assert.deepEqual(rule.DestinationSecurityGroupId, { Ref: 'ProxySecurityGroup' });
     assert.equal(rule.CidrIp, undefined);
   }
+  assert.ok(
+    sandboxGroup.SecurityGroupEgress.some(
+      rule => rule.FromPort === PROXY_PORT && rule.ToPort === PROXY_PORT
+    ),
+    'sandbox egress allows the stack proxy VM port'
+  );
   const proxyIngress = ofType('AWS::EC2::SecurityGroupIngress');
   assert.deepEqual(
     proxyIngress.map(({ Properties }) => `${Properties.IpProtocol}/${Properties.FromPort}`).sort(),
-    ['tcp/3129', 'tcp/443', 'tcp/53', 'tcp/80', 'udp/53']
+    [`tcp/${PROXY_PORT}`, 'tcp/443', 'tcp/53', 'tcp/80', 'udp/53']
   );
+  for (const { Properties } of proxyIngress) {
+    assert.equal(Properties.FromPort, Properties.ToPort);
+  }
   for (const { Properties } of proxyIngress) {
     assert.deepEqual(Properties.GroupId, { Ref: 'ProxySecurityGroup' });
     assert.deepEqual(Properties.SourceSecurityGroupId, { Ref: 'HostSecurityGroup' });
@@ -118,6 +132,7 @@ test('the stack permits only the approved sandbox size tiers', () => {
 });
 
 test('the stack proxy claims 10.84.0.10 and the retained Elastic IP via Option B boot fencing', () => {
+  assert.equal(template.Outputs.ProxyAddress.Value, PROXY_ADDRESS);
   assert.equal(template.Metadata.KiloTemplateVersion, 2);
   assert.equal(template.Outputs.TemplateVersion.Value, '2');
   assert.equal(resources.ProxyInterface, undefined);

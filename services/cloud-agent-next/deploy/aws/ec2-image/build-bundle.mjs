@@ -70,8 +70,13 @@ export const BUNDLE_FILES = [
   SYSTEMD_UNITS_MANIFEST,
   ...SYSTEMD_UNITS.map(({ unit }) => unit),
 ];
-export const RUNTIME_FILES = ['launch-document.mjs', 'sandbox-launch.mjs'];
-const BUILT_FILES = ['stack-proxy.mjs', 'proxy-claim.mjs', 'proxy-updater.mjs'];
+export const RUNTIME_FILES = ['sandbox-launch.mjs'];
+const BUILT_FILES = [
+  'launch-document.mjs',
+  'stack-proxy.mjs',
+  'proxy-claim.mjs',
+  'proxy-updater.mjs',
+];
 async function hash(path, includeSha512 = false) {
   const sha256 = createHash('sha256');
   const sha512 = includeSha512 ? createHash('sha512') : undefined;
@@ -171,6 +176,7 @@ export async function buildBundle(output, runtimeStore, options = {}) {
       [...archives].map(([name, source]) => copyFile(source, join(temporary, name)))
     );
     for (const [source, outName] of [
+      [fileURLToPath(new URL('launch-document.mjs', runtime)), 'launch-document.mjs'],
       [proxyEntry, 'stack-proxy.mjs'],
       [claimEntry, 'proxy-claim.mjs'],
       [updaterEntry, 'proxy-updater.mjs'],

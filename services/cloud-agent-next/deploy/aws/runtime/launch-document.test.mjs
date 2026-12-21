@@ -13,6 +13,10 @@ import {
   readLaunchDocument,
   stackProxyAddress,
 } from './launch-document.mjs';
+import {
+  AWS_STACK_PROXY_VM_ADDRESS,
+  AWS_STACK_PROXY_VM_PORT,
+} from '../../../../../packages/worker-utils/src/aws-stack-proxy-endpoint.ts';
 
 function fixture(override = {}) {
   const deadlineAt = Date.now() + 60_000;
@@ -136,10 +140,15 @@ test('a sandbox VM finds the stack proxy as its DHCP DNS server', async () => {
   const root = await mkdtemp(join(tmpdir(), 'kilo-proxy-address-'));
   try {
     const path = join(root, 'resolv.conf');
-    await writeFile(path, '# managed by resolved\nnameserver 10.84.0.10\nsearch .\n');
-    assert.equal(await stackProxyAddress(path), '10.84.0.10');
-    await writeFile(path, 'nameserver 8.8.8.8\n');
-    await assert.rejects(stackProxyAddress(path), /proxy address unavailable/);
+    await writeFile(
+      path,
+      `# managed by resolved\nnameserver ${AWS_STACK_PROXY_VM_ADDRESS}\nsearch .\n`
+    );
+    assert.equal(await stackProxyAddress(path), AWS_STACK_PROXY_VM_ADDRESS);
+    for (const nameserver of ['8.8.8.8', '10.84.0.11']) {
+      await writeFile(path, `nameserver ${nameserver}\n`);
+      await assert.rejects(stackProxyAddress(path), /proxy address unavailable/);
+    }
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -152,7 +161,7 @@ test('a sandbox VM polls the proxy until its grant and launch document exist', a
   const requested = [];
   let waits = 0;
   const result = await loadLaunchFromProxy({
-    address: async () => '10.84.0.10',
+    address: async () => AWS_STACK_PROXY_VM_ADDRESS,
     wait: async () => {
       waits += 1;
     },
@@ -163,15 +172,16 @@ test('a sandbox VM polls the proxy until its grant and launch document exist', a
     },
   });
   assert.equal(waits, 2);
-  assert.equal(result.base, 'http://10.84.0.10:3129');
+  const base = `http://${AWS_STACK_PROXY_VM_ADDRESS}:${AWS_STACK_PROXY_VM_PORT}`;
+  assert.equal(result.base, base);
   assert.deepEqual(result.document.argv, document.argv);
   assert.deepEqual(result.document.env, { ...document.env, KILO_AWS_EGRESS_CA_CERTIFICATE: ca });
-  assert.ok(requested.every(url => url.startsWith('http://10.84.0.10:3129/')));
+  assert.ok(requested.every(url => url.startsWith(base + '/')));
 
   const expired = fixture({ deadlineAt: Date.now() - 1 }).bytes;
   await assert.rejects(
     loadLaunchFromProxy({
-      address: async () => '10.84.0.10',
+      address: async () => AWS_STACK_PROXY_VM_ADDRESS,
       wait: async () => assert.fail('an expired document must not be polled again'),
       fetch: async url => new Response(url.endsWith('/ca.pem') ? ca : expired),
     }),

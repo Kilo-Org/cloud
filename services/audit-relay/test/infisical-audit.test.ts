@@ -8,6 +8,8 @@ import { getRegistryDOStub, type InfisicalAuditCursor } from '../src/dos/Registr
 import * as archive from '../src/relay/archive';
 import { gzipText, putImmutable } from '../src/relay/archive';
 import {
+  INFISICAL_AUDIT_ATTRIBUTE_FIELDS,
+  INFISICAL_AUDIT_LOG_FIELDS,
   INFISICAL_AUDIT_TOKEN_SECRET,
   createFetchBudget,
   fetchInfisicalAuditWindow,
@@ -184,7 +186,18 @@ describe('sanitizeInfisicalAuditLog', () => {
       time: '2026-12-08T09:10:00.000Z',
       data: { outcome: 'failure', actor: { kind: 'user', id: 'user-1' } },
     });
-    expect(event.data.attributes.eventType).toBe('login-identity-universal-auth-failed');
+    expect(event.data.attributes).toEqual({
+      eventType: 'login-identity-universal-auth-failed',
+      eventClass: 'authentication',
+      actorType: 'user',
+      orgId: '00000000-0000-4000-8000-000000000001',
+      projectId: 'project-1',
+      projectName: 'Kilo',
+      userAgentType: 'web',
+    });
+    expect(event.data.attributes).not.toHaveProperty('actorId');
+    expect(event.data.attributes).not.toHaveProperty('id');
+    expect(event.data.attributes).not.toHaveProperty('createdAt');
   });
 
   it('fails a required field visibly and omits only the invalid optional field', () => {
@@ -257,6 +270,78 @@ describe('sanitizeInfisicalAuditLog', () => {
         actorId: null,
       });
     }
+  });
+
+  it('keeps sanitization and archive replay on the same field contract', () => {
+    const sanitized = sanitizeInfisicalAuditLog(
+      rawLog(LOG_A, '2026-12-08T09:10:00.000Z', {
+        event: { type: 'x'.repeat(128), class: 'data-access' },
+      })
+    );
+    if (!sanitized.ok) throw new Error('expected a sanitized log');
+    expect(parseInfisicalJsonl(infisicalJsonl([sanitized.log]))).toEqual([sanitized.log]);
+    expect(
+      sanitizeInfisicalAuditLog(
+        rawLog(LOG_A, '2026-12-08T09:10:00.000Z', {
+          event: { type: 'x'.repeat(129), class: 'data-access' },
+        })
+      )
+    ).toEqual({ ok: false, reason: 'required_field' });
+    expect(() =>
+      parseInfisicalJsonl(`${JSON.stringify({ ...sanitized.log, eventType: 'x'.repeat(129) })}\n`)
+    ).toThrow();
+    const unsafeVersion = Number.MAX_SAFE_INTEGER + 1;
+    const versionSanitized = sanitizeInfisicalAuditLog(
+      rawLog(LOG_A, '2026-12-08T09:10:00.000Z', {
+        event: {
+          type: 'get-secret',
+          class: 'data-access',
+          metadata: { secretVersion: unsafeVersion },
+        },
+      })
+    );
+    if (!versionSanitized.ok) throw new Error('expected a sanitized log');
+    expect(versionSanitized.log.secretVersion).toBeNull();
+    expect(() =>
+      parseInfisicalJsonl(`${JSON.stringify({ ...sanitized.log, secretVersion: unsafeVersion })}\n`)
+    ).toThrow();
+    expect(INFISICAL_AUDIT_LOG_FIELDS).toEqual([
+      'id',
+      'createdAt',
+      'eventType',
+      'eventClass',
+      'actorType',
+      'actorId',
+      'orgId',
+      'projectId',
+      'projectName',
+      'userAgentType',
+      'environment',
+      'secretPath',
+      'secretKey',
+      'secretVersion',
+    ]);
+    expect(INFISICAL_AUDIT_ATTRIBUTE_FIELDS).toEqual([
+      'eventType',
+      'eventClass',
+      'actorType',
+      'orgId',
+      'projectId',
+      'projectName',
+      'userAgentType',
+      'environment',
+      'secretPath',
+      'secretKey',
+      'secretVersion',
+    ]);
+    const full = sanitizeInfisicalAuditLog(rawLog(LOG_B, '2026-12-08T09:10:00.000Z'));
+    if (!full.ok) throw new Error('expected a fully populated sanitized log');
+    expect(Object.keys(infisicalAuditEvent(full.log, 'production').data.attributes)).toEqual(
+      INFISICAL_AUDIT_ATTRIBUTE_FIELDS
+    );
+    expect(
+      parseInfisicalJsonl(`${JSON.stringify({ ...sanitized.log, ipAddress: '203.0.113.9' })}\n`)
+    ).toEqual([sanitized.log]);
   });
 
   it('writes one JSONL line per distinct id', () => {

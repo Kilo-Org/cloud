@@ -1,3 +1,9 @@
+import {
+  CLONE_FAILED_ERROR_PREFIX,
+  GITHUB_AUTH_ERROR_PREFIX,
+  REPO_NOT_FOUND_ERROR_PREFIX,
+} from './error-classification';
+
 const GITHUB_INTEGRATION_ERROR_NEEDLES = [
   'GitHub token',
   'GitHub installation',
@@ -6,9 +12,9 @@ const GITHUB_INTEGRATION_ERROR_NEEDLES = [
   'Forbidden',
   'Resource not accessible',
   // Match user-friendly messages from classifyAnalysisError
-  'GitHub authentication failed',
-  'Failed to clone the repository',
-  'Repository not found',
+  GITHUB_AUTH_ERROR_PREFIX,
+  CLONE_FAILED_ERROR_PREFIX,
+  REPO_NOT_FOUND_ERROR_PREFIX,
 ];
 
 /** Detect GitHub integration errors so the UI can show "reconnect your GitHub App" guidance. */

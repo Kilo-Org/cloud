@@ -14,6 +14,18 @@ type ClassifiedError = {
   userMessage: string;
 };
 
+/** Canonical prefixes of the user-facing messages that may require GitHub reconnection. */
+export const GITHUB_AUTH_ERROR_PREFIX = 'GitHub authentication failed';
+export const CLONE_FAILED_ERROR_PREFIX = 'Failed to clone the repository';
+export const REPO_NOT_FOUND_ERROR_PREFIX = 'Repository not found';
+
+export const CLONE_FAILED_USER_MESSAGE = `${CLONE_FAILED_ERROR_PREFIX}. Please verify it exists and your GitHub integration has access.`;
+export const AUTH_FAILED_USER_MESSAGE = `${GITHUB_AUTH_ERROR_PREFIX}. Please reconnect your GitHub integration and try again.`;
+export const REPO_NOT_FOUND_USER_MESSAGE = `${REPO_NOT_FOUND_ERROR_PREFIX}. It may have been deleted, renamed, or made private.`;
+export const SANDBOX_FAILED_USER_MESSAGE =
+  'Sandbox analysis failed to start. Please try again later.';
+export const UNKNOWN_USER_MESSAGE = 'An unexpected error occurred. Please try again.';
+
 const CLONE_PATTERNS = [/\bgit\b.*\bclone\b/i, /\bfailed to clone\b/i, /\brepository\b.*\bfrom\b/i];
 
 const AUTH_PATTERNS = [
@@ -53,36 +65,34 @@ export function classifyAnalysisError(error: unknown): ClassifiedError {
   if (CLONE_PATTERNS.some(p => p.test(raw))) {
     return {
       code: 'CLONE_FAILED',
-      userMessage:
-        'Failed to clone the repository. Please verify it exists and your GitHub integration has access.',
+      userMessage: CLONE_FAILED_USER_MESSAGE,
     };
   }
 
   if (AUTH_PATTERNS.some(p => p.test(raw))) {
     return {
       code: 'AUTH_FAILED',
-      userMessage:
-        'GitHub authentication failed. Please reconnect your GitHub integration and try again.',
+      userMessage: AUTH_FAILED_USER_MESSAGE,
     };
   }
 
   if (NOT_FOUND_PATTERNS.some(p => p.test(raw))) {
     return {
       code: 'REPO_NOT_FOUND',
-      userMessage: 'Repository not found. It may have been deleted, renamed, or made private.',
+      userMessage: REPO_NOT_FOUND_USER_MESSAGE,
     };
   }
 
   if (SANDBOX_PATTERNS.some(p => p.test(raw))) {
     return {
       code: 'SANDBOX_FAILED',
-      userMessage: 'Sandbox analysis failed to start. Please try again later.',
+      userMessage: SANDBOX_FAILED_USER_MESSAGE,
     };
   }
 
   return {
     code: 'UNKNOWN',
-    userMessage: 'An unexpected error occurred. Please try again.',
+    userMessage: UNKNOWN_USER_MESSAGE,
   };
 }
 

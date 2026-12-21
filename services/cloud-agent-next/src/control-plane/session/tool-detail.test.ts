@@ -1,5 +1,9 @@
 import { expect, it } from 'vitest';
 import {
+  cloudToolPartDetailInputSchema as sdkToolPartDetailInputSchema,
+  cloudToolPartDetailWireSchema as sdkToolPartDetailWireSchema,
+} from '@kilocode/cloud-agent-sdk/tool-part-detail';
+import {
   cloudToolPartDetailWireSchema,
   toolPartDetailRequestSchema,
 } from '@kilocode/session-ingest-contracts';
@@ -19,6 +23,14 @@ it('shares the tool-part detail request and response contracts with clients', ()
   };
   expect(toolPartDetailRequestSchema.parse(request)).toEqual(request);
   expect(toolPartDetailInputSchema.safeParse(request).success).toBe(true);
+  const sdkRequest = {
+    sessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+    ...request,
+  };
+  expect(sdkToolPartDetailInputSchema.parse(sdkRequest)).toEqual(sdkRequest);
+  expect(
+    sdkToolPartDetailInputSchema.safeParse({ ...sdkRequest, sessionId: 'legacy-session' }).success
+  ).toBe(false);
   expect(
     toolPartDetailInputSchema.safeParse({
       ...request,
@@ -50,7 +62,29 @@ it('shares the tool-part detail request and response contracts with clients', ()
     { kind: 'too_large', bytes: 0 },
   ]) {
     expect(cloudToolPartDetailWireSchema.safeParse(detail).success).toBe(true);
+    expect(sdkToolPartDetailWireSchema.safeParse(detail).success).toBe(true);
   }
+  expect(
+    sdkToolPartDetailWireSchema.safeParse({
+      kind: 'found',
+      source: { version: 'v1' },
+      revision: 1,
+    }).success
+  ).toBe(false);
+  expect(
+    sdkToolPartDetailWireSchema.safeParse({
+      kind: 'found',
+      source: {
+        version: 'v2',
+        session: {
+          id: request.kiloSessionId,
+          location: { directory: '/workspace/app' },
+          time: { created: 1, updated: 2 },
+        },
+      },
+      revision: 1,
+    }).success
+  ).toBe(false);
   expect(cloudToolPartDetailWireSchema.safeParse({ kind: 'too_large', bytes: -1 }).success).toBe(
     false
   );

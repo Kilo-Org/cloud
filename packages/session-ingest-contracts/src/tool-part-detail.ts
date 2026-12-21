@@ -19,14 +19,19 @@ export const toolPartDetailRequestSchema = z.object({
 });
 export type ToolPartDetailRequest = z.infer<typeof toolPartDetailRequestSchema>;
 
-/** Discriminated response wire contract shared by the worker and the SDK client. */
-export const cloudToolPartDetailWireSchema = z.discriminatedUnion('kind', [
+/** Response wire contract shared by the worker and the SDK client. */
+export const cloudToolPartDetailWireSchema = z.union([
   z.object({
     kind: z.literal('found'),
-    source: z.union([z.object({ version: z.literal('v1') }), kilo2ConversationSourceSchema]),
+    source: z.object({ version: z.literal('v1') }),
     revision: z.number().int().nonnegative(),
-    part: z.unknown().optional(),
-    message: z.unknown().optional(),
+    part: z.unknown(),
+  }),
+  z.object({
+    kind: z.literal('found'),
+    source: kilo2ConversationSourceSchema,
+    revision: z.number().int().nonnegative(),
+    message: z.unknown(),
     parentID: z.string().optional(),
   }),
   z.object({ kind: z.literal('not_found') }),

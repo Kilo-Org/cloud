@@ -1,10 +1,11 @@
 import { z } from 'zod';
 import {
+  cloudAgentSessionIdSchema,
   cloudToolPartDetailWireSchema,
   kilo2MessageSchema,
   toolPartDetailRequestSchema,
 } from '@kilocode/session-ingest-contracts';
-import { cloudAgentSessionIdSchema, cloudMessagePartSchema } from './cloud-conversation-schemas';
+import { cloudMessagePartSchema } from './cloud-conversation-schemas';
 import { projectKilo2Message } from './kilo2-source-messages';
 import type { Part } from './types';
 import { readToolDetailMarker } from './tool-detail-marker';
@@ -51,7 +52,7 @@ export function readToolPartDetail(wire: unknown, preview: Part): ToolPartDetail
   const detail = cloudToolPartDetailWireSchema.parse(wire);
   if (detail.kind !== 'found') return detail;
   let part: Part | undefined;
-  if (detail.source.version === 'v1') {
+  if ('part' in detail) {
     const parsed = cloudMessagePartSchema.safeParse(detail.part);
     part = parsed.success ? parsed.data : undefined;
   } else {

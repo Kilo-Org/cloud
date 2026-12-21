@@ -82,7 +82,7 @@ async function verify(token: string) {
     issuer: config.endpoints.issuer,
     audience: 'gateway',
     typ: 'at+jwt',
-    algorithms: ['EdDSA'],
+    algorithms: ['ML-DSA-87', 'EdDSA'],
   });
 }
 
@@ -246,11 +246,11 @@ describe('RPC surface', () => {
 });
 
 describe('signing', () => {
-  it('signs an at+jwt with EdDSA under the current kid that verifies against the key set', async () => {
+  it('signs an at+jwt with ML-DSA-87 under the current kid that verifies against the key set', async () => {
     const result = await signer().sign(claims(), fixtureRpcAuth('signer', 'sign', SIGNER));
     if (result.status !== 'signed') throw new Error(`not signed: ${result.status}`);
     expect(decodeProtectedHeader(result.token)).toEqual({
-      alg: 'EdDSA',
+      alg: 'ML-DSA-87',
       typ: 'at+jwt',
       kid: (await storedState()).current.kid,
     });
@@ -347,7 +347,7 @@ describe('ID tokens', () => {
       issuer: config.endpoints.issuer,
       audience: CLIENT_ID,
       typ: 'JWT',
-      algorithms: ['EdDSA'],
+      algorithms: ['ML-DSA-87'],
     });
     expect(payload).toEqual(
       idClaims({ iat: payload.iat, exp: payload.exp, auth_time: payload.auth_time })
@@ -499,7 +499,7 @@ function pauseSigning() {
   const sign = crypto.subtle.sign.bind(crypto.subtle);
   let paused = false;
   const spy = vi.spyOn(crypto.subtle, 'sign').mockImplementation(async (...args) => {
-    if (!paused && args[1].algorithm.name === 'Ed25519') {
+    if (!paused && args[1].algorithm.name === 'ML-DSA-87') {
       paused = true;
       entered.resolve();
       await resume.promise;

@@ -470,13 +470,9 @@ export class TokenKeySetDO extends DurableObject<Env> {
       try {
         const b64 = pemLines.slice(1, -1).join('');
         const der = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
-        const imported = await crypto.subtle.importKey(
-          'pkcs8',
-          der,
-          { name: 'ML-DSA-87' },
-          false,
-          ['sign']
-        );
+        const imported = await crypto.subtle.importKey('pkcs8', der, { name: 'ML-DSA-87' }, false, [
+          'sign',
+        ]);
         if (imported instanceof CryptoKey) return imported;
       } catch {
         return null;

@@ -1549,6 +1549,17 @@ describe('classifyGitLabProjectEnrollmentError', () => {
       kind: 'project_permanent',
       reason: 'Missing Maintainer role or higher on this GitLab project.',
     });
+    expect(
+      classifyGitLabProjectEnrollmentError(
+        new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Forbidden: group plan and settings allow project access tokens',
+        })
+      )
+    ).toEqual({
+      kind: 'project_permanent',
+      reason: 'Project Access Tokens are not allowed by this project or group settings.',
+    });
   });
 
   it('marks GitLab 5xx as project_server_error and connection-wide failures as abort', () => {

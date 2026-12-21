@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import jwt from 'jsonwebtoken';
+import { SELECTED_MODEL_UNAVAILABLE_MESSAGE } from '@kilocode/app-shared/code-review';
 import { KNOWN_PLATFORMS } from '@kilocode/app-shared/platforms';
 import { verifyKiloTokenForPolicy } from '@kilocode/worker-utils/kilo-token-policy';
 import {
@@ -21,7 +22,6 @@ const MODEL_VALIDATION_MAX_ATTEMPTS = 3;
 const MODEL_VALIDATION_RETRY_BASE_DELAY_MS = 100;
 const MODEL_VALIDATION_CACHE_TTL_MS = 60_000;
 const MODEL_VALIDATION_CACHE_MAX_ENTRIES = 500;
-const MODEL_UNAVAILABLE_MESSAGE = 'Selected model is not available for this cloud agent session';
 const MODEL_VALIDATION_UNAVAILABLE_MESSAGE = 'Model availability could not be verified';
 const KNOWN_PLATFORM_LABELS: ReadonlySet<string> = new Set(KNOWN_PLATFORMS);
 
@@ -439,7 +439,7 @@ export async function assertKiloModelAvailable(
         createdOnPlatform: loggedCreatedOnPlatform(input.createdOnPlatform),
       })
       .warn('Selected model is unavailable');
-    throw new TRPCError({ code: 'BAD_REQUEST', message: MODEL_UNAVAILABLE_MESSAGE });
+    throw new TRPCError({ code: 'BAD_REQUEST', message: SELECTED_MODEL_UNAVAILABLE_MESSAGE });
   }
   if (result.type === 'access-denied') {
     logger.withFields(fields).warn('Model catalog access denied');

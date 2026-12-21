@@ -12,6 +12,10 @@ import { lockAgentConfigForOwner } from '@/lib/agent-config/db/agent-config-lock
 import type { Owner } from '@/lib/code-reviews/core';
 import type { CodeReviewPlatform } from '@/lib/code-reviews/core/schemas';
 import {
+  classifyCodeReviewActionRequiredFailure,
+  isRepositoryCloneTimeoutMessage,
+} from '@kilocode/app-shared/code-review';
+import {
   CODE_REVIEW_ACTION_REQUIRED_REASONS,
   CODE_REVIEW_ACTION_REQUIRED_RUNTIME_STATE_KEY,
   type CodeReviewActionRequiredReason,
@@ -27,6 +31,7 @@ export {
   getCodeReviewActionRequiredRecoveryHref,
   isCodeReviewActionRequiredReason,
 };
+export { classifyCodeReviewActionRequiredFailure };
 
 const CodeReviewActionRequiredStateSchema = z.object({
   reason: z.enum(CODE_REVIEW_ACTION_REQUIRED_REASONS),
@@ -36,16 +41,6 @@ const CodeReviewActionRequiredStateSchema = z.object({
   lastErrorMessage: z.string(),
   emailSentAt: z.string().optional(),
 });
-
-const SELECTED_MODEL_UNAVAILABLE_MESSAGE =
-  'selected model is not available for this cloud agent session';
-const REQUESTED_MODEL_NOT_ALLOWED_FOR_TEAM_MESSAGE =
-  'the requested model is not allowed for your team';
-const BYOK_INVALID_KEY_MESSAGE =
-  '[byok] your api key is invalid or has been revoked. please check your api key configuration.';
-const BYOK_PERMISSION_DENIED_MESSAGE =
-  '[byok] your api key does not have permission to access this ';
-const REPOSITORY_CLONE_TIMEOUT_MESSAGE_FRAGMENT = 'repository clone timed out';
 
 type AgentConfigWithRuntimeState = {
   runtime_state?: Record<string, unknown> | null;
@@ -80,76 +75,6 @@ type PersistActionRequiredDisableArgs = {
   reason: CodeReviewActionRequiredReason;
 };
 
-function stripKnownErrorPrefixes(errorMessage: string): string {
-  let message = errorMessage.trim();
-  let next = message.replace(/^dispatch failed:\s*/i, '').trim();
-
-  while (next !== message) {
-    message = next;
-    next = message.replace(/^dispatch failed:\s*/i, '').trim();
-  }
-
-  return message;
-}
-
-export function classifyCodeReviewActionRequiredFailure(
-  errorMessage?: string | null
-): CodeReviewActionRequiredReason | null {
-  if (!errorMessage) return null;
-
-  const stripped = stripKnownErrorPrefixes(errorMessage);
-  const normalized = stripped.toLowerCase();
-
-  if (
-    normalized.includes('github token or active app installation required for this repository') &&
-    (normalized.includes('no_installation_found') ||
-      normalized.includes('repository_not_installed'))
-  ) {
-    return 'github_installation_required';
-  }
-
-  if (
-    normalized.includes(BYOK_INVALID_KEY_MESSAGE) ||
-    normalized.includes(BYOK_PERMISSION_DENIED_MESSAGE)
-  ) {
-    return 'byok_invalid_key';
-  }
-
-  if (
-    normalized.includes('project access token') &&
-    (normalized.includes('cannot create project access token for gitlab code review') ||
-      normalized.includes('insufficient permissions to create project access token') ||
-      normalized.includes('requires maintainer role or higher') ||
-      normalized.includes('you need maintainer role or higher') ||
-      normalized.includes('project access tokens are disabled for this project') ||
-      normalized.includes('user does not have permission') ||
-      normalized.includes('check that the group plan and settings allow project access tokens'))
-  ) {
-    return 'gitlab_project_access_required';
-  }
-
-  if (
-    normalized.includes('although you appear to have the correct authorization credentials') &&
-    normalized.includes('organization has an ip allow list enabled')
-  ) {
-    return 'github_ip_allow_list';
-  }
-
-  if (
-    normalized.includes(SELECTED_MODEL_UNAVAILABLE_MESSAGE) ||
-    normalized.includes(REQUESTED_MODEL_NOT_ALLOWED_FOR_TEAM_MESSAGE) ||
-    normalized.includes('provider_not_allowed') ||
-    normalized.includes('no eligible provider can serve the selected model.') ||
-    normalized.includes('no allowed providers are specified.') ||
-    normalized.includes('no allowed providers are available for the selected model.') ||
-    normalized.includes('no endpoints found matching your data policy')
-  ) {
-    return 'selected_model_unavailable';
-  }
-
-  return null;
-}
-
 export function getCodeReviewActionRequiredState(
   config: AgentConfigWithRuntimeState | null | undefined
 ): CodeReviewActionRequiredState | null {
@@ -171,12 +96,6 @@ function ownerConditions(owner: Pick<Owner, 'type' | 'id'>, platform: CodeReview
       ? eq(agent_configs.owned_by_organization_id, owner.id)
       : eq(agent_configs.owned_by_user_id, owner.id),
   ];
-}
-
-function isRepositoryCloneTimeoutMessage(errorMessage?: string | null): boolean {
-  return errorMessage
-    ? errorMessage.toLowerCase().includes(REPOSITORY_CLONE_TIMEOUT_MESSAGE_FRAGMENT)
-    : false;
 }
 
 async function updateActionRequiredRuntimeState(

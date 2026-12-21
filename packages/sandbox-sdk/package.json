@@ -7,6 +7,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./development": {
+      "types": "./dist/development.d.ts",
+      "node": "./dist/development.js"
     }
   },
   "bin": {
@@ -21,7 +25,7 @@
   "scripts": {
     "build": "tsgo -p tsconfig.build.json",
     "typecheck": "tsgo --noEmit",
-    "test": "node --import tsx --test test/*.test.ts",
+    "test": "pnpm run build && node --import tsx --test test/*.test.ts",
     "prepack": "pnpm build"
   },
   "dependencies": {

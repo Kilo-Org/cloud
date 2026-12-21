@@ -5,7 +5,7 @@ import {
 } from '@kilocode/web-shared/lib/organizations/stripe-seat-line-items';
 import { getNetPretaxLineAmountMinor } from '@kilocode/web-shared/lib/service-fees/calculation';
 import { isServiceFeeInvoiceLine } from '@kilocode/web-shared/lib/service-fees/metadata';
-import { getVerifiedServiceFeeOnlyRefundIds } from '@kilocode/web-shared/lib/service-fees/refund-allocation';
+import * as refundAllocation from '@kilocode/web-shared/lib/service-fees/refund-allocation';
 
 export const SEAT_SUBSCRIPTION_METADATA_TYPES: ReadonlySet<string> = new Set([
   'seats',
@@ -95,7 +95,6 @@ export type PaidSeatCoverageServicePeriod = {
   end: number;
 };
 
-const COUNTED_REFUND_STATUSES: ReadonlySet<string> = new Set(['succeeded', 'pending']);
 const FAVORABLE_DISPUTE_STATUSES: ReadonlySet<string> = new Set([
   'won',
   'prevented',
@@ -275,7 +274,7 @@ function getVerifiedFeeOnlyRefundIds(
   const verifiedIds = new Set<string>();
   let verifiedTotalMinor = 0;
   for (const evidence of chargeRefunds) {
-    const verifiedForCharge = getVerifiedServiceFeeOnlyRefundIds({
+    const verifiedForCharge = refundAllocation.getVerifiedServiceFeeOnlyRefundIds({
       charge: evidence.charge,
       chargedFeeMinor,
       refunds: evidence.refunds,
@@ -462,7 +461,7 @@ export function evaluatePaidSeatCoverage(
 
   let standaloneRefundTotalCents = 0;
   for (const refund of refunds) {
-    if (!COUNTED_REFUND_STATUSES.has(refund.status ?? '')) continue;
+    if (!refundAllocation.isCountedRefund(refund)) continue;
     if (verifiedFeeOnlyRefundIds.has(refund.id)) continue;
     const refundAmount = Math.max(0, refund.amount ?? 0);
     const linked = linkedRefundAmounts.get(refund.id);

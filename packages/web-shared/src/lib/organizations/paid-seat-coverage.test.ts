@@ -1007,6 +1007,7 @@ describe('evaluatePaidSeatCoverage', () => {
         refund('re_1', 1_000),
         refund('re_pending', 500, 'pending'),
         refund('re_failed', 900, 'failed'),
+        refund('re_canceled', 900, 'canceled'),
       ],
     });
     expect(result).toMatchObject({ status: 'active', netPaidAmountCents: 3_400 });

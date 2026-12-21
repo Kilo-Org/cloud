@@ -10,14 +10,12 @@ import {
 import {
   hasPunycodeLabel,
   normalizeSsoDomain,
+  normalizeSsoEmailDomain,
 } from '@kilocode/app-shared/organizations/sso-domain';
 import type { AccountImportContinuityRead, WebMirrorImportRequest } from '@kilocode/uts-contracts';
 import { runAfterResponse } from '@/lib/after-response';
 import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
-import {
-  getDeliveredEmailAddress,
-  getLowerDomainFromEmail,
-} from '@kilocode/web-shared/lib/email-address';
+import { getEmailDomain } from '@kilocode/web-shared/lib/email-address';
 import {
   ASCII_SSO_DOMAIN,
   domainAuthorityFromClaims,
@@ -73,8 +71,8 @@ export type MirrorAnswer =
 
 /** Whether the organization that claims the address's domain requires SSO. */
 export async function ssoRequiredForEmail(email: string) {
-  const domain = getLowerDomainFromEmail(getDeliveredEmailAddress(email));
-  return !!domain && (await resolveSsoAuthorityForDomain(domain)).status === 'required';
+  const domain = normalizeSsoEmailDomain(email);
+  return domain !== null && (await resolveSsoAuthorityForDomain(domain)).status === 'required';
 }
 
 /** The caller's source read, after its own proof refresh; a refusal stops the settlement. */
@@ -152,13 +150,8 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
           FROM ${organization_sso_domains}
           INNER JOIN ${organizations}
             ON ${organizations.id} = ${organization_sso_domains.organization_id}
-          WHERE (
-            ${organization_sso_domains.domain} = (${ownerDomainSql})
-            OR (
-              ${organization_sso_domains.domain} = lower(${organization_sso_domains.domain})
-              AND lower(normalize(${organization_sso_domains.domain}, NFKC)) = lower(normalize((${ownerDomainSql}), NFKC))
-            )
-          )
+          WHERE ${organization_sso_domains.domain} = lower(${organization_sso_domains.domain})
+            AND lower(normalize(${organization_sso_domains.domain}, NFKC)) = lower(normalize((${ownerDomainSql}), NFKC))
             AND (${ownerDomainSql}) ~ '^[a-z0-9.-]+$'
             AND ${organizations.deleted_at} IS NULL
         ) AS ssoClaims ON true`
@@ -173,14 +166,16 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
       return { outcome: 'refused', reason: 'account_deleted' };
     if (isBlockedAccount(owner)) return { outcome: 'refused', reason: 'account_blocked' };
     if (input.sso) {
-      const domain = getLowerDomainFromEmail(getDeliveredEmailAddress(owner.google_user_email));
-      const normalizedDomain = domain === null ? null : normalizeSsoDomain(domain);
+      const rawDomain = getEmailDomain(owner.google_user_email.trim());
+      const domain = rawDomain === null ? null : rawDomain.toLowerCase();
+      const normalizedDomain = rawDomain === null ? null : normalizeSsoDomain(rawDomain);
       // Trust the inline lateral only when PostgreSQL derived the exact same ASCII domain
       // as JS (guards U+212A Kelvin-sign folding and non-space whitespace differences).
       const ssoRequired =
+        rawDomain !== null &&
         normalizedDomain !== null &&
         normalizedDomain === domain &&
-        !hasPunycodeLabel(domain) &&
+        !hasPunycodeLabel(rawDomain) &&
         owner.sso_domain === normalizedDomain &&
         ASCII_SSO_DOMAIN.test(normalizedDomain)
           ? domainAuthorityFromClaims(
@@ -254,11 +249,15 @@ export async function deliverSnapshot(
   const ssoOrgId = snapshot.sso_authority?.app_organization_id ?? null;
   const checkRestoration = ssoOrgId !== null && ssoOrgId === pendingWorkosRestorationFor;
   const authorityOn = webAuthorityEnabled();
-  const domain = getLowerDomainFromEmail(snapshot.primary_email);
-  const normalizedDomain = domain === null ? null : normalizeSsoDomain(domain);
+  const rawDomain = getEmailDomain(snapshot.primary_email);
+  const domain = rawDomain === null ? null : rawDomain.toLowerCase();
+  const normalizedDomain = rawDomain === null ? null : normalizeSsoDomain(rawDomain);
   const inlineSsoDomain =
+    rawDomain !== null &&
+    domain !== null &&
     normalizedDomain !== null &&
-    !hasPunycodeLabel(normalizedDomain) &&
+    normalizedDomain === domain &&
+    !hasPunycodeLabel(rawDomain) &&
     ASCII_SSO_DOMAIN.test(normalizedDomain)
       ? normalizedDomain
       : null;
@@ -327,13 +326,8 @@ export async function deliverSnapshot(
                 FROM ${organization_sso_domains}
                 INNER JOIN ${organizations}
                   ON ${organizations.id} = ${organization_sso_domains.organization_id}
-                WHERE (
-                  ${organization_sso_domains.domain} = ${inlineSsoDomain}
-                  OR (
-                    ${organization_sso_domains.domain} = lower(${organization_sso_domains.domain})
-                    AND lower(normalize(${organization_sso_domains.domain}, NFKC)) = lower(normalize(${inlineSsoDomain}, NFKC))
-                  )
-                )
+                WHERE ${organization_sso_domains.domain} = lower(${organization_sso_domains.domain})
+                  AND lower(normalize(${organization_sso_domains.domain}, NFKC)) = lower(normalize(${inlineSsoDomain}, NFKC))
                   AND ${organizations.deleted_at} IS NULL
               )`
         } AS sso_claims
@@ -372,7 +366,7 @@ export async function deliverSnapshot(
             inlineSsoDomain,
             (row.sso_claims ?? []).filter(claim => claim.matchedDomain === inlineSsoDomain)
           )
-        : await resolveSsoAuthorityForDomain(domain, txForFallback);
+        : await resolveSsoAuthorityForDomain(normalizedDomain ?? domain, txForFallback);
     if (snapshot.sso_authority === null)
       return policy.status === 'not_required' ? 'ready' : 'retry';
     const sso = snapshot.sso_authority;

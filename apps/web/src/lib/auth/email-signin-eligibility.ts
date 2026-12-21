@@ -12,7 +12,7 @@ import {
   resolveSsoAuthorityForDomain,
   type SsoDomainAuthority,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
+import { normalizeSsoEmailDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import { getLowerDomainFromEmail, normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import { isGmailDomain, type AuthErrorType } from '@kilocode/web-shared/lib/auth/constants';
 
@@ -119,13 +119,10 @@ export async function checkDomainSignInEligibility(
   // speculative resolve run in parallel; outcomes are evaluated below in the
   // original precedence (blacklist, account faults, blocked TLD, SSO), so a
   // refused or faulted earlier check still decides the result.
-  const inputDomain = getLowerDomainFromEmail(email);
+  const speculativeSource = knownExistingUser?.google_user_email ?? email;
+  const normalizedSpeculativeDomain = normalizeSsoEmailDomain(speculativeSource);
   const speculativeDomain =
-    knownExistingUser !== undefined
-      ? getLowerDomainFromEmail(knownExistingUser.google_user_email)
-      : inputDomain;
-  const normalizedSpeculativeDomain =
-    speculativeDomain !== null ? normalizeSsoDomain(speculativeDomain) : null;
+    normalizedSpeculativeDomain ?? getLowerDomainFromEmail(speculativeSource);
   const preloadedForSpeculative =
     preloadedSsoAuthority !== undefined &&
     normalizedSpeculativeDomain !== null &&
@@ -166,10 +163,10 @@ export async function checkDomainSignInEligibility(
     return { ok: false, status: 403, errorCode: 'BLOCKED' };
   }
 
-  const domainToCheck = getLowerDomainFromEmail(existingUser?.google_user_email ?? email);
-
+  const rawDomainToCheck = existingUser?.google_user_email ?? email;
+  const normalizedDomainToCheck = normalizeSsoEmailDomain(rawDomainToCheck);
+  const domainToCheck = normalizedDomainToCheck ?? getLowerDomainFromEmail(rawDomainToCheck);
   if (domainToCheck && !isGmailDomain(domainToCheck)) {
-    const normalizedDomainToCheck = normalizeSsoDomain(domainToCheck);
     let ssoAuthority: SsoDomainAuthority;
     if (
       preloadedSsoAuthority !== undefined &&

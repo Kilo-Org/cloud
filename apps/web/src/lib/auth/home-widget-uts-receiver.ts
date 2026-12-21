@@ -24,9 +24,8 @@ import {
   ssoClaimsLateral,
   userEmailDomain,
 } from '@kilocode/web-shared/lib/uts-bff/user-sso-authority';
-import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
 import { isGmailDomain } from '@kilocode/web-shared/lib/auth/constants';
-import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
+import { normalizeSsoEmailDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import { checkDomainSignInEligibility } from './email-signin-eligibility';
 import {
   kiloApiBearerFamily,
@@ -191,8 +190,7 @@ export async function authenticateUtsHomeWidget(
       ) {
         // The folded read could not prove the domain authority; resolve it only on
         // this refusal branch so a resolver failure cannot mask a blacklist refusal.
-        const domain = getLowerDomainFromEmail(user.google_user_email);
-        const normalizedDomain = domain !== null ? normalizeSsoDomain(domain) : null;
+        const normalizedDomain = normalizeSsoEmailDomain(user.google_user_email);
         if (normalizedDomain !== null && !isGmailDomain(normalizedDomain)) {
           authority = await resolveSsoAuthorityForDomain(normalizedDomain);
         }

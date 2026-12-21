@@ -24,7 +24,9 @@ import {
 import {
   hasPunycodeLabel,
   normalizeSsoDomain,
+  normalizeSsoEmailDomain,
   ssoDomainLookupCandidates,
+  ssoDomainStoredMatchesCandidates,
 } from '@kilocode/app-shared/organizations/sso-domain';
 import {
   db,
@@ -75,14 +77,12 @@ function domainClaimProjection() {
 
 function matchingStoredDomainPredicate(domains: readonly string[]) {
   const values = [...domains];
-  return or(
-    inArray(organization_sso_domains.domain, values),
+  return and(
     // Legacy rows may hold a lowercase compatibility form (for example fullwidth
-    // letters) that NFKC folds to the same canonical domain.
-    and(
-      sql`${organization_sso_domains.domain} = lower(${organization_sso_domains.domain})`,
-      inArray(sql<string>`lower(normalize(${organization_sso_domains.domain}, NFKC))`, values)
-    )
+    // letters) that NFKC folds to the same canonical domain. The expression index
+    // serves this equality; the normalized check keeps non-lowercase rows out.
+    sql`${organization_sso_domains.domain} = lower(${organization_sso_domains.domain})`,
+    inArray(sql<string>`lower(normalize(${organization_sso_domains.domain}, NFKC))`, values)
   );
 }
 
@@ -107,9 +107,16 @@ async function loadLiveDomainAuthorities(
   domains: readonly string[],
   dbOrTx: DrizzleConnection
 ): Promise<SsoAuthorityRow[]> {
+  const normalizedDomains = [
+    ...new Set(domains.map(domain => normalizeSsoDomain(domain) ?? domain)),
+  ];
+  const lookupSets = normalizedDomains.map(domain => ({
+    domain,
+    candidates: ssoDomainLookupCandidates(domain),
+  }));
   const lookupDomains = new Set<string>();
-  for (const domain of domains) {
-    for (const candidate of ssoDomainLookupCandidates(domain)) lookupDomains.add(candidate);
+  for (const { candidates } of lookupSets) {
+    for (const candidate of candidates) lookupDomains.add(candidate);
   }
   if (lookupDomains.size === 0) {
     return [];
@@ -120,11 +127,23 @@ async function loadLiveDomainAuthorities(
     .from(organization_sso_domains)
     .innerJoin(organizations, eq(organizations.id, organization_sso_domains.organization_id))
     .where(liveDomainClaimPredicate([...lookupDomains]));
-  return rows.map(row => ({
-    ...row,
-    // Legacy stored U-label rows bucket under the canonical A-label their callers normalize to.
-    matchedDomain: normalizeSsoDomain(row.domain) ?? row.matchedDomain,
-  }));
+  const authorities: SsoAuthorityRow[] = [];
+  for (const row of rows) {
+    let matched = false;
+    for (const { domain, candidates } of lookupSets) {
+      if (!ssoDomainStoredMatchesCandidates(candidates, row.domain)) continue;
+      matched = true;
+      authorities.push({ ...row, matchedDomain: domain });
+    }
+    if (!matched) {
+      authorities.push({
+        ...row,
+        // Legacy stored U-label rows bucket under the canonical A-label their callers normalize to.
+        matchedDomain: normalizeSsoDomain(row.domain) ?? row.matchedDomain,
+      });
+    }
+  }
+  return authorities;
 }
 
 async function resolveAuthorityForNormalizedDomain(
@@ -187,6 +206,7 @@ export async function resolveSsoAuthoritySnapshotForDomain(
     };
   }
 
+  const lookupCandidates = ssoDomainLookupCandidates(normalizedDomain);
   const rows = await dbOrTx
     .select({
       ...domainClaimProjection(),
@@ -196,18 +216,18 @@ export async function resolveSsoAuthoritySnapshotForDomain(
     .from(organization_sso_domains)
     .innerJoin(organizations, eq(organizations.id, organization_sso_domains.organization_id))
     .leftJoin(uts_web_authority_versions, organizationStreamVersionJoin())
-    .where(liveDomainClaimPredicate(ssoDomainLookupCandidates(normalizedDomain)));
+    .where(liveDomainClaimPredicate(lookupCandidates));
 
-  const claims: SsoAuthorityRow[] = rows.map(row => ({
-    id: row.id,
-    domain: row.domain,
-    matchedDomain: normalizeSsoDomain(row.domain) ?? row.matchedDomain,
-    parentOrganizationId: row.parentOrganizationId,
-    workosOrganizationId: row.workosOrganizationId,
-  }));
-  // Bucket by canonical normalized domain, including legacy stored U-label rows.
-  const matches = claims.filter(claim => claim.matchedDomain === normalizedDomain);
-  const authority = domainAuthorityFromClaims(normalizedDomain, matches);
+  const claims: SsoAuthorityRow[] = rows
+    .filter(row => ssoDomainStoredMatchesCandidates(lookupCandidates, row.domain))
+    .map(row => ({
+      id: row.id,
+      domain: row.domain,
+      matchedDomain: normalizedDomain,
+      parentOrganizationId: row.parentOrganizationId,
+      workosOrganizationId: row.workosOrganizationId,
+    }));
+  const authority = domainAuthorityFromClaims(normalizedDomain, claims);
   if (authority.status === 'not_required') {
     return { status: 'not_required', domain: normalizedDomain };
   }
@@ -305,11 +325,8 @@ function organizationAuthorityRows(organizationId: SQLWrapper) {
         )
     ) requested
     INNER JOIN ${organization_sso_domains} claimed
-      ON claimed.domain = requested.domain
-      OR (
-        claimed.domain = lower(claimed.domain)
-        AND lower(normalize(claimed.domain, NFKC)) = lower(normalize(requested.domain, NFKC))
-      )
+      ON claimed.domain = lower(claimed.domain)
+      AND lower(normalize(claimed.domain, NFKC)) = lower(normalize(requested.domain, NFKC))
     INNER JOIN ${organizations} authority_org ON authority_org.id = claimed.organization_id
     WHERE authority_org.deleted_at IS NULL
   ), '[]'::jsonb)`;
@@ -357,11 +374,14 @@ async function loadOrganizationSsoInput(
   const addAuthority = (rawAuthority: SsoAuthorityRow) => {
     const authority = {
       ...rawAuthority,
-      matchedDomain: normalizeSsoDomain(rawAuthority.domain) ?? rawAuthority.matchedDomain,
+      matchedDomain: normalizedDomains.has(rawAuthority.matchedDomain)
+        ? rawAuthority.matchedDomain
+        : (normalizeSsoDomain(rawAuthority.domain) ?? rawAuthority.matchedDomain),
     };
     if (!normalizedDomains.has(authority.matchedDomain)) return;
-    if (seenAuthorityDomains.has(authority.domain)) return;
-    seenAuthorityDomains.add(authority.domain);
+    const authorityKey = `${authority.domain}\0${authority.matchedDomain}`;
+    if (seenAuthorityDomains.has(authorityKey)) return;
+    seenAuthorityDomains.add(authorityKey);
     const matches = authoritiesByDomain.get(authority.matchedDomain) ?? [];
     matches.push(authority);
     authoritiesByDomain.set(authority.matchedDomain, matches);
@@ -539,13 +559,6 @@ export class OrganizationSsoMisconfiguredError extends Error {
   }
 }
 
-function normalizedDomainFromEmail(email: string | null | undefined): string | null {
-  if (!email) return null;
-  const atIndex = email.lastIndexOf('@');
-  if (atIndex < 0) return null;
-  return normalizeSsoDomain(email.slice(atIndex + 1));
-}
-
 /**
  * Enforces Model 1 domain-closed human membership for SSO-enforced organizations:
  * a non-bot user may belong to an organization with required effective SSO only if
@@ -567,7 +580,7 @@ export async function assertHumanEmailEligibleForOrganizationSso(
     throw new OrganizationSsoMisconfiguredError();
   }
   if (policy.status !== 'required') return;
-  const emailDomain = normalizedDomainFromEmail(input.email);
+  const emailDomain = normalizeSsoEmailDomain(input.email);
   if (emailDomain === null || !policy.domains.includes(emailDomain)) {
     throw new OrganizationSsoDomainMismatchError(policy.domains);
   }
@@ -621,7 +634,7 @@ export async function findIneligibleHumanMembersForSsoDomains(
     if (ineligibleByUserId.has(row.userId)) continue;
     // Derive from the full primary email host, matching assertHumanEmailEligibleForOrganizationSso
     // (kilocode_users.email_domain is eTLD+1 and normalized_email can lag).
-    const domain = normalizedDomainFromEmail(row.googleEmail);
+    const domain = normalizeSsoEmailDomain(row.googleEmail);
     if (domain === null || !allowed.has(domain)) {
       ineligibleByUserId.set(row.userId, row.googleEmail ?? row.userId);
     }

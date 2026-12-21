@@ -9,14 +9,24 @@ function splitAtLastAt(email: string): { local: string; domain: string } | null 
 }
 
 /**
+ * The domain of an address, preserving its original spelling and case. Unlike
+ * `getDeliveredEmailAddress`, it does not trim the input: the address is passed
+ * through as stored, so an address carrying surrounding whitespace yields a
+ * domain with that whitespace.
+ */
+export function getEmailDomain(email: string): string | null {
+  const split = splitAtLastAt(email);
+  return split?.domain || null;
+}
+
+/**
  * The domain of an address, lowercased. Unlike `getDeliveredEmailAddress`, it
  * does not trim the input: the address is passed through as stored, so an
  * address carrying surrounding whitespace yields a domain with that
  * whitespace.
  */
 export function getLowerDomainFromEmail(email: string): string | null {
-  const split = splitAtLastAt(email);
-  return split?.domain.toLowerCase() || null;
+  return getEmailDomain(email)?.toLowerCase() || null;
 }
 
 /**

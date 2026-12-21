@@ -947,6 +947,77 @@ describe('organization SSO router', () => {
       await expect(readSsoDomains(claimant.id)).resolves.toEqual([]);
     });
 
+    test('refuses the canonical domain when another organization holds a compatibility row', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      const suffix = crypto.randomUUID().slice(0, 8);
+      const canonicalDomain = `hyphen-${suffix}.example.test`;
+      const compatibilityDomain = canonicalDomain.replace('-', '\uff0d');
+      await createSsoOrganization('Hyphen Compatibility Organization', compatibilityDomain);
+      const claimant = await createSsoOrganization('Hyphen Compatibility Claimant', null, false);
+
+      await expect(
+        caller.organizations.sso.addSsoDomain({
+          organizationId: claimant.id,
+          domain: canonicalDomain,
+        })
+      ).rejects.toMatchObject({ code: 'CONFLICT' });
+
+      await expect(readSsoDomains(claimant.id)).resolves.toEqual([]);
+    });
+
+    test('keeps distinct IDNA2008 domains independent when claiming', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      const suffix = crypto.randomUUID().slice(0, 8);
+      const sharpS = `straße-${suffix}.example.test`;
+      const doubleS = `strasse-${suffix}.example.test`;
+      const dotlessI = `kılo-${suffix}.example.test`;
+      const asciiI = `kilo-${suffix}.example.test`;
+      const canonicalSharpS = normalizeSsoDomain(sharpS);
+      const canonicalDotlessI = normalizeSsoDomain(dotlessI);
+      if (canonicalSharpS === null || canonicalDotlessI === null) {
+        throw new Error('Expected valid IDN fixtures');
+      }
+      await createSsoOrganization('Double-S Holder', doubleS);
+      await createSsoOrganization('ASCII-I Holder', asciiI);
+      const claimant = await createSsoOrganization('Casefold Claimant', null, false);
+
+      await caller.organizations.sso.addSsoDomain({
+        organizationId: claimant.id,
+        domain: sharpS,
+      });
+      await caller.organizations.sso.addSsoDomain({
+        organizationId: claimant.id,
+        domain: dotlessI,
+      });
+
+      await expect(readSsoDomains(claimant.id)).resolves.toEqual(
+        [canonicalSharpS, canonicalDotlessI].sort()
+      );
+    });
+
+    test('removes only the addressed IDNA2008 domain', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      const suffix = crypto.randomUUID().slice(0, 8);
+      const sharpS = `straße-${suffix}.example.test`;
+      const doubleS = `strasse-${suffix}.example.test`;
+      const target = await createSsoOrganization(
+        'Distinct Domain Removal Organization',
+        null,
+        false
+      );
+      await db.insert(organization_sso_domains).values([
+        { organization_id: target.id, domain: sharpS },
+        { organization_id: target.id, domain: doubleS },
+      ]);
+
+      await caller.organizations.sso.removeSsoDomain({
+        organizationId: target.id,
+        domain: sharpS,
+      });
+
+      await expect(readSsoDomains(target.id)).resolves.toEqual([doubleS]);
+    });
+
     test('refuses a domain beyond the UTS cap of 100', async () => {
       const caller = await createSessionCallerForUser(admin.id);
       const target = await createSsoOrganization('Capped Domain Organization', null);
@@ -1146,6 +1217,57 @@ describe('organization SSO router', () => {
           `Removed SSO domain ${compatibilityDomain}`,
         ].sort()
       );
+    });
+
+    test('removes a canonical row addressed by the raw mixed-case final-sigma input', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      const canonicalDomain = 'example.xn--0xai';
+      const target = await createSsoOrganization(
+        'Final Sigma Removal Organization',
+        canonicalDomain,
+        false
+      );
+      await expect(readSsoDomains(target.id)).resolves.toEqual([canonicalDomain]);
+
+      await caller.organizations.sso.removeSsoDomain({
+        organizationId: target.id,
+        domain: 'Example.ΟΣ',
+      });
+
+      await expect(readSsoDomains(target.id)).resolves.toEqual([]);
+      await expect(readDomainAudits(target.id)).resolves.toEqual([
+        {
+          action: 'organization.sso.remove_domain',
+          actor_id: admin.id,
+          message: `Removed SSO domain ${canonicalDomain}`,
+        },
+      ]);
+    });
+
+    test('removes a compatibility row whose NFKC form matches the raw input', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      const suffix = crypto.randomUUID().slice(0, 8);
+      const canonicalDomain = `compat-${suffix}.example.test`;
+      const compatibilityDomain = canonicalDomain.replace('-', '\uff0d');
+      const target = await createSsoOrganization('Compatibility Removal Organization', null);
+      await db.insert(organization_sso_domains).values({
+        organization_id: target.id,
+        domain: compatibilityDomain,
+      });
+
+      await caller.organizations.sso.removeSsoDomain({
+        organizationId: target.id,
+        domain: canonicalDomain,
+      });
+
+      await expect(readSsoDomains(target.id)).resolves.toEqual([]);
+      await expect(readDomainAudits(target.id)).resolves.toEqual([
+        {
+          action: 'organization.sso.remove_domain',
+          actor_id: admin.id,
+          message: `Removed SSO domain ${compatibilityDomain}`,
+        },
+      ]);
     });
 
     test('removes a backfilled value that fails domain validation', async () => {

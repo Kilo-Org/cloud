@@ -17,8 +17,9 @@ import {
   hasPunycodeLabel,
   normalizeSsoDomain,
   ssoDomainLookupCandidates,
+  ssoDomainStoredMatchesCandidates,
 } from '@kilocode/app-shared/organizations/sso-domain';
-import { and, eq, inArray, isNull, or, sql, type SQLWrapper } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql, type SQLWrapper } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import {
   organizationMembershipJoinCondition,
@@ -40,9 +41,16 @@ async function loadLiveDomainAuthorities(
   db: OrganizationSsoDb,
   domains: readonly string[]
 ): Promise<SsoAuthorityRow[]> {
+  const normalizedDomains = [
+    ...new Set(domains.map(domain => normalizeSsoDomain(domain) ?? domain)),
+  ];
+  const lookupSets = normalizedDomains.map(domain => ({
+    domain,
+    candidates: ssoDomainLookupCandidates(domain),
+  }));
   const lookupDomains = new Set<string>();
-  for (const domain of domains) {
-    for (const candidate of ssoDomainLookupCandidates(domain)) lookupDomains.add(candidate);
+  for (const { candidates } of lookupSets) {
+    for (const candidate of candidates) lookupDomains.add(candidate);
   }
   if (lookupDomains.size === 0) return [];
 
@@ -59,26 +67,33 @@ async function loadLiveDomainAuthorities(
     .innerJoin(organizations, eq(organizations.id, organization_sso_domains.organization_id))
     .where(
       and(
-        or(
-          inArray(organization_sso_domains.domain, lookupValues),
-          // Legacy rows may hold a lowercase compatibility form (for example
-          // fullwidth letters) that NFKC folds to the same canonical domain.
-          and(
-            sql`${organization_sso_domains.domain} = lower(${organization_sso_domains.domain})`,
-            inArray(
-              sql<string>`lower(normalize(${organization_sso_domains.domain}, NFKC))`,
-              lookupValues
-            )
-          )
+        // Legacy rows may hold a lowercase compatibility form (for example
+        // fullwidth letters) that NFKC folds to the same canonical domain.
+        sql`${organization_sso_domains.domain} = lower(${organization_sso_domains.domain})`,
+        inArray(
+          sql<string>`lower(normalize(${organization_sso_domains.domain}, NFKC))`,
+          lookupValues
         ),
         isNull(organizations.deleted_at)
       )
     );
-  return rows.map(row => ({
-    ...row,
-    // Legacy stored U-label rows bucket under the canonical A-label their callers normalize to.
-    matchedDomain: normalizeSsoDomain(row.domain) ?? row.matchedDomain,
-  }));
+  const authorities: SsoAuthorityRow[] = [];
+  for (const row of rows) {
+    let matched = false;
+    for (const { domain, candidates } of lookupSets) {
+      if (!ssoDomainStoredMatchesCandidates(candidates, row.domain)) continue;
+      matched = true;
+      authorities.push({ ...row, matchedDomain: domain });
+    }
+    if (!matched) {
+      authorities.push({
+        ...row,
+        // Legacy stored U-label rows bucket under the canonical A-label their callers normalize to.
+        matchedDomain: normalizeSsoDomain(row.domain) ?? row.matchedDomain,
+      });
+    }
+  }
+  return authorities;
 }
 
 export function organizationSsoDomainsSql(organizationId: SQLWrapper) {
@@ -114,11 +129,8 @@ function organizationAuthorityRows(organizationId: SQLWrapper) {
         )
     ) requested
     INNER JOIN ${organization_sso_domains} claimed
-      ON claimed.domain = requested.domain
-      OR (
-        claimed.domain = lower(claimed.domain)
-        AND lower(normalize(claimed.domain, NFKC)) = lower(normalize(requested.domain, NFKC))
-      )
+      ON claimed.domain = lower(claimed.domain)
+      AND lower(normalize(claimed.domain, NFKC)) = lower(normalize(requested.domain, NFKC))
     INNER JOIN ${organizations} authority_org ON authority_org.id = claimed.organization_id
     WHERE authority_org.deleted_at IS NULL
   ), '[]'::jsonb)`;
@@ -183,11 +195,14 @@ async function effectivePolicyForRows(
   const addAuthority = (rawAuthority: SsoAuthorityRow) => {
     const authority = {
       ...rawAuthority,
-      matchedDomain: normalizeSsoDomain(rawAuthority.domain) ?? rawAuthority.matchedDomain,
+      matchedDomain: normalizedDomains.has(rawAuthority.matchedDomain)
+        ? rawAuthority.matchedDomain
+        : (normalizeSsoDomain(rawAuthority.domain) ?? rawAuthority.matchedDomain),
     };
     if (!normalizedDomains.has(authority.matchedDomain)) return;
-    if (seenAuthorityDomains.has(authority.domain)) return;
-    seenAuthorityDomains.add(authority.domain);
+    const authorityKey = `${authority.domain}\0${authority.matchedDomain}`;
+    if (seenAuthorityDomains.has(authorityKey)) return;
+    seenAuthorityDomains.add(authorityKey);
     const matches = authoritiesByDomain.get(authority.matchedDomain) ?? [];
     matches.push(authority);
     authoritiesByDomain.set(authority.matchedDomain, matches);

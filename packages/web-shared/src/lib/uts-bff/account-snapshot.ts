@@ -43,6 +43,7 @@ import {
 } from '@kilocode/app-shared/organizations/sso-domain';
 import {
   getDeliveredEmailAddress,
+  getEmailDomain,
   getLowerDomainFromEmail,
 } from '@kilocode/web-shared/lib/email-address';
 import {
@@ -652,11 +653,8 @@ async function readSnapshotRows(
     string | null
   >`substring(btrim(lower(${kilocode_users.google_user_email})) from '@([^@]*)$')`;
   const domainClaimMatch = sql`(
-    ${organization_sso_domains.domain} = (${domainSql})
-    OR (
-      ${organization_sso_domains.domain} = lower(${organization_sso_domains.domain})
-      AND lower(normalize(${organization_sso_domains.domain}, NFKC)) = lower(normalize((${domainSql}), NFKC))
-    )
+    ${organization_sso_domains.domain} = lower(${organization_sso_domains.domain})
+    AND lower(normalize(${organization_sso_domains.domain}, NFKC)) = lower(normalize((${domainSql}), NFKC))
   )`;
 
   // One repeatable-read query per wave rooted in `unnest(ids)` fetches authority versions (preserving
@@ -860,7 +858,7 @@ async function readSnapshotRows(
         blocked_at: r.blocked_at,
         account_deletion_requested_at: r.account_deletion_requested_at,
       };
-      const domain = getLowerDomainFromEmail(getDeliveredEmailAddress(r.google_user_email));
+      const domain = getEmailDomain(r.google_user_email.trim());
       if (domain !== null) domainByUser.set(r.user_id, domain);
     }
     entry.correctionPending = Boolean(r.correction_pending);
@@ -874,16 +872,17 @@ async function readSnapshotRows(
   const fallbackUserIds: string[] = [];
   for (const [userId, domain] of domainByUser) {
     const normalized = normalizeSsoDomain(domain);
+    const lower = domain.toLowerCase();
     if (
       normalized !== null &&
-      normalized === domain &&
+      normalized === lower &&
       !hasPunycodeLabel(domain) &&
-      ASCII_SSO_DOMAIN.test(domain) &&
-      sqlDomainByUser.get(userId) === domain
+      ASCII_SSO_DOMAIN.test(lower) &&
+      sqlDomainByUser.get(userId) === normalized
     ) {
       const authority = domainAuthorityFromClaims(
-        domain,
-        (claimsByUser.get(userId) ?? []).filter(claim => claim.matchedDomain === domain)
+        normalized,
+        (claimsByUser.get(userId) ?? []).filter(claim => claim.matchedDomain === normalized)
       );
       const entry = rowsFor(rows, userId);
       entry.sso = authority;

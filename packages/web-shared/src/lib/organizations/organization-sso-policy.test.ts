@@ -774,14 +774,13 @@ describe('organization SSO policy', () => {
     }
   });
 
-  test('matches live claims by stored domain so the unique index stays usable', async () => {
+  test('excludes non-lowercase stored claims from compatibility matching', async () => {
     const firstOrganizationId = '00000000-0000-0000-0000-000000000011';
     const secondOrganizationId = '00000000-0000-0000-0000-000000000012';
 
     // Temporary tables on the transaction's connection let the fixture insert a case-variant
-    // claim that the production table's normalized-domain check constraint rejects. Matching the
-    // stored domain directly ignores it, proving the query does not apply lower() to the indexed
-    // column.
+    // claim that the production table's normalized-domain check constraint rejects. The
+    // compatibility predicate requires stored domains to be lowercase, so that claim is ignored.
     const policy = await db.transaction(async tx => {
       await tx.execute(sql`
         CREATE TEMP TABLE organizations (
@@ -821,6 +820,49 @@ describe('organization SSO policy', () => {
       sourceOrganizationId: firstOrganizationId,
       domains: ['example.com'],
     });
+  });
+
+  test('resolves legacy final-sigma U-label claims through their canonical A-label', async () => {
+    const organizationId = '00000000-0000-0000-0000-000000000013';
+    const authorities = await db.transaction(async tx => {
+      await tx.execute(sql`
+        CREATE TEMP TABLE organizations (
+          id uuid PRIMARY KEY,
+          deleted_at timestamptz,
+          parent_organization_id uuid,
+          external_org_id text
+        ) ON COMMIT DROP
+      `);
+      await tx.execute(sql`
+        CREATE TEMP TABLE organization_sso_domains (
+          id uuid PRIMARY KEY DEFAULT pg_catalog.gen_random_uuid(),
+          organization_id uuid NOT NULL,
+          domain text NOT NULL
+        ) ON COMMIT DROP
+      `);
+      await tx.execute(sql`
+        INSERT INTO organizations (id, deleted_at, parent_organization_id, external_org_id)
+        VALUES (${organizationId}, NULL, NULL, NULL)
+      `);
+      await tx.execute(sql`
+        INSERT INTO organization_sso_domains (organization_id, domain)
+        VALUES (${organizationId}, 'example.ος')
+      `);
+
+      return {
+        fromUnicode: await resolveSsoAuthoritiesForDomains(['example.οΣ'], tx),
+        fromCanonical: await resolveSsoAuthoritiesForDomains(['example.xn--0xai'], tx),
+      };
+    });
+
+    const required = {
+      status: 'required',
+      domain: 'example.xn--0xai',
+      sourceOrganizationId: organizationId,
+      workosOrganizationId: null,
+    };
+    expect(authorities.fromUnicode.get('example.οΣ')).toEqual(required);
+    expect(authorities.fromCanonical.get('example.xn--0xai')).toEqual(required);
   });
 
   test('admits browser provenance only for the policy source organization', () => {

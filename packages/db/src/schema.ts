@@ -4140,6 +4140,9 @@ export const organization_sso_domains = pgTable(
   table => [
     unique('UQ_organization_sso_domains_domain').on(table.domain),
     index('IDX_organization_sso_domains_organization_id').on(table.organization_id),
+    index('IDX_organization_sso_domains_domain_nfkc')
+      .on(sql`lower(normalize(${table.domain}, NFKC))`)
+      .concurrently(),
     check(
       'organization_sso_domains_normalized_check',
       sql`${table.domain} = lower(btrim(${table.domain})) AND length(${table.domain}) > 0`

@@ -1,5 +1,5 @@
 import 'server-only';
-import { and, eq, isNull, or, sql } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import {
   kilocode_users,
   organization_sso_domains,
@@ -17,7 +17,7 @@ import {
   type SsoAuthorityRow,
   type SsoDomainAuthority,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
+import { getEmailDomain } from '@kilocode/web-shared/lib/email-address';
 import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 
 /**
@@ -45,24 +45,26 @@ export function ssoAuthorityForUser(
   sqlDomain: string | null
 ): SsoDomainAuthority | undefined {
   if (user === null) return undefined;
-  const domain = getLowerDomainFromEmail(user.google_user_email);
-  if (domain === null || isGmailDomain(domain)) return undefined;
-  const normalized = normalizeSsoDomain(domain);
+  const rawDomain = getEmailDomain(user.google_user_email);
+  if (rawDomain === null) return undefined;
+  const domain = rawDomain.toLowerCase();
+  if (isGmailDomain(domain)) return undefined;
+  const normalized = normalizeSsoDomain(rawDomain);
   if (normalized === null)
     return {
       status: 'misconfigured',
-      domain: domain.trim().toLowerCase(),
+      domain: rawDomain.trim().toLowerCase(),
       reason: 'invalid_domain',
     };
   // Verify PostgreSQL's own `lower(substring(...))` matched the exact JS-normalized ASCII
   // domain (catches Unicode characters such as U+212A Kelvin `K` that JS lowercases to ASCII
   // `k` while PostgreSQL C collation leaves unchanged).
   if (
-    domain.trim() !== domain ||
+    rawDomain.trim() !== rawDomain ||
     !ASCII_SSO_DOMAIN.test(domain) ||
     sqlDomain !== normalized ||
     // Legacy stored rows may hold the U-label form; resolve live to match both forms.
-    hasPunycodeLabel(domain)
+    hasPunycodeLabel(rawDomain)
   )
     return undefined;
   return domainAuthorityFromClaims(
@@ -97,11 +99,8 @@ export function ssoClaimsLateral(connection: DrizzleConnection = db) {
     .innerJoin(organizations, eq(organizations.id, organization_sso_domains.organization_id))
     .where(
       and(
-        or(
-          eq(organization_sso_domains.domain, userEmailDomain),
-          sql`${organization_sso_domains.domain} = lower(${organization_sso_domains.domain})
-            AND lower(normalize(${organization_sso_domains.domain}, NFKC)) = lower(normalize(${userEmailDomain}, NFKC))`
-        ),
+        sql`${organization_sso_domains.domain} = lower(${organization_sso_domains.domain})`,
+        sql`lower(normalize(${organization_sso_domains.domain}, NFKC)) = lower(normalize(${userEmailDomain}, NFKC))`,
         isNull(organizations.deleted_at),
         sql`${kilocode_users.google_user_email} is not null`,
         sql`${userEmailDomain} <> 'gmail.com'`

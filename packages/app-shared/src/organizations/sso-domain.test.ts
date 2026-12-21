@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
-import { hasPunycodeLabel, normalizeSsoDomain, ssoDomainLookupCandidates } from './sso-domain';
+import {
+  hasPunycodeLabel,
+  normalizeSsoDomain,
+  normalizeSsoEmailDomain,
+  ssoDomainLookupCandidates,
+  ssoDomainMatches,
+} from './sso-domain';
 
 describe('normalizeSsoDomain', () => {
   it('trims and lowercases a bare ASCII domain', () => {
@@ -77,6 +83,53 @@ describe('normalizeSsoDomain', () => {
     expect(ssoDomainLookupCandidates('MÜNCHEN.DE').sort()).toEqual([...expected].sort());
     expect(ssoDomainLookupCandidates('acme.com')).toEqual(['acme.com', 'ａｃｍｅ.ｃｏｍ']);
     expect(ssoDomainLookupCandidates('not a domain')).toEqual([]);
+  });
+
+  it('keeps the JS-lowercased final-sigma U-label as a legacy alias from every spelling', () => {
+    const canonical = 'example.xn--0xai';
+    const legacyFinalSigma = 'example.ος';
+    const legacyNonFinalSigma = 'example.οσ';
+    const fromUnicode = ssoDomainLookupCandidates('example.οΣ');
+    const fromCanonical = ssoDomainLookupCandidates(canonical);
+
+    expect(fromUnicode).toEqual(
+      expect.arrayContaining([canonical, legacyFinalSigma, legacyNonFinalSigma])
+    );
+    expect([...fromCanonical].sort()).toEqual([...fromUnicode].sort());
+    expect(ssoDomainLookupCandidates('Example.ΟΣ').sort()).toEqual([...fromCanonical].sort());
+    expect(ssoDomainMatches(canonical, legacyFinalSigma)).toBe(true);
+    expect(ssoDomainMatches(legacyFinalSigma, canonical)).toBe(true);
+    expect(ssoDomainMatches(canonical, legacyNonFinalSigma)).toBe(true);
+    expect(ssoDomainMatches(canonical, 'Example.COM')).toBe(false);
+  });
+
+  it('does not alias distinct IDNA2008 domains through case folding', () => {
+    const sharpS = normalizeSsoDomain('straße.de');
+    const doubleS = normalizeSsoDomain('strasse.de');
+    const dotlessI = normalizeSsoDomain('kılo.com');
+    const asciiI = normalizeSsoDomain('kilo.com');
+
+    expect(sharpS).toBe('xn--strae-oqa.de');
+    expect(doubleS).toBe('strasse.de');
+    expect(dotlessI).toBe('xn--klo-jua.com');
+    expect(asciiI).toBe('kilo.com');
+
+    expect(ssoDomainLookupCandidates('straße.de')).not.toContain('strasse.de');
+    expect(ssoDomainLookupCandidates(sharpS!)).not.toContain('strasse.de');
+    expect(ssoDomainMatches('straße.de', 'strasse.de')).toBe(false);
+    expect(ssoDomainMatches(sharpS!, doubleS!)).toBe(false);
+
+    expect(ssoDomainLookupCandidates('kılo.com')).not.toContain('kilo.com');
+    expect(ssoDomainLookupCandidates(dotlessI!)).not.toContain('kilo.com');
+    expect(ssoDomainMatches('kılo.com', 'kilo.com')).toBe(false);
+    expect(ssoDomainMatches(dotlessI!, asciiI!)).toBe(false);
+  });
+
+  it('normalizes an email domain from its raw spelling before lowercasing', () => {
+    expect(normalizeSsoEmailDomain('user@example.ΟΣ')).toBe('example.xn--0xai');
+    expect(normalizeSsoEmailDomain('user@EXAMPLE.COM')).toBe('example.com');
+    expect(normalizeSsoEmailDomain('no-at-sign')).toBeNull();
+    expect(normalizeSsoEmailDomain('user@')).toBeNull();
   });
 
   it('detects punycode labels for ASCII fast-path fallbacks', () => {

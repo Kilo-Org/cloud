@@ -74,6 +74,18 @@ describe('checkDomainSignInEligibility', () => {
     expect(mockResolveSsoAuthorityForDomain).toHaveBeenCalledWith('acme.example');
   });
 
+  it('resolves SSO authority from the raw domain before lowercasing', async () => {
+    mockResolveSsoAuthorityForDomain.mockResolvedValue({
+      status: 'not_required',
+      domain: 'example.xn--0xai',
+    });
+
+    await checkDomainSignInEligibility('new@example.ΟΣ');
+
+    expect(mockResolveSsoAuthorityForDomain).toHaveBeenCalledWith('example.xn--0xai');
+    expect(mockResolveSsoAuthorityForDomain).not.toHaveBeenCalledWith('example.ος');
+  });
+
   it('uses a preloaded authority for the checked domain while preserving live WorkOS resolution', async () => {
     mockGetWorkOSOrganization.mockResolvedValue({ id: 'org_workos_live' } as never);
 

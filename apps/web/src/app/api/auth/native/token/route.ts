@@ -818,10 +818,10 @@ async function emailCodeSignIn(
     if (lookup.status === 'rejected') throw lookup.reason;
     const email = existingUser?.google_user_email ?? getDeliveredEmailAddress(data.email);
     const eligibility = existingUser
-      ? await checkDomainSignInEligibility(email, {
+      ? await checkDomainSignInEligibility(existingUser.google_user_email, {
           knownExistingUser: { google_user_email: existingUser.google_user_email },
         })
-      : await checkDomainSignInEligibility(email);
+      : await checkDomainSignInEligibility(data.email);
     if (!eligibility.ok) {
       phase = 'release';
       return eligibilityResponse(eligibility);

@@ -171,6 +171,33 @@ export function normalizeSsoDomain(domain: string): string | null {
 }
 
 /**
+ * Whether `alias` differs from `base` only by spelling a non-final Greek sigma
+ * as a final sigma. JavaScript lowercasing applies the Unicode Final_Sigma
+ * rule, while UTS46/IDNA2008 keeps the two spellings as distinct domains, so
+ * this is the one legacy alias whose WHATWG A-label may differ from `base`.
+ */
+function isGreekFinalSigmaVariant(base: string, alias: string): boolean {
+  if (base.length !== alias.length) return false;
+  let differs = false;
+  for (let i = 0; i < base.length; i++) {
+    if (base[i] === alias[i]) continue;
+    if (base[i] === 'σ' && alias[i] === 'ς') {
+      differs = true;
+      continue;
+    }
+    return false;
+  }
+  return differs;
+}
+
+function greekFinalSigmaAlias(form: string): string | null {
+  const lower = form.toLowerCase();
+  const upperLower = form.toUpperCase().toLowerCase();
+  if (upperLower === lower) return null;
+  return isGreekFinalSigmaVariant(lower, upperLower) ? upperLower : null;
+}
+
+/**
  * Stored rows written before IDNA canonicalization may hold the lowercase
  * Unicode (U-label) form. Readers query these aliases beside the canonical
  * A-label so existing rows keep matching; new writes use the canonical form.
@@ -180,31 +207,90 @@ export function ssoDomainLookupCandidates(domain: string): string[] {
   if (canonical === null) return [];
 
   const candidates = new Set<string>([canonical]);
-  const legacyInput = domain.trim().toLowerCase();
-  if (
-    legacyInput !== canonical &&
-    isValidDomain(legacyInput) &&
-    normalizeSsoDomain(legacyInput) === canonical
-  ) {
-    candidates.add(legacyInput);
+  const addAlias = (alias: string, base: string) => {
+    if (candidates.has(alias)) return;
+    const ascii = toAsciiDomain(alias);
+    if (ascii === null) return;
+    // Only aliases that canonicalize to the same A-label, plus the Greek
+    // final-sigma spelling JavaScript lowercasing produced, are equivalent.
+    if (ascii === canonical || isGreekFinalSigmaVariant(base, alias)) {
+      candidates.add(alias);
+    }
+  };
+
+  const unicode = decodeAsciiDomainToUnicode(canonical);
+  const unicodeForms = new Set<string>();
+  if (unicode !== null) {
+    unicodeForms.add(unicode.normalize('NFC'));
+    unicodeForms.add(unicode.normalize('NFD'));
   }
 
-  const forms = new Set<string>([canonical]);
-  const unicode = decodeAsciiDomainToUnicode(canonical);
-  if (unicode !== null) {
-    forms.add(unicode.normalize('NFC'));
-    forms.add(unicode.normalize('NFD'));
+  const legacyInput = domain.trim().toLowerCase();
+  if (legacyInput !== canonical && isValidDomain(legacyInput)) {
+    addAlias(legacyInput, unicode?.normalize('NFC') ?? canonical);
   }
+
+  const forms = new Set<string>([canonical, ...unicodeForms]);
   for (const form of forms) {
-    const lower = form.toLowerCase();
-    for (const alias of new Set([lower, fullwidthAscii(lower)])) {
-      if (candidates.has(alias)) continue;
-      if (toAsciiDomain(alias) !== canonical) continue;
-      candidates.add(alias);
+    const variants = new Set<string>([form, form.toLowerCase()]);
+    const finalSigma = greekFinalSigmaAlias(form);
+    if (finalSigma !== null) variants.add(finalSigma);
+    for (const variant of variants) {
+      addAlias(variant, form);
+      addAlias(fullwidthAscii(variant), variant === finalSigma ? fullwidthAscii(form) : form);
     }
   }
 
   return [...candidates];
+}
+
+/**
+ * The canonical SSO domain of an email address, taken from the raw address
+ * before any lowercasing. Returns null when the address carries no domain or
+ * the domain does not validate.
+ */
+export function normalizeSsoEmailDomain(email: string | null | undefined): string | null {
+  if (!email) return null;
+  const atIndex = email.lastIndexOf('@');
+  if (atIndex < 0) return null;
+  return normalizeSsoDomain(email.slice(atIndex + 1));
+}
+
+/**
+ * Whether `stored` matches precomputed lookup candidates or the compatibility
+ * predicate, mirroring the SQL lookup predicates.
+ */
+export function ssoDomainStoredMatchesCandidates(
+  candidates: readonly string[],
+  stored: string
+): boolean {
+  if (candidates.length === 0) return false;
+  if (candidates.includes(stored)) return true;
+
+  const lower = stored.toLowerCase();
+  return stored === lower && candidates.includes(stored.normalize('NFKC').toLowerCase());
+}
+
+/**
+ * Whether `stored` matches the lookup candidates or compatibility predicate of
+ * a valid domain, mirroring the SQL lookup predicates.
+ */
+export function ssoDomainLookupMatches(domain: string, stored: string): boolean {
+  return ssoDomainStoredMatchesCandidates(ssoDomainLookupCandidates(domain), stored);
+}
+
+/**
+ * Whether `stored` names the same SSO domain as `input`, including legacy
+ * lowercased U-label, compatibility, and decomposed stored forms.
+ */
+export function ssoDomainMatches(input: string, stored: string): boolean {
+  const canonical = normalizeSsoDomain(input);
+  if (canonical === null) return stored === input.trim().toLowerCase();
+  if (canonical === stored) return true;
+  if (ssoDomainLookupMatches(input, stored)) return true;
+
+  const storedCanonical = normalizeSsoDomain(stored);
+  return storedCanonical !== null && ssoDomainLookupMatches(storedCanonical, input);
 }
 
 /**

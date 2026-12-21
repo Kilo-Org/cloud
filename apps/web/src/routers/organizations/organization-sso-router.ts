@@ -16,12 +16,12 @@ import { GenerateLinkIntent, OrganizationDomainState } from '@workos-inc/node';
 import * as z from 'zod';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { organization_sso_domains, organizations } from '@kilocode/db/schema';
-import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
-import { ssoDomainLookupCandidates } from '@kilocode/app-shared/organizations/sso-domain';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import {
-  normalizeSsoDomain,
-  OrganizationSSODomainSchema,
-} from '@kilocode/web-shared/lib/organizations/company-domain';
+  ssoDomainLookupCandidates,
+  ssoDomainMatches,
+} from '@kilocode/app-shared/organizations/sso-domain';
+import { OrganizationSSODomainSchema } from '@kilocode/web-shared/lib/organizations/company-domain';
 import {
   type OrganizationSsoConfigView,
   type OrganizationSsoStatusView,
@@ -70,7 +70,7 @@ const DomainSchema = OrgIdSchema.extend({
 // be lowercase, trimmed and non-empty. A backfilled legacy value that fails
 // domain validation must still be removable.
 const RemovableDomainSchema = OrgIdSchema.extend({
-  domain: z.string().trim().toLowerCase().min(1),
+  domain: z.string().trim().min(1),
 });
 
 /** The verified-domain set one organization's SSO policy holds. */
@@ -519,14 +519,11 @@ export const organizationSsoRouter = createTRPCRouter({
               .select({ organizationId: organization_sso_domains.organization_id })
               .from(organization_sso_domains)
               .where(
-                or(
-                  inArray(organization_sso_domains.domain, domainCandidates),
-                  and(
-                    sql`${organization_sso_domains.domain} = lower(${organization_sso_domains.domain})`,
-                    inArray(
-                      sql<string>`lower(normalize(${organization_sso_domains.domain}, NFKC))`,
-                      domainCandidates
-                    )
+                and(
+                  sql`${organization_sso_domains.domain} = lower(${organization_sso_domains.domain})`,
+                  inArray(
+                    sql<string>`lower(normalize(${organization_sso_domains.domain}, NFKC))`,
+                    domainCandidates
                   )
                 )
               )
@@ -539,9 +536,7 @@ export const organizationSsoRouter = createTRPCRouter({
         }
         const claimedDomains = await readSsoDomains(tx, organizationId);
         if (
-          claimedDomains.some(
-            claimed => claimed !== domain && normalizeSsoDomain(claimed) === domain
-          )
+          claimedDomains.some(claimed => claimed !== domain && ssoDomainMatches(domain, claimed))
         ) {
           return;
         }
@@ -658,12 +653,7 @@ export const organizationSsoRouter = createTRPCRouter({
         await lockSsoDomainAuthorities(tx, [domain]);
         // Match legacy stored U-label rows and compatibility forms as well as
         // the canonical A-label.
-        const domainCandidates = ssoDomainLookupCandidates(domain);
-        const lookupCandidates = new Set(domainCandidates.length > 0 ? domainCandidates : [domain]);
-        const canonicalDomain = normalizeSsoDomain(domain);
-        const matchesDomain = (claimed: string) =>
-          lookupCandidates.has(claimed) ||
-          (canonicalDomain !== null && normalizeSsoDomain(claimed) === canonicalDomain);
+        const matchesDomain = (claimed: string) => ssoDomainMatches(domain, claimed);
         const claimedDomains = await readSsoDomains(tx, organizationId);
         const matchingDomains = claimedDomains.filter(matchesDomain);
         const remainingDomains = claimedDomains.filter(claimed => !matchesDomain(claimed));

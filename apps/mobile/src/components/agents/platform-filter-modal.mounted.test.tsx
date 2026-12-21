@@ -248,6 +248,7 @@ describe('SessionFilterModal', () => {
       i18n.t('agentChat.sessionFilter.platformSlack'),
       i18n.t('common.github'),
       i18n.t('agentChat.sessionFilter.platformLinear'),
+      'GASTOWN',
       i18n.t('agentChat.sessionFilter.platformOther'),
       firstProject.displayName,
       secondProject.displayName,
@@ -256,7 +257,7 @@ describe('SessionFilterModal', () => {
       checkboxes.map(
         row => (row.props as ComponentProps<typeof Pressable>).accessibilityState?.checked
       )
-    ).toEqual([true, false, false, false, false, false, false, false, true, false]);
+    ).toEqual([true, false, false, false, false, false, false, false, false, true, false]);
   });
 
   it('exposes every option as a selected button on iOS, where React Native has no checkbox role', async () => {
@@ -274,6 +275,7 @@ describe('SessionFilterModal', () => {
       i18n.t('agentChat.sessionFilter.platformSlack'),
       i18n.t('common.github'),
       i18n.t('agentChat.sessionFilter.platformLinear'),
+      'GASTOWN',
       i18n.t('agentChat.sessionFilter.platformOther'),
       firstProject.displayName,
       secondProject.displayName,
@@ -283,6 +285,7 @@ describe('SessionFilterModal', () => {
       { selected: false },
       { selected: false },
       { selected: true },
+      { selected: false },
       { selected: false },
       { selected: false },
       { selected: false },
@@ -640,7 +643,7 @@ describe('SessionFilterModal', () => {
       selectedProjects: [firstProject.gitUrl],
     });
     const rows = renderer.root.findAllByProps({ accessibilityRole: rowRole() });
-    expect(rows).toHaveLength(10);
+    expect(rows).toHaveLength(11);
     for (const row of rows) {
       expect(String(row.props.className).split(' ')).toContain(ROW_TARGET_CLASS);
       expect(row.props.hitSlop).toBeUndefined();

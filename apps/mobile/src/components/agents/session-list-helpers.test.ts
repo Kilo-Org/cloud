@@ -1,6 +1,8 @@
 /* eslint-disable max-lines -- cohesive unit-test suite for session-list-helpers pure functions */
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { KNOWN_PLATFORMS } from '@kilocode/app-shared/platforms';
+
 import { i18n } from '@/i18n';
 import { CLOUD_AGENT_CONNECTION_ID } from '@/lib/active-sessions-live';
 import { type ActiveSession } from '@/lib/hooks/use-agent-sessions';
@@ -413,6 +415,17 @@ describe('knownPlatformBucket (inverse of expandPlatformFilter)', () => {
         expect(knownPlatformBucket(platform)).toBe(bucket);
       }
     }
+  });
+
+  it('assigns every known platform to a dedicated non-other bucket in display order', () => {
+    for (const platform of KNOWN_PLATFORMS) {
+      const bucket = knownPlatformBucket(platform);
+      expect(bucket).not.toBeNull();
+      expect(bucket).not.toBe('other');
+      expect(PLATFORM_FILTERS).toContain(bucket);
+    }
+    expect(knownPlatformBucket('gastown')).toBe('gastown');
+    expect(PLATFORM_FILTERS.indexOf('gastown')).toBeLessThan(PLATFORM_FILTERS.indexOf('other'));
   });
 });
 

@@ -1,5 +1,7 @@
+/* eslint-disable @typescript-eslint/no-require-imports -- Jest mocks must be registered before loading the router. */
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { TRPCError } from '@trpc/server';
+import type * as TrpcServer from '@trpc/server';
 import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import type * as AgentRouter from './cloud-environment-setup-agent-router';
@@ -13,7 +15,7 @@ const mockFailSetupRunByAgent = jest.fn<(...args: unknown[]) => Promise<unknown>
 const mockTransaction = jest.fn<(fn: (tx: unknown) => Promise<unknown>) => Promise<unknown>>();
 
 jest.mock('@kilocode/web-shared/lib/trpc/init', () => {
-  const { initTRPC } = require('@trpc/server') as typeof import('@trpc/server');
+  const { initTRPC } = require('@trpc/server') as typeof TrpcServer;
   const t = initTRPC.context().create();
   return {
     createTRPCRouter: t.router,

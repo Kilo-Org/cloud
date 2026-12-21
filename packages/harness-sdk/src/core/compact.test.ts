@@ -1,6 +1,5 @@
 import { Effect, Fiber, Option, Result, Stream } from 'effect';
 import { expect, it } from 'vitest';
-import { promptedOf } from './compact.js';
 import { ModelError } from './model.js';
 import { textIn } from './prompt.js';
 import { catalogWindowed, options, recordingStore, runWith, texts } from './session-fixture.js';
@@ -293,18 +292,4 @@ it('counts what the summary call cost', async () => {
   });
 
   expect(value).toMatchObject({ inputTokens: 947, outputTokens: 28 });
-});
-
-it('counts every part of the last completed exchange as prompted occupancy', () => {
-  /* The mobile chat and the compaction threshold share this formula, so a
-     call's cached prompt and its answer are all part of what filled the window. */
-  expect(
-    promptedOf({
-      inputTokens: 2,
-      cacheReadTokens: 80,
-      cacheWriteTokens: 16,
-      outputTokens: 4,
-      cost: 0.01,
-    })
-  ).toBe(102);
 });

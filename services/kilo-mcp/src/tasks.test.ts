@@ -1219,4 +1219,68 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
       ttlMs: null,
     });
   });
+
+  it('propagates upstream errors from getPendingInteractions on tasks/update instead of silently acknowledging dropped answers', async () => {
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      );
+      if (url.pathname === '/api/trpc/cloudAgentNext.getSession') {
+        return Response.json({
+          result: { data: realGetSessionPayload(CHILD_ID_2, MSG_ID_2, 'running') },
+        });
+      }
+      if (url.pathname === '/api/trpc/cloudAgentNext.getMessageResult') {
+        return Response.json({
+          result: { data: realMessageResultPayload(CHILD_ID_2, MSG_ID_2, 'running') },
+        });
+      }
+      if (url.pathname === '/api/trpc/cloudAgentNext.getPendingInteractions') {
+        return Response.json(
+          {
+            error: {
+              message: 'Upstream failure',
+              data: { code: 'INTERNAL_SERVER_ERROR', httpStatus: 500 },
+            },
+          },
+          { status: 500 }
+        );
+      }
+      return new Response('not found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const handler = createMcpHandler({
+      catalog: CATALOG,
+      webBaseUrl: 'https://app.kilo.ai',
+      fetchImpl,
+    });
+    const res = await handler(
+      new Request('https://mcp.kiloapps.io/mcp', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'MCP-Protocol-Version': MODERN_PROTOCOL_VERSION,
+          'Mcp-Method': 'tasks/update',
+          'Mcp-Name': CHILD_ID_2,
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tasks/update',
+          params: {
+            taskId: CHILD_ID_2,
+            inputResponses: { q_req_1: { action: 'accept', content: { q_0: 'Yes' } } },
+            _meta: {
+              [META_PROTOCOL_VERSION]: MODERN_PROTOCOL_VERSION,
+              [META_CLIENT_INFO]: { name: 'modern-tasks-client', version: '1.0.0' },
+              [META_CLIENT_CAPABILITIES]: { extensions: { [TASKS_EXTENSION_ID]: {} } },
+            },
+          },
+        }),
+      }),
+      CHILD_AUTH
+    );
+    const body = (await res.json()) as { error?: { code: number } };
+    expect(body.error?.code).toBe(-32000);
+  });
 });

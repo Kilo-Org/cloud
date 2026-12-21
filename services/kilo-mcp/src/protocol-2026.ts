@@ -294,29 +294,34 @@ function extractHostHeaderHostname(hostHeader: string): string | null {
  * Validate `Host` and `Origin` headers to prevent DNS rebinding attacks per
  * MCP Streamable HTTP Transport § Security & Endpoint.
  *
- * - On localhost servers (`localhost`, `127.0.0.1`, `[::1]`): any non-localhost
- *   `Host` or `Origin` header is rejected with HTTP 403 Forbidden.
- * - On remote HTTPS servers: `Host` (when explicitly supplied) must match the
- *   serving hostname, and any present `Origin` must be a well-formed `https:`
- *   origin or a localhost `http:` origin (supporting browser MCP clients and
- *   local dev tools like MCP Inspector while rejecting `null`, non-HTTP(S),
- *   and remote cleartext `http:` origins).
+ * `expectedHostname` (from deployment config, e.g. `'mcp.kiloapps.io'` in prod
+ * or `'localhost'` in dev) avoids trusting a `request.url` synthesized from the
+ * attacker's `Host` header. When omitted, any cleartext `http:` request is also
+ * treated as a localhost server so a rebound `http://attacker.example:8815/mcp`
+ * request with `Host: attacker.example` is rejected with HTTP 403.
  */
-export function validateOriginAndHost(request: Request): string | null {
+export function validateOriginAndHost(request: Request, expectedHostname?: string): string | null {
   const url = new URL(request.url);
-  const servingLocalhost = isLocalhostHostname(url.hostname);
+  const normalizedExpected = expectedHostname?.trim().toLowerCase();
+  const servingLocalhost =
+    normalizedExpected !== undefined
+      ? isLocalhostHostname(normalizedExpected)
+      : url.protocol === 'http:' || isLocalhostHostname(url.hostname);
 
-  const rawHost = request.headers.get('Host');
-  if (rawHost !== null) {
-    const hostHostname = extractHostHeaderHostname(rawHost);
-    if (hostHostname === null) {
-      return 'Invalid Host header.';
+  const effectiveHost =
+    request.headers.get('Host') !== null
+      ? extractHostHeaderHostname(request.headers.get('Host') ?? '')
+      : url.hostname.toLowerCase();
+  if (effectiveHost === null) {
+    return 'Invalid Host header.';
+  }
+  if (servingLocalhost) {
+    if (!isLocalhostHostname(effectiveHost)) {
+      return 'Forbidden Host header for localhost MCP server.';
     }
-    if (servingLocalhost) {
-      if (!isLocalhostHostname(hostHostname)) {
-        return 'Forbidden Host header for localhost MCP server.';
-      }
-    } else if (hostHostname !== url.hostname.toLowerCase()) {
+  } else {
+    const allowedHostname = normalizedExpected ?? url.hostname.toLowerCase();
+    if (effectiveHost !== allowedHostname) {
       return 'Host header does not match target MCP server.';
     }
   }

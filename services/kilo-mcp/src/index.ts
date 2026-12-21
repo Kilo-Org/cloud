@@ -609,6 +609,11 @@ function unknownTool(name: string, includeSendFeedback = false): UnknownToolFail
 type McpHandlerDeps = {
   catalog: Catalog;
   webBaseUrl: string;
+  /**
+   * Canonical deployment hostname (e.g. `'mcp.kiloapps.io'` or `'localhost'`)
+   * used for DNS-rebinding `Host`/`Origin` validation independent of `request.url`.
+   */
+  expectedHostname?: string;
   requireOrgPendingInteractionsConsent?: boolean;
   /**
    * Optional scope step-up resolver for narrow UTS callers (`kilo-mcp:catalog.read`).
@@ -1229,6 +1234,12 @@ async function runTool(
         trace,
       });
       if (claimed.kind === 'bad_code') {
+        // When attemptsRemaining reaches 0, verifyOtpAndClaim has already marked
+        // the pending request `invalidated`, so re-eliciting would guarantee a
+        // doomed next round. Return the terminal refusal instead.
+        if (claimed.attemptsRemaining <= 0) {
+          throw staleProtectedRequest('invalidated');
+        }
         return {
           kind: 'input_required',
           result: buildOtpElicitationResult({
@@ -2165,12 +2176,27 @@ export function resolveUtsStepUpScope(
   return null;
 }
 function originForbiddenResponse(message: string): Response {
-  return jsonResponse({ jsonrpc: '2.0', error: { code: INVALID_REQUEST, message } }, 403);
+  return jsonRpcError(null, INVALID_REQUEST, message, undefined, 403);
+}
+
+function expectedHostnameFromEnv(
+  env: Pick<Env, 'WEB_BASE_URL' | 'WORKER_ENV'>
+): string | undefined {
+  if (env.WORKER_ENV === 'production') return 'mcp.kiloapps.io';
+  try {
+    const host = new URL(env.WEB_BASE_URL).hostname.toLowerCase();
+    if (host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1') {
+      return 'localhost';
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
 }
 
 export function createMcpHandler(deps: McpHandlerDeps) {
   return async function handleMcp(request: Request, auth: ForwardedAuth): Promise<Response> {
-    const originHostError = validateOriginAndHost(request);
+    const originHostError = validateOriginAndHost(request, deps.expectedHostname);
     if (originHostError !== null) return originForbiddenResponse(originHostError);
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
@@ -2439,9 +2465,11 @@ export const apiHandler = {
     // still answers every non-guarded call; the protected tools then fail closed
     // rather than running a guarded call unapproved.
     const protectedRequests = env.KILO_MCP_OAUTH_STORE ? getKiloMcpOAuthStoreStub(env) : undefined;
+    const expectedHostname = expectedHostnameFromEnv(env);
     const handler = createMcpHandler({
       catalog,
       webBaseUrl: env.WEB_BASE_URL,
+      ...(expectedHostname !== undefined ? { expectedHostname } : {}),
       requireOrgPendingInteractionsConsent: usesOrgPendingInteractions(env),
       semanticCandidates: createSemanticCandidates(env),
       // The per-account allowance for the paid semantic stage. Resolved only
@@ -2615,7 +2643,13 @@ async function serve(request: Request, env: Env, ctx: ExecutionContext): Promise
   // the generated Env once at the worker boundary.
   const utsEnv = env as unknown as McpUtsEnv;
   const authorizationRoute = mcpAuthorizationRoute(request, utsEnv);
-  if (authorizationRoute !== null) return withCorsHeaders(authorizationRoute);
+  if (authorizationRoute !== null) {
+    // PRM routes set their own GET/HEAD/OPTIONS CORS headers; do not overwrite
+    // them with the POST-only MCP endpoint CORS headers.
+    return authorizationRoute.headers.has('access-control-allow-origin')
+      ? authorizationRoute
+      : withCorsHeaders(authorizationRoute);
+  }
   if (request.method !== 'OPTIONS' && new URL(request.url).pathname === '/mcp') {
     const auth = await readUtsRequest(request, utsEnv, ctx);
     if (auth instanceof Response) return withCorsHeaders(auth);
@@ -2631,9 +2665,11 @@ async function serve(request: Request, env: Env, ctx: ExecutionContext): Promise
       // is already the consent's scope. Search still runs its full semantic and
       // telemetry path, and the restricted catalog drops out-of-scope matches.
       const orgPendingEnabled = usesOrgPendingInteractions(env);
+      const expectedHostname = expectedHostnameFromEnv(env);
       const handler = createMcpHandler({
         catalog,
         webBaseUrl: env.WEB_BASE_URL,
+        ...(expectedHostname !== undefined ? { expectedHostname } : {}),
         resolveStepUpScope: (path, input, callerAuth) =>
           resolveUtsStepUpScope(path, input, callerAuth, orgPendingEnabled),
         semanticCandidates: createSemanticCandidates(env),

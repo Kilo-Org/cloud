@@ -300,6 +300,26 @@ describe('routing and transport', () => {
       AUTH
     );
     expect(evilHost.status).toBe(403);
+    expect(await evilHost.json()).toMatchObject({
+      jsonrpc: '2.0',
+      id: null,
+      error: { code: -32600 },
+    });
+
+    // DNS rebinding where the HTTP runtime synthesizes request.url from the attacker's Host header
+    const reboundHttpUrl = await handler(
+      new Request('http://attacker.example:8815/mcp', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Host: 'attacker.example:8815',
+          Origin: 'http://attacker.example',
+        },
+        body: validBody,
+      }),
+      AUTH
+    );
+    expect(reboundHttpUrl.status).toBe(403);
 
     const evilOriginLocalhost = await handler(
       new Request('http://localhost:8815/mcp', {

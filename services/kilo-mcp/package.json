@@ -22,6 +22,7 @@
     "@kilocode/verify": "workspace:*",
     "@kilocode/worker-uts-auth": "workspace:*",
     "drizzle-orm": "catalog:",
+    "yaml": "catalog:",
     "zod": "catalog:"
   },
   "devDependencies": {

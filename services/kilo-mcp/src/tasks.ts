@@ -324,9 +324,18 @@ function isNotFoundError(error: unknown): boolean {
   );
 }
 
+const STABLE_UNKNOWN_TIMESTAMP = '1970-01-01T00:00:00.000Z';
+
 function epochMsToIso(value: number | null | undefined): string | undefined {
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return undefined;
   return new Date(value).toISOString();
+}
+
+/** Extract deterministic creation timestamp from a `msg_<12-hex-ms>...` ID when present. */
+function timestampFromMessageId(messageId: string | undefined): string | undefined {
+  if (!messageId || !MESSAGE_ID_REGEX.test(messageId)) return undefined;
+  const ms = Number.parseInt(messageId.slice(4, 16), 16);
+  return epochMsToIso(ms);
 }
 
 function messageResultToTask(
@@ -338,8 +347,10 @@ function messageResultToTask(
   const failureSummary = msg.failure ? `${msg.failure.stage}: ${msg.failure.code}` : undefined;
   const statusMessage =
     failureSummary ?? (typeof title === 'string' && title.length > 0 ? title : undefined);
-  const fallbackNow = new Date().toISOString();
-  const createdAt = epochMsToIso(msg.createdAt ?? msg.queuedAt ?? msg.acceptedAt) ?? fallbackNow;
+  const createdAt =
+    epochMsToIso(msg.createdAt ?? msg.queuedAt ?? msg.acceptedAt) ??
+    timestampFromMessageId(msg.messageId) ??
+    STABLE_UNKNOWN_TIMESTAMP;
   const lastUpdatedAt = epochMsToIso(msg.terminalAt ?? msg.acceptedAt ?? msg.queuedAt) ?? createdAt;
   return {
     taskId,
@@ -363,8 +374,10 @@ function sessionFallbackToTask(
     historyOutcome?.statusMessage ??
     (typeof exec?.error === 'string' && exec.error.length > 0 ? exec.error : undefined) ??
     (typeof session.title === 'string' && session.title.length > 0 ? session.title : undefined);
-  const fallbackNow = new Date().toISOString();
-  const createdAt = epochMsToIso(exec?.startedAt) ?? fallbackNow;
+  const createdAt =
+    epochMsToIso(exec?.startedAt) ??
+    timestampFromMessageId(session.initialMessageId) ??
+    STABLE_UNKNOWN_TIMESTAMP;
   const lastUpdatedAt = epochMsToIso(exec?.lastHeartbeat) ?? createdAt;
   return {
     taskId: session.sessionId,
@@ -598,15 +611,19 @@ function parsePendingInteractions(raw: unknown): ParsedPendingInteraction[] {
 
 async function fetchPendingQuestionInteractions(
   options: TaskExecOptions,
-  taskId: string
+  taskId: string,
+  allowNotFoundAsEmpty: boolean
 ): Promise<ParsedPendingInteraction[]> {
   try {
     const raw = await fetchChildProcedure(options, 'getPendingInteractions', {
       cloudAgentSessionId: taskId,
     });
     return parsePendingInteractions(raw);
-  } catch {
-    return [];
+  } catch (error) {
+    if (allowNotFoundAsEmpty && isNotFoundError(error)) {
+      return [];
+    }
+    throw error;
   }
 }
 
@@ -747,7 +764,7 @@ export async function getMcpTaskModern(
   }
 
   // Non-terminal: check whether the child session is waiting on pending questions.
-  const pending = await fetchPendingQuestionInteractions(options, taskId);
+  const pending = await fetchPendingQuestionInteractions(options, taskId, true);
   if (pending.length > 0) {
     return {
       ...base,
@@ -776,7 +793,9 @@ export async function updateMcpTaskModern(
 ): Promise<Record<string, never>> {
   // Confirm task exists (throws -32602 if unknown).
   await resolveTaskSnapshot(options, taskId);
-  const pending = await fetchPendingQuestionInteractions(options, taskId);
+  // Never swallow upstream failures here: silently returning `{}` would drop the
+  // caller's answers and leave the child stuck in `input_required`.
+  const pending = await fetchPendingQuestionInteractions(options, taskId, false);
   const pendingById = new Map(pending.map(item => [item.id, item]));
 
   for (const [key, response] of Object.entries(inputResponses)) {

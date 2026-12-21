@@ -529,6 +529,15 @@ describe('authorization server switch', () => {
     const postRes = mcpAuthorizationRoute(new Request(prmUrl, { method: 'POST' }), env);
     expect(postRes?.status).toBe(405);
     expect(postRes?.headers.get('allow')).toBe('GET, HEAD, OPTIONS');
+
+    // End-to-end through worker.fetch (serve) to verify MCP POST-only CORS does not overwrite PRM CORS.
+    const livePreflight = await worker.fetch(
+      new Request(prmUrl, { method: 'OPTIONS' }),
+      env as unknown as Env,
+      { waitUntil: () => {}, passThroughOnException: () => {} } as unknown as ExecutionContext
+    );
+    expect(livePreflight.status).toBe(204);
+    expect(livePreflight.headers.get('access-control-allow-methods')).toBe('GET, HEAD, OPTIONS');
   });
 
   describe('worker dispatch', () => {

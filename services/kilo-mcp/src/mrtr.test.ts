@@ -356,5 +356,38 @@ describe('SEP-2322 MRTR + Form Elicitation for OTP-protected calls', () => {
     expect(declined.result.resultType).toBe('complete');
     expect(declined.result.isError).toBe(true);
     expect(declined.result.content[0]?.text).toContain('cancelled');
+
+    // Final wrong OTP (attemptsRemaining === 0) returns terminal error instead of doomed input_required
+    const exhaustedStore: ProtectedRequestsApi = {
+      ...store,
+      async verifyOtpAndClaim() {
+        return { status: 'bad_code', attemptsRemaining: 0 };
+      },
+    };
+    const exhaustedHandler = createMcpHandler({
+      catalog: CATALOG,
+      webBaseUrl: 'https://app.kilo.ai',
+      protectedRequests: exhaustedStore,
+      fetchImpl: async () => Response.json({ result: { data: { isAdmin: true } } }),
+    });
+    const ex1 = (await (await exhaustedHandler(modernCallProtected({}), ADMIN_AUTH)).json()) as {
+      result: { requestState: string };
+    };
+    const ex2 = (await (
+      await exhaustedHandler(
+        modernCallProtected({
+          requestState: ex1.result.requestState,
+          inputResponses: {
+            [OTP_ELICITATION_KEY]: { action: 'accept', content: { otp: '000000' } },
+          },
+        }),
+        ADMIN_AUTH
+      )
+    ).json()) as {
+      result: { resultType: string; isError?: boolean; content: Array<{ text: string }> };
+    };
+    expect(ex2.result.resultType).toBe('complete');
+    expect(ex2.result.isError).toBe(true);
+    expect(ex2.result.content[0]?.text).toContain('cancelled after too many incorrect codes');
   });
 });

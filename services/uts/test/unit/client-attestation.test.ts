@@ -553,8 +553,17 @@ describe('clientAttestationRefusal', () => {
       scopes: (scope: string) => UTS_SCOPE_REGISTRY[scope as keyof typeof UTS_SCOPE_REGISTRY],
       userCodeSecret: Buffer.alloc(32, 7).toString('base64url'),
       signIn: async <T>(
-        fn: (s: { createDeviceCode: () => Promise<{ outcome: string }> }) => Promise<T>
-      ) => fn({ createDeviceCode: async () => ({ outcome: 'created' }) }),
+        fn: (s: {
+          createDeviceCode: () => Promise<{ outcome: string; expiresAt: Date; interval: number }>;
+        }) => Promise<T>
+      ) =>
+        fn({
+          createDeviceCode: async () => ({
+            outcome: 'created',
+            expiresAt: new Date(Date.now() + 600_000),
+            interval: 5,
+          }),
+        }),
       clientAttesters: () => attesters,
       grants,
       dpopNonce,

@@ -1,3 +1,4 @@
+import { PREPARATION_STEP_KEYS } from '@kilocode/cloud-agent-sdk/preparation-steps';
 import type { CustomerBillingFailure } from '@kilocode/session-ingest-contracts';
 import { withTimeout } from '@kilocode/worker-utils';
 import { trackFactoryProviderCall } from './factory-allocation-evidence.js';
@@ -120,7 +121,9 @@ export type SnapshotStartSelection =
       buildId: string | null;
     };
 
-type SnapshotRetryStep = 'restore' | 'environment_snapshot';
+const ENVIRONMENT_SNAPSHOT_STEP = PREPARATION_STEP_KEYS.environmentSnapshot;
+
+type SnapshotRetryStep = 'restore' | typeof ENVIRONMENT_SNAPSHOT_STEP;
 
 export function remainingMs(deadline: number): number {
   return Math.max(1, deadline - Date.now());
@@ -395,7 +398,7 @@ export async function launchWithSnapshotRetry(
       }
       throw snapshotStartFailure(input.selection, reason, recordFailure(failure));
     }
-    const retryStep = source === 'workspace' ? 'restore' : 'environment_snapshot';
+    const retryStep = source === 'workspace' ? 'restore' : ENVIRONMENT_SNAPSHOT_STEP;
     const retry = await stopForSnapshotRetry(deps, input.createdRef, input.allocationId, retryStep);
     if (retry.result === 'owned') {
       recordFailure({
@@ -900,7 +903,7 @@ export async function environmentSnapshotLaunch(
       environmentId: decision.block.environmentId,
     });
     await notifyPreparingRoutes(owners.routes.context(state), {
-      step: 'environment_snapshot',
+      step: ENVIRONMENT_SNAPSHOT_STEP,
       detail: decision.block.detail,
     });
     throw new EnvironmentSnapshotRequiredError(decision.block);
@@ -916,7 +919,7 @@ export async function environmentSnapshotLaunch(
   });
   if (decision.snapshot !== undefined) {
     await notifyPreparingRoutes(owners.routes.context(state), {
-      step: 'environment_snapshot',
+      step: ENVIRONMENT_SNAPSHOT_STEP,
       detail: 'Using environment snapshot',
       ...(lookup.kind === 'resolved' && lookup.resolution.snapshot !== null
         ? { snapshotCapturedAt: lookup.resolution.snapshot.capturedAt }
@@ -1002,7 +1005,7 @@ async function startSnapshotRetry(
   owners: SnapshotStartOwners,
   allocationId: string,
   createDeadlineAt: number,
-  step: 'restore' | 'environment_snapshot'
+  step: 'restore' | typeof ENVIRONMENT_SNAPSHOT_STEP
 ): Promise<boolean> {
   return platform.enqueue(async () => {
     await platform.dispatch({
@@ -1110,7 +1113,7 @@ export async function failEnvironmentSnapshotRequired(
   block: EnvironmentSnapshotBlock
 ): Promise<void> {
   await failSnapshotCreation(platform, owners, allocationId, {
-    step: 'environment_snapshot',
+    step: ENVIRONMENT_SNAPSHOT_STEP,
     detail: block.detail,
     subtype: 'environment_snapshot_required',
     logFields: {
@@ -1165,7 +1168,7 @@ export async function failSnapshotStart(
     buildId: null,
   };
   await failSnapshotCreation(platform, owners, allocationId, {
-    step: 'environment_snapshot',
+    step: ENVIRONMENT_SNAPSHOT_STEP,
     detail: block.detail,
     subtype: 'environment_snapshot_required',
     logFields: {
@@ -1197,7 +1200,7 @@ export async function failConnectedSnapshotMiss(
   if (failure.source === 'workspace' && state.allocationId !== null) {
     recordWorkspaceSnapshotRecovery(db, state.allocationId, reason, { value: undefined });
   }
-  const step = failure.source === 'workspace' ? 'restore' : 'environment_snapshot';
+  const step = failure.source === 'workspace' ? 'restore' : ENVIRONMENT_SNAPSHOT_STEP;
   const detail = failure.environmentBlock?.detail ?? failure.detail;
   await notifyPreparingRoutes(ctx, { step, detail });
   for (const route of await listRoutes(db)) {
@@ -1223,7 +1226,7 @@ async function notifySnapshotStartStep(
   platform: Platform,
   owners: SnapshotStartOwners,
   allocationId: string,
-  step: 'restore' | 'environment_snapshot' | 'sandbox_create',
+  step: 'restore' | typeof ENVIRONMENT_SNAPSHOT_STEP | 'sandbox_create',
   detail: string
 ): Promise<void> {
   await platform.enqueue(async () => {
@@ -1260,7 +1263,7 @@ function recordWorkspaceSnapshotRecovery(
 }
 
 type SnapshotCreationFailure = {
-  step: 'restore' | 'environment_snapshot' | 'sandbox_create';
+  step: 'restore' | typeof ENVIRONMENT_SNAPSHOT_STEP | 'sandbox_create';
   detail: string;
   subtype: ControlPlaneWorkspaceFailureSubtype;
   workspaceRecovery?: { db: SnapshotStartDatabase; reason: string };

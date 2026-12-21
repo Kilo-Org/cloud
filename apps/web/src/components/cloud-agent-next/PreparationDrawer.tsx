@@ -10,6 +10,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet';
+import { PREPARATION_STEP_KEYS } from '@kilocode/cloud-agent-sdk';
 import type {
   PreparationAttempt,
   PreparationStepSnapshot,
@@ -84,7 +85,9 @@ function PreparationTimeline({ attempt }: { attempt: PreparationAttempt }) {
   const phaseSteps = attempt.steps.filter(step => step.kind === 'phase');
   const commands = attempt.steps.filter(step => step.kind === 'setup_command');
   const phaseIds = new Set(phaseSteps.map(step => step.id));
-  const hasLegacySetupPhase = phaseSteps.some(step => step.key === 'setup_commands');
+  const hasLegacySetupPhase = phaseSteps.some(
+    step => step.key === PREPARATION_STEP_KEYS.setupCommands
+  );
   const standaloneCommands = commands.filter(command =>
     command.parentStepId === undefined ? !hasLegacySetupPhase : !phaseIds.has(command.parentStepId)
   );

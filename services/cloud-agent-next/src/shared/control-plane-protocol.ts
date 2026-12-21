@@ -1,3 +1,4 @@
+import { PREPARATION_STEP_KEYS } from '@kilocode/cloud-agent-sdk/preparation-steps';
 import { environmentSetupCommandCountSchema, setupCommandsSchema } from './setup-script.js';
 import {
   RuntimeSkillsSchema,
@@ -82,17 +83,17 @@ export type ControlPlaneGitPlatform = (typeof CONTROL_PLANE_GIT_PLATFORMS)[numbe
  */
 export const CONTROL_PLANE_PREPARATION_STEPS = [
   'sandbox_create',
-  'environment_snapshot',
+  PREPARATION_STEP_KEYS.environmentSnapshot,
   'sandbox_start',
-  'snapshot_fallback',
+  PREPARATION_STEP_KEYS.snapshotFallback,
   'clone',
   'restore',
   'checkout',
   'setup',
   'snapshot',
   'kilo_runtime',
-  'kilo_session',
-  'workspace_reset',
+  PREPARATION_STEP_KEYS.kiloSession,
+  PREPARATION_STEP_KEYS.workspaceReset,
 ] as const;
 export type ControlPlanePreparationStep = (typeof CONTROL_PLANE_PREPARATION_STEPS)[number];
 

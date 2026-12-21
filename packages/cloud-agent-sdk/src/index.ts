@@ -187,6 +187,18 @@ export {
   isNoOpCompletedPreparationAttempt,
   isPreparationCancellation,
 } from './preparation-attempts';
+export {
+  NON_FATAL_COMMAND_PHASE_KINDS,
+  PREPARATION_STEP_KEYS,
+  PREPARING_STEPS,
+  isNonFatalCommandPhaseKey,
+  nonFatalCommandPhaseKind,
+} from './preparation-steps';
+export type {
+  NonFatalCommandPhaseKind,
+  PreparationStepKey,
+  PreparingStep,
+} from './preparation-steps';
 
 export type {
   KiloSdkMessageHistory,

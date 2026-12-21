@@ -1,4 +1,8 @@
+import type { PreparingStep } from '@kilocode/cloud-agent-sdk/preparation-steps';
 import type { SlashCommandCatalogStatus, SlashCommandInfo } from './slash-commands.js';
+
+export { PREPARING_STEPS } from '@kilocode/cloud-agent-sdk/preparation-steps';
+export type { PreparingStep };
 
 /**
  * Event types that flow through the streaming system.
@@ -133,33 +137,8 @@ export type WrapperEventTruncatedData = {
   reason: string;
 };
 
-/**
- * Preparation step identifiers for async preparation progress events.
- */
-export const PREPARING_STEPS = [
-  'disk_check',
-  'workspace_setup',
-  'cloning',
-  'branch',
-  'devcontainer_setup',
-  'setup_commands',
-  'session_setup_commands',
-  'start_commands',
-  'workspace_restore',
-  'workspace_backup',
-  'sandbox_provision',
-  'environment_snapshot',
-  'sandbox_boot',
-  'snapshot_fallback',
-  'kilo_server',
-  'kilo_session',
-  'workspace_reset',
-  'restore_incomplete',
-  'ready',
-  'failed',
-] as const;
-
-export type PreparingStep = (typeof PREPARING_STEPS)[number];
+// Preparation step identifiers live in @kilocode/cloud-agent-sdk so the service
+// and client contracts share one canonical list; re-exported for compatibility.
 
 export type PreparationAttemptStatus = 'running' | 'completed' | 'failed';
 export type PreparationStepKind = 'phase' | 'setup_command';

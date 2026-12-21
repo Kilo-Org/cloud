@@ -3,6 +3,7 @@ import type { ErrorEvent } from '@sentry/nextjs';
 import {
   captureBrowserException,
   isBenignBrowserNoise,
+  redactEmailsDeep,
   scrubBrowserSentryBreadcrumb,
   scrubBrowserSentryEvent,
 } from './sentry-browser';
@@ -70,24 +71,28 @@ describe('scrubBrowserSentryEvent', () => {
     expect(serialized).toContain('[Filtered]');
   });
 
-  it('redacts emails in shared references and cyclic extra objects', () => {
+  it('redacts every path through shared references and cycles', () => {
     const shared = { owner: 'shared@example.com' };
     const cyclic: Record<string, unknown> = { owner: 'cycle@example.com' };
     cyclic.self = cyclic;
-    const result = scrubBrowserSentryEvent(
-      baseEvent({ extra: { first: shared, second: shared, cyclic } })
-    );
-    expect(result).not.toBeNull();
-    const extra = result?.extra as
-      | {
-          first?: { owner?: string };
-          second?: { owner?: string };
-          cyclic?: { owner?: string; self?: unknown };
-        }
-      | undefined;
-    expect(extra?.first?.owner).toBe('[Filtered]');
-    expect(extra?.second?.owner).toBe('[Filtered]');
-    expect(extra?.cyclic?.owner).toBe('[Filtered]');
+    const redacted = redactEmailsDeep({
+      first: shared,
+      second: shared,
+      list: [shared],
+      cyclic,
+    }) as {
+      first: { owner: string };
+      second: { owner: string };
+      list: Array<{ owner: string }>;
+      cyclic: { owner: string; self: { owner: string } };
+    };
+    expect(redacted.first.owner).toBe('[Filtered]');
+    expect(redacted.second.owner).toBe('[Filtered]');
+    expect(redacted.list[0]?.owner).toBe('[Filtered]');
+    expect(redacted.cyclic.owner).toBe('[Filtered]');
+    expect(redacted.cyclic.self.owner).toBe('[Filtered]');
+    expect(redacted.second).not.toBe(shared);
+    expect(redacted.cyclic.self).not.toBe(cyclic);
   });
 
   it('redacts emails in object keys without dropping colliding entries', () => {

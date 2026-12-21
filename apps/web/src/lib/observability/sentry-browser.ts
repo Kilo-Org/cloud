@@ -59,7 +59,7 @@ export function scrubBrowserSentryBreadcrumb(breadcrumb: Breadcrumb): Breadcrumb
   return scrubSentryBreadcrumb(stripBreadcrumbUrls(breadcrumb));
 }
 
-function redactEmailsDeep(value: unknown, seen = new WeakMap<object, unknown>()): unknown {
+export function redactEmailsDeep(value: unknown, seen = new WeakMap<object, unknown>()): unknown {
   if (typeof value === 'string') return value.replace(EMAIL_PATTERN, '[Filtered]');
   if (value === null || typeof value !== 'object') return value;
   const existing = seen.get(value);

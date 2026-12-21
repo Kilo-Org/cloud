@@ -2187,7 +2187,7 @@ describe('revocation endpoint', () => {
 
     // RFC 8414 metadata advertises private_key_jwt and attest_jwt_client_auth for revocation.
     const attesterDeps = oauthDeps(grants.access, {
-      clientAttesters: () => ({ status: 'ready', keyOf: () => undefined }),
+      clientAttesters: () => ({ status: 'ready', keyOf: () => null }),
     });
     const meta = authorizationServerMetadata(
       config,

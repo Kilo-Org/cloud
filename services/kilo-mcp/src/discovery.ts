@@ -48,6 +48,12 @@ export type ServerCardDocument = {
     type: 'streamable-http';
     url: string;
     supportedProtocolVersions: string[];
+    headers?: Array<{
+      name: string;
+      description: string;
+      isRequired: boolean;
+      isSecret: boolean;
+    }>;
   }>;
 };
 
@@ -97,6 +103,14 @@ export function buildServerCard(
         type: 'streamable-http',
         url: `${origin}/mcp`,
         supportedProtocolVersions: [...supportedProtocolVersions],
+        headers: [
+          {
+            name: 'x-kilocode-organizationid',
+            description: 'Optional Kilo organization UUID to scope requests to an organization.',
+            isRequired: false,
+            isSecret: false,
+          },
+        ],
       },
     ],
   };

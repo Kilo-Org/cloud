@@ -11,6 +11,7 @@ import {
   MODERN_PROTOCOL_VERSION,
 } from './protocol-2026';
 import {
+  KILO_MCP_SKILL_DIR_URI,
   KILO_MCP_SKILL_URI,
   PUBLIC_SKILL_TTL_MS,
   SKILLS_EXTENSION_ID,
@@ -70,7 +71,12 @@ describe('Skills over MCP (io.modelcontextprotocol/skills, SEP-2640)', () => {
       result: { capabilities: { resources?: unknown; extensions?: Record<string, unknown> } };
     };
     expect(discover.result.capabilities.resources).toEqual({});
-    expect(discover.result.capabilities.extensions?.[SKILLS_EXTENSION_ID]).toEqual({});
+    expect(discover.result.capabilities.extensions?.[SKILLS_EXTENSION_ID]).toEqual({
+      directoryRead: true,
+    });
+    expect((discover.result as unknown as { instructions?: string }).instructions).toContain(
+      KILO_MCP_SKILL_URI
+    );
 
     const legacyInit = await handler(
       new Request('https://kilo-mcp.test/mcp', {
@@ -86,10 +92,16 @@ describe('Skills over MCP (io.modelcontextprotocol/skills, SEP-2640)', () => {
       AUTH
     );
     const initBody = (await legacyInit.json()) as {
-      result: { capabilities: { resources?: unknown; extensions?: Record<string, unknown> } };
+      result: {
+        instructions?: string;
+        capabilities: { resources?: unknown; extensions?: Record<string, unknown> };
+      };
     };
     expect(initBody.result.capabilities.resources).toEqual({});
-    expect(initBody.result.capabilities.extensions?.[SKILLS_EXTENSION_ID]).toEqual({});
+    expect(initBody.result.capabilities.extensions?.[SKILLS_EXTENSION_ID]).toEqual({
+      directoryRead: true,
+    });
+    expect(initBody.result.instructions).toContain(KILO_MCP_SKILL_URI);
   });
 
   it('serves skills/list, skills/get, resources/list, resources/templates/list, and resources/read matching disk SKILL.md', async () => {
@@ -155,10 +167,48 @@ describe('Skills over MCP (io.modelcontextprotocol/skills, SEP-2640)', () => {
     const templatesRes = await handler(modernRpc('resources/templates/list'), AUTH);
     expect(templatesRes.status).toBe(200);
     const templatesBody = (await templatesRes.json()) as {
-      result: { resourceTemplates: unknown[]; ttlMs: number; cacheScope: string };
+      result: {
+        resourceTemplates: Array<{ uriTemplate: string }>;
+        ttlMs: number;
+        cacheScope: string;
+      };
     };
-    expect(templatesBody.result.resourceTemplates).toEqual([]);
-    expect(templatesBody.result.ttlMs).toBe(PUBLIC_SKILL_TTL_MS);
+    expect(templatesBody.result.resourceTemplates.map(t => t.uriTemplate)).toEqual([
+      'kilo://catalog/{area}',
+      'kilo://catalog/endpoint/{path}',
+    ]);
+    expect(templatesBody.result.cacheScope).toBe('private');
+
+    // SEP-2640 resources/directory/read for skill://kilo-mcp
+    const dirRes = await handler(
+      modernRpc('resources/directory/read', { uri: KILO_MCP_SKILL_DIR_URI }),
+      AUTH
+    );
+    expect(dirRes.status).toBe(200);
+    const dirBody = (await dirRes.json()) as {
+      result: {
+        resultType: string;
+        ttlMs: number;
+        cacheScope: string;
+        resources: Array<{ uri: string; mimeType: string; size: number }>;
+      };
+    };
+    expect(dirBody.result.resultType).toBe('complete');
+    expect(dirBody.result.ttlMs).toBe(PUBLIC_SKILL_TTL_MS);
+    expect(dirBody.result.cacheScope).toBe('public');
+    expect(dirBody.result.resources).toHaveLength(1);
+    expect(dirBody.result.resources[0]?.uri).toBe(KILO_MCP_SKILL_URI);
+
+    // Non-directory URI on resources/directory/read returns -32602
+    const fileAsDir = await handler(
+      modernRpc('resources/directory/read', { uri: KILO_MCP_SKILL_URI }),
+      AUTH
+    );
+    expect(((await fileAsDir.json()) as { error: { code: number } }).error.code).toBe(-32602);
+
+    // Unknown cursor on skills/list returns -32602
+    const badCursor = await handler(modernRpc('skills/list', { cursor: 'bogus' }), AUTH);
+    expect(((await badCursor.json()) as { error: { code: number } }).error.code).toBe(-32602);
 
     const readRes = await handler(
       modernRpc('resources/read', { uri: KILO_MCP_SKILL_URI }, { 'Mcp-Name': KILO_MCP_SKILL_URI }),
@@ -182,7 +232,7 @@ describe('Skills over MCP (io.modelcontextprotocol/skills, SEP-2640)', () => {
       },
     ]);
 
-    // SEP-2164: unknown resource returns -32602 (Invalid Params)
+    // SEP-2164: unknown resource returns -32602 (Invalid Params) with data.uri on 2026-07-28
     const missingResource = await handler(
       modernRpc(
         'resources/read',
@@ -191,7 +241,73 @@ describe('Skills over MCP (io.modelcontextprotocol/skills, SEP-2640)', () => {
       ),
       AUTH
     );
-    expect(((await missingResource.json()) as { error: { code: number } }).error.code).toBe(-32602);
+    const missingBody = (await missingResource.json()) as {
+      error: { code: number; data?: { uri?: string } };
+    };
+    expect(missingBody.error.code).toBe(-32602);
+    expect(missingBody.error.data?.uri).toBe('skill://does-not-exist/SKILL.md');
+
+    // Legacy 2025-11-25 returns -32002 for unknown resource
+    const legacyMissing = await handler(
+      new Request('https://kilo-mcp.test/mcp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'MCP-Protocol-Version': '2025-11-25' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 9,
+          method: 'resources/read',
+          params: { uri: 'skill://does-not-exist/SKILL.md' },
+        }),
+      }),
+      AUTH
+    );
+    const legacyMissingBody = (await legacyMissing.json()) as {
+      error: { code: number; data?: { uri?: string } };
+    };
+    expect(legacyMissingBody.error.code).toBe(-32002);
+    expect(legacyMissingBody.error.data?.uri).toBe('skill://does-not-exist/SKILL.md');
+  });
+
+  it('parses nested YAML mappings, sequences, flow collections, typed scalars, and block scalars verbatim', () => {
+    const parsed = parseSkillFrontmatter(
+      [
+        '---',
+        'name: complex-skill',
+        'description: >-',
+        '  Multi-line folded',
+        '  skill description',
+        'license: Apache-2.0',
+        'metadata:',
+        '  author: kilo',
+        '  revision: 3',
+        '  verified: true',
+        'allowed-tools:',
+        '- search',
+        '- call',
+        'notes: first plain line',
+        '  continued on next line',
+        'tags: [cloud, mcp]',
+        'steps:',
+        '  - name: discover',
+        '    required: true',
+        'literal: |+',
+        '  line 1',
+        '',
+        '---',
+        '# Body',
+      ].join('\n')
+    );
+    expect(parsed).toEqual({
+      name: 'complex-skill',
+      description: 'Multi-line folded skill description',
+      license: 'Apache-2.0',
+      metadata: { author: 'kilo', revision: 3, verified: true },
+      'allowed-tools': ['search', 'call'],
+      notes: 'first plain line continued on next line',
+      tags: ['cloud', 'mcp'],
+      steps: [{ name: 'discover', required: true }],
+      literal: 'line 1\n',
+    });
   });
 
   it('rejects malformed frontmatter in parseSkillFrontmatter', () => {

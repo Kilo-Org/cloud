@@ -1,17 +1,19 @@
 /**
- * SEP-414 W3C Trace Context propagation in MCP `params._meta` (`traceparent`, `tracestate`)
- * and lightweight OpenTelemetry GenAI/MCP structured log fields.
+ * SEP-414 W3C Trace Context & Baggage propagation in MCP `params._meta`
+ * (`traceparent`, `tracestate`, `baggage`) with HTTP header fallback, plus
+ * lightweight OpenTelemetry GenAI/MCP structured log fields.
  *
- * Workers auto-tracing stays disabled in wrangler.jsonc (STS policy forbids outbound-URL traces);
- * this helper extracts only caller-supplied W3C trace context and logs closed-vocabulary MCP
- * metadata (method, published tool name, protocol version, traceId) — never tokens, raw arguments,
- * query text, or URLs.
+ * Workers auto-tracing stays disabled in wrangler.jsonc (STS policy forbids
+ * outbound-URL traces); this helper extracts only caller-supplied W3C trace
+ * context and logs closed-vocabulary MCP metadata (method, published tool name,
+ * protocol version, traceId) — never tokens, raw arguments, query text, or URLs.
  */
 
 export type TraceContext = {
   traceparent: string;
   traceId: string;
   tracestate?: string;
+  baggage?: string;
 };
 
 /**
@@ -23,14 +25,34 @@ const ALL_ZERO_TRACE_ID = '00000000000000000000000000000000';
 const ALL_ZERO_PARENT_ID = '0000000000000000';
 /** Printable ASCII (0x20-0x7E) bounded to 512 bytes; rejects control characters and CR/LF. */
 const TRACESTATE_PATTERN = /^[\x20-\x7e]{1,512}$/;
+/** W3C Baggage max 8192 bytes of printable ASCII (0x20-0x7E); rejects control chars and CR/LF. */
+const BAGGAGE_PATTERN = /^[\x20-\x7e]{1,8192}$/;
 
-/** Parse and validate W3C `traceparent` (and optional `tracestate`) from JSON-RPC `params._meta`. */
-export function extractTraceContext(params: unknown): TraceContext | undefined {
-  if (typeof params !== 'object' || params === null || Array.isArray(params)) return undefined;
-  const meta = (params as Record<string, unknown>)['_meta'];
-  if (typeof meta !== 'object' || meta === null || Array.isArray(meta)) return undefined;
-  const rawTraceparent = (meta as Record<string, unknown>)['traceparent'];
+function validOptionalHeader(raw: unknown, pattern: RegExp): string | undefined {
+  return typeof raw === 'string' && pattern.test(raw) ? raw : undefined;
+}
+
+/**
+ * Parse and validate W3C `traceparent` (plus optional `tracestate` and `baggage`)
+ * from JSON-RPC `params._meta`, falling back to standard HTTP request headers
+ * when `_meta.traceparent` is absent.
+ */
+export function extractTraceContext(params: unknown, request?: Request): TraceContext | undefined {
+  const meta =
+    typeof params === 'object' &&
+    params !== null &&
+    !Array.isArray(params) &&
+    typeof (params as Record<string, unknown>)['_meta'] === 'object' &&
+    (params as Record<string, unknown>)['_meta'] !== null &&
+    !Array.isArray((params as Record<string, unknown>)['_meta'])
+      ? ((params as Record<string, unknown>)['_meta'] as Record<string, unknown>)
+      : undefined;
+
+  const metaTraceparent = meta ? meta['traceparent'] : undefined;
+  const fromMeta = typeof metaTraceparent === 'string';
+  const rawTraceparent = fromMeta ? metaTraceparent : request?.headers.get('traceparent')?.trim();
   if (typeof rawTraceparent !== 'string') return undefined;
+
   const match = TRACEPARENT_PATTERN.exec(rawTraceparent);
   if (!match) return undefined;
   const version = match[1];
@@ -46,15 +68,22 @@ export function extractTraceContext(params: unknown): TraceContext | undefined {
   ) {
     return undefined;
   }
-  const rawTracestate = (meta as Record<string, unknown>)['tracestate'];
-  const tracestate =
-    typeof rawTracestate === 'string' && TRACESTATE_PATTERN.test(rawTracestate)
-      ? rawTracestate
-      : undefined;
+
+  // W3C Trace Context requires tracestate/baggage to accompany their own
+  // traceparent; never mix `_meta.traceparent` with unrelated HTTP headers.
+  const rawTracestate = fromMeta
+    ? meta?.['tracestate']
+    : request?.headers.get('tracestate')?.trim();
+  const rawBaggage = fromMeta ? meta?.['baggage'] : request?.headers.get('baggage')?.trim();
+
+  const tracestate = validOptionalHeader(rawTracestate, TRACESTATE_PATTERN);
+  const baggage = validOptionalHeader(rawBaggage, BAGGAGE_PATTERN);
+
   return {
     traceparent: rawTraceparent,
     traceId,
     ...(tracestate !== undefined ? { tracestate } : {}),
+    ...(baggage !== undefined ? { baggage } : {}),
   };
 }
 
@@ -64,6 +93,7 @@ export function traceHeaders(trace: TraceContext | undefined): Record<string, st
   return {
     traceparent: trace.traceparent,
     ...(trace.tracestate !== undefined ? { tracestate: trace.tracestate } : {}),
+    ...(trace.baggage !== undefined ? { baggage: trace.baggage } : {}),
   };
 }
 

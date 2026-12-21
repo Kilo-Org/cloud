@@ -8545,7 +8545,10 @@ export const session_closed_turns = pgTable(
     index('IDX_session_closed_turns_org_closed_at').on(table.organization_id, table.closed_at),
     check(
       'session_closed_turns_reason_check',
-      sql`${table.reason} IN ('completed', 'error', 'interrupted', 'superseded')`
+      sql`${table.reason} IN (${sql.join(
+        SESSION_CLOSED_TURN_REASONS.map(reason => sql.raw(`'${reason}'`)),
+        sql.raw(', ')
+      )})`
     ),
   ]
 );

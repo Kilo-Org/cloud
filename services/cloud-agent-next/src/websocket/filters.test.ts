@@ -102,6 +102,25 @@ describe('WebSocket Filters', () => {
       ]);
     });
 
+    it('accepts the active autocommit and wrapper lifecycle stream event types', () => {
+      const eventTypes = [
+        'autocommit_started',
+        'autocommit_completed',
+        'wrapper_resumed',
+        'wrapper_disconnected',
+        'wrapper_reconnected',
+      ];
+      const url = new URL(`https://example.com/stream?eventTypes=${eventTypes.join(',')}`);
+
+      expect(parseStreamFilters(url, sessionId).eventTypes).toEqual(eventTypes);
+    });
+
+    it.each(['metadata', 'progress'])('rejects the non-protocol event type %s', eventType => {
+      const url = new URL(`https://example.com/stream?eventTypes=${eventType}`);
+
+      expect(() => parseStreamFilters(url, sessionId)).toThrow(InvalidStreamFiltersError);
+    });
+
     it('rejects an unknown event type', () => {
       const url = new URL('https://example.com/stream?eventTypes=output,not-an-event');
 

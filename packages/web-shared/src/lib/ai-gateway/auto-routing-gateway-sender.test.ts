@@ -268,6 +268,20 @@ describe('the gateway sender', () => {
     expect(workerCalls()[0]?.[0]).toBe('http://127.0.0.1:9910/decide');
   });
 
+  it('accepts canonical IPv6 loopback like the other URL guards', async () => {
+    mockWorkerUrls.AUTO_ROUTING_WORKER_URL = 'http://[::1]:9910';
+    await loadGateway({});
+    const { fetchEfficientAutoDecision } = await import('./auto-routing-decision');
+
+    await expect(
+      fetchEfficientAutoDecision(params, {
+        workerUrl: 'http://[::1]:9910',
+        onError: () => {},
+      })
+    ).resolves.not.toBeNull();
+    expect(workerCalls()[0]?.[0]).toBe('http://[::1]:9910/decide');
+  });
+
   it('refuses any https host other than the receiver origin', async () => {
     await loadGateway();
     const { fetchEfficientAutoDecision } = await import('./auto-routing-decision');

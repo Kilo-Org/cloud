@@ -189,7 +189,7 @@ export type RepositoryPreparation = {
     redact: (text: string) => string,
     signal: AbortSignal
   ) => Promise<ExecResult>;
-  cloneRepository: (input: CloneInput) => Promise<void>;
+  cloneRepository: (input: CloneInput) => Promise<{ singleBranch: boolean }>;
   runSetupCommands: (
     input: SetupCommandsInput,
     execute?: RunSetupCommand

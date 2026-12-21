@@ -297,7 +297,7 @@ export async function registerOwnerBenchmarkProfiles(
     },
     body: JSON.stringify(request),
     signal,
-    ...(credential.redirect ? { redirect: credential.redirect } : {}),
+    redirect: credential.redirect === 'manual' ? 'manual' : 'error',
   });
   const body: unknown = await response.json().catch(() => null);
   if (response.ok && BenchmarkProfileStatusesResponseSchema.safeParse(body).success) {
@@ -459,7 +459,7 @@ async function postPaidBenchmark<T>(
       },
       body: JSON.stringify(request),
       signal,
-      ...(credential.redirect ? { redirect: credential.redirect } : {}),
+      redirect: credential.redirect === 'manual' ? 'manual' : 'error',
     });
   } catch (error) {
     const timedOut = error instanceof Error && error.name === 'TimeoutError';

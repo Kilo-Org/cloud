@@ -40,6 +40,7 @@ export async function fetchMetadata<T>(
     method: 'GET',
     headers: { accept: 'application/json', ...authorizationHeaders },
     cache: 'no-store',
+    redirect: 'error',
     signal,
   });
   if (response.status === 404 && source.rawWhenNotFound !== undefined) {

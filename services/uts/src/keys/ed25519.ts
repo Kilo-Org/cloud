@@ -22,6 +22,14 @@ export const PrivateJwkSchema = z.discriminatedUnion('kty', [
 ]);
 export type PrivateJwk = z.infer<typeof PrivateJwkSchema>;
 
+/** The JWS algorithms a UTS token signing key may carry, from the canonical public JWK schema. */
+export const UTS_SIGNING_ALGS = UtsPublicJwkSchema.options.map(option => option.shape.alg.value);
+export type UtsSigningAlg = (typeof UTS_SIGNING_ALGS)[number];
+
+export function isUtsSigningAlg(alg: unknown): alg is UtsSigningAlg {
+  return typeof alg === 'string' && (UTS_SIGNING_ALGS as readonly string[]).includes(alg);
+}
+
 /** One signing key as its object stores it; the private half never leaves the object. */
 export type KeyMaterial = { kid: string; publicJwk: UtsPublicJwk; privateJwk: PrivateJwk };
 

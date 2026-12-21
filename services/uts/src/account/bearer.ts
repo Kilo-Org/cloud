@@ -15,6 +15,7 @@ import {
 import { decodeProtectedHeader, importJWK, jwtVerify } from 'jose';
 import { PAT_PREFIX } from '@kilocode/verify/pat-format';
 import type { UtsConfig } from '../env';
+import { isUtsSigningAlg } from '../keys/ed25519';
 import { identifyClient } from '../oauth/clients';
 
 /**
@@ -334,11 +335,7 @@ export async function verifyUtsAccessToken(
     return { status: 'invalid' };
   }
   const kid = UtsTokenKidSchema.safeParse(header.kid);
-  if (
-    (header.alg !== 'EdDSA' && header.alg !== 'ML-DSA-87') ||
-    !isAccessTokenTyp(header.typ) ||
-    !kid.success
-  ) {
+  if (!isUtsSigningAlg(header.alg) || !isAccessTokenTyp(header.typ) || !kid.success) {
     return { status: 'invalid' };
   }
   const found = await keys(kid.data);

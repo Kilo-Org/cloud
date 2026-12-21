@@ -22,6 +22,8 @@ import {
 } from '@kilocode/trpc/mobile';
 import { z } from 'zod';
 
+import { isCreatorWebhookSecretStrong } from '@kilocode/app-shared/utils';
+
 import { i18n } from '@/i18n';
 
 import { type TriggerNameProblem, triggerNameProblem } from './trigger-id';
@@ -45,9 +47,6 @@ const DEFAULT_PROMPT_KEYS = {
   webhook: 'cloudAgent.triggers.defaultPromptWebhook',
   scheduled: 'cloudAgent.triggers.defaultPromptScheduled',
 } satisfies Record<TriggerActivation, string>;
-
-/** The secret length a creator-run webhook must carry (the server's minimum). */
-const MIN_CREATOR_SECRET_LENGTH = 16;
 
 const AGENT_SLUG = /^(?!custom$)[a-z][a-z0-9-]*$/;
 
@@ -245,11 +244,7 @@ export function triggerDraftProblems(
     const secret = draft.authSecret.trim();
     if (!context.authConfigured && secret.length === 0) {
       problems.authSecret = 'authSecretRequired';
-    } else if (
-      draft.runAsCreator &&
-      secret.length > 0 &&
-      secret.length < MIN_CREATOR_SECRET_LENGTH
-    ) {
+    } else if (draft.runAsCreator && secret.length > 0 && !isCreatorWebhookSecretStrong(secret)) {
       problems.authSecret = 'authSecretTooShort';
     }
   }

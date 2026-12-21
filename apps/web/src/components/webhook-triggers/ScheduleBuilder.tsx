@@ -237,6 +237,7 @@ export const ScheduleBuilder = memo(function ScheduleBuilder({
         <CronExpressionInput
           value={cronExpression}
           onChange={onCronExpressionChange}
+          timezone={timezone}
           disabled={disabled}
           required
         />

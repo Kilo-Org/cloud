@@ -64,11 +64,12 @@ import {
   triggerIdSchema,
   triggerIdCreateSchema,
   webhookTriggerModeSchema,
-  MIN_CREATOR_WEBHOOK_SECRET_LENGTH,
   CREATOR_WEBHOOK_SECRET_LENGTH_MESSAGE,
+  isCreatorWebhookSecretStrong,
   type WebhookTriggerEditRestriction,
 } from '@/lib/webhook-trigger-validation';
 import {
+  CRON_MINIMUM_INTERVAL_MESSAGE,
   validateCronExpression,
   enforcesMinimumInterval,
   isValidTimezone,
@@ -155,7 +156,7 @@ export const WebhookTriggerCreateInput = z
           path: ['webhookAuth'],
         });
       }
-      if (data.webhookAuth && data.webhookAuth.secret.length < MIN_CREATOR_WEBHOOK_SECRET_LENGTH) {
+      if (data.webhookAuth && !isCreatorWebhookSecretStrong(data.webhookAuth.secret)) {
         ctx.addIssue({
           code: 'custom',
           message: CREATOR_WEBHOOK_SECRET_LENGTH_MESSAGE,
@@ -181,7 +182,7 @@ export const WebhookTriggerCreateInput = z
         } else if (!enforcesMinimumInterval(data.cronExpression, data.cronTimezone ?? 'UTC')) {
           ctx.addIssue({
             code: 'custom',
-            message: 'Schedule interval must be at least 1 minute',
+            message: CRON_MINIMUM_INTERVAL_MESSAGE,
             path: ['cronExpression'],
           });
         }
@@ -301,7 +302,7 @@ export const WebhookTriggerUpdateInput = z
       } else if (!enforcesMinimumInterval(data.cronExpression, data.cronTimezone ?? 'UTC')) {
         ctx.addIssue({
           code: 'custom',
-          message: 'Schedule interval must be at least 1 minute',
+          message: CRON_MINIMUM_INTERVAL_MESSAGE,
           path: ['cronExpression'],
         });
       }
@@ -501,7 +502,7 @@ function assertCanDeleteExecutionUserTrigger(
 }
 
 function assertCreatorWebhookSecretStrength(secret: string): void {
-  if (secret.trim().length < MIN_CREATOR_WEBHOOK_SECRET_LENGTH) {
+  if (!isCreatorWebhookSecretStrong(secret)) {
     throw new TRPCError({ code: 'BAD_REQUEST', message: CREATOR_WEBHOOK_SECRET_LENGTH_MESSAGE });
   }
 }

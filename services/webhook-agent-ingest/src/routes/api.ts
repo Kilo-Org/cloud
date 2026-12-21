@@ -21,7 +21,12 @@ import {
   getSandboxAllocationProvider,
   sandboxAllocationSchema,
 } from '@kilocode/worker-utils/sandbox-allocation';
-import { validateCronExpression, enforcesMinimumInterval, isValidTimezone } from '../util/cron';
+import {
+  CRON_MINIMUM_INTERVAL_MESSAGE,
+  validateCronExpression,
+  enforcesMinimumInterval,
+  isValidTimezone,
+} from '../util/cron';
 import { readTriggerConfig } from '../util/trigger-config';
 
 /** A trigger may still read a saved Vercel allocation, but it cannot newly choose one. */
@@ -212,7 +217,7 @@ export const TriggerConfigInput = z
         } else if (!enforcesMinimumInterval(data.cronExpression, data.cronTimezone ?? 'UTC')) {
           ctx.addIssue({
             code: 'custom',
-            message: 'Schedule interval must be at least 1 minute',
+            message: CRON_MINIMUM_INTERVAL_MESSAGE,
             path: ['cronExpression'],
           });
         }
@@ -335,7 +340,7 @@ export const TriggerConfigUpdateInput = z
       } else if (!enforcesMinimumInterval(data.cronExpression, data.cronTimezone ?? 'UTC')) {
         ctx.addIssue({
           code: 'custom',
-          message: 'Schedule interval must be at least 1 minute',
+          message: CRON_MINIMUM_INTERVAL_MESSAGE,
           path: ['cronExpression'],
         });
       }

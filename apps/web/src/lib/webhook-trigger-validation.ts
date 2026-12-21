@@ -54,8 +54,11 @@ export const triggerIdCreateSchema = triggerIdSchema.refine(
 
 // Creator-run webhooks act as a person and the inbound URL is not secret, so the
 // shared secret is the only barrier against impersonation.
-export const MIN_CREATOR_WEBHOOK_SECRET_LENGTH = 16;
-export const CREATOR_WEBHOOK_SECRET_LENGTH_MESSAGE = `Webhook auth secret must be at least ${MIN_CREATOR_WEBHOOK_SECRET_LENGTH} characters when running as the creator`;
+export {
+  MIN_CREATOR_WEBHOOK_SECRET_LENGTH,
+  CREATOR_WEBHOOK_SECRET_LENGTH_MESSAGE,
+  isCreatorWebhookSecretStrong,
+} from '@kilocode/app-shared/utils';
 
 export type WebhookTriggerEditRestriction = 'creator_run' | 'role' | null;
 

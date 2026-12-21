@@ -1,7 +1,11 @@
 'use client';
 
 import { memo, useMemo } from 'react';
-import { Cron } from 'croner';
+import {
+  CRON_MINIMUM_INTERVAL_MESSAGE,
+  enforcesMinimumInterval,
+  validateCronExpression,
+} from '@/lib/cron-validation';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Button } from '@/components/ui/button';
@@ -10,6 +14,7 @@ import { AlertCircle } from 'lucide-react';
 type CronExpressionInputProps = {
   value: string;
   onChange: (value: string) => void;
+  timezone?: string;
   disabled?: boolean;
   required?: boolean;
   /** Compact mode hides the label and presets (used in inline forms) */
@@ -25,35 +30,29 @@ const PRESETS = [
 
 /**
  * Validate a cron expression client-side and return a human-friendly error.
- * Mirrors validateCronExpression + enforcesMinimumInterval in src/lib/cron-validation.ts
- * (which is server-only). Keep the two in sync if validation rules change.
+ * Uses the same validation module as the server so a schedule accepted here is
+ * accepted by the server under the same timezone and minimum-interval rules.
  */
-function validateCron(expression: string): string | null {
+function validateCron(expression: string, timezone: string): string | null {
   if (!expression.trim()) return null; // empty is handled by required check
-  try {
-    const job = new Cron(expression);
-    // Check minimum interval (10 minutes)
-    const first = job.nextRun();
-    if (first) {
-      const second = job.nextRun(first);
-      if (second && second.getTime() - first.getTime() < 600_000) {
-        return 'Schedule must run at most once every 10 minutes';
-      }
-    }
-    return null; // valid
-  } catch {
+  if (!validateCronExpression(expression).valid) {
     return 'This doesn\'t look like a valid schedule. Use 5 space-separated fields: minute hour day month weekday (e.g. "0 9 * * *" for daily at 9 AM)';
   }
+  if (!enforcesMinimumInterval(expression, timezone)) {
+    return CRON_MINIMUM_INTERVAL_MESSAGE;
+  }
+  return null;
 }
 
 export const CronExpressionInput = memo(function CronExpressionInput({
   value,
   onChange,
+  timezone = 'UTC',
   disabled,
   required,
   compact,
 }: CronExpressionInputProps) {
-  const error = useMemo(() => validateCron(value), [value]);
+  const error = useMemo(() => validateCron(value, timezone), [value, timezone]);
 
   return (
     <div className="space-y-2">

@@ -10,6 +10,7 @@ import {
 } from '@kilocode/worker-utils/sandbox-allocation';
 import type * as EnvironmentHooks from '@/hooks/useCloudAgentEnvironments';
 import type { TriggerForm as TriggerFormComponent, TriggerFormProps } from './TriggerForm';
+import { CronExpressionInput } from './CronExpressionInput';
 
 const environmentsRefetch = jest.fn();
 const mockUseCloudAgentEnvironments = jest.fn<typeof EnvironmentHooks.useCloudAgentEnvironments>();
@@ -549,6 +550,20 @@ describe('TriggerForm variants', () => {
       expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ mode }));
     }
   );
+
+  it('accepts every-minute cron schedules in the browser cron input, matching the server minimum', () => {
+    const dom = installDom();
+    cleanup = dom.cleanup;
+    root = createRoot(dom.container);
+    const onChange = jest.fn<(value: string) => void>();
+    act(() => root?.render(createElement(CronExpressionInput, { value: '* * * * *', onChange })));
+    const input = dom.container.querySelector<HTMLInputElement>('#cronExpression');
+    if (!input) throw new Error('cron expression input missing');
+    expect(input.value).toBe('* * * * *');
+    expect(input.getAttribute('aria-invalid')).toBe('false');
+    expect(dom.container.textContent).not.toContain('at most once every 10 minutes');
+    expect(dom.container.textContent).not.toContain('Schedule interval must be at least 1 minute');
+  });
 
   it('offers only runtime-supported modes when creating a trigger', () => {
     const { container } = render({ mode: 'create' });

@@ -1,4 +1,15 @@
 import { Cron } from 'croner';
+import {
+  CRON_MINIMUM_INTERVAL_MESSAGE,
+  MIN_CRON_INTERVAL_MS,
+  enforcesMinimumInterval as enforcesMinimumIntervalContract,
+  isValidTimezone,
+  validateCronExpression as validateCronExpressionContract,
+  type CronScheduleFactory,
+} from '@kilocode/worker-utils/webhook-trigger-target';
+
+const createCronSchedule: CronScheduleFactory = (expression, timezone) =>
+  timezone ? new Cron(expression, { timezone }) : new Cron(expression);
 
 /**
  * Compute the next occurrence of a cron expression strictly after `after`
@@ -23,36 +34,15 @@ export function computeNextCronTime(
 export function validateCronExpression(
   expression: string
 ): { valid: true } | { valid: false; error: string } {
-  try {
-    new Cron(expression);
-    return { valid: true };
-  } catch (e) {
-    return { valid: false, error: e instanceof Error ? e.message : 'Invalid cron expression' };
-  }
+  return validateCronExpressionContract(expression, createCronSchedule);
 }
 
 export function enforcesMinimumInterval(
   expression: string,
   timezone: string,
-  minMs: number = 60_000
+  minMs: number = MIN_CRON_INTERVAL_MS
 ): boolean {
-  try {
-    const job = new Cron(expression, { timezone });
-    const first = job.nextRun();
-    if (!first) return false;
-    const second = job.nextRun(first);
-    if (!second) return false;
-    return second.getTime() - first.getTime() >= minMs;
-  } catch {
-    return false;
-  }
+  return enforcesMinimumIntervalContract(expression, timezone, createCronSchedule, minMs);
 }
 
-export function isValidTimezone(tz: string): boolean {
-  try {
-    Intl.DateTimeFormat(undefined, { timeZone: tz });
-    return true;
-  } catch {
-    return false;
-  }
-}
+export { CRON_MINIMUM_INTERVAL_MESSAGE, isValidTimezone };

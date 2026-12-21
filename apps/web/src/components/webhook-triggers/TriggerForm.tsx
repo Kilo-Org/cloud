@@ -53,8 +53,8 @@ import {
   triggerIdSchema,
   triggerIdCreateSchema,
   RESERVED_TRIGGER_IDS,
-  MIN_CREATOR_WEBHOOK_SECRET_LENGTH,
   CREATOR_WEBHOOK_SECRET_LENGTH_MESSAGE,
+  isCreatorWebhookSecretStrong,
   webhookTriggerModeSchema,
 } from '@/lib/webhook-trigger-validation';
 import {
@@ -398,7 +398,7 @@ export function TriggerForm({
       ? 'Webhook auth secret is required when enabling authentication'
       : runAsCreator &&
           trimmedWebhookAuthSecret &&
-          trimmedWebhookAuthSecret.length < MIN_CREATOR_WEBHOOK_SECRET_LENGTH
+          !isCreatorWebhookSecretStrong(trimmedWebhookAuthSecret)
         ? CREATOR_WEBHOOK_SECRET_LENGTH_MESSAGE
         : null;
 

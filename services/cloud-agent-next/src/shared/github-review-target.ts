@@ -22,6 +22,7 @@ export const GITHUB_REVIEW_MCP_TIMEOUT_MS = 80_000;
 export const GITHUB_REVIEW_TOOL_NAME = 'publish_review_summary';
 export const GITHUB_REVIEW_TOOL_PERMISSION_KEY = 'code_review_publish_review_summary';
 export const GITHUB_REVIEW_SUMMARY_MARKER = '<!-- kilo-review -->';
+export const GITHUB_REVIEW_SUMMARY_MISSING_MARKER = '<!-- kilo-review-summary-missing -->';
 export const GITHUB_REVIEW_PUBLICATION_FAILURE_MARKER = '<!-- kilo-review-publication-failure -->';
 
 export type GitHubReviewAppType = 'standard' | 'lite';

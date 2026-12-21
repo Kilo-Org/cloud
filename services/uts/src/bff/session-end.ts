@@ -277,48 +277,51 @@ export async function endIssuerBrowserSessionWithBackchannelLogouts(
         sql`${thirdPartyClients.document} ? 'backchannel_logout_uri'`
       )
     )
-    .orderBy(desc(thirdPartyGrantFamilies.createdAt))
-    .limit(MAX_BACKCHANNEL_LOGOUT_TARGETS * 2);
+    .orderBy(desc(thirdPartyGrantFamilies.createdAt));
 
+  // Collect every valid OIDC family of this browser session to revoke atomically, while capping
+  // outbound HTTP POST fanout to `MAX_BACKCHANNEL_LOGOUT_TARGETS` so Worker egress stays bounded.
+  const allRevokeIds: string[] = [];
   const targets: BackchannelLogoutTarget[] = [];
   let truncated = false;
   for (const row of rows) {
     const uri = backchannelLogoutUriOfDocument(row.document);
     if (uri === null) continue;
-    if (targets.length >= MAX_BACKCHANNEL_LOGOUT_TARGETS) {
+    allRevokeIds.push(row.sid);
+    if (targets.length < MAX_BACKCHANNEL_LOGOUT_TARGETS) {
+      targets.push({
+        clientId: row.clientId,
+        subject: row.subject,
+        sid: row.sid,
+        backchannelLogoutUri: uri,
+      });
+    } else {
       truncated = true;
-      break;
     }
-    targets.push({
-      clientId: row.clientId,
-      subject: row.subject,
-      sid: row.sid,
-      backchannelLogoutUri: uri,
-    });
   }
   if (truncated) {
     console.warn(
       JSON.stringify({
         event: 'uts.backchannel_logout.truncated',
         limit: MAX_BACKCHANNEL_LOGOUT_TARGETS,
+        revoked: allRevokeIds.length,
       })
     );
   }
-  if (targets.length === 0) {
+  if (allRevokeIds.length === 0) {
     return { feedEntries: sessionEntries, targets: [] };
   }
 
-  // OIDC Back-Channel Logout 1.0 §2.7: revoke the notified grant families atomically through the
-  // ordered-lock helper so concurrent revocations/redemptions cannot deadlock and refresh tokens
-  // cannot keep minting for a logged-out `sid`.
-  const targetIds = targets.map(target => target.sid);
+  // OIDC Back-Channel Logout 1.0 §2.7: revoke every matching OIDC family of this browser session
+  // atomically through the ordered-lock helper so no refresh token outlives sign-out even when
+  // outbound HTTP notification fanout is capped.
   const revoked = await revokeThirdPartyFamilies(
     tx,
-    inArray(thirdPartyGrantFamilies.id, targetIds),
+    inArray(thirdPartyGrantFamilies.id, allRevokeIds),
     'user_revoke'
   );
   const revokedSet = new Set(revoked.map(row => row.id));
-  const revokedIds = targetIds.filter(id => revokedSet.has(id));
+  const revokedIds = allRevokeIds.filter(id => revokedSet.has(id));
   if (revokedIds.length === 0) {
     return { feedEntries: sessionEntries, targets: [] };
   }

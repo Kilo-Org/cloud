@@ -3008,7 +3008,7 @@ describe('dynamic client registration storage and 24h unconsented cleanup', () =
             client_name: 'OIDC RP',
             redirect_uris: ['https://rp.example.com/cb'],
             backchannel_logout_uri: logoutUri,
-            backchannel_logout_session_supported: true,
+            backchannel_logout_session_required: true,
           }),
         ]
       );

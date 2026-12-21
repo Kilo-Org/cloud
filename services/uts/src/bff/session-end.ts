@@ -1,5 +1,5 @@
 import { KILO_WEB_CLIENT_ID, UTS_FIRST_PARTY_CLIENTS } from '@kilocode/uts-contracts';
-import { and, desc, eq, gt, inArray, ne, or, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNull, ne, or, sql, type SQL } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
 import {
   auditEvents,
@@ -262,13 +262,15 @@ export async function endIssuerBrowserSessionWithBackchannelLogouts(
       thirdPartyClients,
       and(
         eq(thirdPartyClients.clientId, thirdPartyGrantFamilies.clientId),
-        eq(thirdPartyClients.status, 'active')
+        eq(thirdPartyClients.status, 'active'),
+        gt(thirdPartyClients.cacheExpiresAt, sql`now()`)
       )
     )
     .where(
       and(
         eq(thirdPartyGrantFamilies.accountId, ended.accountId),
         eq(thirdPartyGrantFamilies.issuerBrowserSessionId, ended.id),
+        isNull(thirdPartyGrantFamilies.serviceAccountId),
         eq(thirdPartyGrantFamilies.status, 'active'),
         gt(thirdPartyGrantFamilies.expiresAt, sql`now()`),
         sql`${thirdPartyGrantFamilies.scopes} && ARRAY['uts:openid', 'uts:openid.email']::text[]`,

@@ -352,12 +352,12 @@ export const ClientMetadataSchema = z
       })
       .optional(),
     /**
-     * OIDC Back-Channel Logout 1.0 §2.2: optional RP logout endpoint. Parsed leniently so an
-     * existing CIMD document with a spec-legal query/port URI never fails client registration;
-     * outbound dispatch re-validates strictly through `backchannelLogoutUriOfDocument`.
+     * OIDC Back-Channel Logout 1.0 §2.2: optional RP logout endpoint and session requirement.
+     * Parsed leniently so an unexpected value never fails client registration; outbound dispatch
+     * validates strictly through `backchannelLogoutUrlProblem`.
      */
     backchannel_logout_uri: z.string().optional().catch(undefined),
-    backchannel_logout_session_supported: z.boolean().optional().catch(undefined),
+    backchannel_logout_session_required: z.boolean().optional().catch(undefined),
     grant_types: z
       .array(z.string())
       .transform(types => types.filter(isSupportedGrantType))
@@ -402,6 +402,26 @@ export const ClientMetadataSchema = z
 export type ClientMetadata = z.infer<typeof ClientMetadataSchema>;
 
 /**
+ * OIDC Back-Channel Logout 1.0 §2.2 URL guard: public HTTPS URL without userinfo or fragment,
+ * passing `publicHostProblem` (anti-SSRF: rejects IP literals, localhost, private namespaces, and
+ * Kilo-owned zones). Unlike `clientIdUrlProblem`, allows root paths, ports, and query parameters
+ * explicitly permitted by Back-Channel Logout 1.0 §2.2.
+ */
+export function backchannelLogoutUrlProblem(uri: string): limits.ClientIdProblem | null {
+  if (uri.length > limits.THIRD_PARTY_CLIENT_ID_MAX_LENGTH) return 'too long';
+  let url: URL;
+  try {
+    url = new URL(uri);
+  } catch {
+    return 'not a URL';
+  }
+  if (url.protocol !== 'https:') return 'not HTTPS';
+  if (url.username !== '' || url.password !== '') return 'carries credentials';
+  if (uri.includes('#')) return 'has a query or fragment';
+  return publicHostProblem(url.hostname);
+}
+
+/**
  * Extracts and re-validates `backchannel_logout_uri` from a stored third-party client metadata
  * document, failing closed (`null`) if absent or unsafe.
  */
@@ -414,7 +434,7 @@ export function backchannelLogoutUriOfDocument(document: unknown): string | null
     return null;
   }
   const uri = (document as { backchannel_logout_uri?: unknown }).backchannel_logout_uri;
-  return typeof uri === 'string' && clientIdUrlProblem(uri) === null ? uri : null;
+  return typeof uri === 'string' && backchannelLogoutUrlProblem(uri) === null ? uri : null;
 }
 
 /** `fetch` as the deployed Worker calls it; the development entry routes test hosts locally. */

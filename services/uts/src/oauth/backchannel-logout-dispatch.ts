@@ -1,6 +1,6 @@
 import { withTimeoutSignal } from '@kilocode/worker-utils';
 import type { UtsConfig } from '../env';
-import { clientIdUrlProblem } from '../third-party/metadata';
+import { backchannelLogoutUrlProblem } from '../third-party/metadata';
 import { type LogoutTokenSignerAccess, logoutTokenClaims } from '../token/mint';
 
 /**
@@ -42,7 +42,7 @@ export async function sendBackchannelLogout(
   target: BackchannelLogoutTarget,
   deps: BackchannelLogoutDispatchDeps
 ): Promise<BackchannelLogoutOutcome> {
-  const uriProblem = clientIdUrlProblem(target.backchannelLogoutUri);
+  const uriProblem = backchannelLogoutUrlProblem(target.backchannelLogoutUri);
   if (uriProblem !== null) {
     return { clientId: target.clientId, status: 'refused', reason: uriProblem };
   }

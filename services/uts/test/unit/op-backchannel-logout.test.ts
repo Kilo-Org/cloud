@@ -27,22 +27,29 @@ describe('OIDC OP Back-Channel Logout 1.0', () => {
       client_name: 'Example RP',
       redirect_uris: ['https://rp.example.com/callback'],
       backchannel_logout_uri: LOGOUT_URI,
-      backchannel_logout_session_supported: true,
+      backchannel_logout_session_required: true,
     });
     expect(valid.success).toBe(true);
     if (valid.success) {
       expect(backchannelLogoutUriOfDocument(valid.data)).toBe(LOGOUT_URI);
     }
+    // Spec-legal Back-Channel Logout 1.0 §2.2 URIs with root path, port, or query are admitted.
+    for (const specValid of [
+      'https://rp.example.com/',
+      'https://rp.example.com:8443/logout?tenant=a',
+    ]) {
+      expect(backchannelLogoutUriOfDocument({ backchannel_logout_uri: specValid })).toBe(specValid);
+    }
 
-    // Non-canonical or unsafe backchannel_logout_uri values never brick the CIMD document itself,
-    // while backchannelLogoutUriOfDocument fails closed (`null`) at outbound dispatch time.
+    // Unsafe backchannel_logout_uri values never brick the CIMD document itself, while
+    // backchannelLogoutUriOfDocument fails closed (`null`) at outbound dispatch time.
     for (const badUri of [
       'http://rp.example.com/logout',
       'https://127.0.0.1/logout',
       'https://localhost/logout',
       'https://internal.local/logout',
       'https://uts.kiloapps.io/logout',
-      'https://rp.example.com/logout?x=1',
+      'https://user:pass@rp.example.com/logout',
       'https://rp.example.com/logout#frag',
     ]) {
       const parsed = ClientMetadataSchema.safeParse({
@@ -131,7 +138,7 @@ describe('OIDC OP Back-Channel Logout 1.0', () => {
     );
     expect(refused.status).toBe('refused');
 
-    // Deduplicates and caps fanout at MAX_BACKCHANNEL_LOGOUT_TARGETS.
+    // Deduplicates duplicate (clientId, sid) targets before dispatching.
     posted.length = 0;
     const many = Array.from({ length: MAX_BACKCHANNEL_LOGOUT_TARGETS + 5 }, (_, i) => ({
       clientId: `https://rp${i}.example.com/client.json`,
@@ -139,7 +146,17 @@ describe('OIDC OP Back-Channel Logout 1.0', () => {
       sid: `sid-${i}`,
       backchannelLogoutUri: `https://rp${i}.example.com/logout`,
     }));
-    const outcomes = await dispatchBackchannelLogouts([many[0], ...many], {
+    const deduped = await dispatchBackchannelLogouts([many[0], many[0], many[1]], {
+      config,
+      signLogoutToken: async () => ({ status: 'signed', token: 'eyJ.e30.sig' }),
+      fetchImpl: fetcher,
+    });
+    expect(deduped).toHaveLength(2);
+    expect(posted).toHaveLength(2);
+
+    // Caps fanout at MAX_BACKCHANNEL_LOGOUT_TARGETS.
+    posted.length = 0;
+    const outcomes = await dispatchBackchannelLogouts(many, {
       config,
       signLogoutToken: async () => ({ status: 'signed', token: 'eyJ.e30.sig' }),
       fetchImpl: fetcher,

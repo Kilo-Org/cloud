@@ -172,8 +172,7 @@ export function createBuildReporter(deps: {
       return tracked;
     }
     if (followUp === undefined) {
-      let queued: Promise<void>;
-      queued = inFlight.then(() => {
+      const queued = inFlight.then(() => {
         if (followUp === queued) followUp = undefined;
         return flush();
       });

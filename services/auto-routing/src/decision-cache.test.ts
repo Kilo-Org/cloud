@@ -9,6 +9,7 @@ import {
   putStickyDecision,
   readConversationState,
 } from './decision-cache';
+import { customRouterDecisionScope, decisionCacheObjectName } from './decision-cache-scope';
 import { MirrorPayloadSchema } from '@kilocode/auto-routing-contracts';
 import { toUsageRecordWireBody } from '@kilocode/usage-contracts';
 import { buildClassifierUsage } from './classifier-usage';
@@ -865,6 +866,15 @@ describe('classifier usage retries', () => {
       expect.objectContaining({ nextAttemptAt: now - 1 })
     );
     await expect(storage.getAlarm()).resolves.toBeNull();
+  });
+});
+
+describe('decision cache scope', () => {
+  it('builds one scope-qualified conversation object name for platform and custom scopes', () => {
+    expect(decisionCacheObjectName('efficient', 'conversation-1')).toBe('efficient:conversation-1');
+    expect(decisionCacheObjectName(customRouterDecisionScope('router-1'), 'conversation-1')).toBe(
+      'custom:router-1:conversation-1'
+    );
   });
 });
 

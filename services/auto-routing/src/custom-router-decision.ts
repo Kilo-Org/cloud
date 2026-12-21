@@ -29,7 +29,7 @@ import {
 } from './benchmark-origin';
 import { CustomRouterError, DEPENDENCY_RETRY_AFTER_SECONDS } from './caller-auth';
 import type { CustomRouterOwner } from './custom-router-store';
-import { customRouterDecisionScope } from './decision-cache';
+import { customRouterDecisionScope } from './decision-cache-scope';
 import type { DecisionRun, DecisionTarget } from './decide';
 import {
   contextProvablyTooSmall,

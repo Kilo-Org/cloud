@@ -53,7 +53,8 @@ import {
   putConversationState,
   putStickyDecision,
 } from './decision-cache';
-import type { ConversationState, DecisionScope, StickyDecision } from './decision-cache';
+import type { ConversationState, StickyDecision } from './decision-cache';
+import type { DecisionScope } from './decision-cache-scope';
 import {
   computeDecision,
   computeShadowDecision,

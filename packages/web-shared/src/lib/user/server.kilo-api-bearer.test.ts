@@ -412,6 +412,7 @@ describe('UTS bearer admission', () => {
   test('a UTS caller carries no Kilo staff permission', async () => {
     const admin = await insertTestUser({
       is_admin: true,
+      can_access_factory: true,
       can_view_sessions: true,
       can_manage_credits: true,
     });
@@ -427,6 +428,7 @@ describe('UTS bearer admission', () => {
       can_manage_credits: false,
       can_export_api_request_logs: false,
       can_use_internal_read_proxy: false,
+      can_access_factory: false,
     });
   });
 

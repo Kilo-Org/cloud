@@ -3,6 +3,7 @@ import {
   canCurrentUserExportApiRequestLogs,
   canCurrentUserUseInternalReadProxy,
   canCurrentUserViewSessions,
+  userCanAccessFactory,
   userCanExportApiRequestLogs,
   userCanUseInternalReadProxy,
   userCanViewSessions,
@@ -49,12 +50,23 @@ describe('admin permissions', () => {
     expect(userCanUseInternalReadProxy(defineTestUser(permissions))).toBe(expected);
   });
 
+  it('requires both base admin and explicit Factory access, even for Superadmins', () => {
+    expect(userCanAccessFactory({ is_admin: false, can_access_factory: true })).toBe(false);
+    expect(userCanAccessFactory(defineTestUser({ is_admin: true, is_super_admin: true }))).toBe(
+      false
+    );
+    expect(userCanAccessFactory({ is_admin: true, can_access_factory: true })).toBe(true);
+  });
+
   it('enforces every subordinate permission database invariant', async () => {
     await expect(insertTestUser({ is_admin: false, is_super_admin: true })).rejects.toThrow();
     await expect(insertTestUser({ is_admin: false, can_view_sessions: true })).rejects.toThrow();
     await expect(
       insertTestUser({ is_admin: false, can_export_api_request_logs: true })
     ).rejects.toThrow();
+    await expect(insertTestUser({ can_access_factory: true })).rejects.toMatchObject({
+      cause: { constraint: 'kilocode_users_can_access_factory_requires_admin_check' },
+    });
 
     const admin = await insertTestUser({
       is_admin: true,
@@ -63,6 +75,7 @@ describe('admin permissions', () => {
       can_manage_credits: true,
       can_export_api_request_logs: true,
       can_use_internal_read_proxy: true,
+      can_access_factory: true,
     });
 
     await expect(
@@ -79,6 +92,7 @@ describe('admin permissions', () => {
           can_manage_credits: false,
           can_export_api_request_logs: false,
           can_use_internal_read_proxy: false,
+          can_access_factory: false,
         })
         .where(eq(kilocode_users.id, admin.id))
     ).resolves.toBeDefined();

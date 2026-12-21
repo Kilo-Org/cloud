@@ -961,31 +961,114 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
     });
   });
 
+  it('accepts org-only 201 replies without repositories when zero repository permissions are granted, and refuses metadata:read without repositories', async () => {
+    const orgToken = ['ghs', 'org_only_synthetic_01'].join('_');
+    const { relay, upstream, logs } = setup(
+      async () =>
+        Response.json(
+          {
+            token: orgToken,
+            expires_at: STS_EXPIRY,
+            repository_selection: 'selected',
+            permissions: { members: 'read' },
+          },
+          { status: 201 }
+        ),
+      { now: () => STS_NOW }
+    );
+    const ok = await relay(
+      request(
+        STS_MINT_PATH,
+        {
+          [RELAY_AUTHORIZATION_HEADER]: `Bearer ${await stsMintToken(production)}`,
+          authorization: stsAppAssertion(),
+        },
+        {
+          method: 'POST',
+          ...jsonBody({ repositories: ['kilocode'], permissions: { members: 'read' } }),
+        }
+      )
+    );
+    expect(ok.status).toBe(201);
+    expect(ok.headers.get(GITHUB_RELAY_UPSTREAM_HEADER)).toBe(GITHUB_RELAY_UPSTREAM_VALUE);
+    expect(await ok.json()).toEqual({
+      token: orgToken,
+      expires_at: STS_EXPIRY,
+      repository_selection: 'selected',
+      permissions: { members: 'read' },
+    });
+    expect(upstream).toHaveLength(1);
+    expect(logs[0]?.status).toBe(201);
+    expect(logs[0]?.detail).toBeUndefined();
+
+    // If GitHub attaches implicit metadata:read without repositories, fail closed and revoke.
+    const widenedToken = ['ghs', 'org_only_widened_02'].join('_');
+    const widened = setup(
+      async (_url, init) => {
+        if (init.method === 'DELETE') return new Response(null, { status: 204 });
+        return Response.json(
+          {
+            token: widenedToken,
+            expires_at: STS_EXPIRY,
+            repository_selection: 'selected',
+            permissions: { members: 'read', metadata: 'read' },
+          },
+          { status: 201 }
+        );
+      },
+      { now: () => STS_NOW }
+    );
+    const refused = await widened.relay(
+      request(
+        STS_MINT_PATH,
+        {
+          [RELAY_AUTHORIZATION_HEADER]: `Bearer ${await stsMintToken(production)}`,
+          authorization: stsAppAssertion(),
+        },
+        {
+          method: 'POST',
+          ...jsonBody({ repositories: ['kilocode'], permissions: { members: 'read' } }),
+        }
+      )
+    );
+    expect(refused.status).toBe(502);
+    expect(widened.upstream.map(call => call.init.method)).toEqual(['POST', 'DELETE']);
+    expect(widened.logs[0]?.detail).toEqual({
+      check: 'extra_permission',
+      selection: 'selected',
+      reposCount: null,
+      hasMetadataRead: true,
+      permissionCount: 2,
+    });
+  });
+
   it('logs sanitized validation detail independently of early returns for unverified access-token replies', async () => {
     const cases = [
       {
-        label: 'org-only selection all without repositories or metadata',
+        label: 'repo-scoped selection all without repositories',
+        requestedPermissions: { contents: 'read' } as const,
         upstreamBody: JSON.stringify({
-          token: ['ghs', 'unverified_org_only_01'].join('_'),
+          token: ['ghs', 'unverified_repo_01'].join('_'),
           expires_at: STS_EXPIRY,
           repository_selection: 'all',
-          permissions: { members: 'read' },
+          permissions: { contents: 'read', metadata: 'read' },
         }),
         expectedDetail: {
           check: 'selection_not_selected',
           selection: 'all',
           reposCount: null,
-          hasMetadataRead: false,
-          permissionCount: 1,
+          hasMetadataRead: true,
+          permissionCount: 2,
         },
       },
       {
-        label: 'selected with omitted repositories still reports hasMetadataRead',
+        label: 'repo-scoped selected with omitted repositories still reports hasMetadataRead',
+        requestedPermissions: { contents: 'read' } as const,
         upstreamBody: JSON.stringify({
-          token: ['ghs', 'unverified_org_only_02'].join('_'),
+          token: ['ghs', 'unverified_repo_02'].join('_'),
           expires_at: STS_EXPIRY,
           repository_selection: 'selected',
-          permissions: { members: 'read', metadata: 'read' },
+          permissions: { contents: 'read', metadata: 'read' },
         }),
         expectedDetail: {
           check: 'repositories_missing',
@@ -996,7 +1079,26 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
         },
       },
       {
+        label: 'requested permission returned at different level reports permission_level_mismatch',
+        requestedPermissions: { contents: 'write' } as const,
+        upstreamBody: JSON.stringify({
+          token: ['ghs', 'unverified_repo_03'].join('_'),
+          expires_at: STS_EXPIRY,
+          repository_selection: 'selected',
+          repositories: [{ full_name: 'Kilo-Org/kilocode' }],
+          permissions: { contents: 'read', metadata: 'read' },
+        }),
+        expectedDetail: {
+          check: 'permission_level_mismatch',
+          selection: 'selected',
+          reposCount: 1,
+          hasMetadataRead: true,
+          permissionCount: 2,
+        },
+      },
+      {
         label: 'non-JSON upstream 201 body',
+        requestedPermissions: { members: 'read' } as const,
         upstreamBody: '<html>bad gateway</html>',
         expectedDetail: {
           check: 'invalid_json',
@@ -1028,7 +1130,10 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
           },
           {
             method: 'POST',
-            ...jsonBody({ repositories: ['kilocode'], permissions: { members: 'read' } }),
+            ...jsonBody({
+              repositories: ['kilocode'],
+              permissions: testCase.requestedPermissions,
+            }),
           }
         )
       );
@@ -1036,8 +1141,9 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
       expect(logs, testCase.label).toHaveLength(1);
       expect(logs[0]?.reason, testCase.label).toBe('sts_upstream_invalid_response');
       expect(logs[0]?.detail, testCase.label).toEqual(testCase.expectedDetail);
-      expect(JSON.stringify(logs)).not.toContain('unverified_org_only');
+      expect(JSON.stringify(logs)).not.toContain('unverified_repo');
       expect(JSON.stringify(logs)).not.toContain('kilocode');
+      expect(JSON.stringify(logs)).not.toContain('contents');
       expect(JSON.stringify(logs)).not.toContain('members');
     }
   });

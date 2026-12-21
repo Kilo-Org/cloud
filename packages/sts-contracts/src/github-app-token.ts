@@ -177,6 +177,40 @@ export const GITHUB_APP_PERMISSION_NAMES = [
   'workflows',
 ] as const;
 
+/**
+ * Organization-only permissions in `GITHUB_APP_PERMISSION_NAMES`. When a token request names only
+ * permissions from this set (zero repository permissions), GitHub omits `repositories` from its
+ * `POST /app/installations/{id}/access_tokens` 201 response and grants no implicit `metadata: read`.
+ */
+export const GITHUB_APP_ORGANIZATION_PERMISSION_NAMES = [
+  'members',
+  'organization_administration',
+  'organization_custom_org_roles',
+  'organization_custom_properties',
+  'organization_custom_roles',
+  'organization_events',
+  'organization_hooks',
+  'organization_packages',
+  'organization_plan',
+  'organization_projects',
+  'organization_secrets',
+  'organization_self_hosted_runners',
+  'organization_user_blocking',
+  'team_discussions',
+] as const;
+
+const GITHUB_APP_ORGANIZATION_PERMISSION_SET: ReadonlySet<string> = new Set(
+  GITHUB_APP_ORGANIZATION_PERMISSION_NAMES
+);
+
+/** True when every permission key is organization-only (zero repository permissions). */
+export function isOrganizationOnlyGithubAppPermissions(
+  permissions: Readonly<Record<string, unknown>>
+): boolean {
+  const names = Object.keys(permissions);
+  return names.length > 0 && names.every(name => GITHUB_APP_ORGANIZATION_PERMISSION_SET.has(name));
+}
+
 export const GITHUB_APP_PERMISSION_LEVELS = ['read', 'write'] as const;
 export type GithubAppPermissionLevel = (typeof GITHUB_APP_PERMISSION_LEVELS)[number];
 

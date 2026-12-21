@@ -689,6 +689,84 @@ describe('mint', () => {
     expect(deletes[0].authorization).toBe(`token ${token.token}`);
   });
 
+  it('mints an org-only members:read token when GitHub omits repositories, keeps it on alarm while granted, and revokes it once withdrawn', async () => {
+    const orgPolicy = loadPolicies({
+      'ci-app-token.yaml': `
+workload: ci-app-token
+environments: [development]
+identity:
+  kind: github-oidc
+  repository: acme/maintainer
+  repositoryId: '900'
+  repositoryOwnerId: '902'
+  environment: production
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [${WORKFLOW}]
+  events: [push]
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories: [Kilo-Org/kilocode]
+    permissions:
+      members: read
+    maxPerHour: 4
+`,
+    });
+    GithubAppTokenDO.policyIndexOverride = orgPolicy;
+    const installed = fake();
+    installed.faults.editAnswer = answer => {
+      delete answer.repositories;
+      answer.permissions = { members: 'read' };
+    };
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const ctx = {
+      waitUntil: (promise: Promise<unknown>) => {
+        pending.push(promise);
+      },
+      passThroughOnException: () => undefined,
+      props: {},
+    };
+    const response = await handleRequest(
+      new Request(`${config.issuer}${TOKEN_PATH}`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${await signToken(github, JOB_CLAIMS)}` },
+        body: JSON.stringify({
+          repositories: ['Kilo-Org/kilocode'],
+          permissions: { members: 'read' },
+        }),
+      }),
+      env,
+      ctx as unknown as ExecutionContext,
+      { scopes: {}, policies: orgPolicy }
+    );
+    expect(response.status).toBe(200);
+    const token = issued(GithubAppTokenResultSchema.parse(await response.json()));
+    const audit = await objectEvents();
+    expect(audit).toHaveLength(1);
+    expect(audit[0]?.type).toBe('ai.kilo.sts.github_app_token.minted');
+    expect(audit[0]?.data.attributes.repositories).toEqual([]);
+    expect(audit[0]?.data.attributes.permissions).toEqual(['members:read']);
+
+    // Still granted: alarm revalidation must not falsely revoke the org-only token.
+    await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
+    expect(installed.calls.filter(call => call.method === 'DELETE')).toEqual([]);
+
+    // Once withdrawn, alarm revokes the org-only token.
+    GithubAppTokenDO.policyIndexOverride = {
+      ...orgPolicy,
+      get: (environment, workload) => {
+        const policy = orgPolicy.get(environment, workload);
+        return policy !== null && workload === 'ci-app-token' ? { ...policy, dynamic: [] } : policy;
+      },
+    };
+    await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
+    const deletes = installed.calls.filter(call => call.method === 'DELETE');
+    expect(deletes).toHaveLength(1);
+    expect(deletes[0].path).toBe('/installation/token');
+    expect(deletes[0].authorization).toBe(`token ${token.token}`);
+  });
+
   it('revokes an outstanding token when policy.identity is narrowed without changing its grant', async () => {
     const installed = fake();
     vi.spyOn(console, 'warn').mockImplementation(() => {});

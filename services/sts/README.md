@@ -1451,11 +1451,14 @@ Request and answer:
   `grant_not_allowed`, `request_exceeds_grant`, `not_configured` or an identity reason; `limited`
   `rate_limited` or `run_limit` with `Retry-After`; `invalid_request` (400) and `unavailable`
   (503, `Retry-After`) as on the other mint routes. Every answer is `no-store`.
-- GitHub's answer is validated: `repository_selection` must be `selected`, `repositories` exactly
-  the effective list, every permission exactly as asked plus GitHub's implicit `metadata: read`,
-  and `expires_at` within one hour. A token that fails a check is revoked
-  (`DELETE /installation/token`) and never returned; `github_app_token.mint_failed` records the
-  problem without the token.
+- GitHub's answer is validated: `expires_at` within one hour, and for repository-scoped tokens
+  `repository_selection` must be `selected`, `repositories` must match the effective list, and
+  every permission must match what was asked plus GitHub's implicit `metadata: read`. For
+  organization-only permissions (such as `members: read`, where GitHub omits `repositories` and
+  grants no repository permissions), an omitted/empty `repositories` list is accepted only when
+  zero repository permissions (including `metadata: read`) are present on the returned token. A
+  token that fails a check is revoked (`DELETE /installation/token`) and never returned;
+  `github_app_token.mint_failed` records the problem without the token.
 - GitHub 401, 404, or non-rate-limit 403 (`ip_allow_list`, `installation_suspended`, `forbidden`)
   answers `not_configured` (403) and audits `github_app_token.mint_failed` with status and cause;
   422 (the installation does not cover a repository or permission) answers `grant_not_allowed` and

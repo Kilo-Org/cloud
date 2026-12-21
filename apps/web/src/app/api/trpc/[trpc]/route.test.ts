@@ -38,6 +38,7 @@ jest.mock('@/routers/root-router', () => {
       unavailableWithoutHint: unavailable(null),
       autoRoutingAnalytics: t.router({
         getDailySavings: t.procedure.query(() => ({ baselines: [] })),
+        getSavingsBreakdown: t.procedure.query(() => ({ baselines: [] })),
         getSummary: t.procedure.query(() => ({})),
       }),
       factory: t.router({ uiAccess: t.procedure.query(() => true) }),
@@ -122,7 +123,7 @@ it('an unchecked UTS browser session answers 503 with its Retry-After; nothing e
   expect(other.headers.get('Retry-After')).toBeNull();
 });
 
-it('marks single and batched requests with getDailySavings private, no-store; others are unchanged', async () => {
+it('marks single and batched requests with a savings read private, no-store; others are unchanged', async () => {
   const { GET } = await import('./route');
   const cacheControl = async (url: string, headers?: Record<string, string>) => {
     const response = await GET(new Request(`http://localhost/api/trpc/${url}`, { headers }));
@@ -150,6 +151,10 @@ it('marks single and batched requests with getDailySavings private, no-store; ot
   ).toBe('private, no-store');
   expect(await cacheControl('factory.uiAccess')).toBe('private, no-store');
   expect(await cacheControl('ok,factory.uiAccess?batch=1')).toBe('private, no-store');
+  expect(await cacheControl('autoRoutingAnalytics.getSavingsBreakdown')).toBe('private, no-store');
+  expect(await cacheControl('ok,autoRoutingAnalytics.getSavingsBreakdown?batch=1')).toBe(
+    'private, no-store'
+  );
 
   expect(await cacheControl('ok')).toBeNull();
   expect(await cacheControl('autoRoutingAnalytics.getSummary')).toBeNull();

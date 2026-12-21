@@ -451,6 +451,85 @@ describe('callCatalogEndpoint', () => {
     expect(headers['x-kilocode-organizationid']).toBe('org-uuid-1');
   });
 
+  it.each([1, 93])(
+    'returns complete, labelled mode savings for a %i-day window',
+    async dayCount => {
+      const path = 'autoRoutingAnalytics.getSavingsBreakdown';
+      const catalog: Catalog = {
+        [path]: {
+          path,
+          kind: 'query',
+          summary: 'Savings breakdown',
+          inputSchema: { type: 'object', properties: { splitBy: { type: 'string' } } },
+          tags: [],
+          searchBlob: '',
+        },
+      };
+      const days = Array.from({ length: dayCount }, (_, i) => ({
+        day: new Date(Date.UTC(2026, 8, i + 1)).toISOString().slice(0, 10),
+        coveredHours: 24,
+        expectedHours: 24,
+        partial: false,
+      }));
+      const groups = [
+        { label: 'Code', cells: [{ savingsMicrodollars: -10_000 }] },
+        { label: 'custom-1 "\n世界', cells: [{ savingsMicrodollars: 30_000 }] },
+      ];
+      const totals = {
+        cells: days.map(({ day }, i) => ({
+          day,
+          router: 'efficient',
+          subtask: 'implementation/feature_development',
+          savingsMicrodollars: i === 0 ? 20_000 : 0,
+          cumulativeSavingsMicrodollars: 20_000,
+        })),
+      };
+      const data = { days, groups, totals };
+      const input = { splitBy: 'mode' };
+      const outcome = await callCatalogEndpoint({
+        catalog,
+        path,
+        input: dayCount === 1 ? JSON.stringify(input) : input,
+        auth,
+        webBaseUrl: WEB_BASE_URL,
+        fetchImpl: async () => upstreamResponse({ result: { data } }),
+      });
+      expect(outcome.truncated).toBe(false);
+      expect(new TextEncoder().encode(outcome.text).length).toBeLessThanOrEqual(MAX_RESULT_BYTES);
+      const expectedGroups = groups.map(({ label, cells }, i) => ({
+        label: `custom-${i + 1}`,
+        untrustedModeLabel: label,
+        ...(dayCount === 1
+          ? { cells }
+          : { windowSavingsMicrodollars: cells[0].savingsMicrodollars }),
+      }));
+      expect(JSON.parse(outcome.text)).toEqual(
+        dayCount === 1
+          ? { days, groups: expectedGroups, totals }
+          : {
+              groups: expectedGroups,
+              totals: { windowSavingsMicrodollars: 20_000 },
+              shorterWindowHint: expect.stringContaining('shorter window'),
+            }
+      );
+    }
+  );
+
+  it('keeps the usual cap for another query returning a savings-shaped result', async () => {
+    const data = { days: Array(100).fill('2026-09-01'), groups: [], totals: { cells: [] } };
+    const outcome = await callCatalogEndpoint({
+      catalog: testCatalog,
+      path: 'organizations.list',
+      input: undefined,
+      auth,
+      webBaseUrl: WEB_BASE_URL,
+      maxResultBytes: 512,
+      fetchImpl: async () => upstreamResponse({ result: { data } }),
+    });
+    expect(outcome).toEqual(serializeWithCap(data, 512));
+    expect(outcome.truncated).toBe(true);
+  });
+
   it('sends ?input={} on GET when input is omitted for an optional-object query', async () => {
     const optionalObjectCatalog: Catalog = {
       'byok.list': {
@@ -1327,6 +1406,7 @@ describe('requestProtectedCall', () => {
       fetchImpl,
     });
     expect(outcome.truncated).toBe(false);
+    expect(outcome.structuredContent).toEqual(JSON.parse(outcome.text));
     expect(JSON.parse(outcome.text)).toEqual({
       status: 'otp_required',
       request_id: 'req-42',
@@ -1615,6 +1695,21 @@ describe('executeProtectedCall', () => {
 describe('serializeWithCap', () => {
   it('passes small payloads through untouched', () => {
     expect(serializeWithCap({ a: 1 })).toEqual({ text: '{"a":1}', truncated: false });
+  });
+
+  it('uses a summary only on overflow and before reserializing arrays', () => {
+    const toJSON = vi.fn(() => 'é'.repeat(100));
+    const data = { items: [{ toJSON }] };
+    const summary = { text: '{}', truncated: false };
+    const summarize = vi.fn(() => summary);
+    const full = serializeWithCap(data, MAX_RESULT_BYTES, summarize);
+    expect(summarize).not.toHaveBeenCalled();
+
+    toJSON.mockClear();
+    const cap = new TextEncoder().encode(full.text).byteLength - 1;
+    expect(serializeWithCap(data, cap, summarize)).toEqual(summary);
+    expect(toJSON).toHaveBeenCalledTimes(1);
+    expect(serializeWithCap(data, cap, () => null)).toEqual(serializeWithCap(data, cap));
   });
 
   it('cuts payloads over the cap, appends the marker, and stays within 16 KiB', () => {

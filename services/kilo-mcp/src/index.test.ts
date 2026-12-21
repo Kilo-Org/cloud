@@ -374,7 +374,11 @@ describe('routing and transport', () => {
       webBaseUrl: 'http://localhost:3000',
       expectedHostname: 'localhost',
     });
-    for (const devHost of ['host.docker.internal:8815', '192.168.1.10:8815']) {
+    for (const devHost of [
+      'host.docker.internal:8815',
+      '192.168.1.10:8815',
+      'abc.trycloudflare.com',
+    ]) {
       const okDev = await devHandler(
         new Request(`http://${devHost}/mcp`, {
           method: 'POST',

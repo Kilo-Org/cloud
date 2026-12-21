@@ -280,25 +280,6 @@ function isLocalhostHostname(hostname: string): boolean {
   );
 }
 
-/** Private LAN / Docker-bridge hostnames used by non-browser dev callers (sandboxes, mobile devices). */
-function isPrivateDevHostname(hostname: string): boolean {
-  const normalized = hostname.toLowerCase();
-  if (normalized === 'host.docker.internal' || normalized.endsWith('.local')) return true;
-  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(normalized);
-  if (!ipv4) return false;
-  const a = Number(ipv4[1]);
-  const b = Number(ipv4[2]);
-  const c = Number(ipv4[3]);
-  const d = Number(ipv4[4]);
-  if (a > 255 || b > 255 || c > 255 || d > 255) return false;
-  return (
-    a === 10 ||
-    (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 168) ||
-    (a === 100 && b >= 64 && b <= 127)
-  );
-}
-
 function extractHostHeaderHostname(hostHeader: string): string | null {
   const trimmed = hostHeader.trim();
   if (!trimmed || /\s/.test(trimmed)) return null;
@@ -336,9 +317,14 @@ export function validateOriginAndHost(request: Request, expectedHostname?: strin
   }
   const rawOrigin = request.headers.get('Origin');
   if (servingLocalhost) {
+    // Browsers always attach Origin on POST requests, so DNS rebinding is
+    // enforced whenever Origin is present (both Host and Origin must be
+    // localhost). Non-browser dev callers (Docker host.docker.internal, LAN
+    // mobile devices, cloudflared tunnels) omit Origin and pass when Host
+    // matches the request URL.
     const allowedDevHost =
       isLocalhostHostname(effectiveHost) ||
-      (rawOrigin === null && isPrivateDevHostname(effectiveHost));
+      (rawOrigin === null && effectiveHost === url.hostname.toLowerCase());
     if (!allowedDevHost) {
       return 'Forbidden Host header for localhost MCP server.';
     }

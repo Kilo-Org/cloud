@@ -209,6 +209,58 @@ describe('rankCandidates', () => {
     expect(ranked[1].estimatedRequestCostUsd).toBe(0.5);
   });
 
+  it('retains the published estimate for unpriced candidates when requestTokens is null or omitted', () => {
+    const candidates = [
+      { ...rankInput('unpriced', 1, 0, 500), estimatedRequestCostUsd: 0.5 },
+      rankInput('paid', 1, 0.01, 500),
+    ];
+    for (const options of [undefined, { requestTokens: null }, { profile: null }]) {
+      const ranked = rankCandidates(candidates, 0.9, options);
+      expect(order(ranked)).toEqual(['paid', 'unpriced']);
+      expect(ranked[1].estimatedRequestCostUsd).toBe(0.5);
+    }
+    const withProfile = rankCandidates(candidates, 0.9, {
+      profile: { uncachedInputTokens: 100, cachedInputTokens: 0 },
+    });
+    expect(withProfile[1].estimatedRequestCostUsd).toBe(0.5);
+  });
+
+  it('ranks unpriced candidates identically for requestTokens and a cold profile', () => {
+    const candidates = [
+      { ...rankInput('unpriced', 1, 0.001), estimatedRequestCostUsd: 0.5 },
+      {
+        ...rankInput('priced', 1, 0.01),
+        pricing: {
+          promptUsdPerToken: 0.001,
+          completionUsdPerToken: 0.003,
+          cacheReadUsdPerToken: 0.1,
+        },
+      },
+    ];
+    for (const requestTokens of [0, 100]) {
+      const byTokens = rankCandidates(candidates, 0.9, { requestTokens });
+      const byProfile = rankCandidates(candidates, 0.9, {
+        profile: { uncachedInputTokens: requestTokens, cachedInputTokens: 0 },
+      });
+      expect(order(byTokens)).toEqual(order(byProfile));
+      expect(byTokens.map(c => c.estimatedRequestCostUsd)).toEqual(
+        byProfile.map(c => c.estimatedRequestCostUsd)
+      );
+    }
+  });
+
+  it('keeps a published $0 unpriced estimate free without requestTokens', () => {
+    const ranked = rankCandidates(
+      [
+        rankInput('paid', 1, 0.0001, 500),
+        { ...rankInput('unpriced-free', 0.99, 0.5, 20_000), estimatedRequestCostUsd: 0 },
+      ],
+      0.95
+    );
+    expect(order(ranked)).toEqual(['unpriced-free', 'paid']);
+    expect(ranked[0].estimatedRequestCostUsd).toBe(0);
+  });
+
   it('keeps a $0 candidate free at an actual request size', () => {
     const ranked = rankCandidates(
       [

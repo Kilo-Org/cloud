@@ -98,12 +98,14 @@ function resolveRequestCostUsd(
   requestTokens: number | null,
   profile: ProductionTokenProfile | null
 ): number {
-  if (requestTokens === null) return estimateRequestCostUsd(candidate, profile);
   if (candidate.pricing != null) {
-    return estimateRequestCostUsd(candidate, {
-      uncachedInputTokens: requestTokens,
-      cachedInputTokens: 0,
-    });
+    if (requestTokens !== null) {
+      return estimateRequestCostUsd(candidate, {
+        uncachedInputTokens: requestTokens,
+        cachedInputTokens: 0,
+      });
+    }
+    return estimateRequestCostUsd(candidate, profile);
   }
   return candidate.estimatedRequestCostUsd ?? estimateRequestCostUsd(candidate, profile);
 }

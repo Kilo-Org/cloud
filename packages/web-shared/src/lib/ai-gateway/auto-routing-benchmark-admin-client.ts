@@ -11,6 +11,7 @@ import {
   BenchmarkRunSummariesResponseSchema,
   BenchmarkRunCancelResponseSchema,
   BENCHMARK_ALIAS_PROMOTION_PATH,
+  BENCHMARK_ROUTING_TABLE_PATH,
   AliasPromotionAcquireResponseSchema,
   AliasPromotionReleaseResponseSchema,
   CUSTOM_ROUTER_BLOCKED_MODELS_PATH,
@@ -250,7 +251,7 @@ export function getBenchmarkRoutingTable(
 ) {
   return fetchBenchmarkAdmin(
     'benchmarkRoutingTablesRead',
-    `/admin/routing-table?router=${router}`,
+    `${BENCHMARK_ROUTING_TABLE_PATH}?router=${router}`,
     { method: 'GET', signal },
     BenchmarkRoutingTableResponseSchema
   );

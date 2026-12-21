@@ -1,3 +1,4 @@
+import type * as AutoRoutingContracts from '@kilocode/auto-routing-contracts';
 import {
   BENCHMARK_CASE_ADMIT_PATH,
   CUSTOM_ROUTER_EVAL_CASE_PATH,
@@ -502,6 +503,52 @@ describe('route table', () => {
       ),
     ].sort();
     expect(GOVERNED_ROUTES.map(r => `${r.method} ${r.path}`).sort()).toEqual(registered);
+  });
+
+  it('governs the benchmark admin read routes at their exact paths', () => {
+    expect(GOVERNED_ROUTES).toEqual(
+      expect.arrayContaining([
+        { method: 'GET', path: '/admin/routing-table', family: 'routingTablesRead' },
+        { method: 'GET', path: '/admin/classifier-winner', family: 'routingTablesRead' },
+      ])
+    );
+  });
+
+  it('registers and governs the admin reads at the shared contract paths', async () => {
+    const actual = await vi.importActual<typeof AutoRoutingContracts>(
+      '@kilocode/auto-routing-contracts'
+    );
+    vi.doMock('@kilocode/auto-routing-contracts', () => ({
+      ...actual,
+      BENCHMARK_ROUTING_TABLE_PATH: '/admin/shared-routing-table',
+      BENCHMARK_CLASSIFIER_WINNER_PATH: '/admin/shared-classifier-winner',
+    }));
+    try {
+      vi.resetModules();
+      const [{ GOVERNED_ROUTES: routes, routeFamily: family }, { registerAdminRoutes }] =
+        await Promise.all([import('./auth'), import('./admin')]);
+
+      expect(routes).toEqual(
+        expect.arrayContaining([
+          { method: 'GET', path: '/admin/shared-routing-table', family: 'routingTablesRead' },
+          { method: 'GET', path: '/admin/shared-classifier-winner', family: 'routingTablesRead' },
+        ])
+      );
+      expect(family('GET', '/admin/shared-routing-table')).toBe('routingTablesRead');
+      expect(family('GET', '/admin/shared-classifier-winner')).toBe('routingTablesRead');
+
+      const app = new Hono<HonoEnv>();
+      registerAdminRoutes(app);
+      expect(app.routes.map(route => `${route.method} ${route.path}`)).toEqual(
+        expect.arrayContaining([
+          'GET /admin/shared-routing-table',
+          'GET /admin/shared-classifier-winner',
+        ])
+      );
+    } finally {
+      vi.doUnmock('@kilocode/auto-routing-contracts');
+      vi.resetModules();
+    }
   });
 });
 

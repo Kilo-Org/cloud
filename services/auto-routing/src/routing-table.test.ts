@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { RoutingTable } from '@kilocode/auto-routing-contracts';
+import type * as AutoRoutingContracts from '@kilocode/auto-routing-contracts';
 import { clearRoutingTableCache, getRoutingTable } from './routing-table';
 import { stsBinding } from './test-support/sts-bundle';
 
-const SAMPLE_TABLE: RoutingTable = {
+const SAMPLE_TABLE: AutoRoutingContracts.RoutingTable = {
   version: 'bench-run-1',
   generatedAt: '2026-06-12T00:00:00.000Z',
   minAccuracy: 0.7,
@@ -186,6 +186,31 @@ describe('getRoutingTable', () => {
       JSON.stringify(frontierTable),
       expect.anything()
     );
+  });
+
+  it('reads the origin routing table at the shared contract path', async () => {
+    const actual = await vi.importActual<typeof AutoRoutingContracts>(
+      '@kilocode/auto-routing-contracts'
+    );
+    vi.doMock('@kilocode/auto-routing-contracts', () => ({
+      ...actual,
+      BENCHMARK_ROUTING_TABLE_PATH: '/admin/shared-routing-table',
+    }));
+    try {
+      vi.resetModules();
+      const { getRoutingTable: mockedGetRoutingTable } = await import('./routing-table');
+      const fetch = vi.fn(async () => Response.json({ table: SAMPLE_TABLE, publishedAt: null }));
+      const env = makeEnv(null);
+      env.BENCHMARK_SERVICE.fetch = fetch;
+      await mockedGetRoutingTable(env, 'frontier');
+      expect(fetch).toHaveBeenCalledWith(
+        'https://auto-routing-benchmark/admin/shared-routing-table?router=frontier',
+        expect.anything()
+      );
+    } finally {
+      vi.doUnmock('@kilocode/auto-routing-contracts');
+      vi.resetModules();
+    }
   });
 
   it('does not substitute the efficient table when the frontier table is missing', async () => {

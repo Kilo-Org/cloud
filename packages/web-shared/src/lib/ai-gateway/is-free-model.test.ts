@@ -151,6 +151,10 @@ describe('hasBestEffortGuessDataCollectionRequirement', () => {
       'acme/training-model',
       customLlmDefinition({ pricing, may_train_on_prompts: true })
     );
+    await insertCustomLlmForTest(
+      'acme/custom-model-free',
+      customLlmDefinition({ pricing, may_train_on_prompts: false })
+    );
   });
 
   afterAll(async () => {
@@ -158,6 +162,7 @@ describe('hasBestEffortGuessDataCollectionRequirement', () => {
     await deleteCustomLlmForTest('acme/priced-custom-model');
     await deleteCustomLlmForTest('acme/no-training-model');
     await deleteCustomLlmForTest('acme/training-model');
+    await deleteCustomLlmForTest('acme/custom-model-free');
   });
 
   test.each([
@@ -165,6 +170,7 @@ describe('hasBestEffortGuessDataCollectionRequirement', () => {
     ['acme/priced-custom-model', true],
     ['acme/training-model', true],
     ['acme/no-training-model', false],
+    ['acme/custom-model-free', true],
     ['openrouter/free', true],
     ['openai/gpt-4o', false],
     ['fake-deterministic', false],

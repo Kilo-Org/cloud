@@ -20,6 +20,7 @@ function personalAuth(overrides: Record<string, unknown> = {}) {
   return {
     user: { id: ownerId, is_admin: true },
     credential: 'human_bearer',
+    deviceSessionId: 'device-1',
     authFailedResponse: null,
     ...overrides,
   };
@@ -106,6 +107,35 @@ describe('Factory personal API admission', () => {
     }
   );
 
+  it('admits normal UTS browser sessions that carry the cookie generation binding', async () => {
+    mockGetUserFromAuth.mockResolvedValue(
+      personalAuth({
+        credential: 'uts_session',
+        scopedUtsBrowserSession: true,
+        deviceSessionId: undefined,
+      })
+    );
+
+    await expect(admit(new Request(contentUrl))).resolves.toEqual({ allowed: true, ownerId });
+    expect(mockGetFactoryAccess).toHaveBeenCalledWith(ownerId);
+  });
+
+  it('rejects unmarked legacy bearer tokens such as organization KiloClaw workload keys', async () => {
+    mockGetUserFromAuth.mockResolvedValue(
+      personalAuth({ credential: 'human_bearer', deviceSessionId: undefined })
+    );
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const error = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    await expectPrivateEmpty(
+      await admit(new Request(contentUrl, { headers: { authorization: 'Bearer unmarked-key' } })),
+      404
+    );
+    expect(mockGetFactoryAccess).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
+  });
+
   it('derives the owner only from authentication and ignores query or header identity', async () => {
     const request = new Request(`${contentUrl}?ownerId=oauth%2Fother&userId=oauth%2Fother`, {
       headers: { 'x-owner-id': 'oauth/other', 'x-user-id': 'oauth/other' },
@@ -125,7 +155,6 @@ describe('Factory personal API admission', () => {
     ['human_bearer', { botId: 'bot-1' }],
     ['human_bearer', { organizationId: 'org-1' }],
     ['human_bearer', { signedOrganizationId: 'org-1' }],
-    ['uts_session', { scopedUtsBrowserSession: true }],
     ['human_bearer', { tokenSource: 'cloud-agent' }],
   ])(
     'rejects non-personal %s credentials (%j) without storage access',

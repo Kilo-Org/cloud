@@ -27,7 +27,8 @@ CREATE TABLE "factory"."idempotency_records" (
 ALTER TABLE "factory"."journal" ADD COLUMN "owner_id" text;--> statement-breakpoint
 ALTER TABLE "factory"."journal" ADD COLUMN "actor_kind" text;--> statement-breakpoint
 ALTER TABLE "factory"."instruction_versions" ADD COLUMN "owner_id" text;--> statement-breakpoint
-CREATE INDEX "factory_content_cleanup_idx" ON "factory"."content_versions" USING btree ("created_at","id");--> statement-breakpoint
+CREATE INDEX "factory_content_cleanup_idx" ON "factory"."content_versions" USING btree ("created_at","id") WHERE "factory"."content_versions"."state" in ('pending', 'abandoned');--> statement-breakpoint
+CREATE INDEX "factory_attempt_instructions_version_idx" ON "factory"."attempt_instructions" USING btree ("version_id");--> statement-breakpoint
 CREATE INDEX "factory_journal_owner_cursor_idx" ON "factory"."journal" USING btree ("owner_id","timestamp","id");--> statement-breakpoint
 ALTER TABLE "factory"."journal" ADD CONSTRAINT "factory_journal_actor_kind" CHECK ("factory"."journal"."actor_kind" is null or "factory"."journal"."actor_kind" in ('user', 'factory'));--> statement-breakpoint
 ALTER TABLE "factory"."journal" ADD CONSTRAINT "factory_journal_owner" CHECK ("factory"."journal"."owner_id" is null or length("factory"."journal"."owner_id") > 0);--> statement-breakpoint

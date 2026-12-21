@@ -1,5 +1,5 @@
 {
-  "id": "1f19a23a-bb57-4751-b8a8-2a8335056bb2",
+  "id": "448ee02b-fd90-4169-a533-b9ca2a117c06",
   "prevId": "1a45140e-5898-4bd5-a9a2-7a4cbf729429",
   "version": "7",
   "dialect": "postgresql",
@@ -21,7 +21,23 @@
           "notNull": true
         }
       },
-      "indexes": {},
+      "indexes": {
+        "factory_attempt_instructions_version_idx": {
+          "name": "factory_attempt_instructions_version_idx",
+          "columns": [
+            {
+              "expression": "version_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
       "foreignKeys": {
         "attempt_instructions_version_id_instruction_versions_id_fk": {
           "name": "attempt_instructions_version_id_instruction_versions_id_fk",
@@ -100,6 +116,7 @@
             }
           ],
           "isUnique": false,
+          "where": "\"factory\".\"content_versions\".\"state\" in ('pending', 'abandoned')",
           "concurrently": false,
           "method": "btree",
           "with": {}

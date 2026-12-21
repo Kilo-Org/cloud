@@ -3,7 +3,7 @@ import 'server-only';
 import { getUserFromAuth, type GetAuthResponse } from '@kilocode/web-shared/lib/user/server';
 import { factoryEnabled, getFactoryAccess } from './runtime';
 
-const PERSONAL_CREDENTIALS = new Set(['session', 'uts_session', 'human_bearer']);
+const PERSONAL_SESSION_CREDENTIALS = new Set(['session', 'uts_session']);
 const NO_STORE = 'private, no-store';
 
 export type FactoryApiAdmission =
@@ -15,18 +15,18 @@ function refusal(status: number) {
 }
 
 export function isPersonalFactoryCredential(auth: GetAuthResponse): boolean {
-  if (!auth.user || !auth.credential || !PERSONAL_CREDENTIALS.has(auth.credential)) {
-    return false;
-  }
+  if (!auth.user || !auth.credential) return false;
   if (auth.cloudAgentAuthority !== undefined) return false;
   if (auth.cloudAgentRuntimeProxied) return false;
   if (auth.internalApiUse) return false;
   if (auth.botId !== undefined) return false;
   if (auth.organizationId !== undefined) return false;
   if (auth.signedOrganizationId !== undefined) return false;
-  if (auth.scopedUtsBrowserSession === true) return false;
   if (auth.tokenSource !== undefined) return false;
-  return true;
+  if (PERSONAL_SESSION_CREDENTIALS.has(auth.credential)) return true;
+  if (auth.credential !== 'human_bearer') return false;
+  // A verified active device session separates personal logins from unmarked legacy workload keys.
+  return auth.deviceSessionId !== undefined;
 }
 
 export async function admitFactoryApiRequest(request: Request): Promise<FactoryApiAdmission> {

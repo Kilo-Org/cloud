@@ -5,7 +5,7 @@ import { and, eq, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import { z } from 'zod';
-import { kilocode_users } from '@kilocode/db/schema';
+import { device_sessions, kilocode_users } from '@kilocode/db/schema';
 import { db as cloudDb } from '@kilocode/web-shared/lib/drizzle';
 import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -77,6 +77,15 @@ function memoryStore(overrides: Partial<FactoryBlobStore> = {}) {
 async function responseText(stream: ReadableStream<Uint8Array> | null) {
   if (!stream) throw new Error('Expected a content stream');
   return new Response(stream).text();
+}
+
+async function createDeviceToken(user: Parameters<typeof generateApiToken>[0]) {
+  const [session] = await cloudDb
+    .insert(device_sessions)
+    .values({ kilo_user_id: user.id })
+    .returning({ id: device_sessions.id });
+  if (!session) throw new Error('Expected a device session');
+  return generateApiToken(user, { deviceSessionId: session.id }, { expiresIn: 3600 });
 }
 
 describe('Factory storage with real PostgreSQL', () => {
@@ -188,7 +197,7 @@ describe('Factory storage with real PostgreSQL', () => {
     }
   });
 
-  it('admits only current permitted personal bearer tokens and revokes immediately', async () => {
+  it('admits only current permitted device-session bearer tokens and revokes immediately', async () => {
     const { store } = memoryStore();
     const env = jest.replaceProperty(process, 'env', {
       ...process.env,
@@ -202,8 +211,9 @@ describe('Factory storage with real PostgreSQL', () => {
       const otherAdmin = await insertTestUser({ is_admin: true, can_access_factory: true });
       const legacy = await insertTestUser({ is_admin: true });
       await db.insert(factoryAccessGrants).values({ userId: legacy.id });
-      const ownerToken = await generateApiToken(owner, undefined, { expiresIn: 3600 });
-      const otherToken = await generateApiToken(otherAdmin, undefined, { expiresIn: 3600 });
+      const ownerToken = await createDeviceToken(owner);
+      const otherToken = await createDeviceToken(otherAdmin);
+      const unmarkedOwnerToken = await generateApiToken(owner, undefined, { expiresIn: 3600 });
       const legacyToken = await generateApiToken(legacy, undefined, { expiresIn: 3600 });
       const delegatedToken = await generateApiToken(
         owner,
@@ -224,7 +234,7 @@ describe('Factory storage with real PostgreSQL', () => {
         ownerId: otherAdmin.id,
       });
 
-      for (const denied of [legacyToken, delegatedToken]) {
+      for (const denied of [legacyToken, unmarkedOwnerToken, delegatedToken]) {
         const admission = await admitFactoryApiRequest(apiRequest(denied));
         expect(admission.allowed).toBe(false);
         if (!admission.allowed) {
@@ -266,8 +276,9 @@ describe('Factory storage with real PostgreSQL', () => {
     try {
       const owner = await insertTestUser({ is_admin: true, can_access_factory: true });
       const otherOwner = await insertTestUser({ is_admin: true, can_access_factory: true });
-      const ownerToken = await generateApiToken(owner, undefined, { expiresIn: 3600 });
-      const otherToken = await generateApiToken(otherOwner, undefined, { expiresIn: 3600 });
+      const ownerToken = await createDeviceToken(owner);
+      const otherToken = await createDeviceToken(otherOwner);
+      const unmarkedToken = await generateApiToken(owner, undefined, { expiresIn: 3600 });
       const versionId = await stageFactoryContent(db, store, owner.id, 'owned private text');
       await db.transaction(tx => publishFactoryContent(tx, owner.id, versionId));
       const { GET } = await import('@/app/api/factory/content/[versionId]/route');
@@ -288,6 +299,10 @@ describe('Factory storage with real PostgreSQL', () => {
       );
       expect(owned.headers.has('location')).toBe(false);
       expect(await owned.text()).toBe('owned private text');
+
+      const unmarked = await download(unmarkedToken);
+      expect(unmarked.status).toBe(404);
+      expect(await unmarked.text()).toBe('');
 
       const foreign = await download(
         otherToken,
@@ -406,6 +421,16 @@ describe('Factory storage with real PostgreSQL', () => {
     });
     await db.insert(attemptInstructions).values({ attemptId, versionId: pinnedLegacyId });
 
+    const abandonedLegacyId = randomUUID();
+    const abandonedLegacyKey = `instructions/${abandonedLegacyId}`;
+    objects.set(abandonedLegacyKey, 'abandoned legacy');
+    await db.insert(instructionVersions).values({
+      id: abandonedLegacyId,
+      objectKey: abandonedLegacyKey,
+      state: 'pending',
+      createdAt: new Date(0),
+    });
+
     await cleanAbandonedFactoryInstructions(db, store);
 
     const remaining = await db
@@ -419,6 +444,16 @@ describe('Factory storage with real PostgreSQL', () => {
       .from(attemptInstructions)
       .where(eq(attemptInstructions.attemptId, attemptId));
     expect(pins).toEqual([{ attemptId, versionId: pinnedLegacyId }]);
+    expect(
+      await db
+        .select()
+        .from(instructionVersions)
+        .where(eq(instructionVersions.id, abandonedLegacyId))
+    ).toEqual([]);
+    expect(objects.has(abandonedLegacyKey)).toBe(false);
+    expect(
+      await db.select().from(instructionVersions).where(eq(instructionVersions.id, legacyId))
+    ).toHaveLength(1);
   });
 
   it('pins an attempt idempotently and rejects a conflicting version without overwriting', async () => {
@@ -614,7 +649,7 @@ describe('Factory storage with real PostgreSQL', () => {
   it('reads attributable journal entries by owner with stable cursor pagination', async () => {
     const ownerId = `owner-${randomUUID()}`;
     const otherOwnerId = `owner-${randomUUID()}`;
-    const fixedTimestamp = new Date('2026-12-21T12:00:00.000Z');
+    const fixedTimestamp = new Date('2026-12-21T12:00:00.123Z');
     const appended = await db.transaction(async tx => {
       const entries = [];
       for (let index = 0; index < 5; index++) {
@@ -633,7 +668,7 @@ describe('Factory storage with real PostgreSQL', () => {
     });
     await db
       .update(factoryJournal)
-      .set({ timestamp: fixedTimestamp })
+      .set({ timestamp: sql`'2026-12-21T12:00:00.123456+00'::timestamptz` })
       .where(eq(factoryJournal.ownerId, ownerId));
     const otherEntry = await db.transaction(tx =>
       appendFactoryJournalEntry(tx, {
@@ -749,6 +784,7 @@ describe('Factory storage with real PostgreSQL', () => {
       key,
       request: { text: 'secret payload text', options: { b: 2, a: 1 } },
       responseSchema,
+      storedResponseSchema: responseSchema,
       write: writeFor(ownerId),
     });
     expect(first.status).toBe('applied');
@@ -760,6 +796,7 @@ describe('Factory storage with real PostgreSQL', () => {
       key: ` ${key}`.trim(),
       request: { options: { a: 1, b: 2 }, text: 'secret payload text' },
       responseSchema,
+      storedResponseSchema: responseSchema,
       write: writeFor(ownerId),
     });
     expect(replayed).toEqual({ status: 'replayed', response: first.response });
@@ -782,6 +819,7 @@ describe('Factory storage with real PostgreSQL', () => {
       key,
       request: { text: 'different payload' },
       responseSchema,
+      storedResponseSchema: responseSchema,
       write: writeFor(ownerId),
     });
     expect(conflict).toEqual({ status: 'conflict' });
@@ -809,6 +847,7 @@ describe('Factory storage with real PostgreSQL', () => {
       key,
       request: { text: 'secret payload text', options: { b: 2, a: 1 } },
       responseSchema,
+      storedResponseSchema: responseSchema,
       write: writeFor(otherOwnerId),
     });
     expect(otherOwner.status).toBe('applied');
@@ -834,9 +873,69 @@ describe('Factory storage with real PostgreSQL', () => {
       key,
       request: { ok: true },
       responseSchema: z.object({ ok: z.boolean() }),
+      storedResponseSchema: z.object({ ok: z.boolean() }),
       write: async () => ({ ok: true }),
     });
     expect(otherScope.status).toBe('applied');
+  });
+
+  it('does not reapply response transforms on replay and hashes __proto__ payload fields', async () => {
+    const ownerId = `owner-${randomUUID()}`;
+    const scope = `scope-${randomUUID()}`;
+    const key = `key-${randomUUID()}`;
+    const transformingSchema = z.string().transform(value => `${value}!`);
+    const storedSchema = z.string();
+    const first = await runFactoryIdempotentWrite({
+      db,
+      ownerId,
+      scope,
+      key,
+      request: { value: 'ok' },
+      responseSchema: transformingSchema,
+      storedResponseSchema: storedSchema,
+      write: async () => 'ok',
+    });
+    expect(first).toEqual({ status: 'applied', response: 'ok!' });
+    const replayed = await runFactoryIdempotentWrite({
+      db,
+      ownerId,
+      scope,
+      key,
+      request: { value: 'ok' },
+      responseSchema: transformingSchema,
+      storedResponseSchema: storedSchema,
+      write: async () => 'ok again',
+    });
+    expect(replayed).toEqual({ status: 'replayed', response: 'ok!' });
+
+    const protoKey = `proto-${randomUUID()}`;
+    const protoPayload: unknown = JSON.parse('{"__proto__": 1, "value": 42}');
+    const protoChanged: unknown = JSON.parse('{"__proto__": 2, "value": 42}');
+    const protoSchema = z.object({ ok: z.boolean() });
+    const protoFirst = await runFactoryIdempotentWrite({
+      db,
+      ownerId,
+      scope,
+      key: protoKey,
+      request: protoPayload,
+      responseSchema: protoSchema,
+      storedResponseSchema: protoSchema,
+      write: async () => ({ ok: true }),
+    });
+    expect(protoFirst.status).toBe('applied');
+    const protoConflict = await runFactoryIdempotentWrite({
+      db,
+      ownerId,
+      scope,
+      key: protoKey,
+      request: protoChanged,
+      responseSchema: protoSchema,
+      storedResponseSchema: protoSchema,
+      write: async () => ({ ok: true }),
+    });
+    expect(protoConflict).toEqual({ status: 'conflict' });
+    expect(hashFactoryRequest(protoPayload)).not.toBe(hashFactoryRequest(protoChanged));
+    expect(hashFactoryRequest(protoPayload)).not.toBe(hashFactoryRequest({ value: 42 }));
   });
 
   it('serializes concurrent idempotent retries and rolls back failed writes for retry', async () => {
@@ -870,6 +969,7 @@ describe('Factory storage with real PostgreSQL', () => {
       key,
       request: { value: 42 },
       responseSchema,
+      storedResponseSchema: responseSchema,
       write,
     });
     await started.promise;
@@ -880,6 +980,7 @@ describe('Factory storage with real PostgreSQL', () => {
       key,
       request: { value: 42 },
       responseSchema,
+      storedResponseSchema: responseSchema,
       write,
     });
     release.resolve();
@@ -903,6 +1004,7 @@ describe('Factory storage with real PostgreSQL', () => {
         key: failedKey,
         request: { value: 1 },
         responseSchema,
+        storedResponseSchema: responseSchema,
         write: async () => {
           failedCalls++;
           throw new Error('write failed');
@@ -928,6 +1030,7 @@ describe('Factory storage with real PostgreSQL', () => {
       key: failedKey,
       request: { value: 1 },
       responseSchema,
+      storedResponseSchema: responseSchema,
       write: async () => {
         failedCalls++;
         return { value: 1 };
@@ -945,6 +1048,7 @@ describe('Factory storage with real PostgreSQL', () => {
         key: invalidKey,
         request: { value: 2 },
         responseSchema: z.object({ value: z.number().min(10) }),
+        storedResponseSchema: z.object({ value: z.number() }),
         write: async () => ({ value: 2 }),
       })
     ).rejects.toThrow();
@@ -1004,6 +1108,14 @@ describe('Factory storage with real PostgreSQL', () => {
           'update factory.attempt_instructions set version_id = $1 where attempt_id = $2',
           [secondInstructionId, `attempt-${instructionId}`]
         );
+        const deletableInstructionId = randomUUID();
+        await client!.query(
+          'insert into factory.instruction_versions (id, owner_id, object_key) values ($1, $2, $3)',
+          [deletableInstructionId, 'grant-owner', `instructions/${deletableInstructionId}`]
+        );
+        await client!.query('delete from factory.instruction_versions where id = $1', [
+          deletableInstructionId,
+        ]);
 
         const contentId = randomUUID();
         await client!.query(
@@ -1042,6 +1154,23 @@ describe('Factory storage with real PostgreSQL', () => {
         await expect(client!.query('select * from factory.access_grants')).rejects.toThrow(
           /permission denied/
         );
+        await expect(
+          client!.query(
+            "insert into factory.access_grants (user_id, role) values ('grant-owner', 'factory_user')"
+          )
+        ).rejects.toThrow(/permission denied/);
+        await expect(
+          client!.query("update factory.access_grants set role = 'factory_user'")
+        ).rejects.toThrow(/permission denied/);
+        await expect(client!.query('delete from factory.access_grants')).rejects.toThrow(
+          /permission denied/
+        );
+        await expect(
+          client!.query(
+            'update factory.attempt_instructions set attempt_id = $1 where attempt_id = $2',
+            ['changed', `attempt-${instructionId}`]
+          )
+        ).rejects.toThrow(/permission denied/);
         await expect(
           client!.query("update factory.journal set outcome = 'changed'")
         ).rejects.toThrow(/permission denied/);

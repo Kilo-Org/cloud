@@ -81,7 +81,9 @@ export const contentVersions = factory.table(
   table => [
     check('factory_content_key', sql`${table.objectKey} = 'content/' || ${table.id}::text`),
     check('factory_content_owner', sql`length(${table.ownerId}) > 0`),
-    index('factory_content_cleanup_idx').on(table.createdAt, table.id),
+    index('factory_content_cleanup_idx')
+      .on(table.createdAt, table.id)
+      .where(sql`${table.state} in ('pending', 'abandoned')`),
   ]
 );
 
@@ -104,9 +106,13 @@ export const idempotencyRecords = factory.table(
   ]
 );
 
-export const attemptInstructions = factory.table('attempt_instructions', {
-  attemptId: text('attempt_id').primaryKey(),
-  versionId: uuid('version_id')
-    .notNull()
-    .references(() => instructionVersions.id),
-});
+export const attemptInstructions = factory.table(
+  'attempt_instructions',
+  {
+    attemptId: text('attempt_id').primaryKey(),
+    versionId: uuid('version_id')
+      .notNull()
+      .references(() => instructionVersions.id),
+  },
+  table => [index('factory_attempt_instructions_version_idx').on(table.versionId)]
+);

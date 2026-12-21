@@ -20,14 +20,12 @@ export type FactoryIdempotentWriteResult<T> =
 function sortJsonValue(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(sortJsonValue);
   if (value !== null && typeof value === 'object') {
-    const sorted: Record<string, unknown> = {};
-    const entries = Object.entries(value).sort(([left], [right]) =>
-      left < right ? -1 : left > right ? 1 : 0
+    return Object.fromEntries(
+      Object.entries(value)
+        .filter(([, item]) => item !== undefined)
+        .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+        .map(([key, item]) => [key, sortJsonValue(item)])
     );
-    for (const [key, item] of entries) {
-      if (item !== undefined) sorted[key] = sortJsonValue(item);
-    }
-    return sorted;
   }
   return value;
 }
@@ -46,6 +44,7 @@ export async function runFactoryIdempotentWrite<T>(input: {
   key: string;
   request: unknown;
   responseSchema: z.ZodType<T>;
+  storedResponseSchema: z.ZodType<T>;
   write: (tx: FactoryTransaction) => Promise<T>;
 }): Promise<FactoryIdempotentWriteResult<T>> {
   const key = factoryIdempotencyKeySchema.safeParse(input.key);
@@ -99,6 +98,6 @@ export async function runFactoryIdempotentWrite<T>(input: {
       .limit(1);
     if (!existing) throw new Error('Factory idempotency record is unavailable');
     if (existing.requestHash !== requestHash) return { status: 'conflict' };
-    return { status: 'replayed', response: input.responseSchema.parse(existing.response) };
+    return { status: 'replayed', response: input.storedResponseSchema.parse(existing.response) };
   });
 }

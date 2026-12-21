@@ -32,7 +32,10 @@ pnpm --filter web factory:migrate --apply
 ```
 
 The migrator uses its own lock and `factory_migrations` ledger. If another migration is running,
-wait for it to finish before retrying. Reapplying a completed migration is safe.
+wait for it to finish before retrying. Reapplying a completed migration is safe. Run the migration
+only inside the Factory-off cutover window while `FACTORY_ENABLED` is unset or false and no Factory
+runtime is writing: the transactional migrator builds indexes and validates check constraints on
+the existing historical `journal` and `instruction_versions` tables under table locks.
 
 During provisioning or migration, have the database administrator apply these privileges in
 `factory`. The pin upsert needs column-level `UPDATE (version_id)` even for same-version retries.
@@ -85,27 +88,32 @@ a default store, or expose either store to Preview, Development, or the AI gatew
    not create versions.
 4. Without permission, including as a Superadmin or former tester, verify the item is hidden and
    direct page, API and download access is not found. Browser routes require a browser session;
-   owner-scoped API paths accept supported personal authentication and reject delegated workers,
-   service assertions, bot tokens, Cloud Agent scoped authorities and organization-bound sessions.
-   Identity comes only from authentication; never accept owner or user IDs from bodies or query
-   strings. Revoke via **Manage** and verify the next request cannot retrieve content, including
-   with the old session. Recheck after sign-in. Removal of platform admin access also clears the
-   permission.
+   owner-scoped API paths accept browser sessions and personal bearer tokens bound to a verified
+   active device session. Unmarked legacy bearer tokens, including organization KiloClaw runtime
+   keys and previously issued unmarked workload credentials, are rejected along with delegated
+   workers, service assertions, bot tokens, Cloud Agent scoped authorities and organization-bound
+   sessions. Normal UTS browser sessions that carry the cookie generation binding are admitted;
+   actual organization and delegation claims are rejected. Identity comes only from authentication;
+   never accept owner or user IDs from bodies or query strings. Revoke via **Manage** and verify the
+   next request cannot retrieve content, including with the old session. Recheck after sign-in.
+   Removal of platform admin access also clears the permission.
 
 ## Owner-scoped personal API
 
 The Factory API prefix is `/api/factory`. Every request rechecks the switch, the active unblocked
 platform admin's current `can_access_factory` permission on the primary and the resource owner.
-Cross-owner, foreign or legacy unowned content returns 404 without revealing metadata. Responses are
-private, no-store downloads; provider URLs, object keys, payloads, idempotency keys and credentials
-are never logged or returned.
+Cross-owner, foreign or legacy unowned content returns 404 without revealing metadata. Personal
+bearer admission requires a verified active device session; unmarked legacy bearer tokens are
+rejected because organization KiloClaw provisioning and other workload issuers produce the same
+shape. Responses are private, no-store downloads; provider URLs, object keys, payloads, idempotency
+keys and credentials are never logged or returned.
 
-Example authenticated content read (replace the placeholder and keep tokens out of prompts, logs,
-repository files and shell history):
+Example authenticated content read using a device-session personal bearer credential (replace the
+placeholder and keep tokens out of prompts, logs, repository files and shell history):
 
 ```bash
 curl --fail --silent --show-error \
-  -H "Authorization: Bearer $KILO_API_TOKEN" \
+  -H "Authorization: Bearer $FACTORY_DEVICE_TOKEN" \
   "https://app.kilo.ai/api/factory/content/<content-version-id>"
 ```
 
@@ -131,14 +139,18 @@ rollback.
 - `factory.access_grants` is historical enrollment only and is never read for authorization. Do not
   delete it as part of rollback and do not backfill ownership from it or from tester notes.
 - Legacy `instruction_versions` and `journal` rows with `owner_id IS NULL` have no proven owner and
-  are denied to every owner. Keep their rows and pins (`attempt_instructions`); never guess an
-  owner. Ready content versions and pinned instruction versions stay while referenced by revisions
-  or attempt history. Idempotency records retain only a canonical request hash and the committed
-  response; they contain no raw request payload and are never logged.
+  are denied to every owner. Keep their ready rows, historical audit and pins (`attempt_instructions`);
+  never guess an owner. Unpinned legacy `pending`/`abandoned` uploads remain eligible for the bounded
+  abandoned-upload cleanup. Ready content versions and pinned instruction versions stay while
+  referenced by revisions or attempt history. Idempotency records retain only a canonical request
+  hash and the committed response; they contain no raw request payload and are never logged.
 - Cloud account deletion does not cascade into the isolated Factory database because there are no
   cross-database foreign keys or shared storage connections. For an account erasure request, an
   operator with direct Factory database access uses the opaque Kilo user ID to remove that owner's
   unreferenced pending uploads, then owner-scoped content and instruction rows and their Blob
-  objects where not pinned, and owner-scoped idempotency records. Preserve journal audit rows
-  (metadata only, no payload text or provider URLs) and pinned instruction history. Re-run cleanup
-  and verify remaining references. Never infer ownership for legacy rows.
+  objects only after verifying they are unreferenced, and owner-scoped idempotency records. For
+  `content_versions`, this schema has no pin or reference table: verify all domain revision
+  references before deleting a ready content row or Blob object. For `instruction_versions`,
+  "not pinned" means no `attempt_instructions` row references the version. Preserve journal audit
+  rows (metadata only, no payload text or provider URLs) and pinned instruction history. Re-run
+  cleanup and verify remaining references. Never infer ownership for legacy rows.

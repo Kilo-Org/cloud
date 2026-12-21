@@ -1,4 +1,4 @@
-import { and, desc, eq, lt, or } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { FactoryDatabase, FactoryTransaction } from './database';
 import { factoryJournal } from './schema';
@@ -80,19 +80,19 @@ export async function readFactoryJournalPage(
   if (!parsedLimit.success) throw new Error('Factory journal limit is invalid');
   const limit = parsedLimit.data;
 
-  let anchor: { id: string; timestamp: Date } | undefined;
+  let cursor: string | undefined;
   if (input.cursor !== undefined && input.cursor !== null) {
     const parsedCursor = journalCursorSchema.safeParse(input.cursor);
     if (!parsedCursor.success) throw new FactoryJournalCursorError();
     const [row] = await db
-      .select({ id: factoryJournal.id, timestamp: factoryJournal.timestamp })
+      .select({ id: factoryJournal.id })
       .from(factoryJournal)
       .where(
         and(eq(factoryJournal.id, parsedCursor.data), eq(factoryJournal.ownerId, input.ownerId))
       )
       .limit(1);
     if (!row) throw new FactoryJournalCursorError();
-    anchor = row;
+    cursor = parsedCursor.data;
   }
 
   const rows = await db
@@ -101,11 +101,12 @@ export async function readFactoryJournalPage(
     .where(
       and(
         eq(factoryJournal.ownerId, input.ownerId),
-        anchor
-          ? or(
-              lt(factoryJournal.timestamp, anchor.timestamp),
-              and(eq(factoryJournal.timestamp, anchor.timestamp), lt(factoryJournal.id, anchor.id))
-            )
+        cursor !== undefined
+          ? sql`(${factoryJournal.timestamp}, ${factoryJournal.id}) < (
+              select anchor.timestamp, anchor.id
+              from ${factoryJournal} anchor
+              where anchor.id = ${cursor} and anchor.owner_id = ${input.ownerId}
+            )`
           : undefined
       )
     )

@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, it, jest } from '@jest/globals';
+import { NormalizedProvider, OpenRouterProvider } from '@kilocode/db/schema-types';
 import { parseHTML } from 'linkedom';
 import React, { createElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -75,6 +76,32 @@ function openRouterLabels(document: Document) {
   );
 }
 
+it('uses the catalog’s monochrome hint only for trusted provider logos', async () => {
+  const { ProviderLogo } = await import('./ProviderLogo');
+  const icons = [
+    { url: '/images/mono.svg', treatment: 'mono' },
+    { url: '/images/color.svg', treatment: 'color' },
+    { url: 'https://untrusted.invalid/logo.svg', treatment: 'mono' },
+  ];
+  const document = renderDialog(
+    icons.map(icon => {
+      const parsed = OpenRouterProvider.shape.icon.parse(icon);
+      return createElement(ProviderLogo, {
+        key: icon.url,
+        icon: NormalizedProvider.shape.icon.parse(parsed),
+        className: 'size-4',
+      });
+    })
+  );
+  const logos = [...document.querySelectorAll('img')];
+  expect(logos.map(logo => logo.getAttribute('src'))).toEqual([
+    'https://openrouter.ai/images/mono.svg',
+    'https://openrouter.ai/images/color.svg',
+  ]);
+  expect(logos[0].classList.contains('invert')).toBe(true);
+  expect(logos[1].classList.contains('invert')).toBe(false);
+});
+
 it('shows retention and OpenRouter requirements per provider in model details', () => {
   const document = renderDialog(
     createElement(ModelDetailsDialog, {
@@ -93,7 +120,6 @@ it('shows retention and OpenRouter requirements per provider in model details', 
         ...policy,
         providerSlug: `provider-${index}`,
         providerDisplayName: `Provider ${index}`,
-        providerIconUrl: null,
         openRouterRequired: index === 1,
         inferenceRegions: [],
       })),
@@ -120,7 +146,6 @@ it.each([
           datacenters,
           providerSlug: 'provider-0',
           providerDisplayName: 'Provider 0',
-          providerIconUrl: null,
           modelCount: policies.length,
           retainsPrompts: true,
           trains: false,

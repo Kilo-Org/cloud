@@ -23,6 +23,7 @@ import {
   DataPrivacyLegend,
 } from '@/components/organizations/providers-and-models/PolicyPills';
 import { InferenceRegionFlags } from '@/components/organizations/providers-and-models/InferenceRegionFlags';
+import { ProviderLogo } from './ProviderLogo';
 import type {
   ModelRow,
   ProviderOffering,
@@ -123,7 +124,7 @@ export function ModelDetailsDialog({
               <TableHeader>
                 <TableRow>
                   <TableHead>Enabled</TableHead>
-                  <TableHead>Provider</TableHead>
+                  <TableHead className="w-62">Provider</TableHead>
                   <TableHead>In</TableHead>
                   <TableHead>Out</TableHead>
                   <TableHead className="text-center whitespace-nowrap">No training</TableHead>
@@ -147,17 +148,10 @@ export function ModelDetailsDialog({
                         />
                       </TableCell>
                       <TableCell className="font-medium whitespace-nowrap">
-                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
                           <div className="flex items-center gap-2">
-                            <div className="h-4 w-4 shrink-0">
-                              {offering.providerIconUrl ? (
-                                <img
-                                  src={offering.providerIconUrl}
-                                  alt=""
-                                  referrerPolicy="no-referrer"
-                                  className="h-4 w-4 object-contain"
-                                />
-                              ) : null}
+                            <div className="size-4 shrink-0">
+                              <ProviderLogo icon={offering.providerIcon} className="size-4" />
                             </div>
                             <span>{offering.providerDisplayName}</span>
                           </div>

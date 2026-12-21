@@ -3246,6 +3246,7 @@ export const OpenRouterProvider = z.object({
     .object({
       url: z.string(),
       className: z.string().optional(),
+      treatment: z.string().optional().catch(undefined),
     })
     .optional(),
 });
@@ -3272,12 +3273,7 @@ export const NormalizedProvider = z.object({
   }),
   headquarters: z.string().optional(),
   datacenters: z.array(z.string()).optional(),
-  icon: z
-    .object({
-      url: z.string(),
-      className: z.string().optional(),
-    })
-    .optional(),
+  icon: OpenRouterProvider.shape.icon,
   /**
    * Set on a direct BYOK provider that only serves an organization's own keys in catalog mode.
    * Provider allow-lists can name it, but Kilo's own routes never use it.

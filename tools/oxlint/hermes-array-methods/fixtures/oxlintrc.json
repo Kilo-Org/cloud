@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "hermes-array-methods", "specifier": "../index.mjs" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "hermes-array-methods/no-hermes-array-methods": "error"
+  }
+}

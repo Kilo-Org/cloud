@@ -241,7 +241,7 @@ export function newAgentPill(
         alignItems: 'center',
       }}
     >
-      {f.paint.rtl ? children.toReversed() : children}
+      {f.paint.rtl ? [...children].reverse() : children}
     </FlexWidget>,
     target(f, 'create', { x, width, ...band(f, spec.y + spec.height / 2) }),
   ];

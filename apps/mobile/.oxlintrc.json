@@ -26,6 +26,10 @@
     {
       "name": "no-destructive-alert",
       "specifier": "../../tools/oxlint/no-destructive-alert.mjs"
+    },
+    {
+      "name": "hermes-array-methods",
+      "specifier": "../../tools/oxlint/hermes-array-methods/index.mjs"
     }
   ],
   "options": {
@@ -362,6 +366,7 @@
     "zod-utils/no-inline-zod-schema": "error",
     "rn-modal-backdrop/require-backdrop": "error",
     "no-destructive-alert/no-destructive-alert": "error",
+    "hermes-array-methods/no-hermes-array-methods": "error",
     "no-literal-copy/no-literal-copy": "error",
     // Prose lives in comments; code whitespace is still reported.
     "no-irregular-whitespace": ["error", { "skipComments": true }],
@@ -417,6 +422,8 @@
     "unicorn/import-style": "off",
     "unicorn/max-nested-calls": "off",
     "unicorn/no-array-sort": "off",
+    // Hermes lacks toReversed(); copy-then-reverse is the supported spelling.
+    "unicorn/no-array-reverse": "off",
     "unicorn/no-negated-condition": "off",
     "unicorn/numeric-separators-style": "off",
     "unicorn/prefer-export-from": "off",
@@ -521,6 +528,7 @@
         "anti-slop/no-runtime-typeof": "off",
         "anti-slop/no-unknown-returns": "off",
         "no-literal-copy/no-literal-copy": "off",
+        "hermes-array-methods/no-hermes-array-methods": "off",
         "no-restricted-globals": "off",
         "no-restricted-imports": "off",
         "zod-utils/no-inline-zod-schema": "off"

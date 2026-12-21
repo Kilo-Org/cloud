@@ -71,7 +71,7 @@ export function statusRow(
         flexGap: STATUS_GAP,
       }}
     >
-      {f.paint.rtl ? children.toReversed() : children}
+      {f.paint.rtl ? [...children].reverse() : children}
     </FlexWidget>
   );
 }
@@ -114,7 +114,7 @@ export function stackedStatus(
       key="status"
       style={{ ...place(f, rect), flexDirection: 'row', alignItems: 'center', flexGap: STATUS_GAP }}
     >
-      {f.paint.rtl ? children.toReversed() : children}
+      {f.paint.rtl ? [...children].reverse() : children}
     </FlexWidget>,
   ];
 }

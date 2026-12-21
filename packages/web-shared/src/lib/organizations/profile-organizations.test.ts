@@ -11,9 +11,14 @@ import { eq, inArray } from 'drizzle-orm';
 import {
   getProfileOrganizations,
   profileOrganizationsFromRows,
+  readClientProfileOrganizationRows,
   readProfileOrganizationRows,
 } from './organizations';
 import type { OrganizationSettings } from './organization-types';
+import {
+  parsedOrganizationLock,
+  resolveNamedPolicyClientContext,
+} from './group-policies/permission-policy/named-policy.server';
 
 type SqlBuilder = {
   toSQL(): { sql: string };
@@ -127,6 +132,25 @@ describe('getProfileOrganizations', () => {
     const orderBy = lower.slice(lower.indexOf('order by'));
     expect(orderBy).toContain('is_sales_demo');
     expect(orderBy).toContain('"organizations"."settings"');
+  });
+
+  test('readClientProfileOrganizationRows evaluates enrollment state in SQL and fetches only lock policies', async () => {
+    const { spy, queries } = captureSelect();
+
+    await readClientProfileOrganizationRows('user-1', { excludeAccessBlocked: true });
+
+    spy.mockRestore();
+    expect(queries).toHaveLength(1);
+    const lower = queries[0].toLowerCase();
+    expect(lower).toContain('"organizations"."plan" = \'enterprise\'');
+    expect(lower).toContain('jsonb_typeof');
+    expect(lower).toContain('org_permission_policy');
+    expect(lower).toContain('jsonb_array_elements');
+    expect(lower).toContain("'invalid'");
+    expect(lower).toContain("'managed'");
+    expect(lower).toContain("'unmanaged'");
+    expect(lower).toContain('policies.restrict_to_organization = true');
+    expect(lower).not.toContain('then (select "ai_gateway_config"."config"');
   });
 
   test('readProfileOrganizationRows projects only the consumed organization, membership, and billing settings fields', async () => {
@@ -339,6 +363,120 @@ describe('getProfileOrganizations', () => {
       }
       await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
     }
+  });
+});
+
+describe('parsedOrganizationLock', () => {
+  const lock = {
+    kind: 'client_configuration' as const,
+    schema_version: 2,
+    document: {},
+    restrict_to_organization: true,
+  };
+
+  test('accepts v1 and v2 lock documents with only boolean client configuration flags', () => {
+    expect(
+      parsedOrganizationLock({
+        ...lock,
+        schema_version: 1,
+        document: { disable_auto_approve: true, disable_telemetry: false },
+      })
+    ).toEqual({
+      kind: 'client_configuration',
+      schema_version: 1,
+      document: { disable_auto_approve: true, disable_telemetry: false },
+    });
+    expect(parsedOrganizationLock({ ...lock, document: { disable_client_byok: true } })).toEqual({
+      kind: 'client_configuration',
+      schema_version: 2,
+      document: { disable_client_byok: true },
+    });
+  });
+
+  test('ignores non-lock rows even when their document is invalid', () => {
+    expect(
+      parsedOrganizationLock({
+        ...lock,
+        restrict_to_organization: false,
+        document: { disable_telemetry: 'encoding-invalid' },
+      })
+    ).toBeNull();
+  });
+
+  test.each([
+    ['a non-boolean flag', { disable_telemetry: 'true' }],
+    ['an unknown key', { unknown_flag: true }],
+    ['an array document', []],
+    ['a null document', null],
+    ['a string document', 'disable_telemetry'],
+  ])('rejects %s in a lock document', (_label, document) => {
+    expect(() => parsedOrganizationLock({ ...lock, document })).toThrow(
+      'Stored organization lock policy is invalid.'
+    );
+  });
+
+  test('rejects locks with a non-client kind or unsupported schema version', () => {
+    expect(() => parsedOrganizationLock({ ...lock, kind: 'agent_permissions' })).toThrow(
+      'Stored organization lock policy is invalid.'
+    );
+    expect(() => parsedOrganizationLock({ ...lock, schema_version: 3 })).toThrow(
+      'Stored organization lock policy is invalid.'
+    );
+  });
+});
+
+describe('resolveNamedPolicyClientContext', () => {
+  const lock = {
+    kind: 'client_configuration' as const,
+    schema_version: 2,
+    document: { disable_telemetry: true },
+    restrict_to_organization: true,
+  };
+
+  test('throws on invalid gateway enrollment state so client context fails closed', () => {
+    expect(() =>
+      resolveNamedPolicyClientContext([
+        {
+          organization: { id: 'org-invalid', plan: 'enterprise' },
+          permissionPolicyState: 'invalid',
+          attachedClientConfigurationPolicies: [],
+        },
+      ])
+    ).toThrow('Gateway organization features configuration is invalid.');
+  });
+
+  test('validates attached locks only for managed enterprise rows', () => {
+    const managed = resolveNamedPolicyClientContext([
+      {
+        organization: { id: 'org-managed', plan: 'enterprise' },
+        permissionPolicyState: 'managed',
+        attachedClientConfigurationPolicies: [lock],
+      },
+    ]);
+    expect(managed.enrollment).toEqual([{ id: 'org-managed', managed: true }]);
+    expect([...managed.lockedOrganizationIds]).toEqual(['org-managed']);
+
+    const unmanaged = resolveNamedPolicyClientContext([
+      {
+        organization: { id: 'org-unmanaged', plan: 'enterprise' },
+        permissionPolicyState: 'unmanaged',
+        attachedClientConfigurationPolicies: [
+          { ...lock, document: { disable_telemetry: 'invalid' } },
+        ],
+      },
+    ]);
+    expect(unmanaged.enrollment).toEqual([{ id: 'org-unmanaged', managed: false }]);
+    expect([...unmanaged.lockedOrganizationIds]).toEqual([]);
+
+    expect(() =>
+      resolveNamedPolicyClientContext([
+        {
+          organization: { id: 'org-managed', plan: 'enterprise' },
+          permissionPolicyState: 'managed',
+          attachedClientConfigurationPolicies: [{ ...lock, document: { unknown_flag: true } }],
+        },
+      ])
+    ).toThrow('Stored organization lock policy is invalid.');
   });
 });
 

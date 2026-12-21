@@ -482,8 +482,10 @@ export type ClientProfileAttachedPolicy = Pick<
   'kind' | 'schema_version' | 'document' | 'restrict_to_organization'
 > & { policy_id: string };
 
+export type ClientProfilePermissionPolicyState = 'managed' | 'unmanaged' | 'invalid';
+
 export type ClientProfileOrganizationRow = ProfileOrganizationRow & {
-  gatewayConfig: unknown;
+  permissionPolicyState: ClientProfilePermissionPolicyState;
   attachedClientConfigurationPolicies: ClientProfileAttachedPolicy[];
 };
 
@@ -500,10 +502,35 @@ export async function readClientProfileOrganizationRows(
   options: GetProfileOrganizationsOptions,
   fromDb: DrizzleConnection = db
 ): Promise<ClientProfileOrganizationRow[]> {
-  const gatewayConfig = sql<unknown>`CASE
-    WHEN ${organizations.plan} = 'enterprise'
-    THEN (SELECT ${ai_gateway_config.config} FROM ${ai_gateway_config} WHERE ${ai_gateway_config.id} = 1)
-    ELSE NULL
+  const permissionPolicyState = sql<ClientProfilePermissionPolicyState>`CASE
+    WHEN ${organizations.plan} = 'enterprise' THEN COALESCE((
+      SELECT CASE
+        WHEN jsonb_typeof(config) <> 'object' THEN 'invalid'
+        WHEN NOT (config ? 'organization_features') THEN 'unmanaged'
+        WHEN jsonb_typeof(config -> 'organization_features') <> 'object' THEN 'invalid'
+        WHEN NOT (config -> 'organization_features' ? 'org_permission_policy') THEN 'unmanaged'
+        WHEN jsonb_typeof(config -> 'organization_features' -> 'org_permission_policy') <> 'array'
+          THEN 'invalid'
+        WHEN EXISTS (
+          SELECT 1
+          FROM jsonb_array_elements(
+            config -> 'organization_features' -> 'org_permission_policy'
+          ) AS entries(entry)
+          WHERE jsonb_typeof(entry) <> 'string'
+        ) THEN 'invalid'
+        WHEN EXISTS (
+          SELECT 1
+          FROM jsonb_array_elements(
+            config -> 'organization_features' -> 'org_permission_policy'
+          ) AS entries(entry)
+          WHERE lower(entry #>> '{}') = lower(${organizations.id}::text)
+        ) THEN 'managed'
+        ELSE 'unmanaged'
+      END
+      FROM ${ai_gateway_config}
+      WHERE ${ai_gateway_config.id} = 1
+    ), 'unmanaged')
+    ELSE 'unmanaged'
   END`;
   const attachedClientConfigurationPolicies = sql<ClientProfileAttachedPolicy[]>`CASE
     WHEN ${organizations.plan} = 'enterprise' THEN COALESCE((
@@ -549,6 +576,7 @@ export async function readClientProfileOrganizationRows(
           ON policies.organization_id = links.organization_id
           AND policies.kind = links.kind
           AND policies.id = links.policy_id
+          AND policies.restrict_to_organization = true
         ORDER BY policies.organization_id, policies.kind, policies.id
       ) AS attached
     ), '[]'::jsonb)
@@ -558,7 +586,7 @@ export async function readClientProfileOrganizationRows(
   return await fromDb
     .select({
       ...profileOrganizationSelection(options),
-      gatewayConfig,
+      permissionPolicyState,
       attachedClientConfigurationPolicies,
     })
     .from(organizations)

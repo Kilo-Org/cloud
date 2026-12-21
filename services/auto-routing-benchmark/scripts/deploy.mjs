@@ -6,6 +6,12 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parse as parseJsonc } from 'jsonc-parser';
 import { z } from 'zod';
+import {
+  DEPLOY_INTENT_LEASE_ID,
+  DEPLOY_INTENT_TOKEN_PREFIX,
+  DISPATCH_LEASE_ID,
+  OPERATOR_PAUSE_PREFIX,
+} from '../src/scheduler-dispatch-lock.js';
 
 const directory = fileURLToPath(new URL('..', import.meta.url));
 const config = fileURLToPath(new URL('../wrangler.jsonc', import.meta.url));
@@ -158,8 +164,6 @@ const leaseRows = z.array(z.object({ lease_until: z.number().int().positive() })
 const ownerRows = z
   .array(z.object({ token: z.string().nullable(), lease_until: z.number().int() }))
   .max(1);
-const OPERATOR_PAUSE_PREFIX = 'operator-pause-';
-const DEPLOY_INTENT_ID = 3;
 const CONTAINER_INPUTS_PREFIX = 'container-inputs:';
 const MAX_TIMER_MS = 2_147_483_647;
 const sqlString = value => `'${value.replaceAll("'", "''")}'`;
@@ -369,7 +373,7 @@ async function deploy() {
   let attempted = false;
   let deployed = false;
   let intentSet = false;
-  const intentToken = `deploy-intent-${token}`;
+  const intentToken = `${DEPLOY_INTENT_TOKEN_PREFIX}${token}`;
   let pauseToken;
   let maintenance;
   let renewal;
@@ -380,7 +384,7 @@ async function deploy() {
     try {
       await executeOnce(
         `UPDATE scheduler_dispatch_lock SET token = NULL, lease_until = 0
-        WHERE id = ${DEPLOY_INTENT_ID} AND token = ${sqlString(intentToken)}`,
+        WHERE id = ${DEPLOY_INTENT_LEASE_ID} AND token = ${sqlString(intentToken)}`,
         commandTimeoutMs,
         new AbortController().signal
       );
@@ -409,9 +413,9 @@ async function deploy() {
     const sql =
       pauseToken === undefined
         ? `UPDATE scheduler_dispatch_lock SET lease_until = ${now + leaseMs}
-        WHERE id = 1 AND token = '${token}' AND lease_until > ${now} RETURNING lease_until`
+        WHERE id = ${DISPATCH_LEASE_ID} AND token = '${token}' AND lease_until > ${now} RETURNING lease_until`
         : `SELECT lease_until FROM scheduler_dispatch_lock
-        WHERE id = 1 AND token = ${sqlString(pauseToken)} AND lease_until > ${now}`;
+        WHERE id = ${DISPATCH_LEASE_ID} AND token = ${sqlString(pauseToken)} AND lease_until > ${now}`;
     if (!acceptLease(await execute(sql, commandTimeoutMs))) throw new DeploymentError(lossCode());
   };
   const renew = () => {
@@ -664,7 +668,7 @@ async function deploy() {
     try {
       await executeBeforeDeadline(
         `INSERT INTO scheduler_dispatch_lock (id, token, lease_until)
-        VALUES (${DEPLOY_INTENT_ID}, ${sqlString(intentToken)}, ${lockDeadline})
+        VALUES (${DEPLOY_INTENT_LEASE_ID}, ${sqlString(intentToken)}, ${lockDeadline})
         ON CONFLICT (id) DO UPDATE SET token = excluded.token, lease_until = excluded.lease_until`,
         lockDeadline,
         'lock_timeout'
@@ -683,7 +687,7 @@ async function deploy() {
       attempted = true;
       const rows = await executeBeforeDeadline(
         `INSERT INTO scheduler_dispatch_lock (id, token, lease_until)
-        VALUES (1, '${token}', ${now + leaseMs})
+        VALUES (${DISPATCH_LEASE_ID}, '${token}', ${now + leaseMs})
         ON CONFLICT (id) DO UPDATE SET token = excluded.token, lease_until = excluded.lease_until
         WHERE scheduler_dispatch_lock.lease_until <= ${now} RETURNING lease_until`,
         lockDeadline,
@@ -692,7 +696,7 @@ async function deploy() {
       if (acceptLease(rows)) break;
       const owner = ownerRows.safeParse(
         await executeBeforeDeadline(
-          'SELECT token, lease_until FROM scheduler_dispatch_lock WHERE id = 1',
+          `SELECT token, lease_until FROM scheduler_dispatch_lock WHERE id = ${DISPATCH_LEASE_ID}`,
           lockDeadline,
           'lock_timeout'
         )
@@ -801,7 +805,7 @@ async function deploy() {
       try {
         const rows = await executeOnce(
           `UPDATE scheduler_dispatch_lock SET token = NULL, lease_until = 0
-          WHERE id = 1 AND token = '${token}' RETURNING id`,
+          WHERE id = ${DISPATCH_LEASE_ID} AND token = '${token}' RETURNING id`,
           commandTimeoutMs,
           new AbortController().signal
         );

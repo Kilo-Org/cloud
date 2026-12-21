@@ -91,6 +91,7 @@ import { spawn } from 'node:child_process';
 import { chmodSync, existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
+import { DISPATCH_LEASE_ID, OPERATOR_PAUSE_PREFIX } from '../src/scheduler-dispatch-lock.js';
 
 const directory = fileURLToPath(new URL('..', import.meta.url));
 const config = fileURLToPath(new URL('../wrangler.jsonc', import.meta.url));
@@ -110,7 +111,6 @@ export const CANCEL_ERROR =
 
 export const EXIT = { ok: 0, usage: 2, guardRefused: 3, verifyFailed: 4, d1Error: 5 };
 
-const OPERATOR_PREFIX = 'operator-pause-';
 /** Every accepted mode. `legacy-residue` is the read-only post-cutover one. */
 const MODES = new Set(['--dry-run', '--apply', '--verify', '--legacy-residue']);
 /** Bounded re-reads, so a run admitted mid-apply is cancelled in the same invocation. */
@@ -232,8 +232,8 @@ export function parseArgs(argv) {
     throw new UsageError('choose exactly one of --remote and --local-file');
   }
   if (args.expectToken === undefined) throw new UsageError('--expect-token is required');
-  if (!args.expectToken.startsWith(OPERATOR_PREFIX)) {
-    throw new UsageError(`--expect-token must start with ${OPERATOR_PREFIX}`);
+  if (!args.expectToken.startsWith(OPERATOR_PAUSE_PREFIX)) {
+    throw new UsageError(`--expect-token must start with ${OPERATOR_PAUSE_PREFIX}`);
   }
   if (
     args.minRemainingMs === undefined ||
@@ -261,7 +261,7 @@ export function parseArgs(argv) {
  */
 export function lockGuardSql(expectToken, minRemainingMs) {
   return `EXISTS (SELECT 1 FROM scheduler_dispatch_lock
-        WHERE id = 1
+        WHERE id = ${DISPATCH_LEASE_ID}
           AND token = ${sqlString(expectToken)}
           AND lease_until > (${SQL_NOW_MS}) + ${Math.trunc(minRemainingMs)})`;
 }
@@ -357,7 +357,7 @@ WHERE status = 'running' ORDER BY started_at`;
 
 export function lockSql() {
   return `SELECT token, lease_until, ${SQL_NOW_MS} AS now_ms
-FROM scheduler_dispatch_lock WHERE id = 1`;
+FROM scheduler_dispatch_lock WHERE id = ${DISPATCH_LEASE_ID}`;
 }
 
 /** Tables this operation reads or must preserve. One missing means the wrong schema. */

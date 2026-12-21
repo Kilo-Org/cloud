@@ -14,6 +14,11 @@ import {
   livePendingRecoveryCondition,
   settledPendingRecoveryCutoffIso,
 } from './settled-pending-recovery';
+import {
+  DEPLOY_INTENT_LEASE_ID,
+  DISPATCH_LEASE_ID,
+  INITIALIZATION_LEASE_ID,
+} from './scheduler-dispatch-lock.js';
 
 export type PaidExecutionKey = {
   runId: string;
@@ -222,9 +227,6 @@ const SCHEDULER_DISPATCH_ROUNDS = 8;
 const SCHEDULER_DISPATCH_ROUND_LIMIT = 64;
 const SCHEDULER_CLAIM_BATCH = 50;
 const SCHEDULER_MATERIALIZE_BATCH = 50;
-const DISPATCH_LEASE_ID = 1;
-const INIT_LEASE_ID = 2;
-const DEPLOY_INTENT_ID = 3;
 
 export type SchedulerClaim = {
   id: string;
@@ -745,7 +747,7 @@ async function acquireLease(
         SELECT 1 FROM scheduler_dispatch_lock WHERE id = ?6 AND lease_until > ?4))
     RETURNING token
   `)
-    .bind(id, token, until, now, DISPATCH_LEASE_ID, DEPLOY_INTENT_ID)
+    .bind(id, token, until, now, DISPATCH_LEASE_ID, DEPLOY_INTENT_LEASE_ID)
     .first<{ token: string }>();
   return acquired !== null;
 }
@@ -768,11 +770,11 @@ export function acquireInitializationLease(
   token: string,
   now: number
 ): Promise<boolean> {
-  return acquireLease(db, INIT_LEASE_ID, token, now + SCHEDULER_INIT_LEASE_MS, now);
+  return acquireLease(db, INITIALIZATION_LEASE_ID, token, now + SCHEDULER_INIT_LEASE_MS, now);
 }
 
 export function releaseInitializationLease(db: D1Database, token: string): Promise<void> {
-  return releaseLease(db, INIT_LEASE_ID, token);
+  return releaseLease(db, INITIALIZATION_LEASE_ID, token);
 }
 
 /** Take the dispatch lock at the start of a pass so concurrent dispatchers coalesce. */
@@ -804,7 +806,7 @@ export async function renewDispatchLease(
         SELECT 1 FROM scheduler_dispatch_lock WHERE id = ?4 AND lease_until > ?5)
     RETURNING token
   `)
-    .bind(DISPATCH_LEASE_ID, token, now + SCHEDULER_DISPATCH_LEASE_MS, DEPLOY_INTENT_ID, now)
+    .bind(DISPATCH_LEASE_ID, token, now + SCHEDULER_DISPATCH_LEASE_MS, DEPLOY_INTENT_LEASE_ID, now)
     .first<{ token: string }>();
   return renewed !== null;
 }
@@ -895,7 +897,7 @@ export async function claimScheduledChunks(
                   lease_until = ?3, attempts = attempts + 1
                 WHERE id = ?4 AND status = 'pending'
                   AND attempts < ${chunkAttemptCapSql('scheduler_chunks')}
-                  AND EXISTS (SELECT 1 FROM scheduler_dispatch_lock WHERE id = 1 AND token = ?1)
+                  AND EXISTS (SELECT 1 FROM scheduler_dispatch_lock WHERE id = ${DISPATCH_LEASE_ID} AND token = ?1)
                 RETURNING *
               `)
                 .bind(token, slot, now + SCHEDULER_QUEUE_LEASE_MS, head.id)

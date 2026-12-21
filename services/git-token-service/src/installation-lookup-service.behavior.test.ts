@@ -45,10 +45,11 @@ function createDb(rows: InstallationRow[], updatedRows = [{ id: 'integration-1' 
   return db;
 }
 
-function createService(rows: InstallationRow[]) {
+function createService(rows: InstallationRow[], env: Partial<CloudflareEnv> = {}) {
   vi.mocked(getWorkerDb).mockReturnValue(createDb(rows) as never);
   return new InstallationLookupService({
     HYPERDRIVE: { connectionString: 'postgres://test' },
+    ...env,
   } as CloudflareEnv);
 }
 
@@ -103,6 +104,42 @@ describe('InstallationLookupService', () => {
     ).resolves.toEqual({
       success: false,
       reason: 'integration_mismatch',
+    });
+  });
+
+  it('warns and ignores malformed shared installation allowlist configuration', async () => {
+    const service = createService(
+      [
+        {
+          platform_installation_id: '100',
+          platform_account_login: 'renamed-owner',
+          github_app_type: 'standard',
+          owned_by_organization_id: null,
+        },
+      ],
+      {
+        GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS:
+          'not-a-uuid,00000000-0000-4000-8000-000000000001',
+      }
+    );
+
+    expect(console.warn).toHaveBeenCalledWith(
+      JSON.stringify({
+        message:
+          'GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS must be a comma-separated list of UUIDs; ignoring configuration',
+        entryCount: 2,
+      })
+    );
+    await expect(
+      service.findInstallationId({
+        githubRepo: 'renamed-owner/repository',
+        userId: 'user-1',
+      })
+    ).resolves.toEqual({
+      success: true,
+      installationId: '100',
+      accountLogin: 'renamed-owner',
+      githubAppType: 'standard',
     });
   });
 

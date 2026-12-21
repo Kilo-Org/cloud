@@ -125,7 +125,17 @@ function parseLegacyApprovedOrganizationIds(value: string | undefined): readonly
     .map(id => id.trim())
     .filter(Boolean);
   const parsed = z.array(z.string().uuid()).safeParse(ids);
-  return parsed.success ? parsed.data : [];
+  if (!parsed.success) {
+    console.warn(
+      JSON.stringify({
+        message:
+          'GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS must be a comma-separated list of UUIDs; ignoring configuration',
+        entryCount: ids.length,
+      })
+    );
+    return [];
+  }
+  return parsed.data;
 }
 
 function buildAuthorizedInstallationsQuery(

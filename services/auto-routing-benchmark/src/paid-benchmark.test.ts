@@ -23,6 +23,7 @@ import type { HonoEnv } from './hono-env';
 import { ACTIVE_MEASUREMENT_REVISION, deciderCasesForRouter } from './measurement-revision';
 import {
   PAID_RUN_TERMINAL_INCOMPLETE_REASON,
+  estimatePlanBytes,
   pauseUnfundedPaidRequests,
   planReadChunks,
   stagePaidBenchmarkRequest,
@@ -3170,6 +3171,95 @@ describe('bounded plan reads', () => {
     // A single oversized plan still gets its own chunk, so it can never be unreachable.
     const huge = new Map([['q0', 9_000_000]]);
     expect(planReadChunks(rows(1), huge)).toHaveLength(1);
+  });
+
+  it('bounds serialized plan size for shared caseIds and per-pair cost arrays', () => {
+    const longCaseIds = (count: number, prefix: string) =>
+      Array.from(
+        { length: count },
+        (_, index) => `${prefix}-implementation-code-generation-${index}`
+      );
+    const plan = (options: {
+      router: 'efficient' | 'frontier';
+      repetitions: number;
+      caseIds: string[];
+      pairs: number;
+    }): PaidBenchmarkPlan => {
+      const bitsetChars =
+        4 * Math.ceil(Math.ceil((options.caseIds.length * options.repetitions) / 8) / 3);
+      const bitset = 'A'.repeat(bitsetChars);
+      return {
+        version: 1,
+        router: options.router,
+        engineIdentity: 'engine:v1:abc',
+        revision: ACTIVE_MEASUREMENT_REVISION,
+        repetitions: options.repetitions,
+        caseIds: options.caseIds,
+        pairs: Array.from({ length: options.pairs }, (_, index) => ({
+          model: `vendor/model-${index}`,
+          variant: '',
+          serving: false,
+          missing: bitset,
+          covered: bitset,
+          cost: options.caseIds.map(() => 12_345_678),
+        })),
+        counts: { reused: 0, covered: 0, shared: 0, exclusive: 0 },
+        estimateMicrodollars: 1,
+        maximumMicrodollars: 1,
+        aliases: [],
+        projectId: 'bench-pool-project',
+      };
+    };
+
+    // 68 pairs × 294 cases × 1 repetition: shared caseIds and one cost array per pair make
+    // this plan much larger per slot than a 3-repetition efficient plan.
+    const frontierCases = longCaseIds(294, 'frontier');
+    const frontier = plan({
+      router: 'frontier',
+      repetitions: 1,
+      caseIds: frontierCases,
+      pairs: 68,
+    });
+    const frontierBytes = JSON.stringify(frontier).length;
+    expect(frontierBytes).toBeGreaterThan(100_000);
+    expect(estimatePlanBytes(68 * 294, 'frontier')).toBeGreaterThanOrEqual(frontierBytes);
+    expect(estimatePlanBytes(68 * 294, 'frontier')).toBeLessThanOrEqual(1024 * 1024);
+
+    // A single-pair plan: its shared caseIds list dominates, so a flat per-slot multiplier
+    // would undercount the serialized JSON.
+    const singlePair = plan({
+      router: 'frontier',
+      repetitions: 1,
+      caseIds: frontierCases,
+      pairs: 1,
+    });
+    expect(estimatePlanBytes(294, 'frontier')).toBeGreaterThanOrEqual(
+      JSON.stringify(singlePair).length
+    );
+
+    // The 3-repetition efficient shape has a lower per-slot cost but must still be covered.
+    const efficient = plan({
+      router: 'efficient',
+      repetitions: 3,
+      caseIds: longCaseIds(597, 'efficient'),
+      pairs: 68,
+    });
+    expect(estimatePlanBytes(68 * 597 * 3, 'efficient')).toBeGreaterThanOrEqual(
+      JSON.stringify(efficient).length
+    );
+
+    // Fifty frontier plans must split across plan reads rather than landing in one query.
+    const rows = (count: number) =>
+      Array.from({ length: count }, (_, index) => ({ quote_id: `q${index}` }));
+    const frontierChunks = planReadChunks(
+      rows(50),
+      new Map(rows(50).map(row => [row.quote_id, estimatePlanBytes(68 * 294, 'frontier')]))
+    );
+    // Many frontier plans must still batch together: the estimate must not push every plan
+    // into a query of its own, while remaining above the serialized size asserted above.
+    expect(frontierChunks.length).toBeGreaterThan(1);
+    expect(frontierChunks.length).toBeLessThanOrEqual(25);
+    for (const chunk of frontierChunks) expect(chunk.length).toBeGreaterThan(1);
   });
 });
 

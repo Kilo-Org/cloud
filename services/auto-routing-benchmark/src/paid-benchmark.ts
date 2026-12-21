@@ -23,6 +23,7 @@ import {
   BenchmarkUsageReceiptResponseSchema,
   PAID_BENCHMARK_PATH,
   PaidBenchmarkWorkerRequestSchema,
+  POLICY_SETTINGS,
   benchmarkProjectId,
   type CustomRouterBenchmarkContext,
   type PaidBenchmarkProgress,
@@ -102,7 +103,11 @@ import {
 import { exactPairKey } from './db';
 import { drainPaidBillingOutbox } from './paid-billing';
 import { STAGE_SLICE_MAX_SLOTS } from './d1-limits';
-import { minimumCaseRevisions } from './measurement-revision';
+import {
+  ACTIVE_MEASUREMENT_REVISION,
+  deciderCaseCountForRouter,
+  minimumCaseRevisions,
+} from './measurement-revision';
 import { variantFromStorage } from './reasoning-effort';
 import { stsBrokerProof, readAutoRoutingBenchmarkSecret, type StsBrokerEnv } from './secrets';
 
@@ -1788,13 +1793,19 @@ export async function reconcilePaidBenchmarkRequests(
   // for the next tick while the remaining chunks, the billing drain and the receipts still run.
   // Only preceding requests need their frozen plan JSON. Active requests settle from
   // stored plan_cases and O(1) status probes, so their quote blobs are never read/decoded.
-  // The chunking estimate comes from `plan_cases` already loaded on the request row, so no
+  // The chunking upper bound comes from `plan_cases` already loaded on the request row, so no
   // separate length(plan) query reads every blob before the plan read itself.
   const served = preparingRows.results;
   const chunks = planReadChunks(
     served,
     new Map(
-      served.map(request => [request.quote_id, request.plan_cases * ESTIMATED_PLAN_BYTES_PER_SLOT])
+      served.map(request => [
+        request.quote_id,
+        estimatePlanBytes(
+          request.plan_cases,
+          request.router === 'frontier' ? 'frontier' : 'efficient'
+        ),
+      ])
     )
   );
   const reconcileSafely = async (
@@ -1914,12 +1925,64 @@ export async function reconcilePaidBenchmarkRequests(
 const PLAN_READ_BYTE_BUDGET = 2 * 1024 * 1024;
 
 /**
- * Conservative serialized-plan bytes per planned slot, derived from the request's `plan_cases`
- * so the read is sized without an extra `length(plan)` scan over every stored blob. A plan's
- * JSON carries a case-id list and per-pair bitsets/costs, which averages roughly one to two
- * bytes per slot for wide pools; two keeps chunks under budget.
+ * Conservative serialized-plan byte bounds derived from the request's `plan_cases` and `router`,
+ * so the read is sized without an extra `length(plan)` scan over every stored blob.
+ *
+ * A plan's shape is constrained by its router: the quote builder fixes `repetitions` per router
+ * and draws `caseIds` from that router's revisioned case sets, so `plan_cases = pairs × cases ×
+ * repetitions` bounds each JSON component without multiplying per-plan constants by every slot:
+ * - `caseIds` is shared once per plan: at most the router's largest case set;
+ * - each pair's `cost` array has one integer per case: exactly `plan_cases / repetitions`;
+ * - each pair carries a fixed header (model, variant, keys) and two base64 bitsets: at most
+ *   `plan_cases / (smallest case set × repetitions)` pairs;
+ * - the two bitsets cover every slot once: a conservative byte per slot.
+ *
+ * The fixed allowance covers plan-level fields and alias targets even for a tiny plan.
  */
-const ESTIMATED_PLAN_BYTES_PER_SLOT = 2;
+const ESTIMATED_PLAN_CASE_ID_BYTES = 96;
+const ESTIMATED_PLAN_COST_BYTES = 20;
+const ESTIMATED_PLAN_PAIR_BYTES = 512;
+const ESTIMATED_PLAN_BITSET_BYTES_PER_SLOT = 1;
+const ESTIMATED_PLAN_FIXED_BYTES = 4 * 1024;
+
+type PlanShapeBounds = { minCases: number; maxCases: number; repetitions: number };
+
+/** Shape limits of a frozen plan for one router, from the quote builder's own inputs. */
+function planShapeBounds(router: PaidBenchmarkPlan['router']): PlanShapeBounds {
+  let minCases = Number.POSITIVE_INFINITY;
+  let maxCases = 0;
+  for (let revision = 1; revision <= ACTIVE_MEASUREMENT_REVISION; revision += 1) {
+    const count = deciderCaseCountForRouter(router, revision);
+    minCases = Math.min(minCases, count);
+    maxCases = Math.max(maxCases, count);
+  }
+  return {
+    minCases: Math.max(1, minCases),
+    maxCases: Math.max(1, maxCases),
+    repetitions: POLICY_SETTINGS.deciderRepetitions.fixedByRouter[router],
+  };
+}
+
+const PLAN_SHAPE_BOUNDS: Record<PaidBenchmarkPlan['router'], PlanShapeBounds> = {
+  efficient: planShapeBounds('efficient'),
+  frontier: planShapeBounds('frontier'),
+};
+
+/** Conservative upper bound on a stored plan's JSON bytes for `plan_cases` planned slots. */
+export function estimatePlanBytes(planCases: number, router: PaidBenchmarkPlan['router']): number {
+  const slots = Math.max(0, planCases);
+  if (slots === 0) return ESTIMATED_PLAN_FIXED_BYTES;
+  const { minCases, maxCases, repetitions } = PLAN_SHAPE_BOUNDS[router];
+  const maxPairs = Math.ceil(slots / (minCases * repetitions));
+  const costEntries = Math.ceil(slots / repetitions);
+  return (
+    ESTIMATED_PLAN_FIXED_BYTES +
+    maxCases * ESTIMATED_PLAN_CASE_ID_BYTES +
+    costEntries * ESTIMATED_PLAN_COST_BYTES +
+    maxPairs * ESTIMATED_PLAN_PAIR_BYTES +
+    slots * ESTIMATED_PLAN_BITSET_BYTES_PER_SLOT
+  );
+}
 
 /**
  * Split the served requests into consecutive chunks whose plans fit `PLAN_READ_BYTE_BUDGET`.

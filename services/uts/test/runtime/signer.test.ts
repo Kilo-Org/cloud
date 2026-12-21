@@ -480,7 +480,7 @@ describe('ID tokens', () => {
     expect(
       await signer().signManyWithIdToken(
         [claims()],
-        idBaseClaims({ at_hash: 'p2LHG4H-8pYDc0hyVOo3iIHvZJUqe9tbj3jESOuXbkY' }),
+        idBaseClaims({ at_hash: 'A'.repeat(43) }),
         auth
       )
     ).toEqual({ status: 'refused', reason: 'invalid_claims' });

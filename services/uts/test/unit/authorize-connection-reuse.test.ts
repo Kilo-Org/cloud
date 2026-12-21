@@ -5,6 +5,7 @@ import { z } from 'zod';
 import {
   createIdentityStoreSession,
   type IdentityStore,
+  type IdentityStoreSession,
   type WaitUntil,
 } from '../../src/db/client';
 import type { UtsConfig } from '../../src/env';
@@ -58,7 +59,7 @@ async function probe(store: IdentityStore, label: string): Promise<void> {
   await store.rows({ text: `SELECT '${label}'`, values: [] }, z.object({}));
 }
 
-function authorizeRequest(): Request {
+function authorizeRequest(method: 'GET' | 'POST' = 'GET'): Request {
   const url = new URL(`${config.endpoints.issuer}${UTS_AUTHORIZE_PATH}`);
   url.search = new URLSearchParams({
     response_type: 'code',
@@ -69,7 +70,53 @@ function authorizeRequest(): Request {
     code_challenge: 'A'.repeat(43),
     code_challenge_method: 'S256',
   }).toString();
-  return new Request(url, { method: 'GET' });
+  return new Request(url, { method });
+}
+
+const resolvedClient = {
+  kind: 'client' as const,
+  client: {
+    clientId: CLIENT_ID,
+    name: 'Client',
+    redirectUris: [REDIRECT],
+    authorizationCode: true,
+    deviceGrant: false,
+  },
+};
+
+function authorizeDeps(
+  session: IdentityStoreSession,
+  handoff: AuthorizationHandoff,
+  clients: OAuthDeps['clients']
+): OAuthDeps {
+  const methods: SignInMethods = {
+    config,
+    settings: readSignInConfig(signInInput({}), config),
+    store: async () => {
+      throw new Error('unexpected sign-in method store call');
+    },
+    email: { status: 'off' },
+  };
+  const secret = {
+    handoff,
+    device: { status: 'off' },
+    signIn: {
+      config,
+      signIn: async () => {
+        throw new Error('unexpected sign-in store call');
+      },
+      methods,
+    },
+    attestation: { kind: 'refused', problems: [] },
+  } as unknown as SecretDeps;
+  return {
+    config,
+    withStoreScope: (work: () => Promise<Response>) => session.scope(work),
+    releaseStore: () => session.release(),
+    scopes: utsScopeEntry,
+    clients,
+    secretDeps: async () => secret,
+  } as unknown as OAuthDeps;
 }
 
 beforeEach(() => {
@@ -104,50 +151,14 @@ describe('GET /authorize identity-store connection reuse', () => {
   it('shares one pg.Client across client resolution and the sign-in handoff', async () => {
     const { context, promises } = waitUntilCollector();
     const session = createIdentityStoreSession('unused', context);
-    const methods: SignInMethods = {
-      config,
-      settings: readSignInConfig(signInInput({}), config),
-      store: async () => {
-        throw new Error('unexpected sign-in method store call');
-      },
-      email: { status: 'off' },
-    };
     const handoff: AuthorizationHandoff = async () => {
       await session.access(store => probe(store, 'handoff'));
       return { status: 'denied' };
     };
-    const secret = {
-      handoff,
-      device: { status: 'off' },
-      signIn: {
-        config,
-        signIn: async () => {
-          throw new Error('unexpected sign-in store call');
-        },
-        methods,
-      },
-      attestation: { kind: 'refused', problems: [] },
-    } as unknown as SecretDeps;
-    const deps = {
-      config,
-      withStoreScope: (work: () => Promise<Response>) => session.scope(work),
-      releaseStore: () => session.release(),
-      scopes: utsScopeEntry,
-      clients: async () => {
-        await session.access(store => probe(store, 'clients'));
-        return {
-          kind: 'client' as const,
-          client: {
-            clientId: CLIENT_ID,
-            name: 'Client',
-            redirectUris: [REDIRECT],
-            authorizationCode: true,
-            deviceGrant: false,
-          },
-        };
-      },
-      secretDeps: async () => secret,
-    } as unknown as OAuthDeps;
+    const deps = authorizeDeps(session, handoff, async () => {
+      await session.access(store => probe(store, 'clients'));
+      return resolvedClient;
+    });
 
     const response = await handleOAuthRequest(authorizeRequest(), UTS_AUTHORIZE_PATH, deps);
     expect(response).not.toBeNull();
@@ -158,5 +169,38 @@ describe('GET /authorize identity-store connection reuse', () => {
     expect(queries.every(query => query.clientId === 1)).toBe(true);
     await drain(promises);
     expect(clients).toEqual([{ id: 1, ended: true }]);
+  });
+});
+
+describe('POST /authorize identity-store connection use', () => {
+  it('does not reuse one pg.Client across client resolution and the sign-in handoff', async () => {
+    const { context, promises } = waitUntilCollector();
+    const session = createIdentityStoreSession('unused', context);
+    const handoff: AuthorizationHandoff = async () => {
+      await session.access(store => probe(store, 'handoff-1'));
+      await session.access(store => probe(store, 'handoff-2'));
+      return { status: 'denied' };
+    };
+    const deps = authorizeDeps(session, handoff, async () => {
+      await session.access(store => probe(store, 'clients'));
+      return resolvedClient;
+    });
+
+    const response = await handleOAuthRequest(authorizeRequest('POST'), UTS_AUTHORIZE_PATH, deps);
+    expect(response).not.toBeNull();
+    if (response === null) throw new Error('expected authorize response');
+    expect(response.status).toBe(302);
+    expect(queries.map(query => query.text)).toEqual([
+      "SELECT 'clients'",
+      "SELECT 'handoff-1'",
+      "SELECT 'handoff-2'",
+    ]);
+    expect(queries.map(query => query.clientId)).toEqual([1, 2, 3]);
+    await drain(promises);
+    expect(clients).toEqual([
+      { id: 1, ended: true },
+      { id: 2, ended: true },
+      { id: 3, ended: true },
+    ]);
   });
 });

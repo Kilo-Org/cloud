@@ -240,7 +240,11 @@ export function oauthDeps(
       now: Date.now,
     },
     sign: signerAccess(env, config),
-    signWithIdToken: signerWithIdTokenAccess(env, config),
+    // A test that names its own `sign` or `signIdToken` exercises that override or the two-call
+    // fallback, so leave the single-RPC signer out unless the test also names it explicitly.
+    ...(overrides.sign === undefined && overrides.signIdToken === undefined
+      ? { signWithIdToken: signerWithIdTokenAccess(env, config) }
+      : {}),
     signIdToken: idTokenSignerAccess(env, config),
     signerKeys: shardAccessTokenKeys(env, config),
     scopes: testScopes,

@@ -38,7 +38,12 @@ import {
 } from '../../src/oauth/userinfo';
 import { shardAccessTokenKeys } from '../../src/signer-keys';
 import type { ThirdPartyClients } from '../../src/third-party/clients';
-import { idTokenSignerAccess } from '../../src/token/mint';
+import {
+  type IdTokenSignerAccess,
+  type SignerAccess,
+  idTokenSignerAccess,
+  signerAccess,
+} from '../../src/token/mint';
 import { errorOf, fakeGrants, formRequest, minted, oauthDeps, storeFailure } from './oauth-support';
 import { claims, fixtureRpcAuth, keySet } from './support';
 import { config, env } from './test-env';
@@ -168,10 +173,17 @@ async function authorizeUrl(fields: Record<string, string>): Promise<string> {
 /**
  * `scope=openid email kilo-gateway:inference&nonce=n1` through `/authorize` and `/token`, with a
  * grant store that keeps the code's nonce and answers the account's verified primary email. `amr`
- * is the UTS methods of the sign-in the code carries; the token endpoint runs under `tokenConfig`.
+ * is the UTS methods of the sign-in the code carries; the token endpoint runs under `tokenConfig`
+ * and `tokenDeps` overrides its dependencies (the default wires the single-RPC signer).
  */
-async function oidcSignIn(options: { amr?: readonly string[]; tokenConfig?: UtsConfig } = {}) {
-  const { amr = ['passkey'], tokenConfig = config } = options;
+async function oidcSignIn(
+  options: {
+    amr?: readonly string[];
+    tokenConfig?: UtsConfig;
+    tokenDeps?: Partial<OAuthDeps>;
+  } = {}
+) {
+  const { amr = ['passkey'], tokenConfig = config, tokenDeps } = options;
   const authTime = new Date(Date.now() - 30_000);
   // The code row keeps the nonce `/authorize` stored; the exchange returns it, as the store does.
   let storedNonce: string | null = null;
@@ -208,10 +220,7 @@ async function oidcSignIn(options: { amr?: readonly string[]; tokenConfig?: UtsC
       redirect_uri: REDIRECT,
       code_verifier: VERIFIER,
     }),
-    oauthDeps(grants.access, {
-      config: tokenConfig,
-      signIdToken: idTokenSignerAccess(env, config),
-    })
+    oauthDeps(grants.access, { config: tokenConfig, ...tokenDeps })
   );
   expect(tokenResponse.status).toBe(200);
   const body: TokenResponse = TokenResponseSchema.parse(await tokenResponse.json());
@@ -410,6 +419,26 @@ describe('OIDC authorization code flow', () => {
     });
     expect((payload.exp ?? 0) - (payload.iat ?? 0)).toBeGreaterThan(0);
     expect((payload.exp ?? 0) - (payload.iat ?? 0)).toBeLessThanOrEqual(600);
+  });
+
+  it('falls back to the separate access-token and ID-token signer calls when the single-RPC signer is absent', async () => {
+    const sign = vi.fn<SignerAccess>(signerAccess(env, config));
+    const signIdToken = vi.fn<IdTokenSignerAccess>(idTokenSignerAccess(env, config));
+    const { body } = await oidcSignIn({
+      tokenDeps: { sign, signIdToken, signWithIdToken: undefined },
+    });
+    expect(sign).toHaveBeenCalledTimes(1);
+    expect(signIdToken).toHaveBeenCalledTimes(1);
+    const { payload } = await jwtVerify(body.id_token ?? '', createLocalJWKSet(await keySet()), {
+      issuer: ISSUER,
+      audience: CLIENT_ID,
+      typ: 'JWT',
+      algorithms: ['EdDSA'],
+    });
+    const digest = new Uint8Array(
+      await crypto.subtle.digest('SHA-512', new TextEncoder().encode(body.access_token))
+    );
+    expect(payload.at_hash).toBe(Buffer.from(digest.subarray(0, 32)).toString('base64url'));
   });
 
   it('puts RFC 8176 values in the ID Token, omits amr when none applies, and keeps the UTS methods on access tokens', async () => {

@@ -440,7 +440,11 @@ export function oauthService(
         now: Date.now,
       },
       sign: signer,
-      signWithIdToken: signerWithIdTokenAccess(env, config, ctx),
+      // A custom signer (`options.signer`, the development entry's failure hook) owns signing:
+      // the single-RPC ID-token path uses the grant's signer object and would bypass it.
+      ...(options.signer === null
+        ? { signWithIdToken: signerWithIdTokenAccess(env, config, ctx) }
+        : {}),
       signIdToken: idTokenSignerAccess(env, config, ctx),
       signerKeys: shardAccessTokenKeys(env, config),
       scopes,
@@ -745,9 +749,11 @@ async function handleOtherOAuthRequest(
           ...secret,
           ...(sealKey === undefined ? {} : { sealKey }),
         });
-      return deps.withStoreScope === undefined
-        ? await authorize()
-        : await deps.withStoreScope(authorize);
+      // Only a GET may reuse the request's connection: a POST reads its body and the consent
+      // service-account path calls external Web/STS ports, so it keeps dedicated connections.
+      return request.method === 'GET' && deps.withStoreScope !== undefined
+        ? await deps.withStoreScope(authorize)
+        : await authorize();
     }
     case UTS_PAR_PATH:
       // Served only where pushed requests can be sealed, as the metadata lists it.

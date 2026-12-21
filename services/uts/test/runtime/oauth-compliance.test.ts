@@ -361,15 +361,99 @@ describe('OAuth 2.1 standards compliance', () => {
     expect(badResource.status).toBe(400);
     expect(await errorOf(badResource)).toBe('invalid_target');
 
+    const capturedInputs: Array<{ resources?: readonly string[] | null; authorizationDetails?: unknown }> = [];
+    const capturingDeviceDeps = {
+      ...deviceDeps,
+      signIn: async <T>(
+        fn: (s: {
+          createDeviceCode: (input: {
+            resources?: readonly string[] | null;
+            authorizationDetails?: unknown;
+          }) => Promise<{ outcome: 'created'; expiresAt: Date; interval: number }>;
+        }) => Promise<T>
+      ) =>
+        fn({
+          createDeviceCode: async input => {
+            capturedInputs.push({
+              resources: input.resources,
+              authorizationDetails: input.authorizationDetails,
+            });
+            return { outcome: 'created', expiresAt: new Date(Date.now() + 600_000), interval: 5 };
+          },
+        }),
+    };
+
     const goodResource = await handleDeviceAuthorization(
       formRequest('/device_authorization', {
         client_id: 'kilo-cli',
         scope: KILO_GATEWAY_INFERENCE_SCOPE,
         resource: 'http://localhost:3010',
       }),
-      deviceDeps
+      capturingDeviceDeps as never
     );
     expect(goodResource.status).toBe(200);
+    expect(capturedInputs.at(-1)).toEqual({
+      resources: ['http://localhost:3010'],
+      authorizationDetails: undefined,
+    });
+
+    // RFC 9396: first-party clients cannot send authorization_details on /device_authorization.
+    const firstPartyRar = await handleDeviceAuthorization(
+      formRequest('/device_authorization', {
+        client_id: 'kilo-cli',
+        scope: KILO_GATEWAY_INFERENCE_SCOPE,
+        authorization_details: JSON.stringify([{ type: 'kilo_mcp_tool', server: 'github' }]),
+      }),
+      capturingDeviceDeps as never
+    );
+    expect(firstPartyRar.status).toBe(400);
+    expect(await errorOf(firstPartyRar)).toBe('invalid_authorization_details');
+
+    // RFC 9396 + RFC 8707: third-party device clients persist both resources and authorization_details.
+    const thirdPartyClientId = 'https://app.example.com/client.json';
+    const thirdPartyDeviceDeps = {
+      ...capturingDeviceDeps,
+      thirdParty: {
+        clients: async () => ({
+          kind: 'client' as const,
+          client: {
+            clientId: thirdPartyClientId,
+            name: 'Example App',
+            deviceGrant: true,
+            redirectUris: [],
+            refreshable: true,
+          },
+        }),
+        store: unexpectedStore,
+      },
+    };
+    const badThirdPartyRar = await handleDeviceAuthorization(
+      formRequest('/device_authorization', {
+        client_id: thirdPartyClientId,
+        scope: KILO_GATEWAY_INFERENCE_SCOPE,
+        authorization_details: JSON.stringify([{ type: 'unsupported_type' }]),
+      }),
+      thirdPartyDeviceDeps as never
+    );
+    expect(badThirdPartyRar.status).toBe(400);
+    expect(await errorOf(badThirdPartyRar)).toBe('invalid_authorization_details');
+
+    const goodThirdPartyRar = await handleDeviceAuthorization(
+      formRequest('/device_authorization', {
+        client_id: thirdPartyClientId,
+        scope: KILO_GATEWAY_INFERENCE_SCOPE,
+        resource: 'http://localhost:3010',
+        authorization_details: JSON.stringify([
+          { type: 'kilo_mcp_tool', server: 'github', actions: ['issues.read'] },
+        ]),
+      }),
+      thirdPartyDeviceDeps as never
+    );
+    expect(goodThirdPartyRar.status).toBe(200);
+    expect(capturedInputs.at(-1)).toEqual({
+      resources: ['http://localhost:3010'],
+      authorizationDetails: [{ type: 'kilo_mcp_tool', server: 'github', actions: ['issues.read'] }],
+    });
   });
 
   it('validates requested_token_type, resource, and audience on Workload OIDC token exchange', async () => {

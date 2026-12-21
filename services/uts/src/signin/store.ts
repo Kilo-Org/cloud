@@ -1,5 +1,6 @@
 import {
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  type UtsAuthorizationDetails,
   type UtsEnvironment,
   type UtsOrgRole,
 } from '@kilocode/uts-contracts';
@@ -290,6 +291,10 @@ export type DeviceCodeInput = {
   scopes: readonly string[];
   /** The organization a first-party client asked for (`org`), or null for a personal sign-in. */
   orgId: string | null;
+  /** Optional canonical RFC 8707 `resource` set (unique, ascending byte order, 1..16 entries). */
+  resources?: readonly string[] | null;
+  /** Optional RFC 9396 `authorization_details` (third-party clients only). */
+  authorizationDetails?: UtsAuthorizationDetails | null;
   network: NetworkContext;
 };
 

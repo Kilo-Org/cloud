@@ -90,6 +90,25 @@ describe('scrubBrowserSentryEvent', () => {
     expect(extra?.cyclic?.owner).toBe('[Filtered]');
   });
 
+  it('redacts emails in object keys without dropping colliding entries', () => {
+    const result = scrubBrowserSentryEvent(
+      baseEvent({
+        extra: {
+          'user@example.com': 1,
+          'other@example.com': 2,
+          plain: { 'nested@example.com': 'x' },
+        },
+      })
+    );
+    expect(result).not.toBeNull();
+    expect(result?.extra).toEqual({
+      '[Filtered]': 1,
+      '[Filtered]#2': 2,
+      plain: { '[Filtered]': 'x' },
+    });
+    expect(JSON.stringify(result?.extra)).not.toContain('@example.com');
+  });
+
   it('drops ResizeObserver loop noise', () => {
     const event = baseEvent({
       exception: {

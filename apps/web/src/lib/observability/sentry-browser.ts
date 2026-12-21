@@ -72,7 +72,13 @@ function redactEmailsDeep(value: unknown, seen = new WeakMap<object, unknown>())
   }
   const redacted: Record<string, unknown> = {};
   seen.set(value, redacted);
-  for (const [key, item] of Object.entries(value)) redacted[key] = redactEmailsDeep(item, seen);
+  for (const [key, item] of Object.entries(value)) {
+    const redactedItem = redactEmailsDeep(item, seen);
+    const baseKey = key.replace(EMAIL_PATTERN, '[Filtered]');
+    let targetKey = baseKey;
+    for (let suffix = 2; targetKey in redacted; suffix += 1) targetKey = `${baseKey}#${suffix}`;
+    redacted[targetKey] = redactedItem;
+  }
   return redacted;
 }
 

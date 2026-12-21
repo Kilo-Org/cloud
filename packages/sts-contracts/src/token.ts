@@ -49,8 +49,17 @@ export const MAX_SCOPE_LENGTH = 256;
 /** Path of the public key set under an issuer URL. */
 export const JWKS_PATH = '/.well-known/jwks.json';
 
+/** RFC 8414 Authorization Server Metadata path under the STS issuer URL. */
+export const STS_AUTHORIZATION_SERVER_METADATA_PATH = '/.well-known/oauth-authorization-server';
+
+/** RFC 9728 Protected Resource Metadata path under the STS issuer URL. */
+export const STS_PROTECTED_RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
+
 /** The STS mint route for callers outside the Cloudflare account (`services/sts` README). */
 export const STS_TOKEN_HTTP_PATH = '/v1/token';
+
+/** RFC 8693 OAuth 2.0 Token Exchange facade alongside the batch `POST /v1/token` route. */
+export const STS_OAUTH_TOKEN_HTTP_PATH = '/oauth/token';
 
 /** Issuer prefix of a Vercel team token: `https://oidc.vercel.com/<team slug>`. */
 export const VERCEL_ISSUER_PREFIX = 'https://oidc.vercel.com/';

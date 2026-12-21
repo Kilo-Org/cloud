@@ -4,13 +4,14 @@ import { afterEach, expect, it, vi } from 'vitest';
 import readme from '../README.md?raw';
 import { HOLE_RUNBOOK, PAGE_DEADLINE_MS, pageArchiveHole } from '../src/page';
 import { pageSlack } from '../src/relay/slack';
-import { SLACK_WEBHOOK, axiomOk, env, pageTexts, recordingFetch } from './helpers';
+import { SLACK_WEBHOOK, axiomOk, captureLogs, env, pageTexts, recordingFetch } from './helpers';
 
 const hole = { fromSeq: 2, toSeq: 6, firstSeenAtMs: Date.parse('2026-11-25T18:00:00Z') };
 
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 it('states the exact range, first observation, read-only next step, and existing runbook link', async () => {
@@ -96,4 +97,95 @@ it('clears the webhook timer once the receiver answers', async () => {
   expect(await pageSlack(SLACK_WEBHOOK, 'test page', http.impl)).toBe(true);
   expect(http.requests).toHaveLength(1);
   expect(vi.getTimerCount()).toBe(0);
+});
+
+function pageFailureLogs(logs: { lines: string[] }): Record<string, unknown>[] {
+  return logs.lines.flatMap(line => {
+    try {
+      const parsed = JSON.parse(line) as Record<string, unknown>;
+      return parsed.event === 'audit_relay.slack_page_failed' ? [parsed] : [];
+    } catch {
+      return [];
+    }
+  });
+}
+
+it('emits bounded failure telemetry on non-2xx responses without leaking the webhook or body', async () => {
+  const logs = captureLogs();
+  const secretBody = 'slack response body with sensitive detail';
+  const http = recordingFetch(
+    () =>
+      new Response(secretBody, {
+        status: 503,
+        headers: { 'x-secret': 'response-header-secret' },
+      })
+  );
+  expect(await pageSlack(SLACK_WEBHOOK, 'test page', http.impl)).toBe(false);
+  expect(pageFailureLogs(logs)).toEqual([
+    { event: 'audit_relay.slack_page_failed', reason: 'http_status', status: 503 },
+  ]);
+  const joined = logs.lines.join('\n');
+  expect(joined).not.toContain(SLACK_WEBHOOK);
+  expect(joined).not.toContain(secretBody);
+  expect(joined).not.toContain('response-header-secret');
+});
+
+it('emits timeout failure telemetry when the request times out', async () => {
+  const logs = captureLogs();
+  const hangingFetch: typeof fetch = (_url, init) =>
+    new Promise<Response>((_, reject) => {
+      init?.signal?.addEventListener('abort', () => {
+        reject(new DOMException('Slack page timed out', 'TimeoutError'));
+      });
+    });
+  expect(await pageSlack(SLACK_WEBHOOK, 'test page', hangingFetch, { timeoutMs: 5 })).toBe(false);
+  expect(pageFailureLogs(logs)).toEqual([
+    { event: 'audit_relay.slack_page_failed', reason: 'timeout', error: 'TimeoutError' },
+  ]);
+});
+
+it('emits timeout telemetry without a request when the deadline is already exhausted', async () => {
+  const logs = captureLogs();
+  const http = recordingFetch(axiomOk);
+  expect(await pageSlack(SLACK_WEBHOOK, 'test page', http.impl, { timeoutMs: 0 })).toBe(false);
+  expect(http.requests).toEqual([]);
+  expect(pageFailureLogs(logs)).toEqual([
+    { event: 'audit_relay.slack_page_failed', reason: 'timeout', error: 'TimeoutError' },
+  ]);
+});
+
+it('emits bounded abort telemetry when the caller signal is aborted', async () => {
+  const logs = captureLogs();
+  const controller = new AbortController();
+  controller.abort();
+  const http = recordingFetch(axiomOk);
+  expect(
+    await pageSlack(SLACK_WEBHOOK, 'test page', http.impl, { signal: controller.signal })
+  ).toBe(false);
+  expect(http.requests).toEqual([]);
+  expect(pageFailureLogs(logs)).toEqual([
+    { event: 'audit_relay.slack_page_failed', reason: 'aborted', error: 'AbortError' },
+  ]);
+});
+
+it('emits network failure telemetry with only the bounded error class', async () => {
+  const logs = captureLogs();
+  const secretDetail = `failed to reach ${SLACK_WEBHOOK} for secret payload`;
+  const failingFetch: typeof fetch = async () => {
+    throw new TypeError(secretDetail);
+  };
+  expect(await pageSlack(SLACK_WEBHOOK, 'test page', failingFetch)).toBe(false);
+  expect(pageFailureLogs(logs)).toEqual([
+    { event: 'audit_relay.slack_page_failed', reason: 'network', error: 'TypeError' },
+  ]);
+  const joined = logs.lines.join('\n');
+  expect(joined).not.toContain(SLACK_WEBHOOK);
+  expect(joined).not.toContain(secretDetail);
+});
+
+it('emits no failure telemetry on a 2xx success', async () => {
+  const logs = captureLogs();
+  const http = recordingFetch(axiomOk);
+  expect(await pageSlack(SLACK_WEBHOOK, 'test page', http.impl)).toBe(true);
+  expect(pageFailureLogs(logs)).toEqual([]);
 });

@@ -2,6 +2,7 @@
 // (services/sts/src/dos/TokenSignerDO.ts). Web Crypto only, so it runs in workerd. Test suites
 // import this instead of copying the fixture; it is never imported by shipped code.
 
+import type { BundleResult } from './bundle';
 import { STS_ISSUERS } from './token';
 
 export type TestSigner = {
@@ -177,6 +178,53 @@ export async function stsServiceToken(input: {
       scope: input.scope,
     })
   );
+}
+
+/**
+ * A valid service token for `route`'s first allowed workload in `audience`, and for the route's
+ * scope.
+ */
+export async function stsRouteToken(input: {
+  audience: string;
+  route: { workloads: readonly string[]; scope: string };
+}): Promise<string> {
+  return await stsServiceToken({
+    workload: input.route.workloads[0],
+    audience: input.audience,
+    scope: input.route.scope,
+  });
+}
+
+/** A deterministic STS binding for tests that exercise a secret read. */
+export function stsBinding(input: {
+  secrets: Record<string, string | undefined>;
+  workload: string;
+  etag: string;
+  missing?: readonly string[];
+}): { getBundle(): Promise<BundleResult>; mintTokens(): Promise<never> } {
+  return {
+    getBundle: async () => {
+      const present = Object.entries(input.secrets).filter(
+        (entry): entry is [string, string] => entry[1] !== undefined
+      );
+      const undefinedNames = Object.entries(input.secrets)
+        .filter(([, value]) => value === undefined)
+        .map(([name]) => name);
+      return {
+        status: 'ok',
+        workload: input.workload,
+        environment: 'production',
+        etag: input.etag,
+        stale: false,
+        fetchedAt: '2026-12-02T00:00:00.000Z',
+        secrets: Object.fromEntries(present.map(([name, value]) => [name, { value, version: 1 }])),
+        missing: [...undefinedNames, ...(input.missing ?? [])],
+      };
+    },
+    mintTokens: async () => {
+      throw new Error('unexpected service token mint');
+    },
+  };
 }
 
 /** STS's claims for a service token of `workload`; `environment` defaults to production. */

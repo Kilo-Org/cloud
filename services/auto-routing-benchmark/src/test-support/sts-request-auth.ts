@@ -8,7 +8,7 @@ import {
   authMiddleware,
   routeFamily,
 } from '../auth';
-import { STS_ENV, stsServiceToken } from '@kilocode/sts-contracts/testing';
+import { STS_ENV, stsRouteToken } from '@kilocode/sts-contracts/testing';
 
 export {
   STS_ENV,
@@ -42,10 +42,8 @@ export async function warmStsVerifier(): Promise<void> {
 export async function stsBearer(method: string, path: string): Promise<string | undefined> {
   const family = routeFamily(method, path);
   if (family === null) return undefined;
-  const contract = ROUTE_CONTRACTS[family];
-  return await stsServiceToken({
-    workload: contract.workloads[0],
+  return await stsRouteToken({
     audience: AUTO_ROUTING_BENCHMARK_STS_AUDIENCE,
-    scope: contract.scope,
+    route: ROUTE_CONTRACTS[family],
   });
 }

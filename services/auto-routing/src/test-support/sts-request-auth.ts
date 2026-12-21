@@ -2,7 +2,7 @@
 // auth.test.ts; these helpers let a suite reach a governed route as the production sender does.
 
 import { AUTO_ROUTING_STS_AUDIENCE, ROUTE_CONTRACTS, routeFamily } from '../auth';
-import { stsServiceToken } from '@kilocode/sts-contracts/testing';
+import { stsRouteToken } from '@kilocode/sts-contracts/testing';
 
 export { STS_ENV, STS_ISSUER, STS_JWKS_URL, stsJwks } from '@kilocode/sts-contracts/testing';
 
@@ -10,10 +10,8 @@ export { STS_ENV, STS_ISSUER, STS_JWKS_URL, stsJwks } from '@kilocode/sts-contra
 export async function stsBearer(method: string, path: string): Promise<string | undefined> {
   const family = routeFamily(method, path);
   if (family === null) return undefined;
-  const contract = ROUTE_CONTRACTS[family];
-  return await stsServiceToken({
-    workload: contract.workloads[0],
+  return await stsRouteToken({
     audience: AUTO_ROUTING_STS_AUDIENCE,
-    scope: contract.scope,
+    route: ROUTE_CONTRACTS[family],
   });
 }

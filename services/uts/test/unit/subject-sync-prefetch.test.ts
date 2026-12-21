@@ -4,7 +4,11 @@ import type { IdentityStore, UtsDb } from '../../src/db/client';
 import { accounts, signInMethods } from '../../src/db/schema';
 import type { SsoAuthority } from '../../src/sso-authority/ports';
 import { accountEmailAndUnmirroredWorkosOf } from '../../src/subjects/credential-authority';
-import { identityStoreSubjects } from '../../src/subjects/store';
+import {
+  identityStoreSubjects,
+  type CredentialRemovalInput,
+  type EmailSyncInput,
+} from '../../src/subjects/store';
 
 /**
  * Subject syncs perform their pre-transaction reads in one combined query and run independent
@@ -113,21 +117,28 @@ function authority(
   };
 }
 
-const removalInput = {
+const removalInput: CredentialRemovalInput = {
   environment: 'production',
   workload: 'test',
-  request: { subject: ACCOUNT, operation_id: 'op-1', source_version: 1 },
-} as never;
+  request: {
+    subject: ACCOUNT,
+    operation_id: '00000000-0000-4000-8000-000000000001',
+    actor: 'system:test',
+    source_version: 1,
+    credential: { kind: 'identity', provider: 'github', provider_subject: 'provider-subject-1' },
+    assurance: { kind: 'not_attested' },
+  },
+};
 
-const emailInput = {
+const emailInput: EmailSyncInput = {
   environment: 'production',
   workload: 'test',
-  operationId: 'op-2',
-  actor: 'test',
+  operationId: '00000000-0000-4000-8000-000000000002',
+  actor: 'system:test',
   sourceVersion: 1,
   subject: ACCOUNT,
   primaryEmail: EMAIL,
-} as never;
+};
 
 describe('subject sync pre-transaction prefetch', () => {
   beforeEach(() => {

@@ -10,6 +10,10 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { ChevronDown } from 'lucide-react';
 import { useUpdateMemberRole } from '@/app/api/organizations/hooks';
+import {
+  assignableOrganizationRoles,
+  ORGANIZATION_ROLES,
+} from '@kilocode/app-shared/organizations';
 import type {
   OrganizationRole,
   OrganizationMemberResponse,
@@ -39,8 +43,6 @@ const ROLE_LABELS = {
   billing_manager: 'Billing Manager',
 } as const;
 
-const ASSIGNABLE_ROLES = ['owner', 'admin', 'member', 'billing_manager'] as const;
-
 /**
  * Mirrors the server rules in organization-members-router: owners and Kilo
  * staff may assign any role, admins may assign every role except owner, and
@@ -49,15 +51,7 @@ const ASSIGNABLE_ROLES = ['owner', 'admin', 'member', 'billing_manager'] as cons
 const getAvailableRoles = (
   currentUserRole: OrganizationRole,
   isKiloAdmin: boolean
-): OrganizationRole[] => {
-  if (isKiloAdmin || currentUserRole === 'owner') {
-    return [...ASSIGNABLE_ROLES];
-  }
-  if (currentUserRole === 'admin') {
-    return ['admin', 'member', 'billing_manager'];
-  }
-  return [];
-};
+): OrganizationRole[] => assignableOrganizationRoles(currentUserRole, isKiloAdmin);
 
 type MemberRoleDropdownProps = {
   organizationId: string;
@@ -135,7 +129,7 @@ export function MemberRoleDropdown({
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
-        {ASSIGNABLE_ROLES.map(role => {
+        {ORGANIZATION_ROLES.map(role => {
           const isCurrentRole = member.role === role;
           const isAllowed = availableRoles.includes(role);
           const isDisabled = isCurrentRole || mutation.isPending || !isAllowed;

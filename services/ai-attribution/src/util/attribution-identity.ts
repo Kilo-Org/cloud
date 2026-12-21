@@ -5,6 +5,7 @@ import {
   admitsInteractiveOrganizationCredentialFromRow,
   organizationSsoDomainsSql,
 } from '@kilocode/worker-utils/organization-sso';
+import { ORGANIZATION_AI_ATTRIBUTION_ROLES } from '@kilocode/worker-utils/ai-attribution-contracts';
 import { parentOrganizationsTable } from '@kilocode/worker-utils/organization-membership';
 import { isKiloUserCredentialPepperCurrent } from '@kilocode/worker-utils/kilo-token-pepper';
 import { and, eq } from 'drizzle-orm';
@@ -46,7 +47,7 @@ export type AttributionIdentityClaims =
     };
 
 /** The organization roles an attribution token may act in, as the legacy claim schema names them. */
-export type AttributionOrganizationRole = Extract<OrganizationRole, 'owner' | 'member'>;
+export type AttributionOrganizationRole = (typeof ORGANIZATION_AI_ATTRIBUTION_ROLES)[number];
 
 export type AttributionIdentityVerdict =
   /** The identity may act; `organizationRole` is the live membership role. */
@@ -56,7 +57,7 @@ export type AttributionIdentityVerdict =
 function isAttributionOrganizationRole(
   role: OrganizationRole
 ): role is AttributionOrganizationRole {
-  return role === 'owner' || role === 'member';
+  return ORGANIZATION_AI_ATTRIBUTION_ROLES.some(allowed => allowed === role);
 }
 
 type AttributionIdentityRow = {

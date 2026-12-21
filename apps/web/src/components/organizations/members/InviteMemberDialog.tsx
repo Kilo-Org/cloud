@@ -21,7 +21,11 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
-import { hasInviteSeatCapacity } from '@kilocode/app-shared/organizations';
+import {
+  hasInviteSeatCapacity,
+  invitableOrganizationRoles,
+  ORGANIZATION_ROLES,
+} from '@kilocode/app-shared/organizations';
 import { Loader2, ChevronDown } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -75,14 +79,7 @@ const ROLE_LABELS = {
 const getAvailableInviteRoles = (
   currentUserRole: OrganizationRole,
   isKiloAdmin: boolean
-): OrganizationRole[] => {
-  if (isKiloAdmin || currentUserRole === 'owner')
-    return ['owner', 'admin', 'member', 'billing_manager'];
-  if (currentUserRole === 'admin') return ['admin', 'member', 'billing_manager'];
-  if (currentUserRole === 'billing_manager') return ['member'];
-
-  return [];
-};
+): OrganizationRole[] => invitableOrganizationRoles(currentUserRole, isKiloAdmin);
 
 type InviteMemberDialogProps = {
   open: boolean;
@@ -303,25 +300,23 @@ export function InviteMemberDialog({
                       </Button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
-                      {(['owner', 'admin', 'member', 'billing_manager'] as const).map(
-                        (roleOption: OrganizationRole) => {
-                          const isAvailable = availableRoles.includes(roleOption);
-                          const isSelected = role === roleOption;
+                      {ORGANIZATION_ROLES.map((roleOption: OrganizationRole) => {
+                        const isAvailable = availableRoles.includes(roleOption);
+                        const isSelected = role === roleOption;
 
-                          return (
-                            <DropdownMenuItem
-                              key={roleOption}
-                              onClick={() => isAvailable && setRole(roleOption)}
-                              disabled={inviteMemberMutation.isPending || !isAvailable}
-                            >
-                              {ROLE_LABELS[roleOption]}
-                              {isSelected && (
-                                <span className="text-muted-foreground ml-2">(selected)</span>
-                              )}
-                            </DropdownMenuItem>
-                          );
-                        }
-                      )}
+                        return (
+                          <DropdownMenuItem
+                            key={roleOption}
+                            onClick={() => isAvailable && setRole(roleOption)}
+                            disabled={inviteMemberMutation.isPending || !isAvailable}
+                          >
+                            {ROLE_LABELS[roleOption]}
+                            {isSelected && (
+                              <span className="text-muted-foreground ml-2">(selected)</span>
+                            )}
+                          </DropdownMenuItem>
+                        );
+                      })}
                     </DropdownMenuContent>
                   </DropdownMenu>
                 </div>

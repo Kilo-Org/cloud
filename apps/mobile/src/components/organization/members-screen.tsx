@@ -1,6 +1,6 @@
 import {
+  canActOnOrganizationMember,
   canManageOrganization,
-  canManageOrganizationOwners,
 } from '@kilocode/app-shared/organizations';
 import { FlashList } from '@shopify/flash-list';
 import { type Href, useRouter } from 'expo-router';
@@ -135,7 +135,6 @@ export function OrganizationMembersScreen() {
   // Membership management is owner-and-admin; owner management stays owner-only,
   // mirroring the server's `assertOwnerAuthority` and the web's role dropdowns.
   const canManageMembers = canManageOrganization(role);
-  const canManageOwners = canManageOrganizationOwners(role);
   // The self-row gates compare a row's id against the acting id, so they need
   // a resolved identity: a row whose comparison runs while the identity read
   // is unresolved (a paused or failed read with no id yet) would read
@@ -194,7 +193,7 @@ export function OrganizationMembersScreen() {
               canManage={
                 canManageRow &&
                 item.member.id !== currentUserId &&
-                (item.member.role !== 'owner' || canManageOwners)
+                canActOnOrganizationMember(role, item.member.role)
               }
               canManageLimit={canManageRow && item.member.id !== currentUserId}
               canManageBilling={isMoneyRole(role)}
@@ -214,7 +213,7 @@ export function OrganizationMembersScreen() {
           <RowGroupItem position={positionOf(index, item.last)} className="mx-4">
             <InvitedMemberRow
               invite={item.invite}
-              canManage={canManageMembers && (item.invite.role !== 'owner' || canManageOwners)}
+              canManage={canManageMembers && canActOnOrganizationMember(role, item.invite.role)}
               organizationId={organizationId}
             />
           </RowGroupItem>

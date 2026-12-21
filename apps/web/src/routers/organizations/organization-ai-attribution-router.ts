@@ -7,10 +7,9 @@ import {
   assertSignedOrganizationTarget,
   ensureMemberOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
+import { ORGANIZATION_AI_ATTRIBUTION_ROLES } from '@kilocode/app-shared/organizations';
 import { AttributionsTrackRequestBody } from '@kilocode/worker-utils/ai-attribution-contracts';
 import { AIAttributionServiceError, trackAIAttribution } from '@/lib/ai-attribution-service';
-
-const MEMBER_ROLES = ['owner', 'member'] as const;
 
 const TrackAttributionInputSchema = OrganizationIdInputSchema.extend(
   AttributionsTrackRequestBody.shape
@@ -34,7 +33,7 @@ async function assertOrganizationAiAttributionAccess(
   const organizationRole = await ensureMemberOrganizationAccess(
     ctx.user,
     organizationId,
-    MEMBER_ROLES
+    ORGANIZATION_AI_ATTRIBUTION_ROLES
   );
   await assertOrganizationSso(ctx, organizationId);
   return organizationRole;

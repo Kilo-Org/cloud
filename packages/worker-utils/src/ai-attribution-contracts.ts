@@ -1,4 +1,7 @@
+import { ORGANIZATION_AI_ATTRIBUTION_ROLES } from '@kilocode/app-shared/organizations';
 import { z } from 'zod';
+
+export { ORGANIZATION_AI_ATTRIBUTION_ROLES };
 
 // Named limits for attribution tracking request validation, sized from the
 // real client payloads: one entry per diff line, up to a whole rewritten file.
@@ -50,7 +53,7 @@ export type AttributionWhoamiData = z.infer<typeof AttributionWhoamiData>;
 export const AttributionWhoamiData = z.object({
   user_id: z.string(),
   organization_id: z.string(),
-  organization_role: z.enum(['owner', 'member']),
+  organization_role: z.enum(ORGANIZATION_AI_ATTRIBUTION_ROLES),
 });
 
 export type AttributionTrackResult = z.infer<typeof AttributionTrackResult>;
@@ -97,7 +100,7 @@ export const OrganizationJWTPayload = z.object({
   version: z.literal(3),
   kiloUserId: z.string(),
   organizationId: z.string(),
-  organizationRole: z.enum(['owner', 'member']),
+  organizationRole: z.enum(ORGANIZATION_AI_ATTRIBUTION_ROLES),
   // Present on every organization and delegated token, as a string or an explicit null.
   // Absent only on internal service tokens, which carry no organization role.
   apiTokenPepper: z.string().nullable().optional(),

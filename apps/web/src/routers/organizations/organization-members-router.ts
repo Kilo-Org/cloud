@@ -61,10 +61,15 @@ import {
 import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organizations/trial-middleware';
 
 import {
+  canManageOrganization,
+  canManageOrganizationOwners,
   inviteConsumesSeat,
+  isOrganizationOwnerRole,
   ORGANIZATION_BILLING_ROLES,
   ORGANIZATION_INVITE_SEAT_LIMIT_REACHED,
   ORGANIZATION_MANAGE_ROLES,
+  organizationRolesRequiredToInvite,
+  organizationRolesRequiredToManageTarget,
 } from '@kilocode/app-shared/organizations';
 import {
   assertInviteSeatCapacity,
@@ -199,7 +204,8 @@ async function requireOwnerAuthority(
   target: { currentRole?: OrganizationRole | null; nextRole?: OrganizationRole | null },
   actorRoles?: { role: OrganizationRole }[]
 ): Promise<OwnerAuthority> {
-  const targetOwner = target.currentRole === 'owner' || target.nextRole === 'owner';
+  const targetOwner =
+    isOrganizationOwnerRole(target.currentRole) || isOrganizationOwnerRole(target.nextRole);
 
   // One admission decides both halves: a locked transaction passes its
   // `actorRoles` snapshot so the membership table is never read again, while
@@ -209,12 +215,12 @@ async function requireOwnerAuthority(
     ...(actorRoles !== undefined ? { membershipRows: actorRoles } : {}),
   });
   if (access.kind === 'member') {
-    if (access.role === 'owner') return { elevated: false, staffAdmitted: false };
+    if (canManageOrganizationOwners(access.role)) return { elevated: false, staffAdmitted: false };
     if (!targetOwner) return { elevated: false, staffAdmitted: false };
     throw new TRPCError({ code: 'FORBIDDEN', message: OWNER_AUTHORITY_MESSAGE });
   }
 
-  if (!ORGANIZATION_MANAGE_ROLES.some(role => role === organizationAccessRole(ctx, access))) {
+  if (!canManageOrganization(organizationAccessRole(ctx, access))) {
     throw ownerRoleDenied();
   }
   // A support grant stands in as an admin, never an owner: like a member admin, it cannot act
@@ -444,10 +450,7 @@ export const organizationsMembersRouter = createTRPCRouter({
         ctx,
         {
           organizationId,
-          requiredRoles:
-            targetMember.role === 'owner' || role === 'owner'
-              ? ['owner']
-              : ORGANIZATION_MANAGE_ROLES,
+          requiredRoles: organizationRolesRequiredToManageTarget(targetMember.role, role),
           action: 'organization.member.role.update',
           message: `Changed member role from ${targetMember.role} to ${role}`,
           metadata: { memberKiloUserId: memberId, previousRole: targetMember.role, role },
@@ -830,7 +833,7 @@ export const organizationsMembersRouter = createTRPCRouter({
         ctx,
         {
           organizationId,
-          requiredRoles: targetMember.role === 'owner' ? ['owner'] : ORGANIZATION_MANAGE_ROLES,
+          requiredRoles: organizationRolesRequiredToManageTarget(targetMember.role),
           action: 'organization.member.remove',
           message: 'Removed member',
 
@@ -883,12 +886,7 @@ export const organizationsMembersRouter = createTRPCRouter({
         ctx,
         {
           organizationId,
-          requiredRoles:
-            role === 'owner'
-              ? ['owner']
-              : role === 'member'
-                ? ORGANIZATION_BILLING_ROLES
-                : ORGANIZATION_MANAGE_ROLES,
+          requiredRoles: organizationRolesRequiredToInvite(role),
           action: 'organization.member.invite',
           message: `Invited a user as ${role}`,
           metadata: {

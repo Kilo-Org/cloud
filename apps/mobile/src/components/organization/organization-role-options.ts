@@ -1,8 +1,6 @@
 import {
-  canManageOrganization,
-  canManageOrganizationBilling,
-  canManageOrganizationOwners,
-  ORGANIZATION_ROLES,
+  assignableOrganizationRoles,
+  invitableOrganizationRoles,
   type OrganizationRole,
 } from '@kilocode/app-shared/organizations';
 
@@ -26,16 +24,7 @@ import {
  * plain member and organization-management authority for anything above it.
  */
 export function invitableRoles(role: OrganizationRole | undefined): OrganizationRole[] {
-  if (canManageOrganizationOwners(role)) {
-    return [...ORGANIZATION_ROLES];
-  }
-  if (canManageOrganization(role)) {
-    return ORGANIZATION_ROLES.filter(candidate => candidate !== 'owner');
-  }
-  if (canManageOrganizationBilling(role)) {
-    return ['member'];
-  }
-  return [];
+  return invitableOrganizationRoles(role);
 }
 
 /**
@@ -44,13 +33,7 @@ export function invitableRoles(role: OrganizationRole | undefined): Organization
  * and no owner row for an admin, who cannot act on an owner.
  */
 export function assignableMemberRoles(role: OrganizationRole | undefined): OrganizationRole[] {
-  if (canManageOrganizationOwners(role)) {
-    return [...ORGANIZATION_ROLES];
-  }
-  if (canManageOrganization(role)) {
-    return ORGANIZATION_ROLES.filter(candidate => candidate !== 'owner');
-  }
-  return [];
+  return assignableOrganizationRoles(role);
 }
 
 /**

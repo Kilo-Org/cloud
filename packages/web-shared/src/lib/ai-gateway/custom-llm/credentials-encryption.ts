@@ -7,7 +7,7 @@ import {
 import type { ByokKmsContext } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-context';
 import { encryptByokForStorage } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-client';
 import { readKmsCredential } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-credential';
-import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
+import { KILO_ORGANIZATION_ID } from '@kilocode/app-shared/organizations';
 
 /** The `provider_id` custom LLM data keys are bound to in the KMS encryption context. */
 export const CUSTOM_LLM_KMS_PROVIDER_ID = 'custom-llm';

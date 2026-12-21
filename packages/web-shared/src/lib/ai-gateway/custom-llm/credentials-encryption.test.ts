@@ -8,7 +8,7 @@ import {
   invalidateCustomLlmCredentialsCache,
   readCustomLlmCredentials,
 } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/credentials-encryption';
-import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
+import { KILO_ORGANIZATION_ID } from '@kilocode/app-shared/organizations';
 import { useFakeByokKms } from '@kilocode/web-shared/tests/helpers/byok-kms.helper';
 import { testCustomLlmCredentialsEnvelope } from '@kilocode/web-shared/tests/helpers/custom-llm.helper';
 

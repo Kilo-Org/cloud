@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer';
-import { googleEmailIsAuthoritative } from '@kilocode/uts-contracts';
+import { googleEmailIsAuthoritative, UTS_APPLE_ISSUER } from '@kilocode/uts-contracts';
 import {
   type JWTPayload,
   type JWTVerifyGetKey,
@@ -42,7 +42,7 @@ const KEY_SET_CACHE_MS = 10 * 60 * 1000;
 const KEY_SET_COOLDOWN_MS = 30 * 1000;
 /** An Apple client secret or a Claude client assertion covers one request plus clock skew. */
 const CLIENT_JWT_LIFETIME_SECONDS = 300;
-const APPLE_AUDIENCE = 'https://appleid.apple.com';
+const APPLE_AUDIENCE = UTS_APPLE_ISSUER;
 /**
  * Every outbound call names UTS: a Workers `fetch` sends no `User-Agent`, and GitHub's REST API and
  * Anaconda's Cloudflare edge refuse a request without one (Anaconda answers 403 "Attention

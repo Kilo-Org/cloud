@@ -9,6 +9,8 @@ import {
 } from 'jose';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
+import type { UtsConfig } from '../../src/env';
 import { type ClientCredentials, readSignInConfig } from '../../src/signin/providers/config';
 import { signInInput } from '../secrets-support';
 import {
@@ -20,7 +22,16 @@ import {
 } from '../../src/signin/providers/exchange';
 import { PROVIDER_SPECS, type OidcSpec, type ProviderSpec } from '../../src/signin/providers/specs';
 import { flowSecrets, returnPathOf } from '../../src/signin/flows';
-import { config } from '../runtime/test-env';
+
+/** The Worker's test configuration (`wrangler.test.jsonc`), without runtime bindings. */
+const config: UtsConfig = {
+  environment: 'development',
+  endpoints: UTS_ENDPOINTS.development,
+  jurisdiction: 'none',
+  relyingParty: { rpId: 'app.kilo.ai', origins: ['https://app.kilo.ai'] },
+  managerBaseUrl: null,
+  loginRotation: { status: 'off' },
+};
 
 /**
  * The provider side of a sign-in: configuration, the authorization request, and the code exchange

@@ -83,7 +83,13 @@ import {
   setPendingLinkCookie,
 } from '@/lib/auth/pending-link';
 import { authorizeSignInMethodChange } from '@/lib/auth/sign-in-method-change';
-import { googleEmailIsAuthoritative } from '@kilocode/uts-contracts';
+import {
+  googleEmailIsAuthoritative,
+  UTS_ANACONDA_ISSUER,
+  UTS_APPLE_ISSUER,
+  UTS_DISCORD_ISSUER,
+  UTS_LINKEDIN_ISSUER,
+} from '@kilocode/uts-contracts';
 import {
   claimOpenAiLink,
   LEGACY_OAUTH_PKCE_COOKIE,
@@ -189,7 +195,7 @@ function generateAppleClientSecret(privateKey: string): string {
       iss: APPLE_TEAM_ID,
       iat: now,
       exp: now + sixMonths,
-      aud: 'https://appleid.apple.com',
+      aud: UTS_APPLE_ISSUER,
       sub: APPLE_CLIENT_ID,
     },
     privateKey.replace(/\\n/g, '\n'),
@@ -1162,7 +1168,7 @@ const authProviders = new Map<string, AuthProviderDefinition>(
         id: 'anaconda',
         name: 'Anaconda',
         type: 'oauth',
-        issuer: 'https://auth.anaconda.com/api/auth',
+        issuer: UTS_ANACONDA_ISSUER,
         wellKnown: 'https://anaconda.com/.well-known/openid-configuration',
         authorization: {
           params: { scope: 'openid profile email' },
@@ -1197,7 +1203,7 @@ const authProviders = new Map<string, AuthProviderDefinition>(
       create: clientSecret =>
         DiscordProvider({
           ...parseDiscordOAuthCredentials(clientSecret, DISCORD_OAUTH_CLIENT_ID),
-          issuer: 'https://discord.com',
+          issuer: UTS_DISCORD_ISSUER,
         }),
       readClientSecret: () => readServerSecret('DISCORD_OAUTH_CLIENT_SECRET'),
     },
@@ -1206,7 +1212,7 @@ const authProviders = new Map<string, AuthProviderDefinition>(
         LinkedInProvider({
           clientSecret: clientSecret ?? '',
           clientId: LINKEDIN_CLIENT_ID,
-          issuer: 'https://www.linkedin.com/oauth',
+          issuer: UTS_LINKEDIN_ISSUER,
           wellKnown: 'https://www.linkedin.com/oauth/.well-known/openid-configuration',
           client: {
             token_endpoint_auth_method: 'client_secret_post',

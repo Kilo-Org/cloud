@@ -1,5 +1,6 @@
 import { z } from 'zod';
-export { googleEmailIsAuthoritative } from '@kilocode/uts-contracts';
+import { googleEmailIsAuthoritative, UTS_WORKOS_ISSUER } from '@kilocode/uts-contracts';
+export { googleEmailIsAuthoritative };
 
 export const MAILBOX_OBSERVATION_WINDOW_MS = 10_000;
 
@@ -7,7 +8,7 @@ export const MAILBOX_OBSERVATION_WINDOW_MS = 10_000;
  * The issuer a WorkOS proof records. WorkOS issues no OIDC token, so the value only labels the
  * proof's origin; every writer records this exact string.
  */
-export const WORKOS_PROOF_ISSUER = 'https://api.workos.com';
+export const WORKOS_PROOF_ISSUER = UTS_WORKOS_ISSUER;
 
 const nonempty = z.string().min(1).max(512);
 const observedAt = z.iso.datetime({ precision: 3 });

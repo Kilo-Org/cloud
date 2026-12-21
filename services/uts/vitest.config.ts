@@ -67,7 +67,12 @@ export default defineConfig({
     cloudflareTest({ wrangler: { configPath: './wrangler.test.jsonc' } }),
   ],
   test: {
-    include: ['test/runtime/**/*.test.ts', ...WORKERS_UNIT_TEST_FILES],
+    include: [
+      'test/runtime/**/*.test.ts',
+      ...WORKERS_UNIT_TEST_FILES,
+      // Node-compatible provider spec test the unit and default commands both run.
+      'test/unit/signin-providers.test.ts',
+    ],
     exclude: [...NODE_RUNTIME_TEST_FILES],
     testTimeout: 20_000,
     // Each Workers test file runs its own workerd process, and a cold signer or feed object

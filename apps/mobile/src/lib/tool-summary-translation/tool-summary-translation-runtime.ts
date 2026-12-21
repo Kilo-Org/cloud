@@ -11,6 +11,8 @@
  * stays importable anywhere.
  */
 
+import { KILO_AUTO_MODEL_TIERS } from '@kilocode/app-shared/organizations/model-access';
+
 import type * as toolSummaryTranslationClient from './tool-summary-translation-client';
 
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
@@ -19,10 +21,7 @@ import { type CachedToolSummaryTranslation } from '@/lib/persist/tool-summary-tr
 import { persistTranslation, readStoredTranslations } from './tool-summary-translation-store';
 
 /** The default translation model: matches the web `kilo-auto/small` entry. */
-export const DEFAULT_TOOL_SUMMARY_TRANSLATION_MODEL = {
-  id: 'kilo-auto/small',
-  name: 'Auto Small',
-} as const;
+export const DEFAULT_TOOL_SUMMARY_TRANSLATION_MODEL = KILO_AUTO_MODEL_TIERS.small;
 
 /**
  * How long a resolved translation may be reused before it is re-fetched: the

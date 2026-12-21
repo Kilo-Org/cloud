@@ -65,6 +65,7 @@ describe('getModelGateways', () => {
       defaultModel: 'openai/text-embedding-3-small',
       models: [
         { id: 'openai/text-embedding-3-small', name: 'Embedding', scoreThreshold: 0.35 },
+        { id: 'cohere/embed-5-fast', name: 'Embed 5 Fast', scoreThreshold: 0.35 },
         { id: 'acme/or-embedding', name: 'OpenRouter-only embedding', scoreThreshold: 0.35 },
       ],
       aliases: {},
@@ -77,6 +78,7 @@ describe('getModelGateways', () => {
         'anthropic/claude-opus-5': 'language',
         'alibaba/qwen3-max': 'language',
         'openai/text-embedding-3-small': 'embedding',
+        'cohere/embed-v5.0-fast': 'embedding',
         'typesafe-ai/jev-1.16.0': 'evaluation',
       })
     );
@@ -107,6 +109,10 @@ describe('getModelGateways', () => {
 
   it('lists the gateways of embedding and System One models', async () => {
     await expect(getModelGateways('openai/text-embedding-3-small')).resolves.toEqual([
+      'vercel',
+      'openrouter',
+    ]);
+    await expect(getModelGateways('cohere/embed-5-fast')).resolves.toEqual([
       'vercel',
       'openrouter',
     ]);

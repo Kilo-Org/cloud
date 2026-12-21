@@ -35,13 +35,17 @@ export const adminGatewayModelListsRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ input }) => {
+      const config =
+        input.list === 'unavailable_models' && input.config
+          ? { models: input.config.models.toSorted() }
+          : input.config;
       await db
         .insert(ai_gateway_config)
-        .values({ [input.list]: input.config })
+        .values({ [input.list]: config })
         .onConflictDoUpdate({
           target: ai_gateway_config.id,
-          set: { [input.list]: input.config },
+          set: { [input.list]: config },
         });
-      return { config: input.config };
+      return { config };
     }),
 });

@@ -331,3 +331,11 @@ export {
   scheduleAlarmAt,
 } from './durable-object-alarm.js';
 export type { AlarmStorage } from './durable-object-alarm.js';
+
+export {
+  FEATURE_HEADER,
+  FEATURE_VALUES,
+  isServerSideProductFeature,
+  validateFeatureHeader,
+} from '@kilocode/app-shared/utils';
+export type { FeatureValue } from '@kilocode/app-shared/utils';

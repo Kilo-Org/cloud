@@ -1,3 +1,4 @@
+import { FEATURE_HEADER, type FeatureValue } from '@kilocode/app-shared/utils';
 import { z } from 'zod';
 
 import { isSupportedLanguage, LANGUAGE_ENDONYMS } from '@/i18n/languages';
@@ -27,7 +28,7 @@ const MAX_BATCH_TIMEOUT_MS = 60_000;
 const PER_TEXT_TIMEOUT_MS = 2000;
 
 const GATEWAY_CHAT_COMPLETIONS_PATH = '/api/v1/chat/completions';
-const FEATURE_VALUE = 'tool-summary-translation';
+const FEATURE_VALUE: FeatureValue = 'tool-summary-translation';
 
 /** Wire contract for the chat-completions response. Untrusted upstream at the entry boundary. */
 const TranslationResponseSchema = z.object({
@@ -66,7 +67,7 @@ export type RequestToolSummaryTranslationsInput = {
 type TranslationRequestHeaders = {
   Authorization: string;
   'Content-Type': string;
-  'X-KILOCODE-FEATURE': string;
+  [FEATURE_HEADER]: FeatureValue;
   'X-KiloCode-OrganizationId'?: string;
 };
 
@@ -149,7 +150,7 @@ export async function requestToolSummaryTranslations({
   const headers: TranslationRequestHeaders = {
     Authorization: `Bearer ${token}`,
     'Content-Type': 'application/json',
-    'X-KILOCODE-FEATURE': FEATURE_VALUE,
+    [FEATURE_HEADER]: FEATURE_VALUE,
   };
   if (organizationId && organizationId !== '') {
     headers['X-KiloCode-OrganizationId'] = organizationId;

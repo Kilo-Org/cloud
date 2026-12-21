@@ -129,3 +129,11 @@ export {
   sameRemoteMcpEndpoint,
   type RemoteMcpUrlProblem,
 } from './remote-mcp-url';
+
+export {
+  FEATURE_HEADER,
+  FEATURE_VALUES,
+  isServerSideProductFeature,
+  validateFeatureHeader,
+  type FeatureValue,
+} from './usage-attribution';

@@ -15,7 +15,7 @@ import { accounts, revocations, signInMethods, thirdPartyGrantFamilies } from '.
 import type { UtsConfig } from '../env';
 import { jsonResponse } from '../responses';
 import { identifyClient } from './clients';
-import { failureResponse } from './errors';
+import { RETRY_AFTER_SECONDS, failureResponse } from './errors';
 
 /**
  * GET or POST /userinfo (OIDC Core 1.0 section 5.3): the claims of the account an OIDC access
@@ -52,9 +52,6 @@ export type UserinfoDeps = {
   readUserinfo: UserinfoRead;
   nowSeconds: () => number;
 };
-
-/** Seconds a client waits before it retries while the signer keys cannot be read. */
-const RETRY_AFTER_SECONDS = 2;
 
 const FamilyIdSchema = z.uuid();
 

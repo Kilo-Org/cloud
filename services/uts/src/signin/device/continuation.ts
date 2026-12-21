@@ -35,17 +35,26 @@ import { formatUserCode, normalizeUserCode, type UserCodeKey } from './user-code
  *   sealed value and a query code never leave the server, and no GET route opens a sealed value.
  */
 
-const FLOW_PARAM = 'flow';
-const FLOW_RETURN_PREFIX = `${UTS_DEVICE_VERIFICATION_PATH}?${FLOW_PARAM}=`;
-const SEALED_PARAM = 'continuation';
-const FLOW_FORMAT = /^[0-9a-f]{32}$/;
+export const DEVICE_FLOW_PARAM = 'flow';
+const FLOW_RETURN_PREFIX = `${UTS_DEVICE_VERIFICATION_PATH}?${DEVICE_FLOW_PARAM}=`;
+export const DEVICE_CONTINUATION_PARAM = 'continuation';
+export const DEVICE_FLOW_FORMAT = /^[0-9a-f]{32}$/;
 const COOKIE_PREFIX = '__Host-uts_device_';
 const MAX_AGE_SECONDS = 600;
 const SEAL_LABEL = 'kilo-uts-device-continuation';
 
 /** True for a continuation id this issuer mints (16 random bytes in hex; never a secret). */
 export function isDeviceFlow(value: string): boolean {
-  return FLOW_FORMAT.test(value);
+  return DEVICE_FLOW_FORMAT.test(value);
+}
+
+function flowOf(url: URL): string | null {
+  const flow = url.searchParams.get(DEVICE_FLOW_PARAM);
+  return flow !== null && DEVICE_FLOW_FORMAT.test(flow) ? flow : null;
+}
+
+function flowLocation(flow: string): string {
+  return `${FLOW_RETURN_PREFIX}${flow}`;
 }
 
 function cookie(flow: string, value: string | null): string {
@@ -58,11 +67,7 @@ const TYPED_PREFIX = 'typed:';
 /** A continuation for `value`: its page URL and the cookie that keeps it in one browser. */
 function continuationForValue(value: string): { location: string; cookie: string } {
   const flow = Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString('hex');
-  const query = new URLSearchParams({ [FLOW_PARAM]: flow }).toString();
-  return {
-    location: `${UTS_DEVICE_VERIFICATION_PATH}?${query}`,
-    cookie: cookie(flow, value),
-  };
+  return { location: flowLocation(flow), cookie: cookie(flow, value) };
 }
 
 /**
@@ -116,8 +121,8 @@ export async function verifiedTypedBinding(
   request: Request,
   key: UserCodeKey
 ): Promise<TypedContinuationBinding | null> {
-  const flow = new URL(request.url).searchParams.get(FLOW_PARAM);
-  if (flow === null || !FLOW_FORMAT.test(flow)) return null;
+  const flow = flowOf(new URL(request.url));
+  if (flow === null) return null;
   const value = deviceFlowCookieValue(request, flow);
   if (value === null || !value.startsWith(TYPED_PREFIX)) return null;
   const sealed = value.slice(TYPED_PREFIX.length);
@@ -172,20 +177,20 @@ export function continuationOf(request: Request): {
   endCookie: string;
   location: string;
 } | null {
-  const flow = new URL(request.url).searchParams.get(FLOW_PARAM);
-  if (flow === null || !FLOW_FORMAT.test(flow)) return null;
+  const flow = flowOf(new URL(request.url));
+  if (flow === null) return null;
   const normalized = deviceFlowCookieCode(request, flow);
   return {
     code: normalized === null ? null : formatUserCode(normalized),
     endCookie: cookie(flow, null),
-    location: `${UTS_DEVICE_VERIFICATION_PATH}?${new URLSearchParams({ [FLOW_PARAM]: flow }).toString()}`,
+    location: flowLocation(flow),
   };
 }
 
 /** The return path an email sign-in stores for a device page with `normalized` in its tab. */
 export async function sealedReturnPath(hashKey: Uint8Array, normalized: string): Promise<string> {
   const value = await sealContinuation(hashKey, SEAL_LABEL, normalized);
-  const query = new URLSearchParams({ [SEALED_PARAM]: value }).toString();
+  const query = new URLSearchParams({ [DEVICE_CONTINUATION_PARAM]: value }).toString();
   return `${UTS_DEVICE_VERIFICATION_PATH}?${query}`;
 }
 
@@ -199,11 +204,10 @@ function deviceReturnOf(
   const url = new URL(path, 'https://issuer.invalid');
   if (url.pathname !== UTS_DEVICE_VERIFICATION_PATH) return null;
   const queryCode = url.searchParams.get('user_code');
-  const flow = url.searchParams.get(FLOW_PARAM);
   return {
-    sealed: url.searchParams.get(SEALED_PARAM),
+    sealed: url.searchParams.get(DEVICE_CONTINUATION_PARAM),
     queryCode: queryCode === null ? null : normalizeUserCode(queryCode),
-    continuation: flow !== null && FLOW_FORMAT.test(flow) ? flow : null,
+    continuation: flowOf(url),
   };
 }
 
@@ -281,7 +285,7 @@ export function plainReturnPath(path: string): string {
 export function ssoReturnPath(path: string): string {
   const device = deviceReturnOf(path);
   return device !== null && device.continuation !== null
-    ? `${UTS_DEVICE_VERIFICATION_PATH}?${FLOW_PARAM}=${device.continuation}`
+    ? flowLocation(device.continuation)
     : plainReturnPath(path);
 }
 

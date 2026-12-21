@@ -49,6 +49,7 @@ import {
   verifyKiloTokenForResource,
 } from './kilo-token-policy';
 import { verifyKiloToken } from './kilo-token';
+import { AttachmentsSchema, CLOUD_AGENT_ATTACHMENT_MAX_COUNT } from './cloud-agent-attachments';
 
 const now = 1_900_000_000;
 const secret = 'fixture-only-cloud-agent-authority-secret';
@@ -1433,5 +1434,33 @@ describe('workspace anchor session id', () => {
     'worktree_12345678-1234-4234-8234-123456789ab',
   ])('refuses a worktree id that has no anchor: %s', worktreeId => {
     expect(workspaceAnchorSessionId(worktreeId)).toBeUndefined();
+  });
+});
+
+describe('cloud agent attachment policy', () => {
+  const messageUuid = '123e4567-e89b-12d3-a456-426614174000';
+  const filename = (extension: string) => `123e4567-e89b-12d3-a456-426614174001.${extension}`;
+
+  it.each(['exe', 'dll', 'msi', 'com', 'scr', 'apk', 'ipa', 'dmg', 'pkg'])(
+    'rejects deny-listed extension %s',
+    extension => {
+      expect(
+        AttachmentsSchema.safeParse({ path: messageUuid, files: [filename(extension)] }).success
+      ).toBe(false);
+    }
+  );
+
+  it('enforces the per-message count limit', () => {
+    const files = Array.from(
+      { length: CLOUD_AGENT_ATTACHMENT_MAX_COUNT },
+      (_, index) => `123e4567-e89b-12d3-a456-42661417400${index + 1}.pdf`
+    );
+    expect(AttachmentsSchema.safeParse({ path: messageUuid, files }).success).toBe(true);
+    expect(
+      AttachmentsSchema.safeParse({
+        path: messageUuid,
+        files: [...files, '123e4567-e89b-12d3-a456-426614174009.pdf'],
+      }).success
+    ).toBe(false);
   });
 });

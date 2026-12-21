@@ -80,12 +80,16 @@ export const ORIGIN_PINS: Readonly<
   },
 };
 
+export function isLoopbackHost(host: string): boolean {
+  return host === '127.0.0.1' || host === 'localhost';
+}
+
 export function originMatches(
   pin: OriginPin,
   origin: { host: string; port: number; database: string }
 ): boolean {
   return pin.kind === 'loopback'
-    ? origin.host === '127.0.0.1' || origin.host === 'localhost'
+    ? isLoopbackHost(origin.host)
     : origin.host === pin.host && origin.port === pin.port && origin.database === pin.database;
 }
 

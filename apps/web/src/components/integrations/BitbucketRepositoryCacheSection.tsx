@@ -11,17 +11,11 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { useTRPC } from '@/lib/trpc/utils';
+import type { BitbucketRepositoryListStatus } from '@kilocode/app-shared/integrations-errors';
 
 type RouterOutputs = inferRouterOutputs<RootRouter>;
 type BitbucketStatus = RouterOutputs['organizations']['bitbucket']['getStatus'];
-type RepositoryActionState =
-  | 'not_connected'
-  | 'reconnect_required'
-  | 'workspace_selection_required'
-  | 'insufficient_permissions'
-  | 'temporarily_unavailable'
-  | 'invalid_request'
-  | null;
+type RepositoryActionState = Exclude<BitbucketRepositoryListStatus, 'available'> | null;
 
 type BitbucketRepositoryCacheSectionProps = {
   organizationId: string;

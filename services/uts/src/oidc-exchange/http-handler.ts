@@ -8,7 +8,12 @@ import {
 import type { IdentityStore } from '../db/client';
 import { verifyDpopProof } from '../oauth/dpop';
 import { type DpopNonceState, issueDpopNonce } from '../oauth/dpop-nonce';
-import { invalidDpopProof, oauthError, temporarilyUnavailable } from '../oauth/errors';
+import {
+  RETRY_AFTER_SECONDS,
+  invalidDpopProof,
+  oauthError,
+  temporarilyUnavailable,
+} from '../oauth/errors';
 import type { Params } from '../oauth/params';
 import type { OAuthDeps } from '../oauth/routes';
 import { jsonResponse } from '../responses';
@@ -321,7 +326,7 @@ function mintResponse(
   if (!result.ok) {
     const headers: Record<string, string> =
       result.status === 503
-        ? { 'Retry-After': '2' }
+        ? { 'Retry-After': String(RETRY_AFTER_SECONDS) }
         : result.status === 401
           ? { 'WWW-Authenticate': challenge }
           : {};

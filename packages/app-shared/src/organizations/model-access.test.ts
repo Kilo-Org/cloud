@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   CUSTOM_ROUTER_MODEL_PREFIX,
   KILO_AUTO_MODEL_NAMESPACE_PREFIX,
+  KILO_AUTO_MODEL_TIERS,
   KILO_AUTO_MODEL_PREFIX,
   KILOCODE_KILO_PROVIDER_PREFIX,
   KILOCLAW_KILO_PROVIDER_PREFIX,
@@ -28,6 +29,19 @@ describe('canonical model namespace prefixes', () => {
       KILO_AUTO_MODEL_NAMESPACE_PREFIX,
       KILOCLAW_KILO_PROVIDER_PREFIX,
     ]);
+  });
+});
+
+describe('canonical auto-model tiers', () => {
+  it('derives every tier id from the auto-model namespace with unique ids', () => {
+    const tiers = Object.values(KILO_AUTO_MODEL_TIERS);
+    const ids = tiers.map(tier => tier.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    for (const tier of tiers) {
+      expect(tier.id.startsWith(KILO_AUTO_MODEL_NAMESPACE_PREFIX)).toBe(true);
+      expect(tier.name.length).toBeGreaterThan(0);
+    }
+    expect(KILO_AUTO_MODEL_TIERS.organization.id).toBe(`${KILO_AUTO_MODEL_NAMESPACE_PREFIX}org`);
   });
 });
 

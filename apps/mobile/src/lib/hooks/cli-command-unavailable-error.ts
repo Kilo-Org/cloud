@@ -1,4 +1,5 @@
 import { UserWebCommandError } from '@kilocode/cloud-agent-sdk/user-web-connection';
+import { SESSION_OWNER_NOT_FOUND_ERROR } from '@kilocode/session-ingest-contracts';
 
 import {
   addTelemetryBreadcrumb,
@@ -30,7 +31,7 @@ const EXPECTED_CLI_RELAY_CODES = new Set<string>([
  * plus `Session owner not found` as delivered `CommandDeliveredError`s.
  */
 const EXPECTED_CLI_LIFECYCLE_LITERALS = new Set<string>([
-  'Session owner not found',
+  SESSION_OWNER_NOT_FOUND_ERROR,
   'Connection lost during reconnect',
   'Command timed out',
   'WebSocket is not connected',

@@ -1,3 +1,12 @@
+import {
+  CLOUD_AGENT_ATTACHMENT_DENIED_EXTENSIONS,
+  CLOUD_AGENT_ATTACHMENT_EXTENSION_REGEX,
+  CLOUD_AGENT_ATTACHMENT_MAX_COUNT,
+  CLOUD_AGENT_ATTACHMENT_RELAXED_FILENAME_REGEX,
+  isDeniedAttachmentExtension,
+  type CloudAgentAttachmentDeniedExtension,
+} from '@kilocode/worker-utils/cloud-agent-attachments';
+
 export const CLOUD_AGENT_METADATA_STALE_TIME = 15 * 60 * 1000;
 
 /**
@@ -46,7 +55,6 @@ export const CLOUD_AGENT_ATTACHMENT_MIME_TO_EXTENSION: Record<
   'text/csv': 'csv',
 };
 
-export const CLOUD_AGENT_ATTACHMENT_MAX_COUNT = 5;
 export const CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES = 20 * 1024 * 1024; // 20MB
 export const CLOUD_AGENT_ATTACHMENT_PRESIGNED_URL_EXPIRY_SECONDS = 900; // 15 min
 
@@ -61,33 +69,18 @@ export const CLOUD_AGENT_PENDING_UPLOAD_PURGE_BATCH = 500;
 export const CLOUD_AGENT_PENDING_UPLOADS_MAX_PER_ACCOUNT = 25;
 
 /**
- * Filename-derived extensions that are never stored or downloaded, regardless
- * of the caller-supplied MIME. The allow-list is enforced at every layer that
- * validates a stored filename: the web tRPC schemas, the cloud-agent-next
- * persistence schema, the cloud-agent-next runtime download helper, and the
- * R2 download-presign helper.
+ * Attachment validation policy (deny-list, extension shape, filename shape,
+ * and per-message count) is single-sourced in worker-utils and re-exported
+ * here for existing web callers.
  */
-export const CLOUD_AGENT_ATTACHMENT_DENIED_EXTENSIONS = [
-  'exe',
-  'dll',
-  'msi',
-  'com',
-  'scr',
-  'apk',
-  'ipa',
-  'dmg',
-  'pkg',
-] as const;
-
-export type CloudAgentAttachmentDeniedExtension =
-  (typeof CLOUD_AGENT_ATTACHMENT_DENIED_EXTENSIONS)[number];
-
-/**
- * Wire-format pattern for a caller-supplied extension on the upload-presign
- * input. The extension is lowercased, alpha-numeric, and at most 16 chars.
- * The deny-list is checked separately so this regex stays a pure shape rule.
- */
-export const CLOUD_AGENT_ATTACHMENT_EXTENSION_REGEX = /^[a-z0-9]{1,16}$/;
+export {
+  CLOUD_AGENT_ATTACHMENT_DENIED_EXTENSIONS,
+  CLOUD_AGENT_ATTACHMENT_EXTENSION_REGEX,
+  CLOUD_AGENT_ATTACHMENT_MAX_COUNT,
+  CLOUD_AGENT_ATTACHMENT_RELAXED_FILENAME_REGEX,
+  isDeniedAttachmentExtension,
+  type CloudAgentAttachmentDeniedExtension,
+};
 
 /**
  * Relaxed contentType shape used when the caller supplies an extension and we
@@ -96,16 +89,6 @@ export const CLOUD_AGENT_ATTACHMENT_EXTENSION_REGEX = /^[a-z0-9]{1,16}$/;
  */
 export const CLOUD_AGENT_ATTACHMENT_RELAXED_CONTENT_TYPE_REGEX = /^[\w.+-]+\/[\w.+-]+$/;
 export const CLOUD_AGENT_ATTACHMENT_MAX_CONTENT_TYPE_LENGTH = 128;
-
-/**
- * Server-stored filename regex. The UUID prefix is preserved so the
- * presign/download helpers can derive the R2 key from caller-supplied
- * metadata alone. The suffix is the union of the legacy 9-extension allow-list
- * and the relaxed `^[a-z0-9]{1,16}$` pattern; the deny-list is enforced by
- * the shared validation helper.
- */
-export const CLOUD_AGENT_ATTACHMENT_RELAXED_FILENAME_REGEX =
-  /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\.[a-z0-9]{1,16}$/;
 
 /**
  * Canonical extension → MIME map. The STORED extension is the single source

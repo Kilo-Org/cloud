@@ -56,7 +56,12 @@ describe('Web JA4 registration', () => {
       status: 'verified',
       workload: 'not-web',
     }));
-    expect((await handleSignupJa4Registration(request, config, verify, register)).status).toBe(403);
+    const refused = await handleSignupJa4Registration(request, config, verify, register);
+    expect(refused.status).toBe(403);
+    expect(refused.headers.get('WWW-Authenticate')).toBe(
+      'Bearer realm="uts", error="insufficient_scope"'
+    );
+    await expect(refused.json()).resolves.toEqual({ error: 'insufficient_scope' });
     expect(verify).toHaveBeenCalledExactlyOnceWith('Bearer test', UTS_SIGNUP_JA4_SCOPE);
     expect(request.bodyUsed).toBe(false);
     expect(register).not.toHaveBeenCalled();

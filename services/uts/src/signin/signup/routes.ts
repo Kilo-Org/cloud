@@ -9,7 +9,12 @@ import { z } from 'zod';
 import { clientGeoContext } from '@kilocode/worker-utils/client-geo';
 import { classifyFailure } from '../../oauth/errors';
 import { randomCredential, sha256 } from '../../token/credentials';
-import { continuedReturnPath, openReturnPath, plainReturnPath } from '../device/continuation';
+import {
+  DEVICE_CONTINUATION_PARAM,
+  continuedReturnPath,
+  openReturnPath,
+  plainReturnPath,
+} from '../device/continuation';
 import { TURNSTILE_CREATE_ACTION, TURNSTILE_RESPONSE_FIELD } from '../email/turnstile';
 import {
   type SignInMethods,
@@ -106,7 +111,10 @@ function safeReturnTo(raw: string, issuerOrigin: string): string | null {
 function sealedContinuation(raw: string, issuerOrigin: string): boolean {
   try {
     const url = new URL(raw, issuerOrigin);
-    return url.pathname === UTS_DEVICE_VERIFICATION_PATH && url.searchParams.has('continuation');
+    return (
+      url.pathname === UTS_DEVICE_VERIFICATION_PATH &&
+      url.searchParams.has(DEVICE_CONTINUATION_PARAM)
+    );
   } catch {
     return false;
   }

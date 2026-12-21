@@ -1,6 +1,7 @@
 import {
   GrantsLiveHeldAnswerSchema,
   GrantsLiveHeldRequestSchema,
+  KILO_MOBILE_CLIENT_ID,
   UTS_GRANTS_LIVE_PATH,
   UTS_GRANTS_LIVE_SCOPE,
   UTS_GRANTS_LIVE_WORKLOADS,
@@ -10,6 +11,7 @@ import { and, eq, gt, sql } from 'drizzle-orm';
 import { IdentityStoreError, type WaitUntil, withIdentityStore } from '../db/client';
 import { accounts, deviceSessions, refreshGrants } from '../db/schema';
 import { readBoundedJsonResult } from '../request-body';
+import { RETRY_AFTER_SECONDS } from '../oauth/errors';
 import { jsonResponse } from '../responses';
 import {
   NO_VERIFIER_RETRY_SECONDS,
@@ -43,9 +45,6 @@ export type GrantsLiveRead = (pairs: readonly GrantPair[]) => Promise<GrantsLive
  * 200 × (255 × 6 + 36 + ~25) ≈ 318,200 bytes. 384 KiB covers escaped and raw UTF-8 batches.
  */
 export const MAX_GRANTS_LIVE_BODY_BYTES = 393_216;
-
-/** Seconds a caller waits after a retryable store failure or a read past its deadline. */
-const RETRY_AFTER_SECONDS = 2;
 
 /**
  * A read that has not answered after this long answers 503, connecting included, inside the web
@@ -95,7 +94,7 @@ export function identityStoreGrantsLive(
             .innerJoin(accounts, eq(accounts.id, refreshGrants.accountId))
             .where(
               and(
-                eq(refreshGrants.clientId, 'kilo-mobile'),
+                eq(refreshGrants.clientId, KILO_MOBILE_CLIENT_ID),
                 eq(refreshGrants.status, 'active'),
                 eq(deviceSessions.status, 'active'),
                 sql`(${accounts.status} = 'active' OR ${accountHeld})`,

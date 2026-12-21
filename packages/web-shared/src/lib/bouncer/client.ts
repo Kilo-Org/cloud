@@ -4,6 +4,8 @@ import { createHash } from 'crypto';
 
 import * as z from 'zod';
 
+import { UTS_SIGNUP_JA4_DIGEST_RE } from '@kilocode/uts-contracts';
+
 import {
   BOUNCER_ADMISSION_WAIT,
   BOUNCER_AFTER_RESPONSE_WAIT,
@@ -434,17 +436,14 @@ function microdollars(value: number | null | undefined): number | undefined {
 }
 
 /**
- * Bouncer's accepted client-fingerprint digest: a bounded, opaque token. The Vercel
- * `x-vercel-ja4-digest` header may carry a standard JA4 string or a hash, so this only bounds
- * the shape (`^[a-z0-9_]{1,128}$`) instead of decoding TLS fields. Trim and lowercase, then keep
- * the value only while it matches; an over-long or otherwise invalid value is dropped whole —
- * never truncated or substringed, so an identity is never silently rewritten.
+ * Bouncer's accepted client-fingerprint digest: a bounded opaque token matching the canonical UTS
+ * sign-up JA4 contract. Trim and lowercase, then keep the value only while it matches; an
+ * over-long or otherwise invalid value is dropped whole — never truncated or substringed, so an
+ * identity is never silently rewritten.
  */
-const JA4_DIGEST = /^[a-z0-9_]{1,128}$/;
-
 export function normalizeJa4(value: string | null | undefined): string | undefined {
   const normalized = value?.trim().toLowerCase();
-  return normalized && JA4_DIGEST.test(normalized) ? normalized : undefined;
+  return normalized && UTS_SIGNUP_JA4_DIGEST_RE.test(normalized) ? normalized : undefined;
 }
 
 /**

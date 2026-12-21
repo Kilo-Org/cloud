@@ -409,6 +409,7 @@ export * from './reasoning-variants';
 export * from './routing-record';
 export * from './taxonomy';
 export * from './routing-table';
+export * from './model-capabilities';
 export * from './policy-settings';
 export * from './benchmark';
 export * from './custom-router';

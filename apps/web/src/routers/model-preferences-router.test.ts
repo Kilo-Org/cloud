@@ -13,13 +13,19 @@ jest.mock(
   }
 );
 
+jest.mock('@kilocode/web-shared/lib/model-stats/enkrypt', () => ({
+  getEnkryptBenchmarks: jest.fn(async () => null),
+  publishEnkryptModels: jest.fn((models: unknown[]) => models),
+}));
+
 import { createCallerForUser } from '@/routers/test-utils';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users, user_model_preferences } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { getEnhancedOpenRouterModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
+import { getEnkryptBenchmarks } from '@kilocode/web-shared/lib/model-stats/enkrypt';
 import type { User } from '@kilocode/db/schema';
 import type {
   OpenRouterCatalogModel,
@@ -28,6 +34,9 @@ import type {
 
 const mockedGetEnhancedOpenRouterModels =
   getEnhancedOpenRouterModels as unknown as jest.MockedFunction<typeof getEnhancedOpenRouterModels>;
+const mockedGetEnkryptBenchmarks = getEnkryptBenchmarks as unknown as jest.MockedFunction<
+  typeof getEnkryptBenchmarks
+>;
 
 function makeOpenRouterModel(id: string): OpenRouterCatalogModel {
   return {
@@ -70,6 +79,21 @@ describe('modelPreferences', () => {
       const caller = await createCallerForUser(testUser.id);
       const result = await caller.modelPreferences.get({});
       expect(result).toEqual({ favorites: [], lastSelected: null });
+    });
+
+    it('skips building the organization catalog when preferences are empty', async () => {
+      const organization = await createTestOrganization(
+        'Model Preferences Empty Org',
+        testUser.id,
+        0
+      );
+      mockedGetEnhancedOpenRouterModels.mockClear();
+      const caller = await createCallerForUser(testUser.id);
+
+      const result = await caller.modelPreferences.get({ organizationId: organization.id });
+
+      expect(result).toEqual({ favorites: [], lastSelected: null });
+      expect(mockedGetEnhancedOpenRouterModels).not.toHaveBeenCalled();
     });
 
     it('returns persisted preferences after writes', async () => {
@@ -209,6 +233,8 @@ describe('modelPreferences', () => {
     });
 
     it('drops favorites that are not available in the given org', async () => {
+      mockedGetEnhancedOpenRouterModels.mockClear();
+      mockedGetEnkryptBenchmarks.mockClear();
       mockedGetEnhancedOpenRouterModels.mockResolvedValue({
         data: [makeOpenRouterModel('anthropic/claude-3.5-sonnet')],
       } satisfies OpenRouterModelsResponse);
@@ -222,6 +248,10 @@ describe('modelPreferences', () => {
       const result = await caller.modelPreferences.get({ organizationId: organization.id });
       expect(result.favorites).toEqual(['anthropic/claude-3.5-sonnet']);
       expect(result.lastSelected).toBeNull();
+      expect(mockedGetEnhancedOpenRouterModels).toHaveBeenCalledWith(
+        expect.objectContaining({ fromDb: readDb })
+      );
+      expect(mockedGetEnkryptBenchmarks).not.toHaveBeenCalled();
     });
   });
 

@@ -29,6 +29,8 @@ it('adopts a legacy manager-signing-key entry and deletes the legacy KV record',
   await runInDurableObject(stub, (_instance, state) => {
     state.storage.kv.delete('manager-key-ring');
     state.storage.kv.put('manager-signing-key', legacyRecord);
+  });
+  await runInDurableObject(stub, (_instance, state) => {
     state.abort('restart-for-adoption');
   }).catch(() => {});
   const migrated = getSignerStub(env, config);

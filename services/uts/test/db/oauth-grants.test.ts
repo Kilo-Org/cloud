@@ -3484,4 +3484,88 @@ describe('RFC 9396 authorization details from /authorize to /token', () => {
       expect(rows).toEqual([]);
     }
   });
+
+  it('stores, consumes once, enforces client_id/expiry, atomically consumes DPoP jti, and guards UPDATE/DELETE on pushed_authorization_requests', async () => {
+    const hash = randomBytes(32);
+    const jkt = randomBytes(32);
+    const jti = `par-db-${randomUUID()}`;
+    const future = new Date(Date.now() + 90_000);
+
+    expect(
+      await grants.storePushedRequest({
+        requestHash: hash,
+        clientId: 'kilo-cli',
+        params: 'scope=kilo-gateway%3Ainference',
+        expiresAt: future,
+        dpopProof: { jkt, jti, expiresAt: future },
+      })
+    ).toBe('stored');
+
+    // Replaying the same DPoP jti fails atomically without storing a new row.
+    const secondHash = randomBytes(32);
+    expect(
+      await grants.storePushedRequest({
+        requestHash: secondHash,
+        clientId: 'kilo-cli',
+        params: 'scope=kilo-gateway%3Ainference',
+        expiresAt: future,
+        dpopProof: { jkt, jti, expiresAt: future },
+      })
+    ).toBe('dpop_replayed');
+    expect(
+      await grants.consumePushedRequest({ requestHash: secondHash, clientId: 'kilo-cli' })
+    ).toBeNull();
+
+    // Duplicate requestHash returns collision.
+    expect(
+      await grants.storePushedRequest({
+        requestHash: hash,
+        clientId: 'kilo-cli',
+        params: 'scope=kilo-gateway%3Ainference',
+        expiresAt: future,
+      })
+    ).toBe('collision');
+
+    // Wrong client_id returns null and leaves the row consumable for the owning client.
+    expect(
+      await grants.consumePushedRequest({ requestHash: hash, clientId: 'kilo-web' })
+    ).toBeNull();
+
+    // App role cannot mutate params or delete an unexpired row (DB triggers).
+    expect(
+      await sqlStateOf(() =>
+        app.query(
+          `UPDATE uts.pushed_authorization_requests SET params = 'tampered' WHERE request_hash = $1`,
+          [hash]
+        )
+      )
+    ).toBe('23514');
+    expect(
+      await sqlStateOf(() =>
+        app.query(`DELETE FROM uts.pushed_authorization_requests WHERE request_hash = $1`, [hash])
+      )
+    ).toBe('23514');
+
+    // Owning client consumes once; second consume returns null.
+    expect(
+      await grants.consumePushedRequest({ requestHash: hash, clientId: 'kilo-cli' })
+    ).toBe('scope=kilo-gateway%3Ainference');
+    expect(
+      await grants.consumePushedRequest({ requestHash: hash, clientId: 'kilo-cli' })
+    ).toBeNull();
+
+    // Expired rows are never consumed.
+    const expiredHash = randomBytes(32);
+    expect(
+      await grants.storePushedRequest({
+        requestHash: expiredHash,
+        clientId: 'kilo-cli',
+        params: 'scope=kilo-gateway%3Ainference',
+        expiresAt: new Date(Date.now() - 5_000),
+      })
+    ).toBe('stored');
+    expect(
+      await grants.consumePushedRequest({ requestHash: expiredHash, clientId: 'kilo-cli' })
+    ).toBeNull();
+  });
 });

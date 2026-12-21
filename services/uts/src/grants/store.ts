@@ -41,6 +41,7 @@ import {
   insertPushedAuthorizationRequest,
   REFRESH_GRANT_LOCK_TIMEOUT_MS,
   type StorePushedRequestInput,
+  type StorePushedRequestResult,
 } from './refresh-queries';
 import { refreshThirdParty, revokeRefresh } from './third-party-refresh';
 import { exchangeWidget } from './widget';
@@ -326,7 +327,7 @@ export type GrantStore = {
    * the `dpop_proofs` ledger until it expires; false when the id was used before.
    */
   consumeJti(use: JtiUse): Promise<boolean>;
-  storePushedRequest(input: StorePushedRequestInput): Promise<boolean>;
+  storePushedRequest(input: StorePushedRequestInput): Promise<StorePushedRequestResult>;
   consumePushedRequest(input: {
     requestHash: Uint8Array;
     clientId: string;
@@ -487,7 +488,10 @@ export function identityStoreGrants(
     },
 
     consumeJti: use => store.drizzle(db => consumeJtiUse(db, use)),
-    storePushedRequest: input => store.drizzle(db => insertPushedAuthorizationRequest(db, input)),
+    storePushedRequest: input =>
+      input.dpopProof !== undefined
+        ? store.transaction(tx => insertPushedAuthorizationRequest(tx, input))
+        : store.drizzle(db => insertPushedAuthorizationRequest(db, input)),
     consumePushedRequest: input =>
       store.drizzle(db => consumePushedAuthorizationRequest(db, input)),
   };

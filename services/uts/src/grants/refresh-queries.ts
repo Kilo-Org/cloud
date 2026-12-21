@@ -173,12 +173,19 @@ export type StorePushedRequestInput = {
   clientId: string;
   params: string;
   expiresAt: Date;
+  /** Optional RFC 9449 §10.1 DPoP proof `jti` consumed atomically with the pushed row. */
+  dpopProof?: JtiUse;
 };
+
+export type StorePushedRequestResult = 'stored' | 'dpop_replayed' | 'collision';
 
 export async function insertPushedAuthorizationRequest(
   tx: UtsDb,
   input: StorePushedRequestInput
-): Promise<boolean> {
+): Promise<StorePushedRequestResult> {
+  if (input.dpopProof !== undefined && !(await consumeJtiUse(tx, input.dpopProof))) {
+    return 'dpop_replayed';
+  }
   const rows = await tx
     .insert(pushedAuthorizationRequests)
     .values({
@@ -193,7 +200,7 @@ export async function insertPushedAuthorizationRequest(
     })
     .onConflictDoNothing({ target: [pushedAuthorizationRequests.requestHash] })
     .returning({ clientId: pushedAuthorizationRequests.clientId });
-  return rows.length !== 0;
+  return rows.length !== 0 ? 'stored' : 'collision';
 }
 
 export async function consumePushedAuthorizationRequest(

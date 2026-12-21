@@ -79,11 +79,16 @@ function ledgerGrants(implementation: Partial<GrantStore> = {}) {
       used.add(id);
       return true;
     },
-    storePushedRequest: async ({ requestHash, clientId, params, expiresAt }) => {
+    storePushedRequest: async ({ requestHash, clientId, params, expiresAt, dpopProof }) => {
+      if (dpopProof !== undefined) {
+        const jtiKey = `${Buffer.from(dpopProof.jkt).toString('hex')}:${dpopProof.jti}`;
+        if (used.has(jtiKey)) return 'dpop_replayed';
+        used.add(jtiKey);
+      }
       const key = Buffer.from(requestHash).toString('hex');
-      if (pushed.has(key)) return false;
+      if (pushed.has(key)) return 'collision';
       pushed.set(key, { clientId, params, expiresAt, consumed: false });
-      return true;
+      return 'stored';
     },
     consumePushedRequest: async ({ requestHash, clientId }) => {
       const key = Buffer.from(requestHash).toString('hex');

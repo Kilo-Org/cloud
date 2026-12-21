@@ -1,6 +1,6 @@
 import { UTS_PAR_EXPIRES_IN_SECONDS, UTS_PAR_REQUEST_URI_PREFIX } from '@kilocode/uts-contracts';
 import { z } from 'zod';
-import { CLIENT_ASSERTION_SKEW_SECONDS } from '../bff/client-auth';
+import { CLIENT_ASSERTION_SKEW_SECONDS, type JtiUse } from '../bff/client-auth';
 import type { GrantsAccess } from '../grants/store';
 import { openContinuation, sealContinuation } from '../signin/continuation-seal';
 import { anonymousWriter } from '../signin/network';
@@ -71,27 +71,39 @@ export function pushedRequestWriteRetryAfter(
 
 /**
  * Stores a pushed authorization request server-side in `uts.pushed_authorization_requests` and
- * returns a short opaque RFC 9126 `request_uri` (75 chars total: URN prefix + 43-char random id).
+ * returns a short opaque RFC 9126 `request_uri` (77 chars total: 34-char URN prefix + 43-char
+ * random id). When `dpopProof` is given, proof `jti` consumption and row insertion run in one
+ * transaction so a retryable store error never burns the proof `jti`.
  */
 export async function storePushedRequestUri(
   grants: GrantsAccess,
   clientId: string,
   params: URLSearchParams,
-  nowMs: number
-): Promise<string> {
-  const id = randomCredential();
-  const requestHash = await sha256(id);
+  nowMs: number,
+  dpopProof?: JtiUse
+): Promise<{ status: 'stored'; requestUri: string } | { status: 'dpop_replayed' }> {
   const expiresAt = new Date(nowMs + UTS_PAR_EXPIRES_IN_SECONDS * 1000);
-  const stored = await grants(store =>
-    store.storePushedRequest({
-      requestHash,
-      clientId,
-      params: params.toString(),
-      expiresAt,
-    })
-  );
-  if (!stored) throw new Error('pushed request hash collision');
-  return `${UTS_PAR_REQUEST_URI_PREFIX}${id}`;
+  const serialized = params.toString();
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const id = randomCredential();
+    const requestHash = await sha256(id);
+    const result = await grants(store =>
+      store.storePushedRequest({
+        requestHash,
+        clientId,
+        params: serialized,
+        expiresAt,
+        ...(dpopProof !== undefined ? { dpopProof } : {}),
+      })
+    );
+    if (result === 'stored') {
+      return { status: 'stored', requestUri: `${UTS_PAR_REQUEST_URI_PREFIX}${id}` };
+    }
+    if (result === 'dpop_replayed') {
+      return { status: 'dpop_replayed' };
+    }
+  }
+  throw new Error('pushed request hash collision');
 }
 
 /** Legacy AES-GCM sealed `request_uri` builder kept for zero-downtime rollover tests. */

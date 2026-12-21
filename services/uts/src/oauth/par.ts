@@ -93,6 +93,22 @@ export async function handlePushedAuthorization(
     return failureResponse(error, 'par');
   }
 
+  // Charge the per-network push budget before unauthenticated DPoP JWK verification, client
+  // attestation verification, or authorization-parameter validation.
+  if (!authenticatedWeb) {
+    const retryAfter = pushedRequestWriteRetryAfter(requestNetwork(request).clientIp, Date.now());
+    if (retryAfter !== null) {
+      return oauthError(
+        'temporarily_unavailable',
+        429,
+        'too many pushed requests from this network',
+        {
+          'Retry-After': String(retryAfter),
+        }
+      );
+    }
+  }
+
   // RFC 9126 section 2.1: a pushed request never refers to another one.
   if (params.all('request_uri').length > 0) {
     return oauthError('invalid_request', 400, 'request_uri is not allowed in a pushed request');
@@ -157,17 +173,6 @@ export async function handlePushedAuthorization(
   return await validatePushedAuthorization(request, pushed, deps, async clientId => {
     const nowMs = Date.now();
     if (!authenticatedWeb) {
-      const retryAfter = pushedRequestWriteRetryAfter(requestNetwork(request).clientIp, nowMs);
-      if (retryAfter !== null) {
-        return oauthError(
-          'temporarily_unavailable',
-          429,
-          'too many pushed requests from this network',
-          {
-            'Retry-After': String(retryAfter),
-          }
-        );
-      }
       const attestationRefused = await clientAttestationRefusal(
         request,
         params,
@@ -177,14 +182,19 @@ export async function handlePushedAuthorization(
       if (attestationRefused !== null) return attestationRefused;
     }
     try {
-      if (dpopProofToConsume !== null) {
-        const fresh = await deps.grants(grants => grants.consumeJti(dpopProofToConsume));
-        if (!fresh) return invalidDpopProof('DPoP proof was already used');
+      const stored = await storePushedRequestUri(
+        deps.grants,
+        clientId,
+        pushed,
+        nowMs,
+        dpopProofToConsume ?? undefined
+      );
+      if (stored.status === 'dpop_replayed') {
+        return invalidDpopProof('DPoP proof was already used');
       }
-      const requestUri = await storePushedRequestUri(deps.grants, clientId, pushed, nowMs);
       return jsonResponse(
         {
-          request_uri: requestUri,
+          request_uri: stored.requestUri,
           expires_in: UTS_PAR_EXPIRES_IN_SECONDS,
         },
         201

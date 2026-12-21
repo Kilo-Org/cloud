@@ -315,7 +315,7 @@ it('answers every refusal in the strict contract shape Web parses, intent id lef
   expect(unknown).toEqual({ outcome: 'refused', error: 'intent_unknown' });
   expect(await act('abort', ref)).toMatchObject({ outcome: 'aborted' });
 
-  // A store that needs a fresh Web heartbeat and finds none refuses a new intent as stale.
+  // A store that needs a fresh Web heartbeat and sees only an expired row refuses a new intent.
   const fresh = identityStoreSubjects(
     new IdentityStore(await db.connect('uts_app_a')),
     undefined,
@@ -323,7 +323,11 @@ it('answers every refusal in the strict contract shape Web parses, intent id lef
     true,
     { sso: authorityFixture.sso }
   );
-  await owner.query('DELETE FROM uts.web_authority_readiness');
+  await owner.query(
+    `INSERT INTO uts.web_authority_readiness (environment, fresh_until)
+     VALUES ('development', '-infinity')
+     ON CONFLICT (environment) DO UPDATE SET fresh_until = '-infinity'`
+  );
   const stale = await fresh.authorityHold({
     ...caller,
     action: 'prepare',

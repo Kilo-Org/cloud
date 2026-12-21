@@ -14,8 +14,12 @@ export type Platform = {
   waitUntil(work: Promise<unknown>): void;
   /** The serial queue. Not re-entrant: a queued task must not enqueue. */
   enqueue<T>(task: () => Promise<T>): Promise<T>;
-  /** "This happened to the allocation." Call it on the queue. */
-  dispatch(event: AllocationEvent): Promise<AllocationState>;
+  /**
+   * "This happened to the allocation." Call it on the queue. `commit` runs inside
+   * the same synchronous SQLite/KV transaction as the allocation row write.
+   */
+  dispatch(event: AllocationEvent, commit?: () => void): Promise<AllocationState>;
+
   /**
    * "One of my deadlines changed." Rearms the alarm from the stored allocation, so write the
    * allocation first, or from `state` when the caller already holds the stored one. Does not

@@ -625,8 +625,17 @@ export class SandboxControlV2 extends DurableObject<Env> {
       timers: () => this.sandboxTimers(),
       waitUntil: work => this.ctx.waitUntil(work),
       enqueue: task => this.enqueue(task),
-      dispatch: event =>
-        applyAllocationEvent(this.platform, this.ctx.storage, this.db, this.allOwners, event),
+      dispatch: (event, commit) =>
+        commit === undefined
+          ? applyAllocationEvent(this.platform, this.ctx.storage, this.db, this.allOwners, event)
+          : applyAllocationEvent(
+              this.platform,
+              this.ctx.storage,
+              this.db,
+              this.allOwners,
+              event,
+              commit
+            ),
       reschedule: async state =>
         armSandboxAlarm(
           this.platform,

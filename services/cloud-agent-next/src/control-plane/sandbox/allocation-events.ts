@@ -72,7 +72,7 @@ export function createAllocation(
   changed: (state: AllocationState) => void
 ) {
   const read = () => readAllocationState(db);
-  const write = (state: AllocationState, previous?: AllocationState): void => {
+  const write = (state: AllocationState, previous?: AllocationState, commit?: () => void): void => {
     db.transaction(tx => {
       upsertAllocationState(tx, state);
       if (previous !== undefined && previous.allocationId !== state.allocationId) {
@@ -80,6 +80,7 @@ export function createAllocation(
         resetRuntimeIdentity(kv);
         markRuntimeProxyOriginAllocation(kv, state.allocationId);
       }
+      commit?.();
     });
     if (
       previous?.kind === state.kind &&
@@ -92,8 +93,11 @@ export function createAllocation(
   return {
     read,
     /** Stores the event reducer's next state; only the allocation event loop calls it. */
-    commit: async (state: AllocationState, previous: AllocationState): Promise<void> =>
-      write(state, previous),
+    commit: async (
+      state: AllocationState,
+      previous: AllocationState,
+      commit?: () => void
+    ): Promise<void> => write(state, previous, commit),
     /** Stores an adopted allocation as it is, without the event reducer. */
     adopt: async (state: AllocationState): Promise<void> => write(state),
     /**
@@ -153,7 +157,8 @@ export async function applyAllocationEvent(
   storage: DurableObjectStorage,
   db: AllocationDatabase,
   owners: AllocationEventOwners,
-  event: AllocationEvent
+  event: AllocationEvent,
+  commit?: () => void
 ): Promise<AllocationState> {
   const previous = await owners.allocation.read();
   const workspaceSpec = readWorkspaceSpec(db);
@@ -409,7 +414,8 @@ export async function applyAllocationEvent(
     event.type === 'stop-result' &&
     previous.allocationId !== null &&
     recordFactoryAllocationStop(storage.kv, previous.allocationId, event.providerFenced);
-  await owners.allocation.commit(state, previous);
+  if (commit === undefined) await owners.allocation.commit(state, previous);
+  else await owners.allocation.commit(state, previous, commit);
   if (cancelFactoryRetry) {
     markWorkspaceStopped(db);
     dropWorkspaceScmGrant(platform, db, 'prepare_failed');

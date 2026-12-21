@@ -334,12 +334,16 @@ describe('forceWorkspaceLeaseStop', () => {
     const setLease = vi.fn((stop: LeaseStop | null) => {
       leaseStop = stop ?? undefined;
     });
-    const dispatch = vi.fn(async () => options.state ?? disconnected);
+    const dispatch = vi.fn(async (_event: unknown, commit?: () => void) => {
+      commit?.();
+      return options.state ?? disconnected;
+    });
     const owners = {
       stop: {
         lease: vi.fn(() => leaseStop),
         setLease,
-        bumpEpoch: vi.fn(async (at: number) => ({ epoch: 1, at })),
+        setReconnectRetry: vi.fn(),
+        bumpEpochSync: vi.fn((at: number) => ({ epoch: 1, at })),
         join: vi.fn(() => Promise.resolve(false)),
       },
       allocation: { read: vi.fn(async () => options.state ?? disconnected) },
@@ -360,12 +364,15 @@ describe('forceWorkspaceLeaseStop', () => {
       forceWorkspaceLeaseStop(h.platform as never, {} as never, h.owners as never, disconnected)
     ).resolves.toEqual(disconnected);
     expect(h.owners.snapshots.abortCapture).toHaveBeenCalled();
-    expect(h.owners.stop.bumpEpoch).toHaveBeenCalled();
-    expect(h.dispatch).toHaveBeenCalledWith({
-      type: 'stop-requested',
-      at: expect.any(Number),
-      reason: 'sandbox_stopped',
-    });
+    expect(h.owners.stop.bumpEpochSync).toHaveBeenCalled();
+    expect(h.dispatch).toHaveBeenCalledWith(
+      {
+        type: 'stop-requested',
+        at: expect.any(Number),
+        reason: 'sandbox_stopped',
+      },
+      expect.any(Function)
+    );
   });
 
   it('waits until the forced-stop deadline passes', async () => {
@@ -518,7 +525,10 @@ describe('startWorkspaceStop reconnect verification', () => {
       lastFrameAt: NOW - RECONNECT_MS,
     };
     const abortCapture = vi.fn();
-    const dispatch = vi.fn(async () => state);
+    const dispatch = vi.fn(async (_event: unknown, commit?: () => void) => {
+      commit?.();
+      return state;
+    });
     const reschedule = vi.fn(async () => {});
     const reconnectMs = options.reconnectMs ?? RECONNECT_MS;
     const verify = options.verify ?? (async () => false);
@@ -709,11 +719,14 @@ describe('startWorkspaceStop reconnect verification', () => {
       ).resolves.toBe(false);
       expect(h.stop.reconnectRetry(h.state)).toBeUndefined();
       expect(h.abortCapture).toHaveBeenCalled();
-      expect(h.dispatch).toHaveBeenCalledWith({
-        type: 'stop-requested',
-        at: NOW,
-        reason: 'sandbox_stopped',
-      });
+      expect(h.dispatch).toHaveBeenCalledWith(
+        {
+          type: 'stop-requested',
+          at: NOW,
+          reason: 'sandbox_stopped',
+        },
+        expect.any(Function)
+      );
       await expect(h.storage.get('control_plane_workspace_stop')).resolves.toEqual({
         epoch: 1,
         at: NOW,

@@ -89,10 +89,25 @@ export function createWorkspaceStopState(storage: DurableObjectStorage) {
   let flightGeneration = 0;
   const factory = () => storage.kv.get<FactoryWorkspaceStop>(FACTORY_WORKSPACE_STOP_KEY);
   const lease = () => storage.kv.get<WorkspaceLeaseStop>(WORKSPACE_LEASE_STOP_KEY);
-  const read = async (): Promise<WorkspaceStop> => {
-    const parsed = workspaceStopSchema.safeParse(await storage.get<unknown>(WORKSPACE_STOP_KEY));
+  const readSync = (): WorkspaceStop => {
+    const parsed = workspaceStopSchema.safeParse(storage.kv.get<unknown>(WORKSPACE_STOP_KEY));
     return parsed.success ? parsed.data : { epoch: 0, at: 0 };
   };
+  const bumpEpochSync = (
+    at: number,
+    retainedDisk?: WorkspaceStop['retainedDisk']
+  ): WorkspaceStop => {
+    const previous = readSync();
+    const stop = {
+      ...previous,
+      epoch: previous.epoch + 1,
+      at,
+      ...(retainedDisk === undefined ? {} : { retainedDisk }),
+    };
+    storage.kv.put(WORKSPACE_STOP_KEY, stop);
+    return stop;
+  };
+  const read = async (): Promise<WorkspaceStop> => readSync();
   return {
     /** True from the start of a stop until its tail has run on the queue. */
     inFlight: () => flight !== null || factory()?.forceAt != null || lease()?.forceAt != null,
@@ -112,16 +127,10 @@ export function createWorkspaceStopState(storage: DurableObjectStorage) {
       at: number,
       retainedDisk?: WorkspaceStop['retainedDisk']
     ): Promise<WorkspaceStop> {
-      const previous = await read();
-      const stop = {
-        ...previous,
-        epoch: previous.epoch + 1,
-        at,
-        ...(retainedDisk === undefined ? {} : { retainedDisk }),
-      };
-      await storage.put(WORKSPACE_STOP_KEY, stop);
-      return stop;
+      return bumpEpochSync(at, retainedDisk);
     },
+    /** Synchronous epoch bump for callers already inside a storage transaction. */
+    bumpEpochSync,
     /**
      * Returns the stop in flight, whatever the caller asked for, or starts `run`. The flight ends
      * when `run` calls `settle`, which it does on the queue before rearming the alarm, since the
@@ -494,7 +503,6 @@ export function startWorkspaceStop(
               const holdDeadlineAt =
                 state.lastFrameAt + reconnectMs + owners.workspace.idleTimeoutMs(state);
               if (now >= holdDeadlineAt) {
-                owners.stop.setReconnectRetry(null);
                 owners.snapshots.abortCapture();
                 logControlDiagnostic(
                   'sandbox_v1_reconnect_disk_unverified',
@@ -565,10 +573,13 @@ async function commitWorkspaceStop(
   owners: StopOwners,
   retainedDisk?: WorkspaceStop['retainedDisk']
 ): Promise<void> {
-  abandonSandboxProcesses(db);
-  markWorkspaceStopped(db);
-  await owners.stop.bumpEpoch(Date.now(), retainedDisk);
-  await platform.dispatch({ type: 'stop-requested', at: Date.now(), reason: 'sandbox_stopped' });
+  const at = Date.now();
+  await platform.dispatch({ type: 'stop-requested', at, reason: 'sandbox_stopped' }, () => {
+    abandonSandboxProcesses(db);
+    markWorkspaceStopped(db);
+    owners.stop.setReconnectRetry(null);
+    owners.stop.bumpEpochSync(at, retainedDisk);
+  });
 }
 
 async function quiesceWorkspaceLeaseStop(
@@ -810,8 +821,9 @@ async function captureAndStopWorkspace(
       case 'resume': {
         const at = Date.now();
         // A late result from the old stop ladder must not settle this retry.
-        await owners.stop.bumpEpoch(at);
-        await platform.dispatch({ type: 'resume-verified-stop', at, ...decision.disk });
+        await platform.dispatch({ type: 'resume-verified-stop', at, ...decision.disk }, () =>
+          owners.stop.bumpEpochSync(at)
+        );
         return { kind: 'stopped' as const };
       }
       case 'commit': {

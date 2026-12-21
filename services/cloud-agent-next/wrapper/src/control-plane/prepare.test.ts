@@ -2126,9 +2126,9 @@ describe('createPreparationManager', () => {
       ['scheduled', 'github', 'token', true],
       ['webhook', 'gitlab', 'token', true],
       ['webhook', 'bitbucket', 'plain-token', false],
-      ['cloud-agent', 'github', 'token', true],
-      ['cloud-agent-web', 'github', 'token', true],
-      ['cloud-agent', 'gitlab', 'token', true],
+      ['cloud-agent', 'github', 'token', false],
+      ['cloud-agent-web', 'github', 'token', false],
+      ['cloud-agent', 'gitlab', 'token', false],
       ['cloud-agent', 'bitbucket', 'kbb1.capability', false],
       [undefined, 'github', 'token', false],
     ] as const)(

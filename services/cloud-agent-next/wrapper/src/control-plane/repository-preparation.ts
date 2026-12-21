@@ -301,7 +301,7 @@ export function createRepositoryPreparation(
     // (--deepen=200, ~0.5s) while remote.origin.fetch is still single-branch, avoiding
     // full --unshallow tree walks across 18k+ commits that time out under concurrent load.
     const BITMAP_CLONE_HISTORY_DEEPEN = 200;
-    const useBitmapBlobless = useBlobless && useSingleBranch;
+    const useBitmapBlobless = useBlobless && useSingleBranch && spec.baseSha === undefined;
     const isFilterRejectedOutput = (res: ExecResult): boolean =>
       res.exitCode !== 0 &&
       !res.terminationReason &&

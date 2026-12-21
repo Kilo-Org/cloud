@@ -107,9 +107,15 @@ describe('the auto-routing protected-resource metadata', () => {
     expect(response?.headers.get('cache-control')).toBe('public, max-age=300');
     expect(await response?.json()).toEqual({
       resource: 'https://auto-routing.kiloapps.io',
-      authorization_servers: [...stsBody.authorization_servers, UTS_ENDPOINTS.production.issuer],
+      authorization_servers: [
+        ...(stsBody.authorization_servers ?? []),
+        UTS_ENDPOINTS.production.issuer,
+      ],
       bearer_methods_supported: ['header'],
-      scopes_supported: [...stsBody.scopes_supported, ...Object.values(AUTO_ROUTING_UTS_SCOPES)],
+      scopes_supported: [
+        ...(stsBody.scopes_supported ?? []),
+        ...Object.values(AUTO_ROUTING_UTS_SCOPES),
+      ],
     });
   });
 
@@ -134,7 +140,10 @@ describe('the auto-routing protected-resource metadata', () => {
 
   it('keeps the STS document when either document leaves the published shape', async () => {
     const fixture = await createUtsFixture('production');
-    const malformed = Response.json({ resource: 'https://auto-routing.kiloapps.io' });
+    const malformed = Response.json({
+      resource: 'https://auto-routing.kiloapps.io',
+      authorization_servers: [],
+    });
     const response = await autoRoutingProtectedResourceMetadata(
       bindings({
         ...STS_ENV,

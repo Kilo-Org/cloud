@@ -119,8 +119,7 @@ function refusedCredential(operation: Operation): TRPCError {
  * Returns `{ token }` for a minted bearer. A `mintFromRequestSession` result of
  * `invalid_session` throws the stale-session error, `retryable` throws the retryable
  * unavailable error (preserving any `Retry-After`), `refused` throws forbidden for
- * `denied` and a non-retryable failure error otherwise, and any other failure throws a
- * non-retryable error.
+ * `denied` and a non-retryable failure error otherwise, and `issued` returns its token.
  */
 export async function sessionIngestUserCredential(
   ctx: Pick<TRPCContext, 'user' | 'interactiveUtsBrowser' | 'webSessionId' | 'utsBrowserSession'>,

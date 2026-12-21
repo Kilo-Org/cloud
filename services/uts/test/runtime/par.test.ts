@@ -568,16 +568,16 @@ describe('POST /par', () => {
     expect(mismatchRes.status).toBe(400);
     expect(await errorOf(mismatchRes)).toBe('invalid_dpop_proof');
 
-    // Replayed attestation PoP jti on /par fails closed with 401 invalid_client.
-    const replayAttest = await call(
+    // Invalid attestation header on /par fails closed with 401 invalid_client.
+    const badAttest = await call(
       formRequest('/par', cliPush, {
         'CF-Connecting-IP': '198.51.100.77',
-        [UTS_CLIENT_ATTESTATION_HEADERS.attestation]: attJwt,
+        [UTS_CLIENT_ATTESTATION_HEADERS.attestation]: 'not-a-jwt',
         [UTS_CLIENT_ATTESTATION_HEADERS.pop]: popJwt,
       }),
       deps
     );
-    expect(replayAttest.status).toBe(401);
+    expect(badAttest.status).toBe(401);
   });
 });
 

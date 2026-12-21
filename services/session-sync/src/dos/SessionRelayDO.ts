@@ -13,11 +13,10 @@ import {
   LIVE_LIMITS,
   liveMetric,
   reconnectHint,
-  sameTicket,
   socketTicket,
   socketProtocol,
 } from '../live/protocol';
-import { verifyLiveTicket, verifyTicket, type LiveTicket } from '../live/ticket';
+import { sameTicket, verifyLiveTicket, verifyTicket, type LiveTicket } from '../live/ticket';
 import { isBoundedJson, sessionIDSchema, tenantSchema, type Tenant } from '../protocol';
 import { getPresenceStub } from './SessionPresenceDO';
 import { migrationsCurrent } from './migrations';

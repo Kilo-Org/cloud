@@ -6,7 +6,6 @@ import {
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 
 import type { Env } from '../env';
-import type { LiveTicket } from './ticket';
 
 export type { LiveEnvelope };
 
@@ -57,21 +56,6 @@ export function socketTicket(request: Request): string | undefined {
   const authorization = request.headers.get('authorization');
   if (authorization !== null) return extractBearerToken(authorization) ?? undefined;
   return socketProtocol(request)?.slice(LIVE_TICKET_SUBPROTOCOL_PREFIX.length);
-}
-
-/** Reauthorization can extend expiry, never change the socket's identity or capability. */
-export function sameTicket(a: LiveTicket, b: LiveTicket): boolean {
-  return (
-    a.aud === b.aud &&
-    a.env === b.env &&
-    a.tenant.type === b.tenant.type &&
-    a.tenant.id === b.tenant.id &&
-    a.sessionID === b.sessionID &&
-    a.userID === b.userID &&
-    a.role === b.role &&
-    a.sid === b.sid &&
-    a.runnerInstanceID === b.runnerInstanceID
-  );
 }
 
 export function send(ws: WebSocket, value: unknown): boolean {

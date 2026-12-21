@@ -1540,6 +1540,47 @@ describe('contributor champions service', () => {
     expect(mockedGrantCredit).toHaveBeenCalledTimes(1);
   });
 
+  it('refreshContributorChampionCredits reopens an expired window only once', async () => {
+    const user = await insertTestUser({ google_user_email: 'refresh-once@example.com' });
+    const contributorId = await insertLinkedContributor({
+      login: 'refresh-once',
+      email: 'refresh-once@example.com',
+    });
+    const expiredAt = daysAgo(31);
+
+    await db.insert(contributor_champion_memberships).values({
+      contributor_id: contributorId,
+      enrolled_tier: 'ambassador',
+      enrolled_at: daysAgo(60),
+      credit_amount_microdollars: 50_000_000,
+      linked_kilo_user_id: user.id,
+      credits_last_granted_at: expiredAt,
+      credits_window_granted_microdollars: 50_000_000,
+    });
+
+    mockedGrantCredit.mockResolvedValue({
+      success: true,
+      message: 'ok',
+      amount_usd: 50,
+      credit_transaction_id: 'test-tx',
+    });
+
+    const first = await refreshContributorChampionCredits();
+    expect(first).toEqual({ processed: 1, granted: 1, skippedNoUser: 0, errored: 0 });
+    expect(mockedGrantCredit).toHaveBeenCalledTimes(1);
+
+    const afterFirst = await readMembership(contributorId);
+    expect(afterFirst?.credits_last_granted_at).not.toBeNull();
+    expect(new Date(afterFirst!.credits_last_granted_at!).getTime()).toBeGreaterThan(
+      new Date(expiredAt).getTime()
+    );
+    expect(afterFirst?.credits_window_granted_microdollars).toBe(50_000_000);
+
+    const second = await refreshContributorChampionCredits();
+    expect(second).toEqual({ processed: 0, granted: 0, skippedNoUser: 0, errored: 0 });
+    expect(mockedGrantCredit).toHaveBeenCalledTimes(1);
+  });
+
   it('searchKiloUsersByEmail returns matching users', async () => {
     await insertTestUser({ google_user_email: 'findme@example.com', google_user_name: 'Find Me' });
     await insertTestUser({

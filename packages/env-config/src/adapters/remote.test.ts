@@ -424,6 +424,62 @@ describe('Vercel adapter', () => {
     ).rejects.toThrow(/no longer an eligible/);
     expect(reclassifiedCalls).toEqual(['GET']);
   });
+
+  it('issues one GET per non-empty mutation phase for multi-key batches and aborts the phase before any write if one record is ineligible', async () => {
+    const scope = { projectId: 'prj_batch', projectName: 'kilocode-app' };
+    const makeEnvs = () => [
+      { id: 'env_a', key: 'API_A', value: 'old-a', type: 'plain', target: ['production'] },
+      { id: 'env_b', key: 'API_B', value: 'old-b', type: 'plain', target: ['production'] },
+      { id: 'env_c', key: 'OLD_A', value: 'x', type: 'plain', target: ['production'] },
+      { id: 'env_d', key: 'OLD_B', value: 'y', type: 'plain', target: ['production'] },
+    ];
+    let liveEnvs = makeEnvs();
+    const calls: Array<{ method: string; path: string; body?: unknown }> = [];
+    const fakeFetch = async (url: string, init?: RequestInit): Promise<Response> => {
+      const method = init?.method ?? 'GET';
+      calls.push({
+        method,
+        path: new URL(url).pathname,
+        body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined,
+      });
+      if (method === 'GET') return Response.json({ envs: liveEnvs });
+      return Response.json({});
+    };
+    const deps = { token: 'v_tok', retry: { fetch: fakeFetch, sleep: async () => undefined } };
+    const read = await readVercelProductionPlainVars(scope, deps);
+    calls.length = 0;
+
+    const plan = computeReconcilePlan({
+      targetId: 'vercel:batch',
+      desired: new Map([
+        ['API_A', 'new-a'],
+        ['API_B', 'new-b'],
+      ]),
+      current: read.current,
+      skippedSecrets: read.skippedProtected,
+    });
+    expect(plan.updates.map(op => op.key).sort()).toEqual(['API_A', 'API_B']);
+    expect(plan.deletes.map(op => op.key).sort()).toEqual(['OLD_A', 'OLD_B']);
+
+    await applyVercelPlan(scope, plan, read.records, deps);
+    expect(calls.filter(call => call.method === 'GET')).toHaveLength(2);
+    expect(calls.filter(call => call.method === 'PATCH')).toHaveLength(2);
+    expect(calls.filter(call => call.method === 'DELETE')).toHaveLength(2);
+    expect(calls[0]?.method).toBe('GET');
+    expect(calls.slice(1, 3).every(call => call.method === 'PATCH')).toBe(true);
+    expect(calls[3]?.method).toBe('GET');
+    expect(calls.slice(4, 6).every(call => call.method === 'DELETE')).toBe(true);
+
+    // Make the second update ineligible; no PATCH from that phase may run.
+    liveEnvs = makeEnvs();
+    liveEnvs[1] = { ...liveEnvs[1]!, type: 'encrypted' };
+    calls.length = 0;
+    await expect(applyVercelPlan(scope, plan, read.records, deps)).rejects.toThrow(
+      /no longer an eligible/
+    );
+    expect(calls.filter(call => call.method === 'GET')).toHaveLength(1);
+    expect(calls.filter(call => call.method === 'PATCH')).toHaveLength(0);
+  });
 });
 
 describe('EAS GraphQL adapter', () => {
@@ -663,6 +719,178 @@ describe('EAS GraphQL adapter', () => {
         },
       })
     ).rejects.toThrow(/unverified mutation acknowledgment/);
+  });
+
+  it('batches pre-mutation revalidation to one filtered query per phase and aborts before writes on ineligible records or account mismatch', async () => {
+    const projectId = '2cf05e39-90b5-48a5-a8a5-e0b3423cf3f4';
+    const scope: EasTargetScope = {
+      projectId,
+      scope: 'project',
+      environments: ['production'],
+    };
+    const vars = (recordScope = 'PROJECT') => [
+      {
+        id: 'ev_a',
+        name: 'API_A',
+        value: 'old-a',
+        environments: ['production'],
+        scope: recordScope,
+        visibility: 'PUBLIC',
+        type: 'STRING',
+      },
+      {
+        id: 'ev_b',
+        name: 'API_B',
+        value: 'old-b',
+        environments: ['production'],
+        scope: recordScope,
+        visibility: 'PUBLIC',
+        type: 'STRING',
+      },
+      {
+        id: 'ev_c',
+        name: 'OLD_A',
+        value: 'x',
+        environments: ['production'],
+        scope: recordScope,
+        visibility: 'PUBLIC',
+        type: 'STRING',
+      },
+      {
+        id: 'ev_d',
+        name: 'OLD_B',
+        value: 'y',
+        environments: ['production'],
+        scope: recordScope,
+        visibility: 'PUBLIC',
+        type: 'STRING',
+      },
+    ];
+    let liveVars = vars();
+    let liveOwnerId = 'owner_1';
+    const requests: Array<{ query: string; variables: Record<string, unknown> }> = [];
+    const fakeFetch = async (_url: string, init?: RequestInit): Promise<Response> => {
+      const payload = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as {
+        query: string;
+        variables: Record<string, unknown>;
+      };
+      requests.push(payload);
+      if (payload.query.includes('EnvironmentVariablesByAppId')) {
+        if (payload.variables.shared === true) {
+          return Response.json({
+            data: {
+              app: {
+                byId: {
+                  id: projectId,
+                  ownerAccount: {
+                    id: liveOwnerId,
+                    name: 'kilocode',
+                    environmentVariables: liveVars,
+                  },
+                },
+              },
+            },
+          });
+        }
+        return Response.json({
+          data: { app: { byId: { id: projectId, environmentVariables: liveVars } } },
+        });
+      }
+      if (payload.query.includes('UpdateEnvironmentVariable')) {
+        const input = payload.variables.input as { id: string; value: string };
+        const item = vars().find(v => v.id === input.id)!;
+        return Response.json({
+          data: {
+            environmentVariable: {
+              updateEnvironmentVariable: {
+                id: item.id,
+                name: item.name,
+                visibility: 'PUBLIC',
+                type: 'STRING',
+                scope: 'PROJECT',
+                environments: ['production'],
+              },
+            },
+          },
+        });
+      }
+      if (payload.query.includes('DeleteEnvironmentVariable')) {
+        return Response.json({
+          data: {
+            environmentVariable: {
+              deleteEnvironmentVariable: { id: String(payload.variables.id) },
+            },
+          },
+        });
+      }
+      return Response.json({ data: null });
+    };
+    const deps = {
+      expoToken: 'expo_tok',
+      retry: { fetch: fakeFetch, sleep: async () => undefined },
+    };
+    const read = await readEasPlainVars(scope, deps);
+    requests.length = 0;
+
+    const plan = computeReconcilePlan({
+      targetId: 'eas:batch',
+      desired: new Map([
+        ['API_A', 'new-a'],
+        ['API_B', 'new-b'],
+      ]),
+      current: read.current,
+      skippedSecrets: read.skippedProtected,
+    });
+    await applyEasPlan(scope, plan, read, { ...deps, allowDelete: true });
+
+    const listRequests = requests.filter(r => r.query.includes('EnvironmentVariablesByAppId'));
+    expect(listRequests).toHaveLength(2);
+    expect(listRequests[0]?.variables.filterNames).toEqual(['API_A', 'API_B']);
+    expect(listRequests[1]?.variables.filterNames).toEqual(['OLD_A', 'OLD_B']);
+    expect(requests.filter(r => r.query.includes('UpdateEnvironmentVariable'))).toHaveLength(2);
+    expect(requests.filter(r => r.query.includes('DeleteEnvironmentVariable'))).toHaveLength(2);
+    expect(requests).toHaveLength(6);
+
+    // Ineligible record in the update batch aborts before any update mutation runs.
+    liveVars = vars();
+    liveVars[1] = { ...liveVars[1]!, visibility: 'SECRET' };
+    requests.length = 0;
+    await expect(applyEasPlan(scope, plan, read, { ...deps, allowDelete: true })).rejects.toThrow(
+      /no longer an eligible/
+    );
+    expect(requests.filter(r => r.query.includes('EnvironmentVariablesByAppId'))).toHaveLength(1);
+    expect(requests.filter(r => r.query.includes('UpdateEnvironmentVariable'))).toHaveLength(0);
+    expect(requests.filter(r => r.query.includes('DeleteEnvironmentVariable'))).toHaveLength(0);
+
+    // Account mismatch in a shared batch also aborts before any mutation runs.
+    liveVars = vars('SHARED');
+    liveOwnerId = 'owner_1';
+    const sharedScope: EasTargetScope = {
+      projectId,
+      scope: 'shared',
+      accountName: 'kilocode',
+      environments: ['production'],
+    };
+    const sharedRead = await readEasPlainVars(sharedScope, deps);
+    const sharedPlan = computeReconcilePlan({
+      targetId: 'eas:shared-batch',
+      desired: new Map([
+        ['API_A', 'new-a'],
+        ['API_B', 'new-b'],
+        ['OLD_A', 'x'],
+        ['OLD_B', 'y'],
+      ]),
+      current: sharedRead.current,
+      skippedSecrets: sharedRead.skippedProtected,
+    });
+    liveOwnerId = 'owner_2';
+    requests.length = 0;
+    await expect(applyEasPlan(sharedScope, sharedPlan, sharedRead, deps)).rejects.toThrow(
+      /no longer an eligible/
+    );
+    expect(requests.filter(r => r.query.includes('EnvironmentVariablesByAppId'))).toHaveLength(1);
+    const mutations = requests.filter(r => !r.query.includes('EnvironmentVariablesByAppId'));
+    expect(mutations).toHaveLength(0);
   });
 
   it.each([

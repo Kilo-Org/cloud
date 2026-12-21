@@ -455,7 +455,8 @@ function decodeProfile(
       }
     }
 
-    if (totalValue <= 0 || frames.size === 0) return { kind: 'empty' };
+    if (samples.length === 0) return { kind: 'empty' };
+    if (totalValue <= 0 || frames.size === 0) return { kind: 'malformed' };
     const ordered: InternalReadProxyPprofFrame[] = [...frames.values()]
       .toSorted(
         (left, right) =>

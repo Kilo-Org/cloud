@@ -226,11 +226,15 @@ function workerOf(input: RequestInfo | URL): string {
 }
 
 function emptyPprofProfile(kind: 'cpu' | 'heap'): Uint8Array {
-  const stringTable = ['', kind === 'cpu' ? 'cpu' : 'alloc_space', kind === 'cpu' ? 'nanoseconds' : 'bytes'];
-  const sampleType = concat(varintField(1, 1), varintField(2, 2));
-  return concat(
-    bytesField(1, sampleType),
-    ...stringTable.map(str => bytesField(6, ENCODER.encode(str)))
+  const stringTable = [
+    '',
+    kind === 'cpu' ? 'cpu' : 'alloc_space',
+    kind === 'cpu' ? 'nanoseconds' : 'bytes',
+  ];
+  const sampleType = concatBytes(fieldVarint(1, 1), fieldVarint(2, 2));
+  return concatBytes(
+    fieldBytes(1, sampleType),
+    ...stringTable.map(str => fieldBytes(6, ENCODER.encode(str)))
   );
 }
 
@@ -700,5 +704,17 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
       'cloud-agent-next:cpu',
       'cloud-agent-next:heap',
     ]);
+
+    const allEmptyFetch = vi.fn<typeof fetch>(async (_input, init) => {
+      const body = JSON.parse(String(init?.body)) as { profile_type: 'cpu' | 'heap' };
+      return new Response(new Uint8Array(emptyPprofProfile(body.profile_type)), {
+        status: 200,
+        headers: { 'content-type': 'application/protobuf' },
+      });
+    });
+    const emptyProxy = await setup(allEmptyFetch, stsVerifier());
+    const emptyResult = await emptyProxy.post(PATHS.cloudflarePprof, REQUEST_BODY);
+    expect(emptyResult.status).toBe(503);
+    expect(emptyResult.body).toEqual({ status: 'unavailable', retryAfterSeconds: 10 });
   });
 });

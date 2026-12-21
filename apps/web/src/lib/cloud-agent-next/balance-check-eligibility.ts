@@ -191,10 +191,8 @@ function createOwnerBillingContext(params: {
     }
     owners.push({ kiloUserId: user.id, organizationId: organizationId ?? null });
 
-    for (const chatGptOwner of owners) {
-      if (await hasUsableChatGptOwner(chatGptOwner)) return true;
-    }
-    return false;
+    const usableOwners = await Promise.all(owners.map(hasUsableChatGptOwner));
+    return usableOwners.some(Boolean);
   };
 
   const claudeOwner: ClaudeBillingOwner = organizationId
@@ -273,16 +271,26 @@ async function computePaidEligibility(
   context: OwnerBillingContext,
   modelId: string
 ): Promise<BalanceCheckModelEligibility> {
-  const enabledKeys = await context.loadEnabledKeys();
+  // Wave 1: enabled BYOK keys, ChatGPT availability, and Claude billing are independent.
+  // Start all three before awaiting so ChatGPT and Claude do not wait on the BYOK read.
+  const enabledKeysPromise = context.loadEnabledKeys();
+  const hasChatGptAvailablePromise = context.hasChatGptAvailableForModel(modelId);
+  const claudeBillingPromise = context.resolveClaudeBillingForModel(modelId);
+  // Keep rejections observed while waiting for the keys; Promise.all below still surfaces them.
+  void hasChatGptAvailablePromise.catch(() => {});
+  void claudeBillingPromise.catch(() => {});
+  const enabledKeys = await enabledKeysPromise;
   const hasEnabledKeys = enabledKeys.length > 0;
   const enabled = new Set(enabledKeys.map(key => key.providerId));
+  // Wave 2: model providers and member policy depend on enabled keys, and run alongside the
+  // still-pending ChatGPT and Claude checks from Wave 1.
   const [modelProviders, policy, hasChatGptAvailable, claudeBilling] = await Promise.all([
     hasEnabledKeys ? getModelUserByokProviders(modelId, enabled) : Promise.resolve([]),
     hasEnabledKeys && context.organizationId
       ? context.loadMemberPolicy(context.organizationId)
       : Promise.resolve(undefined),
-    context.hasChatGptAvailableForModel(modelId),
-    context.resolveClaudeBillingForModel(modelId),
+    hasChatGptAvailablePromise,
+    claudeBillingPromise,
   ]);
   let hasUserByokAvailable = false;
   if (hasEnabledKeys) {
@@ -306,6 +314,7 @@ async function computePaidEligibility(
       !hasUserByokAvailable &&
       (await hasDirectByokForModel({
         context,
+        enabledKeys,
         enabledProviderIds: enabled,
         modelId,
       }));
@@ -342,25 +351,31 @@ function withClaudeBilling(
  */
 async function hasDirectByokForModel(params: {
   context: OwnerBillingContext;
+  enabledKeys: readonly EnabledByokProvider[];
   enabledProviderIds: ReadonlySet<string>;
   modelId: string;
 }): Promise<boolean> {
   const modelId = params.modelId.toLowerCase();
-  // Routing serves a custom LLM before any direct BYOK route, so no key serves
-  // an id a custom LLM owns.
-  if (await isCustomLlm(modelId)) return false;
   const { context } = params;
-  // Only the owner's keys know its private providers, whose model ids nobody else can use.
-  const directByok = await getDirectByokModel(
-    modelId,
-    isByokPrivateModelId(modelId)
-      ? getByokPrivateProviders(await context.loadEnabledKeys())
-      : undefined
-  );
+  // Routing serves a custom LLM before any direct BYOK route, so no key serves
+  // an id a custom LLM owns. Resolve both concurrently, but settle the direct lookup so a
+  // custom LLM still short-circuits without surfacing its rejection.
+  const directByokResult = await Promise.all([
+    isCustomLlm(modelId),
+    getDirectByokModel(
+      modelId,
+      isByokPrivateModelId(modelId) ? getByokPrivateProviders(params.enabledKeys) : undefined
+    ).then(
+      value => ({ ok: true as const, value }),
+      (error: unknown) => ({ ok: false as const, error })
+    ),
+  ]);
+  const [customLlm, directByokSettled] = directByokResult;
+  if (customLlm) return false;
+  if (!directByokSettled.ok) throw directByokSettled.error;
+  const directByok = directByokSettled.value;
   if (directByok) {
-    const key = (await context.loadEnabledKeys()).find(
-      enabled => enabled.providerId === directByok.provider.id
-    );
+    const key = params.enabledKeys.find(enabled => enabled.providerId === directByok.provider.id);
     return (
       key !== undefined && !servesModelInCatalogMode(key, directByok.provider, directByok.model)
     );

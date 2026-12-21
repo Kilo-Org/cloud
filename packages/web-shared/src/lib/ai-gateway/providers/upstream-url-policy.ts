@@ -15,6 +15,7 @@ import { normalizeUpstreamHostname } from './upstream-hostname';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
 import { withRequestId } from '@kilocode/web-shared/lib/ai-gateway/request-id';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { untilAborted } from '@kilocode/web-shared/lib/until-aborted';
 
 export type UpstreamUrlViolation =
   | 'invalid_url'
@@ -157,19 +158,6 @@ function cacheUpstreamAddresses(hostname: string, addresses: string[], expiresAt
     checkedUpstreamAddresses.clear();
   }
   checkedUpstreamAddresses.set(hostname, { addresses: [...addresses], expiresAt });
-}
-
-/**
- * Settles with `promise`, or rejects with the abort reason as soon as `signal`
- * aborts, even when the resolver ignores the signal.
- */
-function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) return Promise.reject(signal.reason);
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () => reject(signal.reason);
-    signal.addEventListener('abort', onAbort, { once: true });
-    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
-  });
 }
 
 /**

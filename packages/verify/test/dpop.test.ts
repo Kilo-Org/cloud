@@ -147,7 +147,7 @@ describe('RFC 9449 DPoP sender-constrained access tokens', () => {
     const verifier = createVerifier({
       audience: AUDIENCE,
       environment: 'development',
-      sts: { issuer: ISSUER, jwks: signerJwks, scopeRegistry: { [AUDIENCE]: [SCOPE] } },
+      sts: { issuer: ISSUER, jwks: signerJwks, scopeRegistry: { [AUDIENCE]: { scopes: [SCOPE] } } },
     });
     const waitUntil = () => {};
     const route = { issuer: 'sts' as const, scope: SCOPE };

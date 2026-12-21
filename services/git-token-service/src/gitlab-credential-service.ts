@@ -10,6 +10,7 @@ import {
   buildGitLabPersonalAccessTokenAad,
   buildGitLabProjectAccessTokenAad,
   type GitLabCredentialOwner,
+  type GitLabCredentialSelector,
   type GitLabOAuthCredentialRow,
   type GitLabForgeGrantBinding,
 } from '@kilocode/worker-utils/gitlab-credential';
@@ -18,9 +19,7 @@ import type { GitLabCredentialCrypto } from './gitlab-credential-crypto.js';
 
 export type GitLabCredentialActor = { userId: string; orgId?: string };
 
-export type GitLabCredentialSelector =
-  | { credential: 'integration'; integrationId: string }
-  | { credential: 'project-exact'; integrationId: string; projectId: string };
+export type { GitLabCredentialSelector };
 
 export type GitLabCredentialParent = {
   integrationId: string;

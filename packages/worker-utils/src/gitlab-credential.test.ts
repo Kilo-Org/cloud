@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   GITLAB_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
+  GitLabCredentialBrokerResultSchema,
+  GitLabCredentialSelectorSchema,
   GitLabOAuthCredentialRowSchema,
   GITLAB_PERSONAL_ACCESS_TOKEN_ENVELOPE_SCHEME,
   GitLabPersonalAccessTokenCredentialRowSchema,
@@ -14,6 +16,49 @@ import {
 } from './gitlab-credential';
 
 describe('GitLab credential contract', () => {
+  it('accepts strict broker selectors and rejects unknown fields', () => {
+    const integrationId = '2d397344-f0e9-4f5d-a822-e005209d1c88';
+    expect(
+      GitLabCredentialSelectorSchema.safeParse({ credential: 'integration', integrationId }).success
+    ).toBe(true);
+    expect(
+      GitLabCredentialSelectorSchema.safeParse({
+        credential: 'project-exact',
+        integrationId,
+        projectId: '42',
+      }).success
+    ).toBe(true);
+    expect(
+      GitLabCredentialSelectorSchema.safeParse({
+        credential: 'integration',
+        integrationId,
+        userId: 'attacker',
+      }).success
+    ).toBe(false);
+    expect(
+      GitLabCredentialSelectorSchema.safeParse({
+        credential: 'project-exact',
+        integrationId,
+        projectId: 'not-decimal',
+      }).success
+    ).toBe(false);
+  });
+
+  it('accepts strict broker results and rejects unknown fields', () => {
+    expect(GitLabCredentialBrokerResultSchema.parse({ status: 'not_connected' })).toEqual({
+      status: 'not_connected',
+    });
+    expect(
+      GitLabCredentialBrokerResultSchema.safeParse({
+        status: 'available',
+        token: 'token',
+        instanceUrl: 'https://gitlab.example.com',
+        glabIsOAuth2: false,
+        extra: true,
+      }).success
+    ).toBe(false);
+  });
+
   it('exposes distinct envelope schemes for every credential kind', () => {
     expect(GITLAB_OAUTH_CREDENTIAL_ENVELOPE_SCHEME).toBe('gitlab-oauth-credential-rsa-aes-256-gcm');
     expect(GITLAB_PERSONAL_ACCESS_TOKEN_ENVELOPE_SCHEME).toBe(

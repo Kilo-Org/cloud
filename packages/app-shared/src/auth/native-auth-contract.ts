@@ -28,18 +28,34 @@ export function parseAdmissionRecoveryHint(value: unknown): AdmissionRecoveryHin
   return ADMISSION_RECOVERY_HINTS.find(hint => hint === value);
 }
 
+export const PENDING_LINK_FAILURE_EXPIRED = 'EXPIRED';
+export const PENDING_LINK_FAILURE_WRONG_ACCOUNT = 'WRONG_ACCOUNT';
+export const PENDING_LINK_FAILURE_ACCOUNT_ALREADY_LINKED = 'ACCOUNT-ALREADY-LINKED';
+export const PENDING_LINK_FAILURE_PROVIDER_ALREADY_LINKED = 'PROVIDER-ALREADY-LINKED';
+export const PENDING_LINK_FAILURE_LINKING_FAILED = 'LINKING-FAILED';
+
 export const PENDING_LINK_FAILURE_REASONS = [
-  'EXPIRED',
-  'WRONG_ACCOUNT',
-  'ACCOUNT-ALREADY-LINKED',
-  'PROVIDER-ALREADY-LINKED',
-  'LINKING-FAILED',
+  PENDING_LINK_FAILURE_EXPIRED,
+  PENDING_LINK_FAILURE_WRONG_ACCOUNT,
+  PENDING_LINK_FAILURE_ACCOUNT_ALREADY_LINKED,
+  PENDING_LINK_FAILURE_PROVIDER_ALREADY_LINKED,
+  PENDING_LINK_FAILURE_LINKING_FAILED,
 ] as const;
 
 export type PendingLinkFailureReason = (typeof PENDING_LINK_FAILURE_REASONS)[number];
 
+/** Named access to the failure reasons for consumers that handle several of them. */
+export const PENDING_LINK_FAILURES = {
+  expired: PENDING_LINK_FAILURE_EXPIRED,
+  wrongAccount: PENDING_LINK_FAILURE_WRONG_ACCOUNT,
+  accountAlreadyLinked: PENDING_LINK_FAILURE_ACCOUNT_ALREADY_LINKED,
+  providerAlreadyLinked: PENDING_LINK_FAILURE_PROVIDER_ALREADY_LINKED,
+  linkingFailed: PENDING_LINK_FAILURE_LINKING_FAILED,
+} as const;
+
 /** The generic reason shown when a wire reason is not recognized by this build. */
-export const PENDING_LINK_FAILURE_FALLBACK: PendingLinkFailureReason = 'LINKING-FAILED';
+export const PENDING_LINK_FAILURE_FALLBACK: PendingLinkFailureReason =
+  PENDING_LINK_FAILURE_LINKING_FAILED;
 
 /**
  * Coerce a pending-link failure reason from the wire. A reason this build does

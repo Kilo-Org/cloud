@@ -4,6 +4,7 @@ import { useMutation } from '@tanstack/react-query';
 import { Loader2 } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
+import { PENDING_LINK_FAILURES } from '@kilocode/app-shared/auth';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -32,7 +33,7 @@ const CODE_HINT_ID = 'sign-in-method-change-code-hint';
 const CODE_ERROR_ID = 'sign-in-method-change-code-error';
 
 /** The page error code shown when the change fails for a reason this dialog does not explain. */
-const FALLBACK_PAGE_ERROR = 'LINKING-FAILED';
+const FALLBACK_PAGE_ERROR = PENDING_LINK_FAILURES.linkingFailed;
 
 /**
  * Thrown by `onVerified` when confirmation failed transiently (e.g. a network

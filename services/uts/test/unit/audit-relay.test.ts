@@ -466,6 +466,7 @@ describe('the identity store outbox', () => {
     id: '7',
     txid: '42',
     event: rawEvent,
+    source: 'kilo:uts:development',
     watermark_seq: '3',
     waiting_behind_horizon: false,
   };
@@ -476,6 +477,7 @@ describe('the identity store outbox', () => {
     id: '7',
     txid: '42',
     event: rawEvent,
+    source: 'kilo:uts:development',
     waiting_behind_horizon: false,
   };
 
@@ -503,6 +505,7 @@ describe('the identity store outbox', () => {
       rows: [{ txid: 42n, id: 7n, event: rawEvent }],
     });
     expect(statements[0]).toContain('event.event::text AS event');
+    expect(statements[0]).toContain("event.event ->> 'source' AS source");
     expect(parseCalls).toBe(0);
     expect(stringifyCalls).toBe(0);
   });
@@ -534,6 +537,7 @@ describe('the identity store outbox', () => {
       rows: [{ txid: 42n, id: 7n, event: rawEvent }],
     });
     expect(statements[0]).toContain('batch.event::text AS event');
+    expect(statements[0]).toContain("batch.event ->> 'source' AS source");
     expect(parseCalls).toBe(0);
     expect(stringifyCalls).toBe(0);
   });
@@ -541,6 +545,8 @@ describe('the identity store outbox', () => {
   it.each([
     ['a non-string event', { event: event() }],
     ['an empty event', { event: '' }],
+    ['a staging source', { source: 'kilo:uts:staging' }],
+    ['a missing source', { source: null }],
     ['a non-decimal id', { id: '12abc' }],
     ['a non-decimal txid', { txid: '-1' }],
     ['a non-decimal watermark_seq', { watermark_seq: '0x10' }],
@@ -552,6 +558,8 @@ describe('the identity store outbox', () => {
   it.each([
     ['a non-string event', { event: event() }],
     ['an empty event', { event: '' }],
+    ['a staging source', { source: 'kilo:uts:staging' }],
+    ['a missing source', { source: null }],
     ['a non-decimal id', { id: '12abc' }],
     ['a non-decimal txid', { txid: '-1' }],
     ['a non-decimal moved_seq', { moved_seq: 'not-a-number' }],

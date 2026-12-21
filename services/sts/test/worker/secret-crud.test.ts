@@ -912,7 +912,9 @@ describe('axiom delete gate', () => {
         `| where ScriptName == 'audit-relay'`,
         `| project _time, Logs`,
         `| mv-expand Logs`,
-        `| extend event = parse_json(tostring(Logs.Message[0])), log_time = _time`,
+        `| extend raw_message = tostring(Logs.Message[0]), log_time = _time`,
+        `| where raw_message contains 'sts:production:bundle:' and (raw_message contains 'audit_relay.dead_letter_axiom_owed' or raw_message contains 'audit_relay.sequence_hole' or raw_message contains 'audit_relay.hole_check_failed' or raw_message contains 'audit_relay.batch_delivery_dropped' or (raw_message contains 'audit_relay.custody_register_failed' and log_time > ago(3h)))`,
+        `| extend event = parse_json(raw_message)`,
         `| where tostring(event.stream) startswith 'sts:production:bundle:'`,
         `| summarize signals = countif(tostring(event.event) in ('audit_relay.dead_letter_axiom_owed', 'audit_relay.sequence_hole', 'audit_relay.hole_check_failed', 'audit_relay.batch_delivery_dropped') or (tostring(event.event) == 'audit_relay.custody_register_failed' and log_time > ago(3h)))`,
       ].join(' ')
@@ -927,9 +929,10 @@ describe('axiom delete gate', () => {
       `| where ScriptName == 'audit-relay'`,
       `| project Logs`,
       `| mv-expand Logs`,
-      `| extend event = parse_json(tostring(Logs.Message[0])), sweep_ms = tolong(Logs.TimestampMs)`,
+      `| extend raw_message = tostring(Logs.Message[0]), sweep_ms = tolong(Logs.TimestampMs)`,
+      `| where isnotnull(sweep_ms) and raw_message contains 'audit_relay.hole_sweep'`,
+      `| extend event = parse_json(raw_message)`,
       `| where tostring(event.event) == 'audit_relay.hole_sweep'`,
-      `| where isnotnull(sweep_ms)`,
       `| top 1 by sweep_ms desc`,
       `| extend clean = sweep_ms >= ${cutoff} and toint(event.failures) == 0 and toint(event.hot_copy_parked) == 0 and toint(event.dead_letter_axiom_owed) == 0 and toint(event.direct_axiom_pending) == 0 and toint(event.incomplete_scans) == 0 and toint(event.sequence_holes) == 0`,
       `| summarize fresh_clean_sweeps = countif(clean)`,
@@ -1049,6 +1052,118 @@ describe('axiom delete gate', () => {
         { status: 200 }
       );
     };
+
+  it('prefilters raw log messages before parse_json while keeping parsed predicates authoritative', () => {
+    const signals = relaySignalsApl('production');
+    expect(signals.indexOf(`raw_message contains 'sts:production:bundle:'`)).toBeGreaterThan(-1);
+    for (const event of [
+      'audit_relay.dead_letter_axiom_owed',
+      'audit_relay.sequence_hole',
+      'audit_relay.hole_check_failed',
+      'audit_relay.batch_delivery_dropped',
+      'audit_relay.custody_register_failed',
+    ]) {
+      const at = signals.indexOf(`raw_message contains '${event}'`);
+      expect(at).toBeGreaterThan(-1);
+      expect(at).toBeLessThan(signals.indexOf('parse_json(raw_message)'));
+    }
+    expect(signals).toContain(`tostring(event.stream) startswith 'sts:production:bundle:'`);
+    expect(signals).toContain(`tostring(event.event) == 'audit_relay.custody_register_failed'`);
+
+    const sweep = relaySweepApl('production', null, NOW);
+    const parseAt = sweep.indexOf('parse_json(raw_message)');
+    expect(sweep.indexOf('isnotnull(sweep_ms)')).toBeGreaterThan(-1);
+    expect(sweep.indexOf('isnotnull(sweep_ms)')).toBeLessThan(parseAt);
+    expect(sweep.indexOf(`raw_message contains 'audit_relay.hole_sweep'`)).toBeLessThan(parseAt);
+    expect(sweep).toContain(`tostring(event.event) == 'audit_relay.hole_sweep'`);
+    expect(parseAt).toBeLessThan(sweep.indexOf('fresh_clean_sweeps'));
+  });
+
+  it('derives the watermark from the full-retention max-sequence scan when workloads are given', async () => {
+    const multiTabular = (fields: string[], columns: unknown[][]) =>
+      JSON.stringify({
+        status: { isPartial: false },
+        tables: [{ name: '0', fields: fields.map(name => ({ name })), columns }],
+      });
+    const maxSeqRows = (rows: readonly { workload: string; maxSeq: number; latest: unknown }[]) =>
+      multiTabular(
+        ['workload', 'axiom_max_seq', 'latest'],
+        [rows.map(row => row.workload), rows.map(row => row.maxSeq), rows.map(row => row.latest)]
+      );
+    const base = fetcherFor(0, NOW - 60_000);
+    const workloadFetcher = (maxSeqResponse: () => Response) =>
+      vi.fn<typeof fetch>(async (_url, init) => {
+        const parsed: unknown = JSON.parse(typeof init?.body === 'string' ? init.body : '{}');
+        const apl =
+          typeof parsed === 'object' && parsed !== null && 'apl' in parsed
+            ? String(parsed.apl)
+            : '';
+        return apl.includes('axiom_max_seq') ? maxSeqResponse() : base('', init);
+      });
+
+    const rows = [
+      { workload: '', maxSeq: 0, latest: new Date(NOW - 2 * 60_000).toISOString() },
+      { workload: 'fly-app', maxSeq: 12, latest: new Date(NOW - 5 * 60_000).toISOString() },
+    ];
+    const fetcher = workloadFetcher(() => new Response(maxSeqRows(rows), { status: 200 }));
+    await expect(
+      checkAxiomZeroReads({
+        endpoint: 'https://axiom.test/v1/query/_apl',
+        token: 't',
+        folder: '/shared',
+        key: 'K',
+        stsEnvironment: 'production',
+        workloads: ['fly-app'],
+        fetcher,
+        now: NOW,
+      })
+    ).resolves.toEqual({
+      ok: true,
+      reads: 0,
+      watermarkMs: NOW - 2 * 60_000,
+      axiomMaxSeqByWorkload: { 'fly-app': 12 },
+    });
+    expect(fetcher).toHaveBeenCalledTimes(4);
+    const apls = fetcher.mock.calls.map(([, init]) => {
+      const body: unknown = JSON.parse(typeof init?.body === 'string' ? init.body : '{}');
+      return typeof body === 'object' && body !== null && 'apl' in body ? String(body.apl) : '';
+    });
+    expect(apls).not.toContain(watermarkApl('production'));
+    expect(apls).toContain(axiomMaxSeqApl('production'));
+
+    const invalidResponses = [
+      maxSeqRows([]),
+      JSON.stringify({
+        status: { isPartial: true },
+        tables: [
+          {
+            name: '0',
+            fields: [{ name: 'workload' }, { name: 'axiom_max_seq' }, { name: 'latest' }],
+            columns: [['fly-app'], [1], [new Date(NOW).toISOString()]],
+          },
+        ],
+      }),
+      multiTabular(['workload', 'axiom_max_seq'], [['fly-app'], [1]]),
+      maxSeqRows([{ workload: 'fly-app', maxSeq: 1, latest: 'not-a-date' }]),
+      maxSeqRows([
+        { workload: 'fly-app', maxSeq: 1, latest: new Date(NOW - 16 * 60_000).toISOString() },
+      ]),
+    ];
+    for (const body of invalidResponses) {
+      await expect(
+        checkAxiomZeroReads({
+          endpoint: 'https://axiom.test/v1/query/_apl',
+          token: 't',
+          folder: '/shared',
+          key: 'K',
+          stsEnvironment: 'production',
+          workloads: ['fly-app'],
+          fetcher: workloadFetcher(() => new Response(body, { status: 200 })) as never,
+          now: NOW,
+        })
+      ).resolves.toEqual({ ok: false, reason: 'axiom_unavailable' });
+    }
+  });
 
   it('refuses a fresh custody registration failure even when the latest sweep looks clean', async () => {
     const freshFailure = `(tostring(event.event) == 'audit_relay.custody_register_failed' and log_time > ago(3h))`;
@@ -2336,14 +2451,16 @@ describe('secret-crud serve flow', () => {
           : '';
       if (apl.includes('axiom_max_seq')) {
         const workloads = Object.keys(maxSeqByWorkload);
+        const rows = ['', ...workloads];
+        const latest = new Date(NOW - 60_000).toISOString();
         return new Response(
           JSON.stringify({
             status: { isPartial: false },
             tables: [
               {
                 name: '0',
-                fields: [{ name: 'workload' }, { name: 'axiom_max_seq' }],
-                columns: [workloads, workloads.map(w => maxSeqByWorkload[w])],
+                fields: [{ name: 'workload' }, { name: 'axiom_max_seq' }, { name: 'latest' }],
+                columns: [rows, rows.map(w => maxSeqByWorkload[w] ?? 0), rows.map(() => latest)],
               },
             ],
           }),

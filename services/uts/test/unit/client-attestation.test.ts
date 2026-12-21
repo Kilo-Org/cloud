@@ -366,7 +366,9 @@ describe('clientAttestationRefusal', () => {
     const chHeader = chRes.headers.get(UTS_CLIENT_ATTESTATION_CHALLENGE_HEADER);
     const chBody = (await chRes.json()) as { attestation_challenge: string };
     expect(chHeader).toBe(chBody.attestation_challenge);
-    expect(await attestationChallengeIsValid(hmacKey, chBody.attestation_challenge, now)).toBe(true);
+    expect(await attestationChallengeIsValid(hmacKey, chBody.attestation_challenge, now)).toBe(
+      true
+    );
     expect(
       await attestationChallengeIsValid(
         hmacKey,
@@ -412,7 +414,9 @@ describe('clientAttestationRefusal', () => {
 
     // PoP with valid challenge succeeds once and fails on replay via grants.consumeJti.
     const seen = new Set<string>();
-    const grants = (async (work: (g: { consumeJti: (u: { jti: string }) => Promise<boolean> }) => unknown) =>
+    const grants = (async (
+      work: (g: { consumeJti: (u: { jti: string }) => Promise<boolean> }) => unknown
+    ) =>
       work({
         consumeJti: async u => {
           if (seen.has(u.jti)) return false;
@@ -504,7 +508,10 @@ describe('clientAttestationRefusal', () => {
 
     // RFC 8414 metadata advertises challenge_endpoint when attesters + HMAC key are ready.
     const meta = authorizationServerMetadata(
-      { endpoints: { issuer: ISSUER, jwksUri: `${ISSUER}/jwks` }, environment: 'production' } as never,
+      {
+        endpoints: { issuer: ISSUER, jwksUri: `${ISSUER}/jwks` },
+        environment: 'production',
+      } as never,
       {
         kind: 'ready',
         deps: {

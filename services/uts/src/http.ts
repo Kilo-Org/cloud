@@ -1091,8 +1091,7 @@ async function handleMintRequest(
     const webClientReady = (await service.deps.web.keys()).status === 'ready';
     const secret = await service.deps.secretDeps();
     const device = secret.device.status;
-    const nonceState =
-      service.deps.dpopNonce === undefined ? null : await service.deps.dpopNonce();
+    const nonceState = service.deps.dpopNonce === undefined ? null : await service.deps.dpopNonce();
     const served = {
       webClientReady,
       deviceServed: device === 'served',

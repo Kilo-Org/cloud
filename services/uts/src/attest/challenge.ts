@@ -77,7 +77,8 @@ export async function handleAttestationChallenge(
   if (deps.clientAttesters?.().status !== 'ready') {
     return new Response(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
   }
-  const nonceState = deps.dpopNonce === undefined ? { status: 'off' as const } : await deps.dpopNonce();
+  const nonceState =
+    deps.dpopNonce === undefined ? { status: 'off' as const } : await deps.dpopNonce();
   if (nonceState.status !== 'on') return temporarilyUnavailable();
   const nowSeconds = deps.nowSeconds?.() ?? Math.floor(Date.now() / 1000);
   const challenge = await issueAttestationChallenge(nonceState.key, nowSeconds);

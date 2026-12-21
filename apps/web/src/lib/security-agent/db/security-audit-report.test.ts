@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, jest } from '@jest/globals';
-import { db, pool } from '@kilocode/web-shared/lib/drizzle';
+import { Client, db, pool } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { kilocode_users, security_audit_log } from '@kilocode/db/schema';
 import { SecurityAuditLogAction, SecurityAuditLogActorType } from '@kilocode/db/schema-types';
@@ -53,6 +53,36 @@ function findingSnapshot(findingId: string): Record<string, unknown> {
     severity: 'high',
     status: 'open',
   };
+}
+
+type CapturedQuery = { text: string; values: unknown[] };
+
+/** Records every SQL statement sent to a PostgreSQL client, including transaction queries. */
+function captureQueries() {
+  const queries: CapturedQuery[] = [];
+  const original = Client.prototype.query as unknown as (
+    this: InstanceType<typeof Client>,
+    ...args: unknown[]
+  ) => unknown;
+  const recordingQuery = function (this: InstanceType<typeof Client>, ...args: unknown[]): unknown {
+    const [config, values] = args;
+    if (typeof config === 'string') {
+      queries.push({ text: config, values: Array.isArray(values) ? values : [] });
+    } else if (config && typeof config === 'object') {
+      const queryConfig = config as { text?: string; values?: unknown[] };
+      if (typeof queryConfig.text === 'string') {
+        queries.push({
+          text: queryConfig.text,
+          values: Array.isArray(values) ? values : (queryConfig.values ?? []),
+        });
+      }
+    }
+    return original.apply(this, args);
+  };
+  const spy = jest
+    .spyOn(Client.prototype, 'query')
+    .mockImplementation(recordingQuery as unknown as typeof Client.prototype.query);
+  return { queries, restore: () => spy.mockRestore() };
 }
 
 type ReportQueryRunner = {
@@ -250,6 +280,64 @@ describe('getSecurityAgentAuditReport', () => {
     expect(report.summary.activityCount).toBe(SECURITY_AGENT_AUDIT_REPORT_PAGE_SIZE + 1);
     expect(scannedEventIds).toEqual([...eventIds].sort());
     expect(new Set(scannedEventIds).size).toBe(SECURITY_AGENT_AUDIT_REPORT_PAGE_SIZE + 1);
+  }, 20_000);
+
+  it('sets statement_timeout once and loads report events with a single bounded query', async () => {
+    const owner = await createIntegrationOwner();
+    const findingId = randomUUID();
+    const occurredAt = new Date(Date.now() - 1_000).toISOString();
+
+    await db.insert(security_audit_log).values([
+      {
+        id: randomUUID(),
+        owned_by_user_id: owner.id,
+        actor_type: SecurityAuditLogActorType.System,
+        action: SecurityAuditLogAction.FindingCreated,
+        resource_type: 'security_finding',
+        resource_id: findingId,
+        finding_id: findingId,
+        occurred_at: occurredAt,
+        finding_snapshot: findingSnapshot(findingId),
+      },
+      {
+        id: randomUUID(),
+        owned_by_user_id: owner.id,
+        actor_type: SecurityAuditLogActorType.System,
+        action: SecurityAuditLogAction.FindingStatusChange,
+        resource_type: 'security_finding',
+        resource_id: findingId,
+        finding_id: findingId,
+        occurred_at: occurredAt,
+        finding_snapshot: findingSnapshot(findingId),
+      },
+    ]);
+
+    const captured = captureQueries();
+    let report: SecurityAgentAuditReport;
+    try {
+      report = await getSecurityAgentAuditReport({
+        owner,
+        input: { startDate: dateOnly(occurredAt), endDate: dateOnly(occurredAt) },
+        isRequestingUserKiloAdmin: false,
+      });
+    } finally {
+      captured.restore();
+    }
+
+    const timeoutStatements = captured.queries.filter(query =>
+      /\bset\s+local\s+statement_timeout\b/i.test(query.text)
+    );
+    const eventQueries = captured.queries.filter(
+      query =>
+        /\bfrom\s+"security_audit_log"/i.test(query.text) && !/\bgroup\s+by\b/i.test(query.text)
+    );
+
+    expect(report.summary.activityCount).toBe(2);
+    expect(timeoutStatements).toHaveLength(1);
+    expect(eventQueries).toHaveLength(1);
+    expect(eventQueries[0].text).toMatch(/\border\s+by\b/i);
+    expect(eventQueries[0].text).toMatch(/\blimit\b/i);
+    expect(captured.queries.some(query => /\bcount\s*\(/i.test(query.text))).toBe(false);
   }, 20_000);
 
   it('uses latest recorded state through cutoff without adding out-of-period events', async () => {
@@ -583,7 +671,7 @@ describe('getSecurityAgentAuditReport', () => {
         // backstop at the request deadline.
         await expect(reportPromise).rejects.toMatchObject({
           name: 'SecurityAgentAuditReportQueryError',
-          stage: 'count',
+          stage: 'scan',
         });
         const elapsedMs = Date.now() - startedAt;
         expect(elapsedMs).toBeGreaterThanOrEqual(budgetMs - 150);

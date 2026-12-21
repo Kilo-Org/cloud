@@ -3823,6 +3823,13 @@
       "when": 1797732919508,
       "tag": "0545_cli_sessions_v2_user_session_index",
       "breakpoints": true
+    },
+    {
+      "idx": 546,
+      "version": "7",
+      "when": 1797732919509,
+      "tag": "0546_security_audit_log_owner_effective_indexes",
+      "breakpoints": true
     }
   ]
 }

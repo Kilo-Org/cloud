@@ -10,7 +10,7 @@ import {
   isDisallowedAuditJsonKey,
   REPORTABLE_SECURITY_FINDING_AUDIT_ACTIONS,
 } from '@kilocode/worker-utils/security-finding-audit';
-import { and, asc, count, eq, gt, gte, inArray, isNotNull, lt, lte, or, sql } from 'drizzle-orm';
+import { and, asc, eq, gte, inArray, isNotNull, lt, lte, or, sql } from 'drizzle-orm';
 import * as z from 'zod';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 
@@ -59,6 +59,8 @@ export type SecurityAgentAuditReportTimeouts = {
 type AuditReportBudget = {
   readonly requestDeadlineAt: number;
   readonly queryTimeoutMs: number;
+  /** The `statement_timeout` currently applied to the report transaction, if any. */
+  appliedStatementTimeoutMs: number | null;
 };
 
 function createAuditReportBudget(
@@ -76,7 +78,11 @@ function createAuditReportBudget(
     }
   }
 
-  return { requestDeadlineAt: Date.now() + requestMs, queryTimeoutMs: queryMs };
+  return {
+    requestDeadlineAt: Date.now() + requestMs,
+    queryTimeoutMs: queryMs,
+    appliedStatementTimeoutMs: null,
+  };
 }
 
 export const SecurityAgentAuditReportInputSchema = z.object({
@@ -196,11 +202,6 @@ type AuditReportRow = {
   source_occurred_at: string | null;
   finding_snapshot: Record<string, unknown> | null;
   effective_at: string;
-};
-
-type AuditReportCursor = {
-  effectiveAt: string;
-  id: string;
 };
 
 type AuditReportCurrentFinding = {
@@ -463,21 +464,13 @@ async function assembleSecurityAgentAuditReport(params: {
   const { dataThrough, rows, cutoffStates, currentFindings } = await db.transaction(
     async tx => {
       const dataThrough = await getDatabaseNow(tx, params.budget);
-      const eventCount = await countReportEvents(tx, params.owner, params.period, params.budget);
-      params.onEventCount(eventCount);
+      const rows = await scanReportRows(tx, params.owner, params.period, params.budget);
+      params.onEventCount(rows.length);
 
-      if (eventCount > SECURITY_AGENT_AUDIT_REPORT_MAX_EVENTS) {
+      if (rows.length > SECURITY_AGENT_AUDIT_REPORT_MAX_EVENTS) {
         throw new SecurityAgentAuditReportQueryError(
           'Report event count exceeds v1 tested budget',
           'budget'
-        );
-      }
-
-      const rows = await scanReportRows(tx, params.owner, params.period, params.budget);
-      if (rows.length !== eventCount) {
-        throw new SecurityAgentAuditReportQueryError(
-          'Report scan row count does not match counted events',
-          'scan'
         );
       }
 
@@ -604,8 +597,10 @@ export function buildSecurityAgentAuditReportFromRows(params: {
  * Runs one report statement under the call's budget. The statement gets the smaller of
  * the per-query budget and the time left in the request, applied as a transaction-local
  * `statement_timeout` so PostgreSQL cancels it and the read-only transaction rolls back
- * instead of a timer abandoning a statement that keeps running. Every failure, including
- * a cancellation, becomes a `SecurityAgentAuditReportQueryError` carrying the stage.
+ * instead of a timer abandoning a statement that keeps running. The timeout is applied
+ * once per transaction and only tightened when the remaining request budget drops below
+ * it, saving a round trip per statement. Every failure, including a cancellation, becomes
+ * a `SecurityAgentAuditReportQueryError` carrying the stage.
  */
 async function runAuditReportQuery<T>(
   tx: DrizzleTransaction,
@@ -624,9 +619,12 @@ async function runAuditReportQuery<T>(
   }
 
   try {
-    // PostgreSQL rejects a parameterized SET. The guard above proves timeoutMs is a
-    // positive integer, so the interpolated value cannot carry SQL.
-    await tx.execute(sql.raw(`SET LOCAL statement_timeout = '${timeoutMs}'`));
+    if (budget.appliedStatementTimeoutMs === null || timeoutMs < budget.appliedStatementTimeoutMs) {
+      // PostgreSQL rejects a parameterized SET. The guard above proves timeoutMs is a
+      // positive integer, so the interpolated value cannot carry SQL.
+      await tx.execute(sql.raw(`SET LOCAL statement_timeout = '${timeoutMs}'`));
+      budget.appliedStatementTimeoutMs = timeoutMs;
+    }
     return await run();
   } catch (error) {
     if (error instanceof SecurityAgentAuditReportQueryError) throw error;
@@ -644,56 +642,13 @@ async function getDatabaseNow(tx: DrizzleTransaction, budget: AuditReportBudget)
   return new Date(rows[0].data_through).toISOString();
 }
 
-async function countReportEvents(
-  tx: DrizzleTransaction,
-  owner: SecurityAgentAuditReportOwner,
-  period: NormalizedAuditReportPeriod,
-  budget: AuditReportBudget
-): Promise<number> {
-  const [row] = await runAuditReportQuery(tx, budget, 'count', () =>
-    tx
-      .select({ eventCount: count(security_audit_log.id) })
-      .from(security_audit_log)
-      .where(and(...baseReportConditions(owner, period)))
-  );
-  return row.eventCount;
-}
-
 async function scanReportRows(
   tx: DrizzleTransaction,
   owner: SecurityAgentAuditReportOwner,
   period: NormalizedAuditReportPeriod,
   budget: AuditReportBudget
 ): Promise<AuditReportRow[]> {
-  const rows: AuditReportRow[] = [];
-  let cursor: AuditReportCursor | null = null;
-
-  while (true) {
-    const page = await scanReportPage(tx, owner, period, cursor, budget);
-    rows.push(...page);
-
-    if (page.length < SECURITY_AGENT_AUDIT_REPORT_PAGE_SIZE) return rows;
-    const last = page[page.length - 1];
-    cursor = { effectiveAt: last.effective_at, id: last.id };
-  }
-}
-
-async function scanReportPage(
-  tx: DrizzleTransaction,
-  owner: SecurityAgentAuditReportOwner,
-  period: NormalizedAuditReportPeriod,
-  cursor: AuditReportCursor | null,
-  budget: AuditReportBudget
-): Promise<AuditReportRow[]> {
   const effectiveAt = reportEffectiveAtSql();
-  const whereConditions = baseReportConditions(owner, period);
-  if (cursor) {
-    const cursorCondition = or(
-      gt(effectiveAt, cursor.effectiveAt),
-      and(eq(effectiveAt, cursor.effectiveAt), gt(security_audit_log.id, cursor.id))
-    );
-    if (cursorCondition) whereConditions.push(cursorCondition);
-  }
 
   return await runAuditReportQuery(tx, budget, 'scan', () =>
     tx
@@ -716,9 +671,9 @@ async function scanReportPage(
         effective_at: effectiveAt,
       })
       .from(security_audit_log)
-      .where(and(...whereConditions))
+      .where(and(...baseReportConditions(owner, period)))
       .orderBy(asc(effectiveAt), asc(security_audit_log.id))
-      .limit(SECURITY_AGENT_AUDIT_REPORT_PAGE_SIZE)
+      .limit(SECURITY_AGENT_AUDIT_REPORT_MAX_EVENTS + 1)
   );
 }
 

@@ -123,7 +123,8 @@ export type UtsTicketScopeMapping = {
  * `cloud-agent-next:stream` scope mints a `cloud-agent-stream` ticket. These scopes are not in
  * `UTS_SCOPE_REGISTRY`, so no bearer token ever carries them; a scope that is not listed here
  * mints no ticket. The mobile app's grant mints a stream ticket while it holds the session read
- * scope it reads that session with.
+ * scope it reads that session with, and a terminal ticket while it holds the session write scope
+ * it creates that terminal with.
  */
 export const UTS_TICKET_SCOPE_MAPPING: Readonly<Record<string, UtsTicketScopeMapping>> = {
   'cloud-agent-next:stream': {
@@ -136,6 +137,7 @@ export const UTS_TICKET_SCOPE_MAPPING: Readonly<Record<string, UtsTicketScopeMap
     purpose: 'terminal',
     audience: 'cloud-agent-terminal',
     service: 'cloud-agent-next',
+    grant: { clients: ['kilo-mobile'], scope: 'kilo-api:cloud-agent.sessions.write' },
   },
   [UTS_PREVIEW_TICKET_SCOPE]: {
     purpose: 'preview',

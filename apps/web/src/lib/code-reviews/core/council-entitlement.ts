@@ -8,19 +8,6 @@ import { isLocalCodeReviewDevelopmentEnabled } from '@kilocode/web-shared/lib/co
 import type { Owner } from './schemas';
 
 /**
- * Which plan tier grants council. Council is enterprise-only.
- *
- * NOTE: this is only the tier label. `organizations.plan` stays `'enterprise'` even
- * after an enterprise subscription ends (it is not downgraded on cancellation), so plan
- * alone is NOT proof of active entitlement. Active-subscription/trial status is layered
- * on separately in `isCouncilEntitledForOrganization`. Staged rollout (which entitled
- * users see council yet) is a separate client-side PostHog concern handled elsewhere.
- */
-export function isCouncilEntitledPlan(plan: string | null | undefined): boolean {
-  return plan === 'enterprise';
-}
-
-/**
  * Council reviews are an enterprise-only paid feature. An organization is entitled only
  * when it is on the enterprise tier AND currently has active entitlement (active paid
  * subscription or non-expired trial). This mirrors the canonical entitlement check used

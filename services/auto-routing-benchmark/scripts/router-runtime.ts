@@ -21,8 +21,11 @@ import {
   AUTO_ROUTERS,
   AutoRouterSchema,
   AutoRoutingDecisionResponseSchema,
+  CLASSIFIER_MODEL_CONFIG_KEY,
   CLASSIFIER_WINNER_KV_KEY,
   ClassifierWinnerSchema,
+  MODEL_CAPABILITIES_KV_KEY,
+  ModelCapabilitiesCacheRowSchema,
   RoutingTableSchema,
   detectRequiredInputModalities,
   estimateRoutingTokens,
@@ -30,6 +33,7 @@ import {
   routingTableKvKey,
   type AutoRouter,
   type MirrorPayload,
+  type ModelCapabilitiesCacheRow,
 } from '@kilocode/auto-routing-contracts';
 import { LOCAL_STS_ISSUER, STS_AUTO_ROUTING_DECIDE } from '@kilocode/sts-contracts';
 import { serviceClaims, signToken, testSigner } from '@kilocode/sts-contracts/testing';
@@ -85,18 +89,11 @@ const RouteRequestSchema = z.strictObject({
 });
 const CloseRequestSchema = z.strictObject({ runId: RunIdSchema });
 
-const CapabilityRowSchema = z.object({
-  inputModalities: z.array(z.string()),
-  contextLength: z.number().nullable(),
-  isActive: z.boolean().nullable().optional(),
-  absent: z.boolean().optional(),
-});
-
 const UsageRecordSchema = z.object({ core: z.object({ id: z.string(), cost: z.number() }) });
 
 type VersionSummary = {
   classifierModel: string;
-  classifierModelSource: 'classifier_model' | typeof CLASSIFIER_WINNER_KV_KEY;
+  classifierModelSource: typeof CLASSIFIER_MODEL_CONFIG_KEY | typeof CLASSIFIER_WINNER_KV_KEY;
   routers: Record<string, { tableVersion: string; models: number }>;
   tombstonedModels: string[];
 };
@@ -125,16 +122,16 @@ function parseJson(raw: string, label: string): unknown {
 // Every value the Worker could otherwise fetch from the benchmark origin or Postgres must be in
 // the snapshot, so a decision can never degrade into an origin read.
 function validateVersion(version: Version, kv: Record<string, string>): VersionSummary {
-  const capabilitiesRaw = kv['model_capabilities_v2'];
-  if (capabilitiesRaw === undefined) fail(`${version}: model_capabilities_v2 missing`);
-  const capabilities = parseJson(capabilitiesRaw, `${version}: model_capabilities_v2`);
+  const capabilitiesRaw = kv[MODEL_CAPABILITIES_KV_KEY];
+  if (capabilitiesRaw === undefined) fail(`${version}: ${MODEL_CAPABILITIES_KV_KEY} missing`);
+  const capabilities = parseJson(capabilitiesRaw, `${version}: ${MODEL_CAPABILITIES_KV_KEY}`);
   if (typeof capabilities !== 'object' || capabilities === null || Array.isArray(capabilities)) {
-    fail(`${version}: model_capabilities_v2 must be an object`);
+    fail(`${version}: ${MODEL_CAPABILITIES_KV_KEY} must be an object`);
   }
-  const capabilityRows = new Map<string, z.infer<typeof CapabilityRowSchema>>();
+  const capabilityRows = new Map<string, ModelCapabilitiesCacheRow>();
   for (const [id, row] of Object.entries(capabilities)) {
-    const parsed = CapabilityRowSchema.safeParse(row);
-    if (!parsed.success) fail(`${version}: model_capabilities_v2 row ${id} is invalid`);
+    const parsed = ModelCapabilitiesCacheRowSchema.safeParse(row);
+    if (!parsed.success) fail(`${version}: ${MODEL_CAPABILITIES_KV_KEY} row ${id} is invalid`);
     capabilityRows.set(id, parsed.data);
   }
 
@@ -167,10 +164,11 @@ function validateVersion(version: Version, kv: Record<string, string>): VersionS
   );
   if (!winner.success) fail(`${version}: ${CLASSIFIER_WINNER_KV_KEY} fails ClassifierWinnerSchema`);
 
-  const override = kv['classifier_model']?.trim() || null;
+  const override = kv[CLASSIFIER_MODEL_CONFIG_KEY]?.trim() || null;
   return {
     classifierModel: override ?? winner.data.model,
-    classifierModelSource: override === null ? CLASSIFIER_WINNER_KV_KEY : 'classifier_model',
+    classifierModelSource:
+      override === null ? CLASSIFIER_WINNER_KV_KEY : CLASSIFIER_MODEL_CONFIG_KEY,
     routers,
     tombstonedModels: [...tombstoned].sort(),
   };

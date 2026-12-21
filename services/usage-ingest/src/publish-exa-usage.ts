@@ -1,6 +1,8 @@
 import {
+  EXA_USAGE_QUEUE_KIND,
   ExaUsageRecordSchema,
   USAGE_INGEST_EXA_USAGE_PATH,
+  createExaUsageQueueMessage,
   type ExaUsageQueueMessage,
 } from '@kilocode/usage-contracts';
 import type { Env } from './publish-usage';
@@ -13,13 +15,13 @@ export const MAX_EXA_USAGE_BYTES = 8_192;
 const exaFields: readonly string[] = Object.keys(ExaUsageRecordSchema.shape);
 
 const exaIngress: TaggedUsageIngress<ExaUsageQueueMessage> = {
-  kind: 'exa_usage',
+  kind: EXA_USAGE_QUEUE_KIND,
   path: USAGE_INGEST_EXA_USAGE_PATH,
   maxBytes: MAX_EXA_USAGE_BYTES,
   toMessage(value) {
     const result = ExaUsageRecordSchema.safeParse(value);
     return result.success
-      ? { message: { kind: 'exa_usage', v: 1, record: result.data } }
+      ? { message: createExaUsageQueueMessage(result.data) }
       : { rejection: flatRecordRejectionDetails(result.error, exaFields) };
   },
 };

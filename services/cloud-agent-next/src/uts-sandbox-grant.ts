@@ -1,5 +1,6 @@
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
+  formatSandboxSessionKey,
   SANDBOX_GRANT_DENIALS,
   type SandboxGrantEndRequest,
   SandboxGrantResponseSchema,
@@ -194,7 +195,7 @@ export async function admitSandboxGrant(input: {
     // Reserve a fresh key, and keep any earlier grant for its end, before UTS is asked.
     const retiring = state.current === null ? state.retiring : [...state.retiring, state.current];
     binding = {
-      sessionKey: `${input.sessionId}:${state.generation}`,
+      sessionKey: formatSandboxSessionKey(input.sessionId, state.generation),
       sub: authorization.userId,
       org: authorization.organizationId ?? null,
       authorizationId: authorization.id,

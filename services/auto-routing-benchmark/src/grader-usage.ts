@@ -1,4 +1,7 @@
-import type { ClientEvalBilling } from '@kilocode/auto-routing-contracts';
+import {
+  AUTO_ROUTING_GRADER_MODEL,
+  type ClientEvalBilling,
+} from '@kilocode/auto-routing-contracts';
 import type { UsageRecordRequest } from '@kilocode/usage-contracts';
 import { buildDefaultedLlmUsageRecord } from '@kilocode/worker-utils/llm-usage-record';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
@@ -11,7 +14,7 @@ import {
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { stsBrokerProof, readAutoRoutingBenchmarkSecret, type StsBrokerEnv } from './secrets';
 
-export const GRADER_USAGE_MODEL = 'auto-routing/grader';
+export const GRADER_USAGE_MODEL = AUTO_ROUTING_GRADER_MODEL;
 /** Bills judged grading to the paying owner (ADR 0005 invariant 6), keyed by graded case. */
 export async function buildGraderUsage(
   billing: ClientEvalBilling,

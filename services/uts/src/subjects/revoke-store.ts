@@ -1,4 +1,9 @@
-import { reasonAllowed, UTS_BOT_KEY_FLAGGED_GRACE_HOURS } from '@kilocode/uts-contracts';
+import {
+  reasonAllowed,
+  UTS_BOT_KEY_FLAGGED_GRACE_HOURS,
+  UTS_REFUSAL_ACCOUNT_DELETED,
+  UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED,
+} from '@kilocode/uts-contracts';
 import { and, eq, gt, inArray, isNull, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { writeAuditEvent, writeAuditEvents } from '../audit/write';
 import {
@@ -569,7 +574,8 @@ async function applyUnheld(
       .select({ recovery: a.credentialRecoveryRequired })
       .from(a)
       .where(target);
-    if (account?.recovery) return { outcome: 'refused', error: 'credential_recovery_required' };
+    if (account?.recovery)
+      return { outcome: 'refused', error: UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED };
   }
   const repeated = await repeatedOperation(tx, operationId, dbOperation, subject, sourceVersion);
   if (repeated !== null) {
@@ -604,7 +610,8 @@ async function applyUnheld(
       .from(tombstones)
       .where(and(eq(tombstones.subject, subject), eq(tombstones.reason, 'account_deleted')))
       .limit(1);
-    if (deleted && operation === 'unblock') return { outcome: 'refused', error: 'account_deleted' };
+    if (deleted && operation === 'unblock')
+      return { outcome: 'refused', error: UTS_REFUSAL_ACCOUNT_DELETED };
     if (!deleted) {
       await tx.execute(tombstone);
       await audit(tx, input, 'subject.tombstoned', 3001, 99, { operation: dbOperation });
@@ -784,7 +791,9 @@ export async function applySubjectOperation(
       ? {
           outcome: 'refused',
           error:
-            effect.error === 'account_deleted' ? 'account_deleted' : 'credential_recovery_required',
+            effect.error === UTS_REFUSAL_ACCOUNT_DELETED
+              ? UTS_REFUSAL_ACCOUNT_DELETED
+              : UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED,
         }
       : { outcome: effect.outcome, feedEntries: effect.feedEntries };
   if (effect.kind === 'held') await restoreHeldAccount(tx, subject, effect.intentId);

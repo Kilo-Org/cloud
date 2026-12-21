@@ -7,13 +7,14 @@ import {
 } from './user-authorization-state';
 
 jest.mock('@kilocode/web-shared/lib/redis', () => {
-  const redisClient = { set: jest.fn(), getdel: jest.fn() };
+  const redisClient = { set: jest.fn(), get: jest.fn(), getdel: jest.fn() };
   return { redisClient, getRedisClient: async () => redisClient };
 });
 const { redisClient } = jest.requireMock<{ redisClient: RedisClient }>(
   '@kilocode/web-shared/lib/redis'
 );
 
+const mockedRedisGet = jest.mocked(redisClient.get);
 const mockedRedisGetDel = jest.mocked(redisClient.getdel);
 const mockedRedisSet = jest.mocked(redisClient.set);
 const userId = 'oauth/synthetic-user';
@@ -40,6 +41,7 @@ describe('GitHub user authorization state', () => {
       verifiers.set(key, value);
       return 'OK';
     });
+    mockedRedisGet.mockImplementation(async key => verifiers.get(key) ?? null);
     mockedRedisGetDel.mockImplementation(async key => {
       const value = verifiers.get(key) ?? null;
       verifiers.delete(key);

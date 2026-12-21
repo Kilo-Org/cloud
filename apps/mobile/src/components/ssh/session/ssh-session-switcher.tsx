@@ -43,7 +43,9 @@ export function SshSessionSwitcher({
         title={t('ssh.session.switcherTitle')}
         variant="close"
         onDone={onClose}
+        topInset="never"
         underHandle
+        surfaceClassName="bg-card"
       />
       <View className="gap-1 px-3 pb-4">
         {sessions.map(session => {

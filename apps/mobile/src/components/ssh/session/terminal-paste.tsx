@@ -51,7 +51,9 @@ export function useTerminalPaste(terminalRef: RefObject<TerminalViewHandle | nul
         onDone={() => {
           setPending(null);
         }}
+        topInset="never"
         underHandle
+        surfaceClassName="bg-card"
       />
       <View className="gap-4 px-4 pb-4">
         <Text className="text-sm text-muted-foreground">{t('ssh.session.pasteMultiLine')}</Text>

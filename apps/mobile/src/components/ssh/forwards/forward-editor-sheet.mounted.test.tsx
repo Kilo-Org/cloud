@@ -14,11 +14,21 @@ import { ForwardEditorSheet } from './forward-editor-sheet';
 vi.mock('react-native', () => ({ ScrollView: 'ScrollView', View: 'View' }));
 vi.mock('@/components/sheet-header', () => ({ SheetHeader: 'SheetHeader' }));
 vi.mock('@/components/ui/sheet', () => ({
-  Sheet: ({ visible, children }: { visible: boolean; children?: React.ReactNode }) =>
-    visible ? createElement('Sheet', null, children) : null,
+  Sheet: ({
+    visible,
+    onRequestDismiss,
+    children,
+  }: {
+    visible: boolean;
+    onRequestDismiss?: () => boolean;
+    children?: React.ReactNode;
+  }) => (visible ? createElement('Sheet', { onRequestDismiss }, children) : null),
+}));
+const dialog = vi.hoisted(() => ({
+  confirm: vi.fn<(options: { title: string; onConfirm: () => void }) => void>(),
 }));
 vi.mock('@/components/ui/dialog', () => ({
-  useConfirmDialog: () => ({ confirm: vi.fn(), dialog: null }),
+  useConfirmDialog: () => ({ confirm: dialog.confirm, dialog: null }),
 }));
 vi.mock('@/components/ssh/switch-field', () => ({ SwitchField: 'SwitchField' }));
 vi.mock('@/components/ui/segmented-control', () => ({ SegmentedControl: 'SegmentedControl' }));
@@ -40,6 +50,7 @@ vi.mock('@/lib/ssh/use-forwards', () => ({
   }),
 }));
 
+const closed = vi.hoisted(() => vi.fn<() => void>());
 const queryClient = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
 const mounted: { current?: ReactTestRenderer } = {};
 
@@ -56,7 +67,7 @@ function tree(visible: boolean): ReactElement {
       visible,
       hostId: 'host-1',
       forward: null,
-      onClose: () => undefined,
+      onClose: closed,
     })
   );
 }
@@ -120,6 +131,8 @@ function pressSave(renderer: ReactTestRenderer): void {
 
 beforeEach(() => {
   save.mutate = vi.fn();
+  dialog.confirm.mockReset();
+  closed.mockReset();
 });
 
 afterEach(() => {
@@ -128,6 +141,33 @@ afterEach(() => {
 });
 
 describe('ForwardEditorSheet', () => {
+  it('asks before the header close drops the draft, as the system back does', async () => {
+    const renderer = await show(undefined, true);
+    typePorts(renderer);
+
+    const header = renderer.root.findByType('SheetHeader');
+    act(() => {
+      (header.props.onDone as () => void)();
+    });
+    const sheet = renderer.root.findByType('Sheet');
+    let dismissed: boolean | undefined = undefined;
+    act(() => {
+      dismissed = (sheet.props.onRequestDismiss as () => boolean)();
+    });
+
+    expect(closed).not.toHaveBeenCalled();
+    expect(dismissed).toBe(false);
+    expect(dialog.confirm).toHaveBeenCalledTimes(2);
+    const [fromHeader, fromBack] = dialog.confirm.mock.calls.map(call => call[0]);
+    expect(fromHeader).toStrictEqual(fromBack);
+    expect(fromHeader).toMatchObject({ onConfirm: closed });
+
+    act(() => {
+      fromHeader?.onConfirm();
+    });
+    expect(closed).toHaveBeenCalledTimes(1);
+  });
+
   it('starts a reopened draft empty instead of keeping the last one', async () => {
     let renderer = await show(undefined, true);
     typePorts(renderer);

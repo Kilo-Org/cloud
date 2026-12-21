@@ -107,7 +107,14 @@ export function SnippetsSheet({
 
   return (
     <Sheet visible={visible} onClose={onClose}>
-      <SheetHeader title={t('ssh.snippets.title')} variant="close" onDone={onClose} underHandle />
+      <SheetHeader
+        title={t('ssh.snippets.title')}
+        variant="close"
+        onDone={onClose}
+        topInset="never"
+        underHandle
+        surfaceClassName="bg-card"
+      />
       <View className="gap-3 px-3 pb-4">
         {renderBody()}
         <Pressable

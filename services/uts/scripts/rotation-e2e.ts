@@ -30,11 +30,17 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { MANAGER_LOGIN_PATH } from '@kilocode/sts-contracts';
 import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import pg from 'pg';
 import { z } from 'zod';
-import { MANAGER_IDENTITIES, MANAGER_JWKS_PATH } from '../src/manager/config';
+import {
+  IDENTITY_STORE_FOLDER,
+  MANAGER_IDENTITIES,
+  MANAGER_JWKS_PATH,
+  managerLoginClaims,
+} from '../src/manager/config';
 import {
   CLOUDFLARE_ACCOUNT_ID,
   HYPERDRIVE_CONFIG_IDS,
@@ -58,7 +64,12 @@ const CLOUDFLARE_PORT = PORT + 3;
 const DATABASE = 'uts_rotation_e2e';
 const PERIOD_SECONDS = 3;
 const DEADLINE_MS = 240_000;
-const { identityId: IDENTITY_ID } = MANAGER_IDENTITIES.development;
+const { identityId: IDENTITY_ID, environmentSlug: ENVIRONMENT_SLUG } =
+  MANAGER_IDENTITIES.development;
+const MANAGER_LOGIN = managerLoginClaims({
+  environment: 'development',
+  endpoints: UTS_ENDPOINTS.development,
+});
 const SWITCH_TOKEN = randomBytes(24).toString('base64url');
 
 const UTS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -103,8 +114,8 @@ const ACCESS_TOKEN = randomBytes(24).toString('base64url');
 const jwks = createRemoteJWKSet(new URL(`${MINT}${MANAGER_JWKS_PATH}`), { cacheMaxAge: 0 });
 const CreateSchema = z.strictObject({
   projectId: z.string(),
-  environment: z.literal('development'),
-  secretPath: z.literal('/admin/identity-store'),
+  environment: z.literal(ENVIRONMENT_SLUG),
+  secretPath: z.literal(IDENTITY_STORE_FOLDER),
   secretValue: z.string().min(1),
   type: z.literal('shared'),
 });
@@ -115,7 +126,7 @@ let changeRequestCount = 0;
 
 async function manager(request: IncomingMessage, response: ServerResponse): Promise<void> {
   const url = new URL(request.url ?? '/', `http://127.0.0.1:${MANAGER_PORT}`);
-  if (request.method === 'POST' && url.pathname === '/api/v1/auth/jwt-auth/login') {
+  if (request.method === 'POST' && url.pathname === MANAGER_LOGIN_PATH) {
     const login = z
       .object({ identityId: z.literal(IDENTITY_ID), jwt: z.string() })
       .safeParse(await body(request));
@@ -123,9 +134,9 @@ async function manager(request: IncomingMessage, response: ServerResponse): Prom
     try {
       await jwtVerify(login.data.jwt, jwks, {
         algorithms: ['ES256'],
-        issuer: `${UTS_ENDPOINTS.development.issuer}/manager-auth`,
-        subject: 'uts:development:rotation',
-        audience: `https://eu.infisical.com/identities/${IDENTITY_ID}`,
+        issuer: MANAGER_LOGIN.issuer,
+        subject: MANAGER_LOGIN.subject,
+        audience: MANAGER_LOGIN.audience,
       });
     } catch {
       return send(response, 401, { message: 'invalid jwt' });
@@ -139,7 +150,9 @@ async function manager(request: IncomingMessage, response: ServerResponse): Prom
   if (name === undefined) return send(response, 404, { message: 'no route' });
   if (request.method === 'POST') {
     const create = CreateSchema.safeParse(await body(request));
-    if (!create.success) return send(response, 403, { message: 'outside /admin/identity-store' });
+    if (!create.success) {
+      return send(response, 403, { message: `outside ${IDENTITY_STORE_FOLDER}` });
+    }
     if (managerSecrets.has(name) || changeRequests.has(name)) {
       return send(response, 400, { message: 'exists' });
     }
@@ -150,7 +163,7 @@ async function manager(request: IncomingMessage, response: ServerResponse): Prom
     });
   }
   if (
-    url.searchParams.get('secretPath') !== '/admin/identity-store' ||
+    url.searchParams.get('secretPath') !== IDENTITY_STORE_FOLDER ||
     url.searchParams.get('viewSecretValue') !== 'false'
   ) {
     return send(response, 403, { message: 'describe only' });

@@ -192,7 +192,6 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'cloudAgentNext.initiateFromPreparedSession': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'cloudAgentNext.interruptSession': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'cloudAgentNext.prepareSession': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
-  'cloudAgentNext.refreshTerminalTicket': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'cloudAgentNext.refreshWorktreeChanges': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'cloudAgentNext.rejectQuestion': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'cloudAgentNext.releasePendingUploads': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
@@ -213,7 +212,6 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
     KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'organizations.cloudAgentNext.interruptSession': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'organizations.cloudAgentNext.prepareSession': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
-  'organizations.cloudAgentNext.refreshTerminalTicket': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'organizations.cloudAgentNext.refreshWorktreeChanges':
     KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'organizations.cloudAgentNext.rejectQuestion': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,

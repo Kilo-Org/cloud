@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import {
   type AccountImportRequest,
   type ImportContinuityAttestation,
@@ -6,7 +8,10 @@ import {
 } from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
 import type { UtsConfig } from '../../src/env';
-import { importContinuityFor } from '../../src/subjects/import-continuity';
+import {
+  continuitySettingsFromEvidence,
+  importContinuityFor,
+} from '../../src/subjects/import-continuity';
 
 const config: UtsConfig = {
   environment: 'production',
@@ -18,6 +23,41 @@ const config: UtsConfig = {
 };
 
 const VERSION = `sha256:${'a'.repeat(64)}`;
+
+describe('bundled production continuity selector', () => {
+  it('derives attestations and versions from the canonical evidence file', () => {
+    const evidence = JSON.parse(
+      readFileSync(
+        new URL('../../import-continuity-evidence.json', import.meta.url).pathname,
+        'utf8'
+      )
+    ) as Record<string, Record<string, unknown>>;
+    const expectedAttestations: Record<string, ImportContinuityAttestation> = {};
+    const expectedVersions: Record<string, string> = {};
+    for (const [provider, entry] of Object.entries(evidence)) {
+      const version = `sha256:${createHash('sha256').update(JSON.stringify(entry)).digest('hex')}`;
+      const shared = entry.registration as ImportContinuityAttestation['legacy'] | undefined;
+      expectedAttestations[provider] = {
+        sourceEnvironment: 'production',
+        basis: entry.basis as ImportContinuityAttestation['basis'],
+        legacy: shared ?? (entry.legacy as ImportContinuityAttestation['legacy']),
+        uts: shared ?? (entry.uts as ImportContinuityAttestation['uts']),
+        utsRegistrationVersion: version,
+        evidence: entry.evidence as string,
+      };
+      expectedVersions[provider] = version;
+    }
+    expect(continuitySettingsFromEvidence(evidence)).toEqual({
+      attestations: expectedAttestations,
+      versions: expectedVersions,
+    });
+  });
+
+  it('rejects malformed evidence without throwing', () => {
+    expect(continuitySettingsFromEvidence(null)).toBeNull();
+    expect(continuitySettingsFromEvidence({ apple: { basis: 'same_registration' } })).toBeNull();
+  });
+});
 
 const PROVIDERS = {
   openai: { issuer: 'https://auth.openai.com', client: 'openai-uts' },

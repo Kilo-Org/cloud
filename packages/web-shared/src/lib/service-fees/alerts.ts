@@ -45,13 +45,6 @@ function attemptedAtIso(value: Date | string): string {
   return date.toISOString();
 }
 
-export async function shouldSendMissedServiceFeeAlert(
-  input: Pick<MissedServiceFeeAlertInput, 'livemode'>
-): Promise<boolean> {
-  void input;
-  return true;
-}
-
 export function buildMissedServiceFeeAlertText(input: MissedServiceFeeAlertInput): string {
   const lines = [
     'Missed service fee',
@@ -79,8 +72,6 @@ export async function sendMissedServiceFeeAlert(
   input: MissedServiceFeeAlertInput,
   deps: MissedServiceFeeAlertDependencies = {}
 ): Promise<void> {
-  if (!(await shouldSendMissedServiceFeeAlert(input))) return;
-
   const sendNotification = deps.sendNotification ?? sendAdminSlackNotification;
   const capture = deps.captureException ?? captureException;
 

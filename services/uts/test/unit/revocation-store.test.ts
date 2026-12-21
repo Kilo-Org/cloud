@@ -79,6 +79,13 @@ describe('readFeedEntries', () => {
     expect(sql).toMatch(/LEFT JOIN LATERAL/i);
     expect(sql).toMatch(/feed_seq\s*>\s*\$\d+/);
     expect(sql).toMatch(/meta\.rev\s*>\s*\$\d+/);
+    expect(sql).toMatch(
+      /floor\(extract\(epoch FROM entry\.revoked_before\) \* 1000\)::float8 AS revoked_before/i
+    );
+    expect(sql).toMatch(
+      /floor\(extract\(epoch FROM entry\.feed_expires_at\) \* 1000\)::float8 AS expires_at/i
+    );
+    expect(sql).toMatch(/feed_expires_at > now\(\)/i);
     expect(params).toContain(5);
     expect(params).toContain(FEED_MAX_ENTRIES + 1);
   });
@@ -107,6 +114,10 @@ describe('readFeedEntries', () => {
     expect(result.status).toBe('read');
     expect(queries).toHaveLength(1);
     expect(queries[0].sql).not.toMatch(/feed_seq\s*>/);
+    expect(queries[0].sql).toMatch(
+      /floor\(extract\(epoch FROM entry\.feed_expires_at\) \* 1000\)::float8 AS expires_at/i
+    );
+    expect(queries[0].sql).toMatch(/feed_expires_at > now\(\)/i);
   });
 
   it('returns an empty delta and the meta rev when the lateral join is null-padded', async () => {

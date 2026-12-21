@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { MobileUtsError } from '@/lib/auth/uts-error';
+
 import {
   classifyTerminalClose,
   classifyTerminalFailure,
@@ -131,6 +133,33 @@ describe('classifyTerminalFailure', () => {
       reason: 'unavailable',
     });
   });
+
+  it.each(['access_denied', 'invalid_target', 'invalid_grant', 'resource_not_available'])(
+    'stops on a UTS ticket refusal (%s) a retry cannot change',
+    code => {
+      expect(classifyTerminalFailure(new MobileUtsError(code))).toEqual({
+        kind: 'final',
+        reason: 'forbidden',
+      });
+    }
+  );
+
+  it('stops when this build has no signer for the ticket proof', () => {
+    expect(classifyTerminalFailure(new MobileUtsError('widget_signer_unavailable'))).toEqual({
+      kind: 'final',
+      reason: 'unavailable',
+    });
+  });
+
+  it.each(['temporarily_unavailable', 'server_error', 'use_dpop_nonce', 'invalid_response'])(
+    'retries a transient UTS ticket refusal (%s)',
+    code => {
+      expect(classifyTerminalFailure(new MobileUtsError(code))).toEqual({
+        kind: 'retry',
+        waitingForWorkspace: false,
+      });
+    }
+  );
 });
 
 describe('classifyTerminalClose', () => {

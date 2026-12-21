@@ -734,6 +734,9 @@ export const DB_MIGRATION_LEASE_DROP_CLEANUP_MS = 24 * 60 * 60 * 1000;
 /** Maximum owed drops attempted per alarm invocation. */
 export const DB_MIGRATION_LEASE_DROPS_PER_ALARM = 5;
 
+/** How often the DB migration lease object rechecks active leases against the compiled policy. */
+export const DB_MIGRATION_LEASE_REVOKE_CHECK_MS = 60_000;
+
 /** How long ended DB migration lease rows stay in DO SQLite for revoke idempotency and limits. */
 export const DB_MIGRATION_LEASE_ROW_RETENTION_MS = 24 * 60 * 60 * 1000;
 

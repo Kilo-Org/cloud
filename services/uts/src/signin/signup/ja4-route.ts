@@ -7,12 +7,7 @@ import type { UtsConfig } from '../../env';
 import { failureResponse, temporarilyUnavailable } from '../../oauth/errors';
 import { readBoundedJsonResult } from '../../request-body';
 import { jsonResponse } from '../../responses';
-import {
-  BEARER_CHALLENGE,
-  INVALID_TOKEN_CHALLENGE,
-  REFUSED_CHALLENGE,
-  type ServiceTokenVerifier,
-} from '../../subjects/service-tokens';
+import { admitServiceCaller, type ServiceTokenVerifier } from '../../subjects/service-tokens';
 import { SignupJa4SaturatedError, signupJa4Hash } from './ja4';
 
 export async function handleSignupJa4Registration(
@@ -24,17 +19,13 @@ export async function handleSignupJa4Registration(
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
-  const check = await verify(request.headers.get('Authorization'), UTS_SIGNUP_JA4_SCOPE);
-  if (check.status === 'unavailable') return temporarilyUnavailable(check.retryAfterSeconds);
-  if (check.status === 'missing') {
-    return jsonResponse({ error: 'invalid_token' }, 401, BEARER_CHALLENGE);
-  }
-  if (check.status === 'invalid') {
-    return jsonResponse({ error: 'invalid_token' }, 401, INVALID_TOKEN_CHALLENGE);
-  }
-  if (check.status !== 'verified' || check.workload !== 'web') {
-    return jsonResponse({ error: 'access_denied' }, 403, REFUSED_CHALLENGE);
-  }
+  const admission = await admitServiceCaller(
+    request,
+    verify,
+    UTS_SIGNUP_JA4_SCOPE,
+    workload => workload === 'web'
+  );
+  if (admission instanceof Response) return admission;
   if (register === null) return temporarilyUnavailable();
 
   const body = await readBoundedJsonResult(request, UTS_SIGNUP_JA4_MAX_BODY_BYTES);

@@ -27,6 +27,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { MANAGER_LOGIN_PATH } from '@kilocode/sts-contracts';
 import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
 import {
   createLocalJWKSet,
@@ -37,7 +38,12 @@ import {
   SignJWT,
 } from 'jose';
 import { z } from 'zod';
-import { MANAGER_IDENTITIES, MANAGER_JWKS_PATH } from '../src/manager/config';
+import {
+  IDENTITY_STORE_FOLDER,
+  MANAGER_IDENTITIES,
+  MANAGER_JWKS_PATH,
+  managerLoginClaims,
+} from '../src/manager/config';
 
 const PORT = z.coerce
   .number()
@@ -46,10 +52,11 @@ const PORT = z.coerce
   .parse(process.env.UTS_E2E_PORT ?? '9470');
 const MINT = `http://127.0.0.1:${PORT}`;
 const MANAGER_PORT = PORT + 2;
-const ISSUER = `${UTS_ENDPOINTS.development.issuer}/manager-auth`;
-const SUBJECT = 'uts:development:rotation';
 const { identityId: IDENTITY_ID } = MANAGER_IDENTITIES.development;
-const AUDIENCE = `https://eu.infisical.com/identities/${IDENTITY_ID}`;
+const MANAGER_LOGIN = managerLoginClaims({
+  environment: 'development',
+  endpoints: UTS_ENDPOINTS.development,
+});
 
 const UTS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const WORK = mkdtempSync(join(tmpdir(), 'uts-manager-auth-e2e-'));
@@ -95,7 +102,7 @@ function send(response: ServerResponse, status: number, payload: unknown): void 
 /** The stand-in manager: JWT Auth login, then create and describe in `/admin/identity-store`. */
 async function manager(request: IncomingMessage, response: ServerResponse): Promise<void> {
   const url = new URL(request.url ?? '/', `http://127.0.0.1:${MANAGER_PORT}`);
-  if (request.method === 'POST' && url.pathname === '/api/v1/auth/jwt-auth/login') {
+  if (request.method === 'POST' && url.pathname === MANAGER_LOGIN_PATH) {
     const login = LoginSchema.safeParse(await body(request));
     if (!login.success || login.data.identityId !== IDENTITY_ID) {
       return send(response, 400, { message: 'bad login' });
@@ -103,9 +110,9 @@ async function manager(request: IncomingMessage, response: ServerResponse): Prom
     try {
       const { payload } = await jwtVerify(login.data.jwt, remoteJwks, {
         algorithms: ['ES256'],
-        issuer: ISSUER,
-        subject: SUBJECT,
-        audience: AUDIENCE,
+        issuer: MANAGER_LOGIN.issuer,
+        subject: MANAGER_LOGIN.subject,
+        audience: MANAGER_LOGIN.audience,
       });
       seen.logins.push({
         kid: decodeProtectedHeader(login.data.jwt).kid,
@@ -130,14 +137,14 @@ async function manager(request: IncomingMessage, response: ServerResponse): Prom
   if (name === undefined) return send(response, 404, { message: 'no route' });
   if (request.method === 'POST') {
     const create = CreateSchema.safeParse(await body(request));
-    if (!create.success || create.data.secretPath !== '/admin/identity-store') {
-      return send(response, 403, { message: 'outside /admin/identity-store' });
+    if (!create.success || create.data.secretPath !== IDENTITY_STORE_FOLDER) {
+      return send(response, 403, { message: `outside ${IDENTITY_STORE_FOLDER}` });
     }
     seen.created.push(name);
     return send(response, 200, { approval: { id: 'approval-1', status: 'open' } });
   }
-  if (url.searchParams.get('secretPath') !== '/admin/identity-store') {
-    return send(response, 403, { message: 'outside /admin/identity-store' });
+  if (url.searchParams.get('secretPath') !== IDENTITY_STORE_FOLDER) {
+    return send(response, 403, { message: `outside ${IDENTITY_STORE_FOLDER}` });
   }
   return seen.created.includes(name)
     ? send(response, 200, { secret: { id: 'secret-1', secretKey: name } })
@@ -235,7 +242,9 @@ async function main(): Promise<void> {
       `2. one login; stand-in verified iss=${login?.iss} sub=${login?.sub} aud=${login?.aud}`
     );
     check(
-      login?.iss === ISSUER && login.sub === SUBJECT && login.aud === AUDIENCE,
+      login?.iss === MANAGER_LOGIN.issuer &&
+        login.sub === MANAGER_LOGIN.subject &&
+        login.aud === MANAGER_LOGIN.audience,
       '2. claims are exact'
     );
 
@@ -253,9 +262,9 @@ async function main(): Promise<void> {
     const other = await generateKeyPair('ES256');
     const forged = await new SignJWT({})
       .setProtectedHeader({ alg: 'ES256', kid: login?.kid })
-      .setIssuer(ISSUER)
-      .setSubject(SUBJECT)
-      .setAudience(AUDIENCE)
+      .setIssuer(MANAGER_LOGIN.issuer)
+      .setSubject(MANAGER_LOGIN.subject)
+      .setAudience(MANAGER_LOGIN.audience)
       .setIssuedAt()
       .setExpirationTime('2m')
       .sign(other.privateKey);

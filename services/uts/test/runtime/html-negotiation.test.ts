@@ -14,7 +14,13 @@ import { consentStep, handleAppsPage } from '../../src/third-party/consent';
 import { handleSsoRequest } from '../../src/signin/sso/routes';
 import { SIGNIN_STYLE_PATH } from '../../src/signin/style';
 import type { PendingAuthorization } from '../../src/oauth/authorize';
-import { approvalSession } from '../../src/signin/device/continuation';
+import {
+  approvalSession,
+  DEVICE_CONTINUATION_PARAM,
+  DEVICE_FLOW_FORMAT,
+  DEVICE_FLOW_PARAM,
+  isDeviceFlow,
+} from '../../src/signin/device/continuation';
 import { handleDeviceSignOut } from '../../src/signin/device/verification';
 import { handleProviderRequest } from '../../src/signin/providers/routes';
 import { fakeSignIn } from './signin-support';
@@ -309,6 +315,16 @@ describe('unprovisioned worker', () => {
 describe('device routes while the device secret is unavailable', () => {
   const deps = () => oauthDeps(fakeGrants().access, { device: { status: 'unavailable' } });
 
+  it('pins the continuation URL contract that the server and browser script share', () => {
+    expect(DEVICE_FLOW_PARAM).toBe('flow');
+    expect(DEVICE_CONTINUATION_PARAM).toBe('continuation');
+    expect(DEVICE_FLOW_FORMAT.source).toBe('^[0-9a-f]{32}$');
+    expect(isDeviceFlow('a'.repeat(32))).toBe(true);
+    expect(isDeviceFlow('a'.repeat(31))).toBe(false);
+    expect(isDeviceFlow('a'.repeat(33))).toBe(false);
+    expect(isDeviceFlow('A'.repeat(32))).toBe(false);
+  });
+
   it('answers /device/decision as JSON 503 for the page script', async () => {
     const response = await handleOAuthRequest(
       new Request(`${ISSUER}/device/decision`, { method: 'POST' }),
@@ -331,14 +347,16 @@ describe('device routes while the device secret is unavailable', () => {
     expect(response?.status).toBe(503);
     expect(await response?.text()).toContain(`href="/device?flow=${flow}"`);
 
-    const invalid = await handleOAuthRequest(
-      new Request(`${ISSUER}/device?flow=not-a-flow`),
-      '/device',
-      deps()
-    );
-    const invalidHtml = await invalid?.text();
-    expect(invalidHtml).toContain('href="/device" class="back-link"');
-    expect(invalidHtml).not.toContain('flow=not-a-flow');
+    for (const invalidFlow of ['not-a-flow', flow.slice(1), `${flow}f`]) {
+      const invalid = await handleOAuthRequest(
+        new Request(`${ISSUER}/device?flow=${invalidFlow}`),
+        '/device',
+        deps()
+      );
+      const invalidHtml = await invalid?.text();
+      expect(invalidHtml).toContain('href="/device" class="back-link"');
+      expect(invalidHtml).not.toContain(`flow=${invalidFlow}`);
+    }
   });
 });
 

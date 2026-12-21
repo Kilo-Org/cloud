@@ -1,4 +1,8 @@
-import type { UtsOrgsListResponse } from '@kilocode/uts-contracts';
+import {
+  SESSION_INGEST_RUNTIME_ACTOR,
+  SESSION_INGEST_RUNTIME_TOKEN_MAX_LIFETIME_SECONDS,
+  type UtsOrgsListResponse,
+} from '@kilocode/uts-contracts';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it, vi } from 'vitest';
 import type { IdentityStore } from '../../src/db/client';
@@ -8,6 +12,17 @@ import {
 } from '../../src/session-ingest-runtime/store';
 import type { AuthorityPorts } from '../../src/sso-authority/ports';
 
+// Distinct values from the contract's current literals prove the store reads the shared
+// contract constants instead of keeping its own copies of the workload and lifetime cap.
+vi.mock('@kilocode/uts-contracts', async importOriginal => {
+  const actual = await importOriginal<typeof import('@kilocode/uts-contracts')>();
+  return {
+    ...actual,
+    SESSION_INGEST_RUNTIME_ACTOR: 'shared-contract-actor',
+    SESSION_INGEST_RUNTIME_TOKEN_MAX_LIFETIME_SECONDS: 42,
+  };
+});
+
 const ORG = '11111111-1111-4111-8111-111111111111';
 const ACCOUNT = 'runtime-owner-1';
 const PARENT = '0f1e2d3c-4b5a-4968-8776-655443322110';
@@ -15,11 +30,11 @@ const ROOT = 'ses_0123456789abcdefghijklmnop';
 
 const baseInput: RuntimeTokenInput = {
   environment: 'development',
-  workload: 'cloud-agent-next',
+  workload: SESSION_INGEST_RUNTIME_ACTOR,
   parentId: PARENT,
   rootSessionId: ROOT,
   orgId: null,
-  maxLifetimeSeconds: 300,
+  maxLifetimeSeconds: SESSION_INGEST_RUNTIME_TOKEN_MAX_LIFETIME_SECONDS,
 };
 
 const dialect = new PgDialect();
@@ -141,7 +156,12 @@ const irrelevantPorts = makePorts(orgResponse([]));
 
 describe('identityStoreRuntimeTokens', () => {
   it('validates the lifetime before any database or network call', async () => {
-    for (const maxLifetimeSeconds of [0, 301, 1.5, Number.NaN]) {
+    for (const maxLifetimeSeconds of [
+      0,
+      SESSION_INGEST_RUNTIME_TOKEN_MAX_LIFETIME_SECONDS + 1,
+      1.5,
+      Number.NaN,
+    ]) {
       const h = harness({ locatedAccountId: ACCOUNT, row: row() });
       const mint = identityStoreRuntimeTokens(h.store, irrelevantPorts.ports);
       await expect(mint({ ...baseInput, maxLifetimeSeconds })).rejects.toMatchObject({

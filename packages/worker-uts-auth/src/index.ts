@@ -226,15 +226,15 @@ function challenged(
   metadataUrl: string | null,
   insufficientScope?: string
 ): UserBearerDecision {
-  const { status, code, header } = bearerChallenge(metadataUrl, insufficientScope);
+  const { status, code, header, body } = bearerChallenge(metadataUrl, insufficientScope);
   return {
     kind: 'refused',
     reason,
     code,
-    response: Response.json(
-      insufficientScope === undefined ? { error: code } : { error: code, scope: insufficientScope },
-      { status, headers: { ...NO_STORE, 'www-authenticate': header } }
-    ),
+    response: Response.json(body, {
+      status,
+      headers: { ...NO_STORE, 'www-authenticate': header },
+    }),
   };
 }
 

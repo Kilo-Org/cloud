@@ -9,6 +9,8 @@
  */
 import { z } from 'zod';
 
+import { MobileUtsError } from '@/lib/auth/uts-error';
+
 /** Server copy for a sandbox that went to sleep; the pty is gone with it. */
 const SANDBOX_SLEEPING_MESSAGE = 'The sandbox is sleeping. Send a message to resume.';
 
@@ -26,6 +28,21 @@ const RETRYABLE_MESSAGES = [
   'Wrapper socket write failed',
   'Wrapper request timed out',
 ] as const;
+
+/**
+ * UTS refusals of the terminal ticket that a retry cannot change: the grant
+ * lacks the scope or has ended, the organization denies the ticket, or this
+ * build has no signer for the ticket proof. Any other refusal is transient.
+ */
+const FINAL_TICKET_REFUSALS = new Map<string, 'forbidden' | 'unavailable'>([
+  ['access_denied', 'forbidden'],
+  ['invalid_target', 'forbidden'],
+  ['invalid_scope', 'forbidden'],
+  ['invalid_grant', 'forbidden'],
+  ['resource_not_available', 'forbidden'],
+  ['superseded', 'forbidden'],
+  ['widget_signer_unavailable', 'unavailable'],
+]);
 
 /** A socket payload: the shell's bytes, or the text of a Worker control frame. */
 export type TerminalFrame = { kind: 'binary'; data: ArrayBuffer } | { kind: 'text'; text: string };
@@ -149,6 +166,13 @@ function isRetryableMessage(message: string): boolean {
  * a wrapper that is not ready are both worth another attempt.
  */
 export function classifyTerminalFailure(error: unknown): TerminalFailure {
+  if (error instanceof MobileUtsError) {
+    const reason = FINAL_TICKET_REFUSALS.get(error.code);
+    return reason === undefined
+      ? { kind: 'retry', waitingForWorkspace: false }
+      : { kind: 'final', reason };
+  }
+
   const code = readErrorCode(error);
   const message = readErrorMessage(error);
 

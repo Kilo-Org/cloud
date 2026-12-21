@@ -124,7 +124,14 @@ export function SessionForwardsSheet({
 
   return (
     <Sheet visible={visible} onClose={onClose}>
-      <SheetHeader title={t('ssh.forwards.title')} variant="close" onDone={onClose} underHandle />
+      <SheetHeader
+        title={t('ssh.forwards.title')}
+        variant="close"
+        onDone={onClose}
+        topInset="never"
+        underHandle
+        surfaceClassName="bg-card"
+      />
       <View className="gap-3 pb-4">{body}</View>
     </Sheet>
   );

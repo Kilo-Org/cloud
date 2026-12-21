@@ -85,7 +85,9 @@ export function SnippetEditorSheet({
         title={snippet === null ? t('ssh.snippets.newTitle') : t('ssh.snippets.edit')}
         variant="close"
         onDone={onClose}
+        topInset="never"
         underHandle
+        surfaceClassName="bg-card"
       />
       <View className="gap-5 px-4 pb-4 pt-2" style={{ paddingBottom: bottom + BOTTOM_GAP }}>
         <View className="gap-4">

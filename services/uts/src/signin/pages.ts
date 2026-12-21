@@ -26,6 +26,7 @@ import {
   TURNSTILE_CREATE_ACTION,
   TURNSTILE_RESPONSE_FIELD,
 } from './email/turnstile';
+import { RETRY_AFTER_SECONDS } from '../oauth/errors';
 import { maskedAddress } from './email/address';
 import { CHEVRON_MARK, EMAIL_MARK, PASSKEY_MARK, PROVIDER_MARKS, SSO_MARK } from './icons';
 import type { LastMethod } from './last-method';
@@ -1524,7 +1525,7 @@ export function unavailablePage(
     `<p class="notice notice-error" role="alert">${escapeHtml(copy)}</p>${deviceSignInAgainForm(deviceRecoveryApprovalSession)}${link}`,
     retryable ? 503 : 500
   );
-  if (retryable) response.headers.set('Retry-After', '2');
+  if (retryable) response.headers.set('Retry-After', String(RETRY_AFTER_SECONDS));
   return response;
 }
 
@@ -1621,7 +1622,7 @@ export function logoutConfirmPage(view: {
 </form>`,
     view.retry ? 503 : 200
   );
-  if (view.retry) response.headers.set('Retry-After', '2');
+  if (view.retry) response.headers.set('Retry-After', String(RETRY_AFTER_SECONDS));
   if (view.postLogoutRedirectUri !== null) {
     response.headers.set(
       'Content-Security-Policy',

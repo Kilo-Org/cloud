@@ -1,6 +1,11 @@
 import * as z from 'zod';
 
-import { taggedQueueMessageSchema } from './queue-envelope';
+import {
+  ENKRYPT_USAGE_BATCH_QUEUE_KIND,
+  ENKRYPT_USAGE_QUEUE_KIND,
+  createTaggedQueueMessage,
+  taggedQueueMessageSchema,
+} from './queue-envelope';
 import { GatewayApiKindSchema, KiloOrganizationIdSchema } from './schema-types';
 
 /**
@@ -126,16 +131,30 @@ export type EnkryptUsageWriteResponse = z.infer<typeof EnkryptUsageWriteResponse
 
 /** Envelope carrying an `EnkryptUsageWriteSchema` record on the shared usage queue. */
 export const EnkryptUsageQueueMessageSchema = taggedQueueMessageSchema(
-  'enkrypt_usage',
+  ENKRYPT_USAGE_QUEUE_KIND,
   EnkryptUsageWriteSchema
 );
 
 export type EnkryptUsageQueueMessage = z.infer<typeof EnkryptUsageQueueMessageSchema>;
 
+/** Builds the canonical queue envelope for one Enkrypt usage record. */
+export function createEnkryptUsageQueueMessage(
+  record: EnkryptUsageWrite
+): EnkryptUsageQueueMessage {
+  return createTaggedQueueMessage(ENKRYPT_USAGE_QUEUE_KIND, record);
+}
+
 /** Envelope carrying bounded `EnkryptUsageBatchWriteSchema` records on the usage queue. */
 export const EnkryptUsageBatchQueueMessageSchema = taggedQueueMessageSchema(
-  'enkrypt_usage_batch',
+  ENKRYPT_USAGE_BATCH_QUEUE_KIND,
   EnkryptUsageBatchWriteSchema
 );
 
 export type EnkryptUsageBatchQueueMessage = z.infer<typeof EnkryptUsageBatchQueueMessageSchema>;
+
+/** Builds the canonical queue envelope for a bounded Enkrypt usage batch. */
+export function createEnkryptUsageBatchQueueMessage(
+  record: EnkryptUsageBatchWrite
+): EnkryptUsageBatchQueueMessage {
+  return createTaggedQueueMessage(ENKRYPT_USAGE_BATCH_QUEUE_KIND, record);
+}

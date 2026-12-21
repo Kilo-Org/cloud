@@ -44,19 +44,25 @@ export function ForwardEditorSheet({ visible, hostId, forward, onClose }: Forwar
     }
   }
 
+  // Every way out of an unsaved draft (the header's close and the system back)
+  // asks before the draft is dropped; a save or delete closes on its own.
+  function requestClose() {
+    confirm({
+      title: t('common.discardChangesTitle'),
+      message: t('common.discardChangesMessage'),
+      confirmLabel: t('common.discard'),
+      cancelLabel: t('common.continue'),
+      onConfirm: onClose,
+    });
+  }
+
   return (
     <Sheet
       visible={visible}
       onClose={onClose}
       dismissGestures={false}
       onRequestDismiss={() => {
-        confirm({
-          title: t('common.discardChangesTitle'),
-          message: t('common.discardChangesMessage'),
-          confirmLabel: t('common.discard'),
-          cancelLabel: t('common.continue'),
-          onConfirm: onClose,
-        });
+        requestClose();
         return false;
       }}
     >
@@ -65,13 +71,19 @@ export function ForwardEditorSheet({ visible, hostId, forward, onClose }: Forwar
         hostId={hostId}
         forward={forward}
         onClose={onClose}
+        onRequestClose={requestClose}
       />
       {dialog}
     </Sheet>
   );
 }
 
-function ForwardDraft({ hostId, forward, onClose }: Omit<ForwardEditorSheetProps, 'visible'>) {
+function ForwardDraft({
+  hostId,
+  forward,
+  onClose,
+  onRequestClose,
+}: Omit<ForwardEditorSheetProps, 'visible'> & Readonly<{ onRequestClose: () => void }>) {
   const { t } = useTranslation();
   const { save, remove } = useSshForwardMutations();
   const { confirm, dialog } = useConfirmDialog();
@@ -144,8 +156,10 @@ function ForwardDraft({ hostId, forward, onClose }: Omit<ForwardEditorSheetProps
       <SheetHeader
         title={forward === null ? t('ssh.forwards.addTitle') : t('ssh.forwards.editTitle')}
         variant="close"
-        onDone={onClose}
+        onDone={onRequestClose}
+        topInset="never"
         underHandle
+        surfaceClassName="bg-card"
       />
       <View className="gap-4 px-4 pb-6">
         <ScrollView

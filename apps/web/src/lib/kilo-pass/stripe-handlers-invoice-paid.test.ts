@@ -56,6 +56,11 @@ import { SERVICE_FEE_ACTIVATION_UNIX_SECONDS } from '@kilocode/web-shared/lib/se
 import { createServiceFeeStores } from '@kilocode/web-shared/lib/service-fees/drizzle-store';
 import { buildServiceFeeLineMetadata } from '@kilocode/web-shared/lib/service-fees/stripe-lines';
 import { runKiloPassYearlyMonthlyBaseCron } from '@/lib/kilo-pass/yearly-monthly-base-cron';
+import {
+  ensureKiloPassStripePriceIdEnv,
+  kiloPassMetadata,
+  makeStripeSubscription,
+} from '@/lib/kilo-pass/stripe-test-helpers';
 
 jest.mock('@/lib/kilo-pass/posthog-tracking', () => ({
   runAfterResponse: async (work: () => Promise<void>) => {
@@ -73,19 +78,6 @@ function getPosthogTrackingMock(): PosthogTrackingMock {
   return jest.requireMock('@/lib/kilo-pass/posthog-tracking') as PosthogTrackingMock;
 }
 
-function ensureKiloPassStripePriceIdEnv(): void {
-  // These env vars are required at module-load time by [`getKnownStripePriceIdsForKiloPass()`](src/lib/kilo-pass/stripe-price-ids.server.ts:24).
-  // If the host env already provides them, don't overwrite.
-  const env = process.env;
-
-  env.STRIPE_KILO_PASS_TIER_19_MONTHLY_PRICE_ID ||= 'price_test_kilo_pass_tier_19_monthly';
-  env.STRIPE_KILO_PASS_TIER_19_YEARLY_PRICE_ID ||= 'price_test_kilo_pass_tier_19_yearly';
-  env.STRIPE_KILO_PASS_TIER_49_MONTHLY_PRICE_ID ||= 'price_test_kilo_pass_tier_49_monthly';
-  env.STRIPE_KILO_PASS_TIER_49_YEARLY_PRICE_ID ||= 'price_test_kilo_pass_tier_49_yearly';
-  env.STRIPE_KILO_PASS_TIER_199_MONTHLY_PRICE_ID ||= 'price_test_kilo_pass_tier_199_monthly';
-  env.STRIPE_KILO_PASS_TIER_199_YEARLY_PRICE_ID ||= 'price_test_kilo_pass_tier_199_yearly';
-}
-
 async function getKiloPassPriceId(params: {
   tier: KiloPassTier;
   cadence: KiloPassCadence;
@@ -94,27 +86,6 @@ async function getKiloPassPriceId(params: {
   const { getStripePriceIdForKiloPass } =
     await import('@kilocode/web-shared/lib/kilo-pass/stripe-price-ids.server');
   return getStripePriceIdForKiloPass(params);
-}
-
-function makeStripeSubscription(params: {
-  id: string;
-  start_date_seconds: number;
-  metadata: Stripe.Metadata;
-  status?: Stripe.Subscription.Status;
-  ended_at?: number | null;
-  canceled_at?: number | null;
-}): Stripe.Subscription {
-  return {
-    id: params.id,
-    object: 'subscription',
-    start_date: params.start_date_seconds,
-    metadata: params.metadata,
-    status: params.status ?? 'active',
-    ended_at: params.ended_at ?? null,
-    canceled_at: params.canceled_at ?? null,
-    items: { object: 'list', data: [], has_more: false, url: '/v1/subscription_items' },
-    // Everything else is irrelevant for our handler.
-  } as unknown as Stripe.Subscription;
 }
 
 function makeStripeInvoice(params: {
@@ -279,23 +250,6 @@ function makeFingerprintCharge(
       [type]: { fingerprint },
     },
   } as unknown as Stripe.Charge;
-}
-
-function kiloPassMetadata(params: {
-  kiloUserId: string;
-  tier: KiloPassTier;
-  cadence: KiloPassCadence;
-  kiloPassScheduledChangeId?: string;
-}): Stripe.Metadata {
-  return {
-    type: 'kilo-pass',
-    kiloUserId: params.kiloUserId,
-    tier: params.tier,
-    cadence: params.cadence,
-    ...(params.kiloPassScheduledChangeId
-      ? { kiloPassScheduledChangeId: params.kiloPassScheduledChangeId }
-      : {}),
-  };
 }
 
 async function seedDeliveredImpactSignupEvent(userId: string, email: string): Promise<void> {
@@ -4795,8 +4749,8 @@ describe('handleKiloPassInvoicePaid', () => {
       start_date_seconds: 1_735_689_600,
       metadata: meta,
       status: 'canceled',
-      ended_at: canceledAt,
-      canceled_at: canceledAt,
+      ended_at_seconds: canceledAt,
+      canceled_at_seconds: canceledAt,
     });
 
     const retrieve = jest.fn(async () => subscription);
@@ -4875,7 +4829,7 @@ describe('handleKiloPassInvoicePaid', () => {
         start_date_seconds: 1_735_689_600,
         metadata: meta,
         status,
-        ended_at: endedAtSeconds,
+        ended_at_seconds: endedAtSeconds,
       });
       const priceId = await getKiloPassPriceId({
         tier: KiloPassTier.Tier19,
@@ -4970,7 +4924,7 @@ describe('handleKiloPassInvoicePaid', () => {
                 start_date_seconds: 1_735_689_600,
                 metadata: meta,
                 status: 'canceled',
-                ended_at: endedAtSeconds,
+                ended_at_seconds: endedAtSeconds,
               })
             ),
           },

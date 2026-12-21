@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
   OrgRoleSchema,
+  UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED,
   type AccountImportAnswer,
   type UtsEnvironment,
   type WebMirrorImportRequest,
@@ -349,7 +350,7 @@ export async function reconcileWebAccount(
   }
   if (account?.credentialRecoveryRequired)
     return {
-      ...refuse('credential_recovery_required'),
+      ...refuse(UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED),
       ...(replay ? { feedEntries: replayVerified } : {}),
     };
   if (account && account.importedAt === null) return conflict;
@@ -366,7 +367,7 @@ export async function reconcileWebAccount(
   // other-subject pending, then any pending, then holder.
   const mailbox = await mailboxConflicts(tx, subject, email);
   if (mailbox.otherPending) return refuse('email_taken');
-  if (mailbox.anyPending) return refuse('credential_recovery_required');
+  if (mailbox.anyPending) return refuse(UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED);
   if (mailbox.holder) return refuse('email_taken');
 
   const required = authority.required.kind === 'required' ? authority.required.orgId : undefined;
@@ -480,7 +481,7 @@ export async function reconcileWebAccount(
     // An absent account has no state to compare a fence with, so the snapshot must still carry the
     // strength a removed credential proved: the same absent-account check as the import statement.
     if (absentAccountLacksReplacement(fences.length, identities.length, passkeys.length))
-      return refuse('credential_recovery_required');
+      return refuse(UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED);
     if (absentAccountSsoReplacementNeeded(fences, ssoRequired)) {
       // Earlier SSO validation already guaranteed every WorkOS identity matches
       // `sso.workos_connection_id` and `authority.connection.kind === 'ok'`.
@@ -492,7 +493,7 @@ export async function reconcileWebAccount(
           mailboxDomain(identity.verified_email ?? email)
         );
       });
-      if (qualified.length === 0) return refuse('credential_recovery_required');
+      if (qualified.length === 0) return refuse(UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED);
     }
   }
 
@@ -843,7 +844,7 @@ export async function reconcileWebAccount(
   if (recovery) {
     const feedEntries = await feedEntriesOfTransaction(tx);
     if (!(mirrorMarkedEmpty && feedEntries.length === 0)) await mark(feedEntries);
-    return { ...refuse('credential_recovery_required'), feedEntries };
+    return { ...refuse(UTS_REFUSAL_CREDENTIAL_RECOVERY_REQUIRED), feedEntries };
   }
   return save();
 }

@@ -28,6 +28,7 @@ import {
   type Kilo2FileReference,
 } from './kilo2-source-messages';
 import { NativeSnapshotBlobCache } from './native-snapshot-blobs';
+import { isNativeCommand } from './native-command';
 import {
   NATIVE_SNAPSHOT_BLOB_CACHE_BYTES,
   NATIVE_SYNC_REQUEST_DEADLINE_MS,
@@ -1731,7 +1732,7 @@ export class NativeSyncClient {
           clearTranscript();
           return Promise.resolve('local-clear');
         }
-        if (!['compact', 'new', 'skill', 'models', 'agents'].includes(name ?? ''))
+        if (!isNativeCommand(name))
           return Promise.reject<string>(new NativeSyncError('unsafe_command'));
         return command(
           'send_command',

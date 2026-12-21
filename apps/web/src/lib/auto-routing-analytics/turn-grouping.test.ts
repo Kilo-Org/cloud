@@ -351,6 +351,115 @@ describe('groupClosedTurns', () => {
       ]);
     });
 
+    test("matches usage from a turn's own earlier usage start to that turn only", () => {
+      const result = compare({
+        closedTurns: [
+          turn({
+            closedAt: '2026-12-01T01:00:00.000Z',
+            continuationMessageIds: ['msg_c'],
+            usageStartAt: '2026-11-27T10:00:00.000Z',
+          }),
+          turn({ sessionId: 'ses_b', closedAt: '2026-12-01T01:00:00.000Z' }),
+          turn({ sessionId: 'ses_d', usageStartAt: 'not a time' }),
+          turn({ sessionId: 'ses_e', usageStartAt: '2026-11-30T12:00:00.000Z' }),
+        ],
+        usage: [
+          usage({
+            clientRequestId: 'msg_c',
+            createdAt: '2026-11-28T09:30:00.000Z',
+            costMicrodollars: 1_000,
+          }),
+          usage({
+            clientRequestId: 'msg_c',
+            createdAt: '2026-11-27T09:59:59.999Z',
+            costMicrodollars: 5,
+          }),
+          usage({ sessionId: 'ses_b', createdAt: '2026-11-28T09:30:00.000Z', costMicrodollars: 7 }),
+          usage({ sessionId: 'ses_d', createdAt: '2026-11-28T09:30:00.000Z', costMicrodollars: 9 }),
+          usage({
+            sessionId: 'ses_e',
+            createdAt: '2026-11-29T12:00:00.000Z',
+            costMicrodollars: 11,
+          }),
+          usage({
+            sessionId: 'ses_e',
+            createdAt: '2026-11-30T12:00:00.000Z',
+            costMicrodollars: 13,
+          }),
+        ],
+      });
+      expect(result.groups).toEqual([
+        expect.objectContaining({ closedTurns: 2, answerRequests: 2, costMicrodollars: 1_013 }),
+      ]);
+      expect(result.coverage.unmatchedTurns).toBe(2);
+      expect(result.coverage.invalidRows.usageWithInvalidCost).toBe(0);
+    });
+
+    test("leaves usage that matches no turn out of coverage before the period's lookback", () => {
+      const result = compare({
+        closedTurns: [
+          turn({
+            closedAt: '2026-12-01T01:00:00.000Z',
+            continuationMessageIds: ['msg_c'],
+            usageStartAt: '2026-11-27T10:00:00.000Z',
+          }),
+        ],
+        usage: [
+          usage({
+            clientRequestId: 'msg_c',
+            createdAt: '2026-11-28T09:30:00.000Z',
+            costMicrodollars: 1_000,
+          }),
+          usage({
+            sessionId: 'ses_b',
+            createdAt: '2026-11-28T09:30:00.000Z',
+            costMicrodollars: 1.5,
+          }),
+          usage({
+            clientRequestId: 'msg_other',
+            createdAt: '2026-11-28T09:30:00.000Z',
+            costMicrodollars: Number.NaN,
+          }),
+        ],
+      });
+      expect(result.groups).toEqual([
+        expect.objectContaining({ closedTurns: 1, answerRequests: 1, costMicrodollars: 1_000 }),
+      ]);
+      expect(result.coverage.invalidRows.usageWithInvalidCost).toBe(0);
+    });
+
+    test('counts each turn with usage cut off once and changes nothing else', () => {
+      const turns = [
+        turn({ usageCutOff: true }),
+        turn({ sessionId: 'ses_b', usageCutOff: true }),
+        turn({ sessionId: 'ses_c', usageCutOff: true }),
+        turn({ sessionId: 'ses_c', turnMessageId: 'msg_c', usageCutOff: true }),
+        turn({ sessionId: 'ses_d', usageCutOff: true, closedAt: END }),
+        turn({ sessionId: 'ses_e', usageCutOff: true, organizationId: OTHER_ORG }),
+        turn({ usageCutOff: true }),
+        turn({ sessionId: 'ses_f', usageCutOff: false }),
+        turn({ sessionId: 'ses_g' }),
+      ];
+      const rows = [
+        usage({ costMicrodollars: 300 }),
+        usage({ sessionId: 'ses_c', clientRequestId: 'msg_shared' }),
+      ];
+      const shared = turns.map(item =>
+        item.sessionId === 'ses_c' ? { ...item, continuationMessageIds: ['msg_shared'] } : item
+      );
+      const withCutOff = compare({ closedTurns: shared, usage: rows });
+      const without = compare({
+        closedTurns: shared.map(({ usageCutOff: _usageCutOff, ...item }) => item),
+        usage: rows,
+      });
+      // A grouped turn, an unmatched turn and two partially matched turns; the turn closed at the
+      // period end, the other organization's turn and the duplicate row are not counted.
+      expect(withCutOff.coverage.turnsWithUsageCutOff).toBe(4);
+      expect(without.coverage.turnsWithUsageCutOff).toBe(0);
+      expect(withCutOff.groups).toEqual(without.groups);
+      expect({ ...withCutOff.coverage, turnsWithUsageCutOff: 0 }).toEqual(without.coverage);
+    });
+
     test('leaves unmatched lookback usage out of coverage', () => {
       const result = compare({
         closedTurns: [turn()],

@@ -1,5 +1,5 @@
 import { UTS_SIGNIN_CHOICE_PARAM } from '@kilocode/uts-contracts';
-import { classifyFailure } from '../oauth/errors';
+import { RETRY_AFTER_SECONDS, classifyFailure } from '../oauth/errors';
 import { readForm } from '../oauth/params';
 import type { FeedPublish } from '../revocation/publish';
 import { jsonResponse } from '../responses';
@@ -38,7 +38,7 @@ function switchAccountRetryPage(switchAccount: SwitchAccount): Response {
 ${switchAccountForm(switchAccount, 'Try again')}`,
     503
   );
-  response.headers.set('Retry-After', '2');
+  response.headers.set('Retry-After', String(RETRY_AFTER_SECONDS));
   return response;
 }
 

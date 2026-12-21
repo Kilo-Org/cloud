@@ -41,7 +41,9 @@ export function SshSessionMenu({
         title={t('ssh.session.menuTitle')}
         variant="close"
         onDone={onClose}
+        topInset="never"
         underHandle
+        surfaceClassName="bg-card"
       />
       <View className="gap-1 pb-4">
         <MenuRow

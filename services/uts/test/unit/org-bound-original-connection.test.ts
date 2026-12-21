@@ -1,14 +1,18 @@
 import {
+  KILO_API_AUDIENCE,
+  KILO_API_HOME_WIDGET_SCOPE,
   KILO_API_PROFILE_READ_SCOPE,
   KILO_CLI_CLIENT_ID,
   KILO_MOBILE_CLIENT_ID,
+  firstPartyClient,
   type UtsOrgsListResponse,
   type UtsSsoResolveResponse,
 } from '@kilocode/uts-contracts';
 import type { SQL } from 'drizzle-orm';
-import { PgDialect } from 'drizzle-orm/pg-core';
+import { PgDialect, getTableConfig } from 'drizzle-orm/pg-core';
 import { describe, expect, it, vi } from 'vitest';
 import type { IdentityStore, UtsDb } from '../../src/db/client';
+import { KILO_MOBILE_CLIENT_CLASS, clientClass, refreshGrants } from '../../src/db/tables';
 import {
   identityStoreGrants,
   type ExchangeCodeInput,
@@ -588,3 +592,26 @@ for (const operationName of [
     });
   });
 }
+
+describe('the home-widget grant identity', () => {
+  it('keeps the shared constants pinned to the persisted wire and schema values', () => {
+    const mobileClient = firstPartyClient(KILO_MOBILE_CLIENT_ID);
+    expect(mobileClient?.kind).toBe('public_native');
+    if (mobileClient?.kind === 'public_native') {
+      expect(KILO_MOBILE_CLIENT_CLASS).toBe(mobileClient.clientClass);
+    }
+    expect(KILO_MOBILE_CLIENT_ID).toBe('kilo-mobile');
+    expect(KILO_MOBILE_CLIENT_CLASS).toBe('mobile');
+    expect(KILO_API_HOME_WIDGET_SCOPE).toBe('kilo-api:home-widget.use');
+    expect(KILO_API_AUDIENCE).toBe('kilo-api');
+    expect([...clientClass.enumValues]).toEqual(['desktop', KILO_MOBILE_CLIENT_CLASS]);
+
+    const widgetCheck = getTableConfig(refreshGrants).checks.find(
+      check => check.name === 'refresh_grants_widget_shape'
+    );
+    expect(widgetCheck).toBeDefined();
+    const sqlText = new PgDialect().sqlToQuery(widgetCheck!.value).sql;
+    expect(sqlText).toContain(`client_class = '${KILO_MOBILE_CLIENT_CLASS}'::uts.client_class`);
+    expect(sqlText).toContain(`ARRAY['${KILO_API_HOME_WIDGET_SCOPE}'::text]`);
+  });
+});

@@ -6,8 +6,13 @@ import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/i
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { user_notification_preferences, user_push_tokens } from '@kilocode/db/schema';
 import {
+  SPEND_ALERT_MAX_MULTIPLIER_BASIS_POINTS,
+  SPEND_ALERT_MAX_THRESHOLD_USD,
+  SPEND_ALERT_MIN_MULTIPLIER_BASIS_POINTS,
+  SPEND_ALERT_MIN_THRESHOLD_USD,
   canManageOrganizationBilling,
   spendAlertRuleKindSchema,
+  spendAlertWindowHoursSchema,
 } from '@kilocode/app-shared/organizations';
 import {
   assertSignedOrganizationTarget,
@@ -17,7 +22,6 @@ import {
 import { loadEffectiveMembershipRowsWithOrganization } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import {
   MICRODOLLARS_PER_USD,
-  MIN_THRESHOLD_USD,
   readSpendAlertSettings,
   writeSpendAlertSettings,
   type SpendAlertRuleConfig,
@@ -29,8 +33,6 @@ import {
 // Schemas
 // ---------------------------------------------------------------------------
 
-const SpendAlertWindowHoursSchema = z.union([z.literal(24), z.literal(168), z.literal(720)]);
-
 export const SpendAlertRuleInputSchema = z
   .object({
     kind: spendAlertRuleKindSchema,
@@ -40,10 +42,19 @@ export const SpendAlertRuleInputSchema = z
      * lower bound matches the UI validators: a smaller positive value rounds to
      * a zero-microdollar threshold that fires on any spend and never clears.
      */
-    threshold: z.number().min(MIN_THRESHOLD_USD).max(1_000_000).nullish(),
-    windowHours: SpendAlertWindowHoursSchema.nullish(),
+    threshold: z
+      .number()
+      .min(SPEND_ALERT_MIN_THRESHOLD_USD)
+      .max(SPEND_ALERT_MAX_THRESHOLD_USD)
+      .nullish(),
+    windowHours: spendAlertWindowHoursSchema.nullish(),
     /** Anomaly multiplier in basis points (100 = 1x). Required for the anomaly kind. */
-    multiplierBasisPoints: z.number().int().min(100).max(5000).nullish(),
+    multiplierBasisPoints: z
+      .number()
+      .int()
+      .min(SPEND_ALERT_MIN_MULTIPLIER_BASIS_POINTS)
+      .max(SPEND_ALERT_MAX_MULTIPLIER_BASIS_POINTS)
+      .nullish(),
     emailEnabled: z.boolean(),
     pushEnabled: z.boolean(),
   })

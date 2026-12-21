@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { localDatabaseUrl } from '../../scripts/e2e-store';
+import { localAdminUrl } from '../../scripts/local-postgres';
 
 /**
  * The end-to-end scripts connect `pg` as the local admin and app logins. `pg` takes TLS and other
@@ -24,6 +25,23 @@ function withLogin(url: string): string {
 
 afterEach(() => {
   delete process.env[NAME];
+  delete process.env.UTS_PG_PORT;
+});
+
+describe('localAdminUrl', () => {
+  it('uses the shared local admin defaults', () => {
+    expect(localAdminUrl()).toBe('postgres://uts_admin:uts-local-admin@127.0.0.1:55432/uts');
+  });
+
+  it('honors UTS_PG_PORT', () => {
+    process.env.UTS_PG_PORT = '55433';
+    expect(localAdminUrl()).toBe('postgres://uts_admin:uts-local-admin@127.0.0.1:55433/uts');
+  });
+
+  it('refuses an out-of-range UTS_PG_PORT', () => {
+    process.env.UTS_PG_PORT = '70000';
+    expect(() => localAdminUrl()).toThrow();
+  });
 });
 
 describe('localDatabaseUrl', () => {

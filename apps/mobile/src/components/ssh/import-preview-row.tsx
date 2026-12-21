@@ -3,7 +3,6 @@ import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
 import { ChoiceRow } from '@/components/ui/choice-row';
-import { Eyebrow } from '@/components/ui/eyebrow';
 import { Text } from '@/components/ui/text';
 import { type SshConfigHostDraft, type SshConfigWarning } from '@/lib/ssh/config-import';
 import { hostTarget } from '@/lib/ssh/host-target';
@@ -52,8 +51,12 @@ export function ImportPreviewRow({ draft, checked, onToggle }: ImportPreviewRowP
               {draft.alias}
             </Text>
             {needsKey ? (
+              // The pill's own text keeps the row's line height: the eyebrow
+              // role's 22dp line would stretch the pill past the alias beside it.
               <View className="rounded-full bg-warn px-2 py-0.5">
-                <Eyebrow className="text-warn-foreground">{t('ssh.import.needsKey')}</Eyebrow>
+                <Text className="text-xs font-medium text-warn-foreground" numberOfLines={1}>
+                  {t('ssh.import.needsKey')}
+                </Text>
               </View>
             ) : null}
           </View>

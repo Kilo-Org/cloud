@@ -18,7 +18,6 @@ import {
   assertKiloTokenLifetimeWithinCap,
 } from '@kilocode/worker-utils/kilo-token';
 import { buildModernKiloTokenPayload } from '@kilocode/worker-utils/kilo-token-policy';
-import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { readNextAuthSecret, type JWTTokenExtraPayload } from '@kilocode/web-shared/lib/tokens';
 import jwt from 'jsonwebtoken';
 
@@ -48,13 +47,11 @@ const boundedInternalServiceAudienceSet: ReadonlySet<string> = new Set(
 
 const THIRTY_DAYS_IN_SECONDS = KILO_TOKEN_MAX_LIFETIME_SECONDS;
 const ONE_HOUR_IN_SECONDS = 60 * 60;
-const FIFTEEN_MINUTES_IN_SECONDS = 15 * 60;
 const FIVE_MINUTES_IN_SECONDS = 5 * 60;
 
 export const TOKEN_EXPIRY = {
   thirtyDays: THIRTY_DAYS_IN_SECONDS,
   oneHour: ONE_HOUR_IN_SECONDS,
-  fifteenMinutes: FIFTEEN_MINUTES_IN_SECONDS,
   fiveMinutes: FIVE_MINUTES_IN_SECONDS,
 } as const;
 
@@ -201,25 +198,6 @@ export async function generateApiToken(
       expiresIn: options.expiresIn,
     }
   );
-}
-
-export async function generateOrganizationApiToken(
-  user: User,
-  organizationId: string,
-  organizationRole: OrganizationRole
-) {
-  const expiresAt = new Date(Date.now() + FIFTEEN_MINUTES_IN_SECONDS * 1000);
-
-  const token = await generateApiToken(
-    user,
-    { organizationId, organizationRole },
-    { expiresIn: FIFTEEN_MINUTES_IN_SECONDS }
-  );
-
-  return {
-    token,
-    expiresAt: expiresAt.toISOString(),
-  };
 }
 
 /**

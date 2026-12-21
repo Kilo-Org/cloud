@@ -9,7 +9,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { clientGeoContext } from '@kilocode/worker-utils/client-geo';
-import { classifyFailure } from '../../oauth/errors';
+import { RETRY_AFTER_SECONDS, classifyFailure } from '../../oauth/errors';
 import { jsonResponse } from '../../responses';
 import { isRandomCredential, randomCredential, sha256 } from '../../token/credentials';
 import {
@@ -62,7 +62,7 @@ import {
   plainReturnPath,
 } from '../device/continuation';
 import { mailAddress, maskedAddress } from './address';
-import { emailHashes, emailHashOf, newCode } from './codes';
+import { EMAIL_CODE_DIGITS, emailHashes, emailHashOf, newCode } from './codes';
 import { sendSignInEmail } from './delivery';
 import { issueMailboxProof, openMailboxRecovery, readMailboxRecovery } from './recovery';
 import type { RedeemedEmail, ResolvedEmailSignIn } from '../providers/store';
@@ -117,7 +117,7 @@ import { startSso } from '../sso/routes';
  * cannot sign a visitor into an account it chose.
  */
 
-const CODE_FORMAT = /^\d{6}$/;
+const CODE_FORMAT = new RegExp(`^\\d{${EMAIL_CODE_DIGITS}}$`);
 
 const EMAIL_COOKIE_PREFIX = '__Host-uts_email_';
 
@@ -178,7 +178,7 @@ export function codeEntryPage(
 <input type="hidden" name="email" value="${escapeHtml(email)}">
 ${returnTo === null ? '' : `<input type="hidden" name="return_to" value="${escapeHtml(returnTo)}">\n`}<div class="field">
 <label for="email-code">Code</label>
-<input id="email-code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[\\s\\-]*(?:[0-9][\\s\\-]*){6}" maxlength="12" required${message === null ? '' : ' aria-invalid="true" aria-describedby="email-code-error"'}>
+<input id="email-code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[\\s\\-]*(?:[0-9][\\s\\-]*){${EMAIL_CODE_DIGITS}}" maxlength="${EMAIL_CODE_DIGITS * 2}" required${message === null ? '' : ' aria-invalid="true" aria-describedby="email-code-error"'}>
 </div>
 <button type="submit">Sign in</button>
 </form>`
@@ -268,7 +268,7 @@ function linkReviewRetryPage(
 <p><a href="${escapeHtml(appSignInHref(environment))}" class="back-link">Start sign-in again</a></p>`,
     503
   );
-  response.headers.set('Retry-After', '2');
+  response.headers.set('Retry-After', String(RETRY_AFTER_SECONDS));
   return response;
 }
 
@@ -794,7 +794,7 @@ function restartRecovery(returnTo: string, status: 409 | 502 | 503 = 409) {
     status,
     plainReturnPath(returnTo)
   );
-  if (status === 503) response.headers.set('Retry-After', '2');
+  if (status === 503) response.headers.set('Retry-After', String(RETRY_AFTER_SECONDS));
   return response;
 }
 
@@ -899,8 +899,7 @@ async function completeRedeemedEmail(
       const response = existingMethodsPage({
         tone: 'status',
         status: 200,
-        notice:
-          'Your email address is confirmed. To finish signing in, continue with a sign-in method your Kilo account already uses, in this browser within 10 minutes.',
+        notice: `Your email address is confirmed. To finish signing in, continue with a sign-in method your Kilo account already uses, in this browser within ${EMAIL_CHALLENGE_MINUTES} minutes.`,
         providers: offered,
         returnTo,
         back:

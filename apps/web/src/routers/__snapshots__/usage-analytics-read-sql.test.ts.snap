@@ -244,8 +244,7 @@ exports[`the live-unbuilt fallback plan benchmark charges 1`] = `
       COALESCE(meta.is_free, false) AS is_free,
       nullif(meta.session_id, '') AS session_id,
       nullif(meta.parent_session_id, '') AS parent_session_id,
-      -- Not recorded yet; a later change supplies the client request ID used to match closed turns.
-      NULL::text AS client_request_id,
+      meta.client_request_id,
       CASE WHEN meta.task_type = ANY($18::smallint[]) THEN meta.task_type END AS task_type,
       CASE WHEN meta.subtask_type = ANY($19::smallint[]) THEN meta.subtask_type END AS subtask_type,
       CASE WHEN meta.routing_outcome = ANY($20::smallint[]) THEN meta.routing_outcome END AS routing_outcome,
@@ -669,8 +668,7 @@ exports[`the live-unbuilt fallback plan breakdown by feature 1`] = `
       COALESCE(meta.is_free, false) AS is_free,
       nullif(meta.session_id, '') AS session_id,
       nullif(meta.parent_session_id, '') AS parent_session_id,
-      -- Not recorded yet; a later change supplies the client request ID used to match closed turns.
-      NULL::text AS client_request_id,
+      meta.client_request_id,
       CASE WHEN meta.task_type = ANY($9::smallint[]) THEN meta.task_type END AS task_type,
       CASE WHEN meta.subtask_type = ANY($10::smallint[]) THEN meta.subtask_type END AS subtask_type,
       CASE WHEN meta.routing_outcome = ANY($11::smallint[]) THEN meta.routing_outcome END AS routing_outcome,
@@ -1002,8 +1000,7 @@ exports[`the live-unbuilt fallback plan breakdown by organization, personal 1`] 
       COALESCE(meta.is_free, false) AS is_free,
       nullif(meta.session_id, '') AS session_id,
       nullif(meta.parent_session_id, '') AS parent_session_id,
-      -- Not recorded yet; a later change supplies the client request ID used to match closed turns.
-      NULL::text AS client_request_id,
+      meta.client_request_id,
       CASE WHEN meta.task_type = ANY($9::smallint[]) THEN meta.task_type END AS task_type,
       CASE WHEN meta.subtask_type = ANY($10::smallint[]) THEN meta.subtask_type END AS subtask_type,
       CASE WHEN meta.routing_outcome = ANY($11::smallint[]) THEN meta.routing_outcome END AS routing_outcome,
@@ -1333,8 +1330,7 @@ exports[`the live-unbuilt fallback plan breakdown by project, own usage 1`] = `
       COALESCE(meta.is_free, false) AS is_free,
       nullif(meta.session_id, '') AS session_id,
       nullif(meta.parent_session_id, '') AS parent_session_id,
-      -- Not recorded yet; a later change supplies the client request ID used to match closed turns.
-      NULL::text AS client_request_id,
+      meta.client_request_id,
       CASE WHEN meta.task_type = ANY($12::smallint[]) THEN meta.task_type END AS task_type,
       CASE WHEN meta.subtask_type = ANY($13::smallint[]) THEN meta.subtask_type END AS subtask_type,
       CASE WHEN meta.routing_outcome = ANY($14::smallint[]) THEN meta.routing_outcome END AS routing_outcome,
@@ -1662,8 +1658,7 @@ exports[`the live-unbuilt fallback plan summary, organization-wide 1`] = `
       COALESCE(meta.is_free, false) AS is_free,
       nullif(meta.session_id, '') AS session_id,
       nullif(meta.parent_session_id, '') AS parent_session_id,
-      -- Not recorded yet; a later change supplies the client request ID used to match closed turns.
-      NULL::text AS client_request_id,
+      meta.client_request_id,
       CASE WHEN meta.task_type = ANY($9::smallint[]) THEN meta.task_type END AS task_type,
       CASE WHEN meta.subtask_type = ANY($10::smallint[]) THEN meta.subtask_type END AS subtask_type,
       CASE WHEN meta.routing_outcome = ANY($11::smallint[]) THEN meta.routing_outcome END AS routing_outcome,
@@ -1943,8 +1938,7 @@ exports[`the live-unbuilt fallback plan summary, personal 1`] = `
       COALESCE(meta.is_free, false) AS is_free,
       nullif(meta.session_id, '') AS session_id,
       nullif(meta.parent_session_id, '') AS parent_session_id,
-      -- Not recorded yet; a later change supplies the client request ID used to match closed turns.
-      NULL::text AS client_request_id,
+      meta.client_request_id,
       CASE WHEN meta.task_type = ANY($9::smallint[]) THEN meta.task_type END AS task_type,
       CASE WHEN meta.subtask_type = ANY($10::smallint[]) THEN meta.subtask_type END AS subtask_type,
       CASE WHEN meta.routing_outcome = ANY($11::smallint[]) THEN meta.routing_outcome END AS routing_outcome,
@@ -2284,8 +2278,7 @@ exports[`the live-unbuilt fallback plan table by day, grouped by feature, auto m
       COALESCE(meta.is_free, false) AS is_free,
       nullif(meta.session_id, '') AS session_id,
       nullif(meta.parent_session_id, '') AS parent_session_id,
-      -- Not recorded yet; a later change supplies the client request ID used to match closed turns.
-      NULL::text AS client_request_id,
+      meta.client_request_id,
       CASE WHEN meta.task_type = ANY($10::smallint[]) THEN meta.task_type END AS task_type,
       CASE WHEN meta.subtask_type = ANY($11::smallint[]) THEN meta.subtask_type END AS subtask_type,
       CASE WHEN meta.routing_outcome = ANY($12::smallint[]) THEN meta.routing_outcome END AS routing_outcome,
@@ -2693,8 +2686,7 @@ exports[`the live-unbuilt fallback plan table by day, grouped by user, model and
       COALESCE(meta.is_free, false) AS is_free,
       nullif(meta.session_id, '') AS session_id,
       nullif(meta.parent_session_id, '') AS parent_session_id,
-      -- Not recorded yet; a later change supplies the client request ID used to match closed turns.
-      NULL::text AS client_request_id,
+      meta.client_request_id,
       CASE WHEN meta.task_type = ANY($19::smallint[]) THEN meta.task_type END AS task_type,
       CASE WHEN meta.subtask_type = ANY($20::smallint[]) THEN meta.subtask_type END AS subtask_type,
       CASE WHEN meta.routing_outcome = ANY($21::smallint[]) THEN meta.routing_outcome END AS routing_outcome,
@@ -3020,8 +3012,7 @@ exports[`the live-unbuilt fallback plan table by hour, ungrouped 1`] = `
       COALESCE(meta.is_free, false) AS is_free,
       nullif(meta.session_id, '') AS session_id,
       nullif(meta.parent_session_id, '') AS parent_session_id,
-      -- Not recorded yet; a later change supplies the client request ID used to match closed turns.
-      NULL::text AS client_request_id,
+      meta.client_request_id,
       CASE WHEN meta.task_type = ANY($9::smallint[]) THEN meta.task_type END AS task_type,
       CASE WHEN meta.subtask_type = ANY($10::smallint[]) THEN meta.subtask_type END AS subtask_type,
       CASE WHEN meta.routing_outcome = ANY($11::smallint[]) THEN meta.routing_outcome END AS routing_outcome,
@@ -3341,8 +3332,7 @@ exports[`the live-unbuilt fallback plan timeseries by day 1`] = `
       COALESCE(meta.is_free, false) AS is_free,
       nullif(meta.session_id, '') AS session_id,
       nullif(meta.parent_session_id, '') AS parent_session_id,
-      -- Not recorded yet; a later change supplies the client request ID used to match closed turns.
-      NULL::text AS client_request_id,
+      meta.client_request_id,
       CASE WHEN meta.task_type = ANY($9::smallint[]) THEN meta.task_type END AS task_type,
       CASE WHEN meta.subtask_type = ANY($10::smallint[]) THEN meta.subtask_type END AS subtask_type,
       CASE WHEN meta.routing_outcome = ANY($11::smallint[]) THEN meta.routing_outcome END AS routing_outcome,
@@ -3688,8 +3678,7 @@ exports[`the live-unbuilt fallback plan timeseries by hour, split by model, filt
       COALESCE(meta.is_free, false) AS is_free,
       nullif(meta.session_id, '') AS session_id,
       nullif(meta.parent_session_id, '') AS parent_session_id,
-      -- Not recorded yet; a later change supplies the client request ID used to match closed turns.
-      NULL::text AS client_request_id,
+      meta.client_request_id,
       CASE WHEN meta.task_type = ANY($24::smallint[]) THEN meta.task_type END AS task_type,
       CASE WHEN meta.subtask_type = ANY($25::smallint[]) THEN meta.subtask_type END AS subtask_type,
       CASE WHEN meta.routing_outcome = ANY($26::smallint[]) THEN meta.routing_outcome END AS routing_outcome,
@@ -4062,8 +4051,7 @@ exports[`the live-unbuilt fallback plan timeseries by week, split by provider, m
       COALESCE(meta.is_free, false) AS is_free,
       nullif(meta.session_id, '') AS session_id,
       nullif(meta.parent_session_id, '') AS parent_session_id,
-      -- Not recorded yet; a later change supplies the client request ID used to match closed turns.
-      NULL::text AS client_request_id,
+      meta.client_request_id,
       CASE WHEN meta.task_type = ANY($10::smallint[]) THEN meta.task_type END AS task_type,
       CASE WHEN meta.subtask_type = ANY($11::smallint[]) THEN meta.subtask_type END AS subtask_type,
       CASE WHEN meta.routing_outcome = ANY($12::smallint[]) THEN meta.routing_outcome END AS routing_outcome,
@@ -4405,8 +4393,7 @@ exports[`the mixed plan benchmark charges 1`] = `
       COALESCE(meta.is_free, false) AS is_free,
       nullif(meta.session_id, '') AS session_id,
       nullif(meta.parent_session_id, '') AS parent_session_id,
-      -- Not recorded yet; a later change supplies the client request ID used to match closed turns.
-      NULL::text AS client_request_id,
+      meta.client_request_id,
       CASE WHEN meta.task_type = ANY($18::smallint[]) THEN meta.task_type END AS task_type,
       CASE WHEN meta.subtask_type = ANY($19::smallint[]) THEN meta.subtask_type END AS subtask_type,
       CASE WHEN meta.routing_outcome = ANY($20::smallint[]) THEN meta.routing_outcome END AS routing_outcome,
@@ -4736,8 +4723,7 @@ exports[`the mixed plan breakdown by feature 1`] = `
       COALESCE(meta.is_free, false) AS is_free,
       nullif(meta.session_id, '') AS session_id,
       nullif(meta.parent_session_id, '') AS parent_session_id,
-      -- Not recorded yet; a later change supplies the client request ID used to match closed turns.
-      NULL::text AS client_request_id,
+      meta.client_request_id,
       CASE WHEN meta.task_type = ANY($9::smallint[]) THEN meta.task_type END AS task_type,
       CASE WHEN meta.subtask_type = ANY($10::smallint[]) THEN meta.subtask_type END AS subtask_type,
       CASE WHEN meta.routing_outcome = ANY($11::smallint[]) THEN meta.routing_outcome END AS routing_outcome,
@@ -4984,8 +4970,7 @@ exports[`the mixed plan breakdown by organization, personal 1`] = `
       COALESCE(meta.is_free, false) AS is_free,
       nullif(meta.session_id, '') AS session_id,
       nullif(meta.parent_session_id, '') AS parent_session_id,
-      -- Not recorded yet; a later change supplies the client request ID used to match closed turns.
-      NULL::text AS client_request_id,
+      meta.client_request_id,
       CASE WHEN meta.task_type = ANY($9::smallint[]) THEN meta.task_type END AS task_type,
       CASE WHEN meta.subtask_type = ANY($10::smallint[]) THEN meta.subtask_type END AS subtask_type,
       CASE WHEN meta.routing_outcome = ANY($11::smallint[]) THEN meta.routing_outcome END AS routing_outcome,
@@ -5268,8 +5253,7 @@ exports[`the mixed plan breakdown by project, own usage 1`] = `
       COALESCE(meta.is_free, false) AS is_free,
       nullif(meta.session_id, '') AS session_id,
       nullif(meta.parent_session_id, '') AS parent_session_id,
-      -- Not recorded yet; a later change supplies the client request ID used to match closed turns.
-      NULL::text AS client_request_id,
+      meta.client_request_id,
       CASE WHEN meta.task_type = ANY($12::smallint[]) THEN meta.task_type END AS task_type,
       CASE WHEN meta.subtask_type = ANY($13::smallint[]) THEN meta.subtask_type END AS subtask_type,
       CASE WHEN meta.routing_outcome = ANY($14::smallint[]) THEN meta.routing_outcome END AS routing_outcome,
@@ -5532,8 +5516,7 @@ exports[`the mixed plan summary, organization-wide 1`] = `
       COALESCE(meta.is_free, false) AS is_free,
       nullif(meta.session_id, '') AS session_id,
       nullif(meta.parent_session_id, '') AS parent_session_id,
-      -- Not recorded yet; a later change supplies the client request ID used to match closed turns.
-      NULL::text AS client_request_id,
+      meta.client_request_id,
       CASE WHEN meta.task_type = ANY($9::smallint[]) THEN meta.task_type END AS task_type,
       CASE WHEN meta.subtask_type = ANY($10::smallint[]) THEN meta.subtask_type END AS subtask_type,
       CASE WHEN meta.routing_outcome = ANY($11::smallint[]) THEN meta.routing_outcome END AS routing_outcome,
@@ -5773,8 +5756,7 @@ exports[`the mixed plan summary, personal 1`] = `
       COALESCE(meta.is_free, false) AS is_free,
       nullif(meta.session_id, '') AS session_id,
       nullif(meta.parent_session_id, '') AS parent_session_id,
-      -- Not recorded yet; a later change supplies the client request ID used to match closed turns.
-      NULL::text AS client_request_id,
+      meta.client_request_id,
       CASE WHEN meta.task_type = ANY($9::smallint[]) THEN meta.task_type END AS task_type,
       CASE WHEN meta.subtask_type = ANY($10::smallint[]) THEN meta.subtask_type END AS subtask_type,
       CASE WHEN meta.routing_outcome = ANY($11::smallint[]) THEN meta.routing_outcome END AS routing_outcome,
@@ -6074,8 +6056,7 @@ exports[`the mixed plan table by day, grouped by feature, auto model and inferen
       COALESCE(meta.is_free, false) AS is_free,
       nullif(meta.session_id, '') AS session_id,
       nullif(meta.parent_session_id, '') AS parent_session_id,
-      -- Not recorded yet; a later change supplies the client request ID used to match closed turns.
-      NULL::text AS client_request_id,
+      meta.client_request_id,
       CASE WHEN meta.task_type = ANY($10::smallint[]) THEN meta.task_type END AS task_type,
       CASE WHEN meta.subtask_type = ANY($11::smallint[]) THEN meta.subtask_type END AS subtask_type,
       CASE WHEN meta.routing_outcome = ANY($12::smallint[]) THEN meta.routing_outcome END AS routing_outcome,
@@ -6383,8 +6364,7 @@ exports[`the mixed plan table by day, grouped by user, model and project 1`] = `
       COALESCE(meta.is_free, false) AS is_free,
       nullif(meta.session_id, '') AS session_id,
       nullif(meta.parent_session_id, '') AS parent_session_id,
-      -- Not recorded yet; a later change supplies the client request ID used to match closed turns.
-      NULL::text AS client_request_id,
+      meta.client_request_id,
       CASE WHEN meta.task_type = ANY($19::smallint[]) THEN meta.task_type END AS task_type,
       CASE WHEN meta.subtask_type = ANY($20::smallint[]) THEN meta.subtask_type END AS subtask_type,
       CASE WHEN meta.routing_outcome = ANY($21::smallint[]) THEN meta.routing_outcome END AS routing_outcome,
@@ -6630,8 +6610,7 @@ exports[`the mixed plan table by hour, ungrouped 1`] = `
       COALESCE(meta.is_free, false) AS is_free,
       nullif(meta.session_id, '') AS session_id,
       nullif(meta.parent_session_id, '') AS parent_session_id,
-      -- Not recorded yet; a later change supplies the client request ID used to match closed turns.
-      NULL::text AS client_request_id,
+      meta.client_request_id,
       CASE WHEN meta.task_type = ANY($9::smallint[]) THEN meta.task_type END AS task_type,
       CASE WHEN meta.subtask_type = ANY($10::smallint[]) THEN meta.subtask_type END AS subtask_type,
       CASE WHEN meta.routing_outcome = ANY($11::smallint[]) THEN meta.routing_outcome END AS routing_outcome,
@@ -6898,8 +6877,7 @@ exports[`the mixed plan timeseries by day 1`] = `
       COALESCE(meta.is_free, false) AS is_free,
       nullif(meta.session_id, '') AS session_id,
       nullif(meta.parent_session_id, '') AS parent_session_id,
-      -- Not recorded yet; a later change supplies the client request ID used to match closed turns.
-      NULL::text AS client_request_id,
+      meta.client_request_id,
       CASE WHEN meta.task_type = ANY($9::smallint[]) THEN meta.task_type END AS task_type,
       CASE WHEN meta.subtask_type = ANY($10::smallint[]) THEN meta.subtask_type END AS subtask_type,
       CASE WHEN meta.routing_outcome = ANY($11::smallint[]) THEN meta.routing_outcome END AS routing_outcome,
@@ -7200,8 +7178,7 @@ exports[`the mixed plan timeseries by hour, split by model, filtered 1`] = `
       COALESCE(meta.is_free, false) AS is_free,
       nullif(meta.session_id, '') AS session_id,
       nullif(meta.parent_session_id, '') AS parent_session_id,
-      -- Not recorded yet; a later change supplies the client request ID used to match closed turns.
-      NULL::text AS client_request_id,
+      meta.client_request_id,
       CASE WHEN meta.task_type = ANY($24::smallint[]) THEN meta.task_type END AS task_type,
       CASE WHEN meta.subtask_type = ANY($25::smallint[]) THEN meta.subtask_type END AS subtask_type,
       CASE WHEN meta.routing_outcome = ANY($26::smallint[]) THEN meta.routing_outcome END AS routing_outcome,
@@ -7472,8 +7449,7 @@ exports[`the mixed plan timeseries by week, split by provider, market cost 1`] =
       COALESCE(meta.is_free, false) AS is_free,
       nullif(meta.session_id, '') AS session_id,
       nullif(meta.parent_session_id, '') AS parent_session_id,
-      -- Not recorded yet; a later change supplies the client request ID used to match closed turns.
-      NULL::text AS client_request_id,
+      meta.client_request_id,
       CASE WHEN meta.task_type = ANY($10::smallint[]) THEN meta.task_type END AS task_type,
       CASE WHEN meta.subtask_type = ANY($11::smallint[]) THEN meta.subtask_type END AS subtask_type,
       CASE WHEN meta.routing_outcome = ANY($12::smallint[]) THEN meta.routing_outcome END AS routing_outcome,
@@ -9452,8 +9428,7 @@ exports[`the sales demo plan benchmark charges 1`] = `
       COALESCE(meta.is_free, false) AS is_free,
       nullif(meta.session_id, '') AS session_id,
       nullif(meta.parent_session_id, '') AS parent_session_id,
-      -- Not recorded yet; a later change supplies the client request ID used to match closed turns.
-      NULL::text AS client_request_id,
+      meta.client_request_id,
       CASE WHEN meta.task_type = ANY($10::smallint[]) THEN meta.task_type END AS task_type,
       CASE WHEN meta.subtask_type = ANY($11::smallint[]) THEN meta.subtask_type END AS subtask_type,
       CASE WHEN meta.routing_outcome = ANY($12::smallint[]) THEN meta.routing_outcome END AS routing_outcome,
@@ -9722,8 +9697,7 @@ exports[`the sales demo plan breakdown by feature 1`] = `
       COALESCE(meta.is_free, false) AS is_free,
       nullif(meta.session_id, '') AS session_id,
       nullif(meta.parent_session_id, '') AS parent_session_id,
-      -- Not recorded yet; a later change supplies the client request ID used to match closed turns.
-      NULL::text AS client_request_id,
+      meta.client_request_id,
       CASE WHEN meta.task_type = ANY($6::smallint[]) THEN meta.task_type END AS task_type,
       CASE WHEN meta.subtask_type = ANY($7::smallint[]) THEN meta.subtask_type END AS subtask_type,
       CASE WHEN meta.routing_outcome = ANY($8::smallint[]) THEN meta.routing_outcome END AS routing_outcome,
@@ -9935,8 +9909,7 @@ exports[`the sales demo plan breakdown by project, own usage 1`] = `
       COALESCE(meta.is_free, false) AS is_free,
       nullif(meta.session_id, '') AS session_id,
       nullif(meta.parent_session_id, '') AS parent_session_id,
-      -- Not recorded yet; a later change supplies the client request ID used to match closed turns.
-      NULL::text AS client_request_id,
+      meta.client_request_id,
       CASE WHEN meta.task_type = ANY($6::smallint[]) THEN meta.task_type END AS task_type,
       CASE WHEN meta.subtask_type = ANY($7::smallint[]) THEN meta.subtask_type END AS subtask_type,
       CASE WHEN meta.routing_outcome = ANY($8::smallint[]) THEN meta.routing_outcome END AS routing_outcome,
@@ -10138,8 +10111,7 @@ exports[`the sales demo plan summary, organization-wide 1`] = `
       COALESCE(meta.is_free, false) AS is_free,
       nullif(meta.session_id, '') AS session_id,
       nullif(meta.parent_session_id, '') AS parent_session_id,
-      -- Not recorded yet; a later change supplies the client request ID used to match closed turns.
-      NULL::text AS client_request_id,
+      meta.client_request_id,
       CASE WHEN meta.task_type = ANY($6::smallint[]) THEN meta.task_type END AS task_type,
       CASE WHEN meta.subtask_type = ANY($7::smallint[]) THEN meta.subtask_type END AS subtask_type,
       CASE WHEN meta.routing_outcome = ANY($8::smallint[]) THEN meta.routing_outcome END AS routing_outcome,
@@ -10375,8 +10347,7 @@ exports[`the sales demo plan table by day, grouped by feature, auto model and in
       COALESCE(meta.is_free, false) AS is_free,
       nullif(meta.session_id, '') AS session_id,
       nullif(meta.parent_session_id, '') AS parent_session_id,
-      -- Not recorded yet; a later change supplies the client request ID used to match closed turns.
-      NULL::text AS client_request_id,
+      meta.client_request_id,
       CASE WHEN meta.task_type = ANY($6::smallint[]) THEN meta.task_type END AS task_type,
       CASE WHEN meta.subtask_type = ANY($7::smallint[]) THEN meta.subtask_type END AS subtask_type,
       CASE WHEN meta.routing_outcome = ANY($8::smallint[]) THEN meta.routing_outcome END AS routing_outcome,
@@ -10605,8 +10576,7 @@ exports[`the sales demo plan table by day, grouped by user, model and project 1`
       COALESCE(meta.is_free, false) AS is_free,
       nullif(meta.session_id, '') AS session_id,
       nullif(meta.parent_session_id, '') AS parent_session_id,
-      -- Not recorded yet; a later change supplies the client request ID used to match closed turns.
-      NULL::text AS client_request_id,
+      meta.client_request_id,
       CASE WHEN meta.task_type = ANY($10::smallint[]) THEN meta.task_type END AS task_type,
       CASE WHEN meta.subtask_type = ANY($11::smallint[]) THEN meta.subtask_type END AS subtask_type,
       CASE WHEN meta.routing_outcome = ANY($12::smallint[]) THEN meta.routing_outcome END AS routing_outcome,
@@ -10813,8 +10783,7 @@ exports[`the sales demo plan table by hour, ungrouped 1`] = `
       COALESCE(meta.is_free, false) AS is_free,
       nullif(meta.session_id, '') AS session_id,
       nullif(meta.parent_session_id, '') AS parent_session_id,
-      -- Not recorded yet; a later change supplies the client request ID used to match closed turns.
-      NULL::text AS client_request_id,
+      meta.client_request_id,
       CASE WHEN meta.task_type = ANY($6::smallint[]) THEN meta.task_type END AS task_type,
       CASE WHEN meta.subtask_type = ANY($7::smallint[]) THEN meta.subtask_type END AS subtask_type,
       CASE WHEN meta.routing_outcome = ANY($8::smallint[]) THEN meta.routing_outcome END AS routing_outcome,
@@ -11020,8 +10989,7 @@ exports[`the sales demo plan timeseries by day 1`] = `
       COALESCE(meta.is_free, false) AS is_free,
       nullif(meta.session_id, '') AS session_id,
       nullif(meta.parent_session_id, '') AS parent_session_id,
-      -- Not recorded yet; a later change supplies the client request ID used to match closed turns.
-      NULL::text AS client_request_id,
+      meta.client_request_id,
       CASE WHEN meta.task_type = ANY($6::smallint[]) THEN meta.task_type END AS task_type,
       CASE WHEN meta.subtask_type = ANY($7::smallint[]) THEN meta.subtask_type END AS subtask_type,
       CASE WHEN meta.routing_outcome = ANY($8::smallint[]) THEN meta.routing_outcome END AS routing_outcome,
@@ -11249,8 +11217,7 @@ exports[`the sales demo plan timeseries by hour, split by model, filtered 1`] = 
       COALESCE(meta.is_free, false) AS is_free,
       nullif(meta.session_id, '') AS session_id,
       nullif(meta.parent_session_id, '') AS parent_session_id,
-      -- Not recorded yet; a later change supplies the client request ID used to match closed turns.
-      NULL::text AS client_request_id,
+      meta.client_request_id,
       CASE WHEN meta.task_type = ANY($10::smallint[]) THEN meta.task_type END AS task_type,
       CASE WHEN meta.subtask_type = ANY($11::smallint[]) THEN meta.subtask_type END AS subtask_type,
       CASE WHEN meta.routing_outcome = ANY($12::smallint[]) THEN meta.routing_outcome END AS routing_outcome,
@@ -11457,8 +11424,7 @@ exports[`the sales demo plan timeseries by week, split by provider, market cost 
       COALESCE(meta.is_free, false) AS is_free,
       nullif(meta.session_id, '') AS session_id,
       nullif(meta.parent_session_id, '') AS parent_session_id,
-      -- Not recorded yet; a later change supplies the client request ID used to match closed turns.
-      NULL::text AS client_request_id,
+      meta.client_request_id,
       CASE WHEN meta.task_type = ANY($6::smallint[]) THEN meta.task_type END AS task_type,
       CASE WHEN meta.subtask_type = ANY($7::smallint[]) THEN meta.subtask_type END AS subtask_type,
       CASE WHEN meta.routing_outcome = ANY($8::smallint[]) THEN meta.routing_outcome END AS routing_outcome,

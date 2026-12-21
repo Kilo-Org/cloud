@@ -7,12 +7,15 @@ import {
   KILO_MOBILE_CLIENT_ID,
   OAuthErrorSchema,
   resourceOfAudience,
+  type TicketResponse,
+  TicketResponseSchema,
   type TokenResponse,
   TokenResponseSchema,
   UTS_GRANT_TYPES,
   UTS_REFRESH_TOKEN_PREFIX,
   UTS_REFRESH_TOKEN_TYPE_URN,
   UTS_REVOKE_PATH,
+  UTS_TICKETS_PATH,
   UTS_TOKEN_PATH,
   UtsClientAccessTokenClaimsSchema,
 } from '@kilocode/uts-contracts';
@@ -33,33 +36,50 @@ export const nativeWidgetKeySchema = z
     /^native:(development|production):[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
   );
 
-/** RFC 9449 section 8: the latest `DPoP-Nonce` each issuer's token endpoint answered with. */
+/**
+ * RFC 9449 section 8: the latest `DPoP-Nonce` each issuer answered with. The issuer keeps one
+ * nonce for its first-party endpoints, so a token and a ticket request share it.
+ */
 const serverNonces = new Map<string, string>();
 
-async function requestUtsToken<T>(
+/** The first-party endpoints the app proves a grant at, each with its own DPoP `htu`. */
+type UtsGrantEndpoint = typeof UTS_TOKEN_PATH | typeof UTS_TICKETS_PATH;
+
+/** A DPoP proof for `POST` at the endpoint, from the grant's key (device-bound or in-app). */
+async function grantProof(
   key: string,
-  params: URLSearchParams,
+  endpoint: UtsGrantEndpoint,
+  serverNonce: string | undefined
+): Promise<string> {
+  const { issuer, environment } = mobileUtsConfig();
+  // Bootstrap and restore can load the protocol without the platform's device crypto.
+  if (nativeWidgetKeySchema.safeParse(key).success) {
+    const { appUtsTicketProof, appUtsTokenProof } = await import('./uts-widget-key');
+    return endpoint === UTS_TOKEN_PATH
+      ? appUtsTokenProof(key, environment, serverNonce)
+      : appUtsTicketProof(key, environment, serverNonce);
+  }
+  const { dpopProof } = await import('./uts-dpop');
+  return dpopProof(key, issuer + endpoint, serverNonce);
+}
+
+/** One DPoP-proven form request to a first-party endpoint, with the grant's key. */
+type UtsGrantRequest = { endpoint: UtsGrantEndpoint; key: string; params: URLSearchParams };
+
+async function requestUtsGrant<T>(
+  { endpoint, key, params }: UtsGrantRequest,
   parse: (body: unknown) => T
 ): Promise<T> {
-  const { issuer, environment } = mobileUtsConfig();
-  const url = issuer + UTS_TOKEN_PATH;
+  const { issuer } = mobileUtsConfig();
+  const url = issuer + endpoint;
   params.set('client_id', KILO_MOBILE_CLIENT_ID);
   const controller = new AbortController();
   const timer = setTimeout(() => {
     controller.abort();
   }, endpointDeadlineMs);
   try {
-    const nativeKey = nativeWidgetKeySchema.safeParse(key).success;
     const send = async (serverNonce: string | undefined) => {
-      // Bootstrap and restore can load the protocol without the platform's device crypto.
-      let proof: string | undefined = undefined;
-      if (nativeKey) {
-        const { appUtsTokenProof } = await import('./uts-widget-key');
-        proof = await appUtsTokenProof(key, environment, serverNonce);
-      } else {
-        const { dpopProof } = await import('./uts-dpop');
-        proof = dpopProof(key, url, serverNonce);
-      }
+      const proof = await grantProof(key, endpoint, serverNonce);
       const response = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded', DPoP: proof },
@@ -107,7 +127,23 @@ async function requestUtsToken<T>(
 }
 
 export function requestUtsTokens(key: string, params: URLSearchParams): Promise<TokenResponse> {
-  return requestUtsToken(key, params, body => TokenResponseSchema.parse(body));
+  return requestUtsGrant({ endpoint: UTS_TOKEN_PATH, key, params }, body =>
+    TokenResponseSchema.parse(body)
+  );
+}
+
+/** A one-time ticket from the grant at `POST /tickets` (design 5.3), proven like a refresh. */
+export async function requestUtsTicket(
+  key: string,
+  params: URLSearchParams
+): Promise<TicketResponse> {
+  const result = await requestUtsGrant({ endpoint: UTS_TICKETS_PATH, key, params }, body =>
+    TicketResponseSchema.safeParse(body)
+  );
+  if (!result.success) {
+    throw new MobileUtsError('invalid_response');
+  }
+  return result.data;
 }
 
 export type MobileWidgetGrant = {
@@ -134,8 +170,9 @@ export async function exchangeHomeWidgetGrant(input: {
   if (input.organizationId !== null) {
     form.set('org', input.organizationId);
   }
-  const result = await requestUtsToken(input.key, form, body =>
-    HomeWidgetGrantResponseSchema.safeParse(body)
+  const result = await requestUtsGrant(
+    { endpoint: UTS_TOKEN_PATH, key: input.key, params: form },
+    body => HomeWidgetGrantResponseSchema.safeParse(body)
   );
   if (!result.success) {
     throw new MobileUtsError('invalid_response');

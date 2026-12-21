@@ -20,6 +20,7 @@ import {
   originalConnectionLive,
   selectedOrgAuthorityIsCurrent,
 } from '../subjects/selected-sso';
+import { effectiveSsoBinding } from '../workflow-grants/effective-sso';
 
 const grants = alias(workflowGrants, 'grant_row');
 const leaseRows = alias(leases, 'lease_row');
@@ -51,12 +52,7 @@ export const botRuntimeLeaseColumns = {
   organizationId: grants.orgId,
   purpose: grants.purpose,
   target: workSources.target,
-  ssoConnectionId: sql<
-    string | null
-  >`coalesce(${workSources.ssoConnectionId}, ${grants.ssoConnectionId})`,
-  ssoOrganizationId: sql<
-    string | null
-  >`coalesce(${workSources.ssoOrganizationId}, ${grants.ssoOrganizationId})`,
+  ...effectiveSsoBinding(grants),
   grantId: leaseRows.workGrantId,
   scope: leaseRows.launchScope,
   issuedAt: leaseRows.launchIssuedAt,
@@ -222,12 +218,7 @@ export async function botRuntimeSource(
       organizationId: grants.orgId,
       purpose: grants.purpose,
       target: workSources.target,
-      ssoConnectionId: sql<
-        string | null
-      >`coalesce(${workSources.ssoConnectionId}, ${grants.ssoConnectionId})`,
-      ssoOrganizationId: sql<
-        string | null
-      >`coalesce(${workSources.ssoOrganizationId}, ${grants.ssoOrganizationId})`,
+      ...effectiveSsoBinding(grants),
     })
     .from(grants)
     .innerJoin(workSources, eq(workSources.grantId, grants.id))

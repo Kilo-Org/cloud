@@ -1,7 +1,11 @@
 import 'server-only';
 
 import { sql } from 'drizzle-orm';
-import { isVirtualAutoModelId } from '@kilocode/auto-routing-contracts';
+import {
+  AUTO_ROUTING_CLASSIFIER_MODEL,
+  isAutoRoutingBillingModelId,
+  isVirtualAutoModelId,
+} from '@kilocode/auto-routing-contracts';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import {
   loadDailyDays,
@@ -10,7 +14,6 @@ import {
   usageSourceSql,
   type HourWindow,
 } from '@/lib/usage-analytics/query';
-import { ROUTING_CLASSIFIER_MODEL } from '@/lib/usage-analytics/auto-routing-usage-cohort';
 import { timedUsageQuery } from '@/lib/usage-query';
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -19,18 +22,13 @@ const TIMEOUT_MS = 10_000;
 // The gateway records a private custom model's usage under this provider; a public one is
 // recorded as `custom-public` and a partner as `partner`.
 const PRIVATE_CUSTOM_PROVIDER = 'custom';
-// Auto routing bills its own charges under `auto-routing/*` IDs: classifier charges
-// (`ROUTING_CLASSIFIER_MODEL`) and benchmark grader charges (`auto-routing/grader`), so the prefix
-// covers both rather than the classifier constant alone.
-const AUTO_ROUTING_PREFIX = 'auto-routing/';
-
 /** Billed microdollars per model; a missing model has none. */
 export type ModelSpend = ReadonlyMap<string, bigint>;
 
 /** Whether billed spend attributed to `model` can rank. */
 function isRankable(model: string): boolean {
   return !(
-    model.startsWith(AUTO_ROUTING_PREFIX) ||
+    isAutoRoutingBillingModelId(model) ||
     isVirtualAutoModelId(model) ||
     model.toLowerCase().endsWith(':batch')
   );
@@ -81,7 +79,7 @@ export async function readEligibleModelSpend(window: HourWindow): Promise<ModelS
         // rows without a served model when the classifier has no usage_model row.
         sql`NOT EXISTS (
           SELECT 1 FROM usage_model c
-          WHERE c.usage_model = ${ROUTING_CLASSIFIER_MODEL} AND c.usage_model_id = u.model_id
+          WHERE c.usage_model = ${AUTO_ROUTING_CLASSIFIER_MODEL} AND c.usage_model_id = u.model_id
         )`,
       ]);
       // Spend is grouped by model id first, so the model lookup only touches grouped rows.

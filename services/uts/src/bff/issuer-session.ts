@@ -1,4 +1,5 @@
 import { and, eq, gt, lt, sql } from 'drizzle-orm';
+import { advisoryTryLockSharedSql } from '../db/advisory-locks';
 import type { UtsDb } from '../db/client';
 import { accounts, browserSessions } from '../db/schema';
 import {
@@ -159,9 +160,7 @@ export async function readIssuerBrowserSession(
     const [candidate] = await tx
       .select({
         subject: browserSessions.accountId,
-        locked: sql<boolean>`pg_try_advisory_xact_lock_shared(
-          hashtextextended('uts.subject:' || ${browserSessions.accountId}::text, 0)
-        )`,
+        locked: sql<boolean>`${advisoryTryLockSharedSql('subject', sql`${browserSessions.accountId}::text`)}`,
       })
       .from(browserSessions)
       .where(match);

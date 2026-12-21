@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { writeSessionAudit } from '../bff/session-audit';
+import { advisoryLockSql } from '../db/advisory-locks';
 import type { UtsDb } from '../db/client';
 import { discordRunStreams as runs, discordRunStreamTickets as streamTickets } from '../db/schema';
 import {
@@ -141,9 +142,7 @@ export async function issueDiscordStreamTicket(
         FROM ${runs}
         WHERE reference = ${reference}
       ), locked AS (
-        SELECT pg_advisory_xact_lock(
-          hashtextextended('bot_runtime:' || ${environment} || ':' || target.run_id::uuid::text, 0)
-        )
+        SELECT ${advisoryLockSql('botRuntime', sql`${environment} || ':' || target.run_id::uuid::text`, 'exclusive')}
         FROM target
       )
       SELECT target.run_id AS "runId", target.payer_id AS "payerId", target.payer_org AS "payerOrg"

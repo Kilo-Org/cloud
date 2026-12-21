@@ -9,6 +9,7 @@ import { and, eq, ne, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { auditClientId, writeAuditEvent } from '../audit/write';
 import { byteaParameter } from '../bff/session-queries';
+import { advisoryLockSql } from '../db/advisory-locks';
 import { IdentityStoreError, type UtsDb } from '../db/client';
 import { gatePasses, notices, orgBotKeys, personalAccessTokens, revocations } from '../db/schema';
 import { credentialCreatedKey } from '../notices/store';
@@ -319,7 +320,7 @@ export async function createBotKey(
   }
   if (!botMembershipOk) return { outcome: 'bot_user_not_found' };
   await tx.execute(
-    sql`select pg_advisory_xact_lock(hashtextextended('uts.org_bot_keys:' || ${orgId}::uuid::text, 0))`
+    sql`select ${advisoryLockSql('orgBotKeys', sql`${orgId}::uuid::text`, 'exclusive')}`
   );
   const { rows: quotaRows } = await tx.execute(sql`
     select

@@ -479,7 +479,7 @@ describe('model stats snapshot cache', () => {
     mockOrderBy.mockResolvedValue([entry({ isStealth: true })]);
     const current = await cache.getModelStatsSnapshot();
     pending.resolve([entry()]);
-    expect(enkrypt.enkryptFor(await old, 'provider/model')).toBeUndefined();
+    expect(cache.isModelStatsSnapshotFresh(await old)).toBe(false);
     expect(await cache.getModelStatsSnapshot()).toBe(current);
     expect(mockSelect).toHaveBeenCalledTimes(2);
   });

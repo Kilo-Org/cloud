@@ -4,7 +4,6 @@ import { writeAuditEvent } from '../../audit/write';
 import { endBrowserSessionsOf, endDeviceGrantsOf } from '../../bff/session-end';
 import { type UtsDb, type WaitUntil, withIdentityStore } from '../../db/client';
 import {
-  accounts,
   authorizationCodes,
   backchannelLogoutTokens,
   browserSessions,
@@ -25,6 +24,7 @@ import { FeedEntriesSchema, grantFeedExpiry } from '../../revocation/entries';
 import { feedPublisher } from '../../revocation/publish';
 import { feedEntriesOfTransaction, verifiedFeedEntries } from '../../revocation/store';
 import { lockSubject } from '../../subjects/authority-locks';
+import { writeSubjectRevocationCutoff } from '../../subjects/revocation-cutoff';
 import type { Window } from '../../windows';
 import { lockAccount } from '../identity-settlement';
 import {
@@ -310,23 +310,7 @@ export async function applyBackchannelLogout(
 
       // A user logout also advances the account's revocation cutoff and publishes the matching
       // `subject` feed entry so tokens issued before this logout cannot verify or refresh.
-      const {
-        rows: [{ cutoff }],
-      } = await tx.execute<{ cutoff: string }>(sql`
-        INSERT INTO ${revocations} (kind, subject_id, revoked_before, feed_expires_at)
-        VALUES ('subject', ${accountId}, clock_timestamp(), now() + interval '70 minutes')
-        ON CONFLICT (kind, subject_id) DO UPDATE SET
-          revoked_before = CASE WHEN ${revocations.revokedAt} = now() THEN ${revocations.revokedBefore}
-            ELSE greatest(${revocations.revokedBefore}, excluded.revoked_before) END,
-          revoked_at = now(),
-          feed_expires_at = greatest(${revocations.feedExpiresAt}, excluded.feed_expires_at)
-        RETURNING revoked_before::text AS cutoff
-      `);
-      if (cutoff === undefined) throw new Error('subject revocation upsert returned no cutoff');
-      await tx
-        .update(accounts)
-        .set({ revokedBefore: cutoff, updatedAt: now })
-        .where(eq(accounts.id, accountId));
+      await writeSubjectRevocationCutoff(tx, accountId, 70);
     }
   }
 

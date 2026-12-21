@@ -90,7 +90,7 @@ import { webClientKeys } from './bff/client-auth';
 import type { WebClientDeps } from './bff/deps';
 import { webSessionAccess } from './bff/store';
 import { memoizeOrgsDirectory, memoizeSsoAuthority } from './sso-authority/cache';
-import { type HandleWindows } from './bff/limits';
+import { browserSessionWindows } from './bff/limits';
 import { webClientUnavailable } from './bff/responses';
 import { type AccountDeps, handleAccountRequest, isAccountPath } from './account/routes';
 import { type AccountPorts, identityStoreAccount } from './account/store';
@@ -269,10 +269,7 @@ const delegationWindows = {
   revoke: newExchangeWindows(),
   workspace: newExchangeWindows(),
 };
-/** The workflow-grant create route's per-handle call windows, per isolate (src/bff/limits.ts). */
-const workflowWindows: HandleWindows = new Map();
-/** The browser-session API's per-handle call windows, per isolate (src/bff/limits.ts). */
-const browserSessionWindows: HandleWindows = new Map();
+
 const BITBUCKET_REVOKE_PATHS = new Map<string, 'workspace-access-token' | 'code-review'>([
   [UTS_BITBUCKET_WORKSPACE_ACCESS_TOKEN_GRANT_REVOKE_PATH, 'workspace-access-token'],
   [UTS_BITBUCKET_CODE_REVIEW_GRANT_REVOKE_PATH, 'code-review'],
@@ -555,7 +552,7 @@ function workflowGrantDeps(
         : null,
     scopes: mint.scopes,
     policies: workflowTokenPolicies(env, mint.scopes),
-    windows: workflowWindows,
+    windows: browserSessionWindows,
     now: Date.now,
   };
 }

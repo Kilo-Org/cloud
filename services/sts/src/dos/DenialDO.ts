@@ -12,6 +12,7 @@ import {
   collapsedOverflowDenial,
   denialKey,
   isOverflowKey,
+  overflowBucketPrefix,
   overflowBucketRange,
   overflowDenial,
   overflowKey,
@@ -104,58 +105,80 @@ export class DenialDO extends DurableObject<Env> {
     }
     const counts = DenialCountsSchema.parse(raw);
     const now = Date.now();
+    // Both maps are scoped to this synchronous batch and discarded on return.
+    const distinctByMinute = new Map<
+      string,
+      { total: number; byActorChannel: Map<string, number> }
+    >();
+    const overflowBuckets = new Map<string, Set<string>>();
     for (const { denial, count, overflow, minute: claimed } of counts) {
       const minute = acceptedMinute(claimed, now);
       if (overflow || HIGH_CARDINALITY_DENIAL_REASONS[denial.reason] === true) {
-        this.#addOverflow(minute, denial, count);
+        this.#addOverflow(minute, denial, count, overflowBuckets);
         continue;
       }
       const key = denialKey(denial);
       // One conditional write for a known denial; only a miss counts the minute's rows.
       if (this.#increment(minute, key, count)) continue;
+      let distinct = distinctByMinute.get(minute);
+      if (distinct === undefined) {
+        distinct = this.#namedDistinctIn(minute);
+        distinctByMinute.set(minute, distinct);
+      }
+      const actorChannel = `${denial.actor}\0${denial.channel}`;
+      const actorDistinct = distinct.byActorChannel.get(actorChannel) ?? 0;
       if (
-        this.#distinctForActorIn(minute, denial.actor, denial.channel) <
-          MAX_DISTINCT_PER_ACTOR_PER_MINUTE &&
-        this.#distinctIn(minute) < MAX_DISTINCT_PER_MINUTE
+        actorDistinct < MAX_DISTINCT_PER_ACTOR_PER_MINUTE &&
+        distinct.total < MAX_DISTINCT_PER_MINUTE
       ) {
         this.#db.insert(schema.denialWindow).values({ minute, key, count, denial }).run();
+        distinct.total += 1;
+        distinct.byActorChannel.set(actorChannel, actorDistinct + 1);
       } else {
-        this.#addOverflow(minute, denial, count);
+        this.#addOverflow(minute, denial, count, overflowBuckets);
       }
     }
     await this.#scheduleAlarm(now, false);
     return { ok: true };
   }
 
-  #addOverflow(minute: string, denial: Denial, count: number): void {
+  #addOverflow(
+    minute: string,
+    denial: Denial,
+    count: number,
+    overflowBuckets: Map<string, Set<string>>
+  ): void {
     const collapsed = collapsedOverflowDenial(denial);
     const collapsedKey = overflowKey(collapsed);
     const actorKey = overflowKey(denial);
     let key = collapsedKey;
     if (actorKey !== collapsedKey) {
-      // Exact probe on the (minute, key) primary key: an existing per-actor row needs no count.
-      const exists = this.#db
-        .select({ key: schema.denialWindow.key })
-        .from(schema.denialWindow)
-        .where(and(eq(schema.denialWindow.minute, minute), eq(schema.denialWindow.key, actorKey)))
-        .get();
-      if (exists !== undefined) key = actorKey;
-      else {
-        // Count only this bucket's per-actor rows on the primary key, excluding its collapsed row.
+      const bucketKey = `${minute}\0${overflowBucketPrefix(denial)}`;
+      let actors = overflowBuckets.get(bucketKey);
+      if (actors === undefined) {
+        // Load this bucket's per-actor keys once per batch; the primary key range excludes
+        // the collapsed row, so the set's size is the bucket's per-actor count.
         const range = overflowBucketRange(denial);
-        const rows =
-          this.#db
-            .select({ count: sql<number>`count(*)` })
-            .from(schema.denialWindow)
-            .where(
-              and(
-                eq(schema.denialWindow.minute, minute),
-                sql`${schema.denialWindow.key} >= ${range.start} AND ${schema.denialWindow.key} < ${range.end}`,
-                ne(schema.denialWindow.key, collapsedKey)
-              )
+        const rows = this.#db
+          .select({ key: schema.denialWindow.key })
+          .from(schema.denialWindow)
+          .where(
+            and(
+              eq(schema.denialWindow.minute, minute),
+              sql`${schema.denialWindow.key} >= ${range.start} AND ${schema.denialWindow.key} < ${range.end}`,
+              ne(schema.denialWindow.key, collapsedKey)
             )
-            .get()?.count ?? 0;
-        if (rows < MAX_DISTINCT_OVERFLOW_ACTORS_PER_BUCKET_PER_MINUTE) key = actorKey;
+          )
+          .all();
+        actors = new Set(rows.map(row => row.key));
+        overflowBuckets.set(bucketKey, actors);
+      }
+      if (
+        actors.has(actorKey) ||
+        actors.size < MAX_DISTINCT_OVERFLOW_ACTORS_PER_BUCKET_PER_MINUTE
+      ) {
+        key = actorKey;
+        actors.add(actorKey);
       }
     }
     this.#db
@@ -255,9 +278,15 @@ export class DenialDO extends DurableObject<Env> {
     );
   }
 
-  /** Named rows one actor holds in a minute on one channel (the minute's rows are few). */
-  #distinctForActorIn(minute: string, actor: string, channel: Denial['channel']): number {
-    return this.#db
+  /**
+   * Named rows in one minute, counted once per batch: the minute's total and per
+   * actor-and-channel counts (the minute's rows are few).
+   */
+  #namedDistinctIn(minute: string): {
+    total: number;
+    byActorChannel: Map<string, number>;
+  } {
+    const rows = this.#db
       .select({ denial: schema.denialWindow.denial })
       .from(schema.denialWindow)
       .where(
@@ -266,23 +295,13 @@ export class DenialDO extends DurableObject<Env> {
           sql`${schema.denialWindow.key} NOT GLOB ${OVERFLOW_KEY_GLOB}`
         )
       )
-      .all()
-      .filter(row => row.denial.actor === actor && row.denial.channel === channel).length;
-  }
-
-  #distinctIn(minute: string): number {
-    return (
-      this.#db
-        .select({ count: sql<number>`count(*)` })
-        .from(schema.denialWindow)
-        .where(
-          and(
-            eq(schema.denialWindow.minute, minute),
-            sql`${schema.denialWindow.key} NOT GLOB ${OVERFLOW_KEY_GLOB}`
-          )
-        )
-        .get()?.count ?? 0
-    );
+      .all();
+    const byActorChannel = new Map<string, number>();
+    for (const { denial } of rows) {
+      const actorChannel = `${denial.actor}\0${denial.channel}`;
+      byActorChannel.set(actorChannel, (byActorChannel.get(actorChannel) ?? 0) + 1);
+    }
+    return { total: rows.length, byActorChannel };
   }
 
   /** The oldest minute with an open window, or null when none is open. */

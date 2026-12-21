@@ -5,6 +5,7 @@ import {
 } from '@kilocode/app-shared/organizations/model-access';
 import {
   ENKRYPT_PII_GROUPS as APP_SHARED_ENKRYPT_PII_GROUPS,
+  ORGANIZATION_BROWSER_CONTROL_MODES as APP_SHARED_ORGANIZATION_BROWSER_CONTROL_MODES,
   ORGANIZATION_ROLES as APP_SHARED_ORGANIZATION_ROLES,
 } from '@kilocode/app-shared/organizations';
 import {
@@ -40,6 +41,8 @@ import {
   ReasoningEffortSchema,
   OrganizationAutoModelSettingsSchema,
   OrganizationBrowserAllowedOriginSchema,
+  OrganizationBrowserControlSchema,
+  ORGANIZATION_BROWSER_CONTROL_MODES,
   ORGANIZATION_ROLES,
   OrganizationSettingsSchema,
   normalizeOrganizationBrowserOrigin,
@@ -1625,5 +1628,17 @@ describe('Enkrypt guardrail contracts', () => {
 describe('organization role contract', () => {
   it('re-exports the canonical role list by reference', () => {
     expect(ORGANIZATION_ROLES).toBe(APP_SHARED_ORGANIZATION_ROLES);
+  });
+});
+
+describe('organization browser control contract', () => {
+  it('re-exports the canonical mode tuple by reference and validates every mode', () => {
+    expect(ORGANIZATION_BROWSER_CONTROL_MODES).toBe(APP_SHARED_ORGANIZATION_BROWSER_CONTROL_MODES);
+    expect(OrganizationBrowserControlSchema.options).toEqual([
+      ...APP_SHARED_ORGANIZATION_BROWSER_CONTROL_MODES,
+    ]);
+    for (const mode of APP_SHARED_ORGANIZATION_BROWSER_CONTROL_MODES) {
+      expect(OrganizationBrowserControlSchema.safeParse(mode).success).toBe(true);
+    }
   });
 });

@@ -12,7 +12,11 @@ import {
   MAX_AGENT_DESCRIPTION_LENGTH,
   RESERVED_AGENT_SLUGS,
 } from '@kilocode/app-shared/agent-profile';
-import { AUDIT_REGION_TAGS, ENKRYPT_PII_GROUPS } from '@kilocode/app-shared/organizations';
+import {
+  AUDIT_REGION_TAGS,
+  ENKRYPT_PII_GROUPS,
+  ORGANIZATION_BROWSER_CONTROL_MODES,
+} from '@kilocode/app-shared/organizations';
 import {
   CUSTOM_ROUTER_MODEL_PREFIX,
   KILO_AUTO_MODEL_NAMESPACE_PREFIX,
@@ -1895,9 +1899,10 @@ export type OrganizationMcpConnectTarget =
 export const OrganizationDataRegionSchema = z.enum(AUDIT_REGION_TAGS);
 export type OrganizationDataRegion = z.infer<typeof OrganizationDataRegionSchema>;
 
-// How Kilo clients may drive a browser for this organization's members: anything the
-// member configured, the bundled Playwright browser only, or no browser tools at all.
-export const ORGANIZATION_BROWSER_CONTROL_MODES = ['allow', 'playwright_only', 'off'] as const;
+// How Kilo clients may drive a browser for this organization's members. The
+// canonical tuple lives in @kilocode/app-shared/organizations so the stored
+// schema and the audit-log detail validator cannot drift.
+export { ORGANIZATION_BROWSER_CONTROL_MODES };
 export const OrganizationBrowserControlSchema = z.enum(ORGANIZATION_BROWSER_CONTROL_MODES);
 export type OrganizationBrowserControl = z.infer<typeof OrganizationBrowserControlSchema>;
 

@@ -635,6 +635,13 @@ const restEntries: PrivilegedInventoryEntry[] = [
     target: 'user',
   },
   {
+    id: 'rest.cliSessionBlobUpload',
+    surface: 'rest',
+    route: '/api/upload-cli-session-blob-v2',
+    write: 'support_write',
+    target: 'organization',
+  },
+  {
     id: 'rest.integrations',
     surface: 'rest',
     route: '/api/integrations*',
@@ -1314,6 +1321,15 @@ export const organizationElevationWriteSites: readonly OrganizationElevationWrit
     route: '/api/organizations/[id]/user-tokens',
     method: 'POST',
     audit: { kind: 'skipped', reason: MEMBERSHIP_ONLY_ORG_CONTEXT },
+  },
+  {
+    route: '/api/upload-cli-session-blob-v2',
+    method: 'POST',
+    audit: {
+      kind: 'skipped',
+      reason:
+        'session ownership requires cli_sessions.kilo_user_id to equal the caller; the organization guard validates live membership and SSO only',
+    },
   },
   {
     route: '/payments/topup',

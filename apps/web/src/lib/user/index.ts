@@ -1,6 +1,6 @@
 import { callerAddressOrNull } from '@/lib/auth/caller-address';
 import { deleteStepUpRowsForUser } from '@kilocode/web-shared/lib/admin/step-up-store';
-import { SIGN_IN_METHOD_REFUSAL_CODES } from '@kilocode/app-shared/auth';
+import { PENDING_LINK_FAILURES, SIGN_IN_METHOD_REFUSAL_CODES } from '@kilocode/app-shared/auth';
 import { UpstreamApiError } from '@kilocode/web-shared/lib/trpc/transport';
 import { createStripeCustomer, deleteStripeCustomer } from '@kilocode/web-shared/lib/stripe-client';
 import { randomUUID } from 'crypto';
@@ -1935,7 +1935,7 @@ export async function linkAccountToExistingUser(
   if (!linkResult.success) {
     // ACCOUNT-ALREADY-LINKED and PROVIDER-ALREADY-LINKED are expected user
     // errors; only LINKING-FAILED indicates a system failure worth Sentry.
-    if (linkResult.error === 'LINKING-FAILED') {
+    if (linkResult.error === PENDING_LINK_FAILURES.linkingFailed) {
       captureException(new Error(`Account linking failed: ${linkResult.error}`), {
         tags: {
           operation: 'account_linking',
@@ -3787,9 +3787,9 @@ export async function getWorkOSOrganization(domain: string) {
 }
 
 type LinkAuthErrors =
-  | 'ACCOUNT-ALREADY-LINKED'
-  | 'PROVIDER-ALREADY-LINKED'
-  | 'LINKING-FAILED'
+  | typeof PENDING_LINK_FAILURES.accountAlreadyLinked
+  | typeof PENDING_LINK_FAILURES.providerAlreadyLinked
+  | typeof PENDING_LINK_FAILURES.linkingFailed
   | 'SIGNUP-UNAVAILABLE';
 /** `linkedAt` is when the link row was written, or null when the identical account was already linked. */
 export type LinkAuthProviderResult = Result<{ linkedAt: string | null }, LinkAuthErrors>;
@@ -3817,7 +3817,7 @@ export async function linkAuthProviderToUser(
   );
 
   if (existing_kilo_user_id && existing_kilo_user_id !== kiloUserId) {
-    return failureResult('ACCOUNT-ALREADY-LINKED');
+    return failureResult(PENDING_LINK_FAILURES.accountAlreadyLinked);
   }
 
   // Check if user already has this provider linked
@@ -3834,7 +3834,7 @@ export async function linkAuthProviderToUser(
     if (existingProvider.provider_account_id === authProviderData.provider_account_id) {
       return successResult({ linkedAt: null });
     }
-    return failureResult('PROVIDER-ALREADY-LINKED');
+    return failureResult(PENDING_LINK_FAILURES.providerAlreadyLinked);
   }
   if (await requiresWebAuthorityHold(kiloUserId)) throw new WebAuthorityHoldUnavailable();
 
@@ -3876,7 +3876,7 @@ export async function linkAuthProviderToUser(
     if (txHooks?.assertAuthorized && !(await txHooks.assertAuthorized(tx))) return null;
     // Auto-link authorization can lock the SSO domain. Take the identity lock second, as signup does.
     if (openAiHmac && (await isBlockedOpenAiIdentity(openAiHmac, 'link', tx)))
-      return 'ACCOUNT-ALREADY-LINKED' as const;
+      return PENDING_LINK_FAILURES.accountAlreadyLinked;
     const rows = await insert(tx);
     if (rows.length > 0 && webAuthorityEnabled()) await advanceUserAuthorityVersion(tx, kiloUserId);
     if (rows.length > 0 && txHooks?.afterLinkInTx) await txHooks.afterLinkInTx(tx);
@@ -3886,12 +3886,12 @@ export async function linkAuthProviderToUser(
     ? await withWebAuthorityWriter(linkLocked)
     : await db.transaction(linkLocked);
   if (linkedRows === 'unavailable') return failureResult('SIGNUP-UNAVAILABLE');
-  if (linkedRows === null) return failureResult('LINKING-FAILED');
-  if (linkedRows === 'ACCOUNT-ALREADY-LINKED') return failureResult(linkedRows);
+  if (linkedRows === null) return failureResult(PENDING_LINK_FAILURES.linkingFailed);
+  if (linkedRows === PENDING_LINK_FAILURES.accountAlreadyLinked) return failureResult(linkedRows);
   const [newAuthProvider] = linkedRows;
 
   if (!newAuthProvider) {
-    return failureResult('LINKING-FAILED');
+    return failureResult(PENDING_LINK_FAILURES.linkingFailed);
   }
 
   return successResult({ linkedAt: newAuthProvider.created_at });

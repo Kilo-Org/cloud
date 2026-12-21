@@ -27,7 +27,7 @@ import {
   settleExpiredUtsAuthHandoffs,
 } from '@/lib/auth/uts-account-import';
 import { hashOpaqueSecret } from './secret-hash';
-import type { PendingLinkFailureReason } from '@kilocode/app-shared/auth';
+import { PENDING_LINK_FAILURES, type PendingLinkFailureReason } from '@kilocode/app-shared/auth';
 import type { SsoDomainAuthority } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 
 const useSecureCookies = NEXTAUTH_URL?.startsWith('https://') ?? false;
@@ -311,7 +311,7 @@ export async function completePendingLink(
   ssoAuthority?: SsoDomainAuthority | null
 ): Promise<PendingLinkResult> {
   const parsed = parseSecret(secret);
-  if (!parsed) return { status: 'failed', reason: 'EXPIRED' };
+  if (!parsed) return { status: 'failed', reason: PENDING_LINK_FAILURES.expired };
   return completePendingLinkByHash(hashPendingLinkSecret(parsed), resolvedUserId, ssoAuthority);
 }
 
@@ -340,11 +340,11 @@ async function completePendingLinkByHash(
     });
   if (!row) {
     const live = await getLivePendingLinkByHash(secretHash);
-    if (!live) return { status: 'failed', reason: 'EXPIRED' };
+    if (!live) return { status: 'failed', reason: PENDING_LINK_FAILURES.expired };
     if (live.kilo_user_id !== resolvedUserId) {
-      return { status: 'failed', reason: 'WRONG_ACCOUNT' };
+      return { status: 'failed', reason: PENDING_LINK_FAILURES.wrongAccount };
     }
-    return { status: 'failed', reason: 'LINKING-FAILED' };
+    return { status: 'failed', reason: PENDING_LINK_FAILURES.linkingFailed };
   }
 
   const restoreClaim = async () => {
@@ -415,10 +415,10 @@ async function completePendingLinkByHash(
   if (!linkResult.success) {
     await restoreClaim();
     const reason: PendingLinkFailureReason =
-      linkResult.error === 'ACCOUNT-ALREADY-LINKED' ||
-      linkResult.error === 'PROVIDER-ALREADY-LINKED'
+      linkResult.error === PENDING_LINK_FAILURES.accountAlreadyLinked ||
+      linkResult.error === PENDING_LINK_FAILURES.providerAlreadyLinked
         ? linkResult.error
-        : 'LINKING-FAILED';
+        : PENDING_LINK_FAILURES.linkingFailed;
     return { status: 'failed', reason };
   }
   await recordAcceptedUtsAccountImport(
@@ -439,7 +439,7 @@ async function completeFailClosed(
   try {
     return await complete();
   } catch {
-    return { status: 'failed', reason: 'LINKING-FAILED' };
+    return { status: 'failed', reason: PENDING_LINK_FAILURES.linkingFailed };
   }
 }
 

@@ -28,6 +28,8 @@ const mockFindUserByNormalizedEmail = jest.mocked(findUserByNormalizedEmail);
 const mockGetWorkOSOrganization = jest.mocked(getWorkOSOrganization);
 const mockCheckRateLimit = jest.mocked(checkRateLimit);
 const mockResolveSsoAuthorityForDomain = jest.mocked(resolveSsoAuthorityForDomain);
+const turnstileIssuedAt = Math.floor(Date.now() / 1000);
+const turnstileExpiresAt = turnstileIssuedAt + 600;
 
 describe('POST /api/auth/magic-link', () => {
   const createRequest = (
@@ -64,9 +66,11 @@ describe('POST /api/auth/magic-link', () => {
       success: true,
       token: {
         ip: '192.168.1.1',
+        // The token was minted moments ago; its lifetime stays inside the verification window.
         guid: '00000000-0000-0000-0000-000000000000',
-        iat: 1234567890,
-        exp: 1234567890 + 3600,
+        action: 'magic-link',
+        iat: turnstileIssuedAt,
+        exp: turnstileExpiresAt,
       },
     });
 
@@ -99,7 +103,8 @@ describe('POST /api/auth/magic-link', () => {
       message: 'Magic link sent to your email',
     });
 
-    expect(mockVerifyTurnstileJWT).toHaveBeenCalledWith('magic-link');
+    expect(mockVerifyTurnstileJWT).toHaveBeenCalledWith('magic-link', 'magic-link');
+    expect(response.cookies.get('turnstile_jwt')?.value).toBe('');
     expect(mockCheckRateLimit).toHaveBeenCalledWith('magic-link-email', {
       headers: { host: 'localhost:3000', 'x-forwarded-for': '', 'x-real-ip': '' },
       rateLimitKey: expect.stringMatching(/^magic-link-email:[A-Za-z0-9_-]+$/),
@@ -230,6 +235,13 @@ describe('POST /api/auth/magic-link', () => {
     expect(mockGetWorkOSOrganization).toHaveBeenCalledWith('example.com');
     expect(mockCreateMagicLinkToken).not.toHaveBeenCalled();
     expect(mockSendMagicLinkEmail).not.toHaveBeenCalled();
+    const cookie = response.cookies.get('turnstile_jwt');
+    expect(cookie?.value).toBeTruthy();
+    const payload = JSON.parse(
+      Buffer.from((cookie?.value ?? '').split('.')[1] ?? '', 'base64url').toString()
+    ) as { action?: string; exp?: number };
+    expect(payload.action).toBe('oauth');
+    expect(payload.exp).toBe(turnstileExpiresAt);
   });
 
   it('fails closed when WorkOS is missing for an SSO-protected domain', async () => {

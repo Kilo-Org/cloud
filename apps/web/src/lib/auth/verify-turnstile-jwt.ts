@@ -5,6 +5,11 @@ import { z } from 'zod';
 import { verifyPurposeJwt } from '@/lib/auth/purpose-jwt-secret';
 import { getTrustedSignupClientIp } from '@/lib/auth/trusted-signup-ip';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
+import { getRedisClient } from '@kilocode/web-shared/lib/redis';
+import {
+  TURNSTILE_VERIFICATION_TTL_SECONDS,
+  type TurnstileAction,
+} from '@/lib/auth/turnstile-verification';
 
 const turnstileJwtPayloadSchema = z.object({
   /**
@@ -13,6 +18,7 @@ const turnstileJwtPayloadSchema = z.object({
    */
   guid: z.custom<UUID>(value => z.uuid().safeParse(value).success),
   ip: z.string(),
+  action: z.enum(['sso-discovery', 'magic-link', 'oauth', 'post-discovery']),
   iat: z.number(),
   exp: z.number(),
 });
@@ -23,16 +29,32 @@ export type TurnstileJwtVerification =
   | { ok: true; payload: TurnstileJwtPayload }
   | { ok: false; reason: 'missing' }
   | { ok: false; reason: 'invalid'; error: unknown }
-  | { ok: false; reason: 'ip_mismatch'; tokenIp: string; clientIp: string | undefined };
+  | { ok: false; reason: 'ip_mismatch'; tokenIp: string; clientIp: string | undefined }
+  | { ok: false; reason: 'action_mismatch' }
+  | { ok: false; reason: 'replayed' }
+  | { ok: false; reason: 'store_unavailable' };
+
+/** Extra retention on the used-record beyond the token's own remaining lifetime. */
+const USED_TOKEN_RETENTION_SKEW_SECONDS = 60;
+
+function actionMatches(tokenAction: TurnstileAction, expectedAction: TurnstileAction): boolean {
+  if (tokenAction === expectedAction) return true;
+  return (
+    tokenAction === 'post-discovery' &&
+    (expectedAction === 'magic-link' || expectedAction === 'oauth')
+  );
+}
 
 /**
  * Verifies a `turnstile_jwt` value: an HS256 signature under its purpose key
- * (`purpose-jwt-secret.ts`), the payload shape, and the trusted client address
- * the token binds.
+ * (`purpose-jwt-secret.ts`), the token shape, its lifetime, the action the
+ * request requires, the trusted client address the token binds, and single-use
+ * consumption of its guid in Redis. A token is accepted at most once.
  */
 export async function verifyTurnstileJwtValue(
   value: string | undefined,
-  requestHeaders: Headers
+  requestHeaders: Headers,
+  expectedAction: TurnstileAction
 ): Promise<TurnstileJwtVerification> {
   if (!value) return { ok: false, reason: 'missing' };
   let claim: unknown;
@@ -43,9 +65,33 @@ export async function verifyTurnstileJwtValue(
   }
   const payload = turnstileJwtPayloadSchema.safeParse(claim);
   if (!payload.success) return { ok: false, reason: 'invalid', error: payload.error };
+  if (payload.data.exp - payload.data.iat > TURNSTILE_VERIFICATION_TTL_SECONDS) {
+    return {
+      ok: false,
+      reason: 'invalid',
+      error: new Error('Turnstile JWT lifetime exceeds the verification window'),
+    };
+  }
+  if (!actionMatches(payload.data.action, expectedAction)) {
+    return { ok: false, reason: 'action_mismatch' };
+  }
   const clientIp = getTrustedSignupClientIp(requestHeaders);
   if (!clientIp || payload.data.ip !== clientIp) {
     return { ok: false, reason: 'ip_mismatch', tokenIp: payload.data.ip, clientIp };
+  }
+  const remainingSeconds = payload.data.exp - Math.floor(Date.now() / 1000);
+  if (remainingSeconds <= 0) {
+    return { ok: false, reason: 'invalid', error: new Error('Turnstile JWT expired') };
+  }
+  try {
+    const redis = await getRedisClient();
+    const result = await redis.set(`auth:turnstile-jwt:used:${payload.data.guid}`, '1', {
+      nx: true,
+      ex: remainingSeconds + USED_TOKEN_RETENTION_SKEW_SECONDS,
+    });
+    if (result !== 'OK') return { ok: false, reason: 'replayed' };
+  } catch {
+    return { ok: false, reason: 'store_unavailable' };
   }
   return { ok: true, payload: payload.data };
 }
@@ -58,14 +104,16 @@ export async function verifyTurnstileJwtValue(
  * @returns Verified token payload on success, or NextResponse with error on failure
  */
 export async function verifyTurnstileJWT(
-  context: string
+  context: string,
+  expectedAction: TurnstileAction
 ): Promise<
   { success: true; token: TurnstileJwtPayload } | { success: false; response: NextResponse }
 > {
   const warnInSentry = sentryLogger(context, 'warning');
   const verification = await verifyTurnstileJwtValue(
     (await cookies()).get('turnstile_jwt')?.value,
-    await headers()
+    await headers(),
+    expectedAction
   );
   if (verification.ok) return { success: true, token: verification.payload };
 
@@ -94,6 +142,30 @@ export async function verifyTurnstileJWT(
       return {
         success: false,
         response: NextResponse.json({ error: 'Security verification failed' }, { status: 401 }),
+      };
+    case 'action_mismatch':
+      warnInSentry('SECURITY: Turnstile JWT action does not match this request');
+      return {
+        success: false,
+        response: NextResponse.json({ error: 'Invalid security verification' }, { status: 401 }),
+      };
+    case 'replayed':
+      warnInSentry('SECURITY: Turnstile JWT replay refused');
+      return {
+        success: false,
+        response: NextResponse.json(
+          { error: 'Security verification already used' },
+          { status: 401 }
+        ),
+      };
+    case 'store_unavailable':
+      warnInSentry('SECURITY: Turnstile replay store unavailable');
+      return {
+        success: false,
+        response: NextResponse.json(
+          { error: 'Security verification unavailable' },
+          { status: 503 }
+        ),
       };
   }
 }

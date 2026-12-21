@@ -22,6 +22,9 @@ function createRequest(body?: string, forwardedFor: string | null = '1.2.3.4') {
     body,
     headers: {
       'Content-Type': 'application/json',
+      Host: 'example.test',
+      Origin: 'https://example.test',
+      'Sec-Fetch-Site': 'same-origin',
       ...(forwardedFor === null ? {} : { 'x-forwarded-for': forwardedFor }),
     },
   });
@@ -59,18 +62,49 @@ describe('POST /api/auth/verify-turnstile request body', () => {
   });
 
   it('returns 400 when token is not a string', async () => {
-    const response = await POST(createRequest(JSON.stringify({ token: { a: 1 } })));
+    const response = await POST(
+      createRequest(JSON.stringify({ token: { a: 1 }, action: 'magic-link' }))
+    );
 
     expect(response.status).toBe(400);
     await expect(response.json()).resolves.toEqual({ error: 'Token is required' });
   });
+
+  it('requires a mint action', async () => {
+    const response = await POST(createRequest(JSON.stringify({ token: 'turnstile-token' })));
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({ error: 'Token is required' });
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  it('refuses a cross-origin submission before Siteverify', async () => {
+    const response = await POST(
+      new NextRequest('https://example.test/api/auth/verify-turnstile', {
+        method: 'POST',
+        body: JSON.stringify({ token: 'turnstile-token', action: 'magic-link' }),
+        headers: {
+          'Content-Type': 'application/json',
+          Host: 'example.test',
+          Origin: 'https://other.example',
+        },
+      })
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({ error: 'INVALID_ORIGIN' });
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
 });
 
 describe('POST /api/auth/verify-turnstile provider verification', () => {
-  const request = () => createRequest(JSON.stringify({ token: 'turnstile-token' }));
+  const request = () =>
+    createRequest(JSON.stringify({ token: 'turnstile-token', action: 'magic-link' }));
 
   it('rejects oversized tokens without asking Siteverify', async () => {
-    const response = await POST(createRequest(JSON.stringify({ token: 'x'.repeat(2049) })));
+    const response = await POST(
+      createRequest(JSON.stringify({ token: 'x'.repeat(2049), action: 'magic-link' }))
+    );
 
     expect(response.status).toBe(400);
     expect(global.fetch).not.toHaveBeenCalled();
@@ -129,7 +163,10 @@ describe('POST /api/auth/verify-turnstile provider verification', () => {
 describe('POST /api/auth/verify-turnstile client address', () => {
   it('binds the token and the siteverify check to the first hop of a forwarded chain', async () => {
     const response = await POST(
-      createRequest(JSON.stringify({ token: 'turnstile-token' }), '1.2.3.4, 10.0.0.1, 10.0.0.2')
+      createRequest(
+        JSON.stringify({ token: 'turnstile-token', action: 'magic-link' }),
+        '1.2.3.4, 10.0.0.1, 10.0.0.2'
+      )
     );
 
     expect(response.status).toBe(200);
@@ -137,14 +174,17 @@ describe('POST /api/auth/verify-turnstile client address', () => {
       { secret: 'test-turnstile-secret', response: 'turnstile-token', remoteip: '1.2.3.4' },
     ]);
 
-    const cookie = response.cookies.get('turnstile_jwt')?.value;
-    expect(cookie).toBeDefined();
-    const payload = jwt.verify(cookie ?? '', turnstileKey('test-secret'));
-    expect(payload).toMatchObject({ ip: '1.2.3.4' });
+    const cookie = response.cookies.get('turnstile_jwt');
+    expect(cookie?.value).toBeDefined();
+    expect(cookie?.sameSite).toBe('lax');
+    const payload = jwt.verify(cookie?.value ?? '', turnstileKey('test-secret'));
+    expect(payload).toMatchObject({ ip: '1.2.3.4', action: 'magic-link' });
   });
 
   it('signs the token with the Turnstile key, never the shared secret, for ten minutes', async () => {
-    const response = await POST(createRequest(JSON.stringify({ token: 'turnstile-token' })));
+    const response = await POST(
+      createRequest(JSON.stringify({ token: 'turnstile-token', action: 'magic-link' }))
+    );
 
     const cookie = response.cookies.get('turnstile_jwt');
     if (!cookie) throw new Error('expected a turnstile_jwt cookie');
@@ -161,7 +201,7 @@ describe('POST /api/auth/verify-turnstile client address', () => {
 
   it('uses the selected verification and signing secrets without a fallback', async () => {
     const previousRead = globalThis.__kilocodeServerSecretRead;
-    const body = JSON.stringify({ token: 'turnstile-token' });
+    const body = JSON.stringify({ token: 'turnstile-token', action: 'magic-link' });
     const missing = new Error('Selected Turnstile secret is missing');
     try {
       installServerSecretRead(async name => {
@@ -190,7 +230,9 @@ describe('POST /api/auth/verify-turnstile client address', () => {
   });
 
   it('refuses to mint a token without a resolvable client address', async () => {
-    const response = await POST(createRequest(JSON.stringify({ token: 'turnstile-token' }), null));
+    const response = await POST(
+      createRequest(JSON.stringify({ token: 'turnstile-token', action: 'magic-link' }), null)
+    );
 
     expect(response.status).toBe(500);
     await expect(response.json()).resolves.toEqual({ error: 'Client address unavailable' });

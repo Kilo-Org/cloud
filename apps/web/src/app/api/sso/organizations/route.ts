@@ -1,7 +1,14 @@
 import { NextResponse } from 'next/server';
 import { captureException } from '@sentry/nextjs';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
-import { verifyTurnstileJWT } from '@/lib/auth/verify-turnstile-jwt';
+import { verifyTurnstileJWT, type TurnstileJwtPayload } from '@/lib/auth/verify-turnstile-jwt';
+import { isSameOriginSubmission } from '@/lib/auth/same-origin';
+import {
+  clearTurnstileCookie,
+  rotateTurnstileJwtCookie,
+  useSecureTurnstileCookies,
+} from '@/lib/auth/turnstile-cookie';
+import type { TurnstileAction } from '@/lib/auth/turnstile-verification';
 import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
 import { getAllUserProviders } from '@/lib/user';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
@@ -22,6 +29,15 @@ function discoveryResponse(response: SignInDiscoveryResponse, init?: ResponseIni
   return NextResponse.json(SignInDiscoveryResponseSchema.parse(response), init);
 }
 
+function nextActionForProviders(providers: readonly string[]): TurnstileAction | undefined {
+  const hasEmail = providers.includes('email');
+  const hasOAuth = providers.some(provider => provider !== 'email');
+  if (hasEmail && hasOAuth) return 'post-discovery';
+  if (hasEmail) return 'magic-link';
+  if (hasOAuth) return 'oauth';
+  return undefined;
+}
+
 /**
  * Checks if an email domain has SSO configured and returns the WorkOS organization ID.
  * Also checks if the user has an existing account and returns all their auth providers
@@ -37,14 +53,28 @@ function discoveryResponse(response: SignInDiscoveryResponse, init?: ResponseIni
  * @method POST
  */
 export async function POST(request: Request): Promise<NextResponse> {
+  if (!isSameOriginSubmission(request)) {
+    return NextResponse.json({ error: 'INVALID_ORIGIN' }, { status: 403 });
+  }
+
   let userProviders: string[] | null = null;
+  let consumedToken: TurnstileJwtPayload | null = null;
+  const secureCookies = useSecureTurnstileCookies();
+  const finish = async (
+    response: NextResponse,
+    nextAction?: TurnstileAction
+  ): Promise<NextResponse> => {
+    if (consumedToken !== null) {
+      if (response.status === 200 && nextAction !== undefined) {
+        await rotateTurnstileJwtCookie(response, consumedToken, nextAction, secureCookies);
+      } else {
+        clearTurnstileCookie(response, secureCookies);
+      }
+    }
+    return response;
+  };
 
   try {
-    const turnstileResult = await verifyTurnstileJWT('sso-organizations');
-    if (!turnstileResult.success) {
-      return turnstileResult.response;
-    }
-
     const body = await request.json().catch(() => undefined);
     const parsedRequest = SignInDiscoveryRequestSchema.safeParse(body);
     if (!parsedRequest.success) {
@@ -52,12 +82,20 @@ export async function POST(request: Request): Promise<NextResponse> {
     }
     const { email } = parsedRequest.data;
 
+    const turnstileResult = await verifyTurnstileJWT('sso-organizations', 'sso-discovery');
+    if (!turnstileResult.success) {
+      return turnstileResult.response;
+    }
+    consumedToken = turnstileResult.token;
+
     const providerLookup = await getAllUserProviders(email);
     if (providerLookup.kind === 'ambiguous') {
       warnInSentry('Ambiguous sign-in provider lookup');
-      return NextResponse.json(
-        { error: 'Unable to find sign-in methods. Please try again.' },
-        { status: 503 }
+      return finish(
+        NextResponse.json(
+          { error: 'Unable to find sign-in methods. Please try again.' },
+          { status: 503 }
+        )
       );
     }
     if (providerLookup.kind === 'found') {
@@ -69,7 +107,7 @@ export async function POST(request: Request): Promise<NextResponse> {
       if (userProviderInfo.workosHostedDomain) {
         checkedHostedDomain = userProviderInfo.workosHostedDomain.trim().toLowerCase();
         const ssoResponse = await tryGetSSOResponse(userProviderInfo.workosHostedDomain);
-        if (ssoResponse) return ssoResponse;
+        if (ssoResponse) return finish(ssoResponse.response, ssoResponse.nextAction);
 
         warnInSentry('User has workos provider but no active SSO authority', {
           extra: { workosHostedDomain: userProviderInfo.workosHostedDomain },
@@ -82,7 +120,7 @@ export async function POST(request: Request): Promise<NextResponse> {
       if (primaryEmailDomain && primaryEmailDomain !== checkedHostedDomain) {
         const ssoResponse = await tryGetSSOResponse(primaryEmailDomain);
         if (ssoResponse) {
-          return ssoResponse;
+          return finish(ssoResponse.response, ssoResponse.nextAction);
         }
       }
 
@@ -91,7 +129,10 @@ export async function POST(request: Request): Promise<NextResponse> {
       const providers = userProviderInfo.providers.filter(
         provider => provider !== 'claude' || Boolean(CLAUDE_SIGN_IN_CLIENT_ID)
       );
-      return discoveryResponse({ kind: 'existing', providers });
+      return finish(
+        discoveryResponse({ kind: 'existing', providers }),
+        nextActionForProviders(providers)
+      );
     }
 
     // ─── New User Flow ────────────────────────────────────────────────────
@@ -100,7 +141,7 @@ export async function POST(request: Request): Promise<NextResponse> {
     if (domain) {
       const ssoResponse = await tryGetSSOResponse(domain);
       if (ssoResponse) {
-        return ssoResponse;
+        return finish(ssoResponse.response, ssoResponse.nextAction);
       }
     }
 
@@ -113,20 +154,25 @@ export async function POST(request: Request): Promise<NextResponse> {
     const providers = (await isNewAccountEligibleForMagicLink(email))
       ? offeredProviders
       : offeredProviders.filter(provider => provider !== 'email');
-    return discoveryResponse({
-      kind: 'new',
-      providers,
-      ...(isEmailSignupDisabled() ? { emailSignupDisabled: true } : {}),
-    });
+    return finish(
+      discoveryResponse({
+        kind: 'new',
+        providers,
+        ...(isEmailSignupDisabled() ? { emailSignupDisabled: true } : {}),
+      }),
+      nextActionForProviders(providers)
+    );
   } catch (err: unknown) {
     warnInSentry('sso error');
     captureException(err, {
       tags: { source: 'sso/organizations' },
       extra: { providerCount: userProviders?.length ?? 0 },
     });
-    return NextResponse.json(
-      { error: 'Unable to find sign-in methods. Please try again.' },
-      { status: 503 }
+    return finish(
+      NextResponse.json(
+        { error: 'Unable to find sign-in methods. Please try again.' },
+        { status: 503 }
+      )
     );
   }
 }
@@ -135,7 +181,9 @@ export async function POST(request: Request): Promise<NextResponse> {
  * If the domain has SSO configured, returns a WorkOS response.
  * Returns null if no SSO is configured or if WorkOS organization lookup fails.
  */
-async function tryGetSSOResponse(domain: string): Promise<NextResponse | null> {
+async function tryGetSSOResponse(
+  domain: string
+): Promise<{ response: NextResponse; nextAction?: TurnstileAction } | null> {
   const authority = await resolveSsoAuthorityForDomain(domain);
   if (authority.status === 'not_required') {
     return null;
@@ -144,27 +192,40 @@ async function tryGetSSOResponse(domain: string): Promise<NextResponse | null> {
     warnInSentry('Local SSO authority is misconfigured', {
       extra: { domain, reason: authority.reason },
     });
-    return NextResponse.json(
-      { error: 'Unable to find sign-in methods. Please try again.' },
-      { status: 503 }
-    );
+    return {
+      response: NextResponse.json(
+        { error: 'Unable to find sign-in methods. Please try again.' },
+        { status: 503 }
+      ),
+    };
   }
 
   if (authority.workosOrganizationId && authority.workosOrganizationId.trim() !== '') {
-    return discoveryResponse({ kind: 'sso', organizationId: authority.workosOrganizationId });
+    return {
+      response: discoveryResponse({
+        kind: 'sso',
+        organizationId: authority.workosOrganizationId,
+      }),
+      nextAction: 'oauth',
+    };
   }
 
   const organization = await resolveSsoDiscoveryWorkosOrganization(domain);
   if (organization) {
-    return discoveryResponse({ kind: 'sso', organizationId: organization.id });
+    return {
+      response: discoveryResponse({ kind: 'sso', organizationId: organization.id }),
+      nextAction: 'oauth',
+    };
   }
 
   // DB says SSO exists but WorkOS doesn't have it - this is a config error
   warnInSentry('Local organization has SSO but WorkOS organization not found', {
     extra: { domain, localOrgId: authority.sourceOrganizationId },
   });
-  return NextResponse.json(
-    { error: 'Unable to find sign-in methods. Please try again.' },
-    { status: 503 }
-  );
+  return {
+    response: NextResponse.json(
+      { error: 'Unable to find sign-in methods. Please try again.' },
+      { status: 503 }
+    ),
+  };
 }

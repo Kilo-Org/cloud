@@ -64,7 +64,7 @@ jest.mock('@/lib/auth/uts-account-import', () => ({
   utsAuthMethodReceipt: jest.fn(),
 }));
 jest.mock('next/headers', () => ({
-  cookies: async () => ({ get: () => undefined, set: jest.fn() }),
+  cookies: async () => ({ get: () => undefined, set: jest.fn(), delete: jest.fn() }),
   headers: async () => new Headers(),
 }));
 jest.mock('@/lib/auth/verify-turnstile-jwt', () => ({
@@ -721,7 +721,7 @@ test.each([true, false])(
     jest.mocked(replaceOAuthStartWithVerification).mockResolvedValueOnce(true);
     jest.mocked(verifyTurnstileJwtValue).mockResolvedValueOnce({
       ok: true,
-      payload: { guid: captchaGuid, ip: '203.0.113.7', iat: 0, exp: 1 },
+      payload: { guid: captchaGuid, ip: '203.0.113.7', action: 'oauth', iat: 0, exp: 1 },
     });
 
     const stateCookie = legacyOAuthAttemptOptions(options, oauth, true).cookies?.state?.name;

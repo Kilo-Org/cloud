@@ -8,6 +8,11 @@ import type * as utilsModule from '@kilocode/web-shared/lib/utils.server';
 import type * as utsAccountImportModule from '@/lib/auth/uts-account-import';
 
 const mockSecurityLog = jest.fn();
+const mockRedisSet = jest.fn();
+
+jest.mock('@kilocode/web-shared/lib/redis', () => ({
+  getRedisClient: jest.fn(async () => ({ set: mockRedisSet })),
+}));
 
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   ...jest.requireActual<typeof utilsModule>('@kilocode/web-shared/lib/utils.server'),
@@ -134,6 +139,11 @@ import {
   recordAcceptedUtsAccountImport,
   utsAuthMethodReceipt,
 } from '@/lib/auth/uts-account-import';
+
+beforeEach(() => {
+  mockRedisSet.mockReset();
+  mockRedisSet.mockResolvedValue('OK');
+});
 
 let authOptions: NextAuthOptions;
 beforeAll(async () => {
@@ -1264,7 +1274,7 @@ describe('Sign-in verification address', () => {
     const verification =
       token ??
       jwt.sign(
-        { guid: turnstileGuid, ip: turnstileIp, iat: now, exp: now + 3600 },
+        { guid: turnstileGuid, ip: turnstileIp, action: 'oauth', iat: now, exp: now + 600 },
         Buffer.from(
           hkdfSync('sha256', getEnvVariable('NEXTAUTH_SECRET'), '', 'kilo:turnstile-jwt:v1', 32)
         ),
@@ -1402,6 +1412,22 @@ describe('Sign-in verification address', () => {
         { provider: 'google', outcome: 'address_unresolved' },
       ],
     ]);
+  });
+
+  test('refuses replaying a consumed Turnstile token', async () => {
+    const used = new Set<string>();
+    mockRedisSet.mockImplementation(
+      async (key: string, _value: string, options?: { nx?: boolean }) => {
+        if (options?.nx && used.has(key)) return null;
+        used.add(key);
+        return 'OK';
+      }
+    );
+    const requestHeaders = new Headers({ 'x-forwarded-for': '203.0.113.7' });
+
+    await expect(signInWithTurnstile('203.0.113.7', requestHeaders)).resolves.toBe(true);
+    const replay = await signInWithTurnstile('203.0.113.7', requestHeaders);
+    expect(replay).toContain('error=INVALID_VERIFICATION');
   });
 
   test('refuses a blocked email and omits the address and account details', async () => {

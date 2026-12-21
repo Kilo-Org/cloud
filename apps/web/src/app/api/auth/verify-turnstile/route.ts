@@ -7,11 +7,19 @@ import { randomUUID } from 'crypto';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import type { TurnstileJwtPayload } from '@/lib/auth/verify-turnstile-jwt';
 import { signPurposeJwt } from '@/lib/auth/purpose-jwt-secret';
-import { TURNSTILE_VERIFICATION_TTL_SECONDS } from '@/lib/auth/turnstile-verification';
+import {
+  TURNSTILE_MINT_ACTIONS,
+  TURNSTILE_VERIFICATION_TTL_SECONDS,
+} from '@/lib/auth/turnstile-verification';
 import { getTrustedSignupClientIp } from '@/lib/auth/trusted-signup-ip';
+import { isSameOriginSubmission } from '@/lib/auth/same-origin';
+import { setTurnstileCookie, useSecureTurnstileCookies } from '@/lib/auth/turnstile-cookie';
 import * as z from 'zod';
 
-const requestSchema = z.object({ token: z.string().min(1).max(2048) });
+const requestSchema = z.object({
+  token: z.string().min(1).max(2048),
+  action: z.enum(TURNSTILE_MINT_ACTIONS),
+});
 const verificationSchema = z.discriminatedUnion('success', [
   z.object({ success: z.literal(true), hostname: z.string().min(1) }),
   z.object({ success: z.literal(false), 'error-codes': z.array(z.string()).optional() }),
@@ -21,6 +29,10 @@ const verificationSchema = z.discriminatedUnion('success', [
 const LOCAL_TEST_SECRET = '1x0000000000000000000000000000000AA';
 
 export async function POST(request: NextRequest) {
+  if (!isSameOriginSubmission(request)) {
+    return NextResponse.json({ error: 'INVALID_ORIGIN' }, { status: 403 });
+  }
+
   const body = requestSchema.safeParse(await request.json().catch(() => undefined));
   if (!body.success) {
     return NextResponse.json({ error: 'Token is required' }, { status: 400 });
@@ -81,6 +93,7 @@ export async function POST(request: NextRequest) {
   const jwtPayload: TurnstileJwtPayload = {
     guid: randomUUID(), // Unique identifier to prevent reuse, will be used as user id
     ip: clientIP,
+    action: body.data.action,
     iat: issuedAt,
     exp: issuedAt + TURNSTILE_VERIFICATION_TTL_SECONDS,
   };
@@ -88,13 +101,12 @@ export async function POST(request: NextRequest) {
   const verificationJWT = await signPurposeJwt('turnstile-jwt', jwtPayload);
 
   const res = NextResponse.json({ success: true });
-  const useSecureCookies = NEXTAUTH_URL?.startsWith('https://') ?? false;
-  res.cookies.set('turnstile_jwt', verificationJWT, {
-    httpOnly: true,
-    sameSite: useSecureCookies ? 'none' : 'lax',
-    secure: useSecureCookies,
-    path: '/',
-    maxAge: TURNSTILE_VERIFICATION_TTL_SECONDS,
-  });
+  setTurnstileCookie(
+    res,
+    verificationJWT,
+    body.data.action,
+    TURNSTILE_VERIFICATION_TTL_SECONDS,
+    useSecureTurnstileCookies()
+  );
   return res;
 }

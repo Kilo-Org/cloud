@@ -1052,6 +1052,43 @@ describe('useSignInFlow discovery cancellation', () => {
     }
   );
 
+  it('sends the sso-discovery action when the verified email starts discovery', async () => {
+    fetchMock
+      .mockResolvedValueOnce(response({ success: true }))
+      .mockResolvedValueOnce(response({ kind: 'new', providers: ['google', 'email'] }));
+    mounted = mountFlow();
+
+    act(() => button(mounted!.container, 'old-email').click());
+    act(() => button(mounted!.container, 'submit-email').click());
+    await act(async () => {
+      button(mounted!.container, 'first').click();
+      await flushAsyncWork();
+    });
+
+    const verifyCall = fetchMock.mock.calls.find(([url]) => url === '/api/auth/verify-turnstile');
+    expect(JSON.parse(String((verifyCall?.[1] as RequestInit | undefined)?.body))).toEqual({
+      token: 'first-token',
+      action: 'sso-discovery',
+    });
+  });
+
+  it('sends the oauth action when the verified token continues to an OAuth provider', async () => {
+    fetchMock.mockResolvedValue(response({ success: true }));
+    mounted = mountFlow();
+
+    act(() => button(mounted!.container, 'google').click());
+    await act(async () => {
+      button(mounted!.container, 'first').click();
+      await flushAsyncWork();
+    });
+
+    const verifyCall = fetchMock.mock.calls.find(([url]) => url === '/api/auth/verify-turnstile');
+    expect(JSON.parse(String((verifyCall?.[1] as RequestInit | undefined)?.body))).toEqual({
+      token: 'first-token',
+      action: 'oauth',
+    });
+  });
+
   it('immediately replaces the active Turnstile widget on retry', () => {
     mounted = mountFlow();
 

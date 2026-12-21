@@ -3,6 +3,10 @@ import { createHash, hkdfSync, randomUUID } from 'crypto';
 import { setImmediate as nextMacrotask } from 'node:timers/promises';
 
 const cookieStore = new Map<string, { name: string; value: string }>();
+const mockRedisSet = jest.fn();
+jest.mock('@kilocode/web-shared/lib/redis', () => ({
+  getRedisClient: jest.fn(async () => ({ set: mockRedisSet })),
+}));
 jest.mock('next/headers', () => ({
   headers: async () => {
     const headers = new Headers({
@@ -142,7 +146,7 @@ function setValidTurnstileCookie() {
   cookieStore.set('turnstile_jwt', {
     name: 'turnstile_jwt',
     value: jwt.sign(
-      { guid: randomUUID(), ip: '203.0.113.7' },
+      { guid: randomUUID(), ip: '203.0.113.7', action: 'oauth' },
       Buffer.from(
         hkdfSync('sha256', getEnvVariable('NEXTAUTH_SECRET'), '', 'kilo:turnstile-jwt:v1', 32)
       ),
@@ -213,6 +217,8 @@ function openAiLinkCallback(email: string, subject: string): SignInParams {
 const originalEnv = process.env;
 beforeEach(() => {
   mockCredentialSession = null;
+  mockRedisSet.mockReset();
+  mockRedisSet.mockResolvedValue('OK');
   process.env = { ...originalEnv };
   delete process.env.VERCEL;
   delete process.env.VERCEL_ENV;

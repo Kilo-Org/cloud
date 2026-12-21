@@ -10,7 +10,10 @@ import { sendMagicLink } from '@/lib/auth/send-magic-link';
 import { shouldDiscardSsoHintOnError } from '@/lib/auth/sign-in-hint-recovery';
 import { SignInDiscoveryResponseSchema } from '@/lib/schemas/sso-organizations';
 import { orderNewAccountProviders, resolveSignInMethods } from '@/lib/auth/sign-in-methods';
-import { TURNSTILE_VERIFICATION_TTL_SECONDS } from '@/lib/auth/turnstile-verification';
+import {
+  TURNSTILE_VERIFICATION_TTL_SECONDS,
+  type TurnstileMintAction,
+} from '@/lib/auth/turnstile-verification';
 
 /**
  * How long after a Turnstile verification a provider choice still uses it. A magic link posts the
@@ -709,11 +712,19 @@ export function useSignInFlow({
       setIsVerifying(true);
       setTurnstileError(false);
 
+      const mintAction: TurnstileMintAction = pendingSSOOrgIdRef.current
+        ? 'oauth'
+        : pendingSignIn === 'email' && email.trim()
+          ? 'magic-link'
+          : pendingSignIn
+            ? 'oauth'
+            : 'sso-discovery';
+
       try {
         const verifyResponse = await fetch('/api/auth/verify-turnstile', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ token }),
+          body: JSON.stringify({ token, action: mintAction }),
         });
 
         const verifyResult = await verifyResponse.json();

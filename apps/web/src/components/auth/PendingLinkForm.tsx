@@ -372,7 +372,10 @@ export function PendingLinkForm({
         const verifyResponse = await fetch('/api/auth/verify-turnstile', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ token }),
+          body: JSON.stringify({
+            token,
+            action: provider === 'email' ? 'magic-link' : 'oauth',
+          }),
         });
         const verifyResult = z
           .object({ success: z.boolean() })

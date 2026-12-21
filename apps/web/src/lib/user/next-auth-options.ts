@@ -169,6 +169,9 @@ const turnstileFailureCode = {
   missing: 'TURNSTILE_REQUIRED',
   invalid: 'INVALID_VERIFICATION',
   ip_mismatch: 'IP_MISMATCH',
+  action_mismatch: 'INVALID_VERIFICATION',
+  replayed: 'INVALID_VERIFICATION',
+  store_unavailable: 'SYSTEM_ERROR',
 } as const satisfies Record<Exclude<TurnstileJwtVerification, { ok: true }>['reason'], string>;
 
 const warnInSentry = sentryLogger('user.server', 'warning');
@@ -1701,9 +1704,13 @@ const baseAuthOptions = {
           }
           let captchaGuid: string | null = null;
           if (!isFakeLogin && !isEmailAuth && account.provider !== 'workos') {
+            const captchaCookies = await cookies();
+            const captchaCookie = captchaCookies.get('turnstile_jwt');
+            captchaCookies.delete('turnstile_jwt');
             const captcha = await verifyTurnstileJwtValue(
-              (await cookies()).get('turnstile_jwt')?.value,
-              attempt.request.headers
+              captchaCookie?.value,
+              attempt.request.headers,
+              'oauth'
             );
             if (!captcha.ok) return redirectUrlForCode(turnstileFailureCode[captcha.reason]);
             captchaGuid = captcha.payload.guid;
@@ -1952,7 +1959,8 @@ const baseAuthOptions = {
 
           const verification = await verifyTurnstileJwtValue(
             turnstileJwtCookie?.value,
-            requestHeaders
+            requestHeaders,
+            'oauth'
           );
           if (!verification.ok) {
             if (verification.reason === 'missing') {
@@ -1962,10 +1970,15 @@ const baseAuthOptions = {
                 provider: accountInfo.provider,
                 outcome: 'invalid_token',
               });
-            } else {
+            } else if (verification.reason === 'ip_mismatch') {
               sentryLogger('turnstile-auth')('SECURITY: IP mismatch', {
                 provider: accountInfo.provider,
                 outcome: verification.clientIp ? 'address_mismatch' : 'address_unresolved',
+              });
+            } else {
+              sentryLogger('turnstile-auth')('SECURITY: Turnstile verification refused', {
+                provider: accountInfo.provider,
+                outcome: verification.reason,
               });
             }
             return redirectUrlForCode(turnstileFailureCode[verification.reason]);

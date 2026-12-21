@@ -33,16 +33,30 @@ const request = (body: unknown) =>
   new NextRequest('http://localhost:3000/api/sso/organizations', {
     method: 'POST',
     body: JSON.stringify(body),
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      Host: 'example.test',
+      Origin: 'https://example.test',
+      'Sec-Fetch-Site': 'same-origin',
+    },
   });
+
+const turnstileToken = {
+  guid: '00000000-0000-0000-0000-000000000000',
+  ip: '192.168.1.1',
+  action: 'sso-discovery' as const,
+  iat: Math.floor(Date.now() / 1000),
+  exp: Math.floor(Date.now() / 1000) + 600,
+};
 
 describe('POST /api/sso/organizations', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     invalidateAllSsoDiscoveryWorkosFallback();
-    mockVerifyTurnstileJWT.mockResolvedValue({ success: true, token: {} } as Awaited<
-      ReturnType<typeof verifyTurnstileJWT>
-    >);
+    mockVerifyTurnstileJWT.mockResolvedValue({
+      success: true,
+      token: turnstileToken,
+    } as Awaited<ReturnType<typeof verifyTurnstileJWT>>);
     mockGetAllUserProviders.mockResolvedValue({ kind: 'not_found' });
     mockIsNewAccountEligibleForMagicLink.mockResolvedValue(true);
     mockClaudeClientId = 'configured-client';
@@ -67,6 +81,53 @@ describe('POST /api/sso/organizations', () => {
     const response = await POST(request({ email: 'not-an-email' }));
     expect(response.status).toBe(400);
     await expect(response.json()).resolves.toEqual({ error: 'Invalid email address.' });
+    expect(mockVerifyTurnstileJWT).not.toHaveBeenCalled();
+  });
+
+  it('refuses a cross-origin submission before Turnstile', async () => {
+    const response = await POST(
+      new NextRequest('https://example.test/api/sso/organizations', {
+        method: 'POST',
+        body: JSON.stringify({ email: 'user@example.com' }),
+        headers: {
+          'Content-Type': 'application/json',
+          Host: 'example.test',
+          Origin: 'https://other.example',
+        },
+      })
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({ error: 'INVALID_ORIGIN' });
+    expect(mockVerifyTurnstileJWT).not.toHaveBeenCalled();
+  });
+
+  it('rotates a consumed discovery token to a single-use OAuth follow-up', async () => {
+    const response = await POST(request({ email: 'user@example.com' }));
+
+    expect(response.status).toBe(200);
+    expect(mockVerifyTurnstileJWT).toHaveBeenCalledWith('sso-organizations', 'sso-discovery');
+    const cookie = response.cookies.get('turnstile_jwt');
+    expect(cookie?.value).toBeTruthy();
+    expect(cookie?.sameSite).toBe('lax');
+    const payload = JSON.parse(
+      Buffer.from((cookie?.value ?? '').split('.')[1] ?? '', 'base64url').toString()
+    ) as { action?: string; exp?: number; guid?: string };
+    expect(payload.action).toBe('post-discovery');
+    expect(payload.exp).toBe(turnstileToken.exp);
+    expect(payload.guid).not.toBe(turnstileToken.guid);
+  });
+
+  it('clears the consumed token when discovery finds no providers', async () => {
+    mockGetAllUserProviders.mockResolvedValue({
+      kind: 'found',
+      user: { kiloUserId: 'user-1', providers: [], primaryEmail: 'user@example.com' },
+    });
+
+    const response = await POST(request({ email: 'user@example.com' }));
+
+    expect(response.status).toBe(200);
+    expect(response.cookies.get('turnstile_jwt')?.value).toBe('');
   });
 
   it('returns one existing provider for automatic client continuation', async () => {

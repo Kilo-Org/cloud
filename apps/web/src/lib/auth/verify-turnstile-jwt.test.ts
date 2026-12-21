@@ -31,6 +31,11 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   sentryLogger: jest.fn(() => jest.fn()),
 }));
 
+const mockRedisSet = jest.fn();
+jest.mock('@kilocode/web-shared/lib/redis', () => ({
+  getRedisClient: jest.fn(async () => ({ set: mockRedisSet })),
+}));
+
 let mockRequestHeaders: Record<string, string> = {};
 
 describe('verifyTurnstileJWT', () => {
@@ -38,12 +43,18 @@ describe('verifyTurnstileJWT', () => {
   const testSecret = 'test-secret-key-for-testing-purposes-only';
   const originalEnv = process.env;
 
-  function payloadFor(ip: string): TurnstileJwtPayload {
+  function payloadFor(
+    ip: string,
+    overrides: Partial<TurnstileJwtPayload> = {}
+  ): TurnstileJwtPayload {
+    const now = Math.floor(Date.now() / 1000);
     return {
       guid: '00000000-0000-0000-0000-000000000000' as const,
       ip,
-      iat: Math.floor(Date.now() / 1000),
-      exp: Math.floor(Date.now() / 1000) + 600,
+      action: 'sso-discovery',
+      iat: now,
+      exp: now + 600,
+      ...overrides,
     };
   }
 
@@ -52,8 +63,12 @@ describe('verifyTurnstileJWT', () => {
   }
 
   /** A token as the verification route mints it: the Turnstile key, named by its `kid`. */
-  function signedToken(ip: string) {
-    return jwt.sign(payloadFor(ip), derivedKey('kilo:turnstile-jwt:v1'), {
+  function signedToken(
+    ip: string,
+    action: TurnstileJwtPayload['action'] = 'sso-discovery',
+    overrides: Partial<TurnstileJwtPayload> = {}
+  ) {
+    return jwt.sign(payloadFor(ip, { action, ...overrides }), derivedKey('kilo:turnstile-jwt:v1'), {
       algorithm: 'HS256',
       keyid: 'hkdf-v1',
     });
@@ -72,6 +87,8 @@ describe('verifyTurnstileJWT', () => {
     delete process.env.VERCEL;
     delete process.env.VERCEL_ENV;
     mockRequestHeaders = {};
+    mockRedisSet.mockReset();
+    mockRedisSet.mockResolvedValue('OK');
   });
 
   afterEach(() => {
@@ -82,7 +99,7 @@ describe('verifyTurnstileJWT', () => {
     mockCookiesGet.mockReturnValue({ value: signedToken(testIP) });
     mockRequestHeaders = { 'x-forwarded-for': testIP };
 
-    const result = await verifyTurnstileJWT('test-context');
+    const result = await verifyTurnstileJWT('test-context', 'sso-discovery');
 
     expect(result.success).toBe(true);
     if (result.success) {
@@ -95,7 +112,7 @@ describe('verifyTurnstileJWT', () => {
     mockCookiesGet.mockReturnValue({ value: legacyToken(testIP, LEGACY_RAW_SECRET_MAX_IAT) });
     mockRequestHeaders = { 'x-forwarded-for': testIP };
 
-    const result = await verifyTurnstileJWT('test-context');
+    const result = await verifyTurnstileJWT('test-context', 'sso-discovery');
 
     expect(result.success).toBe(true);
   });
@@ -104,7 +121,7 @@ describe('verifyTurnstileJWT', () => {
     mockCookiesGet.mockReturnValue({ value: legacyToken(testIP, LEGACY_RAW_SECRET_MAX_IAT + 1) });
     mockRequestHeaders = { 'x-forwarded-for': testIP };
 
-    const result = await verifyTurnstileJWT('test-context');
+    const result = await verifyTurnstileJWT('test-context', 'sso-discovery');
 
     expect(result.success).toBe(false);
     if (!result.success) {
@@ -161,7 +178,7 @@ describe('verifyTurnstileJWT', () => {
     });
     mockRequestHeaders = { 'x-forwarded-for': testIP };
 
-    const result = await verifyTurnstileJWT('test-context');
+    const result = await verifyTurnstileJWT('test-context', 'sso-discovery');
 
     expect(result.success).toBe(false);
     if (!result.success) {
@@ -176,7 +193,7 @@ describe('verifyTurnstileJWT', () => {
     mockCookiesGet.mockReturnValue({ value: signedToken(testIP) });
     mockRequestHeaders = { 'x-forwarded-for': `${testIP}, 10.0.0.1` };
 
-    const result = await verifyTurnstileJWT('test-context');
+    const result = await verifyTurnstileJWT('test-context', 'sso-discovery');
 
     expect(result.success).toBe(true);
   });
@@ -189,7 +206,7 @@ describe('verifyTurnstileJWT', () => {
       'x-vercel-forwarded-for': `${testIP}, 10.0.0.2`,
     };
 
-    const result = await verifyTurnstileJWT('test-context');
+    const result = await verifyTurnstileJWT('test-context', 'sso-discovery');
 
     expect(result.success).toBe(true);
   });
@@ -197,7 +214,7 @@ describe('verifyTurnstileJWT', () => {
   it('should return error when the client address cannot be resolved', async () => {
     mockCookiesGet.mockReturnValue({ value: signedToken(testIP) });
 
-    const result = await verifyTurnstileJWT('test-context');
+    const result = await verifyTurnstileJWT('test-context', 'sso-discovery');
 
     expect(result.success).toBe(false);
     if (!result.success) {
@@ -210,7 +227,7 @@ describe('verifyTurnstileJWT', () => {
   it('should return error when JWT cookie is missing', async () => {
     mockCookiesGet.mockReturnValue(undefined);
 
-    const result = await verifyTurnstileJWT('test-context');
+    const result = await verifyTurnstileJWT('test-context', 'sso-discovery');
 
     expect(result.success).toBe(false);
     if (!result.success) {
@@ -225,7 +242,7 @@ describe('verifyTurnstileJWT', () => {
 
     mockCookiesGet.mockReturnValue({ value: invalidToken });
 
-    const result = await verifyTurnstileJWT('test-context');
+    const result = await verifyTurnstileJWT('test-context', 'sso-discovery');
 
     expect(result.success).toBe(false);
     if (!result.success) {
@@ -239,13 +256,94 @@ describe('verifyTurnstileJWT', () => {
     mockCookiesGet.mockReturnValue({ value: signedToken(testIP) });
     mockRequestHeaders = { 'x-forwarded-for': '10.0.0.1' };
 
-    const result = await verifyTurnstileJWT('test-context');
+    const result = await verifyTurnstileJWT('test-context', 'sso-discovery');
 
     expect(result.success).toBe(false);
     if (!result.success) {
       expect(result.response.status).toBe(401);
       const data = await result.response.json();
       expect(data.error).toBe('Security verification failed');
+    }
+  });
+
+  it('rejects a token minted for another auth action', async () => {
+    mockCookiesGet.mockReturnValue({ value: signedToken(testIP, 'magic-link') });
+    mockRequestHeaders = { 'x-forwarded-for': testIP };
+
+    const result = await verifyTurnstileJWT('test-context', 'sso-discovery');
+
+    expect(result.success).toBe(false);
+    if (!result.success) expect(result.response.status).toBe(401);
+    expect(mockRedisSet).not.toHaveBeenCalled();
+  });
+
+  it('accepts a post-discovery token for magic-link and oauth, never sso-discovery', async () => {
+    mockCookiesGet.mockReturnValue({ value: signedToken(testIP, 'post-discovery') });
+    mockRequestHeaders = { 'x-forwarded-for': testIP };
+
+    await expect(verifyTurnstileJWT('test-context', 'sso-discovery')).resolves.toMatchObject({
+      success: false,
+    });
+    await expect(verifyTurnstileJWT('test-context', 'magic-link')).resolves.toMatchObject({
+      success: true,
+    });
+    await expect(verifyTurnstileJWT('test-context', 'oauth')).resolves.toMatchObject({
+      success: true,
+    });
+  });
+
+  it('rejects a token whose lifetime exceeds the verification window', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    mockCookiesGet.mockReturnValue({
+      value: signedToken(testIP, 'sso-discovery', { iat: now, exp: now + 601 }),
+    });
+    mockRequestHeaders = { 'x-forwarded-for': testIP };
+
+    const result = await verifyTurnstileJWT('test-context', 'sso-discovery');
+
+    expect(result.success).toBe(false);
+    if (!result.success) expect(result.response.status).toBe(401);
+    expect(mockRedisSet).not.toHaveBeenCalled();
+  });
+
+  it('consumes the token guid atomically and refuses a replay', async () => {
+    const used = new Set<string>();
+    mockRedisSet.mockImplementation(
+      async (key: string, _value: string, options?: { nx?: boolean }) => {
+        if (options?.nx && used.has(key)) return null;
+        used.add(key);
+        return 'OK';
+      }
+    );
+    mockCookiesGet.mockReturnValue({ value: signedToken(testIP) });
+    mockRequestHeaders = { 'x-forwarded-for': testIP };
+
+    const first = await verifyTurnstileJWT('test-context', 'sso-discovery');
+    expect(first.success).toBe(true);
+
+    const second = await verifyTurnstileJWT('test-context', 'sso-discovery');
+    expect(second.success).toBe(false);
+    if (!second.success) {
+      expect(second.response.status).toBe(401);
+      await expect(second.response.json()).resolves.toEqual({
+        error: 'Security verification already used',
+      });
+    }
+  });
+
+  it('fails closed with 503 when the replay store is unavailable', async () => {
+    mockRedisSet.mockRejectedValue(new Error('redis unavailable'));
+    mockCookiesGet.mockReturnValue({ value: signedToken(testIP) });
+    mockRequestHeaders = { 'x-forwarded-for': testIP };
+
+    const result = await verifyTurnstileJWT('test-context', 'sso-discovery');
+
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.response.status).toBe(503);
+      await expect(result.response.json()).resolves.toEqual({
+        error: 'Security verification unavailable',
+      });
     }
   });
 });

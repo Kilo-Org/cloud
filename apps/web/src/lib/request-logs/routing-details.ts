@@ -1,5 +1,5 @@
 import * as z from 'zod';
-import { RoutingCandidateListSchema } from '@kilocode/usage-contracts';
+import { ROUTING_CANDIDATES_MAX_LENGTH, RoutingCandidateSchema } from '@kilocode/usage-contracts';
 import { ChatGptSharingLimitCodeSchema } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/usage-limit';
 import {
   EnkryptGuardrailReportSchema,
@@ -96,6 +96,14 @@ const RouteFailoverAttemptSchema = z.object({
 
 export type RequestLogRouteFailoverAttempt = z.infer<typeof RouteFailoverAttemptSchema>;
 
+const RequestLogRoutingCandidateSchema = RoutingCandidateSchema.pick({
+  model: true,
+  variant: true,
+  accuracy: true,
+  estimatedRequestCostUsd: true,
+});
+export type RequestLogRoutingCandidate = z.infer<typeof RequestLogRoutingCandidateSchema>;
+
 const AiProviderMetadataRecordSchema = z.object({
   requested_model: z.string().nullable().catch(null),
   api_kind: z.string().nullable().catch(null),
@@ -107,7 +115,14 @@ const AiProviderMetadataRecordSchema = z.object({
   steps: lenientArray(RoutingStepSchema),
   byok_candidates: lenientArray(ByokCandidateSchema),
   // Only the ranking is public here. Upstream IDs have their own payer-dependent visibility.
-  kilo: z.object({ routing_candidates: RoutingCandidateListSchema }).optional().catch(undefined),
+  kilo: z
+    .object({
+      routing_candidates: z
+        .array(RequestLogRoutingCandidateSchema)
+        .max(ROUTING_CANDIDATES_MAX_LENGTH),
+    })
+    .optional()
+    .catch(undefined),
   result: RoutingResultSchema.nullable().catch(null),
   enkrypt: EnkryptGuardrailReportSchema.nullable().catch(null),
   enkrypt_output: EnkryptOutputGuardrailReportSchema.nullable().catch(null),

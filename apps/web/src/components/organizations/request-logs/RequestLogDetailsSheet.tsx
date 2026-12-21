@@ -1,12 +1,10 @@
 'use client';
 
 import { useQuery } from '@tanstack/react-query';
-import type { inferRouterOutputs } from '@trpc/server';
 import { AlertTriangle } from 'lucide-react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useTRPC } from '@/lib/trpc/utils';
-import type { RootRouter } from '@/routers/root-router';
 import { apiKindLabel } from '@/lib/api-kind-labels';
 import { AutoRoutingSection } from './AutoRoutingSection';
 import { RouteFailoverSection } from './RouteFailoverSection';
@@ -22,10 +20,7 @@ import {
 import { RequestSheetFrame } from './RequestSheetFrame';
 import { RoutingDecisionFlow } from './RoutingDecisionFlow';
 import { gatewayName, partnerInferenceProviderOf } from './routing-labels';
-
-type RequestLogsOutputs = inferRouterOutputs<RootRouter>['organizations']['requestLogs'];
-export type RequestLogRow = RequestLogsOutputs['list'][number];
-export type RequestLogDetails = RequestLogsOutputs['getDetails'];
+import type { RequestLogDetails, RequestLogRow } from './request-log-types';
 
 const METADATA_MESSAGES = {
   'not-found': 'No routing details were recorded for this request.',

@@ -334,7 +334,6 @@ describe('parseRoutingDetails', () => {
     model: 'example/first',
     variant: null,
     accuracy: 0,
-    avgCostUsd: 0,
     estimatedRequestCostUsd: null,
   };
 
@@ -343,7 +342,6 @@ describe('parseRoutingDetails', () => {
       model: 'example/second',
       variant: 'high',
       accuracy: 0.95,
-      avgCostUsd: 0.01,
       estimatedRequestCostUsd: 0,
     };
     const parsed = parseRoutingDetails(
@@ -353,7 +351,10 @@ describe('parseRoutingDetails', () => {
         kilo: {
           upstream_id: 'private-upstream-id',
           vercel_request_id: 'private-request-id',
-          routing_candidates: [{ ...candidate, providerRequestId: 'private-id' }, second],
+          routing_candidates: [
+            { ...candidate, avgCostUsd: 0.01, providerRequestId: 'private-id' },
+            second,
+          ],
         },
       })
     );

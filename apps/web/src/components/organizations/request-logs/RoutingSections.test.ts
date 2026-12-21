@@ -7,10 +7,8 @@ import type {
   RequestLogRouteFailoverAttempt,
   RequestLogRoutingDetails,
 } from '@/lib/request-logs/routing-details';
-import type {
-  RequestLogDetails,
-  RoutingSections as RoutingSectionsComponent,
-} from './RequestLogDetailsSheet';
+import type { RequestLogDetails } from './request-log-types';
+import type { RoutingSections as RoutingSectionsComponent } from './RequestLogDetailsSheet';
 
 let RoutingSections: typeof RoutingSectionsComponent;
 const originalReact = Object.getOwnPropertyDescriptor(globalThis, 'React');
@@ -96,14 +94,12 @@ describe('RoutingSections Auto routing', () => {
       model: 'example/first',
       variant: null,
       accuracy: 0,
-      avgCostUsd: 0,
       estimatedRequestCostUsd: null,
     },
     {
       model: 'example/second',
       variant: 'high',
       accuracy: 0.95,
-      avgCostUsd: 0.00025,
       estimatedRequestCostUsd: 0,
     },
   ];
@@ -130,6 +126,7 @@ describe('RoutingSections Auto routing', () => {
       ]);
       expect(document.body.textContent).toContain('Debugging → Bug fixing');
       expect(document.body.textContent).toContain('Best accuracy');
+      expect(document.body.textContent).toContain('Configured strategy: Cheapest (organization)');
       expect(document.body.textContent).toContain('confidence in the task classification was low');
       expect(document.body.textContent).not.toContain('Average benchmark cost');
       expect(document.body.textContent).toContain('Showing 2 of 12 candidates.');
@@ -145,6 +142,31 @@ describe('RoutingSections Auto routing', () => {
       const document = render({ ...routing([]), kilo });
       expect(document.body.textContent).not.toContain('Auto routing');
     }
+  });
+
+  it('shows a fallback without inventing a pick or a session comparison', () => {
+    const document = render(
+      routing([]),
+      {
+        ...decision,
+        routing_outcome: 'fallback',
+        picked_model: null,
+        picked_variant: null,
+        fresh_pick_mode: null,
+        fresh_pick_model: null,
+        fresh_pick_variant: null,
+        routing_mode_setting: null,
+        routing_mode_override: null,
+        routing_mode_source: null,
+        task_type: null,
+        subtask_type: null,
+        classification_source: null,
+        routing_candidate_count: null,
+      },
+      'example/fallback'
+    );
+    expect(document.body.textContent).toContain('The gateway used a fallback: example/fallback');
+    expect(document.body.textContent).not.toMatch(/Router pick|Kept the session model|Switched/);
   });
 
   it('does not show a truncation notice if all candidates are shown', () => {

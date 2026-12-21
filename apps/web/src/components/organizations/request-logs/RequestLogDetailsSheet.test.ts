@@ -2,11 +2,8 @@ import { afterAll, beforeAll, describe, expect, it, jest } from '@jest/globals';
 import React, { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { parseHTML } from 'linkedom';
-import type {
-  RequestLogDetails,
-  RequestLogRow,
-  RequestSummary as RequestSummaryComponent,
-} from './RequestLogDetailsSheet';
+import type { RequestLogDetails, RequestLogRow } from './request-log-types';
+import type { RequestSummary as RequestSummaryComponent } from './RequestLogDetailsSheet';
 
 jest.mock('@/lib/trpc/utils', () => ({ useTRPC: jest.fn() }));
 

@@ -1,4 +1,4 @@
-import type { RoutingCandidate } from '@kilocode/usage-contracts';
+import type { RequestLogRoutingCandidate } from '@/lib/request-logs/routing-details';
 import {
   Table,
   TableBody,
@@ -7,7 +7,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import type { RequestLogDetails } from './RequestLogDetailsSheet';
+import type { RequestLogDetails } from './request-log-types';
 import { DetailSection, ToneBadge } from './detail-primitives';
 import { ABSENT, formatCandidateCostUsd, formatCount } from './format';
 
@@ -29,6 +29,8 @@ const strategyDetails = {
   best_accuracy: 'Favors the highest benchmark accuracy for this task.',
   cheapest: 'Favors the lowest estimated cost among models that meet the accuracy threshold.',
 };
+
+const strategySources = { org: 'organization', user: 'personal', default: 'default' };
 
 function modelLabel(model: string, variant: string | null) {
   return variant ? `${model} · ${variant}` : model;
@@ -73,6 +75,8 @@ function DecisionSummary({
   const reason = decisionReason(decision);
   const fallback = decision.routing_outcome === 'fallback';
   const mode = decision.fresh_pick_mode;
+  const configured = decision.routing_mode_setting;
+  const source = decision.routing_mode_source;
   return (
     <div className="flex flex-col gap-1.5 text-sm">
       {selected && (
@@ -121,6 +125,13 @@ function DecisionSummary({
           )}
         </p>
       )}
+      {decision.routing_mode_override && configured && configured !== mode && (
+        <p>
+          <span className="text-muted-foreground">Configured strategy: </span>
+          {strategies[configured]}
+          {source && ` (${strategySources[source]})`}
+        </p>
+      )}
       {decision.routing_mode_override === 'low_confidence' && (
         <p>Auto prioritized accuracy because confidence in the task classification was low.</p>
       )}
@@ -139,7 +150,7 @@ export function AutoRoutingSection({
 }: {
   decision?: Decision | null;
   servedModel?: string | null;
-  candidates?: RoutingCandidate[];
+  candidates?: RequestLogRoutingCandidate[];
 }) {
   const total = decision?.routing_candidate_count;
   if (

@@ -44,7 +44,8 @@ import { cn } from '@/lib/utils';
 import { ABSENT_CELL } from './detail-primitives';
 import { formatCount, formatMicrodollarsAsUsd, formatRequestTime } from './format';
 import { EnkryptUsageTab, parseEnkryptFilters } from './EnkryptUsageTab';
-import { RequestLogDetailsSheet, userLabel, type RequestLogRow } from './RequestLogDetailsSheet';
+import { RequestLogDetailsSheet, userLabel } from './RequestLogDetailsSheet';
+import type { RequestLogRow } from './request-log-types';
 import { OptionFilter, StartTimeFilter, UserFilter, parseStartParam } from './RequestLogFilters';
 
 /** An organization's request logs, or the signed-in user's personal ones. */

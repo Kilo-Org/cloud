@@ -12,7 +12,6 @@ import type { ModelRow, ProviderRow } from './providersAndModels.types';
 jest.mock('@/components/organizations/LockableContainer', () => ({
   LockableContainer: ({ children }: { children: React.ReactNode }) => children,
 }));
-jest.mock('@/components/ui/RadioGroup', () => ({ RadioButtonGroup: () => null }));
 jest.mock('@/components/models/CollapsibleFilterSection', () => ({
   CollapsibleFilterSection: ({ children }: { children: React.ReactNode }) => children,
 }));
@@ -392,6 +391,45 @@ describe('providers and models tabs', () => {
     expect(button(container, 'Enable all shown (0)').disabled).toBe(true);
     expect(button(container, 'Disable all shown (0)').disabled).toBe(true);
     expect(container.textContent).not.toContain('Enabled provider');
+  });
+
+  it('filters provider defaults by reported protections, independently of each other', () => {
+    mockProviders = [
+      ...defaultProviders,
+      {
+        ...defaultProviders[0],
+        slug: 'mixed',
+        displayName: 'Mixed provider',
+        dataPolicy: { training: false, retainsPrompts: true },
+      },
+      {
+        ...defaultProviders[0],
+        slug: 'unknown',
+        displayName: 'Unknown provider',
+        dataPolicy: { training: true, retainsPrompts: true },
+      },
+    ];
+    const container = mount(
+      createElement(ModelAccessPolicyEditor, {
+        organizationId: 'organization',
+        policy: {
+          type: 'model_access',
+          data: { mode: 'selected', model_allow_list: [], provider_allow_list: [] },
+        },
+        onSave: jest.fn(),
+        onCancel: jest.fn(),
+      })
+    );
+    const options = (text: string) =>
+      [...container.querySelectorAll('button')].filter(item => item.textContent === text);
+    click(options('Reported')[0]);
+    expect(container.textContent).toContain('Shown provider');
+    expect(container.textContent).toContain('Mixed provider');
+    expect(container.textContent).not.toContain('Unknown provider');
+    click(options('Not guaranteed')[1]);
+    expect(container.textContent).not.toContain('Shown provider');
+    expect(container.textContent).toContain('Mixed provider');
+    expect(container.textContent).not.toContain('Unknown provider');
   });
 
   it('saves the full model catalog and hidden selections from both tabs', () => {

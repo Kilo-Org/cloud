@@ -113,6 +113,19 @@ describe('POST /api/auth/magic-link', () => {
     expect(mockSendMagicLinkEmail).toHaveBeenCalledWith(mockMagicLinkToken, undefined);
   });
 
+  it('clears the spent verification cookie when a later step throws', async () => {
+    mockCreateMagicLinkToken.mockRejectedValue(new Error('token store unavailable'));
+
+    const response = await POST(createRequest({ email: 'user@example.com' }));
+
+    expect(response.status).toBe(500);
+    await expect(response.json()).resolves.toEqual({
+      success: false,
+      error: 'An internal error occurred. Please try again later.',
+    });
+    expect(response.cookies.get('turnstile_jwt')?.value).toBe('');
+  });
+
   it.each([
     '/users/after-sign-in',
     '/users/after-sign-in?callbackPath=%2Fprofile&utm_source=test',

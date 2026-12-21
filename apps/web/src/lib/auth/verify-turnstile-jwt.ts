@@ -18,7 +18,11 @@ const turnstileJwtPayloadSchema = z.object({
    */
   guid: z.custom<UUID>(value => z.uuid().safeParse(value).success),
   ip: z.string(),
-  action: z.enum(['sso-discovery', 'magic-link', 'oauth', 'post-discovery']),
+  /**
+   * Tokens minted before action binding carry no action claim and remain
+   * accepted for any auth step until they expire.
+   */
+  action: z.enum(['sso-discovery', 'magic-link', 'oauth', 'post-discovery']).optional(),
   iat: z.number(),
   exp: z.number(),
 });
@@ -37,7 +41,11 @@ export type TurnstileJwtVerification =
 /** Extra retention on the used-record beyond the token's own remaining lifetime. */
 const USED_TOKEN_RETENTION_SKEW_SECONDS = 60;
 
-function actionMatches(tokenAction: TurnstileAction, expectedAction: TurnstileAction): boolean {
+function actionMatches(
+  tokenAction: TurnstileAction | undefined,
+  expectedAction: TurnstileAction
+): boolean {
+  if (tokenAction === undefined) return true;
   if (tokenAction === expectedAction) return true;
   return (
     tokenAction === 'post-discovery' &&

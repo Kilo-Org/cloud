@@ -14,6 +14,7 @@ import {
 import type { TurnstileAction } from '@/lib/auth/turnstile-verification';
 import { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
 import { safeReturnPath } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 
 const MAX_CALLBACK_URL_LENGTH = 2048;
 
@@ -69,37 +70,49 @@ export async function POST(request: NextRequest) {
     return response;
   };
 
-  const eligibility = await checkEmailSignInEligibility(email, request);
-  if (eligibility.ok) {
-    const magicLink = await createMagicLinkToken(email);
-    const result = await sendMagicLinkEmail(magicLink, callbackUrl);
-    if (!result.sent) {
-      return finish(
-        NextResponse.json(
-          { success: false, error: 'An internal error occurred. Please try again later.' },
-          { status: 500 }
-        )
+  try {
+    const eligibility = await checkEmailSignInEligibility(email, request);
+    if (eligibility.ok) {
+      const magicLink = await createMagicLinkToken(email);
+      const result = await sendMagicLinkEmail(magicLink, callbackUrl);
+      if (!result.sent) {
+        return await finish(
+          NextResponse.json(
+            { success: false, error: 'An internal error occurred. Please try again later.' },
+            { status: 500 }
+          )
+        );
+      }
+    } else if (
+      eligibility.errorCode !== 'INVALID_EMAIL' &&
+      eligibility.errorCode !== 'BLOCKED' &&
+      eligibility.errorCode !== 'EMAIL-SIGNUP-DISABLED'
+    ) {
+      const ssoOrganizationId =
+        typeof eligibility.body.ssoOrganizationId === 'string'
+          ? eligibility.body.ssoOrganizationId
+          : undefined;
+      return await finish(
+        NextResponse.json(eligibility.body, { status: eligibility.status }),
+        eligibility.errorCode === 'SSO_ERROR' && ssoOrganizationId !== undefined
+          ? 'oauth'
+          : undefined
       );
     }
-  } else if (
-    eligibility.errorCode !== 'INVALID_EMAIL' &&
-    eligibility.errorCode !== 'BLOCKED' &&
-    eligibility.errorCode !== 'EMAIL-SIGNUP-DISABLED'
-  ) {
-    const ssoOrganizationId =
-      typeof eligibility.body.ssoOrganizationId === 'string'
-        ? eligibility.body.ssoOrganizationId
-        : undefined;
-    return finish(
-      NextResponse.json(eligibility.body, { status: eligibility.status }),
-      eligibility.errorCode === 'SSO_ERROR' && ssoOrganizationId !== undefined ? 'oauth' : undefined
-    );
-  }
 
-  return finish(
-    NextResponse.json({
-      success: true,
-      message: 'Magic link sent to your email',
-    })
-  );
+    return await finish(
+      NextResponse.json({
+        success: true,
+        message: 'Magic link sent to your email',
+      })
+    );
+  } catch (error) {
+    sentryLogger('magic-link', 'error')('Magic link request failed', error);
+    const response = NextResponse.json(
+      { success: false, error: 'An internal error occurred. Please try again later.' },
+      { status: 500 }
+    );
+    clearTurnstileCookie(response, secureCookies);
+    return response;
+  }
 }

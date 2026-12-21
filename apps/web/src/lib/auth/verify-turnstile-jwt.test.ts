@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from '@jest/globals';
 import { createHmac, hkdfSync } from 'node:crypto';
 import { verifyTurnstileJWT, type TurnstileJwtPayload } from './verify-turnstile-jwt';
 import { LEGACY_RAW_SECRET_MAX_IAT, verifyPurposeJwt } from './purpose-jwt-secret';
+import { TURNSTILE_VERIFICATION_TTL_SECONDS } from './turnstile-verification';
 import jwt from 'jsonwebtoken';
 
 // Mock Next.js server functions - must be before imports that use them
@@ -74,10 +75,21 @@ describe('verifyTurnstileJWT', () => {
     });
   }
 
-  /** A token as Web minted it before the purpose keys: the shared secret and no `kid`. */
+  /** A token as Web minted it before the purpose keys and actions: shared secret, no `kid`, no `action`. */
   function legacyToken(ip: string, iat: number) {
-    return jwt.sign({ ...payloadFor(ip), iat }, testSecret, { algorithm: 'HS256' });
+    return jwt.sign(
+      {
+        guid: '00000000-0000-0000-0000-000000000000',
+        ip,
+        iat,
+        exp: iat + TURNSTILE_VERIFICATION_TTL_SECONDS,
+      },
+      testSecret,
+      { algorithm: 'HS256' }
+    );
   }
+
+  let usedTokenKeys = new Set<string>();
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -87,8 +99,15 @@ describe('verifyTurnstileJWT', () => {
     delete process.env.VERCEL;
     delete process.env.VERCEL_ENV;
     mockRequestHeaders = {};
+    usedTokenKeys = new Set();
     mockRedisSet.mockReset();
-    mockRedisSet.mockResolvedValue('OK');
+    mockRedisSet.mockImplementation(
+      async (key: string, _value: string, options?: { nx?: boolean }) => {
+        if (options?.nx && usedTokenKeys.has(key)) return null;
+        usedTokenKeys.add(key);
+        return 'OK';
+      }
+    );
   });
 
   afterEach(() => {
@@ -108,27 +127,47 @@ describe('verifyTurnstileJWT', () => {
     }
   });
 
-  it('accepts a pre-rollout token signed with the shared secret and issued by the cutoff', async () => {
-    mockCookiesGet.mockReturnValue({ value: legacyToken(testIP, LEGACY_RAW_SECRET_MAX_IAT) });
-    mockRequestHeaders = { 'x-forwarded-for': testIP };
+  describe('pre-rollout tokens', () => {
+    beforeEach(() => {
+      jest.useFakeTimers({ now: LEGACY_RAW_SECRET_MAX_IAT * 1000 });
+    });
 
-    const result = await verifyTurnstileJWT('test-context', 'sso-discovery');
+    afterEach(() => {
+      jest.useRealTimers();
+    });
 
-    expect(result.success).toBe(true);
-  });
+    it('accepts a pre-rollout token signed with the shared secret and issued by the cutoff', async () => {
+      mockCookiesGet.mockReturnValue({ value: legacyToken(testIP, LEGACY_RAW_SECRET_MAX_IAT) });
+      mockRequestHeaders = { 'x-forwarded-for': testIP };
 
-  it('refuses a shared-secret token without a key id issued after the rollout cutoff', async () => {
-    mockCookiesGet.mockReturnValue({ value: legacyToken(testIP, LEGACY_RAW_SECRET_MAX_IAT + 1) });
-    mockRequestHeaders = { 'x-forwarded-for': testIP };
+      const result = await verifyTurnstileJWT('test-context', 'sso-discovery');
 
-    const result = await verifyTurnstileJWT('test-context', 'sso-discovery');
+      expect(result.success).toBe(true);
+    });
 
-    expect(result.success).toBe(false);
-    if (!result.success) {
-      await expect(result.response.json()).resolves.toEqual({
-        error: 'Invalid security verification',
-      });
-    }
+    it('accepts a pre-rollout token without an action claim for a following auth step', async () => {
+      mockCookiesGet.mockReturnValue({ value: legacyToken(testIP, LEGACY_RAW_SECRET_MAX_IAT) });
+      mockRequestHeaders = { 'x-forwarded-for': testIP };
+
+      const result = await verifyTurnstileJWT('test-context', 'magic-link');
+
+      expect(result.success).toBe(true);
+      if (result.success) expect(result.token.action).toBeUndefined();
+    });
+
+    it('refuses a shared-secret token without a key id issued after the rollout cutoff', async () => {
+      mockCookiesGet.mockReturnValue({ value: legacyToken(testIP, LEGACY_RAW_SECRET_MAX_IAT + 1) });
+      mockRequestHeaders = { 'x-forwarded-for': testIP };
+
+      const result = await verifyTurnstileJWT('test-context', 'sso-discovery');
+
+      expect(result.success).toBe(false);
+      if (!result.success) {
+        await expect(result.response.json()).resolves.toEqual({
+          error: 'Invalid security verification',
+        });
+      }
+    });
   });
 
   it.each([
@@ -278,14 +317,30 @@ describe('verifyTurnstileJWT', () => {
   });
 
   it('accepts a post-discovery token for magic-link and oauth, never sso-discovery', async () => {
-    mockCookiesGet.mockReturnValue({ value: signedToken(testIP, 'post-discovery') });
     mockRequestHeaders = { 'x-forwarded-for': testIP };
 
+    mockCookiesGet.mockReturnValue({
+      value: signedToken(testIP, 'post-discovery', {
+        guid: '00000000-0000-4000-8000-000000000001',
+      }),
+    });
     await expect(verifyTurnstileJWT('test-context', 'sso-discovery')).resolves.toMatchObject({
       success: false,
     });
+
+    mockCookiesGet.mockReturnValue({
+      value: signedToken(testIP, 'post-discovery', {
+        guid: '00000000-0000-4000-8000-000000000002',
+      }),
+    });
     await expect(verifyTurnstileJWT('test-context', 'magic-link')).resolves.toMatchObject({
       success: true,
+    });
+
+    mockCookiesGet.mockReturnValue({
+      value: signedToken(testIP, 'post-discovery', {
+        guid: '00000000-0000-4000-8000-000000000003',
+      }),
     });
     await expect(verifyTurnstileJWT('test-context', 'oauth')).resolves.toMatchObject({
       success: true,

@@ -4051,6 +4051,10 @@ export const organizations = pgTable(
       .where(sql`${table.deleted_at} IS NULL AND ${table.sso_domain} IS NOT NULL`)
       .concurrently(),
     index('IDX_organizations_parent_organization_id').on(table.parent_organization_id),
+    index('IDX_organizations_live_enterprise_id')
+      .on(table.id)
+      .where(sql`${table.plan} = 'enterprise' AND ${table.deleted_at} IS NULL`)
+      .concurrently(),
     index('IDX_organizations_next_credit_expiration_at')
       .on(table.next_credit_expiration_at)
       .where(sql`${table.next_credit_expiration_at} IS NOT NULL`)

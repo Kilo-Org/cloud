@@ -1,4 +1,6 @@
 import { describe, expect, test } from '@jest/globals';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import type {
   NormalizedOpenRouterResponse,
   NormalizedProvider,
@@ -8,6 +10,7 @@ import {
   getCatalogModelIds,
   modelAccessListsForUpdate,
   modelDenyListForUpdateWithoutCatalog,
+  preserveModelAccessOnCatalogChange,
 } from '@/lib/organizations/model-allow-list';
 import {
   getEnforcedModelAllowList,
@@ -223,5 +226,69 @@ describe('getEnforcedModelAllowList', () => {
     );
     expect(getEnforcedModelAllowList({ plan: 'teams', settings })).toBeUndefined();
     expect(getEnforcedModelAllowList({ plan: 'enterprise', settings: {} })).toBeUndefined();
+  });
+});
+
+describe('preserveModelAccessOnCatalogChange', () => {
+  async function catalogChangeQuery(
+    previous: string[] | null,
+    current: string[]
+  ): Promise<string | undefined> {
+    const executed: unknown[] = [];
+    const tx = {
+      execute: async (query: unknown) => {
+        executed.push(query);
+      },
+    } as unknown as Parameters<typeof preserveModelAccessOnCatalogChange>[0];
+
+    await preserveModelAccessOnCatalogChange(
+      tx,
+      previous ? new Set(previous) : null,
+      new Set(current)
+    );
+
+    const dialect = new PgDialect();
+    return executed
+      .map(query => dialect.sqlToQuery(query as SQL).sql)
+      .find(statement => statement.includes('UPDATE organizations'));
+  }
+
+  test('skips the forgotten-model subquery when the catalog only adds models', async () => {
+    const query = await catalogChangeQuery(
+      ['a/model', 'b/model'],
+      ['a/model', 'b/model', 'c/model']
+    );
+    expect(query).toContain('EXCEPT');
+    expect(query).not.toContain('LEFT JOIN LATERAL');
+    expect(query).not.toContain('removed_catalog');
+    // Baseline initialization and the explicit deny-all check only.
+    expect(query?.match(/split_part\(/g) ?? []).toHaveLength(2);
+    expect(query?.match(/jsonb_agg\(/g) ?? []).toHaveLength(1);
+  });
+
+  test('computes forgotten models once with a set difference', async () => {
+    const query = await catalogChangeQuery(
+      ['a/model', 'b/model', 'c/model'],
+      ['a/model', 'b/model']
+    );
+    expect(query).toContain('LEFT JOIN LATERAL');
+    expect(query).toContain('EXCEPT');
+    expect(query?.match(/params\.removed_catalog/g) ?? []).toHaveLength(1);
+    // Baseline, forgotten, and the explicit deny-all check only.
+    expect(query?.match(/split_part\(/g) ?? []).toHaveLength(3);
+    expect(query?.match(/jsonb_agg\(/g) ?? []).toHaveLength(2);
+  });
+
+  test('returns without executing SQL when the catalog is unchanged', async () => {
+    const executed: unknown[] = [];
+    const tx = {
+      execute: async (query: unknown) => {
+        executed.push(query);
+      },
+    } as unknown as Parameters<typeof preserveModelAccessOnCatalogChange>[0];
+
+    await preserveModelAccessOnCatalogChange(tx, new Set(['a/model']), new Set(['a/model']));
+
+    expect(executed).toHaveLength(0);
   });
 });

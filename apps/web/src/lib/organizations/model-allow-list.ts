@@ -205,11 +205,12 @@ export async function lockSnapshotPublication(tx: DrizzleTransaction): Promise<v
 function catalogExcept(catalog: SQL, excluded: SQL) {
   return sql`coalesce((
     SELECT jsonb_agg(model.id ORDER BY model.id COLLATE "C")
-    FROM jsonb_array_elements_text(${catalog}) AS model(id)
-    WHERE NOT EXISTS (
-      SELECT 1 FROM jsonb_array_elements_text(${excluded}) AS known(id)
-      WHERE split_part(known.id, ':', 1) = model.id
-    )
+    FROM (
+      SELECT id FROM jsonb_array_elements_text(${catalog}) AS catalog_model(id)
+      EXCEPT
+      SELECT split_part(known.id, ':', 1)
+      FROM jsonb_array_elements_text(${excluded}) AS known(id)
+    ) AS model
   ), '[]'::jsonb)`;
 }
 
@@ -231,27 +232,49 @@ export async function preserveModelAccessOnCatalogChange(
   const hasList = sql`jsonb_typeof(org.settings->'model_allow_list') IS NOT DISTINCT FROM 'array'`;
   const denials = sql`CASE WHEN jsonb_typeof(org.settings->'model_deny_list') = 'array'
     THEN org.settings->'model_deny_list' ELSE '[]'::jsonb END`;
-  const baseline = catalogExcept(
-    sql`${JSON.stringify([...(previous ?? current)])}::jsonb`,
-    denials
-  );
-  const inherited = catalogExcept(sql`${JSON.stringify([...current])}::jsonb`, denials);
-  const forgotten = catalogExcept(
-    sql`${JSON.stringify([...removed])}::jsonb`,
-    sql`(org.settings->'model_allow_list') || (${denials})`
-  );
+  const baseline = catalogExcept(sql`params.previous_catalog`, denials);
+  const forgotten = removed.size ? sql`forgotten_row.forgotten` : sql`'[]'::jsonb`;
+  const forgottenJoin = removed.size
+    ? sql`
+      LEFT JOIN LATERAL (
+        SELECT ${catalogExcept(
+          sql`params.removed_catalog`,
+          sql`(org.settings->'model_allow_list') || (${denials})`
+        )} AS forgotten
+        WHERE ${pinned} AND ${hasList}
+      ) AS forgotten_row ON true`
+    : sql``;
+  const pinnedNeedsUpdate = removed.size
+    ? sql`NOT ${hasList} OR ${forgotten} <> '[]'::jsonb`
+    : sql`NOT ${hasList}`;
+  const explicitDenyAllInherits = sql`jsonb_array_length(${denials}) > 0 AND EXISTS (
+    SELECT 1
+    FROM jsonb_array_elements_text(params.current_catalog) AS catalog_model(id)
+    WHERE NOT EXISTS (
+      SELECT 1
+      FROM jsonb_array_elements_text(${denials}) AS known(id)
+      WHERE split_part(known.id, ':', 1) = catalog_model.id
+    )
+  )`;
+  const removedCatalogParam = removed.size
+    ? sql`, ${JSON.stringify([...removed])}::jsonb AS removed_catalog`
+    : sql``;
   await tx.execute(sql`SET LOCAL lock_timeout = '2s'`);
   await tx.execute(sql`
-    WITH changes AS MATERIALIZED (
+    WITH params AS MATERIALIZED (
+      SELECT ${JSON.stringify([...(previous ?? current)])}::jsonb AS previous_catalog,
+        ${JSON.stringify([...current])}::jsonb AS current_catalog${removedCatalogParam}
+    ),
+    changes AS MATERIALIZED (
       SELECT org.id, CASE WHEN ${pinned} THEN
         CASE WHEN ${hasList} THEN jsonb_set(org.settings, '{model_deny_list}', (${denials}) || ${forgotten})
           ELSE jsonb_set(org.settings, '{model_allow_list}', ${baseline}) END
         ELSE org.settings - 'model_allow_list' END AS settings
       FROM organizations AS org
+      CROSS JOIN params${forgottenJoin}
       WHERE org.plan = 'enterprise' AND org.deleted_at IS NULL
-        AND CASE WHEN ${pinned} THEN NOT ${hasList} OR ${forgotten} <> '[]'::jsonb
-          WHEN org.settings->'model_allow_list' = '[]'::jsonb THEN
-            jsonb_array_length(${denials}) > 0 AND ${inherited} <> '[]'::jsonb
+        AND CASE WHEN ${pinned} THEN ${pinnedNeedsUpdate}
+          WHEN org.settings->'model_allow_list' = '[]'::jsonb THEN ${explicitDenyAllInherits}
           ELSE ${hasList} END
       ORDER BY org.id FOR NO KEY UPDATE OF org
     )

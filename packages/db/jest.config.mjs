@@ -8,8 +8,11 @@
  * only) and the spend-alert schema guard.
  *
  * To run the database-backed suites, point `POSTGRES_URL` at a migrated database
- * and run `jest --testPathIgnorePatterns /node_modules/`.
+ * and either name the suite on the command line or run
+ * `jest --testPathIgnorePatterns /node_modules/`.
  */
+import { basename } from 'node:path';
+
 const databaseBackedSuites = [
   '<rootDir>/src/schema.test.ts',
   '<rootDir>/src/kiloclaw-commit-switch-qualification-repository.test.ts',
@@ -33,5 +36,14 @@ export default {
     ],
   },
   testMatch: ['<rootDir>/src/**/*.test.ts'],
-  testPathIgnorePatterns: ['/node_modules/', ...databaseBackedSuites],
+  testPathIgnorePatterns: [
+    '/node_modules/',
+    ...(nameDatabaseBackedSuiteExplicitly() ? [] : databaseBackedSuites),
+  ],
 };
+
+function nameDatabaseBackedSuiteExplicitly() {
+  return databaseBackedSuites.some(suite =>
+    process.argv.slice(2).some(arg => arg.endsWith(basename(suite)))
+  );
+}

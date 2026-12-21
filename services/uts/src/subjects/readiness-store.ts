@@ -1,7 +1,11 @@
 import type { UtsEnvironment, WebAuthorityHeartbeatRequest } from '@kilocode/uts-contracts';
-import { and, eq, gt, sql } from 'drizzle-orm';
+import { and, eq, sql, type SQL } from 'drizzle-orm';
 import type { IdentityStore, UtsDb } from '../db/client';
 import { webAuthorityReadiness } from '../db/schema';
+
+export function freshReadinessPredicate(environment: string): SQL {
+  return sql`${webAuthorityReadiness.environment} = ${environment} AND ${webAuthorityReadiness.freshUntil} > clock_timestamp()`;
+}
 
 export function freshReadiness(db: UtsDb, environment: string, generation?: number) {
   return db
@@ -9,8 +13,7 @@ export function freshReadiness(db: UtsDb, environment: string, generation?: numb
     .from(webAuthorityReadiness)
     .where(
       and(
-        eq(webAuthorityReadiness.environment, environment),
-        gt(webAuthorityReadiness.freshUntil, sql`clock_timestamp()`),
+        freshReadinessPredicate(environment),
         generation === undefined
           ? undefined
           : eq(webAuthorityReadiness.generation, String(generation))

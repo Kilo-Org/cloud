@@ -1,7 +1,9 @@
+import { KILO_WEB_CLIENT_ID } from '@kilocode/uts-contracts';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { IdentityStore, UtsDb } from '../../src/db/client';
 import {
+  accountSession,
   lockAccountSession,
   readBotKeys,
   validateOrgSession,
@@ -35,7 +37,9 @@ const OTHER_CONNECTION_AUTHORITY: OrgAuthority = {
 const dialect = new PgDialect();
 
 function compiled(query: unknown): { sql: string; params: unknown[] } {
-  const result = dialect.sqlToQuery(query as Parameters<typeof dialect.sqlToQuery>[0]);
+  const selectable = query as { getSQL?: () => unknown } | null | undefined;
+  const target = typeof selectable?.getSQL === 'function' ? selectable.getSQL() : query;
+  const result = dialect.sqlToQuery(target as Parameters<typeof dialect.sqlToQuery>[0]);
   return { sql: result.sql.replace(/\s+/g, ' '), params: [...result.params] };
 }
 
@@ -47,6 +51,7 @@ const state = {
   executes: 0,
   executed: [] as { sql: string; params: unknown[] }[],
   selected: [] as Record<string, unknown>[],
+  unions: [] as Record<string, unknown>[],
 };
 
 function selectBuilder(fields: Record<string, unknown> | undefined) {
@@ -67,7 +72,8 @@ function selectBuilder(fields: Record<string, unknown> | undefined) {
     limit() {
       return builder;
     },
-    unionAll() {
+    unionAll(other?: { _fields?: Record<string, unknown> }) {
+      if (other?._fields) state.unions.push(other._fields);
       return builder;
     },
     for(mode: string) {
@@ -119,6 +125,20 @@ beforeEach(() => {
   state.executes = 0;
   state.executed = [];
   state.selected = [];
+  state.unions = [];
+});
+
+describe('accountSession', () => {
+  it('projects the canonical web client id for browser sessions', () => {
+    accountSession(db, INPUT);
+
+    const browserFields = state.unions[0];
+    expect(browserFields).toBeDefined();
+    const clientId = browserFields?.clientId as { fieldAlias?: string };
+    expect(clientId.fieldAlias).toBe('client_id');
+    const { params } = compiled(clientId);
+    expect(params).toEqual([KILO_WEB_CLIENT_ID]);
+  });
 });
 
 describe('validateOrgSession', () => {

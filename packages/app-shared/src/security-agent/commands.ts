@@ -108,7 +108,7 @@ export function getSecurityCommandInvalidationScopes(
 // "…maximum delivery attempts" string), so it is never the text this slot
 // shows. Surfaces that render the detail separately keep reading it from the
 // command object itself.
-const FAILURE_MESSAGE_BY_RESULT_CODE: Record<string, string> = {
+const FAILURE_MESSAGE_BY_RESULT_CODE = {
   OWNER_CAP_REACHED:
     'Analysis capacity is full. Wait for an active analysis to finish, then retry.',
   GITHUB_TOKEN_UNAVAILABLE:
@@ -134,11 +134,16 @@ const FAILURE_MESSAGE_BY_RESULT_CODE: Record<string, string> = {
   GITHUB_DISMISSAL_REQUEST_REJECTED:
     'GitHub rejected the Dependabot dismissal request. Refresh the finding, then retry.',
   INSUFFICIENT_CREDITS: 'Not enough credits for this action. Add credits, then retry.',
-};
+} satisfies Record<string, string>;
+
+export type SecurityCommandFailureResultCode = keyof typeof FAILURE_MESSAGE_BY_RESULT_CODE;
+export const SECURITY_COMMAND_FAILURE_RESULT_CODES = Object.keys(
+  FAILURE_MESSAGE_BY_RESULT_CODE
+) as readonly SecurityCommandFailureResultCode[];
 
 export function getSecurityCommandFailureMessage(command: SecurityCommand): string {
   const knownMessage = command.resultCode
-    ? FAILURE_MESSAGE_BY_RESULT_CODE[command.resultCode]
+    ? FAILURE_MESSAGE_BY_RESULT_CODE[command.resultCode as SecurityCommandFailureResultCode]
     : undefined;
   return knownMessage ?? 'Queued action failed. Retry action.';
 }

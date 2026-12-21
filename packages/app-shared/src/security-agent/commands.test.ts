@@ -5,6 +5,7 @@ import {
   getSecurityCommandInvalidationScopes,
   isActiveSecurityCommand,
   mergeTrackedCommandIds,
+  SECURITY_COMMAND_FAILURE_RESULT_CODES,
   SECURITY_COMMAND_TYPES,
   type SecurityCommand,
 } from './commands';
@@ -100,5 +101,16 @@ describe('security agent command helpers', () => {
     expect(getSecurityCommandFailureMessage(command({ resultCode: 'INSUFFICIENT_CREDITS' }))).toBe(
       'Not enough credits for this action. Add credits, then retry.'
     );
+  });
+
+  it('publishes every curated failure result code once with authored copy', () => {
+    expect(new Set(SECURITY_COMMAND_FAILURE_RESULT_CODES).size).toBe(
+      SECURITY_COMMAND_FAILURE_RESULT_CODES.length
+    );
+    for (const resultCode of SECURITY_COMMAND_FAILURE_RESULT_CODES) {
+      expect(getSecurityCommandFailureMessage(command({ resultCode }))).not.toBe(
+        'Queued action failed. Retry action.'
+      );
+    }
   });
 });

@@ -1,3 +1,5 @@
+import { type SecurityCommandFailureResultCode } from '@kilocode/app-shared/security-agent';
+
 import { i18n } from '@/i18n';
 import { type SecurityCommand } from '@/lib/security-agent';
 
@@ -22,28 +24,19 @@ const FAILURE_MESSAGE_KEY_BY_RESULT_CODE = {
   GITHUB_ALERT_UNAVAILABLE: 'securityAgent.commandFailure.findingUnavailable',
   GITHUB_DISMISSAL_REQUEST_REJECTED: 'securityAgent.commandFailure.findingUnavailable',
   INSUFFICIENT_CREDITS: 'agentChat.session.notEnoughCredits',
-} satisfies Record<string, string>;
+  QUEUE_ADMISSION_FAILED: 'securityAgent.commandFailure.queueAdmissionFailed',
+} satisfies Record<SecurityCommandFailureResultCode, string>;
 
-const QUEUE_ADMISSION_FAILED_KEY = 'securityAgent.commandFailure.queueAdmissionFailed';
 const GENERIC_FAILURE_KEY = 'securityAgent.commandFailure.generic';
 
 // Mirrors getSecurityCommandFailureMessage in packages/app-shared: a known
-// result code translates to its catalog copy, QUEUE_ADMISSION_FAILED to its
-// own, and everything else to the generic one. The backend's
-// lastErrorRedacted stays diagnostics-only — it can carry raw backend
-// wording, so it never becomes the toast text.
+// result code translates to its catalog copy and everything else to the
+// generic one. The backend's lastErrorRedacted stays diagnostics-only — it
+// can carry raw backend wording, so it never becomes the toast text.
 export function getSecurityCommandFailureMessage(command: SecurityCommand): string {
   const knownKey =
     command.resultCode && command.resultCode in FAILURE_MESSAGE_KEY_BY_RESULT_CODE
-      ? FAILURE_MESSAGE_KEY_BY_RESULT_CODE[
-          command.resultCode as keyof typeof FAILURE_MESSAGE_KEY_BY_RESULT_CODE
-        ]
+      ? FAILURE_MESSAGE_KEY_BY_RESULT_CODE[command.resultCode as SecurityCommandFailureResultCode]
       : undefined;
-  if (knownKey) {
-    return i18n.t(knownKey);
-  }
-  if (command.resultCode === 'QUEUE_ADMISSION_FAILED') {
-    return i18n.t(QUEUE_ADMISSION_FAILED_KEY);
-  }
-  return i18n.t(GENERIC_FAILURE_KEY);
+  return i18n.t(knownKey ?? GENERIC_FAILURE_KEY);
 }

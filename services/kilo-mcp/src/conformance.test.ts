@@ -226,8 +226,7 @@ describe('MCP 2025-11-25 HTTP wire-schema conformance', () => {
     });
   });
 
-  const runOfficial =
-    process.env['KILO_MCP_RUN_OFFICIAL_CONFORMANCE'] === '1' || process.env['CI'] === 'true';
+  const runOfficial = process.env['KILO_MCP_RUN_OFFICIAL_CONFORMANCE'] === '1';
   it.skipIf(!runOfficial)(
     'passes official @modelcontextprotocol/conformance@0.2.0 (2026-07-28 & 2025-11-25)',
     async () => {

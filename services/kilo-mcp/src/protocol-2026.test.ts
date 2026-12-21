@@ -490,6 +490,20 @@ describe('MCP 2026-07-28 dual-era stateless protocol', () => {
     );
     expect(matchingVersionOmitted.status).toBe(200);
 
+    // Matching Mcp-Name on legacy tasks/result passes header validation (never -32020)
+    const matchingTasksResult = await handler(
+      legacyRequest(
+        'tasks/result',
+        { taskId: 'task-123' },
+        { 'Mcp-Method': 'tasks/result', 'Mcp-Name': 'task-123' }
+      ),
+      AUTH
+    );
+    expect(matchingTasksResult.status).toBe(200);
+    expect(
+      ((await matchingTasksResult.json()) as { error?: { code: number } }).error?.code
+    ).not.toBe(HEADER_MISMATCH_ERROR_CODE);
+
     // Notifications with a mismatched Mcp-Method header are rejected (-32020),
     // while valid notifications without an id return 202 Accepted.
     const mismatchedNotification = await handler(

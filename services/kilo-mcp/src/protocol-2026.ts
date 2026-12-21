@@ -264,7 +264,12 @@ function expectedMcpName(method: string, params: unknown): string | undefined {
   if (method === 'resources/read') {
     return typeof params['uri'] === 'string' ? params['uri'] : undefined;
   }
-  if (method === 'tasks/get' || method === 'tasks/update' || method === 'tasks/cancel') {
+  if (
+    method === 'tasks/get' ||
+    method === 'tasks/result' ||
+    method === 'tasks/update' ||
+    method === 'tasks/cancel'
+  ) {
     return typeof params['taskId'] === 'string' ? params['taskId'] : undefined;
   }
   return undefined;
@@ -282,9 +287,21 @@ function isLocalhostHostname(hostname: string): boolean {
 
 function extractHostHeaderHostname(hostHeader: string): string | null {
   const trimmed = hostHeader.trim();
-  if (!trimmed || /\s/.test(trimmed)) return null;
+  // RFC 9110 §7.2: Host is `uri-host [ ":" port ]` only — reject userinfo,
+  // path, query, fragment, backslash, or whitespace.
+  if (!trimmed || /[\s@/?#\\]/.test(trimmed)) return null;
   try {
-    return new URL(`http://${trimmed}`).hostname.toLowerCase();
+    const parsed = new URL(`http://${trimmed}`);
+    if (
+      parsed.username !== '' ||
+      parsed.password !== '' ||
+      parsed.pathname !== '/' ||
+      parsed.search !== '' ||
+      parsed.hash !== ''
+    ) {
+      return null;
+    }
+    return parsed.hostname.toLowerCase();
   } catch {
     return null;
   }

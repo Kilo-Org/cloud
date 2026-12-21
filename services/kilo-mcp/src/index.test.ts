@@ -368,6 +368,60 @@ describe('routing and transport', () => {
     );
     expect(okLocalhost.status).toBe(200);
 
+    // Host mismatch WITHOUT Origin (exercises Host check independently of Origin)
+    const hostMismatchNoOrigin = await handler(
+      new Request('http://localhost:8815/mcp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Host: 'evil.example:8815' },
+        body: validBody,
+      }),
+      AUTH
+    );
+    expect(hostMismatchNoOrigin.status).toBe(403);
+
+    // Non-authority Host values (userinfo / path injection) are rejected without Origin
+    for (const malformedHost of ['evil.com@localhost', 'localhost/path', 'localhost?x=1']) {
+      const badHostRes = await handler(
+        new Request('http://localhost:8815/mcp', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Host: malformedHost },
+          body: validBody,
+        }),
+        AUTH
+      );
+      expect(badHostRes.status).toBe(403);
+    }
+
+    // Production expectedHostname path: rejects mismatched or userinfo-spoofed Host without Origin
+    const prodHandler = createMcpHandler({
+      catalog: {},
+      webBaseUrl: 'https://app.kilo.ai',
+      expectedHostname: 'mcp.kiloapps.io',
+    });
+    for (const badProdHost of ['evil.example', 'attacker@mcp.kiloapps.io', 'mcp.kiloapps.io/x']) {
+      const blockedProd = await prodHandler(
+        new Request('https://mcp.kiloapps.io/mcp', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Host: badProdHost },
+          body: validBody,
+        }),
+        AUTH
+      );
+      expect(blockedProd.status).toBe(403);
+    }
+    const okProd = await prodHandler(
+      new Request('https://mcp.kiloapps.io/mcp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Host: 'mcp.kiloapps.io' },
+        body: validBody,
+      }),
+      AUTH
+    );
+    expect(okProd.status).toBe(200);
+    expect(okProd.headers.get('Access-Control-Allow-Headers')).toContain(
+      'x-kilocode-organizationid'
+    );
+
     // Non-browser dev stack callers (Docker sandboxes & LAN mobile devices) without Origin pass
     const devHandler = createMcpHandler({
       catalog: {},

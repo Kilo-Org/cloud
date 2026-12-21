@@ -3,6 +3,7 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
 import {
   loadEffectiveMembershipNames,
+  loadEffectiveMembershipRows,
   loadEffectiveMembershipRowsForUser,
 } from './effective-membership';
 
@@ -11,13 +12,21 @@ type CapturedSelection = Record<string, unknown>;
 function fakeMembershipReader(rows: Record<string, unknown>[]) {
   const selections: CapturedSelection[] = [];
   const orderByCalls: unknown[][] = [];
+  const joinClauses: unknown[] = [];
+  const whereClauses: unknown[] = [];
   const reader = {
     select: jest.fn((selection: CapturedSelection) => {
       selections.push(selection);
       const branch = {
         from: jest.fn(() => branch),
-        innerJoin: jest.fn(() => branch),
-        where: jest.fn(() => branch),
+        innerJoin: jest.fn((_table: unknown, condition: unknown) => {
+          joinClauses.push(condition);
+          return branch;
+        }),
+        where: jest.fn((condition: unknown) => {
+          whereClauses.push(condition);
+          return branch;
+        }),
         unionAll: jest.fn(() => ({
           orderBy: jest.fn(async (...args: unknown[]) => {
             orderByCalls.push(args);
@@ -28,7 +37,7 @@ function fakeMembershipReader(rows: Record<string, unknown>[]) {
       return branch;
     }),
   };
-  return { reader, selections, orderByCalls };
+  return { reader, selections, orderByCalls, joinClauses, whereClauses };
 }
 
 function sourceOrderOf(selection: CapturedSelection): string {
@@ -61,6 +70,23 @@ describe('loadEffectiveMembershipRowsForUser', () => {
     ]);
     for (const row of rows) {
       expect(row).not.toHaveProperty('sourceOrder');
+    }
+  });
+
+  it('excludes suspended and soft-deleted service accounts on both membership branches', async () => {
+    const { reader, joinClauses, whereClauses } = fakeMembershipReader([]);
+
+    await loadEffectiveMembershipRows('user-1', 'org-1', reader as never);
+
+    const dialect = new PgDialect();
+    const clauses = [...whereClauses, ...joinClauses]
+      .map(condition => dialect.sqlToQuery(condition as SQL).sql)
+      .filter(text => text.includes('"organization_service_accounts"'));
+    expect(clauses).toHaveLength(2);
+    for (const text of clauses) {
+      expect(text).toContain('NOT EXISTS');
+      expect(text).toContain(`"inactive_service_account"."status" <> 'active'`);
+      expect(text).toContain('"inactive_service_account"."deleted_at" IS NOT NULL');
     }
   });
 });

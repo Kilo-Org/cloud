@@ -50,6 +50,7 @@ beforeAll(async () => {
   for (const statement of [
     `GRANT SELECT (id, api_token_pepper, blocked_at, blocked_reason) ON kilocode_users TO ${READER}`,
     `GRANT SELECT (id, kilo_user_id, organization_id) ON organization_memberships TO ${READER}`,
+    `GRANT SELECT (kilo_user_id, status, deleted_at) ON organization_service_accounts TO ${READER}`,
     `GRANT SELECT (id, deleted_at, parent_organization_id, external_org_id) ON organizations TO ${READER}`,
     `GRANT SELECT (organization_id, domain) ON organization_sso_domains TO ${READER}`,
     `GRANT SELECT ON organization_local_session_sync_policy TO ${READER}`,
@@ -285,6 +286,84 @@ describe('local session sync policy against the account database', () => {
           await tx.execute(sql`SELECT settings FROM public.organizations LIMIT 1`);
         })
       ).rejects.toThrow();
+    } finally {
+      await scratch.pool.end();
+      await admin.db.execute(sql.raw(`DROP DATABASE IF EXISTS "${scratchDb}"`));
+      if (createdRole) {
+        await admin.db.execute(sql.raw('DROP ROLE IF EXISTS session_sync_reader'));
+      }
+    }
+  });
+
+  it('grants SELECT on the service-account status columns when migration 0546 runs with session_sync_reader present', async () => {
+    const migrationPath = resolve(
+      dirname(fileURLToPath(import.meta.url)),
+      '../../../../packages/db/src/migrations/0546_organization_service_accounts_reader_grants.sql'
+    );
+    const statements = readFileSync(migrationPath, 'utf8')
+      .split('--> statement-breakpoint')
+      .map(statement => statement.trim())
+      .filter(Boolean);
+    expect(statements).toHaveLength(1);
+
+    const scratchDb = `session_sync_0546_${randomUUID().replaceAll('-', '').slice(0, 12)}`;
+    const existingRole = await admin.db.execute(
+      sql`SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'session_sync_reader'`
+    );
+    const createdRole = existingRole.rows.length === 0;
+    if (createdRole) {
+      await admin.db.execute(sql.raw('CREATE ROLE session_sync_reader NOLOGIN'));
+    }
+
+    await admin.db.execute(sql.raw(`CREATE DATABASE "${scratchDb}"`));
+    const scratchUrl = new URL(adminUrl);
+    scratchUrl.pathname = `/${scratchDb}`;
+    const scratch = createDrizzleClient({
+      connectionString: scratchUrl.toString(),
+      poolConfig: { max: 1 },
+      ssl: false,
+    });
+    try {
+      await scratch.db.execute(sql`
+        CREATE TABLE public.organization_service_accounts (
+          id uuid PRIMARY KEY,
+          organization_id uuid NOT NULL,
+          kilo_user_id text NOT NULL,
+          name text NOT NULL,
+          status text NOT NULL,
+          deleted_at timestamptz
+        )
+      `);
+
+      await scratch.db.transaction(async tx => {
+        for (const statement of statements) {
+          await tx.execute(sql.raw(statement));
+        }
+      });
+
+      const privileges = await scratch.db.execute(sql`
+        SELECT
+          has_column_privilege('session_sync_reader', 'public.organization_service_accounts', 'kilo_user_id', 'SELECT') AS user_select,
+          has_column_privilege('session_sync_reader', 'public.organization_service_accounts', 'status', 'SELECT') AS status_select,
+          has_column_privilege('session_sync_reader', 'public.organization_service_accounts', 'deleted_at', 'SELECT') AS deleted_select,
+          has_column_privilege('session_sync_reader', 'public.organization_service_accounts', 'name', 'SELECT') AS name_select
+      `);
+      expect(privileges.rows[0]).toEqual({
+        user_select: true,
+        status_select: true,
+        deleted_select: true,
+        name_select: false,
+      });
+
+      await scratch.db.transaction(async tx => {
+        await tx.execute(sql.raw('SET LOCAL ROLE session_sync_reader'));
+        const rows = await tx.execute(sql`
+          SELECT COUNT(*)::int AS count
+          FROM public.organization_service_accounts
+          WHERE status <> 'active' OR deleted_at IS NOT NULL
+        `);
+        expect(rows.rows).toEqual([{ count: 0 }]);
+      });
     } finally {
       await scratch.pool.end();
       await admin.db.execute(sql.raw(`DROP DATABASE IF EXISTS "${scratchDb}"`));

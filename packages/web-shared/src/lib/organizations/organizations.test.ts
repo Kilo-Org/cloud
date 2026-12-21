@@ -10,6 +10,7 @@ import {
   organization_invitations,
   organization_memberships,
   organization_membership_removals,
+  organization_service_accounts,
   organization_seats_purchases,
   organization_user_limits,
   kilocode_users,
@@ -89,6 +90,8 @@ async function waitForRowLockWaiter(reportBlocked: () => Promise<boolean>): Prom
 describe('Organizations', () => {
   afterEach(async () => {
     // eslint-disable-next-line drizzle/enforce-delete-with-where
+    await db.delete(organization_service_accounts);
+    // eslint-disable-next-line drizzle/enforce-delete-with-where
     await db.delete(organization_user_limits);
     // eslint-disable-next-line drizzle/enforce-delete-with-where
     await db.delete(organization_invitations);
@@ -134,6 +137,19 @@ describe('Organizations', () => {
       await expect(isOrganizationMember(db, organization.id, user.id)).resolves.toBe(true);
     });
 
+    test('returns false for a suspended service account', async () => {
+      const user = await insertTestUser();
+      const organization = await createOrganization('Suspended membership', user.id);
+      await db.insert(organization_service_accounts).values({
+        organization_id: organization.id,
+        kilo_user_id: user.id,
+        name: 'Suspended member bot',
+        status: 'suspended',
+      });
+
+      await expect(isOrganizationMember(db, organization.id, user.id)).resolves.toBe(false);
+    });
+
     test('returns false for a member of a soft-deleted organization', async () => {
       const user = await insertTestUser();
       const organization = await createOrganization('Deleted membership', user.id);
@@ -148,6 +164,41 @@ describe('Organizations', () => {
       const organization = await createOrganization('Membership of another user', user.id);
 
       await expect(isOrganizationMember(db, organization.id, nonMember.id)).resolves.toBe(false);
+    });
+  });
+
+  describe('getOrganizationGroupPolicyContext', () => {
+    test('uses a live service account membership and rejects a suspended one', async () => {
+      const user = await insertTestUser();
+      const organization = await createOrganization('Policy context membership', user.id);
+      await db.insert(organization_service_accounts).values({
+        organization_id: organization.id,
+        kilo_user_id: user.id,
+        name: 'Policy context bot',
+        status: 'active',
+      });
+
+      await expect(
+        getOrganizationGroupPolicyContext({
+          organizationId: organization.id,
+          subject: { type: 'member', kiloUserId: user.id },
+        })
+      ).resolves.toMatchObject({ organization: { id: organization.id } });
+
+      await db
+        .update(organization_service_accounts)
+        .set({ status: 'suspended' })
+        .where(eq(organization_service_accounts.kilo_user_id, user.id));
+
+      await expect(
+        getOrganizationGroupPolicyContext({
+          organizationId: organization.id,
+          subject: { type: 'member', kiloUserId: user.id },
+        })
+      ).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+        message: 'You do not have direct access to this organization',
+      });
     });
   });
 
@@ -210,6 +261,19 @@ describe('Organizations', () => {
       const result = await getUserOrganizationsWithSeats(user.id);
 
       expect(result).toEqual([]);
+    });
+
+    test('should exclude organizations for a suspended service account', async () => {
+      const user = await insertTestUser();
+      const organization = await createOrganization('Suspended service account', user.id);
+      await db.insert(organization_service_accounts).values({
+        organization_id: organization.id,
+        kilo_user_id: user.id,
+        name: 'Suspended bot',
+        status: 'suspended',
+      });
+
+      await expect(getUserOrganizationsWithSeats(user.id)).resolves.toEqual([]);
     });
 
     test('should return organizations for user with single organization', async () => {

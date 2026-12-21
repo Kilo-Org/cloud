@@ -1,7 +1,13 @@
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDrizzleClient, type DrizzleClient } from '@kilocode/db/client';
-import { device_sessions, kilocode_users } from '@kilocode/db/schema';
+import {
+  device_sessions,
+  kilocode_users,
+  organization_memberships,
+  organization_service_accounts,
+  organizations,
+} from '@kilocode/db/schema';
 import { signModernKiloToken } from '../../src/kilo-token-policy';
 import {
   createRuntimeAuthorization,
@@ -12,6 +18,7 @@ import {
 const secret = 'runtime-authorization-postgres-test-secret';
 
 let client: DrizzleClient;
+const createdOrganizationIds: string[] = [];
 const createdUserIds: string[] = [];
 
 beforeAll(async () => {
@@ -25,6 +32,17 @@ beforeAll(async () => {
 
 afterAll(async () => {
   if (!client) return;
+  if (createdUserIds.length > 0) {
+    await client.db
+      .delete(organization_service_accounts)
+      .where(inArray(organization_service_accounts.kilo_user_id, createdUserIds));
+  }
+  if (createdOrganizationIds.length > 0) {
+    await client.db
+      .delete(organization_memberships)
+      .where(inArray(organization_memberships.organization_id, createdOrganizationIds));
+    await client.db.delete(organizations).where(inArray(organizations.id, createdOrganizationIds));
+  }
   if (createdUserIds.length > 0) {
     await client.db.delete(kilocode_users).where(inArray(kilocode_users.id, createdUserIds));
   }
@@ -60,6 +78,7 @@ async function admission(options: {
   userId: string;
   pepper: string;
   deviceSessionId?: string;
+  organizationId?: string;
 }): Promise<string> {
   const { token } = await signModernKiloToken({
     userId: options.userId,
@@ -74,6 +93,7 @@ async function admission(options: {
       ...(options.deviceSessionId === undefined
         ? {}
         : { deviceSessionId: options.deviceSessionId }),
+      ...(options.organizationId === undefined ? {} : { organizationId: options.organizationId }),
       runtimeAdmission: {
         source: 'user',
         authorizationUserId: options.userId,
@@ -196,5 +216,68 @@ describe('runtime authorization bindings', () => {
         connectionString,
       })
     ).resolves.toMatchObject({ expiresAt: expect.any(String) });
+  });
+
+  it('binds an organization delegation only while its service account is active', async () => {
+    const pepper = `pepper-${crypto.randomUUID()}`;
+    const userId = await insertUser(pepper);
+    const organizationId = crypto.randomUUID();
+    createdOrganizationIds.push(organizationId);
+    await client.db.insert(organizations).values({
+      id: organizationId,
+      name: `Runtime authorization org ${organizationId}`,
+    });
+    await client.db.insert(organization_memberships).values({
+      organization_id: organizationId,
+      kilo_user_id: userId,
+      role: 'member',
+    });
+    await client.db.insert(organization_service_accounts).values({
+      organization_id: organizationId,
+      kilo_user_id: userId,
+      name: 'Runtime authorization service account',
+      status: 'active',
+    });
+    const connectionString = process.env.POSTGRES_URL!;
+    const token = await admission({ userId, pepper, organizationId });
+
+    const created = await createRuntimeAuthorization({
+      token,
+      secret,
+      connectionString,
+      resourceKind: 'cloud-agent-next',
+      resourceId: 'session',
+      organizationId,
+      environment: 'production',
+    });
+    expect(created.authorization.bindings.userMembershipId).toEqual(expect.any(String));
+
+    await client.db
+      .update(organization_service_accounts)
+      .set({ status: 'suspended' })
+      .where(eq(organization_service_accounts.kilo_user_id, userId));
+
+    const reasons: string[] = [];
+    await expect(
+      renewRuntimeAuthorization({
+        authorization: created.authorization,
+        secret,
+        connectionString,
+        onBindingRejected: reason => reasons.push(reason),
+      })
+    ).rejects.toBeInstanceOf(RuntimeAuthorizationRevokedError);
+    expect(reasons).toEqual(['membership_missing']);
+
+    await expect(
+      createRuntimeAuthorization({
+        token,
+        secret,
+        connectionString,
+        resourceKind: 'cloud-agent-next',
+        resourceId: 'session',
+        organizationId,
+        environment: 'production',
+      })
+    ).rejects.toThrow('Invalid runtime admission');
   });
 });

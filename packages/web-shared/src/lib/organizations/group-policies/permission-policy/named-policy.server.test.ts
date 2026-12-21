@@ -13,6 +13,7 @@ const {
   organization_groups,
   organization_memberships,
   organization_named_policies,
+  organization_service_accounts,
   organizations,
 } = schema;
 import { TRPCError } from '@trpc/server';
@@ -35,6 +36,7 @@ import {
 } from './named-policy.server';
 import { MemberPermissionPolicySchema } from './permission-policy.schema';
 import { getOrganizationPermissionPolicy } from './permission-policy.server';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
 const owner = 'named-policy-owner';
 const member = 'named-policy-member';
@@ -727,6 +729,48 @@ describe('named organization policy storage', () => {
       policy: {},
     });
   }, 20_000);
+});
+
+describe('named policy membership for suspended service accounts', () => {
+  afterEach(async () => {
+    await db.delete(ai_gateway_config).where(eq(ai_gateway_config.id, 1));
+  });
+
+  it('rejects administration, member snapshots, and compatibility checks', async () => {
+    const user = await insertTestUser();
+    const [{ id: organizationId }] = await db
+      .insert(organizations)
+      .values({ name: 'Suspended service account policy organization', plan: 'enterprise' })
+      .returning({ id: organizations.id });
+    await db.insert(organization_memberships).values({
+      organization_id: organizationId,
+      kilo_user_id: user.id,
+      role: 'owner',
+    });
+    await db.insert(organization_service_accounts).values({
+      organization_id: organizationId,
+      kilo_user_id: user.id,
+      name: 'Suspended policy service account',
+      status: 'suspended',
+    });
+    await enableFor(organizationId);
+    const access = { organizationId, actor: { id: user.id, isBrowserSession: true } };
+
+    await expect(
+      createNamedOrganizationPolicy(access, {
+        ...agentPermissions,
+        name: 'Suspended actor policy',
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    await expect(
+      getNamedPolicyV2MemberSnapshot({ organizationId, kiloUserId: user.id })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+
+    await expect(
+      db.transaction(tx => assertNamedPolicyMembersCompatible(tx, organizationId, [user.id]))
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+  });
 });
 
 describe('named policy v2 member snapshot', () => {

@@ -74,6 +74,14 @@ beforeAll(async () => {
       kilo_user_id text NOT NULL,
       role text NOT NULL
     );
+    CREATE TABLE organization_service_accounts (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      organization_id uuid NOT NULL,
+      kilo_user_id text NOT NULL,
+      name text NOT NULL DEFAULT '',
+      status text NOT NULL DEFAULT 'active',
+      deleted_at timestamptz
+    );
     CREATE TABLE cloud_agent_worktrees (
       worktree_id text PRIMARY KEY,
       kilo_user_id text NOT NULL,
@@ -127,7 +135,7 @@ afterAll(async () => {
 beforeEach(async () => {
   await client.db.execute(sql`
     TRUNCATE cli_sessions_v2, cloud_agent_worktrees,
-      organization_memberships, organizations
+      organization_memberships, organization_service_accounts, organizations
   `);
   await client.db.execute(sql`
     INSERT INTO organizations (id, parent_organization_id, deleted_at)
@@ -257,6 +265,21 @@ describe('hosted workspace catalog PostgreSQL queries', () => {
     await expect(
       rpc.getCloudAgentWorkspace({ kiloUserId: otherUserId, workspaceId: secondWorkspaceId })
     ).resolves.toBeNull();
+    expect(getSessionIngestDO).not.toHaveBeenCalled();
+  });
+
+  it('hides organization workspaces from a suspended service account', async () => {
+    await client.db.execute(sql`
+      INSERT INTO organization_service_accounts (
+        organization_id, kilo_user_id, name, status
+      ) VALUES (${organizationId}, ${userId}, 'Catalog service account', 'suspended')
+    `);
+
+    await expect(
+      rpc.getCloudAgentWorkspace({ kiloUserId: userId, workspaceId: firstWorkspaceId })
+    ).resolves.toBeNull();
+    const page = await rpc.listCloudAgentWorkspaces({ kiloUserId: userId });
+    expect(page.items.map(item => item.workspaceId)).toEqual([secondWorkspaceId]);
     expect(getSessionIngestDO).not.toHaveBeenCalled();
   });
 

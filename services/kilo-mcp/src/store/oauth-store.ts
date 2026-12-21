@@ -236,9 +236,11 @@ export class KiloMcpOAuthStore
   }
 
   async cancelProtectedRequest(id: string, sessionId: string): Promise<void> {
+    // Delete the pending row rather than reusing status='invalidated' (which is
+    // reserved for exhausted wrong-OTP attempts) so any later replay reports
+    // "no longer pending" instead of falsely blaming incorrect OTP codes.
     this.db
-      .update(mcpProtectedRequests)
-      .set({ status: 'invalidated' })
+      .delete(mcpProtectedRequests)
       .where(
         and(
           eq(mcpProtectedRequests.id, id),

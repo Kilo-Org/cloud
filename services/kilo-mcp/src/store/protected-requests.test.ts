@@ -495,5 +495,28 @@ describe('protected requests and OTP claims (real drizzle durable-sqlite over no
     expect(await submit(cancelled.id)).toBe(
       'This request was cancelled after too many incorrect codes. Start a new admin or debug call with call_protected.'
     );
+
+    const userCancelled = await store.createProtectedRequest({
+      sessionId: 'session-1',
+      kiloUserId: 'admin-1',
+      clientId: 'client-1',
+      path: 'organizations.admin.list',
+      kind: 'admin',
+      inputJson: null,
+      nowIso: fresh,
+    });
+    // Another session cannot cancel this row
+    await store.cancelProtectedRequest(userCancelled.id, 'other-session');
+    expect(await store.peekProtectedRequest(userCancelled.id, 'session-1', fresh)).toEqual({
+      status: 'pending',
+    });
+    // The owning session's cancellation removes the pending row and reports a neutral reason
+    await store.cancelProtectedRequest(userCancelled.id, 'session-1');
+    expect(await store.peekProtectedRequest(userCancelled.id, 'session-1', fresh)).toEqual({
+      status: 'gone',
+    });
+    expect(await submit(userCancelled.id)).toBe(
+      'This request is no longer pending. Start a new admin or debug call with call_protected.'
+    );
   });
 });

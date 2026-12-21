@@ -85,7 +85,7 @@ function makeFakeProtectedStore(): {
   let seq = 0;
   let attempts = 0;
   const used = new Set<string>();
-  const invalidated = new Set<string>();
+  const cancelled = new Set<string>();
   const store: ProtectedRequestsApi = {
     async createProtectedRequest(req) {
       seq += 1;
@@ -95,21 +95,19 @@ function makeFakeProtectedStore(): {
     },
     async peekProtectedRequest(id, sessionId) {
       const row = created.find(c => c.id === id);
-      if (!row || sessionId !== ADMIN_AUTH.sessionId || used.has(id)) {
+      if (!row || sessionId !== ADMIN_AUTH.sessionId || used.has(id) || cancelled.has(id)) {
         return { status: 'gone' };
       }
-      if (invalidated.has(id)) return { status: 'invalidated' };
       return { status: 'pending' };
     },
     async cancelProtectedRequest(id, sessionId) {
       if (sessionId === ADMIN_AUTH.sessionId && !used.has(id)) {
-        invalidated.add(id);
+        cancelled.add(id);
       }
     },
     async verifyOtpAndClaim(input) {
       const row = created.find(c => c.id === input.id);
-      if (!row || used.has(input.id)) return { status: 'not_pending' };
-      if (invalidated.has(input.id)) return { status: 'invalidated' };
+      if (!row || used.has(input.id) || cancelled.has(input.id)) return { status: 'not_pending' };
       if (input.code !== '123456') {
         attempts += 1;
         return { status: 'bad_code', attemptsRemaining: Math.max(0, 3 - attempts) };
@@ -378,7 +376,8 @@ describe('SEP-2322 MRTR + Form Elicitation for OTP-protected calls', () => {
       )
     ).json()) as { result: { isError?: boolean; content: Array<{ text: string }> } };
     expect(replayAfterDecline.result.isError).toBe(true);
-    expect(replayAfterDecline.result.content[0]?.text).toContain('cancelled');
+    expect(replayAfterDecline.result.content[0]?.text).toContain('no longer pending');
+    expect(replayAfterDecline.result.content[0]?.text).not.toContain('incorrect codes');
 
     // Final wrong OTP (attemptsRemaining === 0) returns terminal error instead of doomed input_required
     const exhaustedStore: ProtectedRequestsApi = {

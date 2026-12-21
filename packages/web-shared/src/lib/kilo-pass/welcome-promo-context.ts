@@ -1,7 +1,7 @@
 import 'server-only';
 
 import { kilo_pass_issuances, kilo_pass_subscriptions } from '@kilocode/db/schema';
-import { asc, eq, sql } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 
 import type { DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -12,11 +12,6 @@ import { KILO_PASS_WELCOME_PROMO_FINGERPRINT_POLICY_ROLLOUT } from '@kilocode/we
 import { dayjs } from '@kilocode/web-shared/lib/kilo-pass/dayjs';
 
 export type KiloPassWelcomePromoPolicy = 'account-history-only' | 'settled-payment-required';
-
-export type InitialWelcomePromoContext = {
-  createdAt: string;
-  eligibilityReason: KiloPassWelcomePromoEligibilityReason | null;
-};
 
 export function getKiloPassWelcomePromoPolicy(params: {
   paymentProvider: KiloPassPaymentProvider;
@@ -33,23 +28,6 @@ export function getKiloPassWelcomePromoPolicy(params: {
     initialIssuanceCreatedAt.isBefore(KILO_PASS_WELCOME_PROMO_FINGERPRINT_POLICY_ROLLOUT)
     ? 'account-history-only'
     : 'settled-payment-required';
-}
-
-export async function getInitialWelcomePromoContextForSubscription(
-  db: DrizzleConnection,
-  params: { subscriptionId: string }
-): Promise<InitialWelcomePromoContext | null> {
-  const initialIssuance = await db
-    .select({
-      createdAt: kilo_pass_issuances.created_at,
-      eligibilityReason: kilo_pass_issuances.initial_welcome_promo_eligibility_reason,
-    })
-    .from(kilo_pass_issuances)
-    .where(eq(kilo_pass_issuances.kilo_pass_subscription_id, params.subscriptionId))
-    .orderBy(asc(kilo_pass_issuances.issue_month))
-    .limit(1);
-
-  return initialIssuance[0] ?? null;
 }
 
 export type MonthlyWelcomePromoAccountContext = {

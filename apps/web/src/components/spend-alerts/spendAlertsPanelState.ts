@@ -17,10 +17,16 @@
  * in [100, 5000].
  */
 import {
+  SPEND_ALERT_MAX_MULTIPLIER_BASIS_POINTS,
+  SPEND_ALERT_MAX_THRESHOLD_USD,
+  SPEND_ALERT_MIN_MULTIPLIER_BASIS_POINTS,
+  SPEND_ALERT_MIN_THRESHOLD_USD,
   SPEND_ALERT_RULE_KINDS,
+  SPEND_ALERT_WINDOW_HOURS,
   canManageOrganizationBilling,
   type OrganizationRole,
   type SpendAlertRuleKind,
+  type SpendAlertWindowHours,
 } from '@kilocode/app-shared/organizations';
 import { effectivePushFor } from '../../lib/spend-alerts/push';
 
@@ -28,9 +34,8 @@ export { effectivePushFor };
 
 export type { SpendAlertRuleKind };
 
-/** Rolling-window choices, in hours. Mirrors `SpendAlertWindowHoursSchema`. */
-export const SPEND_ALERT_WINDOW_HOURS = [24, 168, 720] as const;
-export type SpendAlertWindowHours = (typeof SPEND_ALERT_WINDOW_HOURS)[number];
+export { SPEND_ALERT_WINDOW_HOURS };
+export type { SpendAlertWindowHours };
 
 export const WINDOW_LABELS: Record<SpendAlertWindowHours, string> = {
   24: '24 hours',
@@ -39,7 +44,7 @@ export const WINDOW_LABELS: Record<SpendAlertWindowHours, string> = {
 };
 
 /** Inclusive upper bound on a rolling-window limit, in USD. */
-export const MAX_THRESHOLD_USD = 1_000_000;
+export const MAX_THRESHOLD_USD = SPEND_ALERT_MAX_THRESHOLD_USD;
 
 /**
  * Smallest limit that survives the router's conversion to microdollars
@@ -47,11 +52,11 @@ export const MAX_THRESHOLD_USD = 1_000_000;
  * to a zero-microdollar threshold, which fires on any spend and whose 95%
  * hysteresis band is zero, so it never clears.
  */
-export const MIN_THRESHOLD_USD = 0.000_001;
+export const MIN_THRESHOLD_USD = SPEND_ALERT_MIN_THRESHOLD_USD;
 
 /** Spike-multiplier bounds in basis points (100 = 1x). */
-export const MIN_MULTIPLIER_BASIS_POINTS = 100;
-export const MAX_MULTIPLIER_BASIS_POINTS = 5_000;
+export const MIN_MULTIPLIER_BASIS_POINTS = SPEND_ALERT_MIN_MULTIPLIER_BASIS_POINTS;
+export const MAX_MULTIPLIER_BASIS_POINTS = SPEND_ALERT_MAX_MULTIPLIER_BASIS_POINTS;
 
 /**
  * Stand-ins submitted for a rule kind the owner has switched off. The router
@@ -242,7 +247,7 @@ export type SpendAlertsDraft = {
 
 /** The rule kinds the panel always renders, in a stable order. */
 const RULE_KINDS: readonly SpendAlertRuleKind[] = SPEND_ALERT_RULE_KINDS;
-const DEFAULT_WINDOW_HOURS: SpendAlertWindowHours = 24;
+const DEFAULT_WINDOW_HOURS: SpendAlertWindowHours = SPEND_ALERT_WINDOW_HOURS[0];
 
 /** Wire rule → editable draft. `null` wire values become empty inputs. */
 export function toDraft(data: SpendAlertsQueryData): SpendAlertsDraft {

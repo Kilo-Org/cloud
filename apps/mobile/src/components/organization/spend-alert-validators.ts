@@ -1,4 +1,11 @@
 import {
+  SPEND_ALERT_MAX_MULTIPLIER_BASIS_POINTS,
+  SPEND_ALERT_MAX_THRESHOLD_USD,
+  SPEND_ALERT_MIN_THRESHOLD_USD,
+  SPEND_ALERT_WINDOW_HOURS,
+  type SpendAlertWindowHours,
+} from '@kilocode/app-shared/organizations';
+import {
   aboveMaximumError,
   type AmountBounds,
   readAmountWithin,
@@ -6,13 +13,15 @@ import {
 import { i18n } from '@/i18n';
 import { formatNumber } from '@/lib/format';
 
+export type { SpendAlertWindowHours };
+
 /**
  * Bounds the save payload's schema enforces, mirrored here so the form shows an
  * inline error instead of a rejected save: one million dollars and 50x (the
  * wire's basis-point cap of 5000) are the schema's own limits.
  */
-const MAX_THRESHOLD_USD = 1_000_000;
-const MAX_MULTIPLIER = 50;
+const MAX_THRESHOLD_USD = SPEND_ALERT_MAX_THRESHOLD_USD;
+const MAX_MULTIPLIER = SPEND_ALERT_MAX_MULTIPLIER_BASIS_POINTS / 100;
 
 /**
  * Smallest limit that survives the wire's conversion to microdollars. The
@@ -20,13 +29,10 @@ const MAX_MULTIPLIER = 50;
  * would round to a zero-microdollar threshold: the rule then fires on any
  * spend and its 95% hysteresis band is zero, so it never clears.
  */
-const MIN_THRESHOLD_USD = 0.000_001;
-
-/** The rolling windows the wire accepts, in hours. */
-export type SpendAlertWindowHours = 24 | 168 | 720;
+const MIN_THRESHOLD_USD = SPEND_ALERT_MIN_THRESHOLD_USD;
 
 /** A scope that has never chosen a window alerts on the trailing 24 hours. */
-export const DEFAULT_WINDOW_HOURS: SpendAlertWindowHours = 24;
+export const DEFAULT_WINDOW_HOURS: SpendAlertWindowHours = SPEND_ALERT_WINDOW_HOURS[0];
 
 /** A scope that has never chosen a multiplier starts at double its usual rate. */
 export const DEFAULT_MULTIPLIER = 2;
@@ -69,10 +75,7 @@ export function thresholdPlaceholder(): string {
 
 /** A window read back from the wire, narrowed to the three the wire accepts. */
 export function toWindowHours(value: number | null | undefined): SpendAlertWindowHours {
-  if (value === 168 || value === 720) {
-    return value;
-  }
-  return DEFAULT_WINDOW_HOURS;
+  return SPEND_ALERT_WINDOW_HOURS.find(hours => hours === value) ?? DEFAULT_WINDOW_HOURS;
 }
 
 /** The reserve set for `FormField`'s `reserveErrorMessages`: every message the limit rule can show. */

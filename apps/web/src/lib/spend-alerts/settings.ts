@@ -11,6 +11,7 @@ import {
 } from '@kilocode/db/schema';
 import {
   ORGANIZATION_SPEND_ALERT_RECIPIENT_ROLES,
+  SPEND_ALERT_MIN_THRESHOLD_USD,
   SPEND_ALERT_RULE_KINDS,
   type SpendAlertRuleKind,
 } from '@kilocode/app-shared/organizations';
@@ -30,7 +31,7 @@ export const MICRODOLLARS_PER_USD = 1_000_000;
  * would then fire on any spend and its 95% hysteresis band would be zero, so it
  * could never clear. The web and mobile validators enforce the same floor.
  */
-export const MIN_THRESHOLD_USD = 0.000_001;
+export const MIN_THRESHOLD_USD = SPEND_ALERT_MIN_THRESHOLD_USD;
 
 export {
   personalScopeKey,

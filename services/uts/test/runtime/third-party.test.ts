@@ -3909,13 +3909,8 @@ describe('loopback-only dynamic client registration (POST /register)', () => {
       deviceGrant: false,
     };
     const store = fakeStore({
-      readConsentView: async () => ({
-        organizations: [],
-        hasFreshGateStepUp: true,
-        hasPasskey: true,
-        exactConsentedOrganizations: new Set(),
-        reusableConsentId: null,
-      }),
+      findConsent: async () => null,
+      hasFreshGateStepUp: async () => true,
     });
     const step = consentStep(
       {

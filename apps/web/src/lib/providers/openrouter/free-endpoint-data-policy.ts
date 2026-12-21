@@ -1,4 +1,5 @@
 import { familyHasUnavailableFreeModel } from '@kilocode/web-shared/lib/ai-gateway/unavailable-models';
+import { isModelInUnavailableSet } from '@kilocode/worker-utils/unavailable-model-id';
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import {
   getOpenRouterAliasTarget,
@@ -64,7 +65,7 @@ export async function applyFreeEndpointDataPolicy({
         endpoint => endpoint.modelId === modelId && endpoint.providerId === providerId
       );
       if (!hasFreeOpenRouterEndpoint) {
-        if (unavailableModelIds.has(servedId)) continue;
+        if (isModelInUnavailableSet(unavailableModelIds, servedId)) continue;
         if (!kiloFree.has(servedId)) kiloFree.set(servedId, await isFreeModel(servedId));
         if (!kiloFree.get(servedId)) continue;
       }

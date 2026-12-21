@@ -19,6 +19,7 @@ import {
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import { getUnavailableModelIds } from '@kilocode/web-shared/lib/ai-gateway/unavailable-models';
+import { isModelInUnavailableSet } from '@kilocode/worker-utils/unavailable-model-id';
 import { getGatewayOpenCodeSettings } from '@kilocode/web-shared/lib/ai-gateway/providers/model-settings';
 import { withLegacyVariants } from '@kilocode/web-shared/lib/ai-gateway/providers/legacy-variants';
 import { AUTO_MODELS, type AutoModel } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
@@ -309,7 +310,7 @@ async function listCatalogModels(
   const publicCustomLlms = [...customLlmsById.values()].filter(
     (customLlm): customLlm is CustomLlm & { definition: PublicCustomLlmDefinition } =>
       isPublicCustomLlm(customLlm.definition) &&
-      !unavailableModelIds.has(customLlm.public_id.toLowerCase()) &&
+      !isModelInUnavailableSet(unavailableModelIds, customLlm.public_id) &&
       !isCustomLlmDeniedInCountry(customLlm.definition, countryCode)
   );
   const publicCustomLlmProviders = new Map(
@@ -326,7 +327,8 @@ async function listCatalogModels(
   const isListableGatewayModelId = (modelId: string) =>
     // OpenRouter may add a model after a custom LLM claimed its id, and
     // routing serves the custom LLM.
-    !customLlmsById.has(modelId.toLowerCase()) && !unavailableModelIds.has(modelId);
+    !customLlmsById.has(modelId.toLowerCase()) &&
+    !isModelInUnavailableSet(unavailableModelIds, modelId);
   const hasEndpointsMetadata = Object.keys(endpointsMetadata).length > 0;
   const listedModels = models.filter(
     model =>

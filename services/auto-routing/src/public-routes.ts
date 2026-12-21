@@ -26,6 +26,7 @@ import type { OrganizationRole } from '@kilocode/db';
 import { formatError } from '@kilocode/worker-utils';
 import { canSpendPaidUsage } from '@kilocode/worker-utils/account-access';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
+import { isModelInUnavailableSet } from '@kilocode/worker-utils/unavailable-model-id';
 import type { Context, Handler } from 'hono';
 import type * as z from 'zod';
 import { customRouterBenchmarkContext, forwardClientEval } from './benchmark-origin';
@@ -213,7 +214,7 @@ export const publicDecideHandler = publicHandler(async c => {
       // catalog-mode provider catalog); gateway redemption still resolves catalog-mode bespoke
       // entries and blocks unavailable targets before inference.
       const unavailable = new Set(await findConfiguredUnavailableModelIds(c.env));
-      policyDeniedModelIds = gatewayModelIds.filter(id => unavailable.has(id));
+      policyDeniedModelIds = gatewayModelIds.filter(id => isModelInUnavailableSet(unavailable, id));
     }
   } else {
     policyDeniedModelIds = await deniedOrganizationModelIds(

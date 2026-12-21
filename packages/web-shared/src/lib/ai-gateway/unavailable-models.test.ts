@@ -174,7 +174,20 @@ describe('familyHasUnavailableFreeModel', () => {
     expect(familyHasUnavailableFreeModel(unavailableModelIds, modelId)).toBe(true);
   });
 
-  test.each(['example/region-restricted', 'cohere/north-mini-code'])(
+  test.each(['example/region-restricted', 'example/region-restricted:free'])(
+    'matches %s when a bare unavailable entry covers its free endpoint',
+    modelId => {
+      expect(familyHasUnavailableFreeModel(unavailableModelIds, modelId)).toBe(true);
+    }
+  );
+
+  test('does not match a family whose unavailable entry only covers a non-free variant', () => {
+    const scoped = new Set(['example/paid-only:online']);
+    expect(familyHasUnavailableFreeModel(scoped, 'example/paid-only')).toBe(false);
+    expect(familyHasUnavailableFreeModel(scoped, 'example/paid-only:online')).toBe(false);
+  });
+
+  test.each(['cohere/north-mini-code', 'unrelated/model'])(
     'does not match %s, which has no unavailable free model',
     modelId => {
       expect(familyHasUnavailableFreeModel(unavailableModelIds, modelId)).toBe(false);

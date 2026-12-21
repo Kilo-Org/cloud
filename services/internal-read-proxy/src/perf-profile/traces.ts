@@ -71,7 +71,11 @@ function normalizeFile(value: string, redact: (text: string) => string): string 
     }
   }
   if (path.startsWith('./')) path = path.slice(2);
-  const safe = normalizeText(path, redact, PERF_PROFILE_MAX_SYMBOL_CHARS);
+  const redacted = path
+    .split('/')
+    .map(segment => (segment.length === 0 ? segment : redact(segment)))
+    .join('/');
+  const safe = truncate(redacted, PERF_PROFILE_MAX_SYMBOL_CHARS);
   return safe.length === 0 ? undefined : safe;
 }
 
@@ -79,12 +83,14 @@ function projectSpan(
   row: SentrySpanRow,
   allowedProjects: ReadonlySet<string>,
   redact: (text: string) => string
-): { span: InternalReadProxyTraceSpan; traceId: string } | 'skip' | null {
+): { span: InternalReadProxyTraceSpan; traceId: string } | 'incomplete' | 'skip' {
   const traceId = readScalar(row, ['trace', 'trace_id', 'traceId', 'trace.id']);
   const rawSpanId = readScalar(row, ['span_id', 'spanId', 'span.id', 'id', 'event_id']);
   const durationMs = readDurationMs(row);
-  if (traceId === undefined || rawSpanId === undefined || durationMs === undefined) return null;
-  if (!(durationMs >= 0 && durationMs <= MAX_DURATION_MS)) return null;
+  if (traceId === undefined || rawSpanId === undefined || durationMs === undefined) {
+    return 'incomplete';
+  }
+  if (!(durationMs >= 0 && durationMs <= MAX_DURATION_MS)) return 'incomplete';
 
   const projectMarkers = ['project', 'project.name', 'project.slug']
     .map(key => {
@@ -93,13 +99,13 @@ function projectSpan(
       return undefined;
     })
     .filter((value): value is string => value !== undefined);
-  if (projectMarkers.length > 0 && !projectMarkers.some(marker => allowedProjects.has(marker))) {
+  if (projectMarkers.length === 0 || !projectMarkers.some(marker => allowedProjects.has(marker))) {
     return 'skip';
   }
 
   const safeTraceId = normalizeText(traceId, redact, PERF_PROFILE_MAX_TRACE_ID_CHARS);
   const safeSpanId = normalizeText(rawSpanId, redact, PERF_PROFILE_MAX_SPAN_ID_CHARS);
-  if (safeTraceId.length === 0 || safeSpanId.length === 0) return null;
+  if (safeTraceId.length === 0 || safeSpanId.length === 0) return 'incomplete';
 
   const rawName =
     readScalar(row, ['description', 'span.name', 'spanName', 'op', 'transaction']) ?? 'unknown';
@@ -152,13 +158,19 @@ export function projectSentrySpans(
 ): InternalReadProxyTraceWaterfall | null {
   const traces = new Map<string, Map<string, InternalReadProxyTraceSpan>>();
   const traceOrder: string[] = [];
+  let totalRows = 0;
+  let incompleteRows = 0;
   for (const payload of payloads) {
     const parsed = SentrySpansResponseSchema.safeParse(payload);
     if (!parsed.success) return null;
     for (const rawRow of parsed.data.data) {
       if (rawRow === null || typeof rawRow !== 'object' || Array.isArray(rawRow)) return null;
+      totalRows += 1;
       const projected = projectSpan(rawRow as SentrySpanRow, allowedProjects, redact);
-      if (projected === null) return null;
+      if (projected === 'incomplete') {
+        incompleteRows += 1;
+        continue;
+      }
       if (projected === 'skip') continue;
       const { span, traceId } = projected;
       let spans = traces.get(traceId);
@@ -174,6 +186,7 @@ export function projectSentrySpans(
     }
   }
 
+  if (totalRows > 0 && incompleteRows === totalRows) return null;
   const records: InternalReadProxyTraceRecord[] = [];
   for (const traceId of traceOrder) {
     const spans = [...(traces.get(traceId)?.values() ?? [])]

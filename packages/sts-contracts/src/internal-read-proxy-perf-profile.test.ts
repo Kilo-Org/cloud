@@ -15,6 +15,7 @@ import {
   InternalReadProxyCloudflarePprofRequestSchema,
   InternalReadProxyPerfProfileRequestSchema,
   InternalReadProxyPprofFlamegraphSchema,
+  InternalReadProxyPprofRequestSchema,
   InternalReadProxyPprofResultSchema,
   InternalReadProxyTraceWaterfallRequestSchema,
   InternalReadProxyTraceWaterfallResultSchema,
@@ -113,6 +114,23 @@ describe('perf-profile internal read proxy contracts', () => {
       { repo: 'Kilo-Org/cloud', surfaceId: 'perf-profile-cloud' },
     ]) {
       expect(InternalReadProxyPerfProfileRequestSchema.safeParse(invalid).success).toBe(false);
+    }
+  });
+
+  it('accepts Durable Object actor targeting only when namespaceId and actorId are paired', () => {
+    const actorId = 'a'.repeat(64);
+    const doBody = { ...BODY, actorId, namespaceId: 'Namespace123' };
+    expect(InternalReadProxyPprofRequestSchema.parse(doBody)).toEqual(doBody);
+    expect(InternalReadProxyCloudflarePprofRequestSchema.parse(doBody)).toEqual(doBody);
+    for (const invalid of [
+      { ...BODY, namespaceId: 'Namespace123' },
+      { ...BODY, actorId },
+      { ...BODY, namespaceId: 'bad-id!', actorId },
+      { ...BODY, namespaceId: 'a'.repeat(65), actorId },
+      { ...BODY, namespaceId: 'Namespace123', actorId: 'a'.repeat(63) },
+      { ...BODY, namespaceId: 'Namespace123', actorId: `${'a'.repeat(63)}g` },
+    ]) {
+      expect(InternalReadProxyPprofRequestSchema.safeParse(invalid).success).toBe(false);
     }
   });
 

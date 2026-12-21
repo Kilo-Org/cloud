@@ -12,10 +12,15 @@ import { connectCloudflarePprof, connectTraceWaterfall } from './client';
 
 type PerfProfileOperation = InternalReadProxyOperation<'perf-profile'>;
 
+type PerfProfileAuditBody = InternalReadProxyPerfProfileRequest & {
+  readonly actorId?: string;
+  readonly namespaceId?: string;
+};
+
 async function perfProfileAuditMetadata(
   operation: PerfProfileOperation,
   target: string,
-  body: InternalReadProxyPerfProfileRequest
+  body: PerfProfileAuditBody
 ): Promise<RouteAuditMetadata> {
   const serialized = JSON.stringify({
     operation,
@@ -23,6 +28,9 @@ async function perfProfileAuditMetadata(
     surfaceId: body.surfaceId,
     window: body.window,
     timeoutMs: body.timeoutMs ?? null,
+    ...(body.namespaceId === undefined
+      ? {}
+      : { namespaceId: body.namespaceId, actorId: body.actorId ?? null }),
   });
   return {
     requestSha256: await sha256Hex(serialized),

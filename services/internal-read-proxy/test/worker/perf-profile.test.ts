@@ -279,7 +279,12 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
       token: string | null;
       url: string;
     }[] = [];
-    const fetchUpstream = vi.fn<typeof fetch>(async (input, init) => {
+    const fetchImpl = async function (
+      this: unknown,
+      input: RequestInfo | URL,
+      init?: RequestInit
+    ): Promise<Response> {
+      expect(this).toBeUndefined();
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
       const headers = new Headers(init?.headers);
       const body = JSON.parse(String(init?.body)) as {
@@ -293,7 +298,8 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
         status: 200,
         headers: { 'content-type': 'application/octet-stream' },
       });
-    });
+    };
+    const fetchUpstream = vi.fn<typeof fetch>(fetchImpl as unknown as typeof fetch);
     const verifier = stsVerifier();
     const proxy = await setup(fetchUpstream, verifier);
     const result = await proxy.post(PATHS.cloudflarePprof, REQUEST_BODY);
@@ -355,7 +361,12 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
 
   it('projects Sentry span rows into one merged redacted trace waterfall and audits traces.waterfall', async () => {
     const urls: URL[] = [];
-    const fetchUpstream = vi.fn<typeof fetch>(async (input, init) => {
+    const fetchImpl = async function (
+      this: unknown,
+      input: RequestInfo | URL,
+      init?: RequestInit
+    ): Promise<Response> {
+      expect(this).toBeUndefined();
       const url = new URL(
         typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
       );
@@ -379,7 +390,8 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
       expect(fields).not.toContain('duration');
       const project = rawProject === '5' ? 'kilocode-web' : 'kilo-cloud-agent';
       return Response.json(sentrySpansPayload(project));
-    });
+    };
+    const fetchUpstream = vi.fn<typeof fetch>(fetchImpl as unknown as typeof fetch);
     const verifier = stsVerifier();
     const proxy = await setup(fetchUpstream, verifier);
     const result = await proxy.post(PATHS.tracesWaterfall, REQUEST_BODY);
@@ -400,7 +412,11 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
     expect(parsed.traces).toHaveLength(1);
     const trace = parsed.traces[0];
     expect(trace?.traceId).toBe('trace-1');
-    expect(trace?.spans.map(span => span.name)).toEqual(['llm.call', 'db.query', 'db.query']);
+    expect(trace?.spans.map(span => span.name)).toEqual([
+      'llm.call',
+      'db.query',
+      'db.query [secret] [email]',
+    ]);
     const first = trace?.spans.find(span => span.spanId === 'span-a');
     expect(first?.name).toBe('db.query [secret] [email]');
     expect(first?.file).toBe('apps/example/src/[email]/route.ts');
@@ -427,6 +443,83 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
     expect(events[0]?.data.attributes.requestPreview).toBe(
       'traces.waterfall repo=Kilo-Org/cloud surface=perf-profile-cloud window=7d'
     );
+  });
+
+  it('forwards Durable Object namespace_id and actor_id in the Cloudflare profile body', async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const fetchUpstream = vi.fn<typeof fetch>(async (_input, init) => {
+      bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      return new Response(Uint8Array.of(1, 2, 3, 4));
+    });
+    const proxy = await setup(fetchUpstream, stsVerifier());
+    const actorId = 'a'.repeat(64);
+    const result = await proxy.post(PATHS.cloudflarePprof, {
+      ...REQUEST_BODY,
+      actorId,
+      namespaceId: 'Namespace123',
+    });
+    expect(result.status).toBe(503);
+    expect(bodies.length).toBeGreaterThan(0);
+    expect(
+      bodies.every(
+        body => body.namespace_id === 'Namespace123' && body.actor_id === actorId
+      )
+    ).toBe(true);
+  });
+
+  it('skips incomplete Sentry span rows while returning valid spans', async () => {
+    const fetchImpl = async (input: RequestInfo | URL): Promise<Response> => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      );
+      if (url.pathname.endsWith('/projects/')) {
+        return Response.json([
+          { id: '5', slug: 'kilocode-web' },
+          { id: '6', slug: 'kilo-cloud-agent' },
+        ]);
+      }
+      return Response.json({
+        data: [
+          {
+            trace: 'trace-1',
+            span_id: 'span-good',
+            description: 'valid.span',
+            'span.duration': 12,
+            'project.name': 'kilocode-web',
+          },
+          { trace: 'trace-1', description: 'missing.span_id', 'span.duration': 5 },
+        ],
+      });
+    };
+    const proxy = await setup(vi.fn<typeof fetch>(fetchImpl), stsVerifier());
+    const result = await proxy.post(PATHS.tracesWaterfall, REQUEST_BODY);
+    expect(result.status).toBe(200);
+    const parsed = InternalReadProxyTraceWaterfallResultSchema.parse(result.body);
+    expect(parsed.status).toBe('ok');
+    if (parsed.status !== 'ok') throw new Error('expected ok');
+    expect(parsed.traces).toHaveLength(1);
+    expect(parsed.traces[0]?.spans.map(span => span.spanId)).toEqual(['span-good']);
+  });
+
+  it('returns retryable unavailable when project pagination is truncated before resolving a slug', async () => {
+    let projectCalls = 0;
+    const fetchUpstream = vi.fn<typeof fetch>(async input => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      );
+      expect(url.pathname.endsWith('/projects/')).toBe(true);
+      projectCalls += 1;
+      return Response.json([{ id: '5', slug: 'kilocode-web' }], {
+        headers: {
+          Link: `<https://ignored.test/next>; rel="next"; results="true"; cursor="0:${projectCalls}:0"`,
+        },
+      });
+    });
+    const proxy = await setup(fetchUpstream, stsVerifier());
+    const result = await proxy.post(PATHS.tracesWaterfall, REQUEST_BODY);
+    expect(projectCalls).toBe(10);
+    expect(result.status).toBe(503);
+    expect(result.body).toEqual({ status: 'unavailable', retryAfterSeconds: 10 });
   });
 
   it.each([PATHS.cloudflarePprof, PATHS.tracesWaterfall])(
@@ -471,6 +564,14 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
     });
     expect(invalid.status).toBe(400);
     expect(invalid.body).toMatchObject({ status: 'invalid_request' });
+    for (const badActor of [
+      { ...REQUEST_BODY, namespaceId: 'Namespace123' },
+      { ...REQUEST_BODY, actorId: 'a'.repeat(64) },
+    ]) {
+      const halfActor = await proxy.post(PATHS.cloudflarePprof, badActor);
+      expect(halfActor.status).toBe(400);
+      expect(halfActor.body).toMatchObject({ status: 'invalid_request' });
+    }
     expect(fetchUpstream).not.toHaveBeenCalled();
     expect(verifier.verify).not.toHaveBeenCalled();
   });

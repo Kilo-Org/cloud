@@ -44,7 +44,7 @@ export const PERF_PROFILE_MAX_SERVICE_CHARS = 120;
 export const PERF_PROFILE_MAX_TRACE_ID_CHARS = 128;
 export const PERF_PROFILE_MAX_SPAN_ID_CHARS = 128;
 
-export const InternalReadProxyPerfProfileRequestSchema = z.strictObject({
+const PerfProfileRequestShape = {
   repo: PerfProfileRepoSchema,
   surfaceId: PerfProfileSurfaceIdSchema,
   window: PerfProfileWindowSchema,
@@ -54,16 +54,42 @@ export const InternalReadProxyPerfProfileRequestSchema = z.strictObject({
     .min(PERF_PROFILE_MIN_TIMEOUT_MS)
     .max(PERF_PROFILE_MAX_TIMEOUT_MS)
     .optional(),
-});
+};
+
+export const InternalReadProxyPerfProfileRequestSchema = z.strictObject(PerfProfileRequestShape);
 export type InternalReadProxyPerfProfileRequest = z.infer<
   typeof InternalReadProxyPerfProfileRequestSchema
 >;
 
-export const InternalReadProxyCloudflarePprofRequestSchema =
-  InternalReadProxyPerfProfileRequestSchema;
-export const InternalReadProxyTraceWaterfallRequestSchema =
-  InternalReadProxyPerfProfileRequestSchema;
-export type InternalReadProxyCloudflarePprofRequest = InternalReadProxyPerfProfileRequest;
+export const PerfProfileNamespaceIdSchema = z
+  .string()
+  .regex(/^[A-Za-z0-9]{1,64}$/, 'namespaceId must be 1-64 alphanumeric characters');
+export const PerfProfileActorIdSchema = z
+  .string()
+  .regex(/^[0-9a-f]{64}$/i, 'actorId must be a 64-character hexadecimal string');
+
+export const InternalReadProxyCloudflarePprofRequestSchema = z
+  .strictObject({
+    ...PerfProfileRequestShape,
+    namespaceId: PerfProfileNamespaceIdSchema.optional(),
+    actorId: PerfProfileActorIdSchema.optional(),
+  })
+  .superRefine((value, ctx) => {
+    const hasNamespace = value.namespaceId !== undefined;
+    const hasActor = value.actorId !== undefined;
+    if (hasNamespace === hasActor) return;
+    ctx.addIssue({
+      code: 'custom',
+      path: [hasNamespace ? 'actorId' : 'namespaceId'],
+      message: 'namespaceId and actorId must be provided together',
+    });
+  });
+export const InternalReadProxyPprofRequestSchema = InternalReadProxyCloudflarePprofRequestSchema;
+export const InternalReadProxyTraceWaterfallRequestSchema = InternalReadProxyPerfProfileRequestSchema;
+export type InternalReadProxyCloudflarePprofRequest = z.infer<
+  typeof InternalReadProxyCloudflarePprofRequestSchema
+>;
+export type InternalReadProxyPprofRequest = InternalReadProxyCloudflarePprofRequest;
 export type InternalReadProxyTraceWaterfallRequest = InternalReadProxyPerfProfileRequest;
 
 const positiveLine = z.number().int().positive().max(10_000_000);

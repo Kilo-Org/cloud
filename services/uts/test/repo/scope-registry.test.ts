@@ -130,8 +130,8 @@ describe('the UTS scope registry', () => {
   });
 
   it('uses the same organization roles as the authority contract', () => {
-    expect(UTS_ORG_ROLES).toEqual(OrgRoleSchema.options);
-    expect(ORGANIZATION_ROLES).toEqual(OrgRoleSchema.options);
+    expect(UTS_ORG_ROLES).toBe(ORGANIZATION_ROLES);
+    expect(OrgRoleSchema.options).toEqual([...ORGANIZATION_ROLES]);
   });
 
   it('requires a staff passkey step-up for secret CRUD and refuses unattended or org-bound grants', () => {

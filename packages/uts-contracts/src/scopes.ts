@@ -51,7 +51,10 @@ export const THIRD_PARTY_CLIENTS = 'third_party';
 /** The scoped browser permission to delete the caller's own personal session tree. */
 export const SESSION_INGEST_DELETE_SCOPE = 'session-ingest:sessions.delete-personal';
 
-/** The roles of an organization membership (`uts.org_role`); canonical in `./subjects`. */
+/**
+ * The roles of an organization membership (`uts.org_role`); canonical in
+ * `@kilocode/app-shared/organizations` and re-exported via `./subjects`.
+ */
 export { UTS_ORG_ROLES, type UtsOrgRole };
 
 export const INTERNAL_BOT_ORGANIZATION_ROLES = [

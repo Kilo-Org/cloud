@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type {
-  UtsBotKeyLookupResult,
-  UtsPatLookupResult,
-  UtsSsoResolveResponse,
+import {
+  PAT_HASH_PATTERN,
+  PatHashSchema,
+  type UtsBotKeyLookupResult,
+  type UtsPatLookupResult,
+  type UtsSsoResolveResponse,
 } from '@kilocode/uts-contracts';
 import type * as PgModule from 'pg';
 import type * as DbClientModule from '../../src/db/client';
@@ -1045,5 +1047,34 @@ describe('the credential hash lookup', () => {
       ).toBe('found');
     }
     expect(calls).toBe(0);
+  });
+
+  it('accepts exactly the hashes the request contract accepts', async () => {
+    expect(PAT_HASH_PATTERN.test(HASH)).toBe(true);
+    const hashes = [
+      HASH,
+      '0'.repeat(64),
+      'f'.repeat(64),
+      HASH.slice(1),
+      `${HASH}0`,
+      HASH.toUpperCase(),
+      'g'.repeat(64),
+    ];
+    for (const hash of hashes) {
+      let storeCalled = false;
+      const result = await lookupPatHash(
+        hash,
+        async () => {
+          storeCalled = true;
+          return null;
+        },
+        4,
+        lookupLimiter()
+      );
+      const accepted = PatHashSchema.safeParse(hash).success;
+      expect(PAT_HASH_PATTERN.test(hash), hash).toBe(accepted);
+      expect(storeCalled, hash).toBe(accepted);
+      expect(result).toEqual({ status: 'not_found' });
+    }
   });
 });

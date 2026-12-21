@@ -1,4 +1,8 @@
-import { type UtsBotKeyLookupResult, type UtsPatLookupResult } from '@kilocode/uts-contracts';
+import {
+  PAT_HASH_PATTERN,
+  type UtsBotKeyLookupResult,
+  type UtsPatLookupResult,
+} from '@kilocode/uts-contracts';
 import {
   type IdentityStore,
   type WaitUntil,
@@ -82,8 +86,6 @@ type LookupOutcome<Row> =
   | { status: 'rate_limited'; retryAfterSeconds: number }
   | { status: 'unavailable'; retryAfterSeconds: number };
 
-/** The lowercase-hex SHA-256 every lookup hash is: the fast check `PatHashSchema` asserts. */
-const PAT_HASH_RE = /^[0-9a-f]{64}$/;
 /** Initial delay before a coalesced lookup re-reads the in-flight slot it waits on. */
 const INFLIGHT_POLL_MIN_MS = 1;
 /** Upper bound on the exponential backoff between in-flight slot re-reads. */
@@ -288,7 +290,7 @@ async function lookupHash<Row>(
   targetKey = '',
   checkRow?: (row: Row) => Promise<Row | null>
 ): Promise<LookupOutcome<Row>> {
-  if (!PAT_HASH_RE.test(hash)) return { status: 'not_found' };
+  if (!PAT_HASH_PATTERN.test(hash)) return { status: 'not_found' };
   // Keep lease bookkeeping and in-flight slot deadlines on one clock anchored at `now` so
   // simulated-time tests and real-time timers stay consistent.
   const clockOffset = now - Date.now();

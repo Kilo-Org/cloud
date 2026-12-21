@@ -515,7 +515,9 @@ type PaidPairSlotInput = {
   reps?: readonly number[];
 };
 
-function paidSlotFilters(input: PaidPairSlotInput): PaidSlotFilters {
+type PaidSlotFilterInput = { caseIds?: readonly string[]; reps?: readonly number[] };
+
+function paidSlotFilters(input: PaidSlotFilterInput): PaidSlotFilters {
   return {
     caseIds: (input.caseIds?.length ?? 0) > 0,
     reps: (input.reps?.length ?? 0) > 0,
@@ -578,7 +580,23 @@ type PaidPairsSlotInput = {
   repetitions: number;
   pairs: readonly BenchmarkPair[];
   minimumRevisions: Record<string, number>;
+  /** Optional case/repetition slice filters, bound once each as JSON arrays. */
+  caseIds?: readonly string[];
+  reps?: readonly number[];
 };
+
+function paidPairsSlotBindings(input: PaidPairsSlotInput, tuples: Array<[string, string]>) {
+  const filters = paidSlotFilters(input);
+  return [
+    JSON.stringify(tuples),
+    input.router,
+    input.engineIdentity,
+    input.repetitions,
+    ...(filters.caseIds ? [JSON.stringify(input.caseIds)] : []),
+    ...(filters.reps ? [JSON.stringify(input.reps)] : []),
+    JSON.stringify(input.minimumRevisions),
+  ];
+}
 
 /**
  * Valid stored draws for every requested pair in one set-based query. Each pair's ranking is
@@ -599,25 +617,19 @@ export async function readPairsStoredDraws(
       `WITH ranked AS (
         SELECT source.model, source.variant, source.case_id, source.rep, source.cost_usd,
           ROW_NUMBER() OVER (
-            PARTITION BY source.model, source.variant, source.case_id, source.rep
+            PARTITION BY source.case_id, source.rep, source.model, source.variant
             ORDER BY run.started_at DESC, run.id DESC
           ) AS reuse_rank
         FROM json_each(?) AS wanted
         CROSS JOIN case_results AS source
           ON source.model = wanted.value ->> 0 AND source.variant = wanted.value ->> 1
         CROSS JOIN benchmark_runs AS run
-        WHERE run.id = source.run_id${paidSlotEligibilityWithPairSql(BATCHED_PAIR_ELIGIBILITY)}
+        WHERE run.id = source.run_id${paidSlotEligibilityWithPairSql(BATCHED_PAIR_ELIGIBILITY, paidSlotFilters(input))}
           AND source.error IS NULL AND source.timed_out = 0 AND source.exit_code = 0
       )
       SELECT model, variant, case_id, rep, cost_usd FROM ranked WHERE reuse_rank = 1`
     )
-    .bind(
-      JSON.stringify(tuples),
-      input.router,
-      input.engineIdentity,
-      input.repetitions,
-      JSON.stringify(input.minimumRevisions)
-    )
+    .bind(...paidPairsSlotBindings(input, tuples))
     .all<StoredDraw & { model: string; variant: string }>();
   for (const row of rows.results) {
     const key = exactPairKey(row.model, variantFromStorage(row.variant));
@@ -638,12 +650,12 @@ export async function readPairsPendingOutputs(
     byPair.set(exactPairKey(model, variantFromStorage(variant)), []);
   const rows = await db
     .prepare(
-      `SELECT DISTINCT source.model, source.variant, source.case_id, source.rep
+      `SELECT DISTINCT source.case_id, source.rep, source.model, source.variant
       FROM json_each(?) AS wanted
       CROSS JOIN pending_decider_outputs AS source
         ON source.model = wanted.value ->> 0 AND source.variant = wanted.value ->> 1
       CROSS JOIN benchmark_runs AS run
-      WHERE run.id = source.run_id${paidSlotEligibilityWithPairSql(BATCHED_PAIR_ELIGIBILITY)}
+      WHERE run.id = source.run_id${paidSlotEligibilityWithPairSql(BATCHED_PAIR_ELIGIBILITY, paidSlotFilters(input))}
         AND CASE WHEN json_valid(source.payload) THEN
           json_type(source.payload, '$.result.exitCode') = 'integer'
           AND json_extract(source.payload, '$.result.exitCode') = 0
@@ -657,13 +669,7 @@ export async function readPairsPendingOutputs(
             AND graded.rep = source.rep
         )`
     )
-    .bind(
-      JSON.stringify(tuples),
-      input.router,
-      input.engineIdentity,
-      input.repetitions,
-      JSON.stringify(input.minimumRevisions)
-    )
+    .bind(...paidPairsSlotBindings(input, tuples))
     .all<{ model: string; variant: string; case_id: string; rep: number }>();
   for (const row of rows.results) {
     const key = exactPairKey(row.model, variantFromStorage(row.variant));
@@ -696,6 +702,9 @@ export async function readPairsOpenCaseRuns(
     pairs: readonly BenchmarkPair[];
     /** When set, restrict open runs to the plan's measured repetitions (`rep < repetitions`). */
     repetitions?: number;
+    /** Optional case/repetition slice filters, bound once each as JSON arrays. */
+    caseIds?: readonly string[];
+    reps?: readonly number[];
     includePayers?: boolean;
   }
 ): Promise<Map<string, OpenCaseRun[]>> {
@@ -705,6 +714,11 @@ export async function readPairsOpenCaseRuns(
   for (const [model, variant] of tuples)
     byPair.set(exactPairKey(model, variantFromStorage(variant)), []);
   const repFilter = input.repetitions === undefined ? '' : ' AND run.rep < ?';
+  const caseIds = input.caseIds ?? [];
+  const reps = input.reps ?? [];
+  const caseFilter =
+    caseIds.length > 0 ? ' AND run.case_id IN (SELECT value FROM json_each(?))' : '';
+  const repListFilter = reps.length > 0 ? ' AND run.rep IN (SELECT value FROM json_each(?))' : '';
   const payersColumn = openCaseRunPayersSql(input.includePayers);
   const rows = await db
     .prepare(
@@ -714,12 +728,14 @@ export async function readPairsOpenCaseRuns(
       CROSS JOIN benchmark_case_runs AS run
         ON run.engine_identity = ? AND run.model = wanted.value ->> 0
           AND run.variant = wanted.value ->> 1${repFilter}
-      WHERE run.status IN ('queued', 'running')`
+      WHERE run.status IN ('queued', 'running')${caseFilter}${repListFilter}`
     )
     .bind(
       JSON.stringify(tuples),
       input.engineIdentity,
-      ...(input.repetitions === undefined ? [] : [input.repetitions])
+      ...(input.repetitions === undefined ? [] : [input.repetitions]),
+      ...(caseIds.length > 0 ? [JSON.stringify(caseIds)] : []),
+      ...(reps.length > 0 ? [JSON.stringify(reps)] : [])
     )
     .all<OpenCaseRun & { model: string; variant: string }>();
   for (const row of rows.results) {

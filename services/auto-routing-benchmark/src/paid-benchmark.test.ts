@@ -4343,6 +4343,146 @@ describe('paid request staging liveness', () => {
     ).toEqual({ status: 'queued' });
   });
 
+  it('reconciles preparing plans from plan_cases without a length(plan) pre-pass', async () => {
+    const ids = seedPreparingRequests(2);
+    const wide = JSON.stringify(singleWidePlan());
+    // Each request's in-memory size estimate exceeds half the read budget, so two requests
+    // must split into two plan-body reads without asking SQLite for length(plan) first.
+    const planCases = 600_000;
+    for (const id of ids) {
+      const request = paidRequestRow(id);
+      sqlite
+        .prepare('UPDATE paid_benchmark_quotes SET plan = ?, plan_cases = ? WHERE id = ?')
+        .run(wide, planCases, request.quote_id);
+      sqlite
+        .prepare('UPDATE paid_benchmark_requests SET plan_cases = ? WHERE id = ?')
+        .run(planCases, id);
+    }
+    const captured: string[] = [];
+    const instrumented = new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare')
+          return (sql: string) => {
+            captured.push(sql);
+            return target.prepare(sql);
+          };
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+    await reconcilePaidBenchmarkRequests(paidBindings(instrumented), { now: Date.now() });
+    expect(captured.some(sql => /length\s*\(\s*plan\s*\)/i.test(sql))).toBe(false);
+    expect(
+      captured.filter(sql => sql.includes('SELECT id, plan FROM paid_benchmark_quotes'))
+    ).toHaveLength(2);
+  }, 120_000);
+
+  it('batches multi-pair staging evidence across pairs and skips serving pairs', async () => {
+    const filled = btoa(String.fromCharCode(0xff));
+    const empty = btoa(String.fromCharCode(0));
+    const plan: PaidBenchmarkPlan = {
+      version: 1,
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      revision: ACTIVE_MEASUREMENT_REVISION,
+      repetitions: 1,
+      caseIds: ['case-a', 'case-b'],
+      pairs: [
+        {
+          model: 'vendor/a',
+          variant: '',
+          serving: false,
+          missing: filled,
+          covered: filled,
+          cost: [1, 1],
+        },
+        {
+          model: 'vendor/b',
+          variant: '',
+          serving: false,
+          missing: filled,
+          covered: filled,
+          cost: [1, 1],
+        },
+        {
+          model: 'vendor/serving',
+          variant: '',
+          serving: true,
+          missing: filled,
+          covered: empty,
+          cost: [1, 1],
+        },
+      ],
+      counts: { reused: 2, covered: 4, shared: 0, exclusive: 0 },
+      estimateMicrodollars: 4,
+      maximumMicrodollars: 4,
+      aliases: [],
+      projectId: 'bench-pool-project',
+    };
+    const [requestId] = seedPreparingRequests(1);
+    const request = paidRequestRow(requestId);
+    sqlite
+      .prepare('UPDATE paid_benchmark_quotes SET plan = ?, plan_cases = ? WHERE id = ?')
+      .run(JSON.stringify(plan), 6, request.quote_id);
+    sqlite
+      .prepare('UPDATE paid_benchmark_requests SET plan_cases = ? WHERE id = ?')
+      .run(6, requestId);
+    for (const model of ['vendor/a', 'vendor/b'])
+      sqlite
+        .prepare(
+          `INSERT INTO benchmark_profiles
+            (router, model, variant, engine_identity, repetitions, status, requested_at,
+              updated_at, platform_requested, user_requested)
+          VALUES ('efficient', ?, '', ?, 1, 'pending', '2027-01-01T00:00:00.000Z',
+            '2027-01-01T00:00:00.000Z', 1, 0)`
+        )
+        .run(model, ENGINE);
+    const queries: { sql: string; params: unknown[] }[] = [];
+    const instrumented = new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare')
+          return (sql: string) => {
+            const statement = target.prepare(sql);
+            return new Proxy(statement, {
+              get(prepared, prop) {
+                if (prop === 'bind')
+                  return (...params: unknown[]) => {
+                    queries.push({ sql, params });
+                    return prepared.bind(...(params as never[]));
+                  };
+                const value = Reflect.get(prepared, prop);
+                return typeof value === 'function' ? value.bind(prepared) : value;
+              },
+            }) as D1PreparedStatement;
+          };
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+    const staged = await stagePaidBenchmarkRequest(
+      paidBindings(instrumented),
+      paidRequestRow(requestId),
+      plan,
+      { budgetSlots: 6 }
+    );
+    expect(staged).toMatchObject({ status: 'staged', staged: 6, complete: true });
+    const matching = (pattern: RegExp) => queries.filter(query => pattern.test(query.sql));
+    const evidence = [
+      ...matching(/PARTITION BY source\.case_id/),
+      ...matching(/CROSS JOIN pending_decider_outputs AS source/),
+      ...matching(/SELECT run\.model, run\.variant, run\.case_id, run\.rep, run\.status/),
+      ...matching(/platform_requested = 1/),
+    ];
+    expect(evidence).toHaveLength(4);
+    for (const query of evidence) {
+      const bound = JSON.stringify(query.params);
+      expect(bound).toContain('vendor/a');
+      expect(bound).toContain('vendor/b');
+      expect(bound).not.toContain('vendor/serving');
+      expect(query.params.length).toBeLessThanOrEqual(100);
+    }
+  }, 120_000);
+
   it('closes one unreadable plan, frees its live slot and still drains the outbox', async () => {
     // Two staging requests on different pools; the second's stored plan is not valid JSON.
     const ids = seedPreparingRequests(2);

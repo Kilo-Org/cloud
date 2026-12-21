@@ -111,15 +111,31 @@ async function validateBytePlusCodingPlanCredential(
   }
 
   const model = UserByokTestModels[byteplusCoding.id];
-  let output: Awaited<ReturnType<typeof generateText>>;
+  let apiKeyHeaderValue: string;
   try {
-    output = await generateText({
-      model: (
-        await createAiSdkProvider(byteplusCoding, providerApiKeyHeaderValue(apiKey, 'raw'), model)
-      )(model),
+    apiKeyHeaderValue = providerApiKeyHeaderValue(apiKey, 'raw');
+  } catch {
+    logBytePlusValidationFailure('inference', 'inference_request_failed');
+    return { valid: false };
+  }
+  const inferencePromise = (async () =>
+    generateText({
+      model: (await createAiSdkProvider(byteplusCoding, apiKeyHeaderValue, model))(model),
       prompt: 'Say hi',
       maxOutputTokens: 1,
-    });
+    }))();
+  const seatLookupPromise = resolveBytePlusSeatId({
+    apiKey,
+    planId,
+    upstreamUsername,
+  });
+  // Inference failures return before awaiting the seat lookup; swallow a later
+  // seat rejection so it does not surface as an unhandled rejection.
+  void seatLookupPromise.catch(() => {});
+
+  let output: Awaited<ReturnType<typeof generateText>>;
+  try {
+    output = await inferencePromise;
   } catch {
     logBytePlusValidationFailure('inference', 'inference_request_failed');
     return { valid: false };
@@ -132,11 +148,7 @@ async function validateBytePlusCodingPlanCredential(
 
   let upstreamUsageId: string | null;
   try {
-    upstreamUsageId = await resolveBytePlusSeatId({
-      apiKey,
-      planId,
-      upstreamUsername,
-    });
+    upstreamUsageId = await seatLookupPromise;
   } catch (error) {
     logBytePlusValidationFailure('seat_lookup', 'seat_lookup_failed', {
       code: error instanceof BytePlusControlPlaneError ? error.code : 'unexpected',

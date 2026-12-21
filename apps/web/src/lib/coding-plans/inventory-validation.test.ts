@@ -184,6 +184,100 @@ describe('validateCodingPlanCredential', () => {
     expect(mockedGenerateText).toHaveBeenCalled();
   });
 
+  it('starts BytePlus inference and seat lookup before awaiting either', async () => {
+    let resolveInference!: (output: { finishReason: string }) => void;
+    let resolveSeatLookup!: (
+      seats: Array<{
+        seatId: string;
+        bizInfo: 'Lite';
+        seatStatus: 2;
+        billingStatus: 2;
+        apiKey: string;
+      }>
+    ) => void;
+    mockedGenerateText.mockReturnValueOnce(
+      new Promise(resolve => {
+        resolveInference = resolve;
+      }) as never
+    );
+    mockedListBytePlusSeatsByUsername.mockReturnValueOnce(
+      new Promise(resolve => {
+        resolveSeatLookup = resolve;
+      }) as never
+    );
+
+    const validation = validateCodingPlanCredential({
+      apiKey: 'byteplus-inventory-key',
+      planId: 'byteplus-coding-plan-team-lite',
+      providerId: 'byteplus-coding',
+      upstreamPlanId: 'byteplus-plan-123',
+    });
+
+    await Promise.resolve();
+    expect(mockedGenerateText).toHaveBeenCalledTimes(1);
+    expect(mockedListBytePlusSeatsByUsername).toHaveBeenCalledTimes(1);
+
+    resolveSeatLookup([
+      {
+        seatId: 'seat-lite',
+        bizInfo: 'Lite',
+        seatStatus: 2,
+        billingStatus: 2,
+        apiKey: 'byteplus-inventory-key',
+      },
+    ]);
+    resolveInference({ finishReason: 'stop' });
+
+    await expect(validation).resolves.toEqual({ valid: true, upstreamUsageId: 'seat-lite' });
+  });
+
+  it('does not surface a late seat lookup rejection when inference fails first', async () => {
+    let rejectInference!: (error: Error) => void;
+    let rejectSeatLookup!: (error: Error) => void;
+    mockedGenerateText.mockReturnValueOnce(
+      new Promise((_, reject) => {
+        rejectInference = reject;
+      }) as never
+    );
+    mockedListBytePlusSeatsByUsername.mockReturnValueOnce(
+      new Promise((_, reject) => {
+        rejectSeatLookup = reject;
+      }) as never
+    );
+
+    const unhandledRejections: unknown[] = [];
+    const onUnhandledRejection = (reason: unknown) => {
+      unhandledRejections.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandledRejection);
+    try {
+      const validation = validateCodingPlanCredential({
+        apiKey: 'byteplus-inventory-key',
+        planId: 'byteplus-coding-plan-team-lite',
+        providerId: 'byteplus-coding',
+        upstreamPlanId: 'byteplus-plan-123',
+      });
+
+      await Promise.resolve();
+      rejectInference(new Error('inference failed'));
+      await expect(validation).resolves.toEqual({ valid: false });
+
+      rejectSeatLookup(new Error('seat lookup failed'));
+      await new Promise(resolve => setImmediate(resolve));
+      expect(unhandledRejections).toEqual([]);
+      expect(mockLogWarning).toHaveBeenCalledWith(
+        'BytePlus coding plan inventory validation failed',
+        {
+          providerId: 'byteplus-coding',
+          stage: 'inference',
+          reason: 'inference_request_failed',
+        }
+      );
+    } finally {
+      process.off('unhandledRejection', onUnhandledRejection);
+    }
+  });
+
   it('tests BytePlus credentials with its direct provider and validation model', async () => {
     mockedGenerateText.mockResolvedValueOnce({ finishReason: 'stop' } as never);
 

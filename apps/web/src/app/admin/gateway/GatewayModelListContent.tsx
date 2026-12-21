@@ -79,7 +79,6 @@ export function GatewayModelListContent({
   const mutation = useMutation(
     trpc.admin.gatewayModelLists.set.mutationOptions({
       onSuccess: result => {
-        updateModels(result.config?.models ?? []);
         void queryClient.invalidateQueries({
           queryKey: trpc.admin.gatewayModelLists.get.queryKey({ list }),
         });
@@ -126,8 +125,8 @@ export function GatewayModelListContent({
   }
 
   const hasStoredConfig = Boolean(data?.config);
-  const hasChanges = !sameOrder(models, savedModels);
-  const needsSort = !ordered && savedModels.some((id, i) => i > 0 && savedModels[i - 1] > id);
+  const displayedModels = ordered ? models : models.toSorted();
+  const hasChanges = !sameOrder(displayedModels, ordered ? savedModels : savedModels.toSorted());
   const customInputId = `${list}-custom-model`;
 
   return (
@@ -157,7 +156,7 @@ export function GatewayModelListContent({
                   </TableCell>
                 </TableRow>
               )}
-              {models.map((model, index) => {
+              {displayedModels.map((model, index) => {
                 const name = catalogNames.get(model);
                 return (
                   <TableRow key={model}>
@@ -255,7 +254,7 @@ export function GatewayModelListContent({
           <div className="flex flex-wrap items-center gap-3">
             <Button
               onClick={handleSave}
-              disabled={mutation.isPending || (hasStoredConfig && !hasChanges && !needsSort)}
+              disabled={mutation.isPending || (!hasChanges && hasStoredConfig)}
               size="sm"
             >
               {mutation.isPending ? 'Saving...' : 'Save'}

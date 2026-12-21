@@ -16,9 +16,6 @@ let nonAdmin: User;
 const config: GatewayModelListConfig = {
   models: ['kilo-auto/efficient', 'anthropic/claude-opus-5.5', 'provider/model-a:free'],
 };
-const sortedConfig: GatewayModelListConfig = {
-  models: ['anthropic/claude-opus-5.5', 'kilo-auto/efficient', 'provider/model-a:free'],
-};
 
 const lists: GatewayModelList[] = ['preferred_models', 'unavailable_models'];
 
@@ -89,17 +86,12 @@ describe('adminGatewayModelListsRouter', () => {
       const caller = await createSessionCallerForUser(admin.id);
       await caller.admin.gatewayModelLists.set({ list: otherList, config: otherConfig });
 
-      const expected = list === 'preferred_models' ? config : sortedConfig;
-      await expect(caller.admin.gatewayModelLists.set({ list, config })).resolves.toEqual({
-        config: expected,
-      });
-      expect((await caller.admin.gatewayModelLists.get({ list })).config).toEqual(expected);
+      await caller.admin.gatewayModelLists.set({ list, config });
+      expect((await caller.admin.gatewayModelLists.get({ list })).config).toEqual(config);
 
       const reordered: GatewayModelListConfig = { models: [...config.models].reverse() };
       await caller.admin.gatewayModelLists.set({ list, config: reordered });
-      expect((await caller.admin.gatewayModelLists.get({ list })).config).toEqual(
-        list === 'preferred_models' ? reordered : sortedConfig
-      );
+      expect((await caller.admin.gatewayModelLists.get({ list })).config).toEqual(reordered);
 
       await caller.admin.gatewayModelLists.set({ list, config: null });
       expect((await caller.admin.gatewayModelLists.get({ list })).config).toBeNull();
@@ -124,7 +116,7 @@ describe('adminGatewayModelListsRouter', () => {
         config: {},
         auto_free: null,
         preferred_models: null,
-        unavailable_models: sortedConfig,
+        unavailable_models: config,
         vercel_model_id_overrides: null,
         latest_alias_targets: null,
         preferred_provider_order: null,

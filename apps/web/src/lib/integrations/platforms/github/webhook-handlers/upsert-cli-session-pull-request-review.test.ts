@@ -251,8 +251,11 @@ describe('upsertCliSessionPullRequestReviewFromWebhook', () => {
     userIdsToCleanup.push(otherUser.id);
     const branch = 'feature/wrong-tenant-review';
 
-    // Session belongs to otherUser, but webhook owner is testOwner
+    // Session belongs to otherUser, but webhook owner is testOwner.
     await seedSession(branch, { prNumber: 14, userId: otherUser.id });
+    // Decoy row owned by the webhook owner: a missing tenant predicate would
+    // match the session and flip this row's pending flag.
+    await seedPrCacheRow(branch, testUserId, 14);
 
     const result = await upsertCliSessionPullRequestReviewFromWebhook(
       makeReviewPayload({ prNumber: 14, branch }),
@@ -260,6 +263,7 @@ describe('upsertCliSessionPullRequestReviewFromWebhook', () => {
     );
 
     expect(result).toBe(0);
+    expect((await readRow(14, testUserId))[0].review_decision_pending).toBe(false);
   });
 
   it('does not match a session on the same branch that links a different PR', async () => {
@@ -280,6 +284,9 @@ describe('upsertCliSessionPullRequestReviewFromWebhook', () => {
   it('does not match a session on the same branch in another repository', async () => {
     const branch = 'feature/other-repo-review';
     await seedSession(branch, { prNumber: 17, gitUrl: 'https://github.com/other/repo' });
+    // Decoy cache row in the webhook repository: dropping repository isolation
+    // would match the session and flip this row's pending flag.
+    await seedPrCacheRow(branch, testUserId, 17);
 
     const result = await upsertCliSessionPullRequestReviewFromWebhook(
       makeReviewPayload({ prNumber: 17, branch }),
@@ -287,6 +294,7 @@ describe('upsertCliSessionPullRequestReviewFromWebhook', () => {
     );
 
     expect(result).toBe(0);
+    expect((await readRow(17, testUserId))[0].review_decision_pending).toBe(false);
   });
 
   it('does not match a fork PR whose head repo differs from the base repo', async () => {

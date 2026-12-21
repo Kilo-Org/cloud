@@ -10,8 +10,11 @@ import {
 export { customerBillingFailureSchema, type CustomerBillingFailure };
 import type { QuestionInfo } from '@kilocode/app-shared/opencode';
 import { PREPARATION_OUTPUT_MAX_LENGTH } from './limits';
-import { PREPARATION_MAX_DETAIL_LENGTH, preparationStepSchema } from './preparation-step';
-import { preparationAttemptMetadataSchema } from './preparation-attempts';
+import {
+  PREPARATION_MAX_DETAIL_LENGTH,
+  preparationAttemptMetadataSchema,
+  preparationStepSchema,
+} from './preparation-step';
 import { mutationCursorSchema } from './cloud-conversation-schemas';
 import { sortRemoteModelCatalogProviders } from './remote-model-order';
 import type { KiloSessionId, SlashCommandCatalogStatus } from './types';

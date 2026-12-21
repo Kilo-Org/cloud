@@ -4,7 +4,7 @@ import type {
   PreparationStepKind,
   PreparationStepSnapshot as SdkPreparationStepSnapshot,
   PreparationStepStatus,
-} from '@kilocode/cloud-agent-sdk/types';
+} from '../../../../packages/cloud-agent-sdk/src/types';
 import type { SlashCommandCatalogStatus, SlashCommandInfo } from './slash-commands.js';
 
 export type { PreparationAttemptStatus, PreparationStepKind, PreparationStepStatus };

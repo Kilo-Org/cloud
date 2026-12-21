@@ -13,7 +13,6 @@ import type {
   WorkspaceFailureSubtype,
 } from '@kilocode/worker-utils/cloud-agent-failure';
 import { z } from 'zod';
-import { PREPARATION_CANCELLED_CODE } from '@kilocode/cloud-agent-sdk/preparation-attempts';
 import { cloudWakeupCommandSchema, cloudWakeupReplySchema } from './cloud-wakeup.js';
 import { webSearchProviderSchema } from './web-search-provider.js';
 import { customerBillingFailureSchema } from './cloud-agent-billing.js';
@@ -318,7 +317,7 @@ export type ControlPlaneCommandFailure = z.infer<typeof controlPlaneCommandFailu
  */
 export const CONTROL_PLANE_FAILURE_REASON_VALUES = [
   'preparation_timeout',
-  PREPARATION_CANCELLED_CODE,
+  'preparation_cancelled',
   'workspace_setup_failed',
   'factory_authorization_unavailable',
   'credential_upgrade_required',

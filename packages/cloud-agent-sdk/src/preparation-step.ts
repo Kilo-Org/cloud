@@ -45,3 +45,28 @@ export const preparationStepSchema = z.object({
 export type PreparationStepKind = z.infer<typeof preparationStepKindSchema>;
 export type PreparationStepStatus = z.infer<typeof preparationStepStatusSchema>;
 export type PreparationStepSnapshot = z.infer<typeof preparationStepSchema>;
+
+export const preparationAttemptStatusSchema = z.enum(['running', 'completed', 'failed']);
+
+/**
+ * The attempt fields shared by the live `attempt_snapshot` action and the page
+ * payload. One declaration keeps both boundaries in lockstep as the attempt
+ * contract grows.
+ */
+export const preparationAttemptMetadataSchema = z.object({
+  id: z.string(),
+  triggerMessageId: z.string(),
+  status: preparationAttemptStatusSchema,
+  startedAt: z.number(),
+  completedAt: z.number().optional(),
+  safeError: z.string().optional(),
+  revision: z.number(),
+});
+
+/** The attempt record a page carries, steps included. */
+export const preparationAttemptSchema = preparationAttemptMetadataSchema.extend({
+  steps: z.array(preparationStepSchema),
+});
+
+export type PreparationAttemptStatus = z.infer<typeof preparationAttemptStatusSchema>;
+export type PreparationAttempt = z.infer<typeof preparationAttemptSchema>;

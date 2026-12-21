@@ -11,7 +11,7 @@ import {
   toolDisplayModeSchema,
 } from '@kilocode/session-ingest-contracts';
 import { associatedPrBackwardCompatSchema } from '@kilocode/app-shared/cloud-agent';
-import { preparationAttemptSchema } from './preparation-attempts';
+import { preparationAttemptSchema } from './preparation-step';
 import { projectKilo2Message } from './kilo2-source-messages';
 import type {
   CloudAgentSessionId,

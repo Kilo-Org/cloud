@@ -27,7 +27,7 @@ import type { UserMessage, AssistantMessage, Part } from '@kilocode/app-shared/o
 import type { AssociatedPrBackwardCompat } from '@kilocode/app-shared/cloud-agent';
 import type * as z from 'zod';
 import type { cloudSessionMetadataSchema } from './schemas';
-import type { PreparationAttempt } from './preparation-attempts';
+import type { PreparationAttempt } from './preparation-step';
 
 export type {
   KiloSdkMessageHistory,
@@ -276,8 +276,9 @@ export type SessionCommit = {
   commitMessageTruncated?: true | undefined;
 };
 
-export type { PreparationAttempt, PreparationAttemptStatus } from './preparation-attempts';
 export type {
+  PreparationAttempt,
+  PreparationAttemptStatus,
   PreparationStepKind,
   PreparationStepSnapshot,
   PreparationStepStatus,

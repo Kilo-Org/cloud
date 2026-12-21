@@ -1,3 +1,4 @@
+import { CODE_REVIEW_ACTION_REQUIRED_REASONS } from '@kilocode/app-shared/code-review';
 import { REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
 import {
   CUSTOM_ROUTER_MODEL_PREFIX,
@@ -23,6 +24,7 @@ import {
   CustomLlmApiConfigSchema,
   CustomLlmDefinitionSchema,
   CustomLlmPublicIdSchema,
+  CODE_REVIEW_TERMINAL_REASONS,
   ModelPricingSchema,
   MAX_MODEL_PRICING_TIERS,
   ENKRYPT_DETECTOR_IDS,
@@ -45,6 +47,14 @@ import {
   normalizeOrganizationBrowserOrigin,
 } from './schema-types';
 import type { GatewayModel } from './schema-types';
+
+describe('code review terminal reasons', () => {
+  it('includes every action-required reason exactly once', () => {
+    for (const reason of CODE_REVIEW_ACTION_REQUIRED_REASONS) {
+      expect(CODE_REVIEW_TERMINAL_REASONS.filter(value => value === reason)).toHaveLength(1);
+    }
+  });
+});
 
 describe('CodeReviewCouncilConfigSchema', () => {
   const specialist = (id: string) => ({

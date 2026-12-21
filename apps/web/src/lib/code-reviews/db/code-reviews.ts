@@ -54,6 +54,7 @@ import type {
 import type { CloudAgentCodeReview, CloudAgentCodeReviewAttempt } from '@kilocode/db/schema';
 import type { CodeReviewCouncilResult, CodeReviewTerminalReason } from '@kilocode/db/schema-types';
 import { CodeReviewPublicationStatus } from '@kilocode/db/schema-types';
+import { isInFlightReviewStatus } from '@kilocode/app-shared/code-review';
 import { isCodeReviewActionRequiredReason } from '../action-required-shared';
 import {
   gitLabReviewInstanceCondition,
@@ -279,13 +280,12 @@ export type CancelledReviewRow = {
 
 type CodeReviewDatabase = typeof db | DrizzleTransaction;
 
-const RETRYABLE_PARENT_REVIEW_STATUSES = ['queued', 'running'];
-
 function canCreateInfraRetryAttempt(review: { status: string; terminal_reason: string | null }) {
   return (
     review.terminal_reason !== 'superseded' &&
     !isCodeReviewActionRequiredReason(review.terminal_reason) &&
-    RETRYABLE_PARENT_REVIEW_STATUSES.includes(review.status)
+    isInFlightReviewStatus(review.status) &&
+    review.status !== 'pending'
   );
 }
 

@@ -57,7 +57,7 @@ import type { SignInDeps } from '../signin/deps';
 import type { SignInAccess } from '../signin/store';
 import { type DeviceDeps, handleDeviceAuthorization } from '../signin/device/authorization';
 import { deviceCodeGrant } from '../signin/device/grant';
-import { isDeviceFlow, newContinuation } from '../signin/device/continuation';
+import { DEVICE_FLOW_PARAM, isDeviceFlow, newContinuation } from '../signin/device/continuation';
 import { normalizeUserCode, userCodeSecret } from '../signin/device/user-code';
 import {
   handleDeviceDecision,
@@ -810,10 +810,10 @@ async function handleOtherOAuthRequest(
               },
             });
           }
-          const flow = url.searchParams.get('flow');
+          const flow = url.searchParams.get(DEVICE_FLOW_PARAM);
           if (flow !== null && isDeviceFlow(flow)) {
             return withReferrer(
-              unavailablePage(true, `${UTS_DEVICE_VERIFICATION_PATH}?flow=${flow}`)
+              unavailablePage(true, `${UTS_DEVICE_VERIFICATION_PATH}?${DEVICE_FLOW_PARAM}=${flow}`)
             );
           }
           return withReferrer(unavailablePage(true, UTS_DEVICE_VERIFICATION_PATH));

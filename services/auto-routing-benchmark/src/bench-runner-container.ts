@@ -1,6 +1,7 @@
 import { Container } from '@cloudflare/containers';
 import {
   BENCHMARK_CASE_INFERENCE_PATH,
+  BENCHMARK_CASE_TTL_MS,
   BENCHMARK_MODEL_REQUEST_ID_HEADER,
   BenchmarkInferenceApiSchema,
 } from '@kilocode/auto-routing-contracts';
@@ -163,7 +164,10 @@ export class BenchRunnerContainer extends Container<Env> {
   // The CLI resolves every gateway endpoint from KILO_API_URL. Production
   // points at the real gateway; local dev overrides it via .dev.vars so the
   // benchmark runs against the local apps/web instance.
-  envVars: Record<string, string> = { KILO_CLI_API_URL: this.env.KILO_CLI_API_URL };
+  envVars: Record<string, string> = {
+    KILO_CLI_API_URL: this.env.KILO_CLI_API_URL,
+    KILO_BENCHMARK_CASE_TTL_MS: String(BENCHMARK_CASE_TTL_MS),
+  };
   // Direct probe calls run in this object, not in the container, so the generation's abort
   // controller survives while another isolate asks to cancel it.
   private readonly probeRuns = new Map<string, AbortController>();
@@ -531,7 +535,10 @@ export class BenchRunnerContainer extends Container<Env> {
   private async clearPersistedContainerStateLocked(): Promise<void> {
     this.controlToken = null;
     for (const release of [...this.activeResponseStreams]) release();
-    this.envVars = { KILO_CLI_API_URL: this.env.KILO_CLI_API_URL };
+    this.envVars = {
+      KILO_CLI_API_URL: this.env.KILO_CLI_API_URL,
+      KILO_BENCHMARK_CASE_TTL_MS: String(BENCHMARK_CASE_TTL_MS),
+    };
     await Promise.all([
       this.serializeWorkDeadlineTransaction(async () => {
         this.containerWorkDeadlines.clear();

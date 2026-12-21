@@ -1,4 +1,5 @@
 import {
+  AUTO_ROUTING_CLASSIFIER_MODEL,
   MAX_DECIDE_METADATA_LENGTH,
   type AutoRoutingPreviewRequest,
   type MirrorPayload,
@@ -81,7 +82,7 @@ export async function buildClassifierUsage(
     costUsd,
     kiloUserId: clean(payload.userId),
     organizationId: payload.organizationId ?? null,
-    model: 'auto-routing/classifier',
+    model: AUTO_ROUTING_CLASSIFIER_MODEL,
     requestedModel,
     metadata: {
       http_user_agent: cleanBoundedMetadata(payload.userAgent),

@@ -105,6 +105,8 @@
     "services/*/.wrangler",
     "services/*/.wrangler/**",
     "services/sts/policy/ci-deploy-cloud*.yaml",
+    "services/sts/policy/ci-kilo-app-release.yaml",
+    "services/sts/policy/ci-cloud-extension-release.yaml",
     "services/sts/test/repo/external-workloads.json",
     "packages/harness-sdk/tsconfig.json",
     "package.json",
@@ -168,5 +170,10 @@
     "pnpm-lock.yaml",
     "pnpm-workspace.yaml",
     "patches/**"
+  ],
+  "mobile_ssh_rust": [
+    "apps/mobile/modules/kilo-ssh/rust/**",
+    "apps/mobile/modules/kilo-ssh/rust-toolchain.toml",
+    ".github/workflows/ci.yml"
   ]
 }

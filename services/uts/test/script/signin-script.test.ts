@@ -1,6 +1,6 @@
 import { setImmediate } from 'node:timers/promises';
 import { runInNewContext } from 'node:vm';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   appsPage,
   confirmAppPage,
@@ -20,6 +20,7 @@ import {
   unavailablePage,
 } from '../../src/signin/pages';
 import { codeEntryPage, linkConfirmPage } from '../../src/signin/email/routes';
+import { TURNSTILE_RESPONSE_FIELD } from '../../src/signin/email/turnstile';
 import { SIGNIN_SCRIPT_URL, signInScript } from '../../src/signin/script';
 import type { PendingDevice, UserCodeSource } from '../../src/signin/store';
 
@@ -33,6 +34,7 @@ import type { PendingDevice, UserCodeSource } from '../../src/signin/store';
 
 const RP_ID = 'app.kilo.ai';
 const ISSUER_HOST = 'uts.kiloapps.io';
+const TURNSTILE_FIELD_SELECTOR = `input[name="${TURNSTILE_RESPONSE_FIELD}"]`;
 
 type Listener = (event?: unknown) => Promise<void> | void;
 
@@ -250,8 +252,8 @@ function parse(
           ? element.buttons
           : selector === 'input[name="consent"]'
             ? element.pageElements.filter(item => item.name === 'consent')
-            : selector === 'input[name="cf-turnstile-response"]'
-              ? element.children.filter(item => item.name === 'cf-turnstile-response')
+            : selector === TURNSTILE_FIELD_SELECTOR
+              ? element.children.filter(item => item.name === TURNSTILE_RESPONSE_FIELD)
               : [],
       // The selectors the script asks a form: its buttons, and Turnstile's widget and token field.
       querySelector: selector => {
@@ -263,8 +265,8 @@ function parse(
             ) ?? null
           );
         }
-        if (selector === 'input[name="cf-turnstile-response"]') {
-          return element.children.find(child => child.name === 'cf-turnstile-response') ?? null;
+        if (selector === TURNSTILE_FIELD_SELECTOR) {
+          return element.children.find(child => child.name === TURNSTILE_RESPONSE_FIELD) ?? null;
         }
         if (selector === 'option[data-step-up]') {
           return element.options.find(option => option.attributes.has('data-step-up')) ?? null;
@@ -637,7 +639,7 @@ async function load(response: Response, browser: Browser) {
   /** What Turnstile's widget does once its check passes: a token field in `id`'s form. */
   const passTurnstile = (id: string, token = 'turnstile-token') => {
     const [field] = parse(
-      `<body><input type="hidden" name="cf-turnstile-response" value="${token}"></body>`,
+      `<body><input type="hidden" name="${TURNSTILE_RESPONSE_FIELD}" value="${token}"></body>`,
       []
     ).elements.filter(item => item.tag === 'input');
     element(id).children.push(field);
@@ -2556,6 +2558,8 @@ describe('device code kept per tab', () => {
       [`?user_code=BCDF-GHJK&flow=${FLOW}`, [`${DEVICE}?flow=${FLOW}`]],
       [`?flow=${FLOW}&flow=${FLOW}`, [DEVICE]],
       ['?flow=0123', [DEVICE]],
+      [`?flow=${FLOW.slice(1)}`, [DEVICE]],
+      [`?flow=${FLOW}f`, [DEVICE]],
       [`?flow=${FLOW.toUpperCase()}`, [DEVICE]],
     ] as const) {
       const tab = new Map<string, string>();
@@ -3052,6 +3056,25 @@ describe('device code boxes', () => {
 });
 
 describe('address form with Turnstile', () => {
+  it('derives the token field name from the shared contract constant', async () => {
+    vi.resetModules();
+    vi.doMock('../../src/signin/email/turnstile', () => ({
+      TURNSTILE_RESPONSE_FIELD: 'x-drift-check-turnstile',
+    }));
+    try {
+      const script = await import('../../src/signin/script');
+      const response = script.signInScript(
+        new Request(`https://${ISSUER_HOST}${script.SIGNIN_SCRIPT_URL}`)
+      );
+      const text = await response.text();
+      expect(text).toContain(JSON.stringify('x-drift-check-turnstile'));
+      expect(text).not.toContain(TURNSTILE_RESPONSE_FIELD);
+    } finally {
+      vi.doUnmock('../../src/signin/email/turnstile');
+      vi.resetModules();
+    }
+  });
+
   const withTurnstile = () =>
     signInPage({
       returnTo: '/signin/done',
@@ -3245,7 +3268,7 @@ describe('address form with Turnstile', () => {
       params[kind]();
       await setImmediate();
       expect(resets).toEqual([]);
-      expect(form.querySelector('input[name="cf-turnstile-response"]')?.value).toBe('');
+      expect(form.querySelector(TURNSTILE_FIELD_SELECTOR)?.value).toBe('');
       // Pressing send again resets the widget once and starts a fresh wait.
       await page.submitForm('email-check-form');
       expect(resets).toEqual(['w1']);
@@ -3287,7 +3310,7 @@ describe('address form with Turnstile', () => {
     params['expired-callback']();
     await setImmediate();
     expect(resets).toEqual(['w1']);
-    expect(form.querySelector('input[name="cf-turnstile-response"]')?.value).toBe('');
+    expect(form.querySelector(TURNSTILE_FIELD_SELECTOR)?.value).toBe('');
     expect(page.intervals()).toBe(1);
     expect(form.buttons.every(button => button.disabled)).toBe(true);
     await page.tick();
@@ -3322,6 +3345,9 @@ describe('address form with Turnstile', () => {
     const form = page.element('email-check-form');
     await page.submitForm('email-check-form');
     params.callback('callback-token');
+    const field = form.querySelector(TURNSTILE_FIELD_SELECTOR);
+    expect(field?.name).toBe(TURNSTILE_RESPONSE_FIELD);
+    expect(field?.value).toBe('callback-token');
     await page.tick();
     expect(form.requestedSubmits).toBe(1);
     expect(page.intervals()).toBe(0);
@@ -3356,7 +3382,7 @@ describe('address form with Turnstile', () => {
     const form = page.element('email-check-form');
     params.callback('stale-token');
     // Turnstile re-rendered/cleared its own hidden field without going through the script.
-    const field = form.querySelector('input[name="cf-turnstile-response"]');
+    const field = form.querySelector(TURNSTILE_FIELD_SELECTOR);
     if (field !== null) field.value = '';
     await page.submitForm('email-check-form');
     expect(form.requestedSubmits).toBe(0);
@@ -3393,7 +3419,7 @@ describe('address form with Turnstile', () => {
     page.passTurnstile('email-check-form', 'stale-token');
     await page.pageShow();
     expect(resets).toEqual(['w1']);
-    expect(form.querySelector('input[name="cf-turnstile-response"]')?.value).toBe('');
+    expect(form.querySelector(TURNSTILE_FIELD_SELECTOR)?.value).toBe('');
     expect(page.intervals()).toBe(0);
     expect(form.buttons.every(button => !button.disabled)).toBe(true);
   });

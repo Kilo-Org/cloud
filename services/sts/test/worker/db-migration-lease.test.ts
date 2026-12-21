@@ -19,6 +19,7 @@ import {
   DB_MIGRATION_LEASE_DROP_CLEANUP_MS,
   DB_MIGRATION_LEASE_ISSUE_BUDGET_MS,
   DB_MIGRATION_LEASE_RETRY_AFTER_SECONDS,
+  DB_MIGRATION_LEASE_REVOKE_CHECK_MS,
   MINTING_FOLDER,
 } from '../../src/constants';
 import {
@@ -2058,6 +2059,333 @@ describe('db migration lease drop ambiguity and audit', () => {
       cause: 'expired',
       result: 'unconfirmed',
     });
+  });
+});
+
+describe('db migration lease grant withdrawal revocation', () => {
+  type IssuedLease = Extract<
+    Awaited<ReturnType<ReturnType<typeof getDbMigrationLeaseStub>['issue']>>,
+    { status: 'issued' }
+  >;
+  type LeasePolicy = NonNullable<ReturnType<typeof authority.policies.get>>;
+
+  async function issueLease(input: {
+    workload: string;
+    jobWorkflowRef: string;
+    grant: DbMigrationLeaseIssueRequest['grant'];
+    ttlSeconds: number;
+    statementTimeoutMs?: number;
+    runId: string;
+  }): Promise<IssuedLease> {
+    const result = await getDbMigrationLeaseStub(env, config).issue({
+      environment: config.environment,
+      caller: {
+        workload: input.workload,
+        identity: 'github',
+        channel: 'http',
+        run: { jobWorkflowRef: input.jobWorkflowRef, runId: input.runId, runAttempt: '1' },
+      },
+      grant: input.grant,
+      ttlSeconds: input.ttlSeconds,
+      ...(input.statementTimeoutMs === undefined
+        ? {}
+        : { statementTimeoutMs: input.statementTimeoutMs }),
+      requestedAt: Date.now(),
+    });
+    if (result.status !== 'issued') {
+      throw new Error(`expected an issued lease, got ${result.status}`);
+    }
+    return result;
+  }
+
+  const issueAppLease = (runId: string) =>
+    issueLease({
+      workload: 'ci-db-migrate-app-test',
+      jobWorkflowRef: TEST_APP_WF,
+      grant: {
+        grant: 'db-migration-lease',
+        target: 'app',
+        ttlSeconds: 900,
+        maxPerRun: 2,
+        maxPerHour: 4,
+      },
+      ttlSeconds: 900,
+      runId,
+    });
+
+  /**
+   * A policy index serving one workload's policy as cloned (and optionally mutated), or no
+   * policy at all when `mutate` is null: the compiled policy as it stands after a change.
+   */
+  function indexWithPolicy(
+    workload: string,
+    mutate: ((policy: LeasePolicy) => void) | null
+  ): typeof authority.policies {
+    if (mutate === null) {
+      return { get: () => null } as unknown as typeof authority.policies;
+    }
+    const original = authority.policies.get(config.environment, workload);
+    if (original === null) throw new Error(`no fixture policy for ${workload}`);
+    const policy = JSON.parse(JSON.stringify(original)) as LeasePolicy;
+    mutate(policy);
+    return {
+      get: (_environment: string, name: string) => (name === workload ? policy : null),
+    } as unknown as typeof authority.policies;
+  }
+
+  const grantSnapshotKeys = () =>
+    runInDurableObject(getDbMigrationLeaseStub(env, config), (_instance, state) =>
+      [...state.storage.kv.list({ prefix: 'db-migration-lease:grant:' })].map(([key]) => key)
+    );
+
+  async function expectGrantWithdrawn(roleName: string): Promise<void> {
+    await runDurableObjectAlarm(getDbMigrationLeaseStub(env, config));
+    expect(fakePg.dropped.at(-1)).toBe(roleName);
+    const row = await runInDurableObject(getDbMigrationLeaseStub(env, config), (_instance, state) =>
+      state.storage.sql
+        .exec<{ state: string; drop_cause: string | null }>(
+          'SELECT state, drop_cause FROM db_migration_lease WHERE role_name = ?',
+          roleName
+        )
+        .one()
+    );
+    expect(row).toMatchObject({ state: 'dropped', drop_cause: null });
+    expect(await droppedEvents()).toContain('success:grant_withdrawn');
+    expect(await grantSnapshotKeys()).toEqual([]);
+  }
+
+  it('drops an active lease in the same alarm when its policy is removed', async () => {
+    const issued = await issueAppLease('990001');
+    DbMigrationLeaseDO.policyIndexOverride = indexWithPolicy('ci-db-migrate-app-test', null);
+    await expectGrantWithdrawn(issued.roleName);
+  });
+
+  it('drops an active lease when its grant is removed or its target changes', async () => {
+    const removed = await issueAppLease('990002');
+    DbMigrationLeaseDO.policyIndexOverride = indexWithPolicy('ci-db-migrate-app-test', policy => {
+      policy.dynamic = [];
+    });
+    await expectGrantWithdrawn(removed.roleName);
+
+    DbMigrationLeaseDO.policyIndexOverride = authority.policies;
+    const retargeted = await issueAppLease('990003');
+    DbMigrationLeaseDO.policyIndexOverride = indexWithPolicy('ci-db-migrate-app-test', policy => {
+      for (const entry of policy.dynamic) {
+        if (entry.grant === 'db-migration-lease') entry.target = 'uts';
+      }
+    });
+    await expectGrantWithdrawn(retargeted.roleName);
+    expect(fakePg.dropped).toEqual([removed.roleName, retargeted.roleName]);
+    expect(removed.roleName).not.toBe(retargeted.roleName);
+  });
+
+  it('drops an active lease when its policy identity or TTL ceiling narrows', async () => {
+    const identityLease = await issueAppLease('990004');
+    DbMigrationLeaseDO.policyIndexOverride = indexWithPolicy('ci-db-migrate-app-test', policy => {
+      if (policy.identity.kind === 'github-oidc') {
+        // The issuing identity admitted only `workflow_dispatch`; dropping it narrows.
+        policy.identity.events = ['push'];
+      }
+    });
+    await expectGrantWithdrawn(identityLease.roleName);
+
+    DbMigrationLeaseDO.policyIndexOverride = authority.policies;
+    const ttlLease = await issueAppLease('990005');
+    DbMigrationLeaseDO.policyIndexOverride = indexWithPolicy('ci-db-migrate-app-test', policy => {
+      for (const entry of policy.dynamic) {
+        if (entry.grant === 'db-migration-lease') entry.ttlSeconds = 300;
+      }
+    });
+    await expectGrantWithdrawn(ttlLease.roleName);
+  });
+
+  it('keeps an active lease when its policy identity only widens', async () => {
+    const issued = await issueAppLease('990011');
+    DbMigrationLeaseDO.policyIndexOverride = indexWithPolicy('ci-db-migrate-app-test', policy => {
+      if (policy.identity.kind === 'github-oidc') {
+        policy.identity.events = ['workflow_dispatch', 'push'];
+        policy.identity.refs = ['refs/heads/main', 'refs/heads/other'];
+        policy.identity.jobWorkflowRefs = [...policy.identity.jobWorkflowRefs, OTHER_WF];
+      }
+    });
+    await runDurableObjectAlarm(getDbMigrationLeaseStub(env, config));
+    expect(fakePg.dropped).toEqual([]);
+    await expect(leaseRow()).resolves.toMatchObject({ state: 'active', drop_cause: null });
+    expect(await grantSnapshotKeys()).toHaveLength(1);
+
+    // Adding a caller-workflow restriction the issuing identity lacked narrows it again.
+    DbMigrationLeaseDO.policyIndexOverride = indexWithPolicy('ci-db-migrate-app-test', policy => {
+      if (policy.identity.kind === 'github-oidc') {
+        policy.identity.callerWorkflowRefs = [OTHER_WF];
+      }
+    });
+    await expectGrantWithdrawn(issued.roleName);
+  });
+
+  it('drops an active lease when its policy adds or removes the direct-workflow binding', async () => {
+    const added = await issueAppLease('990013');
+    DbMigrationLeaseDO.policyIndexOverride = indexWithPolicy('ci-db-migrate-app-test', policy => {
+      if (policy.identity.kind === 'github-oidc') policy.identity.directWorkflow = true;
+    });
+    await expectGrantWithdrawn(added.roleName);
+
+    // Removing the binding stops admitting direct runs whose token omits `job_workflow_ref`.
+    const direct = indexWithPolicy('ci-db-migrate-app-test', policy => {
+      if (policy.identity.kind === 'github-oidc') policy.identity.directWorkflow = true;
+    });
+    DbMigrationLeaseDO.policyIndexOverride = direct;
+    const removed = await issueAppLease('990014');
+    await runDurableObjectAlarm(getDbMigrationLeaseStub(env, config));
+    expect(fakePg.dropped).toEqual([added.roleName]);
+    DbMigrationLeaseDO.policyIndexOverride = indexWithPolicy('ci-db-migrate-app-test', policy => {
+      if (policy.identity.kind === 'github-oidc') delete policy.identity.directWorkflow;
+    });
+    await expectGrantWithdrawn(removed.roleName);
+    expect(fakePg.dropped).toEqual([added.roleName, removed.roleName]);
+  });
+
+  it('judges per-workflow event overrides by the events the issued workflow still admits', async () => {
+    const issued = await issueAppLease('990012');
+    // The base events no longer list `workflow_dispatch`, but the issued workflow's override does.
+    DbMigrationLeaseDO.policyIndexOverride = indexWithPolicy('ci-db-migrate-app-test', policy => {
+      if (policy.identity.kind === 'github-oidc') {
+        policy.identity.events = ['push'];
+        policy.identity.jobWorkflowEvents = { [TEST_APP_WF]: ['workflow_dispatch', 'push'] };
+      }
+    });
+    await runDurableObjectAlarm(getDbMigrationLeaseStub(env, config));
+    expect(fakePg.dropped).toEqual([]);
+    await expect(leaseRow()).resolves.toMatchObject({ state: 'active', drop_cause: null });
+
+    // The base events still list `workflow_dispatch`, but the override replacing them does not.
+    DbMigrationLeaseDO.policyIndexOverride = indexWithPolicy('ci-db-migrate-app-test', policy => {
+      if (policy.identity.kind === 'github-oidc') {
+        policy.identity.jobWorkflowEvents = { [TEST_APP_WF]: ['push'] };
+      }
+    });
+    await expectGrantWithdrawn(issued.roleName);
+  });
+
+  it('drops an active operator lease when its statement-timeout ceiling narrows', async () => {
+    const issued = await issueLease({
+      workload: 'ci-prod-operator-read-test',
+      jobWorkflowRef: OPERATOR_WF,
+      grant: {
+        grant: 'db-migration-lease',
+        target: 'app-readonly',
+        ttlSeconds: 1800,
+        maxPerRun: 2,
+        maxPerHour: 30,
+        defaultStatementTimeoutMs: 120000,
+        maxStatementTimeoutMs: 1800000,
+      },
+      ttlSeconds: 1800,
+      statementTimeoutMs: 60000,
+      runId: '990006',
+    });
+    DbMigrationLeaseDO.policyIndexOverride = indexWithPolicy(
+      'ci-prod-operator-read-test',
+      policy => {
+        for (const entry of policy.dynamic) {
+          if (entry.grant === 'db-migration-lease') entry.maxStatementTimeoutMs = 30000;
+        }
+      }
+    );
+    await expectGrantWithdrawn(issued.roleName);
+  });
+
+  it('schedules a periodic revocation check while a lease stays active', async () => {
+    const issued = await issueAppLease('990007');
+    await runDurableObjectAlarm(getDbMigrationLeaseStub(env, config));
+    expect(fakePg.dropped).toEqual([]);
+    await expect(leaseRow()).resolves.toMatchObject({ state: 'active', drop_cause: null });
+
+    const alarmAt = await runInDurableObject(
+      getDbMigrationLeaseStub(env, config),
+      (_instance, state) => state.storage.getAlarm()
+    );
+    expect(alarmAt).not.toBeNull();
+    expect(alarmAt!).toBeGreaterThan(Date.now());
+    expect(alarmAt!).toBeLessThanOrEqual(Date.now() + DB_MIGRATION_LEASE_REVOKE_CHECK_MS + 1_000);
+    expect(issued.expiresAt).toBeGreaterThan(Date.now() + DB_MIGRATION_LEASE_REVOKE_CHECK_MS);
+  });
+
+  it('keeps a pre-existing lease without a grant snapshot until its grant is withdrawn', async () => {
+    const issued = await issueAppLease('990008');
+    // A row issued before snapshots existed holds no KV entry.
+    await runInDurableObject(getDbMigrationLeaseStub(env, config), async (_instance, state) => {
+      const keys = [...state.storage.kv.list({ prefix: 'db-migration-lease:grant:' })].map(
+        ([key]) => key
+      );
+      await state.storage.delete(keys);
+    });
+    await runDurableObjectAlarm(getDbMigrationLeaseStub(env, config));
+    expect(fakePg.dropped).toEqual([]);
+    await expect(leaseRow()).resolves.toMatchObject({ state: 'active', drop_cause: null });
+
+    DbMigrationLeaseDO.policyIndexOverride = indexWithPolicy('ci-db-migrate-app-test', null);
+    await expectGrantWithdrawn(issued.roleName);
+  });
+
+  it('revokes a lease whose grant snapshot is unreadable', async () => {
+    const issued = await issueAppLease('990009');
+    await runInDurableObject(getDbMigrationLeaseStub(env, config), (_instance, state) => {
+      const key = [...state.storage.kv.list({ prefix: 'db-migration-lease:grant:' })].map(
+        ([key]) => key
+      )[0]!;
+      state.storage.kv.put(key, 'not-a-grant-snapshot');
+    });
+    await expectGrantWithdrawn(issued.roleName);
+  });
+
+  it('leaves a lease pending, not active, when its grant snapshot write fails', async () => {
+    const start = Date.now();
+    vi.useFakeTimers();
+    vi.setSystemTime(start);
+    // The snapshot must land before the row turns active: if its write fails, the created role
+    // is still owed the deadline/late drop of a pending row, never an active lease without a
+    // snapshot (which the sweep cannot tell from a pre-snapshot legacy row).
+    await runInDurableObject(getDbMigrationLeaseStub(env, config), async (instance, state) => {
+      const originalPut = state.storage.kv.put.bind(state.storage.kv);
+      const putSpy = vi.spyOn(state.storage.kv, 'put').mockImplementation((key, value) => {
+        if (key.startsWith('db-migration-lease:grant:')) throw new Error('kv unavailable');
+        return originalPut(key, value);
+      });
+      try {
+        await expect(
+          instance.issue({
+            environment: config.environment,
+            caller: {
+              workload: 'ci-db-migrate-app-test',
+              identity: 'github',
+              channel: 'http',
+              run: { jobWorkflowRef: TEST_APP_WF, runId: '990010', runAttempt: '1' },
+            },
+            grant: {
+              grant: 'db-migration-lease',
+              target: 'app',
+              ttlSeconds: 900,
+              maxPerRun: 2,
+              maxPerHour: 4,
+            },
+            ttlSeconds: 900,
+            requestedAt: Date.now(),
+          })
+        ).rejects.toThrow('kv unavailable');
+      } finally {
+        putSpy.mockRestore();
+      }
+    });
+    expect(fakePg.created).toHaveLength(1);
+    expect(fakePg.dropped).toEqual([]);
+    await expect(leaseRow()).resolves.toMatchObject({ state: 'pending', drop_cause: null });
+    expect(await grantSnapshotKeys()).toEqual([]);
+
+    vi.setSystemTime(start + DB_MIGRATION_LEASE_ISSUE_BUDGET_MS + 1_000);
+    await runDurableObjectAlarm(getDbMigrationLeaseStub(env, config));
+    expect(fakePg.dropped).toEqual([fakePg.created[0]!.roleName]);
+    await expect(leaseRow()).resolves.toMatchObject({ state: 'failed', drop_cause: null });
+    expect(await droppedEvents()).toEqual(['success:late']);
   });
 });
 

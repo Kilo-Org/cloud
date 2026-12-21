@@ -1,19 +1,18 @@
 import { type NativeSessionConnection } from '@kilocode/cloud-agent-sdk';
+import {
+  isNativeCommand,
+  nativeCommandOutcomeSchema,
+} from '@kilocode/cloud-agent-sdk/native-command';
 import { z } from 'zod';
 import { i18n } from '@/i18n';
 
 const record = z.record(z.string(), z.unknown());
 const stringSchema = z.string();
 
-const outcomeSchema = z.object({
-  status: z.enum(['succeeded', 'failed', 'unknown']),
-  result: z.unknown().optional(),
-  error: z.object({ message: z.string() }).optional(),
-});
 const createdSchema = z.object({ sessionID: z.string().min(1) });
 
 export function createdSession(body: unknown) {
-  const outcome = outcomeSchema.safeParse(body);
+  const outcome = nativeCommandOutcomeSchema.safeParse(body);
   if (!outcome.success) {
     throw new Error(i18n.t('nativeRemote.invalidReply'));
   }
@@ -61,7 +60,7 @@ export async function sendNativePrompt(
     return commandID;
   }
   const [command, ...args] = prompt.slice(1).split(/\s+/);
-  if (!command || !['compact', 'new', 'skill', 'models', 'agents'].includes(command)) {
+  if (!isNativeCommand(command)) {
     throw new Error(i18n.t('nativeRemote.unsafeCommand'));
   }
   const commandID = await connection.sendCommand(command, args.join(' '));

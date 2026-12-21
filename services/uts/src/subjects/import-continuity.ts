@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   type AccountImportContinuity,
   type AccountImportRequest,
@@ -16,6 +17,7 @@ import { z } from 'zod';
 import type { Env, UtsConfig } from '../env';
 import type { UtsSecrets } from '../secrets';
 import { type ProviderConfig, type SignInEnv, signInConfigFor } from '../signin/providers/config';
+import continuityEvidence from '../../import-continuity-evidence.json';
 
 const AttestationsSchema = z.partialRecord(
   ImportContinuityProviderSchema,
@@ -26,6 +28,69 @@ const RegistrationVersionsSchema = z.partialRecord(
   ImportContinuityProviderSchema,
   ImportRegistrationVersionSchema
 );
+
+export const BUNDLED_PRODUCTION_CONTINUITY_SELECTOR = 'bundled:production';
+
+const ContinuityEvidenceEntrySchema = z.union([
+  z.object({
+    basis: ImportContinuityAttestationSchema.shape.basis,
+    registration: ImportContinuityAttestationSchema.shape.legacy,
+    evidence: ImportContinuityAttestationSchema.shape.evidence,
+  }),
+  z.object({
+    basis: ImportContinuityAttestationSchema.shape.basis,
+    legacy: ImportContinuityAttestationSchema.shape.legacy,
+    uts: ImportContinuityAttestationSchema.shape.uts,
+    evidence: ImportContinuityAttestationSchema.shape.evidence,
+  }),
+]);
+
+type ContinuitySettings = {
+  attestations: Record<string, ImportContinuityAttestation>;
+  versions: Record<string, string>;
+};
+
+/** Derives the production attestation pairs and version digests from the canonical evidence file. */
+export function continuitySettingsFromEvidence(evidence: unknown): ContinuitySettings | null {
+  const entries = z.record(z.string(), z.unknown()).safeParse(evidence);
+  if (!entries.success) return null;
+  const attestations: Record<string, ImportContinuityAttestation> = {};
+  const versions: Record<string, string> = {};
+  for (const [provider, rawEntry] of Object.entries(entries.data)) {
+    if (ImportContinuityProviderSchema.safeParse(provider).data === undefined) return null;
+    const entry = ContinuityEvidenceEntrySchema.safeParse(rawEntry);
+    if (!entry.success) return null;
+    const version = `sha256:${createHash('sha256').update(JSON.stringify(rawEntry)).digest('hex')}`;
+    const legacy = 'registration' in entry.data ? entry.data.registration : entry.data.legacy;
+    const uts = 'registration' in entry.data ? entry.data.registration : entry.data.uts;
+    attestations[provider] = {
+      sourceEnvironment: 'production',
+      basis: entry.data.basis,
+      legacy,
+      uts,
+      utsRegistrationVersion: version,
+      evidence: entry.data.evidence,
+    };
+    versions[provider] = version;
+  }
+  return { attestations, versions };
+}
+
+let bundledProductionSettings: ReturnType<typeof continuitySettingsFromEvidence> | undefined;
+
+function settingValue(
+  raw: string | undefined,
+  config: UtsConfig,
+  field: 'attestations' | 'versions'
+): unknown {
+  if (raw === undefined) return {};
+  if (raw.trim() !== BUNDLED_PRODUCTION_CONTINUITY_SELECTOR) return jsonSetting(raw);
+  if (config.environment !== 'production') return null;
+  if (bundledProductionSettings === undefined) {
+    bundledProductionSettings = continuitySettingsFromEvidence(continuityEvidence);
+  }
+  return bundledProductionSettings === null ? null : bundledProductionSettings[field];
+}
 
 function jsonSetting(raw: string | undefined): unknown {
   if (raw === undefined) return {};
@@ -91,10 +156,10 @@ export function importContinuityFor(
   async function read(): Promise<AccountImportContinuity> {
     if (config.environment !== 'production') return {};
     const attestations = AttestationsSchema.safeParse(
-      jsonSetting(env.UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS)
+      settingValue(env.UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS, config, 'attestations')
     ).data;
     const versions = RegistrationVersionsSchema.safeParse(
-      jsonSetting(env.UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS)
+      settingValue(env.UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS, config, 'versions')
     ).data;
     const statuses: AccountImportContinuity = {};
     let settings;
@@ -164,10 +229,10 @@ export function importContinuityFor(
         // Keep the legacy GitLab path only before either registration setting names GitLab.
         if (provider !== 'gitlab') return 'refused';
         const attestations = AttestationsSchema.safeParse(
-          jsonSetting(env.UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS)
+          settingValue(env.UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS, config, 'attestations')
         ).data;
         const versions = RegistrationVersionsSchema.safeParse(
-          jsonSetting(env.UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS)
+          settingValue(env.UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS, config, 'versions')
         ).data;
         if (
           attestations === undefined ||

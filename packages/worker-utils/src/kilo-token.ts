@@ -40,14 +40,14 @@ export const RelayGrantClaimSchema = z.strictObject({
 
 /**
  * All known fields that can appear in a Kilo user JWT, sourced from
- * generateApiToken() / generateOrganizationApiToken() in apps/web/src/lib/auth/kilo-token-signing.ts.
+ * generateApiToken() in apps/web/src/lib/auth/kilo-token-signing.ts.
  * All optional fields beyond version+kiloUserId default to undefined when absent.
  */
 export const kiloTokenPayload = z.object({
   // Core — always present
   version: z.literal(KILO_TOKEN_VERSION),
   kiloUserId: z.string().min(1),
-  // Present in generateApiToken / generateOrganizationApiToken, absent in generateInternalServiceToken
+  // Present in generateApiToken, absent in generateInternalServiceToken
   apiTokenPepper: z.string().nullable().optional(),
   env: z.string().optional(),
   // Optional extras from JWTTokenExtraPayload

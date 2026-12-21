@@ -1,4 +1,11 @@
 import { Buffer } from 'node:buffer';
+import {
+  GOOGLE_PLAY_INTEGRITY_SCOPE,
+  GOOGLE_PLAY_INTEGRITY_TOKEN_REFRESH_MARGIN_MS,
+  GOOGLE_PLAY_INTEGRITY_VERDICT_LABELS,
+  type PlayIntegrityEndpoints,
+  type ServiceAccountKey,
+} from '@kilocode/uts-contracts';
 import { fetchWithTimeout } from '@kilocode/worker-utils';
 import { SignJWT, importPKCS8 } from 'jose';
 import { z } from 'zod';
@@ -12,30 +19,6 @@ import { readBoundedText } from '../request-body';
  * refusal names the rule that failed, never a value from the verdict.
  */
 
-/** Where the decode and the service account's token exchange go. */
-export type PlayIntegrityEndpoints = { tokenUri: string; apiBase: string };
-
-/** Google's endpoints, the only ones a deployed environment uses. */
-export const GOOGLE_PLAY_INTEGRITY_ENDPOINTS: PlayIntegrityEndpoints = {
-  tokenUri: 'https://oauth2.googleapis.com/token',
-  apiBase: 'https://playintegrity.googleapis.com/v1',
-};
-
-/** The fields UTS uses of a Google service-account key file (JSON). */
-export const ServiceAccountKeySchema = z
-  .looseObject({
-    type: z.literal('service_account'),
-    client_email: z.email(),
-    private_key_id: z.string().regex(/^[0-9a-f]{40}$/),
-    private_key: z.string().startsWith('-----BEGIN PRIVATE KEY-----'),
-  })
-  .transform(key => ({
-    clientEmail: key.client_email,
-    privateKeyId: key.private_key_id,
-    privateKeyPem: key.private_key,
-  }));
-export type ServiceAccountKey = z.output<typeof ServiceAccountKeySchema>;
-
 /** Cloudflare Workers `federated_credentials` (`provider: "gcp"`) binding shape. */
 export type PlayIntegrityFederatedBinding = {
   fetch: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
@@ -45,14 +28,11 @@ export type PlayIntegrityAuth =
   | { kind: 'federated'; binding: PlayIntegrityFederatedBinding }
   | { kind: 'service_account_key'; key: ServiceAccountKey };
 
-const PLAY_INTEGRITY_SCOPE = 'https://www.googleapis.com/auth/playintegrity';
 /** Each Google call is given up after this long. */
 const GOOGLE_CALL_TIMEOUT_MS = 4_000;
 /** Google's answers are small documents; a larger body is never held whole in memory. */
 const GOOGLE_TOKEN_MAX_BYTES = 16 * 1024;
 const GOOGLE_DECODE_MAX_BYTES = 64 * 1024;
-/** A cached access token is replaced this long before it expires. */
-const TOKEN_REFRESH_MARGIN_MS = 5 * 60 * 1000;
 
 const AccessTokenResponseSchema = z.looseObject({
   access_token: z.string().min(1),
@@ -119,7 +99,7 @@ async function exchangeAccessToken(
   fetcher: typeof fetch,
   nowMs: number
 ): Promise<{ token: string; refreshAt: number }> {
-  const assertion = await new SignJWT({ scope: PLAY_INTEGRITY_SCOPE })
+  const assertion = await new SignJWT({ scope: GOOGLE_PLAY_INTEGRITY_SCOPE })
     .setProtectedHeader({ alg: 'RS256', typ: 'JWT', kid: key.privateKeyId })
     .setIssuer(key.clientEmail)
     .setAudience(endpoints.tokenUri)
@@ -156,7 +136,7 @@ async function exchangeAccessToken(
   const body = AccessTokenResponseSchema.parse(JSON.parse(text));
   return {
     token: body.access_token,
-    refreshAt: nowMs + body.expires_in * 1000 - TOKEN_REFRESH_MARGIN_MS,
+    refreshAt: nowMs + body.expires_in * 1000 - GOOGLE_PLAY_INTEGRITY_TOKEN_REFRESH_MARGIN_MS,
   };
 }
 
@@ -427,7 +407,10 @@ export function checkPlayVerdict(
   }
   const age = nowMs - verdict.requestDetails.timestampMillis;
   if (age > VERDICT_MAX_AGE_MS || age < -VERDICT_MAX_SKEW_MS) return refused('stale');
-  if (verdict.appIntegrity.appRecognitionVerdict !== 'PLAY_RECOGNIZED') {
+  if (
+    verdict.appIntegrity.appRecognitionVerdict !==
+    GOOGLE_PLAY_INTEGRITY_VERDICT_LABELS.playRecognized
+  ) {
     return refused('app_not_recognized');
   }
   const accepted = new Set(
@@ -438,7 +421,11 @@ export function checkPlayVerdict(
     return digest !== null && accepted.has(Buffer.from(digest).toString('hex'));
   });
   if (!signedWithAccepted) return refused('certificate_mismatch');
-  if (!verdict.deviceIntegrity.deviceRecognitionVerdict?.includes('MEETS_DEVICE_INTEGRITY')) {
+  if (
+    !verdict.deviceIntegrity.deviceRecognitionVerdict?.includes(
+      GOOGLE_PLAY_INTEGRITY_VERDICT_LABELS.meetsDeviceIntegrity
+    )
+  ) {
     return refused('device_integrity');
   }
   return { status: 'verified' };

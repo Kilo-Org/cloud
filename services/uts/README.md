@@ -1947,8 +1947,10 @@ through Web's own registrations, and Anaconda as `public_oidc_subject`: UTS has 
 client, and the issuer offers only public subjects (`subject_types_supported: ["public"]` in its
 discovery document), so a user has the same `sub` at both clients. The reviewed record is
 `import-continuity-evidence.json`; each version is the SHA-256 of `JSON.stringify` of that
-provider's entry, and `test/repo` checks that the deployed attestations match it. Changing an entry
-changes its version, so update both settings in the same change. Web's
+provider's entry, and `test/repo` checks that the deployed attestations match it. Both production
+settings accept the exact selector `bundled:production`, which derives each attestation and its
+version directly from that file at bundle time; inline JSON objects remain supported for rollback.
+Changing an entry therefore changes its derived version without a hand-copied map update. Web's
 `UTS_ACCOUNT_IMPORT_PROVIDERS` approval list stays a separate step.
 
 The registration is the proof. Web copies a method row of a provider whose pair is

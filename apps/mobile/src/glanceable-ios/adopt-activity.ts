@@ -1,5 +1,6 @@
 import * as SecureStore from '@/lib/auth/secure-store';
 import { hasStoredMobileGrant } from '@/lib/auth/uts-session';
+import { organizationIdFromStoredSelection } from '@/lib/organization-selection-value';
 import { ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
 import { isProtectedDataAvailable } from '@/lib/protected-data';
 
@@ -54,12 +55,13 @@ async function readStoredContext(): Promise<SessionRestoreScope> {
       ? { kind: 'signedOut' }
       : { kind: 'unreadable' };
   }
-  const organizationId = await readKey(ORGANIZATION_STORAGE_KEY);
-  if (organizationId === undefined) {
+  const storedOrganization = await readKey(ORGANIZATION_STORAGE_KEY);
+  if (storedOrganization === undefined) {
     // A read that failed proves nothing about the selection, so no card is out
     // of scope until the next read answers.
     return { kind: 'unreadable' };
   }
+  const organizationId = organizationIdFromStoredSelection(storedOrganization);
   // Only a live grant can name the signed-in account: a `revoking` or removed grant means the
   // card belongs to a session this device no longer holds, so it is never adopted.
   const grant = await hasStoredMobileGrant();

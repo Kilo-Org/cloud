@@ -696,7 +696,7 @@ describe('createUtsAuthGate', () => {
       `Bearer error="insufficient_scope", scope="${READ}"`
     );
     expect(result.response.headers.get('cache-control')).toBe('no-store');
-    expect(await result.response.json()).toEqual({ error: 'insufficient_scope' });
+    expect(await result.response.json()).toEqual({ error: 'insufficient_scope', scope: READ });
   });
 
   it('binds each concurrent PAT lookup to its own request env', async () => {

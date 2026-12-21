@@ -10,6 +10,8 @@ import worker, {
 } from './index';
 import { ANONYMOUS_DISTINCT_ID, createMcpAnalytics, type McpAnalytics } from './analytics';
 import { ORGANIZATION_ID_HEADER } from './auth';
+import type * as AuthHttpModule from './auth/http';
+import type * as RefreshReuseModule from './oauth/refresh-reuse';
 import { MAX_SEARCH_QUERY_LENGTH } from './search';
 import type {
   Catalog,
@@ -3733,4 +3735,40 @@ describe('MCP 2025-11-25 conformance, metadata, scope step-up, and trace propaga
     const [, init2] = fetchImpl.mock.calls[1] as unknown as [string, RequestInit];
     expect((init2.headers as Record<string, string>)['traceparent']).toBeUndefined();
   });
+});
+
+it('derives provider endpoints and resource metadata URLs from the shared path constants', async () => {
+  vi.resetModules();
+  vi.doMock('./auth/http', async importOriginal => {
+    const actual = await importOriginal<typeof AuthHttpModule>();
+    return {
+      ...actual,
+      AUTH_PATHS: {
+        ...actual.AUTH_PATHS,
+        authorize: '/drift-authorize',
+        register: '/drift-register',
+        protectedResource: '/drift-protected-resource',
+      },
+    };
+  });
+  vi.doMock('./oauth/refresh-reuse', async importOriginal => {
+    const actual = await importOriginal<typeof RefreshReuseModule>();
+    return { ...actual, TOKEN_ENDPOINT_PATH: '/drift-token' };
+  });
+  try {
+    const [{ providerOptions: drifted }, { resourceMetadataUrlOf }] = await Promise.all([
+      import('./index'),
+      import('./uts/reader'),
+    ]);
+    expect(drifted.authorizeEndpoint).toBe('/drift-authorize');
+    expect(drifted.tokenEndpoint).toBe('/drift-token');
+    expect(drifted.clientRegistrationEndpoint).toBe('/drift-register');
+    expect(resourceMetadataUrlOf('https://kilo-mcp.test/mcp')).toBe(
+      'https://kilo-mcp.test/drift-protected-resource/mcp'
+    );
+  } finally {
+    vi.doUnmock('./auth/http');
+    vi.doUnmock('./oauth/refresh-reuse');
+    vi.resetModules();
+  }
 });

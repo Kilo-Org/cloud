@@ -3,6 +3,7 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { UtsDb } from '../../src/db/client';
 import type * as GrantsEndModule from '../../src/grants/end';
+import { grantFeedCutoff, grantFeedExpiry } from '../../src/revocation/entries';
 import { syncMembershipRemoval } from '../../src/subjects/membership-removal';
 import type { MembershipRemovalInput } from '../../src/subjects/store';
 
@@ -669,5 +670,14 @@ describe('syncMembershipRemoval', () => {
     expect(workflowUpdate).toBeDefined();
     expect(workflowUpdate?.params).toContain('wf-0');
     expect(workflowUpdate?.params).not.toContain('wf-1');
+  });
+});
+
+describe('revocation feed grace', () => {
+  it('derives feed expiry and cutoff from one 20-minute grace', () => {
+    const expiry = dialect.sqlToQuery(grantFeedExpiry).sql;
+    const cutoff = dialect.sqlToQuery(grantFeedCutoff).sql;
+    expect(expiry).toBe("now() + interval '20 minutes'");
+    expect(cutoff).toBe("now() - interval '20 minutes'");
   });
 });

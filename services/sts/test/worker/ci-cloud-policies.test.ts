@@ -92,7 +92,7 @@ const EXPECTED: Expected[] = [
     environment: 'release',
     workflow: 'extension-store-release.yml',
     events: ['workflow_dispatch'],
-    secrets: [],
+    secrets: ['AXIOM_ANNOTATION_TOKEN'],
     dynamic: [
       {
         grant: 'github-app-token',
@@ -394,7 +394,7 @@ const EXPECTED: Expected[] = [
     environment: 'release',
     workflow: 'kilo-app-release.yml',
     events: ['schedule', 'workflow_dispatch'],
-    secrets: ['EXPO_TOKEN'],
+    secrets: ['EXPO_TOKEN', 'AXIOM_ANNOTATION_TOKEN'],
     dynamic: [
       {
         grant: 'github-app-token',

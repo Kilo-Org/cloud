@@ -168,7 +168,7 @@ import { handleRuntimeDelegation } from './exchange/delegation-route';
 import { botRuntimeDelegations, issueBotRuntime } from './exchange/bot-runtime';
 import { handleWorktreeRuntimeGrant } from './exchange/worktree-runtime';
 import { handleWorkspaceSidebarGrant } from './exchange/workspace-sidebar';
-import { temporarilyUnavailable } from './oauth/errors';
+import { RETRY_AFTER_SECONDS, temporarilyUnavailable } from './oauth/errors';
 import type { StsCallerVerifier } from './exchange/endpoint';
 import { newExchangeWindows } from './exchange/limits';
 import { MANAGER_JWKS_PATH } from './manager/config';
@@ -653,9 +653,6 @@ function accountDeps(
   };
 }
 
-/** Seconds a discovery reader waits before it asks again while the identity store is unbound. */
-const METADATA_UNPROVISIONED_RETRY_SECONDS = 2;
-
 /** RFC 9110 section 9.3.2: a `HEAD` answer is the `GET` answer's status and headers, no body. */
 function answerHead(request: Request, response: Response): Response {
   if (request.method !== 'HEAD') return response;
@@ -1082,7 +1079,7 @@ async function handleMintRequest(
     // Without the identity store no flow answers, and RFC 8414 section 3.2 forbids the empty
     // `response_types_supported` the document would otherwise carry.
     if (service.kind !== 'ready') {
-      return answerHead(request, temporarilyUnavailable(METADATA_UNPROVISIONED_RETRY_SECONDS));
+      return answerHead(request, temporarilyUnavailable(RETRY_AFTER_SECONDS));
     }
     const webClientReady = (await service.deps.web.keys()).status === 'ready';
     const secret = await service.deps.secretDeps();

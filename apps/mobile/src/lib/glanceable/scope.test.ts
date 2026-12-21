@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { WIDGET_STORE_CLASS_MARKER } from '@/lib/auth/secure-store-gated';
+import { PERSONAL_ORGANIZATION_SELECTION_MARKER } from '@/lib/organization-selection-value';
 import { setProtectedDataAvailable } from '@/lib/protected-data';
 import { ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
 
@@ -60,6 +61,12 @@ describe('glanceable scope reads', () => {
     expect(mocks.getItemAsync).toHaveBeenCalledWith(ACTIVE_USER_ID_KEY);
   });
 
+  it('decodes the Personal sentinel as no organization scope', async () => {
+    answers({ [ORGANIZATION_STORAGE_KEY]: PERSONAL_ORGANIZATION_SELECTION_MARKER });
+
+    await expect(getSelectedOrganizationId()).resolves.toBeNull();
+  });
+
   it.each([
     ['organization', getSelectedOrganizationId, ORGANIZATION_STORAGE_KEY],
     ['user', getActiveUserId, ACTIVE_USER_ID_KEY],
@@ -95,6 +102,20 @@ describe('readSignedInScope', () => {
   it('keeps a personal scope once the class upgrade has run', async () => {
     setProtectedDataAvailable(false);
     answers({ [ACTIVE_USER_ID_KEY]: 'u1' });
+
+    await expect(readSignedInScope(keychain)).resolves.toEqual({
+      status: 'known',
+      userId: 'u1',
+      organizationId: null,
+    });
+  });
+
+  it('reads the Personal sentinel as a personal scope, not an organization id', async () => {
+    setProtectedDataAvailable(false);
+    answers({
+      [ACTIVE_USER_ID_KEY]: 'u1',
+      [ORGANIZATION_STORAGE_KEY]: PERSONAL_ORGANIZATION_SELECTION_MARKER,
+    });
 
     await expect(readSignedInScope(keychain)).resolves.toEqual({
       status: 'known',

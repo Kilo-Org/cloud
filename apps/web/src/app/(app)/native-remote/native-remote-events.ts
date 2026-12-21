@@ -1,15 +1,14 @@
 import { z } from 'zod';
 import type { NativeSessionConnection } from '@kilocode/cloud-agent-sdk';
+import {
+  isNativeCommand,
+  nativeCommandOutcomeSchema,
+} from '@kilocode/cloud-agent-sdk/native-command';
 
 const record = z.record(z.string(), z.unknown());
 
-export const outcomeSchema = z.object({
-  status: z.enum(['succeeded', 'failed', 'unknown']),
-  result: z.unknown().optional(),
-  error: z.object({ message: z.string() }).optional(),
-});
 export function commandResult(body: unknown): unknown {
-  const outcome = outcomeSchema.parse(body);
+  const outcome = nativeCommandOutcomeSchema.parse(body);
   if (outcome.status === 'failed')
     throw new Error(outcome.error?.message ?? 'Runner command failed');
   if (outcome.status === 'unknown')
@@ -62,7 +61,7 @@ export async function sendNativePrompt(
   }
   if (!prompt.startsWith('/')) return connection.sendMessage(prompt, { queueIfOffline });
   const [command, ...args] = prompt.slice(1).split(/\s+/);
-  if (!['compact', 'new', 'skill', 'models', 'agents'].includes(command)) {
+  if (!isNativeCommand(command)) {
     throw new Error('Use /compact, /new, /skill, /models, /agents or /clear (local only).');
   }
   return connection.sendCommand(command, args.join(' '));

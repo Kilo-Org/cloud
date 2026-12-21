@@ -23,6 +23,9 @@ import {
   resetAdmissionCountersForTests,
 } from './native-admission-counters';
 
+const GCP_ACCOUNT_TYPE = 'service_account';
+const testHexId = (byte: number) => Buffer.alloc(20, byte).toString('hex');
+
 // Values are read lazily (via getters) so tests can vary the configuration.
 const mockConfig = {
   GOOGLE_PLAY_INTEGRITY_PACKAGE_NAME: 'com.kilocode.kiloapp',
@@ -289,7 +292,9 @@ describe('verifyPlayIntegrity decode endpoint', () => {
     // valid RSA private key.
     const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
     mockConfig.GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY = JSON.stringify({
+      type: GCP_ACCOUNT_TYPE,
       client_email: 'play-integrity@example.iam.gserviceaccount.com',
+      private_key_id: testHexId(0xaa),
       private_key: privateKey.export({ type: 'pkcs8', format: 'pem' }),
       token_uri: 'https://oauth2.googleapis.com/token',
     });
@@ -757,7 +762,9 @@ describe('verifyPlayIntegrity access token cache', () => {
   beforeAll(() => {
     const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
     mockConfig.GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY = JSON.stringify({
+      type: GCP_ACCOUNT_TYPE,
       client_email: 'cache-test@example.iam.gserviceaccount.com',
+      private_key_id: testHexId(0xbb),
       private_key: privateKey.export({ type: 'pkcs8', format: 'pem' }),
       token_uri: 'https://oauth2.googleapis.com/token',
     });
@@ -1093,7 +1100,9 @@ describe('verifyPlayIntegrity access token cache', () => {
 
       const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
       mockConfig.GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY = JSON.stringify({
+        type: GCP_ACCOUNT_TYPE,
         client_email: rotatedEmail,
+        private_key_id: testHexId(0xcc),
         private_key: privateKey.export({ type: 'pkcs8', format: 'pem' }),
         token_uri: 'https://oauth2.googleapis.com/token',
       });
@@ -1150,6 +1159,36 @@ describe('verifyPlayIntegrity access token cache', () => {
 
       const result = await verifyPlayIntegrity('integrity-1', 'challenge-1');
       expect(result).toEqual({ ok: true, packageName: 'com.kilocode.kiloapp' });
+    } finally {
+      mockConfig.GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY = originalKey;
+    }
+  });
+
+  test('falls back to the canonical token endpoint when token_uri is omitted', async () => {
+    const originalKey = mockConfig.GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY;
+    try {
+      const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+      const minted = 'fallback-value';
+      mockConfig.GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY = JSON.stringify({
+        type: GCP_ACCOUNT_TYPE,
+        client_email: 'fallback@example.iam.gserviceaccount.com',
+        private_key_id: testHexId(0xdd),
+        private_key: privateKey.export({ type: 'pkcs8', format: 'pem' }),
+      });
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ access_token: minted, expires_in: 3600 }),
+      });
+      const hash = createHash('sha256').update('challenge-fallback', 'utf8').digest('base64');
+      mockFetch.mockResolvedValueOnce(validVerdict(hash));
+
+      const result = await verifyPlayIntegrity('integrity-fallback', 'challenge-fallback');
+      expect(result).toEqual({ ok: true, packageName: 'com.kilocode.kiloapp' });
+      expect(mockFetch).toHaveBeenNthCalledWith(
+        1,
+        new URL('/token', 'https://oauth2.googleapis.com').href,
+        expect.objectContaining({ method: 'POST' })
+      );
     } finally {
       mockConfig.GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY = originalKey;
     }

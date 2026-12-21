@@ -160,15 +160,30 @@ describe('admin organization settings writers', () => {
         monthlyTopUpDollars: 10,
         addInitialGrant: true,
       });
-    await queueOrganizationWrites(organizationId, [
-      denySync,
-      enroll,
-      () =>
-        expect(enroll()).rejects.toMatchObject({
-          code: 'BAD_REQUEST',
-          message: 'Organization is already in the OSS program',
-        }),
-    ]);
+    // Both concurrent enroll() writers wake together after denySync updates the MVCC tuple,
+    // so Postgres may grant the row lock to either waiter first; verify exactly one succeeds
+    // and the other rejects with BAD_REQUEST.
+    const enrollOutcomes: Array<{ ok: true } | { ok: false; error: unknown }> = [];
+    const attemptEnroll = () =>
+      enroll().then(
+        () => {
+          enrollOutcomes.push({ ok: true });
+        },
+        error => {
+          enrollOutcomes.push({ ok: false, error });
+        }
+      );
+    await queueOrganizationWrites(organizationId, [denySync, attemptEnroll, attemptEnroll]);
+
+    expect(enrollOutcomes.filter(outcome => outcome.ok)).toHaveLength(1);
+    const rejected = enrollOutcomes.filter(
+      (outcome): outcome is { ok: false; error: unknown } => !outcome.ok
+    );
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0]?.error).toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'Organization is already in the OSS program',
+    });
 
     const saved = await db.query.organizations.findFirst({
       where: eq(organizations.id, organizationId),

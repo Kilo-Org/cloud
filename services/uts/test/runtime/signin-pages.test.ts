@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { type SignInMethods, lazyImportRefusal, signInChoices } from '../../src/signin/flows';
 import { LAST_METHOD_COOKIE, lastMethodCookie, lastMethodOf } from '../../src/signin/last-method';
+import { EMAIL_CODE_DIGITS, newCode } from '../../src/signin/email/codes';
 import { codeEntryPage } from '../../src/signin/email/routes';
 import {
   cliOrgSsoPage,
@@ -72,6 +73,17 @@ function choices(
 function signInPolicy(formAction: string): string {
   return `default-src 'none'; script-src 'self'; ${PASSKEY_CONNECT} img-src 'self'; style-src 'self'; form-action ${formAction}; base-uri 'none'; frame-ancestors 'none'`;
 }
+
+describe('email code format', () => {
+  it('derives code generation and the entry form from one digit length', async () => {
+    const digits = EMAIL_CODE_DIGITS;
+    expect(digits).toBe(6);
+    expect(newCode()).toMatch(new RegExp(`^\\d{${digits}}$`));
+    const html = await codeEntryPage('user@example.test', true, null, null).text();
+    expect(html).toContain(`pattern="[\\s\\-]*(?:[0-9][\\s\\-]*){${digits}}"`);
+    expect(html).toContain(`maxlength="${digits * 2}"`);
+  });
+});
 
 describe('sign-in page policy', () => {
   it('lets the passkey pages reach the relying party well-known URL, and nothing else on its host', () => {

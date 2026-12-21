@@ -37,7 +37,7 @@ import {
   ORGANIZATION_ID_HEADER,
   verifyKiloSessionToken,
 } from './auth';
-import { MCP_SCOPE } from './auth/http';
+import { AUTH_PATHS, MCP_SCOPE } from './auth/http';
 import {
   callCatalogEndpoint,
   decodeStringifiedInput,
@@ -134,6 +134,7 @@ import {
   forwardable,
   isTokenRequest,
   readTokenBody,
+  TOKEN_ENDPOINT_PATH,
   type TokenRequestContext,
 } from './oauth/refresh-reuse';
 import {
@@ -2399,8 +2400,7 @@ export function createMcpHandler(deps: McpHandlerDeps) {
  * authorization server.
  */
 function unauthorizedResponse(request: Request): Response {
-  const url = new URL(request.url);
-  const resourceMetadata = `${url.origin}/.well-known/oauth-protected-resource${url.pathname}`;
+  const resourceMetadata = resourceMetadataUrlOf(request.url);
   return withCorsHeaders(
     new Response(
       JSON.stringify({
@@ -2558,9 +2558,9 @@ function providerOptionsFor(resource: string): OAuthProviderOptions<Env> {
     apiRoute: '/mcp',
     apiHandler,
     defaultHandler,
-    authorizeEndpoint: '/authorize',
-    tokenEndpoint: '/token',
-    clientRegistrationEndpoint: '/register',
+    authorizeEndpoint: AUTH_PATHS.authorize,
+    tokenEndpoint: TOKEN_ENDPOINT_PATH,
+    clientRegistrationEndpoint: AUTH_PATHS.register,
     scopesSupported: [MCP_SCOPE],
     accessTokenTTL: 3600,
     // Session lifetime policy lives in ./oauth/session-lifetime: one month, with

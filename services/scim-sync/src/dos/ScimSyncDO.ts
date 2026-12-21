@@ -14,6 +14,7 @@ import migrations from '../../drizzle/migrations';
 import * as state from '../db/state';
 import { applyEvent, directoryIdOf } from '../dispatch/apply-event';
 import type { AppCallContext, AttemptClass, AttemptOutcome } from '../dispatch/app-client';
+import { isDsyncActivation } from '../dsync-events';
 import type { EventFailureState, PollResult, ScimSyncDOStatus } from '../types';
 import {
   CATCH_UP_DELAY_SECONDS,
@@ -232,7 +233,7 @@ export class ScimSyncDO extends DurableObject<Env> {
               // applying leaves it open, because the window records stream time
               // the directory has already spent.
               state.closeConflictWindow(this.db, directoryId, event.id);
-              if (event.event === 'dsync.activated') {
+              if (isDsyncActivation(event.event)) {
                 // The binding makes the parked-activation marker stale, so it
                 // goes. The conflict window is unrelated to the binding.
                 state.clearParkedActivation(this.db, directoryId);
@@ -252,7 +253,7 @@ export class ScimSyncDO extends DurableObject<Env> {
             // point: the stream continues, and the event stays recoverable in
             // `parked_events` rather than being silently lost.
             state.parkEvent(this.db, event, outcome, decision, failure.attempts, now);
-            if (event.event === 'dsync.activated' && directoryId !== null) {
+            if (isDsyncActivation(event.event) && directoryId !== null) {
               // A parked activation leaves the directory without a bound
               // organization, so its missing-organization conflicts park at
               // once from here on.

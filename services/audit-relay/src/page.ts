@@ -1,4 +1,5 @@
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import { resolveAuditEnvironment } from './env';
 import { errorName } from './relay/error-name';
 import type { SequenceHole } from './relay/holes';
 import { pageSlack } from './relay/slack';
@@ -30,7 +31,7 @@ export async function pageArchiveHole(
   const send = async () => {
     try {
       const secret =
-        env.AUDIT_ENVIRONMENT === 'production'
+        resolveAuditEnvironment(env.AUDIT_ENVIRONMENT) === 'production'
           ? 'O11Y_SLACK_WEBHOOK_PAGE'
           : 'AUDIT_RELAY_SLACK_WEBHOOK_PAGE';
       const webhook = await secretsFor(env).get(secret, ctx);

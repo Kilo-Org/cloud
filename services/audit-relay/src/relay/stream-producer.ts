@@ -12,7 +12,7 @@ import {
   stripAuditDeadLetterSuffix,
   type AuditBatch,
 } from '@kilocode/sts-contracts';
-import type { AuditEnvironment } from '../env';
+import { AUDIT_ENVIRONMENTS, type AuditEnvironment } from '../env';
 import {
   CREDENTIAL_ISSUANCE_SOURCE,
   CREDENTIAL_ISSUANCE_STREAM,
@@ -40,13 +40,13 @@ export { CREDENTIAL_ISSUANCE_QUEUES };
 
 type Producer = {
   kind: 'uts' | 'sts' | 'internal-read-proxy';
-  environment: 'production' | 'development';
+  environment: AuditEnvironment;
   deployment: AuditEnvironment;
 };
 
 type ReceiptQueue = { producer: 'web' | 'uts'; deployment: AuditEnvironment };
 const RECEIPT_QUEUES = new Map<string, ReceiptQueue>();
-for (const deployment of ['production', 'development'] as const) {
+for (const deployment of AUDIT_ENVIRONMENTS) {
   for (const producer of ['web', 'uts'] as const) {
     const queue = CREDENTIAL_ISSUANCE_QUEUES[deployment][producer];
     const identity = { producer, deployment };

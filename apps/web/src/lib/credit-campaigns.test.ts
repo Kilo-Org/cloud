@@ -13,6 +13,11 @@ import {
   isCampaignEligible,
   isCreditCampaignCallback,
 } from './credit-campaigns';
+import {
+  createCampaignInputSchema,
+  updateCampaignFormSchema,
+  updateCampaignInputSchema,
+} from './credit-campaigns-shared';
 
 describe('CREDIT_CAMPAIGN_SLUG_FORMAT', () => {
   it('accepts 5-40 chars of lowercase alphanumerics and hyphens', () => {
@@ -228,5 +233,83 @@ describe('isCampaignEligible', () => {
         )
       ).toEqual({ ok: false, reason: 'inactive' });
     });
+  });
+});
+
+describe('shared campaign input schemas', () => {
+  const validCreate = {
+    slug: 'summit',
+    amount_usd: 5,
+    credit_expiry_hours: 48,
+    campaign_ends_at: null,
+    total_redemptions_allowed: 100,
+    active: true,
+    description: 'Summit test campaign',
+  };
+
+  it('create defaults active to true and normalizes omitted optional fields to null', () => {
+    const {
+      credit_expiry_hours: _expiry,
+      campaign_ends_at: _ends,
+      active: _active,
+      ...rest
+    } = validCreate;
+    void _expiry;
+    void _ends;
+    void _active;
+    const parsed = createCampaignInputSchema.parse(rest);
+    expect(parsed.credit_expiry_hours).toBeNull();
+    expect(parsed.campaign_ends_at).toBeNull();
+    expect(parsed.active).toBe(true);
+  });
+
+  it('create rejects a campaign_ends_at in the past but accepts a future one', () => {
+    const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+    const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+    expect(
+      createCampaignInputSchema.safeParse({ ...validCreate, campaign_ends_at: yesterday }).success
+    ).toBe(false);
+    expect(
+      createCampaignInputSchema.safeParse({ ...validCreate, campaign_ends_at: tomorrow }).success
+    ).toBe(true);
+  });
+
+  it('update keeps past campaign end dates valid and keeps slug immutable', () => {
+    const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+    const { slug: _slug, ...mutable } = validCreate;
+    void _slug;
+    expect(
+      updateCampaignInputSchema.safeParse({ ...mutable, id: 1, campaign_ends_at: yesterday })
+        .success
+    ).toBe(true);
+    const parsed = updateCampaignInputSchema.parse({
+      ...mutable,
+      id: 1,
+      slug: 'renamed',
+    });
+    expect('slug' in parsed).toBe(false);
+    expect(updateCampaignInputSchema.safeParse({ ...mutable }).success).toBe(false);
+  });
+
+  it('form update schema validates the same bounds and accepts an existing past end date', () => {
+    const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+    expect(
+      updateCampaignFormSchema.safeParse({ ...validCreate, campaign_ends_at: yesterday }).success
+    ).toBe(true);
+    expect(
+      updateCampaignFormSchema.safeParse({ ...validCreate, amount_usd: 1000.01 }).success
+    ).toBe(false);
+    expect(updateCampaignFormSchema.safeParse({ ...validCreate, slug: 'BAD_SLUG' }).success).toBe(
+      false
+    );
+    expect(updateCampaignFormSchema.safeParse({ ...validCreate, description: '   ' }).success).toBe(
+      false
+    );
+    expect(
+      createCampaignInputSchema.safeParse({ ...validCreate, total_redemptions_allowed: 0 }).success
+    ).toBe(false);
+    expect(
+      createCampaignInputSchema.safeParse({ ...validCreate, credit_expiry_hours: 87_601 }).success
+    ).toBe(false);
   });
 });

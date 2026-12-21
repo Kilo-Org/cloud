@@ -36,7 +36,12 @@ export {
   credit_categoryForSlug,
   isCreditCampaignCallback,
   isCampaignEligible,
+  createCampaignInputSchema,
+  updateCampaignInputSchema,
+  updateCampaignFormSchema,
   type CampaignEligibility,
+  type CreateCampaignInput,
+  type UpdateCampaignInput,
 } from '@/lib/credit-campaigns-shared';
 
 export async function lookupCampaignBySlug(slug: string): Promise<CreditCampaign | null> {

@@ -2667,14 +2667,13 @@ describe('the shipped KWF security workload policies', () => {
   };
   const fixerGrants = kwfReadonlyGrants(fixerPermissions, 240);
   const launcherGrants = kwfReadonlyGrants(fixerPermissions, 120);
-  const contentsReadGrants = (maxPerHour: number) =>
-    ['Kilo-Org/cloud', 'Kilo-Org/bouncer'].map(repository => ({
-      grant: 'github-app-token',
-      installation: 'kwf-readonly',
-      repositories: [repository],
-      permissions: { contents: 'read' },
-      maxPerHour,
-    }));
+  const contentsReadGrants = ['Kilo-Org/cloud', 'Kilo-Org/bouncer'].map(repository => ({
+    grant: 'github-app-token',
+    installation: 'kwf-readonly',
+    repositories: [repository],
+    permissions: { contents: 'read' },
+    maxPerHour: 60,
+  }));
   const publisherGrants = ['Kilo-Org/cloud', 'Kilo-Org/bouncer', 'Kilo-Org/kilocode'].map(
     repository => ({
       grant: 'github-app-token',
@@ -2780,7 +2779,7 @@ describe('the shipped KWF security workload policies', () => {
       ],
       audiences: [],
       scopes: [],
-      dynamic: contentsReadGrants(60),
+      dynamic: contentsReadGrants,
       environmentGrants: {},
     });
     expect(policyIndex.get('development', 'kwf-webhook')).toBeNull();
@@ -2799,7 +2798,7 @@ describe('the shipped KWF security workload policies', () => {
       secrets: ['KWF_SLACK_ALERT_WEBHOOK_URL'],
       audiences: [],
       scopes: [],
-      dynamic: contentsReadGrants(120),
+      dynamic: contentsReadGrants,
       environmentGrants: {},
     });
     expect(policyIndex.get('development', 'kwf-incident-tick')).toBeNull();

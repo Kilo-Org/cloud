@@ -17,11 +17,11 @@ dynamic:
       - Kilo-Org/cloud
     permissions:
       contents: read
-    maxPerHour: 120
+    maxPerHour: 60
   - grant: github-app-token
     installation: kwf-readonly
     repositories:
       - Kilo-Org/bouncer
     permissions:
       contents: read
-    maxPerHour: 120
+    maxPerHour: 60

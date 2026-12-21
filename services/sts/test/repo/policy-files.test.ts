@@ -370,10 +370,7 @@ describe('policy files', () => {
 
   it('grants kwf-webhook and kwf-incident-tick contents-only read tokens on cloud and bouncer', () => {
     const policies = loadPolicies(shippedPolicySources());
-    for (const [workload, maxPerHour] of [
-      ['kwf-webhook', 60],
-      ['kwf-incident-tick', 120],
-    ] as const) {
+    for (const workload of ['kwf-webhook', 'kwf-incident-tick']) {
       const policy = policies.get('production', workload);
       if (policy === null) throw new Error(`${workload}: missing production policy`);
       expect(githubAppTokenGrants(policy), workload).toEqual(
@@ -382,7 +379,7 @@ describe('policy files', () => {
           installation: 'kwf-readonly',
           repositories: [repository],
           permissions: { contents: 'read' },
-          maxPerHour,
+          maxPerHour: 60,
         }))
       );
     }

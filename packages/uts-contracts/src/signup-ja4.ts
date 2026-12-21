@@ -1,5 +1,8 @@
 import { STS_UTS_SIGNUP_JA4_WRITE } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
+import { KILO_WEB_CLIENT_ID } from './client-ids';
+import { firstPartyClient } from './clients';
+import type { UtsEnvironment } from './environment';
 
 /**
  * Web's server-to-server registration of the browser's Vercel JA4 TLS fingerprint for one
@@ -29,3 +32,46 @@ export const UtsSignupJa4RequestSchema = z.strictObject({
   ja4: z.string().regex(UTS_SIGNUP_JA4_DIGEST_RE),
 });
 export type UtsSignupJa4Request = z.infer<typeof UtsSignupJa4RequestSchema>;
+
+/** The single `kilo-web` callback UTS registers for `environment`, or undefined. */
+export function kiloWebSignupJa4Callback(environment: UtsEnvironment): string | undefined {
+  const client = firstPartyClient(KILO_WEB_CLIENT_ID);
+  if (client?.kind !== 'confidential_web') return undefined;
+  const callbacks = client.redirectUris[environment];
+  return callbacks.length === 1 ? callbacks[0] : undefined;
+}
+
+export type UtsSignupJa4Transaction = {
+  state: string;
+  codeChallenge: string;
+};
+
+function singleParam(params: URLSearchParams, name: string): string | null {
+  const values = params.getAll(name);
+  return values.length === 1 ? (values[0] ?? null) : null;
+}
+
+/**
+ * The one accepted `kilo-web` authorize transaction tuple: exactly one `client_id=kilo-web`,
+ * `redirect_uri=callback`, `code_challenge_method=S256`, and well-formed single `state` and
+ * `code_challenge` values. Absent, repeated, empty and malformed values all answer null.
+ */
+export function signupJa4TransactionOf(
+  params: URLSearchParams,
+  callback: string
+): UtsSignupJa4Transaction | null {
+  if (singleParam(params, 'client_id') !== KILO_WEB_CLIENT_ID) return null;
+  if (singleParam(params, 'redirect_uri') !== callback) return null;
+  if (singleParam(params, 'code_challenge_method') !== 'S256') return null;
+  const state = singleParam(params, 'state');
+  const codeChallenge = singleParam(params, 'code_challenge');
+  if (
+    state === null ||
+    codeChallenge === null ||
+    !UTS_SIGNUP_JA4_TRANSACTION_VALUE_RE.test(state) ||
+    !UTS_SIGNUP_JA4_TRANSACTION_VALUE_RE.test(codeChallenge)
+  ) {
+    return null;
+  }
+  return { state, codeChallenge };
+}

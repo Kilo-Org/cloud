@@ -313,6 +313,20 @@ describe('AI Gateway OpenAPI specification routes', () => {
     const systemOneError = schemas().SystemOneError;
     expect(systemOneError.required).toEqual(['message', 'error_type']);
 
+    const modelValidationRequest = schemas().ModelValidationRequest;
+    const modelValidationRequestProperties = modelValidationRequest.properties as JsonObject;
+    const modelIdSchema = modelValidationRequestProperties.modelId as JsonObject;
+    expect(modelValidationRequest.required).toEqual(['modelId']);
+    expect(typeof modelIdSchema.pattern).toBe('string');
+    const modelIdPattern = new RegExp(modelIdSchema.pattern as string);
+    expect(modelIdPattern.test('   ')).toBe(false);
+    expect(modelIdPattern.test('')).toBe(false);
+    expect(modelIdPattern.test('vendor/model')).toBe(true);
+    expect(modelValidationRequest.additionalProperties).not.toBe(false);
+    const modelValidationResponse = JSON.stringify(schemas().ModelValidationResponse);
+    expect(modelValidationResponse).toContain('"const":true');
+    expect(modelValidationResponse).toContain('"const":"unavailable"');
+
     const autoRoutingRequest = schemas().AutoRoutingPreviewRequest.properties as JsonObject;
     expect((autoRoutingRequest.profile as JsonObject).enum).toEqual(['efficient', 'frontier']);
     expect((autoRoutingRequest.currentModel as JsonObject).required).toEqual(

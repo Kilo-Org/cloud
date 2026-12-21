@@ -65,6 +65,8 @@ export {
   type TransitionSecurityAgentCommandInput,
 } from './security-agent-command-repository';
 export {
+  activeCanonicalGitHubInstallation,
+  organizationWorkflowGitHubConnectionEligibility,
   organizationWorkflowGitHubConnectionSql,
   organizationWorkflowGitHubPreferenceSql,
 } from './organization-github-connection';

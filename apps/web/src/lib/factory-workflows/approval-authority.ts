@@ -2,7 +2,7 @@ import 'server-only';
 
 import { createHmac } from 'node:crypto';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
-import { organizationWorkflowGitHubConnectionSql } from '@kilocode/db';
+import { organizationWorkflowGitHubConnectionEligibility } from '@kilocode/db';
 import {
   github_app_installations,
   kilocode_users,
@@ -39,7 +39,6 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import { activeCanonicalGitHubInstallation } from '@/lib/integrations/db/predicates';
 import { liveFactoryRepositories } from '@kilocode/worker-utils/factory-dev-inventory';
 import {
   type Approval,
@@ -159,13 +158,7 @@ export async function currentRepository(
     .where(
       and(
         eq(platform_integrations.owned_by_organization_id, binding.organizationId),
-        eq(platform_integrations.integration_status, 'active'),
-        isNull(platform_integrations.auth_invalid_at),
-        isNull(platform_integrations.owned_by_user_id),
-        eq(github_app_installations.account_type, 'Organization'),
-        organizationWorkflowGitHubConnectionSql(),
-        activeCanonicalGitHubInstallation(),
-        inArray(github_app_installations.repository_access, ['all', 'selected'])
+        organizationWorkflowGitHubConnectionEligibility()
       )
     );
 

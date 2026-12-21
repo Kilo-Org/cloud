@@ -10,6 +10,13 @@ import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
+import {
+  factoryAccessRequest,
+  factoryAccessResponse,
+  factoryCloudPort,
+  factoryDevCallbackUri,
+  factoryIdentitySecret,
+} from '@kilocode/worker-utils/factory-dev-inventory';
 import { GET as authorize } from '@/app/factory-auth/route';
 import { GET as ready } from '@/app/api/factory-auth/ready/route';
 import { POST as exchange } from '@/app/api/factory-auth/exchange/route';
@@ -313,4 +320,31 @@ it('isolates organizations and rechecks SSO, suspended apps and removed membersh
     .delete(organization_memberships)
     .where(eq(organization_memberships.organization_id, alpha));
   expect((await inventory()).organizations).toEqual([denied]);
+});
+
+it('shares one Factory identity contract between Web and the token service', () => {
+  expect(factoryCloudPort.parse(undefined)).toBe('8788');
+  expect(factoryDevCallbackUri('8788')).toBe(redirectUri);
+  expect(factoryCloudPort.safeParse('8787').success).toBe(false);
+  expect(factoryIdentitySecret.safeParse(secret).success).toBe(true);
+  expect(factoryIdentitySecret.safeParse('a'.repeat(43)).success).toBe(false);
+  expect(
+    factoryAccessRequest.safeParse({
+      kiloUserId,
+      loginId: 'b'.repeat(43),
+      redirectUri,
+      environment,
+    }).success
+  ).toBe(true);
+  expect(
+    factoryAccessRequest.safeParse({
+      kiloUserId,
+      loginId: 'b'.repeat(43),
+      redirectUri,
+      environment,
+      extra: true,
+    }).success
+  ).toBe(false);
+  expect(factoryAccessResponse.safeParse({ status: 'revoked' }).success).toBe(true);
+  expect(factoryAccessResponse.safeParse({ status: 'active', kiloUserId }).success).toBe(false);
 });

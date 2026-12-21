@@ -1051,6 +1051,20 @@
       "when": 1797635600000,
       "tag": "0149_third_party_client_cache_seconds",
       "breakpoints": true
+    },
+    {
+      "idx": 150,
+      "version": "7",
+      "when": 1797636000000,
+      "tag": "0150_third_party_family_issuer_session",
+      "breakpoints": true
+    },
+    {
+      "idx": 151,
+      "version": "7",
+      "when": 1797636400000,
+      "tag": "0151_third_party_family_issuer_session_access",
+      "breakpoints": true
     }
   ]
 }

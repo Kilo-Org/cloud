@@ -2982,7 +2982,7 @@ describe('dynamic client registration storage and 24h unconsented cleanup', () =
     expect(remaining.rows.map(r => r.client_id)).toEqual([consentedId]);
   });
 
-  it('endSessionWithBackchannelLogouts scopes to the ended browser session, revokes OIDC families atomically, and skips non-OIDC/other-session families', async () => {
+  it('endSessionWithBackchannelLogouts scopes by issuer_browser_session_id even under remembered-consent reuse, revokes OIDC families atomically, and preserves feed entries on retry', async () => {
     const accountId = await insertAccount(owner);
     const sessionATokenHash = await browserSession(accountId);
     const sessionBTokenHash = await browserSession(accountId);
@@ -2995,7 +2995,7 @@ describe('dynamic client registration storage and 24h unconsented cleanup', () =
     const sessionBId = sessionRows.find(r => r.token_hash.equals(sessionBTokenHash))!.id;
 
     const logoutUri = 'https://rp.example.com/oidc/backchannel-logout';
-    const seedFamily = async (browserSessionId: string, scopes: string[]) => {
+    const seedClient = async () => {
       const clientId = `https://rp-${randomUUID().slice(0, 8)}.example.com/client.json`;
       await owner.query(
         `INSERT INTO uts.third_party_clients
@@ -3012,15 +3012,10 @@ describe('dynamic client registration storage and 24h unconsented cleanup', () =
           }),
         ]
       );
-      const {
-        rows: [{ id: gatePassId }],
-      } = await owner.query<{ id: string }>(
-        `INSERT INTO uts.gate_passes
-           (account_id, browser_session_id, tier, action, required_by, satisfied_by, status, expires_at, consumed_at)
-         VALUES ($1, $2, 'b', 'third_party_approve', 'policy', 'recent_sign_in', 'consumed', now() + interval '5 minutes', now())
-         RETURNING id`,
-        [accountId, browserSessionId]
-      );
+      return clientId;
+    };
+    const seedConsent = async (clientId: string, scopes: string[]) => {
+      const gatePassId = await insertGatePass(owner, accountId, 'third_party_approve');
       const {
         rows: [{ id: consentId }],
       } = await owner.query<{ id: string }>(
@@ -3030,27 +3025,51 @@ describe('dynamic client registration storage and 24h unconsented cleanup', () =
          RETURNING id`,
         [accountId, clientId, scopes, gatePassId]
       );
+      return consentId;
+    };
+    const seedFamily = async (
+      clientId: string,
+      consentId: string,
+      scopes: string[],
+      issuerBrowserSessionId: string
+    ) => {
       const {
         rows: [{ id: familyId }],
       } = await owner.query<{ id: string }>(
         `INSERT INTO uts.third_party_grant_families
-           (account_id, client_id, consent_id, scopes, auth_time, amr, expires_at)
-         VALUES ($1, $2, $3, $4::text[], now(), ARRAY['passkey']::uts.auth_method[], now() + interval '30 days')
+           (account_id, client_id, consent_id, scopes, auth_time, amr, expires_at, issuer_browser_session_id)
+         VALUES ($1, $2, $3, $4::text[], now(), ARRAY['passkey']::uts.auth_method[], now() + interval '30 days', $5)
          RETURNING id`,
-        [accountId, clientId, consentId, scopes]
+        [accountId, clientId, consentId, scopes, issuerBrowserSessionId]
       );
-      return { clientId, familyId };
+      return familyId;
     };
 
-    // Session A has one OIDC family and one non-OIDC family; Session B has another OIDC family.
-    const { clientId: rpClientA, familyId: oidcFamilyA } = await seedFamily(sessionAId, [
-      'uts:openid',
-      'uts:openid.email',
-    ]);
-    const { familyId: nonOidcFamilyA } = await seedFamily(sessionAId, [
-      KILO_GATEWAY_INFERENCE_SCOPE,
-    ]);
-    const { familyId: oidcFamilyB } = await seedFamily(sessionBId, ['uts:openid']);
+    // Reuse the SAME consent across Browser Session A and Browser Session B to verify strict
+    // issuer_browser_session_id isolation even under remembered-consent re-authorization.
+    const rpClientA = await seedClient();
+    const sharedOidcConsent = await seedConsent(rpClientA, ['uts:openid', 'uts:openid.email']);
+    const oidcFamilyA = await seedFamily(
+      rpClientA,
+      sharedOidcConsent,
+      ['uts:openid', 'uts:openid.email'],
+      sessionAId
+    );
+    const oidcFamilyB = await seedFamily(
+      rpClientA,
+      sharedOidcConsent,
+      ['uts:openid', 'uts:openid.email'],
+      sessionBId
+    );
+    // Also seed a non-OIDC family on Session A to confirm non-OIDC families are untouched.
+    const nonOidcClient = await seedClient();
+    const nonOidcConsent = await seedConsent(nonOidcClient, [KILO_GATEWAY_INFERENCE_SCOPE]);
+    const nonOidcFamilyA = await seedFamily(
+      nonOidcClient,
+      nonOidcConsent,
+      [KILO_GATEWAY_INFERENCE_SCOPE],
+      sessionAId
+    );
 
     const ended = await signIn.endSessionWithBackchannelLogouts!(environment, sessionATokenHash);
     expect(ended.targets).toEqual([
@@ -3061,7 +3080,7 @@ describe('dynamic client registration storage and 24h unconsented cleanup', () =
         backchannelLogoutUri: logoutUri,
       },
     ]);
-    // Only oidcFamilyA was revoked; nonOidcFamilyA and oidcFamilyB stay active.
+    // Only oidcFamilyA was revoked; nonOidcFamilyA and oidcFamilyB (same consent, other session) stay active.
     const { rows: statuses } = await owner.query<{ id: string; status: string }>(
       `SELECT id, status FROM uts.third_party_grant_families WHERE id = ANY($1::uuid[])`,
       [[oidcFamilyA, nonOidcFamilyA, oidcFamilyB]]
@@ -3071,8 +3090,10 @@ describe('dynamic client registration storage and 24h unconsented cleanup', () =
     expect(byId.get(nonOidcFamilyA)).toBe('active');
     expect(byId.get(oidcFamilyB)).toBe('active');
 
-    // Retrying endSessionWithBackchannelLogouts returns no duplicate targets.
+    // Retrying endSessionWithBackchannelLogouts returns no duplicate targets while still returning
+    // live feed entries for the ended session and revoked family.
     const retry = await signIn.endSessionWithBackchannelLogouts!(environment, sessionATokenHash);
     expect(retry.targets).toEqual([]);
+    expect(retry.feedEntries.some(entry => entry.kind === 'session' && entry.subjectId === sessionAId)).toBe(true);
   });
 });

@@ -172,7 +172,11 @@ export type Minted = {
    * The ID Token inputs of an authorization code exchange that chose an OIDC scope (OIDC Core
    * 3.1.3.3): the code's `nonce`, and the primary email when the scope grants `email`.
    */
-  oidc?: { nonce: string | null; email: { address: string; verified: boolean } | null };
+  oidc?: {
+    nonce: string | null;
+    email: { address: string; verified: boolean } | null;
+    sid?: string;
+  };
   /**
    * The RFC 9396 `authorization_details` of a third-party grant authorized with them: the token
    * response returns them and every token carries them as its `authorization_details` claim.

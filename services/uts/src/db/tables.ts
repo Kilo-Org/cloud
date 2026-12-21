@@ -921,6 +921,8 @@ export const thirdPartyGrantFamilies = uts.table(
     serviceAccountId: text('service_account_id'),
     /** The RFC 9396 details the user approved with the code (`UtsAuthorizationDetailsSchema`). */
     authorizationDetails: jsonb('authorization_details'),
+    /** The issuer browser session that authorized this grant family (for OIDC Back-Channel Logout). */
+    issuerBrowserSessionId: uuid('issuer_browser_session_id'),
   },
   table => [
     check(
@@ -943,6 +945,9 @@ export const thirdPartyGrantFamilies = uts.table(
     index('third_party_grant_families_client_id_idx').using('btree', table.clientId),
     index('third_party_grant_families_consent_idx').using('btree', table.consentId),
     index('third_party_grant_families_expires_idx').using('btree', table.expiresAt),
+    index('third_party_grant_families_issuer_browser_session_idx')
+      .using('btree', table.issuerBrowserSessionId)
+      .where(sql`(issuer_browser_session_id IS NOT NULL)`),
     index('third_party_grant_families_revoked_idx')
       .using('btree', table.id)
       .where(sql`(status = 'revoked'::uts.grant_status)`),
@@ -961,6 +966,11 @@ export const thirdPartyGrantFamilies = uts.table(
       foreignColumns: [thirdPartyConsents.id],
       name: 'third_party_grant_families_consent_id_fkey',
     }).onDelete('cascade'),
+    foreignKey({
+      columns: [table.issuerBrowserSessionId],
+      foreignColumns: [browserSessions.id],
+      name: 'third_party_grant_families_issuer_browser_session_id_fkey',
+    }).onDelete('set null'),
     check(
       'third_party_grant_families_amr_check',
       sql`(((cardinality(amr) >= 1) AND (cardinality(amr) <= 8)) AND (array_position(amr, NULL::uts.auth_method) IS NULL))`

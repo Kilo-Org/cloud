@@ -675,6 +675,7 @@ export async function exchangeCode(
       selectedSsoConnection: hasSelectedSso ? code.selectedSsoConnection : null,
       selectedSsoOrganization: hasSelectedSso ? code.selectedSsoOrganization : null,
       ssoOrganizationId,
+      issuerBrowserSessionId: code.browserSessionId,
       ...details,
     });
     deadline = activeConsent.refreshToken

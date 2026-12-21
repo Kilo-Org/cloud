@@ -205,6 +205,7 @@ const OAUTH_COLUMN_GRANTS: Record<string, { INSERT?: string[]; UPDATE?: string[]
       'sso_organization_id',
       'service_account_id',
       'authorization_details',
+      'issuer_browser_session_id',
     ],
     UPDATE: ['status', 'revoked_at', 'revoke_reason', 'denied_audited_at'],
   },

@@ -6,18 +6,16 @@ import {
   authorizationCodes,
   browserSessions,
   deviceCodes,
-  gatePasses,
   refreshGrants,
   revocations,
   thirdPartyClients,
-  thirdPartyConsents,
   thirdPartyGrantFamilies,
   workflowGrants,
 } from '../db/schema';
 import {
   type FeedMode,
-  recordThirdPartyFamilyRevocations,
   revokeFirstPartyGrants,
+  revokeThirdPartyFamilies,
 } from '../grants/end';
 import {
   MAX_BACKCHANNEL_LOGOUT_TARGETS,
@@ -200,7 +198,7 @@ export async function endIssuerBrowserSession(
 
 /**
  * Ends the issuer browser session and atomically revokes active OIDC third-party grant families
- * bound to that browser session (via `third_party_consents.gate_pass_id -> gate_passes.browser_session_id`)
+ * authorized by that exact browser session (`third_party_grant_families.issuer_browser_session_id`)
  * whose clients publish a valid `backchannel_logout_uri`. Returns both the revocation feed entries
  * (browser session + revoked grant families) and the Logout Token targets to dispatch.
  */
@@ -221,17 +219,37 @@ export async function endIssuerBrowserSessionWithBackchannelLogouts(
     .where(and(match, eq(browserSessions.status, 'active')))
     .returning({ id: browserSessions.id, accountId: browserSessions.accountId });
   if (!ended) {
+    // On a retry after a transient feed-publish failure, return live feed entries for BOTH the
+    // ended browser session and any families previously revoked with it so no feed entry is lost.
     const [named] = await tx.select({ id: browserSessions.id }).from(browserSessions).where(match);
-    return {
-      feedEntries: named ? await liveFeedEntries(tx, 'session', named.id) : [],
-      targets: [],
-    };
+    if (!named) return { feedEntries: [], targets: [] };
+    const sessionEntries = await liveFeedEntries(tx, 'session', named.id);
+    const revokedFamilies = await tx
+      .select({ id: thirdPartyGrantFamilies.id })
+      .from(thirdPartyGrantFamilies)
+      .where(
+        and(
+          eq(thirdPartyGrantFamilies.issuerBrowserSessionId, named.id),
+          eq(thirdPartyGrantFamilies.status, 'revoked')
+        )
+      )
+      .limit(MAX_BACKCHANNEL_LOGOUT_TARGETS);
+    const familyEntries =
+      revokedFamilies.length === 0
+        ? []
+        : await liveFeedEntries(
+            tx,
+            'third_party_family',
+            revokedFamilies.map(row => row.id)
+          );
+    return { feedEntries: [...sessionEntries, ...familyEntries], targets: [] };
   }
   await auditEnd(tx, environment, ended, 'current_session', 1, false);
   const sessionEntries = await liveFeedEntries(tx, 'session', ended.id);
 
-  // Scope strictly to active OIDC families authorized through this browser session's gate pass,
-  // ordered newest-first, reading extra candidates so malformed stored URIs cannot starve valid ones.
+  // Scope strictly to active OIDC families minted by this exact browser session (independent of
+  // remembered-consent reuse across devices), ordered newest-first, reading extra candidates so
+  // malformed stored URIs cannot starve valid ones.
   const rows = await tx
     .select({
       clientId: thirdPartyGrantFamilies.clientId,
@@ -240,11 +258,6 @@ export async function endIssuerBrowserSessionWithBackchannelLogouts(
       document: thirdPartyClients.document,
     })
     .from(thirdPartyGrantFamilies)
-    .innerJoin(thirdPartyConsents, eq(thirdPartyConsents.id, thirdPartyGrantFamilies.consentId))
-    .innerJoin(
-      gatePasses,
-      and(eq(gatePasses.id, thirdPartyConsents.gatePassId), eq(gatePasses.browserSessionId, ended.id))
-    )
     .innerJoin(
       thirdPartyClients,
       and(
@@ -255,6 +268,7 @@ export async function endIssuerBrowserSessionWithBackchannelLogouts(
     .where(
       and(
         eq(thirdPartyGrantFamilies.accountId, ended.accountId),
+        eq(thirdPartyGrantFamilies.issuerBrowserSessionId, ended.id),
         eq(thirdPartyGrantFamilies.status, 'active'),
         gt(thirdPartyGrantFamilies.expiresAt, sql`now()`),
         sql`${thirdPartyGrantFamilies.scopes} && ARRAY['uts:openid', 'uts:openid.email']::text[]`,
@@ -292,29 +306,20 @@ export async function endIssuerBrowserSessionWithBackchannelLogouts(
     return { feedEntries: sessionEntries, targets: [] };
   }
 
-  // OIDC Back-Channel Logout 1.0 §2.7: revoke the notified grant families atomically with session
-  // end so their refresh tokens cannot continue minting access tokens for a logged-out `sid`.
+  // OIDC Back-Channel Logout 1.0 §2.7: revoke the notified grant families atomically through the
+  // ordered-lock helper so concurrent revocations/redemptions cannot deadlock and refresh tokens
+  // cannot keep minting for a logged-out `sid`.
   const targetIds = targets.map(target => target.sid);
-  const revoked = await tx
-    .update(thirdPartyGrantFamilies)
-    .set({
-      status: 'revoked',
-      revokedAt: sql`now()`,
-      revokeReason: 'user_revoke',
-    })
-    .where(
-      and(
-        inArray(thirdPartyGrantFamilies.id, targetIds),
-        eq(thirdPartyGrantFamilies.status, 'active')
-      )
-    )
-    .returning({ id: thirdPartyGrantFamilies.id });
+  const revoked = await revokeThirdPartyFamilies(
+    tx,
+    inArray(thirdPartyGrantFamilies.id, targetIds),
+    'user_revoke'
+  );
   const revokedSet = new Set(revoked.map(row => row.id));
   const revokedIds = targetIds.filter(id => revokedSet.has(id));
   if (revokedIds.length === 0) {
     return { feedEntries: sessionEntries, targets: [] };
   }
-  await recordThirdPartyFamilyRevocations(tx, revokedIds);
   const familyEntries = await liveFeedEntries(tx, 'third_party_family', revokedIds);
   return {
     feedEntries: [...sessionEntries, ...familyEntries],

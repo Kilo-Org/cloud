@@ -10,8 +10,8 @@ SET cache_seconds = CASE
   WHEN cache_expires_at = 'infinity'::timestamptz THEN 3600
   ELSE LEAST(
     86400,
-    GREATEST(300, FLOOR(EXTRACT(EPOCH FROM (cache_expires_at - fetched_at))))::integer
-  )
+    GREATEST(300, FLOOR(EXTRACT(EPOCH FROM (cache_expires_at - fetched_at))))
+  )::integer
 END;
 --> statement-breakpoint
 

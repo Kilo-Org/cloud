@@ -5,7 +5,7 @@ import {
   billingOrganizationJoin,
   latestBillingOrganizationSeatPurchaseStatus,
 } from '@kilocode/db/organization-entitlement';
-import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
+import { db, readDb, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import {
   classifyOrganizationEntitlement,
   type OrganizationEntitlementClassification,
@@ -112,18 +112,20 @@ export async function loadOrganizationEntitlement(
 
 /**
  * Bounded LRU + TTL cache over {@link loadOrganizationEntitlement}, with
- * in-flight deduplication. A custom database connection bypasses the
- * process-global cache so transactional readers always see their own snapshot.
- * A rejected query is never cached.
+ * in-flight deduplication. The standard `db` and shared `readDb` connections
+ * are cache-eligible; any custom connection bypasses the process-global cache
+ * so transactional readers always see their own snapshot. A rejected query is
+ * never cached.
  */
 export async function readCachedOrganizationEntitlement(
   organizationId: string,
   fromDb?: DrizzleConnection
 ): Promise<EffectiveOrganizationEntitlement | null> {
-  if (fromDb) {
+  if (fromDb && fromDb !== db && fromDb !== readDb) {
     return (await loadOrganizationEntitlement(organizationId, fromDb)).entitlement;
   }
 
+  const connection = fromDb ?? db;
   const key = normalizeOrganizationId(organizationId);
   const now = Date.now();
   const existing = cache.get(key);
@@ -144,7 +146,7 @@ export async function readCachedOrganizationEntitlement(
 
   const startGeneration = generation;
   const promise = (async () => {
-    const result = await loadOrganizationEntitlement(organizationId);
+    const result = await loadOrganizationEntitlement(organizationId, connection);
     if (startGeneration === generation) {
       cache.delete(key);
       cache.set(key, {

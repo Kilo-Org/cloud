@@ -1,3 +1,5 @@
+import { KILO_AUTO_MODEL_TIERS } from '@kilocode/app-shared/organizations/model-access';
+
 import { i18n } from '@/i18n';
 
 import { resolveCatalogModelName } from './model-display-name';
@@ -10,14 +12,12 @@ import { stripModelPrefix } from './model-id';
  * catalogue by model id; any other model (a third party's, or a tier added
  * after this list) keeps the name the catalogue gave it.
  */
-const AUTO_MODEL_NAME_KEYS = {
-  'kilo-auto/frontier': 'models.auto.frontier',
-  'kilo-auto/balanced': 'models.auto.balanced',
-  'kilo-auto/efficient': 'models.auto.efficient',
-  'kilo-auto/small': 'models.auto.small',
-  'kilo-auto/free': 'models.auto.free',
-  'kilo-auto/org': 'models.auto.organization',
-} satisfies Record<string, string>;
+const AUTO_MODEL_NAME_KEYS: Readonly<Record<string, string>> = Object.fromEntries(
+  Object.entries(KILO_AUTO_MODEL_TIERS).map(([tier, metadata]) => [
+    metadata.id,
+    `models.auto.${tier}`,
+  ])
+);
 
 /** Looks up a possibly-unknown key in a literal dictionary without widening its type. */
 function lookup<V>(dictionary: Readonly<Record<string, V>>, key: string): V | undefined {

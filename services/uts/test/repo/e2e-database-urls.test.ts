@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { localDatabaseUrl } from '../../scripts/e2e-store';
+import { localAdminUrl } from '../../scripts/local-db';
+import { adminUrl } from '../db/connection';
 
 /**
  * The end-to-end scripts connect `pg` as the local admin and app logins. `pg` takes TLS and other
@@ -22,8 +24,34 @@ function withLogin(url: string): string {
   return parsed.toString();
 }
 
+beforeEach(() => {
+  delete process.env.UTS_PG_PORT;
+  delete process.env.UTS_TEST_ADMIN_URL;
+});
+
 afterEach(() => {
   delete process.env[NAME];
+  delete process.env.UTS_PG_PORT;
+  delete process.env.UTS_TEST_ADMIN_URL;
+});
+
+describe('local database defaults', () => {
+  it('default to the port published by scripts/local-db.sh', () => {
+    expect(localAdminUrl()).toBe('postgres://uts_admin:uts-local-admin@127.0.0.1:55432/uts');
+    expect(new URL(adminUrl()).port).toBe('55432');
+  });
+
+  it('follow UTS_PG_PORT for the scripts and the test guard', () => {
+    process.env.UTS_PG_PORT = '55433';
+    expect(localAdminUrl()).toBe('postgres://uts_admin:uts-local-admin@127.0.0.1:55433/uts');
+    expect(new URL(adminUrl()).port).toBe('55433');
+  });
+
+  it.each(['0', 'not-a-port'])('reject UTS_PG_PORT=%s', port => {
+    process.env.UTS_PG_PORT = port;
+    expect(() => localAdminUrl()).toThrow();
+    expect(() => adminUrl()).toThrow();
+  });
 });
 
 describe('localDatabaseUrl', () => {

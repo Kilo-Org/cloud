@@ -36,6 +36,7 @@ const config: Config = {
     '^@kilocode/worker-uts-auth$': '<rootDir>/../../packages/worker-uts-auth/src/index.ts',
     '^@kilocode/app-shared/(.*)$': '<rootDir>/../../packages/app-shared/src/$1',
     '^@kilocode/web-shared/(.*)$': '<rootDir>/../../packages/web-shared/src/$1',
+    '^@kilocode/uts-contracts$': '<rootDir>/../../packages/uts-contracts/src/index.ts',
     '^@cloud-agent-shared/(.*)$': '<rootDir>/../../services/cloud-agent-next/src/shared/$1',
     '^@cloud-agent-shared$':
       '<rootDir>/../../services/cloud-agent-next/src/shared/slash-commands.ts',

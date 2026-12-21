@@ -1,9 +1,6 @@
 import type { Hono } from 'hono';
-import {
-  ApiMetricsParamsSchema,
-  ProviderNameSchema,
-  zodJsonValidator,
-} from '@kilocode/worker-utils';
+import { ApiMetricsParamsSchema, ProviderNameSchema } from '@kilocode/sts-contracts';
+import { zodJsonValidator } from '@kilocode/worker-utils';
 import { writeApiMetricsDataPoint } from './o11y-analytics';
 import { requireAdmin } from './admin-middleware';
 

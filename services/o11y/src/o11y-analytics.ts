@@ -1,4 +1,4 @@
-import type { ApiMetricsParams } from '@kilocode/worker-utils';
+import type { ApiMetricsParams } from '@kilocode/sts-contracts';
 import { scheduleStreamSend } from './stream-export';
 
 /**

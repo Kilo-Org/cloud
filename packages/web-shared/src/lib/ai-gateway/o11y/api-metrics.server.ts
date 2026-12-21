@@ -4,9 +4,13 @@ import { stsIssuerOfDeployment } from '@kilocode/web-shared/lib/sts-deployment';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import type { MicrodollarUsageStats } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import { parseInternalServiceUrl } from '@kilocode/web-shared/lib/internal-service-url';
-import { ApiMetricsParamsSchema, type ApiMetricsParamsInput } from '@kilocode/worker-utils';
 import { resolveApiMetricsSender } from './api-metrics-sender';
-import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
+import {
+  ApiMetricsParamsSchema,
+  STS_ISSUERS,
+  type ApiMetricsParamsInput,
+  type StsEnvironment,
+} from '@kilocode/sts-contracts';
 import type { ApiMetricsTokenRead } from './api-metrics-sts';
 
 export type ApiMetricsParams = ApiMetricsParamsInput;

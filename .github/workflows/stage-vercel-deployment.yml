@@ -191,7 +191,7 @@ jobs:
           fi
 
           meta=(--meta "kiloCommitSha=$SOURCE_SHA")
-          if [[ "$WORKFLOW_FINGERPRINT" =~ ^[0-9a-f]{64}$ ]]; then
+          if [[ "$WORKFLOW_FINGERPRINT" =~ ^[0-9a-f]{128}$ ]]; then
             meta+=(--meta "kiloWorkflowSha=$WORKFLOW_FINGERPRINT")
           fi
 

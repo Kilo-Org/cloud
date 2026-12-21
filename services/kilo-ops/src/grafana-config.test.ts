@@ -70,7 +70,7 @@ describe('container reverse proxy', () => {
   it('derives the header from the Grafana secret when the container starts', () => {
     expect(entrypoint).toContain('if [ -z "${GF_SECURITY_SECRET_KEY:-}" ]; then');
     expect(entrypoint).toContain(
-      `printf '%s' "kilo-ops-grafana-proxy:\${GF_SECURITY_SECRET_KEY}" | sha256sum`
+      `printf '%s' "kilo-ops-grafana-proxy:\${GF_SECURITY_SECRET_KEY}" | sha384sum`
     );
     expect(entrypoint).toContain('sed "s/__PROXY_SECRET__/${proxy_secret}/g"');
     expect(entrypoint).toContain('exec /run.sh');

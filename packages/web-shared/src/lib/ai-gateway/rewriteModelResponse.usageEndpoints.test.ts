@@ -7,6 +7,10 @@ import {
   responseUsageContext,
 } from './rewriteModelResponse.usageEndpoints';
 import type { ResponseUsageContext } from './rewriteModelResponse.shared';
+import {
+  MAX_RESPONSE_BODY_BYTES,
+  ResponseBodyTooLargeError,
+} from '@kilocode/web-shared/lib/ai-gateway/response-limits';
 import type { MicrodollarUsageContext } from './processUsage.types';
 import { parseJson, type ReadResponseBody } from './processUsage.shared';
 
@@ -631,6 +635,23 @@ describe('rewriteBilledResponse_UsageEndpoint', () => {
     await expect(rewritten.json()).resolves.toMatchObject({
       error_type: 'timeout',
       message: expect.stringContaining('fra1::abc'),
+    });
+  });
+
+  test('answers an oversized body read with a 502 response_too_large', async () => {
+    const rewritten = await rewriteBilledResponse_UsageEndpoint({
+      responseIds,
+      response: new Response(null, { headers: { 'content-type': 'application/json' } }),
+      body: Promise.reject(new ResponseBodyTooLargeError(MAX_RESPONSE_BODY_BYTES)),
+      billed: Promise.resolve(null),
+      usageContext: context,
+      vercelRequestId: null,
+    });
+
+    expect(rewritten.status).toBe(502);
+    await expect(rewritten.json()).resolves.toMatchObject({
+      error_type: 'response_too_large',
+      message: expect.stringContaining(`${MAX_RESPONSE_BODY_BYTES}-byte limit`),
     });
   });
 

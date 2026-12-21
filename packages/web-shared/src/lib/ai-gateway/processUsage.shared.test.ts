@@ -3,6 +3,8 @@ import type { Span } from '@sentry/nextjs';
 import {
   MAX_RESPONSE_BODY_BYTES,
   MAX_SSE_EVENT_BYTES,
+  SSE_DECODE_CHUNK_BYTES,
+  ResponseBodyTooLargeError,
 } from '@kilocode/web-shared/lib/ai-gateway/response-limits';
 import {
   computeUsageQuote,
@@ -268,6 +270,46 @@ describe('drainSseStream', () => {
       expect(captureException).not.toHaveBeenCalled();
     }
   );
+
+  test('delivers an event that precedes an oversized event in the same chunk', async () => {
+    jest.mocked(captureException).mockClear();
+    const valid = 'data: {"usage":{"total_tokens":1}}\n\n';
+    const oversized = `data: ${'a'.repeat(MAX_SSE_EVENT_BYTES + 1)}\n\n`;
+    const events: string[] = [];
+
+    const result = await drainSseStream(
+      new Response(valid + oversized).body!,
+      event => {
+        events.push(event.data);
+        return true;
+      },
+      { end: jest.fn() } as unknown as Span,
+      0,
+      'test.time_to_first_token_ms'
+    );
+
+    expect(events).toEqual(['{"usage":{"total_tokens":1}}']);
+    expect(result.wasAborted).toBe(true);
+  });
+
+  test('parses an event that spans multiple decode slices', async () => {
+    const payload = JSON.stringify({ text: 'x'.repeat(SSE_DECODE_CHUNK_BYTES * 2) });
+    const events: string[] = [];
+
+    const result = await drainSseStream(
+      new Response(`data: ${payload}\n\n`).body!,
+      event => {
+        events.push(event.data);
+        return true;
+      },
+      { end: jest.fn() } as unknown as Span,
+      0,
+      'test.time_to_first_token_ms'
+    );
+
+    expect(events).toEqual([payload]);
+    expect(result.wasAborted).toBe(false);
+  });
 
   test('aborts and cancels without waiting when an SSE event exceeds the byte limit', async () => {
     jest.mocked(captureException).mockClear();
@@ -600,7 +642,7 @@ describe('readResponseText', () => {
 
     expect('error' in outcome).toBe(true);
     if ('error' in outcome) {
-      expect(outcome.error).toBeInstanceOf(Error);
+      expect(outcome.error).toBeInstanceOf(ResponseBodyTooLargeError);
       expect((outcome.error as Error).message).toContain(`${MAX_RESPONSE_BODY_BYTES}-byte limit`);
     }
     expect(response.body!.locked).toBe(false);

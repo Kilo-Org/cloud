@@ -596,6 +596,30 @@ describe('rewriteSseStream resource bounds', () => {
     await sibling.body?.cancel().catch(() => undefined);
   });
 
+  test('cancels an unparseable upstream event so a split accounting branch finishes', async () => {
+    const upstream = new Response('data: {not-json}\n\n', {
+      headers: { 'content-type': 'text/event-stream' },
+    });
+    const branches = splitResponseForAccounting(upstream);
+    const accountingRead = branches.accounting.text();
+    const { result } = rewriteSse(branches.client);
+    const clientOutcome = readStreamText(result).then(
+      () => 'read',
+      () => 'failed'
+    );
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const outcome = await Promise.race([
+      Promise.all([clientOutcome, accountingRead]),
+      new Promise<'timeout'>(resolve => {
+        timer = setTimeout(() => resolve('timeout'), 100);
+      }),
+    ]);
+    if (timer !== undefined) clearTimeout(timer);
+
+    expect(outcome).toEqual(['failed', 'data: {not-json}\n\n']);
+  });
+
   test('releases the upstream reader at a terminal event before a teed sibling settles', async () => {
     const gate = Promise.withResolvers<void>();
     const upstream = new Response(
@@ -740,6 +764,31 @@ describe('splitResponseForAccounting', () => {
     second.abandonAccounting();
     expect(await readAll(second.client)).toBe('onetwo');
     first.abandonClient();
+  });
+
+  test('releases a cancelled source reader without waiting for a teed sibling', async () => {
+    const gate = Promise.withResolvers<void>();
+    const upstream = new Response(
+      new ReadableStream<Uint8Array>({
+        start() {},
+        cancel: () => gate.promise,
+      }),
+      { headers: { 'content-type': 'text/event-stream' } }
+    );
+    const sibling = upstream.clone();
+    const { client, accounting } = splitResponseForAccounting(upstream);
+    const clientReader = client.body!.getReader();
+    const accountingReader = accounting.body!.getReader();
+    void clientReader.read().catch(() => undefined);
+    void accountingReader.read().catch(() => undefined);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(upstream.body!.locked).toBe(true);
+
+    await Promise.all([clientReader.cancel(), accountingReader.cancel()]);
+    expect(upstream.body!.locked).toBe(false);
+
+    gate.resolve();
+    await sibling.body?.cancel().catch(() => undefined);
   });
 });
 

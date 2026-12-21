@@ -11,6 +11,8 @@ import {
 import {
   MAX_RESPONSE_BODY_BYTES,
   MAX_SSE_EVENT_BYTES,
+  SSE_DECODE_CHUNK_BYTES,
+  ResponseBodyTooLargeError,
   createSseFrameLimitState,
   findSseFrameLimitExceeded,
   utf8ByteLength,
@@ -203,15 +205,10 @@ type ResponseReadError = {
 export {
   MAX_RESPONSE_BODY_BYTES,
   MAX_SSE_EVENT_BYTES,
+  SSE_DECODE_CHUNK_BYTES,
 } from '@kilocode/web-shared/lib/ai-gateway/response-limits';
-/** Upper bound on a decoded upstream chunk processed per SSE slice, in bytes. */
-export const SSE_DECODE_CHUNK_BYTES = 16 * 1024;
 /** Upper bound on raw upstream text kept for request-log capture, in bytes. */
 export const MAX_SSE_CAPTURE_BYTES = 1024 * 1024;
-
-function responseTooLargeError(limit: number): Error {
-  return new Error(`The upstream response body exceeded the gateway's ${limit}-byte limit.`);
-}
 
 function responseTooLargeResponse(error: Error, headers: Headers): NextResponse {
   return NextResponse.json(
@@ -292,7 +289,7 @@ export async function readResponseText(
   try {
     const contentLength = uncompressedContentLength(response);
     if (contentLength !== null && contentLength > MAX_RESPONSE_BODY_BYTES) {
-      const error = responseTooLargeError(MAX_RESPONSE_BODY_BYTES);
+      const error = new ResponseBodyTooLargeError(MAX_RESPONSE_BODY_BYTES);
       capture?.setReadError(error);
       // Cancelling one branch of a teed body waits for its sibling; discard without blocking.
       try {
@@ -314,7 +311,7 @@ export async function readResponseText(
         if (done) break;
         bytes += value.byteLength;
         if (bytes > MAX_RESPONSE_BODY_BYTES) {
-          const error = responseTooLargeError(MAX_RESPONSE_BODY_BYTES);
+          const error = new ResponseBodyTooLargeError(MAX_RESPONSE_BODY_BYTES);
           capture?.setReadError(error);
           // Cancelling one branch of a teed body waits for its sibling; discard without blocking.
           try {
@@ -350,8 +347,8 @@ export async function readResponseText(
 }
 
 /**
- * The response for a body read that failed because the upstream disconnected or timed out, or
- * null for any other read error.
+ * The response for a body read that failed because the upstream disconnected or timed out or
+ * exceeded the body byte limit, or null for any other read error.
  */
 export function responseReadErrorResponse(
   error: unknown,
@@ -359,6 +356,9 @@ export function responseReadErrorResponse(
   vercelRequestId: string | null | undefined,
   reasoningEffort: string | null
 ): NextResponse | null {
+  if (error instanceof ResponseBodyTooLargeError) {
+    return responseTooLargeResponse(error, headers);
+  }
   const responseReadError = getResponseReadError(error, vercelRequestId, reasoningEffort);
   if (!responseReadError) return null;
   return NextResponse.json(
@@ -436,10 +436,8 @@ export function splitResponseForAccounting(response: Response): AccountingRespon
         return;
       }
       // A teed branch's cancellation waits for its sibling; discard without blocking.
-      void current
-        .cancel()
-        .catch(() => undefined)
-        .finally(() => releaseLock(current));
+      void current.cancel().catch(() => undefined);
+      releaseLock(current);
     } catch {
       // The body is being discarded anyway.
     }
@@ -984,6 +982,10 @@ export function rewriteSseStream({
         streamObserver?.onReadError();
       } finally {
         stopTimers();
+        cancelReaderInBackground(
+          current,
+          '[rewriteModelResponse] failed to cancel upstream stream after pull error'
+        );
         releaseReaderLock(current);
       }
       throw error;

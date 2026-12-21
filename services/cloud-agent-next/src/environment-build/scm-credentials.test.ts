@@ -256,7 +256,9 @@ describe('EC2 environment builder SCM issuance', () => {
     const grant = await issueBuildScmGrant(fixture().input);
     expect(buildScmGrantSchema.safeParse(grant).success).toBe(true);
     for (const provider of ['cloudflare', 'vercel']) {
-      expect(buildScmGrantSchema.safeParse({ ...grant, provider }).success).toBe(false);
+      const parsed = buildScmGrantSchema.safeParse({ ...grant, provider });
+      expect(parsed.success).toBe(false);
+      expect(parsed.error?.issues.some(issue => issue.path[0] === 'provider')).toBe(true);
     }
   });
 
@@ -302,7 +304,9 @@ describe('Cloudflare environment builder SCM issuance', () => {
     expect(grant.provider).toBe('cloudflare-containers');
     expect(buildScmGrantSchema.safeParse(grant).success).toBe(true);
     for (const provider of ['cloudflare', 'vercel']) {
-      expect(buildScmGrantSchema.safeParse({ ...grant, provider }).success).toBe(false);
+      const parsed = buildScmGrantSchema.safeParse({ ...grant, provider });
+      expect(parsed.success).toBe(false);
+      expect(parsed.error?.issues.some(issue => issue.path[0] === 'provider')).toBe(true);
     }
   });
 

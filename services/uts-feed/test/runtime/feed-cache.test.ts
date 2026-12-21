@@ -829,17 +829,28 @@ describe('serveList zone-cache streaming cap', () => {
     const { promise: releaseDigest, resolve: resolveDigest } = Promise.withResolvers<void>();
     const originalDigest = crypto.subtle.digest.bind(crypto.subtle);
     let intercepted = false;
-    const digestSpy = vi.spyOn(crypto.subtle, 'digest').mockImplementation(((
-      algorithm: AlgorithmIdentifier,
-      data: BufferSource
-    ) => {
-      if (!intercepted) {
-        intercepted = true;
-        markDigestStarted();
-        return releaseDigest.then(() => originalDigest(algorithm, data));
-      }
-      return originalDigest(algorithm, data);
-    }) as typeof crypto.subtle.digest);
+    let passThroughDigest: Promise<ArrayBuffer> | undefined;
+    const digestSpy = vi
+      .spyOn(crypto.subtle, 'digest')
+      .mockImplementation(async (algorithm, data) => {
+        if (!intercepted) {
+          intercepted = true;
+          markDigestStarted();
+          await releaseDigest;
+          const digest = originalDigest(algorithm, data);
+          passThroughDigest = digest;
+          return await digest;
+        }
+        return await originalDigest(algorithm, data);
+      });
+    const settleDigest = async (): Promise<void> => {
+      resolveDigest();
+      await releaseDigest;
+      if (passThroughDigest !== undefined) await passThroughDigest;
+      // The verification's result and its slot-release `.finally` are microtasks queued after
+      // the digest settles; a macrotask runs only once the microtask queue has drained.
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+    };
     const matchSpy = vi.spyOn(caches.default, 'match').mockImplementation(async req => {
       const url = typeof req === 'string' ? req : req instanceof URL ? req.href : req.url;
       const entry = entries.find(item => url.endsWith(`/list/${item.hash}`));
@@ -876,16 +887,14 @@ describe('serveList zone-cache streaming cap', () => {
       expect(matchSpy.mock.calls.length).toBe(matchesAfterBatch);
       expect(reads.list).toHaveBeenCalledWith(0, concurrentEntry.hash);
 
-      resolveDigest();
-      await new Promise<void>(resolve => setTimeout(resolve, 0));
+      await settleDigest();
 
       const after = await serveList(reads, config, afterEntry.hash, ctx);
       await Promise.all(pending);
       expect(after.status).toBe('ok');
       expect(matchSpy.mock.calls.length).toBe(matchesAfterBatch + 1);
     } finally {
-      resolveDigest();
-      await new Promise<void>(resolve => setTimeout(resolve, 0));
+      await settleDigest();
       digestSpy.mockRestore();
       matchSpy.mockRestore();
       putSpy.mockRestore();

@@ -2556,6 +2556,8 @@ describe('device code kept per tab', () => {
       [`?user_code=BCDF-GHJK&flow=${FLOW}`, [`${DEVICE}?flow=${FLOW}`]],
       [`?flow=${FLOW}&flow=${FLOW}`, [DEVICE]],
       ['?flow=0123', [DEVICE]],
+      [`?flow=${FLOW.slice(1)}`, [DEVICE]],
+      [`?flow=${FLOW}f`, [DEVICE]],
       [`?flow=${FLOW.toUpperCase()}`, [DEVICE]],
     ] as const) {
       const tab = new Map<string, string>();

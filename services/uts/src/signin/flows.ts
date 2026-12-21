@@ -34,6 +34,7 @@ import { clientGeoContext, type ClientGeoContext } from '@kilocode/worker-utils/
 import { mailAddress, maskedAddress } from './email/address';
 import {
   type DeviceRenewalBinding,
+  DEVICE_FLOW_PARAM,
   approvalSession,
   continuedReturnPath,
   isDeviceFlow,
@@ -260,9 +261,9 @@ export function returnPathOf(value: string | null): string {
   }
   // The parsed form, so no backslash or dot segment survives.
   if (url.pathname === UTS_DEVICE_VERIFICATION_PATH) {
-    const flow = url.searchParams.get('flow');
+    const flow = url.searchParams.get(DEVICE_FLOW_PARAM);
     return flow !== null && isDeviceFlow(flow)
-      ? `${url.pathname}?${new URLSearchParams({ flow }).toString()}`
+      ? `${url.pathname}?${DEVICE_FLOW_PARAM}=${flow}`
       : url.pathname;
   }
   if (url.pathname === UTS_APPS_PAGE_PATH) {

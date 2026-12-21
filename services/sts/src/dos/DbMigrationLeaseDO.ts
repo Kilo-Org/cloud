@@ -1267,7 +1267,10 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
     if (rows.length === 0) return;
     const index =
       (this.constructor as typeof DbMigrationLeaseDO).policyIndexOverride ?? policyIndex;
-    const live = new Map<string, { grant: DbMigrationLeaseGrant; identity: PolicyIdentity } | null>();
+    const live = new Map<
+      string,
+      { grant: DbMigrationLeaseGrant; identity: PolicyIdentity } | null
+    >();
     for (const row of rows) {
       let entry = live.get(row.workload);
       if (entry === undefined) {
@@ -1285,10 +1288,11 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
         (snapshot !== null &&
           (!currentIdentityAdmitsIssued(entry.identity, snapshot.identity) ||
             snapshot.ttlSeconds > entry.grant.ttlSeconds ||
-            (isDbOperatorLeaseTarget(row.target) &&
-              snapshot.statementTimeoutMs !== undefined &&
-              snapshot.statementTimeoutMs >
-                (entry.grant.maxStatementTimeoutMs ?? DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS))));
+            !isValidDbOperatorStatementTimeoutForTarget(
+              entry.grant.target,
+              snapshot.statementTimeoutMs,
+              entry.grant.maxStatementTimeoutMs
+            )));
       if (!withdrawn) continue;
       console.warn('sts: db migration lease owed for drop; its grant was withdrawn or narrowed', {
         workload: row.workload,

@@ -18,6 +18,7 @@ import {
   sha256,
   summarize,
   arrivalAllowed,
+  checkpointSeconds,
   validateReceipt,
   assertReceiptRetry,
   populationMatches,
@@ -823,9 +824,9 @@ try {
         const newlyDue = [];
         for (const s of selected) {
           const offset = (s.index % 5000) * 0.9;
-          const due = Math.floor((now - window.startAt - offset) / 5000);
+          const due = Math.floor((now - window.startAt - offset) / (checkpointSeconds * 1000));
           if (due >= 0 && due !== s.checkpointSlot) {
-            const scheduled = window.startAt + offset + due * 5000;
+            const scheduled = window.startAt + offset + due * checkpointSeconds * 1000;
             if (s.checkpointSlot !== undefined && due !== s.checkpointSlot + 1) {
               stats.skipped++;
               stop('missed_checkpoint_tick');

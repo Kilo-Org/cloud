@@ -19,6 +19,9 @@ import {
   observe,
   summarize,
   populationMatches,
+  configSchema,
+  checkpointSeconds,
+  workloadDefaults,
 } from './perf-common.mjs';
 import { currentDeployment } from './perf-identity.mjs';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
@@ -29,6 +32,50 @@ import { join } from 'node:path';
 import { forecast } from './perf-budget.mjs';
 
 const s = session({ runID: 'qualification' }, 99999);
+test('shared checkpoint cadence and workload defaults match the strict config schema', () => {
+  assert.equal(workloadDefaults.checkpointSeconds, checkpointSeconds);
+  assert.equal(configSchema.shape.checkpointSeconds.safeParse(checkpointSeconds).success, true);
+  assert.equal(
+    configSchema.shape.checkpointSeconds.safeParse(checkpointSeconds + 1).success,
+    false
+  );
+  assert.equal(
+    configSchema.shape.checkpointSeconds.safeParse(checkpointSeconds - 1).success,
+    false
+  );
+  assert.equal(
+    configSchema.shape.sourceTrafficMode.safeParse(workloadDefaults.sourceTrafficMode).success,
+    true
+  );
+  assert.equal(
+    configSchema.shape.warmSeconds.safeParse(workloadDefaults.warmSeconds).success,
+    true
+  );
+  assert.equal(
+    configSchema.shape.measuredSeconds.safeParse(workloadDefaults.measuredSeconds).success,
+    true
+  );
+  assert.equal(
+    configSchema.shape.drainSeconds.safeParse(workloadDefaults.drainSeconds).success,
+    true
+  );
+  assert.equal(
+    configSchema.shape.requestConcurrency.safeParse(workloadDefaults.requestConcurrency).success,
+    true
+  );
+  assert.equal(
+    configSchema.shape.pendingLimit.safeParse(workloadDefaults.pendingLimit).success,
+    true
+  );
+  assert.equal(
+    configSchema.shape.pendingTTLms.safeParse(workloadDefaults.pendingTTLms).success,
+    true
+  );
+  assert.equal(
+    configSchema.shape.maxBufferedBytes.safeParse(workloadDefaults.maxBufferedBytes).success,
+    true
+  );
+});
 test('event bodies carry unique source markers in exactly 512 bytes', () => {
   const first = event(s, 1, 1793961200000, 1793961200001);
   const last = event(s, 1100, 1793961255000, 1793961255001);

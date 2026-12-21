@@ -4,7 +4,7 @@ import { fork } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { nativeSHA, sha256 } from './perf-common.mjs';
+import { nativeSHA, sha256, workloadDefaults } from './perf-common.mjs';
 
 const [profile, nativeFile, sdkFile, directory, observation = 'plain'] = process.argv.slice(2);
 assert(
@@ -40,20 +40,20 @@ const config = {
   instrumentSDK: observation === 'instrumented',
   keysFile: `${root}/keys.json`,
   ...shape,
-  sourceTrafficMode: 'all-streaming-sources',
+  sourceTrafficMode: workloadDefaults.sourceTrafficMode,
   shard: 0,
   shards: 1,
-  warmSeconds: profile === 'smoke' ? 1 : 10,
-  measuredSeconds: profile === 'smoke' ? 5 : 45,
-  drainSeconds: profile === 'smoke' ? 2 : 10,
-  checkpointSeconds: 5,
+  warmSeconds: profile === 'smoke' ? 1 : workloadDefaults.warmSeconds,
+  measuredSeconds: profile === 'smoke' ? 5 : workloadDefaults.measuredSeconds,
+  drainSeconds: profile === 'smoke' ? 2 : workloadDefaults.drainSeconds,
+  checkpointSeconds: workloadDefaults.checkpointSeconds,
   startAt: Date.now() + 180000,
   stopAt: Date.now() + 300000,
-  maxRequests: 1000000,
-  requestConcurrency: 512,
-  pendingLimit: 100000,
-  pendingTTLms: 10000,
-  maxBufferedBytes: 1048576,
+  maxRequests: workloadDefaults.maxRequests,
+  requestConcurrency: workloadDefaults.requestConcurrency,
+  pendingLimit: workloadDefaults.pendingLimit,
+  pendingTTLms: workloadDefaults.pendingTTLms,
+  maxBufferedBytes: workloadDefaults.maxBufferedBytes,
   audience: 'development',
 };
 writeFileSync(

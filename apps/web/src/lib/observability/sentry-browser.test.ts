@@ -109,6 +109,13 @@ describe('scrubBrowserSentryEvent', () => {
     expect(JSON.stringify(result?.extra)).not.toContain('@example.com');
   });
 
+  it('keeps keys named like Object.prototype members unchanged', () => {
+    const result = scrubBrowserSentryEvent(
+      baseEvent({ extra: { constructor: 'a', toString: 'b', 'x@example.com': 'c' } })
+    );
+    expect(result?.extra).toEqual({ constructor: 'a', toString: 'b', '[Filtered]': 'c' });
+  });
+
   it('drops ResizeObserver loop noise', () => {
     const event = baseEvent({
       exception: {

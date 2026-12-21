@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
   OrgRoleSchema,
+  UTS_RECOVERY_BLOCK_FLOOR_SECONDS,
   type AccountImportAnswer,
   type UtsEnvironment,
   type WebMirrorImportRequest,
@@ -661,7 +662,7 @@ export async function reconcileWebAccount(
   if (
     unblockDeferred !== null &&
     account?.blockedAt != null &&
-    Date.parse(account.blockedAt) > Date.now() - 60_000
+    Date.parse(account.blockedAt) > Date.now() - UTS_RECOVERY_BLOCK_FLOOR_SECONDS * 1_000
   )
     return { outcome: 'unavailable' };
   if (account && account.status !== request.status && request.status === 'blocked') {

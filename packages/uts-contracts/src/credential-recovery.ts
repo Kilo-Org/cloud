@@ -59,8 +59,15 @@ export const UTS_RECOVERY_CLEAR_REFUSAL_ERRORS = [
 ] as const;
 export type UtsRecoveryClearRefusal = (typeof UTS_RECOVERY_CLEAR_REFUSAL_ERRORS)[number];
 
-/** The one refusal that carries a wait: the account's block is younger than the 60-second floor. */
+/** The one refusal that carries a wait: the account's block is younger than the block floor. */
 export const UTS_RECOVERY_CLEAR_BLOCK_TOO_RECENT = 'block_too_recent';
+
+/**
+ * The wait after a block before a credential-recovery quarantine may be cleared: the contract shared
+ * by the database routine (`uts.clear_credential_recovery`), the UTS recovery store, the Web
+ * operator fallback, and the mirror's post-block unblock guard.
+ */
+export const UTS_RECOVERY_BLOCK_FLOOR_SECONDS = 60;
 
 /**
  * The refusal body: one named refusal, and the `retry_after_seconds` the block floor names. The

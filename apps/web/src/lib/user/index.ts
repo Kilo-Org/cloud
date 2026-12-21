@@ -24,6 +24,8 @@ import {
   WebAuthorityHoldUnavailable,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+import { getUserUUID } from '@kilocode/web-shared/lib/user/server';
+import { getIndexStorage } from '@/lib/code-indexing/storage';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import {
   backfillSearchableDisplayName,
@@ -3106,10 +3108,41 @@ export async function anonymizeCloudUserData(
   await tx.delete(user_moderation_mutes).where(eq(user_moderation_mutes.blocker_user_id, userId));
   await tx.delete(user_terms_acceptances).where(eq(user_terms_acceptances.kilo_user_id, userId));
 
-  // Code indexing data
+  // Code indexing data. Personal index vectors live in the vector store under
+  // the derived personal index id; purge them before dropping the manifest rows
+  // so a storage failure rolls back the deletion and can be retried. Accounts
+  // without personal-index metadata skip storage entirely.
+  const personalIndexId = getUserUUID(user);
+  const [personalIndexManifest] = await tx
+    .select({ id: code_indexing_manifest.id })
+    .from(code_indexing_manifest)
+    .where(eq(code_indexing_manifest.organization_id, personalIndexId))
+    .limit(1);
+  const [personalIndexSearch] = await tx
+    .select({ id: code_indexing_search.id })
+    .from(code_indexing_search)
+    .where(eq(code_indexing_search.organization_id, personalIndexId))
+    .limit(1);
+  if (personalIndexManifest || personalIndexSearch) {
+    await getIndexStorage().deleteOrganizationIndex(personalIndexId);
+  }
   await tx.delete(source_embeddings).where(eq(source_embeddings.kilo_user_id, userId));
-  await tx.delete(code_indexing_search).where(eq(code_indexing_search.kilo_user_id, userId));
-  await tx.delete(code_indexing_manifest).where(eq(code_indexing_manifest.kilo_user_id, userId));
+  await tx
+    .delete(code_indexing_search)
+    .where(
+      or(
+        eq(code_indexing_search.kilo_user_id, userId),
+        eq(code_indexing_search.organization_id, personalIndexId)
+      )
+    );
+  await tx
+    .delete(code_indexing_manifest)
+    .where(
+      or(
+        eq(code_indexing_manifest.kilo_user_id, userId),
+        eq(code_indexing_manifest.organization_id, personalIndexId)
+      )
+    );
 
   // ── 3. Anonymize PII in retained tables ──────────────────────────────
 

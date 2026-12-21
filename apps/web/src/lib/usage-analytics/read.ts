@@ -3,6 +3,7 @@ import { sql, type SQL } from 'drizzle-orm';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
+import { isConfirmedVercelProduction } from '@kilocode/web-shared/lib/vercel-deployment';
 import {
   assertSignedOrganizationScope,
   ensureOrganizationAccess,
@@ -187,9 +188,7 @@ const LIVE_FALLBACK_SQLSTATES: ReadonlySet<string> = new Set(['57014', '55P03', 
  * little usage to scan.
  */
 function maxLiveMs(): number | null {
-  const production =
-    process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production';
-  return production ? MAX_LIVE_MS_IN_PRODUCTION : null;
+  return isConfirmedVercelProduction(process.env) ? MAX_LIVE_MS_IN_PRODUCTION : null;
 }
 
 /** The readable coverage of a scope that is not a sales demo, from the built coverage. */

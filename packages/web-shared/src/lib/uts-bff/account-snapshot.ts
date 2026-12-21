@@ -17,6 +17,7 @@ import {
   isSoftDeletedBlockedReason,
   isDeletionInProgressBlockedReason,
 } from '@kilocode/db/user-soft-delete';
+import { isConfirmedVercelProduction } from '@kilocode/web-shared/lib/vercel-deployment';
 import {
   AccountImportRequestSchema,
   OrgRoleSchema,
@@ -277,11 +278,7 @@ export function isUtsAccountCanary(
   userId: string,
   env: Readonly<Record<string, string | undefined>> = process.env
 ): boolean {
-  return (
-    env.VERCEL_ENV === 'production' &&
-    env.VERCEL_TARGET_ENV === 'production' &&
-    env.UTS_ACCOUNT_IMPORT_CANARY_ID === userId
-  );
+  return isConfirmedVercelProduction(env) && env.UTS_ACCOUNT_IMPORT_CANARY_ID === userId;
 }
 
 /** Read the account and its credentials together, without holding a Web DB transaction over HTTP. */

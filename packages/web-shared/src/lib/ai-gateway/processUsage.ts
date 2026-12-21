@@ -14,6 +14,7 @@ import {
   isDelegatedBillingProvider,
   isPromotionalModelProvider,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-type-predicates';
+import { isConfirmedVercelProduction } from '@kilocode/web-shared/lib/vercel-deployment';
 import { db, isUSRegion } from '../drizzle';
 import { recordUsageInPrimaryRegion } from './usage-record-client';
 import { after } from 'next/server';
@@ -475,9 +476,7 @@ async function enqueueUsageWithinLifetime(
 type UsageAccountingTransport = 'queue' | 'direct';
 
 function usageAccountingTransport(): UsageAccountingTransport {
-  const production =
-    process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production';
-  return production ? 'queue' : 'direct';
+  return isConfirmedVercelProduction(process.env) ? 'queue' : 'direct';
 }
 
 export async function logMicrodollarUsage(

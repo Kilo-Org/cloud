@@ -2,6 +2,7 @@ import 'server-only';
 
 import { attachDatabasePool } from '@vercel/functions';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { isConfirmedVercelProduction } from '@kilocode/web-shared/lib/vercel-deployment';
 import { factoryBlobStore } from './blob';
 import { openFactoryDatabase, type FactoryDatabase } from './database';
 import { hasFactoryGrant } from './grants';
@@ -10,8 +11,7 @@ import { readFactoryInstructions } from './instructions';
 function factoryEnabled() {
   return (
     process.env.FACTORY_ENABLED === 'true' &&
-    (process.env.VERCEL !== '1' ||
-      (process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production'))
+    (process.env.VERCEL !== '1' || isConfirmedVercelProduction(process.env))
   );
 }
 

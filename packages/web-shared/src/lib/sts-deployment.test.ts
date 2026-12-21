@@ -6,6 +6,7 @@ import {
   stsEnvironmentOfRuntime,
   stsIssuerOfDeployment,
 } from './sts-deployment';
+import { isConfirmedVercelProduction } from './vercel-deployment';
 
 const PRODUCTION = { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' } as const;
 const STAGING = { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' } as const;
@@ -30,6 +31,22 @@ describe('stsEnvironmentOfRuntime', () => {
     expect(
       stsEnvironmentOfRuntime({ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' })
     ).toBeNull();
+  });
+});
+
+describe('isConfirmedVercelProduction', () => {
+  it('requires both Vercel labels to be exactly production', () => {
+    expect(isConfirmedVercelProduction(PRODUCTION)).toBe(true);
+    expect(isConfirmedVercelProduction({ VERCEL_ENV: 'production' })).toBe(false);
+    expect(isConfirmedVercelProduction({ VERCEL_TARGET_ENV: 'production' })).toBe(false);
+    expect(
+      isConfirmedVercelProduction({ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'production' })
+    ).toBe(false);
+    expect(
+      isConfirmedVercelProduction({ VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'preview' })
+    ).toBe(false);
+    expect(isConfirmedVercelProduction(STAGING)).toBe(false);
+    expect(isConfirmedVercelProduction(LOCAL)).toBe(false);
   });
 });
 

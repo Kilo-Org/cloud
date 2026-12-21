@@ -1,5 +1,6 @@
 import { LOCAL_STS_ISSUER, STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
+import { isConfirmedVercelProduction } from './vercel-deployment';
 
 /**
  * Pure STS deployment classification for the web and AI-gateway apps. This module imports no STS
@@ -24,7 +25,7 @@ export function isOutsideVercel(runtime: StsDeploymentRuntime): boolean {
 
 /** Whether this is a confirmed Vercel production deployment: both labels `production`. */
 export function isConfirmedVercelProductionSts(runtime: StsDeploymentRuntime): boolean {
-  return runtime.VERCEL_ENV === 'production' && runtime.VERCEL_TARGET_ENV === 'production';
+  return isConfirmedVercelProduction(runtime);
 }
 
 /**

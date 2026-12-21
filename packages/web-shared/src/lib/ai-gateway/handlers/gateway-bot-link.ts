@@ -9,6 +9,7 @@ import {
 } from '@kilocode/web-shared/lib/internal-service-url';
 import { stsIssuerOfDeployment } from '@kilocode/web-shared/lib/sts-deployment';
 import { stsServiceTokenWithin } from '@kilocode/web-shared/lib/sts-service-tokens';
+import { isConfirmedVercelProduction } from '@kilocode/web-shared/lib/vercel-deployment';
 
 const scope = STS_WEB_BOT_LINK_VALIDATE;
 const answer = z.strictObject({ valid: z.boolean() });
@@ -29,7 +30,7 @@ export type GatewayBotLink = {
  * deployed environment (local development and tests).
  */
 function validatorBase(): string | null {
-  if (process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production') {
+  if (isConfirmedVercelProduction(process.env)) {
     return 'https://app.kilo.ai';
   }
   // Any other Vercel deployment (a preview, or a development deployment) has no pinned Web

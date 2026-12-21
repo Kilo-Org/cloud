@@ -1,5 +1,6 @@
 import { AccountCheckRequestSchema } from '@kilocode/uts-contracts';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
+import { isConfirmedVercelProduction } from '@kilocode/web-shared/lib/vercel-deployment';
 import {
   utsBrowserSessionEnvironment,
   utsBrowserSessionServingEnvironment,
@@ -31,10 +32,7 @@ export function utsAccountImportDrain(
   env: Readonly<Record<string, string | undefined>>
 ): UtsImportScope | null {
   const production =
-    env.NODE_ENV === 'production' &&
-    env.VERCEL === '1' &&
-    env.VERCEL_ENV === 'production' &&
-    env.VERCEL_TARGET_ENV === 'production';
+    env.NODE_ENV === 'production' && env.VERCEL === '1' && isConfirmedVercelProduction(env);
   if (!production && !(env.NODE_ENV === 'development' && webAccountCopyEnabled(env))) return null;
 
   const sender = env.UTS_ACCOUNT_IMPORT_DRAIN ?? 'off';

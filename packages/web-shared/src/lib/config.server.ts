@@ -1,21 +1,19 @@
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
+import {
+  isConfirmedVercelProduction,
+  type VercelDeploymentEnvironment,
+} from '@kilocode/web-shared/lib/vercel-deployment';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
 import 'server-only';
 import type { GATEWAY_PRODUCTION_SECRET_NAMES } from '@kilocode/web-shared/lib/ai-gateway/production-secret-names';
 
-export type DeploymentEnvironment = { VERCEL_ENV?: string; VERCEL_TARGET_ENV?: string };
+export type DeploymentEnvironment = VercelDeploymentEnvironment;
 
 const deploymentEnvironment: DeploymentEnvironment = {
   VERCEL_ENV: process.env.VERCEL_ENV,
   VERCEL_TARGET_ENV: process.env.VERCEL_TARGET_ENV,
 };
-
-// Vercel sets both values to `production` only on a production deployment of the production
-// target; a preview or local runtime never has both, whatever its NODE_ENV.
-function isConfirmedVercelProduction(env: DeploymentEnvironment): boolean {
-  return env.VERCEL_ENV === 'production' && env.VERCEL_TARGET_ENV === 'production';
-}
 
 /** The running function's deployment identity, read at call time rather than at module load. */
 export function isConfirmedProductionRuntime(): boolean {

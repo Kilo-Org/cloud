@@ -3,6 +3,7 @@ import {
   installServerSecretRead,
   type ServerSecretRead,
 } from '@kilocode/web-shared/lib/server-secret';
+import { isConfirmedVercelProduction } from '@kilocode/web-shared/lib/vercel-deployment';
 import {
   markStsTransportLoadFailure,
   reportStsSecretReadFailure,
@@ -155,7 +156,7 @@ export function installStsSecretRead(
   if (process.env.NEXT_PHASE === 'phase-production-build') return;
   const names = new Set<string>();
   const optional = new Set<string>();
-  if (process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production') {
+  if (isConfirmedVercelProduction(process.env)) {
     for (const name of productionNames) names.add(name);
     for (const name of optionalNames) {
       names.add(name);

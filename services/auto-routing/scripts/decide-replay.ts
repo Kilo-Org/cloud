@@ -45,7 +45,7 @@ function chatBody(testCase: ClassifierCase): ChatBody {
   const { input } = testCase;
   if (!input.userPromptPrefix) throw new Error('Golden case is missing a user prompt');
   return {
-    model: 'kilo-auto/efficient',
+    model: input.requestedModel,
     stream: input.stream,
     messages: [
       ...(input.systemPromptPrefix
@@ -78,10 +78,7 @@ function decidePayload(
   body: ChatBody,
   identity: { userId: string; sessionId: string; machineId: string }
 ): MirrorPayload {
-  const input = normalizeClassifierInput('chat_completions', body, {
-    requestedModel: body.model,
-    providerHints: { provider: null, providerOptions: null },
-  });
+  const input = normalizeClassifierInput('chat_completions', body);
   if (!input) throw new Error('Could not normalize the synthetic request');
   const requiredInputModalities = detectRequiredInputModalities(body);
   const promptTokensEstimate = estimateRoutingTokens(body);

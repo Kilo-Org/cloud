@@ -1,11 +1,13 @@
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, URL } from 'node:url';
 import { expect, test } from 'vitest';
+import { CLASSIFIER_CASES } from '../../auto-routing-benchmark/src/datasets/classifier-cases';
 
 const replay = fileURLToPath(new URL('../scripts/decide-replay.ts', import.meta.url));
 const fetchProbe = `data:text/javascript,${encodeURIComponent(`
-  globalThis.fetch = async (target) => {
+  globalThis.fetch = async (target, init) => {
     console.log('fetch attempted:', target);
+    console.log('fetch body:', init?.body);
     return new Response(null, { status: 401 });
   };
 `)}`;
@@ -64,4 +66,12 @@ test('uses numeric loopback by default without proxy settings', () => {
   expect(result.stdout).toContain('fetch attempted: http://127.0.0.1:8810/decide');
   expect(result.status).toBe(1);
   expect(result.stderr).toContain('HTTP 401');
+});
+
+test('sends the classifier case requested model in the replay payload', () => {
+  const result = runReplay();
+  const bodyLine = result.stdout.split('\n').find(line => line.startsWith('fetch body: '));
+  expect(bodyLine).toBeDefined();
+  const payload = JSON.parse(bodyLine!.slice('fetch body: '.length));
+  expect(payload.input.requestedModel).toBe(CLASSIFIER_CASES[0].input.requestedModel);
 });

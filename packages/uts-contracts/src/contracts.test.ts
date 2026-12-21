@@ -197,11 +197,14 @@ import {
 } from './oauth';
 import { KILO_PI_CLIENT_ID, firstPartyClient, isKiloWebLoopbackRedirect } from './clients';
 import {
+  AI_ATTRIBUTION_IDENTITY_READ_SCOPE,
   KILO_API_AUDIENCE,
   KILO_API_HOME_WIDGET_SCOPE,
+  KILO_API_PROFILE_READ_SCOPE,
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_GATEWAY_PROFILE_READ_SCOPE,
+  SANDBOX_DESTINATION_SCOPES,
   SESSION_INGEST_INSTANCES_READ_SCOPE,
   THIRD_PARTY_CLIENTS,
   UTS_ACCOUNT_AUDIENCE,
@@ -209,10 +212,21 @@ import {
   UTS_OPENID_SCOPE,
   UTS_PREREGISTERED_THIRD_PARTY_SCOPES,
   isOidcScope,
+  isSandboxDestinationScope,
   oidcClaimsOf,
   oidcScopeOfWire,
   utsScopeEntry,
 } from './scopes';
+import {
+  SandboxGrantScopesSchema,
+  SandboxGrantTtlSchema,
+  SandboxResourceIdSchema,
+  SandboxScopeSchema,
+  SandboxSessionKeySchema,
+  UTS_SANDBOX_GRANT_MAX_SCOPES,
+  UTS_SANDBOX_GRANT_MAX_TTL_SECONDS,
+  UTS_SANDBOX_GRANT_MIN_TTL_SECONDS,
+} from './sandbox';
 import { UTS_KEYS_REVOKE_KID_SCOPE, UTS_KEYS_STAFF_LIST } from './key-revocation';
 import { UTS_RECOVERY_CLEAR_SCOPE } from './credential-recovery';
 import {
@@ -268,6 +282,55 @@ describe('BFF attribution resource scopes', () => {
   it('offers attribution only with a registered origin', () => {
     expect(bffAttributionResourceScopes(false)).toEqual([]);
     expect(bffAttributionResourceScopes(true)).toEqual(BFF_ATTRIBUTION_RESOURCE_SCOPES);
+  });
+});
+
+describe('the sandbox destination scopes', () => {
+  it('keeps the allowlist on the canonical registered scope constants', () => {
+    expect(SANDBOX_DESTINATION_SCOPES).toEqual([
+      KILO_API_PROFILE_READ_SCOPE,
+      KILO_GATEWAY_INFERENCE_SCOPE,
+      AI_ATTRIBUTION_IDENTITY_READ_SCOPE,
+    ]);
+    expect(BFF_ATTRIBUTION_RESOURCE_SCOPES).toContain(AI_ATTRIBUTION_IDENTITY_READ_SCOPE);
+    for (const scope of SANDBOX_DESTINATION_SCOPES) {
+      expect(utsScopeEntry(scope)).not.toBeNull();
+      expect(isSandboxDestinationScope(scope)).toBe(true);
+    }
+    expect(isSandboxDestinationScope('cloud-agent-next:sandboxes.v1.use')).toBe(false);
+  });
+
+  it('keeps role eligibility on the registry subjects', () => {
+    expect(utsScopeEntry(KILO_API_PROFILE_READ_SCOPE)?.subjects).toEqual({ kind: 'any_user' });
+    expect(utsScopeEntry(KILO_GATEWAY_INFERENCE_SCOPE)?.subjects).toEqual({ kind: 'any_user' });
+    expect(utsScopeEntry(AI_ATTRIBUTION_IDENTITY_READ_SCOPE)?.subjects).toEqual({
+      kind: 'org_member',
+      roles: ['owner', 'member'],
+    });
+  });
+
+  it('exports the shared sandbox schema primitives used by the request schemas', () => {
+    expect(SandboxGrantTtlSchema.safeParse(UTS_SANDBOX_GRANT_MIN_TTL_SECONDS).success).toBe(true);
+    expect(SandboxGrantTtlSchema.safeParse(UTS_SANDBOX_GRANT_MIN_TTL_SECONDS - 1).success).toBe(
+      false
+    );
+    expect(SandboxGrantTtlSchema.safeParse(UTS_SANDBOX_GRANT_MAX_TTL_SECONDS + 1).success).toBe(
+      false
+    );
+    expect(SandboxGrantTtlSchema.safeParse(UTS_SANDBOX_GRANT_MIN_TTL_SECONDS + 0.5).success).toBe(
+      false
+    );
+    expect(SandboxGrantScopesSchema.safeParse([]).success).toBe(false);
+    expect(
+      SandboxGrantScopesSchema.safeParse(
+        Array.from({ length: UTS_SANDBOX_GRANT_MAX_SCOPES + 1 }, () => KILO_API_PROFILE_READ_SCOPE)
+      ).success
+    ).toBe(false);
+    expect(SandboxGrantScopesSchema.safeParse(['not a scope']).success).toBe(false);
+    expect(SandboxResourceIdSchema.safeParse('').success).toBe(false);
+    expect(SandboxResourceIdSchema.safeParse('x'.repeat(257)).success).toBe(false);
+    expect(SandboxSessionKeySchema.safeParse('session:01').success).toBe(false);
+    expect(SandboxScopeSchema.safeParse('not a scope').success).toBe(false);
   });
 });
 

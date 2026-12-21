@@ -5,6 +5,7 @@ import {
   type UtsScopeEntry,
   isPersonalRuntimeControlScope,
   isPreregisteredThirdPartyClientId,
+  isSandboxDestinationScope,
   utsScopeEntry,
   workflowScopeEligible,
 } from '@kilocode/uts-contracts';
@@ -23,6 +24,18 @@ export function roleAllowsScope(entry: UtsScopeEntry, role: UtsOrgRole | null): 
     subjects.roles === 'any' ||
     (role !== null && subjects.roles.includes(role))
   );
+}
+
+/**
+ * Whether a sandbox grant may carry `scope` for a subject holding `role`: the scope must be one of
+ * the sandbox destination scopes, registered, and permitted for the role by its registry subjects.
+ * A role-limited destination such as `ai-attribution:identity.read` is refused without an
+ * organization role or for a role outside its list.
+ */
+export function sandboxDestinationScopeAllowed(scope: string, role: UtsOrgRole | null): boolean {
+  if (!isSandboxDestinationScope(scope)) return false;
+  const entry = utsScopeEntry(scope);
+  return entry !== null && roleAllowsScope(entry, role);
 }
 
 /** The client of an OAuth request, as the registry's `allowedClients` names it. */

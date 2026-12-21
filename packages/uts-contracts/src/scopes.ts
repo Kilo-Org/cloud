@@ -120,8 +120,7 @@ export type UtsScopeEntry = {
    * delegated token with an `act` actor chain (design 5.10). A renewable runtime delegation rule
    * can still mint its target scope when this is false (for example `kilo-gateway:inference`
    * delegated from `kilo-api:cloud-agent.sessions.write`), and the sandbox broker's mint uses its
-   * own fixed scope allowlist (`kilo-api:profile.read`, `kilo-gateway:inference`, and role-checked
-   * `ai-attribution:identity.read`) instead of this flag.
+   * own fixed destination allowlist (`SANDBOX_DESTINATION_SCOPES`) instead of this flag.
    */
   delegable: boolean;
   /**
@@ -394,6 +393,8 @@ export const KILO_GATEWAY_AUDIENCE = 'kilo-gateway';
  */
 export const KILO_GATEWAY_INFERENCE_SCOPE = 'kilo-gateway:inference';
 export const KILO_GATEWAY_PROFILE_READ_SCOPE = 'kilo-gateway:profile.read';
+/** The attribution Worker's identity read for a bound organization. */
+export const AI_ATTRIBUTION_IDENTITY_READ_SCOPE = 'ai-attribution:identity.read';
 
 export const UTS_PREREGISTERED_THIRD_PARTY_SCOPES = [
   KILO_GATEWAY_INFERENCE_SCOPE,
@@ -611,6 +612,21 @@ export type SandboxV1Scope = (typeof SANDBOX_V1_SCOPES)[keyof typeof SANDBOX_V1_
 
 export function isSandboxV1Scope(scope: string): scope is SandboxV1Scope {
   return Object.values<string>(SANDBOX_V1_SCOPES).includes(scope);
+}
+
+/**
+ * The destination scopes a sandbox grant may carry (design 5.10; contract C5). Each destination's
+ * role and organization eligibility comes from its `UTS_SCOPE_REGISTRY` entry; this list is the
+ * one source for which destinations a sandbox may reach.
+ */
+export const SANDBOX_DESTINATION_SCOPES = [
+  KILO_API_PROFILE_READ_SCOPE,
+  KILO_GATEWAY_INFERENCE_SCOPE,
+  AI_ATTRIBUTION_IDENTITY_READ_SCOPE,
+] as const;
+
+export function isSandboxDestinationScope(scope: string): boolean {
+  return SANDBOX_DESTINATION_SCOPES.some(allowed => allowed === scope);
 }
 
 /** Audience and staff scope for `services/internal-read-proxy` token management. */
@@ -1150,7 +1166,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   [BITBUCKET_CODE_REVIEW_SCOPES.webhookDelete]: bitbucketCodeReviewScope(),
   // Phase 4 Batch A (2026-11-26). The attribution Worker rechecks the exact role itself. The BFF
   // mints both for a signed-in organization member, as above.
-  'ai-attribution:identity.read': firstPartyScope('ai-attribution', [CLI, BFF], {
+  [AI_ATTRIBUTION_IDENTITY_READ_SCOPE]: firstPartyScope('ai-attribution', [CLI, BFF], {
     requiresSession: true,
     orgRoles: ['owner', 'member'],
   }),
@@ -1530,7 +1546,7 @@ export const BFF_ORG_RESOURCE_SCOPES = [
  * receiving Attribution Worker's origin.
  */
 export const BFF_ATTRIBUTION_RESOURCE_SCOPES = [
-  'ai-attribution:identity.read',
+  AI_ATTRIBUTION_IDENTITY_READ_SCOPE,
   'ai-attribution:attributions.write',
 ] as const;
 

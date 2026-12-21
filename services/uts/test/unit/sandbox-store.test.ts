@@ -1,3 +1,7 @@
+import {
+  AI_ATTRIBUTION_IDENTITY_READ_SCOPE,
+  KILO_GATEWAY_INFERENCE_SCOPE,
+} from '@kilocode/uts-contracts';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it, vi } from 'vitest';
 import type * as DbClient from '../../src/db/client';
@@ -47,7 +51,10 @@ function input(overrides: Partial<SandboxGrantInput> = {}): SandboxGrantInput {
   };
 }
 
-function authorityPorts(authorityVersion?: number): AuthorityPorts {
+function authorityPorts(
+  authorityVersion?: number,
+  role: 'owner' | 'admin' | 'member' = 'member'
+): AuthorityPorts {
   return {
     orgs: vi.fn(async () => ({
       outcome: 'ok' as const,
@@ -55,7 +62,7 @@ function authorityPorts(authorityVersion?: number): AuthorityPorts {
         {
           id: ORG,
           name: 'Target',
-          role: 'member' as const,
+          role,
           ssoEnforcement: 'off' as const,
         },
       ],
@@ -109,6 +116,7 @@ function mintStore(options: {
   } | null;
   respond?: (text: string, params: unknown[], index: number) => unknown[];
   authorityVersion?: number;
+  role?: 'owner' | 'admin' | 'member';
 }) {
   const scripted = scriptedTx(options.respond);
   const bindingDb = {
@@ -130,7 +138,7 @@ function mintStore(options: {
   } as unknown as UtsDb;
   const drizzle = vi.fn((work: (db: UtsDb) => Promise<unknown>) => work(bindingDb));
   const transaction = vi.fn((work: (tx: UtsDb) => Promise<unknown>) => work(scripted.tx));
-  const ports = authorityPorts(options.authorityVersion);
+  const ports = authorityPorts(options.authorityVersion, options.role);
   const store = identityStoreSandboxGrants(
     { drizzle, transaction } as unknown as IdentityStore,
     ports,
@@ -169,9 +177,19 @@ describe('sandbox grant store issue', () => {
     for (const overrides of [
       { ttlSeconds: 0 },
       { ttlSeconds: 100_000 },
+      { ttlSeconds: 60.5 },
       { scopes: [] },
+      { scopes: ['not a scope'] },
+      { scopes: ['kilo-api:profile.read', 'kilo-api:profile.read'] },
+      { scopes: ['kilo-gateway:inference', 'kilo-api:profile.read'] },
+      { scopes: Array.from({ length: 65 }, () => 'kilo-api:profile.read') },
       { sessionId: 'missing-counter' },
+      { sessionId: '' },
+      { sessionId: `${'x'.repeat(256)}:0` },
       { authorizationId: '' },
+      { authorizationId: 'x'.repeat(257) },
+      { allocationId: '' },
+      { allocationId: 'x'.repeat(257) },
     ]) {
       await expect(store.issue(input(overrides))).rejects.toMatchObject(invalidInput);
     }
@@ -179,6 +197,48 @@ describe('sandbox grant store issue', () => {
     expect(ports.orgs).not.toHaveBeenCalled();
     expect(ports.sso).not.toHaveBeenCalled();
     expect(transaction).not.toHaveBeenCalled();
+  });
+
+  it('derives sandbox destination role eligibility from the scope registry', async () => {
+    const allowed = scriptedTx((_text, _params, index) =>
+      index === 1 ? [{ outcome: 'issued', grant_id: 'grant-1', expires_at: 1_800_003_600 }] : []
+    );
+    await expect(
+      storeWith(allowed.tx, authorityPorts(undefined, 'owner')).store.issue(
+        input({ scopes: [AI_ATTRIBUTION_IDENTITY_READ_SCOPE] })
+      )
+    ).resolves.toMatchObject({ outcome: 'issued' });
+    expect(allowed.statements[1]?.params).toContain('allowed');
+
+    const anyRole = scriptedTx((_text, _params, index) =>
+      index === 1 ? [{ outcome: 'issued', grant_id: 'grant-1', expires_at: 1_800_003_600 }] : []
+    );
+    await expect(
+      storeWith(anyRole.tx, authorityPorts(undefined, 'admin')).store.issue(
+        input({ scopes: [KILO_GATEWAY_INFERENCE_SCOPE] })
+      )
+    ).resolves.toMatchObject({ outcome: 'issued' });
+    expect(anyRole.statements[1]?.params).toContain('allowed');
+
+    const denied = scriptedTx((_text, _params, index) =>
+      index === 1 ? [{ outcome: 'scope_denied', grant_id: null, expires_at: null }] : []
+    );
+    await expect(
+      storeWith(denied.tx, authorityPorts(undefined, 'admin')).store.issue(
+        input({ scopes: [AI_ATTRIBUTION_IDENTITY_READ_SCOPE] })
+      )
+    ).resolves.toEqual({ outcome: 'scope_denied' });
+    expect(denied.statements[1]?.params).toContain('scope_denied');
+
+    const outside = scriptedTx((_text, _params, index) =>
+      index === 1 ? [{ outcome: 'scope_denied', grant_id: null, expires_at: null }] : []
+    );
+    await expect(
+      storeWith(outside.tx, authorityPorts()).store.issue(
+        input({ scopes: ['cloud-agent-next:sandboxes.v1.use'] })
+      )
+    ).resolves.toEqual({ outcome: 'scope_denied' });
+    expect(outside.statements[1]?.params).toContain('scope_denied');
   });
 
   it('fails unavailable org authority before opening a transaction', async () => {
@@ -404,7 +464,7 @@ describe('sandbox grant store mint', () => {
   });
 
   it('denies a role-limited scope on an org-less grant', async () => {
-    const scope = 'ai-attribution:identity.read';
+    const scope = AI_ATTRIBUTION_IDENTITY_READ_SCOPE;
     const { store, statements } = mintStore({
       binding: { accountId: ACCOUNT, orgId: null, allowedScopes: [scope] },
       respond: (_text, _params, index) => (index === 1 ? [mintRow({ org_id: null })] : []),
@@ -413,6 +473,29 @@ describe('sandbox grant store mint', () => {
     await store.mint({ grantId: GRANT_ID, scope });
 
     expect(statements[1]?.params).toContain('scope_denied');
+  });
+
+  it('derives destination role eligibility from the scope registry for a bound organization', async () => {
+    const scope = AI_ATTRIBUTION_IDENTITY_READ_SCOPE;
+    const allowed = mintStore({
+      binding: { accountId: ACCOUNT, orgId: ORG, allowedScopes: [scope] },
+      role: 'owner',
+      respond: (_text, _params, index) =>
+        index === 1 ? [mintRow({ allowed_scopes: [scope] })] : [],
+    });
+
+    await allowed.store.mint({ grantId: GRANT_ID, scope });
+    expect(allowed.statements[1]?.params).toContain('allowed');
+
+    const denied = mintStore({
+      binding: { accountId: ACCOUNT, orgId: ORG, allowedScopes: [scope] },
+      role: 'admin',
+      respond: (_text, _params, index) =>
+        index === 1 ? [mintRow({ allowed_scopes: [scope] })] : [],
+    });
+
+    await denied.store.mint({ grantId: GRANT_ID, scope });
+    expect(denied.statements[1]?.params).toContain('scope_denied');
   });
 
   it('omits the subject_operations fence when authority carries no version', async () => {

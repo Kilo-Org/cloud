@@ -58,27 +58,39 @@ export const UTS_SANDBOX_GRANT_MAX_SCOPES = 64;
 export const UTS_SANDBOX_TOKEN_MAX_LIFETIME_SECONDS = 300;
 
 /** An opaque service-object id: the session, authorization or allocation it binds. */
-const ResourceIdSchema = z.string().min(1).max(256);
+export const SandboxResourceIdSchema = z.string().min(1).max(256);
 
 /**
  * A reserved sandbox session key, `<sessionId>:<generation>`: the Cloud Agent routing session id
  * and the decimal generation of the reservation. Every grant is issued under one.
  */
-export const SandboxSessionKeySchema = ResourceIdSchema.regex(/^.+:(?:0|[1-9]\d*)$/);
+export const SandboxSessionKeySchema = SandboxResourceIdSchema.regex(/^.+:(?:0|[1-9]\d*)$/);
+
+/** One destination scope a sandbox grant or token may name. */
+export const SandboxScopeSchema = UtsScopeSchema;
+
+/** The TTL bounds of a sandbox grant, in seconds. */
+export const SandboxGrantTtlSchema = z
+  .number()
+  .int()
+  .min(UTS_SANDBOX_GRANT_MIN_TTL_SECONDS)
+  .max(UTS_SANDBOX_GRANT_MAX_TTL_SECONDS);
+
+/** The destination scopes a sandbox grant may carry: at least one, at most the grant bound. */
+export const SandboxGrantScopesSchema = z
+  .array(SandboxScopeSchema)
+  .min(1)
+  .max(UTS_SANDBOX_GRANT_MAX_SCOPES);
 
 export const SandboxGrantRequestSchema = z.strictObject({
   /** The account the sandbox acts for. */
   sub: SubjectSchema,
   session_id: SandboxSessionKeySchema,
-  authorization_id: ResourceIdSchema,
-  allocation_id: ResourceIdSchema,
+  authorization_id: SandboxResourceIdSchema,
+  allocation_id: SandboxResourceIdSchema,
   org: z.uuid().optional(),
-  scopes: z.array(UtsScopeSchema).min(1).max(UTS_SANDBOX_GRANT_MAX_SCOPES),
-  ttl: z
-    .number()
-    .int()
-    .min(UTS_SANDBOX_GRANT_MIN_TTL_SECONDS)
-    .max(UTS_SANDBOX_GRANT_MAX_TTL_SECONDS),
+  scopes: SandboxGrantScopesSchema,
+  ttl: SandboxGrantTtlSchema,
 });
 
 /** `expires_at` is the grant's persisted expiry in epoch seconds. */
@@ -98,7 +110,7 @@ export type SandboxGrantEndRequest = z.infer<typeof SandboxGrantEndRequestSchema
 
 export const SandboxTokenRequestSchema = z.strictObject({
   grant_id: z.uuid(),
-  scope: UtsScopeSchema,
+  scope: SandboxScopeSchema,
 });
 
 /** The success answer. `expires_in` is the token's whole lifetime in seconds. */

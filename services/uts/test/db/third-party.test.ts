@@ -2999,8 +2999,8 @@ describe('dynamic client registration storage and 24h unconsented cleanup', () =
       const clientId = `https://rp-${randomUUID().slice(0, 8)}.example.com/client.json`;
       await owner.query(
         `INSERT INTO uts.third_party_clients
-           (client_id, client_name, redirect_uris, document, cache_expires_at, cache_seconds, status)
-         VALUES ($1, 'OIDC RP', ARRAY['https://rp.example.com/cb']::text[], $2::jsonb, now() + interval '1 hour', 3600, 'active')`,
+           (client_id, client_name, redirect_uris, document, fetched_at, cache_expires_at, cache_seconds, status)
+         VALUES ($1, 'OIDC RP', ARRAY['https://rp.example.com/cb']::text[], $2::jsonb, now(), now() + interval '1 hour', 3600, 'active')`,
         [
           clientId,
           JSON.stringify({

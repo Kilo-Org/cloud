@@ -428,7 +428,7 @@ it('rejects a superseded grant and does not revive retired consent after unsuspe
   await expect(validateBotGrant(memberProof)).resolves.toBe(false);
 });
 
-it('clears cascade-deleted 404 revocations and unblocks the queue behind twenty poison rows', async () => {
+it('clears cascade-deleted 404 revocations and unblocks the queue behind twenty stuck rows', async () => {
   const deletedUser = `oauth/${randomUUID()}`;
   const old = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000).toISOString();
   await db.insert(kilocode_users).values({
@@ -444,7 +444,7 @@ it('clears cascade-deleted 404 revocations and unblocks the queue behind twenty 
     source_version: 1,
     deleted: true,
   });
-  const poisonRows = Array.from({ length: 20 }, (_, index) => {
+  const stuckRows = Array.from({ length: 20 }, (_, index) => {
     const authorityDeleted = index === 19;
     return {
       grant_id: randomUUID(),
@@ -459,22 +459,22 @@ it('clears cascade-deleted 404 revocations and unblocks the queue behind twenty 
       next_retire_attempt_at: old,
     };
   });
-  await db.insert(platform_bot_grants).values(poisonRows);
+  await db.insert(platform_bot_grants).values(stuckRows);
   await db
     .update(platform_bot_grants)
     .set({ revoked_at: new Date(Date.now() - 60 * 60 * 1000).toISOString() })
     .where(eq(platform_bot_grants.grant_id, memberGrant));
-  const poisonIds: string[] = poisonRows.map(row => row.grant_id);
+  const stuckIds: string[] = stuckRows.map(row => row.grant_id);
   const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
-  mockRevokeFetch(grantId => (poisonIds.includes(grantId) ? 404 : 204));
+  mockRevokeFetch(grantId => (stuckIds.includes(grantId) ? 404 : 204));
 
   try {
     await flushPendingBotGrantRevocations();
-    const remainingPoison = await db
+    const remainingStuck = await db
       .select({ grant_id: platform_bot_grants.grant_id })
       .from(platform_bot_grants)
-      .where(inArray(platform_bot_grants.grant_id, poisonIds));
-    expect(remainingPoison).toEqual([]);
+      .where(inArray(platform_bot_grants.grant_id, stuckIds));
+    expect(remainingStuck).toEqual([]);
     expect(
       await db
         .select({ grant_id: platform_bot_grants.grant_id })

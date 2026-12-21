@@ -95,6 +95,9 @@ async function aggregateUsage(
   }
 
   const aggregatedUsage = [...usageByModelAndProvider.values()];
+  // Denominate against all aggregated provider rows for the model before the
+  // MINIMUM_TOKENS and MAXIMUM_ERROR_RATE display filters below, so the visible
+  // rows for a model can intentionally sum to less than 100%.
   const totalTokensByModel = new Map<string, number>();
 
   for (const usage of aggregatedUsage) {

@@ -2358,13 +2358,14 @@ async function resolveUserFromAuth(
     }
     const { kiloUserId, cloudAgentRuntimeProxied } = authorizationValidationResult;
     const webAdmission = !scope && acceptsBrowserSessions();
-    // /api/user serves the profile itself, so read it and admission in one primary snapshot.
+    // These routes read the profile and admission in one primary snapshot.
     // Other web routes keep the replica profile; the AI gateway keeps replica admission too.
     const primaryProfile =
       webAdmission &&
       !opts.adminOnly &&
       !cloudAgentRuntimeProxied &&
-      opts.requestPathname === '/api/user';
+      (opts.requestPathname === '/api/user' ||
+        opts.requestPathname === '/api/upload-cli-session-blob-v2');
     let user = await findUserById(kiloUserId, scope || primaryProfile ? db : readDb);
     let deletedOnPrimary = false;
     if (primaryProfile && !user) {

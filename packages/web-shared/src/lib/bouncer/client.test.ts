@@ -11,6 +11,10 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
 import { UTS_SIGNUP_JA4_DIGEST_RE } from '@kilocode/uts-contracts';
 
 import type * as BouncerClient from '@kilocode/web-shared/lib/bouncer/client';
+import {
+  CHARGE_EVENT_TYPES,
+  STORE_EVENT_TYPES,
+} from '@kilocode/web-shared/lib/bouncer/credit-event-contract';
 import { parseBouncerCreditEventBody } from '@kilocode/web-shared/lib/bouncer/credit-event-schema';
 import { signupOperationId } from '@kilocode/web-shared/lib/bouncer/signup';
 import { normalizeEmail } from '@kilocode/web-shared/lib/email-address';
@@ -781,6 +785,34 @@ describe('creditEventWireBody ja4', () => {
       referenceId: 'ref',
     });
     expect(body).not.toHaveProperty('ja4');
+  });
+});
+
+describe('parseBouncerCreditEventBody contract coverage', () => {
+  it('accepts every charge event type in the shared contract', () => {
+    for (const type of CHARGE_EVENT_TYPES) {
+      expect(parseBouncerCreditEventBody({ type, eventId: 'e', userId: 'u' })).not.toBeNull();
+    }
+  });
+
+  it('accepts every store event type in the shared contract', () => {
+    for (const type of STORE_EVENT_TYPES) {
+      expect(
+        parseBouncerCreditEventBody({
+          type,
+          eventId: 'e',
+          userId: 'u',
+          provider: 'apple',
+          referenceId: 'r',
+        })
+      ).not.toBeNull();
+    }
+  });
+
+  it('rejects an unknown event type', () => {
+    expect(
+      parseBouncerCreditEventBody({ type: 'charge.unknown', eventId: 'e', userId: 'u' })
+    ).toBeNull();
   });
 });
 

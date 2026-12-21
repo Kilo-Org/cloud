@@ -19,6 +19,14 @@ import {
   type BouncerTokenRefusal,
   type BouncerTokenWait,
 } from '@kilocode/web-shared/lib/bouncer/sts-auth';
+import {
+  STORE_EVENT_TYPES,
+  type ChargeEventType,
+  type StoreEnvironment,
+  type StoreEventType,
+  type StoreProvider,
+  type StoreReason,
+} from '@kilocode/web-shared/lib/bouncer/credit-event-contract';
 import type { BouncerScope } from '@kilocode/web-shared/lib/bouncer/sts-auth-contract';
 import { BOUNCER_URL } from '@kilocode/web-shared/lib/config.server';
 import { parseInternalServiceEndpoint } from '@kilocode/web-shared/lib/internal-service-url';
@@ -99,11 +107,7 @@ type CreditSubject = {
   ja4?: string | null;
 };
 
-/** The store that sent a money event. */
-export type StoreProvider = 'apple' | 'google';
-
-/** The reason a store refunded, as the caller classified it from the store payload. */
-export type StoreReason = 'requested' | 'issue' | 'other';
+export type { StoreEnvironment, StoreProvider, StoreReason };
 
 /**
  * An App Store or Google Play money event. The caller verifies the store payload and resolves the
@@ -128,40 +132,48 @@ type StoreSubject = {
   /** Apple `transactionId`, or the Google order id. */
   referenceId: string;
   /** Report production events only; bouncer logs this field. */
-  environment?: 'production' | 'sandbox';
+  environment?: StoreEnvironment;
 };
 
-export type StoreEventKind =
-  | { type: 'store.purchase'; amountCents?: number }
-  | { type: 'store.refund'; reason: StoreReason }
+type StoreEventByType = {
+  'store.purchase': { amountCents?: number };
+  'store.refund': { reason: StoreReason };
   /** Apple `CONSUMPTION_REQUEST`: the customer asked for a refund; the outcome is still open. */
-  | { type: 'store.refund_requested' }
+  'store.refund_requested': Record<never, never>;
   /** Apple `REFUND_DECLINED`: the store declined the refund request. */
-  | { type: 'store.refund_declined' }
-  | { type: 'store.refund_reversed' }
-  | { type: 'store.revoked' };
+  'store.refund_declined': Record<never, never>;
+  'store.refund_reversed': Record<never, never>;
+  'store.revoked': Record<never, never>;
+};
+
+export type StoreEventKind = {
+  [K in StoreEventType]: { type: K } & StoreEventByType[K];
+}[StoreEventType];
 
 export type StoreCreditEvent = StoreSubject & StoreEventKind;
 
-export type CreditEvent =
-  | (CreditSubject &
-      (
-        | {
-            type: 'charge.attempted';
-            flow: CreditFlow;
-            amountCents: number;
-            accountCreatedAt: Date | string;
-            /** The payer's `microdollars_used` at charge time. */
-            accountUsedMicrodollars?: number | null;
-            ipCountry?: string | null;
-            cardCountry?: string | null;
-          }
-        | { type: 'charge.succeeded'; amountCents: number }
-        | { type: 'charge.failed' }
-        | { type: 'charge.disputed' | 'charge.dispute_won'; disputeId: string }
-        | { type: 'charge.early_fraud_warning' }
-      ))
-  | StoreCreditEvent;
+type ChargeEventByType = {
+  'charge.attempted': {
+    flow: CreditFlow;
+    amountCents: number;
+    accountCreatedAt: Date | string;
+    /** The payer's `microdollars_used` at charge time. */
+    accountUsedMicrodollars?: number | null;
+    ipCountry?: string | null;
+    cardCountry?: string | null;
+  };
+  'charge.succeeded': { amountCents: number };
+  'charge.failed': Record<never, never>;
+  'charge.disputed': { disputeId: string };
+  'charge.dispute_won': { disputeId: string };
+  'charge.early_fraud_warning': Record<never, never>;
+};
+
+type ChargeEventKind = {
+  [K in ChargeEventType]: { type: K } & ChargeEventByType[K];
+}[ChargeEventType];
+
+export type CreditEvent = (CreditSubject & ChargeEventKind) | StoreCreditEvent;
 
 /** The inference API family a usage event came from. */
 export type ApiKind =
@@ -785,17 +797,10 @@ const BOUNCER_ROUTES: Readonly<
   [RELEASE_PATH]: { scope: 'bouncer:decide', wait: BOUNCER_AFTER_RESPONSE_WAIT },
 };
 
-const STORE_EVENT_TYPES: Record<StoreCreditEvent['type'], true> = {
-  'store.purchase': true,
-  'store.refund': true,
-  'store.refund_requested': true,
-  'store.refund_declined': true,
-  'store.refund_reversed': true,
-  'store.revoked': true,
-};
+const STORE_EVENT_TYPE_SET: ReadonlySet<string> = new Set(STORE_EVENT_TYPES);
 
 function isStoreCreditEvent(event: CreditEvent): event is StoreCreditEvent {
-  return event.type in STORE_EVENT_TYPES;
+  return STORE_EVENT_TYPE_SET.has(event.type);
 }
 
 /**

@@ -1,5 +1,13 @@
 import * as z from 'zod';
 
+import {
+  CHARGE_EVENT_TYPES,
+  STORE_ENVIRONMENTS,
+  STORE_EVENT_TYPES,
+  STORE_PROVIDERS,
+  STORE_REASONS,
+} from './credit-event-contract';
+
 /**
  * Runtime validator for the persisted credit-event wire body.
  *
@@ -13,23 +21,9 @@ import * as z from 'zod';
  * bouncer validates the rest, so a body that passes this schema but is rejected by bouncer surfaces
  * as a visible 400 that the outbox retries.
  */
-const chargeEventType = z.enum([
-  'charge.attempted',
-  'charge.succeeded',
-  'charge.failed',
-  'charge.disputed',
-  'charge.dispute_won',
-  'charge.early_fraud_warning',
-]);
+const chargeEventType = z.enum(CHARGE_EVENT_TYPES);
 
-const storeEventType = z.enum([
-  'store.purchase',
-  'store.refund',
-  'store.refund_requested',
-  'store.refund_declined',
-  'store.refund_reversed',
-  'store.revoked',
-]);
+const storeEventType = z.enum(STORE_EVENT_TYPES);
 
 const chargeBodySchema = z
   .object({
@@ -58,12 +52,12 @@ const storeBodySchema = z
     userId: z.string().min(1),
     orgId: z.string().optional(),
     occurredAt: z.string().optional(),
-    provider: z.enum(['apple', 'google']),
+    provider: z.enum(STORE_PROVIDERS),
     originalTransactionId: z.string().optional(),
     referenceId: z.string().min(1),
-    environment: z.enum(['production', 'sandbox']).optional(),
+    environment: z.enum(STORE_ENVIRONMENTS).optional(),
     amountCents: z.number().optional(),
-    reason: z.enum(['requested', 'issue', 'other']).optional(),
+    reason: z.enum(STORE_REASONS).optional(),
   })
   .passthrough();
 

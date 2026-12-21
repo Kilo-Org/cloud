@@ -2341,6 +2341,7 @@ describe('mint Worker wiring', () => {
       authorization_endpoint: `${config.endpoints.issuer}/authorize`,
       token_endpoint: `${config.endpoints.issuer}/token`,
       revocation_endpoint: `${config.endpoints.issuer}/revoke`,
+      registration_endpoint: `${config.endpoints.issuer}/register`,
       grant_types_supported: [
         'authorization_code',
         'refresh_token',
@@ -3033,6 +3034,18 @@ describe('CORS on stateless OAuth discovery and machine endpoints', () => {
       formRequest('/token', { grant_type: 'refresh_token' }, { Origin: 'https://app.example.com' })
     );
     expect(tokenErr.headers.get('Access-Control-Allow-Origin')).toBe('*');
+
+    // POST /register serves loopback native clients only and must never expose wildcard CORS.
+    const registerPreflight = await fetchMint(
+      new Request(`${config.endpoints.issuer}/register`, {
+        method: 'OPTIONS',
+        headers: {
+          Origin: 'https://evil.example.com',
+          'Access-Control-Request-Method': 'POST',
+        },
+      })
+    );
+    expect(registerPreflight.headers.get('Access-Control-Allow-Origin')).toBeNull();
 
     const tokenGet = await fetchMint(new Request(`${config.endpoints.issuer}/token`));
     expect(tokenGet.status).toBe(405);

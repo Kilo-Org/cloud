@@ -34,6 +34,20 @@ export function isPreregisteredThirdPartyClientId(
 }
 
 /**
+ * URL prefix for third-party clients created via loopback-only RFC 7591 dynamic client
+ * registration (`POST /register`). Disjoint from `/oauth/clients/<slug>` preregistered IDs and
+ * from external CIMD URLs (which cannot use a Kilo domain).
+ */
+export const UTS_DYNAMIC_THIRD_PARTY_CLIENT_ID_PREFIX = 'https://uts.kiloapps.io/oauth/dcr/';
+
+const DYNAMIC_THIRD_PARTY_CLIENT_ID_PATTERN =
+  /^https:\/\/uts\.kiloapps\.io\/oauth\/dcr\/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+export function isDynamicThirdPartyClientId(clientId: string): boolean {
+  return DYNAMIC_THIRD_PARTY_CLIENT_ID_PATTERN.test(clientId);
+}
+
+/**
  * UTS first-party clients (design 5.5, 5.9): pre-registered with a fixed client id. A public
  * native client authenticates with PKCE and a DPoP-bound grant and receives its code on a loopback
  * address (desktop), a private-use-scheme URI (mobile), or a browser-owned HTTPS URI (extension).
@@ -130,6 +144,18 @@ export function isKiloWebLoopbackRedirect(redirectUri: string): boolean {
     url.hash === '' &&
     url.href === redirectUri
   );
+}
+
+/**
+ * RFC 8252 section 7.1: a reverse-domain private-use scheme, one slash, and one or more non-empty
+ * path segments. Hyphenated scheme labels are valid; a single-label scheme, a two-slash URI, a
+ * query or fragment suffix, and an empty or trailing path segment are not.
+ */
+const PRIVATE_USE_REDIRECT = /^[a-z][a-z0-9-]*(\.[a-z0-9-]+)+:\/[a-z0-9_-]+(\/[a-z0-9_-]+)*$/;
+
+/** True when `uri` is a private-use-scheme redirect URI as RFC 8252 section 7.1 describes it. */
+export function isPrivateUseRedirectUri(uri: string): boolean {
+  return PRIVATE_USE_REDIRECT.test(uri);
 }
 
 /** The BFF's redirect URI: its callback path on the environment's `kilo-api` resource origin. */

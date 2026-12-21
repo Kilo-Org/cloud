@@ -12,6 +12,7 @@ import {
   UTS_END_SESSION_PATH,
   UTS_GRANT_TYPES,
   UTS_PAR_PATH,
+  UTS_REGISTRATION_PATH,
   UTS_REVOKE_PATH,
   UTS_SCOPE_REGISTRY,
   UTS_THIRD_PARTY_OAUTH_DOCS_URL,
@@ -81,6 +82,7 @@ export function authorizationServerMetadata(
     authorization_endpoint: `${issuer}${UTS_AUTHORIZE_PATH}`,
     token_endpoint: `${issuer}${UTS_TOKEN_PATH}`,
     revocation_endpoint: `${issuer}${UTS_REVOKE_PATH}`,
+    registration_endpoint: `${issuer}${UTS_REGISTRATION_PATH}`,
     ...(deviceServed
       ? { device_authorization_endpoint: `${issuer}${UTS_DEVICE_AUTHORIZATION_PATH}` }
       : {}),

@@ -2937,7 +2937,11 @@ describe('logMicrodollarUsage', () => {
       ]) {
         expect(heldRelations).not.toContain(emptyDictionary);
       }
-      expect(waiting.query).toContain('INSERT INTO "organization_user_usage"');
+      // The folded organization-consumption statement puts member_usage past
+      // pg_stat_activity's truncated query text; its leading CTEs identify the
+      // statement that is waiting on the held member row.
+      expect(waiting.query).toContain('WITH agreement_probe AS');
+      expect(waiting.query).toContain('consumption_credit AS');
       // The organization row stays unlocked until the member row is acquired.
       await db.transaction(tx =>
         tx.execute(
@@ -4588,5 +4592,38 @@ describe('toInsertableDbUsageRecord header-derived metadata bounds', () => {
     expect(metadata.finish_reason).toBe(OVERSIZED_METADATA_VALUE);
     expect(await insertUsageRecord(core, metadata)).not.toBeNull();
     expect((await findUserById(user.id))?.microdollars_used).toBe(500);
+  });
+});
+
+describe('organization usage module initialization', () => {
+  test('resolves the live organization predicate lazily and caches it', async () => {
+    const liveOrganizationCondition = jest.fn(() => sql`"organizations"."deleted_at" IS NULL`);
+    const directOrganizationMembershipCondition = jest.fn(() => sql`true`);
+
+    await jest.isolateModulesAsync(async () => {
+      jest.doMock('@kilocode/worker-utils/organization-membership', () => ({
+        directOrganizationMembershipCondition,
+        liveOrganizationCondition,
+      }));
+      const organizationUsage = await import('@kilocode/worker-utils/organization-usage');
+
+      expect(liveOrganizationCondition).not.toHaveBeenCalled();
+      expect(directOrganizationMembershipCondition).not.toHaveBeenCalled();
+
+      const usage = {
+        kilo_user_id: '22222222-2222-4222-8222-222222222222',
+        organization_id: '11111111-1111-4111-8111-111111111111',
+        cost: 100,
+        created_at: '2027-07-15T12:00:00.000Z',
+      };
+      organizationUsage.organizationUsageMemberCte(usage);
+      expect(liveOrganizationCondition).toHaveBeenCalledTimes(1);
+      expect(directOrganizationMembershipCondition).toHaveBeenCalledTimes(1);
+
+      organizationUsage.organizationUsageMemberCte(usage);
+      expect(liveOrganizationCondition).toHaveBeenCalledTimes(1);
+      expect(directOrganizationMembershipCondition).toHaveBeenCalledTimes(2);
+    });
+    jest.dontMock('@kilocode/worker-utils/organization-membership');
   });
 });

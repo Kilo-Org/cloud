@@ -152,9 +152,57 @@ describe('memoizeSsoAuthority', () => {
     await vi.advanceTimersByTimeAsync(12_000);
     deferred.resolve(ok);
     expect(await first).toEqual(ok);
-    await vi.advanceTimersByTimeAsync(10);
+    await vi.advanceTimersByTimeAsync(300);
     expect(await second).toEqual(ok);
     expect(inner).toHaveBeenCalledTimes(1);
+  });
+
+  it('bounds timer allocations while coalesced waiters wait on a slow cold read', async () => {
+    const deferred = Promise.withResolvers<UtsSsoResolveResponse>();
+    const inner = vi.fn(() => deferred.promise);
+    const sso = memoizeSsoAuthority(inner);
+    const timeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    const first = sso(request);
+    const waiters = Array.from({ length: 5 }, () => sso(request));
+    await vi.advanceTimersByTimeAsync(12_000);
+    // Fixed 5 ms polling would allocate ~2,400 timers per waiter (~14,400 total); bounded
+    // exponential backoff stays well under this bound.
+    expect(timeoutSpy.mock.calls.length).toBeLessThan(600);
+    timeoutSpy.mockRestore();
+    deferred.resolve(ok);
+    expect(await first).toEqual(ok);
+    await vi.advanceTimersByTimeAsync(300);
+    for (const waiter of waiters) expect(await waiter).toEqual(ok);
+    expect(inner).toHaveBeenCalledTimes(1);
+  });
+
+  it('lets exactly one waiter take over after the owner is cancelled', async () => {
+    const pending: PromiseWithResolvers<UtsSsoResolveResponse>[] = [];
+    const inner = vi.fn(() => {
+      const deferred = Promise.withResolvers<UtsSsoResolveResponse>();
+      pending.push(deferred);
+      return deferred.promise;
+    });
+    const intervalSpy = vi.spyOn(globalThis, 'setInterval');
+    const sso = memoizeSsoAuthority(inner);
+    const owner = sso(request);
+    expect(intervalSpy).toHaveBeenCalledTimes(1);
+    const heartbeat = intervalSpy.mock.results[0]!.value;
+    const waiters = [sso(request), sso(request), sso(request)];
+    expect(inner).toHaveBeenCalledTimes(1);
+    // Simulate workerd cancelling the owner request: its heartbeat timer stops without running
+    // the owner's `finally`, leaving the slot unsettled.
+    clearInterval(heartbeat);
+    intervalSpy.mockRestore();
+    // Waiters detect abandonment after INFLIGHT_ABANDONED_MS instead of waiting the full 18 s TTL,
+    // evict the dead slot, and issue exactly one replacement upstream read.
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(inner).toHaveBeenCalledTimes(2);
+    pending[1]?.resolve(ok);
+    pending[0]?.resolve(ok);
+    expect(await owner).toEqual(ok);
+    await vi.advanceTimersByTimeAsync(300);
+    for (const waiter of waiters) expect(await waiter).toEqual(ok);
   });
 
   it('does not let a slower older read overwrite a newer policy answer after takeover', async () => {
@@ -264,7 +312,7 @@ describe('memoizeOrgsDirectory', () => {
     await vi.advanceTimersByTimeAsync(12_000);
     deferred.resolve(member);
     expect(await first).toEqual(member);
-    await vi.advanceTimersByTimeAsync(10);
+    await vi.advanceTimersByTimeAsync(300);
     expect(await second).toEqual(member);
     expect(inner).toHaveBeenCalledTimes(1);
   });

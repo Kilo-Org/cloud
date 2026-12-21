@@ -48,7 +48,14 @@ import {
   UtsTokenKidSchema,
   type UtsPublicJwk,
 } from './jwks';
+import {
+  isDynamicThirdPartyClientId,
+  isPreregisteredThirdPartyClientId,
+  UTS_DYNAMIC_THIRD_PARTY_CLIENT_ID_PREFIX,
+  UTS_PREREGISTERED_THIRD_PARTY_CLIENT_IDS,
+} from './clients';
 import { AuthorizationServerMetadataSchema, OpenIdProviderMetadataSchema } from './metadata';
+import { UTS_REGISTRATION_PATH } from './oauth';
 import {
   emailStartAttestationChallengeInput,
   UTS_EMAIL_START_ATTESTATION_CHALLENGE_LABEL,
@@ -209,7 +216,12 @@ import {
   resourceOriginOf,
   TokenResponseSchema,
 } from './oauth';
-import { KILO_PI_CLIENT_ID, firstPartyClient, isKiloWebLoopbackRedirect } from './clients';
+import {
+  KILO_PI_CLIENT_ID,
+  firstPartyClient,
+  isKiloWebLoopbackRedirect,
+  isPrivateUseRedirectUri,
+} from './clients';
 import {
   KILO_API_AUDIENCE,
   KILO_API_HOME_WIDGET_SCOPE,
@@ -241,6 +253,28 @@ const THUMBPRINT = 'A'.repeat(43);
 function jwk(signer: number, x = THUMBPRINT): UtsPublicJwk {
   return { kty: 'OKP', crv: 'Ed25519', x, kid: tokenKid(signer, x), alg: 'EdDSA', use: 'sig' };
 }
+
+describe('the private-use redirect URI', () => {
+  it.each([
+    'com.kilocode.kiloapp:/oauth/callback',
+    'com.example.app:/oauth/callback',
+    'com.example.my-app:/oauth/callback',
+  ])('accepts %s', uri => {
+    expect(isPrivateUseRedirectUri(uri)).toBe(true);
+  });
+
+  it.each([
+    ['a single-label scheme', 'kiloapp:/oauth/callback'],
+    ['a two-slash URI', 'com.kilocode.kiloapp://oauth/callback'],
+    ['a query suffix', 'com.kilocode.kiloapp:/oauth/callback?x=1'],
+    ['a fragment suffix', 'com.kilocode.kiloapp:/oauth/callback#x'],
+    ['an empty path segment', 'com.kilocode.kiloapp:/oauth//callback'],
+    ['a trailing path segment', 'com.kilocode.kiloapp:/oauth/callback/'],
+    ['a missing path', 'com.kilocode.kiloapp:/'],
+  ])('rejects %s', (_name, uri) => {
+    expect(isPrivateUseRedirectUri(uri)).toBe(false);
+  });
+});
 
 describe('the development web loopback redirect', () => {
   it.each([
@@ -3201,5 +3235,35 @@ describe('OpenAI Web BYOK connect UTS callback relay contract', () => {
     expect(utsOpenAiWebConnectRedirectUri('development')).toBe(
       'http://localhost:8800/signin/oauth/openai/callback'
     );
+  });
+});
+
+describe('loopback dynamic client registration contract', () => {
+  it('distinguishes UUIDv4 dynamic client IDs from preregistered and external URLs', () => {
+    expect(UTS_REGISTRATION_PATH).toBe('/register');
+    const valid = `${UTS_DYNAMIC_THIRD_PARTY_CLIENT_ID_PREFIX}12345678-1234-4123-8123-123456789abc`;
+    expect(isDynamicThirdPartyClientId(valid)).toBe(true);
+    expect(isPreregisteredThirdPartyClientId(valid)).toBe(false);
+
+    for (const invalid of [
+      ...UTS_PREREGISTERED_THIRD_PARTY_CLIENT_IDS,
+      `${UTS_DYNAMIC_THIRD_PARTY_CLIENT_ID_PREFIX}12345678-1234-4123-8123-123456789ABC`,
+      `${UTS_DYNAMIC_THIRD_PARTY_CLIENT_ID_PREFIX}12345678-1234-1123-8123-123456789abc`,
+      `${UTS_DYNAMIC_THIRD_PARTY_CLIENT_ID_PREFIX}not-a-uuid`,
+      `${valid}/extra`,
+      `${valid}?x=1`,
+      'https://client.example.com/oauth/dcr/12345678-1234-4123-8123-123456789abc',
+    ]) {
+      expect(isDynamicThirdPartyClientId(invalid)).toBe(false);
+    }
+
+    const parsed = AuthorizationServerMetadataSchema.parse({
+      issuer: 'https://uts.kiloapps.io',
+      jwks_uri: 'https://uts-feed.kiloapps.io/.well-known/jwks.json',
+      response_types_supported: ['code'],
+      grant_types_supported: ['authorization_code'],
+      registration_endpoint: 'https://uts.kiloapps.io/register',
+    });
+    expect(parsed.registration_endpoint).toBe('https://uts.kiloapps.io/register');
   });
 });

@@ -387,6 +387,7 @@ audit row. It mints only scopes the registry allows `kilo-cli`.
 | `POST /token` token exchange, refresh-token subject | The home-widget exchange (below): `kilo-mobile` exchanges its grant, with a DPoP proof of its key, for a widget grant that holds only `kilo-api:home-widget.use` | `exchangeHomeWidget` (`src/grants/store.ts`, `src/grants/widget.ts`) |
 | `POST /revoke` | RFC 7009; revokes the grant or family, writes the feed entry; a token issued to another client answers 400 `invalid_client` and writes a denied row (at most one per grant per minute); unknown, expired or already-revoked tokens answer 200; an access token is `unsupported_token_type` | `revokeRefresh` (`src/grants/third-party-refresh.ts`) |
 | `POST /introspect` | RFC 7662 for refresh credentials, to their own client (first party with a DPoP proof); `active: false` for anything else | `introspectRefresh` (`src/grants/first-party-refresh.ts`) (no audit row) |
+| `POST /register` | RFC 7591 loopback-only public dynamic client registration: JSON only (`<= 8 KiB`), `token_endpoint_auth_method: "none"`, `1..8` canonical `http:` loopback `redirect_uris` (`127.0.0.1`, `[::1]`, `localhost`, `<= 512` chars each), `authorization_code` (+ optional `refresh_token`), no wildcard CORS, rate-limited per `/24` or `/48` (10/min) and per isolate (60/min). Mints `https://uts.kiloapps.io/oauth/dcr/<uuid>` with `cache_seconds = 300`; unconsented rows prune after ~24h | `handleClientRegistration` (`src/third-party/register.ts`) |
 
 A registered public first-party client may authorize up to 48 of its registered scopes through
 `/authorize` or `/device_authorization`. The browser authorization still holds at most eight
@@ -618,8 +619,9 @@ refresh a user token" budget (design 3). The cascade in `endGrant` (`src/grants/
 
 ## Third-party clients, consent and the broker exchange
 
-Design 5.9. A third-party client id is the HTTPS URL of its Client ID Metadata Document
-(`src/third-party/`); dynamic client registration stays off.
+Design 5.9. A third-party client id is either the HTTPS URL of its Client ID Metadata Document
+(`src/third-party/`), a pre-registered third-party id, or a loopback-only dynamically registered id
+(`https://uts.kiloapps.io/oauth/dcr/<uuid>` via `POST /register`).
 
 - **Metadata** (`metadata.ts`, `clients.ts`): `/authorize` resolves the client from the
   identity-store copy (`uts.third_party_clients`). A missing or stale copy is fetched first, a

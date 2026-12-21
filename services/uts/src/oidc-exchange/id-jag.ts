@@ -207,7 +207,8 @@ export async function exchangeIdJagAssertion(params: {
       if (
         parsed.data.exp <= parsed.data.iat ||
         parsed.data.exp - parsed.data.iat > MAX_ID_JAG_LIFETIME_SECONDS ||
-        parsed.data.exp > nowSeconds + MAX_ID_JAG_LIFETIME_SECONDS + ID_JAG_REPLAY_CLOCK_MARGIN_SECONDS
+        parsed.data.exp >
+          nowSeconds + MAX_ID_JAG_LIFETIME_SECONDS + ID_JAG_REPLAY_CLOCK_MARGIN_SECONDS
       ) {
         return false;
       }

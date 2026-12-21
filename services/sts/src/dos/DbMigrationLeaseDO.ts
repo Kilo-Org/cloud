@@ -129,9 +129,11 @@ function listStillAdmits(current: readonly string[], issued: readonly string[]):
  * Whether `current` still admits every caller the issuing identity admitted. A widening edit —
  * supersets of the allowed refs, effective events per issued workflow, job workflows, or (where
  * the issuing identity already restricted them) caller workflows — still admits them and leaves
- * the lease alone; removing an allowed value, adding a caller or direct-workflow restriction the
- * issuing identity lacked, dropping `legacySubject`, or rebinding a scalar (repository, its ids,
- * environment, or the repo-context caller, whose subject forms are disjoint) no longer does.
+ * the lease alone; removing an allowed value, adding a caller-workflow restriction the issuing
+ * identity lacked, dropping `legacySubject`, or rebinding a scalar (repository, its ids,
+ * environment, the repo-context caller, whose subject forms are disjoint, or `directWorkflow`,
+ * which admits tokens without `job_workflow_ref` but refuses reusable-workflow callers, so adding
+ * or removing it admits incomparable callers) no longer does.
  */
 function currentIdentityAdmitsIssued(admitted: PolicyIdentity, issued: PolicyIdentity): boolean {
   switch (issued.kind) {
@@ -169,7 +171,7 @@ function currentIdentityAdmitsIssued(admitted: PolicyIdentity, issued: PolicyIde
         admitted.repositoryOwnerId !== issued.repositoryOwnerId ||
         admitted.environment !== issued.environment ||
         admitted.repoContextRef?.callerWorkflowRef !== issued.repoContextRef?.callerWorkflowRef ||
-        (issued.directWorkflow !== true && admitted.directWorkflow === true) ||
+        admitted.directWorkflow !== issued.directWorkflow ||
         (issued.legacySubject === true && admitted.legacySubject !== true) ||
         !listStillAdmits(admitted.refs, issued.refs) ||
         !listStillAdmits(admitted.jobWorkflowRefs, issued.jobWorkflowRefs)

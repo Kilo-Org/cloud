@@ -2222,6 +2222,28 @@ describe('db migration lease grant withdrawal revocation', () => {
     await expectGrantWithdrawn(issued.roleName);
   });
 
+  it('drops an active lease when its policy adds or removes the direct-workflow binding', async () => {
+    const added = await issueAppLease('990013');
+    DbMigrationLeaseDO.policyIndexOverride = indexWithPolicy('ci-db-migrate-app-test', policy => {
+      if (policy.identity.kind === 'github-oidc') policy.identity.directWorkflow = true;
+    });
+    await expectGrantWithdrawn(added.roleName);
+
+    // Removing the binding stops admitting direct runs whose token omits `job_workflow_ref`.
+    const direct = indexWithPolicy('ci-db-migrate-app-test', policy => {
+      if (policy.identity.kind === 'github-oidc') policy.identity.directWorkflow = true;
+    });
+    DbMigrationLeaseDO.policyIndexOverride = direct;
+    const removed = await issueAppLease('990014');
+    await runDurableObjectAlarm(getDbMigrationLeaseStub(env, config));
+    expect(fakePg.dropped).toEqual([added.roleName]);
+    DbMigrationLeaseDO.policyIndexOverride = indexWithPolicy('ci-db-migrate-app-test', policy => {
+      if (policy.identity.kind === 'github-oidc') delete policy.identity.directWorkflow;
+    });
+    await expectGrantWithdrawn(removed.roleName);
+    expect(fakePg.dropped).toEqual([added.roleName, removed.roleName]);
+  });
+
   it('judges per-workflow event overrides by the events the issued workflow still admits', async () => {
     const issued = await issueAppLease('990012');
     // The base events no longer list `workflow_dispatch`, but the issued workflow's override does.

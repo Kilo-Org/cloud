@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { utsScopeEntry } from '@kilocode/uts-contracts';
+import { UTS_AUTHORITY_KIND_MEMBERSHIP_REMOVED, utsScopeEntry } from '@kilocode/uts-contracts';
 import { and, eq, gt, inArray, isNotNull, isNull, notExists, sql, type SQL } from 'drizzle-orm';
 import { auditClientId, writeAuditEvent, writeAuditEvents } from '../audit/write';
 import type { UtsDb } from '../db/client';
@@ -34,7 +34,7 @@ import { botKeyStopsAt, flagBotKeys, revokePatsDeferred } from './revoke-store';
 import type { MembershipRemovalInput, SyncRow } from './store';
 
 const operation = 'membership_sync';
-const effectKind = 'membership-removed';
+const effectKind = UTS_AUTHORITY_KIND_MEMBERSHIP_REMOVED;
 const reason = 'member_removed';
 
 /**

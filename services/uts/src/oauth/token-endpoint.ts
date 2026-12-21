@@ -774,6 +774,7 @@ async function signIdToken(
     const reSigned = await deps.signIdToken(grantId, rotatedClaims);
     if (reSigned.status === 'unavailable') return temporarilyUnavailable();
     if (reSigned.status === 'misconfigured') return oauthError('server_error', 500);
+    if (signingAlgOfJwt(reSigned.token) !== actualAlg) return temporarilyUnavailable();
     return reSigned.token;
   }
   return result.token;

@@ -91,6 +91,11 @@ function idJagClaimsSchema(utsIssuer: string, clientId: string, jkt: string) {
   });
 }
 
+/**
+ * Maximum ID-JAG assertion lifetime (1 hour) so `uts.dpop_proofs` replay rows stay bounded even
+ * if a trusted IdP emits far-future `exp` values.
+ */
+const MAX_ID_JAG_LIFETIME_SECONDS = 3600;
 /** Replay retention margin past `exp`, matching `verify-jwt.ts` clock tolerance. */
 const ID_JAG_REPLAY_CLOCK_MARGIN_SECONDS = 60;
 
@@ -198,6 +203,14 @@ export async function exchangeIdJagAssertion(params: {
     accepts: payload => {
       const parsed = claims.safeParse(payload);
       if (!parsed.success) return false;
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      if (
+        parsed.data.exp <= parsed.data.iat ||
+        parsed.data.exp - parsed.data.iat > MAX_ID_JAG_LIFETIME_SECONDS ||
+        parsed.data.exp > nowSeconds + MAX_ID_JAG_LIFETIME_SECONDS + ID_JAG_REPLAY_CLOCK_MARGIN_SECONDS
+      ) {
+        return false;
+      }
       const named = resourcesOfClaim(parsed.data.resource);
       const scopeExplicitlyAuthorized =
         inferredScope === WORKLOAD_OIDC_EXT_AUTH_SCOPES[0]

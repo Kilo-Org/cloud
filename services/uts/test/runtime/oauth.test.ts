@@ -2161,7 +2161,7 @@ describe('revocation endpoint', () => {
     );
     expect(ok.status).toBe(200);
 
-    // Replaying the same client assertion jti fails closed with 401 invalid_client.
+    // Replaying the same client assertion jti fails closed with 400 invalid_client (RFC 6749 §5.2).
     const replay = await call(
       formRequest('/revoke', {
         token: randomCredential(),
@@ -2170,8 +2170,51 @@ describe('revocation endpoint', () => {
       }),
       depsWithWeb
     );
-    expect(replay.status).toBe(401);
+    expect(replay.status).toBe(400);
     expect(await errorOf(replay)).toBe('invalid_client');
+
+    // Valid attest_jwt_client_auth on /revoke authenticates the client and calls grants.revoke.
+    const attesterPair = await generateKeyPair('ES256', { extractable: true });
+    const instancePair = await generateKeyPair('ES256', { extractable: true });
+    const instancePub = await exportJWK(instancePair.publicKey);
+    const attesterIssuer = 'https://attester.example.com';
+    const attJwt = await new SignJWT({ cnf: { jwk: instancePub } })
+      .setProtectedHeader({ alg: 'ES256', typ: 'oauth-client-attestation+jwt', kid: 'att-1' })
+      .setIssuer(attesterIssuer)
+      .setSubject(KILO_MOBILE_CLIENT_ID)
+      .setIssuedAt()
+      .setExpirationTime('5m')
+      .sign(attesterPair.privateKey);
+    const popJwt = await new SignJWT({ jti: crypto.randomUUID() })
+      .setProtectedHeader({ alg: 'ES256', typ: 'oauth-client-attestation-pop+jwt' })
+      .setIssuer(KILO_MOBILE_CLIENT_ID)
+      .setAudience(ISSUER)
+      .setIssuedAt()
+      .sign(instancePair.privateKey);
+    const attesterDeps = oauthDeps(grants.access, {
+      clientAttesters: () => ({
+        status: 'ready',
+        keyOf: (iss, kid) =>
+          iss === attesterIssuer && kid === 'att-1'
+            ? { key: attesterPair.publicKey, alg: 'ES256' }
+            : null,
+      }),
+    });
+    const revokesBefore = grants.revokes.length;
+    const okAttest = await call(
+      formRequest(
+        '/revoke',
+        { token: randomCredential(), client_id: KILO_MOBILE_CLIENT_ID },
+        {
+          [UTS_CLIENT_ATTESTATION_HEADERS.attestation]: attJwt,
+          [UTS_CLIENT_ATTESTATION_HEADERS.pop]: popJwt,
+        }
+      ),
+      attesterDeps
+    );
+    expect(okAttest.status).toBe(200);
+    expect(grants.revokes.length).toBe(revokesBefore + 1);
+    expect(grants.revokes.at(-1)?.clientId).toBe(KILO_MOBILE_CLIENT_ID);
 
     // Invalid client attestation header on /revoke is refused with 401 invalid_client.
     const badAttest = await call(
@@ -2180,15 +2223,12 @@ describe('revocation endpoint', () => {
         { token: randomCredential(), client_id: KILO_MOBILE_CLIENT_ID },
         { [UTS_CLIENT_ATTESTATION_HEADERS.attestation]: 'not-a-jwt' }
       ),
-      oauthDeps(grants.access)
+      attesterDeps
     );
     expect(badAttest.status).toBe(401);
     expect(await errorOf(badAttest)).toBe('invalid_client');
 
     // RFC 8414 metadata advertises private_key_jwt and attest_jwt_client_auth for revocation.
-    const attesterDeps = oauthDeps(grants.access, {
-      clientAttesters: () => ({ status: 'ready', keyOf: () => null }),
-    });
     const meta = authorizationServerMetadata(
       config,
       { kind: 'ready', deps: attesterDeps },

@@ -2,7 +2,6 @@ import { KILO_WEB_CLIENT_ID } from '@kilocode/uts-contracts';
 import type { ClientAttesters } from '../attest/client-attestation';
 import { type JtiUse, authenticateWebClient } from '../bff/client-auth';
 import type { WebClientDeps } from '../bff/deps';
-import { invalidClient } from '../bff/responses';
 import type { UtsConfig } from '../env';
 import type { GrantsAccess } from '../grants/store';
 import type { FeedEntry } from '../revocation/entries';
@@ -80,7 +79,9 @@ export async function handleRevoke(request: Request, deps: RevokeDeps): Promise<
       Math.floor(Date.now() / 1000)
     );
     if (auth.status === 'unavailable') return temporarilyUnavailable();
-    if (auth.status !== 'authenticated') return invalidClient();
+    if (auth.status !== 'authenticated') {
+      return oauthError('invalid_client', 400, 'client authentication failed');
+    }
     resolvedClientId = KILO_WEB_CLIENT_ID;
     webAssertion = auth.assertion;
   } else {
@@ -146,7 +147,9 @@ export async function handleRevoke(request: Request, deps: RevokeDeps): Promise<
   } catch (error) {
     return failureResponse(error, 'revoke');
   }
-  if (assertionReplayed) return invalidClient();
+  if (assertionReplayed) {
+    return oauthError('invalid_client', 400, 'client authentication failed');
+  }
   if (feedEntries.length > 0 && (await deps.publish(feedEntries)) === 'unpublished') {
     return temporarilyUnavailable();
   }

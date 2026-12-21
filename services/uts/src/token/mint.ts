@@ -201,7 +201,7 @@ export async function idTokenClaims(
   minted: Minted,
   accessToken: string,
   nowSeconds: number,
-  alg: IdTokenSigningAlg = signingAlgOfJwt(accessToken)
+  alg: IdTokenSigningAlg
 ): Promise<SignableIdTokenClaims> {
   const atHash = await computeAtHash(accessToken, alg);
   const oidc = minted.oidc;

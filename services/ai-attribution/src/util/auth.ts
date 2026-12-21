@@ -5,7 +5,11 @@ import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { AI_ATTRIBUTION_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { verifyKiloTokenForResource } from '@kilocode/worker-utils/kilo-token-policy';
-import { isInteractiveUserUtsGrant } from '@kilocode/uts-contracts';
+import {
+  AI_ATTRIBUTION_UTS_ROUTES,
+  isInteractiveUserUtsGrant,
+  type AiAttributionUtsRoute,
+} from '@kilocode/uts-contracts';
 import {
   createUtsUserGate,
   mergeProtectedResourceMetadata,
@@ -62,20 +66,11 @@ const checkIdentityInDatabase: AttributionIdentityCheck = async (env, claims) =>
 };
 
 /**
- * The UTS contract of the two `/attributions` routes. Both act in the token's organization, so a
- * token without one is refused, and each route names the one scope it needs; the scope registry
- * decides which clients may hold it and caps its lifetime.
+ * The UTS contract of the two `/attributions` routes, canonical in `@kilocode/uts-contracts`.
  */
-export const ATTRIBUTION_UTS_ROUTES = {
-  identityRead: { scope: 'ai-attribution:identity.read', requiresSession: true, org: 'required' },
-  attributionsWrite: {
-    scope: 'ai-attribution:attributions.write',
-    requiresSession: true,
-    org: 'required',
-  },
-} as const;
+export const ATTRIBUTION_UTS_ROUTES = AI_ATTRIBUTION_UTS_ROUTES;
 
-export type AttributionUserRoute = keyof typeof ATTRIBUTION_UTS_ROUTES;
+export type AttributionUserRoute = AiAttributionUtsRoute;
 
 /** One user gate per isolate: it holds the verifier whose key set and feed copy it reuses. */
 export const attributionUserGate = createUtsUserGate({

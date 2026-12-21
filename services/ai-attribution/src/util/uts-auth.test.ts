@@ -8,6 +8,7 @@ import {
   type FixtureClaims,
   type UtsFixture,
 } from '@kilocode/worker-uts-auth/testing';
+import { AI_ATTRIBUTION_UTS_ROUTES, UTS_SCOPE_REGISTRY } from '@kilocode/uts-contracts';
 import type { HonoContext } from '../ai-attribution.worker';
 import {
   ATTRIBUTION_UTS_ROUTES,
@@ -21,8 +22,8 @@ import {
 const USER_ID = 'uts-fixture-user';
 const ORGANIZATION_ID = '3f2f6f06-9d2e-4b41-9e0b-5cbb1c1e0001';
 const AUDIENCE = 'ai-attribution';
-const READ_SCOPE = 'ai-attribution:identity.read';
-const WRITE_SCOPE = 'ai-attribution:attributions.write';
+const READ_SCOPE = ATTRIBUTION_UTS_ROUTES.identityRead.scope;
+const WRITE_SCOPE = ATTRIBUTION_UTS_ROUTES.attributionsWrite.scope;
 
 /**
  * A cold gate with its own keys per case: the isolation the gate's own suite uses, so one case
@@ -107,6 +108,35 @@ async function call(
   );
   return { ...harness, response, status: response.status, calls: harness.downstreamCalls() };
 }
+
+describe('the attribution UTS contract', () => {
+  it('uses the canonical route map from @kilocode/uts-contracts', () => {
+    expect(ATTRIBUTION_UTS_ROUTES).toBe(AI_ATTRIBUTION_UTS_ROUTES);
+    expect(ATTRIBUTION_UTS_ROUTES).toEqual({
+      identityRead: {
+        scope: 'ai-attribution:identity.read',
+        requiresSession: true,
+        org: 'required',
+      },
+      attributionsWrite: {
+        scope: 'ai-attribution:attributions.write',
+        requiresSession: true,
+        org: 'required',
+      },
+    });
+  });
+
+  it('derives the scope registry entries from the canonical routes', () => {
+    for (const route of Object.values(AI_ATTRIBUTION_UTS_ROUTES)) {
+      expect(UTS_SCOPE_REGISTRY[route.scope]).toMatchObject({
+        audience: 'ai-attribution',
+        allowedClients: ['kilo-cli', 'kilo-web'],
+        requiresSession: route.requiresSession,
+        requiresOrgClaim: route.org === 'required',
+      });
+    }
+  });
+});
 
 describe('the attribution UTS arm', () => {
   it('admits a signed token for the route scope and reports the live membership role', async () => {

@@ -409,6 +409,36 @@ export const AUTO_ROUTING_UTS_SCOPES = {
   evalResult: `${AUTO_ROUTING_UTS_AUDIENCE}:custom-router.eval-result`,
 } as const;
 
+/** The attribution Worker's UTS route contracts: both act in the token's organization. */
+export const AI_ATTRIBUTION_UTS_SCOPES = {
+  identityRead: 'ai-attribution:identity.read',
+  attributionsWrite: 'ai-attribution:attributions.write',
+} as const;
+
+export const AI_ATTRIBUTION_UTS_ROUTES = {
+  identityRead: {
+    scope: AI_ATTRIBUTION_UTS_SCOPES.identityRead,
+    requiresSession: true,
+    org: 'required',
+  },
+  attributionsWrite: {
+    scope: AI_ATTRIBUTION_UTS_SCOPES.attributionsWrite,
+    requiresSession: true,
+    org: 'required',
+  },
+} as const;
+
+export type AiAttributionUtsRoute = keyof typeof AI_ATTRIBUTION_UTS_ROUTES;
+
+function attributionUtsScope(
+  route: (typeof AI_ATTRIBUTION_UTS_ROUTES)[AiAttributionUtsRoute]
+): UtsScopeEntry {
+  return firstPartyScope('ai-attribution', [CLI, BFF], {
+    requiresSession: route.requiresSession,
+    ...(route.org === 'required' ? { orgRoles: ['owner', 'member'] as const } : {}),
+  });
+}
+
 export const KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE = 'kilo-gateway:benchmark-catalog.read';
 export const KILO_API_BENCHMARK_CATALOG_SCOPE = 'kilo-api:benchmark-catalog.read';
 export const KILO_API_WATCH_CATALOG_SCOPE = 'kilo-api:bouncer-watch-catalog.read';
@@ -1150,14 +1180,12 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   [BITBUCKET_CODE_REVIEW_SCOPES.webhookDelete]: bitbucketCodeReviewScope(),
   // Phase 4 Batch A (2026-11-26). The attribution Worker rechecks the exact role itself. The BFF
   // mints both for a signed-in organization member, as above.
-  'ai-attribution:identity.read': firstPartyScope('ai-attribution', [CLI, BFF], {
-    requiresSession: true,
-    orgRoles: ['owner', 'member'],
-  }),
-  'ai-attribution:attributions.write': firstPartyScope('ai-attribution', [CLI, BFF], {
-    requiresSession: true,
-    orgRoles: ['owner', 'member'],
-  }),
+  [AI_ATTRIBUTION_UTS_ROUTES.identityRead.scope]: attributionUtsScope(
+    AI_ATTRIBUTION_UTS_ROUTES.identityRead
+  ),
+  [AI_ATTRIBUTION_UTS_ROUTES.attributionsWrite.scope]: attributionUtsScope(
+    AI_ATTRIBUTION_UTS_ROUTES.attributionsWrite
+  ),
   'session-sync:grants.exchange': firstPartyScope('session-sync', [CLI, MOBILE], {
     requiresSession: true,
   }),
@@ -1530,8 +1558,8 @@ export const BFF_ORG_RESOURCE_SCOPES = [
  * receiving Attribution Worker's origin.
  */
 export const BFF_ATTRIBUTION_RESOURCE_SCOPES = [
-  'ai-attribution:identity.read',
-  'ai-attribution:attributions.write',
+  AI_ATTRIBUTION_UTS_ROUTES.identityRead.scope,
+  AI_ATTRIBUTION_UTS_ROUTES.attributionsWrite.scope,
 ] as const;
 
 /** The exact personal scopes the same BFF mint offers (G4-07b); never an organization claim. */

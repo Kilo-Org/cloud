@@ -141,6 +141,19 @@ describe('github-app-token grant schema', () => {
     ).toContain(`dynamic ${GITHUB_APP_TOKEN_GRANT}: repositories contains a duplicate`);
   });
 
+  it('refuses repositories that differ only by case', () => {
+    expect(
+      problems(
+        policy(
+          grant(`    installation: kilo-maintainer
+    repositories: [Kilo-Org/widgets, Kilo-Org/Widgets]
+    permissions: { contents: read }
+    maxPerHour: 4`)
+        )
+      )
+    ).toContain(`dynamic ${GITHUB_APP_TOKEN_GRANT}: repositories contains a duplicate`);
+  });
+
   it.each([
     'secrets',
     'members',

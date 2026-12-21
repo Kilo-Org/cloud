@@ -12,7 +12,6 @@ import {
 import type { createWorkspaceSnapshotState } from './workspace-snapshot.js';
 import {
   consumeCommandFailureNote,
-  forgetCommandFailureNote,
   pendingCommandFailureNote,
   promptWithCommandFailureNote,
 } from './command-failure-note.js';
@@ -1637,7 +1636,6 @@ export async function retireRoute(
   sessionId: string
 ): Promise<boolean> {
   owners.sessions.retire(sessionId);
-  await forgetCommandFailureNote(storage, sessionId);
   owners.snapshots.fence('release', sessionId);
   const released = await readRoute(db, sessionId);
   if (released === null) {

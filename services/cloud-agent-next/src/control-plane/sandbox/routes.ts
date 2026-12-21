@@ -43,6 +43,7 @@ import {
 } from '../../sandbox-control/grant-diagnostic.js';
 import { routes as routesTable } from './sqlite-schema.js';
 import type { SyncAcceptedHandleStorage } from './accepted-handles.js';
+import { forgetCommandFailureNoteSync } from './command-failure-note.js';
 import { lastSentHandleKey } from './scope-handle-delivery.js';
 import {
   readScopeGrant,
@@ -327,6 +328,9 @@ export async function deleteRoute(
     // The per-route credentials marker shares this lifecycle; deleting it here
     // keeps every removal path (release, wipe, failed admission) from leaking it.
     acceptedHandles.delete(lastSentHandleKey(sessionId));
+    // The startup failure note belongs to this route too; its key stays owned
+    // by command-failure-note so every removal path drops it with the row.
+    forgetCommandFailureNoteSync(acceptedHandles, sessionId);
     tx.delete(routesTable).where(eq(routesTable.session_id, sessionId)).run();
   });
 }

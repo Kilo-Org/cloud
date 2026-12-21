@@ -23,7 +23,11 @@
  * but omits the kind. That must never throw: the kind defaults to `unknown`
  * (the action set that offers every answer) and the push stays time-sensitive.
  */
-import { needsInputCategoryId, type PushData } from '@kilocode/notifications';
+import {
+  NEEDS_INPUT_UNKNOWN_KIND,
+  needsInputCategoryId,
+  type PushData,
+} from '@kilocode/notifications';
 
 export type ExpoPushExtras = {
   categoryId?: string;
@@ -81,7 +85,7 @@ export async function expoPushExtrasForPushData(
   if (data.category === 'attention') {
     return {
       categoryId: needsInputCategoryId({
-        kind: data.attentionKind ?? 'unknown',
+        kind: data.attentionKind ?? NEEDS_INPUT_UNKNOWN_KIND,
         hasPr: data.prUrl != null,
       }),
       interruptionLevel: 'time-sensitive',

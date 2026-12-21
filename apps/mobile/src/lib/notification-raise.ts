@@ -13,6 +13,8 @@
  * A payload posted before the identity existed carries none. Nothing is
  * compared then, and the caller keeps its earlier behaviour.
  */
+import { isNeedsInputAttentionKind } from '@kilocode/notifications';
+
 import { sameRaise } from '@/lib/session-attention';
 import { readTrpcErrorField } from '@/lib/trpc-error';
 
@@ -38,7 +40,7 @@ export function rowWaitsOnPresentedRaise(
   if (raiseId === undefined) {
     return true;
   }
-  const waiting = row.status === 'question' || row.status === 'permission';
+  const waiting = isNeedsInputAttentionKind(row.status);
   return waiting && sameRaise(row.status_updated_at ?? null, raiseId);
 }
 
@@ -53,7 +55,7 @@ function presentedRaiseState(
   row: SessionRaiseRow,
   raiseId: string | undefined
 ): 'raised' | 'moved' {
-  if (row.status !== 'question' && row.status !== 'permission') {
+  if (!isNeedsInputAttentionKind(row.status)) {
     return 'moved';
   }
   return rowWaitsOnPresentedRaise(row, raiseId) ? 'raised' : 'moved';

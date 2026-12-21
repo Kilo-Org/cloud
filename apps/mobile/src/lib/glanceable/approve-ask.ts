@@ -1,4 +1,5 @@
 import { type GlanceableSessionRow } from '@kilocode/app-shared/glanceable-agents-snapshot';
+import { isNeedsInputAttentionKind } from '@kilocode/notifications';
 
 import { buildActiveSessionsTrayInput } from '@/lib/active-sessions-live';
 import { StreamTicketHttpError } from '@/lib/cloud-agent-stream-ticket';
@@ -332,9 +333,6 @@ const GLANCEABLE_REFRESH_POLL_MS = 1000;
 /** The poll budget: `cli_sessions_v2.status` syncs asynchronously. */
 const GLANCEABLE_REFRESH_DEADLINE_MS = 10_000;
 
-/** Statuses that still mean the answered ask has not cleared server-side. */
-const ANSWERED_BUT_WAITING_STATUSES: ReadonlySet<string> = new Set(['permission', 'question']);
-
 /** One tray row: the snapshot fields plus the id the recorded ask names. */
 type TraySessionRow = GlanceableSessionRow & { id: string };
 
@@ -390,7 +388,7 @@ function hasWaitingAnsweredSession(
   kiloSessionId: string
 ): boolean {
   const row = rows.find(candidate => candidate.id === kiloSessionId);
-  return row !== undefined && ANSWERED_BUT_WAITING_STATUSES.has(row.status);
+  return row !== undefined && isNeedsInputAttentionKind(row.status);
 }
 
 /**

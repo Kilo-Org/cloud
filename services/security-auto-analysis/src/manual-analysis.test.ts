@@ -25,12 +25,15 @@ import {
 import type * as QueriesModule from './db/queries.js';
 import { InsufficientCreditsError, startSecurityAnalysis } from './launch.js';
 import {
+  ManualAnalysisStartRequestSchema,
+  type ManualAnalysisStartCommand,
+} from '@kilocode/worker-utils/security-auto-analysis-policy';
+import {
   MANUAL_ANALYSIS_COMMAND_MAX_ATTEMPTS,
   RetryableManualAnalysisStartError,
   consumeManualAnalysisBatch,
   processManualAnalysisStart,
   resolveManualAnalysisPrerequisites,
-  type ManualAnalysisStartCommand,
 } from './manual-analysis.js';
 
 vi.mock('@kilocode/db', async importOriginal => {
@@ -261,6 +264,21 @@ beforeEach(() => {
     transitioned: true,
     command: {},
   } as never);
+});
+
+describe('ManualAnalysisStartRequestSchema', () => {
+  it('accepts schemaVersion 1 and rejects any other version', () => {
+    const request = {
+      schemaVersion: 1,
+      findingId: command.findingId,
+      owner: command.owner,
+      actorUserId: command.actorUserId,
+    };
+
+    expect(ManualAnalysisStartRequestSchema.safeParse(request).success).toBe(true);
+    const drifted = ManualAnalysisStartRequestSchema.safeParse({ ...request, schemaVersion: 2 });
+    expect(drifted.success).toBe(false);
+  });
 });
 
 describe('processManualAnalysisStart', () => {

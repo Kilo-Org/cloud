@@ -7,35 +7,17 @@ import {
   securityWorkerRejectionError,
 } from './security-worker-request';
 import { SECURITY_ANALYSIS_REJECTED_MESSAGE } from '@kilocode/app-shared/security-agent';
+import {
+  MANUAL_ANALYSIS_ROUTING_DISABLED_ERROR,
+  MANUAL_ANALYSIS_START_SCHEMA_VERSION,
+  ManualAnalysisStartSuccessResponseSchema,
+  type ManualAnalysisStartRequest,
+} from '@kilocode/worker-utils/security-auto-analysis-policy';
 import type { SecurityReviewOwner } from '../core/types';
 
-type ManualAnalysisStartParams = {
-  findingId: string;
+type ManualAnalysisStartParams = Omit<ManualAnalysisStartRequest, 'schemaVersion' | 'owner'> & {
   owner: SecurityReviewOwner;
-  actorUserId: string;
-  requestedModels?: {
-    model?: string;
-    triageModel?: string;
-    analysisModel?: string;
-  };
-  forceSandbox?: boolean;
-  retrySandboxOnly?: boolean;
-  restartActive?: boolean;
 };
-
-type ManualAnalysisResponse = {
-  success?: boolean;
-  accepted?: boolean;
-  commandId?: string;
-  error?: string;
-};
-
-/**
- * The Worker's known pre-enqueue disabled-routing error body (a 503, returned
- * before the command row is created), which is therefore a definitive
- * rejection rather than ambiguous transport.
- */
-const DISABLED_ROUTING_ERROR = 'Manual analysis Worker routing is disabled';
 
 export async function submitManualAnalysisStart(
   params: ManualAnalysisStartParams
@@ -50,7 +32,7 @@ export async function submitManualAnalysisStart(
     service: 'analysis',
     scope: STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL,
     body: {
-      schemaVersion: 1,
+      schemaVersion: MANUAL_ANALYSIS_START_SCHEMA_VERSION,
       findingId: params.findingId,
       owner: params.owner,
       actorUserId: params.actorUserId,
@@ -58,9 +40,9 @@ export async function submitManualAnalysisStart(
       forceSandbox: params.forceSandbox,
       retrySandboxOnly: params.retrySandboxOnly,
       restartActive: params.restartActive,
-    },
+    } satisfies ManualAnalysisStartRequest,
   });
-  const workerBody = body as ManualAnalysisResponse | undefined;
+  const workerBody = body as unknown;
 
   if (!response.ok) {
     // A definitive rejection is terminal, so it is a stable non-retryable code
@@ -71,7 +53,7 @@ export async function submitManualAnalysisStart(
       status: response.status,
       body: workerBody,
       service: 'analysis',
-      disabledRoutingError: DISABLED_ROUTING_ERROR,
+      disabledRoutingError: MANUAL_ANALYSIS_ROUTING_DISABLED_ERROR,
       rejectionMessage: SECURITY_ANALYSIS_REJECTED_MESSAGE,
       ambiguousMessage: `Security analysis Worker request failed with ${response.status}. Try again.`,
       mapAuthRejectionToNotConfigured: true,
@@ -79,11 +61,8 @@ export async function submitManualAnalysisStart(
     });
   }
 
-  if (
-    workerBody?.success !== true ||
-    workerBody?.accepted !== true ||
-    typeof workerBody?.commandId !== 'string'
-  ) {
+  const parsedResponse = ManualAnalysisStartSuccessResponseSchema.safeParse(workerBody);
+  if (!parsedResponse.success) {
     // Accepted, but without a readable command id the outcome cannot be
     // recorded, so it is ambiguous rather than a definitive rejection.
     throw new TRPCError({
@@ -91,5 +70,5 @@ export async function submitManualAnalysisStart(
       message: 'Security analysis Worker returned an unexpected response. Try again.',
     });
   }
-  return { queued: true, commandId: workerBody.commandId };
+  return { queued: true, commandId: parsedResponse.data.commandId };
 }

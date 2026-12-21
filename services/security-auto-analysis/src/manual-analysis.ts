@@ -15,7 +15,6 @@ import {
 import { SecurityAuditLogAction } from '@kilocode/db/schema-types';
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
 import { eq, sql } from 'drizzle-orm';
-import { z } from 'zod';
 import {
   ensureManualAnalysisQueueRow,
   getAnalysisActorById,
@@ -46,38 +45,14 @@ import {
   type QueueOwner,
 } from './types.js';
 
-const ManualAnalysisOwnerSchema = z
-  .object({
-    organizationId: z.string().uuid().optional(),
-    userId: z.string().min(1).optional(),
-  })
-  .refine(owner => Boolean(owner.organizationId) !== Boolean(owner.userId), {
-    message: 'exactly one of organizationId or userId is required',
-  });
+import {
+  ManualAnalysisStartCommandSchema,
+  ManualAnalysisStartRequestSchema,
+  type ManualAnalysisStartCommand,
+} from '@kilocode/worker-utils/security-auto-analysis-policy';
 
-export const ManualAnalysisStartCommandSchema = z.object({
-  schemaVersion: z.literal(1),
-  commandId: z.string().uuid(),
-  findingId: z.string().uuid(),
-  owner: ManualAnalysisOwnerSchema,
-  actorUserId: z.string().min(1),
-  requestedModels: z
-    .object({
-      model: z.string().optional(),
-      triageModel: z.string().optional(),
-      analysisModel: z.string().optional(),
-    })
-    .optional(),
-  forceSandbox: z.boolean().optional(),
-  retrySandboxOnly: z.boolean().optional(),
-  restartActive: z.boolean().optional(),
-});
-
-export const ManualAnalysisStartRequestSchema = ManualAnalysisStartCommandSchema.omit({
-  commandId: true,
-});
-
-export type ManualAnalysisStartCommand = z.infer<typeof ManualAnalysisStartCommandSchema>;
+export { ManualAnalysisStartCommandSchema, ManualAnalysisStartRequestSchema };
+export type { ManualAnalysisStartCommand };
 
 /**
  * Deliveries a manual start command may take. The `security-manual-analysis-command-queue`

@@ -33,6 +33,19 @@ export type {
   AutoRemediationMinSeverity,
   SecurityAgentConfig,
 };
+export {
+  MANUAL_ANALYSIS_ROUTING_DISABLED_ERROR,
+  MANUAL_ANALYSIS_START_SCHEMA_VERSION,
+  ManualAnalysisStartCommandSchema,
+  ManualAnalysisStartRequestSchema,
+  ManualAnalysisStartSuccessResponseSchema,
+} from './security-auto-analysis-contracts';
+export type {
+  ManualAnalysisStartCommand,
+  ManualAnalysisStartRequest,
+  ManualAnalysisStartSuccessResponse,
+} from './security-auto-analysis-contracts';
+
 export type AutoAnalysisSeverityRank = SecuritySeverityRank;
 
 export type AutoAnalysisEligibilityParams = {

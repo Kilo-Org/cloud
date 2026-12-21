@@ -33,6 +33,20 @@ const mockDeliver = jest.mocked(deliverUsageEventWireBody);
 
 type CapturedQuery = { text: string; params: unknown[] };
 
+function captureQueries(onQuery?: (text: string) => void) {
+  const queries: CapturedQuery[] = [];
+  const original = pool.query.bind(pool);
+  const spy = jest.spyOn(pool, 'query').mockImplementation(((...args: unknown[]) => {
+    const result = (original as unknown as (...a: unknown[]) => unknown)(...args);
+    const config = args[0];
+    const text = typeof config === 'string' ? config : ((config as { text?: string })?.text ?? '');
+    queries.push({ text, params: [] });
+    onQuery?.(text);
+    return result;
+  }) as unknown as typeof pool.query);
+  return { queries, restore: () => spy.mockRestore() };
+}
+
 async function insertPending(userId: string, requestId: string = randomUUID()) {
   await db.insert(bouncer_usage_event_outbox).values({
     request_id: requestId,
@@ -128,7 +142,7 @@ describe('bouncer usage-event outbox delivery', () => {
     expect((await rowFor(requestId))?.status).toBe('delivered');
   });
 
-  it('rechecks each row owner before dispatch so a mid-batch soft delete suppresses the send', async () => {
+  it('rechecks a deferred row owner before dispatch so a mid-pass soft delete suppresses the send', async () => {
     const firstUser = await insertTestUser();
     const laterUser = await insertTestUser();
     await insertPending(firstUser.id, 'req-fresh-owner-first');
@@ -145,7 +159,8 @@ describe('bouncer usage-event outbox delivery', () => {
       })
       .mockResolvedValue({ delivered: true, status: 204 });
 
-    const summary = await dispatchQueuedBouncerUsageEvents({ limit: 10 });
+    // One worker defers the second lane, so only the first row can use the owner snapshot.
+    const summary = await dispatchQueuedBouncerUsageEvents({ limit: 10, concurrency: 1 });
 
     expect(summary.delivered).toBe(1);
     expect(summary.failed).toBe(1);
@@ -176,6 +191,41 @@ describe('bouncer usage-event outbox delivery', () => {
     expect((await rowFor('req-absent-owner'))?.status).toBe('delivered');
   });
 
+  it.each([undefined, Number.POSITIVE_INFINITY, 0])(
+    'prefetches owners once and dispatches concurrently with concurrency=%p',
+    async concurrency => {
+      const users = await Promise.all([insertTestUser(), insertTestUser(), insertTestUser()]);
+      for (const [index, user] of users.entries()) {
+        await insertPending(user.id, `req-concurrent-${index}`);
+      }
+      let active = 0;
+      let maxActive = 0;
+      mockDeliver.mockImplementation(async () => {
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        await new Promise(resolve => setImmediate(resolve));
+        active -= 1;
+        return { delivered: true, status: 204 };
+      });
+
+      const { queries, restore } = captureQueries();
+      try {
+        const summary = await dispatchQueuedBouncerUsageEvents({
+          limit: 10,
+          ...(concurrency === undefined ? {} : { concurrency }),
+        });
+
+        expect(summary.delivered).toBe(3);
+        expect(maxActive).toBe(3);
+        expect(queries.filter(query => query.text.includes('from "kilocode_users"'))).toHaveLength(
+          1
+        );
+      } finally {
+        restore();
+      }
+    }
+  );
+
   it('skips owner lookups when the budget is exhausted before dispatching a claimed batch', async () => {
     for (let index = 0; index < 3; index += 1) {
       await insertPending(`owner-budget-${index}`, `req-owner-budget-${index}`);
@@ -184,17 +234,9 @@ describe('bouncer usage-event outbox delivery', () => {
 
     let now = 1_000_000;
     const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
-    const queries: CapturedQuery[] = [];
-    const original = pool.query.bind(pool);
-    const querySpy = jest.spyOn(pool, 'query').mockImplementation(((...args: unknown[]) => {
-      const result = (original as unknown as (...a: unknown[]) => unknown)(...args);
-      const config = args[0];
-      const text =
-        typeof config === 'string' ? config : ((config as { text?: string })?.text ?? '');
-      queries.push({ text, params: [] });
+    const { queries, restore } = captureQueries(text => {
       if (text.includes('"next_attempt_at"') && text.includes("'pending'")) now += 1_000;
-      return result;
-    }) as unknown as typeof pool.query);
+    });
     try {
       const summary = await dispatchQueuedBouncerUsageEvents({ limit: 10, budgetMs: 50 });
 
@@ -203,7 +245,7 @@ describe('bouncer usage-event outbox delivery', () => {
       expect(mockDeliver).not.toHaveBeenCalled();
       expect(queries.filter(query => query.text.includes('from "kilocode_users"'))).toHaveLength(0);
     } finally {
-      querySpy.mockRestore();
+      restore();
       nowSpy.mockRestore();
     }
   });

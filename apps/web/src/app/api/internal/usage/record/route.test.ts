@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { beforeEach, afterEach, describe, expect, test } from '@jest/globals';
 import { alias } from 'drizzle-orm/pg-core';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { NextRequest } from 'next/server';
 
 import { POST } from './route';
@@ -91,9 +91,10 @@ async function expectOneCharge(payload: UsageRecordRequest) {
   expect(user?.microdollars_used).toBe(700);
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   deliver.mockReset();
   deliver.mockResolvedValue({ delivered: true, status: 204 });
+  await db.delete(bouncer_usage_event_outbox).where(sql`true`);
 });
 afterEach(() => {
   jest.restoreAllMocks();
@@ -160,7 +161,7 @@ test('queue writer resolves opaque routing keys and bills replay once with indep
 });
 
 describe('usage writer post-commit Bouncer delivery', () => {
-  test('the writer delivers immediately with committed usage, balance and outbox visible', async () => {
+  test('the writer commits the outbox row and leaves delivery to the drainer without a request lifetime', async () => {
     const payload = await fixture();
     deliver.mockImplementation(async body => {
       // These independent pool queries cannot see an uncommitted usage transaction.
@@ -174,6 +175,11 @@ describe('usage writer post-commit Bouncer delivery', () => {
       status: 'recorded',
       result: { usageId: payload.core.id, newMicrodollarsUsed: 700 },
     });
+    expect(deliver).not.toHaveBeenCalled();
+    expect(await outboxRow(payload)).toMatchObject({ status: 'pending' });
+
+    const summary = await dispatchQueuedBouncerUsageEvents({ limit: 10 });
+    expect(summary.delivered).toBe(1);
     expect(deliver).toHaveBeenCalledTimes(1);
     expect((await outboxRow(payload))?.status).toBe('delivered');
 
@@ -192,10 +198,15 @@ describe('usage writer post-commit Bouncer delivery', () => {
     });
 
     expect(await write(payload)).toMatchObject({ status: 'recorded' });
-    expect(await outboxRow(payload)).toMatchObject({ status: 'pending', attempts: 1 });
+    expect(await outboxRow(payload)).toMatchObject({ status: 'pending', attempts: 0 });
     await expectOneCharge(payload);
 
     expect(await write(payload)).toMatchObject({ status: 'duplicate' });
+    expect(deliver).not.toHaveBeenCalled();
+    expect(await outboxRow(payload)).toMatchObject({ status: 'pending', attempts: 0 });
+
+    const retried = await dispatchQueuedBouncerUsageEvents({ limit: 10 });
+    expect(retried.retried).toBe(1);
     expect(deliver).toHaveBeenCalledTimes(1);
     expect(await outboxRow(payload)).toMatchObject({ status: 'pending', attempts: 1 });
 
@@ -215,6 +226,11 @@ describe('usage writer post-commit Bouncer delivery', () => {
     const payload = await fixture();
     const results = await Promise.all([write(payload), write(payload)]);
     expect(results.map(result => result.status).sort()).toEqual(['duplicate', 'recorded']);
+    expect(deliver).not.toHaveBeenCalled();
+    expect(await outboxRow(payload)).toMatchObject({ status: 'pending' });
+
+    const summary = await dispatchQueuedBouncerUsageEvents({ limit: 10 });
+    expect(summary.delivered).toBe(1);
     expect(deliver).toHaveBeenCalledTimes(1);
     expect((await outboxRow(payload))?.status).toBe('delivered');
     await expectOneCharge(payload);

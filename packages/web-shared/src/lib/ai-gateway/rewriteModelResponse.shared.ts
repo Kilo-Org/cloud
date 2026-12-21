@@ -210,12 +210,17 @@ export {
 /** Upper bound on raw upstream text kept for request-log capture, in bytes. */
 export const MAX_SSE_CAPTURE_BYTES = 1024 * 1024;
 
-function responseTooLargeResponse(error: Error, headers: Headers): NextResponse {
+function responseTooLargeResponse(
+  error: Error,
+  headers: Headers,
+  vercelRequestId: string | null | undefined
+): NextResponse {
+  const message = withRequestId(error.message, vercelRequestId);
   return NextResponse.json(
     {
-      error: error.message,
+      error: message,
       error_type: 'response_too_large',
-      message: error.message,
+      message,
     },
     { status: 502, headers }
   );
@@ -297,7 +302,7 @@ export async function readResponseText(
       } catch {
         // The body is being discarded anyway.
       }
-      return { error, errorResponse: responseTooLargeResponse(error, headers) };
+      return { error, errorResponse: responseTooLargeResponse(error, headers, vercelRequestId) };
     }
 
     const reader = response.body?.getReader();
@@ -319,7 +324,10 @@ export async function readResponseText(
           } catch {
             // The body is being discarded anyway.
           }
-          return { error, errorResponse: responseTooLargeResponse(error, headers) };
+          return {
+            error,
+            errorResponse: responseTooLargeResponse(error, headers, vercelRequestId),
+          };
         }
         text += decoder.decode(value, { stream: true });
       }
@@ -357,7 +365,7 @@ export function responseReadErrorResponse(
   reasoningEffort: string | null
 ): NextResponse | null {
   if (error instanceof ResponseBodyTooLargeError) {
-    return responseTooLargeResponse(error, headers);
+    return responseTooLargeResponse(error, headers, vercelRequestId);
   }
   const responseReadError = getResponseReadError(error, vercelRequestId, reasoningEffort);
   if (!responseReadError) return null;

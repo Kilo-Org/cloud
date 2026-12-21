@@ -14,7 +14,7 @@ describe('findSseFrameLimitExceeded', () => {
   });
 
   test('counts CRLF terminators of short lines against the event-frame limit', () => {
-    const frame = 'a\r\n'.repeat(MAX_SSE_EVENT_BYTES / 2 + 1);
+    const frame = 'a\r\n'.repeat(MAX_SSE_EVENT_BYTES / 3 + 1);
 
     expect(findSseFrameLimitExceeded(createSseFrameLimitState(), frame)).not.toBe(-1);
   });

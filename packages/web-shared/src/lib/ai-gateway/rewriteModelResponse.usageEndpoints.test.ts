@@ -645,14 +645,17 @@ describe('rewriteBilledResponse_UsageEndpoint', () => {
       body: Promise.reject(new ResponseBodyTooLargeError(MAX_RESPONSE_BODY_BYTES)),
       billed: Promise.resolve(null),
       usageContext: context,
-      vercelRequestId: null,
+      vercelRequestId: 'fra1::abc',
     });
 
     expect(rewritten.status).toBe(502);
-    await expect(rewritten.json()).resolves.toMatchObject({
+    const body = await rewritten.json();
+    expect(body).toMatchObject({
       error_type: 'response_too_large',
       message: expect.stringContaining(`${MAX_RESPONSE_BODY_BYTES}-byte limit`),
     });
+    expect(body.message).toContain('fra1::abc');
+    expect(body.error).toContain('fra1::abc');
   });
 
   test('rethrows any other read error', async () => {

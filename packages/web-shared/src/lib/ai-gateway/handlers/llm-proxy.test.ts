@@ -143,6 +143,11 @@ import {
   type RequestLoggingMode,
 } from '@kilocode/web-shared/lib/ai-gateway/request-logging-opt-ins';
 import type { FakeR2ClientModule } from '@kilocode/web-shared/tests/helpers/fake-r2.helper';
+import {
+  UPSTREAM_ID_BUCKET,
+  upstreamIdArchiveEnv,
+  runAfterCallbacks as runArchiveCallbacks,
+} from '@kilocode/web-shared/tests/helpers/upstream-id-archive.helper';
 import { readJsonBody } from '@kilocode/web-shared/tests/helpers/request-body.helper';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { readLatestAliasTargets } from '@kilocode/web-shared/lib/ai-gateway/providers/latest-alias-targets';
@@ -7753,7 +7758,7 @@ describe('kilo-auto/efficient classifier billing', () => {
       }
     );
 
-    it('saves the fresh-pick mode, its setting source and the bounded candidate list', async () => {
+    it('archives the Auto ranking under kilo and keeps the full count only in usage metadata', async () => {
       const candidates = [
         {
           model: PICK,
@@ -7789,7 +7794,7 @@ describe('kilo-auto/efficient classifier billing', () => {
                 override: 'low_confidence',
               },
               freshPick: { model: PICK, variant: null },
-              candidates,
+              candidates: candidates.map(candidate => ({ ...candidate, privateHint: 'omit-me' })),
               candidateCount: 12,
             },
           },
@@ -7797,9 +7802,57 @@ describe('kilo-auto/efficient classifier billing', () => {
         })
       );
 
-      await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/efficient')));
-
-      expect(answerUsage()?.routing_usage).toMatchObject({
+      const { fakeR2 } = jest.requireMock<FakeR2ClientModule>(
+        '@kilocode/web-shared/lib/r2/create-client'
+      );
+      const env = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        ...upstreamIdArchiveEnv(),
+      });
+      mockedGetProvider.mockImplementationOnce(async ({ onDecision }) => {
+        onDecision?.({
+          requested_model: PICK,
+          api_kind: 'chat_completions',
+          owner_type: 'user',
+          steps: [],
+          byok_candidates: [],
+          result: {
+            kind: 'provider',
+            route: 'kilo',
+            provider_type: 'openrouter',
+            byok_provider_ids: [],
+            payer: 'kilo',
+            is_free: false,
+          },
+        });
+        return providerResult({
+          provider,
+          userByok: null,
+          isFree: false,
+          bypassAccessCheck: false,
+        });
+      });
+      try {
+        await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/efficient')));
+        await runArchiveCallbacks(jest.mocked(after).mock.calls);
+      } finally {
+        env.restore();
+      }
+      const usage = answerUsage();
+      if (!usage) throw new Error('answer usage context missing');
+      const body = fakeR2.objects.get(`${UPSTREAM_ID_BUCKET}/${usage.usageId}.json`) ?? '';
+      expect(body).not.toContain('omit-me');
+      expect(body).not.toContain('hello');
+      const archived = JSON.parse(body);
+      expect(archived).not.toHaveProperty('routing_candidates');
+      expect(archived).not.toHaveProperty('routing_candidate_count');
+      expect(archived).not.toHaveProperty('kilo.routing_candidate_count');
+      expect(KiloRoutingDecisionRecordSchema.parse(archived)).toMatchObject({
+        usage_id: usage.usageId,
+        kilo: { routing_candidates: candidates },
+        byok_candidates: [],
+      });
+      expect(usage.routing_usage).toMatchObject({
         fresh_pick_mode: 2,
         routing_mode_setting: 3,
         routing_mode_source: 1,
@@ -7812,9 +7865,7 @@ describe('kilo-auto/efficient classifier billing', () => {
         routing_outcome: 1,
       });
 
-      // The record both the direct and the queued writer persist, built from this request's context.
-      const usage = answerUsage();
-      if (!usage) throw new Error('answer usage context missing');
+      // Both accounting paths persist the same ranking and its pre-cap count.
       const { metadata } = await toInsertableDbUsageRecord(
         {
           messageId: 'gen-routing',
@@ -7840,6 +7891,7 @@ describe('kilo-auto/efficient classifier billing', () => {
       expect(metadata).toMatchObject({
         fresh_pick_mode: 2,
         routing_candidates: candidates,
+        routing_candidate_count: 12,
         classification_source: 1,
         picked_model: PICK,
         routing_outcome: 1,

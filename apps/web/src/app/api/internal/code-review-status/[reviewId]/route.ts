@@ -16,6 +16,7 @@
  * STS callbacks also need the persisted review-attempt capability.
  */
 
+import { CODE_REVIEW_DIAGNOSTIC_MESSAGES } from '@kilocode/app-shared/code-review';
 import type { NextRequest } from 'next/server';
 import { NextResponse, after } from 'next/server';
 import * as z from 'zod';
@@ -2212,7 +2213,7 @@ export async function POST(
                   codeReviewId: reviewId,
                   attemptId: retryAttempt.id,
                   status: 'cancelled',
-                  errorMessage: 'Superseded by new push',
+                  errorMessage: CODE_REVIEW_DIAGNOSTIC_MESSAGES.supersededByNewPush,
                   terminalReason: 'superseded',
                   completedAt: new Date(),
                 });

@@ -9,6 +9,7 @@ import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { KvRow } from '@/components/ui/kv-row';
+import type * as AppSharedCodeReview from '@kilocode/app-shared/code-review';
 import type * as EmptyStateModule from '@/components/empty-state';
 import { i18n } from '@/i18n';
 import { openExternalUrl } from '@/lib/external-link';
@@ -184,16 +185,20 @@ vi.mock('expo-haptics', () => ({
   notificationAsync: vi.fn(),
   NotificationFeedbackType: { Warning: 'warning', Success: 'success' },
 }));
-vi.mock('@kilocode/app-shared/code-review', () => ({
-  isCancellableReviewStatus: () => statusHelpers.cancellable,
-  isRetriggerableReviewStatus: () => statusHelpers.retriggerable,
-  // Mirrors the real predicate exactly (`packages/app-shared/src/code-review/status.ts`),
-  // so the superseded case exercises the real rule rather than a stub.
-  canRetriggerReview: (review: { status: string; terminal_reason?: string | null }) =>
-    statusHelpers.retriggerable && review.terminal_reason !== 'superseded',
-  isInFlightReviewStatus: (status: string) =>
-    status === 'pending' || status === 'queued' || status === 'running',
-}));
+vi.mock('@kilocode/app-shared/code-review', async importOriginal => {
+  const actual = await importOriginal<typeof AppSharedCodeReview>();
+  return {
+    ...actual,
+    isCancellableReviewStatus: () => statusHelpers.cancellable,
+    isRetriggerableReviewStatus: () => statusHelpers.retriggerable,
+    // Mirrors the real predicate exactly (`packages/app-shared/src/code-review/status.ts`),
+    // so the superseded case exercises the real rule rather than a stub.
+    canRetriggerReview: (review: { status: string; terminal_reason?: string | null }) =>
+      statusHelpers.retriggerable && review.terminal_reason !== 'superseded',
+    isInFlightReviewStatus: (status: string) =>
+      status === 'pending' || status === 'queued' || status === 'running',
+  };
+});
 vi.mock('@kilocode/app-shared/utils', () => ({
   fromMicrodollars: (value: unknown) => value,
 }));

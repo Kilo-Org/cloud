@@ -20,12 +20,8 @@ function specialist(findings: Finding[]) {
 }
 
 describe('flattenCouncilFindings', () => {
-  it('returns no findings for a null council result', () => {
-    expect(flattenCouncilFindings<Finding>(null)).toEqual([]);
-  });
-
-  it('returns no findings for an undefined council result', () => {
-    expect(flattenCouncilFindings<Finding>(undefined)).toEqual([]);
+  it.each([null, undefined])('returns no findings for a %s council result', result => {
+    expect(flattenCouncilFindings<Finding>(result)).toEqual([]);
   });
 
   it('returns no findings when every specialist has zero findings', () => {
@@ -150,53 +146,38 @@ describe('severityLabelKey', () => {
 
 describe('selectRetryAction', () => {
   const enabled = { isEnabled: true, actionRequired: null };
+  const action = (over: Partial<Parameters<typeof selectRetryAction>[0]>) =>
+    selectRetryAction({ hasManualConfig: false, configPending: false, config: undefined, ...over });
 
   it('keeps Retry for a manual review whatever the config says', () => {
     expect(
-      selectRetryAction({
+      action({
         hasManualConfig: true,
-        configPending: false,
         config: { isEnabled: false, actionRequired: { reason: 'byok_invalid_key' } },
       })
     ).toBe('retry');
   });
 
   it('shows nothing while the config loads', () => {
-    expect(
-      selectRetryAction({ hasManualConfig: false, configPending: true, config: undefined })
-    ).toBeNull();
+    expect(action({ configPending: true })).toBeNull();
   });
 
   it('keeps Retry when the config is unknown', () => {
-    expect(
-      selectRetryAction({ hasManualConfig: false, configPending: false, config: undefined })
-    ).toBe('retry');
+    expect(action({})).toBe('retry');
   });
 
   it('keeps Retry when Code Reviewer is on and needs no attention', () => {
-    expect(
-      selectRetryAction({ hasManualConfig: false, configPending: false, config: enabled })
-    ).toBe('retry');
+    expect(action({ config: enabled })).toBe('retry');
   });
 
   it('links to the settings when Code Reviewer is off', () => {
-    expect(
-      selectRetryAction({
-        hasManualConfig: false,
-        configPending: false,
-        config: { isEnabled: false, actionRequired: null },
-      })
-    ).toBe('fix-settings');
+    expect(action({ config: { isEnabled: false, actionRequired: null } })).toBe('fix-settings');
   });
 
   it('links to the settings when the configuration needs attention', () => {
-    expect(
-      selectRetryAction({
-        hasManualConfig: false,
-        configPending: false,
-        config: { ...enabled, actionRequired: { reason: 'byok_invalid_key' } },
-      })
-    ).toBe('fix-settings');
+    expect(action({ config: { ...enabled, actionRequired: { reason: 'byok_invalid_key' } } })).toBe(
+      'fix-settings'
+    );
   });
 });
 
@@ -206,11 +187,7 @@ describe('reviewCancellationCopy', () => {
     errorMessage: string | null;
     terminalReason?: string | null;
     platformLabel?: string;
-  }) =>
-    reviewCancellationCopy(i18n.t, {
-      platformLabel: 'GitHub',
-      ...over,
-    });
+  }) => reviewCancellationCopy(i18n.t, { platformLabel: 'GitHub', ...over });
 
   it('leaves reviews that did not end cancelled or interrupted alone', () => {
     expect(
@@ -242,8 +219,13 @@ describe('reviewCancellationCopy', () => {
   });
 
   it('names the disconnected platform in the recovery step', () => {
-    const message = 'Platform integration disconnected';
-    expect(copy({ status: 'cancelled', errorMessage: message, platformLabel: 'GitLab' })).toEqual({
+    expect(
+      copy({
+        status: 'cancelled',
+        errorMessage: 'Platform integration disconnected',
+        platformLabel: 'GitLab',
+      })
+    ).toEqual({
       message: i18n.t('codeReviewer.reviewDetail.cancelReasonIntegrationDisconnected', {
         platform: 'GitLab',
       }),
@@ -271,6 +253,30 @@ describe('reviewCancellationCopy', () => {
       message: i18n.t('codeReviewer.reviewDetail.cancelReasonBitbucketPullRequestChanged'),
       namesRecovery: false,
     });
+  });
+
+  it('shows a plain cancellation for merged, closed, or no-longer-open pull requests', () => {
+    const expected = {
+      message: i18n.t('codeReviewer.reviewDetail.cancelReasonCancelled'),
+      namesRecovery: false,
+    };
+    expect(copy({ status: 'cancelled', errorMessage: 'Pull request was merged' })).toEqual(
+      expected
+    );
+    expect(
+      copy({
+        status: 'cancelled',
+        errorMessage: 'Pull request was closed',
+        terminalReason: 'pull_request_closed',
+      })
+    ).toEqual(expected);
+    expect(
+      copy({
+        status: 'cancelled',
+        errorMessage: 'Pull request is no longer open',
+        terminalReason: 'superseded',
+      })
+    ).toEqual(expected);
   });
 
   it('falls back to the outcome for a cause the row cannot tell apart', () => {

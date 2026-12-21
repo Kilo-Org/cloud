@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { CODE_REVIEW_DIAGNOSTIC_MESSAGES } from '@kilocode/app-shared/code-review';
 import { addBreadcrumb, captureException } from '@sentry/nextjs';
 import type { PullRequestPayload } from '../webhook-schemas';
 import { GITHUB_ACTION } from '@/lib/integrations/core/constants';
@@ -888,7 +889,7 @@ async function cancelReviewWorkersAndCheckRuns(args: {
         try {
           const response = await codeReviewWorkerClient.cancelReview(
             review.id,
-            'Superseded by new push',
+            CODE_REVIEW_DIAGNOSTIC_MESSAGES.supersededByNewPush,
             review.latestActiveAttemptId ?? undefined,
             'superseded'
           );

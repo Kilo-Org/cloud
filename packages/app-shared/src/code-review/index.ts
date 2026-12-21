@@ -4,5 +4,6 @@ export * from './links';
 export * from './config';
 export * from './council';
 export * from './action-required';
+export * from './diagnostics';
 export * from './review-memory-errors';
 export * from './worker-contract';

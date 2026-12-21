@@ -1,7 +1,12 @@
 // Pure helpers for the review-detail screen. Kept dependency-free so they can be
 // unit-tested without mounting the screen or importing React Native / tRPC.
 
-import { isInFlightReviewStatus } from '@kilocode/app-shared/code-review';
+import {
+  classifyCodeReviewCancellation,
+  classifyCodeReviewFailure,
+  type CodeReviewCancellationCauseKind,
+  isInFlightReviewStatus,
+} from '@kilocode/app-shared/code-review';
 import { i18n } from '@/i18n';
 import { ACTION_REQUIRED_KEYS } from '@/components/code-reviewer/action-required-keys';
 
@@ -50,21 +55,11 @@ export function reviewFailureCopy(
   errorMessage: string | null,
   terminalReason?: string | null
 ): ReviewConclusionCopy {
-  if (
-    terminalReason === 'github_installation_required' ||
-    terminalReason === 'github_ip_allow_list' ||
-    terminalReason === 'gitlab_project_access_required' ||
-    terminalReason === 'byok_invalid_key' ||
-    terminalReason === 'selected_model_unavailable' ||
-    terminalReason === 'repeated_repository_clone_timeout'
-  ) {
-    return { message: t(ACTION_REQUIRED_KEYS[terminalReason].description), namesRecovery: true };
+  const failure = classifyCodeReviewFailure(errorMessage, terminalReason);
+  if (failure.kind === 'action-required') {
+    return { message: t(ACTION_REQUIRED_KEYS[failure.reason].description), namesRecovery: true };
   }
-  if (
-    errorMessage ===
-    'Dispatch failed: could not reach the code review service. ' +
-      'It may be offline — retry the review once it is running.'
-  ) {
+  if (failure.kind === 'service-unavailable') {
     return { message: t('codeReviewer.reviewDetail.serviceUnavailable'), namesRecovery: true };
   }
   return { message: t('codeReviewer.reviewDetail.reviewFailed'), namesRecovery: false };
@@ -93,31 +88,49 @@ export function severityLabelKey(severity: string): string {
 
 // The cancellation paths store a short internal diagnostic in `error_message`.
 // Both the SQL in apps/web/src/lib/code-reviews/db/code-reviews.ts and the
-// worker client's cancel reasons keep writing those phrases, so the screen maps
-// them to a sentence that explains the outcome instead of echoing the phrase.
-const INTEGRATION_DISCONNECTED_MESSAGE = 'Platform integration disconnected';
-
-// Two of the mapped causes end with their own instruction, so the map carries
-// whether each one names the reader's next step beside its catalog key.
-const CANCELLATION_REASONS = new Map<string, { messageKey: string; namesRecovery: boolean }>([
-  // A Map, not an object literal: the key is the raw `error_message` column, so
-  // an inherited member such as `constructor` would resolve truthy and defeat
-  // the lookup. terminal-reason-copy.ts uses the same shape for the same reason.
-  [
-    'Bitbucket Code Reviewer disabled',
-    {
-      messageKey: 'codeReviewer.reviewDetail.cancelReasonBitbucketReviewerDisabled',
-      namesRecovery: true,
-    },
-  ],
-  [
-    'Bitbucket pull request state superseded this review',
-    {
-      messageKey: 'codeReviewer.reviewDetail.cancelReasonBitbucketPullRequestChanged',
-      namesRecovery: false,
-    },
-  ],
-]);
+// worker client's cancel reasons keep writing those phrases, so the screen
+// classifies them through the shared diagnostics module and maps each cause to
+// localized copy instead of echoing the phrase.
+const CANCELLATION_MESSAGE_KEY = {
+  'bitbucket-reviewer-disabled': {
+    messageKey: 'codeReviewer.reviewDetail.cancelReasonBitbucketReviewerDisabled',
+    namesRecovery: true,
+  },
+  'bitbucket-pull-request-changed': {
+    messageKey: 'codeReviewer.reviewDetail.cancelReasonBitbucketPullRequestChanged',
+    namesRecovery: false,
+  },
+  // Merged, closed, and no-longer-open pull requests reuse the plain cancelled
+  // sentence so they no longer fall through to the superseded wording without
+  // introducing new catalog keys.
+  'pull-request-closed': {
+    messageKey: 'codeReviewer.reviewDetail.cancelReasonCancelled',
+    namesRecovery: false,
+  },
+  'pull-request-no-longer-open': {
+    messageKey: 'codeReviewer.reviewDetail.cancelReasonCancelled',
+    namesRecovery: false,
+  },
+  'pull-request-merged': {
+    messageKey: 'codeReviewer.reviewDetail.cancelReasonCancelled',
+    namesRecovery: false,
+  },
+  superseded: {
+    messageKey: 'codeReviewer.reviewDetail.cancelReasonSuperseded',
+    namesRecovery: false,
+  },
+  interrupted: {
+    messageKey: 'codeReviewer.reviewDetail.cancelReasonInterrupted',
+    namesRecovery: false,
+  },
+  cancelled: {
+    messageKey: 'codeReviewer.reviewDetail.cancelReasonCancelled',
+    namesRecovery: false,
+  },
+} satisfies Record<
+  Exclude<CodeReviewCancellationCauseKind, 'integration-disconnected'>,
+  { messageKey: string; namesRecovery: boolean }
+>;
 
 /**
  * Localized explanation for a review that ended cancelled or interrupted, or
@@ -139,13 +152,12 @@ export function reviewCancellationCopy(
     platformLabel: string;
   }
 ): ReviewConclusionCopy | null {
-  if (args.status !== 'cancelled' && args.status !== 'interrupted') {
+  const cause = classifyCodeReviewCancellation(args);
+  if (!cause) {
     return null;
   }
-  if (!args.errorMessage) {
-    return null;
-  }
-  if (args.errorMessage === INTEGRATION_DISCONNECTED_MESSAGE) {
+  const kind = cause.kind;
+  if (kind === 'integration-disconnected') {
     return {
       message: t('codeReviewer.reviewDetail.cancelReasonIntegrationDisconnected', {
         platform: args.platformLabel,
@@ -153,24 +165,8 @@ export function reviewCancellationCopy(
       namesRecovery: true,
     };
   }
-  const reason = CANCELLATION_REASONS.get(args.errorMessage);
-  if (reason) {
-    return { message: t(reason.messageKey), namesRecovery: reason.namesRecovery };
-  }
-  if (args.terminalReason === 'superseded' || args.errorMessage.startsWith('Superseded by ')) {
-    return { message: t('codeReviewer.reviewDetail.cancelReasonSuperseded'), namesRecovery: false };
-  }
-  // The status callback persists a cloud-agent interrupt as `cancelled` with
-  // reason `interrupted`, so the reason decides the outcome sentence.
-  const interrupted = args.status === 'interrupted' || args.terminalReason === 'interrupted';
-  return {
-    message: t(
-      interrupted
-        ? 'codeReviewer.reviewDetail.cancelReasonInterrupted'
-        : 'codeReviewer.reviewDetail.cancelReasonCancelled'
-    ),
-    namesRecovery: false,
-  };
+  const reason = CANCELLATION_MESSAGE_KEY[kind];
+  return { message: t(reason.messageKey), namesRecovery: reason.namesRecovery };
 }
 
 export function gateThresholdLabel(threshold: string): string {

@@ -9,6 +9,7 @@
  * 2. Review completion (status update API) to dispatch next in queue
  */
 
+import { CODE_REVIEW_DIAGNOSTIC_MESSAGES } from '@kilocode/app-shared/code-review';
 import { gitLabPublicationMarker } from '../summary/gitlab-publication-marker';
 
 import crypto from 'crypto';
@@ -1004,7 +1005,9 @@ async function dispatchReservedReview(reservation: ReservedReview, owner: Owner)
         codeReviewId: review.id,
         attemptId: attempt.id,
         status: 'cancelled',
-        errorMessage: superseded ? 'Superseded by new push' : 'Review cancelled before dispatch',
+        errorMessage: superseded
+          ? CODE_REVIEW_DIAGNOSTIC_MESSAGES.supersededByNewPush
+          : CODE_REVIEW_DIAGNOSTIC_MESSAGES.reviewCancelledBeforeDispatch,
         terminalReason: superseded ? 'superseded' : undefined,
         completedAt: new Date(),
       });
@@ -1179,9 +1182,7 @@ async function handleWorkerStatusRequestFailure(
       outcome: 'failed',
       reason: CODE_REVIEW_DISPATCH_REASONS.ConnectionRefused,
     });
-    const errorMessage =
-      'Dispatch failed: could not reach the code review service. ' +
-      'It may be offline — retry the review once it is running.';
+    const errorMessage = CODE_REVIEW_DIAGNOSTIC_MESSAGES.dispatchServiceUnreachable;
     try {
       await updateCodeReviewAttemptForCallback({
         codeReviewId: review.id,

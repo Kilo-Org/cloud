@@ -1,6 +1,7 @@
 import 'server-only';
 
 import { z } from 'zod';
+import { CODE_REVIEW_DIAGNOSTIC_MESSAGES } from '@kilocode/app-shared/code-review';
 import { and, eq, sql } from 'drizzle-orm';
 import { agent_configs, platform_integrations } from '@kilocode/db/schema';
 import { CodeReviewAgentConfigSchema } from '@kilocode/db/schema-types';
@@ -258,7 +259,7 @@ async function interruptCancelledReviews(cancelledReviews: CancelledReviewRow[])
       .map(review =>
         codeReviewWorkerClient.cancelReview(
           review.id,
-          'Bitbucket pull request state superseded this review',
+          CODE_REVIEW_DIAGNOSTIC_MESSAGES.bitbucketPullRequestSuperseded,
           review.latestActiveAttemptId ?? undefined,
           'superseded'
         )

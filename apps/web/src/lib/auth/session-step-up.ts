@@ -35,7 +35,11 @@ import { captureException } from '@sentry/nextjs';
 import { redactUtsCanaryActor } from '@kilocode/web-shared/lib/admin/admin-access-log';
 import { recordAdminAction } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { runAfterResponse } from '@/lib/after-response';
-import { advancePasskeyCounter, getWebRelyingParty } from '@/lib/auth/passkey';
+import {
+  advancePasskeyCounter,
+  getWebRelyingParty,
+  presentedUserHandleMatchesUser,
+} from '@/lib/auth/passkey';
 
 export type StepUpErrorCode =
   | 'SESSION_UNBOUND'
@@ -318,6 +322,12 @@ export async function verifyStepUp(params: {
 
   if (!credential) {
     throw new StepUpVerificationError('UNKNOWN_CREDENTIAL');
+  }
+
+  const presentedUserHandle = (params.response.response as { userHandle?: unknown } | undefined)
+    ?.userHandle;
+  if (!presentedUserHandleMatchesUser(presentedUserHandle, params.userId)) {
+    throw new StepUpVerificationError('VERIFICATION_FAILED');
   }
 
   let newCounter: number;

@@ -572,6 +572,33 @@ export async function advancePasskeyCounter(
 }
 
 /**
+ * Compare a presented WebAuthn `userHandle` against the credential owner's
+ * registered handle: the SHA-256 of the Kilo user id, as sent as `user.id` in
+ * {@link createRegistrationOptions}. An absent or empty handle is accepted
+ * because native bridges may omit it; a non-empty handle must match exactly.
+ */
+export function presentedUserHandleMatchesUser(
+  presentedUserHandle: unknown,
+  kiloUserId: string
+): boolean {
+  if (
+    presentedUserHandle === undefined ||
+    presentedUserHandle === null ||
+    presentedUserHandle === ''
+  ) {
+    return true;
+  }
+  if (typeof presentedUserHandle !== 'string') return false;
+  try {
+    const presented = isoBase64URL.toBuffer(presentedUserHandle);
+    const expected = createHash('sha256').update(kiloUserId).digest();
+    return presented.length === expected.length && Buffer.from(presented).equals(expected);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Verify a passkey assertion against its stored challenge.
  *
  * Refuses a challenge that is missing, consumed or expired, refuses an unknown
@@ -616,6 +643,12 @@ async function verifyAuthenticationAssertion(
     throw new PasskeyVerificationError('UNKNOWN_CREDENTIAL');
   }
   onCredentialOwner?.(credential.kilo_user_id);
+
+  const presentedUserHandle = (response.response as { userHandle?: unknown } | undefined)
+    ?.userHandle;
+  if (!presentedUserHandleMatchesUser(presentedUserHandle, credential.kilo_user_id)) {
+    throw new PasskeyVerificationError('VERIFICATION_FAILED');
+  }
 
   const { authenticationInfo } = await verifyOrRefuse(() =>
     verifyAuthenticationResponse({

@@ -610,6 +610,70 @@ describe('passkey', () => {
       expect(ticketRow.consumed_at).toBeNull();
     });
 
+    it('accepts an assertion presenting an empty userHandle', async () => {
+      const authenticator = createTestAuthenticator();
+      await insertCredential(authenticator, { signCount: 1 });
+
+      const { challengeId, options } = await createAuthenticationOptions();
+      const { ticket } = await verifyAuthentication(
+        challengeId,
+        buildAuthenticationResponse(authenticator, {
+          challenge: options.challenge,
+          counter: 2,
+          userHandle: new Uint8Array(),
+        })
+      );
+
+      expect((await consumeSignInTicket(ticket))?.kilo_user_id).toBe(userId);
+    });
+
+    it("refuses an assertion presenting another user's userHandle", async () => {
+      const authenticator = createTestAuthenticator();
+      await insertCredential(authenticator, { signCount: 1 });
+
+      const { challengeId, options } = await createAuthenticationOptions();
+      await expectRefusal(
+        verifyAuthentication(
+          challengeId,
+          buildAuthenticationResponse(authenticator, {
+            challenge: options.challenge,
+            counter: 2,
+            userHandle: createHash('sha256').update(otherUserId).digest(),
+          })
+        ),
+        'VERIFICATION_FAILED'
+      );
+
+      const [credential] = await db
+        .select()
+        .from(passkey_credentials)
+        .where(eq(passkey_credentials.credential_id, authenticator.credentialId));
+      expect(credential.sign_count).toBe(1);
+      const tickets = await db
+        .select()
+        .from(passkey_sign_in_tickets)
+        .where(eq(passkey_sign_in_tickets.kilo_user_id, userId));
+      expect(tickets).toHaveLength(0);
+    });
+
+    it('refuses a malformed non-empty userHandle', async () => {
+      const authenticator = createTestAuthenticator();
+      await insertCredential(authenticator);
+
+      const { challengeId, options } = await createAuthenticationOptions();
+      const response = buildAuthenticationResponse(authenticator, {
+        challenge: options.challenge,
+        counter: 1,
+      });
+      await expectRefusal(
+        verifyAuthentication(challengeId, {
+          ...response,
+          response: { ...response.response, userHandle: 'not-a-valid-user-handle' },
+        }),
+        'VERIFICATION_FAILED'
+      );
+    });
+
     it('mints only one ticket when concurrent assertions race with a nonzero counter', async () => {
       const authenticator = createTestAuthenticator();
       await insertCredential(authenticator, { signCount: 1 });

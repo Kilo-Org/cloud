@@ -201,6 +201,13 @@ import { revokeUserSessions } from '@/lib/user/session-revocation';
 import { refreshGlanceableScope } from '@kilocode/web-shared/lib/notifications-worker-client';
 import { lockActivityToken } from '@/lib/activity-token-lock';
 import { foreignRegistrationsToTakeOver, lockPushToken } from '@/lib/delivery-registration-owners';
+import { canonicalizeApnsDeviceToken, isApnsDeviceToken } from '@/lib/apns-device-token';
+import {
+  canonicalizeStoredActivityTokens,
+  storedActivityTokenDiffers,
+  storedActivityTokenIn,
+  storedActivityTokenMatches,
+} from '@/lib/activity-token-store';
 
 const ACCOUNT_DELETION_COOLDOWN_MS = 60 * 60 * 1000; // 1 hour
 const CREDIT_PURCHASE_HISTORY_PAGE_SIZE = 25;
@@ -585,6 +592,11 @@ function activityTokenScopeLockKey(userId: string, organizationId: string | null
 /** The token kinds that follow one session and carry its `session_id`. */
 function isSessionTokenKind(kind: string): boolean {
   return kind === 'ios_session_activity' || kind === 'android_session_ongoing';
+}
+
+/** The iOS activity token kinds whose tokens are APNs device tokens. */
+function isIosActivityTokenKind(kind: string): boolean {
+  return kind === 'ios_push_to_start' || kind === 'ios_activity' || kind === 'ios_session_activity';
 }
 
 function getDeductionKind(
@@ -2766,6 +2778,11 @@ export const userRouter = createTRPCRouter({
     )
     .mutation(async ({ ctx, input }) => {
       refuseDelegatedPushAccess(ctx);
+      const iosActivity = isIosActivityTokenKind(input.kind);
+      if (iosActivity && !isApnsDeviceToken(input.token)) {
+        throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid APNs device token' });
+      }
+      const token = canonicalizeApnsDeviceToken(input.token);
       const sessionId = isSessionTokenKind(input.kind) ? (input.sessionId ?? null) : null;
       if (sessionId !== null) {
         const platform = input.kind === 'ios_session_activity' ? 'ios' : 'android';
@@ -2803,7 +2820,7 @@ export const userRouter = createTRPCRouter({
         // Every registration of one token takes this lock before any row
         // changes, and before the scope lock below, so an owner check across
         // all of the token's sessions cannot race another first write.
-        await lockActivityToken(tx, input.token);
+        await lockActivityToken(tx, token);
         // A legacy bearer keeps reassigning another account's row to the caller
         // until legacy retires. A UTS delivery grant crosses accounts only when
         // every other account's row of this token, in any session, as read
@@ -2824,12 +2841,13 @@ export const userRouter = createTRPCRouter({
                   .from(user_activity_tokens)
                   .where(
                     and(
-                      eq(user_activity_tokens.token, input.token),
+                      storedActivityTokenMatches(token),
                       ne(user_activity_tokens.user_id, ctx.user.id)
                     )
                   ),
                 'Activity token'
               );
+        await canonicalizeStoredActivityTokens(tx, token);
         // Registration is a replace. An `ios_activity` token is the app adopting
         // its Lock Screen card, and only one card may be live per (user,
         // organization) scope. Retire the scope's previous live row in the same
@@ -2860,7 +2878,7 @@ export const userRouter = createTRPCRouter({
                 orgPredicate,
                 eq(user_activity_tokens.kind, 'ios_activity'),
                 isNull(user_activity_tokens.superseded_at),
-                ne(user_activity_tokens.token, input.token)
+                storedActivityTokenDiffers(token)
               )
             )
             // The retired tokens are what the notification below must end.
@@ -2872,7 +2890,7 @@ export const userRouter = createTRPCRouter({
           .insert(user_activity_tokens)
           .values({
             user_id: ctx.user.id,
-            token: input.token,
+            token,
             kind: input.kind,
             platform: input.platform,
             organization_id: input.organizationId,
@@ -2986,7 +3004,7 @@ export const userRouter = createTRPCRouter({
                     )
                   )
                 )
-              : eq(user_activity_tokens.token, input.token),
+              : storedActivityTokenMatches(input.token),
             !guarded && input.sessionId !== undefined
               ? eq(user_activity_tokens.session_id, input.sessionId)
               : undefined
@@ -3061,6 +3079,7 @@ export const userRouter = createTRPCRouter({
     )
     .query(async ({ ctx, input }) => {
       const { expoToken, activityTokens } = input;
+      const canonicalActivityTokens = activityTokens?.map(canonicalizeApnsDeviceToken);
       const [expo, activity] = await Promise.all([
         expoToken === undefined
           ? []
@@ -3076,7 +3095,7 @@ export const userRouter = createTRPCRouter({
                   eq(user_push_tokens.token, expoToken)
                 )
               ),
-        activityTokens?.length
+        canonicalActivityTokens?.length
           ? db
               .select({
                 id: user_activity_tokens.id,
@@ -3088,7 +3107,7 @@ export const userRouter = createTRPCRouter({
               .where(
                 and(
                   eq(user_activity_tokens.user_id, ctx.user.id),
-                  inArray(user_activity_tokens.token, activityTokens)
+                  storedActivityTokenIn(canonicalActivityTokens ?? [])
                 )
               )
           : [],

@@ -13,6 +13,7 @@ import { z } from 'zod';
 import { checkWidgetGrantRevocations } from '../auth';
 import { stsBrokerProof, readNotificationsSecret, secretsSource } from '../secrets';
 import { withDiagnosticStage } from './diagnostic-error';
+import { canonicalizeApnsDeviceToken } from './apns-device-token';
 import { sendLiveActivityApns, type ApnsCredentials } from './apns-live-activity';
 import { sendWidgetApns } from './apns-widget';
 import { deliverableRows, utsGrantLiveness, type DeliveryGrantRow } from './delivery-grants';
@@ -51,6 +52,8 @@ type ScopedActivityTokenRow = {
   grant_expires_at: string | null;
   expired: boolean;
 };
+
+type CanonicalActivityTokenRow = ScopedActivityTokenRow & { storedToken: string };
 
 const scopedActivityKey = (userId: string, organizationId: string | null) =>
   JSON.stringify([userId, organizationId]);
@@ -236,6 +239,7 @@ export function glanceableDeliveryDeps(
     Pick<typeof user_activity_tokens.$inferSelect, 'id' | 'updated_at' | 'kind'> & {
       userId: string;
       organizationId: string | null;
+      storedToken: string;
     }
   >();
   // Retire a token that can no longer reach a card: a successful end, or an
@@ -250,13 +254,45 @@ export function glanceableDeliveryDeps(
         .where(
           and(
             eq(user_activity_tokens.id, target.id),
-            eq(user_activity_tokens.token, token),
+            eq(user_activity_tokens.token, target.storedToken),
             eq(user_activity_tokens.kind, target.kind),
             eq(user_activity_tokens.updated_at, target.updated_at)
           )
         )
     );
     invalidateScopedActivity(target.userId, target.organizationId);
+  };
+  const normalizeStoredActivityRows = (
+    rows: readonly ScopedActivityTokenRow[]
+  ): CanonicalActivityTokenRow[] => {
+    const selected = new Map<string, CanonicalActivityTokenRow>();
+    for (const row of rows) {
+      const token = canonicalizeApnsDeviceToken(row.token);
+      const candidate: CanonicalActivityTokenRow = {
+        ...row,
+        token,
+        storedToken: row.token,
+      };
+      const key = `${token}\u0000${row.sessionId ?? ''}`;
+      const current = selected.get(key);
+      if (current === undefined) {
+        selected.set(key, candidate);
+        continue;
+      }
+      const candidateGrant = candidate.grant_id !== null;
+      const currentGrant = current.grant_id !== null;
+      if (candidateGrant !== currentGrant) {
+        if (candidateGrant) selected.set(key, candidate);
+        continue;
+      }
+      if (
+        candidate.updated_at > current.updated_at ||
+        (candidate.updated_at === current.updated_at && candidate.id > current.id)
+      ) {
+        selected.set(key, candidate);
+      }
+    }
+    return [...selected.values()];
   };
 
   return {
@@ -394,7 +430,7 @@ export function glanceableDeliveryDeps(
         );
         invalidateScopedActivity(userId, organizationId);
       }
-      const live = rows.filter(row => !row.expired);
+      const live = normalizeStoredActivityRows(rows.filter(row => !row.expired));
       remember(userId, live, 'token');
       for (const row of live) {
         iosTargets.set(row.token, {
@@ -403,6 +439,7 @@ export function glanceableDeliveryDeps(
           kind: row.kind,
           userId,
           organizationId,
+          storedToken: row.storedToken,
         });
       }
       return live.flatMap(row =>
@@ -485,8 +522,10 @@ export function glanceableDeliveryDeps(
       return accepted;
     },
     listIosActivityTokens: async (userId, organizationId) => {
-      const rows = (await loadScopedActivityTokens(userId, organizationId)).filter(
-        row => row.kind === 'ios_activity' || row.kind === 'ios_push_to_start'
+      const rows = normalizeStoredActivityRows(
+        (await loadScopedActivityTokens(userId, organizationId)).filter(
+          row => row.kind === 'ios_activity' || row.kind === 'ios_push_to_start'
+        )
       );
       remember(userId, rows, 'token');
       // Both kinds: an APNs 410 retires whichever registration it names, and a
@@ -498,6 +537,7 @@ export function glanceableDeliveryDeps(
           kind: row.kind,
           userId,
           organizationId,
+          storedToken: row.storedToken,
         });
       }
       return rows.map(row => ({
@@ -549,12 +589,14 @@ export function glanceableDeliveryDeps(
       }
     },
     sendIosWidgetHints: async (userId, organizationId, isCurrent) => {
-      const rows = (await loadScopedActivityTokens(userId, organizationId)).filter(row => {
-        if (row.kind !== 'ios_widget' || row.retired_at !== null) return false;
-        if (row.grant_expires_at === null) return true;
-        const expiresAt = Date.parse(row.grant_expires_at);
-        return Number.isFinite(expiresAt) && expiresAt > Date.now();
-      });
+      const rows = normalizeStoredActivityRows(
+        (await loadScopedActivityTokens(userId, organizationId)).filter(row => {
+          if (row.kind !== 'ios_widget' || row.retired_at !== null) return false;
+          if (row.grant_expires_at === null) return true;
+          const expiresAt = Date.parse(row.grant_expires_at);
+          return Number.isFinite(expiresAt) && expiresAt > Date.now();
+        })
+      );
       // An installation may still hold a row from a grant that a newer grant
       // replaced. Deliver only the newest grant-bound row per installation, and
       // never a legacy row beside one.

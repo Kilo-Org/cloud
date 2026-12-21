@@ -1,8 +1,8 @@
-import { del, get, put } from '@vercel/blob';
+import { get } from '@vercel/blob';
 import { getVercelOidcToken } from '@vercel/oidc';
 import { factoryBlobStore } from './blob';
 
-jest.mock('@vercel/blob', () => ({ del: jest.fn(), get: jest.fn(), put: jest.fn() }));
+jest.mock('@vercel/blob', () => ({ get: jest.fn() }));
 jest.mock('@vercel/oidc', () => ({ getVercelOidcToken: jest.fn() }));
 
 beforeEach(() => {
@@ -16,21 +16,9 @@ afterEach(() => jest.restoreAllMocks());
 it('uses only explicit managed OIDC in the configured private store', async () => {
   process.env.BLOB_READ_WRITE_TOKEN = 'unused-static-fixture';
   const store = await factoryBlobStore();
-  await store.put('instructions/version', 'text');
   await store.get('instructions/version');
-  await store.delete('instructions/version');
 
   const identity = { storeId: 'store_fixture', oidcToken: 'oidc-fixture' };
-  expect(put).toHaveBeenCalledWith(
-    'instructions/version',
-    'text',
-    expect.objectContaining({
-      ...identity,
-      access: 'private',
-      allowOverwrite: false,
-      addRandomSuffix: false,
-    })
-  );
   expect(get).toHaveBeenCalledWith(
     'instructions/version',
     expect.objectContaining({
@@ -39,17 +27,14 @@ it('uses only explicit managed OIDC in the configured private store', async () =
       useCache: false,
     })
   );
-  expect(del).toHaveBeenCalledWith('instructions/version', expect.objectContaining(identity));
-  expect(jest.mocked(put).mock.calls[0]?.[2]).not.toHaveProperty('token');
+  expect(jest.mocked(get).mock.calls[0]?.[1]).not.toHaveProperty('token');
 });
 
 it('never calls Blob when the managed identity is missing, even with a static token', async () => {
   process.env.BLOB_READ_WRITE_TOKEN = 'unused-static-fixture';
   jest.mocked(getVercelOidcToken).mockRejectedValue(new Error('OIDC unavailable'));
   await expect(factoryBlobStore()).rejects.toThrow('OIDC unavailable');
-  expect(put).not.toHaveBeenCalled();
   expect(get).not.toHaveBeenCalled();
-  expect(del).not.toHaveBeenCalled();
 });
 
 it('never tries the SDK default store when the dedicated store ID is missing', async () => {

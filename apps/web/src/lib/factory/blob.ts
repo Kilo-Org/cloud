@@ -1,6 +1,6 @@
 import 'server-only';
 
-import { del, get, put } from '@vercel/blob';
+import { get } from '@vercel/blob';
 import { getVercelOidcToken } from '@vercel/oidc';
 import type { FactoryBlobStore } from './instructions';
 
@@ -14,16 +14,6 @@ export async function factoryBlobStore(): Promise<FactoryBlobStore> {
   const options = { storeId, oidcToken };
 
   return {
-    async put(key, instructions) {
-      await put(key, instructions, {
-        ...options,
-        access: 'private',
-        contentType: 'text/plain; charset=utf-8',
-        addRandomSuffix: false,
-        allowOverwrite: false,
-        abortSignal: AbortSignal.timeout(10_000),
-      });
-    },
     async get(key) {
       const blob = await get(key, {
         ...options,
@@ -32,9 +22,6 @@ export async function factoryBlobStore(): Promise<FactoryBlobStore> {
         abortSignal: AbortSignal.timeout(10_000),
       });
       return blob?.statusCode === 200 ? blob.stream : null;
-    },
-    async delete(key) {
-      await del(key, { ...options, abortSignal: AbortSignal.timeout(10_000) });
     },
   };
 }

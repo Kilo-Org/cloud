@@ -4,15 +4,8 @@ import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import { factoryPgConfig, type FactoryDatabase } from './database';
 import { changeFactoryGrant, hasFactoryGrant } from './grants';
-import {
-  cleanAbandonedFactoryInstructions,
-  pinFactoryInstructions,
-  readFactoryInstructions,
-  storeFactoryInstructions,
-  type FactoryBlobStore,
-} from './instructions';
 import { applyFactoryMigrations, migrateFactoryDatabase } from './migrate';
-import { attemptInstructions, factoryJournal, instructionVersions } from './schema';
+import { factoryJournal } from './schema';
 
 describe('Factory storage with real PostgreSQL', () => {
   const databaseName = `factory_test_${randomUUID().replaceAll('-', '')}`;
@@ -87,90 +80,6 @@ describe('Factory storage with real PostgreSQL', () => {
     } finally {
       await db.execute('alter table factory.journal drop constraint test_actor');
     }
-  });
-
-  it('never publishes failed writes and cleans their object without deleting a pinned version', async () => {
-    const objects = new Map<string, string>();
-    const store: FactoryBlobStore = {
-      put: async (key, text) => {
-        objects.set(key, text);
-        if (text === 'failed') throw new Error('Blob write confirmation failed');
-      },
-      get: async key => new Response(objects.get(key) ?? null).body,
-      delete: async key => {
-        objects.delete(key);
-      },
-    };
-
-    await expect(storeFactoryInstructions(db, store, 'failed')).rejects.toThrow(
-      'confirmation failed'
-    );
-    const [pending] = await db
-      .select()
-      .from(instructionVersions)
-      .where(eq(instructionVersions.state, 'pending'));
-    expect(pending).toBeDefined();
-    if (!pending) throw new Error('Expected an unpublished upload record');
-    expect(await readFactoryInstructions(db, store, pending.id)).toBeNull();
-    await expect(
-      db.transaction(tx => pinFactoryInstructions(tx, 'attempt', pending.id))
-    ).rejects.toThrow('not ready');
-
-    const first = await storeFactoryInstructions(db, store, 'original');
-    await db.transaction(tx => pinFactoryInstructions(tx, 'attempt', first));
-    const second = await storeFactoryInstructions(db, store, 'revised');
-    await expect(
-      db.transaction(tx => pinFactoryInstructions(tx, 'attempt', second))
-    ).rejects.toThrow('another version');
-    await db
-      .update(instructionVersions)
-      .set({ createdAt: new Date(0) })
-      .where(eq(instructionVersions.id, pending.id));
-    expect(await cleanAbandonedFactoryInstructions(db, store)).toBe(1);
-    expect(objects.has(pending.objectKey)).toBe(false);
-    expect(await db.select().from(attemptInstructions)).toEqual([
-      { attemptId: 'attempt', versionId: first },
-    ]);
-    expect(await new Response(await readFactoryInstructions(db, store, first)).text()).toBe(
-      'original'
-    );
-    expect(await new Response(await readFactoryInstructions(db, store, second)).text()).toBe(
-      'revised'
-    );
-  });
-
-  it('pins an attempt idempotently and rejects a conflicting version without overwriting', async () => {
-    const store: FactoryBlobStore = {
-      put: async () => {},
-      get: async () => null,
-      delete: async () => {},
-    };
-    const first = await storeFactoryInstructions(db, store, 'first');
-    const second = await storeFactoryInstructions(db, store, 'second');
-    const attemptId = `attempt-${randomUUID()}`;
-    const statements: string[] = [];
-    const loggedDb = drizzle(client!, {
-      logger: { logQuery: query => statements.push(query) },
-    });
-    const pinStatements = () =>
-      statements.filter(statement => statement.includes('attempt_instructions'));
-
-    await loggedDb.transaction(tx => pinFactoryInstructions(tx, attemptId, first));
-    expect(pinStatements()).toHaveLength(1);
-    await expect(
-      loggedDb.transaction(tx => pinFactoryInstructions(tx, attemptId, first))
-    ).resolves.toBeUndefined();
-    expect(pinStatements()).toHaveLength(2);
-    await expect(
-      loggedDb.transaction(tx => pinFactoryInstructions(tx, attemptId, second))
-    ).rejects.toThrow('another version');
-    expect(pinStatements()).toHaveLength(3);
-    expect(
-      await db
-        .select()
-        .from(attemptInstructions)
-        .where(eq(attemptInstructions.attemptId, attemptId))
-    ).toEqual([{ attemptId, versionId: first }]);
   });
 });
 

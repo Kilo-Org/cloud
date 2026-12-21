@@ -322,7 +322,8 @@ const EXCEPTIONS = {
     ],
   },
   'packages/verify/src/dpop.ts': {
-    reason: 'The shared verification library of design section 7 (RFC 9449 DPoP proof verification)',
+    reason:
+      'The shared verification library of design section 7 (RFC 9449 DPoP proof verification)',
     signals: { primitive: 2 },
   },
   'packages/verify/src/jws.ts': {

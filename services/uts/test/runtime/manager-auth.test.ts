@@ -1,4 +1,4 @@
-import { ManagerJwksSchema } from '@kilocode/sts-contracts';
+import { MANAGER_LOGIN_PATH, ManagerJwksSchema } from '@kilocode/sts-contracts';
 import { createExecutionContext, runInDurableObject } from 'cloudflare:test';
 import {
   createLocalJWKSet,
@@ -13,7 +13,13 @@ import { z } from 'zod';
 import { getManagerAuthStub } from '../../src/dos/stubs';
 import type { Env } from '../../src/env';
 import { handleRequest } from '../../src/http';
-import { MANAGER_IDENTITIES, MANAGER_JWKS_PATH, managerConfig } from '../../src/manager/config';
+import {
+  IDENTITY_STORE_FOLDER,
+  MANAGER_IDENTITIES,
+  MANAGER_JWKS_PATH,
+  managerConfig,
+  managerLoginClaims,
+} from '../../src/manager/config';
 import { resetManagerKeySet, signManagerLoginJwt } from '../../src/manager/key-set';
 import { fixtureRpcAuth } from './support';
 import { config, env } from './test-env';
@@ -278,5 +284,17 @@ describe('manager config', () => {
       },
     });
     expect(managerConfig({ ...config, managerBaseUrl: null })).toBeNull();
+  });
+
+  it('derives the development stand-in login claims from the shared manager contract', () => {
+    expect(
+      managerLoginClaims({ environment: 'development', endpoints: { issuer: 'https://uts.test' } })
+    ).toEqual({
+      issuer: 'https://uts.test/manager-auth',
+      subject: 'uts:development:rotation',
+      audience: 'https://eu.infisical.com/identities/00000000-0000-4000-8000-000000000000',
+    });
+    expect(IDENTITY_STORE_FOLDER).toBe('/admin/identity-store');
+    expect(MANAGER_LOGIN_PATH).toBe('/api/v1/auth/jwt-auth/login');
   });
 });

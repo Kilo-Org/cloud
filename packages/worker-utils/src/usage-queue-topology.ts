@@ -1,29 +1,7 @@
-import rawTopology from './usage-queue-topology.json';
+import { USAGE_QUEUE_TOPOLOGY } from './usage-queue-topology.mjs';
 
-export interface UsageQueuePair {
-  readonly source: string;
-  readonly deadLetter: string;
-}
-
-export interface UsageQueueTopology {
-  readonly workerName: string;
-  readonly queues: {
-    readonly processing: {
-      readonly eu: UsageQueuePair;
-      readonly global: UsageQueuePair;
-    };
-    readonly tagged: {
-      readonly eu: UsageQueuePair;
-    };
-  };
-  readonly production: {
-    readonly processing: 'eu' | 'global';
-    readonly hedge: 'eu' | 'global';
-    readonly tagged: 'eu';
-  };
-}
-
-export const USAGE_QUEUE_TOPOLOGY = rawTopology as UsageQueueTopology;
+export { USAGE_QUEUE_TOPOLOGY };
+export type { UsageQueuePair, UsageQueueTopology } from './usage-queue-topology.mjs';
 
 export const USAGE_INGEST_WORKER_NAME = USAGE_QUEUE_TOPOLOGY.workerName;
 

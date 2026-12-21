@@ -1,14 +1,11 @@
-import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { experimental_readRawConfig } from 'wrangler';
 
-const topology = JSON.parse(
-  readFileSync(
-    new URL('./usage-queue-topology.json', import.meta.resolve('@kilocode/worker-utils')),
-    'utf8'
-  )
+const { USAGE_QUEUE_TOPOLOGY: topology } = await import(
+  new URL('./usage-queue-topology.mjs', import.meta.resolve('@kilocode/worker-utils'))
 );
+export { topology as usageQueueTopology };
 const processingPairs = topology.queues.processing;
 const euPair = processingPairs.eu;
 const globalPair = processingPairs.global;

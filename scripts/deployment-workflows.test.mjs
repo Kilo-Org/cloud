@@ -22,9 +22,11 @@ import { isMainThread, parentPort, Worker } from 'node:worker_threads';
 import { load } from 'js-yaml';
 
 import externalWorkloads from '../services/sts/test/repo/external-workloads.json' with { type: 'json' };
-import usageQueueTopology from '../packages/worker-utils/src/usage-queue-topology.json' with { type: 'json' };
 import { jsoncToJson } from './jsonc.mjs';
 
+const { USAGE_QUEUE_TOPOLOGY: usageQueueTopology } = await import(
+  new URL('./usage-queue-topology.mjs', import.meta.resolve('@kilocode/worker-utils'))
+);
 const usageQueueProcessingPairs = usageQueueTopology.queues.processing;
 const usageQueueEuSource = usageQueueProcessingPairs.eu.source;
 const usageQueueGlobalSource = usageQueueProcessingPairs.global.source;

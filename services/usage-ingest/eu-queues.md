@@ -151,7 +151,7 @@ source attachment before resuming. Old queues stay inactive and intact.
 
 To return to global, **retain the helper and deployment workflow** and restore
 only the four source/DLQ references for that environment using the canonical
-identities in `packages/worker-utils/src/usage-queue-topology.json`:
+identities in `packages/worker-utils/src/usage-queue-topology.mjs`:
 
 - Production: `usage-ingest-processing` / `usage-ingest-processing-dlq` at top-level.
 
@@ -168,7 +168,7 @@ mode/capacity and any later processing/drain ownership; receipt mode is not an
 accounting rollback once processing has been enabled separately.
 
 Queue identities, the production selection and the hedge shape live once in
-`packages/worker-utils/src/usage-queue-topology.json`. o11y alert targets and queue
+`packages/worker-utils/src/usage-queue-topology.mjs`. o11y alert targets and queue
 preparation derive from it, and the committed `wrangler.jsonc` and tests must match
 the canonical production selection (see the [dead-letter alert](README.md#dead-letter-alert)).
 For a routing rollback, restore the selected pair references in `wrangler.jsonc` and

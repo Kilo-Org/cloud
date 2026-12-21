@@ -15,9 +15,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import test, { describe } from 'node:test';
-import topology from '../../../packages/worker-utils/src/usage-queue-topology.json' with { type: 'json' };
 import { experimental_readRawConfig } from 'wrangler';
-import { prepareQueues } from './provision-queues.mjs';
+import { prepareQueues, usageQueueTopology as topology } from './provision-queues.mjs';
 
 const execute = promisify(execFile);
 const maxRetention = 1_209_600;

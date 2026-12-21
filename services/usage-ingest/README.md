@@ -708,7 +708,7 @@ retry; its backlog is the authoritative signal.
 
 o11y finds each queue by exact name on each run (`DEAD_LETTER_QUEUE_NAMES` in
 `services/o11y/src/alerting/dead-letter-queue.ts`), deriving the usage-ingest names
-from the canonical topology in `packages/worker-utils/src/usage-queue-topology.json`,
+from the canonical topology in `packages/worker-utils/src/usage-queue-topology.mjs`,
 then calls the Queues metrics API, using its existing `O11Y_CF_CONTAINERS_API_TOKEN`
 with Queues Read. Each DLQ has its own alert state and cooldown, and a failed lookup
 of one does not skip the other. Tests in this service and usage-ingest fail if any

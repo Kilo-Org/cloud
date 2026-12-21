@@ -12,6 +12,7 @@ import {
   benchmarkPairKey,
   ProductionTokenProfileSchema,
   rankCandidates,
+  resolveVariantIdentity,
   rankValue,
   RANKING_POLICY_VERSION,
   RoutingTableSchema,
@@ -616,7 +617,7 @@ async function main() {
               currentPick: incumbent
                 ? {
                     model: incumbent.model,
-                    variant: incumbent.variant ?? incumbent.reasoningEffort ?? null,
+                    variant: resolveVariantIdentity(incumbent),
                   }
                 : null,
               ...screenRouteComparison({

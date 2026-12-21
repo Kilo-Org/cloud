@@ -15,6 +15,7 @@ import {
   UpdateAutoRoutingModeRequestSchema,
   detectRequiredInputModalities,
   estimateRoutingTokens,
+  resolveVariantIdentity,
 } from './index';
 import type { RoutingConstraints } from './index';
 import {
@@ -1183,5 +1184,25 @@ describe('AutoRoutingDecisionSchema routing record compatibility', () => {
         decision: { ...decision, routing, switchReason: 'future_reason' },
       }).success
     ).toBe(false);
+  });
+});
+
+describe('resolveVariantIdentity', () => {
+  it('prefers a non-null variant over legacy reasoningEffort', () => {
+    expect(resolveVariantIdentity({ variant: 'xhigh', reasoningEffort: 'high' })).toBe('xhigh');
+  });
+
+  it('falls back to legacy reasoningEffort when variant is nullish', () => {
+    expect(resolveVariantIdentity({ variant: null, reasoningEffort: 'high' })).toBe('high');
+    expect(resolveVariantIdentity({ variant: undefined, reasoningEffort: 'medium' })).toBe(
+      'medium'
+    );
+    expect(resolveVariantIdentity({ reasoningEffort: 'low' })).toBe('low');
+  });
+
+  it('resolves to null when neither identity is set', () => {
+    expect(resolveVariantIdentity({ variant: null })).toBeNull();
+    expect(resolveVariantIdentity({ variant: undefined, reasoningEffort: null })).toBeNull();
+    expect(resolveVariantIdentity({})).toBeNull();
   });
 });

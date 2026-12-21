@@ -6,6 +6,7 @@ import {
   RoutingTableSchema,
   TAXONOMY_ROUTE_KEYS,
   ReasoningComplexitySchema,
+  resolveVariantIdentity,
   type ComplexityLabels,
   type EffortByComplexity,
   type BenchmarkDeciderModel,
@@ -59,7 +60,7 @@ export function buildEffortByComplexity(
         model = { first: candidate, allowedVariants: new Set() };
         routeIndex.set(key, model);
       }
-      model.allowedVariants.add(candidate.variant ?? candidate.reasoningEffort ?? null);
+      model.allowedVariants.add(resolveVariantIdentity(candidate));
     }
   }
 
@@ -160,7 +161,7 @@ export function buildEffortByComplexity(
         );
         (routeMapping[candidate.model] ??= {})[bucket] = ranked[0]
           ? (ranked[0].variant ?? null)
-          : (modelIndex.first.variant ?? modelIndex.first.reasoningEffort ?? null);
+          : resolveVariantIdentity(modelIndex.first);
       }
     }
   }
@@ -267,8 +268,7 @@ export function buildRoutingTable(params: {
     summaries,
   } = params;
   // Bind every summary to its exact measured pair; never transfer alias scores.
-  const snapshotVariant = (m: BenchmarkDeciderModel): string | null =>
-    m.variant !== undefined ? (m.variant ?? null) : (m.reasoningEffort ?? null);
+  const snapshotVariant = (m: BenchmarkDeciderModel): string | null => resolveVariantIdentity(m);
 
   const findSnapshot = (
     model: string,

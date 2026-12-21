@@ -830,6 +830,27 @@ describe('rowsToRoutingTable', () => {
     expect(cand).not.toHaveProperty('reasoningEffort');
   });
 
+  it('normalizes an explicit null variant with legacy reasoningEffort to the canonical variant column', () => {
+    const withBoth: RoutingTable = {
+      ...sampleTable,
+      routes: {
+        'implementation/code_generation': [
+          {
+            model: 'model-a',
+            accuracy: 0.9,
+            avgCostUsd: 0.001,
+            meetsThreshold: true,
+            variant: null,
+            reasoningEffort: 'high',
+          },
+        ],
+      },
+    };
+    const { candidateRows } = routingTableToRows(withBoth, '2026-06-01T11:00:00.000Z');
+    expect(candidateRows[0]?.reasoning_effort).toBeNull();
+    expect(candidateRows[0]?.variant).toBe('high');
+  });
+
   it('reads back canonical variant when the legacy reasoning_effort column conflicts', () => {
     const tableRow = {
       run_id: 'run-effort',

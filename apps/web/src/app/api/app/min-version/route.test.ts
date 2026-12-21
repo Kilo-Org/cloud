@@ -116,4 +116,25 @@ describe('GET /api/app/min-version', () => {
     expect(mockReadDb.select).toHaveBeenCalledTimes(1);
     expect(mockCaptureException).toHaveBeenCalledTimes(1);
   });
+
+  test('reports a hung read once and returns 500 without cache headers', async () => {
+    jest.useFakeTimers();
+    try {
+      mockLimit.mockReturnValue(Promise.withResolvers<unknown>().promise);
+
+      const first = callRoute();
+      await jest.advanceTimersByTimeAsync(5_000);
+      const response = await first;
+      expect(response.status).toBe(500);
+      expect(await response.json()).toEqual({ error: 'Internal server error' });
+      expect(response.headers.get('cache-control')).toBeNull();
+      expect(mockCaptureException).toHaveBeenCalledTimes(1);
+
+      const second = await callRoute();
+      expect(second.status).toBe(500);
+      expect(mockCaptureException).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });

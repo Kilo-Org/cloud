@@ -16,9 +16,9 @@ export const GET = withRestTiming('/api/app/min-version', async (_request: Reque
       headers: { 'Cache-Control': 'public, max-age=300, s-maxage=300' },
     });
   } catch (error) {
-    // getMinimumVersions() already reports the underlying read failure to
-    // Sentry once per backoff window; reporting the wrapped TRPCError here
-    // would duplicate it.
+    // getMinimumVersions() already reports a read failure, timeout, or spent
+    // live-read budget to Sentry once per backoff window; reporting the wrapped
+    // TRPCError here would duplicate it.
     if (!(error instanceof TRPCError && error.code === 'SERVICE_UNAVAILABLE')) {
       captureException(error);
     }

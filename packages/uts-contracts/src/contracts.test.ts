@@ -195,7 +195,12 @@ import {
   resourceOriginOf,
   TokenResponseSchema,
 } from './oauth';
-import { KILO_PI_CLIENT_ID, firstPartyClient, isKiloWebLoopbackRedirect } from './clients';
+import {
+  KILO_PI_CLIENT_ID,
+  firstPartyClient,
+  isKiloWebLoopbackRedirect,
+  isPrivateUseRedirectUri,
+} from './clients';
 import {
   KILO_API_AUDIENCE,
   KILO_API_HOME_WIDGET_SCOPE,
@@ -227,6 +232,28 @@ const THUMBPRINT = 'A'.repeat(43);
 function jwk(signer: number, x = THUMBPRINT): UtsPublicJwk {
   return { kty: 'OKP', crv: 'Ed25519', x, kid: tokenKid(signer, x), alg: 'EdDSA', use: 'sig' };
 }
+
+describe('the private-use redirect URI', () => {
+  it.each([
+    'com.kilocode.kiloapp:/oauth/callback',
+    'com.example.app:/oauth/callback',
+    'com.example.my-app:/oauth/callback',
+  ])('accepts %s', uri => {
+    expect(isPrivateUseRedirectUri(uri)).toBe(true);
+  });
+
+  it.each([
+    ['a single-label scheme', 'kiloapp:/oauth/callback'],
+    ['a two-slash URI', 'com.kilocode.kiloapp://oauth/callback'],
+    ['a query suffix', 'com.kilocode.kiloapp:/oauth/callback?x=1'],
+    ['a fragment suffix', 'com.kilocode.kiloapp:/oauth/callback#x'],
+    ['an empty path segment', 'com.kilocode.kiloapp:/oauth//callback'],
+    ['a trailing path segment', 'com.kilocode.kiloapp:/oauth/callback/'],
+    ['a missing path', 'com.kilocode.kiloapp:/'],
+  ])('rejects %s', (_name, uri) => {
+    expect(isPrivateUseRedirectUri(uri)).toBe(false);
+  });
+});
 
 describe('the development web loopback redirect', () => {
   it.each([

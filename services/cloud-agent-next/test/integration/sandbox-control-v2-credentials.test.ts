@@ -1016,11 +1016,11 @@ describe('SandboxControlV2 credentials (B3)', () => {
       expect(parsedGrant.kilo.runtimeCredentialKind).toBe('bot-runtime');
       expect(hasRuntimeCredentialProxy(parsedGrant)).toBe(true);
 
-      expect(prepareFrame).toMatchObject({
-        type: 'session.prepare',
-        sessionId: SESSION,
-        kilo: { token: parsedGrant.kilo.alias },
-      });
+      expect(prepareFrame?.type).toBe('session.prepare');
+      if (prepareFrame?.type !== 'session.prepare') throw new Error('missing prepare frame');
+      expect(prepareFrame.spec.sessionId).toBe(SESSION);
+      expect(prepareFrame.credentials?.kilo.token).toBe(parsedGrant.kilo.alias);
+      expect(prepareFrame.spec.kilo?.token).toBe(parsedGrant.kilo.alias);
       expect(JSON.stringify(prepareFrame)).not.toContain(botLeaseToken);
     } finally {
       wrapper.close();

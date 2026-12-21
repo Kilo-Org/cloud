@@ -1,6 +1,8 @@
 import { describe, expect, test } from '@jest/globals';
 
+import { SESSION_CLOSED_TURN_REASONS } from '@kilocode/db/schema';
 import { TASK_TYPE_CODES } from '@kilocode/usage-contracts';
+import { type ClosedTurnReason } from './turn-grouping';
 import {
   DEFAULT_TURN_GROUPING_RULES,
   groupClosedTurns,
@@ -10,6 +12,13 @@ import {
   type TurnGroupingInput,
   type UsageAttemptInput,
 } from './turn-grouping';
+
+const CANONICAL_CLOSED_TURN_REASONS: readonly ClosedTurnReason[] = [
+  'completed',
+  'error',
+  'interrupted',
+  'superseded',
+];
 
 const ORG = '00000000-0000-4000-8000-000000000001';
 const OTHER_ORG = '00000000-0000-4000-8000-000000000002';
@@ -82,6 +91,12 @@ function compare(input: Partial<TurnGroupingInput>) {
     ...input,
   });
 }
+
+describe('ClosedTurnReason', () => {
+  it('matches the canonical session close reason tuple', () => {
+    expect(SESSION_CLOSED_TURN_REASONS).toEqual(CANONICAL_CLOSED_TURN_REASONS);
+  });
+});
 
 describe('groupClosedTurns', () => {
   describe('organization isolation', () => {

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { SESSION_CLOSED_TURN_REASONS } from '@kilocode/db/schema';
 import { fitsKiloSdkMessagesCursorId, messageIdSchema } from '@kilocode/session-ingest-contracts';
 
 // Session ingest payload.
@@ -76,6 +77,8 @@ const sessionCloseRequestedModelSchema = z.object({
   variant: modelSelectionValue.optional(),
 });
 
+export const sessionCloseReasonSchema = z.enum(SESSION_CLOSED_TURN_REASONS);
+
 export const SessionItemSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('kilo_meta'),
@@ -130,7 +133,7 @@ export const SessionItemSchema = z.discriminatedUnion('type', [
       // `superseded` is a deliberate handoff to a queued follow-up turn, distinct
       // from `interrupted` so clients do not show a premature-stop warning. The
       // CLI already reports it, and it ends a turn like a completion.
-      reason: z.enum(['completed', 'error', 'interrupted', 'superseded']),
+      reason: sessionCloseReasonSchema,
       // Clients send these flat fields. Invalid attribution must not discard the close.
       turnId: messageStorageKeySegmentSchema.optional().catch(undefined),
       requestedModel: sessionCloseRequestedModelSchema.optional().catch(undefined),

@@ -1,3 +1,4 @@
+import { type SessionClosedTurnReason } from '@kilocode/db/schema';
 import { TASK_TYPE_CODES, TASK_TYPE_LABELS, type TaskTypeLabel } from '@kilocode/usage-contracts';
 
 import { ROUTING_CLASSIFIER_MODEL } from '@/lib/usage-analytics/auto-routing-usage-cohort';
@@ -11,7 +12,7 @@ import { ROUTING_CLASSIFIER_MODEL } from '@/lib/usage-analytics/auto-routing-usa
  * causal claim.
  */
 
-export type ClosedTurnReason = 'completed' | 'error' | 'interrupted' | 'superseded';
+export type ClosedTurnReason = SessionClosedTurnReason;
 
 export type ClosedTurnInput = {
   kiloUserId: string;

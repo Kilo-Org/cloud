@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
+import { SESSION_CLOSED_TURN_REASONS } from '@kilocode/db/schema';
 import { MAX_KILO_SDK_MESSAGES_CURSOR_ID_BYTES } from '@kilocode/session-ingest-contracts';
 
-import { SessionItemSchema } from './session-sync';
+import { SessionItemSchema, sessionCloseReasonSchema } from './session-sync';
 
 describe('SessionItemSchema agent_notification validation', () => {
   it('parses a valid agent_notification item', () => {
@@ -481,8 +482,12 @@ describe('SessionItemSchema identity segments', () => {
 });
 
 describe('SessionItemSchema session_close validation', () => {
+  it('derives its close reasons from the canonical DB tuple', () => {
+    expect(sessionCloseReasonSchema.options).toEqual(SESSION_CLOSED_TURN_REASONS);
+  });
+
   it.each(['completed', 'error', 'interrupted', 'superseded'] as const)(
-    'accepts the %s close reason',
+    'accepts the %s canonical close reason',
     reason => {
       expect(SessionItemSchema.safeParse({ type: 'session_close', data: { reason } }).success).toBe(
         true

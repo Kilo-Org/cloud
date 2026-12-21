@@ -904,6 +904,12 @@ describe('environment setup authority', () => {
           ),
         ])
       );
+      for (const name of Object.keys(environmentSetupAgentOperations)) {
+        const procedure = environmentSetupProcedure(
+          name as keyof typeof environmentSetupAgentOperations
+        );
+        expect(cloudAgentAuthorityProcedurePath(authority, procedure)).toBe(procedure);
+      }
       expect(cloudAgentAuthorityProcedureKind(`${prefix}.getEgressAudit`)).toBe('query');
       const auditInput = {
         cloudAgentSessionId: setupChildSessionId,

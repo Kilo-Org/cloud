@@ -487,10 +487,11 @@ export function cloudAgentAuthorityIsFolderProcedure(procedure: string): boolean
 }
 
 /**
- * The tRPC path for one of the authority's base procedures. Folder, model, and
- * environment-catalog procedures are shared across scopes and stay unprefixed;
- * every other scoped operation lives under the authority's personal or
- * organization prefix derived from the canonical registry.
+ * The tRPC path for one of the authority's base procedures. Folder, model,
+ * environment-catalog, and environment-setup procedures are shared across
+ * scopes and stay unprefixed; every other scoped operation lives under the
+ * authority's personal or organization prefix derived from the canonical
+ * registry.
  */
 export function cloudAgentAuthorityProcedurePath(
   authority: CloudAgentAuthority,
@@ -499,7 +500,8 @@ export function cloudAgentAuthorityProcedurePath(
   if (
     isFolderProcedure(procedure) ||
     isCloudEnvironmentsListProcedure(procedure) ||
-    isModelsListProcedure(procedure)
+    isModelsListProcedure(procedure) ||
+    procedure.startsWith(ENVIRONMENT_SETUP_PROCEDURE_PREFIX)
   ) {
     return procedure;
   }

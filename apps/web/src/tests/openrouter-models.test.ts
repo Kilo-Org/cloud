@@ -394,7 +394,7 @@ describe('GET /api/v1/models', () => {
     beforeEach(() => {
       global.fetch = jest
         .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
-        .mockResolvedValue(createMockResponse({ jsonData: liveCatalogue }));
+        .mockImplementation(() => Promise.resolve(createMockResponse({ jsonData: liveCatalogue })));
     });
 
     afterEach(() => {
@@ -512,7 +512,6 @@ describe('GET /api/v1/models', () => {
     global.fetch = jest.fn(() => {
       return Promise.resolve(
         createMockResponse({
-          ok: false,
           status: 500,
           statusText: 'Internal Server Error',
           jsonData: { error: 'OpenRouter API Error' },
@@ -541,7 +540,6 @@ describe('GET /api/v1/models', () => {
     global.fetch = jest.fn(() => {
       return Promise.resolve(
         createMockResponse({
-          ok: true,
           status: 200,
           statusText: 'OK',
           jsonData: cataloguePayload([schemaInvalidModel]),
@@ -563,7 +561,6 @@ describe('GET /api/v1/models', () => {
     global.fetch = jest.fn(() => {
       return Promise.resolve(
         createMockResponse({
-          ok: true,
           status: 200,
           statusText: 'OK',
           jsonData: { data: [mockOpenRouterModels.data[0]] },
@@ -585,7 +582,6 @@ describe('GET /api/v1/models', () => {
     global.fetch = jest.fn(() => {
       return Promise.resolve(
         createMockResponse({
-          ok: true,
           status: 200,
           statusText: 'OK',
           jsonData: liveCatalogue,
@@ -621,7 +617,7 @@ describe('GET /api/v1/models', () => {
     ]);
     global.fetch = jest
       .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
-      .mockResolvedValue(createMockResponse({ jsonData: upstream }));
+      .mockImplementation(() => Promise.resolve(createMockResponse({ jsonData: upstream })));
 
     const response = await GET(createTestRequest('/api/v1/models'));
     const responseData = OpenRouterModelsResponseSchema.parse(await response.json());
@@ -641,7 +637,6 @@ describe('GET /api/v1/models', () => {
     global.fetch = jest.fn(() => {
       return Promise.resolve(
         createMockResponse({
-          ok: true,
           status: 200,
           statusText: 'OK',
           jsonData: liveCatalogue,
@@ -661,7 +656,7 @@ describe('GET /api/v1/models', () => {
     jest.mocked(mockRows).mockResolvedValueOnce(new Map([['some-other-model', enkryptBenchmark]]));
     global.fetch = jest
       .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
-      .mockResolvedValue(createMockResponse({ jsonData: liveCatalogue }));
+      .mockImplementation(() => Promise.resolve(createMockResponse({ jsonData: liveCatalogue })));
 
     const response = await GET(createTestRequest('/api/v1/models'));
     const responseData = OpenRouterModelsResponseSchema.parse(await response.json());
@@ -678,7 +673,7 @@ describe('GET /api/v1/models', () => {
     jest.mocked(getTerminalBenchSummaries).mockResolvedValueOnce(new Map());
     global.fetch = jest
       .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
-      .mockResolvedValue(createMockResponse({ jsonData: liveCatalogue }));
+      .mockImplementation(() => Promise.resolve(createMockResponse({ jsonData: liveCatalogue })));
 
     const response = await GET(createTestRequest('/api/v1/models'));
     const responseData = OpenRouterModelsResponseSchema.parse(await response.json());
@@ -701,7 +696,7 @@ describe('GET /api/v1/models', () => {
       );
     global.fetch = jest
       .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
-      .mockResolvedValue(createMockResponse({ jsonData: liveCatalogue }));
+      .mockImplementation(() => Promise.resolve(createMockResponse({ jsonData: liveCatalogue })));
 
     const response = await GET(createTestRequest('/api/v1/models'));
     const responseData = OpenRouterModelsResponseSchema.parse(await response.json());
@@ -742,7 +737,7 @@ describe('GET /api/v1/models', () => {
     );
     global.fetch = jest
       .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
-      .mockResolvedValue(createMockResponse({ jsonData: liveCatalogue }));
+      .mockImplementation(() => Promise.resolve(createMockResponse({ jsonData: liveCatalogue })));
 
     const response = await GET(createTestRequest('/api/openrouter/models'));
     const responseData = OpenRouterModelsResponseSchema.parse(await response.json());
@@ -797,7 +792,7 @@ describe('GET /api/v1/models', () => {
       );
       global.fetch = jest
         .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
-        .mockResolvedValue(createMockResponse({ jsonData: liveCatalogue }));
+        .mockImplementation(() => Promise.resolve(createMockResponse({ jsonData: liveCatalogue })));
 
       const response = await GET(
         createTestRequest(
@@ -817,7 +812,7 @@ describe('GET /api/v1/models', () => {
   test('omits the Enkrypt field when no score is available', async () => {
     global.fetch = jest
       .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
-      .mockResolvedValue(createMockResponse({ jsonData: liveCatalogue }));
+      .mockImplementation(() => Promise.resolve(createMockResponse({ jsonData: liveCatalogue })));
 
     const response = await GET(createTestRequest('/api/v1/models'));
     const responseData = OpenRouterModelsResponseSchema.parse(await response.json());
@@ -835,7 +830,7 @@ describe('gateway catalog response', () => {
     jest.mocked(mockRows).mockResolvedValueOnce(new Map([['some-other-model', enkryptBenchmark]]));
     global.fetch = jest
       .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
-      .mockResolvedValue(createMockResponse({ jsonData: liveCatalogue }));
+      .mockImplementation(() => Promise.resolve(createMockResponse({ jsonData: liveCatalogue })));
 
     const response = await GET(createTestRequest('/api/v1/models'));
 
@@ -858,7 +853,7 @@ describe('Enkrypt catalog publication boundaries', () => {
     const upstream = cataloguePayload(upstreamModels);
     global.fetch = jest
       .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
-      .mockResolvedValue(createMockResponse({ jsonData: upstream }));
+      .mockImplementation(() => Promise.resolve(createMockResponse({ jsonData: upstream })));
 
     const raw = await getRawOpenRouterModels();
     const catalog = await GET(createTestRequest('/api/v1/models'));
@@ -879,7 +874,7 @@ describe('Enkrypt catalog publication boundaries', () => {
     jest.mocked(mockRows).mockResolvedValue(cached);
     global.fetch = jest
       .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
-      .mockResolvedValue(createMockResponse({ jsonData: liveCatalogue }));
+      .mockImplementation(() => Promise.resolve(createMockResponse({ jsonData: liveCatalogue })));
     const staleAfter = Date.parse(publishedEnkryptBenchmark.staleAfter);
     jest.mocked(Date.now).mockReturnValue(staleAfter - 1);
     const freshResponse = await GET(createTestRequest('/api/v1/models'));
@@ -907,7 +902,7 @@ describe('Enkrypt catalog publication boundaries', () => {
       jest.mocked(mockRows).mockResolvedValue(new Map([['some-other-model', snapshot]]));
       global.fetch = jest
         .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
-        .mockResolvedValue(createMockResponse({ jsonData: liveCatalogue }));
+        .mockImplementation(() => Promise.resolve(createMockResponse({ jsonData: liveCatalogue })));
       const checked = {
         ...publishedEnkryptBenchmark,
         lastCheckedAt: checkedAt,
@@ -946,7 +941,7 @@ describe('Enkrypt catalog publication boundaries', () => {
     jest.mocked(mockRows).mockResolvedValue(new Map([['some-other-model', withoutSource]]));
     global.fetch = jest
       .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
-      .mockResolvedValue(createMockResponse({ jsonData: liveCatalogue }));
+      .mockImplementation(() => Promise.resolve(createMockResponse({ jsonData: liveCatalogue })));
     const response = await GET(createTestRequest('/api/v1/models'));
     const data = OpenRouterModelsResponseSchema.parse(await response.json());
     const published = data.data.find(model => model.id === 'some-other-model')?.enkrypt;
@@ -979,7 +974,7 @@ describe('shared stats and catalog snapshot', () => {
     mockRows.mockResolvedValue(new Map([['some-other-model', enkryptBenchmark]]));
     global.fetch = jest
       .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
-      .mockResolvedValue(createMockResponse({ jsonData: liveCatalogue }));
+      .mockImplementation(() => Promise.resolve(createMockResponse({ jsonData: liveCatalogue })));
   });
 
   test('loads one snapshot per read client for concurrent and sequential list, detail, and catalog responses', async () => {
@@ -1146,7 +1141,7 @@ describe('final Enkrypt serialization boundaries', () => {
     mockRows.mockResolvedValue(new Map([['some-other-model', enkryptBenchmark]]));
     global.fetch = jest
       .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
-      .mockResolvedValue(createMockResponse({ jsonData: liveCatalogue }));
+      .mockImplementation(() => Promise.resolve(createMockResponse({ jsonData: liveCatalogue })));
   });
 
   describe.each(['deadline', 'invalidation'] as const)('%s while awaiting enrichment', boundary => {
@@ -1265,7 +1260,7 @@ describe('getOpenRouterTranscriptionModels', () => {
   function mockTranscriptionFetch() {
     const fetchMock = jest
       .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
-      .mockResolvedValue(createMockResponse({ jsonData: liveCatalogue }));
+      .mockImplementation(() => Promise.resolve(createMockResponse({ jsonData: liveCatalogue })));
     global.fetch = fetchMock as unknown as typeof fetch;
     return fetchMock;
   }

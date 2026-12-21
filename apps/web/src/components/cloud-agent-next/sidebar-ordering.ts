@@ -1,9 +1,12 @@
-import { positionBetween } from '@/lib/todos/position';
+import { isValidPositionKey, positionBetween } from '@/lib/todos/position';
 import type {
   SmartFolderPreset,
   WorkspaceFolderSortMode,
 } from '@/lib/cloud-agent/workspace-folders';
+
 import type { WorkspaceDestination } from '@/lib/cloud-agent/workspace-activity';
+
+export { isValidPositionKey };
 
 /** Workspace rows are ordered independently of single-session rows. */
 export type WorkspaceOrder = WorkspaceFolderSortMode;
@@ -34,15 +37,9 @@ export type WorkspaceDestinations = {
   unfiled: SidebarWorkspaceGroup[];
 };
 
-const VALID_POSITION_KEY = /^[0-9a-z]*[1-9a-z]$/;
-
 /** PostgreSQL's `collate "C"` ordering and JavaScript string ordering agree. */
 export function comparePositionKeys(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
-}
-
-export function isValidPositionKey(value: string | null | undefined): value is string {
-  return typeof value === 'string' && VALID_POSITION_KEY.test(value);
 }
 
 export function getPositionBetween(before: string | null, after: string | null): string {

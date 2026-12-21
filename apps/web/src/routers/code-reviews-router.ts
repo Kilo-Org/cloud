@@ -36,10 +36,7 @@ import {
   repairGitLabForgeGrantEnrollment,
 } from '@/lib/integrations/gitlab-service';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
-import {
-  clearCodeReviewActionRequiredState,
-  getCodeReviewActionRequiredState,
-} from '@/lib/code-reviews/action-required';
+import { getCodeReviewActionRequiredState } from '@/lib/code-reviews/action-required';
 import { setCodeReviewEnabled } from '@/lib/code-reviews/enable-code-review';
 import { reviewWorkGrantConsent } from '@/lib/code-reviews/work-grant-consent';
 import { getReviewMemoryEnabledFromConfig } from '@/lib/code-reviews/review-memory/settings';
@@ -1041,7 +1038,6 @@ export const personalReviewAgentRouter = createTRPCRouter({
             : undefined,
           allowPartialEnable: input.allowPartialEnable === true,
         });
-        await clearCodeReviewActionRequiredState({ owner, platform });
 
         return {
           success: true,

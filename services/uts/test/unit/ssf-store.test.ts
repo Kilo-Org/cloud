@@ -399,7 +399,10 @@ beforeEach(() => {
       }
       return queryResult('INSERT', []);
     }
-    if (/^\s*select/i.test(text) && text.includes('from "uts"."revocations"')) {
+    if (
+      (/^\s*select/i.test(text) || /^\s*with\s+"targets"\s+as/i.test(text)) &&
+      text.includes('"uts"."revocations"')
+    ) {
       const all = [...revocations.values()];
       if (text.includes('"targets"')) {
         const subject = subjectOf(query.values);
@@ -750,6 +753,54 @@ describe('SSF identity-store reuse and bounded per-subject revocation', () => {
     expect('feedEntries' in rows[0]! && rows[0]!.feedEntries).toHaveLength(1);
     expect('feedEntries' in rows[1]! && rows[1]!.feedEntries).toEqual([]);
     expect(feedQueryCount('', 'BEGIN')).toBe(1);
+    expect(queries.filter(query => /^\s*with\s+"targets"\s+as/i.test(query.text))).toHaveLength(2);
+  });
+
+  it('reads live browser-session feed entries through the targets CTE and baseline-filters them', async () => {
+    accountsRows = [['acct-a']];
+    revokedSessions.add('acct-a');
+    revokedGrants.add('acct-a');
+    upsertRevocation({
+      kind: 'session',
+      id: 'acct-a:session',
+      revokedBefore: null,
+      revokedAt: NOW * 1000,
+      expiresAt: NOW * 1000 + 10 * 60_000,
+    });
+    upsertRevocation({
+      kind: 'grant',
+      id: 'acct-a:grant',
+      revokedBefore: null,
+      revokedAt: NOW * 1000,
+      expiresAt: NOW * 1000 + 20 * 60_000,
+    });
+    const { context, promises } = waitUntilCollector();
+    const { store } = receiverDeps(context);
+    const base = {
+      environment: 'development',
+      workload: 'ssf',
+      operation: 'end-browser-sessions',
+      subject: 'acct-a',
+      reason: 'ssf_signal',
+      actor: 'system:ssf',
+      sourceVersion: 0,
+    } as const;
+    const inputs: OperationInput[] = [randomUUID(), randomUUID()].map(operationId => ({
+      ...base,
+      operationId,
+    }));
+
+    const rows = await store.withScope!(() => store.applyOperations(inputs));
+    await drain(promises);
+
+    expect(rows).toHaveLength(2);
+    const firstEntries = 'feedEntries' in rows[0]! ? rows[0]!.feedEntries : [];
+    expect(firstEntries.map(entry => `${entry.kind}:${entry.id}`).sort()).toEqual([
+      'grant:acct-a:grant',
+      'session:acct-a:session',
+    ]);
+    expect('feedEntries' in rows[1]! && rows[1]!.feedEntries).toEqual([]);
+    expect(queries.filter(query => /^\s*with\s+"targets"\s+as/i.test(query.text))).toHaveLength(2);
   });
 
   it('emits an entry again when a later operation advances its feed timestamps', async () => {

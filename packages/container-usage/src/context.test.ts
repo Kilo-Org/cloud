@@ -47,6 +47,24 @@ describe('billing context', () => {
     });
   });
 
+  it('enforces the shared stop exit-code bounds on pending stops', async () => {
+    const storage = memoryStorage();
+    const context = await setBillingContext(storage, input);
+    const pendingStop = { seq: 1, usageSinceLast: 1, measuredAtMs: 1_000, reason: 'exit' as const };
+
+    await expect(
+      updateBillingContext(storage, {
+        ...context,
+        pendingStop: { ...pendingStop, exitCode: 256 },
+      })
+    ).rejects.toThrow();
+    await updateBillingContext(storage, {
+      ...context,
+      pendingStop: { ...pendingStop, exitCode: 255 },
+    });
+    expect((await getBillingContext(storage))?.pendingStop?.exitCode).toBe(255);
+  });
+
   it('keeps workspace attribution through the durable interval', async () => {
     const storage = memoryStorage();
     const workspace = await setBillingContext(storage, {

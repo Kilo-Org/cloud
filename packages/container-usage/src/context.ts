@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { stopDetailsSchema } from './contracts';
 import { usageContextFingerprint, usageContextSchema, type UsageContext } from './contracts';
 
 const BILLING_CONTEXT_STORAGE_KEY = 'container-usage:billing-context:v1';
@@ -19,13 +20,11 @@ export const billingContextSchema = usageContextSchema
       })
       .strict()
       .optional(),
-    pendingStop: z
-      .object({
+    pendingStop: stopDetailsSchema
+      .extend({
         seq: z.number().int().positive().max(2_147_483_647),
         usageSinceLast: z.number().int().nonnegative().max(2_147_483_647),
         measuredAtMs: z.number().int().nonnegative().finite(),
-        reason: z.enum(['exit', 'runtime_signal', 'activity_expired']),
-        exitCode: z.number().int().min(-256).max(255).optional(),
       })
       .strict()
       .optional(),

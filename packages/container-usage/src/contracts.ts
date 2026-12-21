@@ -105,6 +105,13 @@ function validateAttribution(
 export const usageContextSchema = usageContextBaseSchema.superRefine(validateAttribution);
 export type UsageContext = z.infer<typeof usageContextSchema>;
 
+export const stopReasonSchema = z.enum(['exit', 'runtime_signal', 'activity_expired']);
+export const stopExitCodeSchema = z.number().int().min(-256).max(255);
+export const stopDetailsSchema = z
+  .object({ reason: stopReasonSchema, exitCode: stopExitCodeSchema.optional() })
+  .strict();
+export type StopDetails = z.infer<typeof stopDetailsSchema>;
+
 const intervalIdentitySchema = z.object({
   service: serviceSchema,
   instanceId: identifierSchema,
@@ -140,8 +147,8 @@ export const recordStopInputSchema = intervalIdentitySchema
     idempotencyKey: z.string().min(1).max(1_024),
     seq: z.number().int().positive().max(2_147_483_647),
     usageSinceLast: z.number().int().nonnegative().max(2_147_483_647),
-    reason: z.enum(['exit', 'runtime_signal', 'activity_expired']),
-    exitCode: z.number().int().min(-256).max(255).optional(),
+    reason: stopReasonSchema,
+    exitCode: stopExitCodeSchema.optional(),
     context: usageContextSchema,
   })
   .strict();

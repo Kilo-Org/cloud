@@ -4,6 +4,7 @@
  */
 
 import type { OpenRouterModel } from '@kilocode/db/schema-types';
+import { KILOCODE_KILO_PROVIDER_PREFIX } from '@kilocode/app-shared/organizations/model-access';
 
 export {
   KILO_AUTO_MODEL_PREFIX,
@@ -11,6 +12,25 @@ export {
   KILOCLAW_KILO_PROVIDER_PREFIX,
   normalizeModelId,
 } from '@kilocode/app-shared/organizations/model-access';
+
+/**
+ * Whether a selected Cloud Agent model is offered by a catalog. Returns
+ * `undefined` when there is no selected model or no catalog yet. A `kilo/`
+ * gateway-qualified selection matches the bare catalog id it dispatches to.
+ */
+export function getCloudAgentModelAvailability(
+  catalogModels: ReadonlyArray<{ id: string }> | undefined,
+  selectedModel: string | undefined
+): boolean | undefined {
+  const model = selectedModel?.trim();
+  if (!model || !catalogModels) return undefined;
+  const dispatchedModel = model.startsWith(KILOCODE_KILO_PROVIDER_PREFIX)
+    ? model.slice(KILOCODE_KILO_PROVIDER_PREFIX.length)
+    : model;
+  return catalogModels.some(
+    catalogModel => catalogModel.id === model || catalogModel.id === dispatchedModel
+  );
+}
 
 /** OpenRouter's free router, free variants, and stealth models. */
 export function isOpenRouterFreeModelId(model: string): boolean {

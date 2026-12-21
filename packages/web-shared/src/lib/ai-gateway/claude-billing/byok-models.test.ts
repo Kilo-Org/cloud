@@ -105,6 +105,25 @@ describe('prepareClaudeBillingByokEligibility', () => {
     expect(getGrantedClaudeBillingConnection).toHaveBeenCalledTimes(2);
   });
 
+  it('shares one cache entry across organization ID casing and invalidates it', async () => {
+    const mixedCaseOwner = { kind: 'organization', organizationId: '0A1B2C3D' } as const;
+    const lowerCaseOwner = { kind: 'organization', organizationId: '0a1b2c3d' } as const;
+
+    await expect(prepareClaudeBillingByokEligibility(mixedCaseOwner)).resolves.toMatchObject({
+      kind: 'active',
+    });
+    await expect(prepareClaudeBillingByokEligibility(lowerCaseOwner)).resolves.toMatchObject({
+      kind: 'active',
+    });
+    expect(getGrantedClaudeBillingConnection).toHaveBeenCalledTimes(1);
+
+    invalidateClaudeBillingByokEligibility(claudeBillingOwnerKey(lowerCaseOwner));
+    await expect(prepareClaudeBillingByokEligibility(mixedCaseOwner)).resolves.toMatchObject({
+      kind: 'active',
+    });
+    expect(getGrantedClaudeBillingConnection).toHaveBeenCalledTimes(2);
+  });
+
   it('tags served models from one prepared connection read', async () => {
     const eligibility = await prepareClaudeBillingByokEligibility(owner);
     expect(eligibility.kind).toBe('active');

@@ -15,7 +15,7 @@ export function claudeBillingOwnerKey(owner: ClaudeBillingOwner): string {
     case 'personal':
       return `user:${owner.kiloUserId}`;
     case 'organization':
-      return `org:${owner.organizationId}`;
+      return `org:${owner.organizationId.toLowerCase()}`;
   }
 }
 

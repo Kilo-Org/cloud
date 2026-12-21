@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { coding_plan_key_inventory } from '@kilocode/db/schema';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, like } from 'drizzle-orm';
 
 import {
   codingPlanInventoryCredentialFingerprint,
@@ -98,7 +98,9 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
       fingerprint: codingPlanInventoryCredentialFingerprint(key, plaintext),
     };
   });
-  const fingerprints = planned.map(credential => credential.fingerprint);
+  // Match by scenario upstream-plan prefix rather than fingerprint so rows seeded before the
+  // fingerprint key encoding changed are still detected and replaced on rerun.
+  const scenarioUpstreamPlanPattern = `${KEY_PREFIX}:%-plan:${scenario}:%`;
   // Both checks run before any credential is sealed: sealing asks the KMS service for a
   // data key, which an aborted run must not do.
   assertLocalSeedDatabase('coding-plans:available-credentials');
@@ -107,7 +109,7 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
   const consumed = await db
     .select({ status: coding_plan_key_inventory.status })
     .from(coding_plan_key_inventory)
-    .where(inArray(coding_plan_key_inventory.credential_fingerprint, fingerprints));
+    .where(like(coding_plan_key_inventory.upstream_plan_id, scenarioUpstreamPlanPattern));
   if (consumed.some(credential => credential.status !== 'available')) {
     throw new Error('This scenario has already assigned inventory. Use a new scenario name.');
   }
@@ -124,7 +126,7 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
       .delete(coding_plan_key_inventory)
       .where(
         and(
-          inArray(coding_plan_key_inventory.credential_fingerprint, fingerprints),
+          like(coding_plan_key_inventory.upstream_plan_id, scenarioUpstreamPlanPattern),
           eq(coding_plan_key_inventory.status, 'available')
         )
       );

@@ -76,9 +76,11 @@ jobs:
         uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
 
       - name: Sign source SBOM with CNSA 2.0 ML-DSA-87 (GCP Cloud KMS) and verify offline
+        env:
+          SUBJECT_SHA: ${{ github.sha }}
         run: |
           node scripts/pqc-mldsa87-attest.mjs prepare cloud-sbom.cyclonedx.json \
-            --subject-sha "${{ github.sha }}" \
+            --subject-sha "$SUBJECT_SHA" \
             --payload-out cloud-sbom.payload.bin \
             --meta-out cloud-sbom.meta.json
           gcloud kms asymmetric-sign \

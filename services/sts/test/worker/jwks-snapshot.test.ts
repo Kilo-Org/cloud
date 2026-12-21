@@ -423,7 +423,8 @@ describe('signed key-set snapshot', () => {
   it('signs and verifies an ML-DSA-87 snapshot and supports dual EdDSA + ML-DSA-87 pin rotation', async () => {
     const pqPair = await generateKeyPair('ML-DSA-87', { extractable: true });
     const pqPrivateJwk = await exportJWK(pqPair.privateKey);
-    const pqPub = 'pub' in pqPrivateJwk && typeof pqPrivateJwk.pub === 'string' ? pqPrivateJwk.pub : '';
+    const pqPub =
+      'pub' in pqPrivateJwk && typeof pqPrivateJwk.pub === 'string' ? pqPrivateJwk.pub : '';
     expect(pqPub.length).toBe(3456);
 
     const dualPinHeader = `${signing.x},${pqPub}`;

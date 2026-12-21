@@ -60,10 +60,7 @@ export function adoptLegacyManagerKey(legacy: GeneratedManagerKey, now: number):
 }
 
 function nextActivation(current: ManagerRingKey, now: number): number {
-  return Math.max(
-    current.activatesAt + MANAGER_KEY_CURRENT_MS,
-    now + MANAGER_KEY_PUBLISH_AHEAD_MS
-  );
+  return Math.max(current.activatesAt + MANAGER_KEY_CURRENT_MS, now + MANAGER_KEY_PUBLISH_AHEAD_MS);
 }
 
 function removalAt(key: ManagerRingKey): number {

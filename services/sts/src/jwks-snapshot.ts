@@ -1,4 +1,4 @@
-import { ACCESS_TOKEN_ALGORITHMS, MlDsa87PublicJwkSchema } from '@kilocode/sts-contracts';
+import { MlDsa87PublicJwkSchema, type ACCESS_TOKEN_ALGORITHMS } from '@kilocode/sts-contracts';
 import { CompactSign, compactVerify, decodeProtectedHeader, importJWK } from 'jose';
 import { z } from 'zod';
 import { PublicTokenJwkSchema, type TokenJwk } from './tokens/key-ring';
@@ -18,9 +18,7 @@ const ED25519_PUBLIC_PIN = /^[A-Za-z0-9_-]{43}$/;
 const ML_DSA_87_PUBLIC_PIN = MlDsa87PublicJwkSchema.shape.pub;
 const MAX_SNAPSHOT_PINS = 2;
 
-export type JwksSnapshotPin =
-  | { alg: 'EdDSA'; x: string }
-  | { alg: 'ML-DSA-87'; pub: string };
+export type JwksSnapshotPin = { alg: 'EdDSA'; x: string } | { alg: 'ML-DSA-87'; pub: string };
 
 /** Parses one or two comma-separated snapshot public key pins (Ed25519 `x` or ML-DSA-87 `pub`). */
 export function parseJwksSnapshotPins(raw: string): JwksSnapshotPin[] | null {

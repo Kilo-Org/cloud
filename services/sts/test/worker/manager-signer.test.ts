@@ -76,7 +76,11 @@ describe('manager key-ring rotation', () => {
     expect(publishedManagerJwks(ring).keys.map(k => k.kid)).toContain(legacy.kid);
 
     // After retired grace: retired key leaves JWKS.
-    const afterGrace = await advanceManagerKeyRing(ring, rotateAt + MANAGER_KEY_RETIRED_GRACE_MS, gen);
+    const afterGrace = await advanceManagerKeyRing(
+      ring,
+      rotateAt + MANAGER_KEY_RETIRED_GRACE_MS,
+      gen
+    );
     expect(afterGrace.changed).toBe(true);
     expect(publishedManagerJwks(afterGrace.ring).keys.map(k => k.kid)).toEqual([nextKid]);
   });

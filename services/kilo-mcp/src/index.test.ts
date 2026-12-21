@@ -357,6 +357,32 @@ describe('routing and transport', () => {
       AUTH
     );
     expect(okHttpsOrigin.status).toBe(200);
+
+    const okExtensionOrigin = await handler(
+      new Request('https://kilo-mcp.test/mcp', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: 'chrome-extension://abcdefghijklmnop',
+        },
+        body: validBody,
+      }),
+      AUTH
+    );
+    expect(okExtensionOrigin.status).toBe(200);
+
+    const blockedExtensionOnLocalhost = await handler(
+      new Request('http://127.0.0.1:8815/mcp', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: 'chrome-extension://abcdefghijklmnop',
+        },
+        body: validBody,
+      }),
+      AUTH
+    );
+    expect(blockedExtensionOnLocalhost.status).toBe(403);
   });
 
   it('rejects notifications with a mismatched SEP-2243 Mcp-Method header', async () => {

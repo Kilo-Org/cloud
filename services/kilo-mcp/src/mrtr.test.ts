@@ -295,6 +295,38 @@ describe('SEP-2322 MRTR + Form Elicitation for OTP-protected calls', () => {
       protectedRequests: store,
     });
 
+    // Polymorphic call_protected must not advertise a fixed outputSchema that would break
+    // MCP SDK clients when MRTR round 2 returns arbitrary upstream API payloads.
+    const listRes = await handler(
+      new Request('https://mcp.kiloapps.io/mcp', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'MCP-Protocol-Version': MODERN_PROTOCOL_VERSION,
+          'Mcp-Method': 'tools/list',
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 99,
+          method: 'tools/list',
+          params: {
+            _meta: {
+              [META_PROTOCOL_VERSION]: MODERN_PROTOCOL_VERSION,
+              [META_CLIENT_INFO]: { name: 'mrtr-client', version: '1.0.0' },
+              [META_CLIENT_CAPABILITIES]: { elicitation: { form: {} } },
+            },
+          },
+        }),
+      }),
+      ADMIN_AUTH
+    );
+    const listedTools = (
+      (await listRes.json()) as {
+        result: { tools: Array<{ name: string; outputSchema?: unknown }> };
+      }
+    ).result.tools;
+    expect(listedTools.find(t => t.name === 'call_protected')?.outputSchema).toBeUndefined();
+
     // Non-elicitation client gets normal CallToolResult with structuredContent
     const fallbackRes = await handler(modernCallProtected({}, {}), ADMIN_AUTH);
     const fallbackBody = (await fallbackRes.json()) as {

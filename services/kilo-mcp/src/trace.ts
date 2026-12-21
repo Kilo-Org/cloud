@@ -69,12 +69,12 @@ export function extractTraceContext(params: unknown, request?: Request): TraceCo
     return undefined;
   }
 
-  const rawTracestate =
-    meta?.['tracestate'] !== undefined
-      ? meta['tracestate']
-      : request?.headers.get('tracestate')?.trim();
-  const rawBaggage =
-    meta?.['baggage'] !== undefined ? meta['baggage'] : request?.headers.get('baggage')?.trim();
+  // W3C Trace Context requires tracestate/baggage to accompany their own
+  // traceparent; never mix `_meta.traceparent` with unrelated HTTP headers.
+  const rawTracestate = fromMeta
+    ? meta?.['tracestate']
+    : request?.headers.get('tracestate')?.trim();
+  const rawBaggage = fromMeta ? meta?.['baggage'] : request?.headers.get('baggage')?.trim();
 
   const tracestate = validOptionalHeader(rawTracestate, TRACESTATE_PATTERN);
   const baggage = validOptionalHeader(rawBaggage, BAGGAGE_PATTERN);

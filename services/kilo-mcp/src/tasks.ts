@@ -729,15 +729,16 @@ export async function getMcpTaskModern(
       },
     };
   }
+  // Per SEP-2663, `status: "failed"` is reserved strictly for JSON-RPC protocol
+  // errors; tool-level execution failures complete with a `CallToolResult`
+  // carrying `isError: true` so clients surface the outcome to the model.
   if (snapshot.task.status === 'failed') {
-    const failure = snapshot.messageResult?.failure;
     return {
       ...base,
-      status: 'failed',
-      error: {
-        code: -32603,
-        message: snapshot.task.statusMessage ?? `Task "${taskId}" failed.`,
-        ...(failure ? { data: { failure } } : {}),
+      status: 'completed',
+      result: {
+        content: [{ type: 'text', text: formatTerminalTaskText(snapshot, taskId) }],
+        isError: true,
       },
     };
   }

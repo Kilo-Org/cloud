@@ -282,8 +282,10 @@ describe('Skills over MCP (io.modelcontextprotocol/skills, SEP-2640)', () => {
         '  revision: 3',
         '  verified: true',
         'allowed-tools:',
-        '  - search',
-        '  - call',
+        '- search',
+        '- call',
+        'notes: first plain line',
+        '  continued on next line',
         'tags: [cloud, mcp]',
         '---',
         '# Body',
@@ -295,6 +297,7 @@ describe('Skills over MCP (io.modelcontextprotocol/skills, SEP-2640)', () => {
       license: 'Apache-2.0',
       metadata: { author: 'kilo', revision: 3, verified: true },
       'allowed-tools': ['search', 'call'],
+      notes: 'first plain line continued on next line',
       tags: ['cloud', 'mcp'],
     });
   });

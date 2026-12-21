@@ -45,12 +45,12 @@ describe('SEP-414 W3C trace context extraction', () => {
       tracestate: 'vendor=1',
       baggage: 'k=v',
     });
+    // When traceparent comes from _meta, HTTP tracestate/baggage from another span must NOT be mixed in.
     expect(
       extractTraceContext({ _meta: { traceparent: validTraceparent, baggage: 'override=1' } }, req)
     ).toEqual({
       traceparent: validTraceparent,
       traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
-      tracestate: 'vendor=1',
       baggage: 'override=1',
     });
   });

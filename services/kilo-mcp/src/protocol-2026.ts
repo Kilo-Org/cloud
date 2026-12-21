@@ -333,19 +333,22 @@ export function validateOriginAndHost(request: Request): string | null {
     } catch {
       return 'Invalid Origin header.';
     }
-    if (parsedOrigin.protocol !== 'http:' && parsedOrigin.protocol !== 'https:') {
-      return 'Forbidden Origin scheme.';
-    }
     const originIsLocalhost = isLocalhostHostname(parsedOrigin.hostname);
     if (servingLocalhost) {
-      if (!originIsLocalhost) {
+      if (
+        (parsedOrigin.protocol !== 'http:' && parsedOrigin.protocol !== 'https:') ||
+        !originIsLocalhost
+      ) {
         return 'Forbidden cross-origin request to localhost MCP server.';
       }
     } else if (
       url.protocol === 'https:' &&
-      parsedOrigin.protocol !== 'https:' &&
+      parsedOrigin.protocol === 'http:' &&
       !originIsLocalhost
     ) {
+      // Reject remote cleartext HTTP origins while permitting HTTPS, localhost dev
+      // tools, and browser-extension/desktop-webview schemes (e.g. chrome-extension:,
+      // vscode-webview:, tauri:) on bearer-authenticated HTTPS Workers.
       return 'Forbidden insecure Origin for HTTPS MCP server.';
     }
   }

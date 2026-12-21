@@ -281,6 +281,29 @@ const PUBLISHED_TOOL_NAMES = new Set([
   ...ENVIRONMENT_SETUP_TOOL_NAMES,
 ]);
 
+/** Closed vocabulary of handled MCP RPC methods for OTel structured trace logs. */
+const PUBLISHED_RPC_METHODS = new Set([
+  'server/discover',
+  'initialize',
+  'ping',
+  'skills/list',
+  'skills/get',
+  'resources/list',
+  'resources/templates/list',
+  'resources/directory/read',
+  'resources/read',
+  'prompts/list',
+  'prompts/get',
+  'completion/complete',
+  'tasks/list',
+  'tasks/get',
+  'tasks/update',
+  'tasks/cancel',
+  'tasks/result',
+  'tools/list',
+  'tools/call',
+]);
+
 const FEEDBACK_CATALOG_PATH = 'feedback.submit';
 const MAX_TOP_SEARCH_PATHS = 3;
 
@@ -505,16 +528,6 @@ const PROTECTED_TOOLS = [
       },
       required: ['path'],
       additionalProperties: false,
-    },
-    outputSchema: {
-      type: 'object',
-      properties: {
-        status: { type: 'string', enum: ['otp_required'] },
-        request_id: { type: 'string' },
-        expires_at: { type: 'string' },
-        message: { type: 'string' },
-      },
-      required: ['status', 'request_id', 'expires_at', 'message'],
     },
     annotations: {
       readOnlyHint: false,
@@ -1347,11 +1360,12 @@ async function handleRpcMessage(
   const feedbackAvailable = canUseSendFeedback(auth, deps.catalog);
   const feedbackSuffix = feedbackAvailable ? ` ${FEEDBACK_TOOL_POINTER}` : '';
   const rpcStartedAt = performance.now();
+  const analyticsMethod = PUBLISHED_RPC_METHODS.has(method) ? method : 'unknown';
   const logNonToolTrace = (success: boolean) => {
     if (trace && method !== 'tools/call') {
       logTracedMcpOperation({
         trace,
-        method,
+        method: analyticsMethod,
         protocolVersion: effectiveProtocolVersion,
         success,
         durationMs: performance.now() - rpcStartedAt,
@@ -2150,18 +2164,14 @@ export function resolveUtsStepUpScope(
   }
   return null;
 }
+function originForbiddenResponse(message: string): Response {
+  return jsonResponse({ jsonrpc: '2.0', error: { code: INVALID_REQUEST, message } }, 403);
+}
+
 export function createMcpHandler(deps: McpHandlerDeps) {
   return async function handleMcp(request: Request, auth: ForwardedAuth): Promise<Response> {
     const originHostError = validateOriginAndHost(request);
-    if (originHostError !== null) {
-      return jsonResponse(
-        {
-          jsonrpc: '2.0',
-          error: { code: INVALID_REQUEST, message: originHostError },
-        },
-        403
-      );
-    }
+    if (originHostError !== null) return originForbiddenResponse(originHostError);
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
     }

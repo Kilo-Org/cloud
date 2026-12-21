@@ -1135,15 +1135,20 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
     expect(completed.result.createdAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
     expect(completed.result.lastUpdatedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
 
-    // 4. failed task inlines JSON-RPC error object
+    // 4. failed child run maps to SEP-2663 completed + CallToolResult with isError: true
     const failed = (await (
       await modern('tasks/get', { taskId: CHILD_ID_3 }, { 'Mcp-Name': CHILD_ID_3 })
     ).json()) as {
-      result: { status: string; error: { code: number; message: string } };
+      result: {
+        status: string;
+        statusMessage?: string;
+        result: { isError?: boolean; content: Array<{ text: string }> };
+      };
     };
-    expect(failed.result.status).toBe('failed');
-    expect(failed.result.error.code).toBe(-32603);
-    expect(failed.result.error.message).toContain('sandbox: OOM');
+    expect(failed.result.status).toBe('completed');
+    expect(failed.result.statusMessage).toContain('sandbox: OOM');
+    expect(failed.result.result.isError).toBe(true);
+    expect(failed.result.result.content[0]?.text).toContain('OOM');
 
     // 5. working child with pending questions surfaces status: 'input_required' + inputRequests
     const waiting = (await (

@@ -261,14 +261,44 @@ function parseYamlBlock(
     }
 
     if (rawRest === '') {
-      const nested = parseYamlBlock(lines, idx + 1, blockIndent + 1);
+      // Support compact block sequences written at the same indent as the key
+      // (e.g. `allowed-tools:\n- search`) as well as indented nested blocks.
+      let probe = idx + 1;
+      while (
+        probe < lines.length &&
+        (lines[probe].trim() === '' || lines[probe].trim().startsWith('#'))
+      ) {
+        probe += 1;
+      }
+      const compactSeq =
+        probe < lines.length &&
+        lineIndent(lines[probe]) === blockIndent &&
+        (lines[probe].slice(blockIndent).startsWith('- ') || lines[probe].trim() === '-');
+      const nested = parseYamlBlock(lines, idx + 1, compactSeq ? blockIndent : blockIndent + 1);
       obj[key] = nested.value;
       idx = nested.nextIndex;
       continue;
     }
 
-    obj[key] = parseYamlScalar(rawRest);
+    // Fold indented continuation lines of a multi-line plain scalar.
+    let scalarRaw = rawRest;
     idx += 1;
+    const isQuotedOrFlow =
+      scalarRaw.startsWith('"') ||
+      scalarRaw.startsWith("'") ||
+      scalarRaw.startsWith('[') ||
+      scalarRaw.startsWith('{');
+    if (!isQuotedOrFlow) {
+      while (idx < lines.length) {
+        const cont = lines[idx];
+        const contTrimmed = cont.trim();
+        if (contTrimmed === '' || contTrimmed.startsWith('#')) break;
+        if (lineIndent(cont) <= blockIndent) break;
+        scalarRaw = `${scalarRaw} ${stripInlineComment(contTrimmed)}`;
+        idx += 1;
+      }
+    }
+    obj[key] = parseYamlScalar(scalarRaw);
   }
   return { value: obj, nextIndex: idx };
 }

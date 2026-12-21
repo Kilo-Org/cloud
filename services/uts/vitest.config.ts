@@ -67,7 +67,13 @@ export default defineConfig({
     cloudflareTest({ wrangler: { configPath: './wrangler.test.jsonc' } }),
   ],
   test: {
-    include: ['test/runtime/**/*.test.ts', ...WORKERS_UNIT_TEST_FILES],
+    // `oauth-params.test.ts` also runs in the Node unit project (`vitest.node.config.ts`) and can
+    // be invoked without `--config`; keep it discoverable in the Workers config as well.
+    include: [
+      'test/runtime/**/*.test.ts',
+      'test/unit/oauth-params.test.ts',
+      ...WORKERS_UNIT_TEST_FILES,
+    ],
     exclude: [...NODE_RUNTIME_TEST_FILES],
     testTimeout: 20_000,
     // Each Workers test file runs its own workerd process, and a cold signer or feed object

@@ -1,4 +1,5 @@
 import {
+  UTS_ACCOUNT_AUDIENCE,
   UTS_ACR_VALUES,
   UTS_MAX_TOKENS_PER_CALL,
   UtsScopeSchema,
@@ -159,12 +160,15 @@ export function targetMismatch(
   requested: readonly string[],
   audiences: readonly string[]
 ): boolean {
-  // An OIDC scope names the issuer's identity claims, never an RFC 8707 resource.
+  // An OIDC scope names the issuer's identity claims. It belongs to the issuer audience when
+  // that audience is named (the advertised issuer resource), and imposes no other resource.
+  const namedAudiences = new Set(audiences);
+  const oidcAudience = namedAudiences.has(UTS_ACCOUNT_AUDIENCE) ? UTS_ACCOUNT_AUDIENCE : null;
   const scopeAudiences = new Set<string>();
   for (const scope of new Set(requested)) {
     if (!isOidcScope(scope)) scopeAudiences.add(audienceOfScope(scope));
+    else if (oidcAudience !== null) scopeAudiences.add(oidcAudience);
   }
-  const namedAudiences = new Set(audiences);
   for (const audience of scopeAudiences) {
     if (!namedAudiences.has(audience)) return true;
   }
@@ -186,8 +190,13 @@ export function resourceTargetMismatch(
 ): boolean {
   const scopes = new Set<string>();
   const scopesByAudience = new Map<string, string[]>();
+  const oidcScopes = new Set<string>();
   for (const scope of requested) {
-    if (isOidcScope(scope) || scopes.has(scope)) continue;
+    if (isOidcScope(scope)) {
+      oidcScopes.add(scope);
+      continue;
+    }
+    if (scopes.has(scope)) continue;
     scopes.add(scope);
     const audience = audienceOfScope(scope);
     const matching = scopesByAudience.get(audience);
@@ -197,6 +206,7 @@ export function resourceTargetMismatch(
 
   const covered = new Set<string>();
   const seenResources = new Set<string>();
+  let oidcResource = false;
   for (const resource of resources) {
     if (seenResources.has(resource)) continue;
     seenResources.add(resource);
@@ -214,8 +224,13 @@ export function resourceTargetMismatch(
     }
     const audience = audienceOfResource(resource, environment);
     const matching = audience === null ? undefined : scopesByAudience.get(audience);
-    if (matching === undefined) return true;
-    for (const scope of matching) covered.add(scope);
+    const matchesOidc = audience === UTS_ACCOUNT_AUDIENCE;
+    if (matching === undefined && !(matchesOidc && oidcScopes.size > 0)) return true;
+    if (matching !== undefined) for (const scope of matching) covered.add(scope);
+    if (matchesOidc) {
+      oidcResource = true;
+      for (const scope of oidcScopes) covered.add(scope);
+    }
   }
-  return covered.size !== scopes.size;
+  return covered.size !== scopes.size + (oidcResource ? oidcScopes.size : 0);
 }

@@ -5,8 +5,10 @@ import {
   KILO_GATEWAY_PROFILE_PATH,
   KILO_GATEWAY_PROFILE_READ_SCOPE,
   KILO_EXTENSION_RELEASE_REDIRECT_URIS,
+  UTS_ACCOUNT_AUDIENCE,
   UTS_ACR_AAL1,
   UTS_ACR_AAL2,
+  UTS_OPENID_EMAIL_SCOPE,
   UTS_OPENID_SCOPE,
   UTS_RESOURCE_ORIGINS,
   UTS_SCOPE_REGISTRY,
@@ -135,8 +137,9 @@ describe('request parameters', () => {
     const request = new Request('http://localhost/token', {
       method: 'POST',
       body: endless,
+      duplex: 'half',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    });
+    } as RequestInit);
     expect(request.headers.get('Content-Length')).toBeNull();
     expect(await readForm(request)).toEqual({
       status: 'invalid',
@@ -158,8 +161,9 @@ describe('request parameters', () => {
           controller.close();
         },
       }),
+      duplex: 'half',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    });
+    } as RequestInit);
     expect(await readForm(request)).toMatchObject({ status: 'invalid' });
   });
 
@@ -188,6 +192,63 @@ describe('request parameters', () => {
     expect(targetMismatch(['gateway:models.read'], ['gateway'])).toBe(false);
     expect(targetMismatch(['gateway:models.read'], ['gateway', 'mcp'])).toBe(true);
     expect(targetMismatch(['gateway:models.read', 'mcp:tools.call'], ['gateway'])).toBe(true);
+  });
+
+  it('accept OIDC scopes for the issuer audience only when the issuer resource is named', () => {
+    const issuer = resourceOriginOf('production', UTS_ACCOUNT_AUDIENCE);
+    if (issuer === null) throw new Error('missing issuer resource');
+
+    expect(targetMismatch([UTS_OPENID_SCOPE], [UTS_ACCOUNT_AUDIENCE])).toBe(false);
+    expect(
+      targetMismatch(
+        [UTS_OPENID_EMAIL_SCOPE, KILO_GATEWAY_INFERENCE_SCOPE],
+        [UTS_ACCOUNT_AUDIENCE, KILO_GATEWAY_AUDIENCE]
+      )
+    ).toBe(false);
+    expect(targetMismatch([UTS_OPENID_EMAIL_SCOPE], [KILO_GATEWAY_AUDIENCE])).toBe(true);
+    expect(targetMismatch([KILO_GATEWAY_INFERENCE_SCOPE], [UTS_ACCOUNT_AUDIENCE])).toBe(true);
+    expect(
+      targetMismatch([UTS_OPENID_EMAIL_SCOPE, KILO_GATEWAY_INFERENCE_SCOPE], [UTS_ACCOUNT_AUDIENCE])
+    ).toBe(true);
+
+    expect(resourceTargetMismatch([UTS_OPENID_EMAIL_SCOPE], [issuer], 'production')).toBe(false);
+    expect(
+      resourceTargetMismatch([UTS_OPENID_EMAIL_SCOPE], ['urn:kilo:service:uts'], 'production')
+    ).toBe(false);
+    expect(
+      resourceTargetMismatch(
+        [UTS_OPENID_EMAIL_SCOPE, KILO_GATEWAY_INFERENCE_SCOPE],
+        [issuer, 'https://ai-gateway.kilo.ai'],
+        'production'
+      )
+    ).toBe(false);
+    expect(
+      resourceTargetMismatch(
+        [UTS_OPENID_EMAIL_SCOPE, KILO_GATEWAY_INFERENCE_SCOPE],
+        [issuer, 'https://ai-gateway.kilo.ai/api/v1/chat/completions'],
+        'production'
+      )
+    ).toBe(false);
+    expect(
+      resourceTargetMismatch(
+        [UTS_OPENID_EMAIL_SCOPE, KILO_GATEWAY_INFERENCE_SCOPE],
+        ['https://ai-gateway.kilo.ai'],
+        'production'
+      )
+    ).toBe(false);
+    expect(
+      resourceTargetMismatch([UTS_OPENID_EMAIL_SCOPE], ['https://ai-gateway.kilo.ai'], 'production')
+    ).toBe(true);
+    expect(resourceTargetMismatch([KILO_GATEWAY_INFERENCE_SCOPE], [issuer], 'production')).toBe(
+      true
+    );
+    expect(
+      resourceTargetMismatch(
+        [UTS_OPENID_EMAIL_SCOPE, KILO_GATEWAY_INFERENCE_SCOPE],
+        [issuer],
+        'production'
+      )
+    ).toBe(true);
   });
 
   it('parse each unique resource once and stop once distinct audiences exceed the cap', () => {

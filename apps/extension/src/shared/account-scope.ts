@@ -3,15 +3,20 @@
  * mounted can only ever write its own account's keys: a stale document or a stale result cannot
  * put data back under another account's key, and a cleanup deletes exactly one account's key set.
  */
+export const LEGACY_AGENT_CONVERSATION_STORAGE_KEY = 'local:kiloAgentConversation' as const;
+export const AGENT_CONVERSATIONS_STORAGE_KEY = 'local:kiloAgentConversations' as const;
 export const AGENT_CONVERSATION_ITEM_STORE_KEY = 'local:kiloAgentConversationItem' as const;
+export const AGENT_DRAFT_STORAGE_KEY = 'local:kiloAgentDrafts' as const;
+export const REMOTE_MCP_SERVERS_STORAGE_KEY = 'local:kiloRemoteMcpServers' as const;
+export const REMOTE_MCP_TOOLS_STORAGE_KEY = 'local:kiloRemoteMcpTools' as const;
 
 export const ACCOUNT_SCOPED_STORE_KEYS = [
-  'local:kiloAgentConversation',
-  'local:kiloAgentConversations',
+  LEGACY_AGENT_CONVERSATION_STORAGE_KEY,
+  AGENT_CONVERSATIONS_STORAGE_KEY,
   AGENT_CONVERSATION_ITEM_STORE_KEY,
-  'local:kiloAgentDrafts',
-  'local:kiloRemoteMcpServers',
-  'local:kiloRemoteMcpTools',
+  AGENT_DRAFT_STORAGE_KEY,
+  REMOTE_MCP_SERVERS_STORAGE_KEY,
+  REMOTE_MCP_TOOLS_STORAGE_KEY,
 ] as const;
 
 export type AccountScopedStoreKey = (typeof ACCOUNT_SCOPED_STORE_KEYS)[number];

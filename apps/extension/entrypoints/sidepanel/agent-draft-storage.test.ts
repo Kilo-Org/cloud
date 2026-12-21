@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { AGENT_DRAFT_STORAGE_KEY } from '../../src/shared/account-scope';
 
 const draftStorage = new Map<string, unknown>();
 const storageWrites: {
@@ -38,7 +39,7 @@ vi.mock('#imports', () => ({
   },
 }));
 
-const draftStorageKey = 'local:kiloAgentDrafts';
+const draftStorageKey = AGENT_DRAFT_STORAGE_KEY;
 interface DraftStorage {
   DRAFT_PERSIST_DEBOUNCE_MS: number;
   clearStoredDrafts: () => Promise<void>;

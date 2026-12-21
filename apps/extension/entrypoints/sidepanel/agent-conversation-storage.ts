@@ -17,6 +17,8 @@ import type {
   StoredConversationIndex,
 } from './agent-conversation-schemas';
 import {
+  AGENT_CONVERSATIONS_STORAGE_KEY,
+  LEGACY_AGENT_CONVERSATION_STORAGE_KEY,
   accountScope,
   accountScopeGeneration,
   conversationItemStoreKey,
@@ -51,14 +53,13 @@ export {
 } from '@/src/shared/agent-conversation-tabs';
 export type { StoredAgentConversation } from '@/src/shared/agent-conversation-tabs';
 
-const legacyConversationStorageKey = 'local:kiloAgentConversation';
-const conversationStorageKey = 'local:kiloAgentConversations';
 export const MAX_STORED_CONVERSATIONS = 50;
 export const MAX_STORED_EVENTS_PER_CONVERSATION = 500;
 /* Both keys follow the panel's account, so a stale document writes only its own store. */
-const conversationStoreKey = (): `local:${string}` => scopedStoreKey(conversationStorageKey);
+const conversationStoreKey = (): `local:${string}` =>
+  scopedStoreKey(AGENT_CONVERSATIONS_STORAGE_KEY);
 const legacyConversationStoreKey = (): `local:${string}` =>
-  scopedStoreKey(legacyConversationStorageKey);
+  scopedStoreKey(LEGACY_AGENT_CONVERSATION_STORAGE_KEY);
 const conversationStoreQueryKey = ['side-panel', 'agent-conversations'] as const;
 
 // The retired page tools table is shared with the persisted schema so migration and validation stay in lockstep.

@@ -14,6 +14,18 @@ import {
   installPosthogStub,
 } from './posthog-fixture';
 import type { NormalizedPosthogEvent } from './posthog-fixture';
+import {
+  ACCOUNT_SCOPED_STORE_KEYS,
+  AGENT_CONVERSATION_ITEM_STORE_KEY,
+} from '../../src/shared/account-scope';
+
+const LOCAL_STORAGE_PREFIX_LENGTH = 'local:'.length;
+const SCOPED_LOCAL_STORAGE_KEYS = ACCOUNT_SCOPED_STORE_KEYS.filter(
+  key => key !== AGENT_CONVERSATION_ITEM_STORE_KEY
+).map(key => key.slice(LOCAL_STORAGE_PREFIX_LENGTH));
+const CONVERSATION_ITEM_LOCAL_KEY = AGENT_CONVERSATION_ITEM_STORE_KEY.slice(
+  LOCAL_STORAGE_PREFIX_LENGTH
+);
 
 export const extensionPath = resolvePath(import.meta.dirname, '../../.output-e2e/chrome-mv3-e2e');
 
@@ -464,41 +476,45 @@ export const seedExtensionStorageAndReload = async (
   page: Page,
   items: Record<string, unknown>
 ): Promise<void> => {
-  await page.evaluate(async storageItems => {
-    const subject =
-      (globalThis as typeof globalThis & { __kiloE2eSubject?: string }).__kiloE2eSubject ??
-      'user-1';
-    const scoped = new Set([
-      'kiloAgentConversation',
-      'kiloAgentConversations',
-      'kiloAgentDrafts',
-      'kiloRemoteMcpServers',
-    ]);
-    const mirrored: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(storageItems)) {
-      if (scoped.has(key)) {
-        mirrored[`${key}:${subject}`] = value;
-      } else if (key.startsWith('kiloAgentConversationItem::')) {
-        mirrored[
-          `kiloAgentConversationItem:${encodeURIComponent(subject)}${key.slice('kiloAgentConversationItem'.length)}`
-        ] = value;
-      } else {
-        mirrored[key] = value;
+  await page.evaluate(
+    async ({
+      items,
+      itemKey,
+      scopedKeys,
+    }: {
+      items: Record<string, unknown>;
+      itemKey: string;
+      scopedKeys: readonly string[];
+    }) => {
+      const subject =
+        (globalThis as typeof globalThis & { __kiloE2eSubject?: string }).__kiloE2eSubject ??
+        'user-1';
+      const scoped = new Set(scopedKeys);
+      const mirrored: Record<string, unknown> = {};
+      for (const [key, value] of Object.entries(items)) {
+        if (scoped.has(key)) {
+          mirrored[`${key}:${subject}`] = value;
+        } else if (key.startsWith(`${itemKey}::`)) {
+          mirrored[`${itemKey}:${encodeURIComponent(subject)}${key.slice(itemKey.length)}`] = value;
+        } else {
+          mirrored[key] = value;
+        }
       }
-    }
-    const local = (
-      globalThis as typeof globalThis & {
-        chrome?: {
-          storage?: { local?: { set: (items: Record<string, unknown>) => Promise<void> } };
-        };
+      const local = (
+        globalThis as typeof globalThis & {
+          chrome?: {
+            storage?: { local?: { set: (items: Record<string, unknown>) => Promise<void> } };
+          };
+        }
+      ).chrome?.storage?.local;
+      if (local === undefined) {
+        throw new Error('Extension runtime storage is unavailable.');
       }
-    ).chrome?.storage?.local;
-    if (local === undefined) {
-      throw new Error('Extension runtime storage is unavailable.');
-    }
-    await local.set(mirrored);
-    globalThis.location.reload();
-  }, items);
+      await local.set(mirrored);
+      globalThis.location.reload();
+    },
+    { items, itemKey: CONVERSATION_ITEM_LOCAL_KEY, scopedKeys: SCOPED_LOCAL_STORAGE_KEYS }
+  );
 };
 
 export const setExtensionStorage = async (
@@ -506,7 +522,15 @@ export const setExtensionStorage = async (
   items: Record<string, unknown>
 ): Promise<void> => {
   await page.evaluate(
-    storageItems =>
+    ({
+      items,
+      itemKey,
+      scopedKeys,
+    }: {
+      items: Record<string, unknown>;
+      itemKey: string;
+      scopedKeys: readonly string[];
+    }) =>
       new Promise<void>((resolve, reject) => {
         const chromeApi = (
           globalThis as typeof globalThis & {
@@ -532,20 +556,14 @@ export const setExtensionStorage = async (
         const subject =
           (globalThis as typeof globalThis & { __kiloE2eSubject?: string }).__kiloE2eSubject ??
           'user-1';
-        const scoped = new Set([
-          'kiloAgentConversation',
-          'kiloAgentConversations',
-          'kiloAgentDrafts',
-          'kiloRemoteMcpServers',
-        ]);
+        const scoped = new Set(scopedKeys);
         const mirrored: Record<string, unknown> = {};
-        for (const [key, value] of Object.entries(storageItems)) {
+        for (const [key, value] of Object.entries(items)) {
           if (scoped.has(key)) {
             mirrored[`${key}:${subject}`] = value;
-          } else if (key.startsWith('kiloAgentConversationItem::')) {
-            mirrored[
-              `kiloAgentConversationItem:${encodeURIComponent(subject)}${key.slice('kiloAgentConversationItem'.length)}`
-            ] = value;
+          } else if (key.startsWith(`${itemKey}::`)) {
+            mirrored[`${itemKey}:${encodeURIComponent(subject)}${key.slice(itemKey.length)}`] =
+              value;
           } else {
             mirrored[key] = value;
           }
@@ -562,7 +580,7 @@ export const setExtensionStorage = async (
           resolve();
         });
       }),
-    items
+    { items, itemKey: CONVERSATION_ITEM_LOCAL_KEY, scopedKeys: SCOPED_LOCAL_STORAGE_KEYS }
   );
 };
 

@@ -24,7 +24,12 @@ vi.mock('#imports', () => ({ storage: storageMocks }));
 
 import { conversationStoreAtom } from './agent-chat-atoms';
 import { activeConversationIdAtom, conversationModeAtom } from './settings-dialog-state';
-import { setAccountScope } from '@/src/shared/account-scope';
+import {
+  AGENT_CONVERSATIONS_STORAGE_KEY,
+  LEGACY_AGENT_CONVERSATION_STORAGE_KEY,
+  conversationItemStoreKey,
+  setAccountScope,
+} from '@/src/shared/account-scope';
 import type { StoredAgentConversationStore } from '@/src/shared/agent-conversation-tabs';
 import { storedConversationIndexSchema } from './agent-conversation-schemas';
 import {
@@ -43,12 +48,10 @@ const mockRemoveItems = storageMocks.removeItems;
 const mockSetItem = storageMocks.setItem;
 const mockSetItems = storageMocks.setItems;
 
-const conversationKey = 'local:kiloAgentConversations';
-const legacyKey = 'local:kiloAgentConversation';
+const conversationKey = AGENT_CONVERSATIONS_STORAGE_KEY;
+const legacyKey = LEGACY_AGENT_CONVERSATION_STORAGE_KEY;
 const itemKey = (id: string, account: string | null = null): string =>
-  account === null
-    ? `local:kiloAgentConversationItem::${encodeURIComponent(id)}`
-    : `local:kiloAgentConversationItem:${encodeURIComponent(account)}::${encodeURIComponent(id)}`;
+  conversationItemStoreKey(account, id);
 
 let storedValues = new Map<string, unknown>();
 
@@ -148,7 +151,7 @@ const renderHook = () => {
   );
 };
 
-const waitForInitialSync = async (legacyCleanupKey = legacyKey): Promise<void> => {
+const waitForInitialSync = async (legacyCleanupKey: string = legacyKey): Promise<void> => {
   await waitFor(() => {
     expect(hook?.[2]).toBe(true);
   });

@@ -1,6 +1,15 @@
 /* eslint-disable vitest/max-expects -- One quarantine sweep asserts every moved and kept key together. */
 import { describe, expect, it } from 'vitest';
 import {
+  ACCOUNT_SCOPED_STORE_KEYS,
+  AGENT_CONVERSATIONS_STORAGE_KEY,
+  AGENT_CONVERSATION_ITEM_STORE_KEY,
+  AGENT_DRAFT_STORAGE_KEY,
+  LEGACY_AGENT_CONVERSATION_STORAGE_KEY,
+  REMOTE_MCP_SERVERS_STORAGE_KEY,
+  REMOTE_MCP_TOOLS_STORAGE_KEY,
+} from './account-scope';
+import {
   clearAccountStorage,
   migrateAccountStorage,
   quarantineAccountStorage,
@@ -33,6 +42,17 @@ const createLocalStorage = (
 };
 
 describe('account storage on sign-out', () => {
+  it('registers every account-scoped store key constant', () => {
+    expect(ACCOUNT_SCOPED_STORE_KEYS).toStrictEqual([
+      LEGACY_AGENT_CONVERSATION_STORAGE_KEY,
+      AGENT_CONVERSATIONS_STORAGE_KEY,
+      AGENT_CONVERSATION_ITEM_STORE_KEY,
+      AGENT_DRAFT_STORAGE_KEY,
+      REMOTE_MCP_SERVERS_STORAGE_KEY,
+      REMOTE_MCP_TOOLS_STORAGE_KEY,
+    ]);
+  });
+
   it('keeps quarantined legacy stores through a later cleanup', async () => {
     const { local, storage } = createLocalStorage({
       kiloAgentConversations: { conversations: [] },

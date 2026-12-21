@@ -1,6 +1,11 @@
 /* eslint-disable max-lines */
 import { z } from 'zod';
-import { accountScopeGeneration, scopedStoreKey } from './account-scope';
+import {
+  REMOTE_MCP_SERVERS_STORAGE_KEY,
+  REMOTE_MCP_TOOLS_STORAGE_KEY,
+  accountScopeGeneration,
+  scopedStoreKey,
+} from './account-scope';
 import type {
   RemoteMcpAuth,
   RemoteMcpCachedTool,
@@ -12,8 +17,8 @@ import type {
 import { normalizeRemoteMcpUrl } from './remote-mcp-url';
 import { createSerialAsyncChain } from './serial-async-chain';
 
-export const REMOTE_MCP_STORAGE_KEY = 'local:kiloRemoteMcpServers';
-export const REMOTE_MCP_TOOLS_STORAGE_KEY = 'local:kiloRemoteMcpTools';
+export const REMOTE_MCP_STORAGE_KEY = REMOTE_MCP_SERVERS_STORAGE_KEY;
+export { REMOTE_MCP_TOOLS_STORAGE_KEY };
 
 /*
  * Cached tool schemas are untrusted server output persisted to chrome.storage.local.

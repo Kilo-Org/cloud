@@ -1,8 +1,10 @@
+import { Buffer } from 'node:buffer';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it } from 'vitest';
 import type { UtsDb } from '../../src/db/client';
 import { beginAuthorityEffect, settleAuthorityEffect } from '../../src/subjects/held-effects';
+import { replayCredentialOperation } from '../../src/subjects/operation-receipts';
 
 type Hold = { subject: string; state: 'prepared' | 'committed' | 'aborted' };
 
@@ -197,6 +199,105 @@ describe('settleAuthorityEffect settlement gate', () => {
       result: { outcome: 'refused', error: 'reason_not_allowed', feedEntries: [] },
     });
     expect(updates).toHaveLength(1);
+  });
+
+  it('keeps a replayed held membership-removed receipt unsettled end to end', async () => {
+    const ref = Buffer.alloc(8, 1);
+    const updates: Record<string, unknown>[] = [];
+    const replayDb = (operation: string) => {
+      updates.length = 0;
+      const planned = [
+        {
+          intentId: settleHold.intentId,
+          subject: settleBase.subject,
+          state: 'prepared',
+          appliedCount: 0,
+          position: 1,
+          matches: true,
+          settled: null,
+        },
+      ];
+      const query = (rows: unknown[]) => {
+        const q = {
+          from: () => q,
+          innerJoin: () => q,
+          where: () => q,
+          then: <T1 = unknown[], T2 = never>(
+            onFulfilled?: ((value: unknown[]) => T1 | PromiseLike<T1>) | null,
+            onRejected?: ((reason: unknown) => T2 | PromiseLike<T2>) | null
+          ) => Promise.resolve(rows).then(onFulfilled, onRejected),
+        };
+        return q;
+      };
+      return {
+        select(fields: Record<string, unknown>) {
+          if ('intentId' in fields) return query(planned);
+          if ('entries' in fields)
+            return query([
+              { operation, target: settleBase.subject, sourceVersion: '9', entries: [] },
+            ]);
+          return query([{ ref, recovery: false }]);
+        },
+        execute: async () => ({ rows: [] }),
+        update: () => ({
+          set: (values: Record<string, unknown>) => ({
+            where: async () => {
+              updates.push(values);
+            },
+          }),
+        }),
+      } as unknown as UtsDb;
+    };
+
+    const membershipTx = replayDb('membership_sync');
+    const membershipEffect = await beginAuthorityEffect(membershipTx, {
+      ...baseInput,
+      operationId: settleBase.operationId,
+      subject: settleBase.subject,
+      kind: 'membership-removed',
+    });
+    expect(membershipEffect).toEqual({ kind: 'held', ...settleHold });
+    const membershipReplay = await replayCredentialOperation(
+      membershipTx,
+      settleBase.operationId,
+      'membership_sync',
+      settleBase.subject,
+      9,
+      {
+        effect: membershipEffect,
+        effectKind: 'membership-removed',
+        ref,
+        filterBlocked: false,
+      }
+    );
+    expect(membershipReplay).toEqual({ outcome: 'no_subject', feedEntries: [] });
+    expect(updates).toHaveLength(1);
+    expect(updates[0]).toMatchObject({ status: 'blocked' });
+
+    const removalTx = replayDb('credential_removal_sync');
+    const removalEffect = await beginAuthorityEffect(removalTx, {
+      ...baseInput,
+      operationId: settleBase.operationId,
+      subject: settleBase.subject,
+      kind: 'credential-removal',
+    });
+    expect(removalEffect).toEqual({ kind: 'held', ...settleHold });
+    const removalReplay = await replayCredentialOperation(
+      removalTx,
+      settleBase.operationId,
+      'credential_removal_sync',
+      settleBase.subject,
+      9,
+      {
+        effect: removalEffect,
+        effectKind: 'credential-removal',
+        ref,
+        filterBlocked: false,
+      }
+    );
+    expect(removalReplay).toEqual({ outcome: 'already_applied', feedEntries: [] });
+    expect(updates.some(values => 'settledResult' in values)).toBe(true);
+    expect(updates.some(values => 'appliedCount' in values)).toBe(true);
   });
 });
 

@@ -39,10 +39,12 @@ import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations
 
 type OrganizationAppSidebarProps = React.ComponentProps<typeof Sidebar> & {
   organizationId: string;
+  factoryAvailable?: boolean;
 };
 
 export default function OrganizationAppSidebar({
   organizationId,
+  factoryAvailable = false,
   ...props
 }: OrganizationAppSidebarProps) {
   const { data: user, isLoading } = useUser();
@@ -366,7 +368,7 @@ export default function OrganizationAppSidebar({
         )}
       </SidebarContent>
 
-      <SidebarUserFooter user={user} isLoading={isLoading} />
+      <SidebarUserFooter user={user} isLoading={isLoading} factoryAvailable={factoryAvailable} />
       <SidebarRail />
     </Sidebar>
   );

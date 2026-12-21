@@ -1,4 +1,4 @@
-import type { CustomerInfo } from '@kilocode/web-shared/lib/customerInfo';
+import type { User } from '@kilocode/db/schema';
 import { isFeatureFlagEnabled } from '@kilocode/web-shared/lib/posthog-feature-flags';
 import { has_used1usd_andHoldOrPayment } from '@kilocode/web-shared/lib/promoCustomerRequirement';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -7,12 +7,20 @@ import { eq, and } from 'drizzle-orm';
 
 const SURVEY_PROMOTIONAL_KEY = 'in-app-5usd';
 
-export const SurveyCredits = async (customerInfo: CustomerInfo) => {
-  const { user } = customerInfo;
+type SurveyCreditsProps = {
+  hasPaid: boolean;
+  user: Pick<
+    User,
+    'id' | 'google_user_email' | 'has_validation_novel_card_with_hold' | 'microdollars_used'
+  >;
+};
+
+export const SurveyCredits = async (props: SurveyCreditsProps) => {
+  const { user } = props;
   const isFlagEnabled = await isFeatureFlagEnabled('show-feedback-form', user.id);
 
   if (!isFlagEnabled) return null;
-  if (!has_used1usd_andHoldOrPayment(customerInfo).success) return null;
+  if (!has_used1usd_andHoldOrPayment(props).success) return null;
 
   // Check if user has already completed the survey by checking credit_transactions
   const existingSurveyCredit = await db

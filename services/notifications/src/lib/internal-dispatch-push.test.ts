@@ -13,6 +13,12 @@ import {
 
 import type { UserNotificationPreferences } from './cloud-agent-session-push';
 import { dispatchInternalPushCore, type InternalDispatchDeps } from './internal-dispatch-push';
+import {
+  AGENT_BRIEFING_PUSH_IDEMPOTENCY_TTL_MS,
+  ORDINARY_PUSH_IDEMPOTENCY_TTL_MS,
+  pushIdempotencyStorageKey,
+  pushIdempotencyTtlMs,
+} from './push-idempotency';
 
 const ALL_ON: UserNotificationPreferences = {
   agentPushEnabled: true,
@@ -225,6 +231,28 @@ describe('dispatchInternalPushCore', () => {
         },
       },
     ]);
+  });
+
+  it('derives briefing storage key and retention TTL from the dispatched idempotency key', async () => {
+    const { deps, calls } = fakeDeps();
+    await dispatchInternalPushCore(
+      {
+        kind: 'agent_briefing',
+        userId: 'user-a',
+        localDate: '2026-10-15',
+        expiresAt: '2026-10-15T12:00:00.000Z',
+      },
+      deps
+    );
+    const idempotencyKey = calls.dispatchPushInputs[0]?.idempotencyKey;
+    expect(idempotencyKey).toBeDefined();
+    const storageKey = pushIdempotencyStorageKey(idempotencyKey!);
+    expect(storageKey).toBe('idem:agent-briefing:2026-10-15');
+    expect(pushIdempotencyTtlMs(storageKey)).toBe(AGENT_BRIEFING_PUSH_IDEMPOTENCY_TTL_MS);
+    expect(AGENT_BRIEFING_PUSH_IDEMPOTENCY_TTL_MS).toBe(48 * 60 * 60 * 1000);
+    expect(pushIdempotencyTtlMs(pushIdempotencyStorageKey('low-balance:org-1'))).toBe(
+      ORDINARY_PUSH_IDEMPOTENCY_TTL_MS
+    );
   });
 
   it.each(['suppressed_preference', 'suppressed_expired', 'suppressed_access'] as const)(

@@ -5,6 +5,8 @@
  * and protection against formula injection attacks.
  */
 
+import { csvField } from '@/lib/admin-csv';
+
 type CodeReviewExportRow = {
   id: string;
   owned_by_organization_id: string | null;
@@ -32,31 +34,9 @@ type CodeReviewExportRow = {
   attempt_completed_at?: Date | string | null;
 };
 
-/**
- * Escapes a CSV value to prevent formula injection and handle special characters.
- *
- * Protection against CSV injection attacks:
- * - Values starting with =, +, -, @, tab, or carriage return are prefixed with single quote
- * - This prevents execution of formulas like =HYPERLINK() or =CMD|'/C calc'!A0
- *
- * Standard CSV escaping:
- * - Values containing commas, quotes, or line breaks are wrapped in double quotes
- * - Internal double quotes are escaped by doubling them
- */
-function escapeCsvValue(value: string | number | null | undefined): string {
+function formatCsvValue(value: string | number | null | undefined): string {
   if (value === null || value === undefined) return '';
-  let str = String(value);
-
-  // Prevent CSV formula injection
-  // Characters that can trigger formula execution in Excel/Google Sheets
-  if (/^[=+\-@\t\r]/.test(str)) {
-    str = `'${str}`; // Prefix with single quote to treat as text
-  }
-
-  if (str.includes(',') || str.includes('"') || /[\r\n]/.test(str)) {
-    return `"${str.replace(/"/g, '""')}"`;
-  }
-  return str;
+  return csvField(String(value));
 }
 
 function toDownloadFilenameToken(value: string): string {
@@ -114,33 +94,33 @@ export function exportCodeReviewsToCSV(
     headers.join(','),
     ...data.map(row =>
       [
-        escapeCsvValue(row.id),
-        escapeCsvValue(row.owned_by_organization_id ? 'organization' : 'personal'),
-        escapeCsvValue(row.owned_by_organization_id),
-        escapeCsvValue(row.owned_by_user_id),
-        escapeCsvValue(row.repo_full_name),
-        escapeCsvValue(row.pr_number),
-        escapeCsvValue(row.pr_title),
-        escapeCsvValue(row.pr_author),
-        escapeCsvValue(row.status),
-        escapeCsvValue(row.error_message),
-        escapeCsvValue(row.started_at ? String(row.started_at) : ''),
-        escapeCsvValue(row.completed_at ? String(row.completed_at) : ''),
-        escapeCsvValue(row.created_at ? String(row.created_at) : ''),
-        escapeCsvValue(row.session_id),
+        formatCsvValue(row.id),
+        formatCsvValue(row.owned_by_organization_id ? 'organization' : 'personal'),
+        formatCsvValue(row.owned_by_organization_id),
+        formatCsvValue(row.owned_by_user_id),
+        formatCsvValue(row.repo_full_name),
+        formatCsvValue(row.pr_number),
+        formatCsvValue(row.pr_title),
+        formatCsvValue(row.pr_author),
+        formatCsvValue(row.status),
+        formatCsvValue(row.error_message),
+        formatCsvValue(row.started_at ? String(row.started_at) : ''),
+        formatCsvValue(row.completed_at ? String(row.completed_at) : ''),
+        formatCsvValue(row.created_at ? String(row.created_at) : ''),
+        formatCsvValue(row.session_id),
         ...(hasAttemptFields
           ? [
-              escapeCsvValue(row.attempt_id),
-              escapeCsvValue(row.attempt_number),
-              escapeCsvValue(row.retry_of_attempt_id),
-              escapeCsvValue(row.retry_reason),
-              escapeCsvValue(row.attempt_status),
-              escapeCsvValue(row.attempt_error_message),
-              escapeCsvValue(row.attempt_terminal_reason),
-              escapeCsvValue(row.attempt_session_id),
-              escapeCsvValue(row.attempt_cli_session_id),
-              escapeCsvValue(row.attempt_started_at ? String(row.attempt_started_at) : ''),
-              escapeCsvValue(row.attempt_completed_at ? String(row.attempt_completed_at) : ''),
+              formatCsvValue(row.attempt_id),
+              formatCsvValue(row.attempt_number),
+              formatCsvValue(row.retry_of_attempt_id),
+              formatCsvValue(row.retry_reason),
+              formatCsvValue(row.attempt_status),
+              formatCsvValue(row.attempt_error_message),
+              formatCsvValue(row.attempt_terminal_reason),
+              formatCsvValue(row.attempt_session_id),
+              formatCsvValue(row.attempt_cli_session_id),
+              formatCsvValue(row.attempt_started_at ? String(row.attempt_started_at) : ''),
+              formatCsvValue(row.attempt_completed_at ? String(row.attempt_completed_at) : ''),
             ]
           : []),
       ].join(',')

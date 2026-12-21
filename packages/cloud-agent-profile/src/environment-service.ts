@@ -659,6 +659,17 @@ async function updateEnvironmentInternal(
   const egress = resolveEnvironmentEgressPolicy(input);
   const requiredHosts = resolveEnvironmentRequiredHosts(input.requiredHosts);
 
+  // Under unrestricted (or unset) egress the setup agent may record required
+  // hosts without user approval. Switching to allowlist without an explicit
+  // requiredHosts input treats those hosts as unapproved and clears them.
+  const resolvedRequiredHosts = (environment: CloudAgentEnvironment): string[] => {
+    if (requiredHosts !== undefined) return requiredHosts;
+    if (egress?.egress_mode === 'allowlist' && environment.egress_mode !== 'allowlist') {
+      return [];
+    }
+    return environment.egress_required_hosts ?? [];
+  };
+
   if (secretChanges !== undefined) {
     for (const change of secretChanges) {
       assertValidEnvironmentKey(change.key);
@@ -730,10 +741,7 @@ async function updateEnvironmentInternal(
         egress === undefined
           ? (environment.egress_allowlist ?? [])
           : (egress.egress_allowlist ?? []);
-      assertEffectiveAllowlistWithinLimit(
-        allowedHosts,
-        requiredHosts ?? environment.egress_required_hosts ?? []
-      );
+      assertEffectiveAllowlistWithinLimit(allowedHosts, resolvedRequiredHosts(environment));
     }
   };
 
@@ -814,8 +822,11 @@ async function updateEnvironmentInternal(
     if (plainVars !== undefined && !buildInputsChanged) {
       buildInputsChanged = !sameRecord(plainVars, storedPlainVars);
     }
-    if (requiredHosts !== undefined && !buildInputsChanged) {
-      buildInputsChanged = !sameStrings(requiredHosts, environment.egress_required_hosts ?? []);
+    if (!buildInputsChanged) {
+      buildInputsChanged = !sameStrings(
+        resolvedRequiredHosts(environment),
+        environment.egress_required_hosts ?? []
+      );
     }
     if (plainVars !== undefined) {
       assertNoPlainSecretCollision(plainVars, [...retainedSecretKeys, ...addedSecretKeys]);
@@ -1012,9 +1023,8 @@ async function updateEnvironmentInternal(
     ...(startCommands !== undefined && !sameStrings(startCommands, environment.start_commands)
       ? { start_commands: startCommands }
       : {}),
-    ...(requiredHosts !== undefined &&
-    !sameStrings(requiredHosts, environment.egress_required_hosts ?? [])
-      ? { egress_required_hosts: requiredHosts }
+    ...(!sameStrings(resolvedRequiredHosts(environment), environment.egress_required_hosts ?? [])
+      ? { egress_required_hosts: resolvedRequiredHosts(environment) }
       : {}),
     ...(state.repositoriesUpdate?.changed
       ? {

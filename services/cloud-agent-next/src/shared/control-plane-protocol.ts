@@ -1052,6 +1052,8 @@ const controlPlanePromptPayloadBaseSchema = z
       .object({ instruction: z.string().nullable(), firing: z.literal(true).optional() })
       .strict()
       .optional(),
+    /** Delivery-only proof that this message is the chat's first admitted prompt. */
+    initialPrompt: z.literal(true).optional(),
     /** Server-owned context injected as a synthetic prompt part. */
     context: z.string().max(2000).optional(),
     attachments: z

@@ -408,13 +408,12 @@ export function createTurnManager(deps: TurnManagerDeps) {
   const routes = new Map<string, TurnRoute>();
   const routeSpecs = new Map<string, ControlPlaneRouteSpec>();
   /** Session-scoped recovery state survives same-binding re-registration. */
-  const reviewPromptDispatched = new Set<string>();
+  const promptDispatched = new Set<string>();
   const catalogRestartUsed = new Set<string>();
 
   function markDispatched(turn: Turn, pending: PendingPrompt): void {
     pending.dispatched = true;
-    if (turn.route.createdOnPlatform === 'code-review')
-      reviewPromptDispatched.add(turn.route.sessionId);
+    promptDispatched.add(turn.route.sessionId);
     turn.submittedSinceIdle = true;
     if (turn.phase === 'finalizing') turn.idleWhileFinalizing = false;
   }
@@ -721,12 +720,12 @@ export function createTurnManager(deps: TurnManagerDeps) {
   }
 
   /**
-   * The selected runtime is dedicated to this review and has no live native
+   * The selected runtime is dedicated to this route and has no live native
    * work. Explicit allocations can omit `runtimeIsolation` and use a directory
    * key, so isolation is proven from the actual routes, turns and runtime
    * execution state, never from a sandbox kind.
    */
-  function canRestartReviewRuntime(turn: Turn, pending: PendingPrompt): boolean {
+  function canRestartCatalogRuntime(turn: Turn, pending: PendingPrompt): boolean {
     const route = turn.route;
     const signal = pending.abort.signal;
     const currentRoute = routes.get(route.sessionId);
@@ -767,19 +766,21 @@ export function createTurnManager(deps: TurnManagerDeps) {
     return true;
   }
 
-  function canRecoverReviewCatalog(turn: Turn, pending: PendingPrompt): boolean {
+  function canRecoverCatalog(turn: Turn, pending: PendingPrompt): boolean {
     const route = turn.route;
+    const eligibleOrigin =
+      route.createdOnPlatform === 'code-review' || pending.payload.initialPrompt === true;
     return (
-      route.createdOnPlatform === 'code-review' &&
-      !reviewPromptDispatched.has(route.sessionId) &&
+      eligibleOrigin &&
+      !promptDispatched.has(route.sessionId) &&
       !catalogRestartUsed.has(route.sessionId) &&
       pending.payload.turn.type === 'prompt' &&
       pending.payload.agent.model !== undefined &&
-      canRestartReviewRuntime(turn, pending)
+      canRestartCatalogRuntime(turn, pending)
     );
   }
 
-  async function probeReviewCatalog(
+  async function probeCatalog(
     client: Harness,
     route: TurnRoute,
     model: string,
@@ -820,10 +821,10 @@ export function createTurnManager(deps: TurnManagerDeps) {
   }
 
   /**
-   * Bounded pre-dispatch recovery for the initial Code Review prompt. A settled
-   * transient catalog failure on an exclusive idle runtime gets one process
-   * restart through the lifecycle owner, then the catalog is rechecked before
-   * the same prompt is dispatched once. Every other path keeps its old result.
+   * Bounded pre-dispatch recovery for an initial prompt. A settled transient
+   * catalog failure on an exclusive idle runtime gets one process restart
+   * through the lifecycle owner, then the catalog is rechecked before the same
+   * prompt is dispatched once. Every other path keeps its old result.
    */
   function recoveryAbortOutcome(signal: AbortSignal): CatalogRecoveryOutcome {
     return signal.reason instanceof Error && signal.reason.message === 'Prompt delivery timed out'
@@ -831,7 +832,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
       : 'cancelled';
   }
 
-  async function recoverReviewCatalogBeforeDispatch(
+  async function recoverCatalogBeforeDispatch(
     turn: Turn,
     pending: PendingPrompt,
     runtime: TurnKiloRuntime,
@@ -839,10 +840,10 @@ export function createTurnManager(deps: TurnManagerDeps) {
   ): Promise<Harness> {
     const route = turn.route;
     const signal = pending.abort.signal;
-    if (!canRecoverReviewCatalog(turn, pending)) return client;
+    if (!canRecoverCatalog(turn, pending)) return client;
     const model = pending.payload.agent.model;
     if (model === undefined || client.checkModelCatalog === undefined) return client;
-    const check = await probeReviewCatalog(client, route, model, signal);
+    const check = await probeCatalog(client, route, model, signal);
     if (signal.aborted || check.state !== 'transient_failure') return client;
     if (runtime.restartIdleCatalog === undefined) return client;
     catalogRestartUsed.add(route.sessionId);
@@ -855,7 +856,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
     let outcome: CatalogRecoveryOutcome = 'restart_failed';
     try {
       const restarted = await waitForCatalogRestart(
-        runtime.restartIdleCatalog(() => canRestartReviewRuntime(turn, pending), signal),
+        runtime.restartIdleCatalog(() => canRestartCatalogRuntime(turn, pending), signal),
         signal
       );
       if (signal.aborted) {
@@ -884,7 +885,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
         outcome = signal.aborted ? recoveryAbortOutcome(signal) : 'cancelled';
         return next;
       }
-      const verified = await probeReviewCatalog(next, route, model, signal);
+      const verified = await probeCatalog(next, route, model, signal);
       if (signal.aborted) {
         outcome = recoveryAbortOutcome(signal);
         log(`turn: catalog recovery aborted session=${route.sessionId} phase=recheck`);
@@ -1167,8 +1168,8 @@ export function createTurnManager(deps: TurnManagerDeps) {
     }
     const dispatchSignal = pending.abort.signal;
     let selected = client;
-    if (pending.payload.turn.type === 'prompt' && route.createdOnPlatform === 'code-review') {
-      selected = await recoverReviewCatalogBeforeDispatch(turn, pending, runtime, client);
+    if (pending.payload.turn.type === 'prompt') {
+      selected = await recoverCatalogBeforeDispatch(turn, pending, runtime, client);
       if (!isCurrent() || dispatchSignal.aborted) return;
       if (runtime.isRetiredClient(selected) || mustPark(turn, pending)) {
         if (!turn.inbox.includes(pending)) turn.inbox.push(pending);
@@ -2392,7 +2393,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
       };
       const sameBinding = existing !== undefined && sameRegisteredBinding(existing, route);
       if (!sameBinding) {
-        reviewPromptDispatched.delete(spec.sessionId);
+        promptDispatched.delete(spec.sessionId);
         catalogRestartUsed.delete(spec.sessionId);
       }
       routes.set(spec.sessionId, route);
@@ -2412,7 +2413,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
       }
       routes.delete(sessionId);
       routeSpecs.delete(sessionId);
-      reviewPromptDispatched.delete(sessionId);
+      promptDispatched.delete(sessionId);
       catalogRestartUsed.delete(sessionId);
       if (turns.get(sessionId)?.completion) resetTurn(sessionId);
       else {
@@ -2472,8 +2473,8 @@ export function createTurnManager(deps: TurnManagerDeps) {
       const failure = isUnresponsiveRestart(info) ? 'agent_unresponsive' : 'agent_restarted';
       const outcomeReason = info.outcomeReason ?? failure;
       for (const turn of turnsForRuntimeKey(info.key)) {
-        // The catalog recovery owner already holds this initial pre-dispatch
-        // submission chain; it rechecks the catalog and dispatches once.
+        // The catalog recovery owner holds this pre-dispatch submission chain;
+        // it rechecks the catalog and dispatches once.
         if (turn.catalogRecovery === true) continue;
         turn.deferredCompletion = undefined;
         if (!turn.completion && turn.phase === 'finalizing') {

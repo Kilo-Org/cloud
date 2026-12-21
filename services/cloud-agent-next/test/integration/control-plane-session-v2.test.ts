@@ -15,6 +15,7 @@ import { readScopeGrant } from '../../src/control-plane/sandbox/scope-grants.js'
 import type { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
 import type { CloudAgentQueueReport } from '@kilocode/worker-utils/cloud-agent-queue-report';
 import type { CallbackJob } from '../../src/callbacks/types.js';
+import { REPORT_ANCHOR_KEY } from '../../src/sandbox-session/report-outbox.js';
 import {
   parseSessionMetadata,
   CurrentSessionMetadataSchema,
@@ -1502,6 +1503,90 @@ describe('SandboxSessionV2 message flow (fake sandbox peer)', () => {
     expect(await messageStatus(stub, 'm1')).toBe('running');
     expect(peer.deliverCalls).toHaveLength(1);
     expect(peer.deliverCalls[0]?.messages.map(message => message.messageId)).toEqual(['m1', 'm2']);
+  });
+
+  it('marks only the initial message in a mixed delivery batch and does not store the proof', async () => {
+    const messagePrefix = `${'ms'}${'g_'}`;
+    const initialMessageId = `${messagePrefix}${'0'.repeat(12)}${'a'.repeat(14)}`;
+    const followUpId = `${messagePrefix}${'0'.repeat(12)}${'b'.repeat(14)}`;
+    const { sessionId, stub, peer } = await setup();
+    await runInDurableObject(stub, async (instance, state) => {
+      const metadata = CurrentSessionMetadataSchema.parse({
+        metadataSchemaVersion: 2,
+        identity: { sessionId, userId: SESSION_OWNER_ID },
+        auth: { kiloSessionId: registeredKiloSessions.get(sessionId) },
+        agent: { mode: 'code', model: 'test/model' },
+        initialMessage: { id: initialMessageId },
+        lifecycle: { version: 1, timestamp: 1 },
+      });
+      await state.storage.put('session_metadata', metadata);
+      Object.assign(instance, { metadata });
+    });
+    peer.prepareView = peer.view('preparing');
+    await stub.send(promptPayload(initialMessageId));
+    await stub.send({ ...promptPayload(followUpId), initialPrompt: true });
+    expect(await messageStatus(stub, initialMessageId)).toBe('queued');
+    expect(await messageStatus(stub, followUpId)).toBe('queued');
+
+    peer.prepareView = peer.view('ready');
+    await stub.onRoute({ state: 'ready', attemptId: peer.attemptId });
+    await waitFor(async () => expect(await messageStatus(stub, followUpId)).toBe('running'));
+
+    const delivered = peer.deliverCalls[0]?.messages ?? [];
+    expect(delivered).toHaveLength(2);
+    expect(delivered[0]).toMatchObject({ messageId: initialMessageId, initialPrompt: true });
+    expect(delivered[1]).not.toHaveProperty('initialPrompt');
+
+    const stored = await runInDurableObject(stub, async (_instance, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      const rows = await db
+        .select()
+        .from(controlPlaneMessages)
+        .orderBy(controlPlaneMessages.created_at);
+      return rows.map(row => JSON.parse(row.intent) as Record<string, unknown>);
+    });
+    expect(stored.map(intent => intent.messageId)).toEqual([initialMessageId, followUpId]);
+    expect(stored[0]).not.toHaveProperty('initialPrompt');
+    expect(stored[1]).not.toHaveProperty('initialPrompt');
+  });
+
+  it('uses the report anchor for a hosted sibling only when the retained ledger matches', async () => {
+    const { stub, peer } = await setup();
+    peer.prepareView = peer.view('preparing');
+    await stub.send(promptPayload('m1'));
+    await stub.send(promptPayload('m2'));
+
+    peer.prepareView = peer.view('ready');
+    await stub.onRoute({ state: 'ready', attemptId: peer.attemptId });
+    await waitFor(async () => expect(await messageStatus(stub, 'm2')).toBe('running'));
+
+    const delivered = peer.deliverCalls[0]?.messages ?? [];
+    expect(delivered[0]).toMatchObject({ messageId: 'm1', initialPrompt: true });
+    expect(delivered[1]).not.toHaveProperty('initialPrompt');
+  });
+
+  it('omits the initial-prompt proof when the report anchor does not match the retained ledger', async () => {
+    const { stub, peer } = await setup();
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.storage.put(REPORT_ANCHOR_KEY, {
+        version: 1,
+        kiloSessionId: 'ses_missing',
+        initialMessageId: 'msg_old',
+        createdAt: 1,
+      });
+    });
+    peer.prepareView = peer.view('preparing');
+    await stub.send(promptPayload('m1'));
+    await stub.send(promptPayload('m2'));
+
+    peer.prepareView = peer.view('ready');
+    await stub.onRoute({ state: 'ready', attemptId: peer.attemptId });
+    await waitFor(async () => expect(await messageStatus(stub, 'm2')).toBe('running'));
+
+    const delivered = peer.deliverCalls[0]?.messages ?? [];
+    expect(delivered).toHaveLength(2);
+    expect(delivered[0]).not.toHaveProperty('initialPrompt');
+    expect(delivered[1]).not.toHaveProperty('initialPrompt');
   });
 
   it('keeps queued intent when deliver outlives the 2 s transport deadline', async () => {

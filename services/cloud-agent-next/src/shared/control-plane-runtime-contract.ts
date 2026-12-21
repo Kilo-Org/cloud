@@ -26,6 +26,13 @@ export const REVIEW_PUBLICATION_VERSION = '1';
 export const REVIEW_EXPECTED_HEAD_HEADER = 'x-kilo-review-expected-head';
 export const REVIEW_EXPECTED_HEAD_VERSION = '1';
 
+// Advertised on the upgrade by wrappers that understand the delivery-only
+// `initialPrompt` proof on prompt payloads. Older Workers ignore the unknown
+// header, and older wrappers reject the field, so the Sandbox DO projects it
+// only when the wrapper advertises support.
+export const INITIAL_PROMPT_PROOF_HEADER = 'x-kilo-initial-prompt-proof';
+export const INITIAL_PROMPT_PROOF_VERSION = '1';
+
 export const KILO_CLI_VERSION_HEADER = 'x-kilo-cli-version';
 export const WRAPPER_VERSION_HEADER = 'x-kilo-wrapper-version';
 

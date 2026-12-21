@@ -971,6 +971,11 @@ export async function runDeliver(
     const withNote =
       pendingNote === null ? null : promptWithCommandFailureNote(message, pendingNote);
     const prompt = { ...(withNote ?? message) };
+    if (
+      prompt.initialPrompt !== undefined &&
+      owners.wrapper.attachment(socket)?.initialPromptProof !== true
+    )
+      delete prompt.initialPrompt;
     if (prompt.wakeup !== undefined && owners.wrapper.attachment(socket)?.cloudWakeups !== true)
       delete prompt.wakeup;
     // A wrapper without the automatic-git capability receives an observed

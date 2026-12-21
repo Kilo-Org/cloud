@@ -7846,7 +7846,7 @@ describe('native failure frames through the event feed', () => {
   );
 });
 
-describe('Code Review startup catalog recovery', () => {
+describe('Startup catalog recovery', () => {
   const reviewSpec = () =>
     routeSpec({
       createdOnPlatform: 'code-review',
@@ -7857,6 +7857,12 @@ describe('Code Review startup catalog recovery', () => {
         botUserId: '123',
       },
     });
+  const ordinarySpec = (createdOnPlatform?: string) =>
+    routeSpec(createdOnPlatform === undefined ? {} : { createdOnPlatform });
+  const initialPromptPayload = (messageId: string) => ({
+    ...promptPayload(messageId),
+    initialPrompt: true as const,
+  });
 
   it.each([
     {
@@ -7913,6 +7919,195 @@ describe('Code Review startup catalog recovery', () => {
       });
     }
   );
+
+  it.each(['cloud-agent-web', 'scheduled', 'webhook', 'security-agent', undefined])(
+    'recovers an ordinary session initial prompt once: %s',
+    async createdOnPlatform => {
+      const h = createHarness({
+        catalogCheck: async (_input, { call }) =>
+          call === 1 ? { state: 'transient_failure', kind: 'network' } : { state: 'ready' },
+      });
+      h.setExecutionTree(KILO_SESSION, []);
+      const spec = ordinarySpec(createdOnPlatform);
+      h.registerRoute(spec);
+      const previous = h.client(spec);
+      h.manager.submit(SESSION_ID, initialPromptPayload('m1'));
+      await settle();
+
+      expect(h.catalogRestarts).toEqual([{ key: runtimeKey(spec) }]);
+      expect(h.catalogChecks).toHaveLength(2);
+      expect(previous.prompts).toHaveLength(0);
+      expect(h.client(spec).prompts).toHaveLength(1);
+      expect(h.client(spec).prompts[0]).toMatchObject({
+        sessionId: KILO_SESSION,
+        messageId: 'm1',
+      });
+      expect(h.diagnostics).toContainEqual({
+        event: 'wrapper.lifecycle',
+        fields: {
+          phase: 'catalog_recovery',
+          catalogFailureKind: 'network',
+          catalogRecoveryOutcome: 'recovered',
+          sessionId: SESSION_ID,
+          kiloSessionId: KILO_SESSION,
+        },
+      });
+    }
+  );
+
+  it('keeps one restart and one dispatch for a persistent ordinary session failure', async () => {
+    const h = createHarness({
+      catalogCheck: async () => ({ state: 'transient_failure', kind: 'http', status: 500 }),
+    });
+    h.setExecutionTree(KILO_SESSION, []);
+    const spec = ordinarySpec('scheduled');
+    h.registerRoute(spec);
+    const previous = h.client(spec);
+    h.manager.submit(SESSION_ID, initialPromptPayload('m1'));
+    await settle();
+
+    expect(h.catalogRestarts).toHaveLength(1);
+    expect(h.catalogChecks).toHaveLength(2);
+    expect(previous.prompts).toHaveLength(0);
+    expect(h.client(spec).prompts.map(prompt => prompt.messageId)).toEqual(['m1']);
+    expect(h.diagnostics).toContainEqual({
+      event: 'wrapper.lifecycle',
+      fields: {
+        phase: 'catalog_recovery',
+        catalogFailureKind: 'http',
+        catalogFailureStatus: 500,
+        catalogRecoveryOutcome: 'unresolved',
+        sessionId: SESSION_ID,
+        kiloSessionId: KILO_SESSION,
+      },
+    });
+  });
+
+  it('does not probe or restart an ordinary session runtime shared with another route', async () => {
+    const h = createHarness({
+      catalogCheck: async () => ({ state: 'transient_failure', kind: 'network' }),
+    });
+    h.setExecutionTree(KILO_SESSION, []);
+    const spec = ordinarySpec('cloud-agent-web');
+    h.registerRoute(spec);
+    h.registerRoute(
+      routeSpec({
+        sessionId: 'workspace_sibling',
+        kiloSessionId: 'ses_sibling',
+      })
+    );
+    const previous = h.client(spec);
+    h.manager.submit(SESSION_ID, initialPromptPayload('m1'));
+    await settle();
+
+    expect(h.catalogChecks).toEqual([]);
+    expect(h.catalogRestarts).toEqual([]);
+    expect(h.client(spec)).toBe(previous);
+    expect(previous.prompts).toHaveLength(1);
+  });
+
+  it('does not probe or restart an ordinary session while a native execution is live', async () => {
+    const h = createHarness({
+      catalogCheck: async () => ({ state: 'transient_failure', kind: 'network' }),
+    });
+    h.setState(KILO_SESSION, runningState);
+    h.setExecutionTree(KILO_SESSION, [1]);
+    const spec = ordinarySpec('scheduled');
+    h.registerRoute(spec);
+    const previous = h.client(spec);
+    h.manager.submit(SESSION_ID, initialPromptPayload('m1'));
+    await settle();
+
+    expect(h.catalogChecks).toEqual([]);
+    expect(h.catalogRestarts).toEqual([]);
+    expect(previous.prompts).toHaveLength(1);
+  });
+
+  it('keeps the existing path for ordinary non-transient catalog results', async () => {
+    const h = createHarness({
+      catalogCheck: async () => ({ state: 'unavailable' }),
+    });
+    h.setExecutionTree(KILO_SESSION, []);
+    const spec = ordinarySpec('cloud-agent-web');
+    h.registerRoute(spec);
+    const previous = h.client(spec);
+    h.manager.submit(SESSION_ID, initialPromptPayload('m1'));
+    await settle();
+
+    expect(h.catalogRestarts).toEqual([]);
+    expect(h.catalogChecks).toHaveLength(1);
+    expect(h.client(spec)).toBe(previous);
+    expect(previous.prompts).toHaveLength(1);
+  });
+
+  it('does not probe or restart an ordinary prompt without initial proof', async () => {
+    const h = createHarness({
+      catalogCheck: async () => ({ state: 'transient_failure', kind: 'network' }),
+    });
+    h.setExecutionTree(KILO_SESSION, []);
+    const spec = ordinarySpec('cloud-agent-web');
+    h.registerRoute(spec);
+    const previous = h.client(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+
+    expect(h.catalogChecks).toEqual([]);
+    expect(h.catalogRestarts).toEqual([]);
+    expect(h.client(spec)).toBe(previous);
+    expect(previous.prompts.map(prompt => prompt.messageId)).toEqual(['m1']);
+  });
+
+  it('does not probe or restart a follow-up through a fresh turn manager', async () => {
+    const spec = ordinarySpec('cloud-agent-web');
+    const first = createHarness({
+      catalogCheck: async () => ({ state: 'ready' }),
+    });
+    first.setExecutionTree(KILO_SESSION, []);
+    first.registerRoute(spec);
+    first.manager.submit(SESSION_ID, initialPromptPayload('m1'));
+    await settle();
+    expect(first.client(spec).prompts.map(prompt => prompt.messageId)).toEqual(['m1']);
+    first.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(outcomeFrames(first.frames)).toMatchObject([{ status: 'completed' }]);
+
+    const h = createHarness({
+      catalogCheck: async () => ({ state: 'transient_failure', kind: 'network' }),
+    });
+    h.setExecutionTree(KILO_SESSION, []);
+    h.registerRoute(spec);
+    const previous = h.client(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m2'));
+    await settle();
+
+    expect(h.catalogChecks).toEqual([]);
+    expect(h.catalogRestarts).toEqual([]);
+    expect(h.client(spec)).toBe(previous);
+    expect(previous.prompts.map(prompt => prompt.messageId)).toEqual(['m2']);
+  });
+
+  it('preserves cancellation during an ordinary session catalog restart', async () => {
+    const restart = Promise.withResolvers<boolean>();
+    const h = createHarness({
+      catalogCheck: async () => ({ state: 'transient_failure', kind: 'network' }),
+      catalogRestart: async () => restart.promise,
+    });
+    h.setExecutionTree(KILO_SESSION, []);
+    const spec = ordinarySpec('cloud-agent-web');
+    h.registerRoute(spec);
+    const previous = h.client(spec);
+    h.manager.submit(SESSION_ID, initialPromptPayload('m1'));
+    await settle();
+    expect(h.catalogRestarts).toHaveLength(1);
+
+    h.manager.abort(SESSION_ID);
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'cancelled' }]);
+    expect(previous.prompts).toHaveLength(0);
+    restart.resolve(true);
+    await settle();
+    expect(h.client(spec).prompts).toHaveLength(0);
+  });
 
   it('keeps one restart and one dispatch for a persistent transient failure', async () => {
     const h = createHarness({
@@ -8259,7 +8454,7 @@ describe('Code Review startup catalog recovery', () => {
       manager.registerRoute(spec);
       manager.submit(SESSION_ID, promptPayload('m1'));
       const deadline = Date.now() + 5_000;
-      while (restarts === 0 && Date.now() < deadline) await Bun.sleep(10);
+      while ((restarts === 0 || promptPosts === 0) && Date.now() < deadline) await Bun.sleep(10);
       await settle();
 
       expect(restarts).toBe(1);

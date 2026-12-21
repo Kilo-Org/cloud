@@ -406,6 +406,7 @@ async function connectAndHello(
     workspaceConfiguration?: boolean;
     runtimeInstructions?: boolean;
     runtimeWebSearch?: boolean;
+    initialPromptProof?: boolean;
     runtimeHarness?: string;
   } = {}
 ): Promise<{ wrapper: FakeWrapper; credential: string; allocationId: string }> {
@@ -1232,6 +1233,49 @@ describe('SandboxControlV2 routes and forwarding', () => {
     // look shared and leave the sandbox undestroyed (Shared Worktrees rule 13).
     expect(await readRouteRow(stub, SESSION)).toBeNull();
   });
+
+  it.each([false, true])(
+    'sends the initial-prompt proof only to a capable wrapper: %s',
+    async advertised => {
+      const provider = createFakeProvider();
+      const { stub } = await setup(provider);
+      await stub.prepare(prepareInput(SESSION));
+      const { wrapper } = await connectAndHello(provider, 'wr_1', {
+        initialPromptProof: advertised,
+      });
+      await wrapper.next();
+
+      wrapper.send({ type: 'session.ready', sessionId: SESSION });
+      await waitFor(async () => expect((await readRouteRow(stub, SESSION))?.state).toBe('ready'));
+
+      expect(
+        await stub.deliver({
+          sessionId: SESSION,
+          messages: [{ ...promptPayload('m1'), initialPrompt: true }, promptPayload('m2')],
+        })
+      ).toBe('sent');
+
+      const first = await wrapper.next();
+      const second = await wrapper.next();
+      expect(first).toMatchObject({
+        type: 'session.prompt',
+        sessionId: SESSION,
+        payload: { messageId: 'm1' },
+      });
+      expect(second).toMatchObject({
+        type: 'session.prompt',
+        sessionId: SESSION,
+        payload: { messageId: 'm2' },
+      });
+      if (advertised) {
+        expect(first).toMatchObject({ payload: { initialPrompt: true } });
+      } else {
+        expect(first).not.toHaveProperty('payload.initialPrompt');
+      }
+      expect(second).not.toHaveProperty('payload.initialPrompt');
+      wrapper.close();
+    }
+  );
 
   it('delivers prompts only for a connected ready route and counts delivery as activity', async () => {
     const provider = createFakeProvider();

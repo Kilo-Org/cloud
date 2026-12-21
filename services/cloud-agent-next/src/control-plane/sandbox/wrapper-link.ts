@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import {
+  INITIAL_PROMPT_PROOF_HEADER,
+  INITIAL_PROMPT_PROOF_VERSION,
   parseRuntimeHarness,
   REVIEW_EXPECTED_HEAD_HEADER,
   REVIEW_EXPECTED_HEAD_VERSION,
@@ -50,6 +52,8 @@ const wrapperSocketAttachmentSchema = z.object({
   heartbeatAck: z.literal(true).optional(),
   workspaceSnapshots: z.literal(true).optional(),
   cloudWakeups: z.literal(true).optional(),
+  /** The wrapper advertised `initialPrompt` proof support on the upgrade. */
+  initialPromptProof: z.literal(true).optional(),
   redactsNamedSecrets: z.literal(true).optional(),
   installsSkillsSh: z.literal(true).optional(),
   worktreeGit: z.literal(true).optional(),
@@ -368,6 +372,9 @@ export async function acceptWrapperSocket(
       : {}),
     ...(request.headers.get(REVIEW_EXPECTED_HEAD_HEADER) === REVIEW_EXPECTED_HEAD_VERSION
       ? { reviewExpectedHead: true as const }
+      : {}),
+    ...(request.headers.get(INITIAL_PROMPT_PROOF_HEADER) === INITIAL_PROMPT_PROOF_VERSION
+      ? { initialPromptProof: true as const }
       : {}),
     ...(request.headers.get(CLOUD_WAKEUP_HEADER) === CLOUD_WAKEUP_CAPABILITY
       ? { cloudWakeups: true as const }

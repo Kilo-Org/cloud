@@ -28,6 +28,18 @@ export const CAEP_ASSURANCE_LEVEL_CHANGE =
   'https://schemas.openid.net/secevent/caep/event-type/assurance-level-change';
 export const CAEP_DEVICE_COMPLIANCE_CHANGE =
   'https://schemas.openid.net/secevent/caep/event-type/device-compliance-change';
+export const CAEP_TOKEN_CLAIMS_CHANGE =
+  'https://schemas.openid.net/secevent/caep/event-type/token-claims-change';
+export const RISC_ACCOUNT_DISABLED =
+  'https://schemas.openid.net/secevent/risc/event-type/account-disabled';
+export const RISC_ACCOUNT_PURGED =
+  'https://schemas.openid.net/secevent/risc/event-type/account-purged';
+export const RISC_ACCOUNT_CREDENTIAL_CHANGE_REQUIRED =
+  'https://schemas.openid.net/secevent/risc/event-type/account-credential-change-required';
+export const RISC_SESSIONS_REVOKED =
+  'https://schemas.openid.net/secevent/risc/event-type/sessions-revoked';
+export const RISC_IDENTIFIER_CHANGED =
+  'https://schemas.openid.net/secevent/risc/event-type/identifier-changed';
 export const SSF_VERIFICATION = 'https://schemas.openid.net/secevent/ssf/event-type/verification';
 
 /** The RFC 8935 section 2.4 error codes this receiver answers with `400`. */

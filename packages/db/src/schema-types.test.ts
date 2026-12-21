@@ -8,6 +8,12 @@ import {
   ORGANIZATION_ROLES as APP_SHARED_ORGANIZATION_ROLES,
 } from '@kilocode/app-shared/organizations';
 import {
+  KiloPassOrgAgreementState as APP_SHARED_KILO_PASS_ORG_AGREEMENT_STATE,
+  KiloPassOrgAgreementStateSchema as APP_SHARED_KILO_PASS_ORG_AGREEMENT_STATE_SCHEMA,
+  KiloPassOrgProcessingCondition as APP_SHARED_KILO_PASS_ORG_PROCESSING_CONDITION,
+  KiloPassOrgProcessingConditionSchema as APP_SHARED_KILO_PASS_ORG_PROCESSING_CONDITION_SCHEMA,
+} from '@kilocode/app-shared/commerce';
+import {
   ENKRYPT_DETECTOR_IDS as USAGE_CONTRACT_ENKRYPT_DETECTOR_IDS,
   ENKRYPT_GUARDRAIL_DECISIONS as USAGE_CONTRACT_ENKRYPT_GUARDRAIL_DECISIONS,
   ENKRYPT_GUARDRAIL_DIRECTIONS as USAGE_CONTRACT_ENKRYPT_GUARDRAIL_DIRECTIONS,
@@ -32,6 +38,10 @@ import {
   EnkryptInputDetectorsSchema,
   EnkryptPiiGroupSchema,
   EnkryptInputGuardrailSettingsSchema,
+  KiloPassOrgAgreementState,
+  KiloPassOrgAgreementStateSchema,
+  KiloPassOrgProcessingCondition,
+  KiloPassOrgProcessingConditionSchema,
   ModelsSchema,
   VercelModelsSchema,
   OpenRouterPricing,
@@ -1625,5 +1635,16 @@ describe('Enkrypt guardrail contracts', () => {
 describe('organization role contract', () => {
   it('re-exports the canonical role list by reference', () => {
     expect(ORGANIZATION_ROLES).toBe(APP_SHARED_ORGANIZATION_ROLES);
+  });
+});
+
+describe('Kilo Pass organization contracts', () => {
+  it('re-exports the canonical agreement state and processing condition values and schemas', () => {
+    expect(KiloPassOrgAgreementState).toBe(APP_SHARED_KILO_PASS_ORG_AGREEMENT_STATE);
+    expect(KiloPassOrgAgreementStateSchema).toBe(APP_SHARED_KILO_PASS_ORG_AGREEMENT_STATE_SCHEMA);
+    expect(KiloPassOrgProcessingCondition).toBe(APP_SHARED_KILO_PASS_ORG_PROCESSING_CONDITION);
+    expect(KiloPassOrgProcessingConditionSchema).toBe(
+      APP_SHARED_KILO_PASS_ORG_PROCESSING_CONDITION_SCHEMA
+    );
   });
 });

@@ -18,8 +18,8 @@ import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import {
   KiloPassOrgAgreementState,
   KiloPassOrgBonusMode,
-  KiloPassOrgIssuanceKind,
   KiloPassOrgProcessingCondition,
+  KiloPassOrgIssuanceKind,
   KiloPassOrgProcessingRunState,
   KiloPassOrgPurchaseChannel,
   KiloPassCadence,
@@ -55,18 +55,8 @@ export type OrganizationKiloPassState =
   | 'ended'
   | 'blocked'
   | 'failed';
-export type OrganizationKiloPassCommercialState =
-  | 'pending_payment'
-  | 'active'
-  | 'cancel_at_period_end'
-  | 'ended';
-export type OrganizationKiloPassProcessingCondition =
-  | 'ready'
-  | 'manual'
-  | 'blocked'
-  | 'overallocated'
-  | 'failed'
-  | 'suspended_for_review';
+export type OrganizationKiloPassCommercialState = KiloPassOrgAgreementState;
+export type OrganizationKiloPassProcessingCondition = KiloPassOrgProcessingCondition;
 type Tier = 'tier_19' | 'tier_49' | 'tier_199';
 type Cadence = 'monthly' | 'yearly';
 type Allocation = { organizationId: string; passCapacity: number };

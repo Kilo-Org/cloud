@@ -1,4 +1,8 @@
 import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
+import {
+  KiloPassOrgAgreementStateSchema,
+  KiloPassOrgProcessingConditionSchema,
+} from '@kilocode/app-shared/commerce';
 import { kilo_pass_org_agreements, organizations } from '@kilocode/db/schema';
 import { TRPCError } from '@trpc/server';
 import { desc, eq } from 'drizzle-orm';
@@ -59,20 +63,8 @@ const OrganizationKiloPassStateSchema = z.enum([
   'blocked',
   'failed',
 ]);
-const CommercialStateSchema = z.enum([
-  'pending_payment',
-  'active',
-  'cancel_at_period_end',
-  'ended',
-]);
-const ProcessingConditionSchema = z.enum([
-  'ready',
-  'manual',
-  'blocked',
-  'overallocated',
-  'failed',
-  'suspended_for_review',
-]);
+const CommercialStateSchema = KiloPassOrgAgreementStateSchema;
+const ProcessingConditionSchema = KiloPassOrgProcessingConditionSchema;
 const TermsSchema = z.object({
   tier: TierSchema,
   tierName: z.string().min(1),

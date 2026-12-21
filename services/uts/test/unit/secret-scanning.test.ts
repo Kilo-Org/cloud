@@ -1,6 +1,9 @@
 import { Buffer } from 'node:buffer';
 import { createBotKeyString, createPatString, hashSecret, secretReference } from '@kilocode/verify';
+import pg from 'pg';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { IdentityStore, type IdentityStoreSession, type WaitUntil } from '../../src/db/client';
+import type * as DbClientModule from '../../src/db/client';
 import type { FeedEntry } from '../../src/revocation/entries';
 import {
   FAILURE_BACKOFF_MS,
@@ -22,7 +25,27 @@ import {
   type SecretScanningDeps,
   handleGithubSecretScanning,
 } from '../../src/secret-scanning/route';
-import type { Leak, LeakOutcome } from '../../src/secret-scanning/store';
+import {
+  LEAK_CHUNK_SIZE,
+  type Leak,
+  type LeakOutcome,
+  identityStoreLeakRevocation,
+} from '../../src/secret-scanning/store';
+
+const dbSessionControl = vi.hoisted(() => ({
+  create: null as null | (() => IdentityStoreSession),
+}));
+
+vi.mock('../../src/db/client', async importOriginal => {
+  const actual = await importOriginal<typeof DbClientModule>();
+  return {
+    ...actual,
+    createIdentityStoreSession: (...args: Parameters<typeof actual.createIdentityStoreSession>) =>
+      (dbSessionControl.create?.() ?? actual.createIdentityStoreSession(...args)) as ReturnType<
+        typeof actual.createIdentityStoreSession
+      >,
+  };
+});
 
 const KEY_ID = 'bcb53661c06b4728e59d897fb6165d5c9cda0fd9cdf9d09ead458168deb7518c';
 const URL_HTTPS = `https://uts.example.test${GITHUB_SECRET_SCANNING_PATH}`;
@@ -77,6 +100,7 @@ beforeAll(async () => {
 });
 
 afterEach(() => {
+  dbSessionControl.create = null;
   vi.restoreAllMocks();
 });
 
@@ -687,5 +711,497 @@ describe('POST /webhooks/github/secret-scanning', () => {
       // Nor the body without its prefix, which would still be the secret.
       expect(seen).not.toContain(token.slice(9));
     }
+  });
+});
+
+const NOW_MS = 1_800_000_000_000;
+
+type FakeCredential = {
+  kind: Leak['kind'];
+  id: string;
+  accountId: string;
+  orgId: string | null;
+  hash: string;
+  status: 'active' | 'revoked' | 'flagged' | 'kept';
+};
+
+type FakeRevocation = {
+  kind: Leak['kind'];
+  id: string;
+  revokedAt: number;
+  expiresAt: number;
+};
+
+type FakeAudit = {
+  eventId: string;
+  type: string;
+  accountId: string | null;
+  event: string;
+};
+
+type FakeNotice = {
+  id: string;
+  accountId: string;
+  auditEventId: string;
+  details: string;
+};
+
+type FakeState = {
+  pats: Map<string, FakeCredential>;
+  bots: Map<string, FakeCredential>;
+  revocations: Map<string, FakeRevocation>;
+  audits: FakeAudit[];
+  notices: FakeNotice[];
+  txUpdatedRefused: boolean;
+};
+
+type FakeQuery = { text: string; values: readonly unknown[] };
+
+function hashHex(byte: number): string {
+  return byte.toString(16).padStart(2, '0').repeat(32);
+}
+
+function leakFor(kind: Leak['kind'], byte: number): Leak {
+  return { kind, hash: new Uint8Array(32).fill(byte), reference: `ref-${byte}`, source: 'commit' };
+}
+
+function credential(
+  kind: Leak['kind'],
+  byte: number,
+  overrides: Partial<FakeCredential> = {}
+): FakeCredential {
+  return {
+    kind,
+    id: `${kind}-${byte}`,
+    accountId: `acct-${byte}`,
+    orgId: kind === 'bot_key' ? `org-${byte}` : null,
+    hash: hashHex(byte),
+    status: 'active',
+    ...overrides,
+  };
+}
+
+function dbError(code: string, constraint?: string): Error {
+  const error = Object.create(pg.DatabaseError.prototype) as Error & {
+    code: string;
+    constraint?: string;
+  };
+  error.name = 'error';
+  error.message = 'simulated database refusal';
+  error.code = code;
+  if (constraint !== undefined) error.constraint = constraint;
+  return error;
+}
+
+function bufferHashes(values: readonly unknown[]): string[] {
+  const hashes: string[] = [];
+  const visit = (value: unknown): void => {
+    if (Buffer.isBuffer(value)) hashes.push(value.toString('hex'));
+    else if (Array.isArray(value)) value.forEach(visit);
+  };
+  values.forEach(visit);
+  return hashes;
+}
+
+function cloneState(state: FakeState): FakeState {
+  return {
+    pats: new Map([...state.pats].map(([hash, row]) => [hash, { ...row }])),
+    bots: new Map([...state.bots].map(([hash, row]) => [hash, { ...row }])),
+    revocations: new Map(state.revocations),
+    audits: [...state.audits],
+    notices: [...state.notices],
+    txUpdatedRefused: state.txUpdatedRefused,
+  };
+}
+
+function fakeIdentityDb(options: {
+  accounts?: readonly string[];
+  pats?: readonly FakeCredential[];
+  bots?: readonly FakeCredential[];
+  revocations?: readonly FakeRevocation[];
+  deferredRefusalHash?: string;
+  commitFailure?: { code: string; times: number };
+}) {
+  const accounts = new Set(options.accounts ?? []);
+  const state: FakeState = {
+    pats: new Map((options.pats ?? []).map(row => [row.hash, { ...row }])),
+    bots: new Map((options.bots ?? []).map(row => [row.hash, { ...row }])),
+    revocations: new Map(
+      (options.revocations ?? []).map(row => [`${row.kind}\u0000${row.id}`, { ...row }])
+    ),
+    audits: [],
+    notices: [],
+    txUpdatedRefused: false,
+  };
+  const queries: FakeQuery[] = [];
+  const stack: FakeState[] = [];
+  let commitFailures = options.commitFailure?.times ?? 0;
+
+  const restore = (snapshot: FakeState): void => {
+    Object.assign(state, cloneState(snapshot));
+  };
+
+  const addRevocation = (kind: Leak['kind'], id: string) => {
+    const key = `${kind}\u0000${id}`;
+    if (state.revocations.has(key)) return null;
+    const entry: FakeRevocation = { kind, id, revokedAt: NOW_MS, expiresAt: NOW_MS + 900_000 };
+    state.revocations.set(key, entry);
+    return {
+      kind,
+      id,
+      revoked_before: null,
+      revoked_at: entry.revokedAt,
+      expires_at: entry.expiresAt,
+    };
+  };
+
+  const handleUpdate = (text: string, values: readonly unknown[]): unknown[] => {
+    const batched = values.some(Array.isArray);
+    const kind = text.includes('"org_bot_keys"') ? 'bot_key' : 'pat';
+    const credentials = kind === 'pat' ? state.pats : state.bots;
+    const rows: unknown[] = [];
+    for (const hash of bufferHashes(values)) {
+      const row = credentials.get(hash);
+      if (row === undefined) continue;
+      const active = kind === 'pat' ? row.status === 'active' : row.status !== 'revoked';
+      if (!active) continue;
+      row.status = 'revoked';
+      if (options.deferredRefusalHash === hash) state.txUpdatedRefused = true;
+      rows.push(
+        batched
+          ? { id: row.id, account_id: row.accountId, org_id: row.orgId, hash }
+          : { id: row.id, account_id: row.accountId, org_id: row.orgId }
+      );
+    }
+    return rows;
+  };
+
+  const liveRevocations = (values: readonly unknown[]): unknown[] => {
+    const params = values.flatMap(value => (Array.isArray(value) ? value : [value]));
+    let kind: Leak['kind'] | undefined;
+    for (const value of params) {
+      if (value === 'pat' || value === 'bot_key') kind = value;
+    }
+    const requested = new Set(
+      params.filter((value): value is string => typeof value === 'string' && value !== kind)
+    );
+    const rows: unknown[] = [];
+    for (const entry of state.revocations.values()) {
+      if (entry.kind !== kind) continue;
+      if (requested.size > 0 && !requested.has(entry.id)) continue;
+      if (entry.expiresAt <= NOW_MS) continue;
+      rows.push({
+        kind: entry.kind,
+        id: entry.id,
+        revoked_before: null,
+        revoked_at: entry.revokedAt,
+        expires_at: entry.expiresAt,
+      });
+    }
+    return rows;
+  };
+
+  const handleSelect = (text: string, values: readonly unknown[]): unknown[] => {
+    if (text.includes('"uts"."revocations"')) return liveRevocations(values);
+    const batched = values.some(Array.isArray);
+    const kind = text.includes('"org_bot_keys"') ? 'bot_key' : 'pat';
+    const credentials = kind === 'pat' ? state.pats : state.bots;
+    const rows: unknown[] = [];
+    for (const hash of bufferHashes(values)) {
+      const row = credentials.get(hash);
+      if (row === undefined) continue;
+      rows.push(batched ? { id: row.id, hash } : { id: row.id });
+    }
+    return rows;
+  };
+
+  const handleInsert = (text: string, values: readonly unknown[]): unknown[] => {
+    if (text.includes('"uts"."revocations"')) {
+      const rows: unknown[] = [];
+      if (text.includes('unnest')) {
+        const kinds = values[0] as string[];
+        const ids = values[1] as string[];
+        for (let index = 0; index < ids.length; index++) {
+          const row = addRevocation(kinds[index] as Leak['kind'], ids[index]!);
+          if (row !== null) rows.push(row);
+        }
+      } else {
+        const strings = values.filter((value): value is string => typeof value === 'string');
+        let kind: Leak['kind'] | undefined;
+        for (const value of strings) {
+          if (value === 'pat' || value === 'bot_key') kind = value;
+        }
+        const id = strings.find(value => value !== kind);
+        if (kind !== undefined && id !== undefined) {
+          const row = addRevocation(kind, id);
+          if (row !== null) rows.push(row);
+        }
+      }
+      return rows;
+    }
+    if (text.includes('"uts"."audit_events"')) {
+      for (let index = 0; index + 3 < values.length; index += 4) {
+        state.audits.push({
+          eventId: values[index] as string,
+          type: values[index + 1] as string,
+          accountId: values[index + 2] as string | null,
+          event: values[index + 3] as string,
+        });
+      }
+      return [];
+    }
+    if (text.includes('"uts"."notices"')) {
+      const rows: unknown[] = [];
+      if (text.includes('unnest')) {
+        const accountIds = values[0] as string[];
+        const eventIds = values[1] as string[];
+        const details = values[2] as string[];
+        for (let index = 0; index < accountIds.length; index++) {
+          const accountId = accountIds[index]!;
+          if (!accounts.has(accountId)) continue;
+          const id = crypto.randomUUID();
+          state.notices.push({
+            id,
+            accountId,
+            auditEventId: eventIds[index]!,
+            details: details[index]!,
+          });
+          rows.push({ id, audit_event_id: eventIds[index]! });
+        }
+      } else {
+        const accountId = values[0] as string;
+        const eventId = values[1] as string;
+        const details = values[2] as string;
+        if (accounts.has(accountId)) {
+          const id = crypto.randomUUID();
+          state.notices.push({ id, accountId, auditEventId: eventId, details });
+          rows.push({ id });
+        }
+      }
+      return rows;
+    }
+    return [];
+  };
+
+  const handleQuery = (text: string, values: readonly unknown[]): unknown[] => {
+    if (/^\s*begin\b/i.test(text)) {
+      state.txUpdatedRefused = false;
+      stack.length = 0;
+      stack.push(cloneState(state));
+      return [];
+    }
+    if (/^\s*commit\b/i.test(text)) {
+      if (commitFailures > 0) {
+        commitFailures -= 1;
+        throw dbError(options.commitFailure?.code ?? '40001');
+      }
+      if (state.txUpdatedRefused && options.deferredRefusalHash !== undefined) {
+        throw dbError('23514', 'personal_access_tokens_lifecycle_evidence');
+      }
+      stack.length = 0;
+      state.txUpdatedRefused = false;
+      return [];
+    }
+    if (/^\s*rollback\s+to\s+savepoint\b/i.test(text)) {
+      if (stack.length > 0) restore(stack[stack.length - 1]!);
+      return [];
+    }
+    if (/^\s*rollback\b/i.test(text)) {
+      if (stack.length > 0) restore(stack[0]!);
+      stack.length = 0;
+      state.txUpdatedRefused = false;
+      return [];
+    }
+    if (/^\s*savepoint\b/i.test(text)) {
+      stack.push(cloneState(state));
+      return [];
+    }
+    if (/^\s*release\s+savepoint\b/i.test(text)) {
+      if (stack.length > 1) stack.pop();
+      return [];
+    }
+    if (/^\s*set\s+constraints\b[\s\S]*\bimmediate\b/i.test(text)) {
+      if (state.txUpdatedRefused && options.deferredRefusalHash !== undefined) {
+        throw dbError('23514', 'personal_access_tokens_lifecycle_evidence');
+      }
+      return [];
+    }
+    if (/^\s*set\s+constraints\b/i.test(text)) return [];
+    if (/^\s*update\b/i.test(text)) return handleUpdate(text, values);
+    if (/^\s*select\b/i.test(text)) return handleSelect(text, values);
+    if (/^\s*insert\b/i.test(text)) return handleInsert(text, values);
+    return [];
+  };
+
+  const client = {
+    async query(
+      config: string | { text?: string; values?: readonly unknown[]; rowMode?: string },
+      params?: readonly unknown[]
+    ) {
+      const text = typeof config === 'string' ? config : (config.text ?? '');
+      const values = params ?? (typeof config === 'string' ? [] : (config.values ?? []));
+      const arrayMode = typeof config !== 'string' && config.rowMode === 'array';
+      queries.push({ text, values });
+      const result = handleQuery(text, values);
+      // Drizzle asks pg for array rows and maps them positionally using its field metadata.
+      const rows = arrayMode
+        ? result.map(row => (Array.isArray(row) ? row : Object.values(row as object)))
+        : result;
+      const command = /^\s*insert\b/i.test(text)
+        ? 'INSERT'
+        : /^\s*update\b/i.test(text)
+          ? 'UPDATE'
+          : /^\s*begin\b/i.test(text)
+            ? 'BEGIN'
+            : /^\s*commit\b/i.test(text)
+              ? 'COMMIT'
+              : /^\s*rollback\b/i.test(text)
+                ? 'ROLLBACK'
+                : 'SELECT';
+      return { rows, fields: [], command, rowCount: rows.length, oid: 0 };
+    },
+  };
+  const store = new IdentityStore(client as unknown as pg.Client);
+  const session: IdentityStoreSession = {
+    scope: work => work(),
+    access: work => work(store),
+    track: work => work,
+    release: () => undefined,
+  };
+  dbSessionControl.create = () => session;
+  return { queries, state, store };
+}
+
+describe('identityStoreLeakRevocation batching', () => {
+  const context: WaitUntil = { waitUntil: () => undefined };
+  const revoke = (leaks: readonly Leak[]) =>
+    identityStoreLeakRevocation('unused', context, 'development')(leaks);
+
+  it('revokes a mixed chunk in a bounded number of statements and preserves duplicate rows', async () => {
+    const db = fakeIdentityDb({
+      accounts: ['acct-1'],
+      pats: [
+        credential('pat', 1, { id: 'pat-active', accountId: 'acct-1' }),
+        credential('pat', 2, { id: 'pat-existing', accountId: 'acct-2', status: 'revoked' }),
+      ],
+      bots: [credential('bot_key', 3, { id: 'bot-active', accountId: 'acct-deleted' })],
+      revocations: [
+        {
+          kind: 'pat',
+          id: 'pat-existing',
+          revokedAt: NOW_MS - 1_000,
+          expiresAt: NOW_MS + 800_000,
+        },
+      ],
+    });
+    const outcomes = await revoke([
+      leakFor('pat', 1),
+      leakFor('pat', 2),
+      leakFor('bot_key', 3),
+      leakFor('pat', 1),
+      leakFor('pat', 4),
+      leakFor('bot_key', 3),
+    ]);
+
+    expect(outcomes.map(outcome => outcome.status)).toEqual([
+      'revoked',
+      'already_revoked',
+      'revoked',
+      'already_revoked',
+      'not_found',
+      'already_revoked',
+    ]);
+    expect(outcomes[0]?.feedEntries).toEqual([
+      expect.objectContaining({ kind: 'pat', id: 'pat-active' }),
+    ]);
+    expect(outcomes[0]?.noticeId).not.toBeNull();
+    expect(outcomes[1]?.feedEntries).toEqual([
+      expect.objectContaining({ kind: 'pat', id: 'pat-existing' }),
+    ]);
+    expect(outcomes[2]?.feedEntries).toEqual([
+      expect.objectContaining({ kind: 'bot_key', id: 'bot-active' }),
+    ]);
+    // A service-account bot key outlives its deleted creator: revoked without a notice.
+    expect(outcomes[2]?.noticeId).toBeNull();
+    // Duplicate hashes in the same chunk resolve to the live entry without a second notice.
+    expect(outcomes[3]?.feedEntries).toEqual(outcomes[0]?.feedEntries);
+    expect(outcomes[3]?.noticeId).toBeNull();
+    expect(outcomes[5]?.feedEntries).toEqual(outcomes[2]?.feedEntries);
+    expect(outcomes[5]?.noticeId).toBeNull();
+
+    const work = db.queries.filter(query => !/^\s*(begin|commit|rollback)\b/i.test(query.text));
+    expect(work.some(query => /savepoint|set constraints/i.test(query.text))).toBe(false);
+    expect(work.filter(query => /^\s*update\b/i.test(query.text))).toHaveLength(2);
+    expect(work.filter(query => /^\s*insert\b/i.test(query.text))).toHaveLength(3);
+    expect(work.filter(query => /^\s*select\b/i.test(query.text))).toHaveLength(3);
+    expect(work).toHaveLength(8);
+  });
+
+  it('falls back to per-leak savepoints when a multi-leak chunk is permanently refused at commit', async () => {
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const db = fakeIdentityDb({
+      accounts: ['acct-10', 'acct-11', 'acct-12'],
+      pats: [
+        credential('pat', 10, { id: 'good-before', accountId: 'acct-10' }),
+        credential('pat', 11, { id: 'refused', accountId: 'acct-11' }),
+        credential('pat', 12, { id: 'good-after', accountId: 'acct-12' }),
+      ],
+      deferredRefusalHash: hashHex(11),
+    });
+
+    const outcomes = await revoke([leakFor('pat', 10), leakFor('pat', 11), leakFor('pat', 12)]);
+
+    expect(outcomes.map(outcome => outcome.status)).toEqual(['revoked', 'failed', 'revoked']);
+    expect(db.state.pats.get(hashHex(10))?.status).toBe('revoked');
+    expect(db.state.pats.get(hashHex(11))?.status).toBe('active');
+    expect(db.state.pats.get(hashHex(12))?.status).toBe('revoked');
+    expect([...db.state.revocations.values()].map(row => row.id).sort()).toEqual([
+      'good-after',
+      'good-before',
+    ]);
+    expect(db.queries.filter(query => /^\s*begin\b/i.test(query.text))).toHaveLength(2);
+    expect(db.queries.some(query => /savepoint/i.test(query.text))).toBe(true);
+    expect(errorLog).toHaveBeenCalledWith(
+      expect.stringContaining('uts.secret_scanning.leak_refused')
+    );
+  });
+
+  it('does not fall back when a single-leak chunk is permanently refused', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const db = fakeIdentityDb({
+      accounts: ['acct-13'],
+      pats: [credential('pat', 13, { id: 'refused-single', accountId: 'acct-13' })],
+      deferredRefusalHash: hashHex(13),
+    });
+
+    const outcomes = await revoke([leakFor('pat', 13)]);
+
+    expect(outcomes).toEqual([{ status: 'failed', feedEntries: [], noticeId: null }]);
+    expect(db.state.pats.get(hashHex(13))?.status).toBe('active');
+    expect(db.queries.filter(query => /^\s*begin\b/i.test(query.text))).toHaveLength(1);
+    expect(db.queries.some(query => /savepoint/i.test(query.text))).toBe(false);
+  });
+
+  it('fails fast without fallback across remaining chunks on a retryable failure', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const pats = Array.from({ length: LEAK_CHUNK_SIZE + 1 }, (_, index) =>
+      credential('pat', 20 + index, {
+        id: `pat-${index}`,
+        accountId: `acct-${index}`,
+        hash: hashHex(20 + index),
+      })
+    );
+    const db = fakeIdentityDb({
+      accounts: pats.map(row => row.accountId),
+      pats,
+      commitFailure: { code: '40001', times: 1 },
+    });
+
+    const outcomes = await revoke(pats.map((_, index) => leakFor('pat', 20 + index)));
+
+    expect(outcomes).toHaveLength(LEAK_CHUNK_SIZE + 1);
+    expect(outcomes.every(outcome => outcome.status === 'failed')).toBe(true);
+    expect(db.queries.filter(query => /^\s*begin\b/i.test(query.text))).toHaveLength(1);
+    expect(db.queries.some(query => /savepoint|set constraints/i.test(query.text))).toBe(false);
   });
 });

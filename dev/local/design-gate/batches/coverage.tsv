@@ -319,6 +319,10 @@ file	screen	source	platform	loading	empty	happy	retryable-error	non-retryable-er
 (app)/share-gate.tsx	(app)/share-gate	route	ios	none	n/a	none	none	T2-G18 kiloapp:///(app)/share-gate?shareId=not-a-seeded-share	none	none	n/a
 (app)/shared/[token].tsx	(app)/shared/[token]	route	android	none	n/a	S:app:mobile-shared-transcript	none	L:kiloapp:///shared/dead-token	n/a	none	S:app:mobile-shared-transcript
 (app)/shared/[token].tsx	(app)/shared/[token]	route	ios	none	n/a	S:app:mobile-shared-transcript	none	L:kiloapp:///shared/dead-token	n/a	none	S:app:mobile-shared-transcript
+(app)/ssh/backup/export.tsx	(app)/ssh/backup/export	route	android	none	none	none	none	none	none	none	none
+(app)/ssh/backup/export.tsx	(app)/ssh/backup/export	route	ios	none	none	none	none	none	none	none	none
+(app)/ssh/backup/import.tsx	(app)/ssh/backup/import	route	android	none	none	none	none	none	none	none	none
+(app)/ssh/backup/import.tsx	(app)/ssh/backup/import	route	ios	none	none	none	none	none	none	none	none
 (app)/ssh/host/[host-id].tsx	(app)/ssh/host/[host-id]	route	android	none	none	none	none	none	none	none	none
 (app)/ssh/host/[host-id].tsx	(app)/ssh/host/[host-id]	route	ios	none	none	none	none	none	none	none	none
 (app)/ssh/host/new.tsx	(app)/ssh/host/new	route	android	none	none	none	none	none	none	none	none

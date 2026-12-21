@@ -18,7 +18,6 @@ import { MenuSheet, type MenuSheetOption } from '@/components/ui/menu-sheet';
 import { Skeleton } from '@/components/ui/skeleton';
 import { CLOUD_AGENT_CONNECTION_ID } from '@/lib/active-sessions-live';
 import { useActiveSessions } from '@/lib/active-sessions-query';
-import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { type SshHost } from '@/lib/ssh/hosts';
 import {
   SSH_HOST_IMPORT_ROUTE,
@@ -38,7 +37,6 @@ const SKELETON_ROWS = [0, 1, 2];
 export function SshHostsScreen() {
   const { t } = useTranslation();
   const router = useRouter();
-  const colors = useThemeColors();
   const sshEnabled = useSshClientEnabled();
   const { confirm, dialog } = useConfirmDialog();
   const hosts = useSshHosts();

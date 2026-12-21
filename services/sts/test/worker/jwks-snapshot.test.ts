@@ -1,7 +1,7 @@
 import { createExecutionContext, runInDurableObject } from 'cloudflare:test';
 import { JWKS_PATH } from '@kilocode/sts-contracts';
 import { bytesToBase64url } from '@kilocode/worker-utils/base64url';
-import { compactVerify, exportJWK, exportPKCS8, generateKeyPair } from 'jose';
+import { CompactSign, compactVerify, exportJWK, exportPKCS8, generateKeyPair } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TOKEN_SIGNER_SHARDS } from '../../src/constants';
 import { getTokenKeySetStub, getTokenSignerStub } from '../../src/dos/stubs';
@@ -15,8 +15,8 @@ import { handleRequest } from '../../src/http';
 import {
   JWKS_SNAPSHOT_LIFETIME_MS,
   JWKS_SNAPSHOT_PATH,
+  JWKS_SNAPSHOT_TYPE,
   parseJwksSnapshotPins,
-  signJwksSnapshot,
   verifyJwksSnapshot,
   type JwksSnapshotPayload,
 } from '../../src/jwks-snapshot';
@@ -472,17 +472,23 @@ describe('signed key-set snapshot', () => {
 
     // Negative lifetime (expires_at <= issued_at) is rejected even when expires_at > now.
     const futureNow = Date.now();
-    const badLifetimeJws = await signJwksSnapshot(
-      {
-        issuer: config.issuer,
-        issued_at: futureNow + 30_000,
-        expires_at: futureNow + 20_000,
-        key_version: 'snapshot-bad-lifetime',
-        revoked: [],
-        jwks: { keys: [] },
-      },
-      pqPair.privateKey
-    );
+    const badLifetimeJws = await new CompactSign(
+      new TextEncoder().encode(
+        JSON.stringify({
+          issuer: config.issuer,
+          key_version: 'snapshot-bad-lifetime',
+          issued_at: futureNow + 30_000,
+          expires_at: futureNow + 20_000,
+          jwks: { keys: [] },
+        })
+      )
+    )
+      .setProtectedHeader({
+        alg: 'ML-DSA-87',
+        typ: JWKS_SNAPSHOT_TYPE,
+        kid: 'snapshot-bad-lifetime',
+      })
+      .sign(pqPair.privateKey);
     const badLifetime = await verifyJwksSnapshot(badLifetimeJws, pins!, {
       issuer: config.issuer,
       nowMs: futureNow,

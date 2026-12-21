@@ -606,7 +606,7 @@ describe('FeedReads call budget', () => {
     const ctx = createExecutionContext();
     const startedAt = Date.now();
     const answer = await headCall(ctx, 400, async (_stub, auth) => {
-      expect(auth).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      expect(auth).toMatch(/^v2\.[A-Za-z0-9_-]{64}$/);
       await sleep(100);
       return head();
     });

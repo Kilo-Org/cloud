@@ -10,6 +10,8 @@ import { waitUntil } from '@vercel/functions';
 import { and, eq, inArray } from 'drizzle-orm';
 import {
   kilocode_users,
+  organization_service_accounts,
+  organizations,
   uts_web_authority_outbox,
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
@@ -552,17 +554,47 @@ describe('enqueueUserAuthorities against PostgreSQL', () => {
     ).rejects.toThrow('Enrolled authority mutation has no prepared hold');
   });
 
-  it('admits bot-sa service accounts for revoke and unblock but keeps internal bots revoke-only', async () => {
+  it('admits bot-sa service account revokes, gates unblocks on active organization state, and keeps internal bots revoke-only', async () => {
     const botSa = `bot-sa-${crypto.randomUUID()}`;
+    const suspendedBotSa = `bot-sa-${crypto.randomUUID()}`;
+    const deletedBotSa = `bot-sa-${crypto.randomUUID()}`;
     const internalBot = ensurableInternalBotAccount('bouncer-watch').userId;
 
     await inRolledBackTransaction(async tx => {
+      const organizationId = crypto.randomUUID();
+      await tx.insert(organizations).values({
+        id: organizationId,
+        name: 'Service account lifecycle test',
+      });
       await tx
         .insert(kilocode_users)
         .values([
           defineTestUserInsert({ id: botSa, is_bot: true, updated_at: futureUpdatedAt }),
+          defineTestUserInsert({ id: suspendedBotSa, is_bot: true, updated_at: futureUpdatedAt }),
+          defineTestUserInsert({ id: deletedBotSa, is_bot: true, updated_at: futureUpdatedAt }),
           defineTestUserInsert({ id: internalBot, is_bot: true, updated_at: futureUpdatedAt }),
         ]);
+      await tx.insert(organization_service_accounts).values([
+        {
+          organization_id: organizationId,
+          kilo_user_id: botSa,
+          name: 'Active service account',
+          status: 'active',
+        },
+        {
+          organization_id: organizationId,
+          kilo_user_id: suspendedBotSa,
+          name: 'Suspended service account',
+          status: 'suspended',
+        },
+        {
+          organization_id: organizationId,
+          kilo_user_id: deletedBotSa,
+          name: 'Deleted service account',
+          status: 'active',
+          deleted_at: futureUpdatedAt,
+        },
+      ]);
 
       await enqueueUserAuthorities(tx, [
         {
@@ -576,6 +608,22 @@ describe('enqueueUserAuthorities against PostgreSQL', () => {
           body: { actor: 'system:test', reason: 'access_unblock' },
         },
       ]);
+      for (const subject of [suspendedBotSa, deletedBotSa]) {
+        await enqueueUserAuthorities(tx, [
+          {
+            subject,
+            kind: 'revoke',
+            body: { actor: 'system:test', reason: 'access_block' },
+          },
+        ]);
+        await enqueueUserAuthorities(tx, [
+          {
+            subject,
+            kind: 'unblock',
+            body: { actor: 'system:test', reason: 'access_unblock' },
+          },
+        ]);
+      }
       await enqueueUserAuthorities(tx, [
         {
           subject: internalBot,
@@ -597,18 +645,23 @@ describe('enqueueUserAuthorities against PostgreSQL', () => {
         .where(
           and(
             eq(uts_web_authority_outbox.stream, 'user'),
-            inArray(uts_web_authority_outbox.subject, [botSa, internalBot])
+            inArray(uts_web_authority_outbox.subject, [
+              botSa,
+              suspendedBotSa,
+              deletedBotSa,
+              internalBot,
+            ])
           )
         );
-      expect(
+      const kindsOf = (subject: string) =>
         rows
-          .filter(row => row.subject === botSa)
+          .filter(row => row.subject === subject)
           .map(row => row.kind)
-          .sort()
-      ).toEqual(['revoke', 'unblock']);
-      expect(rows.filter(row => row.subject === internalBot).map(row => row.kind)).toEqual([
-        'revoke',
-      ]);
+          .sort();
+      expect(kindsOf(botSa)).toEqual(['revoke', 'unblock']);
+      expect(kindsOf(suspendedBotSa)).toEqual(['revoke']);
+      expect(kindsOf(deletedBotSa)).toEqual(['revoke']);
+      expect(kindsOf(internalBot)).toEqual(['revoke']);
     });
   });
 });

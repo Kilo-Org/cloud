@@ -27,6 +27,7 @@ import {
   personalAccessTokens,
   revocations,
   sandboxGrants,
+  serviceAccountStates,
   signInMethods,
   subjectTombstones,
   thirdPartyConsents,
@@ -560,7 +561,8 @@ export function blockInFeed(tx: UtsDb, subject: string, keepMinutes: number) {
 
 /**
  * Managed organization service accounts have no `uts.accounts` row: their delegated third-party
- * families and consents are keyed by `service_account_id`. Revoking or unblocking one still
+ * families and consents are keyed by `service_account_id`. Their block state and source-version
+ * high-water mark live in `uts.service_account_states`; revoking or unblocking one still
  * publishes the subject feed entries and records an operation receipt.
  */
 export async function applyServiceAccountSubjectLifecycle(
@@ -571,8 +573,45 @@ export async function applyServiceAccountSubjectLifecycle(
 ): Promise<OperationRow> {
   const { operation, subject, sourceVersion } = input;
   const dbOperation = operationNames[operation];
+  const version = String(sourceVersion);
   const r = revocations;
+  const state = serviceAccountStates;
+  // Serialize per subject before reading state, including the first operation when no row exists
+  // to lock.
+  await lockSubject(tx, subject);
+  const { rows } = await tx.execute<{
+    status: 'active' | 'blocked';
+    version: string;
+    wait: number;
+  }>(sql`
+    SELECT status, status_version::text AS version,
+      CASE WHEN blocked_at > now() - interval '60 seconds'
+        THEN least(60, greatest(1, ceil(60 - extract(epoch FROM now() - blocked_at))::integer))
+        ELSE 0 END AS wait
+    FROM ${state}
+    WHERE subject = ${subject}
+    FOR UPDATE
+  `);
+  const current = rows[0] as
+    | { status: 'active' | 'blocked'; version: string; wait: number }
+    | undefined;
+  const stale = current !== undefined && BigInt(current.version) > BigInt(version);
+  const wait = Number(current?.wait ?? 0);
   if (operation === 'revoke') {
+    const changed = !stale && current?.status !== 'blocked';
+    if (!changed) {
+      if (current !== undefined && !stale && BigInt(current.version) < BigInt(version)) {
+        await tx.execute(sql`
+          UPDATE ${state}
+          SET status_version = ${version}::bigint, updated_at = now()
+          WHERE subject = ${subject} AND status_version < ${version}::bigint
+        `);
+        await audit(tx, input, 'subject.status_version_advanced', 3001, 99, {});
+      }
+      const feedEntries = await feedEntriesOfTransaction(tx);
+      await recordOperation(tx, operationId, dbOperation, subject, sourceVersion, feedEntries);
+      return { outcome: 'already_applied', feedEntries };
+    }
     const familyFeedIds: string[] = [];
     const thirdPartyFamilies = (
       await revokeThirdPartyFamilies(
@@ -605,25 +644,75 @@ export async function applyServiceAccountSubjectLifecycle(
         feed_expires_at = greatest(${r.feedExpiresAt}, excluded.feed_expires_at)
     `);
     await blockInFeed(tx, subject, 70);
+    await tx.execute(sql`
+      INSERT INTO ${state} (subject, status, blocked_at, status_version, updated_at)
+      VALUES (${subject}, 'blocked', now(), ${version}::bigint, now())
+      ON CONFLICT (subject) DO UPDATE SET
+        status = 'blocked',
+        blocked_at = now(),
+        status_version = excluded.status_version,
+        updated_at = now()
+      WHERE service_account_states.status_version <= excluded.status_version
+    `);
     const feedEntries = await feedEntriesOfTransaction(tx);
     await audit(tx, input, 'subject.revoked', 3001, 99, { thirdPartyFamilies, consents });
     await recordOperation(tx, operationId, dbOperation, subject, sourceVersion, feedEntries);
     return { outcome: 'applied', feedEntries };
   }
-  await tx.execute(sql`
-    INSERT INTO ${r} (kind, subject_id, feed_expires_at)
-    VALUES ('unblocked_account', ${subject}, now() + interval '20 minutes')
-    ON CONFLICT (kind, subject_id) DO UPDATE SET
-      revoked_at = now(), feed_expires_at = excluded.feed_expires_at
-  `);
-  await tx
-    .update(r)
-    .set({ feedExpiresAt: sql`now() + interval '10 minutes'` })
-    .where(and(eq(r.kind, 'blocked_account'), eq(r.subjectId, subject), gt(r.feedExpiresAt, now)));
+  if (!stale && current?.status === 'blocked') {
+    if (wait > 0) return { outcome: 'retry_later', retryAfterSeconds: wait };
+    await tx.execute(sql`
+      INSERT INTO ${state} (subject, status, blocked_at, status_version, updated_at)
+      VALUES (${subject}, 'active', NULL, ${version}::bigint, now())
+      ON CONFLICT (subject) DO UPDATE SET
+        status = 'active',
+        blocked_at = NULL,
+        status_version = excluded.status_version,
+        updated_at = now()
+      WHERE service_account_states.status_version <= excluded.status_version
+    `);
+    await tx.execute(sql`
+      INSERT INTO ${r} (kind, subject_id, feed_expires_at)
+      VALUES ('unblocked_account', ${subject}, now() + interval '20 minutes')
+      ON CONFLICT (kind, subject_id) DO UPDATE SET
+        revoked_at = now(), feed_expires_at = excluded.feed_expires_at
+    `);
+    await tx
+      .update(r)
+      .set({ feedExpiresAt: sql`now() + interval '10 minutes'` })
+      .where(
+        and(eq(r.kind, 'blocked_account'), eq(r.subjectId, subject), gt(r.feedExpiresAt, now))
+      );
+    const feedEntries = await feedEntriesOfTransaction(tx);
+    await audit(tx, input, 'subject.unblocked', 3001, 99, {});
+    await recordOperation(tx, operationId, dbOperation, subject, sourceVersion, feedEntries);
+    return { outcome: 'applied', feedEntries };
+  }
+  const previousVersion = current === undefined ? 0n : BigInt(current.version);
+  const advanced = !stale && (current === undefined || previousVersion < BigInt(version));
+  if (current === undefined) {
+    await tx.execute(sql`
+      INSERT INTO ${state} (subject, status, blocked_at, status_version, updated_at)
+      VALUES (${subject}, 'active', NULL, ${version}::bigint, now())
+      ON CONFLICT (subject) DO UPDATE SET
+        status_version = excluded.status_version,
+        updated_at = now()
+      WHERE service_account_states.status = 'active'
+        AND service_account_states.status_version < excluded.status_version
+    `);
+  } else if (advanced) {
+    await tx.execute(sql`
+      UPDATE ${state}
+      SET status_version = ${version}::bigint, updated_at = now()
+      WHERE subject = ${subject} AND status_version < ${version}::bigint
+    `);
+  }
+  if (advanced && previousVersion < BigInt(version)) {
+    await audit(tx, input, 'subject.status_version_advanced', 3001, 99, {});
+  }
   const feedEntries = await feedEntriesOfTransaction(tx);
-  await audit(tx, input, 'subject.unblocked', 3001, 99, {});
   await recordOperation(tx, operationId, dbOperation, subject, sourceVersion, feedEntries);
-  return { outcome: 'applied', feedEntries };
+  return { outcome: 'already_applied', feedEntries };
 }
 
 async function applyUnheld(

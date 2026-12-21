@@ -672,7 +672,11 @@ describe('revokeEverything', () => {
 describe('applyServiceAccountSubjectLifecycle', () => {
   const subject = 'bot-sa-22222222-2222-4222-8222-222222222222';
 
-  function serviceAccountTx() {
+  function serviceAccountTx(initialState?: {
+    status: 'active' | 'blocked';
+    version: string;
+    wait: number;
+  }) {
     const queries: Compiled[] = [];
     const filters: Array<{ kind: 'select' | 'update'; table: string; compiled: Compiled }> = [];
     const compile = (query: SQL | undefined): Compiled => {
@@ -683,6 +687,9 @@ describe('applyServiceAccountSubjectLifecycle', () => {
     const execute = async (query: SQL) => {
       const compiled = dialect.sqlToQuery(query);
       queries.push({ text: compiled.sql, params: compiled.params });
+      if (/from\s+"uts"\."service_account_states"/i.test(compiled.sql)) {
+        return { rows: initialState ? [initialState] : [], rowCount: initialState ? 1 : 0 };
+      }
       if (
         /select\s+"uts"\."third_party_grant_families"\."id"::text\s+as\s+id/i.test(compiled.sql) &&
         /=\s*any/i.test(compiled.sql)
@@ -822,6 +829,14 @@ describe('applyServiceAccountSubjectLifecycle', () => {
         query => /'blocked_account'/i.test(query.text) && query.params.includes(subject)
       )
     ).toBe(true);
+    expect(
+      queries.some(
+        query =>
+          /insert\s+into\s+"uts"\."service_account_states"/i.test(query.text) &&
+          /'blocked'/i.test(query.text) &&
+          query.params.includes(subject)
+      )
+    ).toBe(true);
     const audits = queries.filter(query =>
       /insert\s+into\s+"uts"\."audit_events"/i.test(query.text)
     );
@@ -835,7 +850,11 @@ describe('applyServiceAccountSubjectLifecycle', () => {
   });
 
   it('unblocks the subject, shortens an active block feed entry, and records receipt + audit', async () => {
-    const { tx, queries, filters } = serviceAccountTx();
+    const { tx, queries, filters } = serviceAccountTx({
+      status: 'blocked',
+      version: '4',
+      wait: 0,
+    });
 
     const result = await applyServiceAccountSubjectLifecycle(
       tx,
@@ -871,6 +890,107 @@ describe('applyServiceAccountSubjectLifecycle', () => {
     );
     expect(receipts).toHaveLength(1);
     expect(receipts[0]?.params).toEqual(expect.arrayContaining(['op-unblock', subject]));
+  });
+
+  it('defers an unblock inside the cooldown without publishing an unblock entry', async () => {
+    const { tx, queries } = serviceAccountTx({ status: 'blocked', version: '4', wait: 37 });
+
+    const result = await applyServiceAccountSubjectLifecycle(
+      tx,
+      operation('unblock', 'op-unblock-early', 'access_unblock'),
+      'op-unblock-early'
+    );
+
+    expect(result).toEqual({ outcome: 'retry_later', retryAfterSeconds: 37 });
+    expect(queries.some(query => /'unblocked_account'/i.test(query.text))).toBe(false);
+    expect(
+      queries.some(query => /insert\s+into\s+"uts"\."subject_operations"/i.test(query.text))
+    ).toBe(false);
+  });
+
+  it('does not let an older unblock clear a newer block', async () => {
+    const { tx, queries, filters } = serviceAccountTx({
+      status: 'blocked',
+      version: '6',
+      wait: 0,
+    });
+
+    const result = await applyServiceAccountSubjectLifecycle(
+      tx,
+      operation('unblock', 'op-unblock-stale', 'access_unblock'),
+      'op-unblock-stale'
+    );
+
+    expect(result).toEqual({ outcome: 'already_applied', feedEntries: [] });
+    expect(queries.some(query => /'unblocked_account'/i.test(query.text))).toBe(false);
+    expect(filters.some(filter => filter.kind === 'update' && filter.table === 'revocations')).toBe(
+      false
+    );
+    const receipts = queries.filter(query =>
+      /insert\s+into\s+"uts"\."subject_operations"/i.test(query.text)
+    );
+    expect(receipts).toHaveLength(1);
+    expect(receipts[0]?.params).toEqual(expect.arrayContaining(['op-unblock-stale', subject]));
+  });
+
+  it('records a first unblock for an unknown active service account without publishing an unblock entry', async () => {
+    const { tx, queries } = serviceAccountTx();
+
+    const result = await applyServiceAccountSubjectLifecycle(
+      tx,
+      operation('unblock', 'op-unblock-new', 'access_unblock'),
+      'op-unblock-new'
+    );
+
+    expect(result).toEqual({ outcome: 'already_applied', feedEntries: [] });
+    expect(queries.some(query => /'unblocked_account'/i.test(query.text))).toBe(false);
+    expect(
+      queries.some(
+        query =>
+          /insert\s+into\s+"uts"\."service_account_states"/i.test(query.text) &&
+          /'active'/i.test(query.text) &&
+          query.params.includes(subject)
+      )
+    ).toBe(true);
+    expect(
+      queries.some(query => /insert\s+into\s+"uts"\."subject_operations"/i.test(query.text))
+    ).toBe(true);
+  });
+
+  it('records an unblock for an already-active subject without publishing another unblock entry', async () => {
+    const { tx, queries } = serviceAccountTx({
+      status: 'active',
+      version: '4',
+      wait: 0,
+    });
+
+    const result = await applyServiceAccountSubjectLifecycle(
+      tx,
+      operation('unblock', 'op-unblock-active', 'access_unblock'),
+      'op-unblock-active'
+    );
+
+    expect(result).toEqual({ outcome: 'already_applied', feedEntries: [] });
+    expect(queries.some(query => /'unblocked_account'/i.test(query.text))).toBe(false);
+    expect(
+      queries.some(
+        query =>
+          /update\s+"uts"\."service_account_states"/i.test(query.text) &&
+          /status_version/i.test(query.text) &&
+          query.params.includes('5')
+      )
+    ).toBe(true);
+    const audits = queries.filter(query =>
+      /insert\s+into\s+"uts"\."audit_events"/i.test(query.text)
+    );
+    expect(audits).toHaveLength(1);
+    expect(JSON.stringify(audits[0]?.params)).toContain(
+      'ai.kilo.uts.subject.status_version_advanced'
+    );
+    const receipts = queries.filter(query =>
+      /insert\s+into\s+"uts"\."subject_operations"/i.test(query.text)
+    );
+    expect(receipts).toHaveLength(1);
   });
 });
 

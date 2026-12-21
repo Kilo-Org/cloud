@@ -16,7 +16,7 @@ import {
   generateOpenRouterUpstreamSafetyIdentifier,
   generateVercelDownstreamSafetyIdentifier,
 } from '@kilocode/web-shared/lib/ai-gateway/providerHash';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import {
   SERVICE_ACCOUNT_EMAIL_DOMAIN,
@@ -27,6 +27,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { updateOrganizationUserLimit } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import {
   enqueueUserAuthority,
   revokeInternalReadProxyForSubjects,
@@ -82,6 +83,50 @@ export class ServiceAccountNotFoundError extends Error {
 
 const monthlyLimits = alias(organization_user_limits, 'sa_monthly_limits');
 const monthlyUsage = alias(organization_user_usage, 'sa_monthly_usage');
+
+/**
+ * Reads and locks a live service account for update. The account row is locked before the
+ * service-account row so organization status changes serialize with platform block and unblock
+ * writes, which lock the same account row first.
+ */
+async function lockServiceAccountForUpdate(
+  tx: DrizzleTransaction,
+  organizationId: string,
+  serviceAccountId: string
+): Promise<OrganizationServiceAccount | undefined> {
+  const [target] = await tx
+    .select({ kilo_user_id: organization_service_accounts.kilo_user_id })
+    .from(organization_service_accounts)
+    .where(
+      and(
+        eq(organization_service_accounts.id, serviceAccountId),
+        eq(organization_service_accounts.organization_id, organizationId),
+        isNull(organization_service_accounts.deleted_at)
+      )
+    )
+    .limit(1);
+  if (!target) return undefined;
+  await tx
+    .select({ id: kilocode_users.id })
+    .from(kilocode_users)
+    .where(eq(kilocode_users.id, target.kilo_user_id))
+    .for('update')
+    .limit(1);
+  const [existing] = await tx
+    .select()
+    .from(organization_service_accounts)
+    .where(
+      and(
+        eq(organization_service_accounts.id, serviceAccountId),
+        eq(organization_service_accounts.organization_id, organizationId),
+        eq(organization_service_accounts.kilo_user_id, target.kilo_user_id),
+        isNull(organization_service_accounts.deleted_at)
+      )
+    )
+    .for('update')
+    .limit(1);
+  return existing;
+}
 
 export async function listOrganizationServiceAccounts(
   organizationId: string
@@ -282,18 +327,11 @@ export async function updateOrganizationServiceAccount(input: {
   monthlyLimitUsd?: number | null;
 }): Promise<OrganizationServiceAccount> {
   return db.transaction(async tx => {
-    const [existing] = await tx
-      .select()
-      .from(organization_service_accounts)
-      .where(
-        and(
-          eq(organization_service_accounts.id, input.serviceAccountId),
-          eq(organization_service_accounts.organization_id, input.organizationId),
-          isNull(organization_service_accounts.deleted_at)
-        )
-      )
-      .for('update')
-      .limit(1);
+    const existing = await lockServiceAccountForUpdate(
+      tx,
+      input.organizationId,
+      input.serviceAccountId
+    );
 
     if (!existing) throw new ServiceAccountNotFoundError();
 
@@ -355,18 +393,11 @@ export async function setOrganizationServiceAccountStatus(input: {
   let revokedDeviceSessionIds: string[] = [];
   let suspended = false;
   const result = await withWebAuthorityWriter(async tx => {
-    const [existing] = await tx
-      .select()
-      .from(organization_service_accounts)
-      .where(
-        and(
-          eq(organization_service_accounts.id, input.serviceAccountId),
-          eq(organization_service_accounts.organization_id, input.organizationId),
-          isNull(organization_service_accounts.deleted_at)
-        )
-      )
-      .for('update')
-      .limit(1);
+    const existing = await lockServiceAccountForUpdate(
+      tx,
+      input.organizationId,
+      input.serviceAccountId
+    );
 
     if (!existing) throw new ServiceAccountNotFoundError();
 
@@ -404,11 +435,15 @@ export async function setOrganizationServiceAccountStatus(input: {
       webAuthorityEnabled()
     ) {
       const [user] = await tx
-        .select({ blocked_at: kilocode_users.blocked_at })
+        .select({
+          blocked_at: kilocode_users.blocked_at,
+          blocked_reason: kilocode_users.blocked_reason,
+        })
         .from(kilocode_users)
         .where(eq(kilocode_users.id, existing.kilo_user_id))
+        .for('update')
         .limit(1);
-      if (!user?.blocked_at) {
+      if (user && !isBlockedAccount(user)) {
         await enqueueUserAuthority(tx, existing.kilo_user_id, {
           kind: 'unblock',
           body: {
@@ -420,7 +455,8 @@ export async function setOrganizationServiceAccountStatus(input: {
     }
 
     // Keep organization suspension solely on `organization_service_accounts.status` so it stays
-    // completely independent of staff/platform abuse blocks on `kilocode_users.blocked_at`.
+    // completely independent of staff and platform account blocks on `kilocode_users.blocked_at`
+    // and `blocked_reason`.
     return updated ?? existing;
   });
 
@@ -438,18 +474,11 @@ export async function deleteOrganizationServiceAccount(input: {
 }): Promise<{ kiloUserId: string }> {
   let revokedDeviceSessionIds: string[] = [];
   const result = await withWebAuthorityWriter(async tx => {
-    const [existing] = await tx
-      .select()
-      .from(organization_service_accounts)
-      .where(
-        and(
-          eq(organization_service_accounts.id, input.serviceAccountId),
-          eq(organization_service_accounts.organization_id, input.organizationId),
-          isNull(organization_service_accounts.deleted_at)
-        )
-      )
-      .for('update')
-      .limit(1);
+    const existing = await lockServiceAccountForUpdate(
+      tx,
+      input.organizationId,
+      input.serviceAccountId
+    );
 
     if (!existing) throw new ServiceAccountNotFoundError();
 

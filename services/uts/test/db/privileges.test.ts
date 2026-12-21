@@ -82,6 +82,7 @@ const APP_SELECT_TABLES = [
   'notices',
   'accounts',
   'secret_crud_confirmations',
+  'service_account_states',
 ];
 
 const CLIENT_METADATA_COLUMNS = [
@@ -314,6 +315,10 @@ const AUTHORITY_COLUMN_GRANTS = {
     ],
   },
   org_bot_keys: { UPDATE: ['flagged_at'] },
+  service_account_states: {
+    INSERT: ['subject', 'status', 'status_version', 'blocked_at', 'updated_at'],
+    UPDATE: ['status', 'status_version', 'blocked_at', 'updated_at'],
+  },
   subject_tombstones: {
     SELECT: ['id', 'subject', 'operation', 'reason', 'source_version', 'created_at'],
     INSERT: ['subject', 'operation', 'reason', 'source_version', 'operation_id'],

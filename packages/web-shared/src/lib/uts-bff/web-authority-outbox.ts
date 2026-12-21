@@ -12,6 +12,7 @@ import {
   internal_read_proxy_revocations,
   kilocode_users,
   organization_memberships,
+  organization_service_accounts,
   organizations,
   uts_web_authority_intents,
   uts_web_authority_outbox,
@@ -59,6 +60,20 @@ const directLifecycleRevokeBotSubject = sql`(
     AND starts_with(coalesce(u.blocked_reason, ''), ${RETIRED_INTERNAL_BOT_BLOCK_REASON_PREFIX})
 ) OR ${provisionedInternalBotSubject}`;
 const directLifecycleServiceAccountSubject = sql`(u.is_bot AND starts_with(u.id, 'bot-sa-'))`;
+// A service account unblock is admitted only while its organization service account is still
+// active and present. A platform unblock must not clear a UTS block for a suspended or deleted
+// service account whose own lifecycle still holds it blocked.
+const admittedServiceAccountUnblock = sql`(e->>'kind' <> 'unblock'
+  OR NOT EXISTS (
+    SELECT 1 FROM ${kilocode_users} AS bot
+    WHERE bot.id = e->>'subject' AND bot.is_bot AND starts_with(bot.id, 'bot-sa-')
+  )
+  OR EXISTS (
+    SELECT 1 FROM ${organization_service_accounts} AS osa
+    WHERE osa.kilo_user_id = e->>'subject'
+      AND osa.status = 'active'
+      AND osa.deleted_at IS NULL
+  ))`;
 
 /**
  * The sender generation shared by the heartbeat renewal, the outbox enqueue and
@@ -668,6 +683,7 @@ async function enqueue(tx: DrizzleTransaction, input: readonly UserAuthorityInpu
           THEN coalesce(e->'body'->'move'->>'kind' = 'unconfirmed', false) END AS mailbox_unconfirmed,
         (e->>'terminal')::boolean AS terminal, (e->>'invalidates')::boolean AS invalidates, ordinal
       FROM jsonb_array_elements(${JSON.stringify(rows)}::jsonb) WITH ORDINALITY AS data(e, ordinal)
+      WHERE ${admittedServiceAccountUnblock}
     ), batch AS (
       SELECT subject, count(*) AS size, bool_or(terminal) AS terminal,
         bool_or(invalidates) AS invalidates,

@@ -286,6 +286,37 @@ export const accounts = uts.table(
   ]
 );
 
+export const serviceAccountStates = uts.table(
+  'service_account_states',
+  {
+    subject: text().primaryKey().notNull(),
+    status: accountStatus()
+      .notNull()
+      .default(sql`'active'::uts.account_status`),
+    statusVersion: bigintString('status_version')
+      .notNull()
+      .default(sql`0`),
+    blockedAt: timestamp('blocked_at', { withTimezone: true, mode: 'string' }),
+    updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' })
+      .notNull()
+      .defaultNow(),
+  },
+  table => [
+    check(
+      'service_account_states_subject_check',
+      sql`((length(subject) >= 1) AND (length(subject) <= 255) AND (subject ~~ 'bot-sa-%'::text))`
+    ),
+    check(
+      'service_account_states_status_shape',
+      sql`((status = 'blocked'::uts.account_status) = (blocked_at IS NOT NULL))`
+    ),
+    check(
+      'service_account_states_status_version_check',
+      sql`((status_version >= 0) AND (status_version <= '9007199254740991'::bigint))`
+    ),
+  ]
+);
+
 export const webAccountMirrors = uts.table(
   'web_account_mirrors',
   {

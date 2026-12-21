@@ -1,6 +1,6 @@
 import { eq, sql } from 'drizzle-orm';
 import { IdentityStoreError, type UtsDb } from '../db/client';
-import { accounts, subjectOperations } from '../db/schema';
+import { accounts, serviceAccountStates, subjectOperations } from '../db/schema';
 import { StatementFeedEntriesSchema, type FeedEntry } from '../revocation/entries';
 import { verifiedFeedEntries } from '../revocation/store';
 import type { beginAuthorityEffect } from './held-effects';
@@ -24,6 +24,12 @@ export async function replayFeedEntries(
   if (!entries.some(entry => entry.kind === 'blocked_account')) return entries;
   status ??= (
     await tx.select({ status: accounts.status }).from(accounts).where(eq(accounts.id, subject))
+  )[0]?.status;
+  status ??= (
+    await tx
+      .select({ status: serviceAccountStates.status })
+      .from(serviceAccountStates)
+      .where(eq(serviceAccountStates.subject, subject))
   )[0]?.status;
   return status === 'active' ? entries.filter(entry => entry.kind !== 'blocked_account') : entries;
 }

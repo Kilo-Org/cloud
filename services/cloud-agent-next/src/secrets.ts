@@ -1,8 +1,8 @@
 import {
   SecretUnavailableError,
-  readLegacyBinding,
+  createWorkerBrokerProof,
+  createWorkerSecretReader,
   secretsSource as sharedSecretsSource,
-  workerBrokerProofFromEnv,
   workerSecretsFor,
   type BundleBinding,
   type LegacySecretValue,
@@ -13,9 +13,10 @@ import {
 
 export type StsBrokerEnv = { STS_BROKER_CALLER_HMAC_KEY?: string; STS_ENVIRONMENT?: string };
 
-export function stsBrokerProof(env: StsBrokerEnv) {
-  return workerBrokerProofFromEnv(env, 'cloud-agent-next', env.STS_ENVIRONMENT);
-}
+export const stsBrokerProof = createWorkerBrokerProof<StsBrokerEnv>(
+  'cloud-agent-next',
+  env => env.STS_ENVIRONMENT
+);
 
 /**
  * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
@@ -116,19 +117,6 @@ function bundleSecrets(env: Pick<CloudAgentNextSecretsEnv, 'STS'> & StsBrokerEnv
 }
 
 /**
- * Reads one canonical name from the bundle. `ctx` belongs to the invocation doing the read (the
- * Worker request, queue batch or Durable Object): a bundle revalidation it starts runs under that
- * invocation's `waitUntil`.
- */
-async function readBundleSecret(
-  env: Pick<CloudAgentNextSecretsEnv, 'STS'> & StsBrokerEnv,
-  name: CloudAgentNextSecretName,
-  ctx?: SecretsExecutionContext
-): Promise<string> {
-  return bundleSecrets(env).get(name, ctx);
-}
-
-/**
  * Reads several canonical names from one bundle version, so a background revalidation landing
  * between two single reads cannot hand a caller values from two different bundles. A name the
  * bundle holds no value for is absent.
@@ -155,14 +143,16 @@ export async function readCloudAgentNextSecrets(
  * Reads one secret from the selected source and returns it as stored, empty included, so every
  * caller keeps its own empty-value handling.
  */
-export async function readCloudAgentNextSecret(
-  env: CloudAgentNextSecretsEnv,
-  name: CloudAgentNextSecretName,
-  ctx?: SecretsExecutionContext
-): Promise<string> {
-  if (secretsSource(env) === 'sts') return readBundleSecret(env, name, ctx);
-  return readLegacyBinding(env, BINDINGS[name]);
-}
+export const readCloudAgentNextSecret = createWorkerSecretReader<
+  CloudAgentNextSecretsEnv,
+  CloudAgentNextSecretName
+>({
+  source: secretsSource,
+  unsupportedSourceMessage: 'SECRETS_SOURCE must be either "secrets-store" or "sts"',
+  bindingName: name => BINDINGS[name],
+  brokerProof: stsBrokerProof,
+  missingStsBindingMessage: 'the STS source is selected but the STS service binding is missing',
+});
 
 /**
  * A dedicated secret that is not provisioned yet reads as `undefined`, so its caller keeps the
@@ -199,14 +189,16 @@ export function secretReadFailure(error: unknown): SecretReadFailure | undefined
  * Under `sts` both families read the same bundle key, so one `/shared/INTERNAL_API_SECRET` value
  * serves inbound and outbound after the flip.
  */
-export async function readCloudAgentNextStoreSecret(
-  env: CloudAgentNextSecretsEnv,
-  name: CloudAgentNextStoreSecretName,
-  ctx?: SecretsExecutionContext
-): Promise<string> {
-  if (secretsSource(env) === 'sts') return readBundleSecret(env, name, ctx);
-  return readLegacyBinding(env, STORE_BINDINGS[name]);
-}
+export const readCloudAgentNextStoreSecret = createWorkerSecretReader<
+  CloudAgentNextSecretsEnv,
+  CloudAgentNextStoreSecretName
+>({
+  source: secretsSource,
+  unsupportedSourceMessage: 'SECRETS_SOURCE must be either "secrets-store" or "sts"',
+  bindingName: name => STORE_BINDINGS[name],
+  brokerProof: stsBrokerProof,
+  missingStsBindingMessage: 'the STS source is selected but the STS service binding is missing',
+});
 
 const ATTACHMENTS_ACCESS_KEY_ID = 'R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID';
 const ATTACHMENTS_SECRET_ACCESS_KEY = 'R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY';

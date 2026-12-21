@@ -1,11 +1,11 @@
 import {
+  createStsSourceReadMarker,
+  createWorkerBrokerProof,
+  mapSecretReadFailure,
   readLegacyBinding,
-  SecretUnavailableError,
   secretsSource as sharedSecretsSource,
-  workerBrokerProofFromEnv,
   workerSecretsFor,
   type BundleBinding,
-  type SecretUnavailableReason,
 } from '@kilocode/secrets-client';
 import type * as WorkerdModule from 'cloudflare:workers';
 import { resError } from '@kilocode/worker-utils';
@@ -13,9 +13,10 @@ import { logger } from './util/logger';
 
 export type StsBrokerEnv = { STS_BROKER_CALLER_HMAC_KEY?: string; ENVIRONMENT?: string };
 
-export function stsBrokerProof(env: StsBrokerEnv) {
-  return workerBrokerProofFromEnv(env, 'cloudflare-webhook-agent-ingest', env.ENVIRONMENT);
-}
+export const stsBrokerProof = createWorkerBrokerProof<StsBrokerEnv>(
+  'cloudflare-webhook-agent-ingest',
+  env => env.ENVIRONMENT
+);
 
 /**
  * The three names the reader knows. `INTERNAL_API_SECRET` serves only the `development` legacy
@@ -54,13 +55,6 @@ export type SecretRefusal =
   | 'unavailable'
   | 'read_failed';
 
-const CLIENT_REASONS: Record<SecretUnavailableReason, SecretRefusal> = {
-  missing: 'missing',
-  not_granted: 'not_granted',
-  denied: 'denied',
-  unavailable: 'unavailable',
-};
-
 /**
  * The workerd built-in, loaded once on the first `sts` read and shared by concurrent reads. A
  * failed load clears it, so the next read loads again; the failure still reaches the caller.
@@ -81,13 +75,9 @@ type StsReadResult = { ok: true; value: string } | { ok: false; reason: SecretRe
 
 const UNSUPPORTED_ENVIRONMENT: StsReadResult = { ok: false, reason: 'unsupported_environment' };
 
-let stsReadLogged = false;
-
-function logStsReadOnce(value: string): void {
-  if (stsReadLogged || value === '') return;
-  stsReadLogged = true;
-  logger.info('Webhook secret source read succeeded', { source: 'sts' });
-}
+const stsReadMarker = createStsSourceReadMarker(() =>
+  logger.info('Webhook secret source read succeeded', { source: 'sts' })
+);
 
 /**
  * Reads one name from the STS bundle and returns it as delivered, empty included, so each caller
@@ -113,11 +103,7 @@ async function readStsSecret(
     const secrets = workerSecretsFor(binding, { brokerProof: stsBrokerProof(env) });
     return { ok: true, value: await secrets.get(name, { waitUntil }) };
   } catch (error) {
-    const reason =
-      error instanceof SecretUnavailableError && Object.hasOwn(CLIENT_REASONS, error.reason)
-        ? CLIENT_REASONS[error.reason]
-        : 'read_failed';
-    return { ok: false, reason };
+    return { ok: false, reason: mapSecretReadFailure(error) };
   }
 }
 
@@ -149,7 +135,7 @@ export async function readSecret<N extends WebhookSecretName>(
   if (source === 'secrets-store') return readLegacyBinding(bindings, name);
   const read = source === 'sts' ? await readStsSecret(env, name) : UNSUPPORTED_ENVIRONMENT;
   if (read.ok) {
-    logStsReadOnce(read.value);
+    stsReadMarker.record(read.value);
     return read.value;
   }
   logger.error('Webhook secret unavailable', { secret: name, reason: read.reason });
@@ -189,7 +175,7 @@ export async function expectedSecret<N extends WebhookSecretName>(
   if (source === undefined) return { status: 'refused', reason: 'unsupported_environment' };
   if (!presented) return { status: 'keyless', source };
   const read = await readStsSecret(env, name);
-  if (read.ok) logStsReadOnce(read.value);
+  if (read.ok) stsReadMarker.record(read.value);
   return read.ok
     ? { status: 'read', source, secret: read.value }
     : { status: 'refused', reason: read.reason };

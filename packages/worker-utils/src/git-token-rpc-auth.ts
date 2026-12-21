@@ -66,3 +66,27 @@ export function gitTokenReadAuth(
 ): Promise<string | undefined> {
   return gitTokenRpcAuth(env, 'tokens.read', ctx, brokerProof);
 }
+
+/**
+ * Binds an environment's broker proof into a `gitTokenRpcAuth` adapter. The proof is resolved
+ * lazily inside the fail-open boundary, so a malformed broker key never throws.
+ */
+export function createGitTokenRpcAuth<TEnv extends GitTokenRpcAuthEnv>(
+  brokerProof: (env: TEnv) => BrokerProofOptions
+): (
+  env: TEnv,
+  target: GitTokenRpcRoute | GitTokenRpcMethod,
+  ctx?: ServiceTokensExecutionContext
+) => Promise<string | undefined> {
+  return (env, target, ctx) => gitTokenRpcAuth(env, target, ctx, () => brokerProof(env));
+}
+
+/**
+ * Binds an environment's broker proof into a `gitTokenReadAuth` adapter. The proof is resolved
+ * lazily inside the fail-open boundary, so a malformed broker key never throws.
+ */
+export function createGitTokenReadAuth<TEnv extends GitTokenRpcAuthEnv>(
+  brokerProof: (env: TEnv) => BrokerProofOptions
+): (env: TEnv, ctx?: ServiceTokensExecutionContext) => Promise<string | undefined> {
+  return (env, ctx) => gitTokenReadAuth(env, ctx, () => brokerProof(env));
+}

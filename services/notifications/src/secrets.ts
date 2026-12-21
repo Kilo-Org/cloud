@@ -1,17 +1,19 @@
 import {
   SecretUnavailableError,
-  workerBrokerProofFromEnv,
-  workerSecretsFor,
+  createStsSourceReadMarker,
+  createWorkerBrokerProof,
+  createWorkerSecretReader,
+  secretRefusalLabel,
   type BundleBinding,
-  type SecretsExecutionContext,
   type SecretUnavailableReason,
 } from '@kilocode/secrets-client';
 
 export type StsBrokerEnv = { STS_BROKER_CALLER_HMAC_KEY?: string; WORKER_ENV?: string };
 
-export function stsBrokerProof(env: StsBrokerEnv) {
-  return workerBrokerProofFromEnv(env, 'notifications', env.WORKER_ENV);
-}
+export const stsBrokerProof = createWorkerBrokerProof<StsBrokerEnv>(
+  'notifications',
+  env => env.WORKER_ENV
+);
 
 /**
  * Every secret Notifications reads, by its manager and STS bundle name (design 4.7), mapped to the
@@ -89,13 +91,9 @@ export function secretsSourceLabel(
 /** The fixed event the first non-empty value production serves in an isolate logs, once. */
 export const STS_SOURCE_READ_EVENT = 'notifications_secret_source_read';
 
-let stsReadLogged = false;
-
-function logStsReadOnce(value: string): void {
-  if (stsReadLogged || value === '') return;
-  stsReadLogged = true;
-  console.log(STS_SOURCE_READ_EVENT, { source: 'sts' });
-}
+const stsReadMarker = createStsSourceReadMarker(() =>
+  console.log(STS_SOURCE_READ_EVENT, { source: 'sts' })
+);
 
 /**
  * Reads one secret from the source `WORKER_ENV` fixes and returns it as stored, empty included, so
@@ -104,36 +102,28 @@ function logStsReadOnce(value: string): void {
  * that invocation's `waitUntil`. The legacy internal secret is a Secrets Store value only: outside
  * production it reads its binding, and in production the read refuses because no policy grants it.
  */
-export async function readNotificationsSecret(
-  env: NotificationsSecretsEnv,
-  name: NotificationsSecretName,
-  ctx: SecretsExecutionContext
-): Promise<string> {
-  const source = secretsSource(env);
-  if (source === undefined) {
-    throw new Error('WORKER_ENV must be "production" or "development"');
-  }
-  if (source === 'secrets-store') return readSecretsStoreSecret(env, name);
-  if (name === LEGACY_INTERNAL_API_SECRET) {
-    throw new SecretUnavailableError('not_granted', { secretName: name });
-  }
-  const secrets = workerSecretsFor(env.STS, { brokerProof: stsBrokerProof(env) });
-  const value = await secrets.get(name, ctx);
-  logStsReadOnce(value);
-  return value;
-}
-
-async function readSecretsStoreSecret(
-  env: SecretsStoreBindings,
-  name: NotificationsSecretName
-): Promise<string> {
-  const bindingName = storeBindingOf(name);
-  const binding = env[bindingName];
-  if (binding === undefined) {
-    throw new Error(`${bindingName} Secrets Store binding is missing`);
-  }
-  return binding.get();
-}
+export const readNotificationsSecret = createWorkerSecretReader<
+  NotificationsSecretsEnv,
+  NotificationsSecretName
+>({
+  source: secretsSource,
+  unsupportedSourceMessage: 'WORKER_ENV must be "production" or "development"',
+  bindingName: storeBindingOf,
+  brokerProof: stsBrokerProof,
+  readLegacy: async (env, bindingName) => {
+    const binding = env[bindingName as SecretsStoreBindingName];
+    if (binding === undefined) {
+      throw new Error(`${bindingName} Secrets Store binding is missing`);
+    }
+    return binding.get();
+  },
+  refuseSts: name => {
+    if (name === LEGACY_INTERNAL_API_SECRET) {
+      throw new SecretUnavailableError('not_granted', { secretName: name });
+    }
+  },
+  onStsValue: value => stsReadMarker.record(value),
+});
 
 /** The inbound credential checks, as fixed log labels. `v1_other` is any other `/v1/*` path. */
 export type GuardRoute =
@@ -151,13 +141,6 @@ export type SecretRefusal =
   | 'empty'
   | 'read_failed';
 
-const CLIENT_REASONS: Record<SecretUnavailableReason, SecretRefusal> = {
-  missing: 'missing',
-  not_granted: 'not_granted',
-  denied: 'denied',
-  unavailable: 'unavailable',
-};
-
 /** The fixed reason a `readNotificationsSecret` call for `name` under `env` failed with `error`. */
 export function secretRefusal(
   env: NotificationsSecretsEnv,
@@ -165,12 +148,9 @@ export function secretRefusal(
   error: unknown
 ): SecretRefusal {
   const source = secretsSource(env);
-  if (source === undefined) return 'unsupported_environment';
-  const binding = source === 'sts' ? env.STS : env[storeBindingOf(name)];
-  if (binding === undefined) return 'binding_missing';
-  return error instanceof SecretUnavailableError && Object.hasOwn(CLIENT_REASONS, error.reason)
-    ? CLIENT_REASONS[error.reason]
-    : 'read_failed';
+  const binding =
+    source === undefined ? undefined : source === 'sts' ? env.STS : env[storeBindingOf(name)];
+  return secretRefusalLabel(source, binding !== undefined, error);
 }
 
 type GuardLabels = {

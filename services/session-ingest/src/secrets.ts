@@ -1,15 +1,16 @@
 import {
-  workerBrokerProofFromEnv,
-  workerSecretsFor,
+  createStsSourceReadMarker,
+  createWorkerBrokerProof,
+  createWorkerSecretReader,
   type BundleBinding,
-  type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
 
 export type StsBrokerEnv = { STS_BROKER_CALLER_HMAC_KEY?: string; STS_ENVIRONMENT?: string };
 
-export function stsBrokerProof(env: StsBrokerEnv) {
-  return workerBrokerProofFromEnv(env, 'session-ingest', env.STS_ENVIRONMENT);
-}
+export const stsBrokerProof = createWorkerBrokerProof<StsBrokerEnv>(
+  'session-ingest',
+  env => env.STS_ENVIRONMENT
+);
 
 /**
  * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
@@ -33,30 +34,26 @@ export type SessionIngestSecretsEnv = StsBrokerEnv & {
 /** Logged on the first successful non-empty STS read in an isolate. */
 export const STS_SOURCE_READ_EVENT = 'session_ingest_secret_source_read';
 
-let stsReadLogged = false;
-
-function logStsReadOnce(value: string): void {
-  if (stsReadLogged || value === '') return;
-  stsReadLogged = true;
-  console.log(STS_SOURCE_READ_EVENT, { source: 'sts' });
-}
+const stsReadMarker = createStsSourceReadMarker(() =>
+  console.log(STS_SOURCE_READ_EVENT, { source: 'sts' })
+);
 
 /** Test-only: re-arm the once-per-isolate marker. */
 export function resetStsReadMarkerForTest(): void {
-  stsReadLogged = false;
+  stsReadMarker.resetForTest();
 }
 
 /**
  * Runtime reads use the STS bundle. A deployment with no binding refuses secret reads.
  * The invoking request or Durable Object keeps any revalidation it starts alive via `ctx`.
  */
-export async function readSessionIngestSecret(
-  env: SessionIngestSecretsEnv,
-  name: SessionIngestSecretName,
-  ctx?: SecretsExecutionContext
-): Promise<string> {
-  const secrets = workerSecretsFor(env.STS, { brokerProof: stsBrokerProof(env) });
-  const value = await secrets.get(name, ctx);
-  logStsReadOnce(value);
-  return value;
-}
+export const readSessionIngestSecret = createWorkerSecretReader<
+  SessionIngestSecretsEnv,
+  SessionIngestSecretName
+>({
+  source: () => 'sts',
+  unsupportedSourceMessage: 'STS is the only secrets source',
+  bindingName: name => name,
+  brokerProof: stsBrokerProof,
+  onStsValue: value => stsReadMarker.record(value),
+});

@@ -10,6 +10,7 @@
     "./bitbucket-workspace-access-token": "./src/bitbucket-workspace-access-token.ts",
     "./git-token-assertion": "./src/git-token-assertion.ts",
     "./git-token-rpc-auth": "./src/git-token-rpc-auth.ts",
+    "./platform-credential": "./src/platform-credential.ts",
     "./gitlab-credential": "./src/gitlab-credential.ts",
     "./slack-credential": "./src/slack-credential.ts",
     "./internal-service-token-audiences": "./src/internal-service-token-audiences.ts",

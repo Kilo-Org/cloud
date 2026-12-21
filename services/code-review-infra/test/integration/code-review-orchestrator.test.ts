@@ -3729,7 +3729,7 @@ describe('CodeReviewOrchestrator recovery', () => {
       cloudAgentSessionId: previousSessionId,
       callbackTarget: {
         url: expect.stringContaining('/api/internal/code-review-status/'),
-        headers: { 'X-Callback-Token': expect.stringMatching(/^[0-9a-f]{64}$/) },
+        headers: { 'X-Callback-Token': expect.stringMatching(/^v2\.[0-9a-f]{96}$/) },
       },
     });
     expect(updateBody.callbackTarget.headers).not.toHaveProperty('X-Internal-Secret');

@@ -22,9 +22,25 @@ function toBase64url(bytes: Uint8Array): string {
 describe('broker caller proof', () => {
   it('accepts version-bound proofs during rotation and rejects malformed tags', async () => {
     const args = ['getBundle', 'production', 'o11y'] as const;
-    const v1 = await mintBrokerCallerProof(KEY, ...args, NOW);
-    const v2 = await mintBrokerCallerProofV2(KEY, ...args, NOW);
     const encoder = new TextEncoder();
+    const v1Key = await crypto.subtle.importKey(
+      'raw',
+      encoder.encode(KEY),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign']
+    );
+    const v1 = toBase64url(
+      new Uint8Array(
+        await crypto.subtle.sign(
+          'HMAC',
+          v1Key,
+          encoder.encode('v1\nSecretsBroker\ngetBundle\nproduction\no11y\n1000')
+        )
+      )
+    );
+    const v2 = await mintBrokerCallerProof(KEY, ...args, NOW);
+    expect(v2).toBe(await mintBrokerCallerProofV2(KEY, ...args, NOW));
     const key = await crypto.subtle.importKey(
       'raw',
       encoder.encode(KEY),

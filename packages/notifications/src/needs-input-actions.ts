@@ -46,6 +46,10 @@ export function needsInputAttentionKindForStatus(
 ): NeedsInputAttentionKind;
 export function needsInputAttentionKindForStatus(
   status: string | null | undefined,
+  fallback: NeedsInputAttentionKind | null | undefined
+): NeedsInputAttentionKind | null;
+export function needsInputAttentionKindForStatus(
+  status: string | null | undefined,
   fallback: NeedsInputAttentionKind | null = null
 ): NeedsInputAttentionKind | null {
   for (const kind of NEEDS_INPUT_ATTENTION_KINDS) {

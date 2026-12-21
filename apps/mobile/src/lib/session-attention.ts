@@ -40,8 +40,10 @@ import { SESSION_ATTENTION_KEY } from '@/lib/storage-keys';
  * but it can never suppress a genuine raise.
  *
  * No backend or tRPC imports: this is a mobile-local module so the web client
- * can keep its own copy. The one shared import is the pure timestamp reader,
- * because Hermes cannot parse the PostgreSQL text a stored row carries.
+ * can keep its own copy. Its only shared imports are the pure timestamp reader,
+ * because Hermes cannot parse the PostgreSQL text a stored row carries, and the
+ * needs-input notification contract, so every surface classifies a status the
+ * same way.
  */
 
 /** Attention acks expire 7 days after the ack. */

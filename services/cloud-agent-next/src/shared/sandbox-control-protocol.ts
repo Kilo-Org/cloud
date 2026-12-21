@@ -16,7 +16,16 @@ import {
   MAX_ATTACH_ENV_KEYS,
   RESERVED_ENV_VARS_MESSAGE,
 } from './runtime-environment.js';
+import {
+  TERMINAL_SIZE_PAIR_MESSAGE,
+  terminalPtyIdSchema,
+  terminalPtySchema,
+  terminalSizePairProvided,
+  terminalSizeSchema,
+} from './terminal-contracts.js';
 import { z } from 'zod';
+
+export { terminalPtyIdSchema };
 
 export const MAX_SANDBOX_CONTROL_FRAME_BYTES = 12 * 1024 * 1024;
 
@@ -68,12 +77,6 @@ export const controlErrorCodes = [
 ] as const;
 
 export type ControlErrorCode = (typeof controlErrorCodes)[number];
-
-export const terminalPtyIdSchema = z
-  .string()
-  .min(1)
-  .max(128)
-  .regex(/^[a-zA-Z0-9_-]+$/, 'Invalid PTY ID format');
 
 export const sessionRequestIdentitySchema = z.object({
   sessionId: z.string().min(1),
@@ -248,30 +251,13 @@ export const sessionAttachPayloadSchema = z
   })
   .strict();
 
-const terminalSizeSchema = z.object({
-  cols: z.number().int().min(2).max(500),
-  rows: z.number().int().min(2).max(200),
-});
-
-const terminalPtySchema = z.object({
-  id: terminalPtyIdSchema,
-  title: z.string(),
-  command: z.string(),
-  args: z.array(z.string()),
-  cwd: z.string(),
-  status: z.enum(['running', 'exited']),
-  pid: z.number().int(),
-});
-
 export const sessionTerminalCreatePayloadSchema = z
   .object({
     operationId: z.string().uuid(),
   })
   .extend(terminalSizeSchema.partial().shape)
   .strict()
-  .refine(data => (data.cols === undefined) === (data.rows === undefined), {
-    message: 'cols and rows must be provided together',
-  });
+  .refine(terminalSizePairProvided, { message: TERMINAL_SIZE_PAIR_MESSAGE });
 
 export const sessionTerminalCreateResultSchema = z
   .object({

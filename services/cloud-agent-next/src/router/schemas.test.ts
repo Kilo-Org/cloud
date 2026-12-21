@@ -19,7 +19,17 @@ import {
   SyncWorktreeBranchInput,
   TransientErrorResponse,
   branchNameSchema,
+  CreateTerminalInput,
+  PtyIdSchema,
+  ResizeTerminalInput,
+  TerminalPtySchema,
+  TerminalSizeSchema,
 } from './schemas.js';
+import {
+  terminalPtyIdSchema,
+  terminalPtySchema,
+  terminalSizeSchema,
+} from '../shared/terminal-contracts.js';
 import { RETRYABLE_RESULT_CODES } from '../shared/retryable-result-codes.js';
 import { parseCanonicalBitbucketCloneUrl } from '../types.js';
 import { SAFE_FAILURE_MESSAGE_MAX_LENGTH } from '../session/safe-failure-projection.js';
@@ -1496,6 +1506,48 @@ describe('TransientErrorResponse', () => {
       ).toBe(true);
     }
   );
+});
+
+describe('terminal PTY contract', () => {
+  it('reuses the canonical PTY id, size, and record schemas', () => {
+    expect(PtyIdSchema).toBe(terminalPtyIdSchema);
+    expect(TerminalSizeSchema).toBe(terminalSizeSchema);
+    expect(TerminalPtySchema).toBe(terminalPtySchema);
+  });
+
+  it('validates canonical PTY ids, sizes, and creation pairing', () => {
+    expect(PtyIdSchema.safeParse('pty_1-aZ').success).toBe(true);
+    expect(PtyIdSchema.safeParse('pty.1').success).toBe(false);
+    expect(TerminalSizeSchema.safeParse({ cols: 80, rows: 24 }).success).toBe(true);
+    expect(TerminalSizeSchema.safeParse({ cols: 1, rows: 24 }).success).toBe(false);
+
+    expect(
+      CreateTerminalInput.safeParse({
+        cloudAgentSessionId: validSessionId,
+        cols: 80,
+        rows: 24,
+      }).success
+    ).toBe(true);
+    expect(
+      CreateTerminalInput.safeParse({ cloudAgentSessionId: validSessionId, cols: 80 }).success
+    ).toBe(false);
+    expect(
+      ResizeTerminalInput.safeParse({
+        cloudAgentSessionId: validSessionId,
+        ptyId: 'pty_1',
+        cols: 80,
+        rows: 24,
+      }).success
+    ).toBe(true);
+    expect(
+      ResizeTerminalInput.safeParse({
+        cloudAgentSessionId: validSessionId,
+        ptyId: 'pty.1',
+        cols: 80,
+        rows: 24,
+      }).success
+    ).toBe(false);
+  });
 });
 
 describe('worktree branch operation additions', () => {

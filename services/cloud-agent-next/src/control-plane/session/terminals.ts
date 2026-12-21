@@ -20,9 +20,13 @@ import {
   sessionTerminalCreateResultSchema,
   sessionTerminalResizePayloadSchema,
   sessionTerminalResizeResultSchema,
-  terminalPtyIdSchema,
   type SessionTerminalConnectPayload,
 } from '../../shared/sandbox-control-protocol.js';
+import {
+  terminalPtyIdSchema,
+  terminalSizeSchema,
+  type TerminalPty,
+} from '../../shared/terminal-contracts.js';
 import type {
   ControlPlaneControlResult,
   ControlPlaneControlSession,
@@ -64,14 +68,13 @@ const completedCreationSchema = z
     operationId: z.string().uuid(),
     record: terminalRecordSchema,
     result: sessionTerminalCreateResultSchema,
-    cols: z.number().int().min(2).max(500).optional(),
-    rows: z.number().int().min(2).max(200).optional(),
+    cols: terminalSizeSchema.shape.cols.optional(),
+    rows: terminalSizeSchema.shape.rows.optional(),
   })
   .strict();
 
 type CompletedCreation = z.infer<typeof completedCreationSchema>;
 
-type TerminalPty = z.infer<typeof sessionTerminalCreateResultSchema>['pty'];
 type TerminalCreateResult = OperationResult<{ pty: TerminalPty }>;
 
 type ReadyTerminalContext = {

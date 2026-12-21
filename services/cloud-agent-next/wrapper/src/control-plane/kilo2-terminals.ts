@@ -9,6 +9,11 @@ import {
 import type { HarnessTerminal, HarnessTerminals } from './harness.js';
 import { Kilo2HttpError, type Kilo2Api } from './kilo2-api.js';
 import { mapWithConcurrency } from '../utils.js';
+import {
+  terminalDimensionsSchema,
+  terminalPtySchema,
+  type TerminalDimensions,
+} from '../../../src/shared/terminal-contracts.js';
 
 const MAX_SESSION_TERMINALS = 64;
 export const TERMINAL_CLEANUP_CONCURRENCY = 4;
@@ -17,21 +22,13 @@ type TrackedTerminal = Pick<HarnessTerminal, 'cwd' | 'status'>;
 /** The size-prefixed input frames of OpenCode's persistent PTY protocol. */
 const PERSISTENT_PTY_INPUT_PROTOCOL = '1';
 
-const terminalSizeSchema = z.object({
-  cols: z.number().int().positive(),
-  rows: z.number().int().positive(),
-});
-
-const persistentPtySchema = z.object({
+const persistentPtySchema = terminalPtySchema.extend({
+  // Upstream Kilo v2 owns these values; accept its permissive record shape
+  // rather than tightening parsing to the cloud-agent request contract.
   id: z.string(),
-  title: z.string(),
-  command: z.string(),
-  args: z.array(z.string()),
-  cwd: z.string(),
-  status: z.enum(['running', 'exited']),
   pid: z.number(),
   sessionID: z.string(),
-  size: terminalSizeSchema,
+  size: terminalDimensionsSchema,
   output: z.object({ head: z.number().int().nonnegative(), tail: z.number().int().nonnegative() }),
 });
 
@@ -47,7 +44,7 @@ const snapshotSchema = z.object({
  */
 export type PersistentPtySnapshotMessage = {
   type: 'snapshot';
-  size: z.infer<typeof terminalSizeSchema>;
+  size: TerminalDimensions;
   checkpoint: string;
 };
 

@@ -38,6 +38,7 @@ import {
   type SidebarOperation,
 } from '@kilocode/worker-utils/workspace-sidebar-grant';
 import type { EncryptedEnvelope } from '@kilocode/web-shared/lib/encryption';
+import type { TerminalPty } from '@cloud-agent-shared/terminal-contracts';
 import type { CloudAgentAttachments } from '@/lib/cloud-agent/constants';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { captureException } from '@sentry/nextjs';
@@ -363,15 +364,7 @@ export type SendMessageInput = {
   messageId?: string | null;
 };
 
-export type TerminalPty = {
-  id: string;
-  title: string;
-  command: string;
-  args: string[];
-  cwd: string;
-  status: 'running' | 'exited';
-  pid: number;
-};
+export type { TerminalPty };
 
 export type CreateTerminalInput = {
   cloudAgentSessionId: string;

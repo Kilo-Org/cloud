@@ -33,6 +33,12 @@ import {
 import { KILO_CLI_VERSION } from '../../src/shared/kilo-cli-version.js';
 import { sessionChildSchema } from './control/session-child-schema.js';
 import type { ControlPlaneSessionCredentialsPayload } from '../../src/shared/control-plane-protocol.js';
+import type {
+  TerminalPty as WrapperPty,
+  TerminalPtySize as WrapperPtySize,
+} from '../../src/shared/terminal-contracts.js';
+
+export type { WrapperPty, WrapperPtySize };
 
 const sessionStatusesSchema = z.record(
   z.string().min(1),
@@ -692,21 +698,6 @@ export type NetworkWait = {
   sessionID: string;
   message: string;
   restored: boolean;
-};
-
-export type WrapperPty = {
-  id: string;
-  title: string;
-  command: string;
-  args: string[];
-  cwd: string;
-  status: 'running' | 'exited';
-  pid: number;
-};
-
-export type WrapperPtySize = {
-  cols: number;
-  rows: number;
 };
 
 /**

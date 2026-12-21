@@ -23,6 +23,13 @@ import {
 import { SandboxStatusSessionIdSchema } from '@cloud-agent-shared/sandbox-status';
 import { SESSION_ID_RE } from '@cloud-agent-shared/protocol';
 import {
+  TERMINAL_SIZE_PAIR_MESSAGE,
+  terminalPtyIdSchema,
+  terminalPtySchema,
+  terminalSizePairProvided,
+  terminalSizeSchema,
+} from '@cloud-agent-shared/terminal-contracts';
+import {
   MAX_ENCRYPTED_DATA_LENGTH,
   MAX_ENCRYPTED_DEK_LENGTH,
   MAX_ENV_VARS,
@@ -866,35 +873,18 @@ export const baseWorktreeFileNextSchema = worktreeFileQuerySchema.extend(
   baseWorktreeChangesNextSchema.shape
 );
 
-export const cloudAgentTerminalSizeSchema = z.object({
-  cols: z.number().int().min(2).max(500),
-  rows: z.number().int().min(2).max(200),
-});
+export const cloudAgentTerminalSizeSchema = terminalSizeSchema;
 
-export const cloudAgentTerminalPtyIdSchema = z
-  .string()
-  .min(1)
-  .max(128)
-  .regex(/^[a-zA-Z0-9_-]+$/);
+export const cloudAgentTerminalPtyIdSchema = terminalPtyIdSchema;
 
-export const cloudAgentTerminalPtySchema = z.object({
-  id: cloudAgentTerminalPtyIdSchema,
-  title: z.string(),
-  command: z.string(),
-  args: z.array(z.string()),
-  cwd: z.string(),
-  status: z.enum(['running', 'exited']),
-  pid: z.number().int(),
-});
+export const cloudAgentTerminalPtySchema = terminalPtySchema;
 
 export const baseCreateTerminalNextSchema = z
   .object({
     cloudAgentSessionId: z.string(),
   })
   .extend(cloudAgentTerminalSizeSchema.partial().shape)
-  .refine(data => (data.cols === undefined) === (data.rows === undefined), {
-    message: 'cols and rows must be provided together',
-  });
+  .refine(terminalSizePairProvided, { message: TERMINAL_SIZE_PAIR_MESSAGE });
 
 export const baseResizeTerminalNextSchema = z
   .object({

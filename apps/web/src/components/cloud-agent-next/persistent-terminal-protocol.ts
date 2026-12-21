@@ -1,5 +1,9 @@
 import * as z from 'zod';
 import type { TerminalClientFailureCode } from '@/lib/cloud-agent-next/terminal-client-failure';
+import {
+  terminalDimensionsSchema,
+  type TerminalDimensions,
+} from '@cloud-agent-shared/terminal-contracts';
 
 /**
  * The browser side of Kilo v2's persistent PTY protocol, after OpenCode's GUI
@@ -10,7 +14,7 @@ import type { TerminalClientFailureCode } from '@/lib/cloud-agent-next/terminal-
  * answers with `resized` and a checkpoint at the canonical size.
  */
 
-export type TerminalSize = { cols: number; rows: number };
+export type TerminalSize = TerminalDimensions;
 
 export type PersistentTerminalEffect =
   /** Resize the emulator to the PTY's canonical size. */
@@ -26,10 +30,7 @@ const MAX_FRAME_DATA_BYTES = 64 * 1024;
 const MAX_PENDING_INPUT_BYTES = 256 * 1024;
 const RESET = '\x1bc';
 
-const sizeSchema = z.object({
-  cols: z.number().int().positive(),
-  rows: z.number().int().positive(),
-});
+const sizeSchema = terminalDimensionsSchema;
 
 const messageSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('snapshot'), size: sizeSchema, checkpoint: z.string() }),

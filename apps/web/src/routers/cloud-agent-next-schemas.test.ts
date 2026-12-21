@@ -28,8 +28,49 @@ import {
   baseRestackWorktreeBranchNextSchema,
   baseCreatePreviewNextSchema,
   basePreviewOptionsNextSchema,
+  baseCreateTerminalNextSchema,
+  baseResizeTerminalNextSchema,
+  cloudAgentTerminalPtyIdSchema,
+  cloudAgentTerminalPtySchema,
+  cloudAgentTerminalSizeSchema,
 } from './cloud-agent-next-schemas';
+import {
+  terminalPtyIdSchema,
+  terminalPtySchema,
+  terminalSizeSchema,
+} from '@cloud-agent-shared/terminal-contracts';
 import { MAX_MCP_PLAINTEXT_BYTES } from '@cloud-agent-shared/prepare-session-limits';
+
+describe('cloud agent terminal contract', () => {
+  it('reuses the canonical PTY id, size, and record schemas', () => {
+    expect(cloudAgentTerminalPtyIdSchema).toBe(terminalPtyIdSchema);
+    expect(cloudAgentTerminalSizeSchema).toBe(terminalSizeSchema);
+    expect(cloudAgentTerminalPtySchema).toBe(terminalPtySchema);
+  });
+
+  it('validates terminal ids, sizes, and creation pairing', () => {
+    expect(cloudAgentTerminalPtyIdSchema.safeParse('pty_1').success).toBe(true);
+    expect(cloudAgentTerminalPtyIdSchema.safeParse('pty.1').success).toBe(false);
+    expect(
+      baseCreateTerminalNextSchema.safeParse({
+        cloudAgentSessionId: 'ses_1',
+        cols: 80,
+        rows: 24,
+      }).success
+    ).toBe(true);
+    expect(
+      baseCreateTerminalNextSchema.safeParse({ cloudAgentSessionId: 'ses_1', cols: 80 }).success
+    ).toBe(false);
+    expect(
+      baseResizeTerminalNextSchema.safeParse({
+        cloudAgentSessionId: 'ses_1',
+        ptyId: 'pty_1',
+        cols: 1,
+        rows: 24,
+      }).success
+    ).toBe(false);
+  });
+});
 
 const MESSAGE_UUID = '12345678-1234-4234-9234-123456789abc';
 const ATTACHMENT_ID = '87654321-4321-4321-8321-cba987654321';

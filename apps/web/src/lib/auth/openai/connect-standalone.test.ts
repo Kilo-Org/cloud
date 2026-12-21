@@ -854,4 +854,42 @@ describe('standalone OpenAI BYOK connect flow', () => {
     expect(tamperedRes.status).toBe(302);
     expect(tamperedRes.headers.get('location')).toContain('openai_error=OAuthCallback');
   });
+
+  it('rejects malformed openAiLink fingerprints before consuming the connect intent', async () => {
+    await authorizeConnect();
+
+    const startRes = await startRoute(
+      new NextRequest(`${APP_ORIGIN}/api/auth/openai/connect/start`, {
+        method: 'POST',
+        headers: { origin: APP_ORIGIN, host: 'app.kilo.ai', cookie: BINDING_COOKIE },
+      })
+    );
+    const startJson: { url: string } = await startRes.json();
+    const state = new URL(startJson.url).searchParams.get('state')!;
+    const binder = extractBinderCookie(startRes);
+
+    const key = Array.from(continuations.keys()).find(k => k.endsWith(state))!;
+    const stored = continuations.get(key)!;
+    const facts = stored.facts as Record<string, unknown>;
+    continuations.set(key, {
+      ...stored,
+      facts: {
+        ...facts,
+        openAiLink: {
+          ...(facts.openAiLink as Record<string, unknown>),
+          fingerprint: 'not-a-sha256-hex-digest',
+        },
+      },
+    });
+
+    const malformedRes = await callbackRoute(
+      new NextRequest(`${APP_ORIGIN}/auth/openai/callback?code=c&state=${state}`, {
+        headers: { cookie: `${BINDING_COOKIE}; ${binder}` },
+      }),
+      {}
+    );
+    expect(malformedRes.status).toBe(302);
+    expect(malformedRes.headers.get('location')).toContain('openai_error=OAuthCallback');
+    expect(browser.consumeOpenAiConnectIntent).not.toHaveBeenCalled();
+  });
 });

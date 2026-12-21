@@ -15,10 +15,7 @@ import {
   activateClaudeBillingGrant,
   type ClaudeBillingOwner,
 } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
-import {
-  claudeBillingByokEligibilityOwnerKey,
-  invalidateClaudeBillingByokEligibility,
-} from '@kilocode/web-shared/lib/ai-gateway/claude-billing/byok-eligibility-cache';
+import { invalidateAllClaudeBillingByokEligibility } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/byok-eligibility-cache';
 import { consumeClaudeBillingPending } from '@/lib/claude-billing/pending';
 import { validateReturnPath } from '@/lib/integrations/validate-return-path';
 import {
@@ -190,8 +187,9 @@ export async function GET(request: NextRequest) {
     return outcomeRedirect(returnPath, owner, 'failed');
   }
   // Invalidate after the transaction commits so a concurrent catalog read
-  // cannot cache the pre-approval connection state.
-  invalidateClaudeBillingByokEligibility(claudeBillingByokEligibilityOwnerKey(owner));
+  // cannot cache the pre-approval connection state. A payer can be shared
+  // with other scopes, so every cached eligibility result is dropped.
+  invalidateAllClaudeBillingByokEligibility();
 
   return outcomeRedirect(returnPath, owner, 'connected');
 }

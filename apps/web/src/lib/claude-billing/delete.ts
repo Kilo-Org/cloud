@@ -20,6 +20,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
 import {
   claudeBillingByokEligibilityOwnerKey,
+  invalidateAllClaudeBillingByokEligibility,
   invalidateClaudeBillingByokEligibility,
 } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/byok-eligibility-cache';
 import { CLAUDE_API_BASE_URL } from '@kilocode/web-shared/lib/auth/claude/config';
@@ -281,6 +282,9 @@ export async function deleteUserClaudeProfiles(userId: string): Promise<void> {
         .update(claude_billing_connections)
         .set({ status: 'billing_unavailable' })
         .where(eq(claude_billing_connections.id, row.id));
+      // The status update is keyed by connection id, which can back grants for
+      // several owners, so every cached eligibility result is dropped.
+      invalidateAllClaudeBillingByokEligibility();
     }
   }
 }

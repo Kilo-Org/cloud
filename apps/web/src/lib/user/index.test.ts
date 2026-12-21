@@ -3,6 +3,12 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { isDeviceSessionActive } from '@kilocode/web-shared/lib/auth/device-session-cache';
 import { clearUtsCopyFixtures } from '@/tests/helpers/uts-copy-fixtures';
 import { shareClaudeBillingConnection } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
+import {
+  claudeBillingByokEligibilityCacheGeneration,
+  readClaudeBillingByokEligibilityCache,
+  resetClaudeBillingByokEligibilityCacheForTest,
+  writeClaudeBillingByokEligibilityCache,
+} from '@kilocode/web-shared/lib/ai-gateway/claude-billing/byok-eligibility-cache';
 import { enqueueUtsAccountImport } from '@kilocode/web-shared/lib/uts-bff/account-import-outbox';
 import {
   enqueueUserAuthority,
@@ -4610,6 +4616,22 @@ describe('User', () => {
   });
 
   describe('softDeleteUser', () => {
+    it('invalidates cached Claude billing eligibility after the erasure commits', async () => {
+      const user = await insertTestUser();
+      const ownerKey = 'org:claude-soft-delete-cache';
+      writeClaudeBillingByokEligibilityCache(
+        ownerKey,
+        true,
+        claudeBillingByokEligibilityCacheGeneration()
+      );
+      try {
+        await softDeleteUser(user.id);
+        expect(readClaudeBillingByokEligibilityCache(ownerKey)).toBeNull();
+      } finally {
+        resetClaudeBillingByokEligibilityCacheForTest();
+      }
+    });
+
     it.each([
       { path: 'queued', block: { blocked_reason: 'abuse' } },
       { path: 'direct', block: { blocked_at: new Date().toISOString() } },

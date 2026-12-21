@@ -20,6 +20,13 @@ import {
   unlinkClaudeUserProfile,
 } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/operator';
 import {
+  claudeBillingByokEligibilityCacheGeneration,
+  claudeBillingByokEligibilityOwnerKey,
+  readClaudeBillingByokEligibilityCache,
+  resetClaudeBillingByokEligibilityCacheForTest,
+  writeClaudeBillingByokEligibilityCache,
+} from '@kilocode/web-shared/lib/ai-gateway/claude-billing/byok-eligibility-cache';
+import {
   ClaudeProfileDeletionError,
   cleanupRemovedClaudeProfilesForUser,
   deleteUserClaudeProfiles,
@@ -27,6 +34,7 @@ import {
 } from './delete';
 
 afterEach(() => {
+  resetClaudeBillingByokEligibilityCacheForTest();
   jest.restoreAllMocks();
   jest.mocked(isClaudeOperatorConfigured).mockReturnValue(true);
   jest
@@ -130,6 +138,28 @@ describe('Personal Claude profile erasure', () => {
     expect(
       await getClaudeBillingConnection({ kind: 'personal', kiloUserId: user.id })
     ).toMatchObject({ user_profile_id: `uprof_${user.id}`, status: 'billing_unavailable' });
+  });
+
+  it('invalidates cached eligibility when erasure marks a connection unavailable', async () => {
+    const user = await connectedUser();
+    const ownerKey = claudeBillingByokEligibilityOwnerKey({
+      kind: 'personal',
+      kiloUserId: user.id,
+    });
+    writeClaudeBillingByokEligibilityCache(
+      ownerKey,
+      true,
+      claudeBillingByokEligibilityCacheGeneration()
+    );
+    jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(
+        new Response(JSON.stringify({ type: 'user_profile_deleted' }), { status: 200 })
+      );
+
+    await deleteUserClaudeProfiles(user.id);
+
+    expect(readClaudeBillingByokEligibilityCache(ownerKey)).toBeNull();
   });
 
   it("deletes the profiles of the person's own rows, including a row a retired scope wrote, and keeps the organization's one", async () => {

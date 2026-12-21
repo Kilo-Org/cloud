@@ -19,6 +19,7 @@ import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { lockGitHubIdentityWrites } from '@kilocode/db/github-identity';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
+import { invalidateAllClaudeBillingByokEligibility } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/byok-eligibility-cache';
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { anonymizeCloudUserData } from '@/lib/user';
 import { lockAccountErasure } from '@/lib/user/account-erasure-lock';
@@ -232,6 +233,7 @@ async function persistAnonymizeSuccessTx(params: {
       for (const sessionId of deletedDeviceSessionIds ?? []) {
         invalidateDeviceSession(sessionId);
       }
+      invalidateAllClaudeBillingByokEligibility();
       void scheduleDeviceSessionRealtimeClose(
         { kiloUserId: rest.anonymizedUserId },
         { persist: false }

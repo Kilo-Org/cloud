@@ -18,6 +18,12 @@ import {
 } from '@kilocode/db/schema-types';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { anonymizeCloudUserData } from '@/lib/user';
+import {
+  claudeBillingByokEligibilityCacheGeneration,
+  readClaudeBillingByokEligibilityCache,
+  resetClaudeBillingByokEligibilityCacheForTest,
+  writeClaudeBillingByokEligibilityCache,
+} from '@kilocode/web-shared/lib/ai-gateway/claude-billing/byok-eligibility-cache';
 import { catalogForVersion, teardownStepKeys } from '@/lib/user/deletion-queue/deletion-catalog';
 import { USER_DELETION_CATALOG_VERSION } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import {
@@ -273,6 +279,29 @@ describe('anonymize shared persistence', () => {
       .from(user_deletion_activity)
       .where(eq(user_deletion_activity.request_id, request.id));
     expect(activities.some(event => event.event_type === 'succeeded')).toBe(true);
+  });
+
+  it('invalidates cached Claude billing eligibility after the erasure commits', async () => {
+    const { request, claimToken } = await prepareRunningAnonymize(
+      `anon-cache-${crypto.randomUUID()}@example.com`
+    );
+    const ownerKey = 'org:claude-erasure-cache';
+    writeClaudeBillingByokEligibilityCache(
+      ownerKey,
+      true,
+      claudeBillingByokEligibilityCacheGeneration()
+    );
+    try {
+      const result = await runClaimedDeletionTask({
+        stepId: (await loadRequestAndStep(request.id)).step.id,
+        claimToken,
+        deadlineAt: Date.now() + 60_000,
+      });
+      expect(result.kind).toBe('applied');
+      expect(readClaudeBillingByokEligibilityCache(ownerKey)).toBeNull();
+    } finally {
+      resetClaudeBillingByokEligibilityCacheForTest();
+    }
   });
 
   it('rolls back request writes when anonymizeCloudUserData throws', async () => {

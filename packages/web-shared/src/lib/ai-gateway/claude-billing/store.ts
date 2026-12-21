@@ -1005,6 +1005,8 @@ export async function describeClaudeBillingSharing(
  * organization, and the row keeps `created_by` as the record of who linked it
  * until an organization owner reconnects it. Routing and the billing card
  * report that connection as requiring a reconnect while its connector is gone.
+ * This runs inside the caller's erasure transaction, so callers must invalidate
+ * the Claude billing BYOK eligibility cache after that transaction commits.
  */
 export async function removeUserClaudeBillingGrants(
   userId: string,
@@ -1047,7 +1049,6 @@ export async function removeUserClaudeBillingGrants(
       }
     }
   });
-  invalidateAllClaudeBillingByokEligibility();
 }
 
 /**

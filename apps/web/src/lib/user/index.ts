@@ -54,6 +54,7 @@ import {
   SIGN_IN_METHOD_CHANGE_REFUSAL_MESSAGES,
 } from '@/lib/auth/sign-in-method-change-codes';
 import { removeUserClaudeBillingGrants } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
+import { invalidateAllClaudeBillingByokEligibility } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/byok-eligibility-cache';
 import {
   clearOpenAiChatGptConnection,
   openAiChatGptPersonalOwner,
@@ -3450,6 +3451,7 @@ export async function softDeleteUser(userId: string) {
         return { value: undefined, effects };
       },
     });
+    invalidateAllClaudeBillingByokEligibility();
     await releaseErasedDeviceSessions(userId, erasedDeviceSessionIds);
     return;
   }
@@ -3460,6 +3462,7 @@ export async function softDeleteUser(userId: string) {
       const erased = await anonymizeCloudUserData(tx, userId, true, hashOpenAiIdentity);
       return erased.deletedDeviceSessionIds;
     })) ?? erasedDeviceSessionIds;
+  invalidateAllClaudeBillingByokEligibility();
   await releaseErasedDeviceSessions(userId, erasedDeviceSessionIds);
 }
 

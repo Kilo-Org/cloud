@@ -25,6 +25,12 @@ import {
   type ClaudeBillingOwner,
 } from './store';
 import { claudeBillingOwnerMatches } from './owner';
+import {
+  claudeBillingByokEligibilityCacheGeneration,
+  readClaudeBillingByokEligibilityCache,
+  resetClaudeBillingByokEligibilityCacheForTest,
+  writeClaudeBillingByokEligibilityCache,
+} from './byok-eligibility-cache';
 
 async function connectedPayer(kiloUserId: string | null, organizationId: string | null = null) {
   const [row] = await db
@@ -463,6 +469,28 @@ describe('Claude billing grants', () => {
         last_refusal_at: null,
       }),
     ]);
+  });
+
+  it('does not invalidate cached eligibility before the caller transaction commits', async () => {
+    const user = await insertTestUser();
+    const ownerKey = 'org:claude-erasure-cache';
+    writeClaudeBillingByokEligibilityCache(
+      ownerKey,
+      true,
+      claudeBillingByokEligibilityCacheGeneration()
+    );
+    try {
+      await expect(
+        db.transaction(async tx => {
+          await removeUserClaudeBillingGrants(user.id, tx);
+          expect(readClaudeBillingByokEligibilityCache(ownerKey)).toBe(true);
+          throw new Error('rollback');
+        })
+      ).rejects.toThrow('rollback');
+      expect(readClaudeBillingByokEligibilityCache(ownerKey)).toBe(true);
+    } finally {
+      resetClaudeBillingByokEligibilityCacheForTest();
+    }
   });
 
   it('preserves a removed target profile row across grant removal and user erasure', async () => {

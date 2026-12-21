@@ -58,8 +58,16 @@ import {
   removeClaudeBillingGrant,
   shareClaudeBillingConnection,
 } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
+import {
+  claudeBillingByokEligibilityCacheGeneration,
+  claudeBillingByokEligibilityOwnerKey,
+  readClaudeBillingByokEligibilityCache,
+  resetClaudeBillingByokEligibilityCacheForTest,
+  writeClaudeBillingByokEligibilityCache,
+} from '@kilocode/web-shared/lib/ai-gateway/claude-billing/byok-eligibility-cache';
 
 beforeEach(() => {
+  resetClaudeBillingByokEligibilityCacheForTest();
   jest.mocked(getUserFromSessionForCredentialIssuance).mockReset();
   jest.mocked(consumeClaudeBillingPending).mockClear();
   jest.mocked(saveClaudeBillingPending).mockClear();
@@ -640,6 +648,44 @@ describe('Claude billing callback', () => {
         status: 'connected',
       },
     });
+  });
+
+  it('invalidates cached eligibility for every scope sharing a reconnected payer', async () => {
+    const { user, row } = await seed();
+    const organization = await createTestOrganization('Claude callback shared cache', user.id, 0);
+    const personal: ClaudeBillingOwner = { kind: 'personal', kiloUserId: user.id };
+    const organizationOwner: ClaudeBillingOwner = {
+      kind: 'organization',
+      organizationId: organization.id,
+    };
+    const [sharedPayer] = await db
+      .update(claude_billing_connections)
+      .set({ status: 'connected', connected_at: '2026-01-01T00:00:00Z' })
+      .where(eq(claude_billing_connections.id, row.id))
+      .returning();
+    if (!sharedPayer) throw new Error('Missing shared payer fixture');
+    await shareClaudeBillingConnection(personal, organizationOwner, user.id);
+    const [unavailable] = await db
+      .update(claude_billing_connections)
+      .set({ status: 'billing_unavailable' })
+      .where(eq(claude_billing_connections.id, row.id))
+      .returning();
+    if (!unavailable) throw new Error('Missing unavailable payer fixture');
+    const pending = await consumeClaudeBillingPending();
+    if (!pending) throw new Error('Missing pending fixture');
+    jest
+      .mocked(consumeClaudeBillingPending)
+      .mockResolvedValue({ ...pending, connectionVersion: unavailable.updated_at });
+    const generation = claudeBillingByokEligibilityCacheGeneration();
+    const personalKey = claudeBillingByokEligibilityOwnerKey(personal);
+    const organizationKey = claudeBillingByokEligibilityOwnerKey(organizationOwner);
+    writeClaudeBillingByokEligibilityCache(personalKey, false, generation);
+    writeClaudeBillingByokEligibilityCache(organizationKey, false, generation);
+
+    expect((await callback()).headers.get('location')).toContain('claude_billing=connected');
+
+    expect(readClaudeBillingByokEligibilityCache(personalKey)).toBeNull();
+    expect(readClaudeBillingByokEligibilityCache(organizationKey)).toBeNull();
   });
 
   it('starts an organization link for an organization owner or admin', async () => {

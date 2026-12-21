@@ -2,6 +2,11 @@ import 'server-only';
 import { readDb, type db } from '@kilocode/web-shared/lib/drizzle';
 import { resolveConnectionConnector } from '@kilocode/web-shared/lib/ai-gateway/connector';
 import type { OpenAiChatGptStoredConnection } from './store';
+import {
+  openAiChatGptConnectorCacheGeneration,
+  readOpenAiChatGptConnectorCache,
+  writeOpenAiChatGptConnectorCache,
+} from './connector-cache';
 
 /**
  * Whether the person recorded as an organization's shared-services ChatGPT
@@ -17,5 +22,18 @@ export async function openAiChatGptConnectorGone(
 ): Promise<boolean> {
   const createdBy = stored.createdBy.trim();
   if (!createdBy) return false;
-  return (await resolveConnectionConnector(createdBy, fromDb)).kind === 'gone';
+
+  // A caller reading the primary needs the immediate answer: a just-deleted or
+  // just-reconnected account must not be hidden by a cached replica result.
+  if (fromDb !== readDb) {
+    return (await resolveConnectionConnector(createdBy, fromDb)).kind === 'gone';
+  }
+
+  const generation = openAiChatGptConnectorCacheGeneration();
+  const cached = readOpenAiChatGptConnectorCache(createdBy);
+  if (cached !== null) return cached;
+
+  const gone = (await resolveConnectionConnector(createdBy, fromDb)).kind === 'gone';
+  writeOpenAiChatGptConnectorCache(createdBy, gone, generation);
+  return gone;
 }

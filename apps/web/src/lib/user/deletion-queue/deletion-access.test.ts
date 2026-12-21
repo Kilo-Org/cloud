@@ -4,6 +4,13 @@ import { kilocode_users, passkey_credentials, session_step_up_proofs } from '@ki
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { openAiChatGptConnectorGone } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector';
+import {
+  openAiChatGptConnectorCacheGeneration,
+  readOpenAiChatGptConnectorCache,
+  resetOpenAiChatGptConnectorCacheForTest,
+  writeOpenAiChatGptConnectorCache,
+} from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
 import { disableUserAccessForDeletion } from './deletion-access';
 
 describe('disableUserAccessForDeletion', () => {
@@ -52,5 +59,29 @@ describe('disableUserAccessForDeletion', () => {
       .where(eq(session_step_up_proofs.id, proof!.id));
     expect(revoked?.revoked_reason).toBe('deletion');
     expect(revoked?.revoked_at).not.toBeNull();
+  });
+
+  it('defers connector cache invalidation until after the transaction commits', async () => {
+    const user = await insertTestUser();
+    const actor = await insertTestUser({ is_admin: true });
+    resetOpenAiChatGptConnectorCacheForTest();
+    let invalidateAfterCommit: (() => void) | undefined;
+
+    await db.transaction(async tx => {
+      invalidateAfterCommit = await disableUserAccessForDeletion(tx, {
+        userId: user.id,
+        requestedByKiloUserId: actor.id,
+        nowIso: new Date().toISOString(),
+      });
+      // A concurrent lookup sees the pre-commit account row as present and
+      // repopulates the cache after any in-transaction invalidation would run.
+      writeOpenAiChatGptConnectorCache(user.id, false, openAiChatGptConnectorCacheGeneration());
+      expect(readOpenAiChatGptConnectorCache(user.id)).toBe(false);
+    });
+
+    expect(invalidateAfterCommit).toEqual(expect.any(Function));
+    invalidateAfterCommit?.();
+    expect(readOpenAiChatGptConnectorCache(user.id)).toBeNull();
+    await expect(openAiChatGptConnectorGone({ createdBy: user.id })).resolves.toBe(true);
   });
 });

@@ -9,7 +9,7 @@ import {
   platform_oauth_credentials,
 } from '@kilocode/db/schema';
 import { fenceInstallationWorkGrants } from '@kilocode/db/unattended-work-grants';
-import { eq, and, isNull, sql } from 'drizzle-orm';
+import { eq, and, isNull } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import {
   GITLAB_PROJECT_NOT_IN_CACHE_MESSAGE,
@@ -24,6 +24,7 @@ import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants'
 import { updateRepositoriesForIntegration } from '@/lib/integrations/db/platform-integrations';
 import { ownerCondition } from '@/lib/integrations/db/predicates';
 import {
+  lockAgentConfig,
   resetCodeReviewConfigForOwner,
   gitLabReviewProjectSelected,
   type AgentConfigOwner,
@@ -2022,7 +2023,6 @@ async function writeStoredProjectAccessToken(
     authorizedAccountId,
   });
   const validatedAt = new Date().toISOString();
-  const ownerLockKey = `agent-config:${owner.type}:${owner.id}:gitlab:code_review`;
   const projectCredentialCondition = and(
     eq(platform_access_token_credentials.platform_integration_id, integration.id),
     eq(platform_access_token_credentials.provider_credential_type, 'project_access_token'),
@@ -2064,7 +2064,7 @@ async function writeStoredProjectAccessToken(
     // Same order as `enrollGitLabForgeGrant` and the agent-config writers: the advisory config
     // lock first, then the integration row. A config save or enrollment cannot commit between the
     // eligibility read below and the credential write.
-    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${ownerLockKey}, 0))`);
+    await lockAgentConfig(tx, { owner, platform: PLATFORM.GITLAB, agentType: 'code_review' });
     // One lock order for config saves, reconnects, enrollment and provisioning: config advisory,
     // integration lifecycle advisory (inside this read), then the integration row lock. Taking the
     // row lock first would deadlock against a reconnect that holds the lifecycle lock.

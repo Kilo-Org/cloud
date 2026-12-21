@@ -76,6 +76,27 @@ function agentConfigOwnerConditions(owner: AgentConfigOwner, agentType: string, 
   ];
 }
 
+type AgentConfigLockScope = { owner: AgentConfigOwner; platform: string; agentType: string };
+
+/** Acquires the transaction-scoped advisory lock every agent-config writer shares. */
+export async function lockAgentConfig(
+  tx: DrizzleTransaction,
+  { owner, platform, agentType }: AgentConfigLockScope
+): Promise<void> {
+  const key = `agent-config:${owner.type}:${owner.id}:${platform}:${agentType}`;
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`);
+}
+
+async function lockAgentConfigRow(tx: DrizzleTransaction, scope: AgentConfigLockScope) {
+  await lockAgentConfig(tx, scope);
+  const [row] = await tx
+    .select()
+    .from(agent_configs)
+    .where(and(...agentConfigOwnerConditions(scope.owner, scope.agentType, scope.platform)))
+    .for('update');
+  return row;
+}
+
 /**
  * Checks the GitHub automation sharing guard. It applies when `is_enabled` is true
  * or when a feature flag turns the Code Reviewer on, because both make it post to
@@ -410,14 +431,7 @@ function createDeferredSettlementController(
     heldTx: DrizzleTransaction,
     settlementOptions?: DeferredSettlementOptions
   ): Promise<DeferredWorkGrantSettlement> => {
-    await heldTx.execute(
-      sql`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-config:${input.owner.type}:${input.owner.id}:${input.platform}:${input.agentType}`}, 0))`
-    );
-    const [current] = await heldTx
-      .select()
-      .from(agent_configs)
-      .where(and(...agentConfigOwnerConditions(input.owner, input.agentType, input.platform)))
-      .for('update');
+    const current = await lockAgentConfigRow(heldTx, input);
     // The held settlement only applies to the exact row this write produced; a later save
     // replaced it, so its settlement stands and this write is superseded.
     if (
@@ -583,13 +597,7 @@ export async function upsertAgentConfigForOwner(
   try {
     written = await withPreparedConsent(prepared, preEnrolled =>
       db.transaction(async tx => {
-        const ownerKey = `agent-config:${data.owner.type}:${data.owner.id}:${data.platform}:${data.agentType}`;
-        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${ownerKey}, 0))`);
-        const [predecessor] = await tx
-          .select()
-          .from(agent_configs)
-          .where(and(...agentConfigOwnerConditions(data.owner, data.agentType, data.platform)))
-          .for('update');
+        const predecessor = await lockAgentConfigRow(tx, data);
         await assertAgentConfigCanBeEnabled({
           owner: data.owner,
           platform: data.platform,
@@ -698,9 +706,7 @@ export async function createOrEnableAgentConfigForOwner(data: {
   try {
     outcome = await withPreparedConsent(prepared, preEnrolled =>
       db.transaction(async tx => {
-        await tx.execute(
-          sql`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-config:${data.owner.type}:${data.owner.id}:${data.platform}:${data.agentType}`}, 0))`
-        );
+        await lockAgentConfig(tx, data);
         await assertAgentConfigCanBeEnabled({
           owner: data.owner,
           platform: data.platform,
@@ -788,14 +794,7 @@ export async function setAgentEnabledForOwner(
   try {
     written = await withPreparedConsent(prepared, preEnrolled =>
       db.transaction(async tx => {
-        await tx.execute(
-          sql`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-config:${owner.type}:${owner.id}:${platform}:${agentType}`}, 0))`
-        );
-        const [predecessor] = await tx
-          .select()
-          .from(agent_configs)
-          .where(and(...agentConfigOwnerConditions(owner, agentType, platform)))
-          .for('update');
+        const predecessor = await lockAgentConfigRow(tx, { owner, platform, agentType });
         await assertAgentConfigCanBeEnabled({
           owner,
           platform,

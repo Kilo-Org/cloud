@@ -2844,6 +2844,24 @@ describe('logMicrodollarUsage', () => {
     );
     const { core, metadata } = await defineMicrodollarUsage();
     const usage = { ...core, kilo_user_id: user.id, organization_id: organization.id, cost: 400 };
+    // Explicit sparse payload: populated dictionaries still upsert, but strictly-null
+    // scalar and routing dictionaries must not open a DML target at all.
+    const sparseMetadata = {
+      ...metadata,
+      finish_reason: null,
+      editor_name: null,
+      feature: null,
+      mode: null,
+      auto_model: null,
+      reasoning_setting: null,
+      inference_region: null,
+      system_prompt_kind: null,
+      picked_model: null,
+      fresh_pick_model: null,
+      picked_variant: null,
+      fresh_pick_variant: null,
+      routing_table_version: null,
+    };
     const requestId = 'req-org-usage-lock-order';
 
     const blockerReleased = Promise.withResolvers<void>();
@@ -2869,7 +2887,7 @@ describe('logMicrodollarUsage', () => {
     let write: ReturnType<typeof insertUsageRecord> | undefined;
     try {
       const pid = await Promise.race([blockerPid.promise, blockerFinished]);
-      write = insertUsageRecord(usage, metadata, {
+      write = insertUsageRecord(usage, sparseMetadata, {
         request_id: requestId,
         payload: { requestId, accountId: `user:${user.id}`, costMicrodollars: usage.cost },
       });
@@ -2900,6 +2918,24 @@ describe('logMicrodollarUsage', () => {
       expect(held.map(row => row.relation)).toEqual(
         expect.arrayContaining(['microdollar_usage', 'bouncer_usage_event_outbox', 'organizations'])
       );
+      const heldRelations = held.map(row => row.relation);
+      // Populated dictionaries keep their write locks; empty dictionaries take none.
+      expect(heldRelations).toEqual(expect.arrayContaining(['http_user_agent', 'api_kind']));
+      for (const emptyDictionary of [
+        'finish_reason',
+        'editor_name',
+        'feature',
+        'mode',
+        'auto_model',
+        'reasoning_setting',
+        'inference_region',
+        'system_prompt_kind',
+        'routing_model',
+        'routing_variant',
+        'routing_table_version',
+      ]) {
+        expect(heldRelations).not.toContain(emptyDictionary);
+      }
       expect(waiting.query).toContain('INSERT INTO "organization_user_usage"');
       // The organization row stays unlocked until the member row is acquired.
       await db.transaction(tx =>
@@ -2948,6 +2984,119 @@ describe('logMicrodollarUsage', () => {
       .from(bouncer_usage_event_outbox)
       .where(eq(bouncer_usage_event_outbox.request_id, requestId));
     expect(outbox).toHaveLength(1);
+    const sparseStored = await readRoutingMetadata(usage.id);
+    expect(sparseStored).toMatchObject({
+      finish_reason_id: null,
+      editor_name_id: null,
+      feature_id: null,
+      mode_id: null,
+      auto_model_id: null,
+      reasoning_setting_id: null,
+      inference_region_id: null,
+      system_prompt_kind_id: null,
+      picked_model_id: null,
+      fresh_pick_model_id: null,
+      picked_variant_id: null,
+      fresh_pick_variant_id: null,
+      routing_table_version_id: null,
+      picked_model: null,
+      picked_variant: null,
+      routing_table_version: null,
+    });
+    expect(sparseStored?.http_user_agent_id).not.toBeNull();
+    expect(sparseStored?.api_kind_id).not.toBeNull();
+  });
+
+  test('empty routing dictionary between populated model and version takes no write lock', async () => {
+    const user = await insertTestUser({
+      id: 'test-empty-routing-variant-user',
+      microdollars_used: 0,
+      google_user_email: 'empty-routing-variant@example.com',
+    });
+    const organization = await createTestOrganization(
+      'Empty variant organization',
+      user.id,
+      10_000
+    );
+    const { core: seedCore, metadata: seedMetadata } = await defineMicrodollarUsage();
+    await insertUsageRecord(
+      { ...seedCore, kilo_user_id: user.id, organization_id: organization.id, cost: 100 },
+      seedMetadata
+    );
+    const { core, metadata } = await defineMicrodollarUsage();
+    const usage = { ...core, kilo_user_id: user.id, organization_id: organization.id, cost: 400 };
+    const routingValues = {
+      picked_model: 'empty-variant/model',
+      fresh_pick_model: 'empty-variant/model',
+      picked_variant: null,
+      fresh_pick_variant: null,
+      routing_table_version: 'empty-variant/version',
+    };
+    const routingMetadata = { ...metadata, ...routingValues };
+
+    const blockerReleased = Promise.withResolvers<void>();
+    const blockerPid = Promise.withResolvers<number>();
+    const blocker = db.transaction(async tx => {
+      const { rows } = await tx.execute<{ pid: number }>(sql`
+        SELECT pg_backend_pid() AS pid
+        FROM organization_user_usage
+        WHERE organization_id = ${organization.id} AND kilo_user_id = ${user.id}
+        FOR UPDATE
+      `);
+      assert.ok(rows[0]);
+      blockerPid.resolve(rows[0].pid);
+      await blockerReleased.promise;
+    });
+    const blockerFinished = blocker.then(() => {
+      throw new Error('the blocker transaction finished before the empty-dictionary check');
+    });
+    let stopPolling = false;
+    let polling: Promise<{ pid: number }> | undefined;
+    let write: ReturnType<typeof insertUsageRecord> | undefined;
+    try {
+      const pid = await Promise.race([blockerPid.promise, blockerFinished]);
+      write = insertUsageRecord(usage, routingMetadata);
+      const writerFinished = write.then(result => {
+        assert.ok(result, 'the usage write failed before the empty-dictionary check');
+        throw new Error('the usage write finished without waiting on the held member row');
+      });
+      polling = (async () => {
+        const deadline = performance.now() + 2_000;
+        while (!stopPolling && performance.now() < deadline) {
+          const { rows } = await db.execute<{ pid: number }>(sql`
+            SELECT pid FROM pg_stat_activity WHERE ${pid} = ANY(pg_blocking_pids(pid))
+          `);
+          if (rows[0]) return rows[0];
+          if (!stopPolling) await new Promise(resolve => setTimeout(resolve, 25));
+        }
+        throw new Error('the usage write never waited on the held organization_user_usage row');
+      })();
+      const waiting = await Promise.race([polling, blockerFinished, writerFinished]);
+      const { rows: held } = await db.execute<{ relation: string }>(sql`
+        SELECT relation::regclass::text AS relation
+        FROM pg_locks
+        WHERE pid = ${waiting.pid} AND locktype = 'relation' AND mode = 'RowExclusiveLock' AND granted
+      `);
+      const heldRelations = held.map(row => row.relation);
+      expect(heldRelations).toEqual(
+        expect.arrayContaining(['routing_model', 'routing_table_version'])
+      );
+      expect(heldRelations).not.toContain('routing_variant');
+    } finally {
+      stopPolling = true;
+      blockerReleased.resolve();
+      await Promise.allSettled([blocker, write, polling]);
+    }
+    await expect(write).resolves.toMatchObject({ usageId: usage.id, wasRedelivery: false });
+    expect(await readRoutingMetadata(usage.id)).toMatchObject(routingValues);
+    await expect(insertUsageRecord(usage, routingMetadata)).resolves.toMatchObject({
+      usageId: usage.id,
+    });
+    const [organizationRow] = await db
+      .select({ microdollarsUsed: organizations.microdollars_used })
+      .from(organizations)
+      .where(eq(organizations.id, organization.id));
+    expect(organizationRow?.microdollarsUsed).toBe(500);
   });
 
   // A redelivery of the same usage id can reach the write while, or after, the

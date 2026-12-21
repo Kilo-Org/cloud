@@ -791,7 +791,15 @@ async function sendFirstMicrodollarUsageEventIfNeeded(
  * rare concurrent insert races where two transactions both see no existing row
  * (due to CTE snapshot semantics) and both attempt to insert.
  */
-const createUpsertCTE = (metaDataKindName: SQL, value: string | null): SQL => sql`
+const createUpsertCTE = (metaDataKindName: SQL, value: string | null): SQL =>
+  // Strictly null only: empty and whitespace strings retain their dictionary row. A null
+  // needs no DML target, so emit only the final typed empty relation downstream reads.
+  value === null
+    ? sql`
+${metaDataKindName}_cte AS (
+  SELECT NULL::integer AS ${metaDataKindName}_id WHERE false
+)`
+    : sql`
 ${metaDataKindName}_value AS (
   SELECT value
   FROM (VALUES (${value})) v(value)

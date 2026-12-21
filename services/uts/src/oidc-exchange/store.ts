@@ -10,6 +10,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { auditClientId, writeAuditEvent } from '../audit/write';
 import type { JtiUse } from '../bff/client-auth';
+import { advisoryHashLockSql } from '../db/advisory-locks';
 import type { IdentityStore, UtsDb } from '../db/client';
 import {
   accounts,
@@ -395,9 +396,7 @@ export async function createOidcTrustPolicy(
   tx: UtsDb,
   input: PreparedOidcTrustPolicyInput & { gatePassId: string }
 ): Promise<StoredOidcTrustPolicy> {
-  await tx.execute(
-    sql`SELECT pg_advisory_xact_lock(hashtext('oidc_policy:' || ${input.botUserId}))`
-  );
+  await tx.execute(sql`SELECT ${advisoryHashLockSql('oidcPolicy', sql`${input.botUserId}`)}`);
   const existing = await tx
     .select({ id: oidcTrustPolicies.id })
     .from(oidcTrustPolicies)

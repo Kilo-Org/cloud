@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { and, eq, exists, isNotNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
+import { advisoryLockSql } from '../db/advisory-locks';
 import { IdentityStoreError, type UtsDb } from '../db/client';
 import { accounts, passkeyCredentials, pendingMailboxMoves, signInMethods } from '../db/schema';
 import type { FeedMode } from '../grants/end';
@@ -137,7 +138,7 @@ export function importBytes(value: string) {
 
 export function lockMailboxes(tx: UtsDb, ...addresses: (string | undefined)[]) {
   return tx.execute(sql`
-    SELECT pg_advisory_xact_lock(hashtextextended('uts.primary_email:' || address, 0))
+    SELECT ${advisoryLockSql('primaryEmail', sql`address`, 'exclusive')}
     FROM (SELECT DISTINCT address FROM unnest(${sql.param(addresses.filter(address => address !== undefined))}::text[]) AS item(address)) AS ordered
     ORDER BY address
   `);

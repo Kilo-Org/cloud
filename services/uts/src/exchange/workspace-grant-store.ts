@@ -10,6 +10,7 @@ import { and, eq, isNull, lt, notExists, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import type { z } from 'zod';
 import { writeAuditEvent } from '../audit/write';
+import { advisoryLockSql } from '../db/advisory-locks';
 import type { IdentityStore, UtsDb } from '../db/client';
 import {
   accounts,
@@ -255,7 +256,7 @@ export function revokeWorktreeGrant(
   return store.transaction(async tx => {
     const { grantId } = binding;
     await tx.execute(
-      sql`select pg_advisory_xact_lock(hashtextextended('worktree_runtime_grant:' || ${grantId}::uuid::text, 0))`
+      sql`select ${advisoryLockSql('worktreeRuntimeGrant', sql`${grantId}::uuid::text`, 'exclusive')}`
     );
     const [mismatch] = await tx
       .select({ id: worktrees.id })
@@ -286,11 +287,12 @@ export function worktreeGrant(
     const { grantId, ownerId, organizationId } = destination;
     const key = eq(worktrees.id, grantId);
     const match = sql`${worktrees.binding} = ${JSON.stringify(binding)}::jsonb`;
-    const subjectLock = sql`pg_advisory_xact_lock_shared(hashtextextended('uts.subject:' || ${ownerId}::text, 0))`;
-    const grantLock =
-      action === 'issue'
-        ? sql`pg_advisory_xact_lock(hashtextextended('worktree_runtime_grant:' || ${grantId}::uuid::text, 0))`
-        : sql`pg_advisory_xact_lock_shared(hashtextextended('worktree_runtime_grant:' || ${grantId}::uuid::text, 0))`;
+    const subjectLock = advisoryLockSql('subject', sql`${ownerId}::text`, 'shared');
+    const grantLock = advisoryLockSql(
+      'worktreeRuntimeGrant',
+      sql`${grantId}::uuid::text`,
+      action === 'issue' ? 'exclusive' : 'shared'
+    );
     await tx.execute(sql`select ${subjectLock}, ${grantLock}`);
     const authorityVersion = authorityAnswerVersion(authority);
     const probe = { subject: ownerId, authorityVersion, retiredId: grantId };
@@ -481,11 +483,12 @@ export function sidebarGrant(
       eq(sidebar.id, grantId),
       sql`${sidebar.parentBinding} = ${JSON.stringify(parent)}::jsonb`
     );
-    const subjectLock = sql`pg_advisory_xact_lock_shared(hashtextextended('uts.subject:' || ${ownerId}::text, 0))`;
-    const grantLock =
-      action === 'register' || action === 'revoke'
-        ? sql`pg_advisory_xact_lock(hashtextextended('workspace_sidebar_grant:' || ${grantId}::uuid::text, 0))`
-        : sql`pg_advisory_xact_lock_shared(hashtextextended('workspace_sidebar_grant:' || ${grantId}::uuid::text, 0))`;
+    const subjectLock = advisoryLockSql('subject', sql`${ownerId}::text`, 'shared');
+    const grantLock = advisoryLockSql(
+      'workspaceSidebarGrant',
+      sql`${grantId}::uuid::text`,
+      action === 'register' || action === 'revoke' ? 'exclusive' : 'shared'
+    );
     await tx.execute(sql`select ${subjectLock}, ${grantLock}`);
     const authorityVersion = authorityAnswerVersion(authority);
     const storedFields = {

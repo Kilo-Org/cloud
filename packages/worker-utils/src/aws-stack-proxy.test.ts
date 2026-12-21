@@ -12,6 +12,7 @@ import {
   awsStackProxySupportsGitSigning,
   awsStackProxyWorkerMessageSchema,
 } from './aws-stack-proxy.js';
+import { isNetworkSecretAlias } from './network-secret-substitution.js';
 
 const ids = {
   id: '11111111-1111-4111-8111-111111111111',
@@ -45,6 +46,37 @@ describe('AWS stack proxy stack identity', () => {
       { installation, account: valid.account },
     ])
       expect(awsStackProxyReleaseHealthRequestSchema.safeParse(value).success).toBe(false);
+  });
+});
+
+describe('AWS stack proxy network secret message', () => {
+  const message = (credential: string) => ({
+    type: 'secret',
+    id: ids.id,
+    sandboxId: ids.sandboxId,
+    allocationId: ids.allocationId,
+    credential,
+    method: 'GET',
+    url: 'https://api.example.com/',
+  });
+  const alias = (namespace: string) => `kcp1.${namespace}.secret.${'a'.repeat(64)}`;
+
+  it('accepts the long namespaces substitution accepts', () => {
+    const credential = alias('n'.repeat(300));
+    expect(isNetworkSecretAlias(credential)).toBe(true);
+    expect(awsStackProxyMessageSchema.safeParse(message(credential)).success).toBe(true);
+  });
+
+  it('rejects malformed aliases wherever substitution does', () => {
+    for (const credential of [
+      alias(''),
+      `kcp1.${'n'.repeat(300)}.token.${'a'.repeat(64)}`,
+      `kcp1.${'n'.repeat(300)}.secret.${'g'.repeat(64)}`,
+      `kcp1.ns.secret.${'a'.repeat(64)}.extra`,
+    ]) {
+      expect(isNetworkSecretAlias(credential)).toBe(false);
+      expect(awsStackProxyMessageSchema.safeParse(message(credential)).success).toBe(false);
+    }
   });
 });
 

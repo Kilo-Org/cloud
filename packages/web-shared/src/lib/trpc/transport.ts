@@ -13,7 +13,7 @@ import {
   isUnconfirmedInitialAdmission,
   isUnconfirmedMessageSend,
 } from '@kilocode/app-shared/cloud-agent-error';
-import { PublicErrorCodeSchema } from '@kilocode/worker-utils/client-error';
+import { ClientErrorSchema, PublicErrorCodeSchema } from '@kilocode/worker-utils/client-error';
 import * as z from 'zod';
 
 type JsonSchema = Record<string, unknown>;
@@ -163,9 +163,7 @@ export const TrpcErrorDataSchema = z
     supportAccessReason: z.string().optional(),
     error: PublicErrorCodeSchema.optional(),
     retryable: z.boolean().optional(),
-    clientError: z
-      .object({ code: z.string(), message: z.string(), retryable: z.boolean() })
-      .optional(),
+    clientError: ClientErrorSchema.optional(),
   })
   .passthrough();
 

@@ -195,7 +195,13 @@ import {
   resourceOriginOf,
   TokenResponseSchema,
 } from './oauth';
-import { KILO_PI_CLIENT_ID, firstPartyClient, isKiloWebLoopbackRedirect } from './clients';
+import {
+  KILO_MOBILE_CLIENT_ID,
+  KILO_MOBILE_REDIRECT_URI,
+  KILO_PI_CLIENT_ID,
+  firstPartyClient,
+  isKiloWebLoopbackRedirect,
+} from './clients';
 import {
   KILO_API_AUDIENCE,
   KILO_API_HOME_WIDGET_SCOPE,
@@ -2683,6 +2689,16 @@ describe('the first-party clients', () => {
       redirect: { kind: 'loopback', path: '/callback' },
       deviceGrant: true,
       attestation: 'none',
+    });
+  });
+
+  it('share the mobile redirect URI with the registered mobile client', () => {
+    const mobile = firstPartyClient(KILO_MOBILE_CLIENT_ID);
+    expect(mobile?.kind).toBe('public_native');
+    if (mobile?.kind !== 'public_native') throw new Error('mobile client must be registered');
+    expect(mobile.redirect).toEqual({
+      kind: 'private_use_scheme',
+      uri: KILO_MOBILE_REDIRECT_URI,
     });
   });
 });

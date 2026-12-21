@@ -1,4 +1,13 @@
-import { KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE } from '@kilocode/uts-contracts';
+import {
+  KILO_API_AUDIENCE,
+  KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_EXTENSION_CLIENT_ID,
+  KILO_EXTENSION_ORG_AGENT_SCOPES,
+  KILO_MCP_AUDIENCE,
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_MOBILE_CLIENT_ID,
+  KILO_MOBILE_REDIRECT_URI,
+} from '@kilocode/uts-contracts';
 import { getTableName, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -31,6 +40,8 @@ const CHALLENGE = 'code-challenge';
 const AUTH_TIME = new Date('2026-01-01T00:00:00.000Z');
 const JKT = Buffer.alloc(32, 7);
 const MCP_SCOPE = KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE;
+const MOBILE_SCOPE = KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE;
+const EXTENSION_REDIRECT = `https://${'a'.repeat(32)}.chromiumapp.org/kilo-account`;
 
 const dialect = new PgDialect();
 
@@ -467,6 +478,109 @@ describe('codes browser session query reuse', () => {
     expect(result).toEqual({ outcome: 'invalid_grant', feedEntries: [] });
     expect(state.updates).toBe(0);
     expect(state.inserts).toBe(0);
+  });
+
+  it('issueCode accepts canonical extension scopes, audience, and redirect', async () => {
+    const input = {
+      ...issueInput(),
+      client: {
+        kind: 'first_party' as const,
+        clientId: KILO_EXTENSION_CLIENT_ID,
+        dpopJkt: new Uint8Array(32).fill(2),
+      },
+      redirectUri: EXTENSION_REDIRECT,
+      scopes: [...KILO_EXTENSION_ORG_AGENT_SCOPES],
+      audiences: [KILO_API_AUDIENCE],
+    };
+
+    const result = await issueCode(fakeTx(), input, optionalAuthority(), liveSessionSso());
+
+    expect(result).toEqual({ outcome: 'issued', orgRole: 'member' });
+  });
+
+  it('issueCode refuses swapped extension scopes', async () => {
+    const input = {
+      ...issueInput(),
+      client: {
+        kind: 'first_party' as const,
+        clientId: KILO_EXTENSION_CLIENT_ID,
+        dpopJkt: new Uint8Array(32).fill(2),
+      },
+      redirectUri: EXTENSION_REDIRECT,
+      scopes: [...KILO_EXTENSION_ORG_AGENT_SCOPES].reverse(),
+      audiences: [KILO_API_AUDIENCE],
+    };
+
+    const result = await issueCode(fakeTx(), input, optionalAuthority(), liveSessionSso());
+
+    expect(result).toEqual({ outcome: 'invalid_scope' });
+  });
+
+  it('issueCode refuses an extension code for another audience', async () => {
+    const input = {
+      ...issueInput(),
+      client: {
+        kind: 'first_party' as const,
+        clientId: KILO_EXTENSION_CLIENT_ID,
+        dpopJkt: new Uint8Array(32).fill(2),
+      },
+      redirectUri: EXTENSION_REDIRECT,
+      scopes: [...KILO_EXTENSION_ORG_AGENT_SCOPES],
+      audiences: [KILO_MCP_AUDIENCE],
+    };
+
+    const result = await issueCode(fakeTx(), input, optionalAuthority(), liveSessionSso());
+
+    expect(result).toEqual({ outcome: 'invalid_scope' });
+  });
+
+  it('issueCode accepts the canonical mobile redirect and audience', async () => {
+    const input = {
+      ...issueInput(),
+      client: {
+        kind: 'first_party' as const,
+        clientId: KILO_MOBILE_CLIENT_ID,
+        dpopJkt: new Uint8Array(32).fill(2),
+      },
+      redirectUri: KILO_MOBILE_REDIRECT_URI,
+      scopes: [MOBILE_SCOPE],
+      audiences: [KILO_API_AUDIENCE],
+    };
+
+    const result = await issueCode(fakeTx(), input, optionalAuthority(), liveSessionSso());
+
+    expect(result).toEqual({ outcome: 'issued', orgRole: 'member' });
+  });
+
+  it('issueCode refuses a mobile code for another redirect or audience', async () => {
+    const base = {
+      ...issueInput(),
+      client: {
+        kind: 'first_party' as const,
+        clientId: KILO_MOBILE_CLIENT_ID,
+        dpopJkt: new Uint8Array(32).fill(2),
+      },
+      redirectUri: KILO_MOBILE_REDIRECT_URI,
+      scopes: [MOBILE_SCOPE],
+      audiences: [KILO_API_AUDIENCE],
+    };
+
+    expect(
+      await issueCode(
+        fakeTx(),
+        { ...base, redirectUri: 'com.kilocode.kiloapp:/other' },
+        optionalAuthority(),
+        liveSessionSso()
+      )
+    ).toEqual({ outcome: 'invalid_scope' });
+    expect(
+      await issueCode(
+        fakeTx(),
+        { ...base, audiences: [KILO_MCP_AUDIENCE] },
+        optionalAuthority(),
+        liveSessionSso()
+      )
+    ).toEqual({ outcome: 'invalid_scope' });
   });
 
   it('exchangeCode skips liveness query when the MCP SSO proof locked the session', async () => {

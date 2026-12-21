@@ -1,8 +1,12 @@
 import {
+  KILO_API_AUDIENCE,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE as MOBILE_SCOPE,
   KILO_EXTENSION_CLIENT_ID,
+  KILO_EXTENSION_ORG_AGENT_SCOPES,
+  KILO_MCP_AUDIENCE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE as MCP_SCOPE,
   KILO_MOBILE_CLIENT_ID,
+  KILO_MOBILE_REDIRECT_URI,
   isKiloExtensionRedirect,
   isKiloExtensionReleaseRedirect,
   isOidcScope,
@@ -152,7 +156,10 @@ export async function issueCode(
   const consentId = client.kind === 'third_party' ? client.consentId : null;
   if (
     mcp &&
-    (firstParty || scopes.length !== 1 || audiences.length !== 1 || audiences[0] !== 'kilo-mcp')
+    (firstParty ||
+      scopes.length !== 1 ||
+      audiences.length !== 1 ||
+      audiences[0] !== KILO_MCP_AUDIENCE)
   ) {
     return { outcome: 'invalid_scope' };
   }
@@ -181,10 +188,10 @@ export async function issueCode(
     extension &&
     (!firstParty ||
       scopes.length !== 2 ||
-      scopes[0] !== 'kilo-api:cloud-agent.sessions.read' ||
-      scopes[1] !== 'kilo-api:cloud-agent.sessions.write' ||
+      scopes[0] !== KILO_EXTENSION_ORG_AGENT_SCOPES[0] ||
+      scopes[1] !== KILO_EXTENSION_ORG_AGENT_SCOPES[1] ||
       audiences.length !== 1 ||
-      audiences[0] !== 'kilo-api' ||
+      audiences[0] !== KILO_API_AUDIENCE ||
       !(input.environment === 'production'
         ? isKiloExtensionReleaseRedirect(redirectUri)
         : input.environment === 'development' && isKiloExtensionRedirect(redirectUri)))
@@ -196,8 +203,8 @@ export async function issueCode(
       !firstParty ||
       scopes.length !== 1 ||
       audiences.length !== 1 ||
-      audiences[0] !== 'kilo-api' ||
-      redirectUri !== 'com.kilocode.kiloapp:/oauth/callback')
+      audiences[0] !== KILO_API_AUDIENCE ||
+      redirectUri !== KILO_MOBILE_REDIRECT_URI)
   ) {
     return { outcome: 'invalid_scope' };
   }

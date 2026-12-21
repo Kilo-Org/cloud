@@ -138,6 +138,9 @@ function kiloWebRedirectUris(environment: UtsEnvironment): readonly string[] {
   return origin === null ? [] : [`${origin}${KILO_WEB_CALLBACK_PATH}`];
 }
 
+/** The mobile app's registered private-use-scheme callback URI. */
+export const KILO_MOBILE_REDIRECT_URI = 'com.kilocode.kiloapp:/oauth/callback';
+
 export const UTS_FIRST_PARTY_CLIENTS: readonly UtsFirstPartyClient[] = [
   {
     kind: 'public_native',
@@ -172,7 +175,7 @@ export const UTS_FIRST_PARTY_CLIENTS: readonly UtsFirstPartyClient[] = [
     clientId: KILO_MOBILE_CLIENT_ID,
     name: 'Kilo mobile app',
     clientClass: 'mobile',
-    redirect: { kind: 'private_use_scheme', uri: 'com.kilocode.kiloapp:/oauth/callback' },
+    redirect: { kind: 'private_use_scheme', uri: KILO_MOBILE_REDIRECT_URI },
     deviceGrant: false,
     attestation: 'required',
   },

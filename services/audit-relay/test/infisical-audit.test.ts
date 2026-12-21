@@ -1817,7 +1817,7 @@ describe('runInfisicalAuditExport with Workers OIDC', () => {
     await resetCursor();
     const mock = oidcSink(() => Response.json({ accessToken: 'short-lived-access' }));
     const result = await runInfisicalAuditExport(
-      { ...testEnv(TOKEN), AUDIT_ENVIRONMENT: 'staging' as Env['AUDIT_ENVIRONMENT'] },
+      { ...testEnv(TOKEN), AUDIT_ENVIRONMENT: 'staging' as unknown as Env['AUDIT_ENVIRONMENT'] },
       NOW,
       mock.impl
     );

@@ -3,6 +3,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import {
   KILO_WEB_CALLBACK_PATH,
   KILO_WEB_CLIENT_ID,
+  PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE,
   UTS_AUTHORIZE_PATH,
   UTS_BROWSER_RECOVERY_REQUEST_PARAM,
   UTS_BROWSER_SESSION_IDLE_SECONDS,
@@ -300,7 +301,7 @@ const COALESCABLE_SESSION_TOKEN_SCOPES: Record<string, true> = {
   'cloud-agent-next:preview-options.read': true,
   'cloud-agent-next:message-result.read': true,
   'cloud-agent-next:session-history.hydrate': true,
-  'cloud-agent-next:environment-build.read': true,
+  [PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE]: true,
   'session-ingest:sessions.read': true,
   'session-ingest:instances.read': true,
   'session-ingest:active-sessions.read': true,

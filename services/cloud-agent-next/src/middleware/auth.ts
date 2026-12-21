@@ -10,6 +10,8 @@ import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/in
 import {
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+  PERSONAL_ENVIRONMENT_BUILD_READ_PATHS,
+  PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE,
   isInteractiveUserUtsGrant,
   orgPendingInteractionsGrant,
 } from '@kilocode/uts-contracts';
@@ -40,10 +42,6 @@ import {
   verifyBotWorkGrant,
   type BotWorkGrant,
 } from '../bot-work-grant.js';
-import {
-  PERSONAL_ENVIRONMENT_BUILD_READ_PATHS,
-  PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE,
-} from '../environment-build/personal-read.js';
 import { kiloApiWriteSessionKey } from '../uts-write-procedures.js';
 import { WORKTREE_CHAT_SCOPE } from '@kilocode/worker-utils/worktree-runtime-grant';
 import { createWorktreeChatAdmission } from '../worktree-chat-admission.js';

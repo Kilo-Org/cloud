@@ -12,6 +12,7 @@ export * from './ci';
 export * from './clients';
 export * from './credential-recovery';
 export * from './environment';
+export * from './environment-build-personal-read';
 export * from './exchange';
 export * from './feed-rpc-auth';
 export * from './discord-stream';

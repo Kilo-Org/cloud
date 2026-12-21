@@ -2,6 +2,10 @@ import 'server-only';
 import { TRPCClientError } from '@trpc/client';
 import { TRPCError } from '@trpc/server';
 import type { z } from 'zod';
+import {
+  PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE,
+  type PersonalEnvironmentBuildRead,
+} from '@kilocode/uts-contracts';
 import { sessionReadUnavailableError } from '@/lib/session-trpc-errors';
 import { previewTargetSchema, type PreviewTarget } from '@cloud-agent-shared/preview-target';
 import {
@@ -22,9 +26,7 @@ type BrowserReadProcedures = {
   'cloud-agent-next:pending-interactions.read': 'getPendingInteractions';
   'cloud-agent-next:org-message-result.read': 'getMessageResult';
   'cloud-agent-next:allocation-offers.read': 'getSandboxSelectionOptions';
-  'cloud-agent-next:environment-build.read':
-    | 'getEnvironmentBuildStatus'
-    | 'getEnvironmentBuildLogs';
+  [PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE]: PersonalEnvironmentBuildRead;
   'cloud-agent-next:message-result.read': 'getMessageResult';
   'cloud-agent-next:session-history.hydrate': 'getSessionMessagesPage';
   'cloud-agent-next:preview-options.read': 'getPreviewOptions';
@@ -65,7 +67,7 @@ async function createScopedBrowserQuery<Target extends ReadTarget>(
           throw new TRPCError({
             code: 'FORBIDDEN',
             message:
-              scope === 'cloud-agent-next:environment-build.read'
+              scope === PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE
                 ? 'Cloud Agent environment access denied'
                 : 'Cloud Agent session access denied',
           });
@@ -117,13 +119,13 @@ export function createScopedOrganizationQuery<Target extends Extract<ReadTarget,
 
 export async function queryScopedEnvironmentBuild(
   ctx: BrowserReadContext,
-  procedure: BrowserReadProcedures['cloud-agent-next:environment-build.read'],
+  procedure: BrowserReadProcedures[typeof PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE],
   input: object,
   unavailable: () => TRPCError
 ) {
   const query = await createScopedBrowserQuery(
     ctx,
-    { scope: 'cloud-agent-next:environment-build.read' },
+    { scope: PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE },
     unavailable
   );
   return query(procedure, input);

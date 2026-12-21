@@ -1,4 +1,5 @@
 import { initTRPC, TRPCError } from '@trpc/server';
+import { PERSONAL_ENVIRONMENT_BUILD_READ_PROCEDURES } from '@kilocode/uts-contracts';
 import {
   INTERNAL_CALLER_HEADER,
   INTERNAL_SERVICE_AUTHORIZATION_HEADER,
@@ -8,7 +9,6 @@ import {
 import type { TRPCContext } from '../types.js';
 import { projectTrpcErrorData } from '../trpc-error.js';
 import { validateScopedWorkerPreparation } from '../cloud-agent-authority.js';
-import { PERSONAL_ENVIRONMENT_BUILD_READ_PROCEDURES } from '../environment-build/personal-read.js';
 import { assertCloudAgentManagementRequest } from '../cloud-agent-child-management.js';
 import {
   INTERNAL_API_KEY_HEADER,

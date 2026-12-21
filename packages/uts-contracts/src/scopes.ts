@@ -21,6 +21,7 @@ import {
   SESSION_INGEST_RUNTIME_WRITE_SCOPE,
 } from './session-ingest-runtime';
 import { UTS_ORG_ROLES, type UtsOrgRole } from './subjects';
+import { PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE } from './environment-build-personal-read';
 import {
   BOT_SESSION_APPLICATIONS,
   BOT_SESSION_SCOPES,
@@ -1042,7 +1043,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     requiresSession: true,
   }),
   // The caller's own personal environment's build status and logs.
-  'cloud-agent-next:environment-build.read': firstPartyScope('cloud-agent-next', [BFF], {
+  [PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE]: firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
   }),
   'cloud-agent-next:pending-interactions.read': firstPartyScope('cloud-agent-next', [BFF], {

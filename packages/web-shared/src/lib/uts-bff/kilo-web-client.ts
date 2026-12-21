@@ -2,6 +2,7 @@ import 'server-only';
 import { STS_SECRET_CRUD, STS_SECRET_CRUD_APPROVE } from '@kilocode/sts-contracts/service-names';
 import {
   KILO_API_DEV_FIXTURES_WRITE_SCOPE,
+  PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE,
   GITHUB_USER_DISCONNECT_SCOPE,
   BrowserSessionEndAllSchema,
   BrowserSessionEndSchema,
@@ -182,7 +183,7 @@ const ACCOUNT_MINT_SCOPES: ReadonlySet<string> = new Set([
   'cloud-agent-next:workspaces.parent.register',
   'cloud-agent-next:allocation-offers.read',
   'cloud-agent-next:org-message-result.read',
-  'cloud-agent-next:environment-build.read',
+  PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE,
   'session-ingest:sessions.read',
   'session-ingest:sessions.share',
   'session-ingest:sessions.rename-notify',

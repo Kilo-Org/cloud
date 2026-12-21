@@ -16,9 +16,6 @@ jest.mock('@/components/ui/RadioGroup', () => ({ RadioButtonGroup: () => null })
 jest.mock('@/components/models/CollapsibleFilterSection', () => ({
   CollapsibleFilterSection: ({ children }: { children: React.ReactNode }) => children,
 }));
-jest.mock('@/components/models/CollapsibleCheckboxFilter', () => ({
-  CollapsibleCheckboxFilter: () => null,
-}));
 jest.mock('@/components/ui/select', () => ({
   Select: ({ children }: { children: React.ReactNode }) => children,
   SelectContent: ({ children }: { children: React.ReactNode }) => children,
@@ -260,6 +257,20 @@ describe('providers and models tabs', () => {
       ...overrides,
     };
   }
+
+  it('keeps decorative flags out of filter values and non-country labels', () => {
+    const props = providerProps({ providerLocationOptions: ['CN', 'Global', 'Unknown'] });
+    const container = mount(createElement(ProvidersTab, props));
+    const labels = Array.from(container.querySelectorAll('label'));
+    const china = labels.find(label => label.textContent === '🇨🇳 China');
+    if (!china) throw new Error('China filter missing');
+    expect(china.querySelector('[aria-hidden="true"]')?.textContent).toBe('🇨🇳');
+    expect(labels.map(label => label.textContent)).toEqual(
+      expect.arrayContaining(['Global', 'Unknown'])
+    );
+    click(china);
+    expect(props.onProviderLocationsFilterChange).toHaveBeenCalledWith(['CN']);
+  });
 
   for (const scope of ['organization', 'group'] as const) {
     it(`counts and changes only eligible shown models in ${scope} scope`, () => {

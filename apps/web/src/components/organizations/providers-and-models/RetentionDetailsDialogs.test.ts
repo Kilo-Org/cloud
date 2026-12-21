@@ -140,9 +140,9 @@ it.each([
     );
 
     expectRetentionStates(document);
-    expect(document.body.textContent).toContain('Headquarters: United States');
+    expect(document.body.textContent).toContain('Headquarters: 🇺🇸 United States');
     if (datacenters?.length) {
-      expect(document.body.textContent).toContain('Datacenters: France, Germany');
+      expect(document.body.textContent).toContain('Datacenters: 🇫🇷 France, 🇩🇪 Germany');
     } else {
       expect(document.body.textContent).not.toContain('Datacenters:');
     }

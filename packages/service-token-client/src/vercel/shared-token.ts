@@ -64,11 +64,11 @@
  *    write is cut short, at the deadline at the latest.
  *
  * Cache cost per request: a memory hit reads nothing; a cache hit is 1 read; a miss that reaches
- * the claim is 5 reads (read, read after jitter, claim check, overlapping token and claim
- * read-back) and 1 write (the marker; for the exchanger 1 more read, the refusal marker, and 1
- * more write, the token), then 2 concurrent reads per poll step (claim check and token read; 3
- * reads and 1 write in the step where the marker has expired and it claims again). `invalidate`
- * adds 1 write for a token this instance exchanged, and
+ * the claim is 5 reads (read, read after jitter, claim check, token read, marker read-back) and
+ * 1 write (the marker; for the exchanger 1 more read, the refusal marker, and 1 more write, the
+ * token), then 2 concurrent reads per poll step (claim check and token read), plus 1 more read
+ * after the token read when the claim sample is not a live marker (3 reads and 1 write in the
+ * step where it claims again). `invalidate` adds 1 write for a token this instance exchanged, and
  * 1 or 2 reads and at most 1 delete for one it took from the cache. A custom environment (step
  * 2b) makes no cache call.
  */
@@ -230,7 +230,7 @@ function asEntry(value: unknown, deployment: string, audience: string): Entry | 
   return asEntryFromClaims(value.token, claims, deployment, audience);
 }
 
-function isClaim(value: unknown): value is { owner: string } {
+function isClaim(value: unknown): value is { owner: string; until?: unknown } {
   return (
     typeof value === 'object' &&
     value !== null &&
@@ -795,23 +795,32 @@ export class SharedExchangedToken {
       const refusedKey = `${key}:refused`;
       let nextExchangeAt = clock.now();
       let markerMissing = false;
-      let prefetchedClaim: { present: boolean; value: unknown } = {
+      let prefetchedClaim: { present: boolean; value: unknown; fresh: boolean } = {
         present: false,
         value: null,
+        fresh: false,
       };
       let owner: string | null = null;
       const ownOwner = (): string => (owner ??= crypto.randomUUID());
+      // A claim marker carries the time it expires: a prefetched sample that still lives cannot be
+      // overwritten, while one whose lifetime elapsed is re-read before any decision.
+      const isLiveClaimSnapshot = (value: unknown): boolean => {
+        if (!isClaim(value)) return false;
+        return typeof value.until === 'number' && value.until > clock.now();
+      };
       const takeClaim = async (): Promise<unknown> => {
         if (prefetchedClaim.present) {
-          const value = prefetchedClaim.value;
-          prefetchedClaim = { present: false, value: null };
-          return value;
+          const { value, fresh } = prefetchedClaim;
+          prefetchedClaim = { present: false, value: null, fresh: false };
+          if (fresh || isLiveClaimSnapshot(value)) return value;
+          return await read(claimKey);
         }
         return await read(claimKey);
       };
       const pollStep = async (): Promise<{
         kept: SharedTokenResult | null;
         claim?: unknown;
+        claimFresh?: boolean;
       }> => {
         if (!settings.claim) {
           return { kept: keep('poll', await readShared()) };
@@ -826,30 +835,34 @@ export class SharedExchangedToken {
           claimRead.cancel();
           return { kept: result };
         }
-        return { kept: null, claim: await claimRead.result };
+        // Only a still-live marker can be trusted from the overlapping sample: absence, an
+        // expired marker, or anything else is re-read after the token read before it decides.
+        const sample = await claimRead.result;
+        if (isLiveClaimSnapshot(sample)) return { kept: null, claim: sample, claimFresh: false };
+        return { kept: null, claim: await read(claimKey), claimFresh: true };
       };
       const mayExchange = async (): Promise<SharedTokenResult | boolean> => {
         if (!settings.claim) return clock.now() >= nextExchangeAt;
         // A marker, this request's own after a 429 included, means someone holds the claim.
         if (isClaim(await takeClaim())) return false;
         const own = ownOwner();
-        await write(claimKey, { owner: own }, settings.claimTtlSeconds);
+        await write(
+          claimKey,
+          { owner: own, until: clock.now() + settings.claimTtlSeconds * 1000 },
+          settings.claimTtlSeconds
+        );
         await wait(settings.settleMs);
-        // Overlap the claim read-back with a token read: a token that landed during the settle
-        // window returns now instead of sleeping a poll backoff and exchanging again.
+        // Read the token first: one that landed during the settle window returns now instead of
+        // sleeping a poll backoff and exchanging again. The marker is read after it, so a slow
+        // token read cannot leave the ownership decision on a marker another instance overwrote.
         const version = this.keyVersion.get(plainKey) ?? 0;
-        const tokenRead = startRead(key);
-        const markerRead = startRead(claimKey);
-        const value = await tokenRead.result;
+        const value = await startRead(key).result;
         const found = sharedFromValue(value, version);
         if (found !== null) {
           const result = keep('poll', found);
-          if (result !== null) {
-            markerRead.cancel();
-            return result;
-          }
+          if (result !== null) return result;
         }
-        const marker = await markerRead.result;
+        const marker = await read(claimKey);
         markerMissing = marker === null;
         if (markerMissing) return clock.now() >= nextExchangeAt;
         report.claimed ||= isClaim(marker) && marker.owner === own;
@@ -886,7 +899,13 @@ export class SharedExchangedToken {
         pollMs = Math.min(pollMs * 2, settings.pollMaxMs);
         const step = await pollStep();
         if (step.kept !== null) return step.kept;
-        if (settings.claim) prefetchedClaim = { present: true, value: step.claim };
+        if (settings.claim) {
+          prefetchedClaim = {
+            present: true,
+            value: step.claim,
+            fresh: step.claimFresh ?? false,
+          };
+        }
       }
       return fail('no token before the deadline');
     }

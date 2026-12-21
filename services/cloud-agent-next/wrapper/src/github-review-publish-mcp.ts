@@ -4,13 +4,23 @@ import { createInterface } from 'node:readline';
 import type { CodeReviewPublicationErrorCode } from '../../src/shared/control-plane-protocol.js';
 import {
   GITHUB_REVIEW_API_BASE_ENV,
-  GITHUB_REVIEW_PUBLICATION_FAILURE_MARKER,
-  GITHUB_REVIEW_SUMMARY_MARKER,
   GITHUB_REVIEW_TARGET_ENV,
   GITHUB_REVIEW_TOOL_NAME,
   parseGitHubReviewTarget,
   type GitHubReviewTarget,
 } from '../../src/shared/github-review-target.js';
+import {
+  KILO_COUNCIL_VERDICT_END,
+  KILO_COUNCIL_VERDICT_START,
+  KILO_REVIEW_GUIDANCE_MARKER,
+  KILO_REVIEW_HISTORY_END,
+  KILO_REVIEW_HISTORY_ENTRY,
+  KILO_REVIEW_HISTORY_START,
+  KILO_REVIEW_PUBLICATION_FAILURE_MARKER,
+  KILO_REVIEW_SUMMARY_MARKER,
+  KILO_REVIEW_SUMMARY_MISSING_MARKER,
+  KILO_USAGE_FOOTER_MARKER,
+} from '../../src/shared/review-summary-markers.js';
 
 const GITHUB_COMMENT_MAX_CHARACTERS = 65_536;
 const ISSUE_COMMENTS_PER_PAGE = 100;
@@ -22,31 +32,34 @@ const PUBLICATION_TOTAL_TIMEOUT_MS = 75_000;
 const MAX_RATE_LIMIT_WAIT_MS = 30_000;
 const PROTOCOL_VERSION_FALLBACK = '2024-11-05';
 
-const HISTORY_BLOCK_PATTERN = /<!-- kilo-review-history -->[\s\S]*?<!-- \/kilo-review-history -->/g;
-const COUNCIL_BLOCK_PATTERN =
-  /<!-- kilo-council-verdict:start -->[\s\S]*?<!-- kilo-council-verdict:end -->/g;
-const USAGE_FOOTER_MARKER = '<!-- kilo-usage -->';
-const GUIDANCE_FOOTER_MARKER = '<!-- kilo-review-guidance -->';
-const REVIEW_SUMMARY_MISSING_MARKER = '<!-- kilo-review-summary-missing -->';
-const FOOTER_MARKERS = [USAGE_FOOTER_MARKER, GUIDANCE_FOOTER_MARKER];
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+const HISTORY_BLOCK_PATTERN = new RegExp(
+  `${escapeRegExp(KILO_REVIEW_HISTORY_START)}[\\s\\S]*?${escapeRegExp(KILO_REVIEW_HISTORY_END)}`,
+  'g'
+);
+const COUNCIL_BLOCK_PATTERN = new RegExp(
+  `${escapeRegExp(KILO_COUNCIL_VERDICT_START)}[\\s\\S]*?${escapeRegExp(KILO_COUNCIL_VERDICT_END)}`,
+  'g'
+);
+const FOOTER_MARKERS = [KILO_USAGE_FOOTER_MARKER, KILO_REVIEW_GUIDANCE_MARKER];
 const FOOTER_TAIL_MAX_LENGTH = 2_000;
 const MAX_SANITIZE_PASSES = 16;
 
-const HISTORY_BLOCK_DELIMITERS = ['<!-- kilo-review-history -->', '<!-- /kilo-review-history -->'];
-const COUNCIL_BLOCK_DELIMITERS = [
-  '<!-- kilo-council-verdict:start -->',
-  '<!-- kilo-council-verdict:end -->',
-];
+const HISTORY_BLOCK_DELIMITERS = [KILO_REVIEW_HISTORY_START, KILO_REVIEW_HISTORY_END];
+const COUNCIL_BLOCK_DELIMITERS = [KILO_COUNCIL_VERDICT_START, KILO_COUNCIL_VERDICT_END];
 // Markers that may sit inside a block delimiter or footer, hiding it until the
 // marker is removed. They are stripped before block matching so a reassembled
 // reserved block is still removed as a whole.
 const INNER_MARKERS = [
-  GITHUB_REVIEW_SUMMARY_MARKER,
-  GITHUB_REVIEW_PUBLICATION_FAILURE_MARKER,
-  REVIEW_SUMMARY_MISSING_MARKER,
-  '<!-- kilo-review-history-entry -->',
-  USAGE_FOOTER_MARKER,
-  GUIDANCE_FOOTER_MARKER,
+  KILO_REVIEW_SUMMARY_MARKER,
+  KILO_REVIEW_PUBLICATION_FAILURE_MARKER,
+  KILO_REVIEW_SUMMARY_MISSING_MARKER,
+  KILO_REVIEW_HISTORY_ENTRY,
+  KILO_USAGE_FOOTER_MARKER,
+  KILO_REVIEW_GUIDANCE_MARKER,
 ];
 // Every marker the publisher reserves. Model-authored bodies must not contain
 // any of them, paired or dangling, so trusted blocks cannot be forged.
@@ -166,7 +179,7 @@ export function composeReviewSummary(input: {
     return { ok: false, reason: 'rejected_body' };
   }
 
-  let composed = `${GITHUB_REVIEW_SUMMARY_MARKER}\n\n${remainder}`;
+  let composed = `${KILO_REVIEW_SUMMARY_MARKER}\n\n${remainder}`;
   if (input.existingBody !== undefined) {
     const council = firstCouncilBlock(input.existingBody);
     const history = firstHistoryBlock(input.existingBody);
@@ -616,7 +629,7 @@ export function createGitHubReviewPublisher(
 
     const owned = comments.filter(comment => String(comment.user?.id ?? '') === target.botUserId);
     const ownedSummaries = owned.filter(comment =>
-      (comment.body ?? '').includes(GITHUB_REVIEW_SUMMARY_MARKER)
+      (comment.body ?? '').includes(KILO_REVIEW_SUMMARY_MARKER)
     );
     const latestSummary = ownedSummaries.sort(
       (a, b) => Date.parse(b.updated_at ?? '') - Date.parse(a.updated_at ?? '')
@@ -640,8 +653,8 @@ export function createGitHubReviewPublisher(
 
     const failureComment = owned.find(
       comment =>
-        (comment.body ?? '').includes(GITHUB_REVIEW_PUBLICATION_FAILURE_MARKER) &&
-        !(comment.body ?? '').includes(GITHUB_REVIEW_SUMMARY_MARKER)
+        (comment.body ?? '').includes(KILO_REVIEW_PUBLICATION_FAILURE_MARKER) &&
+        !(comment.body ?? '').includes(KILO_REVIEW_SUMMARY_MARKER)
     );
     if (failureComment) {
       const composed = composeReviewSummary({

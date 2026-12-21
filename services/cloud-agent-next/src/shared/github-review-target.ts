@@ -21,8 +21,10 @@ export const GITHUB_REVIEW_MCP_BINARY = 'github-review-publish-mcp';
 export const GITHUB_REVIEW_MCP_TIMEOUT_MS = 80_000;
 export const GITHUB_REVIEW_TOOL_NAME = 'publish_review_summary';
 export const GITHUB_REVIEW_TOOL_PERMISSION_KEY = 'code_review_publish_review_summary';
-export const GITHUB_REVIEW_SUMMARY_MARKER = '<!-- kilo-review -->';
-export const GITHUB_REVIEW_PUBLICATION_FAILURE_MARKER = '<!-- kilo-review-publication-failure -->';
+export {
+  KILO_REVIEW_PUBLICATION_FAILURE_MARKER as GITHUB_REVIEW_PUBLICATION_FAILURE_MARKER,
+  KILO_REVIEW_SUMMARY_MARKER as GITHUB_REVIEW_SUMMARY_MARKER,
+} from './review-summary-markers.js';
 
 export type GitHubReviewAppType = 'standard' | 'lite';
 

@@ -3,8 +3,10 @@
  * Appends model + token count info to the review summary posted on GitHub/GitLab.
  */
 
-const USAGE_FOOTER_MARKER = '<!-- kilo-usage -->';
-const REVIEW_GUIDANCE_FOOTER_MARKER = '<!-- kilo-review-guidance -->';
+import {
+  KILO_REVIEW_GUIDANCE_MARKER as REVIEW_GUIDANCE_FOOTER_MARKER,
+  KILO_USAGE_FOOTER_MARKER as USAGE_FOOTER_MARKER,
+} from '@kilocode/app-shared/code-review';
 
 type UsageFooterData = {
   model: string;

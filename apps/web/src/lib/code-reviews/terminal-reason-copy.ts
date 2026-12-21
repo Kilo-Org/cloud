@@ -21,6 +21,10 @@
  * no notice on the pull request.
  */
 
+import {
+  KILO_REVIEW_SUMMARY_MARKER as KILO_REVIEW_MARKER,
+  KILO_REVIEW_SUMMARY_MISSING_MARKER as REVIEW_SUMMARY_NOT_PUBLISHED_MARKER,
+} from '@kilocode/app-shared/code-review';
 import type { CodeReviewTerminalReason } from '@kilocode/db/schema-types';
 
 export type CodeReviewTerminalReasonCopy = {
@@ -47,9 +51,6 @@ export type CodeReviewTerminalReasonCopy = {
   summaryBody: string;
 };
 
-/** Identifies the Kilo summary comment for in-place updates. */
-const KILO_REVIEW_MARKER = '<!-- kilo-review -->';
-
 /**
  * Fixed subtype marker carried by the "summary not published" notice.
  *
@@ -60,7 +61,7 @@ const KILO_REVIEW_MARKER = '<!-- kilo-review -->';
  * publication; the verifier checks the current summary section, never the
  * notice embedded in collapsed prior-summary history.
  */
-export const REVIEW_SUMMARY_NOT_PUBLISHED_MARKER = '<!-- kilo-review-summary-missing -->';
+export { REVIEW_SUMMARY_NOT_PUBLISHED_MARKER };
 
 /**
  * A Map rather than an object literal. Callers pass the raw `terminal_reason`
@@ -209,7 +210,7 @@ export const MODEL_NOT_FOUND_SUMMARY_URL = 'https://app.kilo.ai/code-reviews';
  * not a review summary, so the GitLab verifier excludes it like the copy-map
  * bodies. Owned here so the route and the verifier share one string.
  */
-export const MODEL_NOT_FOUND_SUMMARY_BODY = `<!-- kilo-review -->
+export const MODEL_NOT_FOUND_SUMMARY_BODY = `${KILO_REVIEW_MARKER}
 ## Code Review Summary
 
 The review did not run because the selected model is no longer available.

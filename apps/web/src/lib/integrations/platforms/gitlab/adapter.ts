@@ -1,3 +1,4 @@
+import { KILO_REVIEW_SUMMARY_MARKER } from '@kilocode/app-shared/code-review';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { MAX_INLINE_COMMENT_BODY_CHARS } from '@/lib/code-reviews/core/constants';
 import { PLATFORM } from '@/lib/integrations/core/constants';
@@ -1710,9 +1711,6 @@ export async function fetchGitLabMergeRequestPipelines(params: {
   return readGitLabList<GitLabMergeRequestPipeline>(response, 'MR pipelines fetch');
 }
 
-/** Canonical marker that identifies a Kilo review summary note. */
-const KILO_REVIEW_NOTE_MARKER = '<!-- kilo-review -->';
-
 /**
  * Looks for the <!-- kilo-review --> marker in MR notes.
  *
@@ -1871,7 +1869,7 @@ async function scanKiloReviewNotes(
       let trustedOnPage = false;
       for (const note of data) {
         if (note.system) continue;
-        if (!note.body?.includes(KILO_REVIEW_NOTE_MARKER)) continue;
+        if (!note.body?.includes(KILO_REVIEW_SUMMARY_MARKER)) continue;
         if (note.author.id !== tokenUser.id) {
           otherAuthorMarker = true;
           continue;

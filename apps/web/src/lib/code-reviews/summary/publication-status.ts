@@ -1,8 +1,9 @@
 import { CodeReviewPublicationStatus } from '@kilocode/db/schema-types';
 import {
-  COUNCIL_VERDICT_BLOCK_END,
-  COUNCIL_VERDICT_BLOCK_START,
-} from '@kilocode/worker-utils/code-review-council';
+  KILO_COUNCIL_VERDICT_END as COUNCIL_VERDICT_BLOCK_END,
+  KILO_COUNCIL_VERDICT_START as COUNCIL_VERDICT_BLOCK_START,
+  KILO_REVIEW_SUMMARY_MARKER as KILO_REVIEW_MARKER,
+} from '@kilocode/app-shared/code-review';
 import { getCurrentReviewSummaryForContext, stripReviewSummaryHistory } from './history';
 import { stripReviewSummaryFooter } from './usage-footer';
 import {
@@ -15,8 +16,6 @@ import {
   readGitLabPublicationMarker,
   stripGitLabPublicationMarker,
 } from './gitlab-publication-marker';
-
-const KILO_REVIEW_MARKER = '<!-- kilo-review -->';
 
 export type CodeReviewPublicationObservation =
   | { kind: 'not_applicable' }

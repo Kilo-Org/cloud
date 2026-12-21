@@ -1,3 +1,4 @@
+import { Hono } from 'hono';
 import { STS_ISSUERS } from '@kilocode/sts-contracts';
 import app, { type HonoContext } from '../ai-attribution.worker';
 import {
@@ -5,6 +6,7 @@ import {
   ADMIN_WRITE_ROUTE,
   AI_ATTRIBUTION_STS_AUDIENCE,
   adminRouteFor,
+  registerAdminRoute,
 } from './admin-credential';
 import {
   serviceClaims,
@@ -139,6 +141,48 @@ describe('environment', () => {
     expect(adminRouteFor('DELETE', READ)).toBeNull();
     expect(adminRouteFor('GET', DELETE)).toBeNull();
     expect(adminRouteFor('GET', '/admin/unknown')).toBeNull();
+  });
+
+  it('derives a contract for every admin route registered on the worker', () => {
+    const registered = app.routes.filter(
+      route =>
+        route.path.startsWith('/admin/') &&
+        !route.path.endsWith('/*') &&
+        (route.method === 'GET' || route.method === 'POST' || route.method === 'DELETE')
+    );
+    expect(registered.length).toBeGreaterThan(0);
+    for (const route of registered) {
+      const pathname = route.path.replace(/:[^/]+/g, '42');
+      expect({
+        path: route.path,
+        method: route.method,
+        contract: adminRouteFor(route.method, pathname),
+      }).toEqual({
+        path: route.path,
+        method: route.method,
+        contract: route.method === 'GET' ? ADMIN_READ_ROUTE : ADMIN_WRITE_ROUTE,
+      });
+    }
+  });
+
+  it('records the contract when a route is registered and compiles its path matcher', () => {
+    const isolated = new Hono<HonoContext>();
+    registerAdminRoute(isolated, 'GET', '/admin/registered-check/:id', ADMIN_READ_ROUTE, c =>
+      c.json({})
+    );
+    registerAdminRoute(isolated, 'POST', '/admin/literal.v1/meta', ADMIN_WRITE_ROUTE, c =>
+      c.json({})
+    );
+    expect(
+      isolated.routes.some(
+        route => route.method === 'GET' && route.path === '/admin/registered-check/:id'
+      )
+    ).toBe(true);
+    expect(adminRouteFor('GET', '/admin/registered-check/42')).toBe(ADMIN_READ_ROUTE);
+    expect(adminRouteFor('GET', '/admin/registered-check/42/extra')).toBeNull();
+    expect(adminRouteFor('POST', '/admin/registered-check/42')).toBeNull();
+    expect(adminRouteFor('POST', '/admin/literal.v1/meta')).toBe(ADMIN_WRITE_ROUTE);
+    expect(adminRouteFor('POST', '/admin/literalXv1/meta')).toBeNull();
   });
 
   it('does not read the shared secret for a refused STS token', async () => {

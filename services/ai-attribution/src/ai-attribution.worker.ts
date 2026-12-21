@@ -21,7 +21,14 @@ import {
   attributionUserRateLimitMiddleware,
 } from './util/rate-limit';
 import { adminAuthMiddleware } from './util/admin-auth';
-import { adminReceiver, adminReceiverEnv, type AdminCredentialEnv } from './util/admin-credential';
+import {
+  adminDelete,
+  adminGet,
+  adminPost,
+  adminReceiver,
+  adminReceiverEnv,
+  type AdminCredentialEnv,
+} from './util/admin-credential';
 import {
   AdminAttributionsQueryParams,
   AdminDeleteAttributionParams,
@@ -196,7 +203,7 @@ app.get(adminReceiver.metadataPath, async c => {
   return metadata;
 });
 
-app.post('/admin/attributions/track', async c => {
+adminPost(app, '/admin/attributions/track', async c => {
   const parsed = await parseTrackBody(c, AdminTrackAttributionRequest, 'admin');
   if (!parsed.ok) return parsed.response;
 
@@ -215,7 +222,7 @@ app.post('/admin/attributions/track', async c => {
   return trackAttribution(c, payload, user_id, organization_id);
 });
 
-app.get('/admin/health', c => {
+adminGet(app, '/admin/health', c => {
   return c.json(
     resSuccess({
       status: 'ok',
@@ -224,7 +231,7 @@ app.get('/admin/health', c => {
   );
 });
 
-app.get('/admin/attributions', async c => {
+adminGet(app, '/admin/attributions', async c => {
   const env = c.env;
 
   let params: AdminAttributionsQueryParams;
@@ -261,7 +268,7 @@ app.get('/admin/attributions', async c => {
   }
 });
 
-app.get('/admin/attribution-events', async c => {
+adminGet(app, '/admin/attribution-events', async c => {
   const env = c.env;
 
   let params: AdminAttributionsQueryParams;
@@ -299,7 +306,7 @@ app.get('/admin/attribution-events', async c => {
   }
 });
 
-app.get('/admin/debug-data', async c => {
+adminGet(app, '/admin/debug-data', async c => {
   const env = c.env;
 
   let params: AdminAttributionsQueryParams;
@@ -337,7 +344,7 @@ app.get('/admin/debug-data', async c => {
   }
 });
 
-app.delete('/admin/attribution/:id', async c => {
+adminDelete(app, '/admin/attribution/:id', async c => {
   const env = c.env;
 
   let params: AdminDeleteAttributionParams;

@@ -1,38 +1,30 @@
 import * as z from 'zod';
-import {
-  PR_OBSERVATION_LIMIT,
-  getPrObservationSummary,
-  type prCheckSchema,
-  prMergeabilitySchema,
-  prObservationSummarySchema,
-  prObservationsSchema,
-  resolvePrCheckOutcome,
-  type PrCheckOutcome,
-  type PrMergeability,
-  type PrObservationSummary,
-  type PrObservations,
-} from '@kilocode/app-shared/cloud-agent';
+import * as shared from '@kilocode/app-shared/cloud-agent';
 
 export {
   PR_OBSERVATION_LIMIT,
   getPrObservationSummary,
+  prCheckRunStatusSchema,
+  prCommitStatusStateSchema,
   prMergeabilitySchema,
+  prObservationIdSchema,
+  prObservationShaSchema,
+  prObservationTextSchema,
   prObservationSummarySchema,
+  prObservationTimestampSchema,
   prObservationsSchema,
+  prThreadStateSchema,
+  prUnavailableReasonSchema,
   type PrMergeability,
   type PrObservationSummary,
   type PrObservations,
-};
+  type PrUnavailableReason,
+} from '@kilocode/app-shared/cloud-agent';
 
-const id = z
-  .union([z.number().int().nonnegative(), z.string().max(20).regex(/^\d+$/)])
-  .transform(String);
-const text = z.string().min(1).max(512);
-const sha = z
-  .string()
-  .regex(/^[a-f\d]{40}$/i)
-  .transform(value => value.toLowerCase());
-const timestamp = z.iso.datetime({ offset: true });
+const id = shared.prObservationIdSchema;
+const text = shared.prObservationTextSchema;
+const sha = shared.prObservationShaSchema;
+const timestamp = shared.prObservationTimestampSchema;
 const envelope = z.object({
   installation: z.object({ id }),
   repository: z.object({ id, full_name: text }),
@@ -45,7 +37,7 @@ const checkPayloadSchema = envelope.extend({
     name: text,
     head_sha: sha,
     run_attempt: z.number().int().positive().optional(),
-    status: z.enum(['queued', 'in_progress', 'completed', 'waiting', 'pending', 'requested']),
+    status: shared.prCheckRunStatusSchema,
     conclusion: z.string().nullish(),
     started_at: timestamp.nullish(),
     completed_at: timestamp.nullish(),
@@ -55,7 +47,7 @@ const statusPayloadSchema = envelope.extend({
   id,
   sha,
   context: text,
-  state: z.enum(['pending', 'success', 'failure', 'error']),
+  state: shared.prCommitStatusStateSchema,
   updated_at: timestamp,
 });
 const commentPayloadSchema = envelope.extend({
@@ -79,18 +71,18 @@ const FAILED_CONCLUSIONS = new Set([
 type EventIdentity = { installationId: string; repositoryId: string; repository: string };
 export type PrObservationEvent = EventIdentity &
   (
-    | { kind: 'check'; sha: string; check: z.infer<typeof prCheckSchema> }
+    | { kind: 'check'; sha: string; check: z.infer<typeof shared.prCheckSchema> }
     | {
         kind: 'thread';
         prNumber: number;
         rootId: string | null;
         threadId: string | null;
-        state: 'unresolved' | 'resolved' | 'unknown';
+        state: z.infer<typeof shared.prThreadStateSchema>;
         fromComment: boolean;
       }
   );
 
-export function createEmptyPrObservations(): PrObservations {
+export function createEmptyPrObservations(): shared.PrObservations {
   return {
     version: 1,
     headSha: null,
@@ -107,7 +99,7 @@ export function createEmptyPrObservations(): PrObservations {
   };
 }
 
-function checkRunOutcome(status: string, conclusion: string | null): PrCheckOutcome {
+function checkRunOutcome(status: string, conclusion: string | null): shared.PrCheckOutcome {
   if (status !== 'completed') return 'pending';
   if (conclusion === 'success') return 'passed';
   if (conclusion === 'neutral' || conclusion === 'skipped') return 'skipped';
@@ -115,7 +107,7 @@ function checkRunOutcome(status: string, conclusion: string | null): PrCheckOutc
   return 'unknown';
 }
 
-function commitStatusOutcome(state: 'pending' | 'success' | 'failure' | 'error') {
+function commitStatusOutcome(state: z.infer<typeof shared.prCommitStatusStateSchema>) {
   if (state === 'success') return 'passed';
   if (state === 'pending') return 'pending';
   if (state === 'failure' || state === 'error') return 'failed';
@@ -388,9 +380,9 @@ export function reducePrObservation(
   raw: unknown,
   currentHeadSha: string | null,
   event: PrObservationEvent
-): PrObservations | null {
-  const parsed = prObservationsSchema.safeParse(raw);
-  const state: PrObservations = parsed.success
+): shared.PrObservations | null {
+  const parsed = shared.prObservationsSchema.safeParse(raw);
+  const state: shared.PrObservations = parsed.success
     ? parsed.data
     : {
         ...createEmptyPrObservations(),
@@ -411,7 +403,7 @@ export function reducePrObservation(
     const index = state.checks.findIndex(check => check.key === event.check.key);
     const old = state.checks[index];
     const next = { ...event.check };
-    next.outcome ??= resolvePrCheckOutcome(next);
+    next.outcome ??= shared.resolvePrCheckOutcome(next);
     next.failed = next.outcome === 'failed';
     if (old) {
       const nextId = BigInt(next.id);
@@ -429,7 +421,7 @@ export function reducePrObservation(
         }
       }
       state.checks[index] = next;
-    } else if (state.checks.length < PR_OBSERVATION_LIMIT) state.checks.push(next);
+    } else if (state.checks.length < shared.PR_OBSERVATION_LIMIT) state.checks.push(next);
     else state.checksTruncated = true;
     return state;
   }
@@ -455,7 +447,7 @@ export function reducePrObservation(
     // GitHub supplies no resolution revision; this cache reflects the last received action.
     old.state = event.state;
   } else if (event.rootId) {
-    if (state.threads.length < PR_OBSERVATION_LIMIT)
+    if (state.threads.length < shared.PR_OBSERVATION_LIMIT)
       state.threads.push({ rootId: event.rootId, threadId: event.threadId, state: event.state });
     else state.threadsTruncated = true;
   }

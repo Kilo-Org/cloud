@@ -167,6 +167,15 @@ export const TOKEN_SIGNER_SLOW_MS = 1_000;
 /** A mint whose lifetime, capped at the attestation's `exp`, is below this is refused. */
 export const MIN_TOKEN_LIFETIME_SECONDS = 60;
 
+/** A manager-login signing key signs for 30 days before rotating to `next`. */
+export const MANAGER_KEY_CURRENT_MS = 30 * 24 * 60 * 60 * 1000;
+
+/** The next manager-login key is published 7 days ahead of activation. */
+export const MANAGER_KEY_PUBLISH_AHEAD_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** A retired manager-login key stays published for 7 minutes past retirement. */
+export const MANAGER_KEY_RETIRED_GRACE_MS = 7 * 60 * 1000;
+
 /** A token-signing key signs for 30 days (design 5.7). */
 export const TOKEN_KEY_CURRENT_MS = 30 * 24 * 60 * 60 * 1000;
 

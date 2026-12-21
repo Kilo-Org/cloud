@@ -15,6 +15,8 @@ import { handleRequest } from '../../src/http';
 import {
   JWKS_SNAPSHOT_LIFETIME_MS,
   JWKS_SNAPSHOT_PATH,
+  parseJwksSnapshotPins,
+  verifyJwksSnapshot,
   type JwksSnapshotPayload,
 } from '../../src/jwks-snapshot';
 import type { TokenJwk } from '../../src/tokens/key-ring';
@@ -416,5 +418,50 @@ describe('signed key-set snapshot', () => {
       const after = await instance.signSnapshot(KEY_VERSION, revoked);
       expect(after.jws).not.toBeNull();
     });
+  });
+
+  it('signs and verifies an ML-DSA-87 snapshot and supports dual EdDSA + ML-DSA-87 pin rotation', async () => {
+    const pqPair = await generateKeyPair('ML-DSA-87', { extractable: true });
+    const pqPrivateJwk = await exportJWK(pqPair.privateKey);
+    const pqPub = 'pub' in pqPrivateJwk && typeof pqPrivateJwk.pub === 'string' ? pqPrivateJwk.pub : '';
+    expect(pqPub.length).toBe(3456);
+
+    const dualPinHeader = `${signing.x},${pqPub}`;
+    const pins = parseJwksSnapshotPins(dualPinHeader);
+    expect(pins).not.toBeNull();
+    expect(pins).toHaveLength(2);
+
+    // Seed a fresh ML-DSA-87 snapshot key version via bootstrap secret + dual pin.
+    const pqVersion = 'snapshot-mldsa87-v2';
+    const response = await snapshot({
+      JWKS_SNAPSHOT_KEY_VERSION: pqVersion,
+      JWKS_SNAPSHOT_PUBLIC_KEY: dualPinHeader,
+      JWKS_SNAPSHOT_SIGNING_KEY_PKCS8: JSON.stringify(pqPrivateJwk),
+      TOKEN_SIGNING_KIDS_REVOKED: unusedKid(),
+    });
+    expect(response.status).toBe(200);
+    const pqJws = await response.text();
+    const verifiedPq = await verifyJwksSnapshot(pqJws, pins!, { issuer: config.issuer });
+    expect(verifiedPq.ok).toBe(true);
+    if (verifiedPq.ok) {
+      expect(verifiedPq.alg).toBe('ML-DSA-87');
+      expect(verifiedPq.payload.key_version).toBe(pqVersion);
+    }
+
+    // The same dual-pin set still verifies an EdDSA snapshot during expand-and-contract rollout.
+    const edResponse = await snapshot({
+      JWKS_SNAPSHOT_KEY_VERSION: KEY_VERSION,
+      JWKS_SNAPSHOT_PUBLIC_KEY: dualPinHeader,
+      TOKEN_SIGNING_KIDS_REVOKED: unusedKid(),
+    });
+    expect(edResponse.status).toBe(200);
+    const verifiedEd = await verifyJwksSnapshot(await edResponse.text(), pins!, {
+      issuer: config.issuer,
+    });
+    expect(verifiedEd.ok).toBe(true);
+    if (verifiedEd.ok) {
+      expect(verifiedEd.alg).toBe('EdDSA');
+      expect(verifiedEd.payload.key_version).toBe(KEY_VERSION);
+    }
   });
 });

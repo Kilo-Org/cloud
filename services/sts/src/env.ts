@@ -18,6 +18,7 @@ import { isLoopbackHost, type DbMigrationTargetConfig } from './db-migration-lea
 import type { DbMigrationLeaseDO } from './dos/DbMigrationLeaseDO';
 import { z } from 'zod';
 import type { BundleDO } from './dos/BundleDO';
+import { parseJwksSnapshotPins } from './jwks-snapshot';
 import type { DenialDO } from './dos/DenialDO';
 import type { DeployTokenDO } from './dos/DeployTokenDO';
 import type { GithubAppTokenDO } from './dos/GithubAppTokenDO';
@@ -248,7 +249,9 @@ export const EnvVarsSchema = z.object({
   JWKS_SNAPSHOT_KEY_VERSION: z.union([z.literal(''), JwksSnapshotKeyVersionSchema]).optional(),
   JWKS_SNAPSHOT_PUBLIC_KEY: z
     .string()
-    .regex(/^[A-Za-z0-9_-]{43}$/)
+    .refine(value => parseJwksSnapshotPins(value) !== null, {
+      message: 'JWKS_SNAPSHOT_PUBLIC_KEY must hold 1 or 2 Ed25519 or ML-DSA-87 public key pins',
+    })
     .optional(),
 });
 

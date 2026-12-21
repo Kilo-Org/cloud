@@ -345,6 +345,33 @@ describe('git review refs', () => {
     }
   );
 
+  it('classifies a missing remote ref reported only on stdout', async () => {
+    const calls: string[][] = [];
+    let failure: unknown;
+    try {
+      await checkoutSyntheticReviewRef({
+        runGit: async args => {
+          calls.push(args);
+          if (args[0] === 'fetch') {
+            return result(128, "fatal: couldn't find remote ref refs/pull/404/head", '');
+          }
+          return result();
+        },
+        workspacePath: '/workspace',
+        branchName: 'refs/pull/404/head',
+      });
+    } catch (error) {
+      failure = error;
+    }
+
+    expect(failure).toMatchObject({
+      subtype: 'git_branch_missing',
+      retryable: false,
+      detail: expect.stringContaining("output: fatal: couldn't find remote ref"),
+    });
+    expect(calls).toEqual([['fetch', '--progress', 'origin', 'refs/pull/404/head']]);
+  });
+
   it('keeps a missing GitLab merge-request ref without using the GitHub head fallback', async () => {
     const expectedHeadSha = '0123456789abcdef0123456789abcdef01234567';
     const calls: string[][] = [];

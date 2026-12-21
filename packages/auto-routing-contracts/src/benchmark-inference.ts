@@ -7,6 +7,16 @@ import {
 
 export const BENCHMARK_CASE_INFERENCE_PATH = '/case-inference';
 export const BENCHMARK_CASE_CAPABILITY_SCOPE = 'auto-routing-benchmark:case-inference';
+
+/**
+ * The one validity policy for a signed benchmark case credential (assignment, case inference
+ * capability, and case result claim). A credential is live for `BENCHMARK_CASE_TTL_MS` from its
+ * signed start, tolerates `BENCHMARK_CASE_CLOCK_SKEW_MS` of future-dated sender clock, and its
+ * encoded header is bounded by `BENCHMARK_CASE_MAX_ENCODED_LENGTH`.
+ */
+export const BENCHMARK_CASE_TTL_MS = 15 * 60_000;
+export const BENCHMARK_CASE_CLOCK_SKEW_MS = 5_000;
+export const BENCHMARK_CASE_MAX_ENCODED_LENGTH = 4096;
 /** Purpose separation for the Worker→gateway assignment credential (never a user token). */
 export const BENCHMARK_GATEWAY_ASSIGNMENT_SCOPE = 'auto-routing-benchmark:gateway-assignment';
 

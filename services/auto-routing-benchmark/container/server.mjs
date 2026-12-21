@@ -106,9 +106,18 @@ function refusalReason({ hasFragment, method, rawPathname, allowedCatalogQuery }
   return 'route_not_allowed';
 }
 
-// A case capability is valid for 15 minutes from the signed `startedAt`; the worker is the
-// authority, this only keeps a stale local grant from being used at all.
-const CASE_CAPABILITY_WINDOW_MS = 15 * 60_000;
+// A case capability is valid for the worker-configured TTL from the signed `startedAt`; the
+// worker is the authority, this only keeps a stale local grant from being used at all. The
+// canonical value is `BENCHMARK_CASE_TTL_MS` in @kilocode/auto-routing-contracts, injected by
+// BenchRunnerContainer. Missing or invalid configuration fails closed.
+const CASE_CAPABILITY_WINDOW_MS = parseCaseCapabilityWindowMs();
+
+function parseCaseCapabilityWindowMs() {
+  const raw = process.env.KILO_BENCHMARK_CASE_TTL_MS;
+  if (typeof raw !== 'string' || !/^[1-9][0-9]*$/.test(raw)) return null;
+  const value = Number(raw);
+  return Number.isSafeInteger(value) ? value : null;
+}
 // The contract constant is `BENCHMARK_MODEL_REQUEST_ID_HEADER` in
 // packages/auto-routing-contracts/src/benchmark-inference.ts. This file is plain JS, so the
 // literal is repeated here with the exact same spelling; the worker rejects anything that
@@ -529,7 +538,8 @@ async function startDebugProxy(debug) {
 function proxyGrantExpired(proxy) {
   const invocation = decodeCaseInvocation(proxy.invocation);
   if (invocation === null) return true;
-  return Date.now() > invocation.startedAt + CASE_CAPABILITY_WINDOW_MS;
+  if (CASE_CAPABILITY_WINDOW_MS === null) return true;
+  return Date.now() - invocation.startedAt >= CASE_CAPABILITY_WINDOW_MS;
 }
 
 // Started once per container process, before the first case, and reused by every case.

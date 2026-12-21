@@ -8,9 +8,12 @@ import {
 } from './benchmark-project';
 import {
   BENCHMARK_ADMISSION_HEADERS,
+  BENCHMARK_CASE_CLOCK_SKEW_MS,
   BENCHMARK_CASE_INFERENCE_GATEWAY_PATH,
   BENCHMARK_CASE_INFERENCE_PATH,
+  BENCHMARK_CASE_MAX_ENCODED_LENGTH,
   BENCHMARK_CASE_STOP_HEADER,
+  BENCHMARK_CASE_TTL_MS,
   BENCHMARK_CASE_STOP_REASONS,
   BENCHMARK_INFERENCE_APIS,
   BenchmarkCaseStopReasonSchema,
@@ -52,6 +55,12 @@ describe('benchmark inference wire contract', () => {
     expect(BenchmarkInferenceApiSchema.options).toEqual([...BENCHMARK_INFERENCE_APIS]);
     expect(BENCHMARK_CASE_INFERENCE_PATH).toBe('/case-inference');
     expect(BENCHMARK_CASE_INFERENCE_GATEWAY_PATH).toBe('/internal/benchmark/case-inference');
+  });
+
+  it('keeps one canonical case credential validity policy', () => {
+    expect(BENCHMARK_CASE_TTL_MS).toBe(15 * 60_000);
+    expect(BENCHMARK_CASE_CLOCK_SKEW_MS).toBe(5_000);
+    expect(BENCHMARK_CASE_MAX_ENCODED_LENGTH).toBe(4096);
   });
 });
 

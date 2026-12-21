@@ -5,6 +5,7 @@ import {
   BENCHMARK_ADMISSION_HEADER,
   BENCHMARK_CASE_INFERENCE_PATH,
   BENCHMARK_CASE_STOP_HEADER,
+  BENCHMARK_CASE_TTL_MS,
   BENCHMARK_CASE_STOP_REASONS,
   BENCHMARK_INFERENCE_APIS,
   DEFAULT_BENCHMARK_ORG_ID,
@@ -247,6 +248,7 @@ function expectNoKeyWindow(body: unknown) {
 beforeEach(() => {
   vi.resetModules();
   vi.stubEnv('KILO_BENCHMARK_CONTROL_TOKEN', CONTROL_TOKEN);
+  vi.stubEnv('KILO_BENCHMARK_CASE_TTL_MS', String(BENCHMARK_CASE_TTL_MS));
   mocks.handler = undefined;
   mocks.proxyHandler = undefined;
   mocks.proxyPort = 40999;
@@ -1927,6 +1929,73 @@ const caseInferenceProxy = {
   invocationHeader: 'x-kilo-benchmark-case',
   catalog: { url: 'https://catalog.test', authorization: 'Bearer bot-token' },
 };
+
+function caseInvocation(startedAt: number): string {
+  return Buffer.from(
+    JSON.stringify({
+      engineIdentity: 'engine-1',
+      runId: 'test-run',
+      model: 'test-model',
+      variant: 'high',
+      caseId: 'test-case',
+      repetition: 0,
+      generation: 3,
+      startedAt,
+    })
+  )
+    .toString('base64')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
+}
+
+it('honors the configured case TTL by refusing an expired proxy grant', async () => {
+  vi.resetModules();
+  vi.stubEnv('KILO_BENCHMARK_CASE_TTL_MS', '1000');
+  const fetch = vi.fn(async () => new Response('{}', { status: 200 }));
+  vi.stubGlobal('fetch', fetch);
+  await loadServer();
+  const running = request('/run', {
+    ...runBody,
+    inferenceProxy: {
+      ...caseInferenceProxy,
+      invocation: caseInvocation(Date.now() - 1_001),
+    },
+  });
+  await flushServer();
+
+  expect(await proxyRequest('POST', '/api/gateway/v1/chat/completions', '{}')).toEqual({
+    status: 503,
+    body: JSON.stringify({ error: 'benchmark case grant expired' }),
+  });
+  expect(fetch).not.toHaveBeenCalled();
+  mocks.children[0].emit('close', 0);
+  await running.done;
+});
+
+it.each(['', 'not-a-number', '0', '-1'])(
+  'fails closed on an invalid case TTL configuration %j',
+  async ttl => {
+    vi.resetModules();
+    vi.stubEnv('KILO_BENCHMARK_CASE_TTL_MS', ttl);
+    const fetch = vi.fn(async () => new Response('{}', { status: 200 }));
+    vi.stubGlobal('fetch', fetch);
+    await loadServer();
+    const running = request('/run', {
+      ...runBody,
+      inferenceProxy: { ...caseInferenceProxy, invocation: caseInvocation(Date.now()) },
+    });
+    await flushServer();
+
+    expect(await proxyRequest('POST', '/api/gateway/v1/chat/completions', '{}')).toEqual({
+      status: 503,
+      body: JSON.stringify({ error: 'benchmark case grant expired' }),
+    });
+    expect(fetch).not.toHaveBeenCalled();
+    mocks.children[0].emit('close', 0);
+    await running.done;
+  }
+);
 
 it('sends inference to the worker case route with the capability and never the CLI token', async () => {
   const fetch = vi.fn(async () => new Response('{}', { status: 200 }));

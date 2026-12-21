@@ -18,6 +18,7 @@ import { findVercelOnlyModels } from '@kilocode/web-shared/lib/ai-gateway/provid
 import {
   getModelDisplayPricing,
   maxEndpointPricing,
+  videoDisplayPricing,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/display-pricing';
 import { normalizePublicInferenceProvider } from '@/lib/public-inference-provider';
 import { getSnapshotModelVariantId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
@@ -213,7 +214,21 @@ function raiseToVercelPricing(model: OpenRouterModel, endpoint: Endpoint) {
     getModelDisplayPricing(listed.pricing) ?? listed.pricing,
     vercelPricing
   );
+  const original = listed.pricing;
   listed.pricing = { prompt: pricing.prompt, completion: pricing.completion };
+  if (!model.output_modalities.includes('video')) return;
+
+  // The gateways can offer different resolutions. Keep the full range across both.
+  const rates = [...(videoDisplayPricing(original) ?? [])];
+  if (vercelPricing.video_duration_pricing?.length) {
+    rates.push({
+      kind: 'unit',
+      unitLabel: '/second',
+      displayMultiplier: 1,
+      tiers: vercelPricing.video_duration_pricing.map(tier => ({ price: tier.cost_per_second })),
+    });
+  }
+  if (rates.length) listed.pricing.display_pricing = rates;
 }
 
 /**

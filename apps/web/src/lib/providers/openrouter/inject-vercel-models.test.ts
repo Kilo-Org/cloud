@@ -14,7 +14,9 @@ import type {
   OpenRouterModel,
   OpenRouterProvider,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
-import type { Endpoint } from '@kilocode/db/schema-types';
+import { EndpointSchema, OpenRouterPricing, type Endpoint } from '@kilocode/db/schema-types';
+import { withDisplayPricing } from './sync-providers';
+import { getOfferingPricing } from '@/components/organizations/providers-and-models/offeringPricing';
 import type { GatewayModelWithEndpoints } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 
 const MODEL_SLUG = 'nvidia/nemotron-3-super-120b-a12b';
@@ -98,6 +100,59 @@ function countedSlugModel(slug: string, onSlugAccess: () => void): OpenRouterMod
 }
 
 describe('injectVercelModels under OpenRouter providers', () => {
+  test('matches Hailuo to H3 and keeps video and reference image rates through the snapshot', async () => {
+    const model: OpenRouterModel = {
+      ...nvidiaModel(),
+      slug: 'minimax/hailuo-3',
+      name: 'MiniMax: H3',
+      output_modalities: ['video'],
+      endpoint: {
+        provider_display_name: 'MiniMax',
+        is_free: false,
+        pricing: OpenRouterPricing.parse({
+          prompt: '0',
+          completion: '0',
+          display_pricing: [
+            { kind: 'unit', unitLabel: '/second', displayMultiplier: 1, price: '0.13' },
+            {
+              kind: 'unit',
+              unitLabel: '/image',
+              displayMultiplier: 1,
+              price: '0.04',
+              sku_label: 'Reference Image (first 5 free)',
+            },
+          ],
+        }),
+      },
+    };
+    const id = 'minimax/minimax-h3';
+    const endpoint = EndpointSchema.parse({
+      provider_name: 'minimax',
+      has_no_training: false,
+      pricing: {
+        prompt: '0',
+        completion: '0',
+        video_duration_pricing: [
+          { resolution: '768p', cost_per_second: '0.08' },
+          { resolution: '2k', cost_per_second: '0.13' },
+        ],
+      },
+    });
+    const policy = { training: false, retainsPrompts: true, canPublish: false };
+    await injectSnapshotModels(
+      { [id]: { id, name: 'MiniMax H3', type: 'video', endpoints: [endpoint] } },
+      [{ provider: provider('minimax', 'MiniMax', policy), models: [model] }]
+    );
+    const listing = withDisplayPricing(withSnapshotDataPolicy(model, policy));
+    expect(listing.endpoint?.openrouter_required).toBeUndefined();
+    expect(listing.endpoint?.data_policy?.training).toBe(true);
+    const pricing = OpenRouterPricing.parse(listing.endpoint?.pricing);
+    expect(getOfferingPricing(pricing, listing.output_modalities)).toEqual({
+      promptPrice: '$0.04/image (first 5 free)',
+      completionPrice: '$0.08–$0.13/second',
+    });
+  });
+
   test('matches a Vercel free override without treating the standard variant as shared', async () => {
     const standard = nvidiaModel();
     const free = nvidiaModel();

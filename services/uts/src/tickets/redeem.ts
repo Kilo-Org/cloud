@@ -1,17 +1,6 @@
 import type { UtsTicketPurpose } from '@kilocode/uts-contracts';
-import {
-  and,
-  eq,
-  getTableColumns,
-  getTableUniqueName,
-  gt,
-  isNull,
-  lt,
-  lte,
-  or,
-  sql,
-} from 'drizzle-orm';
-import type { Table } from 'drizzle-orm';
+import { and, eq, getTableColumns, gt, isNull, lt, lte, or, sql } from 'drizzle-orm';
+import { getTableConfig, type PgTable } from 'drizzle-orm/pg-core';
 import { writeSessionAudit } from '../bff/session-audit';
 import type { UtsDb } from '../db/client';
 import {
@@ -37,15 +26,14 @@ import type { RedeemTicketResult } from './store';
 
 type Ticket = typeof tickets.$inferSelect;
 
-function tableColumns<T extends Table>(table: T) {
-  const tableName = getTableUniqueName(table)
-    .split('.')
-    .map(part => `"${part}"`)
-    .join('.');
+function tableColumns<T extends PgTable>(table: T) {
+  const { name, schema } = getTableConfig(table);
+  const quote = (identifier: string) => `"${identifier.replaceAll('"', '""')}"`;
+  const tableName = schema === undefined ? quote(name) : `${quote(schema)}.${quote(name)}`;
   const columns = getTableColumns(table);
   return {
     table: tableName,
-    col: (column: keyof typeof columns) => `${tableName}."${columns[column].name}"`,
+    col: (column: keyof typeof columns) => `${tableName}.${quote(columns[column].name)}`,
   };
 }
 

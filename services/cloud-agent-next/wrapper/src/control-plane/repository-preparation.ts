@@ -76,7 +76,10 @@ export function managedGitHubPreparationGitArgs(
   if (
     command !== 'clone' &&
     command !== 'fetch' &&
-    !(command === 'checkout' && spec.createdOnPlatform === 'code-review')
+    !(
+      command === 'checkout' &&
+      isBloblessReviewCloneEligible(spec.createdOnPlatform, spec.git?.platform, spec.git?.token)
+    )
   )
     return [];
   const git = spec.git;
@@ -266,6 +269,13 @@ export function createRepositoryPreparation(
       spec.branch !== undefined &&
       isSyntheticReviewRef(spec.branch) &&
       spec.branchMode !== 'working';
+    const useSingleBranch =
+      useBlobless &&
+      (noCheckout ||
+        spec.branch === undefined ||
+        spec.branchMode === 'default' ||
+        (spec.branchMode === 'working' &&
+          (spec.createdOnPlatform === 'webhook' || spec.createdOnPlatform === 'scheduled')));
     const startedAt = Date.now();
     let cloneAttempts = 0;
     let filterRejected = false;
@@ -278,6 +288,7 @@ export function createRepositoryPreparation(
           'clone',
           '--progress',
           ...(useBlobless && !filterRejected ? ['--filter=blob:none'] : []),
+          ...(useSingleBranch ? ['--single-branch', '--no-tags'] : []),
           ...(noCheckout ? ['--no-checkout'] : []),
           cloneUrl,
           directory,

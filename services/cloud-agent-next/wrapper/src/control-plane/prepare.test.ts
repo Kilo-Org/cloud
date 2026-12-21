@@ -1789,6 +1789,8 @@ describe('createPreparationManager', () => {
           'clone',
           '--progress',
           '--filter=blob:none',
+          '--single-branch',
+          '--no-tags',
           '--no-checkout',
           `https://${platform}.com/acme/repo.git`,
           spec.directory,
@@ -2120,6 +2122,10 @@ describe('createPreparationManager', () => {
       ['code-review', 'bitbucket', `kcp1.c2FuZGJveA.bitbucket.${'ab12'.repeat(16)}`, true],
       ['code-review', 'bitbucket', `kcp1.c2FuZGJveA.github.${'ab12'.repeat(16)}`, false],
       ['code-review', undefined, 'token', false],
+      ['webhook', 'github', 'token', true],
+      ['scheduled', 'github', 'token', true],
+      ['webhook', 'gitlab', 'token', true],
+      ['webhook', 'bitbucket', 'plain-token', false],
       ['cloud-agent', 'github', 'token', false],
       [undefined, 'github', 'token', false],
     ] as const)(
@@ -2135,12 +2141,52 @@ describe('createPreparationManager', () => {
 
         const clone = harness.gitCalls.find(args => args[0] === 'clone');
         expect(clone?.includes('--filter=blob:none')).toBe(blobless);
+        expect(clone?.includes('--single-branch')).toBe(blobless);
+        expect(clone?.includes('--no-tags')).toBe(blobless);
         expect(clone).not.toContain('--no-checkout');
         expect(clone).not.toContain('--depth');
-        expect(clone).not.toContain('--single-branch');
         expect(lastFrame(harness.frames)?.type).toBe('session.ready');
       }
     );
+
+    it('keeps all remote branches for webhook clones targeting an explicit non-default branch', async () => {
+      const harness = createHarness();
+      await harness.manager.prepare(
+        routeSpec({
+          createdOnPlatform: 'webhook',
+          branch: 'release/v2',
+          git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
+        })
+      );
+
+      const clone = harness.gitCalls.find(args => args[0] === 'clone');
+      expect(clone).toContain('--filter=blob:none');
+      expect(clone).not.toContain('--single-branch');
+      expect(clone).not.toContain('--no-tags');
+      expect(lastFrame(harness.frames)?.type).toBe('session.ready');
+    });
+
+    it('uses single-branch blobless clone for webhook working-branch sessions and passes managed GitHub checkout args', async () => {
+      const harness = createHarness();
+      const token = `kcp1.c2FuZGJveA.github.${'ab12'.repeat(16)}`;
+      await harness.manager.prepare(
+        routeSpec({
+          createdOnPlatform: 'webhook',
+          branch: 'session/kilo-test',
+          branchMode: 'working',
+          git: { url: 'https://github.com/acme/repo.git', platform: 'github', token },
+        })
+      );
+
+      const clone = harness.gitCalls.find(args => args.includes('clone'));
+      expect(clone).toContain('--filter=blob:none');
+      expect(clone).toContain('--single-branch');
+      expect(clone).toContain('--no-tags');
+      const checkout = harness.gitCalls.find(args => args.includes('checkout'));
+      expect(checkout).toContain('http.https://github.com/.proactiveAuth=basic');
+      expect(checkout).toContain('http.https://github.com/.followRedirects=false');
+      expect(lastFrame(harness.frames)?.type).toBe('session.ready');
+    });
 
     it('keeps non-review synthetic-ref clones unchanged', async () => {
       const harness = createHarness();

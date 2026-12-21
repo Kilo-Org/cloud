@@ -1,7 +1,7 @@
 import 'server-only';
 
 import { TRPCError } from '@trpc/server';
-import { and, eq } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { organization_groups, type Organization } from '@kilocode/db/schema';
 import type {
   OrganizationGroupAgentPermissionsPolicy,
@@ -135,45 +135,6 @@ export async function assertOrganizationPermissionPolicyFits(
         'Organization permission policy exceeds the maximum size that can be served to members. Remove or shorten policies before saving.',
     });
   }
-}
-
-export async function getStoredOrganizationPermissionPolicy(
-  organizationId: string,
-  groupId?: string
-) {
-  return await db.transaction(
-    async tx => {
-      const context = await getOrganizationGroupPolicyContext({
-        tx,
-        organizationId,
-        subject: { type: 'defaultAccess' },
-      });
-      const managed = await resolveManaged(tx, context.organization);
-      let policies = context.defaultPolicies;
-      if (groupId) {
-        const [group] = await tx
-          .select({ policies: organization_groups.policies })
-          .from(organization_groups)
-          .where(
-            and(
-              eq(organization_groups.organization_id, organizationId),
-              eq(organization_groups.id, groupId)
-            )
-          )
-          .limit(1);
-        if (!group) throw new TRPCError({ code: 'NOT_FOUND', message: 'Group not found' });
-        if (managed)
-          policies = parseGroupPolicies({ id: groupId, policies: group.policies }, organizationId);
-      }
-      return {
-        managed,
-        writesEnabled: managed,
-        policies: managed ? permissionPolicies(policies) : [],
-        policyRevision: context.policyRevision,
-      };
-    },
-    { isolationLevel: 'repeatable read', accessMode: 'read only' }
-  );
 }
 
 export async function getOrganizationPermissionPolicy(organizationId: string, kiloUserId: string) {

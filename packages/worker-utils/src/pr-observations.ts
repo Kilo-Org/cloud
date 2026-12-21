@@ -207,10 +207,10 @@ export function reducePrObservations(
   raw: unknown,
   currentHeadSha: string | null,
   events: readonly PrObservationEvent[]
-): PrObservations | null {
-  const parsed = prObservationsSchema.safeParse(raw);
+): shared.PrObservations | null {
+  const parsed = shared.prObservationsSchema.safeParse(raw);
   if (events.length === 0) return parsed.success ? parsed.data : null;
-  let state: PrObservations | null = parsed.success
+  let state: shared.PrObservations | null = parsed.success
     ? parsed.data
     : {
         ...createEmptyPrObservations(),
@@ -271,7 +271,7 @@ export function reducePrObservations(
         continue;
       }
       resetIfNull();
-      const current = state as PrObservations;
+      const current = state as shared.PrObservations;
       if (current.headSha !== event.sha) {
         current.headSha = event.sha;
         current.checks = [];
@@ -284,7 +284,7 @@ export function reducePrObservations(
       const index = checkIndexByKey.get(event.check.key);
       const old = index === undefined ? undefined : current.checks[index];
       const next = { ...event.check };
-      next.outcome ??= resolvePrCheckOutcome(next);
+      next.outcome ??= shared.resolvePrCheckOutcome(next);
       next.failed = next.outcome === 'failed';
       if (old && index !== undefined) {
         const nextId = BigInt(next.id);
@@ -311,7 +311,7 @@ export function reducePrObservations(
           }
         }
         current.checks[index] = next;
-      } else if (current.checks.length < PR_OBSERVATION_LIMIT) {
+      } else if (current.checks.length < shared.PR_OBSERVATION_LIMIT) {
         checkIndexByKey.set(event.check.key, current.checks.length);
         current.checks.push(next);
       } else current.checksTruncated = true;
@@ -320,7 +320,7 @@ export function reducePrObservations(
     }
 
     resetIfNull();
-    const current = state as PrObservations;
+    const current = state as shared.PrObservations;
     current.threadsObserved = true;
     let oldIndex: number | undefined;
     if (event.rootId !== null) oldIndex = rootIndex.get(event.rootId);
@@ -360,7 +360,7 @@ export function reducePrObservations(
       // GitHub supplies no resolution revision; this cache reflects the last received action.
       old.state = event.state;
     } else if (event.rootId) {
-      if (current.threads.length < PR_OBSERVATION_LIMIT) {
+      if (current.threads.length < shared.PR_OBSERVATION_LIMIT) {
         const newIndex = current.threads.length;
         current.threads.push({
           rootId: event.rootId,

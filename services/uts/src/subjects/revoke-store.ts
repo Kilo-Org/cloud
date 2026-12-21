@@ -554,13 +554,22 @@ export function blockInFeed(tx: UtsDb, subject: string, keepMinutes: number) {
   `);
 }
 
+function feedEntryChanged(previous: FeedEntry, entry: FeedEntry): boolean {
+  if (previous.revokedAt !== entry.revokedAt || previous.expiresAt !== entry.expiresAt) return true;
+  return previous.kind === 'subject' && entry.kind === 'subject'
+    ? previous.revokedBefore !== entry.revokedBefore
+    : false;
+}
+
 function filterNewFeedEntries(
   entries: readonly FeedEntry[],
-  baseline: ReadonlySet<string> | undefined
+  baseline: ReadonlyMap<string, FeedEntry> | undefined
 ): FeedEntry[] {
-  return baseline === undefined
-    ? [...entries]
-    : entries.filter(entry => !baseline.has(entryKey(entry)));
+  if (baseline === undefined) return [...entries];
+  return entries.filter(entry => {
+    const previous = baseline.get(entryKey(entry));
+    return previous === undefined || feedEntryChanged(previous, entry);
+  });
 }
 
 async function applyUnheld(
@@ -568,7 +577,7 @@ async function applyUnheld(
   input: OperationInput,
   operationId: string,
   feedMode: FeedMode,
-  entryBaseline?: ReadonlySet<string>
+  entryBaseline?: ReadonlyMap<string, FeedEntry>
 ): Promise<OperationRow> {
   const { operation, subject, reason, sourceVersion } = input;
   const dbOperation = operationNames[operation];
@@ -775,7 +784,7 @@ export async function applySubjectOperation(
   tx: UtsDb,
   input: OperationInput,
   feedMode: FeedMode = 'credential',
-  entryBaseline?: ReadonlySet<string>
+  entryBaseline?: ReadonlyMap<string, FeedEntry>
 ): Promise<OperationRow> {
   if (!operationAllowed(input)) rejectAuthorityEffect('22023');
   // A generic web account-deleted revoke never deletes a reserved UTS-native or bot account:

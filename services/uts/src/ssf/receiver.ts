@@ -52,7 +52,7 @@ export type SubjectLookup = { kind: 'provider_subject' | 'email'; value: string 
 export type SsfStore = {
   /** The accounts behind the transmitter's own sign-in methods that `lookup` names. */
   accounts(transmitter: SsfTransmitter, lookup: SubjectLookup): Promise<string[]>;
-  /** Applies each subject operation in order in one bounded transaction. */
+  /** Applies each subject operation in order in bounded transactions, one per subject. */
   applyOperations(inputs: readonly OperationInput[]): Promise<OperationRow[]>;
   /** Shares one identity-store connection across the event's lookup and write phase. */
   withScope?<Result>(work: () => Promise<Result>): Promise<Result>;

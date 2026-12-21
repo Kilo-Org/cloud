@@ -10,9 +10,8 @@ import {
   type ByokPrivateVertexEndpoint,
   type CustomLlmApiKind,
 } from '@kilocode/db/schema-types';
-import { isClaudeModel } from '@kilocode/web-shared/lib/ai-gateway/providers/anthropic/claude-model';
-import { isGeminiModel } from '@kilocode/web-shared/lib/ai-gateway/providers/google';
 import type { PrivateModelRow, PrivateProviderForm } from '@/lib/byok/private-provider-form-types';
+import { selectBedrockEndpoint, selectVertexEndpoint } from './private-provider-endpoint';
 
 export const PRIVATE_PROVIDER_TYPES = ByokPrivateProviderTypeSchema.options;
 
@@ -54,17 +53,14 @@ export const PRIVATE_PROVIDER_ENDPOINTS = {
   vertex: ByokPrivateVertexEndpointSchema.options,
 } as const;
 
-/** The Bedrock endpoint a new model most likely needs: Claude over Messages, others on mantle. */
+/** The Bedrock endpoint a model with this id most likely needs; see `selectBedrockEndpoint`. */
 export function suggestBedrockEndpoint(internalId: string): ByokPrivateBedrockEndpoint {
-  return isClaudeModel(internalId.toLowerCase()) ? 'runtime-messages' : 'mantle-chat';
+  return selectBedrockEndpoint({ id: internalId });
 }
 
+/** The Vertex AI endpoint a model with this id most likely needs; see `selectVertexEndpoint`. */
 export function suggestVertexEndpoint(internalId: string): ByokPrivateVertexEndpoint {
-  const id = internalId.toLowerCase();
-  if (isClaudeModel(id)) return 'raw-predict-messages';
-  if (isGeminiModel(id)) return 'openapi-chat-and-generate-content';
-  if (id.includes('mistral') || id.includes('codestral')) return 'raw-predict-chat';
-  return 'openapi-chat';
+  return selectVertexEndpoint({ id: internalId }) ?? 'openapi-chat';
 }
 
 /** A draft may still hold the endpoint of a previously selected provider type. */

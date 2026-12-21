@@ -95,6 +95,30 @@ describe('getCloudAgentUserSettings', () => {
     });
   });
 
+  it('keeps valid builtin overrides when newer or malformed builtin agent entries coexist', async () => {
+    const { db } = fakeDb([
+      {
+        builtinAgents: {
+          plan: { disable: true, reasoningEffort: 'high' },
+          futureAgent: { model: 'kilo/anthropic/claude-opus-4.5' },
+          explore: { model: 42 },
+        },
+        modelContextLimits: { 'openai/gpt-6.1-sol': 300_000 },
+        webSearchEnabled: true,
+        webSearchProvider: 'parallel',
+        autoCommit: true,
+        autoBranch: true,
+      },
+    ]);
+
+    await expect(getCloudAgentUserSettings(db, 'user-1')).resolves.toEqual({
+      builtinAgents: { plan: { disable: true } },
+      modelContextLimits: { 'openai/gpt-6.1-sol': 300_000 },
+      webSearchPreference: 'parallel',
+      autoGit: { autoCommit: true, autoBranch: true },
+    });
+  });
+
   it('keeps valid builtin agents when only model context limits are invalid', async () => {
     const { db } = fakeDb([
       {

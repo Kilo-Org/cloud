@@ -1697,6 +1697,92 @@ describe('durable worktree deletion journal', () => {
       kind: 'unresolved',
     });
   });
+
+  it('normalizes raw aws-ec2 ledger providers when checking allocation ownership', async () => {
+    const f = database();
+    await beginWorktreeDeletion(env, params);
+    const ownerWorktreeId = otherWorktreeId;
+    const ownerCloudId = `workspace_${ownerWorktreeId.slice('worktree_'.length)}`;
+    const sandboxId = 'ses-aws-shared';
+    f.worktrees.push(worktree({ worktree_id: ownerWorktreeId, runtime_locations: [] }));
+    f.members.push({
+      sessionId: kiloId(1),
+      cloudAgentSessionId: ownerCloudId,
+      organizationId: null,
+      worktreeId: ownerWorktreeId,
+      userId,
+      parentSessionId: null,
+    });
+    f.allocations.push({
+      kilo_user_id: userId,
+      organization_id: null,
+      intent: 'create_cloud',
+      resource_key: null,
+      canonical_result: {
+        cloudAgentSessionId: ownerCloudId,
+        kiloSessionId: kiloId(1),
+        sandboxId,
+        sandboxProvider: 'aws-ec2',
+      },
+    });
+
+    await expect(
+      canDestroyWorktreeSandbox(env, {
+        ...params,
+        location: { sandboxId, provider: 'aws' },
+      })
+    ).resolves.toEqual({ kind: 'shared' });
+  });
+
+  it('treats raw aws-ec2 and normalized aws ledger rows as the same allocation', async () => {
+    const f = database();
+    await beginWorktreeDeletion(env, params);
+    const ownerWorktreeId = otherWorktreeId;
+    const ownerCloudId = `workspace_${ownerWorktreeId.slice('worktree_'.length)}`;
+    const sandboxId = 'ses-aws-shared';
+    f.worktrees.push(worktree({ worktree_id: ownerWorktreeId, runtime_locations: [] }));
+    f.members.push({
+      sessionId: kiloId(1),
+      cloudAgentSessionId: ownerCloudId,
+      organizationId: null,
+      worktreeId: ownerWorktreeId,
+      userId,
+      parentSessionId: null,
+    });
+    f.allocations.push(
+      {
+        kilo_user_id: userId,
+        organization_id: null,
+        intent: 'create_cloud',
+        resource_key: null,
+        canonical_result: {
+          cloudAgentSessionId: ownerCloudId,
+          kiloSessionId: kiloId(1),
+          sandboxId,
+          sandboxProvider: 'aws-ec2',
+        },
+      },
+      {
+        kilo_user_id: userId,
+        organization_id: null,
+        intent: 'create_cloud',
+        resource_key: null,
+        canonical_result: {
+          cloudAgentSessionId: ownerCloudId,
+          kiloSessionId: kiloId(1),
+          sandboxId,
+          sandboxProvider: 'aws',
+        },
+      }
+    );
+
+    await expect(
+      canDestroyWorktreeSandbox(env, {
+        ...params,
+        location: { sandboxId, provider: 'aws' },
+      })
+    ).resolves.toEqual({ kind: 'shared' });
+  });
 });
 
 describe('retireWorktreeIfSoleMember', () => {

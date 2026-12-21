@@ -13,9 +13,13 @@ import {
   BENCHMARK_CASE_STOP_HEADER,
   BENCHMARK_CASE_STOP_REASONS,
   BENCHMARK_INFERENCE_APIS,
+  BENCHMARK_PAYER_TYPES,
   BenchmarkCaseStopReasonSchema,
   BenchmarkGatewayAssignmentSchema,
   BenchmarkInferenceApiSchema,
+  BenchmarkPayerSchema,
+  BenchmarkPayerTypeSchema,
+  BenchmarkUsageReceiptSchema,
   isBenchmarkCaseStopReason,
 } from './benchmark-inference';
 
@@ -40,6 +44,30 @@ describe('benchmark inference wire contract', () => {
       expect(isBenchmarkCaseStopReason(reason)).toBe(true);
     }
     expect(isBenchmarkCaseStopReason('unknown_stop')).toBe(false);
+  });
+
+  it('keeps the payer type vocabulary canonical', () => {
+    expect([...BENCHMARK_PAYER_TYPES]).toEqual(['user', 'organization']);
+    expect(BenchmarkPayerTypeSchema.options).toEqual([...BENCHMARK_PAYER_TYPES]);
+    for (const type of BENCHMARK_PAYER_TYPES) {
+      expect(BenchmarkPayerSchema.parse({ type, id: 'payer-1' }).type).toBe(type);
+      expect(
+        BenchmarkUsageReceiptSchema.parse({
+          usageId: '00000000-0000-4000-8000-000000000000',
+          status: 'recorded',
+          microdollars: 0,
+          payerType: type,
+          payerId: 'payer-1',
+          projectId: 'pool',
+          requestedModel: 'model',
+          model: 'model',
+          createdAt: null,
+        }).payerType
+      ).toBe(type);
+    }
+    expect(BenchmarkPayerSchema.safeParse({ type: 'org', id: 'payer-1' }).success).toBe(false);
+    expect(BenchmarkUsageReceiptSchema.shape.payerType.safeParse('org').success).toBe(false);
+    expect(BenchmarkUsageReceiptSchema.shape.payerType.safeParse(null).success).toBe(true);
   });
 
   it('keeps the admission headers and inference endpoints canonical', () => {

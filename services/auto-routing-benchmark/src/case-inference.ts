@@ -39,6 +39,7 @@ import {
   benchmarkGatewayAssignmentParts,
   isVirtualAutoModelId,
   type BenchmarkCaseInvocation,
+  type BenchmarkPayerType,
   type BenchmarkCaseStopReason,
   type BenchmarkGatewayAssignment,
   type BenchmarkInferenceApi,
@@ -150,7 +151,7 @@ export type CaseInferenceFailure = {
 };
 
 export type CaseInferencePayer = {
-  ownerType: 'user' | 'organization';
+  ownerType: BenchmarkPayerType;
   ownerId: string;
   modelRequestId: string;
   assignmentId: string;

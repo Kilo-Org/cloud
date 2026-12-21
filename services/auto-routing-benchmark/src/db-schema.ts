@@ -11,6 +11,7 @@ import {
 import type {
   AutoRouter,
   BenchmarkKind,
+  BenchmarkPayerType,
   BenchmarkModelSummary,
   CandidatePricing,
   CustomRouterEntryRef,
@@ -962,7 +963,7 @@ export const paidBenchmarkRequests = sqliteTable(
   'paid_benchmark_requests',
   {
     id: text('id').primaryKey(),
-    owner_type: text('owner_type').$type<'user' | 'organization'>().notNull(),
+    owner_type: text('owner_type').$type<BenchmarkPayerType>().notNull(),
     owner_id: text('owner_id').notNull(),
     organization_id: text('organization_id'),
     router: text('router').$type<AutoRouter>().notNull().default('efficient'),
@@ -1034,7 +1035,7 @@ export const paidBenchmarkQuotes = sqliteTable(
   'paid_benchmark_quotes',
   {
     id: text('id').primaryKey(),
-    owner_type: text('owner_type').$type<'user' | 'organization'>().notNull(),
+    owner_type: text('owner_type').$type<BenchmarkPayerType>().notNull(),
     owner_id: text('owner_id').notNull(),
     organization_id: text('organization_id'),
     router: text('router').$type<AutoRouter>().notNull().default('efficient'),
@@ -1215,7 +1216,7 @@ export const benchmarkCasePayers = sqliteTable(
     rep: integer('rep').notNull(),
     case_id: text('case_id').notNull(),
     generation: integer('generation').notNull(),
-    owner_type: text('owner_type').$type<'user' | 'organization'>().notNull(),
+    owner_type: text('owner_type').$type<BenchmarkPayerType>().notNull(),
     owner_id: text('owner_id').notNull(),
     request_id: text('request_id').notNull(),
     status: text('status').$type<PaidCasePayerStatus>().notNull(),
@@ -1272,7 +1273,7 @@ export const paidModelRequests = sqliteTable(
     // The organization the platform charged for a covered model request. Part of the
     // signed assignment, so it is only stored and returned, never inferred.
     platform_organization_id: text('platform_organization_id'),
-    owner_type: text('owner_type').$type<'user' | 'organization'>(),
+    owner_type: text('owner_type').$type<BenchmarkPayerType>(),
     owner_id: text('owner_id'),
     platform_covered: integer('platform_covered', { mode: 'boolean' }).notNull().default(false),
     reason: text('reason'),
@@ -1324,7 +1325,7 @@ export const paidModelRequestAttempts = sqliteTable(
       .notNull()
       .references(() => paidModelRequests.id, { onDelete: 'cascade' }),
     assignment_id: text('assignment_id').notNull(),
-    owner_type: text('owner_type').$type<'user' | 'organization'>().notNull(),
+    owner_type: text('owner_type').$type<BenchmarkPayerType>().notNull(),
     owner_id: text('owner_id').notNull(),
     pool_request_id: text('pool_request_id').notNull(),
     status: text('status').$type<'selected' | 'refused' | 'accepted'>().notNull(),
@@ -1356,7 +1357,7 @@ export const paidAttemptUsage = sqliteTable(
     rep: integer('rep').notNull(),
     case_id: text('case_id').notNull(),
     generation: integer('generation').notNull(),
-    owner_type: text('owner_type').$type<'user' | 'organization'>().notNull(),
+    owner_type: text('owner_type').$type<BenchmarkPayerType>().notNull(),
     owner_id: text('owner_id').notNull(),
     microdollars: integer('microdollars').notNull(),
     platform_covered: integer('platform_covered', { mode: 'boolean' }).notNull().default(false),
@@ -1442,7 +1443,7 @@ export const paidBillingOutbox = sqliteTable(
     case_variant: text('case_variant'),
     case_rep: integer('case_rep'),
     case_id: text('case_id'),
-    owner_type: text('owner_type').$type<'user' | 'organization'>().notNull(),
+    owner_type: text('owner_type').$type<BenchmarkPayerType>().notNull(),
     owner_id: text('owner_id').notNull(),
     amount_microdollars: integer('amount_microdollars').notNull(),
     status: text('status').$type<PaidBillingOutboxStatus>().notNull().default('pending'),

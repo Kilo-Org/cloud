@@ -273,14 +273,99 @@ export async function readBoundedResponse(
 const SECRET = '[secret]';
 const IP = '[ip]';
 
-type PatternTier = { guard: (text: string) => boolean; pattern: RegExp; replacement: string };
+type PatternTier =
+  | { guard: (text: string) => boolean; pattern: RegExp; replacement: string }
+  | { guard: (text: string) => boolean; redact: (text: string) => string };
 const SECRET_HINT_RE = /token|secret|password|passwd|key|authorization|cookie|credential|session/i;
 // Canonical credential-prefix matcher shared by query guards and audit scrubbers.
 export function hasCredentialPrefix(text: string): boolean {
   return INTERNAL_READ_PROXY_CREDENTIAL_PREFIX_PATTERN.test(text);
 }
+// Atomic positive lookahead: each maximal key run is scanned for a secret keyword at most once,
+// so repeated keyword identifiers cannot trigger quadratic backtracking across tiers.
 const JSON_SECRET_KEY =
-  '[A-Za-z0-9_.-]*(?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|authorization|cookie|credential|session[_-]?id)[A-Za-z0-9_.-]*';
+  '(?=[A-Za-z0-9_.-]*?(?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|authorization|cookie|credential|session[_-]?id))[A-Za-z0-9_.-]+';
+const BARE_SECRET_PREFIX_RE = new RegExp(`(?<![A-Za-z0-9_.-])(${JSON_SECRET_KEY})\\s*:\\s*`, 'gi');
+const BARE_AUTH_SCHEME_RE = /(?:Bearer|Basic)\s/iy;
+const BARE_PLACEHOLDER_RE = /\[(?:secret|email|ip)\](?![A-Za-z0-9_-])/iy;
+const BARE_TOKEN_RE = /[^\s,;}\]]+/y;
+const BARE_TOKEN_SUFFIX_RE = /[^\s,;}]*/y;
+
+function scanQuotedValue(text: string, start: number, quote: string): number {
+  for (let i = start + 1; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === '\\') {
+      i += 1;
+    } else if (ch === quote) {
+      return i + 1;
+    }
+  }
+  return -1;
+}
+
+function redactBareSecretFields(text: string): string {
+  const lastCloseBracket = text.lastIndexOf(']');
+  BARE_SECRET_PREFIX_RE.lastIndex = 0;
+  let out = '';
+  let cursor = 0;
+  let match: RegExpExecArray | null;
+  while ((match = BARE_SECRET_PREFIX_RE.exec(text)) !== null) {
+    const key = match[1];
+    const valueStart = match.index + match[0].length;
+
+    BARE_AUTH_SCHEME_RE.lastIndex = valueStart;
+    if (BARE_AUTH_SCHEME_RE.test(text)) {
+      BARE_SECRET_PREFIX_RE.lastIndex = valueStart;
+      continue;
+    }
+    BARE_PLACEHOLDER_RE.lastIndex = valueStart;
+    if (BARE_PLACEHOLDER_RE.test(text)) {
+      BARE_SECRET_PREFIX_RE.lastIndex = valueStart;
+      continue;
+    }
+
+    let valueEnd = -1;
+    if (valueStart < text.length) {
+      const ch = text[valueStart];
+      if (ch === '"' || ch === "'") {
+        const end = scanQuotedValue(text, valueStart, ch);
+        if (end !== -1) {
+          valueEnd = end;
+        } else {
+          BARE_TOKEN_RE.lastIndex = valueStart;
+          const token = BARE_TOKEN_RE.exec(text);
+          if (token !== null) valueEnd = valueStart + token[0].length;
+        }
+      } else if (ch === '[') {
+        if (lastCloseBracket > valueStart) {
+          const close = text.indexOf(']', valueStart + 1);
+          BARE_TOKEN_SUFFIX_RE.lastIndex = close + 1;
+          BARE_TOKEN_SUFFIX_RE.exec(text);
+          valueEnd = BARE_TOKEN_SUFFIX_RE.lastIndex;
+        } else {
+          BARE_TOKEN_RE.lastIndex = valueStart;
+          const token = BARE_TOKEN_RE.exec(text);
+          if (token !== null) valueEnd = valueStart + token[0].length;
+        }
+      } else {
+        BARE_TOKEN_RE.lastIndex = valueStart;
+        const token = BARE_TOKEN_RE.exec(text);
+        if (token !== null) valueEnd = valueStart + token[0].length;
+      }
+    }
+
+    if (valueEnd === -1) {
+      BARE_SECRET_PREFIX_RE.lastIndex = valueStart;
+      continue;
+    }
+
+    out += text.slice(cursor, match.index) + key + ':' + SECRET;
+    cursor = valueEnd;
+    BARE_SECRET_PREFIX_RE.lastIndex = valueEnd;
+  }
+  return cursor === 0 ? text : out + text.slice(cursor);
+}
+
 const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
   {
     guard: text =>
@@ -333,19 +418,15 @@ const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
     // Whole-line Authorization headers whose value is not a Bearer/Basic scheme (those keep
     // their scheme via the dedicated tier below).
     guard: text => /authorization/i.test(text),
-    pattern: /\b((?:proxy-)?authorization[ \t]*:[ \t]*)(?![ \t]*(?:Bearer|Basic)\s)[^\r\n]+/gi,
+    // `(?![ \t])` makes the trailing whitespace run atomic so a long whitespace run before
+    // Bearer/Basic is not rescanned by the lookahead on every backtrack.
+    pattern:
+      /\b((?:proxy-)?authorization[ \t]*:[ \t]*)(?![ \t])(?![ \t]*(?:Bearer|Basic)\s)[^\r\n]+/gi,
     replacement: `$1${SECRET}`,
   },
   {
     guard: text => text.indexOf(':') !== -1 && SECRET_HINT_RE.test(text),
-    // Lookaheads keep the dedicated auth-scheme tier (`Authorization: Bearer …`, handled
-    // below) and already-complete placeholders (`[secret]` as the whole value) intact;
-    // a placeholder with a tail (`[secret]tail`) is still consumed whole.
-    pattern: new RegExp(
-      `(?<![A-Za-z0-9_.-])(${JSON_SECRET_KEY})\\s*:\\s*(?![ \\t]*(?:Bearer|Basic)\\s)(?!\\[(?:secret|email|ip)\\](?![A-Za-z0-9_-]))(?:"(?:[^"\\\\]|\\\\[\\s\\S])*?"|'(?:[^'\\\\]|\\\\[\\s\\S])*?'|\\[[^\\]]*\\][^\\s,;}]*|[^\\s,;}\\]]+)`,
-      'gi'
-    ),
-    replacement: `$1:${SECRET}`,
+    redact: redactBareSecretFields,
   },
   {
     guard: text => text.indexOf('ghp_') !== -1 || text.indexOf('github_pat_') !== -1,
@@ -727,7 +808,8 @@ export function utf8ByteLength(text: string): number {
 export function redactCredentials(text: string): string {
   let out = text.indexOf('eyJ') === -1 ? text : redactJwts(text);
   for (const tier of SENSITIVE_TIERS) {
-    if (tier.guard(out)) out = out.replace(tier.pattern, tier.replacement);
+    if (!tier.guard(out)) continue;
+    out = 'redact' in tier ? tier.redact(out) : out.replace(tier.pattern, tier.replacement);
   }
   return out.indexOf('://') !== -1 && out.indexOf('@') !== -1 ? redactUrlUserinfo(out) : out;
 }

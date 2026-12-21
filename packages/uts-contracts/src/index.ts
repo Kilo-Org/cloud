@@ -15,6 +15,7 @@ export * from './environment';
 export * from './exchange';
 export * from './feed-rpc-auth';
 export * from './discord-stream';
+export * from './email-address';
 export * from './home-widget';
 export * from './jwks';
 export * from './key-revocation';

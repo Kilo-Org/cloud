@@ -152,6 +152,14 @@ export const ImportedByokPrivateModelSchema = ByokPrivateModelBaseSchema.extend(
 
 export type ImportedByokPrivateModel = z.infer<typeof ImportedByokPrivateModelSchema>;
 
+export const ByokModelSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  costTracking: z.enum(['reported', 'estimated', 'if-reported', 'unavailable']),
+  warning: z.string().optional(),
+});
+export type ByokModel = z.infer<typeof ByokModelSchema>;
+
 export const ListByokPrivateProviderModelsResponseSchema = z.object({
   models: z.array(ImportedByokPrivateModelSchema),
   /** The list may hold more models than were read: a page limit or a failed later page cut it short. */

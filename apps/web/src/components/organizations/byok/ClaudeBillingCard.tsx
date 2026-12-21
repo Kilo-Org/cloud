@@ -17,6 +17,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { ClaudeLogo } from '@/components/auth/ClaudeLogo';
+import { ConnectionModelsDialog } from './ByokModels';
 import { formatByokDate } from '@/lib/byok/format-date';
 import type { ClaudeBillingOwnerInput } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
 import type { ClaudeBillingStatus } from '@/routers/claude-billing-router';
@@ -302,6 +303,7 @@ export function ClaudeBillingCardView({
                 Ask a Kilo organization owner or admin to link a Claude organization.
               </p>
             ) : null}
+            <ConnectionModelsDialog connection="claude" />
             <p className="type-body">
               <ClaudeConsoleLink>
                 Set a spend limit or unlink under Linked platforms in Claude Console

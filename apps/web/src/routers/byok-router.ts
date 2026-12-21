@@ -55,6 +55,8 @@ import {
   ProposeByokPrivateProviderFromModelsDevInputSchema,
   ByokPrivateProviderModelsDevProposalSchema,
   BYOKKeyTestResultSchema,
+  ByokModelSchema,
+  type ByokModel,
   type BYOKApiKeyResponse,
   type BYOKKeyTestResult,
 } from '@/lib/byok/types';
@@ -102,9 +104,15 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import { findVercelOnlyModels } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/find-vercel-only-models';
 import { isAutoSmallFreeModel } from '@kilocode/web-shared/lib/ai-gateway/auto-small-free-model';
+import { CODESTRAL_FIM_MODEL_ID } from '@kilocode/web-shared/lib/ai-gateway/supported-fim-models';
 import type { NonChatVercelModelType } from '@kilocode/web-shared/lib/ai-gateway/providers/non-chat-routes';
 import { getKiloEmbeddingModelCatalogFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/embeddings/openrouter-embedding-models';
-import { getOpenRouterTranscriptionModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
+import {
+  getEnhancedOpenRouterModels,
+  getOpenRouterTranscriptionModels,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
+import { requestCountryCode } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/country-deny-list';
+import { connectionModels } from '@/lib/byok/connection-models';
 import DIRECT_BYOK_PROVIDERS from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/direct-byok-definitions';
 import {
   createAiSdkProvider,
@@ -508,23 +516,45 @@ async function readKiloCreditsFallback(userId: string, organizationId: string | 
   return { enabled: resolveByokKiloCreditsFallback({ kind: 'user', user }) };
 }
 
-async function fetchCatalogModeSupportedModels(): Promise<Record<string, string[]>> {
+type ModelsByProvider = Record<string, ByokModel[]>;
+
+function directModel(providerId: string, id: string, name: string, hasPricing: boolean): ByokModel {
+  // Go allowance usage suppresses estimates even when the model has list prices.
+  const estimate = hasPricing && providerId !== 'opencode-go';
+  return { id, name, costTracking: estimate ? 'estimated' : 'if-reported' };
+}
+
+function compareModels(a: ByokModel, b: ByokModel) {
+  return a.name.localeCompare(b.name) || a.id.localeCompare(b.id);
+}
+
+// Preserve the existing name (id) responses for API and MCP clients.
+function modelLabels(providers: ModelsByProvider) {
+  return Object.fromEntries(
+    Object.entries(providers).map(([provider, models]) => [
+      provider,
+      models.map(({ name, id }) => `${name} (${id})`).sort(),
+    ])
+  );
+}
+
+async function fetchCatalogModeSupportedModels(): Promise<ModelsByProvider> {
   const openRouterModelMetadata = await getOpenRouterModelsMetadataFromDatabase();
-  const result: Record<string, string[]> = {};
+  const result: ModelsByProvider = {};
   for (const provider of DIRECT_BYOK_PROVIDERS) {
     const entries = await listCatalogModelsOfProvider(provider);
     if (entries.length === 0) continue;
     result[provider.id] = entries
       .map(({ catalogModelId, model }) => {
         const name = openRouterModelMetadata[catalogModelId]?.name ?? model.name;
-        return `${name} (${catalogModelId})`;
+        return directModel(provider.id, catalogModelId, name, !!model.pricing);
       })
-      .sort();
+      .sort(compareModels);
   }
   return result;
 }
 
-async function fetchSupportedModels(): Promise<Record<string, string[]>> {
+async function fetchSupportedModels(): Promise<ModelsByProvider> {
   const [vercelModelMetadata, openRouterModelMetadata] = await Promise.all([
     getVercelModelsMetadataFromDatabase(),
     getOpenRouterModelsMetadataFromDatabase(),
@@ -544,13 +574,14 @@ async function fetchSupportedModels(): Promise<Record<string, string[]>> {
     );
   }
 
-  const result: Record<string, string[]> = {};
+  const result: ModelsByProvider = {
+    codestral: [{ id: CODESTRAL_FIM_MODEL_ID, name: 'Codestral', costTracking: 'estimated' }],
+    mistral: [{ id: CODESTRAL_FIM_MODEL_ID, name: 'Codestral, FIM', costTracking: 'estimated' }],
+  };
 
-  result['codestral'] = ['Codestral (mistralai/codestral-2508)'];
-
-  const addSupportedModel = (providerId: string, model: { id: string; name: string }) => {
+  const addSupportedModel = (providerId: string, { id, name }: { id: string; name: string }) => {
     if (!result[providerId]) result[providerId] = [];
-    result[providerId].push(model.name + ' (' + model.id + ')');
+    result[providerId].push({ id, name, costTracking: 'reported' });
   };
 
   const addGatewayModel = async (model: { id: string; name: string }) => {
@@ -626,16 +657,20 @@ async function fetchSupportedModels(): Promise<Record<string, string[]>> {
   }
 
   for (const provider of DIRECT_BYOK_PROVIDERS) {
-    for (const model of await provider.models()) {
-      addSupportedModel(provider.id, {
-        id: formatDirectByokModelId(provider, model),
-        name: model.name,
-      });
-    }
+    const models = await provider.models();
+    if (models.length === 0) continue;
+    result[provider.id] = models.map(model =>
+      directModel(
+        provider.id,
+        formatDirectByokModelId(provider, model),
+        model.name,
+        !!model.pricing
+      )
+    );
   }
 
   for (const models of Object.values(result)) {
-    models.sort();
+    models.sort(compareModels);
   }
 
   return result;
@@ -644,12 +679,30 @@ async function fetchSupportedModels(): Promise<Record<string, string[]>> {
 export const byokRouter = createTRPCRouter({
   listSupportedModels: baseProcedure
     .output(z.record(z.string(), z.array(z.string())))
-    .query(fetchSupportedModels),
+    .query(async () => modelLabels(await fetchSupportedModels())),
 
   /** The models a key of each direct BYOK provider serves in catalog mode, listed by catalog id. */
   listCatalogModeSupportedModels: baseProcedure
     .output(z.record(z.string(), z.array(z.string())))
-    .query(fetchCatalogModeSupportedModels),
+    .query(async () => modelLabels(await fetchCatalogModeSupportedModels())),
+
+  listModelDetails: baseProcedure
+    .input(z.object({ catalogMode: z.boolean() }))
+    .output(z.record(z.string(), z.array(ByokModelSchema)))
+    .query(({ input }) =>
+      input.catalogMode ? fetchCatalogModeSupportedModels() : fetchSupportedModels()
+    ),
+
+  listConnectionModels: baseProcedure
+    .input(z.object({ connection: z.enum(['chatgpt', 'claude']) }))
+    .output(z.array(ByokModelSchema))
+    .query(async ({ ctx, input }) => {
+      const catalog = await getEnhancedOpenRouterModels({
+        countryCode: requestCountryCode(ctx.headersList),
+        includeEnkrypt: false,
+      });
+      return connectionModels(input.connection, catalog.data);
+    }),
 
   /** Whether BYOK private providers can be added. */
   privateProvidersEnabled: baseProcedure

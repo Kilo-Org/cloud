@@ -68,8 +68,12 @@ const mockByokPrivateProvidersEnabledQueryOptions = jest.fn((input: unknown) => 
 const mockCreateTRPCOptionsProxy = jest.fn((_args: unknown) => ({
   byok: {
     list: { queryOptions: mockByokListQueryOptions },
-    listSupportedModels: { queryOptions: mockByokSupportedModelsQueryOptions },
-    listCatalogModeSupportedModels: { queryOptions: mockByokCatalogModelsQueryOptions },
+    listModelDetails: {
+      queryOptions: (input: { catalogMode: boolean }) =>
+        input.catalogMode
+          ? mockByokCatalogModelsQueryOptions(input)
+          : mockByokSupportedModelsQueryOptions(input),
+    },
     privateProvidersEnabled: { queryOptions: mockByokPrivateProvidersEnabledQueryOptions },
     getKiloCreditsFallback: { queryOptions: mockByokFallbackQueryOptions },
   },

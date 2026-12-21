@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { ConnectionModelsDialog } from '@/components/organizations/byok/ByokModels';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -252,10 +253,11 @@ export function ChatGptSharedServicesCardView(props: ChatGptSharedServicesCardVi
             ) : null}
           </div>
         </CardHeader>
-        <CardContent>
+        <CardContent className="space-y-3">
           <div className={CARD_BODY_CLASS}>
             <CardBody {...props} />
           </div>
+          <ConnectionModelsDialog connection="chatgpt" />
         </CardContent>
       </Card>
       {props.status?.usageLimit && !props.isUsageLimitDismissed ? (

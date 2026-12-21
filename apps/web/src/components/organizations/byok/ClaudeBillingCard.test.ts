@@ -40,7 +40,9 @@ function status(state: ClaudeBillingStatus['state']): ClaudeBillingStatus {
 
 function buttons(props: ClaudeBillingCardViewProps): HTMLButtonElement[] {
   const html = renderToStaticMarkup(React.createElement(ClaudeBillingCardView, props));
-  return Array.from(parseHTML(html).document.querySelectorAll('button'));
+  return Array.from(
+    parseHTML(html).document.querySelectorAll('button:not([aria-haspopup="dialog"])')
+  );
 }
 
 describe('ClaudeBillingCardView', () => {
@@ -131,7 +133,9 @@ describe('ClaudeBillingCardView', () => {
   });
 
   it('hides linking and removal controls from read-only members', () => {
-    expect(buttons({ status: { ...status('connected'), canManage: false } })).toHaveLength(0);
+    const props = { status: { ...status('connected'), canManage: false } };
+    expect(buttons(props)).toHaveLength(0);
+    expect(render(props)).toContain('View models');
   });
 
   function render(props: ClaudeBillingCardViewProps): string {
@@ -217,7 +221,9 @@ describe('ClaudeBillingCardView', () => {
         onConnect: () => undefined,
       }).map(button => button.textContent)
     ).toEqual(['Link Claude billing again', 'Remove from Kilo']);
-    expect(document.querySelectorAll('button')).toHaveLength(2);
+    expect(document.querySelector('button[aria-haspopup="dialog"]')?.textContent).toBe(
+      'View models'
+    );
   });
 
   it('shows the link-again state to a member without the action', () => {

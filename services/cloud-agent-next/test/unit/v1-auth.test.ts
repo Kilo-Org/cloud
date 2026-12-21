@@ -956,6 +956,31 @@ it('preflights the live Factory grant without claiming an operation or starting 
   }
 });
 
+it('refuses an authenticated Factory preflight when local provider controls are unavailable', async () => {
+  const verify = liveGrant();
+  const response = await http(
+    await workflow(),
+    'POST',
+    '/v1/sandboxes/preflight',
+    { repositoryPolicy: 'isolated-read-only', repositories: [approvedRepository] },
+    factoryHeaders,
+    {
+      ...env,
+      SANDBOX_V1_ENABLED_IDS: ORG_ID,
+      SANDBOX_V1_MANAGED_COMPUTE_IDS: ORG_ID,
+      WORKER_URL: 'http://localhost:8794',
+    }
+  );
+  expect(verify).toHaveBeenCalledOnce();
+  expect(response.status).toBe(503);
+  expect(await response.json()).toMatchObject({
+    error: { code: 'repository_policy_unavailable', retryable: true },
+  });
+  expect(mocks.claim).not.toHaveBeenCalled();
+  expect(mocks.createSandbox).not.toHaveBeenCalled();
+  expect(mocks.createChat).not.toHaveBeenCalled();
+});
+
 it('refuses Factory preflight for a different organization or repository, or an unavailable verifier', async () => {
   const verify = liveGrant();
   const token = await workflow();

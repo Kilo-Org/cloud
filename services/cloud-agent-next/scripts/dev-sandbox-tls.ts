@@ -6,7 +6,15 @@ import { getWranglerRegistryPath } from '../../../dev/local/wrangler-registry.js
 
 const [bundle, certPath, keyPath, portText] = process.argv.slice(2);
 const port = Number(portText);
-if (!bundle || !certPath || !keyPath || !Number.isInteger(port) || port < 1 || port > 65535) {
+if (
+  !bundle ||
+  !certPath ||
+  !keyPath ||
+  !portText ||
+  !Number.isInteger(port) ||
+  port < 0 ||
+  port > 65535
+) {
   throw new Error('Usage: dev:sandbox-tls <bundle-directory> <certificate.pem> <key.pem> <port>');
 }
 

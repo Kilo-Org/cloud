@@ -22,6 +22,7 @@ import {
 import {
   ClaudeProfileDeletionError,
   cleanupRemovedClaudeProfilesForUser,
+  deleteUnlinkedClaudeUserProfile,
   deleteUserClaudeProfiles,
   retireUnreferencedClaudeBillingPayer,
   unlinkAndRemoveClaudeBillingGrant,
@@ -47,6 +48,33 @@ async function connectedUser() {
   });
   return user;
 }
+
+describe('deleteUnlinkedClaudeUserProfile', () => {
+  it('deletes the profile directly without attempting an unlink', async () => {
+    const fetchMock = jest.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ type: 'user_profile_deleted' }), {
+        status: 200,
+      })
+    );
+
+    await deleteUnlinkedClaudeUserProfile('uprof_orphan');
+
+    expect(unlinkClaudeUserProfile).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({ method: 'DELETE' });
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain('/v1/user_profiles/uprof_orphan');
+  });
+
+  it('is a no-op when the Claude operator is not configured', async () => {
+    jest.mocked(isClaudeOperatorConfigured).mockReturnValue(false);
+    const fetchMock = jest.spyOn(globalThis, 'fetch');
+
+    await deleteUnlinkedClaudeUserProfile('uprof_orphan');
+
+    expect(unlinkClaudeUserProfile).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
 
 describe('Personal Claude profile erasure', () => {
   it('does not call the provider when no personal profile exists', async () => {

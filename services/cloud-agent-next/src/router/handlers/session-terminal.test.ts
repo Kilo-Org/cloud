@@ -129,7 +129,23 @@ async function expectTerminalFailure(
   const expectedStatus = httpStatusByTrpcCode[metadata.trpcCode];
   expect(response.status).toBe(expectedStatus);
 
-  const body = await response.json();
+  const body = (await response.json()) as {
+    error: {
+      message: string;
+      data: {
+        code: string;
+        httpStatus: number;
+        path: string;
+        error: TerminalErrorCode;
+        retryable: boolean;
+        clientError: {
+          code: TerminalErrorCode;
+          message: string;
+          retryable: boolean;
+        };
+      };
+    };
+  };
   expect(body.error.message).toBe(expected.message);
   expect(body.error.data).toMatchObject({
     code: metadata.trpcCode,

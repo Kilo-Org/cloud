@@ -102,7 +102,7 @@ type RpcKeys =
  * read never outlives the work it
  * authenticates.
  */
-const KEYS_READ_TIMEOUT_MS = 500;
+export const KEYS_READ_TIMEOUT_MS = 500;
 
 /** One mint's options: the clock, and the shorter bundle wait a bounded caller needs. */
 export type DoRpcMintOptions = {

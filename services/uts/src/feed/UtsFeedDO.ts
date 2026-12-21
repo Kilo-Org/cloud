@@ -1,4 +1,5 @@
 import {
+  FEED_HEAD_OBJECT_CALL_DEADLINE_MS,
   FEED_INLINE_LIST_MAX_BYTES,
   FEED_LISTS_MAX_TOTAL_BYTES,
   FeedListHashesSchema,
@@ -14,6 +15,7 @@ import { DurableObject } from 'cloudflare:workers';
 import { withIdentityStore } from '../db/client';
 import { dataCenter } from '../dos/data-center';
 import {
+  KEYS_READ_TIMEOUT_MS,
   UTS_FEED_DO_CLASS,
   feedRpcIdentity,
   verifyDoRpcAuth,
@@ -75,11 +77,12 @@ const FEED_BACKFILL_CONNECT_TIMEOUT_MS = 5 * 1000;
 /**
  * Total time a cold head may spend authorizing and waiting for the backfill started on object
  * load. FeedReads gives a head at most `FEED_HEAD_OBJECT_CALL_DEADLINE_MS` (1.1 s) after a
- * bundle mint that can take 500 ms, while the whole head call has 1.35 s, so 600 ms leaves room
- * for cold object load and RPC overhead. A slower backfill leaves the head fail-closed as
- * `unavailable`, logged as `uts_feed.head.startup_wait_timed_out`.
+ * bundle mint bounded by `KEYS_READ_TIMEOUT_MS` (500 ms), while the whole head call has 1.35 s,
+ * so the derived 600 ms leaves room for cold object load and RPC overhead. A slower backfill
+ * leaves the head fail-closed as `unavailable`, logged as
+ * `uts_feed.head.startup_wait_timed_out`.
  */
-export const HEAD_BACKFILL_WAIT_MS = 600;
+export const HEAD_BACKFILL_WAIT_MS = FEED_HEAD_OBJECT_CALL_DEADLINE_MS - KEYS_READ_TIMEOUT_MS;
 
 /**
  * Total time a publish to a restarted object may spend authorizing and waiting for the backfill

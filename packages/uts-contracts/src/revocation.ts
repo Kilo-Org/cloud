@@ -68,6 +68,36 @@ export const UTS_FEED_LISTS_PATH = '/revocation/lists';
 export const UTS_BOOTSTRAP_PATH = '/revocation/bootstrap';
 
 /**
+ * The feed Worker's outer per-call RPC budgets for reading a feed object. Both feed and mint
+ * Workers derive their inner deadlines from these so a mint Worker call can never outlive the
+ * feed Worker's outer timeout.
+ */
+export const FEED_HEAD_TIMEOUT_MS = 1400;
+export const FEED_OBJECT_TIMEOUT_MS = 1000;
+
+/** Margin kept below the outer head timeout for transport and RPC overhead. */
+const FEED_HEAD_TOTAL_MARGIN_MS = 50;
+
+/** Admission and DO RPC bundle-mint reserve kept out of the head object call. */
+const FEED_HEAD_PREP_MARGIN_MS = 250;
+
+/** Margin kept below the outer object timeout for bundle mint and RPC overhead. */
+const FEED_OBJECT_CALL_MARGIN_MS = 200;
+
+/**
+ * The mint Worker's total budget for admission, minting the DO RPC bundle, and calling the head
+ * object, anchored at FeedReads call entry.
+ */
+export const FEED_HEAD_TOTAL_CALL_DEADLINE_MS = FEED_HEAD_TIMEOUT_MS - FEED_HEAD_TOTAL_MARGIN_MS;
+
+/** Per-object call budget for a head read after the DO RPC bundle mint. */
+export const FEED_HEAD_OBJECT_CALL_DEADLINE_MS =
+  FEED_HEAD_TOTAL_CALL_DEADLINE_MS - FEED_HEAD_PREP_MARGIN_MS;
+
+/** Per-object call budget for list and lists reads after the DO RPC bundle mint. */
+export const FEED_OBJECT_CALL_DEADLINE_MS = FEED_OBJECT_TIMEOUT_MS - FEED_OBJECT_CALL_MARGIN_MS;
+
+/**
  * The STS audience and scope of the authenticated HTTPS feed (design 5.6). A Vercel or Fly
  * verifier sends an STS service token for exactly this audience and scope on every head, list and
  * bootstrap request; STS mints one only for a workload its policy lists.

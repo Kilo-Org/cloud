@@ -19,6 +19,7 @@ import {
 } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { useRawTRPCClient } from '@/lib/trpc/utils';
+import { showErrorToast } from '@/lib/observability/error-toast';
 import { useSessionSharing } from './hooks/useSessionSharing';
 
 const durations = [
@@ -71,7 +72,14 @@ export function SessionSharePanel({
         ...options,
       });
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Failed to share session');
+      showErrorToast(
+        'save_failed',
+        error instanceof Error ? error.message : 'Failed to share session',
+        {
+          flow: 'session_share',
+          step: 'create',
+        }
+      );
     } finally {
       onSharingChange(false);
     }

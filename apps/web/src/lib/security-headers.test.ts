@@ -86,11 +86,13 @@ describe('security headers', () => {
 
   it('derives configured connect-src origins from public URLs', () => {
     const env: Record<string, string | undefined> = {
+      NEXT_PUBLIC_SENTRY_DSN: 'https://publickey@o123.ingest.example.com/456',
       NEXT_PUBLIC_CLOUD_AGENT_NEXT_WS_URL: 'wss://next-agent.example.com/path',
       NEXT_PUBLIC_SESSION_INGEST_WS_URL: 'wss://ingest.example.com/path',
     };
 
     expect(getConfiguredConnectSrcOrigins(env)).toEqual([
+      'https://o123.ingest.example.com',
       'wss://next-agent.example.com',
       'wss://ingest.example.com',
     ]);
@@ -124,6 +126,7 @@ describe('security headers', () => {
       ...previousEnv,
       NODE_ENV: 'production',
       CSP_MODE: 'report-only',
+      NEXT_PUBLIC_SENTRY_DSN: undefined,
       NEXT_PUBLIC_CLOUD_AGENT_NEXT_WS_URL: undefined,
       NEXT_PUBLIC_SESSION_INGEST_WS_URL: undefined,
       NEXT_PUBLIC_SESSION_SYNC_URL: undefined,
@@ -138,6 +141,10 @@ describe('security headers', () => {
         'Content-Security-Policy'
       );
 
+      env.NEXT_PUBLIC_SENTRY_DSN = 'https://publickey@o123.ingest.example.test/456';
+      expect(getConfiguredContentSecurityPolicyHeader()?.headerValue).toContain(
+        'https://o123.ingest.example.test'
+      );
       env.NEXT_PUBLIC_CLOUD_AGENT_NEXT_WS_URL = 'wss://agent.example.test/path';
       expect(getConfiguredContentSecurityPolicyHeader()?.headerValue).toContain(
         'wss://agent.example.test'

@@ -7,6 +7,7 @@ import {
 import { useComputePrice } from '@/hooks/useComputePrice';
 import { useState } from 'react';
 import { toast } from 'sonner';
+import { showErrorToast } from '@/lib/observability/error-toast';
 import { Loader2, RefreshCw, Square, Hammer } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -180,14 +181,23 @@ export function useEnvironmentBuildControl(input: {
       }
       toast.success(result.created ? 'Snapshot build started' : 'A build is already running');
     } catch {
-      toast.error('Could not start the build. Try again.');
+      showErrorToast('save_failed', 'Could not start the build. Try again.', {
+        flow: 'environment_build',
+        step: 'start',
+      });
     }
   };
 
   const cancel = (buildId: string) =>
     cancelBuild.mutate(
       { organizationId, environmentId, buildId },
-      { onError: () => toast.error('Could not cancel the build') }
+      {
+        onError: () =>
+          showErrorToast('save_failed', 'Could not cancel the build', {
+            flow: 'environment_build',
+            step: 'cancel',
+          }),
+      }
     );
 
   return { start, cancel, isPending: isRequesting || cancelBuild.isPending };

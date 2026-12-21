@@ -43,6 +43,7 @@ export function getConfiguredConnectSrcOrigins(
       ? env.NEXT_PUBLIC_SESSION_SYNC_URL || 'http://localhost:8817'
       : undefined;
   return compactUnique([
+    originFromUrl(env.NEXT_PUBLIC_SENTRY_DSN),
     originFromUrl(env.NEXT_PUBLIC_CLOUD_AGENT_NEXT_WS_URL),
     originFromUrl(env.NEXT_PUBLIC_SESSION_INGEST_WS_URL),
     originFromUrl(sessionSyncUrl),

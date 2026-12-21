@@ -1,29 +1,41 @@
 import * as Sentry from '@sentry/nextjs';
-import type { ErrorEvent } from '@sentry/nextjs';
-import { scrubSentryEvent } from '@kilocode/web-shared/lib/observability/sentry-event-scrub';
+import type { Breadcrumb, ErrorEvent } from '@sentry/nextjs';
+import {
+  scrubSentryBreadcrumb,
+  scrubSentryEvent,
+} from '@kilocode/web-shared/lib/observability/sentry-event-scrub';
 
 const EMAIL_PATTERN = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
-const EXTENSION_SCHEMES = ['chrome-extension://', 'moz-extension://', 'safari-extension://'];
+const EXTENSION_SCHEMES = [
+  'chrome-extension://',
+  'moz-extension://',
+  'safari-extension://',
+  'safari-web-extension://',
+];
 
-function eventText(event: ErrorEvent): string {
+function eventMessageText(event: ErrorEvent): string {
   const parts: string[] = [];
   if (typeof event.message === 'string') parts.push(event.message);
   if (event.logentry?.message) parts.push(event.logentry.message);
   for (const value of event.exception?.values ?? []) {
     if (value.value) parts.push(value.value);
-    for (const frame of value.stacktrace?.frames ?? []) {
-      if (frame.filename) parts.push(frame.filename);
-      if (frame.abs_path) parts.push(frame.abs_path);
-    }
   }
   return parts.join('\n');
 }
 
+function originatesInExtension(event: ErrorEvent): boolean {
+  const values = event.exception?.values ?? [];
+  const frames = values[values.length - 1]?.stacktrace?.frames ?? [];
+  const originating = frames[frames.length - 1];
+  if (!originating) return false;
+  return [originating.filename, originating.abs_path].some(
+    path => typeof path === 'string' && EXTENSION_SCHEMES.some(scheme => path.startsWith(scheme))
+  );
+}
+
 export function isBenignBrowserNoise(event: ErrorEvent): boolean {
-  const text = eventText(event);
-  if (text.includes('ResizeObserver loop')) return true;
-  if (EXTENSION_SCHEMES.some(scheme => text.includes(scheme))) return true;
-  return false;
+  if (eventMessageText(event).includes('ResizeObserver loop')) return true;
+  return originatesInExtension(event);
 }
 
 function stripUrlQueryAndFragment(url: string): string {
@@ -31,8 +43,25 @@ function stripUrlQueryAndFragment(url: string): string {
   return cut === -1 ? url : url.slice(0, cut);
 }
 
+const BREADCRUMB_URL_FIELDS = ['from', 'to', 'url'] as const;
+
+function stripBreadcrumbUrls(breadcrumb: Breadcrumb): Breadcrumb {
+  if (!breadcrumb.data) return breadcrumb;
+  const data = { ...breadcrumb.data };
+  for (const field of BREADCRUMB_URL_FIELDS) {
+    const value = data[field];
+    if (typeof value === 'string') data[field] = stripUrlQueryAndFragment(value);
+  }
+  return { ...breadcrumb, data };
+}
+
+export function scrubBrowserSentryBreadcrumb(breadcrumb: Breadcrumb): Breadcrumb | null {
+  return scrubSentryBreadcrumb(stripBreadcrumbUrls(breadcrumb));
+}
+
 export function scrubBrowserSentryEvent(event: ErrorEvent): ErrorEvent | null {
   if (isBenignBrowserNoise(event)) return null;
+  if (event.breadcrumbs) event.breadcrumbs = event.breadcrumbs.map(stripBreadcrumbUrls);
   delete event.user;
   if (event.request) {
     delete event.request.query_string;

@@ -3,6 +3,7 @@ import type { ErrorEvent } from '@sentry/nextjs';
 import {
   captureBrowserException,
   isBenignBrowserNoise,
+  scrubBrowserSentryBreadcrumb,
   scrubBrowserSentryEvent,
 } from './sentry-browser';
 
@@ -68,6 +69,65 @@ describe('scrubBrowserSentryEvent', () => {
       },
     });
     expect(scrubBrowserSentryEvent(event)).toBeNull();
+  });
+
+  it('keeps app errors wrapped by an outer extension frame', () => {
+    const event = baseEvent({
+      exception: {
+        values: [
+          {
+            type: 'Error',
+            value: 'boom',
+            stacktrace: {
+              frames: [
+                { filename: 'chrome-extension://abc/inject.js' },
+                { filename: 'https://app.example.com/_next/static/chunks/app.js' },
+              ],
+            },
+          },
+        ],
+      },
+    });
+    expect(isBenignBrowserNoise(event)).toBe(false);
+    expect(scrubBrowserSentryEvent(event)).not.toBeNull();
+  });
+
+  it('drops errors originating in a safari web extension frame', () => {
+    const event = baseEvent({
+      exception: {
+        values: [
+          {
+            type: 'Error',
+            value: 'boom',
+            stacktrace: {
+              frames: [
+                { filename: 'https://app.example.com/_next/static/chunks/app.js' },
+                { filename: 'safari-web-extension://abc/content.js' },
+              ],
+            },
+          },
+        ],
+      },
+    });
+    expect(scrubBrowserSentryEvent(event)).toBeNull();
+  });
+});
+
+describe('scrubBrowserSentryBreadcrumb', () => {
+  it('strips query and fragment from navigation breadcrumb urls', () => {
+    const result = scrubBrowserSentryBreadcrumb({
+      category: 'navigation',
+      data: {
+        from: 'https://app.kilo.ai/admin/secrets#confirm_code=secret123&request_id=abc',
+        to: 'https://app.kilo.ai/chat?token=secret123',
+        url: 'https://app.kilo.ai/x?y=1#z',
+      },
+    });
+    expect(result?.data?.from).toBe('https://app.kilo.ai/admin/secrets');
+    expect(result?.data?.to).toBe('https://app.kilo.ai/chat');
+    expect(result?.data?.url).toBe('https://app.kilo.ai/x');
+    expect(JSON.stringify(result)).not.toContain('secret123');
+    expect(JSON.stringify(result)).not.toContain('confirm_code');
   });
 });
 

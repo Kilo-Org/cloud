@@ -14,7 +14,8 @@ export async function signFeedHead(
   kid: string,
   payload: FeedHeadPayload
 ): Promise<string> {
+  const alg = signingKey.algorithm.name === 'ML-DSA-87' ? 'ML-DSA-87' : 'EdDSA';
   return await new SignJWT(payload)
-    .setProtectedHeader({ alg: 'EdDSA', typ: FEED_HEAD_TYPE, kid })
+    .setProtectedHeader({ alg, typ: FEED_HEAD_TYPE, kid })
     .sign(signingKey);
 }

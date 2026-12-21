@@ -166,7 +166,7 @@ export function openIdProviderMetadata(
     ...authorizationServerMetadata(config, oauth, served),
     userinfo_endpoint: `${config.endpoints.issuer}${UTS_USERINFO_PATH}`,
     subject_types_supported: ['public'],
-    id_token_signing_alg_values_supported: ['EdDSA'],
+    id_token_signing_alg_values_supported: ['ML-DSA-87', 'EdDSA'],
     claims_supported: [
       'sub',
       'iss',

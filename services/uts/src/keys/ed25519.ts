@@ -2,33 +2,48 @@ import { feedKid, tokenKid, UtsPublicJwkSchema, type UtsPublicJwk } from '@kiloc
 import { calculateJwkThumbprint, exportJWK, generateKeyPair, importJWK } from 'jose';
 import { z } from 'zod';
 
-export const PrivateJwkSchema = z.strictObject({
+const Ed25519PrivateJwkSchema = z.strictObject({
   kty: z.literal('OKP'),
   crv: z.literal('Ed25519'),
   x: z.string().min(1),
   d: z.string().min(1),
 });
+
+const MlDsa87PrivateJwkSchema = z.strictObject({
+  kty: z.literal('AKP'),
+  alg: z.literal('ML-DSA-87'),
+  pub: z.string().min(1),
+  priv: z.string().min(1),
+});
+
+export const PrivateJwkSchema = z.discriminatedUnion('kty', [
+  Ed25519PrivateJwkSchema,
+  MlDsa87PrivateJwkSchema,
+]);
 export type PrivateJwk = z.infer<typeof PrivateJwkSchema>;
 
 /** One signing key as its object stores it; the private half never leaves the object. */
 export type KeyMaterial = { kid: string; publicJwk: UtsPublicJwk; privateJwk: PrivateJwk };
 
 /**
- * Generates an Ed25519 key published under the `kid` that `kidOf` builds from its RFC 7638
- * thumbprint. Extractable only so the private JWK can be written to its object's own storage; the
- * key that signs is re-imported non-extractable.
+ * Generates an ML-DSA-87 (CNSA 2.0, RFC 9964 AKP) key published under the `kid` that `kidOf`
+ * builds from its RFC 7638 thumbprint. Existing stored Ed25519 keys remain readable and signable
+ * through the normal sliding-window rotation until drained.
  */
 async function generateKey(kidOf: (thumbprint: string) => string): Promise<KeyMaterial> {
-  const pair = await generateKeyPair('EdDSA', { crv: 'Ed25519', extractable: true });
-  const privateJwk = PrivateJwkSchema.parse(await exportJWK(pair.privateKey));
-  const thumbprint = await calculateJwkThumbprint({ kty: 'OKP', crv: 'Ed25519', x: privateJwk.x });
+  const pair = await generateKeyPair('ML-DSA-87', { extractable: true });
+  const privateJwk = MlDsa87PrivateJwkSchema.parse(await exportJWK(pair.privateKey));
+  const thumbprint = await calculateJwkThumbprint({
+    kty: 'AKP',
+    alg: 'ML-DSA-87',
+    pub: privateJwk.pub,
+  });
   const kid = kidOf(thumbprint);
   const publicJwk = UtsPublicJwkSchema.parse({
-    kty: 'OKP',
-    crv: 'Ed25519',
-    x: privateJwk.x,
+    kty: 'AKP',
+    alg: 'ML-DSA-87',
+    pub: privateJwk.pub,
     kid,
-    alg: 'EdDSA',
     use: 'sig',
   });
   return { kid, publicJwk, privateJwk };
@@ -45,7 +60,8 @@ export async function generateFeedKey(feed: number): Promise<KeyMaterial> {
 }
 
 export async function importSigningKey(privateJwk: PrivateJwk): Promise<CryptoKey> {
-  const key = await importJWK(privateJwk, 'EdDSA', { extractable: false });
+  const alg = privateJwk.kty === 'AKP' ? 'ML-DSA-87' : 'EdDSA';
+  const key = await importJWK(privateJwk, alg, { extractable: false });
   if (!(key instanceof CryptoKey)) throw new Error('signing key did not import as a CryptoKey');
   return key;
 }

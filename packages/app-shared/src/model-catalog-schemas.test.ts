@@ -84,6 +84,35 @@ describe('OpenRouterClientCatalogModelSchema', () => {
         .retires_on
     ).toBe('2026-07-01');
   });
+
+  it('keeps a valid alias_target and drops malformed values without rejecting', () => {
+    expect(
+      OpenRouterClientCatalogModelSchema.parse({
+        id: '~vendor/latest',
+        name: 'Latest',
+        alias_target: 'vendor/current',
+      }).alias_target
+    ).toBe('vendor/current');
+
+    for (const alias_target of [{ name: 'Current', slug: 'vendor/current' }, null, 42, '', '   ']) {
+      expect(
+        OpenRouterClientCatalogModelSchema.parse({
+          id: '~vendor/latest',
+          name: 'Latest',
+          alias_target,
+        }).alias_target
+      ).toBeUndefined();
+    }
+
+    const catalog = OpenRouterClientModelsResponseSchema.parse({
+      data: [
+        { id: '~vendor/latest', name: 'Latest', alias_target: { slug: 'vendor/current' } },
+        { id: 'vendor/current', name: 'Current' },
+      ],
+    });
+    expect(catalog.data.map(entry => entry.id)).toEqual(['~vendor/latest', 'vendor/current']);
+    expect(catalog.data[0]?.alias_target).toBeUndefined();
+  });
 });
 
 describe('OpenRouterClientModelsResponseSchema', () => {

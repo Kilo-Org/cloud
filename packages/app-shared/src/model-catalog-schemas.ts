@@ -20,6 +20,22 @@ export const OpenRouterCatalogPricingSchema = z.object({
   input_cache_write: z.string().optional(),
 });
 
+export const OpenRouterCatalogOpenCodeSchema = z.object({
+  // Off-contract `variants` (including null) drops to undefined instead of rejecting the
+  // catalog.
+  variants: z.record(z.string(), z.unknown()).optional().catch(undefined),
+  // Either field off the contract reads as absent instead of rejecting the catalog.
+  reasoning_options: z
+    .array(z.unknown())
+    .optional()
+    .or(z.unknown().transform(() => undefined)),
+  ai_sdk_provider: z
+    .string()
+    .nullable()
+    .optional()
+    .or(z.unknown().transform(() => undefined)),
+});
+
 export const OpenRouterClientCatalogModelSchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -30,23 +46,13 @@ export const OpenRouterClientCatalogModelSchema = z.object({
   context_length: z.number().nullable().optional(),
   pricing: OpenRouterCatalogPricingSchema.optional(),
   supported_parameters: z.array(z.string()).optional(),
-  opencode: z
-    .object({
-      // Off-contract `variants` (including null) drops to undefined instead of rejecting the
-      // catalog.
-      variants: z.record(z.string(), z.unknown()).optional().catch(undefined),
-      // Either field off the contract reads as absent instead of rejecting the catalog.
-      reasoning_options: z
-        .array(z.unknown())
-        .optional()
-        .or(z.unknown().transform(() => undefined)),
-      ai_sdk_provider: z
-        .string()
-        .nullable()
-        .optional()
-        .or(z.unknown().transform(() => undefined)),
-    })
-    .optional(),
+  /**
+   * The concrete model an alias entry points to. Upstream has been seen sending an object
+   * (`{ name, slug }`), null, or a blank string instead; an off-contract value drops only the
+   * field, never the catalog body.
+   */
+  alias_target: z.string().trim().min(1).optional().catch(undefined),
+  opencode: OpenRouterCatalogOpenCodeSchema.optional(),
   architecture: z.object({ input_modalities: z.array(z.string()).optional() }).optional(),
   /**
    * The date this entry retires, as the note date (`yyyy-MM-dd`), set only while the note applies.

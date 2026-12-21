@@ -7,26 +7,38 @@ import { secretsSource } from './secrets.js';
 
 type WranglerConfig = {
   vars?: Record<string, string>;
-  queues?: { producers?: Array<{ binding?: string }> };
-  hyperdrive?: Array<{ binding?: string }>;
-  services?: Array<{ binding?: string }>;
-  secrets_store_secrets?: Array<{ binding?: string }>;
   env?: Record<string, WranglerConfig>;
+  [key: string]: unknown;
 };
 
 function configuredBindingKeys(config: WranglerConfig): string[] {
   const keys = new Set<string>();
-  const visit = (block: WranglerConfig) => {
-    for (const key of Object.keys(block.vars ?? {})) keys.add(key);
-    for (const entry of [
-      ...(block.queues?.producers ?? []),
-      ...(block.hyperdrive ?? []),
-      ...(block.services ?? []),
-      ...(block.secrets_store_secrets ?? []),
-    ]) {
-      if (entry.binding) keys.add(entry.binding);
+  const visit = (value: unknown) => {
+    if (Array.isArray(value)) {
+      for (const entry of value) visit(entry);
+      return;
     }
-    for (const environment of Object.values(block.env ?? {})) visit(environment);
+    if (!value || typeof value !== 'object') return;
+    for (const [key, child] of Object.entries(value)) {
+      if (key === 'vars' && child && typeof child === 'object' && !Array.isArray(child)) {
+        for (const name of Object.keys(child)) keys.add(name);
+      } else if (key === 'binding' && typeof child === 'string') {
+        keys.add(child);
+      } else if (key === 'bindings' && Array.isArray(child)) {
+        // Durable Object bindings declare their key as `name`.
+        for (const entry of child) {
+          if (
+            entry &&
+            typeof entry === 'object' &&
+            'name' in entry &&
+            typeof entry.name === 'string'
+          ) {
+            keys.add(entry.name);
+          }
+        }
+      }
+      if (key !== 'vars' && key !== 'binding') visit(child);
+    }
   };
   visit(config);
   return [...keys].sort();

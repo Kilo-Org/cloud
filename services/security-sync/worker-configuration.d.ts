@@ -4,8 +4,8 @@
 interface SecuritySyncBindings {
   INTERNAL_API_SECRET?: SecretsStoreSecret;
   STS?: Service /* entrypoint SecretsBroker from sts */;
-  SYNC_QUEUE: Queue;
-  DISMISS_QUEUE: Queue;
+  SYNC_QUEUE: Queue<unknown>;
+  DISMISS_QUEUE: Queue<unknown>;
   HYPERDRIVE: Hyperdrive;
   GIT_TOKEN_SERVICE: Service /* entrypoint GitTokenRPCEntrypoint from git-token-service */;
   ENVIRONMENT: string;

@@ -25,7 +25,7 @@ declare global {
     GIT_TOKEN_SERVICE: DismissTokenService;
     /** Local-only selector; not declared in `wrangler.jsonc`. */
     SECRETS_SOURCE?: string;
-    /** Local-only broker proof key; not declared in `wrangler.jsonc`. */
+    /** Worker secret for `SecretsBroker` caller proofs; not declared in `wrangler.jsonc`. */
     STS_BROKER_CALLER_HMAC_KEY?: string;
   };
 }

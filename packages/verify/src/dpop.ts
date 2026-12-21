@@ -69,7 +69,7 @@ export function createDpopReplayCache(maxEntries = 10_000): DpopReplayCheck {
     // Every accepted proof satisfies |nowSeconds - iat| <= TOKEN_CLOCK_SKEW_SECONDS, so
     // `nowSeconds + TOKEN_CLOCK_SKEW_SECONDS * 2` covers the full remaining ±skew window while
     // keeping Map insertion order strictly monotonic with expiry.
-    const expiresAt = nowSeconds + TOKEN_CLOCK_SKEW_SECONDS * 2;
+    const expiresAt = nowSeconds + TOKEN_CLOCK_SKEW_SECONDS * 2 + 1;
     seen.set(entryKey, expiresAt);
     return true;
   };

@@ -462,8 +462,6 @@ export async function failRunAndDrain(
   for (const router of AUTO_ROUTERS) await drainQueues(env, 'both', undefined, router, { ctx });
 }
 
-const STALE_RUN_MAX_AGE_MS = 6 * 3600_000;
-
 // Fails any run still 'running' past the stale threshold (queue retries
 // exhausted / dead-lettered). Called before starting a run and by the
 // per-minute cron, so a wedged run is recovered without depending on a new run
@@ -476,7 +474,7 @@ const STALE_RUN_MAX_AGE_MS = 6 * 3600_000;
 // they do not stay stuck in `running`.
 export async function sweepStaleRuns(env: Env, ctx?: SecretsExecutionContext): Promise<string[]> {
   const db = env.BENCH_DB;
-  const olderThanIso = new Date(Date.now() - STALE_RUN_MAX_AGE_MS).toISOString();
+  const olderThanIso = settledPendingRecoveryCutoffIso(Date.now());
   // Capture ids before the bulk status flip so profile claims can be settled.
   const stale = await listStaleRunningDeciderRuns(db, olderThanIso).catch(
     () => [] as Array<{ id: string; purpose: BenchmarkRunPurpose }>

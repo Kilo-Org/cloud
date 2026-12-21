@@ -46,6 +46,24 @@ describe('cloudSessionMetadataSchema', () => {
     );
   });
 
+  it('normalizes legacy pull request state and review decision values', () => {
+    const parsed = cloudSessionMetadataSchema.parse({
+      sessionId: 'workspace_root',
+      associatedPr: {
+        url: 'https://github.com/Kilo-Org/cloud/pull/42',
+        number: 42,
+        state: 'reopened',
+        title: null,
+        headSha: null,
+        lastSyncedAt: '2026-10-19T21:00:00.000Z',
+        reviewDecision: 'unexpected',
+        reviewDecisionPending: false,
+        platform: 'github',
+      },
+    });
+    expect(parsed.associatedPr).toMatchObject({ state: 'unknown', reviewDecision: null });
+  });
+
   it.each([-1, Infinity, NaN, '42'])('rejects invalid total spend %p', totalCostMicrodollars => {
     expect(
       cloudSessionMetadataSchema.safeParse({ sessionId: 'workspace_root', totalCostMicrodollars })

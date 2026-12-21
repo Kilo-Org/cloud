@@ -2291,7 +2291,7 @@ describe('workspace DO-only session transport', () => {
     const associatedPr = {
       url: 'https://github.com/Kilo-Org/cloud/pull/42',
       number: 42,
-      state: 'open',
+      state: 'open' as const,
       title: 'Preserve metadata',
       headSha: 'a'.repeat(40),
       lastSyncedAt: '2026-10-19T21:00:00.000Z',

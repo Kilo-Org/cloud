@@ -20,6 +20,9 @@ describe('normalizePrBadgeState', () => {
   test('unrecognized state collapses to closed', () => {
     expect(normalizePrBadgeState('weird-state')).toBe('closed');
   });
+  test('legacy unrecognized state collapses to closed', () => {
+    expect(normalizePrBadgeState('reopened')).toBe('closed');
+  });
 });
 
 describe('prAccentColor', () => {

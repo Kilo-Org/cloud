@@ -1,6 +1,10 @@
 import type { Octokit } from '@octokit/rest';
 import { createAppAuth } from '@octokit/auth-app';
 import { z } from 'zod';
+import {
+  normalizeGitHubReviewDecision,
+  type ReviewDecision,
+} from '@kilocode/app-shared/cloud-agent';
 import { GitHubEgressError, type GitHubEgressFetch } from '@kilocode/github-egress-client';
 import { logExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 
@@ -2155,7 +2159,7 @@ export async function fetchOpenPullRequestByNumber(params: {
   }
 }
 
-export type ReviewDecision = 'approved' | 'changes_requested' | 'review_required';
+export type { ReviewDecision };
 
 export type BatchedPrInput = {
   alias: string;
@@ -2163,19 +2167,6 @@ export type BatchedPrInput = {
   repo: string;
   number: number;
 };
-
-function normalizeReviewDecision(decision: string | null | undefined): ReviewDecision | null {
-  switch (decision) {
-    case 'APPROVED':
-      return 'approved';
-    case 'CHANGES_REQUESTED':
-      return 'changes_requested';
-    case 'REVIEW_REQUIRED':
-      return 'review_required';
-    default:
-      return null;
-  }
-}
 
 const reviewDecisionEntrySchema = z
   .object({
@@ -2304,7 +2295,10 @@ export async function fetchBatchedReviewDecisions(args: {
           'GitHub returned an invalid GraphQL response for review decisions'
         );
       }
-      result.set(callerAlias, normalizeReviewDecision(entry.data?.pullRequest?.reviewDecision));
+      result.set(
+        callerAlias,
+        normalizeGitHubReviewDecision(entry.data?.pullRequest?.reviewDecision)
+      );
     }
     return result;
   } catch (error) {

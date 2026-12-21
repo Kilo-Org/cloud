@@ -4408,11 +4408,20 @@ describe('startFirstByteKeepAlive', () => {
     const { controller } = clientStream();
     const ok = new Response('');
     const failed = new Response('', { status: 500 });
+    const signal = new AbortController().signal;
 
-    expect(startFirstByteKeepAlive(controller, { enabled: undefined, response: ok })).toBeNull();
-    expect(startFirstByteKeepAlive(controller, { enabled: false, response: ok })).toBeNull();
-    expect(startFirstByteKeepAlive(controller, { enabled: true, response: failed })).toBeNull();
-    expect(startFirstByteKeepAlive(controller, { enabled: true, response: ok })).not.toBeNull();
+    expect(
+      startFirstByteKeepAlive(controller, { enabled: undefined, response: ok, signal })
+    ).toBeNull();
+    expect(
+      startFirstByteKeepAlive(controller, { enabled: false, response: ok, signal })
+    ).toBeNull();
+    expect(
+      startFirstByteKeepAlive(controller, { enabled: true, response: failed, signal })
+    ).toBeNull();
+    expect(
+      startFirstByteKeepAlive(controller, { enabled: true, response: ok, signal })
+    ).not.toBeNull();
   });
 
   test('the first forwarded write stops the comments', async () => {
@@ -4421,12 +4430,37 @@ describe('startFirstByteKeepAlive', () => {
     const keepAlive = startFirstByteKeepAlive(controller, {
       enabled: true,
       response: new Response(''),
+      signal: new AbortController().signal,
     });
     await expect(reader.read()).resolves.toEqual({ done: false, value: KEEP_ALIVE_COMMENT });
 
     keepAlive?.output.enqueue('data: {}\n\n');
     expect(timer.stopped()).toBe(true);
     await expect(reader.read()).resolves.toEqual({ done: false, value: 'data: {}\n\n' });
+  });
+
+  test('does not start when the cancellation signal is already aborted', () => {
+    const { controller, reader } = clientStream();
+    const abort = new AbortController();
+    abort.abort();
+    expect(
+      startFirstByteKeepAlive(controller, {
+        enabled: true,
+        response: new Response(''),
+        signal: abort.signal,
+      })
+    ).toBeNull();
+    void reader.cancel().catch(() => {});
+  });
+
+  test('requires a cancellation signal to start', () => {
+    const { controller, reader } = clientStream();
+    const options = {
+      enabled: true,
+      response: new Response(''),
+    } as unknown as Parameters<typeof startFirstByteKeepAlive>[1];
+    expect(() => startFirstByteKeepAlive(controller, options)).toThrow(TypeError);
+    void reader.cancel().catch(() => {});
   });
 
   test('stops its timer when the cancellation signal fires', async () => {
@@ -4449,6 +4483,7 @@ describe('startFirstByteKeepAlive', () => {
     const keepAlive = startFirstByteKeepAlive(controller, {
       enabled: true,
       response: new Response(''),
+      signal: new AbortController().signal,
     });
     expect(controller.desiredSize).toBe(0);
 

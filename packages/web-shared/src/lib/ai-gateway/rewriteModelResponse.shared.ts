@@ -463,27 +463,27 @@ type FirstByteKeepAlive = {
  * runtime proxy (a Worker) notices that its own client closed only when it writes. Without these
  * bytes, a run the user stopped keeps its upstream request open until the model answers. Only for
  * the runtime proxy caller and a 2xx upstream answer: the status is final by then. The rewrite
- * writes whole events, so a comment between its writes is always at an event boundary.
+ * writes whole events, so a comment between its writes is always at an event boundary. The caller
+ * aborts `signal` when its stream closes or is cancelled, which stops the interval.
  */
 export function startFirstByteKeepAlive(
   controller: ReadableStreamDefaultController<string>,
-  options: { enabled: boolean | undefined; response: Response; signal?: AbortSignal }
+  options: { enabled: boolean | undefined; response: Response; signal: AbortSignal }
 ): FirstByteKeepAlive | null {
   const signal = options.signal;
-  if (options.enabled !== true || !options.response.ok || signal?.aborted) return null;
+  if (options.enabled !== true || !options.response.ok || signal.aborted) return null;
   let stopped = false;
-  let timer: ReturnType<typeof setInterval>;
   const stop = () => {
     if (stopped) return;
     stopped = true;
     clearInterval(timer);
-    signal?.removeEventListener('abort', stop);
+    signal.removeEventListener('abort', stop);
   };
   const send = () => {
     // Skip duplicate comments while the output queue is full. Backpressure can
     // clear once the client drains its queue, so keep the timer alive; actual
     // termination or cancellation arrives through stop(), the output wrapper, or
-    // the cancellation signal.
+    // the required cancellation signal.
     const desiredSize = controller.desiredSize;
     if (desiredSize !== null && desiredSize <= 0) return;
     try {
@@ -493,8 +493,8 @@ export function startFirstByteKeepAlive(
       stop();
     }
   };
-  timer = setInterval(send, FIRST_BYTE_KEEP_ALIVE_INTERVAL_MS);
-  signal?.addEventListener('abort', stop, { once: true });
+  const timer = setInterval(send, FIRST_BYTE_KEEP_ALIVE_INTERVAL_MS);
+  signal.addEventListener('abort', stop, { once: true });
   send();
   const output: ReadableStreamDefaultController<string> = {
     get desiredSize() {
@@ -656,38 +656,50 @@ export function rewriteSseStream({
       );
     }
   };
-  const cancelUpstream = async (reason?: unknown) => {
-    const current = reader;
+  const cancelReader = (
+    current: ReadableStreamDefaultReader<Uint8Array> | undefined,
+    reason?: unknown
+  ) => {
     if (!current) return;
+    // Start cancellation without waiting for it: cancelling a teed upstream can
+    // remain pending until the other branch finishes, which must not hang the
+    // client stream or keep the upstream lock held.
     try {
-      await current.cancel(reason);
+      void current.cancel(reason).catch(error => {
+        errorExceptInTest('[rewriteModelResponse] failed to cancel upstream stream', error);
+      });
     } catch (error) {
       errorExceptInTest('[rewriteModelResponse] failed to cancel upstream stream', error);
     }
   };
-  const releaseReader = () => {
-    const current = reader;
+  const releaseReaderLock = (current: ReadableStreamDefaultReader<Uint8Array> | undefined) => {
     if (!current) return;
-    reader = undefined;
     try {
       current.releaseLock();
     } catch {
       // A read may still be settling after cancellation.
     }
   };
-  const finishStream = async (reachedEof: boolean) => {
+  const cancelUpstream = (reason?: unknown) => {
+    cancelReader(reader, reason);
+  };
+  const releaseReader = () => {
+    const current = reader;
+    reader = undefined;
+    releaseReaderLock(current);
+  };
+  const finishStream = (reachedEof: boolean) => {
     if (finished) return;
     finished = true;
     pendingChunk = null;
     if (terminalEvent === '[DONE]') outputController?.enqueue('data: [DONE]\n\n');
-    const cancellation = reachedEof ? undefined : cancelUpstream();
-    // Close the client stream before awaiting cancellation of a potentially teed body.
+    if (!reachedEof) cancelUpstream();
+    // Close the client stream without waiting for a potentially teed upstream cancellation.
     outputController?.close();
-    // The client stream is done, so stop its timers before the upstream cancellation settles.
+    // The client stream is done, so stop its timers right away.
     stopTimers();
     flushCapture();
     if (capturedBlocks) settleBody(capturedBlocks.join(''));
-    if (cancellation) await cancellation;
     releaseReader();
   };
 
@@ -711,7 +723,7 @@ export function rewriteSseStream({
       progressInterval = setInterval(() => {
         logExceptInTest('[rewriteModelResponse] stream progress', { eventCount });
       }, STREAM_PROGRESS_LOG_INTERVAL_MS);
-      writer = {
+      const streamWriter: SseEventWriter = {
         send(data, eventName) {
           const eventLine = eventName ? `event: ${eventName}\n` : '';
           controller.enqueue(`${eventLine}data: ${JSON.stringify(data)}\n\n`);
@@ -723,6 +735,7 @@ export function rewriteSseStream({
           logExceptInTest('[rewriteModelResponse] received generation ID', { kind, generationId });
         },
       };
+      writer = streamWriter;
       parser = createParser({
         onEvent(event) {
           if (terminalEvent !== undefined) return;
@@ -751,7 +764,7 @@ export function rewriteSseStream({
                 // Never let logging failures interrupt the client stream.
               }
             }
-            terminalEvent = onEvent(event, writer!, json);
+            terminalEvent = onEvent(event, streamWriter, json);
           }
           if (terminalEvent !== undefined) {
             logExceptInTest('[rewriteModelResponse] received terminal stream event', {
@@ -810,7 +823,7 @@ export function rewriteSseStream({
         let segmentStart = index;
         while (index < end) {
           if (cancelled) return index;
-          const byte = value[index]!;
+          const byte = value[index];
           if (byte === SSE_CR) {
             if (index + 1 >= end) {
               if (index > segmentStart) {
@@ -891,7 +904,7 @@ export function rewriteSseStream({
                 currentParser.feed('\n');
               }
               currentParser.reset({ consume: true });
-              await finishStream(true);
+              finishStream(true);
               return;
             }
             pendingChunk = { value, offset: 0 };
@@ -906,7 +919,7 @@ export function rewriteSseStream({
           if (terminalEvent !== undefined) {
             // The chunk's tail was already captured when read; stop feeding the parser.
             pendingChunk = null;
-            await finishStream(false);
+            finishStream(false);
             return;
           }
         }
@@ -919,12 +932,11 @@ export function rewriteSseStream({
             errorType: 'upstream_response_too_large',
             message: withRequestId(error.message, vercelRequestId),
           };
-          const cancellation = cancelUpstream(error);
+          cancelUpstream(error);
           settleReadError(error);
           currentWriter.send(makeReadError(responseReadError, generationId), readErrorEventName);
           controller.close();
           stopTimers();
-          await cancellation;
           releaseReader();
           return;
         }
@@ -957,21 +969,8 @@ export function rewriteSseStream({
       streamObserver?.onCancel();
       settleReadError(new Error('response stream was cancelled'));
       if (!current) return;
-      // Start cancellation without waiting for it: cancelling a teed upstream can
-      // remain pending until the other branch finishes, which must not hang the
-      // client's cancel() or keep the upstream lock held.
-      try {
-        void current.cancel().catch(error => {
-          errorExceptInTest('[rewriteModelResponse] failed to cancel upstream stream', error);
-        });
-      } catch (error) {
-        errorExceptInTest('[rewriteModelResponse] failed to cancel upstream stream', error);
-      }
-      try {
-        current.releaseLock();
-      } catch {
-        // The upstream read may still be settling.
-      }
+      cancelReader(current);
+      releaseReaderLock(current);
     },
   });
 

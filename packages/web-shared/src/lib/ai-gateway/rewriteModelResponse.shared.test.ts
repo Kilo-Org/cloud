@@ -267,7 +267,7 @@ describe('rewriteSseStream', () => {
   test('cancels an oversized SSE event, settles capture, and emits a structured error event', async () => {
     const capture = params(jsonResponse(''), () => {}).capture;
     const streamObserver = makeStreamObserver();
-    const upstreamCancel = jest.fn(() => {});
+    const upstreamCancel = jest.fn(() => new Promise<void>(() => {}));
     const body = new ReadableStream<Uint8Array>({
       start(controller) {
         controller.enqueue(
@@ -281,6 +281,7 @@ describe('rewriteSseStream', () => {
     const output = await readOutput(result);
 
     expect(upstreamCancel).toHaveBeenCalledTimes(1);
+    expect(body.locked).toBe(false);
     expect(capture.setReadError).toHaveBeenCalledTimes(1);
     expect(capture.setBody).not.toHaveBeenCalled();
     expect(streamObserver.onReadError).toHaveBeenCalledTimes(1);
@@ -292,6 +293,36 @@ describe('rewriteSseStream', () => {
       },
     });
   }, 20_000);
+
+  test('does not wait for a pending upstream cancellation after a terminal event', async () => {
+    const encoder = new TextEncoder();
+    const upstreamCancel = jest.fn(() => new Promise<void>(() => {}));
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('data: {"terminal":true}\n\n'));
+      },
+      cancel: upstreamCancel,
+    });
+    const capture = params(jsonResponse(''), () => {}).capture;
+
+    const result = rewriteTestSse(sseResponse(body), {
+      capture,
+      onEvent: (_event, writer, json) => {
+        writer.send(json);
+        return 'terminal';
+      },
+    });
+    await Promise.race([
+      readOutput(result),
+      new Promise<never>((_, reject) => {
+        setTimeout(() => reject(new Error('stream waited for upstream cancellation')), 1000);
+      }),
+    ]);
+
+    expect(upstreamCancel).toHaveBeenCalledTimes(1);
+    expect(body.locked).toBe(false);
+    expect(capture.setBody).toHaveBeenCalledTimes(1);
+  });
 
   test('rejects a complete oversized event whose closing bytes arrive in the next slice', async () => {
     const encoder = new TextEncoder();
@@ -543,6 +574,7 @@ describe('rewriteSseStream', () => {
     ]);
 
     expect(upstreamCancel).toHaveBeenCalledTimes(1);
+    expect(body.locked).toBe(false);
     expect(capture.setReadError).toHaveBeenCalledTimes(1);
   });
 
@@ -590,6 +622,46 @@ describe('rewriteSseStream', () => {
 });
 
 describe('startFirstByteKeepAlive', () => {
+  test('does not start when the cancellation signal is already aborted', () => {
+    let controller!: ReadableStreamDefaultController<string>;
+    const reader = new ReadableStream<string>({
+      start(c) {
+        controller = c;
+      },
+    }).getReader();
+    const abort = new AbortController();
+    abort.abort();
+    try {
+      expect(
+        startFirstByteKeepAlive(controller, {
+          enabled: true,
+          response: new Response(''),
+          signal: abort.signal,
+        })
+      ).toBeNull();
+    } finally {
+      void reader.cancel().catch(() => {});
+    }
+  });
+
+  test('requires a cancellation signal to start', () => {
+    let controller!: ReadableStreamDefaultController<string>;
+    const reader = new ReadableStream<string>({
+      start(c) {
+        controller = c;
+      },
+    }).getReader();
+    const options = {
+      enabled: true,
+      response: new Response(''),
+    } as unknown as Parameters<typeof startFirstByteKeepAlive>[1];
+    try {
+      expect(() => startFirstByteKeepAlive(controller, options)).toThrow(TypeError);
+    } finally {
+      void reader.cancel().catch(() => {});
+    }
+  });
+
   test('stops its timer when the cancellation signal fires', async () => {
     jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask', 'setImmediate'] });
     const setIntervalSpy = jest.spyOn(globalThis, 'setInterval');
@@ -635,9 +707,11 @@ describe('startFirstByteKeepAlive', () => {
         controller = c;
       },
     }).getReader();
+    const abort = new AbortController();
     const keepAlive = startFirstByteKeepAlive(controller, {
       enabled: true,
       response: new Response(''),
+      signal: abort.signal,
     });
     try {
       expect(controller.desiredSize).toBe(0);

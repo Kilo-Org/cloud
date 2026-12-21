@@ -55,6 +55,60 @@ const TEXT_ENCODER = new TextEncoder();
 const importedKeys = new Map<string, Promise<CryptoKey>>();
 let warnedInvalidKey = false;
 
+/** Per-bucket capability MACs; a bucket stays usable for three bucket widths. */
+const CAPABILITY_CACHE_MAX_ENTRIES = 256;
+const CAPABILITY_CACHE_TTL_MS = 3 * DO_CAPABILITY_BUCKET_MS;
+
+type CapabilityCacheEntry = { mac: Uint8Array; token: string; expiresAt: number };
+
+const capabilityCache = new Map<string, CapabilityCacheEntry>();
+
+function capabilityCacheKey(
+  version: Version,
+  secret: string,
+  doClass: string,
+  method: string,
+  objectName: string,
+  bucket: number
+): string {
+  // Length-prefix every component so no separator can appear inside a field and collide.
+  return [version, secret, doClass, method, objectName]
+    .map(part => `${part.length}:${part}`)
+    .concat(String(bucket))
+    .join('|');
+}
+
+/** Clears cached per-bucket capability MACs and tokens. */
+export function clearDoCapabilityCache(): void {
+  capabilityCache.clear();
+}
+
+function cachedCapability(key: string, now: number): CapabilityCacheEntry | undefined {
+  const entry = capabilityCache.get(key);
+  if (entry === undefined) return undefined;
+  if (entry.expiresAt <= now) {
+    capabilityCache.delete(key);
+    return undefined;
+  }
+  // Refresh recency so hot buckets survive capacity eviction.
+  capabilityCache.delete(key);
+  capabilityCache.set(key, entry);
+  return entry;
+}
+
+function storeCapability(key: string, entry: CapabilityCacheEntry, now: number): void {
+  if (capabilityCache.has(key)) capabilityCache.delete(key);
+  for (const [cachedKey, cached] of capabilityCache) {
+    if (cached.expiresAt <= now) capabilityCache.delete(cachedKey);
+  }
+  while (capabilityCache.size >= CAPABILITY_CACHE_MAX_ENTRIES) {
+    const oldest = capabilityCache.keys().next().value;
+    if (oldest === undefined) break;
+    capabilityCache.delete(oldest);
+  }
+  capabilityCache.set(key, entry);
+}
+
 type CapabilityConfig =
   | { kind: 'unconfigured' }
   | { kind: 'malformed' }
@@ -118,14 +172,27 @@ async function capabilityMac(
   method: string,
   objectName: string,
   bucket: number
-): Promise<Uint8Array> {
+): Promise<CapabilityCacheEntry> {
+  const cacheKey = capabilityCacheKey(version, secret, doClass, method, objectName, bucket);
+  const now = Date.now();
+  const cached = cachedCapability(cacheKey, now);
+  if (cached !== undefined) return cached;
   const key = await importCapabilityKey(secret, version);
-  const mac = await crypto.subtle.sign(
-    'HMAC',
-    key,
-    TEXT_ENCODER.encode(`sts-do-${version}\n${doClass}\n${method}\n${objectName}\n${bucket}`)
+  const mac = new Uint8Array(
+    await crypto.subtle.sign(
+      'HMAC',
+      key,
+      TEXT_ENCODER.encode(`sts-do-${version}\n${doClass}\n${method}\n${objectName}\n${bucket}`)
+    )
   );
-  return new Uint8Array(mac);
+  const tag = bytesToBase64url(mac);
+  const entry: CapabilityCacheEntry = {
+    mac,
+    token: version === 'v2' ? `v2.${tag}` : tag,
+    expiresAt: now + CAPABILITY_CACHE_TTL_MS,
+  };
+  storeCapability(cacheKey, entry, now);
+  return entry;
 }
 
 /**
@@ -152,10 +219,7 @@ async function mint(
   }
   if (config.kind === 'unconfigured' || config.current === null) return undefined;
   const bucket = Math.floor(nowMs / DO_CAPABILITY_BUCKET_MS);
-  const tag = bytesToBase64url(
-    await capabilityMac(version, config.current, doClass, method, objectName, bucket)
-  );
-  return version === 'v2' ? `v2.${tag}` : tag;
+  return (await capabilityMac(version, config.current, doClass, method, objectName, bucket)).token;
 }
 
 /** Verifies one presented capability token at a Durable Object's public RPC boundary. */
@@ -199,8 +263,8 @@ export async function verifyDoCapability(
     const presentedBytes = new Uint8Array(base64urlToBytes(tag));
     const bucket = Math.floor(nowMs / DO_CAPABILITY_BUCKET_MS);
     for (const secret of config.secrets) {
-      for (const candidate of [bucket - 1, bucket, bucket + 1]) {
-        const expected = await capabilityMac(
+      for (const candidate of [bucket, bucket - 1, bucket + 1]) {
+        const { mac: expected } = await capabilityMac(
           version,
           secret,
           doClass,

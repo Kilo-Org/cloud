@@ -3,6 +3,7 @@ import { runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DO_CAPABILITY_BUCKET_MS,
+  clearDoCapabilityCache,
   mintDoCapability,
   mintDoCapabilityV2,
   verifyDoCapability,
@@ -229,6 +230,79 @@ describe('capability verdicts', () => {
     await expect(
       verifyDoCapability(configured, 'TokenSignerDO', 'mint', 'production:0', token, now)
     ).resolves.toEqual({ mode: 'verified' });
+  });
+
+  describe('capability MAC cache', () => {
+    const args = ['BundleDO', 'getBundle', 'production:o11y'] as const;
+
+    beforeEach(() => {
+      clearDoCapabilityCache();
+    });
+    afterEach(() => {
+      vi.restoreAllMocks();
+      clearDoCapabilityCache();
+    });
+
+    it('reuses cached MACs across mint and verify within a bucket', async () => {
+      const sign = vi.spyOn(crypto.subtle, 'sign');
+      const token = await mintDoCapability(configured, ...args, now);
+      expect(sign).toHaveBeenCalledTimes(1);
+      await expect(mintDoCapability(configured, ...args, now)).resolves.toBe(token);
+      expect(sign).toHaveBeenCalledTimes(1);
+      await expect(verifyDoCapability(configured, ...args, token, now)).resolves.toEqual({
+        mode: 'verified',
+      });
+      expect(sign).toHaveBeenCalledTimes(1);
+      await expect(
+        verifyDoCapability(configured, ...args, token, now + DO_CAPABILITY_BUCKET_MS)
+      ).resolves.toEqual({ mode: 'verified' });
+      expect(sign).toHaveBeenCalledTimes(2);
+    });
+
+    it('checks the current bucket before neighbouring buckets', async () => {
+      const token = await mintDoCapability(configured, ...args, now);
+      clearDoCapabilityCache();
+      const sign = vi.spyOn(crypto.subtle, 'sign');
+      await expect(verifyDoCapability(configured, ...args, token, now)).resolves.toEqual({
+        mode: 'verified',
+      });
+      expect(sign).toHaveBeenCalledTimes(1);
+    });
+
+    it('expires cached MACs after three bucket widths', async () => {
+      let clock = 1_700_000_000_000;
+      vi.spyOn(Date, 'now').mockImplementation(() => clock);
+      const sign = vi.spyOn(crypto.subtle, 'sign');
+      await mintDoCapability(configured, ...args, now);
+      await mintDoCapability(configured, ...args, now);
+      expect(sign).toHaveBeenCalledTimes(1);
+      clock += 3 * DO_CAPABILITY_BUCKET_MS;
+      await mintDoCapability(configured, ...args, now);
+      expect(sign).toHaveBeenCalledTimes(2);
+    });
+
+    it('bounds cache capacity by evicting the oldest entries', async () => {
+      const sign = vi.spyOn(crypto.subtle, 'sign');
+      for (let index = 0; index < 300; index += 1) {
+        await mintDoCapability(configured, 'BundleDO', 'getBundle', `bounded:${index}`, now);
+      }
+      expect(sign).toHaveBeenCalledTimes(300);
+      sign.mockClear();
+      await mintDoCapability(configured, 'BundleDO', 'getBundle', 'bounded:0', now);
+      expect(sign).toHaveBeenCalledTimes(1);
+      await mintDoCapability(configured, 'BundleDO', 'getBundle', 'bounded:299', now);
+      expect(sign).toHaveBeenCalledTimes(1);
+    });
+
+    it('can be cleared explicitly', async () => {
+      const sign = vi.spyOn(crypto.subtle, 'sign');
+      await mintDoCapability(configured, ...args, now);
+      await mintDoCapability(configured, ...args, now);
+      expect(sign).toHaveBeenCalledTimes(1);
+      clearDoCapabilityCache();
+      await mintDoCapability(configured, ...args, now);
+      expect(sign).toHaveBeenCalledTimes(2);
+    });
   });
 });
 

@@ -511,7 +511,7 @@ describe('Web passkey browser-session check', () => {
         outcome: 'failure',
         failureReason: 'verification_failed',
         userId: null,
-        ip: null,
+        ipHash: null,
       }),
     ]);
     expect(JSON.stringify(selectedEvents)).not.toContain('reported-owner');
@@ -537,7 +537,7 @@ describe('Web passkey browser-session check', () => {
       expect.objectContaining({
         failureReason: 'different_browser_account',
         userId: null,
-        ip: null,
+        ipHash: null,
       }),
     ]);
     const serialized = JSON.stringify(selectedEvents);

@@ -701,6 +701,8 @@ async function oidcRoute<Body, Result>(
   policies: PolicyIndex,
   route: {
     route: string;
+    /** Fail closed when a verified GitHub OIDC token lacks a `jti` on single-use CI mint routes. */
+    requireGithubJti?: boolean;
     denyIdentity: (
       subject: { workload: string; claims: Record<string, string> },
       reason: DeniedReason,
@@ -754,6 +756,18 @@ async function oidcRoute<Body, Result>(
       );
     }
     return respond({ status: 'denied', reason: outcome.reason });
+  }
+  if (
+    route.requireGithubJti === true &&
+    outcome.provider === 'github' &&
+    outcome.attestationJti === undefined
+  ) {
+    route.denyIdentity(
+      { workload: outcome.workload, claims: { provider: outcome.provider } },
+      'identity_rejected',
+      waitUntil
+    );
+    return respond({ status: 'denied', reason: 'identity_rejected' });
   }
   const caller: VerifiedHttpCaller = {
     workload: outcome.workload,
@@ -895,6 +909,7 @@ export async function handleRequest(
     const { policies } = authority;
     return await oidcRoute<unknown, CloudflareDeployTokenResult>(request, ctx, config, policies, {
       route: 'deploy token',
+      requireGithubJti: true,
       maxBodyBytes: DEPLOY_TOKEN_REQUEST_MAX_BODY_BYTES,
       emptyBody: 'empty',
       schema: ANY_JSON,
@@ -932,6 +947,7 @@ export async function handleRequest(
     const { policies } = authority;
     return await oidcRoute<unknown, GithubAppTokenResult>(request, ctx, config, policies, {
       route: 'github app token',
+      requireGithubJti: true,
       maxBodyBytes: GITHUB_APP_TOKEN_REQUEST_MAX_BODY_BYTES,
       emptyBody: 'empty',
       schema: ANY_JSON,
@@ -951,6 +967,7 @@ export async function handleRequest(
     const { policies } = authority;
     return await oidcRoute<unknown, DbMigrationLeaseResult>(request, ctx, config, policies, {
       route: 'db migration lease',
+      requireGithubJti: true,
       maxBodyBytes: DB_MIGRATION_LEASE_REQUEST_MAX_BODY_BYTES,
       emptyBody: 'empty',
       schema: ANY_JSON,

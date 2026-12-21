@@ -59,7 +59,7 @@ import {
 } from '../policy/schema';
 import {
   GithubHttpCallerSchema,
-  consumeOidcJti,
+  consumeGithubOidcJti,
   ensureSchemaVersion,
   errorName,
   retryAfterSeconds,
@@ -321,12 +321,16 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
       return UNAVAILABLE;
     }
 
-    if (input.attestationJti !== undefined) {
-      const jtiExpiresAtMs =
-        ((input.attestationExp ?? Math.floor(callStartedAt / 1000) + 600) + 60) * 1000;
-      if (!consumeOidcJti(this.ctx.storage, input.attestationJti, jtiExpiresAtMs, callStartedAt)) {
-        return { status: 'refused', reason: 'identity_rejected' };
-      }
+    if (
+      input.attestationJti !== undefined &&
+      !consumeGithubOidcJti(
+        this.ctx.storage,
+        input.attestationJti,
+        input.attestationExp,
+        callStartedAt
+      )
+    ) {
+      return { status: 'refused', reason: 'identity_rejected' };
     }
 
     const limited = this.#limitFor(input.caller, grant, callStartedAt);

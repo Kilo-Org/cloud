@@ -66,7 +66,7 @@ import {
 } from '../policy/schema';
 import { callWithDeadline } from '../rpc';
 import {
-  consumeOidcJti,
+  consumeGithubOidcJti,
   ensureSchemaVersion,
   GithubAppTokenCallerSchema,
   errorName,
@@ -414,14 +414,16 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       }
     }
     if (caller.identity === 'github') {
-      if (input.attestationJti !== undefined) {
-        const jtiExpiresAtMs =
-          ((input.attestationExp ?? Math.floor(callStartedAt / 1000) + 600) + 60) * 1000;
-        if (
-          !consumeOidcJti(this.ctx.storage, input.attestationJti, jtiExpiresAtMs, callStartedAt)
-        ) {
-          return { status: 'denied', reason: 'identity_rejected' };
-        }
+      if (
+        input.attestationJti !== undefined &&
+        !consumeGithubOidcJti(
+          this.ctx.storage,
+          input.attestationJti,
+          input.attestationExp,
+          callStartedAt
+        )
+      ) {
+        return { status: 'denied', reason: 'identity_rejected' };
       }
       if (grant.maxPerHour > GITHUB_APP_TOKEN_MAX_PER_HOUR_CEILING) {
         return { status: 'denied', reason: 'request_exceeds_grant' };

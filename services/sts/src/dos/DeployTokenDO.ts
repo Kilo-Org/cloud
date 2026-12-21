@@ -85,7 +85,7 @@ import {
   type CloudflareDeployGrant,
 } from '../policy/schema';
 import {
-  consumeOidcJti,
+  consumeGithubOidcJti,
   ensureSchemaVersion,
   GithubHttpCallerSchema,
   errorName,
@@ -675,12 +675,16 @@ export class DeployTokenDO extends DurableObject<Env> {
       return { status: 'refused', reason: selection.reason };
     }
     const { selectedTags } = selection;
-    if (input.attestationJti !== undefined) {
-      const nowMs = Date.now();
-      const jtiExpiresAtMs = ((input.attestationExp ?? Math.floor(nowMs / 1000) + 600) + 60) * 1000;
-      if (!consumeOidcJti(this.ctx.storage, input.attestationJti, jtiExpiresAtMs, nowMs)) {
-        return { status: 'refused', reason: 'identity_rejected' };
-      }
+    if (
+      input.attestationJti !== undefined &&
+      !consumeGithubOidcJti(
+        this.ctx.storage,
+        input.attestationJti,
+        input.attestationExp,
+        Date.now()
+      )
+    ) {
+      return { status: 'refused', reason: 'identity_rejected' };
     }
     // Defense in depth past the loader: a reserved tag may only be minted by its dedicated
     // workload under its own script name, and account-wide Scripts Write only by the sole

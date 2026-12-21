@@ -586,3 +586,60 @@ describe('rfc 9449 dpop server nonce', () => {
     expect(nonces).toStrictEqual([undefined]);
   });
 });
+
+describe('DPoP P-384 upgrade with legacy P-256 compatibility', () => {
+  const refresh: Parameters<typeof mintTokens>[2] = {
+    fields: { grant_type: 'refresh_token', refresh_token: canonical },
+    scopes: REQUESTED_SCOPES,
+  };
+
+  async function captureAndVerifyProof(keys: CryptoKeyPair) {
+    let capturedProof = '';
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      capturedProof = request.headers.get('DPoP') ?? '';
+      return Promise.resolve(Response.json(tokenBody(dev)));
+    });
+    await mintTokens(dev, keys, refresh);
+    const [encodedHeader = '', encodedClaims = '', encodedSig = ''] = capturedProof.split('.');
+    const header = JSON.parse(new TextDecoder().decode(decodeBase64Url(encodedHeader))) as {
+      alg: string;
+      typ: string;
+      jwk: { kty: string; crv: string; x: string; y: string };
+    };
+    const hash = header.jwk.crv === 'P-384' ? 'SHA-384' : 'SHA-256';
+    const verified = await crypto.subtle.verify(
+      { name: 'ECDSA', hash },
+      keys.publicKey,
+      decodeBase64Url(encodedSig),
+      new TextEncoder().encode(`${encodedHeader}.${encodedClaims}`)
+    );
+    return { header, verified };
+  }
+
+  it('generates P-384 keys by default and signs verifiable ES384 DPoP proofs', async () => {
+    const keys = await generateDeviceKey();
+    const { header, verified } = await captureAndVerifyProof(keys);
+    expect(header.alg).toBe('ES384');
+    expect(header.typ).toBe('dpop+jwt');
+    expect(header.jwk.crv).toBe('P-384');
+    expect(header.jwk.x).toHaveLength(64);
+    expect(header.jwk.y).toHaveLength(64);
+    expect(verified).toBe(true);
+  });
+
+  it('continues signing verifiable ES256 DPoP proofs for already-enrolled P-256 device keys', async () => {
+    const legacyKeys = await crypto.subtle.generateKey(
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      false,
+      ['sign', 'verify']
+    );
+    const { header, verified } = await captureAndVerifyProof(legacyKeys);
+    expect(header.alg).toBe('ES256');
+    expect(header.typ).toBe('dpop+jwt');
+    expect(header.jwk.crv).toBe('P-256');
+    expect(header.jwk.x).toHaveLength(43);
+    expect(header.jwk.y).toHaveLength(43);
+    expect(verified).toBe(true);
+  });
+});

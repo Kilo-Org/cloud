@@ -11,6 +11,12 @@ import { Resolver } from 'node:dns/promises';
 import { captureMessage } from '@sentry/nextjs';
 import { NextResponse } from 'next/server';
 import { isIpAddress, isPublicIp } from './ip-address';
+import {
+  clearUpstreamHostAddresses,
+  pinUpstreamHostAddresses,
+  readUpstreamHostAddresses,
+  UPSTREAM_ADDRESS_TTL_MS,
+} from './upstream-address-cache';
 import { normalizeUpstreamHostname } from './upstream-hostname';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
 import { withRequestId } from '@kilocode/web-shared/lib/ai-gateway/request-id';
@@ -41,8 +47,6 @@ export type UpstreamUrlDecision =
   | { allowed: true; hostname: string; addresses: string[]; expiresAt: number }
   | { allowed: false; violation: UpstreamUrlViolation };
 
-const UPSTREAM_ADDRESS_CACHE_TTL_MS = 60 * 1000;
-const UPSTREAM_ADDRESS_CACHE_MAX_ENTRIES = 1000;
 /** c-ares waits this long for the first answer and doubles it for each retry. */
 const DNS_QUERY_TIMEOUT_MS = 1_000;
 const DNS_QUERY_TRIES = 2;
@@ -52,13 +56,6 @@ const DNS_LOOKUP_ATTEMPTS = 2;
 const DNS_RETRY_DELAY_MS = 100;
 /** Definitive answers that a retry would only repeat. */
 const DNS_NO_RECORDS_CODES = new Set(['ENOTFOUND', 'ENODATA']);
-
-/**
- * The checked address list per normalized hostname. It is the list an allowed
- * decision carries, so a cache hit returns the addresses the first check
- * approved instead of asking the resolver again.
- */
-const checkedUpstreamAddresses = new Map<string, { addresses: string[]; expiresAt: number }>();
 
 const REJECTION_MESSAGES = {
   invalid_url: 'The upstream provider URL is not a valid URL.',
@@ -133,30 +130,6 @@ function hostOf(url: string): string {
   } catch {
     return 'invalid_url';
   }
-}
-
-/**
- * The checked entry for `hostname`, or null when the entry is missing or
- * expired. The address list is a copy, so a caller that stores or edits the
- * list it receives cannot change what later checks return. An expired entry is
- * dropped here.
- */
-function cachedUpstreamAddresses(
-  hostname: string,
-  now: number
-): { addresses: string[]; expiresAt: number } | null {
-  const entry = checkedUpstreamAddresses.get(hostname);
-  if (entry === undefined) return null;
-  if (entry.expiresAt > now) return { addresses: [...entry.addresses], expiresAt: entry.expiresAt };
-  checkedUpstreamAddresses.delete(hostname);
-  return null;
-}
-
-function cacheUpstreamAddresses(hostname: string, addresses: string[], expiresAt: number): void {
-  if (checkedUpstreamAddresses.size >= UPSTREAM_ADDRESS_CACHE_MAX_ENTRIES) {
-    checkedUpstreamAddresses.clear();
-  }
-  checkedUpstreamAddresses.set(hostname, { addresses: [...addresses], expiresAt });
 }
 
 /**
@@ -235,14 +208,14 @@ async function resolveAndCheckUpstreamHost(
   if (addresses.some(address => !isPublicIp(address))) {
     return { violation: 'non_public_address' };
   }
-  const expiresAt = Date.now() + UPSTREAM_ADDRESS_CACHE_TTL_MS;
-  cacheUpstreamAddresses(hostname, addresses, expiresAt);
+  const expiresAt = Date.now() + UPSTREAM_ADDRESS_TTL_MS;
+  pinUpstreamHostAddresses(hostname, addresses, expiresAt);
   return { checked: addresses, expiresAt };
 }
 
-/** Test hook. */
+/** Test hook. Clears the shared validated-address registry. */
 export function clearUpstreamUrlPolicyCache(): void {
-  checkedUpstreamAddresses.clear();
+  clearUpstreamHostAddresses();
 }
 
 /**
@@ -289,12 +262,19 @@ export async function findUpstreamUrlViolation(
       allowed: true,
       hostname: literal,
       addresses: [literal],
-      expiresAt: Date.now() + UPSTREAM_ADDRESS_CACHE_TTL_MS,
+      expiresAt: Date.now() + UPSTREAM_ADDRESS_TTL_MS,
     };
   }
 
-  const cached = cachedUpstreamAddresses(hostname, Date.now());
-  if (cached) return { allowed: true, hostname, ...cached };
+  const cached = readUpstreamHostAddresses(hostname, Date.now());
+  if (cached) {
+    return {
+      allowed: true,
+      hostname,
+      addresses: [...cached.addresses],
+      expiresAt: cached.expiresAt,
+    };
+  }
 
   // A public-looking name can still point at a private address, for example
   // `metadata.attacker.example` with an A record of 169.254.169.254.

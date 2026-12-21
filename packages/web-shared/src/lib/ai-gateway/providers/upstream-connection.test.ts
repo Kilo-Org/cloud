@@ -12,6 +12,7 @@ import {
   UpstreamAddressUnverifiedError,
   upstreamDispatcherFor,
 } from './upstream-connection';
+import { findUpstreamUrlViolation } from './upstream-url-policy';
 
 const mockResolve4 = jest.fn<Promise<string[]>, [string]>();
 let allowLoopbackForConcurrencyTest = false;
@@ -107,6 +108,24 @@ describe('lookupPinnedUpstreamAddress', () => {
     const calls = runLookup('PINNED.Example.', { all: false });
 
     expect(calls).toEqual([[null, PUBLIC_IPV4, 4]]);
+  });
+
+  it('reads addresses cached by the URL policy and clears the shared registry', async () => {
+    mockResolve4.mockResolvedValue(['104.18.4.5']);
+
+    const first = await findUpstreamUrlViolation('https://shared.example/v1');
+    expect(first).toMatchObject({ allowed: true, addresses: ['104.18.4.5'] });
+    expect(mockResolve4).toHaveBeenCalledTimes(1);
+
+    expect(runLookup('SHARED.example.', { all: false })).toEqual([[null, '104.18.4.5', 4]]);
+    expect(mockResolve4).toHaveBeenCalledTimes(1);
+
+    clearUpstreamConnectionCache();
+    mockResolve4.mockResolvedValue(['104.18.6.7']);
+
+    const second = await findUpstreamUrlViolation('https://shared.example/v1');
+    expect(second).toMatchObject({ allowed: true, addresses: ['104.18.6.7'] });
+    expect(mockResolve4).toHaveBeenCalledTimes(2);
   });
 
   it('answers every pinned address with its family when the resolver asks for all', () => {

@@ -28,6 +28,11 @@ import type { LookupFunction } from 'node:net';
 import { Agent, Pool } from 'undici';
 import type { Dispatcher } from 'undici';
 import { isPublicIp } from './ip-address';
+import {
+  clearUpstreamHostAddresses,
+  pinUpstreamHostAddresses,
+  readUpstreamHostAddresses,
+} from './upstream-address-cache';
 import { normalizeUpstreamHostname } from './upstream-hostname';
 import { refreshUpstreamHostAddresses } from './upstream-url-policy';
 
@@ -47,9 +52,6 @@ export { normalizeUpstreamHostname };
  */
 export type UpstreamPoolTier = 'default' | 'platform-primary' | 'platform-secondary';
 
-/** How long a checked address list stays usable for a connection. */
-const UPSTREAM_PIN_TTL_MS = 60 * 1000;
-const UPSTREAM_PIN_MAX_HOSTS = 1000;
 const UPSTREAM_AGENT_MAX_ENTRIES = 64;
 const UPSTREAM_DEFAULT_CONNECTIONS_PER_HOST = 64;
 const UPSTREAM_PLATFORM_MAX_TOTAL_CONNECTIONS = 512;
@@ -60,13 +62,6 @@ const PLATFORM_CONNECTIONS_BY_TIER: Readonly<Record<Exclude<UpstreamPoolTier, 'd
     'platform-secondary': 128,
   };
 
-type UpstreamPin = { addresses: string[]; expiresAt: number };
-
-/**
- * Checked addresses per normalized hostname, unused longest first. A name with
- * no entry here is refused at connect time.
- */
-const pinnedAddresses = new Map<string, UpstreamPin>();
 /**
  * One default-tier connection pool per normalized hostname, unused longest
  * first. Separate from `platformDispatchers` so customer-host churn cannot
@@ -105,27 +100,6 @@ function requestedFamily(family: number | string | undefined): 4 | 6 | null {
   return null;
 }
 
-function pinUpstreamAddresses(
-  hostname: string,
-  addresses: readonly string[],
-  checkExpiresAt: number
-): void {
-  const normalized = normalizeUpstreamHostname(hostname);
-  // Re-inserting moves the host to the newest position, so the bound evicts the
-  // host that has gone unused the longest.
-  pinnedAddresses.delete(normalized);
-  while (pinnedAddresses.size >= UPSTREAM_PIN_MAX_HOSTS) {
-    const oldest = pinnedAddresses.keys().next();
-    if (oldest.done) break;
-    pinnedAddresses.delete(oldest.value);
-  }
-  pinnedAddresses.set(normalized, {
-    addresses: [...addresses],
-    // A pin never outlives the check that produced its addresses.
-    expiresAt: Math.min(checkExpiresAt, Date.now() + UPSTREAM_PIN_TTL_MS),
-  });
-}
-
 function resolvePlatformOrigin(normalizedHostname: string, origin: string | undefined): string {
   if (origin === undefined) return `https://${normalizedHostname}`;
   let parsed: URL;
@@ -151,7 +125,7 @@ function resolvePlatformOrigin(normalizedHostname: string, origin: string | unde
  * the checked list and expiry an allowed `UpstreamUrlDecision` carried; this
  * registers them as the pin the pool's lookup answers with.
  *
- * The pin lasts until the check expires, at most `UPSTREAM_PIN_TTL_MS`, shorter
+ * The pin lasts until the check expires, at most the shared address TTL, shorter
  * than the request budget: a connection the request opens later asks the URL
  * policy to re-check the host (`refreshUpstreamHostAddresses`) instead of
  * failing.
@@ -175,7 +149,7 @@ export function upstreamDispatcherFor(
     throw new UpstreamAddressUnverifiedError(hostname, `${nonPublic} is not a public address`);
   }
 
-  pinUpstreamAddresses(hostname, addresses, checkExpiresAt);
+  pinUpstreamHostAddresses(hostname, addresses, checkExpiresAt);
 
   const normalized = normalizeUpstreamHostname(hostname);
   if (tier !== 'default') {
@@ -263,25 +237,23 @@ export const lookupPinnedUpstreamAddress: LookupFunction = (hostname, options, c
     callback(new UpstreamAddressUnverifiedError(hostname, detail), '');
   };
 
-  const pin = pinnedAddresses.get(normalized);
-  if (pin && pin.expiresAt > Date.now()) {
+  const pin = readUpstreamHostAddresses(normalized, Date.now());
+  if (pin) {
     answer(pin.addresses);
     return;
   }
-  if (pin) pinnedAddresses.delete(normalized);
 
   // The pin is expired or absent, and the connection needs a fresh check of the
   // host. The lookup answers later, which undici accepts: the connect waits for
-  // the callback until its own connect timeout. The fresh list is pinned again
-  // so the next connection this pool opens answers from it while it stays
-  // fresh, instead of running another system lookup.
+  // the callback until its own connect timeout. The fresh check stores its list
+  // in the shared registry so the next connection this pool opens answers from
+  // it while it stays fresh, instead of running another system lookup.
   void refreshUpstreamHostAddresses(normalized, undefined).then(
     addresses => {
       if (!addresses || addresses.length === 0) {
         refuse('the refreshed check found no address');
         return;
       }
-      pinUpstreamAddresses(hostname, addresses, Date.now() + UPSTREAM_PIN_TTL_MS);
       answer(addresses);
     },
     error => {
@@ -301,5 +273,5 @@ export function clearUpstreamConnectionCache(): void {
   defaultDispatchers.clear();
   platformDispatchers.clear();
   allocatedPlatformConnections = 0;
-  pinnedAddresses.clear();
+  clearUpstreamHostAddresses();
 }

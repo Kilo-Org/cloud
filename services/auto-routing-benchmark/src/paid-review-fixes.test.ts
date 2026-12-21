@@ -53,29 +53,78 @@ describe('paid-benchmark review fixes (production migrations and real SQLite)', 
       );
   }
 
-  function requestCase(requestId: string, caseId: string, rep = 0, status = 'running') {
+  function requestCase(
+    requestId: string,
+    caseId: string,
+    rep = 0,
+    status = 'running',
+    options?: { requestStatus?: string; generation?: number | null }
+  ) {
     sqlite
       .prepare(
         `INSERT INTO paid_benchmark_requests (id, owner_type, owner_id, router, router_id,
           pool_version, engine_identity, status, quote_id, estimate_microdollars,
           maximum_microdollars, actor_user_id, context, created_at, updated_at)
-        VALUES (?, 'user', 'u', 'efficient', ?, 'v', ?, 'active', 'q', 0, 0, 'u', '{}', ?, ?)`
+        VALUES (?, 'user', 'u', 'efficient', ?, 'v', ?, ?, 'q', 0, 0, 'u', '{}', ?, ?)`
       )
       .run(
         requestId,
         `router-${requestId}`,
         ENGINE,
+        options?.requestStatus ?? 'active',
         new Date(NOW).toISOString(),
         new Date(NOW).toISOString()
       );
     sqlite
       .prepare(
         `INSERT INTO paid_benchmark_request_cases (request_id, engine_identity, model, variant,
-          rep, case_id, status, covered_by_kilo, charged_microdollars, updated_at)
-        VALUES (?, ?, 'vendor/m', '', ?, ?, ?, 0, 0, ?)`
+          rep, case_id, status, generation, covered_by_kilo, charged_microdollars, updated_at)
+        VALUES (?, ?, 'vendor/m', '', ?, ?, ?, ?, 0, 0, ?)`
       )
-      .run(requestId, ENGINE, rep, caseId, status, new Date(NOW).toISOString());
+      .run(
+        requestId,
+        ENGINE,
+        rep,
+        caseId,
+        status,
+        options?.generation ?? null,
+        new Date(NOW).toISOString()
+      );
   }
+
+  it('leaves recorded, newer-generation and frozen terminal display rows untouched', async () => {
+    caseRun({ caseId: 'case-guarded', status: 'running' });
+    requestCase('req-recorded', 'case-guarded', 0, 'done', { generation: 1 });
+    requestCase('req-newer', 'case-guarded', 0, 'queued', { generation: 2 });
+    requestCase('req-frozen', 'case-guarded', 0, 'queued', {
+      requestStatus: 'completed',
+      generation: 1,
+    });
+    requestCase('req-live', 'case-guarded', 0, 'running', { generation: 1 });
+
+    const failed = await failPaidCasesForUnavailablePair(db, {
+      engineIdentity: ENGINE,
+      model: 'vendor/m',
+      variant: '',
+      reason: 'unavailable',
+      transitionId: 'transition-guarded',
+      now: NOW,
+    });
+    expect(failed).toBe(1);
+    expect(
+      sqlite
+        .prepare(
+          `SELECT request_id, status FROM paid_benchmark_request_cases
+          WHERE case_id = 'case-guarded' ORDER BY request_id`
+        )
+        .all()
+    ).toEqual([
+      { request_id: 'req-frozen', status: 'queued' },
+      { request_id: 'req-live', status: 'failed' },
+      { request_id: 'req-newer', status: 'queued' },
+      { request_id: 'req-recorded', status: 'done' },
+    ]);
+  });
 
   it('fails only the correlated request rows, accepting the batch on strict D1', async () => {
     // Two rep/case combinations of the pair, plus a settled earlier result and a later row.

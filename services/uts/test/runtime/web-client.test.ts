@@ -130,6 +130,28 @@ async function assertionFields(audience = ISSUER, claims: JWTPayload = {}, key =
   };
 }
 
+async function recoveryRequest(
+  key: typeof KEY,
+  { state, verifier, freshAfter }: { state: string; verifier: string; freshAfter: number },
+  header: { typ?: string; kid?: string } = { typ: KILO_WEB_RECOVERY_REQUEST_TYP }
+) {
+  const issuedAt = Math.floor(freshAfter / 1000);
+  return await signed(
+    key,
+    {
+      iss: 'kilo-web',
+      sub: 'kilo-web',
+      aud: `${ISSUER}/authorize`,
+      iat: issuedAt,
+      exp: issuedAt + UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
+      state,
+      fresh_after: freshAfter,
+      code_challenge: await s256Challenge(verifier),
+    },
+    header
+  );
+}
+
 function session(overrides: Partial<WebSession> = {}): WebSession {
   const base = Date.now();
   return {
@@ -311,6 +333,95 @@ describe('kilo-web client authentication', () => {
         }),
       },
     ]);
+  });
+
+  it('accepts EdDSA and ES384 recovery requests across rotation and mixed-algorithm assertion pairs', async () => {
+    const state = randomCredential();
+    const verifier = randomCredential();
+    const freshAfter = Date.now() - 100;
+    const recovery = { state, subject: SUBJECT };
+    const sessions = fakeSessions({
+      exchangeCode: async () => ({ outcome: 'invalid_grant' }),
+    });
+    const web = webDeps(sessions, {
+      keys: () => webClientKeys({ KILO_WEB_CLIENT_JWKS: ROTATING_JWKS }),
+    });
+    const pairs = [
+      [KEY, KEY],
+      [KEY, EC_KEY],
+      [EC_KEY, KEY],
+      [EC_KEY, EC_KEY],
+    ] as const;
+    let index = 0;
+    for (const [requestKey, assertionKey] of pairs) {
+      const request = await recoveryRequest(requestKey, { state, verifier, freshAfter });
+      const response = await call(
+        formRequest('/token', {
+          grant_type: UTS_BROWSER_RECOVERY_GRANT_TYPE,
+          code: randomCredential(),
+          redirect_uri: REDIRECT,
+          code_verifier: verifier,
+          recovery_request: request,
+          ...(await assertionFields(ISSUER, { recovery }, assertionKey)),
+        }),
+        web
+      );
+      expect(await errorOf(response)).toBe('invalid_grant');
+      expect(sessions.calls).toHaveLength(++index);
+      expect(sessions.calls[index - 1]).toEqual({
+        method: 'exchangeCode',
+        input: expect.objectContaining({
+          codeChallenge: await browserRecoveryCodeChallenge(request),
+          recovery: { subject: SUBJECT, freshAfter: new Date(freshAfter) },
+        }),
+      });
+    }
+  });
+
+  it('refuses cross-algorithm recovery request kids, tampered ES384 signatures, and wrong typ before any statement', async () => {
+    const state = randomCredential();
+    const verifier = randomCredential();
+    const freshAfter = Date.now() - 100;
+    const recovery = { state, subject: SUBJECT };
+    const sessions = fakeSessions();
+    const web = webDeps(sessions, {
+      keys: () => webClientKeys({ KILO_WEB_CLIENT_JWKS: ROTATING_JWKS }),
+    });
+    const valid = await recoveryRequest(EC_KEY, { state, verifier, freshAfter });
+    const invalid = [
+      await recoveryRequest(
+        EC_KEY,
+        { state, verifier, freshAfter },
+        { typ: KILO_WEB_RECOVERY_REQUEST_TYP, kid: KEY.kid }
+      ),
+      await recoveryRequest(
+        KEY,
+        { state, verifier, freshAfter },
+        { typ: KILO_WEB_RECOVERY_REQUEST_TYP, kid: EC_KEY.kid }
+      ),
+      valid.slice(0, -1) + (valid.endsWith('A') ? 'B' : 'A'),
+      await recoveryRequest(
+        EC_KEY,
+        { state, verifier, freshAfter },
+        { typ: 'client-authentication+jwt' }
+      ),
+      await recoveryRequest(KEY, { state, verifier, freshAfter }, { typ: 'JWT' }),
+    ];
+    for (const request of invalid) {
+      const response = await call(
+        formRequest('/token', {
+          grant_type: UTS_BROWSER_RECOVERY_GRANT_TYPE,
+          code: randomCredential(),
+          redirect_uri: REDIRECT,
+          code_verifier: verifier,
+          recovery_request: request,
+          ...(await assertionFields(ISSUER, { recovery })),
+        }),
+        web
+      );
+      expect(await errorOf(response)).toBe('invalid_grant');
+    }
+    expect(sessions.calls).toEqual([]);
   });
 
   it('rejects an invalid rotation key even alongside a valid legacy key', async () => {

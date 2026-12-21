@@ -19,10 +19,12 @@ import {
   normalizePrObservationEvent,
   PR_OBSERVATION_LIMIT,
   prMergeabilitySchema,
+  prObservationIdSchema,
   prObservationsSchema,
   reducePrObservation,
   type PrObservationEvent,
   type PrObservations,
+  type PrUnavailableReason,
 } from './pr-observations';
 
 const REQUEST_TIMEOUT_MS = 10_000;
@@ -104,9 +106,6 @@ type ReviewThreadPage = {
   };
 };
 
-const id = z
-  .union([z.string().max(20).regex(/^\d+$/), z.number().int().nonnegative()])
-  .transform(String);
 const reviewThreadPageSchema: z.ZodType<ReviewThreadPage> = z.object({
   reviewDecision: z.string().nullable(),
   reviewThreads: z.object({
@@ -115,7 +114,7 @@ const reviewThreadPageSchema: z.ZodType<ReviewThreadPage> = z.object({
         id: z.string().min(1).max(512),
         isResolved: z.boolean(),
         comments: z.object({
-          nodes: z.array(z.object({ fullDatabaseId: id.nullable() })),
+          nodes: z.array(z.object({ fullDatabaseId: prObservationIdSchema.nullable() })),
         }),
       })
     ),
@@ -458,7 +457,7 @@ export async function fetchPullRequestObservations(
   const statusesPage = statusesResult.status === 'fulfilled' ? statusesResult.value : null;
   const reviews = reviewsResult.status === 'fulfilled' ? reviewsResult.value : null;
 
-  const unavailable: Array<'checks' | 'statuses' | 'reviews'> = [];
+  const unavailable: Array<PrUnavailableReason> = [];
   if (!checkRunsPage) unavailable.push('checks');
   if (!statusesPage) unavailable.push('statuses');
   if (!reviews) unavailable.push('reviews');

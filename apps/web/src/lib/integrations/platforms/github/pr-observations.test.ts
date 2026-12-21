@@ -3,7 +3,10 @@ import {
   getPrObservationSummary,
   normalizePrObservationEvent,
   PR_OBSERVATION_LIMIT,
+  prCheckRunStatusSchema,
+  prCommitStatusStateSchema,
   prMergeabilitySchema,
+  prObservationShaSchema,
   reducePrObservation,
   type PrObservationEvent,
 } from './pr-observations';
@@ -78,6 +81,38 @@ function checkCounts(
 }
 
 describe('webhook-only PR observations', () => {
+  it('uses the canonical shared status, state, and SHA schemas', () => {
+    for (const status of prCheckRunStatusSchema.options) {
+      expect(
+        normalizePrObservationEvent('check_run', {
+          ...envelope,
+          check_run: {
+            id: 1,
+            app: { id: 1 },
+            name: 'test',
+            head_sha: head,
+            status,
+            conclusion: null,
+            started_at: at,
+            completed_at: null,
+          },
+        })
+      ).not.toBeNull();
+    }
+    for (const state of prCommitStatusStateSchema.options) {
+      expect(
+        normalizePrObservationEvent('status', {
+          ...envelope,
+          id: 1,
+          sha: head,
+          context: 'test',
+          state,
+          updated_at: at,
+        })
+      ).not.toBeNull();
+    }
+    expect(prObservationShaSchema.safeParse('A'.repeat(40)).success).toBe(true);
+  });
   it('keeps missing and invalid evidence unknown', () => {
     expect(getPrObservationSummary(null, head)).toBeNull();
     expect(getPrObservationSummary({}, head)).toBeNull();

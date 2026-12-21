@@ -1197,6 +1197,9 @@ it('requires an active integration, connection and installation', async () => {
     await db.update(integrations).set({ integration_status: 'suspended' }).where(integration);
     await expectNotFound(githubResumed);
     await db.update(integrations).set({ integration_status: 'active' }).where(integration);
+    await db.update(integrations).set({ suspended_at: now }).where(integration);
+    await expectNotFound(githubResumed);
+    await db.update(integrations).set({ suspended_at: null }).where(integration);
     await db.update(integrations).set({ auth_invalid_at: now }).where(integration);
     await expectNotFound(githubResumed);
     await db.update(integrations).set({ auth_invalid_at: null }).where(integration);
@@ -1218,6 +1221,7 @@ it('requires an active integration, connection and installation', async () => {
       .update(integrations)
       .set({
         integration_status: 'active',
+        suspended_at: null,
         auth_invalid_at: null,
         github_disconnected_at: null,
         github_connection_role: 'workflow',

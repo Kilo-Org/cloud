@@ -617,6 +617,19 @@ it('refuses a suspended connection before minting or falling back', async () => 
   expect(mockMintGitForgeToken).not.toHaveBeenCalled();
 });
 
+it('refuses an auth-invalid connection before minting or falling back', async () => {
+  const { owner, integrationId } = await selectedProject();
+  await db
+    .update(platform_integrations)
+    .set({ auth_invalid_at: new Date().toISOString() })
+    .where(eq(platform_integrations.id, integrationId));
+
+  await expect(gitLabForgeBearer({ userId: owner.id }, integrationId, '42')).resolves.toEqual({
+    kind: 'refused',
+  });
+  expect(mockMintGitForgeToken).not.toHaveBeenCalled();
+});
+
 it('refuses a connection whose personal owner is blocked by timestamp', async () => {
   const { owner, integrationId } = await selectedProject();
   await db

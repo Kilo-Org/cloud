@@ -34,6 +34,7 @@ import {
 } from '@kilocode/web-shared/lib/drizzle';
 import { and, eq, exists, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { webStsDeployment } from '@/lib/internal-api-auth';
+import { platformIntegrationHealthSql } from '@/lib/integrations/core/health';
 
 export type BotPlatform = 'slack' | 'github' | 'discord';
 
@@ -57,8 +58,7 @@ function currentInstallation(input: Installation) {
   return and(
     eq(platform_integrations.id, input.integrationId),
     eq(platform_integrations.platform, input.platform),
-    eq(platform_integrations.integration_status, 'active'),
-    isNull(platform_integrations.auth_invalid_at),
+    platformIntegrationHealthSql(),
     organizationMatches(platform_integrations.owned_by_organization_id, input.organizationId),
     input.organizationId === null
       ? eq(platform_integrations.owned_by_user_id, input.subject)
@@ -84,7 +84,6 @@ function currentInstallation(input: Installation) {
         ),
     input.platform === 'github'
       ? and(
-          isNull(platform_integrations.github_disconnected_at),
           exists(
             db
               .select({ id: github_app_installations.id })

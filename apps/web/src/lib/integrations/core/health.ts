@@ -9,17 +9,6 @@ type PlatformIntegrationHealthState = {
   github_disconnected_at?: string | null;
 };
 
-export function isPlatformIntegrationHealthy(
-  integration: PlatformIntegrationHealthState | null | undefined
-): boolean {
-  return (
-    integration?.integration_status === INTEGRATION_STATUS.ACTIVE &&
-    integration.suspended_at === null &&
-    integration.auth_invalid_at === null &&
-    integration.github_disconnected_at == null
-  );
-}
-
 type PlatformIntegrationSuspensionState = Pick<
   PlatformIntegrationHealthState,
   'integration_status' | 'suspended_at'
@@ -48,11 +37,28 @@ export function isPlatformIntegrationActive(
   );
 }
 
-export function platformIntegrationHealthSql(): SQL {
+export function isPlatformIntegrationHealthy(
+  integration: PlatformIntegrationHealthState | null | undefined
+): boolean {
+  return (
+    isPlatformIntegrationActive(integration) &&
+    integration?.auth_invalid_at === null &&
+    integration?.github_disconnected_at == null
+  );
+}
+
+type PlatformIntegrationHealthTable = Pick<
+  typeof platform_integrations,
+  'integration_status' | 'suspended_at' | 'auth_invalid_at' | 'github_disconnected_at'
+>;
+
+export function platformIntegrationHealthSql(
+  table: PlatformIntegrationHealthTable = platform_integrations
+): SQL {
   return sql`
-    ${platform_integrations.integration_status} = ${INTEGRATION_STATUS.ACTIVE}
-    AND ${platform_integrations.suspended_at} IS NULL
-    AND ${platform_integrations.auth_invalid_at} IS NULL
-    AND ${platform_integrations.github_disconnected_at} IS NULL
+    ${table.integration_status} = ${INTEGRATION_STATUS.ACTIVE}
+    AND ${table.suspended_at} IS NULL
+    AND ${table.auth_invalid_at} IS NULL
+    AND ${table.github_disconnected_at} IS NULL
   `;
 }

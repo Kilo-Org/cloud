@@ -1,6 +1,7 @@
 import { github_app_installations, platform_integrations } from '@kilocode/db/schema';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import type { Owner } from '../core/types';
+import { platformIntegrationHealthSql } from '../core/health';
 import type { GitHubAppType } from '../platforms/github/app-selector';
 
 /**
@@ -15,8 +16,7 @@ export function ownerCondition(owner: Owner) {
 export function activeCanonicalGitHubInstallation() {
   return and(
     eq(platform_integrations.integration_type, 'app'),
-    isNull(platform_integrations.suspended_at),
-    isNull(platform_integrations.github_disconnected_at),
+    platformIntegrationHealthSql(),
     eq(github_app_installations.installation_id, platform_integrations.platform_installation_id),
     sql`${github_app_installations.github_app_type} = COALESCE(${platform_integrations.github_app_type}, 'standard')`,
     eq(github_app_installations.lifecycle_state, 'active'),

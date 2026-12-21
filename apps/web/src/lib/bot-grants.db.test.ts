@@ -363,6 +363,28 @@ it('maps non-ok workflow grant outcomes without opening a transaction', async ()
   ).resolves.toBe('unavailable');
 });
 
+it('refuses a grant while its integration is suspended or auth-invalid', async () => {
+  await expect(validateBotGrant(ownerProof)).resolves.toBe(true);
+  try {
+    await db
+      .update(platform_integrations)
+      .set({ suspended_at: new Date().toISOString() })
+      .where(eq(platform_integrations.id, integrationId));
+    await expect(validateBotGrant(ownerProof)).resolves.toBe(false);
+    await db
+      .update(platform_integrations)
+      .set({ suspended_at: null, auth_invalid_at: new Date().toISOString() })
+      .where(eq(platform_integrations.id, integrationId));
+    await expect(validateBotGrant(ownerProof)).resolves.toBe(false);
+  } finally {
+    await db
+      .update(platform_integrations)
+      .set({ suspended_at: null, auth_invalid_at: null })
+      .where(eq(platform_integrations.id, integrationId));
+  }
+  await expect(validateBotGrant(ownerProof)).resolves.toBe(true);
+});
+
 it('rejects a superseded grant and does not revive retired consent after unsuspension', async () => {
   const replacement = randomUUID();
   await db.transaction(async tx => {

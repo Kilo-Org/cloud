@@ -9,6 +9,7 @@ import {
   activeCanonicalGitHubInstallation,
   reviewWorkflowGitHubConnection,
 } from '@/lib/integrations/db/predicates';
+import { platformIntegrationHealthSql } from '@/lib/integrations/core/health';
 import {
   agent_configs,
   cloud_agent_code_review_attempts as attempts,
@@ -104,8 +105,7 @@ export async function activeFinding(
       and(
         eq(integrations.id, findings.platform_integration_id),
         eq(integrations.platform, 'github'),
-        eq(integrations.integration_status, 'active'),
-        isNull(integrations.auth_invalid_at),
+        platformIntegrationHealthSql(integrations),
         matchingOwner(input.org, integrations, findings)
       )
     )
@@ -309,8 +309,7 @@ export async function activeReview(
         eq(reviews.trigger_source, 'webhook'),
         isNotNull(reviews.provider_repository_id),
         integrationId === undefined ? undefined : eq(integrations.id, integrationId),
-        eq(integrations.integration_status, 'active'),
-        isNull(integrations.auth_invalid_at),
+        platformIntegrationHealthSql(integrations),
         reviewRepositoryAccess(),
         repositoryNotExcluded(root, reviews.provider_repository_id),
         eq(agent_configs.agent_type, 'code_review'),

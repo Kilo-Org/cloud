@@ -28,6 +28,7 @@ import {
   type DrizzleTransaction,
 } from '@kilocode/web-shared/lib/drizzle';
 import { INTEGRATION_STATUS } from '@/lib/integrations/core/constants';
+import { platformIntegrationHealthSql } from '@/lib/integrations/core/health';
 import {
   BITBUCKET_WORKSPACE_DISCONNECTING_KEY,
   BitbucketWorkspaceAccessTokenMetadataSchema,
@@ -827,8 +828,7 @@ async function refreshRepositories({
           platform_integrations.integration_type,
           BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE
         ),
-        eq(platform_integrations.integration_status, INTEGRATION_STATUS.ACTIVE),
-        isNull(platform_integrations.auth_invalid_at),
+        platformIntegrationHealthSql(),
         sql`NOT (COALESCE(${platform_integrations.metadata}, '{}'::jsonb) ? ${BITBUCKET_WORKSPACE_DISCONNECTING_KEY})`,
         isNull(platform_integrations.platform_installation_id),
         eq(platform_integrations.platform_account_id, workspaceIdentity.uuid),

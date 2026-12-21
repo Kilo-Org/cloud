@@ -5,6 +5,7 @@ import {
   activeCanonicalGitHubInstallation,
   reviewWorkflowGitHubConnection,
 } from '@/lib/integrations/db/predicates';
+import { platformIntegrationHealthSql } from '@/lib/integrations/core/health';
 import { getValidGitLabToken } from '@/lib/integrations/gitlab-service';
 import { verifyGitHubInstallationRepository } from '@/lib/integrations/platforms/github/adapter';
 import { githubForgeGrantRetirementPending } from '@/lib/integrations/platforms/github/forge-grant';
@@ -153,8 +154,7 @@ async function activeFinding(input: WorkGrantLink): Promise<boolean> {
       and(
         eq(integrations.id, findings.platform_integration_id),
         eq(integrations.platform, 'github'),
-        eq(integrations.integration_status, 'active'),
-        isNull(integrations.auth_invalid_at),
+        platformIntegrationHealthSql(integrations),
         sql`${integrations.owned_by_organization_id} IS NOT DISTINCT FROM ${findings.owned_by_organization_id}`,
         sql`${integrations.owned_by_user_id} IS NOT DISTINCT FROM ${findings.owned_by_user_id}`
       )
@@ -185,8 +185,6 @@ async function activeFinding(input: WorkGrantLink): Promise<boolean> {
           and(
             eq(integrations.integration_type, 'app'),
             isNull(integrations.github_installation_id),
-            isNull(integrations.github_disconnected_at),
-            isNull(integrations.suspended_at),
             notExists(
               db
                 .select({ id: knownInstallation.id })
@@ -318,8 +316,7 @@ async function activeReview(input: WorkGrantLink): Promise<boolean> {
         eq(reviews.trigger_source, 'webhook'),
         isNotNull(reviews.provider_repository_id),
         eq(integrations.id, integrationId),
-        eq(integrations.integration_status, 'active'),
-        isNull(integrations.auth_invalid_at),
+        platformIntegrationHealthSql(integrations),
         reviewRepositoryAccess(),
         repositoryNotExcluded(input.root, reviews.provider_repository_id),
         eq(agent_configs.agent_type, 'code_review'),

@@ -488,10 +488,23 @@ export function identityStoreGrants(
     },
 
     consumeJti: use => store.drizzle(db => consumeJtiUse(db, use)),
-    storePushedRequest: input =>
-      input.dpopProof !== undefined
-        ? store.transaction(tx => insertPushedAuthorizationRequest(tx, input))
-        : store.drizzle(db => insertPushedAuthorizationRequest(db, input)),
+    storePushedRequest: async input => {
+      if (input.dpopProof === undefined) {
+        return store.drizzle(db => insertPushedAuthorizationRequest(db, input));
+      }
+      const collisionRollback = new Error('pushed request hash collision');
+      try {
+        return await store.transaction(async tx => {
+          const result = await insertPushedAuthorizationRequest(tx, input);
+          // Roll back `dpop_proofs` consumption on a hash collision so the retry with a fresh id succeeds.
+          if (result === 'collision') throw collisionRollback;
+          return result;
+        });
+      } catch (error) {
+        if (error === collisionRollback) return 'collision';
+        throw error;
+      }
+    },
     consumePushedRequest: input =>
       store.drizzle(db => consumePushedAuthorizationRequest(db, input)),
   };

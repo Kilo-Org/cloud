@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { BITBUCKET_CODE_REVIEW_WEBHOOK_BASE_URL } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
-import { buildBitbucketCodeReviewWebhookCallbackPath } from '@kilocode/worker-utils';
+import { buildBitbucketCodeReviewWebhookCallbackPath } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { ensureBotUserForOrg } from '@/lib/bot-users/bot-user-service';
 import {
   deleteBitbucketWorkspaceWebhooksFromTokenService,

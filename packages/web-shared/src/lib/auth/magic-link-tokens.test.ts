@@ -12,6 +12,7 @@ import {
 } from './magic-link-tokens';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { sql, eq, and, isNull } from 'drizzle-orm';
 import { kilocode_users, magic_link_tokens } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -564,7 +565,9 @@ describe('Magic Link Tokens', () => {
       // sets a 10-minute expiry. created_at is backdated too, to satisfy the
       // check_expires_at_future constraint (expires_at > created_at).
       const code = '123456';
-      const token_hash = createHash('sha256').update(`${testEmail}:${code}`).digest('hex');
+      const token_hash = createHmac('sha256', await readNextAuthSecret())
+        .update(`${testEmail}:${code}`)
+        .digest('hex');
       await db.insert(magic_link_tokens).values({
         token_hash,
         email: testEmail,

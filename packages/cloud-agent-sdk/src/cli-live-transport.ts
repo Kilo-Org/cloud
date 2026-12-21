@@ -14,6 +14,10 @@ import { parseRemoteCommandCatalog, type RemoteCommandState } from './remote-com
 import { executeCreateSessionCommand, parseCreateSessionResponse } from './create-session';
 import { parseExitSessionResponse } from './exit-session';
 import {
+  REMOTE_SESSION_EXIT_UNAVAILABLE,
+  REMOTE_SESSION_EXIT_UPGRADE_REQUIRED_MESSAGE,
+} from './remote-session-exit-messages';
+import {
   cliConnectionDataSchema,
   heartbeatDataSchema,
   kiloSessionIdSchema,
@@ -109,8 +113,6 @@ type CliLiveTransportConfig = {
 // the session store's persistence lag behind the live stream; bump if holes
 // still appear after long backgrounding.
 const RECONNECT_RESYNC_DELAY_MS = 5000;
-const REMOTE_SESSION_EXIT_UNAVAILABLE =
-  'Remote session exit is unavailable for the current session';
 
 // Bounded self-healing for remote model discovery. A CLI can answer
 // `list_models` with a valid-but-empty v1 catalog (e.g. while its provider
@@ -1223,8 +1225,7 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
       exitSession: async () => {
         if (remoteCommandState.refresh === 'upgrade-required') {
           throw new Error(
-            remoteCommandState.message ??
-              'Remote slash commands require a newer Kilo CLI. Update Kilo CLI and reconnect.'
+            remoteCommandState.message ?? REMOTE_SESSION_EXIT_UPGRADE_REQUIRED_MESSAGE
           );
         }
         if (!canExitSession()) {

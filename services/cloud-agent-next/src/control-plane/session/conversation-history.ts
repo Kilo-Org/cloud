@@ -1,6 +1,6 @@
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import {
-  kilo2ConversationMessageSchema,
+  type kilo2ConversationMessageSchema,
   kilo2ConversationSourceSchema,
   type Kilo2Message,
 } from '@kilocode/session-ingest-contracts';
@@ -17,6 +17,7 @@ import {
 } from './history.js';
 import { events } from './sqlite-schema.js';
 import { projectKilo2MessageForDisplay } from '../../shared/tool-display-projection.js';
+import { storedConversationMessageSchema } from './stored-event-payload.js';
 
 export type Kilo2MessagesPage = {
   kind: 'success';
@@ -220,14 +221,13 @@ export function readKilo2MessagesPage(
   return finalizeHistoryPage(page, more, consumed, turnBoundary);
 }
 
-const storedMessageSchema = z.object({ properties: kilo2ConversationMessageSchema });
-
 function parseMessage(
   payload: string,
   preview: boolean,
   row: { revision: number | null | undefined }
 ) {
-  const parsed = storedMessageSchema.safeParse(JSON.parse(payload));
+  const parsed = storedConversationMessageSchema.safeParse(JSON.parse(payload));
+
   if (!parsed.success || !preview || row.revision == null) return parsed;
   const properties = parsed.data.properties;
   return {

@@ -27,7 +27,8 @@ vi.mock('../services/git-token-rpc-auth.js', () => ({ gitTokenRpcAuth: gitTokenR
 vi.mock('../scm-broker/managed-forwarding.js', () => ({
   redeemScmCapabilityHeaders: redeemScmCapabilityHeadersMock,
 }));
-vi.mock('../runtime-credential-proxy.js', () => ({
+vi.mock(import('../runtime-credential-proxy.js'), async importOriginal => ({
+  ...(await importOriginal()),
   verifyRuntimeCredentialProxyHandle: verifyRuntimeCredentialProxyHandleMock,
 }));
 
@@ -116,6 +117,29 @@ describe('AWS stack proxy signing request', () => {
       id: message.id,
       result: { kind: 'deny', status: 401 },
     });
+  });
+
+  it('denies when the deployment runtime handle issuer is invalid', async () => {
+    verifyRuntimeCredentialProxyHandleMock.mockClear();
+    const message = {
+      type: 'git_sign' as const,
+      id: crypto.randomUUID(),
+      sandboxId: 'sbx_test',
+      allocationId: '11111111-1111-4111-8111-111111111111',
+      handle: 'handle-token',
+      commit: { base64: VALID_COMMIT_BASE64 },
+    };
+    const reply = await answerStackProxyRequest(
+      { RUNTIME_HANDLE_ISSUER: 'invalid' } as Env,
+      grant,
+      message
+    );
+    expect(reply).toEqual({
+      type: 'git_sign_result',
+      id: message.id,
+      result: { kind: 'deny', status: 401 },
+    });
+    expect(verifyRuntimeCredentialProxyHandleMock).not.toHaveBeenCalled();
   });
 });
 

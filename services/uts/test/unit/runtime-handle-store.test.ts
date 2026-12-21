@@ -1,12 +1,8 @@
-import { drizzle } from 'drizzle-orm/node-postgres';
-import type pg from 'pg';
 import { describe, expect, it } from 'vitest';
-import type { UtsDb } from '../../src/db/client';
 import { verifyRuntimeHandle } from '../../src/local-credentials/runtime-handle-store';
 import type { AuthorityPorts } from '../../src/sso-authority/ports';
 import { AuthorityFixture } from '../db/sso-stub';
-
-type Query = { text: string; params: readonly unknown[] };
+import { fakeDatabase as database } from '../fake-database-support';
 
 const ACCOUNT_ID = '22222222-2222-4222-8222-222222222222';
 const ORG_ID = '33333333-3333-4333-8333-333333333333';
@@ -34,27 +30,6 @@ const binding = {
 
 /** Drizzle reads node-postgres rows in array mode; the columns follow each SELECT list order. */
 const preReadRow = [binding, ACCOUNT_ID, ORG_ID] as const;
-
-/** Runs the production Drizzle builders over a fake pg client and records every statement. */
-function database(respond: (query: Query, index: number) => unknown[] | undefined) {
-  const queries: Query[] = [];
-  const client = {
-    async query(
-      config: { text: string; values?: readonly unknown[] } | string,
-      params?: readonly unknown[]
-    ) {
-      const text = typeof config === 'string' ? config : config.text;
-      const values = params ?? (typeof config === 'string' ? [] : (config.values ?? []));
-      const query = { text, params: values };
-      const rows = respond(query, queries.length);
-      queries.push(query);
-      if (rows === undefined) throw new Error(`Unexpected query: ${text}`);
-      return { rows, fields: [], command: 'SELECT', rowCount: rows.length, oid: 0 };
-    },
-  };
-  const db = drizzle({ client: client as unknown as pg.Client }) as unknown as UtsDb;
-  return { db, queries };
-}
 
 function openMemberPorts(authorityVersion: number): AuthorityPorts {
   return {

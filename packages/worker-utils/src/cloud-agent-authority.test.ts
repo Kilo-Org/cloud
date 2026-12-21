@@ -7,6 +7,7 @@ import {
   cloudAgentAuthorityProcedure,
   cloudAgentAuthorityProcedures,
   cloudAgentAuthorityProcedureKind,
+  cloudAgentManagementProcedures,
   isCloudAgentAuthorityHttpPathAllowed,
   isWorkspaceAnchorSessionId,
   validateCloudAgentAuthorityRequest,
@@ -1237,6 +1238,52 @@ describe('environment setup advertised input', () => {
     const schema = cloudAgentAuthorityInputSchema(authority, environmentSetupProcedure('getDraft'));
     expect(schema.required).toEqual([]);
     expect(schema.properties).not.toHaveProperty('runId');
+  });
+});
+
+describe('worker management procedure metadata', () => {
+  const authority: CloudAgentAuthority = {
+    ...scope,
+    environmentSetup: {
+      runId: '33333333-3333-4333-8333-333333333333',
+      environmentId: '44444444-4444-4444-8444-444444444444',
+    },
+  };
+
+  it('derives every management procedure from the canonical child registries', () => {
+    for (const [path, spec] of Object.entries(cloudAgentManagementProcedures)) {
+      const procedure = `cloudAgentNext.${spec.base}`;
+      expect(cloudAgentAuthorityProcedures(authority)).toContain(procedure);
+      expect(cloudAgentAuthorityProcedureKind(procedure)).toBe(spec.kind);
+      expect(typeof path).toBe('string');
+    }
+  });
+
+  it('keeps the sendMessageV2 alias while leaving raw sendMessage outside management', () => {
+    expect(cloudAgentManagementProcedures.sendMessageV2).toEqual({
+      base: 'sendMessage',
+      kind: 'mutation',
+    });
+    expect(Object.hasOwn(cloudAgentManagementProcedures, 'sendMessage')).toBe(false);
+    expect(cloudAgentManagementProcedures.getEgressAudit).toEqual({
+      base: 'getEgressAudit',
+      kind: 'query',
+    });
+  });
+
+  it('does not classify non-management child operations as management paths', () => {
+    for (const path of [
+      'prepareSession',
+      'listGitHubRepositories',
+      'listGitLabRepositories',
+      'listBitbucketRepositories',
+      'listRepositoryBranches',
+      'getAttachmentUploadUrl',
+      'releasePendingUploads',
+      'sendMessage',
+    ]) {
+      expect(Object.hasOwn(cloudAgentManagementProcedures, path)).toBe(false);
+    }
   });
 });
 

@@ -2640,7 +2640,15 @@ describe('workspace DO-only session transport', () => {
         expect(fixture.store.get(fixture.manager.atoms.messagesList)[0]?.parts).toEqual([
           { ...textless, text: 'streamed delta' },
         ]);
-        deliver(2, 15, 'message.part.updated', { part: { ...textless, text: '' } });
+        deliver(2, 15, 'message.part.updated', { part: { ...textless, text: null } });
+        expect(fixture.store.get(fixture.manager.atoms.messagesList)[0]?.parts).toEqual([
+          { ...textless, text: 'streamed delta' },
+        ]);
+        deliver(2, 16, 'message.part.updated', { part: { ...textless, text: 42 } });
+        expect(fixture.store.get(fixture.manager.atoms.messagesList)[0]?.parts).toEqual([
+          { ...textless, text: 'streamed delta' },
+        ]);
+        deliver(2, 17, 'message.part.updated', { part: { ...textless, text: '' } });
         expect(fixture.store.get(fixture.manager.atoms.messagesList)[0]?.parts).toEqual([
           { ...textless, text: '' },
         ]);

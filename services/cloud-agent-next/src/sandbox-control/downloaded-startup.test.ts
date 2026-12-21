@@ -3,7 +3,9 @@ import jwt from 'jsonwebtoken';
 import { describe, expect, it, vi } from 'vitest';
 import type { Env } from '../types.js';
 import type { HonoContext } from '../hono-context.js';
-import { selectedRuntimeCli } from '../shared/runtime-distribution.js';
+import { RUNTIME_BUN_PATH, selectedRuntimeCli } from '../shared/runtime-distribution.js';
+import { CONTROL_SUPERVISOR_PATH, ENVIRONMENT_BUILDER_PATH } from './container-paths.js';
+import { shellQuote } from '../kilo/utils.js';
 import { FRESH_ALLOCATION_VERSION } from '../shared/control-plane-runtime-contract.js';
 import { classifyControlPlaneFailure } from '../telemetry/control-plane-failure.js';
 import { loadRuntimeRelease } from './runtime-release-loader.js';
@@ -329,15 +331,13 @@ describe('startup selection and preflight', () => {
         deadlineAt,
         mainProcess,
       });
-      expect(
-        command.argv.some(arg =>
-          arg.includes(
-            mainProcess === 'environment-builder'
-              ? 'kilocode-environment-builder.js'
-              : 'kilocode-control-plane-supervisor.sh'
-          )
-        )
-      ).toBe(true);
+      const launch =
+        command.argv[2]?.split('\n').find(line => line.startsWith('exec /usr/bin/env -i ')) ?? '';
+      const expectedLaunch =
+        mainProcess === 'environment-builder'
+          ? `${RUNTIME_BUN_PATH} ${shellQuote(ENVIRONMENT_BUILDER_PATH)}`
+          : `/bin/sh ${shellQuote(CONTROL_SUPERVISOR_PATH)}`;
+      expect(launch.endsWith(expectedLaunch)).toBe(true);
       expect(command.argv[0]).toBe('/bin/sh');
       expect(command.user).toBe('root');
       expect(command.deadlineAt).toBe(deadlineAt);

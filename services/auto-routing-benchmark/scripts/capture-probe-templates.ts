@@ -209,8 +209,8 @@ function capturedRequest(logFile: string, endpoint: ProbeFamily['endpoint']): Ca
 function textOf(content: unknown): string {
   if (typeof content === 'string') return content;
   if (!Array.isArray(content)) return '';
-  return content
-    .map(part =>
+  return (content as unknown[])
+    .map((part: unknown) =>
       typeof part === 'object' && part !== null && 'text' in part && typeof part.text === 'string'
         ? part.text
         : ''
@@ -247,13 +247,13 @@ function anthropicHistory(body: Record<string, unknown>): History {
   const task = stripEnvironmentDetails(
     userBlocks
       .filter(block => block.type === 'text')
-      .map(block => String(block.text ?? ''))
+      .map(block => (typeof block.text === 'string' ? block.text : ''))
       .join('')
   );
   const assistantBlocks = blocksOf(assistant?.content);
   const text = assistantBlocks
     .filter(block => block.type === 'text')
-    .map(block => String(block.text ?? ''))
+    .map(block => (typeof block.text === 'string' ? block.text : ''))
     .join('');
   const call = messages
     .flatMap(message => blocksOf(message.content))
@@ -268,7 +268,7 @@ function anthropicHistory(body: Record<string, unknown>): History {
     typeof result.content === 'string'
       ? result.content
       : blocksOf(result.content)
-          .map(block => String(block.text ?? ''))
+          .map(block => (typeof block.text === 'string' ? block.text : ''))
           .join('');
   return { task, text, command: args.command, description: args.description, output };
 }
@@ -351,6 +351,10 @@ function main() {
   const catalogFile = join(workDir, 'catalog.json');
   writeFileSync(catalogFile, JSON.stringify(catalog));
   copyFileSync(join(process.cwd(), 'scripts/probe-gateway.mjs'), join(workDir, 'gateway.mjs'));
+  copyFileSync(
+    join(process.cwd(), 'scripts/probe-dynamic-headers.json'),
+    join(workDir, 'probe-dynamic-headers.json')
+  );
   const logFile = join(workDir, 'gateway.jsonl');
   writeFileSync(logFile, '');
 

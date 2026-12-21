@@ -132,6 +132,7 @@ export const environmentSetupAgentOperations = {
 export const environmentSetupChildOperations = {
   getEgressAudit: {
     kind: 'query',
+    workerManagement: true,
     schema: z
       .object({
         cloudAgentSessionId: childSessionIdSchema,

@@ -175,6 +175,54 @@ describe('trpcErrorFormatter retry-after data', () => {
   });
 });
 
+describe('trpcErrorFormatter explicit structured cause data', () => {
+  test('projects validated error and retryable cause fields', () => {
+    const error = new TRPCError({
+      code: 'PRECONDITION_FAILED',
+      message: 'Terminal unavailable until the workspace is prepared',
+      cause: {
+        error: 'TERMINAL_WORKSPACE_NOT_READY',
+        retryable: true,
+        secret: 'must not leak',
+      },
+    });
+
+    const result = trpcErrorFormatter({ shape: shapeFor(error), error } as never);
+
+    expect(result.data).toMatchObject({
+      error: 'TERMINAL_WORKSPACE_NOT_READY',
+      retryable: true,
+      clientError: {
+        code: 'TERMINAL_WORKSPACE_NOT_READY',
+        message: 'Terminal unavailable until the workspace is prepared',
+        retryable: true,
+      },
+    });
+    expect(result.data).not.toHaveProperty('secret');
+  });
+
+  test.each([
+    null,
+    'failure',
+    { error: 'lowercase_code', retryable: true },
+    { error: 'VALID_CODE' },
+    { error: 'VALID_CODE', retryable: 'yes' },
+    { arbitrary: 'exception detail' },
+  ])('ignores malformed cause %j without leaking it', cause => {
+    const error = new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Terminal unavailable',
+      cause,
+    });
+
+    const result = trpcErrorFormatter({ shape: shapeFor(error), error } as never);
+
+    expect(result.data).not.toHaveProperty('error');
+    expect(result.data).not.toHaveProperty('clientError');
+    expect(result.data).not.toHaveProperty('arbitrary');
+  });
+});
+
 describe('trpcErrorFormatter unconfirmed message send data', () => {
   test('keeps the refusal distinct without calling it retryable', () => {
     const error = new TRPCError({
@@ -190,6 +238,26 @@ describe('trpcErrorFormatter unconfirmed message send data', () => {
         retryable: false,
       },
     });
+  });
+
+  test('keeps an unconfirmed refusal consistent with an explicit error cause', () => {
+    const error = new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: UNCONFIRMED_MESSAGE_SEND_MESSAGE,
+      cause: { error: 'TERMINAL_UNAVAILABLE', retryable: true },
+    });
+
+    const result = trpcErrorFormatter({ shape: shapeFor(error), error } as never);
+
+    expect(result.data).toMatchObject({
+      retryable: false,
+      clientError: {
+        code: 'SERVICE_UNAVAILABLE',
+        message: UNCONFIRMED_MESSAGE_SEND_MESSAGE,
+        retryable: false,
+      },
+    });
+    expect(result.data).not.toHaveProperty('error');
   });
 
   test('leaves an ordinary 503 without the retryable projection', () => {

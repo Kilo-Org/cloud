@@ -63,6 +63,14 @@ export type {
   EnkryptUsageWriteInput,
   EnkryptUsageWriteResponse,
 } from './enkrypt';
+export {
+  isUsageIngestPublishPath,
+  USAGE_INGEST_ENKRYPT_USAGE_PATH,
+  USAGE_INGEST_EXA_USAGE_PATH,
+  USAGE_INGEST_PUBLISH_PATHS,
+  USAGE_INGEST_USAGE_PATH,
+} from './usage-ingest-publish';
+export type { UsageIngestPublishPath } from './usage-ingest-publish';
 
 /** PostgreSQL `bigint` columns surfaced to JS as `number`. */
 const bigintAsNumber = z.number().int().safe();

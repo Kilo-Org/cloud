@@ -11,6 +11,7 @@ import type { SignInDeps } from '../deps';
 import { sessionCookieValue } from '../session';
 import type { BrowserSession, SignInStore, StoredPasskey } from '../store';
 import { stepUpRefusesPasskey } from './hardware';
+import type { StaffStepUpPurpose } from './step-up-purpose';
 
 /**
  * The passkey sign-in ceremony's verification, shared by the sign-in page's JSON call and the
@@ -89,11 +90,11 @@ export type AuthenticationResponse = z.output<typeof AuthenticationResponseSchem
 /** A response's challenge and the SHA-256 the identity store keeps of it. */
 export type ResponseChallenge = { challenge: string; hash: Uint8Array };
 
-function hashChallenge(challenge: string, domain: 'staff' | undefined) {
+function hashChallenge(challenge: string, domain: StaffStepUpPurpose | undefined) {
   return sha256(domain === undefined ? challenge : `${domain}:${challenge}`);
 }
 
-export async function newChallenge(domain?: 'staff') {
+export async function newChallenge(domain?: StaffStepUpPurpose) {
   const value = crypto.getRandomValues(new Uint8Array(32));
   return { value, hash: await hashChallenge(base64url(value), domain) };
 }
@@ -106,7 +107,7 @@ export async function sessionHashOf(request: Request): Promise<Uint8Array | null
 /** The SHA-256 of a response's challenge, or null when the client data holds no valid one. */
 export async function challengeHashOf(
   clientDataJSON: string,
-  domain?: 'staff'
+  domain?: StaffStepUpPurpose
 ): Promise<ResponseChallenge | null> {
   let challenge: unknown;
   try {

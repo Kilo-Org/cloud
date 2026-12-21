@@ -1,6 +1,12 @@
-import { and, eq, inArray } from 'drizzle-orm';
-import { user_deletion_requests, user_deletion_steps } from '@kilocode/db/schema';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import {
+  user_deletion_activity,
+  user_deletion_audit_events,
+  user_deletion_requests,
+  user_deletion_steps,
+} from '@kilocode/db/schema';
+import {
+  UserDeletionAuditEventType,
   UserDeletionRequestStatus,
   UserDeletionStepKey,
   UserDeletionStepStatus,
@@ -213,6 +219,56 @@ describe('deletion completion gates', () => {
     const request = await loadRequest(requestId);
     expect(request?.status).toBe(UserDeletionRequestStatus.Finalizing);
     expect(request?.target_email).toBeTruthy();
+  });
+
+  it('advances and completes both gates in a single transaction', async () => {
+    const requestId = await enqueueEmailOnly();
+    await setRequestStatus(requestId, UserDeletionRequestStatus.InProgress);
+    await setStepsStatus(
+      requestId,
+      catalogForVersion(2).map(entry => entry.stepKey),
+      { status: UserDeletionStepStatus.Succeeded }
+    );
+
+    const transactionSpy = jest.spyOn(db, 'transaction');
+    try {
+      await advanceDeletionGates(requestId);
+      expect(transactionSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      transactionSpy.mockRestore();
+    }
+
+    const request = await loadRequest(requestId);
+    expect(request?.status).toBe(UserDeletionRequestStatus.Completed);
+    expect(request?.target_email).toBeNull();
+
+    const [auditTiming] = await db
+      .select({
+        ordered: sql<boolean>`
+          max(${user_deletion_audit_events.created_at}) FILTER (
+            WHERE ${user_deletion_audit_events.event_type} = ${UserDeletionAuditEventType.Completed}
+          ) > max(${user_deletion_audit_events.created_at}) FILTER (
+            WHERE ${user_deletion_audit_events.event_type} = ${UserDeletionAuditEventType.ReadyForCustomerReply}
+          )
+        `,
+      })
+      .from(user_deletion_audit_events)
+      .where(eq(user_deletion_audit_events.request_id, requestId));
+    expect(auditTiming?.ordered).toBe(true);
+
+    const [activityTiming] = await db
+      .select({
+        ordered: sql<boolean>`
+          max(${user_deletion_activity.created_at}) FILTER (
+            WHERE ${user_deletion_activity.event_type} = 'completed'
+          ) > max(${user_deletion_activity.created_at}) FILTER (
+            WHERE ${user_deletion_activity.event_type} = 'finalizing'
+          )
+        `,
+      })
+      .from(user_deletion_activity)
+      .where(eq(user_deletion_activity.request_id, requestId));
+    expect(activityTiming?.ordered).toBe(true);
   });
 
   it('recovers a stuck finalizing request via the unclaimable sweep', async () => {

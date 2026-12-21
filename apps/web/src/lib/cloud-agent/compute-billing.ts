@@ -95,7 +95,9 @@ export async function readSessionComputeCharges(
   // whose manifest is still empty therefore keeps the retired sibling query, and a partial one
   // unions both.
   let manifestRuntimeIds: string[] = [];
-  if (worktreeId !== null) {
+  if (placement !== null) {
+    manifestRuntimeIds = placement.workspace.manifest.map(entry => entry.cloudAgentSessionId);
+  } else if (worktreeId !== null) {
     const [workspace] = await readWorkspaceRegistryRows(
       database,
       { userId: input.userId, organizationId: input.organizationId },

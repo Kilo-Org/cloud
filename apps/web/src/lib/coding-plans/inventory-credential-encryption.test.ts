@@ -649,6 +649,59 @@ describe('replacing an inventory credential', () => {
     ]);
   });
 
+  it.each([
+    ['replaceInventoryCredential', 'available'],
+    ['replaceManualCredentialRevocation', 'revocation_pending'],
+  ] as const)(
+    '%s rejects invalid preflight replacements before creating a data key',
+    async (replacement, status) => {
+      const fingerprint = (plaintext: string) =>
+        codingPlanCredentialFingerprint(process.env.BYOK_ENCRYPTION_KEY ?? '', plaintext);
+      const row = await insertInventoryRow({
+        status,
+        credential_fingerprint: fingerprint('current-secret'),
+        ...sealedInventoryColumns('current-secret'),
+      });
+      await insertInventoryRow({
+        status,
+        credential_fingerprint: fingerprint('duplicate-secret'),
+        ...sealedInventoryColumns('duplicate-secret'),
+      });
+      kms.requests.length = 0;
+
+      type Validator = (input: {
+        apiKey: string;
+      }) => Promise<{ valid: boolean; upstreamUsageId?: string } | boolean>;
+      const replace = (apiKey: string, validateCredential: Validator) =>
+        replacement === 'replaceInventoryCredential'
+          ? replaceInventoryCredential(row.id, apiKey, ADMIN_USER_ID, { validateCredential })
+          : replaceManualCredentialRevocation(row.id, apiKey, ADMIN_USER_ID, {
+              validateCredential,
+            });
+
+      const unchanged = jest.fn(async () => ({
+        valid: true,
+        upstreamUsageId: 'seat-preflight',
+      }));
+
+      await expect(replace('current-secret', unchanged)).rejects.toThrow('must be different');
+      await expect(replace('duplicate-secret', unchanged)).rejects.toThrow('already present');
+      await expect(replace('invalid-secret', async () => false)).rejects.toThrow(
+        'failed validation'
+      );
+      await expect(replace('missing-seat-secret', async () => ({ valid: true }))).rejects.toThrow(
+        'failed validation'
+      );
+
+      expect(unchanged).not.toHaveBeenCalled();
+      expect(kms.requests).toHaveLength(0);
+      const after = await selectInventory(row.id);
+      expect(after.status).toBe(status);
+      expect(after.credential_fingerprint).toBe(fingerprint('current-secret'));
+      expectSealedForRow(after, 'current-secret');
+    }
+  );
+
   it.each(['replaceInventoryCredential', 'replaceManualCredentialRevocation'] as const)(
     '%s binds an uppercase inventory id to the lowercase id a later read uses',
     async replacement => {

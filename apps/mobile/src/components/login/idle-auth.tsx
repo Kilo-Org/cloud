@@ -12,6 +12,7 @@ import { ProviderButtons } from '@/components/login/provider-buttons';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { FormField } from '@/components/ui/form-field';
+import { RowChevron } from '@/components/ui/row-chevron';
 import { Text } from '@/components/ui/text';
 import { LEGAL_LINK_BOX_CLASS, LEGAL_LINK_ROW_CLASS } from '@/lib/a11y/tap-target';
 import { type PendingLinkOffer } from '@/lib/auth/native-auth-contract';
@@ -443,16 +444,15 @@ export function IdleAuth({
         )}
 
         {showDivider && (
-          // The border token is 7% white in dark, a hairline that all but
-          // vanishes on the near-black background; the outline button carries
-          // neutral-700 for the same reason, so the rule keeps the weight it has
-          // in the light scheme.
+          // The default border token vanishes into the warm light canvas and
+          // the near-black dark surface, so the rule takes a concrete neutral
+          // hairline that keeps the same readable weight in both schemes.
           <View className="flex-row items-center gap-3">
-            <View className="h-px flex-1 bg-border dark:bg-neutral-700" />
+            <View className="h-px flex-1 bg-neutral-300 dark:bg-neutral-700" />
             <Text variant="muted" className="text-xs">
               {t('login.or')}
             </Text>
-            <View className="h-px flex-1 bg-border dark:bg-neutral-700" />
+            <View className="h-px flex-1 bg-neutral-300 dark:bg-neutral-700" />
           </View>
         )}
 
@@ -499,7 +499,7 @@ export function IdleAuth({
               const { height, y } = event.nativeEvent.layout;
               setEmailInputBottom(y + height);
             }}
-            className="bg-background dark:bg-background focus:bg-card dark:focus:bg-card"
+            className="bg-card dark:bg-card"
           />
           {/* The action's own box, so what the keyboard can cover below the input is
               the message (the field block past the input) plus this action. The
@@ -511,30 +511,38 @@ export function IdleAuth({
             }}
           >
             <Button
-              // While the field is empty the provider controls above are the
-              // immediately usable actions, so Continue stays neutral until an
-              // address is entered (or a send is already in flight) and then
-              // promotes in place without changing its size. The neutral face
-              // carries the shared input border so its boundary clears the 3:1
-              // non-text contrast floor off the light canvas; the primary face
-              // drops the border and keeps the same box.
-              variant={hasEmail || busy === 'otp-send' ? 'default' : 'secondary'}
+              // Continue stays on the primary Button chrome in every state, so
+              // its action role never changes. While the field is empty it
+              // wears the borderless disabled-primary fill, which keeps the
+              // white label above 4.5:1, and promotes to the full primary
+              // accent fill once an address is entered or a send is in flight.
+              variant="default"
               size="lg"
-              className={hasEmail || busy === 'otp-send' ? undefined : 'border border-input'}
+              className={
+                hasEmail || busy === 'otp-send' ? undefined : 'bg-primary-disabled shadow-none'
+              }
               disabled={authBusy}
               loading={busy === 'otp-send'}
               onPress={() => void handleSendCode(emailRef.current)}
               accessibilityLabel={t('login.continueWithEmail')}
             >
-              <Text>{t('common.continue')}</Text>
+              <Text
+                // Button's generic muted-disabled face swaps the primary label
+                // ink to muted ink, which is the same tone as the disabled
+                // primary fill; keep the primary-foreground ink whenever the
+                // empty field wears that fill so the label stays above 4.5:1.
+                className={hasEmail || busy === 'otp-send' ? undefined : 'text-primary-foreground'}
+              >
+                {t('common.continue')}
+              </Text>
             </Button>
           </View>
           <Button
-            // A text action that opens the browser sign-in options. It wears the
-            // same muted underlined link treatment as the legal links below, so
-            // it reads as tappable rather than as plain bold text with no
-            // affordance, while staying secondary to the primary Continue action.
-            variant="link"
+            // A secondary text action that opens the browser sign-in options.
+            // The muted ink and direction-aware chevron give it a tappable
+            // affordance without an underline that clips RTL diacritics, and
+            // keep it quieter than the primary Continue action.
+            variant="ghost"
             className="active:opacity-60"
             disabled={authBusy}
             onPress={() => {
@@ -542,7 +550,8 @@ export function IdleAuth({
             }}
             accessibilityLabel={t('login.moreSignInOptions')}
           >
-            <Text className="text-ink2 underline">{t('login.moreSignInOptions')}</Text>
+            <Text className="text-ink2">{t('login.moreSignInOptions')}</Text>
+            <RowChevron />
           </Button>
         </View>
       </View>
@@ -574,8 +583,15 @@ export function IdleAuth({
               openLegalDocument('terms');
             }}
           >
-            <Text className="text-sm text-ink2 underline">{t('common.termsOfService')}</Text>
+            <Text className="text-sm text-ink2">{t('common.termsOfService')}</Text>
           </Pressable>
+          <Text
+            accessible={false}
+            importantForAccessibility="no"
+            className="text-sm text-muted-foreground"
+          >
+            ·
+          </Text>
           <Pressable
             accessibilityRole="link"
             accessibilityLabel={t('common.privacyPolicy')}
@@ -584,7 +600,7 @@ export function IdleAuth({
               openLegalDocument('privacy');
             }}
           >
-            <Text className="text-sm text-ink2 underline">{t('common.privacyPolicy')}</Text>
+            <Text className="text-sm text-ink2">{t('common.privacyPolicy')}</Text>
           </Pressable>
         </View>
       </View>

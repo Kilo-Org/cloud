@@ -20,5 +20,8 @@ export const TranscriptionRequestSchema = z
 export type TranscriptionRequest = z.infer<typeof TranscriptionRequestSchema>;
 
 export function buildUpstreamBody(body: TranscriptionRequest): Record<string, unknown> {
-  return body;
+  const upstreamBody: Record<string, unknown> = { ...body };
+  delete upstreamBody.models;
+  delete upstreamBody.fallbacks;
+  return upstreamBody;
 }

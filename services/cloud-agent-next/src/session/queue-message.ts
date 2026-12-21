@@ -13,8 +13,11 @@ import { createDOReplayBudget, type DOReplayBudget } from '../utils/do-replay-bu
 import type {
   QueueExecutionTurnCommand,
   SessionMessageAdmissionResult,
-  RetryableResultCode,
 } from '../execution/types.js';
+import {
+  isRetryableResultCode,
+  type RetryableResultCode,
+} from '../shared/retryable-result-codes.js';
 import type { SessionId } from '../types/ids.js';
 import type { Env } from '../types.js';
 import type { SessionMetadata } from '../persistence/session-metadata.js';
@@ -47,19 +50,6 @@ import {
 } from './workspace-authority-renewal.js';
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
 
-/** Retryable error codes that should map to 503 Service Unavailable. */
-const RETRYABLE_CODES: readonly RetryableResultCode[] = [
-  'SANDBOX_CONNECT_FAILED',
-  'WORKSPACE_SETUP_FAILED',
-  'KILO_SERVER_FAILED',
-  'WRAPPER_START_FAILED',
-  'WRAPPER_FINALIZING',
-] as const;
-
-function isRetryableCode(code: string): code is RetryableResultCode {
-  return RETRYABLE_CODES.includes(code as RetryableResultCode);
-}
-
 type AdmissionFailureCode = Extract<SessionMessageAdmissionResult, { success: false }>['code'];
 type NonTransientExecutionCode = Exclude<AdmissionFailureCode, RetryableResultCode>;
 
@@ -79,7 +69,7 @@ const ADMISSION_CODE_TO_TRPC: Record<NonTransientExecutionCode, TRPCCodeName> = 
 
 function isAdmissionFailureRetryable(code: AdmissionFailureCode): boolean {
   return (
-    isRetryableCode(code) ||
+    isRetryableResultCode(code) ||
     code === 'PENDING_QUEUE_FULL' ||
     code === 'INTERNAL' ||
     code === 'COMPUTE_STOPPING' ||
@@ -92,7 +82,7 @@ export function throwAdmissionError(
   result: Extract<SessionMessageAdmissionResult, { success: false }>
 ): never {
   const explicitlyRetryable = isAdmissionFailureRetryable(result.code);
-  const code = isRetryableCode(result.code)
+  const code = isRetryableResultCode(result.code)
     ? 'SERVICE_UNAVAILABLE'
     : (ADMISSION_CODE_TO_TRPC[result.code] ?? 'INTERNAL_SERVER_ERROR');
   throw new TRPCError({

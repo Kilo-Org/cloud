@@ -2,6 +2,7 @@ import {
   activeSessionSchema,
   autocommitCompletedDataSchema,
   cloudAgentEventSchema,
+  cloudMessagePartSchema,
   cloudSessionMessagesPageSchema,
   cloudSessionMessagesPageWireSchema,
   cloudSessionMetadataSchema,
@@ -994,6 +995,71 @@ describe('live session status values', () => {
       expect(sessionStatusDataSchema.safeParse({ sessionID, status }).success).toBe(false);
     }
   );
+});
+
+describe('cloudMessagePartSchema part repairs', () => {
+  function part(overrides: Record<string, unknown>): Record<string, unknown> {
+    return { id: 'prt_1', sessionID: 'ses_1', messageID: 'msg_1', ...overrides };
+  }
+
+  it.each([undefined, null, 42])('repairs text and reasoning text %p to ""', text => {
+    const textPart = text === undefined ? part({ type: 'text' }) : part({ type: 'text', text });
+    const reasoningPart =
+      text === undefined
+        ? part({ type: 'reasoning', time: { start: 1, end: 2 } })
+        : part({ type: 'reasoning', text, time: { start: 1, end: 2 } });
+
+    expect(cloudMessagePartSchema.parse(textPart)).toMatchObject({ text: '' });
+    expect(cloudMessagePartSchema.parse(reasoningPart)).toMatchObject({ text: '' });
+  });
+
+  it('leaves valid whitespace-only text and passthrough fields untouched', () => {
+    const input = part({ type: 'text', text: '   ', custom: 'keep' });
+
+    expect(cloudMessagePartSchema.parse(input)).toMatchObject({
+      text: '   ',
+      custom: 'keep',
+    });
+  });
+
+  it.each([undefined, null, 'nope'])('repairs patch files %p to []', files => {
+    const patchPart =
+      files === undefined
+        ? part({ type: 'patch', hash: 'abc' })
+        : part({ type: 'patch', hash: 'abc', files });
+
+    expect(cloudMessagePartSchema.parse(patchPart)).toMatchObject({ files: [] });
+  });
+
+  it.each([undefined, null, 'nope', []])('repairs completed tool metadata %p to {}', metadata => {
+    const state =
+      metadata === undefined
+        ? {
+            status: 'completed',
+            input: {},
+            output: 'ok',
+            title: 'bash',
+            time: { start: 1, end: 2 },
+          }
+        : {
+            status: 'completed',
+            input: {},
+            output: 'ok',
+            title: 'bash',
+            metadata,
+            time: { start: 1, end: 2 },
+          };
+    const toolPart = part({
+      type: 'tool',
+      callID: 'call_1',
+      tool: 'bash',
+      state,
+    });
+
+    expect(cloudMessagePartSchema.parse(toolPart)).toMatchObject({
+      state: { metadata: {} },
+    });
+  });
 });
 
 describe('remoteCommandCatalogV1Schema runtime-sourced commands', () => {

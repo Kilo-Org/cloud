@@ -304,9 +304,13 @@ const SCRIPT = `'use strict';
     stopIfAborted();
     // A step-up's context is a header, never part of the JSON body: a page served by this script
     // must still pass the previous Worker's strict body schema during a rollout. The device
-    // approval names itself on the options call only; the staff step-up names itself on both
-    // calls, because its purpose is bound into the stored challenge and verified against it.
-    const staffContext = request.staff === true ? { [STEP_UP_CONTEXT]: 'staff' } : {};
+    // approval names itself on the options call only; a staff step-up names its exact
+    // scope-bound purpose on both calls, because it is bound into the stored challenge hash and
+    // written to the session's handle proof.
+    const staffContext =
+      typeof request.stepUpPurpose === 'string' && request.stepUpPurpose !== ''
+        ? { [STEP_UP_CONTEXT]: request.stepUpPurpose }
+        : {};
     const options = await post(
       OPTIONS,
       {
@@ -1114,6 +1118,7 @@ const SCRIPT = `'use strict';
     on('passkey-step-up-button', async () => {
       const box = document.getElementById('passkey-step-up');
       const expectedSessionId = box === null ? undefined : box.dataset.sessionId;
+      const stepUpPurpose = box === null ? undefined : box.dataset.stepUpPurpose;
       const fail = () => {
         const button = document.getElementById('passkey-step-up-button');
         const failed = document.getElementById('passkey-step-up-failed');
@@ -1124,7 +1129,7 @@ const SCRIPT = `'use strict';
       status('Verify with your passkey.');
       let verified;
       try {
-        verified = await assertion('step_up', { staff: true, expectedSessionId });
+        verified = await assertion('step_up', { stepUpPurpose, expectedSessionId });
       } catch (error) {
         // Another tab replaced or cleared the issuer cookie: this page's session is gone.
         if (

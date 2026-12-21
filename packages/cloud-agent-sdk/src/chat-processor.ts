@@ -8,11 +8,9 @@ import {
 import type { ChatEvent } from './normalizer';
 import type { SessionStorage } from './storage/types';
 import {
-  MAX_REMOVAL_VERSIONS,
   storageVersions,
   createStorageVersions,
   setRowVersion,
-  evictOldestRemoval,
   messageVersionKey,
   rowVersionKey,
 } from './storage/versions';
@@ -105,15 +103,6 @@ function acceptVersion(sessionStorage: SessionStorage, event: ChatEvent): boolea
     sessionId,
   };
   setRowVersion(versions, key, row);
-  versions.removals.delete(key);
-  if (row.removed) {
-    versions.removals.set(key, row);
-    if (versions.removals.size > MAX_REMOVAL_VERSIONS) evictOldestRemoval(versions);
-  }
-  const latest = versions.messages.get(messageKey);
-  if (!latest || latest.sourceId !== version.sourceId || latest.cursor < version.cursor) {
-    versions.messages.set(messageKey, version);
-  }
   return true;
 }
 

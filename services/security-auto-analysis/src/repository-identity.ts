@@ -1,5 +1,6 @@
 import type { WorkerDb } from '@kilocode/db/client';
 import type { GitHubEgressFetch } from '@kilocode/github-egress-client';
+import { isGitHubRateLimitPhrase } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import { gitHubEgressFetchForOrganization } from './github-egress';
 import { gitTokenReadAuth } from './git-token-rpc-auth';
@@ -34,7 +35,7 @@ async function isRateLimited(response: Response): Promise<boolean> {
   ) {
     return true;
   }
-  return /secondary rate limit/i.test(await response.clone().text());
+  return isGitHubRateLimitPhrase(await response.clone().text());
 }
 
 /**

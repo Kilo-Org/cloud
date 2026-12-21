@@ -56,6 +56,7 @@ describe('buildFrameEnv', () => {
     'GLAB_IS_OAUTH2',
     'GITLAB_HOST',
     'GITLAB_SUBFOLDER',
+    'GLAB_SEND_TELEMETRY',
     'BITBUCKET_TOKEN',
     'KILO_BITBUCKET_WORKSPACE_SLUG',
     'KILO_BITBUCKET_REPOSITORY_SLUG',
@@ -70,16 +71,6 @@ describe('buildFrameEnv', () => {
     });
     expect(result.env?.[key]).toBe('grant-value');
     // The grant value survived, not the decrypted secret, so nothing to redact.
-    expect(result.secretEnvKeys).toEqual([]);
-  });
-
-  it('restores the grant GLAB_SEND_TELEMETRY over a same-named secret', async () => {
-    const result = await buildFrameEnv({
-      specEnv: { GLAB_SEND_TELEMETRY: 'false' },
-      encryptedSecrets: { GLAB_SEND_TELEMETRY: secret('true') },
-      keys,
-    });
-    expect(result.env?.GLAB_SEND_TELEMETRY).toBe('false');
     expect(result.secretEnvKeys).toEqual([]);
   });
 

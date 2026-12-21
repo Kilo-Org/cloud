@@ -444,7 +444,7 @@ describe('row-locked sign-in and step-up CTEs against PostgreSQL', () => {
           previousCount: 2n,
           newCount: 3n,
           backedUp: true,
-          purpose: 'staff',
+          purpose: 'staff:uts:keys.revoke-kid',
         })
       )
     );

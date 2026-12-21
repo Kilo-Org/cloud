@@ -1330,6 +1330,37 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
     });
   });
 
+  describe('caller fallback model fields', () => {
+    it.each([
+      { label: 'OpenRouter', route: { provider: OPENROUTER, userByok: null, isFree: false } },
+      {
+        label: 'Kilo’s Vercel AI Gateway',
+        route: { provider: VERCEL_AI_GATEWAY, userByok: null, isFree: false },
+      },
+    ])('strips models and fallbacks on the $label route', async ({ route }) => {
+      mockedGetEmbeddingProvider.mockResolvedValue(route);
+
+      const { handleEmbeddingsRequest } = await import('./embeddings');
+      const response = await handleEmbeddingsRequest(
+        makeRequest({
+          models: ['openai/text-embedding-3-large'],
+          fallbacks: ['anthropic/claude-3'],
+          encoding_format: 'float',
+        })
+      );
+
+      expect(response.status).toBe(200);
+      const upstreamBody = getUpstreamBody();
+      expect(upstreamBody).toMatchObject({
+        model,
+        input: 'hello world',
+        encoding_format: 'float',
+      });
+      expect(upstreamBody).not.toHaveProperty('models');
+      expect(upstreamBody).not.toHaveProperty('fallbacks');
+    });
+  });
+
   describe('client providerOptions', () => {
     it.each([
       { label: 'OpenRouter', route: { provider: OPENROUTER, userByok: null, isFree: false } },

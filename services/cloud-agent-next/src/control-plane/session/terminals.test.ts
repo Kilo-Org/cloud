@@ -216,6 +216,8 @@ describe('V2 control-plane terminals projection', () => {
     ).resolves.toEqual({
       success: false,
       error: SANDBOX_STATUS_DETAIL_MESSAGES.sandbox_stopped,
+      errorCode: 'TERMINAL_SANDBOX_SLEEPING',
+      retryable: false,
     });
     expect(request).not.toHaveBeenCalled();
   });
@@ -231,6 +233,8 @@ describe('V2 control-plane terminals projection', () => {
     ).resolves.toEqual({
       success: false,
       error: 'Terminal unavailable until the workspace is prepared',
+      errorCode: 'TERMINAL_WORKSPACE_NOT_READY',
+      retryable: true,
     });
     expect(request).not.toHaveBeenCalled();
   });
@@ -263,6 +267,8 @@ describe('V2 control-plane terminals projection', () => {
       success: false,
       error:
         'Terminal access denied: terminals are only available for interactive Cloud Agent sessions',
+      errorCode: 'TERMINAL_ACCESS_DENIED',
+      retryable: false,
     });
     expect(request).not.toHaveBeenCalled();
   });
@@ -273,7 +279,30 @@ describe('V2 control-plane terminals projection', () => {
 
     await expect(
       terminals.create({ operationId: '88888888-8888-4888-8888-888888888888' })
-    ).resolves.toEqual({ success: false, error: 'PTY allocation failed' });
+    ).resolves.toEqual({
+      success: false,
+      error: 'PTY allocation failed',
+      errorCode: 'TERMINAL_REQUEST_FAILED',
+      retryable: false,
+    });
+  });
+
+  it('keeps retryable wrapper failures typed as retryable', async () => {
+    const { terminals, request } = fixture();
+    request.mockResolvedValueOnce({
+      ok: false,
+      error: { code: 'not_ready', message: 'Wrapper disconnected', retryable: true },
+    });
+
+    await expect(
+      terminals.create({ operationId: 'abababab-abab-4bab-8bab-abababababab' })
+    ).resolves.toEqual({
+      success: false,
+      error: 'Wrapper disconnected',
+      errorCode: 'TERMINAL_UNAVAILABLE',
+      retryable: true,
+    });
+    expect(request).toHaveBeenCalledOnce();
   });
 
   it('ends running records and clears completions for a replaced wrapper', async () => {
@@ -306,7 +335,12 @@ describe('V2 control-plane terminals projection', () => {
 
     await expect(
       terminals.create({ operationId: '11111111-1111-4111-8111-111111111111' })
-    ).resolves.toEqual({ success: false, error: 'storage unavailable' });
+    ).resolves.toEqual({
+      success: false,
+      error: 'storage unavailable',
+      errorCode: 'TERMINAL_REQUEST_FAILED',
+      retryable: false,
+    });
 
     expect(request).toHaveBeenCalledTimes(2);
     expect(request).toHaveBeenNthCalledWith(2, SANDBOX_ID, {
@@ -326,6 +360,8 @@ describe('V2 control-plane terminals projection', () => {
     await expect(terminals.create({ operationId })).resolves.toEqual({
       success: false,
       error: 'storage unavailable',
+      errorCode: 'TERMINAL_REQUEST_FAILED',
+      retryable: false,
     });
 
     expect(request).toHaveBeenCalledTimes(2);
@@ -351,6 +387,8 @@ describe('V2 control-plane terminals projection', () => {
     await expect(terminals.create({ operationId })).resolves.toEqual({
       success: false,
       error: 'storage unavailable',
+      errorCode: 'TERMINAL_REQUEST_FAILED',
+      retryable: false,
     });
 
     expect(request).toHaveBeenNthCalledWith(2, SANDBOX_ID, {

@@ -732,7 +732,7 @@ async function main(): Promise<void> {
           name: 'uts-feed-intruder',
           main: join(FEED_DIR, 'src/index.ts'),
           compatibility_date: '2026-06-10',
-          compatibility_flags: ['nodejs_compat'],
+          compatibility_flags: ['nodejs_compat', 'webcrypto_modern_algorithms'],
           vars: { UTS_ENVIRONMENT: 'development' },
           version_metadata: { binding: 'CF_VERSION_METADATA' },
           services: [

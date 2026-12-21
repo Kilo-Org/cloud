@@ -154,11 +154,13 @@ describe('Stripe webhook lookup indexes', () => {
   it('covers the Stripe webhook lookup predicates', () => {
     const disputes = readWebSource('stripe/disputes.ts');
     const earlyFraudWarning = readWebSource('stripe/early-fraud-warning.ts');
+    const customerOwner = readWebSource('stripe/customer-owner.ts');
     const stripe = readWebSource('stripe/index.ts');
 
+    expect(customerOwner).toContain('eq(kilocode_users.stripe_customer_id, customerId)');
+    expect(customerOwner).toContain('eq(organizations.stripe_customer_id, customerId)');
     for (const source of [disputes, earlyFraudWarning]) {
-      expect(source).toContain('eq(kilocode_users.stripe_customer_id, customerId)');
-      expect(source).toContain('eq(organizations.stripe_customer_id, customerId)');
+      expect(source).toContain('resolveStripeCustomerOwner({');
     }
     expect(stripe).toContain('eq(kilocode_users.stripe_customer_id, customer)');
     expect(stripe).toContain('eq(payment_methods.stripe_id, paymentMethod.id)');

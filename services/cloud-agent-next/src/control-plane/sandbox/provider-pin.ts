@@ -1,10 +1,7 @@
 import { z } from 'zod';
 import { awsStackProxyGrantSchema } from '@kilocode/worker-utils/aws-stack-proxy';
 import { egressPolicySchema, type EgressMode } from '@kilocode/worker-utils/egress-allowlist';
-import {
-  egressRequestSupported,
-  type EgressRequest,
-} from '@kilocode/worker-utils/sandbox-provider-capabilities';
+import type { EgressRequest } from '@kilocode/worker-utils/sandbox-provider-capabilities';
 import type { drizzle } from 'drizzle-orm/durable-sqlite';
 import type { ByocSource } from '../../byoc/owner.js';
 import type { SandboxBillingInput } from '../../container-usage-context.js';
@@ -23,7 +20,11 @@ import {
   type SandboxProviderConfiguration,
 } from '../../sandbox-control/provider.js';
 import { ProviderLifecycleError } from '../../sandbox-control/provider-failure.js';
-import { sandboxKindMatchesKey, type SandboxKind } from '../../sandbox-placement.js';
+import {
+  isEgressEligibleSandbox,
+  sandboxKindMatchesKey,
+  type SandboxKind,
+} from '../../sandbox-placement.js';
 import { isolatedReadOnlyRepositorySchema } from '../../shared/isolated-repository.js';
 import { PROVIDER_DESCRIPTORS } from '../../shared/sandbox-provider.js';
 import { agentSandboxProviderSchema, type AgentSandboxProvider, type Env } from '../../types.js';
@@ -79,7 +80,15 @@ export function pinFromInput(
   );
   if (!parsedProvider.success) throw new ProviderCreationError('invalid_configuration');
   const provider = parsedProvider.data;
-  if (!egressRequestAllowed(sandboxId, provider, input.sandboxKind, policy.data)) {
+  if (
+    !isEgressEligibleSandbox({
+      provider,
+      sandboxId,
+      sandboxKind: input.sandboxKind,
+      egressMode: policy.data.egressMode,
+      egressAudit: policy.data.egressAudit,
+    })
+  ) {
     throw new ProviderCreationError('invalid_configuration');
   }
   const { requiresCustomerCredential } = PROVIDER_DESCRIPTORS[provider];
@@ -181,7 +190,15 @@ export async function readProviderPin(
     egressMode: pin.egressAllowlist === undefined ? undefined : 'allowlist',
     egressAudit: pin.egressAudit,
   };
-  if (!egressRequestAllowed(sandboxId, pin.provider, pin.sandboxKind, request)) {
+  if (
+    !isEgressEligibleSandbox({
+      provider: pin.provider,
+      sandboxId,
+      sandboxKind: pin.sandboxKind,
+      egressMode: request.egressMode,
+      egressAudit: request.egressAudit,
+    })
+  ) {
     throw new ProviderCreationError('invalid_configuration');
   }
   return pin;
@@ -203,17 +220,4 @@ export function defaultPin(sandboxId: string, provider: AgentSandboxProvider): S
     billing: null,
     containment: null,
   };
-}
-/** An egress request needs a provider that enforces it and an isolated sandbox. */
-function egressRequestAllowed(
-  sandboxId: string,
-  provider: AgentSandboxProvider,
-  sandboxKind: SandboxKind | undefined,
-  request: EgressRequest
-): boolean {
-  if (request.egressMode !== 'allowlist' && request.egressAudit !== true) return true;
-  return (
-    egressRequestSupported(provider, request) &&
-    (sandboxKind === undefined ? sandboxId.startsWith('ses-') : sandboxKind === 'isolated')
-  );
 }

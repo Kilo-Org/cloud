@@ -10,7 +10,11 @@ import {
 import type * as OrganizationSsoPolicy from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { eq, inArray } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
-import { buildModernKiloTokenPayload } from '@kilocode/worker-utils/kilo-token-policy';
+import {
+  buildModernKiloTokenPayload,
+  verifyKiloTokenForPolicy,
+} from '@kilocode/worker-utils/kilo-token-policy';
+import type * as KiloTokenPolicy from '@kilocode/worker-utils/kilo-token-policy';
 import { NextRequest, NextResponse } from 'next/server';
 import { POST as personalResourcePost } from '@/app/api/auth/resource-token/route';
 import { POST as organizationResourcePost } from '@/app/api/organizations/[id]/user-tokens/route';
@@ -39,6 +43,15 @@ jest.mock('@kilocode/web-shared/lib/user/kilo-api-uts-transport', () => ({
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   NEXTAUTH_URL: 'https://example.test',
 }));
+jest.mock('@kilocode/worker-utils/kilo-token-policy', () => {
+  const actual = jest.requireActual<typeof KiloTokenPolicy>(
+    '@kilocode/worker-utils/kilo-token-policy'
+  );
+  return {
+    ...actual,
+    verifyKiloTokenForPolicy: jest.fn(actual.verifyKiloTokenForPolicy),
+  };
+});
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromSessionForCredentialIssuance: jest.fn(),
   getUserFromAuth: jest.fn(),
@@ -595,6 +608,19 @@ describe('resource delegation authority', () => {
         headers: bearer(modernToken(current, { exchange: false })),
       })
     ).rejects.toMatchObject({ status: 403, delegationCode: 'FORBIDDEN' });
+  });
+
+  test('verifies a non-scoped bearer once during control-token issuance and once for a direct authority lookup', async () => {
+    const current = await user();
+    const token = modernToken(current);
+    jest.mocked(verifyKiloTokenForPolicy).mockClear();
+
+    await createControlTokenForRequest(current, 'cloud-agent-next', { headers: bearer(token) });
+    expect(jest.mocked(verifyKiloTokenForPolicy)).toHaveBeenCalledTimes(1);
+
+    jest.mocked(verifyKiloTokenForPolicy).mockClear();
+    await getResourceDelegationAuthority(current, { headers: bearer(token) });
+    expect(jest.mocked(verifyKiloTokenForPolicy)).toHaveBeenCalledTimes(1);
   });
 
   test('mints a bounded single-audience control token from a verified authority', async () => {

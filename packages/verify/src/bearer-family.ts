@@ -30,13 +30,13 @@ export function decodeBase64UrlJsonSegment(segment: string): unknown {
   }
 }
 
-/** Whether a decoded protected header names a UTS access token: `alg: EdDSA`, `typ: at+jwt`. */
+/** Whether a decoded protected header names a UTS access token: an allowed algorithm, `typ: at+jwt`. */
 export function isUtsProtectedHeader(header: unknown): boolean {
   return (
     typeof header === 'object' &&
     header !== null &&
     'alg' in header &&
-    header.alg === 'EdDSA' &&
+    (header.alg === 'EdDSA' || header.alg === 'ML-DSA-87') &&
     'typ' in header &&
     header.typ === 'at+jwt'
   );
@@ -45,7 +45,7 @@ export function isUtsProtectedHeader(header: unknown): boolean {
 /**
  * The family a presented bearer belongs to, read from its shape before any verification, so each
  * credential reaches exactly one verifier: a `kilo_pat_` PAT, a `kilo_bot_` org bot key, or a
- * compact JWS whose header names `EdDSA` and `typ: at+jwt` is UTS; every other bearer is legacy,
+ * compact JWS whose header names EdDSA or ML-DSA-87 and `typ: at+jwt` is UTS; every other bearer is legacy,
  * which verifies HS256 only. Only the header segment is read, and at most
  * `MAX_ENCODED_HEADER_LENGTH` characters of it. A failure in one family never retries in the other.
  *

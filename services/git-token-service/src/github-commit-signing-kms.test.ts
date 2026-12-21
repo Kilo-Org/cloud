@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   buildGitCommitSshSigPreimage,
   sshEd25519PublicKeyFromSpkiDer,
+  sshP384PublicKeyFromSpkiDer,
+  verifyGitCommitSshSig,
 } from '@kilocode/encryption/ssh-signing';
 import { createGitHubCommitSignerFromEnv } from './github-commit-signing-kms.js';
 
@@ -57,6 +59,57 @@ describe('Cloudflare AWS binding for commit signing', () => {
       MessageType: 'RAW',
       SigningAlgorithm: 'ED25519_SHA_512',
     });
+  });
+
+  it('routes a stored P-384 key to ECDSA_SHA_384 over the RAW preimage and verifies DER', async () => {
+    const ec = generateKeyPairSync('ec', { namedCurve: 'secp384r1' });
+    const ecKey = await sshP384PublicKeyFromSpkiDer(
+      ec.publicKey.export({ type: 'spki', format: 'der' })
+    );
+    const requests: unknown[] = [];
+    const service = signer(async request => {
+      if (!(request instanceof Request)) throw new Error('expected a request');
+      const body = await request.json<{ Message: string }>();
+      requests.push(body);
+      return Response.json({
+        KeyId: KEY_ARN,
+        Signature: sign('sha384', Buffer.from(body.Message, 'base64'), ec.privateKey).toString(
+          'base64'
+        ),
+        SigningAlgorithm: 'ECDSA_SHA_384',
+      });
+    });
+    const armor = await service.signCommit({ ...input, publicKey: ecKey });
+    expect(await verifyGitCommitSshSig(ecKey, commitBytes, armor)).toBe(true);
+    expect(requests).toEqual([
+      {
+        KeyId: KEY_ARN,
+        Message: Buffer.from(await buildGitCommitSshSigPreimage(commitBytes)).toString('base64'),
+        MessageType: 'RAW',
+        SigningAlgorithm: 'ECDSA_SHA_384',
+      },
+    ]);
+    const other = generateKeyPairSync('ec', { namedCurve: 'secp384r1' });
+    const wrongKey = await sshP384PublicKeyFromSpkiDer(
+      other.publicKey.export({ type: 'spki', format: 'der' })
+    );
+    await expect(service.signCommit({ ...input, publicKey: wrongKey })).rejects.toMatchObject({
+      reason: 'key_mismatch',
+      errorCode: 'KmsKeyMismatch',
+    });
+  });
+
+  it.each([
+    'ecdsa-sha2-nistp384 AAAA',
+    publicKey.replace('ssh-ed25519', 'ecdsa-sha2-nistp384'),
+    publicKey.replace('ssh-ed25519', 'ssh-rsa'),
+  ])('refuses invalid key %s before federation', async invalid => {
+    const fetch = vi.fn();
+    await expect(signer(fetch).signCommit({ ...input, publicKey: invalid })).rejects.toMatchObject({
+      reason: 'key_unavailable',
+      errorCode: 'InvalidPublicKey',
+    });
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it('fails closed without a binding', () => {

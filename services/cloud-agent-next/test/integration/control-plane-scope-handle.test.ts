@@ -97,7 +97,8 @@ vi.mock('../../src/uts-local-credentials.js', async importOriginal => {
       if (method === 'DELETE') return { status: 'ok', body: {} };
       // The grant is keyed by session so a re-issue keeps its id and expiry: a rotated handle
       // preserves the canonical grant expiry.
-      const key = String((body as { session_id?: unknown }).session_id ?? 'scope');
+      const rawSessionId = (body as { session_id?: unknown }).session_id;
+      const key = typeof rawSessionId === 'string' ? rawSessionId : 'scope';
       let grant = grants.get(key);
       if (grant === undefined) {
         grant = {
@@ -787,7 +788,6 @@ describe('adopted-handle proxy scope view', () => {
     expect(fence?.scopeView).toEqual({
       scopeId: worktreeId,
       expectedOrganizationId: ORG_ID,
-      memberRootKiloSessionIds: [creator.kiloId, sibling.kiloId],
       memberRoots: [
         { kiloSessionId: creator.kiloId, cloudAgentSessionId: creator.sessionId },
         { kiloSessionId: sibling.kiloId, cloudAgentSessionId: sibling.sessionId },
@@ -810,7 +810,9 @@ describe('adopted-handle proxy scope view', () => {
         originProof: origin,
       };
       expect(
-        (await sandbox.getRuntimeCredentialProxyFence(input))?.scopeView?.memberRootKiloSessionIds
+        (await sandbox.getRuntimeCredentialProxyFence(input))?.scopeView?.memberRoots.map(
+          root => root.kiloSessionId
+        )
       ).toEqual([creator.kiloId, sibling.kiloId]);
       await runInDurableObject(sandbox, (_instance, state) => {
         const db = drizzle(state.storage);
@@ -835,7 +837,9 @@ describe('adopted-handle proxy scope view', () => {
         }
       });
       expect(
-        (await sandbox.getRuntimeCredentialProxyFence(input))?.scopeView?.memberRootKiloSessionIds
+        (await sandbox.getRuntimeCredentialProxyFence(input))?.scopeView?.memberRoots.map(
+          root => root.kiloSessionId
+        )
       ).toEqual([creator.kiloId]);
     }
   );

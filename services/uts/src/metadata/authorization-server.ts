@@ -1,3 +1,4 @@
+import { WebAssertionAlgorithmSchema } from '@kilocode/sts-contracts/assertion-keys';
 import {
   type AuthorizationServerMetadata,
   OIDC_PROMPT_VALUES,
@@ -38,7 +39,7 @@ export type ServedEndpoints = {
  * feed Worker; the authorization, token and revocation endpoints; the device grant (RFC 8628
  * section 4) once its user-code secret is read and valid (`deviceServed`); the pushed
  * authorization request endpoint (RFC 9126 section 5) once its seal key is read (`parServed`);
- * `private_key_jwt` (EdDSA) once `kilo-web`'s key set is valid (`webClientReady`);
+ * `private_key_jwt` (EdDSA or ES384) once `kilo-web`'s key set is valid (`webClientReady`);
  * `attest_jwt_client_auth` once `UTS_CLIENT_ATTESTERS` is valid; the RFC 8693 token exchange,
  * which the always-served home-widget grant offers even where the broker exchange is unwired
  * (development without its STS key set); and the RFC 7523 JWT bearer grant of an ID-JAG
@@ -120,7 +121,7 @@ export function authorizationServerMetadata(
           ],
         }
       : webClientReady
-        ? { token_endpoint_auth_signing_alg_values_supported: ['EdDSA'] }
+        ? { token_endpoint_auth_signing_alg_values_supported: WebAssertionAlgorithmSchema.options }
         : {}),
     // draft-ietf-oauth-attestation-based-client-auth-11 section 8.
     ...(attestReady

@@ -398,7 +398,8 @@ function distributeAnyOfSiblings(node: Record<string, unknown>): boolean {
   return true;
 }
 
-// The JSON characters that copies made by `spreadTypedAnyOf` may add to one schema.
+// The JSON characters that copies made by `spreadTypedAnyOf` may add to one
+// schema repair, or to all tool schemas of one request.
 const SPREAD_COPY_BUDGET = 1_000_000;
 
 /**
@@ -421,6 +422,10 @@ function spreadTypedAnyOf(node: Record<string, unknown>, budget: { remaining: nu
   const anyOf = node.anyOf as unknown[];
   if (anyOf.length === 0 || !anyOf.every(isRecord)) return false;
   const keys = Object.keys(node).filter(key => !ANY_OF_KEYS.has(key));
+  const branchCount = anyOf.length;
+  // Every branch costs at least one character, so an exhausted budget bails out
+  // before validating branches or comparing values.
+  if (budget.remaining < branchCount) return false;
   const conflicts = anyOf.some(
     branch =>
       'nullable' in branch ||
@@ -428,10 +433,7 @@ function spreadTypedAnyOf(node: Record<string, unknown>, budget: { remaining: nu
   );
   if (conflicts) return false;
 
-  const branchCount = anyOf.length;
-  // Every branch costs at least one character, so an empty `moved` stays bounded.
   const maxMovedSize = Math.floor(budget.remaining / branchCount) - 1;
-  if (maxMovedSize < 0) return false;
   const movedSize = jsonObjectKeysSizeWithin(node, keys, maxMovedSize);
   if (movedSize < 0) return false;
   const cost = (movedSize + 1) * branchCount;
@@ -486,7 +488,7 @@ function addMissingArrayItems(node: Record<string, unknown>): boolean {
  * budget is left untouched. Mutates the schema in place and returns the number
  * of nodes rewritten.
  */
-export function repairGeminiJsonSchema(schema: unknown): number {
+function repairGeminiJsonSchemaWithBudget(schema: unknown, budget: { remaining: number }): number {
   if (!isRecord(schema)) return 0;
 
   // Collect the schema nodes while checking the walk bounds, so an over-budget
@@ -513,7 +515,6 @@ export function repairGeminiJsonSchema(schema: unknown): number {
   }
 
   let repaired = 0;
-  const budget = { remaining: SPREAD_COPY_BUDGET };
   const rewritten = new Set<number>();
   for (let index = nodes.length - 1; index >= 1; index--) {
     const node = nodes[index];
@@ -565,10 +566,15 @@ export function repairGeminiJsonSchema(schema: unknown): number {
   return repaired;
 }
 
+export function repairGeminiJsonSchema(schema: unknown): number {
+  return repairGeminiJsonSchemaWithBudget(schema, { remaining: SPREAD_COPY_BUDGET });
+}
+
 export function repairGeminiToolSchemas(request: GatewayRequest): void {
+  const budget = { remaining: SPREAD_COPY_BUDGET };
   let repairedNodes = 0;
   forEachToolSchema(request, (_name, schema) => {
-    repairedNodes += repairGeminiJsonSchema(schema);
+    repairedNodes += repairGeminiJsonSchemaWithBudget(schema, budget);
   });
 
   if (repairedNodes > 0) {

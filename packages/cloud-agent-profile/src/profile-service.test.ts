@@ -10,6 +10,7 @@ import {
   getProfileOverview,
   listProfileMetadata,
   listProfiles,
+  resolveEffectiveDefaultProfileId,
 } from './profile-service';
 import { createLimitTestDb } from './profile-limit-test-db';
 import type { ProfileMetadata, ProfileOwner } from './types';
@@ -205,6 +206,51 @@ async function applyDefaultInTransaction(
   });
 }
 
+describe('resolveEffectiveDefaultProfileId', () => {
+  test('prefers the personal default when personal defaults are included by default', () => {
+    expect(
+      resolveEffectiveDefaultProfileId({
+        personalDefaultProfileId: 'profile-personal',
+        organizationDefaultProfileId: 'profile-org',
+      })
+    ).toBe('profile-personal');
+  });
+
+  test('falls back to the organization default without a personal default', () => {
+    expect(
+      resolveEffectiveDefaultProfileId({
+        personalDefaultProfileId: null,
+        organizationDefaultProfileId: 'profile-org',
+      })
+    ).toBe('profile-org');
+  });
+
+  test('ignores the personal default for an organization-scoped credential', () => {
+    expect(
+      resolveEffectiveDefaultProfileId({
+        personalDefaultProfileId: 'profile-personal',
+        organizationDefaultProfileId: 'profile-org',
+        includePersonalDefault: false,
+      })
+    ).toBe('profile-org');
+  });
+
+  test('returns null when no allowed default exists', () => {
+    expect(
+      resolveEffectiveDefaultProfileId({
+        personalDefaultProfileId: null,
+        organizationDefaultProfileId: null,
+      })
+    ).toBeNull();
+    expect(
+      resolveEffectiveDefaultProfileId({
+        personalDefaultProfileId: 'profile-personal',
+        includePersonalDefault: false,
+      })
+    ).toBeNull();
+  });
+});
+
 describe('getEffectiveDefaultProfileId', () => {
   function createDefaultLookupTestDb(rows: Array<{ id: string }>) {
     const queries: Array<{ where?: unknown; orderBy?: unknown }> = [];
@@ -260,6 +306,24 @@ describe('getEffectiveDefaultProfileId', () => {
       'profile-org'
     );
     expect(queries).toHaveLength(1);
+  });
+
+  test('excludes the personal default for an organization-scoped lookup', async () => {
+    const { db, queries } = createDefaultLookupTestDb([{ id: 'profile-org' }]);
+
+    await expect(
+      getEffectiveDefaultProfileId(db, 'user_test', 'org_test', {
+        includePersonalDefault: false,
+      })
+    ).resolves.toBe('profile-org');
+
+    expect(queries).toHaveLength(1);
+    const where = new PgDialect().sqlToQuery(queries[0].where as SQL);
+    expect(where.sql.toLowerCase()).toContain('owned_by_organization_id');
+    expect(where.sql.toLowerCase()).not.toContain('owned_by_user_id');
+    expect(where.sql.toLowerCase()).not.toContain(' or ');
+    expect(where.params).toEqual(expect.arrayContaining(['org_test']));
+    expect(where.params).not.toContain('user_test');
   });
 });
 

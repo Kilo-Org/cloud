@@ -1,10 +1,10 @@
-import { drizzle } from 'drizzle-orm/node-postgres';
 import type pg from 'pg';
 import { describe, expect, it } from 'vitest';
-import { IdentityStore, type UtsDb } from '../../src/db/client';
+import { IdentityStore } from '../../src/db/client';
 import type { DeviceExchangeInput } from '../../src/signin/store';
 import type { OrgAuthorityAnswer } from '../../src/sso-authority/ports';
 import { exchangeDeviceCode } from '../../src/signin/device/exchange-store';
+import { fakeDatabase, type Query, type QueryResponder } from '../fake-database-support';
 
 const CODE_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
 const CLIENT_ID = 'kilo-cli';
@@ -13,29 +13,8 @@ const REFRESH_HASH = new Uint8Array(32).fill(2);
 const JKT = new Uint8Array(32).fill(3);
 const OTHER_JKT = new Uint8Array(32).fill(4);
 
-type Query = { text: string; params: readonly unknown[] };
-
-/** Runs the production Drizzle builder over a fake pg client and records every statement. */
-function database(respond: (query: Query) => unknown[] | undefined = () => undefined) {
-  const queries: Query[] = [];
-  const client = {
-    async query(
-      config: { text: string; values?: readonly unknown[] } | string,
-      params?: readonly unknown[]
-    ) {
-      const text = typeof config === 'string' ? config : config.text;
-      const query = {
-        text,
-        params: params ?? (typeof config === 'string' ? [] : (config.values ?? [])),
-      };
-      queries.push(query);
-      const rows = respond(query) ?? [];
-      return { rows, fields: [], command: 'SELECT', rowCount: rows.length, oid: 0 };
-    },
-  };
-  const db = drizzle({ client: client as unknown as pg.Client }) as unknown as UtsDb;
-  return { db, queries };
-}
+const database = (respond: QueryResponder = () => undefined) =>
+  fakeDatabase(respond, { emptyRows: true });
 
 /**
  * Emulates two overlapping early polls against one device row and its single-use proof ledger.

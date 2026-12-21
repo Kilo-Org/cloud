@@ -875,6 +875,32 @@ describe('staff authority', () => {
     expect(issuerReads()).toBe(1);
   });
 
+  test('a warm cached context recovers a UTS passkey step-up and still refuses an ended session for both staff paths', async () => {
+    for (const path of ['adminProcedure', 'requireStaffAuthority'] as const) {
+      setStepUpEnabled(true);
+      const admin = await insertTestUser({ is_admin: true });
+      const cookie = await signInThroughUts(admin);
+      requestWith(cookie);
+      // The context read predates the passkey step-up; its cached session has no
+      // passkey timestamp, while the issuer now holds a fresh one.
+      const caller = await staffRequest(cookie);
+      for (const session of uts.sessions.values()) {
+        if (session.subject !== admin.id) continue;
+        session.amr = [...session.amr, 'passkey'];
+        session.auth_time = Math.floor(Date.now() / 1000);
+      }
+      const response =
+        path === 'adminProcedure' ? await caller.ping() : await caller.organization();
+      expect(response).toBe(path === 'adminProcedure' ? 'ok' : admin.id);
+
+      setStepUpEnabled(false);
+      endSessions();
+      const ended = await staffRequest(cookie);
+      const call = path === 'adminProcedure' ? ended.ping() : ended.organization();
+      await expect(call).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    }
+  });
+
   test('a direct admin step-up refusal reads the issuer once', async () => {
     setStepUpEnabled(true);
 

@@ -338,7 +338,7 @@ function createCloudAgentTransport(config: CloudAgentTransportConfig): Transport
           if (part.success) {
             const textOmitted =
               (event.part.type === 'text' || event.part.type === 'reasoning') &&
-              !('text' in event.part);
+              typeof event.part.text !== 'string';
             sink.onChatEvent({
               ...event,
               part: part.data,

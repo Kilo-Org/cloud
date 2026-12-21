@@ -27,7 +27,12 @@ import {
   type AssistantAnswer,
   type TurnAssistantAnswers,
 } from '../../callbacks/assistant-answer.js';
-import { kilo2ConversationMessageSchema } from '../../shared/kilo2-conversation.js';
+import {
+  storedConversationMessagePayloadSchema,
+  storedMessageUpdatedPayloadSchema,
+  storedPartRemovedPayloadSchema,
+  storedPartUpdatedPayloadSchema,
+} from '../../control-plane/session/stored-event-payload.js';
 
 type SqlStorage = DurableObjectState['storage']['sql'];
 
@@ -51,59 +56,6 @@ const messageCreatedAt = (payload: typeof events.payload | SQL) => sql<number | 
   json_extract(${payload}, '$.properties.info.time.created'),
   json_extract(${payload}, '$.properties.message.time.created')
 )`;
-
-const conversationMessagePayloadSchema = z.object({
-  event: z.literal('conversation.message.updated'),
-  properties: kilo2ConversationMessageSchema,
-});
-
-const assistantMessageInfoSchema = z
-  .object({
-    id: z.string(),
-    role: z.literal('assistant'),
-  })
-  .passthrough();
-
-const assistantMessageUpdatedPayloadSchema = z
-  .object({
-    event: z.literal('message.updated'),
-    properties: z
-      .object({
-        info: assistantMessageInfoSchema,
-      })
-      .passthrough(),
-  })
-  .passthrough();
-
-const assistantMessagePartSchema = z
-  .object({
-    id: z.string(),
-    messageID: z.string(),
-  })
-  .passthrough();
-
-const assistantMessagePartUpdatedPayloadSchema = z
-  .object({
-    event: z.literal('message.part.updated'),
-    properties: z
-      .object({
-        part: assistantMessagePartSchema,
-      })
-      .passthrough(),
-  })
-  .passthrough();
-
-const assistantMessagePartRemovedPayloadSchema = z
-  .object({
-    event: z.literal('message.part.removed'),
-    properties: z
-      .object({
-        messageID: z.string(),
-        partID: z.string(),
-      })
-      .passthrough(),
-  })
-  .passthrough();
 
 export type InsertEventParams = {
   executionId: string;
@@ -213,7 +165,7 @@ function readV1AssistantPartsByMessageIds(
       const partRow = parsedRow.data;
       const rawPayload = parseJsonValue(partRow.payload);
 
-      const updatedPartPayload = parsePayload(rawPayload, assistantMessagePartUpdatedPayloadSchema);
+      const updatedPartPayload = parsePayload(rawPayload, storedPartUpdatedPayloadSchema);
       if (updatedPartPayload) {
         const part = updatedPartPayload.properties.part;
         if (!partsByMessageId.has(part.messageID)) continue;
@@ -227,7 +179,7 @@ function readV1AssistantPartsByMessageIds(
         continue;
       }
 
-      const removedPartPayload = parsePayload(rawPayload, assistantMessagePartRemovedPayloadSchema);
+      const removedPartPayload = parsePayload(rawPayload, storedPartRemovedPayloadSchema);
       if (removedPartPayload) {
         partsByMessageId
           .get(removedPartPayload.properties.messageID)
@@ -256,12 +208,13 @@ function readAssistantAnswerRows(
 
   for (const messageRow of messageRows) {
     const rawPayload = parseJsonValue(messageRow.payload);
-    const conversation = parsePayload(rawPayload, conversationMessagePayloadSchema);
+    const conversation = parsePayload(rawPayload, storedConversationMessagePayloadSchema);
     if (conversation) {
       parsedRows.push({ answer: readKilo2Answer(conversation.properties.message) });
       continue;
     }
-    const messagePayload = parsePayload(rawPayload, assistantMessageUpdatedPayloadSchema);
+    const messagePayload = parsePayload(rawPayload, storedMessageUpdatedPayloadSchema);
+
     if (!messagePayload) {
       parsedRows.push(null);
       continue;

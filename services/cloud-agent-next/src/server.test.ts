@@ -999,6 +999,31 @@ describe('server runtime credential proxy', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('denies handles when the deployment runtime handle issuer is invalid', async () => {
+    const env = Object.assign(createEnv(), { RUNTIME_HANDLE_ISSUER: 'invalid' });
+    const upstream = vi.fn();
+    vi.stubGlobal('fetch', upstream);
+    const utsHandle = `${Buffer.from(
+      JSON.stringify({ typ: 'uts-runtime-handle', alg: 'UTS-opaque' })
+    ).toString('base64url')}.e30.fixture`;
+    try {
+      for (const candidate of [await handle(), utsHandle]) {
+        const response = await fetchWorker(
+          new Request('https://worker.test/api/runtime-credential-proxy/provider/models', {
+            headers: { Authorization: `Bearer ${candidate}` },
+          }),
+          env
+        );
+        expect(response.status).toBe(401);
+        expect(env.SANDBOX_SESSION.get).not.toHaveBeenCalled();
+        expect(upstream).not.toHaveBeenCalled();
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('restores only the bot lease root through the ingest binding without forwarding the bearer', async () => {
     const root = 'ses_12345678901234567890123456';
     const binding = vi

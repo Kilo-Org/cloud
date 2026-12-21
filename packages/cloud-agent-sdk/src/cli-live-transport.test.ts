@@ -3630,9 +3630,9 @@ describe('CliLiveTransport exitSession', () => {
     await Promise.resolve();
     jest.mocked(userWebConnection.sendCommand).mockClear();
 
-    await expect(transport.exitSession?.()).rejects.toThrow(
-      'Remote session exit is unavailable for the current session'
-    );
+    await expect(transport.exitSession?.()).rejects.toMatchObject({
+      message: 'Remote session exit is unavailable for the current session',
+    });
     expect(userWebConnection.sendCommand).not.toHaveBeenCalled();
     transport.destroy();
   });
@@ -3666,9 +3666,9 @@ describe('CliLiveTransport exitSession', () => {
     await Promise.resolve();
     jest.mocked(userWebConnection.sendCommand).mockClear();
 
-    await expect(transport.exitSession?.()).rejects.toThrow(
-      'Remote session exit is unavailable for the current session'
-    );
+    await expect(transport.exitSession?.()).rejects.toMatchObject({
+      message: 'Remote session exit is unavailable for the current session',
+    });
     expect(userWebConnection.sendCommand).not.toHaveBeenCalled();
     transport.destroy();
   });
@@ -3747,9 +3747,9 @@ describe('CliLiveTransport exitSession', () => {
     const { transport, userWebConnection } = await connectWithCommandCatalog(catalog);
     jest.mocked(userWebConnection.sendCommand).mockClear();
 
-    await expect(transport.exitSession?.()).rejects.toThrow(
-      'Remote session exit is unavailable for the current session'
-    );
+    await expect(transport.exitSession?.()).rejects.toMatchObject({
+      message: 'Remote session exit is unavailable for the current session',
+    });
     expect(userWebConnection.sendCommand).not.toHaveBeenCalled();
     transport.destroy();
   });
@@ -3767,9 +3767,9 @@ describe('CliLiveTransport exitSession', () => {
     await Promise.resolve();
     jest.mocked(userWebConnection.sendCommand).mockClear();
 
-    await expect(transport.exitSession?.()).rejects.toThrow(
-      'Remote session exit is unavailable for the current session'
-    );
+    await expect(transport.exitSession?.()).rejects.toMatchObject({
+      message: 'Remote session exit is unavailable for the current session',
+    });
     expect(userWebConnection.sendCommand).not.toHaveBeenCalled();
     transport.destroy();
   });
@@ -3789,9 +3789,9 @@ describe('CliLiveTransport exitSession', () => {
     await Promise.resolve();
     jest.mocked(userWebConnection.sendCommand).mockClear();
 
-    await expect(transport.exitSession?.()).rejects.toThrow(
-      'Remote session exit is unavailable for the current session'
-    );
+    await expect(transport.exitSession?.()).rejects.toMatchObject({
+      message: 'Remote session exit is unavailable for the current session',
+    });
     expect(userWebConnection.sendCommand).not.toHaveBeenCalled();
     transport.destroy();
   });
@@ -3801,9 +3801,9 @@ describe('CliLiveTransport exitSession', () => {
     connection.emitSystem({ event: 'cli.disconnected', data: { connectionId: 'owner' } });
     jest.mocked(userWebConnection.sendCommand).mockClear();
 
-    await expect(transport.exitSession?.()).rejects.toThrow(
-      'Remote session exit is unavailable for the current session'
-    );
+    await expect(transport.exitSession?.()).rejects.toMatchObject({
+      message: 'Remote session exit is unavailable for the current session',
+    });
     expect(userWebConnection.sendCommand).not.toHaveBeenCalled();
     transport.destroy();
   });
@@ -3820,9 +3820,9 @@ describe('CliLiveTransport exitSession', () => {
     });
     jest.mocked(userWebConnection.sendCommand).mockClear();
 
-    await expect(transport.exitSession?.()).rejects.toThrow(
-      'Remote session exit is unavailable for the current session'
-    );
+    await expect(transport.exitSession?.()).rejects.toMatchObject({
+      message: 'Remote session exit is unavailable for the current session',
+    });
     expect(userWebConnection.sendCommand).not.toHaveBeenCalled();
     transport.destroy();
   });

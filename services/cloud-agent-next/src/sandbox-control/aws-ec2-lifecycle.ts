@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { AwsRequestError } from '@kilocode/worker-utils/aws-client';
 import { awsEc2RequestRejected } from '../byoc/aws-errors.js';
+import { awsRoleArnAccountId } from '@kilocode/worker-utils/aws-byoc';
 import {
   AWS_EC2_INSTANCE_TYPE,
   AWS_EC2_ROOT_VOLUME_GIB,
@@ -138,11 +139,12 @@ export function awsEc2LaunchKey(workspace: AwsEc2Workspace): string {
 
 function hostObjectKey(workspace: AwsEc2Workspace, kind: 'launch' | 'stopped'): string {
   const { config, instanceId } = workspace;
-  if (!instanceId) throw new ProviderCreationError('invalid_configuration');
+  const accountId = awsRoleArnAccountId(config.roleArn);
+  if (!instanceId || !accountId) throw new ProviderCreationError('invalid_configuration');
   return awsEc2HostObjectKey({
     kind,
     region: config.region,
-    accountId: config.roleArn.split(':')[4] ?? '',
+    accountId,
     instanceId,
     allocationId: workspace.allocation.id,
   });

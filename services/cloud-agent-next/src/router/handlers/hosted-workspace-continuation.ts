@@ -606,6 +606,9 @@ async function runContinuationEffects(args: {
         userId: ctx.userId,
         authToken: ctx.authToken,
         botId: ctx.botId,
+        hostedTenant: ctx.hostedTenant,
+        legacyTokenOrganizationId: ctx.legacyTokenOrganizationId,
+        utsSessionReaderOrganizationId: ctx.utsSessionReaderOrganizationId,
       },
       {
         billingOrigin: 'agent-manager',

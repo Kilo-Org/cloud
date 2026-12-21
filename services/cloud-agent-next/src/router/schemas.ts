@@ -14,6 +14,7 @@ import {
 } from '@kilocode/session-ingest-contracts';
 import { worktreeFileQuerySchema } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import { cloudAgentPromptSchema } from '@kilocode/worker-utils/cloud-agent-authority';
+import { RETRYABLE_RESULT_CODES } from '../shared/retryable-result-codes.js';
 import {
   sessionIdSchema,
   githubRepoSchema,
@@ -1636,12 +1637,7 @@ export type QueueAckResponse = ExecutionResponse;
  */
 export const TransientErrorResponse = z.object({
   error: z
-    .enum([
-      'SANDBOX_CONNECT_FAILED',
-      'WORKSPACE_SETUP_FAILED',
-      'KILO_SERVER_FAILED',
-      'WRAPPER_START_FAILED',
-    ])
+    .enum(RETRYABLE_RESULT_CODES)
     .describe('Error code indicating the type of transient failure'),
   message: z.string().describe('Human-readable error message'),
   retryable: z.literal(true).describe('Indicates this error is retryable'),

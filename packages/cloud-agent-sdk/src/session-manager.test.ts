@@ -10683,7 +10683,9 @@ describe('createSessionManager', () => {
       const config = createMockConfig();
       const mgr = createSessionManager(config);
 
-      await expect(mgr.exitRemoteSession()).rejects.toThrow(REMOTE_SESSION_EXIT_NOT_SUPPORTED);
+      await expect(mgr.exitRemoteSession()).rejects.toMatchObject({
+        message: REMOTE_SESSION_EXIT_NOT_SUPPORTED,
+      });
       expect(mockSession.exitRemoteSession).not.toHaveBeenCalled();
     });
 
@@ -10692,7 +10694,9 @@ describe('createSessionManager', () => {
       const mgr = createSessionManager(config);
       await mgr.switchSession(kiloId('ses-1'));
 
-      await expect(mgr.exitRemoteSession()).rejects.toThrow(REMOTE_SESSION_EXIT_NOT_SUPPORTED);
+      await expect(mgr.exitRemoteSession()).rejects.toMatchObject({
+        message: REMOTE_SESSION_EXIT_NOT_SUPPORTED,
+      });
       expect(mockSession.exitRemoteSession).not.toHaveBeenCalled();
     });
 
@@ -10703,7 +10707,9 @@ describe('createSessionManager', () => {
       mockSessionCallbacks.onResolved?.({ type: 'remote', kiloSessionId: kiloId('ses-1') });
       mockSession.exitRemoteSession.mockRejectedValue(new Error(REMOTE_SESSION_EXIT_NOT_SUPPORTED));
 
-      await expect(mgr.exitRemoteSession()).rejects.toThrow(REMOTE_SESSION_EXIT_NOT_SUPPORTED);
+      await expect(mgr.exitRemoteSession()).rejects.toMatchObject({
+        message: REMOTE_SESSION_EXIT_NOT_SUPPORTED,
+      });
     });
   });
 

@@ -678,7 +678,8 @@ describe('single-statement browser authority CTEs against PostgreSQL', () => {
       .where(eq(web_browser_continuations.proof_hash, hash(expiredProof)));
     expect(expiredRow).toBeDefined();
 
-    // Live reservation and expired plain `end` are not claimable by issue.
+    // Live reservation, expired plain `end`, and expired rotated `end_all` are not claimable by
+    // issue.
     for (const reservation of [
       {
         reservation_hash: hash('live-other'),
@@ -690,6 +691,12 @@ describe('single-statement browser authority CTEs against PostgreSQL', () => {
         reservation_hash: hash('expired-end'),
         reservation_action: 'end' as const,
         reservation_rotated: false,
+        reservation_expires_at: new Date(Date.now() - 10_000).toISOString(),
+      },
+      {
+        reservation_hash: hash('expired-rotated-end-all'),
+        reservation_action: 'end_all' as const,
+        reservation_rotated: true,
         reservation_expires_at: new Date(Date.now() - 10_000).toISOString(),
       },
     ]) {

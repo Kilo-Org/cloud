@@ -8,11 +8,7 @@ import {
   cloudAgentWorktreeIdSchema,
   type CloudAgentWorktreeId,
 } from './cloud-agent-worktree-scope';
-import {
-  KILO_SESSION_ID_LENGTH,
-  KILO_SESSION_ID_PREFIX,
-  storedSessionIdSchema,
-} from './kilo-session-id';
+import { sessionIdSchema, storedSessionIdSchema } from './kilo-session-id';
 import { storedMessageIdSchema } from './message-id';
 import { MAX_GIT_BRANCH_LENGTH } from './git-branch';
 import { needsPartTextRepair } from './part-text';
@@ -20,15 +16,6 @@ import { sessionLiveSummarySchema } from './session-live-summary';
 import { tokenUsageSchema } from './token-usage';
 
 export { cloudAgentSessionIdSchema, cloudAgentWorktreeIdSchema, type CloudAgentWorktreeId };
-
-/**
- * A Kilo session id on the wire. Looser than `KILO_SESSION_ID_PATTERN` on the tail,
- * so ids minted before the canonical shape stay readable.
- */
-export const sessionIdSchema = z
-  .string()
-  .startsWith(KILO_SESSION_ID_PREFIX)
-  .length(KILO_SESSION_ID_LENGTH);
 
 export const sessionTitleSchema = z.string().trim().min(1).max(200);
 

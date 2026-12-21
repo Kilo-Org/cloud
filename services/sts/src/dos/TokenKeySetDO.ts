@@ -20,7 +20,7 @@ import {
 } from '../env';
 import { signJwksSnapshot } from '../jwks-snapshot';
 import { callWithDeadline, deadlineFailureReason } from '../rpc';
-import type { TokenJwk } from '../tokens/key-ring';
+import { PublicTokenJwkSchema, type TokenJwk } from '../tokens/key-ring';
 import { doCapabilityRefused, mintDoCapability } from './capability-auth';
 import { getTokenKeySetId, getTokenSignerStub, tokenSignerObjectName } from './stubs';
 import type { TokenJwks } from './TokenSignerDO';
@@ -56,16 +56,6 @@ type PersistedJwksSnapshot = z.infer<typeof PersistedJwksSnapshotSchema>;
  * for a while, and each keeps its own document instead of rebuilding on every alternating read.
  */
 const KEPT_LISTS = 2;
-
-/** Exactly the public fields of one published key; a stored key with any other field fails. */
-const PublicTokenJwkSchema = z.strictObject({
-  kty: z.literal('OKP'),
-  crv: z.literal('Ed25519'),
-  x: z.string().min(1),
-  kid: z.string().min(1),
-  alg: z.literal(ACCESS_TOKEN_ALGORITHM),
-  use: z.literal('sig'),
-});
 
 const KeySetDocumentSchema = z.strictObject({
   keys: z.array(PublicTokenJwkSchema).max(TOKEN_SIGNER_SHARDS * 16),
@@ -621,14 +611,11 @@ export class TokenKeySetDO extends DurableObject<Env> {
       // Only the public fields are copied, each checked by the closed schema; a malformed key
       // fails the build like a shard that did not answer.
       for (const key of outcome.value.keys) {
-        const parsed = PublicTokenJwkSchema.safeParse({
-          kty: key.kty,
-          crv: key.crv,
-          x: key.x,
-          kid: key.kid,
-          alg: key.alg,
-          use: key.use,
-        });
+        const parsed = PublicTokenJwkSchema.safeParse(
+          key.kty === 'AKP'
+            ? { kty: key.kty, pub: key.pub, kid: key.kid, alg: key.alg, use: key.use }
+            : { kty: key.kty, crv: key.crv, x: key.x, kid: key.kid, alg: key.alg, use: key.use }
+        );
         if (!parsed.success) {
           console.warn('sts: token key set could not be built', { outcome: 'malformed_key' });
           return null;

@@ -2,7 +2,7 @@ import type * as BouncerClient from '@kilocode/web-shared/lib/bouncer/client';
 import type * as KiloPassPriceIds from '@kilocode/web-shared/lib/kilo-pass/stripe-price-ids.server';
 import { describe, expect, it, beforeAll, beforeEach, afterEach, jest } from '@jest/globals';
 
-import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
+import { cleanupDbForTest, db, Client } from '@kilocode/web-shared/lib/drizzle';
 import {
   cloud_billing_sku,
   compute_usage_charge,
@@ -318,6 +318,19 @@ let createPersonalKiloPassCheckoutSession: CreatePersonalKiloPassCheckoutSession
 
 function freezeKiloPassClock(nowIso: string): void {
   mockKiloPassNowIso = nowIso;
+}
+
+async function measureQueryCount<T>(
+  action: () => Promise<T>
+): Promise<{ result: T; queryCount: number }> {
+  const querySpy = jest.spyOn(Client.prototype, 'query');
+  try {
+    querySpy.mockClear();
+    const result = await action();
+    return { result, queryCount: querySpy.mock.calls.length };
+  } finally {
+    querySpy.mockRestore();
+  }
 }
 
 function createMemoryAssessmentStore(): ServiceFeeAssessmentStore {
@@ -2625,6 +2638,137 @@ describe('kiloPassRouter', () => {
         });
       }
     );
+
+    it('reads the current bonus in one issuance query window', async () => {
+      freezeKiloPassClock('2026-06-15T12:00:00.000Z');
+      const stripeMock = getStripeMock();
+      const periodStartSeconds = Date.parse('2026-06-01T00:00:00.000Z') / 1000;
+      const periodEndSeconds = Date.parse('2026-07-01T00:00:00.000Z') / 1000;
+      const withIssuanceProviderId = 'sub_test_bonus_window_with_issuance';
+      const withoutIssuanceProviderId = 'sub_test_bonus_window_without_issuance';
+
+      const stripeSubscription = (id: string) => ({
+        id,
+        status: 'active',
+        items: {
+          data: [
+            {
+              current_period_start: periodStartSeconds,
+              current_period_end: periodEndSeconds,
+            },
+          ],
+        },
+      });
+
+      const withIssuanceUser = await insertTestUser({
+        google_user_email: 'kilo-pass-get-state-bonus-window-with-issuance@example.com',
+        kilo_pass_threshold: 19_000_000,
+      });
+      const { id: withIssuanceSubscriptionId } = await insertSubscription({
+        kiloUserId: withIssuanceUser.id,
+        stripeSubscriptionId: withIssuanceProviderId,
+        tier: KiloPassTier.Tier19,
+        cadence: KiloPassCadence.Monthly,
+        status: 'active',
+        currentStreakMonths: 1,
+        startedAt: '2026-01-01T00:00:00.000Z',
+      });
+      await insertBaseCreditsIssuance({
+        subscriptionId: withIssuanceSubscriptionId,
+        kiloUserId: withIssuanceUser.id,
+        issueMonth: '2026-05-01',
+        stripeInvoiceId: 'in_test_bonus_window_older',
+        createdAt: '2026-05-01T00:00:00.000Z',
+        bonusKind: KiloPassIssuanceItemKind.Bonus,
+        bonusAmountUsd: 5,
+        bonusCreatedAt: '2026-05-02T00:00:00.000Z',
+      });
+      await insertBaseCreditsIssuance({
+        subscriptionId: withIssuanceSubscriptionId,
+        kiloUserId: withIssuanceUser.id,
+        issueMonth: '2026-06-01',
+        stripeInvoiceId: 'in_test_bonus_window_newer',
+        createdAt: '2026-06-02T00:00:00.000Z',
+        bonusKind: KiloPassIssuanceItemKind.PromoFirstMonth50Pct,
+        bonusAmountUsd: 9.5,
+        bonusCreatedAt: '2026-06-03T00:00:00.000Z',
+      });
+      await db.insert(microdollar_usage).values([
+        {
+          kilo_user_id: withIssuanceUser.id,
+          organization_id: null,
+          cost: 4_000_000,
+          input_tokens: 0,
+          output_tokens: 0,
+          cache_write_tokens: 0,
+          cache_hit_tokens: 0,
+          created_at: '2026-06-01T12:00:00.000Z',
+        },
+        {
+          kilo_user_id: withIssuanceUser.id,
+          organization_id: null,
+          cost: 2_000_000,
+          input_tokens: 0,
+          output_tokens: 0,
+          cache_write_tokens: 0,
+          cache_hit_tokens: 0,
+          created_at: '2026-06-10T12:00:00.000Z',
+        },
+      ]);
+
+      const withoutIssuanceUser = await insertTestUser({
+        google_user_email: 'kilo-pass-get-state-bonus-window-without-issuance@example.com',
+        kilo_pass_threshold: 19_000_000,
+      });
+      await insertSubscription({
+        kiloUserId: withoutIssuanceUser.id,
+        stripeSubscriptionId: withoutIssuanceProviderId,
+        tier: KiloPassTier.Tier19,
+        cadence: KiloPassCadence.Monthly,
+        status: 'active',
+        currentStreakMonths: 1,
+        startedAt: '2026-01-01T00:00:00.000Z',
+      });
+
+      const withIssuanceCaller = await createCallerForUser(withIssuanceUser.id);
+      const withoutIssuanceCaller = await createCallerForUser(withoutIssuanceUser.id);
+
+      stripeMock.subscriptions.retrieve.mockImplementation(async (id: string) =>
+        stripeSubscription(id)
+      );
+
+      const { result: withIssuanceResult, queryCount: withIssuanceQueryCount } =
+        await measureQueryCount(() => withIssuanceCaller.kiloPass.getState());
+      const { result: withoutIssuanceResult, queryCount: withoutIssuanceQueryCount } =
+        await measureQueryCount(() => withoutIssuanceCaller.kiloPass.getState());
+
+      expect(withIssuanceResult.subscription).toEqual(
+        expect.objectContaining({
+          currentPeriodBonus: {
+            status: 'issued',
+            kind: KiloPassIssuanceItemKind.PromoFirstMonth50Pct,
+            actualAmountUsd: 9.5,
+            projectedAmountUsd: expect.any(Number),
+          },
+          isBonusUnlocked: true,
+          isBonusAvailableToUnlock: false,
+          currentPeriodUsageUsd: 2,
+        })
+      );
+      expect(withoutIssuanceResult.subscription).toEqual(
+        expect.objectContaining({
+          currentPeriodBonus: {
+            status: 'available',
+            kind: null,
+            actualAmountUsd: null,
+            projectedAmountUsd: expect.any(Number),
+          },
+          isBonusUnlocked: false,
+          isBonusAvailableToUnlock: true,
+        })
+      );
+      expect(withIssuanceQueryCount).toBe(withoutIssuanceQueryCount);
+    });
   });
 
   describe('isEligibleForFirstMonthPromo in getState', () => {

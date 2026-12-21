@@ -218,7 +218,7 @@ describe('readSessionComputeCharges', () => {
     ).resolves.toMatchObject({ amountMicrodollars: 1000, seconds: 60 });
 
     expect(stats.transactions).toBe(0);
-    expect(stats.selects).toBe(6);
+    expect(stats.selects).toBe(5);
   });
 
   it('reconciles more than the listed runs and detects uncharged shadow intervals', async () => {

@@ -40,8 +40,12 @@ export const BROKER_METHODS = ['getBundle', 'mintTokens', 'secretCrudChallenge']
 export const BrokerMethodSchema = z.enum(BROKER_METHODS);
 export type BrokerMethod = z.infer<typeof BrokerMethodSchema>;
 
-/** One presented proof: exactly one base64url HMAC-SHA256 (32 bytes, unpadded). */
-export const BrokerCallerProofSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
+type Version = 'v1' | 'v2';
+
+// v1 has two zero pad bits; v2 carries a full 48-byte tag after its prefix.
+export const BrokerCallerProofSchema = z
+  .string()
+  .regex(/^(?:[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]|v2\.[A-Za-z0-9_-]{64})$/);
 export type BrokerCallerProof = z.infer<typeof BrokerCallerProofSchema>;
 
 /** A configured caller key: opaque non-whitespace secret text; its UTF-8 bytes are the HMAC key. */
@@ -65,12 +69,13 @@ function base64urlToBytes(encoded: string): Uint8Array {
 }
 
 function brokerCallerMessage(
+  version: Version,
   method: BrokerMethod,
   environment: StsEnvironment,
   caller: string,
   bucket: number
 ): string {
-  return `v1\nSecretsBroker\n${method}\n${environment}\n${caller}\n${bucket}`;
+  return `${version}\nSecretsBroker\n${method}\n${environment}\n${caller}\n${bucket}`;
 }
 
 /**
@@ -82,10 +87,10 @@ function brokerCallerMessage(
 const MAX_IMPORTED_KEYS = 128;
 const importedKeys = new Map<string, Promise<CryptoKey>>();
 
-async function importBrokerKey(key: string): Promise<CryptoKey> {
+async function importBrokerKey(key: string, version: Version): Promise<CryptoKey> {
   const keyBytes = TEXT_ENCODER.encode(key);
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', keyBytes));
-  const cacheKey = bytesToBase64url(digest);
+  const cacheKey = `${version}:${bytesToBase64url(digest)}`;
   let imported = importedKeys.get(cacheKey);
   if (imported !== undefined) {
     importedKeys.delete(cacheKey);
@@ -97,9 +102,7 @@ async function importBrokerKey(key: string): Promise<CryptoKey> {
     if (oldest === undefined) break;
     importedKeys.delete(oldest);
   }
-  imported = crypto.subtle.importKey('raw', keyBytes, { name: 'HMAC', hash: 'SHA-256' }, false, [
-    'sign',
-  ]);
+  imported = importSigningKey(keyBytes, version);
   importedKeys.set(cacheKey, imported);
   void imported.catch(() => {
     if (importedKeys.get(cacheKey) === imported) importedKeys.delete(cacheKey);
@@ -107,19 +110,30 @@ async function importBrokerKey(key: string): Promise<CryptoKey> {
   return imported;
 }
 
-/** Imports one validated caller secret as a non-extractable HMAC-SHA256 key. */
-export async function importBrokerCallerKey(key: string): Promise<CryptoKey> {
-  const parsedKey = BrokerCallerKeySchema.parse(key);
+function importSigningKey(bytes: Uint8Array, version: Version): Promise<CryptoKey> {
   return crypto.subtle.importKey(
     'raw',
-    TEXT_ENCODER.encode(parsedKey),
-    { name: 'HMAC', hash: 'SHA-256' },
+    new Uint8Array(bytes),
+    { name: 'HMAC', hash: version === 'v2' ? 'SHA-384' : 'SHA-256' },
     false,
     ['sign']
   );
 }
 
+export type BrokerCallerSigningKeys = Readonly<Record<Version, CryptoKey>>;
+
+/** STS retains only non-extractable handles for each configured secret. */
+export async function importBrokerCallerKey(key: string): Promise<BrokerCallerSigningKeys> {
+  const bytes = TEXT_ENCODER.encode(BrokerCallerKeySchema.parse(key));
+  const [v1, v2] = await Promise.all([
+    importSigningKey(bytes, 'v1'),
+    importSigningKey(bytes, 'v2'),
+  ]);
+  return { v1, v2 };
+}
+
 async function signBrokerCallerMessage(
+  version: Version,
   cryptoKey: CryptoKey,
   method: BrokerMethod,
   environment: StsEnvironment,
@@ -129,20 +143,9 @@ async function signBrokerCallerMessage(
   const mac = await crypto.subtle.sign(
     'HMAC',
     cryptoKey,
-    TEXT_ENCODER.encode(brokerCallerMessage(method, environment, caller, bucket))
+    TEXT_ENCODER.encode(brokerCallerMessage(version, method, environment, caller, bucket))
   );
   return new Uint8Array(mac);
-}
-
-async function brokerCallerMac(
-  key: string,
-  method: BrokerMethod,
-  environment: StsEnvironment,
-  caller: string,
-  bucket: number
-): Promise<Uint8Array> {
-  const cryptoKey = await importBrokerKey(key);
-  return signBrokerCallerMessage(cryptoKey, method, environment, caller, bucket);
 }
 
 /**
@@ -150,7 +153,12 @@ async function brokerCallerMac(
  * throws: minting nothing would let the call run unauthenticated exactly when the operator
  * believes it is authenticated.
  */
-export async function mintBrokerCallerProof(
+// Keep production writers on v1 until all rollback targets accept both versions.
+export const mintBrokerCallerProof = mint.bind(null, 'v1');
+export const mintBrokerCallerProofV2 = mint.bind(null, 'v2');
+
+async function mint(
+  version: Version,
   key: string,
   method: BrokerMethod,
   environment: StsEnvironment,
@@ -162,9 +170,18 @@ export async function mintBrokerCallerProof(
   const parsedEnvironment = StsEnvironmentSchema.parse(environment);
   const parsedCaller = WorkloadNameSchema.parse(caller);
   const bucket = Math.floor(nowMs / BROKER_CALLER_BUCKET_MS);
-  return bytesToBase64url(
-    await brokerCallerMac(parsedKey, parsedMethod, parsedEnvironment, parsedCaller, bucket)
+  const cryptoKey = await importBrokerKey(parsedKey, version);
+  const tag = bytesToBase64url(
+    await signBrokerCallerMessage(
+      version,
+      cryptoKey,
+      parsedMethod,
+      parsedEnvironment,
+      parsedCaller,
+      bucket
+    )
   );
+  return version === 'v2' ? `v2.${tag}` : tag;
 }
 
 /** Which configured key verified a presented proof: index 0 is current, index 1 is previous. */
@@ -177,27 +194,21 @@ async function matchImportedBrokerCallerProof(
   method: BrokerMethod,
   environment: StsEnvironment,
   caller: string,
-  presented: unknown,
+  version: Version,
+  presented: string,
   nowMs: number
 ): Promise<BrokerCallerKeySlot | null> {
   if (keys.length === 0) return null;
   const parsedMethod = BrokerMethodSchema.safeParse(method);
   const parsedEnvironment = StsEnvironmentSchema.safeParse(environment);
   const parsedCaller = WorkloadNameSchema.safeParse(caller);
-  const parsedPresented = BrokerCallerProofSchema.safeParse(presented);
-  if (
-    !parsedMethod.success ||
-    !parsedEnvironment.success ||
-    !parsedCaller.success ||
-    !parsedPresented.success
-  ) {
-    return null;
-  }
-  const presentedBytes = base64urlToBytes(parsedPresented.data);
+  if (!parsedMethod.success || !parsedEnvironment.success || !parsedCaller.success) return null;
+  const presentedBytes = base64urlToBytes(version === 'v2' ? presented.slice(3) : presented);
   const bucket = Math.floor(nowMs / BROKER_CALLER_BUCKET_MS);
   for (const { key, slot } of keys) {
     for (const offset of [0, -1, 1]) {
       const expected = await signBrokerCallerMessage(
+        version,
         key,
         parsedMethod.data,
         parsedEnvironment.data,
@@ -219,22 +230,26 @@ async function matchImportedBrokerCallerProof(
  * never a throw.
  */
 export async function matchBrokerCallerProofWithKeys(
-  keys: readonly CryptoKey[],
+  keys: readonly BrokerCallerSigningKeys[],
   method: BrokerMethod,
   environment: StsEnvironment,
   caller: string,
   presented: unknown,
   nowMs: number = Date.now()
 ): Promise<BrokerCallerKeySlot | null> {
+  const proof = BrokerCallerProofSchema.safeParse(presented);
+  if (!proof.success) return null;
+  const version = proof.data.startsWith('v2.') ? 'v2' : 'v1';
   return matchImportedBrokerCallerProof(
     keys.map((key, index) => ({
-      key,
+      key: key[version],
       slot: index === 0 ? ('current' as const) : ('previous' as const),
     })),
     method,
     environment,
     caller,
-    presented,
+    version,
+    proof.data,
     nowMs
   );
 }
@@ -244,7 +259,7 @@ export async function matchBrokerCallerProofWithKeys(
  * `matchBrokerCallerProofWithKeys`.
  */
 export async function verifyBrokerCallerProofWithKeys(
-  keys: readonly CryptoKey[],
+  keys: readonly BrokerCallerSigningKeys[],
   method: BrokerMethod,
   environment: StsEnvironment,
   caller: string,
@@ -271,14 +286,16 @@ export async function matchBrokerCallerProof(
   presented: unknown,
   nowMs: number = Date.now()
 ): Promise<BrokerCallerKeySlot | null> {
+  const proof = BrokerCallerProofSchema.safeParse(presented);
   if (
     !BrokerMethodSchema.safeParse(method).success ||
     !StsEnvironmentSchema.safeParse(environment).success ||
     !WorkloadNameSchema.safeParse(caller).success ||
-    !BrokerCallerProofSchema.safeParse(presented).success
+    !proof.success
   ) {
     return null;
   }
+  const version = proof.data.startsWith('v2.') ? 'v2' : 'v1';
   const keyList = typeof keys === 'string' ? [keys] : keys;
   const validKeys = keyList
     .map((key, index) => ({
@@ -289,11 +306,19 @@ export async function matchBrokerCallerProof(
   if (validKeys.length === 0) return null;
   const imported = await Promise.all(
     validKeys.map(async ({ key, slot }) => ({
-      key: await importBrokerKey(key),
+      key: await importBrokerKey(key, version),
       slot,
     }))
   );
-  return matchImportedBrokerCallerProof(imported, method, environment, caller, presented, nowMs);
+  return matchImportedBrokerCallerProof(
+    imported,
+    method,
+    environment,
+    caller,
+    version,
+    proof.data,
+    nowMs
+  );
 }
 
 /** Whether one presented caller proof verifies under any of `keys`; see `matchBrokerCallerProof`. */

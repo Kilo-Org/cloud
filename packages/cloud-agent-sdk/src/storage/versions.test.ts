@@ -141,7 +141,9 @@ describe('storage version indexes', () => {
     expect(versions.rows.has(s2Live)).toBe(false);
     expect(versions.rows.has(s1Tombstone)).toBe(true);
     expect(versions.rows.has(otherKey)).toBe(true);
-    expect(versions.messages.has(targetMessageKey)).toBe(false);
+    // The retained tombstone keeps fencing stale removals for ses-1, while
+    // ses-2 has no rows left and releases its message version.
+    expect(versions.messages.has(targetMessageKey)).toBe(true);
     expect(versions.messages.has(targetMessageKey2)).toBe(false);
     expect(versions.messages.has(otherMessageKey)).toBe(true);
     expect(versions.rowsByMessageKey.get(targetMessageKey)?.has(s1Tombstone)).toBe(true);

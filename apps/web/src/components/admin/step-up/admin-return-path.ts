@@ -15,9 +15,14 @@ export function safeAdminReturnPath(path: string): string | null {
  * Admin pages whose backend mints UTS staff tokens (`fresh_passkey` + `purpose='staff'`).
  * Session-class step-up on these routes redirects directly to UTS passkey step-up; ordinary
  * `/admin/*` pages stay on the in-page local WebAuthn modal.
- * Keep aligned with `REAUTH_AWARE_ADMIN_PATHS` in `services/uts/src/signin/passkey-step-up.ts`.
+ * Keep aligned with `staffStepUpPurposeForAdminPath` in
+ * `services/uts/src/signin/passkey/step-up-purpose.ts`.
  */
-const UTS_STEP_UP_ADMIN_PATHS = ['/admin/secrets', '/admin/read-proxy'] as const;
+const UTS_STEP_UP_ADMIN_PATHS = [
+  '/admin/secrets',
+  '/admin/read-proxy',
+  '/admin/signing-keys',
+] as const;
 
 export function isUtsStepUpAdminPath(path: string): boolean {
   const safe = safeAdminReturnPath(path);

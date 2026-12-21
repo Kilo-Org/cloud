@@ -7,7 +7,6 @@ import { signTestApiToken } from '@kilocode/web-shared/tests/helpers/api-token.h
 import { KILO_TOKEN_MAX_LIFETIME_SECONDS } from '@kilocode/worker-utils/kilo-token';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import {
-  kilocode_users,
   cliSessions,
   organization_memberships,
   organization_sso_domains,

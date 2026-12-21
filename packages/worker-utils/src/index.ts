@@ -1,44 +1,44 @@
-export { getCachedSecret, clearSecretCacheForTest } from './cached-secret.js';
+export { getCachedSecret, clearSecretCacheForTest } from './cached-secret';
 
-export { withCallScope, stubRetryForDeadline } from './call-scope.js';
-export type { CallScope, StubRetry } from './call-scope.js';
+export { withCallScope, stubRetryForDeadline } from './call-scope';
+export type { CallScope, StubRetry } from './call-scope';
 
 export {
   isTransientDurableObjectFailure,
   isTransientR2Failure,
   isDurableObjectRetryDeadline,
   isNetworkConnectionLost,
-} from './durable-object-failure.js';
+} from './durable-object-failure';
 
-export { withTimeout } from './timeout.js';
-export { fetchWithTimeout, withTimeoutSignal } from './fetch-timeout.js';
+export { withTimeout } from './timeout';
+export { fetchWithTimeout, withTimeoutSignal } from './fetch-timeout';
 
-export { createR2Client } from './r2-client.js';
-export type { R2Client, R2ClientConfig } from './r2-client.js';
+export { createR2Client } from './r2-client';
+export type { R2Client, R2ClientConfig } from './r2-client';
 
-export { resSuccess, resError } from './res.js';
-export type { SuccessResponse, ErrorResponse, ApiResponse } from './res.js';
+export { resSuccess, resError } from './res';
+export type { SuccessResponse, ErrorResponse, ApiResponse } from './res';
 
-export { zodJsonValidator } from './zod-json-validator.js';
+export { zodJsonValidator } from './zod-json-validator';
 
-export { formatError } from './format-error.js';
+export { formatError } from './format-error';
 
-export { extractBearerToken } from './extract-bearer-token.js';
+export { extractBearerToken } from './extract-bearer-token';
 
-export { sha256Hex } from './sha256.js';
+export { sha256Hex } from './sha256';
 
-export { createErrorHandler } from './error-handler.js';
+export { createErrorHandler } from './error-handler';
 
-export { createNotFoundHandler } from './not-found-handler.js';
+export { createNotFoundHandler } from './not-found-handler';
 
-export type { Owner, MCPServerConfig } from './types.js';
+export type { Owner, MCPServerConfig } from './types';
 
 export {
   CLOUD_AGENT_NEXT_BILLING_ERROR_PATTERNS,
   analysisCreditAdmissionResultSchema,
   createCloudAgentNextFetchClient,
   isCloudAgentNextBillingErrorBody,
-} from './cloud-agent-next-client.js';
+} from './cloud-agent-next-client';
 export type {
   AnalysisCreditAdmissionResult,
   CloudAgentNextFetchClient,
@@ -58,8 +58,8 @@ export type {
   CloudAgentActiveExecutionStatus,
   CloudAgentInterruptInput,
   CloudAgentInterruptOutput,
-} from './cloud-agent-next-client.js';
-export { CloudAgentNextBillingError, CloudAgentNextError } from './cloud-agent-next-client.js';
+} from './cloud-agent-next-client';
+export { CloudAgentNextBillingError, CloudAgentNextError } from './cloud-agent-next-client';
 
 export {
   KILO_API_AUDIENCE,
@@ -78,7 +78,7 @@ export {
   GITHUB_USER_ACCESS_TOKEN_AUDIENCE,
   GITHUB_USER_AUTHORIZATION_DISCONNECT_AUDIENCE,
   SESSION_INGEST_USER_DELETION_AUDIENCE,
-} from './internal-service-token-audiences.js';
+} from './internal-service-token-audiences';
 export {
   EXPORT_DISPATCH_TARGET_AUDIENCE,
   EXPORT_DISPATCH_TARGET_HEADER,
@@ -86,8 +86,8 @@ export {
   ExportDispatchTargetClaimsSchema,
   mintExportDispatchTarget,
   verifyExportDispatchTarget,
-} from './export-dispatch-target.js';
-export type { ExportDispatchTargetClaims } from './export-dispatch-target.js';
+} from './export-dispatch-target';
+export type { ExportDispatchTargetClaims } from './export-dispatch-target';
 export {
   BITBUCKET_ACCESS_TOKEN_FAMILY_PREFIX,
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_ENVELOPE_SCHEME,
@@ -109,14 +109,14 @@ export {
   hasRequiredBitbucketWorkspaceAccessTokenScopes,
   normalizeBitbucketWorkspaceAccessTokenScopes,
   parseBitbucketWorkspaceWorkflowGrantMetadata,
-} from './bitbucket-workspace-access-token.js';
+} from './bitbucket-workspace-access-token';
 export type {
   BitbucketWorkspaceAccessTokenAadInput,
   BitbucketWorkspaceAccessTokenInvalidationReason,
   BitbucketWorkspaceAccessTokenMetadata,
   BitbucketWorkspaceAccessTokenRequiredScope,
   BitbucketWorkspaceWorkflowGrantMetadata,
-} from './bitbucket-workspace-access-token.js';
+} from './bitbucket-workspace-access-token';
 export {
   GITLAB_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
   GITLAB_OAUTH_CREDENTIAL_ENVELOPE_VERSION,
@@ -133,19 +133,19 @@ export {
   buildGitLabOAuthCredentialAad,
   buildGitLabPersonalAccessTokenAad,
   buildGitLabProjectAccessTokenAad,
-} from './gitlab-credential.js';
+} from './gitlab-credential';
 export {
   SLACK_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
   SLACK_OAUTH_CREDENTIAL_ENVELOPE_VERSION,
   SLACK_OAUTH_CREDENTIAL_PLATFORM,
   buildSlackCredentialLockKey,
   buildSlackOAuthCredentialAad,
-} from './slack-credential.js';
+} from './slack-credential';
 export type {
   SlackCredentialOwner,
   SlackOAuthCredentialAadInput,
   SlackOAuthSecretKind,
-} from './slack-credential.js';
+} from './slack-credential';
 export type {
   GitLabAccessTokenCredentialAadInput,
   GitLabCredentialOwner,
@@ -158,15 +158,15 @@ export type {
   GitLabProjectAccessTokenAadInput,
   GitLabProjectAccessTokenCredentialRow,
   GitLabProjectAccessTokenMetadata,
-} from './gitlab-credential.js';
+} from './gitlab-credential';
 export {
   signKiloToken,
   verifyKiloToken,
   kiloTokenPayload,
   KILO_TOKEN_VERSION,
   KILO_TOKEN_MAX_LIFETIME_SECONDS,
-} from './kilo-token.js';
-export type { KiloTokenPayload, SignKiloTokenExtra } from './kilo-token.js';
+} from './kilo-token';
+export type { KiloTokenPayload, SignKiloTokenExtra } from './kilo-token';
 export {
   KILO_TOKEN_PURPOSES,
   LEGACY_API_TOKEN_LIFETIMES_SECONDS,
@@ -177,7 +177,7 @@ export {
   verifyKiloSessionForPolicy,
   verifyKiloTokenForResource,
   verifyKiloTokenForPolicy,
-} from './kilo-token-policy.js';
+} from './kilo-token-policy';
 export type {
   KiloCredentialExchangeEligibilityPolicy,
   KiloResourceAudiencePolicy,
@@ -186,37 +186,37 @@ export type {
   ModernKiloTokenPurpose,
   SignModernKiloTokenParams,
   VerifiedKiloAuthContext,
-} from './kilo-token-policy.js';
+} from './kilo-token-policy';
 
-export { SessionMetricsParamsSchema, TerminationReasons } from './session-metrics-schema.js';
-export type { SessionMetricsParams, SessionMetricsParamsInput } from './session-metrics-schema.js';
+export { SessionMetricsParamsSchema, TerminationReasons } from './session-metrics-schema';
+export type { SessionMetricsParams, SessionMetricsParamsInput } from './session-metrics-schema';
 
 export {
   API_METRICS_INGEST_PATH,
   ApiMetricsParamsSchema,
   ProviderNameSchema,
-} from './api-metrics-contract.js';
+} from './api-metrics-contract';
 export type {
   ApiMetricsParams,
   ApiMetricsParamsInput,
   ApiMetricsTokens,
-} from './api-metrics-contract.js';
+} from './api-metrics-contract';
 
-export { isValidInstanceId, sandboxIdFromInstanceId } from './instance-id.js';
+export { isValidInstanceId, sandboxIdFromInstanceId } from './instance-id';
 
-export { redactSensitiveHeaders } from './redact-headers.js';
+export { redactSensitiveHeaders } from './redact-headers';
 
-export { getVercelExecutionRegion } from './vercel-execution-region.js';
-export type { VercelExecutionRegion } from './vercel-execution-region.js';
+export { getVercelExecutionRegion } from './vercel-execution-region';
+export type { VercelExecutionRegion } from './vercel-execution-region';
 
-export { normalizeGitUrl } from './normalize-git-url.js';
+export { normalizeGitUrl } from './normalize-git-url';
 
-export { chunkArray } from './chunk-array.js';
+export { chunkArray } from './chunk-array';
 
-export { webUrlHost } from './web-url-host.js';
+export { webUrlHost } from './web-url-host';
 
-export { deriveCallbackToken, verifyCallbackToken } from './callback-token.js';
-export type { CallbackTokenParams, VerifyCallbackTokenParams } from './callback-token.js';
+export { deriveCallbackToken, verifyCallbackToken } from './callback-token';
+export type { CallbackTokenParams, VerifyCallbackTokenParams } from './callback-token';
 
 export {
   BILLING_FLOW,
@@ -224,8 +224,8 @@ export {
   createBillingCorrelationHeaders,
   normalizeBillingCorrelation,
   readBillingCorrelationHeaders,
-} from './kiloclaw-billing-observability.js';
-export type { BillingCorrelationContext } from './kiloclaw-billing-observability.js';
+} from './kiloclaw-billing-observability';
+export type { BillingCorrelationContext } from './kiloclaw-billing-observability';
 
 export {
   KILOCLAW_START_REASONS,
@@ -234,31 +234,28 @@ export {
   KiloclawStartReasonSchema,
   KiloclawStopReasonSchema,
   KiloclawDestroyReasonSchema,
-} from './kiloclaw-lifecycle-reasons.js';
+} from './kiloclaw-lifecycle-reasons';
 export type {
   KiloclawStartReason,
   KiloclawStopReason,
   KiloclawDestroyReason,
-} from './kiloclaw-lifecycle-reasons.js';
+} from './kiloclaw-lifecycle-reasons';
 
-export { isValidGitUrl, sanitizeGitUrl, parseGitUrl, repoFullNameFromGitUrl } from './git-url.js';
-export type { RepoCoordinates } from './git-url.js';
+export { isValidGitUrl, sanitizeGitUrl, parseGitUrl, repoFullNameFromGitUrl } from './git-url';
+export type { RepoCoordinates } from './git-url';
 
-export { KILO_MODEL_PREFIX, unprefixKiloGatewayModelId } from './kilo-model-id.js';
+export { KILO_MODEL_PREFIX, unprefixKiloGatewayModelId } from './kilo-model-id';
 
-export { ttlCached } from './ttl-cache.js';
-export type { TtlCache } from './ttl-cache.js';
+export { ttlCached } from './ttl-cache';
+export type { TtlCache } from './ttl-cache';
 
 export {
   CloudAgentQueueReportSchema,
   CloudAgentRunStatuses,
   CloudAgentRunFailureClassifications,
   DIAGNOSTIC_RETENTION_MS,
-} from './cloud-agent-queue-report.js';
-export type {
-  CloudAgentQueueReport,
-  CloudAgentRunStateReport,
-} from './cloud-agent-queue-report.js';
+} from './cloud-agent-queue-report';
+export type { CloudAgentQueueReport, CloudAgentRunStateReport } from './cloud-agent-queue-report';
 
 export {
   REPORTABLE_SECURITY_FINDING_AUDIT_ACTIONS,
@@ -276,7 +273,7 @@ export {
   deriveSecurityFindingAuditEventKey,
   insertSecurityFindingAuditEvent,
   insertSecurityFindingAuditEvents,
-} from './security-finding-audit.js';
+} from './security-finding-audit';
 export type {
   NewSecurityFindingAuditLogValues,
   SecurityFindingAuditActor,
@@ -290,7 +287,7 @@ export type {
   SecurityFindingAuditSnapshotExtras,
   SecurityFindingAuditSnapshotSource,
   SecurityFindingAuditWriterDb,
-} from './security-finding-audit.js';
+} from './security-finding-audit';
 
 export {
   activeOrganizationAccessSql,
@@ -306,39 +303,36 @@ export {
   parentOrganizationMembershipsTable,
   personalOrActiveOrganizationCondition,
   personalOrInheritedOrganizationCondition,
-} from './organization-membership.js';
-export type {
-  OrganizationColumns,
-  OrganizationMembershipColumns,
-} from './organization-membership.js';
+} from './organization-membership';
+export type { OrganizationColumns, OrganizationMembershipColumns } from './organization-membership';
 
 export {
   MAX_AUTO_COMMIT_MESSAGE_BYTES,
   commitHashSchema,
   autoCommitRecordSchema,
-} from './cloud-agent-commits.js';
-export type { AutoCommitRecord } from './cloud-agent-commits.js';
+} from './cloud-agent-commits';
+export type { AutoCommitRecord } from './cloud-agent-commits';
 
-export { honoExecutionCtx } from './sts-sender.js';
-export type { HonoExecutionContext, StsBinding } from './sts-sender.js';
+export { honoExecutionCtx } from './sts-sender';
+export type { HonoExecutionContext, StsBinding } from './sts-sender';
 
-export { readBoundedBody, readBoundedStream } from './bounded-stream-reader.js';
+export { readBoundedBody, readBoundedStream } from './bounded-stream-reader';
 export type {
   BoundedBodyReadOptions,
   BoundedBodyReadResult,
   BoundedStreamReadResult,
-} from './bounded-stream-reader.js';
+} from './bounded-stream-reader';
 
-export { SCRAM_VERIFIER_PATTERN, randomPostgresPassword, scramVerifier } from './postgres-scram.js';
+export { SCRAM_VERIFIER_PATTERN, randomPostgresPassword, scramVerifier } from './postgres-scram';
 
-export { serveFavicon } from './serve-favicon.js';
+export { serveFavicon } from './serve-favicon';
 
-export * from './audit-outbox.js';
+export * from './audit-outbox';
 
 export {
   STALE_ALARM_GRACE_MS,
   isStalePastAlarm,
   shouldReplaceAlarm,
   scheduleAlarmAt,
-} from './durable-object-alarm.js';
-export type { AlarmStorage } from './durable-object-alarm.js';
+} from './durable-object-alarm';
+export type { AlarmStorage } from './durable-object-alarm';

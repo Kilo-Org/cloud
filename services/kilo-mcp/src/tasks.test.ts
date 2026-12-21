@@ -1190,7 +1190,9 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
       minItems: 1,
       items: { type: 'string' },
     });
-    expect((qProps?.['q_1']?.['items'] as Record<string, unknown>)['enum']).toBeUndefined();
+    expect(
+      (qProps?.['q_1']?.['items'] as Record<string, unknown> | undefined)?.['enum']
+    ).toBeUndefined();
 
     // 6. tasks/update answers pending questions and ignores unknown keys, returning empty ack
     const updated = (await (

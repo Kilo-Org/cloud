@@ -2061,6 +2061,94 @@ describe('db migration lease drop ambiguity and audit', () => {
   });
 });
 
+describe('db migration lease alarm and prune indexes', () => {
+  const leaseIndexes = () =>
+    runInDurableObject(getDbMigrationLeaseStub(env, config), (_instance, state) =>
+      state.storage.sql
+        .exec<{ name: string }>(
+          "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'db_migration_lease'"
+        )
+        .toArray()
+        .map(row => row.name)
+    );
+
+  const queryPlan = (sql: string) =>
+    runInDurableObject(getDbMigrationLeaseStub(env, config), (_instance, state) =>
+      state.storage.sql
+        .exec<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`)
+        .toArray()
+        .map(row => row.detail)
+    );
+
+  const expectIndexPlan = (plan: string[], index: string) => {
+    const detail = plan.join('\n');
+    expect(detail).toContain(index);
+    expect(detail).not.toContain('TEMP B-TREE');
+    expect(detail).not.toMatch(/\bSCAN db_migration_lease\b(?! USING)/);
+  };
+
+  it('creates the additive lease lookup indexes', async () => {
+    expect(await leaseIndexes()).toEqual(
+      expect.arrayContaining([
+        'db_migration_lease_state_expires',
+        'db_migration_lease_drop_retry',
+        'db_migration_lease_prune',
+      ])
+    );
+  });
+
+  it('uses index range scans for alarm expiry updates and scheduling', async () => {
+    expectIndexPlan(
+      await queryPlan(
+        "UPDATE db_migration_lease SET state = 'failed', drop_cause = 'late', drop_retry_at = 0 WHERE state = 'pending' AND expires_at <= 0"
+      ),
+      'db_migration_lease_state_expires'
+    );
+    expectIndexPlan(
+      await queryPlan(
+        "UPDATE db_migration_lease SET drop_cause = 'expired', drop_retry_at = 0 WHERE state = 'active' AND drop_cause IS NULL AND expires_at <= 0"
+      ),
+      'db_migration_lease_state_expires'
+    );
+    expectIndexPlan(
+      await queryPlan(
+        "SELECT expires_at FROM db_migration_lease WHERE state = 'pending' AND drop_cause IS NULL ORDER BY expires_at ASC LIMIT 1"
+      ),
+      'db_migration_lease_state_expires'
+    );
+    expectIndexPlan(
+      await queryPlan(
+        "SELECT expires_at FROM db_migration_lease WHERE state = 'active' AND drop_cause IS NULL ORDER BY expires_at ASC LIMIT 1"
+      ),
+      'db_migration_lease_state_expires'
+    );
+  });
+
+  it('uses the partial drop index for owed drops and next retry', async () => {
+    expectIndexPlan(
+      await queryPlan(
+        'SELECT slot FROM db_migration_lease WHERE drop_cause IS NOT NULL AND (drop_retry_at IS NULL OR drop_retry_at <= 0) ORDER BY drop_retry_at ASC, slot ASC LIMIT 10'
+      ),
+      'db_migration_lease_drop_retry'
+    );
+    expectIndexPlan(
+      await queryPlan(
+        'SELECT drop_retry_at FROM db_migration_lease WHERE drop_cause IS NOT NULL ORDER BY drop_retry_at ASC LIMIT 1'
+      ),
+      'db_migration_lease_drop_retry'
+    );
+  });
+
+  it('uses the partial prune index for retention cleanup', async () => {
+    expectIndexPlan(
+      await queryPlan(
+        'SELECT slot, lease_id FROM db_migration_lease WHERE drop_cause IS NULL AND ended_at IS NOT NULL AND ended_at < 0'
+      ),
+      'db_migration_lease_prune'
+    );
+  });
+});
+
 describe('PgDbMigrationClient error classification', () => {
   it('classifies a socket EPIPE as an ambiguous outcome, not a refusal', () => {
     const pipe = Object.assign(new Error('write EPIPE'), { code: 'EPIPE' });

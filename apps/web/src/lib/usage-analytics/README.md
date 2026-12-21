@@ -8,7 +8,7 @@ The Auto-routing rollup (`auto_routing_usage_hourly`) covers usage with a saved 
 
 Task breakdowns retain user and org scope, requested and served models, feature, mode, Auto alias, gateway and inference provider, and project (including benchmark filters). Their measures include requests, errors, cancellations, both cost sources, token totals, and the latency and generation-time sums and counts. BYOK and free-request counts use the general summary. Optional manual labels use the separate T22b request-level join.
 
-The shared [request source](request-source.ts) yields one row per billed usage ID. Missing metadata and unknown taxonomy codes remain nullable. Read the served model separately from the picked model and requested Auto alias. Use the original session ID for request-level adoption and turn matching, including for child sessions. The request-level `client_request_id` stays null until T12 is available.
+The shared [request source](request-source.ts) yields one row per billed usage ID. Missing metadata and unknown taxonomy codes remain nullable. Read the served model separately from the picked model and requested Auto alias. Use the original session ID for request-level adoption and turn matching, including for child sessions. The request-level `client_request_id` comes directly from the stored metadata. A missing ID remains null and cannot match a turn. The rollups do not group by it.
 
 Routing outcome and the picked model and variant stay in the request source until a consumer needs them grouped by hour.
 

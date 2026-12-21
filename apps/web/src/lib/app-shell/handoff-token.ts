@@ -7,16 +7,16 @@ import type { ScopedUtsBrowserSession } from '@kilocode/web-shared/lib/user/serv
 import { isAppShellPath } from './shell-paths';
 
 /**
- * Two minutes is long enough for the app to hand the URL to the in-app browser
- * immediately after minting it, and short enough that a leaked URL is worthless
- * by the time anyone could use it.
+ * Two minutes is long enough for the browser-start route to mint the token and
+ * redirect to the hand-off route, which consumes it immediately, and short
+ * enough that a leaked URL is worthless by the time anyone could use it.
  */
 export const APP_SHELL_HANDOFF_TTL_SECONDS = 120;
 
 /**
- * Mints the one-time token the native app puts in the hand-off URL. The target
- * path is stored with the token, so the consuming request cannot choose where
- * the shell opens.
+ * Mints the one-time token the browser-start route redirects to the hand-off
+ * URL with. The target path is stored with the token, so the consuming request
+ * cannot choose where the shell opens.
  *
  * The row records the account's web-session pepper, read from the primary in
  * the inserting statement; a request's user row may come from a replica that

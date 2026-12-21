@@ -298,7 +298,10 @@ export async function getProfileBalance(
   const balanceSpan = startInactiveSpan({ name: 'balance-check' });
   try {
     if (!organizationId) {
-      const { balance } = await getBalanceForUser(user);
+      const { balance } = await getBalanceForUser(user, {
+        now: options.now,
+        expiryJitterHours: options.expiryJitterHours,
+      });
       return balance;
     }
     const { fromDb = db, now = new Date(), expiryJitterHours = 0 } = options;

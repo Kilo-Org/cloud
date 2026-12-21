@@ -169,27 +169,44 @@ describe('Exa Usage Tracking', () => {
         created_at: startOfCurrentMonth.toISOString(),
       });
 
-      // The current partition only covers upcoming months, so create an isolated
-      // far-future partition for the out-of-month row and drop it afterwards.
+      // The current partition only covers upcoming months, so create isolated
+      // partitions for the earlier-month and far-future rows and drop them afterwards.
+      const pastPartition = 'exa_usage_log_2000_01';
       const futurePartition = 'exa_usage_log_2099_01';
+      await db.execute(sql.raw(`DROP TABLE IF EXISTS "public"."${pastPartition}"`));
       await db.execute(sql.raw(`DROP TABLE IF EXISTS "public"."${futurePartition}"`));
+      await db.execute(
+        sql.raw(
+          `CREATE TABLE "public"."${pastPartition}" PARTITION OF "public"."exa_usage_log" FOR VALUES FROM ('2000-01-01') TO ('2000-02-01')`
+        )
+      );
       await db.execute(
         sql.raw(
           `CREATE TABLE "public"."${futurePartition}" PARTITION OF "public"."exa_usage_log" FOR VALUES FROM ('2099-01-01') TO ('2099-02-01')`
         )
       );
       try {
-        await db.insert(exa_usage_log).values({
-          ...usageIdentity(),
-          kilo_user_id: user.id,
-          path: '/contents',
-          cost_microdollars: 9_000_000,
-          created_at: '2099-01-01T00:00:00.000Z',
-        });
+        await db.insert(exa_usage_log).values([
+          {
+            ...usageIdentity(),
+            kilo_user_id: user.id,
+            path: '/earlier-month',
+            cost_microdollars: 7_000_000,
+            created_at: '2000-01-01T00:00:00.000Z',
+          },
+          {
+            ...usageIdentity(),
+            kilo_user_id: user.id,
+            path: '/contents',
+            cost_microdollars: 9_000_000,
+            created_at: '2099-01-01T00:00:00.000Z',
+          },
+        ]);
 
         const result = await getExaMonthlyUsage(user.id);
         expect(result).toEqual({ usage: 1_000_000, freeAllowance: null });
       } finally {
+        await db.execute(sql.raw(`DROP TABLE IF EXISTS "public"."${pastPartition}"`));
         await db.execute(sql.raw(`DROP TABLE IF EXISTS "public"."${futurePartition}"`));
       }
     });

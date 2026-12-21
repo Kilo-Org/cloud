@@ -34,7 +34,7 @@ function usage(): string {
     'Usage:',
     '  pnpm --filter web script:run db exa-usage-log-indexes [--max-partitions <count>] [--sleep-ms <ms>] [--execute]',
     '',
-    'Defaults to dry-run. --execute creates both local partial indexes on each selected partition.',
+    'Defaults to dry-run. --execute creates all local indexes on each selected partition.',
     'Partitions are read newest-first from PostgreSQL catalogs. --max-partitions bounds one run; --sleep-ms paces partitions.',
   ].join('\n');
 }

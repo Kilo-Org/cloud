@@ -54,8 +54,8 @@ export async function getExaMonthlyUsage(
       .from(exa_usage_log)
       .where(
         sql`${exa_usage_log.kilo_user_id} = ${userId}
-          AND ${exa_usage_log.created_at} >= date_trunc('month', now(), 'UTC')
-          AND ${exa_usage_log.created_at} < date_trunc('month', now(), 'UTC') + interval '1 month'`
+          AND ${exa_usage_log.created_at} >= (date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')
+          AND ${exa_usage_log.created_at} < ((date_trunc('month', now() AT TIME ZONE 'UTC') + interval '1 month') AT TIME ZONE 'UTC')`
       ),
     fromDb
       .select({
@@ -63,7 +63,7 @@ export async function getExaMonthlyUsage(
       })
       .from(exa_monthly_usage)
       .where(
-        sql`${exa_monthly_usage.kilo_user_id} = ${userId} AND ${exa_monthly_usage.month} = date_trunc('month', now())::date`
+        sql`${exa_monthly_usage.kilo_user_id} = ${userId} AND ${exa_monthly_usage.month} = date_trunc('month', now() AT TIME ZONE 'UTC')::date`
       ),
   ]);
 

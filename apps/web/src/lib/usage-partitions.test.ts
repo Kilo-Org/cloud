@@ -28,6 +28,11 @@ describe('Exa usage-log partition indexes', () => {
         statement:
           'CREATE INDEX IF NOT EXISTS "exa_usage_log_2026_07_charged_org_created_at_idx" ON "public"."exa_usage_log_2026_07" ("organization_id", "created_at") WHERE "organization_id" IS NOT NULL AND "charged_to_balance" = true AND "cost_microdollars" > 0',
       },
+      {
+        name: 'exa_usage_log_2026_07_user_created_cost_idx',
+        statement:
+          'CREATE INDEX IF NOT EXISTS "exa_usage_log_2026_07_user_created_cost_idx" ON "public"."exa_usage_log_2026_07" ("kilo_user_id", "created_at") INCLUDE ("cost_microdollars")',
+      },
     ]);
   });
 
@@ -38,7 +43,7 @@ describe('Exa usage-log partition indexes', () => {
       true
     );
 
-    expect(definitions).toHaveLength(2);
+    expect(definitions).toHaveLength(3);
     expect(
       definitions.every(({ statement }) =>
         statement.startsWith('CREATE INDEX CONCURRENTLY IF NOT EXISTS')
@@ -54,6 +59,14 @@ describe('Exa usage-log partition indexes', () => {
       )
     ).toBe(
       'DROP INDEX CONCURRENTLY IF EXISTS "public"."exa_usage_log_2026_07_charged_created_at_idx"'
+    );
+    expect(
+      buildExaUsageLogPartitionIndexDropStatement(
+        'public',
+        'exa_usage_log_2026_07_user_created_cost_idx'
+      )
+    ).toBe(
+      'DROP INDEX CONCURRENTLY IF EXISTS "public"."exa_usage_log_2026_07_user_created_cost_idx"'
     );
   });
 
@@ -101,9 +114,11 @@ describe('Exa usage-log partition indexes', () => {
       'CREATE TABLE IF NOT EXISTS "public"."exa_usage_log_2026_07" PARTITION OF "public"."exa_usage_log" FOR VALUES FROM (\'2026-07-01\') TO (\'2026-08-01\')',
       'CREATE INDEX IF NOT EXISTS "exa_usage_log_2026_07_charged_created_at_idx" ON "public"."exa_usage_log_2026_07" ("created_at") WHERE "charged_to_balance" = true AND "cost_microdollars" > 0',
       'CREATE INDEX IF NOT EXISTS "exa_usage_log_2026_07_charged_org_created_at_idx" ON "public"."exa_usage_log_2026_07" ("organization_id", "created_at") WHERE "organization_id" IS NOT NULL AND "charged_to_balance" = true AND "cost_microdollars" > 0',
+      'CREATE INDEX IF NOT EXISTS "exa_usage_log_2026_07_user_created_cost_idx" ON "public"."exa_usage_log_2026_07" ("kilo_user_id", "created_at") INCLUDE ("cost_microdollars")',
       'CREATE TABLE IF NOT EXISTS "public"."exa_usage_log_2026_08" PARTITION OF "public"."exa_usage_log" FOR VALUES FROM (\'2026-08-01\') TO (\'2026-09-01\')',
       'CREATE INDEX IF NOT EXISTS "exa_usage_log_2026_08_charged_created_at_idx" ON "public"."exa_usage_log_2026_08" ("created_at") WHERE "charged_to_balance" = true AND "cost_microdollars" > 0',
       'CREATE INDEX IF NOT EXISTS "exa_usage_log_2026_08_charged_org_created_at_idx" ON "public"."exa_usage_log_2026_08" ("organization_id", "created_at") WHERE "organization_id" IS NOT NULL AND "charged_to_balance" = true AND "cost_microdollars" > 0',
+      'CREATE INDEX IF NOT EXISTS "exa_usage_log_2026_08_user_created_cost_idx" ON "public"."exa_usage_log_2026_08" ("kilo_user_id", "created_at") INCLUDE ("cost_microdollars")',
     ]);
   });
 });

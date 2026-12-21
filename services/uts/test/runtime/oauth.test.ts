@@ -2139,13 +2139,17 @@ describe('revocation endpoint', () => {
       .sign(pair.privateKey);
 
     const seenJtis = new Set<string>();
+    const revokedClients: string[] = [];
     const grants = fakeGrants({
       consumeJti: async use => {
         if (seenJtis.has(use.jti)) return false;
         seenJtis.add(use.jti);
         return true;
       },
-      revoke: async () => ({ outcome: 'revoked', feedEntries: [] }),
+      revoke: async input => {
+        revokedClients.push(input.clientId);
+        return { outcome: 'revoked', feedEntries: [] };
+      },
     });
     const depsWithWeb = oauthDeps(grants.access, {
       web: { ...oauthDeps(grants.access).web, keys: async () => keys },
@@ -2188,19 +2192,16 @@ describe('revocation endpoint', () => {
     const popJwt = await new SignJWT({ jti: crypto.randomUUID() })
       .setProtectedHeader({ alg: 'ES256', typ: 'oauth-client-attestation-pop+jwt' })
       .setIssuer(KILO_MOBILE_CLIENT_ID)
-      .setAudience(ISSUER)
+      .setAudience(config.endpoints.issuer)
       .setIssuedAt()
       .sign(instancePair.privateKey);
     const attesterDeps = oauthDeps(grants.access, {
       clientAttesters: () => ({
         status: 'ready',
-        keyOf: (iss, kid) =>
-          iss === attesterIssuer && kid === 'att-1'
-            ? { key: attesterPair.publicKey, alg: 'ES256' }
-            : null,
+        keyOf: iss => (iss === attesterIssuer ? () => attesterPair.publicKey : null),
       }),
     });
-    const revokesBefore = grants.revokes.length;
+    const revokesBefore = revokedClients.length;
     const okAttest = await call(
       formRequest(
         '/revoke',
@@ -2213,8 +2214,8 @@ describe('revocation endpoint', () => {
       attesterDeps
     );
     expect(okAttest.status).toBe(200);
-    expect(grants.revokes.length).toBe(revokesBefore + 1);
-    expect(grants.revokes.at(-1)?.clientId).toBe(KILO_MOBILE_CLIENT_ID);
+    expect(revokedClients.length).toBe(revokesBefore + 1);
+    expect(revokedClients.at(-1)).toBe(KILO_MOBILE_CLIENT_ID);
 
     // Invalid client attestation header on /revoke is refused with 401 invalid_client.
     const badAttest = await call(

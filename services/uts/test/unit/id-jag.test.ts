@@ -892,7 +892,8 @@ describe('RFC 8414 discovery of the ID-JAG grant', () => {
 
   it('refuses an ID-JAG with an excessive lifetime (>1h) before writing to the replay ledger', async () => {
     const now = Math.floor(Date.now() / 1000);
-    const { store, jtiUses } = fakeStore([policy()]);
+    const proofs = new Set<string>();
+    const { store } = fakeStore([policy()], proofs);
     const result = await exchangeIdJagAssertion({
       store,
       utsIssuer: UTS_ISSUER,
@@ -908,7 +909,7 @@ describe('RFC 8414 discovery of the ID-JAG grant', () => {
       fetchImpl: jwksFetcher().fetcher,
     });
     expect(result).toMatchObject({ ok: false, status: 400, error: 'invalid_grant' });
-    expect(jtiUses).toHaveLength(0);
+    expect(proofs.size).toBe(0);
   });
 
   it('refuses an ID-JAG whose scope and RFC 8707 resource disagree', async () => {

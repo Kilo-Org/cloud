@@ -564,6 +564,7 @@ export async function readWidgetGrantRevocations(
   return raced.status === 'ok' ? raced.data : WIDGET_REVOCATIONS_UNAVAILABLE;
 }
 
+export * from './socket-liveness';
 export {
   createUtsAuthGate,
   type RoutesAllowOrg,

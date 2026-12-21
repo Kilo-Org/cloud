@@ -1,79 +1,49 @@
 import { createUtsUserGate } from '@kilocode/worker-uts-auth';
+import {
+  nextUtsSocketAlarm as nextUtsSocketAlarmForStates,
+  parseUtsSocketHeaders,
+  parseUtsSocketLiveness,
+  revalidateUtsSocket as revalidateUtsSocketShared,
+  UTS_SOCKET_RECHECK_INTERVAL_MS,
+  type RevalidateUtsSocketOptions,
+  type UtsSocketLivenessState,
+  type UtsSocketRecord,
+  type UtsSocketRevocationChecker,
+  type UtsSocketRevocationOutcome,
+} from '@kilocode/worker-uts-auth';
 import { cloudAgentFeedEnv, type CloudAgentFeedEnv } from './uts/feed-auth.js';
-import { z } from 'zod';
 import { closeWebSocketQuietly } from './shared/websocket-close.js';
 
-/** Verified source records accompany UTS-backed socket upgrades on internal headers. */
-export const UTS_SOCKET_SID_HEADER = 'x-kilo-uts-sid';
-export const UTS_SOCKET_SUB_HEADER = 'x-kilo-uts-sub';
-export const UTS_SOCKET_ISSUED_AT_HEADER = 'x-kilo-uts-issued-at';
-const UTS_SOCKET_EXPIRES_AT_HEADER = 'x-kilo-uts-expires-at';
-const UTS_SOCKET_KID_HEADER = 'x-kilo-uts-kid';
+export {
+  UTS_SOCKET_AUTHORIZATION_DEADLINE_MS,
+  UTS_SOCKET_EXPIRES_AT_HEADER,
+  UTS_SOCKET_ISSUED_AT_HEADER,
+  UTS_SOCKET_KID_HEADER,
+  UTS_SOCKET_MAX_UNCHECKED_MS,
+  UTS_SOCKET_RECHECK_INTERVAL_MS,
+  UTS_SOCKET_RETRY_CLOSE_CODE,
+  UTS_SOCKET_SID_HEADER,
+  UTS_SOCKET_SUB_HEADER,
+  gateUtsSocketFrame,
+  nextUtsLivenessAlarm,
+  setUtsSocketHeaders,
+  utsSocketAuthorizationExpired,
+  utsSocketLiveness,
+  utsSocketLivenessSchema,
+  utsSocketRecheckDue,
+  utsSocketUncheckedGap,
+  type RevalidateUtsSocketOptions,
+  type UtsSocketGateResult,
+  type UtsSocketLivenessState,
+  type UtsSocketRecord,
+  type UtsSocketRevocationChecker,
+  type UtsSocketRevocationOutcome,
+} from '@kilocode/worker-uts-auth';
 
-/** How often an open UTS socket rechecks its grant against the feed. */
-export const UTS_SOCKET_RECHECK_INTERVAL_MS = 30_000;
-
-/**
- * Retryable close for a socket whose revocation check could not run. It is
- * deliberately not an auth-failure code (1008/4001): clients reconnect with
- * a fresh ticket and replay fills any gap.
- */
-export const UTS_SOCKET_RETRY_CLOSE_CODE = 1013;
-
-export const UTS_SOCKET_MAX_UNCHECKED_MS = 5 * 60 * 1000;
-
-/** Even a live source cannot authorize one socket past this cap. */
-export const UTS_SOCKET_AUTHORIZATION_DEADLINE_MS = 12 * 60 * 60_000;
-
-export type UtsSocketRecord = {
-  sub: string;
-  sid: string;
-  issuedAt: number;
-  expiresAt?: number;
-  kid?: string;
-};
-
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-/** Set the internal UTS socket headers on a forwarded WebSocket upgrade. */
-export function setUtsSocketHeaders(headers: Headers, record?: UtsSocketRecord): void {
-  headers.delete(UTS_SOCKET_EXPIRES_AT_HEADER);
-  headers.delete(UTS_SOCKET_KID_HEADER);
-  if (!record) {
-    headers.delete(UTS_SOCKET_SID_HEADER);
-    headers.delete(UTS_SOCKET_SUB_HEADER);
-    headers.delete(UTS_SOCKET_ISSUED_AT_HEADER);
-    return;
-  }
-  headers.set(UTS_SOCKET_SID_HEADER, record.sid);
-  headers.set(UTS_SOCKET_SUB_HEADER, record.sub);
-  headers.set(UTS_SOCKET_ISSUED_AT_HEADER, String(record.issuedAt));
-  if (record.expiresAt !== undefined)
-    headers.set(UTS_SOCKET_EXPIRES_AT_HEADER, String(record.expiresAt));
-  if (record.kid !== undefined) headers.set(UTS_SOCKET_KID_HEADER, record.kid);
-}
-
-/** The UTS socket record a forwarded upgrade carries, or null for legacy tickets. */
+/** The UTS socket record a forwarded upgrade carries, with its optional grant expiry. */
 export function utsSocketRecordFromHeaders(headers: Headers): UtsSocketRecord | null {
-  const sid = headers.get(UTS_SOCKET_SID_HEADER);
-  const sub = headers.get(UTS_SOCKET_SUB_HEADER);
-  const issuedAt = Number(headers.get(UTS_SOCKET_ISSUED_AT_HEADER));
-  if (
-    sid === null ||
-    !UUID_PATTERN.test(sid) ||
-    sub === null ||
-    sub.length === 0 ||
-    sub.length > 256 ||
-    !Number.isSafeInteger(issuedAt) ||
-    issuedAt <= 0
-  ) {
-    return null;
-  }
-  const expiry = headers.get(UTS_SOCKET_EXPIRES_AT_HEADER);
-  const expiresAt = expiry === null ? undefined : Number(expiry);
-  if (expiresAt !== undefined && (!Number.isSafeInteger(expiresAt) || expiresAt <= 0)) return null;
-  const kid = headers.get(UTS_SOCKET_KID_HEADER) ?? undefined;
-  return { sub, sid, issuedAt, expiresAt, kid };
+  const state = parseUtsSocketHeaders(headers);
+  return state.kind === 'valid' ? state.record : null;
 }
 
 // `checkSession` reads only the feed configuration; the route table exists
@@ -84,35 +54,6 @@ const gate = createUtsUserGate({
     read: { scope: 'cloud-agent-next:sessions.read', requiresSession: true, org: 'forbidden' },
   },
 });
-
-/** What one revocation recheck learned: a positive answer, or none. */
-export type UtsSocketRevocationOutcome = 'live' | 'revoked' | 'unavailable';
-
-function authorizationDeadline(state: UtsSocketLivenessState): number {
-  const authorizedAt = state.utsAuthorizedAt ?? (state.utsIssuedAt ?? 0) * 1000;
-  return Math.min(
-    authorizedAt + UTS_SOCKET_AUTHORIZATION_DEADLINE_MS,
-    (state.utsExpiresAt ?? Infinity) * 1000
-  );
-}
-
-export function utsSocketAuthorizationExpired(state: UtsSocketLivenessState, now: number): boolean {
-  return state.utsSid !== undefined && now >= authorizationDeadline(state);
-}
-
-function lastCheck(state: UtsSocketLivenessState): number {
-  return state.utsRevocationCheckedAt ?? state.utsAuthorizedAt ?? (state.utsIssuedAt ?? 0) * 1000;
-}
-
-export function utsSocketUncheckedGap(state: UtsSocketLivenessState, now: number): boolean {
-  return state.utsSid !== undefined && now - lastCheck(state) > UTS_SOCKET_MAX_UNCHECKED_MS;
-}
-
-/** Whether a socket is due a revocation recheck before its next frame. */
-export function utsSocketRecheckDue(state: UtsSocketLivenessState, now: number): boolean {
-  if (state.utsSid === undefined) return false;
-  return now - lastCheck(state) >= UTS_SOCKET_RECHECK_INTERVAL_MS;
-}
 
 /** Rechecks one record against the UTS revocation feed. */
 export async function checkUtsSocketRevocation(
@@ -128,110 +69,6 @@ export async function checkUtsSocketRevocation(
       : await gate.checkTokenRecord({ sub, sid, issuedAt, kid }, config, waitUntil);
   if (result.ok) return 'live';
   return result.status === 401 ? 'revoked' : 'unavailable';
-}
-
-export type UtsSocketRevocationChecker = (
-  record: UtsSocketRecord
-) => Promise<UtsSocketRevocationOutcome>;
-
-/** The persisted liveness fields one UTS socket attachment carries. */
-export const utsSocketLivenessSchema = z.object({
-  utsSid: z.uuid().optional(),
-  utsSub: z.string().min(1).max(256).optional(),
-  utsIssuedAt: z.number().int().positive().optional(),
-  utsExpiresAt: z.number().int().positive().optional(),
-  utsKid: z.string().min(1).optional(),
-  utsAuthorizedAt: z.number().int().nonnegative().optional(),
-  utsRevocationCheckedAt: z.number().int().nonnegative().optional(),
-});
-
-export type UtsSocketLivenessState = z.infer<typeof utsSocketLivenessSchema>;
-
-export function utsSocketLiveness(record: UtsSocketRecord | null): UtsSocketLivenessState {
-  if (record === null) return {};
-  const now = Date.now();
-  return {
-    utsSid: record.sid,
-    utsSub: record.sub,
-    utsIssuedAt: record.issuedAt,
-    utsExpiresAt: record.expiresAt,
-    utsKid: record.kid,
-    utsAuthorizedAt: now,
-    utsRevocationCheckedAt: now,
-  };
-}
-
-export type UtsSocketGateResult =
-  | { action: 'allow'; patch: Pick<UtsSocketLivenessState, 'utsRevocationCheckedAt'> }
-  | { action: 'close'; closeCode: number; reason: string };
-
-/**
- * Decide whether one frame may cross a UTS socket now. A due recheck is
- * awaited before the frame: only a confirmed `live` result advances
- * `utsRevocationCheckedAt`. An unavailable feed closes the socket with a
- * retryable code so the client reconnects with a fresh ticket instead of
- * silently losing frames; a revoked grant or a passed deadline closes it
- * as an auth failure.
- */
-export async function gateUtsSocketFrame(
-  state: UtsSocketLivenessState,
-  check: () => Promise<UtsSocketRevocationOutcome>,
-  now: number = Date.now(),
-  forceRecheck = false
-): Promise<UtsSocketGateResult> {
-  if (state.utsSid === undefined) {
-    return { action: 'allow', patch: {} };
-  }
-  if (utsSocketAuthorizationExpired(state, now)) {
-    return { action: 'close', closeCode: 1008, reason: 'Session expired' };
-  }
-  if (utsSocketUncheckedGap(state, now)) {
-    return {
-      action: 'close',
-      closeCode: UTS_SOCKET_RETRY_CLOSE_CODE,
-      reason: 'Session revalidation required',
-    };
-  }
-  if (!forceRecheck && !utsSocketRecheckDue(state, now)) return { action: 'allow', patch: {} };
-  const outcome = await Promise.resolve()
-    .then(check)
-    .catch((): UtsSocketRevocationOutcome => 'unavailable');
-  const confirmedAt = Date.now();
-  if (utsSocketAuthorizationExpired(state, confirmedAt)) {
-    return { action: 'close', closeCode: 1008, reason: 'Session expired' };
-  }
-  if (utsSocketUncheckedGap(state, confirmedAt)) {
-    return {
-      action: 'close',
-      closeCode: UTS_SOCKET_RETRY_CLOSE_CODE,
-      reason: 'Session revalidation required',
-    };
-  }
-  if (outcome === 'live') {
-    return {
-      action: 'allow',
-      patch: { utsRevocationCheckedAt: now },
-    };
-  }
-  if (outcome === 'revoked') {
-    return { action: 'close', closeCode: 1008, reason: 'Session revoked' };
-  }
-  return {
-    action: 'close',
-    closeCode: UTS_SOCKET_RETRY_CLOSE_CODE,
-    reason: 'Session check unavailable',
-  };
-}
-
-function checkUtsSocketAttachment(
-  state: UtsSocketLivenessState,
-  check: UtsSocketRevocationChecker
-): Promise<UtsSocketRevocationOutcome> {
-  const { utsSub: sub, utsSid: sid, utsIssuedAt: issuedAt, utsKid: kid } = state;
-  if (sub === undefined || sid === undefined || issuedAt === undefined) {
-    return Promise.resolve('unavailable');
-  }
-  return check({ sub, sid, issuedAt, kid });
 }
 
 type CachedUtsSocketLiveness = {
@@ -259,40 +96,22 @@ export function readUtsSocketLiveness(socket: WebSocket): UtsSocketLivenessState
       socketLivenessCache.delete(socket);
     }
   }
-  const value: unknown = socket.deserializeAttachment();
-  const state =
-    typeof value === 'object' && value !== null && 'utsSid' in value
-      ? utsSocketLivenessSchema.safeParse(value).data
-      : undefined;
+  const state = parseUtsSocketLiveness(socket.deserializeAttachment());
   if (isOpen) socketLivenessCache.set(socket, { state, cachedAt: now });
   return state;
 }
 
-export function nextUtsLivenessAlarm(state: UtsSocketLivenessState): number | null {
-  if (state.utsSid === undefined) return null;
-  return Math.min(authorizationDeadline(state), lastCheck(state) + UTS_SOCKET_RECHECK_INTERVAL_MS);
-}
-
 export function nextUtsSocketAlarm(sockets: Iterable<WebSocket>): number | null {
-  let at = Infinity;
+  const states: UtsSocketLivenessState[] = [];
   for (const socket of sockets) {
     if (socket.readyState !== WebSocket.OPEN) continue;
     const state = readUtsSocketLiveness(socket);
-    if (state === undefined) continue;
-    const socketAt = nextUtsLivenessAlarm(state);
-    if (socketAt !== null) at = Math.min(at, socketAt);
+    if (state !== undefined) states.push(state);
   }
-  return Number.isFinite(at) ? at : null;
+  return nextUtsSocketAlarmForStates(states);
 }
 
-const socketRechecks = new WeakMap<WebSocket, Promise<boolean>>();
-
-export type RevalidateUtsSocketOptions = {
-  force?: boolean;
-  persist?: (patch: Pick<UtsSocketLivenessState, 'utsRevocationCheckedAt'>) => void;
-};
-
-export async function revalidateUtsSocket(
+export function revalidateUtsSocket(
   socket: WebSocket,
   state: UtsSocketLivenessState,
   check: UtsSocketRevocationChecker,
@@ -300,58 +119,13 @@ export async function revalidateUtsSocket(
     closeWebSocketQuietly(socket, code, reason),
   options: RevalidateUtsSocketOptions = {}
 ): Promise<boolean> {
-  if (state.utsSid === undefined) return true;
-  const now = Date.now();
-  if (utsSocketAuthorizationExpired(state, now)) {
-    invalidateUtsSocketLiveness(socket);
-    close(1008, 'Session expired');
-    return false;
-  }
-  if (utsSocketUncheckedGap(state, now)) {
-    invalidateUtsSocketLiveness(socket);
-    close(UTS_SOCKET_RETRY_CLOSE_CODE, 'Session revalidation required');
-    return false;
-  }
-  const force = options.force === true;
-  if (!force && !utsSocketRecheckDue(state, now)) return true;
-  const existing = socketRechecks.get(socket);
-  if (existing !== undefined) return existing;
-  const pending = gateUtsSocketFrame(
-    state,
-    () => checkUtsSocketAttachment(state, check),
-    now,
-    force
-  )
-    .then(result => {
-      if (result.action === 'close') {
-        invalidateUtsSocketLiveness(socket);
-        close(result.closeCode, result.reason);
-        return false;
-      }
-      if (socket.readyState !== WebSocket.OPEN) {
-        invalidateUtsSocketLiveness(socket);
-        return false;
-      }
-      const checkedAt = result.patch.utsRevocationCheckedAt;
-      if (checkedAt === undefined) {
-        invalidateUtsSocketLiveness(socket);
-        return true;
-      }
-      if (options.persist !== undefined) {
-        options.persist({ utsRevocationCheckedAt: checkedAt });
-        invalidateUtsSocketLiveness(socket);
-        return true;
-      }
-      const attachment: unknown = socket.deserializeAttachment();
-      if (typeof attachment === 'object' && attachment !== null) {
-        socket.serializeAttachment({ ...attachment, ...result.patch });
-        invalidateUtsSocketLiveness(socket);
-      }
-      return true;
-    })
-    .finally(() => socketRechecks.delete(socket));
-  socketRechecks.set(socket, pending);
-  return pending;
+  return revalidateUtsSocketShared(socket, state, check, close, {
+    ...options,
+    invalidate: target => {
+      invalidateUtsSocketLiveness(target);
+      options.invalidate?.(target);
+    },
+  });
 }
 
 export async function recheckUtsSockets(

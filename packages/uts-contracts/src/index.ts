@@ -47,4 +47,5 @@ export * from './authority-holds';
 export * from './authority-heartbeat';
 export * from './token';
 export * from './work-grants';
+export * from './uts-socket';
 export * from './workflow-grants';

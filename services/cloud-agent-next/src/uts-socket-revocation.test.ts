@@ -104,6 +104,21 @@ describe('gateUtsSocketFrame', () => {
     });
   });
 
+  it('persists the confirmation time of a live check that completes slowly', async () => {
+    const feed = Promise.withResolvers<'live'>();
+    const pending = gateUtsSocketFrame(
+      { ...state, utsRevocationCheckedAt: 970_000 },
+      () => feed.promise,
+      1_000_000
+    );
+    vi.setSystemTime(1_002_000);
+    feed.resolve('live');
+    await expect(pending).resolves.toEqual({
+      action: 'allow',
+      patch: { utsRevocationCheckedAt: 1_002_000 },
+    });
+  });
+
   it('closes with a retryable code when the feed is unavailable', async () => {
     const gate = await gateUtsSocketFrame(state, async () => 'unavailable', 1_000_000);
     expect(gate).toMatchObject({ action: 'close', closeCode: UTS_SOCKET_RETRY_CLOSE_CODE });

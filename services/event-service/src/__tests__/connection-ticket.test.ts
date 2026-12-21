@@ -2,7 +2,7 @@ import { env, runDurableObjectAlarm, runInDurableObject, SELF } from 'cloudflare
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BundleBinding } from '@kilocode/secrets-client';
 import { signKiloToken } from '@kilocode/worker-utils';
-import { CONTROL_PLANE_DEADLINE_MS } from '@kilocode/event-service';
+import { CONTROL_PLANE_DEADLINE_MS, WEBSOCKET_PROTOCOL } from '@kilocode/event-service';
 import { createUtsFixture, FIXTURE_REVOKED_SUBJECT } from '@kilocode/worker-uts-auth/testing';
 import type { ConnectionTicketDO } from '../do/connection-ticket-do';
 import type { UserSessionDO } from '../do/user-session-do';
@@ -251,6 +251,7 @@ describe('event-service WebSocket connection tickets', () => {
   });
 
   it('accepts a fresh ticket once and echoes only the constant subprotocol', async () => {
+    expect(WEBSOCKET_PROTOCOL).toBe(ACCEPTED_PROTOCOL);
     const ticket = await mintTicket('user-ticket-fresh');
 
     const first = await connect(ticket);

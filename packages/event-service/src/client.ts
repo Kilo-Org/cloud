@@ -1,8 +1,11 @@
 import type { ClientMessage, ConnectTicketQuery, EventServiceConfig } from './types';
-import { connectTicketResponseSchema, MAX_CONTEXTS, serverMessageSchema } from './schemas';
+import {
+  connectTicketResponseSchema,
+  MAX_CONTEXTS,
+  serverMessageSchema,
+  WEBSOCKET_PROTOCOL,
+} from './schemas';
 import { CONTROL_PLANE_DEADLINE_MS, withDeadline } from './deadline';
-
-const WEBSOCKET_PROTOCOL = 'kilo.events.v1';
 
 /**
  * Thrown (and surfaced via {@link EventServiceConfig.onUnauthorized}) when the

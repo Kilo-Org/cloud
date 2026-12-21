@@ -80,7 +80,13 @@ revision, and scope to `sandbox.changeFile(path, revision, { scope })`.
 Environment build log cursors are numbers. Use
 `client.environments.getBuild(environmentId, buildId)` to read an immutable
 build record.
+
 ## Isolated repository preflight
+
+Separately running Node.js development controllers holding a Factory workflow bearer should use
+the [authenticated development connection](../../docs/factory-workflow-rollout.md#authenticated-development-connection)
+from `@kilocode/sandbox/development`, not a `KILO_SANDBOX_URL` override or a readiness response
+as proof of Sandbox service identity. This connection is opt-in; it does not change the default client.
 
 For an explicitly admitted development organization, call `client.sandboxes.preflight()` with
 `repositoryPolicy: 'isolated-read-only'` and exactly one GitHub repository with an explicit branch. Use the same body and

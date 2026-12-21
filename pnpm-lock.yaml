@@ -2971,6 +2971,9 @@ importers:
       jscpd:
         specifier: 5.0.16
         version: 5.0.16
+      miniflare:
+        specifier: 5.20261208.1
+        version: 5.20261208.1(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)
       oxc-parser:
         specifier: 0.157.0
         version: 0.157.0

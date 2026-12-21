@@ -137,6 +137,55 @@ Production rejects Factory grant verification. In development, the synthetic-onl
 
 The development HTTP subset uses `ENVIRONMENT=development` on Cloud Agent Next and the local UTS Factory policy. Enable only the synthetic organization through `SANDBOX_V1_ENABLED_IDS` on UTS and Cloud Agent Next; `SANDBOX_V1_MANAGED_COMPUTE_IDS` on Cloud Agent Next can enable managed compute for that organization. These allowlists are not runtime access controls. The `v1-auth`, `v1-admission.postgres`, and `sandbox-v1-workspace` suites exercise the HTTP, ledger, and allocation boundaries with synthetic UTS, Git token, balance, and provider adapters. `FACTORY_GITHUB_DEV_ORIGIN` is for inventory, not runtime GitHub egress. Do not substitute credentials, Docker, a no-write prompt, or a different provider.
 
+### Authenticated development connection
+
+Use a dedicated loopback HTTPS listener for the intended Cloud Agent Next Sandbox v1 Worker and the opt-in `@kilocode/sandbox/development` client in the separate Node.js controller. This is for `kilo-dev` only. The TLS identity is `cloud-agent-next-sandbox-v1.development.kilo.invalid` (Sandbox v1, audience `cloud-agent-next`, environment `development`). The name is used for TLS verification, not DNS. Do not configure this in a browser, Worker isolate, hosted deployment, or untrusted process. The default SDK and Worker settings are unchanged.
+
+On the Cloud host, create a fresh private key and certificate for this development stack, outside the checkout. Run from the Cloud checkout after setting up the development dependencies. Build a dry-run Worker bundle, then start it with a direct workerd TLS listener on a free port. Do not use `wrangler dev --local-protocol https` for this bearer: it terminates TLS in its outer development proxy and forwards to the Worker over a separate HTTP hop.
+
+```sh
+umask 077
+tls_dir=$(mktemp -d "${TMPDIR:-/tmp}/sandbox-v1.XXXXXXXX")
+sandbox_port=8797
+name=cloud-agent-next-sandbox-v1.development.kilo.invalid
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 7 \
+  -subj "/CN=$name" -addext "subjectAltName=DNS:$name" \
+  -addext 'basicConstraints=critical,CA:FALSE' -addext 'extendedKeyUsage=serverAuth' \
+  -keyout "$tls_dir/key.pem" -out "$tls_dir/cert.pem"
+pnpm --filter cloud-agent-next exec wrangler deploy --dry-run --env dev \
+  --containers-rollout none --outdir "$tls_dir/worker"
+pnpm --filter cloud-agent-next run dev:sandbox-tls \
+  "$tls_dir/worker" "$tls_dir/cert.pem" "$tls_dir/key.pem" "$sandbox_port"
+```
+
+The listener uses the Worker's existing `dev` bindings, local development variables, and the worktree's development service registry. If you use a different private registry, set the same `WRANGLER_REGISTRY_PATH` or `CLOUDFLARE_DEV_REGISTRY_PATH` for the listener and the dependency Workers. The direct listener uses separate local state and does not build container images or qualify any provider. Its loopback URL is only for the controller, not `WORKER_URL` or runtime callbacks. Real preflight still fails closed if the managed runtime requirements in [Isolated repository sandboxes](#isolated-repository-sandboxes) are not met. Rebuild the bundle and restart to pick up code changes.
+
+Provision only the public `cert.pem` and the port to the controller through trusted local configuration. Never fetch the pin from the listener, reuse the pair for another service or environment, share the key with the controller, or add this certificate to a global trust store. For rotation, stop the listener and controller, provision a fresh pair and pin, and restart both. Remove the old private key. A controller with a stale pin fails closed.
+
+In the controller's Node.js transport, instantiate the development client with the pinned certificate and the workflow bearer from the [local STS/UTS handoff](#local-factory-sts-handoff). Build the SDK from this revision when consuming a local checkout (`pnpm --filter @kilocode/sandbox build`). `sandboxPort`, `certificatePath`, and `organizationId` below are trusted configuration; `resolveCurrentWorkflowToken` returns the in-memory `cloud-agent-next:sandboxes.v1.use` token for the exact currently verified activation.
+
+```ts
+import { readFile } from 'node:fs/promises';
+import { createDevelopmentSandboxClient } from '@kilocode/sandbox/development';
+
+const sandbox = createDevelopmentSandboxClient({
+  port: sandboxPort,
+  certificate: await readFile(certificatePath, 'utf8'),
+  organizationId,
+  token: resolveCurrentWorkflowToken,
+});
+```
+
+Use this same client for preflight and any separately authorized operation. It verifies the exact leaf and development service name before sending HTTP headers on each connection to `127.0.0.1`. Missing or malformed configuration prevents use; an untrusted certificate or unreachable listener is a transport failure, and a redirect is refused even if it points back to a trusted service. Never fall back to HTTP, a new destination, the default SDK, or another credential. The transport supports HTTP Sandbox v1 methods, not terminal WebSockets. A successful preflight does not authenticate any subsequent connection.
+
+Do not expose this probe to browsers, monitoring callers, or any caller that cannot allocate. This path does not issue a probe-only credential: the existing workflow `use` bearer still admits selected mutations and stays in the authorized controller. TLS authenticates the service to the controller; Sandbox v1 still authenticates and authorizes the caller through UTS on the existing Factory route subset.
+
+The TLS handshake itself contacts only the configured loopback listener. Real repository preflight is a distinct operation: Sandbox checks the UTS grant and organization, checks managed-provider controls and placement, and uses Git Token Service to resolve and prove read-only authority through the organization-owned GitHub App. These checks can contact identity, provider and repository systems even though preflight does not reserve a workspace, allocate compute, or create a chat. Do not use it as offline liveness.
+
+Cloud Web's [sessionless verifier](#sessionless-dispatch-verification) checks live inventory continuity against the original enrollment's integration, installation and repository IDs. The Factory controller must verify the exact current activation and returned integration before minting or dispatching and recheck its attempt fence. Sandbox independently checks the grant's organization and repository name, re-resolves current GitHub App authority at create, then pins the integration and repository IDs for that workspace. A name match in preflight is not continuity proof for the enrollment, and these separate checks are not atomic.
+
+Credential-free verification runs `pnpm --filter @kilocode/sandbox test` and `pnpm --filter cloud-agent-next test test/unit/v1-auth.test.ts`. It sends synthetic workflow credentials across real loopback TLS from a separate process, including a create receipt from a fixture that never creates a sandbox. The route tests stub their external dependencies. Neither check enables hosted admission, performs live allocations or chats, or qualifies a managed provider.
+
 ### Isolated repository sandboxes
 
 This Sandbox v1 configuration is available only to an organization explicitly listed in `SANDBOX_V1_ENABLED_IDS` on an eligible development deployment. A wildcard or user-ID entry alone does not enable it. The caller must use the Sandbox `use` scope under that organization and meet the existing managed-compute admission rules. The Git token service must prove it can mint a read-only token from the organization's own GitHub App integration. Cloud Agent Next must have the managed native provider, default-deny interception, a content-addressed Kilo2 release that declares fresh-allocation support, and UTS runtime handles. Do not treat local Docker networking or a test double as proof that a provider enforces this policy.

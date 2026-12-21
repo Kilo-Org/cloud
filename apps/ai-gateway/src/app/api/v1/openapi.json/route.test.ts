@@ -3,6 +3,12 @@ import { readdirSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import * as openApiRoute from './route';
 import { generateGatewayOpenApiDocument } from '@kilocode/web-shared/lib/ai-gateway/handlers/openapi';
+import {
+  SYSTEM_ONE_MAX_QUESTIONS,
+  SYSTEM_ONE_MAX_QUESTIONS_BYTES,
+  SYSTEM_ONE_MAX_STATE_BYTES,
+  TYPESAFE_MODEL,
+} from '@kilocode/web-shared/lib/ai-gateway/typesafe/schemas';
 
 type JsonObject = Record<string, unknown>;
 
@@ -301,6 +307,29 @@ describe('AI Gateway OpenAPI specification routes', () => {
     expect(systemOneRequestProperties).toHaveProperty('questions');
     expect(systemOneRequestProperties).not.toHaveProperty('messages');
     expect(systemOneRequestProperties).not.toHaveProperty('stream');
+    const systemOneModel = systemOneRequestProperties.model as JsonObject;
+    expect(systemOneModel.default).toBe(TYPESAFE_MODEL);
+    expect(systemOneModel.description).toContain(TYPESAFE_MODEL);
+    const systemOneState = systemOneRequestProperties.state as JsonObject;
+    expect(systemOneState.description).toContain(`${SYSTEM_ONE_MAX_STATE_BYTES / 1024} KiB`);
+    const systemOneQuestions = systemOneRequestProperties.questions as JsonObject;
+    expect(systemOneQuestions.minProperties).toBe(1);
+    expect(systemOneQuestions.maxProperties).toBe(SYSTEM_ONE_MAX_QUESTIONS);
+    expect(systemOneQuestions.description).toContain(String(SYSTEM_ONE_MAX_QUESTIONS));
+    expect(systemOneQuestions.description).toContain(
+      `${SYSTEM_ONE_MAX_QUESTIONS_BYTES / 1024} KiB`
+    );
+    for (const name of [
+      'SystemOneEntry',
+      'SystemOneQuestion',
+      'SystemOneAnswer',
+      'SystemOneRequest',
+      'SystemOneResponse',
+      'SystemOneError',
+    ]) {
+      expect(schemas()).toHaveProperty(name);
+      expect(JSON.stringify(schemas()[name])).not.toContain('$defs');
+    }
 
     const systemOneResponse = schemas().SystemOneResponse;
     expect(systemOneResponse.required).toEqual(

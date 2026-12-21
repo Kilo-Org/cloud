@@ -14,6 +14,10 @@ import {
 } from './schemas';
 
 describe('systemOneRequestSchema', () => {
+  it('uses the shared auto-routing classifier default model', () => {
+    expect(TYPESAFE_MODEL).toBe(DEFAULT_CLASSIFIER_MODEL);
+  });
+
   it('accepts SDK question helpers with structured entries and strips routing overrides', () => {
     const request = {
       state: { text: 'A support request', metadata: [1, true, null] },

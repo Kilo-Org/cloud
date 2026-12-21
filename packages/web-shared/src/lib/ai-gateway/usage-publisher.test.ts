@@ -300,13 +300,30 @@ describe('enqueueUsage', () => {
   test('bounds a real HTTP request that never responds to its timeout', async () => {
     let requests = 0;
     let hang = false;
+    const { promise: requestReceived, resolve: markRequestReceived } =
+      Promise.withResolvers<void>();
     const server = createServer((_request, response) => {
       if (hang) {
         requests++;
+        markRequestReceived();
         return;
       }
       response.writeHead(202);
       response.end();
+    });
+    // Arm the real timeout only after the server receives the request. A test-only timeout much
+    // shorter than production otherwise races loopback connect on a loaded event loop and can
+    // abort before the request reaches the server at all.
+    const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+    const timeout = jest.spyOn(AbortSignal, 'timeout').mockImplementation(ms => {
+      const controller = new AbortController();
+      void requestReceived.then(() => {
+        const signal = realTimeout(ms);
+        if (signal.aborted) controller.abort(signal.reason);
+        else
+          signal.addEventListener('abort', () => controller.abort(signal.reason), { once: true });
+      });
+      return controller.signal;
     });
     try {
       await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -328,6 +345,8 @@ describe('enqueueUsage', () => {
         reason: 'timeout',
       });
       const elapsed = performance.now() - start;
+      expect(timeout).toHaveBeenCalledTimes(1);
+      expect(timeout).toHaveBeenCalledWith(timings.timeoutMs);
       expect(elapsed).toBeGreaterThanOrEqual(timings.timeoutMs - 10);
       expect(elapsed).toBeLessThan(timings.timeoutMs + 500);
       expect(requests).toBe(1);

@@ -79,7 +79,7 @@ describe('scrubBrowserSentryEvent', () => {
     });
     if (event.request) {
       event.request.url = 'https://app.example.com/invite/url@example.com/enc%40example.com?x=1';
-      event.request.headers = { ...event.request.headers, 'x-forwarded-user': 'hdr@example.com' };
+      event.request.headers = { ...event.request.headers, 'user-agent': 'Bot hdr@example.com' };
     }
     const result = scrubBrowserSentryEvent(event);
     expect(result).not.toBeNull();

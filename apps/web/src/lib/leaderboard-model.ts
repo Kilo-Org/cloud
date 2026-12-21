@@ -1,3 +1,4 @@
+import * as dbSchemaTypes from '@kilocode/db/schema-types';
 import { isLatestAliasId } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 
@@ -13,7 +14,7 @@ export const LEADERBOARD_MODEL_SQL = `case
 // from an organization's BYOK private provider are left out. A private provider in catalog
 // mode serves a public catalog id, so those rows stay.
 export const LEADERBOARD_PUBLIC_MODEL_SQL = `mu.provider != 'custom'
-        and coalesce(mu.requested_model, mu.model, '') !~ '^private-[a-z0-9]{10}/'`;
+        and coalesce(mu.requested_model, mu.model, '') !~ '^${dbSchemaTypes.BYOK_PRIVATE_PROVIDER_ID_PREFIX}${dbSchemaTypes.BYOK_PRIVATE_PROVIDER_ID_SUFFIX_SOURCE}/'`;
 
 // The served model for latest alias rows, used when the gateway cannot resolve the alias.
 export const LEADERBOARD_SERVED_MODEL_SQL = `case when mu.requested_model like '~%' then mu.model end`;

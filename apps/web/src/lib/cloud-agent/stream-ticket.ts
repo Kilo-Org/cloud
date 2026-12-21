@@ -36,7 +36,7 @@ export async function signStreamTicket(
     },
     await readDedicatedOrNextAuthSecret('CLOUD_AGENT_STREAM_TICKET_SECRET'),
     {
-      algorithm: 'HS256',
+      algorithm: 'HS384',
       expiresIn: expiresInSeconds,
       audience: 'cloud-agent-stream',
     }

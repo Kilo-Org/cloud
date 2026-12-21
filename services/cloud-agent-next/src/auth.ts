@@ -228,7 +228,7 @@ export function mintPreviewSessionToken(
 ): string {
   const exp = previewSessionExpirySeconds(claims, nowSeconds);
   return jwt.sign({ ...claims, type: 'preview_session', exp }, secret, {
-    algorithm: 'HS256',
+    algorithm: 'HS384',
     noTimestamp: true,
     audience: PREVIEW_SESSION_AUDIENCE,
   });

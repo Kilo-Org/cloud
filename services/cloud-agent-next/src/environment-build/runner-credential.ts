@@ -34,7 +34,7 @@ export function mintRunnerCredential(claims: RunnerCredentialClaims, secret: str
       aud: RUNNER_AUDIENCE,
     }),
     secret,
-    { algorithm: 'HS256', noTimestamp: true }
+    { algorithm: 'HS384', noTimestamp: true }
   );
 }
 

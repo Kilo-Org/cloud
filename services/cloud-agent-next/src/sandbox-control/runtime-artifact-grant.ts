@@ -27,7 +27,7 @@ export function mintRuntimeArtifactGrant(
   return jwt.sign(
     { type: 'runtime_artifact_read', hashes: hashesSchema.parse(hashes), exp: expiresAt / 1000 },
     secret,
-    { algorithm: 'HS256', audience }
+    { algorithm: 'HS384', audience }
   );
 }
 

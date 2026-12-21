@@ -3917,6 +3917,82 @@ describe('secret-crud serve flow', () => {
     const withHeader = await listedRow({ 'x-sts-secret-crud-include-rejected-by': '1' });
     expect('rejectedBySub' in withHeader).toBe(true);
     expect(withHeader.rejectedBySub).toBe('admin-2');
+
+    // RFC 9470 HTTP boundary: a stale passkey approval token answers 401 with step-up challenge.
+    const submitForStale = await serveSecretCrud(
+      STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
+      {
+        environment: 'production',
+        operation: 'update',
+        folder: '/workloads/fly-app',
+        key: 'STALE_HTTP_KEY',
+        reasonCode: 'config_fix',
+        ticketRef: 'PR#9470',
+      },
+      staff('requester-serve'),
+      deps([])
+    );
+    if (submitForStale.status !== 'ok' || submitForStale.request === undefined) {
+      throw new Error(`submit failed: ${JSON.stringify(submitForStale)}`);
+    }
+    const staleRequestId = submitForStale.request.id;
+    const challengeForStale = await serveSecretCrud(
+      STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
+      { requestId: staleRequestId, decision: 'approve' },
+      staff('admin-1'),
+      deps([])
+    );
+    if (challengeForStale.status !== 'ok' || challengeForStale.approvalNonce === undefined) {
+      throw new Error(`challenge failed: ${JSON.stringify(challengeForStale)}`);
+    }
+    const staleApproveToken = await signToken(utsTokenSigner, {
+      iss: UTS_ENDPOINTS[config.environment].issuer,
+      aud: STS_SECRET_CRUD.audience,
+      sub: 'admin-1',
+      client_id: 'kilo-web',
+      scope: 'sts:secret-crud.approve',
+      sid: 'http-session-stale',
+      jti: 'http-staff-stale',
+      iat: nowSeconds,
+      exp: nowSeconds + 300,
+      env: config.environment,
+      auth_time: nowSeconds - 3600,
+      amr: ['passkey'],
+      authorization_details: [
+        {
+          type: 'sts_secret_crud_decision',
+          action: 'approve',
+          request_id: staleRequestId,
+          nonce: challengeForStale.approvalNonce,
+        },
+      ],
+    });
+    const staleBody = JSON.stringify({
+      requestId: staleRequestId,
+      approvalNonce: challengeForStale.approvalNonce,
+    });
+    const staleResponse = await handleSecretCrudRequest({
+      request: new Request(`${config.issuer}${STS_SECRET_CRUD_APPROVE_REQUEST_PATH}`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${workloadToken}`,
+          'x-uts-staff-authorization': `Bearer ${staleApproveToken}`,
+        },
+        body: staleBody,
+      }),
+      env: { ...env, UTS_FEED: feed },
+      config,
+      policies: policiesIndex,
+      loadTokenJwks: async () => [workloadJwk],
+      readBody: async () => ({ status: 'ok', text: staleBody }),
+      waitUntil: () => undefined,
+    });
+    expect(staleResponse.status).toBe(401);
+    expect(staleResponse.headers.get('www-authenticate')).toBe(
+      `Bearer error="insufficient_user_authentication", error_description="approver passkey step-up required", acr_values="urn:kilocode:acr:aal2", max_age="600", resource_metadata="${config.issuer}/.well-known/oauth-protected-resource"`
+    );
+    expect(await staleResponse.json()).toEqual({ status: 'refused', reason: 'step_up_stale' });
   });
 
   it('enforces the RFC 9068 at+jwt typ header on workload tokens before reading the body', async () => {

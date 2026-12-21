@@ -34,6 +34,7 @@ const FLY_ISSUER = 'https://oidc.fly.io/acme';
 
 const TEST_SCOPES = {
   gateway: { scopes: ['gateway:models.read', 'gateway:models.write'] },
+  sts: { scopes: ['sts:secret-crud'] },
   other: { scopes: ['other:read'] },
 } as const;
 
@@ -49,7 +50,7 @@ identity:
   app: fly-app
   appId: '2222'
 secrets: []
-scopes: ['gateway:models.read']
+scopes: ['gateway:models.read', 'sts:secret-crud']
 `,
   },
   { scopeRegistry: TEST_SCOPES }
@@ -76,14 +77,15 @@ describe('STS RFC 8414 & RFC 9728 metadata endpoints', () => {
     const get = await SELF.fetch(`${config.issuer}${STS_AUTHORIZATION_SERVER_METADATA_PATH}`);
     expect(get.status).toBe(200);
     expect(get.headers.get('cache-control')).toBe('public, max-age=300');
-    expect(await get.json()).toEqual({
+    const metadata = (await get.json()) as Record<string, unknown>;
+    expect(metadata).toEqual({
       issuer: config.issuer,
       jwks_uri: `${config.issuer}/.well-known/jwks.json`,
       token_endpoint: `${config.issuer}${STS_OAUTH_TOKEN_HTTP_PATH}`,
-      response_types_supported: [],
       grant_types_supported: [OAUTH_TOKEN_EXCHANGE_GRANT_TYPE],
       token_endpoint_auth_methods_supported: ['none'],
     });
+    expect('response_types_supported' in metadata).toBe(false);
 
     const head = await SELF.fetch(`${config.issuer}${STS_AUTHORIZATION_SERVER_METADATA_PATH}`, {
       method: 'HEAD',
@@ -201,6 +203,21 @@ describe('STS RFC 8693 OAuth 2.0 Token Exchange facade (POST /oauth/token)', () 
     });
     expect(payload.sub).toBe('service:fly-app');
     expect(payload.scope).toBe('gateway:models.read');
+
+    // Echoing the RFC 9728 `resource` origin (`config.issuer`) succeeds for `sts:*` scopes.
+    const stsResourceResponse = await exchange(
+      new URLSearchParams({
+        grant_type: OAUTH_TOKEN_EXCHANGE_GRANT_TYPE,
+        subject_token: '__VALID__',
+        subject_token_type: OAUTH_TOKEN_TYPE_ID_TOKEN,
+        scope: 'sts:secret-crud',
+        resource: config.issuer,
+        audience: config.issuer,
+      })
+    );
+    expect(stsResourceResponse.status).toBe(200);
+    const stsBody = (await stsResourceResponse.json()) as Record<string, unknown>;
+    expect(stsBody.scope).toBe('sts:secret-crud');
   });
 
   it('rejects non-POST, non-form Content-Type, unsupported grant_type, and actor_token', async () => {
@@ -208,9 +225,20 @@ describe('STS RFC 8693 OAuth 2.0 Token Exchange facade (POST /oauth/token)', () 
     expect(get.status).toBe(405);
     expect(get.headers.get('allow')).toBe('POST');
 
-    const jsonReq = await exchange(new URLSearchParams(), { contentType: 'application/json' });
+    const jsonReq = await exchange(
+      new URLSearchParams({
+        grant_type: OAUTH_TOKEN_EXCHANGE_GRANT_TYPE,
+        subject_token: '__VALID__',
+        subject_token_type: OAUTH_TOKEN_TYPE_ID_TOKEN,
+        scope: 'gateway:models.read',
+      }),
+      { contentType: 'application/json' }
+    );
     expect(jsonReq.status).toBe(400);
-    expect(await jsonReq.json()).toMatchObject({ error: 'invalid_request' });
+    expect(await jsonReq.json()).toEqual({
+      error: 'invalid_request',
+      error_description: 'content-type must be application/x-www-form-urlencoded',
+    });
 
     const wrongGrant = await exchange(
       new URLSearchParams({
@@ -289,11 +317,19 @@ describe('STS RFC 8693 OAuth 2.0 Token Exchange facade (POST /oauth/token)', () 
       {
         method: 'POST',
         headers: { 'content-type': 'application/x-www-form-urlencoded' },
-        body: '',
+        body: new URLSearchParams({
+          grant_type: OAUTH_TOKEN_EXCHANGE_GRANT_TYPE,
+          subject_token: 'some.jwt.token',
+          subject_token_type: OAUTH_TOKEN_TYPE_ID_TOKEN,
+          scope: 'gateway:models.read',
+        }).toString(),
       }
     );
     expect(withQuery.status).toBe(400);
-    expect(await withQuery.json()).toMatchObject({ error: 'invalid_request' });
+    expect(await withQuery.json()).toEqual({
+      error: 'invalid_request',
+      error_description: 'send token exchange parameters in the form body',
+    });
 
     const oversized = await SELF.fetch(`${config.issuer}${STS_OAUTH_TOKEN_HTTP_PATH}`, {
       method: 'POST',

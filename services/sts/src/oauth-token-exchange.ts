@@ -71,8 +71,12 @@ function isFormContentType(value: string | null): boolean {
   return value.split(';')[0].trim().toLowerCase() === 'application/x-www-form-urlencoded';
 }
 
-function matchesAudienceTarget(value: string, audience: string): boolean {
-  return value === audience || value === `${RESOURCE_PREFIX}${audience}`;
+function matchesAudienceTarget(value: string, audience: string, stsIssuer: string): boolean {
+  return (
+    value === audience ||
+    value === `${RESOURCE_PREFIX}${audience}` ||
+    (audience === 'sts' && value === stsIssuer)
+  );
 }
 
 export async function handleOAuthTokenExchange(params: {
@@ -164,7 +168,8 @@ export async function handleOAuthTokenExchange(params: {
   const audienceParam = singleParam(form, 'audience');
   if (
     audienceParam.status === 'repeated' ||
-    (audienceParam.status === 'present' && audienceParam.value !== audience)
+    (audienceParam.status === 'present' &&
+      !matchesAudienceTarget(audienceParam.value, audience, config.issuer))
   ) {
     return oauthError('invalid_target', 400, 'audience must match the requested scope audience');
   }
@@ -172,7 +177,7 @@ export async function handleOAuthTokenExchange(params: {
   const resources = rawResources.filter(value => value !== '');
   if (
     rawResources.length > 1 ||
-    (resources.length === 1 && !matchesAudienceTarget(resources[0], audience))
+    (resources.length === 1 && !matchesAudienceTarget(resources[0], audience, config.issuer))
   ) {
     return oauthError('invalid_target', 400, 'resource must match the requested scope audience');
   }

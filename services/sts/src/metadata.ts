@@ -11,13 +11,15 @@ import type { StsConfig } from './env';
 
 export const OAUTH_TOKEN_EXCHANGE_GRANT_TYPE = 'urn:ietf:params:oauth:grant-type:token-exchange';
 
-/** RFC 8414 Authorization Server Metadata for STS. */
+/**
+ * RFC 8414 Authorization Server Metadata for STS. STS serves no authorization endpoint, so
+ * `response_types_supported` is omitted per RFC 8414 §3.2 (zero-element arrays MUST be omitted).
+ */
 export function stsAuthorizationServerMetadata(config: StsConfig) {
   return {
     issuer: config.issuer,
     jwks_uri: `${config.issuer}${JWKS_PATH}`,
     token_endpoint: `${config.issuer}${STS_OAUTH_TOKEN_HTTP_PATH}`,
-    response_types_supported: [],
     grant_types_supported: [OAUTH_TOKEN_EXCHANGE_GRANT_TYPE],
     token_endpoint_auth_methods_supported: ['none'],
   };

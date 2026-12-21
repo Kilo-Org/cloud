@@ -591,10 +591,12 @@ describe('enrollUnenrolledGitForgeGrants', () => {
   });
 
   it('refuses a bearer request, which carries no browser consent', async () => {
+    const { manager } = await workspaceFixture();
+
     await expect(
       enrollUnenrolledGitForgeGrants({
-        userId: 'test-user',
-        headers: new Headers({ authorization: 'Bearer fixture' }),
+        userId: manager.id,
+        headers: new Headers({ cookie: SESSION_A, authorization: 'Bearer fixture' }),
         webSessionId,
       })
     ).resolves.toEqual({ bitbucketWorkspace: EMPTY, bitbucketCodeReview: EMPTY });

@@ -23,5 +23,8 @@ export function buildUpstreamBody(body: TranscriptionRequest): Record<string, un
   const upstreamBody: Record<string, unknown> = { ...body };
   delete upstreamBody.models;
   delete upstreamBody.fallbacks;
+  delete upstreamBody.plugins;
+  delete upstreamBody.tools;
+  delete upstreamBody.tool_choice;
   return upstreamBody;
 }

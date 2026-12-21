@@ -40,7 +40,20 @@ describe('buildUpstreamBody', () => {
     ['string fallbacks', { fallbacks: 'openai/gpt-4o' }],
     ['object fallbacks', { fallbacks: { model: 'openai/gpt-4o' } }],
     ['empty array fallbacks', { fallbacks: [] }],
-  ])('strips fallback model fields (%s)', (_, fallbackFields) => {
+    ['array plugins', { plugins: [{ id: 'web' }] }],
+    ['null plugins', { plugins: null }],
+    ['string plugins', { plugins: 'web' }],
+    ['object plugins', { plugins: { id: 'web' } }],
+    ['empty array plugins', { plugins: [] }],
+    ['array tools', { tools: [{ type: 'web_search' }] }],
+    ['null tools', { tools: null }],
+    ['string tools', { tools: 'web_search' }],
+    ['object tools', { tools: { type: 'web_search' } }],
+    ['empty array tools', { tools: [] }],
+    ['string tool_choice', { tool_choice: 'auto' }],
+    ['null tool_choice', { tool_choice: null }],
+    ['object tool_choice', { tool_choice: { type: 'function' } }],
+  ])('strips unsupported upstream fields (%s)', (_, strippedFields) => {
     const body = TranscriptionRequestSchema.parse({
       model: 'openai/gpt-4o-mini-transcribe',
       input_audio: { data: 'UklGRiQA', format: 'wav' },
@@ -50,7 +63,7 @@ describe('buildUpstreamBody', () => {
       safety_identifier: 'safety-id',
       user: 'user-id',
       custom_field: 'kept',
-      ...fallbackFields,
+      ...strippedFields,
     });
 
     expect(buildUpstreamBody(body)).toEqual({

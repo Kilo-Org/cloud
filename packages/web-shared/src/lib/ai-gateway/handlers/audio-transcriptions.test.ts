@@ -712,7 +712,7 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
     });
   });
 
-  it('strips caller-supplied fallback model fields from the upstream request', async () => {
+  it('strips caller-supplied plugin and tool fields from the upstream request', async () => {
     setUserAuth();
     mockedFetch.mockResolvedValue(
       makeUpstreamResponse({
@@ -731,6 +731,9 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
         temperature: 0,
         models: ['openai/gpt-4o'],
         fallbacks: [{ model: 'openai/gpt-4o' }],
+        plugins: [{ id: 'web' }],
+        tools: [{ type: 'web_search' }],
+        tool_choice: 'auto',
       }) as never
     );
 
@@ -739,6 +742,9 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
     const upstream = JSON.parse(init?.body as string);
     expect(upstream).not.toHaveProperty('models');
     expect(upstream).not.toHaveProperty('fallbacks');
+    expect(upstream).not.toHaveProperty('plugins');
+    expect(upstream).not.toHaveProperty('tools');
+    expect(upstream).not.toHaveProperty('tool_choice');
     expect(upstream).toMatchObject({
       model: 'openai/gpt-4o-mini-transcribe',
       input_audio: { data: 'UklGRiQA', format: 'wav' },

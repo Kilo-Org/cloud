@@ -1,6 +1,7 @@
 import {
   SecurityNoticeAttemptSchema,
   UTS_NOTICE_ATTEMPT_OUTCOMES,
+  UTS_NOTICE_DELIVERIES,
   UTS_NOTICE_DELIVERY_MAX_ROUNDS,
   UTS_NOTICE_KINDS,
   UTS_OAUTH_PROVIDER_DISPLAY_NAMES,
@@ -14,7 +15,7 @@ import {
   OPERATION_DEADLINE_MS,
   TRANSACTION_LOCK_TIMEOUT,
 } from '../../src/db/client';
-import { noticeAttemptOutcome, noticeKind } from '../../src/db/tables';
+import { noticeAttemptOutcome, noticeDelivery, noticeKind } from '../../src/db/tables';
 import { credentialNotices } from '../../src/notices/credential';
 import {
   type NoticeDeps,
@@ -126,6 +127,10 @@ describe('notice kinds', () => {
 
   it('match the identity-store attempt outcomes in the contract list', () => {
     expect([...UTS_NOTICE_ATTEMPT_OUTCOMES]).toEqual([...noticeAttemptOutcome.enumValues]);
+  });
+
+  it('match the identity-store delivery enum in the contract list', () => {
+    expect([...UTS_NOTICE_DELIVERIES]).toEqual([...noticeDelivery.enumValues]);
   });
 
   it('accept the final delivery round and refuse the next one', () => {

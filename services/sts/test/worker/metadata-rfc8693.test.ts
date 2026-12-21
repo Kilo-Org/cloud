@@ -50,8 +50,8 @@ scopes:
 });
 
 const TEST_SCOPES = {
-  gateway: ['gateway:models.read', 'gateway:models.write'],
-  other: ['other:read'],
+  gateway: { scopes: ['gateway:models.read', 'gateway:models.write'] },
+  other: { scopes: ['other:read'] },
 } as const;
 
 const AUTHORITY: MintAuthority = {
@@ -127,7 +127,10 @@ describe('STS RFC 8414 & RFC 9728 metadata endpoints', () => {
 });
 
 describe('STS RFC 8693 OAuth 2.0 Token Exchange facade (POST /oauth/token)', () => {
-  async function exchange(body: URLSearchParams, options?: { method?: string; contentType?: string }) {
+  async function exchange(
+    body: URLSearchParams,
+    options?: { method?: string; contentType?: string }
+  ) {
     const provider = await createProvider(FLY_ISSUER, config.issuer);
     const subjectToken = await signToken(
       provider,

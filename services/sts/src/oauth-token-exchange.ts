@@ -92,7 +92,11 @@ export async function handleOAuthTokenExchange(params: {
     return oauthError('invalid_request', 400, 'send token exchange parameters in the form body');
   }
   if (!isFormContentType(request.headers.get('content-type'))) {
-    return oauthError('invalid_request', 400, 'content-type must be application/x-www-form-urlencoded');
+    return oauthError(
+      'invalid_request',
+      400,
+      'content-type must be application/x-www-form-urlencoded'
+    );
   }
 
   const raw = await params.readBody(request, TOKEN_REQUEST_MAX_BODY_BYTES);
@@ -143,11 +147,7 @@ export async function handleOAuthTokenExchange(params: {
     );
   }
   if (!ALLOWED_SUBJECT_TOKEN_TYPES.has(subjectTokenType.value)) {
-    return oauthError(
-      'invalid_request',
-      400,
-      'subject_token_type must be id_token or jwt'
-    );
+    return oauthError('invalid_request', 400, 'subject_token_type must be id_token or jwt');
   }
 
   const scopeParam = singleParam(form, 'scope');
@@ -169,7 +169,10 @@ export async function handleOAuthTokenExchange(params: {
     return oauthError('invalid_target', 400, 'audience must match the requested scope audience');
   }
   const resources = form.getAll('resource').filter(value => value !== '');
-  if (resources.length > 1 || (resources.length === 1 && !matchesAudienceTarget(resources[0], audience))) {
+  if (
+    resources.length > 1 ||
+    (resources.length === 1 && !matchesAudienceTarget(resources[0], audience))
+  ) {
     return oauthError('invalid_target', 400, 'resource must match the requested scope audience');
   }
 

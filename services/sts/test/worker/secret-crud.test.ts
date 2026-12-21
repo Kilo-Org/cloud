@@ -3740,8 +3740,8 @@ describe('secret-crud serve flow', () => {
       });
       expect(response.status).toBe(401);
       expect(response.headers.get('www-authenticate')).toContain(
-      `Bearer resource_metadata="${config.issuer}/.well-known/oauth-protected-resource"`
-    );
+        `Bearer resource_metadata="${config.issuer}/.well-known/oauth-protected-resource"`
+      );
       expect(response.headers.get('content-type')).toBe('application/json');
       expect(response.headers.get('cache-control')).toBe('no-store');
       await expect(response.json()).resolves.toEqual({ status: 'identity_rejected' });
@@ -3982,8 +3982,8 @@ describe('secret-crud serve flow', () => {
       const { response, reads } = await callList(await signWorkload(typ));
       expect(response.status).toBe(401);
       expect(response.headers.get('www-authenticate')).toContain(
-      `Bearer resource_metadata="${config.issuer}/.well-known/oauth-protected-resource"`
-    );
+        `Bearer resource_metadata="${config.issuer}/.well-known/oauth-protected-resource"`
+      );
       expect(response.headers.get('content-type')).toBe('application/json');
       expect(response.headers.get('cache-control')).toBe('no-store');
       await expect(response.json()).resolves.toEqual({ status: 'identity_rejected' });

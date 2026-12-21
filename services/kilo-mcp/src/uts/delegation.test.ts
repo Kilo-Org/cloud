@@ -1,10 +1,27 @@
 import { expect, it, vi } from 'vitest';
 import {
+  KILO_API_MCP_CALL_SCOPE,
+  KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_API_MCP_READ_SCOPE,
+} from '@kilocode/uts-contracts';
+import {
   createKiloApiAuthorizer,
   DELEGATION_TIMEOUT_MS,
+  delegatedScopeOf,
   type KiloApiDelegationRequest,
   type KiloApiDelegationResult,
 } from './delegation';
+
+it.each([
+  [{}, KILO_API_MCP_READ_SCOPE],
+  [{ target: 'tools/call' }, KILO_API_MCP_CALL_SCOPE],
+  [
+    { scope: KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE },
+    KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  ],
+] as const)('derives the delegated scope for %j', (request, expected) => {
+  expect(delegatedScopeOf(request)).toBe(expected);
+});
 
 it.each<KiloApiDelegationResult>([
   { status: 'issued', accessToken: 'stale', expiresInSeconds: 300 },

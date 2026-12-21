@@ -1,4 +1,8 @@
-import type { KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE } from '@kilocode/uts-contracts';
+import {
+  KILO_API_MCP_CALL_SCOPE,
+  KILO_API_MCP_READ_SCOPE,
+  type KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+} from '@kilocode/uts-contracts';
 import { JsonRpcFailure } from '../types';
 
 /** JSON-RPC codes, as in index.ts and call.ts. */
@@ -14,6 +18,21 @@ export type KiloApiDelegationRequest = {
   target?: string;
   scope?: typeof KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE;
 };
+
+type DelegatedScope =
+  | typeof KILO_API_MCP_READ_SCOPE
+  | typeof KILO_API_MCP_CALL_SCOPE
+  | typeof KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE;
+
+/** The Kilo API scope a delegation request asks for and the exchanged token must carry. */
+export function delegatedScopeOf(
+  request: Pick<KiloApiDelegationRequest, 'target' | 'scope'>
+): DelegatedScope {
+  return (
+    request.scope ??
+    (request.target === undefined ? KILO_API_MCP_READ_SCOPE : KILO_API_MCP_CALL_SCOPE)
+  );
+}
 
 export type KiloApiDelegationResult =
   /** A Kilo API access token and its lifetime in seconds (1 to 300, checked by the transport). */

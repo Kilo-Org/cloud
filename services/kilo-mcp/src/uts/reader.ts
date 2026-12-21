@@ -1,7 +1,5 @@
 import {
-  KILO_API_MCP_CALL_SCOPE,
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
-  KILO_API_MCP_READ_SCOPE,
   UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_TOKEN_EXCHANGE_ACTOR,
   KILO_MCP_AUDIENCE,
@@ -27,7 +25,12 @@ import {
 import { ORGANIZATION_ID_HEADER } from '../auth';
 import type { UtsForwardedAuth, UtsGrantProps } from '../types';
 import { utsTokenScope } from './bearer';
-import { createKiloApiAuthorizer, type KiloApiDelegation } from './delegation';
+import {
+  createKiloApiAuthorizer,
+  delegatedScopeOf,
+  type KiloApiDelegation,
+  type KiloApiDelegationRequest,
+} from './delegation';
 
 /** RFC 9728 metadata URL of a resource with a path (`/.well-known/...` inserted before it). */
 export function resourceMetadataUrlOf(resource: string): string {
@@ -279,18 +282,13 @@ export function createKiloMcpUts(): KiloMcpUts {
                 return { status: 'failed' };
               }
               const orgPending = props.catalogScope === KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE;
-              const exchanged = await deployment.delegation(
-                orgPending
-                  ? { ...request, scope: KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE }
-                  : request
-              );
+              const delegateRequest: KiloApiDelegationRequest = orgPending
+                ? { ...request, scope: KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE }
+                : request;
+              const exchanged = await deployment.delegation(delegateRequest);
               if (exchanged.status !== 'issued') return exchanged;
               request.signal.throwIfAborted();
-              const scope = orgPending
-                ? KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE
-                : target === undefined
-                  ? KILO_API_MCP_READ_SCOPE
-                  : KILO_API_MCP_CALL_SCOPE;
+              const scope = delegatedScopeOf(delegateRequest);
               const verified = await verifierFor(deployment, 'kilo-api', resource).verify(
                 `Bearer ${exchanged.accessToken}`,
                 { issuer: 'uts', scope, requiresSession: true },

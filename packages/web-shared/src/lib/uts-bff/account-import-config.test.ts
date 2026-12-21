@@ -28,7 +28,7 @@ it.each(['development', 'test'])('requires UTS browser opt-in in %s', nodeEnv =>
 });
 
 it('selects only the configured live drain scope and fails closed otherwise', () => {
-  const enabled = { ...production, UTS_ACCOUNT_IMPORT_SCRUB: 'on' };
+  const enabled = production;
   expect(utsAccountImportDrain(enabled)).toBeNull();
   expect(utsAccountImportDrain({ ...enabled, UTS_ACCOUNT_IMPORT_DRAIN: 'all' })).toEqual({
     mode: 'all',

@@ -1,6 +1,5 @@
 import type { OpenAI } from 'openai';
 import type { EventSourceMessage } from 'eventsource-parser';
-import { captureMessage, startInactiveSpan } from '@sentry/nextjs';
 import type { Span } from '@sentry/nextjs';
 import { z } from 'zod';
 import type { ProviderType } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
@@ -14,21 +13,22 @@ import type {
 import type { GatewayResponsesRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import {
   contentPartSchema,
-  drainSseStream,
-  nonEmptyStringSchema,
+  createSseUsageStreamState,
+  processSseUsageStream,
+  reasoningTokenDetailsSchema,
   reportUpstreamStreamError,
   selectUsageCostFields,
   upstreamStreamErrorSchema,
   usageCostSchema,
   vercelProviderMetadataSchema,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.shared';
-import { isErrorFinishReason } from '@kilocode/web-shared/lib/ai-gateway/finishReason';
 import type { AiProviderMetadataCapture } from '@kilocode/web-shared/lib/r2/kilo-routing-decision';
 import { classifySystemPrompt } from '@kilocode/web-shared/lib/ai-gateway/system-prompt-kind';
 
 const responsesUsageSchema = usageCostSchema.extend({
   input_tokens: z.number().nullish(),
   output_tokens: z.number().nullish(),
+  output_tokens_details: reasoningTokenDetailsSchema,
   input_tokens_details: z
     .object({ cached_tokens: z.number().nullish(), cache_write_tokens: z.number().nullish() })
     .nullish(),
@@ -44,35 +44,46 @@ const responseSchema = z.object({
   status: z.unknown().optional(),
 });
 
+const responseLifecycleEventTypes = new Set([
+  'response.created',
+  'response.in_progress',
+  'response.completed',
+  'response.failed',
+  'response.incomplete',
+  'response.queued',
+]);
+
 const responseEventSchema = z
   .object({
     type: z.string(),
     code: z.string().nullish().catch(undefined),
     delta: z.unknown().optional(),
+    item: z.unknown().optional(),
     response: responseSchema.nullish(),
     error: upstreamStreamErrorSchema.nullish(),
   })
-  .refine(
-    event =>
-      ![
-        'response.created',
-        'response.in_progress',
-        'response.completed',
-        'response.failed',
-        'response.incomplete',
-        'response.queued',
-      ].includes(event.type) || event.response != null
-  );
+  .refine(event => {
+    if (responseLifecycleEventTypes.has(event.type)) return event.response != null;
+    return event.type !== 'response.output_text.delta' || typeof event.delta === 'string';
+  });
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0;
+}
 
 // Every `*.delta` event streams generated output: text, refusals, reasoning,
 // tool-call arguments, or audio. A tool call's name arrives with its item.
-const generatedOutputEventSchema = z.union([
-  z.looseObject({ type: z.string().endsWith('.delta'), delta: nonEmptyStringSchema }),
-  z.looseObject({
-    type: z.literal('response.output_item.added'),
-    item: z.looseObject({ name: nonEmptyStringSchema }),
-  }),
-]);
+function isGeneratedOutputEvent(event: z.infer<typeof responseEventSchema>): boolean {
+  if (event.type.endsWith('.delta')) return isNonEmptyString(event.delta);
+  if (event.type !== 'response.output_item.added') return false;
+  const item = event.item;
+  return (
+    typeof item === 'object' &&
+    item !== null &&
+    'name' in item &&
+    isNonEmptyString((item as { name?: unknown }).name)
+  );
+}
 
 const responseOutputItemSchema = z
   .object({
@@ -95,6 +106,7 @@ export function processResponsesApiUsage(
   // OpenAI-style input_tokens already includes cached and cache-write tokens.
   const inputTokens = usage?.input_tokens ?? 0;
   const outputTokens = usage?.output_tokens ?? 0;
+  const reasoningTokens = usage?.output_tokens_details?.reasoning_tokens ?? undefined;
   const cacheHitTokens = usage?.input_tokens_details?.cached_tokens ?? 0;
   const cacheWriteTokens = usage?.input_tokens_details?.cache_write_tokens ?? 0;
 
@@ -105,7 +117,7 @@ export function processResponsesApiUsage(
     'responses_sse_processing',
     provider
   );
-  return { inputTokens, outputTokens, cacheHitTokens, cacheWriteTokens, ...costs };
+  return { inputTokens, outputTokens, reasoningTokens, cacheHitTokens, cacheWriteTokens, ...costs };
 }
 
 function extractResponseContent(output: z.infer<typeof responseOutputItemSchema>[]): string {
@@ -128,19 +140,10 @@ export async function parseResponsesMicrodollarUsageFromStream(
   requestStartedAt?: number,
   metadataCapture?: AiProviderMetadataCapture
 ): Promise<MicrodollarUsageStats> {
-  openrouterRequestSpan?.end();
-  const streamProcessingSpan = startInactiveSpan({
-    name: 'responses-stream-processing',
-    op: 'performance',
-  });
-  let messageId: string | null = null;
-  let model: string | null = null;
-  let responseContent = '';
-  let reportedError = statusCode >= 400;
+  const state = createSseUsageStreamState(statusCode);
   let usage: ResponsesApiUsage | null = null;
   let providerMetadata: VercelProviderMetaData | null = null;
-  let inference_provider: string | null = null;
-  let finish_reason: unknown = null;
+  let firstOutputObserved = false;
 
   const onEvent = (event: EventSourceMessage) => {
     if (event.data === '[DONE]') {
@@ -155,7 +158,8 @@ export async function parseResponsesMicrodollarUsageFromStream(
     const eventProviderMetadata = json.response?.provider_metadata;
 
     if (json.error != null) {
-      reportedError = true;
+      state.reportedError = true;
+      const { messageId, model, inference_provider } = state;
       reportUpstreamStreamError({
         label: 'Responses API error',
         source: 'responses_sse_processing',
@@ -166,9 +170,8 @@ export async function parseResponsesMicrodollarUsageFromStream(
       });
     }
 
-    if (json.type === 'response.output_text.delta') {
-      const delta = z.string().parse(json.delta);
-      if (delta) responseContent += delta;
+    if (json.type === 'response.output_text.delta' && typeof json.delta === 'string') {
+      if (json.delta) state.responseContent += json.delta;
     }
 
     // Extract metadata whenever json.response is present so that aborted
@@ -176,17 +179,18 @@ export async function parseResponsesMicrodollarUsageFromStream(
     // response.created and response.in_progress.
     if (json.response) {
       const response = json.response;
-      messageId = response.id ?? messageId;
-      model = response.model ?? model;
+      state.messageId = response.id ?? state.messageId;
+      state.model = response.model ?? state.model;
       if (response.usage) {
         usage = response.usage;
+        state.hasUsage = true;
       }
       if (eventProviderMetadata) {
         providerMetadata = eventProviderMetadata;
-        inference_provider =
-          eventProviderMetadata.gateway?.routing?.finalProvider ?? inference_provider;
+        state.inference_provider =
+          eventProviderMetadata.gateway?.routing?.finalProvider ?? state.inference_provider;
       }
-      finish_reason = response.status ?? finish_reason;
+      state.finish_reason = response.status ?? state.finish_reason;
     }
 
     if (
@@ -194,44 +198,22 @@ export async function parseResponsesMicrodollarUsageFromStream(
       json.type === 'response.incomplete' ||
       (json.type === 'error' && json.code != null)
     ) {
-      reportedError = true;
+      state.reportedError = true;
     }
 
-    return generatedOutputEventSchema.safeParse(payload).success;
+    const generatedOutput = !firstOutputObserved && isGeneratedOutputEvent(json);
+    if (generatedOutput) firstOutputObserved = true;
+    return generatedOutput;
   };
 
-  const { wasAborted, malformedEventCount, timing } = await drainSseStream(
+  const coreProps = await processSseUsageStream(
+    'responses',
     stream,
     onEvent,
-    streamProcessingSpan,
-    requestStartedAt,
-    'responses.time_to_first_token_ms',
-    () => ({ kiloUserId, provider, messageId, model })
+    openrouterRequestSpan,
+    { kiloUserId, provider, statusCode, requestStartedAt },
+    state
   );
-
-  if (!reportedError && !usage) {
-    captureMessage('SUSPICIOUS: No usage in Responses API stream', {
-      level: 'warning',
-      tags: { source: 'responses_usage_processing' },
-      extra: { kiloUserId, provider, messageId, model },
-    });
-  }
-
-  const coreProps = {
-    messageId,
-    hasError:
-      reportedError || wasAborted || malformedEventCount > 0 || isErrorFinishReason(finish_reason),
-    model,
-    responseContent,
-    inference_provider,
-    finish_reason,
-    latency: timing.latency,
-    generation_time: timing.generation_time,
-    streamed: true,
-    cancelled: null,
-    status_code: statusCode,
-  } satisfies NotYetCostedUsageStats;
-
   const costs = processResponsesApiUsage(usage, providerMetadata, coreProps, provider);
   return { ...coreProps, ...costs };
 }

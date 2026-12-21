@@ -1,7 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Env, TRPCContext } from '../../types.js';
 import { router } from '../auth.js';
-import { getHostedWorkspaceStatus, hourlyMicrodollars } from './hosted-workspace-status.js';
+import {
+  getHostedWorkspaceStatus,
+  getHostedWorkspaceStatusOutput,
+  hourlyMicrodollars,
+} from './hosted-workspace-status.js';
 
 const mocks = vi.hoisted(() => ({
   getSession: vi.fn(),
@@ -435,5 +439,61 @@ describe('hourlyMicrodollars', () => {
     ['not-a-rate', undefined],
   ])('converts %s cents per second', (rate, expected) => {
     expect(hourlyMicrodollars(rate)).toBe(expected);
+  });
+});
+
+describe('getHostedWorkspaceStatusOutput billing identity', () => {
+  function output(payerId: string, actorId = 'usr_actor') {
+    return {
+      workspaceId,
+      userId,
+      organizationId: null,
+      deletionState: 'active' as const,
+      observedAt: 1,
+      compute: {
+        status: 'unknown' as const,
+        detailCode: 'status_unavailable' as const,
+        provider: 'Unknown' as const,
+        observedAt: 1,
+        estimatedSleepAt: null,
+      },
+      activity: { activeSessionCount: 0, hasActiveTurn: false },
+      wakeOnInput: { available: true, blockedReason: null },
+      billing: {
+        payer: { type: 'user' as const, id: payerId },
+        actor: { type: 'user' as const, id: actorId },
+        onBehalfOf: null,
+        sku: null,
+        blocked: null,
+        enforcementRequested: false,
+        intervalStartedAt: null,
+        rate: null,
+      },
+      deletion: {
+        started: false,
+        completed: false,
+        startedAt: null,
+        phase: 'not_started' as const,
+        sessionCount: 0,
+        runtimeLocationCount: 0,
+        completedRuntimeLocationCount: 0,
+        remainingRuntimeLocationCount: 0,
+        deletedSessionIds: [],
+      },
+    };
+  }
+
+  it('accepts payer and actor identifiers up to 256 characters', () => {
+    const id = 'a'.repeat(256);
+    expect(getHostedWorkspaceStatusOutput.safeParse(output(id, id)).success).toBe(true);
+  });
+
+  it.each([
+    ['', 'usr_actor'],
+    ['a'.repeat(257), 'usr_actor'],
+    ['usr_payer', ''],
+    ['usr_payer', 'a'.repeat(257)],
+  ])('rejects invalid payer or actor identifier %#', (payerId, actorId) => {
+    expect(getHostedWorkspaceStatusOutput.safeParse(output(payerId, actorId)).success).toBe(false);
   });
 });

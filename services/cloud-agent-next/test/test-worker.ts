@@ -27,7 +27,11 @@ import {
   createTestStsDouble,
 } from './integration/helpers/session-sync-double.js';
 import { isSandboxControlId } from '../src/sandbox-control/stub';
-import { admitSandboxWrapperUpgrade } from '../src/sandbox-control/socket-admission.js';
+import {
+  admitSandboxTerminalUpgrade,
+  admitSandboxWrapperUpgrade,
+} from '../src/sandbox-control/socket-admission.js';
+import { SANDBOX_TERMINAL_PATH_PREFIX } from '../src/shared/sandbox-terminal-protocol.js';
 import { admitPreviewTunnelUpgrade } from '../src/preview-tunnel/tunnel-admission.js';
 import { PREVIEW_TUNNEL_PATH_PREFIX } from '../src/shared/preview-tunnel-protocol.js';
 import { SandboxControlV2 } from '../src/control-plane/sandbox/sandbox-do';
@@ -104,6 +108,7 @@ export class SandboxSessionV2TestDouble extends SandboxSessionV2 {
 export { SandboxSessionV2TestDouble as SandboxSessionV2 };
 export { CloudAgentWorkspaceDO } from '../src/control-plane/workspace/workspace-do.js';
 export { EnvironmentBuild } from '../src/environment-build/environment-build-do.js';
+export { StreamTicketNonceDO } from '../src/persistence/StreamTicketNonceDO.js';
 export { SandboxContainers } from '../src/sandbox-containers/SandboxContainers.js';
 export { PreviewPortTestDO } from './integration/helpers/preview-port-test-do.js';
 export { LegacyOutcomeSessionProbe } from './integration/helpers/legacy-outcome-session-probe.js';
@@ -118,7 +123,7 @@ export {
 } from './integration/helpers/sentry-durable-object.js';
 export { PreviewTunnel } from '../src/preview-tunnel/preview-tunnel-do.js';
 export { AwsStackProxy } from '../src/aws-stack-proxy/aws-stack-proxy-do.js';
-export { VercelSnapshotBuild } from '../src/persistence/VercelSnapshotBuild.js';
+export { VercelSnapshotBuild } from '../src/legacy-runtime-tombstones.js';
 
 const STREAM_PROBE_TELEMETRY = {
   ...SENTRY_PROBE_CREDENTIALS,
@@ -215,6 +220,14 @@ export default {
     if (url.pathname.startsWith('/sandbox-control/')) {
       const sandboxId = decodeURIComponent(url.pathname.slice('/sandbox-control/'.length));
       return admitSandboxWrapperUpgrade(request, env, sandboxId);
+    }
+
+    if (url.pathname.startsWith(SANDBOX_TERMINAL_PATH_PREFIX)) {
+      const [sandboxId = '', terminalId = ''] = url.pathname
+        .slice(SANDBOX_TERMINAL_PATH_PREFIX.length)
+        .split('/')
+        .map(decodeURIComponent);
+      return admitSandboxTerminalUpgrade(request, env, sandboxId, terminalId);
     }
 
     if (url.pathname.startsWith(PREVIEW_TUNNEL_PATH_PREFIX)) {

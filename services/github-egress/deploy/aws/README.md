@@ -53,11 +53,14 @@ the port at boot.
 
    The output is `services/github-egress/dist/server.mjs`.
 
-2. Start an Amazon Linux 2023 arm64 builder in a subnet with internet access. Install Node 24 for
-   arm64 and the CloudWatch agent, then copy the bundle and the two files below to the builder.
+2. Start an Amazon Linux 2023 arm64 builder in an isolated build subnet (outside the production
+   `github-egress` VPC so build traffic never egresses through the allow-listed NAT Elastic IPs).
+   Install Node 24 for arm64 (verifying its SHA-256 checksum), the CloudWatch agent, and
+   `aws-cfn-bootstrap` (for `/opt/aws/bin/cfn-signal`), then install the bundle and the two files
+   below. The automated script `bake-ami.sh` runs these steps through cloud-init without SSH.
 
    ```sh
-   sudo dnf install -y amazon-cloudwatch-agent
+   sudo dnf install -y amazon-cloudwatch-agent aws-cfn-bootstrap
    curl -fsSL https://nodejs.org/dist/v24.24.0/node-v24.24.0-linux-arm64.tar.xz \
      | tar -xJ -C /usr/local --strip-components=1
    useradd --system --user-group --no-create-home --shell /usr/sbin/nologin kilo-egress
@@ -158,7 +161,9 @@ the port at boot.
      --query 'Stacks[0].Outputs[].{Key:OutputKey,Value:OutputValue}' --output table
    ```
 
-   Create a CNAME (or Route 53 alias) from the host name in `PublicUrl` to `LoadBalancerDnsName`.
+   Create a Cloudflare-proxied (`orange-cloud`) CNAME from the host name in `PublicUrl` to
+   `LoadBalancerDnsName`. `AlbSecurityGroup` restricts HTTPS port 443 to Cloudflare's IPv4 ranges,
+   so direct (unproxied) CNAMEs or Route 53 aliases will not reach the load balancer or `/healthz`.
 4. Add `EgressAddressA` and `EgressAddressB` to the IP allow list of both GitHub Apps,
    `kiloconnect` and `kiloconnect-lite`. Each organization that uses the shared egress must enable
    "IP allow list configuration for installed GitHub Apps". The customer steps, including the
@@ -342,7 +347,46 @@ aws ec2 release-address --region us-east-1 --allocation-id eipalloc-0123456789ab
   after the apply. The metric filter and alarm read the same group and work without that step.
 - **Alarm action:** when `AlarmTopicArn` is empty, attach the topic that your operations team uses
   to the `DenialAlarm` action. The alarm records its state without an action.
-- **Service changes:** an `AmiId` change rolls one instance at a time in each group. The stack
+- **Automated CI deployment:** `.github/workflows/deploy-github-egress.yml` builds
+  `dist/server.mjs` in an unprivileged job, runs local behavioral issuer tests, then assumes the
+  GitHub OIDC `CiDeployRole` provisioned by `template.ci-bootstrap.json` to run `bake-ami.sh` and
+  `deploy.sh`. `stack-policy.json` protects all resources in `github-egress` except in-place
+  modifications to `LaunchTemplate`, `EgressGroupA`, and `EgressGroupB`.
+- **Protected listener/ALB changes (manual admin apply):** Changes to `HttpsListener` (such as
+  upgrading `SslPolicy` to `ELBSecurityPolicy-TLS13-1-3-CNSA2-INTEROP1-FIPS-PQ-2026-07`) are
+  intentionally blocked by both `stack-policy.json` and `deploy.sh`, and `CiDeployRole` holds only
+  read-only `elasticloadbalancing:Describe*` permissions. `template.egress.json` on `main` must
+  always match the live `HttpsListener.SslPolicy` (currently `ELBSecurityPolicy-TLS13-1-2-2021-06`)
+  so automated CI deploys see zero diff. To upgrade `SslPolicy`, first apply a local candidate
+  template (`template.egress.candidate.json`) with the new `SslPolicy` using an AWS admin role on
+  account `098250135336`, verify live readback, and only then merge that same `SslPolicy` update to
+  `template.egress.json` (and remove the `PQC-018` waiver in `scripts/pqc-crypto-guard.mjs`):
+
+  ```sh
+  aws cloudformation update-stack \
+    --region us-east-1 \
+    --stack-name github-egress \
+    --template-body file://template.egress.candidate.json \
+    --no-use-previous-template \
+    --capabilities CAPABILITY_IAM \
+    --parameters \
+      ParameterKey=AmiId,UsePreviousValue=true \
+      ParameterKey=CertificateArn,UsePreviousValue=true \
+      ParameterKey=PublicUrl,UsePreviousValue=true \
+      ParameterKey=AvailabilityZoneA,UsePreviousValue=true \
+      ParameterKey=AvailabilityZoneB,UsePreviousValue=true \
+      ParameterKey=AlarmTopicArn,UsePreviousValue=true \
+      ParameterKey=EnableCloudTrail,UsePreviousValue=true \
+      ParameterKey=EnableGuardDuty,UsePreviousValue=true \
+    --stack-policy-during-update-body '{"Statement":[{"Effect":"Allow","Action":"Update:Modify","Principal":"*","Resource":"LogicalResourceId/HttpsListener"},{"Effect":"Deny","Action":["Update:Replace","Update:Delete"],"Principal":"*","Resource":"*"}]}'
+  ```
+- **Load balancer ingress:** `AlbSecurityGroup` restricts port 443 to the 15 published Cloudflare
+  IPv4 ranges (`https://www.cloudflare.com/ips-v4/`). Any Cloudflare customer can still reach the
+  load balancer through those ranges; the STS bearer token is the caller security boundary, and the
+  security group only reduces direct internet noise. Keep `GroupDescription` unchanged so
+  CloudFormation never replaces `AlbSecurityGroup`.
+- **Service changes:** an `AmiId` change rolls `EgressGroupA` first and waits for a credential-free
+  `/opt/aws/bin/cfn-signal` after local `/healthz` passes before rolling `EgressGroupB`. The stack
   writes only `GITHUB_EGRESS_PUBLIC_URL` and `GITHUB_EGRESS_PORT`; every other service setting is
   the image default, so a different limit needs a new AMI.
 - **No shell:** the instance role grants only log writes, the security group accepts only the load

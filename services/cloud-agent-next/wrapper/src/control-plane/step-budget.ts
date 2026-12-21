@@ -9,13 +9,21 @@ export type StepBudget = {
 
 export function createStepBudget(totalMs: number, now: () => number = Date.now): StepBudget {
   let usedMs = 0;
+  let active = 0;
+  let busySince = 0;
+  const busyMs = (at: number): number => usedMs + (active > 0 ? Math.max(0, at - busySince) : 0);
   return {
     async spend(run) {
       const startedAt = now();
+      if (active === 0) busySince = startedAt;
+      active += 1;
       try {
-        return await run(Math.max(0, totalMs - usedMs));
+        return await run(Math.max(0, totalMs - busyMs(startedAt)));
       } finally {
-        usedMs += now() - startedAt;
+        active -= 1;
+        if (active === 0) {
+          usedMs += Math.max(0, now() - busySince);
+        }
       }
     },
   };

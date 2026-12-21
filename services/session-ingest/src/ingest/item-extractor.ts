@@ -133,7 +133,7 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
     return false;
   }
 
-  const tokenizer = new Tokenizer();
+  const tokenizer = new Tokenizer({ stringBufferSize: 64 * 1024 });
   tokenizer.onToken = ({ token, value, offset }) => {
     if (structureInvalid && options.validateStructure) return;
     if (
@@ -242,6 +242,7 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
   };
 
   tokenizer.onError = (err: Error) => {
+    if (parseError) return;
     if (options.logErrors !== false) {
       console.error('Tokenizer error in queue consumer', { r2Key, error: err.message });
     }

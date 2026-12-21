@@ -268,6 +268,10 @@ describe('internal-read-proxy HTTP handler', () => {
         revocation: {
           head: async () => (await signFeed()).head,
           list: async () => new Uint8Array((await signFeed()).listBytes),
+          lists: async hashes => {
+            const feed = await signFeed();
+            return hashes.map(() => new Uint8Array(feed.listBytes));
+          },
         },
         scopeRegistry: () => null,
       },

@@ -1,6 +1,9 @@
 import { api_request_log_2, type User } from '@kilocode/db/schema';
-import type { CustomPricingTiers } from '@kilocode/db/schema-types';
-import { detectToolCallArgumentErrors } from '@kilocode/web-shared/lib/ai-gateway/api-request-log-errors';
+import {
+  createToolCallArgumentErrorAccumulator,
+  detectToolCallArgumentErrors,
+  type ToolCallArgumentErrorAccumulator,
+} from '@kilocode/web-shared/lib/ai-gateway/api-request-log-errors';
 import { redactApiRequestLogRequest } from '@kilocode/web-shared/lib/ai-gateway/api-request-log-redaction';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import { getReasoningEffort } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/request-helpers';
@@ -22,6 +25,7 @@ import type {
   RequestLogCapture,
   ResponseIdRewrite,
   ResponseUsageContext,
+  StreamObserver,
 } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.shared';
 import type { AiProviderMetadataCapture } from '@kilocode/web-shared/lib/r2/kilo-routing-decision';
 import type { ChatGptSharingLimitCode } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/usage-limit';
@@ -50,13 +54,14 @@ export type LogUnrewrittenResponseParams = {
 };
 
 export type RewriteModelResponseParams = {
+  streamObserver?: StreamObserver;
   response: Response;
   model: string;
   providerId: ProviderType;
   kind: GatewayRequest['kind'];
   isFree: boolean;
   userByok: boolean;
-  customLlmPricing: CustomPricingTiers | null;
+  pricing: ResponseUsageContext['pricing'];
   logging: RequestLoggingParams;
   responseTransforms: ProviderResponseTransforms | null;
   providerMetadataCapture?: Pick<
@@ -90,6 +95,8 @@ async function createRequestLogCapture(
   }
   const status = response.status;
   let generationId: string | null = null;
+  let responseFormat: 'unset' | 'sse' | 'json' = 'unset';
+  let toolErrorAccumulator: ToolCallArgumentErrorAccumulator | null = null;
 
   let resolveCaptured: (result: CapturedResponseBody) => void = () => {};
   const captured = new Promise<CapturedResponseBody>(resolve => {
@@ -116,14 +123,22 @@ async function createRequestLogCapture(
       );
     }
     try {
+      const detectedErrors =
+        responseText === undefined
+          ? null
+          : responseFormat === 'sse'
+            ? (toolErrorAccumulator?.finalize() ?? null)
+            : responseFormat === 'json'
+              ? null
+              : detectToolCallArgumentErrors(responseText, request);
       const responseError =
         responseText !== undefined
           ? responseReadError !== undefined
             ? {
-                ...(detectToolCallArgumentErrors(responseText, request) ?? {}),
+                ...(detectedErrors ?? {}),
                 response_body_read_error: responseReadError,
               }
-            : detectToolCallArgumentErrors(responseText, request)
+            : detectedErrors
           : { response_body_read_error: responseReadError };
       const detectedError =
         extraError === null ? responseError : { ...(responseError ?? {}), ...extraError };
@@ -152,7 +167,8 @@ async function createRequestLogCapture(
       });
       if (uploadError !== null) {
         logExceptInTest(
-          `[rewriteModelResponse] failed to upload api_request_log_2 blob to R2 (user=${user.id}, status=${status}, model=${model}): ${uploadError.substring(0, 4000)}`
+          `[rewriteModelResponse] failed to upload api_request_log_2 blob to R2 (user=${user.id}, status=${status}, model=${model})`,
+          uploadError
         );
         return;
       }
@@ -180,6 +196,24 @@ async function createRequestLogCapture(
           ? { text: partialBody, readError: String(error).substring(0, 4000) }
           : { readError: String(error).substring(0, 4000) }
       ),
+    onSseStreamStart: () => {
+      if (isSettled) return;
+      if (responseFormat === 'unset') responseFormat = 'sse';
+    },
+    onSseEvent: event => {
+      if (isSettled) return;
+      if (responseFormat === 'unset') responseFormat = 'sse';
+      (toolErrorAccumulator ??= createToolCallArgumentErrorAccumulator(request)).addEvent(event);
+    },
+    onSseParseError: () => {
+      if (isSettled) return;
+      if (responseFormat === 'unset') responseFormat = 'sse';
+      (toolErrorAccumulator ??= createToolCallArgumentErrorAccumulator(request)).markParseError();
+    },
+    onJsonResponse: () => {
+      if (isSettled) return;
+      responseFormat = 'json';
+    },
   };
 }
 
@@ -208,11 +242,12 @@ export async function rewriteModelResponse({
   kind,
   isFree,
   userByok,
-  customLlmPricing,
+  pricing,
   logging,
   responseTransforms,
   providerMetadataCapture,
   onUsageLimit,
+  streamObserver,
   keepAliveUntilFirstByte,
 }: RewriteModelResponseParams): Promise<NextResponse> {
   const capture = await createRequestLogCapture(response, model, logging, null);
@@ -222,7 +257,7 @@ export async function rewriteModelResponse({
     api_kind: kind,
     is_free: isFree,
     user_byok: userByok,
-    custom_llm_pricing: customLlmPricing,
+    pricing,
   };
   const responseIds: ResponseIdRewrite = {
     usageId: logging.usage_id,
@@ -234,6 +269,7 @@ export async function rewriteModelResponse({
   const reasoningEffort = getReasoningEffort(logging.request);
   if (kind === 'chat_completions') {
     return rewriteModelResponse_ChatCompletions({
+      streamObserver,
       response,
       usageContext,
       responseIds,
@@ -246,6 +282,7 @@ export async function rewriteModelResponse({
   }
   if (kind === 'responses') {
     return rewriteModelResponse_Responses({
+      streamObserver,
       onUpstreamErrorCode: code => {
         onUsageLimit?.(code);
         providerMetadataCapture?.captureUpstreamErrorCode(code);
@@ -262,6 +299,7 @@ export async function rewriteModelResponse({
   }
   if (kind === 'generate_content') {
     return rewriteModelResponse_GenerateContent({
+      streamObserver,
       response,
       usageContext,
       responseIds,
@@ -273,6 +311,7 @@ export async function rewriteModelResponse({
   }
   if (kind === 'messages') {
     return rewriteModelResponse_Messages({
+      streamObserver,
       response,
       usageContext,
       responseIds,

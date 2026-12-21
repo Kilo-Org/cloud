@@ -85,7 +85,7 @@ import {
   ReasoningDetailsTransform,
   ReasoningEffortSchema,
   type CustomLlmCredentials,
-  type CustomPricingTiers,
+  type ModelPricing,
 } from '@kilocode/db/schema-types';
 import {
   allowsAnonymousCustomLlm,
@@ -140,8 +140,8 @@ export type ProviderRoute = {
    *  outside Kilo credits pays for the request, such as the ChatGPT
    *  subscription, while abuse and organization policy checks still apply. */
   skipBalanceCheck?: boolean;
-  /** What Kilo bills for the route instead of the model's own pricing. Set on partner routes. */
-  customLlmPricing?: CustomPricingTiers;
+  /** Direct BYOK rates estimate missing quotes; custom and partner rates set the billed price. */
+  pricing?: ModelPricing;
   /** What the organization policy checks when a direct BYOK key serves a catalog id. */
   directByokPolicyTarget?: DirectByokPolicyTarget;
   /** Called when the route's upstream answers with a failure the client did not cause by leaving. */
@@ -290,6 +290,7 @@ async function directByokRoute(
   });
   return {
     provider: createDirectByokGatewayProvider(directByok, directByokModel, upstream),
+    pricing: directByokModel.pricing,
     userByok: [{ decryptedAPIKey: credential.decryptedAPIKey, providerId: credential.providerId }],
     // The key's owner pays its upstream, never Kilo, whatever the id looks like: a bespoke id is
     // named by its provider or organization, and catalog-mode keys never serve free models.
@@ -420,7 +421,10 @@ async function resolveCustomLlmAuth(
     case 'service_account':
       return {
         type: 'api_key',
-        apiKey: await getGoogleServiceAccountAccessToken(credentials),
+        apiKey: await getGoogleServiceAccountAccessToken({
+          client_email: credentials.client_email,
+          private_key: credentials.private_key,
+        }),
         apiKeyHeader: null,
       };
     case 'secure_proxy':
@@ -484,6 +488,7 @@ async function resolveCustomLlmProvider(
   );
   return servedBy({
     provider: isPublic ? withoutPaidServerFeatures(provider) : provider,
+    pricing: definition.pricing,
     userByok: null,
     isFree: await isFreeModel(customLlm.public_id),
     bypassAccessCheck: !isPublic,
@@ -637,7 +642,7 @@ async function resolvePartnerRoute(
     userByok: null,
     isFree,
     bypassAccessCheck: false,
-    customLlmPricing: definition.pricing,
+    pricing: definition.pricing,
     ...(session ? { onUpstreamFailure: () => rememberPartnerUpstreamError(session) } : {}),
   };
 }
@@ -717,9 +722,6 @@ export type GetProviderInput = {
   autoModel?: boolean;
 };
 
-/** The model a request is served and billed as, and that model's free class. */
-type ServedModel = { readonly id: string; readonly isFree: boolean };
-
 export async function getProvider(input: GetProviderInput): Promise<GetProviderResult> {
   const { user, organizationId } = input;
   const decision = createRoutingDecisionRecorder({
@@ -733,12 +735,7 @@ export async function getProvider(input: GetProviderInput): Promise<GetProviderR
           byok_kilo_credits_fallback_source: input.autoModel ? 'auto-model' : 'setting',
         }),
   });
-  // The free class belongs to the model that is served and billed, which a `~` alias names by its target.
-  const servedModel = await resolveOpenRouterModelAlias(input.requestedModel);
-  const result = await selectProvider(input, decision, {
-    id: servedModel,
-    isFree: await isFreeModel(servedModel),
-  });
+  const result = await selectProvider(input, decision);
   if (input.onDecision) {
     const decided =
       result.kind === 'provider'
@@ -789,7 +786,7 @@ async function kiloRouteFor(
   const { kiloIgnoredProviders = [], boundedSpending = false, openRouterDisabled = false } = input;
   decision.step({ step: 'managed-routes-only' });
   const routesToVercel = await shouldRouteToVercel(
-    { requestedModel, boundedSpending, openRouterDisabled },
+    { requestedModel, request: input.request, boundedSpending, openRouterDisabled },
     async () => withIgnoredProviders(await input.getRoutingProviderConfig(), kiloIgnoredProviders)
   );
   decision.step({
@@ -809,11 +806,10 @@ async function kiloRouteFor(
 
 async function selectProvider(
   input: GetProviderInput,
-  decision: RoutingDecisionRecorder,
-  served: ServedModel
+  decision: RoutingDecisionRecorder
 ): Promise<GetProviderResult> {
   const { requestedModel, request, user, organizationId, botId } = input;
-  const isFree = served.isFree;
+  const isFree = await isFreeModel(requestedModel);
 
   if (isLocalFakeLlmEnabled() && isLocalFakeDeterministicModel(requestedModel)) {
     const localFakeProvider = getLocalFakeLlmProvider();
@@ -880,6 +876,7 @@ async function selectProvider(
     (kiloGateway ??= shouldRouteToVercel(
       {
         requestedModel,
+        request,
         boundedSpending: input.boundedSpending ?? false,
         openRouterDisabled: input.openRouterDisabled ?? false,
       },
@@ -1142,7 +1139,7 @@ async function selectProvider(
     if (refusal) return refusal;
     const { kiloIgnoredProviders = [], boundedSpending = false } = input;
     // A `~` latest alias reaches the partner of the catalog model it currently points at.
-    const partner = await findPartnerCustomLlm(served.id);
+    const partner = await findPartnerCustomLlm(await resolveOpenRouterModelAlias(requestedModel));
     if (partner) {
       const inferenceProvider = partner.definition.partner.inference_provider;
       const partnerRoute = await resolvePartnerRoute(partner, input, isFree);

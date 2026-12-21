@@ -9,3 +9,5 @@ identity:
   kind: worker-binding
 secrets:
   - NEXTAUTH_SECRET
+scopes:
+  - uts-feed:revocation.read

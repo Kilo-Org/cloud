@@ -23,3 +23,12 @@ secrets:
   - KILOCODE_JETBRAINS_PRIVATE_KEY
   - KILOCODE_JETBRAINS_PRIVATE_KEY_PASSWORD
   - KILOCODE_JETBRAINS_CERTIFICATE_CHAIN
+dynamic:
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories:
+      - Kilo-Org/kilocode
+    permissions:
+      members: read
+    maxPerHour: 12
+    maxPerRun: 4

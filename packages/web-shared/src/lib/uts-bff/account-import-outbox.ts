@@ -1,6 +1,16 @@
 import 'server-only';
 import { randomUUID } from 'node:crypto';
-import { and, eq, exists, inArray, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
+import {
+  and,
+  eq,
+  exists,
+  inArray,
+  isNotNull,
+  isNull,
+  sql,
+  type SQL,
+  type SQLWrapper,
+} from 'drizzle-orm';
 import {
   kilocode_users,
   user_deletion_requests,
@@ -27,7 +37,7 @@ import { webCopySubject } from './account-import-marker';
 import type { SourceRefusal } from './account-snapshot';
 import { webAuthorityEnabled } from './web-authority-events';
 
-export function hasPendingWebAuthorityEffectsSql(subject: string): SQL {
+export function hasPendingWebAuthorityEffectsSql(subject: string | SQLWrapper): SQL {
   return sql`(
     EXISTS (
       SELECT 1 FROM ${uts_web_authority_intents}
@@ -319,14 +329,7 @@ export async function claimUtsImportBatch(
               scopeFilter(scope),
               sql`${outbox.available_at} <= ${clock}`,
               webAccountCopyEnabled()
-                ? sql`NOT EXISTS (
-                    SELECT 1 FROM ${uts_web_authority_outbox} effect
-                    WHERE effect.stream = 'user' AND effect.subject = ${outbox.user_id}
-                      AND effect.kind <> 'membership' AND effect.dead_reason IS NULL
-                  ) AND NOT EXISTS (
-                    SELECT 1 FROM ${uts_web_authority_intents} intent
-                    WHERE intent.subject = ${outbox.user_id}
-                  )`
+                ? sql`NOT ${hasPendingWebAuthorityEffectsSql(outbox.user_id)}`
                 : undefined,
               // An account with a live deletion request or pending deletion hold cannot import
               // cleanly through the backfill outbox (deletion completion reaches UTS via the
@@ -397,77 +400,12 @@ function afterMs(ms: number) {
   return sql`${clock} + (${ms} * interval '1 millisecond')`;
 }
 
-async function runSettleUtsImportUpdate(
-  executor: Pick<typeof db, 'update'>,
-  claim: UtsImportClaim,
-  settlement: UtsImportSettlement
-): Promise<UtsImportStatus | null> {
-  const claimFence = and(
-    eq(outbox.subject_key, claim.subjectKey),
-    eq(outbox.claim_id, claim.claimId),
-    eq(outbox.attempts, claim.attempts)
-  );
-  const newer = sql`${outbox.source_version} IS DISTINCT FROM ${claim.sourceVersion}`;
-  const readmit =
-    settlement.status === 'refused' ? sql`${newer} OR ${outbox.signaled_during_claim}` : newer;
-  const [settled] = await executor
-    .update(outbox)
-    .set({
-      status: sql`CASE WHEN ${readmit} THEN 'pending' ELSE ${settlement.status} END`,
-      user_id:
-        settlement.status === 'deleted'
-          ? sql`CASE WHEN ${readmit} THEN ${outbox.user_id} ELSE NULL END`
-          : outbox.user_id,
-      available_at:
-        settlement.status === 'pending'
-          ? sql`CASE WHEN ${readmit} THEN ${clock} ELSE ${afterMs(settlement.retryMs)} END`
-          : clock,
-      claim_id: null,
-      signaled_during_claim: false,
-      attempts: sql`CASE WHEN ${readmit} THEN 0 ELSE ${outbox.attempts} END`,
-      source_version:
-        settlement.status === 'completed' && settlement.version !== undefined
-          ? sql`CASE WHEN ${newer} THEN ${outbox.source_version} ELSE ${settlement.version} END`
-          : outbox.source_version,
-      enqueued_at: sql`CASE WHEN ${readmit} THEN ${clock} ELSE ${outbox.enqueued_at} END`,
-      last_outcome: sql`CASE WHEN NOT (${newer}) THEN ${settlement.reason}::text END`,
-    })
-    .where(claimFence)
-    .returning({ status: outbox.status });
-  return settled?.status ?? null;
-}
-
-export async function settleUtsImport(
-  leaseId: string,
-  claim: UtsImportClaim,
-  settlement: UtsImportSettlement,
-  cooldownMs: number
-): Promise<UtsImportStatus | null> {
-  // When no per-row cooldown write is needed, the single fenced UPDATE is already atomic;
-  // skipping `BEGIN`/`COMMIT` removes 2 DB round-trips per row.
-  if (cooldownMs <= 0) {
-    return runSettleUtsImportUpdate(db, claim, settlement);
-  }
-  return db.transaction(async tx => {
-    // A receiver cooldown belongs to the current lease, even if deletion cleared the row claim.
-    // The wave records its longest pause before any row settles; this fallback is best effort, so a
-    // lease this tick no longer owns never strands a valid claim. The claim fence decides.
-    await tx
-      .update(drainState)
-      .set({
-        next_dispatch_at: sql`GREATEST(${drainState.next_dispatch_at}, ${afterMs(cooldownMs)})`,
-      })
-      .where(leaseFence(leaseId));
-    return runSettleUtsImportUpdate(tx, claim, settlement);
-  });
-}
-
 /**
- * Settles an entire wave of cooldown-free rows in one bulk `UPDATE ... FROM jsonb_to_recordset`
- * statement (collapses up to 64 transactions / 192 statements into 1 DB round-trip while keeping
- * every row's `(subject_key, claim_id, attempts)` fence and readmit semantics identical).
+ * Settles rows through one shared `UPDATE ... FROM jsonb_to_recordset` statement so single-row
+ * and bulk paths keep every `(subject_key, claim_id, attempts)` fence and readmit rule identical.
  */
-export async function settleUtsImportBatch(
+async function runSettleUtsImportUpdates(
+  executor: Pick<typeof db, 'execute'>,
   entries: readonly { claim: UtsImportClaim; settlement: UtsImportSettlement }[]
 ): Promise<Map<string, UtsImportStatus>> {
   const result = new Map<string, UtsImportStatus>();
@@ -487,7 +425,7 @@ export async function settleUtsImportBatch(
           : null,
     }))
   );
-  const { rows } = await db.execute<{ subject_key: string; status: UtsImportStatus }>(sql`
+  const { rows } = await executor.execute<{ subject_key: string; status: UtsImportStatus }>(sql`
     UPDATE ${outbox} AS o
     SET
       status = CASE
@@ -551,4 +489,43 @@ export async function settleUtsImportBatch(
   `);
   for (const row of rows) result.set(row.subject_key, row.status);
   return result;
+}
+
+export async function settleUtsImport(
+  leaseId: string,
+  claim: UtsImportClaim,
+  settlement: UtsImportSettlement,
+  cooldownMs: number
+): Promise<UtsImportStatus | null> {
+  const entries = [{ claim, settlement }];
+  // When no per-row cooldown write is needed, the single fenced UPDATE is already atomic;
+  // skipping `BEGIN`/`COMMIT` removes 2 DB round-trips per row.
+  if (cooldownMs <= 0) {
+    const result = await runSettleUtsImportUpdates(db, entries);
+    return result.get(claim.subjectKey) ?? null;
+  }
+  return db.transaction(async tx => {
+    // A receiver cooldown belongs to the current lease, even if deletion cleared the row claim.
+    // The wave records its longest pause before any row settles; this fallback is best effort, so a
+    // lease this tick no longer owns never strands a valid claim. The claim fence decides.
+    await tx
+      .update(drainState)
+      .set({
+        next_dispatch_at: sql`GREATEST(${drainState.next_dispatch_at}, ${afterMs(cooldownMs)})`,
+      })
+      .where(leaseFence(leaseId));
+    const result = await runSettleUtsImportUpdates(tx, entries);
+    return result.get(claim.subjectKey) ?? null;
+  });
+}
+
+/**
+ * Settles an entire wave of cooldown-free rows in one bulk `UPDATE ... FROM jsonb_to_recordset`
+ * statement (collapses up to 64 transactions / 192 statements into 1 DB round-trip while keeping
+ * every row's `(subject_key, claim_id, attempts)` fence and readmit semantics identical).
+ */
+export async function settleUtsImportBatch(
+  entries: readonly { claim: UtsImportClaim; settlement: UtsImportSettlement }[]
+): Promise<Map<string, UtsImportStatus>> {
+  return runSettleUtsImportUpdates(db, entries);
 }

@@ -1,4 +1,11 @@
-import { cloudAgentEntryTicketResource, redeemUtsTicket } from '@kilocode/worker-uts-auth/ticket';
+import type { ServiceTokensExecutionContext } from '@kilocode/service-token-client';
+import { STS_UTS_TICKETS_REDEEM } from '@kilocode/sts-contracts/service-names';
+import { runWithFeedAuthWaitUntil, stsFeedAuthFromEnv } from '@kilocode/worker-uts-auth';
+import {
+  cloudAgentEntryTicketResource,
+  redeemUtsTicket,
+  UTS_TICKET_REDEEM_TIMEOUT_MS,
+} from '@kilocode/worker-uts-auth/ticket';
 import { STREAM_TICKET_AUDIENCE } from './auth.js';
 import type { Env } from './types.js';
 
@@ -16,7 +23,8 @@ type EntryTarget =
 export async function redeemUtsEntryTicket(
   env: Env,
   ticket: string,
-  target: EntryTarget
+  target: EntryTarget,
+  ctx?: ServiceTokensExecutionContext
 ): Promise<
   | {
       userId: string;
@@ -30,11 +38,37 @@ export async function redeemUtsEntryTicket(
   if (!env.UTS_TICKET_REDEEMER) {
     return new Response('Ticket redemption is unavailable', { status: 503 });
   }
-  const result = await redeemUtsTicket(env.UTS_TICKET_REDEEMER, ticket, {
-    audience: target.purpose === 'stream' ? STREAM_TICKET_AUDIENCE : TERMINAL_TICKET_AUDIENCE,
-    purpose: target.purpose,
-    resource: cloudAgentEntryTicketResource(target),
-  });
+  // Production carries the caller's STS token; a deployment without STS keeps the binding-only call.
+  const mint = stsFeedAuthFromEnv(env, env.ENVIRONMENT, 'cloud-agent-next', STS_UTS_TICKETS_REDEEM);
+  let auth: string | undefined;
+  if (mint !== undefined) {
+    const signal = AbortSignal.timeout(UTS_TICKET_REDEEM_TIMEOUT_MS);
+    try {
+      auth =
+        ctx === undefined
+          ? await mint(signal)
+          : await runWithFeedAuthWaitUntil(
+              mint,
+              work => ctx.waitUntil(work),
+              () => mint(signal)
+            );
+    } catch {
+      return new Response('Ticket redemption is unavailable', {
+        status: 503,
+        headers: { 'Retry-After': '2' },
+      });
+    }
+  }
+  const result = await redeemUtsTicket(
+    env.UTS_TICKET_REDEEMER,
+    ticket,
+    {
+      audience: target.purpose === 'stream' ? STREAM_TICKET_AUDIENCE : TERMINAL_TICKET_AUDIENCE,
+      purpose: target.purpose,
+      resource: cloudAgentEntryTicketResource(target),
+    },
+    auth
+  );
   if (result.kind === 'invalid') return new Response('Invalid ticket', { status: 401 });
   if (result.kind === 'unavailable') {
     return new Response('Ticket redemption is unavailable', {

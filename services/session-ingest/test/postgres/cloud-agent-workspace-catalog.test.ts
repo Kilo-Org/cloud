@@ -31,7 +31,8 @@ vi.mock('../../src/dos/SessionIngestDO', () => ({
 
 import { createDrizzleClient, getWorkerDb } from '@kilocode/db/client';
 import { getSessionIngestDO } from '../../src/dos/SessionIngestDO';
-import { SessionIngestRPC } from '../../src/session-ingest-rpc';
+import type { SessionIngestRPC } from '../../src/session-ingest-rpc';
+import { cloudAgentRpc } from '../../src/rpc-test-auth';
 
 const userId = 'oauth/workspace-catalog-owner';
 const otherUserId = 'oauth/workspace-catalog-other';
@@ -57,7 +58,7 @@ beforeAll(async () => {
   });
   await client.db.execute(sql`CREATE SCHEMA ${sql.identifier(testSchema)}`);
   vi.mocked(getWorkerDb).mockReturnValue(client.db);
-  rpc = new SessionIngestRPC(
+  rpc = cloudAgentRpc(
     { waitUntil() {}, passThroughOnException() {}, props: { caller: 'cloud-agent-next' } } as never,
     { HYPERDRIVE: { connectionString } } as never
   );

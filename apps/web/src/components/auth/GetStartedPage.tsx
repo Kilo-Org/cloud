@@ -19,6 +19,7 @@ type GetStartedPageProps = {
    * sign-in. Without it the page keeps the NextAuth create form of the fallback surface.
    */
   utsSignUpPath?: string;
+  claudeSignInConfigured?: boolean;
 };
 
 const DEFAULT_SIGN_UP_TEXT =
@@ -35,6 +36,7 @@ export function GetStartedPage({
   signUpText = DEFAULT_SIGN_UP_TEXT,
   accountMismatch,
   utsSignUpPath,
+  claudeSignInConfigured = false,
 }: GetStartedPageProps) {
   const searchParamsWithCallback = { ...searchParams, callbackPath };
 
@@ -50,6 +52,7 @@ export function GetStartedPage({
             title={title}
             accountMismatch={accountMismatch}
             subtitle={signUpText}
+            claudeSignInConfigured={claudeSignInConfigured}
           />
         </div>
       </AuthPageLayout>

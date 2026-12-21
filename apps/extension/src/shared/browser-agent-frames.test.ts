@@ -80,6 +80,47 @@ const createFakeSession = (
   };
 };
 
+const flushEventLoop = async (): Promise<void> => {
+  const { promise, resolve } = Promise.withResolvers<void>();
+
+  setTimeout(resolve, 0);
+  await promise;
+};
+
+/** Holds DOM.getBoxModel and Runtime.evaluate calls until released, recording when they start. */
+const createGatedSession = (
+  base: FakeSession,
+  callbacks: {
+    readonly onBox: (backendNodeId: number) => void;
+    readonly onProbe: () => void;
+  }
+): { readonly release: () => void; readonly session: FakeSession } => {
+  const gate = Promise.withResolvers<void>();
+  const session: FakeSession = {
+    ...base,
+    send: async (method, params, sessionId) => {
+      if (method === 'DOM.getBoxModel') {
+        callbacks.onBox(Number(params?.['backendNodeId']));
+        await gate.promise;
+      }
+
+      if (method === 'Runtime.evaluate') {
+        callbacks.onProbe();
+        await gate.promise;
+      }
+
+      return base.send(method, params, sessionId);
+    },
+  };
+
+  return {
+    release: () => {
+      gate.resolve();
+    },
+    session,
+  };
+};
+
 const FRAMES: readonly BrowserAgentFrame[] = [
   { id: 'main', origin: 'https://app.example.com', url: 'https://app.example.com/dashboard' },
   {
@@ -319,6 +360,73 @@ describe('scoped snapshot', () => {
     }
   });
 
+  it('creates one isolated world per readable frame and reuses it for both probes', async () => {
+    const worlds: string[] = [];
+    const evaluations: { contextId: number; expression: string }[] = [];
+    let nextContext = 0;
+    const session = createFakeSession({
+      ...snapshotHandlers(CHILD_TREE),
+      'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+      'Page.createIsolatedWorld': params => {
+        worlds.push(String(params?.['frameId']));
+        nextContext += 1;
+        return { executionContextId: nextContext };
+      },
+      'Runtime.evaluate': params => {
+        evaluations.push({
+          contextId: Number(params?.['contextId']),
+          expression: String(params?.['expression']),
+        });
+        return { result: { value: '{"hidden":[],"values":[]}' } };
+      },
+    });
+
+    await captureAgentSnapshotView(session, {
+      readableOrigins: ['https://app.example.com', 'https://pay.example.com'],
+    });
+
+    expect(worlds).toHaveLength(2);
+    expect(new Set(worlds)).toStrictEqual(new Set(['main', 'f1']));
+    expect(evaluations).toHaveLength(4);
+
+    for (const frameId of ['main', 'f1']) {
+      const contextId = worlds.indexOf(frameId) + 1;
+      const frameEvaluations = evaluations.filter(evaluation => evaluation.contextId === contextId);
+
+      expect(frameEvaluations).toHaveLength(2);
+      expect(
+        frameEvaluations.some(evaluation => evaluation.expression.includes('CANDIDATES'))
+      ).toBe(true);
+    }
+  });
+
+  it('treats a frame whose isolated world cannot be created as empty and keeps the snapshot', async () => {
+    const worlds = new Map<unknown, () => Record<string, unknown>>([
+      [
+        'f1',
+        () => {
+          throw new Error('Frame with the given id was not found.');
+        },
+      ],
+      ['main', () => ({ executionContextId: 1 })],
+    ]);
+    const session = createFakeSession({
+      ...snapshotHandlers(CHILD_TREE),
+      'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+      'Page.createIsolatedWorld': params => worlds.get(params?.['frameId'])!(),
+      'Runtime.evaluate': () => ({
+        result: { value: JSON.stringify({ hidden: ['Submit'], values: [] }) },
+      }),
+    });
+
+    const view = await captureAgentSnapshotView(session, {
+      readableOrigins: ['https://app.example.com', 'https://pay.example.com'],
+    });
+
+    expect(view.text).not.toContain('- button "Submit"');
+    expect(view.text).toContain('- text: card marker-42');
+  });
+
   it('runs no hidden-text probe when the snapshot prints no name', async () => {
     const expressions: string[] = [];
     const session = createFakeSession({
@@ -440,6 +548,117 @@ describe('screenshot geometry', () => {
     expect(boxes).toStrictEqual({ boxes: [{ height: 200, left: 30, top: 40, width: 200 }] });
   });
 
+  it('fetches each shared ancestor owner box once for multiple withheld descendants', async () => {
+    const frames: readonly BrowserAgentFrame[] = [
+      { id: 'main', origin: 'https://app.example.com', url: 'https://app.example.com/' },
+      {
+        id: 'mid',
+        origin: 'https://mid.example.com',
+        parentId: 'main',
+        url: 'https://mid.example.com/',
+      },
+      {
+        id: 'a',
+        origin: 'https://a.example.com',
+        parentId: 'mid',
+        url: 'https://a.example.com/',
+      },
+      {
+        id: 'b',
+        origin: 'https://b.example.com',
+        parentId: 'mid',
+        url: 'https://b.example.com/',
+      },
+    ];
+    const boxBackendIds: number[] = [];
+    const boxModels = new Map<number, Record<string, unknown>>([
+      [10, { model: { content: [10, 20, 110, 20, 110, 120, 10, 120], height: 100, width: 100 } }],
+      [20, { model: { content: [20, 30, 70, 30, 70, 80, 20, 80], height: 50, width: 50 } }],
+      [30, { model: { content: [30, 40, 80, 40, 80, 90, 30, 90], height: 50, width: 50 } }],
+    ]);
+    const ownerNodes = new Map<unknown, number>([
+      ['a', 20],
+      ['b', 30],
+      ['mid', 10],
+    ]);
+    const session = createFakeSession({
+      'DOM.getBoxModel': params => {
+        const backendNodeId = Number(params?.['backendNodeId']);
+
+        boxBackendIds.push(backendNodeId);
+
+        return boxModels.get(backendNodeId);
+      },
+      'DOM.getFrameOwner': params => ({
+        backendNodeId: ownerNodes.get(params?.['frameId']),
+      }),
+    });
+
+    const result = await readWithheldFrameBoxes(session, frames, [
+      { frameId: 'a', origin: 'https://a.example.com' },
+      { frameId: 'b', origin: 'https://b.example.com' },
+    ]);
+
+    expect(result).toStrictEqual({
+      boxes: [
+        { height: 50, left: 20, top: 30, width: 50 },
+        { height: 50, left: 30, top: 40, width: 50 },
+      ],
+    });
+    expect(boxBackendIds.filter(backendNodeId => backendNodeId === 10)).toHaveLength(1);
+    expect(boxBackendIds.toSorted((left, right) => left - right)).toStrictEqual([10, 20, 30]);
+  });
+
+  it('reads owners only for frames in withheld chains', async () => {
+    const frames: readonly BrowserAgentFrame[] = [
+      { id: 'main', origin: 'https://app.example.com', url: 'https://app.example.com/' },
+      {
+        id: 'mid',
+        origin: 'https://mid.example.com',
+        parentId: 'main',
+        url: 'https://mid.example.com/',
+      },
+      {
+        id: 'a',
+        origin: 'https://a.example.com',
+        parentId: 'mid',
+        url: 'https://a.example.com/',
+      },
+      {
+        id: 'b',
+        origin: 'https://b.example.com',
+        parentId: 'mid',
+        url: 'https://b.example.com/',
+      },
+    ];
+    const ownerCalls: string[] = [];
+    const ownerNodes = new Map<unknown, number>([
+      ['a', 20],
+      ['mid', 10],
+    ]);
+    const boxModels = new Map<number, Record<string, unknown>>([
+      [10, { model: { content: [10, 20, 110, 20, 110, 120, 10, 120], height: 100, width: 100 } }],
+      [20, { model: { content: [20, 30, 70, 30, 70, 80, 20, 80], height: 50, width: 50 } }],
+    ]);
+    const session = createFakeSession({
+      'DOM.getBoxModel': params => boxModels.get(Number(params?.['backendNodeId'])),
+      'DOM.getFrameOwner': params => {
+        const frameId = String(params?.['frameId']);
+
+        ownerCalls.push(frameId);
+
+        return { backendNodeId: ownerNodes.get(frameId) };
+      },
+    });
+
+    const result = await readWithheldFrameBoxes(session, frames, [
+      { frameId: 'a', origin: 'https://a.example.com' },
+    ]);
+
+    expect(result).toStrictEqual({ boxes: [{ height: 50, left: 20, top: 30, width: 50 }] });
+    expect(ownerCalls.toSorted()).toStrictEqual(['a', 'mid']);
+  });
+
   it('fails the capture when a withheld box cannot be measured', async () => {
     const session = createFakeSession({
       'DOM.getFrameOwner': () => ({}),
@@ -546,6 +765,195 @@ describe('sensitive field masking', () => {
     ]);
 
     expect(result).toHaveProperty('error');
+  });
+
+  it('still refuses a readable frame whose ancestor is unknown when it has no fields', async () => {
+    const frames: readonly BrowserAgentFrame[] = [
+      { id: 'main', origin: 'https://app.example.com', url: 'https://app.example.com/' },
+      {
+        id: 'orphan',
+        origin: 'https://pay.example.com',
+        parentId: 'missing',
+        url: 'https://pay.example.com/',
+      },
+    ];
+    const session = createFakeSession({
+      'Page.createIsolatedWorld': () => ({ executionContextId: 9 }),
+      'Runtime.evaluate': () => ({
+        result: { value: JSON.stringify({ boxes: [], scrollX: 0, scrollY: 0 }) },
+      }),
+    });
+
+    const result = await readSensitiveFieldBoxes(session, frames, [
+      'https://app.example.com',
+      'https://pay.example.com',
+    ]);
+
+    expect(result).toHaveProperty('error');
+  });
+
+  const NESTED_FRAMES: readonly BrowserAgentFrame[] = [
+    { id: 'main', origin: 'https://app.example.com', url: 'https://app.example.com/' },
+    {
+      id: 'mid',
+      origin: 'https://mid.example.com',
+      parentId: 'main',
+      url: 'https://mid.example.com/',
+    },
+    {
+      id: 'a',
+      origin: 'https://a.example.com',
+      parentId: 'mid',
+      url: 'https://a.example.com/',
+    },
+    {
+      id: 'b',
+      origin: 'https://b.example.com',
+      parentId: 'mid',
+      url: 'https://b.example.com/',
+    },
+  ];
+  const NESTED_ORIGINS = [
+    'https://app.example.com',
+    'https://mid.example.com',
+    'https://a.example.com',
+    'https://b.example.com',
+  ];
+  const NESTED_OWNER_NODES = new Map<unknown, number>([
+    ['mid', 10],
+    ['a', 20],
+    ['b', 30],
+  ]);
+  const NESTED_BOX_MODELS = new Map<number, Record<string, unknown>>([
+    [10, { model: { content: [10, 20, 110, 20, 110, 120, 10, 120], height: 100, width: 100 } }],
+    [20, { model: { content: [20, 30, 70, 30, 70, 80, 20, 80], height: 50, width: 50 } }],
+    [30, { model: { content: [30, 40, 80, 40, 80, 90, 30, 90], height: 50, width: 50 } }],
+  ]);
+  const NESTED_FIELD_BOXES = [
+    { height: 20, left: 35, top: 47, width: 120 },
+    { height: 20, left: 45, top: 67, width: 120 },
+    { height: 20, left: 65, top: 97, width: 120 },
+    { height: 20, left: 75, top: 107, width: 120 },
+  ];
+
+  const nestedHandlers = (): Record<string, CdpHandler> => ({
+    'DOM.getBoxModel': params => NESTED_BOX_MODELS.get(Number(params?.['backendNodeId'])),
+    'DOM.getFrameOwner': params => ({
+      backendNodeId: NESTED_OWNER_NODES.get(params?.['frameId']),
+    }),
+    'Page.createIsolatedWorld': () => ({ executionContextId: 9 }),
+    'Runtime.evaluate': () => ({ result: { value: probePayload } }),
+  });
+
+  it('deduplicates ancestor boxes and reads owners only for readable chains', async () => {
+    const ownerCalls: string[] = [];
+    const boxCalls: number[] = [];
+    const session = createFakeSession({
+      ...nestedHandlers(),
+      'DOM.getBoxModel': params => {
+        const backendNodeId = Number(params?.['backendNodeId']);
+
+        boxCalls.push(backendNodeId);
+
+        return NESTED_BOX_MODELS.get(backendNodeId);
+      },
+      'DOM.getFrameOwner': params => {
+        const frameId = String(params?.['frameId']);
+
+        ownerCalls.push(frameId);
+
+        return { backendNodeId: NESTED_OWNER_NODES.get(frameId) };
+      },
+    });
+
+    const result = await readSensitiveFieldBoxes(session, NESTED_FRAMES, NESTED_ORIGINS);
+
+    expect(result).toStrictEqual({ boxes: NESTED_FIELD_BOXES });
+    expect(ownerCalls.toSorted()).toStrictEqual(['a', 'b', 'mid']);
+    expect(boxCalls.toSorted((left, right) => left - right)).toStrictEqual([10, 20, 30]);
+    expect(boxCalls.filter(backendNodeId => backendNodeId === 10)).toHaveLength(1);
+  });
+
+  it('awaits frame probes before reading ancestor boxes', async () => {
+    const base = createFakeSession(nestedHandlers());
+    const boxCalls: number[] = [];
+    let probeCalls = 0;
+    const gated = createGatedSession(base, {
+      onBox: backendNodeId => {
+        boxCalls.push(backendNodeId);
+      },
+      onProbe: () => {
+        probeCalls += 1;
+      },
+    });
+
+    const pending = readSensitiveFieldBoxes(gated.session, NESTED_FRAMES, NESTED_ORIGINS);
+
+    await flushEventLoop();
+    const beforeRelease = {
+      boxCalls: boxCalls.toSorted((left, right) => left - right),
+      probeCalls,
+    };
+
+    gated.release();
+
+    await expect(pending).resolves.toStrictEqual({ boxes: NESTED_FIELD_BOXES });
+    expect(beforeRelease).toStrictEqual({
+      boxCalls: [],
+      probeCalls: NESTED_FRAMES.length,
+    });
+  });
+
+  it('skips owner and box queries for frames without sensitive fields', async () => {
+    const ownerCalls: string[] = [];
+    const boxCalls: number[] = [];
+    const emptyPayload = JSON.stringify({ boxes: [], scrollX: 0, scrollY: 0 });
+    const contextByFrame = new Map<unknown, number>([
+      ['main', 1],
+      ['mid', 2],
+      ['a', 3],
+      ['b', 4],
+    ]);
+    const payloadByContext = new Map<number, string>([
+      [1, emptyPayload],
+      [2, emptyPayload],
+      [3, probePayload],
+      [4, emptyPayload],
+    ]);
+    const ownerNodes = new Map<unknown, number>([
+      ['mid', 10],
+      ['a', 20],
+    ]);
+    const session = createFakeSession({
+      'DOM.getBoxModel': params => {
+        const backendNodeId = Number(params?.['backendNodeId']);
+
+        boxCalls.push(backendNodeId);
+
+        return NESTED_BOX_MODELS.get(backendNodeId);
+      },
+      'DOM.getFrameOwner': params => {
+        const frameId = String(params?.['frameId']);
+
+        ownerCalls.push(frameId);
+
+        return { backendNodeId: ownerNodes.get(frameId) };
+      },
+      'Page.createIsolatedWorld': params => ({
+        executionContextId: contextByFrame.get(String(params?.['frameId'])),
+      }),
+      'Runtime.evaluate': params => ({
+        result: { value: payloadByContext.get(Number(params?.['contextId'])) },
+      }),
+    });
+
+    const result = await readSensitiveFieldBoxes(session, NESTED_FRAMES, NESTED_ORIGINS);
+
+    expect(result).toStrictEqual({
+      boxes: [{ height: 20, left: 65, top: 97, width: 120 }],
+    });
+    expect(ownerCalls.toSorted()).toStrictEqual(['a', 'mid']);
+    expect(boxCalls.toSorted((left, right) => left - right)).toStrictEqual([10, 20]);
   });
 });
 
@@ -766,5 +1174,31 @@ describe('out-of-process iframes', () => {
     expect(inventory.frames).toStrictEqual([
       { id: 'main', origin: MAIN_ORIGIN, url: `${MAIN_ORIGIN}/` },
     ]);
+  });
+});
+
+describe('snapshot probe caching', () => {
+  it('reuses each readable frame’s isolated world across snapshots on one session', async () => {
+    const worlds: string[] = [];
+    let nextContextId = 0;
+    const session = createFakeSession({
+      ...snapshotHandlers(CHILD_TREE),
+      'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+      'Page.createIsolatedWorld': params => {
+        worlds.push(String(params?.['frameId']));
+        nextContextId += 1;
+        return { executionContextId: nextContextId };
+      },
+    });
+
+    await captureAgentSnapshotView(session, {
+      readableOrigins: ['https://app.example.com', 'https://pay.example.com'],
+    });
+    await captureAgentSnapshotView(session, {
+      readableOrigins: ['https://app.example.com', 'https://pay.example.com'],
+    });
+
+    expect(worlds).toHaveLength(2);
+    expect(new Set(worlds)).toStrictEqual(new Set(['main', 'f1']));
   });
 });

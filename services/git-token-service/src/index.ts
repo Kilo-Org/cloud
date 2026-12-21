@@ -1,5 +1,12 @@
-import { parseGitHubCapabilityRequest, decodePathnameIteratively } from './github-legacy-policy.js';
-import { redeemLegacyGitHubCapability } from './github-legacy-authorization.js';
+import {
+  parseGitHubCapabilityRequest,
+  decodePathnameIteratively,
+  validateReadOnlyGitHubRequest,
+} from './github-legacy-policy.js';
+import {
+  redeemLegacyGitHubCapability,
+  verifyLegacyGitHubRepositoryId,
+} from './github-legacy-authorization.js';
 import { createGitHubEgressRoutes, type GitHubEgressRoutes } from './github-egress.js';
 import {
   GitHubIdentityPreconditionSchema,
@@ -18,7 +25,19 @@ import type {
   GitHubTaskPolicyFailure,
 } from '@kilocode/worker-utils/github-task-grant';
 import { timingSafeEqual } from '@kilocode/encryption';
+import { factoryRepositories } from './factory-repositories.js';
 import { RESOURCE_METADATA_PATH } from '@kilocode/worker-uts-auth';
+import {
+  GIT_TOKEN_RPC_METHODS,
+  GIT_TOKEN_RPC_SCOPES,
+  STS_GIT_TOKEN_SERVICE_AUDIENCE,
+  type GitTokenRpcMethod,
+  type GitTokenRpcRoute,
+} from '@kilocode/sts-contracts';
+import {
+  createInternalRpcReceiver,
+  type InternalRpcRouteContract,
+} from '@kilocode/worker-utils/internal-service-receiver';
 import { extractBearerToken, verifyKiloToken } from '@kilocode/worker-utils';
 import { verifyKiloTokenForResource } from '@kilocode/worker-utils/kilo-token-policy';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
@@ -27,6 +46,8 @@ import {
   GITHUB_INSTALLATION_LOGIN_REPAIR_INCOMPLETE,
   GITHUB_INSTALLATION_TOKEN_REJECTED,
   GITHUB_IP_ALLOW_LIST,
+  GitHubUserAccessTokenOpSchema,
+  GitHubUserAccessTokenResponseSchema,
   type GitHubBrokerRejectionProvenance,
   type GitHubRepositoryAuthorizationFailureReason,
   type GitHubRepositoryAuthorizationResult,
@@ -106,6 +127,7 @@ import {
   GitHubSessionCapabilityCodec,
   GitHubSessionCapabilityError,
   normalizeGitHubRepository,
+  type GitHubSessionCapabilityClaims,
   type GitHubSessionCapabilityFailureReason,
   type GitHubSessionIdentity,
 } from './github-session-capability.js';
@@ -128,6 +150,7 @@ import {
 import {
   BitbucketSessionCapabilityCodec,
   BitbucketSessionCapabilityError,
+  type BitbucketReviewScope,
   type BitbucketSessionCapabilityFailureReason,
 } from './bitbucket-session-capability.js';
 import {
@@ -244,6 +267,7 @@ export type PinnedGitHubUserAuthorization =
   | Exclude<GetCloudAgentAuthForRepoResult, { success: true }>;
 
 export type IssueGitHubSessionCapabilityParams = GetCloudAgentAuthForRepoParams & {
+  readOnly?: true;
   taskScope?: GitHubTaskScope;
   outboundContainerId: string;
   /**
@@ -255,6 +279,8 @@ export type IssueGitHubSessionCapabilityParams = GetCloudAgentAuthForRepoParams 
 };
 export type PublicGitHubCommitSigningGrant = Omit<GitHubCommitSigningGrant, 'githubUserId'>;
 
+type ReadOnlyGitHubScope = { readOnly: true; integrationId: string; repositoryId: number };
+
 export type IssueGitHubSessionCapabilitySuccess = Omit<
   GetCloudAgentAuthForRepoSuccess,
   'githubToken' | 'gitSigning'
@@ -264,7 +290,7 @@ export type IssueGitHubSessionCapabilitySuccess = Omit<
   taskGrant?: GitHubTaskGrant;
   /** Present only for a personal, non-task-scoped grant with a stored signing key. */
   gitSigning?: PublicGitHubCommitSigningGrant;
-};
+} & (ReadOnlyGitHubScope | { readOnly?: never; integrationId?: never; repositoryId?: never });
 export type IssueGitHubSessionCapabilityResult =
   | IssueGitHubSessionCapabilitySuccess
   | GetTokenForRepoFailure
@@ -311,7 +337,7 @@ export type RedeemGitHubSessionCapabilitySuccess = {
   installationId: string;
   source: 'user' | 'installation';
   appType: GitHubAppType;
-};
+} & ({ readOnly: true; authorization: string; source: 'installation' } | { readOnly?: never });
 export type RedeemGitHubSessionCapabilityFailureReason =
   | GitHubSessionCapabilityFailureReason
   | GitHubTaskPolicyFailure
@@ -389,6 +415,7 @@ export type IssueBitbucketSessionCapabilityParams = {
   workspaceUuid: string;
   repositoryUuid: string;
   repositoryUrl: string;
+  reviewScope?: BitbucketReviewScope;
 };
 type BitbucketTokenFailureReason = Extract<GetBitbucketTokenResult, { success: false }>['reason'];
 export type IssueBitbucketSessionCapabilityResult =
@@ -407,6 +434,7 @@ export type RedeemBitbucketSessionCapabilityFailureReason =
   | 'invalid_upstream_url'
   | 'upstream_origin_not_allowed'
   | 'repository_mismatch'
+  | 'invalid_upstream_request'
   | 'source_unavailable';
 export type RedeemBitbucketSessionCapabilityResult =
   | { success: true; headers: { authorization: string } }
@@ -433,23 +461,6 @@ const BitbucketDeleteWebhookHttpRequestSchema = BitbucketDeleteWebhookRequestSch
 const BitbucketWorkspaceAccessTokenHttpRequestSchema = BitbucketWorkspaceTargetSchema.omit({
   owner: true,
 });
-
-const UserAccessTokenFetchRequestSchema = z.object({ op: z.literal('fetch') });
-const UserAccessTokenRotateRequestSchema = z.object({
-  op: z.literal('rotate'),
-  staleAuthorizationId: z.string().min(1),
-  staleCredentialVersion: z.number().int().nonnegative(),
-});
-const UserAccessTokenReportRejectedRequestSchema = z.object({
-  op: z.literal('reportRejected'),
-  authorizationId: z.string().min(1),
-  credentialVersion: z.number().int().nonnegative(),
-});
-const UserAccessTokenRequestSchema = z.union([
-  UserAccessTokenFetchRequestSchema,
-  UserAccessTokenRotateRequestSchema,
-  UserAccessTokenReportRejectedRequestSchema,
-]);
 
 function isGitTokenRoute(path: string): path is GitTokenRoute {
   return Object.hasOwn(GIT_TOKEN_LEGACY_AUDIENCES, path);
@@ -550,8 +561,10 @@ function validateGitLabCapabilityUpstream(
 }
 
 function validateBitbucketCapabilityUpstream(
+  requestMethod: string,
   requestUrl: string,
-  repositoryFullName: string
+  repositoryFullName: string,
+  reviewScope?: BitbucketReviewScope
 ): { failure: RedeemBitbucketSessionCapabilityFailureReason | null; authSurface: 'git' | 'api' } {
   // Bitbucket smart-HTTP repo paths are /<workspace>/<repo>.git with literal
   // slashes and never carry an encoded slash, so reject %2f outright. This guard
@@ -602,7 +615,45 @@ function validateBitbucketCapabilityUpstream(
   if (url.pathname !== repoPath && !url.pathname.startsWith(`${repoPath}/`)) {
     return { failure: 'repository_mismatch', authSurface };
   }
-  return { failure: null, authSurface };
+  if (reviewScope === undefined) {
+    return { failure: null, authSurface };
+  }
+  const method = requestMethod.toUpperCase();
+  if (authSurface === 'api') {
+    if (method === 'GET' || method === 'HEAD') {
+      return { failure: null, authSurface };
+    }
+    if (reviewScope.pullRequestId !== undefined) {
+      const pullRequestPath = `${repoPath}/pullrequests/${reviewScope.pullRequestId}`;
+      if (method === 'POST' && url.pathname === `${pullRequestPath}/comments`) {
+        return { failure: null, authSurface };
+      }
+      if (method === 'PUT') {
+        const commentPrefix = `${pullRequestPath}/comments/`;
+        const commentId = url.pathname.startsWith(commentPrefix)
+          ? url.pathname.slice(commentPrefix.length)
+          : '';
+        if (/^[0-9]+$/.test(commentId)) {
+          return { failure: null, authSurface };
+        }
+      }
+    }
+    return { failure: 'invalid_upstream_request', authSurface };
+  }
+  if (method === 'GET' || method === 'HEAD') {
+    if (
+      url.searchParams
+        .getAll('service')
+        .some(service => service.toLowerCase() === 'git-receive-pack')
+    ) {
+      return { failure: 'invalid_upstream_request', authSurface };
+    }
+    return { failure: null, authSurface };
+  }
+  if (method === 'POST' && url.pathname === `${repoPath}/git-upload-pack`) {
+    return { failure: null, authSurface };
+  }
+  return { failure: 'invalid_upstream_request', authSurface };
 }
 
 type GitTokenRpcOperation =
@@ -732,6 +783,24 @@ async function receiptedOperation<T>(
   }
 }
 
+const gitTokenRpcReceiver = createInternalRpcReceiver({
+  receiver: 'git-token-service',
+  audience: STS_GIT_TOKEN_SERVICE_AUDIENCE,
+});
+const RPC_ROUTES: Record<GitTokenRpcRoute, InternalRpcRouteContract> = {
+  'tokens.read': {
+    label: 'rpc.tokens.read',
+    scope: GIT_TOKEN_RPC_SCOPES['tokens.read'].scope,
+    workloads: ['cloud-agent-next', 'security-auto-analysis', 'cloudflare-security-sync'],
+  },
+  'cloud-agent': {
+    label: 'rpc.cloud-agent',
+    scope: GIT_TOKEN_RPC_SCOPES['cloud-agent'].scope,
+    workloads: ['cloud-agent-next'],
+  },
+};
+const gitTokenRpcPropsSchema = z.object({ caller: z.string().min(1) });
+
 export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
   private githubService: GitHubTokenService;
   private installationLookupService: InstallationLookupService;
@@ -751,7 +820,7 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
     this.githubService = new GitHubTokenService(env, ctx, this.egress);
     this.installationLookupService = new InstallationLookupService(env);
     this.hostedWorkspaceGitHubRepositories = new HostedWorkspaceGitHubRepositories(
-      params => this.findHostedWorkspaceInstallationWithLoginRepair(params),
+      params => this.#findHostedWorkspaceInstallationWithLoginRepair(params),
       this.githubService,
       this.egress
     );
@@ -760,7 +829,30 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
     this.githubUserAuthorizationService = new GitHubUserAuthorizationService(env, ctx);
   }
 
-  private async refreshGitHubInstallationLogins(
+  async #admitRpc(auth: unknown, method: GitTokenRpcMethod) {
+    const route = RPC_ROUTES[GIT_TOKEN_RPC_METHODS[method].route];
+    const { data } = gitTokenRpcPropsSchema.safeParse(this.secretsCtx.props);
+    const admission = await gitTokenRpcReceiver.admit(auth, this.env, route, {
+      waitUntil: promise => this.ctx.waitUntil(promise),
+      mode: 'enforce',
+      expectedCaller: data?.caller,
+    });
+    if (admission.status !== 'admitted') return admission.status;
+    if (data?.caller === undefined) {
+      console.warn(
+        JSON.stringify({
+          event: 'internal_rpc_sts_refused',
+          receiver: 'git-token-service',
+          route: route.label,
+          reason: 'missing_caller_props',
+        })
+      );
+      return 'refused';
+    }
+    return admission.status;
+  }
+
+  async #refreshGitHubInstallationLogins(
     params: GetCloudAgentAuthForRepoParams,
     authorizationMode: 'generic' | 'managed' = 'generic',
     requestTimeoutMs?: number
@@ -813,7 +905,7 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
     }
   }
 
-  private shouldRepairGitHubInstallationLogin(
+  #shouldRepairGitHubInstallationLogin(
     params: GetTokenForRepoParams,
     reason: InstallationLookupFailure['reason'] | 'repository_not_installed'
   ): boolean {
@@ -823,38 +915,38 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
     );
   }
 
-  private async findInstallationIdWithLoginRepair(params: GetTokenForRepoParams) {
+  async #findInstallationIdWithLoginRepair(params: GetTokenForRepoParams) {
     let installation = await this.installationLookupService.findInstallationId(params);
     if (
       !installation.success &&
-      this.shouldRepairGitHubInstallationLogin(params, installation.reason)
+      this.#shouldRepairGitHubInstallationLogin(params, installation.reason)
     ) {
-      await this.refreshGitHubInstallationLogins(params);
+      await this.#refreshGitHubInstallationLogins(params);
       installation = await this.installationLookupService.findInstallationId(params);
     }
     return installation;
   }
 
-  private async findManagedInstallationWithLoginRepair(params: GetCloudAgentAuthForRepoParams) {
+  async #findManagedInstallationWithLoginRepair(params: GetCloudAgentAuthForRepoParams) {
     let installation = await this.installationLookupService.findManagedInstallationForRepo(params);
     if (
       !installation.success &&
-      this.shouldRepairGitHubInstallationLogin(params, installation.reason)
+      this.#shouldRepairGitHubInstallationLogin(params, installation.reason)
     ) {
-      await this.refreshGitHubInstallationLogins(params, 'managed');
+      await this.#refreshGitHubInstallationLogins(params, 'managed');
       installation = await this.installationLookupService.findManagedInstallationForRepo(params);
     }
     return installation;
   }
 
-  private async findHostedWorkspaceInstallationWithLoginRepair(
+  async #findHostedWorkspaceInstallationWithLoginRepair(
     params: Parameters<InstallationLookupService['findHostedWorkspaceInstallation']>[0]
   ) {
     const installation =
       await this.installationLookupService.findHostedWorkspaceInstallation(params);
     if (installation.success || installation.reason !== 'integration_mismatch') return installation;
 
-    await this.refreshGitHubInstallationLogins(
+    await this.#refreshGitHubInstallationLogins(
       { ...params, accessPurpose: 'workflow' },
       'managed',
       HOSTED_GITHUB_REQUEST_TIMEOUT_MS
@@ -873,9 +965,19 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
    * @param params - The repo and user context
    * @returns Token and installation details, or a failure reason
    */
-  async getTokenForRepo(params: GetTokenForRepoParams): Promise<GetTokenForRepoResult> {
+  async getTokenForRepo(
+    params: GetTokenForRepoParams,
+    auth?: unknown
+  ): Promise<GetTokenForRepoResult> {
+    const status = await this.#admitRpc(auth, 'getTokenForRepo');
+    if (status !== 'admitted') {
+      return {
+        success: false,
+        reason: status === 'unavailable' ? 'database_not_configured' : 'no_installation_found',
+      };
+    }
     return guardRpc('getTokenForRepo', async () => {
-      const installation = await this.findInstallationIdWithLoginRepair(params);
+      const installation = await this.#findInstallationIdWithLoginRepair(params);
       if (!installation.success) {
         switch (installation.reason) {
           case 'ambiguous_installation':
@@ -923,13 +1025,22 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
    * stale or reused repository name can never select a different repository.
    */
   async getTokenForRepositoryId(
-    params: GetTokenForRepositoryIdParams
+    params: GetTokenForRepositoryIdParams,
+    auth?: unknown
   ): Promise<GetTokenForRepoResult> {
     return guardRpc('getTokenForRepositoryId', () =>
       receiptedOperation(
         'getTokenForRepositoryId',
         { repositoryId: params.repositoryId, permissionScope: 'repository' },
         async () => {
+          const status = await this.#admitRpc(auth, 'getTokenForRepositoryId');
+          if (status !== 'admitted') {
+            return {
+              success: false,
+              reason:
+                status === 'unavailable' ? 'database_not_configured' : 'no_installation_found',
+            };
+          }
           const installation =
             await this.installationLookupService.findInstallationForRepositoryId(params);
           if (!installation.success) {
@@ -966,11 +1077,19 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
   }
 
   async authorizeCloudAgentGitHubRepo(
-    params: GetCloudAgentAuthForRepoParams
+    params: GetCloudAgentAuthForRepoParams,
+    auth?: unknown
   ): Promise<GitHubRepositoryAuthorizationResult> {
+    const status = await this.#admitRpc(auth, 'authorizeCloudAgentGitHubRepo');
+    if (status !== 'admitted') {
+      return {
+        success: false,
+        reason: status === 'unavailable' ? 'database_not_configured' : 'no_installation_found',
+      };
+    }
     return guardRpc('authorizeCloudAgentGitHubRepo', async () => {
       try {
-        const installation = await this.findManagedInstallationWithLoginRepair(params);
+        const installation = await this.#findManagedInstallationWithLoginRepair(params);
         if (installation.success) return { success: true };
         return {
           success: false,
@@ -987,32 +1106,56 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
   }
 
   async listHostedWorkspaceGitHubRepositories(
-    params: ListHostedWorkspaceGitHubRepositoriesParams
+    params: ListHostedWorkspaceGitHubRepositoriesParams,
+    auth?: unknown
   ): Promise<ListHostedWorkspaceGitHubRepositoriesResult> {
+    const status = await this.#admitRpc(auth, 'listHostedWorkspaceGitHubRepositories');
+    if (status !== 'admitted') {
+      return {
+        success: false,
+        reason: status === 'refused' ? 'access_denied' : 'temporarily_unavailable',
+      };
+    }
     return guardRpc('listHostedWorkspaceGitHubRepositories', () =>
       this.hostedWorkspaceGitHubRepositories.list(params)
     );
   }
 
   async resolveHostedWorkspaceGitHubRepositories(
-    params: ResolveHostedWorkspaceGitHubRepositoriesParams
+    params: ResolveHostedWorkspaceGitHubRepositoriesParams,
+    auth?: unknown
   ): Promise<ResolveHostedWorkspaceGitHubRepositoriesResult> {
+    const status = await this.#admitRpc(auth, 'resolveHostedWorkspaceGitHubRepositories');
+    if (status !== 'admitted') {
+      return {
+        success: false,
+        reason: status === 'refused' ? 'access_denied' : 'temporarily_unavailable',
+      };
+    }
     return guardRpc('resolveHostedWorkspaceGitHubRepositories', () =>
       this.hostedWorkspaceGitHubRepositories.resolve(params)
     );
   }
 
   async getCloudAgentAuthForRepo(
-    params: GetCloudAgentAuthForRepoParams
+    params: GetCloudAgentAuthForRepoParams,
+    auth?: unknown
   ): Promise<GetCloudAgentAuthForRepoResult> {
-    return guardRpc('getCloudAgentAuthForRepo', () => this.resolveCloudAgentAuthForRepo(params));
+    const status = await this.#admitRpc(auth, 'getCloudAgentAuthForRepo');
+    if (status !== 'admitted') {
+      return {
+        success: false,
+        reason: status === 'unavailable' ? 'database_not_configured' : 'no_installation_found',
+      };
+    }
+    return guardRpc('getCloudAgentAuthForRepo', () => this.#resolveCloudAgentAuthForRepo(params));
   }
 
   /**
    * Installation auth for a repository identified by its immutable ID: the expected integration
    * must belong to this owner and list the ID, and the token is restricted to that ID.
    */
-  private async resolveRepositoryIdAuth(params: {
+  async #resolveRepositoryIdAuth(params: {
     userId: string;
     orgId?: string;
     expectedIntegrationId: string;
@@ -1044,7 +1187,7 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
         source: 'installation',
         // The repository-ID lookup proves the integration belongs to this owner.
         ownedByOrganizationId: params.orgId ?? null,
-        gitAuthor: this.getInstallationAuthor(installation.githubAppType),
+        gitAuthor: this.#getInstallationAuthor(installation.githubAppType),
       };
     } catch (error) {
       if (error instanceof GitHubRepositoryPermissionsUnavailableError) {
@@ -1057,10 +1200,10 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
     }
   }
 
-  private async resolveCloudAgentAuthForRepo(
+  async #resolveCloudAgentAuthForRepo(
     params: GetCloudAgentAuthForRepoParams & { taskScope?: GitHubTaskScope }
   ): Promise<GetCloudAgentAuthForRepoResult> {
-    const installation = await this.findManagedInstallationWithLoginRepair(params);
+    const installation = await this.#findManagedInstallationWithLoginRepair(params);
     if (!installation.success) {
       switch (installation.reason) {
         case 'ambiguous_installation':
@@ -1084,7 +1227,7 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
       }
     }
 
-    const installationAuthor = this.getInstallationAuthor(installation.githubAppType);
+    const installationAuthor = this.#getInstallationAuthor(installation.githubAppType);
     const installationAuth = async (
       fallbackReason?: ManagedGitHubFallbackReason
     ): Promise<GetCloudAgentAuthForRepoResult> => {
@@ -1156,14 +1299,116 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
     };
   }
 
+  async #resolveReadOnlyGitHubAuth(params: {
+    userId: string;
+    orgId: string;
+    owner: string;
+    repo: string;
+    expectedIntegrationId?: string;
+    repositoryId?: number;
+    expectedIdentity?: GitHubSessionIdentity;
+  }): Promise<
+    | (GetCloudAgentAuthForRepoSuccess & ReadOnlyGitHubScope)
+    | {
+        success: false;
+        reason:
+          | Exclude<InstallationLookupFailure['reason'], 'ambiguous_installation'>
+          | 'identity_mismatch'
+          | 'repository_mismatch'
+          | 'repository_not_installed'
+          | 'source_unavailable';
+        rejectionProvenance?: GitHubBrokerRejectionProvenance;
+      }
+  > {
+    const installation = await this.installationLookupService.findManagedInstallationForRepo({
+      userId: params.userId,
+      orgId: params.orgId,
+      accessPurpose: 'workflow',
+      githubRepo: `${params.owner}/${params.repo}`,
+      ...(params.expectedIntegrationId === undefined
+        ? {}
+        : { expectedIntegrationId: params.expectedIntegrationId }),
+    });
+    if (!installation.success) {
+      return installation.reason === 'ambiguous_installation'
+        ? {
+            success: false,
+            reason: 'no_installation_found',
+            rejectionProvenance: 'ambiguous_eligible_installations',
+          }
+        : { success: false, reason: installation.reason };
+    }
+    if (
+      installation.ownedByOrganizationId !== params.orgId ||
+      installation.integrationId === undefined ||
+      (params.expectedIntegrationId !== undefined &&
+        installation.integrationId !== params.expectedIntegrationId)
+    ) {
+      return { success: false, reason: 'integration_mismatch' };
+    }
+
+    const identity = {
+      installationId: installation.installationId,
+      accountLogin: installation.accountLogin,
+      appType: installation.githubAppType,
+      gitAuthor: this.#getInstallationAuthor(installation.githubAppType),
+    };
+    if (
+      params.expectedIdentity !== undefined &&
+      JSON.stringify(params.expectedIdentity) !== JSON.stringify(identity)
+    ) {
+      return { success: false, reason: 'identity_mismatch' };
+    }
+
+    const { token, repositoryId } = await this.githubService.getReadOnlyRepositoryToken(
+      installation.installationId,
+      installation.githubAppType,
+      {
+        name: params.repo,
+        ...(params.repositoryId === undefined ? {} : { id: params.repositoryId }),
+      }
+    );
+    const failure = await verifyLegacyGitHubRepositoryId(
+      params.owner,
+      params.repo,
+      repositoryId,
+      token,
+      await this.egress.forInstallation(installation.installationId)
+    );
+    if (failure) return { success: false, reason: failure };
+    return {
+      ...identity,
+      success: true,
+      readOnly: true,
+      integrationId: installation.integrationId,
+      repositoryId,
+      githubToken: token,
+      source: 'installation',
+      ownedByOrganizationId: params.orgId,
+    };
+  }
+
+  supportsReadOnlyGitHubSessionCapability(): true {
+    return true;
+  }
+
   async issueGitHubSessionCapability(
-    params: IssueGitHubSessionCapabilityParams
+    params: IssueGitHubSessionCapabilityParams,
+    rpcAuth?: unknown
   ): Promise<IssueGitHubSessionCapabilityResult> {
     return guardRpc('issueGitHubSessionCapability', () =>
       receiptedOperation(
         'issueGitHubSessionCapability',
         { ...(params.repositoryId === undefined ? {} : { repositoryId: params.repositoryId }) },
         async () => {
+          const status = await this.#admitRpc(rpcAuth, 'issueGitHubSessionCapability');
+          if (status !== 'admitted') {
+            return {
+              success: false,
+              reason:
+                status === 'unavailable' ? 'database_not_configured' : 'no_installation_found',
+            };
+          }
           const repository = normalizeGitHubRepository(params.githubRepo);
           if (!repository) return { success: false, reason: 'invalid_repo_format' };
           if (
@@ -1173,7 +1418,22 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
           )
             return { success: false, reason: 'capability_configuration_error' };
 
+          const readOnly = params.readOnly === true;
           if (
+            params.readOnly !== undefined &&
+            (!readOnly ||
+              params.orgId === undefined ||
+              params.accessPurpose !== 'workflow' ||
+              (params.allowUserAuthorization !== undefined &&
+                params.allowUserAuthorization !== false) ||
+              params.taskScope !== undefined ||
+              (params.repositoryId !== undefined &&
+                (!Number.isSafeInteger(params.repositoryId) || params.repositoryId <= 0)))
+          )
+            return { success: false, reason: 'capability_configuration_error' };
+
+          if (
+            !readOnly &&
             params.repositoryId !== undefined &&
             (params.expectedIntegrationId === undefined ||
               params.taskScope ||
@@ -1183,20 +1443,58 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
             return { success: false, reason: 'capability_configuration_error' };
 
           let auth: GetCloudAgentAuthForRepoResult;
+          let readOnlyScope: ReadOnlyGitHubScope | undefined;
           try {
-            auth =
-              params.repositoryId !== undefined && params.expectedIntegrationId !== undefined
-                ? await this.resolveRepositoryIdAuth({
-                    userId: params.userId,
-                    ...(params.orgId !== undefined ? { orgId: params.orgId } : {}),
-                    expectedIntegrationId: params.expectedIntegrationId,
-                    repositoryId: params.repositoryId,
-                  })
-                : await this.resolveCloudAgentAuthForRepo({
-                    ...params,
-                    githubRepo: `${repository.owner}/${repository.repo}`,
-                  });
+            if (readOnly && params.orgId !== undefined) {
+              const scoped = await this.#resolveReadOnlyGitHubAuth({
+                ...params,
+                ...repository,
+                orgId: params.orgId,
+              });
+              if (!scoped.success)
+                return {
+                  success: false,
+                  reason:
+                    scoped.reason === 'identity_mismatch' ? 'source_unavailable' : scoped.reason,
+                  ...(scoped.rejectionProvenance === undefined
+                    ? {}
+                    : { rejectionProvenance: scoped.rejectionProvenance }),
+                };
+              auth = scoped;
+              readOnlyScope = {
+                readOnly: true,
+                integrationId: scoped.integrationId,
+                repositoryId: scoped.repositoryId,
+              };
+            } else {
+              auth =
+                params.repositoryId !== undefined && params.expectedIntegrationId !== undefined
+                  ? await this.#resolveRepositoryIdAuth({
+                      userId: params.userId,
+                      ...(params.orgId !== undefined ? { orgId: params.orgId } : {}),
+                      expectedIntegrationId: params.expectedIntegrationId,
+                      repositoryId: params.repositoryId,
+                    })
+                  : await this.#resolveCloudAgentAuthForRepo({
+                      ...params,
+                      githubRepo: `${repository.owner}/${repository.repo}`,
+                    });
+            }
           } catch (error) {
+            if (readOnly && error instanceof GitHubRepositoryPermissionsUnavailableError)
+              return { success: false, reason: 'repository_permissions_unavailable' };
+            if (
+              readOnly &&
+              error instanceof GitHubTokenGenerationError &&
+              error.reason !== undefined
+            )
+              return {
+                success: false,
+                reason: error.reason,
+                ...(error.rejectionProvenance === undefined
+                  ? {}
+                  : { rejectionProvenance: error.rejectionProvenance }),
+              };
             // The provider answered the installation-token request, so this is a
             // bounded credential denial, not an RPC failure. The token service
             // already classified the provider message; only the capability result
@@ -1260,8 +1558,9 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
               ...repository,
               ...(params.repositoryId !== undefined ? { repositoryId: params.repositoryId } : {}),
               ...(params.permissionScope ? { permissionScope: params.permissionScope } : {}),
+              ...readOnlyScope,
               source: auth.source,
-              identity: this.getSessionIdentity(auth),
+              identity: this.#getSessionIdentity(auth),
               ...(taskGrant ? { taskGrant } : {}),
               ...(signing
                 ? {
@@ -1277,8 +1576,8 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
           } catch {
             return { success: false, reason: 'capability_configuration_error' };
           }
-          return {
-            success: true,
+          const success = {
+            success: true as const,
             capability,
             ...(params.permissionScope ? { permissionScope: params.permissionScope } : {}),
             ...(taskGrant ? { taskGrant } : {}),
@@ -1302,19 +1601,28 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
               : {}),
             ...(auth.fallbackReason !== undefined ? { fallbackReason: auth.fallbackReason } : {}),
           };
+          return readOnlyScope ? { ...success, ...readOnlyScope } : success;
         }
       )
     );
   }
 
   async redeemGitHubSessionCapability(
-    params: RedeemGitHubSessionCapabilityParams
+    params: RedeemGitHubSessionCapabilityParams,
+    rpcAuth?: unknown
   ): Promise<RedeemGitHubSessionCapabilityResult> {
     return guardRpc('redeemGitHubSessionCapability', () =>
       receiptedOperation(
         'redeemGitHubSessionCapability',
         { permissionScope: 'session_capability' },
         async () => {
+          const status = await this.#admitRpc(rpcAuth, 'redeemGitHubSessionCapability');
+          if (status !== 'admitted') {
+            return {
+              success: false,
+              reason: status === 'unavailable' ? 'source_unavailable' : 'invalid_capability',
+            };
+          }
           let claims;
           try {
             const encryptionKey = await readGitTokenServiceSecret(
@@ -1334,6 +1642,10 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
             return { success: false, reason: 'container_mismatch' };
           }
 
+          if (claims.version === 2 && claims.readOnly) {
+            return this.#redeemReadOnlyGitHubCapability(params, claims);
+          }
+
           if (claims.version === 2) {
             const repositoryId = claims.repositoryId;
             const integrationId = claims.integrationId;
@@ -1341,14 +1653,14 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
               // A capability bound to a repository ID is always redeemed by that ID.
               resolveAuth: params =>
                 repositoryId !== undefined && integrationId !== undefined
-                  ? this.resolveRepositoryIdAuth({
+                  ? this.#resolveRepositoryIdAuth({
                       userId: params.userId,
                       ...(params.orgId !== undefined ? { orgId: params.orgId } : {}),
                       expectedIntegrationId: integrationId,
                       repositoryId,
                     })
-                  : this.resolveCloudAgentAuthForRepo(params),
-              resolveUserAuth: params => this.redeemPinnedUserAuthorization(params),
+                  : this.#resolveCloudAgentAuthForRepo(params),
+              resolveUserAuth: params => this.#redeemPinnedUserAuthorization(params),
               scopeUserToken: async ({
                 token,
                 owner,
@@ -1362,7 +1674,7 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
                 try {
                   let rawPermissions = installationPermissions;
                   if (rawPermissions === undefined) {
-                    const lookup = await this.findManagedInstallationWithLoginRepair({
+                    const lookup = await this.#findManagedInstallationWithLoginRepair({
                       userId: claims.userId,
                       accessPurpose: claims.accessPurpose ?? 'workflow',
                       ...(claims.orgId !== undefined ? { orgId: claims.orgId } : {}),
@@ -1415,12 +1727,14 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
                 owner,
                 repo,
                 expectedRepositoryNodeIds,
+                githubFetch,
               }) => {
                 try {
                   const repository = await new GitHubTaskResources(
                     token,
                     this.env,
-                    this.secretsCtx
+                    this.secretsCtx,
+                    githubFetch
                   ).repository(owner, repo);
                   return expectedRepositoryNodeIds.every(nodeId => nodeId === repository.node_id)
                     ? null
@@ -1432,8 +1746,9 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
                     : 'source_unavailable';
                 }
               },
-              matchesIdentity: (identity, auth) => this.matchesSessionIdentity(identity, auth),
-              formatAuthorization: (url, token) => this.formatUpstreamAuthorization(url, token),
+              installationFetch: installationId => this.egress.forInstallation(installationId),
+              matchesIdentity: (identity, auth) => this.#matchesSessionIdentity(identity, auth),
+              formatAuthorization: (url, token) => this.#formatUpstreamAuthorization(url, token),
             });
           }
 
@@ -1466,13 +1781,13 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
           };
           let auth: GetCloudAgentAuthForRepoResult | null;
           if (claims.source === 'user') {
-            const selected = await this.redeemPinnedUserAuthorization(authParams);
+            const selected = await this.#redeemPinnedUserAuthorization(authParams);
             if (selected?.success && selected.credentialSource === 'provided_token')
               return { success: false, reason: 'provided_token_not_supported' };
             auth = selected;
           } else {
             try {
-              auth = await this.resolveCloudAgentAuthForRepo(authParams);
+              auth = await this.#resolveCloudAgentAuthForRepo(authParams);
             } catch {
               return { success: false, reason: 'source_unavailable' };
             }
@@ -1486,7 +1801,7 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
           if (!auth || !auth.success || auth.source !== claims.source) {
             return { success: false, reason: 'source_unavailable' };
           }
-          if (!this.matchesSessionIdentity(claims.identity, auth)) {
+          if (!this.#matchesSessionIdentity(claims.identity, auth)) {
             return { success: false, reason: 'identity_mismatch' };
           }
 
@@ -1507,7 +1822,7 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
               githubFetch
             );
             if (authorization !== null) {
-              authorization = this.formatUpstreamAuthorization(params.requestUrl, authorization);
+              authorization = this.#formatUpstreamAuthorization(params.requestUrl, authorization);
             }
           } catch (error) {
             return {
@@ -1528,7 +1843,48 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
     );
   }
 
-  private getSessionIdentity(auth: GetCloudAgentAuthForRepoSuccess): GitHubSessionIdentity {
+  async #redeemReadOnlyGitHubCapability(
+    params: RedeemGitHubSessionCapabilityParams,
+    claims: Extract<GitHubSessionCapabilityClaims, { readOnly: true }>
+  ): Promise<RedeemGitHubSessionCapabilityResult> {
+    const denial = validateReadOnlyGitHubRequest(params.requestMethod, params.requestUrl, claims);
+    if (denial) return { success: false, reason: denial };
+    try {
+      const scoped = await this.#resolveReadOnlyGitHubAuth({
+        ...claims,
+        expectedIntegrationId: claims.integrationId,
+        expectedIdentity: claims.identity,
+      });
+      if (!scoped.success) {
+        switch (scoped.reason) {
+          case 'integration_mismatch':
+          case 'identity_mismatch':
+          case 'repository_mismatch':
+            return { success: false, reason: scoped.reason };
+          default:
+            return { success: false, reason: 'source_unavailable' };
+        }
+      }
+      return {
+        success: true,
+        readOnly: true,
+        authorization: this.#formatUpstreamAuthorization(params.requestUrl, scoped.githubToken),
+        appType: scoped.appType,
+        installationId: scoped.installationId,
+        source: 'installation',
+      };
+    } catch (error) {
+      return {
+        success: false,
+        reason:
+          error instanceof GitHubRepositoryPermissionsUnavailableError
+            ? 'repository_permissions_unavailable'
+            : 'source_unavailable',
+      };
+    }
+  }
+
+  #getSessionIdentity(auth: GetCloudAgentAuthForRepoSuccess): GitHubSessionIdentity {
     return {
       installationId: auth.installationId,
       accountLogin: auth.accountLogin,
@@ -1538,23 +1894,23 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
     };
   }
 
-  private matchesSessionIdentity(
+  #matchesSessionIdentity(
     issuedIdentity: GitHubSessionIdentity,
     auth: GetCloudAgentAuthForRepoSuccess
   ): boolean {
-    return JSON.stringify(issuedIdentity) === JSON.stringify(this.getSessionIdentity(auth));
+    return JSON.stringify(issuedIdentity) === JSON.stringify(this.#getSessionIdentity(auth));
   }
 
-  private formatUpstreamAuthorization(requestUrl: string, token: string): string {
+  #formatUpstreamAuthorization(requestUrl: string, token: string): string {
     return new URL(requestUrl).hostname === 'github.com'
       ? `Basic ${Buffer.from(`x-access-token:${token}`).toString('base64')}`
       : `Bearer ${token}`;
   }
 
-  private async redeemPinnedUserAuthorization(
+  async #redeemPinnedUserAuthorization(
     params: GetCloudAgentAuthForRepoParams & { strictRepositoryLookup?: true }
   ): Promise<PinnedGitHubUserAuthorization | null> {
-    const installation = await this.findManagedInstallationWithLoginRepair(params);
+    const installation = await this.#findManagedInstallationWithLoginRepair(params);
     if (!installation.success && installation.reason === 'integration_mismatch') {
       return { success: false, reason: 'integration_mismatch' };
     }
@@ -1578,11 +1934,11 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
       credentialSource: selection.credentialSource,
       installationPermissions: installation.permissions,
       gitAuthor: selection.gitAuthor,
-      commitCoAuthor: this.getInstallationAuthor(installation.githubAppType),
+      commitCoAuthor: this.#getInstallationAuthor(installation.githubAppType),
     };
   }
 
-  private getInstallationAuthor(appType: GitHubAppType): GitAuthorConfig {
+  #getInstallationAuthor(appType: GitHubAppType): GitAuthorConfig {
     const slug =
       appType === 'lite'
         ? this.env.GITHUB_LITE_APP_SLUG || this.env.GITHUB_APP_SLUG
@@ -1614,10 +1970,18 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
     installationId: string,
     appType: GitHubAppType = 'standard',
     expectedIntegrationId?: string,
-    allowAuthenticationRecovery = false
+    allowAuthenticationRecovery = false,
+    auth?: unknown
   ): Promise<string> {
     return guardRpc('getToken', () =>
       receiptedOperation('getToken', { installationId }, async () => {
+        const status = await this.#admitRpc(auth, 'getToken');
+        if (status === 'unavailable') {
+          throw new Error('Git token RPC authentication unavailable');
+        }
+        if (status !== 'admitted') {
+          throw new GitHubInstallationAccessDeniedError();
+        }
         await this.installationLookupService.assertActiveAssociationForInstallation(
           installationId,
           appType,
@@ -1642,8 +2006,16 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
     installationId: string,
     appType: GitHubAppType,
     expectedIntegrationId: string,
-    repositoryId: number
+    repositoryId: number,
+    auth?: unknown
   ): Promise<string> {
+    const status = await this.#admitRpc(auth, 'getRepositoryToken');
+    if (status === 'unavailable') {
+      throw new Error('Git token RPC authentication unavailable');
+    }
+    if (status !== 'admitted') {
+      throw new GitHubInstallationAccessDeniedError();
+    }
     return guardRpc('getRepositoryToken', async () => {
       await this.installationLookupService.assertActiveAssociationForInstallation(
         installationId,
@@ -1660,8 +2032,12 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
    * belongs to anyone else is reported as unavailable.
    */
   async getTokenForIntegration(
-    params: GetTokenForIntegrationParams
+    params: GetTokenForIntegrationParams,
+    auth?: unknown
   ): Promise<{ success: true; token: string } | { success: false; reason: 'unavailable' }> {
+    if ((await this.#admitRpc(auth, 'getTokenForIntegration')) !== 'admitted') {
+      return { success: false, reason: 'unavailable' };
+    }
     return guardRpc('getTokenForIntegration', async () => {
       const parsed = GetTokenForIntegrationParamsSchema.safeParse(params);
       if (!parsed.success) return { success: false, reason: 'unavailable' };
@@ -1684,7 +2060,17 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
    * Review-origin repository sessions resolve their exact stored project token;
    * ordinary sessions preserve the existing integration-token path.
    */
-  async getGitLabToken(params: GetGitLabTokenParams): Promise<GetGitLabTokenResult> {
+  async getGitLabToken(
+    params: GetGitLabTokenParams,
+    auth?: unknown
+  ): Promise<GetGitLabTokenResult> {
+    const status = await this.#admitRpc(auth, 'getGitLabToken');
+    if (status !== 'admitted') {
+      return {
+        success: false,
+        reason: status === 'unavailable' ? 'database_not_configured' : 'no_token',
+      };
+    }
     return guardRpc('getGitLabToken', () =>
       resolveGitLabRuntimeToken(params, {
         lookupService: this.gitlabLookupService,
@@ -1693,7 +2079,17 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
     );
   }
 
-  async getBitbucketToken(params: GetBitbucketTokenParams): Promise<GetBitbucketTokenResult> {
+  async getBitbucketToken(
+    params: GetBitbucketTokenParams,
+    auth?: unknown
+  ): Promise<GetBitbucketTokenResult> {
+    const status = await this.#admitRpc(auth, 'getBitbucketToken');
+    if (status !== 'admitted') {
+      return {
+        success: false,
+        reason: status === 'refused' ? 'insufficient_permissions' : 'temporarily_unavailable',
+      };
+    }
     return guardRpc('getBitbucketToken', async () => {
       if (!params.orgId) return { success: false, reason: 'invalid_request' };
       const result = await resolveBitbucketToken(this.env, params, undefined, this.secretsCtx);
@@ -1702,8 +2098,16 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
   }
 
   async issueBitbucketSessionCapability(
-    params: IssueBitbucketSessionCapabilityParams
+    params: IssueBitbucketSessionCapabilityParams,
+    auth?: unknown
   ): Promise<IssueBitbucketSessionCapabilityResult> {
+    const status = await this.#admitRpc(auth, 'issueBitbucketSessionCapability');
+    if (status !== 'admitted') {
+      return {
+        success: false,
+        reason: status === 'refused' ? 'insufficient_permissions' : 'temporarily_unavailable',
+      };
+    }
     return guardRpc('issueBitbucketSessionCapability', async () => {
       const resolved = await resolveBitbucketCapabilitySubject(
         this.env,
@@ -1738,6 +2142,7 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
           repositoryFullName: subject.repositoryFullName,
           tokenDigest: await sha256Hex(subject.token),
           oauthCredentialId: subject.oauthCredentialId,
+          ...(params.reviewScope === undefined ? {} : { reviewScope: params.reviewScope }),
           outboundContainerId: params.outboundContainerId,
         });
         return {
@@ -1752,8 +2157,16 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
   }
 
   async redeemBitbucketSessionCapability(
-    params: RedeemBitbucketSessionCapabilityParams
+    params: RedeemBitbucketSessionCapabilityParams,
+    auth?: unknown
   ): Promise<RedeemBitbucketSessionCapabilityResult> {
+    const status = await this.#admitRpc(auth, 'redeemBitbucketSessionCapability');
+    if (status !== 'admitted') {
+      return {
+        success: false,
+        reason: status === 'unavailable' ? 'source_unavailable' : 'invalid_capability',
+      };
+    }
     return guardRpc('redeemBitbucketSessionCapability', async () => {
       let claims;
       try {
@@ -1774,8 +2187,10 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
         return { success: false, reason: 'container_mismatch' };
       }
       const upstream = validateBitbucketCapabilityUpstream(
+        params.requestMethod,
         params.requestUrl,
-        claims.repositoryFullName
+        claims.repositoryFullName,
+        claims.reviewScope
       );
       if (upstream.failure) return { success: false, reason: upstream.failure };
 
@@ -1828,8 +2243,16 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
   }
 
   async issueGitLabSessionCapability(
-    params: IssueGitLabSessionCapabilityParams
+    params: IssueGitLabSessionCapabilityParams,
+    auth?: unknown
   ): Promise<IssueGitLabSessionCapabilityResult> {
+    const status = await this.#admitRpc(auth, 'issueGitLabSessionCapability');
+    if (status !== 'admitted') {
+      return {
+        success: false,
+        reason: status === 'unavailable' ? 'database_not_configured' : 'no_token',
+      };
+    }
     return guardRpc('issueGitLabSessionCapability', async () => {
       if (!params.outboundContainerId) {
         return { success: false, reason: 'capability_configuration_error' };
@@ -1848,13 +2271,13 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
         runtimeToken.integrationId
       );
       if (!integration.success) return integration;
-      const authType = this.getGitLabAuthType(integration);
+      const authType = this.#getGitLabAuthType(integration);
       if (!authType) return { success: false, reason: 'no_token' };
       const instanceOrigin = normalizeGitLabInstanceUrl(runtimeToken.instanceUrl);
       if (!instanceOrigin) return { success: false, reason: 'unsupported_gitlab_instance' };
       const repository = parseGitLabCloneUrl(params.gitUrl, instanceOrigin);
       if (!repository.success) return repository;
-      const identity = this.getGitLabSessionIdentity(integration);
+      const identity = this.#getGitLabSessionIdentity(integration);
       if (!identity) return { success: false, reason: 'integration_identity_missing' };
 
       let capability: string;
@@ -1894,8 +2317,16 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
   }
 
   async redeemGitLabSessionCapability(
-    params: RedeemGitLabSessionCapabilityParams
+    params: RedeemGitLabSessionCapabilityParams,
+    auth?: unknown
   ): Promise<RedeemGitLabSessionCapabilityResult> {
+    const status = await this.#admitRpc(auth, 'redeemGitLabSessionCapability');
+    if (status !== 'admitted') {
+      return {
+        success: false,
+        reason: status === 'unavailable' ? 'source_unavailable' : 'invalid_capability',
+      };
+    }
     return guardRpc('redeemGitLabSessionCapability', async () => {
       let claims;
       try {
@@ -1931,8 +2362,8 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
         claims.integrationId
       );
       if (!integration.success) return { success: false, reason: 'source_unavailable' };
-      const authType = this.getGitLabAuthType(integration);
-      const identity = this.getGitLabSessionIdentity(integration);
+      const authType = this.#getGitLabAuthType(integration);
+      const identity = this.#getGitLabSessionIdentity(integration);
       if (
         authType !== claims.authType ||
         !identity ||
@@ -1987,14 +2418,14 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
     });
   }
 
-  private getGitLabAuthType(integration: GitLabLookupSuccess): GitLabAuthType | null {
+  #getGitLabAuthType(integration: GitLabLookupSuccess): GitLabAuthType | null {
     if (integration.integrationType === 'oauth' || integration.integrationType === 'pat') {
       return integration.integrationType;
     }
     return integration.metadata.auth_type ?? null;
   }
 
-  private getGitLabSessionIdentity(integration: GitLabLookupSuccess): GitLabSessionIdentity | null {
+  #getGitLabSessionIdentity(integration: GitLabLookupSuccess): GitLabSessionIdentity | null {
     if (integration.accountId === null && integration.accountLogin === null) return null;
     return { accountId: integration.accountId, accountLogin: integration.accountLogin };
   }
@@ -2072,7 +2503,11 @@ export class GitCommitSigningRPCEntrypoint extends WorkerEntrypoint<CloudflareEn
 
 export default {
   async fetch(request: Request, env: ServiceHttpEnv, ctx?: ExecutionContext): Promise<Response> {
-    const requestPath = new URL(request.url).pathname;
+    const url = new URL(request.url);
+    const requestPath = url.pathname;
+    if (requestPath === '/factory/repositories' || requestPath === '/factory/repositories/ready') {
+      return factoryRepositories(request, url, env);
+    }
     if (
       requestPath === RESOURCE_METADATA_PATH &&
       (request.method === 'GET' || request.method === 'HEAD')
@@ -2227,11 +2662,7 @@ export default {
       // matches the integration the token belongs to.
       const requested = parsed.data;
       try {
-        const authorizationService = new BitbucketWorkspaceAccessTokenAuthorizationService(
-          env,
-          {},
-          ctx
-        );
+        const authorizationService = new BitbucketWorkspaceAccessTokenAuthorizationService(env);
         const workspaceAuthorization: BitbucketWorkspaceAccessTokenAuthorizationResult =
           await authorizationService.getAuthorization({
             userId: authorization.kiloUserId,
@@ -2349,7 +2780,7 @@ export default {
         userId: authorization.kiloUserId,
         orgId: authorization.organizationId,
       };
-      const service = new BitbucketCodeReviewService(env, {}, ctx);
+      const service = new BitbucketCodeReviewService(env);
       // A UTS token acts only through the live Code Reviewer grant stored for the integration and
       // workspace the request names; the legacy STS caller is admitted only while the integration
       // has never carried a grant (and, for a repository read, still admits the repository). The
@@ -2446,7 +2877,7 @@ export default {
           { status: 400, headers: { 'Cache-Control': 'no-store' } }
         );
       }
-      const parsed = UserAccessTokenRequestSchema.safeParse(body);
+      const parsed = GitHubUserAccessTokenOpSchema.safeParse(body);
       if (!parsed.success) {
         return Response.json(
           { error: 'invalid_request' },
@@ -2473,15 +2904,16 @@ export default {
             { status: 403, headers: { 'Cache-Control': 'no-store' } }
           );
         }
-        if (
+        const payload =
           result.connected &&
           result.credentialSource === 'github_app' &&
           env.GITHUB_USER_TOKEN_SOURCE_METADATA_ENABLED !== 'true'
-        ) {
-          const { credentialSource: _source, refreshSupported: _refresh, ...legacy } = result;
-          return Response.json(legacy, { headers: { 'Cache-Control': 'no-store' } });
-        }
-        return Response.json(result, { headers: { 'Cache-Control': 'no-store' } });
+            ? (() => {
+                const { credentialSource: _source, refreshSupported: _refresh, ...legacy } = result;
+                return GitHubUserAccessTokenResponseSchema.parse(legacy);
+              })()
+            : GitHubUserAccessTokenResponseSchema.parse(result);
+        return Response.json(payload, { headers: { 'Cache-Control': 'no-store' } });
       } catch (error) {
         if (error instanceof Error && error.message === 'temporarily_unavailable') {
           return Response.json(

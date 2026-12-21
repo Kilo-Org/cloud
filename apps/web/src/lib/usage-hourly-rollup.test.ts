@@ -13,7 +13,9 @@ import {
   routing_model,
   routing_table_version,
   routing_variant,
+  usage_daily,
   usage_hourly_hours,
+  usage_hourly_late_arrivals,
 } from '@kilocode/db/schema';
 import {
   ROUTING_OUTCOME_CODES,
@@ -26,6 +28,7 @@ import { demoOrganizationSettings } from '@/lib/organizations/sales-demo-setting
 import { usageHourlyRequestSource } from '@/lib/usage-analytics/request-source';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { rebuildUsageDailyDay, usageDailyDaysToBuild } from '@/lib/usage-daily-rollup';
 import {
   buildUsageHourlyHours,
   eligibleUsageHourlyHours,
@@ -208,7 +211,7 @@ async function recordedHours(since = '') {
     .filter(row => row.hour >= since);
 }
 
-const NOW = new Date('2026-11-10T12:15:00.000Z');
+const NOW = new Date('2026-11-10T09:07:00.000Z');
 const FIRST_TEST_HOUR = '2026-11-10T06:00:00.000Z';
 
 async function recordHours(hours: string[]) {
@@ -824,35 +827,35 @@ describe('usage hourly rollup', () => {
 
   test('eligible hours run from the backfill start to the latest settled hour, newest first', () => {
     expect(USAGE_HOURLY_START).toBe('2025-04-01T00:00:00.000Z');
-    const at1215 = eligibleUsageHourlyHours(new Date('2026-11-10T12:15:00.000Z'));
-    expect(at1215.slice(0, 3)).toEqual([
+    const hours = eligibleUsageHourlyHours(NOW);
+    expect(hours.slice(0, 3)).toEqual([
       '2026-11-10T08:00:00.000Z',
       '2026-11-10T07:00:00.000Z',
       '2026-11-10T06:00:00.000Z',
     ]);
-    expect(at1215.at(-1)).toBe('2025-04-01T00:00:00.000Z');
-    expect(at1215).toHaveLength(
+    expect(hours.at(-1)).toBe('2025-04-01T00:00:00.000Z');
+    expect(hours).toHaveLength(
       (Date.parse('2026-11-10T09:00:00.000Z') - Date.parse(USAGE_HOURLY_START)) / 3_600_000
     );
-    expect(new Set(at1215).size).toBe(at1215.length);
+    expect(new Set(hours).size).toBe(hours.length);
     // Newest first finishes whole months newest first.
-    expect(at1215).toEqual([...at1215].sort().reverse());
-    const months = [...new Set(at1215.map(hour => hour.slice(0, 7)))];
+    expect(hours).toEqual([...hours].sort().reverse());
+    const months = [...new Set(hours.map(hour => hour.slice(0, 7)))];
     expect(months).toHaveLength(20);
     expect(months[0]).toBe('2026-11');
     expect(months.at(-1)).toBe('2025-04');
 
-    // An hour is eligible exactly three hours after it ends.
-    expect(eligibleUsageHourlyHours(new Date('2026-11-10T11:59:59.999Z'))[0]).toBe(
+    // The first scheduled run at :07 includes the hour after a five-minute grace period.
+    expect(eligibleUsageHourlyHours(new Date('2026-11-10T09:04:59.999Z'))[0]).toBe(
       '2026-11-10T07:00:00.000Z'
     );
-    expect(eligibleUsageHourlyHours(new Date('2026-11-10T12:00:00.000Z'))[0]).toBe(
+    expect(eligibleUsageHourlyHours(new Date('2026-11-10T09:05:00.000Z'))[0]).toBe(
       '2026-11-10T08:00:00.000Z'
     );
 
     // Nothing is eligible until the first hour has settled.
-    expect(eligibleUsageHourlyHours(new Date('2025-04-01T03:59:59.999Z'))).toEqual([]);
-    expect(eligibleUsageHourlyHours(new Date('2025-04-01T04:00:00.000Z'))).toEqual([
+    expect(eligibleUsageHourlyHours(new Date('2025-04-01T01:04:59.999Z'))).toEqual([]);
+    expect(eligibleUsageHourlyHours(new Date('2025-04-01T01:05:00.000Z'))).toEqual([
       '2025-04-01T00:00:00.000Z',
     ]);
     expect(eligibleUsageHourlyHours(new Date('2025-03-20T00:00:00.000Z'))).toEqual([]);
@@ -866,8 +869,6 @@ describe('usage hourly rollup', () => {
     await insertUsage({ created_at: '2026-11-10T06:30:00.000Z' });
     await insertUsage({ created_at: '2026-11-10T07:30:00.000Z' });
     await rebuildUsageHourlyHour('2026-11-10T07:00:00.000Z', { db });
-    // Recorded hours are not rebuilt for usage that arrives after their build.
-    await insertUsage({ created_at: '2026-11-10T07:40:00.000Z' });
     await insertUsage({ created_at: '2026-11-10T09:30:00.000Z', requested_model: 'unsettled' });
     // Every other hour except these is already built: the first hour, the
     // months' boundary hours, and the last test hours.
@@ -922,6 +923,75 @@ describe('usage hourly rollup', () => {
     expect(next.remaining).toEqual([]);
   });
 
+  test('repairs only the marked hour, refreshing its completed day without reprocessing history', async () => {
+    const hour = '2026-11-09T23:00:00.000Z';
+    const day = '2026-11-09';
+    await recordHours(eligibleUsageHourlyHours(NOW));
+    await rebuildUsageDailyDay(day, { db });
+    await insertUsage({ created_at: hour, cost: 325 });
+    await db.insert(usage_hourly_late_arrivals).values({ hour });
+    const run = () => buildUsageHourlyHours({ db, now: NOW, deadline: Date.now() + 60_000 });
+
+    expect((await run()).built.map(build => build.hourStart)).toEqual([hour]);
+    expect(await db.select().from(usage_hourly_late_arrivals)).toEqual([]);
+    expect(await usageDailyDaysToBuild(db)).toContain(day);
+    await rebuildUsageDailyDay(day, { db });
+    expect(await db.select().from(usage_daily)).toMatchObject([
+      { cost_microdollars: 325, request_count: 1 },
+    ]);
+    expect(await usageDailyDaysToBuild(db)).not.toContain(day);
+    expect((await run()).built).toEqual([]);
+  });
+
+  test.each([false, true])(
+    'a late arrival after scans start survives an overlapping repair: %s',
+    async overlapping => {
+      const hour = '2026-11-10T08:00:00.000Z';
+      await recordHours(eligibleUsageHourlyHours(NOW).filter(h => h !== hour));
+      await insertUsage({ created_at: hour });
+      await db.insert(usage_hourly_late_arrivals).values({ hour });
+      const arrive = async () => {
+        await insertUsage({ created_at: hour });
+        await db.insert(usage_hourly_late_arrivals).values({ hour });
+      };
+      // Both scans start with the same signals. Only the inner scan sees the
+      // arrival in its first slice, and publishes before the outer one.
+      let innerStarted = false;
+      const innerDb = {
+        execute: db.execute.bind(db),
+        transaction: (async (callback: Parameters<DrizzleDatabase['transaction']>[0]) => {
+          if (!innerStarted) {
+            innerStarted = true;
+            await arrive();
+          }
+          return db.transaction(callback);
+        }) as DrizzleDatabase['transaction'],
+      } as unknown as DrizzleDatabase;
+      let slices = 0;
+      const racingDb = {
+        execute: db.execute.bind(db),
+        select: db.select.bind(db),
+        transaction: (async (callback: Parameters<DrizzleDatabase['transaction']>[0]) => {
+          if (++slices === 2) {
+            // The arriving row belongs to the slice already read by the outer build.
+            if (overlapping) await rebuildUsageHourlyHour(hour, { db: innerDb });
+            else await arrive();
+          }
+          return db.transaction(callback);
+        }) as DrizzleDatabase['transaction'],
+      } as unknown as DrizzleDatabase;
+      const deadline = Date.now() + 60_000;
+      const first = await buildUsageHourlyHours({ db: racingDb, now: NOW, deadline });
+      expect(first.remaining).toEqual([]);
+      expect(first.built.map(build => build.hourStart)).toEqual(overlapping ? [] : [hour]);
+      expect(await rollupRows()).toMatchObject([{ request_count: overlapping ? 2 : 1 }]);
+      const next = await buildUsageHourlyHours({ db, now: NOW, deadline });
+      expect(next.built.map(build => build.hourStart)).toEqual([hour]);
+      expect(await rollupRows()).toMatchObject([{ request_count: 2, cost_microdollars: 200 }]);
+      expect(await db.select().from(usage_hourly_late_arrivals)).toEqual([]);
+    }
+  );
+
   test('an unbuilt older month does not delay the latest hours and is built after them', async () => {
     // September 2026 is entirely unbuilt; every other hour is built.
     const september = eligibleUsageHourlyHours(NOW).filter(hour => hour.startsWith('2026-09'));
@@ -934,6 +1004,7 @@ describe('usage hourly rollup', () => {
     // The clock jumps past the deadline while the fifth hour is written.
     let transactions = 0;
     const slowDb = {
+      execute: db.execute.bind(db),
       select: db.select.bind(db),
       transaction: ((callback: Parameters<DrizzleDatabase['transaction']>[0]) => {
         transactions++;
@@ -1020,8 +1091,10 @@ describe('usage hourly rollup', () => {
     await insertUsage({ created_at: '2026-11-10T08:30:00.000Z' });
     await rebuildUsageHourlyHour('2026-11-10T08:00:00.000Z', { db });
     await insertUsage({ created_at: '2026-11-10T08:00:00.000Z' });
+    await db.insert(usage_hourly_late_arrivals).values({ hour: '2026-11-10T08:00:00.000Z' });
     let slices = 0;
     const slowDb = {
+      execute: db.execute.bind(db),
       transaction: ((callback: Parameters<DrizzleDatabase['transaction']>[0]) => {
         slices++;
         if (slices === 1) jumpClockForward(120_000);
@@ -1038,6 +1111,14 @@ describe('usage hourly rollup', () => {
     expect(slices).toBe(1);
     expect((await rollupRows()).map(row => row.request_count)).toEqual([1]);
     expect(await recordedHours()).toEqual([{ hour: '2026-11-10T08:00:00.000Z', rows: 1 }]);
+    expect(await db.select().from(usage_hourly_late_arrivals)).toMatchObject([
+      { claim_id: expect.any(String) },
+    ]);
+    await recordHours(eligibleUsageHourlyHours(NOW).slice(1));
+    const retry = await buildUsageHourlyHours({ db, now: NOW, deadline: Date.now() + 60_000 });
+    expect(retry.built.map(build => build.hourStart)).toEqual(['2026-11-10T08:00:00.000Z']);
+    expect(await db.select().from(usage_hourly_late_arrivals)).toEqual([]);
+    expect((await rollupRows()).map(row => row.request_count)).toEqual([2]);
   });
 
   test('a run stopped partway through an hour reports it as remaining', async () => {
@@ -1046,6 +1127,7 @@ describe('usage hourly rollup', () => {
     // 14th is the first slice of the second hour.
     let transactions = 0;
     const slowDb = {
+      execute: db.execute.bind(db),
       select: db.select.bind(db),
       transaction: ((callback: Parameters<DrizzleDatabase['transaction']>[0]) => {
         transactions++;
@@ -1076,6 +1158,7 @@ describe('usage hourly rollup', () => {
     });
     let slices = 0;
     const failingDb = {
+      execute: db.execute.bind(db),
       transaction: ((callback: Parameters<DrizzleDatabase['transaction']>[0]) => {
         slices++;
         if (slices === 3) throw timeout;
@@ -1106,6 +1189,7 @@ describe('usage hourly rollup', () => {
     await insertUsage({ created_at: '2026-11-10T07:30:00.000Z' });
     let transactions = 0;
     const slowDb = {
+      execute: db.execute.bind(db),
       select: db.select.bind(db),
       transaction: ((callback: Parameters<DrizzleDatabase['transaction']>[0]) => {
         transactions++;
@@ -1138,6 +1222,7 @@ describe('usage hourly rollup', () => {
     await insertUsage({ created_at: '2026-11-10T06:30:00.000Z' });
     let transactions = 0;
     const flakyDb = {
+      execute: db.execute.bind(db),
       select: db.select.bind(db),
       transaction: ((callback: Parameters<DrizzleDatabase['transaction']>[0]) => {
         transactions++;

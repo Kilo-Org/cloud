@@ -1,39 +1,51 @@
 import { and, eq, isNull, sql } from 'drizzle-orm';
+import type { BillingPolicyAdmission, ComputeBillingPolicy } from '@kilocode/container-usage';
 import {
   CLOUDFLARE_CONTAINERS_DEFAULT_ALLOCATION,
   getSandboxAllocationInstance,
   type SandboxAllocation,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
+import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
 import { readSandboxV1Allowlist, sandboxV1AllowlistAdmits } from '@kilocode/uts-contracts';
 import { cloud_agent_worktrees } from '@kilocode/db/schema';
 import { readEnvironmentReference, verifyProfileOwnership } from '@kilocode/cloud-agent-profile';
 import { TRPCError } from '@trpc/server';
 import type { WorkspaceSpecRecord } from '../control-plane/sandbox/workspace-spec.js';
+import { matchesFactorySandbox, verifyFactoryGrant } from './factory-workflow.js';
 import type { EnvironmentBuildTarget } from '../environment-build/target.js';
 import { getPgDb } from '../db/pg.js';
 import { validateBalanceOnly } from '../balance-validation.js';
-import { billingModeForOwner } from '../sandbox-selection.js';
+import { billingPolicyForOwner, billingAllowsManagedSelection } from '../sandbox-selection.js';
 import { containersBillingIdentity } from '../container-usage-context.js';
 import { logControlDiagnostic } from '../sandbox-control/diagnostics.js';
 import type { SandboxProviderBinding } from '../sandbox-provider-binding.js';
 import { SandboxProviderBindingSchema } from '../sandbox-provider-binding.js';
 import { byocOwnerFields, enrolledByocOwner, type ByocOwner } from '../byoc/owner.js';
-import { enrolledByocVercelOwner } from '../byoc/vercel-owner.js';
 import { ByocAwsProviderError, fetchAwsByocConnection } from '../byoc/aws-credential-resolver.js';
-import {
-  ByocCredentialResolverError,
-  fetchByocVercelEnrollment,
-  fetchByocVercelEnrollmentForUser,
-} from '../byoc/vercel-credential-resolver.js';
 import type { Env } from '../types.js';
+import {
+  PUBLIC_SANDBOX_PROVIDERS,
+  allocationForProviderSize,
+  internalProviderOf,
+  sizesForProvider,
+  type V1Provider,
+  type V1Size,
+} from '../sandbox-v1-catalog.js';
 import { V1Failure, forbidden, invalid } from './errors.js';
+import type { RecordedBillingAdmission } from '../shared/recorded-billing-admission.js';
+
+export { PROVIDER_SIZES, sizeOf } from '../sandbox-v1-catalog.js';
+export type { V1Provider, V1Size } from '../sandbox-v1-catalog.js';
+
+/** The policy admission a fresh managed compute lookup returned, before it is recorded. */
+export type FreshBillingAdmission = { policy: ComputeBillingPolicy; admitted: true };
+
+/** The admitted billing generation a workspace lease recorded for its current allocation. */
+export type RecordedWorkspaceBillingAdmission = RecordedBillingAdmission;
 
 /** The caller of one `/v1` request, after both auth ports agree on it. */
 export type V1Principal = { userId: string; orgId: string | null };
-
-export type V1Provider = 'aws-ec2' | 'vercel' | 'kilo-managed';
-export type V1Size = 'small' | 'medium' | 'large';
 
 /** A resolved, admitted placement: the concrete allocation and the binding it runs on. */
 export type V1ResolvedPlacement = {
@@ -41,40 +53,6 @@ export type V1ResolvedPlacement = {
   allocation: SandboxAllocation;
   binding: SandboxProviderBinding;
 };
-
-/**
- * The one provider table: each provider lists only the sizes that select a distinct allocation.
- * A size absent here is refused instead of silently sharing another size's allocation, so an
- * accepted size always reads back as itself.
- */
-export const PROVIDER_SIZES: Readonly<
-  Record<V1Provider, Readonly<Partial<Record<V1Size, SandboxAllocation>>>>
-> = {
-  'aws-ec2': {
-    small: 'aws-ec2-4g',
-    medium: 'aws-ec2-8g',
-    large: 'aws-ec2-16g',
-  },
-  vercel: {
-    small: 'vercel-small',
-    large: 'vercel-large',
-  },
-  'kilo-managed': {
-    small: 'cloudflare-containers-standard-3',
-    large: 'cloudflare-containers-standard-4',
-  },
-};
-
-const SIZE_BY_ALLOCATION: ReadonlyMap<string, V1Size> = new Map(
-  Object.values(PROVIDER_SIZES).flatMap(bySize =>
-    Object.entries(bySize).map(([size, allocation]) => [allocation, size as V1Size] as const)
-  )
-);
-
-/** The public size one allocation selects, for a sandbox read. */
-export function sizeOf(allocation: string | null): V1Size | null {
-  return allocation === null ? null : (SIZE_BY_ALLOCATION.get(allocation) ?? null);
-}
 
 /** How long one payer's entitlement reads stay cached in the isolate. */
 const ENTITLEMENT_TTL_MS = 60_000;
@@ -134,26 +112,36 @@ export function managedComputeService(allocation: SandboxAllocation | undefined)
   return instance === undefined ? null : containersBillingIdentity(instance).service;
 }
 
-async function managedComputePaid(
+type ManagedComputeAdmission = {
+  admitted: boolean;
+  /** The raw meter policy when a lookup ran; absent for the legacy managed-compute allowlist. */
+  policy?: ComputeBillingPolicy;
+};
+
+async function managedComputeAdmission(
   env: Env,
   principal: V1Principal,
   allocation?: SandboxAllocation
-): Promise<boolean> {
+): Promise<ManagedComputeAdmission> {
   const managed = readSandboxV1Allowlist(env.SANDBOX_V1_MANAGED_COMPUTE_IDS);
-  if (sandboxV1AllowlistAdmits(managed, principal.userId, principal.orgId)) return true;
+  if (sandboxV1AllowlistAdmits(managed, principal.userId, principal.orgId)) {
+    return { admitted: true };
+  }
   const service = managedComputeService(allocation);
-  if (service === null) return false;
+  if (service === null) return { admitted: false };
   try {
-    return (
-      (await billingModeForOwner(
-        env,
-        {
-          userId: principal.userId,
-          ...(principal.orgId === null ? {} : { orgId: principal.orgId }),
-        },
-        service
-      )) === 'paid'
+    const admission = await billingPolicyForOwner(
+      env,
+      {
+        userId: principal.userId,
+        ...(principal.orgId === null ? {} : { orgId: principal.orgId }),
+      },
+      service
     );
+    return {
+      admitted: billingAllowsManagedSelection(admission),
+      policy: admission.policy,
+    };
   } catch {
     throw new V1Failure(
       503,
@@ -162,6 +150,11 @@ async function managedComputePaid(
       { retryable: true, retryAfterSeconds: 2 }
     );
   }
+}
+
+/** The compute balance requirement is skipped only for exempt or admitted shadow compute. */
+export function managedComputeSkipsBalance(admission: BillingPolicyAdmission): boolean {
+  return admission.policy === 'exempt' || (admission.policy === 'shadow' && admission.admitted);
 }
 
 function byocOwner(principal: V1Principal): ByocOwner {
@@ -179,10 +172,17 @@ function byocOwner(principal: V1Principal): ByocOwner {
  */
 async function byocEntitlement(
   env: Env,
-  principal: V1Principal,
-  provider: 'aws-ec2' | 'vercel'
+  principal: V1Principal
 ): Promise<{ credentialId: string; owner: ByocOwner } | null> {
-  const key = `${env.ENVIRONMENT}:${provider}:${principal.orgId ?? `user:${principal.userId}`}`;
+  const key = `${env.ENVIRONMENT}:aws-ec2:${principal.orgId ?? `user:${principal.userId}`}`;
+  const enrolled = enrolledByocOwner(env.BYOC_AWS_IDS, {
+    userId: principal.userId,
+    ...(principal.orgId === null ? {} : { orgId: principal.orgId }),
+  });
+  if (enrolled === undefined) {
+    entitlementCache.delete(key);
+    return null;
+  }
   const cached = entitlementCache.get(key);
   if (cached !== undefined && Date.now() - cached.at < ENTITLEMENT_TTL_MS) {
     return cached.credentialId === null
@@ -191,17 +191,8 @@ async function byocEntitlement(
   }
   try {
     const owner = byocOwner(principal);
-    let credentialId: string | null = null;
-    if (provider === 'aws-ec2') {
-      const connection = await fetchAwsByocConnection(env, owner);
-      credentialId = connection.setupStatus === 'ready' ? connection.credentialId : null;
-    } else {
-      const enrollment =
-        principal.orgId === null
-          ? await fetchByocVercelEnrollmentForUser(env, principal.userId)
-          : await fetchByocVercelEnrollment(env, principal.orgId);
-      credentialId = enrollment.setupStatus === 'ready' ? enrollment.credentialId : null;
-    }
+    const connection = await fetchAwsByocConnection(env, owner);
+    const credentialId = connection.setupStatus === 'ready' ? connection.credentialId : null;
     entitlementCache.delete(key);
     if (entitlementCache.size >= ENTITLEMENT_CACHE_LIMIT) {
       const oldest = entitlementCache.keys().next();
@@ -228,20 +219,16 @@ function byocUnknownFailure(): V1Failure {
 
 /** A lookup failure a retry can fix: the connection state is unknown, not absent. */
 function byocLookupUnknown(error: unknown): boolean {
-  return (
-    (error instanceof ByocAwsProviderError && error.retryable) ||
-    error instanceof ByocCredentialResolverError
-  );
+  return error instanceof ByocAwsProviderError && error.retryable;
 }
 
 /** A provider listing omits a provider whose connection state is unknown right now. */
 async function byocReady(
   env: Env,
-  principal: V1Principal,
-  provider: 'aws-ec2' | 'vercel'
+  principal: V1Principal
 ): Promise<{ credentialId: string; owner: ByocOwner } | null> {
   try {
-    return await byocEntitlement(env, principal, provider);
+    return await byocEntitlement(env, principal);
   } catch {
     return null;
   }
@@ -251,7 +238,7 @@ function resolveAllocation(
   provider: V1Provider,
   size: V1Size | undefined
 ): SandboxAllocation | null {
-  return PROVIDER_SIZES[provider][size ?? 'small'] ?? null;
+  return allocationForProviderSize(provider, size);
 }
 
 /**
@@ -290,11 +277,11 @@ export async function resolvePlacement(
     });
     throw invalid(
       'unsupported_size',
-      `The ${provider} provider supports sizes ${Object.keys(PROVIDER_SIZES[provider]).join(', ')}`
+      `The ${provider} provider supports sizes ${sizesForProvider(provider).join(', ')}`
     );
   }
   if (provider === 'kilo-managed') {
-    if (!(await managedComputePaid(env, principal, allocation))) {
+    if (!(await managedComputeAdmission(env, principal, allocation)).admitted) {
       logRefusal('cloud_agent_sandbox_v1_admission_refused', {
         reason: 'managed_compute_not_paid',
         hasOrganization: principal.orgId !== null,
@@ -304,9 +291,9 @@ export async function resolvePlacement(
         'Sandbox compute requires a ready BYOC connection or paid managed compute'
       );
     }
-    return { provider, allocation, binding: { kind: 'cloudflare-containers' } };
+    return { provider, allocation, binding: { kind: internalProviderOf(provider) } };
   }
-  const byoc = await byocEntitlement(env, principal, provider);
+  const byoc = await byocEntitlement(env, principal);
   if (byoc === null) {
     logRefusal('cloud_agent_sandbox_v1_admission_refused', {
       reason: 'byoc_not_ready',
@@ -346,13 +333,13 @@ async function defaultPlacement(
 ): Promise<DefaultPlacement> {
   let unknown = false;
   let entitled = false;
-  for (const provider of ['aws-ec2', 'vercel', 'kilo-managed'] as const) {
+  for (const provider of PUBLIC_SANDBOX_PROVIDERS) {
     let isEntitled: boolean;
     if (provider === 'kilo-managed') {
-      isEntitled = await managedComputePaid(env, principal);
+      isEntitled = (await managedComputeAdmission(env, principal)).admitted;
     } else {
       try {
-        isEntitled = (await byocEntitlement(env, principal, provider)) !== null;
+        isEntitled = (await byocEntitlement(env, principal)) !== null;
       } catch (error) {
         if (!(error instanceof V1Failure)) throw error;
         // Only a provider that could serve the size makes the answer retryable; an unknown
@@ -375,12 +362,13 @@ export async function entitledProviders(
   principal: V1Principal
 ): Promise<Array<{ provider: V1Provider; persistence: 'durable' | 'ephemeral' }>> {
   const providers: Array<{ provider: V1Provider; persistence: 'durable' | 'ephemeral' }> = [];
-  if (await byocReady(env, principal, 'aws-ec2'))
-    providers.push({ provider: 'aws-ec2', persistence: 'durable' });
-  if (await byocReady(env, principal, 'vercel'))
-    providers.push({ provider: 'vercel', persistence: 'ephemeral' });
-  if (await managedComputePaid(env, principal))
-    providers.push({ provider: 'kilo-managed', persistence: 'durable' });
+  for (const provider of PUBLIC_SANDBOX_PROVIDERS) {
+    const entitled =
+      provider === 'kilo-managed'
+        ? (await managedComputeAdmission(env, principal)).admitted
+        : (await byocReady(env, principal)) !== null;
+    if (entitled) providers.push({ provider, persistence: 'durable' });
+  }
   return providers;
 }
 
@@ -428,6 +416,33 @@ export async function loadWorkspaceForOwner(env: Env, principal: V1Principal, wo
     .where(and(sandboxOwnerScope(principal), eq(cloud_agent_worktrees.worktree_id, worktreeId)))
     .limit(1);
   return row ?? null;
+}
+
+/**
+ * Reads only the durable deletion intent for the exact owner and tenant. Worktree deletions
+ * started outside `/v1` record `deletion_started_at` in Postgres and clean up through the Sandbox
+ * Control DO without tombstoning the workspace spec, so readiness refreshes must read this row.
+ * `NOW()` bypasses a cached Hyperdrive read, as with the ownership read.
+ */
+export async function loadWorkspaceDeletionForOwner(
+  env: Env,
+  principal: V1Principal,
+  worktreeId: string
+): Promise<{ deletionStartedAt: string | null; deletionCompletedAt: string | null } | null> {
+  const [row] = await getPgDb(env)
+    .select({
+      deletionStartedAt: cloud_agent_worktrees.deletion_started_at,
+      deletionCompletedAt: cloud_agent_worktrees.deletion_completed_at,
+      ...uncachedRead,
+    })
+    .from(cloud_agent_worktrees)
+    .where(and(sandboxOwnerScope(principal), eq(cloud_agent_worktrees.worktree_id, worktreeId)))
+    .limit(1);
+  if (row === undefined) return null;
+  return {
+    deletionStartedAt: row.deletionStartedAt,
+    deletionCompletedAt: row.deletionCompletedAt,
+  };
 }
 
 /**
@@ -492,12 +507,19 @@ export async function assertWorkspaceEntitled(
       retryable: true,
     });
   }
-  const result = await checkWorkspacePlacement(workspace.spec, env, principal);
+  const result = await checkWorkspacePlacement(
+    { ...workspace.spec, factoryWorkspace: workspace.spec },
+    env,
+    principal
+  );
   if (result.ok) return;
   logRefusal('cloud_agent_sandbox_v1_admission_refused', {
     reason: result.reason,
     phase: 'workspace',
   });
+  if (result.reason === 'factory_managed_compute_required') {
+    throw forbidden('compute_not_entitled', 'Factory workflows require kilo-managed compute');
+  }
   if (
     result.reason === 'workspace_binding_invalid' ||
     result.reason === 'workspace_binding_retired'
@@ -520,12 +542,69 @@ export async function admitWorkspaceCompute(input: {
   owner: { userId: string; orgId: string | null };
   providerBinding: unknown;
   allocation: string | null;
-}): Promise<{ ok: true } | { ok: false; reason: string; retryable?: true }> {
+  factoryWorkspace?: WorkspaceSpecRecord['spec'];
+  /** Factory grant verification must finish before consulting the meter's billing generation. */
+  loadRecordedAdmission?: () => Promise<
+    RecordedWorkspaceBillingAdmission | 'unavailable' | undefined
+  >;
+  /** Admission already recorded for this allocation's lease, when reused on a renewal. */
+  recordedAdmission?: RecordedWorkspaceBillingAdmission;
+}): Promise<
+  | { ok: true; freshAdmission?: FreshBillingAdmission }
+  | { ok: false; reason: string; retryable?: true; factoryVerifierUnavailable?: never }
+  | {
+      ok: false;
+      reason: 'authentication_unavailable';
+      retryable: true;
+      factoryVerifierUnavailable: true;
+    }
+> {
   const principal = { userId: input.owner.userId, orgId: input.owner.orgId };
   if (!sandboxV1Enabled(input.env, principal)) return { ok: false, reason: 'rollout_not_enabled' };
   try {
+    // Give the bounded Factory check its budget before account or placement IO can consume it.
+    if (input.factoryWorkspace) {
+      const grantId = input.factoryWorkspace.factoryGrantId;
+      const { userId, orgId } = principal;
+      if (!grantId || !orgId) return { ok: false, reason: 'workflow_not_authorized' };
+      let binding: Awaited<ReturnType<typeof verifyFactoryGrant>>;
+      try {
+        binding = await verifyFactoryGrant(input.env, { userId, orgId, grantId });
+      } catch (error) {
+        if (!(error instanceof V1Failure) || error.code !== 'authentication_unavailable') {
+          throw error;
+        }
+        return {
+          ok: false,
+          reason: error.code,
+          retryable: true,
+          factoryVerifierUnavailable: true,
+        };
+      }
+      if (!binding || !matchesFactorySandbox({ ...binding, grantId }, input.factoryWorkspace)) {
+        return { ok: false, reason: 'workflow_not_authorized' };
+      }
+    }
     await assertAccountHealthy(input.env, input.owner.userId);
-    return await checkWorkspacePlacement(input, input.env, principal);
+    if (principal.orgId !== null) {
+      let member: boolean;
+      try {
+        member = await hasEffectiveOrganizationAccess(getPgDb(input.env), {
+          kiloUserId: principal.userId,
+          organizationId: principal.orgId,
+        });
+      } catch {
+        return { ok: false, reason: 'organization_membership_unavailable', retryable: true };
+      }
+      if (!member) return { ok: false, reason: 'organization_access_revoked' };
+    }
+    const recordedAdmission = input.loadRecordedAdmission
+      ? await input.loadRecordedAdmission()
+      : input.recordedAdmission;
+    if (recordedAdmission === 'unavailable') {
+      return { ok: false, reason: 'billing_generation_unavailable', retryable: true };
+    }
+    return await checkWorkspacePlacement({ ...input, recordedAdmission }, input.env, principal);
   } catch (error) {
     if (error instanceof V1Failure) {
       return {
@@ -539,35 +618,48 @@ export async function admitWorkspaceCompute(input: {
 }
 
 async function checkWorkspacePlacement(
-  input: { providerBinding: unknown; allocation: string | null },
+  input: {
+    providerBinding: unknown;
+    allocation: string | null;
+    recordedAdmission?: RecordedWorkspaceBillingAdmission;
+    factoryWorkspace?: WorkspaceSpecRecord['spec'];
+  },
   env: Env,
   principal: V1Principal
-): Promise<{ ok: true } | { ok: false; reason: string }> {
+): Promise<{ ok: true; freshAdmission?: FreshBillingAdmission } | { ok: false; reason: string }> {
   const parsed = SandboxProviderBindingSchema.safeParse(input.providerBinding);
   if (!parsed.success) return { ok: false, reason: 'workspace_binding_invalid' };
   const binding = parsed.data;
+  if (
+    input.factoryWorkspace?.factoryGrantId !== undefined &&
+    binding.kind !== 'cloudflare-containers'
+  ) {
+    return { ok: false, reason: 'factory_managed_compute_required' };
+  }
   if (binding.kind === 'cloudflare-containers') {
-    return (await managedComputePaid(
+    if (input.recordedAdmission?.admitted) return { ok: true };
+    const admission = await managedComputeAdmission(
       env,
       principal,
       input.allocation as SandboxAllocation | undefined
-    ))
-      ? { ok: true }
-      : { ok: false, reason: 'managed_compute_not_paid' };
+    );
+    if (!admission.admitted) return { ok: false, reason: 'managed_compute_not_paid' };
+    return {
+      ok: true,
+      freshAdmission: {
+        // The legacy managed-compute allowlist admits shadow compute without a meter lookup.
+        policy: admission.policy ?? 'shadow',
+        admitted: true,
+      },
+    };
   }
-  if (binding.kind === 'aws-ec2' || binding.kind === 'vercel') {
-    const credentialId =
-      binding.kind === 'aws-ec2'
-        ? binding.source.credentialId
-        : binding.source.kind === 'byoc'
-          ? binding.source.credentialId
-          : null;
-    const ready =
-      credentialId === null ? null : await byocEntitlement(env, principal, binding.kind);
-    return ready !== null && ready.credentialId === credentialId
+  if (binding.kind === 'aws-ec2') {
+    const ready = await byocEntitlement(env, principal);
+    return ready !== null && ready.credentialId === binding.source.credentialId
       ? { ok: true }
       : { ok: false, reason: 'byoc_not_ready' };
   }
+  // Vercel, Cloudflare and the legacy kinds are retired: they never start compute.
   return { ok: false, reason: 'workspace_binding_retired' };
 }
 
@@ -596,7 +688,55 @@ export async function assertBillableBalance(
 }
 
 /** Rechecking a running build's live entitlement: a denial, a retryable unknown, or allowed. */
-export type LiveBuildAdmission = { ok: true } | { ok: false; reason: string; retryable: boolean };
+export type LiveBuildAdmission =
+  | { ok: true; admission?: FreshBillingAdmission }
+  | { ok: false; reason: string; retryable: boolean };
+
+/** The target admission result a build preflight uses to decide its compute balance requirement. */
+export type EnvironmentBuildTargetAdmission = {
+  policy: ComputeBillingPolicy | null;
+  skipComputeBalance: boolean;
+};
+
+function builderAllocationForTarget(
+  target: Extract<EnvironmentBuildTarget, { provider: 'cloudflare-containers' }>
+): SandboxAllocation {
+  const allocation = allocationForProviderSize(
+    'kilo-managed',
+    target.instance === 'standard-4' ? 'large' : 'small'
+  );
+  if (allocation === null) {
+    throw new Error(`No kilo-managed allocation serves builder instance ${target.instance}`);
+  }
+  return allocation;
+}
+
+/**
+ * Returns the managed compute policy for an environment build target without denying shadow.
+ * A lookup failure leaves the balance requirement in place so this preflight does not change
+ * availability during a meter outage.
+ */
+export async function environmentBuildTargetPolicy(
+  env: Env,
+  principal: V1Principal,
+  target: EnvironmentBuildTarget
+): Promise<BillingPolicyAdmission | null> {
+  if (target.provider !== 'cloudflare-containers') return null;
+  const service = managedComputeService(builderAllocationForTarget(target));
+  if (service === null) return null;
+  try {
+    return await billingPolicyForOwner(
+      env,
+      {
+        userId: principal.userId,
+        ...(principal.orgId === null ? {} : { orgId: principal.orgId }),
+      },
+      service
+    );
+  } catch {
+    return null;
+  }
+}
 
 /**
  * The live builder gate. Initial target resolution already requires provider enrollment, but a
@@ -607,7 +747,8 @@ export type LiveBuildAdmission = { ok: true } | { ok: false; reason: string; ret
 export async function admitLiveEnvironmentBuildTarget(
   env: Env,
   principal: V1Principal,
-  target: EnvironmentBuildTarget
+  target: EnvironmentBuildTarget,
+  options?: { recordedAdmission?: boolean }
 ): Promise<LiveBuildAdmission> {
   const owner = {
     userId: principal.userId,
@@ -616,12 +757,18 @@ export async function admitLiveEnvironmentBuildTarget(
   if (target.provider === 'aws-ec2' && enrolledByocOwner(env.BYOC_AWS_IDS, owner) === undefined) {
     return { ok: false, reason: 'byoc_not_enrolled', retryable: false };
   }
-  if (target.provider === 'vercel' && enrolledByocVercelOwner(env, owner) === undefined) {
-    return { ok: false, reason: 'byoc_not_enrolled', retryable: false };
+  if (target.provider === 'vercel') {
+    return { ok: false, reason: 'provider_retired', retryable: false };
+  }
+  // A launched build reused its recorded admission; keep the live BYOC check for BYOC targets.
+  if (options?.recordedAdmission === true && target.provider === 'cloudflare-containers') {
+    return { ok: true };
   }
   try {
-    await admitEnvironmentBuildTarget(env, principal, target);
-    return { ok: true };
+    const admission = await admitEnvironmentBuildTarget(env, principal, target);
+    return admission.policy === null
+      ? { ok: true }
+      : { ok: true, admission: { policy: admission.policy, admitted: true } };
   } catch (error) {
     if (error instanceof V1Failure) {
       return { ok: false, reason: error.code, retryable: error.status === 503 };
@@ -641,11 +788,49 @@ export async function admitEnvironmentBuildTarget(
   env: Env,
   principal: V1Principal,
   target: EnvironmentBuildTarget
-): Promise<void> {
+): Promise<EnvironmentBuildTargetAdmission> {
   if (target.provider === 'cloudflare-containers') {
-    const allocation =
-      PROVIDER_SIZES['kilo-managed'][target.instance === 'standard-4' ? 'large' : 'small'];
-    if (!(await managedComputePaid(env, principal, allocation))) {
+    const allocation = builderAllocationForTarget(target);
+    const allowlisted = sandboxV1AllowlistAdmits(
+      readSandboxV1Allowlist(env.SANDBOX_V1_MANAGED_COMPUTE_IDS),
+      principal.userId,
+      principal.orgId
+    );
+    if (allowlisted) {
+      // The compatibility allowlist still admits without requiring the meter
+      // policy, but the balance waiver uses the actual policy when readable.
+      let policyAdmission: BillingPolicyAdmission | null = null;
+      try {
+        const service = managedComputeService(allocation);
+        if (service !== null) {
+          policyAdmission = await billingPolicyForOwner(
+            env,
+            {
+              userId: principal.userId,
+              ...(principal.orgId === null ? {} : { orgId: principal.orgId }),
+            },
+            service
+          );
+        }
+      } catch {
+        policyAdmission = null;
+        logControlDiagnostic(
+          'cloud_agent_environment_build_policy_unavailable',
+          {
+            reason: 'billing_policy_unavailable',
+            hasOrganization: principal.orgId !== null,
+            allowlisted: true,
+          },
+          'warn'
+        );
+      }
+      return {
+        policy: policyAdmission?.policy ?? null,
+        skipComputeBalance: policyAdmission !== null && managedComputeSkipsBalance(policyAdmission),
+      };
+    }
+    const admission = await managedComputeAdmission(env, principal, allocation);
+    if (!admission.admitted) {
       logRefusal('cloud_agent_sandbox_v1_admission_refused', {
         reason: 'builder_managed_compute_not_paid',
         hasOrganization: principal.orgId !== null,
@@ -655,9 +840,20 @@ export async function admitEnvironmentBuildTarget(
         'Environment builds require a ready BYOC connection or paid managed compute'
       );
     }
-    return;
+    return {
+      policy: admission.policy ?? null,
+      skipComputeBalance: admission.policy === 'exempt',
+    };
   }
-  const byoc = await byocEntitlement(env, principal, target.provider);
+  if (target.provider === 'vercel') {
+    logRefusal('cloud_agent_sandbox_v1_admission_refused', {
+      reason: 'builder_provider_retired',
+      provider: target.provider,
+      hasOrganization: principal.orgId !== null,
+    });
+    throw forbidden('provider_retired', 'Vercel compute has been retired');
+  }
+  const byoc = await byocEntitlement(env, principal);
   if (byoc === null || byoc.credentialId !== target.credentialId) {
     logRefusal('cloud_agent_sandbox_v1_admission_refused', {
       reason: 'builder_byoc_not_ready',
@@ -669,4 +865,5 @@ export async function admitEnvironmentBuildTarget(
       'Environment builds require a ready BYOC connection or paid managed compute'
     );
   }
+  return { policy: null, skipComputeBalance: false };
 }

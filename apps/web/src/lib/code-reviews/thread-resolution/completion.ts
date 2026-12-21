@@ -31,9 +31,11 @@ import {
   type ThreadResolutionEvidence,
 } from '@/lib/provider-review/thread-resolution-contract';
 import {
+  createGitHubThreadResolutionClient,
   readGitHubChangedPaths,
   recheckGitHubCandidate,
   resolveGitHubThread,
+  type GitHubThreadResolutionClient,
 } from '@/lib/provider-review/github-thread-resolution';
 import {
   readGitLabChangedPaths,
@@ -162,12 +164,39 @@ async function resolveGitHubBatch(params: {
     return;
   }
 
+  // One installation token and egress-aware client serve the whole batch; mint
+  // it lazily on the first candidate that needs a provider read.
+  let clientPromise: Promise<GitHubThreadResolutionClient> | undefined;
+  const clientFor = (): Promise<GitHubThreadResolutionClient> => {
+    if (!clientPromise) {
+      clientPromise = createGitHubThreadResolutionClient({
+        installationId,
+        appType,
+        repositoryId,
+      }).catch(error => {
+        clientPromise = undefined;
+        throw error;
+      });
+    }
+    return clientPromise;
+  };
+
   // Each candidate's evidence is compared from the review head that created it,
   // so a finding that survived an intermediate push can still be checked.
   const changedPathsByHead = new Map<string, Set<string> | null>();
   const changedPathsFor = async (baseSha: string): Promise<Set<string> | null> => {
     if (!changedPathsByHead.has(baseSha)) {
       if (signal.aborted) return null;
+      let client: GitHubThreadResolutionClient | null = null;
+      try {
+        client = await clientFor();
+      } catch {
+        client = null;
+      }
+      if (!client) {
+        changedPathsByHead.set(baseSha, null);
+        return null;
+      }
       changedPathsByHead.set(
         baseSha,
         await readGitHubChangedPaths({
@@ -178,6 +207,7 @@ async function resolveGitHubBatch(params: {
           repo,
           baseSha,
           headSha: binding.pinnedHeadSha,
+          client,
         })
       );
     }
@@ -244,6 +274,7 @@ async function resolveGitHubBatch(params: {
         pinnedHeadSha: binding.pinnedHeadSha,
         candidate,
         expectedBotUserId: botUserId,
+        client: await clientFor(),
       });
     } catch (error) {
       rejected += 1;
@@ -270,6 +301,7 @@ async function resolveGitHubBatch(params: {
         appType,
         repositoryId,
         threadId: recheck.threadId,
+        client: await clientFor(),
       });
       resolved += 1;
       logExceptInTest(THREAD_RESOLUTION_EVENTS.resolved, {
@@ -298,6 +330,7 @@ async function resolveGitHubBatch(params: {
           pinnedHeadSha: binding.pinnedHeadSha,
           candidate,
           expectedBotUserId: botUserId,
+          client: await clientFor(),
         });
         applied = !after.ok && after.reason === 'thread_resolved';
       } catch {

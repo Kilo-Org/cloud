@@ -1308,6 +1308,18 @@ describe('SessionIngestDO live activity + cost persist', () => {
       update: pgUpdate,
       select: () => authority,
       insert: () => ({ values: () => ({ onConflictDoUpdate: async () => undefined }) }),
+      execute: vi.fn(async () => ({
+        rows: [
+          {
+            revision: 'fixture-revision',
+            organizationId: null,
+            cloudAgentSessionId: null,
+            cloudAgentSessionScopeId: null,
+            cloudAgentWorktreeId: null,
+            authorized: true,
+          },
+        ],
+      })),
     };
     dbClientMocks.getWorkerDb.mockReturnValue({
       ...pg,

@@ -136,10 +136,11 @@ import {
 } from '@/lib/byok/private-provider-upstream';
 import { testByokPrivateProvider } from '@/lib/byok/private-provider-test';
 import {
-  listModelsDevProvidersForPrivateProvider,
+  loadModelsDevCatalogForPrivateProvider,
+  loadModelsDevProvidersForPrivateProvider,
   proposeByokPrivateProviderFromModelsDev,
 } from '@/lib/byok/private-provider-models-dev';
-import { loadModelsDevCatalog } from '@/lib/providers/direct-byok/models-dev';
+import { loadModelsDevPricingCatalog } from '@/lib/providers/direct-byok/models-dev';
 import {
   findPrivateProviderCredentialsChange,
   findPrivateProviderModelsUrlChange,
@@ -1478,7 +1479,7 @@ export const byokRouter = createTRPCRouter({
       await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_BILLING_ROLES);
       await rejectUnavailablePrivateProviders(organizationId);
 
-      return listModelsDevProvidersForPrivateProvider(await loadModelsDevCatalog());
+      return loadModelsDevProvidersForPrivateProvider();
     }),
 
   /**
@@ -1494,11 +1495,14 @@ export const byokRouter = createTRPCRouter({
       await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_BILLING_ROLES);
       await rejectUnavailablePrivateProviders(organizationId);
 
-      const proposal = await proposeByokPrivateProviderFromModelsDev(
-        await loadModelsDevCatalog(),
-        modelsDevProviderId,
-        { isServableCatalogModelId: isByokServableCatalogModelId }
-      );
+      const [catalog, pricingCatalog] = await Promise.all([
+        loadModelsDevCatalogForPrivateProvider(),
+        loadModelsDevPricingCatalog(),
+      ]);
+      const proposal = await proposeByokPrivateProviderFromModelsDev(catalog, modelsDevProviderId, {
+        isServableCatalogModelId: isByokServableCatalogModelId,
+        pricingCatalog,
+      });
       if (!proposal) {
         throw new TRPCError({
           code: 'NOT_FOUND',

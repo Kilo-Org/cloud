@@ -226,8 +226,8 @@
   },
   "login": {
     "welcome": "Velkommen",
+    "subtitle": "Logg inn for å fortsette til Kilo.",
     "logo": "Kilo-logo",
-    "openSignInPageInBrowser": "Åpne innloggingssiden i nettleseren",
     "organizationUsesSso": "Organisasjonen din bruker felles innlogging.",
     "continueWithSso": "Fortsett med SSO",
     "useDifferentEmail": "Bruk en annen e-postadresse",
@@ -241,11 +241,6 @@
     "codeArrivalHint": "Hvis denne e-postadressen kan brukes til innlogging, kommer koden innen ett minutt.",
     "verifyCode": "Bekreft kode",
     "resendCode": "Send koden på nytt",
-    "termsPrefix": "Ved å fortsette godtar du våre ",
-    "termsInSentence": "Tjenestevilkår",
-    "terms": "Vilkår",
-    "termsConnector": " og ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Flere innloggingsalternativer",
     "passkeyCancelled": "Pålogging med passnøkkel ble avbrutt. Prøv igjen.",
     "passkeyNotFound": "Det er ikke lagret noen passnøkkel for denne enheten. Logg inn med Apple, Google eller e-posten din i stedet.",
@@ -258,7 +253,8 @@
     "codeSent": "Kode sendt",
     "pleaseEnterEmail": "Skriv inn e-postadressen din.",
     "signInCodeField": "Innloggingskode",
-    "or": "eller"
+    "or": "eller",
+    "termsLeadIn": "Ved å fortsette godtar du:"
   },
   "pendingLink": {
     "description": "En konto bruker allerede {{email}}. Logg inn med en av metodene for kontoen for å legge til {{provider}}.",
@@ -377,13 +373,6 @@
     },
     "signInMethods": {
       "title": "Påloggingsmetoder",
-      "unlink": "Koble fra",
-      "unlinkProvider": "Koble fra {{provider}}",
-      "unlinkTitle": "Koble fra {{provider}}?",
-      "unlinkMessage": "Du kan ikke lenger logge inn med {{provider}}. De andre metodene dine forblir uendret.",
-      "unlinked": "{{provider}} er koblet fra",
-      "lastMethod": "Du kan ikke koble fra din eneste påloggingsmetode. Koble til en annen metode først.",
-      "notLinked": "{{provider}} er ikke lenger koblet til kontoen din.",
       "linkAnother": "Koble til en annen leverandør",
       "linkAnotherSubtitle": "Åpner siden for tilkoblede kontoer på kilo.ai",
       "emptyTitle": "Ingen påloggingsmetoder",
@@ -3337,11 +3326,9 @@
     "aiProvidersTitle": "Leverandører av AI-modeller",
     "gatewayTitle": "Kilo Gateway (serversystemet vårt)",
     "crashReportingTitle": "Krasjrapportering",
-    "crashReportingNote": "Krasjrapporter inneholder ikke skjermopptak med mindre valgfri deling er slått på (se nedenfor). Vi registrerer aldri skjermens visningshierarki.",
+    "crashReportingNote": "Krasjrapporter inneholder aldri skjermopptak eller skjermens visningshierarki.",
     "productAnalyticsTitle": "Produktanalyse",
     "productAnalyticsNote": "Innhold fra instruksjoner og samtaler sendes ikke til produktanalyse.",
-    "errorScreenshotsTitle": "Skjermbilder ved feil og opptak av økter",
-    "errorScreenshotsNote": "Tekst og bilder maskeres på enheten din før noe sendes.",
     "installAttributionTitle": "Sporing av installasjonskilde",
     "voiceTranscriptionTitle": "Taletranskripsjon",
     "retentionPrefix": "Fullstendige opplysninger om lagringstider, rettighetene dine og kontaktinformasjon finnes i",
@@ -3379,12 +3366,6 @@
     "productAnalyticsWhat": "Hendelser i appen (oppstart, viste skjermer og bruk av funksjoner), enhetstype og appversjon.",
     "productAnalyticsWhy": "For å måle appens ytelse og forstå hvordan funksjonene brukes.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Maskerte skjermbilder når en feil oppstår, og maskerte opptak av et lite utvalg økter.",
-    "errorScreenshotsWhy": "For å se hva appen viste da noe gikk galt.",
-    "performanceProfilingTitle": "Ytelsesprofilering",
-    "performanceProfilingWhat": "CPU-profiler fra et lite utvalg økter, med funksjonsnavn og kallstabler.",
-    "performanceProfilingWhy": "Finne og rette koden som gjør appen treg.",
-    "performanceProfilingNote": "Profiler registrerer funksjonsnavn og kallstabler, aldri instruksjonene dine eller samtaleinnholdet ditt.",
     "installAttributionWhat": "Installasjonskilde og kampanjeidentifikatorer.",
     "installAttributionWhy": "For å forstå hvilke kanaler nye brukere kommer fra.",
     "installAttributionWho": "AppsFlyer.",
@@ -3897,7 +3878,8 @@
     "signInTimedOut": "Tiden for pålogging er utløpt. Prøv igjen.",
     "tooManySignInAttempts": "For mange påloggingsforsøk. Vent og prøv igjen.",
     "emailLinkSent": "Vi har sendt en påloggingslenke til e-posten din. Åpne den for å logge på, eller bruk «$t(login.moreSignInOptions)».",
-    "emailCodesStopped": "Påloggingskoder er midlertidig utilgjengelige for denne e-postadressen. Bruk påloggingslenken i innboksen din eller «$t(login.moreSignInOptions)»."
+    "emailCodesStopped": "Påloggingskoder er midlertidig utilgjengelige for denne e-postadressen. Bruk påloggingslenken i innboksen din eller «$t(login.moreSignInOptions)».",
+    "grantLimit": "For mange aktive pålogginger. Logg av en enhet på app.kilo.ai/account/sessions og prøv igjen om ca. 20 minutter."
   },
   "models": {
     "auto": {
@@ -4978,7 +4960,23 @@
     "historyPartialNotice": "Forbruk før {{date}} er ikke tilgjengelig ennå, så disse totalene kan være ufullstendige.",
     "historyNotBuiltNotice": "Forbrukshistorikken er ikke tilgjengelig ennå.",
     "viewDetails": "Vis forbruksdetaljer",
-    "orgSelfEntryTitle": "Ditt forbruk"
+    "orgSelfEntryTitle": "Ditt forbruk",
+    "viewPicker": "Forbruksvisning",
+    "compute": {
+      "title": "Compute-kostnader",
+      "groupPicker": "Gruppering av compute-kostnader",
+      "byDay": "Per dag",
+      "bySession": "Per økt",
+      "payerPersonal": "Personlig konto",
+      "payerNotice": "Betalt av: {{payer}}. Modellkostnader er oppført separat. Datoer bruker UTC.",
+      "emptyTitle": "Ikke noen compute-kostnader i denne perioden",
+      "truncated": "Flere kostnader er tilgjengelige. Velg en kortere tidsperiode for å se dem.",
+      "sharedSession": "Delt eller ikke tilordnet compute",
+      "unassignedMember": "Ikke tilordnet",
+      "page": "Side {{page}} · Opptil 100 rader",
+      "previous": "Forrige",
+      "next": "Neste"
+    }
   },
   "integrations": {
     "title": "Integrasjoner",
@@ -5246,5 +5244,24 @@
       "notifications": "varsler|pushvarsler",
       "privacy": "analyse|sporing"
     }
+  },
+  "codingPlans": {
+    "title": "Kodeplaner",
+    "profileSubtitle": "Se abonnementene dine på kodeplaner",
+    "intro": "Leverandørplaner som betales med Kilo Credits.",
+    "emptyTitle": "Ingen kodeplaner",
+    "emptyDescription": "Kodeplaner du abonnerer på, vises her.",
+    "sectionLive": "Aktive planer",
+    "sectionEnded": "Avsluttede planer",
+    "statusCanceled": "Kansellert",
+    "priceMonthly": "{{amount}} per måned",
+    "priceForDays": "{{amount}} hver {{days}} dager",
+    "billingDateEndedAt": "Avsluttet",
+    "billingDateGraceExpires": "Fristen utløper",
+    "billingDateAccessEnds": "Tilgangen avsluttes",
+    "billingDateRenewsAt": "Fornyes",
+    "attentionPastDue": "Betalingen må ordnes før {{date}}.",
+    "attentionPendingCancellation": "Tilgangen er aktiv til og med {{date}}.",
+    "staleRefresh": "Kunne ikke oppdatere kodeplanene dine."
   }
 }

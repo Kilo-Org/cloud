@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
+import { afterAll, beforeAll, describe, expect, it, jest } from '@jest/globals';
 import { eq, inArray } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -12,7 +12,150 @@ import {
   createOrganization,
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { createCallerForUser } from '@/routers/test-utils';
+import type { createCallerForUser as CreateCallerForUser } from '@/routers/test-utils';
+import type * as EffectiveMembership from '@kilocode/web-shared/lib/organizations/effective-membership';
+
+let createCallerForUser: typeof CreateCallerForUser;
+
+type MembershipRecorder = (run: () => Promise<unknown>) => Promise<unknown>;
+
+type SpendAlertTestGlobals = typeof globalThis & {
+  __spendAlertMembershipRecorder?: MembershipRecorder;
+};
+
+jest.mock('@kilocode/web-shared/lib/organizations/effective-membership', () => {
+  const actual = jest.requireActual<typeof EffectiveMembership>(
+    '@kilocode/web-shared/lib/organizations/effective-membership'
+  );
+  return {
+    ...actual,
+    loadEffectiveMembershipRowsWithOrganization: jest.fn(
+      (...args: Parameters<typeof actual.loadEffectiveMembershipRowsWithOrganization>) => {
+        const run = () => actual.loadEffectiveMembershipRowsWithOrganization(...args);
+        const recorder = (globalThis as SpendAlertTestGlobals).__spendAlertMembershipRecorder;
+        return recorder ? recorder(run) : run();
+      }
+    ),
+  };
+});
+
+type DbOperationKind = 'select' | 'transaction' | 'execute' | 'membership';
+
+type DbOperationEvent = {
+  kind: DbOperationKind;
+  phase: 'start' | 'end';
+  id: number;
+  sequence: number;
+};
+
+function instrumentDb() {
+  let nextId = 0;
+  let sequence = 0;
+  const events: DbOperationEvent[] = [];
+  const selectCalls: unknown[][] = [];
+  const originalSelect = db.select.bind(db);
+  const originalTransaction = db.transaction.bind(db);
+  const originalExecute = db.execute.bind(db);
+  const previousMembershipRecorder = (globalThis as SpendAlertTestGlobals)
+    .__spendAlertMembershipRecorder;
+
+  const recordStart = (kind: DbOperationKind, id: number) => {
+    events.push({ kind, phase: 'start', id, sequence: sequence++ });
+  };
+  const recordEnd = (kind: DbOperationKind, id: number) => {
+    events.push({ kind, phase: 'end', id, sequence: sequence++ });
+  };
+
+  const selectSpy = jest.spyOn(db, 'select').mockImplementation(((...args: unknown[]) => {
+    const id = nextId++;
+    selectCalls.push(args);
+    recordStart('select', id);
+    return (originalSelect as (...a: unknown[]) => unknown)(...args);
+  }) as unknown as typeof db.select);
+
+  (globalThis as SpendAlertTestGlobals).__spendAlertMembershipRecorder = async run => {
+    const id = nextId++;
+    recordStart('membership', id);
+    try {
+      return await run();
+    } finally {
+      recordEnd('membership', id);
+    }
+  };
+
+  const transactionSpy = jest.spyOn(db, 'transaction').mockImplementation(((...args: unknown[]) => {
+    const id = nextId++;
+    recordStart('transaction', id);
+    return (originalTransaction as (...a: unknown[]) => Promise<unknown>)(...args).finally(() => {
+      recordEnd('transaction', id);
+    });
+  }) as unknown as typeof db.transaction);
+
+  const executeSpy = jest.spyOn(db, 'execute').mockImplementation(((...args: unknown[]) => {
+    const id = nextId++;
+    recordStart('execute', id);
+    return (originalExecute as (...a: unknown[]) => Promise<unknown>)(...args).finally(() => {
+      recordEnd('execute', id);
+    });
+  }) as unknown as typeof db.execute);
+
+  return {
+    events,
+    selectCalls,
+    restore() {
+      selectSpy.mockRestore();
+      transactionSpy.mockRestore();
+      executeSpy.mockRestore();
+      (globalThis as SpendAlertTestGlobals).__spendAlertMembershipRecorder =
+        previousMembershipRecorder;
+    },
+  };
+}
+
+type OperationInterval = { start: number; end: number };
+
+function operationIntervals(
+  events: DbOperationEvent[],
+  kind: DbOperationKind
+): OperationInterval[] {
+  const starts = new Map<number, number>();
+  const intervals: OperationInterval[] = [];
+  for (const event of events) {
+    if (event.kind !== kind) continue;
+    if (event.phase === 'start') {
+      starts.set(event.id, event.sequence);
+    } else {
+      const start = starts.get(event.id);
+      if (start !== undefined) intervals.push({ start, end: event.sequence });
+    }
+  }
+  return intervals;
+}
+
+function intervalsOverlap(a: OperationInterval, b: OperationInterval): boolean {
+  return a.start < b.end && b.start < a.end;
+}
+
+function selectsScopedColumns(selectCalls: unknown[][], table: object): boolean {
+  return selectCalls.some(([fields]) => {
+    if (fields === null || typeof fields !== 'object') return false;
+    return Object.values(fields as Record<string, unknown>).some(value => {
+      if (value === null || typeof value !== 'object') return false;
+      const column = value as { name?: unknown; table?: unknown };
+      return column.table === table && column.name === 'name';
+    });
+  });
+}
+
+function selectsAnyColumnFrom(selectCalls: unknown[][], table: object): boolean {
+  return selectCalls.some(([fields]) => {
+    if (fields === null || typeof fields !== 'object') return false;
+    return Object.values(fields as Record<string, unknown>).some(value => {
+      if (value === null || typeof value !== 'object') return false;
+      return (value as { table?: unknown }).table === table;
+    });
+  });
+}
 
 const VALID_RULES = [
   {
@@ -43,6 +186,7 @@ describe('spendAlertRouter', () => {
   let organization: Organization;
 
   beforeAll(async () => {
+    ({ createCallerForUser } = await import('@/routers/test-utils'));
     const suffix = Date.now();
     owner = await insertTestUser({ google_user_email: `sa-rtr-owner-${suffix}@example.com` });
     billingManager = await insertTestUser({
@@ -54,7 +198,7 @@ describe('spendAlertRouter', () => {
     organization = await createOrganization('Spend alert router org', owner.id);
     await addUserToOrganization(organization.id, billingManager.id, 'billing_manager');
     await addUserToOrganization(organization.id, member.id, 'member');
-  });
+  }, 30_000);
 
   afterAll(async () => {
     const userIds = [owner.id, billingManager.id, member.id, outsider.id];
@@ -120,15 +264,16 @@ describe('spendAlertRouter', () => {
     expect(fetched).toMatchObject({ enabled: true, canManage: true, scope: 'organization' });
     expect(fetched.spend).toBeDefined();
 
-    // The caller's own category agrees with the push choice they just saved.
-    const [preference] = await db
+    // Saving a scope's push rules must not create or overwrite the caller's
+    // viewer-global notification preference.
+    const preferences = await db
       .select({ enabled: user_notification_preferences.spend_alerts_enabled })
       .from(user_notification_preferences)
       .where(eq(user_notification_preferences.user_id, billingManager.id));
-    expect(preference?.enabled).toBe(true);
+    expect(preferences).toEqual([]);
   });
 
-  it('does not reverse a viewer’s notification opt-out on an unrelated spend-view save', async () => {
+  it('preserves a viewer’s notification opt-out when saving push rules', async () => {
     const caller = await createCallerForUser(billingManager.id);
     const save = (threshold: number) =>
       caller.spendAlerts.save({
@@ -138,12 +283,11 @@ describe('spendAlertRouter', () => {
       });
 
     await save(250);
-    // The Notifications screen owns the per-viewer category; turning Spend
-    // alerts off there writes the same column the spend view used to re-derive.
+    // The Notifications screen owns the per-viewer category.
     await caller.user.setNotificationPreferences({ spendAlerts: false });
 
-    // An unrelated save (an edited limit, the same channel choices) must leave
-    // the caller's own category where the Notifications screen put it.
+    // A save with push still enabled must leave the caller's own category
+    // where the Notifications screen put it and report effective push off.
     const saved = await save(300);
     expect(saved.pushCategoryEnabled).toBe(false);
 
@@ -156,13 +300,140 @@ describe('spendAlertRouter', () => {
 
   it('gives a member who may see the scope no settings payload and canManage false', async () => {
     const caller = await createCallerForUser(member.id);
-
-    const result = await caller.spendAlerts.get({ organizationId: organization.id });
+    const instrumented = instrumentDb();
+    let result!: Awaited<ReturnType<typeof caller.spendAlerts.get>>;
+    try {
+      result = await caller.spendAlerts.get({ organizationId: organization.id });
+    } finally {
+      instrumented.restore();
+    }
 
     expect(result).toMatchObject({ scope: 'organization', canManage: false });
     expect(result.enabled).toBeUndefined();
     expect(result.rules).toBeUndefined();
     expect(result.spend).toBeUndefined();
+    expect(operationIntervals(instrumented.events, 'transaction')).toHaveLength(0);
+  });
+
+  it('resolves inherited scopeName without a standalone organizations lookup', async () => {
+    const suffix = `${Date.now()}-inherited`;
+    const parent = await createOrganization(`Spend alert parent ${suffix}`, owner.id);
+    const child = await createOrganization(`Spend alert child ${suffix}`, null, false);
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id })
+      .where(eq(organizations.id, child.id));
+    const inheritedBilling = await insertTestUser({
+      google_user_email: `sa-rtr-inherited-${suffix}@example.com`,
+    });
+    await addUserToOrganization(parent.id, inheritedBilling.id, 'billing_manager');
+    const caller = await createCallerForUser(inheritedBilling.id);
+
+    try {
+      const getInstrumented = instrumentDb();
+      let fetched!: Awaited<ReturnType<typeof caller.spendAlerts.get>>;
+      try {
+        fetched = await caller.spendAlerts.get({ organizationId: child.id });
+      } finally {
+        getInstrumented.restore();
+      }
+
+      expect(fetched).toMatchObject({
+        scope: 'organization',
+        scopeName: `Spend alert child ${suffix}`,
+        canManage: true,
+      });
+      expect(selectsScopedColumns(getInstrumented.selectCalls, organizations)).toBe(false);
+      expect(selectsAnyColumnFrom(getInstrumented.selectCalls, user_notification_preferences)).toBe(
+        false
+      );
+      expect(selectsAnyColumnFrom(getInstrumented.selectCalls, user_push_tokens)).toBe(false);
+
+      const getMembership = operationIntervals(getInstrumented.events, 'membership');
+      const getExecute = operationIntervals(getInstrumented.events, 'execute');
+      const getTransactions = operationIntervals(getInstrumented.events, 'transaction');
+      expect(getMembership).toHaveLength(1);
+      expect(getExecute).toHaveLength(1);
+      expect(getTransactions).toHaveLength(1);
+      // The viewer push read overlaps organization access resolution and
+      // starts before the settings transaction begins.
+      expect(intervalsOverlap(getMembership[0], getExecute[0])).toBe(true);
+      expect(getExecute[0].start).toBeLessThan(getTransactions[0].start);
+
+      const saveInstrumented = instrumentDb();
+      let saved!: Awaited<ReturnType<typeof caller.spendAlerts.save>>;
+      try {
+        saved = await caller.spendAlerts.save({
+          organizationId: child.id,
+          enabled: true,
+          rules: VALID_RULES,
+        });
+      } finally {
+        saveInstrumented.restore();
+      }
+
+      expect(saved).toMatchObject({
+        scope: 'organization',
+        scopeName: `Spend alert child ${suffix}`,
+        canManage: true,
+      });
+      expect(selectsScopedColumns(saveInstrumented.selectCalls, organizations)).toBe(false);
+      expect(
+        selectsAnyColumnFrom(saveInstrumented.selectCalls, user_notification_preferences)
+      ).toBe(false);
+      expect(selectsAnyColumnFrom(saveInstrumented.selectCalls, user_push_tokens)).toBe(false);
+
+      const saveTransactions = operationIntervals(saveInstrumented.events, 'transaction');
+      const saveExecutes = operationIntervals(saveInstrumented.events, 'execute');
+      expect(saveTransactions).toHaveLength(2);
+      expect(saveExecutes).toHaveLength(1);
+      // The write transaction commits before either read starts, and the
+      // settings read overlaps the viewer push read.
+      expect(saveTransactions[0].end).toBeLessThan(saveTransactions[1].start);
+      expect(saveTransactions[0].end).toBeLessThan(saveExecutes[0].start);
+      expect(intervalsOverlap(saveTransactions[1], saveExecutes[0])).toBe(true);
+    } finally {
+      await db
+        .delete(user_notification_preferences)
+        .where(eq(user_notification_preferences.user_id, inheritedBilling.id));
+      await db.delete(user_push_tokens).where(eq(user_push_tokens.user_id, inheritedBilling.id));
+      await db.delete(organizations).where(eq(organizations.id, child.id));
+      await db.delete(organizations).where(eq(organizations.id, parent.id));
+    }
+  });
+
+  it('reads viewer push status concurrently with settings reads in get and save', async () => {
+    const caller = await createCallerForUser(owner.id);
+
+    const getInstrumented = instrumentDb();
+    try {
+      await caller.spendAlerts.get({});
+    } finally {
+      getInstrumented.restore();
+    }
+    const getTransactions = operationIntervals(getInstrumented.events, 'transaction');
+    const getExecutes = operationIntervals(getInstrumented.events, 'execute');
+    expect(getTransactions).toHaveLength(1);
+    expect(getExecutes).toHaveLength(1);
+    expect(intervalsOverlap(getTransactions[0], getExecutes[0])).toBe(true);
+    expect(selectsAnyColumnFrom(getInstrumented.selectCalls, user_notification_preferences)).toBe(
+      false
+    );
+    expect(selectsAnyColumnFrom(getInstrumented.selectCalls, user_push_tokens)).toBe(false);
+
+    const saveInstrumented = instrumentDb();
+    try {
+      await caller.spendAlerts.save({ enabled: true, rules: VALID_RULES });
+    } finally {
+      saveInstrumented.restore();
+    }
+    const saveTransactions = operationIntervals(saveInstrumented.events, 'transaction');
+    const saveExecutes = operationIntervals(saveInstrumented.events, 'execute');
+    expect(saveTransactions).toHaveLength(2);
+    expect(saveExecutes).toHaveLength(1);
+    expect(saveTransactions[0].end).toBeLessThan(saveTransactions[1].start);
+    expect(saveTransactions[0].end).toBeLessThan(saveExecutes[0].start);
+    expect(intervalsOverlap(saveTransactions[1], saveExecutes[0])).toBe(true);
   });
 
   it('saves and reads the personal scope for the caller alone', async () => {

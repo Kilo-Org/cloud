@@ -12,6 +12,7 @@ import {
 
 const mocks = vi.hoisted(() => ({
   getDb: vi.fn(),
+  listProfileMetadata: vi.fn(),
   listProfiles: vi.fn(),
   setDefaultProfile: vi.fn(),
   clearDefaultProfile: vi.fn(),
@@ -25,6 +26,7 @@ vi.mock('@kilocode/worker-utils', async importOriginal => {
 });
 vi.mock('@kilocode/cloud-agent-profile', async importActual => ({
   ...(await importActual<typeof CloudAgentProfile>()),
+  listProfileMetadata: mocks.listProfileMetadata,
   listProfiles: mocks.listProfiles,
   setDefaultProfile: mocks.setDefaultProfile,
   clearDefaultProfile: mocks.clearDefaultProfile,
@@ -42,7 +44,7 @@ const ctx = {
   request: new Request('https://worker.test/trpc/listHostedWorkspaceProfiles'),
 } satisfies TRPCContext;
 
-function summary(id: string, name: string, isDefault: boolean): CloudAgentProfile.ProfileSummary {
+function summary(id: string, name: string, isDefault: boolean): CloudAgentProfile.ProfileMetadata {
   return {
     id,
     name,
@@ -50,13 +52,6 @@ function summary(id: string, name: string, isDefault: boolean): CloudAgentProfil
     isDefault,
     createdAt: '2026-01-01T00:00:00.000Z',
     updatedAt: '2026-01-01T00:00:00.000Z',
-    varCount: 0,
-    commandCount: 0,
-    mcpServerCount: 0,
-    skillCount: 0,
-    agentCount: 0,
-    kiloCommandCount: 0,
-    instructionCount: 0,
   };
 }
 
@@ -74,7 +69,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.getDb.mockReturnValue({});
   mocks.hasOrganizationAccess.mockResolvedValue(true);
-  mocks.listProfiles.mockImplementation((_db, owner: { type: string; id: string }) =>
+  mocks.listProfileMetadata.mockImplementation((_db, owner: { type: string; id: string }) =>
     owner.type === 'user'
       ? Promise.resolve([summary(profileId, 'Personal default', true)])
       : Promise.resolve([summary(otherProfileId, 'Org default', true)])
@@ -106,6 +101,22 @@ describe('hosted workspace profiles', () => {
     expect(mocks.hasOrganizationAccess).not.toHaveBeenCalled();
   });
 
+  it('admits a bound organization in another case', async () => {
+    await expect(
+      caller(organizationId).listHostedWorkspaceProfiles({
+        kilocodeOrganizationId: organizationId.toUpperCase(),
+      })
+    ).resolves.toMatchObject({ personalProfiles: [] });
+    expect(mocks.hasOrganizationAccess).toHaveBeenCalledWith(expect.anything(), {
+      kiloUserId: userId,
+      organizationId,
+    });
+    expect(mocks.listProfileMetadata).toHaveBeenCalledWith(expect.anything(), {
+      type: 'organization',
+      id: organizationId,
+    });
+  });
+
   it('hides personal profiles from an organization-bound legacy token', async () => {
     const result = await caller(organizationId).listHostedWorkspaceProfiles({
       kilocodeOrganizationId: organizationId,
@@ -122,7 +133,7 @@ describe('hosted workspace profiles', () => {
   });
 
   it('returns organization profiles with organization-default attributes', async () => {
-    mocks.listProfiles.mockImplementation((_db, owner: { type: string }) =>
+    mocks.listProfileMetadata.mockImplementation((_db, owner: { type: string }) =>
       owner.type === 'user'
         ? Promise.resolve([summary(profileId, 'Personal', false)])
         : Promise.resolve([summary(otherProfileId, 'Org default', true)])
@@ -161,6 +172,8 @@ describe('hosted workspace profiles', () => {
       kiloUserId: userId,
       organizationId,
     });
+    expect(mocks.listProfileMetadata).toHaveBeenCalledTimes(2);
+    expect(mocks.listProfiles).not.toHaveBeenCalled();
   });
 
   it('prefers a personal default over an organization default', async () => {
@@ -179,6 +192,7 @@ describe('hosted workspace profiles', () => {
     await expect(
       caller().listHostedWorkspaceProfiles({ kilocodeOrganizationId: organizationId })
     ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Profile access denied' });
+    expect(mocks.listProfileMetadata).not.toHaveBeenCalled();
     expect(mocks.listProfiles).not.toHaveBeenCalled();
   });
 

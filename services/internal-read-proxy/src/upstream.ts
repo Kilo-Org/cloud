@@ -6,6 +6,7 @@ import {
 } from '@kilocode/secrets-client';
 import { readBoundedBody as readSharedBoundedBody } from '@kilocode/worker-utils';
 import {
+  INTERNAL_READ_PROXY_CREDENTIAL_PREFIX_PATTERN,
   INTERNAL_READ_PROXY_REQUEST_PREVIEW_MAX_CHARS,
   type InternalReadProxyServiceError,
 } from '@kilocode/sts-contracts';
@@ -14,10 +15,18 @@ import { z } from 'zod';
 /** Read-only upstream credentials the STS policy grants this Worker. */
 export type InternalReadProxySecretName =
   | 'IRP_AXIOM_QUERY_TOKEN'
+  | 'IRP_AXIOM_AUDIT_READ_TOKEN'
   | 'IRP_SENTRY_READ_TOKEN'
+  | 'IRP_POSTHOG_READ_TOKEN'
   | 'IRP_R2_ACCESS_KEY_ID'
   | 'IRP_R2_SECRET_ACCESS_KEY'
   | 'IRP_CF_AE_READ_TOKEN'
+  | 'IRP_CF_BILLING_READ_TOKEN'
+  | 'IRP_CF_PPROF_READ_TOKEN'
+  | 'IRP_VERCEL_BILLING_TOKEN'
+  | 'IRP_AWS_COST_ACCESS_KEY_ID'
+  | 'IRP_AWS_COST_SECRET_ACCESS_KEY'
+  | 'IRP_PYLON_READ_TOKEN'
   | 'IRP_DO_RPC_HMAC_KEY'
   | 'IRP_DO_RPC_HMAC_KEY_PREVIOUS';
 
@@ -266,6 +275,10 @@ const IP = '[ip]';
 
 type PatternTier = { guard: (text: string) => boolean; pattern: RegExp; replacement: string };
 const SECRET_HINT_RE = /token|secret|password|passwd|key|authorization|cookie|credential|session/i;
+// Canonical credential-prefix matcher shared by query guards and audit scrubbers.
+export function hasCredentialPrefix(text: string): boolean {
+  return INTERNAL_READ_PROXY_CREDENTIAL_PREFIX_PATTERN.test(text);
+}
 const JSON_SECRET_KEY =
   '[A-Za-z0-9_.-]*(?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|authorization|cookie|credential|session[_-]?id)[A-Za-z0-9_.-]*';
 const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
@@ -274,9 +287,10 @@ const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
       text.indexOf('kilo_irp_') !== -1 ||
       text.indexOf('xaat-') !== -1 ||
       text.indexOf('xapt-') !== -1 ||
-      text.indexOf('sntry') !== -1,
+      text.indexOf('sntry') !== -1 ||
+      text.indexOf('phx_') !== -1,
     pattern:
-      /kilo_irp_[a-z0-9-]+_[A-Za-z0-9_-]+|xaat-[A-Za-z0-9_-]+|xapt-[A-Za-z0-9_-]+|sntry[su]_[A-Za-z0-9_=-]+/g,
+      /kilo_irp_[a-z0-9-]+_[A-Za-z0-9_-]+|xaat-[A-Za-z0-9_-]+|xapt-[A-Za-z0-9_-]+|sntry[su]_[A-Za-z0-9_=-]+|phx_[A-Za-z0-9_-]+/g,
     replacement: SECRET,
   },
   {
@@ -730,7 +744,7 @@ const MAX_REDACT_DEPTH = 32;
 
 /** Key-aware credential test shared by the telemetry scrubbers (object keys, parsed or not). */
 const SENSITIVE_FIELD_KEY_RE =
-  /(?:token|secret|password|passwd|passphrase|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|authorization|auth[_-]?header|cookie|set[_-]?cookie|credential|jwt|session[_-]?id|connection[_-]?string|database[_-]?url|dsn)/i;
+  /(?:token|secret|password|passwd|passphrase|api[_-]?key|access[_-]?key|private[_-]?key|(?:session|encryption|master|service|signing|hmac)[_-]?key|client[_-]?secret|authorization|auth[_-]?header|cookie|set[_-]?cookie|credential|jwt|session[_-]?id|connection[_-]?string|database[_-]?url|dsn|(?:^|[_-])(?:bearer|pat)(?:$|[_-]))/i;
 export function isSensitiveFieldKey(key: string): boolean {
   if (!SENSITIVE_FIELD_KEY_RE.test(key)) return false;
   // Count/total metrics (`token_count`, `secret_total` is still secret-bearing) stay visible:

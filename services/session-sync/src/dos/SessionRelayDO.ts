@@ -1,5 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
-import { and, asc, count, eq, gte, isNotNull, isNull, lt, lte, sum } from 'drizzle-orm';
+import { and, asc, count, eq, gte, inArray, isNotNull, isNull, lt, lte, sum } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { z } from 'zod';
@@ -8,13 +8,12 @@ import migrations from '../../drizzle-relay/migrations';
 import { relayCommands, relayRates, relayState, relayWatches } from '../db/relay-sqlite-schema';
 import type { Env } from '../env';
 import { commandFrame } from '../live/command-frame';
-import { closeSocketQuietly } from '../live/close';
+import { closeWebSocketQuietly as closeSocketQuietly } from '@kilocode/worker-utils/websocket-close';
 import {
   LIVE_LIMITS,
   liveMetric,
   reconnectHint,
   sameTicket,
-  send,
   socketTicket,
   socketProtocol,
 } from '../live/protocol';
@@ -66,6 +65,9 @@ const attachmentSchema = z.strictObject({
 });
 type Attachment = z.infer<typeof attachmentSchema>;
 type CommandRow = typeof relayCommands.$inferSelect;
+type CommandOutcome =
+  | { ok: true; body: { commandID: string; status: CommandRow['status'] } }
+  | { ok: false; error: { status: number; code: string; message: string } };
 type EventEntry = { seq: number; at: number; encoded: string; bytes: number };
 type WatchSubject = { userID: string; tenant: Tenant; sessionID: string };
 
@@ -85,6 +87,10 @@ function error(status: number, code: string, message: string): Response {
   return Response.json({ error: { code, message } }, { status, headers });
 }
 
+function failure(status: number, code: string, message: string): CommandOutcome {
+  return { ok: false, error: { status, code, message } };
+}
+
 /** One authenticated, opaque live stream and bounded offline mailbox per tenant/session. */
 export class SessionRelayDO extends DurableObject<Env> {
   private db;
@@ -100,6 +106,18 @@ export class SessionRelayDO extends DurableObject<Env> {
   private watchQueueDepth = 0;
   private runnerRates = new Map<string, { window: number; count: number }>();
   private attachments = new Map<WebSocket, Attachment>();
+  private socketsHydrated = false;
+  // Bounded scalar deadline components mirror the SQLite rows and socket state. Undefined marks a
+  // component that must be refreshed from SQLite before it can gate a sweep or schedule an alarm.
+  private earliestSocketExpAt: number | null = null;
+  private earliestViewerExpAt: number | null = null;
+  private earliestReauthAt: number | null = null;
+  private runnerConnected = false;
+  private nextCommandExpiryAt: number | null | undefined = undefined;
+  private nextReceiptExpiryAt: number | null | undefined = undefined;
+  private nextRateExpiryAt: number | null | undefined = undefined;
+  private hasLiveOnlyPayload: boolean | undefined = undefined;
+  private hasWatches: boolean | undefined = undefined;
   // Highest event sequence handed to each socket. Memory only: after reconstruction the replay floor
   // already starts at the stored sequence ceiling, so a persisted value could never change replay.
   private delivered = new WeakMap<WebSocket, number>();
@@ -119,7 +137,7 @@ export class SessionRelayDO extends DurableObject<Env> {
         this.purged = state?.purged ?? false;
         this.replayFloor = this.seq;
         this.alarmAt = await ctx.storage.getAlarm();
-        for (const ws of ctx.getWebSockets()) this.attachment(ws);
+        this.hydrateSockets();
       })
     );
   }
@@ -160,9 +178,9 @@ export class SessionRelayDO extends DurableObject<Env> {
       expiresAt: new Date(ticket.exp * 1000).toISOString(),
     });
     if (ticket.role === 'runner') {
-      this.deliverMailbox(server);
-      this.broadcastControl('runner_status', { runnerConnected: true });
-    } else {
+      if (!state.closed) this.deliverMailbox(server);
+      if (!state.closed) this.broadcastControl('runner_status', { runnerConnected: true });
+    } else if (!state.closed) {
       this.ctx.waitUntil(this.notifyWatch(ticket));
     }
     await this.schedule();
@@ -188,9 +206,18 @@ export class SessionRelayDO extends DurableObject<Env> {
     this.ring = [];
     this.ringBytes = 0;
     this.runnerRates.clear();
+    this.nextCommandExpiryAt = null;
+    this.nextReceiptExpiryAt = null;
+    this.nextRateExpiryAt = null;
+    this.hasLiveOnlyPayload = false;
+    this.hasWatches = undefined;
     for (const ws of this.ctx.getWebSockets()) {
       const state = this.attachment(ws);
       if (state && !state.closed) this.close(ws, state, 4001, 'Session deleted');
+    }
+    if (this.attachments.size > 0) {
+      this.attachments.clear();
+      this.recomputeSocketDeadlines();
     }
     await this.watchSerial;
     try {
@@ -202,6 +229,7 @@ export class SessionRelayDO extends DurableObject<Env> {
         });
         this.db.delete(relayWatches).where(eq(relayWatches.user_id, row.user_id)).run();
       }
+      this.hasWatches = false;
     } finally {
       await this.schedule();
     }
@@ -214,9 +242,10 @@ export class SessionRelayDO extends DurableObject<Env> {
     this.sweep();
     if (!this.takeRate(ticket))
       return error(429, 'rate_limit_exceeded', 'Relay rate limit exceeded');
-    const response = this.acceptCommand(ticket, input.command);
+    const outcome = this.acceptCommand(ticket, input.command);
     await this.schedule();
-    return response;
+    if (!outcome.ok) return error(outcome.error.status, outcome.error.code, outcome.error.message);
+    return Response.json(outcome.body);
   }
 
   async commandStatus(input: { ticket: string; commandID: string }): Promise<Response> {
@@ -248,7 +277,7 @@ export class SessionRelayDO extends DurableObject<Env> {
       return;
     }
     if (!this.takeRate(state.ticket)) {
-      this.control(ws, 'error', { code: 'rate_limit_exceeded' });
+      if (!this.control(ws, 'error', { code: 'rate_limit_exceeded' })) await this.schedule();
       return;
     }
     if (
@@ -263,7 +292,7 @@ export class SessionRelayDO extends DurableObject<Env> {
     try {
       value = JSON.parse(message);
     } catch {
-      this.control(ws, 'error', { code: 'invalid_request' });
+      if (!this.control(ws, 'error', { code: 'invalid_request' })) await this.schedule();
       return;
     }
     const frame = frameSchema.safeParse(value);
@@ -313,16 +342,13 @@ export class SessionRelayDO extends DurableObject<Env> {
       else this.control(ws, 'error', { code: 'invalid_request' });
       return;
     } else if (state.ticket.role === 'controller') {
-      const response = this.acceptCommand(state.ticket, value);
-      const body: unknown = await response.json();
-      const failure = z
-        .object({ error: z.object({ code: z.string(), message: z.string() }) })
-        .safeParse(body);
-      this.control(
-        ws,
-        response.ok ? 'command_status' : 'error',
-        failure.success ? failure.data.error : body
-      );
+      const outcome = this.acceptCommand(state.ticket, value);
+      if (outcome.ok) this.control(ws, 'command_status', outcome.body);
+      else
+        this.control(ws, 'error', {
+          code: outcome.error.code,
+          message: outcome.error.message,
+        });
     } else {
       this.control(ws, 'error', { code: 'forbidden' });
     }
@@ -348,7 +374,7 @@ export class SessionRelayDO extends DurableObject<Env> {
 
   override async alarm(): Promise<void> {
     this.alarmAt = null;
-    this.sweep();
+    this.sweep(true);
     const users = new Map<string, WatchSubject>();
     for (const [ws, state] of this.sockets()) {
       if (
@@ -362,7 +388,8 @@ export class SessionRelayDO extends DurableObject<Env> {
           expiresAt: new Date(state.ticket.exp * 1000).toISOString(),
         });
       }
-      if (state.ticket.role !== 'runner') users.set(state.ticket.userID, state.ticket);
+      if (!state.closed && state.ticket.role !== 'runner')
+        users.set(state.ticket.userID, state.ticket);
     }
     if (Date.now() >= this.watchRefreshAt) {
       for (const row of this.db.select().from(relayWatches).all()) {
@@ -375,6 +402,7 @@ export class SessionRelayDO extends DurableObject<Env> {
       for (const ticket of users.values()) this.ctx.waitUntil(this.notifyWatch(ticket));
       this.watchRefreshAt = Date.now() + watchRefreshMs;
     }
+    this.refreshWatchState();
     await this.schedule();
   }
 
@@ -411,25 +439,179 @@ export class SessionRelayDO extends DurableObject<Env> {
       return undefined;
     }
     this.attachments.set(ws, parsed.data);
+    this.recomputeSocketDeadlines();
     return parsed.data;
   }
 
   private saveAttachment(ws: WebSocket, state: Attachment): void {
-    ws.serializeAttachment(state);
-    if (state.closed) this.attachments.delete(ws);
-    else this.attachments.set(ws, state);
+    try {
+      if (state.closed) {
+        try {
+          ws.serializeAttachment(state);
+        } catch {
+          // A socket that already disconnected may reject attachment writes during cleanup.
+        }
+        this.attachments.delete(ws);
+      } else {
+        ws.serializeAttachment(state);
+        this.attachments.set(ws, state);
+      }
+    } finally {
+      // Callers may mutate the cached attachment before persisting it; keep deadlines coherent even
+      // when persistence rejects because the peer just disconnected.
+      this.recomputeSocketDeadlines();
+    }
+  }
+
+  private hydrateSockets(): void {
+    if (this.socketsHydrated) return;
+    this.socketsHydrated = true;
+    for (const ws of this.ctx.getWebSockets()) this.attachment(ws);
+    this.recomputeSocketDeadlines();
+  }
+
+  private recomputeSocketDeadlines(): void {
+    let earliestSocket: number | null = null;
+    let earliestViewer: number | null = null;
+    let earliestReauth: number | null = null;
+    let runnerConnected = false;
+    for (const state of this.attachments.values()) {
+      if (state.closed) continue;
+      const expAt = state.ticket.exp * 1000;
+      if (earliestSocket === null || expAt < earliestSocket) earliestSocket = expAt;
+      if (state.ticket.role === 'runner') {
+        runnerConnected = true;
+        continue;
+      }
+      if (earliestViewer === null || expAt < earliestViewer) earliestViewer = expAt;
+      if (!state.reauthNotified) {
+        const reauthAt = expAt - LIVE_LIMITS.heartbeatMs;
+        if (earliestReauth === null || reauthAt < earliestReauth) earliestReauth = reauthAt;
+      }
+    }
+    this.earliestSocketExpAt = earliestSocket;
+    this.earliestViewerExpAt = earliestViewer;
+    this.earliestReauthAt = earliestReauth;
+    this.runnerConnected = runnerConnected;
   }
 
   private sockets(): Array<[WebSocket, Attachment]> {
+    this.hydrateSockets();
     const sockets: Array<[WebSocket, Attachment]> = [];
+    const now = Date.now();
     for (const [ws, state] of this.attachments) {
-      if (!state.closed && state.ticket.exp * 1000 > Date.now()) sockets.push([ws, state]);
+      if (!state.closed && state.ticket.exp * 1000 > now) sockets.push([ws, state]);
+    }
+    return sockets;
+  }
+
+  private viewerSockets(): WebSocket[] {
+    this.hydrateSockets();
+    const sockets: WebSocket[] = [];
+    const now = Date.now();
+    for (const [ws, state] of this.attachments) {
+      if (!state.closed && state.ticket.role !== 'runner' && state.ticket.exp * 1000 > now)
+        sockets.push(ws);
     }
     return sockets;
   }
 
   private runner(): WebSocket | undefined {
     return this.sockets().find(([, state]) => state.ticket.role === 'runner')?.[0];
+  }
+
+  private commandExpiryDeadline(): number | null {
+    if (this.nextCommandExpiryAt === undefined) {
+      const row = this.db
+        .select({ at: relayCommands.expires_at })
+        .from(relayCommands)
+        .where(isNotNull(relayCommands.payload))
+        .orderBy(asc(relayCommands.expires_at))
+        .limit(1)
+        .get();
+      this.nextCommandExpiryAt = row?.at ?? null;
+    }
+    return this.nextCommandExpiryAt;
+  }
+
+  private receiptExpiryDeadline(): number | null {
+    if (this.nextReceiptExpiryAt === undefined) {
+      const row = this.db
+        .select({ at: relayCommands.finished_at })
+        .from(relayCommands)
+        .where(isNotNull(relayCommands.finished_at))
+        .orderBy(asc(relayCommands.finished_at))
+        .limit(1)
+        .get();
+      this.nextReceiptExpiryAt = row?.at ?? null;
+    }
+    return this.nextReceiptExpiryAt;
+  }
+
+  private rateExpiryDeadline(): number | null {
+    if (this.nextRateExpiryAt === undefined) {
+      const row = this.db
+        .select({ window: relayRates.window })
+        .from(relayRates)
+        .orderBy(asc(relayRates.window))
+        .limit(1)
+        .get();
+      this.nextRateExpiryAt = row ? (row.window + 1) * 60_000 : null;
+    }
+    return this.nextRateExpiryAt;
+  }
+
+  private liveOnlyPayload(): boolean {
+    if (this.hasLiveOnlyPayload === undefined) {
+      const row = this.db
+        .select({ ordinal: relayCommands.ordinal })
+        .from(relayCommands)
+        .where(and(eq(relayCommands.live_only, true), isNotNull(relayCommands.payload)))
+        .limit(1)
+        .get();
+      this.hasLiveOnlyPayload = row !== undefined;
+    }
+    return this.hasLiveOnlyPayload;
+  }
+
+  private watchState(): boolean {
+    if (this.hasWatches === undefined) {
+      this.hasWatches = this.db.select().from(relayWatches).limit(1).get() !== undefined;
+    }
+    return this.hasWatches;
+  }
+
+  private refreshDbDeadlines(): void {
+    this.nextCommandExpiryAt = undefined;
+    this.nextReceiptExpiryAt = undefined;
+    this.nextRateExpiryAt = undefined;
+    this.hasLiveOnlyPayload = undefined;
+    this.commandExpiryDeadline();
+    this.receiptExpiryDeadline();
+    this.rateExpiryDeadline();
+    this.liveOnlyPayload();
+  }
+
+  private refreshWatchState(): void {
+    this.hasWatches = undefined;
+    this.watchState();
+  }
+
+  private noteCommandInserted(expiresAt: number, liveOnly: boolean): void {
+    if (this.nextCommandExpiryAt !== undefined)
+      this.nextCommandExpiryAt =
+        this.nextCommandExpiryAt === null
+          ? expiresAt
+          : Math.min(this.nextCommandExpiryAt, expiresAt);
+    if (liveOnly) this.hasLiveOnlyPayload = true;
+  }
+
+  private noteReceiptFinished(finishedAt: number): void {
+    if (this.nextReceiptExpiryAt !== undefined)
+      this.nextReceiptExpiryAt =
+        this.nextReceiptExpiryAt === null
+          ? finishedAt
+          : Math.min(this.nextReceiptExpiryAt, finishedAt);
   }
 
   private takeRate(ticket: LiveTicket, operation: 'write' | 'status' = 'write'): boolean {
@@ -454,11 +636,18 @@ export class SessionRelayDO extends DurableObject<Env> {
         set: { window, count: used + 1 },
       })
       .run();
+    if (prior && prior.window < window) {
+      this.nextRateExpiryAt = undefined;
+    } else if (this.nextRateExpiryAt !== undefined) {
+      const expiry = (window + 1) * 60_000;
+      this.nextRateExpiryAt =
+        this.nextRateExpiryAt === null ? expiry : Math.min(this.nextRateExpiryAt, expiry);
+    }
     return true;
   }
 
-  private control(ws: WebSocket, type: string, body: unknown): boolean {
-    return send(ws, {
+  private controlText(type: string, body: unknown): string {
+    return JSON.stringify({
       v: 1,
       channel: 'control',
       seq: this.seq,
@@ -469,9 +658,50 @@ export class SessionRelayDO extends DurableObject<Env> {
     });
   }
 
+  private sendEncoded(ws: WebSocket, text: string): boolean {
+    try {
+      ws.send(text);
+      return true;
+    } catch {
+      const state = this.attachments.get(ws);
+      if (state && !state.closed) {
+        this.close(ws, state, 1011, 'Transport unavailable');
+      } else {
+        this.attachments.delete(ws);
+        this.recomputeSocketDeadlines();
+        closeSocketQuietly(ws, 1011, 'Transport unavailable');
+      }
+      return false;
+    }
+  }
+
+  private control(ws: WebSocket, type: string, body: unknown): boolean {
+    return this.sendEncoded(ws, this.controlText(type, body));
+  }
+
   private broadcastControl(type: string, body: unknown): void {
-    for (const [ws, state] of this.sockets()) {
-      if (state.ticket.role !== 'runner') this.control(ws, type, body);
+    const viewers = this.viewerSockets();
+    if (viewers.length === 0) return;
+    const encoded = this.controlText(type, body);
+    for (const ws of viewers) this.sendEncoded(ws, encoded);
+  }
+
+  private broadcastCommandStatuses(
+    updates: ReadonlyArray<{ commandID: string; status: 'delivered' | 'expired' }>
+  ): void {
+    if (updates.length === 0) return;
+    const viewers = this.viewerSockets();
+    if (viewers.length === 0) return;
+    let alive = viewers.length;
+    for (const { commandID, status } of updates) {
+      if (alive === 0) return;
+      const encoded = this.controlText('command_status', { commandID, status });
+      let write = 0;
+      for (let read = 0; read < alive; read++) {
+        const ws = viewers[read];
+        if (ws && this.sendEncoded(ws, encoded)) viewers[write++] = ws;
+      }
+      alive = write;
     }
   }
 
@@ -480,7 +710,8 @@ export class SessionRelayDO extends DurableObject<Env> {
     state: Attachment,
     code: number,
     reason: string,
-    replaced = false
+    replaced = false,
+    deferredCleanup = false
   ): void {
     state.closed = true;
     this.saveAttachment(ws, state);
@@ -488,10 +719,13 @@ export class SessionRelayDO extends DurableObject<Env> {
     // and strand the mailbox and broadcast work below.
     closeSocketQuietly(ws, code, reason);
     if (state.ticket.role === 'runner') {
+      if (deferredCleanup) return;
       this.expireLiveOnly();
       if (!replaced)
         this.broadcastControl('runner_status', { runnerConnected: Boolean(this.runner()) });
-    } else if (!this.purged) this.ctx.waitUntil(this.notifyWatch(state.ticket));
+    } else if (!this.purged && !deferredCleanup) {
+      this.ctx.waitUntil(this.notifyWatch(state.ticket));
+    }
   }
 
   private notifyWatch(ticket: Pick<LiveTicket, 'userID' | 'tenant' | 'sessionID'>): Promise<void> {
@@ -517,6 +751,7 @@ export class SessionRelayDO extends DurableObject<Env> {
           .run(),
       subject.tenant.type
     );
+    this.hasWatches = true;
     const queuedAt = metricsEnabled(this.env) ? performance.now() : 0;
     this.watchQueueDepth++;
     const task = this.watchSerial
@@ -550,7 +785,7 @@ export class SessionRelayDO extends DurableObject<Env> {
           this.sockets().some(
             ([, state]) => state.ticket.role !== 'runner' && state.ticket.userID === subject.userID
           );
-        if (!watching && !stillWatching)
+        if (!watching && !stillWatching) {
           syncPhase(
             this.env,
             'relayWatch',
@@ -559,6 +794,8 @@ export class SessionRelayDO extends DurableObject<Env> {
               this.db.delete(relayWatches).where(eq(relayWatches.user_id, subject.userID)).run(),
             subject.tenant.type
           );
+          this.hasWatches = undefined;
+        }
       })
       .catch(error => {
         diagnostic(this.env, {
@@ -679,9 +916,9 @@ export class SessionRelayDO extends DurableObject<Env> {
     });
   }
 
-  private acceptCommand(ticket: LiveTicket, input: unknown): Response {
+  private acceptCommand(ticket: LiveTicket, input: unknown): CommandOutcome {
     const parsed = commandSchema.safeParse(input);
-    if (!parsed.success) return error(400, 'invalid_request', 'Invalid command frame');
+    if (!parsed.success) return failure(400, 'invalid_request', 'Invalid command frame');
     const command = parsed.data;
     const payload = JSON.stringify(command.body);
     const bytes = encoder.encode(JSON.stringify(command)).byteLength;
@@ -703,28 +940,30 @@ export class SessionRelayDO extends DurableObject<Env> {
       )
     ).byteLength;
     if (bytes > LIVE_LIMITS.messageBytes || worstCase > LIVE_LIMITS.messageBytes)
-      return error(413, 'message_too_large', 'Command exceeds the relay limit');
+      return failure(413, 'message_too_large', 'Command exceeds the relay limit');
     const prior = this.db
       .select()
       .from(relayCommands)
       .where(eq(relayCommands.command_id, command.commandID))
       .get();
-    if (prior) return Response.json({ commandID: command.commandID, status: prior.status });
+    if (prior) return { ok: true, body: { commandID: command.commandID, status: prior.status } };
     const runner = this.runner();
     if (command.liveOnly && !runner)
-      return error(409, 'runner_offline', 'This command requires a connected runner');
+      return failure(409, 'runner_offline', 'This command requires a connected runner');
     const active = this.db
       .select({ items: count(), bytes: sum(relayCommands.bytes) })
       .from(relayCommands)
-      .where(isNotNull(relayCommands.payload))
+      .where(and(isNotNull(relayCommands.payload), gte(relayCommands.expires_at, 0)))
       .get();
     if (
       (active?.items ?? 0) >= LIVE_LIMITS.mailboxItems ||
       Number(active?.bytes ?? 0) + bytes > LIVE_LIMITS.mailboxBytes
     )
-      return error(503, 'service_overloaded', 'The command mailbox is full');
+      return failure(503, 'service_overloaded', 'The command mailbox is full');
     this.makeReceiptRoom();
-    this.db
+    const expiresAt = now + ttl;
+    const liveOnly = command.liveOnly ?? false;
+    const row = this.db
       .insert(relayCommands)
       .values({
         command_id: command.commandID,
@@ -732,19 +971,16 @@ export class SessionRelayDO extends DurableObject<Env> {
         type: command.type,
         payload,
         bytes,
-        live_only: command.liveOnly ?? false,
+        live_only: liveOnly,
         created_at: now,
-        expires_at: now + ttl,
+        expires_at: expiresAt,
         delivered_at: null,
         status: 'queued',
         finished_at: null,
       })
-      .run();
-    const row = this.db
-      .select()
-      .from(relayCommands)
-      .where(eq(relayCommands.command_id, command.commandID))
+      .returning()
       .get();
+    this.noteCommandInserted(expiresAt, liveOnly);
     const delivered =
       runner && row && row.payload !== null ? this.deliverCommand(runner, row, row.payload) : false;
     liveMetric(this.env, {
@@ -753,16 +989,14 @@ export class SessionRelayDO extends DurableObject<Env> {
       bytes,
       fanout: runner ? 1 : 0,
     });
-    return Response.json({
-      commandID: command.commandID,
-      status: delivered ? 'delivered' : 'queued',
-    });
+    return {
+      ok: true,
+      body: { commandID: command.commandID, status: delivered ? 'delivered' : 'queued' },
+    };
   }
 
-  private deliverCommand(ws: WebSocket, row: CommandRow, payload: string): boolean {
-    const state = this.attachment(ws);
-    if (!state || state.closed) return false;
-    const frame = commandFrame(
+  private commandText(row: CommandRow, payload: string): string {
+    return commandFrame(
       {
         commandID: row.command_id,
         from: row.from,
@@ -774,7 +1008,13 @@ export class SessionRelayDO extends DurableObject<Env> {
       },
       this.seq
     );
-    if (!this.sendText(ws, state, frame, 'Command delivery failed')) return false;
+  }
+
+  private deliverCommand(ws: WebSocket, row: CommandRow, payload: string): boolean {
+    const state = this.attachment(ws);
+    if (!state || state.closed) return false;
+    if (!this.sendText(ws, state, this.commandText(row, payload), 'Command delivery failed'))
+      return false;
     // Delivery is not acknowledgement: a retained row replays on every runner connection. Only the
     // first hand-off changes stored state, so a replay writes nothing and announces nothing.
     if (row.status === 'delivered' && row.delivered_at !== null) return true;
@@ -784,7 +1024,7 @@ export class SessionRelayDO extends DurableObject<Env> {
       .where(eq(relayCommands.command_id, row.command_id))
       .run();
     if (row.status !== 'delivered')
-      this.broadcastControl('command_status', { commandID: row.command_id, status: 'delivered' });
+      this.broadcastCommandStatuses([{ commandID: row.command_id, status: 'delivered' }]);
     return true;
   }
 
@@ -795,16 +1035,53 @@ export class SessionRelayDO extends DurableObject<Env> {
       .where(isNotNull(relayCommands.payload))
       .orderBy(asc(relayCommands.ordinal))
       .all();
+    const state = this.attachment(ws);
+    if (!state || state.closed) return;
+    for (const row of rows) {
+      if (row.live_only) {
+        this.hasLiveOnlyPayload = true;
+        break;
+      }
+    }
+    const updateIDs: string[] = [];
+    const announced: Array<{ commandID: string; status: 'delivered' }> = [];
+    let failed = false;
     for (const row of rows) {
       if (row.payload === null) continue;
-      if (!this.attachment(ws)?.closed) this.deliverCommand(ws, row, row.payload);
+      if (state.closed) break;
+      try {
+        ws.send(this.commandText(row, row.payload));
+      } catch {
+        failed = true;
+        break;
+      }
+      if (row.status === 'delivered' && row.delivered_at !== null) continue;
+      updateIDs.push(row.command_id);
+      if (row.status !== 'delivered')
+        announced.push({ commandID: row.command_id, status: 'delivered' });
     }
+    if (updateIDs.length > 0) {
+      const now = Date.now();
+      this.ctx.storage.transactionSync(() => {
+        for (let i = 0; i < updateIDs.length; i += 90) {
+          const ids = updateIDs.slice(i, i + 90);
+          this.db
+            .update(relayCommands)
+            .set({ status: 'delivered', delivered_at: now })
+            .where(inArray(relayCommands.command_id, ids))
+            .run();
+        }
+      });
+      if (announced.length > 0) this.broadcastCommandStatuses(announced);
+    }
+    if (failed && !state.closed) this.close(ws, state, 1011, 'Command delivery failed');
   }
 
   private ack(commandID: string): void {
+    const now = Date.now();
     const row = this.db
       .update(relayCommands)
-      .set({ status: 'delivered', payload: null, bytes: 0, finished_at: Date.now() })
+      .set({ status: 'delivered', payload: null, bytes: 0, finished_at: now })
       .where(
         and(
           eq(relayCommands.command_id, commandID),
@@ -814,7 +1091,11 @@ export class SessionRelayDO extends DurableObject<Env> {
       )
       .returning()
       .get();
-    if (row) this.broadcastControl('command_status', { commandID, status: 'delivered' });
+    if (!row) return;
+    this.nextCommandExpiryAt = undefined;
+    this.noteReceiptFinished(now);
+    if (row.live_only) this.hasLiveOnlyPayload = undefined;
+    this.broadcastCommandStatuses([{ commandID, status: 'delivered' }]);
   }
 
   private makeReceiptRoom(): void {
@@ -827,22 +1108,22 @@ export class SessionRelayDO extends DurableObject<Env> {
       .orderBy(asc(relayCommands.finished_at))
       .limit(total - LIVE_LIMITS.mailboxItems + 1)
       .all();
+    if (finished.length === 0) return;
     for (const row of finished)
       this.db.delete(relayCommands).where(eq(relayCommands.ordinal, row.ordinal)).run();
+    this.nextReceiptExpiryAt = undefined;
   }
 
-  private expireLiveOnly(): void {
+  private expireLiveOnlyRows(now: number): string[] {
     const expired = this.db
       .update(relayCommands)
-      .set({ status: 'expired', payload: null, bytes: 0, finished_at: Date.now() })
+      .set({ status: 'expired', payload: null, bytes: 0, finished_at: now })
       .where(and(eq(relayCommands.status, 'queued'), eq(relayCommands.live_only, true)))
       .returning({ commandID: relayCommands.command_id })
       .all();
-    for (const row of expired)
-      this.broadcastControl('command_status', { commandID: row.commandID, status: 'expired' });
     this.db
       .update(relayCommands)
-      .set({ payload: null, bytes: 0, finished_at: Date.now() })
+      .set({ payload: null, bytes: 0, finished_at: now })
       .where(
         and(
           eq(relayCommands.status, 'delivered'),
@@ -851,76 +1132,137 @@ export class SessionRelayDO extends DurableObject<Env> {
         )
       )
       .run();
+    this.hasLiveOnlyPayload = false;
+    this.nextCommandExpiryAt = undefined;
+    this.noteReceiptFinished(now);
+    return expired.map(row => row.commandID);
   }
 
-  private sweep(): void {
+  private expireLiveOnly(): void {
+    if (!this.liveOnlyPayload()) return;
     const now = Date.now();
-    for (const ws of this.ctx.getWebSockets()) {
-      const state = this.attachment(ws);
-      if (state && !state.closed && state.ticket.exp * 1000 <= now)
-        this.close(ws, state, 1008, 'Relay ticket expired');
+    let expired: string[] = [];
+    this.ctx.storage.transactionSync(() => {
+      expired = this.expireLiveOnlyRows(now);
+    });
+    this.broadcastCommandStatuses(
+      expired.map(commandID => ({ commandID, status: 'expired' as const }))
+    );
+  }
+
+  private sweep(force = false): void {
+    this.hydrateSockets();
+    const now = Date.now();
+    let commandDue = force;
+    let receiptDue = force;
+    let rateDue = force;
+    let liveOnlyDue = false;
+    let socketDue = force;
+    if (!force) {
+      const commandAt = this.commandExpiryDeadline();
+      const receiptAt = this.receiptExpiryDeadline();
+      const rateAt = this.rateExpiryDeadline();
+      const liveOnly = this.liveOnlyPayload();
+      socketDue = this.earliestSocketExpAt !== null && this.earliestSocketExpAt <= now;
+      commandDue = commandAt !== null && commandAt <= now;
+      receiptDue = receiptAt !== null && receiptAt + receiptMs <= now;
+      rateDue = rateAt !== null && rateAt <= now;
+      liveOnlyDue = !this.runnerConnected && liveOnly;
+      if (!socketDue && !commandDue && !receiptDue && !rateDue && !liveOnlyDue) {
+        this.trimRing(now);
+        return;
+      }
     }
-    if (!this.runner()) this.expireLiveOnly();
-    const expired = this.db
-      .update(relayCommands)
-      .set({ status: 'expired', payload: null, bytes: 0, finished_at: now })
-      .where(and(eq(relayCommands.status, 'queued'), lte(relayCommands.expires_at, now)))
-      .returning({ commandID: relayCommands.command_id })
-      .all();
-    for (const row of expired)
-      this.broadcastControl('command_status', { commandID: row.commandID, status: 'expired' });
-    this.db
-      .update(relayCommands)
-      .set({ payload: null, bytes: 0, finished_at: now })
-      .where(
-        and(
-          eq(relayCommands.status, 'delivered'),
-          isNotNull(relayCommands.payload),
-          lte(relayCommands.expires_at, now)
-        )
-      )
-      .run();
-    this.db
-      .delete(relayCommands)
-      .where(and(isNull(relayCommands.payload), lte(relayCommands.finished_at, now - receiptMs)))
-      .run();
-    this.db
-      .delete(relayRates)
-      .where(lt(relayRates.window, Math.floor(now / 60_000)))
-      .run();
+    let closedRunner = false;
+    const closedViewers: LiveTicket[] = [];
+    if (socketDue) {
+      const liveSockets = new Set(this.ctx.getWebSockets());
+      let pruned = false;
+      for (const [ws, state] of [...this.attachments]) {
+        if (liveSockets.has(ws)) continue;
+        this.attachments.delete(ws);
+        pruned = true;
+        if (!state.closed) {
+          state.closed = true;
+          if (state.ticket.role === 'runner') closedRunner = true;
+          else if (!this.purged) closedViewers.push(state.ticket);
+        }
+      }
+      if (pruned) this.recomputeSocketDeadlines();
+      for (const ws of liveSockets) {
+        const state = this.attachment(ws);
+        if (!state || state.closed || state.ticket.exp * 1000 > now) continue;
+        if (state.ticket.role === 'runner') closedRunner = true;
+        else if (!this.purged) closedViewers.push(state.ticket);
+        this.close(ws, state, 1008, 'Relay ticket expired', false, true);
+      }
+    }
+    if (force) liveOnlyDue = !this.runnerConnected;
+    else if (!this.runnerConnected) liveOnlyDue = this.liveOnlyPayload();
+    else liveOnlyDue = false;
+    if (liveOnlyDue || commandDue || receiptDue || rateDue) {
+      let expired: string[] = [];
+      this.ctx.storage.transactionSync(() => {
+        if (liveOnlyDue) expired = expired.concat(this.expireLiveOnlyRows(now));
+        if (commandDue) {
+          const rows = this.db
+            .update(relayCommands)
+            .set({ status: 'expired', payload: null, bytes: 0, finished_at: now })
+            .where(and(eq(relayCommands.status, 'queued'), lte(relayCommands.expires_at, now)))
+            .returning({ commandID: relayCommands.command_id })
+            .all();
+          expired.push(...rows.map(row => row.commandID));
+          this.db
+            .update(relayCommands)
+            .set({ payload: null, bytes: 0, finished_at: now })
+            .where(
+              and(
+                eq(relayCommands.status, 'delivered'),
+                isNotNull(relayCommands.payload),
+                lte(relayCommands.expires_at, now)
+              )
+            )
+            .run();
+        }
+        if (receiptDue)
+          this.db
+            .delete(relayCommands)
+            .where(
+              and(isNull(relayCommands.payload), lte(relayCommands.finished_at, now - receiptMs))
+            )
+            .run();
+        if (rateDue)
+          this.db
+            .delete(relayRates)
+            .where(lt(relayRates.window, Math.floor(now / 60_000)))
+            .run();
+      });
+      if (expired.length > 0)
+        this.broadcastCommandStatuses(
+          expired.map(commandID => ({ commandID, status: 'expired' as const }))
+        );
+      this.refreshDbDeadlines();
+    }
+    if (closedRunner)
+      this.broadcastControl('runner_status', { runnerConnected: Boolean(this.runner()) });
+    for (const ticket of closedViewers) this.ctx.waitUntil(this.notifyWatch(ticket));
     this.trimRing(now);
   }
 
   private async schedule(): Promise<void> {
+    this.hydrateSockets();
     const now = Date.now();
     let next = Number.POSITIVE_INFINITY;
-    for (const [, state] of this.sockets()) {
-      if (state.ticket.role === 'runner') continue;
-      next = Math.min(next, state.ticket.exp * 1000);
-      if (!state.reauthNotified)
-        next = Math.min(next, Math.max(now + 1, state.ticket.exp * 1000 - LIVE_LIMITS.heartbeatMs));
-    }
-    if (this.db.select().from(relayWatches).limit(1).get())
-      next = Math.min(next, this.watchRefreshAt);
-    const queued = this.db
-      .select({ at: relayCommands.expires_at })
-      .from(relayCommands)
-      .where(isNotNull(relayCommands.payload))
-      .orderBy(asc(relayCommands.expires_at))
-      .limit(1)
-      .get();
-    const finished = this.db
-      .select({ at: relayCommands.finished_at })
-      .from(relayCommands)
-      .where(isNotNull(relayCommands.finished_at))
-      .orderBy(asc(relayCommands.finished_at))
-      .limit(1)
-      .get();
-    if (queued) next = Math.min(next, queued.at);
-    if (finished?.at !== null && finished?.at !== undefined)
-      next = Math.min(next, finished.at + receiptMs);
-    const rates = this.db.select().from(relayRates).limit(1).get();
-    if (rates) next = Math.min(next, (rates.window + 1) * 60_000);
+    if (this.earliestViewerExpAt !== null) next = Math.min(next, this.earliestViewerExpAt);
+    if (this.earliestReauthAt !== null)
+      next = Math.min(next, Math.max(now + 1, this.earliestReauthAt));
+    if (this.watchState()) next = Math.min(next, this.watchRefreshAt);
+    const commandAt = this.commandExpiryDeadline();
+    if (commandAt !== null) next = Math.min(next, commandAt);
+    const receiptAt = this.receiptExpiryDeadline();
+    if (receiptAt !== null) next = Math.min(next, receiptAt + receiptMs);
+    const rateAt = this.rateExpiryDeadline();
+    if (rateAt !== null) next = Math.min(next, rateAt);
     const deadline = Number.isFinite(next) ? Math.max(now + 1, next) : null;
     if (deadline === this.alarmAt) return;
     this.alarmAt = deadline;

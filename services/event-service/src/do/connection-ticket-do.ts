@@ -1,21 +1,27 @@
 import { DurableObject } from 'cloudflare:workers';
 import { z } from 'zod';
+import { utsSessionSchema, type UtsSession } from '../uts-session';
 
 const ticketStateSchema = z.object({
   userId: z.string().min(1),
   deviceSessionId: z.string().min(1).optional(),
   secret: z.string().min(1),
   expiresAt: z.number().int(),
+  mintedAt: z.number().int().optional(),
+  utsSession: utsSessionSchema.optional(),
 });
 
 export const connectionTicketConsumeResponseSchema = z.object({
   userId: z.string().min(1),
   deviceSessionId: z.string().min(1).optional(),
+  mintedAt: z.number().int().optional(),
+  utsSession: utsSessionSchema.optional(),
 });
 
 type TicketState = z.infer<typeof ticketStateSchema>;
 export type TicketMintRequest = TicketState;
 export type ConnectionTicketConsumeResponse = z.infer<typeof connectionTicketConsumeResponseSchema>;
+export type { UtsSession };
 
 const encoder = new TextEncoder();
 
@@ -38,44 +44,49 @@ function secretsMatch(stored: string, presented: string): boolean {
  */
 export class ConnectionTicketDO extends DurableObject<Env> {
   async mint(input: TicketMintRequest): Promise<void> {
-    await this.ctx.storage.put<TicketState>('ticket', input);
-    await this.ctx.storage.setAlarm(input.expiresAt);
+    await Promise.all([
+      this.ctx.storage.put<TicketState>('ticket', input),
+      this.ctx.storage.setAlarm(input.expiresAt),
+    ]);
   }
 
   async consume(secret: string): Promise<ConnectionTicketConsumeResponse | null> {
-    const state = await this.ctx.storage.transaction(async txn => {
-      const stored = await txn.get<TicketState>('ticket');
-      const parsed = ticketStateSchema.safeParse(stored);
-      await txn.delete('ticket');
-      if (
-        !parsed.success ||
-        parsed.data.expiresAt <= Date.now() ||
-        !secretsMatch(parsed.data.secret, secret)
-      ) {
-        return null;
-      }
+    // The object is single-use: reading the ticket and deleting all state in the same
+    // turn lets Durable Object input gates serialize concurrent redemptions without a
+    // transaction. `deleteAll()` also clears the SQLite metadata Cloudflare keeps for
+    // the object, which a bare `delete()` left behind for every per-connect object.
+    const stored = await this.ctx.storage.get<TicketState>('ticket');
+    const parsed = ticketStateSchema.safeParse(stored);
+    await Promise.all([this.ctx.storage.deleteAlarm(), this.ctx.storage.deleteAll()]);
 
-      return {
-        userId: parsed.data.userId,
-        ...(parsed.data.deviceSessionId ? { deviceSessionId: parsed.data.deviceSessionId } : {}),
-      };
-    });
+    if (
+      !parsed.success ||
+      parsed.data.expiresAt <= Date.now() ||
+      !secretsMatch(parsed.data.secret, secret)
+    ) {
+      return null;
+    }
 
-    // This attempt burned the ticket, matching secret or not, so the object has no
-    // further purpose: drop its alarm and every stored key. `deleteAll()` also clears
-    // the SQLite metadata Cloudflare keeps for the object, which a bare `delete()`
-    // left behind for every per-connect object.
-    await this.ctx.storage.deleteAlarm();
-    await this.ctx.storage.deleteAll();
+    const utsSession: UtsSession | undefined = parsed.data.utsSession;
+    if (
+      utsSession !== undefined &&
+      (utsSession.sub !== parsed.data.userId || utsSession.expiresAt * 1000 <= Date.now())
+    ) {
+      return null;
+    }
 
-    return state;
+    return {
+      userId: parsed.data.userId,
+      ...(parsed.data.deviceSessionId ? { deviceSessionId: parsed.data.deviceSessionId } : {}),
+      ...(parsed.data.mintedAt !== undefined ? { mintedAt: parsed.data.mintedAt } : {}),
+      ...(utsSession !== undefined ? { utsSession } : {}),
+    };
   }
 
   async alarm(): Promise<void> {
     const stored = await this.ctx.storage.get<TicketState>('ticket');
     const parsed = ticketStateSchema.safeParse(stored);
     if (!parsed.success || parsed.data.expiresAt <= Date.now()) {
-      await this.ctx.storage.deleteAlarm();
       await this.ctx.storage.deleteAll();
     }
   }

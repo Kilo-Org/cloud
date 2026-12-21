@@ -204,6 +204,7 @@ describe('SharePayloadNavigator container readiness (KILO-APP-6VA)', () => {
     expect(nav.setParams).toHaveBeenCalledWith({
       shareId: 'share_1',
       organizationId: 'org_1',
+      autoSend: undefined,
     });
     expect(nav.push).not.toHaveBeenCalled();
   });

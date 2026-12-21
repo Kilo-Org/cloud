@@ -5,6 +5,10 @@ import { isNativeTokenAddressRateLimited } from '@/lib/auth/native-token-rate-li
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { legacyCredentialIssuanceRefusal } from '@/lib/auth/legacy-credential-issuance';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
+import {
+  isSecretUnavailableError,
+  secretUnavailableResponse,
+} from '@kilocode/web-shared/lib/server-secret';
 
 const requestSchema = z.object({
   refreshToken: z.string().min(1).max(512),
@@ -20,12 +24,22 @@ const requestSchema = z.object({
  *   401 { error: 'SESSION_REVOKED' }        — the parent device session was revoked
  *   401 { error: 'USER_BLOCKED' }           — the account is not eligible to renew
  *   429 { error: 'RATE_LIMITED' }           — the caller address is exchanging too fast
+ *   503 { error: 'TEMPORARILY_UNAVAILABLE' } — a server secret could not be read; Retry-After
  *   400                                      — invalid request body
  */
 export const POST = withRestTiming('/api/auth/native/refresh', async (request: Request) => {
   const refusal = legacyCredentialIssuanceRefusal();
   if (refusal) return refusal;
+  try {
+    return await refresh(request);
+  } catch (error) {
+    // The stored pair is still good: a 503 keeps the client retrying instead of failing hard.
+    if (isSecretUnavailableError(error)) return secretUnavailableResponse();
+    throw error;
+  }
+});
 
+async function refresh(request: Request): Promise<Response> {
   // The same caller-address budget the other native credential endpoints
   // count, before the body is read or any token row is touched: a stolen
   // refresh token gets no unbounded rotation attempts from one address.
@@ -62,4 +76,4 @@ export const POST = withRestTiming('/api/auth/native/refresh', async (request: R
     },
     { status: 200 }
   );
-});
+}

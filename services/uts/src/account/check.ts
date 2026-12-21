@@ -31,11 +31,21 @@ import {
 const MAX_BODY_BYTES = 4 * 1024;
 
 /**
- * `POST /internal/accounts/check`, scope `uts:accounts.read`: whether UTS holds an account with
- * exactly the given id. The read runs on the read replica (login `uts_reader`, the
- * `uts_read.accounts` view) as one primary-key probe, so it sees only what the replica has
- * applied. The answer is one boolean and never echoes the id; nothing caches it. While the
- * replica is unbound or cannot answer, the route fails closed (503/500) instead of answering
+ * The three internal account check routes, scope `uts:accounts.read`, all `POST`:
+ *
+ * - `/internal/accounts/check` with `AccountCheckRequestSchema` (`app_user_id`): whether UTS holds
+ *   an account with exactly the given id. Reads the read replica (login `uts_reader`, the
+ *   `uts_read.accounts` view) as one primary-key probe, so it sees only what the replica has
+ *   applied. Only this route consults the production account canary, admitting just the
+ *   configured app user id.
+ * - `/internal/accounts/email-exists` with `AccountEmailExistsRequestSchema` (`email`): whether the
+ *   primary store holds an active or blocked account with that email.
+ * - `/internal/accounts/email-reserved` with `AccountEmailReservedRequestSchema` (`app_user_id`,
+ *   `email`): whether the primary store has a pending mailbox move reserving that subject or
+ *   primary email.
+ *
+ * Each answer is one boolean and never echoes the input; nothing caches it. While the needed
+ * store is unbound or cannot answer, each route fails closed (503/500) instead of answering
  * `exists: false`.
  */
 
@@ -123,7 +133,7 @@ export function isAccountCheckPath(pathname: string): boolean {
   );
 }
 
-/** Answers `POST /internal/accounts/check`, or null when `pathname` is another route. */
+/** Answers one of the three internal account check routes, or null for another route. */
 export async function handleAccountCheckRequest(
   request: Request,
   pathname: string,

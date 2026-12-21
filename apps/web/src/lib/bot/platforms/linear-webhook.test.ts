@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import type { Chat } from 'chat';
-import type { LinearAdapter } from '@chat-adapter/linear';
+import type { LinearAdapter, LinearInstallation } from '@chat-adapter/linear';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
 jest.mock('@sentry/nextjs', () => ({
@@ -20,6 +20,7 @@ import { captureException } from '@sentry/nextjs';
 import { unlinkTeamKiloUsers } from '@/lib/bot-identity';
 import { deleteInstallationByOrganizationId } from '@/lib/integrations/linear-service';
 import { createLinearWebhookHandler } from './linear-webhook';
+import { linearWorkspaceKey } from './linear-webhook-refresh';
 import { MAX_WEBHOOK_BODY_BYTES } from '@/lib/webhook-body';
 
 const WEBHOOK_SECRET = 'test-webhook-secret';
@@ -313,5 +314,359 @@ describe('createLinearWebhookHandler OAuthApp revoked handling', () => {
     expect(linearAdapter.deleteInstallation).toHaveBeenCalledWith('org-456');
     expect(deleteInstallationByOrganizationId).not.toHaveBeenCalled();
     expect(unlinkTeamKiloUsers).not.toHaveBeenCalled();
+  });
+});
+
+describe('createLinearWebhookHandler refresh diagnostics', () => {
+  let warn: jest.SpyInstance;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+  });
+
+  function makeRefreshAdapter(
+    refresh: (installation: LinearInstallation) => Promise<LinearInstallation>
+  ) {
+    const installation: LinearInstallation = {
+      accessToken: 'access-old-sentinel',
+      botUserId: 'bot-1',
+      expiresAt: Date.now() - 1000,
+      organizationId: 'org-refresh',
+      refreshToken: 'refresh-old-sentinel',
+    };
+    const adapter = {
+      handleWebhook: jest.fn(async () => {
+        try {
+          await adapter.refreshInstallation(installation);
+          return new Response('adapter-handled', { status: 200 });
+        } catch {
+          return new Response('Internal server error', { status: 500 });
+        }
+      }),
+      refreshInstallation: jest.fn(refresh),
+      deleteInstallation: jest.fn(async () => undefined),
+    };
+    return { adapter, installation };
+  }
+
+  function makeCommentRequest(organizationId = 'org-refresh'): Request {
+    const body = signedBody({ type: 'Comment', action: 'create', organizationId }, Date.now());
+    return makeRequest(body, { 'linear-signature': signLinearBody(body) });
+  }
+
+  test('dispatches a healthy refresh without logging', async () => {
+    let refreshCalls = 0;
+    const { adapter } = makeRefreshAdapter(async installation => {
+      refreshCalls += 1;
+      return installation;
+    });
+    const handler = createLinearWebhookHandler(makeChatStub(), adapter as unknown as LinearAdapter);
+
+    const response = await handler(makeCommentRequest());
+
+    expect(response.status).toBe(200);
+    expect(refreshCalls).toBe(1);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  test('logs invalid_grant safely and keeps the 500 response', async () => {
+    const rawBody = JSON.stringify({
+      error: 'invalid_grant',
+      error_description: 'synthetic-description-sentinel',
+      refresh_token: 'synthetic-refresh-sentinel',
+    });
+    const { adapter } = makeRefreshAdapter(async () => {
+      throw new Error(`Failed to refresh Linear OAuth token: 400 ${rawBody}`);
+    });
+    const handler = createLinearWebhookHandler(makeChatStub(), adapter as unknown as LinearAdapter);
+
+    const response = await handler(makeCommentRequest());
+
+    expect(response.status).toBe(500);
+    expect(warn).toHaveBeenCalledTimes(1);
+    const logged = JSON.parse(String(warn.mock.calls[0]?.[0])) as Record<string, unknown>;
+    expect(logged).toEqual({
+      event: 'linear_webhook_refresh_failed',
+      workspaceKey: linearWorkspaceKey('org-refresh'),
+      step: 'token_refresh',
+      status: 400,
+      errorCode: 'invalid_grant',
+    });
+    expect(logged.workspaceKey).toMatch(/^[0-9a-f]{16}$/);
+    const loggedText = JSON.stringify(warn.mock.calls);
+    expect(loggedText).not.toContain('synthetic-description-sentinel');
+    expect(loggedText).not.toContain('synthetic-refresh-sentinel');
+    expect(loggedText).not.toContain('Failed to refresh Linear OAuth token');
+    expect(loggedText).not.toContain('org-refresh');
+  });
+
+  test('logs a network failure with null status and code and keeps the 500 response', async () => {
+    const { adapter } = makeRefreshAdapter(async () => {
+      throw new TypeError('synthetic-network-exception-sentinel');
+    });
+    const handler = createLinearWebhookHandler(makeChatStub(), adapter as unknown as LinearAdapter);
+
+    const response = await handler(makeCommentRequest());
+
+    expect(response.status).toBe(500);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toEqual({
+      event: 'linear_webhook_refresh_failed',
+      workspaceKey: linearWorkspaceKey('org-refresh'),
+      step: 'token_refresh',
+      status: null,
+      errorCode: null,
+    });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('synthetic-network-exception-sentinel');
+  });
+
+  test('logs a transient 5xx failure safely and keeps the 500 response', async () => {
+    const { adapter } = makeRefreshAdapter(async () => {
+      throw new Error('Failed to refresh Linear OAuth token: 503 synthetic-upstream-body-sentinel');
+    });
+    const handler = createLinearWebhookHandler(makeChatStub(), adapter as unknown as LinearAdapter);
+
+    const response = await handler(makeCommentRequest());
+
+    expect(response.status).toBe(500);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toEqual({
+      event: 'linear_webhook_refresh_failed',
+      workspaceKey: linearWorkspaceKey('org-refresh'),
+      step: 'token_refresh',
+      status: 503,
+      errorCode: null,
+    });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('synthetic-upstream-body-sentinel');
+  });
+
+  test('drops unknown OAuth error codes and non-JSON bodies', async () => {
+    const { adapter } = makeRefreshAdapter(async () => {
+      throw new Error(
+        'Failed to refresh Linear OAuth token: 400 {"error":"synthetic-code-sentinel"}'
+      );
+    });
+    const handler = createLinearWebhookHandler(makeChatStub(), adapter as unknown as LinearAdapter);
+
+    const response = await handler(makeCommentRequest());
+
+    expect(response.status).toBe(500);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toEqual({
+      event: 'linear_webhook_refresh_failed',
+      workspaceKey: linearWorkspaceKey('org-refresh'),
+      step: 'token_refresh',
+      status: 400,
+      errorCode: null,
+    });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('synthetic-code-sentinel');
+  });
+
+  test('does not log refreshes outside a verified webhook delivery', async () => {
+    const { adapter, installation } = makeRefreshAdapter(async () => {
+      throw new Error('Failed to refresh Linear OAuth token: 400 {"error":"invalid_grant"}');
+    });
+    createLinearWebhookHandler(makeChatStub(), adapter as unknown as LinearAdapter);
+
+    await expect(adapter.refreshInstallation(installation)).rejects.toThrow(
+      'Failed to refresh Linear OAuth token'
+    );
+
+    expect(warn).not.toHaveBeenCalled();
+  });
+});
+
+describe('createLinearWebhookHandler failure diagnostics', () => {
+  let error: jest.SpyInstance;
+  let warn: jest.SpyInstance;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    error = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+  });
+
+  function makeSignedCommentRequest(organizationId = 'org-diagnostic'): Request {
+    const body = signedBody({ type: 'Comment', action: 'create', organizationId }, Date.now());
+    return makeRequest(body, { 'linear-signature': signLinearBody(body) });
+  }
+
+  test('returns 503 with a bounded initialize diagnostic and does not dispatch', async () => {
+    const chat = makeChatStub();
+    jest.mocked(chat.initialize).mockRejectedValueOnce(new Error('fixture-initialize-sentinel'));
+    const adapter = makeLinearAdapterStub();
+    const handler = createLinearWebhookHandler(chat, adapter);
+
+    const response = await handler(makeSignedCommentRequest());
+
+    expect(response.status).toBe(503);
+    await expect(response.text()).resolves.toBe('Service unavailable');
+    expect(adapter.handleWebhook).not.toHaveBeenCalled();
+    expect(error).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(error.mock.calls[0]?.[0]))).toEqual({
+      event: 'linear_webhook_failed',
+      stage: 'initialize',
+      eventType: 'Comment',
+      status: 503,
+    });
+    expect(JSON.stringify(error.mock.calls)).not.toContain('fixture-initialize-sentinel');
+    expect(captureException).toHaveBeenCalledWith(expect.any(Error), {
+      tags: {
+        component: 'kilo-bot',
+        op: 'linear-webhook',
+        stage: 'initialize',
+        eventType: 'Comment',
+      },
+    });
+  });
+
+  test('keeps the actionable AgentSessionEvent retry 500 and logs bounded diagnostics', async () => {
+    const refresh = jest.fn(async () => {
+      throw new Error(
+        'Failed to refresh Linear OAuth token: 400 {"error":"invalid_grant","error_description":"fixture-description-sentinel","refresh_token":"fixture-refresh-sentinel"}'
+      );
+    });
+    const adapter = {
+      handleWebhook: jest.fn(async () => {
+        try {
+          await adapter.refreshInstallation({
+            accessToken: 'access-token',
+            botUserId: 'bot-1',
+            expiresAt: Date.now() - 1000,
+            organizationId: 'fixture-workspace-sentinel',
+            refreshToken: 'fixture-refresh-sentinel',
+          });
+          return new Response('ok', { status: 200 });
+        } catch {
+          return new Response('Internal server error', { status: 500 });
+        }
+      }),
+      refreshInstallation: refresh,
+      deleteInstallation: jest.fn(async () => undefined),
+    } as unknown as LinearAdapter;
+    const handler = createLinearWebhookHandler(makeChatStub(), adapter);
+    const body = signedBody(
+      {
+        type: 'AgentSessionEvent',
+        action: 'created',
+        organizationId: 'fixture-workspace-sentinel',
+        agentSession: { id: 'fixture-agent-session-sentinel' },
+      },
+      Date.now()
+    );
+
+    const response = await handler(makeRequest(body, { 'linear-signature': signLinearBody(body) }));
+
+    expect(response.status).toBe(500);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(error).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(error.mock.calls[0]?.[0]))).toEqual({
+      event: 'linear_webhook_failed',
+      stage: 'adapter_response',
+      eventType: 'AgentSessionEvent',
+      status: 500,
+    });
+    const logged = JSON.stringify(error.mock.calls);
+    expect(logged).not.toContain('fixture-workspace-sentinel');
+    expect(logged).not.toContain('fixture-refresh-sentinel');
+    expect(logged).not.toContain('fixture-description-sentinel');
+    expect(logged).not.toContain('fixture-agent-session-sentinel');
+    expect(logged).not.toContain('invalid_grant');
+    expect(logged).not.toContain('Internal server error');
+  });
+
+  test('maps an adapter throw to 500 and logs a bounded adapter_throw diagnostic', async () => {
+    const adapter = makeLinearAdapterStub();
+    jest
+      .mocked(adapter.handleWebhook)
+      .mockRejectedValueOnce(new Error('fixture-adapter-throw-sentinel'));
+    const handler = createLinearWebhookHandler(makeChatStub(), adapter);
+
+    const response = await handler(makeSignedCommentRequest());
+
+    expect(response.status).toBe(500);
+    await expect(response.text()).resolves.toBe('Internal server error');
+    expect(error).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(error.mock.calls[0]?.[0]))).toEqual({
+      event: 'linear_webhook_failed',
+      stage: 'adapter_throw',
+      eventType: 'Comment',
+      status: 500,
+    });
+    expect(JSON.stringify(error.mock.calls)).not.toContain('fixture-adapter-throw-sentinel');
+    expect(captureException).toHaveBeenCalledWith(expect.any(Error), {
+      tags: {
+        component: 'kilo-bot',
+        op: 'linear-webhook',
+        stage: 'adapter_throw',
+        eventType: 'Comment',
+      },
+    });
+  });
+
+  test('diagnostic logging failure does not alter the adapter response', async () => {
+    error.mockImplementation(() => {
+      throw new Error('logger failed');
+    });
+    const adapter = makeLinearAdapterStub();
+    jest
+      .mocked(adapter.handleWebhook)
+      .mockResolvedValueOnce(new Response('fixture-upstream-body', { status: 502 }));
+    const handler = createLinearWebhookHandler(makeChatStub(), adapter);
+
+    const response = await handler(makeSignedCommentRequest());
+
+    expect(response.status).toBe(502);
+    await expect(response.text()).resolves.toBe('fixture-upstream-body');
+  });
+
+  test('does not initialize, refresh, or log for rejected deliveries', async () => {
+    const chat = makeChatStub();
+    const refresh = jest.fn(async () => undefined);
+    const adapter = {
+      handleWebhook: jest.fn(async () => new Response('ok', { status: 200 })),
+      deleteInstallation: jest.fn(async () => undefined),
+      refreshInstallation: refresh,
+    } as unknown as LinearAdapter;
+    const handler = createLinearWebhookHandler(chat, adapter);
+
+    const body = signedBody({ type: 'Comment', action: 'create' }, Date.now());
+    const invalid = await handler(makeRequest(body, { 'linear-signature': 'a'.repeat(64) }));
+    expect(invalid.status).toBe(401);
+
+    const staleBody = signedBody(
+      { type: 'Comment', action: 'create' },
+      Date.now() - 60 * 60 * 1000
+    );
+    const stale = await handler(
+      makeRequest(staleBody, { 'linear-signature': signLinearBody(staleBody) })
+    );
+    expect(stale.status).toBe(401);
+
+    const oversized = await handler(
+      makeRequest('', {
+        'content-length': String(MAX_WEBHOOK_BODY_BYTES + 1),
+        'linear-signature': signLinearBody(''),
+      })
+    );
+    expect(oversized.status).toBe(413);
+
+    expect(chat.initialize).not.toHaveBeenCalled();
+    expect(adapter.handleWebhook).not.toHaveBeenCalled();
+    expect(adapter.deleteInstallation).not.toHaveBeenCalled();
+    expect(refresh).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  test('does not log failures for successful adapter responses', async () => {
+    const adapter = makeLinearAdapterStub();
+    const handler = createLinearWebhookHandler(makeChatStub(), adapter);
+
+    const response = await handler(makeSignedCommentRequest());
+
+    expect(response.status).toBe(200);
+    expect(error).not.toHaveBeenCalled();
   });
 });

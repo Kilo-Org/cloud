@@ -24,6 +24,12 @@ import type { KidRemoval } from './lifecycle';
  *   browser session after a passkey step-up, which proves a named staff account approved. The
  *   route checks the account against the staff list and re-reads the session's passkey freshness.
  *
+ * A staff token can also carry a signed `decision_binding` for one exact removal (`revoke_kid`
+ * and its target kid). A token that carries one removes only that exact kid: any other action or
+ * kid refuses 403 before any write. A token with no binding still removes while the Web
+ * confirmation UI migrates (dual-accept), but the route logs
+ * `uts.keys.revoke_kid.unbound_staff_token` for every such call so the migration stays visible.
+ *
  * The signer object removes the key at once (so nothing signs under it again); the identity store
  * then records the feed entry and the audit row that names the operator, in one transaction, and
  * the feed publishes the entry. The order is fail-closed: a signer that cannot be called, a
@@ -56,6 +62,10 @@ function logFailure(event: string, fields: Record<string, unknown>): void {
   console.error(JSON.stringify({ event, ...fields }));
 }
 
+function logWarning(event: string, fields: Record<string, unknown>): void {
+  console.warn(JSON.stringify({ event, ...fields }));
+}
+
 export async function handleRevokeKid(request: Request, deps: RevokeKidDeps): Promise<Response> {
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
@@ -76,6 +86,24 @@ export async function handleRevokeKid(request: Request, deps: RevokeKidDeps): Pr
   const { kid } = body.data;
   const signer = signerOfTokenKid(kid);
   if (signer === null) return jsonResponse({ error: 'invalid_request' }, 400);
+  // A bound staff token removes only the exact kid its approval named; refuse before any write.
+  // An unbound token proceeds (dual-accept) and leaves the warning that tracks remaining callers.
+  const binding = staff.decisionBinding;
+  if (binding !== undefined && (binding.action !== 'revoke_kid' || binding.kid !== kid)) {
+    logFailure('uts.keys.revoke_kid.decision_binding_mismatch', {
+      kid,
+      signer,
+      staffSessionId: staff.sessionId,
+    });
+    return jsonResponse({ error: 'decision_binding_mismatch' }, 403);
+  }
+  if (binding === undefined) {
+    logWarning('uts.keys.revoke_kid.unbound_staff_token', {
+      kid,
+      signer,
+      staffSessionId: staff.sessionId,
+    });
+  }
 
   let removed: RemoveKidResult;
   try {

@@ -1,11 +1,21 @@
 import { describe, test, expect, beforeEach, afterEach } from '@jest/globals';
 import { captureException } from '@sentry/nextjs';
-import { eq, inArray, type SQL } from 'drizzle-orm';
-import { PgDialect } from 'drizzle-orm/pg-core';
-import { kilocode_users, maintenance_windows, usage_daily, type User } from '@kilocode/db/schema';
-import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
+import { and, eq, inArray, or } from 'drizzle-orm';
+import {
+  credit_transactions,
+  kilocode_users,
+  maintenance_windows,
+  organization_audit_logs,
+  organization_memberships,
+  organizations,
+  usage_daily,
+  type User,
+} from '@kilocode/db/schema';
+import { Client, db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertUsageDaily, type UsageDailyFixture } from '@/tests/helpers/usage-daily.helper';
+import { invalidateAutocompleteNovemberUsageCache } from './autocomplete-november-usage';
 import { generateUserNotifications, passesLegacyExtensionGate } from './notifications';
 
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
@@ -43,41 +53,34 @@ describe('autocomplete removal notification', () => {
     });
   }
 
-  // The usage existence check runs in its own `readDb` transaction; tell it apart from other
-  // readers by its selected column, and record the statements it runs before the select.
+  // The usage existence check queries `readDb` directly; tell it apart from other readers by its
+  // selected column and record how many times it runs.
   const isUsageSelect = (fields: unknown) =>
     typeof fields === 'object' &&
     fields !== null &&
     'day' in fields &&
     fields.day === usage_daily.day;
 
-  const pgDialect = new PgDialect();
-
-  type UsageQuerySpy = { selects: unknown[]; statements: string[] };
+  type UsageQuerySpy = { selects: unknown[]; transactions: number };
 
   function spyOnUsageSelect(failWith?: Error): UsageQuerySpy {
-    const spy: UsageQuerySpy = { selects: [], statements: [] };
-    const original = readDb.transaction.bind(readDb);
+    const spy: UsageQuerySpy = { selects: [], transactions: 0 };
+    const originalSelect = readDb.select.bind(readDb);
+    const originalTransaction = readDb.transaction.bind(readDb);
+    jest.spyOn(readDb, 'select').mockImplementation(((fields?: unknown) => {
+      if (isUsageSelect(fields)) {
+        spy.selects.push(fields);
+        if (failWith) throw failWith;
+      }
+      return originalSelect(fields as Parameters<typeof readDb.select>[0]);
+    }) as typeof readDb.select);
     jest.spyOn(readDb, 'transaction').mockImplementation(((
       run: Parameters<typeof readDb.transaction>[0],
       config?: Parameters<typeof readDb.transaction>[1]
-    ) =>
-      original(async tx => {
-        const execute = tx.execute.bind(tx);
-        const select = tx.select.bind(tx) as (fields?: unknown) => unknown;
-        tx.execute = ((query: Parameters<typeof tx.execute>[0]) => {
-          spy.statements.push(pgDialect.sqlToQuery(query as SQL).sql);
-          return execute(query);
-        }) as typeof tx.execute;
-        tx.select = ((fields?: unknown) => {
-          if (isUsageSelect(fields)) {
-            spy.selects.push(fields);
-            if (failWith) throw failWith;
-          }
-          return select(fields);
-        }) as typeof tx.select;
-        return run(tx);
-      }, config)) as typeof readDb.transaction);
+    ) => {
+      spy.transactions += 1;
+      return originalTransaction(run, config);
+    }) as typeof readDb.transaction);
     return spy;
   }
 
@@ -111,6 +114,7 @@ describe('autocomplete removal notification', () => {
   });
 
   afterEach(async () => {
+    for (const id of userNumericIds) invalidateAutocompleteNovemberUsageCache(id);
     jest.useRealTimers();
     jest.restoreAllMocks();
     await db.delete(usage_daily).where(inArray(usage_daily.user_numeric_id, userNumericIds));
@@ -136,14 +140,15 @@ describe('autocomplete removal notification', () => {
     await expect(notificationIds()).resolves.toContain(NOTIFICATION_ID);
   });
 
-  test('bounds the usage query with a 5 second statement timeout', async () => {
+  test('queries usage directly through readDb.select and caches repeated polls', async () => {
     await insertUsage();
     const spy = spyOnUsageSelect();
 
     await expect(notificationIds()).resolves.toContain(NOTIFICATION_ID);
+    await expect(notificationIds()).resolves.toContain(NOTIFICATION_ID);
 
     expect(spy.selects).toHaveLength(1);
-    expect(spy.statements[0]).toBe("SET LOCAL statement_timeout = '5s'");
+    expect(spy.transactions).toBe(0);
   });
 
   test('hides the notification when there is no usage', async () => {
@@ -171,10 +176,12 @@ describe('autocomplete removal notification', () => {
   });
 
   test('returns no notification and does not throw when the database fails', async () => {
-    spyOnUsageSelect(new Error('db down'));
+    const spy = spyOnUsageSelect(new Error('db down'));
 
     await expect(notificationIds()).resolves.not.toContain(NOTIFICATION_ID);
+    await expect(notificationIds()).resolves.not.toContain(NOTIFICATION_ID);
 
+    expect(spy.selects).toHaveLength(2);
     expect(captureException).toHaveBeenCalledWith(expect.any(Error), {
       tags: { source: 'autocomplete_removed_notification' },
     });
@@ -283,6 +290,247 @@ describe('maintenance window notifications', () => {
     } finally {
       await db.delete(maintenance_windows).where(eq(maintenance_windows.id, window.id));
       await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+    }
+  });
+});
+
+describe('notification query budget', () => {
+  function useFakeDate(now: string) {
+    jest.useFakeTimers({
+      now: new Date(now),
+      doNotFake: [
+        'hrtime',
+        'nextTick',
+        'performance',
+        'queueMicrotask',
+        'requestAnimationFrame',
+        'cancelAnimationFrame',
+        'requestIdleCallback',
+        'cancelIdleCallback',
+        'setImmediate',
+        'clearImmediate',
+        'setInterval',
+        'clearInterval',
+        'setTimeout',
+        'clearTimeout',
+      ],
+    });
+  }
+
+  async function measureGenerator(user: User) {
+    const querySpy = jest.spyOn(Client.prototype, 'query');
+    try {
+      querySpy.mockClear();
+      const notifications = await generateUserNotifications(user);
+      return { notifications, queryCount: querySpy.mock.calls.length };
+    } finally {
+      querySpy.mockRestore();
+    }
+  }
+
+  async function insertTransaction(values: {
+    userId: string;
+    organizationId?: string | null;
+    isFree?: boolean;
+  }) {
+    await db.insert(credit_transactions).values({
+      kilo_user_id: values.userId,
+      amount_microdollars: 5_000_000,
+      is_free: values.isFree ?? false,
+      organization_id: values.organizationId ?? null,
+    });
+  }
+
+  async function cleanup(userIds: string[], organizationIds: string[], windowIds: string[] = []) {
+    if (windowIds.length > 0) {
+      await db.delete(maintenance_windows).where(inArray(maintenance_windows.id, windowIds));
+    }
+    if (userIds.length > 0 || organizationIds.length > 0) {
+      await db
+        .delete(credit_transactions)
+        .where(
+          or(
+            userIds.length > 0 ? inArray(credit_transactions.kilo_user_id, userIds) : undefined,
+            organizationIds.length > 0
+              ? inArray(credit_transactions.organization_id, organizationIds)
+              : undefined
+          )
+        );
+    }
+    if (organizationIds.length > 0) {
+      await db
+        .delete(organization_audit_logs)
+        .where(inArray(organization_audit_logs.organization_id, organizationIds));
+      await db
+        .delete(organization_memberships)
+        .where(inArray(organization_memberships.organization_id, organizationIds));
+      await db
+        .update(organizations)
+        .set({ parent_organization_id: null })
+        .where(inArray(organizations.parent_organization_id, organizationIds));
+      await db.delete(organizations).where(inArray(organizations.id, organizationIds));
+    }
+    if (userIds.length > 0) {
+      await db.delete(kilocode_users).where(inArray(kilocode_users.id, userIds));
+    }
+  }
+
+  test('bounds notification reads across unpaid organizations', async () => {
+    const userIds: string[] = [];
+    const organizationIds: string[] = [];
+    const windowIds: string[] = [];
+    useFakeDate('2027-01-16T12:00:00Z');
+    try {
+      const user = await insertTestUser({ total_microdollars_acquired: 10_000_000 });
+      userIds.push(user.id);
+      const other = await insertTestUser({ total_microdollars_acquired: 10_000_000 });
+      userIds.push(other.id);
+
+      const parent = await createTestOrganization('Notif Parent', other.id, 0);
+      organizationIds.push(parent.id);
+      await db
+        .update(organizations)
+        .set({ plan: 'enterprise' })
+        .where(eq(organizations.id, parent.id));
+
+      const direct = [];
+      for (let index = 0; index < 4; index += 1) {
+        const organization = await createTestOrganization(`Notif Direct ${index}`, user.id, 0);
+        organizationIds.push(organization.id);
+        direct.push(organization);
+        await db
+          .update(organizations)
+          .set({ plan: 'teams' })
+          .where(eq(organizations.id, organization.id));
+      }
+      await db
+        .update(organizations)
+        .set({ parent_organization_id: parent.id })
+        .where(eq(organizations.id, direct[0].id));
+      for (const organization of [direct[1], direct[3]]) {
+        await db
+          .update(organization_memberships)
+          .set({ role: 'member' })
+          .where(
+            and(
+              eq(organization_memberships.organization_id, organization.id),
+              eq(organization_memberships.kilo_user_id, user.id)
+            )
+          );
+      }
+
+      const deleted = await createTestOrganization('Notif Deleted', user.id, 0);
+      organizationIds.push(deleted.id);
+      await db
+        .update(organizations)
+        .set({ deleted_at: new Date().toISOString(), plan: 'teams' })
+        .where(eq(organizations.id, deleted.id));
+      const unrelated = await createTestOrganization('Notif Unrelated', other.id, 0);
+      organizationIds.push(unrelated.id);
+
+      await insertTransaction({ userId: user.id });
+      await insertTransaction({ userId: other.id, organizationId: deleted.id });
+      await insertTransaction({ userId: other.id, organizationId: unrelated.id });
+      await insertTransaction({ userId: user.id, organizationId: direct[2].id, isFree: true });
+
+      const now = Date.now();
+      const [window] = await db
+        .insert(maintenance_windows)
+        .values({
+          title: 'Enterprise upgrade',
+          body: '',
+          affected_services: ['Web app'],
+          starts_at: new Date(now - 60 * 60 * 1000).toISOString(),
+          ends_at: new Date(now + 60 * 60 * 1000).toISOString(),
+          audience: 'enterprise',
+          status: 'scheduled',
+          created_by: user.id,
+        })
+        .returning();
+      windowIds.push(window.id);
+
+      const { notifications, queryCount } = await measureGenerator(user);
+      const ids = notifications.map(notification => notification.id);
+      expect(queryCount).toBe(3);
+      expect(ids).toContain('auto-top-up-dec-19');
+      expect(ids).toContain('auto-top-up-orgs-march-10');
+      expect(ids).toContain(`maintenance-${window.id}`);
+      expect(ids).not.toContain('low-credit-warning');
+      expect(ids).not.toContain('teams-free-trial-oct-17');
+
+      const member = await insertTestUser({ total_microdollars_acquired: 10_000_000 });
+      userIds.push(member.id);
+      await db.insert(organization_memberships).values({
+        organization_id: direct[3].id,
+        kilo_user_id: member.id,
+        role: 'member',
+      });
+      await insertTransaction({ userId: member.id });
+      const memberNotifications = await generateUserNotifications(member);
+      const memberIds = memberNotifications.map(notification => notification.id);
+      expect(memberIds).toContain('auto-top-up-dec-19');
+      expect(memberIds).not.toContain('auto-top-up-orgs-march-10');
+
+      const freeOnly = await insertTestUser({ total_microdollars_acquired: 10_000_000 });
+      userIds.push(freeOnly.id);
+      await db.insert(organization_memberships).values({
+        organization_id: direct[3].id,
+        kilo_user_id: freeOnly.id,
+        role: 'member',
+      });
+      await insertTransaction({ userId: freeOnly.id, isFree: true });
+      const freeOnlyNotifications = await generateUserNotifications(freeOnly);
+      expect(freeOnlyNotifications.map(notification => notification.id)).not.toContain(
+        'auto-top-up-dec-19'
+      );
+
+      await insertTransaction({ userId: other.id, organizationId: direct[1].id });
+      const afterPayment = await generateUserNotifications(user);
+      expect(afterPayment.map(notification => notification.id)).not.toContain('auto-top-up-dec-19');
+    } finally {
+      jest.useRealTimers();
+      await cleanup(userIds, organizationIds, windowIds);
+    }
+  });
+
+  test('skips the payment summary when the first top-up bonus is disabled', async () => {
+    const userIds: string[] = [];
+    const organizationIds: string[] = [];
+    useFakeDate('2027-01-16T12:00:00Z');
+    try {
+      const user = await insertTestUser({
+        id: `oauth/notif-low-${Math.random()}`,
+        total_microdollars_acquired: 1_000_000,
+      });
+      userIds.push(user.id);
+
+      const { notifications, queryCount } = await measureGenerator(user);
+      const lowCredit = notifications.find(
+        notification => notification.id === 'low-credit-warning'
+      );
+      expect(queryCount).toBe(3);
+      expect(lowCredit).toMatchObject({
+        title: 'Low Credit Balance',
+        message:
+          'Your credit balance is low. Add credits to continue using the service without interruption.',
+        action: { actionText: 'Add Credits' },
+      });
+      expect(lowCredit?.message).not.toContain('extra on your first purchase');
+      expect(lowCredit?.action?.actionText).not.toContain('Free');
+
+      const atBoundary = await generateUserNotifications({
+        ...user,
+        total_microdollars_acquired: 2_000_000,
+      });
+      expect(atBoundary.map(notification => notification.id)).not.toContain('low-credit-warning');
+
+      const organization = await createTestOrganization('Notif Low Team', user.id, 0);
+      organizationIds.push(organization.id);
+      const inTeam = await generateUserNotifications(user);
+      expect(inTeam.map(notification => notification.id)).not.toContain('low-credit-warning');
+    } finally {
+      jest.useRealTimers();
+      await cleanup(userIds, organizationIds);
     }
   });
 });

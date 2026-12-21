@@ -1,4 +1,5 @@
 import { stsBrokerProof, type Env, type ProxyConfig } from './env';
+import { stsFeedAuthFromEnv } from '@kilocode/worker-uts-auth';
 import {
   INTERNAL_READ_PROXY_AUDIENCE,
   INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
@@ -77,20 +78,26 @@ export type AuthDeps = {
   ) => Promise<WebEligibilityResult>;
 };
 
-const cachedVerifiers = new WeakMap<object, Map<string, Verifier<false>>>();
+const cachedVerifiers = new WeakMap<
+  ReturnType<typeof feedReaderSources>,
+  Map<string, Verifier<false>>
+>();
 
 export function createProxyVerifier(env: Env, config: ProxyConfig): Verifier<false> | null {
   if (env.UTS_FEED === undefined) return null;
   const utsIssuer = UTS_ENDPOINTS[config.environment].issuer;
   const key = `${config.environment}:${config.stsIssuer}:${utsIssuer}`;
-  let byKey = cachedVerifiers.get(env.UTS_FEED);
+  const sources = feedReaderSources(
+    env.UTS_FEED,
+    stsFeedAuthFromEnv(env, config.environment, 'internal-read-proxy')
+  );
+  let byKey = cachedVerifiers.get(sources);
   if (byKey === undefined) {
     byKey = new Map();
-    cachedVerifiers.set(env.UTS_FEED, byKey);
+    cachedVerifiers.set(sources, byKey);
   }
   let verifier = byKey.get(key);
   if (verifier === undefined) {
-    const sources = feedReaderSources(env.UTS_FEED);
     verifier = createVerifier({
       audience: INTERNAL_READ_PROXY_AUDIENCE,
       environment: config.environment,
@@ -150,13 +157,14 @@ export async function verifyStsWorkload(
 }
 
 /**
- * Verifies an STS workload JWT for an admitted read-only data-plane route (`/v1/axiom/apl` or
- * `/v1/db/explain`). Pins issuer (`sts`), credential (`access_token`), expected scope, named
- * service workload, and UUID `jti` (used as the audit `tokenId`).
+ * Verifies an STS workload JWT for an admitted read-only data-plane route. Pins issuer (`sts`),
+ * credential (`access_token`), expected scope, a caller workload from the route's allowlist, and
+ * UUID `jti` (used as the audit `tokenId`). The matched workload is returned for audit, rate
+ * limiting, and the execution lease.
  */
 export async function verifyQueryWorkloadToken(
   request: Request,
-  expected: { scope: string; workload: string },
+  expected: { scope: string; workloads: readonly string[] },
   verifier: Verifier<false>,
   waitUntil: WaitUntil
 ): Promise<QueryWorkloadAuthResult> {
@@ -176,7 +184,7 @@ export async function verifyQueryWorkloadToken(
     result.credential !== 'access_token' ||
     result.issuerKind !== 'sts' ||
     result.caller.kind !== 'service' ||
-    result.caller.workload !== expected.workload
+    !expected.workloads.includes(result.caller.workload)
   ) {
     return { ok: false, kind: 'unauthorized' };
   }

@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
 import { LOCAL_FAKE_TRANSCRIPTION_MODEL_IDS } from '@kilocode/app-shared/local-fake-llm';
-import type { CustomPricingTiers } from '@kilocode/db/schema-types';
+import type { ModelPricing } from '@kilocode/db/schema-types';
 import {
   hasBestEffortGuessDataCollectionRequirement,
   isDeniedByProviderPrivacy,
@@ -18,15 +18,11 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-pricing-config', () => ({
   getCustomPricingConfig: () => mockGetCustomPricingConfig(),
 }));
 
-const pricing: CustomPricingTiers = [
+const pricing: ModelPricing = [
   {
     start_context_length: 0,
-    pricing: {
-      prompt_per_million: 2,
-      completion_per_million: 8,
-      input_cache_read_per_million: null,
-      input_cache_write_per_million: null,
-    },
+    input: 2,
+    output: 8,
   },
 ];
 

@@ -8,7 +8,7 @@
   "name": "uts-local",
   "main": "src/dev-index.ts",
   "compatibility_date": "2026-06-10",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "webcrypto_modern_algorithms"],
   "workers_dev": false,
   "preview_urls": false,
   "build": {
@@ -26,6 +26,7 @@
   "version_metadata": { "binding": "CF_VERSION_METADATA" },
   "vars": {
     "UTS_ENVIRONMENT": "development",
+    "STS_BROKER_CALLER_HMAC_KEY": "synthetic-uts-standalone-development-broker-key",
     "UTS_DO_RPC_HMAC_KEY": "uts-development-only-do-rpc-fixture-key",
     // workerd enforces no data residency, so local development keeps objects unscoped.
     "DO_JURISDICTION": "none",
@@ -37,7 +38,7 @@
     // the same bot account, organization and scopes as production's benchmark entry.
     "BOT_TOKEN_POLICIES": "[{\"workload\":\"auto-routing-benchmark\",\"account\":\"bot-internal-benchmark\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\",\"kilo-gateway:benchmark-catalog.read\",\"kilo-api:benchmark-catalog.read\",\"kilo-api:auto-routing.read\"],\"lifetimeSeconds\":600}]",
     // The local Web workload mints git-forge workflow tokens for the grant-bound broker reads.
-    "WORKFLOW_TOKEN_POLICIES": "[{\"workload\":\"web\",\"purpose\":\"git-forge\",\"scopes\":[\"git-token-service:github-user-authorizations.read\",\"git-token-service:gitlab.credentials.read\",\"git-token-service:bitbucket.repositories.read\",\"git-token-service:bitbucket.workspace-access-token\",\"git-token-service:bitbucket.code-review.pull-request\",\"git-token-service:bitbucket.code-review.webhooks.ensure\",\"git-token-service:bitbucket.code-review.webhooks.delete\"]}]",
+    "WORKFLOW_TOKEN_POLICIES": "[{\"workload\":\"web\",\"purpose\":\"git-forge\",\"scopes\":[\"git-token-service:github-user-authorizations.read\",\"git-token-service:gitlab.credentials.read\",\"git-token-service:bitbucket.repositories.read\",\"git-token-service:bitbucket.workspace-access-token\",\"git-token-service:bitbucket.code-review.pull-request\",\"git-token-service:bitbucket.code-review.webhooks.ensure\",\"git-token-service:bitbucket.code-review.webhooks.delete\"]},{\"workload\":\"factory\",\"purpose\":\"factory-workflow\",\"scopes\":[\"cloud-agent-next:sandboxes.v1.use\"]}]",
   },
   "durable_objects": {
     "bindings": [

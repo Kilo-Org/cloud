@@ -33,7 +33,7 @@ export async function GET(): Promise<
     return NextResponse.json({ unblocked: 0 });
   }
 
-  const matchingDomains = await findBlacklistedEmailDomains(domains);
+  const matchingDomains = await findBlacklistedEmailDomains(domains, readDb);
   const unblocked = matchingDomains.reduce((sum, row) => sum + row.count, 0);
 
   return NextResponse.json({ unblocked });

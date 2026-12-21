@@ -9,6 +9,7 @@ import {
   observeBitbucketSummaryWrite,
   observesPublicationToolCall,
   publicationSignalClass,
+  summaryWriteErrorClass,
   summaryWriteStopSignal,
   type BitbucketSummaryWriteAttempt,
   type PublicationRecoveryDecision,
@@ -21,6 +22,7 @@ import type {
   ControlPlaneReviewPublicationTarget,
   GitLabReviewRecoveryWarning,
   ReviewPublicationSummaryWrite,
+  ReviewPublicationSummaryWriteErrorClass,
 } from '../../../src/shared/control-plane-protocol.js';
 import type { ActivityMessage, HarnessActivity } from './harness-activity.js';
 
@@ -40,7 +42,8 @@ export function createReviewPublication(input: {
   warn: (
     message: string,
     recoveryReason?: GitLabReviewRecoveryWarning,
-    summaryWrite?: ReviewPublicationSummaryWrite
+    summaryWrite?: ReviewPublicationSummaryWrite,
+    summaryWriteErrorClass?: ReviewPublicationSummaryWriteErrorClass
   ) => void;
   /** Emits the countable GitHub publication decision; unused without a GitHub target. */
   report: (result: CodeReviewPublicationResult) => void;
@@ -125,19 +128,27 @@ export function createReviewPublication(input: {
    * The Bitbucket summary write stop signal for a review with no verified
    * summary, or undefined when the summary is verified or the review has no
    * Bitbucket target. Telemetry only: it reads the same observation the warning
-   * uses and changes no recovery state.
+   * uses and changes no recovery state. A nonzero write always carries its
+   * bounded error class.
    */
-  function summaryWriteSignal(): ReviewPublicationSummaryWrite | undefined {
+  function summaryWriteTelemetry():
+    | {
+        summaryWrite: ReviewPublicationSummaryWrite;
+        errorClass?: ReviewPublicationSummaryWriteErrorClass;
+      }
+    | undefined {
     if (bitbucketTarget === undefined) return undefined;
     if (isVerifiedPublicationSignal(signal)) return undefined;
-    return summaryWriteStopSignal(bitbucketSummaryWrite);
+    const summaryWrite = summaryWriteStopSignal(bitbucketSummaryWrite);
+    const errorClass = summaryWriteErrorClass(bitbucketSummaryWrite);
+    return errorClass === undefined ? { summaryWrite } : { summaryWrite, errorClass };
   }
 
   return {
     /** Reports the final sealed result; recovery behavior is unchanged. */
     finalizeResult,
-    /** The bounded Bitbucket write stop signal; undefined for a verified summary. */
-    summaryWriteSignal,
+    /** The bounded Bitbucket write telemetry; undefined for a verified summary. */
+    summaryWriteTelemetry,
     /**
      * Marks the observation incomplete after an event-feed interruption. A
      * hidden publish call can no longer be ruled out, so telemetry reports
@@ -239,10 +250,12 @@ export function createReviewPublication(input: {
           signal === null
         ) {
           unverifiedWarned = true;
+          const telemetry = summaryWriteTelemetry();
           input.warn(
             'Review summary was not verified as published',
             'unverified',
-            summaryWriteSignal()
+            telemetry?.summaryWrite,
+            telemetry?.errorClass
           );
         }
         return false;

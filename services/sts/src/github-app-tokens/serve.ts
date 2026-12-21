@@ -1,8 +1,4 @@
-import {
-  GithubAppTokenRequestSchema,
-  type GithubAppTokenResult,
-  type GithubAppPermissionLevel,
-} from '@kilocode/sts-contracts';
+import { GithubAppTokenRequestSchema, type GithubAppTokenResult } from '@kilocode/sts-contracts';
 import { recordDenial, type GithubAppTokenDenialReason } from '../audit/denials';
 import type { WaitUntil } from '../broker';
 import type { CiCaller } from '../ci-serve';
@@ -15,7 +11,8 @@ import { mintDoCapability } from '../dos/capability-auth';
 import { getGithubAppTokenStub } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
 import { policyIdentityDigest, type PolicyIndex } from '../policy/load';
-import { githubAppTokenGrants, type GithubAppTokenGrant } from '../policy/schema';
+import { githubAppTokenGrants } from '../policy/schema';
+import { selectGithubAppTokenGrant } from './grants';
 
 const UNAVAILABLE = {
   status: 'unavailable',
@@ -37,63 +34,6 @@ export function recordGithubAppTokenDenial(
     actor: caller.workload,
     claims: caller.claims,
   });
-}
-
-/**
- * Narrows a caller's request to its policy's grant. A repository the grant does not list, or a
- * permission the grant does not carry at the asked level, refuses the whole request; nothing is
- * widened. A missing field takes the grant's full list. GitHub repository names compare without
- * case, and the policy's spelling is what STS sends and audits.
- */
-function narrowGrant(
-  grant: GithubAppTokenGrant,
-  request: { repositories?: string[]; permissions?: Record<string, GithubAppPermissionLevel> }
-): { repositories: string[]; permissions: Record<string, GithubAppPermissionLevel> } | null {
-  const listed = new Map(grant.repositories.map(name => [name.toLowerCase(), name]));
-  const repositories: string[] = [];
-  for (const name of request.repositories ?? grant.repositories) {
-    const canonical = listed.get(name.toLowerCase());
-    if (canonical === undefined) return null;
-    repositories.push(canonical);
-  }
-  const allowedPermissions: Readonly<Record<string, GithubAppPermissionLevel | undefined>> =
-    grant.permissions;
-  const permissions: Record<string, GithubAppPermissionLevel> = {};
-  for (const [name, level] of Object.entries(request.permissions ?? grant.permissions)) {
-    const allowed = allowedPermissions[name];
-    if (allowed === undefined) return null;
-    if (level === 'write' && allowed !== 'write') return null;
-    permissions[name] = level;
-  }
-  if (Object.keys(permissions).length === 0) return null;
-  return { repositories, permissions };
-}
-
-/**
- * Matches a request against one `github-app-token` entry of the policy. Never unions repositories
- * or permissions across entries. When a policy lists more than one entry, the caller must name
- * `repositories` explicitly so the request binds to one entry alone.
- */
-function selectGrant(
-  grants: readonly GithubAppTokenGrant[],
-  request: { repositories?: string[]; permissions?: Record<string, GithubAppPermissionLevel> }
-): {
-  grant: GithubAppTokenGrant;
-  repositories: string[];
-  permissions: Record<string, GithubAppPermissionLevel>;
-} | null {
-  if (grants.length === 1) {
-    const only = grants[0];
-    if (only === undefined) return null;
-    const narrowed = narrowGrant(only, request);
-    return narrowed === null ? null : { grant: only, ...narrowed };
-  }
-  if (request.repositories === undefined) return null;
-  for (const grant of grants) {
-    const narrowed = narrowGrant(grant, request);
-    if (narrowed !== null) return { grant, ...narrowed };
-  }
-  return null;
 }
 
 /**
@@ -132,7 +72,7 @@ export async function serveGithubAppToken(
     recordGithubAppTokenDenial(env, config, caller, waitUntil, 'identity_rejected');
     return { status: 'denied', reason: 'identity_rejected' };
   }
-  const matched = selectGrant(grants, parsed.data);
+  const matched = selectGithubAppTokenGrant(grants, parsed.data);
   if (matched === null) {
     recordGithubAppTokenDenial(env, config, caller, waitUntil, 'request_exceeds_grant');
     return { status: 'denied', reason: 'request_exceeds_grant' };

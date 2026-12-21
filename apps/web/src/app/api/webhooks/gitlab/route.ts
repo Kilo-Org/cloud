@@ -6,6 +6,7 @@ import { MergeRequestPayloadSchema } from '@/lib/integrations/platforms/gitlab/w
 import {
   findGitLabIntegrationByWebhookToken,
   getIntegrationById,
+  isPlatformIntegrationOwnerActive,
 } from '@/lib/integrations/db/platform-integrations';
 import {
   deriveGitLabProjectWebhookToken,
@@ -107,6 +108,12 @@ export async function POST(request: NextRequest) {
     if (!isPlatformIntegrationActive(integration)) {
       logExceptInTest('Integration not active, skipping event');
       return NextResponse.json({ message: 'Integration suspended' }, { status: 200 });
+    }
+
+    // A deleted organization or blocked personal owner must not act through its integration
+    if (!(await isPlatformIntegrationOwnerActive(integration))) {
+      logExceptInTest('Integration owner not active, skipping event');
+      return NextResponse.json({ message: 'Integration unavailable' }, { status: 200 });
     }
 
     // 4. Parse JSON payload

@@ -1,18 +1,12 @@
 import { NextResponse } from 'next/server';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
-import { isCronAuthorizationValid } from '@/lib/cron-auth';
+import { cronAuthorizationRefusal } from '@/lib/cron-auth';
 import { drainBitbucketAutoEnrollOrphans } from '@/lib/integrations/platforms/bitbucket/auto-enroll-orphans';
 
 export const maxDuration = 300;
 
 export async function GET(request: Request) {
-  const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
-  if (!isCronAuthorizationValid(request.headers.get('authorization'), cronSecret)) {
-    return NextResponse.json(
-      { error: 'Unauthorized' },
-      { status: 401, headers: { 'Cache-Control': 'no-store' } }
-    );
-  }
+  const refusal = await cronAuthorizationRefusal(request);
+  if (refusal) return refusal;
   // Orphan cleanup from the page-load enrollment runs here: a minted grant whose bind or
   // retirement failed must never wait for another page load.
   try {

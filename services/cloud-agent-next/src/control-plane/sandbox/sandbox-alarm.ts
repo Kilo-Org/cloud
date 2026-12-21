@@ -6,6 +6,7 @@ import {
   type AlarmCandidate,
   type SandboxAlarmObligation,
 } from '../alarm-failure-backoff.js';
+import type { WorkspaceScm } from './workspace-scm.js';
 import {
   firstAlarmAt,
   MAINTENANCE_ALARM_AT_KEY,
@@ -37,7 +38,14 @@ import {
 import type { WorkspaceProcesses } from './workspace-processes.js';
 import type { Platform } from './platform.js';
 import { type WorkspaceLeaseState } from './workspace-lease.js';
-import { workspaceReconnectAt, type StopOwners } from './workspace-stop.js';
+import {
+  factoryWorkspaceStopAt,
+  forceFactoryWorkspaceStop,
+  forceWorkspaceLeaseStop,
+  workspaceLeaseStopAt,
+  workspaceReconnectAt,
+  type StopOwners,
+} from './workspace-stop.js';
 import { type SessionPeers } from './session-peers.js';
 import { type StatusSockets } from './status-sockets.js';
 import { type WrapperLink } from './wrapper-link.js';
@@ -60,6 +68,7 @@ import {
 } from './workspace-prepare.js';
 import { readWorkspacePrepareGrant } from './workspace-grant.js';
 import {
+  pruneDeletedWorkspaceStopRecords,
   resumeWorkspaceTeardown,
   workspaceDeletionRetryAt,
   type TeardownOwners,
@@ -67,6 +76,7 @@ import {
 import { providerDeadline } from './provider-lifecycle.js';
 import { reconcileLaunch, type LaunchOwners } from './launch.js';
 import { failPendingWorkspaceRestore } from './snapshot-start.js';
+import { isStalePastAlarm } from '@kilocode/worker-utils';
 import { providerSupports } from '@kilocode/worker-utils/sandbox-provider-capabilities';
 
 type AlarmDatabase = ReturnType<typeof drizzle>;
@@ -81,7 +91,7 @@ export type SandboxAlarmBackoff = Map<SandboxAlarmObligation, number>;
 export type SandboxAlarmOwners = TeardownOwners &
   CaptureOwners &
   LaunchOwners &
-  Pick<StopOwners, 'stop'> &
+  StopOwners &
   Pick<PrepareOwners, 'prepare'> &
   Pick<ArtifactOwners, 'artifacts'> & {
     status: Pick<StatusSockets, 'alarmAt' | 'recheck'>;
@@ -109,6 +119,7 @@ export type SandboxAlarmOwners = TeardownOwners &
       refreshReadyRuntime(state: AllocationState): void;
     };
     workspace: { idleTimeoutMs(state: AllocationState): number };
+    workspaceScm: Pick<WorkspaceScm, 'renewDue' | 'renewalAt'>;
     processes: Pick<
       WorkspaceProcesses,
       'reconcileWorkspaceProcessSignals' | 'nextWorkspaceProcessSignalAt'
@@ -142,6 +153,13 @@ export async function runSandboxAlarm(
       SANDBOX_ALARM_OBLIGATIONS.reconcileProviderLaunch,
       () => reconcileLaunch(platform, storage, db, owners)
     );
+    // Off the serial queue: the broker call must not hold it. The renewal writes on the queue.
+    await runAlarmObligation(
+      platform,
+      backoff,
+      SANDBOX_ALARM_OBLIGATIONS.workspaceScmGrant,
+      async () => owners.workspaceScm.renewDue(await owners.allocation.read())
+    );
     await platform.enqueue(async () => {
       try {
         await owners.status.recheck();
@@ -158,6 +176,28 @@ export async function runSandboxAlarm(
           async () => owners.sessions.redispatchStops()
         );
         let state = await owners.allocation.read();
+        await runAlarmObligation(
+          platform,
+          backoff,
+          SANDBOX_ALARM_OBLIGATIONS.factoryStop,
+          async () => {
+            state = await forceFactoryWorkspaceStop(platform, db, owners, state);
+          }
+        );
+        await runAlarmObligation(
+          platform,
+          backoff,
+          SANDBOX_ALARM_OBLIGATIONS.workspaceLeaseStop,
+          async () => {
+            state = await forceWorkspaceLeaseStop(platform, db, owners, state);
+          }
+        );
+        await runAlarmObligation(
+          platform,
+          backoff,
+          SANDBOX_ALARM_OBLIGATIONS.workspaceDeletion,
+          () => pruneDeletedWorkspaceStopRecords(storage, db)
+        );
         await runAlarmObligation(
           platform,
           backoff,
@@ -229,62 +269,64 @@ export async function runSandboxAlarm(
             }
           }
         );
-        if (state.kind === 'creating' && owners.launch.busy()) {
-          // The in-flight attempt owns the create deadline and dispatches
-          // its own result, so the tick waits. The alarm keeps its backstop.
-          return;
-        }
-        let restoreFailed = false;
-        let restoreCheckFailed = false;
-        const restoreRetryAt = backoff.get(SANDBOX_ALARM_OBLIGATIONS.workspaceRestoreDeadline);
-        if (restoreRetryAt !== undefined && Date.now() < restoreRetryAt) {
-          // The previous restore check failed and is still waiting to retry.
-          restoreCheckFailed = true;
-        } else {
-          try {
-            if (
-              state.kind === 'starting' &&
-              state.firstConnectDeadlineAt !== null &&
-              Date.now() >= state.firstConnectDeadlineAt
-            )
-              restoreFailed = await failPendingWorkspaceRestore(
-                platform,
-                db,
-                owners,
-                state,
-                'transient'
-              );
-            backoff.delete(SANDBOX_ALARM_OBLIGATIONS.workspaceRestoreDeadline);
-          } catch (error) {
+        // The in-flight attempt owns the create deadline and dispatches its own result, so only
+        // the generic tick waits. The post-tick workspace obligations still run.
+        let skipAllocationTick = state.kind === 'creating' && owners.launch.busy();
+        if (!skipAllocationTick) {
+          let restoreFailed = false;
+          let restoreCheckFailed = false;
+          const restoreRetryAt = backoff.get(SANDBOX_ALARM_OBLIGATIONS.workspaceRestoreDeadline);
+          if (restoreRetryAt !== undefined && Date.now() < restoreRetryAt) {
+            // The previous restore check failed and is still waiting to retry.
             restoreCheckFailed = true;
-            backoff.set(
-              SANDBOX_ALARM_OBLIGATIONS.workspaceRestoreDeadline,
-              Date.now() + ALARM_FAILURE_BACKOFF_MS
-            );
-            logAlarmObligationFailure(
-              platform,
-              SANDBOX_ALARM_OBLIGATIONS.workspaceRestoreDeadline,
-              error
-            );
+          } else {
+            try {
+              if (
+                state.kind === 'starting' &&
+                state.firstConnectDeadlineAt !== null &&
+                Date.now() >= state.firstConnectDeadlineAt
+              )
+                restoreFailed = await failPendingWorkspaceRestore(
+                  platform,
+                  db,
+                  owners,
+                  state,
+                  'transient'
+                );
+              backoff.delete(SANDBOX_ALARM_OBLIGATIONS.workspaceRestoreDeadline);
+            } catch (error) {
+              restoreCheckFailed = true;
+              backoff.set(
+                SANDBOX_ALARM_OBLIGATIONS.workspaceRestoreDeadline,
+                Date.now() + ALARM_FAILURE_BACKOFF_MS
+              );
+              logAlarmObligationFailure(
+                platform,
+                SANDBOX_ALARM_OBLIGATIONS.workspaceRestoreDeadline,
+                error
+              );
+            }
           }
+          // A failed restore check must not let the generic tick stop the allocation.
+          skipAllocationTick = restoreFailed || restoreCheckFailed;
         }
-        // A failed restore check must not let the generic tick stop the allocation.
-        if (restoreFailed || restoreCheckFailed) return;
-        await runAlarmObligation(
-          platform,
-          backoff,
-          SANDBOX_ALARM_OBLIGATIONS.allocationTick,
-          async () => {
-            await platform.dispatch({
-              type: 'tick',
-              at: Date.now(),
-              nextAllocationId: crypto.randomUUID(),
-              retryAllowed: await routeRetryAllowed(
-                owners.routes.context(await owners.allocation.read())
-              ),
-            });
-          }
-        );
+        if (!skipAllocationTick) {
+          await runAlarmObligation(
+            platform,
+            backoff,
+            SANDBOX_ALARM_OBLIGATIONS.allocationTick,
+            async () => {
+              await platform.dispatch({
+                type: 'tick',
+                at: Date.now(),
+                nextAllocationId: crypto.randomUUID(),
+                retryAllowed: await routeRetryAllowed(
+                  owners.routes.context(await owners.allocation.read())
+                ),
+              });
+            }
+          );
+        }
         await runAlarmObligation(
           platform,
           backoff,
@@ -378,6 +420,19 @@ function logAlarmObligationFailure(
 }
 
 /**
+ * A pending alarm that is not stale comes first when it is due or no later than the computed
+ * instant. A due alarm must not be overwritten: the runtime clamps a past `setAlarm` to now, so
+ * replacing a recently due alarm with an earlier past instant can still move its delivery later.
+ */
+function keepsEarlierAlarm(existing: number | null, at: number | null, now: number): boolean {
+  return (
+    existing !== null &&
+    !isStalePastAlarm(existing, now) &&
+    (at === null || existing <= at || existing <= now)
+  );
+}
+
+/**
  * A cold start runs in the constructor, before the alarm handler of a wake.
  * Replacing the pending alarm there cancels that delivery, and the next wake
  * repeats it, so the handler never runs. Keep the pending alarm and advance
@@ -396,24 +451,26 @@ export async function armSandboxAlarmOnColdStart(
   const existing = await storage.getAlarm();
   const at = firstAlarmAt(maintenanceAt, owners.status.alarmAt());
   const previous = storage.kv.get<number | null>(MAINTENANCE_ALARM_AT_KEY);
-  const keepEarlier = existing !== null && (at === null || existing <= at);
+  const now = Date.now();
+  const keepEarlier = keepsEarlierAlarm(existing, at, now);
   saveMaintenanceAlarmAt(
     storage,
     keepEarlier
-      ? firstAlarmAt(previous === undefined ? existing : previous, maintenanceAt)
+      ? firstAlarmAt(
+          previous === undefined ? existing : isStalePastAlarm(previous, now) ? null : previous,
+          maintenanceAt
+        )
       : maintenanceAt
   );
-  if (at === null) return;
-  if (existing === null || at < existing) {
-    await storage.setAlarm(at);
-    logAlarmSchedule({
-      entrypoint: 'SandboxControl',
-      objectName: platform.sandboxId,
-      source: 'cold_start',
-      alarmAt: at,
-      replacedAt: existing,
-    });
-  }
+  if (at === null || keepEarlier) return;
+  await storage.setAlarm(at);
+  logAlarmSchedule({
+    entrypoint: 'SandboxControl',
+    objectName: platform.sandboxId,
+    source: 'cold_start',
+    alarmAt: at,
+    replacedAt: existing,
+  });
 }
 
 /**
@@ -429,12 +486,20 @@ function allocationAlarmAt(
   owners: SandboxAlarmOwners,
   state: AllocationState
 ): number | null {
+  const factoryStopAt = factoryWorkspaceStopAt(owners, state);
+  if (factoryStopAt !== null) return null;
+  const leaseStopAt = workspaceLeaseStopAt(owners, state);
+  if (leaseStopAt !== null) return null;
   const workspaceOwned = requiresSandboxV1(db) && workspaceMutable(db);
   if (workspaceOwned && owners.provider.durable() && state.kind === 'disconnected') {
     const reconnectAt = workspaceReconnectAt(platform, owners, state);
-    return reconnectAt !== null && owners.stop.inFlight()
-      ? Date.now() + platform.timers().providerStopAttemptMs
-      : reconnectAt;
+    const reconnectAlarmAt =
+      reconnectAt !== null && owners.stop.inFlight()
+        ? Date.now() + platform.timers().providerStopAttemptMs
+        : reconnectAt;
+    const checkAt = owners.lease.nextCheckAt() ?? owners.lease.scheduleFirstCheck(Date.now());
+    const next = firstAlarmAt(reconnectAlarmAt, checkAt);
+    return Number.isFinite(next) ? next : null;
   }
   const idleMs = workspaceOwned ? owners.workspace.idleTimeoutMs(state) : platform.timers().idleMs;
   if (workspaceOwned && state.kind === 'connected') {
@@ -485,11 +550,15 @@ async function alarmCandidates(
       : null;
   const disk = readWorkspaceSnapshotAllocation(db);
   const snapshotRoutes = disk === undefined ? [] : liveWorkspaceRoutes(await listRoutes(db));
-  const workspaceOwned = isSandboxV1Workspace(readWorkspaceSpec(db));
+  const workspaceSpec = readWorkspaceSpec(db);
+  const workspaceOwned = isSandboxV1Workspace(workspaceSpec);
   const snapshotSocket = owners.wrapper.bound(state);
   let snapshotAt: number | null = null;
   let snapshotReason: string;
-  if (!owners.provider.adapter().workspaceSnapshots?.capture) snapshotReason = 'no_live_capture';
+  if (workspaceSpec?.spec.repositoryPolicy === 'isolated-read-only')
+    snapshotReason = 'fresh_allocation_only';
+  else if (!owners.provider.adapter().workspaceSnapshots?.capture)
+    snapshotReason = 'no_live_capture';
   else if (owners.snapshots.capturing()) snapshotReason = 'capture_pending';
   else if (owners.pending.requests() !== 0) snapshotReason = 'control_pending';
   else if (state.kind !== 'connected') snapshotReason = 'not_connected';
@@ -536,7 +605,23 @@ async function alarmCandidates(
         )
       : undefined;
   const readyRetryAt = owners.credentials.readyRetryAt(state);
+  const prepareDeadline = workspacePrepareDeadlineAt(workspaceSpec);
+  const prepareDeadlineAt =
+    workspaceSpec !== null &&
+    prepareDeadline !== null &&
+    prepareDeadline <= Date.now() &&
+    owners.prepare.dispatching(workspaceSpec.prepareAttempt)
+      ? Date.now() + ALARM_FAILURE_BACKOFF_MS
+      : prepareDeadline;
   return [
+    {
+      obligations: [SANDBOX_ALARM_OBLIGATIONS.factoryStop],
+      at: factoryWorkspaceStopAt(owners, state),
+    },
+    {
+      obligations: [SANDBOX_ALARM_OBLIGATIONS.workspaceLeaseStop],
+      at: workspaceLeaseStopAt(owners, state),
+    },
     {
       obligations: [SANDBOX_ALARM_OBLIGATIONS.providerDeadline],
       at: deadline?.at ?? null,
@@ -597,8 +682,10 @@ async function alarmCandidates(
       at: nextWorkspaceArtifactOrphanSweepAt(platform, owners),
     },
     {
+      // A dispatch in flight enforces its own deadline; backing off avoids a tight alarm loop
+      // while it winds down.
       obligations: [SANDBOX_ALARM_OBLIGATIONS.workspacePrepareDeadline],
-      at: workspacePrepareDeadlineAt(readWorkspaceSpec(db)),
+      at: prepareDeadlineAt,
     },
     {
       obligations: [SANDBOX_ALARM_OBLIGATIONS.workspaceProcessSignals],
@@ -607,6 +694,10 @@ async function alarmCandidates(
     {
       obligations: [SANDBOX_ALARM_OBLIGATIONS.workspacePrepareGrant],
       at: readWorkspacePrepareGrant(db)?.expiresAt ?? null,
+    },
+    {
+      obligations: [SANDBOX_ALARM_OBLIGATIONS.workspaceScmGrant],
+      at: owners.workspaceScm.renewalAt(),
     },
   ];
 }
@@ -647,19 +738,25 @@ export async function armSandboxAlarm(
     backoff,
     now
   );
-  const at = firstAlarmAt(maintenanceAt, owners.status.alarmAt());
+  const target = firstAlarmAt(maintenanceAt, owners.status.alarmAt());
+  // The runtime clamps a scheduled past instant to now. Clamp the computed
+  // target too, so a due alarm is never seen as later than a stale deadline
+  // and replaced with another past instant that delays its delivery.
+  const at = target !== null && target < now ? now : target;
   // Each write replaces the pending alarm, and a replacement that lands while
   // that alarm is due cancels its delivery. Keep an instant that is due or
   // earlier than the computed one, and advance only to an earlier urgent
   // instant. `getAlarm` is null inside the handler, so its re-arm still runs.
   const existing = await storage.getAlarm();
   const previous = storage.kv.get<number | null>(MAINTENANCE_ALARM_AT_KEY);
-  const keepEarlier =
-    existing !== null && at !== null && (existing <= at || existing <= Date.now());
+  const keepEarlier = at !== null && keepsEarlierAlarm(existing, at, now);
   saveMaintenanceAlarmAt(
     storage,
     keepEarlier
-      ? firstAlarmAt(previous === undefined ? existing : previous, maintenanceAt)
+      ? firstAlarmAt(
+          previous === undefined ? existing : isStalePastAlarm(previous, now) ? null : previous,
+          maintenanceAt
+        )
       : maintenanceAt
   );
   if (at === null) {
@@ -684,7 +781,15 @@ export async function armSandboxAlarm(
  */
 export async function armSandboxAlarmBy(storage: DurableObjectStorage, at: number): Promise<void> {
   const existing = await storage.getAlarm();
+  const now = Date.now();
+  const keptExisting = isStalePastAlarm(existing, now) ? null : existing;
   const previous = storage.kv.get<number | null>(MAINTENANCE_ALARM_AT_KEY);
-  saveMaintenanceAlarmAt(storage, firstAlarmAt(previous === undefined ? existing : previous, at));
-  if (existing === null || existing > at) await storage.setAlarm(at);
+  saveMaintenanceAlarmAt(
+    storage,
+    firstAlarmAt(
+      previous === undefined ? keptExisting : isStalePastAlarm(previous, now) ? null : previous,
+      at
+    )
+  );
+  if (!keepsEarlierAlarm(existing, at, now)) await storage.setAlarm(at);
 }

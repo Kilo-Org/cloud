@@ -1,5 +1,7 @@
 import { createHash, generateKeyPairSync } from 'node:crypto';
-import { env, reset, runInDurableObject } from 'cloudflare:test';
+import { exportJWK, generateKeyPair, SignJWT } from 'jose';
+import worker from '../../src/server.js';
+import { createExecutionContext, env, reset, runInDurableObject } from 'cloudflare:test';
 import { encryptKeyedEnvelope, parseKeyedEnvelope } from '@kilocode/encryption';
 import {
   awsEc2ConfigurationEnvelope,
@@ -20,6 +22,7 @@ import {
   type AwsStackProxy,
 } from '../../src/aws-stack-proxy/aws-stack-proxy-do.js';
 import { createAwsEc2SetupService } from '../../src/byoc/aws-ec2-setup.js';
+import { logger } from '../../src/logger.js';
 import type { Env } from '../../src/types.js';
 const namespace = (env as unknown as { AWS_STACK_PROXY: DurableObjectNamespace<AwsStackProxy> })
   .AWS_STACK_PROXY;
@@ -120,6 +123,127 @@ describe('AWS stack proxy DO', () => {
     await reset();
   });
 
+  it('authenticates promotion and recovery at the production release health route', async () => {
+    await proxy.configure(stack);
+    const link = await connect(proxy);
+    const { nonce } = await link.next('challenge');
+    link.send({
+      type: 'proof',
+      protocolVersion: 3,
+      proxyVersion: 'fixture',
+      proof: await createAwsStackProxyProof({ credentials, region: stack.region, nonce }),
+    });
+    await link.next('snapshot');
+    link.send({ type: 'heartbeat' });
+    await link.next('renew');
+    const { publicKey, privateKey } = await generateKeyPair('RS256');
+    const jwk = await exportJWK(publicKey);
+    const issuer = 'https://token.actions.githubusercontent.com';
+    vi.stubGlobal('fetch', async (url: string) => {
+      expect(String(url)).toBe(issuer + '/.well-known/jwks');
+      return Response.json({ keys: [{ ...jwk, kid: 'fixture' }] });
+    });
+    const repository = 'Kilo-Org/cloud';
+    const ref = 'refs/heads/main';
+    const workflow = repository + '/.github/workflows/byoc-proxy-release.yml@' + ref;
+    const request = async (
+      claims: Record<string, string>,
+      body: Record<string, unknown> = {
+        installation: installationId,
+        account: stack.accountId,
+        region: stack.region,
+      }
+    ) => {
+      const token = await new SignJWT({
+        iss: issuer,
+        aud: 'byoc-proxy-health',
+        repository,
+        ref,
+        environment: 'byoc-proxy-production',
+        workflow_ref: workflow,
+        ...claims,
+      })
+        .setProtectedHeader({ alg: 'RS256', kid: 'fixture' })
+        .setExpirationTime('2m')
+        .sign(privateKey);
+      return worker.fetch(
+        new Request('https://example.com/internal/aws-stack-proxy/health', {
+          method: 'POST',
+          headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        }),
+        Object.assign({}, env, { ENVIRONMENT: 'production' }) as Env,
+        createExecutionContext()
+      );
+    };
+    for (const claims of [
+      {
+        workflow_ref: workflow.replace('byoc-proxy-release', 'deploy-production'),
+        job_workflow_ref: workflow,
+      },
+      { workflow_ref: workflow },
+    ]) {
+      const response = await request(claims);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        min: expect.any(Number),
+        max: expect.any(Number),
+        link: { protocol: 3, version: 'fixture', heartbeat: expect.any(Number) },
+      });
+    }
+    for (const field of [
+      'repository',
+      'ref',
+      'environment',
+      'job_workflow_ref',
+      'workflow_ref',
+      'aud',
+      'iss',
+    ]) {
+      expect((await request({ [field]: 'wrong' })).status).toBe(404);
+    }
+    for (const body of [
+      { installation: installationId, account: stack.accountId, region: 'us-west-2' },
+      { installation: installationId, account: '12345', region: stack.region },
+      { installation: 'not-a-uuid', account: stack.accountId, region: stack.region },
+      { installation: installationId, account: stack.accountId },
+    ]) {
+      expect((await request({}, body)).status).toBe(400);
+    }
+  });
+
+  it('reports a heartbeat received in the same millisecond as the snapshot', async () => {
+    await proxy.configure(stack);
+    const link = await connect(proxy);
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      const { nonce } = await link.next('challenge');
+      link.send({
+        type: 'proof',
+        protocolVersion: 3,
+        proxyVersion: 'fixture',
+        proof: await createAwsStackProxyProof({
+          credentials,
+          region: stack.region,
+          nonce,
+          now: () => now,
+        }),
+      });
+      await link.next('snapshot');
+      expect(await proxy.releaseHealth(stack.accountId, stack.region)).toBeNull();
+      link.send({ type: 'heartbeat' });
+      await link.next('renew');
+      expect(await proxy.releaseHealth(stack.accountId, stack.region)).toMatchObject({
+        protocol: 3,
+        version: 'fixture',
+        heartbeat: expect.any(Number),
+      });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('refuses a link before setup records the stack', async () => {
     const response = await proxy.fetch('https://worker.test/link', {
       headers: { Upgrade: 'websocket' },
@@ -132,6 +256,112 @@ describe('AWS stack proxy DO', () => {
     stubSts(installationId, 403);
     const link = await connect(proxy);
     await expect(link.prove()).rejects.toThrow('Link closed with 4401');
+  });
+
+  it('logs replayed egress failure diagnostics with their interval end time', async () => {
+    await proxy.configure(stack);
+    const link = await connect(proxy);
+    const fields = vi.spyOn(logger, 'withFields').mockReturnValue(logger);
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    try {
+      await link.prove(4);
+      link.send({
+        type: 'egress_diagnostics',
+        diagnostics: {
+          intervalMs: 60_000,
+          endedAt: '2026-01-01T00:01:00.000Z',
+          counts: [
+            {
+              reason: 'upstream_connect_or_tls_failed',
+              destinationBucket: 'kilo_worker',
+              protocol: 'https',
+              count: 3,
+            },
+          ],
+        },
+      });
+      link.send({
+        type: 'egress_diagnostics',
+        diagnostics: {
+          intervalMs: 60_000,
+          endedAt: '2026-01-01T00:02:00.000Z',
+          counts: [
+            {
+              reason: 'audit_failed',
+              destinationBucket: 'models_dev',
+              protocol: 'http',
+              count: 5,
+            },
+          ],
+        },
+      });
+      link.send({ type: 'heartbeat' });
+      expect(await link.next('renew')).toMatchObject({ type: 'renew' });
+      await vi.waitFor(() => {
+        const logged = fields.mock.calls.map(([value]) => value);
+        expect(logged).toContainEqual({
+          logTag: 'aws_stack_proxy_egress_failures',
+          reason: 'upstream_connect_or_tls_failed',
+          destinationBucket: 'kilo_worker',
+          protocol: 'https',
+          count: 3,
+          intervalMs: 60_000,
+          endedAt: '2026-01-01T00:01:00.000Z',
+        });
+        expect(logged).toContainEqual({
+          logTag: 'aws_stack_proxy_egress_failures',
+          reason: 'audit_failed',
+          destinationBucket: 'models_dev',
+          protocol: 'http',
+          count: 5,
+          intervalMs: 60_000,
+          endedAt: '2026-01-01T00:02:00.000Z',
+        });
+      });
+      expect(warn).toHaveBeenCalledWith('AWS stack proxy egress failure diagnostics');
+    } finally {
+      fields.mockRestore();
+      warn.mockRestore();
+    }
+  });
+
+  it('ignores egress diagnostics below protocol 4 without closing the link', async () => {
+    await proxy.configure(stack);
+    const link = await connect(proxy);
+    const fields = vi.spyOn(logger, 'withFields').mockReturnValue(logger);
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    try {
+      await link.prove(3);
+      link.send({
+        type: 'egress_diagnostics',
+        diagnostics: {
+          intervalMs: 60_000,
+          endedAt: '2026-01-01T00:00:00.000Z',
+          counts: [
+            {
+              reason: 'listener_max_connections',
+              destinationBucket: 'unknown',
+              protocol: 'https',
+              count: 1,
+            },
+          ],
+        },
+      });
+      link.send({ type: 'heartbeat' });
+      expect(await link.next('renew')).toMatchObject({ type: 'renew' });
+      await vi.waitFor(() =>
+        expect(fields.mock.calls.map(([value]) => value)).toContainEqual({
+          reason: 'protocol_unsupported',
+        })
+      );
+      expect(fields.mock.calls.map(([value]) => value)).not.toContainEqual(
+        expect.objectContaining({ logTag: 'aws_stack_proxy_egress_failures' })
+      );
+      expect(warn).toHaveBeenCalledWith('AWS stack proxy egress diagnostics ignored');
+    } finally {
+      fields.mockRestore();
+      warn.mockRestore();
+    }
   });
 
   it('accepts a GitHub GraphQL SCM decision larger than the former small-message cap', async () => {
@@ -451,6 +681,16 @@ describe('AWS stack proxy DO', () => {
       protocolVersion: 2,
       proxyVersion: '2026.12.08-1',
     });
+
+    expect(await proxy.releaseHealth(stack.accountId, stack.region)).toBeNull();
+    newer.send({ type: 'heartbeat' });
+    await newer.next('renew');
+    expect(await proxy.releaseHealth(stack.accountId, stack.region)).toMatchObject({
+      version: '2026.12.08-1',
+      protocol: 2,
+      heartbeat: expect.any(Number),
+    });
+    expect(await proxy.releaseHealth(stack.accountId, 'other')).toBeNull();
 
     // Now older (seq 1) finishes proving late: monotonic seq fence must close it with 4409 without displacing newer.
     const olderProof = await createAwsStackProxyProof({

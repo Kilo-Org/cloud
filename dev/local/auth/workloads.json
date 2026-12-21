@@ -19,9 +19,7 @@
       "GITHUB_APP_PRIVATE_KEY",
       "GITHUB_LITE_APP_PRIVATE_KEY",
       "GITHUB_APP_CLIENT_SECRET",
-      "GITLAB_CLIENT_SECRET",
-      "BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY",
-      "USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY"
+      "GITLAB_CLIENT_SECRET"
     ],
     "scopes": []
   },
@@ -42,7 +40,13 @@
     "secrets": ["INTERNAL_API_SECRET"]
   },
   "cloud-agent-next": {
-    "scopes": ["uts:sandbox-grant.issue", "uts:sandbox-token.mint"]
+    "scopes": ["uts:sandbox-grant.issue", "uts:sandbox-token.mint", "uts:workflow-grant.verify"]
+  },
+  "factory": {
+    "scopes": ["uts:workflow-token.mint"]
+  },
+  "web": {
+    "scopes": ["uts:workflow-grant.factory-manage"]
   },
   "kilo-code-review-worker": {
     "secrets": ["INTERNAL_API_SECRET"]

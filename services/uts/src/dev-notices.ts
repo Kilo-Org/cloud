@@ -54,7 +54,7 @@ function answersOf(request: Request): FakeAnswers | Response {
 
 const DispatchSchema = z.strictObject({ noticeId: z.uuid() });
 const CredentialSchema = z.strictObject({
-  kind: z.enum(['pat_created', 'bot_key_created']),
+  kind: z.enum(['pat_created', 'bot_key_created', 'oidc_policy_created']),
   accountId: z.string().min(1),
   credentialId: z.uuid(),
 });

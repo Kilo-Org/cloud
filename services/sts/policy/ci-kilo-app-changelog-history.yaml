@@ -7,6 +7,7 @@ identity:
   repositoryOwnerId: '201822503'
   environment: release-catalog-notes
   refs: [refs/heads/main]
+  requireRefProtected: true
   jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/kilo-app-changelog-history.yml@refs/heads/main]
   events: [workflow_dispatch]
 scopes:

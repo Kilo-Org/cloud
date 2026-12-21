@@ -24,6 +24,7 @@ import {
   clearContextSandboxAllocation,
   getAutoGitSettings,
   getBuiltinAgentSettings,
+  getCloudAgentUserSettings,
   getModelContextLimits,
   getWebSearchPreference,
   getSandboxAllocationSettings,
@@ -69,8 +70,8 @@ const CloudAgentSettingsSchema = z.object({
   autoGit: autoGitSettingsSchema,
   repositories: z.array(RepositorySettingsRowSchema),
   capabilities: sandboxSelectionCapabilitiesSchema.nullable(),
-  // Repository-scoped capability views so a GitLab row never offers a
-  // GitHub-only allocation such as Vercel.
+  // Repository-scoped capability views, so a row never offers an allocation
+  // that cannot serve its git platform.
   capabilitiesByPlatform: z.object({
     github: sandboxSelectionCapabilitiesSchema.nullable(),
     gitlab: sandboxSelectionCapabilitiesSchema.nullable(),
@@ -138,16 +139,12 @@ export const cloudAgentSettingsRouter = createTRPCRouter({
         { capabilities, capabilitiesByPlatform },
         settings,
         bindings,
-        builtinAgents,
-        modelContextLimits,
-        autoGit,
+        { builtinAgents, modelContextLimits, autoGit },
       ] = await Promise.all([
         loadSettingsCapabilities(ctx, organizationId),
         getSandboxAllocationSettings(db, owner),
         listBindings(db, owner),
-        getBuiltinAgentSettings(db, ctx.user.id),
-        getModelContextLimits(db, ctx.user.id),
-        getAutoGitSettings(db, ctx.user.id),
+        getCloudAgentUserSettings(db, ctx.user.id),
       ]);
 
       const rows = new Map<string, z.infer<typeof RepositorySettingsRowSchema>>();

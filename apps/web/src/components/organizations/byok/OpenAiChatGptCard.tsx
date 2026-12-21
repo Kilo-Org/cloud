@@ -10,6 +10,7 @@ import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Button } from '@/components/ui/button';
 import { openAiChatGptByokPath, startOpenAiChatGptConnect } from '@/lib/auth/openai/connect';
+import { formatByokDate } from '@/lib/byok/format-date';
 import type { OpenAiChatGptStatus } from '@/lib/openai-chatgpt/status';
 import { ChatGptUsageLinkView } from '@/components/chatgpt/ChatGptUsageLinkView';
 import { ChatGptUsageLimitDialog } from '@/components/chatgpt/ChatGptUsageLimitDialog';
@@ -206,7 +207,13 @@ function ReconnectDisconnectActions({
 >) {
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <Button size="sm" className={CARD_ACTION_CLASS} onClick={onConnect} disabled={isConnecting}>
+      <Button
+        variant="outline"
+        size="sm"
+        className={CARD_ACTION_CLASS}
+        onClick={onConnect}
+        disabled={isConnecting}
+      >
         {isConnecting ? CONNECTING_LABEL : RECONNECT_LABEL}
       </Button>
       <Button
@@ -240,7 +247,7 @@ function CardBody({
     return (
       <>
         <p className="type-body text-muted-foreground">{LOAD_ERROR_MESSAGE}</p>
-        <Button size="sm" className={CARD_ACTION_CLASS} onClick={onRetry}>
+        <Button variant="outline" size="sm" className={CARD_ACTION_CLASS} onClick={onRetry}>
           {TRY_AGAIN_LABEL}
         </Button>
       </>
@@ -289,6 +296,7 @@ function CardBody({
           />
         ) : (
           <Button
+            variant="outline"
             size="sm"
             className={CARD_ACTION_CLASS}
             onClick={onConnect}
@@ -325,7 +333,13 @@ function CardBody({
         <p className="type-body text-muted-foreground">
           {isOrganization ? ORGANIZATION_CONNECT_DESCRIPTION : CONNECT_DESCRIPTION}
         </p>
-        <Button size="sm" className={CARD_ACTION_CLASS} onClick={onConnect} disabled={isConnecting}>
+        <Button
+          variant="outline"
+          size="sm"
+          className={CARD_ACTION_CLASS}
+          onClick={onConnect}
+          disabled={isConnecting}
+        >
           {isConnecting ? CONNECTING_LABEL : CONNECT_LABEL}
         </Button>
       </>
@@ -340,7 +354,7 @@ function CardBody({
           <p className="type-body">Connected as {connectionIdentity(status)}</p>
           {status.connectedAt ? (
             <p className="type-body text-muted-foreground">
-              Connected on {new Date(status.connectedAt).toLocaleDateString()}
+              Connected on {formatByokDate(status.connectedAt)}
             </p>
           ) : null}
           {isOrganization ? (
@@ -500,16 +514,14 @@ function OpenAiChatGptCardConnected({
   const handleCodeVerified = async (code: string, challengeId: string) => {
     setIsConnecting(true);
     try {
-      await startOpenAiChatGptConnect(
-        () =>
-          linkMutation.mutateAsync({
-            provider: 'openai',
-            openAiIntent: 'connect',
-            organizationId,
-            code,
-            challengeId,
-          }),
-        organizationId
+      await startOpenAiChatGptConnect(() =>
+        linkMutation.mutateAsync({
+          provider: 'openai',
+          openAiIntent: 'connect',
+          organizationId,
+          code,
+          challengeId,
+        })
       );
     } catch (error) {
       // Only a failed attempt releases the busy state; a successful one

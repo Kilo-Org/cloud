@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { errorExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type { ManagedGatewayId } from '@kilocode/web-shared/lib/ai-gateway/providers/organization-gateway-settings';
 import type { OrganizationDataRegion } from '@kilocode/db/schema-types';
 import { ORGANIZATION_DATA_REGION_NAMES } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
@@ -64,8 +64,8 @@ export function allowedInferenceProviders(
 export function inferenceProvidersNotAllowedResponse(inferenceProviders: readonly string[]) {
   const error =
     inferenceProviders.length > 0
-      ? `No eligible provider can serve the selected model. Please enable provider: ${inferenceProviders.join(', ')}`
-      : 'No eligible provider can serve the selected model.';
+      ? `No eligible provider can serve the selected model. Select another model, update your provider routing settings, or ask an organization admin to enable provider: ${inferenceProviders.join(', ')}.`
+      : 'No eligible provider can serve the selected model. Select another model or update your provider routing settings.';
   return NextResponse.json(
     {
       error: error,
@@ -148,6 +148,15 @@ export function efficientPoolBlockedResponse() {
   );
 }
 
+export function freeAliasTargetMismatchResponse() {
+  const error =
+    'The requested free alias points to a paid model. Please choose another free model.';
+  return NextResponse.json(
+    { error, error_type: ProxyErrorType.invalid_request, message: error },
+    { status: 400 }
+  );
+}
+
 export function unavailableModelResponse() {
   const error = 'The requested model is currently unavailable. Please choose a different model.';
   return NextResponse.json(
@@ -172,7 +181,7 @@ export function unknownModelResponse(model: string) {
     `The requested model '${model}' does not exist. ` +
     `Please use an exact model id as listed on /api/gateway/models. ` +
     `If this is a newly released model, please try again in a few minutes.`;
-  errorExceptInTest(`[unknownModelResponse] ${error}`);
+  warnExceptInTest(`[unknownModelResponse] ${error}`);
   return NextResponse.json(
     {
       error,

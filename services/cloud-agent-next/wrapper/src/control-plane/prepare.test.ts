@@ -42,6 +42,7 @@ import {
 } from './prepare.js';
 import { readWorkspaceStamp, workspaceStampPath, type WorkspaceStamp } from './workspace-stamp.js';
 import { directoryHome } from './workspace-home.js';
+import { lastKnownRemoteRef } from '../control/worktree-git-operations.js';
 
 const NOW = 1_800_000_000_000;
 import {
@@ -1681,6 +1682,63 @@ describe('createPreparationManager', () => {
     expect(harness.ensureCalls()).toBe(1);
   });
 
+  it('seeds the durable last-known ref under the canonical namespace after checkout', async () => {
+    const resolved = 'a'.repeat(40);
+    const branch = 'session/scope-1';
+    const harness = createHarness();
+    harness.setGit(args => {
+      if (args[0] === 'rev-parse' && args.includes(`refs/remotes/origin/${branch}^{commit}`)) {
+        return { stdout: `${resolved}\n`, stderr: '', exitCode: 0 };
+      }
+      if (args[0] === 'merge-base') return result(0);
+      return result(0);
+    });
+    const spec = routeSpec({
+      git: { url: 'https://github.com/acme/repo.git' },
+      branch,
+      branchMode: 'working',
+    });
+
+    await harness.manager.prepare(spec);
+
+    expect(harness.gitCalls).toContainEqual(['update-ref', lastKnownRemoteRef(branch), resolved]);
+  });
+
+  it('skips seeding the durable ref when the generated branch exceeds the durable-ref bounds', async () => {
+    const resolved = 'b'.repeat(40);
+    const scopeId = 's'.repeat(250);
+    const branch = `session/${scopeId}`;
+    const harness = createHarness();
+    harness.setGit(args => {
+      if (args[0] === 'rev-parse' && args.includes(`refs/remotes/origin/${branch}^{commit}`)) {
+        return { stdout: `${resolved}\n`, stderr: '', exitCode: 0 };
+      }
+      if (args[0] === 'merge-base') return result(0);
+      return result(0);
+    });
+    const spec = routeSpec({
+      git: { url: 'https://github.com/acme/repo.git' },
+      kilo: {
+        scopeId,
+        token: 'kilo-token-1',
+        targets: {
+          backendBaseUrl: 'https://backend.test',
+          providerBaseUrl: 'https://provider.test',
+          sessionIngestBaseUrl: 'https://ingest.test',
+        },
+      },
+    });
+
+    await harness.manager.prepare(spec);
+
+    expect(lastFrame(harness.frames)).toEqual({
+      type: 'session.ready',
+      sessionId: spec.sessionId,
+      workspace: 'cloned',
+    });
+    expect(harness.gitCalls.some(args => args[0] === 'update-ref')).toBe(false);
+  });
+
   it('accepts a managed GitHub author in the frame and configures it after checkout', async () => {
     const harness = createHarness();
     const author = { name: 'Managed GitHub Author', email: 'author@example.com' };
@@ -2405,6 +2463,7 @@ describe('createPreparationManager', () => {
         route: 'managed',
         termination: 'nonzero_exit',
         httpStatus: 404,
+        errorClass: 'repository_not_found',
       },
     });
     // A 4xx stays outside the retry budget: exactly one clone attempt.
@@ -2466,6 +2525,7 @@ describe('createPreparationManager', () => {
         operation: 'checkout',
         route: 'managed',
         termination: 'nonzero_exit',
+        errorClass: 'local_worktree',
       },
     });
     for (const frame of harness.frames) controlPlaneWrapperFrameSchema.parse(frame);
@@ -3295,25 +3355,6 @@ describe('createPreparationManager', () => {
         willRetry: false,
       }),
     ]);
-  });
-
-  it('creates the Kilo session when the ingest export is an empty snapshot', async () => {
-    const harness = createHarness();
-    harness.setSessionExists(false);
-    harness.setRestore(async () => ({
-      ok: false,
-      code: null,
-      error: 'snapshot not found (404)',
-      step: 'download',
-      emptySnapshot: true,
-    }));
-    const spec = routeSpec();
-
-    await harness.manager.prepare(spec);
-
-    expect(lastFrame(harness.frames)).toEqual({ type: 'session.ready', sessionId: spec.sessionId });
-    expect(harness.restoreCalls()).toBe(1);
-    expect(harness.ensureSessionCalls()).toBe(1);
   });
 
   it('logs an incomplete restore and completes preparation', async () => {
@@ -4504,6 +4545,32 @@ function gitKinds(calls: string[][]): string[] {
 }
 
 describe('restoring a workspace tail snapshot', () => {
+  it('rejects a workspace snapshot on a fresh allocation as invalid configuration', async () => {
+    const harness = createHarness();
+    const spec = routeSpec();
+
+    await harness.manager.prepare({
+      ...spec,
+      freshAllocation: true,
+      workspaceSnapshot: {
+        sourceAllocationId: 'alloc-builder',
+        workspaceId: 'worktree_00000000-0000-4000-8000-000000000000',
+        directory: spec.directory,
+      },
+    });
+
+    expect(harness.frames).toEqual([
+      {
+        type: 'session.failed',
+        sessionId: spec.sessionId,
+        reason: 'invalid_configuration',
+        step: 'restore',
+      },
+    ]);
+    expect(harness.ensureCalls()).toBe(0);
+    expect(harness.manager.isPreparing()).toBe(false);
+  });
+
   it('runs no commands and reports no command failures', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'prepare-tail-'));
     const directory = path.join(root, 'workspace');
@@ -4591,6 +4658,9 @@ describe('adopting an environment snapshot', () => {
     harness.setGit(args => {
       if (args[0] === 'show-ref') return result(1);
       if (args[0] === 'rev-parse') return { stdout: 'new-commit\n', stderr: '', exitCode: 0 };
+      if (args[0] === 'symbolic-ref') {
+        return { stdout: 'refs/remotes/origin/main\n', stderr: '', exitCode: 0 };
+      }
       return result(0);
     });
     return harness;
@@ -4610,11 +4680,14 @@ describe('adopting an environment snapshot', () => {
     expect(setUrl?.[3]).toBe(REPO);
     expect(gitKinds(harness.gitCalls).slice(0, 4)).toEqual([
       'remote set-url',
-      'fetch',
       'remote set-head',
-      'checkout',
+      'symbolic-ref',
+      'fetch',
     ]);
-    expect(harness.gitCalls).toContainEqual(['fetch', '--prune', 'origin']);
+    expect(harness.gitCalls).toContainEqual(['fetch', '--no-tags', 'origin', 'refs/heads/main']);
+    expect(harness.gitCalls.some(args => args[0] === 'fetch' && args.includes('--prune'))).toBe(
+      false
+    );
     expect(harness.gitCalls.some(args => args[0] === 'branch')).toBe(false);
     expect(harness.gitCalls).toContainEqual([
       'checkout',

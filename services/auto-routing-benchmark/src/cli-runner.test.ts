@@ -1,16 +1,25 @@
 import { describe, expect, it, vi } from 'vitest';
+import { BENCHMARK_ADMISSION_HEADERS } from '@kilocode/auto-routing-contracts';
 import {
-  BENCHMARK_CASE_STOP_REASONS,
+  BENCHMARK_CASE_STOP_HEADER as RUNNER_CASE_STOP_HEADER,
+  BENCHMARK_CASE_STOP_REASONS as RUNNER_CASE_STOP_REASONS,
+  PROBE_GATEWAY_ENDPOINTS,
   BenchmarkCaseCancelledError,
   BenchmarkCaseNotStartedError,
+  CONTAINER_SCOPE_HEADER,
   DECIDER_CLI_TIMEOUT_MS,
   PAID_GENERATION_HEADER,
   cancelDeciderCase,
   caseInferenceProxyProblem,
   catalogLoadFailureDetail,
   checkPaidCaseAdmission,
+  containerRunBody,
+  containerScopeKey,
+  debugRunCli,
+  decodeContainerScopeHeader,
   decodePaidGenerationHeader,
   destroyDeciderCliContainer,
+  encodeContainerScopeHeader,
   encodePaidGenerationHeader,
   fetchProbeThroughRunner,
   isCatalogLoadFailureResult,
@@ -227,6 +236,43 @@ describe('runDeciderCaseViaCli', () => {
       benchCase,
       kiloToken: 'kilo-user-token',
       kiloApiUrl: 'http://host.docker.internal:3000',
+      reasoningEffort: 'high',
+    });
+
+    const request = fetch.mock.calls[0]?.[0];
+    await expect(readJsonBody(request)).resolves.toMatchObject({ variant: 'high' });
+  });
+
+  it('containerRunBody resolves legacy reasoningEffort when variant is absent', () => {
+    expect(
+      containerRunBody({
+        model: 'vendor/model',
+        benchCase,
+        kiloToken: 'kilo-user-token',
+        kiloApiUrl: 'https://example.test',
+        reasoningEffort: 'high',
+      }).variant
+    ).toBe('high');
+  });
+
+  it('falls back to legacy reasoningEffort when the request variant is explicitly null', async () => {
+    const fetch = vi.fn(async (_request: Request) =>
+      Response.json({
+        exitCode: 0,
+        durationMs: 10,
+        stdoutLines: [],
+        stderrTail: '',
+      })
+    );
+    const { env } = createEnv(fetch);
+
+    await runDeciderCaseViaCli(env, {
+      instanceName: 'run:model:0',
+      model: 'vendor/model',
+      benchCase,
+      kiloToken: 'kilo-user-token',
+      kiloApiUrl: 'https://example.test',
+      variant: null,
       reasoningEffort: 'high',
     });
 
@@ -587,9 +633,101 @@ describe('exact CLI model unavailability', () => {
       expect(isExactModelUnavailableResult(failure, 'candidate/model')).toBe(false);
     }
   });
+
+  it('parses each stdout line once while extracting throttle and model-lookup diagnostics', () => {
+    const lines = [
+      JSON.stringify({ type: 'error', error: { data: { statusCode: 429 } } }),
+      JSON.stringify({
+        type: 'error',
+        error: {
+          _tag: 'ProviderModelNotFoundError',
+          data: { providerID: 'kilo', modelID: 'other/model' },
+        },
+      }),
+      JSON.stringify({
+        type: 'error',
+        error: {
+          name: 'ProviderModelNotFoundError',
+          providerID: 'kilo',
+          modelID: 'candidate/model',
+        },
+      }),
+    ];
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    let parseCalls = 0;
+    let result: ReturnType<typeof parseContainerRunResponse> | undefined;
+    try {
+      result = parseContainerRunResponse(
+        { exitCode: 0, durationMs: 12, stdoutLines: lines, stderrTail: '' },
+        Date.now(),
+        'candidate/model'
+      );
+      parseCalls = parseSpy.mock.calls.length;
+    } finally {
+      parseSpy.mockRestore();
+    }
+    expect(parseCalls).toBe(lines.length);
+    expect(result?.stderrTail).toBe('\nHTTP 429 provider throttle');
+    expect(result?.unavailableModelId).toBe('kilo/candidate/model');
+  });
+});
+
+describe('debugRunCli', () => {
+  it('sends a distinct per-run isolation scope on every debug request', async () => {
+    const fetch = vi.fn(async (_request: Request) =>
+      Response.json({ exitCode: 0, durationMs: 1, stdoutLines: [], stderrTail: '' })
+    );
+    const { env } = createEnv(fetch);
+    const params = {
+      model: 'vendor/model',
+      prompt: 'hello',
+      kiloToken: 'kilo-user-token',
+      kiloApiUrl: 'https://api.example.com',
+    };
+
+    await debugRunCli(env, params);
+    await debugRunCli(env, params);
+
+    const scopes = fetch.mock.calls.map(call =>
+      decodeContainerScopeHeader(call[0].headers.get(CONTAINER_SCOPE_HEADER))
+    );
+    expect(scopes[0]).not.toBeNull();
+    expect(scopes[1]).not.toBeNull();
+    expect(scopes[0]).not.toBe(scopes[1]);
+  });
 });
 
 describe('warmUpCliContainer', () => {
+  it('passes the run isolation scope to the container warmup request', async () => {
+    const fetch = vi.fn(async (_request: Request) =>
+      Response.json({ exitCode: 0, durationMs: 10 })
+    );
+    const { env } = createEnv(fetch);
+
+    await warmUpCliContainer(env, {
+      instanceName: 'benchmark-slot:0',
+      model: 'vendor/model',
+      kiloToken: 'kilo-user-token',
+      kiloApiUrl: 'https://api.example.com',
+      orgId: 'org-123',
+      runId: 'run-123',
+      variant: 'high',
+    });
+
+    const request = fetch.mock.calls[0]?.[0];
+    if (!request) throw new Error('no container request');
+    const expected = encodeContainerScopeHeader({
+      runId: 'run-123',
+      model: 'vendor/model',
+      variant: 'high',
+    });
+    expect(expected).not.toBeNull();
+    expect(request.headers.get(CONTAINER_SCOPE_HEADER)).toBe(expected);
+    expect(decodeContainerScopeHeader(request.headers.get(CONTAINER_SCOPE_HEADER))).toBe(
+      containerScopeKey({ runId: 'run-123', model: 'vendor/model', variant: 'high' })
+    );
+  });
+
   it('passes orgId through to the container warmup request when provided', async () => {
     const fetch = vi.fn(async (_request: Request) =>
       Response.json({ exitCode: 0, durationMs: 10 })
@@ -767,6 +905,36 @@ const generation = {
   attemptStartedAt: 1_700_000_000_000,
 };
 
+describe('runDeciderCaseViaCli isolation scope', () => {
+  it('sends a distinct per-run scope when there is no result callback', async () => {
+    const fetch = vi.fn(async (_request: Request) =>
+      Response.json({ exitCode: 0, durationMs: 1, stdoutLines: [], stderrTail: '' })
+    );
+    const { env } = createEnv(fetch);
+    const params = {
+      instanceName: 'run:model:0',
+      model: 'vendor/model',
+      benchCase,
+      kiloToken: 'kilo-user-token',
+      kiloApiUrl: 'https://api.example.com',
+    };
+
+    await runDeciderCaseViaCli(env, params);
+    await runDeciderCaseViaCli(env, params);
+
+    const requests = fetch.mock.calls.map(call => call[0]);
+    const scopes = requests.map(request =>
+      decodeContainerScopeHeader(request.headers.get(CONTAINER_SCOPE_HEADER))
+    );
+    expect(scopes[0]).not.toBeNull();
+    expect(scopes[1]).not.toBeNull();
+    expect(scopes[0]).not.toBe(scopes[1]);
+    for (const request of requests) {
+      expect(request.headers.get(PAID_GENERATION_HEADER)).toBeNull();
+    }
+  });
+});
+
 describe('paid generation header', () => {
   it('round-trips the ledger generation without dropping claim or fence details', () => {
     const execution = { ...generation, token: 'claim-token', canonicalGeneration: 4 };
@@ -806,6 +974,8 @@ describe('paid generation header', () => {
       resultCallback: {
         url: 'https://bench.test/container/case-result',
         execution: { ...generation, token: 'claim-token' },
+        authorization: 'Bearer case-result-capability',
+        claim: 'case-result-claim',
       },
     });
 
@@ -900,14 +1070,22 @@ const probeParams = {
 
 describe('trusted case stop', () => {
   it('lists exactly the reasons the Worker router emits', () => {
-    expect([...BENCHMARK_CASE_STOP_REASONS]).toEqual([
+    expect([...RUNNER_CASE_STOP_REASONS]).toEqual([
       'paused',
       'no_payer',
       'cancelled',
       'not_live',
+      'case_limit_exceeded',
       'infra_unavailable',
       'server_misconfigured',
       'model_permanently_failed',
+    ]);
+    expect(RUNNER_CASE_STOP_HEADER).toBe('x-kilo-benchmark-stop');
+    expect([...PROBE_GATEWAY_ENDPOINTS]).toEqual(['chat/completions', 'messages', 'responses']);
+    expect([...BENCHMARK_ADMISSION_HEADERS]).toEqual([
+      'x-kilo-benchmark-admission',
+      'x-kilo-benchmark-usage-id',
+      'x-kilo-benchmark-model-request-id',
     ]);
   });
 
@@ -916,6 +1094,7 @@ describe('trusted case stop', () => {
     ['no_payer', 402],
     ['cancelled', 499],
     ['not_live', 409],
+    ['case_limit_exceeded', 403],
     ['infra_unavailable', 503],
     ['server_misconfigured', 500],
     ['model_permanently_failed', 409],

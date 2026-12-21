@@ -1,10 +1,12 @@
+/* eslint-disable max-lines -- the approval card owns its reload, settlement and script-diff presentation. */
 import { storage } from '#imports';
-import { useAtom } from 'jotai';
+import { useAtomValue, useStore } from 'jotai';
 import { useEffect, useRef, useState } from 'react';
 import type { JSX } from 'react';
+import { formatWorkflowScope } from '@/src/shared/agent-workflows';
 import type { AgentWorkflow, PendingAgentWorkflowDraft } from '@/src/shared/agent-workflows';
 import { loadAgentWorkflows, loadPendingWorkflowDraft } from '@/src/shared/agent-workflows-storage';
-import { applyApprovalDecision, pendingApprovalAtom } from './pending-approval';
+import { decidePendingApproval, pendingApprovalAtom } from './pending-approval';
 import { deriveWorkflowSaveCardState } from './pending-workflow-save-card-state';
 import { WorkflowScriptDiff } from './workflow-script-diff.tsx';
 
@@ -15,18 +17,21 @@ const primaryButtonClass =
   'type-label h-8 rounded-md bg-brand-primary px-3 text-brand-primary-foreground transition hover:bg-brand-primary-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface-background disabled:cursor-not-allowed disabled:bg-surface-selected disabled:text-foreground-subtle';
 
 export const PendingWorkflowSaveCard = (): JSX.Element | null => {
-  const [approvalEntry, setApprovalEntry] = useAtom(pendingApprovalAtom);
+  const approvalEntry = useAtomValue(pendingApprovalAtom);
+  const store = useStore();
   const [pendingDraft, setPendingDraft] = useState<PendingAgentWorkflowDraft | undefined>();
   const [loaded, setLoaded] = useState(false);
   const [saveError, setSaveError] = useState<string | undefined>();
   const [loadError, setLoadError] = useState<string | undefined>();
   const [isSaving, setIsSaving] = useState(false);
   const [storedWorkflow, setStoredWorkflow] = useState<AgentWorkflow | undefined>();
-  const settledRef = useRef(false);
   const lastDraftKeyRef = useRef<string | null>(null);
   const loadFailedRef = useRef(false);
+  const hasSeenApprovalRef = useRef(false);
+  const initialReloadAttemptedRef = useRef(false);
+  const keepOpenAfterFailureRef = useRef(false);
 
-  // Load draft and atom on mount. Ignore results and errors from superseded runs.
+  // Load active approval or once-per-mount draft; ignore stale errors and results.
   useEffect(() => {
     let cancelled = false;
 
@@ -43,30 +48,80 @@ export const PendingWorkflowSaveCard = (): JSX.Element | null => {
       }
     };
 
-    void (async () => {
-      try {
-        if (approvalEntry !== undefined && approvalEntry.kind === 'workflow') {
-          const { draft } = approvalEntry;
-          const draftKey = `${draft.createdAt}:${draft.script}`;
-          if (lastDraftKeyRef.current !== draftKey || loadFailedRef.current) {
-            // New draft or a recovery from a reload-path failure: reset stale state.
-            settledRef.current = false;
-            loadFailedRef.current = false;
-            setSaveError(undefined);
-            setLoadError(undefined);
-            setStoredWorkflow(undefined);
-          }
-          lastDraftKeyRef.current = draftKey;
-          setPendingDraft(draft);
+    if (approvalEntry !== undefined && approvalEntry.kind === 'workflow') {
+      hasSeenApprovalRef.current = true;
+      keepOpenAfterFailureRef.current = false;
+      const { draft } = approvalEntry;
+      const draftKey = `${draft.createdAt}:${draft.script}`;
+      if (lastDraftKeyRef.current !== draftKey || loadFailedRef.current) {
+        // New draft or a recovery from a reload-path failure: reset stale state.
+        loadFailedRef.current = false;
+        setSaveError(undefined);
+        setLoadError(undefined);
+        setStoredWorkflow(undefined);
+      }
+      lastDraftKeyRef.current = draftKey;
+      setPendingDraft(draft);
 
+      void (async () => {
+        try {
           if (draft.workflowId !== undefined) {
             await loadStoredWorkflow(draft.workflowId);
           }
-
-          return;
+        } catch {
+          if (!cancelled) {
+            loadFailedRef.current = true;
+            setLoadError(
+              "Couldn't read the approved script. Dismiss and ask Kilo to save the workflow again."
+            );
+          }
+        } finally {
+          if (!cancelled) {
+            setLoaded(true);
+          }
         }
+      })();
 
-        // Reload path: check stored draft.
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    if (approvalEntry !== undefined) {
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    if (hasSeenApprovalRef.current) {
+      // Approval settled: dismiss without re-reading storage so drafts cannot resurrect.
+      // A failed save keeps the card open for retry or reject.
+      if (!keepOpenAfterFailureRef.current) {
+        setPendingDraft(undefined);
+        setSaveError(undefined);
+        setLoadError(undefined);
+        setStoredWorkflow(undefined);
+        lastDraftKeyRef.current = null;
+        loadFailedRef.current = false;
+        setLoaded(true);
+      }
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    if (initialReloadAttemptedRef.current) {
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    // Reload path: check stored draft once on initial mount.
+    initialReloadAttemptedRef.current = true;
+    let reloadFinished = false;
+
+    void (async () => {
+      try {
         const storedDraft = await loadPendingWorkflowDraft(storage);
         if (cancelled) {
           return;
@@ -86,6 +141,7 @@ export const PendingWorkflowSaveCard = (): JSX.Element | null => {
           );
         }
       } finally {
+        reloadFinished = true;
         if (!cancelled) {
           setLoaded(true);
         }
@@ -94,20 +150,22 @@ export const PendingWorkflowSaveCard = (): JSX.Element | null => {
 
     return () => {
       cancelled = true;
+      if (!reloadFinished) {
+        // StrictMode unmount/remount must still run the initial reload once.
+        initialReloadAttemptedRef.current = false;
+      }
     };
   }, [approvalEntry]);
 
   const handleCancel = async (): Promise<void> => {
-    if (approvalEntry !== undefined && approvalEntry.kind === 'workflow' && !settledRef.current) {
-      settledRef.current = true;
-      approvalEntry.settle({ status: 'rejected' });
-      setApprovalEntry(undefined);
+    keepOpenAfterFailureRef.current = false;
+    const activeEntry = store.get(pendingApprovalAtom);
+    const draft =
+      pendingDraft ?? (activeEntry?.kind === 'workflow' ? activeEntry.draft : undefined);
+    if (draft !== undefined) {
+      await decidePendingApproval(store, storage, 'workflow', draft, false);
     }
-    // ApplyApprovalDecision for reject clears the draft + storage.
-    if (pendingDraft !== undefined) {
-      await applyApprovalDecision(storage, 'workflow', pendingDraft, false);
-      setPendingDraft(undefined);
-    }
+    setPendingDraft(undefined);
     setSaveError(undefined);
     setLoadError(undefined);
   };
@@ -120,35 +178,29 @@ export const PendingWorkflowSaveCard = (): JSX.Element | null => {
     setIsSaving(true);
 
     try {
-      const outcome = await applyApprovalDecision(storage, 'workflow', pendingDraft, true);
+      const outcome = await decidePendingApproval(store, storage, 'workflow', pendingDraft, true, {
+        onOutcome: next => {
+          keepOpenAfterFailureRef.current = next.status === 'failed';
+          if (next.status === 'failed') {
+            setSaveError(next.reason);
+          }
+        },
+      });
 
       if (outcome.status === 'approved') {
-        if (
-          approvalEntry !== undefined &&
-          approvalEntry.kind === 'workflow' &&
-          !settledRef.current
-        ) {
-          settledRef.current = true;
-          approvalEntry.settle(outcome);
-          setApprovalEntry(undefined);
-        }
         setPendingDraft(undefined);
         setSaveError(undefined);
         return;
       }
 
       if (outcome.status === 'failed') {
-        if (
-          approvalEntry !== undefined &&
-          approvalEntry.kind === 'workflow' &&
-          !settledRef.current
-        ) {
-          settledRef.current = true;
-          approvalEntry.settle(outcome);
-          setApprovalEntry(undefined);
-        }
         setSaveError(outcome.reason);
+        return;
       }
+
+      // Rejected or aborted settlement dismisses the card.
+      setPendingDraft(undefined);
+      setSaveError(undefined);
     } catch (error) {
       setSaveError(error instanceof Error ? error.message : "Couldn't save workflow.");
     } finally {
@@ -223,10 +275,7 @@ export const PendingWorkflowSaveCard = (): JSX.Element | null => {
                 <div className="space-y-1">
                   <p className="type-label text-foreground-muted">Runs on</p>
                   <p className="type-body break-all text-foreground">
-                    {pendingDraft.scopeOrigin}
-                    {pendingDraft.pathPrefix !== undefined && pendingDraft.pathPrefix !== ''
-                      ? pendingDraft.pathPrefix
-                      : ''}
+                    {formatWorkflowScope(pendingDraft)}
                   </p>
                 </div>
 

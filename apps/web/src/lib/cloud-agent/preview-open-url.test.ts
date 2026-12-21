@@ -1,3 +1,4 @@
+import type * as UtsContracts from '@kilocode/uts-contracts';
 import type {
   BrowserAuthority,
   BrowserAuthorityRead,
@@ -12,9 +13,10 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/config.server'),
   NEXTAUTH_URL: 'http://localhost:3000',
 }));
+let mockWorkerUrl = 'wss://worker.example.test';
 jest.mock('@kilocode/web-shared/lib/dotenvx', () => ({
   getEnvVariable: (name: string) =>
-    name === 'NEXT_PUBLIC_CLOUD_AGENT_NEXT_WS_URL' ? 'wss://worker.example.test' : '',
+    name === 'NEXT_PUBLIC_CLOUD_AGENT_NEXT_WS_URL' ? mockWorkerUrl : '',
 }));
 jest.mock('next/headers', () => ({
   headers: jest.fn(async () => new Headers({ cookie: 'synthetic-cookie' })),
@@ -31,7 +33,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   readBrowserAuthority: (...args: unknown[]) => mockReadAuthority(...args),
 }));
 
-import { issuePreviewOpen } from './preview-open-url';
+import { buildPreviewOpenUrl, issuePreviewOpen } from './preview-open-url';
 
 const USER = 'synthetic-user';
 const HANDLE = 'A'.repeat(43);
@@ -67,6 +69,7 @@ const entry = { userId: USER, worktreeId: WORKTREE, port: 3000 };
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockWorkerUrl = 'wss://worker.example.test';
   mockCredentialIssuance.mockResolvedValue(auth);
   mockSetup.mockReturnValue({
     environment: 'development',
@@ -83,11 +86,75 @@ it('issues the ticket from a live primary authority naming the same handle', asy
   expect(mockReadAuthority).toHaveBeenCalledWith('synthetic-cookie', false);
   expect(mockMintTicket).toHaveBeenCalledWith(
     HANDLE,
-    expect.objectContaining({ purpose: 'preview', resource_id: `preview/${WORKTREE}/3000` })
+    expect.objectContaining({
+      scope: 'cloud-agent-next:preview',
+      purpose: 'preview',
+      resource: 'cloud-agent-preview',
+      resource_id: `preview/${WORKTREE}/3000`,
+    })
   );
   expect(result.url).toContain('https://worker.example.test/preview/open');
   expect(result.url).toContain(`ticket=${TICKET}`);
   expect(result.url).toContain(`target=${WORKTREE}`);
+});
+
+it('encodes the requested path on the open hop', async () => {
+  const result = await issuePreviewOpen(entry, '/app page?q=a&b=c#top');
+
+  const url = new URL(result.url);
+  expect(url.pathname).toBe('/preview/open');
+  expect(url.searchParams.get('path')).toBe('/app page?q=a&b=c#top');
+});
+
+it('keeps a ws worker origin and its port on the open hop', () => {
+  mockWorkerUrl = 'ws://worker.example.test:8794';
+
+  const url = new URL(buildPreviewOpenUrl(TICKET, '/app page?q=a&b=c#top'));
+  expect(url.origin).toBe('http://worker.example.test:8794');
+  expect(url.pathname).toBe('/preview/open');
+  expect(url.searchParams.get('ticket')).toBe(TICKET);
+  expect(url.searchParams.get('path')).toBe('/app page?q=a&b=c#top');
+});
+
+it('derives the open hop path and ticket audience from the shared preview contract', async () => {
+  await jest.isolateModulesAsync(async () => {
+    try {
+      const actual = await jest.requireActual<typeof UtsContracts>('@kilocode/uts-contracts');
+      jest.doMock('@kilocode/uts-contracts', () => ({
+        ...actual,
+        UTS_PREVIEW_OPEN_PATH: '/sentinel/open',
+        UTS_PREVIEW_TICKET_AUDIENCE: 'sentinel-audience',
+      }));
+      const fresh = await import('./preview-open-url');
+
+      const openUrl = new URL(fresh.buildPreviewOpenUrl(TICKET));
+      expect(openUrl.pathname).toBe('/sentinel/open');
+
+      const result = await fresh.issuePreviewOpen(entry);
+      expect(mockMintTicket).toHaveBeenCalledWith(
+        HANDLE,
+        expect.objectContaining({ resource: 'sentinel-audience' })
+      );
+      expect(result.url).toContain('https://worker.example.test/sentinel/open');
+    } finally {
+      jest.dontMock('@kilocode/uts-contracts');
+    }
+  });
+});
+
+it('fails when the Worker URL is unset', () => {
+  mockWorkerUrl = '';
+
+  let error: unknown;
+  try {
+    buildPreviewOpenUrl(TICKET);
+  } catch (caught) {
+    error = caught;
+  }
+  expect(error).toMatchObject({
+    code: 'PRECONDITION_FAILED',
+    message: 'Preview is not configured',
+  });
 });
 
 it.each([

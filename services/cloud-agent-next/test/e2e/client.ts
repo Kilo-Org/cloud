@@ -27,6 +27,7 @@ import type {
 } from '@kilocode/session-ingest-contracts';
 import { mintApiToken, mintStreamTicket } from './auth.js';
 import { resolveFakeAdminToken } from './fake-llm-admin.js';
+import { createPredicateWaiterQueue } from './predicate-waiters.js';
 import { FAKE_SCOPE_MARKER_PREFIX, isFakeScopeToken } from './fake-llm-core.js';
 import type { FakeScenarioStatus } from './fake-llm-server.js';
 import { workerAccessHeaders } from './worker-access.js';
@@ -1318,10 +1319,10 @@ export function openStream(
   let currentGeneration = 0;
   let currentWs: WebSocket | undefined;
   let closeInfo: { code: number; reason: string } | null = null;
-  const listeners: Array<{
-    predicate: (event: StreamEvent) => boolean;
-    resolve: (event: StreamEvent | null) => void;
-  }> = [];
+  const waiters = createPredicateWaiterQueue<StreamEvent>({
+    findExisting: predicate => events.find(predicate),
+    isClosed: () => closed,
+  });
 
   function buildUrl(ticket: string): string {
     const url = new URL(`/stream`, wsBase);
@@ -1365,13 +1366,7 @@ export function openStream(
     }
     events.push(parsed);
     options.onEvent?.(parsed);
-    for (let i = listeners.length - 1; i >= 0; i--) {
-      const listener = listeners[i];
-      if (listener && listener.predicate(parsed)) {
-        listener.resolve(parsed);
-        listeners.splice(i, 1);
-      }
-    }
+    waiters.notify(parsed);
   }
 
   function openSocket(ticket: string): void {
@@ -1475,9 +1470,7 @@ export function openStream(
   function finalizeClose(): void {
     detachAbortListener();
     closed = true;
-    for (const listener of listeners.splice(0)) {
-      listener.resolve(null);
-    }
+    waiters.cancelAll();
   }
 
   function close(): void {
@@ -1513,23 +1506,7 @@ export function openStream(
     predicate: (event: StreamEvent) => boolean,
     timeoutMs: number
   ): Promise<StreamEvent | null> {
-    // Check existing events first so the predicate wins immediately when
-    // the target is already in history.
-    const existing = events.find(predicate);
-    if (existing) return Promise.resolve(existing);
-    if (closed) return Promise.resolve(null);
-    return new Promise(resolve => {
-      const timer = setTimeout(() => {
-        const idx = listeners.findIndex(l => l.resolve === resolveOnce);
-        if (idx >= 0) listeners.splice(idx, 1);
-        resolve(null);
-      }, timeoutMs);
-      function resolveOnce(event: StreamEvent | null): void {
-        clearTimeout(timer);
-        resolve(event);
-      }
-      listeners.push({ predicate, resolve: resolveOnce });
-    });
+    return waiters.waitFor(predicate, timeoutMs);
   }
 
   return {

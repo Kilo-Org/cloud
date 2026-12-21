@@ -1,5 +1,9 @@
 import { readRoute } from '../../src/control-plane/sandbox/routes.js';
 import { readRuntimeContract } from '../../src/control-plane/sandbox/runtime-contract.js';
+import {
+  adoptWorkspaceSpec,
+  workspaceSpecPayloadSchema,
+} from '../../src/control-plane/sandbox/workspace-spec.js';
 import { createExecutionContext, runInDurableObject, env, reset } from 'cloudflare:test';
 import { sealRuntimeAuthorization } from '@kilocode/worker-utils/runtime-authorization';
 import jwt from 'jsonwebtoken';
@@ -39,7 +43,6 @@ import { sessionDoName } from '../../src/session-identity.js';
 import { SessionSyncAuthorization } from '../../src/session-sync-authorization.js';
 import { SESSION_SYNC_LEASE_KEY } from '../../src/session-sync-hosted-lease.js';
 import { hostedLeaseTransitionId } from '../../src/session-sync-hosted-lifecycle.js';
-import type { AgentSandboxProvider } from '../../src/types.js';
 import type { ProviderAdapter, StopResult } from '../../src/sandbox-control/provider.js';
 import type * as LocalCredentialTransport from '../../src/uts-local-credentials.js';
 
@@ -94,7 +97,8 @@ vi.mock('../../src/uts-local-credentials.js', async importOriginal => {
       if (method === 'DELETE') return { status: 'ok', body: {} };
       // The grant is keyed by session so a re-issue keeps its id and expiry: a rotated handle
       // preserves the canonical grant expiry.
-      const key = String((body as { session_id?: unknown }).session_id ?? 'scope');
+      const rawSessionId = (body as { session_id?: unknown }).session_id;
+      const key = typeof rawSessionId === 'string' ? rawSessionId : 'scope';
       let grant = grants.get(key);
       if (grant === undefined) {
         grant = {
@@ -176,7 +180,7 @@ function metadata(input: {
       workspacePath: `/workspace/${directory}`,
       branchName: 'kilo/test-branch',
       sandboxId: input.sandboxId,
-      sandboxProvider: 'vercel' as AgentSandboxProvider,
+      sandboxProvider: 'cloudflare-containers',
     },
     lifecycle: { version: 1, timestamp: 1 },
   });
@@ -248,7 +252,6 @@ function createProvider(): FakeProvider {
     async logs() {
       return '';
     },
-    async applyContainedCredentials() {},
   };
   return provider;
 }
@@ -297,10 +300,7 @@ async function createSession(input: {
       turn: { type: 'prompt', prompt: 'hello' },
       agent: { mode: 'code', model: 'test/model' },
     },
-    sandboxSelection: {
-      provider: 'vercel',
-      byoc: { organizationId: ORG_ID, credentialId: '22222222-2222-4222-8222-222222222222' },
-    },
+    sandboxSelection: { provider: 'cloudflare-containers' },
     ...(input.seal ? { runtimeAuthorizationSeal: input.seal } : {}),
   });
   return sessionStub;
@@ -338,7 +338,7 @@ async function createSharedScope(
   const sandboxId = await generateSandboxId(creatorId);
   const provider = createProvider();
   const sandbox = await installSandbox(sandboxId, provider);
-  const origin = await fakeRuntimeProxyOrigin(sandboxId, 'vercel');
+  const origin = await fakeRuntimeProxyOrigin(sandboxId);
 
   const memberIds = [creatorId];
   for (let index = 1; index < memberCount; index += 1) memberIds.push(newSessionId());
@@ -788,7 +788,6 @@ describe('adopted-handle proxy scope view', () => {
     expect(fence?.scopeView).toEqual({
       scopeId: worktreeId,
       expectedOrganizationId: ORG_ID,
-      memberRootKiloSessionIds: [creator.kiloId, sibling.kiloId],
       memberRoots: [
         { kiloSessionId: creator.kiloId, cloudAgentSessionId: creator.sessionId },
         { kiloSessionId: sibling.kiloId, cloudAgentSessionId: sibling.sessionId },
@@ -811,7 +810,9 @@ describe('adopted-handle proxy scope view', () => {
         originProof: origin,
       };
       expect(
-        (await sandbox.getRuntimeCredentialProxyFence(input))?.scopeView?.memberRootKiloSessionIds
+        (await sandbox.getRuntimeCredentialProxyFence(input))?.scopeView?.memberRoots.map(
+          root => root.kiloSessionId
+        )
       ).toEqual([creator.kiloId, sibling.kiloId]);
       await runInDurableObject(sandbox, (_instance, state) => {
         const db = drizzle(state.storage);
@@ -836,7 +837,9 @@ describe('adopted-handle proxy scope view', () => {
         }
       });
       expect(
-        (await sandbox.getRuntimeCredentialProxyFence(input))?.scopeView?.memberRootKiloSessionIds
+        (await sandbox.getRuntimeCredentialProxyFence(input))?.scopeView?.memberRoots.map(
+          root => root.kiloSessionId
+        )
       ).toEqual([creator.kiloId]);
     }
   );
@@ -922,6 +925,37 @@ describe('SandboxControlV2 scope-handle resolution', () => {
     expect(outcome.organizationId).toBe(ORG_ID);
   });
 
+  it('does not fall back through a Factory workspace even with an accepted shared handle', async () => {
+    const { sandbox, members, origin, worktreeId } = await createSharedScope(2);
+    const [issuer] = members;
+    if (!issuer) throw new Error('Expected a handle issuer');
+    await setAuthorizationState(issuer.stub, 'revoked');
+    await expect(resolveHandle(sandbox, issuer.handle, origin)).resolves.toMatchObject({
+      type: 'served',
+    });
+    await runInDurableObject(sandbox, (_instance, state) => {
+      adoptWorkspaceSpec(drizzle(state.storage), {
+        workspaceId: worktreeId,
+        contract: 'sandbox_v1',
+        origin: 'sandbox-v1',
+        spec: workspaceSpecPayloadSchema.parse({
+          factoryGrantId: crypto.randomUUID(),
+          mode: 'repository',
+          directory: worktreeId,
+          owner: { userId: USER_ID, orgId: ORG_ID },
+          payer: { type: 'org', id: ORG_ID },
+          provider: 'kilo-managed',
+          providerBinding: { kind: 'cloudflare-containers' },
+          allocation: 'cloudflare-containers-standard-3',
+          repositories: [{ fullName: 'acme/repo' }],
+        }),
+      });
+    });
+    await expect(resolveHandle(sandbox, issuer.handle, origin)).resolves.toEqual({
+      type: 'denied',
+    });
+  });
+
   it('serves a scope handle only with this sandbox origin proof', async () => {
     const { sandbox, members, scopeGrantId, origin } = await createSharedScope(2);
     const [creator] = members;
@@ -934,7 +968,7 @@ describe('SandboxControlV2 scope-handle resolution', () => {
     );
     await setAuthorizationState(creator!.stub, 'revoked');
     const otherSandboxId = await generateSandboxId(newSessionId());
-    const otherOrigin = await fakeRuntimeProxyOrigin(otherSandboxId, 'vercel');
+    const otherOrigin = await fakeRuntimeProxyOrigin(otherSandboxId);
 
     for (const proof of [undefined, otherOrigin]) {
       expect(await resolveHandle(sandbox, creator!.handle, proof)).toEqual({ type: 'denied' });
@@ -1427,10 +1461,7 @@ describe('hosted precreate recovery', () => {
         worktreeId: scope.worktreeId,
       }),
       runtimeAuthorizationSeal: auth.seal,
-      sandboxSelection: {
-        provider: 'vercel' as const,
-        byoc: { organizationId: ORG_ID, credentialId: '22222222-2222-4222-8222-222222222222' },
-      },
+      sandboxSelection: { provider: 'cloudflare-containers' as const },
     };
 
     const first = await runInDurableObject(stub, async (instance, state) => {
@@ -1502,10 +1533,7 @@ describe('hosted precreate recovery', () => {
         worktreeId: scope.worktreeId,
       }),
       runtimeAuthorizationSeal: auth.seal,
-      sandboxSelection: {
-        provider: 'vercel' as const,
-        byoc: { organizationId: ORG_ID, credentialId: '22222222-2222-4222-8222-222222222222' },
-      },
+      sandboxSelection: { provider: 'cloudflare-containers' as const },
     };
     return { kiloId, stub, input };
   }

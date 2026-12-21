@@ -26,7 +26,7 @@ const COMPATIBILITY = {
   date: '2026-06-03',
   // `unhandled_rejection_after_microtask_checkpoint` is the default from
   // 2026-03-03 on, and workerd refuses the listing there.
-  flags: ['nodejs_compat'],
+  flags: ['nodejs_compat', 'webcrypto_modern_algorithms'],
 };
 
 type Effective = ReturnType<typeof unstable_readConfig>;
@@ -42,6 +42,7 @@ const BINDING_KINDS = [
   'd1_databases',
   'dispatch_namespaces',
   'durable_objects',
+  'federated_credentials',
   'hyperdrive',
   'images',
   'k2',

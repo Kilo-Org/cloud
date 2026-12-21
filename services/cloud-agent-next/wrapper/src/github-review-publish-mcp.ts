@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 import { z } from 'zod';
 import { createInterface } from 'node:readline';
+import type { CodeReviewPublicationErrorCode } from '../../src/shared/control-plane-protocol.js';
 import {
   GITHUB_REVIEW_API_BASE_ENV,
   GITHUB_REVIEW_PUBLICATION_FAILURE_MARKER,
@@ -26,17 +27,47 @@ const COUNCIL_BLOCK_PATTERN =
   /<!-- kilo-council-verdict:start -->[\s\S]*?<!-- kilo-council-verdict:end -->/g;
 const USAGE_FOOTER_MARKER = '<!-- kilo-usage -->';
 const GUIDANCE_FOOTER_MARKER = '<!-- kilo-review-guidance -->';
+const REVIEW_SUMMARY_MISSING_MARKER = '<!-- kilo-review-summary-missing -->';
 const FOOTER_MARKERS = [USAGE_FOOTER_MARKER, GUIDANCE_FOOTER_MARKER];
 const FOOTER_TAIL_MAX_LENGTH = 2_000;
+const MAX_SANITIZE_PASSES = 16;
 
-export type GitHubReviewPublishErrorCode =
-  | 'locked'
-  | 'rate_limited'
-  | 'scan_limit'
-  | 'forbidden'
-  | 'misconfigured'
-  | 'rejected_body'
-  | 'unverified';
+const HISTORY_BLOCK_DELIMITERS = ['<!-- kilo-review-history -->', '<!-- /kilo-review-history -->'];
+const COUNCIL_BLOCK_DELIMITERS = [
+  '<!-- kilo-council-verdict:start -->',
+  '<!-- kilo-council-verdict:end -->',
+];
+// Markers that may sit inside a block delimiter or footer, hiding it until the
+// marker is removed. They are stripped before block matching so a reassembled
+// reserved block is still removed as a whole.
+const INNER_MARKERS = [
+  GITHUB_REVIEW_SUMMARY_MARKER,
+  GITHUB_REVIEW_PUBLICATION_FAILURE_MARKER,
+  REVIEW_SUMMARY_MISSING_MARKER,
+  '<!-- kilo-review-history-entry -->',
+  USAGE_FOOTER_MARKER,
+  GUIDANCE_FOOTER_MARKER,
+];
+// Every marker the publisher reserves. Model-authored bodies must not contain
+// any of them, paired or dangling, so trusted blocks cannot be forged.
+const RESERVED_MARKERS = [
+  ...INNER_MARKERS,
+  ...HISTORY_BLOCK_DELIMITERS,
+  ...COUNCIL_BLOCK_DELIMITERS,
+];
+
+function stripMarkers(value: string, markers: readonly string[]): string {
+  let result = value;
+  for (const marker of markers) result = result.replaceAll(marker, '');
+  return result;
+}
+
+function stripFooter(value: string): string {
+  const footer = extractFooter(value);
+  return footer ? value.slice(0, footer.start) : value;
+}
+
+export type GitHubReviewPublishErrorCode = CodeReviewPublicationErrorCode;
 
 export class GitHubReviewPublishError extends Error {
   readonly code: GitHubReviewPublishErrorCode;
@@ -96,12 +127,22 @@ function firstCouncilBlock(body: string): string | null {
  * review wording remains.
  */
 export function extractSummaryRemainder(body: string): string {
-  let value = body.replace(HISTORY_BLOCK_PATTERN, '');
-  value = value.replace(COUNCIL_BLOCK_PATTERN, '');
-  const footer = extractFooter(value);
-  if (footer) value = value.slice(0, footer.start);
-  value = value.replaceAll(GITHUB_REVIEW_SUMMARY_MARKER, '');
-  value = value.replaceAll(GITHUB_REVIEW_PUBLICATION_FAILURE_MARKER, '');
+  let value = body;
+  // Iterate to a fixed point: removing a marker can reassemble a reserved
+  // block or another marker that an earlier pass did not match. Cap the passes
+  // so deeply nested marker fragments cannot make sanitization quadratic; if
+  // the cap is reached a reserved marker remains and composeReviewSummary
+  // rejects the body.
+  for (let pass = 0; pass < MAX_SANITIZE_PASSES; pass++) {
+    const before = value;
+    value = stripFooter(value);
+    value = stripMarkers(value, INNER_MARKERS);
+    value = stripFooter(value);
+    value = value.replace(HISTORY_BLOCK_PATTERN, '');
+    value = value.replace(COUNCIL_BLOCK_PATTERN, '');
+    value = stripMarkers(value, RESERVED_MARKERS);
+    if (value === before) break;
+  }
   return value.trim();
 }
 
@@ -116,8 +157,14 @@ export function composeReviewSummary(input: {
   modelBody: string;
   existingBody?: string;
 }): ComposedSummary {
+  if (input.modelBody.length > GITHUB_COMMENT_MAX_CHARACTERS) {
+    return { ok: false, reason: 'rejected_body' };
+  }
   const remainder = extractSummaryRemainder(input.modelBody);
   if (remainder.length === 0) return { ok: false, reason: 'rejected_body' };
+  if (RESERVED_MARKERS.some(marker => remainder.includes(marker))) {
+    return { ok: false, reason: 'rejected_body' };
+  }
 
   let composed = `${GITHUB_REVIEW_SUMMARY_MARKER}\n\n${remainder}`;
   if (input.existingBody !== undefined) {
@@ -167,6 +214,136 @@ function parseRetryAfterMs(header: string | null, now: number): number | null {
   const date = Date.parse(trimmed);
   if (Number.isNaN(date)) return null;
   return Math.max(0, date - now);
+}
+
+type LinkPages = { next: number | null; last: number | null };
+
+function splitLinkEntries(header: string): string[] {
+  const entries: string[] = [];
+  let start = 0;
+  let inAngle = false;
+  let inQuote = false;
+  let escaped = false;
+  for (let index = 0; index < header.length; index++) {
+    const char = header[index];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (inQuote) {
+      if (char === '\\') escaped = true;
+      else if (char === '"') inQuote = false;
+      continue;
+    }
+    if (inAngle) {
+      if (char === '>') inAngle = false;
+      continue;
+    }
+    if (char === '<') {
+      inAngle = true;
+      continue;
+    }
+    if (char === '"') {
+      inQuote = true;
+      continue;
+    }
+    if (char === ',') {
+      entries.push(header.slice(start, index));
+      start = index + 1;
+    }
+  }
+  entries.push(header.slice(start));
+  return entries;
+}
+
+function parseLinkParams(input: string): Record<string, string> {
+  const params: Record<string, string> = {};
+  let index = 0;
+  while (index < input.length) {
+    while (index < input.length && (input[index] === ';' || /\s/.test(input[index]))) index++;
+    if (index >= input.length) break;
+    const keyStart = index;
+    while (
+      index < input.length &&
+      input[index] !== '=' &&
+      input[index] !== ';' &&
+      !/\s/.test(input[index])
+    ) {
+      index++;
+    }
+    const key = input.slice(keyStart, index).toLowerCase();
+    while (index < input.length && /\s/.test(input[index])) index++;
+    if (input[index] !== '=') continue;
+    index++;
+    while (index < input.length && /\s/.test(input[index])) index++;
+    let value = '';
+    if (input[index] === '"') {
+      index++;
+      while (index < input.length) {
+        const char = input[index];
+        if (char === '\\' && index + 1 < input.length) {
+          value += input[index + 1];
+          index += 2;
+          continue;
+        }
+        if (char === '"') {
+          index++;
+          break;
+        }
+        value += char;
+        index++;
+      }
+    } else {
+      const valueStart = index;
+      while (index < input.length && input[index] !== ';' && !/\s/.test(input[index])) index++;
+      value = input.slice(valueStart, index);
+    }
+    if (key.length > 0) params[key] = value;
+  }
+  return params;
+}
+
+function parseLinkPage(rawUrl: string): number | null {
+  let url: URL;
+  try {
+    url = new URL(rawUrl, 'https://api.github.com');
+  } catch {
+    return null;
+  }
+  const values = url.searchParams.getAll('page');
+  if (values.length !== 1 || !/^[1-9]\d*$/.test(values[0])) return null;
+  const page = Number(values[0]);
+  return Number.isSafeInteger(page) ? page : null;
+}
+
+function parseLinkHeader(header: string | null): LinkPages | null {
+  if (header === null || header.trim().length === 0) return null;
+  let valid = false;
+  let sawNext = false;
+  let next: number | null = null;
+  let last: number | null = null;
+  for (const rawEntry of splitLinkEntries(header)) {
+    const entry = rawEntry.trim();
+    if (!entry.startsWith('<')) continue;
+    const close = entry.indexOf('>');
+    if (close < 0) continue;
+    const rawUrl = entry.slice(1, close).trim();
+    if (rawUrl.length === 0) continue;
+    const params = parseLinkParams(entry.slice(close + 1));
+    const rels = (params.rel ?? '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (rels.length === 0) continue;
+    valid = true;
+    if (rels.includes('next')) {
+      sawNext = true;
+      if (next === null) next = parseLinkPage(rawUrl);
+    }
+    if (rels.includes('last') && last === null) {
+      last = parseLinkPage(rawUrl);
+    }
+  }
+  if (!valid) return null;
+  if (sawNext && next === null) return null;
+  return { next, last };
 }
 
 function githubHeaders(token: string): Record<string, string> {
@@ -241,7 +418,7 @@ export function createGitHubReviewPublisher(
     method: 'GET' | 'POST' | 'PATCH',
     path: string,
     options: { signal: AbortSignal; body?: unknown; retryAllowed: boolean }
-  ): Promise<{ status: number; json: unknown }> {
+  ): Promise<{ status: number; headers: Headers; json: unknown }> {
     const response = await request(method, path, {
       signal: options.signal,
       ...(options.body !== undefined ? { body: options.body } : {}),
@@ -270,7 +447,7 @@ export function createGitHubReviewPublisher(
     if (response.status < 200 || response.status >= 300) {
       throw new GitHubReviewPublishError('unverified', `status ${response.status}`);
     }
-    return { status: response.status, json: response.json };
+    return { status: response.status, headers: response.headers, json: response.json };
   }
 
   async function verifyComment(
@@ -317,22 +494,124 @@ export function createGitHubReviewPublisher(
     const composedNew = composeReviewSummary({ modelBody: body });
     if (!composedNew.ok) throw new GitHubReviewPublishError('rejected_body');
 
+    type CommentPage = { rawCount: number; comments: GitHubComment[]; link: LinkPages | null };
     const comments: GitHubComment[] = [];
     let reachedScanLimit = false;
-    for (let page = 1; page <= MAX_ISSUE_COMMENT_PAGES; page++) {
-      if (signal.aborted) throw new GitHubReviewPublishError('unverified');
+
+    const fetchCommentPage = async (
+      page: number,
+      requestSignal: AbortSignal
+    ): Promise<CommentPage> => {
       const response = await performRequest(
         'GET',
         `/repos/${target.repo}/issues/${target.pullRequestNumber}/comments?per_page=${ISSUE_COMMENTS_PER_PAGE}&page=${page}`,
-        { signal, retryAllowed: true }
+        { signal: requestSignal, retryAllowed: true }
       );
       const pageItems = Array.isArray(response.json) ? response.json : [];
+      const pageComments: GitHubComment[] = [];
       for (const item of pageItems) {
         const parsed = GitHubCommentSchema.safeParse(item);
-        if (parsed.success) comments.push(parsed.data);
+        if (parsed.success) pageComments.push(parsed.data);
       }
-      if (pageItems.length === 0) break;
-      reachedScanLimit = page === MAX_ISSUE_COMMENT_PAGES;
+      return {
+        rawCount: pageItems.length,
+        comments: pageComments,
+        link: parseLinkHeader(response.headers.get('link')),
+      };
+    };
+
+    const appendPage = (page: CommentPage): void => {
+      for (const comment of page.comments) comments.push(comment);
+    };
+
+    if (signal.aborted) throw new GitHubReviewPublishError('unverified');
+    const firstPage = await fetchCommentPage(1, signal);
+    appendPage(firstPage);
+
+    let nextPage: number | null = null;
+    const firstLink = firstPage.link;
+    if (firstLink !== null) {
+      const advertisedNext = firstLink.next;
+      if (advertisedNext !== null && advertisedNext > 1) {
+        if (advertisedNext > MAX_ISSUE_COMMENT_PAGES) {
+          reachedScanLimit = true;
+        } else {
+          const batchEnd =
+            firstLink.last !== null && firstLink.last >= advertisedNext
+              ? Math.min(firstLink.last, MAX_ISSUE_COMMENT_PAGES)
+              : advertisedNext;
+          const pages: number[] = [];
+          for (let page = advertisedNext; page <= batchEnd; page++) pages.push(page);
+          const batchController = new AbortController();
+          const onAbort = () => batchController.abort();
+          if (signal.aborted) batchController.abort();
+          signal.addEventListener('abort', onAbort, { once: true });
+          let batchPages: CommentPage[];
+          try {
+            batchPages = await Promise.all(
+              pages.map(page => fetchCommentPage(page, batchController.signal))
+            );
+          } catch (error) {
+            batchController.abort();
+            throw error;
+          } finally {
+            signal.removeEventListener('abort', onAbort);
+          }
+          for (const page of batchPages) appendPage(page);
+          const lastFetchedPage = pages[pages.length - 1];
+          const lastPage = batchPages[batchPages.length - 1];
+          const lastLink = lastPage.link;
+          if (lastLink !== null) {
+            if (lastLink.next !== null) {
+              if (
+                lastFetchedPage >= MAX_ISSUE_COMMENT_PAGES ||
+                lastLink.next > MAX_ISSUE_COMMENT_PAGES
+              ) {
+                reachedScanLimit = true;
+              } else if (lastLink.next > lastFetchedPage) {
+                nextPage = lastLink.next;
+              }
+            }
+          } else if (lastPage.rawCount >= ISSUE_COMMENTS_PER_PAGE) {
+            if (lastFetchedPage >= MAX_ISSUE_COMMENT_PAGES) reachedScanLimit = true;
+            else nextPage = lastFetchedPage + 1;
+          }
+        }
+      }
+    } else if (firstPage.rawCount >= ISSUE_COMMENTS_PER_PAGE) {
+      if (MAX_ISSUE_COMMENT_PAGES <= 1) reachedScanLimit = true;
+      else nextPage = 2;
+    }
+
+    while (nextPage !== null) {
+      if (signal.aborted) throw new GitHubReviewPublishError('unverified');
+      const pageNumber = nextPage;
+      const page = await fetchCommentPage(pageNumber, signal);
+      appendPage(page);
+      const pageLink = page.link;
+      if (pageLink !== null) {
+        if (pageLink.next !== null) {
+          if (pageNumber >= MAX_ISSUE_COMMENT_PAGES || pageLink.next > MAX_ISSUE_COMMENT_PAGES) {
+            reachedScanLimit = true;
+            nextPage = null;
+          } else if (pageLink.next > pageNumber) {
+            nextPage = pageLink.next;
+          } else {
+            nextPage = null;
+          }
+        } else {
+          nextPage = null;
+        }
+      } else if (page.rawCount >= ISSUE_COMMENTS_PER_PAGE) {
+        if (pageNumber >= MAX_ISSUE_COMMENT_PAGES) {
+          reachedScanLimit = true;
+          nextPage = null;
+        } else {
+          nextPage = pageNumber + 1;
+        }
+      } else {
+        nextPage = null;
+      }
     }
 
     const owned = comments.filter(comment => String(comment.user?.id ?? '') === target.botUserId);

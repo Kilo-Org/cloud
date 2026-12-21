@@ -3,8 +3,10 @@ import type { User } from '@kilocode/db';
 import { isOrganizationBot } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import {
   getProvider,
+  type GetProviderResult,
   type ProviderRoute,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/get-provider';
+import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import type { ProviderType } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import type { FailoverRoute } from '@kilocode/web-shared/lib/ai-gateway/providers/route-failover';
 import type { AiProviderMetadataCapture } from '@kilocode/web-shared/lib/r2/kilo-routing-decision';
@@ -77,6 +79,7 @@ import {
 import type { getEffectiveProviderPrivacy } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
 import type { ValidatedGatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/handlers/llm-proxy-request';
 import type { AdmittedModelResolution } from '@kilocode/web-shared/lib/ai-gateway/handlers/llm-proxy-model-resolution';
+import { ISOLATED_INFERENCE_MODEL } from './isolated-inference';
 
 /**
  * The OpenRouter provider slug each delegated route stands for in the organization provider
@@ -109,6 +112,7 @@ type ProviderPolicyInput = {
   organizationGroupPolicyPromise: Promise<EffectiveOrganizationModelPolicy | null>;
   /** A benchmark measurement: Kilo's own route only, no stored key and no subscription route. */
   managedRoutesOnly?: boolean;
+  isolated?: boolean;
   /**
    * Tags an authoritative pre-provider payer refusal with the Worker's reason so it can rotate
    * to another payer. Only identity, membership and balance/allowance refusals qualify: they
@@ -230,32 +234,48 @@ export async function resolveProviderAndPolicy(
     plan: organizationAccount?.plan,
     settings: organizationAccount?.settings,
   });
-  let getProviderResult;
+  let getProviderResult: GetProviderResult;
   try {
-    getProviderResult = await getProvider({
-      requestedModel: model,
-      request,
-      user,
-      organizationId: input.organizationId,
-      botId: input.botId,
-      boundedSpending: input.boundedSpending,
-      countryCode: input.countryCode,
-      taskId: input.taskId,
-      getRoutingProviderConfig: async () =>
-        (isAnonymous ? undefined : (await getAccessCheck()).effectiveProviderConfig) ??
-        request.body.provider,
-      getAllowedProviders: async () =>
-        isAnonymous ? undefined : (await getAccessCheck()).allowedProviders,
-      isDirectByokProviderAllowed: isDirectByokServingAllowed,
-      kiloIgnoredProviders,
-      openRouterDisabled: organizationGatewaySettings.openRouterDisabled,
-      managedRoutesOnly: input.managedRoutesOnly,
-      onDecision: decision => input.providerMetadataCapture?.captureRoutingDecision(decision),
-      loadStoredByokKeys: input.loadStoredByokKeys,
-      byokKiloCreditsFallback,
-      // An auto model always may fall back; see `GetProviderInput.autoModel`.
-      autoModel: modelResolution.kind === 'routed',
-    });
+    if (input.isolated) {
+      if (model !== ISOLATED_INFERENCE_MODEL || isAnonymous)
+        return reject(modelNotAllowedResponse());
+      getProviderResult = {
+        kind: 'provider',
+        routes: [
+          () =>
+            Promise.resolve({
+              provider: { ...OPENROUTER, refuseRedirects: true },
+              userByok: null,
+              isFree: false,
+              bypassAccessCheck: false,
+            }),
+        ],
+      };
+    } else
+      getProviderResult = await getProvider({
+        requestedModel: model,
+        request,
+        user,
+        organizationId: input.organizationId,
+        botId: input.botId,
+        boundedSpending: input.boundedSpending,
+        countryCode: input.countryCode,
+        taskId: input.taskId,
+        getRoutingProviderConfig: async () =>
+          (isAnonymous ? undefined : (await getAccessCheck()).effectiveProviderConfig) ??
+          request.body.provider,
+        getAllowedProviders: async () =>
+          isAnonymous ? undefined : (await getAccessCheck()).allowedProviders,
+        isDirectByokProviderAllowed: isDirectByokServingAllowed,
+        kiloIgnoredProviders,
+        openRouterDisabled: organizationGatewaySettings.openRouterDisabled,
+        managedRoutesOnly: input.managedRoutesOnly,
+        onDecision: decision => input.providerMetadataCapture?.captureRoutingDecision(decision),
+        loadStoredByokKeys: input.loadStoredByokKeys,
+        byokKiloCreditsFallback,
+        // An auto model always may fall back; see `GetProviderInput.autoModel`.
+        autoModel: modelResolution.kind === 'routed',
+      });
   } catch (error) {
     if (error instanceof GatewayRoutingConfigUnavailableError) {
       return reject(temporarilyUnavailableResponse());
@@ -386,7 +406,9 @@ export async function resolveProviderAndPolicy(
 
     const unavailableCheck =
       modelResolution.kind === 'direct' ? isUnavailableModel : isConfiguredUnavailableModel;
-    const resolvedUnavailableTarget = await resolveOpenRouterModelAlias(model);
+    const resolvedUnavailableTarget = input.isolated
+      ? model
+      : await resolveOpenRouterModelAlias(model);
     const signedEntryModel =
       modelResolution.kind === 'routed' ? modelResolution.signedEntryModel : undefined;
     if (
@@ -506,16 +528,18 @@ export async function resolveProviderAndPolicy(
     }
   }
 
-  // The free class belongs to the model that is served and billed, which a `~` alias names by its target.
+  // Privacy restrictions follow the model receiving the prompt, even for a paid alias.
   // Direct BYOK routes drop the provider object before the request leaves, so Kilo neither
   // verifies nor enforces `zdr` or prompt retention at an organization's private provider, even
   // when it serves a catalog id.
-  const dataCollectionModel = await resolveOpenRouterModelAlias(model);
-  const dataCollectionRejected = await dataCollectionPolicyRejection(
-    dataCollectionModel,
-    request.body.provider
-  );
-  if (dataCollectionRejected) return reject(dataCollectionRejected);
+  if (!input.isolated) {
+    const dataCollectionModel = await resolveOpenRouterModelAlias(model);
+    const dataCollectionRejected = await dataCollectionPolicyRejection(
+      dataCollectionModel,
+      request.body.provider
+    );
+    if (dataCollectionRejected) return reject(dataCollectionRejected);
+  }
 
   if (input.customLlm?.definition.public) {
     // Organization policy composes the forwarded provider object, so intersect the caller's own

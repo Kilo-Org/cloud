@@ -36,6 +36,7 @@ export function useOrganizationModels(
 ): UseOrganizationModelsReturn {
   const {
     data: openRouterModels,
+    cloudAgentModelAvailable,
     isLoading: isLoadingOpenRouter,
     isChecking,
     error,
@@ -73,7 +74,7 @@ export function useOrganizationModels(
     hasLoadedModels: openRouterModels !== undefined,
     catalogFailed: Boolean(error),
     catalogChecking: isChecking,
-    cloudAgentModelAvailable: openRouterModels?.cloudAgentModelAvailable,
+    cloudAgentModelAvailable,
     refreshCatalog: refetch,
     invalidateCatalog: invalidate,
     contextLengthByModelId,

@@ -22,7 +22,10 @@ export type {
   NativeSnapshotProjection,
   NativeSnapshotSession,
 } from './native-sync-snapshot';
-export { readNativeConversation } from './native-conversation-source';
+export {
+  clearNativeConversationProjectionCache,
+  readNativeConversation,
+} from './native-conversation-source';
 export type {
   NativeConversation,
   NativePendingRequests,
@@ -42,6 +45,8 @@ export { CLI_MODEL_ID, cliModelLabel } from './cli-model';
 export type {
   ActiveSessionType,
   CloudAgentModelOverride,
+  CreateSessionManagerConfig,
+  PaginatedSessionManagerConfig,
   SessionManager,
   SessionManagerConfig,
   SessionManagerAtoms,
@@ -79,8 +84,6 @@ export type { SessionSnapshotFailure, SessionSnapshotFailureKind } from './snaps
 export { cloudMessageInfoSchema, cloudMessagePartSchema } from './cloud-conversation-schemas';
 export { normalize, normalizeCliEvent, isChatEvent, projectSessionGoal } from './normalizer';
 export type { NormalizedEvent, ChatEvent, ChatEventVersion, ServiceEvent } from './normalizer';
-
-export { reduce } from './reducer';
 
 export { createChatProcessor } from './chat-processor';
 export type { ChatProcessor, ChatProcessorOptions } from './chat-processor';
@@ -171,7 +174,7 @@ export type { Connection, ConnectionConfig } from './cloud-agent-connection';
 export { createMemoryStorage } from './storage/memory';
 export { createJotaiStorage } from './storage/jotai';
 export type { JotaiSessionStorage, JotaiStore } from './storage/jotai';
-export type { SessionStorage, SessionSubscriptionKey, StorageMutation } from './storage/types';
+export type { SessionStorage, SessionSubscriptionKey } from './storage/types';
 
 export { stripPartContentIfFile, getStepFinishRoutedModel } from './part-utils';
 export type { RoutedModelRef } from './part-utils';

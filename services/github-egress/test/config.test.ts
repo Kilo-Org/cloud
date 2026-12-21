@@ -40,7 +40,6 @@ describe('readConfig', () => {
     const config = readConfig({
       ...BASE,
       GITHUB_EGRESS_PORT: '9000',
-      GITHUB_EGRESS_STS_ENVIRONMENTS: 'production, production',
       GITHUB_EGRESS_ORG_REQUESTS_PER_MINUTE: '10',
       GITHUB_EGRESS_CALLER_REQUESTS_PER_MINUTE: '20',
       GITHUB_EGRESS_MAX_IN_FLIGHT_PER_CALLER: '3',
@@ -94,13 +93,4 @@ describe('readConfig', () => {
       })
     ).toThrow(/GITHUB_EGRESS_CALLER_REQUESTS_PER_MINUTE/);
   });
-
-  it.each(['development', 'staging', 'staging,production', 'production,development'])(
-    'refuses the STS environment list %s',
-    value => {
-      expect(() => readConfig({ ...BASE, GITHUB_EGRESS_STS_ENVIRONMENTS: value })).toThrow(
-        /GITHUB_EGRESS_STS_ENVIRONMENTS/
-      );
-    }
-  );
 });

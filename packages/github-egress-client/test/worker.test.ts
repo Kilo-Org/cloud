@@ -10,6 +10,11 @@ const EGRESS_ORIGIN = 'https://egress.example.com';
 const CALLER = 'cloudflare-security-sync';
 const ORGANIZATION_ID = '11111111-2222-3333-4444-555555555555';
 const STS_TOKEN = 'sts-example-service-token';
+const BROKER_PROOF: BrokerProofOptions = {
+  key: 'egress-test-broker-key-that-is-long-enough-01234567890',
+  caller: CALLER,
+  environment: 'production',
+};
 
 function fakeTokens(): ServiceTokens {
   return { get: vi.fn(async () => STS_TOKEN) };
@@ -73,7 +78,10 @@ describe('createWorkerGitHubEgressFetch', () => {
       createWorkerGitHubEgressFetch(
         { GITHUB_EGRESS_ORIGIN: EGRESS_ORIGIN },
         CALLER,
-        ORGANIZATION_ID
+        ORGANIZATION_ID,
+        {
+          brokerProof: BROKER_PROOF,
+        }
       )
     ).toThrow('STS');
     expect(logSpy).toHaveBeenCalledWith(
@@ -86,14 +94,8 @@ describe('createWorkerGitHubEgressFetch', () => {
     expect(logSpy).toHaveBeenCalledTimes(1);
   });
 
-  it.each([false, true])('reuses one STS client with proof enabled = %s', async withProof => {
-    const brokerProof: BrokerProofOptions | undefined = withProof
-      ? {
-          key: 'egress-test-broker-key-that-is-long-enough-01234567890',
-          caller: CALLER,
-          environment: 'production',
-        }
-      : undefined;
+  it('reuses one STS client and sends a caller proof', async () => {
+    const brokerProof = BROKER_PROOF;
     const mintTokens = vi.fn<MintBinding['mintTokens']>(async request => ({
       status: 'ok',
       tokens: request.tokens.map(({ audience, scope }) => ({
@@ -127,6 +129,6 @@ describe('createWorkerGitHubEgressFetch', () => {
     const request = {
       tokens: [{ audience: 'github-egress-rest', scope: `github-egress-rest:${CALLER}` }],
     };
-    expect(mintTokens).toHaveBeenCalledWith(request, ...(withProof ? [expect.any(String)] : []));
+    expect(mintTokens).toHaveBeenCalledWith(request, expect.any(String));
   });
 });

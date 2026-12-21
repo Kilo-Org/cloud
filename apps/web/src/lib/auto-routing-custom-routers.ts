@@ -8,6 +8,7 @@ import {
   CustomRouterClientEntryIdSchema,
   OwnerTypeSchema,
   CustomRouterSlugSchema,
+  MAX_CUSTOM_ROUTER_STATUS_BATCH_SIZE,
   MAX_CUSTOM_ROUTERS_PER_OWNER,
   MAX_CUSTOM_ROUTER_ENTRIES,
   RegisterClientEntryRequestSchema,
@@ -16,15 +17,21 @@ import {
   customRouterModelId,
   isVirtualAutoModelId,
   type AutoRouter,
+  type CreateCustomRouterRequest,
+  type CustomRouterClientEntryId,
   type CustomRouterDefinition,
   type CustomRouterEntry,
   type CustomRouterErrorCode,
   type CustomRouterErrorResponse,
   type CustomRouterListEntry,
+  type CustomRouterListResponse,
+  type CustomRouterResponse,
   type CustomRouterBenchmarkContext,
   type OwnerType,
   type CustomRouterSummary,
   type CustomRouterVariantStatus,
+  type RegisterClientEntryRequest,
+  type UpdateCustomRouterRequest,
 } from '@kilocode/auto-routing-contracts';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
@@ -38,8 +45,14 @@ import {
   adminActionContextFromHeaders,
   runElevatedOrganizationWrite,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
+import { isAppOriginRequest } from '@kilocode/web-shared/lib/admin/admin-guard';
+import {
+  isBrowserSessionCredential,
+  type PrivilegedCredentialKind,
+} from '@kilocode/web-shared/lib/admin/privileged-access';
 import {
   getCustomRouterStatus,
+  getCustomRouterStatusesBatch,
   getPlatformMeasurements,
   lookupCustomRouterBlockedModels,
   pausePoolBenchmark,
@@ -90,6 +103,13 @@ export class CustomRouterApiError extends Error {
 const routerNotFound = () =>
   new CustomRouterApiError('router_not_found', 'Custom router not found');
 
+/** A staff admission refusal that carries the REST response the route returns verbatim. */
+export class CustomRouterStaffRefusal extends Error {
+  constructor(readonly response: NextResponse) {
+    super('Staff admission refused');
+  }
+}
+
 export function customRouterErrorResponse(error: CustomRouterApiError): NextResponse {
   const body: CustomRouterErrorResponse = {
     error: {
@@ -99,6 +119,26 @@ export function customRouterErrorResponse(error: CustomRouterApiError): NextResp
     },
   };
   return NextResponse.json(body, { status: CUSTOM_ROUTER_ERROR_HTTP_STATUS[error.code] });
+}
+
+function isJsonContentType(headers: Headers): boolean {
+  const contentType = headers.get('content-type');
+  if (contentType === null) return false;
+  const [mediaType] = contentType.split(';', 1);
+  return mediaType.trim().toLowerCase() === 'application/json';
+}
+
+function isBrowserSessionAuth(
+  auth: { credential?: PrivilegedCredentialKind },
+  request: NextRequest
+): boolean {
+  if (isBrowserSessionCredential(auth.credential)) return true;
+  return auth.credential === undefined && !request.headers.has('authorization');
+}
+
+function isWriteMethod(method: string): boolean {
+  const upper = method.toUpperCase();
+  return upper !== 'GET' && upper !== 'HEAD' && upper !== 'OPTIONS';
 }
 
 function invalidRequest(error: z.ZodError): CustomRouterApiError {
@@ -118,7 +158,7 @@ export type CustomRouterRequestContext = {
   headers: Headers;
   /** `uts` when a verified UTS user bearer authenticated the request, never a browser session. */
   bearerFamily: 'legacy' | 'uts';
-  /** The organization a UTS bearer is bound to; null for a personal UTS grant. */
+  /** The organization the credential itself is bound to; null for an unbound credential. */
   verifiedOrganizationId: string | null;
 };
 
@@ -169,8 +209,33 @@ async function resolveRequestContext(
     );
   }
 
+  if (isWriteMethod(request.method) && isBrowserSessionAuth(auth, request)) {
+    if (!isAppOriginRequest(request.headers)) {
+      throw new CustomRouterApiError('forbidden', 'Cross-origin request refused');
+    }
+    if (request.method.toUpperCase() !== 'DELETE' && !isJsonContentType(request.headers)) {
+      return NextResponse.json(
+        { error: { code: 'invalid_request', message: 'Content-Type must be application/json' } },
+        { status: 415 }
+      );
+    }
+  }
+
   const authOrganizationId = auth.organizationId ?? null;
+  const bearerFamily = auth.userBearerFamily === 'uts' ? ('uts' as const) : ('legacy' as const);
+  const verifiedOrganizationId =
+    auth.signedOrganizationId?.toLowerCase() ??
+    (auth.userBearerFamily === 'uts' ? (authOrganizationId?.toLowerCase() ?? null) : null);
+  if (verifiedOrganizationId !== null && queryOrganizationId !== null) {
+    if (!z.uuid().safeParse(queryOrganizationId).success) {
+      throw new CustomRouterApiError('invalid_request', 'Invalid organization ID');
+    }
+    if (queryOrganizationId.toLowerCase() !== verifiedOrganizationId) {
+      throw new CustomRouterApiError('forbidden', 'You do not have access to this organization');
+    }
+  }
   if (
+    verifiedOrganizationId === null &&
     auth.userBearerFamily !== 'uts' &&
     queryOrganizationId &&
     authOrganizationId &&
@@ -181,9 +246,7 @@ async function resolveRequestContext(
       'The organizationId query parameter does not match the organization header'
     );
   }
-  const organizationId = authOrganizationId ?? queryOrganizationId;
-  const bearerFamily = auth.userBearerFamily === 'uts' ? ('uts' as const) : ('legacy' as const);
-  const verifiedOrganizationId = auth.userBearerFamily === 'uts' ? authOrganizationId : null;
+  const organizationId = verifiedOrganizationId ?? authOrganizationId ?? queryOrganizationId;
   if (!organizationId)
     return {
       user: auth.user,
@@ -241,35 +304,31 @@ export async function handleCustomRouterRequest(
     return await handler(context);
   } catch (error) {
     if (error instanceof CustomRouterApiError) return customRouterErrorResponse(error);
+    if (error instanceof CustomRouterStaffRefusal) return error.response;
     throw error;
   }
 }
 
 /**
  * Runs a router write for the owner `scope` names. The editor check, with any staff admission it
- * needs, answers first, so a write that never got permission is not audited. Every later refusal
- * becomes an error response inside the audit, so an organization write a Kilo admin makes through
- * the admin bypass is recorded with the status it answered.
+ * needs, answers first, so a write that never got permission is not audited. Later refusals throw
+ * inside the audit, so an organization write a Kilo admin makes through the admin bypass is
+ * recorded as a failure when it refuses.
  */
-async function runRouterWrite(
+async function runRouterWrite<T>(
   context: CustomRouterRequestContext,
   scope: OwnerType,
   audit: { action: AdminActionAuditAction; message: string; slug: string },
-  write: (owner: CustomRouterOwner) => Promise<NextResponse>
-): Promise<NextResponse> {
+  write: (owner: CustomRouterOwner) => Promise<T>
+): Promise<T> {
   const { owner, canEdit } = resolveScopedOwner(context, scope);
   const editorRefusal =
     owner.type === 'org' && !canEdit ? await admitOrganizationEditor(context, owner.id) : null;
-  if (editorRefusal instanceof NextResponse) return editorRefusal;
-  if (editorRefusal) return customRouterErrorResponse(editorRefusal);
+  if (editorRefusal instanceof NextResponse) throw new CustomRouterStaffRefusal(editorRefusal);
+  if (editorRefusal) throw editorRefusal;
   const run = async () => {
-    try {
-      if (owner.type === 'org') await requireWritableOrganization(owner.id);
-      return await write(owner);
-    } catch (error) {
-      if (error instanceof CustomRouterApiError) return customRouterErrorResponse(error);
-      throw error;
-    }
+    if (owner.type === 'org') await requireWritableOrganization(owner.id);
+    return await write(owner);
   };
   if (owner.type !== 'org') return run();
   return runElevatedOrganizationWrite(
@@ -350,13 +409,17 @@ async function readJsonBody(request: NextRequest): Promise<unknown> {
 type ScopedOwner = { owner: CustomRouterOwner; canEdit: boolean };
 
 function resolveScopedOwner(context: CustomRouterRequestContext, scope: OwnerType): ScopedOwner {
-  // A verified UTS bearer names its tenant: an organization-bound token never reaches a personal
-  // router, and a personal token never reaches an organization router.
-  if (context.bearerFamily === 'uts' && context.verifiedOrganizationId !== null) {
-    if (scope === 'user') throw routerNotFound();
-  }
+  // A credential bound to an organization names its tenant: it never reaches a personal router,
+  // and a personal UTS token never reaches an organization router.
+  if (context.verifiedOrganizationId !== null && scope === 'user') throw routerNotFound();
   if (scope === 'user') return { owner: { type: 'user', id: context.user.id }, canEdit: true };
   if (!context.organization) throw routerNotFound();
+  if (
+    context.verifiedOrganizationId !== null &&
+    context.organization.id.toLowerCase() !== context.verifiedOrganizationId
+  ) {
+    throw routerNotFound();
+  }
   if (context.bearerFamily === 'uts' && context.verifiedOrganizationId === null) {
     throw routerNotFound();
   }
@@ -433,22 +496,35 @@ export function needsClientEval(
   );
 }
 
+function customRouterStatusContext(
+  router: CustomRouterDefinition,
+  clientEvalKeys: string[]
+): CustomRouterBenchmarkContext {
+  return {
+    ownerType: router.ownerType,
+    ownerId: router.ownerId,
+    baseRouter: router.baseRouter,
+    entries: router.entries,
+    clientEvalEntryKeys: clientEvalKeys,
+  };
+}
+
+function statusMapFromEntries(
+  entries: readonly { key: string; variants: CustomRouterVariantStatus[] }[]
+): Map<string, CustomRouterVariantStatus[]> {
+  return new Map(entries.map(entry => [entry.key, entry.variants]));
+}
+
 async function fetchVariantStatuses(
   router: CustomRouterDefinition,
   clientEvalKeys: string[]
 ): Promise<Map<string, CustomRouterVariantStatus[]> | null> {
   try {
-    const result = await getCustomRouterStatus({
-      ownerType: router.ownerType,
-      ownerId: router.ownerId,
-      baseRouter: router.baseRouter,
-      entries: router.entries,
-      clientEvalEntryKeys: clientEvalKeys,
-    });
+    const result = await getCustomRouterStatus(customRouterStatusContext(router, clientEvalKeys));
     if (result.status !== 200 || !('entries' in result.body)) {
       throw new Error(`Custom router status request failed: ${result.status}`);
     }
-    return new Map(result.body.entries.map(entry => [entry.key, entry.variants]));
+    return statusMapFromEntries(result.body.entries);
   } catch (error) {
     captureException(error, {
       tags: { source: 'auto_routing_custom_router_status' },
@@ -458,13 +534,81 @@ async function fetchVariantStatuses(
   }
 }
 
-async function toSummary(
+/**
+ * Looks up variant statuses for several routers with chunked batch requests. A worker that still
+ * answers 404 (rolling deploy) falls back to the per-router endpoint; a batch transport failure
+ * degrades to empty variant lists for the affected chunk.
+ */
+async function fetchVariantStatusesBatch(
+  routers: readonly CustomRouterDefinition[]
+): Promise<(Map<string, CustomRouterVariantStatus[]> | null)[]> {
+  const entries = routers.map((router, index) => {
+    const clientEvalKeys = router.entries.filter(requiresClientEval).map(customRouterEntryKey);
+    return {
+      index,
+      router,
+      clientEvalKeys,
+      context: customRouterStatusContext(router, clientEvalKeys),
+    };
+  });
+  const results: (Map<string, CustomRouterVariantStatus[]> | null)[] = new Array(
+    routers.length
+  ).fill(null);
+  const chunks: (typeof entries)[] = [];
+  for (let offset = 0; offset < entries.length; offset += MAX_CUSTOM_ROUTER_STATUS_BATCH_SIZE) {
+    chunks.push(entries.slice(offset, offset + MAX_CUSTOM_ROUTER_STATUS_BATCH_SIZE));
+  }
+  await Promise.all(
+    chunks.map(async chunk => {
+      try {
+        const result = await getCustomRouterStatusesBatch(chunk.map(item => item.context));
+        if (result.status === 404) {
+          await Promise.all(
+            chunk.map(async item => {
+              results[item.index] = await fetchVariantStatuses(item.router, item.clientEvalKeys);
+            })
+          );
+          return;
+        }
+        if (
+          result.status !== 200 ||
+          !('results' in result.body) ||
+          result.body.results.length !== chunk.length
+        ) {
+          throw new Error(`Custom router status batch request failed: ${result.status}`);
+        }
+        result.body.results.forEach((entry, offset) => {
+          const item = chunk[offset];
+          if (!item) return;
+          if (!entry.ok) {
+            captureException(new Error(entry.error), {
+              tags: { source: 'auto_routing_custom_router_status_batch_item' },
+              extra: { routerId: item.router.id },
+            });
+            results[item.index] = null;
+            return;
+          }
+          results[item.index] = statusMapFromEntries(entry.entries);
+        });
+      } catch (error) {
+        captureException(error, {
+          tags: { source: 'auto_routing_custom_router_status_batch' },
+          extra: { routerIds: chunk.map(item => item.router.id) },
+        });
+        for (const item of chunk) results[item.index] = null;
+      }
+    })
+  );
+  return results;
+}
+
+function toSummaryFromStatuses(
   router: CustomRouterDefinition,
-  canEdit: boolean
-): Promise<CustomRouterSummary> {
+  canEdit: boolean,
+  statuses: Map<string, CustomRouterVariantStatus[]> | null
+): CustomRouterSummary {
   const clientEvalKeys = router.entries.filter(requiresClientEval).map(customRouterEntryKey);
   const clientEval = new Set(clientEvalKeys);
-  const statuses = await fetchVariantStatuses(router, clientEvalKeys);
   const entries = router.entries.map((entry): CustomRouterListEntry => {
     const key = customRouterEntryKey(entry);
     const variants = statuses?.get(key) ?? [];
@@ -489,6 +633,15 @@ async function toSummary(
   };
 }
 
+async function toSummary(
+  router: CustomRouterDefinition,
+  canEdit: boolean
+): Promise<CustomRouterSummary> {
+  const clientEvalKeys = router.entries.filter(requiresClientEval).map(customRouterEntryKey);
+  const statuses = await fetchVariantStatuses(router, clientEvalKeys);
+  return toSummaryFromStatuses(router, canEdit, statuses);
+}
+
 function gatewayEntryRejection(model: string, catalog: EligibleCatalog): string | null {
   if (catalog.byId.has(model) || catalog.byokOnlyIds.has(model)) return null;
   if (isVirtualAutoModelId(model)) return 'Auto routers cannot be pool members';
@@ -500,13 +653,8 @@ function gatewayEntryRejection(model: string, catalog: EligibleCatalog): string 
   return 'Unknown model. Choose a model from your catalog';
 }
 
-async function gatewayEntryRejections(params: {
-  userId: string;
-  owner: CustomRouterOwner;
-  entries: CustomRouterEntry[];
-}): Promise<ReadonlyMap<string, string>> {
-  const rejections = new Map<string, string>();
-  for (const entry of params.entries) {
+function validateMeasuredAs(entries: readonly CustomRouterEntry[]): void {
+  for (const entry of entries) {
     if (entry.kind === 'gateway' && !requiresClientEval(entry) && entry.measuredAs) {
       throw new CustomRouterApiError(
         'invalid_request',
@@ -514,6 +662,14 @@ async function gatewayEntryRejections(params: {
       );
     }
   }
+}
+
+async function gatewayEntryRejections(params: {
+  userId: string;
+  owner: CustomRouterOwner;
+  entries: CustomRouterEntry[];
+}): Promise<ReadonlyMap<string, string>> {
+  const rejections = new Map<string, string>();
   if (!params.entries.some(entry => entry.kind === 'gateway')) return rejections;
   const catalog = await buildEligibleCatalog({
     userId: params.userId,
@@ -679,10 +835,17 @@ export async function lockPoolOwners(
   tx: DrizzleTransaction,
   owners: readonly CustomRouterOwner[]
 ): Promise<void> {
+  if (owners.length === 0) return;
   const keys = [...new Set(owners.map(ownerLockKey))].sort();
-  for (const key of keys) {
-    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`);
-  }
+  await tx.execute(sql`
+    WITH ordered_keys AS MATERIALIZED (
+      SELECT lock_key
+      FROM unnest(${sql.param(keys)}::text[]) WITH ORDINALITY AS u(lock_key, ord)
+      ORDER BY ord
+    )
+    SELECT pg_advisory_xact_lock(hashtextextended(lock_key, 0))
+    FROM ordered_keys
+  `);
 }
 
 /**
@@ -847,51 +1010,64 @@ async function saveRouter(
   return toCustomRouterDefinition(row);
 }
 
-async function singleRouterResponse(
-  router: CustomRouterDefinition,
-  canEdit: boolean,
-  status = 200
-): Promise<NextResponse> {
-  const summary = await toSummary(router, canEdit);
-  return NextResponse.json({ router: summary }, { status });
-}
-
-export async function listCustomRoutersResponse(
+export async function listCustomRoutersCore(
   context: CustomRouterRequestContext
-): Promise<NextResponse> {
+): Promise<CustomRouterListResponse> {
   const utsTenant = context.bearerFamily === 'uts';
-  const personalVisible = !utsTenant || context.verifiedOrganizationId === null;
+  const organizationBound = context.verifiedOrganizationId !== null;
+  const personalVisible = !organizationBound;
   const organizationVisible =
     context.organization !== null &&
-    (!utsTenant || context.verifiedOrganizationId === context.organization.id);
+    (organizationBound
+      ? context.organization.id.toLowerCase() === context.verifiedOrganizationId
+      : !utsTenant);
   const owners: CustomRouterOwner[] = [];
   if (personalVisible) owners.push({ type: 'user', id: context.user.id });
   if (organizationVisible && context.organization)
     owners.push({ type: 'org', id: context.organization.id });
   const routers = await listCustomRouters(owners, db);
   const orgCanEdit = organizationVisible ? (context.organization?.canEdit ?? false) : false;
-  const summaries = await Promise.all(
-    routers.map(router =>
-      toSummary(
-        router,
-        (router.ownerType === 'user' && personalVisible) ||
-          (router.ownerType === 'org' && orgCanEdit)
-      )
-    )
-  );
-  return NextResponse.json({
+  const canEditFor = (router: CustomRouterDefinition) =>
+    (router.ownerType === 'user' && personalVisible) || (router.ownerType === 'org' && orgCanEdit);
+  const summaries =
+    routers.length > 1
+      ? await fetchVariantStatusesBatch(routers).then(statuses =>
+          routers.map((router, index) =>
+            toSummaryFromStatuses(router, canEditFor(router), statuses[index] ?? null)
+          )
+        )
+      : await Promise.all(routers.map(router => toSummary(router, canEditFor(router))));
+  return {
     routers: summaries,
-    canCreate: utsTenant ? personalVisible || orgCanEdit : !context.organization || orgCanEdit,
-  });
+    canCreate: organizationBound
+      ? orgCanEdit
+      : utsTenant
+        ? personalVisible || orgCanEdit
+        : !context.organization || orgCanEdit,
+  };
+}
+
+export async function listCustomRoutersResponse(
+  context: CustomRouterRequestContext
+): Promise<NextResponse> {
+  return NextResponse.json(await listCustomRoutersCore(context));
+}
+
+export async function getCustomRouterCore(
+  context: CustomRouterRequestContext,
+  params: { scope: string; slug: string }
+): Promise<CustomRouterResponse> {
+  const { scope, slug } = parseRouterParams(params);
+  const { owner, canEdit } = resolveScopedOwner(context, scope);
+  const router = await findRouter(db, owner, slug);
+  return { router: await toSummary(router, canEdit) };
 }
 
 export async function getCustomRouterResponse(
   context: CustomRouterRequestContext,
   params: { scope: string; slug: string }
 ): Promise<NextResponse> {
-  const { scope, slug } = parseRouterParams(params);
-  const { owner, canEdit } = resolveScopedOwner(context, scope);
-  return singleRouterResponse(await findRouter(db, owner, slug), canEdit);
+  return NextResponse.json(await getCustomRouterCore(context, params));
 }
 
 function assertCanCreate(existing: { slug: string }[], slug: string): void {
@@ -926,13 +1102,10 @@ async function ownerRouterSlugs(
  * lock for the same reason, and refuses when the base router changed meanwhile, because a link
  * for the new difficulty cannot be checked without that request.
  */
-export async function createCustomRouterResponse(
+export async function createCustomRouterCore(
   context: CustomRouterRequestContext,
-  request: NextRequest
-): Promise<NextResponse> {
-  const parsed = CreateCustomRouterRequestSchema.safeParse(await readJsonBody(request));
-  if (!parsed.success) throw invalidRequest(parsed.error);
-  const input = parsed.data;
+  input: CreateCustomRouterRequest
+): Promise<CustomRouterResponse> {
   return runRouterWrite(
     context,
     input.scope,
@@ -943,18 +1116,21 @@ export async function createCustomRouterResponse(
     },
     async owner => {
       assertCanCreate(await ownerRouterSlugs(db, owner), input.slug);
+      validateMeasuredAs(input.entries);
       const rejections = await gatewayEntryRejections({
         userId: context.user.id,
         owner,
         entries: input.entries,
       });
       validateNewGatewayEntries({ entries: input.entries, existingKeys: new Set(), rejections });
-      await validateNewGatewayModels({
-        models: newlyAddedGatewayModels(input.entries, new Set()),
-        entries: input.entries,
-        baseRouter: input.baseRouter,
-      });
-      await validateLinkedEntries(input.entries, input.baseRouter);
+      await Promise.all([
+        validateNewGatewayModels({
+          models: newlyAddedGatewayModels(input.entries, new Set()),
+          entries: input.entries,
+          baseRouter: input.baseRouter,
+        }),
+        validateLinkedEntries(input.entries, input.baseRouter),
+      ]);
 
       const router = await db.transaction(async tx => {
         await lockAliasPromotionWrite(tx);
@@ -979,9 +1155,18 @@ export async function createCustomRouterResponse(
         return toCustomRouterDefinition(row);
       });
 
-      return singleRouterResponse(router, true, 201);
+      return { router: await toSummary(router, true) };
     }
   );
+}
+
+export async function createCustomRouterResponse(
+  context: CustomRouterRequestContext,
+  request: NextRequest
+): Promise<NextResponse> {
+  const parsed = CreateCustomRouterRequestSchema.safeParse(await readJsonBody(request));
+  if (!parsed.success) throw invalidRequest(parsed.error);
+  return NextResponse.json(await createCustomRouterCore(context, parsed.data), { status: 201 });
 }
 
 function applyUpdate(
@@ -1019,49 +1204,53 @@ function applyUpdate(
   return next;
 }
 
-export async function updateCustomRouterResponse(
+export async function updateCustomRouterCore(
   context: CustomRouterRequestContext,
   params: { scope: string; slug: string },
-  request: NextRequest
-): Promise<NextResponse> {
+  input: UpdateCustomRouterRequest
+): Promise<CustomRouterResponse> {
   const { scope, slug } = parseRouterParams(params);
-  const rawInput = await readJsonBody(request);
-  const parsed = UpdateCustomRouterRequestSchema.safeParse(rawInput);
-  if (!parsed.success) throw invalidRequest(parsed.error);
-  const input = parsed.data;
   return runRouterWrite(
     context,
     scope,
     { action: 'organization.custom_router.update', message: 'Updated a custom router', slug },
     async owner => {
+      const existing = await findRouter(db, owner, slug);
+      const planned = applyUpdate(existing, input);
+      validateMeasuredAs(planned.entries);
+      const existingKeys = new Set(existing.entries.map(customRouterEntryKey));
+      const plannedNewGatewayEntries = planned.entries.filter(
+        entry => entry.kind === 'gateway' && !existingKeys.has(customRouterEntryKey(entry))
+      );
+      const plannedCheckedKeys = new Set(plannedNewGatewayEntries.map(customRouterEntryKey));
       const rejections = await gatewayEntryRejections({
         userId: context.user.id,
         owner,
-        entries: input.entries ?? [],
+        entries: plannedNewGatewayEntries,
       });
-
-      const existing = await findRouter(db, owner, slug);
-      const planned = applyUpdate(existing, input);
-      const existingKeys = new Set(existing.entries.map(customRouterEntryKey));
       validateNewGatewayEntries({
         entries: planned.entries,
         existingKeys,
         rejections,
       });
       const plannedAdditions = newlyAddedGatewayModels(planned.entries, existingKeys);
-      await validateNewGatewayModels({
-        models: plannedAdditions,
-        entries: planned.entries,
-        baseRouter: planned.baseRouter,
-      });
       const changesPoolOrBase = input.entries !== undefined || input.baseRouter !== undefined;
-      if (changesPoolOrBase) {
-        await validateLinkedEntries(
-          planned.entries,
-          planned.baseRouter,
-          planned.baseRouter === existing.baseRouter ? existing.entries : []
-        );
-      }
+      await Promise.all([
+        validateNewGatewayModels({
+          models: plannedAdditions,
+          entries: planned.entries,
+          baseRouter: planned.baseRouter,
+        }),
+        ...(changesPoolOrBase
+          ? [
+              validateLinkedEntries(
+                planned.entries,
+                planned.baseRouter,
+                planned.baseRouter === existing.baseRouter ? existing.entries : []
+              ),
+            ]
+          : []),
+      ]);
 
       const router = await db.transaction(async tx => {
         await lockAliasPromotionWrite(tx);
@@ -1069,44 +1258,74 @@ export async function updateCustomRouterResponse(
         const current = await findRouter(tx, owner, slug);
         const next = applyUpdate(current, input);
         const currentKeys = new Set(current.entries.map(customRouterEntryKey));
+        const uncheckedGatewayEntries = next.entries.filter(entry => {
+          if (entry.kind !== 'gateway') return false;
+          const key = customRouterEntryKey(entry);
+          return !currentKeys.has(key) && !plannedCheckedKeys.has(key);
+        });
+        const lockedRejections = uncheckedGatewayEntries.length
+          ? new Map([
+              ...rejections,
+              ...(await gatewayEntryRejections({
+                userId: context.user.id,
+                owner,
+                entries: uncheckedGatewayEntries,
+              })),
+            ])
+          : rejections;
         validateNewGatewayEntries({
           entries: next.entries,
           existingKeys: currentKeys,
-          rejections,
+          rejections: lockedRejections,
         });
         if (changesPoolOrBase) {
           // Links the pre-lock check did not see (a concurrent save or base router change) are
           // checked again; unchanged links cost no request.
-          await validateLinkedEntries(
-            next.entries,
-            next.baseRouter,
-            next.baseRouter === planned.baseRouter ? planned.entries : []
-          );
+          const lockedAdditions = newlyAddedGatewayModels(next.entries, currentKeys);
+          const additionsMoved = [...lockedAdditions].some(model => !plannedAdditions.has(model));
+          const validations: Promise<void>[] = [
+            validateLinkedEntries(
+              next.entries,
+              next.baseRouter,
+              next.baseRouter === planned.baseRouter ? planned.entries : []
+            ),
+          ];
+          // A concurrent save can change which entries this write adds, or move the base router.
+          // The blocked-model lookup then runs against the locked definition; a save that adds
+          // nothing new repeats no request.
+          if (next.baseRouter !== planned.baseRouter || additionsMoved) {
+            validations.push(
+              validateNewGatewayModels({
+                models: lockedAdditions,
+                entries: next.entries,
+                baseRouter: next.baseRouter,
+              })
+            );
+          }
+          await Promise.all(validations);
           // A risky edit (removal, relink, or base move) stops the live request under this same
           // lock, before the write commits, so no confirmed request keeps measuring a pool that
           // lost a model. Additions alone change nothing in flight and start no work.
           if (requiresPauseBeforeEdit(current, next)) {
             await pausePoolBeforeMutation(owner, current.id);
           }
-          // A concurrent save can change which entries this write adds, or move the base router.
-          // The blocked-model lookup then runs against the locked definition; a save that adds
-          // nothing new repeats no request.
-          const lockedAdditions = newlyAddedGatewayModels(next.entries, currentKeys);
-          const additionsMoved = [...lockedAdditions].some(model => !plannedAdditions.has(model));
-          if (next.baseRouter !== planned.baseRouter || additionsMoved) {
-            await validateNewGatewayModels({
-              models: lockedAdditions,
-              entries: next.entries,
-              baseRouter: next.baseRouter,
-            });
-          }
         }
         return saveRouter(tx, next);
       });
 
-      return singleRouterResponse(router, true);
+      return { router: await toSummary(router, true) };
     }
   );
+}
+
+export async function updateCustomRouterResponse(
+  context: CustomRouterRequestContext,
+  params: { scope: string; slug: string },
+  request: NextRequest
+): Promise<NextResponse> {
+  const parsed = UpdateCustomRouterRequestSchema.safeParse(await readJsonBody(request));
+  if (!parsed.success) throw invalidRequest(parsed.error);
+  return NextResponse.json(await updateCustomRouterCore(context, params, parsed.data));
 }
 
 /**
@@ -1154,12 +1373,12 @@ async function pausePoolBeforeMutation(owner: CustomRouterOwner, routerId: strin
   );
 }
 
-export async function deleteCustomRouterResponse(
+export async function deleteCustomRouterCore(
   context: CustomRouterRequestContext,
   params: { scope: string; slug: string }
-): Promise<NextResponse> {
+): Promise<void> {
   const { scope, slug } = parseRouterParams(params);
-  return runRouterWrite(
+  await runRouterWrite(
     context,
     scope,
     { action: 'organization.custom_router.delete', message: 'Deleted a custom router', slug },
@@ -1173,20 +1392,25 @@ export async function deleteCustomRouterResponse(
           .delete(auto_routing_custom_routers)
           .where(eq(auto_routing_custom_routers.id, current.id));
       });
-      return new NextResponse(null, { status: 204 });
     }
   );
 }
 
-export async function registerClientEntryResponse(
+export async function deleteCustomRouterResponse(
+  context: CustomRouterRequestContext,
+  params: { scope: string; slug: string }
+): Promise<NextResponse> {
+  await deleteCustomRouterCore(context, params);
+  return new NextResponse(null, { status: 204 });
+}
+
+export async function registerClientEntryCore(
   context: CustomRouterRequestContext,
   params: { scope: string; slug: string },
-  request: NextRequest
-): Promise<NextResponse> {
+  input: RegisterClientEntryRequest
+): Promise<CustomRouterResponse> {
   const { scope, slug } = parseRouterParams(params);
-  const parsed = RegisterClientEntryRequestSchema.safeParse(await readJsonBody(request));
-  if (!parsed.success) throw invalidRequest(parsed.error);
-  const incoming = parsed.data.entry;
+  const incoming = input.entry;
   const key = customRouterEntryKey(incoming);
   return runRouterWrite(
     context,
@@ -1238,23 +1462,28 @@ export async function registerClientEntryResponse(
         return saveRouter(tx, { ...current, entries });
       });
 
-      return singleRouterResponse(router, true);
+      return { router: await toSummary(router, true) };
     }
   );
 }
 
-export async function removeClientEntryResponse(
+export async function registerClientEntryResponse(
   context: CustomRouterRequestContext,
   params: { scope: string; slug: string },
   request: NextRequest
 ): Promise<NextResponse> {
-  const { scope, slug } = parseRouterParams(params);
-  const parsed = CustomRouterClientEntryIdSchema.safeParse({
-    provider: request.nextUrl.searchParams.get('provider') ?? undefined,
-    model: request.nextUrl.searchParams.get('model') ?? undefined,
-  });
+  const parsed = RegisterClientEntryRequestSchema.safeParse(await readJsonBody(request));
   if (!parsed.success) throw invalidRequest(parsed.error);
-  const key = customRouterEntryKey({ kind: 'client', ...parsed.data });
+  return NextResponse.json(await registerClientEntryCore(context, params, parsed.data));
+}
+
+export async function removeClientEntryCore(
+  context: CustomRouterRequestContext,
+  params: { scope: string; slug: string },
+  clientEntry: CustomRouterClientEntryId
+): Promise<CustomRouterResponse> {
+  const { scope, slug } = parseRouterParams(params);
+  const key = customRouterEntryKey({ kind: 'client', ...clientEntry });
   return runRouterWrite(
     context,
     scope,
@@ -1281,7 +1510,20 @@ export async function removeClientEntryResponse(
         });
       });
 
-      return singleRouterResponse(router, true);
+      return { router: await toSummary(router, true) };
     }
   );
+}
+
+export async function removeClientEntryResponse(
+  context: CustomRouterRequestContext,
+  params: { scope: string; slug: string },
+  request: NextRequest
+): Promise<NextResponse> {
+  const parsed = CustomRouterClientEntryIdSchema.safeParse({
+    provider: request.nextUrl.searchParams.get('provider') ?? undefined,
+    model: request.nextUrl.searchParams.get('model') ?? undefined,
+  });
+  if (!parsed.success) throw invalidRequest(parsed.error);
+  return NextResponse.json(await removeClientEntryCore(context, params, parsed.data));
 }

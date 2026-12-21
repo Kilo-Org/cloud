@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   isTransientDurableObjectFailure,
+  isTransientR2Failure,
   isDurableObjectRetryDeadline,
   isNetworkConnectionLost,
 } from './durable-object-failure.js';
@@ -27,7 +28,11 @@ describe('isTransientDurableObjectFailure', () => {
     for (const message of [
       "Durable Object's isolate exceeded its memory limit and was reset.",
       'Durable Object reset because its code was updated.',
+      "The Durable Object's code has been updated, this version can no longer access storage.",
+      'Internal error in Durable Object storage write caused object to be reset.',
       'Network connection lost.',
+      'broken',
+      'Durable Object is broken.',
     ]) {
       expect(isTransientDurableObjectFailure(new Error(message))).toBe(true);
     }
@@ -40,6 +45,21 @@ describe('isTransientDurableObjectFailure', () => {
       'Internal error while starting up Durable Object storage caused object to be reset',
       'Internal error while starting up Durable Object storage caused object to be reset.',
       'Internal error while starting up Durable Object storage caused object to be reset; reference = abc123',
+    ]) {
+      expect(isTransientDurableObjectFailure(new Error(message))).toBe(true);
+    }
+  });
+
+  it('accepts Cloudflare internal reference errors and storage timeout resets', () => {
+    for (const message of [
+      'internal error; reference = abc123',
+      'Internal error in Durable Object storage caused object to be reset',
+      'Internal error in Durable Object storage read caused object to be reset; reference = abc123',
+      'Internal error in Durable Object storage write caused object to be reset; reference = abc123',
+      'Internal error in Durable Object storage deleteAll() caused object to be reset; reference = abc123',
+      'Durable Object storage operation exceeded timeout which caused object to be reset.',
+      'Durable Object exceeded its CPU time limit and was reset.',
+      'A call to blockConcurrencyWhile() in a Durable Object waited for too long. The call was canceled and the Durable Object was reset.',
     ]) {
       expect(isTransientDurableObjectFailure(new Error(message))).toBe(true);
     }
@@ -76,6 +96,35 @@ describe('isTransientDurableObjectFailure', () => {
     expect(
       isTransientDurableObjectFailure('Durable Object is overloaded. Too much data queued.')
     ).toBe(false);
+  });
+});
+
+describe('isTransientR2Failure', () => {
+  it('accepts R2 codes and flags that a retry can clear', () => {
+    for (const error of [
+      new Error('put: We encountered an internal error. Please try again. (10001)'),
+      Object.assign(new Error('storage rejected'), { code: 10001 }),
+      Object.assign(new Error('storage rejected'), { code: '10001' }),
+      Object.assign(new Error('anything'), { retryable: true }),
+      Object.assign(new Error('wrapped'), {
+        cause: new Error('put: We encountered an internal error. Please try again. (10001)'),
+      }),
+    ]) {
+      expect(isTransientR2Failure(error)).toBe(true);
+    }
+  });
+
+  it('rejects validation, permission, and unclassified failures', () => {
+    for (const error of [
+      new Error('put: The object already exists. (10000)'),
+      new Error('put: Access Denied (10003)'),
+      new Error('r2 failed'),
+      Object.assign(new Error('rejected'), { retryable: false, code: 10003 }),
+    ]) {
+      expect(isTransientR2Failure(error)).toBe(false);
+    }
+    expect(isTransientR2Failure(null)).toBe(false);
+    expect(isTransientR2Failure('(10001)')).toBe(false);
   });
 });
 

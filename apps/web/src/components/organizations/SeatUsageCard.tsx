@@ -14,7 +14,7 @@ import { Button } from '@/components/ui/button';
 import { SeatsUsageProgress } from './SeatsUsageProgress';
 import {
   useOrganizationSeatUsage,
-  useOrganizationTrialStatus,
+  useOrganizationTrial,
   useOrganizationWithMembers,
 } from '@/app/api/organizations/hooks';
 
@@ -33,7 +33,19 @@ export function SeatUsageCard({ organizationId }: Props) {
     refetch: orgRefetch,
   } = useOrganizationWithMembers(organizationId);
   const { data: seatUsage, isLoading, error, refetch } = useOrganizationSeatUsage(organizationId);
-  const status = useOrganizationTrialStatus(organizationId);
+  const {
+    data: trial,
+    isLoading: trialLoading,
+    isError: trialIsError,
+    error: trialError,
+    refetch: trialRefetch,
+  } = useOrganizationTrial(organizationId);
+  const status = trialIsError ? 'error' : trialLoading ? 'loading' : (trial?.status ?? 'loading');
+  const retry = () => {
+    void refetch();
+    void orgRefetch();
+    void trialRefetch();
+  };
 
   // Old form showed a Seat Usage loading card before settings were known. This
   // also removes that placeholder for ordinary orgs while the org query is in
@@ -49,10 +61,7 @@ export function SeatUsageCard({ organizationId }: Props) {
         title="Seat Usage"
         description="Error loading seat usage information"
         error={orgError}
-        onRetry={() => {
-          void refetch();
-          void orgRefetch();
-        }}
+        onRetry={retry}
       />
     );
   }
@@ -67,16 +76,13 @@ export function SeatUsageCard({ organizationId }: Props) {
     return null;
   }
 
-  if (error || status === 'error') {
+  if (error || trialIsError || trialError) {
     return (
       <ErrorCard
         title="Seat Usage"
         description="Error loading seat usage information"
-        error={error || 'Error loading trial status'}
-        onRetry={() => {
-          void refetch();
-          void orgRefetch();
-        }}
+        error={error ?? trialError ?? new Error('Error loading trial status')}
+        onRetry={retry}
       />
     );
   }

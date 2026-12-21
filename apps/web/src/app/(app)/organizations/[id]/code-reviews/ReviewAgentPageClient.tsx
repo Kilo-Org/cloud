@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { ReviewConfigForm } from '@/components/code-reviews/ReviewConfigForm';
 import { BitbucketReviewConfigForm } from '@/components/code-reviews/BitbucketReviewConfigForm';
@@ -38,6 +38,10 @@ import { BitbucketLogo } from '@/components/auth/BitbucketLogo';
 
 type Platform = 'github' | 'gitlab' | 'bitbucket';
 type BitbucketView = 'config' | 'jobs';
+type ReviewAgentTab = 'config' | 'jobs' | 'memory' | 'analytics';
+
+const GITHUB_TABS: readonly ReviewAgentTab[] = ['config', 'jobs', 'memory', 'analytics'];
+const GITLAB_TABS: readonly ReviewAgentTab[] = ['config', 'jobs', 'analytics'];
 
 type ReviewAgentPageClientProps = {
   organizationId: string;
@@ -46,6 +50,7 @@ type ReviewAgentPageClientProps = {
   successMessage?: string;
   errorMessage?: string;
   initialPlatform?: Platform;
+  initialTab?: ReviewAgentTab;
   localCodeReviewDevelopmentEnabled?: boolean;
   returnTo?: string;
   initialBitbucketView?: BitbucketView;
@@ -58,6 +63,7 @@ export function ReviewAgentPageClient({
   successMessage,
   errorMessage,
   initialPlatform = 'github',
+  initialTab = 'config',
   localCodeReviewDevelopmentEnabled = false,
   returnTo,
   initialBitbucketView = 'config',
@@ -65,6 +71,11 @@ export function ReviewAgentPageClient({
   const trpc = useTRPC();
   const router = useRouter();
   const selectedPlatform = initialPlatform;
+  const [selectedTab, setSelectedTab] = useState<ReviewAgentTab>(initialTab);
+
+  useEffect(() => {
+    setSelectedTab(initialTab);
+  }, [initialTab]);
 
   // The council UI shows for `localMode || (entitled && rolloutFlag)`. Entitlement only
   // matters in the second branch, so skip the (DB-backed) entitlement query unless the
@@ -91,6 +102,29 @@ export function ReviewAgentPageClient({
     const params = new URLSearchParams();
     if (platform !== 'github') {
       params.set('platform', platform);
+    }
+    if (returnTo) {
+      params.set('returnTo', returnTo);
+    }
+    const queryString = params.toString();
+    setSelectedTab('config');
+    router.push(
+      `/organizations/${organizationId}/code-reviews${queryString ? `?${queryString}` : ''}`
+    );
+  };
+
+  const handleTabChange = (tab: string) => {
+    const validTabs = selectedPlatform === 'gitlab' ? GITLAB_TABS : GITHUB_TABS;
+    if (!validTabs.includes(tab as ReviewAgentTab)) {
+      return;
+    }
+    setSelectedTab(tab as ReviewAgentTab);
+    const params = new URLSearchParams();
+    if (selectedPlatform !== 'github') {
+      params.set('platform', selectedPlatform);
+    }
+    if (tab !== 'config') {
+      params.set('tab', tab);
     }
     if (returnTo) {
       params.set('returnTo', returnTo);
@@ -279,7 +313,7 @@ export function ReviewAgentPageClient({
           )}
 
           {/* GitHub Configuration Tabs */}
-          <Tabs defaultValue="config" className="w-full">
+          <Tabs value={selectedTab} onValueChange={handleTabChange} className="w-full">
             <TabsList className="grid h-auto w-full max-w-2xl grid-cols-2 sm:grid-cols-4">
               <TabsTrigger value="config" className="flex items-center gap-2">
                 <Settings2 className="h-4 w-4" />
@@ -313,6 +347,8 @@ export function ReviewAgentPageClient({
                 platform="github"
                 councilUiEnabled={councilUiEnabled}
                 conversionUiEnabled={conversionUiEnabled}
+                canManage={canManageGitLab}
+                localCodeReviewDevelopmentEnabled={localCodeReviewDevelopmentEnabled}
               />
             </TabsContent>
 
@@ -393,7 +429,7 @@ export function ReviewAgentPageClient({
           )}
 
           {/* GitLab Configuration Tabs */}
-          <Tabs defaultValue="config" className="w-full">
+          <Tabs value={selectedTab} onValueChange={handleTabChange} className="w-full">
             <TabsList className="grid h-auto w-full max-w-2xl grid-cols-2 sm:grid-cols-3">
               <TabsTrigger value="config" className="flex items-center gap-2">
                 <Settings2 className="h-4 w-4" />
@@ -419,6 +455,8 @@ export function ReviewAgentPageClient({
                 platform="gitlab"
                 councilUiEnabled={councilUiEnabled}
                 conversionUiEnabled={conversionUiEnabled}
+                canManage={canManageGitLab}
+                localCodeReviewDevelopmentEnabled={localCodeReviewDevelopmentEnabled}
               />
             </TabsContent>
 

@@ -4,7 +4,7 @@
   "name": "sts-test",
   "main": "test/fixtures/worker.ts",
   "compatibility_date": "2026-06-10",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "webcrypto_modern_algorithms"],
   "rules": [
     {
       "type": "Text",
@@ -19,6 +19,7 @@
   ],
   "vars": {
     "STS_ENVIRONMENT": "development",
+    "STS_BROKER_CALLER_HMAC_KEYS": "{}",
     "AXIOM_AUDIT_DATASET": "kilo-audit-local",
     "AXIOM_RELAY_SCRIPT": "audit-relay-local",
     "STS_ISSUER": "https://sts.sts-test.invalid",

@@ -222,8 +222,8 @@ describe('ConsentDetails copy', () => {
     expect(titles).toContain('Kilo Gateway (our backend)');
     expect(titles).toContain('Crash reporting');
     expect(titles).toContain('Product analytics');
-    expect(titles).toContain('Error screenshots and session replay');
-    expect(titles).toContain('Performance profiling');
+    expect(titles).not.toContain('Error screenshots and session replay');
+    expect(titles).not.toContain('Performance profiling');
     expect(titles).toContain('Install attribution');
     expect(titles).toContain('Voice transcription');
     expect(titles).toContain('Feature rollout');
@@ -281,44 +281,21 @@ describe('ConsentDetails copy', () => {
     expect(footer).toBeDefined();
 
     const texts = collectTextStrings(footer);
-    // Must state that screen capture is gated on optional sharing.
+    // Must state that crash reports never include screen captures or view hierarchy.
     expect(
-      texts.some((t: string) => t.includes('no screen capture unless optional sharing is on'))
+      texts.some((t: string) =>
+        t.includes("never include screen captures or your screen's view hierarchy")
+      )
     ).toBe(true);
     // Must NOT contain the analytics callout — it moved to Product analytics.
     expect(texts.some((t: string) => t.includes('No prompt or conversation content'))).toBe(false);
   });
 
-  it('replay section discloses on-device masking', () => {
+  it('does not disclose disabled replay, screenshot, or profiling sections', () => {
     const renderer = mount();
-    const sections = findAllSectionProps(renderer.root);
-    const replay = sections.find(s => s.title === 'Error screenshots and session replay');
-    expect(replay).toBeDefined();
-
-    const footer = replay?.footer;
-    expect(footer).toBeDefined();
-
-    const texts = collectTextStrings(footer);
-    expect(texts.some((t: string) => t.includes('masked on your device'))).toBe(true);
-  });
-
-  it('profiling disclosure names function names and call stacks', () => {
-    const renderer = mount();
-    const sections = findAllSectionProps(renderer.root);
-    const profiling = sections.find(s => s.title === 'Performance profiling');
-    expect(profiling).toBeDefined();
-
-    const footer = profiling?.footer;
-    expect(footer).toBeDefined();
-
-    const texts = collectTextStrings(footer);
-    expect(
-      texts.some(
-        (t: string) =>
-          t.includes('function names and call stacks') &&
-          t.includes('never your prompts or conversation content')
-      )
-    ).toBe(true);
+    const titles = findAllSectionProps(renderer.root).map(s => s.title);
+    expect(titles).not.toContain('Error screenshots and session replay');
+    expect(titles).not.toContain('Performance profiling');
   });
 
   it('names the gateway voice-transcription destination and what the gateway carries', () => {

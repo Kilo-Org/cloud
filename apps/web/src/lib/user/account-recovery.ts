@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import {
   kilocode_users,
   magic_link_tokens,
@@ -8,7 +8,7 @@ import {
   platform_bot_grants,
   user_auth_provider,
 } from '@kilocode/db/schema';
-import { normalizeEmail } from '@kilocode/web-shared/lib/email-address';
+import { getDeliveredEmailAddress, normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
@@ -21,9 +21,8 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
 import { deleteUserPasskeys, revokeUserSessions } from '@/lib/user/session-revocation';
 import {
-  credentialRemovalAuthorityEvent,
+  credentialResetAuthorityEvent,
   enqueueUserAuthority,
-  providerRemovalEvent,
   revokeInternalReadProxyForSubjects,
   webAuthorityEnabled,
   withWebAuthorityWriter,
@@ -41,15 +40,66 @@ export type MagicLinkRecoveryResult = {
   rotationId: string;
 };
 
+/** The account's primary mailbox is already the email sign-in method of another account. */
+export class RecoveryMailboxOwnedElsewhereError extends Error {
+  constructor() {
+    super('The primary mailbox is the email sign-in method of another account');
+    this.name = 'RecoveryMailboxOwnedElsewhereError';
+  }
+}
+
+/**
+ * Locks every email method of the delivered `mailbox`, whatever spelling it was stored under: a
+ * magic-link sign-in stores the address as typed, while UTS and the mirror compare delivered
+ * forms. `kept` means this account already holds the method under the delivered spelling.
+ */
+async function lockMailboxMethod(
+  tx: DrizzleTransaction,
+  kiloUserId: string,
+  mailbox: string
+): Promise<'owned_elsewhere' | 'kept' | 'absent'> {
+  const rows = await tx
+    .select({
+      kilo_user_id: user_auth_provider.kilo_user_id,
+      provider_account_id: user_auth_provider.provider_account_id,
+    })
+    .from(user_auth_provider)
+    .where(
+      and(
+        eq(user_auth_provider.provider, 'email'),
+        or(
+          eq(user_auth_provider.provider_account_id, mailbox),
+          sql`lower(${user_auth_provider.email}) = ${mailbox}`
+        ),
+        sql`lower(btrim(${user_auth_provider.provider_account_id})) = ${mailbox}`
+      )
+    )
+    .for('update');
+  if (rows.some(row => row.kilo_user_id !== kiloUserId)) return 'owned_elsewhere';
+  return rows.some(row => row.provider_account_id === mailbox) ? 'kept' : 'absent';
+}
+
 /**
  * Resets an account to magic-link sign-in and evicts whoever held it.
  *
- * Removing the provider rows alone restores the owner's access but leaves a
- * prior holder signed in, so the same transaction rotates the browser-session
- * and API-token peppers, revokes the remaining sessions through
- * `revokeUserSessions`, and deletes the account's passkeys, which sign in by
- * credential id alone. A failure in any step rolls back the provider deletion
- * with it.
+ * The account keeps exactly one sign-in method, the email method for its
+ * delivered primary mailbox. Removing the other provider rows alone restores the
+ * owner's access but leaves a prior holder signed in, so the same transaction
+ * rotates the browser-session and API-token peppers, revokes the remaining
+ * sessions through `revokeUserSessions`, and deletes the account's passkeys,
+ * which sign in by credential id alone. A failure in any step rolls back the
+ * provider deletion with it.
+ *
+ * UTS applies the same reset as one `credential-reset` effect: it revokes
+ * everything the account holds, keeps or adds only the mailbox method, and
+ * quarantines the account when it cannot leave that method usable. Standalone
+ * removals would land before UTS knew of the mailbox method and quarantine a
+ * recoverable account, and leaving retirement to the next mirror snapshot
+ * would keep the removed methods signing in whenever UTS refused that snapshot.
+ *
+ * Once a held reset is prepared, UTS holds the subject until the commit, so a
+ * mailbox method another account claims after that point no longer aborts the
+ * reset: the account keeps no method on the Web side, and UTS quarantines it.
  *
  * Returns null when the user does not exist.
  */
@@ -58,14 +108,8 @@ export async function resetAccountToMagicLink(
 ): Promise<MagicLinkRecoveryResult | null> {
   const webSessionRotation = newPepperRotation();
   const actor = 'system:account-recovery';
-  const revocation = { kind: 'revoke', body: { actor, reason: 'account_recovery' } } as const;
   const sourceProviders = eq(user_auth_provider.kilo_user_id, kiloUserId);
-  const providerEffects = (rows: { provider: string; provider_account_id: string }[]) =>
-    rows
-      .map(row => providerRemovalEvent(row, actor))
-      .filter(event => event !== undefined)
-      .sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right)));
-  const apply = async (tx: DrizzleTransaction, capture = true) => {
+  const apply = async (tx: DrizzleTransaction, held: boolean) => {
     const [user] = await tx
       .update(kilocode_users)
       .set({ web_session_pepper: webSessionRotation.pepper, api_token_pepper: randomUUID() })
@@ -139,60 +183,78 @@ export async function resetAccountToMagicLink(
     if (!webAuthorityEnabled()) {
       await revokeInternalReadProxyForSubjects(tx, [kiloUserId], 'permission_revoked');
     }
-    const removed = await tx.delete(user_auth_provider).where(sourceProviders).returning({
-      provider: user_auth_provider.provider,
-      provider_account_id: user_auth_provider.provider_account_id,
-    });
+    const mailbox = getDeliveredEmailAddress(user.email);
+    const reset = credentialResetAuthorityEvent(mailbox, actor);
+    const method = await lockMailboxMethod(tx, kiloUserId, mailbox);
+    if (method === 'owned_elsewhere' && !held) throw new RecoveryMailboxOwnedElsewhereError();
+    // oxlint-disable-next-line drizzle/credential-delete-owner -- credential-reset
+    const removed = await tx
+      .delete(user_auth_provider)
+      .where(
+        and(
+          sourceProviders,
+          sql`(${user_auth_provider.provider}, ${user_auth_provider.provider_account_id}) <> ('email', ${mailbox})`
+        )
+      )
+      .returning({ provider: user_auth_provider.provider });
+    if (method === 'absent') {
+      // The row lock above cannot cover a row that does not exist yet, so a concurrent sign-in
+      // can still create it: settle that race on the key instead of surfacing a raw 23505.
+      const [inserted] = await tx
+        .insert(user_auth_provider)
+        .values({
+          kilo_user_id: kiloUserId,
+          provider: 'email',
+          provider_account_id: mailbox,
+          email: mailbox,
+          avatar_url: '',
+        })
+        .onConflictDoNothing()
+        .returning({ kilo_user_id: user_auth_provider.kilo_user_id });
+      if (!inserted && !held && (await lockMailboxMethod(tx, kiloUserId, mailbox)) !== 'kept') {
+        throw new RecoveryMailboxOwnedElsewhereError();
+      }
+    }
 
     const revokedSessionIds = await revokeUserSessions(tx, kiloUserId, {
       stepUp: 'account_recovery',
       deviceSession: 'account_recovery',
     });
-    const passkeyIds =
-      capture && webAuthorityEnabled()
-        ? (
-            await tx
-              .select({ id: passkey_credentials.credential_id })
-              .from(passkey_credentials)
-              .where(eq(passkey_credentials.kilo_user_id, kiloUserId))
-              .orderBy(passkey_credentials.credential_id)
-          ).map(row => row.id)
-        : [];
-    const removedPasskeyCount = await deleteUserPasskeys(tx, kiloUserId);
-    if (capture && webAuthorityEnabled()) {
-      await enqueueUserAuthority(
-        tx,
-        kiloUserId,
-        revocation,
-        ...providerEffects(removed),
-        ...passkeyIds.map(credential_id =>
-          credentialRemovalAuthorityEvent({ kind: 'passkey', credential_id }, actor)
-        )
-      );
-    }
+    // oxlint-disable-next-line drizzle/credential-delete-owner -- credential-reset
+    const removedPasskeyCount = await deleteUserPasskeys(tx, kiloUserId, {
+      kind: 'covered',
+      by: 'credential-reset',
+    });
+    if (!held && webAuthorityEnabled()) await enqueueUserAuthority(tx, kiloUserId, reset);
 
     return {
       removedProviders: removed.map(row => row.provider),
-      removed,
       removedPasskeyCount,
       revokedSessionIds,
+      reset,
     };
   };
-  let keys: string[] = [];
-  const keyEffects = () =>
-    keys.map(credential_id =>
-      credentialRemovalAuthorityEvent({ kind: 'passkey', credential_id }, actor)
-    );
+  // The hold plans once to prepare UTS and again inside the commit. Only the first plan may
+  // refuse the reset; after the prepare, `apply` lets UTS contain a late mailbox conflict.
+  let planned = false;
   const outcome = (await requiresWebAuthorityHold(kiloUserId))
     ? await runHeldWebAuthorityMutation({
         subject: kiloUserId,
         async plan(tx) {
           const [user] = await tx
-            .select({ id: kilocode_users.id, pepper: kilocode_users.web_session_pepper })
+            .select({
+              id: kilocode_users.id,
+              email: kilocode_users.google_user_email,
+              pepper: kilocode_users.web_session_pepper,
+            })
             .from(kilocode_users)
             .where(eq(kilocode_users.id, kiloUserId))
             .for('update');
           if (!user) return null;
+          const mailbox = getDeliveredEmailAddress(user.email);
+          if (!planned && (await lockMailboxMethod(tx, kiloUserId, mailbox)) === 'owned_elsewhere')
+            throw new RecoveryMailboxOwnedElsewhereError();
+          planned = true;
           const providers = await tx
             .select({
               provider: user_auth_provider.provider,
@@ -203,35 +265,28 @@ export async function resetAccountToMagicLink(
             .where(sourceProviders)
             .orderBy(user_auth_provider.provider, user_auth_provider.provider_account_id)
             .for('update');
-          keys = (
-            await tx
-              .select({ id: passkey_credentials.credential_id })
-              .from(passkey_credentials)
-              .where(eq(passkey_credentials.kilo_user_id, kiloUserId))
-              .orderBy(passkey_credentials.credential_id)
-              .for('update')
-          ).map(key => key.id);
+          await tx
+            .select({ id: passkey_credentials.credential_id })
+            .from(passkey_credentials)
+            .where(eq(passkey_credentials.kilo_user_id, kiloUserId))
+            .orderBy(passkey_credentials.credential_id)
+            .for('update');
           return {
             mutation: [
               'account-recovery',
+              user.email,
               user.pepper,
               ...providers.flatMap(row => [row.provider, row.provider_account_id, row.created]),
             ],
-            effects: [revocation, ...providerEffects(providers), ...keyEffects()],
+            effects: [credentialResetAuthorityEvent(mailbox, actor)],
           };
         },
         async apply(tx) {
-          const value = await apply(tx, false);
-          return {
-            value,
-            effects:
-              value && value.removedPasskeyCount === keys.length
-                ? [revocation, ...providerEffects(value.removed), ...keyEffects()]
-                : [],
-          };
+          const value = await apply(tx, true);
+          return { value, effects: value ? [value.reset] : [] };
         },
       })
-    : await withWebAuthorityWriter(apply);
+    : await withWebAuthorityWriter(tx => apply(tx, false));
 
   if (!outcome) return null;
 

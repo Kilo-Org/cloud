@@ -144,6 +144,14 @@ const cases: ReadonlyArray<
     'pre_dispatch',
     'workspace_setup_failed',
   ],
+  [
+    'github_integration_mismatch',
+    'pre_dispatch',
+    'failed',
+    'pre_dispatch',
+    'workspace_setup_failed',
+  ],
+  ['github_integration_mismatch', 'accepted', 'failed', 'pre_dispatch', 'workspace_setup_failed'],
   ['billing_blocked', 'pre_dispatch', 'failed', 'pre_dispatch', 'payment_required'],
   ['billing_blocked', 'accepted', 'failed', 'pre_dispatch', 'payment_required'],
   ['container_limit_reached', 'pre_dispatch', 'failed', 'pre_dispatch', 'container_limit_reached'],
@@ -163,6 +171,13 @@ const cases: ReadonlyArray<
     'admission_billing_unavailable',
   ],
   ['billing_unavailable', 'accepted', 'failed', 'pre_dispatch', 'admission_billing_unavailable'],
+  [
+    'compute_admission_unavailable',
+    'pre_dispatch',
+    'failed',
+    'pre_dispatch',
+    'admission_billing_unavailable',
+  ],
   ['agent_unavailable', 'pre_dispatch', 'failed', 'pre_dispatch', 'kilo_server_failed'],
   ['agent_unavailable', 'accepted', 'failed', 'post_dispatch_no_activity', 'wrapper_disconnected'],
   ['connection_lost', 'accepted', 'failed', 'post_dispatch_no_activity', 'wrapper_disconnected'],
@@ -359,6 +374,22 @@ describe('classifyControlPlaneFailure', () => {
     expect(
       classifyControlPlaneRunFailure({
         reason: 'github_repository_access_denied',
+        dispatchState: 'pre_dispatch',
+        status: 'failed',
+      })
+    ).toEqual({
+      stage: 'pre_dispatch',
+      code: 'workspace_setup_failed',
+      reportStatus: 'failed',
+      responsibility: 'user',
+      failureReason: 'source_control_authentication',
+    });
+  });
+
+  it('attributes a GitHub connection mismatch grant denial to the user', () => {
+    expect(
+      classifyControlPlaneRunFailure({
+        reason: 'github_integration_mismatch',
         dispatchState: 'pre_dispatch',
         status: 'failed',
       })

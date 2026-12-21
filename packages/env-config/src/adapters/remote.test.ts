@@ -8,7 +8,7 @@ import { computeReconcilePlan, ProtectedVarConflictError } from '../diff';
 import { loadManifest } from '../load';
 import { reconcileRemoteTargets } from '../reconcile';
 import { BEGIN_CATALOG_MARKER, END_CATALOG_MARKER, spliceEnvironmentCatalog } from './docs';
-import { applyEasPlan, readEasProductionPlainVars } from './eas';
+import { applyEasPlan, readEasPlainVars, type EasTargetScope } from './eas';
 import { applyGithubPlan, readGithubVariables } from './github';
 import { RemoteApiError } from './http';
 import { formatDotenvValue, renderLocalDotenv } from './local-dev';
@@ -427,7 +427,7 @@ describe('Vercel adapter', () => {
 });
 
 describe('EAS GraphQL adapter', () => {
-  it('reads structured GraphQL vars, protects SECRET/shared-env/FILE records, and sends ID-bound update/delete mutations', async () => {
+  it('preserves protected project records and rechecks IDs before production updates and deletes', async () => {
     const requests: Array<{ query: string; variables: Record<string, unknown> }> = [];
 
     const fakeFetch = async (_url: string, init?: RequestInit): Promise<Response> => {
@@ -438,7 +438,7 @@ describe('EAS GraphQL adapter', () => {
       requests.push(payload);
 
       if (payload.query.includes('EnvironmentVariablesByAppId')) {
-        expect(payload.variables.environment).toBe('production');
+        expect(payload.variables.shared).toBe(false);
         return Response.json({
           data: {
             app: {
@@ -505,6 +505,9 @@ describe('EAS GraphQL adapter', () => {
                 id: 'ev_new',
                 name: input.name,
                 visibility: 'PUBLIC',
+                type: 'STRING',
+                scope: 'PROJECT',
+                environments: ['production'],
               },
             },
           },
@@ -519,6 +522,9 @@ describe('EAS GraphQL adapter', () => {
                 id: input.id,
                 name: 'API_BASE_URL',
                 visibility: 'PUBLIC',
+                type: 'STRING',
+                scope: 'PROJECT',
+                environments: ['production'],
               },
             },
           },
@@ -536,8 +542,12 @@ describe('EAS GraphQL adapter', () => {
       return Response.json({ data: null });
     };
 
-    const scope = { projectId: '2cf05e39-90b5-48a5-a8a5-e0b3423cf3f4' };
-    const read = await readEasProductionPlainVars(scope, {
+    const scope: EasTargetScope = {
+      projectId: '2cf05e39-90b5-48a5-a8a5-e0b3423cf3f4',
+      scope: 'project',
+      environments: ['production'],
+    };
+    const read = await readEasPlainVars(scope, {
       expoToken: 'expo_tok',
       retry: { fetch: fakeFetch, sleep: async () => undefined },
     });
@@ -549,6 +559,7 @@ describe('EAS GraphQL adapter', () => {
       'SENTRY_AUTH_TOKEN',
       'SHARED_PREVIEW_VAR',
     ]);
+    expect(read.current.has('SHARED_PREVIEW_VAR')).toBe(false);
 
     const plan = computeReconcilePlan({
       targetId: 'eas:mobile',
@@ -563,7 +574,7 @@ describe('EAS GraphQL adapter', () => {
     // Unattended apply without allowDelete MUST refuse EAS pruning before sending ANY mutation.
     requests.length = 0;
     await expect(
-      applyEasPlan(scope, plan, read.records, {
+      applyEasPlan(scope, plan, read, {
         expoToken: 'expo_tok',
         retry: { fetch: fakeFetch, sleep: async () => undefined },
       })
@@ -571,7 +582,7 @@ describe('EAS GraphQL adapter', () => {
     expect(requests).toHaveLength(0);
 
     requests.length = 0;
-    await applyEasPlan(scope, plan, read.records, {
+    await applyEasPlan(scope, plan, read, {
       expoToken: 'expo_tok',
       allowDelete: true,
       retry: { fetch: fakeFetch, sleep: async () => undefined },
@@ -605,7 +616,7 @@ describe('EAS GraphQL adapter', () => {
       skippedSecrets: read.skippedProtected,
     });
     await expect(
-      applyEasPlan(scope, deleteOnlyPlan, read.records, {
+      applyEasPlan(scope, deleteOnlyPlan, read, {
         expoToken: 'expo_tok',
         allowDelete: true,
         retry: {
@@ -643,7 +654,7 @@ describe('EAS GraphQL adapter', () => {
 
     // Missing mutation acknowledgment in GraphQL response must fail instead of returning success.
     await expect(
-      applyEasPlan(scope, plan, read.records, {
+      applyEasPlan(scope, plan, read, {
         expoToken: 'expo_tok',
         allowDelete: true,
         retry: {
@@ -652,6 +663,273 @@ describe('EAS GraphQL adapter', () => {
         },
       })
     ).rejects.toThrow(/unverified mutation acknowledgment/);
+  });
+
+  it.each([
+    {
+      targetScope: 'project',
+      otherScope: 'SHARED',
+      liveScope: 'PROJECT',
+      field: 'createEnvironmentVariableForApp',
+    },
+    {
+      targetScope: 'shared',
+      otherScope: 'PROJECT',
+      liveScope: 'SHARED',
+      field: 'createEnvironmentVariableForAccount',
+    },
+  ] as const)(
+    'reconciles an exact multi-environment $targetScope target without touching other records',
+    async ({ targetScope, otherScope, liveScope, field }) => {
+      const projectId = '2cf05e39-90b5-48a5-a8a5-e0b3423cf3f4';
+      const target: EasTargetScope = {
+        projectId,
+        scope: targetScope,
+        accountName: targetScope === 'shared' ? 'kilocode' : undefined,
+        environments: ['production', 'preview', 'development'],
+      };
+      const record = {
+        name: 'SAME_NAME',
+        value: 'old',
+        id: 'existing-id',
+        scope: liveScope,
+        environments: ['PREVIEW', 'DEVELOPMENT', 'PRODUCTION'],
+        visibility: 'PUBLIC',
+        type: 'STRING',
+      };
+      const protectedKeys = ['SENSITIVE_VAR', 'SECRET_VAR', 'FILE_VAR'];
+      const variables = [
+        { ...record, id: 'wrong-scope', scope: otherScope },
+        { ...record, id: 'wrong-environment', environments: ['staging'] },
+        {
+          ...record,
+          id: 'other-protected',
+          name: 'OTHER_SECRET',
+          scope: otherScope,
+          visibility: 'SECRET',
+        },
+        {
+          ...record,
+          id: 'other-env-protected',
+          name: 'OTHER_SENSITIVE',
+          environments: ['staging'],
+          visibility: 'SENSITIVE',
+        },
+        { ...record, id: 'sensitive-id', name: 'SENSITIVE_VAR', visibility: 'SENSITIVE' },
+        { ...record, id: 'secret-id', name: 'SECRET_VAR', visibility: 'SECRET', value: null },
+        { ...record, id: 'file-id', name: 'FILE_VAR', type: 'FILE' },
+        record,
+      ];
+      const writes: unknown[] = [];
+      const deps = {
+        expoToken: 'expo_tok',
+        retry: {
+          fetch: async (_url: string, init?: RequestInit) => {
+            const { query, variables: args } = JSON.parse(
+              typeof init?.body === 'string' ? init.body : ''
+            );
+            if (query.includes('EnvironmentVariablesByAppId')) {
+              expect(args.appId).toBe(projectId);
+              expect(args.shared).toBe(targetScope === 'shared');
+              const found = args.filterNames
+                ? variables.filter(item => args.filterNames.includes(item.name))
+                : variables;
+              return Response.json({
+                data: {
+                  app: {
+                    byId: args.shared
+                      ? {
+                          id: projectId,
+                          ownerAccount: {
+                            id: 'account-id',
+                            name: 'kilocode',
+                            environmentVariables: found,
+                          },
+                        }
+                      : { id: projectId, environmentVariables: found },
+                  },
+                },
+              });
+            }
+            writes.push(args);
+            if (query.includes(field)) {
+              return Response.json({
+                data: {
+                  environmentVariable: {
+                    [field]: { ...record, id: 'new-id', name: args.input.name },
+                  },
+                },
+              });
+            }
+            if (query.includes('UpdateEnvironmentVariable')) {
+              record.value = args.input.value;
+              return Response.json({
+                data: { environmentVariable: { updateEnvironmentVariable: record } },
+              });
+            }
+            throw new Error('Unexpected mutation');
+          },
+        },
+      };
+
+      const read = await readEasPlainVars(target, deps);
+      expect([...read.current]).toEqual([['SAME_NAME', 'old']]);
+      expect(read.skippedProtected).toEqual(protectedKeys);
+      const conflict = computeReconcilePlan({
+        targetId: 'eas:test',
+        desired: new Map(protectedKeys.map(key => [key, 'unsafe'])),
+        current: read.current,
+        skippedSecrets: read.skippedProtected,
+      });
+      await expect(applyEasPlan(target, conflict, read, deps)).rejects.toThrow(
+        ProtectedVarConflictError
+      );
+      expect(writes).toEqual([]);
+
+      const plan = computeReconcilePlan({
+        targetId: 'eas:test',
+        desired: new Map([
+          ['SAME_NAME', 'new'],
+          ['NEW_VAR', 'new value'],
+        ]),
+        current: read.current,
+        skippedSecrets: read.skippedProtected,
+      });
+      await applyEasPlan(target, plan, read, deps);
+      expect(writes).toEqual([
+        {
+          ...(targetScope === 'shared' ? { accountId: 'account-id' } : { appId: projectId }),
+          input: {
+            name: 'NEW_VAR',
+            value: 'new value',
+            environments: target.environments,
+            type: 'STRING',
+            visibility: 'PUBLIC',
+          },
+        },
+        { input: { id: 'existing-id', value: 'new' } },
+      ]);
+      expect((await readEasPlainVars(target, deps)).current.get('SAME_NAME')).toBe('new');
+
+      record.environments = ['PRODUCTION'];
+      await expect(applyEasPlan(target, { ...plan, creates: [] }, read, deps)).rejects.toThrow(
+        /no longer an eligible/
+      );
+      expect(writes).toHaveLength(2);
+    }
+  );
+
+  it('preflights overlapping EAS bindings before writing and ignores disjoint bindings', async () => {
+    const projectId = '2cf05e39-90b5-48a5-a8a5-e0b3423cf3f4';
+    const target: EasTargetScope = {
+      projectId,
+      scope: 'project',
+      environments: ['production', 'preview', 'development'],
+    };
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'env-config-eas-preflight-'));
+    tempDirs.push(dir);
+    const manifestPath = path.join(dir, 'env.yaml');
+    fs.writeFileSync(
+      manifestPath,
+      `
+targets:
+  eas:mobile:
+    kind: eas
+    projectId: ${projectId}
+  eas:mobile-all:
+    kind: eas
+    projectId: ${projectId}
+    environments: [production, preview, development]
+vars:
+  BUILD_LABEL:
+    description: Production build label.
+    production: production
+    targets: [eas:mobile]
+  CI:
+    description: CI mode for all builds.
+    production: '1'
+    targets: [eas:mobile-all]
+  DISJOINT:
+    description: Can coexist with a custom environment.
+    production: '1'
+    targets: [eas:mobile-all]
+`
+    );
+    const writes: string[] = [];
+    const liveRecord = { scope: 'PROJECT', visibility: 'PUBLIC', type: 'STRING', value: 'old' };
+    const retry = {
+      fetch: async (_url: string, init?: RequestInit) => {
+        const { query } = JSON.parse(typeof init?.body === 'string' ? init.body : '');
+        if (!query.includes('query EnvironmentVariablesByAppId')) writes.push(query);
+        return Response.json({
+          data: {
+            app: {
+              byId: {
+                id: projectId,
+                environmentVariables: [
+                  { ...liveRecord, id: 'preview-id', name: 'CI', environments: ['PREVIEW'] },
+                  {
+                    ...liveRecord,
+                    id: 'custom-id',
+                    name: 'DISJOINT',
+                    environments: ['staging'],
+                  },
+                ],
+              },
+            },
+          },
+        });
+      },
+    };
+    const read = await readEasPlainVars(target, { expoToken: 'expo_tok', retry });
+    expect(read.skippedProtected).toEqual(['CI']);
+    expect([...read.current]).toEqual([]);
+
+    const options = {
+      manifest: loadManifest(manifestPath),
+      repoRoot: dir,
+      auth: { expoToken: 'expo_tok', retry },
+    };
+    const plans = await reconcileRemoteTargets({ ...options, apply: false });
+    expect(plans.map(plan => plan.creates.map(op => op.key))).toEqual([
+      ['BUILD_LABEL'],
+      ['DISJOINT'],
+    ]);
+    await expect(reconcileRemoteTargets({ ...options, apply: true })).rejects.toMatchObject({
+      name: 'ProtectedVarConflictError',
+      targetId: 'eas:mobile-all',
+      conflicts: ['CI'],
+    });
+    expect(writes).toEqual([]);
+  });
+
+  it('does not trust shared records from an unexpected account', async () => {
+    const projectId = '2cf05e39-90b5-48a5-a8a5-e0b3423cf3f4';
+    await expect(
+      readEasPlainVars(
+        { projectId, scope: 'shared', accountName: 'kilocode', environments: ['production'] },
+        {
+          expoToken: 'expo_tok',
+          retry: {
+            fetch: async () =>
+              Response.json({
+                data: {
+                  app: {
+                    byId: {
+                      id: projectId,
+                      ownerAccount: {
+                        id: 'unexpected',
+                        name: 'wrong-account',
+                        environmentVariables: [],
+                      },
+                    },
+                  },
+                },
+              }),
+          },
+        }
+      )
+    ).rejects.toThrow(/does not belong to the configured account/);
   });
 });
 

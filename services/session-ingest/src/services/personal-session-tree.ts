@@ -19,6 +19,7 @@ import {
   removeDeletedSessionsFromManifests,
 } from './worktree-session-manifest';
 import { canCreateCliSessionForUser } from './user-session-admission';
+import { readHostedBindings, type HostedDeleteBinding } from './hosted-delete-ledger';
 
 function readPersonalSessionTree(
   tx: SessionDeleteTransaction,
@@ -57,7 +58,7 @@ export async function loadPersonalSessionTree(
   await lockSessionRetirement(tx, kiloUserId, ids);
   if (
     (expectedCloudSessionId === undefined || phase === 'reserve') &&
-    !(await canCreateCliSessionForUser(tx, kiloUserId, 'share'))
+    !(await canCreateCliSessionForUser(tx, kiloUserId))
   )
     return { kind: 'not_found' };
   const rows = await tx
@@ -244,13 +245,6 @@ type DeletedSessionRow = Pick<
   | 'git_branch'
   | 'created_on_platform'
 >;
-/** One hosted session a committed managed delete still has to tombstone. */
-export type HostedDeleteBinding = {
-  kiloSessionId: string;
-  organizationId: string | null;
-  cloudAgentSessionId: string;
-};
-
 export type PersonalSessionEraseOutcome =
   | { kind: 'not_found' }
   | { kind: 'workspace_conflict' }
@@ -261,23 +255,6 @@ export type PersonalSessionEraseOutcome =
       /** The bindings the committed delete recorded; a retry reads them from the ledger. */
       bindings: HostedDeleteBinding[];
     };
-
-function readHostedBindings(canonical: Record<string, unknown> | null): HostedDeleteBinding[] {
-  const raw = canonical?.hostedBindings;
-  if (!Array.isArray(raw)) return [];
-  return raw.flatMap(value => {
-    if (typeof value !== 'object' || value === null) return [];
-    const { kiloSessionId, organizationId, cloudAgentSessionId } = value as Record<string, unknown>;
-    if (
-      typeof kiloSessionId !== 'string' ||
-      typeof cloudAgentSessionId !== 'string' ||
-      !(organizationId === null || typeof organizationId === 'string')
-    ) {
-      return [];
-    }
-    return [{ kiloSessionId, organizationId: organizationId ?? null, cloudAgentSessionId }];
-  });
-}
 
 export function commitPersonalSessionErase(
   db: WorkerDb,

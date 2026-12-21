@@ -604,6 +604,56 @@ function validate(workflow) {
     'the marker name must be unique per run, so a retried upload does not collide'
   );
 
+  // KWF's continuous mobile E2E runner consumes the latest universal APK from
+  // GCS. Publication runs in its own best-effort job after build-and-submit so
+  // conversion or upload stalls never consume the release job's timeout budget.
+  const apkJob = workflow.jobs['publish-kwf-e2e-apk'];
+  assert.ok(apkJob, 'publish-kwf-e2e-apk job must exist');
+  assert.deepEqual(apkJob.needs, ['build-and-submit']);
+  assert.equal(apkJob['continue-on-error'], true, 'publish-kwf-e2e-apk must be best-effort');
+  assert.equal(apkJob['timeout-minutes'], 15);
+  assert.deepEqual(apkJob.permissions, { contents: 'read', 'id-token': 'write' });
+  assert.match(
+    buildJob.outputs.e2e_aab_artifact ?? '',
+    /steps\.kwf-e2e-aab\.outputs\.artifact-id/,
+    'build-and-submit must publish the retained AAB artifact name for retries'
+  );
+  const apkDownload = apkJob.steps.find(item => item.name === 'Download submitted Android AAB');
+  assert.equal(
+    apkDownload?.with?.name,
+    '${{ needs.build-and-submit.outputs.e2e_aab_artifact }}',
+    'publish-kwf-e2e-apk must download the artifact name published by build-and-submit'
+  );
+  const apkAuth = step(workflow, 'publish-kwf-e2e-apk', 'kwf-e2e-apk-auth');
+  const apkPublish = apkJob.steps.find(
+    item => item.name === 'Publish universal Android APK for KWF E2E'
+  );
+  assert.ok(apkAuth, 'publish-kwf-e2e-apk: WIF auth step is missing');
+  assert.ok(apkPublish, 'publish-kwf-e2e-apk: publish step is missing');
+  assert.equal(apkAuth.with.token_format, 'access_token');
+  assert.equal(apkAuth.with.create_credentials_file, false);
+  assert.equal(
+    apkAuth.with.service_account,
+    'kwf-e2e-mobile-apk-publisher@kilocode.iam.gserviceaccount.com'
+  );
+  const inspectSource = readFileSync(
+    new URL('./inspect-mobile-artifacts.mjs', import.meta.url),
+    'utf8'
+  );
+  const pinnedBundletoolSha = /BUNDLETOOL_SHA256\s*=\s*'([0-9a-f]{64})'/.exec(inspectSource)?.[1];
+  assert.equal(
+    apkPublish.env.BUNDLETOOL_SHA256,
+    pinnedBundletoolSha,
+    'publish-kwf-e2e-apk must pin the same bundletool SHA-256 as inspect-mobile-artifacts.mjs'
+  );
+  assert.match(apkPublish.run, /sha256sum -c -/);
+  assert.match(apkPublish.run, /--mode=universal/);
+  assert.match(apkPublish.run, /cacheControl:"no-cache, max-age=0"/);
+  assert.match(apkPublish.run, /apkSha256:\$apkSha256/);
+  assert.match(apkPublish.run, /tolower\(\$0\) ~ \/\^location:\//);
+  assert.doesNotMatch(apkPublish.run, /IGNORECASE/);
+  assert.match(apkPublish.run, /e2e-mobile%2Fkilo-prod-latest\.apk/);
+
   // The version-bump job publishes the branch the changelog section lands on.
   // It pushes the branch but never opens the PR: a PR opened during the build
   // window can be merged (and the branch auto-deleted) before the section

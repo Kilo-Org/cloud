@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { bumpAuthEpoch, currentAuthEpoch } from './auth-epoch';
-import { setSignOutTeardownActive } from './auth-transition-state';
+import { setSignOutActive } from './sign-out-state';
 import {
   CLOUD_AGENT_SESSIONS_READ_SCOPE,
   EVENT_SCOPE,
@@ -182,7 +182,7 @@ function scopeOrigin(scope: string): string {
 beforeEach(() => {
   vi.stubGlobal('__DEV__', true);
   bumpAuthEpoch();
-  setSignOutTeardownActive(false);
+  setSignOutActive(false);
   deps.store.clear();
   deps.requestUtsTokens.mockReset();
   deps.revokeMobileGrant.mockReset().mockResolvedValue(undefined);
@@ -732,5 +732,16 @@ describe('mobile UTS grant ownership', () => {
     await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).resolves.toEqual(
       expect.any(String)
     );
+  });
+
+  it('persists and restores a 96-hex-char P-384 DPoP key grant', async () => {
+    const p384Key = 'a'.repeat(96);
+    await persistMobileGrant({ ...newSession(), key: p384Key }, new AbortController().signal);
+    deps.requestUtsTokens.mockResolvedValueOnce(issued(MOBILE_STARTUP_SCOPES, 'development'));
+
+    const restored = await restoreMobileGrant(currentAuthEpoch(), () => true);
+
+    expect(restored?.key).toBe(p384Key);
+    expect(deps.requestUtsTokens).toHaveBeenCalledWith(p384Key, expect.any(URLSearchParams));
   });
 });

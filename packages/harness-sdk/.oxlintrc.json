@@ -105,6 +105,12 @@
       }
     },
     {
+      "files": ["src/plugins/store/expo.test.ts", "src/plugins/store/sqlite.test.ts"],
+      "rules": {
+        "max-lines": "off"
+      }
+    },
+    {
       "files": [
         "src/plugins/store/node.ts",
         "src/plugins/store/*.test.ts",
@@ -120,7 +126,7 @@
       }
     },
     {
-      "files": ["src/plugins/remote-mcp/app.ts"],
+      "files": ["src/plugins/remote-mcp/app.ts", "src/plugins/store/sqlite.ts"],
       "rules": {
         "unicorn/no-null": "off"
       }

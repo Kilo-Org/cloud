@@ -1,7 +1,7 @@
 import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 
-import { SessionIngestRPC } from '../../src/session-ingest-rpc';
+import { cloudAgentRpc } from '../../src/rpc-test-auth';
 
 const kiloUserId = 'usr_retired_create';
 
@@ -21,7 +21,7 @@ describe('createSessionForCloudAgent destination availability', () => {
     await expect(stub.isDeleted()).resolves.toBe(true);
 
     const ctx = Object.assign(createExecutionContext(), { props: { caller: 'cloud-agent-next' } });
-    const rpc = new SessionIngestRPC(ctx, env);
+    const rpc = cloudAgentRpc(ctx, env);
     await expect(
       rpc.createSessionForCloudAgent({
         sessionId,

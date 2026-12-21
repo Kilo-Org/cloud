@@ -42,14 +42,22 @@ function stsBinding(bundle = okBundle({ INTERNAL_API_SECRET: 'bundle-internal' }
 describe('readAutoRoutingBenchmarkSecret', () => {
   it.each(NAMES)('reads %s from the bundle', async name => {
     const sts = stsBinding(okBundle({ [name]: 'bundle-value' }));
-    expect(await readAutoRoutingBenchmarkSecret({ STS: sts.binding }, name)).toBe('bundle-value');
+    expect(
+      await readAutoRoutingBenchmarkSecret(
+        { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS: sts.binding },
+        name
+      )
+    ).toBe('bundle-value');
     expect(sts.getBundle).toHaveBeenCalledOnce();
   });
 
   it('refuses a name the bundle does not serve', async () => {
     const sts = stsBinding(okBundle({}, ['OPENROUTER_API_KEY']));
     await expect(
-      readAutoRoutingBenchmarkSecret({ STS: sts.binding }, 'OPENROUTER_API_KEY')
+      readAutoRoutingBenchmarkSecret(
+        { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS: sts.binding },
+        'OPENROUTER_API_KEY'
+      )
     ).rejects.toBeInstanceOf(SecretUnavailableError);
   });
 
@@ -61,7 +69,10 @@ describe('readAutoRoutingBenchmarkSecret', () => {
 
   it('serves every read in an isolate from one bundle call', async () => {
     const sts = stsBinding(okBundle({ INTERNAL_API_SECRET: 'bundle-internal' }));
-    const env = { STS: sts.binding };
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS: sts.binding,
+    };
 
     expect(await readAutoRoutingBenchmarkSecret(env, 'INTERNAL_API_SECRET')).toBe(
       'bundle-internal'
@@ -77,14 +88,20 @@ describe('readOptionalAutoRoutingBenchmarkSecret', () => {
   it('answers the value when the bundle serves the name', async () => {
     const STS = makeStsBinding({ BENCHMARK_CASE_CAPABILITY_SECRET: 'split-value' });
     await expect(
-      readOptionalAutoRoutingBenchmarkSecret({ STS }, 'BENCHMARK_CASE_CAPABILITY_SECRET')
+      readOptionalAutoRoutingBenchmarkSecret(
+        { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS },
+        'BENCHMARK_CASE_CAPABILITY_SECRET'
+      )
     ).resolves.toBe('split-value');
   });
 
   it('answers undefined when the bundle does not serve it yet', async () => {
     const STS = makeStsBinding({});
     await expect(
-      readOptionalAutoRoutingBenchmarkSecret({ STS }, 'BENCHMARK_CASE_CAPABILITY_SECRET')
+      readOptionalAutoRoutingBenchmarkSecret(
+        { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS },
+        'BENCHMARK_CASE_CAPABILITY_SECRET'
+      )
     ).resolves.toBeUndefined();
   });
 
@@ -98,7 +115,7 @@ describe('readOptionalAutoRoutingBenchmarkSecret', () => {
 it('honors a broker denial after a warm classifier key read', async () => {
   const STS = makeStsBinding({ OPENROUTER_API_KEY: 'synthetic-key' });
   const getBundle = vi.spyOn(STS, 'getBundle');
-  const env = { STS };
+  const env = { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS };
   await expect(createSystemOneClient(env)).resolves.toMatchObject({ apiKey: 'synthetic-key' });
 
   const denied = { status: 'denied', reason: 'environment_mismatch' } as const;

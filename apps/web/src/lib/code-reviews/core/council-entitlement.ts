@@ -1,13 +1,10 @@
 import 'server-only';
 
 import { TRPCError } from '@trpc/server';
-import { getOrganizationById } from '@kilocode/web-shared/lib/organizations/organizations';
-import {
-  classifyBillingOrganization,
-  getBillingOrganization,
-} from '@kilocode/web-shared/lib/organizations/trial-middleware';
-import { isLocalCodeReviewDevelopmentEnabled } from '@kilocode/web-shared/lib/config.server';
 import type { CodeReviewType } from '@kilocode/db/schema-types';
+import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
+import { readCachedOrganizationEntitlementClassification } from '@kilocode/web-shared/lib/organizations/trial-middleware';
+import { isLocalCodeReviewDevelopmentEnabled } from '@kilocode/web-shared/lib/config.server';
 import type { Owner } from './schemas';
 
 /**
@@ -32,16 +29,20 @@ export function isCouncilEntitledPlan(plan: string | null | undefined): boolean 
  * reviews. Personal owners are never entitled.
  */
 export async function isCouncilEntitledForOrganization(
-  organizationId: string | null | undefined
+  organizationId: string | null | undefined,
+  fromDb: DrizzleConnection = db
 ): Promise<boolean> {
   if (!organizationId) return false;
-  const organization = await getOrganizationById(organizationId);
-  if (!organization) return false;
 
-  const billingOrganization = await getBillingOrganization(organization);
-  if (!billingOrganization || !isCouncilEntitledPlan(billingOrganization.plan)) return false;
+  const entitlement = await readCachedOrganizationEntitlementClassification(
+    organizationId,
+    fromDb === db ? undefined : fromDb
+  );
+  if (!entitlement) return false;
+  const billing = entitlement.billingOrganization;
+  if (!billing) return false;
 
-  return (await classifyBillingOrganization(billingOrganization)).hasEntitlement;
+  return billing.plan === 'enterprise' && entitlement.hasEntitlement;
 }
 
 export async function isCouncilEntitledForOwner(owner: Owner): Promise<boolean> {

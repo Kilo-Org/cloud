@@ -5,13 +5,16 @@ import {
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { and, eq, or, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import { auditClientId, writeAuditEvent } from '../audit/write';
 import { IdentityStoreError, type UtsDb } from '../db/client';
 import {
   accounts,
+  authorityHolds,
   deviceSessions,
   refreshGrants,
   revocations,
+  subjectOperations,
   thirdPartyClients,
   thirdPartyConsents,
   thirdPartyGrantFamilies,
@@ -33,91 +36,125 @@ import {
   authorityForBoundRow,
   cliOrgAuthorityIsCurrent,
   isCliOrgPermissionPolicy,
-  lockSelectedOrgAuthority,
   orgAuthorityRole,
+  orgAuthorityUnavailable,
   originalConnectionLive,
   selectedOrgAuthorityIsCurrent,
 } from '../subjects/selected-sso';
 import { claimDeniedAudit } from './denied-audit';
 
 const account = accounts;
-const grant = refreshGrants;
-const family = thirdPartyGrantFamilies;
+const grantRow = alias(refreshGrants, 'grant_row');
+const familyRow = alias(thirdPartyGrantFamilies, 'family');
 
-async function firstParty(tx: UtsDb, input: DelegatedExchangeInput) {
-  // Lock only the grant row for the rest of the transaction: a concurrent revocation of this
-  // grant cannot commit between this read and the token audit/mint below.
-  await tx
-    .select({ id: grant.id })
-    .from(grant)
-    .where(
-      and(
-        eq(grant.id, input.grantId),
-        eq(grant.accountId, input.accountId),
-        eq(grant.clientId, input.clientId)
-      )
-    )
-    .for('update');
-  return tx
-    .select({
-      live: sql<boolean>`${grant.status} = 'active' AND ${grant.expiresAt} > now()
-      AND ${grant.idleExpiresAt} > now() AND ${deviceSessions.status} = 'active'
-      AND ${account.status} = 'active' AND ${grant.orgId} IS NOT DISTINCT FROM ${input.orgId}::uuid`,
-      held: sql<boolean>`${grant.allowedScopes} @> ARRAY[${input.subjectScope}]::text[]`,
-      consented: sql<boolean>`true`,
-      scopes: grant.allowedScopes,
-      connection: grant.selectedSsoConnection,
-      organization: grant.selectedSsoOrganization,
-    })
-    .from(grant)
-    .innerJoin(deviceSessions, eq(deviceSessions.id, grant.deviceSessionId))
-    .innerJoin(account, eq(account.id, grant.accountId))
-    .where(
-      and(
-        eq(grant.id, input.grantId),
-        eq(grant.accountId, input.accountId),
-        eq(grant.clientId, input.clientId)
-      )
-    );
+function authorityHeldSql(input: DelegatedExchangeInput) {
+  if (input.orgId === null) return sql<boolean>`false`;
+  return sql<boolean>`exists (
+    select 1 from ${authorityHolds}
+    where ${authorityHolds.subject} = ${input.accountId} and ${authorityHolds.state} = 'prepared'
+  )`;
 }
 
-async function thirdParty(tx: UtsDb, input: DelegatedExchangeInput) {
-  const client = thirdPartyClients;
-  const consent = thirdPartyConsents;
-  await tx
-    .select({ id: family.id })
-    .from(family)
+function versionFencedSql(input: DelegatedExchangeInput, authority: OrgAuthorityAnswer | null) {
+  if (input.orgId === null) return sql<boolean>`false`;
+  const version =
+    authority === null || authority.kind === 'unavailable' ? undefined : authority.authorityVersion;
+  if (version === undefined) return sql<boolean>`false`;
+  return sql<boolean>`exists (
+    select 1 from ${subjectOperations}
+    where ${subjectOperations.target} = ${input.accountId}
+      and ${subjectOperations.sourceVersion} > ${String(version)}::bigint
+  )`;
+}
+
+async function subjectRevoked(tx: UtsDb, input: DelegatedExchangeInput): Promise<boolean> {
+  const [revoked] = await tx
+    .select({ id: revocations.id })
+    .from(revocations)
     .where(
-      and(
-        eq(family.id, input.grantId),
-        eq(family.accountId, input.accountId),
-        eq(family.clientId, input.clientId)
+      or(
+        and(
+          eq(revocations.kind, 'subject'),
+          eq(revocations.subjectId, input.accountId),
+          sql`date_trunc('second', ${revocations.revokedBefore}) >= ${input.subjectIssuedAt.toISOString()}::timestamptz`
+        ),
+        and(eq(revocations.kind, 'kid'), eq(revocations.subjectId, input.subjectKid))
       )
     )
-    .for('update');
-  return tx
+    .limit(1);
+  return revoked !== undefined;
+}
+
+async function firstParty(
+  tx: UtsDb,
+  input: DelegatedExchangeInput,
+  authority: OrgAuthorityAnswer | null
+) {
+  // Lock only the grant row exclusively for the rest of the transaction: a concurrent
+  // revocation of this grant cannot commit between this read and the token audit/mint below,
+  // and a refused exchange's denied-audit UPDATE cannot deadlock with another refusal holding
+  // a shared lock on the same row.
+  const [state] = await tx
     .select({
-      live: sql<boolean>`${family.status} = 'active' AND ${family.expiresAt} > now()
-      AND ${client.status} = 'active' AND ${account.status} = 'active'
-      AND ${family.orgId} IS NOT DISTINCT FROM ${input.orgId}::uuid`,
-      held: sql<boolean>`${family.scopes} @> ARRAY[${input.subjectScope}]::text[]`,
-      consented: sql<boolean>`${consent.status} = 'active' AND ${consent.scopes} @> ARRAY[${input.subjectScope}]::text[]`,
-      amr: family.amr,
-      browserSessionId: family.selectedSsoBrowserSessionId,
-      connection: family.selectedSsoConnection,
-      organization: family.selectedSsoOrganization,
+      live: sql<boolean>`${grantRow.status} = 'active' AND ${grantRow.expiresAt} > now()
+      AND ${grantRow.idleExpiresAt} > now() AND ${deviceSessions.status} = 'active'
+      AND ${account.status} = 'active' AND ${grantRow.orgId} IS NOT DISTINCT FROM ${input.orgId}::uuid`,
+      held: sql<boolean>`${grantRow.allowedScopes} @> ARRAY[${input.subjectScope}]::text[]`,
+      consented: sql<boolean>`true`,
+      scopes: grantRow.allowedScopes,
+      connection: grantRow.selectedSsoConnection,
+      organization: grantRow.selectedSsoOrganization,
+      authorityHeld: authorityHeldSql(input),
+      versionFenced: versionFencedSql(input, authority),
     })
-    .from(family)
-    .innerJoin(consent, eq(consent.id, family.consentId))
-    .innerJoin(client, eq(client.clientId, family.clientId))
-    .innerJoin(account, eq(account.id, family.accountId))
+    .from(grantRow)
+    .innerJoin(deviceSessions, eq(deviceSessions.id, grantRow.deviceSessionId))
+    .innerJoin(account, eq(account.id, grantRow.accountId))
     .where(
       and(
-        eq(family.id, input.grantId),
-        eq(family.accountId, input.accountId),
-        eq(family.clientId, input.clientId)
+        eq(grantRow.id, input.grantId),
+        eq(grantRow.accountId, input.accountId),
+        eq(grantRow.clientId, input.clientId)
       )
-    );
+    )
+    .for('update', { of: grantRow });
+  return state;
+}
+
+async function thirdParty(
+  tx: UtsDb,
+  input: DelegatedExchangeInput,
+  authority: OrgAuthorityAnswer | null
+) {
+  const client = thirdPartyClients;
+  const consent = thirdPartyConsents;
+  const [state] = await tx
+    .select({
+      live: sql<boolean>`${familyRow.status} = 'active' AND ${familyRow.expiresAt} > now()
+      AND ${client.status} = 'active' AND ${account.status} = 'active'
+      AND ${familyRow.orgId} IS NOT DISTINCT FROM ${input.orgId}::uuid`,
+      held: sql<boolean>`${familyRow.scopes} @> ARRAY[${input.subjectScope}]::text[]`,
+      consented: sql<boolean>`${consent.status} = 'active' AND ${consent.scopes} @> ARRAY[${input.subjectScope}]::text[]`,
+      amr: familyRow.amr,
+      browserSessionId: familyRow.selectedSsoBrowserSessionId,
+      connection: familyRow.selectedSsoConnection,
+      organization: familyRow.selectedSsoOrganization,
+      authorityHeld: authorityHeldSql(input),
+      versionFenced: versionFencedSql(input, authority),
+    })
+    .from(familyRow)
+    .innerJoin(consent, eq(consent.id, familyRow.consentId))
+    .innerJoin(client, eq(client.clientId, familyRow.clientId))
+    .innerJoin(account, eq(account.id, familyRow.accountId))
+    .where(
+      and(
+        eq(familyRow.id, input.grantId),
+        eq(familyRow.accountId, input.accountId),
+        eq(familyRow.clientId, input.clientId)
+      )
+    )
+    .for('update', { of: familyRow });
+  return state;
 }
 
 /** One delegated grant row as the exchange reads it, first-party or third-party. */
@@ -130,6 +167,8 @@ type DelegatedGrantState = {
   browserSessionId?: string | null;
   connection: string | null;
   organization: string | null;
+  authorityHeld: boolean;
+  versionFenced: boolean;
 };
 
 export async function exchangeDelegated(
@@ -137,14 +176,15 @@ export async function exchangeDelegated(
   input: DelegatedExchangeInput,
   authority: OrgAuthorityAnswer | null,
   sessionSso?: OrgAuthority | null,
-  personal: PersonalGrantSso = noPersonalGrantSso
+  personal: PersonalGrantSso = noPersonalGrantSso,
+  options: { subjectLocked?: boolean } = {}
 ): Promise<DelegatedExchangeResult> {
   const { environment, accountId, clientKind, grantId, actor, scope, subjectScope } = input;
   // The shared subject lock comes before every grant/family row lock below: membership
   // removal holds the exclusive subject lock across its grant update and delegation
   // delete, so taking a row lock first here deadlocks against it. A caller that already
   // locked a child row (delegation renewal) takes this lock before that row instead.
-  await lockSubjectShared(tx, accountId);
+  if (options.subjectLocked !== true) await lockSubjectShared(tx, accountId);
   // Every refusal below flows through the throttled denied-exchange audit at the end; the
   // MCP pending-interactions gate and the org-authority refusal set `refusal` here instead
   // of returning early around it.
@@ -160,7 +200,8 @@ export async function exchangeDelegated(
         accountId,
         grantId,
         input.clientId,
-        input.orgId
+        input.orgId,
+        { lock: 'update' }
       )));
   if (mcpGateRefused) refusal = 'invalid_grant';
   let grantState: DelegatedGrantState | undefined;
@@ -177,15 +218,15 @@ export async function exchangeDelegated(
         systemCode: undefined,
       });
     }
-    [grantState] = await (clientKind === 'third_party'
-      ? thirdParty(tx, input)
-      : firstParty(tx, input));
+    grantState = await (clientKind === 'third_party'
+      ? thirdParty(tx, input, authority)
+      : firstParty(tx, input, authority));
     if (input.orgId !== null && grantState?.live) {
       // Every organization-bound exchange re-checks the organization's live authority: a membership
       // refuses the exchange for every client, not only the extension. A pre-read that found no
       // organization proves nothing here, and a prepared subject hold fences the mint.
       authorityForBoundRow(input.orgId, authority);
-      await lockSelectedOrgAuthority(tx, accountId, authority);
+      if (grantState.authorityHeld || grantState.versionFenced) orgAuthorityUnavailable();
       const current =
         'amr' in grantState
           ? await familyOrgAuthorityIsCurrent(
@@ -198,7 +239,8 @@ export async function exchangeDelegated(
                 connection: grantState.connection,
                 organization: grantState.organization,
               },
-              authority
+              authority,
+              { versionFenceChecked: true }
             )
           : selectedOrgAuthorityIsCurrent(authority, grantState) &&
             (!isCliOrgPermissionPolicy(input.clientId, input.orgId, grantState.scopes ?? []) ||
@@ -214,6 +256,7 @@ export async function exchangeDelegated(
           ? !personalGrantSsoAllows(personal, grantState, {
               flow: 'delegated_exchange',
               clientKind,
+              grantId,
             })
           : !originalConnectionLive(sessionSso, grantState)
       ) {
@@ -225,21 +268,10 @@ export async function exchangeDelegated(
         // organization authority re-check above.
         refusal = 'invalid_grant';
       } else {
-        const [revoked] = await tx
-          .select({ id: revocations.id })
-          .from(revocations)
-          .where(
-            or(
-              and(
-                eq(revocations.kind, 'subject'),
-                eq(revocations.subjectId, accountId),
-                sql`date_trunc('second', ${revocations.revokedBefore}) >= ${input.subjectIssuedAt.toISOString()}::timestamptz`
-              ),
-              and(eq(revocations.kind, 'kid'), eq(revocations.subjectId, input.subjectKid))
-            )
-          )
-          .limit(1);
-        if (revoked) refusal = 'invalid_grant';
+        // The revocation check is its own statement after the row lock: a locking SELECT fixes
+        // its snapshot before waiting on the row lock, so revocations committed while waiting
+        // (kid revocations take no subject advisory lock) are only visible to a fresh statement.
+        if (await subjectRevoked(tx, input)) refusal = 'invalid_grant';
         else if (
           !grantState.held ||
           !grantState.consented ||

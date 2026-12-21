@@ -4,6 +4,7 @@ import {
   SecurityFindingAuditSourceContext,
 } from '@kilocode/db/schema-types';
 import { SECURITY_FINDING_AUDIT_SCHEMA_VERSION } from '@kilocode/worker-utils/security-finding-audit';
+import { STS_GIT_TOKEN_SERVICE_RPC_TOKENS_READ, type MintRequest } from '@kilocode/sts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { maybeAutoDismissCompletedAnalysis } from './auto-dismiss.js';
 import type { SecurityFindingAnalysis } from './types.js';
@@ -85,6 +86,7 @@ function createDbHarness(
     config?: Record<string, unknown>;
     installationId?: string;
     auditError?: Error;
+    integrationLookupError?: Error;
   } = {}
 ) {
   const state = {
@@ -101,16 +103,18 @@ function createDbHarness(
         where: () => ({
           limit: async () => {
             rootSelectCount += 1;
-            return rootSelectCount === 1
-              ? [
-                  {
-                    config: options.config ?? {
-                      auto_dismiss_enabled: true,
-                      auto_dismiss_confidence_threshold: 'high',
-                    },
+            if (rootSelectCount === 1) {
+              return [
+                {
+                  config: options.config ?? {
+                    auto_dismiss_enabled: true,
+                    auto_dismiss_confidence_threshold: 'high',
                   },
-                ]
-              : [{ installationId: options.installationId ?? 'installation-123' }];
+                },
+              ];
+            }
+            if (options.integrationLookupError) throw options.integrationLookupError;
+            return [{ installationId: options.installationId ?? 'installation-123' }];
           },
         }),
       }),
@@ -226,6 +230,76 @@ describe('maybeAutoDismissCompletedAnalysis', () => {
     );
   });
 
+  it('defers Dependabot writeback via waitUntil when a context is provided', async () => {
+    const { db, state } = createDbHarness();
+    const waitUntil = vi.fn();
+    const ctx = { waitUntil } as unknown as ExecutionContext;
+    let releaseFetch!: () => void;
+    const fetchGate = new Promise<Response>(resolve => {
+      releaseFetch = () => resolve(new Response('', { status: 200 }));
+    });
+    let fetchResolved = false;
+    const fetchSpy = vi.fn(async () => {
+      const response = await fetchGate;
+      fetchResolved = true;
+      return response;
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+    const releaseTimer = setTimeout(releaseFetch, 0);
+
+    try {
+      await maybeAutoDismissCompletedAnalysis({
+        db: db as never,
+        env: {
+          GIT_TOKEN_SERVICE: { getToken: async () => 'github-token' },
+        } as unknown as CloudflareEnv,
+        findingId: FINDING_ID,
+        finding: makeFinding() as never,
+        analysis: sandboxAnalysis('correlation-deferred-writeback'),
+        ctx,
+      });
+      clearTimeout(releaseTimer);
+      expect(state.finding.status).toBe('ignored');
+      expect(fetchResolved).toBe(false);
+      expect(waitUntil).toHaveBeenCalledTimes(1);
+
+      releaseFetch();
+      await Promise.all(waitUntil.mock.calls.map(([task]) => task));
+      expect(fetchResolved).toBe(true);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      clearTimeout(releaseTimer);
+      releaseFetch();
+    }
+  });
+
+  it('catches writeback lookup failures without rejecting deferred work', async () => {
+    const { db, state } = createDbHarness({
+      integrationLookupError: new Error('integration lookup failed'),
+    });
+    const waitUntil = vi.fn();
+    const ctx = { waitUntil } as unknown as ExecutionContext;
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+
+    await maybeAutoDismissCompletedAnalysis({
+      db: db as never,
+      env: {
+        GIT_TOKEN_SERVICE: { getToken: async () => 'github-token' },
+      } as unknown as CloudflareEnv,
+      findingId: FINDING_ID,
+      finding: makeFinding() as never,
+      analysis: sandboxAnalysis('correlation-lookup-failure'),
+      ctx,
+    });
+
+    expect(state.finding.status).toBe('ignored');
+    const tasks = waitUntil.mock.calls.map(([task]) => task);
+    expect(tasks).toHaveLength(1);
+    await expect(Promise.all(tasks)).resolves.toEqual([undefined]);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
   it('writes back a finding with a repository ID by that ID, not its stored name', async () => {
     const finding = makeFinding({
       repo_full_name: 'kilo/old-name',
@@ -262,6 +336,81 @@ describe('maybeAutoDismissCompletedAnalysis', () => {
         headers: expect.objectContaining({ Authorization: 'Bearer repository-token' }),
       })
     );
+  });
+
+  describe('with an STS mint binding', () => {
+    const READ_TOKEN = 'minted-git-token-read';
+
+    function stsEnv(GIT_TOKEN_SERVICE: unknown) {
+      const mintTokens = vi.fn(async (request: MintRequest) => ({
+        status: 'ok' as const,
+        tokens: request.tokens.map(({ audience, scope }) => ({
+          status: 'issued' as const,
+          audience,
+          scope,
+          token: READ_TOKEN,
+          jti: 'jti-git-token-read',
+          expiresAt: Math.floor(Date.now() / 1000) + 300,
+        })),
+      }));
+      const env = {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        STS: { mintTokens },
+        GIT_TOKEN_SERVICE,
+      } as unknown as CloudflareEnv;
+      return { env, mintTokens };
+    }
+
+    it('sends the tokens.read token after getToken recovery flag', async () => {
+      const { db } = createDbHarness();
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('', { status: 200 })));
+      const getToken = vi.fn(async () => 'installation-token');
+      const { env, mintTokens } = stsEnv({ getToken });
+
+      await maybeAutoDismissCompletedAnalysis({
+        db: db as never,
+        env,
+        findingId: FINDING_ID,
+        finding: makeFinding() as never,
+        analysis: sandboxAnalysis('correlation-sts-get-token'),
+      });
+
+      expect(getToken).toHaveBeenCalledExactlyOnceWith(
+        'installation-123',
+        'standard',
+        INTEGRATION_ID,
+        false,
+        READ_TOKEN
+      );
+      expect(mintTokens).toHaveBeenCalledExactlyOnceWith(
+        { tokens: [STS_GIT_TOKEN_SERVICE_RPC_TOKENS_READ] },
+        expect.any(String)
+      );
+    });
+
+    it('sends the tokens.read token as the trailing getRepositoryToken argument', async () => {
+      const finding = makeFinding({ provider_repository_id: '4242' });
+      const { db } = createDbHarness({ finding });
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('', { status: 200 })));
+      const getRepositoryToken = vi.fn(async () => 'repository-token');
+      const { env } = stsEnv({ getRepositoryToken });
+
+      await maybeAutoDismissCompletedAnalysis({
+        db: db as never,
+        env,
+        findingId: FINDING_ID,
+        finding: finding as never,
+        analysis: sandboxAnalysis('correlation-sts-repository-token'),
+      });
+
+      expect(getRepositoryToken).toHaveBeenCalledExactlyOnceWith(
+        'installation-123',
+        'standard',
+        INTEGRATION_ID,
+        4242,
+        READ_TOKEN
+      );
+    });
   });
 
   it('keeps canonical local dismissal when upstream writeback fails', async () => {

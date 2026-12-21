@@ -16,6 +16,7 @@ import type { BuilderClient } from './client.js';
 
 /** Unsent output retained while the endpoint is unreachable. */
 const MAX_PENDING_BYTES = 1024 * 1024;
+const COMPACT_MIN_DEAD_ENTRIES = 1024;
 const DROPPED_MARKER = '[earlier output dropped while the build endpoint was unreachable]';
 
 export type BuildReporter = {
@@ -37,10 +38,24 @@ export function createBuildReporter(deps: {
   let step: EnvironmentBuildRunnerStep | undefined;
   let stepSent = true;
   let pending: string[] = [];
+  let pendingHead = 0;
   let pendingBytes = 0;
   let dropped = false;
   let timer: ReturnType<typeof setInterval> | undefined;
   let inFlight: Promise<void> | undefined;
+
+  function compact(): void {
+    if (pendingHead === 0) return;
+    if (pendingHead >= pending.length) {
+      pending = [];
+      pendingHead = 0;
+      return;
+    }
+    if (pendingHead >= COMPACT_MIN_DEAD_ENTRIES && pendingHead * 2 >= pending.length) {
+      pending = pending.slice(pendingHead);
+      pendingHead = 0;
+    }
+  }
 
   function take(): string[] {
     const batch: string[] = [];
@@ -50,15 +65,17 @@ export function createBuildReporter(deps: {
       dropped = false;
       bytes = Buffer.byteLength(DROPPED_MARKER, 'utf8');
     }
-    while (pending.length > 0 && batch.length < ENVIRONMENT_BUILD_LOG_BATCH_MAX_LINES) {
-      const next = pending[0];
+    while (pendingHead < pending.length && batch.length < ENVIRONMENT_BUILD_LOG_BATCH_MAX_LINES) {
+      const next = pending[pendingHead];
       const size = Buffer.byteLength(next, 'utf8');
       if (batch.length > 0 && bytes + size > ENVIRONMENT_BUILD_LOG_BATCH_MAX_BYTES) break;
       batch.push(next);
       bytes += size;
-      pending.shift();
+      pending[pendingHead] = '';
+      pendingHead++;
       pendingBytes -= size;
     }
+    compact();
     return batch;
   }
 
@@ -76,8 +93,18 @@ export function createBuildReporter(deps: {
     } catch (error) {
       // Retain what was not delivered; the next flush sends it again under a new
       // sequence, which the coordinator applies once.
-      pending = [...logs.filter(line => line !== DROPPED_MARKER), ...pending];
-      pendingBytes = pending.reduce((sum, line) => sum + Buffer.byteLength(line, 'utf8'), 0);
+      const retained = logs.filter(line => line !== DROPPED_MARKER);
+      if (retained.length > 0) {
+        if (pendingHead >= retained.length) {
+          const start = pendingHead - retained.length;
+          for (let i = 0; i < retained.length; i++) pending[start + i] = retained[i];
+          pendingHead = start;
+        } else {
+          pending = [...retained, ...pending.slice(pendingHead)];
+          pendingHead = 0;
+        }
+        for (const line of retained) pendingBytes += Buffer.byteLength(line, 'utf8');
+      }
       if (batchStep !== undefined) stepSent = false;
       deps.log(
         `environment builder events failed: ${error instanceof Error ? error.message : 'unknown'}`
@@ -106,11 +133,14 @@ export function createBuildReporter(deps: {
           : text;
       pending.push(bounded);
       pendingBytes += Buffer.byteLength(bounded, 'utf8');
-      while (pendingBytes > MAX_PENDING_BYTES && pending.length > 1) {
-        const removed = pending.shift() as string;
+      while (pendingBytes > MAX_PENDING_BYTES && pending.length - pendingHead > 1) {
+        const removed = pending[pendingHead];
+        pending[pendingHead] = '';
+        pendingHead++;
         pendingBytes -= Buffer.byteLength(removed, 'utf8');
         dropped = true;
       }
+      compact();
     },
     flush,
     start() {

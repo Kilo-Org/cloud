@@ -2,6 +2,7 @@ import { isSafeRepositoryLeaf, repositoryLeaf } from '@kilocode/cloud-agent-prof
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { getPgDb } from '../../db/pg.js';
+import { gitTokenRpcAuth, type GitTokenRpcMethod } from '../../services/git-token-rpc-auth.js';
 import { assertHostedTenant, effectiveHostedTenant } from '../../hosted-tenant.js';
 import { hostedGitHubRepositoriesSchema } from '../../persistence/hosted-github-repositories.js';
 import type { SessionCreateRequest } from '../../session/session-requests.js';
@@ -9,13 +10,14 @@ import type { HostedGitHubRepositoryFailureReason, TRPCContext } from '../../typ
 import { protectedProcedure } from '../auth.js';
 import { githubRepoSchema } from '../schemas.js';
 import { assertOrganizationMembership } from './organization-membership.js';
+import { canonicalOrganizationUuidSchema } from '../../shared/organization-id.js';
 
 export const additionalHostedRepositoryIdsSchema = z.array(z.int().positive()).max(5);
 
 const pageSchema = z.int().min(1).max(100);
 
 export const listHostedWorkspaceRepositoriesInput = z.strictObject({
-  organizationId: z.uuid(),
+  organizationId: canonicalOrganizationUuidSchema,
   integrationId: z.uuid(),
   primaryRepo: githubRepoSchema,
   page: pageSchema.optional(),
@@ -38,9 +40,14 @@ function catalogUnavailable() {
   });
 }
 
-async function readRepositoryBroker<T>(read: () => Promise<T> | undefined): Promise<T> {
+/** Reads one `rpc.cloud-agent` broker RPC; `rpcAuth` is its trailing STS token, if minted. */
+async function readRepositoryBroker<T>(
+  ctx: Pick<TRPCContext, 'env' | 'executionCtx'>,
+  method: GitTokenRpcMethod,
+  read: (rpcAuth: string | undefined) => Promise<T> | undefined
+): Promise<T> {
   try {
-    const result = await read();
+    const result = await read(await gitTokenRpcAuth(ctx.env, method, ctx.executionCtx));
     if (result !== undefined) return result;
   } catch {
     throw catalogUnavailable();
@@ -76,8 +83,14 @@ export const listHostedWorkspaceRepositories = protectedProcedure
     await assertOrganizationMembership(getPgDb(ctx.env), ctx.userId, input.organizationId);
     const broker = ctx.env.GIT_TOKEN_SERVICE;
     const page = input.page ?? 1;
-    const result = await readRepositoryBroker(() =>
-      broker?.listHostedWorkspaceGitHubRepositories?.({ ...input, userId: ctx.userId, page })
+    const params = { ...input, userId: ctx.userId, page };
+    const result = await readRepositoryBroker(
+      ctx,
+      'listHostedWorkspaceGitHubRepositories',
+      rpcAuth =>
+        rpcAuth === undefined
+          ? broker?.listHostedWorkspaceGitHubRepositories?.(params)
+          : broker?.listHostedWorkspaceGitHubRepositories?.(params, rpcAuth)
     );
     if (!result.success) throw repositoryAccessError(result.reason);
     return {
@@ -92,7 +105,7 @@ export const listHostedWorkspaceRepositories = protectedProcedure
   });
 
 export async function resolveHostedWorkspaceRepositories(
-  ctx: Pick<TRPCContext, 'env' | 'userId'>,
+  ctx: Pick<TRPCContext, 'env' | 'userId' | 'executionCtx'>,
   request: SessionCreateRequest,
   additionalRepositoryIds: number[]
 ): Promise<SessionCreateRequest> {
@@ -110,14 +123,20 @@ export async function resolveHostedWorkspaceRepositories(
 
   const integrationId = repository.githubIntegrationId;
   const ids = additionalRepositoryIds.toSorted((a, b) => a - b);
-  const result = await readRepositoryBroker(() =>
-    ctx.env.GIT_TOKEN_SERVICE?.resolveHostedWorkspaceGitHubRepositories?.({
-      userId: ctx.userId,
-      organizationId,
-      integrationId,
-      primaryRepo: repository.repo,
-      additionalRepositoryIds: ids,
-    })
+  const params = {
+    userId: ctx.userId,
+    organizationId,
+    integrationId,
+    primaryRepo: repository.repo,
+    additionalRepositoryIds: ids,
+  };
+  const result = await readRepositoryBroker(
+    ctx,
+    'resolveHostedWorkspaceGitHubRepositories',
+    rpcAuth =>
+      rpcAuth === undefined
+        ? ctx.env.GIT_TOKEN_SERVICE?.resolveHostedWorkspaceGitHubRepositories?.(params)
+        : ctx.env.GIT_TOKEN_SERVICE?.resolveHostedWorkspaceGitHubRepositories?.(params, rpcAuth)
   );
   if (!result.success) throw repositoryAccessError(result.reason);
   if (ids.includes(result.primary.id)) {

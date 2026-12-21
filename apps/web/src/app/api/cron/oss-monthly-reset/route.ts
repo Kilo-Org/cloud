@@ -1,10 +1,9 @@
-import { isCronAuthorizationValid } from '@/lib/cron-auth';
+import { cronAuthorizationRefusal } from '@/lib/cron-auth';
 import { NextResponse } from 'next/server';
 import { captureException } from '@sentry/nextjs';
 import { and, eq, isNull, lt, or, sql } from 'drizzle-orm';
 
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { organizations, organization_memberships, kilocode_users } from '@kilocode/db/schema';
 import type { User } from '@kilocode/db/schema';
 import type { OrganizationSettings } from '@kilocode/web-shared/lib/organizations/organization-base-types';
@@ -90,14 +89,16 @@ async function markResetTimestamp(
  * Uses the standard credit granting function for proper audit trail and invariants.
  */
 export async function GET(request: Request) {
-  const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
   const authHeader = request.headers.get('authorization');
-  if (!isCronAuthorizationValid(authHeader, cronSecret)) {
-    console.warn(
-      '[oss-monthly-reset] SECURITY: Invalid CRON job authorization attempt:',
-      authHeader ? 'Invalid authorization header' : 'Missing authorization header'
-    );
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  const refusal = await cronAuthorizationRefusal(request);
+  if (refusal) {
+    if (refusal.status === 401) {
+      console.warn(
+        '[oss-monthly-reset] SECURITY: Invalid CRON job authorization attempt:',
+        authHeader ? 'Invalid authorization header' : 'Missing authorization header'
+      );
+    }
+    return refusal;
   }
 
   console.log('[oss-monthly-reset] Starting OSS monthly credit top-up...');
@@ -113,7 +114,6 @@ export async function GET(request: Request) {
       name: organizations.name,
       total_microdollars_acquired: organizations.total_microdollars_acquired,
       microdollars_used: organizations.microdollars_used,
-      settings: organizations.settings,
     })
     .from(organizations)
     .where(
@@ -189,8 +189,10 @@ export async function GET(request: Request) {
 
         const monthlyAmountMicrodollars = settings.oss_monthly_credit_amount_microdollars ?? 0;
 
-        // Calculate how much to top up (only if below monthly allocation)
-        const creditDeltaMicrodollars = monthlyAmountMicrodollars - currentBalance;
+        // Calculate how much to top up (only if below monthly allocation).
+        // Clamp negative balances to 0 so a top-up never exceeds the monthly
+        // allocation or forgives overdraft/refund debt beyond it.
+        const creditDeltaMicrodollars = monthlyAmountMicrodollars - Math.max(0, currentBalance);
 
         // If balance is already at or above monthly allocation, just update timestamp
         if (creditDeltaMicrodollars <= 0) {
@@ -239,11 +241,24 @@ export async function GET(request: Request) {
 
         await markResetTimestamp(tx, lockedOrg.id, now);
 
-        result.newBalance = monthlyAmountMicrodollars;
+        // Re-read after the grant because granting reconciles expired credit
+        // lots, which can lower the persisted balance before the new credits
+        // are added.
+        const [updatedOrg] = await tx
+          .select({
+            total_microdollars_acquired: organizations.total_microdollars_acquired,
+            microdollars_used: organizations.microdollars_used,
+          })
+          .from(organizations)
+          .where(eq(organizations.id, lockedOrg.id));
+
+        result.newBalance = updatedOrg
+          ? updatedOrg.total_microdollars_acquired - updatedOrg.microdollars_used
+          : currentBalance + creditDeltaMicrodollars;
         result.creditsGranted = creditDeltaMicrodollars;
         result.success = true;
         console.log(
-          `[oss-monthly-reset] Topped up org ${lockedOrg.name} (${lockedOrg.id}): ${currentBalance} -> ${monthlyAmountMicrodollars} (added ${creditDeltaMicrodollars})`
+          `[oss-monthly-reset] Topped up org ${lockedOrg.name} (${lockedOrg.id}): ${currentBalance} -> ${result.newBalance} (added ${creditDeltaMicrodollars})`
         );
       });
     } catch (error) {

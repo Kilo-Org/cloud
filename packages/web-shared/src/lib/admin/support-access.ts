@@ -311,8 +311,6 @@ export const SUPPORT_NEVER_KEYS: readonly string[] = [
   'byok.create',
   'byok.update',
   'byok.delete',
-  'organizations.vercelCompute.add',
-  'organizations.vercelCompute.remove',
   'organizations.cloudAgentNext.createWorktreeChat',
   'organizations.kiloclaw.createAgent',
   'organizations.kiloclaw.destroy',

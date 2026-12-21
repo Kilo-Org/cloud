@@ -4,7 +4,7 @@
   "account_id": "e115e769bcdd4c3d66af59d3332cb394",
   "main": "src/index.ts",
   "compatibility_date": "2026-02-26",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "webcrypto_modern_algorithms"],
   "workers_dev": false,
   "dev": {
     "port": 8797,
@@ -42,16 +42,12 @@
     "STS_ENVIRONMENT": "production",
     "STS_RESOURCE_ORIGIN": "https://security-auto-analysis.kilosessions.ai",
     "KILOCODE_BACKEND_BASE_URL": "https://api.kilo.ai",
-    // Production pins the lifecycle push to STS; WEB_INTERNAL_AUTH governs the development
-    // environment below only.
+    // Production pins the lifecycle push to STS; the development environment below binds no STS
+    // and sends the internal secret (`webInternalSender`).
     "SESSION_INGEST_WORKER_URL": "https://ingest.kilosessions.ai",
     "SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL": "https://app.kilo.ai",
     "SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL": "https://security-auto-analysis.kilosessions.ai",
-    "SECURITY_ANALYSIS_CALLBACK_WORKER_INGRESS_ENABLED": "true",
     "MANUAL_ANALYSIS_COMMAND_ROUTING_ENABLED": "true",
-    // A new analysis attempt pins the STS Session Ingest result read in production
-    // (src/session-result.ts, `resultReadSelector`); an attempt keeps the mode it was pinned with,
-    // and local development keeps the legacy session export.
     "SECURITY_AGENT_COMMAND_ACCEPTED_TIMEOUT_MS": "300000",
     "SECURITY_AGENT_COMMAND_RUNNING_TIMEOUT_MS": "1800000",
     "SECURITY_AGENT_COMMAND_RETENTION_DAYS": "30",
@@ -148,6 +144,7 @@
       "binding": "GIT_TOKEN_SERVICE",
       "service": "git-token-service",
       "entrypoint": "GitTokenRPCEntrypoint",
+      "props": { "caller": "security-auto-analysis" },
     },
     // The production broker serves the runtime secret bundle and the scoped Cloud Agent
     // preparation token. The local stack injects its own loopback broker for `env.dev`.
@@ -171,12 +168,9 @@
       "vars": {
         "ENVIRONMENT": "development",
         "KILOCODE_BACKEND_BASE_URL": "http://localhost:3000",
-        // Standalone `wrangler dev --env dev` runs without STS; the local stack overrides this to `sts`.
-        "WEB_INTERNAL_AUTH": "legacy",
         "SESSION_INGEST_WORKER_URL": "http://localhost:8821",
         "SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL": "http://localhost:3000",
         "SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL": "http://localhost:8797",
-        "SECURITY_ANALYSIS_CALLBACK_WORKER_INGRESS_ENABLED": "true",
         "MANUAL_ANALYSIS_COMMAND_ROUTING_ENABLED": "true",
         "SECURITY_AGENT_COMMAND_ACCEPTED_TIMEOUT_MS": "300000",
         "SECURITY_AGENT_COMMAND_RUNNING_TIMEOUT_MS": "1800000",
@@ -270,6 +264,7 @@
           "binding": "GIT_TOKEN_SERVICE",
           "service": "git-token-service-dev",
           "entrypoint": "GitTokenRPCEntrypoint",
+          "props": { "caller": "security-auto-analysis" },
         },
       ],
       "secrets_store_secrets": [

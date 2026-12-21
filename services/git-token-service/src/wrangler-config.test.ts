@@ -40,6 +40,23 @@ describe('git-token-service wrangler.jsonc', () => {
     expect(production.secrets_store_secrets).toEqual([]);
   });
 
+  it('uses the same AWS account and region for the signing binding and key checks', () => {
+    const production = unstable_readConfig({ config });
+    const account = production.vars?.GITHUB_COMMIT_SIGNING_KMS_ACCOUNT_ID;
+    const region = production.vars?.GITHUB_COMMIT_SIGNING_KMS_REGION;
+    if (typeof account !== 'string') throw new Error('Missing signing account ID');
+    expect(account).toMatch(/^\d{12}$/);
+    expect(region).toBeTruthy();
+    expect(production.federated_credentials).toContainEqual(
+      expect.objectContaining({
+        binding: 'GITHUB_COMMIT_SIGNING_KMS',
+        provider: 'aws',
+        role_arn: `arn:aws:iam::${account}:role/git-signing-signer`,
+        region,
+      })
+    );
+  });
+
   it('keeps env.dev local: no ingress and no production Hyperdrive', () => {
     const dev = unstable_readConfig({ config, env: 'dev' });
 
@@ -47,6 +64,7 @@ describe('git-token-service wrangler.jsonc', () => {
     expect(dev.targetEnvironment).toBe('dev');
     expect(dev.workers_dev).toBe(false);
     expect(dev.preview_urls).toBe(false);
+    expect(dev.federated_credentials).toEqual([]);
     expect(dev.routes).toEqual([]);
     expect(dev.route).toBeUndefined();
     // `local-only` names no Hyperdrive resource; local dev uses the loopback database.

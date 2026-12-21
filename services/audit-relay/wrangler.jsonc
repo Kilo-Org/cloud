@@ -7,7 +7,7 @@
   // Capped at the newest date the pinned miniflare/workerd binary supports, so tests and
   // `wrangler dev` run the same runtime as production. Raise it with the wrangler bump.
   "compatibility_date": "2026-06-03",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "webcrypto_modern_algorithms"],
   "workers_dev": false,
   "preview_urls": false,
   "dev": {
@@ -44,12 +44,20 @@
     // Durable Object jurisdiction plumbing: 'none' keeps the base namespaces (zero change).
     // Flipping to 'eu' must wait for the eu-sub-namespace cutover; see src/env.ts helpers.
     "AUDIT_DO_JURISDICTION": "none",
-    // The Infisical EU organization audit log exporter (IMP-04). The read-only token
-    // `INFISICAL_EU_AUDIT_READ_TOKEN` arrives through STS; until it is provisioned the
-    // scheduled run logs a skip and writes nothing.
+    // The Infisical EU organization audit log exporter (IMP-04). Production authenticates
+    // via Cloudflare Workers OIDC (`INFISICAL_AUDIT_OIDC`) + Infisical JWT Auth once per run.
     "INFISICAL_AUDIT_URL": "https://eu.infisical.com",
     "INFISICAL_AUDIT_EXPORT_ENABLED": "true",
+    // Machine identity `audit-relay-infisical-audit-reader` (org role: audit-logs read only).
+    "INFISICAL_AUDIT_IDENTITY_ID": "e3be17c4-d5fb-41d6-9ebd-21ecbe596513",
   },
+  // Production only: the exporter exchanges this token once per run via Infisical JWT Auth.
+  "oidc_tokens": [
+    {
+      "binding": "INFISICAL_AUDIT_OIDC",
+      "audience": "https://eu.infisical.com/identities/e3be17c4-d5fb-41d6-9ebd-21ecbe596513",
+    },
+  ],
   // Production prerequisites: README.md (queues, DLQ, EU R2 bucket with 400-day lock rules).
   "queues": {
     "consumers": [

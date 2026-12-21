@@ -5,7 +5,7 @@
   "main": "src/index.ts",
   // Matches the workerd runtime pinned by the repository's Wrangler version.
   "compatibility_date": "2026-09-18",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "webcrypto_modern_algorithms"],
   // The deploy attaches the custom domain beside the script's `workers.dev` name. Every publisher
   // and this Worker's STS challenge origin still name the `workers.dev` address (src/sts.ts), so
   // `workers_dev` stays on until every caller moves to this domain (IMP-20).
@@ -26,6 +26,7 @@
   // stays the web route's log line (README, "STS canary").
   "observability": {
     "enabled": true,
+    "logs": { "enabled": true, "invocation_logs": false },
     "traces": { "enabled": false },
   },
   // Item 9 internal-auth counter (design section 9.4): each `kilo_internal_auth` line also becomes
@@ -48,14 +49,7 @@
   ],
   // Production merge/deployment prerequisites: eu-queues.md.
   "vars": {
-    "USAGE_INGEST_PARALLELISM": "2",
     "USAGE_WRITER_URL": "https://app.kilo.ai/api/internal/usage/record",
-    // Stall hedge to the global queue: README.md#stall-hedge-to-the-global-queue.
-    "USAGE_INGEST_HEDGE_MODE": "on",
-    "USAGE_INGEST_HEDGE_DELAY_MS": "1000",
-    "USAGE_INGEST_HEDGE_PERCENT": "100",
-    // STS canary switch: exactly "true" runs the 5-minute canary; anything else skips it.
-    "STS_CANARY_ENABLED": "true",
     "STS_URL": "https://sts.kilo-sts.dev",
     // The one `env` claim the STS canary verify route accepts; matches STS_URL's environment.
     "STS_ENVIRONMENT": "production",
@@ -83,8 +77,8 @@
         "max_concurrency": 225,
         "dead_letter_queue": "usage-ingest-processing-dlq-eu",
       },
-      // Attached regardless of the hedge mode so hedged copies always drain. A DLQ must share
-      // its source queue's jurisdiction, so the global queue keeps its global DLQ.
+      // Attached so hedged copies always drain. A DLQ must share its source queue's
+      // jurisdiction, so the global queue keeps its global DLQ.
       {
         "queue": "usage-ingest-processing",
         "max_batch_size": 1,

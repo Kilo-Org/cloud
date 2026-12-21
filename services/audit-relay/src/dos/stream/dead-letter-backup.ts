@@ -133,6 +133,8 @@ export type BackupContext = {
   ownsStream(name: string): boolean;
   /** Records an ownership-verified stream in the caller's custody inventory. */
   noteStream(name: string): Promise<void>;
+  /** Serialises local backup-state read-modify-writes; never held across network awaits. */
+  serialiseState<T>(work: () => Promise<T>): Promise<T>;
   backoffMs(attempts: number): number;
 };
 
@@ -216,6 +218,35 @@ async function rowIntact(ctx: BackupContext, key: string, row: BackupRow): Promi
   return (await sha256Bytes(row.bytes)) === row.digest;
 }
 
+type HoldInspection =
+  | { kind: 'blocked'; outcome: DeadLetterBackupAdmission }
+  | { kind: 'admissible'; counters: BackupCounters };
+
+async function inspectHold(
+  ctx: BackupContext,
+  key: string,
+  digest: string,
+  size: number
+): Promise<HoldInspection> {
+  const storage = ctx.storage;
+  if ((await storage.get(conflictKey(key))) !== undefined) {
+    return { kind: 'blocked', outcome: { kind: 'conflict' } };
+  }
+  const existing = await storage.get<BackupRow>(rowKey(key));
+  if (existing !== undefined) {
+    const held = existing.digest === digest && (await rowIntact(ctx, key, existing));
+    return { kind: 'blocked', outcome: { kind: held ? 'held' : 'conflict' } };
+  }
+  const counters = await readCounters(storage);
+  if (
+    counters.rows >= DEAD_LETTER_BACKUP_MAX_ROWS ||
+    counters.bytes + size > DEAD_LETTER_BACKUP_MAX_BYTES
+  ) {
+    return { kind: 'blocked', outcome: { kind: 'full' } };
+  }
+  return { kind: 'admissible', counters };
+}
+
 /**
  * Admits one dead letter into backup custody: verifies the handoff names this object and its own
  * immutable key, refuses a key that already holds other bytes, enforces the row and byte caps,
@@ -237,43 +268,43 @@ export async function hold(
   const bytes = new Uint8Array(input.bytes.byteLength);
   bytes.set(input.bytes);
   const digest = await sha256Bytes(bytes);
-  const storage = ctx.storage;
-  if ((await storage.get(conflictKey(input.key))) !== undefined) return { kind: 'conflict' };
-  const existing = await storage.get<BackupRow>(rowKey(input.key));
-  if (existing !== undefined) {
-    return existing.digest === digest && (await rowIntact(ctx, input.key, existing))
-      ? { kind: 'held' }
-      : { kind: 'conflict' };
+  const inspection = await ctx.serialiseState(() =>
+    inspectHold(ctx, input.key, digest, bytes.byteLength)
+  );
+  if (inspection.kind === 'blocked') return inspection.outcome;
+  // Register custody before committing the row: a failed registration leaves nothing persisted
+  // and a retry re-runs it, while never holding the state lock across the network call.
+  if (input.owner !== null) await ctx.noteStream(input.owner);
+  const result = await ctx.serialiseState(async () => {
+    const checked = await inspectHold(ctx, input.key, digest, bytes.byteLength);
+    if (checked.kind === 'blocked') return { outcome: checked.outcome, row: null };
+    const heldAt = Date.now();
+    const row: BackupRow = {
+      ...input,
+      bytes,
+      size: bytes.byteLength,
+      digest,
+      heldAt,
+      retry: { attempts: 0, notBefore: heldAt, stage: null, error: null, stuck: false },
+    };
+    await Promise.all([
+      ctx.storage.put<BackupRow>(rowKey(row.key), row),
+      ctx.storage.put<string>(dueKey(heldAt, row.key), row.key),
+      ctx.storage.put<BackupCounters>(DEAD_LETTER_BACKUP_COUNTERS_KEY, {
+        rows: checked.counters.rows + 1,
+        bytes: checked.counters.bytes + row.size,
+        conflicts: checked.counters.conflicts,
+        unpaged: checked.counters.unpaged,
+      }),
+    ]);
+    return { outcome: { kind: 'held' as const }, row };
+  });
+  if (result.row !== null) {
+    console.log(
+      JSON.stringify({ event: 'audit_relay.dead_letter_backup_held', ...logFields(result.row) })
+    );
   }
-  const counters = await readCounters(storage);
-  if (
-    counters.rows >= DEAD_LETTER_BACKUP_MAX_ROWS ||
-    counters.bytes + bytes.byteLength > DEAD_LETTER_BACKUP_MAX_BYTES
-  ) {
-    return { kind: 'full' };
-  }
-  const heldAt = Date.now();
-  const row: BackupRow = {
-    ...input,
-    bytes,
-    size: bytes.byteLength,
-    digest,
-    heldAt,
-    retry: { attempts: 0, notBefore: heldAt, stage: null, error: null, stuck: false },
-  };
-  if (row.owner !== null) await ctx.noteStream(row.owner);
-  await Promise.all([
-    storage.put<BackupRow>(rowKey(row.key), row),
-    storage.put<string>(dueKey(heldAt, row.key), row.key),
-    storage.put<BackupCounters>(DEAD_LETTER_BACKUP_COUNTERS_KEY, {
-      rows: counters.rows + 1,
-      bytes: counters.bytes + row.size,
-      conflicts: counters.conflicts,
-      unpaged: counters.unpaged,
-    }),
-  ]);
-  console.log(JSON.stringify({ event: 'audit_relay.dead_letter_backup_held', ...logFields(row) }));
-  return { kind: 'held' };
+  return result.outcome;
 }
 
 function logFields(row: BackupRow) {
@@ -301,31 +332,33 @@ async function park(
   // A parked row is retained custody: register its stream once ownership is verified, even
   // though no drain will ever deliver it.
   if (row.owner !== null && ctx.ownsStream(row.owner)) await ctx.noteStream(row.owner);
-  const storage = ctx.storage;
-  const [counters, page] = await Promise.all([readCounters(storage), readPage(storage)]);
-  const invalid = detail === 'row_integrity';
-  const noted: BackupPageState = {
-    lastPageAt: page.lastPageAt,
-    conflicts: page.conflicts + (invalid ? 0 : 1),
-    invalid: page.invalid + (invalid ? 1 : 0),
-    sample: page.sample ?? {
-      stream: row.owner,
-      fromSeq: row.disposition.fromSeq,
-      toSeq: row.disposition.toSeq,
-      detail,
-    },
-  };
-  await Promise.all([
-    storage.delete(indexKey),
-    storage.delete(rowKey(key)),
-    storage.put<ConflictRow>(conflictKey(key), { ...row, conflict: { detail, at: Date.now() } }),
-    storage.put<BackupCounters>(DEAD_LETTER_BACKUP_COUNTERS_KEY, {
-      ...counters,
-      conflicts: counters.conflicts + 1,
-      unpaged: counters.unpaged + 1,
-    }),
-    storage.put<BackupPageState>(PAGE_KEY, noted),
-  ]);
+  await ctx.serialiseState(async () => {
+    const storage = ctx.storage;
+    const [counters, page] = await Promise.all([readCounters(storage), readPage(storage)]);
+    const invalid = detail === 'row_integrity';
+    const noted: BackupPageState = {
+      lastPageAt: page.lastPageAt,
+      conflicts: page.conflicts + (invalid ? 0 : 1),
+      invalid: page.invalid + (invalid ? 1 : 0),
+      sample: page.sample ?? {
+        stream: row.owner,
+        fromSeq: row.disposition.fromSeq,
+        toSeq: row.disposition.toSeq,
+        detail,
+      },
+    };
+    await Promise.all([
+      storage.delete(indexKey),
+      storage.delete(rowKey(key)),
+      storage.put<ConflictRow>(conflictKey(key), { ...row, conflict: { detail, at: Date.now() } }),
+      storage.put<BackupCounters>(DEAD_LETTER_BACKUP_COUNTERS_KEY, {
+        ...counters,
+        conflicts: counters.conflicts + 1,
+        unpaged: counters.unpaged + 1,
+      }),
+      storage.put<BackupPageState>(PAGE_KEY, noted),
+    ]);
+  });
   console.error(
     JSON.stringify({
       event: 'audit_relay.dead_letter_backup_conflict',
@@ -347,18 +380,20 @@ async function settleRow(ctx: BackupContext, indexKey: string, row: BackupRow): 
     'application/octet-stream'
   );
   if (write.kind === 'written' || write.kind === 'existing') {
-    const counters = await readCounters(storage);
-    // One atomic write: no crash leaves a released row the counters still charge for.
-    await Promise.all([
-      storage.delete(indexKey),
-      storage.delete(rowKey(row.key)),
-      storage.put<BackupCounters>(DEAD_LETTER_BACKUP_COUNTERS_KEY, {
-        rows: Math.max(0, counters.rows - 1),
-        bytes: Math.max(0, counters.bytes - row.size),
-        conflicts: counters.conflicts,
-        unpaged: counters.unpaged,
-      }),
-    ]);
+    await ctx.serialiseState(async () => {
+      const counters = await readCounters(storage);
+      // One atomic write: no crash leaves a released row the counters still charge for.
+      await Promise.all([
+        storage.delete(indexKey),
+        storage.delete(rowKey(row.key)),
+        storage.put<BackupCounters>(DEAD_LETTER_BACKUP_COUNTERS_KEY, {
+          rows: Math.max(0, counters.rows - 1),
+          bytes: Math.max(0, counters.bytes - row.size),
+          conflicts: counters.conflicts,
+          unpaged: counters.unpaged,
+        }),
+      ]);
+    });
     console.log(
       JSON.stringify({
         event: 'audit_relay.dead_letter_backup_written',
@@ -386,11 +421,13 @@ async function settleRow(ctx: BackupContext, indexKey: string, row: BackupRow): 
     stuck: row.retry.stuck || stuck,
   };
   // One atomic write: the row's new deadline and its moved due entry.
-  await Promise.all([
-    storage.delete(indexKey),
-    storage.put<string>(dueKey(retry.notBefore, row.key), row.key),
-    storage.put<BackupRow>(rowKey(row.key), { ...row, retry }),
-  ]);
+  await ctx.serialiseState(async () => {
+    await Promise.all([
+      storage.delete(indexKey),
+      storage.put<string>(dueKey(retry.notBefore, row.key), row.key),
+      storage.put<BackupRow>(rowKey(row.key), { ...row, retry }),
+    ]);
+  });
   console.warn(
     JSON.stringify({
       event: 'audit_relay.dead_letter_backup_retry',
@@ -460,18 +497,22 @@ export async function drain(
     }
   }
 
-  const page = await readPage(storage);
-  if (page.conflicts + page.invalid > 0) {
+  const page = await ctx.serialiseState(async () => {
+    const current = await readPage(storage);
+    if (current.conflicts + current.invalid === 0) return null;
     const counted = await readCounters(storage);
     await Promise.all([
       storage.put<BackupPageState>(PAGE_KEY, {
-        lastPageAt: page.lastPageAt,
+        lastPageAt: current.lastPageAt,
         conflicts: 0,
         invalid: 0,
         sample: null,
       }),
       storage.put<BackupCounters>(DEAD_LETTER_BACKUP_COUNTERS_KEY, { ...counted, unpaged: 0 }),
     ]);
+    return current;
+  });
+  if (page !== null) {
     console.error(
       JSON.stringify({
         event: 'audit_relay.dead_letter_backup_parked',

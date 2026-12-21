@@ -7,6 +7,7 @@ import { sendAccountLinkCodeEmail } from '@kilocode/web-shared/lib/email';
 import { AUTH_PROVIDER_DISPLAY_NAMES } from '@kilocode/web-shared/lib/auth/constants';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+import { accountHasVerifiedPrimaryAddress } from '@/lib/user';
 import { checkEmailSignInEligibility } from '@/lib/auth/email-signin-eligibility';
 import {
   claimEmailCodeSend,
@@ -16,12 +17,12 @@ import {
   setPendingLinkEmailChallenge,
 } from '@/lib/auth/pending-link';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
-import { isSameOrigin } from '@/lib/auth/same-origin';
+import { isSameOriginSubmission } from '@/lib/auth/same-origin';
 
 export const POST = withRestTiming(
   '/api/auth/pending-link/email-code',
   async (request: Request) => {
-    if (!isSameOrigin(request)) {
+    if (!isSameOriginSubmission(request)) {
       return NextResponse.json({ error: 'INVALID_ORIGIN' }, { status: 403 });
     }
     const secret = await readPendingLinkSecret();
@@ -39,6 +40,9 @@ export const POST = withRestTiming(
     }
     if (isBlockedAccount(user)) {
       return NextResponse.json({ error: 'BLOCKED' }, { status: 403 });
+    }
+    if (!(await accountHasVerifiedPrimaryAddress(row.kilo_user_id))) {
+      return NextResponse.json({ error: 'EMAIL_CODE_NOT_ALLOWED' }, { status: 403 });
     }
 
     const eligibility = await checkEmailSignInEligibility(user.google_user_email, request);

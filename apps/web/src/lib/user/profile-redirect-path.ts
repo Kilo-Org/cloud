@@ -1,11 +1,30 @@
 import type { User } from '@kilocode/db/schema';
+import { organization_memberships, organizations } from '@kilocode/db/schema';
 import {
-  getSingleUserOrganization,
-  getUserOrganizationsWithSeats,
-} from '@kilocode/web-shared/lib/organizations/organizations';
-import { classifyOrganizationWithBillingParent } from '@kilocode/web-shared/lib/organizations/trial-middleware';
-import { findLiveSalesDemoForUser } from '@/lib/organizations/sales-demo';
-import { compareOrganizationsForDefault } from '@/lib/organizations/sales-demo-sort';
+  billingOrganization,
+  billingOrganizationEntitlementFields,
+  billingOrganizationJoin,
+  latestBillingOrganizationSeatPurchaseStatus,
+} from '@kilocode/db/organization-entitlement';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { classifyOrganizationEntitlement } from '@kilocode/web-shared/lib/organizations/trial-utils';
+import { and, asc, desc, eq, isNull, sql } from 'drizzle-orm';
+
+function isSalesDemoExpression() {
+  return sql<boolean>`COALESCE((${organizations.settings}->>'is_sales_demo')::boolean, false)`;
+}
+
+function defaultOrganizationOrderBy() {
+  return [
+    desc(isSalesDemoExpression()),
+    asc(organizations.created_at),
+    asc(organizations.id),
+  ] as const;
+}
+
+function liveMembershipCondition(userId: User['id']) {
+  return and(eq(organization_memberships.kilo_user_id, userId), isNull(organizations.deleted_at));
+}
 
 // Resolve where a user whose personal account is disabled should land by default.
 // Prefers a sales demo org, then their oldest organization (stable across
@@ -14,11 +33,14 @@ import { compareOrganizationsForDefault } from '@/lib/organizations/sales-demo-s
 // Note: this only affects where we send them by default (e.g. after login); we
 // do not block direct navigation to personal routes.
 async function resolvePersonalAccountDisabledLandingPath(userId: User['id']): Promise<string> {
-  const orgs = await getUserOrganizationsWithSeats(userId);
-  // Old form sorted by created_at then organizationId; the shared comparator
-  // additionally lets a sales-demo org win.
-  const firstOrg = [...orgs].sort(compareOrganizationsForDefault)[0];
-  return firstOrg ? `/organizations/${firstOrg.organizationId}` : '/connected-accounts';
+  const [firstOrg] = await db
+    .select({ id: organizations.id })
+    .from(organization_memberships)
+    .innerJoin(organizations, eq(organizations.id, organization_memberships.organization_id))
+    .where(liveMembershipCondition(userId))
+    .orderBy(...defaultOrganizationOrderBy())
+    .limit(1);
+  return firstOrg ? `/organizations/${firstOrg.id}` : '/connected-accounts';
 }
 
 // decides if we want to redirect to /profile or the org page
@@ -31,22 +53,45 @@ export async function getProfileRedirectPath(user: User) {
     return resolvePersonalAccountDisabledLandingPath(user.id);
   }
 
-  // Old form sent multi-org users to /profile; a live sales-demo membership
-  // wins so login lands on the demo org.
-  const salesDemoOrg = await findLiveSalesDemoForUser(user.id);
-  if (salesDemoOrg) {
-    return `/organizations/${salesDemoOrg.id}`;
+  // One query covers the winning sales demo org, the single-organization check,
+  // its live billing parent, and that parent's most recent seat purchase.
+  const candidates = await db
+    .select({
+      id: organizations.id,
+      isSalesDemo: isSalesDemoExpression(),
+      billingEntitlement: billingOrganizationEntitlementFields(),
+      latestSeatPurchaseStatus: latestBillingOrganizationSeatPurchaseStatus(),
+    })
+    .from(organization_memberships)
+    .innerJoin(organizations, eq(organizations.id, organization_memberships.organization_id))
+    .leftJoin(billingOrganization, billingOrganizationJoin())
+    .where(liveMembershipCondition(user.id))
+    .orderBy(...defaultOrganizationOrderBy())
+    .limit(2);
+
+  const firstCandidate = candidates[0];
+  if (!firstCandidate) {
+    return '/profile';
   }
 
-  // Check if user is a member of exactly one organization (skip redirect if multiple)
-  const singleOrg = await getSingleUserOrganization(user.id);
-  if (singleOrg) {
-    const classification = await classifyOrganizationWithBillingParent(singleOrg);
-    if (!classification.hasEntitlement) {
-      return '/profile';
-    }
-    return `/organizations/${singleOrg.id}`;
+  // A live sales-demo membership wins so login lands on the demo org.
+  if (firstCandidate.isSalesDemo) {
+    return `/organizations/${firstCandidate.id}`;
   }
 
-  return '/profile';
+  // Old form sent multi-org users to /profile.
+  if (candidates.length > 1) {
+    return '/profile';
+  }
+
+  const billingEntitlement = firstCandidate.billingEntitlement;
+  if (!billingEntitlement || billingEntitlement.created_at == null) {
+    return '/profile';
+  }
+  const classification = classifyOrganizationEntitlement({
+    organization: billingEntitlement,
+    latestSeatPurchaseStatus: firstCandidate.latestSeatPurchaseStatus,
+    now: new Date(),
+  });
+  return classification.hasEntitlement ? `/organizations/${firstCandidate.id}` : '/profile';
 }

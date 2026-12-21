@@ -206,13 +206,35 @@ test.describe('organization model allow list', () => {
 
       const settings = await readSettings(id);
       expect(settings.model_allow_list).toEqual([modelA, modelB]);
-      expect(settings.model_deny_list).toEqual([modelC]);
+      expect(settings).not.toHaveProperty('model_deny_list');
       expect(settings.provider_allow_list).toEqual([providerAlpha, providerBeta]);
 
       await page.reload();
       await expect(modelCheckbox(page, modelB)).toBeChecked();
       await expect(modelCheckbox(page, modelC)).not.toBeChecked();
     });
+  });
+
+  test('resuming automatic admission keeps previously blocked models off without a reload', async ({
+    page,
+  }) => {
+    await withOrganization(
+      page,
+      { disable_new_models: true, model_allow_list: [modelA] },
+      async id => {
+        await openProvidersAndModels(page, id);
+        await page.getByRole('tab', { name: 'Advanced policies' }).click();
+        const toggle = page.getByRole('switch', { name: 'Enable new models by default' });
+        await toggle.click();
+        await expect(toggle).toBeChecked();
+        await expect(page.getByText('Advanced policies saved')).toBeVisible();
+        expect((await readSettings(id)).model_deny_list).toEqual([modelB, modelC]);
+        await page.getByRole('tab', { name: 'Models', exact: true }).click();
+        await expect(modelCheckbox(page, modelA)).toBeChecked();
+        await expect(modelCheckbox(page, modelB)).not.toBeChecked();
+        await expect(page.getByRole('button', { name: 'Keep disabled' })).toHaveCount(0);
+      }
+    );
   });
 
   test('a provider-only save sends no model fields and leaves the model lists alone', async ({
@@ -341,7 +363,11 @@ test.describe('organization model allow list', () => {
       await keepDisabled.click();
       const input = await saveAndCaptureInput(page);
       expect(input.model_changes).toEqual({ enable: [], disable: [modelC] });
-      expect((await readSettings(id)).model_allow_list).toEqual([modelA]);
+      const settings = await readSettings(id);
+      expect(settings).not.toHaveProperty('model_allow_list');
+      expect(settings.model_deny_list?.toSorted()).toEqual([modelB, modelC]);
+      await expect(modelCheckbox(page, modelA)).toBeChecked();
+      await expect(modelCheckbox(page, modelC)).not.toBeChecked();
       await expect(keepDisabled).toHaveCount(0);
     });
   });

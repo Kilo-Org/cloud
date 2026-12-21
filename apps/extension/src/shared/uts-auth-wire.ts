@@ -128,13 +128,14 @@ export function authorizationCode(
   return result.data.code;
 }
 
-// eslint-disable-next-line max-params -- the target, browser identity, device key, organization and abort signal are separate boundary inputs
+// eslint-disable-next-line max-params -- the target, browser identity, device key, organization, abort signal and login hint are separate boundary inputs
 export async function authorize(
   target: UtsTarget,
   identity: IdentityApi,
   keys: DeviceKeys,
   signal: AbortSignal,
-  organizationId?: string
+  organizationId?: string,
+  loginHint?: string
 ) {
   const redirect = identity.getRedirectURL(KILO_EXTENSION_CALLBACK_PATH);
   if (!acceptsCallback(target, redirect)) {
@@ -161,6 +162,10 @@ export async function authorize(
   for (const resource of targetResources(target, scopes)) {
     url.searchParams.append('resource', resource);
   }
+  const hint = loginHint?.trim();
+  if (hint !== undefined && hint !== '') {
+    url.searchParams.set('login_hint', hint);
+  }
   signal.throwIfAborted();
   const callback = await identity
     .launchWebAuthFlow({ interactive: true, url: url.href })
@@ -177,13 +182,18 @@ export async function authorize(
   };
 }
 
-async function tokenProof(target: UtsTarget, keys: DeviceKeys): Promise<string> {
+async function tokenProof(
+  target: UtsTarget,
+  keys: DeviceKeys,
+  serverNonce?: string
+): Promise<string> {
   const header = encodeJson({ alg: 'ES256', jwk: await publicJwk(keys), typ: 'dpop+jwt' });
   const claims = encodeJson({
     htm: 'POST',
     htu: `${target.issuer}${UTS_TOKEN_PATH}`,
     iat: Math.floor(Date.now() / 1000),
     jti: nonce(),
+    ...(serverNonce === undefined ? {} : { nonce: serverNonce }),
   });
   const payload = `${header}.${claims}`;
   const signature = await crypto.subtle.sign(
@@ -218,6 +228,15 @@ function post(
   });
 }
 
+function parseTokenClaims(encoded: string) {
+  try {
+    const payload: unknown = JSON.parse(new TextDecoder().decode(decodeBase64Url(encoded)));
+    return UtsClientAccessTokenClaimsSchema.safeParse(payload);
+  } catch {
+    throw new UtsAuthError('issuer');
+  }
+}
+
 // eslint-disable-next-line max-params -- the token, its scope and the organization it must name are separate inputs
 function claimsOf(
   target: UtsTarget,
@@ -230,8 +249,7 @@ function claimsOf(
   if (encoded === undefined) {
     throw new UtsAuthError('issuer');
   }
-  const payload: unknown = JSON.parse(new TextDecoder().decode(decodeBase64Url(encoded)));
-  const claims = UtsClientAccessTokenClaimsSchema.safeParse(payload);
+  const claims = parseTokenClaims(encoded);
   if (
     !claims.success ||
     claims.data.iss !== target.issuer ||
@@ -251,6 +269,41 @@ function claimsOf(
     throw new UtsAuthError('issuer');
   }
   return { expiresAt: claims.data.exp * 1000, grantId: claims.data.sid, subject: claims.data.sub };
+}
+
+/** RFC 9449 section 8: the latest `DPoP-Nonce` each issuer's token endpoint answered with. */
+const serverNonces = new Map<string, string>();
+
+/**
+ * One `/token` POST whose proof carries the issuer's latest server nonce. A `use_dpop_nonce`
+ * refusal that names a fresh nonce is sent once more with it, never again.
+ */
+async function postToken(
+  target: UtsTarget,
+  keys: DeviceKeys,
+  request: { fields: Record<string, string>; scopes: readonly ExtensionUtsScope[] }
+): Promise<{ body: unknown; response: Response }> {
+  const send = async (serverNonce: string | undefined) => {
+    const response = await post(target, UTS_TOKEN_PATH, {
+      ...request,
+      headers: { DPoP: await tokenProof(target, keys, serverNonce) },
+    });
+    const fresh = response.headers.get('DPoP-Nonce') ?? '';
+    if (fresh !== '') {
+      serverNonces.set(target.issuer, fresh);
+    }
+    const body: unknown = await response.json().catch(() => null);
+    return { body, fresh, response };
+  };
+  const first = await send(serverNonces.get(target.issuer));
+  if (
+    first.response.status !== 400 ||
+    first.fresh === '' ||
+    OAuthErrorSchema.safeParse(first.body).data?.error !== 'use_dpop_nonce'
+  ) {
+    return first;
+  }
+  return send(first.fresh);
 }
 
 export interface MintedTokens {
@@ -277,12 +330,10 @@ export async function mintTokens(
     scopes: readonly ExtensionUtsScope[];
   }
 ): Promise<MintedTokens> {
-  const response = await post(target, UTS_TOKEN_PATH, {
+  const { body, response } = await postToken(target, keys, {
     fields: { ...fields, scope: scopes.join(' ') },
-    headers: { DPoP: await tokenProof(target, keys) },
     scopes,
   });
-  const body: unknown = await response.json().catch(() => null);
   if (!response.ok) {
     const refusal = OAuthErrorSchema.safeParse(body);
     /*

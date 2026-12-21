@@ -1,5 +1,6 @@
 import {
   AuditEventSchema,
+  mintBrokerCallerProof,
   JWKS_PATH,
   type BundleRequest,
   type BundleResult,
@@ -181,8 +182,8 @@ let brokerOpenAfterReturn = 0;
 export class ProbeBroker extends SecretsBroker {
   static override readonly mintAuthority = servedMintAuthority;
 
-  override async getBundle(request: BundleRequest): Promise<BundleResult> {
-    const result = await super.getBundle(request);
+  override async getBundle(request: BundleRequest, proof?: unknown): Promise<BundleResult> {
+    const result = await super.getBundle(request, proof);
     // workerd cancels this timer when the call's context ends, so it fires only while a caller
     // still holds the call open.
     setTimeout(() => {
@@ -240,7 +241,13 @@ async function readBundle(env: ProbeEnv): Promise<Response> {
     generation: 1,
   });
   // A caller that never disposes what it received, then keeps working past the broker's timer.
-  const result = await env.BROKER.getBundle({});
+  const proof = await mintBrokerCallerProof(
+    'synthetic-sts-runtime-o11y-broker-key',
+    'getBundle',
+    'development',
+    'o11y'
+  );
+  const result = await env.BROKER.getBundle({}, proof);
   const work = Promise.withResolvers<void>();
   setTimeout(work.resolve, 1_500);
   await work.promise;
@@ -373,7 +380,13 @@ async function coldTokens(env: ProbeEnv): Promise<Response> {
     return { status: response.status, kids: jwks.keys.map(key => key.kid) };
   };
   const mint = async () => {
-    const result: MintResult = await env.MINTER.mintTokens(request);
+    const proof = await mintBrokerCallerProof(
+      'synthetic-sts-runtime-minter-broker-key',
+      'mintTokens',
+      'development',
+      'sts-runtime-probe'
+    );
+    const result: MintResult = await env.MINTER.mintTokens(request, proof);
     if (result.status !== 'ok') return { status: result.status, kids: [] };
     return {
       status: result.status,

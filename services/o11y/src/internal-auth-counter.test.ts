@@ -7,6 +7,7 @@ const TOKEN = 'test-ae-token';
 
 /** The real reader over a fake STS bundle: one binding per env, since it caches one per binding. */
 const env: InternalAuthCounterEnv = {
+  STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
   O11Y_CF_ACCOUNT_ID: 'account',
   STS: {
     async getBundle(): Promise<BundleResult> {

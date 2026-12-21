@@ -229,8 +229,8 @@
   },
   "login": {
     "welcome": "Merħba",
+    "subtitle": "Idħol biex tkompli għal Kilo.",
     "logo": "Logo ta' Kilo",
-    "openSignInPageInBrowser": "Iftaħ il-paġna tad-dħul fil-browser",
     "organizationUsesSso": "L-organizzazzjoni tiegħek tuża awtentikazzjoni unika.",
     "continueWithSso": "Kompli bis-SSO",
     "useDifferentEmail": "Uża indirizz tal-email ieħor",
@@ -244,11 +244,6 @@
     "codeArrivalHint": "Jekk dan l-indirizz ikun eliġibbli, il-kodiċi jasal fi żmien minuta.",
     "verifyCode": "Ivverifika l-kodiċi",
     "resendCode": "Erġa' ibgħat il-kodiċi",
-    "termsPrefix": "Billi tkompli, taċċetta d-dokumenti tagħna: ",
-    "termsInSentence": "Termini tas-servizz",
-    "terms": "Termini",
-    "termsConnector": " u ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Aktar għażliet ta' dħul",
     "passkeyCancelled": "Il-login b'ċavetta tal-aċċess ġie kkanċellat. Erġa' pprova.",
     "passkeyNotFound": "L-ebda ċavetta tal-aċċess mhi salvata għal dan l-apparat. Idħol minflok b'Apple, Google jew bl-email tiegħek.",
@@ -261,7 +256,8 @@
     "codeSent": "Kodiċi mibgħut",
     "pleaseEnterEmail": "Jekk jogħġbok daħħal l-indirizz tal-email tiegħek.",
     "signInCodeField": "Kodiċi tad-dħul",
-    "or": "jew"
+    "or": "jew",
+    "termsLeadIn": "Billi tkompli, taċċetta dan li ġej:"
   },
   "pendingLink": {
     "description": "Diġà hemm kont li juża {{email}}. Idħol b'wieħed mill-metodi tiegħu biex iżżid {{provider}}.",
@@ -380,13 +376,6 @@
     },
     "signInMethods": {
       "title": "Metodi ta' dħul",
-      "unlink": "Neħħi r-rabta",
-      "unlinkProvider": "Neħħi r-rabta ma' {{provider}}",
-      "unlinkTitle": "Tneħħi r-rabta ma' {{provider}}?",
-      "unlinkMessage": "Ma tkunx tista' tidħol aktar permezz ta' {{provider}}. Il-metodi l-oħra tiegħek jibqgħu kif inhuma.",
-      "unlinked": "Ir-rabta ma' {{provider}} tneħħiet",
-      "lastMethod": "Ma tistax tneħħi r-rabta mal-uniku metodu ta' dħul tiegħek. Qabbad metodu ieħor l-ewwel.",
-      "notLinked": "{{provider}} m'għadux marbut mal-kont tiegħek.",
       "linkAnother": "Qabbad fornitur ieħor",
       "linkAnotherSubtitle": "Tiftaħ il-paġna tal-kontijiet imqabbdin fuq kilo.ai",
       "emptyTitle": "L-ebda metodu ta' dħul",
@@ -3526,11 +3515,9 @@
     "aiProvidersTitle": "Fornituri tal-mudelli tal-AI",
     "gatewayTitle": "Kilo Gateway (is-sistema tas-servers tagħna)",
     "crashReportingTitle": "Rapporti ta' waqfien mhux mistenni",
-    "crashReportingNote": "Ir-rapporti ta' waqfien mhux mistenni ma jinkludux ritratti tal-iskrin, ħlief meta tattiva l-qsim mhux obbligatorju (ara hawn taħt). Qatt ma niġbru l-ġerarkija tal-elementi tal-iskrin tiegħek.",
+    "crashReportingNote": "Ir-rapporti ta' waqfien mhux mistenni qatt ma jinkludu ritratti tal-iskrin jew il-ġerarkija tal-elementi tal-iskrin tiegħek.",
     "productAnalyticsTitle": "Analiżi tal-prodott",
     "productAnalyticsNote": "Ma jintbagħat l-ebda kontenut tal-istruzzjonijiet jew tal-konversazzjonijiet għall-analiżi tal-prodott.",
-    "errorScreenshotsTitle": "Ritratti tal-iskrin tal-iżbalji u riproduzzjoni tas-sessjonijiet",
-    "errorScreenshotsNote": "It-test u l-immaġnijiet jinħbew fuq l-apparat tiegħek qabel ma tintbagħat xi ħaġa.",
     "installAttributionTitle": "Attribuzzjoni tal-installazzjoni",
     "voiceTranscriptionTitle": "Traskrizzjoni tal-vuċi",
     "retentionPrefix": "Il-perjodi sħaħ ta' żamma, id-drittijiet tiegħek, u l-informazzjoni ta' kuntatt huma fil-",
@@ -3568,12 +3555,6 @@
     "productAnalyticsWhat": "Avvenimenti tal-applikazzjoni (ftuħ, skrins li rajt, użu tal-funzjonijiet), tip ta' apparat, verżjoni tal-applikazzjoni.",
     "productAnalyticsWhy": "Biex inkejlu l-prestazzjoni tal-applikazzjoni u nifhmu kif jintużaw il-funzjonijiet.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Ritratti tal-iskrin meta jseħħ żball u reġistrazzjonijiet ta' kampjun żgħir ta' sessjonijiet, bit-test u l-immaġnijiet moħbija.",
-    "errorScreenshotsWhy": "Biex naraw x'wriet l-applikazzjoni meta seħħet problema.",
-    "performanceProfilingTitle": "Profiljar tal-prestazzjoni",
-    "performanceProfilingWhat": "Profili CPU minn kampjun żgħir ta' sessjonijiet, inklużi l-ismijiet ta' funzjonijiet u foloz ta' sejħiet.",
-    "performanceProfilingWhy": "Biex insibu u nsewwu l-kodiċi li jagħmel l-applikazzjoni bil-mod.",
-    "performanceProfilingNote": "Il-profili jaqbdu l-ismijiet ta' funzjonijiet u foloz ta' sejħiet, qatt l-istruzzjonijiet jew il-kontenut tal-konversazzjonijiet tiegħek.",
     "installAttributionWhat": "Is-sors tal-installazzjoni u identifikaturi tal-kampanja.",
     "installAttributionWhy": "Biex nifhmu liema kanali jġibu utenti ġodda.",
     "installAttributionWho": "AppsFlyer.",
@@ -4107,7 +4088,8 @@
     "signInTimedOut": "Il-ħin biex tidħol skada. Erġa' pprova.",
     "tooManySignInAttempts": "Wisq tentattivi ta' dħul. Jekk jogħġbok stenna u erġa' pprova.",
     "emailLinkSent": "Bgħatna link ta' dħul lill-email tiegħek. Iftaħha biex tidħol, jew uża '$t(login.moreSignInOptions)'.",
-    "emailCodesStopped": "Il-kodiċi tad-dħul mhumiex disponibbli b'mod temporanju għal dan l-email. Uża l-link tad-dħul fl-inbox tiegħek jew '$t(login.moreSignInOptions)'."
+    "emailCodesStopped": "Il-kodiċi tad-dħul mhumiex disponibbli b'mod temporanju għal dan l-email. Uża l-link tad-dħul fl-inbox tiegħek jew '$t(login.moreSignInOptions)'.",
+    "grantLimit": "Wisq sessjonijiet ta' dħul attivi. Oħroġ minn apparat fuq app.kilo.ai/account/sessions u erġa' pprova f'madwar 20 minuta."
   },
   "models": {
     "auto": {
@@ -5260,7 +5242,23 @@
     "historyPartialNotice": "L-użu qabel {{date}} għadu mhux disponibbli, għalhekk dawn it-totali jistgħu ma jkunux kompluti.",
     "historyNotBuiltNotice": "L-istorja tal-użu għadha mhix disponibbli.",
     "viewDetails": "Ara d-dettalji tal-użu",
-    "orgSelfEntryTitle": "L-użu tiegħek"
+    "orgSelfEntryTitle": "L-użu tiegħek",
+    "viewPicker": "Vista tal-użu",
+    "compute": {
+      "title": "Ħlasijiet tal-komputazzjoni",
+      "groupPicker": "Iggruppa l-ħlasijiet tal-komputazzjoni",
+      "byDay": "Skont il-jum",
+      "bySession": "Skont is-sessjoni",
+      "payerPersonal": "Kont personali",
+      "payerNotice": "Imħallas minn: {{payer}}. Il-ħlasijiet tal-mudell huma elenkati separatament. Id-dati jużaw UTC.",
+      "emptyTitle": "L-ebda ħlas tal-komputazzjoni f'dan il-perjodu.",
+      "truncated": "Hemm aktar ħlasijiet disponibbli. Agħżel medda ta' dati iqsar biex tarahom.",
+      "sharedSession": "Komputazzjoni kondiviża jew mhux assenjata",
+      "unassignedMember": "Mhux assenjat",
+      "page": "Paġna {{page}} · Sa 100 ringiela",
+      "previous": "Preċedenti",
+      "next": "Li jmiss"
+    }
   },
   "integrations": {
     "title": "Integrazzjonijiet",
@@ -5528,5 +5526,24 @@
       "notifications": "twissijiet|notifiki",
       "privacy": "analiżi|traċċar|privatezza"
     }
+  },
+  "codingPlans": {
+    "title": "Pjanijiet ta' Kodifikazzjoni",
+    "profileSubtitle": "Ara l-abbonamenti tiegħek għall-Pjanijiet ta' Kodifikazzjoni",
+    "intro": "Pjanijiet tal-fornituri mħallsa bil-Krediti Kilo.",
+    "emptyTitle": "L-ebda Pjanijiet ta' Kodifikazzjoni",
+    "emptyDescription": "Il-Pjanijiet ta' Kodifikazzjoni li tabbona għalihom se jidhru hawn.",
+    "sectionLive": "Pjanijiet attivi",
+    "sectionEnded": "Pjanijiet li spiċċaw",
+    "statusCanceled": "Ikkanċellat",
+    "priceMonthly": "{{amount}} fix-xahar",
+    "priceForDays": "{{amount}} kull {{days}} jum",
+    "billingDateEndedAt": "Intemm fi",
+    "billingDateGraceExpires": "Il-grazzja tiskadi",
+    "billingDateAccessEnds": "L-aċċess jintemm",
+    "billingDateRenewsAt": "Jiġġedded fi",
+    "attentionPastDue": "Ir-rkupru tal-pagament huwa meħtieġ qabel {{date}}.",
+    "attentionPendingCancellation": "L-aċċess jibqa' attiv sa {{date}}.",
+    "staleRefresh": "Ma stajtx naġġorna l-Pjanijiet ta' Kodifikazzjoni tiegħek."
   }
 }

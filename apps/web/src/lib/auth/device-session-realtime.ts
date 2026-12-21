@@ -418,6 +418,42 @@ const AFTER_RESPONSE_DISPATCH_BUDGET_MS = 20_000;
 /** Rows claimed per sub-batch, so a pass that hits its budget strands few rows. */
 const CLAIM_SUB_BATCH_SIZE = 25;
 
+export type ClaimedCloseDrainSummary = Record<ClaimedCloseDispatchOutcome, number> & {
+  claimed: number;
+};
+
+/**
+ * Claims due outbox rows in bounded sub-batches and dispatches each sub-batch
+ * until the limit or deadline is reached. No claim happens once the deadline
+ * has passed, so rows are never stranded in `sending` by a zero budget.
+ */
+export async function claimAndDispatchDeviceSessionRealtimeCloses(
+  limit: number,
+  deadlineAt: number
+): Promise<ClaimedCloseDrainSummary> {
+  const summary: ClaimedCloseDrainSummary = {
+    claimed: 0,
+    delivered: 0,
+    retried: 0,
+    failed: 0,
+  };
+  let remaining = limit;
+  while (remaining > 0 && Date.now() < deadlineAt) {
+    const claimed = await claimDueDeviceSessionRealtimeCloses(
+      db,
+      Math.min(CLAIM_SUB_BATCH_SIZE, remaining)
+    );
+    if (claimed.length === 0) break;
+    remaining -= claimed.length;
+    summary.claimed += claimed.length;
+    const batchCounts = await dispatchClaimedDeviceSessionRealtimeCloses(claimed, deadlineAt);
+    summary.delivered += batchCounts.delivered;
+    summary.retried += batchCounts.retried;
+    summary.failed += batchCounts.failed;
+  }
+  return summary;
+}
+
 export async function scheduleDeviceSessionRealtimeClose(
   params: Revocation | Revocation[],
   options?: { persist?: boolean }
@@ -483,15 +519,9 @@ export async function scheduleDeviceSessionRealtimeClose(
   }
   await runAfterResponse(async () => {
     const deadlineAt = Date.now() + AFTER_RESPONSE_DISPATCH_BUDGET_MS;
-    let remaining = Math.min(200, Math.max(2, requests.length * receivers.length));
-    while (remaining > 0 && Date.now() < deadlineAt) {
-      const claimed = await claimDueDeviceSessionRealtimeCloses(
-        db,
-        Math.min(CLAIM_SUB_BATCH_SIZE, remaining)
-      );
-      if (claimed.length === 0) break;
-      remaining -= claimed.length;
-      await dispatchClaimedDeviceSessionRealtimeCloses(claimed, deadlineAt);
-    }
+    await claimAndDispatchDeviceSessionRealtimeCloses(
+      Math.min(200, Math.max(2, requests.length * receivers.length)),
+      deadlineAt
+    );
   }, onSchedulingFailure);
 }

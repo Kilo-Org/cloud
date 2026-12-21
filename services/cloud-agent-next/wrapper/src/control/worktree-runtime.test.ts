@@ -61,6 +61,16 @@ describe('buildWorktreeKiloEnvironment platform names', () => {
     );
 
     expect(env.HOME).toBe('/home/worktree-a');
+    expect(env).toMatchObject({
+      PWD: '/workspace/a',
+      HOME: '/home/worktree-a',
+      XDG_DATA_HOME: '/home/worktree-a/.local/share',
+      XDG_CONFIG_HOME: '/home/worktree-a/.config',
+      XDG_CACHE_HOME: '/home/worktree-a/.cache',
+      XDG_STATE_HOME: '/home/worktree-a/.local/state',
+      XDG_RUNTIME_DIR: '/home/worktree-a/.run',
+      KILO_PLATFORM: 'cloud-agent',
+    });
     expect(env).not.toHaveProperty('SESSION_HOME');
     expect(env).not.toHaveProperty('SESSION_ID');
     expect(env).not.toHaveProperty('pnpm_config_store_dir');

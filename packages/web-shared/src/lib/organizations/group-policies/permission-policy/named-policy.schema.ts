@@ -5,7 +5,6 @@ import {
   AgentPermissionFields,
   MAX_MEMBER_PERMISSION_POLICY_BYTES,
   MAX_PERMISSION_POLICY_BYTES,
-  MemberAgentPermissionsSchema,
   permissionPolicyEnvelope,
 } from './permission-policy.schema';
 import {
@@ -23,7 +22,7 @@ export const NamedPolicyKindSchema = z.enum([
 
 export const NAMED_POLICY_SCHEMA_VERSION = 1;
 export const NAMED_POLICY_EXECUTION_OSES = ['linux', 'macos', 'windows'] as const;
-const MAX_AUTHORED_POLICY_JSON_BYTES = 2 * MAX_PERMISSION_POLICY_BYTES;
+export const MAX_AUTHORED_POLICY_JSON_BYTES = 2 * MAX_PERMISSION_POLICY_BYTES;
 const utf8 = new TextEncoder();
 
 const agentPermissionSet = z.strictObject(AgentPermissionFields);
@@ -45,36 +44,14 @@ export const EffectiveNamedClientConfigurationSchema = z.strictObject({
   disable_client_byok: z.literal(true).optional(),
 });
 
-export const NamedMemberPermissionPolicySchema = z
-  .discriminatedUnion('managed', [
-    permissionPolicyEnvelope.extend({ managed: z.literal(false), policy: z.strictObject({}) }),
-    permissionPolicyEnvelope.extend({
-      managed: z.literal(true),
-      policy: z.strictObject({
-        agent_permissions: MemberAgentPermissionsSchema.optional(),
-        client_configuration: EffectiveNamedClientConfigurationSchema.optional(),
-      }),
-    }),
-  ])
-  .refine(
-    response => utf8.encode(JSON.stringify(response)).length <= MAX_MEMBER_PERMISSION_POLICY_BYTES,
-    'Effective policy too large'
-  );
-
-export const NamedPolicyDocumentSchema = z
-  .discriminatedUnion('kind', [
-    z.strictObject({ kind: z.literal('agent_permissions'), document: agentPermissionsDocument }),
-    z.strictObject({
-      kind: z.literal('client_configuration'),
-      document: clientConfigurationDocument,
-    }),
-  ])
-  .refine(
-    ({ document }) => utf8.encode(JSON.stringify(document)).length <= MAX_PERMISSION_POLICY_BYTES,
-    'Policy too large'
-  );
-
-export type NamedPolicyDocument = z.infer<typeof NamedPolicyDocumentSchema>;
+const agentPermissionsV1 = z.strictObject({
+  kind: z.literal('agent_permissions'),
+  document: agentPermissionsDocument,
+});
+const clientConfigurationV1 = z.strictObject({
+  kind: z.literal('client_configuration'),
+  document: clientConfigurationDocument,
+});
 
 const agentPermissionsV2 = z.strictObject({
   kind: z.literal('agent_permissions'),
@@ -89,13 +66,36 @@ export const NamedPolicyV2DocumentSchema = z.discriminatedUnion('kind', [
   agentPermissionsV2,
   clientConfigurationV2,
 ]);
+export type NamedPolicyV2Document = z.infer<typeof NamedPolicyV2DocumentSchema>;
 
+export const NamedPolicyV2DraftDocumentSchema = z.union([
+  AgentPermissionsV2DocumentSchema,
+  clientConfigurationDocument,
+]);
+
+const v1Version = { schema_version: z.literal(NAMED_POLICY_SCHEMA_VERSION) };
 const v2Version = { schema_version: z.literal(NAMED_POLICY_V2_SCHEMA_VERSION) };
+
+export const StoredNamedPolicyV1DocumentSchema = z
+  .discriminatedUnion('kind', [
+    agentPermissionsV1.extend(v1Version),
+    clientConfigurationV1.extend(v1Version),
+  ])
+  .refine(
+    ({ document }) => utf8.encode(JSON.stringify(document)).length <= MAX_PERMISSION_POLICY_BYTES,
+    'Policy too large'
+  );
 
 export const StoredNamedPolicyV2DocumentSchema = z.discriminatedUnion('kind', [
   agentPermissionsV2.extend(v2Version),
   clientConfigurationV2.extend(v2Version),
 ]);
+
+export const StoredNamedPolicyDocumentSchema = z.union([
+  StoredNamedPolicyV1DocumentSchema,
+  StoredNamedPolicyV2DocumentSchema,
+]);
+export type StoredNamedPolicyDocument = z.infer<typeof StoredNamedPolicyDocumentSchema>;
 
 const effectiveClientConfigurationV2 = EffectiveNamedClientConfigurationSchema.refine(flags => {
   const values = Object.values(flags);
@@ -201,7 +201,7 @@ export const MAX_NAMED_POLICY_DRAFTS = 20;
 const namedPolicyDraftFields = {
   id: z.uuid(),
   name: z.string().min(1).max(80),
-  document: z.unknown(),
+  document: NamedPolicyV2DraftDocumentSchema,
   restrictToOrganization: z.boolean().optional(),
 };
 

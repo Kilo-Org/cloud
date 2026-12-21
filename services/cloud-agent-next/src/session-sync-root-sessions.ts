@@ -233,7 +233,10 @@ async function readWorkspacePlacements(
           ? activeOrganizationAccessSql(cloud_agent_worktrees.organization_id, params.userId)
           : params.organizationId === null
             ? isNull(cloud_agent_worktrees.organization_id)
-            : eq(cloud_agent_worktrees.organization_id, params.organizationId),
+            : and(
+                eq(cloud_agent_worktrees.organization_id, params.organizationId),
+                activeOrganizationAccessSql(cloud_agent_worktrees.organization_id, params.userId)
+              ),
         isNull(cloud_agent_worktrees.deletion_started_at),
         isNull(cloud_agent_worktrees.deletion_completed_at)
       )
@@ -306,7 +309,10 @@ async function readLegacyRootSessions(
           ? activeOrganizationAccessSql(cli_sessions_v2.organization_id, params.userId)
           : params.organizationId === null
             ? isNull(cli_sessions_v2.organization_id)
-            : eq(cli_sessions_v2.organization_id, params.organizationId),
+            : and(
+                eq(cli_sessions_v2.organization_id, params.organizationId),
+                activeOrganizationAccessSql(cli_sessions_v2.organization_id, params.userId)
+              ),
         // A standalone root has no workspace to guard. A root attached to a workspace stays
         // visible only while that workspace is the same owner and tenant and is not being
         // deleted, so a deletion in progress removes its chats from the root list too.

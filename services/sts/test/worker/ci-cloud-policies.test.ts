@@ -503,6 +503,7 @@ const EXPECTED: Expected[] = [
     workflow: 'prod-operator-script.yml',
     events: ['workflow_dispatch'],
     secrets: [],
+    mint: { audience: 'web', scope: 'web:operator.read' },
     dynamic: [
       {
         grant: 'db-migration-lease',
@@ -523,6 +524,7 @@ const EXPECTED: Expected[] = [
     workflow: 'prod-operator-script.yml',
     events: ['workflow_dispatch'],
     secrets: [],
+    mint: { audience: 'web', scope: 'web:operator.write' },
     dynamic: [
       {
         grant: 'db-migration-lease',
@@ -563,7 +565,7 @@ const EXPECTED: Expected[] = [
     workflow: 'reconcile-env-vars.yml',
     events: ['push', 'schedule', 'workflow_dispatch'],
     callers: ['sync-env-vars.yml'],
-    secrets: ['EXPO_TOKEN'],
+    secrets: ['EXPO_TOKEN', 'SENTRY_AUTH_TOKEN'],
     carveOut: false,
   },
 ];
@@ -628,6 +630,7 @@ function claims(
     repository_owner: 'Kilo-Org',
     ...(environment === undefined ? {} : { environment }),
     ref,
+    ref_protected: 'true',
     event_name: event,
     job_workflow_ref: pinned(file, ref),
     workflow_ref: pinned(callerFile, ref),
@@ -667,6 +670,21 @@ function secretHolders(): Set<string> {
 }
 
 describe('shipped Kilo-Org/cloud CI bundle policies', () => {
+  it('require a protected ref on every production policy that runs on main alone', () => {
+    const unpinned = policyIndex
+      .forEnvironment('production')
+      .filter(
+        policy =>
+          policy.identity.kind === 'github-oidc' &&
+          policy.identity.repositoryId === REPOSITORY_ID &&
+          policy.identity.refs.length === 1 &&
+          policy.identity.refs[0] === MAIN &&
+          policy.identity.requireRefProtected !== true
+      )
+      .map(policy => policy.workload);
+    expect(unpinned).toEqual([]);
+  });
+
   it('load with exactly the requested identity and secrets, bundles in /ci', () => {
     const shipped = policyIndex
       .all()

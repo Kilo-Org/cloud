@@ -406,6 +406,28 @@ describe('recordAdminAction', () => {
     );
   });
 
+  test('normalizes bulk entry metadata once per entry', async () => {
+    let toJSONCalls = 0;
+    class CountedMetadata {
+      toJSON() {
+        toJSONCalls += 1;
+        return { normalized: true };
+      }
+    }
+
+    await recordAdminActions(
+      ctxFor(),
+      Array.from({ length: 3 }, (_, index) => ({
+        action: 'user.unblock' as const,
+        target: userActionTarget(`bulk-user-${index}`),
+        message: 'Unblocked user via bulk unblock',
+        metadata: { counted: new CountedMetadata() },
+      }))
+    );
+
+    expect(toJSONCalls).toBe(3);
+  });
+
   test('does nothing for an empty batch', async () => {
     await recordAdminActions(ctxFor(), []);
 
@@ -1116,6 +1138,66 @@ describe('admin actions feed', () => {
       outcome: 'denied',
       errorCode: 'FORBIDDEN',
       stepUp: { status: 'required', verifiedAt: null, actionClass: 'sensitive_write' },
+    });
+  });
+
+  test('aggregates bulk feed payloads across insert chunks', async () => {
+    const userIds = Array.from({ length: 1_001 }, (_, index) => `bulk-user-${index}`);
+
+    await recordAdminActions(
+      ctxFor(),
+      userIds.map(userId => ({
+        action: 'user.unblock' as const,
+        target: userActionTarget(userId),
+        message: 'Unblocked user via bulk unblock',
+      })),
+      true
+    );
+
+    expect(feed).toHaveLength(1);
+    expect(feed[0]).toMatchObject({
+      action: 'user.unblock',
+      outcome: 'allowed',
+      persisted: true,
+      target: {
+        type: 'user',
+        id: null,
+        ids: userIds.slice(0, 10),
+        count: 1_001,
+      },
+    });
+  });
+
+  test('reports a bulk feed group unpersisted when any contributing chunk fails', async () => {
+    const userIds = Array.from({ length: 1_001 }, (_, index) => `bulk-user-${index}`);
+    const insertRows = db.insert.bind(db);
+    let inserts = 0;
+    const insert = jest.spyOn(db, 'insert').mockImplementation(((table: never) => {
+      inserts += 1;
+      if (inserts === 2) throw new Error('database unavailable');
+      return insertRows(table);
+    }) as never);
+
+    try {
+      await recordAdminActions(
+        ctxFor(),
+        userIds.map(userId => ({
+          action: 'user.unblock' as const,
+          target: userActionTarget(userId),
+          message: 'Unblocked user via bulk unblock',
+        })),
+        true
+      );
+    } finally {
+      insert.mockRestore();
+    }
+
+    expect(feed).toHaveLength(1);
+    expect(feed[0]).toMatchObject({
+      action: 'user.unblock',
+      outcome: 'allowed',
+      persisted: false,
+      target: { count: 1_001 },
     });
   });
 

@@ -1,4 +1,8 @@
-import { INTERNAL_READ_PROXY_SQL_PREVIEW_MAX_CHARS } from '@kilocode/sts-contracts';
+import {
+  INTERNAL_READ_PROXY_AUTH_HEADER_PATTERN,
+  INTERNAL_READ_PROXY_SQL_PREVIEW_MAX_CHARS,
+} from '@kilocode/sts-contracts';
+import { hasCredentialPrefix } from '../upstream';
 
 // Reject PostgreSQL catalog/system routines and views that:
 // - execute dynamic/inner SQL strings (`query_to_xml*`, `table_to_xml*`, `cursor_to_xml*`,
@@ -530,7 +534,7 @@ export function normalizeSingleStatementSql(rawSql: string): NormalizedSqlResult
   }
   // Never execute SQL containing raw bearer token or Postgres URI prefixes (prevents credential
   // exposure and blocks using credential markers inside comments to suppress audit previews).
-  if (RAW_CREDENTIAL_PREFIX.test(trimmed)) {
+  if (hasCredentialPrefix(trimmed)) {
     return {
       ok: false,
       message: 'Credential prefixes (kilo_irp_ / postgres://) are not allowed in SQL',
@@ -541,7 +545,6 @@ export function normalizeSingleStatementSql(rawSql: string): NormalizedSqlResult
   return normalizeLexedTokens(trimmed, lexed.tokens);
 }
 
-const RAW_CREDENTIAL_PREFIX = /kilo_irp_|postgres(?:ql)?:\/\//i;
 const MAX_AUDIT_RELATIONS = 12;
 const MAX_PAREN_UNWRAP = 16;
 const FROM_CLAUSE_ENDERS = new Set([
@@ -774,9 +777,6 @@ const PREVIEW_KEYWORDS = new Set([
   'primary',
   'key',
 ]);
-const SQL_AUTH_HEADER_RE =
-  /(?<![.$\w])authorization\s*:\s*(?:bearer|basic)\s+(?!(?:and|or|is|in|as|from|where|then|else|end|null|true|false|collate)(?![A-Za-z0-9._~+/=-]))[A-Za-z0-9][A-Za-z0-9._~+/=-]{5,}/i;
-
 function formatRedactedPreviewFromTokens(tokens: SqlToken[]): string {
   const parts: string[] = [];
   for (const tok of tokens) {
@@ -828,7 +828,7 @@ function formatRedactedPreviewFromTokens(tokens: SqlToken[]): string {
 }
 
 export function redactSqlPreview(sql: string): string {
-  if (RAW_CREDENTIAL_PREFIX.test(sql) || SQL_AUTH_HEADER_RE.test(sql)) {
+  if (hasCredentialPrefix(sql) || INTERNAL_READ_PROXY_AUTH_HEADER_PATTERN.test(sql)) {
     // Never lex or echo any identifier from credential-bearing SQL (a hyphenless bearer token or
     // pasted Authorization header is itself lexable as identifiers); execution is already rejected.
     return '[redacted credential in sql]';
@@ -846,8 +846,8 @@ export function redactSqlPreview(sql: string): string {
  * precedence of `normalizeSingleStatementSql` and `redactSqlPreview`.
  */
 export function analyzeSingleStatementSql(rawSql: string): AnalyzedSql {
-  const hasRawCred = RAW_CREDENTIAL_PREFIX.test(rawSql);
-  const hasAuthHeader = !hasRawCred && SQL_AUTH_HEADER_RE.test(rawSql);
+  const hasRawCred = hasCredentialPrefix(rawSql);
+  const hasAuthHeader = !hasRawCred && INTERNAL_READ_PROXY_AUTH_HEADER_PATTERN.test(rawSql);
   const trimmed = rawSql.trim();
   if (trimmed.length === 0) {
     return {

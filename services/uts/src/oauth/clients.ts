@@ -27,10 +27,10 @@ import type { Params } from './params';
 
 /**
  * Where a first-party client receives its code. A desktop app uses a loopback address (RFC 8252
- * section 7.3): any port, the host `127.0.0.1` (never `localhost`, RFC 8252 section 8.3; never
- * `[::1]`, because the confirm page's `form-action` cannot name an IPv6 literal origin, so the
- * confirm POST could not redirect there), and a fixed path. Mobile uses a private-use scheme;
- * the browser extension uses a browser-owned HTTPS URL enrolled exactly for the environment.
+ * section 7.3): any port, the host `127.0.0.1` or `[::1]` (never `localhost`, RFC 8252 section
+ * 8.3; confirm POSTs returning to `http://[::1]` use `ipv6LoopbackRedirectPage` so CSP
+ * `form-action 'self'` stays strict), and a fixed path. Mobile uses a private-use scheme; the
+ * browser extension uses a browser-owned HTTPS URL enrolled exactly for the environment.
  */
 export type RedirectRule =
   | { kind: 'loopback'; path: string }
@@ -121,7 +121,8 @@ export function identifyClient(clientId: string): ClientIdentity {
 
 /**
  * The client a token, revocation or introspection request names. A public client identifies by
- * `client_id` alone (RFC 6749 section 2.3); an unknown client gets `invalid_client` (401).
+ * `client_id` alone (RFC 6749 section 2.3); an unknown client gets `invalid_client` (400, per
+ * RFC 6749 section 5.2 when no HTTP `Authorization` header was used).
  */
 export function requestClient(
   params: Params
@@ -131,7 +132,7 @@ export function requestClient(
     return oauthError('invalid_request', 400, 'client_id is required once');
   }
   const identity = identifyClient(clientId.value);
-  if (identity.kind === 'unknown') return oauthError('invalid_client', 401, 'unknown client');
+  if (identity.kind === 'unknown') return oauthError('invalid_client', 400, 'unknown client');
   return identity;
 }
 
@@ -147,13 +148,19 @@ export function requestFirstPartyClient(params: Params): FirstPartyClient | Resp
 
 /** Match the raw URI so an explicit port 80 works without allowing normalized spellings. */
 export function isPreregisteredThirdPartyRedirect(redirectUri: string): boolean {
-  const match = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\/callback$/u.exec(redirectUri);
+  const match = /^http:\/\/(?:127\.0\.0\.1|\[::1\]):([1-9][0-9]{0,4})\/callback$/u.exec(
+    redirectUri
+  );
   return match !== null && Number(match[1]) <= 65535;
 }
 
-const LOOPBACK_HOSTS = new Set(['127.0.0.1']);
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', '[::1]']);
 
-/** True when `redirectUri` is a loopback redirect on any port with the rule's path. */
+/**
+ * True when `redirectUri` is a loopback redirect on any port with the rule's path. The port is
+ * always explicit; URL parsing drops the default `:80` (RFC 8252 section 7.3), so that port is
+ * compared in the form the client sent.
+ */
 function isLoopbackRedirect(path: string, redirectUri: string): boolean {
   let url: URL;
   try {
@@ -161,17 +168,17 @@ function isLoopbackRedirect(path: string, redirectUri: string): boolean {
   } catch {
     return false;
   }
+  const sent = url.port === '' ? `${url.protocol}//${url.host}:80${url.pathname}` : url.href;
   return (
     url.protocol === 'http:' &&
     LOOPBACK_HOSTS.has(url.hostname) &&
-    url.port !== '' &&
     url.username === '' &&
     url.password === '' &&
     url.pathname === path &&
     url.search === '' &&
     url.hash === '' &&
     // The parsed form must be the sent form, so no normalization hides another target.
-    url.href === redirectUri
+    sent === redirectUri
   );
 }
 

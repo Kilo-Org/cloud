@@ -9,7 +9,6 @@ import hashlib
 import json
 from pathlib import Path
 import re
-import sqlite3
 import subprocess
 import time
 from types import SimpleNamespace
@@ -90,23 +89,6 @@ def route_unavailable(receipt):
     return receipt.get("dispatch_entered") is True and receipt.get("http_status") == 404 and isinstance(message, str) and UNAVAILABLE_ROUTE.search(message) is not None
 
 
-def classify(ledger_out, run, result, timed_out):
-    with sqlite3.connect(Path(ledger_out) / "budget.sqlite") as db:
-        rows = study.request_rows(db)
-    blocking = [row for row in rows if row["state"] not in {"settled", "accounted_unknown"}]
-    unknown = [row for row in rows if row["run"] == run and row["state"] == "accounted_unknown"]
-    limited = timed_out or result.get("exit_status") in {"BudgetLimited", "LimitsExceeded", "TimeExceeded"}
-    if blocking:
-        return "transport_unknown"
-    if unknown:
-        return "provider_unavailable" if all(route_unavailable(study.load(row["receipt"])) for row in unknown) else "transport_unknown"
-    if result.get("exit_status") == "ProviderRefused":
-        return "provider_refused"
-    if limited:
-        return "budget_limited"
-    return "completed" if result.get("exit_status") in {"Submitted", "RepeatedFormatError"} else "infra_invalid"
-
-
 def grade(out, task, run, patch):
     try:
         receipt = modern_panel.evaluate(out, task, run, patch)
@@ -117,7 +99,7 @@ def grade(out, task, run, patch):
     return {**receipt, "grade_valid": type(case.get("resolved")) is bool}
 
 
-def rollout(out, ledger_out, task, private, candidate, row, approval, cfg, manifest, batch_id, *, model_factory=None, classifier=None):
+def rollout(out, ledger_out, task, private, candidate, row, approval, cfg, manifest, batch_id, *, classifier, model_factory=None):
     from minisweagent.agents.default import DefaultAgent
 
     run = row["run"]
@@ -154,7 +136,7 @@ def rollout(out, ledger_out, task, private, candidate, row, approval, cfg, manif
         except Exception as error:
             result = {"exit_status": type(error).__name__, "message": str(error), "resource_limit": getattr(error, "diagnostics", None)}
         timed_out = result.get("exit_status") == "TimeoutError" or time.monotonic() >= deadline
-        status = (classify if classifier is None else classifier)(ledger_out, run, result, timed_out)
+        status = classifier(ledger_out, run, result, timed_out)
         if not timed_out and status in {"completed", "budget_limited"}:
             captured = original_execute({"command": f"git add -N . && git diff --binary {env.study_base_tree}"})
             if captured["returncode"] != 0:

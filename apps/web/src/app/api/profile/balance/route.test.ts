@@ -2,7 +2,9 @@ import { beforeEach, describe, expect, it } from '@jest/globals';
 import { randomUUID } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import type { User } from '@kilocode/db/schema';
-import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
+import type { EffectiveOrganizationSsoPolicy } from '@kilocode/app-shared/organizations/sso-policy';
+import { getProfileBalance } from '@kilocode/web-shared/lib/organizations/organization-usage';
+import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { GET } from './route';
@@ -12,11 +14,17 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromAuth: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/organizations/organization-usage', () => ({
-  getBalanceAndOrgSettings: jest.fn(),
+  getProfileBalance: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
+  resolveEffectiveOrganizationSsoPolicy: jest.fn(),
 }));
 
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
-const mockedGetBalanceAndOrgSettings = jest.mocked(getBalanceAndOrgSettings);
+const mockedGetProfileBalance = jest.mocked(getProfileBalance);
+const mockedResolveEffectiveOrganizationSsoPolicy = jest.mocked(
+  resolveEffectiveOrganizationSsoPolicy
+);
 
 describe('GET /api/profile/balance', () => {
   const user = { id: randomUUID() } as User;
@@ -31,12 +39,9 @@ describe('GET /api/profile/balance', () => {
       authFailedResponse: null,
       organizationId: undefined,
     });
-    mockedGetBalanceAndOrgSettings.mockResolvedValue({
-      balance: 12.5,
-      balanceLimitedByUserAllowance: false,
-    });
+    mockedGetProfileBalance.mockResolvedValue(12.5);
 
-    const response = await GET(new NextRequest('http://localhost:3000/api/profile/balance'));
+    const response = await GET(new NextRequest('https://example.test/api/profile/balance'));
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ balance: 12.5, isDepleted: false });
@@ -44,7 +49,7 @@ describe('GET /api/profile/balance', () => {
       adminOnly: false,
       uts: { scope: KILO_API_UTS_SCOPES.profileRead },
     });
-    expect(mockedGetBalanceAndOrgSettings).toHaveBeenCalledWith(undefined, user);
+    expect(mockedGetProfileBalance).toHaveBeenCalledWith(undefined, user);
   });
 
   it('passes a canonical organizationId to UTS auth and reads the organization balance', async () => {
@@ -55,10 +60,7 @@ describe('GET /api/profile/balance', () => {
       organizationId: orgId,
       userBearerFamily: 'uts',
     });
-    mockedGetBalanceAndOrgSettings.mockResolvedValue({
-      balance: 42,
-      balanceLimitedByUserAllowance: false,
-    });
+    mockedGetProfileBalance.mockResolvedValue(42);
 
     const response = await GET(
       new NextRequest(
@@ -72,7 +74,131 @@ describe('GET /api/profile/balance', () => {
       adminOnly: false,
       uts: { scope: KILO_API_UTS_SCOPES.profileRead, organizationId: orgId },
     });
-    expect(mockedGetBalanceAndOrgSettings).toHaveBeenCalledWith(orgId, user);
+    expect(mockedGetProfileBalance).toHaveBeenCalledWith(orgId, user);
+    expect(mockedResolveEffectiveOrganizationSsoPolicy).not.toHaveBeenCalled();
+  });
+
+  it('admits a legacy bearer token when the organization does not require SSO', async () => {
+    const orgId = randomUUID();
+    mockedGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+      organizationId: orgId.toUpperCase(),
+    });
+    mockedResolveEffectiveOrganizationSsoPolicy.mockResolvedValue({
+      status: 'not_required',
+      organizationId: orgId,
+    });
+    mockedGetProfileBalance.mockResolvedValue(42);
+
+    const response = await GET(new NextRequest('https://example.test/api/profile/balance'));
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ balance: 42, isDepleted: false });
+    expect(mockedResolveEffectiveOrganizationSsoPolicy).toHaveBeenCalledWith(orgId);
+    expect(mockedGetProfileBalance).toHaveBeenCalledWith(orgId.toUpperCase(), user);
+  });
+
+  it.each([
+    {
+      status: 'required',
+      policy: (organizationId: string): EffectiveOrganizationSsoPolicy => ({
+        status: 'required',
+        organizationId,
+        source: 'self',
+        sourceOrganizationId: organizationId,
+        domains: ['example.com'],
+        workosOrganizationId: 'org_workos_sso',
+      }),
+    },
+    {
+      status: 'misconfigured',
+      policy: (organizationId: string): EffectiveOrganizationSsoPolicy => ({
+        status: 'misconfigured',
+        organizationId,
+        reason: 'organization_not_found',
+      }),
+    },
+  ])(
+    'rejects a legacy bearer token with 403 when the organization SSO policy is $status',
+    async ({ policy }) => {
+      const orgId = randomUUID();
+      mockedGetUserFromAuth.mockResolvedValue({
+        user,
+        authFailedResponse: null,
+        organizationId: orgId,
+      });
+      mockedResolveEffectiveOrganizationSsoPolicy.mockResolvedValue(policy(orgId));
+
+      const response = await GET(new NextRequest('https://example.test/api/profile/balance'));
+
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ error: 'sso_required' });
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(mockedGetProfileBalance).not.toHaveBeenCalled();
+    }
+  );
+
+  it('fails closed with 503 when the organization SSO policy cannot be resolved', async () => {
+    const orgId = randomUUID();
+    mockedGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+      organizationId: orgId,
+    });
+    mockedResolveEffectiveOrganizationSsoPolicy.mockRejectedValue(new Error('policy unavailable'));
+
+    const response = await GET(new NextRequest('https://example.test/api/profile/balance'));
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: 'Organization SSO policy is unavailable' });
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(mockedGetProfileBalance).not.toHaveBeenCalled();
+  });
+
+  it('admits bot credentials without reading the organization SSO policy', async () => {
+    const orgId = randomUUID();
+    const botUser = { ...user, is_bot: true };
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: botUser,
+      authFailedResponse: null,
+      organizationId: orgId,
+    });
+    mockedGetProfileBalance.mockResolvedValue(5);
+
+    const response = await GET(new NextRequest('https://example.test/api/profile/balance'));
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ balance: 5, isDepleted: false });
+    expect(mockedResolveEffectiveOrganizationSsoPolicy).not.toHaveBeenCalled();
+    expect(mockedGetProfileBalance).toHaveBeenCalledWith(orgId, botUser);
+  });
+
+  it('admits a browser session whose SSO provenance matches the required organization', async () => {
+    const orgId = randomUUID();
+    const workosOrganizationId = 'org_workos_sso';
+    mockedGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+      organizationId: orgId,
+      webSessionId: randomUUID(),
+      browserSessionSsoOrganization: workosOrganizationId,
+    });
+    mockedResolveEffectiveOrganizationSsoPolicy.mockResolvedValue({
+      status: 'required',
+      organizationId: orgId,
+      source: 'self',
+      sourceOrganizationId: orgId,
+      domains: ['example.com'],
+      workosOrganizationId,
+    });
+    mockedGetProfileBalance.mockResolvedValue(9);
+
+    const response = await GET(new NextRequest('https://example.test/api/profile/balance'));
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ balance: 9, isDepleted: false });
+    expect(mockedGetProfileBalance).toHaveBeenCalledWith(orgId, user);
   });
 
   it('rejects a malformed organizationId with 400 before calling auth', async () => {
@@ -94,12 +220,12 @@ describe('GET /api/profile/balance', () => {
     });
 
     const response = await GET(
-      new NextRequest(`http://localhost:3000/api/profile/balance?organizationId=${requestedOrgId}`)
+      new NextRequest(`https://example.test/api/profile/balance?organizationId=${requestedOrgId}`)
     );
 
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({ error: 'org_mismatch' });
-    expect(mockedGetBalanceAndOrgSettings).not.toHaveBeenCalled();
+    expect(mockedGetProfileBalance).not.toHaveBeenCalled();
   });
 
   it('forwards auth failures verbatim without reading balance', async () => {
@@ -113,11 +239,11 @@ describe('GET /api/profile/balance', () => {
     });
 
     const response = await GET(
-      new NextRequest(`http://localhost:3000/api/profile/balance?organizationId=${orgId}`)
+      new NextRequest(`https://example.test/api/profile/balance?organizationId=${orgId}`)
     );
 
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({ success: false, error: 'org_mismatch' });
-    expect(mockedGetBalanceAndOrgSettings).not.toHaveBeenCalled();
+    expect(mockedGetProfileBalance).not.toHaveBeenCalled();
   });
 });

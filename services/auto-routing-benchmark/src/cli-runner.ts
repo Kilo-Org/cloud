@@ -1,8 +1,18 @@
 import { stripVTControlCharacters } from 'node:util';
 import * as z from 'zod';
+import {
+  BENCHMARK_ADMISSION_HEADER,
+  BENCHMARK_CASE_STOP_HEADER,
+  BENCHMARK_CASE_STOP_REASONS,
+  BENCHMARK_INFERENCE_APIS,
+  isBenchmarkCaseStopReason,
+  resolveVariantIdentity,
+  type BenchmarkCaseStopReason,
+  type BenchmarkInferenceApi,
+} from '@kilocode/auto-routing-contracts';
 import { BENCHMARK_CASE_HEADER } from './case-inference-capability';
 import type { PaidExecutionKey } from './scheduler';
-import { parseKiloRunEvents, type ToolEvidence } from './kilo-events';
+import { THROTTLE_DIAGNOSTIC, parseKiloRunEvents, type ToolEvidence } from './kilo-events';
 import type { DeciderCase } from './datasets/decider-cases';
 import { taskPrompt } from './decider-prompt';
 
@@ -29,49 +39,27 @@ export type CliRunResult = {
   stop?: BenchmarkCaseStop;
 };
 
-/**
- * Header the Worker sets on its own case-inference refusals, and only there. The runner
- * proxy trusts it only when the response is not an admitted upstream reply, strips it (and
- * the admission header) from anything the CLI sends, and records it on the run result. A
- * provider body containing the same text is never a stop.
- */
-export const BENCHMARK_CASE_STOP_HEADER = 'x-kilo-benchmark-stop';
+export {
+  BENCHMARK_CASE_STOP_HEADER,
+  BENCHMARK_CASE_STOP_REASONS,
+  isBenchmarkCaseStopReason,
+  type BenchmarkCaseStopReason,
+};
 
-/** The narrow stop union: every value means "end this case without a paid retry". */
-export const BENCHMARK_CASE_STOP_REASONS = [
-  'paused',
-  'no_payer',
-  'cancelled',
-  'not_live',
-  // The Worker could not verify its own billing or gateway infrastructure before any
-  // provider call. Transient: no grade, no pause, no charge, no ledger clear; the lane is
-  // re-admitted normally. `costUsd` stays truthful so a caller can tell whether this attempt
-  // already billed.
-  'infra_unavailable',
-  'server_misconfigured',
-  // The exact model is permanently failed. Terminal for the pair without a new attempt or
-  // another permanent-failure vote.
-  'model_permanently_failed',
-] as const;
-export type BenchmarkCaseStopReason = (typeof BENCHMARK_CASE_STOP_REASONS)[number];
 export type BenchmarkCaseStop = { reason: BenchmarkCaseStopReason; status: number };
-
-export function isBenchmarkCaseStopReason(value: unknown): value is BenchmarkCaseStopReason {
-  return BENCHMARK_CASE_STOP_REASONS.some(reason => reason === value);
-}
 
 /**
  * The trusted stop a response carries, or null.
  *
  * The marker is honored only when the response is *not* an admitted upstream reply: a reply
- * from the gateway always carries `x-kilo-benchmark-admission`, so an upstream echo of the
- * stop header is exempt. A response without that header can only be one the Worker's
+ * from the gateway always carries the admission header, so an upstream echo of the stop
+ * header is exempt. A response without that header can only be one the Worker's
  * case-inference route originated (refusals do not pass through the gateway), which is why
  * an absent header is allowed for those. If the gateway ever answers an admitted call
  * without its admission header, this rule must change together with the wire contract.
  */
 export function trustedCaseStop(response: Response): BenchmarkCaseStop | null {
-  const admission = response.headers.get('x-kilo-benchmark-admission');
+  const admission = response.headers.get(BENCHMARK_ADMISSION_HEADER);
   if (admission !== null && admission !== 'refused') return null;
   const value = response.headers.get(BENCHMARK_CASE_STOP_HEADER);
   return isBenchmarkCaseStopReason(value) ? { reason: value, status: response.status } : null;
@@ -213,7 +201,6 @@ export function catalogLoadFailureDetail(result: Pick<CliRunResult, 'stderrTail'
   return EMPTY_CATALOG_DIAGNOSTIC.test(diagnostic) ? 'empty' : null;
 }
 
-const THROTTLE_DIAGNOSTIC = /(?:\b429\b|rate.?limit|throttl)/i;
 const UNAVAILABLE_DIAGNOSTIC =
   /\b(?:internal server error|bad gateway|service unavailable|gateway timeout|temporarily unavailable|HTTP 5\d\d)\b/i;
 
@@ -311,10 +298,16 @@ type ContainerRunRequest = {
   kiloApiUrl: string;
   orgId?: string | null;
   variant?: string | null;
+  /** @deprecated Prefer `variant`. Same value; kept for call-site compatibility. */
+  reasoningEffort?: string | null;
   inferenceProxy?: CaseInferenceProxy;
   resultCallback?: {
     url: string;
     execution: PaidLaunchExecutionKey;
+    /** `issueCaseResultCapability().authorization`, i.e. `Bearer <token>`. */
+    authorization: string;
+    /** `issueCaseResultCapability().claimHeader`: base64url JSON execution claim. */
+    claim: string;
   };
 };
 
@@ -358,7 +351,7 @@ export type CaseInferenceProxy = {
  */
 export function containerRunBody(request: ContainerRunRequest) {
   const { model, benchCase, kiloToken, kiloApiUrl } = request;
-  const variant = request.variant ?? null;
+  const variant = resolveVariantIdentity(request);
   return {
     model,
     prompt: deciderCliPrompt(benchCase),
@@ -390,24 +383,31 @@ export function containerRunBody(request: ContainerRunRequest) {
  */
 export async function runDeciderCaseViaCli(
   env: Env,
-  params: ContainerRunRequest & {
-    instanceName: string;
-    /** @deprecated Prefer `variant`. Same value; kept for call-site compatibility. */
-    reasoningEffort?: string | null;
-  }
+  params: ContainerRunRequest & { instanceName: string }
 ): Promise<CliRunResult> {
   const { instanceName, model } = params;
-  const variant = params.variant !== undefined ? params.variant : (params.reasoningEffort ?? null);
+  const variant = resolveVariantIdentity(params);
   const stub = env.BENCH_RUNNER.get(env.BENCH_RUNNER.idFromName(instanceName));
 
   const startedAt = Date.now();
   const generation = encodePaidGenerationHeader(params.resultCallback?.execution);
+  // A paid run derives its isolation scope from the generation; an ad-hoc run without one
+  // gets a fresh per-run scope, matching the debug endpoint.
+  const scope =
+    generation === null
+      ? encodeContainerScopeHeader({
+          runId: `run:${crypto.randomUUID()}`,
+          model,
+          variant: variant ?? '',
+        })
+      : null;
   const response = await stub.fetch(
     new Request('http://container/run', {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
         ...(generation === null ? {} : { [PAID_GENERATION_HEADER]: generation }),
+        ...(scope === null ? {} : { [CONTAINER_SCOPE_HEADER]: scope }),
       },
       body: JSON.stringify(containerRunBody({ ...params, variant })),
     })
@@ -463,21 +463,9 @@ export function parseContainerRunResponse(
     eventCount,
     lastEventTypes,
     tools,
+    hasThrottleError: providerThrottled,
+    notFoundModels,
   } = parseKiloRunEvents(body.stdoutLines ?? []);
-  const providerThrottled = (body.stdoutLines ?? []).some(line => {
-    try {
-      const event: unknown = JSON.parse(line);
-      return (
-        typeof event === 'object' &&
-        event !== null &&
-        'type' in event &&
-        event.type === 'error' &&
-        THROTTLE_DIAGNOSTIC.test(line)
-      );
-    } catch {
-      return false;
-    }
-  });
   let unavailableModelId: string | undefined;
   if (
     text.length === 0 &&
@@ -490,44 +478,9 @@ export function parseContainerRunResponse(
       timedOut: body.timedOut ?? false,
     })
   ) {
-    for (const line of body.stdoutLines ?? []) {
-      try {
-        const event: unknown = JSON.parse(line);
-        if (
-          typeof event !== 'object' ||
-          event === null ||
-          !('type' in event) ||
-          event.type !== 'error'
-        ) {
-          continue;
-        }
-        if (!('error' in event) || typeof event.error !== 'object' || event.error === null)
-          continue;
-        const error = event.error;
-        if (
-          !('name' in error && error.name === 'ProviderModelNotFoundError') &&
-          !('_tag' in error && error._tag === 'ProviderModelNotFoundError')
-        )
-          continue;
-        const data =
-          'data' in error && typeof error.data === 'object' && error.data !== null
-            ? error.data
-            : error;
-        if (
-          !('providerID' in data) ||
-          typeof data.providerID !== 'string' ||
-          !('modelID' in data) ||
-          typeof data.modelID !== 'string'
-        )
-          continue;
-        const model = `${data.providerID}/${data.modelID}`;
-        if (model !== requestedModel && model !== `kilo/${requestedModel}`) continue;
-        unavailableModelId = model;
-        break;
-      } catch {
-        continue;
-      }
-    }
+    unavailableModelId = notFoundModels.find(
+      model => model === requestedModel || model === `kilo/${requestedModel}`
+    );
   }
 
   const result: CliRunResult = {
@@ -581,10 +534,18 @@ export async function debugRunCli(
   parsed: ReturnType<typeof parseKiloRunEvents>;
 }> {
   const stub = env.BENCH_RUNNER.get(env.BENCH_RUNNER.idFromName(`debug:${params.model}`));
+  const scope = encodeContainerScopeHeader({
+    runId: `debug:${crypto.randomUUID()}`,
+    model: params.model,
+    variant: '',
+  });
   const response = await stub.fetch(
     new Request('http://container/run', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: {
+        'content-type': 'application/json',
+        ...(scope === null ? {} : { [CONTAINER_SCOPE_HEADER]: scope }),
+      },
       body: JSON.stringify({
         model: params.model,
         prompt: params.prompt,
@@ -627,13 +588,26 @@ export async function warmUpCliContainer(
     kiloToken: string;
     kiloApiUrl: string;
     orgId?: string | null;
+    runId?: string;
+    variant?: string | null;
   }
 ): Promise<void> {
   const stub = env.BENCH_RUNNER.get(env.BENCH_RUNNER.idFromName(params.instanceName));
+  const scope =
+    params.runId === undefined
+      ? null
+      : encodeContainerScopeHeader({
+          runId: params.runId,
+          model: params.model,
+          variant: params.variant ?? '',
+        });
   const response = await stub.fetch(
     new Request('http://container/warmup', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: {
+        'content-type': 'application/json',
+        ...(scope === null ? {} : { [CONTAINER_SCOPE_HEADER]: scope }),
+      },
       body: JSON.stringify({
         model: params.model,
         kiloToken: params.kiloToken,
@@ -715,7 +689,7 @@ function parseCancelDeciderCaseResponse(body: string): CancelDeciderCaseResult {
  * Rejects when the runner object cannot be reached or answers unexpectedly.
  */
 export async function cancelDeciderCase(
-  env: Env,
+  env: Pick<Env, 'BENCH_RUNNER'>,
   params: { instanceName: string; execution: PaidLaunchExecutionKey }
 ): Promise<CancelDeciderCaseResult> {
   const { instanceName, execution } = params;
@@ -744,6 +718,63 @@ export async function cancelDeciderCase(
  * canonical admission fence (claim token, start, and the canonical generation when sent).
  */
 export const PAID_GENERATION_HEADER = 'x-benchmark-paid-generation';
+
+/**
+ * Header that carries the runner slot's isolation scope to the container warmup endpoint,
+ * and a per-run scope for an ad-hoc debug `/run`. Paid `/run` calls derive the same slot
+ * scope from the paid generation, so a warmup and its paid cases reuse one warm container
+ * while every other scope recycles it.
+ */
+export const CONTAINER_SCOPE_HEADER = 'x-benchmark-container-scope';
+
+export type ContainerIsolationScope = {
+  runId: string;
+  model: string;
+  variant: string;
+};
+
+/** Canonical key for one container isolation scope. */
+export function containerScopeKey(scope: ContainerIsolationScope): string {
+  return JSON.stringify([scope.runId, scope.model, scope.variant]);
+}
+
+function validContainerIsolationScope(value: unknown): value is ContainerIsolationScope {
+  if (typeof value !== 'object' || value === null) return false;
+  const scope = value as Record<string, unknown>;
+  return (
+    typeof scope.runId === 'string' &&
+    scope.runId.length > 0 &&
+    typeof scope.model === 'string' &&
+    scope.model.length > 0 &&
+    typeof scope.variant === 'string'
+  );
+}
+
+/** Encodes a scope for the runner request header; malformed scopes return null. */
+export function encodeContainerScopeHeader(scope: ContainerIsolationScope): string | null {
+  return validContainerIsolationScope(scope) ? base64UrlEncode(containerScopeKey(scope)) : null;
+}
+
+/** Decodes the warmup scope header to its canonical key, or null when absent/malformed. */
+export function decodeContainerScopeHeader(value: string | null): string | null {
+  if (value === null) return null;
+  const text = base64UrlDecode(value);
+  if (text === null) return null;
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (!Array.isArray(parsed) || parsed.length !== 3) return null;
+    const runId: unknown = parsed[0];
+    const model: unknown = parsed[1];
+    const variant: unknown = parsed[2];
+    if (typeof runId !== 'string' || typeof model !== 'string' || typeof variant !== 'string') {
+      return null;
+    }
+    const scope = { runId, model, variant };
+    return validContainerIsolationScope(scope) ? containerScopeKey(scope) : null;
+  } catch {
+    return null;
+  }
+}
 
 const PaidCaseGenerationSchema = z.object({
   runId: z.string().min(1),
@@ -838,8 +869,9 @@ export type PaidAdmissionCheck =
  *
  * The runner checks the canonical `benchmark_case_runs` row the paid start claimed — not
  * `scheduler_executions`, which survives a pause or cancel so a late callback stays
- * attributable. One indexed lookup on `executor_run_id` (IX_benchmark_case_runs_executor)
- * must find a row with the same run, claim token and start, keyed by the same case, in
+ * attributable. One covering seek on the running-only partial index
+ * (IX_benchmark_case_runs_executor_running) must find a row with the same run, claim
+ * token and start, keyed by the same case, in
  * status `running`; when the caller knows the canonical generation (or the engine
  * identity), those are compared too. Anything else means this exact generation is no
  * longer executing, so nothing may start.
@@ -899,8 +931,8 @@ export async function checkPaidCaseAdmission(
 export const PROBE_RUNNER_HEADER = 'x-benchmark-runner';
 
 /** The only case-inference api a probe may reach: the object builds the URL from this enum. */
-export const PROBE_GATEWAY_ENDPOINTS = ['chat/completions', 'responses', 'messages'] as const;
-export type ProbeGatewayEndpoint = (typeof PROBE_GATEWAY_ENDPOINTS)[number];
+export const PROBE_GATEWAY_ENDPOINTS = BENCHMARK_INFERENCE_APIS;
+export type ProbeGatewayEndpoint = BenchmarkInferenceApi;
 
 const PROBE_HEADER_NAME = /^[a-z0-9!#$%&'*+.^_`|~-]+$/;
 export const PROBE_BODY_MAX_BYTES = 8 * 1024 * 1024;

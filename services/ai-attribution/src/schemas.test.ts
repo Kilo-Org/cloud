@@ -274,6 +274,7 @@ describe('attribution tracking request validation', () => {
 
   const env = () =>
     ({
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ENVIRONMENT: 'development',
       STS: stsBinding({ NEXTAUTH_SECRET: 'secret' }),
       ATTRIBUTION_TRACK_ORG_RATE_LIMITER: { limit: orgLimit },
@@ -398,6 +399,7 @@ describe('attribution tracking request validation', () => {
     });
 
     expect(response.status).toBe(429);
+    expect(orgLimit).not.toHaveBeenCalled();
     expect(identityChecks).not.toHaveBeenCalled();
     expect(trackAttribution).not.toHaveBeenCalled();
   });
@@ -412,7 +414,83 @@ describe('attribution tracking request validation', () => {
     });
 
     expect(response.status).toBe(429);
-    expect(identityChecks).not.toHaveBeenCalled();
+    expect(identityChecks).toHaveBeenCalledTimes(1);
+    expect(trackAttribution).not.toHaveBeenCalled();
+  });
+
+  it('does not charge the organization counter when identity refuses the caller', async () => {
+    identityChecks.mockImplementationOnce(
+      async () =>
+        new Response(JSON.stringify({ success: false }), { status: 403 }) as unknown as void
+    );
+
+    const response = await trackRequest({
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(validPayload()),
+    });
+
+    expect(response.status).toBe(403);
+    expect(userLimit).toHaveBeenCalledTimes(1);
+    expect(orgLimit).not.toHaveBeenCalled();
+    expect(trackAttribution).not.toHaveBeenCalled();
+  });
+
+  const adminTrackRequest = async (body: unknown) => {
+    const { default: app } = await import('./ai-attribution.worker');
+    return app.request(
+      '/admin/attributions/track',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      },
+      env()
+    );
+  };
+
+  const adminTrackPayload = () => ({
+    ...validPayload(),
+    user_id: USER_ID,
+    organization_id: ORGANIZATION_ID,
+  });
+
+  it('forwards an admin bridge payload using its verified identity fields', async () => {
+    const response = await adminTrackRequest(adminTrackPayload());
+
+    expect(response.status).toBe(200);
+    expect(trackAttribution).toHaveBeenCalledWith({
+      ...validPayload(),
+      user_id: USER_ID,
+      organization_id: ORGANIZATION_ID,
+    });
+    expect(orgLimit).toHaveBeenCalledWith({ key: ORGANIZATION_ID });
+    expect(userLimit).toHaveBeenCalledWith({ key: USER_ID });
+  });
+
+  it('rejects an admin bridge payload without a user or organization identity', async () => {
+    const response = await adminTrackRequest(validPayload());
+
+    expect(response.status).toBe(400);
+    expect(trackAttribution).not.toHaveBeenCalled();
+  });
+
+  it('applies the organization limiter to the admin bridge route', async () => {
+    orgLimit.mockResolvedValue({ success: false });
+
+    const response = await adminTrackRequest(adminTrackPayload());
+
+    expect(response.status).toBe(429);
+    expect(trackAttribution).not.toHaveBeenCalled();
+  });
+
+  it('does not charge the org limiter when the admin user limiter rejects', async () => {
+    userLimit.mockResolvedValue({ success: false });
+
+    const response = await adminTrackRequest(adminTrackPayload());
+
+    expect(response.status).toBe(429);
+    expect(orgLimit).not.toHaveBeenCalled();
     expect(trackAttribution).not.toHaveBeenCalled();
   });
 

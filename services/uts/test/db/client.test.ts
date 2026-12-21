@@ -225,6 +225,21 @@ describe('identity-store client', () => {
     expect(failure).toMatchObject({ failure: 'retryable', sqlState: '40P01' });
   });
 
+  it('reports a Hyperdrive proxy failure (58000) as retryable', async () => {
+    const failure = await failureOf(() =>
+      run('uts_app_a', store =>
+        store.rows(
+          {
+            text: `DO $$ BEGIN RAISE EXCEPTION 'proxy connection failure' USING ERRCODE = '58000'; END $$`,
+            values: [],
+          },
+          z.unknown()
+        )
+      )
+    );
+    expect(failure).toMatchObject({ failure: 'retryable', sqlState: '58000' });
+  });
+
   it('reports an unreachable database as retryable, with the system error code', async () => {
     const unreachable = new URL(db.url('uts_app_a'));
     unreachable.port = '55449';

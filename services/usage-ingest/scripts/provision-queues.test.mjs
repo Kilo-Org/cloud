@@ -1100,6 +1100,33 @@ for (const environment of ['production'])
           assert.ok(f.calls.slice(before).every(c => c.method === 'GET'));
         });
 
+      test('inspects every group before provisioning in shared, hedge, then Enkrypt order', async t => {
+        const f = await committed(t, []);
+        await f.run();
+        assert.deepEqual(
+          f.calls.map(c => (c.method === 'POST' ? `POST ${c.name}` : c.method)),
+          [
+            ...Array(6).fill('GET'),
+            ...[dlq, source, globalDlq, globalSource, enkryptDlq, enkryptSource].flatMap(name => [
+              `POST ${name}`,
+              'GET',
+              'GET',
+            ]),
+          ]
+        );
+      });
+
+      test('created source consumer verification stops before provisioning later groups', async t => {
+        const f = await committed(t, []);
+        f.fault = 'created foreign consumer';
+        await assert.rejects(f.run(), error => /ownership mismatch/.test(error.message));
+        assert.deepEqual(
+          f.calls.filter(c => c.method === 'POST').map(c => c.name),
+          [dlq, source]
+        );
+        assert.ok(f.calls.every(c => c.method !== 'DELETE'));
+      });
+
       test('keeps every owned consumer, setting and message and makes no write when all exist', async t => {
         const f = await committed(t, [...shared, enkryptDlq, enkryptSource]);
         for (const name of [source, globalSource, enkryptSource])

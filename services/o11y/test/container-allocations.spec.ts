@@ -34,6 +34,7 @@ function makeEnv(token = 'test-token') {
   });
   return {
     env: {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       O11Y_CF_ACCOUNT_ID: 'test-account',
       O11Y_ALERT_STATE: { get, put, delete: del } as unknown as KVNamespace,
       STS: stsBundle({
@@ -170,6 +171,7 @@ describe('evaluateContainerAllocations', () => {
     O11Y_CF_ACCOUNT_ID: string;
     O11Y_ALERT_STATE: KVNamespace;
     STS: Env['STS'];
+    STS_BROKER_CALLER_HMAC_KEY?: string;
   };
 
   beforeEach(() => {

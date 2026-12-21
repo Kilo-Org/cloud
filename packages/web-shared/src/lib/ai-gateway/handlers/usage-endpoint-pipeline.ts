@@ -9,6 +9,7 @@ import type { User } from '@kilocode/db/schema';
 import type { OrganizationDataRegion } from '@kilocode/db/schema-types';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { getGatewayUserFromAuth, resolveGatewayBearer } from './gateway-bearer';
+import { primeBouncerDecide } from '@kilocode/web-shared/lib/bouncer/client';
 import { withGatewayOAuthChallenge } from '@kilocode/web-shared/lib/ai-gateway/oauth-discovery';
 import { sentryRootSpan } from '@kilocode/web-shared/lib/getRootSpan';
 import { validateFeatureHeader, FEATURE_HEADER } from '@kilocode/web-shared/lib/feature-detection';
@@ -23,6 +24,7 @@ import type { ByokKeysUnreadable } from '@kilocode/web-shared/lib/ai-gateway/byo
 import { resolveByokKiloCreditsFallback } from '@kilocode/web-shared/lib/ai-gateway/byok/kilo-credits-fallback';
 import type { NonChatKiloCreditsFallbackRefused } from '@kilocode/web-shared/lib/ai-gateway/providers/non-chat-routes';
 import type { OpenRouterProviderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
+import { withOpenRouterTrainingPolicy } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/training-policy';
 import type {
   OrganizationPlan,
   OrganizationSettings,
@@ -102,8 +104,8 @@ type UsageEndpointUpstreamBodyInput<Body> = {
   userByok: BYOKResult[] | null;
   safetyIdentifier: string;
   requestProvider: RequestProviderPrivacy | undefined;
-  /** The organization's provider preferences, merged with the request's privacy. */
-  organizationProvider: OpenRouterProviderConfig | undefined;
+  /** Provider overrides after organization restrictions and the selected gateway's policy. */
+  providerOverrides: OpenRouterProviderConfig | undefined;
   organizationSettings: OrganizationSettings | undefined;
   /** The region to pin the route's inference to: set only for Kilo's Vercel AI Gateway route. */
   dataRegion: OrganizationDataRegion | null;
@@ -183,6 +185,7 @@ export async function handleUsageEndpointRequest<Body>(
   const requestStartedAt = performance.now();
   const requestStartedAtMs = Date.now();
 
+  primeBouncerDecide();
   const ipAddress = rawClientIp(request);
   // Like chat, cap the account before reading the body or resolving the account.
   const gatewayBearer = await resolveGatewayBearer(request.headers);
@@ -401,7 +404,11 @@ export async function handleUsageEndpointRequest<Body>(
     // Always set the hashed identifier for upstream abuse attribution / safety scoping.
     safetyIdentifier: generateProviderSpecificHash(principalKiloUserId, provider),
     requestProvider: parsed.requestProvider,
-    organizationProvider,
+    providerOverrides: await withOpenRouterTrainingPolicy(
+      provider.type,
+      requestedModelLowerCased,
+      organizationProvider
+    ),
     organizationSettings,
     dataRegion,
   });

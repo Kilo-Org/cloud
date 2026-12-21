@@ -9,12 +9,12 @@ packages:
 catalog:
   # Successor to the retired @cloudflare/vitest-pool-workers pool: accepts both
   # vitest 4 and 5, so a suite that loads it can take `catalog:vitest5`.
-  '@cloudflare/vitest-plugin': 1.10.2
+  '@cloudflare/vitest-plugin': 1.11.3
   # The OAuth 2.1 provider the kilo-mcp worker delegates its hand-rolled
   # authorization/token server to. Pinned exactly; adopted with the KV binding
   # and zod schemas in the same change.
-  '@cloudflare/workers-oauth-provider': 0.10.3
-  '@cloudflare/workers-types': 5.20261201.1
+  '@cloudflare/workers-oauth-provider': 1.4.2
+  '@cloudflare/workers-types': 5.20261210.1
   # Workers-compatible JSON Schema validator for the kilo-mcp call tool.
   # AJV cannot run on Workerd: it compiles schemas with `new Function`, which
   # the Workers runtime forbids. Pinned exactly.
@@ -68,7 +68,7 @@ catalog:
   jose: 6.2.17
   # Named by the root and apps/web manifests and by the `overrides` entry
   # below, so the catalog pin is the one place all three readers take it from.
-  js-yaml: 4.3.2
+  js-yaml: 5.6.0
   jsonwebtoken: 9.0.3
   # One Next release for the three apps and web-shared. web-shared must resolve
   # the same `next` instance as apps/web for request-scoped APIs, and the
@@ -97,7 +97,7 @@ catalog:
   # `catalog:vitest5` instead.
   vitest: 4.1.12
   workers-tagged-logger: 1.0.0
-  wrangler: 4.170.0
+  wrangler: 4.173.1
   # The STS policy parser. `overrides` pins the same version tree-wide, so the
   # catalog pin is the one place both readers take it from.
   yaml: 2.9.1
@@ -437,7 +437,7 @@ patchedDependencies:
   # expression; `wrangler types` output does not emit them. Drop this patch when
   # upstream stops declaring the untyped globals, or when every workspace that
   # needs Workers types moves from this package to `wrangler types`.
-  '@cloudflare/workers-types@5.20261201.1': patches/@cloudflare+workers-types@5.20261201.1.patch
+  '@cloudflare/workers-types@5.20261210.1': patches/@cloudflare+workers-types@5.20261210.1.patch
   # Text date styles for the glanceable widgets and Live Activity: `elapsed`
   # ("31 minutes", no seconds) and `ago` ("3 minutes ago"). Also separates a
   # bottom sheet's drag gesture from its back/scrim dismissal and lets a caller

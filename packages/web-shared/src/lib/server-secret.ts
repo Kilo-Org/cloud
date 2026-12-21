@@ -82,6 +82,40 @@ export async function readServerSecrets(names: readonly string[]): Promise<strin
   return values;
 }
 
+/**
+ * Whether `error` is a failed secret read, or wraps one as its `cause` (a Drizzle query error
+ * whose connection could not read the database URL). Read structurally, so the secrets client
+ * stays out of every bundle that only checks.
+ */
+export function isSecretUnavailableError(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 8 && current instanceof Error; depth++) {
+    if (current.name === 'SecretUnavailableError') return true;
+    current = current.cause;
+  }
+  return false;
+}
+
+/** How long a caller waits after a failed secret read before it tries again, in seconds. */
+export const SECRET_UNAVAILABLE_RETRY_AFTER_SECONDS = 30;
+
+/**
+ * The answer for a request that failed only because a server secret could not be read: the
+ * caller did nothing wrong, so it is a retryable 503, never a 401 or an untyped 500.
+ */
+export function secretUnavailableResponse(): Response {
+  return Response.json(
+    { error: 'TEMPORARILY_UNAVAILABLE' },
+    {
+      status: 503,
+      headers: {
+        'Cache-Control': 'no-store',
+        'Retry-After': String(SECRET_UNAVAILABLE_RETRY_AFTER_SECONDS),
+      },
+    }
+  );
+}
+
 /** A selected read that delivered nothing is `missing`, whichever read delivered it. */
 async function missingSelectedValue(name: string): Promise<never> {
   reportStsSecretReadFailure('missing');

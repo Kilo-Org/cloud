@@ -696,6 +696,32 @@ it('queues HTTP and socket commands together, delivers in order, dedupes, and re
   });
 });
 
+it('supports controller socket commands without re-reading the inserted row or formatting HTTP', async () => {
+  const fixture = await setup();
+  const controller = await fixture.connect('controller');
+  const statements = await recordStatements(fixture.stub);
+  const before = statements().length;
+  controller.ws.send(JSON.stringify(fixture.command('direct', { prompt: 'direct' })));
+  expect((await controller.next('command_status')).body).toEqual({
+    commandID: 'direct',
+    status: 'queued',
+  });
+  const commandLookups = statements()
+    .slice(before)
+    .filter(
+      statement =>
+        /^\s*select\b/i.test(statement) &&
+        /\bfrom\s+[`"]?relay_commands\b/i.test(statement) &&
+        /\bcommand_id\b/i.test(statement)
+    );
+  expect(commandLookups).toHaveLength(1);
+  controller.ws.send(JSON.stringify({ channel: 'commands', type: 'send_message', body: null }));
+  expect((await controller.next('error')).body).toEqual({
+    code: 'invalid_request',
+    message: 'Invalid command frame',
+  });
+});
+
 it('redelivers unacknowledged queueable commands when the runner reconnects', async () => {
   const fixture = await setup();
   const token = await fixture.ticket('controller');
@@ -728,12 +754,10 @@ it('replays the retained mailbox on reconnect without rewriting delivered rows',
   expect(first.body).toMatchObject({ commandID: 'replay-a', payload: { prompt: 'replay-a' } });
   expect(second.body).toMatchObject({ commandID: 'replay-b', payload: { prompt: 'replay-b' } });
   // The first hand-off changes exactly two rows of `relay_commands`, one per retained command, and
-  // exactly two statements assign `delivered_at`: one for `replay-a` and one for `replay-b`. The
-  // connect's expiry sweep issues `UPDATE relay_commands` statements too, but they carry a
-  // status/payload predicate and touch no row, so neither the count nor the text records them as
-  // deliveries.
+  // exactly one batched statement assigns `delivered_at` for both rows. The gated expiry sweep
+  // issues no write statements, so the statement text records only the hand-off.
   expect((await writes()) - beforeFirst.writes).toBe(2);
-  expect(statements().slice(beforeFirst.statements).filter(recordsDelivery)).toHaveLength(2);
+  expect(statements().slice(beforeFirst.statements).filter(recordsDelivery)).toHaveLength(1);
   runner.ws.close();
   const beforeReplay = { writes: await writes(), statements: statements().length };
   const replacement = await fixture.connect('runner');
@@ -854,14 +878,329 @@ it('sends no frame and changes no row when a runner connects to an empty mailbox
   const observed = await Promise.race([runner.next('send_message'), silence.promise]);
   expect(observed).toBe('timeout');
   const window = statements().slice(before.statements);
-  // The expiry sweep issues `UPDATE relay_commands` statements even for an empty mailbox, so the
-  // probe shows those statements write no row, and the statements that would add or record a
-  // command are what a connect must not run at all.
+  // The gated expiry sweep writes nothing when no deadline is due, so a connect to an empty
+  // mailbox runs neither a delivery write nor an insert.
   expect((await writes()) - before.writes).toBe(0);
   expect(window.filter(recordsDelivery)).toEqual([]);
   expect(
     window.filter(statement => /insert\s+into\s+[`"]?relay_commands/i.test(statement))
   ).toEqual([]);
+});
+
+it('skips SQLite and socket scans when cached relay deadlines are not due', async () => {
+  const fixture = await setup();
+  const runner = await fixture.connect('runner');
+  const viewer = await fixture.connect('viewer');
+  await subscribe(viewer);
+  runner.ws.send(JSON.stringify({ channel: 'events', type: 'warm' }));
+  await viewer.next('warm');
+  await runInDurableObject(fixture.stub, async (instance, state) => {
+    const relay = instance as unknown as {
+      nextRateExpiryAt: number | null | undefined;
+      sweep: (force?: boolean) => void;
+      schedule: () => Promise<void>;
+    };
+    // Clear the viewer's rate window and cached expiry so a minute-boundary crossing cannot make
+    // the zero-I/O sweep due during this assertion.
+    drizzle(state.storage).delete(relayRates).run();
+    relay.nextRateExpiryAt = null;
+    const queries = vi.spyOn(state.storage.sql, 'exec');
+    const socketReads = vi.spyOn(state, 'getWebSockets');
+    try {
+      relay.sweep();
+      await relay.schedule();
+      expect(queries).not.toHaveBeenCalled();
+      expect(socketReads).not.toHaveBeenCalled();
+    } finally {
+      queries.mockRestore();
+      socketReads.mockRestore();
+    }
+  });
+});
+
+it('batches mailbox replay updates in bounded chunks of at most 90 commands', async () => {
+  const fixture = await setup();
+  const now = Date.now();
+  await runInDurableObject(fixture.stub, (_instance, state) => {
+    const db = drizzle(state.storage);
+    for (let i = 0; i < 95; i++)
+      db.insert(relayCommands)
+        .values({
+          command_id: `chunk-${i}`,
+          from: fixture.principal.userID,
+          type: 'send_message',
+          payload: JSON.stringify({ index: i }),
+          bytes: 4,
+          live_only: false,
+          created_at: now,
+          expires_at: now + LIVE_LIMITS.mailboxDefaultMs,
+          delivered_at: null,
+          status: 'queued',
+          finished_at: null,
+        })
+        .run();
+  });
+  const statements = await recordStatements(fixture.stub);
+  const runner = await fixture.connect('runner');
+  for (let i = 0; i < 95; i++) {
+    expect((await runner.next('send_message')).body).toMatchObject({ commandID: `chunk-${i}` });
+  }
+  const delivery = statements().filter(recordsDelivery);
+  expect(delivery).toHaveLength(2);
+  expect(delivery.every(statement => (statement.match(/\?/g) ?? []).length <= 92)).toBe(true);
+  await runInDurableObject(fixture.stub, (_instance, state) => {
+    const rows = drizzle(state.storage).select().from(relayCommands).all();
+    expect(rows.every(row => row.status === 'delivered' && row.delivered_at !== null)).toBe(true);
+  });
+});
+
+it('stops a batched mailbox hand-off at the failing command without recording unsent rows', async () => {
+  const fixture = await setup();
+  const now = Date.now();
+  await runInDurableObject(fixture.stub, (_instance, state) => {
+    const db = drizzle(state.storage);
+    for (const commandID of ['batch-1', 'batch-2', 'batch-3'])
+      db.insert(relayCommands)
+        .values({
+          command_id: commandID,
+          from: fixture.principal.userID,
+          type: 'send_message',
+          payload: JSON.stringify({ commandID }),
+          bytes: 4,
+          live_only: false,
+          created_at: now,
+          expires_at: now + LIVE_LIMITS.mailboxDefaultMs,
+          delivered_at: null,
+          status: 'queued',
+          finished_at: null,
+        })
+        .run();
+  });
+  const runnerToken = await fixture.ticket('runner');
+  const originalSend = WebSocket.prototype.send;
+  const seen: string[] = [];
+  const closed = Promise.withResolvers<CloseEvent>();
+  await runInDurableObject(fixture.stub, async instance => {
+    const failing = vi.spyOn(WebSocket.prototype, 'send').mockImplementation(function (
+      this: WebSocket,
+      raw
+    ) {
+      if (typeof raw === 'string') {
+        seen.push(raw);
+        if (raw.includes('batch-2')) throw new Error('Synthetic mid-batch transport failure');
+      }
+      originalSend.call(this, raw);
+    });
+    try {
+      const response = await instance.fetch(
+        new Request('https://relay.test/', {
+          headers: { upgrade: 'websocket', authorization: `Bearer ${runnerToken}` },
+        })
+      );
+      expect(response.status).toBe(101);
+      if (!response.webSocket) throw new Error('Runner did not upgrade');
+      response.webSocket.addEventListener('close', closed.resolve, { once: true });
+      response.webSocket.accept();
+    } finally {
+      failing.mockRestore();
+    }
+  });
+  expect((await closed.promise).code).toBe(1011);
+  expect(seen.some(raw => raw.includes('batch-1'))).toBe(true);
+  expect(seen.some(raw => raw.includes('batch-3'))).toBe(false);
+  await runInDurableObject(fixture.stub, (_instance, state) => {
+    const rows = drizzle(state.storage)
+      .select()
+      .from(relayCommands)
+      .all()
+      .map(row => ({ commandID: row.command_id, status: row.status, delivered: row.delivered_at }));
+    expect(rows).toEqual([
+      { commandID: 'batch-1', status: 'delivered', delivered: expect.any(Number) },
+      { commandID: 'batch-2', status: 'queued', delivered: null },
+      { commandID: 'batch-3', status: 'queued', delivered: null },
+    ]);
+  });
+});
+
+it('commits already-sent mailbox commands before runner close cleanup on mid-batch failure', async () => {
+  const fixture = await setup();
+  const controller = await fixture.connect('controller');
+  const observed: Array<{ type: string; body: unknown }> = [];
+  const onMessage = (event: MessageEvent) => {
+    const frame = envelopeSchema.parse(JSON.parse(String(event.data)));
+    observed.push({ type: frame.type, body: frame.body });
+  };
+  controller.ws.addEventListener('message', onMessage);
+  const now = Date.now();
+  await runInDurableObject(fixture.stub, (_instance, state) => {
+    const db = drizzle(state.storage);
+    for (const item of [
+      { commandID: 'live-1', liveOnly: true },
+      { commandID: 'live-2', liveOnly: true },
+      { commandID: 'durable-3', liveOnly: false },
+    ]) {
+      db.insert(relayCommands)
+        .values({
+          command_id: item.commandID,
+          from: fixture.principal.userID,
+          type: 'send_message',
+          payload: JSON.stringify({ commandID: item.commandID }),
+          bytes: 8,
+          live_only: item.liveOnly,
+          created_at: now,
+          expires_at: now + LIVE_LIMITS.mailboxDefaultMs,
+          delivered_at: null,
+          status: 'queued',
+          finished_at: null,
+        })
+        .run();
+    }
+  });
+  const runnerToken = await fixture.ticket('runner');
+  const originalSend = WebSocket.prototype.send;
+  const closed = Promise.withResolvers<CloseEvent>();
+  await runInDurableObject(fixture.stub, async instance => {
+    const failing = vi.spyOn(WebSocket.prototype, 'send').mockImplementation(function (
+      this: WebSocket,
+      raw
+    ) {
+      if (typeof raw === 'string' && raw.includes('"channel":"commands"') && raw.includes('live-2'))
+        throw new Error('Synthetic mid-batch live-only transport failure');
+      originalSend.call(this, raw);
+    });
+    try {
+      const response = await instance.fetch(
+        new Request('https://relay.test/', {
+          headers: { upgrade: 'websocket', authorization: `Bearer ${runnerToken}` },
+        })
+      );
+      expect(response.status).toBe(101);
+      if (!response.webSocket) throw new Error('Runner did not upgrade');
+      response.webSocket.addEventListener('close', closed.resolve, { once: true });
+      response.webSocket.accept();
+    } finally {
+      failing.mockRestore();
+    }
+  });
+  expect((await closed.promise).code).toBe(1011);
+  // Wait for the final runner_status frame to arrive on the controller socket.
+  expect((await controller.next('runner_status')).body).toEqual({ runnerConnected: false });
+  controller.ws.removeEventListener('message', onMessage);
+  expect(observed).toEqual([
+    { type: 'command_status', body: { commandID: 'live-1', status: 'delivered' } },
+    { type: 'command_status', body: { commandID: 'live-2', status: 'expired' } },
+    { type: 'runner_status', body: { runnerConnected: false } },
+  ]);
+  await runInDurableObject(fixture.stub, (_instance, state) => {
+    const rows = drizzle(state.storage)
+      .select()
+      .from(relayCommands)
+      .all()
+      .map(row => ({
+        commandID: row.command_id,
+        status: row.status,
+        delivered: row.delivered_at !== null,
+        hasPayload: row.payload !== null,
+      }));
+    expect(rows).toEqual([
+      { commandID: 'live-1', status: 'delivered', delivered: true, hasPayload: false },
+      { commandID: 'live-2', status: 'expired', delivered: false, hasPayload: false },
+      { commandID: 'durable-3', status: 'queued', delivered: false, hasPayload: true },
+    ]);
+  });
+});
+
+it('removes failed control sockets from attachment caches and prunes stale entries on sweep', async () => {
+  const fixture = await setup();
+  const viewer = await fixture.connect('viewer');
+  const closed = whenClosed(viewer.ws);
+  await runInDurableObject(fixture.stub, async (instance, state) => {
+    const db = drizzle(state.storage);
+    const server = relaySocket(state, attachment => attachment.ticket.role === 'viewer');
+    const relay = instance as unknown as {
+      attachments: Map<WebSocket, unknown>;
+      earliestSocketExpAt: number | null;
+      earliestViewerExpAt: number | null;
+      earliestReauthAt: number | null;
+      watchSerial: Promise<void>;
+      sweep: (force?: boolean) => void;
+      schedule: () => Promise<void>;
+    };
+    await relay.watchSerial;
+    db.delete(relayRates).where(gte(relayRates.count, 0)).run();
+    db.delete(relayWatches).where(gte(relayWatches.user_id, '')).run();
+    // Place the viewer inside the reauth window so alarm() sends reauth_required.
+    setSocketExpiry(instance, state, Math.floor(Date.now() / 1000) + 5);
+    const failing = vi.spyOn(server, 'send').mockImplementation(() => {
+      throw new Error('Synthetic control transport failure');
+    });
+    try {
+      await instance.alarm();
+    } finally {
+      failing.mockRestore();
+    }
+    expect(relay.attachments.size).toBe(0);
+    expect(relay.earliestSocketExpAt).toBeNull();
+    expect(relay.earliestViewerExpAt).toBeNull();
+    expect(relay.earliestReauthAt).toBeNull();
+    // Alarm must not enter a 1ms loop for the failed socket; only the 75s watch refresh remains
+    // until watch(false) completes.
+    const scheduledAfterFailure = await state.storage.getAlarm();
+    expect(scheduledAfterFailure === null || scheduledAfterFailure > Date.now() + 10_000).toBe(
+      true
+    );
+    await relay.watchSerial;
+    await relay.schedule();
+    expect(await state.storage.getAlarm()).toBeNull();
+  });
+  expect((await closed).code).toBe(1011);
+
+  // Verify sweep() prunes stale attachment entries not present in ctx.getWebSockets() and restores
+  // the zero-I/O gate once pruned.
+  const staleFixture = await setup();
+  await staleFixture.connect('runner');
+  await runInDurableObject(staleFixture.stub, async (instance, state) => {
+    const relay = instance as unknown as {
+      attachments: Map<WebSocket, unknown>;
+      earliestSocketExpAt: number | null;
+      recomputeSocketDeadlines: () => void;
+      sweep: (force?: boolean) => void;
+      schedule: () => Promise<void>;
+    };
+    const fakeSocket = {} as WebSocket;
+    relay.attachments.set(fakeSocket, {
+      ticket: {
+        version: 1,
+        aud: 'session-relay',
+        env: 'test',
+        tenant: staleFixture.principal.tenant,
+        sessionID: staleFixture.sessionID,
+        userID: staleFixture.principal.userID,
+        role: 'viewer',
+        exp: Math.floor(Date.now() / 1000) - 10,
+        iat: Math.floor(Date.now() / 1000) - 60,
+      },
+      subscribed: false,
+      reauthNotified: false,
+      closed: false,
+    });
+    relay.recomputeSocketDeadlines();
+    expect(relay.earliestSocketExpAt).not.toBeNull();
+    relay.sweep();
+    expect(relay.attachments.has(fakeSocket)).toBe(false);
+    expect(relay.earliestSocketExpAt).toBeGreaterThan(Date.now());
+    const queries = vi.spyOn(state.storage.sql, 'exec');
+    const socketReads = vi.spyOn(state, 'getWebSockets');
+    try {
+      relay.sweep();
+      await relay.schedule();
+      expect(queries).not.toHaveBeenCalled();
+      expect(socketReads).not.toHaveBeenCalled();
+    } finally {
+      queries.mockRestore();
+      socketReads.mockRestore();
+    }
+  });
 });
 
 it('rejects offline liveOnly commands and clears delivered payloads without replaying after disconnection', async () => {
@@ -1659,6 +1998,167 @@ it('rebuilds attachment caches from hibernation metadata and keeps subscription/
   await runInDurableObject(fixture.stub, instance => {
     const relay = instance as unknown as { attachments: Map<WebSocket, unknown> };
     expect(relay.attachments.size).toBe(1);
+  });
+});
+
+it('recomputes cached socket deadlines when persisting a live attachment rejects', async () => {
+  const fixture = await setup();
+  await fixture.connect('viewer');
+  await runInDurableObject(fixture.stub, (instance, state) => {
+    const relay = instance as unknown as {
+      attachments: Map<
+        WebSocket,
+        { ticket: { exp: number }; reauthNotified: boolean; closed: boolean }
+      >;
+      earliestViewerExpAt: number | null;
+      earliestReauthAt: number | null;
+      saveAttachment: (ws: WebSocket, state: unknown) => void;
+    };
+    const ws = state.getWebSockets()[0];
+    const attachment = ws && relay.attachments.get(ws);
+    if (!ws || !attachment) throw new Error('Missing viewer attachment');
+    vi.spyOn(ws, 'serializeAttachment').mockImplementation(() => {
+      throw new Error('Socket closed during attachment persistence');
+    });
+    const exp = Math.floor(Date.now() / 1000) + 120;
+    attachment.ticket.exp = exp;
+    attachment.reauthNotified = true;
+    expect(() => relay.saveAttachment(ws, attachment)).toThrow(
+      'Socket closed during attachment persistence'
+    );
+    expect(relay.earliestViewerExpAt).toBe(exp * 1000);
+    expect(relay.earliestReauthAt).toBeNull();
+  });
+});
+
+it('hydrates hibernated sockets before sweeping, broadcasting, and scheduling', async () => {
+  const fixture = await setup();
+  await fixture.connect('runner');
+  const viewer = await fixture.connect('viewer');
+  await subscribe(viewer);
+  const now = Date.now();
+  await runInDurableObject(fixture.stub, async (instance, state) => {
+    const db = drizzle(state.storage);
+    db.insert(relayCommands)
+      .values({
+        command_id: 'cold-live-only',
+        from: fixture.principal.userID,
+        type: 'send_message',
+        payload: JSON.stringify({ cold: true }),
+        bytes: 12,
+        live_only: true,
+        created_at: now,
+        expires_at: now + LIVE_LIMITS.mailboxDefaultMs,
+        delivered_at: null,
+        status: 'queued',
+        finished_at: null,
+      })
+      .run();
+    const relay = instance as unknown as {
+      attachments: Map<WebSocket, unknown>;
+      socketsHydrated: boolean;
+      earliestSocketExpAt: number | null;
+      earliestViewerExpAt: number | null;
+      earliestReauthAt: number | null;
+      runnerConnected: boolean;
+      hasWatches: boolean | undefined;
+      nextCommandExpiryAt: number | null | undefined;
+      nextReceiptExpiryAt: number | null | undefined;
+      nextRateExpiryAt: number | null | undefined;
+      hasLiveOnlyPayload: boolean | undefined;
+      sweep: () => void;
+      schedule: () => Promise<void>;
+      broadcastControl: (type: string, body: unknown) => void;
+    };
+    const resetCaches = () => {
+      relay.attachments.clear();
+      relay.socketsHydrated = false;
+      relay.earliestSocketExpAt = null;
+      relay.earliestViewerExpAt = null;
+      relay.earliestReauthAt = null;
+      relay.runnerConnected = false;
+      relay.hasWatches = undefined;
+      relay.nextCommandExpiryAt = undefined;
+      relay.nextReceiptExpiryAt = undefined;
+      relay.nextRateExpiryAt = undefined;
+      relay.hasLiveOnlyPayload = undefined;
+    };
+
+    resetCaches();
+    const viewerServer = relaySocket(state, attachment => attachment.ticket.role === 'viewer');
+    const frames: string[] = [];
+    captureRelaySend(viewerServer, frames);
+    relay.broadcastControl('runner_status', { runnerConnected: true });
+    const frame = envelopeSchema.parse(JSON.parse(frames[0] ?? '{}'));
+    expect(frame).toMatchObject({ channel: 'control', type: 'runner_status' });
+
+    resetCaches();
+    relay.sweep();
+    const command = db
+      .select()
+      .from(relayCommands)
+      .where(eq(relayCommands.command_id, 'cold-live-only'))
+      .get();
+    expect(command).toMatchObject({ status: 'queued' });
+
+    db.delete(relayCommands).where(gte(relayCommands.ordinal, 0)).run();
+    db.delete(relayWatches).where(gte(relayWatches.user_id, '')).run();
+    resetCaches();
+    await relay.schedule();
+    expect(relay.earliestViewerExpAt).not.toBeNull();
+    expect(await state.storage.getAlarm()).not.toBeNull();
+  });
+
+  const offline = await setup();
+  await runInDurableObject(offline.stub, (instance, state) => {
+    const db = drizzle(state.storage);
+    db.insert(relayCommands)
+      .values({
+        command_id: 'offline-live-only',
+        from: offline.principal.userID,
+        type: 'send_message',
+        payload: JSON.stringify({ cold: true }),
+        bytes: 12,
+        live_only: true,
+        created_at: now,
+        expires_at: now + LIVE_LIMITS.mailboxDefaultMs,
+        delivered_at: null,
+        status: 'queued',
+        finished_at: null,
+      })
+      .run();
+    const relay = instance as unknown as {
+      attachments: Map<WebSocket, unknown>;
+      socketsHydrated: boolean;
+      earliestSocketExpAt: number | null;
+      earliestViewerExpAt: number | null;
+      earliestReauthAt: number | null;
+      runnerConnected: boolean;
+      hasWatches: boolean | undefined;
+      nextCommandExpiryAt: number | null | undefined;
+      nextReceiptExpiryAt: number | null | undefined;
+      nextRateExpiryAt: number | null | undefined;
+      hasLiveOnlyPayload: boolean | undefined;
+      sweep: () => void;
+    };
+    relay.attachments.clear();
+    relay.socketsHydrated = false;
+    relay.earliestSocketExpAt = null;
+    relay.earliestViewerExpAt = null;
+    relay.earliestReauthAt = null;
+    relay.runnerConnected = false;
+    relay.hasWatches = undefined;
+    relay.nextCommandExpiryAt = undefined;
+    relay.nextReceiptExpiryAt = undefined;
+    relay.nextRateExpiryAt = undefined;
+    relay.hasLiveOnlyPayload = undefined;
+    relay.sweep();
+    const command = db
+      .select()
+      .from(relayCommands)
+      .where(eq(relayCommands.command_id, 'offline-live-only'))
+      .get();
+    expect(command).toMatchObject({ status: 'expired', payload: null });
   });
 });
 

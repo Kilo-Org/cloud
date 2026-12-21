@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
   MAX_AUTHORIZATION_LENGTH,
+  classifyBearerFamily,
   createVerifier,
   failureResponse,
   inspectBearerScope,
@@ -14,10 +15,11 @@ import {
   SCOPE,
   SESSION_SCOPE,
   STS_ISSUER,
-  STS_REGISTRY,
   STS_FOREIGN_ISSUER,
   UTS_ISSUER,
   UTS_REGISTRY,
+  UTS_FEED_KID,
+  UTS_TOKEN_KID,
   bearer,
   createIssuer,
   harness,
@@ -101,7 +103,54 @@ describe('bearer scope inspection', () => {
   });
 });
 
-describe('row 1: algorithm is EdDSA only, and the header names a kid', () => {
+it.each(['sts', 'uts'] as const)(
+  'verifies mixed %s keys without algorithm fallback',
+  async issuer => {
+    const prefix = issuer === 'uts' ? UTS_TOKEN_KID : '';
+    const classical = h[issuer];
+    const modern = await createIssuer(classical.issuer, prefix, 'ML-DSA-87');
+    const claims = issuer === 'uts' ? utsClaims() : stsClaims();
+    if (issuer === 'uts') {
+      h.feed.signer = await createIssuer(UTS_ISSUER, UTS_FEED_KID, 'ML-DSA-87');
+      h.utsJwks.keys.push(modern.jwk, h.feed.signer.jwk);
+    } else {
+      h.stsJwks.keys.push(modern.jwk);
+    }
+    const verify = (token: string) =>
+      h.verifier.verify(bearer(token), { issuer, scope: SCOPE }, h.ctx);
+    for (const [key, other] of [
+      [classical, modern],
+      [modern, classical],
+    ] as const) {
+      const token = await sign(key, claims);
+      if (issuer === 'uts') expect(classifyBearerFamily(token)).toBe('uts');
+      check(await verify(token), OK);
+      const wrong = await createIssuer(
+        classical.issuer,
+        prefix,
+        key === modern ? 'ML-DSA-87' : 'EdDSA'
+      );
+      check(await verify(await sign(wrong, claims, { kid: key.kid })), invalid('signature'));
+      check(await verify(await sign(key, claims, { kid: other.kid })), invalid('signature'));
+      const changed = Buffer.from(JSON.stringify({ ...claims, jti: crypto.randomUUID() })).toString(
+        'base64url'
+      );
+      check(await verify(token.replace(/\.[^.]+\./, `.${changed}.`)), invalid('signature'));
+    }
+  }
+);
+
+it('accepts a signed ML-DSA-87 UTS bearer with a long client identifier', async () => {
+  const modern = await createIssuer(UTS_ISSUER, UTS_TOKEN_KID, 'ML-DSA-87');
+  h.utsJwks.keys.push(modern.jwk);
+  const claims = utsClaims({ client_id: `https://client.example/${'a'.repeat(1_600)}` });
+  const authorization = bearer(await sign(modern, claims));
+  expect(authorization.length).toBeGreaterThan(8_192);
+  expect(authorization.length).toBeLessThan(MAX_AUTHORIZATION_LENGTH);
+  check(await h.verifier.verify(authorization, { issuer: 'uts', scope: SCOPE }, h.ctx), OK);
+});
+
+describe('row 1: allowed algorithm and a kid', () => {
   table([
     { name: 'EdDSA with a kid is accepted', token: h => sign(h.sts, stsClaims()), expected: OK },
     {

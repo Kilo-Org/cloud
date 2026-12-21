@@ -87,6 +87,32 @@ describe('transitionQueueBacklogState', () => {
     expect(transition.alert).toBeNull();
   });
 
+  it('preserves the rollback band field through recovery and drops it on resolution', () => {
+    let transition = transitionQueueBacklogState(inactiveState(), QUEUE_BACKLOG_THRESHOLDS.page);
+    const openedPage = {
+      active: true,
+      consecutiveBelowCount: 0,
+      nextThresholdCount: 150_000,
+    };
+    expect(transition.state.page).toEqual(openedPage);
+
+    transition = transitionQueueBacklogState(transition.state, QUEUE_BACKLOG_THRESHOLDS.page - 1);
+    expect(transition.state.page).toEqual({
+      active: true,
+      consecutiveBelowCount: 1,
+      nextThresholdCount: 150_000,
+    });
+
+    transition = transitionQueueBacklogState(transition.state, QUEUE_BACKLOG_THRESHOLDS.page * 4);
+    expect(transition.alert).toBeNull();
+    expect(transition.state.page).toEqual(openedPage);
+
+    for (let check = 0; check < 3; check += 1) {
+      transition = transitionQueueBacklogState(transition.state, QUEUE_BACKLOG_THRESHOLDS.page - 1);
+    }
+    expect(transition.state.page).toEqual(inactiveState().page);
+  });
+
   it('re-arms the initial page only after three consecutive checks below 50k', () => {
     let transition = transitionQueueBacklogState(inactiveState(), QUEUE_BACKLOG_THRESHOLDS.page);
 

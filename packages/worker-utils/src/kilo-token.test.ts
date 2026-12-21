@@ -9,6 +9,7 @@ import {
   verifyKiloToken,
   type SignKiloTokenExtra,
 } from './kilo-token.js';
+import { RuntimeAdmissionSchema } from './runtime-authorization-contract';
 
 const SECRET = 'test-secret-at-least-32-characters-long';
 
@@ -208,6 +209,23 @@ describe('signKiloToken', () => {
       organizationRole: 'admin',
       runtimeAdmission: { source: 'user' },
     });
+  });
+
+  it('requires the exact name of the Factory grant binding in a runtime admission', () => {
+    const admission = {
+      source: 'automation',
+      authorizationUserId: 'user-runtime',
+      authorizationPepper: null,
+    };
+    const grantId = '11111111-1111-4111-8111-111111111111';
+
+    expect(RuntimeAdmissionSchema.parse({ ...admission, factoryGrantId: grantId })).toEqual({
+      ...admission,
+      factoryGrantId: grantId,
+    });
+    expect(
+      RuntimeAdmissionSchema.safeParse({ ...admission, factoryGrantID: grantId }).success
+    ).toBe(false);
   });
 
   it('keeps the runtime authorization claim closed on both sides', async () => {

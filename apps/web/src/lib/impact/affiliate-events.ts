@@ -17,7 +17,7 @@ import {
   sendImpactConversionPayload,
 } from '@/lib/impact';
 import { logImpactReferralDebug } from '@/lib/impact/debug';
-import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
+import { sentryLogger, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
   kilocode_users,
   type AffiliateEventPayloadJson,
@@ -31,7 +31,7 @@ import type {
   AffiliateEventType,
   AffiliateProvider,
 } from '@kilocode/db/schema-types';
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, isNull, lt, or, sql } from 'drizzle-orm';
 
 const logInfo = sentryLogger('affiliate-events', 'info');
 const logWarning = sentryLogger('affiliate-events', 'warning');
@@ -42,6 +42,8 @@ const STALE_CLAIM_WINDOW_MS = 15 * 60 * 1000;
 const MAX_RETRY_BACKOFF_MS = 60 * 60 * 1000;
 const INITIAL_RETRY_BACKOFF_MS = 60 * 1000;
 const IMPACT_PARENT_PROCESSING_DELAY_MS = 5 * 60 * 1000;
+const PENDING_SALE_REVERSAL_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const PENDING_SALE_REVERSAL_BATCH_LIMIT = 100;
 
 type DatabaseClient = typeof db | DrizzleTransaction;
 
@@ -1077,7 +1079,26 @@ async function persistPendingSaleReversal(
 async function reconcilePendingSaleReversals(
   database: DatabaseClient
 ): Promise<{ materialized: number }> {
-  const pendingRows = await database.query.pending_impact_sale_reversals.findMany();
+  const expiredBefore = new Date(Date.now() - PENDING_SALE_REVERSAL_TTL_MS).toISOString();
+  await database
+    .delete(pending_impact_sale_reversals)
+    .where(lt(pending_impact_sale_reversals.created_at, expiredBefore));
+
+  const backoffMs = sql`least(
+    ${INITIAL_RETRY_BACKOFF_MS} * power(2, least(${pending_impact_sale_reversals.attempt_count}, 30)),
+    ${MAX_RETRY_BACKOFF_MS}
+  )`;
+  const pendingRows = await database
+    .select()
+    .from(pending_impact_sale_reversals)
+    .where(
+      or(
+        isNull(pending_impact_sale_reversals.last_attempt_at),
+        sql`${pending_impact_sale_reversals.last_attempt_at} <= now() - (${backoffMs} * interval '1 millisecond')`
+      )
+    )
+    .orderBy(asc(pending_impact_sale_reversals.created_at))
+    .limit(PENDING_SALE_REVERSAL_BATCH_LIMIT);
   let materialized = 0;
 
   for (const pending of pendingRows) {
@@ -1092,7 +1113,8 @@ async function reconcilePendingSaleReversals(
       .where(eq(pending_impact_sale_reversals.stripe_charge_id, pending.stripe_charge_id));
 
     if (!parentSaleEvent) {
-      logWarning('Pending Impact sale reversal still waiting for sale row', {
+      warnExceptInTest('Pending Impact sale reversal still waiting for sale row', {
+        source: 'affiliate-events',
         affiliate_provider: 'impact',
         affiliate_event_type: 'sale_reversal',
         stripe_charge_id: pending.stripe_charge_id,
@@ -1111,11 +1133,14 @@ async function reconcilePendingSaleReversals(
     });
 
     if (reversal) {
-      await database
-        .delete(pending_impact_sale_reversals)
-        .where(eq(pending_impact_sale_reversals.stripe_charge_id, pending.stripe_charge_id));
       materialized += 1;
     }
+
+    // Delete the placeholder for terminal parent states as well, so a delivered sale
+    // with missing Impact mapping does not re-trigger the manual follow-up warning forever.
+    await database
+      .delete(pending_impact_sale_reversals)
+      .where(eq(pending_impact_sale_reversals.stripe_charge_id, pending.stripe_charge_id));
   }
 
   return { materialized };

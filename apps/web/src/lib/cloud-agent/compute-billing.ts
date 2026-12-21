@@ -95,7 +95,9 @@ export async function readSessionComputeCharges(
   // whose manifest is still empty therefore keeps the retired sibling query, and a partial one
   // unions both.
   let manifestRuntimeIds: string[] = [];
-  if (worktreeId !== null) {
+  if (placement !== null) {
+    manifestRuntimeIds = placement.workspace.manifest.map(entry => entry.cloudAgentSessionId);
+  } else if (worktreeId !== null) {
     const [workspace] = await readWorkspaceRegistryRows(
       database,
       { userId: input.userId, organizationId: input.organizationId },
@@ -112,6 +114,17 @@ export async function readSessionComputeCharges(
       : null;
   const interval = container_usage_interval;
   const charge = compute_usage_charge;
+  const sessionScope =
+    worktreeId === null
+      ? eq(interval.session_id, cloudAgentSessionId)
+      : or(
+          manifestRuntimeIds.length > 0
+            ? inArray(interval.session_id, manifestRuntimeIds)
+            : undefined,
+          legacySiblingSessions === null
+            ? undefined
+            : inArray(interval.session_id, legacySiblingSessions)
+        );
   const chargedRuns = database
     .select({
       id: interval.id,
@@ -139,16 +152,7 @@ export async function readSessionComputeCharges(
     )
     .where(
       and(
-        worktreeId === null
-          ? eq(interval.session_id, cloudAgentSessionId)
-          : or(
-              manifestRuntimeIds.length > 0
-                ? inArray(interval.session_id, manifestRuntimeIds)
-                : undefined,
-              legacySiblingSessions === null
-                ? undefined
-                : inArray(interval.session_id, legacySiblingSessions)
-            ),
+        sessionScope,
         input.organizationId === null
           ? eq(charge.user_id, input.userId)
           : and(
@@ -160,30 +164,52 @@ export async function readSessionComputeCharges(
     .groupBy(interval.id)
     .as('charged_runs');
 
-  // One snapshot keeps the listed runs and the earlier-runs remainder reconciled with the total.
-  const { total, runs } = await database.transaction(
-    async tx => {
-      const [total] = await tx
-        .select({
-          amountMicrodollars: sql<number>`coalesce(sum(${chargedRuns.amountMicrodollars}), 0)::double precision`,
-          seconds: sql<number>`coalesce(sum(${chargedRuns.seconds}), 0)::double precision`,
-          runCount: sql<number>`count(*)::integer`,
-        })
-        .from(chargedRuns);
-      const runs = await tx
-        .select()
-        .from(chargedRuns)
-        .orderBy(desc(chargedRuns.startedAt), desc(chargedRuns.id))
-        .limit(SESSION_COMPUTE_RUN_LIMIT);
-      return { total, runs };
-    },
-    { isolationLevel: 'repeatable read', accessMode: 'read only' }
-  );
-
-  const totalAmount = total?.amountMicrodollars ?? 0;
-  const totalSeconds = total?.seconds ?? 0;
-  const earlierCount = (total?.runCount ?? 0) - runs.length;
+  // One statement computes the totals and the listed runs over the same snapshot, and the
+  // independent uncharged probe runs alongside it rather than in series.
+  const [rows, [uncharged]] = await Promise.all([
+    database
+      .select({
+        id: chargedRuns.id,
+        startedAt: chargedRuns.startedAt,
+        stoppedAt: chargedRuns.stoppedAt,
+        status: chargedRuns.status,
+        skuId: chargedRuns.skuId,
+        rateCentsPerSecond: chargedRuns.rateCentsPerSecond,
+        seconds: chargedRuns.seconds,
+        amountMicrodollars: chargedRuns.amountMicrodollars,
+        totalAmountMicrodollars:
+          sql<number>`(sum(${chargedRuns.amountMicrodollars}) over ())::double precision`.as(
+            'total_amount_microdollars'
+          ),
+        totalSeconds: sql<number>`(sum(${chargedRuns.seconds}) over ())::double precision`.as(
+          'total_seconds'
+        ),
+        totalRunCount: sql<number>`(count(*) over ())::integer`.as('total_run_count'),
+      })
+      .from(chargedRuns)
+      .orderBy(desc(chargedRuns.startedAt), desc(chargedRuns.id))
+      .limit(SESSION_COMPUTE_RUN_LIMIT),
+    database
+      .select({ id: interval.id })
+      .from(interval)
+      .where(
+        and(
+          sessionScope,
+          eq(interval.billing_mode, 'shadow'),
+          eq(interval.subject_type, input.organizationId === null ? 'user' : 'org'),
+          eq(interval.subject_id, input.organizationId ?? input.userId),
+          input.organizationId === null ? undefined : eq(computeChargeMemberId, input.userId)
+        )
+      )
+      .limit(1),
+  ]);
+  const runs = rows;
+  const totalAmount = rows[0]?.totalAmountMicrodollars ?? 0;
+  const totalSeconds = rows[0]?.totalSeconds ?? 0;
+  const earlierCount = (rows[0]?.totalRunCount ?? 0) - runs.length;
+  const hasUnchargedUsage = !!uncharged;
   return {
+    ...(hasUnchargedUsage ? { hasUnchargedUsage: true } : {}),
     amountMicrodollars: totalAmount,
     seconds: totalSeconds,
     scope: worktreeId === null ? ('session' as const) : ('workspace' as const),

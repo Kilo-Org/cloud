@@ -1,30 +1,42 @@
 import 'server-only';
-import type { user_auth_provider } from '@kilocode/db/schema';
 import {
   getDeliveredEmailAddress,
   getLowerDomainFromEmail,
 } from '@kilocode/web-shared/lib/email-address';
-import { hasVerifiedPrimaryAddress } from '@/lib/user/verified-address';
-
-type PagesVerifiedEmailProvider = Pick<
-  typeof user_auth_provider.$inferSelect,
-  'provider' | 'email' | 'hosted_domain'
->;
+import {
+  hasProvenPrimaryAddress,
+  hasTrustedMethodObservation,
+  type MailboxEnrollmentOptions,
+  type MailboxMethod,
+} from '@/lib/user/verified-address';
 
 /**
  * Whether Pages may treat `primaryEmail` as verified for invitation claims.
  *
- * Accepts any provider trusted by `hasVerifiedPrimaryAddress`, plus a WorkOS SSO
- * row whose exact address matches (ignoring case only) and whose `hosted_domain`
- * equals the address's lowercased domain. Interactive WorkOS sign-in sets
- * `hosted_domain` only after verifying SSO domain authority; SCIM-provisioned
- * rows leave `hosted_domain` null and do not qualify.
+ * Accepts any non-WorkOS provider trusted by `hasProvenPrimaryAddress`, plus a WorkOS SSO
+ * row whose exact address matches (ignoring case only) and whose `hosted_domain` equals the
+ * address's lowercased domain. Interactive WorkOS sign-in sets `hosted_domain` only after
+ * verifying SSO domain authority; SCIM-provisioned rows leave `hosted_domain` null and do
+ * not qualify.
+ *
+ * Every qualifying row must carry a trusted mailbox proof observation: stored
+ * `uts_import_proof` observations are validated fail-closed, and unresolved handoff receipts
+ * or production-only serving apply to both non-WorkOS and WorkOS rows.
  */
 export function hasPagesVerifiedPrimaryAddress(
   primaryEmail: string,
-  providers: readonly PagesVerifiedEmailProvider[]
+  providers: readonly MailboxMethod[],
+  options: MailboxEnrollmentOptions = {}
 ): boolean {
-  if (hasVerifiedPrimaryAddress(primaryEmail, providers)) return true;
+  if (
+    hasProvenPrimaryAddress(
+      primaryEmail,
+      providers.filter(row => row.provider !== 'workos'),
+      options
+    )
+  ) {
+    return true;
+  }
 
   const primary = getDeliveredEmailAddress(primaryEmail);
   const primaryDomain = getLowerDomainFromEmail(primary);
@@ -34,6 +46,7 @@ export function hasPagesVerifiedPrimaryAddress(
     row =>
       row.provider === 'workos' &&
       getDeliveredEmailAddress(row.email) === primary &&
-      row.hosted_domain === primaryDomain
+      row.hosted_domain === primaryDomain &&
+      hasTrustedMethodObservation(row, options)
   );
 }

@@ -23,7 +23,8 @@ import {
   type EnvironmentSetupVerification,
 } from '@kilocode/cloud-agent-profile';
 import { requireAgentScope } from '@/lib/cloud-agent/environment-setup/access';
-import { publicKey, safeErrorMessage } from '@/lib/cloud-agent/environment-setup/common';
+import { safeErrorMessage } from '@/lib/cloud-agent/environment-setup/common';
+import { agentSecretEncryption } from '@/lib/cloud-agent/secret-encryption';
 import {
   setupRepositoryPaths,
   setupWorkingDirectory,
@@ -118,7 +119,7 @@ export const cloudEnvironmentSetupAgentRouter = createTRPCRouter({
     .mutation(async ({ ctx, input }) => {
       const { scope } = await loadAgentDraft(ctx, input.runId);
       return db.transaction(tx =>
-        updateDraftByAgent(tx, publicKey, { ...input, owner: scope.owner })
+        updateDraftByAgent(tx, agentSecretEncryption(), { ...input, owner: scope.owner })
       );
     }),
   requestSecrets: baseProcedure

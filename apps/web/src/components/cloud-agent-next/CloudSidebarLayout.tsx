@@ -202,7 +202,6 @@ export function useWorktreeChatTabs(): WorktreeChatTabs {
 
 type CloudSidebarLayoutProps = {
   currentUserId: string;
-  tenantRosterEnabled?: boolean;
   organizationId?: string;
   /** Computed on the server, so the sidebar list matches its server prefetch. */
   sidebarUpdatedSince?: string;
@@ -275,7 +274,6 @@ export function CloudSidebarLayout(props: CloudSidebarLayoutProps) {
 function CloudSidebarLayoutContent({
   currentUserId,
   organizationId,
-  tenantRosterEnabled = false,
   sidebarUpdatedSince,
   sidebarPreferences,
   children,
@@ -480,8 +478,7 @@ function CloudSidebarLayoutContent({
     );
   }, [currentSessionId, foregroundSessionStatus, sessions]);
   const browserFamily = useActiveSessionsBrowserFamily();
-  const rosterTenant =
-    tenantRosterEnabled && browserFamily === 'uts' ? (organizationId ?? null) : undefined;
+  const rosterTenant = browserFamily === 'uts' ? (organizationId ?? null) : undefined;
   const tenant = browserFamily === null ? undefined : (organizationId ?? rosterTenant);
   const {
     activeSessions,
@@ -492,7 +489,7 @@ function CloudSidebarLayoutContent({
     organizationId,
     tenant,
     scoped: browserFamily === 'uts' && tenant !== undefined,
-    paused: tenantRosterEnabled && browserFamily === null,
+    paused: browserFamily === null,
   });
   const { mutate: interruptRosterSession, isPending: interruptingRosterSession } = useMutation(
     useTRPC().activeSessions.interruptScopedSession.mutationOptions({

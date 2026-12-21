@@ -2,7 +2,6 @@ import {
   SecretCrudChallengeLookupResultSchema,
   mintBrokerProof,
   validateBrokerProofOptions,
-  type BrokerProofOptions,
   type SecretCrudChallengeLookupRequest,
   type SecretCrudChallengeLookupResult,
 } from '@kilocode/sts-contracts';
@@ -18,6 +17,7 @@ import {
 import { z } from 'zod';
 import { classifyFailure, failureResponse } from '../oauth/errors';
 import { jsonResponse } from '../responses';
+import type { WebBrokerProof } from '../web-internal';
 import type { SignInDeps } from './deps';
 import { requestSession } from './handoff';
 import {
@@ -35,8 +35,9 @@ import {
   challengeHashOf,
   newChallenge,
   sessionHashOf,
-  verifyAssertion,
+  verifyStepUpAssertion,
 } from './passkey/assertion';
+import { stepUpPasskeyFilter } from './passkey/hardware';
 import { readSameOriginJson } from './requests';
 import { base64url, randomCredential, sha256 } from '../token/credentials';
 import { rateLimitedPage } from './flows';
@@ -63,30 +64,30 @@ import type { BrowserSession } from './store';
 export type SecretCrudChallengeBinding = {
   secretCrudChallenge(
     request: SecretCrudChallengeLookupRequest,
-    options?: { includeContext?: boolean },
-    proof?: string
+    options: { includeContext?: boolean },
+    proof: string
   ): Promise<SecretCrudChallengeLookupResult>;
 };
 
 /** Adapts the optional broker binding to the sign-in deps lookup; absent binding = no answer. */
 export function secretCrudChallengeLookup(
   binding: Partial<SecretCrudChallengeBinding> | undefined,
-  brokerProof?: BrokerProofOptions
+  brokerProof: WebBrokerProof
 ): SignInDeps['secretCrudChallenge'] {
-  const proofOptions =
-    brokerProof === undefined ? undefined : validateBrokerProofOptions(brokerProof);
   return async request => {
     if (binding === undefined || typeof binding.secretCrudChallenge !== 'function') return null;
+    const proofOptions = validateBrokerProofOptions(
+      typeof brokerProof === 'function' ? brokerProof() : brokerProof
+    );
     // Opt in to the requester/reason/ticket context (`x-sts-challenge-context: 1` on the
     // HTTP form of this pattern): this consumer's schema accepts the extra fields, and an
     // older STS simply ignores the option and answers the legacy six-field view. The caller
-    // proof is a fresh trailing argument for the same reason; unprovisioned, the call keeps
-    // its exact pre-rollout shape.
-    const proof = await mintBrokerProof(proofOptions, 'secretCrudChallenge');
-    const raw: unknown =
-      proof === undefined
-        ? await binding.secretCrudChallenge(request, { includeContext: true })
-        : await binding.secretCrudChallenge(request, { includeContext: true }, proof);
+    // proof is a fresh trailing argument, minted per call.
+    const raw: unknown = await binding.secretCrudChallenge(
+      request,
+      { includeContext: true },
+      await mintBrokerProof(proofOptions, 'secretCrudChallenge')
+    );
     return withRpcResult(raw, () => {
       const parsed = SecretCrudChallengeLookupResultSchema.safeParse(raw);
       if (!parsed.success) throw new Error('Invalid secret challenge broker response');
@@ -325,29 +326,18 @@ export async function handleSecretCrudConfirmStart(
   const { rpId } = deps.config.relyingParty;
   const challenge = await newChallenge();
   try {
-    const created = await deps.signIn(async store => {
-      const confirmation = await store.createSecretCrudConfirmation({
+    const created = await deps.signIn(store =>
+      store.createSecretCrudConfirmation({
         sessionTokenHash,
         action: canonical.decision === 'approve' ? 'secret_crud_approve' : 'secret_crud_reject',
         requestId: body.requestId,
         nonce: body.nonce,
         target: `${canonical.folder}/${canonical.key}`,
         challengeHash: challenge.hash,
-      });
-      if (confirmation.outcome !== 'created') {
-        return { outcome: confirmation.outcome, passkeys: [] } as const;
-      }
-      const challengeResult = await store.createChallenge({
-        ceremony: 'step_up',
-        challengeHash: challenge.hash,
         rpId,
-        sessionTokenHash,
-        newUserHandle: null,
-      });
-      return challengeResult.outcome === 'created'
-        ? ({ outcome: 'created', passkeys: challengeResult.passkeys } as const)
-        : ({ outcome: challengeResult.outcome, passkeys: [] } as const);
-    });
+        ...stepUpPasskeyFilter(deps.config),
+      })
+    );
     if (created.outcome !== 'created') return jsonResponse({ error: created.outcome }, 400);
     const { generateAuthenticationOptions } = await import('@simplewebauthn/server');
     const options = await generateAuthenticationOptions({
@@ -398,22 +388,14 @@ export async function handleSecretCrudConfirmFinish(
         sessionTokenHash,
       });
       if (local.outcome !== 'ok') return local.outcome;
-      const result = await verifyAssertion(
+      const asserted = await verifyStepUpAssertion(
         body.response,
         challenge.challenge,
         local,
         deps,
-        'step_up'
+        store
       );
-      if (result === null) {
-        await store.recordPasskeyFailure(
-          deps.config.environment,
-          local.passkeyId,
-          'step_up',
-          'assertion invalid'
-        );
-        return 'passkey_refused' as const;
-      }
+      if (asserted.outcome !== 'verified') return asserted.outcome;
       // The confirmation spends its own assertion: no gate step-up and no handle freshness, so
       // this ceremony counts for this one decision alone.
       const code = randomCredential();
@@ -422,8 +404,8 @@ export async function handleSecretCrudConfirmFinish(
         challengeHash: challenge.hash,
         passkeyId: local.passkeyId,
         previousCount: local.signCount,
-        newCount: result.newCount,
-        backedUp: result.backedUp,
+        newCount: asserted.newCount,
+        backedUp: asserted.backedUp,
         codeHash: await sha256(code),
       });
       if (completed.outcome === 'confirmed') return { code, pending };

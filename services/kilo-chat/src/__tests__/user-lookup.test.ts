@@ -209,6 +209,49 @@ describe('resolveUserDisplayInfo', () => {
       avatarUrl: 'https://example.com/avatar-b.jpg',
     });
   });
+
+  it('prefers google_user_image_url over auth provider avatar_url when avatar_edited_at is set', async () => {
+    const rows = [
+      {
+        id: 'user-custom-avatar',
+        google_user_name: 'Custom Avatar User',
+        google_user_image_url:
+          'https://app.kilo.ai/api/avatars/12345678-1234-4234-8234-123456789abc',
+        avatar_edited_at: '2026-12-17T18:00:00Z',
+        display_name: 'Auth Display Name',
+        avatar_url: 'https://example.com/oauth-avatar.jpg',
+        created_at: '2024-01-01T00:00:00Z',
+      },
+    ];
+    mockSelect.mockReturnValue(makeChain(rows));
+
+    const result = await resolveUserDisplayInfo(CONN, ['user-custom-avatar']);
+    expect(result.get('user-custom-avatar')).toEqual({
+      displayName: 'Auth Display Name',
+      avatarUrl: 'https://app.kilo.ai/api/avatars/12345678-1234-4234-8234-123456789abc',
+    });
+  });
+
+  it('returns null avatarUrl when avatar_edited_at is set and google_user_image_url is empty (explicit removal)', async () => {
+    const rows = [
+      {
+        id: 'user-removed-avatar',
+        google_user_name: 'Removed Avatar User',
+        google_user_image_url: '',
+        avatar_edited_at: '2026-12-17T18:00:00Z',
+        display_name: 'Auth Display Name',
+        avatar_url: 'https://example.com/oauth-avatar.jpg',
+        created_at: '2024-01-01T00:00:00Z',
+      },
+    ];
+    mockSelect.mockReturnValue(makeChain(rows));
+
+    const result = await resolveUserDisplayInfo(CONN, ['user-removed-avatar']);
+    expect(result.get('user-removed-avatar')).toEqual({
+      displayName: 'Auth Display Name',
+      avatarUrl: null,
+    });
+  });
 });
 
 // ─── validateUserIds ──────────────────────────────────────────────────────────

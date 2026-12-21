@@ -1,3 +1,8 @@
+import {
+  isInteractiveSessionOrigin,
+  type SandboxInteractionPolicy,
+} from './control-plane-permission.js';
+
 export const CONTROL_PLANE_TIMER_OVERRIDE_ENV = 'CONTROL_PLANE_TIMER_DIVISOR';
 
 const MINUTE_MS = 60_000;
@@ -57,6 +62,8 @@ export type ControlPlaneTimers = {
     organizationMembershipReadRetryMs: number;
     providerStopAttemptMs: number;
     providerStopLadderMs: readonly number[];
+    /** Delay between bounded slow retries after the stop ladder ends unconfirmed. */
+    providerStopRetryMs: number;
     /** Total bound on confirming the stop of a failed snapshot launch before its retry. */
     snapshotRetryStopMs: number;
   };
@@ -108,6 +115,10 @@ const CREATE_STORAGE_RETRY_WINDOW_MS = 4 * MINUTE_MS;
 // the budget; the next failure fails the routes instead of starting again.
 const STARTUP_FAILURE_RETRY_WINDOW_MS = 10 * MINUTE_MS;
 const PROVIDER_STOP_ATTEMPT_MS = 30_000;
+// After the fast stop ladder ends unconfirmed, the sandbox may still run with no
+// provider-side lease. Retry slowly for an hour so transient provider failures
+// self-heal instead of stranding the instance.
+const PROVIDER_STOP_RETRY_MS = 5 * MINUTE_MS;
 // A container wedged in a snapshot start can take minutes to destroy. In
 // production, the stop after a timed-out restore was confirmed 38 s, 2 min 13 s
 // and 3 min 14 s after the first stop began; one 30-s stop never confirmed it.
@@ -154,7 +165,7 @@ const ROUTE_PREPARATION_MS =
 // retried and its bounded storage ladder, restore/clone/save/runtime/session
 // bounds, SSE silence (Kilo heartbeats every 10-15 s), health request, the
 // real-SSE reconnect window, credential grants, the organization membership read
-// and the provider stop ladder.
+// and the provider stop ladder and its slow unconfirmed retry.
 function buildControlPlaneTimers(divisor: number): ControlPlaneTimers {
   const ms = (value: number): number => Math.max(1, Math.round(value / divisor));
   const sandbox = {
@@ -193,6 +204,7 @@ function buildControlPlaneTimers(divisor: number): ControlPlaneTimers {
     organizationMembershipReadRetryMs: 1_000,
     providerStopAttemptMs: PROVIDER_STOP_ATTEMPT_MS,
     providerStopLadderMs: [5_000, 10_000, 10_000, 10_000, 10_000],
+    providerStopRetryMs: PROVIDER_STOP_RETRY_MS,
     snapshotRetryStopMs: SNAPSHOT_RETRY_STOP_MS,
   };
   const wrapper = {
@@ -259,7 +271,7 @@ function buildControlPlaneTimers(divisor: number): ControlPlaneTimers {
 
 export const CONTROL_PLANE_TIMERS: ControlPlaneTimers = buildControlPlaneTimers(1);
 
-export type SandboxIdlePolicy = 'interactive' | 'unattended';
+export type SandboxIdlePolicy = SandboxInteractionPolicy;
 
 /**
  * The idle policy for a sandbox from its routes' session origins. A sandbox
@@ -273,9 +285,7 @@ export function sandboxIdlePolicyForOrigins(origins: readonly unknown[]): Sandbo
   // `idle_timeout_ms` still wins over both policies.
   if (origins.some(origin => origin === 'sandbox-v1')) return 'unattended';
   return origins.length === 0 ||
-    origins.some(
-      origin => origin === 'cloud-agent-web' || origin === 'desktop' || origin === 'agent-manager'
-    )
+    origins.some(origin => typeof origin === 'string' && isInteractiveSessionOrigin(origin))
     ? 'interactive'
     : 'unattended';
 }
@@ -289,3 +299,5 @@ export function resolveControlPlaneTimers(
   const divisor = Number(raw);
   return divisor >= 1 ? buildControlPlaneTimers(divisor) : CONTROL_PLANE_TIMERS;
 }
+// Factory admission adds a bounded STS + UTS grant check to ordinary compute admission.
+export const FACTORY_DELIVERY_ADMISSION_TIMEOUT_MS = 10_000;

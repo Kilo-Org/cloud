@@ -19,6 +19,7 @@ import {
   user_affiliate_attributions,
   user_affiliate_events,
   user_auth_provider,
+  user_avatars,
   platform_bot_grants,
   uts_web_authority_outbox,
   uts_web_authority_versions,
@@ -102,7 +103,6 @@ import {
   spend_alert_settings,
   spend_alert_rules,
   spend_alert_rule_state,
-  spend_alert_hourly,
   spend_alert_deliveries,
   user_data_export_object_deletions,
   security_advisor_scans,
@@ -119,6 +119,7 @@ import {
   cloud_agent_environment_setup_runs,
   environmentSetupRunDataSchema,
   deleted_user_email_tombstones,
+  blocked_openai_identities,
   impact_attribution_touches,
   impact_advocate_participants,
   impact_advocate_registration_attempts,
@@ -135,6 +136,7 @@ import {
   code_review_feedback_events,
   code_review_memory_proposals,
   user_github_app_tokens,
+  github_signing_key_cleanups,
   platform_oauth_credentials,
   platform_access_token_credentials,
   platform_integrations,
@@ -211,6 +213,10 @@ import {
   SsoRequiredDomainError,
 } from '@/lib/user';
 import { hashNormalizedEmailForDeletionTombstone } from '@/lib/impact/referral';
+import { disableUserAccessForDeletion } from './deletion-queue/deletion-access';
+import { enqueueUserDeletionTargets } from './deletion-queue/deletion-enqueue';
+import { runDeletionPreflight } from './deletion-queue/deletion-preflight';
+import { DeletionHmacError } from './deletion-queue/deletion-hmac';
 import { authAuditEmailHash } from '@/lib/auth/auth-audit';
 import { recordSignInContext } from '@/lib/auth/sign-in-context';
 import { generateOpenRouterDownstreamSafetyIdentifier } from '@kilocode/web-shared/lib/ai-gateway/providerHash';
@@ -239,6 +245,8 @@ import {
   KiloPassWelcomePromoPaymentFingerprintType,
 } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { SecurityAuditLogAction } from '@/lib/security-agent/core/enums';
+import { hmacDeletionEmail } from '@/lib/user/deletion-queue/deletion-hmac';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { recordAffiliateAttributionAndQueueParentEvent } from '@/lib/impact/affiliate-events';
 import {
   SecurityAuditLogActorType,
@@ -247,7 +255,7 @@ import {
   UserDeletionCloudSubjectResolution,
   UserDeletionRequestStatus,
   type AuthProviderId,
-  type VercelComputeCredentialEnvelope,
+  type ByocCredentialEnvelope,
 } from '@kilocode/db/schema-types';
 
 import type * as StripeClient from '@kilocode/web-shared/lib/stripe-client';
@@ -338,12 +346,14 @@ const mockSendNewSignInMethodEmail = jest.mocked(
 
 // Account deletion purges the deleted user's pending cloud-agent objects from
 // R2 before it drops the ledger rows; keep that off the network in tests.
-const mockR2Send = jest.fn(async (_command: { input: { Key?: string } }) => ({}));
+const mockR2Send = jest.fn(
+  async (_command: { input: { Delete?: { Objects: { Key: string }[] } } }) => ({})
+);
 jest.mock('@kilocode/web-shared/lib/r2/client', () => ({
   // Read through a wrapper: the factory runs while the module graph loads,
   // before the const below is initialized.
   getR2Client: async () => ({
-    send: (command: { input: { Key?: string } }) => mockR2Send(command),
+    send: (command: { input: { Delete?: { Objects: { Key: string }[] } } }) => mockR2Send(command),
   }),
   r2CliSessionsBucketName: 'cli-sessions-bucket',
   r2CloudAgentAttachmentsBucketName: 'attachment-bucket',
@@ -448,6 +458,7 @@ describe('User', () => {
     await db.delete(impact_referral_conversions);
     await db.delete(impact_referrals);
     await db.delete(deleted_user_email_tombstones);
+    await db.delete(blocked_openai_identities);
     await db.delete(stripe_dispute_actions);
     await db.delete(stripe_dispute_cases);
     await db.delete(stripe_early_fraud_warning_actions);
@@ -2366,7 +2377,7 @@ describe('User', () => {
       ).resolves.toEqual([]);
     });
 
-    const workosSignIn = (email: string) =>
+    const workosSignIn = (email: string, connectionId = 'conn_workos_claim') =>
       createOrUpdateUser(
         {
           google_user_email: email,
@@ -2374,7 +2385,8 @@ describe('User', () => {
           google_user_image_url: '',
           hosted_domain: 'example.com',
           provider: 'workos',
-          provider_account_id: `workos-${randomUUID()}`,
+          provider_account_id: `workos-${email}`,
+          connection_id: connectionId,
         },
         undefined,
         true
@@ -2401,8 +2413,7 @@ describe('User', () => {
     it('fully revokes a WorkOS claim when any replaced method never proved the mailbox', async () => {
       const flags = jest.replaceProperty(process, 'env', {
         ...process.env,
-        UTS_WEB_AUTHORITY_SCRUB: 'on',
-        UTS_WEB_AUTHORITY_OUTBOX: 'on',
+        UTS_BROWSER_SESSIONS: 'on',
       });
       const user = await insertTestUser({
         google_user_email: `workos-mixed-${randomUUID()}@example.com`,
@@ -2445,14 +2456,35 @@ describe('User', () => {
           .where(eq(uts_web_authority_outbox.subject, user.id))
           .orderBy(uts_web_authority_outbox.source_version);
         // UTS revokes everything it issued (refresh grants, device codes, OAuth grants, bot keys,
-        // CI trust policies) before the browser-session end that gates the next snapshot.
-        expect(events.slice(0, 2)).toEqual([
-          { kind: 'revoke', body: expect.objectContaining({ reason: 'account_reset' }) },
+        // CI trust policies) before the browser-session end and the relink that replaces the
+        // account's method set in one effect.
+        expect(events).toEqual([
+          {
+            kind: 'revoke',
+            body: expect.objectContaining({
+              actor: 'system:workos-relink',
+              reason: 'account_reset',
+            }),
+          },
           {
             kind: 'end-browser-sessions',
-            body: expect.objectContaining({ reason: 'workos_relink' }),
+            body: {
+              actor: 'system:workos-relink',
+              reason: 'workos_relink',
+            },
+          },
+          {
+            kind: 'workos-relink',
+            body: {
+              actor: 'system:workos-relink',
+              provider_subject: `workos-${user.google_user_email}`,
+              verified_email: user.google_user_email,
+              workos_connection_id: 'conn_workos_claim',
+              delete_passkeys: true,
+            },
           },
         ]);
+        expect(events.map(event => event.kind)).not.toContain('credential-removal');
         expect(events.map(event => event.kind)).not.toContain('revoke-api-credentials');
       } finally {
         flags.restore();
@@ -2496,16 +2528,402 @@ describe('User', () => {
         avatar_url: '',
         hosted_domain: null,
       });
-      const sessionId = await liveDeviceSession(user.id);
-
-      const result = await workosSignIn(user.google_user_email);
-
-      expect(result.success).toBe(true);
-      const updated = await db.query.kilocode_users.findFirst({
-        where: eq(kilocode_users.id, user.id),
+      await db.insert(passkey_credentials).values({
+        kilo_user_id: user.id,
+        credential_id: `credential-${randomUUID()}`,
+        public_key: 'public-key',
       });
-      expect(updated?.api_token_pepper).toBe('api-pepper-before-proven-upgrade');
-      expect(await deviceSessionRevokedAt(sessionId)).toBeNull();
+      const sessionId = await liveDeviceSession(user.id);
+      const flags = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        UTS_BROWSER_SESSIONS: 'on',
+      });
+      try {
+        const result = await workosSignIn(user.google_user_email, 'conn_proven');
+
+        expect(result.success).toBe(true);
+        const updated = await db.query.kilocode_users.findFirst({
+          where: eq(kilocode_users.id, user.id),
+        });
+        expect(updated?.api_token_pepper).toBe('api-pepper-before-proven-upgrade');
+        expect(await deviceSessionRevokedAt(sessionId)).toBeNull();
+        await expect(
+          db.query.passkey_credentials.findMany({
+            where: eq(passkey_credentials.kilo_user_id, user.id),
+          })
+        ).resolves.toHaveLength(1);
+        const events = await db
+          .select({ kind: uts_web_authority_outbox.kind, body: uts_web_authority_outbox.body })
+          .from(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, user.id))
+          .orderBy(uts_web_authority_outbox.source_version);
+        expect(events).toEqual([
+          {
+            kind: 'end-browser-sessions',
+            body: { actor: 'system:workos-relink', reason: 'workos_relink' },
+          },
+          {
+            kind: 'workos-relink',
+            body: {
+              actor: 'system:workos-relink',
+              provider_subject: `workos-${user.google_user_email}`,
+              verified_email: user.google_user_email,
+              workos_connection_id: 'conn_proven',
+              delete_passkeys: false,
+            },
+          },
+        ]);
+      } finally {
+        flags.restore();
+        await db
+          .delete(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, user.id));
+        await db
+          .delete(uts_web_authority_versions)
+          .where(eq(uts_web_authority_versions.subject, user.id));
+      }
+    });
+
+    it('fully revokes a WorkOS claim when a replaced legacy method carries an untrusted proof observation', async () => {
+      const flags = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        UTS_BROWSER_SESSIONS: 'on',
+      });
+      const user = await insertTestUser({
+        google_user_email: `workos-untrusted-proof-${randomUUID()}@example.com`,
+        api_token_pepper: 'api-pepper-before-untrusted-proof',
+      });
+      try {
+        await db.insert(user_auth_provider).values({
+          kilo_user_id: user.id,
+          provider: 'email',
+          provider_account_id: user.google_user_email,
+          email: user.google_user_email,
+          avatar_url: '',
+          hosted_domain: null,
+          uts_import_proof: {
+            observedAt: '2026-01-01T00:00:00.000Z',
+            sourceEnvironment: 'production',
+          },
+        });
+        const sessionId = await liveDeviceSession(user.id);
+
+        const result = await workosSignIn(user.google_user_email);
+
+        expect(result.success).toBe(true);
+        const updated = await db.query.kilocode_users.findFirst({
+          where: eq(kilocode_users.id, user.id),
+        });
+        expect(updated?.api_token_pepper).not.toBe('api-pepper-before-untrusted-proof');
+        expect(await deviceSessionRevokedAt(sessionId)).not.toBeNull();
+      } finally {
+        flags.restore();
+        await db
+          .delete(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, user.id));
+        await db
+          .delete(uts_web_authority_versions)
+          .where(eq(uts_web_authority_versions.subject, user.id));
+      }
+    });
+
+    it('fully revokes a WorkOS claim when the account is under mailbox-proof quarantine', async () => {
+      const flags = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        UTS_BROWSER_SESSIONS: 'on',
+      });
+      const user = await insertTestUser({
+        google_user_email: `workos-quarantined-${randomUUID()}@example.com`,
+        api_token_pepper: 'api-pepper-before-quarantine',
+      });
+      try {
+        await db.insert(user_auth_provider).values({
+          kilo_user_id: user.id,
+          provider: 'email',
+          provider_account_id: user.google_user_email,
+          email: user.google_user_email,
+          avatar_url: '',
+          hosted_domain: null,
+        });
+        await db
+          .insert(uts_web_authority_versions)
+          .values({
+            stream: 'user',
+            subject: user.id,
+            source_version: 1,
+            mailbox_unconfirmed: true,
+          })
+          .onConflictDoNothing();
+        const sessionId = await liveDeviceSession(user.id);
+
+        const settled = await db.transaction(tx =>
+          settleWorkosMethod(
+            tx,
+            user,
+            {
+              google_user_email: user.google_user_email,
+              google_user_name: 'SSO User',
+              google_user_image_url: '',
+              hosted_domain: 'example.com',
+              provider: 'workos',
+              provider_account_id: `workos-quarantine-${user.id}`,
+              organization_id: 'org_1',
+              connection_id: 'conn_1',
+            },
+            { workosConnectionId: 'conn_1' }
+          )
+        );
+
+        expect(settled.user.api_token_pepper).not.toBe('api-pepper-before-quarantine');
+        expect(settled.revokedDeviceSessionIds).toContain(sessionId);
+        expect(await deviceSessionRevokedAt(sessionId)).not.toBeNull();
+      } finally {
+        flags.restore();
+        await db
+          .delete(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, user.id));
+        await db
+          .delete(uts_web_authority_versions)
+          .where(eq(uts_web_authority_versions.subject, user.id));
+      }
+    });
+
+    it('fully revokes a WorkOS claim when a pending mailbox proof correction targets a replaced method', async () => {
+      const flags = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        UTS_BROWSER_SESSIONS: 'on',
+      });
+      const user = await insertTestUser({
+        google_user_email: `workos-correction-${randomUUID()}@example.com`,
+        api_token_pepper: 'api-pepper-before-correction',
+      });
+      try {
+        await db.insert(user_auth_provider).values({
+          kilo_user_id: user.id,
+          provider: 'email',
+          provider_account_id: user.google_user_email,
+          email: user.google_user_email,
+          avatar_url: '',
+          hosted_domain: null,
+        });
+        await db.insert(uts_mailbox_proof_corrections).values({
+          id: randomUUID(),
+          user_id: user.id,
+          provider: 'email',
+          provider_account_id: user.google_user_email,
+          expected_verified_email: user.google_user_email,
+          observed_at: new Date().toISOString(),
+        });
+        const sessionId = await liveDeviceSession(user.id);
+
+        const settled = await db.transaction(tx =>
+          settleWorkosMethod(
+            tx,
+            user,
+            {
+              google_user_email: user.google_user_email,
+              google_user_name: 'SSO User',
+              google_user_image_url: '',
+              hosted_domain: 'example.com',
+              provider: 'workos',
+              provider_account_id: `workos-correction-${user.id}`,
+              organization_id: 'org_1',
+              connection_id: 'conn_1',
+            },
+            { workosConnectionId: 'conn_1' }
+          )
+        );
+
+        expect(settled.user.api_token_pepper).not.toBe('api-pepper-before-correction');
+        expect(settled.revokedDeviceSessionIds).toContain(sessionId);
+        expect(await deviceSessionRevokedAt(sessionId)).not.toBeNull();
+      } finally {
+        flags.restore();
+        await db
+          .delete(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, user.id));
+        await db
+          .delete(uts_web_authority_versions)
+          .where(eq(uts_web_authority_versions.subject, user.id));
+      }
+    });
+
+    it('fully revokes a WorkOS claim when a handoff receipt withdraws a replaced method proof', async () => {
+      const flags = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        UTS_BROWSER_SESSIONS: 'on',
+      });
+      const user = await insertTestUser({
+        google_user_email: `workos-handoff-${randomUUID()}@example.com`,
+        api_token_pepper: 'api-pepper-before-handoff',
+      });
+      try {
+        await db.insert(user_auth_provider).values({
+          kilo_user_id: user.id,
+          provider: 'email',
+          provider_account_id: user.google_user_email,
+          email: user.google_user_email,
+          avatar_url: '',
+          hosted_domain: null,
+        });
+        await db.insert(uts_auth_import_handoffs).values({
+          id: randomUUID(),
+          user_id: user.id,
+          expires_at: new Date(Date.now() + 60_000).toISOString(),
+          cancelled: false,
+          receipt_provider: 'email',
+          receipt_method: user.google_user_email,
+          receipt_at: new Date().toISOString(),
+        });
+        const sessionId = await liveDeviceSession(user.id);
+
+        const settled = await db.transaction(tx =>
+          settleWorkosMethod(
+            tx,
+            user,
+            {
+              google_user_email: user.google_user_email,
+              google_user_name: 'SSO User',
+              google_user_image_url: '',
+              hosted_domain: 'example.com',
+              provider: 'workos',
+              provider_account_id: `workos-handoff-${user.id}`,
+              organization_id: 'org_1',
+              connection_id: 'conn_1',
+            },
+            { workosConnectionId: 'conn_1' }
+          )
+        );
+
+        expect(settled.user.api_token_pepper).not.toBe('api-pepper-before-handoff');
+        expect(settled.revokedDeviceSessionIds).toContain(sessionId);
+        expect(await deviceSessionRevokedAt(sessionId)).not.toBeNull();
+      } finally {
+        flags.restore();
+        await db
+          .delete(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, user.id));
+        await db
+          .delete(uts_web_authority_versions)
+          .where(eq(uts_web_authority_versions.subject, user.id));
+      }
+    });
+
+    it('fully revokes a WorkOS claim when a replaced method proof is non-production while serving production', async () => {
+      const flags = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        UTS_BROWSER_SESSIONS: 'on',
+        VERCEL: '1',
+        VERCEL_ENV: 'production',
+        VERCEL_TARGET_ENV: 'production',
+      });
+      const user = await insertTestUser({
+        google_user_email: `workos-staging-proof-${randomUUID()}@example.com`,
+        api_token_pepper: 'api-pepper-before-staging-proof',
+      });
+      try {
+        await db.insert(user_auth_provider).values({
+          kilo_user_id: user.id,
+          provider: 'github',
+          provider_account_id: `github-${user.id}`,
+          email: user.google_user_email,
+          avatar_url: '',
+          hosted_domain: '@@github@@',
+          uts_import_proof: {
+            provider: 'github',
+            providerAccountId: `github-${user.id}`,
+            subject: `github-${user.id}`,
+            issuer: 'https://github.com/login/oauth',
+            clientId: 'client',
+            verifiedEmail: user.google_user_email,
+            observedAt: '2026-01-01T00:00:00.000Z',
+            sourceEnvironment: 'staging',
+          },
+        });
+        const sessionId = await liveDeviceSession(user.id);
+
+        const result = await workosSignIn(user.google_user_email);
+
+        expect(result.success).toBe(true);
+        const updated = await db.query.kilocode_users.findFirst({
+          where: eq(kilocode_users.id, user.id),
+        });
+        expect(updated?.api_token_pepper).not.toBe('api-pepper-before-staging-proof');
+        expect(await deviceSessionRevokedAt(sessionId)).not.toBeNull();
+      } finally {
+        flags.restore();
+        await db
+          .delete(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, user.id));
+        await db
+          .delete(uts_web_authority_versions)
+          .where(eq(uts_web_authority_versions.subject, user.id));
+      }
+    });
+
+    it('relinks a SCIM directory takeover with no proven connection, so UTS quarantines it', async () => {
+      const email = `workos-scim-${randomUUID()}@example.com`;
+      const user = await insertTestUser({ google_user_email: email });
+      await db.insert(user_auth_provider).values({
+        kilo_user_id: user.id,
+        provider: 'github',
+        provider_account_id: `github-${user.id}`,
+        email,
+        avatar_url: '',
+        hosted_domain: '@@github@@',
+      });
+      const externalId = `directory_user_${randomUUID()}`;
+      const flags = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        UTS_BROWSER_SESSIONS: 'on',
+      });
+      try {
+        // The SCIM directory-sync call: no interactive SSO, so no connection, and no end user.
+        const result = await createOrUpdateUser(
+          {
+            google_user_email: email,
+            google_user_name: 'Directory Member',
+            google_user_image_url: '',
+            hosted_domain: null,
+            provider: 'workos',
+            provider_account_id: externalId,
+          },
+          undefined,
+          true,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          { skipSignupAdmission: true }
+        );
+
+        expect(result.success).toBe(true);
+        const events = await db
+          .select({ kind: uts_web_authority_outbox.kind, body: uts_web_authority_outbox.body })
+          .from(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, user.id))
+          .orderBy(uts_web_authority_outbox.source_version);
+        expect(events).toContainEqual({
+          kind: 'workos-relink',
+          body: {
+            actor: 'system:workos-relink',
+            provider_subject: externalId,
+            verified_email: email,
+            workos_connection_id: null,
+            delete_passkeys: true,
+          },
+        });
+        expect(events.map(event => event.kind)).not.toContain('credential-removal');
+      } finally {
+        flags.restore();
+        await db
+          .delete(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, user.id));
+        await db
+          .delete(uts_web_authority_versions)
+          .where(eq(uts_web_authority_versions.subject, user.id));
+      }
     });
 
     it('replaces a stale WorkOS profile ID for an existing user', async () => {
@@ -2758,6 +3176,131 @@ describe('User', () => {
       expect(persistedUser?.hosted_domain).toBe('example.com');
     });
 
+    it('returns verified SSO authority on existing-user, auto-link, and new-user settlements', async () => {
+      const existingDomain = `${randomUUID()}.example.com`;
+      const existingEmail = `sso-existing@${existingDomain}`;
+      const existingUser = await insertTestUserAndGoogleAuth({
+        google_user_email: existingEmail,
+        google_user_name: 'SSO Existing',
+        hosted_domain: existingDomain,
+      });
+      const existing = await createOrUpdateUser(
+        {
+          google_user_email: existingEmail,
+          google_user_name: 'SSO Existing',
+          google_user_image_url: '',
+          hosted_domain: existingDomain,
+          provider: 'google',
+          provider_account_id: `google-${existingUser.id}`,
+        },
+        undefined,
+        false,
+        undefined,
+        undefined,
+        undefined,
+        true,
+        undefined,
+        { forbidSsoRequiredDomain: true }
+      );
+      expect(existing.success).toBe(true);
+      if (!existing.success) return;
+      expect(existing.verifiedSsoAuthority).toEqual({
+        status: 'not_required',
+        domain: existingDomain,
+      });
+
+      const linked = await createOrUpdateUser(
+        {
+          google_user_email: existingEmail,
+          google_user_name: 'SSO Existing',
+          google_user_image_url: '',
+          hosted_domain: hosted_domain_specials.github,
+          provider: 'github',
+          provider_account_id: `github-sso-link-${existingUser.id}`,
+        },
+        undefined,
+        true,
+        undefined,
+        undefined,
+        undefined,
+        true,
+        undefined,
+        { forbidSsoRequiredDomain: true }
+      );
+      expect(linked.success).toBe(true);
+      if (!linked.success) return;
+      expect(linked.verifiedSsoAuthority).toEqual({
+        status: 'not_required',
+        domain: existingDomain,
+      });
+
+      const withoutForbid = await createOrUpdateUser(
+        {
+          google_user_email: existingEmail,
+          google_user_name: 'SSO Existing',
+          google_user_image_url: '',
+          hosted_domain: existingDomain,
+          provider: 'google',
+          provider_account_id: `google-${existingUser.id}`,
+        },
+        undefined,
+        false,
+        undefined,
+        undefined,
+        undefined,
+        true,
+        undefined,
+        {}
+      );
+      expect(withoutForbid.success).toBe(true);
+      if (!withoutForbid.success) return;
+      expect(withoutForbid).not.toHaveProperty('verifiedSsoAuthority');
+
+      const newDomain = `${randomUUID()}.example.com`;
+      const newEmail = `sso-new@${newDomain}`;
+      const createdWithoutForbid = await createOrUpdateUser(
+        {
+          google_user_email: newEmail,
+          google_user_name: 'SSO New',
+          google_user_image_url: '',
+          hosted_domain: newDomain,
+          provider: 'email',
+          provider_account_id: newEmail,
+        },
+        undefined,
+        false,
+        new Headers({ 'x-forwarded-for': '203.0.113.91' })
+      );
+      expect(createdWithoutForbid.success).toBe(true);
+      if (!createdWithoutForbid.success) return;
+      expect(createdWithoutForbid).not.toHaveProperty('verifiedSsoAuthority');
+
+      const created = await createOrUpdateUser(
+        {
+          google_user_email: `sso-new-forbid@${newDomain}`,
+          google_user_name: 'SSO New Forbid',
+          google_user_image_url: '',
+          hosted_domain: newDomain,
+          provider: 'email',
+          provider_account_id: `sso-new-forbid@${newDomain}`,
+        },
+        undefined,
+        false,
+        new Headers({ 'x-forwarded-for': '203.0.113.91' }),
+        undefined,
+        undefined,
+        false,
+        undefined,
+        { forbidSsoRequiredDomain: true }
+      );
+      expect(created.success).toBe(true);
+      if (!created.success) return;
+      expect(created.verifiedSsoAuthority).toEqual({
+        status: 'not_required',
+        domain: newDomain,
+      });
+    });
+
     it('refuses a non-WorkOS auto-link when the account domain flipped to SSO-required', async () => {
       const domain = `${randomUUID()}.example.com`;
       const email = `sso-autolink@${domain}`;
@@ -2833,8 +3376,8 @@ describe('User', () => {
         'https://lh3.googleusercontent.com/a/good-photo'
       );
 
-      // A subsequent sign-in on an account that already has a searchable name preserves it
-      // and ignores invalid image URLs.
+      // A subsequent interactive WorkOS SSO sign-in syncs an IdP rename when the user has not
+      // customized their display name, while still ignoring invalid image URLs.
       const second = await findAndSyncExistingUser({
         google_user_email: existingUser.google_user_email,
         google_user_name: 'Different Name',
@@ -2843,8 +3386,32 @@ describe('User', () => {
         provider: 'workos',
         provider_account_id: 'workos-backfill-id',
       });
-      expect(second?.google_user_name).toBe('Greg Jennings');
+      expect(second?.google_user_name).toBe('Different Name');
       expect(second?.google_user_image_url).toBe('https://lh3.googleusercontent.com/a/good-photo');
+
+      // Once the user edits their display name or uploads a custom avatar, subsequent WorkOS SSO
+      // sign-ins preserve both.
+      const customAvatarUrl = `https://app.kilo.ai/api/avatars/${randomUUID()}`;
+      await db
+        .update(kilocode_users)
+        .set({
+          google_user_name: 'Greg Custom',
+          display_name_edited_at: new Date().toISOString(),
+          google_user_image_url: customAvatarUrl,
+          avatar_edited_at: new Date().toISOString(),
+        })
+        .where(eq(kilocode_users.id, existingUser.id));
+
+      const third = await findAndSyncExistingUser({
+        google_user_email: existingUser.google_user_email,
+        google_user_name: 'Another IdP Name',
+        google_user_image_url: 'https://lh3.googleusercontent.com/a/new-idp-photo',
+        hosted_domain: 'example.com',
+        provider: 'workos',
+        provider_account_id: 'workos-backfill-id',
+      });
+      expect(third?.google_user_name).toBe('Greg Custom');
+      expect(third?.google_user_image_url).toBe(customAvatarUrl);
     });
 
     it('backfills blank google_user_name on existing-user sign-in without clobbering real names', async () => {
@@ -3703,8 +4270,7 @@ describe('User', () => {
     it('replaces queued authority PII with a terminal deletion event', async () => {
       const flags = jest.replaceProperty(process, 'env', {
         ...process.env,
-        UTS_WEB_AUTHORITY_SCRUB: 'on',
-        UTS_WEB_AUTHORITY_OUTBOX: 'on',
+        UTS_BROWSER_SESSIONS: 'on',
       });
       const user = await insertTestUser();
       try {
@@ -3715,8 +4281,7 @@ describe('User', () => {
             primaryEmailAuthorityEvent(user.google_user_email, `user:${user.id}`)
           )
         );
-        delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
-        await db.transaction(tx => anonymizeCloudUserData(tx, user.id));
+        await withWebAuthorityWriter(tx => anonymizeCloudUserData(tx, user.id));
         const events = await db
           .select()
           .from(uts_web_authority_outbox)
@@ -4257,7 +4822,7 @@ describe('User', () => {
           algorithm: 'rsa-aes-256-gcm',
           version: 1,
         },
-      } satisfies VercelComputeCredentialEnvelope;
+      } satisfies ByocCredentialEnvelope;
       const personalCredentialId = randomUUID();
       const organizationCredentialId = randomUUID();
       const otherPersonalId = randomUUID();
@@ -4322,6 +4887,160 @@ describe('User', () => {
   });
 
   describe('softDeleteUser', () => {
+    it.each([
+      { path: 'queued', block: { blocked_reason: 'abuse' } },
+      { path: 'direct', block: { blocked_at: new Date().toISOString() } },
+    ])(
+      'keeps a blocked ChatGPT identity unavailable after $path deletion',
+      async ({ path, block }) => {
+        const user = await insertTestUser(block);
+        const providerAccountId = `https://auth.openai.com#${randomUUID()}`;
+        await db.insert(user_auth_provider).values({
+          kilo_user_id: user.id,
+          provider: 'openai',
+          provider_account_id: providerAccountId,
+          email: user.google_user_email,
+          avatar_url: '',
+        });
+        if (path === 'queued') {
+          const admin = await insertTestUser({ is_admin: true });
+          const [queued] = await enqueueUserDeletionTargets({
+            actor: { kiloUserId: admin.id },
+            targets: [{ email: user.google_user_email, trustedUserId: user.id }],
+          });
+          if (queued.status !== 'enqueued') throw new Error('expected enqueued');
+          const env = jest.replaceProperty(process, 'env', {
+            ...process.env,
+            USER_DELETION_AUDIT_HMAC_KEY: 'malformed',
+          });
+          try {
+            await expect(runDeletionPreflight(queued.requestId)).rejects.toThrow(DeletionHmacError);
+            env.replaceValue({ ...process.env, USER_DELETION_AUDIT_HMAC_KEY: '' });
+            await expect(runDeletionPreflight(queued.requestId)).resolves.toEqual({
+              kind: 'skipped',
+              reason: 'retryable',
+            });
+            expect((await findUserById(user.id))?.blocked_reason).toBe('abuse');
+          } finally {
+            env.restore();
+          }
+          await expect(runDeletionPreflight(queued.requestId)).resolves.toEqual({
+            kind: 'promoted',
+            userId: user.id,
+          });
+          await db.transaction(tx => anonymizeCloudUserData(tx, user.id));
+        } else {
+          await softDeleteUser(user.id);
+        }
+
+        expect(await getUserAuthProviders(user.id)).toEqual([]);
+        const [reservation] = await db.select().from(blocked_openai_identities);
+        expect(reservation.provider_account_hmac).toMatch(/^[0-9a-f]{64}$/);
+        const identity = {
+          provider: 'openai' as const,
+          provider_account_id: providerAccountId,
+          google_user_email: `changed-${randomUUID()}@example.com`,
+          google_user_name: 'Test user',
+          google_user_image_url: '',
+          hosted_domain: null,
+        };
+        jest.mocked(createStripeCustomer).mockClear();
+        const target = await insertTestUser();
+        const info = jest.spyOn(console, 'info').mockImplementation(() => {});
+        try {
+          await expect(createOrUpdateUser(identity, undefined, true)).resolves.toMatchObject({
+            success: false,
+            error: 'BLOCKED',
+          });
+          expect(createStripeCustomer).not.toHaveBeenCalled();
+          await expect(linkAccountToExistingUser(target.id, identity)).resolves.toMatchObject({
+            success: false,
+            error: 'ACCOUNT-ALREADY-LINKED',
+          });
+          const event = 'auth.chatgpt_reservation_enforced';
+          expect(info.mock.calls.filter(([message]) => String(message).includes(event))).toEqual(
+            ['signup', 'link'].map(operation => [
+              JSON.stringify({ event, operation, reservationId: reservation.reservation_id }),
+            ])
+          );
+        } finally {
+          info.mockRestore();
+        }
+        expect(await findExistingUserByAuthProvider(identity)).toBeNull();
+        await expect(
+          linkAccountToExistingUser(target.id, {
+            ...identity,
+            provider_account_id: `https://auth.openai.com#${randomUUID()}`,
+          })
+        ).resolves.toMatchObject({ success: true });
+      }
+    );
+
+    it.each(['', 'malformed'])(
+      'refuses ChatGPT signup and linking cleanly when the reservation key is %p',
+      async key => {
+        const target = await insertTestUser();
+        const identity = {
+          provider: 'openai' as const,
+          provider_account_id: `https://auth.openai.com#${randomUUID()}`,
+          google_user_email: `unavailable-${randomUUID()}@example.com`,
+          google_user_name: 'Test user',
+          google_user_image_url: '',
+          hosted_domain: null,
+        };
+        const env = jest.replaceProperty(process, 'env', {
+          ...process.env,
+          USER_DELETION_AUDIT_HMAC_KEY: key,
+        });
+        try {
+          await expect(createOrUpdateUser(identity, undefined, true)).resolves.toEqual({
+            success: false,
+            error: 'SIGNUP-UNAVAILABLE',
+          });
+          await expect(
+            linkAuthProviderToUser({
+              kilo_user_id: target.id,
+              provider: identity.provider,
+              provider_account_id: identity.provider_account_id,
+              email: identity.google_user_email,
+              display_name: null,
+              avatar_url: '',
+              hosted_domain: null,
+            })
+          ).resolves.toEqual({ success: false, error: 'SIGNUP-UNAVAILABLE' });
+          expect(await findExistingUserByAuthProvider(identity)).toBeNull();
+        } finally {
+          env.restore();
+        }
+      }
+    );
+
+    it('does not treat the deletion queue’s own block as a ChatGPT ban', async () => {
+      const user = await insertTestUser();
+      const provider = {
+        provider: 'openai' as const,
+        provider_account_id: `https://auth.openai.com#${randomUUID()}`,
+        email: user.google_user_email,
+        avatar_url: '',
+        display_name: null,
+        hosted_domain: null,
+      };
+      await db.insert(user_auth_provider).values({ ...provider, kilo_user_id: user.id });
+      await db.transaction(tx =>
+        disableUserAccessForDeletion(tx, {
+          userId: user.id,
+          requestedByKiloUserId: null,
+          nowIso: new Date().toISOString(),
+        })
+      );
+      await db.transaction(tx => anonymizeCloudUserData(tx, user.id));
+
+      const target = await insertTestUser();
+      await expect(
+        linkAuthProviderToUser({ ...provider, kilo_user_id: target.id })
+      ).resolves.toMatchObject({ success: true });
+    });
+
     it('keeps the erased user on routing usage like general usage, with organization totals and labels', async () => {
       const erased = await insertTestUser();
       const control = await insertTestUser();
@@ -4416,6 +5135,84 @@ describe('User', () => {
         });
       } finally {
         await db.delete(platform_bot_grants).where(eq(platform_bot_grants.grant_id, grantId));
+      }
+    });
+
+    it('deletes custom user_avatars rows and resets avatar_edited_at on account deletion', async () => {
+      const user = await insertTestUser({
+        google_user_image_url: `https://app.kilo.ai/api/avatars/${randomUUID()}`,
+        avatar_edited_at: new Date().toISOString(),
+      });
+      await db.insert(user_avatars).values({
+        user_id: user.id,
+        content_type: 'image/png',
+        data_base64: Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString('base64'),
+        size_bytes: 4,
+      });
+
+      await softDeleteUser(user.id);
+
+      const remainingAvatars = await db
+        .select({ id: user_avatars.id })
+        .from(user_avatars)
+        .where(eq(user_avatars.user_id, user.id));
+      expect(remainingAvatars).toHaveLength(0);
+
+      const [erasedUser] = await db
+        .select({
+          google_user_image_url: kilocode_users.google_user_image_url,
+          avatar_edited_at: kilocode_users.avatar_edited_at,
+        })
+        .from(kilocode_users)
+        .where(eq(kilocode_users.id, user.id));
+      expect(erasedUser).toEqual({
+        google_user_image_url: '',
+        avatar_edited_at: null,
+      });
+    });
+
+    it('enqueues KMS signing key cleanup when deleting an account', async () => {
+      const user = await insertTestUser();
+      const kmsKeyArn =
+        'arn:aws:kms:us-east-1:111122223333:key/11111111-2222-4333-8444-555555555555';
+      const expiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+      await db.insert(user_github_app_tokens).values({
+        kilo_user_id: user.id,
+        github_app_type: 'standard',
+        credential_source: 'github_app',
+        github_user_id: '42',
+        github_login: 'octocat',
+        access_token_encrypted: 'encrypted-access',
+        access_token_expires_at: expiresAt,
+        refresh_token_encrypted: 'encrypted-refresh',
+        refresh_token_expires_at: expiresAt,
+        connection_generation: randomUUID(),
+        signing_key_kms_key_arn: kmsKeyArn,
+        signing_public_key: 'ssh-ed25519 AAAA',
+        signing_key_updated_at: new Date().toISOString(),
+        signing_key_version: 1,
+      });
+      try {
+        await softDeleteUser(user.id);
+        await expect(
+          db
+            .select({
+              kmsKeyArn: github_signing_key_cleanups.kms_key_arn,
+              reason: github_signing_key_cleanups.reason,
+            })
+            .from(github_signing_key_cleanups)
+            .where(eq(github_signing_key_cleanups.kms_key_arn, kmsKeyArn))
+        ).resolves.toEqual([{ kmsKeyArn, reason: 'user_deleted' }]);
+        await expect(
+          db
+            .select()
+            .from(user_github_app_tokens)
+            .where(eq(user_github_app_tokens.kilo_user_id, user.id))
+        ).resolves.toEqual([]);
+      } finally {
+        await db
+          .delete(github_signing_key_cleanups)
+          .where(eq(github_signing_key_cleanups.kms_key_arn, kmsKeyArn));
       }
     });
 
@@ -5004,7 +5801,9 @@ describe('User', () => {
 
       // The rows are the only handle the reaper has on these objects, so the
       // private objects must be deleted before the rows go.
-      const deletedKeys = mockR2Send.mock.calls.map(call => call[0].input.Key);
+      const deletedKeys = mockR2Send.mock.calls.flatMap(call =>
+        (call[0].input.Delete?.Objects ?? []).map(object => object.Key)
+      );
       expect(deletedKeys).toContain(userPending.object_key);
       expect(deletedKeys).not.toContain(otherPending.object_key);
 
@@ -6910,22 +7709,17 @@ describe('User', () => {
     });
 
     describe('UTS import erasure', () => {
-      const originalScrub = process.env.UTS_ACCOUNT_IMPORT_SCRUB;
       const originalBrowserSessions = process.env.UTS_BROWSER_SESSIONS;
 
       beforeEach(() => {
-        process.env.UTS_ACCOUNT_IMPORT_SCRUB = 'on';
-        process.env.UTS_BROWSER_SESSIONS = 'off';
+        process.env.UTS_BROWSER_SESSIONS = 'on';
       });
       afterEach(() => {
-        if (originalScrub === undefined) delete process.env.UTS_ACCOUNT_IMPORT_SCRUB;
-        else process.env.UTS_ACCOUNT_IMPORT_SCRUB = originalScrub;
         if (originalBrowserSessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
         else process.env.UTS_BROWSER_SESSIONS = originalBrowserSessions;
       });
 
-      it('scrubs the import relation even when the issuer flag is unset', async () => {
-        delete process.env.UTS_ACCOUNT_IMPORT_SCRUB;
+      it('scrubs the import relation and fails closed on lookup errors', async () => {
         const user = await insertTestUser();
         await db.execute(
           sql`ALTER TABLE ${uts_account_import_outbox} RENAME COLUMN user_id TO disabled_lookup_fixture`
@@ -6972,6 +7766,9 @@ describe('User', () => {
       });
 
       it('completes deletion when the optional UTS import relation does not exist', async () => {
+        // Disable copy mode so the deletion path does not write authority markers while the
+        // import relation is absent; scrub cleanup itself still runs.
+        process.env.UTS_BROWSER_SESSIONS = 'off';
         const user = await insertTestUser();
         await db.execute(
           sql`ALTER TABLE ${uts_account_import_outbox} RENAME TO uts_import_outbox_fixture`
@@ -6997,6 +7794,9 @@ describe('User', () => {
         const unqueued = await insertTestUser();
         const queued = await insertTestUser();
         await enqueueUtsAccountImport(queued.id);
+        // Disable copy mode before deletion so authority markers do not touch the outbox rows
+        // this fixture's trigger rejects.
+        process.env.UTS_BROWSER_SESSIONS = 'off';
         await db.execute(sql`
         CREATE FUNCTION web_uts_import.reject_scrub_fixture() RETURNS trigger LANGUAGE plpgsql AS
         $$ BEGIN RAISE EXCEPTION 'fixture dependency is missing' USING ERRCODE = '42P01'; END $$;
@@ -8678,7 +9478,7 @@ describe('User', () => {
       }
     });
 
-    it('should delete personal spend alert settings, rules, counters, and deliveries', async () => {
+    it('should delete personal spend alert settings, rules, state, and deliveries', async () => {
       const user = await insertTestUser();
       const scopeKey = `user:${user.id}`;
       const [settings] = await db
@@ -8694,11 +9494,6 @@ describe('User', () => {
         })
         .returning();
       await db.insert(spend_alert_rule_state).values({ rule_id: rule.id, firing: true });
-      await db.insert(spend_alert_hourly).values({
-        scope_key: scopeKey,
-        hour_start: new Date().toISOString(),
-        cost_microdollars: 4_200_000,
-      });
       await db.insert(spend_alert_deliveries).values({
         dedupe_key: `spend-alert-test-${crypto.randomUUID()}`,
         scope_key: scopeKey,
@@ -8724,11 +9519,6 @@ describe('User', () => {
         .from(spend_alert_rule_state)
         .where(eq(spend_alert_rule_state.rule_id, rule.id));
       expect(ruleStateRows).toHaveLength(0);
-      const hourlyRows = await db
-        .select()
-        .from(spend_alert_hourly)
-        .where(eq(spend_alert_hourly.scope_key, scopeKey));
-      expect(hourlyRows).toHaveLength(0);
       const deliveryRows = await db
         .select()
         .from(spend_alert_deliveries)
@@ -10762,6 +11552,145 @@ describe('User', () => {
     });
   });
 
+  describe('deletion fence verdict on settlement and linking', () => {
+    const FENCE_KEY = 'USER_DELETION_AUDIT_HMAC_KEY';
+
+    afterEach(async () => {
+      globalThis.__kilocodeServerSecretRead = undefined;
+      await db.delete(user_deletion_requests);
+    });
+
+    // A selected fence credential that delivers nothing leaves the fence unevaluated.
+    function fenceUnavailable() {
+      installServerSecretRead(
+        Object.assign(
+          async (name: string, envValue: string) => (name === FENCE_KEY ? '' : envValue),
+          { fromSts: (name: string) => name === FENCE_KEY }
+        )
+      );
+    }
+
+    async function deletionInProgress(user: { id: string; google_user_email: string }) {
+      await db.insert(user_deletion_requests).values({
+        user_id: user.id,
+        status: UserDeletionRequestStatus.InProgress,
+        target_email: user.google_user_email,
+        target_email_hmac: await hmacDeletionEmail(user.google_user_email.toLowerCase()),
+        cloud_subject_resolution: UserDeletionCloudSubjectResolution.CurrentUser,
+      });
+    }
+
+    const workosSettle = (email: string) =>
+      createOrUpdateUser(
+        {
+          google_user_email: email,
+          google_user_name: 'Fenced SSO',
+          google_user_image_url: '',
+          hosted_domain: 'example.com',
+          provider: 'workos',
+          provider_account_id: 'workos-fence-profile',
+        },
+        undefined,
+        true
+      );
+
+    const githubIdentity = (email: string) => ({
+      google_user_email: email,
+      google_user_name: 'Fenced Link',
+      google_user_image_url: '',
+      hosted_domain: null,
+      provider: 'github' as const,
+      provider_account_id: `github-fence-${email}`,
+    });
+
+    const githubLink = (user: { id: string; google_user_email: string }) =>
+      linkAuthProviderToUser({
+        kilo_user_id: user.id,
+        provider: 'github',
+        provider_account_id: `github-fence-${user.id}`,
+        email: user.google_user_email,
+        avatar_url: '',
+        display_name: null,
+        hosted_domain: null,
+      });
+
+    it('answers a retryable refusal when WorkOS settlement cannot evaluate the fence', async () => {
+      const user = await insertTestUserAndGoogleAuth({
+        google_user_email: 'fence-sso@example.com',
+      });
+      fenceUnavailable();
+
+      await expect(workosSettle(user.google_user_email)).resolves.toEqual({
+        success: false,
+        error: 'SIGNUP-UNAVAILABLE',
+      });
+      expect((await getUserAuthProviders(user.id)).map(row => row.provider)).toEqual(['google']);
+    });
+
+    it('refuses WorkOS settlement as blocked while a deletion is active', async () => {
+      const user = await insertTestUserAndGoogleAuth({
+        google_user_email: 'fence-sso2@example.com',
+      });
+      await deletionInProgress(user);
+
+      await expect(workosSettle(user.google_user_email)).resolves.toEqual({
+        success: false,
+        error: 'BLOCKED',
+      });
+      expect((await getUserAuthProviders(user.id)).map(row => row.provider)).toEqual(['google']);
+    });
+
+    it('answers a retryable refusal when an account link cannot evaluate the fence', async () => {
+      const user = await insertTestUserAndGoogleAuth({
+        google_user_email: 'fence-link@example.com',
+      });
+      fenceUnavailable();
+
+      await expect(
+        linkAccountToExistingUser(user.id, githubIdentity(user.google_user_email))
+      ).resolves.toEqual({ success: false, error: 'SIGNUP-UNAVAILABLE' });
+      expect((await getUserAuthProviders(user.id)).map(row => row.provider)).toEqual(['google']);
+    });
+
+    it('refuses an account link while a deletion is active', async () => {
+      const user = await insertTestUserAndGoogleAuth({
+        google_user_email: 'fence-link2@example.com',
+      });
+      await deletionInProgress(user);
+
+      await expect(
+        linkAccountToExistingUser(user.id, githubIdentity(user.google_user_email))
+      ).resolves.toEqual({ success: false, error: 'SYSTEM_ERROR' });
+      expect((await getUserAuthProviders(user.id)).map(row => row.provider)).toEqual(['google']);
+    });
+
+    it('answers a retryable refusal when the locked link cannot evaluate the fence', async () => {
+      const user = await insertTestUserAndGoogleAuth({
+        google_user_email: 'fence-row@example.com',
+      });
+      fenceUnavailable();
+
+      await expect(githubLink(user)).resolves.toEqual({
+        success: false,
+        error: 'SIGNUP-UNAVAILABLE',
+      });
+      expect((await getUserAuthProviders(user.id)).map(row => row.provider)).toEqual(['google']);
+    });
+
+    it('refuses the locked link while a deletion is active', async () => {
+      const user = await insertTestUserAndGoogleAuth({
+        google_user_email: 'fence-row2@example.com',
+      });
+      await deletionInProgress(user);
+
+      await expect(githubLink(user)).resolves.toEqual({
+        success: false,
+        error: 'LINKING-FAILED',
+      });
+      expect((await getUserAuthProviders(user.id)).map(row => row.provider)).toEqual(['google']);
+    });
+  });
+
   describe('linkAuthProviderToUser identical re-link', () => {
     // The issuer-qualified subject the OpenAI flow stores (`<issuer>#<sub>`).
     const OPENAI_ACCOUNT_ID = 'https://auth.openai.com#cb-openai-sub';
@@ -10988,7 +11917,7 @@ describe('User', () => {
             organization_id: 'org_1',
             connection_id: 'conn_1',
           },
-          { retireRemovedMethods: true }
+          { workosConnectionId: 'conn_1' }
         )
       );
 
@@ -11056,7 +11985,7 @@ describe('User', () => {
             organization_id: 'org_1',
             connection_id: 'conn_1',
           },
-          { retireRemovedMethods: true }
+          { workosConnectionId: 'conn_1' }
         )
       );
 

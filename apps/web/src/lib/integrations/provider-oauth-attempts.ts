@@ -1,13 +1,20 @@
 import 'server-only';
 
 import { createHash } from 'node:crypto';
-import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import {
+  db,
+  type DrizzleConnection,
+  type DrizzleTransaction,
+} from '@kilocode/web-shared/lib/drizzle';
 import type { Owner } from '@/lib/integrations/core/types';
 import { kilocode_users, organizations, provider_oauth_attempts } from '@kilocode/db/schema';
 import { and, eq, gt, lt, or, sql } from 'drizzle-orm';
 
 export type ReservedOAuthProvider = 'slack' | 'linear' | 'discord';
 const ATTEMPT_TTL_MS = 10 * 60_000;
+const PRUNE_BATCH_SIZE = 100;
+// Cap each sweep so the daily cron stays bounded while still draining hundreds of batches.
+const MAX_PRUNE_BATCHES = 100;
 
 const stateHash = (state: string) => createHash('sha256').update(state).digest('hex');
 const ownerCondition = (owner: Owner) =>
@@ -33,14 +40,22 @@ export async function lockProviderOAuthOwnerRow(tx: DrizzleTransaction, owner: O
   if (rows.length !== 1) throw new Error('OAuth destination owner not found');
 }
 
-export async function pruneProviderOAuthAttempts(tx: DrizzleTransaction): Promise<void> {
+export async function pruneProviderOAuthAttempts(executor: DrizzleConnection = db): Promise<void> {
   const now = new Date().toISOString();
-  await tx.execute(
-    sql`WITH expired AS (SELECT id FROM ${provider_oauth_attempts} WHERE status IN ('pending', 'consumed') AND expires_at < ${now} ORDER BY expires_at LIMIT 100) UPDATE ${provider_oauth_attempts} attempts SET status = 'expired' FROM expired WHERE attempts.id = expired.id`
-  );
-  await tx.execute(
-    sql`DELETE FROM ${provider_oauth_attempts} WHERE id IN (SELECT id FROM ${provider_oauth_attempts} WHERE status = 'expired' AND expires_at < ${new Date(Date.now() - 24 * 60 * 60_000).toISOString()} ORDER BY expires_at LIMIT 100)`
-  );
+  for (let batch = 0; batch < MAX_PRUNE_BATCHES; batch += 1) {
+    const result = await executor.execute<{ id: string }>(
+      sql`WITH expired AS (SELECT id FROM ${provider_oauth_attempts} WHERE status IN ('pending', 'consumed') AND expires_at < ${now} ORDER BY expires_at LIMIT ${PRUNE_BATCH_SIZE} FOR UPDATE SKIP LOCKED) UPDATE ${provider_oauth_attempts} attempts SET status = 'expired' FROM expired WHERE attempts.id = expired.id RETURNING attempts.id`
+    );
+    if (result.rows.length < PRUNE_BATCH_SIZE) break;
+  }
+
+  const deleteCutoff = new Date(Date.now() - 24 * 60 * 60_000).toISOString();
+  for (let batch = 0; batch < MAX_PRUNE_BATCHES; batch += 1) {
+    const result = await executor.execute<{ id: string }>(
+      sql`DELETE FROM ${provider_oauth_attempts} WHERE id IN (SELECT id FROM ${provider_oauth_attempts} WHERE status = 'expired' AND expires_at < ${deleteCutoff} ORDER BY expires_at LIMIT ${PRUNE_BATCH_SIZE} FOR UPDATE SKIP LOCKED) RETURNING id`
+    );
+    if (result.rows.length < PRUNE_BATCH_SIZE) break;
+  }
 }
 
 export async function beginProviderOAuthAttempt(input: {
@@ -52,7 +67,6 @@ export async function beginProviderOAuthAttempt(input: {
 }): Promise<void> {
   await db.transaction(async tx => {
     await lockProviderOAuthOwnerRow(tx, input.owner);
-    await pruneProviderOAuthAttempts(tx);
     const now = new Date().toISOString();
     // A new attempt supersedes any existing pending attempt for this owner+provider,
     // even if it hasn't expired yet. Without this, an abandoned-but-unexpired pending
@@ -97,7 +111,6 @@ export async function consumeProviderOAuthAttempt(input: {
 }): Promise<boolean> {
   return db.transaction(async tx => {
     await lockProviderOAuthOwnerRow(tx, input.owner);
-    await pruneProviderOAuthAttempts(tx);
     const now = new Date().toISOString();
     await tx
       .update(provider_oauth_attempts)
@@ -141,7 +154,6 @@ export async function cancelProviderOAuthAttempt(input: {
 }): Promise<boolean> {
   return db.transaction(async tx => {
     await lockProviderOAuthOwnerRow(tx, input.owner);
-    await pruneProviderOAuthAttempts(tx);
     const cancelled = await tx
       .update(provider_oauth_attempts)
       .set({ status: 'expired' })
@@ -164,22 +176,9 @@ export async function hasPendingProviderOAuthAttempt(
   tx: DrizzleTransaction,
   owners: Owner[]
 ): Promise<boolean> {
+  if (owners.length === 0) return false;
   const now = new Date().toISOString();
-  await pruneProviderOAuthAttempts(tx);
   const conditions = owners.map(owner => ownerCondition(owner));
-  await tx
-    .update(provider_oauth_attempts)
-    .set({ status: 'expired' })
-    .where(
-      and(
-        or(...conditions),
-        or(
-          eq(provider_oauth_attempts.status, 'pending'),
-          eq(provider_oauth_attempts.status, 'consumed')
-        ),
-        lt(provider_oauth_attempts.expires_at, now)
-      )
-    );
   const [attempt] = await tx
     .select({ id: provider_oauth_attempts.id })
     .from(provider_oauth_attempts)

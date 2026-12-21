@@ -1,19 +1,18 @@
 import { NextResponse } from 'next/server';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
-import { isCronAuthorizationValid } from '@/lib/cron-auth';
+import { cronAuthorizationRefusal } from '@/lib/cron-auth';
 import {
   collectCodeReviewOpenStock,
   collectCodeReviewOutcome,
 } from '@/lib/code-reviews/telemetry/review-health-aggregate';
 
 export async function GET(request: Request) {
-  const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
-  if (!cronSecret || !isCronAuthorizationValid(request.headers.get('authorization'), cronSecret)) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
+  const refusal = await cronAuthorizationRefusal(request);
+  if (refusal) return refusal;
 
-  const outcomeStatus = await collectCodeReviewOutcome();
-  const openStockStatus = await collectCodeReviewOpenStock();
+  const [outcomeStatus, openStockStatus] = await Promise.all([
+    collectCodeReviewOutcome(),
+    collectCodeReviewOpenStock(),
+  ]);
 
   return NextResponse.json({
     collectionStatus:

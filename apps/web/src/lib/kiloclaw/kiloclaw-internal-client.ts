@@ -5,8 +5,13 @@ import type {
   KiloclawStartReason,
   KiloclawStopReason,
 } from '@kilocode/worker-utils';
+import { STS_KILOCLAW_PLATFORM_WEB_CALL } from '@kilocode/sts-contracts/scopes';
 import { KILOCLAW_API_URL } from '@kilocode/web-shared/lib/config.server';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
+import {
+  resolveServiceSenderAuth,
+  serviceSenderHeaders,
+} from '@kilocode/web-shared/lib/service-sender-auth';
 import type {
   ImageVersionEntry,
   ProvisionInput,
@@ -117,36 +122,49 @@ export class KiloClawApiError extends Error {
 
 type RequestContext = { userId: string };
 
-/**
- * KiloClaw worker client for platform (internal) routes.
- * Uses x-internal-api-key auth. Server-only.
- */
-export class KiloClawInternalClient {
-  private baseUrl: string;
+// STS_RESOURCE_ORIGIN in services/kiloclaw/wrangler.jsonc.
+const KILOCLAW_PRODUCTION_ORIGIN = 'https://claw.kilosessions.ai';
 
+/** Server-only KiloClaw worker client for platform (internal) routes. */
+export class KiloClawInternalClient {
   constructor() {
     if (!KILOCLAW_API_URL) {
       throw new Error('KILOCLAW_API_URL is not configured');
     }
-    this.baseUrl = KILOCLAW_API_URL;
   }
 
-  private async apiSecret(): Promise<string> {
-    const secret = await readInternalApiSecret();
-    if (!secret) {
-      throw new Error('INTERNAL_API_SECRET is not configured');
-    }
-    return secret;
-  }
-
-  private async request<T>(path: string, options?: RequestInit, ctx?: RequestContext): Promise<T> {
-    const res = await fetch(`${this.baseUrl}${path}`, {
-      ...options,
-      headers: {
-        'x-internal-api-key': await this.apiSecret(),
-        'Content-Type': 'application/json',
-        ...options?.headers,
+  private async fetchPlatform(
+    path: string,
+    options?: RequestInit,
+    ctx?: RequestContext
+  ): Promise<Response> {
+    const sender = resolveServiceSenderAuth({
+      url: KILOCLAW_API_URL,
+      productionOrigin: KILOCLAW_PRODUCTION_ORIGIN,
+      runtime: process.env,
+      webOnly: true,
+    });
+    const headers = await serviceSenderHeaders({
+      sender,
+      variable: 'KILOCLAW_API_URL',
+      label: 'KiloClaw internal client',
+      request: STS_KILOCLAW_PLATFORM_WEB_CALL,
+      legacyHeaders: async () => {
+        const secret = await readInternalApiSecret();
+        if (!secret) {
+          throw new Error('INTERNAL_API_SECRET is not configured');
+        }
+        return { 'x-internal-api-key': secret };
       },
+    });
+    const baseUrl =
+      sender.kind === 'sts' && sender.environment === 'production'
+        ? KILOCLAW_PRODUCTION_ORIGIN
+        : KILOCLAW_API_URL.replace(/\/$/, '');
+    const res = await fetch(`${baseUrl}${path}`, {
+      ...options,
+      headers: { 'Content-Type': 'application/json', ...headers },
+      redirect: 'error',
     });
 
     if (!res.ok) {
@@ -159,6 +177,11 @@ export class KiloClawInternalClient {
       throw new KiloClawApiError(res.status, body);
     }
 
+    return res;
+  }
+
+  private async request<T>(path: string, options?: RequestInit, ctx?: RequestContext): Promise<T> {
+    const res = await this.fetchPlatform(path, options, ctx);
     return res.json() as Promise<T>;
   }
 
@@ -1142,39 +1165,23 @@ export class KiloClawInternalClient {
     instanceId?: string
   ): Promise<Response> {
     const params = instanceId ? `?instanceId=${encodeURIComponent(instanceId)}` : '';
-    const res = await fetch(
-      `${this.baseUrl}/api/platform/files/export-openclaw-workspace${params}`,
+    return this.fetchPlatform(
+      `/api/platform/files/export-openclaw-workspace${params}`,
       {
         method: 'POST',
-        headers: {
-          'x-internal-api-key': await this.apiSecret(),
-          'Content-Type': 'application/json',
-        },
         body: JSON.stringify({ userId, ...request }),
-      }
+      },
+      { userId }
     );
-
-    if (!res.ok) {
-      const body = await res.text();
-      console.error(
-        `KiloClaw API error (${res.status}) POST /files/export-openclaw-workspace:`,
-        body,
-        `userId=${userId}`
-      );
-      throw new KiloClawApiError(res.status, body);
-    }
-
-    return res;
   }
 
   async updateGoogleCredentials(
     userId: string,
     input: GoogleCredentialsInput,
-    instanceId?: string
+    instanceId: string
   ): Promise<GoogleCredentialsResponse> {
-    const params = instanceId ? `?instanceId=${encodeURIComponent(instanceId)}` : '';
     return this.request(
-      `/api/platform/google-credentials${params}`,
+      `/api/platform/google-credentials?instanceId=${encodeURIComponent(instanceId)}`,
       {
         method: 'POST',
         body: JSON.stringify({ userId, ...input }),

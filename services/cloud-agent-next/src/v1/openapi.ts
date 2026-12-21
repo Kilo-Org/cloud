@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { V1_ROUTES, type V1RouteId } from './scopes.js';
+import { FACTORY_WORKFLOW_ROUTES, V1_ROUTES, type V1RouteId } from './scopes.js';
 import {
   auditQuerySchema,
   changesFileQuerySchema,
@@ -18,6 +18,7 @@ import {
   interactionsResponse,
   meSchema,
   optionsSchema,
+  sandboxPreflightSchema,
   patchSandboxSchema,
   previewSchema,
   processCreateSchema,
@@ -26,8 +27,12 @@ import {
   processOutputSchema,
   processStartSchema,
   rejectInteractionSchema,
+  rejectInteractionResponseSchema,
   repositorySchema,
   replyInteractionSchema,
+  replyInteractionResponseSchema,
+  sendMessageResponseSchema,
+  factoryQuestionAcceptedSchema,
   sandboxInfoSchema,
   sandboxListQuerySchema,
   sandboxListResponseSchema,
@@ -36,6 +41,8 @@ import {
   signalSchema,
   turnSchema,
   interactionSchema,
+  terminalCreateSchema,
+  terminalInfoSchema,
 } from './schemas.js';
 import {
   chatEventsQuerySchema,
@@ -61,6 +68,7 @@ import {
   updateProfileBodySchema,
 } from './config-schemas.js';
 import {
+  environmentBuildAcceptedSchema,
   environmentBuildCancelResultSchema,
   environmentBuildLogsSchema,
   environmentBuildStatusSchema,
@@ -82,7 +90,7 @@ type Operation = {
   input?: z.ZodType;
   query?: z.ZodObject;
   success?: Success;
-  accepted?: boolean;
+  accepted?: true | Success;
   binaryInput?: boolean;
   idempotent?: boolean;
   /** The operation refuses a request that carries no Idempotency-Key. */
@@ -102,7 +110,34 @@ const ACCEPTED = {
   }),
   operationHeaders: true,
 };
+const FACTORY_QUESTION_ACCEPTED = {
+  status: 202,
+  schema: factoryQuestionAcceptedSchema,
+  operationHeaders: true,
+};
 const BINARY = { status: 200, binary: true };
+const LOOSE_OBJECT_SCHEMA = z.object({}).loose();
+
+const OPENAPI_CACHE_TTL_MS = 300_000;
+
+type OpenApiCacheEntry = {
+  document: Record<string, unknown>;
+  json: string;
+  expiresAt: number;
+};
+
+let openApiCache: OpenApiCacheEntry | null = null;
+
+/** Drops the cached OpenAPI document so the next access rebuilds it. */
+export function invalidateV1OpenApiCache(): void {
+  openApiCache = null;
+}
+
+function deepFreeze<T>(value: T): T {
+  if (value === null || typeof value !== 'object' || Object.isFrozen(value)) return value;
+  for (const child of Object.values(value as Record<string, unknown>)) deepFreeze(child);
+  return Object.freeze(value);
+}
 
 const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
   'GET /v1/openapi.json': {
@@ -117,6 +152,20 @@ const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
     summary:
       'The providers and sizes this caller may create. Each provider lists only the sizes that select a distinct allocation',
     success: { status: 200, schema: optionsSchema },
+  },
+  'POST /v1/sandboxes/preflight': {
+    summary:
+      'Check isolated read-only repository controls and placement without allocating compute',
+    input: createSandboxSchema.extend({
+      provider: z.literal('kilo-managed').optional(),
+      repositoryPolicy: z.literal('isolated-read-only'),
+      repositories: z.tuple([
+        repositorySchema.required({ branch: true }).extend({ platform: z.literal('github') }),
+      ]),
+      environmentId: z.never().optional(),
+      profileId: z.never().optional(),
+    }),
+    success: { status: 200, schema: sandboxPreflightSchema },
   },
   'POST /v1/sandboxes': {
     summary:
@@ -143,7 +192,15 @@ const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
   },
   'DELETE /v1/sandboxes/:id': { summary: 'Delete a sandbox asynchronously', success: ACCEPTED },
   'POST /v1/sandboxes/:id/start': { summary: 'Start a stopped sandbox', success: ACCEPTED },
-  'POST /v1/sandboxes/:id/stop': { summary: 'Stop a running sandbox', success: ACCEPTED },
+  'POST /v1/sandboxes/:id/stop': {
+    summary:
+      'Stop a running sandbox. For a workflow grant or isolated repository policy, an Idempotency-Key is required and targets only its original allocation (or confirmed absence). Read the sandbox for current state and use a new key to stop a replacement',
+    success: {
+      status: 200,
+      schema: z.strictObject({ operationId: z.uuid(), status: z.literal('stopped') }),
+    },
+    accepted: true,
+  },
   'GET /v1/sandboxes/:id/changes': {
     summary:
       "List the captured workspace changes: each file's path, scope and own revision, with no bytes or patches. Relist when a file read answers 409 revision_mismatch",
@@ -192,6 +249,22 @@ const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
     input: execSchema,
     success: { status: 200, schema: execResultSchema, stream: true },
     idempotent: true,
+  },
+  'POST /v1/sandboxes/:id/terminals': {
+    summary:
+      'Open one interactive login shell on a pseudo-terminal as the workload user. The terminal outlives its connection: output written while no client is attached is kept (the newest 64 KiB) and replayed on the next connect. A terminal with no client for 10 minutes, or open for 24 hours, is closed',
+    input: terminalCreateSchema,
+    success: { status: 201, schema: terminalInfoSchema, locationHeader: true },
+    idempotent: true,
+  },
+  'GET /v1/sandboxes/:id/terminals/:tid/connect': {
+    summary:
+      'Attach to one terminal over a WebSocket. Binary frames carry terminal bytes both ways. The client sends {"type":"resize","cols":N,"rows":N} text frames; the sandbox sends one {"type":"exit","exitCode":N|null,"signal":S|null} text frame before it closes with 1000. A newer connection replaces this one (close 4000). Close 4001 means the credential expired or was revoked: reconnect with a new one. Close 4004 means the terminal does not exist: do not reconnect. Any other close without an exit frame can reconnect',
+    success: { status: 101 },
+  },
+  'DELETE /v1/sandboxes/:id/terminals/:tid': {
+    summary: 'Hang up one terminal; an attached client gets its exit frame',
+    success: { status: 200, schema: z.strictObject({ closed: z.literal(true) }) },
   },
   'GET /v1/sandboxes/:id/files': {
     summary: 'Read one workspace file',
@@ -259,12 +332,9 @@ const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
     idempotent: true,
   },
   'POST /v1/chats/:id/messages': {
-    summary: 'Queue one user turn',
+    summary: 'Queue one user turn on the existing chat. Queued delivery is not execution',
     input: sendMessageSchema,
-    success: {
-      status: 200,
-      schema: z.strictObject({ messageId: z.string().nullable(), delivery: z.string() }),
-    },
+    success: { status: 200, schema: sendMessageResponseSchema },
     idempotent: true,
   },
   'GET /v1/chats/:id/turns/:messageId': {
@@ -287,16 +357,23 @@ const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
     success: { status: 200, schema: toolRefSchema },
   },
   'GET /v1/chats/:id/interactions': {
-    summary: 'List pending interactions',
+    summary:
+      'List pending interactions. Factory workflow tokens see questions on their own chat only',
     success: { status: 200, schema: interactionsResponse },
   },
   'POST /v1/chats/:id/interactions/:iid/reply': {
-    summary: 'Answer a pending interaction',
+    summary:
+      'Answer a pending interaction. For Factory, the question is settled only after the runtime confirms the answer',
     input: replyInteractionSchema,
+    success: { status: 200, schema: replyInteractionResponseSchema },
+    accepted: FACTORY_QUESTION_ACCEPTED,
   },
   'POST /v1/chats/:id/interactions/:iid/reject': {
-    summary: 'Reject a pending interaction',
+    summary:
+      'Reject a pending interaction without stopping the chat. Factory may reject pending questions only',
     input: rejectInteractionSchema,
+    success: { status: 200, schema: rejectInteractionResponseSchema },
+    accepted: FACTORY_QUESTION_ACCEPTED,
   },
   'POST /v1/chats/:id/interrupt': { summary: 'Interrupt the executing turn only' },
   'POST /v1/chats/:id/stop': { summary: "Cancel this chat's open messages" },
@@ -330,15 +407,7 @@ const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
     summary:
       'Build the environment snapshot at an expected configuration revision. Requires a ready BYOC connection or paid managed compute, the $1 balance minimum, and an Idempotency-Key. A conflict answers 409 build_in_progress, build_revision_changed or build_cleanup_pending',
     input: requestEnvironmentBuildBodySchema,
-    success: {
-      status: 202,
-      schema: z.strictObject({
-        status: z.literal('accepted'),
-        buildId: z.uuid(),
-        created: z.boolean(),
-      }),
-      locationHeader: true,
-    },
+    success: { status: 202, schema: environmentBuildAcceptedSchema, locationHeader: true },
     idempotent: true,
     idempotencyRequired: true,
   },
@@ -399,10 +468,13 @@ function jsonSchema(schema: z.ZodType): Record<string, unknown> {
 
 const binaryContent = { schema: { type: 'string', format: 'binary' } };
 
-function successResponse(success: Success) {
+function successResponse(
+  success: Success,
+  schemaOf: (schema: z.ZodType) => Record<string, unknown>
+) {
   const content: Record<string, unknown> = {};
   if (success.schema !== undefined)
-    content['application/json'] = { schema: jsonSchema(success.schema) };
+    content['application/json'] = { schema: schemaOf(success.schema) };
   if (success.binary) content['application/octet-stream'] = binaryContent;
   if (success.stream) {
     content['application/x-ndjson'] = {
@@ -434,9 +506,43 @@ function successResponse(success: Success) {
  * from the supported inputs in the handlers' validation schemas.
  */
 export function v1OpenApiDocument(): Record<string, unknown> {
+  return openApiEntry().document;
+}
+
+/** The cached serialized OpenAPI document, ready to serve without re-serializing. */
+export function v1OpenApiJson(): string {
+  return openApiEntry().json;
+}
+
+function openApiEntry(): OpenApiCacheEntry {
+  const now = Date.now();
+  if (openApiCache !== null && now < openApiCache.expiresAt) return openApiCache;
+  const document = deepFreeze(buildV1OpenApiDocument());
+  openApiCache = {
+    document,
+    json: JSON.stringify(document),
+    expiresAt: now + OPENAPI_CACHE_TTL_MS,
+  };
+  return openApiCache;
+}
+
+function buildV1OpenApiDocument(): Record<string, unknown> {
+  const schemas = new Map<z.ZodType, Record<string, unknown>>();
+  const schemaOf = (schema: z.ZodType): Record<string, unknown> => {
+    let converted = schemas.get(schema);
+    if (converted === undefined) {
+      converted = jsonSchema(schema);
+      schemas.set(schema, converted);
+    }
+    return converted;
+  };
   const paths: Record<string, Record<string, unknown>> = {};
+  const interactiveSecurity = [{ utsAccessToken: [] }, { utsPersonalAccessToken: [] }];
   for (const route of V1_ROUTES) {
     const operation = OPERATIONS[route.id];
+    const factory = FACTORY_WORKFLOW_ROUTES.has(route.id);
+    const factoryMutation =
+      factory && route.method !== 'GET' && route.id !== 'POST /v1/sandboxes/preflight';
     const path = route.path.replace(/:([^/]+)/g, '{$1}');
     const parameters: Array<Record<string, unknown>> = [];
     for (const segment of route.path.split('/')) {
@@ -455,20 +561,28 @@ export function v1OpenApiDocument(): Record<string, unknown> {
         [String(operation.success?.status ?? 200)]: successResponse(
           operation.success ?? {
             status: 200,
-            schema: z.object({}).loose(),
-          }
+            schema: LOOSE_OBJECT_SCHEMA,
+          },
+          schemaOf
         ),
-        ...(operation.accepted ? { 202: successResponse(ACCEPTED) } : {}),
+        ...(operation.accepted
+          ? {
+              202: successResponse(
+                operation.accepted === true ? ACCEPTED : operation.accepted,
+                schemaOf
+              ),
+            }
+          : {}),
         default: {
           description: 'Failure',
-          content: { 'application/json': { schema: jsonSchema(errorEnvelopeSchema) } },
+          content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } },
         },
       },
     };
     if (operation.input !== undefined) {
       document.requestBody = {
         required: true,
-        content: { 'application/json': { schema: jsonSchema(operation.input) } },
+        content: { 'application/json': { schema: schemaOf(operation.input) } },
       };
     }
     if (operation.binaryInput) {
@@ -479,16 +593,19 @@ export function v1OpenApiDocument(): Record<string, unknown> {
     }
     if (route.id === 'GET /v1/openapi.json') document.security = [];
     else {
+      if (factory) document.security = [...interactiveSecurity, { utsFactoryWorkflowToken: [] }];
       parameters.push({
         name: 'X-Kilocode-OrganizationId',
         in: 'header',
         required: false,
-        description: 'Selects the organization for an organization-scoped request.',
+        description: factory
+          ? 'Selects the organization for an organization-scoped request. Required for Factory workflow tokens.'
+          : 'Selects the organization for an organization-scoped request.',
         schema: { type: 'string', format: 'uuid' },
       });
     }
     if (operation.query !== undefined) {
-      const query = jsonSchema(operation.query) as {
+      const query = schemaOf(operation.query) as {
         properties?: Record<string, unknown>;
         required?: string[];
       };
@@ -501,13 +618,15 @@ export function v1OpenApiDocument(): Record<string, unknown> {
         });
       }
     }
-    if (operation.idempotent === true) {
+    if (operation.idempotent === true || factoryMutation) {
       parameters.push({
         name: 'Idempotency-Key',
         in: 'header',
         required: operation.idempotencyRequired === true,
-        description:
-          route.id === 'DELETE /v1/chats/:id'
+        description: factoryMutation
+          ? 'Required for Factory workflow tokens. Use a stable key of 1 to 255 printable ASCII characters and retry with the same method, target, and body.' +
+            (operation.idempotent ? ' Standard interactive requests replay for 24 hours.' : '')
+          : route.id === 'DELETE /v1/chats/:id'
             ? 'Recommended for resumable chat deletion. Replays one answer for 24 hours. Use 1 to 255 printable ASCII characters.'
             : 'Replays one answer for 24 hours; 1 to 255 printable ASCII characters.',
         schema: { type: 'string', minLength: 1, maxLength: 255, pattern: '^[ -~]+$' },
@@ -537,18 +656,23 @@ export function v1OpenApiDocument(): Record<string, unknown> {
           scheme: 'bearer',
           description: 'A UTS personal access token for one sandboxes.v1.* scope.',
         },
+        utsFactoryWorkflowToken: {
+          type: 'http',
+          scheme: 'bearer',
+          description: 'A development-only UTS Factory workflow token for sandboxes.v1.use.',
+        },
       },
       schemas: {
-        Sandbox: jsonSchema(sandboxInfoSchema),
-        Process: jsonSchema(processInfoSchema),
-        ExecResult: jsonSchema(execResultSchema),
-        Chat: jsonSchema(chatInfoSchema),
-        Turn: jsonSchema(turnSchema),
-        Interaction: jsonSchema(interactionSchema),
-        Error: jsonSchema(errorEnvelopeSchema),
+        Sandbox: schemaOf(sandboxInfoSchema),
+        Process: schemaOf(processInfoSchema),
+        ExecResult: schemaOf(execResultSchema),
+        Chat: schemaOf(chatInfoSchema),
+        Turn: schemaOf(turnSchema),
+        Interaction: schemaOf(interactionSchema),
+        Error: schemaOf(errorEnvelopeSchema),
       },
     },
-    security: [{ utsAccessToken: [] }, { utsPersonalAccessToken: [] }],
+    security: interactiveSecurity,
     paths,
   };
 }

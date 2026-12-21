@@ -15,6 +15,7 @@ const config: ByokOnlyProvidersConfig = {
       excludes: ['gpt-oss'],
       providers: ['amazon-bedrock'],
       includePaidEnterprise: true,
+      note: 'Requires a customer-managed key.',
     },
     {
       includes: ['claude'],

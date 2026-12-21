@@ -38,6 +38,7 @@ export default function OrganizationUsageRoute() {
     [['usageAnalytics', 'getSummary']],
     [['usageAnalytics', 'getTimeseries']],
     [['usageAnalytics', 'getBreakdown']],
+    [['computeBilling', 'charges']],
   ]);
   if (stale) {
     return null;

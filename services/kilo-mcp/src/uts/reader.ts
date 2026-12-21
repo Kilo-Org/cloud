@@ -9,7 +9,7 @@ import {
   KILO_MCP_CATALOG_READ_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   THIRD_PARTY_CLIENTS,
-  resourceOriginOf,
+  WORKLOAD_OIDC_CLIENT_ID,
   type UtsEnvironment,
   type UtsScopeEntry,
   utsVerifierScopeRegistry,
@@ -38,36 +38,31 @@ export function resourceMetadataUrlOf(resource: string): string {
 export type KiloMcpUtsDeployment = {
   environment: UtsEnvironment;
   issuer: string;
+  resource: string;
   sources: { jwks: JwksSource; revocation: RevocationFeedSource; bootstrap?: UtsBootstrapSource };
   scopeRegistry: (scope: string) => UtsScopeEntry | null;
   orgPendingInteractionsEnabled?: boolean;
   delegation: KiloApiDelegation;
 };
 
-/** null while the deployment has no UTS wiring; a UTS bearer then gets 500, never a fallback. */
-type KiloMcpUtsDeploymentOf<ReaderEnv> = (
-  env: ReaderEnv,
-  waitUntil?: WaitUntil
-) => KiloMcpUtsDeployment | null;
-
 export type UtsReadDecision =
   | { kind: 'accepted'; props: UtsGrantProps }
   | { kind: 'refused'; response: Response; reason: string };
 
-type KiloMcpUts<ReaderEnv> = {
+type KiloMcpUts = {
   /** Verify the MCP audience and catalog scope without exchanging the bearer. */
   read(
     token: string,
     request: Request,
-    env: ReaderEnv,
+    deployment: KiloMcpUtsDeployment,
     waitUntil: WaitUntil
   ): Promise<UtsReadDecision>;
-  /** The handler credentials of an accepted UTS caller, or null when the wiring is gone. */
+  /** The handler credentials of an accepted UTS caller. */
   forwardedAuth(
     props: UtsGrantProps,
-    env: ReaderEnv,
+    deployment: KiloMcpUtsDeployment,
     waitUntil: WaitUntil
-  ): UtsForwardedAuth | null;
+  ): UtsForwardedAuth;
 };
 
 const NO_STORE = { 'cache-control': 'no-store' };
@@ -90,6 +85,11 @@ function refused(
 function misconfigured(reason: string): UtsRefusal {
   console.error(JSON.stringify({ event: 'kilo_mcp.uts.misconfigured', reason }));
   return refused(500, 'server_misconfigured', reason);
+}
+
+/** The 500 refusal for a UTS bearer whose deployment is not wired; never a legacy fallback. */
+export function misconfiguredResponse(reason: string): Response {
+  return misconfigured(reason).response;
 }
 
 /** A Client ID Metadata Document URL: HTTPS with a path, no credentials, query or fragment. */
@@ -120,9 +120,7 @@ function clientAllowed(entry: UtsScopeEntry, clientId: string): boolean {
  * The UTS reader of `/mcp`. Create it at module scope: it holds one verifier for the isolate's
  * deployment, built on first use, so its key set and feed copy serve every later request.
  */
-export function createKiloMcpUts<ReaderEnv>(
-  deploymentOf: KiloMcpUtsDeploymentOf<ReaderEnv>
-): KiloMcpUts<ReaderEnv> {
+export function createKiloMcpUts(): KiloMcpUts {
   const verifiers = new Map<string, Verifier<false>>();
   const authorizer = createKiloApiAuthorizer();
 
@@ -157,11 +155,8 @@ export function createKiloMcpUts<ReaderEnv>(
   }
 
   return {
-    async read(token, request, env, waitUntil) {
-      const deployment = deploymentOf(env);
-      if (deployment === null) return misconfigured('uts_not_wired');
-      const resource = resourceOriginOf(deployment.environment, KILO_MCP_AUDIENCE);
-      if (resource === null) return misconfigured('no_resource_for_environment');
+    async read(token, request, deployment, waitUntil) {
+      const resource = deployment.resource;
       // Every 401 and insufficient-scope 403 names the resource metadata, so an MCP client can
       // rediscover the authorization server (RFC 9728, design 7).
       const challenged = (
@@ -175,7 +170,8 @@ export function createKiloMcpUts<ReaderEnv>(
             error === 'insufficient_scope' ? `, scope="${scope}"` : ''
           }, resource_metadata="${resourceMetadataUrlOf(resource)}"`,
         });
-      if (request.url !== resource) {
+      const requestUrl = new URL(request.url);
+      if (`${requestUrl.origin}${requestUrl.pathname}` !== resource) {
         return challenged(401, 'invalid_token', 'resource');
       }
 
@@ -234,7 +230,13 @@ export function createKiloMcpUts<ReaderEnv>(
         return challenged(403, 'insufficient_scope', 'scope_unregistered', catalogScope);
       }
       if (entry.privileged || entry.patEligible) return misconfigured('scope_contract');
-      if (!clientAllowed(entry, caller.clientId)) {
+      const isWorkloadServiceAccount =
+        caller.clientId === WORKLOAD_OIDC_CLIENT_ID &&
+        caller.subject.startsWith('bot-sa-') &&
+        caller.org !== null &&
+        (catalogScope === KILO_MCP_CATALOG_READ_SCOPE ||
+          catalogScope === KILO_MCP_CATALOG_INVOKE_SCOPE);
+      if (!isWorkloadServiceAccount && !clientAllowed(entry, caller.clientId)) {
         return challenged(403, 'insufficient_scope', 'client_not_allowed', catalogScope);
       }
       if (result.claims.exp - result.claims.iat > entry.maxLifetimeSeconds) {
@@ -257,11 +259,8 @@ export function createKiloMcpUts<ReaderEnv>(
       };
     },
 
-    forwardedAuth(props, env, waitUntil) {
-      const deployment = deploymentOf(env, waitUntil);
-      if (deployment === null) return null;
-      const resource = resourceOriginOf(deployment.environment, KILO_MCP_AUDIENCE);
-      if (resource === null) return null;
+    forwardedAuth(props, deployment, waitUntil) {
+      const resource = deployment.resource;
       return {
         credential: 'uts',
         utsSessionId: props.sid,

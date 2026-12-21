@@ -37,6 +37,7 @@ function harness(environment?: string, url = environment === 'production' ? PROD
   const mint = vi.fn(async (request: MintRequest) => minted(request));
   vi.stubGlobal('fetch', urlFetch);
   const env = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     CLOUD_AGENT_NEXT_URL: url,
     ENVIRONMENT: environment,
     STS: { mintTokens: mint },
@@ -85,9 +86,10 @@ describe('Cloud Agent Next caller transport', () => {
       client.prepareSession({ ...customerHeaders, ...(await credential('prepare')) }, input)
     ).resolves.toEqual(output);
     expect(secretRead).not.toHaveBeenCalled();
-    expect(mint).toHaveBeenCalledExactlyOnceWith({
-      tokens: [{ audience: 'cloud-agent-next', scope: 'cloud-agent-next:session.prepare' }],
-    });
+    expect(mint).toHaveBeenCalledExactlyOnceWith(
+      { tokens: [{ audience: 'cloud-agent-next', scope: 'cloud-agent-next:session.prepare' }] },
+      expect.any(String)
+    );
     expect(urlFetch).toHaveBeenCalledExactlyOnceWith(`${PRODUCTION_URL}/trpc/prepareSession`, {
       method: 'POST',
       redirect: 'manual',

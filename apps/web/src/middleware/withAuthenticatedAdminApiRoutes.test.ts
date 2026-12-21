@@ -8,7 +8,7 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { rootRouter } from '@/routers/root-router';
-import type { NextFetchEvent } from 'next/server';
+import type { NextFetchEvent, NextMiddleware } from 'next/server';
 import type { JWT } from 'next-auth/jwt';
 import type {
   NextAuthMiddlewareOptions,
@@ -107,7 +107,7 @@ function nextFetchEvent(): NextFetchEvent {
 }
 
 async function callMiddleware(pathname: string, session: Session, cookie?: string) {
-  const nextMiddleware: NextMiddlewareWithAuth = jest.fn(
+  const nextMiddleware: NextMiddleware = jest.fn(
     async () => new Response(NEXT_MIDDLEWARE_BODY, { status: 200 })
   );
   const middleware = withAuthenticatedAdminApiRoutes(nextMiddleware);

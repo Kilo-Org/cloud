@@ -28,6 +28,20 @@ interface HttpCaller extends HttpPlugins {
   readonly config: HttpConfig;
 }
 
+/** Where a call gets the handle that cancels it: read off the global, never required. */
+interface AbortHandle {
+  readonly signal: AbortLike;
+  readonly abort: () => void;
+}
+
+interface AbortHost {
+  readonly AbortController?: new () => AbortHandle;
+}
+
+const host: AbortHost = globalThis;
+const abortHandle = (): Effect.Effect<AbortHandle | undefined> =>
+  Effect.sync(() => (host.AbortController === undefined ? undefined : new host.AbortController()));
+
 const organizationHeader = 'x-kilocode-organizationid';
 
 /**
@@ -113,5 +127,5 @@ const post = (caller: HttpCaller, sending: Sending): Effect.Effect<HttpResponse,
     Effect.retry(caller.retry.schedule)
   );
 
-export type { HttpCaller, HttpConfig, OrgContext };
-export { post };
+export type { AbortHandle, HttpCaller, HttpConfig, OrgContext };
+export { abortHandle, post };

@@ -142,7 +142,6 @@ function makeRequest(params: {
   const sendCloudAgentSessionNotification =
     params.sendCloudAgentSessionNotification ?? vi.fn(async () => ({ dispatched: true }));
   const env = {
-    DIRECT_INGEST_PERCENT: '100',
     DIRECT_INGEST_MAX_BYTES: '4194304',
     HYPERDRIVE: { connectionString: 'postgres://unused' },
     SESSION_INGEST_R2: { put: vi.fn(), delete: vi.fn() },
@@ -708,5 +707,51 @@ describe('closed turns in direct ingest', () => {
 
     expect((await handleDirectIngestRequest(request)).status).toBe(200);
     expect(recordClosedTurns).not.toHaveBeenCalled();
+  });
+});
+
+describe('transient direct ingest failures', () => {
+  it('returns a retryable 503 when ingest and fallback staging fail transiently', async () => {
+    vi.mocked(stageAndEnqueue).mockClear();
+    vi.mocked(stageAndEnqueue).mockRejectedValueOnce(
+      new StageAndEnqueueError(
+        'staging_upload',
+        new Error('put: We encountered an internal error. Please try again. (10001)')
+      )
+    );
+    const ingest = vi.fn(async () => {
+      throw Object.assign(new Error('Durable Object reset because its code was updated.'), {
+        retryable: true,
+      });
+    });
+    const { request } = makeRequest({
+      items: [{ type: 'message', data: { id: 'msg_1' } }],
+      sessionRow: { parentSessionId: null },
+      ingest,
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    try {
+      const result = await handleDirectIngestRequest(request);
+
+      expect(result.status).toBe(503);
+      expect(result.headers).toEqual({ 'cache-control': 'no-store', 'retry-after': '5' });
+      expect(result.body).toEqual({
+        success: false,
+        error: 'Service temporarily unavailable',
+      });
+      expect(warn).toHaveBeenCalledWith({
+        event: 'direct_ingest_unavailable',
+        stage: 'staging_upload',
+        outcome: 'transient_failure',
+      });
+      const logged = JSON.stringify(warn.mock.calls);
+      expect(logged).not.toContain('usr_agent');
+      expect(logged).not.toContain('ses_agent');
+      expect(logged).not.toContain('Durable Object');
+      expect(logged).not.toContain('We encountered an internal error');
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

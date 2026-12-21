@@ -1,6 +1,5 @@
-import { and, count, isNull, not, or, sql } from 'drizzle-orm';
+import { count, sql } from 'drizzle-orm';
 import { kilocode_users } from '@kilocode/db';
-import { goneOrDeletingBlockedReasonSql } from '@kilocode/db/user-soft-delete';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { extractEmailDomain } from '@/lib/email-domain';
 import {
@@ -8,17 +7,7 @@ import {
   BACKFILL_BATCHES_PER_REQUEST,
   type BackfillBatchResult,
 } from '@/lib/backfills/batch';
-
-// Skip soft-deleted and deletion-in-progress users. Soft-deleted emails are
-// already anonymized; in-progress emails are still real, but backfill must not
-// race with deletion.
-export const emailDomainBackfillCandidates = and(
-  isNull(kilocode_users.email_domain),
-  or(
-    isNull(kilocode_users.blocked_reason),
-    not(goneOrDeletingBlockedReasonSql(kilocode_users.blocked_reason))
-  )
-);
+import { emailDomainBackfillCandidates } from './email-candidates';
 
 export async function countMissingEmailDomains(): Promise<number> {
   const [result] = await db

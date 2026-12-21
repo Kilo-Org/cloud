@@ -357,8 +357,11 @@ const ASN1_CLASS_CONTEXT = 3;
  * are tolerated, so a malformed value returns null instead of a partial read.
  */
 export function parseAppleAttestNonceExtension(extnValue: Buffer): Buffer | null {
-  const { result, offset } = asn1js.fromBER(extnValue);
-  if (offset === -1 || offset !== extnValue.length) return null;
+  const { result, offset } = asn1js.fromBER(extnValue, {
+    encodingRules: 'DER',
+    requireFullInput: true,
+  });
+  if (offset === -1) return null;
 
   if (!(result instanceof asn1js.Sequence)) return null;
   const sequenceItems = result.valueBlock.value;

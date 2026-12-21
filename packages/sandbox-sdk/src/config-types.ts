@@ -1,4 +1,11 @@
 import { z } from 'zod';
+import {
+  environmentBuildAcceptedSchema,
+  environmentBuildCancelResultSchema,
+  environmentBuildLogsSchema,
+  environmentBuildStatusSchema,
+  environmentBuildSummarySchema,
+} from './environment-build-status.js';
 
 // Public configuration DTOs from /v1/openapi.json. The server validates repository
 // access, setup scripts and which destinations may receive network secrets.
@@ -12,6 +19,8 @@ const ENVIRONMENT_LIMITS = {
 };
 const ENVIRONMENT_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const NETWORK_SECRET_LIMITS = { MAX_SECRETS: 20, MAX_HOSTS: 10 };
+// Mirrors ENVIRONMENT_SETUP_LIMITS.MAX_REQUIRED_HOSTS in the shared contracts.
+const MAX_REQUIRED_HOSTS = 50;
 const MAX_PROFILE_COMMANDS = 20;
 const MAX_PROFILE_COMMAND_LENGTH = 500;
 const MAX_PROFILE_VARS = ENVIRONMENT_LIMITS.MAX_VARS;
@@ -19,8 +28,6 @@ const setupScriptSchema = z.string().max(16000);
 const SELECTABLE_SANDBOX_ALLOCATIONS = [
   'cloudflare-containers-standard-3',
   'cloudflare-containers-standard-4',
-  'vercel-small',
-  'vercel-large',
   'aws-ec2-4g',
   'aws-ec2-8g',
   'aws-ec2-8g-4vcpu',
@@ -80,7 +87,9 @@ const environmentPlainVarsSchema = z
 
 const environmentSecretsSchema = z
   .record(environmentKeySchema, z.string().max(ENVIRONMENT_LIMITS.MAX_SECRET_VALUE_LENGTH))
-  .refine(vars => Object.keys(vars).length <= ENVIRONMENT_LIMITS.MAX_VARS);
+  .refine(vars => Object.keys(vars).length <= ENVIRONMENT_LIMITS.MAX_VARS, {
+    message: `Maximum ${ENVIRONMENT_LIMITS.MAX_VARS} variables and secrets allowed`,
+  });
 
 const environmentCommandsSchema = z
   .array(setupScriptSchema.min(1))
@@ -101,7 +110,7 @@ const environmentSecretChangesSchema = z
 
 const environmentSandboxAllocationSchema = z.enum(SELECTABLE_SANDBOX_ALLOCATIONS).nullable();
 
-const environmentRequiredHostsSchema = z.array(egressDomainSchema).max(ENVIRONMENT_LIMITS.MAX_VARS);
+const environmentRequiredHostsSchema = z.array(egressDomainSchema).max(MAX_REQUIRED_HOSTS);
 
 /** One repository selected by a caller. GitLab names a project path, not a clone URL. */
 const environmentRepositorySelectionSchema = z.discriminatedUnion('platform', [
@@ -327,6 +336,63 @@ const profileMcpServerResponseSchema = z.object({
   updatedAt: z.string(),
 });
 
+// Mirrors AgentConfigSchema in @kilocode/db/schema-types without adding a runtime dependency.
+const permissionActionSchema = z.enum(['allow', 'ask', 'deny']);
+const permissionActionOrNullSchema = z.union([permissionActionSchema, z.null()]);
+const permissionRuleSchema = z.union([
+  permissionActionOrNullSchema,
+  z.record(z.string(), permissionActionOrNullSchema),
+]);
+const permissionConfigSchema = z.union([
+  permissionActionSchema,
+  z
+    .object({
+      read: permissionRuleSchema.optional(),
+      edit: permissionRuleSchema.optional(),
+      glob: permissionRuleSchema.optional(),
+      grep: permissionRuleSchema.optional(),
+      list: permissionRuleSchema.optional(),
+      bash: permissionRuleSchema.optional(),
+      task: permissionRuleSchema.optional(),
+      external_directory: permissionRuleSchema.optional(),
+      todowrite: permissionActionOrNullSchema.optional(),
+      question: permissionActionOrNullSchema.optional(),
+      webfetch: permissionActionOrNullSchema.optional(),
+      websearch: permissionActionOrNullSchema.optional(),
+      codesearch: permissionActionOrNullSchema.optional(),
+      doom_loop: permissionActionOrNullSchema.optional(),
+      lsp: permissionRuleSchema.optional(),
+      skill: permissionRuleSchema.optional(),
+      agent_manager: permissionRuleSchema.optional(),
+    })
+    .catchall(permissionRuleSchema),
+]);
+const agentVisibilitySchema = z.enum(['subagent', 'primary', 'all']);
+const agentColorSchema = z.union([
+  z.string().regex(/^#[0-9a-fA-F]{6}$/),
+  z.enum(['primary', 'secondary', 'accent', 'success', 'warning', 'error', 'info']),
+]);
+const agentConfigSchema = z
+  .object({
+    prompt: z.string().max(50_000).optional(),
+    description: z.string().max(2000).optional(),
+    mode: agentVisibilitySchema.optional(),
+    model: z.string().max(200).nullable().optional(),
+    variant: z.string().max(50).optional(),
+    temperature: z.number().optional(),
+    top_p: z.number().optional(),
+    steps: z.number().int().positive().optional(),
+    hidden: z.boolean().optional(),
+    disable: z.boolean().optional(),
+    color: agentColorSchema.optional(),
+    permission: permissionConfigSchema.optional(),
+    options: z.record(z.string(), z.unknown()).optional(),
+  })
+  .refine(c => !c.variant || (typeof c.model === 'string' && c.model.length > 0), {
+    message: 'variant requires a model — variants are model-specific',
+    path: ['variant'],
+  });
+
 const profileResponseSchema = z.object({
   id: z.uuid(),
   name: z.string(),
@@ -357,7 +423,7 @@ const profileResponseSchema = z.object({
       id: z.uuid(),
       slug: z.string(),
       name: z.string(),
-      config: z.record(z.string(), z.unknown()),
+      config: agentConfigSchema,
       createdAt: z.string(),
       updatedAt: z.string(),
     })
@@ -391,107 +457,6 @@ const profileResponseSchema = z.object({
 
 const successResponseSchema = z.object({ success: z.boolean() });
 const createProfileResponseSchema = z.object({ id: z.uuid() });
-const ENVIRONMENT_BUILD_PUBLIC_STATES = [
-  'queued',
-  'preparing',
-  'capturing',
-  'publishing',
-  'stopping',
-  'succeeded',
-  'failed',
-  'canceled',
-  'obsolete',
-] as const;
-
-const environmentBuildSummarySchema = z
-  .object({
-    buildId: z.string().uuid(),
-    revision: z.number().int().positive(),
-    trigger: z.enum(['manual', 'session']),
-    state: z.enum(ENVIRONMENT_BUILD_PUBLIC_STATES),
-    /** The terminal state a stopping build enters once cleanup is confirmed. */
-    outcome: z.enum(['succeeded', 'failed', 'canceled', 'obsolete']).nullable(),
-    step: z.enum(['clone', 'setup', 'cleanup', 'archive']).nullable(),
-    failureReason: z.string().nullable(),
-    failureDetail: z.string().nullable(),
-    sourceCommit: z.string().nullable(),
-    sourceBranch: z.string().nullable(),
-    setupDurationMs: z.number().int().nonnegative().nullable(),
-    createdAt: z.number().int(),
-    finishedAt: z.number().int().nullable(),
-    cleanup: z.enum(['not_started', 'pending', 'confirmed', 'failing']),
-    logTruncated: z.boolean(),
-  })
-  .strict();
-
-const environmentSnapshotSummarySchema = z
-  .object({
-    buildId: z.string().uuid(),
-    revision: z.number().int().positive(),
-    /** A V2 snapshot leaves the singleton commit and branch null. */
-    sourceCommit: z.string().nullable(),
-    sourceBranch: z.string().nullable(),
-    /** The commit each repository of a V2 snapshot was built at; absent for V1. */
-    repositories: z
-      .array(z.object({ repoFullName: z.string(), commit: z.string() }).strict())
-      .optional(),
-    capturedAt: z.number().int(),
-    size: z.number().nonnegative().nullable(),
-    setupDurationMs: z.number().int().nonnegative(),
-    /**
-     * `revision`: a newer configuration exists; `age`: older than the refresh age;
-     * `image`: built for another sandbox image or runtime ABI. A snapshot from an
-     * earlier image stays usable; one for another runtime ABI does not.
-     */
-    stale: z.enum(['revision', 'age', 'image']).nullable(),
-    expiresAt: z.number().int(),
-  })
-  .strict();
-
-const environmentBuildStatusSchema = z
-  .object({
-    environmentId: z.string().uuid(),
-    /** False when the environment's provider cannot build snapshots. */
-    supported: z.boolean(),
-    unsupportedReason: z.string().nullable(),
-    configurationRevision: z.number().int().positive(),
-    activeBuild: environmentBuildSummarySchema.nullable(),
-    latestBuild: environmentBuildSummarySchema.nullable(),
-    published: environmentSnapshotSummarySchema.nullable(),
-    automaticBackoff: z
-      .object({
-        revision: z.number().int().positive(),
-        failures: z.number().int().nonnegative(),
-        nextAttemptAt: z.number().int(),
-      })
-      .strict()
-      .nullable(),
-    /** A fresh session start that takes longer than this times out. */
-    sessionPreparationBudgetMs: z.number().int().positive(),
-  })
-  .strict();
-
-const environmentBuildLogsSchema = z
-  .object({
-    buildId: z.string().uuid(),
-    lines: z.array(z.object({ seq: z.number().int(), text: z.string() }).strict()),
-    /** Pass back to read the following lines. */
-    nextCursor: z.number().int().nonnegative(),
-    truncated: z.boolean(),
-    /** The build is terminal: no more lines will arrive. */
-    complete: z.boolean(),
-  })
-  .strict();
-
-const environmentBuildAcceptedSchema = z.object({
-  status: z.literal('accepted'),
-  buildId: z.uuid(),
-  created: z.boolean(),
-});
-
-const environmentBuildCancelResultSchema = z
-  .object({ status: z.enum(['canceling', 'canceled', 'not_active']) })
-  .strict();
 
 export const configInput = {
   environment: createEnvironmentBodySchema,

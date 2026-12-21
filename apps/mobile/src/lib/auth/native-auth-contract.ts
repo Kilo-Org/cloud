@@ -1,6 +1,16 @@
 import * as z from 'zod';
 
 import { parseTimestamp } from '@kilocode/app-shared/utils';
+import {
+  ADMISSION_RECOVERY_UNKNOWN_KEY,
+  type AdmissionRecoveryHint,
+  parseAdmissionRecoveryHint,
+  parsePendingLinkFailureReason,
+  type PendingLinkFailureReason,
+} from '@kilocode/app-shared/auth';
+
+export { ADMISSION_RECOVERY_UNKNOWN_KEY };
+export type { AdmissionRecoveryHint, PendingLinkFailureReason };
 
 const tokenResponseSchema = z.object({ token: z.string().min(1) });
 const tokenPairSchema = z.object({
@@ -26,22 +36,6 @@ const errorResponseSchema = z.object({
   recovery: z.unknown().optional(),
 });
 
-/**
- * The one refused-admission recovery the client may run itself: this device
- * asserted with a key id the server has never stored, so dropping the stored id
- * and attesting a new key repairs it.
- *
- * The server sets this only on a 403 `ADMISSION_REQUIRED` that it answered
- * before any provider call, OTP reservation, ticket consumption, or settlement.
- * Any other value is ignored, so a new server-side hint cannot silently turn on
- * a client behavior that does not exist yet.
- */
-export const ADMISSION_RECOVERY_UNKNOWN_KEY = 'IOS_ASSERTION_UNKNOWN_KEY';
-
-const admissionRecoveryHintSchema = z.literal(ADMISSION_RECOVERY_UNKNOWN_KEY);
-
-export type AdmissionRecoveryHint = typeof ADMISSION_RECOVERY_UNKNOWN_KEY;
-
 const signupMethodsSchema = z.array(z.string());
 
 const pendingLinkOfferSchema = z.object({
@@ -52,14 +46,6 @@ const pendingLinkOfferSchema = z.object({
   emailCode: z.boolean(),
   expiresAt: z.iso.datetime({ offset: true }),
 });
-
-const PENDING_LINK_FAILURE_REASONS = [
-  'EXPIRED',
-  'WRONG_ACCOUNT',
-  'ACCOUNT-ALREADY-LINKED',
-  'PROVIDER-ALREADY-LINKED',
-  'LINKING-FAILED',
-] as const;
 
 const pendingLinkResultSchema = z.discriminatedUnion('status', [
   z.object({ status: z.literal('linked'), provider: z.string().min(1) }),
@@ -79,8 +65,6 @@ export type PendingLinkOffer = {
   emailCode: boolean;
   expiresAt: number;
 };
-
-export type PendingLinkFailureReason = (typeof PENDING_LINK_FAILURE_REASONS)[number];
 
 /** What happened to the pending link a successful sign-in carried. */
 export type PendingLinkResult =
@@ -109,8 +93,7 @@ export function parsePendingLinkResult(value: unknown): PendingLinkResult | unde
     return parsed;
   }
   // A reason this build does not know still tells the person the link did not happen.
-  const reason = PENDING_LINK_FAILURE_REASONS.find(known => known === parsed.reason);
-  return { status: 'failed', reason: reason ?? 'LINKING-FAILED' };
+  return { status: 'failed', reason: parsePendingLinkFailureReason(parsed.reason) };
 }
 
 type TokenPairExtras = { created?: boolean; pendingLink?: PendingLinkResult };
@@ -259,13 +242,13 @@ export function parseAuthError(value: unknown):
   }
   const methods = signupMethodsSchema.safeParse(result.data.methods);
   const pendingLink = parsePendingLinkOffer(result.data.pendingLink);
-  const recovery = admissionRecoveryHintSchema.safeParse(result.data.recovery);
+  const recovery = parseAdmissionRecoveryHint(result.data.recovery);
   return {
     code: result.data.error,
     ssoOrganizationId: result.data.ssoOrganizationId,
     signupMethods: methods.success ? methods.data : undefined,
     ...(pendingLink ? { pendingLink } : {}),
-    ...(recovery.success ? { recovery: recovery.data } : {}),
+    ...(recovery ? { recovery } : {}),
   };
 }
 

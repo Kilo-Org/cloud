@@ -1,5 +1,6 @@
 import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { createTRPCRouter, baseProcedure } from '@kilocode/web-shared/lib/trpc/init';
+import { assertSignedOrganizationScope } from '@kilocode/web-shared/routers/organizations/utils';
 import { TRPCError } from '@trpc/server';
 import type { DeferredWorkGrantSettlement } from '@/lib/agent-config/db/agent-configs';
 import * as z from 'zod';
@@ -15,7 +16,7 @@ import {
 import type { CodeReviewAgentConfig, RepositoryModelOverride } from '@/lib/agent-config/core/types';
 import { agentVariantSchema } from '@/routers/cloud-agent-next-schemas';
 import {
-  CodeReviewSandboxAllocationSchema,
+  StoredCodeReviewSandboxAllocationSchema,
   ReviewGuidelineSourceRepositoriesSchema,
 } from '@kilocode/db/schema-types';
 import { fetchGitHubRepositoriesForUser } from '@/lib/cloud-agent/github-integration-helpers';
@@ -132,7 +133,7 @@ const SaveReviewConfigInputSchema = z
     // Organization-only field. Accepted so a non-null value is refused with an
     // explicit reason instead of being silently dropped; personal review
     // settings never store a compute choice.
-    sandboxAllocation: CodeReviewSandboxAllocationSchema.nullable().optional(),
+    sandboxAllocation: StoredCodeReviewSandboxAllocationSchema.nullable().optional(),
     // GitLab-specific: auto-configure webhooks
     autoConfigureWebhooks: z.boolean().optional().default(true),
   })
@@ -185,7 +186,7 @@ const PatchReviewConfigInputSchema = z
     gateThreshold: z.enum(['off', 'all', 'warning', 'critical']).optional(),
     // Organization-only field. Accepted so a non-null value is refused with an
     // explicit reason instead of being silently dropped.
-    sandboxAllocation: CodeReviewSandboxAllocationSchema.nullable().optional(),
+    sandboxAllocation: StoredCodeReviewSandboxAllocationSchema.nullable().optional(),
     // GitLab-specific: auto-configure webhooks. Only consulted when
     // `selectedRepositoryIds` or `selectedRepositoryDelta` is also present in
     // the patch (we only re-sync webhooks in that case, matching the
@@ -214,8 +215,13 @@ function refuseSandboxAllocation(allocation: string | null | undefined): void {
   }
 }
 
+const personalReviewAgentProcedure = baseProcedure.use(({ ctx, next }) => {
+  assertSignedOrganizationScope(ctx, undefined);
+  return next();
+});
+
 export const personalReviewAgentRouter = createTRPCRouter({
-  createManualReviewJob: baseProcedure
+  createManualReviewJob: personalReviewAgentProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsWrite })
     .input(ManualCodeReviewJobInputSchema)
     .mutation(async ({ ctx, input }) => {
@@ -223,21 +229,21 @@ export const personalReviewAgentRouter = createTRPCRouter({
       return await createManualCodeReviewJob({ owner, input });
     }),
 
-  getGitHubStatus: baseProcedure
+  getGitHubStatus: personalReviewAgentProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
     .query(async ({ ctx }) => {
       const owner = { type: 'user' as const, id: ctx.user.id, userId: ctx.user.id };
       return await getGitHubConnectionStatusForOwner(owner);
     }),
 
-  listGitHubRepositories: baseProcedure
+  listGitHubRepositories: personalReviewAgentProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
     .input(z.object({ forceRefresh: z.boolean().optional().default(false) }).optional())
     .query(async ({ ctx, input }) => {
       return await fetchGitHubRepositoriesForUser(ctx.user.id, input?.forceRefresh ?? false);
     }),
 
-  getGitLabStatus: baseProcedure
+  getGitLabStatus: personalReviewAgentProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
     .query(async ({ ctx }) => {
       const owner = { type: 'user' as const, id: ctx.user.id, userId: ctx.user.id };
@@ -299,14 +305,14 @@ export const personalReviewAgentRouter = createTRPCRouter({
       };
     }),
 
-  listGitLabRepositories: baseProcedure
+  listGitLabRepositories: personalReviewAgentProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
     .input(z.object({ forceRefresh: z.boolean().optional().default(false) }).optional())
     .query(async ({ ctx, input }) => {
       return await fetchGitLabRepositoriesForUser(ctx.user.id, input?.forceRefresh ?? false);
     }),
 
-  getReviewConfig: baseProcedure
+  getReviewConfig: personalReviewAgentProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
     .input(z.object({ platform: PlatformSchema }).optional())
     .query(async ({ ctx, input }) => {
@@ -395,7 +401,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
       };
     }),
 
-  saveReviewConfig: baseProcedure
+  saveReviewConfig: personalReviewAgentProcedure
     .input(SaveReviewConfigInputSchema)
     .mutation(async ({ input, ctx }) => {
       try {
@@ -478,6 +484,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
           // consent and never recompute it.
           let settlement: DeferredWorkGrantSettlement = { outcome: 'none', retirements: [] };
           const settleAndThrow = async (error: unknown): Promise<never> => {
+            await writtenConfigRow?.discardPreEnrolledWorkGrants();
             await settleFailedCodeReviewWrite({
               owner,
               platform,
@@ -519,6 +526,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
             }
           }
           if (settlement.outcome === 'superseded') {
+            await writtenConfigRow?.discardPreEnrolledWorkGrants();
             throw new TRPCError({
               code: 'CONFLICT',
               message: 'Code review settings were changed by a newer save. Reload and try again.',
@@ -640,7 +648,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
    * With no stored config, the patch applies to the defaults that
    * `getReviewConfig` returns and creates the row (disabled).
    */
-  patchReviewConfig: baseProcedure
+  patchReviewConfig: personalReviewAgentProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsWrite })
     .input(PatchReviewConfigInputSchema)
     .mutation(async ({ input, ctx }) => {
@@ -799,6 +807,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
           // short-circuit consent and never recompute it.
           let settlement: DeferredWorkGrantSettlement = { outcome: 'none', retirements: [] };
           const settleAndThrow = async (error: unknown): Promise<never> => {
+            await writtenConfigRow?.discardPreEnrolledWorkGrants();
             await settleFailedCodeReviewWrite({
               owner,
               platform,
@@ -846,6 +855,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
             }
           }
           if (settlement.outcome === 'superseded') {
+            await writtenConfigRow?.discardPreEnrolledWorkGrants();
             throw new TRPCError({
               code: 'CONFLICT',
               message: 'Code review settings were changed by a newer save. Reload and try again.',
@@ -959,7 +969,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
    * already stored. It accepts no selection, so it cannot change the review
    * scope or a work grant, and it is available without changing repositories.
    */
-  reconcileGitLabWebhooks: baseProcedure.mutation(async ({ ctx }) => {
+  reconcileGitLabWebhooks: personalReviewAgentProcedure.mutation(async ({ ctx }) => {
     const owner = { type: 'user' as const, id: ctx.user.id, userId: ctx.user.id };
     const config = await getAgentConfigForOwner(owner, 'code_review', PLATFORM.GITLAB);
     if (!config) {
@@ -1007,7 +1017,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
     return { success: true, webhookSync };
   }),
 
-  toggleReviewAgent: baseProcedure
+  toggleReviewAgent: personalReviewAgentProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsWrite })
     .input(
       z.object({

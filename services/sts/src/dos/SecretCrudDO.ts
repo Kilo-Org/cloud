@@ -2,7 +2,8 @@ import { DurableObject } from 'cloudflare:workers';
 import {
   APPROVAL_CHALLENGE_TTL_MS,
   MAX_ACTIVE_REQUESTS_PER_REQUESTER,
-  PENDING_REQUEST_TTL_MS,
+  SECRET_CHANGE_REQUEST_ACTIVE_STATUSES,
+  SecretChangeRequestStatusSchema,
   type SecretChangeOperation,
   type SecretChangeReasonCode,
   type SecretChangeRequestView,
@@ -16,6 +17,7 @@ import {
 } from '../audit/events';
 import { AuditLog, scheduleAlarmAt } from '../audit/log';
 import { RELAY_DELAY_MS } from '../constants';
+import { AUDIT_TABLE_SPECS } from '../db/audit-tables';
 import { readConfig, type Env, type StsConfig } from '../env';
 import { policyIndex } from '../policy';
 import type { PolicyIndex } from '../policy/load';
@@ -37,7 +39,6 @@ import {
   applyReleaseDeleteClaim,
   applyReleaseExecution,
   approversStillAllowed,
-  EXECUTING_GRACE_MS,
   expireIfStale,
   toView,
   type SecretChangeRow,
@@ -53,31 +54,55 @@ import {
  * STS object. No secret value (and no hash of one) ever reaches this object.
  */
 
-type StoredRow = {
-  id: string;
-  operation: string;
-  folder: string;
-  key: string;
-  reason_code: string;
-  ticket_ref: string;
-  requester_sub: string;
-  status: string;
-  approver1_sub: string | null;
-  approver1_at: number | null;
-  approver2_sub: string | null;
-  approver2_at: number | null;
-  rejected_by_sub: string | null;
-  claim_attempt_id: string | null;
-  settlement_auth_attempt_id: string | null;
-  slot_token_hash: string | null;
-  slot_open_count: number;
-  slot_expires_at: number | null;
-  slot_consumed_at: number | null;
-  infisical_version: number | null;
-  failure_code: string | null;
-  created_at: number;
-  updated_at: number;
+type SecretCrudColumnSpec = readonly [column: string, definition: string, mutable?: boolean];
+
+type SecretCrudTableSpec = {
+  readonly name: string;
+  readonly columns: readonly SecretCrudColumnSpec[];
+  readonly primaryKey?: readonly string[];
+  readonly indexes?: readonly { name: string; columns: readonly string[]; unique?: boolean }[];
 };
+
+/** Every persisted `SecretChangeRow` field named once: column, definition, upsert mutability. */
+const SECRET_CHANGE_FIELD_COLUMNS = {
+  id: ['id', 'TEXT PRIMARY KEY'],
+  operation: ['operation', 'TEXT NOT NULL'],
+  folder: ['folder', 'TEXT NOT NULL'],
+  key: ['key', 'TEXT NOT NULL'],
+  reasonCode: ['reason_code', 'TEXT NOT NULL'],
+  ticketRef: ['ticket_ref', 'TEXT NOT NULL'],
+  requesterSub: ['requester_sub', 'TEXT NOT NULL'],
+  status: ['status', 'TEXT NOT NULL', true],
+  approver1Sub: ['approver1_sub', 'TEXT', true],
+  approver1At: ['approver1_at', 'INTEGER', true],
+  approver2Sub: ['approver2_sub', 'TEXT', true],
+  approver2At: ['approver2_at', 'INTEGER', true],
+  rejectedBySub: ['rejected_by_sub', 'TEXT', true],
+  claimAttemptId: ['claim_attempt_id', 'TEXT', true],
+  slotTokenHash: ['slot_token_hash', 'TEXT', true],
+  slotOpenCount: ['slot_open_count', 'INTEGER NOT NULL DEFAULT 0', true],
+  slotExpiresAt: ['slot_expires_at', 'INTEGER', true],
+  slotConsumedAt: ['slot_consumed_at', 'INTEGER', true],
+  infisicalVersion: ['infisical_version', 'INTEGER', true],
+  failureCode: ['failure_code', 'TEXT', true],
+  createdAt: ['created_at', 'INTEGER NOT NULL'],
+  updatedAt: ['updated_at', 'INTEGER NOT NULL', true],
+} as const satisfies Record<keyof SecretChangeRow, SecretCrudColumnSpec>;
+
+const SECRET_CHANGE_FIELD_NAMES = Object.keys(
+  SECRET_CHANGE_FIELD_COLUMNS
+) as (keyof SecretChangeRow)[];
+const SETTLEMENT_AUTH_ATTEMPT_COLUMN = ['settlement_auth_attempt_id', 'TEXT', true] as const;
+const SECRET_CHANGE_COLUMNS = [
+  ...SECRET_CHANGE_FIELD_NAMES.map(field => SECRET_CHANGE_FIELD_COLUMNS[field]),
+  SETTLEMENT_AUTH_ATTEMPT_COLUMN,
+];
+
+type StoredRow = {
+  [
+    K in keyof typeof SECRET_CHANGE_FIELD_COLUMNS as (typeof SECRET_CHANGE_FIELD_COLUMNS)[K][0]
+  ]: SecretChangeRow[K];
+} & { settlement_auth_attempt_id: string | null };
 
 type ChallengeRow = {
   approver_sub: string;
@@ -94,36 +119,27 @@ export type CrudDoResult =
 type StoredChangeRow = SecretChangeRow & { settlementAuthRequired: boolean };
 
 function fromStored(row: StoredRow): StoredChangeRow {
+  const change = Object.fromEntries(
+    SECRET_CHANGE_FIELD_NAMES.map(field => [
+      field,
+      field === 'status'
+        ? SecretChangeRequestStatusSchema.parse(
+            row[SECRET_CHANGE_FIELD_COLUMNS[field][0] as keyof StoredRow]
+          )
+        : row[SECRET_CHANGE_FIELD_COLUMNS[field][0] as keyof StoredRow],
+    ])
+  ) as unknown as SecretChangeRow;
   return {
-    id: row.id,
-    operation: row.operation as SecretChangeOperation,
-    folder: row.folder,
-    key: row.key,
-    reasonCode: row.reason_code as SecretChangeReasonCode,
-    ticketRef: row.ticket_ref,
-    requesterSub: row.requester_sub,
-    status: row.status as SecretChangeRow['status'],
-    approver1Sub: row.approver1_sub,
-    approver1At: row.approver1_at,
-    approver2Sub: row.approver2_sub,
-    approver2At: row.approver2_at,
-    rejectedBySub: row.rejected_by_sub ?? null,
-    claimAttemptId: row.claim_attempt_id,
+    ...change,
     settlementAuthRequired:
       row.settlement_auth_attempt_id !== null &&
       row.settlement_auth_attempt_id === row.claim_attempt_id,
-    slotTokenHash: row.slot_token_hash,
-    slotOpenCount: row.slot_open_count,
-    slotExpiresAt: row.slot_expires_at,
-    slotConsumedAt: row.slot_consumed_at,
-    infisicalVersion: row.infisical_version,
-    failureCode: row.failure_code,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
   };
 }
 
-const ACTIVE_STATUSES = `('pending_approvals', 'approved_awaiting_write', 'executing')`;
+const ACTIVE_STATUSES = `(${SECRET_CHANGE_REQUEST_ACTIVE_STATUSES.map(status => `'${status}'`).join(
+  ', '
+)})`;
 const LEGACY_EXECUTED_READBACK_WINDOW_MS = 60_000;
 
 const WORKER_AUDIT_ACTIONS: Partial<Record<SecretCrudAuditAction, true>> = {
@@ -156,90 +172,63 @@ function parseCursor(cursor: string | undefined): { createdAt: number; id: strin
   return Number.isFinite(createdAt) && id.length > 0 ? { createdAt, id } : null;
 }
 
-/** Tables and indexes created on cold start, before any column alteration below. */
-const SECRET_CRUD_SCHEMA_DDL = `
-        CREATE TABLE IF NOT EXISTS secret_change_requests (
-          id TEXT PRIMARY KEY,
-          operation TEXT NOT NULL,
-          folder TEXT NOT NULL,
-          key TEXT NOT NULL,
-          reason_code TEXT NOT NULL,
-          ticket_ref TEXT NOT NULL,
-          requester_sub TEXT NOT NULL,
-          status TEXT NOT NULL,
-          approver1_sub TEXT,
-          approver1_at INTEGER,
-          approver2_sub TEXT,
-          approver2_at INTEGER,
-          rejected_by_sub TEXT,
-          claim_attempt_id TEXT,
-          settlement_auth_attempt_id TEXT,
-          slot_token_hash TEXT,
-          slot_open_count INTEGER NOT NULL DEFAULT 0,
-          slot_expires_at INTEGER,
-          slot_consumed_at INTEGER,
-          infisical_version INTEGER,
-          failure_code TEXT,
-          created_at INTEGER NOT NULL,
-          updated_at INTEGER NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_secret_change_status_created
-          ON secret_change_requests (status, created_at);
-        CREATE TABLE IF NOT EXISTS approval_challenges (
-          request_id TEXT NOT NULL,
-          approver_sub TEXT NOT NULL,
-          decision TEXT NOT NULL DEFAULT 'approve',
-          nonce_hash TEXT NOT NULL,
-          expires_at INTEGER NOT NULL,
-          consumed_at INTEGER,
-          PRIMARY KEY (request_id, approver_sub)
-        );
-        CREATE TABLE IF NOT EXISTS used_staff_jtis (
-          jti TEXT PRIMARY KEY,
-          used_at INTEGER NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS audit_event (
-          seq INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
-          event TEXT NOT NULL,
-          created_at INTEGER NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS audit_watermark (
-          id INTEGER PRIMARY KEY NOT NULL,
-          relayed_seq INTEGER NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS audit_prune (
-          id INTEGER PRIMARY KEY NOT NULL,
-          pruned_at INTEGER NOT NULL
-        );
-      `;
+/** Every table this object owns, generated into cold-start DDL and additive column migrations. */
+const SECRET_CHANGE_REQUEST_TABLE: SecretCrudTableSpec = {
+  name: 'secret_change_requests',
+  columns: SECRET_CHANGE_COLUMNS,
+  indexes: [{ name: 'idx_secret_change_status_created', columns: ['status', 'created_at'] }],
+};
 
-/**
- * Columns added to tables created before they were recorded inline. SQLite has no
- * `ADD COLUMN IF NOT EXISTS`, so each is added only when `PRAGMA table_info` lacks it and a
- * real migration error propagates instead of reading as "already exists".
- */
-const SECRET_CRUD_ALTER_COLUMNS = [
+const SECRET_CRUD_TABLES: readonly SecretCrudTableSpec[] = [
+  SECRET_CHANGE_REQUEST_TABLE,
   {
-    table: 'approval_challenges',
-    column: 'decision',
-    ddl: `ALTER TABLE approval_challenges ADD COLUMN decision TEXT NOT NULL DEFAULT 'approve'`,
+    name: 'approval_challenges',
+    columns: [
+      ['request_id', 'TEXT NOT NULL'],
+      ['approver_sub', 'TEXT NOT NULL'],
+      ['decision', `TEXT NOT NULL DEFAULT 'approve'`],
+      ['nonce_hash', 'TEXT NOT NULL'],
+      ['expires_at', 'INTEGER NOT NULL'],
+      ['consumed_at', 'INTEGER'],
+    ],
+    primaryKey: ['request_id', 'approver_sub'],
   },
   {
-    table: 'secret_change_requests',
-    column: 'claim_attempt_id',
-    ddl: 'ALTER TABLE secret_change_requests ADD COLUMN claim_attempt_id TEXT',
+    name: 'used_staff_jtis',
+    columns: [
+      ['jti', 'TEXT PRIMARY KEY'],
+      ['used_at', 'INTEGER NOT NULL'],
+    ],
   },
-  {
-    table: 'secret_change_requests',
-    column: 'rejected_by_sub',
-    ddl: 'ALTER TABLE secret_change_requests ADD COLUMN rejected_by_sub TEXT',
-  },
-  {
-    table: 'secret_change_requests',
-    column: 'settlement_auth_attempt_id',
-    ddl: 'ALTER TABLE secret_change_requests ADD COLUMN settlement_auth_attempt_id TEXT',
-  },
-] as const;
+  ...AUDIT_TABLE_SPECS,
+];
+
+function createTableDdl(table: SecretCrudTableSpec): string {
+  const columns = table.columns.map(([column, definition]) => `${column} ${definition}`);
+  if (table.primaryKey !== undefined) columns.push(`PRIMARY KEY (${table.primaryKey.join(', ')})`);
+  return [
+    `CREATE TABLE IF NOT EXISTS ${table.name} (${columns.join(', ')});`,
+    ...(table.indexes ?? []).map(
+      index =>
+        `CREATE ${index.unique === true ? 'UNIQUE ' : ''}INDEX IF NOT EXISTS ${index.name} ON ${table.name} (${index.columns.join(', ')});`
+    ),
+  ].join('\n');
+}
+
+/** Tables and indexes created on cold start, before any additive column migration below. */
+const SECRET_CRUD_SCHEMA_DDL = SECRET_CRUD_TABLES.map(createTableDdl).join('\n');
+
+const SECRET_CHANGE_UPSERT_SQL = (() => {
+  const columns = SECRET_CHANGE_COLUMNS.map(([column]) => column);
+  const assignments = SECRET_CHANGE_COLUMNS.filter(([, , mutable]) => mutable).map(([column]) =>
+    column === SETTLEMENT_AUTH_ATTEMPT_COLUMN[0]
+      ? `${column} = CASE WHEN ? THEN excluded.${column} ELSE secret_change_requests.${column} END`
+      : `${column} = excluded.${column}`
+  );
+  return `INSERT INTO secret_change_requests (${columns.join(', ')})
+       VALUES (${columns.map(() => '?').join(', ')})
+       ON CONFLICT(id) DO UPDATE SET ${assignments.join(', ')}`;
+})();
 
 export class SecretCrudDO extends DurableObject<Env> {
   /** Test-only policy index for synthetic workloads; production reads the compiled index. */
@@ -253,10 +242,18 @@ export class SecretCrudDO extends DurableObject<Env> {
     this.#audit = new AuditLog(ctx.storage, env.AUDIT_QUEUE);
     void ctx.blockConcurrencyWhile(async () => {
       ctx.storage.sql.exec(SECRET_CRUD_SCHEMA_DDL);
-      for (const { table, column, ddl } of SECRET_CRUD_ALTER_COLUMNS) {
-        const columns = ctx.storage.sql.exec<{ name: string }>(`PRAGMA table_info(${table})`);
-        if (![...columns].some(existing => existing.name === column)) {
-          ctx.storage.sql.exec(ddl);
+      // SQLite has no `ADD COLUMN IF NOT EXISTS`: add only what `PRAGMA table_info` lacks,
+      // and let any real DDL/migration error propagate unchanged.
+      for (const table of SECRET_CRUD_TABLES) {
+        const existing = new Set(
+          [...ctx.storage.sql.exec<{ name: string }>(`PRAGMA table_info(${table.name})`)].map(
+            ({ name }) => name
+          )
+        );
+        for (const [column, definition] of table.columns) {
+          if (!existing.has(column)) {
+            ctx.storage.sql.exec(`ALTER TABLE ${table.name} ADD COLUMN ${column} ${definition}`);
+          }
         }
       }
     });
@@ -282,44 +279,8 @@ export class SecretCrudDO extends DurableObject<Env> {
 
   #save(row: SecretChangeRow, settlementAuthAttemptId?: string | null): void {
     this.ctx.storage.sql.exec(
-      `INSERT INTO secret_change_requests (
-         id, operation, folder, key, reason_code, ticket_ref, requester_sub, status,
-         approver1_sub, approver1_at, approver2_sub, approver2_at, rejected_by_sub, claim_attempt_id, slot_token_hash,
-         slot_open_count, slot_expires_at, slot_consumed_at, infisical_version,
-         failure_code, created_at, updated_at, settlement_auth_attempt_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET
-         status = excluded.status, approver1_sub = excluded.approver1_sub,
-         approver1_at = excluded.approver1_at, approver2_sub = excluded.approver2_sub,
-         approver2_at = excluded.approver2_at, rejected_by_sub = excluded.rejected_by_sub, claim_attempt_id = excluded.claim_attempt_id, slot_token_hash = excluded.slot_token_hash,
-         slot_open_count = excluded.slot_open_count,
-         slot_expires_at = excluded.slot_expires_at, slot_consumed_at = excluded.slot_consumed_at,
-         infisical_version = excluded.infisical_version, failure_code = excluded.failure_code,
-         updated_at = excluded.updated_at,
-         settlement_auth_attempt_id = CASE WHEN ?
-           THEN excluded.settlement_auth_attempt_id ELSE secret_change_requests.settlement_auth_attempt_id END`,
-      row.id,
-      row.operation,
-      row.folder,
-      row.key,
-      row.reasonCode,
-      row.ticketRef,
-      row.requesterSub,
-      row.status,
-      row.approver1Sub,
-      row.approver1At,
-      row.approver2Sub,
-      row.approver2At,
-      row.rejectedBySub,
-      row.claimAttemptId,
-      row.slotTokenHash,
-      row.slotOpenCount,
-      row.slotExpiresAt,
-      row.slotConsumedAt,
-      row.infisicalVersion,
-      row.failureCode,
-      row.createdAt,
-      row.updatedAt,
+      SECRET_CHANGE_UPSERT_SQL,
+      ...SECRET_CHANGE_FIELD_NAMES.map(field => row[field]),
       settlementAuthAttemptId ?? null,
       settlementAuthAttemptId === undefined ? 0 : 1
     );
@@ -619,8 +580,8 @@ export class SecretCrudDO extends DurableObject<Env> {
 
   /**
    * Active rows page separately from history so an old pending request can never fall out
-   * of the approval queue. Stale rows are expired in SQL BEFORE paging, so the page never
-   * spends slots on dead rows; `activeHasMore`/`activeCursor` say when more active rows
+   * of the approval queue. Stale rows are expired via `expireIfStale` BEFORE paging, so the
+   * page never spends slots on dead rows; `activeHasMore`/`activeCursor` say when more active rows
    * remain past this page instead of dropping them silently.
    */
   async list(
@@ -648,29 +609,15 @@ export class SecretCrudDO extends DurableObject<Env> {
     if (params.staffSub === undefined) throw new Error('secret-crud list requires a staff subject');
     const reason = this.#staffRefusal(params.staffSub);
     if (reason !== null) return { reason };
-    // Candidates are selected with the same inclusive boundaries `expireIfStale`
-    // applies (`slot_expires_at <= now`; an execution's grace counted from its claim,
-    // the row's last update), and the persisted transition AND its audit payload both
-    // come from that one transition result — no second SQL predicate decides what expired.
+    // Load every active row and let `expireIfStale` decide what is stale, so the ledger's
+    // bulk expiry can never drift from the canonical state machine. The persisted
+    // transition AND its audit record both come from that one transition result.
     const expiring = this.ctx.storage.sql
-      .exec<StoredRow>(
-        `SELECT * FROM secret_change_requests
-         WHERE (status = 'approved_awaiting_write' AND slot_expires_at IS NOT NULL AND slot_expires_at <= ?)
-            OR (status = 'executing' AND updated_at + ? <= ?)
-            OR (status = 'pending_approvals' AND (created_at + ? <= ?))`,
-        params.now,
-        EXECUTING_GRACE_MS,
-        params.now,
-        PENDING_REQUEST_TTL_MS,
-        params.now
-      )
+      .exec<StoredRow>(`SELECT * FROM secret_change_requests WHERE status IN ${ACTIVE_STATUSES}`)
       .toArray()
       .map(fromStored)
       .map(row => expireIfStale(row, params.now))
       .filter(row => row.status === 'expired' || row.status === 'failed');
-    const expire = () => {
-      for (const row of expiring) this.#save(row);
-    };
     if (expiring.length > 0) {
       await this.#commitAudit(
         expiring.map(row =>
@@ -685,10 +632,10 @@ export class SecretCrudDO extends DurableObject<Env> {
             }
           )
         ),
-        expire
+        () => {
+          for (const row of expiring) this.#save(row);
+        }
       );
-    } else {
-      expire();
     }
     const read = (sql: string, ...args: (string | number)[]) =>
       this.ctx.storage.sql

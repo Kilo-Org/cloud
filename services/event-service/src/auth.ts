@@ -1,6 +1,7 @@
 import { EVENT_SERVICE_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
   findKiloUserPepper,
+  findKiloUserPepperWithDeviceSession,
   type GetKiloUserPepper,
   type GetActiveDeviceSession,
   type KiloBearerRefusal,
@@ -8,7 +9,7 @@ import {
   verifyKiloBearerAgainstCurrentPepper,
 } from '@kilocode/worker-utils/kilo-token-auth';
 import {
-  createUtsUserGate,
+  stsFeedAuthFromEnv,
   type UtsFeedBinding,
   type UtsUserGate,
 } from '@kilocode/worker-uts-auth';
@@ -23,10 +24,13 @@ import {
   type GuardRoute,
   type SecretRefusal,
 } from './secrets';
+import { eventServiceUserGate, type UtsSession } from './uts-session';
+
+export { eventServiceUserGate };
 
 export class DeviceSessionCheckError extends Error {}
 
-export type AuthResult = { userId: string; deviceSessionId?: string };
+export type AuthResult = { userId: string; deviceSessionId?: string; utsSession?: UtsSession };
 export type AuthEnv = Pick<Env, 'WORKER_ENV'> &
   EventServiceSecretsEnv & {
     HYPERDRIVE: Pick<Env['HYPERDRIVE'], 'connectionString'>;
@@ -41,23 +45,18 @@ export type AuthenticateTokenOptions = {
 /** Seconds a client waits before it retries while the account check cannot answer. */
 const ACCOUNT_CHECK_RETRY_AFTER_SECONDS = 5;
 
-/**
- * The UTS contract of `POST /connect-ticket`: the ticket opens the caller's own event stream, so a
- * token bound to an organization or acting for someone else is refused.
- */
-export const eventServiceUserGate = createUtsUserGate({
-  audience: EVENT_SERVICE_AUDIENCE,
-  routes: {
-    connectTicket: {
-      scope: 'event-service:events.subscribe',
-      requiresSession: true,
-      org: 'forbidden',
-    },
-  },
-});
-
 /** The fixed route label: `POST /connect-ticket` is this check's one caller. */
 const ROUTE: GuardRoute = 'connect_ticket';
+
+function logDeviceSessionCheckFailed(): void {
+  console.error(
+    JSON.stringify({
+      event: 'device_session_check_failed',
+      receiver: 'event-service',
+      stage: 'legacy_auth',
+    })
+  );
+}
 
 function logSignerUnavailable(env: AuthEnv, reason: SecretRefusal): void {
   logSecretUnavailable({
@@ -96,27 +95,40 @@ export async function authenticateToken(
     logSignerUnavailable(env, 'empty');
     throw new Error('NEXTAUTH_SECRET is not configured');
   }
+  const customLookup =
+    options.getUserPepper !== undefined || options.getActiveDeviceSession !== undefined;
   return verifyKiloBearerAgainstCurrentPepper({
     token,
     nextAuthSecret: secret,
     workerEnv: env.WORKER_ENV,
     connectionString: env.HYPERDRIVE.connectionString,
     resourceAudience: { audience: EVENT_SERVICE_AUDIENCE, mode: 'allow-legacy' },
-    ...(options.getUserPepper ? { getUserPepper: options.getUserPepper } : {}),
-    getActiveDeviceSession: async (...args) => {
-      try {
-        return await (options.getActiveDeviceSession ?? findActiveDeviceSession)(...args);
-      } catch {
-        console.error(
-          JSON.stringify({
-            event: 'device_session_check_failed',
-            receiver: 'event-service',
-            stage: 'legacy_auth',
-          })
-        );
-        throw new DeviceSessionCheckError('Device session check failed');
-      }
-    },
+    ...(customLookup
+      ? {
+          ...(options.getUserPepper ? { getUserPepper: options.getUserPepper } : {}),
+          getActiveDeviceSession: async (...args) => {
+            try {
+              return await (options.getActiveDeviceSession ?? findActiveDeviceSession)(...args);
+            } catch {
+              logDeviceSessionCheckFailed();
+              throw new DeviceSessionCheckError('Device session check failed');
+            }
+          },
+        }
+      : {
+          getUserAuthWithDeviceSession: async (connectionString, userId, deviceSessionId) => {
+            try {
+              return await findKiloUserPepperWithDeviceSession(
+                connectionString,
+                userId,
+                deviceSessionId
+              );
+            } catch {
+              logDeviceSessionCheckFailed();
+              throw new DeviceSessionCheckError('Device session check failed');
+            }
+          },
+        }),
     onRefusal: (reason: KiloBearerRefusal) => {
       if (reason === 'device_session_revoked') {
         console.warn(
@@ -157,7 +169,11 @@ export async function authenticateBearer(
   options.onStage?.('bearer_gate');
   const decision = await gate.decide(
     token,
-    { environment: env.WORKER_ENV, feed: env.UTS_FEED },
+    {
+      environment: env.WORKER_ENV,
+      feed: env.UTS_FEED,
+      feedAuth: stsFeedAuthFromEnv(env, env.WORKER_ENV, 'event-service'),
+    },
     'connectTicket',
     promise => ctx?.waitUntil(promise)
   );
@@ -197,5 +213,16 @@ export async function authenticateBearer(
       ),
     };
   }
-  return account && !account.blocked ? { outcome: 'user', userId } : { outcome: 'unauthorized' };
+  if (!account || account.blocked) return { outcome: 'unauthorized' };
+  return {
+    outcome: 'user',
+    userId,
+    utsSession: {
+      sub: userId,
+      sid: decision.caller.sessionId,
+      issuedAt: decision.claims.iat,
+      expiresAt: decision.claims.exp,
+      ...(decision.kid !== undefined ? { kid: decision.kid } : {}),
+    },
+  };
 }

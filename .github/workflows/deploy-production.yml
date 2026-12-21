@@ -369,6 +369,24 @@ jobs:
       - name: Deploy GitHub App relay
         run: bash services/github-app-relay/deploy/deploy.sh
 
+  # GitHub egress verifies STS tokens, so it rolls before STS and other Workers
+  # whenever its sources, deploy templates, or STS/verify deps change.
+  deploy-github-egress:
+    needs: check-changes
+    # Guard: privileged workflow — only the canonical repo on main may run it.
+    if: >-
+      github.repository == 'Kilo-Org/cloud' &&
+      github.ref == 'refs/heads/main' &&
+      needs.check-changes.outputs.should_deploy == 'true' &&
+      needs.check-changes.outputs.github_egress_changed == 'true'
+    # Ceiling for the reusable workflow's deploy job (AWS OIDC role assumption).
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/deploy-github-egress.yml
+    with:
+      source_sha: ${{ needs.check-changes.outputs.target_sha }}
+
   # The Worker deploy consumes the detected matrix and the SHAs, so it opens as
   # soon as the gate and the matrix are done, beside the Vercel stage-and-promote
   # chain. The previous web release runs
@@ -377,7 +395,7 @@ jobs:
   # deploy-order contract). record-deployment below still requires every Vercel
   # leg and this deploy.
   deploy-workers:
-    needs: [db-gate, check-changes, detect-workers, deploy-github-app-relay]
+    needs: [db-gate, check-changes, detect-workers, deploy-github-app-relay, deploy-github-egress]
     if: >-
       ${{
         github.repository == 'Kilo-Org/cloud' &&
@@ -385,7 +403,8 @@ jobs:
         needs.check-changes.outputs.should_deploy == 'true' &&
         needs.detect-workers.result == 'success' &&
         needs.db-gate.result == 'success' &&
-        (needs.deploy-github-app-relay.result == 'success' || needs.deploy-github-app-relay.result == 'skipped')
+        (needs.deploy-github-app-relay.result == 'success' || needs.deploy-github-app-relay.result == 'skipped') &&
+        (needs.deploy-github-egress.result == 'success' || needs.deploy-github-egress.result == 'skipped')
       }}
     # The ceiling of the called jobs: only its `-sts` deploy jobs request id-token, and their
     # tokens name deploy-workers.yml, so they match the ci-deploy-cloud policy.
@@ -436,6 +455,7 @@ jobs:
         promote-app,
         promote-ai-gateway,
         deploy-github-app-relay,
+        deploy-github-egress,
         deploy-workers,
       ]
     if: >-
@@ -458,6 +478,7 @@ jobs:
           (needs.stage-ai-gateway.result == 'skipped' && needs.promote-ai-gateway.result == 'skipped')
         ) &&
         (needs.deploy-github-app-relay.result == 'success' || needs.deploy-github-app-relay.result == 'skipped') &&
+        (needs.deploy-github-egress.result == 'success' || needs.deploy-github-egress.result == 'skipped') &&
         needs.deploy-workers.result == 'success'
       }}
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
@@ -477,3 +498,18 @@ jobs:
           gh api --method POST "repos/$GITHUB_REPOSITORY/deployments/$deployment_id/statuses" \
             -f state=success > /dev/null
           echo "Production release completed: \`$SOURCE_SHA\`." >> "$GITHUB_STEP_SUMMARY"
+
+  byoc-proxy-release:
+    needs: [check-changes, record-deployment]
+    if: >-
+      !cancelled() && needs.record-deployment.result == 'success' &&
+      github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main' &&
+      vars.BYOC_PROXY_RELEASE_ENABLED == 'true'
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/byoc-proxy-release.yml
+    with:
+      source_sha: ${{ needs.check-changes.outputs.target_sha }}
+    secrets:
+      PROXY_TARGETS: ${{ secrets.PROXY_TARGETS }}

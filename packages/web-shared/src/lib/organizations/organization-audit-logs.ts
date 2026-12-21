@@ -8,33 +8,24 @@ import type { AuditDetail } from '@kilocode/app-shared/organizations';
 export { AuditLogAction } from './audit-log-actions';
 import type { AuditLogAction } from './audit-log-actions';
 
-export async function createAuditLog({
-  action,
-  actor_email,
-  actor_id,
-  actor_name,
-  details,
-  message,
-  organization_id,
-  tx,
-}: Omit<AuditLog, 'action' | 'created_at' | 'id' | 'details'> & {
+type AuditLogEntry = Omit<AuditLog, 'action' | 'created_at' | 'id' | 'details'> & {
   action: AuditLogAction;
   /** The same event as values, for readers that translate it. See `AuditDetail`. */
   details?: AuditDetail;
-  tx?: DrizzleTransaction;
-}): Promise<AuditLog> {
-  const [auditLog] = await (tx ?? db)
-    .insert(organization_audit_logs)
-    .values({
-      action,
-      actor_email,
-      actor_id,
-      actor_name,
-      details,
-      message,
-      organization_id,
-    })
-    .returning();
+};
 
+export async function createAuditLog({
+  tx,
+  ...entry
+}: AuditLogEntry & { tx?: DrizzleTransaction }): Promise<AuditLog> {
+  const [auditLog] = await createAuditLogs([entry], tx);
   return auditLog;
+}
+
+export async function createAuditLogs(
+  entries: AuditLogEntry[],
+  tx?: DrizzleTransaction
+): Promise<AuditLog[]> {
+  if (entries.length === 0) return [];
+  return await (tx ?? db).insert(organization_audit_logs).values(entries).returning();
 }

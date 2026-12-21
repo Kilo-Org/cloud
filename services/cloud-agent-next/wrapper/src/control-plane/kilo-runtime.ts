@@ -25,7 +25,6 @@ import { WORKSPACE_MCP_SERVER_NAME } from '../control/worktree-runtime.js';
 import type { Harness } from './harness.js';
 import type { HarnessActivityEvent } from './harness-activity.js';
 import { createOwnedProcessScope, type OwnedProcessScope } from '../control/owned-processes.js';
-import { isKiloServerProcess } from '../tool-cgroup.js';
 import {
   admitControlWorkload,
   type ControlWorkload,
@@ -55,6 +54,8 @@ import type { AgentSandboxProvider } from '../../../src/shared/sandbox-provider.
 import {
   createKiloServerCredential,
   kiloClientConfig,
+  omitKiloServerAuthEnv,
+  prepareKiloServerSpawnEnv,
   type KiloServer,
 } from '../kilo-server-auth.js';
 
@@ -176,7 +177,7 @@ export async function cleanupStaleKiloPidfiles(deps: StaleKiloPidfileDeps): Prom
   return killed;
 }
 
-export type KiloRestartReason = KiloRestartFaultReason | 'credentials';
+export type KiloRestartReason = KiloRestartFaultReason | 'credentials' | 'catalog';
 export type KiloRestartInfo = {
   directory: string;
   reason: KiloRestartReason;
@@ -246,30 +247,108 @@ export type KiloProcessSpawnInput = {
 
 export type KiloProcessSpawner = (input: KiloProcessSpawnInput) => Promise<KiloProcess>;
 
-async function defaultSpawnKiloProcess(input: KiloProcessSpawnInput): Promise<KiloProcess> {
-  const backend = runtimeHarness();
+type KiloExitWatcher = {
+  readonly pid?: number;
+  once(event: 'exit', listener: () => void): unknown;
+  once(event: 'error', listener: () => void): unknown;
+};
+
+export function watchKiloProcessExit(watcher: KiloExitWatcher, cleanup: () => void): Promise<void> {
+  return new Promise(resolve => {
+    const settle = (): void => {
+      try {
+        cleanup();
+      } catch {
+        // Cleanup must never keep a dead process from resolving its exit.
+      } finally {
+        resolve();
+      }
+    };
+    watcher.once('exit', settle);
+    watcher.once('error', () => {
+      if (watcher.pid === undefined) settle();
+    });
+  });
+}
+
+export function cleanupFailedKiloStartup(
+  stop: Promise<boolean>,
+  cleanup: () => void
+): Promise<void> {
+  return stop
+    .catch(() => false)
+    .then(stopped => {
+      if (!stopped) return;
+      try {
+        cleanup();
+      } catch {
+        // A failed startup still reports its original error.
+      }
+    });
+}
+
+async function awaitUntilAborted<T>(
+  start: () => Promise<T>,
+  signal: AbortSignal | undefined
+): Promise<T> {
+  signal?.throwIfAborted();
+  const promise = start();
+  if (signal === undefined) return promise;
+  let onAbort: (() => void) | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_resolve, reject) => {
+        onAbort = () => {
+          try {
+            signal.throwIfAborted();
+          } catch (error) {
+            reject(error);
+          }
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+        if (signal.aborted) onAbort();
+      }),
+    ]);
+  } finally {
+    if (onAbort !== undefined) signal.removeEventListener('abort', onAbort);
+  }
+}
+
+export type KiloProcessSpawnDeps = {
+  harness?: ReturnType<typeof runtimeHarness>;
+  createScope?: typeof createOwnedProcessScope;
+};
+
+export async function defaultSpawnKiloProcess(
+  input: KiloProcessSpawnInput,
+  deps: KiloProcessSpawnDeps = {}
+): Promise<KiloProcess> {
+  const backend = deps.harness ?? runtimeHarness();
   const env =
     backend.kind === 'kilo2' ? await prepareKilo2RuntimeEnvironment(input.env) : input.env;
   input.signal?.throwIfAborted();
   const placement = admitControlWorkload(input.workload);
-  const processes = createOwnedProcessScope(placement);
+  const processes = (deps.createScope ?? createOwnedProcessScope)(placement);
   input.onProcessScope?.(processes);
   const credential = createKiloServerCredential(backend.username);
+  const preparedEnv = prepareKiloServerSpawnEnv(env);
   // Own process group via the owned-process scope's detached spawn.
-  const proc = processes.spawn(backend.cli, ['serve', '--hostname=127.0.0.1', '--port=0'], {
-    cwd: input.directory,
-    env: {
-      ...env,
-      ...credential.env,
-    },
-  });
-  proc.stderr.resume();
-  const exited = new Promise<void>(resolve => {
-    proc.once('exit', () => resolve());
-    proc.once('error', () => {
-      if (proc.pid === undefined) resolve();
+  let proc: ReturnType<typeof processes.spawn>;
+  try {
+    proc = processes.spawn(backend.cli, ['serve', '--hostname=127.0.0.1', '--port=0'], {
+      cwd: input.directory,
+      env: {
+        ...preparedEnv.env,
+        ...credential.env,
+      },
     });
-  });
+  } catch (error) {
+    preparedEnv.cleanup();
+    throw error;
+  }
+  proc.stderr.resume();
+  const exited = watchKiloProcessExit(proc, () => preparedEnv.cleanup());
   try {
     const url = await new Promise<string>((resolve, reject) => {
       let output = '';
@@ -300,7 +379,15 @@ async function defaultSpawnKiloProcess(input: KiloProcessSpawnInput): Promise<Ki
     });
     proc.stdout.resume();
     if (proc.pid === undefined) throw new Error('Kilo server has no pid');
-    await processes.captureBaseline(isKiloServerProcess);
+    input.signal?.throwIfAborted();
+    const port = kiloServerPort({ url });
+    if (port !== undefined) {
+      await awaitUntilAborted(
+        () => processes.recordServerListener?.(port, input.signal) ?? Promise.resolve(),
+        input.signal
+      );
+    }
+    input.signal?.throwIfAborted();
     const pid = proc.pid;
     return {
       pid,
@@ -310,7 +397,9 @@ async function defaultSpawnKiloProcess(input: KiloProcessSpawnInput): Promise<Ki
       stop: deadlineAt => processes.stop(deadlineAt),
     };
   } catch (error) {
-    void processes.stop(Date.now() + KILO_STOP_TIMEOUT_MS);
+    void cleanupFailedKiloStartup(processes.stop(Date.now() + KILO_STOP_TIMEOUT_MS), () =>
+      preparedEnv.cleanup()
+    );
     throw error;
   }
 }
@@ -393,6 +482,8 @@ export type KiloRuntime = {
   ): Promise<void>;
   /** Restarts with the pending credentials when the runtime is idle. B8 calls this. */
   applyPendingCredentials(canRestart: () => boolean): Promise<boolean>;
+  /** Restarts a healthy idle runtime to retry a settled model catalog load. */
+  restartIdleCatalog(canRestart: () => boolean, signal?: AbortSignal): Promise<boolean>;
   isRetiredClient(client: Harness): boolean;
   /** The live phase; the native status line counts these without a second reader. */
   phase(): KiloRuntimePhase;
@@ -1308,10 +1399,52 @@ export function createKiloRuntime(options: KiloRuntimeOptions): KiloRuntime {
     return restart('credentials', undefined);
   }
 
+  /**
+   * Replaces the process to retry a settled model catalog load, but only while
+   * the runtime is healthy and has no live execution or terminal. The caller
+   * proves the runtime is dedicated to its pending pre-dispatch turn; this
+   * owner proves the process is idle, so a restart cannot interrupt work.
+   */
+  async function restartIdleCatalog(
+    canRestart: () => boolean,
+    signal?: AbortSignal
+  ): Promise<boolean> {
+    if (signal?.aborted) return false;
+    if (
+      currentPhase() !== 'running' ||
+      starting !== undefined ||
+      mcpRefresh !== undefined ||
+      (activity !== undefined && !activity.isIdle())
+    ) {
+      return false;
+    }
+    const current = client;
+    if (!current) return false;
+    let idle = false;
+    try {
+      idle = await isIdle(current, options.directory, signal ?? new AbortController().signal);
+    } catch {
+      idle = false;
+    }
+    if (
+      signal?.aborted ||
+      !idle ||
+      client !== current ||
+      starting !== undefined ||
+      mcpRefresh !== undefined ||
+      currentPhase() !== 'running' ||
+      (activity !== undefined && !activity.isIdle()) ||
+      !canRestart()
+    ) {
+      return false;
+    }
+    return restart('catalog', undefined);
+  }
+
   return {
     directory: options.directory,
     get env() {
-      return options.env;
+      return omitKiloServerAuthEnv(options.env);
     },
     get client() {
       if (!client) throw new Error('Kilo runtime has not started');
@@ -1373,6 +1506,7 @@ export function createKiloRuntime(options: KiloRuntimeOptions): KiloRuntime {
       }
     },
     applyPendingCredentials,
+    restartIdleCatalog,
     get nativeRuntimeId() {
       return nativeRuntimeId;
     },

@@ -136,27 +136,30 @@ export type WrapperEventTruncatedData = {
 /**
  * Preparation step identifiers for async preparation progress events.
  */
-export type PreparingStep =
-  | 'disk_check'
-  | 'workspace_setup'
-  | 'cloning'
-  | 'branch'
-  | 'devcontainer_setup'
-  | 'setup_commands'
-  | 'session_setup_commands'
-  | 'start_commands'
-  | 'workspace_restore'
-  | 'workspace_backup'
-  | 'sandbox_provision'
-  | 'environment_snapshot'
-  | 'sandbox_boot'
-  | 'snapshot_fallback'
-  | 'kilo_server'
-  | 'kilo_session'
-  | 'workspace_reset'
-  | 'restore_incomplete'
-  | 'ready'
-  | 'failed';
+export const PREPARING_STEPS = [
+  'disk_check',
+  'workspace_setup',
+  'cloning',
+  'branch',
+  'devcontainer_setup',
+  'setup_commands',
+  'session_setup_commands',
+  'start_commands',
+  'workspace_restore',
+  'workspace_backup',
+  'sandbox_provision',
+  'environment_snapshot',
+  'sandbox_boot',
+  'snapshot_fallback',
+  'kilo_server',
+  'kilo_session',
+  'workspace_reset',
+  'restore_incomplete',
+  'ready',
+  'failed',
+] as const;
+
+export type PreparingStep = (typeof PREPARING_STEPS)[number];
 
 export type PreparationAttemptStatus = 'running' | 'completed' | 'failed';
 export type PreparationStepKind = 'phase' | 'setup_command';
@@ -242,7 +245,8 @@ export type PreparingEventData =
   | PreparingEventDataV2;
 
 /** Cloud infrastructure status types. */
-export type CloudStatusType = 'preparing' | 'ready' | 'finalizing' | 'error';
+export const CLOUD_STATUS_TYPES = ['preparing', 'ready', 'finalizing', 'error'] as const;
+export type CloudStatusType = (typeof CLOUD_STATUS_TYPES)[number];
 
 /** Data included in 'cloud.status' events. Null clears the live status. */
 export type CloudStatusData = {

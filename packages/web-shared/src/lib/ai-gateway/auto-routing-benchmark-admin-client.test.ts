@@ -1,5 +1,6 @@
 import {
   getBenchmarkConfig,
+  getCustomRouterStatusesBatch,
   getPaidBenchmarkProgress,
   updateBenchmarkConfig,
   listBenchmarkRuns,
@@ -672,5 +673,30 @@ describe('auto routing benchmark admin client', () => {
       error: { message: 'Benchmark database is temporarily overloaded; retry shortly.' },
       retryAfterSeconds: 7,
     });
+  });
+
+  it('posts custom router status batches to the batch endpoint', async () => {
+    const context = {
+      ownerType: 'org',
+      ownerId: 'org-1',
+      baseRouter: 'efficient',
+      entries: [],
+      clientEvalEntryKeys: [],
+    } as never;
+    const body = { results: [{ ok: false, error: 'benchmark config not set' }] };
+    mockFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => body,
+    });
+
+    await expect(getCustomRouterStatusesBatch([context])).resolves.toEqual({ status: 200, body });
+    expect(mockFetch).toHaveBeenCalledWith(
+      'https://benchmark-worker.example.com/admin/custom-router-status-batch',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ requests: [context] }),
+      })
+    );
   });
 });

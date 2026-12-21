@@ -6,10 +6,17 @@ import {
   assertWorkspaceEntitled,
   managedComputeService,
 } from './admission.js';
-import { PROVIDER_SIZES, sizeOf } from './admission.js';
+import {
+  PROVIDER_SIZES,
+  PUBLIC_SANDBOX_PROVIDERS,
+  SANDBOX_SIZES,
+  STORED_SANDBOX_PROVIDERS,
+  placementOfAllocation,
+  sizeOf,
+} from '../sandbox-v1-catalog.js';
 import { V1Failure, v1Error } from './errors.js';
 import { canonicalJson, readIdempotencyKey, requestHash } from './idempotency.js';
-import { createSandboxSchema } from './schemas.js';
+import { createSandboxSchema, sandboxProviderSchema, sandboxSizeSchema } from './schemas.js';
 import { authenticateV1 } from './auth.js';
 import { registerV1Routes } from './routes.js';
 import { createPatString } from '@kilocode/verify';
@@ -93,10 +100,23 @@ describe('the /v1 size projection', () => {
     for (const [provider, bySize] of Object.entries(PROVIDER_SIZES)) {
       for (const [size, allocation] of Object.entries(bySize)) {
         expect(sizeOf(allocation), `${provider} ${size}`).toBe(size);
+        expect(placementOfAllocation(allocation), `${provider} ${size}`).toEqual({
+          provider,
+          size,
+        });
       }
     }
     expect(sizeOf('unknown')).toBeNull();
     expect(sizeOf(null)).toBeNull();
+  });
+
+  it('derives the public and stored vocabularies from the catalog', () => {
+    expect(PUBLIC_SANDBOX_PROVIDERS).toEqual(['aws-ec2', 'kilo-managed']);
+    expect(STORED_SANDBOX_PROVIDERS).toEqual(['aws-ec2', 'vercel', 'kilo-managed']);
+    expect(SANDBOX_SIZES).toEqual(['small', 'medium', 'large']);
+    expect(sandboxProviderSchema.options).toEqual([...PUBLIC_SANDBOX_PROVIDERS]);
+    expect(sandboxSizeSchema.options).toEqual([...SANDBOX_SIZES]);
+    expect(sandboxProviderSchema.safeParse('vercel').success).toBe(false);
   });
 });
 

@@ -229,8 +229,8 @@
   },
   "login": {
     "welcome": "Fáilte",
+    "subtitle": "Sínigh isteach chun leanúint ar aghaidh chuig Kilo.",
     "logo": "Lógó Kilo",
-    "openSignInPageInBrowser": "Oscail an leathanach sínithe isteach sa bhrabhsálaí",
     "organizationUsesSso": "Úsáideann d'eagraíocht síniú aonair.",
     "continueWithSso": "Lean ar aghaidh le SSO",
     "useDifferentEmail": "Úsáid seoladh ríomhphoist eile",
@@ -244,11 +244,6 @@
     "codeArrivalHint": "Má tá an seoladh seo incháilithe, tiocfaidh an cód laistigh de nóiméad.",
     "verifyCode": "Fíoraigh an cód",
     "resendCode": "Seol an cód arís",
-    "termsPrefix": "Trí leanúint ar aghaidh, aontaíonn tú lenár ",
-    "termsInSentence": "Téarmaí seirbhíse",
-    "terms": "Téarmaí",
-    "termsConnector": " agus ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Tuilleadh roghanna sínithe isteach",
     "passkeyCancelled": "Cuireadh an síniú isteach le heochair rochtana ar ceal. Bain triail eile as.",
     "passkeyNotFound": "Níl aon eochair rochtana sábháilte don ghléas seo. Sínigh isteach le Apple, Google nó do ríomhphost ina ionad.",
@@ -261,7 +256,8 @@
     "codeSent": "Seoladh an cód",
     "pleaseEnterEmail": "Cuir isteach do sheoladh ríomhphoist le do thoil.",
     "signInCodeField": "Cód sínithe isteach",
-    "or": "nó"
+    "or": "nó",
+    "termsLeadIn": "Trí leanúint ar aghaidh, aontaíonn tú leis an méid seo a leanas:"
   },
   "pendingLink": {
     "description": "Tá {{email}} in úsáid ag cuntas cheana. Sínigh isteach le ceann dá mhodhanna chun {{provider}} a chur leis.",
@@ -380,13 +376,6 @@
     },
     "signInMethods": {
       "title": "Modhanna sínithe isteach",
-      "unlink": "Dínasc",
-      "unlinkProvider": "Dínasc {{provider}}",
-      "unlinkTitle": "Ar mhaith leat {{provider}} a dhínascadh?",
-      "unlinkMessage": "Ní bheidh tú in ann síniú isteach le {{provider}} a thuilleadh. Fanfaidh do mhodhanna eile mar atá siad.",
-      "unlinked": "Dínascadh {{provider}}",
-      "lastMethod": "Ní féidir leat do mhodh sínithe isteach amháin a dhínascadh. Nasc modh eile ar dtús.",
-      "notLinked": "Níl {{provider}} nasctha le do chuntas a thuilleadh.",
       "linkAnother": "Nasc soláthraí eile",
       "linkAnotherSubtitle": "Osclaíonn sé leathanach na gcuntas nasctha ar kilo.ai",
       "emptyTitle": "Níl aon mhodh sínithe isteach ann",
@@ -3526,11 +3515,9 @@
     "aiProvidersTitle": "Soláthraithe samhlacha AI",
     "gatewayTitle": "Kilo Gateway (ár gcúlchóras)",
     "crashReportingTitle": "Tuairisciú tuairteála",
-    "crashReportingNote": "Ní bhíonn gabhálacha scáileáin sna tuairiscí tuairteála ach amháin má tá an chomhroinnt roghnach ar siúl (féach thíos). Ní thaifeadaimid ordlathas amhairc do scáileáin riamh.",
+    "crashReportingNote": "Ní bhíonn gabhálacha scáileáin ná ordlathas amhairc do scáileáin sna tuairiscí tuairteála riamh.",
     "productAnalyticsTitle": "Anailísíocht táirge",
     "productAnalyticsNote": "Ní sheoltar ábhar ó leideanna ná ó chomhráite chuig an tseirbhís anailísíochta táirge.",
-    "errorScreenshotsTitle": "Gabhálacha scáileáin earráide agus athsheinm seisiúin",
-    "errorScreenshotsNote": "Déantar téacs agus íomhánna a cheilt ar do ghléas sula seoltar aon rud.",
     "installAttributionTitle": "Aithint fhoinse na suiteála",
     "voiceTranscriptionTitle": "Tras-scríobh gutha",
     "retentionPrefix": "Tá eolas faoi na tréimhsí coinneála, do chearta agus sonraí teagmhála anseo:",
@@ -3568,12 +3555,6 @@
     "productAnalyticsWhat": "Imeachtaí san aip (oscailtí, scáileáin a breathnaíodh orthu, úsáid gnéithe), cineál gléis, leagan na haipe.",
     "productAnalyticsWhy": "Chun feidhmíocht na haipe a thomhas agus tuiscint a fháil ar an gcaoi a n-úsáidtear gnéithe.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Gabhálacha scáileáin nuair a tharlaíonn earráid agus taifeadtaí de shampla beag seisiún, agus an téacs agus na híomhánna ceilte iontu.",
-    "errorScreenshotsWhy": "Chun a fheiceáil cad a bhí ar taispeáint san aip nuair a tharla fadhb.",
-    "performanceProfilingTitle": "Próifíliú feidhmíochta",
-    "performanceProfilingWhat": "Próifílí CPU ó shampla beag seisiún, lena n-áirítear ainmneacha feidhmeanna agus cruacha glaoch.",
-    "performanceProfilingWhy": "An cód a chuireann moill ar an aip a aimsiú agus a cheartú.",
-    "performanceProfilingNote": "Ní dhéanann na próifílí ach ainmneacha feidhmeanna agus cruacha glaoch a ghabháil, ní do leideanna ná ábhar do chomhráite riamh.",
     "installAttributionWhat": "Foinse na suiteála agus aitheantóirí feachtais.",
     "installAttributionWhy": "Chun a fháil amach cé na bealaí a mheallann úsáideoirí nua.",
     "installAttributionWho": "AppsFlyer.",
@@ -4107,7 +4088,8 @@
     "signInTimedOut": "Chuaigh an síniú isteach thar am. Bain triail as arís le do thoil.",
     "tooManySignInAttempts": "An iomarca iarrachtaí sínithe isteach. Fan agus bain triail as arís le do thoil.",
     "emailLinkSent": "Sheolamar nasc sínithe isteach chuig do ríomhphost. Oscail é chun síniú isteach, nó úsáid '$t(login.moreSignInOptions)'.",
-    "emailCodesStopped": "Níl cóid sínithe isteach ar fáil go sealadach don ríomhphost seo. Úsáid an nasc sínithe isteach i do bhosca isteach nó '$t(login.moreSignInOptions)'."
+    "emailCodesStopped": "Níl cóid sínithe isteach ar fáil go sealadach don ríomhphost seo. Úsáid an nasc sínithe isteach i do bhosca isteach nó '$t(login.moreSignInOptions)'.",
+    "grantLimit": "An iomarca sínithe isteach gníomhacha. Sínigh amach as gléas ag app.kilo.ai/account/sessions agus bain triail as arís i gceann thart ar 20 nóiméad."
   },
   "models": {
     "auto": {
@@ -5260,7 +5242,23 @@
     "historyPartialNotice": "Níl an úsáid roimh {{date}} ar fáil go fóill, mar sin d'fhéadfadh na suimeanna seo a bheith neamhiomlán.",
     "historyNotBuiltNotice": "Níl stair úsáide ar fáil go fóill.",
     "viewDetails": "Féach ar shonraí úsáide",
-    "orgSelfEntryTitle": "D'úsáid féin"
+    "orgSelfEntryTitle": "D'úsáid féin",
+    "viewPicker": "Amharc úsáide",
+    "compute": {
+      "title": "Muirir ríomhaireachta",
+      "groupPicker": "Grúpáil muirir ríomhaireachta",
+      "byDay": "De réir lae",
+      "bySession": "De réir seisiúin",
+      "payerPersonal": "Cuntas pearsanta",
+      "payerNotice": "Íoctha ag: {{payer}}. Liostaítear muirir na samhlacha ar leith. Úsáidtear UTC do na dátaí.",
+      "emptyTitle": "Níl aon mhuirear ríomhaireachta sa tréimhse seo.",
+      "truncated": "Tá tuilleadh muirear ar fáil. Roghnaigh raon ama níos giorra chun iad a fheiceáil.",
+      "sharedSession": "Ríomhaireacht roinnte nó neamhshannta",
+      "unassignedMember": "Neamhshannta",
+      "page": "Leathanach {{page}} · Suas le 100 ró",
+      "previous": "Roimhe seo",
+      "next": "Ar aghaidh"
+    }
   },
   "integrations": {
     "title": "Comhtháthuithe",
@@ -5528,5 +5526,24 @@
       "notifications": "foláirimh|fógraí",
       "privacy": "anailísíocht|rianú"
     }
+  },
+  "codingPlans": {
+    "title": "Pleananna Códaithe",
+    "profileSubtitle": "Féach ar do shíntiúis le haghaidh Pleananna Códaithe",
+    "intro": "Pleananna soláthraithe a íoctar le Kilo Credits.",
+    "emptyTitle": "Gan Pleananna Códaithe",
+    "emptyDescription": "Beidh Pleananna Códaithe a chuireann tú síntiús orthu le feiceáil anseo.",
+    "sectionLive": "Pleananna gníomhacha",
+    "sectionEnded": "Pleananna críochnaithe",
+    "statusCanceled": "Cealaithe",
+    "priceMonthly": "{{amount}} sa mhí",
+    "priceForDays": "{{amount}} gach {{days}} lá",
+    "billingDateEndedAt": "Críochnaithe ar",
+    "billingDateGraceExpires": "Críochnaíonn an tréimhse chairde",
+    "billingDateAccessEnds": "Tagann deireadh leis an rochtain",
+    "billingDateRenewsAt": "Athnuaitear ar",
+    "attentionPastDue": "Teastaíonn aisghabháil íocaíochta roimh {{date}}.",
+    "attentionPendingCancellation": "Fanfaidh an rochtain ghníomhach go dtí {{date}}.",
+    "staleRefresh": "Níorbh fhéidir do Phleananna Códaithe a athnuachan."
   }
 }

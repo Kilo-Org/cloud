@@ -7,33 +7,51 @@
  * without importing the tRPC client.
  */
 
+import {
+  type SessionSnapshotFailureKind,
+  sessionSnapshotFailureMessage,
+} from '@kilocode/cloud-agent-sdk/snapshot-page';
+
 import { TELEMETRY_DESCRIPTION_KEY, type TelemetryDescription } from '@/lib/telemetry/error-sink';
+
+/** One typed worker failure of the paged transcript read. */
+export type SessionHistoryFailureKind = SessionSnapshotFailureKind;
+
+/**
+ * tRPC-style code per failure kind. Keyed by the SDK's failure union so adding
+ * a kind there fails the type check here instead of drifting silently.
+ */
+const HISTORY_FAILURE_CODES = {
+  retryable_failure: 'INTERNAL_SERVER_ERROR',
+  too_large: 'UNPROCESSABLE_CONTENT',
+  invalid_data: 'UNPROCESSABLE_CONTENT',
+} as const satisfies Record<SessionSnapshotFailureKind, string>;
+
+type HistoryFailure<K extends SessionSnapshotFailureKind> = {
+  kind: K;
+  message: string;
+  code: (typeof HISTORY_FAILURE_CODES)[K];
+};
+
+function historyFailure<K extends SessionSnapshotFailureKind>(kind: K): HistoryFailure<K> {
+  return {
+    kind,
+    message: sessionSnapshotFailureMessage(kind).message,
+    code: HISTORY_FAILURE_CODES[kind],
+  };
+}
 
 /**
  * Message and tRPC-style code for a typed worker failure of the paged read.
  * One source for the preview's error state and the manager's snapshot replay:
- * `retryable_failure` stays retryable, the terminal kinds do not.
+ * `retryable_failure` stays retryable, the terminal kinds do not. Messages
+ * come from the SDK's canonical failure descriptions.
  */
 export const SESSION_HISTORY_FAILURES = {
-  retryable_failure: {
-    kind: 'retryable_failure',
-    message: 'Session history temporarily unavailable',
-    code: 'INTERNAL_SERVER_ERROR',
-  },
-  too_large: {
-    kind: 'too_large',
-    message: 'Session history too large to load',
-    code: 'UNPROCESSABLE_CONTENT',
-  },
-  invalid_data: {
-    kind: 'invalid_data',
-    message: 'Session history is unavailable',
-    code: 'UNPROCESSABLE_CONTENT',
-  },
-} as const;
-
-/** One typed worker failure of the paged transcript read. */
-export type SessionHistoryFailureKind = keyof typeof SESSION_HISTORY_FAILURES;
+  retryable_failure: historyFailure('retryable_failure'),
+  too_large: historyFailure('too_large'),
+  invalid_data: historyFailure('invalid_data'),
+} as const satisfies { [K in SessionSnapshotFailureKind]: HistoryFailure<K> };
 
 /**
  * The reader copy key for each kind a retry cannot recover, keyed by the kind
@@ -43,7 +61,7 @@ export type SessionHistoryFailureKind = keyof typeof SESSION_HISTORY_FAILURES;
 const TERMINAL_HISTORY_COPY_KEY = {
   too_large: 'agentChat.session.historyTooLarge',
   invalid_data: 'agentChat.session.historyUnavailable',
-} as const;
+} as const satisfies Record<Exclude<SessionSnapshotFailureKind, 'retryable_failure'>, string>;
 
 /** A kind a retry cannot recover. */
 type TerminalSessionHistoryFailureKind = keyof typeof TERMINAL_HISTORY_COPY_KEY;

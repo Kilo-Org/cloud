@@ -22,6 +22,7 @@ import {
   untilAborted,
   withinBudget,
 } from '@/lib/bounded-service-fetch';
+import { retryableServiceCredentialFailure } from '@kilocode/web-shared/lib/service-credential-failure';
 import { STS_SESSION_INGEST_ACTIVE_SESSIONS_READ } from '@kilocode/sts-contracts';
 import {
   assertSessionIngestWebDestination,
@@ -444,7 +445,7 @@ export type ListActiveSessionsInput = {
   signal?: AbortSignal;
   /**
    * The earlier absolute deadline the caller already has (the mobile procedure
-   * window). The read budget may not end after it.
+   * window). Both the read and merge phases may not end after it.
    */
   deadlineAt?: number;
 };
@@ -537,6 +538,30 @@ async function startPhase<T>(
   }
 }
 
+/**
+ * Whether a credential or secret read failed transiently, so a later attempt may
+ * mint or read it. Walks `cause` chains because the failure can be wrapped.
+ */
+function isRetryableCredentialUnavailable(error: unknown): boolean {
+  if (retryableServiceCredentialFailure(error) !== undefined) return true;
+  const seen = new Set<unknown>();
+  let current: unknown = error;
+  while (current instanceof Error && !seen.has(current)) {
+    if (current.name === 'SecretUnavailableError') {
+      const secret = current as { retryable?: unknown; reason?: unknown };
+      if (
+        secret.retryable === true ||
+        (secret.retryable === undefined && secret.reason === 'unavailable')
+      ) {
+        return true;
+      }
+    }
+    seen.add(current);
+    current = current.cause;
+  }
+  return false;
+}
+
 function throwOrgContextFailure(error: unknown): never {
   // A phase that ran out of the answer's budget has not answered at all, so it
   // is retried rather than reported as a defect this control plane is unsure
@@ -566,6 +591,160 @@ function throwOrgContextFailure(error: unknown): never {
   });
 }
 
+type CandidateReads = {
+  cloudRead: Promise<PhaseOutcome<CloudCandidateRow[]>> | undefined;
+  hostedRead: Promise<PhaseOutcome<HostedSessionCandidate[]>> | undefined;
+};
+
+/**
+ * Start the two candidate reads that do not depend on the heartbeat rows.
+ * Both settle into {@link PhaseOutcome} values through {@link startPhase}, so
+ * a failure or a speculative read abandoned by an ingest failure never becomes
+ * an unhandled rejection.
+ */
+function startCandidateReads({
+  userId,
+  organizationId,
+  includeCloudAgentSessions,
+  deadlineAt,
+}: {
+  userId: string;
+  organizationId: string | null | undefined;
+  includeCloudAgentSessions: boolean;
+  deadlineAt: number;
+}): CandidateReads {
+  if (!includeCloudAgentSessions) {
+    return { cloudRead: undefined, hostedRead: undefined };
+  }
+  /**
+   * Phase 2c — hosted candidates from Session Sync's summary index. Only an explicit scope
+   * addresses one tenant Durable Object; an unfiltered caller keeps the legacy rows, which span
+   * every tenant the caller belongs to.
+   */
+  let hostedRead: Promise<PhaseOutcome<HostedSessionCandidate[]>> | undefined;
+  if (organizationId !== undefined && hostedSummariesConfigured()) {
+    hostedRead = startPhase(
+      async () => {
+        const result = await readHostedSessionCandidates(db, {
+          userId,
+          organizationId,
+          // Session Sync caps one summary page at 200; the reader follows nextCursor for the rest.
+          limit: SESSION_SYNC_LIST_MAX_LIMIT,
+          activeOrRecentSince: Date.now() - 15 * 60_000,
+          deadlineAt,
+        });
+        if (!result.ok) {
+          throw new HostedCandidatesReadError(
+            result.failure?.reason ?? 'summaries_unavailable',
+            result.failure?.status ?? null
+          );
+        }
+        return result.candidates;
+      },
+      deadlineAt,
+      'hosted cloud-agent candidates',
+      'cloud_candidates'
+    );
+  }
+  const orgPredicate =
+    organizationId === null
+      ? isNull(cli_sessions_v2.organization_id)
+      : typeof organizationId === 'string'
+        ? eq(cli_sessions_v2.organization_id, organizationId)
+        : undefined;
+
+  // Three proofs of life, because no single one covers a cloud session's
+  // whole working life:
+  // 1. An open run. `cloud_agent_session_runs` is written per message turn,
+  //    so this is the strongest proof, and it is unbounded in time.
+  // 2. A warm `idle` status. The status syncs asynchronously and reads
+  //    `idle` while the agent works, so it is only a proof once the session
+  //    has settled and within the recency window.
+  // 3. Recorded session activity. A session between turns — or one whose
+  //    current turn never got a run row — keeps a non-idle status (`busy`,
+  //    `question`, `permission`) with no open run, so proofs 1 and 2 both
+  //    fail while the agent is demonstrably working: `last_activity_at` is
+  //    seconds old. Without this branch Active now drops such a session
+  //    until it flips to idle and reappears in the warm-idle window, i.e.
+  //    it shows up only "temporarily when finished".
+  const livePredicate = or(
+    sql`EXISTS (
+      SELECT 1 FROM ${cloud_agent_session_runs}
+      WHERE ${cloud_agent_session_runs.cloud_agent_session_id} = ${cli_sessions_v2.cloud_agent_session_id}
+        AND ${cloud_agent_session_runs.terminal_at} IS NULL
+    )`,
+    and(
+      eq(cli_sessions_v2.status, 'idle'),
+      gt(cli_sessions_v2.status_updated_at, CLOUD_AGENT_LIVE_CUTOFF)
+    ),
+    gt(cli_sessions_v2.last_activity_at, CLOUD_AGENT_LIVE_CUTOFF)
+  );
+
+  const cloudRead = startPhase(
+    () =>
+      db
+        .select({
+          session_id: cli_sessions_v2.session_id,
+          cloud_agent_worktree_id: cli_sessions_v2.cloud_agent_worktree_id,
+          created_on_platform: cli_sessions_v2.created_on_platform,
+          created_at: cli_sessions_v2.created_at,
+          updated_at: cli_sessions_v2.updated_at,
+          status: cli_sessions_v2.status,
+          title: cli_sessions_v2.title,
+          organization_id: cli_sessions_v2.organization_id,
+          git_url: cli_sessions_v2.git_url,
+          git_branch: cli_sessions_v2.git_branch,
+          last_activity_at: cli_sessions_v2.last_activity_at,
+          status_updated_at: cli_sessions_v2.status_updated_at,
+          total_cost_microdollars: cli_sessions_v2.total_cost_microdollars,
+          cloud_agent_session_id: cli_sessions_v2.cloud_agent_session_id,
+          // The open-run proof alone, carried into the mapping: it is what
+          // upgrades a non-attention stored status to `busy`
+          // (`resolveCloudCandidateStatus`). The recency branches of
+          // `livePredicate` admit rows whose stored status already reads busy.
+          run_open: sql<boolean>`EXISTS (
+          SELECT 1 FROM ${cloud_agent_session_runs}
+          WHERE ${cloud_agent_session_runs.cloud_agent_session_id} = ${cli_sessions_v2.cloud_agent_session_id}
+            AND ${cloud_agent_session_runs.terminal_at} IS NULL
+        )`,
+          session_pr_platform: cli_sessions_v2.platform,
+          session_pr_url: cli_sessions_v2.pr_url,
+          session_pr_number: cli_sessions_v2.pr_number,
+          session_pr_verified_at: cli_sessions_v2.pr_link_verified_at,
+          pr_url: sessionAssociatedPr.pr_url,
+          pr_number: sessionAssociatedPr.pr_number,
+          pr_state: sessionAssociatedPr.pr_state,
+          pr_title: sessionAssociatedPr.pr_title,
+          pr_head_sha: sessionAssociatedPr.pr_head_sha,
+          pr_observations: sessionAssociatedPr.pr_observations,
+          pr_last_synced_at: sessionAssociatedPr.pr_last_synced_at,
+          pr_review_decision: sessionAssociatedPr.pr_review_decision,
+          review_decision_pending: sessionAssociatedPr.review_decision_pending,
+          pr_from_workspace: sessionAssociatedPr.pr_from_workspace,
+        })
+        .from(cli_sessions_v2)
+        .leftJoinLateral(sessionAssociatedPr, sql`true`)
+        .where(
+          and(
+            eq(cli_sessions_v2.kilo_user_id, userId),
+            isNull(cli_sessions_v2.parent_session_id),
+            isNotNull(cli_sessions_v2.cloud_agent_session_id),
+            orgPredicate,
+            organizationId === undefined
+              ? activeOrganizationAccessSql(cli_sessions_v2.organization_id, userId)
+              : undefined,
+            livePredicate
+          )
+        )
+        .orderBy(desc(cli_sessions_v2.created_at))
+        .limit(CLOUD_AGENT_CANDIDATE_LIMIT),
+    deadlineAt,
+    'live cloud-agent candidates',
+    'cloud_candidates'
+  );
+  return { cloudRead, hostedRead };
+}
+
 /**
  * Fetch + parse + enrich the active sessions list for a user. This is the
  * extracted core of the tRPC `activeSessions.list` procedure: it takes no
@@ -580,7 +759,14 @@ export async function listActiveSessions({
   signal,
   deadlineAt,
 }: ListActiveSessionsInput): Promise<{ sessions: ActiveSession[] }> {
-  const mergeDeadlineAt = Date.now() + ACTIVE_SESSIONS_LIST_BUDGET_MS;
+  const mergeDeadlineAt = Math.min(
+    Date.now() + ACTIVE_SESSIONS_LIST_BUDGET_MS,
+    deadlineAt ?? Number.POSITIVE_INFINITY
+  );
+  const readDeadlineAt = Math.min(
+    Date.now() + SESSION_INGEST_READ_BUDGET_MS,
+    deadlineAt ?? Number.POSITIVE_INFINITY
+  );
   // Normal list callers retain best-effort behavior. Background snapshots
   // require an authoritative read so outages never erase last-known work.
   let parsed: { sessions: ActiveSession[] } = { sessions: [] };
@@ -609,16 +795,29 @@ export async function listActiveSessions({
     }
     // An unconfigured source cannot have live CLI rows at all, so the empty
     // heartbeat part is complete; the cloud merge below still runs.
-  } else {
+  }
+
+  // The candidate reads do not depend on the heartbeat rows, so start them
+  // before the session-ingest credential, fetch and body read. A caller that
+  // already aborted must not open speculative database reads; a caller whose
+  // deadline has elapsed still gets the phase's own budget classification
+  // without touching Postgres.
+  const { cloudRead, hostedRead } =
+    signal?.aborted === true
+      ? { cloudRead: undefined, hostedRead: undefined }
+      : startCandidateReads({
+          userId,
+          organizationId,
+          includeCloudAgentSessions,
+          deadlineAt: mergeDeadlineAt,
+        });
+
+  if (SESSION_INGEST_WORKER_URL) {
     // The read's budget starts before the credential read, so a cold STS mint
     // and the fetch it precedes share `SESSION_INGEST_READ_BUDGET_MS` instead
     // of adding up, and the merge keeps its share of the answer's budget. A
     // caller that already holds an earlier deadline (the mobile procedure
     // window) caps the whole read at it.
-    const readDeadlineAt = Math.min(
-      Date.now() + SESSION_INGEST_READ_BUDGET_MS,
-      deadlineAt ?? Number.POSITIVE_INFINITY
-    );
     let stage: 'operation' | 'fetch_headers' | 'response_body' = 'operation';
     let upstreamStatus: number | undefined;
     // A session list is an idempotent read: one replay after a connect that
@@ -755,11 +954,18 @@ export async function listActiveSessions({
         ) {
           throw new ActiveSessionsReadError({ reason: 'invalid_json', stage, upstreamStatus });
         }
-        throw new ActiveSessionsReadError(
-          stage === 'operation'
-            ? { reason: 'credential_failure', stage }
-            : { reason: 'transport_failure', stage, upstreamStatus }
-        );
+        if (stage === 'operation') {
+          throw new ActiveSessionsReadError(
+            {
+              reason: isRetryableCredentialUnavailable(error)
+                ? 'credential_unavailable'
+                : 'credential_failure',
+              stage,
+            },
+            error
+          );
+        }
+        throw new ActiveSessionsReadError({ reason: 'transport_failure', stage, upstreamStatus });
       }
       if (error instanceof ServiceFetchTimeoutError) {
         console.warn({
@@ -853,139 +1059,6 @@ export async function listActiveSessions({
           'enrichment'
         )
       : undefined;
-
-  // Phase 2b — Query 2: live cloud-agent candidates (flag-on only). Started
-  // here, before phase 2a is awaited, so neither read queues behind the other.
-  // Own outcome; failure semantics mirror Query 1 (D16).
-  let cloudRead: Promise<PhaseOutcome<CloudCandidateRow[]>> | undefined;
-  /**
-   * Phase 2c — hosted candidates from Session Sync's summary index. Only an explicit scope
-   * addresses one tenant Durable Object; an unfiltered caller keeps the legacy rows, which span
-   * every tenant the caller belongs to.
-   */
-  let hostedRead: Promise<PhaseOutcome<HostedSessionCandidate[]>> | undefined;
-  if (includeCloudAgentSessions && organizationId !== undefined && hostedSummariesConfigured()) {
-    hostedRead = startPhase(
-      async () => {
-        const result = await readHostedSessionCandidates(db, {
-          userId,
-          organizationId,
-          // Session Sync caps one summary page at 200; the reader follows nextCursor for the rest.
-          limit: SESSION_SYNC_LIST_MAX_LIMIT,
-          activeOrRecentSince: Date.now() - 15 * 60_000,
-          deadlineAt: mergeDeadlineAt,
-        });
-        if (!result.ok) {
-          throw new HostedCandidatesReadError(
-            result.failure?.reason ?? 'summaries_unavailable',
-            result.failure?.status ?? null
-          );
-        }
-        return result.candidates;
-      },
-      mergeDeadlineAt,
-      'hosted cloud-agent candidates',
-      'cloud_candidates'
-    );
-  }
-  if (includeCloudAgentSessions) {
-    const orgPredicate =
-      organizationId === null
-        ? isNull(cli_sessions_v2.organization_id)
-        : typeof organizationId === 'string'
-          ? eq(cli_sessions_v2.organization_id, organizationId)
-          : undefined;
-
-    // Three proofs of life, because no single one covers a cloud session's
-    // whole working life:
-    // 1. An open run. `cloud_agent_session_runs` is written per message turn,
-    //    so this is the strongest proof, and it is unbounded in time.
-    // 2. A warm `idle` status. The status syncs asynchronously and reads
-    //    `idle` while the agent works, so it is only a proof once the session
-    //    has settled and within the recency window.
-    // 3. Recorded session activity. A session between turns — or one whose
-    //    current turn never got a run row — keeps a non-idle status (`busy`,
-    //    `question`, `permission`) with no open run, so proofs 1 and 2 both
-    //    fail while the agent is demonstrably working: `last_activity_at` is
-    //    seconds old. Without this branch Active now drops such a session
-    //    until it flips to idle and reappears in the warm-idle window, i.e.
-    //    it shows up only "temporarily when finished".
-    const livePredicate = or(
-      sql`EXISTS (
-        SELECT 1 FROM ${cloud_agent_session_runs}
-        WHERE ${cloud_agent_session_runs.cloud_agent_session_id} = ${cli_sessions_v2.cloud_agent_session_id}
-          AND ${cloud_agent_session_runs.terminal_at} IS NULL
-      )`,
-      and(
-        eq(cli_sessions_v2.status, 'idle'),
-        gt(cli_sessions_v2.status_updated_at, CLOUD_AGENT_LIVE_CUTOFF)
-      ),
-      gt(cli_sessions_v2.last_activity_at, CLOUD_AGENT_LIVE_CUTOFF)
-    );
-
-    cloudRead = startPhase(
-      () =>
-        db
-          .select({
-            session_id: cli_sessions_v2.session_id,
-            cloud_agent_worktree_id: cli_sessions_v2.cloud_agent_worktree_id,
-            created_on_platform: cli_sessions_v2.created_on_platform,
-            created_at: cli_sessions_v2.created_at,
-            updated_at: cli_sessions_v2.updated_at,
-            status: cli_sessions_v2.status,
-            title: cli_sessions_v2.title,
-            organization_id: cli_sessions_v2.organization_id,
-            git_url: cli_sessions_v2.git_url,
-            git_branch: cli_sessions_v2.git_branch,
-            last_activity_at: cli_sessions_v2.last_activity_at,
-            status_updated_at: cli_sessions_v2.status_updated_at,
-            total_cost_microdollars: cli_sessions_v2.total_cost_microdollars,
-            cloud_agent_session_id: cli_sessions_v2.cloud_agent_session_id,
-            // The open-run proof alone, carried into the mapping: it is what
-            // upgrades a non-attention stored status to `busy`
-            // (`resolveCloudCandidateStatus`). The recency branches of
-            // `livePredicate` admit rows whose stored status already reads busy.
-            run_open: sql<boolean>`EXISTS (
-            SELECT 1 FROM ${cloud_agent_session_runs}
-            WHERE ${cloud_agent_session_runs.cloud_agent_session_id} = ${cli_sessions_v2.cloud_agent_session_id}
-              AND ${cloud_agent_session_runs.terminal_at} IS NULL
-          )`,
-            session_pr_platform: cli_sessions_v2.platform,
-            session_pr_url: cli_sessions_v2.pr_url,
-            session_pr_number: cli_sessions_v2.pr_number,
-            session_pr_verified_at: cli_sessions_v2.pr_link_verified_at,
-            pr_url: sessionAssociatedPr.pr_url,
-            pr_number: sessionAssociatedPr.pr_number,
-            pr_state: sessionAssociatedPr.pr_state,
-            pr_title: sessionAssociatedPr.pr_title,
-            pr_head_sha: sessionAssociatedPr.pr_head_sha,
-            pr_observations: sessionAssociatedPr.pr_observations,
-            pr_last_synced_at: sessionAssociatedPr.pr_last_synced_at,
-            pr_review_decision: sessionAssociatedPr.pr_review_decision,
-            review_decision_pending: sessionAssociatedPr.review_decision_pending,
-            pr_from_workspace: sessionAssociatedPr.pr_from_workspace,
-          })
-          .from(cli_sessions_v2)
-          .leftJoinLateral(sessionAssociatedPr, sql`true`)
-          .where(
-            and(
-              eq(cli_sessions_v2.kilo_user_id, userId),
-              isNull(cli_sessions_v2.parent_session_id),
-              isNotNull(cli_sessions_v2.cloud_agent_session_id),
-              orgPredicate,
-              organizationId === undefined
-                ? activeOrganizationAccessSql(cli_sessions_v2.organization_id, userId)
-                : undefined,
-              livePredicate
-            )
-          )
-          .orderBy(desc(cli_sessions_v2.created_at))
-          .limit(CLOUD_AGENT_CANDIDATE_LIMIT),
-      mergeDeadlineAt,
-      'live cloud-agent candidates',
-      'cloud_candidates'
-    );
-  }
 
   // Phase 2a outcome: enrich the heartbeat rows, or degrade exactly as before.
   let enrichmentRows: EnrichmentRow[] = [];

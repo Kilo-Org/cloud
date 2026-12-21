@@ -41,6 +41,7 @@ import {
   UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT_SCOPE,
   UTS_SIGNUP_JA4_SCOPE,
   UTS_SIGN_IN_CREATE_SCOPE,
+  UTS_SIGN_IN_LINK_SCOPE,
   UTS_SIGN_IN_RESOLVE_SCOPE,
   UTS_SSO_RESOLVE_SCOPE,
   UTS_STAFF_AUTHORIZATION_HEADER,
@@ -103,6 +104,7 @@ const webPairs: readonly (readonly [pair: Pair, utsScope: string])[] = [
   [leaf.STS_WEB_BOT_LINK_VALIDATE, UTS_BOT_LINK_SCOPE],
   [leaf.STS_WEB_UTS_SIGN_IN_RESOLVE, UTS_SIGN_IN_RESOLVE_SCOPE],
   [leaf.STS_WEB_UTS_SIGN_IN_CREATE, UTS_SIGN_IN_CREATE_SCOPE],
+  [leaf.STS_WEB_UTS_SIGN_IN_LINK, UTS_SIGN_IN_LINK_SCOPE],
   [leaf.STS_WEB_UTS_SSO_RESOLVE, UTS_SSO_RESOLVE_SCOPE],
   [leaf.STS_WEB_UTS_ORGS_LIST, UTS_ORGS_LIST_SCOPE],
 ];
@@ -129,6 +131,8 @@ describe('shared service names', () => {
       leaf.STS_INTERNAL_READ_PROXY_SENTRY_READ,
       leaf.STS_INTERNAL_READ_PROXY_AXIOM_READ,
       leaf.STS_INTERNAL_READ_PROXY_DB_EXPLAIN,
+      leaf.STS_INTERNAL_READ_PROXY_POSTHOG_READ,
+      leaf.STS_INTERNAL_READ_PROXY_PERF_PROFILE_READ,
       leaf.STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ,
 
       ...leaf.STS_GITHUB_EGRESS_REST_SCOPES,
@@ -145,8 +149,18 @@ describe('shared service names', () => {
   });
 
   it('shares the secret-CRUD approval boundaries and preserves header casings', () => {
-    expect(UTS_SCOPE_REGISTRY[leaf.STS_SECRET_CRUD.scope]).toBeDefined();
-    expect(UTS_SCOPE_REGISTRY[leaf.STS_SECRET_CRUD_APPROVE.scope]?.stepUp).toBe(true);
+    expect(UTS_SCOPE_REGISTRY[leaf.STS_SECRET_CRUD.scope]).toMatchObject({
+      stepUp: true,
+      privileged: true,
+      accountOnly: true,
+      requiresSession: true,
+    });
+    expect(UTS_SCOPE_REGISTRY[leaf.STS_SECRET_CRUD_APPROVE.scope]).toMatchObject({
+      stepUp: true,
+      privileged: true,
+      accountOnly: true,
+      requiresSession: true,
+    });
     expect(STS_SECRET_CRUD_APPROVE_SCOPE).toBe(leaf.STS_SECRET_CRUD_APPROVE.scope);
     expect(UTS_STAFF_AUTHORIZATION_HEADER.toLowerCase()).toBe(STS_STAFF_AUTHORIZATION_HEADER);
     expect(UTS_STAFF_AUTHORIZATION_HEADER).toBe('X-Uts-Staff-Authorization');

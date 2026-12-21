@@ -1,4 +1,6 @@
 import {
+  FRESH_ALLOCATION_HEADER,
+  FRESH_ALLOCATION_VERSION,
   RUNTIME_HARNESS_HEADER,
   RUNTIME_INSTRUCTIONS_HEADER,
   RUNTIME_INSTRUCTIONS_VERSION,
@@ -31,6 +33,7 @@ export type FakeWrapperConnectInput = {
   path?: string;
   runtimeContract?: 'legacy' | 'worktree';
   workspaceConfiguration?: boolean;
+  freshAllocation?: boolean;
   runtimeInstructions?: boolean;
   runtimeWebSearch?: boolean;
   /** Advertise review-publication target support on the upgrade. */
@@ -61,6 +64,8 @@ export type FakeWrapperHelloInput = {
   supportsGitSigning?: boolean;
   /** Advertise the workspace-first runtime. */
   sandboxV1?: boolean;
+  /** Advertise sandbox v1 terminals. */
+  sandboxTerminals?: boolean;
   /** Advertise the bounded native subtype in a `session.outcome`. */
   assistantOutcomeSubtype?: boolean;
   /** Advertise the automatic-git fields and the outcome branch. */
@@ -130,6 +135,7 @@ export class FakeWrapper {
         ...(input.workspaceConfiguration
           ? { [WORKSPACE_CONFIGURATION_HEADER]: WORKSPACE_CONFIGURATION_VERSION }
           : {}),
+        ...(input.freshAllocation ? { [FRESH_ALLOCATION_HEADER]: FRESH_ALLOCATION_VERSION } : {}),
         ...(input.runtimeInstructions
           ? { [RUNTIME_INSTRUCTIONS_HEADER]: RUNTIME_INSTRUCTIONS_VERSION }
           : {}),
@@ -243,6 +249,7 @@ export class FakeWrapper {
       ...(input.previewTunnel ? { previewTunnel: true } : {}),
       ...(input.supportsGitSigning ? { supportsGitSigning: true } : {}),
       ...(input.sandboxV1 ? { sandboxV1: true } : {}),
+      ...(input.sandboxTerminals ? { sandboxTerminals: true } : {}),
       ...(input.assistantOutcomeSubtype ? { assistantOutcomeSubtype: true } : {}),
       ...(input.gitFailureEvidence ? { gitFailureEvidence: true } : {}),
       ...(input.autoGit ? { autoGit: true } : {}),

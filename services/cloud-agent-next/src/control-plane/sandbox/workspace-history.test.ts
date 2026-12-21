@@ -53,14 +53,29 @@ describe('workspace history ownership statement', () => {
     const query = new PgDialect().sqlToQuery(statement!);
     expect(query.sql).toContain("entry->>'cloudAgentSessionId'");
     expect(query.sql).toContain("entry->>'sessionId'");
-    // The manifest entry wins a duplicate; the legacy root is the pre-manifest fallback.
-    expect(query.sql).toContain('DISTINCT ON (kilo_session_id)');
-    expect(query.sql).toContain('0 AS source_rank');
-    expect(query.sql).toContain('1 AS source_rank');
-    expect(query.sql).toContain('FROM cli_sessions_v2 AS legacy');
-    expect(query.sql).toContain('ORDER BY deduped.sort_at::timestamptz DESC');
+    // The manifest wins a duplicate; the legacy root is the pre-manifest fallback.
+    expect(query.sql).toContain('AND NOT EXISTS');
+    expect(query.sql).toContain('SELECT 1 FROM manifest WHERE manifest.kilo_session_id');
+    expect(query.sql).toContain('JOIN cli_sessions_v2 AS legacy');
+    expect(query.sql).toContain('ORDER BY sort_at DESC, kilo_session_id DESC');
     expect(query.params).toContain(5);
     expect(query.sql).toContain('"cloud_agent_worktrees"."deletion_started_at" is null');
+  });
+
+  it('projects only the needed workspace columns and sorts native timestamps once', () => {
+    const query = new PgDialect().sqlToQuery(workspaceHistorySessionsStatement(db, route)!);
+    expect(query.sql).toContain(
+      'SELECT worktree_id, kilo_user_id, organization_id, session_manifest'
+    );
+    expect(query.sql).not.toContain('SELECT *');
+    expect(query.sql).not.toContain('to_char(');
+    expect(query.sql).toContain("(entry->>'createdAt')::timestamptz");
+    expect(query.sql).toContain(
+      'coalesce(legacy.last_activity_at, legacy.updated_at, legacy.created_at) AS sort_at'
+    );
+    expect(query.sql).not.toContain('sort_at::timestamptz');
+    expect(query.sql).not.toContain('DISTINCT ON');
+    expect(query.sql.match(/ORDER BY/g)).toHaveLength(1);
   });
 
   it('authorizes a pre-manifest anchor through its live legacy root row', () => {
@@ -75,10 +90,16 @@ describe('workspace history ownership statement', () => {
     const query = new PgDialect().sqlToQuery(workspaceHistorySessionsStatement(db, route)!);
     expect(query.sql).toContain('"cloud_agent_worktrees"."kilo_user_id" =');
     expect(query.sql).toContain('"cloud_agent_worktrees"."organization_id" is null');
-    expect(query.params.filter(value => value === 'oauth/example')).toHaveLength(1);
+    expect(query.sql).toContain('CROSS JOIN cli_sessions_v2 AS legacy');
+    expect(query.sql).toContain('legacy.kilo_user_id =');
+    expect(query.sql).toContain('legacy.cloud_agent_worktree_id =');
+    expect(query.sql).toContain('legacy.organization_id IS NULL');
+    expect(query.params.filter(value => value === 'oauth/example')).toHaveLength(2);
     expect(query.params).toContain(workspaceId);
     expect(query.params).toContain(route.sessionId);
     expect(query.params).toContain(route.spec.kiloSessionId);
+    // Personal workspace history never consults organization membership.
+    expect(query.sql).not.toContain('active_member_membership');
   });
 
   it('requires the exact organization and both target session ids on sibling page reads', () => {
@@ -88,11 +109,27 @@ describe('workspace history ownership statement', () => {
     const query = new PgDialect().sqlToQuery(
       workspaceHistorySessionsStatement(db, scoped, target)!
     );
-    expect(query.params.filter(value => value === orgId)).toHaveLength(1);
-    expect(query.params).toContain(target.sessionId);
-    expect(query.params).toContain(target.kiloSessionId);
-    expect(query.params).toContain(1);
+    expect(query.params.filter(value => value === orgId)).toHaveLength(2);
+    expect(query.params.filter(value => value === target.sessionId)).toHaveLength(1);
+    expect(query.params.filter(value => value === target.kiloSessionId)).toHaveLength(2);
+    expect(query.sql).not.toContain('ORDER BY sort_at');
     expect(query.sql).not.toContain('"organization_id" is null');
+    expect(query.sql).toContain('legacy.organization_id =');
+    // Organization-scoped reads require live organization membership for the source user.
+    expect(query.sql).toContain('"active_member_membership"."organization_id" =');
+    expect(query.sql).toContain('"active_member_membership"."kilo_user_id" =');
+    expect(query.sql).toContain('"active_member_organization"."deleted_at" is null');
+    expect(query.params.filter(value => value === 'oauth/example')).toHaveLength(4);
+  });
+
+  it('requires active organization membership for organization-scoped discovery', () => {
+    const orgId = '777b0ec6-4261-4bf0-ae06-b0c466ca49a3';
+    const scoped = { ...route, credentialSource: { ...route.credentialSource!, orgId } };
+    const query = new PgDialect().sqlToQuery(workspaceHistorySessionsStatement(db, scoped)!);
+    expect(query.sql).toContain('"active_member_membership"."organization_id" =');
+    expect(query.sql).toContain('"active_member_membership"."kilo_user_id" =');
+    expect(query.sql).toContain('"active_member_organization"."deleted_at" is null');
+    expect(query.params.filter(value => value === 'oauth/example')).toHaveLength(4);
   });
 
   it.each([

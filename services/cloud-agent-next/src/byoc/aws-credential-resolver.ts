@@ -1,5 +1,5 @@
 import { ByocAwsProviderError } from './aws-errors.js';
-import { decryptKeyedEnvelope } from '@kilocode/encryption';
+import { decryptKeyedEnvelope, GcpKmsTransientError } from '@kilocode/encryption';
 import { AwsRequestError, readAwsResponse } from '@kilocode/worker-utils/aws-client';
 import {
   awsEc2ByocConfigurationSchema,
@@ -10,15 +10,12 @@ import { AWS_BYOC_ENVELOPE_KEY_ID } from '@kilocode/worker-utils/aws-byoc';
 import { z } from 'zod';
 import { byocOwnerKey, byocOwnerSchema, type ByocOwner, type ByocSource } from './owner.js';
 import type { Env } from '../types.js';
-import {
-  stsBrokerProof,
-  readCloudAgentNextSecret,
-  readCloudAgentNextStoreSecret,
-} from '../secrets.js';
+import { stsBrokerProof, readCloudAgentNextStoreSecret } from '../secrets.js';
 import { SecretUnavailableError, type SecretsExecutionContext } from '@kilocode/secrets-client';
 import { logger } from '../logger.js';
 import { STS_WEB_BYOC_CREDENTIALS_READ } from '@kilocode/sts-contracts';
-import { webInternalCredential, webSenderAuth } from '../web-internal-auth.js';
+import { webInternalCredential } from '../web-internal-auth.js';
+import { cloudAgentEnvelopeKeys, openByocEnvelope } from '../kms-envelope.js';
 
 export { ByocAwsProviderError } from './aws-errors.js';
 export { assumeAwsKiloRole } from './aws-account-access.js';
@@ -30,6 +27,8 @@ const connectionSchema = z
     credentialsEncrypted: z.unknown(),
   })
   .and(byocOwnerSchema);
+
+type AwsByocConnection = z.infer<typeof connectionSchema>;
 
 function lookupFailure(
   stage: 'configuration' | 'internal_auth' | 'request' | 'response' | 'contract',
@@ -65,10 +64,8 @@ export async function fetchAwsByocConnection(
   });
   const url = `${base}/api/internal/byoc/connections?${query.toString()}`;
   const credential = await webInternalCredential({
-    auth: webSenderAuth(env),
     sts: env.STS,
-    brokerProof: stsBrokerProof(env),
-    stsIssuer: env.STS_ISSUER,
+    brokerProof: () => stsBrokerProof(env),
     production: env.ENVIRONMENT === 'production',
     url,
     token: STS_WEB_BYOC_CREDENTIALS_READ,
@@ -112,38 +109,56 @@ export async function fetchAwsByocConnection(
   return connection;
 }
 
+export async function decryptAwsEc2ByocConfiguration(
+  env: Env,
+  source: ByocSource,
+  connection: AwsByocConnection
+): Promise<AwsEc2ByocConfiguration> {
+  if (
+    connection.setupStatus !== 'ready' ||
+    byocOwnerKey(connection) !== byocOwnerKey(source) ||
+    connection.credentialId !== source.credentialId
+  )
+    throw new ByocAwsProviderError('byoc_aws_not_ready');
+  const purpose = awsEc2ConfigurationEnvelope(
+    source.organizationId !== undefined
+      ? { organizationId: source.organizationId }
+      : { userId: source.userId },
+    source.credentialId
+  );
+  let decoded: string;
+  try {
+    decoded = await openByocEnvelope(
+      connection.credentialsEncrypted,
+      cloudAgentEnvelopeKeys(env, 'byoc-credentials'),
+      purpose.aad,
+      (value, privateKeyPem) =>
+        decryptKeyedEnvelope(
+          JSON.stringify(value),
+          purpose.scheme,
+          { active: { keyId: AWS_BYOC_ENVELOPE_KEY_ID, privateKeyPem } },
+          purpose.aad
+        )
+    );
+  } catch (error) {
+    if (error instanceof SecretUnavailableError && error.retryable) throw error;
+    if (error instanceof GcpKmsTransientError) {
+      throw new ByocAwsProviderError('byoc_aws_not_ready', { retryable: true });
+    }
+    throw new ByocAwsProviderError('byoc_aws_not_ready');
+  }
+  try {
+    return awsEc2ByocConfigurationSchema.parse(JSON.parse(decoded));
+  } catch {
+    throw new ByocAwsProviderError('byoc_aws_not_ready');
+  }
+}
+
 export async function resolveAwsEc2ByocConfiguration(
   env: Env,
   source: ByocSource,
   ctx?: SecretsExecutionContext
 ): Promise<AwsEc2ByocConfiguration> {
   const connection = await fetchAwsByocConnection(env, source, source.credentialId, ctx);
-  // A transient bundle outage stays retryable; a missing or invalid key is permanently not ready.
-  const privateKey = await readCloudAgentNextSecret(env, 'AGENT_ENV_VARS_PRIVATE_KEY', ctx).catch(
-    error => {
-      if (error instanceof SecretUnavailableError && error.retryable) throw error;
-      return undefined;
-    }
-  );
-  if (connection.setupStatus !== 'ready' || !privateKey)
-    throw new ByocAwsProviderError('byoc_aws_not_ready');
-  try {
-    const purpose = awsEc2ConfigurationEnvelope(
-      source.organizationId !== undefined
-        ? { organizationId: source.organizationId }
-        : { userId: source.userId },
-      source.credentialId
-    );
-    const decoded = decryptKeyedEnvelope(
-      JSON.stringify(connection.credentialsEncrypted),
-      purpose.scheme,
-      {
-        active: { keyId: AWS_BYOC_ENVELOPE_KEY_ID, privateKeyPem: privateKey },
-      },
-      purpose.aad
-    );
-    return awsEc2ByocConfigurationSchema.parse(JSON.parse(decoded));
-  } catch {
-    throw new ByocAwsProviderError('byoc_aws_not_ready');
-  }
+  return decryptAwsEc2ByocConfiguration(env, source, connection);
 }

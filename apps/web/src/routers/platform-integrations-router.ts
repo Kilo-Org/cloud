@@ -1,6 +1,6 @@
 import 'server-only';
 import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
-import { getAllIntegrationsForOwner } from '@/lib/integrations/db/platform-integrations';
+import { getIntegrationSetupStatusRowsForOwner } from '@/lib/integrations/db/platform-integrations';
 import { optionalOrgInput, resolveOwner } from '@/lib/integrations/resolve-owner';
 import { summarizePlatformIntegrationsForSetupStatus } from '@/lib/integrations/platform-integration-setup-status';
 import { PLATFORM } from '@/lib/integrations/core/constants';
@@ -17,7 +17,7 @@ export const platformIntegrationsRouter = createTRPCRouter({
       }
 
       const owner = resolveOwner(ctx, input?.organizationId);
-      const integrations = await getAllIntegrationsForOwner(owner);
+      const integrations = await getIntegrationSetupStatusRowsForOwner(owner);
       const visibleIntegrations = integrations.filter(integration => {
         if (integration.platform !== PLATFORM.BITBUCKET) return true;
         return (

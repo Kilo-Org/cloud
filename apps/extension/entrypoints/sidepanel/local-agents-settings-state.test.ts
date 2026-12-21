@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { LocalAgentConnectedAgent } from '@/src/shared/local-agents/registry';
+import type { LocalAgentController, LocalAgentSession } from '@/src/shared/local-agents/registry';
 import type { LocalAgentEndpointStatus } from '@/src/shared/local-agents/status';
 import {
   LOOPBACK_RECONNECT_GRACE_MS,
@@ -9,13 +9,19 @@ import {
 const NOW = 10_000_000;
 const HUB_ID = '6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f';
 
-const agent = (controllerId: string): LocalAgentConnectedAgent => ({
+const session = (sessionId: string): LocalAgentSession => ({
   cliVersion: '1.0.0',
-  controllerId,
   cwd: '/tmp',
-  sessionHandle: `${controllerId}-session`,
-  sessionId: 's',
-  title: 't',
+  openedAt: 1,
+  sessionHandle: `${sessionId}-handle`,
+  sessionId,
+  title: sessionId,
+});
+
+const controller = (controllerId: string, sessions: LocalAgentSession[]): LocalAgentController => ({
+  connectedAt: 1,
+  controllerId,
+  sessions,
   transport: 'loopback',
 });
 
@@ -38,12 +44,12 @@ const loopback = (
 });
 
 const viewOf = (status: LocalAgentEndpointStatus[], enabled: boolean | undefined) =>
-  deriveLocalAgentsSettingsView({ agents: [], enabled, now: NOW, status });
+  deriveLocalAgentsSettingsView({ controllers: [], enabled, now: NOW, status });
 
 describe('local agents settings view', () => {
   it('shows nothing while the switch value is unknown or off', () => {
     const unknown = deriveLocalAgentsSettingsView({
-      agents: [],
+      controllers: [],
       enabled: undefined,
       now: NOW,
       status: [loopback({ attempt: 1, kind: 'connected' }, NOW)],
@@ -52,7 +58,7 @@ describe('local agents settings view', () => {
     expect(unknown.emptyState).toBe('none');
     expect(viewOf([], false).emptyState).toBe('none');
     expect(viewOf([loopback({ attempt: 1, kind: 'connected' }, NOW)], false)).toStrictEqual({
-      controllerGroups: [],
+      controllers: [],
       emptyState: 'none',
       enabled: false,
       loopbackEndpoints: [],
@@ -61,15 +67,30 @@ describe('local agents settings view', () => {
 
   it('lists controllers and hides every empty state once agents exist', () => {
     const view = deriveLocalAgentsSettingsView({
-      agents: [agent('a'), agent('a'), agent('b')],
+      controllers: [
+        controller('a', [session('s1'), session('s2')]),
+        controller('b', [session('s3')]),
+      ],
       enabled: true,
       now: NOW,
       status: [endpoint({ kind: 'host_missing', reason: 'not_installed' })],
     });
 
     expect(view.emptyState).toBe('none');
-    expect(view.controllerGroups).toHaveLength(2);
-    expect(view.controllerGroups[0]?.agents).toHaveLength(2);
+    expect(view.controllers).toHaveLength(2);
+    expect(view.controllers[0]?.sessions).toHaveLength(2);
+  });
+
+  it('omits controllers with no open sessions and keeps the empty state', () => {
+    const view = deriveLocalAgentsSettingsView({
+      controllers: [controller('empty', [])],
+      enabled: true,
+      now: NOW,
+      status: [loopback({ attempt: 1, kind: 'connected' }, NOW)],
+    });
+
+    expect(view.controllers).toStrictEqual([]);
+    expect(view.emptyState).toBe('connected');
   });
 
   it('prefers a live connection over a missing native host', () => {

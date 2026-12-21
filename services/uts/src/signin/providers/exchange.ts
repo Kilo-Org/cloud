@@ -78,11 +78,16 @@ export function authorizationUrl(
   return url;
 }
 
+/**
+ * WorkOS's authorization URL for one flow. `loginHint`, the address the person already typed,
+ * lets WorkOS and the organization's identity provider pre-fill it.
+ */
 export function workosAuthorizationUrl(
   sso: Extract<SsoConfig, { status: 'on' }>,
   redirectUri: string,
   state: string,
-  connection: string
+  connection: string,
+  loginHint?: string
 ): URL {
   const url = new URL(sso.endpoints.authorization);
   url.searchParams.set('response_type', 'code');
@@ -90,6 +95,7 @@ export function workosAuthorizationUrl(
   url.searchParams.set('redirect_uri', redirectUri);
   url.searchParams.set('state', state);
   url.searchParams.set('connection', connection);
+  if (loginHint !== undefined) url.searchParams.set('login_hint', loginHint);
   return url;
 }
 
@@ -392,6 +398,10 @@ export const IdTokenClaimsSchema = z.looseObject({
 const ProfileNameSchema = z.string().trim().min(1).max(256);
 const ProfileNamePartSchema = z.string().trim().min(1);
 const ProfilePictureSchema = z.string().trim().min(1).max(2048);
+const ProviderSidSchema = z
+  .string()
+  .max(512)
+  .refine(value => value.trim().length > 0 && !value.includes('\u0000'));
 const RawAttributesSchema = z.record(z.string(), z.unknown());
 const PLACEHOLDER_DISPLAY_NAME_RE = /^(undefined|null)(\s+(undefined|null))?$/i;
 
@@ -510,9 +520,11 @@ async function oidcIdentity(
   // Read apart: an over-long picture never drops a valid name, and the reverse.
   const displayName = displayNameOf(payload, email);
   const displayPicture = ProfilePictureSchema.safeParse(payload.picture).data;
+  const sid = ProviderSidSchema.safeParse(payload.sid).data;
   return {
     subject: claims.sub,
     issuer: claims.iss,
+    ...(sid === undefined ? {} : { sid }),
     email,
     emailProven: oidcEmailProven(spec, claims, email),
     workosConnectionId: null,

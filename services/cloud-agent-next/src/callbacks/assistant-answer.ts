@@ -13,6 +13,12 @@ export type AssistantAnswer = {
   tools: { name: string; status: AnswerToolStatus }[];
 };
 
+/** The turn's final-answer read and its recent non-removed answers. */
+export type TurnAssistantAnswers = {
+  finalAnswer: AssistantAnswer | null;
+  recentAnswers: AssistantAnswer[];
+};
+
 const TOOL_STATUSES: ReadonlySet<string> = new Set(['pending', 'running', 'completed', 'error']);
 
 function isToolStatus(value: unknown): value is AnswerToolStatus {

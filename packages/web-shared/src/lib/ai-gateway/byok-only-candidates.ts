@@ -11,20 +11,54 @@ import { autoProviderPreferences, resolveModelProviderAccess } from './model-pro
 import { byokOnlyProvidersForModel } from './providers/byok-only-providers';
 import { getByokOnlyProvidersConfig } from './providers/byok-only-providers-config';
 import { resolveOpenRouterModelAlias } from './providers/gateway-models-cache';
+import { getRequestIgnoredVercelProviderIds } from './providers/openrouter/inference-provider-id';
 import {
+  getProviderSlugsForModel,
   getProviderSlugsForModels,
   getModelNonTrainingProviderSlugsIndex,
 } from './providers/openrouter/models-by-provider-index.server';
 import { isDataCollectionExplicitlyDisallowed } from './providers/openrouter/types';
 import { isNonTrialEnterpriseOrganization } from '@kilocode/web-shared/lib/organizations/non-trial-enterprise';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
+import {
+  getEffectiveModelDecision,
+  type EffectiveModelDecision,
+} from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
+import type { ProviderLookup } from '@kilocode/web-shared/lib/model-allow.server';
 
 type CandidateRouting = Pick<
   GatewaySettingsRouting,
   'apiKind' | 'policy' | 'requestProvider' | 'effectivePrivacy' | 'loadStoredByokKeys'
 > & {
+  getModelDecision?: (model: string) => Promise<EffectiveModelDecision>;
+  providerLookup?: ProviderLookup;
   caller: { userId: string; organizationId: string | undefined; botId?: string } | null;
 };
+
+function batchedLookup(
+  ids: readonly string[],
+  targets: readonly string[],
+  providers: ReadonlyMap<string, ReadonlySet<string>>
+): ProviderLookup {
+  const byModel = new Map<string, Promise<ReadonlySet<string>>>();
+  const resolvedSlugs = (modelId: string) =>
+    Promise.resolve(providers.get(modelId) ?? new Set<string>());
+  ids.forEach((id, index) => byModel.set(id, resolvedSlugs(targets[index])));
+  for (const target of targets) {
+    if (!byModel.has(target)) byModel.set(target, resolvedSlugs(target));
+  }
+  const singles = new Map<string, Promise<ReadonlySet<string>>>();
+  return modelId => {
+    const known = byModel.get(modelId);
+    if (known) return known;
+    let single = singles.get(modelId);
+    if (!single) {
+      single = getProviderSlugsForModel(modelId);
+      singles.set(modelId, single);
+    }
+    return single;
+  };
+}
 
 /** Check the same providers as the picker, without building a full catalog on the inference path. */
 export async function byokOnlyIneligibleCandidates(
@@ -49,6 +83,19 @@ export async function byokOnlyIneligibleCandidates(
       ? getModelNonTrainingProviderSlugsIndex()
       : undefined,
   ]);
+  const requestedProviderSlugs = routing.providerLookup ?? batchedLookup(ids, targets, providers);
+  const requestIgnoredProviders = getRequestIgnoredVercelProviderIds(requestProvider);
+  const decisions = new Map<string, Promise<EffectiveModelDecision>>();
+  const getModelDecision = (modelId: string): Promise<EffectiveModelDecision> => {
+    if (routing.getModelDecision) return routing.getModelDecision(modelId);
+    if (!policy) return Promise.resolve({ allowed: true });
+    let decision = decisions.get(modelId);
+    if (!decision) {
+      decision = getEffectiveModelDecision(policy, modelId, requestedProviderSlugs);
+      decisions.set(modelId, decision);
+    }
+    return decision;
+  };
   const organizationId = caller?.organizationId;
   let enterprise: Promise<boolean> | undefined;
   const requiresKey = kiloRoutesExhaustedFor(
@@ -66,6 +113,8 @@ export async function byokOnlyIneligibleCandidates(
         settings: undefined,
         requestProvider,
         effectivePrivacy,
+        getModelDecision,
+        providerLookup: requestedProviderSlugs,
       });
       // The policy branch handles denials and its own key exceptions.
       if (access.groupDecision && !access.groupDecision.allowed) return false;
@@ -81,7 +130,10 @@ export async function byokOnlyIneligibleCandidates(
       // An empty intersection cannot prove a BYOK-only denial. Still check the known providers
       // so preferences cannot re-admit a model already excluded from the catalog.
       if (!(await requiresKey(id, routes.length ? routes : known))) return false;
-      return !(await catalogKeyServes({ ...routing, requestProvider }, id, access));
+      return !(await catalogKeyServes({ ...routing, requestProvider }, id, access, {
+        providerLookup: requestedProviderSlugs,
+        requestIgnoredProviders,
+      }));
     })
   );
   const ineligible = ids.filter((_, index) => denied[index]);

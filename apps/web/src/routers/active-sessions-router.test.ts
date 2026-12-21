@@ -1,4 +1,4 @@
-import { describe, expect, it, jest, beforeAll, afterEach } from '@jest/globals';
+import { describe, expect, it, jest, beforeAll, beforeEach, afterEach } from '@jest/globals';
 import jwt from 'jsonwebtoken';
 import { SignJWT } from 'jose';
 import { randomUUID } from 'node:crypto';
@@ -12,6 +12,7 @@ import {
   github_branch_pull_requests,
   organizations,
   organization_memberships,
+  organization_sso_domains,
 } from '@kilocode/db/schema';
 import type { User, Organization } from '@kilocode/db/schema';
 import type {
@@ -28,6 +29,37 @@ import {
 let mockWorkerUrl = 'http://localhost:8821';
 const mockBrowserSessionSetup = jest.fn<(...args: unknown[]) => unknown>();
 const mockMintAccountToken = jest.fn<(...args: unknown[]) => Promise<unknown>>();
+const mockEffectiveMemberships = jest.fn<(...args: unknown[]) => Promise<unknown>>();
+const mockResolveEffectiveOrganizationSsoPolicies =
+  jest.fn<(...args: unknown[]) => Promise<unknown>>();
+
+jest.mock('@kilocode/web-shared/lib/organizations/effective-membership', () => {
+  const actual = jest.requireActual<Record<string, unknown>>(
+    '@kilocode/web-shared/lib/organizations/effective-membership'
+  );
+  return {
+    ...actual,
+    loadEffectiveMembershipRowsForUser: (...args: unknown[]) => mockEffectiveMemberships(...args),
+  };
+});
+
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => {
+  const actual = jest.requireActual<Record<string, unknown>>(
+    '@kilocode/web-shared/lib/organizations/organization-sso-policy'
+  );
+  return {
+    ...actual,
+    resolveEffectiveOrganizationSsoPolicies: (...args: unknown[]) =>
+      mockResolveEffectiveOrganizationSsoPolicies(...args),
+  };
+});
+
+const actualEffectiveMemberships = jest.requireActual<{
+  loadEffectiveMembershipRowsForUser: (...args: unknown[]) => Promise<unknown>;
+}>('@kilocode/web-shared/lib/organizations/effective-membership');
+const actualOrganizationSsoPolicy = jest.requireActual<{
+  resolveEffectiveOrganizationSsoPolicies: (...args: unknown[]) => Promise<unknown>;
+}>('@kilocode/web-shared/lib/organizations/organization-sso-policy');
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/config.server'),
@@ -142,6 +174,17 @@ describe('active-sessions-router', () => {
     // rather than a fragile default.
   }, 15_000);
 
+  beforeEach(() => {
+    mockEffectiveMemberships.mockReset();
+    mockEffectiveMemberships.mockImplementation((...args: unknown[]) =>
+      actualEffectiveMemberships.loadEffectiveMembershipRowsForUser(...args)
+    );
+    mockResolveEffectiveOrganizationSsoPolicies.mockReset();
+    mockResolveEffectiveOrganizationSsoPolicies.mockImplementation((...args: unknown[]) =>
+      actualOrganizationSsoPolicy.resolveEffectiveOrganizationSsoPolicies(...args)
+    );
+  });
+
   afterEach(() => {
     jest.restoreAllMocks();
   });
@@ -187,6 +230,416 @@ describe('active-sessions-router', () => {
       if (path === '/api/user/web-ticket') {
         expect(result).toEqual({ token: 'opaque-web-ticket', expiresAt: 1_700_000_060 });
         expect(() => jwt.verify('opaque-web-ticket', secret)).toThrow();
+      }
+    });
+  });
+
+  describe('organization-scoped credentials', () => {
+    async function orgScopedCaller(scope: {
+      signedOrganizationId?: string;
+      utsSignedOrganizationId?: string;
+    }) {
+      const { activeSessionsRouter } = await import('./active-sessions-router');
+      return activeSessionsRouter.createCaller({ user: regularUser, ...scope });
+    }
+
+    it.each([
+      {
+        name: 'createWebTicket',
+        invoke: (caller: Awaited<ReturnType<typeof orgScopedCaller>>) => caller.createWebTicket(),
+      },
+      {
+        name: 'getToken',
+        invoke: (caller: Awaited<ReturnType<typeof orgScopedCaller>>) => caller.getToken(),
+      },
+      {
+        name: 'listInstances',
+        invoke: (caller: Awaited<ReturnType<typeof orgScopedCaller>>) => caller.listInstances(),
+      },
+    ])('refuses $name for a signed-organization credential', async ({ invoke }) => {
+      const fetchSpy = jest.spyOn(global, 'fetch');
+
+      await expectMintFailure(
+        invoke(await orgScopedCaller({ signedOrganizationId: testOrganization.id })),
+        'FORBIDDEN',
+        'Organization does not match the credential'
+      );
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      {
+        name: 'createWebTicket',
+        invoke: (caller: Awaited<ReturnType<typeof orgScopedCaller>>) => caller.createWebTicket(),
+      },
+      {
+        name: 'getToken',
+        invoke: (caller: Awaited<ReturnType<typeof orgScopedCaller>>) => caller.getToken(),
+      },
+      {
+        name: 'listInstances',
+        invoke: (caller: Awaited<ReturnType<typeof orgScopedCaller>>) => caller.listInstances(),
+      },
+    ])('refuses $name for a UTS signed-organization credential', async ({ invoke }) => {
+      const fetchSpy = jest.spyOn(global, 'fetch');
+
+      await expectMintFailure(
+        invoke(await orgScopedCaller({ utsSignedOrganizationId: testOrganization.id })),
+        'FORBIDDEN',
+        'Organization does not match the credential'
+      );
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('account-wide organization SSO', () => {
+    let ssoUser: User;
+    let ssoOrganization: Organization;
+    let otherOrganization: Organization;
+
+    async function addSsoDomain(organizationId: string, domain: string): Promise<void> {
+      await db.insert(organization_sso_domains).values({ organization_id: organizationId, domain });
+    }
+
+    beforeAll(async () => {
+      ssoUser = await insertTestUser({
+        google_user_email: 'active-sessions-account-sso@example.com',
+        google_user_name: 'Active Sessions Account SSO',
+        is_admin: false,
+      });
+      ssoOrganization = await db
+        .insert(organizations)
+        .values({ name: 'Active Sessions Account SSO Org', created_by_kilo_user_id: ssoUser.id })
+        .returning()
+        .then(([organization]) => organization);
+      await db.insert(organization_memberships).values({
+        organization_id: ssoOrganization.id,
+        kilo_user_id: ssoUser.id,
+        role: 'owner',
+      });
+      await addSsoDomain(ssoOrganization.id, 'active-sessions-account-sso.example');
+
+      otherOrganization = await db
+        .insert(organizations)
+        .values({ name: 'Active Sessions Account Other Org', created_by_kilo_user_id: ssoUser.id })
+        .returning()
+        .then(([organization]) => organization);
+      await db.insert(organization_memberships).values({
+        organization_id: otherOrganization.id,
+        kilo_user_id: ssoUser.id,
+        role: 'owner',
+      });
+    });
+
+    it.each([
+      {
+        name: 'createWebTicket',
+        invoke: (caller: Awaited<ReturnType<typeof createCallerForUser>>) =>
+          caller.activeSessions.createWebTicket(),
+      },
+      {
+        name: 'getToken',
+        invoke: (caller: Awaited<ReturnType<typeof createCallerForUser>>) =>
+          caller.activeSessions.getToken(),
+      },
+      {
+        name: 'listInstances',
+        invoke: (caller: Awaited<ReturnType<typeof createCallerForUser>>) =>
+          caller.activeSessions.listInstances(),
+      },
+    ])('refuses $name for a non-SSO credential in an SSO organization', async ({ invoke }) => {
+      const fetchSpy = jest.spyOn(global, 'fetch');
+      const caller = await createCallerForUser(ssoUser.id);
+
+      await expectMintFailure(
+        invoke(caller),
+        'FORBIDDEN',
+        'This organization requires SSO sign-in'
+      );
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it('refuses a mismatched browser SSO session from minting an account-wide ticket', async () => {
+      const { activeSessionsRouter } = await import('./active-sessions-router');
+      const fetchSpy = jest.spyOn(global, 'fetch');
+      const caller = activeSessionsRouter.createCaller({
+        user: ssoUser,
+        browserSso: { ssoOrganizationId: otherOrganization.id },
+      });
+
+      await expectMintFailure(
+        caller.createWebTicket(),
+        'FORBIDDEN',
+        'This organization requires SSO sign-in'
+      );
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it('allows a browser SSO session matching the organization policy', async () => {
+      const { activeSessionsRouter } = await import('./active-sessions-router');
+      const fetchSpy = jest
+        .spyOn(global, 'fetch')
+        .mockResolvedValue(Response.json({ ticket: 'sso-ticket', expiresAt: 1_700_000_060 }));
+      const caller = activeSessionsRouter.createCaller({
+        user: ssoUser,
+        browserSso: { ssoOrganizationId: ssoOrganization.id },
+      });
+
+      await expect(caller.createWebTicket()).resolves.toEqual({
+        token: 'sso-ticket',
+        expiresAt: 1_700_000_060,
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('fails closed with SERVICE_UNAVAILABLE when effective memberships cannot be loaded', async () => {
+      const fetchSpy = jest.spyOn(global, 'fetch');
+      const caller = await createCallerForUser(regularUser.id);
+      mockEffectiveMemberships.mockRejectedValueOnce(new Error('membership db unavailable'));
+
+      await expectMintFailure(
+        caller.activeSessions.createWebTicket(),
+        'SERVICE_UNAVAILABLE',
+        'Organization SSO policy is unavailable'
+      );
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it('fails closed with SERVICE_UNAVAILABLE when an organization SSO policy cannot be resolved', async () => {
+      const fetchSpy = jest.spyOn(global, 'fetch');
+      const caller = await createCallerForUser(regularUser.id);
+      mockResolveEffectiveOrganizationSsoPolicies.mockRejectedValueOnce(
+        new Error('sso policy db unavailable')
+      );
+
+      await expectMintFailure(
+        caller.activeSessions.listInstances(),
+        'SERVICE_UNAVAILABLE',
+        'Organization SSO policy is unavailable'
+      );
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it('refuses an account-wide ticket when an effective organization SSO policy is misconfigured', async () => {
+      const misconfiguredUser = await insertTestUser({
+        google_user_email: 'active-sessions-misconfigured-sso@example.com',
+        google_user_name: 'Active Sessions Misconfigured SSO',
+        is_admin: false,
+      });
+      const parent = await db
+        .insert(organizations)
+        .values({
+          name: 'Active Sessions Misconfigured SSO Parent',
+          created_by_kilo_user_id: misconfiguredUser.id,
+        })
+        .returning()
+        .then(([organization]) => organization);
+      const child = await db
+        .insert(organizations)
+        .values({
+          name: 'Active Sessions Misconfigured SSO Child',
+          created_by_kilo_user_id: misconfiguredUser.id,
+          parent_organization_id: parent.id,
+        })
+        .returning()
+        .then(([organization]) => organization);
+      await db.insert(organization_memberships).values({
+        organization_id: child.id,
+        kilo_user_id: misconfiguredUser.id,
+        role: 'owner',
+      });
+      await addSsoDomain(child.id, 'active-sessions-misconfigured-sso.example');
+      const fetchSpy = jest.spyOn(global, 'fetch');
+      const caller = await createCallerForUser(misconfiguredUser.id);
+
+      try {
+        await expectMintFailure(
+          caller.activeSessions.createWebTicket(),
+          'FORBIDDEN',
+          'This organization requires SSO sign-in'
+        );
+        expect(fetchSpy).not.toHaveBeenCalled();
+      } finally {
+        await db
+          .delete(organization_sso_domains)
+          .where(eq(organization_sso_domains.organization_id, child.id));
+        await db
+          .delete(organization_memberships)
+          .where(eq(organization_memberships.organization_id, child.id));
+        await db.delete(organizations).where(eq(organizations.id, child.id));
+        await db.delete(organizations).where(eq(organizations.id, parent.id));
+      }
+    });
+
+    it('refuses an interactive UTS bearer without SSO amr in an SSO organization', async () => {
+      const { activeSessionsRouter } = await import('./active-sessions-router');
+      const fetchSpy = jest.spyOn(global, 'fetch');
+      const caller = activeSessionsRouter.createCaller({
+        user: ssoUser,
+        userBearerFamily: 'uts',
+        utsInteractiveSso: { amr: ['pwd'] },
+      });
+
+      await expectMintFailure(
+        caller.createWebTicket(),
+        'FORBIDDEN',
+        'This organization requires SSO sign-in'
+      );
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it('allows an interactive UTS bearer with SSO amr in an SSO organization', async () => {
+      const { activeSessionsRouter } = await import('./active-sessions-router');
+      const now = Math.floor(Date.now() / 1000);
+      const grant = { sid: randomUUID(), issuedAt: now - 1, expiresAt: now + 120 };
+      const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(
+        Response.json({
+          ticket: 'interactive-sso-ticket',
+          expiresAt: now + 30,
+          scope: 'account',
+          sid: grant.sid,
+        })
+      );
+      const caller = activeSessionsRouter.createCaller({
+        user: ssoUser,
+        userBearerFamily: 'uts',
+        utsGrant: grant,
+        utsInteractiveSso: { amr: ['sso'] },
+      });
+
+      await expect(caller.createWebTicket()).resolves.toMatchObject({
+        token: 'interactive-sso-ticket',
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('refuses a non-interactive UTS bearer even when browser SSO proof is present', async () => {
+      const { activeSessionsRouter } = await import('./active-sessions-router');
+      const now = Math.floor(Date.now() / 1000);
+      const grant = { sid: randomUUID(), issuedAt: now - 1, expiresAt: now + 120 };
+      const fetchSpy = jest.spyOn(global, 'fetch');
+      const caller = activeSessionsRouter.createCaller({
+        user: ssoUser,
+        userBearerFamily: 'uts',
+        utsGrant: grant,
+        browserSso: { ssoOrganizationId: ssoOrganization.id },
+      });
+
+      await expectMintFailure(
+        caller.createWebTicket(),
+        'FORBIDDEN',
+        'This organization requires SSO sign-in'
+      );
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it('refuses a credential that only inherits SSO from a parent organization', async () => {
+      const inheritedSsoUser = await insertTestUser({
+        google_user_email: 'active-sessions-inherited-sso@example.com',
+        google_user_name: 'Active Sessions Inherited SSO',
+        is_admin: false,
+      });
+      const parent = await db
+        .insert(organizations)
+        .values({
+          name: 'Active Sessions Inherited SSO Parent',
+          created_by_kilo_user_id: inheritedSsoUser.id,
+        })
+        .returning()
+        .then(([organization]) => organization);
+      await addSsoDomain(parent.id, 'active-sessions-inherited-sso.example');
+      const child = await db
+        .insert(organizations)
+        .values({
+          name: 'Active Sessions Inherited SSO Child',
+          created_by_kilo_user_id: inheritedSsoUser.id,
+          parent_organization_id: parent.id,
+        })
+        .returning()
+        .then(([organization]) => organization);
+      await db.insert(organization_memberships).values({
+        organization_id: child.id,
+        kilo_user_id: inheritedSsoUser.id,
+        role: 'owner',
+      });
+      const fetchSpy = jest.spyOn(global, 'fetch');
+      const caller = await createCallerForUser(inheritedSsoUser.id);
+
+      try {
+        await expectMintFailure(
+          caller.activeSessions.listInstances(),
+          'FORBIDDEN',
+          'This organization requires SSO sign-in'
+        );
+        expect(fetchSpy).not.toHaveBeenCalled();
+      } finally {
+        await db
+          .delete(organization_memberships)
+          .where(eq(organization_memberships.organization_id, child.id));
+        await db
+          .delete(organization_sso_domains)
+          .where(eq(organization_sso_domains.organization_id, parent.id));
+        await db.delete(organizations).where(eq(organizations.id, child.id));
+        await db.delete(organizations).where(eq(organizations.id, parent.id));
+      }
+    });
+
+    it('does not resolve organization SSO policies when the caller has no memberships', async () => {
+      const noOrgUser = await insertTestUser({
+        google_user_email: 'active-sessions-no-org@example.com',
+        google_user_name: 'Active Sessions No Org',
+        is_admin: false,
+      });
+      const fetchSpy = jest
+        .spyOn(global, 'fetch')
+        .mockResolvedValue(Response.json({ instances: [] }));
+      mockEffectiveMemberships.mockResolvedValueOnce([]);
+      const resolveSpy = mockResolveEffectiveOrganizationSsoPolicies.mockResolvedValueOnce(
+        new Map()
+      );
+      const caller = await createCallerForUser(noOrgUser.id);
+
+      await expect(caller.activeSessions.listInstances()).resolves.toEqual({ instances: [] });
+      expect(resolveSpy).not.toHaveBeenCalled();
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      {
+        name: 'listInstances',
+        invoke: (caller: Awaited<ReturnType<typeof createCallerForUser>>) =>
+          caller.activeSessions.listInstances(),
+      },
+      {
+        name: 'createWebTicket',
+        invoke: (caller: Awaited<ReturnType<typeof createCallerForUser>>) =>
+          caller.activeSessions.createWebTicket(),
+      },
+    ])('bounds the organization SSO membership read for $name', async ({ invoke }) => {
+      const fetchSpy = jest.spyOn(global, 'fetch');
+      const caller = await createCallerForUser(regularUser.id);
+      let lookupStarted: () => void = () => {};
+      const started = new Promise<void>(resolve => {
+        lookupStarted = resolve;
+      });
+      mockEffectiveMemberships.mockImplementationOnce(() => {
+        lookupStarted();
+        return new Promise(() => {});
+      });
+
+      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+      try {
+        const failure = expectMintFailure(
+          invoke(caller),
+          'SERVICE_UNAVAILABLE',
+          'Organization SSO policy is unavailable'
+        );
+        await started;
+        await jest.advanceTimersByTimeAsync(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
+        await failure;
+        expect(fetchSpy).not.toHaveBeenCalled();
+      } finally {
+        jest.useRealTimers();
       }
     });
   });
@@ -258,6 +711,7 @@ describe('active-sessions-router', () => {
         return new Promise<Response>(() => {});
       });
       const caller = await createCallerForUser(regularUser.id);
+      mockEffectiveMemberships.mockResolvedValue([]);
 
       jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
       try {
@@ -318,6 +772,7 @@ describe('active-sessions-router', () => {
       const stalled = new Response(stream, { status: 503 });
       jest.spyOn(global, 'fetch').mockResolvedValue(stalled);
       const caller = await createCallerForUser(regularUser.id);
+      mockEffectiveMemberships.mockResolvedValue([]);
 
       jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
       try {
@@ -350,6 +805,7 @@ describe('active-sessions-router', () => {
       const stalled = new Response(stream, { status: 502 });
       jest.spyOn(global, 'fetch').mockResolvedValue(stalled);
       const caller = await createCallerForUser(regularUser.id);
+      mockEffectiveMemberships.mockResolvedValue([]);
 
       jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
       try {
@@ -392,6 +848,7 @@ describe('active-sessions-router', () => {
         .spyOn(global, 'fetch')
         .mockResolvedValue(new Response(new ReadableStream({ start() {} }), { status: 200 }));
       const caller = await createCallerForUser(regularUser.id);
+      mockEffectiveMemberships.mockResolvedValue([]);
 
       jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
       try {
@@ -741,6 +1198,7 @@ describe('active-sessions-router', () => {
       jest.spyOn(global, 'fetch').mockResolvedValue(stalled);
       const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
       const caller = await createCallerForUser(regularUser.id);
+      mockEffectiveMemberships.mockResolvedValue([]);
 
       jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
       try {
@@ -774,6 +1232,7 @@ describe('active-sessions-router', () => {
         .mockResolvedValue(new Response(new ReadableStream({ start() {} }), { status: 200 }));
       const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
       const caller = await createCallerForUser(regularUser.id);
+      mockEffectiveMemberships.mockResolvedValue([]);
 
       jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
       try {
@@ -959,7 +1418,6 @@ describe('active-sessions-router', () => {
     });
 
     afterEach(() => {
-      delete process.env.SESSION_INGEST_LIVE_ROSTER;
       mockWorkerUrl = 'http://localhost:8821';
     });
 
@@ -973,8 +1431,29 @@ describe('active-sessions-router', () => {
       expect(fetchSpy).not.toHaveBeenCalled();
     });
 
+    it('defaults an omitted organizationId to the personal scoped roster', async () => {
+      const token = await instancesToken({ scope: 'session-ingest:active-sessions.read' });
+      mockMintAccountToken.mockResolvedValue({
+        kind: 'ok',
+        value: { token, sessionDeadline: nowSeconds() + 600 },
+      });
+      const fetchSpy = jest
+        .spyOn(global, 'fetch')
+        .mockResolvedValue(Response.json({ sessions: [] }));
+      const caller = await utsCaller();
+
+      await expect(caller.activeSessions.list()).resolves.toEqual({ sessions: [] });
+      expect(mockMintAccountToken).toHaveBeenCalledWith(
+        HANDLE,
+        { scope: 'session-ingest:active-sessions.read' },
+        expect.any(AbortSignal)
+      );
+      expect(fetchSpy.mock.calls.map(([url]) => url)).toEqual([
+        `${mockWorkerUrl}/api/sessions/active/scoped`,
+      ]);
+    });
+
     it('uses the selected tenant roster and never falls back when it is unavailable', async () => {
-      process.env.SESSION_INGEST_LIVE_ROSTER = 'on';
       const organizationId = testOrganization.id;
       const token = await instancesToken({
         scope: 'session-ingest:active-sessions.read',
@@ -1513,6 +1992,83 @@ describe('active-sessions-router', () => {
       const utsResult = await (await utsCaller()).activeSessions.listInstances();
 
       expect(JSON.stringify(utsResult)).toBe(JSON.stringify(legacyResult));
+    });
+
+    it('dispatches a scoped interrupt in one authenticated upstream request', async () => {
+      const minted = await instancesToken({ scope: 'session-ingest:live.command' });
+      mockMintAccountToken.mockResolvedValue({
+        kind: 'ok',
+        value: { token: minted, sessionDeadline: nowSeconds() + 600 },
+      });
+      const fetchSpy = jest
+        .spyOn(global, 'fetch')
+        .mockResolvedValue(new Response(null, { status: 204 }));
+      const caller = await utsCaller();
+      const input = {
+        organizationId: null,
+        sessionId: 'ses_12345678901234567890123456',
+        worktreeId: null,
+        connectionId: randomUUID(),
+        fence: randomUUID(),
+      };
+
+      await expect(caller.activeSessions.interruptScopedSession(input)).resolves.toEqual({
+        interrupted: true,
+      });
+      expect(mockMintAccountToken).toHaveBeenCalledWith(
+        HANDLE,
+        { scope: 'session-ingest:live.command' },
+        expect.any(AbortSignal)
+      );
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(fetchSpy.mock.calls[0]?.[0]).toBe(
+        `${mockWorkerUrl}/api/sessions/active/scoped/interrupt`
+      );
+      expect(authorizationToken(fetchSpy)).toBe(minted);
+      expect(JSON.parse(String(fetchSpy.mock.calls[0]?.[1]?.body))).toEqual({
+        ...input,
+        command: 'interrupt',
+      });
+    });
+
+    it('falls back to the ticket flow when a pre-collapse worker rejects the direct body', async () => {
+      const minted = await instancesToken({ scope: 'session-ingest:live.command' });
+      mockMintAccountToken.mockResolvedValue({
+        kind: 'ok',
+        value: { token: minted, sessionDeadline: nowSeconds() + 600 },
+      });
+      const ticket = `${'a'.repeat(64)}.${randomUUID()}`;
+      const fetchSpy = jest
+        .spyOn(global, 'fetch')
+        .mockResolvedValueOnce(
+          new Response('{"error":"Invalid interrupt request"}', { status: 400 })
+        )
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ ticket }), {
+            status: 201,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        )
+        .mockResolvedValueOnce(new Response(null, { status: 204 }));
+      const caller = await utsCaller();
+      const input = {
+        organizationId: null,
+        sessionId: 'ses_12345678901234567890123456',
+        worktreeId: null,
+        connectionId: randomUUID(),
+        fence: randomUUID(),
+      };
+
+      await expect(caller.activeSessions.interruptScopedSession(input)).resolves.toEqual({
+        interrupted: true,
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(3);
+      expect(fetchSpy.mock.calls.map(call => call[0])).toEqual([
+        `${mockWorkerUrl}/api/sessions/active/scoped/interrupt`,
+        `${mockWorkerUrl}/api/sessions/active/scoped/interrupt-ticket`,
+        `${mockWorkerUrl}/api/sessions/active/scoped/interrupt`,
+      ]);
+      expect(JSON.parse(String(fetchSpy.mock.calls[2]?.[1]?.body))).toEqual({ ticket });
     });
   });
 

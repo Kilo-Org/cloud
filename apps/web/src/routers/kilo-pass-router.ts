@@ -26,11 +26,12 @@ import {
   createTopUpCheckoutSession,
   mergeServiceFeeCommercialMetadata,
   prepareTopUpCheckoutFee,
-  resolveFixedUsdPriceUnitAmount,
+  resolveFixedUsdPriceDetails,
   type CheckoutSessionCreateFn,
   type CheckoutSessionLike,
   type ServiceFeeCheckoutDependencies,
   type TopUpPriceReader,
+  type resolveFixedUsdPriceUnitAmount,
 } from '@kilocode/web-shared/lib/service-fees/checkout';
 import { createServiceFeeStores } from '@kilocode/web-shared/lib/service-fees/drizzle-store';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
@@ -425,17 +426,15 @@ async function getLatestBonusLikeItemForSubscriptionId(params: {
   kind: KiloPassBonusKind;
   amountUsd: number;
 } | null> {
-  const lastIssuance = await db
+  // Keep the existing latest-issuance interpretation; the id tie-breaker
+  // makes duplicate issue months deterministic.
+  const latestIssuance = db
     .select({ id: kilo_pass_issuances.id })
     .from(kilo_pass_issuances)
     .where(eq(kilo_pass_issuances.kilo_pass_subscription_id, params.subscriptionId))
-    // Keep the existing latest-issuance interpretation; the id tie-breaker
-    // makes duplicate issue months deterministic.
     .orderBy(desc(kilo_pass_issuances.issue_month), desc(kilo_pass_issuances.id))
-    .limit(1);
-
-  const issuanceId = lastIssuance[0]?.id;
-  if (!issuanceId) return null;
+    .limit(1)
+    .as('latest_issuance');
 
   // A bonus written after renewal can still belong to the previous base issuance.
   const currentPeriodBase = db
@@ -447,7 +446,7 @@ async function getLatestBonusLikeItemForSubscriptionId(params: {
     )
     .where(
       and(
-        eq(kilo_pass_issuance_items.kilo_pass_issuance_id, issuanceId),
+        eq(kilo_pass_issuance_items.kilo_pass_issuance_id, latestIssuance.id),
         eq(kilo_pass_issuance_items.kind, KiloPassIssuanceItemKind.Base),
         gte(credit_transactions.created_at, params.periodStartIso)
       )
@@ -459,9 +458,12 @@ async function getLatestBonusLikeItemForSubscriptionId(params: {
       amountUsd: kilo_pass_issuance_items.amount_usd,
     })
     .from(kilo_pass_issuance_items)
+    .innerJoin(
+      latestIssuance,
+      eq(kilo_pass_issuance_items.kilo_pass_issuance_id, latestIssuance.id)
+    )
     .where(
       and(
-        eq(kilo_pass_issuance_items.kilo_pass_issuance_id, issuanceId),
         inArray(kilo_pass_issuance_items.kind, KILO_PASS_BONUS_LIKE_ITEM_KINDS),
         gte(kilo_pass_issuance_items.created_at, params.periodStartIso),
         exists(currentPeriodBase)
@@ -1237,18 +1239,33 @@ export async function createPersonalKiloPassCheckoutSession(params: {
     ...createDefaultPersonalKiloPassCheckoutDependencies(stripe),
     ...params.deps,
   };
-  const retrievePrice = deps.retrievePriceUnitAmount ?? resolveFixedUsdPriceUnitAmount;
-  const principalMinor = await retrievePrice({
-    stripe: requireTopUpPriceReader(deps.stripe),
-    priceId: params.priceId,
-  });
+  const priceReader = requireTopUpPriceReader(deps.stripe);
+  let principalMinor: number;
+  let priceTaxBehavior: Stripe.Price.TaxBehavior | null | undefined;
+  if (deps.retrievePriceUnitAmount) {
+    principalMinor = await deps.retrievePriceUnitAmount({
+      stripe: priceReader,
+      priceId: params.priceId,
+    });
+  } else {
+    const priceDetails = await resolveFixedUsdPriceDetails({
+      stripe: priceReader,
+      priceId: params.priceId,
+    });
+    principalMinor = priceDetails.unitAmount;
+    priceTaxBehavior = priceDetails.taxBehavior;
+  }
 
   const prepared = await prepareTopUpCheckoutFee({
     flow: PERSONAL_KILO_PASS_CHECKOUT_FLOW,
     principalMinor,
     kiloUserId: params.kiloUserId,
     stripeCustomerId: params.stripeCustomerId,
-    taxPrincipal: { kind: 'price', priceId: params.priceId },
+    taxPrincipal: {
+      kind: 'price',
+      priceId: params.priceId,
+      ...(priceTaxBehavior !== undefined ? { taxBehavior: priceTaxBehavior } : {}),
+    },
     deps,
   });
 

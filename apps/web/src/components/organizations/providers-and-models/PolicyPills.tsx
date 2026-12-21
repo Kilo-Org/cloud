@@ -74,6 +74,18 @@ export function ProviderPolicyTag({
   );
 }
 
+export function OpenRouterRequiredTag() {
+  return (
+    <span
+      className={`${PILL_BASE} border-border bg-muted text-muted-foreground gap-1 whitespace-nowrap`}
+      title="OpenRouter required"
+    >
+      <img src="/logos/openrouter.svg" alt="" width={14} height={10} />
+      <span className="sr-only">OpenRouter </span>required
+    </span>
+  );
+}
+
 /** Marks a provider that Kilo never routes to: it only serves the organization's own keys. */
 export function ByokOnlyTag({
   value,

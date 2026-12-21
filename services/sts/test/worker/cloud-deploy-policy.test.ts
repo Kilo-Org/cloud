@@ -171,6 +171,12 @@ describe('Kilo-Org/cloud deploy policies', () => {
       maxPerRun: 36,
       ttlSeconds: 3600,
     });
+    // The runtime publisher runs once per main merge, one token at a time, revoked when it ends.
+    expect(policyIndex.get('production', 'ci-deploy-cloud-runtime')?.dynamic[0]).toMatchObject({
+      maxActive: 1,
+      maxPerHour: 30,
+      ttlSeconds: 3600,
+    });
   });
 
   it('maps every production Worker to a distinct script tag for a per-Worker mint', () => {
@@ -589,6 +595,52 @@ dynamic:
     );
   });
 
+  it('refuses an owner workload whose reserved script drifts from its pinned tag, and a non-owner using the reserved script name', () => {
+    const owner = policyIndex.get('production', 'ci-deploy-sts');
+    if (owner === null) throw new Error('no ci-deploy-sts policy');
+    const grant = owner.dynamic[0];
+    if (grant?.grant !== 'cloudflare-deploy') throw new Error('no ci-deploy-sts grant');
+    const drifted = {
+      ...owner,
+      dynamic: [
+        {
+          ...grant,
+          intendedScripts: ['sts'],
+          scriptTags: { sts: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' },
+        },
+      ],
+    };
+    expect(policyFileProblems(drifted).join('\n')).toContain(
+      'ci-deploy-sts must map its reserved script sts to the reserved script tag 1c85818c62ee49379f27b2592db9330a'
+    );
+    const borrowedName = {
+      ...owner,
+      workload: 'ci-deploy-other',
+      identity: { kind: 'worker-binding' as const },
+      dynamic: [
+        {
+          ...grant,
+          intendedScripts: ['sts'],
+          scriptTags: { sts: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' },
+        },
+      ],
+    };
+    expect(policyFileProblems(borrowedName).join('\n')).toContain(
+      'workload ci-deploy-other maps the sts script tag; only ci-deploy-sts may'
+    );
+  });
+
+  it('fails Custom Domain zone checks closed when the named zone binding is absent', () => {
+    const bouncer = policyIndex.get('production', 'ci-deploy-bouncer');
+    if (bouncer === null) throw new Error('no ci-deploy-bouncer policy');
+    expect(
+      policyFileProblems(bouncer, undefined, {
+        ...CLOUDFLARE_DEPLOY_PINS,
+        namedZones: {},
+      }).join('\n')
+    ).toContain('Workers Routes Write requires zone patterns');
+  });
+
   it('refuses the shared deploy identity a scoped token for sts, uts, uts-feed, audit-relay, internal-read-proxy or cloud-agent-next', () => {
     const shared = policyIndex.get('production', 'ci-deploy-cloud')?.dynamic[0];
     if (shared?.grant !== 'cloudflare-deploy') throw new Error('no shared deploy grant');
@@ -869,6 +921,7 @@ describe('deploy-workers.yml caller pins', () => {
       repository_owner_id: '201822503',
       environment,
       ref: 'refs/heads/main',
+      ref_protected: 'true',
       event_name: 'workflow_dispatch',
       job_workflow_ref: DEPLOY_WORKERS,
       workflow_ref: `${WORKFLOWS}/${caller}.yml@refs/heads/main`,
@@ -938,5 +991,30 @@ describe('deploy-workers.yml caller pins', () => {
       ],
     });
     expect(problems.join('\n')).toContain('kilo-sts.dev) is reserved for ci-deploy-sts');
+  });
+
+  it('fails the reserved kilo-sts.dev zone check closed when the named zone binding is absent', () => {
+    const uts = policyIndex.get('production', 'ci-deploy-uts');
+    if (uts?.dynamic[0]?.grant !== 'cloudflare-deploy') throw new Error('ci-deploy-uts grant');
+    const grant = uts.dynamic[0];
+    const problems = policyFileProblems(
+      {
+        ...uts,
+        dynamic: [
+          {
+            ...grant,
+            zones: [...grant.zones, '9015982a6cbafaed20fc9ed84b5fdaca'],
+          },
+        ],
+      },
+      undefined,
+      {
+        ...CLOUDFLARE_DEPLOY_PINS,
+        namedZones: {},
+      }
+    );
+    expect(problems.join('\n')).toContain(
+      'CLOUDFLARE_DEPLOY_PINS pins no kilo-sts.dev zone; cannot enforce its reservation'
+    );
   });
 });

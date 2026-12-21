@@ -69,8 +69,279 @@ async function filesContaining(directory: string, needle: string): Promise<strin
   return found;
 }
 
+describe('refreshAdoptedRepository targeted fetches', () => {
+  const ok = { stdout: '', stderr: '', exitCode: 0 };
+  const resolvedHead = (branch = 'main') => ({
+    stdout: `refs/remotes/origin/${branch}\n`,
+    stderr: '',
+    exitCode: 0,
+  });
+
+  it('resolves origin HEAD and fetches only the default branch', async () => {
+    const calls: string[][] = [];
+    const start = await refreshAdoptedRepository({
+      remoteUrl: 'https://github.com/acme/repo.git',
+      route: 'managed',
+      redact: text => text,
+      git: async args => {
+        calls.push(args);
+        if (args[0] === 'symbolic-ref') return resolvedHead();
+        return ok;
+      },
+    });
+
+    expect(start).toBe('refs/remotes/origin/HEAD');
+    expect(calls).toEqual([
+      ['remote', 'set-url', 'origin', 'https://github.com/acme/repo.git'],
+      ['remote', 'set-head', 'origin', '--auto'],
+      ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD'],
+      ['fetch', '--no-tags', 'origin', 'refs/heads/main'],
+    ]);
+  });
+
+  it('falls back to a full fetch when set-head cannot resolve a renamed default branch', async () => {
+    const calls: string[][] = [];
+    let setHeads = 0;
+    const start = await refreshAdoptedRepository({
+      remoteUrl: 'https://github.com/acme/repo.git',
+      route: 'managed',
+      redact: text => text,
+      git: async args => {
+        calls.push(args);
+        if (args[0] === 'remote' && args[1] === 'set-head') {
+          setHeads += 1;
+          if (setHeads === 1) {
+            return {
+              stdout: '',
+              stderr: 'error: Not a valid ref: refs/remotes/origin/trunk\n',
+              exitCode: 1,
+            };
+          }
+        }
+        return ok;
+      },
+    });
+
+    expect(start).toBe('refs/remotes/origin/HEAD');
+    expect(calls).toEqual([
+      ['remote', 'set-url', 'origin', 'https://github.com/acme/repo.git'],
+      ['remote', 'set-head', 'origin', '--auto'],
+      ['fetch', '--prune', 'origin'],
+      ['remote', 'set-head', 'origin', '--auto'],
+    ]);
+  });
+
+  it('falls back to a full fetch only when origin HEAD does not resolve a branch', async () => {
+    const calls: string[][] = [];
+    const start = await refreshAdoptedRepository({
+      remoteUrl: 'https://github.com/acme/repo.git',
+      route: 'managed',
+      redact: text => text,
+      git: async args => {
+        calls.push(args);
+        if (args[0] === 'symbolic-ref') return { stdout: '', stderr: '', exitCode: 1 };
+        return ok;
+      },
+    });
+
+    expect(start).toBe('refs/remotes/origin/HEAD');
+    expect(calls).toEqual([
+      ['remote', 'set-url', 'origin', 'https://github.com/acme/repo.git'],
+      ['remote', 'set-head', 'origin', '--auto'],
+      ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD'],
+      ['fetch', '--prune', 'origin'],
+      ['remote', 'set-head', 'origin', '--auto'],
+    ]);
+  });
+
+  it('fetches an explicit branch without resolving the default branch', async () => {
+    const calls: string[][] = [];
+    const start = await refreshAdoptedRepository({
+      remoteUrl: 'https://github.com/acme/repo.git',
+      route: 'managed',
+      redact: text => text,
+      branch: 'feature/x',
+      git: async args => {
+        calls.push(args);
+        return ok;
+      },
+    });
+
+    expect(start).toBe('refs/remotes/origin/feature/x');
+    expect(calls).toEqual([
+      ['remote', 'set-url', 'origin', 'https://github.com/acme/repo.git'],
+      ['fetch', '--no-tags', 'origin', 'refs/heads/feature/x'],
+    ]);
+  });
+
+  it('throws git_branch_missing when an explicit branch has no remote ref', async () => {
+    const calls: string[][] = [];
+    const failure = await rejection(
+      refreshAdoptedRepository({
+        remoteUrl: 'https://github.com/acme/repo.git',
+        route: 'managed',
+        redact: text => text,
+        branch: 'missing',
+        git: async args => {
+          calls.push(args);
+          return args[0] === 'fetch'
+            ? {
+                stdout: '',
+                stderr: "fatal: couldn't find remote ref refs/heads/missing\n",
+                exitCode: 128,
+              }
+            : ok;
+        },
+      })
+    );
+
+    expect(failure).toMatchObject({ subtype: 'git_branch_missing', retryable: false });
+    expect(calls.some(args => args[0] === 'remote' && args[1] === 'set-head')).toBe(false);
+    expect(calls.filter(args => args[0] === 'fetch')).toEqual([
+      ['fetch', '--no-tags', 'origin', 'refs/heads/missing'],
+    ]);
+  });
+
+  it('skips fetching a synthetic review ref that checkout fetches itself', async () => {
+    const calls: string[][] = [];
+    const start = await refreshAdoptedRepository({
+      remoteUrl: 'https://github.com/acme/repo.git',
+      route: 'managed',
+      redact: text => text,
+      branch: 'refs/pull/12/head',
+      git: async args => {
+        calls.push(args);
+        return ok;
+      },
+    });
+
+    expect(start).toBeUndefined();
+    expect(calls).toEqual([['remote', 'set-url', 'origin', 'https://github.com/acme/repo.git']]);
+  });
+
+  it('skips fetching an observed branch that exists locally', async () => {
+    const calls: string[][] = [];
+    const start = await refreshAdoptedRepository({
+      remoteUrl: 'https://github.com/acme/repo.git',
+      route: 'managed',
+      redact: text => text,
+      branch: 'feature/ahead',
+      branchMode: 'observed',
+      git: async args => {
+        calls.push(args);
+        return ok;
+      },
+    });
+
+    expect(start).toBe('refs/heads/feature/ahead');
+    expect(calls.some(args => args[0] === 'fetch')).toBe(false);
+    expect(calls.some(args => args[0] === 'remote' && args[1] === 'set-head')).toBe(false);
+  });
+
+  it('returns origin HEAD for stacked adoption without resolving the default branch', async () => {
+    const calls: string[][] = [];
+    const start = await refreshAdoptedRepository({
+      remoteUrl: 'https://github.com/acme/repo.git',
+      route: 'managed',
+      redact: text => text,
+      branchMode: 'working',
+      baseBranch: 'main',
+      git: async args => {
+        calls.push(args);
+        return ok;
+      },
+    });
+
+    expect(start).toBe('refs/remotes/origin/HEAD');
+    expect(calls).toEqual([['remote', 'set-url', 'origin', 'https://github.com/acme/repo.git']]);
+  });
+
+  it('removes a stale tracking ref and returns origin HEAD for a stacked missing branch', async () => {
+    const calls: string[][] = [];
+    const start = await refreshAdoptedRepository({
+      remoteUrl: 'https://github.com/acme/repo.git',
+      route: 'managed',
+      redact: text => text,
+      branch: 'session/unpushed',
+      branchMode: 'working',
+      baseBranch: 'main',
+      git: async args => {
+        calls.push(args);
+        return args[0] === 'fetch'
+          ? {
+              stdout: '',
+              stderr: "fatal: couldn't find remote ref session/unpushed\n",
+              exitCode: 128,
+            }
+          : ok;
+      },
+    });
+
+    expect(start).toBe('refs/remotes/origin/HEAD');
+    expect(calls).toEqual([
+      ['remote', 'set-url', 'origin', 'https://github.com/acme/repo.git'],
+      ['fetch', '--no-tags', 'origin', 'refs/heads/session/unpushed'],
+      ['update-ref', '-d', 'refs/remotes/origin/session/unpushed'],
+    ]);
+  });
+
+  it('falls back to the targeted default branch for a missing working branch', async () => {
+    const calls: string[][] = [];
+    const start = await refreshAdoptedRepository({
+      remoteUrl: 'https://github.com/acme/repo.git',
+      route: 'managed',
+      redact: text => text,
+      branch: 'session/unpushed',
+      branchMode: 'working',
+      git: async args => {
+        calls.push(args);
+        if (args[0] === 'fetch' && args[3] === 'refs/heads/session/unpushed') {
+          return {
+            stdout: '',
+            stderr: "fatal: couldn't find remote ref session/unpushed\n",
+            exitCode: 128,
+          };
+        }
+        if (args[0] === 'symbolic-ref') return resolvedHead();
+        return ok;
+      },
+    });
+
+    expect(start).toBe('refs/remotes/origin/HEAD');
+    expect(calls).toEqual([
+      ['remote', 'set-url', 'origin', 'https://github.com/acme/repo.git'],
+      ['fetch', '--no-tags', 'origin', 'refs/heads/session/unpushed'],
+      ['update-ref', '-d', 'refs/remotes/origin/session/unpushed'],
+      ['remote', 'set-head', 'origin', '--auto'],
+      ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD'],
+      ['fetch', '--no-tags', 'origin', 'refs/heads/main'],
+    ]);
+  });
+
+  it('classifies a non-missing targeted fetch failure as a clone failure', async () => {
+    const failure = await rejection(
+      refreshAdoptedRepository({
+        remoteUrl: 'https://github.com/acme/repo.git',
+        route: 'managed',
+        redact: text => text,
+        branch: 'feature/x',
+        git: async args =>
+          args[0] === 'fetch'
+            ? { stdout: '', stderr: '', exitCode: 124, terminationReason: 'timeout' }
+            : ok,
+      })
+    );
+
+    expect(failure).toMatchObject({
+      subtype: 'git_clone_timeout',
+      message: 'Repository clone timed out (git fetch)',
+      gitFailure: 'matcher=timeout http=none operation=clone route=managed termination=timeout',
+    });
+  });
+});
+
 describe('refreshAdoptedRepository failures', () => {
-  for (const command of ['remote set-url', 'fetch', 'remote set-head']) {
+  for (const command of ['remote set-url', 'remote set-head', 'symbolic-ref', 'fetch']) {
     it(`classifies ${command} timeouts as repository preparation failures`, async () => {
       const failure = await rejection(
         refreshAdoptedRepository({
@@ -79,9 +350,13 @@ describe('refreshAdoptedRepository failures', () => {
           redact: text => text,
           git: async args => {
             const operation = args[0] === 'remote' ? `remote ${args[1]}` : args[0];
-            return operation === command
-              ? { stdout: '', stderr: '', exitCode: 124, terminationReason: 'timeout' }
-              : { stdout: '', stderr: '', exitCode: 0 };
+            if (operation === command) {
+              return { stdout: '', stderr: '', exitCode: 124, terminationReason: 'timeout' };
+            }
+            if (args[0] === 'symbolic-ref') {
+              return { stdout: 'refs/remotes/origin/main\n', stderr: '', exitCode: 0 };
+            }
+            return { stdout: '', stderr: '', exitCode: 0 };
           },
         })
       );

@@ -7,7 +7,7 @@ vi.mock('jose', () => ({
   jwtVerify: vi.fn(),
 }));
 
-import { validateOidcToken, _resetJwks } from './oidc';
+import { verifyOidcToken, _resetJwks } from './oidc';
 import * as jose from 'jose';
 
 const mockJwtVerify = vi.mocked(jose.jwtVerify);
@@ -25,24 +25,24 @@ function mockVerifyResult(
   } as JWTVerifyResult<unknown> & ResolvedKey;
 }
 
-describe('validateOidcToken', () => {
+describe('verifyOidcToken', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     _resetJwks();
   });
 
   it('rejects missing authorization header', async () => {
-    const result = await validateOidcToken(null, TEST_AUDIENCE, TEST_SA_EMAIL);
+    const result = await verifyOidcToken(null, TEST_AUDIENCE);
     expect(result.valid).toBe(false);
   });
 
   it('rejects non-Bearer scheme', async () => {
-    const result = await validateOidcToken('Basic abc123', TEST_AUDIENCE, TEST_SA_EMAIL);
+    const result = await verifyOidcToken('Basic abc123', TEST_AUDIENCE);
     expect(result.valid).toBe(false);
   });
 
   it('rejects empty token', async () => {
-    const result = await validateOidcToken('Bearer ', TEST_AUDIENCE, TEST_SA_EMAIL);
+    const result = await verifyOidcToken('Bearer ', TEST_AUDIENCE);
     expect(result.valid).toBe(false);
   });
 
@@ -55,7 +55,7 @@ describe('validateOidcToken', () => {
       })
     );
 
-    const result = await validateOidcToken('Bearer valid-token', TEST_AUDIENCE, TEST_SA_EMAIL);
+    const result = await verifyOidcToken('Bearer valid-token', TEST_AUDIENCE);
     expect(result.valid).toBe(true);
     if (result.valid) {
       expect(result.email).toBe(TEST_SA_EMAIL);
@@ -70,39 +70,37 @@ describe('validateOidcToken', () => {
       })
     );
 
-    const result = await validateOidcToken('Bearer valid-token', TEST_AUDIENCE, TEST_SA_EMAIL);
+    const result = await verifyOidcToken('Bearer valid-token', TEST_AUDIENCE);
     expect(result.valid).toBe(false);
     if (!result.valid) {
       expect(result.error).toContain('not verified');
     }
   });
 
-  it('rejects valid token with wrong email', async () => {
+  it('returns the verified email for the caller to compare', async () => {
+    const attackerEmail = 'attacker@evil-project.iam.gserviceaccount.com';
     mockJwtVerify.mockResolvedValue(
       mockVerifyResult({
-        email: 'attacker@evil-project.iam.gserviceaccount.com',
+        email: attackerEmail,
         email_verified: true,
       })
     );
 
-    const result = await validateOidcToken('Bearer valid-token', TEST_AUDIENCE, TEST_SA_EMAIL);
-    expect(result.valid).toBe(false);
-    if (!result.valid) {
-      expect(result.error).toBe('Unexpected email');
-    }
+    const result = await verifyOidcToken('Bearer valid-token', TEST_AUDIENCE);
+    expect(result).toEqual({ valid: true, email: attackerEmail });
   });
 
   it('rejects token with missing email claim', async () => {
     mockJwtVerify.mockResolvedValue(mockVerifyResult({ iss: 'https://accounts.google.com' }));
 
-    const result = await validateOidcToken('Bearer valid-token', TEST_AUDIENCE, TEST_SA_EMAIL);
+    const result = await verifyOidcToken('Bearer valid-token', TEST_AUDIENCE);
     expect(result.valid).toBe(false);
   });
 
   it('rejects expired or invalid token', async () => {
     mockJwtVerify.mockRejectedValue(new Error('"exp" claim timestamp check failed'));
 
-    const result = await validateOidcToken('Bearer expired-token', TEST_AUDIENCE, TEST_SA_EMAIL);
+    const result = await verifyOidcToken('Bearer expired-token', TEST_AUDIENCE);
     expect(result.valid).toBe(false);
     if (!result.valid) {
       expect(result.error).toContain('exp');
@@ -114,7 +112,7 @@ describe('validateOidcToken', () => {
       mockVerifyResult({ email: TEST_SA_EMAIL, email_verified: true })
     );
 
-    await validateOidcToken('Bearer some-token', 'https://my-audience.example.com', TEST_SA_EMAIL);
+    await verifyOidcToken('Bearer some-token', 'https://my-audience.example.com');
 
     expect(mockJwtVerify).toHaveBeenCalledWith(
       'some-token',

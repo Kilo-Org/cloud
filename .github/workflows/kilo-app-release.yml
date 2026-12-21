@@ -535,6 +535,7 @@ jobs:
     outputs:
       ios_build: ${{ steps.identity.outputs.ios_build }}
       android_build: ${{ steps.identity.outputs.android_build }}
+      e2e_aab_artifact: ${{ steps.kwf-e2e-aab.outputs.artifact-id != '' && format('mobile-android-aab-{0}', github.run_attempt) || '' }}
     steps:
       - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
         env:
@@ -740,6 +741,23 @@ jobs:
         env:
           EXPO_TOKEN: ${{ steps.sts.outputs.EXPO_TOKEN }}
         run: env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL ./node_modules/.bin/eas submit --profile production --platform android --non-interactive --path artifacts/app.aab
+
+      # Retain the submitted AAB for the separate best-effort KWF E2E APK
+      # publisher job so conversion and GCS upload never share build-and-submit's
+      # 60-minute job timeout budget.
+      - name: Upload Android AAB for KWF E2E
+        id: kwf-e2e-aab
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: mobile-android-aab-${{ github.run_attempt }}
+          path: |
+            apps/mobile/artifacts/app.aab
+            apps/mobile/artifacts/mobile-sbom-summary.json
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: warn
 
       - name: Mint the release tag token
         id: release-token
@@ -1074,3 +1092,107 @@ jobs:
             gh pr edit "$PR_URL" --add-assignee iscekic
             echo "Opened the version-bump PR $PR_URL for $BRANCH"
           fi
+
+  # Refresh the universal production Android APK consumed by KWF's continuous
+  # mobile E2E runner on its own deadline so conversion or GCS stalls can never
+  # delay or time out store submission, tagging, SBOM, or changelog jobs.
+  publish-kwf-e2e-apk:
+    needs: [build-and-submit]
+    if: ${{ !cancelled() && needs.build-and-submit.result == 'success' && needs.build-and-submit.outputs.e2e_aab_artifact != '' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud' }}
+    continue-on-error: true
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Download submitted Android AAB
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ${{ needs.build-and-submit.outputs.e2e_aab_artifact }}
+          path: kwf-e2e-input
+
+      - name: Setup Java
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Authenticate KWF E2E mobile APK publisher
+        id: kwf-e2e-apk-auth
+        timeout-minutes: 2
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: projects/1000529458754/locations/global/workloadIdentityPools/kwf-deploy/providers/github-cloud-mobile-release
+          service_account: kwf-e2e-mobile-apk-publisher@kilocode.iam.gserviceaccount.com
+          token_format: access_token
+          create_credentials_file: false
+
+      - name: Publish universal Android APK for KWF E2E
+        timeout-minutes: 10
+        env:
+          ACCESS_TOKEN: ${{ steps.kwf-e2e-apk-auth.outputs.access_token }}
+          BUNDLETOOL_VERSION: '1.18.3'
+          BUNDLETOOL_SHA256: 'a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29'
+        run: |
+          set -euo pipefail
+          WORK_DIR="$RUNNER_TEMP/kwf-e2e-apk"
+          mkdir -p "$WORK_DIR"
+          BUNDLETOOL_JAR="$WORK_DIR/bundletool.jar"
+          curl -fsSL --connect-timeout 15 --max-time 60 --retry 2 \
+            "https://github.com/google/bundletool/releases/download/${BUNDLETOOL_VERSION}/bundletool-all-${BUNDLETOOL_VERSION}.jar" \
+            -o "$BUNDLETOOL_JAR"
+          printf '%s  %s\n' "$BUNDLETOOL_SHA256" "$BUNDLETOOL_JAR" | sha256sum -c -
+
+          # Ephemeral RSA-4096 keystore for APK Signature Scheme v2/v3: KWF's
+          # mobile E2E VM boots a clean AVD every run and authenticates via
+          # UTS Ed25519 attestation rather than Play Integrity.
+          KEYSTORE="$WORK_DIR/e2e-sign.jks"
+          keytool -genkeypair -keystore "$KEYSTORE" \
+            -storepass kwfe2esign -keypass kwfe2esign \
+            -alias kwfe2e -keyalg RSA -keysize 4096 -sigalg SHA384withRSA -validity 3650 \
+            -dname "CN=KWF E2E Android,O=Kilo,C=US" >/dev/null 2>&1
+
+          java -jar "$BUNDLETOOL_JAR" build-apks \
+            --bundle=kwf-e2e-input/app.aab \
+            --output="$WORK_DIR/app.apks" \
+            --mode=universal \
+            --ks="$KEYSTORE" \
+            --ks-pass=pass:kwfe2esign \
+            --ks-key-alias=kwfe2e \
+            --key-pass=pass:kwfe2esign
+          unzip -o -q "$WORK_DIR/app.apks" universal.apk -d "$WORK_DIR"
+          APK_SHA256=$(sha256sum "$WORK_DIR/universal.apk" | awk '{print $1}')
+
+          SUMMARY=kwf-e2e-input/mobile-sbom-summary.json
+          METADATA_JSON=$(jq -nc \
+            --arg appVersion "$(jq -r '.android.appVersion // .ios.appVersion' "$SUMMARY")" \
+            --arg appBuildVersion "$(jq -r '.android.appBuildVersion' "$SUMMARY")" \
+            --arg easBuildId "$(jq -r '.android.easBuildId' "$SUMMARY")" \
+            --arg aabSha256 "$(jq -r '.android.artifactSha256' "$SUMMARY")" \
+            --arg apkSha256 "$APK_SHA256" \
+            --arg gitCommitHash "$GITHUB_SHA" \
+            '{cacheControl:"no-cache, max-age=0",metadata:{appVersion:$appVersion,appBuildVersion:$appBuildVersion,easBuildId:$easBuildId,aabSha256:$aabSha256,apkSha256:$apkSha256,gitCommitHash:$gitCommitHash}}')
+
+          UPLOAD_HEADERS="$WORK_DIR/upload-headers.txt"
+          curl -fsS --connect-timeout 15 --max-time 30 --retry 2 --retry-connrefused \
+            -D "$UPLOAD_HEADERS" -o /dev/null \
+            -X POST \
+            -H "Authorization: Bearer $ACCESS_TOKEN" \
+            -H "Content-Type: application/json; charset=UTF-8" \
+            -H "X-Upload-Content-Type: application/vnd.android.package-archive" \
+            --data "$METADATA_JSON" \
+            "https://storage.googleapis.com/upload/storage/v1/b/kwf-artifacts-kilocode/o?uploadType=resumable&name=e2e-mobile%2Fkilo-prod-latest.apk"
+          UPLOAD_URL=$(awk 'tolower($0) ~ /^location:/ {gsub(/\r/,""); sub(/^[^:]+:[[:space:]]*/,""); print; exit}' "$UPLOAD_HEADERS")
+          test -n "$UPLOAD_URL"
+
+          # Single-attempt PUT on the resumable session URI: replaying the full
+          # body via curl --retry after a partial write conflicts with GCS
+          # resumable Content-Range semantics.
+          curl -fsS --connect-timeout 15 --max-time 180 \
+            -o /dev/null \
+            -X PUT \
+            -H "Content-Type: application/vnd.android.package-archive" \
+            --data-binary "@$WORK_DIR/universal.apk" \
+            "$UPLOAD_URL"
+          echo "Published universal APK ($APK_SHA256) to gs://kwf-artifacts-kilocode/e2e-mobile/kilo-prod-latest.apk"

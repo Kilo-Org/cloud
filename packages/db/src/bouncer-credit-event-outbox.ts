@@ -375,12 +375,16 @@ async function purgeTerminalRows(
     params.timestampColumn === 'delivered_at'
       ? bouncer_credit_event_outbox.delivered_at
       : bouncer_credit_event_outbox.created_at;
+  const statusPredicate =
+    params.status === 'delivered'
+      ? sql`${bouncer_credit_event_outbox.status} = 'delivered'`
+      : sql`${bouncer_credit_event_outbox.status} = 'failed'`;
   const deleted = await database
     .delete(bouncer_credit_event_outbox)
     .where(sql`${bouncer_credit_event_outbox.id} IN (
       SELECT ${bouncer_credit_event_outbox.id}
       FROM ${bouncer_credit_event_outbox}
-      WHERE ${bouncer_credit_event_outbox.status} = ${params.status}
+      WHERE ${statusPredicate}
         AND ${timestamp} < now() - make_interval(days => ${params.retentionDays})
       ORDER BY ${timestamp} ASC
       LIMIT ${params.limit}

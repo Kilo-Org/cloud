@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { sessionSnapshotFailureMessage } from '@kilocode/cloud-agent-sdk/snapshot-page';
+import { describe, expect, it, vi } from 'vitest';
 
 import { TELEMETRY_DESCRIPTION_KEY } from '@/lib/telemetry/error-sink';
 
@@ -33,11 +34,52 @@ describe('SessionHistoryFailureError', () => {
   );
 
   it('lists a row for every declared failure kind', () => {
-    // `SessionHistoryFailureKind` derives from the object, so a new kind cannot
-    // fail to type-check the table above; this case fails instead.
+    // `SESSION_HISTORY_FAILURES` uses `satisfies` against the SDK union, so a
+    // new kind fails type-checking there; the literal table above has no such
+    // guard, and this case keeps it in sync.
     expect(Object.keys(SESSION_HISTORY_FAILURES).sort()).toEqual(
       FAILURE_ROWS.map(([kind]) => kind).sort()
     );
+  });
+
+  it.each(FAILURE_ROWS)(
+    'keeps the %s failure kind and message in parity with the SDK',
+    (kind, message) => {
+      const failure = SESSION_HISTORY_FAILURES[kind];
+      const canonical = sessionSnapshotFailureMessage(kind);
+
+      expect(failure.kind).toBe(kind);
+      expect(failure.message).toBe(canonical.message);
+      expect(failure.message).toBe(message);
+      expect(canonical.kind).toBe(kind);
+    }
+  );
+
+  it('derives every failure message from the SDK helper', async () => {
+    const sentinelMessages = {
+      retryable_failure: 'sdk retryable sentinel',
+      too_large: 'sdk too-large sentinel',
+      invalid_data: 'sdk invalid-data sentinel',
+    } as const;
+
+    vi.resetModules();
+    vi.doMock('@kilocode/cloud-agent-sdk/snapshot-page', () => ({
+      sessionSnapshotFailureMessage: (kind: keyof typeof sentinelMessages) => ({
+        kind,
+        message: sentinelMessages[kind],
+      }),
+    }));
+
+    try {
+      const reloaded = await import('./session-history-failures');
+
+      for (const kind of Object.keys(sentinelMessages) as (keyof typeof sentinelMessages)[]) {
+        expect(reloaded.SESSION_HISTORY_FAILURES[kind].message).toBe(sentinelMessages[kind]);
+      }
+    } finally {
+      vi.doUnmock('@kilocode/cloud-agent-sdk/snapshot-page');
+      vi.resetModules();
+    }
   });
 
   it('files the expected transient outage as one warning with its own kind', () => {

@@ -1,7 +1,8 @@
 import {
-  brokerProofFromEnv,
+  readLegacyBinding,
   SecretUnavailableError,
   secretsSource as sharedSecretsSource,
+  workerBrokerProofFromEnv,
   workerSecretsFor,
   type BundleBinding,
   type SecretUnavailableReason,
@@ -9,13 +10,11 @@ import {
 import type * as WorkerdModule from 'cloudflare:workers';
 import { resError } from '@kilocode/worker-utils';
 import { logger } from './util/logger';
-import { getSecretValue } from './util/secret';
 
 export type StsBrokerEnv = { STS_BROKER_CALLER_HMAC_KEY?: string; ENVIRONMENT?: string };
 
 export function stsBrokerProof(env: StsBrokerEnv) {
-  const environment = env.ENVIRONMENT === 'development' ? 'development' : 'production';
-  return brokerProofFromEnv(env, 'cloudflare-webhook-agent-ingest', environment);
+  return workerBrokerProofFromEnv(env, 'cloudflare-webhook-agent-ingest', env.ENVIRONMENT);
 }
 
 /**
@@ -44,16 +43,6 @@ export type WebhookSecretsSelection = StsBrokerEnv & {
 /** The selection plus the binding that `development` reads for `N`. */
 export type WebhookSecretsEnv<N extends WebhookSecretName> = WebhookSecretsSelection &
   Partial<Record<N, SecretsStoreSecret | string>>;
-
-/** The development profile's binding for `name`; a missing binding refuses the read. */
-function requireBindingValue<N extends WebhookSecretName>(
-  bindings: Partial<Record<N, SecretsStoreSecret | string>>,
-  name: N
-): SecretsStoreSecret | string {
-  const value = bindings[name];
-  if (value === undefined) throw new Error(`${name} is not configured`);
-  return value;
-}
 
 /** Why no value was read. Every value is fixed here; none comes from an error. */
 export type SecretRefusal =
@@ -157,7 +146,7 @@ export async function readSecret<N extends WebhookSecretName>(
 ): Promise<string> {
   const source = secretsSource(env);
   const bindings: Partial<Record<N, SecretsStoreSecret | string>> = env;
-  if (source === 'secrets-store') return getSecretValue(requireBindingValue(bindings, name));
+  if (source === 'secrets-store') return readLegacyBinding(bindings, name);
   const read = source === 'sts' ? await readStsSecret(env, name) : UNSUPPORTED_ENVIRONMENT;
   if (read.ok) {
     logStsReadOnce(read.value);
@@ -194,7 +183,7 @@ export async function expectedSecret<N extends WebhookSecretName>(
     return {
       status: 'read',
       source,
-      secret: await getSecretValue(requireBindingValue(bindings, name)),
+      secret: await readLegacyBinding(bindings, name),
     };
   }
   if (source === undefined) return { status: 'refused', reason: 'unsupported_environment' };

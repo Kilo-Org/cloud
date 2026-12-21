@@ -88,6 +88,7 @@ const adminAreaPolicies: Record<string, AdminAreaPolicy> = {
   blacklistDomains: { read: 'platform_read', write: 'sensitive_write', target: 'none' },
   botRequests: platform,
   bulkBlock: { read: 'platform_read', write: 'sensitive_write', target: 'user' },
+  chatGptReservations: { read: 'platform_read', write: 'sensitive_write', target: 'none' },
   bulkUserCredits: { read: 'platform_read', write: 'sensitive_write', target: 'user' },
   cloudAgentNext: support,
   cloudBillingSkus: platform,
@@ -109,6 +110,7 @@ const adminAreaPolicies: Record<string, AdminAreaPolicy> = {
   impactReferrals: { read: 'platform_read', write: 'sensitive_write', target: 'user' },
   maintenance: { read: 'platform_read', write: 'sensitive_write', target: 'none' },
   internalBotUsers: { read: 'platform_read', write: 'sensitive_write', target: 'user' },
+  serviceAccounts: { read: 'platform_read', write: 'sensitive_write', target: 'organization' },
   kiloclawCreditRenewals: { read: 'platform_read', write: 'sensitive_write', target: 'none' },
   kiloclawInstances: platform,
   kiloclawProviders: platform,
@@ -187,6 +189,13 @@ const trpcEntries: PrivilegedInventoryEntry[] = [
   ...Object.entries(adminAreaPolicies).map(([area, policy]) =>
     adminEntry(`trpc.admin.${area}`, `admin.${area}.*`, policy)
   ),
+  {
+    id: 'trpc.admin.chatGptReservations.lookup',
+    surface: 'trpc',
+    route: 'admin.chatGptReservations.lookup',
+    write: 'platform_read',
+    target: 'none',
+  },
   {
     id: 'trpc.admin.utsAccount.checkAccount',
     surface: 'trpc',
@@ -653,6 +662,14 @@ const restEntries: PrivilegedInventoryEntry[] = [
     id: 'rest.claw',
     surface: 'rest',
     route: '/api/claw*',
+    read: 'support_read',
+    write: 'support_write',
+    target: 'organization',
+  },
+  {
+    id: 'rest.kiloclaw',
+    surface: 'rest',
+    route: '/api/kiloclaw*',
     read: 'support_read',
     write: 'support_write',
     target: 'organization',
@@ -1178,7 +1195,6 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     reads: [
       { snippet: 'session.isAdmin=castToken.isAdmin||false;', use: 'claim' },
       { snippet: 'session.isAdmin=castToken.isAdmin||false;', use: 'claim' },
-      { snippet: 'is_admin:primaryAdmission.is_admin', use: 'claim' },
       { snippet: 'if(opts.adminOnly&&!user.is_admin)', use: 'prefilter' },
     ],
   },
@@ -1365,6 +1381,16 @@ export const organizationElevationWriteSites: readonly OrganizationElevationWrit
     audit: { kind: 'skipped', reason: MEMBERSHIP_ONLY },
   },
   {
+    route: '/api/kiloclaw/google-credentials',
+    method: 'GET',
+    audit: { kind: 'skipped', reason: READ_ONLY_GET },
+  },
+  {
+    route: '/api/kiloclaw/google-credentials',
+    method: 'POST',
+    audit: { kind: 'skipped', reason: MEMBERSHIP_ONLY },
+  },
+  {
     route: '/api/internal/glanceable-agents-snapshot',
     method: 'POST',
     audit: { kind: 'skipped', reason: MEMBERSHIP_ONLY },
@@ -1499,10 +1525,15 @@ export const TARGET_ID_FIELD_BY_ADMIN_PROCEDURE: Record<string, string | null> =
   'admin.utsAccount.retireUtsOnlyAccount': 'userId',
   'admin.utsRecovery.clear': 'userId',
   'admin.signingKeys.revoke': 'kid',
+  'admin.chatGptReservations.release': 'reservationId',
   'admin.internalBotUsers.create': 'organizationId',
   'admin.internalBotUsers.provisionCiBots': null,
   'admin.internalBotUsers.ensureInternalBot': 'bot',
   'admin.internalBotUsers.remove': 'userId',
+  'admin.serviceAccounts.create': 'organizationId',
+  'admin.serviceAccounts.update': 'organizationId',
+  'admin.serviceAccounts.setStatus': 'organizationId',
+  'admin.serviceAccounts.delete': 'organizationId',
   'admin.salesDemo.reset': 'organizationId',
   'admin.readProxy.revokeToken': 'tokenId',
   'admin.readProxy.revokeAllForUser': 'targetUserId',
@@ -1805,6 +1836,7 @@ const TARGET_KIND_BY_INPUT_FIELD: Record<string, PrivilegedTargetKind> = {
   tokenId: 'none',
   bot: 'none',
   kid: 'none',
+  reservationId: 'none',
 };
 
 /**

@@ -38,6 +38,49 @@ function getLinearRaw(message: Message): LinearRawMessage | null {
   return raw as LinearRawMessage;
 }
 
+const LINEAR_ISSUE_CONTEXT_QUERY = `
+  query LinearIssueContext($issueId: String!, $commentLimit: Int!) {
+    issue(id: $issueId) {
+      identifier
+      title
+      url
+      description
+      state {
+        name
+      }
+      comments(first: $commentLimit) {
+        nodes {
+          id
+          body
+          createdAt
+          user {
+            displayName
+            name
+          }
+        }
+      }
+    }
+  }
+`;
+
+type LinearIssueContextQueryData = {
+  issue: {
+    identifier: string;
+    title: string;
+    url: string;
+    description?: string | null;
+    state?: { name?: string | null } | null;
+    comments?: {
+      nodes?: {
+        id: string;
+        body: string;
+        createdAt: string;
+        user?: { displayName?: string | null; name?: string | null } | null;
+      }[];
+    } | null;
+  } | null;
+};
+
 async function fetchLinearIssueContext(
   linearAdapter: LinearAdapter,
   organizationId: string,
@@ -53,24 +96,19 @@ async function fetchLinearIssueContext(
     if (!installation) return null;
 
     const linear = new LinearClient({ accessToken: installation.accessToken });
-    const issue = await linear.issue(issueId);
-    const [state, commentsConnection] = await Promise.all([
-      issue.state ? issue.state : Promise.resolve(null),
-      issue.comments({ first: BOT_CONTEXT_MESSAGE_LIMIT }),
-    ]);
+    const response = await linear.client.rawRequest(LINEAR_ISSUE_CONTEXT_QUERY, {
+      issueId,
+      commentLimit: BOT_CONTEXT_MESSAGE_LIMIT,
+    });
+    const issue = (response.data as LinearIssueContextQueryData | undefined)?.issue;
+    if (!issue) return null;
 
-    const comments = await Promise.all(
-      commentsConnection.nodes.map(async comment => {
-        const user = await comment.user;
-        const authorName = user?.displayName ?? user?.name ?? 'unknown';
-        return {
-          id: comment.id,
-          body: comment.body,
-          createdAt: comment.createdAt.toISOString(),
-          authorName,
-        };
-      })
-    );
+    const comments = (issue.comments?.nodes ?? []).map(comment => ({
+      id: comment.id,
+      body: comment.body,
+      createdAt: new Date(comment.createdAt).toISOString(),
+      authorName: comment.user?.displayName ?? comment.user?.name ?? 'unknown',
+    }));
 
     comments.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 
@@ -79,7 +117,7 @@ async function fetchLinearIssueContext(
       title: issue.title,
       url: issue.url,
       description: issue.description ?? null,
-      stateName: state?.name ?? null,
+      stateName: issue.state?.name ?? null,
       comments,
     };
   });

@@ -38,6 +38,7 @@ jest.mock(
   () => ({
     fetchLatestModelsByProviderSnapshotFromDb: mockFetchSnapshot,
     getProviderSlugsForModel: mockProviderLookup,
+    MODELS_BY_PROVIDER_SNAPSHOT_TTL_MS: 600_000,
   })
 );
 jest.mock(
@@ -57,6 +58,12 @@ async function loadHandler() {
 
 function model(slug: string, variant = 'standard') {
   return { slug, endpoint: { variant } };
+}
+
+const PUBLIC_CACHE_CONTROL = 'public, max-age=0, s-maxage=60, stale-while-revalidate=60';
+
+function request(headers?: Record<string, string>, method = 'GET') {
+  return new Request('https://example.test', { method, headers });
 }
 
 const snapshot = {
@@ -99,6 +106,7 @@ const policy: EffectiveOrganizationModelPolicy = {
 describe('handleModelsByProviderRequest', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockGetUserFromAuth.mockRejectedValue(new Error('unauthenticated'));
     mockFetchSnapshot.mockResolvedValue(snapshot);
     mockProviderLookup.mockImplementation(
       async modelId => new Set(providersByModel[modelId] ?? [])
@@ -110,11 +118,65 @@ describe('handleModelsByProviderRequest', () => {
     mockGetUserFromAuth.mockRejectedValue(new Error('unauthenticated'));
     const { handleModelsByProviderRequest } = await loadHandler();
 
-    const response = await handleModelsByProviderRequest(new Request('http://localhost'));
+    const response = await handleModelsByProviderRequest(request());
 
-    expect(response.headers.get('Cache-Control')).toBe('private, max-age=0, must-revalidate');
+    expect(response.headers.get('Cache-Control')).toBe(PUBLIC_CACHE_CONTROL);
+    expect(response.headers.get('Vary')).toBe('Authorization');
+    expect(response.headers.get('ETag')).toMatch(/^"[0-9a-f]{64}"$/);
     await expect(response.json()).resolves.toEqual(snapshot);
     expect(mockResolvePolicy).not.toHaveBeenCalled();
+  });
+
+  test('returns 304 for a matching If-None-Match', async () => {
+    mockGetUserFromAuth.mockRejectedValue(new Error('unauthenticated'));
+    const { handleModelsByProviderRequest } = await loadHandler();
+    const initial = await handleModelsByProviderRequest(request());
+    const etag = initial.headers.get('ETag') ?? '';
+    expect(etag).toMatch(/^"[0-9a-f]{64}"$/);
+
+    const response = await handleModelsByProviderRequest(request({ 'If-None-Match': `W/${etag}` }));
+
+    expect(response.status).toBe(304);
+    expect(await response.text()).toBe('');
+    expect(response.headers.get('Cache-Control')).toBe(PUBLIC_CACHE_CONTROL);
+    expect(response.headers.get('Vary')).toBe('Authorization');
+    expect(response.headers.get('ETag')).toBe(etag);
+  });
+
+  test('HEAD returns the GET headers with an empty body', async () => {
+    mockGetUserFromAuth.mockRejectedValue(new Error('unauthenticated'));
+    const { handleModelsByProviderRequest } = await loadHandler();
+    const get = await handleModelsByProviderRequest(request());
+    const head = await handleModelsByProviderRequest(request(undefined, 'HEAD'));
+
+    expect(head.status).toBe(200);
+    expect(await head.text()).toBe('');
+    expect(head.headers.get('ETag')).toBe(get.headers.get('ETag'));
+    expect(head.headers.get('Content-Type')).toBe(get.headers.get('Content-Type'));
+    expect(head.headers.get('Content-Length')).toBe(get.headers.get('Content-Length'));
+    expect(head.headers.get('Cache-Control')).toBe(PUBLIC_CACHE_CONTROL);
+    expect(head.headers.get('Vary')).toBe('Authorization');
+  });
+
+  test('keeps a signed-in personal catalog private', async () => {
+    mockGetUserFromAuth.mockResolvedValue({ user: { id: 'user-1' }, organizationId: null });
+    const { handleModelsByProviderRequest } = await loadHandler();
+
+    const response = await handleModelsByProviderRequest(request());
+
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(response.headers.get('Vary')).toBeNull();
+  });
+
+  test('keeps a non-anonymous Authorization request private', async () => {
+    mockGetUserFromAuth.mockRejectedValue(new Error('unauthenticated'));
+    const { handleModelsByProviderRequest } = await loadHandler();
+
+    const response = await handleModelsByProviderRequest(
+      request({ Authorization: 'Bearer some-token' })
+    );
+
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store');
   });
 
   test('filters organization callers to allowed provider routes', async () => {
@@ -124,7 +186,7 @@ describe('handleModelsByProviderRequest', () => {
     });
     const { handleModelsByProviderRequest } = await loadHandler();
 
-    const response = await handleModelsByProviderRequest(new Request('http://localhost'));
+    const response = await handleModelsByProviderRequest(new Request('https://example.test'));
 
     expect(response.headers.get('Cache-Control')).toBe('private, no-store');
     expect(mockResolvePolicy).toHaveBeenCalledTimes(1);
@@ -161,7 +223,7 @@ describe('handleModelsByProviderRequest', () => {
     mockGetUserFromAuth.mockResolvedValue({ user: { id: 'user-1' }, organizationId: 'org-1' });
     const { handleModelsByProviderRequest } = await loadHandler();
 
-    const response = await handleModelsByProviderRequest(new Request('http://localhost'));
+    const response = await handleModelsByProviderRequest(new Request('https://example.test'));
 
     // `routed/model` is not served by `synthetic` in the Kilo route index; the key's provider decides.
     await expect(response.json()).resolves.toEqual({
@@ -177,8 +239,8 @@ describe('handleModelsByProviderRequest', () => {
     mockGetUserFromAuth.mockRejectedValue(new Error('unauthenticated'));
     const { handleModelsByProviderRequest } = await loadHandler();
 
-    await handleModelsByProviderRequest(new Request('http://localhost'));
-    await handleModelsByProviderRequest(new Request('http://localhost'));
+    await handleModelsByProviderRequest(new Request('https://example.test'));
+    await handleModelsByProviderRequest(new Request('https://example.test'));
 
     expect(mockFetchSnapshot).toHaveBeenCalledTimes(1);
   });
@@ -188,8 +250,8 @@ describe('handleModelsByProviderRequest', () => {
     mockGetUserFromAuth.mockRejectedValue(new Error('unauthenticated'));
     const { handleModelsByProviderRequest } = await loadHandler();
 
-    await expect(handleModelsByProviderRequest(new Request('http://localhost'))).rejects.toThrow(
-      /No models data found/
-    );
+    await expect(
+      handleModelsByProviderRequest(new Request('https://example.test'))
+    ).rejects.toThrow(/No models data found/);
   });
 });

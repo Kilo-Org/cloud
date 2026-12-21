@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { CLOUD_AGENT_RULES_INSTRUCTION_NAME } from './cloud-agent-rules';
 
 /**
  * Agent ids the Kilo CLI owns, plus the cloud mode aliases that resolve to them.
@@ -61,7 +62,7 @@ export const RuntimeInstructionSchema = z.object({
     .min(1)
     .max(RuntimeProfileLimits.MAX_RUNTIME_INSTRUCTION_NAME_LENGTH)
     .regex(/^[a-z0-9][a-z0-9-]*$/, 'Instruction name must be a lowercase slug')
-    .refine(name => name !== 'cloud-agent', {
+    .refine(name => name !== CLOUD_AGENT_RULES_INSTRUCTION_NAME, {
       message:
         'Instruction name conflicts with the Cloud-Agent-owned rules file; choose another name',
     }),

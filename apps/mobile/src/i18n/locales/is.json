@@ -226,8 +226,8 @@
   },
   "login": {
     "welcome": "Velkomið",
+    "subtitle": "Skráðu þig inn til að halda áfram í Kilo.",
     "logo": "Merki Kilo",
-    "openSignInPageInBrowser": "Opna innskráningarsíðu í vafra",
     "organizationUsesSso": "Fyrirtækið þitt notar samræmda innskráningu.",
     "continueWithSso": "Halda áfram með SSO",
     "useDifferentEmail": "Nota annað netfang",
@@ -241,11 +241,6 @@
     "codeArrivalHint": "Ef hægt er að nota þetta netfang kemur kóðinn innan mínútu.",
     "verifyCode": "Staðfesta kóða",
     "resendCode": "Senda kóða aftur",
-    "termsPrefix": "Með því að halda áfram samþykkir þú ",
-    "termsInSentence": "Þjónustuskilmála",
-    "terms": "Skilmála",
-    "termsConnector": " og ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Fleiri innskráningarmöguleikar",
     "passkeyCancelled": "Hætt var við innskráningu með aðgangslykli. Reyndu aftur.",
     "passkeyNotFound": "Enginn aðgangslykill er vistaður fyrir þetta tæki. Skráðu þig í staðinn inn með Apple, Google eða tölvupóstinum þínum.",
@@ -258,7 +253,8 @@
     "codeSent": "Kóði sendur",
     "pleaseEnterEmail": "Sláðu inn netfangið þitt.",
     "signInCodeField": "Innskráningarkóði",
-    "or": "eða"
+    "or": "eða",
+    "termsLeadIn": "Með því að halda áfram samþykkir þú:"
   },
   "pendingLink": {
     "description": "Reikningur notar nú þegar {{email}}. Skráðu þig inn með einni af aðferðum hans til að bæta {{provider}} við.",
@@ -377,13 +373,6 @@
     },
     "signInMethods": {
       "title": "Innskráningarleiðir",
-      "unlink": "Aftengja",
-      "unlinkProvider": "Aftengja {{provider}}",
-      "unlinkTitle": "Aftengja {{provider}}?",
-      "unlinkMessage": "Þú getur ekki lengur skráð þig inn með {{provider}}. Aðrar innskráningarleiðir haldast óbreyttar.",
-      "unlinked": "{{provider}} aftengt",
-      "lastMethod": "Þú getur ekki aftengt eina innskráningarleiðina þína. Tengdu aðra innskráningarleið fyrst.",
-      "notLinked": "{{provider}} er ekki lengur tengt við aðganginn þinn.",
       "linkAnother": "Tengja aðra þjónustuveitu",
       "linkAnotherSubtitle": "Opnar síðu tengdra reikninga á kilo.ai",
       "emptyTitle": "Engar innskráningarleiðir",
@@ -3337,11 +3326,9 @@
     "aiProvidersTitle": "Veitendur gervigreindarlíkana",
     "gatewayTitle": "Kilo Gateway (bakendinn okkar)",
     "crashReportingTitle": "Tilkynningar um hrun",
-    "crashReportingNote": "Hrunskýrslur innihalda ekki skjámyndir nema kveikt sé á valfrjálsri deilingu (sjá hér að neðan). Við skráum aldrei stigskipan viðmótsins á skjánum þínum.",
+    "crashReportingNote": "Hrunskýrslur innihalda aldrei skjámyndir eða stigskipan viðmótsins á skjánum þínum.",
     "productAnalyticsTitle": "Notkunargreining",
     "productAnalyticsNote": "Efni skilaboða og samtala er aldrei sent í notkunargreiningu.",
-    "errorScreenshotsTitle": "Skjámyndir af villum og endurspilun lotna",
-    "errorScreenshotsNote": "Texti og myndir eru hulin í tækinu þínu áður en nokkuð er sent.",
     "installAttributionTitle": "Rakning á uppruna uppsetningar",
     "voiceTranscriptionTitle": "Raddumritun",
     "retentionPrefix": "Ítarlegar upplýsingar um varðveislutíma, réttindi þín og samskiptaleiðir eru í",
@@ -3379,12 +3366,6 @@
     "productAnalyticsWhat": "Atburðir í forritinu (opnanir, skoðaðir skjáir og notkun eiginleika), gerð tækis og útgáfa forritsins.",
     "productAnalyticsWhy": "Til að mæla afköst forritsins og skilja hvernig eiginleikar þess eru notaðir.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Skjámyndir sem eru teknar þegar villa kemur upp og upptökur af litlu úrtaki lotna. Persónulegt efni er hulið.",
-    "errorScreenshotsWhy": "Til að sjá hvað forritið sýndi þegar eitthvað bilaði.",
-    "performanceProfilingTitle": "Gerð afkastaprófíla",
-    "performanceProfilingWhat": "CPU-prófílar úr litlu úrtaki lotna, þar með talin nöfn falla og kallstaflar.",
-    "performanceProfilingWhy": "Til að finna og laga kóðann sem gerir forritið hægt.",
-    "performanceProfilingNote": "Prófílarnir geyma nöfn falla og kallstafla, aldrei skilaboðin þín eða efni samtala.",
     "installAttributionWhat": "Uppruni uppsetningar og auðkenni herferða.",
     "installAttributionWhy": "Til að skilja eftir hvaða leiðum nýir notendur finna forritið.",
     "installAttributionWho": "AppsFlyer.",
@@ -3897,7 +3878,8 @@
     "signInTimedOut": "Innskráning tók of langan tíma. Reyndu aftur.",
     "tooManySignInAttempts": "Of margar innskráningartilraunir. Bíddu og reyndu aftur.",
     "emailLinkSent": "Við sendum þér innskráningartengil í tölvupósti. Opnaðu hann til að skrá þig inn, eða notaðu „$t(login.moreSignInOptions)“.",
-    "emailCodesStopped": "Innskráningarkóðar eru tímabundið ótiltækir fyrir þetta netfang. Notaðu innskráningartengilinn í pósthólfinu þínu eða „$t(login.moreSignInOptions)“."
+    "emailCodesStopped": "Innskráningarkóðar eru tímabundið ótiltækir fyrir þetta netfang. Notaðu innskráningartengilinn í pósthólfinu þínu eða „$t(login.moreSignInOptions)“.",
+    "grantLimit": "Of margar virkar innskráningar. Skráðu þig út af tæki á app.kilo.ai/account/sessions og reyndu aftur eftir um 20 mínútur."
   },
   "models": {
     "auto": {
@@ -4978,7 +4960,23 @@
     "historyPartialNotice": "Notkun fyrir {{date}} er ekki tiltæk enn, svo þessar heildartölur gætu verið ófullkomnar.",
     "historyNotBuiltNotice": "Notkunarsaga er ekki tiltæk enn.",
     "viewDetails": "Skoða upplýsingar um notkun",
-    "orgSelfEntryTitle": "Notkun þín"
+    "orgSelfEntryTitle": "Notkun þín",
+    "viewPicker": "Sýn notkunar",
+    "compute": {
+      "title": "Reiknigjöld",
+      "groupPicker": "Flokka reiknigjöld",
+      "byDay": "Eftir degi",
+      "bySession": "Eftir lotu",
+      "payerPersonal": "Einkareikningur",
+      "payerNotice": "Greitt af: {{payer}}. Gjöld fyrir líkön eru sýnd sérstaklega. Dagsetningar eru í UTC.",
+      "emptyTitle": "Engin reiknigjöld á þessu tímabili.",
+      "truncated": "Fleiri gjöld eru tiltæk. Veldu styttra tímabil til að skoða þau.",
+      "sharedSession": "Samnýtt eða óúthlutað reikniafl",
+      "unassignedMember": "Óúthlutað",
+      "page": "Síða {{page}} · Allt að 100 raðir",
+      "previous": "Fyrri",
+      "next": "Næsta"
+    }
   },
   "integrations": {
     "title": "Samþættingar",
@@ -5246,5 +5244,24 @@
       "notifications": "viðvaranir|tilkynningar|ýtitilkynningar",
       "privacy": "notkunargreining|rakning"
     }
+  },
+  "codingPlans": {
+    "title": "Kóðunaráætlanir",
+    "profileSubtitle": "Skoða áskriftir þínar að kóðunaráætlunum",
+    "intro": "Áætlanir þjónustuveitna greiddar með Kilo Credits.",
+    "emptyTitle": "Engar kóðunaráætlanir",
+    "emptyDescription": "Kóðunaráætlanir sem þú áskrifast að birtast hér.",
+    "sectionLive": "Virkar áætlanir",
+    "sectionEnded": "Loknar áætlanir",
+    "statusCanceled": "Aflýst",
+    "priceMonthly": "{{amount}} á mánuði",
+    "priceForDays": "{{amount}} á {{days}} daga fresti",
+    "billingDateEndedAt": "Lauk",
+    "billingDateGraceExpires": "Greiðslufrestur rennur út",
+    "billingDateAccessEnds": "Aðgangur rennur út",
+    "billingDateRenewsAt": "Endurnýjast",
+    "attentionPastDue": "Greiðslu þarf að bæta úr fyrir {{date}}.",
+    "attentionPendingCancellation": "Aðgangur er áfram virkur til og með {{date}}.",
+    "staleRefresh": "Ekki tókst að uppfæra kóðunaráætlanirnar þínar."
   }
 }

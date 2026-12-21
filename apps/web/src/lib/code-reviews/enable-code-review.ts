@@ -66,6 +66,7 @@ export async function setCodeReviewEnabled(params: {
       // so toggling again re-runs settlement and enrolment from the previous state.
       let settlement: DeferredWorkGrantSettlement = { outcome: 'none', retirements: [] };
       const settleAndThrow = async (error: unknown): Promise<never> => {
+        await written.discardPreEnrolledWorkGrants();
         await settleFailedCodeReviewWrite({
           owner: params.owner,
           platform: params.platform,
@@ -123,6 +124,7 @@ export async function setCodeReviewEnabled(params: {
         }
       }
       if (settlement.outcome === 'superseded') {
+        await written.discardPreEnrolledWorkGrants();
         throw new TRPCError({
           code: 'CONFLICT',
           message: 'Code review settings were changed by a newer save. Reload and try again.',

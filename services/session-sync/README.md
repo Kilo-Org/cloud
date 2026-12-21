@@ -1428,13 +1428,10 @@ URL tickets are rejected.
 Production is provisioned and deploys automatically at `https://session-sync.kiloapps.io`.
 The top level of `wrangler.jsonc` holds the production bindings; `pnpm dev` uses `env.local`.
 Production uses the private R2 bucket `session-sync`, the Hyperdrive configuration
-`session-sync-production`, and the Secrets Store entries `NEXTAUTH_SECRET_PROD`,
-`SESSION_SYNC_SECRET_PROD`, and `INTERNAL_API_SECRET_PROD`. Shared secrets live in
-the shared engineering vault.
-`SECRETS_SOURCE` selects where every runtime secret read goes: `secrets-store` (those entries) or
-`sts` (the bundle over the `STS` SecretsBroker binding, granted by
-`services/sts/policy/session-sync.yaml`). An unrecognised value refuses every read, and the `sts`
-source never falls back to the legacy bindings.
+`session-sync-production`, and the STS secret bundle over the `STS` SecretsBroker binding, granted by
+`services/sts/policy/session-sync.yaml`. Shared secrets live in the shared engineering vault.
+Every runtime secret read uses that STS bundle; there is no source selector and no fallback to
+legacy bindings.
 The Hyperdrive configuration connects as `session_sync_reader`, a read-only role with
 column grants on only the account, device-session, and membership columns that exchange reads.
 It also reads `public.organization_local_session_sync_policy`, which exposes only
@@ -1444,13 +1441,12 @@ A missing grant must be fixed on the view, not by exposing `organizations.settin
 Without it, organization credential exchanges return `503 auth_unavailable`, and direct UTS
 organization writes return `503 organization_session_sync_policy_unavailable`.
 
-The dashboard setting defaults to on in production. Web promotion and Worker deployment are
-independent, so a saved opt-out is enforced only once the updated Worker is live and previously
-issued grants have expired (up to five minutes). Outside production, set
-`ORG_LOCAL_SESSION_SYNC_POLICY_ENABLED=true` to opt in. Setting it to `false` hides the control
-and refuses edits without changing stored policies. After the first organization opts out, use
-only Worker versions that still enforce `deny` and web versions that preserve the key on settings
-updates; hiding the control does not make an older version a safe rollback.
+The dashboard setting defaults to on in production and the control is unavailable outside the
+production Vercel target. Web promotion and Worker deployment are independent, so a saved opt-out
+is enforced only once the updated Worker is live and previously issued grants have expired (up to
+five minutes). After the first organization opts out, use only Worker versions that still enforce
+`deny` and web versions that preserve the key on settings updates; hiding the control does not make
+an older version a safe rollback.
 
 Set `ENVIRONMENT=production` explicitly; exchange fails closed if it is absent or
 empty and never accepts a credential from a different environment.

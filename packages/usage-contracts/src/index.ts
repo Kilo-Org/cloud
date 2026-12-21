@@ -6,7 +6,7 @@ import {
   KiloOrganizationIdSchema,
 } from './schema-types';
 import { z } from 'zod';
-import type { EnkryptUsageQueueMessage } from './enkrypt';
+import type { EnkryptUsageBatchQueueMessage, EnkryptUsageQueueMessage } from './enkrypt';
 import type { ExaUsageQueueMessage } from './exa';
 
 export const USAGE_CLASS_LIMIT_HEADER = 'x-usage-class-limit';
@@ -36,19 +36,41 @@ export type {
   ExaUsageWriteResponse,
 } from './exa';
 export {
+  ENKRYPT_DETECTOR_IDS,
+  ENKRYPT_GUARDRAIL_DECISIONS,
+  ENKRYPT_GUARDRAIL_DIRECTIONS,
   ENKRYPT_REQUESTED_MODEL_MAX_LENGTH,
   ENKRYPT_USAGE_WRITE_PATH,
+  EnkryptUsageBatchQueueMessageSchema,
+  EnkryptUsageBatchWriteResponseSchema,
+  EnkryptUsageBatchWriteSchema,
   EnkryptUsageQueueMessageSchema,
   EnkryptUsageWriteResponseSchema,
   EnkryptUsageWriteSchema,
   MAX_ENKRYPT_CREDITS_PER_CALL,
+  MAX_ENKRYPT_USAGE_BATCH_SIZE,
 } from './enkrypt';
 export type {
+  EnkryptDetectorId,
+  EnkryptGuardrailDecision,
+  EnkryptGuardrailDirection,
+  EnkryptUsageBatchQueueMessage,
+  EnkryptUsageBatchWrite,
+  EnkryptUsageBatchWriteInput,
+  EnkryptUsageBatchWriteResponse,
   EnkryptUsageQueueMessage,
   EnkryptUsageWrite,
   EnkryptUsageWriteInput,
   EnkryptUsageWriteResponse,
 } from './enkrypt';
+export {
+  isUsageIngestPublishPath,
+  USAGE_INGEST_ENKRYPT_USAGE_PATH,
+  USAGE_INGEST_EXA_USAGE_PATH,
+  USAGE_INGEST_PUBLISH_PATHS,
+  USAGE_INGEST_USAGE_PATH,
+} from './usage-ingest-publish';
+export type { UsageIngestPublishPath } from './usage-ingest-publish';
 
 /** PostgreSQL `bigint` columns surfaced to JS as `number`. */
 const bigintAsNumber = z.number().int().safe();
@@ -229,6 +251,7 @@ export type LlmUsageQueueMessage = UsageRecordRequest;
 export type UsageQueueMessage =
   | LlmUsageQueueMessage
   | EnkryptUsageQueueMessage
+  | EnkryptUsageBatchQueueMessage
   | ExaUsageQueueMessage;
 
 /**

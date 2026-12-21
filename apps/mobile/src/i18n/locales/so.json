@@ -226,8 +226,8 @@
   },
   "login": {
     "welcome": "Ku soo dhawoow",
+    "subtitle": "Gal sii wad Kilo.",
     "logo": "Summada Kilo",
-    "openSignInPageInBrowser": "Bogga soo galista ku fur biraawsarka",
     "organizationUsesSso": "Ururkaagu wuxuu isticmaalaa habka hal mar lagu soo galo adeegyo badan.",
     "continueWithSso": "Ku sii wad SSO",
     "useDifferentEmail": "Isticmaal iimayl kale",
@@ -241,11 +241,6 @@
     "codeArrivalHint": "Haddii cinwaankani u qalmo, koodhku wuxuu ku imanayaa daqiiqad gudaheed.",
     "verifyCode": "Xaqiiji koodhka",
     "resendCode": "Dib u dir koodhka",
-    "termsPrefix": "Markaad sii waddo, waxaad oggolaanaysaa ",
-    "termsInSentence": "Shuruudaha adeegga",
-    "terms": "Shuruudaha",
-    "termsConnector": " iyo ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Xulashooyin soo galis oo dheeri ah",
     "passkeyCancelled": "Gelitaanka furaha gelitaanka waa la joojiyay. Fadlan isku day mar kale.",
     "passkeyNotFound": "Ma jiro furaha gelitaanka la kaydiyay oo loogu talagalay qalabkan. Taa beddelkeeda ku soo gal Apple, Google ama iimaylkaaga.",
@@ -258,7 +253,8 @@
     "codeSent": "Koodhka waa la diray",
     "pleaseEnterEmail": "Fadlan geli cinwaankaaga iimaylka.",
     "signInCodeField": "Koodhka soo galista",
-    "or": "ama"
+    "or": "ama",
+    "termsLeadIn": "Markaad sii waddo, waxaad oggolaanaysaa:"
   },
   "pendingLink": {
     "description": "Akoon ayaa horey u isticmaalaya {{email}}. Ku soo gal mid ka mid ah hababkiisa si aad ugu darto {{provider}}.",
@@ -377,13 +373,6 @@
     },
     "signInMethods": {
       "title": "Hababka soo gelidda",
-      "unlink": "Jar xiriirka",
-      "unlinkProvider": "Jar xiriirka {{provider}}",
-      "unlinkTitle": "Ma jaraysaa xiriirka {{provider}}?",
-      "unlinkMessage": "Mar dambe kuma soo geli kartid {{provider}}. Hababkaaga kale sidooda ayay ku ahaanayaan.",
-      "unlinked": "Xiriirka {{provider}} waa la jaray",
-      "lastMethod": "Ma jari kartid xiriirka habkaaga soo gelidda ee kaliya. Marka hore ku xir hab kale.",
-      "notLinked": "{{provider}} mar dambe kuma xiran yahay akoonkaaga.",
       "linkAnother": "Ku xir bixiye kale",
       "linkAnotherSubtitle": "Wuxuu furayaa bogga akoonnada ku xiran ee kilo.ai",
       "emptyTitle": "Ma jiraan habab soo gelid",
@@ -3337,11 +3326,9 @@
     "aiProvidersTitle": "Bixiyeyaasha moodeellada AI",
     "gatewayTitle": "Kilo Gateway (adeegga naga dambeeya)",
     "crashReportingTitle": "Warbixinta burburka",
-    "crashReportingNote": "Warbixinnada burburka kuma jiraan sawirro shaashadeed haddii aan wadaagista ikhtiyaariga ah la daarin (hoos ka eeg). Marna ma duubno qaab-dhismeedka qaybaha shaashaddaada.",
+    "crashReportingNote": "Warbixinnada burburka marna kuma jiraan sawirro shaashadeed ama qaab-dhismeedka qaybaha shaashaddaada.",
     "productAnalyticsTitle": "Falanqaynta isticmaalka barnaamijka",
     "productAnalyticsNote": "Nuxurka tilmaamaha iyo wadahadallada looma diro falanqaynta isticmaalka barnaamijka.",
-    "errorScreenshotsTitle": "Sawirrada shaashadda marka cilad dhacdo iyo dib-u-daawashada kalfadhiga",
-    "errorScreenshotsNote": "Qoraalka iyo sawirrada ayaa lagu qariyaa aaladdaada ka hor inta aan waxba la dirin.",
     "installAttributionTitle": "Raadinta halka rakibaaddu ka timid",
     "voiceTranscriptionTitle": "Qoraal u beddelidda codka",
     "retentionPrefix": "Muddada xogta la hayo, xuquuqdaada iyo macluumaadka xiriirka oo faahfaahsan waxay ku qoran yihiin",
@@ -3379,12 +3366,6 @@
     "productAnalyticsWhat": "Dhacdooyinka barnaamijka (furitaanka, shaashadaha la eegay, isticmaalka sifooyinka), nooca aaladda iyo nooca barnaamijka.",
     "productAnalyticsWhy": "Cabbir waxqabadka barnaamijka oo faham sida sifooyinka loo isticmaalo.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Sawirrada shaashadda marka cilad dhacdo iyo duubista muunad yar oo kalfadhiyo ah, oo dhammaantood nuxurka laga qariyay.",
-    "errorScreenshotsWhy": "Eeg waxa barnaamijku soo bandhigay markii cilad dhacday.",
-    "performanceProfilingTitle": "Profaylka waxqabadka",
-    "performanceProfilingWhat": "Profaylo CPU oo laga soo saaray muunad yar oo kalfadhiyo ah, oo ka kooban magacyada hawsha iyo stack-yada wiciinta.",
-    "performanceProfilingWhy": "Hel oo hagaaji koodhka barnaamijka gaabbiin ka dhiga.",
-    "performanceProfilingNote": "Profaylada waxay haystaan magacyada hawsha iyo stack-yada wiciinta oo keliya, weligood ma haystaan tilmaamahaaga ama nuxurka wadahadalkaaga.",
     "installAttributionWhat": "Halka rakibaaddu ka timid iyo aqoonsiyada ololaha.",
     "installAttributionWhy": "Faham kanaalada isticmaalayaasha cusub keena.",
     "installAttributionWho": "AppsFlyer.",
@@ -3897,7 +3878,8 @@
     "signInTimedOut": "Waqtigii loo qabtay soo gelitaanka wuu dhammaaday. Fadlan mar kale isku day.",
     "tooManySignInAttempts": "Isku dayo soo gelitaan oo aad u badan. Fadlan sug oo mar kale isku day.",
     "emailLinkSent": "Waxaan link soo gelitaan ugu dirnay iimaylkaaga. Fur si aad uga soo gasho, ama isticmaal '$t(login.moreSignInOptions)'.",
-    "emailCodesStopped": "Koodhadhka soo gelitaan hadda lama heli karo iimaylkan. Isticmaal linkiga soo gelitaanka ee sanduuqaaga iimaylka ama '$t(login.moreSignInOptions)'."
+    "emailCodesStopped": "Koodhadhka soo gelitaan hadda lama heli karo iimaylkan. Isticmaal linkiga soo gelitaanka ee sanduuqaaga iimaylka ama '$t(login.moreSignInOptions)'.",
+    "grantLimit": "Soo gelitaanno firfircoon oo aad u badan. Ka bax qalab adigoo tagaya app.kilo.ai/account/sessions oo mar kale isku day qiyaastii 20 daqiiqo ka dib."
   },
   "models": {
     "auto": {
@@ -4978,7 +4960,23 @@
     "historyPartialNotice": "Isticmaalka ka hor {{date}} weli ma diyaar aha, sidaa darteed wadarahan waxay noqon karaan kuwo aan dhammaystirnayn.",
     "historyNotBuiltNotice": "Taariikhda isticmaalka weli ma diyaar aha.",
     "viewDetails": "Eeg faahfaahinta isticmaalka",
-    "orgSelfEntryTitle": "Isticmaalkaaga"
+    "orgSelfEntryTitle": "Isticmaalkaaga",
+    "viewPicker": "Muuqaalka isticmaalka",
+    "compute": {
+      "title": "Kharashka xisaabinta",
+      "groupPicker": "Kooxaynta kharashka xisaabinta",
+      "byDay": "Maalintii",
+      "bySession": "Fadhigii",
+      "payerPersonal": "Akoonka qofka",
+      "payerNotice": "Waxaa bixiyay: {{payer}}. Kharashka moodeellada waxaa lagu taxay si gooni ah. Taariikhdu waxay isticmaashaa UTC.",
+      "emptyTitle": "Kharashka xisaabinta kuma jiro muddadan.",
+      "truncated": "Kharashyo dheeraad ah ayaa diyaar ah. Dooro muddo taariikh oo gaaban si aad u aragto.",
+      "sharedSession": "Xisaabin la wadaago ama aan la qoondayn",
+      "unassignedMember": "Aan la qoondayn",
+      "page": "Bogga {{page}} · Ilaa 100 oo saf",
+      "previous": "Hore",
+      "next": "Xiga"
+    }
   },
   "integrations": {
     "title": "Isku-xidhka",
@@ -5246,5 +5244,24 @@
       "notifications": "digniino|ogeysiisyo",
       "privacy": "asturnaan|falanqayn|dabagal"
     }
+  },
+  "codingPlans": {
+    "title": "Qorshayaasha Koodhaynta",
+    "profileSubtitle": "Eeg is-diiwaangelintaada Qorshayaasha Koodhaynta",
+    "intro": "Qorshayaasha bixiyeyaasha ee lagu bixiyo Kilo Credits.",
+    "emptyTitle": "Qorshayaal Koodhayn ah ma jiraan",
+    "emptyDescription": "Qorshayaasha Koodhaynta ee aad isku diiwaangeliso halkan ayay ka soo muuqan doonaan.",
+    "sectionLive": "Qorshayaasha firfircoon",
+    "sectionEnded": "Qorshayaasha dhammaaday",
+    "statusCanceled": "La joojiyay",
+    "priceMonthly": "{{amount}} bishii",
+    "priceForDays": "{{amount}} {{days}} maalmood kasta",
+    "billingDateEndedAt": "Dhammaaday",
+    "billingDateGraceExpires": "Muddada fasaxa way dhammaanaysaa",
+    "billingDateAccessEnds": "Helitaanku wuu dhammaanayaa",
+    "billingDateRenewsAt": "Wuu cusboonaysiin doonaa",
+    "attentionPastDue": "Lacag-bixinta waa in dib loo soo celiyaa ka hor {{date}}.",
+    "attentionPendingCancellation": "Helitaanku wuu sii firfircoon yahay ilaa {{date}}.",
+    "staleRefresh": "Lama cusboonaysiin karin Qorshayaashaada Koodhaynta."
   }
 }

@@ -9,6 +9,7 @@ process.env.GITHUB_LITE_APP_ID = 'test-lite-app-id';
 process.env.GITHUB_LITE_APP_PRIVATE_KEY = 'test-lite-private-key';
 
 const mockListComments = jest.fn();
+const mockGetComment = jest.fn();
 
 jest.mock('@/lib/integrations/github/runtime-authorization', () => ({
   assertGitHubInstallationRuntimeAuthorized: jest.fn(async () => undefined),
@@ -17,6 +18,7 @@ jest.mock('@/lib/integrations/github/runtime-authorization', () => ({
 jest.mock('@octokit/rest', () => ({
   Octokit: jest.fn().mockImplementation(() => ({
     issues: { listComments: mockListComments },
+    rest: { issues: { getComment: mockGetComment } },
   })),
 }));
 
@@ -24,7 +26,7 @@ jest.mock('@octokit/auth-app', () => ({
   createAppAuth: jest.fn(() => async () => ({ token: 'mock-token', expiresAt: '2099-01-01' })),
 }));
 
-import { findKiloReviewComment } from './adapter';
+import { findKiloReviewComment, readKiloReviewCommentIfFresh } from './adapter';
 import {
   GITHUB_LISTING_TIMEOUT_MS,
   GitHubListingBudgetExceededError,
@@ -39,6 +41,7 @@ function lastPageHeader(page: number) {
 
 beforeEach(() => {
   mockListComments.mockReset();
+  mockGetComment.mockReset();
 });
 
 describe('findKiloReviewComment', () => {
@@ -93,6 +96,54 @@ describe('findKiloReviewComment', () => {
       page: 2,
       request: { signal: expect.any(AbortSignal) },
     });
+  });
+
+  it('reads one fresh issue comment when authorship, marker, and PR association hold', async () => {
+    mockGetComment.mockResolvedValueOnce({
+      data: {
+        id: 102,
+        body: '<!-- kilo-review -->\n## Code Review Summary\nFresh summary',
+        issue_url: 'https://api.github.com/repos/Acme/Widgets/issues/7',
+        performed_via_github_app: { id: 'test-app-id' },
+      },
+    });
+
+    await expect(readKiloReviewCommentIfFresh('42', 'acme', 'widgets', 7, 102)).resolves.toEqual({
+      commentId: 102,
+      body: '<!-- kilo-review -->\n## Code Review Summary\nFresh summary',
+    });
+    expect(mockGetComment).toHaveBeenCalledWith({
+      owner: 'acme',
+      repo: 'widgets',
+      comment_id: 102,
+    });
+    expect(mockListComments).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['another app author', { performed_via_github_app: { id: 'someone-else' } }],
+    ['a non-marker body', { body: 'ordinary discussion' }],
+    ['another repository issue', { issue_url: 'https://api.github.com/repos/acme/other/issues/7' }],
+    ['another pull request', { issue_url: 'https://api.github.com/repos/acme/widgets/issues/8' }],
+    ['a malformed issue url', { issue_url: 'not a url' }],
+  ])('returns null for %s', async (_name, overrides) => {
+    mockGetComment.mockResolvedValueOnce({
+      data: {
+        id: 102,
+        body: '<!-- kilo-review -->\n## Code Review Summary\nFresh summary',
+        issue_url: 'https://api.github.com/repos/acme/widgets/issues/7',
+        performed_via_github_app: { id: 'test-app-id' },
+        ...overrides,
+      },
+    });
+
+    await expect(readKiloReviewCommentIfFresh('42', 'acme', 'widgets', 7, 102)).resolves.toBeNull();
+  });
+
+  it('returns null when the freshness read answers 404', async () => {
+    mockGetComment.mockRejectedValueOnce({ status: 404, message: 'Not Found' });
+
+    await expect(readKiloReviewCommentIfFresh('42', 'acme', 'widgets', 7, 102)).resolves.toBeNull();
   });
 
   it('ignores a marker comment not authored by the trusted app', async () => {

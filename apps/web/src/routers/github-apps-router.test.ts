@@ -326,7 +326,6 @@ jest.mock('@/lib/github-pr-review/dev-seed', () => ({
 
 const mockGenerateUserSigningKey =
   jest.fn<(kiloUserId: string, input: unknown) => Promise<unknown>>();
-const mockSetUserSigningKey = jest.fn<(kiloUserId: string, input: unknown) => Promise<unknown>>();
 const mockRemoveUserSigningKey =
   jest.fn<(kiloUserId: string, input: unknown) => Promise<unknown>>();
 jest.mock('@/lib/integrations/platforms/github/signing-key', () => {
@@ -337,8 +336,6 @@ jest.mock('@/lib/integrations/platforms/github/signing-key', () => {
     ...actual,
     generateGitHubUserSigningKey: (kiloUserId: string, input: unknown) =>
       mockGenerateUserSigningKey(kiloUserId, input),
-    setGitHubUserSigningKey: (kiloUserId: string, input: unknown) =>
-      mockSetUserSigningKey(kiloUserId, input),
     removeGitHubUserSigningKey: (kiloUserId: string, input: unknown) =>
       mockRemoveUserSigningKey(kiloUserId, input),
   };
@@ -427,10 +424,6 @@ let createCaller: (ctx: { user: User; signedOrganizationId?: string }) => {
   generateUserSigningKey: (input: {
     expected: { authorizationId: string; signingKeyVersion: number };
   }) => Promise<unknown>;
-  setUserSigningKey: (input: {
-    privateKey: string;
-    expected: { authorizationId: string; signingKeyVersion: number };
-  }) => Promise<unknown>;
   removeUserSigningKey: (input: {
     expected: { authorizationId: string; signingKeyVersion: number };
   }) => Promise<unknown>;
@@ -483,7 +476,6 @@ describe('personal commit signing key mutations', () => {
 
   beforeEach(() => {
     mockGenerateUserSigningKey.mockReset();
-    mockSetUserSigningKey.mockReset();
     mockRemoveUserSigningKey.mockReset();
   });
 
@@ -502,11 +494,6 @@ describe('personal commit signing key mutations', () => {
 
   it('maps fixed signing-key reasons to fixed tRPC errors', async () => {
     const caller = createCaller({ user: { id: 'personal-user', is_admin: false } as User });
-    mockSetUserSigningKey.mockRejectedValueOnce(new GitHubSigningKeyError('invalid_signing_key'));
-    await expect(
-      caller.setUserSigningKey({ privateKey: 'not-a-key', expected })
-    ).rejects.toMatchObject({ code: 'BAD_REQUEST', message: 'invalid_signing_key' });
-
     mockRemoveUserSigningKey.mockRejectedValueOnce(
       new GitHubSigningKeyError('connection_conflict')
     );
@@ -519,6 +506,14 @@ describe('personal commit signing key mutations', () => {
     await expect(caller.generateUserSigningKey({ expected })).rejects.toMatchObject({
       code: 'FORBIDDEN',
       message: 'feature_disabled',
+    });
+
+    mockGenerateUserSigningKey.mockRejectedValueOnce(
+      new GitHubSigningKeyError('key_service_unavailable')
+    );
+    await expect(caller.generateUserSigningKey({ expected })).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'key_service_unavailable',
     });
   });
 
@@ -541,24 +536,13 @@ describe('personal commit signing key mutations', () => {
     mockGenerateUserSigningKey.mockRejectedValueOnce(storageError());
     await expectFixed(() => caller.generateUserSigningKey({ expected }));
 
-    mockSetUserSigningKey.mockRejectedValueOnce(storageError());
-    await expectFixed(() => caller.setUserSigningKey({ privateKey: 'not-a-key', expected }));
-
     mockRemoveUserSigningKey.mockRejectedValueOnce(storageError());
     await expectFixed(() => caller.removeUserSigningKey({ expected }));
   });
 
-  it('rejects private key input outside the strict schema', async () => {
+  it('no longer accepts private key uploads', () => {
     const caller = createCaller({ user: { id: 'personal-user', is_admin: false } as User });
-    await expect(
-      caller.setUserSigningKey({
-        privateKey: 'x'.repeat(4097),
-        expected,
-      })
-    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
-    await expect(
-      caller.setUserSigningKey({ privateKey: 'x', expected, extra: true } as never)
-    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect('setUserSigningKey' in caller).toBe(false);
   });
 });
 

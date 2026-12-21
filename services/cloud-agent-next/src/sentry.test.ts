@@ -15,11 +15,28 @@ import { CLOUD_AGENT_PARENT_AUTHORITY_DENIED } from './cloud-agent-authority.js'
 import {
   captureCloudAgentException,
   cloudAgentSentryOptions,
+  instrumentCloudAgentDurableObject,
   instrumentCloudAgentWorker,
+  invalidateDurableObjectSentryOptionsCache,
   shouldCaptureCloudAgentException,
 } from './sentry.js';
-import { SENTRY_ERROR_OPTIONS } from './shared/sentry.js';
+import {
+  getSentryConfig,
+  invalidateSentryConfigCache,
+  SENTRY_ERROR_OPTIONS,
+} from './shared/sentry.js';
 import type { Env } from './types.js';
+
+const sentryInstrumentMock = vi.hoisted(() => ({ instrument: vi.fn() }));
+
+vi.mock('@sentry/cloudflare', async importOriginal => {
+  const actual = await importOriginal<typeof Sentry>();
+  return {
+    ...actual,
+    instrumentDurableObjectWithSentry:
+      sentryInstrumentMock.instrument as unknown as typeof actual.instrumentDurableObjectWithSentry,
+  };
+});
 
 afterEach(() => {
   // The SDK keeps one client per isolate. Each test needs its own transport, so
@@ -30,7 +47,7 @@ afterEach(() => {
 });
 
 const telemetryEnv = {
-  CLOUD_AGENT_SENTRY_DSN: 'https://public@o1.ingest.sentry.io/42',
+  CLOUD_AGENT_SENTRY_DSN: `https://public${String.fromCharCode(64)}o1.ingest.sentry.io/42`,
   CLOUD_AGENT_SENTRY_ENVIRONMENT: 'test',
   CF_VERSION_METADATA: { id: 'worker-version' },
 };
@@ -769,5 +786,321 @@ describe('Cloud Agent Worker SDK capture', () => {
       errorClass: 'TypeError',
     });
     expect(JSON.stringify(events)).not.toContain('private-');
+  });
+});
+
+describe('Cloud Agent Durable Object instrumentation', () => {
+  class ProbeDurableObject {
+    readonly ctx: unknown;
+    readonly env: unknown;
+
+    constructor(ctx: unknown, env: unknown) {
+      this.ctx = ctx;
+      this.env = env;
+    }
+
+    readValue(): number {
+      return 42;
+    }
+  }
+
+  function fakeInstrument(
+    _options: unknown,
+    DurableObjectClass: new (ctx: unknown, env: unknown) => object
+  ) {
+    return class extends DurableObjectClass {};
+  }
+
+  function installInstrumentMock() {
+    sentryInstrumentMock.instrument.mockClear();
+    sentryInstrumentMock.instrument.mockImplementation(fakeInstrument);
+  }
+
+  type OptionsCallback = (env: Env) => Sentry.CloudflareOptions;
+
+  it('instruments a Durable Object class once and reuses shared client options', () => {
+    installInstrumentMock();
+    invalidateDurableObjectSentryOptionsCache();
+    const Instrumented = instrumentCloudAgentDurableObject(
+      ProbeDurableObject as never,
+      'session'
+    ) as unknown as new (ctx: DurableObjectState, env: Env) => ProbeDurableObject;
+    const ctx = { id: { name: 'workspace_once' } } as DurableObjectState;
+    const env = telemetryEnv as Env;
+    const first = new Instrumented(ctx, env);
+    const second = new Instrumented(ctx, env);
+    expect(first).toBeInstanceOf(ProbeDurableObject);
+    expect(second).toBeInstanceOf(ProbeDurableObject);
+    expect(sentryInstrumentMock.instrument).toHaveBeenCalledTimes(1);
+    const optionsCallback = sentryInstrumentMock.instrument.mock.calls[0]?.[0] as OptionsCallback;
+    const firstOptions = optionsCallback(env);
+    const secondOptions = optionsCallback(env);
+    expect(secondOptions).toBe(firstOptions);
+    expect(firstOptions.cacheClient).not.toBe(false);
+  });
+
+  it('walks and wraps a fresh prototype once across Durable Object instances', () => {
+    installInstrumentMock();
+    class FreshDurableObject extends ProbeDurableObject {
+      count(): number {
+        return 1;
+      }
+    }
+    const getOwnPropertyNames = vi.spyOn(Object, 'getOwnPropertyNames');
+    const Instrumented = instrumentCloudAgentDurableObject(
+      FreshDurableObject as never,
+      'session'
+    ) as unknown as new (ctx: DurableObjectState, env: Env) => FreshDurableObject;
+    const ctx = { id: { name: 'workspace_walk' } } as DurableObjectState;
+    const env = telemetryEnv as Env;
+    new Instrumented(ctx, env);
+    getOwnPropertyNames.mockClear();
+    new Instrumented(ctx, env);
+    const prototypeCalls = getOwnPropertyNames.mock.calls.filter(
+      ([value]) => value === FreshDurableObject.prototype
+    );
+    expect(prototypeCalls).toHaveLength(0);
+  });
+
+  it('isolates shared options by active Durable Object instance and component', async () => {
+    installInstrumentMock();
+    class ContextProbeDurableObject extends ProbeDurableObject {
+      async observe(
+        options: Sentry.CloudflareOptions,
+        error: Error,
+        waitFor?: Promise<void>
+      ): Promise<ErrorEvent | null> {
+        if (waitFor) await waitFor;
+        const event = await options.beforeSend?.(
+          {
+            type: undefined,
+            exception: { values: [{ type: 'Error', value: 'private-value' }] },
+          },
+          { originalException: error }
+        );
+        return event ?? null;
+      }
+    }
+    const SessionProbe = instrumentCloudAgentDurableObject(
+      ContextProbeDurableObject as never,
+      'session'
+    ) as unknown as new (ctx: DurableObjectState, env: Env) => ContextProbeDurableObject;
+    const SandboxProbe = instrumentCloudAgentDurableObject(
+      ContextProbeDurableObject as never,
+      'sandbox-control'
+    ) as unknown as new (ctx: DurableObjectState, env: Env) => ContextProbeDurableObject;
+    const env = telemetryEnv as Env;
+    const session = new SessionProbe(
+      { id: { name: 'private-owner:workspace_one' } } as DurableObjectState,
+      env
+    );
+    const sandbox = new SandboxProbe({ id: { name: 'sandbox_one' } } as DurableObjectState, env);
+    const optionsCallback = sentryInstrumentMock.instrument.mock.calls[0]?.[0] as OptionsCallback;
+    const options = optionsCallback(env);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    const sessionCall = session.observe(options, new Error('session failure'), gate);
+    const sandboxCall = sandbox.observe(options, new Error('sandbox failure'), gate);
+    release();
+    const [sessionEvent, sandboxEvent] = await Promise.all([sessionCall, sandboxCall]);
+    expect(sessionEvent).not.toBeNull();
+    expect(sandboxEvent).not.toBeNull();
+    expect(sessionEvent?.contexts?.cloud_agent).toMatchObject({
+      component: 'session',
+      sessionId: 'workspace_one',
+    });
+    expect(sandboxEvent?.contexts?.cloud_agent).toMatchObject({
+      component: 'sandbox-control',
+      sandboxId: 'sandbox_one',
+    });
+  });
+
+  it('propagates Durable Object context during construction', async () => {
+    installInstrumentMock();
+    let constructionEvent: Promise<ErrorEvent | null> | undefined;
+    class ConstructorProbeDurableObject extends ProbeDurableObject {
+      constructor(ctx: DurableObjectState, env: Env) {
+        super(ctx, env);
+        const optionsCallback = sentryInstrumentMock.instrument.mock
+          .calls[0]?.[0] as OptionsCallback;
+        const options = optionsCallback(env);
+        constructionEvent = Promise.resolve(
+          options.beforeSend?.(
+            {
+              type: undefined,
+              exception: { values: [{ type: 'Error', value: 'private-value' }] },
+            },
+            { originalException: new Error('constructor failure') }
+          ) ?? null
+        );
+      }
+    }
+    const Instrumented = instrumentCloudAgentDurableObject(
+      ConstructorProbeDurableObject as never,
+      'sandbox-control'
+    ) as unknown as new (ctx: DurableObjectState, env: Env) => ConstructorProbeDurableObject;
+    new Instrumented(
+      { id: { name: 'sandbox_constructor' } } as DurableObjectState,
+      telemetryEnv as Env
+    );
+    const event = await constructionEvent;
+    expect(event?.contexts?.cloud_agent).toMatchObject({
+      component: 'sandbox-control',
+      sandboxId: 'sandbox_constructor',
+    });
+  });
+
+  it('reads the active Durable Object context through shared Worker options', async () => {
+    installInstrumentMock();
+    const workerOptions = cloudAgentSentryOptions(telemetryEnv);
+    class SharedWorkerOptionsProbe extends ProbeDurableObject {
+      async observe(options: Sentry.CloudflareOptions): Promise<ErrorEvent | null> {
+        const event = await options.beforeSend?.(
+          {
+            type: undefined,
+            exception: { values: [{ type: 'Error', value: 'private-value' }] },
+          },
+          { originalException: new Error('session failure') }
+        );
+        return event ?? null;
+      }
+    }
+    const Instrumented = instrumentCloudAgentDurableObject(
+      SharedWorkerOptionsProbe as never,
+      'session'
+    ) as unknown as new (ctx: DurableObjectState, env: Env) => SharedWorkerOptionsProbe;
+    const session = new Instrumented(
+      { id: { name: 'private-owner:workspace_shared' } } as DurableObjectState,
+      telemetryEnv as Env
+    );
+    const event = await session.observe(workerOptions);
+    expect(event?.contexts?.cloud_agent).toMatchObject({
+      component: 'session',
+      sessionId: 'workspace_shared',
+    });
+  });
+
+  it('reads the active Worker context through shared Durable Object options', async () => {
+    installInstrumentMock();
+    invalidateDurableObjectSentryOptionsCache();
+    class SharedDurableObjectOptionsProbe extends ProbeDurableObject {}
+    const Instrumented = instrumentCloudAgentDurableObject(
+      SharedDurableObjectOptionsProbe as never,
+      'session'
+    ) as unknown as new (ctx: DurableObjectState, env: Env) => SharedDurableObjectOptionsProbe;
+    new Instrumented(
+      { id: { name: 'workspace_worker' } } as DurableObjectState,
+      telemetryEnv as Env
+    );
+    const optionsCallback = sentryInstrumentMock.instrument.mock.calls[0]?.[0] as OptionsCallback;
+    const durableObjectOptions = optionsCallback(telemetryEnv as Env);
+    let workerEvent: ErrorEvent | null | undefined;
+    const worker = instrumentCloudAgentWorker({
+      async fetch(_request: Request, _env: Env, _ctx: ExecutionContext) {
+        workerEvent = await durableObjectOptions.beforeSend?.(
+          {
+            type: undefined,
+            contexts: { cloud_agent: { component: 'session', sessionId: 'private-stale' } },
+            exception: { values: [{ type: 'Error', value: 'private-value' }] },
+          },
+          { originalException: new Error('worker failure') }
+        );
+        return new Response('ok');
+      },
+      async queue() {},
+      async scheduled() {},
+    });
+    const { ctx, pending } = executionContext();
+    await worker.fetch(new Request('https://worker.example/shared'), telemetryEnv as Env, ctx);
+    await Promise.all(pending);
+    expect(workerEvent?.contexts?.cloud_agent).toMatchObject({ component: 'worker' });
+  });
+
+  it('caches Durable Object Sentry options with expiry, bounds, and invalidation', () => {
+    installInstrumentMock();
+    invalidateDurableObjectSentryOptionsCache();
+    class OptionsCacheProbeDurableObject extends ProbeDurableObject {}
+    const Instrumented = instrumentCloudAgentDurableObject(
+      OptionsCacheProbeDurableObject as never,
+      'session'
+    ) as unknown as new (ctx: DurableObjectState, env: Env) => OptionsCacheProbeDurableObject;
+    const ctx = { id: { name: 'workspace_cache' } } as DurableObjectState;
+    new Instrumented(ctx, telemetryEnv as Env);
+    const optionsCallback = sentryInstrumentMock.instrument.mock.calls[0]?.[0] as OptionsCallback;
+    const env = telemetryEnv as Env;
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000);
+    try {
+      const first = optionsCallback(env);
+      expect(optionsCallback({ ...env })).toBe(first);
+      invalidateDurableObjectSentryOptionsCache();
+      const afterInvalidation = optionsCallback(env);
+      expect(afterInvalidation).not.toBe(first);
+      now.mockReturnValue(1_000 + 60_001);
+      const afterExpiry = optionsCallback(env);
+      expect(afterExpiry).not.toBe(afterInvalidation);
+      invalidateDurableObjectSentryOptionsCache();
+      const fixedNow = 200_000;
+      now.mockReturnValue(fixedNow);
+      const oldest = optionsCallback({ ...env, CF_VERSION_METADATA: { id: 'release-0' } });
+      for (let index = 1; index < 17; index += 1) {
+        optionsCallback({ ...env, CF_VERSION_METADATA: { id: `release-${index}` } });
+      }
+      expect(optionsCallback({ ...env, CF_VERSION_METADATA: { id: 'release-0' } })).not.toBe(
+        oldest
+      );
+    } finally {
+      now.mockRestore();
+      invalidateDurableObjectSentryOptionsCache();
+    }
+  });
+
+  it('caches parsed Sentry configuration with expiry, bounds, and invalidation', () => {
+    invalidateSentryConfigCache();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000);
+    try {
+      const first = getSentryConfig(telemetryEnv);
+      expect(getSentryConfig({ ...telemetryEnv })).toBe(first);
+      invalidateSentryConfigCache();
+      const afterInvalidation = getSentryConfig(telemetryEnv);
+      expect(afterInvalidation).not.toBe(first);
+      now.mockReturnValue(1_000 + 60_001);
+      const afterExpiry = getSentryConfig(telemetryEnv);
+      expect(afterExpiry).not.toBe(afterInvalidation);
+      for (let index = 0; index < 64; index += 1) {
+        getSentryConfig({
+          CLOUD_AGENT_SENTRY_DSN: telemetryEnv.CLOUD_AGENT_SENTRY_DSN,
+          CLOUD_AGENT_SENTRY_ENVIRONMENT: `env-${index}`,
+        });
+      }
+      expect(getSentryConfig(telemetryEnv)).not.toBe(afterExpiry);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('parses a repeated Sentry configuration only once', () => {
+    invalidateSentryConfigCache();
+    const OriginalURL = URL;
+    let parses = 0;
+    vi.stubGlobal(
+      'URL',
+      new Proxy(OriginalURL, {
+        construct(target, args) {
+          parses += 1;
+          return Reflect.construct(target, args);
+        },
+      })
+    );
+    try {
+      const first = getSentryConfig(telemetryEnv);
+      for (let index = 0; index < 10; index += 1) {
+        expect(getSentryConfig({ ...telemetryEnv })).toBe(first);
+      }
+      expect(parses).toBe(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

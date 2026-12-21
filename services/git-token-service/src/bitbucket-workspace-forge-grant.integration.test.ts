@@ -249,6 +249,7 @@ describe.skipIf(!databaseUrl)(
       grantId = randomUUID();
       await connect(grantId);
       env = {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         HYPERDRIVE: { connectionString: databaseUrl },
         WORKER_ENV: uts.environment,
         UTS_FEED: uts.feed,
@@ -257,11 +258,10 @@ describe.skipIf(!databaseUrl)(
         GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS: JSON.stringify({
           keys: [{ ...webKey.publicJwk, kid: 'fixture-web-key' }],
         }),
-        STS: testSts({
-          BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY: Buffer.from(rsa.privateKey).toString(
-            'base64'
-          ),
-        }),
+        STS: testSts({}),
+        BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY: Buffer.from(rsa.privateKey).toString(
+          'base64'
+        ),
         BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID: 'active',
         BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY: Buffer.from(rsa.publicKey).toString('base64'),
       };

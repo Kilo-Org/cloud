@@ -16,6 +16,7 @@ import {
   getPlatformIntegration,
 } from '@/lib/bot/platform-helpers';
 import { getBotPlatform } from '@/lib/bot/platforms';
+import { isSameOriginBotConsentPost } from '@/lib/bot/same-origin-consent';
 import { processLinkedMessage } from '@/lib/bot/run';
 import { Message, type Thread } from 'chat';
 import type { User } from '@kilocode/db';
@@ -60,31 +61,6 @@ ${body}
 
 function errorPage(title: string, message: string, status: number): Response {
   return page(title, `  <p>${escapeHtml(message)}</p>`, status);
-}
-
-/**
- * Require a submission from this app's own origin: the confirmation page and
- * the route are served from the same origin, so anything else is refused.
- *
- * Browsers set `Sec-Fetch-Site` themselves and page scripts cannot forge it, so
- * it is authoritative whenever it is present. The confirmation page sends
- * `Referrer-Policy: no-referrer`, which makes browsers send `Origin: null` on
- * its own form POST, so `Origin` cannot be the primary signal. `Origin` is only
- * the fallback for browsers that send no Fetch Metadata, and `null` never
- * matches it.
- */
-function isSameOriginRequest(request: Request): boolean {
-  const fetchSite = request.headers.get('sec-fetch-site');
-  if (fetchSite) return fetchSite === 'same-origin';
-
-  const origin = request.headers.get('origin');
-  if (!origin) return false;
-
-  try {
-    return new URL(origin).origin === new URL(APP_URL).origin;
-  } catch {
-    return false;
-  }
 }
 
 /**
@@ -228,7 +204,7 @@ export async function GET(request: Request) {
  *  5. Write the mapping and re-process the original chat message.
  */
 export async function POST(request: Request) {
-  if (!isSameOriginRequest(request)) {
+  if (!isSameOriginBotConsentPost(request)) {
     return errorPage(
       'Invalid Request',
       'This confirmation has to be submitted from the Kilo app.',

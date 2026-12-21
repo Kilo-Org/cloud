@@ -52,3 +52,61 @@ export type GitHubRepositoryAuthorizationFailureReason = z.infer<
 export type GitHubRepositoryAuthorizationResult = z.infer<
   typeof githubRepositoryAuthorizationResultSchema
 >;
+
+/**
+ * The user access token wire contract. Unknown request fields are stripped
+ * rather than rejected so callers can keep sending legacy extras (for example a
+ * body userId that the service derives from the verified token instead).
+ */
+export const GitHubUserAccessTokenOpSchema = z.discriminatedUnion('op', [
+  z.object({ op: z.literal('fetch') }),
+  z.object({
+    op: z.literal('rotate'),
+    staleAuthorizationId: z.string().min(1),
+    staleCredentialVersion: z.number().int().nonnegative(),
+  }),
+  z.object({
+    op: z.literal('reportRejected'),
+    authorizationId: z.string().min(1),
+    credentialVersion: z.number().int().nonnegative(),
+  }),
+]);
+export type GitHubUserAccessTokenOp = z.infer<typeof GitHubUserAccessTokenOpSchema>;
+
+const GitHubUserAccessTokenConnectedSchema = z
+  .object({
+    connected: z.literal(true),
+    token: z.string().min(1),
+    expiresAtEpochMs: z.number().int().positive().nullable(),
+    credentialSource: z.enum(['github_app', 'provided_token']).optional(),
+    refreshSupported: z.boolean().optional(),
+    githubLogin: z.string().min(1),
+    authorizationId: z.string().min(1),
+    credentialVersion: z.number().int().nonnegative(),
+  })
+  .strict()
+  .refine(value => {
+    if (value.credentialSource === undefined && value.refreshSupported === undefined) {
+      return value.expiresAtEpochMs !== null;
+    }
+    return value.credentialSource === 'provided_token'
+      ? value.refreshSupported === false
+      : value.credentialSource === 'github_app' &&
+          value.refreshSupported === true &&
+          value.expiresAtEpochMs !== null;
+  });
+
+const GitHubUserAccessTokenDisconnectedSchema = z
+  .object({
+    connected: z.literal(false),
+    reason: z.enum(['not_connected', 'revoked']),
+  })
+  .strict();
+
+export const GitHubUserAccessTokenResponseSchema = z.union([
+  GitHubUserAccessTokenConnectedSchema,
+  GitHubUserAccessTokenDisconnectedSchema,
+]);
+export type GitHubUserAccessTokenResponse = z.infer<typeof GitHubUserAccessTokenResponseSchema>;
+
+export type GitHubUserAccessTokenConnected = z.infer<typeof GitHubUserAccessTokenConnectedSchema>;

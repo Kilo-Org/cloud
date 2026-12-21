@@ -1,10 +1,15 @@
+import { resolveRequestedBranch } from '../../../src/shared/branch-selection.js';
 import type {
   ControlPlaneRouteSpec,
   ControlPlaneSessionCredentialsPayload,
 } from '../../../src/shared/control-plane-protocol.js';
 import { credentialFreeGitUrl } from '../control/git-credentials.js';
 import { WrapperBootstrapError } from '../bootstrap-error.js';
+import { mapWithConcurrency } from '../utils.js';
 import type { WorkspaceInspection } from './workspace-stamp.js';
+
+/** At most this many roots inspect, adopt or clone at once. */
+export const RECONCILE_ROOT_CONCURRENCY = 4;
 
 /**
  * The git roots of a route (plan "Wrapper: one workspace model"). A route has
@@ -162,11 +167,7 @@ export function routeRoots(
         directory: spec.directory,
         repoFullName: undefined,
         gitUrl: spec.git?.url,
-        requestedBranch:
-          spec.requestedBranch ??
-          (spec.branchMode === 'working' || spec.branchMode === 'observed'
-            ? undefined
-            : spec.branch),
+        requestedBranch: resolveRequestedBranch(spec),
       },
     ];
   }
@@ -174,9 +175,7 @@ export function routeRoots(
     directory: root.directory,
     repoFullName: root.repoFullName,
     gitUrl: root.git.url,
-    requestedBranch:
-      root.requestedBranch ??
-      (root.branchMode === 'working' || root.branchMode === 'observed' ? undefined : root.branch),
+    requestedBranch: resolveRequestedBranch(root),
   }));
 }
 
@@ -263,12 +262,12 @@ export function nameRepository(root: PrepareRoot, error: unknown): unknown {
 }
 
 export type RootOperations = {
-  inspect: (root: PrepareRoot) => Promise<WorkspaceInspection>;
+  inspect: (root: PrepareRoot, signal: AbortSignal) => Promise<WorkspaceInspection>;
   /** Reconciles a restored repository with the route; a failure propagates and fails the preparation. */
-  adopt: (root: PrepareRoot) => Promise<void>;
-  hasGit: (directory: string) => Promise<boolean>;
+  adopt: (root: PrepareRoot, signal: AbortSignal) => Promise<void>;
+  hasGit: (directory: string, signal: AbortSignal) => Promise<boolean>;
   /** Clones when there is no repository, then checks out the root's branch. */
-  clone: (root: PrepareRoot) => Promise<void>;
+  clone: (root: PrepareRoot, signal: AbortSignal) => Promise<void>;
   log: (message: string) => void;
 };
 
@@ -298,37 +297,57 @@ export type ReconciledRoots = {
  */
 export async function reconcileRoots(
   roots: readonly PrepareRoot[],
-  operations: RootOperations
+  operations: RootOperations,
+  signal?: AbortSignal
 ): Promise<ReconciledRoots> {
-  const inspections: WorkspaceInspection[] = [];
-  for (const root of roots) inspections.push(await operations.inspect(root));
+  const inspections = await mapWithConcurrency(
+    roots,
+    RECONCILE_ROOT_CONCURRENCY,
+    (root, _index, rootSignal) => operations.inspect(root, rootSignal),
+    signal
+  );
   if (inspections.every(inspection => inspection === 'same')) return { kind: 'same', inspections };
   const needWork = roots.filter((_root, index) => inspections[index] !== 'same');
   const adoptedRoots = new Set<PrepareRoot>();
-  for (const [index, root] of roots.entries()) {
-    if (inspections[index] !== 'foreign') continue;
-    const startedAt = Date.now();
-    try {
-      await operations.adopt(root);
-    } catch (error) {
-      throw nameRepository(root, error);
-    }
-    operations.log(
-      `control-plane workspace adopt done session=${root.spec.sessionId} adopted=true elapsedMs=${Date.now() - startedAt}`
-    );
-    adoptedRoots.add(root);
-  }
-  let cloning = false;
-  for (const root of needWork) {
-    if (adoptedRoots.has(root)) continue;
-    // A clone happens only when there is no repository yet; a partly prepared
-    // workspace is reused, as before.
-    if (Boolean(root.spec.git) && !(await operations.hasGit(root.directory))) cloning = true;
-    try {
-      await operations.clone(root);
-    } catch (error) {
-      throw nameRepository(root, error);
-    }
-  }
+  const foreignRoots = roots.filter((_root, index) => inspections[index] === 'foreign');
+  await mapWithConcurrency(
+    foreignRoots,
+    RECONCILE_ROOT_CONCURRENCY,
+    async (root, _index, rootSignal) => {
+      const startedAt = Date.now();
+      try {
+        await operations.adopt(root, rootSignal);
+      } catch (error) {
+        throw nameRepository(root, error);
+      }
+      operations.log(
+        `control-plane workspace adopt done session=${root.spec.sessionId} adopted=true elapsedMs=${Date.now() - startedAt}`
+      );
+      adoptedRoots.add(root);
+    },
+    signal
+  );
+  const cloneRoots = needWork.filter(root => !adoptedRoots.has(root));
+  const clonedFlags = await mapWithConcurrency(
+    cloneRoots,
+    RECONCILE_ROOT_CONCURRENCY,
+    async (root, _index, rootSignal) => {
+      // A clone happens only when there is no repository yet; a partly prepared
+      // workspace is reused, as before.
+      const cloned =
+        Boolean(root.spec.git) && !(await operations.hasGit(root.directory, rootSignal));
+      // A sibling failure or cancellation can land while hasGit is in flight;
+      // never start a clone for a root whose work was already abandoned.
+      rootSignal.throwIfAborted();
+      try {
+        await operations.clone(root, rootSignal);
+      } catch (error) {
+        throw nameRepository(root, error);
+      }
+      return cloned;
+    },
+    signal
+  );
+  const cloning = clonedFlags.some(cloned => cloned);
   return { kind: 'prepared', inspections, adopted: adoptedRoots.size === needWork.length, cloning };
 }

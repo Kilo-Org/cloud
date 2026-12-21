@@ -79,7 +79,7 @@ function readableQueries(): EventQueries {
  */
 function unit(
   options: {
-    upsert?: () => number;
+    updateBufferedTextRows?: () => void;
     eventQueries?: EventQueries;
   } = {}
 ): ResultUnit {
@@ -89,7 +89,7 @@ function unit(
   session.registration = { sandboxId: 'sandbox-1' };
   session.messages = [completedMessage()];
   session.partText = createPartTextBuffer({
-    queries: { upsert: options.upsert ?? (() => 0) },
+    queries: { updateBufferedTextRows: options.updateBufferedTextRows ?? (() => {}) },
     onFlushError: error =>
       logger
         .withFields({
@@ -150,7 +150,7 @@ describe('Session DO result projection diagnostics', () => {
 
   it('uses the per-call handler for a hosted flush error and omits the session ID', async () => {
     const session = unit({
-      upsert: () => {
+      updateBufferedTextRows: () => {
         throw new Error('sql write failed');
       },
       eventQueries: readableQueries(),
@@ -168,7 +168,7 @@ describe('Session DO result projection diagnostics', () => {
 
   it('keeps the constructor error handler for a legacy flush error', async () => {
     const session = unit({
-      upsert: () => {
+      updateBufferedTextRows: () => {
         throw new Error('sql write failed');
       },
       eventQueries: readableQueries(),

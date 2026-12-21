@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SecurityAuditLogAction } from '@kilocode/db/schema-types';
 import { gitHubEgressFetchForOrganization } from './github-egress.js';
-import { redactedRepoRef } from './log-redaction.js';
+import { gitTokenServiceWithAuth } from './git-token-rpc-auth.js';
+import { GitHubApiError, redactedRepoRef } from './log-redaction.js';
 import {
   fetchAllDependabotAlerts,
   isFindingEligibleForAutoAnalysis,
@@ -33,6 +34,8 @@ type FakeDbOptions = {
   conflictRuntimeState?: Record<string, unknown> | null;
   /** Default false; true makes getOwnerConfig's first select return no row. */
   configMissing?: boolean;
+  /** GitHub App type returned by the integration select; default `'standard'`. */
+  githubAppType?: 'standard' | 'lite';
 };
 
 function createFakeDb(options: FakeDbOptions = {}) {
@@ -75,6 +78,7 @@ function createFakeDb(options: FakeDbOptions = {}) {
               full_name,
             })),
             authInvalidAt: options.authInvalidAt ?? null,
+            githubAppType: options.githubAppType ?? 'standard',
           },
         ];
       }
@@ -212,6 +216,71 @@ function stubFetch(response: Response | (() => Response)) {
   return fetchStub;
 }
 
+function createFindingUpsertRow(sourceId: string) {
+  return {
+    eligible: true,
+    matched: false,
+    findingId: `00000000-0000-4000-8000-${sourceId.padStart(12, '0')}`,
+    wasInserted: true,
+    previousStatus: null,
+    previousSeverity: null,
+    effectiveStatus: 'open',
+    effectiveSeverity: 'high',
+    findingCreatedAt: '2026-05-18T10:00:00.000Z',
+    ownedByUserId: 'user-1',
+    ownedByOrganizationId: null,
+    source: 'dependabot',
+    sourceId,
+    repoFullName: 'acme/widgets',
+    title: 'Prototype pollution in lodash',
+    packageName: 'lodash',
+    packageEcosystem: 'npm',
+    manifestPath: 'package.json',
+    patchedVersion: '4.17.21',
+    ghsaId: 'GHSA-1234-5678-90ab',
+    cveId: null,
+    cweIds: ['CWE-1321'],
+    cvssScore: '7.5',
+    dependabotHtmlUrl: 'https://github.com/acme/widgets/security/dependabot/23',
+    firstDetectedAt: '2026-05-18T10:00:00.000Z',
+    fixedAt: null,
+    slaDueAt: '2026-06-17T10:00:00.000Z',
+  };
+}
+
+function installFindingUpsertMocks(db: object, options: { firstSourceId?: number } = {}) {
+  let nextSourceId = options.firstSourceId ?? 1;
+  const upsertQueries: string[] = [];
+  const mutableDb = db as unknown as {
+    execute: (query: unknown) => Promise<{ rows: unknown[] }>;
+    insert: () => {
+      values: () => {
+        onConflictDoNothing: () => { returning: () => Promise<Array<{ id: string }>> };
+        onConflictDoUpdate: () => Promise<undefined>;
+      };
+    };
+  };
+  mutableDb.execute = async query => {
+    const text = sqlToText(query);
+    if (text.includes('legacyPresent')) {
+      return { rows: [{ adopted: false, eligible: true, legacyPresent: false }] };
+    }
+    if (text.includes('wasInserted') && text.includes('FROM upserted')) {
+      upsertQueries.push(text);
+      const sourceId = String(nextSourceId++);
+      return { rows: [createFindingUpsertRow(sourceId)] };
+    }
+    return { rows: [] };
+  };
+  mutableDb.insert = () => ({
+    values: () => ({
+      onConflictDoNothing: () => ({ returning: async () => [{ id: 'row-1' }] }),
+      onConflictDoUpdate: async () => undefined,
+    }),
+  });
+  return { upsertQueries };
+}
+
 function createDependabotAlert(overrides: Record<string, unknown> = {}) {
   return {
     number: 23,
@@ -292,6 +361,59 @@ describe('Worker GitHub auth-invalid sync', () => {
     });
   });
 
+  const permanentRefusals: Array<
+    [label: string, status: number, body: string, expected: Record<string, unknown>]
+  > = [
+    ['404 Not Found', 404, 'Not Found', { status: 'repo_not_found' }],
+    ['451 legal block', 451, 'Unavailable For Legal Reasons', { status: 'access_blocked' }],
+    [
+      '403 repository access blocked',
+      403,
+      JSON.stringify({ message: 'Repository access blocked' }),
+      { status: 'access_blocked' },
+    ],
+    [
+      '422 Dependabot alerts are disabled',
+      422,
+      JSON.stringify({ message: 'Dependabot alerts are disabled for this repository.' }),
+      { status: 'alerts_disabled', httpStatus: 422, reason: 'dependabot_alerts_disabled' },
+    ],
+  ];
+  it.each(permanentRefusals)(
+    'classifies permanent GitHub %s without throwing',
+    async (_label, status, body, expected) => {
+      stubFetch(new Response(body, { status }));
+
+      await expect(fetchAllDependabotAlerts('github-token', 23)).resolves.toEqual(expected);
+    }
+  );
+
+  it('throws a typed GitHub API error carrying status and operation only', async () => {
+    stubFetch(new Response('Service unavailable. token=ghp_secret_token', { status: 502 }));
+
+    const error = await fetchAllDependabotAlerts('github-token', 23).then(
+      () => null,
+      (thrown: unknown) => thrown
+    );
+
+    expect(error).toBeInstanceOf(GitHubApiError);
+    if (!(error instanceof GitHubApiError)) throw new Error('expected GitHubApiError');
+    expect(error).toMatchObject({
+      name: 'GitHubApiError',
+      message: 'GitHub API error 502 for repository 23',
+      status: 502,
+      operation: 'fetch_dependabot_alerts',
+    });
+    const serialized = JSON.stringify({
+      name: error.name,
+      message: error.message,
+      status: error.status,
+      operation: error.operation,
+    });
+    expect(serialized).not.toContain('Service unavailable');
+    expect(serialized).not.toContain('ghp_secret_token');
+  });
+
   it('reads the alerts through the egress fetch when the caller passes one', async () => {
     const alert = createDependabotAlert();
     const globalFetch = stubFetch(new Response('unexpected direct call', { status: 500 }));
@@ -309,6 +431,78 @@ describe('Worker GitHub auth-invalid sync', () => {
       })
     );
     expect(globalFetch).not.toHaveBeenCalled();
+  });
+
+  it('reuses one installation token RPC across a multi-repository sync', async () => {
+    const { db } = createFakeDb({ repositories: ['acme/widgets', 'acme/api'] });
+    const service = createGitTokenService();
+    const gitTokenService = gitTokenServiceWithAuth({ GIT_TOKEN_SERVICE: service as never });
+    const fetchStub = stubFetch(() => new Response(JSON.stringify([]), { status: 200 }));
+
+    await expect(
+      syncOwner({
+        db: db as never,
+        gitTokenService,
+        owner: { userId: 'user-1' },
+        runId: 'run-1',
+      })
+    ).resolves.toMatchObject({ errors: 0 });
+
+    expect(fetchStub).toHaveBeenCalledTimes(2);
+    expect(service.getToken).toHaveBeenCalledTimes(1);
+  });
+
+  it('invalidates the cached installation token after a GitHub 401', async () => {
+    const { db } = createFakeDb({ repositories: ['acme/widgets', 'acme/api'] });
+    const service = createGitTokenService();
+    const gitTokenService = gitTokenServiceWithAuth({ GIT_TOKEN_SERVICE: service as never });
+    const invalidate = vi.spyOn(gitTokenService, 'invalidateToken');
+    stubFetch(() => new Response('Bad credentials', { status: 401 }));
+
+    await expect(
+      syncOwner({
+        db: db as never,
+        gitTokenService,
+        owner: { userId: 'user-1' },
+        runId: 'run-1',
+      })
+    ).resolves.toMatchObject({ authInvalid: 1 });
+
+    expect(invalidate).toHaveBeenCalledWith('installation-1', 'standard', 'integration-1', true);
+    await gitTokenService.getToken('installation-1', 'standard', 'integration-1', true);
+    expect(service.getToken).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates the cached lite installation token after a GitHub 401', async () => {
+    const { db } = createFakeDb({
+      repositories: ['acme/widgets', 'acme/api'],
+      githubAppType: 'lite',
+    });
+    const service = createGitTokenService();
+    const gitTokenService = gitTokenServiceWithAuth({ GIT_TOKEN_SERVICE: service as never });
+    const invalidate = vi.spyOn(gitTokenService, 'invalidateToken');
+    stubFetch(() => new Response('Bad credentials', { status: 401 }));
+
+    await expect(
+      syncOwner({
+        db: db as never,
+        gitTokenService,
+        owner: { userId: 'user-1' },
+        runId: 'run-1',
+      })
+    ).resolves.toMatchObject({ authInvalid: 1 });
+
+    expect(service.getToken).toHaveBeenCalledTimes(1);
+    expect(service.getToken).toHaveBeenNthCalledWith(
+      1,
+      'installation-1',
+      'lite',
+      'integration-1',
+      true
+    );
+    expect(invalidate).toHaveBeenCalledWith('installation-1', 'lite', 'integration-1', true);
+    await gitTokenService.getToken('installation-1', 'lite', 'integration-1', true);
+    expect(service.getToken).toHaveBeenCalledTimes(2);
   });
 
   it('persists the first GitHub 401 and stops syncing remaining repos', async () => {
@@ -907,8 +1101,43 @@ describe('Worker GitHub auth-invalid sync', () => {
       thrown = error;
     }
 
-    expect(thrown).toEqual(new Error('GitHub API error 500 for repository 1'));
+    expect(thrown).toBeInstanceOf(GitHubApiError);
+    expect(thrown).toMatchObject({
+      message: 'GitHub API error 500 for repository 1',
+      status: 500,
+      operation: 'fetch_dependabot_alerts',
+    });
     expect(thrown).not.toHaveProperty('message', expect.stringContaining('Service unavailable'));
+  });
+
+  it('logs the sanitized GitHub HTTP status on a sync failure', async () => {
+    const { db } = createFakeDb();
+    const gitTokenService = createGitTokenService();
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    stubFetch(new Response('Service unavailable. token=ghp_secret_token', { status: 502 }));
+
+    await expect(
+      syncOwner({
+        db: db as never,
+        gitTokenService,
+        owner: { userId: 'user-1' },
+        runId: 'run-1',
+      })
+    ).rejects.toMatchObject({ status: 502, operation: 'fetch_dependabot_alerts' });
+
+    const log = errors.mock.calls.find(
+      ([message]) => typeof message === 'string' && message.startsWith('Failed to sync repo')
+    );
+    expect(log?.[1]).toMatchObject({
+      error_class: 'GitHubApiError',
+      httpStatus: 502,
+      operation: 'fetch_dependabot_alerts',
+    });
+    const emitted = JSON.stringify(errors.mock.calls);
+    expect(emitted).not.toContain('Service unavailable');
+    expect(emitted).not.toContain('ghp_secret_token');
+    expect(emitted).not.toContain('acme/widgets');
+    expect(emitted).toContain(redactedRepoRef('acme/widgets'));
   });
 
   it('records a v1 finding-created audit event when importing a new alert', async () => {
@@ -1134,6 +1363,147 @@ describe('Worker GitHub auth-invalid sync', () => {
     expect(wheres[writeIndex]).toContain('chunkIndex');
     expect(wheres[writeIndex]).toContain('<=');
     expect(wheres[writeIndex]).toContain('run-budget-1');
+  });
+
+  it('stops finding processing inside a repository when the invocation deadline is reached', async () => {
+    const { db, sets } = createFakeDb({ repositories: ['acme/widgets', 'acme/api'] });
+    const gitTokenService = createGitTokenService();
+    installFindingUpsertMocks(db);
+    const alerts = [1, 2, 3].map(number =>
+      createDependabotAlert({
+        number,
+        html_url: `https://github.com/acme/widgets/security/dependabot/${number}`,
+        url: `https://api.github.com/repos/acme/widgets/dependabot/alerts/${number}`,
+      })
+    );
+    const fetchStub = stubFetch(new Response(JSON.stringify(alerts), { status: 200 }));
+    let now = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const originalTransaction = db.transaction;
+    const clockedDb = {
+      ...db,
+      transaction: async (callback: (transaction: unknown) => Promise<unknown>) => {
+        now += 600;
+        return originalTransaction(callback);
+      },
+    };
+
+    await expect(
+      syncOwner({
+        db: clockedDb as never,
+        gitTokenService,
+        owner: { userId: 'user-1' },
+        runId: 'run-intra-budget',
+        budgetMs: 1_500,
+      })
+    ).resolves.toMatchObject({
+      synced: 2,
+      exhaustedBudget: true,
+      remainingRepoCount: 2,
+    });
+
+    expect(fetchStub).toHaveBeenCalledTimes(1);
+    const writeIndex = sets.findIndex(entry => runtimeStateSqlText(entry).includes('jsonb_agg'));
+    expect(writeIndex).toBeGreaterThanOrEqual(0);
+    const writeSql = runtimeStateSqlText(sets[writeIndex] ?? {});
+    expect(writeSql).toContain('"completedRepos":[]');
+    expect(writeSql).toContain(
+      '"partialRepo":{"repoFullName":"acme/widgets","processedSourceIds":["1","2"],"errors":0}'
+    );
+  });
+
+  it('resumes a partially processed repository without re-upserting handled alerts', async () => {
+    const { db } = createFakeDb({
+      repositories: ['acme/widgets'],
+      runtimeState: {
+        sync_run: {
+          runId: 'run-resume-repo',
+          completedRepos: [],
+          staleRepos: [],
+          authInvalidRepos: [],
+          synced: 2,
+          errors: 0,
+          skipped: 0,
+          authInvalid: 0,
+          reauthRequired: false,
+          noProgressChunks: 0,
+          partialRepo: {
+            repoFullName: 'acme/widgets',
+            processedSourceIds: ['1', '2'],
+            errors: 0,
+          },
+        },
+      },
+    });
+    const gitTokenService = createGitTokenService();
+    const { upsertQueries } = installFindingUpsertMocks(db, { firstSourceId: 3 });
+    const alerts = [1, 2, 3].map(number =>
+      createDependabotAlert({
+        number,
+        html_url: `https://github.com/acme/widgets/security/dependabot/${number}`,
+        url: `https://api.github.com/repos/acme/widgets/dependabot/alerts/${number}`,
+      })
+    );
+    stubFetch(new Response(JSON.stringify(alerts), { status: 200 }));
+
+    await expect(
+      syncOwner({
+        db: db as never,
+        gitTokenService,
+        owner: { userId: 'user-1' },
+        runId: 'run-resume-repo',
+        budgetMs: 60_000,
+      })
+    ).resolves.toMatchObject({
+      synced: 3,
+      errors: 0,
+      exhaustedBudget: false,
+      remainingRepoCount: 0,
+    });
+    expect(upsertQueries).toHaveLength(1);
+    expect(upsertQueries[0]).toContain('AND source_id = 3');
+    expect(upsertQueries[0]).not.toMatch(/AND source_id = (?:1|2)\b/);
+  });
+
+  it('resumes the partially processed repository before other remaining repositories', async () => {
+    const { db } = createFakeDb({
+      repositories: ['acme/api', 'acme/widgets'],
+      runtimeState: {
+        sync_run: {
+          runId: 'run-resume-order',
+          completedRepos: [],
+          staleRepos: [],
+          authInvalidRepos: [],
+          synced: 0,
+          errors: 0,
+          skipped: 0,
+          authInvalid: 0,
+          reauthRequired: false,
+          noProgressChunks: 0,
+          partialRepo: {
+            repoFullName: 'acme/widgets',
+            processedSourceIds: ['1'],
+            errors: 0,
+          },
+        },
+      },
+    });
+    const gitTokenService = createGitTokenService();
+    const fetchStub = stubFetch(() => new Response(JSON.stringify([]), { status: 200 }));
+
+    await expect(
+      syncOwner({
+        db: db as never,
+        gitTokenService,
+        owner: { userId: 'user-1' },
+        runId: 'run-resume-order',
+      })
+    ).resolves.toMatchObject({ exhaustedBudget: false, remainingRepoCount: 0 });
+
+    expect(fetchStub).toHaveBeenCalledTimes(2);
+    const calls = fetchStub.mock.calls as unknown[][];
+    expect(String(calls[0]?.[0])).toContain('/repositories/2/dependabot/alerts');
+    expect(String(calls[1]?.[0])).toContain('/repositories/1/dependabot/alerts');
   });
 
   it('counts a fresh-run GitHub failure toward the owner budget and does not mark it complete', async () => {

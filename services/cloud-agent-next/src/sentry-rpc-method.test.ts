@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { describe, expect, it, vi } from 'vitest';
 import {
   markBuiltInHandlers,
   recordRpcMethodFailures,
@@ -44,8 +45,77 @@ class SharedRejectionProbe {
   }
 }
 
+class NestedPromiseProbe {
+  value = Promise.resolve('value');
+  nestedResult?: Promise<string>;
+
+  helper(): Promise<string> {
+    return this.value;
+  }
+
+  outer(): Promise<string> {
+    this.nestedResult = this.helper();
+    return Promise.resolve('outer');
+  }
+}
+
+class AsyncNestedPromiseProbe {
+  value = Promise.resolve('value');
+  nestedResult?: Promise<string>;
+
+  helper(): Promise<string> {
+    return this.value;
+  }
+
+  async outer(): Promise<string> {
+    await Promise.resolve();
+    this.nestedResult = this.helper();
+    return await this.value;
+  }
+}
+
+class NestedFailureProbe {
+  helper(): never {
+    throw new TypeError('private-nested-failure');
+  }
+
+  caught(): unknown {
+    try {
+      this.helper();
+    } catch (error) {
+      // Swallowed helper failures must not be attributed to the RPC method.
+      return error;
+    }
+    return undefined;
+  }
+
+  propagated(): void {
+    this.helper();
+  }
+}
+
+class BuiltInReentryProbe {
+  owner?: { fetch: () => unknown };
+
+  setup(): void {
+    this.owner = builtInOwner(() => this.helper());
+  }
+
+  helper(): string {
+    return 'value';
+  }
+
+  callFetch(): unknown {
+    return this.owner!.fetch();
+  }
+}
+
 recordRpcMethodFailures(Probe.prototype);
 recordRpcMethodFailures(SharedRejectionProbe.prototype);
+recordRpcMethodFailures(NestedPromiseProbe.prototype);
+recordRpcMethodFailures(AsyncNestedPromiseProbe.prototype);
+recordRpcMethodFailures(NestedFailureProbe.prototype);
+recordRpcMethodFailures(BuiltInReentryProbe.prototype);
 
 function thrownBy(call: () => void): unknown {
   try {
@@ -105,5 +175,50 @@ describe('Durable Object RPC method record', () => {
     for (const release of probe.releases) release();
     expect(rpcMethodForError(await first)).toBe('held');
     expect(rpcMethodForError(await second)).toBe('held');
+  });
+
+  it('short-circuits nested helpers without re-entering the call path', async () => {
+    const runSpy = vi.spyOn(AsyncLocalStorage.prototype, 'run');
+    try {
+      const probe = new NestedPromiseProbe();
+      expect(await probe.outer()).toBe('outer');
+      expect(probe.nestedResult).toBe(probe.value);
+      expect(runSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      runSpy.mockRestore();
+    }
+  });
+
+  it('keeps the enclosing context for nested async helpers across await', async () => {
+    const runSpy = vi.spyOn(AsyncLocalStorage.prototype, 'run');
+    try {
+      const probe = new AsyncNestedPromiseProbe();
+      expect(await probe.outer()).toBe('value');
+      expect(probe.nestedResult).toBe(probe.value);
+      expect(runSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      runSpy.mockRestore();
+    }
+  });
+
+  it('records only failures that escape the outer RPC method', () => {
+    const probe = new NestedFailureProbe();
+    const caught = probe.caught();
+    expect(caught).toBeInstanceOf(TypeError);
+    expect((caught as TypeError).message).toBe('private-nested-failure');
+    expect(rpcMethodForError(caught)).toBeUndefined();
+    expect(rpcMethodForError(thrownBy(() => probe.propagated()))).toBe('propagated');
+  });
+
+  it('short-circuits built-in handlers and helpers inside an active call path', () => {
+    const probe = new BuiltInReentryProbe();
+    probe.setup();
+    const runSpy = vi.spyOn(AsyncLocalStorage.prototype, 'run');
+    try {
+      expect(probe.callFetch()).toBe('value');
+      expect(runSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      runSpy.mockRestore();
+    }
   });
 });

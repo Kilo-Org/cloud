@@ -10,6 +10,8 @@ import { base64url, sha256 } from '../../token/credentials';
 import type { SignInDeps } from '../deps';
 import { sessionCookieValue } from '../session';
 import type { BrowserSession, SignInStore, StoredPasskey } from '../store';
+import { stepUpRefusesPasskey } from './hardware';
+import type { StaffStepUpPurpose } from './step-up-purpose';
 
 /**
  * The passkey sign-in ceremony's verification, shared by the sign-in page's JSON call and the
@@ -32,30 +34,67 @@ const Base64Url = z
   .regex(/^[A-Za-z0-9_-]+$/)
   .max(8192);
 
-/** The authenticator's assertion, as the platform's WebAuthn API returns it. */
-export const AuthenticationResponseSchema = z.strictObject({
-  id: Base64Url,
-  rawId: Base64Url,
-  type: z.literal('public-key'),
-  authenticatorAttachment: z.enum(['cross-platform', 'platform']).optional(),
-  clientExtensionResults: z.looseObject({}),
-  response: z.strictObject({
-    clientDataJSON: Base64Url,
-    authenticatorData: Base64Url,
-    signature: Base64Url,
-    userHandle: Base64Url.optional(),
-  }),
-});
+/** A field a native bridge (iOS `react-native-passkeys`) reports as null when absent. */
+export function optionalNativeField<T extends z.ZodType>(schema: T) {
+  return schema.nullish().transform(value => value ?? undefined);
+}
+
+export const AuthenticatorAttachmentSchema = optionalNativeField(
+  z.enum(['cross-platform', 'platform'])
+);
+
+/** Extension outputs stay opaque; a native bridge's null means none. */
+export const ClientExtensionResultsSchema = z
+  .looseObject({})
+  .nullish()
+  .transform(value => value ?? {});
+
+/**
+ * The authenticator's assertion, as the platform's WebAuthn API or a native bridge returns it.
+ * `react-native-passkeys` (`PasskeyResponses.swift`) may send `rawId: null`, which reads as the
+ * `id`, and an `attestationObject: null` in the response, which is dropped; an empty user handle
+ * means none. Any other unknown member fails the parse.
+ */
+export const AuthenticationResponseSchema = z
+  .strictObject({
+    id: Base64Url,
+    rawId: Base64Url.nullish(),
+    type: z.literal('public-key'),
+    authenticatorAttachment: AuthenticatorAttachmentSchema,
+    clientExtensionResults: ClientExtensionResultsSchema,
+    response: z.strictObject({
+      clientDataJSON: Base64Url,
+      authenticatorData: Base64Url,
+      signature: Base64Url,
+      userHandle: Base64Url.or(z.literal(''))
+        .nullish()
+        .transform(value => (value === '' || value === null ? undefined : value)),
+      attestationObject: z.null().optional(),
+    }),
+  })
+  .transform(credential => ({
+    id: credential.id,
+    rawId: credential.rawId ?? credential.id,
+    type: credential.type,
+    authenticatorAttachment: credential.authenticatorAttachment,
+    clientExtensionResults: credential.clientExtensionResults,
+    response: {
+      clientDataJSON: credential.response.clientDataJSON,
+      authenticatorData: credential.response.authenticatorData,
+      signature: credential.response.signature,
+      userHandle: credential.response.userHandle,
+    },
+  }));
 export type AuthenticationResponse = z.output<typeof AuthenticationResponseSchema>;
 
 /** A response's challenge and the SHA-256 the identity store keeps of it. */
 export type ResponseChallenge = { challenge: string; hash: Uint8Array };
 
-function hashChallenge(challenge: string, domain: 'staff' | undefined) {
+function hashChallenge(challenge: string, domain: StaffStepUpPurpose | undefined) {
   return sha256(domain === undefined ? challenge : `${domain}:${challenge}`);
 }
 
-export async function newChallenge(domain?: 'staff') {
+export async function newChallenge(domain?: StaffStepUpPurpose) {
   const value = crypto.getRandomValues(new Uint8Array(32));
   return { value, hash: await hashChallenge(base64url(value), domain) };
 }
@@ -68,7 +107,7 @@ export async function sessionHashOf(request: Request): Promise<Uint8Array | null
 /** The SHA-256 of a response's challenge, or null when the client data holds no valid one. */
 export async function challengeHashOf(
   clientDataJSON: string,
-  domain?: 'staff'
+  domain?: StaffStepUpPurpose
 ): Promise<ResponseChallenge | null> {
   let challenge: unknown;
   try {
@@ -91,7 +130,7 @@ export async function verifyAssertion(
   deps: SignInDeps,
   ceremony: 'sign_in' | 'step_up',
   expectedOrigins: readonly string[] = deps.config.relyingParty.origins
-): Promise<{ newCount: bigint; backedUp: boolean } | null> {
+): Promise<{ newCount: bigint; backupEligible: boolean; backedUp: boolean } | null> {
   if (ceremony === 'sign_in') {
     const handle = response.response.userHandle;
     if (handle === undefined || handle !== base64url(passkey.userHandle)) return null;
@@ -117,11 +156,40 @@ export async function verifyAssertion(
     if (!verified.verified) return null;
     return {
       newCount: BigInt(verified.authenticationInfo.newCounter),
+      // The assertion's own BE and BS flags (WebAuthn section 6.1), as this ceremony signed them.
+      backupEligible: verified.authenticationInfo.credentialDeviceType === 'multiDevice',
       backedUp: verified.authenticationInfo.credentialBackedUp,
     };
   } catch {
     return null;
   }
+}
+
+/** Verifies a step-up assertion with the shared hardware-passkey refusals and failure auditing. */
+export async function verifyStepUpAssertion(
+  response: AuthenticationResponse,
+  challenge: string,
+  passkey: StoredPasskey,
+  deps: SignInDeps,
+  store: SignInStore
+): Promise<
+  | { outcome: 'verified'; newCount: bigint; backedUp: boolean }
+  | { outcome: 'hardware_passkey_required' | 'passkey_refused' }
+> {
+  const refuse = async (
+    outcome: 'hardware_passkey_required' | 'passkey_refused',
+    reason: string
+  ) => {
+    await store.recordPasskeyFailure(deps.config.environment, passkey.passkeyId, 'step_up', reason);
+    return { outcome };
+  };
+  if (stepUpRefusesPasskey(deps.config, passkey))
+    return refuse('hardware_passkey_required', 'hardware passkey required');
+  const result = await verifyAssertion(response, challenge, passkey, deps, 'step_up');
+  if (result === null) return refuse('passkey_refused', 'assertion invalid');
+  if (stepUpRefusesPasskey(deps.config, result))
+    return refuse('hardware_passkey_required', 'hardware passkey required');
+  return { outcome: 'verified', newCount: result.newCount, backedUp: result.backedUp };
 }
 
 /** Why a passkey sign-in stopped; each is a refusal the caller answers, never a stored state. */
@@ -194,7 +262,12 @@ export async function signInWithPasskeyAssertion(
     }
     const source = await resolve({ ...exact, phase: 'verify' });
     if (source.outcome === 'retry') return { outcome: 'temporarily_unavailable' };
-    if (source.outcome !== 'credential') return { outcome: 'unknown_passkey' };
+    // Only a credential neither store holds is unknown: the sign-in page then tells the browser's
+    // passkey provider to drop it (WebAuthn Level 3 `signalUnknownCredential`). Web's other
+    // answers (a blocked account, a pending step) name a passkey that exists.
+    if (source.outcome !== 'credential') {
+      return { outcome: source.outcome === 'missing' ? 'unknown_passkey' : 'passkey_refused' };
+    }
     proof = {
       accountId: source.accountId,
       publicKey: Buffer.from(source.publicKey, 'base64url'),
@@ -273,7 +346,8 @@ export type PasskeySignInOptions =
         | 'account_managed_by_web'
         | 'no_session'
         | 'gate_required'
-        | 'session_mismatch';
+        | 'session_mismatch'
+        | 'hardware_passkey_required';
     };
 
 /**

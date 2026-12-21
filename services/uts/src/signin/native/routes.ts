@@ -51,6 +51,7 @@ import { emailHashes, newCode } from '../email/codes';
 import { sendSignInEmail } from '../email/delivery';
 import { mailAddress } from '../email/address';
 import { requestNetwork } from '../network';
+import { grantLimitDescription } from '../pages';
 import { anonymousWriteRefusal, anonymousWriteRetryAfter } from '../limits';
 import type { SignInAccess } from '../store';
 import { recipientAllowed, type SignInConfig } from '../providers/config';
@@ -110,6 +111,7 @@ const STATUS: Readonly<Record<UtsNativeSignInError, number>> = {
   invalid_scope: 400,
   invalid_target: 400,
   invalid_grant: 400,
+  grant_limit: 400,
   link_required: 400,
   sso_required: 403,
   email_unverified: 403,
@@ -165,21 +167,20 @@ async function readJson<Schema extends z.ZodType>(
   return parsed.success ? parsed.data : refusal('invalid_request', 'the body does not match');
 }
 
-/** The mobile client, served only where the environment's attestation policy serves it. */
-function mobileClient(): FirstPartyClient | undefined {
+/** The admitted mobile client, or the refusal when the environment cannot serve it. */
+function admittedMobileClient(deps: NativeSignInDeps): FirstPartyClient | Response {
   const client = FIRST_PARTY_CLIENTS.get(KILO_MOBILE_CLIENT_ID);
-  return client?.clientClass === 'mobile' && client.redirect.kind === 'private_use_scheme'
-    ? client
-    : undefined;
-}
-
-function clientRefusal(deps: NativeSignInDeps): Response | null {
-  const client = mobileClient();
-  if (client === undefined) return refusal('invalid_client', 'unknown client');
+  if (
+    client === undefined ||
+    client.clientClass !== 'mobile' ||
+    client.redirect.kind !== 'private_use_scheme'
+  ) {
+    return refusal('invalid_client', 'unknown client');
+  }
   if (!clientServedIn(client, deps.attestation.kind)) {
     return refusal('invalid_client', 'this environment is not configured to attest this client');
   }
-  return null;
+  return client;
 }
 
 /** The SHA-256 of `label + challenge` in base64url: the nonce an ID token must carry. */
@@ -278,7 +279,11 @@ async function resolvedAccount(
           // provider did not verify must never name the account's mailbox.
           ...(emailProven && email !== null ? { emailHint: email } : {}),
         },
-    { providerClientId, observedAt }
+    {
+      providerClientId,
+      observedAt,
+      ...(provider === 'email' ? { oauthStepUp: true } : {}),
+    }
   );
   switch (resolved.outcome) {
     case 'ready':
@@ -299,6 +304,7 @@ async function resolvedAccount(
       };
     case 'refused':
       return { refusal: refusal('account_blocked', 'the account cannot sign in'), terminal: true };
+    case 'mailbox_step_up':
     case 'email_in_use':
     case 'missing':
       return undefined;
@@ -349,9 +355,7 @@ export function scopeRefusal(
   ) {
     return refusal('invalid_scope', 'a requested scope needs an organization');
   }
-  let audiences = [...new Set(scopes.map(audienceOfScope))];
-  if (audiences.length > UTS_MAX_TOKENS_PER_CALL)
-    return refusal('invalid_target', 'the request names too many audiences');
+  let audiences: string[];
   if (body.resource !== undefined && body.resource.length > 0) {
     const named = audiencesOfResources(body.resource, deps.config.environment);
     if (
@@ -365,6 +369,10 @@ export function scopeRefusal(
       );
     }
     audiences = named;
+  } else {
+    audiences = [...new Set(scopes.map(audienceOfScope))];
+    if (audiences.length > UTS_MAX_TOKENS_PER_CALL)
+      return refusal('invalid_target', 'the request names too many audiences');
   }
   return { scopes, audiences };
 }
@@ -387,11 +395,8 @@ function issueAuthorization(
   body: z.output<typeof UtsNativeTokenRequestSchema>,
   deps: NativeSignInDeps
 ): Authorization | Response {
-  const client = mobileClient();
-  if (client === undefined) return refusal('invalid_client', 'unknown client');
-  if (!clientServedIn(client, deps.attestation.kind)) {
-    return refusal('invalid_client', 'this environment is not configured to attest this client');
-  }
+  const client = admittedMobileClient(deps);
+  if (client instanceof Response) return client;
   if (!isRegisteredRedirect(client, body.redirect_uri, deps.config)) {
     return refusal('invalid_request', 'redirect_uri is not registered for this client');
   }
@@ -455,7 +460,7 @@ async function settledCode(
       return refusal('invalid_grant', 'the account cannot authorize this organization');
     }
     if (outcome.outcome === 'grant_limit') {
-      return refusal('invalid_grant', 'too many grants; disconnect an existing sign-in and retry');
+      return refusal('grant_limit', grantLimitDescription(deps.config.environment, 'first_party'));
     }
     if (outcome.outcome !== 'issued') {
       return refusal(
@@ -491,8 +496,8 @@ export async function handleNativeChallenge(
   if (request.method !== 'POST') return refusal('invalid_request', 'use POST');
   const read = await readJson(request, UtsNativeChallengeRequestSchema);
   if (read instanceof Response) return read;
-  const clientFailed = clientRefusal(deps);
-  if (clientFailed !== null) return clientFailed;
+  const client = admittedMobileClient(deps);
+  if (client instanceof Response) return client;
   if (read.method === 'email') {
     const email = deps.methods.email;
     if (email.status === 'unavailable') return retryLater();
@@ -619,8 +624,8 @@ export async function handleNativeEmailStart(
   if (request.method !== 'POST') return refusal('invalid_request', 'use POST');
   const read = await readJson(request, UtsNativeEmailStartRequestSchema);
   if (read instanceof Response) return read;
-  const clientFailed = clientRefusal(deps);
-  if (clientFailed !== null) return clientFailed;
+  const client = admittedMobileClient(deps);
+  if (client instanceof Response) return client;
   const email = mailAddress(read.email);
   if (email === null) return refusal('invalid_request', 'enter a valid email address');
   const setting = deps.methods.email;
@@ -775,16 +780,29 @@ export async function handleNativeEmailStart(
     if (stored.outcome !== 'stored') {
       return refusal('rate_limited', 'too many sign-in emails', {}, { 'Retry-After': '600' });
     }
-    const sent = await sendSignInEmail(deps.methods.store, setting.delivery.mailer, stored, {
-      issuer: deps.config.endpoints.issuer,
-      email,
-      emailHash,
-      sendLimitHash,
-      linkToken,
-      code,
-    });
+    const sent = await sendSignInEmail(
+      deps.methods.store,
+      setting.delivery.mailer,
+      stored,
+      {
+        issuer: deps.config.endpoints.issuer,
+        email,
+        emailHash,
+        sendLimitHash,
+        linkToken,
+        code,
+      },
+      deps.methods.background
+    );
     if (sent !== 'sent') {
-      return sent === 'retryable'
+      console.error(
+        JSON.stringify({
+          event: 'uts.signin.mail_failed',
+          result: sent.outcome,
+          ...(sent.reason === undefined ? {} : { reason: sent.reason }),
+        })
+      );
+      return sent.outcome === 'retryable'
         ? retryLater()
         : refusal('delivery_failed', 'the sign-in email could not be sent');
     }

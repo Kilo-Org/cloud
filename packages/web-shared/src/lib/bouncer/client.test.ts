@@ -25,6 +25,7 @@ import {
 // SWC + static ESM imports do not see jest.mock replacements on the same module id, so the client
 // is loaded after the config mock is registered (same convention as the store-completion tests).
 let deliverCreditEvent: typeof BouncerClient.deliverCreditEvent;
+let deliverCreditEventWireBody: typeof BouncerClient.deliverCreditEventWireBody;
 let decide: typeof BouncerClient.decide;
 let reportUsageEvent: typeof BouncerClient.reportUsageEvent;
 let creditEventWireBody: typeof BouncerClient.creditEventWireBody;
@@ -38,6 +39,7 @@ let deliverUsageEventWireBody: typeof BouncerClient.deliverUsageEventWireBody;
 beforeAll(() => {
   ({
     deliverCreditEvent,
+    deliverCreditEventWireBody,
     decide,
     reportUsageEvent,
     creditEventWireBody,
@@ -877,6 +879,18 @@ describe('STS headers from the installed Bouncer auth', () => {
       BOUNCER_NO_WAIT,
     ],
     [
+      'credit-event wire body with an explicit wait',
+      () =>
+        deliverCreditEventWireBody(
+          { type: 'charge.failed', eventId: 'evt-sts-wait', userId: 'user-1' },
+          undefined,
+          BOUNCER_ADMISSION_WAIT
+        ),
+      '/api/v2/credit-event',
+      'bouncer:usage.write',
+      BOUNCER_ADMISSION_WAIT,
+    ],
+    [
       'signup-decide',
       () => signupDecide({ operationId: 'signup:operation-1', ip: '203.0.113.7' }),
       '/api/v1/signup-decide',
@@ -1568,6 +1582,30 @@ describe('a preview or staging deployment with BOUNCER_URL set', () => {
       expect(mockFetch).not.toHaveBeenCalled();
     }
   );
+
+  it('primes only the production decide token without sending a verdict request', () => {
+    const { primeBouncerDecide } = jest.requireActual<typeof BouncerClient>(
+      '@kilocode/web-shared/lib/bouncer/client'
+    );
+    const prime = jest.fn<BouncerAuth['prime']>();
+    globalThis.__kilocodeBouncerAuth = { headers: async () => ({}), refused: jest.fn(), prime };
+    mockConfigState.bouncerUrl = 'https://bouncer.kiloapps.io/';
+    process.env.VERCEL_ENV = 'preview';
+    primeBouncerDecide();
+    process.env.VERCEL_ENV = 'development';
+    primeBouncerDecide();
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
+    expect(prime).not.toHaveBeenCalled();
+    primeBouncerDecide();
+    expect(prime).toHaveBeenCalledWith('bouncer:decide');
+    mockConfigState.bouncerUrl = 'https://bouncer.kiloapps.io.example.com';
+    primeBouncerDecide();
+    mockConfigState.bouncerUrl = null;
+    primeBouncerDecide();
+    expect(prime).toHaveBeenCalledTimes(1);
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
 
   it('still calls Bouncer on Vercel production', async () => {
     process.env.VERCEL_ENV = 'production';

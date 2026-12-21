@@ -1,6 +1,11 @@
-import path from 'node:path';
-
-import { BITBUCKET_REVIEW_TARGET_ENV } from '../../../src/shared/bitbucket-review-target.js';
+import {
+  BITBUCKET_REVIEW_TARGET_ENV,
+  BITBUCKET_TOKEN_ENV,
+  KILO_BITBUCKET_REPOSITORY_SLUG_ENV,
+  KILO_BITBUCKET_REPOSITORY_UUID_ENV,
+  KILO_BITBUCKET_WORKSPACE_SLUG_ENV,
+  KILO_BITBUCKET_WORKSPACE_UUID_ENV,
+} from '../../../src/shared/bitbucket-review-target.js';
 import {
   CONTROL_PLANE_SANDBOX_PERMISSION,
   NATIVE_WAKEUP_DENIALS,
@@ -15,7 +20,7 @@ import {
   GITHUB_REVIEW_TARGET_ENV,
   serializeGitHubReviewTarget,
 } from '../../../src/shared/github-review-target.js';
-import { buildGitHubReviewPublishConfigContent } from '../github-review-publish-config.js';
+import { applyGitHubReviewPublishConfig } from '../github-review-publish-config.js';
 
 import {
   type ControlErrorCode,
@@ -33,6 +38,7 @@ import {
 } from '../../../src/shared/runtime-environment.js';
 import { kiloServerEnvForOrigin } from '../../../src/shared/kilo-server-env.js';
 import { type WrapperKiloClient } from '../kilo-api.js';
+import { fixedHomeEnvironment } from '../control-plane/workspace-home.js';
 
 export type WorktreeKiloAuth = NonNullable<SessionAttachPayload['kilo']>;
 type RuntimeIsolation = 'directory-shared' | 'per-session';
@@ -56,10 +62,10 @@ export type WorktreeKiloRuntime = {
 };
 const MAX_KILO_CONFIG_BYTES = 96 * 1024;
 const BITBUCKET_METADATA_ENV_VARS = new Set([
-  'KILO_BITBUCKET_WORKSPACE_SLUG',
-  'KILO_BITBUCKET_REPOSITORY_SLUG',
-  'KILO_BITBUCKET_WORKSPACE_UUID',
-  'KILO_BITBUCKET_REPOSITORY_UUID',
+  KILO_BITBUCKET_WORKSPACE_SLUG_ENV,
+  KILO_BITBUCKET_REPOSITORY_SLUG_ENV,
+  KILO_BITBUCKET_WORKSPACE_UUID_ENV,
+  KILO_BITBUCKET_REPOSITORY_UUID_ENV,
   BITBUCKET_REVIEW_TARGET_ENV,
 ]);
 export const INHERITED_GIT_CREDENTIALS = new Set([
@@ -67,7 +73,7 @@ export const INHERITED_GIT_CREDENTIALS = new Set([
   'GITHUB_TOKEN',
   'GITLAB_TOKEN',
   'GITLAB_OAUTH_TOKEN',
-  'BITBUCKET_TOKEN',
+  BITBUCKET_TOKEN_ENV,
   'BITBUCKET_APP_PASSWORD',
 ]);
 
@@ -149,7 +155,7 @@ export function buildWorktreeKiloEnvironment(
   }
 
   const modelLimitEntries = buildModelContextLimitEntries(runtimeConfig?.modelContextLimits);
-  let config = JSON.stringify({
+  let config: Record<string, unknown> = {
     autoupdate: false,
     snapshot: false,
     permission: {
@@ -190,34 +196,18 @@ export function buildWorktreeKiloEnvironment(
           },
         }
       : {}),
-  });
+  };
   if (runtimeConfig?.githubReviewTarget) {
-    const amended = buildGitHubReviewPublishConfigContent({
-      configContentJson: config,
-      binaryPath: GITHUB_REVIEW_MCP_BINARY,
-    });
-    if (amended === null)
-      throw new WorktreeKiloRuntimeError(
-        'protocol_error',
-        'GitHub review publisher configuration is invalid',
-        false
-      );
-    config = amended;
+    config = applyGitHubReviewPublishConfig(config, GITHUB_REVIEW_MCP_BINARY);
   }
-  if (Buffer.byteLength(config, 'utf8') > MAX_KILO_CONFIG_BYTES) {
+  const configContent = JSON.stringify(config);
+  if (Buffer.byteLength(configContent, 'utf8') > MAX_KILO_CONFIG_BYTES) {
     throw new WorktreeKiloRuntimeError('protocol_error', 'Kilo configuration is too large', false);
   }
 
   return {
     ...env,
-    PWD: directory,
-    HOME: home,
-    XDG_DATA_HOME: path.join(home, '.local', 'share'),
-    XDG_CONFIG_HOME: path.join(home, '.config'),
-    XDG_CACHE_HOME: path.join(home, '.cache'),
-    XDG_STATE_HOME: path.join(home, '.local', 'state'),
-    XDG_RUNTIME_DIR: path.join(home, '.run'),
-    KILO_PLATFORM: 'cloud-agent',
+    ...fixedHomeEnvironment(directory, home),
     ...(runtimeConfig?.webSearchDisabled ? { [CLOUD_WEB_SEARCH_DISABLED_ENV]: '1' } : {}),
     ...(runtimeConfig?.webSearchProvider
       ? { [CLOUD_WEB_SEARCH_PROVIDER_ENV]: runtimeConfig.webSearchProvider }
@@ -244,8 +234,8 @@ export function buildWorktreeKiloEnvironment(
     KILO_API_URL: kilo.targets.backendBaseUrl,
     KILO_OPENROUTER_BASE: kilo.targets.providerBaseUrl,
     KILO_SESSION_INGEST_URL: kilo.targets.sessionIngestBaseUrl,
-    KILO_CONFIG_CONTENT: config,
-    OPENCODE_CONFIG_CONTENT: config,
+    KILO_CONFIG_CONTENT: configContent,
+    OPENCODE_CONFIG_CONTENT: configContent,
     // Every process in the sandbox authenticates git through the platform's
     // read-only helper: the wrapper's own clone/fetch, the Kilo CLI and the
     // workspace terminal. The credential itself lives in the per-session record,

@@ -68,6 +68,73 @@ const SCRIPT = `'use strict';
   const restorations = [];
   const onRestore = reset => restorations.push(reset);
 
+  // In-place swap between primary and secondary provider tiles: both views share one CSS grid
+  // cell and visibility is driven by #other-providers-state:checked, so pointer clicks and
+  // keyboard Space switch views even if this script fails to load. Wired at the top of the script
+  // so nothing later can block Enter/Escape support, aria-expanded, focus management or inert
+  // synchronization. \`inert\` is set here (never in static HTML) so scripting-disabled browsers
+  // keep every link interactive under the noscript fallback rules.
+  const hasSelectorSupport =
+    typeof CSS !== 'undefined' &&
+    typeof CSS.supports === 'function' &&
+    CSS.supports('selector(:has(*))');
+  const providerViews = document.getElementById('provider-views');
+  const providerViewsState = document.getElementById('other-providers-state');
+  const providerViewMain = document.getElementById('provider-view-main');
+  const providerViewOther = document.getElementById('provider-view-other');
+  if (
+    hasSelectorSupport &&
+    providerViews &&
+    providerViewsState &&
+    providerViewMain &&
+    providerViewOther
+  ) {
+    let keyboardToggle = false;
+    // Upgrade the native checkbox to a disclosure button only once script handlers (Enter,
+    // Escape and live aria-expanded) are wired; if the script fails to load, the native
+    // checkbox role keeps Space activation and live checked state accurate on its own.
+    providerViewsState.setAttribute('role', 'button');
+    const syncProviderViews = (focusMode = null) => {
+      const showOther = Boolean(providerViewsState.checked);
+      providerViews.dataset.view = showOther ? 'other' : 'main';
+      providerViewMain.inert = showOther;
+      providerViewOther.inert = !showOther;
+      providerViewsState.setAttribute('aria-expanded', showOther ? 'true' : 'false');
+      if (focusMode !== 'keyboard') return;
+      const focusTarget = showOther
+        ? providerViewOther.querySelector('a') || providerViewsState
+        : providerViewsState;
+      if (focusTarget && typeof focusTarget.focus === 'function') {
+        focusTarget.focus({ preventScroll: true });
+      }
+    };
+    syncProviderViews(null);
+    onRestore(() => syncProviderViews(null));
+    providerViewsState.addEventListener('change', () => {
+      const mode = keyboardToggle ? 'keyboard' : null;
+      keyboardToggle = false;
+      syncProviderViews(mode);
+    });
+    providerViewsState.addEventListener('keydown', event => {
+      if (!event) return;
+      if (event.key === ' ') {
+        keyboardToggle = true;
+        return;
+      }
+      if (event.key === 'Enter') {
+        if (typeof event.preventDefault === 'function') event.preventDefault();
+        providerViewsState.checked = !providerViewsState.checked;
+        syncProviderViews('keyboard');
+      }
+    });
+    providerViewOther.addEventListener('keydown', event => {
+      if (event && event.key === 'Escape') {
+        providerViewsState.checked = false;
+        syncProviderViews('keyboard');
+      }
+    });
+  }
+
   const RP_ID = document.body.dataset.rpId;
   const HOST = window.location.hostname;
   const RELATED = typeof RP_ID === 'string' && HOST !== RP_ID && !HOST.endsWith('.' + RP_ID);
@@ -146,6 +213,24 @@ const SCRIPT = `'use strict';
     return error;
   };
 
+  // The WebAuthn Level 3 signals (section 5.1.10) tell the browser's passkey provider which of its
+  // passkeys the relying party still accepts and under which name. Each is a hint: a browser
+  // without the method, or a provider that refuses it, changes nothing on the page.
+  const signalPasskeys = (method, options) => {
+    if (typeof RP_ID !== 'string' || typeof PublicKeyCredential === 'undefined') return;
+    const signal = PublicKeyCredential[method];
+    if (typeof signal !== 'function') return;
+    try {
+      Promise.resolve(signal.call(PublicKeyCredential, { rpId: RP_ID, ...options })).catch(() => {});
+    } catch {}
+  };
+  // Every passkey a user handle still has: the provider hides the handle's others.
+  const signalAccepted = (userId, credentialIds) => {
+    if (typeof userId !== 'string' || userId === '' || !Array.isArray(credentialIds)) return;
+    if (!credentialIds.every(id => typeof id === 'string' && id !== '')) return;
+    signalPasskeys('signalAllAcceptedCredentials', { userId, allAcceptedCredentialIds: credentialIds });
+  };
+
   const assertionJson = credential => ({
     id: credential.id,
     rawId: fromBytes(credential.rawId),
@@ -219,9 +304,13 @@ const SCRIPT = `'use strict';
     stopIfAborted();
     // A step-up's context is a header, never part of the JSON body: a page served by this script
     // must still pass the previous Worker's strict body schema during a rollout. The device
-    // approval names itself on the options call only; the staff step-up names itself on both
-    // calls, because its purpose is bound into the stored challenge and verified against it.
-    const staffContext = request.staff === true ? { [STEP_UP_CONTEXT]: 'staff' } : {};
+    // approval names itself on the options call only; a staff step-up names its exact
+    // scope-bound purpose on both calls, because it is bound into the stored challenge hash and
+    // written to the session's handle proof.
+    const staffContext =
+      typeof request.stepUpPurpose === 'string' && request.stepUpPurpose !== ''
+        ? { [STEP_UP_CONTEXT]: request.stepUpPurpose }
+        : {};
     const options = await post(
       OPTIONS,
       {
@@ -251,9 +340,15 @@ const SCRIPT = `'use strict';
       response: assertionJson(credential),
       ...(typeof request.expectedSessionId === 'string' ? { expectedSessionId: request.expectedSessionId } : {}),
     }, staffContext);
-    // \`picked\`: the user chose a passkey and the server refused it, the one autofill failure
-    // the page reports.
-    if (!verified.ok) throw Object.assign(failure(verified.data), { picked: true });
+    if (!verified.ok) {
+      // The relying party holds no such credential: the provider may stop offering it.
+      if (ceremony === 'sign_in' && verified.data && verified.data.unknown_credential === true) {
+        signalPasskeys('signalUnknownCredential', { credentialId: fromBytes(credential.rawId) });
+      }
+      // \`picked\`: the user chose a passkey and the server refused it, the one autofill failure
+      // the page reports.
+      throw Object.assign(failure(verified.data), { picked: true });
+    }
     return verified.data;
   };
 
@@ -272,6 +367,12 @@ const SCRIPT = `'use strict';
     }));
     const verified = await post(VERIFY, { ceremony: 'registration', response: attestationJson(credential), name });
     if (!verified.ok) throw failure(verified.data);
+    // The account's passkeys after this one, as the server read them under the account lock.
+    if (verified.data && Array.isArray(verified.data.accepted)) {
+      for (const user of verified.data.accepted) {
+        if (user) signalAccepted(user.user_id, user.credential_ids);
+      }
+    }
     return verified.data;
   };
 
@@ -293,6 +394,8 @@ const SCRIPT = `'use strict';
     already_registered: 'That passkey is already on this account.',
     account_inactive: 'This account cannot sign in right now.',
     session_mismatch: 'Your sign-in changed. Reload this page and try again.',
+    hardware_passkey_required:
+      'This check needs a passkey that stays on one device, such as a security key. Add one, then try again.',
     rate_limited: 'Too many attempts. Wait a moment and try again.',
     temporarily_unavailable: 'Passkeys are not available right now. Try again in a moment.',
   };
@@ -315,7 +418,8 @@ const SCRIPT = `'use strict';
     unknown_code: 'That code is unknown or has expired. Check the code on your device.',
     too_many_attempts: 'Too many wrong codes. Try again in an hour.',
     rate_limited: 'Too many recent authorizations. Wait a minute and retry.',
-    grant_limit: 'Too many grants. Disconnect an existing sign-in and retry.',
+    grant_limit:
+      'This account has too many active sign-ins and apps. Remove one you no longer use, wait about 20 minutes, then start a new sign-in on your device.',
     session_changed: 'Your sign-in changed. Go back and enter the code again.',
     gate_required: 'This sign-in needs a passkey check first. Try again.',
     consent_required: 'Tick each box to allow this access.',
@@ -329,6 +433,7 @@ const SCRIPT = `'use strict';
     const code = typeof data.error === 'string' ? data.error : 'failed';
     const error = new Error(DECISION_ERRORS[code] || 'The decision did not go through.');
     error.settled = DECISION_SETTLED.includes(code);
+    if (typeof data.manage_url === 'string') error.manageUrl = data.manage_url;
     return error;
   };
 
@@ -598,20 +703,32 @@ const SCRIPT = `'use strict';
       }
     });
   }
-  // The add-a-passkey form: submitting it (not a bare click) validates the name first, so an
-  // empty name never reaches a registration challenge or the authenticator.
+  // The passkey page names the account's passkeys (src/signin/pages.ts, \`passkeySignalMarkup\`):
+  // the provider learns the account's current address for each user handle, and, where the page
+  // lists them, the passkeys each handle still has.
+  const passkeySignal = document.getElementById('passkey-signal');
+  if (passkeySignal) {
+    const { name, userIds, accepted } = passkeySignal.dataset;
+    if (typeof name === 'string' && name !== '') {
+      for (const userId of (userIds || '').split(' ')) {
+        if (userId !== '') signalPasskeys('signalCurrentUserDetails', { userId, name, displayName: '' });
+      }
+    }
+    for (const entry of (accepted || '').split(' ')) {
+      const [userId, credentialIds] = entry.split(':');
+      if (typeof credentialIds === 'string') signalAccepted(userId, credentialIds.split(','));
+    }
+  }
+  // The add-a-passkey form. An empty name is sent as the generic default, which every Worker
+  // version accepts: the server then names the passkey after its authenticator where it can.
   const passkeyRegisterForm = document.getElementById('passkey-register-form');
   if (passkeyRegisterForm) {
     const registerButton = document.getElementById('passkey-register');
     passkeyRegisterForm.addEventListener('submit', async event => {
       event.preventDefault();
       const nameField = document.getElementById('passkey-name');
-      const name = nameField && typeof nameField.value === 'string' ? nameField.value.trim() : '';
-      if (name === '') {
-        status('Enter a name for this passkey.');
-        if (nameField && typeof nameField.focus === 'function') nameField.focus();
-        return;
-      }
+      const typed = nameField && typeof nameField.value === 'string' ? nameField.value.trim() : '';
+      const name = typed === '' ? 'Passkey' : typed;
       if (registerButton) registerButton.disabled = true;
       try {
         status('Waiting for your passkey.');
@@ -656,6 +773,7 @@ const SCRIPT = `'use strict';
   const deviceApprove = document.getElementById('device-approve');
   const deviceActions = document.getElementById('device-actions');
   const deviceConsent = document.getElementById('device-consent');
+  const deviceManage = document.getElementById('device-manage-devices');
   const signOutForm = document.getElementById('device-sign-out-form');
   // The approval controls of a third-party page: nothing there can be ticked or chosen once the
   // session cannot approve, while Deny stays usable.
@@ -742,6 +860,11 @@ const SCRIPT = `'use strict';
   const deviceDecision = async (approve, source) => {
     if (deviceInFlight || deviceDecided) return;
     deviceInFlight = true;
+    // Only the refusal that names a management page shows it: every attempt starts without one.
+    if (deviceManage) {
+      deviceManage.hidden = true;
+      deviceManage.removeAttribute('href');
+    }
     deviceSet(true);
     if (deviceActions) deviceActions.setAttribute('aria-busy', 'true');
     try {
@@ -786,6 +909,10 @@ const SCRIPT = `'use strict';
         showUnavailable();
       } else {
         status('That did not work: ' + passkeyMessage(error));
+        if (deviceManage && error instanceof Error && typeof error.manageUrl === 'string') {
+          deviceManage.setAttribute('href', error.manageUrl);
+          deviceManage.hidden = false;
+        }
       }
       if (settled) deviceSettle();
       else {
@@ -921,6 +1048,10 @@ const SCRIPT = `'use strict';
             'secret-crud-account-settings',
             'This account has no passkey. Add one in your Kilo account settings, then start this approval again.',
           ],
+          hardware_passkey_required: [
+            'secret-crud-account-settings',
+            'This approval needs a passkey that stays on one device, such as a security key. Add one in your Kilo account settings, then start this approval again.',
+          ],
           no_session: [
             'secret-crud-admin-recovery',
             'Your sign-in ended. Sign in to Kilo again, then start this approval again.',
@@ -987,6 +1118,7 @@ const SCRIPT = `'use strict';
     on('passkey-step-up-button', async () => {
       const box = document.getElementById('passkey-step-up');
       const expectedSessionId = box === null ? undefined : box.dataset.sessionId;
+      const stepUpPurpose = box === null ? undefined : box.dataset.stepUpPurpose;
       const fail = () => {
         const button = document.getElementById('passkey-step-up-button');
         const failed = document.getElementById('passkey-step-up-failed');
@@ -997,7 +1129,7 @@ const SCRIPT = `'use strict';
       status('Verify with your passkey.');
       let verified;
       try {
-        verified = await assertion('step_up', { staff: true, expectedSessionId });
+        verified = await assertion('step_up', { stepUpPurpose, expectedSessionId });
       } catch (error) {
         // Another tab replaced or cleared the issuer cookie: this page's session is gone.
         if (
@@ -1012,6 +1144,13 @@ const SCRIPT = `'use strict';
         if (error instanceof Error && error.message === 'no_passkey') {
           status(
             'This account has no passkey. Add a passkey in your Kilo account settings, then try again.'
+          );
+          return;
+        }
+        // Only a device-bound passkey may answer, and asking again with the same ones cannot.
+        if (error instanceof Error && error.message === 'hardware_passkey_required') {
+          status(
+            'This check needs a passkey that stays on one device, such as a security key. Add one in your Kilo account settings, then try again.'
           );
           return;
         }
@@ -1363,21 +1502,57 @@ const SCRIPT = `'use strict';
   // token. The form locks and says it is checking; it posts itself once the token is there, and
   // after about 3 seconds posts without it, so the server routes the address: an SSO domain needs
   // no check, and the email branch answers with its check step. The check step's form
-  // (\`data-turnstile="required"\`) never posts without the token; it stops waiting and says so.
+  // (\`data-turnstile="required"\`) never posts without the token; it waits up to 10 seconds for a
+  // slow network or an interactive challenge, then stops waiting, resets the widget, and says so.
   // Editing the form cancels the wait. Without this script the form posts at once, as before.
   const TURNSTILE_POLL_MS = 250;
   const TURNSTILE_WAIT_TICKS = 12;
+  const TURNSTILE_REQUIRED_WAIT_TICKS = 40;
+  const TURNSTILE_RETRY_MESSAGE =
+    'The check did not finish. Try again, or go back and sign in another way.';
+  const turnstileWidgets = new Map();
+  const turnstileForms = new Map();
+  const turnstileInterrupts = new Map();
+  const clearTurnstileToken = form => {
+    if (!form) return;
+    for (const field of form.querySelectorAll('input[name="cf-turnstile-response"]')) {
+      field.value = '';
+    }
+  };
+  const resetTurnstileWidget = box => {
+    clearTurnstileToken(turnstileForms.get(box));
+    const held = turnstileWidgets.get(box);
+    const turnstile = window.turnstile;
+    if (!held || !turnstile || typeof turnstile.reset !== 'function') return;
+    try {
+      turnstile.reset(held.id);
+    } catch {
+      // A reset that fails leaves the widget for the next submit to render again.
+    }
+  };
+  // An error or timeout clears the stale token and asks for a retry; it never resets the widget
+  // itself, because a persistent failure (offline, blocker, misconfiguration) would trigger the
+  // callback again on every reset. The explicit retry press resets the widget once.
+  const interruptTurnstile = box => {
+    clearTurnstileToken(turnstileForms.get(box));
+    const interrupt = turnstileInterrupts.get(box);
+    if (interrupt) interrupt();
+  };
   const lockForm = form => {
     let locked = false;
     let choice = null;
     let waiting = null;
     let untokened = false;
+    let resetOnRetry = false;
     const widget = form.querySelector('.cf-turnstile');
     const required = form.getAttribute('data-turnstile') === 'required';
     const token = () => {
-      const field = form.querySelector('input[name="cf-turnstile-response"]');
-      return field ? field.value : '';
+      for (const field of form.querySelectorAll('input[name="cf-turnstile-response"]')) {
+        if (field.value !== '') return field.value;
+      }
+      return '';
     };
+    if (widget) turnstileForms.set(widget, form);
     const lock = () => {
       locked = true;
       for (const button of form.querySelectorAll('button')) button.disabled = true;
@@ -1398,9 +1573,20 @@ const SCRIPT = `'use strict';
       release();
       status('');
     };
+    if (widget) {
+      turnstileInterrupts.set(widget, () => {
+        resetOnRetry = true;
+        if (required && waiting !== null) {
+          stopWaiting();
+          status(TURNSTILE_RETRY_MESSAGE);
+        }
+      });
+    }
     onRestore(() => {
       if (waiting !== null) status('');
       release();
+      resetOnRetry = false;
+      if (widget) resetTurnstileWidget(widget);
     });
     form.addEventListener('input', stopWaiting);
     form.addEventListener('submit', event => {
@@ -1410,20 +1596,27 @@ const SCRIPT = `'use strict';
       }
       if (widget && token() === '' && !untokened) {
         event.preventDefault();
+        if (resetOnRetry) {
+          resetOnRetry = false;
+          resetTurnstileWidget(widget);
+        }
         const submitter = event.submitter;
         lock();
         status('Checking your browser…');
         let ticks = 0;
+        const waitTicks = required ? TURNSTILE_REQUIRED_WAIT_TICKS : TURNSTILE_WAIT_TICKS;
         waiting = setInterval(() => {
           ticks += 1;
-          if (token() !== '' || (ticks >= TURNSTILE_WAIT_TICKS && !required)) {
+          if (token() !== '' || (ticks >= waitTicks && !required)) {
             untokened = token() === '';
             stopWaiting();
             form.requestSubmit(submitter);
             untokened = false;
-          } else if (ticks >= TURNSTILE_WAIT_TICKS) {
+          } else if (ticks >= waitTicks) {
             stopWaiting();
-            status('The check did not finish. Try again, or go back and sign in another way.');
+            resetOnRetry = true;
+            resetTurnstileWidget(widget);
+            status(TURNSTILE_RETRY_MESSAGE);
           }
         }, TURNSTILE_POLL_MS);
         return;
@@ -1444,10 +1637,10 @@ const SCRIPT = `'use strict';
   const turnstileWidth = box => (box.parentElement ?? box).getBoundingClientRect().width;
   const turnstileSize = box =>
     turnstileWidth(box) < TURNSTILE_MIN_FLEXIBLE ? 'compact' : 'flexible';
-  const turnstileWidgets = new Map();
   const renderTurnstile = box => {
     const size = turnstileSize(box);
     box.setAttribute('data-size', size);
+    clearTurnstileToken(turnstileForms.get(box));
     const id = window.turnstile.render('#' + box.id, {
       sitekey: box.dataset.sitekey,
       action: box.dataset.action,
@@ -1455,6 +1648,23 @@ const SCRIPT = `'use strict';
       theme: box.dataset.theme,
       size,
       ...(box.dataset.appearance === undefined ? {} : { appearance: box.dataset.appearance }),
+      callback: token => {
+        const form = turnstileForms.get(box);
+        if (!form || typeof token !== 'string' || token === '') return;
+        const fields = form.querySelectorAll('input[name="cf-turnstile-response"]');
+        let field = fields[0] ?? null;
+        for (let index = 1; index < fields.length; index += 1) fields[index].value = '';
+        if (!field) {
+          field = document.createElement('input');
+          field.type = 'hidden';
+          field.name = 'cf-turnstile-response';
+          form.appendChild(field);
+        }
+        field.value = token;
+      },
+      'error-callback': () => interruptTurnstile(box),
+      'expired-callback': () => resetTurnstileWidget(box),
+      'timeout-callback': () => interruptTurnstile(box),
     });
     turnstileWidgets.set(box, { id, size });
   };
@@ -1520,6 +1730,10 @@ const SCRIPT = `'use strict';
       for (const element of controls) element.disabled = disabled;
     };
     const orgSelect = document.getElementById('consent-organization');
+    const saFieldset = document.getElementById('consent-service-account-fieldset');
+    const saSelect = document.getElementById('consent-service-account');
+    const saCreateRow = document.getElementById('consent-new-service-account-row');
+    const saCreateInput = document.getElementById('consent-new-service-account-name');
     const allowButton = document.getElementById('consent-allow');
     const signInAgain = document.getElementById('consent-sign-in-again');
     const stepUpNotice = document.getElementById('consent-step-up-notice');
@@ -1530,11 +1744,56 @@ const SCRIPT = `'use strict';
     const initialNeedsStepUp =
       allowButton?.hasAttribute('data-step-up') || (signInAgain !== null && !signInAgain.hidden);
     const unavailable = document.getElementById('passkey-unavailable');
+    const syncCreateRow = () => {
+      if (saCreateRow === null || saCreateInput === null || saSelect === null) return;
+      const creating = !saFieldset?.hidden && saSelect.value === '__create__';
+      saCreateRow.hidden = !creating;
+      saCreateInput.required = creating;
+      if (!creating) saCreateInput.value = '';
+    };
+    const syncServiceAccounts = () => {
+      if (saFieldset === null || saSelect === null) return;
+      const selectedOrg = orgSelect !== null ? orgSelect.value : '';
+      const selectedOrgOption = orgSelect?.selectedOptions?.[0] ?? null;
+      const canManage = selectedOrgOption?.hasAttribute('data-can-manage-sa') === true;
+      if (selectedOrg === '' || selectedOrg === 'personal') {
+        saFieldset.hidden = true;
+        saSelect.value = '';
+        syncCreateRow();
+        return;
+      }
+      let hasMatchingGroup = false;
+      for (const group of saSelect.querySelectorAll('optgroup[data-org-id]')) {
+        const matches = group.getAttribute('data-org-id') === selectedOrg;
+        group.hidden = !matches;
+        group.disabled = !matches;
+        if (matches) hasMatchingGroup = true;
+      }
+      const createOpt = saSelect.querySelector('option[value="__create__"]');
+      if (createOpt !== null) {
+        createOpt.hidden = !canManage;
+        createOpt.disabled = !canManage;
+      }
+      saFieldset.hidden = !hasMatchingGroup && !canManage;
+      const chosenOption = saSelect.selectedOptions?.[0] ?? null;
+      const chosenGroup = chosenOption?.parentElement;
+      if (
+        (!hasMatchingGroup && !canManage) ||
+        (saSelect.value === '__create__' && !canManage) ||
+        (chosenGroup?.tagName === 'OPTGROUP' &&
+          chosenGroup.getAttribute('data-org-id') !== selectedOrg)
+      ) {
+        saSelect.value = '';
+      }
+      syncCreateRow();
+    };
     const syncStepUp = () => {
       if (allowButton === null) return;
+      const serviceAccountSelected = saSelect !== null && saSelect.value !== '';
       const needed = orgSelect === null
         ? initialNeedsStepUp
-        : orgSelect.selectedOptions?.[0]?.hasAttribute('data-step-up') === true;
+        : orgSelect.selectedOptions?.[0]?.hasAttribute('data-step-up') === true ||
+          (serviceAccountSelected && saSelect.hasAttribute('data-session-stale'));
       const available = !noPasskey && !passkeysUnavailable;
       const armed = needed && available;
       if (armed) {
@@ -1553,9 +1812,16 @@ const SCRIPT = `'use strict';
     };
     syncConsentStepUp = syncStepUp;
     if (orgSelect !== null) orgSelect.addEventListener('change', () => {
+      syncServiceAccounts();
       syncStepUp();
       if (noPasskey) status('');
     });
+    if (saSelect !== null) saSelect.addEventListener('change', () => {
+      syncCreateRow();
+      syncStepUp();
+      if (noPasskey) status('');
+    });
+    syncServiceAccounts();
     syncStepUp();
     const release = (sync = true) => {
       allowing = false;
@@ -1564,6 +1830,8 @@ const SCRIPT = `'use strict';
       consentForm.removeAttribute('aria-busy');
       enable(false);
       if (orgSelect !== null) orgSelect.disabled = false;
+      if (saSelect !== null) saSelect.disabled = false;
+      if (saCreateInput !== null) saCreateInput.disabled = false;
       if (sync) syncStepUp();
     };
     onRestore(() => release());
@@ -1592,6 +1860,8 @@ const SCRIPT = `'use strict';
       consentForm.addEventListener('invalid', invalid, true);
       const selectedOrg = orgSelect !== null ? orgSelect.value : null;
       if (orgSelect !== null) orgSelect.disabled = true;
+      if (saSelect !== null) saSelect.disabled = true;
+      if (saCreateInput !== null) saCreateInput.disabled = true;
       try {
         status('Confirm with your passkey.');
         // The step-up belongs to the session this page showed: another tab's cookie never
@@ -1635,6 +1905,7 @@ const SCRIPT = `'use strict';
       }
     });
   }
+
 })();
 `;
 

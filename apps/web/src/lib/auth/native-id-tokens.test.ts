@@ -178,8 +178,8 @@ describe('verifyNativeAppleIdToken', () => {
     const result = await verifyNativeAppleIdToken('a-token', rawNonce);
     expect(result).toEqual({ sub: 'apple-sub-1', email: 'user@example.com' });
     expect(commands).toEqual([
-      [`auth:apple-signin-nonce:${expectedDigest}`, '1', { nx: true, ex: 900 }],
-      [`auth:apple-signin-token:${identityTokenDigest('a-token')}`, '1', { nx: true, ex: 900 }],
+      [`auth:apple-signin-nonce:${expectedDigest}`, '1', { nx: true, ex: 86_700 }],
+      [`auth:apple-signin-token:${identityTokenDigest('a-token')}`, '1', { nx: true, ex: 86_700 }],
     ]);
   });
 
@@ -258,7 +258,7 @@ describe('verifyNativeAppleIdToken', () => {
     );
   });
 
-  it('derives the record TTL from the token expiry, capped at ten minutes', async () => {
+  it('derives the record TTL from the token expiry', async () => {
     const rawNonce = 'ttl-derivation-nonce';
     const expectedDigest = createHash('sha256').update(rawNonce).digest('hex');
     mockVerifyAppleJwtWithJwks.mockResolvedValue(
@@ -281,7 +281,7 @@ describe('verifyNativeAppleIdToken', () => {
     expect(commands[1][2].ex).toBe(options.ex);
   });
 
-  it('caps the record TTL at ten minutes plus skew for a long-lived token', async () => {
+  it('caps the record TTL at the Apple token lifetime plus skew for a long-lived token', async () => {
     const rawNonce = 'ttl-cap-nonce';
     const expectedDigest = createHash('sha256').update(rawNonce).digest('hex');
     mockVerifyAppleJwtWithJwks.mockResolvedValue(
@@ -290,17 +290,17 @@ describe('verifyNativeAppleIdToken', () => {
         email: 'user@example.com',
         email_verified: true,
         nonce: expectedDigest,
-        exp: Math.floor(Date.now() / 1000) + 3600,
+        exp: Math.floor(Date.now() / 1000) + 2 * 86_400,
       })
     );
 
     const commands = mockAcceptanceTransaction(async () => ['OK', 'OK']);
     await verifyNativeAppleIdToken('a-token', rawNonce);
-    expect(commands[0][2]).toEqual({ nx: true, ex: 900 });
-    expect(commands[1][2]).toEqual({ nx: true, ex: 900 });
+    expect(commands[0][2]).toEqual({ nx: true, ex: 86_700 });
+    expect(commands[1][2]).toEqual({ nx: true, ex: 86_700 });
   });
 
-  it('uses the ten-minute cap when the token carries no exp claim', async () => {
+  it('uses the record cap when the token carries no exp claim', async () => {
     const rawNonce = 'ttl-default-nonce';
     const expectedDigest = createHash('sha256').update(rawNonce).digest('hex');
     mockVerifyAppleJwtWithJwks.mockResolvedValue(
@@ -314,8 +314,8 @@ describe('verifyNativeAppleIdToken', () => {
 
     const commands = mockAcceptanceTransaction(async () => ['OK', 'OK']);
     await verifyNativeAppleIdToken('a-token', rawNonce);
-    expect(commands[0][2]).toEqual({ nx: true, ex: 900 });
-    expect(commands[1][2]).toEqual({ nx: true, ex: 900 });
+    expect(commands[0][2]).toEqual({ nx: true, ex: 86_700 });
+    expect(commands[1][2]).toEqual({ nx: true, ex: 86_700 });
   });
 
   it('keys the token record on the signing input so a re-encoded signature cannot replay', async () => {
@@ -341,6 +341,34 @@ describe('verifyNativeAppleIdToken', () => {
     );
   });
 
+  it('accepts a real 24-hour Apple identity token once and keeps its record past expiry', async () => {
+    const rawNonce = 'day-long-token-nonce';
+    const now = Math.floor(Date.now() / 1000);
+    mockVerifyAppleJwtWithJwks.mockResolvedValue(
+      applePayload({
+        sub: 'apple-sub-1',
+        email: 'user@example.com',
+        email_verified: true,
+        nonce: createHash('sha256').update(rawNonce).digest('hex'),
+        iat: now,
+        exp: now + 86_400,
+      })
+    );
+    const commands = mockAcceptanceTransaction(async () => ['OK', 'OK']);
+
+    await expect(verifyNativeAppleIdToken('a-token', rawNonce)).resolves.toEqual({
+      sub: 'apple-sub-1',
+      email: 'user@example.com',
+    });
+    // The single-use record outlives the token's whole acceptance window.
+    expect(commands[1][2].ex).toBeGreaterThanOrEqual(86_699);
+
+    mockAcceptanceTransaction(async () => [null, null]);
+    await expect(verifyNativeAppleIdToken('a-token', rawNonce)).rejects.toThrow(
+      'Apple nonce already used'
+    );
+  });
+
   it('refuses a token whose lifetime outruns the single-use record bound', async () => {
     const now = Math.floor(Date.now() / 1000);
     mockVerifyAppleJwtWithJwks.mockResolvedValue(
@@ -349,7 +377,7 @@ describe('verifyNativeAppleIdToken', () => {
         email: 'user@example.com',
         email_verified: true,
         iat: now,
-        exp: now + 86_400,
+        exp: now + 86_400 + 301,
       })
     );
 

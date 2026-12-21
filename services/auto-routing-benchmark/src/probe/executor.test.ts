@@ -9,7 +9,7 @@ import {
 } from '../cli-runner';
 import { BENCHMARK_CASE_HEADER, issueCaseInferenceCapability } from '../case-inference-capability';
 import { gradeProbeOutput } from '../grading';
-import { PROBE_CASES } from '../datasets/probe-cases';
+import { getProbeCases } from '../datasets/probe-cases';
 import {
   BenchmarkProbeFamilyError,
   PROBE_TIMEOUT_MS,
@@ -19,8 +19,9 @@ import {
 } from './executor';
 import { PROBE_TEMPLATES, probeTemplate } from './request';
 import { probeFamily } from './family';
+import dynamicHeaders from '../../scripts/probe-dynamic-headers.json';
 
-const probeCase = PROBE_CASES[0]!;
+const probeCase = getProbeCases()[0]!;
 
 type Reply = {
   status: number;
@@ -895,15 +896,18 @@ const cancellableInference = {
   invocationHeader: BENCHMARK_CASE_HEADER,
 };
 
-function cancellableProbe(env: Env) {
+function cancellableProbe(
+  env: Env,
+  overrides: { model?: string; catalogModel?: CatalogModel } = {}
+) {
   return runCancellableProbeCase(env, {
     instanceName: 'run:model:0',
     execution: cancellableExecution,
     inference: cancellableInference,
-    model,
+    model: overrides.model ?? model,
     variant: 'high',
     benchCase: probeCase,
-    catalogModel: catalogModel(),
+    catalogModel: overrides.catalogModel ?? catalogModel(),
     kiloApiUrl: 'https://api.test',
     orgId: 'org-1',
     now: new Date('2026-11-20T09:00:00.000Z').getTime(),
@@ -932,6 +936,78 @@ describe('runCancellableProbeCase', () => {
     expect(forwarded.inference).toEqual(cancellableInference);
     expect(forwarded.timeoutMs).toBe(PROBE_TIMEOUT_MS);
     expect(JSON.parse(forwarded.body)).toMatchObject({ model });
+  });
+
+  it('forwards the template gateway endpoint to the runner for every endpoint family', async () => {
+    const cases = [
+      {
+        modelId: model,
+        catalog: catalogModel(),
+        reply: responsesCall(0.0012, 7),
+        endpoint: 'responses',
+      },
+      {
+        modelId: 'deepseek/deepseek-v4.1-flash-1017',
+        catalog: catalogModel({
+          id: 'deepseek/deepseek-v4.1-flash-1017',
+          opencode: { variants: { high: { reasoning: { effort: 'high' } } } },
+        }),
+        reply: chatToolCalls(0.0004),
+        endpoint: 'chat/completions',
+      },
+      {
+        modelId: 'anthropic/claude-haiku-5.5',
+        catalog: catalogModel({
+          id: 'anthropic/claude-haiku-5.5',
+          opencode: {
+            ai_sdk_provider: 'anthropic',
+            variants: { high: { reasoning: { effort: 'high' } } },
+          },
+        }),
+        reply: anthropicCall({ input_tokens: 4100, output_tokens: 1, cost: 0.0007 }),
+        endpoint: 'messages',
+      },
+    ];
+
+    for (const entry of cases) {
+      const sent: Request[] = [];
+      const env = probeEnv(async request => {
+        sent.push(request);
+        return new Response(entry.reply, {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        });
+      });
+
+      await cancellableProbe(env, { model: entry.modelId, catalogModel: entry.catalog });
+
+      expect(sent).toHaveLength(1);
+      const forwarded = JSON.parse(await sent[0]!.clone().text());
+      expect(forwarded.endpoint).toBe(entry.endpoint);
+    }
+  });
+
+  it('replaces or omits every per-run header the templates leave empty', () => {
+    const transportHeaders = new Set(['host', 'connection', 'content-length', 'accept-encoding']);
+    const values = {
+      kiloToken: 'user-token',
+      orgId: 'org-1',
+      sessionId: 'ses_test',
+      machineId: 'machine-1',
+    };
+    for (const template of Object.values(PROBE_TEMPLATES.families)) {
+      if (template === undefined) continue;
+      const headers = probeHeaders(template, values);
+      for (const [name, value] of Object.entries(template.headers)) {
+        if (value !== '') continue;
+        if (transportHeaders.has(name)) {
+          expect(headers).not.toHaveProperty(name);
+          continue;
+        }
+        expect(dynamicHeaders).toHaveProperty(name);
+        expect(headers[name]).toBeTruthy();
+      }
+    }
   });
 
   it('builds no credential header for the runner transport, whichever header the template names', () => {

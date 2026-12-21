@@ -225,8 +225,8 @@
   },
   "login": {
     "welcome": "Selamat datang",
+    "subtitle": "Log masuk untuk meneruskan ke Kilo.",
     "logo": "Logo Kilo",
-    "openSignInPageInBrowser": "Buka halaman log masuk dalam penyemak imbas",
     "organizationUsesSso": "Organisasi anda menggunakan log masuk tunggal (SSO).",
     "continueWithSso": "Teruskan dengan SSO",
     "useDifferentEmail": "Guna e-mel lain",
@@ -240,11 +240,6 @@
     "codeArrivalHint": "Jika alamat ini layak, kod akan tiba dalam masa seminit.",
     "verifyCode": "Sahkan kod",
     "resendCode": "Hantar semula kod",
-    "termsPrefix": "Dengan meneruskan, anda bersetuju dengan ",
-    "termsInSentence": "Terma perkhidmatan",
-    "terms": "Terma",
-    "termsConnector": " dan ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Pilihan log masuk lain",
     "passkeyCancelled": "Log masuk dengan kunci laluan dibatalkan. Cuba lagi.",
     "passkeyNotFound": "Tiada kunci laluan disimpan untuk peranti ini. Log masuk dengan Apple, Google atau e-mel anda sebaliknya.",
@@ -257,7 +252,8 @@
     "codeSent": "Kod dihantar",
     "pleaseEnterEmail": "Sila masukkan alamat e-mel anda.",
     "signInCodeField": "Kod log masuk",
-    "or": "atau"
+    "or": "atau",
+    "termsLeadIn": "Dengan meneruskan, anda bersetuju dengan:"
   },
   "pendingLink": {
     "description": "Sebuah akaun sudah menggunakan {{email}}. Log masuk dengan salah satu kaedahnya untuk menambah {{provider}}.",
@@ -376,13 +372,6 @@
     },
     "signInMethods": {
       "title": "Kaedah log masuk",
-      "unlink": "Nyahpaut",
-      "unlinkProvider": "Nyahpaut {{provider}}",
-      "unlinkTitle": "Nyahpaut {{provider}}?",
-      "unlinkMessage": "Anda tidak lagi boleh log masuk dengan {{provider}}. Kaedah anda yang lain kekal seperti sedia ada.",
-      "unlinked": "{{provider}} dinyahpaut",
-      "lastMethod": "Anda tidak boleh menyahpaut satu-satunya kaedah log masuk anda. Pautkan kaedah lain terlebih dahulu.",
-      "notLinked": "{{provider}} tidak lagi dipautkan ke akaun anda.",
       "linkAnother": "Pautkan pembekal lain",
       "linkAnotherSubtitle": "Membuka halaman akaun yang disambungkan di kilo.ai",
       "emptyTitle": "Tiada kaedah log masuk",
@@ -3281,11 +3270,9 @@
     "aiProvidersTitle": "Penyedia model AI",
     "gatewayTitle": "Kilo Gateway (sistem bahagian belakang kami)",
     "crashReportingTitle": "Pelaporan ranap",
-    "crashReportingNote": "Laporan ranap tidak menyertakan tangkapan skrin kecuali perkongsian pilihan didayakan (lihat di bawah). Kami tidak pernah merekodkan hierarki paparan skrin anda.",
+    "crashReportingNote": "Laporan ranap tidak pernah menyertakan tangkapan skrin atau hierarki paparan skrin anda.",
     "productAnalyticsTitle": "Analitik produk",
     "productAnalyticsNote": "Kandungan gesaan dan perbualan tidak dihantar untuk analitik produk.",
-    "errorScreenshotsTitle": "Tangkapan skrin ralat dan ulang tayang sesi",
-    "errorScreenshotsNote": "Teks dan imej disamarkan pada peranti anda sebelum apa-apa dihantar.",
     "installAttributionTitle": "Penjejakan sumber pemasangan",
     "voiceTranscriptionTitle": "Transkripsi suara",
     "retentionPrefix": "Maklumat lengkap tentang tempoh penyimpanan, hak anda dan cara menghubungi kami terdapat dalam",
@@ -3323,12 +3310,6 @@
     "productAnalyticsWhat": "Peristiwa apl (pembukaan apl, skrin yang dilihat, penggunaan ciri), jenis peranti dan versi apl.",
     "productAnalyticsWhy": "Untuk mengukur prestasi apl dan memahami cara ciri digunakan.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Tangkapan skrin apabila ralat berlaku dan rakaman sebilangan kecil sesi, dengan teks dan imej disamarkan.",
-    "errorScreenshotsWhy": "Untuk melihat paparan apl ketika masalah berlaku.",
-    "performanceProfilingTitle": "Pemprofilan prestasi",
-    "performanceProfilingWhat": "Profil CPU daripada sebilangan kecil sesi, termasuk nama fungsi dan tumpukan panggilan.",
-    "performanceProfilingWhy": "Mencari dan membaiki kod yang membuat apl perlahan.",
-    "performanceProfilingNote": "Profil merakam nama fungsi dan tumpukan panggilan sahaja, tidak pernah merakam gesaan atau kandungan perbualan anda.",
     "installAttributionWhat": "Sumber pemasangan dan pengecam kempen.",
     "installAttributionWhy": "Untuk mengenal pasti saluran yang menarik pengguna baharu.",
     "installAttributionWho": "AppsFlyer.",
@@ -3835,7 +3816,8 @@
     "signInTimedOut": "Masa untuk log masuk telah tamat. Sila cuba lagi.",
     "tooManySignInAttempts": "Terlalu banyak percubaan log masuk. Sila tunggu dan cuba lagi.",
     "emailLinkSent": "Kami telah menghantar pautan log masuk ke e-mel anda. Buka pautan itu untuk log masuk, atau gunakan '$t(login.moreSignInOptions)'.",
-    "emailCodesStopped": "Kod log masuk tidak tersedia buat sementara waktu untuk e-mel ini. Gunakan pautan log masuk dalam peti masuk anda atau '$t(login.moreSignInOptions)'."
+    "emailCodesStopped": "Kod log masuk tidak tersedia buat sementara waktu untuk e-mel ini. Gunakan pautan log masuk dalam peti masuk anda atau '$t(login.moreSignInOptions)'.",
+    "grantLimit": "Terlalu banyak log masuk aktif. Log keluar daripada peranti di app.kilo.ai/account/sessions dan cuba lagi dalam kira-kira 20 minit."
   },
   "models": {
     "auto": {
@@ -4892,7 +4874,23 @@
     "historyPartialNotice": "Penggunaan sebelum {{date}} belum tersedia, jadi jumlah ini mungkin tidak lengkap.",
     "historyNotBuiltNotice": "Sejarah penggunaan belum tersedia.",
     "viewDetails": "Lihat butiran penggunaan",
-    "orgSelfEntryTitle": "Penggunaan anda"
+    "orgSelfEntryTitle": "Penggunaan anda",
+    "viewPicker": "Paparan penggunaan",
+    "compute": {
+      "title": "Caj komputasi",
+      "groupPicker": "Kumpulkan caj komputasi",
+      "byDay": "Ikut hari",
+      "bySession": "Ikut sesi",
+      "payerPersonal": "Akaun peribadi",
+      "payerNotice": "Dibayar oleh: {{payer}}. Caj model disenaraikan secara berasingan. Tarikh menggunakan UTC.",
+      "emptyTitle": "Tiada caj komputasi dalam tempoh ini.",
+      "truncated": "Lebih banyak caj tersedia. Pilih julat tarikh yang lebih pendek untuk melihatnya.",
+      "sharedSession": "Komputasi dikongsi atau tidak ditetapkan",
+      "unassignedMember": "Tidak ditetapkan",
+      "page": "Halaman {{page}} · Sehingga 100 baris",
+      "previous": "Sebelumnya",
+      "next": "Seterusnya"
+    }
   },
   "integrations": {
     "title": "Integrasi",
@@ -5160,5 +5158,24 @@
       "notifications": "makluman|amaran|pemberitahuan",
       "privacy": "analitik|penjejakan"
     }
+  },
+  "codingPlans": {
+    "title": "Pelan Pengekodan",
+    "profileSubtitle": "Lihat langganan Pelan Pengekodan anda",
+    "intro": "Pelan penyedia dibayar dengan Kredit Kilo.",
+    "emptyTitle": "Tiada Pelan Pengekodan",
+    "emptyDescription": "Pelan Pengekodan yang anda langgan akan dipaparkan di sini.",
+    "sectionLive": "Pelan aktif",
+    "sectionEnded": "Pelan tamat",
+    "statusCanceled": "Dibatalkan",
+    "priceMonthly": "{{amount}} sebulan",
+    "priceForDays": "{{amount}} setiap {{days}} hari",
+    "billingDateEndedAt": "Tamat pada",
+    "billingDateGraceExpires": "Tempoh tangguh tamat",
+    "billingDateAccessEnds": "Akses tamat",
+    "billingDateRenewsAt": "Diperbaharui pada",
+    "attentionPastDue": "Pemulihan pembayaran diperlukan sebelum {{date}}.",
+    "attentionPendingCancellation": "Akses kekal aktif sehingga {{date}}.",
+    "staleRefresh": "Tidak dapat menyegarkan Pelan Pengekodan anda."
   }
 }

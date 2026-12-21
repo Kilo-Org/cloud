@@ -58,7 +58,8 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', 
     '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache'
   ),
   resolveOpenRouterModelAlias: jest.fn(async (modelId: string) => {
-    if (modelId === '~vendor/latest') return 'vendor/model:free';
+    if (modelId === '~vendor/latest' || modelId === '~vendor/latest-free')
+      return 'vendor/model:free';
     if (modelId === '~vendor/paid-latest') return 'vendor/paid-model';
     return modelId;
   }),
@@ -78,10 +79,16 @@ function providerInput(requestedModel: string) {
   };
 }
 
-describe('getProvider served model class', () => {
-  test('classifies a latest alias by the free catalog model it serves', async () => {
+describe('getProvider requested model class', () => {
+  test('does not grant an ordinary alias its target’s free status', async () => {
     expect(
       await onlyRoute(await getProvider(getProviderInput(providerInput('~vendor/latest'))))
+    ).toMatchObject({ isFree: false });
+  });
+
+  test('keeps a free alias to a free target free', async () => {
+    expect(
+      await onlyRoute(await getProvider(getProviderInput(providerInput('~vendor/latest-free'))))
     ).toMatchObject({ isFree: true });
   });
 

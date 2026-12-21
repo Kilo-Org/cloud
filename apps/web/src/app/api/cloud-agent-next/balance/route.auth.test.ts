@@ -1,8 +1,10 @@
 import jwt from 'jsonwebtoken';
+import { KILO_TOKEN_VERSION } from '@kilocode/worker-utils/kilo-token';
 import { buildModernKiloTokenPayload } from '@kilocode/worker-utils/kilo-token-policy';
 import { GET } from './route';
 import { createControlTokenForRequest } from '@/lib/auth/resource-delegation';
 import type { User } from '@kilocode/db/schema';
+import type * as OrganizationSsoPolicyModule from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { GET as getGenericBalance } from '@/app/api/profile/balance/route';
 
 // Keep getUserFromAuth and validateAuthorizationHeader real; substitute only
@@ -11,7 +13,9 @@ const mockHeaders = jest.fn();
 const mockFindUser = jest.fn();
 const mockMembership = jest.fn();
 const mockBalance = jest.fn();
+const mockProfileBalance = jest.fn();
 const mockDeviceSession = jest.fn();
+const mockSsoPolicy = jest.fn();
 jest.mock('next/headers', () => ({ headers: () => mockHeaders(), cookies: jest.fn() }));
 jest.mock('next-auth', () => ({
   __esModule: true,
@@ -35,6 +39,7 @@ jest.mock('@kilocode/worker-utils/organization-membership', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/organizations/organization-usage', () => ({
   getBalanceAndOrgSettings: (...args: unknown[]) => mockBalance(...args),
+  getProfileBalance: (...args: unknown[]) => mockProfileBalance(...args),
 }));
 jest.mock('@kilocode/web-shared/lib/constants', () => ({
   ORGANIZATION_ID_HEADER: 'X-KiloCode-OrganizationId',
@@ -53,7 +58,12 @@ jest.mock('@/lib/impact/referral', () => ({}));
 jest.mock('@kilocode/web-shared/lib/organizations/trial-utils', () => ({}));
 jest.mock('@/lib/organizations/organization-seats', () => ({}));
 jest.mock('@/lib/organizations/sales-demo', () => ({}));
-jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({}));
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
+  ...jest.requireActual<typeof OrganizationSsoPolicyModule>(
+    '@kilocode/web-shared/lib/organizations/organization-sso-policy'
+  ),
+  resolveEffectiveOrganizationSsoPolicy: (...args: unknown[]) => mockSsoPolicy(...args),
+}));
 jest.mock('@/lib/account-linking-session', () => ({}));
 jest.mock('@kilocode/web-shared/lib/admin/admin-access-log', () => ({
   // `getUserFromAuth`'s resolver calls this predicate to pick the bearer path,
@@ -105,13 +115,15 @@ beforeEach(() => {
   mockFindUser.mockResolvedValue(user);
   mockMembership.mockResolvedValue(true);
   mockBalance.mockResolvedValue({ balance: 12 });
+  mockProfileBalance.mockResolvedValue(12);
   mockDeviceSession.mockResolvedValue({ id: deviceSessionId });
+  mockSsoPolicy.mockResolvedValue({ status: 'not_required', organizationId });
   jest.spyOn(console, 'warn').mockImplementation(() => {});
 });
 afterEach(() => jest.restoreAllMocks());
 
-function requestWith(token: string) {
-  mockHeaders.mockResolvedValue(new Headers({ Authorization: `Bearer ${token}` }));
+function requestWith(token: string, extraHeaders: Record<string, string> = {}) {
+  mockHeaders.mockResolvedValue(new Headers({ Authorization: `Bearer ${token}`, ...extraHeaders }));
 }
 
 it.each(['human-api', 'device-access'])(
@@ -130,8 +142,10 @@ it.each(['human-api', 'device-access'])(
     });
     expect(mockBalance).toHaveBeenCalledWith(organizationId, user);
     mockBalance.mockClear();
+    mockProfileBalance.mockClear();
     expect((await getGenericBalance()).status).toBe(401);
     expect(mockBalance).not.toHaveBeenCalled();
+    expect(mockProfileBalance).not.toHaveBeenCalled();
   }
 );
 
@@ -161,6 +175,103 @@ it('rejects malformed bearer input', async () => {
   requestWith('not-a-jwt');
   expect((await GET()).status).toBe(401);
   expect(mockBalance).not.toHaveBeenCalled();
+});
+
+it('admits an organization-bound control token', async () => {
+  mockSsoPolicy.mockResolvedValue({
+    status: 'required',
+    organizationId,
+    source: 'self',
+    sourceOrganizationId: organizationId,
+    domains: ['example.com'],
+  });
+  requestWith(controlToken());
+  expect((await GET()).status).toBe(200);
+  expect(mockSsoPolicy).not.toHaveBeenCalled();
+  expect(mockBalance).toHaveBeenCalledWith(organizationId, user);
+});
+
+it('rejects a header-selected SSO organization for a personal control token', async () => {
+  mockSsoPolicy.mockResolvedValue({
+    status: 'required',
+    organizationId,
+    source: 'self',
+    sourceOrganizationId: organizationId,
+    domains: ['example.com'],
+  });
+  requestWith(controlToken({ organizationId: undefined }), {
+    'X-KiloCode-OrganizationId': organizationId,
+  });
+  const response = await GET();
+  expect(response.status).toBe(403);
+  expect(response.headers.get('cache-control')).toBe('no-store');
+  expect(mockSsoPolicy).toHaveBeenCalledWith(organizationId);
+  expect(mockBalance).not.toHaveBeenCalled();
+});
+
+it('rejects a header-selected organization with uppercase UUID when SSO policy is misconfigured', async () => {
+  const mixedCaseOrganizationId = '11111111-1111-4111-8111-11111111111a';
+  mockSsoPolicy.mockResolvedValue({
+    status: 'misconfigured',
+    organizationId: mixedCaseOrganizationId,
+    reason: 'ambiguous_domain',
+  });
+  requestWith(controlToken({ organizationId: undefined }), {
+    'X-KiloCode-OrganizationId': mixedCaseOrganizationId.toUpperCase(),
+  });
+  const response = await GET();
+  expect(response.status).toBe(403);
+  expect(response.headers.get('cache-control')).toBe('no-store');
+  expect(mockSsoPolicy).toHaveBeenCalledWith(mixedCaseOrganizationId);
+  expect(mockBalance).not.toHaveBeenCalled();
+});
+
+it('rejects a header-selected SSO organization for a legacy personal token', async () => {
+  mockSsoPolicy.mockResolvedValue({
+    status: 'required',
+    organizationId,
+    source: 'self',
+    sourceOrganizationId: organizationId,
+    domains: ['example.com'],
+  });
+  const legacyToken = jwt.sign(
+    {
+      env: process.env.NODE_ENV,
+      kiloUserId: user.id,
+      apiTokenPepper: user.api_token_pepper,
+      version: KILO_TOKEN_VERSION,
+    },
+    'balance-test-secret',
+    { algorithm: 'HS256', expiresIn: 60 }
+  );
+  requestWith(legacyToken, { 'X-KiloCode-OrganizationId': organizationId });
+  const response = await GET();
+  expect(response.status).toBe(403);
+  expect(response.headers.get('cache-control')).toBe('no-store');
+  expect(mockSsoPolicy).toHaveBeenCalledWith(organizationId);
+  expect(mockBalance).not.toHaveBeenCalled();
+});
+
+it('fails closed when a header-selected organization SSO policy cannot be read', async () => {
+  mockSsoPolicy.mockRejectedValue(new Error('policy lookup failed'));
+  requestWith(controlToken({ organizationId: undefined }), {
+    'X-KiloCode-OrganizationId': organizationId,
+  });
+  const response = await GET();
+  expect(response.status).toBe(503);
+  expect(response.headers.get('cache-control')).toBe('no-store');
+  expect(mockBalance).not.toHaveBeenCalled();
+});
+
+it('allows a header-selected non-SSO organization for a personal control token', async () => {
+  mockSsoPolicy.mockResolvedValue({ status: 'not_required', organizationId });
+  requestWith(controlToken({ organizationId: undefined }), {
+    'X-KiloCode-OrganizationId': organizationId,
+  });
+  const response = await GET();
+  expect(response.status).toBe(200);
+  expect(mockSsoPolicy).toHaveBeenCalledWith(organizationId);
+  expect(mockBalance).toHaveBeenCalledWith(organizationId, user);
 });
 
 it('accepts the actual control issuer output with its environment and pepper claims', async () => {

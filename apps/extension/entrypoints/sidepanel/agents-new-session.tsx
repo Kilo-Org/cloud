@@ -1,7 +1,6 @@
 /* eslint-disable import/max-dependencies */
 /* eslint-disable max-lines -- Cohesive single-purpose new-session form; splitting would scatter form state */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { z } from 'zod';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { JSX } from 'react';
 import {
@@ -29,12 +28,11 @@ import { generateMessageId } from '@kilocode/cloud-agent-sdk/message-id';
 import { CONVERSATION_CREATED_EVENT, captureEvent } from '@/src/shared/analytics';
 import { getKiloApiBaseUrl } from '@/src/shared/kilo-api-url';
 import { getDefaultGatewayModelId } from '@/src/shared/default-gateway-model';
-import { fetchModelPreferences } from '@/src/shared/model-preferences-client';
 import { isGatewayModelId } from '@/src/shared/model-picker-rows';
 import {
   activeSessionsQueryKey,
   cliInstancesQueryKey,
-  getModelPreferencesQueryKey,
+  MODEL_PREFERENCES_QUERY_ROOT,
   sessionHistoryQueryKey,
   sessionRepositoriesQueryKey,
 } from '@/src/shared/side-panel-query-options';
@@ -46,6 +44,7 @@ import type { SignedInAccount } from '@/src/shared/account-credential';
 import { useAccountCredential } from './account-credential-context';
 import { ModelPicker } from './model-picker';
 import { useGatewayModels } from './use-gateway-models';
+import { useModelPreferences } from './use-model-preferences';
 
 const PROMPT_MIN_LENGTH = 3;
 const PROMPT_MAX_LENGTH = CLOUD_AGENT_PROMPT_MAX_LENGTH;
@@ -72,11 +71,6 @@ interface RepoOption {
   readonly name: string;
   readonly fullName: string;
   readonly private: boolean;
-}
-
-interface LastSelected {
-  readonly model: string;
-  readonly variant?: string;
 }
 
 export interface PrepareSessionAction {
@@ -204,18 +198,6 @@ export const submitBlockedReason = ({
   return null;
 };
 
-const modelPreferencesGetResultSchema = z.looseObject({
-  favorites: z.array(z.unknown()),
-});
-
-const isModelPreferencesGetResult = (
-  value: unknown
-): value is { favorites: string[]; lastSelected: LastSelected | null } =>
-  modelPreferencesGetResultSchema.safeParse(value).success;
-
-export { isModelPreferencesGetResult };
-// Exported for focused test coverage.
-
 // eslint-disable-next-line max-lines -- Cohesive single-purpose new-session form; splitting would scatter form state
 export const AgentsNewSession = ({
   onCreated,
@@ -243,35 +225,16 @@ export const AgentsNewSession = ({
     organizationId: organizationId ?? undefined,
   });
 
-  // Same key and fetcher as the embedded ModelPicker's `useModelPreferences`,
-  // So favorites and lastSelected arrive on one request.
-  const { data: modelPrefsData } = useQuery({
-    enabled: auth.identity !== '',
-    queryFn: async ({ signal }) =>
-      fetchModelPreferences({
-        apiBaseUrl: credential.apiBaseUrl,
-        fetch: (input, init) => fetch(input, init),
-        organizationId: organizationId ?? undefined,
-        signal,
-        token: await credential.tokenFor('kilo-api:model-preferences.read'),
-      }),
-    queryKey: getModelPreferencesQueryKey({
-      organizationId: organizationId ?? undefined,
-      token: auth.identity,
-    }),
+  const { lastSelected } = useModelPreferences({
+    auth,
+    organizationId: organizationId ?? undefined,
   });
-
-  const lastSelected: LastSelected | null = useMemo(() => {
-    if (!modelPrefsData || !isModelPreferencesGetResult(modelPrefsData)) {
-      return null;
-    }
-    return modelPrefsData.lastSelected;
-  }, [modelPrefsData]);
 
   const setLastSelectedMutation = useMutation({
     mutationFn: (input: { model: string; variant?: string }) =>
       // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- tRPC mutation input union
       trpcClient.modelPreferences.setLastSelected.mutate(input as never),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: MODEL_PREFERENCES_QUERY_ROOT }),
   });
 
   const {
@@ -1044,9 +1007,21 @@ export const AgentsNewSession = ({
               </>
             ) : null}
             {blockedReason === 'no-repos' ? 'No repositories available on this account.' : null}
-            {blockedReason === 'repos-unavailable'
-              ? 'Repositories did not load. Open the repository picker and retry.'
-              : null}
+            {blockedReason === 'repos-unavailable' ? (
+              <>
+                Repositories did not load.{' '}
+                <button
+                  className="type-label text-link hover:text-link-hover underline underline-offset-4 disabled:cursor-not-allowed disabled:opacity-50"
+                  disabled={isRepoRefetching}
+                  onClick={() => {
+                    void refetchRepos();
+                  }}
+                  type="button"
+                >
+                  {isRepoRefetching ? 'Retrying...' : 'Retry'}
+                </button>
+              </>
+            ) : null}
             {blockedReason === 'no-models' ? 'No models available. Retry above.' : null}
             {blockedReason === 'pick-repo' ? 'Choose a repository to start.' : null}
           </p>

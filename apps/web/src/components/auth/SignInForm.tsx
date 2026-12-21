@@ -43,6 +43,7 @@ type SignInFormProps = {
    * "back to sign in options" link is the one exit this form renders.
    */
   shell?: boolean;
+  claudeSignInConfigured?: boolean;
 };
 
 export function SignInForm({
@@ -58,6 +59,7 @@ export function SignInForm({
   checkPasskeyBrowserSession,
   storybookInitialState,
   shell = false,
+  claudeSignInConfigured = false,
 }: SignInFormProps) {
   const browserMode = useBrowserSessionMode();
   const scopedPasskey = checkPasskeyBrowserSession || browserMode === 'uts';
@@ -68,7 +70,9 @@ export function SignInForm({
     isSignUp,
     storybookInitialState,
   });
-  const offeredOAuthProviderIds = OAuthProviderIds.filter(id => id !== 'claude');
+  const offeredOAuthProviderIds = OAuthProviderIds.filter(
+    id => id !== 'claude' || claudeSignInConfigured
+  );
 
   // An Enterprise SSO request for a different address than the signed-in
   // session cannot proceed; offer the one-tap switch before any normal
@@ -160,7 +164,7 @@ export function SignInForm({
         {errorNotification}
         <ProviderSelectView
           email={flow.email}
-          providers={flow.availableProviders.filter(provider => provider !== 'claude')}
+          providers={flow.availableProviders}
           onProviderSelect={flow.handleProviderSelect}
           onBack={flow.handleBack}
           purpose={flow.isNewUser ? 'sign-up' : 'sign-in'}
@@ -246,7 +250,8 @@ export function SignInForm({
 
                 // The remembered provider is the whole list; "see other
                 // sign-in methods" below opens the full group.
-                const displayedProviders = lastAuthMethod === 'claude' ? [] : [lastAuthMethod];
+                const displayedProviders =
+                  lastAuthMethod === 'claude' && !claudeSignInConfigured ? [] : [lastAuthMethod];
 
                 return (
                   <div className="mx-auto max-w-md space-y-4">

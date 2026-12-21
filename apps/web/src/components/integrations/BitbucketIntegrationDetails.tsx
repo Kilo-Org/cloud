@@ -5,9 +5,14 @@ import { useQuery } from '@tanstack/react-query';
 import { AlertCircle } from 'lucide-react';
 import { BitbucketLogo } from '@/components/auth/BitbucketLogo';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
+import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useTRPC } from '@/lib/trpc/utils';
+import {
+  accountQueryRetryDelay,
+  retryTransientAccountQuery,
+} from '@/components/profile/account-query-retry';
 import { BitbucketConnectSetup } from './BitbucketConnectSetup';
 import { BitbucketConnectedManagement } from './BitbucketConnectedManagement';
 import { resolveConnectionErrorMessage } from './connection-error-message';
@@ -70,7 +75,7 @@ function LoadingState() {
   );
 }
 
-function ErrorState() {
+function ErrorState({ onRetry, isRetrying }: { onRetry: () => void; isRetrying: boolean }) {
   return (
     <Card>
       <CardHeader>
@@ -79,14 +84,15 @@ function ErrorState() {
           Bitbucket Cloud
         </CardTitle>
       </CardHeader>
-      <CardContent>
+      <CardContent className="space-y-4">
         <Alert className="border-status-destructive-border bg-status-destructive-surface text-status-destructive">
           <AlertCircle />
           <AlertTitle>Bitbucket status is unavailable</AlertTitle>
-          <AlertDescription>
-            Refresh the page to try again. No integration settings were changed.
-          </AlertDescription>
+          <AlertDescription>Try again. No integration settings were changed.</AlertDescription>
         </Alert>
+        <Button type="button" variant="outline" size="sm" onClick={onRetry} disabled={isRetrying}>
+          {isRetrying ? 'Trying again...' : 'Try again'}
+        </Button>
       </CardContent>
     </Card>
   );
@@ -98,14 +104,23 @@ export function BitbucketIntegrationDetails({
 }: BitbucketIntegrationDetailsProps) {
   const trpc = useTRPC();
   const statusQuery = useQuery(
-    trpc.organizations.bitbucket.getStatus.queryOptions({ organizationId })
+    trpc.organizations.bitbucket.getStatus.queryOptions(
+      { organizationId },
+      {
+        trpc: { context: { skipBatch: true } },
+        retry: retryTransientAccountQuery,
+        retryDelay: accountQueryRetryDelay,
+      }
+    )
   );
 
   let details;
-  if (statusQuery.isLoading) {
+  if (statusQuery.isPending) {
     details = <LoadingState />;
   } else if (!statusQuery.data) {
-    details = <ErrorState />;
+    details = (
+      <ErrorState onRetry={() => void statusQuery.refetch()} isRetrying={statusQuery.isFetching} />
+    );
   } else if (statusQuery.data.integrationId === null) {
     details = (
       <BitbucketConnectSetup

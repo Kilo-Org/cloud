@@ -226,8 +226,8 @@
   },
   "login": {
     "welcome": "Benvido",
+    "subtitle": "Inicia sesión para continuar en Kilo.",
     "logo": "Logotipo de Kilo",
-    "openSignInPageInBrowser": "Abrir a páxina de inicio de sesión no navegador",
     "organizationUsesSso": "A túa organización usa o inicio de sesión único.",
     "continueWithSso": "Continuar con SSO",
     "useDifferentEmail": "Usar outro enderezo de correo",
@@ -241,11 +241,6 @@
     "codeArrivalHint": "Se este enderezo cumpre os requisitos, o código chegará nun minuto.",
     "verifyCode": "Verificar código",
     "resendCode": "Reenviar código",
-    "termsPrefix": "Ao continuar aceptas os nosos ",
-    "termsInSentence": "Termos do servizo",
-    "terms": "Termos",
-    "termsConnector": " e ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Máis opcións de inicio de sesión",
     "passkeyCancelled": "Cancelouse o inicio de sesión con chave de acceso. Téntao de novo.",
     "passkeyNotFound": "Non hai ningunha chave de acceso gardada para este dispositivo. Inicia sesión con Apple, Google ou o teu correo electrónico.",
@@ -258,7 +253,8 @@
     "codeSent": "Código enviado",
     "pleaseEnterEmail": "Introduce o teu enderezo de correo.",
     "signInCodeField": "Código de inicio de sesión",
-    "or": "ou"
+    "or": "ou",
+    "termsLeadIn": "Ao continuar, aceptas:"
   },
   "pendingLink": {
     "description": "Xa hai unha conta que usa {{email}}. Inicia sesión cun dos seus métodos para engadir {{provider}}.",
@@ -377,13 +373,6 @@
     },
     "signInMethods": {
       "title": "Métodos de inicio de sesión",
-      "unlink": "Desvincular",
-      "unlinkProvider": "Desvincular {{provider}}",
-      "unlinkTitle": "Desvincular {{provider}}?",
-      "unlinkMessage": "Xa non poderás iniciar sesión con {{provider}}. Os teus outros métodos mantéñense igual.",
-      "unlinked": "Desvinculouse {{provider}}",
-      "lastMethod": "Non podes desvincular o teu único método de inicio de sesión. Vincula primeiro outro método.",
-      "notLinked": "{{provider}} xa non está vinculado á túa conta.",
       "linkAnother": "Vincular outro provedor",
       "linkAnotherSubtitle": "Abre a páxina de contas conectadas en kilo.ai",
       "emptyTitle": "Non hai métodos de inicio de sesión",
@@ -3337,11 +3326,9 @@
     "aiProvidersTitle": "Provedores de modelos de IA",
     "gatewayTitle": "Kilo Gateway (o noso servidor)",
     "crashReportingTitle": "Informes de peches inesperados",
-    "crashReportingNote": "Os informes de peches inesperados só inclúen capturas de pantalla se activas a opción de compartilas (consulta máis abaixo). Nunca capturamos a xerarquía de vistas da túa pantalla.",
+    "crashReportingNote": "Os informes de peches inesperados nunca inclúen capturas de pantalla nin a xerarquía de vistas da túa pantalla.",
     "productAnalyticsTitle": "Estatísticas de uso",
     "productAnalyticsNote": "Non se envía contido das instrucións nin das conversas aos servizos de estatísticas de uso.",
-    "errorScreenshotsTitle": "Capturas de pantalla de erros e reprodución de sesións",
-    "errorScreenshotsNote": "O texto e as imaxes ocúltanse no teu dispositivo antes de enviar ningún dato.",
     "installAttributionTitle": "Atribución da instalación",
     "voiceTranscriptionTitle": "Transcrición de voz",
     "retentionPrefix": "Os prazos completos de conservación dos datos, os teus dereitos e a información de contacto están na",
@@ -3379,12 +3366,6 @@
     "productAnalyticsWhat": "Eventos da aplicación (aperturas, pantallas vistas e uso de funcións), tipo de dispositivo e versión da aplicación.",
     "productAnalyticsWhy": "Medir o rendemento da aplicación e entender como se usan as funcións.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Capturas de pantalla cando se produce un erro e gravacións dunha pequena mostra de sesións, co contido oculto en ambos os casos.",
-    "errorScreenshotsWhy": "Ver o que mostraba a aplicación cando se produciu un fallo.",
-    "performanceProfilingTitle": "Perfilado de rendemento",
-    "performanceProfilingWhat": "Perfís de CPU dunha pequena mostra de sesións, con nomes de funcións e pilas de chamadas.",
-    "performanceProfilingWhy": "Atopar e corrixir o código que fai lenta a aplicación.",
-    "performanceProfilingNote": "Os perfís capturan nomes de funcións e pilas de chamadas, nunca as túas instrucións nin o contido das túas conversas.",
     "installAttributionWhat": "Orixe da instalación e identificadores de campaña.",
     "installAttributionWhy": "Entender que canles achegan novos usuarios.",
     "installAttributionWho": "AppsFlyer.",
@@ -3897,7 +3878,8 @@
     "signInTimedOut": "Esgotouse o tempo para iniciar sesión. Téntao de novo.",
     "tooManySignInAttempts": "Demasiados intentos de inicio de sesión. Agarda e téntao de novo.",
     "emailLinkSent": "Enviamosche unha ligazón de inicio de sesión ao teu correo. Ábrea para iniciar sesión ou usa \"$t(login.moreSignInOptions)\".",
-    "emailCodesStopped": "Os códigos de inicio de sesión non están dispoñibles temporalmente para este correo. Usa a ligazón de inicio de sesión da túa caixa de entrada ou \"$t(login.moreSignInOptions)\"."
+    "emailCodesStopped": "Os códigos de inicio de sesión non están dispoñibles temporalmente para este correo. Usa a ligazón de inicio de sesión da túa caixa de entrada ou \"$t(login.moreSignInOptions)\".",
+    "grantLimit": "Demasiados inicios de sesión activos. Pecha sesión nun dispositivo en app.kilo.ai/account/sessions e téntao de novo nuns 20 minutos."
   },
   "models": {
     "auto": {
@@ -4978,7 +4960,23 @@
     "historyPartialNotice": "O uso anterior ao {{date}} aínda non está dispoñible, polo que estes totais poden estar incompletos.",
     "historyNotBuiltNotice": "O historial de uso aínda non está dispoñible.",
     "viewDetails": "Ver detalles do uso",
-    "orgSelfEntryTitle": "O teu uso"
+    "orgSelfEntryTitle": "O teu uso",
+    "viewPicker": "Vista de uso",
+    "compute": {
+      "title": "Cargos de computación",
+      "groupPicker": "Agrupar cargos de computación",
+      "byDay": "Por día",
+      "bySession": "Por sesión",
+      "payerPersonal": "Conta persoal",
+      "payerNotice": "Pagado por: {{payer}}. Os cargos dos modelos aparecen por separado. As datas usan UTC.",
+      "emptyTitle": "Non hai cargos de computación neste período.",
+      "truncated": "Hai máis cargos dispoñibles. Escolle un intervalo de datas máis curto para velos.",
+      "sharedSession": "Computación compartida ou sen asignar",
+      "unassignedMember": "Sen asignar",
+      "page": "Páxina {{page}} · Ata 100 filas",
+      "previous": "Anterior",
+      "next": "Seguinte"
+    }
   },
   "integrations": {
     "title": "Integracións",
@@ -5246,5 +5244,24 @@
       "notifications": "avisos|alertas|notificacións",
       "privacy": "analítica|seguimento"
     }
+  },
+  "codingPlans": {
+    "title": "Plans de programación",
+    "profileSubtitle": "Ver as túas subscricións aos plans de programación",
+    "intro": "Plans de provedores pagados con Kilo Credits.",
+    "emptyTitle": "Non hai plans de programación",
+    "emptyDescription": "Os plans de programación aos que te subscribas aparecerán aquí.",
+    "sectionLive": "Plans activos",
+    "sectionEnded": "Plans finalizados",
+    "statusCanceled": "Cancelado",
+    "priceMonthly": "{{amount}} ao mes",
+    "priceForDays": "{{amount}} cada {{days}} días",
+    "billingDateEndedAt": "Finalizado o",
+    "billingDateGraceExpires": "Expira o período de graza",
+    "billingDateAccessEnds": "O acceso remata",
+    "billingDateRenewsAt": "Renóvase o",
+    "attentionPastDue": "Cómpre recuperar o pagamento antes de {{date}}.",
+    "attentionPendingCancellation": "O acceso permanece activo ata {{date}}.",
+    "staleRefresh": "Non se puideron actualizar os teus plans de programación."
   }
 }

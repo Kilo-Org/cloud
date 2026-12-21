@@ -17,21 +17,28 @@ const mockStartRegistration = jest.fn<() => Promise<unknown>>(async () => ({}));
 const mockFetch = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 const mockQueryResult: {
   data: { passkeys: unknown[] } | undefined;
-  isLoading: boolean;
+  isPending: boolean;
   isError: boolean;
   isFetching: boolean;
   refetch: () => Promise<unknown>;
 } = {
   data: undefined,
-  isLoading: false,
+  isPending: false,
   isError: false,
   isFetching: false,
   refetch: mockRefetch,
 };
 
+const mockGetPasskeysQueryOptions = jest.fn(
+  (_input: unknown, options: Record<string, unknown> = {}) => ({
+    queryKey: ['passkeys'],
+    ...options,
+  })
+);
+
 const mockTrpc = {
   user: {
-    getPasskeys: { queryOptions: () => ({ queryKey: ['passkeys'] }) },
+    getPasskeys: { queryOptions: mockGetPasskeysQueryOptions },
     renamePasskey: {
       mutationOptions: (options: Record<string, unknown>) => ({
         ...options,
@@ -316,7 +323,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   mockQueryResult.data = undefined;
-  mockQueryResult.isLoading = false;
+  mockQueryResult.isPending = false;
   mockQueryResult.isError = false;
   mockQueryResult.isFetching = false;
   mockBrowserSupportsWebAuthn.mockReturnValue(true);
@@ -335,8 +342,22 @@ afterEach(() => {
 });
 
 describe('PasskeysCard', () => {
-  it('reserves the list height with a skeleton while loading', () => {
-    mockQueryResult.isLoading = true;
+  it('reads passkeys unbatched with the bounded transient retry policy', () => {
+    mockQueryResult.data = { passkeys: [] };
+    mounted = mountCard();
+
+    expect(mockGetPasskeysQueryOptions).toHaveBeenCalledWith(
+      undefined,
+      expect.objectContaining({
+        trpc: { context: { skipBatch: true } },
+        retry: expect.any(Function),
+        retryDelay: expect.any(Function),
+      })
+    );
+  });
+
+  it('reserves the list height with a skeleton while a pending query has not fetched yet', () => {
+    mockQueryResult.isPending = true;
     mounted = mountCard();
 
     expect(mounted.container.querySelector('[role="status"]')).not.toBeNull();
@@ -368,6 +389,33 @@ describe('PasskeysCard', () => {
     mounted = mountCard();
 
     expect(mounted.container.textContent).toContain('Passkey');
+  });
+
+  it('shows the authenticator and where the passkey lives without replacing a chosen name', () => {
+    mockQueryResult.data = {
+      passkeys: [
+        { ...ROW, authenticator_name: 'YubiKey 5 Series', storage_kind: 'device_bound' },
+        {
+          ...ROW,
+          id: '22222222-2222-4222-8222-222222222222',
+          name: null,
+          authenticator_name: 'Apple Passwords',
+          storage_kind: 'synced',
+        },
+      ],
+    };
+    mounted = mountCard();
+
+    const rows = Array.from(
+      mounted.container.querySelectorAll('[role="listitem"]'),
+      row => row.textContent
+    );
+    expect(rows[0]).toContain('Work laptop');
+    expect(rows[0]).toContain('YubiKey 5 Series · Device-bound · Added Apr 29, 2026');
+    // An unnamed passkey takes its authenticator's name once, as its label.
+    expect(rows[1]).toContain('Apple Passwords');
+    expect(rows[1]).toContain('Synced · Added Apr 29, 2026');
+    expect(rows[1]).not.toContain('Apple Passwords · ');
   });
 
   it('does not report a capable browser as unsupported before the client reads the credential API', () => {

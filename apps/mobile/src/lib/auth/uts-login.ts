@@ -38,9 +38,11 @@ export async function createWidgetSigner(
 /** The sign-in the app asks the browser page to start. */
 export type MobileBrowserSignInHint =
   /** Start this provider at once instead of the UTS chooser. */
-  | { kind: 'provider'; provider: 'google' }
+  | { kind: 'provider'; provider: 'google'; loginHint?: string }
   /** Show the company SSO form first, optionally naming the address's domain. */
-  | { kind: 'sso'; domain?: string };
+  | { kind: 'sso'; domain?: string; loginHint?: string }
+  /** Show the chooser with this address pre-filled. */
+  | { kind: 'email'; loginHint: string };
 
 export async function authorizeMobile(
   signal: AbortSignal,
@@ -138,6 +140,10 @@ async function authorizeWithKey(
     if (hint.domain !== undefined && hint.domain !== '') {
       auth.set('domain', hint.domain);
     }
+  }
+  const loginHint = hint?.loginHint?.trim();
+  if (loginHint) {
+    auth.set('login_hint', loginHint);
   }
   const result = await openMobileUtsBrowser(
     `${issuer + UTS_AUTHORIZE_PATH}?${auth.toString()}`,

@@ -1,5 +1,5 @@
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
-  getBrowserSessionState: jest.fn(),
+  getBrowserSessionStateWithAuthority: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/posthog-feature-flags', () => ({
   readFeatureFlagValue: jest.fn(),
@@ -12,7 +12,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => {
   return {
     ...actual,
     browserReservationIsLive: jest.fn(),
-    createBrowserBindingWithAuthority: jest.fn(),
+    createBrowserBindingWithContinuation: jest.fn(),
     readBrowserAuthority: jest.fn(),
     recoverBrowserAuthority: jest.fn(),
     staleBrowserAuthorityCookies: jest.fn(),
@@ -28,11 +28,11 @@ jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => {
 
 import { NextRequest } from 'next/server';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
-import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
+import { getBrowserSessionStateWithAuthority } from '@kilocode/web-shared/lib/user/server';
 import { stsServiceTokenWithin } from '@kilocode/web-shared/lib/sts-service-tokens';
 import {
   browserReservationIsLive,
-  createBrowserBindingWithAuthority,
+  createBrowserBindingWithContinuation,
   readBrowserAuthority,
   recoverBrowserAuthority,
   staleBrowserAuthorityCookies,
@@ -42,10 +42,10 @@ import {
 import type * as AuthorityModule from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { GET } from './route';
 
-const state = jest.mocked(getBrowserSessionState);
+const state = jest.mocked(getBrowserSessionStateWithAuthority);
 const authorityRead = jest.mocked(readBrowserAuthority);
 const staleCookies = jest.mocked(staleBrowserAuthorityCookies);
-const binding = jest.mocked(createBrowserBindingWithAuthority);
+const binding = jest.mocked(createBrowserBindingWithContinuation);
 const reservationLive = jest.mocked(browserReservationIsLive);
 const recover = jest.mocked(recoverBrowserAuthority);
 const store = jest.mocked(storeBrowserContinuation);
@@ -93,14 +93,13 @@ afterAll(() => {
 
 beforeEach(() => {
   state.mockReset();
-  state.mockResolvedValue({ status: 'signed_out' });
+  state.mockResolvedValue({ state: { status: 'signed_out' } });
   authorityRead.mockReset();
   authorityRead.mockResolvedValue({ kind: 'initial', authority: AUTHORITY });
   staleCookies.mockReset();
   staleCookies.mockReturnValue([]);
   binding.mockReset();
   binding.mockResolvedValue({
-    authority: AUTHORITY,
     cookie: 'kilo-web-binding-test=binding; Path=/; HttpOnly; SameSite=Lax',
   });
   reservationLive.mockReset();
@@ -127,10 +126,12 @@ function initiate(
 
 function signedIn(family: 'uts' | 'nextauth') {
   state.mockResolvedValue({
-    status: 'signed_in',
-    family,
-    expires: new Date(Date.now() + 60_000).toISOString(),
-    isNewUser: false,
+    state: {
+      status: 'signed_in',
+      family,
+      expires: new Date(Date.now() + 60_000).toISOString(),
+      isNewUser: false,
+    },
   });
 }
 
@@ -196,6 +197,49 @@ describe('a signed-out browser', () => {
     expect(response.headers.getSetCookie()).toContain('kilo-web-authority-new=credential; Path=/');
   });
 
+  test('recovers an ended start binding even while another tab holds a live reservation', async () => {
+    authorityRead.mockResolvedValue({ kind: 'ended', authority: ENDED });
+    reservationLive.mockReturnValue(true);
+    recover.mockResolvedValue({
+      authority: AUTHORITY,
+      setCookies: ['kilo-web-authority-new=credential; Path=/'],
+    });
+    const response = await GET(initiate());
+    expect(response.status).toBe(303);
+    const location = new URL(response.headers.get('location') ?? '');
+    expect(location.pathname).toBe('/authorize');
+    expect(reservationLive).not.toHaveBeenCalled();
+    expect(recover).toHaveBeenCalledWith(
+      { kind: 'ended', authority: ENDED },
+      null,
+      false,
+      location.searchParams.get('state')
+    );
+    expect(store).not.toHaveBeenCalled();
+  });
+
+  test('answers 503 when the ended binding recovery is refused', async () => {
+    authorityRead.mockResolvedValue({ kind: 'ended', authority: ENDED });
+    staleCookies.mockReturnValue(['kilo-web-authority-old=; Path=/; Max-Age=0']);
+    recover.mockResolvedValue(undefined);
+    const response = await GET(initiate());
+    expect(response.status).toBe(503);
+    expect(response.headers.getSetCookie()).toContain('kilo-web-authority-old=; Path=/; Max-Age=0');
+    expect(store).not.toHaveBeenCalled();
+  });
+
+  test('starts a cookie-less unbound browser without parsing stale cookies', async () => {
+    authorityRead.mockResolvedValue({ kind: 'unbound' });
+    const response = await GET(initiate());
+    expect(response.status).toBe(303);
+    const location = new URL(response.headers.get('location') ?? '');
+    expect(location.origin).toBe(ISSUER);
+    expect(authorityRead).toHaveBeenCalled();
+    expect(staleCookies).not.toHaveBeenCalled();
+    expect(binding).toHaveBeenCalledWith(false, location.searchParams.get('state'), 600);
+    expect(store).not.toHaveBeenCalled();
+  });
+
   test('mints a browser binding and starts the same request when the browser is unbound', async () => {
     authorityRead.mockResolvedValue({ kind: 'unbound' });
     const response = await GET(initiate());
@@ -207,6 +251,53 @@ describe('a signed-out browser', () => {
     const cookies = response.headers.getSetCookie();
     expect(cookies[0]).toMatch(/^kilo-web-tx-/);
     expect(cookies[1]).toBe('kilo-web-binding-test=binding; Path=/; HttpOnly; SameSite=Lax');
+    // Binding and continuation are written atomically in one CTE, never as two round trips.
+    expect(binding).toHaveBeenCalledWith(false, location.searchParams.get('state'), 600);
+    expect(store).not.toHaveBeenCalled();
+  });
+
+  test('replaces a stale authority with one atomic binding and continuation write', async () => {
+    authorityRead.mockResolvedValue({ kind: 'stale' });
+    staleCookies.mockReturnValue(['kilo-web-authority-old=; Path=/; Max-Age=0']);
+    const response = await GET(initiate());
+    expect(response.status).toBe(303);
+    const location = new URL(response.headers.get('location') ?? '');
+    const cookies = response.headers.getSetCookie();
+    expect(cookies).toContain('kilo-web-authority-old=; Path=/; Max-Age=0');
+    expect(cookies).toContain('kilo-web-binding-test=binding; Path=/; HttpOnly; SameSite=Lax');
+    expect(binding).toHaveBeenCalledWith(false, location.searchParams.get('state'), 600);
+    expect(store).not.toHaveBeenCalled();
+  });
+
+  test('does not emit a binding cookie when the atomic binding insert fails', async () => {
+    authorityRead.mockResolvedValue({ kind: 'unbound' });
+    binding.mockRejectedValue(new Error('browser binding failed'));
+    const response = await GET(initiate());
+    expect(response.status).toBe(503);
+    expect(response.headers.getSetCookie()).toEqual([]);
+    expect(store).not.toHaveBeenCalled();
+  });
+
+  test('reuses the authority snapshot from the session check without a second read', async () => {
+    state.mockResolvedValue({
+      state: { status: 'signed_out' },
+      authorityRead: { kind: 'initial', authority: AUTHORITY },
+    });
+    const response = await GET(initiate(undefined, { headers: { cookie: 'kilo-web-session=a' } }));
+    expect(response.status).toBe(303);
+    expect(authorityRead).not.toHaveBeenCalled();
+    expect(store).toHaveBeenCalled();
+  });
+
+  test('reuses a missing-credential authority snapshot and stores under it', async () => {
+    state.mockResolvedValue({
+      state: { status: 'signed_out' },
+      authorityRead: { kind: 'missing_credential', authority: AUTHORITY },
+    });
+    const response = await GET(initiate(undefined, { headers: { cookie: 'kilo-web-session=a' } }));
+    expect(response.status).toBe(303);
+    const location = new URL(response.headers.get('location') ?? '');
+    expect(authorityRead).not.toHaveBeenCalled();
     expect(store).toHaveBeenCalledWith(
       location.searchParams.get('state'),
       AUTHORITY,
@@ -215,10 +306,56 @@ describe('a signed-out browser', () => {
     );
   });
 
+  test('starts under a missing-credential authority even with a live reservation', async () => {
+    state.mockResolvedValue({
+      state: { status: 'signed_out' },
+      authorityRead: { kind: 'missing_credential', authority: AUTHORITY },
+    });
+    reservationLive.mockReturnValue(true);
+    const response = await GET(initiate(undefined, { headers: { cookie: 'kilo-web-session=a' } }));
+    expect(response.status).toBe(303);
+    const location = new URL(response.headers.get('location') ?? '');
+    expect(recover).not.toHaveBeenCalled();
+    expect(binding).not.toHaveBeenCalled();
+    expect(store).toHaveBeenCalledWith(
+      location.searchParams.get('state'),
+      AUTHORITY,
+      { kind: 'uts_start' },
+      600
+    );
+  });
+
+  test('runs no session check without a UTS or NextAuth session cookie', async () => {
+    await GET(initiate(undefined, { headers: { cookie: 'kilo-web-binding-x=only-binding' } }));
+    expect(state).not.toHaveBeenCalled();
+    expect(authorityRead).toHaveBeenCalled();
+  });
+
+  test('checks the session state for a scoped authority cookie alone', async () => {
+    signedIn('uts');
+    const cookie = `kilo-web-authority-${AUTHORITY.generation}=credential`;
+    const response = await GET(initiate(undefined, { headers: { cookie } }));
+    expect(state).toHaveBeenCalled();
+    expect(response.status).toBe(303);
+    expect(response.headers.get('location')).toBe(`${APP}/`);
+    expect(store).not.toHaveBeenCalled();
+  });
+
   test('never starts a transaction while another tab holds a live reservation', async () => {
     reservationLive.mockReturnValue(true);
     const response = await GET(initiate());
     expect(response.status).toBe(503);
+    expect(store).not.toHaveBeenCalled();
+  });
+
+  test('mints a fresh binding even while a reservation is live', async () => {
+    authorityRead.mockResolvedValue({ kind: 'unbound' });
+    reservationLive.mockReturnValue(true);
+    const response = await GET(initiate());
+    expect(response.status).toBe(303);
+    const location = new URL(response.headers.get('location') ?? '');
+    expect(reservationLive).not.toHaveBeenCalled();
+    expect(binding).toHaveBeenCalledWith(false, location.searchParams.get('state'), 600);
     expect(store).not.toHaveBeenCalled();
   });
 
@@ -260,8 +397,8 @@ describe('a signed-out browser', () => {
   });
 
   test('answers a retryable 503 when the sign-in state cannot be read', async () => {
-    state.mockResolvedValue({ status: 'unavailable', retryAfterSeconds: 12 });
-    const response = await GET(initiate());
+    state.mockResolvedValue({ state: { status: 'unavailable', retryAfterSeconds: 12 } });
+    const response = await GET(initiate(undefined, { headers: { cookie: 'kilo-web-session=a' } }));
     expect(response.status).toBe(503);
     expect(response.headers.get('retry-after')).toBe('12');
     const html = await response.text();
@@ -291,7 +428,8 @@ describe('a signed-in browser', () => {
     'keeps its %s session and starts nothing',
     async family => {
       signedIn(family);
-      const response = await GET(initiate());
+      const cookie = family === 'uts' ? 'kilo-web-session=a' : 'next-auth.session-token=a';
+      const response = await GET(initiate(undefined, { headers: { cookie } }));
       expect(response.status).toBe(303);
       expect(response.headers.get('location')).toBe(`${APP}/`);
       expect(response.headers.getSetCookie()).toEqual([]);
@@ -301,7 +439,9 @@ describe('a signed-in browser', () => {
 
   test('still starts nothing when the connection is malformed', async () => {
     signedIn('uts');
-    const response = await GET(initiate('connection_id=conn_'));
+    const response = await GET(
+      initiate('connection_id=conn_', { headers: { cookie: 'kilo-web-session=a' } })
+    );
     expect(response.status).toBe(303);
     expect(response.headers.get('location')).toBe(`${APP}/users/sign_in?sso=true`);
   });
@@ -350,23 +490,18 @@ describe('signup JA4 forwarding on /api/auth/uts/sso/initiate', () => {
   const JA4 = '  T13D1516H2_8DAAF6CAFE  ';
   const CANONICAL_JA4 = 't13d1516h2_8daaf6cafe';
   let originalFetch: typeof fetch;
-  let priorForwarding: string | undefined;
 
   beforeEach(() => {
     originalFetch = globalThis.fetch;
-    priorForwarding = process.env.UTS_SIGNUP_JA4_FORWARDING;
     jest.mocked(stsServiceTokenWithin).mockReset();
     jest.mocked(stsServiceTokenWithin).mockResolvedValue('sts-sso-ja4-token');
   });
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
-    if (priorForwarding === undefined) delete process.env.UTS_SIGNUP_JA4_FORWARDING;
-    else process.env.UTS_SIGNUP_JA4_FORWARDING = priorForwarding;
   });
 
   test('forwards canonical JA4 with the exact transaction tuple on the final UTS redirect', async () => {
-    process.env.UTS_SIGNUP_JA4_FORWARDING = 'on';
     const calls: Array<{ url: string; init?: RequestInit }> = [];
     globalThis.fetch = jest.fn(async (input, init) => {
       const url =
@@ -393,7 +528,7 @@ describe('signup JA4 forwarding on /api/auth/uts/sso/initiate', () => {
     });
   });
 
-  test('forwards on unbound start, skips on signed-in/off paths, and fails open on 404', async () => {
+  test('forwards on unbound start, skips without a JA4 digest or on signed-in paths, and fails open on 404', async () => {
     const calls: string[] = [];
     globalThis.fetch = jest.fn(async input => {
       const url =
@@ -402,11 +537,9 @@ describe('signup JA4 forwarding on /api/auth/uts/sso/initiate', () => {
       return new Response(null, { status: 404 });
     }) as typeof fetch;
 
-    delete process.env.UTS_SIGNUP_JA4_FORWARDING;
-    await GET(initiate(undefined, { headers: { 'x-vercel-ja4-digest': JA4 } }));
+    await GET(initiate(undefined));
     expect(calls).toHaveLength(0);
 
-    process.env.UTS_SIGNUP_JA4_FORWARDING = 'on';
     authorityRead.mockResolvedValueOnce({ kind: 'unbound' });
     const unboundStart = await GET(
       initiate(undefined, { headers: { 'x-vercel-ja4-digest': JA4 } })
@@ -415,10 +548,14 @@ describe('signup JA4 forwarding on /api/auth/uts/sso/initiate', () => {
     expect(calls).toHaveLength(1);
 
     signedIn('uts');
-    await GET(initiate(undefined, { headers: { 'x-vercel-ja4-digest': JA4 } }));
+    await GET(
+      initiate(undefined, {
+        headers: { 'x-vercel-ja4-digest': JA4, cookie: 'kilo-web-session=a' },
+      })
+    );
     expect(calls).toHaveLength(1);
 
-    state.mockResolvedValue({ status: 'signed_out' });
+    state.mockResolvedValue({ state: { status: 'signed_out' } });
     const failedOpen = await GET(initiate(undefined, { headers: { 'x-vercel-ja4-digest': JA4 } }));
     expect(failedOpen.status).toBe(303);
     expect(new URL(failedOpen.headers.get('location') ?? '').origin).toBe(ISSUER);

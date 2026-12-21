@@ -4,6 +4,7 @@ import {
   createSessionManager,
   formatError,
   INTERRUPT_ABORT_SUPPRESSION_MS,
+  type CreateSessionManagerConfig,
   type SessionManagerConfig,
   type StoredMessage,
   type SnapshotHistoryFailure,
@@ -3996,8 +3997,17 @@ describe('createSessionManager', () => {
 
       // The unconfirmed row carries the marker on the message and on the
       // placeholder text part, exactly as the mobile selector reads it.
-      expect(storage!.getMessageInfo(messageId!)).toMatchObject({ role: 'user', synthetic: true });
+      expect(storage!.getMessageInfo(messageId!)).toMatchObject({
+        id: messageId!,
+        sessionID: kiloId('ses-1'),
+        role: 'user',
+        agent: '',
+        model: { providerID: '', modelID: '' },
+        synthetic: true,
+      });
+      expect(storage!.getMessageInfo(messageId!)).not.toHaveProperty('queuedAt');
       expect(storage!.getParts(messageId!)[0]).toMatchObject({
+        id: `${messageId!}-text`,
         type: 'text',
         text: 'Continue',
         synthetic: true,
@@ -4020,6 +4030,18 @@ describe('createSessionManager', () => {
       const confirmedInfo = storage!.getMessageInfo(messageId!);
       expect(confirmedInfo).toBe(authoritative);
       expect(confirmedInfo?.role === 'user' ? confirmedInfo.synthetic : undefined).toBeUndefined();
+
+      createChatProcessor(storage!).process({
+        type: 'message.part.updated',
+        part: {
+          id: 'part-real',
+          sessionID: kiloId('ses-1'),
+          messageID: messageId!,
+          type: 'text',
+          text: 'Continue',
+        },
+      });
+      expect(storage!.getParts(messageId!)).toMatchObject([{ id: 'part-real' }]);
     });
 
     it('deletes the optimistic row on transport failure', async () => {
@@ -6503,6 +6525,67 @@ describe('createSessionManager', () => {
         mgr.atoms.childSessionHydrationState
       );
       expect(childHydrationState('child-stale')).toEqual({ status: 'idle' });
+    });
+
+    it('hydrates child sessions through fetchSnapshotPage without a legacy fetchSnapshot callback', async () => {
+      const { fetchSnapshot: _omitted, ...baseConfig } = createMockConfig();
+      const childMessage = createStoredMessage('msg-child-1', 'child-paged-only', 'assistant');
+      const fetchSnapshotPage = jest.fn().mockResolvedValue({
+        kind: 'success' as const,
+        info: { id: 'child-paged-only' },
+        messages: [childMessage],
+        nextCursor: null,
+        omittedItemCount: 0,
+      });
+      const config = {
+        ...baseConfig,
+        fetchSnapshotPage,
+      };
+      const mgr = createSessionManager(config);
+
+      await mgr.switchSession(kiloId('ses-root'));
+      await mgr.hydrateChildSession(kiloId('child-paged-only'));
+
+      expect(fetchSnapshotPage).toHaveBeenCalledWith(kiloId('child-paged-only'), {});
+      const childHydrationState = atomValue<
+        (childSessionId: string) => { status: string; hasOlder?: boolean }
+      >(config.store, mgr.atoms.childSessionHydrationState);
+      expect(childHydrationState('child-paged-only')).toEqual({
+        status: 'ready',
+        cursor: null,
+        hasOlder: false,
+        isLoadingOlder: false,
+        olderError: null,
+        omittedItemCount: 0,
+      });
+      const childMessages = atomValue<(childSessionId: string) => StoredMessage[]>(
+        config.store,
+        mgr.atoms.childMessages
+      );
+      expect(childMessages('child-paged-only')).toHaveLength(1);
+    });
+
+    it('records a child hydration error when no snapshot fetcher is configured', async () => {
+      const { fetchSnapshot: _omitted, ...baseConfig } = createMockConfig();
+      const config = {
+        ...baseConfig,
+        fetchSnapshotPage: undefined,
+      } as unknown as CreateSessionManagerConfig;
+      const mgr = createSessionManager(config);
+
+      await mgr.switchSession(kiloId('ses-root'));
+      await expect(
+        mgr.hydrateChildSession(kiloId('child-missing-fetcher'))
+      ).resolves.toBeUndefined();
+
+      const childHydrationState = atomValue<
+        (childSessionId: string) => { status: string; kind?: unknown; message?: string }
+      >(config.store, mgr.atoms.childSessionHydrationState);
+      expect(childHydrationState('child-missing-fetcher')).toEqual({
+        status: 'error',
+        kind: null,
+        message: 'Session snapshot fetching is not configured',
+      });
     });
 
     it('allows retrying child history hydration after a snapshot fetch fails', async () => {
@@ -10600,7 +10683,9 @@ describe('createSessionManager', () => {
       const config = createMockConfig();
       const mgr = createSessionManager(config);
 
-      await expect(mgr.exitRemoteSession()).rejects.toThrow(REMOTE_SESSION_EXIT_NOT_SUPPORTED);
+      await expect(mgr.exitRemoteSession()).rejects.toMatchObject({
+        message: REMOTE_SESSION_EXIT_NOT_SUPPORTED,
+      });
       expect(mockSession.exitRemoteSession).not.toHaveBeenCalled();
     });
 
@@ -10609,7 +10694,9 @@ describe('createSessionManager', () => {
       const mgr = createSessionManager(config);
       await mgr.switchSession(kiloId('ses-1'));
 
-      await expect(mgr.exitRemoteSession()).rejects.toThrow(REMOTE_SESSION_EXIT_NOT_SUPPORTED);
+      await expect(mgr.exitRemoteSession()).rejects.toMatchObject({
+        message: REMOTE_SESSION_EXIT_NOT_SUPPORTED,
+      });
       expect(mockSession.exitRemoteSession).not.toHaveBeenCalled();
     });
 
@@ -10620,7 +10707,9 @@ describe('createSessionManager', () => {
       mockSessionCallbacks.onResolved?.({ type: 'remote', kiloSessionId: kiloId('ses-1') });
       mockSession.exitRemoteSession.mockRejectedValue(new Error(REMOTE_SESSION_EXIT_NOT_SUPPORTED));
 
-      await expect(mgr.exitRemoteSession()).rejects.toThrow(REMOTE_SESSION_EXIT_NOT_SUPPORTED);
+      await expect(mgr.exitRemoteSession()).rejects.toMatchObject({
+        message: REMOTE_SESSION_EXIT_NOT_SUPPORTED,
+      });
     });
   });
 
@@ -12503,6 +12592,86 @@ describe('createSessionManager — paginated initial snapshot + loadOlderMessage
       expect(after.map(m => m.info.id)).toContain('old-0');
       expect(after.map(m => m.info.id)).toContain('init-0');
     });
+  });
+
+  it('recomputes the message list once for a bulk older-page replay', async () => {
+    const fetchSnapshotPage = createPageFetchMock(async (_id, options) =>
+      options.cursor
+        ? makePage({
+            kiloSessionId: 'ses-1',
+            messages: Array.from({ length: 25 }, (_, i) =>
+              makePageMessage(`old-${String(i).padStart(2, '0')}`, 'ses-1', `older ${i}`)
+            ),
+            nextCursor: null,
+          })
+        : makePage({
+            kiloSessionId: 'ses-1',
+            messages: [makePageMessage('init-0', 'ses-1', 'initial')],
+            nextCursor: 'cursor-A',
+          })
+    );
+    const config = createMockConfig({ fetchSnapshotPage });
+    const mgr = createSessionManager(config);
+    await mgr.switchSession(kiloId('ses-1'));
+
+    let recomputations = 0;
+    const counted = atom(get => {
+      recomputations += 1;
+      return get(mgr.atoms.messagesList);
+    });
+    const unsubscribe = config.store.sub(counted, () => {});
+    config.store.get(counted);
+    recomputations = 0;
+
+    await mgr.loadOlderMessages();
+
+    config.store.get(counted);
+    expect(atomValue<StoredMessage[]>(config.store, mgr.atoms.messagesList)).toHaveLength(26);
+    expect(recomputations).toBe(1);
+    unsubscribe();
+    mgr.destroy();
+  });
+
+  it('recomputes the message list once for a bulk trimRetainedHistory deletion', async () => {
+    const makeMessages = (prefix: string, count: number) =>
+      Array.from({ length: count }, (_, i) =>
+        makePageMessage(`${prefix}-${String(i).padStart(3, '0')}`, 'ses-1', `${prefix} ${i}`)
+      );
+    const fetchSnapshotPage = createPageFetchMock(async (_id, options) =>
+      options.cursor
+        ? makePage({
+            kiloSessionId: 'ses-1',
+            messages: makeMessages('old', 100),
+            nextCursor: null,
+          })
+        : makePage({
+            kiloSessionId: 'ses-1',
+            messages: makeMessages('init', 150),
+            nextCursor: 'cursor-A',
+          })
+    );
+    const config = createMockConfig({ fetchSnapshotPage });
+    const mgr = createSessionManager(config);
+    await mgr.switchSession(kiloId('ses-1'));
+    await mgr.loadOlderMessages();
+    expect(atomValue<StoredMessage[]>(config.store, mgr.atoms.messagesList)).toHaveLength(250);
+
+    let recomputations = 0;
+    const counted = atom(get => {
+      recomputations += 1;
+      return get(mgr.atoms.messagesList);
+    });
+    const unsubscribe = config.store.sub(counted, () => {});
+    config.store.get(counted);
+    recomputations = 0;
+
+    mgr.trimRetainedHistory();
+
+    config.store.get(counted);
+    expect(atomValue<StoredMessage[]>(config.store, mgr.atoms.messagesList)).toHaveLength(150);
+    expect(recomputations).toBe(1);
+    unsubscribe();
+    mgr.destroy();
   });
 
   describe('supportsAttachments gate', () => {

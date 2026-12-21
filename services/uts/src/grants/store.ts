@@ -1,9 +1,11 @@
 import {
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+  type UtsAuthorizationDetails,
   type UtsDecisionBinding,
   type UtsEnvironment,
   type UtsOrgRole,
 } from '@kilocode/uts-contracts';
+import type { JtiUse } from '../bff/client-auth';
 import type { IdentityStore } from '../db/client';
 import type { clientKind } from '../db/tables';
 import type { DpopProof } from '../oauth/dpop';
@@ -22,6 +24,7 @@ import {
   resolveOrgAuthorityOrNull,
   ssoAuthorityForConnection,
   type AuthorityPorts,
+  type OrgAuthority,
   type OrgAuthorityAnswer,
 } from '../sso-authority/ports';
 import { exchangeDelegated } from '../token/delegated-store';
@@ -32,6 +35,7 @@ import {
   type PersonalDomainSsoMode,
   type PersonalGrantSso,
 } from './personal-sso';
+import { consumeJtiUse, REFRESH_GRANT_LOCK_TIMEOUT_MS } from './refresh-queries';
 import { refreshThirdParty, revokeRefresh } from './third-party-refresh';
 import { exchangeWidget } from './widget';
 
@@ -68,6 +72,14 @@ export type IssueCodeInput = {
   codeChallenge: string;
   authTime: Date;
   amr: readonly string[];
+  serviceAccountId?: string | null;
+  /**
+   * The OIDC `nonce` (OIDC Core 3.1.2.1), stored only beside an OIDC scope; null or absent
+   * otherwise (the native sign-in never requests an OIDC scope).
+   */
+  nonce?: string | null;
+  /** The RFC 9396 `authorization_details` the user approved, stored only for a third-party code. */
+  authorizationDetails?: UtsAuthorizationDetails | null;
 };
 
 /**
@@ -93,7 +105,8 @@ export type ExchangeCodeInput = TokenSelection & {
   environment: UtsEnvironment;
   codeHash: Uint8Array;
   clientId: string;
-  redirectUri: string;
+  /** Null only when a single-URI CIMD third-party client omitted `redirect_uri` (OAuth 2.1 §4.1.1). */
+  redirectUri: string | null;
   codeChallenge: string;
   binding:
     | {
@@ -155,6 +168,16 @@ export type Minted = {
   grantExpiresAt?: Date;
   /** The signed approval-decision binding, from the consumed confirmation record only. */
   decisionBinding?: UtsDecisionBinding;
+  /**
+   * The ID Token inputs of an authorization code exchange that chose an OIDC scope (OIDC Core
+   * 3.1.3.3): the code's `nonce`, and the primary email when the scope grants `email`.
+   */
+  oidc?: { nonce: string | null; email: { address: string; verified: boolean } | null };
+  /**
+   * The RFC 9396 `authorization_details` of a third-party grant authorized with them: the token
+   * response returns them and every token carries them as its `authorization_details` claim.
+   */
+  authorizationDetails?: UtsAuthorizationDetails;
 };
 
 type SelectionFailure = 'invalid_grant' | 'invalid_scope' | 'invalid_target';
@@ -204,8 +227,8 @@ export type RevokeResult = {
 export type IntrospectInput = {
   tokenHash: Uint8Array;
   clientId: string;
-  /** The verified DPoP proof of a first-party request; null for a third-party client. */
-  proof: DpopProof | null;
+  /** The verified DPoP proof of a first-party request (RFC 7662 section 2.1). */
+  proof: DpopProof;
 };
 export type ActiveRefreshToken = {
   kind: (typeof clientKind.enumValues)[number];
@@ -292,6 +315,11 @@ export type GrantStore = {
   introspect(input: IntrospectInput): Promise<IntrospectResult>;
   exchangeDelegated(input: DelegatedExchangeInput): Promise<DelegatedExchangeResult>;
   exchangeHomeWidget(input: HomeWidgetExchangeInput): Promise<HomeWidgetExchangeResult>;
+  /**
+   * Records a single-use id (a `kilo-web` client assertion or a pushed authorization request) in
+   * the `dpop_proofs` ledger until it expires; false when the id was used before.
+   */
+  consumeJti(use: JtiUse): Promise<boolean>;
 };
 
 /** Runs `work` with the grant store of one request's identity-store connection. */
@@ -320,72 +348,90 @@ export function identityStoreGrants(
   const personalSsoOf = (binding: OrgBinding | null): Promise<PersonalGrantSso> =>
     resolvePersonalGrantSso(ports, binding, mode);
 
+  // A personal binding already resolved its original connection inside `personal`; an
+  // organization-bound one resolves the stored WorkOS connection authority alongside its
+  // organization authority so the grant statement can check it even when SSO is not required.
+  const sessionSsoOf = (binding: OrgBinding | null): Promise<OrgAuthority | null> =>
+    binding === null || binding.orgId === null || binding.ssoConnectionId == null
+      ? Promise.resolve(null)
+      : ssoAuthorityForConnection(ports.sso, binding.ssoConnectionId);
+
   return {
     async issueCode(input) {
       const { accountId, orgId, browserSessionId, scopes } = input;
-      if (orgId === null && browserSessionId !== null) {
-        const session = await store.drizzle(db =>
-          browserSessionConnectionById(db, browserSessionId)
-        );
-        const sessionSso =
-          session?.connection == null || session.organization === null
-            ? null
-            : await ssoAuthorityForConnection(ports.sso, session.connection);
-        return store.transaction(tx => issueCode(tx, input, null, sessionSso));
-      }
       // A scope that carries the selected organization's proof asks Web for that authority even
-      // where the policy is optional, so the code stores a proof the exchange re-checks.
-      const authority = await resolveOrgAuthorityOrNull(ports, accountId, orgId, {
-        requireSsoAuthority: requiresSelectedOrgProof(scopes),
-      });
-      return store.transaction(tx => issueCode(tx, input, authority, null));
+      // where the policy is optional, so the code stores a proof the exchange re-checks. The
+      // approving browser session's WorkOS connection is resolved alongside it for every
+      // organization-bound code, so an optional-SSO org still records the original connection.
+      const [authority, sessionSso] = await Promise.all([
+        resolveOrgAuthorityOrNull(ports, accountId, orgId, {
+          requireSsoAuthority: requiresSelectedOrgProof(scopes),
+        }),
+        browserSessionId === null
+          ? Promise.resolve<OrgAuthority | null>(null)
+          : store
+              .drizzle(db => browserSessionConnectionById(db, browserSessionId))
+              .then(session =>
+                session?.connection == null || session.organization === null
+                  ? null
+                  : ssoAuthorityForConnection(ports.sso, session.connection)
+              ),
+      ]);
+      return store.transaction(tx => issueCode(tx, input, authority, sessionSso));
     },
     async exchangeCode(input) {
       const binding = await store.drizzle(db => codeBinding(db, input.codeHash));
-      const [authority, personal] = await Promise.all([
+      if (binding === null) return { outcome: 'invalid_grant', feedEntries: [] };
+      const [authority, personal, sessionSso] = await Promise.all([
         authorityOf(binding),
         personalSsoOf(binding),
+        sessionSsoOf(binding),
       ]);
-      return store.transaction(tx => exchangeCode(tx, input, authority, personal));
+      return store.transaction(tx =>
+        exchangeCode(tx, input, authority, personal, binding, sessionSso)
+      );
     },
     async refreshFirstParty(input) {
       const requestedOrgId = input.requestedOrgId?.toLowerCase() ?? null;
       const binding = await store.drizzle(db => grantBindingByToken(db, input.tokenHash));
       // For a silent org mint from a primary (personal) grant, read the requested organization's
       // live membership and SSO policy before opening the transaction.
-      const [authority, personal] = await Promise.all([
+      const [authority, personal, sessionSso] = await Promise.all([
         binding !== null && binding.orgId === null && requestedOrgId !== null
           ? resolveOrgAuthorityOrNull(ports, binding.accountId, requestedOrgId, {
               requireSsoAuthority: false,
             })
           : authorityOf(binding),
         personalSsoOf(binding),
+        sessionSsoOf(binding),
       ]);
-      return store.transaction(tx =>
-        refreshFirstParty(tx, { ...input, requestedOrgId }, authority, personal)
+      return store.transaction(
+        tx => refreshFirstParty(tx, { ...input, requestedOrgId }, authority, sessionSso, personal),
+        { lockTimeoutMillis: REFRESH_GRANT_LOCK_TIMEOUT_MS }
       );
     },
     async refreshThirdParty(input) {
       const binding = await store.drizzle(db => thirdPartyBindingByToken(db, input.tokenHash));
-      const [authority, personal] = await Promise.all([
+      const [authority, personal, sessionSso] = await Promise.all([
         authorityOf(binding),
         personalSsoOf(binding),
+        sessionSsoOf(binding),
       ]);
-      return store.transaction(tx => refreshThirdParty(tx, input, authority, personal));
+      return store.transaction(tx => refreshThirdParty(tx, input, authority, sessionSso, personal));
     },
     revoke: input => store.transaction(tx => revokeRefresh(tx, input)),
 
     async introspect(input) {
-      const binding = await store.drizzle(db =>
-        input.proof === null
-          ? thirdPartyBindingByToken(db, input.tokenHash)
-          : grantBindingByToken(db, input.tokenHash)
-      );
-      const [authority, personal] = await Promise.all([
+      const binding = await store.drizzle(db => grantBindingByToken(db, input.tokenHash));
+      const [authority, personal, sessionSso] = await Promise.all([
         authorityOf(binding),
         personalSsoOf(binding),
+        sessionSsoOf(binding),
       ]);
-      return store.transaction(tx => introspectRefresh(tx, input, authority, personal));
+      return store.transaction(
+        tx => introspectRefresh(tx, input, authority, sessionSso, personal),
+        { lockTimeoutMillis: REFRESH_GRANT_LOCK_TIMEOUT_MS }
+      );
     },
 
     async exchangeDelegated(input) {
@@ -403,19 +449,17 @@ export function identityStoreGrants(
         // organization-bound one still needs it for the delegated original-connection check.
         binding === null || binding.orgId === null
           ? Promise.resolve(personal.sessionSso ?? null)
-          : binding.ssoConnectionId == null
-            ? Promise.resolve(null)
-            : ssoAuthorityForConnection(ports.sso, binding.ssoConnectionId),
+          : sessionSsoOf(binding),
       ]);
       return store.transaction(tx => exchangeDelegated(tx, input, authority, sessionSso, personal));
     },
 
     async exchangeHomeWidget(input) {
       const parent = await store.drizzle(db => grantBindingByToken(db, input.parentTokenHash));
-      const authority =
+      const [authority, personal, sessionSso] = await Promise.all([
         parent === null
-          ? null
-          : await resolveOrgAuthorityOrNull(
+          ? Promise.resolve<OrgAuthorityAnswer | null>(null)
+          : resolveOrgAuthorityOrNull(
               ports,
               parent.accountId,
               parent.orgId ?? input.orgId,
@@ -424,9 +468,13 @@ export function identityStoreGrants(
               {
                 requireSsoAuthority: input.scope === KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
               }
-            );
-      const personal = await personalSsoOf(parent);
-      return store.transaction(tx => exchangeWidget(tx, input, authority, personal));
+            ),
+        personalSsoOf(parent),
+        sessionSsoOf(parent),
+      ]);
+      return store.transaction(tx => exchangeWidget(tx, input, authority, sessionSso, personal));
     },
+
+    consumeJti: use => store.drizzle(db => consumeJtiUse(db, use)),
   };
 }

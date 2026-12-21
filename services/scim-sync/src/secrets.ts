@@ -1,6 +1,6 @@
 import {
-  brokerProofFromEnv,
   SecretUnavailableError,
+  workerBrokerProofFromEnv,
   workerSecretsFor,
   type BundleBinding,
   type SecretsExecutionContext,
@@ -9,8 +9,7 @@ import {
 export type StsBrokerEnv = { STS_BROKER_CALLER_HMAC_KEY?: string; ENVIRONMENT?: string };
 
 export function stsBrokerProof(env: StsBrokerEnv) {
-  const environment = env.ENVIRONMENT === 'development' ? 'development' : 'production';
-  return brokerProofFromEnv(env, 'cloudflare-scim-sync', environment);
+  return workerBrokerProofFromEnv(env, 'cloudflare-scim-sync', env.ENVIRONMENT);
 }
 
 /**
@@ -27,7 +26,7 @@ const BINDINGS = {
 
 /**
  * The legacy shared secret a non-production deployment sends, read from its binding.
- * It is not an STS name: production pins `web:scim.sync` tokens (`productionWebInternalAuth`), so
+ * It is not an STS name: production pins `web:scim.sync` tokens (`webInternalSender`), so
  * no policy grants it.
  */
 const LEGACY_INTERNAL_API_SECRET = 'INTERNAL_API_SECRET';

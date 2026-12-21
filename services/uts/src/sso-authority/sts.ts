@@ -1,7 +1,10 @@
 import {
   UTS_AUTHORITY_VERSION_HEADER,
+  UTS_SERVICE_ACCOUNTS_HEADER,
+  UTS_ORG_SERVICE_ACCOUNT_CREATE_PATH,
   UTS_ORGS_LIST_PATH,
   UTS_ORGS_LIST_SCOPE,
+  UtsOrgServiceAccountCreateResponseSchema,
   UTS_ORGS_PURPOSE_HEADER,
   UTS_ORGS_PURPOSE_SIGNIN,
   UTS_PENDING_WORKOS_INVITE_HEADER,
@@ -13,12 +16,17 @@ import {
   UtsSsoResolveResponseSchema,
   signInAdmissionOf,
 } from '@kilocode/uts-contracts';
-import type { BrokerProofOptions } from '@kilocode/sts-contracts';
+
 import type { WaitUntil } from '../db/client';
 import type { Env, UtsConfig } from '../env';
 import { readBoundedText } from '../request-body';
-import { postWeb } from '../web-internal';
-import type { OrgsDirectory, SignInOrgAdmission, SsoAuthority } from './ports';
+import { postWeb, type WebBrokerProof } from '../web-internal';
+import type {
+  OrgsDirectory,
+  ServiceAccountCreator,
+  SignInOrgAdmission,
+  SsoAuthority,
+} from './ports';
 
 /** The step of the call that refused it; ids and outcomes only, never a token or an input. */
 type AuthorityStage = 'unavailable' | 'token' | 'request' | 'http' | 'response';
@@ -65,14 +73,11 @@ async function readWebAnswer(
   context: WaitUntil,
   call: { scope: string; path: string; body: unknown; headers?: Record<string, string> },
   event: 'uts.sso_authority.failed' | 'uts.orgs_directory.failed',
-  brokerProof?: BrokerProofOptions
+  brokerProof: WebBrokerProof
 ): Promise<{ body: unknown; headers: Headers } | null> {
   const startedAt = Date.now();
   const elapsed = () => Date.now() - startedAt;
-  const posted = await postWeb(binding, config, context, {
-    ...call,
-    ...(brokerProof === undefined ? {} : { brokerProof }),
-  });
+  const posted = await postWeb(binding, config, context, { ...call, brokerProof });
   if (posted.status === 'unavailable') {
     logAuthorityFailed(event, {
       stage: 'unavailable',
@@ -139,7 +144,7 @@ export function stsSsoAuthority(
   binding: Env['STS'],
   config: UtsConfig,
   context: WaitUntil,
-  brokerProof?: BrokerProofOptions
+  brokerProof: WebBrokerProof
 ): SsoAuthority {
   return async input => {
     const answer = await readWebAnswer(
@@ -174,7 +179,7 @@ export function stsOrgsDirectory(
   binding: Env['STS'],
   config: UtsConfig,
   context: WaitUntil,
-  brokerProof?: BrokerProofOptions
+  brokerProof: WebBrokerProof
 ): OrgsDirectory {
   return async input => {
     const answer = await readWebAnswer(
@@ -185,12 +190,43 @@ export function stsOrgsDirectory(
         scope: UTS_ORGS_LIST_SCOPE,
         path: UTS_ORGS_LIST_PATH,
         body: input,
-        headers: { [UTS_AUTHORITY_VERSION_HEADER]: '1' },
+        headers: {
+          [UTS_AUTHORITY_VERSION_HEADER]: '1',
+          [UTS_SERVICE_ACCOUNTS_HEADER]: '1',
+        },
       },
       'uts.orgs_directory.failed',
       brokerProof
     );
     const parsed = UtsOrgsListResponseSchema.safeParse(answer?.body);
+    return parsed.success ? parsed.data : { outcome: 'retry' };
+  };
+}
+
+/**
+ * Creates a new Service Account for an organization on behalf of an owner/admin approving
+ * an inference-only Third-Party OAuth 2.1 consent request.
+ */
+export function stsServiceAccountCreator(
+  binding: Env['STS'],
+  config: UtsConfig,
+  context: WaitUntil,
+  brokerProof: WebBrokerProof
+): ServiceAccountCreator {
+  return async input => {
+    const answer = await readWebAnswer(
+      binding,
+      config,
+      context,
+      {
+        scope: UTS_ORGS_LIST_SCOPE,
+        path: UTS_ORG_SERVICE_ACCOUNT_CREATE_PATH,
+        body: input,
+      },
+      'uts.orgs_directory.failed',
+      brokerProof
+    );
+    const parsed = UtsOrgServiceAccountCreateResponseSchema.safeParse(answer?.body);
     return parsed.success ? parsed.data : { outcome: 'retry' };
   };
 }
@@ -209,7 +245,7 @@ export function stsSignInOrgAdmission(
   binding: Env['STS'],
   config: UtsConfig,
   context: WaitUntil,
-  brokerProof?: BrokerProofOptions
+  brokerProof: WebBrokerProof
 ): SignInOrgAdmission {
   return async input => {
     const answer = await readWebAnswer(

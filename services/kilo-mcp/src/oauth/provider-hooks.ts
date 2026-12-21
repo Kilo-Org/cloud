@@ -27,7 +27,10 @@ import type {
 import type { AnalyticsIdentity, McpAnalytics, OAuthFailureDetail } from '../analytics';
 
 /** The argument the provider passes to its `onError` hook. */
-export type OAuthProviderError = Parameters<NonNullable<OAuthProviderOptions['onError']>>[0];
+export type OAuthProviderError = Omit<
+  Parameters<NonNullable<OAuthProviderOptions['onError']>>[0],
+  'internal' | 'request'
+>;
 
 export type ProviderHookDeps = {
   /** Best-effort sign-in analytics; never awaited and never allowed to throw. */

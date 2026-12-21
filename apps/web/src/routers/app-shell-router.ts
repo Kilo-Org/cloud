@@ -6,22 +6,17 @@ import {
   assertSignedOrganizationTarget,
   ensureMemberOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
-import { createAppShellHandoff } from '@/lib/app-shell/handoff-token';
 import {
-  APP_SHELL_HANDOFF_PATH,
+  APP_SHELL_HANDOFF_START_PATH,
   appShellTargetSchema,
-  buildAppShellTargetPath,
   organizationIdOfTarget,
 } from '@/lib/app-shell/shell-paths';
 
 /**
  * The bridge the native app uses to open a page it cannot render itself. The
- * mint is authenticated, so the token names the caller; the mutation decides
- * the shell path, so the browser cannot be pointed anywhere else. The token is
- * bound to the account's current web-session pepper, so a session revocation
- * between this mint and the consume leaves it unusable.
- *
- * With UTS issuance, the browser start route replaces this legacy mint.
+ * mutation is authenticated and decides the shell target, so the browser cannot
+ * be pointed anywhere else; it returns the UTS-bound browser start URL rather
+ * than minting an unbound hand-off token.
  */
 export const appShellRouter = createTRPCRouter({
   mintHandoff: baseProcedure.input(appShellTargetSchema).mutation(async ({ ctx, input }) => {
@@ -34,25 +29,24 @@ export const appShellRouter = createTRPCRouter({
         message: 'Organization-scoped credentials cannot start an app-shell session',
       });
     }
-    // Installed app builds still call this mint. The browser start route
-    // (`/app-shell/handoff/start`) is the UTS-session path; this procedure keeps the legacy
-    // pepper-bound hand-off until those builds drain.
+    // Installed app builds still call this mutation. It routes them through the
+    // browser start flow, which binds the hand-off to the browser's own UTS
+    // session; no unbound hand-off token is minted here.
     const organizationId = organizationIdOfTarget(input);
     if (organizationId) {
       // The credential's signed organization and its live SSO policy decide
-      // before the hand-off is minted for that target.
+      // before the browser start flow is offered for that target.
       assertSignedOrganizationTarget(ctx, organizationId);
       await ensureMemberOrganizationAccess(ctx.user, organizationId);
       await assertOrganizationSso(ctx, organizationId);
     }
-    const token = await createAppShellHandoff({
-      userId: ctx.user.id,
-      targetPath: buildAppShellTargetPath(input),
-      utsSessionId: null,
-    });
+    const query = new URLSearchParams();
+    for (const [key, value] of Object.entries(input)) {
+      if (value !== undefined) query.set(key, value);
+    }
 
     return {
-      path: `${APP_SHELL_HANDOFF_PATH}?${new URLSearchParams({ token }).toString()}`,
+      path: `${APP_SHELL_HANDOFF_START_PATH}?${query.toString()}`,
     };
   }),
 });

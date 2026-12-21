@@ -43,6 +43,7 @@ function service() {
     missing: [],
   }));
   return new TokenMintingService({
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     HYPERDRIVE: { connectionString: 'postgres://test' },
     NEXTAUTH_SECRET: {
       get: async () => {

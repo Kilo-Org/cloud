@@ -1,5 +1,7 @@
 import type { AuditEvent } from '@kilocode/sts-contracts';
 import { z } from 'zod';
+import type { OidcTokenBinding } from '../env';
+import { readBoundedResponse } from './bounded-response';
 import { errorName } from './error-name';
 import { timedFetch } from './timed-fetch';
 
@@ -65,8 +67,6 @@ const RequiredLogSchema = z.object({
 
 const AuditLogsResponseSchema = z.object({ auditLogs: z.array(z.unknown()) });
 
-const MetadataRecordSchema = z.record(z.string(), z.unknown());
-
 /** One appended JSONL line: only fields an incident responder needs. */
 export type SanitizedInfisicalAuditLog = {
   id: string;
@@ -119,9 +119,12 @@ function optionalInteger(value: unknown, max: number): number | null {
     : null;
 }
 
+const EMPTY_RECORD: Record<string, unknown> = Object.freeze({});
+
 function recordOf(value: unknown): Record<string, unknown> {
-  const parsed = MetadataRecordSchema.safeParse(value);
-  return parsed.success ? parsed.data : {};
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : EMPTY_RECORD;
 }
 
 export type SanitizeResult =
@@ -267,6 +270,8 @@ export type InfisicalPage = {
 
 export type InfisicalWindow = {
   logs: SanitizedInfisicalAuditLog[];
+  /** The canonical sorted JSONL body of `logs`, assembled once from the retained lines. */
+  jsonl: string;
   bytes: number;
 };
 
@@ -317,44 +322,12 @@ function spendRequest(budget: FetchBudget): void {
  * the bound is refused before `JSON.parse` can allocate on it.
  */
 async function readBoundedBody(response: Response, limit: number): Promise<Uint8Array> {
-  const declared = response.headers.get('content-length');
-  if (declared !== null && Number(declared) > limit) {
-    await response.body?.cancel().catch(() => undefined);
-    // An oversized (but well-formed) page is split by time; malformed bytes are body errors.
-    throw new InfisicalAuditFetchError('size');
-  }
-  if (response.body === null) return new Uint8Array();
-  // The platform types the body as `ReadableStream<unknown>`; the reader yields
-  // `unknown` and each chunk is checked before use.
-  const stream: ReadableStream<unknown> = response.body;
-  const reader = stream.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!(value instanceof Uint8Array)) {
-        await reader.cancel();
-        throw new InfisicalAuditFetchError('body');
-      }
-      total += value.byteLength;
-      if (total > limit) {
-        await reader.cancel();
-        throw new InfisicalAuditFetchError('size');
-      }
-      chunks.push(value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  const joined = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    joined.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return joined;
+  const result = await readBoundedResponse(response, limit);
+  if (result.ok) return result.bytes;
+  if (result.reason === 'failed') throw result.error;
+  // An oversized (but well-formed) page is split by time; malformed bytes are body errors.
+  if (result.reason === 'too_large') throw new InfisicalAuditFetchError('size');
+  throw new InfisicalAuditFetchError('body');
 }
 
 /**
@@ -434,13 +407,29 @@ export async function fetchInfisicalAuditPage(
   return { logs, bytes, more: parsed.data.auditLogs.length >= limit };
 }
 
-type RangeResult = { logs: SanitizedInfisicalAuditLog[]; bytes: number };
+type SerializedLog = { log: SanitizedInfisicalAuditLog; line: string };
+type RangeResult = { entries: SerializedLog[]; bytes: number };
 
-/** The retained-window charge of accepted logs: their sanitized JSONL bytes, never raw pages. */
-function sanitizedBytes(logs: readonly SanitizedInfisicalAuditLog[]): number {
-  const encoder = new TextEncoder();
+/** The UTF-8 byte length of `text`, exactly as `TextEncoder` would encode it, without allocating. */
+function utf8ByteLength(text: string): number {
   let bytes = 0;
-  for (const log of logs) bytes += encoder.encode(`${JSON.stringify(log)}\n`).byteLength;
+  for (let index = 0; index < text.length; index++) {
+    const code = text.charCodeAt(index);
+    if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff) {
+      const next = index + 1 < text.length ? text.charCodeAt(index + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        index += 1;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      // A non-BMP pair was handled above; a lone low surrogate encodes as U+FFFD (3 bytes).
+      bytes += 3;
+    }
+  }
   return bytes;
 }
 
@@ -471,15 +460,17 @@ async function fetchRange(
 ): Promise<RangeResult> {
   const rangeStartBytes = retained.bytes;
   let budgetExceeded = false;
-  /** Charges one unique row against the remaining window budget before it is retained. */
-  const charge = (log: SanitizedInfisicalAuditLog): void => {
-    const cost = sanitizedBytes([log]);
+  /** Charges one unique row against the remaining window budget and retains its JSONL line. */
+  const charge = (log: SanitizedInfisicalAuditLog): SerializedLog => {
+    const line = JSON.stringify(log);
+    const cost = utf8ByteLength(line) + 1;
     if (retained.bytes + cost > INFISICAL_AUDIT_MAX_WINDOW_BYTES) {
       retained.bytes = rangeStartBytes;
       budgetExceeded = true;
       throw new InfisicalAuditFetchError('size');
     }
     retained.bytes += cost;
+    return { log, line };
   };
   const pageAt = (offset: number, limit?: number) =>
     fetchInfisicalAuditPage(
@@ -495,14 +486,14 @@ async function fetchRange(
   if (!pageByOffset) {
     const result = await pageAt(0);
     if (result.more) throw new InfisicalAuditFetchError('split');
-    for (const log of result.logs) charge(log);
-    return { logs: result.logs, bytes: retained.bytes - rangeStartBytes };
+    const entries = result.logs.map(log => charge(log));
+    return { entries, bytes: retained.bytes - rangeStartBytes };
   }
   let limit: number = INFISICAL_AUDIT_PAGE_LIMIT;
   let unstableAttempts = 0;
   while (unstableAttempts < 2) {
     retained.bytes = rangeStartBytes;
-    const byId = new Map<string, SanitizedInfisicalAuditLog>();
+    const byId = new Map<string, SerializedLog>();
     let firstPageIds: string[] = [];
     let firstPageMore = false;
     let duplicated = false;
@@ -521,8 +512,7 @@ async function fetchRange(
         for (const log of result.logs) {
           if (byId.has(log.id)) duplicated = true;
           else {
-            charge(log);
-            byId.set(log.id, log);
+            byId.set(log.id, charge(log));
           }
         }
         if (duplicated) break;
@@ -535,8 +525,8 @@ async function fetchRange(
       }
       // One short page: the range is complete as read; no offset walk happened to verify.
       if (pages === 1 && !firstPageMore && !duplicated) {
-        const logs = [...byId.values()];
-        return { logs, bytes: retained.bytes - rangeStartBytes };
+        const entries = [...byId.values()];
+        return { entries, bytes: retained.bytes - rangeStartBytes };
       }
       const again = await pageAt(0, limit);
       const againIds = again.logs.map(log => log.id);
@@ -546,8 +536,8 @@ async function fetchRange(
         againIds.length === firstPageIds.length &&
         againIds.every((id, index) => id === firstPageIds[index]);
       if (stable) {
-        const logs = [...byId.values()];
-        return { logs, bytes: retained.bytes - rangeStartBytes };
+        const entries = [...byId.values()];
+        return { entries, bytes: retained.bytes - rangeStartBytes };
       }
       unstableAttempts++;
     } catch (error) {
@@ -625,7 +615,7 @@ async function fetchAdaptive(
       budget,
       retained
     );
-    return { logs: [...left.logs, ...right.logs], bytes: left.bytes + right.bytes };
+    return { entries: [...left.entries, ...right.entries], bytes: left.bytes + right.bytes };
   }
 }
 
@@ -655,9 +645,13 @@ export async function fetchInfisicalAuditWindow(
     budget,
     retained
   );
-  const byId = new Map<string, SanitizedInfisicalAuditLog>();
-  for (const log of fetched.logs) if (!byId.has(log.id)) byId.set(log.id, log);
-  return { logs: [...byId.values()], bytes: retained.bytes };
+  const byId = new Map<string, SerializedLog>();
+  for (const entry of fetched.entries) {
+    if (!byId.has(entry.log.id)) byId.set(entry.log.id, entry);
+  }
+  const entries = [...byId.values()].sort((left, right) => left.log.id.localeCompare(right.log.id));
+  const jsonl = entries.length === 0 ? '' : `${entries.map(entry => entry.line).join('\n')}\n`;
+  return { logs: entries.map(entry => entry.log), jsonl, bytes: retained.bytes };
 }
 
 const SanitizedLogSchema = z.object({
@@ -705,5 +699,70 @@ export function parseInfisicalJsonl(text: string): SanitizedInfisicalAuditLog[] 
 /** An error class name only; a URL or body could carry tenant data. */
 export function infisicalExportErrorDetail(error: unknown): string {
   if (error instanceof InfisicalAuditFetchError) return `${error.name}:${error.stage}`;
+  if (error instanceof InfisicalAuditAuthError) return error.detail;
   return errorName(error);
+}
+
+export const INFISICAL_JWT_AUTH_LOGIN_PATH = '/api/v1/auth/jwt-auth/login';
+const INFISICAL_JWT_AUTH_MAX_RESPONSE_BYTES = 64 * 1024;
+const JwtAuthLoginResponseSchema = z.object({ accessToken: z.string().min(1) });
+
+/** `detail` is a fixed code; it never carries a JWT, an access token, or a response body. */
+export class InfisicalAuditAuthError extends Error {
+  readonly detail: string;
+  constructor(detail: string) {
+    super(`Infisical OIDC login failed: ${detail}`);
+    this.name = 'InfisicalAuditAuthError';
+    this.detail = detail;
+  }
+}
+
+/** Exchanges the Worker's OIDC token for a short-lived Infisical access token (JWT Auth). */
+export async function exchangeInfisicalOidcToken(
+  baseUrl: string,
+  identityId: string,
+  oidc: OidcTokenBinding,
+  http: typeof fetch
+): Promise<string> {
+  let jwt: string;
+  try {
+    jwt = await oidc.getToken();
+  } catch {
+    throw new InfisicalAuditAuthError('oidc_get_token_failed');
+  }
+  if (jwt.trim() === '') throw new InfisicalAuditAuthError('oidc_token_empty');
+
+  const url = `${baseUrl.replace(/\/+$/, '')}${INFISICAL_JWT_AUTH_LOGIN_PATH}`;
+  try {
+    return await timedFetch(
+      http,
+      url,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify({ identityId, jwt }),
+      },
+      INFISICAL_AUDIT_TIMEOUT_MS,
+      'Infisical OIDC login',
+      async response => {
+        if (!response.ok) {
+          await response.body?.cancel().catch(() => undefined);
+          throw new InfisicalAuditAuthError(`oidc_login_http_${response.status}`);
+        }
+        let payload: unknown;
+        try {
+          const bytes = await readBoundedBody(response, INFISICAL_JWT_AUTH_MAX_RESPONSE_BYTES);
+          payload = JSON.parse(new TextDecoder().decode(bytes));
+        } catch {
+          throw new InfisicalAuditAuthError('oidc_login_invalid_response');
+        }
+        const parsed = JwtAuthLoginResponseSchema.safeParse(payload);
+        if (!parsed.success) throw new InfisicalAuditAuthError('oidc_login_invalid_response');
+        return parsed.data.accessToken;
+      }
+    );
+  } catch (error) {
+    if (error instanceof InfisicalAuditAuthError) throw error;
+    throw new InfisicalAuditAuthError('oidc_login_fetch_failed');
+  }
 }

@@ -1,6 +1,6 @@
-import { and, eq, gt, lt, sql } from 'drizzle-orm';
+import { and, eq, lt, sql } from 'drizzle-orm';
 import { auditClientId } from '../audit/write';
-import type { UtsDb } from '../db/client';
+import { statementFailure, type UtsDb } from '../db/client';
 import {
   appAttestKeys,
   authorizationCodes,
@@ -34,6 +34,90 @@ const EXCHANGE_PLAY_DECODES_PER_DAY = 5000;
 /** The day Google's Play Integrity quota resets on, as the `play_decode_budget_guard` trigger reads it. */
 const pacificDay = sql<string>`(now() at time zone 'America/Los_Angeles')::date`;
 
+type ClaimRow = {
+  outcome: string;
+  recheck: boolean | null;
+  accountId: string | null;
+  publicKey: Uint8Array | null;
+  signCount: string | null;
+};
+
+const MAX_CLAIM_ATTEMPTS = 2;
+
+function mapClaimRow(row: ClaimRow): ClaimResult {
+  switch (row.outcome) {
+    case 'claimed': {
+      if (row.accountId === null) {
+        throw new Error('claimCodeAttestation claimed without an account');
+      }
+      return {
+        outcome: 'claimed',
+        accountId: row.accountId,
+        storedKey:
+          row.publicKey === null
+            ? null
+            : { publicKey: row.publicKey, signCount: Number(row.signCount) },
+      };
+    }
+    case 'attested':
+    case 'proof_required':
+    case 'unknown_key':
+    case 'busy':
+    case 'refused':
+    case 'reused':
+    case 'invalid_grant':
+      return { outcome: row.outcome };
+    default:
+      throw new Error(`claimCodeAttestation returned unexpected outcome ${row.outcome}`);
+  }
+}
+
+/**
+ * Fresh READ COMMITTED decision read used only when the single-statement claim waited on a code
+ * lock or hit the conflicting upsert. All CTEs of one statement share a snapshot taken before
+ * `locked_code` waits, so they cannot see an attestation inserted by the transaction that held
+ * that lock; this second, unlocked statement takes its snapshot after that transaction committed.
+ */
+async function readClaimDecision(
+  tx: UtsDb,
+  input: ClaimInput,
+  hash: Buffer,
+  proofType: string | null,
+  keyId: Buffer | null
+): Promise<string> {
+  const { rows } = await tx.execute<{ outcome: string }>(sql`
+    select
+      case
+        when c.code_hash is null then 'invalid_grant'
+        when (c.expires_at > now() and c.client_kind = 'first_party'
+          and c.client_id = ${input.clientId} and c.redirect_uri = ${input.redirectUri}
+          and c.code_challenge = ${input.codeChallenge}
+          and c.dpop_jkt = ${bytes(input.dpopJkt)}) is not true then
+          case when c.status::text = 'consumed' then 'reused' else 'invalid_grant' end
+        when a.state::text in ('attested', 'exempt') then 'attested'
+        when a.state::text = 'refused' then 'refused'
+        when c.status::text = 'consumed' then 'invalid_grant'
+        when a.claimed_at > now() - interval '15 seconds' then 'busy'
+        when ${proofType}::text is null then 'proof_required'
+        when ${proofType}::text = 'app_attest_assertion'
+          and not exists (select 1 from ${key} k where k.key_id = ${keyId}) then 'unknown_key'
+        else 'claimable'
+      end as outcome
+    from (select 1) anchor
+    left join ${code} c on c.code_hash = ${hash}
+    left join ${claim} a on a.code_hash = ${hash}
+  `);
+  const row = rows[0];
+  if (!row) throw new Error('claimCodeAttestation decision returned no row');
+  return row.outcome;
+}
+
+/**
+ * Runs one single-statement claim inside a bounded transaction, rechecking in a fresh statement
+ * only when the statement's snapshot could have missed a concurrent claim or key (a conflict,
+ * missing proof, unknown key, or a matched code consumed while the claim waited on its lock). The
+ * fast path remains one statement.
+ */
 export async function claimCodeAttestation(tx: UtsDb, input: ClaimInput): Promise<ClaimResult> {
   requireInputs(
     input.codeHash,
@@ -44,55 +128,174 @@ export async function claimCodeAttestation(tx: UtsDb, input: ClaimInput): Promis
     input.claimId
   );
   const { proof } = input;
-  if (proof && (proof.type === 'play_integrity') !== (proof.keyId === null))
-    throw dbInputError('22004');
+  const keylessProof =
+    proof !== null && (proof.type === 'play_integrity' || proof.type === 'e2e_ed25519');
+  if (proof && keylessProof !== (proof.keyId === null)) throw dbInputError('22004');
   const hash = bytes(input.codeHash);
-  const [storedCode] = await tx
-    .select({
-      status: code.status,
-      accountId: code.accountId,
-      matches: sql<boolean>`
-    (${code.expiresAt} > now() and ${code.clientKind} = 'first_party' and ${code.clientId} = ${input.clientId}
-      and ${code.redirectUri} = ${input.redirectUri} and ${code.codeChallenge} = ${input.codeChallenge}
-      and ${code.dpopJkt} = ${bytes(input.dpopJkt)}) is true`,
-    })
-    .from(code)
-    .where(eq(code.codeHash, hash))
-    .for('update');
-  if (!storedCode) return { outcome: 'invalid_grant' };
-  if (!storedCode.matches)
-    return { outcome: storedCode.status === 'consumed' ? 'reused' : 'invalid_grant' };
-
-  const [existing] = await tx
-    .select({ state: claim.state, busy: gt(claim.claimedAt, expiredLease) })
-    .from(claim)
-    .where(eq(claim.codeHash, hash))
-    .for('update');
-  if (existing?.state === 'attested' || existing?.state === 'exempt')
-    return { outcome: 'attested' };
-  if (existing?.state === 'refused') return { outcome: 'refused' };
-  if (storedCode.status === 'consumed') return { outcome: 'invalid_grant' };
-  if (existing?.busy) return { outcome: 'busy' };
-  if (!proof) return { outcome: 'proof_required' };
-
-  const keyId = proof.keyId === null ? null : bytes(proof.keyId);
-  let storedKey: Extract<ClaimResult, { outcome: 'claimed' }>['storedKey'] = null;
-  if (proof.type === 'app_attest_assertion') {
-    const [stored] = await tx
-      .select({ publicKey: key.publicKey, signCount: key.signCount })
-      .from(key)
-      .where(eq(key.keyId, sql`${keyId}`));
-    if (!stored) return { outcome: 'unknown_key' };
-    storedKey = { publicKey: stored.publicKey, signCount: Number(stored.signCount) };
-  }
-  await tx.execute(sql`
-    insert into ${claim} (${col(claim.codeHash)}, ${col(claim.attestationType)}, ${col(claim.keyId)}, ${col(claim.claimId)})
-    values (${hash}, ${proof.type}, ${keyId}, ${input.claimId})
-    on conflict on constraint code_attestations_pkey do update
-    set ${col(claim.attestationType)} = excluded.attestation_type, ${col(claim.keyId)} = excluded.key_id,
-    ${col(claim.claimId)} = excluded.claim_id, ${col(claim.claimedAt)} = now()
+  const proofType = proof?.type ?? null;
+  const keyId = proof?.keyId ? bytes(proof.keyId) : null;
+  for (let attempt = 0; ; attempt += 1) {
+    const { rows } = await tx.execute<ClaimRow>(sql`
+    with locked_code as materialized (
+      select
+        c.status::text as status,
+        c.account_id::text as account_id,
+        (c.expires_at > now() and c.client_kind = 'first_party'
+          and c.client_id = ${input.clientId} and c.redirect_uri = ${input.redirectUri}
+          and c.code_challenge = ${input.codeChallenge}
+          and c.dpop_jkt = ${bytes(input.dpopJkt)}) is true as matches
+      from ${code} c
+      where c.code_hash = ${hash}
+      for update of c
+    ),
+    locked_claim as materialized (
+      select
+        a.state::text as state,
+        (a.claimed_at > now() - interval '15 seconds') as busy
+      from ${claim} a
+      join locked_code c on c.matches
+      where a.code_hash = ${hash}
+      for update of a
+    ),
+    claim_base as materialized (
+      select
+        exists (select 1 from locked_code) as code_found,
+        (select status from locked_code) as code_status,
+        (select account_id from locked_code) as account_id,
+        coalesce((select matches from locked_code), false) as matches,
+        (select state from locked_claim) as claim_state,
+        coalesce((select busy from locked_claim), false) as busy
+    ),
+    eligible as materialized (
+      select
+        b.account_id,
+        case
+          when not b.code_found then 'invalid_grant'
+          when not b.matches then
+            case when b.code_status = 'consumed' then 'reused' else 'invalid_grant' end
+          when b.claim_state in ('attested', 'exempt') then 'attested'
+          when b.claim_state = 'refused' then 'refused'
+          when b.code_status = 'consumed' then 'invalid_grant'
+          when b.busy then 'busy'
+          when ${proofType}::text is null then 'proof_required'
+          else 'check_key'
+        end as preliminary,
+        (b.matches and b.code_status = 'consumed') as consumed_recheck
+      from claim_base b
+    ),
+    stored_key as materialized (
+      select k.public_key, k.sign_count
+      from ${key} k
+      cross join eligible e
+      where e.preliminary = 'check_key'
+        and ${proofType}::text = 'app_attest_assertion'
+        and k.key_id = ${keyId}
+    ),
+    decision as materialized (
+      select
+        case
+          when e.preliminary = 'check_key' then
+            case
+              when ${proofType}::text = 'app_attest_assertion'
+                and not exists (select 1 from stored_key) then 'unknown_key'
+              else 'claimed'
+            end
+          else e.preliminary
+        end as outcome,
+        e.account_id,
+        e.consumed_recheck
+      from eligible e
+    ),
+    upserted as (
+      insert into ${claim} (
+        ${col(claim.codeHash)}, ${col(claim.attestationType)},
+        ${col(claim.keyId)}, ${col(claim.claimId)}
+      )
+      select
+        ${hash}::bytea, ${proofType}::uts.attestation_type,
+        ${keyId}::bytea, ${input.claimId}::uuid
+      from decision
+      where outcome = 'claimed'
+      on conflict on constraint code_attestations_pkey do update
+      set ${col(claim.attestationType)} = excluded.attestation_type,
+        ${col(claim.keyId)} = excluded.key_id,
+        ${col(claim.claimId)} = excluded.claim_id,
+        ${col(claim.claimedAt)} = now()
+      where ${claim.state} = 'verifying'
+        and ${claim.claimedAt} <= now() - interval '15 seconds'
+      returning 1
+    )
+    select
+      case
+        when d.outcome = 'claimed' and not exists (select 1 from upserted) then 'busy'
+        else d.outcome
+      end as outcome,
+      (
+        d.outcome in ('proof_required', 'unknown_key')
+        or (d.outcome = 'claimed' and not exists (select 1 from upserted))
+        or (d.outcome = 'invalid_grant' and d.consumed_recheck)
+      ) as recheck,
+      d.account_id as "accountId",
+      k.public_key as "publicKey",
+      k.sign_count::text as "signCount"
+    from decision d
+    left join stored_key k on d.outcome = 'claimed'
   `);
-  return { outcome: 'claimed', accountId: storedCode.accountId, storedKey };
+    const row = rows[0];
+    if (!row) throw new Error('claimCodeAttestation returned no row');
+    if (!row.recheck) return mapClaimRow(row);
+    const decision = await readClaimDecision(tx, input, hash, proofType, keyId);
+    if (decision === 'claimable') {
+      if (attempt + 1 < MAX_CLAIM_ATTEMPTS) continue;
+      return { outcome: 'busy' };
+    }
+    if (
+      decision === 'invalid_grant' ||
+      decision === 'reused' ||
+      decision === 'attested' ||
+      decision === 'refused' ||
+      decision === 'busy' ||
+      decision === 'proof_required' ||
+      decision === 'unknown_key'
+    ) {
+      return { outcome: decision };
+    }
+    throw new Error(`claimCodeAttestation returned unexpected outcome ${decision}`);
+  }
+}
+
+/**
+ * Thrown inside the claim transaction when the Play decode budget cannot be reserved, so the
+ * bounded transaction rolls back the code claim instead of committing it.
+ */
+export class PlayDecodeBudgetExhausted extends Error {
+  override name = 'PlayDecodeBudgetExhausted';
+  constructor() {
+    super('the daily Play decode budget is exhausted');
+  }
+}
+
+/**
+ * Claims one Play Integrity code exchange and reserves its decode in one bounded transaction:
+ * a non-claimed outcome reserves nothing, and a spent budget or a partial first-insert-of-day
+ * race rolls the claim back so it is never committed.
+ */
+export async function claimPlayCodeAttestation(
+  tx: UtsDb,
+  input: ClaimInput,
+  clientIp?: string | null
+): Promise<ClaimResult> {
+  const claimed = await claimCodeAttestation(tx, input);
+  if (claimed.outcome !== 'claimed') return claimed;
+  let reserved: boolean;
+  try {
+    reserved = await reservePlayDecode(tx, claimed.accountId, clientIp);
+  } catch (error) {
+    if (statementFailure(error)?.sqlState === '22012') throw new PlayDecodeBudgetExhausted();
+    throw error;
+  }
+  if (!reserved) throw new PlayDecodeBudgetExhausted();
+  return claimed;
 }
 
 export async function settleCodeAttestation(tx: UtsDb, input: SettleInput): Promise<SettleOutcome> {
@@ -101,6 +304,9 @@ export async function settleCodeAttestation(tx: UtsDb, input: SettleInput): Prom
   if (result.kind === 'refused' && !/^[a-z_]{1,48}$/.test(result.reason))
     throw dbInputError('22004');
   const hash = bytes(input.codeHash);
+  if (result.kind === 'released') {
+    return (await releaseClaim(tx, hash, input.claimId)) ? 'released' : 'stale';
+  }
   const [existing] = await tx
     .select({
       state: claim.state,
@@ -113,10 +319,6 @@ export async function settleCodeAttestation(tx: UtsDb, input: SettleInput): Prom
     .for('update');
   if (!existing || existing.claimId !== input.claimId || existing.state !== 'verifying')
     return 'stale';
-  if (result.kind === 'released') {
-    await releaseClaim(tx, hash, input.claimId);
-    return 'released';
-  }
 
   let refusal = result.kind === 'refused' ? result.reason : null;
   if (result.kind === 'attested') {
@@ -184,11 +386,13 @@ export async function settleCodeAttestation(tx: UtsDb, input: SettleInput): Prom
   return outcome;
 }
 
-async function releaseClaim(tx: UtsDb, hash: Buffer, claimId: string) {
-  await tx
+async function releaseClaim(tx: UtsDb, hash: Buffer, claimId: string): Promise<boolean> {
+  const released = await tx
     .update(claim)
     .set({ claimedAt: expiredLease, claimId: sql`gen_random_uuid()` })
-    .where(and(eq(claim.codeHash, hash), eq(claim.claimId, claimId)));
+    .where(and(eq(claim.codeHash, hash), eq(claim.claimId, claimId), eq(claim.state, 'verifying')))
+    .returning({ codeHash: claim.codeHash });
+  return released.length > 0;
 }
 
 /** Counts one decode against one budget row of today's Pacific day; false once it holds `cap`. */
@@ -216,51 +420,71 @@ async function countPlayDecode(
  * day, all or neither. False when any is spent. A reservation is never refunded, so a decode
  * that fails still counts. A request without a connecting address counts against the shared
  * unknown-network budget, never for free.
+ *
+ * The three budget rows are inserted or incremented in one autocommit statement, so the shared
+ * daily exchange row's lock is held for no network round trip. They are touched in one global
+ * order (the shared project row first, then the account rows), so a concurrent reservation that
+ * does not see a just-committed row in its snapshot still cannot acquire the account row before
+ * the project row and deadlock. A first-insert-of-day race that updates only some of the three
+ * rows raises SQLSTATE 22012, rolling the partial write back. An autocommit caller
+ * (store.drizzle) translates that rollback to false; inside an explicit transaction it propagates
+ * to `claimPlayCodeAttestation`, which rolls the claim transaction back as budget exhausted.
  */
 export async function reservePlayDecode(
   tx: UtsDb,
   accountId: string,
-  clientIp?: string | null
+  clientIp?: string | null,
+  autocommit = false
 ): Promise<boolean> {
   requireInputs(accountId);
-  await tx.execute(sql`SAVEPOINT play_decode_budget`);
-  let reserved = await countPlayDecode(tx, 'account', accountId, ACCOUNT_PLAY_DECODES_PER_DAY);
-  if (reserved) {
-    reserved = await countNetworkPlayDecode(tx, clientIp ?? null, NETWORK_PLAY_DECODES_PER_DAY);
+  const networkKey =
+    clientIp === null || clientIp === undefined
+      ? sql<string>`'network:0.0.0.0/32'`
+      : sql<string>`'network:' || ${clientNetwork(clientIp)}::text`;
+  try {
+    const { rows } = await tx.execute(sql`
+      WITH wanted(tier, scope, key, cap) AS (
+        VALUES
+          (0, 'project'::text, 'exchange'::text, ${EXCHANGE_PLAY_DECODES_PER_DAY}::int),
+          (1, 'account'::text, ${accountId}::text, ${ACCOUNT_PLAY_DECODES_PER_DAY}::int),
+          (1, 'account'::text, ${networkKey}, ${NETWORK_PLAY_DECODES_PER_DAY}::int)
+      ),
+      budget_day AS (
+        SELECT ${pacificDay} AS day
+      ),
+      allowed AS MATERIALIZED (
+        SELECT NOT EXISTS (
+          SELECT 1
+          FROM wanted w
+          JOIN ${budget} b
+            ON b.${col(budget.scope)} = w.scope AND b.${col(budget.key)} = w.key
+            AND b.${col(budget.day)} = (SELECT day FROM budget_day)
+          WHERE b.${col(budget.decodes)} >= w.cap
+        ) AS ok
+      ),
+      upserted AS (
+        INSERT INTO ${budget} (
+          ${col(budget.scope)}, ${col(budget.key)}, ${col(budget.day)}, ${col(budget.decodes)}
+        )
+        SELECT w.scope, w.key, d.day, 1
+        FROM wanted w CROSS JOIN budget_day d
+        WHERE (SELECT ok FROM allowed)
+        ORDER BY w.tier, w.scope, w.key
+        ON CONFLICT ON CONSTRAINT play_decode_budget_pkey DO UPDATE
+        SET ${col(budget.decodes)} = ${budget.decodes} + 1
+        WHERE ${budget.decodes} < (
+          SELECT w.cap FROM wanted w WHERE w.scope = excluded.scope AND w.key = excluded.key
+        )
+        RETURNING 1
+      )
+      SELECT count(*)::int / CASE WHEN count(*) IN (0, 3) THEN 1 ELSE 0 END AS reserved
+      FROM upserted
+    `);
+    return Number((rows[0] as { reserved?: unknown } | undefined)?.reserved) === 3;
+  } catch (error) {
+    if (autocommit && statementFailure(error)?.sqlState === '22012') return false;
+    throw error;
   }
-  if (reserved) {
-    reserved = await countPlayDecode(tx, 'project', 'exchange', EXCHANGE_PLAY_DECODES_PER_DAY);
-  }
-  // Any budget refused after an earlier one counted: every count of this reservation goes back.
-  if (!reserved) await tx.execute(sql`ROLLBACK TO SAVEPOINT play_decode_budget`);
-  await tx.execute(sql`RELEASE SAVEPOINT play_decode_budget`);
-  return reserved;
-}
-
-/** Counts one decode against the network's budget row of today's Pacific day; false at its cap. */
-async function countNetworkPlayDecode(
-  tx: UtsDb,
-  clientIp: string | null,
-  cap: number
-): Promise<boolean> {
-  const rows = await tx
-    .insert(budget)
-    .values({
-      scope: 'account',
-      key:
-        clientIp === null
-          ? sql<string>`'network:0.0.0.0/32'`
-          : sql<string>`'network:' || ${clientNetwork(clientIp)}::text`,
-      day: pacificDay,
-      decodes: 1,
-    })
-    .onConflictDoUpdate({
-      target: [budget.scope, budget.key, budget.day],
-      set: { decodes: sql`${budget.decodes} + 1` },
-      setWhere: sql`${budget.decodes} < ${cap}`,
-    })
-    .returning({ decodes: budget.decodes });
-  return rows.length !== 0;
 }
 
 /**

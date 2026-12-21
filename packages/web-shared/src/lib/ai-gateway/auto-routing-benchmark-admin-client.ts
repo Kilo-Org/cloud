@@ -14,9 +14,11 @@ import {
   AliasPromotionAcquireResponseSchema,
   AliasPromotionReleaseResponseSchema,
   CUSTOM_ROUTER_BLOCKED_MODELS_PATH,
+  CUSTOM_ROUTER_STATUS_BATCH_PATH,
   CUSTOM_ROUTER_STATUS_PATH,
   CUSTOM_ROUTER_TABLE_PATH,
   CustomRouterBlockedModelsResponseSchema,
+  CustomRouterStatusBatchResponseSchema,
   CustomRouterStatusResponseSchema,
   CustomRoutingTableResponseSchema,
   PAID_BENCHMARK_ADMIN_PATH,
@@ -323,6 +325,19 @@ export function getCustomRouterStatus(request: CustomRouterBenchmarkContext) {
       body: JSON.stringify(request),
     },
     CustomRouterStatusResponseSchema
+  );
+}
+
+export function getCustomRouterStatusesBatch(requests: readonly CustomRouterBenchmarkContext[]) {
+  return fetchBenchmarkAdmin(
+    'benchmarkAdminRead',
+    CUSTOM_ROUTER_STATUS_BATCH_PATH,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ requests }),
+    },
+    CustomRouterStatusBatchResponseSchema
   );
 }
 

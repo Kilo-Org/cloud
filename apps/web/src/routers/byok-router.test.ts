@@ -9,14 +9,14 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', 
   const actual = jest.requireActual<typeof GatewayModelsCache>(
     '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache'
   );
+  const emptyMetadata = {};
+  const emptyModelIds = new Set<string>();
   return {
     ...actual,
     isValidOpenRouterModelId: jest.fn(async () => true),
-    getOpenRouterModelsMetadataFromDatabase: jest.fn(
-      actual.getOpenRouterModelsMetadataFromDatabase
-    ),
-    getVercelModelsMetadataFromDatabase: jest.fn(actual.getVercelModelsMetadataFromDatabase),
-    getVercelLanguageModelIdsFromDatabase: jest.fn(actual.getVercelLanguageModelIdsFromDatabase),
+    getOpenRouterModelsMetadataFromDatabase: jest.fn(async () => emptyMetadata),
+    getVercelModelsMetadataFromDatabase: jest.fn(async () => emptyMetadata),
+    getVercelLanguageModelIdsFromDatabase: jest.fn(async () => emptyModelIds),
   };
 });
 
@@ -1965,15 +1965,8 @@ describe('BYOK Router', () => {
       });
 
       afterEach(() => {
-        const actual = jest.requireActual<typeof GatewayModelsCache>(
-          '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache'
-        );
-        jest
-          .mocked(getVercelModelsMetadataFromDatabase)
-          .mockImplementation(actual.getVercelModelsMetadataFromDatabase);
-        jest
-          .mocked(getVercelLanguageModelIdsFromDatabase)
-          .mockImplementation(actual.getVercelLanguageModelIdsFromDatabase);
+        jest.mocked(getVercelModelsMetadataFromDatabase).mockReset().mockResolvedValue({});
+        jest.mocked(getVercelLanguageModelIdsFromDatabase).mockReset().mockResolvedValue(new Set());
       });
 
       async function createCatalogKey(
@@ -2422,6 +2415,18 @@ describe('BYOK Router', () => {
       await db.insert(ai_gateway_metadata_cache).values(rows);
 
       try {
+        const actual = jest.requireActual<typeof GatewayModelsCache>(
+          '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache'
+        );
+        jest
+          .mocked(getOpenRouterModelsMetadataFromDatabase)
+          .mockImplementation(actual.getOpenRouterModelsMetadataFromDatabase);
+        jest
+          .mocked(getVercelModelsMetadataFromDatabase)
+          .mockImplementation(actual.getVercelModelsMetadataFromDatabase);
+        jest
+          .mocked(getVercelLanguageModelIdsFromDatabase)
+          .mockImplementation(actual.getVercelLanguageModelIdsFromDatabase);
         const caller = await createCallerForUser(ownerUser.id);
         const result = await caller.byok.listSupportedModels();
 
@@ -2443,6 +2448,9 @@ describe('BYOK Router', () => {
             rows.map(row => row.url)
           )
         );
+        jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockReset().mockResolvedValue({});
+        jest.mocked(getVercelModelsMetadataFromDatabase).mockReset().mockResolvedValue({});
+        jest.mocked(getVercelLanguageModelIdsFromDatabase).mockReset().mockResolvedValue(new Set());
       }
     });
 
@@ -2507,18 +2515,9 @@ describe('BYOK Router', () => {
       });
 
       afterEach(() => {
-        const actual = jest.requireActual<typeof GatewayModelsCache>(
-          '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache'
-        );
-        jest
-          .mocked(getOpenRouterModelsMetadataFromDatabase)
-          .mockImplementation(actual.getOpenRouterModelsMetadataFromDatabase);
-        jest
-          .mocked(getVercelModelsMetadataFromDatabase)
-          .mockImplementation(actual.getVercelModelsMetadataFromDatabase);
-        jest
-          .mocked(getVercelLanguageModelIdsFromDatabase)
-          .mockImplementation(actual.getVercelLanguageModelIdsFromDatabase);
+        jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockReset().mockResolvedValue({});
+        jest.mocked(getVercelModelsMetadataFromDatabase).mockReset().mockResolvedValue({});
+        jest.mocked(getVercelLanguageModelIdsFromDatabase).mockReset().mockResolvedValue(new Set());
         jest.mocked(getKiloEmbeddingModelCatalogFromDatabase).mockResolvedValue(null);
         jest.mocked(getOpenRouterTranscriptionModels).mockResolvedValue({ data: [] });
       });

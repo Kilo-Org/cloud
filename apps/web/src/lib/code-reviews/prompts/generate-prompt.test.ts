@@ -14,6 +14,7 @@ import {
 } from './repository-review-instructions';
 import { REVIEW_SUMMARY_HISTORY_START } from '../summary/history';
 import { resolveReviewGuidelines } from '../resolve-review-guidelines';
+import { getPlatformConfig } from './platform-helpers';
 
 jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
   fetchGitHubRepositoryDefaultBranchSha: jest.fn(async () => 'a'.repeat(40)),
@@ -44,6 +45,31 @@ const baseConfig = {
   custom_instructions: '',
   model_slug: 'test-model',
 } satisfies CodeReviewAgentConfig;
+
+describe('getPlatformConfig', () => {
+  it('exposes only prTerm for each platform', () => {
+    expect(getPlatformConfig('github')).toEqual({ prTerm: 'PR' });
+    expect(getPlatformConfig('gitlab')).toEqual({ prTerm: 'MR' });
+    expect(getPlatformConfig('bitbucket')).toEqual({ prTerm: 'PR' });
+  });
+
+  it('uses platform terminology in generated prompts', async () => {
+    const github = await generateReviewPrompt(baseConfig, 'owner/repo', 42);
+    expect(github.prompt).toContain('# CONTEXT FOR THIS PR');
+    expect(github.prompt).toContain('**PR Number:** 42');
+
+    const gitlab = await generateReviewPrompt(baseConfig, 'group/project', 10, {
+      platform: 'gitlab',
+      gitlabContext: { baseSha: 'base123', startSha: 'start123', headSha: 'head123' },
+    });
+    expect(gitlab.prompt).toContain('# CONTEXT FOR THIS MR');
+    expect(gitlab.prompt).toContain('**MR Number:** 10');
+  });
+
+  it('throws for unknown platforms', () => {
+    expect(() => getPlatformConfig('unknown' as never)).toThrow('Unknown platform: unknown');
+  });
+});
 
 describe('generateReviewPrompt', () => {
   it('renders imported blocks in order, labels every source, and gives repository text precedence', async () => {

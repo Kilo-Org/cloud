@@ -1,6 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { LOCAL_STS_ISSUER, STS_ISSUERS } from '@kilocode/sts-contracts';
+import {
+  LOCAL_STS_ISSUER,
+  MANAGER_PRODUCTION_BASE_URL,
+  MANAGER_PRODUCTION_PROJECT_ID,
+  STS_ISSUERS,
+} from '@kilocode/sts-contracts';
 import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
 import { experimental_readRawConfig } from 'wrangler';
@@ -18,6 +23,8 @@ const StsManifestSchema = z.looseObject({
   vars: z.looseObject({
     STS_ISSUER: z.string(),
     STS_ISSUER_SECONDARY: z.string().optional(),
+    MANAGER_BASE_URL: z.string(),
+    MANAGER_PROJECT_ID: z.string(),
   }),
   env: z.looseObject({
     local: z.looseObject({
@@ -111,6 +118,12 @@ describe('checked-in issuer and development-port defaults', () => {
     expect(manifest.env.local.vars.MANAGER_BASE_URL).toBe(managerOrigin);
   });
 
+  it('pins production manager coordinates to the shared contracts', () => {
+    const manifest = stsManifest();
+    expect(manifest.vars.MANAGER_BASE_URL).toBe(MANAGER_PRODUCTION_BASE_URL);
+    expect(manifest.vars.MANAGER_PROJECT_ID).toBe(MANAGER_PRODUCTION_PROJECT_ID);
+  });
+
   it('sets no secondary issuer on STS (the dedicated-zone cutover is complete)', () => {
     const manifest = stsManifest();
     expect(manifest.vars.STS_ISSUER).toBe(STS_ISSUERS.production);
@@ -128,6 +141,33 @@ describe('checked-in issuer and development-port defaults', () => {
 
   it('serves the local STS issuer on the manifest dev port', () => {
     expect(stsManifest().dev.port).toBe(Number(new URL(LOCAL_STS_ISSUER).port));
+  });
+
+  it('keeps github-egress AWS template and bundle verifier aligned with the production STS issuer', () => {
+    const egressTemplate = JSON.parse(
+      readFileSync(join(repoRoot, 'services/github-egress/deploy/aws/template.egress.json'), 'utf8')
+    ) as {
+      Resources: {
+        LaunchTemplate: {
+          Properties: {
+            LaunchTemplateData: {
+              UserData: { 'Fn::Base64': { 'Fn::Sub': string } };
+            };
+          };
+        };
+      };
+    };
+    const userData =
+      egressTemplate.Resources.LaunchTemplate.Properties.LaunchTemplateData.UserData['Fn::Base64'][
+        'Fn::Sub'
+      ];
+    expect(userData).not.toContain('STS_ISSUER_SECONDARY');
+
+    const verifierSource = readFileSync(
+      join(repoRoot, 'services/github-egress/deploy/aws/verify-bundle.mjs'),
+      'utf8'
+    );
+    expect(verifierSource).toContain(`'${STS_ISSUERS.production}'`);
   });
 
   it('points the local stack paths at the development catalog entries', () => {

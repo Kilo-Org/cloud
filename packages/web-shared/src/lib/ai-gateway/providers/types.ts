@@ -128,11 +128,14 @@ export type Provider = {
   /** Anthropic's user profile for `claudeBillingOwner`; every billed request names it. */
   claudeBillingUserProfileId?: string;
   claudeBillingConnectedAt?: string;
+  /** Whether the connection had a stored refusal when routing read it from the replica. */
+  claudeBillingHasRefusal?: boolean;
   /** The caller's key that serves a direct BYOK provider (`getDirectByokKeyLabel`). */
   directByokKeyLabel?: string;
   apiUrl: string;
   apiUrlOverrides: ProviderApiUrlOverrides;
   disableUrlSuffix: boolean;
+  refuseRedirects?: true;
   /** A literal key (BYOK, custom, local fake), or the Kilo gateway key read per request. */
   apiKey: string | ServerSecretApiKey;
   /** Uses bearer authorization unless the provider requires an x-api-key header. */

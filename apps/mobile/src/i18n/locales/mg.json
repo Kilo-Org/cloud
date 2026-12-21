@@ -226,8 +226,8 @@
   },
   "login": {
     "welcome": "Tongasoa",
+    "subtitle": "Midira mba hanohy amin'ny Kilo.",
     "logo": "Famantarana ny Kilo",
-    "openSignInPageInBrowser": "Sokafy ao amin'ny mpitety tranonkala ny pejy fidirana",
     "organizationUsesSso": "Ny fikambananao dia mampiasa fidirana tokana.",
     "continueWithSso": "Tohizo amin'ny SSO",
     "useDifferentEmail": "Mampiasà adiresy mailaka hafa",
@@ -241,11 +241,6 @@
     "codeArrivalHint": "Raha mahafeno ny fepetra ity adiresy ity, dia ho tonga ao anatin'ny iray minitra ny kaody.",
     "verifyCode": "Hamarino ny kaody",
     "resendCode": "Alefaso indray ny kaody",
-    "termsPrefix": "Rehefa manohy ianao dia manaiky ny ",
-    "termsInSentence": "Fepetran'ny serivisy",
-    "terms": "Fepetra",
-    "termsConnector": " sy ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Safidy fidirana fanampiny",
     "passkeyCancelled": "Nofoanana ny fidirana tamin'ny fanalahidin'ny fidirana. Andramo indray.",
     "passkeyNotFound": "Tsy misy fanalahidin'ny fidirana voatahiry ho an'ity fitaovana ity. Midira amin'ny Apple, Google na ny mailakao kosa.",
@@ -258,7 +253,8 @@
     "codeSent": "Nalefa ny kaody",
     "pleaseEnterEmail": "Ampidiro azafady ny adiresy mailakao.",
     "signInCodeField": "Kaody fidirana",
-    "or": "na"
+    "or": "na",
+    "termsLeadIn": "Rehefa manohy ianao dia manaiky ireto:"
   },
   "pendingLink": {
     "description": "Misy kaonty efa mampiasa {{email}}. Midira amin'ny iray amin'ireo fomba fidirany mba hanampiana {{provider}}.",
@@ -377,13 +373,6 @@
     },
     "signInMethods": {
       "title": "Fomba fidirana",
-      "unlink": "Tapaho ny fifandraisana",
-      "unlinkProvider": "Tapaho ny fifandraisana amin'ny {{provider}}",
-      "unlinkTitle": "Hotapahina ve ny fifandraisana amin'ny {{provider}}?",
-      "unlinkMessage": "Tsy ho afaka hiditra amin'ny alalan'ny {{provider}} intsony ianao. Tsy miova ny fomba fidirana hafa anananao.",
-      "unlinked": "Tapaka ny fifandraisana amin'ny {{provider}}",
-      "lastMethod": "Tsy afaka manapaka ny fifandraisana amin'ny hany fomba fidirana anananao ianao. Ampifandraiso aloha ny fomba fidirana hafa.",
-      "notLinked": "Tsy mifandray amin'ny kaontinao intsony ny {{provider}}.",
       "linkAnother": "Ampifandraiso mpamatsy hafa",
       "linkAnotherSubtitle": "Manokatra ny pejin'ny kaonty mifandray ao amin'ny kilo.ai",
       "emptyTitle": "Tsy misy fomba fidirana",
@@ -3337,11 +3326,9 @@
     "aiProvidersTitle": "Mpamatsy modely AI",
     "gatewayTitle": "Kilo Gateway (ny rafitray ao ambadika)",
     "crashReportingTitle": "Tatitra momba ny fijanonana tampoka",
-    "crashReportingNote": "Tsy misy sarin'ny efijery ao amin'ny tatitry ny fijanonana tampoka raha tsy alefa ny fizarana tsy voatery (jereo etsy ambany). Tsy raketinay mihitsy ny firafitry ny singa aseho eo amin'ny efijerynao.",
+    "crashReportingNote": "Tsy misy sarin'ny efijery na ny firafitry ny singa aseho eo amin'ny efijerynao mihitsy ao amin'ny tatitry ny fijanonana tampoka.",
     "productAnalyticsTitle": "Antontanisa fampiasana",
     "productAnalyticsNote": "Tsy alefa any amin'ny antontanisa fampiasana ny votoatin'ny toromarika na ny resaka.",
-    "errorScreenshotsTitle": "Sarin'ny efijery misy hadisoana sy famerenana mijery fotoam-piasana",
-    "errorScreenshotsNote": "Saronana ao amin'ny fitaovanao ny soratra sy ny sary alohan'ny handefasana na inona na inona.",
     "installAttributionTitle": "Famantarana ny loharanon'ny fametrahana",
     "voiceTranscriptionTitle": "Fanovana feo ho soratra",
     "retentionPrefix": "Ny fe-potoana feno itahirizana ny angona, ny zonao ary ny fomba hifandraisana dia hita ao amin'ny",
@@ -3379,12 +3366,6 @@
     "productAnalyticsWhat": "Hetsika ao amin'ny rindranasa (fanokafana, efijery nojerena, fampiasana endri-javatra), karazana fitaovana, kinovan'ny rindranasa.",
     "productAnalyticsWhy": "Mba handrefesana ny fahombiazan'ny rindranasa sy hahatakarana ny fampiasana ny endri-javatra.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Sarin'ny efijery voasarona rehefa misy hadisoana, sy fandraiketana voasarona avy amin'ny santionana kely amin'ny fotoam-piasana.",
-    "errorScreenshotsWhy": "Mba hahitana izay nasehon'ny rindranasa rehefa nisy olana.",
-    "performanceProfilingTitle": "Famoronana profily fahombiazana",
-    "performanceProfilingWhat": "Profily CPU avy amin'ny santionana kely amin'ny fotoam-piasana, ao anatin'izany ny anaran'ny asa sy ny stack antso.",
-    "performanceProfilingWhy": "Mba hitady sy hamaha ilay kaody mahatonga ny rindranasa miadana.",
-    "performanceProfilingNote": "Ny profily dia mitahiry anaran'ny asa sy stack antso fotsiny, tsy mitahiry ny toromarikanao na ny votoatin'ny resakao mihitsy.",
     "installAttributionWhat": "Loharanon'ny fametrahana sy famantarana ny fampielezan-kevitra.",
     "installAttributionWhy": "Hahafantarana izay fantsona mitondra mpampiasa vaovao.",
     "installAttributionWho": "AppsFlyer.",
@@ -3897,7 +3878,8 @@
     "signInTimedOut": "Tapitra ny fotoana nomena hidirana. Andramo indray azafady.",
     "tooManySignInAttempts": "Betsaka loatra ny andrana fidirana. Miandrasa kely ary andramo indray azafady.",
     "emailLinkSent": "Nandefa rohy fidirana tamin'ny mailakao izahay. Sokafy io hidirana, na ampiasao ny '$t(login.moreSignInOptions)'.",
-    "emailCodesStopped": "Tsy mandeha vetivety ny kaody fidirana ho an'ity mailaka ity. Ampiasao ny rohy fidirana ao amin'ny boatinao na ny '$t(login.moreSignInOptions)'."
+    "emailCodesStopped": "Tsy mandeha vetivety ny kaody fidirana ho an'ity mailaka ity. Ampiasao ny rohy fidirana ao amin'ny boatinao na ny '$t(login.moreSignInOptions)'.",
+    "grantLimit": "Betsaka loatra ny fidirana mavitrika. Mivoaha amin'ny fitaovana iray ao amin'ny app.kilo.ai/account/sessions ary andramo indray afaka 20 minitra eo ho eo."
   },
   "models": {
     "auto": {
@@ -4978,7 +4960,23 @@
     "historyPartialNotice": "Tsy mbola azo jerena ny fampiasana alohan'ny {{date}}, ka mety tsy feno ireo totaly ireo.",
     "historyNotBuiltNotice": "Tsy mbola azo jerena ny tantaran'ny fampiasana.",
     "viewDetails": "Hijery ny antsipirian'ny fampiasana",
-    "orgSelfEntryTitle": "Ny fampiasanao"
+    "orgSelfEntryTitle": "Ny fampiasanao",
+    "viewPicker": "Fijery ny fampiasana",
+    "compute": {
+      "title": "Sara amin'ny kajy",
+      "groupPicker": "Fandaminana ny sara amin'ny kajy",
+      "byDay": "Isan'andro",
+      "bySession": "Isaky ny sesion",
+      "payerPersonal": "Kaonty manokana",
+      "payerNotice": "Naloa tamin'ny: {{payer}}. Ny sara amin'ny modely dia voatanisa misaraka. Mampiasa UTC ny daty.",
+      "emptyTitle": "Tsy misy sara amin'ny kajy tamin'io fe-potoana io.",
+      "truncated": "Misy sara fanampiny azo jerena. Safidio ny elanelam-potoana fohy kokoa raha te hijery azy ireo.",
+      "sharedSession": "Kajy iombonana na tsy voatendry",
+      "unassignedMember": "Tsy voatendry",
+      "page": "Pejy {{page}} · Hatramin'ny 100 andalana",
+      "previous": "Teo aloha",
+      "next": "Manaraka"
+    }
   },
   "integrations": {
     "title": "Fampifandraisana",
@@ -5246,5 +5244,24 @@
       "notifications": "fampandrenesana|fanairana",
       "privacy": "fanadihadiana|fanarahana"
     }
+  },
+  "codingPlans": {
+    "title": "Drafitra Fandaharana",
+    "profileSubtitle": "Jereo ny famandrihana Drafitra Fandaharana anao",
+    "intro": "Drafitra avy amin'ny mpamatsy aloa amin'ny Kilo Credits.",
+    "emptyTitle": "Tsy misy Drafitra Fandaharana",
+    "emptyDescription": "Hiseho eto ny Drafitra Fandaharana amandrihanao.",
+    "sectionLive": "Drafitra mavitrika",
+    "sectionEnded": "Drafitra nifarana",
+    "statusCanceled": "Nofoanana",
+    "priceMonthly": "{{amount}} isam-bolana",
+    "priceForDays": "{{amount}} isaky ny {{days}} andro",
+    "billingDateEndedAt": "Nifarana tamin'ny",
+    "billingDateGraceExpires": "Mifarana ny fotoana fanampiny",
+    "billingDateAccessEnds": "Mifarana ny fidirana",
+    "billingDateRenewsAt": "Havaozina amin'ny",
+    "attentionPastDue": "Ilaina ny famerenana ny fandoavana alohan'ny {{date}}.",
+    "attentionPendingCancellation": "Mbola mavitrika ny fidirana hatramin'ny {{date}}.",
+    "staleRefresh": "Tsy afaka nanavao ny Drafitra Fandaharana anao."
   }
 }

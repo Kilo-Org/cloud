@@ -68,7 +68,6 @@ jest.mock('@kilocode/sts-contracts', () => {
           'web:usage.benchmark-grader.record',
           'web:usage.region-handoff.record',
           'web:byoc-credentials.read',
-          'web:byoc-credentials.write',
           'web:hosted-workspace-pull-requests.refresh',
           'web:glanceable-snapshot.read',
           'web:code-review.agent-callback',
@@ -158,7 +157,7 @@ const JWKS_URLS = [LOCAL_STS_ISSUER, STS_ISSUERS.production].map(issuer => `${is
 const mockStsConfig = jest.requireMock<{ STS_URL: string }>(
   '@kilocode/web-shared/lib/config.server'
 );
-const SWITCHES = ['KILO_API_BEARER_ACCEPT', 'VERCEL_ENV', 'VERCEL_TARGET_ENV'] as const;
+const SWITCHES = ['VERCEL_ENV', 'VERCEL_TARGET_ENV'] as const;
 const savedEnv = Object.fromEntries(SWITCHES.map(name => [name, process.env[name]]));
 const nativeFetch = globalThis.fetch;
 
@@ -280,12 +279,6 @@ describe('strict internal service edges', () => {
 
   const cases = [
     ['byoc_credentials_read', 'web:byoc-credentials.read', 'cloud-agent-next', 'cloud-agent-next'],
-    [
-      'byoc_credentials_write',
-      'web:byoc-credentials.write',
-      'cloud-agent-next',
-      'cloud-agent-next',
-    ],
     [
       'hosted_workspace_refresh',
       'web:hosted-workspace-pull-requests.refresh',
@@ -823,15 +816,6 @@ describe('the legacy secret as a bearer (production profile)', () => {
 });
 
 describe('per-edge scopes and workloads', () => {
-  it('keeps BYOC reads and writes apart', async () => {
-    const read = { workload: 'cloud-agent-next', scope: 'web:byoc-credentials.read' };
-    expect((await authorize('byoc_credentials_read', await bearer(read))).result).toEqual({
-      credential: 'sts',
-      scope: read.scope,
-    });
-    await expectRefused(await authorize('byoc_credentials_write', await bearer(read)), 403);
-  });
-
   it('restricts production model health to the dedicated workload without reading the old key', async () => {
     process.env.VERCEL_ENV = 'production';
     process.env.VERCEL_TARGET_ENV = 'production';
@@ -1348,6 +1332,7 @@ describe('the /api/internal protected-resource metadata', () => {
         'web:work-grant-link.validate',
         'web:cloud-agent-automation.authorize',
         'web:uts-sign-in.create',
+        'web:uts-sign-in.link',
         'web:uts-sign-in.resolve',
         'web:uts-sso.resolve',
         'web:uts-orgs.list',
@@ -1358,6 +1343,9 @@ describe('the /api/internal protected-resource metadata', () => {
     // The retired mint leaves the document with its route.
     expect(metadata.scopes_supported).not.toContain('web:bot-token.watch.mint');
     expect(metadata.scopes_supported).not.toContain('web:bot-token.benchmark.mint');
+    // pages-auth routes have their own resource document under /api/pages-auth.
+    expect(metadata.scopes_supported).not.toContain('web:pages-auth.exchange');
+    expect(metadata.scopes_supported).not.toContain('web:pages-auth.organization-members.read');
     expect(keySetFetches).toHaveLength(before);
   });
 

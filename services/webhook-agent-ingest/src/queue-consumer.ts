@@ -3,10 +3,8 @@ import type { TriggerConfig, TriggerDO } from './dos/TriggerDO';
 import { renderPromptTemplate } from './util/prompt-template';
 import { readTriggerConfig } from './util/trigger-config';
 import { logger } from './util/logger';
-import {
-  CreatorExecutionAuthorizationError,
-  getTokenMintingService,
-} from './services/token-minting-service.js';
+import { CreatorExecutionAuthorizationError } from './services/token-minting-service.js';
+import { getOrMintToken } from './services/token-cache';
 import { classifyInitiateResponse, InitiateSuccessBodyReadError } from './initiate-response';
 import { findActiveSandboxIdForInstance, getWorkerDb } from './db/queries';
 import { getKiloChat } from './kilo-chat-binding';
@@ -27,11 +25,13 @@ import {
   type SandboxAllocation,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { z } from 'zod';
-import { readSecret, SecretSourceUnavailableError } from './secrets';
+import { readSecret, SecretSourceUnavailableError, stsBrokerProof } from './secrets';
+import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import { deliverExistingChatMessage, ExistingChatDeliveryError } from './existing-chat-delivery';
 import {
   STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS,
   STS_CLOUD_AGENT_NEXT_SESSION_PREPARE,
+  STS_KILO_CHAT_MESSAGES_POST_AS_USER,
 } from '@kilocode/sts-contracts';
 import {
   BALANCE_BYPASS_AUTHORIZATION_HEADER,
@@ -42,6 +42,9 @@ import {
   CloudAgentCredentialUnavailableError,
   cloudAgentServiceBearer,
 } from './cloud-agent-service-token';
+
+/** The queue invocation's keep-alive: a token renewal runs under it. */
+type WaitUntilContext = { waitUntil(promise: Promise<unknown>): void };
 
 async function rejectCloudAgentRedirect(response: Response): Promise<void> {
   if (response.status < 300 || response.status >= 400) return;
@@ -63,15 +66,7 @@ function prepareRetryDelayFrom(headers: Headers): number | undefined {
   return Math.min(PREPARE_RETRY_AFTER_MAX_SECONDS, Math.max(1, seconds));
 }
 
-// Token cache TTL: 30 minutes. Token validity is 1 hour, so 30 min gives safety margin.
-const TOKEN_CACHE_TTL_SECONDS = 30 * 60;
-
 const MAX_RETRY_ATTEMPTS = 3;
-
-function tokenCacheKey(triggerConfig: TriggerConfig): string {
-  const principal = triggerConfig.userId ?? triggerConfig.orgId;
-  return `webhook-token:modern:${principal}`;
-}
 
 const PrepareSessionResponseSchema = z.object({
   result: z.object({
@@ -128,54 +123,6 @@ async function failUnclaimed(
   );
 }
 
-async function getOrMintToken(
-  env: Env,
-  triggerConfig: TriggerConfig
-): Promise<{ token: string; cached: boolean }> {
-  if (triggerConfig.executionUserId != null) {
-    const result = await getTokenMintingService(env).mintToken({
-      userId: triggerConfig.userId,
-      orgId: triggerConfig.orgId,
-      executionUserId: triggerConfig.executionUserId,
-      triggerId: triggerConfig.triggerId,
-    });
-    return { token: result.token, cached: false };
-  }
-  const cacheKey = tokenCacheKey(triggerConfig);
-
-  const cachedToken = await env.WEBHOOK_TOKEN_CACHE.get(cacheKey);
-  if (cachedToken) {
-    logger.debug('Token cache hit', { triggerId: triggerConfig.triggerId });
-    return { token: cachedToken, cached: true };
-  }
-
-  logger.debug('Token cache miss, minting new token', { triggerId: triggerConfig.triggerId });
-
-  const tokenMintingService = getTokenMintingService(env);
-  const result = await tokenMintingService.mintToken({
-    userId: triggerConfig.userId,
-    orgId: triggerConfig.orgId,
-    triggerId: triggerConfig.triggerId,
-  });
-
-  logger.debug('Token minted via Hyperdrive', {
-    triggerId: triggerConfig.triggerId,
-    userId: result.userId,
-    isBot: result.isBot,
-  });
-
-  await env.WEBHOOK_TOKEN_CACHE.put(cacheKey, result.token, {
-    expirationTtl: TOKEN_CACHE_TTL_SECONDS,
-  });
-
-  logger.debug('Token cached', {
-    triggerId: triggerConfig.triggerId,
-    ttl: TOKEN_CACHE_TTL_SECONDS,
-  });
-
-  return { token: result.token, cached: false };
-}
-
 /**
  * Process a webhook message targeting a KiloClaw Chat instance.
  * Renders the prompt template with the webhook payload, resolves the
@@ -198,7 +145,8 @@ export async function processKiloclawChatMessage(
     processStatus: string;
   },
   triggerConfig: TriggerConfig,
-  env: Env
+  env: Env,
+  ctx?: WaitUntilContext
 ): Promise<void> {
   if (
     request.processStatus === 'success' ||
@@ -275,17 +223,38 @@ export async function processKiloclawChatMessage(
   // try/catch handles thrown errors.
   let result: PostMessageAsUserResult;
   try {
-    result = await getKiloChat(env).postMessageAsUser({
-      userId,
-      sandboxId,
-      message: renderedPrompt,
-      source: 'webhook',
-      autoCreateConversation: true,
-      correlation: {
-        triggerId: webhook.triggerId,
-        webhookRequestId: webhook.requestId,
+    // Without STS (local dev, tests) or on a failed read the call carries no token; kilo-chat's
+    // auth mode decides whether it admits that.
+    const read = env.STS
+      ? await readStsToken(env.STS, STS_KILO_CHAT_MESSAGES_POST_AS_USER, ctx, {
+          brokerProof: stsBrokerProof(env),
+        })
+      : undefined;
+    if (read !== undefined && read.kind !== 'token') {
+      console.warn(
+        JSON.stringify({
+          event: 'kilo_chat_sts_unavailable',
+          scope: STS_KILO_CHAT_MESSAGES_POST_AS_USER.scope,
+          reason: read.reason,
+          deniedReason: read.deniedReason,
+        })
+      );
+    }
+    const auth = read?.kind === 'token' ? read.token : undefined;
+    result = await getKiloChat(env).postMessageAsUser(
+      {
+        userId,
+        sandboxId,
+        message: renderedPrompt,
+        source: 'webhook',
+        autoCreateConversation: true,
+        correlation: {
+          triggerId: webhook.triggerId,
+          webhookRequestId: webhook.requestId,
+        },
       },
-    });
+      auth
+    );
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error);
     logger.error('KiloClaw Chat message delivery threw', {
@@ -322,7 +291,8 @@ export async function processKiloclawChatMessage(
 
 async function processWebhookMessage(
   message: Message<WebhookDeliveryMessage>,
-  env: Env
+  env: Env,
+  ctx?: WaitUntilContext
 ): Promise<void> {
   const webhook = message.body;
   let sessionCreated = false;
@@ -416,7 +386,7 @@ async function processWebhookMessage(
           'Creator execution is not supported for KiloClaw triggers'
         );
       }
-      await processKiloclawChatMessage(stub, webhook, request, triggerConfig, env);
+      await processKiloclawChatMessage(stub, webhook, request, triggerConfig, env, ctx);
       message.ack();
       return;
     }
@@ -731,6 +701,9 @@ async function processWebhookMessage(
 
       case 'retry':
         canRetryInitiate = true;
+        if (initiateAction.retryAfterSeconds !== undefined) {
+          prepareRetryDelaySeconds = initiateAction.retryAfterSeconds;
+        }
         throw new Error(initiateAction.errorMessage);
 
       case 'throw':
@@ -820,7 +793,8 @@ async function processWebhookMessage(
 
 export async function handleWebhookDeliveryBatch(
   batch: MessageBatch<WebhookDeliveryMessage>,
-  env: Env
+  env: Env,
+  ctx?: WaitUntilContext
 ): Promise<void> {
   logger.info('Processing webhook delivery batch', {
     queue: batch.queue,
@@ -828,7 +802,7 @@ export async function handleWebhookDeliveryBatch(
   });
 
   for (const message of batch.messages) {
-    await processWebhookMessage(message, env);
+    await processWebhookMessage(message, env, ctx);
   }
 
   logger.info('Webhook delivery batch processed', {

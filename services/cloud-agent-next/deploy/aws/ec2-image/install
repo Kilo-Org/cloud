@@ -31,15 +31,53 @@ install -m 0644 timesyncd.conf /etc/systemd/timesyncd.conf.d/kilo.conf
 install -m 0644 sysctl-kilo-proxy.conf /etc/sysctl.d/90-kilo-proxy.conf
 # The runtime installer reuses an archive here when its hash and size match the release.
 install -d -m 0755 /opt/kilo-cloud /opt/kilo-cloud/archives
-install -m 0600 runtime/*.tar.zst /opt/kilo-cloud/archives/
-install -m 0644 kilo-role.service kilo-proxy.service kilo-proxy-dns.service \
-  kilo-proxy-resolver.service kilo-proxy-claim.service kilo-proxy-signal.service \
-  kilo-proxy-reclaim.service kilo-proxy-reclaim.timer kilo-proxy-updater.service \
-  kilo-proxy-updater.timer kilo-sandbox.service /etc/systemd/system/
+# A bundle built without runtime releases has none, and each VM downloads its runtime on first use.
+for archive in runtime/*.tar.zst; do
+  test -e "$archive" || continue
+  install -m 0600 "$archive" /opt/kilo-cloud/archives/
+done
+# The bundled manifest is the source of truth for installed units and boot enablement.
+all_units=''
+enabled_units=''
+while read -r unit mode; do
+  case "$unit" in
+    '' | '#'*) continue ;;
+    *) ;;
+  esac
+  case "$unit" in
+    *.service | *.timer) ;;
+    *)
+      printf 'Invalid systemd unit: %s\n' "$unit" >&2
+      exit 1
+      ;;
+  esac
+  case "$unit" in
+    *[!A-Za-z0-9._@-]* | [!A-Za-z0-9]*)
+      printf 'Invalid systemd unit: %s\n' "$unit" >&2
+      exit 1
+      ;;
+  esac
+  case "$mode" in
+    enable) enabled_units="$enabled_units $unit" ;;
+    install-only) ;;
+    *)
+      printf 'Invalid systemd unit mode for %s: %s\n' "$unit" "$mode" >&2
+      exit 1
+      ;;
+  esac
+  all_units="$all_units $unit"
+done < systemd-units.manifest
+test -n "$all_units" || {
+  echo 'No systemd units listed in systemd-units.manifest' >&2
+  exit 1
+}
+test -n "$enabled_units" || {
+  echo 'No enabled systemd units listed in systemd-units.manifest' >&2
+  exit 1
+}
+install -m 0644 $all_units /etc/systemd/system/
 systemctl daemon-reload
-systemctl enable kilo-role.service kilo-proxy.service kilo-proxy-dns.service \
-  kilo-proxy-resolver.service kilo-proxy-claim.service kilo-proxy-signal.service \
-  kilo-proxy-reclaim.timer kilo-proxy-updater.timer kilo-sandbox.service
+systemctl enable $enabled_units
 
 # Cloud-init wrote a network file for the build host's MAC address. Replace it with one that
 # matches any VM's interface; the netplan generator renders it on each boot.

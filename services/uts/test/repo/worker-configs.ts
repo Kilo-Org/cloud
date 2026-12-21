@@ -2,8 +2,9 @@ import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { AUDIT_QUEUES, STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
+  FEED_DEPLOYMENTS,
   UTS_ENDPOINTS,
   UTS_FEED_READER_ENTRYPOINT,
   UTS_FEED_READS_ENTRYPOINT,
@@ -13,7 +14,6 @@ import {
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
-import { FEED_DEPLOYMENTS } from '../../src/env';
 import { IMPORT_HYPERDRIVE_CONFIG_IDS } from '../../src/rotation/config';
 
 export const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..');
@@ -114,8 +114,8 @@ const WRANGLER_ENVIRONMENTS: ReadonlyMap<string | null, UtsEnvironment> = new Ma
 
 /** The UTS audit queue of each environment; only the mint Worker of that environment sends to it. */
 const UTS_AUDIT_QUEUES: Readonly<Record<UtsEnvironment, string>> = {
-  production: 'kilo-audit-uts',
-  development: 'kilo-audit-uts-local',
+  production: AUDIT_QUEUES.uts.production,
+  development: AUDIT_QUEUES.uts.development,
 };
 
 /**

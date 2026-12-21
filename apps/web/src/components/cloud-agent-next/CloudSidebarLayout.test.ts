@@ -394,7 +394,6 @@ async function mountLayout(
   props: {
     currentUserId: string;
     organizationId?: string;
-    tenantRosterEnabled?: boolean;
     children?: ReactNode;
   },
   browserMode: BrowserSessionMode = 'nextauth'
@@ -724,13 +723,13 @@ describe('CloudSidebarLayout recentRepositories query input', () => {
 });
 
 it.each([
-  ['unauthenticated', 'uts', true, { status: 'unauthenticated', family: null }],
-  ['unresolved with the flag off', 'unresolved', false, null],
+  ['unauthenticated', 'uts', { status: 'unauthenticated', family: null }],
+  ['unresolved', 'unresolved', null],
 ] as const)(
   'does not start an account-wide roster from an organization view (%s)',
-  async (_name, mode, tenantRosterEnabled, status) => {
+  async (_name, mode, status) => {
     mockBrowserStatus = status;
-    const mounted = await mountLayout({ currentUserId, organizationId, tenantRosterEnabled }, mode);
+    const mounted = await mountLayout({ currentUserId, organizationId }, mode);
     try {
       const rosterRequests = mockUseQueryCalls.filter(
         call => call.__testKind === 'activeSessions.list'
@@ -745,27 +744,21 @@ it.each([
   }
 );
 
-it.each([true, false])(
-  'queries the exact organization roster for confirmed UTS (flag %s)',
-  async tenantRosterEnabled => {
-    mockBrowserStatus = { status: 'authenticated', family: 'uts' };
-    const mounted = await mountLayout(
-      { currentUserId, organizationId, tenantRosterEnabled },
-      'uts'
+it('queries the exact organization roster for confirmed UTS', async () => {
+  mockBrowserStatus = { status: 'authenticated', family: 'uts' };
+  const mounted = await mountLayout({ currentUserId, organizationId }, 'uts');
+  try {
+    const rosterRequests = mockUseQueryCalls.filter(
+      call => call.__testKind === 'activeSessions.list'
     );
-    try {
-      const rosterRequests = mockUseQueryCalls.filter(
-        call => call.__testKind === 'activeSessions.list'
-      );
-      expect(rosterRequests).toContainEqual(
-        expect.objectContaining({ enabled: true, input: { organizationId } })
-      );
-      expect(rosterRequests).not.toContainEqual(expect.objectContaining({ input: undefined }));
-    } finally {
-      mounted.cleanup();
-    }
+    expect(rosterRequests).toContainEqual(
+      expect.objectContaining({ enabled: true, input: { organizationId } })
+    );
+    expect(rosterRequests).not.toContainEqual(expect.objectContaining({ input: undefined }));
+  } finally {
+    mounted.cleanup();
   }
-);
+});
 
 it('queries and refreshes only the exact organization roster for confirmed legacy auth', async () => {
   mockLegacyStatus = 'authenticated';

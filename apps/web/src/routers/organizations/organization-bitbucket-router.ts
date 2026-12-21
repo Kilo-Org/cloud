@@ -229,7 +229,8 @@ export const organizationBitbucketRouter = createTRPCRouter({
 
       const oauthStatus = await getBitbucketOAuthIntegrationStatus(
         { type: 'org', id: input.organizationId },
-        canManage
+        canManage,
+        ctx.user.id
       );
       return oauthStatus ?? { ...workspaceAccessTokenStatus, canManage };
     }),

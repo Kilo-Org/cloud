@@ -98,6 +98,10 @@ export function createKiloHarness(options: KiloHarnessOptions): Harness {
       ) {
         return true;
       }
+      if (input.freshAllocation) {
+        await client.ensureSession(input.sessionId, input.directory, signal);
+        return true;
+      }
       input.onRestore();
       const telemetry = input.snapshotRestore;
       if (telemetry) telemetry.startedAt = performance.now();
@@ -117,8 +121,8 @@ export function createKiloHarness(options: KiloHarnessOptions): Harness {
         telemetry.durationMs = Math.round(performance.now() - telemetry.startedAt);
         telemetry.result = restored.ok
           ? { outcome: restored.diffs.skipped > 0 ? 'partial' : 'restored' }
-          : restored.code === 404 || restored.emptySnapshot
-            ? { outcome: 'fallback', reason: restored.emptySnapshot ? 'empty' : 'not_found' }
+          : restored.code === 404
+            ? { outcome: 'fallback', reason: 'not_found' }
             : { outcome: 'failed', reason: restored.step };
       }
       if (restored.ok) {
@@ -134,7 +138,7 @@ export function createKiloHarness(options: KiloHarnessOptions): Harness {
         await client.settleOutstandingRuleset(input.sessionId, input.directory, signal);
         return true;
       }
-      if (restored.code !== 404 && !restored.emptySnapshot) {
+      if (restored.code !== 404) {
         throw new WrapperBootstrapError({
           code: 'WORKSPACE_SETUP_FAILED',
           subtype: restored.subtype ?? 'kilo_import_failed',

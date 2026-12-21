@@ -1,4 +1,4 @@
-import { and, eq, isNotNull, notExists, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, notExists, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import {
   cli_session_retirements,
@@ -72,13 +72,38 @@ async function loadLeafSessions(userId: string) {
     .limit(USER_DELETION_RESOURCE_BATCH_SIZE);
 }
 
-async function sessionExists(userId: string, sessionId: string): Promise<boolean> {
-  const [row] = await db
+async function clearBatchPublicShares(userId: string, sessionIds: string[]) {
+  await db.transaction(async tx => {
+    await tx
+      .update(cli_sessions_v2)
+      .set({ public_id: null })
+      .where(
+        and(
+          eq(cli_sessions_v2.kilo_user_id, userId),
+          inArray(cli_sessions_v2.session_id, sessionIds),
+          isNotNull(cli_sessions_v2.public_id)
+        )
+      );
+    await tx
+      .delete(shared_cloud_agent_sessions)
+      .where(
+        and(
+          eq(shared_cloud_agent_sessions.kilo_user_id, userId),
+          inArray(shared_cloud_agent_sessions.session_id, sessionIds)
+        )
+      );
+  });
+}
+
+async function findExistingSessions(userId: string, sessionIds: string[]): Promise<Set<string>> {
+  if (sessionIds.length === 0) return new Set();
+  const rows = await db
     .select({ session_id: cli_sessions_v2.session_id })
     .from(cli_sessions_v2)
-    .where(and(eq(cli_sessions_v2.kilo_user_id, userId), eq(cli_sessions_v2.session_id, sessionId)))
-    .limit(1);
-  return Boolean(row);
+    .where(
+      and(eq(cli_sessions_v2.kilo_user_id, userId), inArray(cli_sessions_v2.session_id, sessionIds))
+    );
+  return new Set(rows.map(row => row.session_id));
 }
 
 async function anySessionExists(userId: string): Promise<boolean> {
@@ -96,33 +121,19 @@ type LeafDeleteResult =
   | { kind: 'worktree_deleting' }
   | { kind: 'failed'; outcome: DeletionHandlerOutcome };
 
-async function deleteLeafSession(
+type LeafHttpResult =
+  | { kind: 'conflict' }
+  | { kind: 'worktree_deleting' }
+  | { kind: 'failed'; outcome: DeletionHandlerOutcome }
+  | { kind: 'verify'; sessionId: string; response: Response };
+
+async function requestLeafDelete(
   context: DeletionHandlerContext,
   credential: Record<string, string>,
-  userId: string,
   sessionId: string,
   scoped: boolean,
   erasureBaseUrl: string
-): Promise<LeafDeleteResult> {
-  // Compatibility: the old path DELETEd first. Keep the null-first order so
-  // share URLs die even if the later DELETE fails. The narrow share table is the
-  // anonymous-share authority, so the same transaction removes its row too.
-  await db.transaction(async tx => {
-    await tx
-      .update(cli_sessions_v2)
-      .set({ public_id: null })
-      .where(
-        and(eq(cli_sessions_v2.kilo_user_id, userId), eq(cli_sessions_v2.session_id, sessionId))
-      );
-    await tx
-      .delete(shared_cloud_agent_sessions)
-      .where(
-        and(
-          eq(shared_cloud_agent_sessions.kilo_user_id, userId),
-          eq(shared_cloud_agent_sessions.session_id, sessionId)
-        )
-      );
-  });
+): Promise<LeafHttpResult> {
   const result = scoped
     ? await deletionFetch(context, `${erasureBaseUrl}/internal/account-erasure/delete-leaf`, {
         method: 'POST',
@@ -153,15 +164,21 @@ async function deleteLeafSession(
   if (!result.response.ok && result.response.status !== 404) {
     return { kind: 'failed', outcome: classifyResponse(result.response) };
   }
+  return { kind: 'verify', sessionId, response: result.response };
+}
 
-  const stillPresent = await sessionExists(userId, sessionId);
-  if (stillPresent) {
+async function resolveLeafResult(
+  result: LeafHttpResult,
+  existingSessions: ReadonlySet<string>
+): Promise<LeafDeleteResult> {
+  if (result.kind !== 'verify') return result;
+  if (existingSessions.has(result.sessionId)) {
     return {
       kind: 'failed',
       outcome: {
         kind: 'needs_attention',
         errorCode: 'session_identity_mismatch',
-        resourceHmac: await resourceHmac(sessionId),
+        resourceHmac: await resourceHmac(result.sessionId),
       },
     };
   }
@@ -173,7 +190,7 @@ async function deleteLeafSession(
         outcome: {
           kind: 'needs_attention',
           errorCode: 'session_cleanup_unconfirmed',
-          resourceHmac: await resourceHmac(sessionId),
+          resourceHmac: await resourceHmac(result.sessionId),
         },
       };
     }
@@ -317,17 +334,22 @@ export const handleCliV2Sessions: DeletionHandler = async ({ request, step, cont
       }
     }
     const batchCredential = credential;
-    const results = await Promise.all(
+    const leafSessionIds = leaves.map(leaf => leaf.session_id);
+    // Compatibility: the old path DELETEd first. Keep the null-first order so
+    // share URLs die even if the later HTTP request fails. The narrow share table
+    // is the anonymous-share authority, so the same transaction removes its rows too.
+    await clearBatchPublicShares(userId, leafSessionIds);
+    const httpResults = await Promise.all(
       leaves.map(leaf =>
-        deleteLeafSession(
-          context,
-          batchCredential,
-          userId,
-          leaf.session_id,
-          scoped,
-          leafErasureBaseUrl
-        )
+        requestLeafDelete(context, batchCredential, leaf.session_id, scoped, leafErasureBaseUrl)
       )
+    );
+    const verifySessionIds = httpResults.flatMap(result =>
+      result.kind === 'verify' ? [result.sessionId] : []
+    );
+    const existingSessions = await findExistingSessions(userId, verifySessionIds);
+    const results = await Promise.all(
+      httpResults.map(result => resolveLeafResult(result, existingSessions))
     );
 
     let firstFailure: DeletionHandlerOutcome | null = null;

@@ -100,20 +100,22 @@ export async function importKiloWebSigningKey(value: string): Promise<KiloWebSig
 }
 
 /**
- * A client assertion for one UTS endpoint: EdDSA, `iss` = `sub` = `kilo-web`, `aud` the exact URL
- * called, a random single-use `jti`, 60 seconds. UTS records the `jti` and refuses it again.
+ * A `private_key_jwt` client assertion for the UTS issuer (RFC 7523 as updated by RFC 10070
+ * section 4): EdDSA, `typ: 'client-authentication+jwt'`, `iss` = `sub` = `kilo-web`, `aud` the
+ * issuer identifier, a random single-use `jti`, 60 seconds. UTS records the `jti` and refuses it
+ * again.
  */
 export async function signClientAssertion(
   key: KiloWebSigningKey,
-  endpointUrl: string,
+  issuer: string,
   recovery?: BrowserRecoveryBinding
 ): Promise<string> {
   const issuedAt = Math.floor(Date.now() / 1000);
   return await new SignJWT(recovery === undefined ? {} : { recovery })
-    .setProtectedHeader({ alg: 'EdDSA', kid: key.kid })
+    .setProtectedHeader({ alg: 'EdDSA', kid: key.kid, typ: 'client-authentication+jwt' })
     .setIssuer(KILO_WEB_CLIENT_ID)
     .setSubject(KILO_WEB_CLIENT_ID)
-    .setAudience(endpointUrl)
+    .setAudience(issuer)
     .setIssuedAt(issuedAt)
     .setExpirationTime(issuedAt + CLIENT_ASSERTION_LIFETIME_SECONDS)
     .setJti(Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url'))

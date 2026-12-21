@@ -1,7 +1,8 @@
 import { env, evictAllDurableObjects, reset, runInDurableObject } from 'cloudflare:test';
 import { asc, eq, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { drizzle as drizzlePg } from 'drizzle-orm/pg-proxy';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { kiloSdkPartSchema } from '@kilocode/session-ingest-contracts';
 import { cloudSessionMessagesPageSchema } from '../../../../packages/cloud-agent-sdk/src/schemas.js';
 import type { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
@@ -44,6 +45,22 @@ const USER_ID = 'history-user';
 const sessions = (env as unknown as { SANDBOX_SESSION: DurableObjectNamespace<SandboxSessionV2> })
   .SANDBOX_SESSION;
 const nativeId = () => `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
+
+const { getPgDb } = vi.hoisted(() => ({ getPgDb: vi.fn() }));
+vi.mock('../../src/db/pg.js', () => ({ getPgDb }));
+
+/** Answers the scoped recursive lineage check; other Postgres reads answer nothing. */
+function mockHistoryPostgres(rows: unknown[][] = [[null, false, false]]) {
+  getPgDb.mockReturnValue(
+    drizzlePg(async (sql: string) => ({
+      rows: sql.includes('WITH RECURSIVE') ? rows : [],
+    }))
+  );
+}
+
+beforeEach(() => {
+  mockHistoryPostgres();
+});
 
 async function fixture() {
   const sessionId = `workspace_${crypto.randomUUID()}`;
@@ -164,6 +181,175 @@ afterEach(async () => {
 });
 
 describe('workspace DO history and mutation cursors', () => {
+  it('keeps stored session parent lineage immutable and strips root and self parents', async () => {
+    const { stub, kiloSessionId } = await fixture();
+    const child = nativeId();
+    const other = nativeId();
+    await publish(stub, 'session.created', {
+      info: { ...snapshot(child), parentID: kiloSessionId },
+    });
+    await publish(stub, 'session.updated', { info: { ...snapshot(child), parentID: other } });
+    expect((await stub.getSessionMessagesPage({ kiloSessionId: child }))?.info).toMatchObject({
+      id: child,
+      parentID: kiloSessionId,
+    });
+
+    const settled = nativeId();
+    await publish(stub, 'session.updated', { info: snapshot(settled) });
+    await publish(stub, 'session.updated', {
+      info: { ...snapshot(settled), parentID: kiloSessionId },
+    });
+    expect(await stub.hasSessionSyncDescendant(kiloSessionId, settled)).toBe(false);
+
+    await publish(stub, 'session.updated', {
+      info: { ...snapshot(kiloSessionId), parentID: other },
+    });
+    const selfParent = nativeId();
+    await publish(stub, 'session.created', {
+      info: { ...snapshot(selfParent), parentID: selfParent },
+    });
+    await runInDurableObject(stub, (_instance, state) => {
+      const queries = createSessionEventQueries(drizzle(state.storage), state.storage);
+      for (const id of [kiloSessionId, selfParent]) {
+        const row = queries.findByEntityId(`session/${id}`);
+        expect(row).not.toBeNull();
+        expect(readNativeEventPayload(row?.payload ?? '')?.properties.info).not.toHaveProperty(
+          'parentID'
+        );
+      }
+    });
+    expect(await stub.hasSessionSyncDescendant(kiloSessionId, selfParent)).toBe(false);
+  });
+
+  it('fills a missing stored parent from a live session creation', async () => {
+    const { stub, sessionId, kiloSessionId } = await fixture();
+    const child = nativeId();
+    await runInDurableObject(stub, (_instance, state) => {
+      const queries = createSessionEventQueries(drizzle(state.storage), state.storage);
+      const stored = persistSessionEvent({
+        sessionId,
+        queries,
+        partText: bufferFor(queries),
+        rootKiloSessionId: kiloSessionId,
+        seed: true,
+        event: { type: 'session.updated', properties: { info: snapshot(child) } },
+      });
+      expect(stored).not.toBeNull();
+      expect(
+        readNativeEventPayload(queries.findByEntityId(`session/${child}`)?.payload ?? '')
+          ?.properties.info
+      ).not.toHaveProperty('parentID');
+    });
+    expect(await stub.hasSessionSyncDescendant(kiloSessionId, child)).toBe(false);
+    await publish(stub, 'session.created', {
+      info: { ...snapshot(child), parentID: kiloSessionId },
+    });
+    expect(await stub.hasSessionSyncDescendant(kiloSessionId, child)).toBe(true);
+    expect((await stub.getSessionMessagesPage({ kiloSessionId: child }))?.info).toMatchObject({
+      id: child,
+      parentID: kiloSessionId,
+    });
+  });
+
+  it('keeps live session parent lineage consistent with the stored event', async () => {
+    const { stub, kiloSessionId } = await fixture();
+    const child = nativeId();
+    const other = nativeId();
+    await publish(stub, 'session.created', {
+      info: { ...snapshot(child), parentID: kiloSessionId },
+    });
+    await runInDurableObject(stub, async instance => {
+      const broadcast = vi.spyOn(instance, 'broadcast');
+      await instance.onEvents({
+        events: [
+          {
+            type: 'session.updated',
+            properties: { info: { ...snapshot(child), parentID: other } },
+          },
+          {
+            type: 'session.updated',
+            properties: { info: { ...snapshot(kiloSessionId), parentID: other } },
+          },
+        ],
+      });
+      const infos = broadcast.mock.calls.map(
+        ([event]) => readNativeEventPayload(event.payload)?.properties.info
+      );
+      expect(infos[0]).toMatchObject({ id: child, parentID: kiloSessionId });
+      expect(infos[1]).not.toHaveProperty('parentID');
+    });
+  });
+
+  it('denies stored SQLite lineage that conflicts with a foreign Postgres row', async () => {
+    const { stub, kiloSessionId } = await fixture();
+    const child = nativeId();
+    await publish(stub, 'session.created', {
+      info: { ...snapshot(child), parentID: kiloSessionId },
+    });
+    await publish(stub, 'message.updated', { info: message(child, 'msg_child', 1) });
+    await publish(stub, 'message.part.updated', {
+      part: {
+        id: 'prt_child',
+        sessionID: child,
+        messageID: 'msg_child',
+        type: 'tool',
+        callID: 'call_child',
+        tool: 'write',
+        state: {
+          status: 'completed',
+          input: { filePath: '/repo/child.ts' },
+          output: 'child output',
+          title: 'child.ts',
+          metadata: {},
+        },
+      },
+    });
+    const detailInput = {
+      kiloSessionId: child,
+      messageId: 'msg_child',
+      partId: 'prt_child',
+    };
+    await runInDurableObject(stub, async instance => {
+      const ensure = vi
+        .spyOn(instance as never, 'ensureClientHistory')
+        .mockResolvedValue(undefined);
+      // The session exists in Postgres outside this session's scope, so spoofed SQLite lineage
+      // must neither return the stored part nor hydrate the foreign session.
+      mockHistoryPostgres([['ses_other_root', true, false]]);
+      expect(await instance.getSessionMessagesPage({ kiloSessionId: child })).toBeNull();
+      expect(await instance.getSessionToolPartDetail(detailInput)).toBeNull();
+      expect(ensure).not.toHaveBeenCalled();
+
+      // The same request returns the stored part when Postgres proves descendant ownership.
+      mockHistoryPostgres([[kiloSessionId, true, true]]);
+      expect(await instance.getSessionToolPartDetail(detailInput)).toMatchObject({
+        kind: 'found',
+        source: { version: 'v1' },
+        part: { id: 'prt_child', messageID: 'msg_child', sessionID: child, type: 'tool' },
+      });
+      expect(ensure).toHaveBeenCalledWith(child);
+    });
+  });
+
+  it('hydrates a non-root session only when Postgres proves descendant ownership', async () => {
+    const { stub, kiloSessionId } = await fixture();
+    const child = nativeId();
+    await publish(stub, 'session.created', {
+      info: { ...snapshot(child), parentID: kiloSessionId },
+    });
+    await runInDurableObject(stub, async instance => {
+      const ensure = vi
+        .spyOn(instance as never, 'ensureClientHistory')
+        .mockResolvedValue(undefined);
+      expect(await instance.getSessionMessagesPage({ kiloSessionId: child })).not.toBeNull();
+      expect(ensure).not.toHaveBeenCalled();
+
+      mockHistoryPostgres([[kiloSessionId, true, true]]);
+      expect(await instance.getSessionMessagesPage({ kiloSessionId: child })).not.toBeNull();
+      expect(ensure).toHaveBeenCalledWith(child);
+    });
+  });
+
   it('authorizes upload descendants only through the registered root and stored ancestry', async () => {
     const { stub, kiloSessionId } = await fixture();
     const child = nativeId();

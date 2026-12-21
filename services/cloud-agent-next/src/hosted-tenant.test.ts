@@ -7,6 +7,7 @@ import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
 import type * as CloudAgentProfile from '@kilocode/cloud-agent-profile';
 import type * as WorkspacePullRequest from './session/workspace-pull-request.js';
+import { assertHostedTenant } from './hosted-tenant.js';
 import type { HonoContext } from './hono-context.js';
 import type { Env } from './types.js';
 
@@ -41,7 +42,7 @@ vi.mock('@kilocode/worker-utils/organization-sso', async importOriginal => ({
 }));
 vi.mock('@kilocode/cloud-agent-profile', async importOriginal => ({
   ...(await importOriginal<typeof CloudAgentProfile>()),
-  listProfiles: vi.fn(async (_db: unknown, owner: { type: string }) => [
+  listProfileMetadata: vi.fn(async (_db: unknown, owner: { type: string }) => [
     {
       id:
         owner.type === 'user'
@@ -64,7 +65,7 @@ const { appRouter } = await import('./router.js');
 const { createTrpcContext } = await import('./trpc-context.js');
 const { handleKiloFacadeRequest } = await import('./kilo-facade/user-kilo-facade.js');
 const { hasOrganizationAccess } = await import('@kilocode/worker-utils');
-const { listProfiles } = await import('@kilocode/cloud-agent-profile');
+const { listProfileMetadata } = await import('@kilocode/cloud-agent-profile');
 
 const fixture = createUtsFixture();
 const userId = 'user-in-two-organizations';
@@ -125,6 +126,7 @@ async function harness() {
     ENVIRONMENT: 'development',
     UTS_FEED: (await fixture).feed,
     SESSION_INGEST: ingest,
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
     STS: {
       mintTokens: async () => ({
         status: 'ok',
@@ -280,6 +282,15 @@ describe('hosted CLI tenant', () => {
     });
   });
 
+  it('compares organization ids case-insensitively and still rejects personal scope', () => {
+    const tenant = { organizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' };
+    expect(() => assertHostedTenant(tenant, tenant.organizationId.toUpperCase())).not.toThrow();
+    expect(() => assertHostedTenant(tenant, null)).toThrow();
+    expect(() => assertHostedTenant(tenant, 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb')).toThrow();
+    expect(() => assertHostedTenant({ organizationId: null }, null)).not.toThrow();
+    expect(() => assertHostedTenant({ organizationId: null }, tenant.organizationId)).toThrow();
+  });
+
   it('shows an organization-bound token only organization profiles', async () => {
     const { call } = await harness();
     const response = await call(
@@ -298,6 +309,6 @@ describe('hosted CLI tenant', () => {
         },
       },
     });
-    expect(listProfiles).toHaveBeenCalledTimes(1);
+    expect(listProfileMetadata).toHaveBeenCalledTimes(1);
   });
 });

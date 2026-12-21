@@ -52,12 +52,19 @@ async function readBody(
   }
 }
 
+const MEDIA_TYPES = {
+  json: 'application/json',
+  form: 'application/x-www-form-urlencoded',
+  /** RFC 8417 section 7.2: a Security Event Token, as RFC 8935 push delivery sends it. */
+  secevent: 'application/secevent+jwt',
+} as const;
+
 export async function readMediaBody(
   request: Request,
-  media: 'json' | 'form',
+  media: keyof typeof MEDIA_TYPES,
   maxBytes: number
 ): Promise<MediaBodyRead> {
-  const expected = media === 'json' ? 'application/json' : 'application/x-www-form-urlencoded';
+  const expected = MEDIA_TYPES[media];
   const actual = request.headers.get('Content-Type')?.split(';', 1)[0].trim().toLowerCase();
   if (actual !== expected) return { status: 'wrong_type' };
   return readBody(request, maxBytes);

@@ -1,10 +1,14 @@
 import 'server-only';
 import { after, NextResponse } from 'next/server';
-import { and, asc, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { z } from 'zod';
-import { kilocode_users, organization_memberships, organizations } from '@kilocode/db/schema';
+import {
+  type kilocode_users,
+  organization_memberships,
+  organization_service_accounts,
+  organizations,
+} from '@kilocode/db/schema';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
-import { ORGANIZATION_BOT_ID } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
 import { interactiveSsoProof, patSsoProof } from '@kilocode/app-shared/organizations/sso-policy';
@@ -22,6 +26,7 @@ import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { kiloApiBearerFamily } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
+import { isServiceAccountUserId } from '@kilocode/uts-contracts';
 import {
   RUNTIME_PROXY_ATTESTATION_HEADER,
   verifyRuntimeProxyAttestation,
@@ -61,8 +66,9 @@ export type GatewayBearer =
        * policy decides it. `tokenOrganizationId` is passed only when the credential binds one.
        */
       interactiveSso?: GatewayInteractiveSso;
+      runtimeDelegated?: true;
     }
-  | { kind: 'uts-org-bot'; organizationId: string }
+  | { kind: 'uts-org-bot'; organizationId: string; botUserId?: string }
   | {
       kind: 'uts-cimd';
       subject: string;
@@ -138,7 +144,7 @@ function invalidToken(reason: string): GatewayBearer {
 /** The signature/feed decision is request-scoped and can also key the inference account cap. */
 export function resolveGatewayBearer(
   headers: Headers,
-  route?: 'ci-chat' | 'bot-chat' | 'responses' | 'other-chat' | 'system-one'
+  route?: 'ci-chat' | 'bot-chat' | 'responses' | 'other-chat' | 'system-one' | 'isolated-inference'
 ): GatewayBearer | Promise<GatewayBearer> {
   const authorization = headers.get('authorization');
   if (authorization === null) return LEGACY;
@@ -155,10 +161,10 @@ export function resolveGatewayBearer(
       allowBotRuntime: route !== 'system-one',
       allowCi: route === 'ci-chat' || route === 'bot-chat',
       // The per-job CI bot grant serves chat, messages and responses.
-      allowCiBot: route !== 'system-one',
-      allowBenchmarkBot: route !== 'system-one',
+      allowCiBot: route !== 'system-one' && route !== 'isolated-inference',
+      allowBenchmarkBot: route !== 'system-one' && route !== 'isolated-inference',
       // KWF internal bot grants call System One judge models in addition to chat and responses.
-      allowInternalBot: true,
+      allowInternalBot: route !== 'isolated-inference',
       proof: headers.get(RUNTIME_PROXY_ATTESTATION_HEADER),
       bearer: token,
       watch: route === 'ci-chat' || route === 'responses',
@@ -196,6 +202,48 @@ function stripGatewayAccountPrivileges<T extends typeof kilocode_users.$inferSel
   };
 }
 
+type ServiceAccountAccessProbe =
+  | { ok: true; membershipId: string | null; status: string | null }
+  | { ok: false };
+
+async function readServiceAccountAccess(
+  subject: string,
+  organizationId: string
+): Promise<ServiceAccountAccessProbe> {
+  try {
+    const [row] = await readDb
+      .select({
+        membershipId: organization_memberships.id,
+        status: organization_service_accounts.status,
+      })
+      .from(organizations)
+      .leftJoin(
+        organization_memberships,
+        and(
+          eq(organization_memberships.organization_id, organizations.id),
+          eq(organization_memberships.kilo_user_id, subject)
+        )
+      )
+      .leftJoin(
+        organization_service_accounts,
+        and(
+          eq(organization_service_accounts.organization_id, organizations.id),
+          eq(organization_service_accounts.kilo_user_id, subject),
+          isNull(organization_service_accounts.deleted_at)
+        )
+      )
+      .where(and(eq(organizations.id, organizationId), isNull(organizations.deleted_at)))
+      .limit(1);
+    return {
+      ok: true,
+      membershipId: row?.membershipId ?? null,
+      status: row?.status ?? null,
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
 async function getGatewayUtsAccount(
   subject: string,
   organizationId: string | undefined,
@@ -203,7 +251,13 @@ async function getGatewayUtsAccount(
   interactiveSso?: GatewayInteractiveSso
 ) {
   try {
-    const user = await findUserById(subject, readDb);
+    const validOrgId =
+      organizationId !== undefined && ORGANIZATION_ID.safeParse(organizationId).success;
+    const saAccessPromise =
+      isServiceAccountUserId(subject) && validOrgId && interactiveSso === undefined
+        ? readServiceAccountAccess(subject, organizationId)
+        : null;
+    const [user, saAccess] = await Promise.all([findUserById(subject, readDb), saAccessPromise]);
     if (!user) return refuse({ status: 401, error: 'invalid_token', reason: 'user_missing' });
     if (botRefusal && !user.is_bot) return refuse({ status: 403, ...botRefusal });
     if (await isUserBlacklistedByDomain(user, readDb)) {
@@ -223,7 +277,7 @@ async function getGatewayUtsAccount(
       });
     }
     if (organizationId !== undefined) {
-      if (!ORGANIZATION_ID.safeParse(organizationId).success) {
+      if (!validOrgId) {
         return refuse({ status: 400, error: 'invalid_request', reason: 'invalid_organization' });
       }
       if (interactiveSso !== undefined) {
@@ -253,10 +307,51 @@ async function getGatewayUtsAccount(
         if (access === 'sso_required') {
           return refuse({ status: 403, error: 'access_denied', reason: 'sso_required' });
         }
+      } else if (user.is_bot && saAccess !== null) {
+        if (!saAccess.ok) {
+          throw new Error('service account access check unavailable');
+        }
+        if (saAccess.membershipId === null) {
+          return refuse({ status: 403, error: 'org_mismatch', reason: 'organization_membership' });
+        }
+        if (saAccess.status !== 'active') {
+          return refuse({
+            status: 403,
+            error: 'access_denied',
+            reason: 'service_account_suspended',
+          });
+        }
       } else if (
         !(await hasEffectiveOrganizationAccess(readDb, { kiloUserId: subject, organizationId }))
       ) {
         return refuse({ status: 403, error: 'org_mismatch', reason: 'organization_membership' });
+      }
+    }
+    if (user.is_bot && isServiceAccountUserId(subject) && saAccess === null) {
+      if (organizationId === undefined) {
+        return refuse({
+          status: 403,
+          error: 'org_mismatch',
+          reason: 'service_account_org_required',
+        });
+      }
+      const [sa] = await readDb
+        .select({ status: organization_service_accounts.status })
+        .from(organization_service_accounts)
+        .where(
+          and(
+            eq(organization_service_accounts.kilo_user_id, subject),
+            eq(organization_service_accounts.organization_id, organizationId),
+            isNull(organization_service_accounts.deleted_at)
+          )
+        )
+        .limit(1);
+      if (!sa || sa.status !== 'active') {
+        return refuse({
+          status: 403,
+          error: 'access_denied',
+          reason: 'service_account_suspended',
+        });
       }
     }
     return {
@@ -264,60 +359,6 @@ async function getGatewayUtsAccount(
       authFailedResponse: null,
       organizationId,
       userBearerFamily: 'uts' as const,
-    };
-  } catch {
-    return refuse({
-      status: 503,
-      error: 'temporarily_unavailable',
-      reason: 'account_check_unavailable',
-      retryAfter: '60',
-    });
-  }
-}
-
-/**
- * The account an org bot key acts as. The key proves the organization, not a person, while every
- * gateway authorization reads a member row for the organization's balance and limits: its first
- * owner is that row. The key never grants the owner's admin rights, and the caller is marked as an
- * organization bot so the account cap keys on it.
- *
- * One query reads the oldest direct owner of the live organization and left-joins its account:
- * the owner is a direct member by construction, so no second membership read decides this. The
- * left join keeps the missing-account refusal: an oldest owner with no account row refuses
- * instead of falling through to the next owner.
- */
-async function getGatewayUtsOrganizationBot(organizationId: string) {
-  try {
-    const [row] = await readDb
-      .select({ user: kilocode_users })
-      .from(organization_memberships)
-      .innerJoin(organizations, eq(organizations.id, organization_memberships.organization_id))
-      .leftJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
-      .where(
-        and(
-          eq(organization_memberships.organization_id, organizationId),
-          eq(organization_memberships.role, 'owner'),
-          isNull(organizations.deleted_at)
-        )
-      )
-      .orderBy(asc(organization_memberships.created_at))
-      .limit(1);
-    if (!row) {
-      return refuse({
-        status: 403,
-        error: 'access_denied',
-        reason: 'organization_bot_unavailable',
-      });
-    }
-    if (!row.user) {
-      return refuse({ status: 401, error: 'invalid_token', reason: 'user_missing' });
-    }
-    return {
-      user: stripGatewayAccountPrivileges(row.user),
-      authFailedResponse: null,
-      organizationId,
-      userBearerFamily: 'uts' as const,
-      botId: ORGANIZATION_BOT_ID,
     };
   } catch {
     return refuse({
@@ -422,7 +463,10 @@ async function authorizePresentedBearer(
     if (requested !== null && requested.toLowerCase() !== bearer.organizationId) {
       return refuse({ status: 403, error: 'org_mismatch', reason: 'bot_key_org' });
     }
-    return getGatewayUtsOrganizationBot(bearer.organizationId);
+    if (bearer.botUserId !== undefined) {
+      return getGatewayUtsAccount(bearer.botUserId, bearer.organizationId);
+    }
+    return refuse({ status: 401, error: 'invalid_token', reason: 'bot_key_unbound' });
   }
   if (bearer.kind === 'uts') {
     const requested = requestedOrganizationId(headers) ?? undefined;
@@ -583,6 +627,30 @@ export async function getGatewayUserFromAuth(headers: Headers, bearer?: GatewayB
   const decision = bearer ?? (await resolveGatewayBearer(headers));
   if (decision.kind === 'legacy') return getGatewayLegacyAuth(headers);
   return authorizePresentedBearer(decision, headers);
+}
+
+export async function getIsolatedGatewayUserFromAuth(headers: Headers, bearer: GatewayBearer) {
+  if (bearer.kind === 'uts' || bearer.kind === 'uts-bot-runtime' || bearer.kind === 'refused') {
+    const auth = await authorizePresentedBearer(bearer, headers);
+    return bearer.kind === 'uts' && bearer.runtimeDelegated && auth.user
+      ? { ...auth, cloudAgentRuntimeProxied: true }
+      : auth;
+  }
+  if (
+    bearer.kind !== 'legacy' ||
+    !headers.has(RUNTIME_PROXY_ATTESTATION_HEADER) ||
+    !extractBearerToken(headers.get('authorization'))
+  ) {
+    return refuse({ status: 401, error: 'invalid_token', reason: 'isolated_runtime_required' });
+  }
+  const auth = await getUserFromAuth({ ...LEGACY_AUTH, requestHeaders: headers });
+  if (!auth.user) return auth;
+  if (!auth.cloudAgentRuntimeProxied) {
+    return refuse({ status: 401, error: 'invalid_token', reason: 'isolated_runtime_required' });
+  }
+  return auth.organizationId === undefined
+    ? auth
+    : ((await refuseVerifiedLegacyGatewayOrganization(auth.organizationId)) ?? auth);
 }
 
 /** Public catalog routes preserve the legacy fallback only for the legacy path. */

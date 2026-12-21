@@ -18,6 +18,9 @@ export const STS_GITHUB_APP_TOKEN_HTTP_PATH = '/v1/ci/github-app-token';
 
 /** GitHub caps every installation token at one hour; STS hands back GitHub's own expiry. */
 export const GITHUB_APP_TOKEN_MAX_TTL_SECONDS = 60 * 60;
+export const GITHUB_APP_TOKEN_EXPIRY_TOLERANCE_SECONDS = 2 * 60;
+export const GITHUB_APP_JWT_BACKDATE_SECONDS = 60;
+export const GITHUB_APP_JWT_LIFETIME_SECONDS = 9 * 60;
 
 /** Workload name STS uses when signing its own service token for `services/github-app-relay`. */
 export const STS_INTERNAL_WORKLOAD = 'sts';
@@ -101,7 +104,7 @@ export function stsGithubAppRelayInstallationByClientId(
  */
 export const STS_GITHUB_APP_RELAY = {
   prefix: '/sts-github-app',
-  assertionLifetimeSeconds: 600,
+  assertionLifetimeSeconds: GITHUB_APP_JWT_BACKDATE_SECONDS + GITHUB_APP_JWT_LIFETIME_SECONDS,
   ...STS_GITHUB_APP_RELAY_INSTALLATIONS['kilo-maintainer'],
 } as const;
 

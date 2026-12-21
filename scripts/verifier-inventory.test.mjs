@@ -297,10 +297,29 @@ const EXCEPTIONS = {
       'subtle.timingSafeEqual(a, b)',
     ],
   },
+  'packages/uts-contracts/src/feed-rpc-auth.ts': {
+    reason:
+      'Definition of the uts-feed to uts pairwise caller HMAC proof: UTS verifies a proof uts-feed mints under dedicated pairwise Worker keys without introducing an STS bootstrap cycle; it admits no inbound Kilo API credential, so it is not a phase 4 verifier',
+    signals: { primitive: 1 },
+    pins: [
+      'export async function verifyFeedRpcProof(',
+      'constantTimeEqual(',
+      'subtle.timingSafeEqual(a, b)',
+    ],
+  },
   'packages/encryption/src/timing-safe-equal.ts': {
     reason: 'Definition of timingSafeEqual',
     signals: { primitive: 1 },
     pins: ['export function timingSafeEqual('],
+  },
+  'packages/encryption/src/ssh-signing.ts': {
+    reason:
+      'Git commit SSH signature self-verification against the stored signing public key (key_mismatch guard); it checks an OpenSSH signature, not a Kilo API credential',
+    signals: { primitive: 1 },
+    pins: [
+      'export async function verifyGitCommitSshSigRawSignature(',
+      'export async function signGitCommitSshSigWithRawSigner(',
+    ],
   },
   'packages/verify/src/jws.ts': {
     reason: 'The shared verification library of design section 7',
@@ -342,8 +361,8 @@ const EXCEPTIONS = {
     ],
   },
   'packages/web-shared/src/lib/ai-gateway/handlers/gateway-bearer.ts': {
-    reason: `${sharedWeb}: selects the Gateway bearer family, verifies the runtime proxy attestation, and calls the legacy verifier`,
-    signals: { 'helper-call': 4, 'helper-import': 2 },
+    reason: `${sharedWeb}: selects the Gateway bearer family, verifies the runtime proxy attestation, and calls the legacy verifier for ordinary and isolated inference`,
+    signals: { 'helper-call': 5, 'helper-import': 2 },
     pins: ["'@kilocode/web-shared/lib/user/server'"],
   },
   'packages/web-shared/src/lib/ai-gateway/handlers/gateway-uts-access.ts': {
@@ -381,8 +400,12 @@ const EXCEPTIONS = {
   },
   'packages/web-shared/src/lib/user/kilo-api-bearer-family.ts': {
     reason: `${sharedWeb}: reads a bearer's family from its header and the PAT prefix only`,
-    signals: { 'verify-library': 2 },
-    pins: ["'@kilocode/verify/limits'", "'@kilocode/verify/pat-format'"],
+    signals: { 'verify-library': 3 },
+    pins: [
+      "'@kilocode/verify/bearer-family'",
+      "'@kilocode/verify/limits'",
+      "'@kilocode/verify/pat-format'",
+    ],
   },
   'packages/web-shared/src/lib/user/kilo-api-uts-transport.ts': {
     reason: `${sharedWeb}: constructs the scoped kilo-api UTS bearer verifier`,
@@ -423,6 +446,14 @@ const EXCEPTIONS = {
       'parseBotKey(parsed.data.token).ok',
     ],
   },
+  'packages/web-shared/src/lib/uts-bff/dbsc.ts': {
+    reason: `${sharedWeb}: the kilo-web BFF compares its own HMAC challenge MAC in constant time for opt-in Device Bound Session Credentials (DBSC); UTS browser session verification remains authoritative`,
+    signals: { primitive: 1 },
+    pins: [
+      'function sameMac(received: string, expected: string): boolean {',
+      'return a.length === b.length && timingSafeEqual(a, b);',
+    ],
+  },
   'packages/web-shared/src/lib/uts-bff/kilo-web-key.ts': {
     reason: `${sharedWeb}: the kilo-web BFF proves its own configured signing key by verifying a fixed probe with that key's public half; no inbound token`,
     signals: { primitive: 1 },
@@ -438,7 +469,11 @@ const EXCEPTIONS = {
   'packages/worker-utils/src/git-token-assertion.ts': {
     reason: 'The shared proof format signs in Web and verifies only at the Git Token receiver.',
     signals: { 'helper-call': 1, primitive: 1, 'auth-library-import': 1 },
-    pins: ['export async function verifyGitUserAssertion(', "algorithms: ['EdDSA']"],
+    pins: [
+      'export async function verifyGitUserAssertion(',
+      'key?.alg !== alg',
+      'algorithms: [key.alg]',
+    ],
   },
   'packages/worker-utils/src/export-dispatch-target.ts': {
     reason:
@@ -479,6 +514,12 @@ const EXCEPTIONS = {
   'packages/worker-utils/src/runtime-proxy-attestation.ts': {
     reason: sharedWorker,
     signals: { 'helper-call': 2 },
+  },
+  'packages/worker-uts-auth/src/shared.ts': {
+    reason:
+      'Shared definition of userBearerFamily, which classifies a bearer through @kilocode/verify/bearer-family without verifying a token',
+    signals: { 'verify-library': 1 },
+    pins: ["'@kilocode/verify/bearer-family'", 'export function userBearerFamily('],
   },
   'packages/worker-uts-auth/src/index.ts': {
     reason:
@@ -533,12 +574,31 @@ const EXCEPTIONS = {
     ],
   },
   'services/sts/src/identity/verify.ts': {
-    reason: 'STS workload identity: Fly, GitHub Actions and Vercel OIDC tokens',
+    reason: 'STS workload identity: Fly, GitHub Actions, GCP and Vercel OIDC tokens',
     signals: { primitive: 1, 'auth-library-import': 1 },
     pins: [
-      'https://oidc.fly.io/',
-      'https://token.actions.githubusercontent.com',
-      'return `${VERCEL_ISSUER_PREFIX}${identity.teamSlug}`;',
+      {
+        file: 'services/sts/src/constants.ts',
+        contains: "export const FLY_OIDC_ISSUER_PREFIX = 'https://oidc.fly.io/';",
+      },
+      {
+        file: 'services/sts/src/constants.ts',
+        contains:
+          "export const GITHUB_OIDC_ISSUER = 'https://token.actions.githubusercontent.com';",
+      },
+      {
+        file: 'services/sts/src/constants.ts',
+        contains: "export const GCP_OIDC_ISSUER = 'https://accounts.google.com';",
+      },
+      {
+        file: 'packages/sts-contracts/src/token.ts',
+        contains: "export const VERCEL_ISSUER_PREFIX = 'https://oidc.vercel.com/';",
+      },
+      "if (issuer === GITHUB_OIDC_ISSUER) return 'github';",
+      "if (issuer === GCP_OIDC_ISSUER) return 'gcp';",
+      "if (issuer.startsWith(VERCEL_ISSUER_PREFIX)) return 'vercel';",
+      "if (issuer.startsWith(FLY_OIDC_ISSUER_PREFIX)) return 'fly';",
+      'const issuer = issuerForPolicyIdentity(policy.identity);',
     ],
   },
   'services/sts/src/infisical/webhook.ts': {
@@ -585,16 +645,41 @@ const EXCEPTIONS = {
     signals: { primitive: 1, 'auth-library-import': 1 },
     pins: ['jwtVerify(value, EmbeddedJWK', 'typ: DPOP_TYPE'],
   },
+  'services/uts/src/attest/client-attestation.ts': {
+    reason:
+      'UTS, the issuer: checks an OAuth client attestation and its PoP (draft-ietf-oauth-attestation-based-client-auth) presented at UTS endpoints; it accepts no Kilo API credential, so it is not a phase 4 verifier',
+    signals: { primitive: 1, 'auth-library-import': 1 },
+    pins: ['maxTokenAge: CLIENT_ATTESTATION_POP_MAX_AGE_SECONDS', 'audience: input.issuer'],
+  },
+  'services/uts/src/oauth/dpop-nonce.ts': {
+    reason:
+      'UTS, the issuer (design section 5): verifies its own stateless HMAC-SHA256 DPoP server nonce (RFC 9449 section 8) and admits no inbound Kilo API credential',
+    signals: { primitive: 1 },
+    pins: [
+      "const DOMAIN = 'uts-dpop-nonce-v1';",
+      'if (bucket !== current && bucket !== current - 1) return false;',
+    ],
+  },
   'services/uts/src/account/bearer.ts': {
     reason:
       'UTS checks its own access tokens and imports only the shared PAT prefix to distinguish token formats. It is not a phase 4 verifier.',
     signals: { primitive: 1, 'auth-library-import': 1, 'verify-library': 1 },
     pins: [
       "import { PAT_PREFIX } from '@kilocode/verify/pat-format';",
-      'typ: UTS_ACCESS_TOKEN_TYPE',
+      'isAccessTokenTyp(header.typ)',
       'issuer: config.endpoints.issuer',
       'claims.data.aud !== audience',
       'UTS_ACCOUNT_AUDIENCE',
+    ],
+  },
+  'services/uts/src/oauth/id-token-hint.ts': {
+    reason:
+      'UTS, the issuer (OIDC RP-Initiated Logout 1.0): checks that the id_token_hint of its own /logout endpoint is an ID Token UTS signed (EdDSA, typ JWT, a uts-token- kid of its own signer key set, its own issuer) to pick the client whose registered redirect URIs bound post_logout_redirect_uri; it admits no Kilo API credential, so it is not a phase 4 verifier',
+    signals: { primitive: 1, 'auth-library-import': 1 },
+    pins: [
+      'compactVerify(hint, await importKeyCached(kid.data, found.key)',
+      'header.typ !== UTS_ID_TOKEN_JWT_TYPE',
+      'claims.data.iss !== config.endpoints.issuer',
     ],
   },
   'services/uts/src/pat/format.ts': {
@@ -603,11 +688,44 @@ const EXCEPTIONS = {
     signals: { 'verify-library': 1 },
     pins: ["import { createBotKeyString, createPatString } from '@kilocode/verify';"],
   },
+  'services/uts/src/secret-scanning/github-keys.ts': {
+    reason:
+      'Third party: UTS GitHub secret-scanning partner webhook verifies GitHub ECDSA P-256 webhook signatures under GitHub public keys fetched from https://api.github.com/meta/public_keys/secret_scanning; it admits no Kilo API credential',
+    signals: { primitive: 1 },
+    pins: [
+      "crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, raw, body)",
+      'https://api.github.com/meta/public_keys/secret_scanning',
+    ],
+  },
+  'services/uts/src/secret-scanning/route.ts': {
+    reason:
+      'UTS, the issuer: offline-parses leaked kilo_pat_ / kilo_bot_ strings reported by GitHub secret scanning through @kilocode/verify format helpers and SHA-256-hashes them from one digest so UTS can revoke them; it admits no inbound Kilo API credential',
+    signals: { 'verify-library': 1 },
+    pins: ["import { parseBotKey, parsePat } from '@kilocode/verify';"],
+  },
   'services/uts/src/signin/providers/exchange.ts': {
     reason:
       'Third party: UTS provider sign-in checks the ID token of an upstream OIDC provider under that provider key set and issuers (src/signin/providers/specs.ts)',
     signals: { primitive: 1, 'auth-library-import': 1 },
     pins: ['keySet(spec.endpoints.jwks)', 'issuer: [...spec.endpoints.issuers]'],
+  },
+  'services/uts/src/oidc-exchange/verify-jwt.ts': {
+    reason:
+      'Third party: UTS workload OIDC token exchange and ID-JAG JWT bearer grant verify an external IdP JWT under that issuer JWKS before minting a Kilo bot token',
+    signals: { primitive: 1, 'auth-library-import': 1 },
+    pins: ['createLocalJWKSet(jwks as unknown as JSONWebKeySet)', 'algorithms: SUPPORTED_ALGS'],
+  },
+  'services/uts/src/ssf/set.ts': {
+    reason:
+      'Third party: the UTS OpenID Shared Signals receiver verifies a transmitter Security Event Token (RFC 8417) under the key set of an issuer SSF_TRANSMITTERS lists, before a CAEP event ends that subject sessions; it admits no Kilo API credential',
+    signals: { primitive: 1, 'auth-library-import': 1 },
+    pins: ['jwtVerify(token, createLocalJWKSet(jwks), {', 'typ: SET_TYP'],
+  },
+  'services/uts/src/signin/providers/backchannel-logout.ts': {
+    reason:
+      'Third party: the UTS OpenAI OIDC Back-Channel Logout receiver verifies an upstream Logout Token (typ logout+jwt, RS256) against the fixed OpenAI JWKS, issuer, and SIGNIN_OPENAI_CLIENT_ID before revoking matching browser and device sessions; it admits no Kilo API credential',
+    signals: { primitive: 1, 'auth-library-import': 1 },
+    pins: ['jwtVerify(rawToken, publicKey, {', 'typ: UTS_LOGOUT_TOKEN_JWT_TYPE'],
   },
   'services/uts/src/signin/cli-org-continuation.ts': {
     reason:
@@ -643,6 +761,14 @@ const EXCEPTIONS = {
     pins: [
       "{ name: 'ECDSA', hash }, key, signature, subject.signed",
       "{ name: 'ECDSA', hash: 'SHA-256' }, key, raw, nonce",
+    ],
+  },
+  'services/uts/src/attest/gate.ts': {
+    reason:
+      'UTS mobile E2E attestation (design section 5.5): verifies an Ed25519 signature pinned to ATTEST_E2E_ED25519_PUBLIC_KEY over the single-use kilo-mobile code challenge for allowlisted synthetic E2E accounts only; not a Kilo API credential',
+    signals: { primitive: 1 },
+    pins: [
+      "crypto.subtle.verify(\n      'Ed25519',\n      key,\n      signature,\n      new TextEncoder().encode(challenge)\n    )",
     ],
   },
   'services/uts/src/signin/device/continuation.ts': {
@@ -943,6 +1069,20 @@ test('an excepted file that drops its pinned issuer fails', () => {
         fixtureSources['services/kilo-ops/src/cf-access.middleware.ts'],
     }),
     ['services/kilo-ops/src/cf-access.middleware.ts: no longer contains .cloudflareaccess.com']
+  );
+});
+
+test('an excepted file that drops a pinned shared issuer definition fails', () => {
+  assert.deepEqual(
+    mutatedViolations({
+      'services/sts/src/constants.ts': readRepoFile('services/sts/src/constants.ts').replace(
+        "export const GITHUB_OIDC_ISSUER = 'https://token.actions.githubusercontent.com';",
+        "export const GITHUB_OIDC_ISSUER = 'https://issuer.example.test';"
+      ),
+    }),
+    [
+      "services/sts/src/constants.ts: no longer contains export const GITHUB_OIDC_ISSUER = 'https://token.actions.githubusercontent.com';",
+    ]
   );
 });
 

@@ -7,6 +7,7 @@ import {
 } from './glanceable-delivery-deps';
 
 const SECRET = 'internal-fixture-0123456789abcdef';
+const BROKER_KEY = 'synthetic-notifications-test-broker-key';
 const TOKEN = 'minted.web.token';
 const USER_ID = 'user-snapshot-fixture';
 const ORIGIN = 'https://app.kilo.ai';
@@ -79,6 +80,7 @@ function startSnapshot(
     KILO_WEB_API_BASE_URL: ORIGIN,
     INTERNAL_API_SECRET: storeSecret(SECRET),
     WORKER_ENV: 'development',
+    STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY,
     STS: mintBinding(),
     ...vars,
   };
@@ -124,7 +126,10 @@ describe('the glanceable snapshot credential', () => {
     expect(requests[0].url).toBe(SNAPSHOT_URL);
     expect(requests[0].headers.get('authorization')).toBe(`Bearer ${TOKEN}`);
     expect(requests[0].headers.has('x-internal-secret')).toBe(false);
-    expect(STS.mintTokens).toHaveBeenCalledWith({ tokens: [GLANCEABLE_SNAPSHOT_READ] });
+    expect(STS.mintTokens).toHaveBeenCalledWith(
+      { tokens: [GLANCEABLE_SNAPSHOT_READ] },
+      expect.any(String)
+    );
   });
 
   it.each([
@@ -187,12 +192,22 @@ describe('the glanceable snapshot credential', () => {
       HYPERDRIVE: { connectionString: 'postgres://unused' },
       KILO_WEB_API_BASE_URL: ORIGIN,
       STS: mintBinding(),
+      STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY,
       WORKER_ENV: 'development',
     };
 
     expect(
       await glanceableDeliveryDeps(env as never, lifetime()).buildSnapshot(USER_ID, 'org-fixture')
     ).toBeNull();
+  });
+
+  it('treats a bare 403 (blocked account) as terminal access_denied without a server-error log', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { result, warn } = await snapshot({}, async () => new Response(null, { status: 403 }));
+
+    expect(result).toBe('access_denied');
+    expect(warn).toHaveBeenCalledWith('Glanceable snapshot route failed', { status: 403 });
+    expect(error).not.toHaveBeenCalled();
   });
 
   it('never follows a redirect and keeps the cards on a 3xx', async () => {
@@ -206,6 +221,7 @@ describe('the glanceable snapshot credential', () => {
       HYPERDRIVE: { connectionString: 'postgres://unused' },
       KILO_WEB_API_BASE_URL: ORIGIN,
       STS: mintBinding(),
+      STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY,
       WORKER_ENV: 'development',
     };
 

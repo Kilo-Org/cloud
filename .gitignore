@@ -28,6 +28,8 @@ next-env.d.ts
 # testing
 /coverage
 .tmp/
+__pycache__/
+*.pyc
 test-results/
 playwright-report/
 /.e2e-evidence/

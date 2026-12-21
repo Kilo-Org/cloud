@@ -2,7 +2,7 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users } from '@kilocode/db';
-import { sql, isNotNull, inArray, lte } from 'drizzle-orm';
+import { sql, isNotNull } from 'drizzle-orm';
 import * as z from 'zod';
 import { MAX_PAGE_NUMBER } from '@kilocode/web-shared/types/pagination';
 
@@ -44,6 +44,20 @@ type DuplicateGroup = {
   users: DuplicateUser[];
 };
 
+type DeduplicationRow = {
+  total: number;
+  normalized_email: string | null;
+  account_count: number | null;
+  id: string | null;
+  google_user_email: string | null;
+  google_user_name: string | null;
+  google_user_image_url: string | null;
+  created_at: string | Date | null;
+  blocked_reason: string | null;
+  microdollars_used: string | number | null;
+  total_microdollars_acquired: string | number | null;
+};
+
 export type AccountDeduplicationResponse = {
   groups: DuplicateGroup[];
   pagination: {
@@ -78,105 +92,94 @@ export async function GET(
     havingClauses.push(sql`count(*) FILTER (WHERE ${kilocode_users.blocked_reason} IS NULL) > 0`);
   }
   const havingClause = sql.join(havingClauses, sql` AND `);
-
-  const duplicateGroups = readDb
-    .select({ normalized_email: kilocode_users.normalized_email })
-    .from(kilocode_users)
-    .where(isNotNull(kilocode_users.normalized_email))
-    .groupBy(kilocode_users.normalized_email)
-    .having(havingClause)
-    .as('duplicate_groups');
-
   const offset = (page - 1) * limit;
 
-  const [countResult, duplicateEmailRows] = await Promise.all([
-    readDb.select({ total: sql<number>`count(*)::int` }).from(duplicateGroups),
-    readDb
-      .select({ normalized_email: duplicateGroups.normalized_email })
-      .from(duplicateGroups)
-      .orderBy(duplicateGroups.normalized_email)
-      .limit(limit)
-      .offset(offset),
-  ]);
+  // One round-trip: materialize the duplicate groups once, count them for
+  // pagination, page them, and fetch a bounded slice of accounts per group.
+  const { rows } = await readDb.execute<DeduplicationRow>(sql`
+    WITH duplicate_groups AS MATERIALIZED (
+      SELECT
+        ${kilocode_users.normalized_email} AS normalized_email,
+        count(*)::int AS account_count
+      FROM ${kilocode_users}
+      WHERE ${isNotNull(kilocode_users.normalized_email)}
+      GROUP BY ${kilocode_users.normalized_email}
+      HAVING ${havingClause}
+    ),
+    total_count AS (
+      SELECT count(*)::int AS total
+      FROM duplicate_groups
+    ),
+    page_groups AS (
+      SELECT normalized_email, account_count
+      FROM duplicate_groups
+      ORDER BY normalized_email
+      LIMIT ${limit} OFFSET ${offset}
+    )
+    SELECT
+      total_count.total,
+      page_groups.normalized_email,
+      page_groups.account_count,
+      accounts.id,
+      accounts.google_user_email,
+      accounts.google_user_name,
+      accounts.google_user_image_url,
+      accounts.created_at,
+      accounts.blocked_reason,
+      accounts.microdollars_used,
+      accounts.total_microdollars_acquired
+    FROM total_count
+    LEFT JOIN page_groups ON true
+    LEFT JOIN LATERAL (
+      SELECT
+        u.id,
+        u.google_user_email,
+        u.google_user_name,
+        u.google_user_image_url,
+        u.created_at,
+        u.blocked_reason,
+        u.microdollars_used,
+        u.total_microdollars_acquired
+      FROM ${kilocode_users} u
+      WHERE u.normalized_email = page_groups.normalized_email
+      ORDER BY u.created_at, u.id
+      LIMIT ${MAX_ACCOUNTS_PER_GROUP}
+    ) accounts ON true
+    ORDER BY page_groups.normalized_email, accounts.created_at, accounts.id
+  `);
 
-  const total = countResult[0]?.total ?? 0;
+  const total = rows[0]?.total ?? 0;
   const totalPages = Math.max(1, Math.ceil(total / limit));
 
-  const emailValues = duplicateEmailRows
-    .map(row => row.normalized_email)
-    .filter((e): e is string => e !== null);
-
-  if (emailValues.length === 0) {
-    return NextResponse.json({
-      groups: [],
-      pagination: { page, limit, total, totalPages },
+  const groupMap = new Map<string, DuplicateGroup>();
+  for (const row of rows) {
+    if (row.normalized_email === null) continue;
+    let group = groupMap.get(row.normalized_email);
+    if (!group) {
+      group = {
+        normalized_email: row.normalized_email,
+        account_count: row.account_count ?? 0,
+        users: [],
+      };
+      groupMap.set(row.normalized_email, group);
+    }
+    if (row.id === null) continue;
+    group.users.push({
+      id: row.id,
+      google_user_email: row.google_user_email ?? '',
+      normalized_email: row.normalized_email,
+      google_user_name: row.google_user_name ?? '',
+      google_user_image_url: row.google_user_image_url ?? '',
+      created_at:
+        row.created_at instanceof Date ? row.created_at.toISOString() : (row.created_at ?? ''),
+      blocked_reason: row.blocked_reason,
+      microdollars_used: Number(row.microdollars_used ?? 0),
+      total_microdollars_acquired: Number(row.total_microdollars_acquired ?? 0),
     });
   }
 
-  const rankedAccounts = readDb
-    .select({
-      id: kilocode_users.id,
-      google_user_email: kilocode_users.google_user_email,
-      normalized_email: kilocode_users.normalized_email,
-      google_user_name: kilocode_users.google_user_name,
-      google_user_image_url: kilocode_users.google_user_image_url,
-      created_at: kilocode_users.created_at,
-      blocked_reason: kilocode_users.blocked_reason,
-      microdollars_used: kilocode_users.microdollars_used,
-      total_microdollars_acquired: kilocode_users.total_microdollars_acquired,
-      account_rank:
-        sql<number>`row_number() over (partition by ${kilocode_users.normalized_email} order by ${kilocode_users.created_at}, ${kilocode_users.id})`.as(
-          'account_rank'
-        ),
-      account_count:
-        sql<number>`count(*) over (partition by ${kilocode_users.normalized_email})::int`.as(
-          'account_count'
-        ),
-    })
-    .from(kilocode_users)
-    .where(inArray(kilocode_users.normalized_email, emailValues))
-    .as('ranked_accounts');
-
-  const users = await readDb
-    .select({
-      id: rankedAccounts.id,
-      google_user_email: rankedAccounts.google_user_email,
-      normalized_email: rankedAccounts.normalized_email,
-      google_user_name: rankedAccounts.google_user_name,
-      google_user_image_url: rankedAccounts.google_user_image_url,
-      created_at: rankedAccounts.created_at,
-      blocked_reason: rankedAccounts.blocked_reason,
-      microdollars_used: rankedAccounts.microdollars_used,
-      total_microdollars_acquired: rankedAccounts.total_microdollars_acquired,
-      account_count: rankedAccounts.account_count,
-    })
-    .from(rankedAccounts)
-    .where(lte(rankedAccounts.account_rank, MAX_ACCOUNTS_PER_GROUP))
-    .orderBy(rankedAccounts.normalized_email, rankedAccounts.created_at, rankedAccounts.id);
-
-  const groupMap = new Map<string, { accountCount: number; users: DuplicateUser[] }>();
-  for (const { account_count, normalized_email, ...account } of users) {
-    if (!normalized_email) continue;
-    const user: DuplicateUser = { ...account, normalized_email };
-    const existing = groupMap.get(normalized_email);
-    if (existing) {
-      existing.users.push(user);
-    } else {
-      groupMap.set(normalized_email, { accountCount: account_count, users: [user] });
-    }
-  }
-
-  const groups: DuplicateGroup[] = emailValues.map(email => {
-    const group = groupMap.get(email);
-    return {
-      normalized_email: email,
-      account_count: group?.accountCount ?? 0,
-      users: group?.users ?? [],
-    };
-  });
-
   return NextResponse.json({
-    groups,
+    groups: Array.from(groupMap.values()),
     pagination: { page, limit, total, totalPages },
   });
 }

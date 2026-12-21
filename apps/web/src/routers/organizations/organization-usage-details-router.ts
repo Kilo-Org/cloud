@@ -17,7 +17,6 @@ import {
   RECOMMENDATION_KEYS,
   getOrganizationRecommendations,
 } from '@/lib/organizations/recommendations';
-import { getOrganizationMembers } from '@kilocode/web-shared/lib/organizations/organizations';
 import { TRPCError } from '@trpc/server';
 import {
   getCloudAgentSessionsPerDay,
@@ -32,11 +31,10 @@ import {
   withBoundedReplicaRead,
 } from '@kilocode/web-shared/lib/organizations/bounded-replica-read';
 import { roundAIAdoptionDateRange } from '@/lib/organizations/ai-adoption-date-range';
-import { readCachedAIAdoption, writeCachedAIAdoption } from '@/lib/organizations/ai-adoption-cache';
+import { getOrComputeCachedAIAdoption } from '@/lib/organizations/ai-adoption-cache';
 import {
   buildActivityDataMaps,
-  generateDailyTimeseries,
-  calculateUserScore,
+  generateDailyTimeseriesAndUserScores,
   calculateWeeklyTrends,
 } from '@/lib/organizations/ai-adoption-calculations';
 
@@ -158,38 +156,14 @@ async function computeAIAdoptionTimeseries(
   organizationId: string,
   startDate: string,
   endDate: string
-): Promise<{
-  members: number;
-  response: z.infer<typeof AIAdoptionTimeseriesOutputSchema>;
-}> {
-  // Fetch organization members (active only, not invited)
-  const allMembers = await withBoundedReplicaRead(tx => getOrganizationMembers(organizationId, tx));
-  const members = allMembers
-    .filter((m): m is Extract<typeof m, { status: 'active' }> => m.status === 'active')
-    .map(m => ({
-      userId: m.id,
-      email: m.email,
-    }));
-
-  if (members.length === 0) {
-    return {
-      members: 0,
-      response: {
-        timeseries: [],
-        weeklyTrends: null,
-        userScores: [],
-        isNewOrganization: false,
-        unavailable: false,
-      },
-    };
-  }
-
+): Promise<z.infer<typeof AIAdoptionTimeseriesOutputSchema>> {
   // Extend start date by 14 days for 7-day lookback window + week-over-week comparison
   const extendedStartDate = new Date(startDate);
   extendedStartDate.setUTCDate(extendedStartDate.getUTCDate() - 14);
   const extendedStartDateStr = extendedStartDate.toISOString();
 
-  // Fetch all component data in parallel
+  // Fetch all component data in parallel. Each query already restricts rows to
+  // active human members, so inactive members never reach the calculations.
   const [agentInteractionsData, cloudAgentSessionsData, codeReviewsData] = await Promise.all([
     withBoundedReplicaRead(
       tx => getAgentInteractionsPerDay(organizationId, extendedStartDateStr, endDate, tx),
@@ -210,10 +184,23 @@ async function computeAIAdoptionTimeseries(
     codeReviewsData
   );
 
-  // Generate daily timeseries
+  // Every user with any activity in the fetched window is an active member; members
+  // without activity contribute nothing to scores, trends, or user scores.
+  const members: Array<{ userId: string; email: string }> = [];
+  const seenMemberIds = new Set<string>();
+  const addMember = (userId: string | null) => {
+    if (!userId || seenMemberIds.has(userId)) return;
+    seenMemberIds.add(userId);
+    members.push({ userId, email: '' });
+  };
+  for (const row of agentInteractionsData) addMember(row.userId);
+  for (const row of cloudAgentSessionsData) addMember(row.userId);
+  for (const row of codeReviewsData) addMember(row.userId);
+
+  // Generate daily timeseries and per-user scores in one pass
   // The query range ends at the next hour boundary, which can be tomorrow's midnight.
   const seriesEnd = new Date(Math.min(new Date(endDate).getTime(), Date.now())).toISOString();
-  const { timeseries: data, userMetricsByDate } = generateDailyTimeseries(
+  const { timeseries: data, userScores: allUserScores } = generateDailyTimeseriesAndUserScores(
     startDate,
     seriesEnd,
     members,
@@ -224,33 +211,32 @@ async function computeAIAdoptionTimeseries(
   const weeklyTrends = calculateWeeklyTrends(data);
 
   // Calculate per-user scores (anonymized - no identifying information)
-  const userScores = members
-    .map(member => calculateUserScore(member.userId, userMetricsByDate))
-    .filter(score => score.total > 0);
+  const userScores = allUserScores.filter(score => score.total > 0);
 
   // Check if this is a new organization (first activity < 3 days ago)
   // Look at the earliest activity across all data sources
-  const allDates = [
-    ...agentInteractionsData.map(d => d.date),
-    ...cloudAgentSessionsData.map(d => d.date),
-    ...codeReviewsData.map(d => d.date).filter(Boolean),
-  ].sort();
+  let firstActivityDateStr: string | null = null;
+  const considerDate = (date: string | null | undefined) => {
+    if (date && (firstActivityDateStr === null || date < firstActivityDateStr)) {
+      firstActivityDateStr = date;
+    }
+  };
+  for (const row of agentInteractionsData) considerDate(row.date);
+  for (const row of cloudAgentSessionsData) considerDate(row.date);
+  for (const row of codeReviewsData) considerDate(row.date);
 
-  const firstActivityDate = allDates.length > 0 ? new Date(allDates[0]) : null;
+  const firstActivityDate = firstActivityDateStr ? new Date(firstActivityDateStr) : null;
   const threeDaysAgo = new Date();
   threeDaysAgo.setDate(threeDaysAgo.getDate() - 3);
 
   const isNewOrganization = firstActivityDate ? firstActivityDate > threeDaysAgo : true;
 
   return {
-    members: members.length,
-    response: {
-      timeseries: data,
-      weeklyTrends,
-      userScores,
-      isNewOrganization,
-      unavailable: false,
-    },
+    timeseries: data,
+    weeklyTrends,
+    userScores,
+    isNewOrganization,
+    unavailable: false,
   };
 }
 
@@ -325,28 +311,30 @@ export const organizationsUsageDetailsRouter = createTRPCRouter({
       const { startDate, endDate } = roundAIAdoptionDateRange(input);
       const cacheKey = { organizationId, startDate, endDate };
 
-      const cached = await readCachedAIAdoption(cacheKey, AIAdoptionTimeseriesOutputSchema);
-      if (cached) return cached;
-
-      try {
-        const result = await computeAIAdoptionTimeseries(organizationId, startDate, endDate);
+      return await getOrComputeCachedAIAdoption(
+        cacheKey,
+        AIAdoptionTimeseriesOutputSchema,
+        async () => {
+          try {
+            return await computeAIAdoptionTimeseries(organizationId, startDate, endDate);
+          } catch (error) {
+            if (error instanceof AdoptionInteractionsUnavailableError) {
+              console.warn('AI adoption interactions unavailable', {
+                organizationId,
+                missingHour: error.missingHour,
+              });
+              return UNAVAILABLE_AI_ADOPTION;
+            }
+            if (!isBoundedReadError(error)) throw error;
+            console.warn('AI adoption reads exceeded the replica bounds', {
+              organizationId,
+              error: error instanceof Error ? error.message : String(error),
+            });
+            return UNAVAILABLE_AI_ADOPTION;
+          }
+        },
         // The degraded result is never cached, so the next request retries the sources.
-        if (result.members > 0) await writeCachedAIAdoption(cacheKey, result.response);
-        return result.response;
-      } catch (error) {
-        if (error instanceof AdoptionInteractionsUnavailableError) {
-          console.warn('AI adoption interactions unavailable', {
-            organizationId,
-            missingHour: error.missingHour,
-          });
-          return UNAVAILABLE_AI_ADOPTION;
-        }
-        if (!isBoundedReadError(error)) throw error;
-        console.warn('AI adoption reads exceeded the replica bounds', {
-          organizationId,
-          error: error instanceof Error ? error.message : String(error),
-        });
-        return UNAVAILABLE_AI_ADOPTION;
-      }
+        { shouldCache: result => !result.unavailable }
+      );
     }),
 });

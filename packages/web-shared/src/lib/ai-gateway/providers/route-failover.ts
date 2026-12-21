@@ -95,15 +95,19 @@ export async function sendUpstreamWithFailover(
   input: Omit<
     SendUpstreamAttemptInput,
     'upstreamDurationBudgetMs' | 'hasFailoverRoute' | 'onEncryptedReasoningStripped'
-  >,
+  > & {
+    /** Builds a fresh, unmutated copy of the request only when a failover attempt needs one. */
+    cloneRequest?: () => GatewayRequest;
+  },
   failoverRoutes: readonly FailoverRoute[]
 ): Promise<RouteFailoverResult> {
-  let providerContext = input.providerContext;
-  let request = input.request;
+  const { cloneRequest, ...attemptInput } = input;
+  let providerContext = attemptInput.providerContext;
+  let request = attemptInput.request;
   if (failoverRoutes.length === 0) {
     return {
       attempt: await sendUpstreamAttempt({
-        ...input,
+        ...attemptInput,
         upstreamDurationBudgetMs: UPSTREAM_DURATION_BUDGET_MS,
       }),
       providerContext,
@@ -113,8 +117,19 @@ export async function sendUpstreamWithFailover(
   }
 
   // Provider transforms mutate the request they send, so each failover sends a copy of the original.
-  const original = structuredClone(request);
-  const onEncryptedReasoningStripped = () => stripEncryptedReasoning(original);
+  // Callers that can rebuild the request lazily skip the eager deep clone on the happy path.
+  const original = cloneRequest ? undefined : structuredClone(request);
+  let encryptedReasoningStripped = false;
+  const onEncryptedReasoningStripped = () => {
+    encryptedReasoningStripped = true;
+    if (original) stripEncryptedReasoning(original);
+  };
+  const copyForFailover = () => {
+    if (!cloneRequest) return structuredClone(original as GatewayRequest);
+    const copy = cloneRequest();
+    if (encryptedReasoningStripped) stripEncryptedReasoning(copy);
+    return copy;
+  };
   const startedAt = performance.now();
   // Error codes are read off the request path, so reading a slow error body never delays failover
   // or the response.
@@ -122,7 +137,7 @@ export async function sendUpstreamWithFailover(
   let nextRouteIndex = 0;
   let attemptStartedAt = startedAt;
   let attempt = await sendUpstreamAttempt({
-    ...input,
+    ...attemptInput,
     hasFailoverRoute: true,
     onEncryptedReasoningStripped,
     upstreamDurationBudgetMs: UPSTREAM_DURATION_BUDGET_MS,
@@ -131,7 +146,10 @@ export async function sendUpstreamWithFailover(
   let stopReason: RouteFailoverAttempt['stop_reason'];
   let recordedAttempt: SendUpstreamAttemptResult | null = null;
   for (;;) {
-    if (attempt.type === 'unknown-gateway-model') {
+    if (
+      attempt.type === 'unknown-gateway-model' ||
+      (attempt.type === 'error' && attempt.modelUnavailable)
+    ) {
       stopReason = 'model-unavailable';
       break;
     }
@@ -197,10 +215,10 @@ export async function sendUpstreamWithFailover(
       outcome: 'failed-over',
     });
     providerContext = next;
-    request = structuredClone(original);
+    request = copyForFailover();
     attemptStartedAt = performance.now();
     attempt = await sendUpstreamAttempt({
-      ...input,
+      ...attemptInput,
       providerContext,
       request,
       hasFailoverRoute: nextRouteIndex < failoverRoutes.length,

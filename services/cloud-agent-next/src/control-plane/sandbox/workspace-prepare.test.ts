@@ -47,6 +47,33 @@ const twoRepositories = workspace({
   repositories: [{ fullName: 'o/r' }, { fullName: 'o/s' }],
 });
 
+type RepositoryIdentity =
+  | { platform: 'github'; repoFullName: string }
+  | { platform: 'gitlab'; cloneUrl: string };
+
+/** A workspace whose environment admits these repositories, by name and clone identity. */
+function environmentWorkspace(...members: Array<[string, RepositoryIdentity]>) {
+  return workspace({
+    mode: 'repository',
+    repositories: members.map(([fullName]) => ({ fullName })),
+    environment: {
+      environmentId: '22222222-2222-4222-8222-222222222222',
+      owner: { type: 'user', id: 'user-1' },
+      configurationRevision: 1,
+      repositories: members.map(([repoFullName, identity]) => ({
+        identity,
+        repoFullName,
+        leaf: repoFullName.split('/')[1]!,
+      })),
+    },
+  });
+}
+
+const githubEnvironment = environmentWorkspace(
+  ['o/r', { platform: 'github', repoFullName: 'o/r' }],
+  ['o/s', { platform: 'github', repoFullName: 'o/s' }]
+);
+
 type PrepareFacts = Parameters<typeof prepareRefusal>[0];
 
 /** A blank workspace's first preparation on a connected allocation. */
@@ -62,6 +89,7 @@ function prepareFacts(overrides: Partial<PrepareFacts> = {}): PrepareFacts {
         mode: 'blank',
         environmentSetupCommandCount: 0,
         repositories: [],
+        environment: null,
       },
     },
     allocation: { kind: 'connected', unconfirmedProviderRef: null },
@@ -159,12 +187,90 @@ describe('prepareRefusal', () => {
       'fault: The preparation repository does not match the workspace spec',
     ],
     [
-      'reads the admitted repositories from the roots, not git, when a spec has both',
+      'accepts a launch repository that is one of the admitted roots',
+      {
+        spec: { ...rootsSpec('o/r', 'o/s'), git: { url: 'https://github.com/o/r.git' } },
+        workspace: twoRepositories,
+      },
+      null,
+    ],
+    [
+      'faults a launch repository the workspace did not admit next to admitted roots',
       {
         spec: { ...rootsSpec('o/r', 'o/s'), git: { url: 'https://github.com/o/other' } },
         workspace: twoRepositories,
       },
+      'fault: The preparation repository does not match the workspace spec',
+    ],
+    [
+      'faults a root whose clone URL names another repository than it admits',
+      {
+        spec: (() => {
+          const spec = rootsSpec('o/r', 'o/s');
+          spec.roots![1]!.git.url = 'https://github.com/o/other';
+          return spec;
+        })(),
+        workspace: twoRepositories,
+      },
+      'fault: The preparation repository does not match the workspace spec',
+    ],
+    [
+      'accepts the git roots of the repositories the environment admitted',
+      { spec: rootsSpec('o/r', 'o/s'), workspace: githubEnvironment },
       null,
+    ],
+    [
+      'faults a GitLab root standing in for a GitHub repository the environment admitted',
+      {
+        spec: (() => {
+          const spec = rootsSpec('o/r', 'o/s');
+          spec.roots![0]!.git = { url: 'https://gitlab.com/o/r', platform: 'gitlab' };
+          return spec;
+        })(),
+        workspace: githubEnvironment,
+      },
+      'fault: The preparation repository does not match the workspace spec',
+    ],
+    [
+      'faults a root on another GitLab host than the environment admitted',
+      {
+        spec: (() => {
+          const spec = rootsSpec('o/r');
+          spec.roots![0]!.git = { url: 'https://gitlab.example.com/o/r', platform: 'gitlab' };
+          return spec;
+        })(),
+        workspace: environmentWorkspace([
+          'o/r',
+          { platform: 'gitlab', cloneUrl: 'https://gitlab.com/o/r' },
+        ]),
+      },
+      'fault: The preparation repository does not match the workspace spec',
+    ],
+    [
+      'accepts a self-hosted GitLab root under a sub-path that the environment admitted',
+      {
+        spec: (() => {
+          const spec = rootsSpec('o/r', 'o/s');
+          spec.roots![0]!.git = {
+            url: 'https://git.example.com/gitlab/o/r.git',
+            platform: 'gitlab',
+          };
+          return spec;
+        })(),
+        workspace: environmentWorkspace(
+          ['o/r', { platform: 'gitlab', cloneUrl: 'https://git.example.com/gitlab/o/r.git' }],
+          ['o/s', { platform: 'github', repoFullName: 'o/s' }]
+        ),
+      },
+      null,
+    ],
+    [
+      'faults a launch repository whose platform contradicts its host',
+      {
+        spec: { ...repositorySpec, git: { url: 'https://github.com/o/r', platform: 'gitlab' } },
+        workspace: workspace({ mode: 'repository', repositories: [{ fullName: 'o/r' }] }),
+      },
+      'fault: The preparation repository does not match the workspace spec',
     ],
     [
       'faults a repository on a workspace with none admitted before a stopping allocation',
@@ -243,9 +349,73 @@ describe('prepareCredentialRefusal', () => {
       'fault: The preparation credential names another workspace identity',
     ],
     [
-      'refuses expired credentials',
-      { credentials: { sessionId: SESSION_ID, expiresAt: NOW } },
+      'refuses expired network-secret credentials',
+      { credentials: { sessionId: SESSION_ID, networkSecrets: {}, expiresAt: NOW } },
       'credential_expired',
+    ],
+    [
+      'ignores the bound of credentials that carry only Git tokens',
+      {
+        credentials: {
+          sessionId: SESSION_ID,
+          git: { token: 'caller-token', platform: 'github' },
+          expiresAt: NOW,
+        },
+      },
+      null,
+    ],
+    [
+      'refuses legacy RSA network secrets when kmsBound is true',
+      {
+        provider: 'cloudflare-containers',
+        kmsBound: true,
+        credentials: {
+          sessionId: SESSION_ID,
+          networkSecrets: ENVELOPE_SECRET,
+          expiresAt: NOW + 1,
+        },
+      },
+      'invalid_network_secrets',
+    ],
+    [
+      'accepts KMS network secrets when kmsBound is true',
+      {
+        provider: 'cloudflare-containers',
+        kmsBound: true,
+        credentials: {
+          sessionId: SESSION_ID,
+          networkSecrets: {
+            TOKEN: {
+              envelope: {
+                scheme: 'gcp-kms-aes-256-gcm',
+                version: 1,
+                kmsKeyVersionName:
+                  'projects/p/locations/l/keyRings/r/cryptoKeys/k/cryptoKeyVersions/1',
+                wrappedDek: 'AAAA',
+                iv: 'BBBB',
+                tag: 'CCCC',
+                ciphertext: 'DDDD',
+                aad: 'aad',
+              },
+            },
+          },
+          expiresAt: NOW + 1,
+        },
+      },
+      null,
+    ],
+    [
+      'accepts legacy RSA network secrets when kmsBound is false',
+      {
+        provider: 'cloudflare-containers',
+        kmsBound: false,
+        credentials: {
+          sessionId: SESSION_ID,
+          networkSecrets: ENVELOPE_SECRET,
+          expiresAt: NOW + 1,
+        },
+      },
+      null,
     ],
   ])('%s', (_name, overrides, expected) => {
     expect(answer(prepareCredentialRefusal(credentialFacts(overrides)))).toBe(expected);
@@ -300,25 +470,16 @@ type DiskFacts = Parameters<typeof wakeDiskRefusal>[0];
 describe('wakeDiskRefusal', () => {
   it.each<[string, DiskFacts, string | null]>([
     [
-      'refuses a fresh disk for layers not rebuilt before missing clone credentials',
-      { freshDisk: true, needsRebuiltLayers: true, cloneCredentialsAvailable: false },
+      'refuses a fresh disk for layers not rebuilt',
+      { freshDisk: true, needsRebuiltLayers: true },
       'layers_required',
     ],
     [
-      'refuses a fresh disk without clone credentials',
-      { freshDisk: true, needsRebuiltLayers: false, cloneCredentialsAvailable: false },
-      'credential_expired',
-    ],
-    [
-      'accepts a fresh disk with rebuilt layers and clone credentials',
-      { freshDisk: true, needsRebuiltLayers: false, cloneCredentialsAvailable: true },
+      'accepts a fresh disk with rebuilt layers, since the sandbox issues its clone credential',
+      { freshDisk: true, needsRebuiltLayers: false },
       null,
     ],
-    [
-      'accepts a restored disk',
-      { freshDisk: false, needsRebuiltLayers: true, cloneCredentialsAvailable: false },
-      null,
-    ],
+    ['accepts a restored disk', { freshDisk: false, needsRebuiltLayers: true }, null],
   ])('%s', (_name, facts, expected) => {
     expect(answer(wakeDiskRefusal(facts))).toBe(expected);
   });

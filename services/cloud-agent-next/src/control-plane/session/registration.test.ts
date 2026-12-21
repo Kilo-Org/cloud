@@ -15,7 +15,11 @@ import { buildGitHubReviewBashRules } from '../../shared/github-review-bash-rule
 import { encryptWithPublicKey } from '../../utils/encryption.js';
 import { getSessionWorkspacePath, getWorktreeWorkspacePath } from '../../workspace.js';
 import { parseSessionAttachMcpServers } from '../../mcp-config.js';
-import { buildControlPlaneSessionRegistration } from './registration.js';
+import {
+  buildControlPlaneSessionRegistration,
+  openRegistrationMcpServers,
+} from './registration.js';
+import { cloudAgentEnvelopeKeys, type EnvelopeKeys } from '../../kms-envelope.js';
 import { projectStoredRouteSpec } from '../../shared/runtime-profile.js';
 import { controlPlaneSandboxSelectionSchema } from './sandbox-selection.js';
 
@@ -35,6 +39,10 @@ beforeAll(() => {
   ({ publicKey, privateKey } = generateKeyPair());
   ({ privateKey: wrongPrivateKey } = generateKeyPair());
 });
+
+function legacyKeys(privateKeyPem: string): EnvelopeKeys {
+  return cloudAgentEnvelopeKeys({ AGENT_ENV_VARS_PRIVATE_KEY: privateKeyPem }, 'cloud-agent-env');
+}
 
 const MODERN_KILO_TOKEN = jwt.sign(
   { runtimeAuthorization: { id: '11111111-1111-4111-8111-111111111111' } },
@@ -771,22 +779,23 @@ describe('buildControlPlaneSessionRegistration MCP materialization', () => {
     });
   });
 
-  it('decrypts encrypted header values transiently without persisting them', () => {
+  it('decrypts encrypted header values transiently without persisting them', async () => {
     const envelope = encryptWithPublicKey('secret-header', publicKey);
-    const registration = buildControlPlaneSessionRegistration(
-      metadata({
-        profile: {
-          mcpServers: {
-            github: {
-              type: 'remote',
-              url: 'https://mcp.example.com/github',
-              headers: { Authorization: envelope },
-            },
+    const input = metadata({
+      profile: {
+        mcpServers: {
+          github: {
+            type: 'remote',
+            url: 'https://mcp.example.com/github',
+            headers: { Authorization: envelope },
           },
         },
-      }),
+      },
+    });
+    const registration = buildControlPlaneSessionRegistration(
+      input,
       selection,
-      privateKey
+      await openRegistrationMcpServers(input, legacyKeys(privateKey))
     );
     expect(registration.spec.mcp).toBeUndefined();
     expect(registration.credentials.mcpServers).toEqual({
@@ -819,9 +828,9 @@ describe('buildControlPlaneSessionRegistration MCP materialization', () => {
     ).toThrow(/worker decryption key is unavailable/);
   });
 
-  it('fails closed when an encrypted value cannot be decrypted', () => {
-    expect(() =>
-      buildControlPlaneSessionRegistration(
+  it('fails closed when an encrypted value cannot be decrypted', async () => {
+    await expect(
+      openRegistrationMcpServers(
         metadata({
           profile: {
             mcpServers: {
@@ -833,10 +842,9 @@ describe('buildControlPlaneSessionRegistration MCP materialization', () => {
             },
           },
         }),
-        selection,
-        wrongPrivateKey
+        legacyKeys(wrongPrivateKey)
       )
-    ).toThrow(/contain an invalid encrypted value/);
+    ).rejects.toThrow(/contain an invalid encrypted value/);
   });
 
   it('omits MCP for a read-only Bitbucket code review', () => {

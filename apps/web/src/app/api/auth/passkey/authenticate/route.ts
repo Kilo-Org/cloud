@@ -28,6 +28,7 @@ import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address'
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { legacyBrowserReturnPath } from '@/lib/auth/legacy-browser-attempt';
 import { publishLegacyBrowserSignIn } from '@/lib/auth/legacy-browser-publication';
 import { recordAcceptedUtsAccountImport } from '@/lib/auth/uts-account-import';
 import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
@@ -80,7 +81,11 @@ const VERIFY_RATE_LIMIT_ID = 'passkey-authentication-verify';
  */
 const requestSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('options') }),
-  z.object({ action: z.literal('continue'), receipt: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }),
+  z.object({
+    action: z.literal('continue'),
+    receipt: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+    callbackUrl: z.string().optional(),
+  }),
   z.object({
     action: z.literal('verify'),
     challengeId: z.string().uuid(),
@@ -262,7 +267,12 @@ async function scopedPasskeyRequest(
           request,
           authority,
           body.receipt,
-          { user: freshUser, method: 'passkey', isNewUser: false },
+          {
+            user: freshUser,
+            method: 'passkey',
+            isNewUser: false,
+            returnPath: legacyBrowserReturnPath(body.callbackUrl, setup.appOrigin),
+          },
           secure
         );
         published = response.ok;

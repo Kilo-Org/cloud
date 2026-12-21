@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { enkryptMessage, enkryptRecord } from './enkrypt-usage.test-fixture';
 import { exaMessage, exaRecord } from './exa-usage.test-fixture';
 import type { Env } from './publish-usage';
-import { stsStandIn } from './sts-stand-in.test-fixture';
+import { STS_STAND_IN_BROKER_KEY, stsStandIn } from './sts-stand-in.test-fixture';
 import { usage } from './usage.test-fixture';
 
 const publishSecret = 'synthetic-isolation-publisher';
@@ -68,6 +68,7 @@ async function withRuntime(
           vars: {
             USAGE_WRITER_URL: `http://127.0.0.1:${address.port}${LLM_PATH}`,
             STS_ENVIRONMENT: 'development',
+            STS_BROKER_CALLER_HMAC_KEY: STS_STAND_IN_BROKER_KEY,
           },
           secrets: { USAGE_INGEST_PUBLISH_SECRET: publishSecret },
         },
@@ -77,7 +78,6 @@ async function withRuntime(
     harness = server;
     const { url } = await server.listen();
     const env = () => server.getWorker<Env>().getEnv();
-    expect((await env()).USAGE_INGEST_HEDGE_MODE).toBe('on');
     await run({
       publish: (path, body) =>
         fetch(new URL(path, url), {

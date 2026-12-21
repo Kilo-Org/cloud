@@ -37,9 +37,10 @@ export async function getSessionExport(
   }
 
   const stub = getSessionIngestDO(env, { kiloUserId, sessionId });
-  if (upToMessageId !== undefined && !(await stub.hasMessageItem(upToMessageId))) {
+  const stream = await stub.getAllStream(upToMessageId);
+  if (stream === null) {
     return { status: 'clone_cut_not_found' };
   }
 
-  return { status: 'ok', stream: await stub.getAllStream(upToMessageId) };
+  return { status: 'ok', stream };
 }

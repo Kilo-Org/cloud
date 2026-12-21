@@ -49,7 +49,7 @@ async function insertSession(
   return { id: rows[0].id, tokenHash, handleHash };
 }
 
-/** A passkey of the account with counter 1, and a step-up challenge issued to the session. */
+/** A passkey of the account with counter 1, and the challenge hash the confirmation will issue. */
 async function verifiedAssertion(accountId: string, sessionId: string) {
   const challengeHash = randomHash();
   const passkey = await owner.query<{ id: string }>(
@@ -65,12 +65,6 @@ async function verifiedAssertion(accountId: string, sessionId: string) {
       await insertGatePass(owner, accountId, 'passkey_add', sessionId),
     ]
   );
-  await owner.query(
-    `INSERT INTO uts.webauthn_challenges
-       (challenge_hash, ceremony, rp_id, account_id, browser_session_id, expires_at)
-     VALUES ($1, 'step_up', 'localhost', $2, $3, now() + interval '5 minutes')`,
-    [challengeHash, accountId, sessionId]
-  );
   return {
     challengeHash,
     passkeyId: passkey.rows[0].id,
@@ -78,6 +72,19 @@ async function verifiedAssertion(accountId: string, sessionId: string) {
     newCount: 2n,
     backedUp: true,
   };
+}
+
+async function issueStepUpChallenge(
+  accountId: string,
+  sessionId: string,
+  challengeHash: Buffer
+): Promise<void> {
+  await owner.query(
+    `INSERT INTO uts.webauthn_challenges
+       (challenge_hash, ceremony, rp_id, account_id, browser_session_id, expires_at)
+     VALUES ($1, 'step_up', 'localhost', $2, $3, now() + interval '5 minutes')`,
+    [challengeHash, accountId, sessionId]
+  );
 }
 
 function mint(
@@ -125,6 +132,7 @@ describe('secret-CRUD confirmations and the session handle shape', () => {
           nonce: 'n'.repeat(43),
           target: '/workloads/web/APP_SECRET',
           challengeHash: randomHash(),
+          rpId: 'localhost',
         })
       )
     ).resolves.toEqual({ outcome: 'no_session' });
@@ -163,9 +171,10 @@ describe('secret-CRUD confirmations and the session handle shape', () => {
           nonce,
           target: '/workloads/web/APP_SECRET',
           challengeHash: assertion.challengeHash,
+          rpId: 'localhost',
         })
       )
-    ).resolves.toEqual({ outcome: 'created' });
+    ).resolves.toMatchObject({ outcome: 'created' });
     await expect(
       store.transaction(tx =>
         completeSecretCrudConfirmation(tx, { ...assertion, sessionTokenHash: tokenHash, codeHash })
@@ -215,6 +224,7 @@ describe('secret-CRUD confirmations and the session handle shape', () => {
         nonce: 'n'.repeat(43),
         target: '/workloads/web/APP_SECRET',
         challengeHash: assertion.challengeHash,
+        rpId: 'localhost',
       })
     );
     await expect(
@@ -266,6 +276,7 @@ describe('secret-CRUD confirmations and the session handle shape', () => {
     const accountId = await insertAccount(owner);
     const { id: sessionId, tokenHash } = await insertSession(accountId, true);
     const assertion = await verifiedAssertion(accountId, sessionId);
+    await issueStepUpChallenge(accountId, sessionId, assertion.challengeHash);
     const store = new IdentityStore(app);
     // No confirmation names this challenge: the completion refuses before it spends anything.
     await expect(

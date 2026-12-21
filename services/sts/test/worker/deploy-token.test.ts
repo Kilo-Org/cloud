@@ -17,6 +17,7 @@ import {
   type MockInstance,
 } from 'vitest';
 import { clearDenialBuffers } from '../../src/audit/denials';
+import { sha256Base64Url } from '../../src/crypto/hash';
 import {
   CLOUDFLARE_DEPLOY_PINS,
   CLOUDFLARE_MINTING_TOKEN_SECRET,
@@ -42,12 +43,13 @@ import {
   type CloudflareDeployPins,
 } from '../../src/constants';
 import type { CloudflareTokenPolicy } from '../../src/cloudflare/client';
+import { deployGrantCoverageSource } from '../../src/deploy-tokens/grant-coverage';
 import { serveDeployToken } from '../../src/deploy-tokens/serve';
+import { selectDeployTokenScriptTags } from '../../src/deploy-tokens/script-selection';
 import { mintDoCapability } from '../../src/dos/capability-auth';
 import {
   DeployTokenDO,
   coalescedRowPruneAt,
-  deployGrantCoverageSource,
   deployGrantFingerprintSource,
   deployTokenPolicies,
   returnedGrantProblem,
@@ -125,12 +127,14 @@ const PINNED_GROUP = '7'.repeat(32);
 const TEST_PINS: CloudflareDeployPins = {
   forbiddenGroupIds: [PINNED_GROUP],
   allowedGroups: [
-    { id: D1_GROUP, scope: 'account' },
-    { id: SCRIPTS_GROUP, scope: 'account' },
-    { id: CONTAINERS_GROUP, scope: 'account' },
-    { id: ROUTES_GROUP, scope: 'zone' },
+    { id: D1_GROUP, name: 'D1 Write', scope: 'account' },
+    { id: SCRIPTS_GROUP, name: 'Workers Scripts Write', scope: 'account' },
+    { id: CONTAINERS_GROUP, name: 'Containers Write', scope: 'account' },
+    { id: ROUTES_GROUP, name: 'Workers Routes Write', scope: 'zone' },
   ],
   allowedZones: { development: [ZONE_ID, ...MORE_ZONES], production: [ZONE_ID] },
+  // A zone-bearing grant requires the reserved-zone binding to load; ZONE_ID is not reserved.
+  namedZones: { 'kilo-sts.dev': 'f'.repeat(32) },
   scriptsWriteGroupId: SCRIPTS_GROUP,
   perWorkerScriptsGroup: { id: PER_WORKER_GROUP, name: PER_WORKER_NAME },
   reservedScriptTags: {
@@ -1138,6 +1142,55 @@ describe('mint', () => {
     expect(oldMint.mock.calls[1]?.[0].grant).not.toHaveProperty('allowAllScripts');
   });
 
+  it('selects deploy-token script tags according to the grant scope, rejecting drift', () => {
+    const scoped = { scriptTags: { bouncer: SCRIPT_TAG } };
+    const optedIn = {
+      scriptTags: { bouncer: SCRIPT_TAG, web: OTHER_SCRIPT_TAG },
+      allowAllScripts: true as const,
+    };
+    expect(selectDeployTokenScriptTags({}, undefined)).toEqual({
+      ok: true,
+      selectedTags: undefined,
+    });
+    expect(selectDeployTokenScriptTags({}, 'bouncer')).toEqual({
+      ok: false,
+      reason: 'script_not_allowed',
+    });
+    expect(selectDeployTokenScriptTags(scoped, 'bouncer')).toEqual({
+      ok: true,
+      selectedTags: [SCRIPT_TAG],
+    });
+    expect(selectDeployTokenScriptTags(scoped, 'toString')).toEqual({
+      ok: false,
+      reason: 'script_not_allowed',
+    });
+    expect(selectDeployTokenScriptTags(scoped, undefined)).toEqual({
+      ok: false,
+      reason: 'script_not_allowed',
+    });
+    expect(selectDeployTokenScriptTags(optedIn, undefined)).toEqual({
+      ok: true,
+      selectedTags: [SCRIPT_TAG, OTHER_SCRIPT_TAG],
+    });
+    expect(selectDeployTokenScriptTags({ scriptTags: { bouncer: '' } }, 'bouncer')).toEqual({
+      ok: false,
+      reason: 'script_not_allowed',
+    });
+  });
+
+  it('refuses a named script on an unscoped grant without calling the deploy-token object', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const mintSpy = vi.spyOn(DeployTokenDO.prototype, 'mint');
+    const { status, result } = await mint(JOB_CLAIMS, '{"script":"bouncer"}');
+    expect(status).toBe(403);
+    expect(result).toEqual({ status: 'denied', reason: 'script_not_allowed' });
+    expect(mintSpy).not.toHaveBeenCalled();
+    expect(cloudflare.calls).toEqual([]);
+    const denials = (await flushedDenials()).map(event => event.data.attributes);
+    expect(denials.map(attributes => attributes.reason)).toEqual(['script_not_allowed']);
+  });
+
   it('refuses an unscoped mint on a policy that maps scripts, with no Cloudflare call', async () => {
     const cloudflare = installFakes(github);
     vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -1344,6 +1397,18 @@ describe('mint', () => {
       };
       expect(await getDeployTokenStub(env, config).mint(request)).toMatchObject({
         status: 'minted',
+      });
+      expect(cloudflare.creates()).toHaveLength(1);
+      // A reserved script name outside its owner is refused even when its tag is not reserved.
+      DeployTokenDO.cloudflareDeployPins = {
+        ...TEST_PINS,
+        reservedScriptTags: {
+          [OTHER_SCRIPT_TAG]: { script: 'bouncer', ownerWorkload: 'ci-deploy-sts' },
+        },
+      };
+      expect(await getDeployTokenStub(env, config).mint(request)).toEqual({
+        status: 'refused',
+        reason: 'script_not_allowed',
       });
       expect(cloudflare.creates()).toHaveLength(1);
     } finally {
@@ -2077,6 +2142,15 @@ describe('mint', () => {
       },
     ],
     [
+      'an allowed group under another name',
+      {
+        ...TEST_PINS,
+        allowedGroups: TEST_PINS.allowedGroups.map(group =>
+          group.id === D1_GROUP ? { ...group, name: 'Workers Routes Write' } : group
+        ),
+      },
+    ],
+    [
       'a zone outside its environment',
       { ...TEST_PINS, allowedZones: { ...TEST_PINS.allowedZones, development: MORE_ZONES } },
     ],
@@ -2579,6 +2653,20 @@ describe('reaper', () => {
     // The unchanged grant revokes nothing.
     await runDurableObjectAlarm(getDeployTokenStub(env, config));
     expect(cloudflare.tokens.has(token.tokenId)).toBe(true);
+    // A row minted before the SQLite column reads its fingerprint from the legacy KV sidecar.
+    await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) => {
+      const row = state.storage.sql
+        .exec<{ slot: number; grant_fingerprint: string | null }>(
+          `SELECT slot, grant_fingerprint FROM deploy_token WHERE token_id = '${token.tokenId}'`
+        )
+        .one();
+      state.storage.sql.exec(
+        `UPDATE deploy_token SET grant_fingerprint = NULL WHERE token_id = '${token.tokenId}'`
+      );
+      state.storage.kv.put(`slot_grant_fingerprint:${row.slot}`, row.grant_fingerprint);
+    });
+    await runDurableObjectAlarm(getDeployTokenStub(env, config));
+    expect(cloudflare.tokens.has(token.tokenId)).toBe(true);
     // Same permission-set name, narrower compiled coverage: no zones left.
     DeployTokenDO.policyIndexOverride = grantIndex({ ...bouncerGrant(), zones: [] });
     try {
@@ -2611,15 +2699,95 @@ describe('reaper', () => {
     expect(revoked.map(event => event.data.attributes.cause)).toEqual(['grant_withdrawn']);
   });
 
+  it('reads the legacy KV identity digest when the SQLite column is null', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const token = issued((await mint()).result);
+    await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) => {
+      const row = state.storage.sql
+        .exec<{ slot: number; policy_identity_digest: string | null }>(
+          `SELECT slot, policy_identity_digest FROM deploy_token WHERE token_id = '${token.tokenId}'`
+        )
+        .one();
+      state.storage.sql.exec(
+        `UPDATE deploy_token SET policy_identity_digest = NULL WHERE token_id = '${token.tokenId}'`
+      );
+      state.storage.kv.put(`slot_identity_digest:${row.slot}`, row.policy_identity_digest);
+    });
+    DeployTokenDO.policyIndexOverride = identityNarrowedIndex();
+    try {
+      await runDurableObjectAlarm(getDeployTokenStub(env, config));
+    } finally {
+      DeployTokenDO.policyIndexOverride = authority.policies;
+    }
+    expect(cloudflare.tokens.has(token.tokenId)).toBe(false);
+  });
+
+  it('grandfathers a token fingerprinted in the pre-fix resource-key order', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const multiZone: CloudflareDeployGrant = {
+      ...bouncerGrant(),
+      zones: [ZONE_ID, MORE_ZONES[0]],
+    };
+    DeployTokenDO.policyIndexOverride = grantIndex(multiZone);
+    try {
+      const minted = await getDeployTokenStub(env, config).mint({
+        environment: 'development',
+        policyIdentityDigest: await fixtureIdentityDigest(
+          authority.policies,
+          'development',
+          CALLER.workload
+        ),
+        caller: CALLER,
+        grant: multiZone,
+        requestedAt: Date.now(),
+      });
+      if (minted.status !== 'minted') throw new Error(`expected a token, got ${minted.status}`);
+      const legacyFingerprint = await sha256Base64Url(
+        deployGrantFingerprintSource(multiZone, ACCOUNT_ID, TEST_PINS, undefined, undefined, {
+          legacyResourceKeyOrder: true,
+        })
+      );
+      const canonicalFingerprint = await sha256Base64Url(
+        deployGrantFingerprintSource(multiZone, ACCOUNT_ID, TEST_PINS, undefined)
+      );
+      expect(legacyFingerprint).not.toBe(canonicalFingerprint);
+      await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) => {
+        const row = state.storage.sql
+          .exec<{ slot: number; grant_fingerprint: string | null }>(
+            `SELECT slot, grant_fingerprint FROM deploy_token WHERE token_id = '${minted.tokenId}'`
+          )
+          .one();
+        // The SQLite column keeps the canonical hash, while the legacy KV sidecar carries the
+        // legacy-order hash a rolled-back DO version recomputes.
+        expect(row.grant_fingerprint).toBe(canonicalFingerprint);
+        expect(state.storage.kv.get(`slot_grant_fingerprint:${row.slot}`)).toBe(legacyFingerprint);
+        // A row written while rolled back has a NULL column and only the KV sidecar.
+        state.storage.sql.exec(
+          `UPDATE deploy_token SET grant_fingerprint = NULL WHERE token_id = '${minted.tokenId}'`
+        );
+      });
+      await runDurableObjectAlarm(getDeployTokenStub(env, config));
+      expect(cloudflare.tokens.has(minted.tokenId)).toBe(true);
+    } finally {
+      DeployTokenDO.policyIndexOverride = authority.policies;
+    }
+  });
+
   it('grandfathers a token with no stored identity digest when policy identity narrows', async () => {
     const cloudflare = installFakes(github);
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const token = issued((await mint()).result);
-    // Simulate a row minted before identity digests were stored.
+    // Simulate a row minted before identity digests were stored: no SQLite column and no
+    // legacy KV sidecar written by the old version.
     await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) => {
       const row = state.storage.sql
         .exec<{ slot: number }>(`SELECT slot FROM deploy_token WHERE token_id = '${token.tokenId}'`)
         .one();
+      state.storage.sql.exec(
+        `UPDATE deploy_token SET policy_identity_digest = NULL WHERE token_id = '${token.tokenId}'`
+      );
       state.storage.kv.delete(`slot_identity_digest:${row.slot}`);
     });
     DeployTokenDO.policyIndexOverride = identityNarrowedIndex();
@@ -2790,6 +2958,18 @@ describe('reaper', () => {
     expect(
       deployGrantFingerprintSource(one, ACCOUNT_ID, TEST_PINS, [SCRIPT_TAG], 'bouncer')
     ).not.toBe(deployGrantFingerprintSource(one, ACCOUNT_ID, TEST_PINS, [SCRIPT_TAG]));
+  });
+
+  it('canonicalizes multi-zone resource keys by full key for order-independent fingerprints', () => {
+    const base = bouncerGrant();
+    const reversed: CloudflareDeployGrant = {
+      ...base,
+      zones: [MORE_ZONES[0], ZONE_ID],
+    };
+    const forward: CloudflareDeployGrant = { ...base, zones: [ZONE_ID, MORE_ZONES[0]] };
+    expect(deployGrantFingerprintSource(reversed, ACCOUNT_ID, TEST_PINS, undefined)).toBe(
+      deployGrantFingerprintSource(forward, ACCOUNT_ID, TEST_PINS, undefined)
+    );
   });
 
   it('mints a named script without the base groups permissionGroupsByScript omits for it', async () => {
@@ -4235,11 +4415,51 @@ describe('window check', () => {
     });
     DeployTokenDO.policyIndexOverride = authority.policies;
     if (minted.status !== 'minted') throw new Error(`expected a token, got ${minted.status}`);
-    const tupleKeys = async () =>
-      await runInDurableObject(stub, (_instance, state) =>
-        [...state.storage.kv.list({ prefix: 'slot_routes_by_script:' })].map(([key]) => key)
+    const legacySidecars = async () =>
+      await runInDurableObject(stub, (_instance, state) => {
+        const entries = [
+          'slot_routes_by_script:',
+          'slot_grant_fingerprint:',
+          'slot_identity_digest:',
+        ].flatMap(prefix => [...state.storage.kv.list({ prefix })]);
+        return Object.fromEntries(entries);
+      });
+    const metadata = await runInDurableObject(stub, (_instance, state) => {
+      const row = state.storage.sql
+        .exec<{
+          slot: number;
+          intended_routes_by_script: string | null;
+          grant_fingerprint: string | null;
+          policy_identity_digest: string | null;
+        }>(
+          `SELECT slot, intended_routes_by_script, grant_fingerprint, policy_identity_digest FROM deploy_token WHERE token_id = '${minted.tokenId}'`
+        )
+        .one();
+      return row;
+    });
+    expect(metadata.intended_routes_by_script).toBe(
+      JSON.stringify({
+        constructor: ['alpha.example.invalid/*'],
+        beta: ['beta.example.invalid/*'],
+      })
+    );
+    expect(metadata.grant_fingerprint).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(metadata.policy_identity_digest).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    // Mint dual-writes the legacy KV sidecars so a rollback to the previous DO version still
+    // enforces grant narrowing and per-script routes on rows minted by this version.
+    expect(await legacySidecars()).toEqual({
+      [`slot_routes_by_script:${metadata.slot}`]: JSON.parse(
+        metadata.intended_routes_by_script ?? '{}'
+      ),
+      [`slot_grant_fingerprint:${metadata.slot}`]: metadata.grant_fingerprint,
+      [`slot_identity_digest:${metadata.slot}`]: metadata.policy_identity_digest,
+    });
+    // A row minted before the SQLite columns reads its tuples from the legacy KV sidecar.
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(
+        `UPDATE deploy_token SET intended_routes_by_script = NULL WHERE token_id = '${minted.tokenId}'`
       );
-    expect(await tupleKeys()).toHaveLength(1);
+    });
 
     cloudflare.routes.set(ZONE_ID, [
       { id: 'route-beta', pattern: 'beta.example.invalid/*', script: 'beta' },
@@ -4262,7 +4482,7 @@ describe('window check', () => {
     advanceClock(DEPLOY_TOKEN_ROW_RETENTION_MS + 60_000);
     await alarmNow();
     expect(await windowCheckOf(minted.tokenId)).toBeUndefined();
-    expect(await tupleKeys()).toEqual([]);
+    expect(await legacySidecars()).toEqual({});
   });
 });
 
@@ -4490,9 +4710,9 @@ dynamic:${value.grant}
       'maxActive is above 3',
     ],
     [
-      'maxPerHour above 12',
-      { grant: base.grant.replace('maxPerHour: 2', 'maxPerHour: 13') },
-      'maxPerHour is above 12',
+      'maxPerHour above 30',
+      { grant: base.grant.replace('maxPerHour: 2', 'maxPerHour: 31') },
+      'maxPerHour is above 30',
     ],
     [
       'maxPerRun above 64',
@@ -4602,7 +4822,7 @@ secrets: [${CLOUDFLARE_MINTING_TOKEN_SECRET}]
     ],
     [
       'an allowed group under another scope',
-      { ...TEST_PINS, allowedGroups: [{ id: D1_GROUP, scope: 'zone' }] },
+      { ...TEST_PINS, allowedGroups: [{ id: D1_GROUP, name: 'D1 Write', scope: 'zone' }] },
       'is not an allowed deploy group',
     ],
   ])('refuses %s', (_name, pins, message) => {
@@ -4618,7 +4838,7 @@ secrets: [${CLOUDFLARE_MINTING_TOKEN_SECRET}]
     });
     const pins: CloudflareDeployPins = {
       ...TEST_PINS,
-      allowedGroups: [{ id: D1_GROUP, scope: 'zone' }],
+      allowedGroups: [{ id: D1_GROUP, name: 'D1 Write', scope: 'zone' }],
       allowedZones: { development: [], production: [ZONE_ID] },
     };
     expect(() =>

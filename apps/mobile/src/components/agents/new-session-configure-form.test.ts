@@ -1351,4 +1351,19 @@ describe('NewSessionConfigureForm', () => {
     }) as Node;
     expect(findElementByType(remote, 'NewSessionCloudCreateError')).toBeNull();
   });
+
+  // ── Case 15: iOS uses interactive keyboard dismissal on the form scroller ──
+  it('sets interactive keyboard dismissal on iOS and on-drag on Android', async () => {
+    const { NewSessionConfigureForm } = await import('./new-session-configure-form');
+
+    platformState.OS = 'ios';
+    // eslint-disable-next-line new-cap -- plain function call, matching repo test convention
+    const iosTree = NewSessionConfigureForm(defaultProps()) as Node;
+    expect(findElementByType(iosTree, 'ScrollView')?.keyboardDismissMode).toBe('interactive');
+
+    platformState.OS = 'android';
+    // eslint-disable-next-line new-cap -- plain function call, matching repo test convention
+    const androidTree = NewSessionConfigureForm(defaultProps()) as Node;
+    expect(findElementByType(androidTree, 'ScrollView')?.keyboardDismissMode).toBe('on-drag');
+  });
 });

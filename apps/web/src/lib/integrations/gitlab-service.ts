@@ -1,5 +1,6 @@
 import 'server-only';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { retryStaleCredentialSeal, StaleCredentialSealError } from '@/lib/gcp/kms-envelope';
 import type { PlatformIntegration } from '@kilocode/db/schema';
 import {
   agent_configs,
@@ -92,12 +93,15 @@ import {
   describeInstanceChangeBlockers,
   describeProjectTokenReplacementBlocker,
   describeSettlementFailure,
-  dropUnrevokableProjectTokenEntry,
+  dropUnrevokableProjectTokenEntries,
   getStoredProjectCredential,
   gitlabProjectTokensUnsettledMessage,
   hasStoredProjectTokenHandle,
+  isUnrevokableProjectTokenEntry,
   listProjectIdsWithStoredTokens,
+  loadStoredProjectTokenSnapshot,
   PROJECT_TOKEN_SETTLEMENT_BUDGET_MS,
+  type StoredProjectTokenSnapshot,
   readStoredInstanceUrl,
   removeStoredProjectAccessToken,
   requireGitLabProjectId,
@@ -212,6 +216,87 @@ export async function getGitLabIntegration(owner: Owner): Promise<PlatformIntegr
  */
 const GITLAB_CREDENTIAL_STATUS_TIMEOUT_MS = 3_000;
 
+export const GITLAB_PROJECT_TOKEN_VALIDATION_CACHE_MAX_ENTRIES = 512;
+export const GITLAB_PROJECT_TOKEN_VALIDATION_CACHE_TTL_MS = 5 * 60_000;
+
+export type GitLabProjectTokenValidationCacheKey = {
+  integrationId: string;
+  projectId: string;
+  credentialId: string;
+  credentialVersion: number;
+  instanceUrl: string;
+};
+
+type GitLabProjectTokenValidationCacheEntry = {
+  integrationId: string;
+  projectId: string;
+  expiresAt: number;
+};
+
+const gitlabProjectTokenValidationCache = new Map<string, GitLabProjectTokenValidationCacheEntry>();
+
+function projectTokenValidationCacheKey(key: GitLabProjectTokenValidationCacheKey): string {
+  return [
+    key.integrationId,
+    key.projectId,
+    key.credentialId,
+    String(key.credentialVersion),
+    key.instanceUrl,
+  ].join('\u0000');
+}
+
+export function readGitLabProjectTokenValidationCache(
+  key: GitLabProjectTokenValidationCacheKey,
+  now: number = Date.now()
+): boolean {
+  const cacheKey = projectTokenValidationCacheKey(key);
+  const entry = gitlabProjectTokenValidationCache.get(cacheKey);
+  if (!entry) return false;
+  if (entry.expiresAt <= now) {
+    gitlabProjectTokenValidationCache.delete(cacheKey);
+    return false;
+  }
+  gitlabProjectTokenValidationCache.delete(cacheKey);
+  gitlabProjectTokenValidationCache.set(cacheKey, entry);
+  return true;
+}
+
+export function writeGitLabProjectTokenValidationCache(
+  key: GitLabProjectTokenValidationCacheKey,
+  now: number = Date.now()
+): void {
+  const cacheKey = projectTokenValidationCacheKey(key);
+  gitlabProjectTokenValidationCache.delete(cacheKey);
+  gitlabProjectTokenValidationCache.set(cacheKey, {
+    integrationId: key.integrationId,
+    projectId: key.projectId,
+    expiresAt: now + GITLAB_PROJECT_TOKEN_VALIDATION_CACHE_TTL_MS,
+  });
+  while (
+    gitlabProjectTokenValidationCache.size > GITLAB_PROJECT_TOKEN_VALIDATION_CACHE_MAX_ENTRIES
+  ) {
+    const oldest = gitlabProjectTokenValidationCache.keys().next().value;
+    if (oldest === undefined) break;
+    gitlabProjectTokenValidationCache.delete(oldest);
+  }
+}
+
+export function invalidateGitLabProjectTokenValidationCache(
+  integrationId: string,
+  projectId?: string
+): void {
+  for (const [cacheKey, entry] of gitlabProjectTokenValidationCache) {
+    if (entry.integrationId !== integrationId) continue;
+    if (projectId !== undefined && entry.projectId !== projectId) continue;
+    gitlabProjectTokenValidationCache.delete(cacheKey);
+  }
+}
+
+/** Test hook: clears every cached validation outcome. */
+export function clearGitLabProjectTokenValidationCache(): void {
+  gitlabProjectTokenValidationCache.clear();
+}
+
 /**
  * Whether the integration's stored credential is currently usable. Asks the
  * private-key holding token service to resolve it — the same resolution every
@@ -234,19 +319,25 @@ export async function isGitLabCredentialConnected(
   integration: PlatformIntegration,
   actor: GitLabCredentialActor
 ): Promise<boolean> {
+  const controller = new AbortController();
   const { promise: deadline, resolve: hitDeadline } =
     Promise.withResolvers<GitLabCredentialBrokerResult>();
-  const timer = setTimeout(
-    () => hitDeadline({ status: 'temporarily_unavailable' }),
-    GITLAB_CREDENTIAL_STATUS_TIMEOUT_MS
-  );
+  const timer = setTimeout(() => {
+    controller.abort();
+    hitDeadline({ status: 'temporarily_unavailable' });
+  }, GITLAB_CREDENTIAL_STATUS_TIMEOUT_MS);
   timer.unref?.();
   try {
     const result = await Promise.race([
-      fetchGitLabCredential(actor, {
-        credential: 'integration',
-        integrationId: integration.id,
-      }),
+      fetchGitLabCredential(
+        actor,
+        {
+          credential: 'integration',
+          integrationId: integration.id,
+        },
+        'runtime',
+        controller.signal
+      ),
       deadline,
     ]);
     if (result.status === 'available') return true;
@@ -338,7 +429,8 @@ async function readGitLabProjectAccessToken(
   projectId: string | number,
   actor: GitLabCredentialActor,
   enrollment: boolean,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  resolvedBearer?: GitLabForgeGrantBearer
 ): Promise<ReleasedProjectCredential> {
   const metadata = requireMetadataRecord(integration.metadata);
   const expectedInstanceUrl = normalizeInstanceUrl(
@@ -354,9 +446,11 @@ async function readGitLabProjectAccessToken(
     ? signal === undefined
       ? await fetchGitLabCredential(actor, selector, 'enrollment')
       : await fetchGitLabCredential(actor, selector, 'enrollment', signal)
-    : signal === undefined
-      ? await fetchGitLabCredential(actor, selector)
-      : await fetchGitLabCredential(actor, selector, 'runtime', signal);
+    : resolvedBearer !== undefined
+      ? await fetchGitLabCredential(actor, selector, 'runtime', signal, resolvedBearer)
+      : signal === undefined
+        ? await fetchGitLabCredential(actor, selector)
+        : await fetchGitLabCredential(actor, selector, 'runtime', signal);
   const token = requireAvailableGitLabCredential(result, expectedInstanceUrl);
   return {
     token,
@@ -573,6 +667,7 @@ async function settleReplacedProjectCredential(
     expectedCredential: options.expectedCredential,
     ...(options.signal === undefined ? {} : { signal: options.signal }),
   });
+  invalidateGitLabProjectTokenValidationCache(integration.id, projectId);
   for (let attempt = 1; attempt < PROJECT_TOKEN_SETTLEMENT_ATTEMPTS; attempt++) {
     if (removal.outcome !== 'retained' || !removal.retryable) return removal;
     // A settlement the run's deadline ended must not keep a provider request open.
@@ -586,6 +681,7 @@ async function settleReplacedProjectCredential(
       expectedCredential: options.expectedCredential,
       ...(options.signal === undefined ? {} : { signal: options.signal }),
     });
+    invalidateGitLabProjectTokenValidationCache(integration.id, projectId);
   }
   return removal;
 }
@@ -635,61 +731,74 @@ export async function settleStoredProjectTokens(
     missingCredentialReason?: 'no_credential' | 'credential_unresolved';
   } = {}
 ): Promise<ProjectTokenSettlement | null> {
-  let projectIds: string[];
-  try {
-    projectIds = await listProjectIdsWithStoredTokens(integration);
-  } catch (error) {
-    logExceptInTest('[settleStoredProjectTokens] Project token list unavailable', {
-      integrationId: integration.id,
-      error: error instanceof Error ? error.message : String(error),
-    });
-    return null;
-  }
+  invalidateGitLabProjectTokenValidationCache(integration.id);
 
   if (userToken === undefined) {
     // The cleanup that needs no provider call runs before the credential check,
     // so one request settles those entries too.
-    const noCredentialOutstanding = new Set(projectIds);
+    let snapshot: StoredProjectTokenSnapshot;
+    try {
+      snapshot = await loadStoredProjectTokenSnapshot(integration);
+    } catch (error) {
+      logExceptInTest('[settleStoredProjectTokens] Project token list unavailable', {
+        integrationId: integration.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return null;
+    }
+    const noCredentialOutstanding = new Set(snapshot.projectIds);
     const noCredentialReasons = new Map<string, ProjectTokenBlocker['reason']>();
+    const storedCredentials = new Map<string, StoredProjectCredential>();
+    const unrevokableCandidates: string[] = [];
     let noCredentialScrubbed = 0;
-    for (const projectId of projectIds) {
-      let storedCredential: StoredProjectCredential | null;
-      try {
-        storedCredential = await getStoredProjectCredential(integration.id, projectId);
-      } catch (error) {
+    for (const projectId of snapshot.projectIds) {
+      const loaded = snapshot.credentials.get(projectId);
+      if (loaded?.status === 'unreadable') {
         // A row that cannot be read fails the same way on every repeat, so it
-        // names the repair; every other failure can clear, so it asks for a retry.
-        const { retryable } = describeSettlementFailure(error);
-        noCredentialReasons.set(
-          projectId,
-          retryable ? 'not_attempted' : 'stored_credential_unreadable'
-        );
+        // names the repair; other projects are still inspected and cleaned.
+        noCredentialReasons.set(projectId, 'stored_credential_unreadable');
         logExceptInTest('[settleStoredProjectTokens] Stored project credential unreadable', {
           integrationId: integration.id,
           projectId,
-          error: error instanceof Error ? error.message : String(error),
+          error: loaded.error instanceof Error ? loaded.error.message : String(loaded.error),
         });
         continue;
       }
-      let settled: boolean;
-      try {
-        settled = !hasStoredProjectTokenHandle(integration, projectId, storedCredential)
-          ? true
-          : await dropUnrevokableProjectTokenEntry(integration, projectId, storedCredential);
-      } catch (error) {
-        // A cleanup that did not complete leaves the handle in place, so the
-        // project stays outstanding and a repeat can settle it.
-        noCredentialReasons.set(projectId, 'not_attempted');
-        logExceptInTest('[settleStoredProjectTokens] Credential-free cleanup did not complete', {
-          integrationId: integration.id,
-          projectId,
-          error: error instanceof Error ? error.message : String(error),
-        });
-        continue;
-      }
-      if (settled) {
+      const storedCredential = loaded?.status === 'found' ? loaded.credential : null;
+      if (storedCredential !== null) storedCredentials.set(projectId, storedCredential);
+      if (!hasStoredProjectTokenHandle(integration, projectId, storedCredential)) {
         noCredentialOutstanding.delete(projectId);
         noCredentialScrubbed += 1;
+        invalidateGitLabProjectTokenValidationCache(integration.id, projectId);
+        continue;
+      }
+      if (isUnrevokableProjectTokenEntry(integration, projectId, storedCredential)) {
+        unrevokableCandidates.push(projectId);
+      }
+    }
+    if (unrevokableCandidates.length > 0) {
+      try {
+        await dropUnrevokableProjectTokenEntries({
+          integration,
+          projectIds: unrevokableCandidates,
+          storedCredentials,
+        });
+        for (const projectId of unrevokableCandidates) {
+          noCredentialOutstanding.delete(projectId);
+          noCredentialScrubbed += 1;
+          invalidateGitLabProjectTokenValidationCache(integration.id, projectId);
+        }
+      } catch (error) {
+        // A cleanup that did not complete leaves the handles in place, so the
+        // projects stay outstanding and a repeat can settle them.
+        for (const projectId of unrevokableCandidates) {
+          noCredentialReasons.set(projectId, 'not_attempted');
+        }
+        logExceptInTest('[settleStoredProjectTokens] Credential-free cleanup did not complete', {
+          integrationId: integration.id,
+          projectIds: unrevokableCandidates,
+          error: error instanceof Error ? error.message : String(error),
+        });
       }
     }
     // No credential was resolved, so none of these could be attempted.
@@ -704,6 +813,17 @@ export async function settleStoredProjectTokens(
         reason: noCredentialReasons.get(projectId) ?? missingCredentialReason,
       })),
     };
+  }
+
+  let projectIds: string[];
+  try {
+    projectIds = await listProjectIdsWithStoredTokens(integration);
+  } catch (error) {
+    logExceptInTest('[settleStoredProjectTokens] Project token list unavailable', {
+      integrationId: integration.id,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return null;
   }
 
   const signal = options.signal ?? AbortSignal.timeout(PROJECT_TOKEN_SETTLEMENT_BUDGET_MS);
@@ -741,15 +861,23 @@ export async function settleStoredProjectTokens(
       if (outcome.outcome === 'removed') {
         outstandingProjectIds.delete(projectId);
         revoked += 1;
+        invalidateGitLabProjectTokenValidationCache(integration.id, projectId);
       } else if (outcome.outcome === 'scrubbed') {
         outstandingProjectIds.delete(projectId);
         scrubbed += 1;
+        invalidateGitLabProjectTokenValidationCache(integration.id, projectId);
       } else if (outcome.outcome === 'absent') {
         // Another attempt settled this project's handles first, so nothing is
         // left to revoke and nothing is retained.
         outstandingProjectIds.delete(projectId);
         scrubbed += 1;
+        invalidateGitLabProjectTokenValidationCache(integration.id, projectId);
       } else if (outcome.outcome === 'retained') {
+        // A retained row can still keep the same credential id and version
+        // after its token was revoked on GitLab (for example, a later handle
+        // in the same project failed), so cached validation must not outlive
+        // the attempt either.
+        invalidateGitLabProjectTokenValidationCache(integration.id, projectId);
         retainedReasons.set(projectId, outcome.reason);
         if (outcome.retryable) retryProjectIds.add(projectId);
       }
@@ -883,6 +1011,7 @@ export async function disconnectGitLabIntegration(owner: Owner, actingUserId: st
   }
 
   const actor = gitLabCredentialActor(owner, actingUserId);
+  invalidateGitLabProjectTokenValidationCache(integration.id);
   // The token service refuses a suspended integration, so the credential that
   // can revoke project tokens must be resolved before the suspension. It is
   // resolved even when no project token is visible yet: a review that is
@@ -1344,6 +1473,7 @@ async function provisionGitLabProjectAccessToken(
   // missing or broken can still recover while the grant is live, and a healthy read never resolves
   // the project credential twice.
   let unenrolledFence: GitLabUnenrolledProvisioningFence | undefined;
+  let resolvedBearer: GitLabForgeGrantBearer | undefined;
   if (!enrollment) {
     const bearer = await resolveGitLabForgeBearerWithRetry(
       actor,
@@ -1360,6 +1490,7 @@ async function provisionGitLabProjectAccessToken(
         message: 'GitLab project authorization is temporarily unavailable.',
       });
     }
+    resolvedBearer = bearer;
     if (bearer.kind === 'unenrolled') unenrolledFence = { actor, projectId: projectIdStr };
   }
 
@@ -1372,6 +1503,7 @@ async function provisionGitLabProjectAccessToken(
   } else if (storedCredential && storedCredential.authorizedAccountId !== integratingAccountId) {
     signal?.throwIfAborted();
     const userToken = await getValidGitLabToken(integration, actor, signal);
+    invalidateGitLabProjectTokenValidationCache(integration.id, projectIdStr);
     const retirement = await retireStoredProjectCredential({
       integrationId: integration.id,
       projectId: projectIdStr,
@@ -1398,11 +1530,28 @@ async function provisionGitLabProjectAccessToken(
         projectIdStr,
         actor,
         enrollment,
-        signal
+        signal,
+        resolvedBearer
       );
       const projectToken = released.token;
-      const validation = await validateStoredProjectAccessToken(projectToken, instanceUrl, signal);
       signal?.throwIfAborted();
+      const validationCacheKey: GitLabProjectTokenValidationCacheKey = {
+        integrationId: integration.id,
+        projectId: projectIdStr,
+        credentialId: released.credentialId ?? storedCredential.credentialId,
+        credentialVersion: released.credentialVersion ?? storedCredential.credentialVersion,
+        instanceUrl,
+      };
+      let validation: GitLabProjectAccessTokenValidation;
+      if (!enrollment && readGitLabProjectTokenValidationCache(validationCacheKey)) {
+        validation = { status: 'valid' };
+      } else {
+        validation = await validateStoredProjectAccessToken(projectToken, instanceUrl, signal);
+        signal?.throwIfAborted();
+        if (!enrollment && validation.status === 'valid') {
+          writeGitLabProjectTokenValidationCache(validationCacheKey);
+        }
+      }
 
       if (validation.status === 'unverified') {
         logExceptInTest('[getOrCreateProjectAccessToken] Token health is unconfirmed', {
@@ -1460,6 +1609,7 @@ async function provisionGitLabProjectAccessToken(
 
       // Remove the invalid token from storage and skip to creating a new one
       assertLeaseOwned?.();
+      invalidateGitLabProjectTokenValidationCache(integration.id, projectIdStr);
       await deleteStoredProjectCredential({
         integrationId: integration.id,
         projectId: projectIdStr,
@@ -1557,17 +1707,33 @@ async function provisionGitLabProjectAccessToken(
 
       if (rotatedToken?.token) {
         // Keep persistence outside the provider fallback so a version conflict fails closed.
-        assertLeaseOwned?.();
-        const rotatedVersion = await updateStoredProjectAccessToken(
-          integration,
-          projectIdStr,
-          rotatedToken,
-          {
-            credentialId: storedCredential.credentialId,
-            credentialVersion: storedCredential.credentialVersion,
-          },
-          assertLeaseOwned
-        );
+        let rotatedVersion: { credentialId: string; credentialVersion: number };
+        try {
+          assertLeaseOwned?.();
+          rotatedVersion = await updateStoredProjectAccessToken(
+            integration,
+            projectIdStr,
+            rotatedToken,
+            {
+              credentialId: storedCredential.credentialId,
+              credentialVersion: storedCredential.credentialVersion,
+            },
+            assertLeaseOwned
+          );
+        } catch (error) {
+          // GitLab already rotated the token, but its new value was never stored (a store,
+          // seal, or Cloud KMS failure). Revoke it so no live, unstored token is left behind.
+          await revokeOrphanedProjectToken({
+            integration,
+            projectId,
+            projectIdStr,
+            tokenId: rotatedToken.id,
+            userToken,
+            instanceUrl,
+            signal,
+          });
+          throw error;
+        }
 
         logExceptInTest('[getOrCreateProjectAccessToken] Token rotated successfully', {
           projectId,
@@ -1688,40 +1854,16 @@ async function provisionGitLabProjectAccessToken(
     } catch (error) {
       // The provider token was minted but never stored — most often because a concurrent
       // recovery or enrolment stored its own credential first and the expected-state check
-      // refused the overwrite. Revoke the orphan so no live, unstored token is left behind;
-      // a failed revocation is logged and never masks the storing failure.
-      try {
-        await (signal
-          ? revokeProjectAccessToken(userToken, projectId, newToken.id, instanceUrl, signal)
-          : revokeProjectAccessToken(userToken, projectId, newToken.id, instanceUrl));
-      } catch (revokeError) {
-        logExceptInTest(
-          '[getOrCreateProjectAccessToken] Failed to revoke orphaned project access token',
-          {
-            projectId,
-            tokenId: newToken.id,
-            error: revokeError instanceof Error ? revokeError.message : String(revokeError),
-          }
-        );
-        // Keep the live orphan reachable for the next cleanup without touching the credential row.
-        try {
-          await retainUnrevokedProjectTokenId(
-            integration.id,
-            projectIdStr,
-            newToken.id,
-            instanceUrl
-          );
-        } catch (retainError) {
-          logExceptInTest(
-            '[getOrCreateProjectAccessToken] Failed to retain an unrevoked orphaned token',
-            {
-              projectId,
-              tokenId: newToken.id,
-              error: retainError instanceof Error ? retainError.message : String(retainError),
-            }
-          );
-        }
-      }
+      // refused the overwrite.
+      await revokeOrphanedProjectToken({
+        integration,
+        projectId,
+        projectIdStr,
+        tokenId: newToken.id,
+        userToken,
+        instanceUrl,
+        signal,
+      });
       throw error;
     }
 
@@ -1787,9 +1929,70 @@ type GitLabUnenrolledProvisioningFence = {
 };
 
 /**
- * Stores only the exact encrypted project credential.
+ * Best-effort revocation of a provider project token that was minted or rotated but never
+ * stored, so no live, unstored token is left behind. A failed revocation is logged, the
+ * token id is retained for the next cleanup, and the caller's own failure still surfaces.
+ */
+async function revokeOrphanedProjectToken({
+  integration,
+  projectId,
+  projectIdStr,
+  tokenId,
+  userToken,
+  instanceUrl,
+  signal,
+}: {
+  integration: PlatformIntegration;
+  projectId: string | number;
+  projectIdStr: string;
+  tokenId: number;
+  userToken: string;
+  instanceUrl: string;
+  signal?: AbortSignal;
+}): Promise<void> {
+  try {
+    await (signal
+      ? revokeProjectAccessToken(userToken, projectId, tokenId, instanceUrl, signal)
+      : revokeProjectAccessToken(userToken, projectId, tokenId, instanceUrl));
+  } catch (revokeError) {
+    logExceptInTest(
+      '[getOrCreateProjectAccessToken] Failed to revoke orphaned project access token',
+      {
+        projectId,
+        tokenId,
+        error: revokeError instanceof Error ? revokeError.message : String(revokeError),
+      }
+    );
+    // Keep the live orphan reachable for the next cleanup without touching the credential row.
+    try {
+      await retainUnrevokedProjectTokenId(integration.id, projectIdStr, tokenId, instanceUrl);
+    } catch (retainError) {
+      logExceptInTest(
+        '[getOrCreateProjectAccessToken] Failed to retain an unrevoked orphaned token',
+        {
+          projectId,
+          tokenId,
+          error: retainError instanceof Error ? retainError.message : String(retainError),
+        }
+      );
+    }
+  }
+}
+
+/**
+ * Stores only the exact encrypted project credential. The token is sealed before the
+ * locks; a seal a concurrent writer made stale is redone outside them.
  */
 async function updateStoredProjectAccessToken(
+  ...args: Parameters<typeof writeStoredProjectAccessToken>
+): Promise<{ credentialId: string; credentialVersion: number }> {
+  const result = await retryStaleCredentialSeal(() => writeStoredProjectAccessToken(...args));
+  invalidateGitLabProjectTokenValidationCache(args[0].id, args[1]);
+  return result;
+}
+
+/** One seal-then-lock attempt; throws `StaleCredentialSealError` on a stale seal. */
+async function writeStoredProjectAccessToken(
   integration: PlatformIntegration,
   projectId: string,
   providerToken: GitLabProjectAccessToken,
@@ -1820,6 +2023,42 @@ async function updateStoredProjectAccessToken(
   });
   const validatedAt = new Date().toISOString();
   const ownerLockKey = `agent-config:${owner.type}:${owner.id}:gitlab:code_review`;
+  const projectCredentialCondition = and(
+    eq(platform_access_token_credentials.platform_integration_id, integration.id),
+    eq(platform_access_token_credentials.provider_credential_type, 'project_access_token'),
+    eq(platform_access_token_credentials.provider_resource_id, projectId)
+  );
+  const sealProjectToken = (credentialId: string, credentialVersion: number) =>
+    encryptGitLabProjectAccessToken({
+      token,
+      credentialId,
+      integrationId: integration.id,
+      providerBaseUrl,
+      owner,
+      providerResourceId: projectId,
+      credentialVersion,
+    });
+
+  // Seal before the locks, so the Cloud KMS round trip never holds the config advisory
+  // lock or the integration row lock. The AAD binds the credential id and next version:
+  // the caller's expectation names them, otherwise an unlocked read does; both are
+  // re-checked under the locks below.
+  const [observed] =
+    expected === 'absent'
+      ? []
+      : expected !== undefined
+        ? [{ id: expected.credentialId, credentialVersion: expected.credentialVersion }]
+        : await db
+            .select({
+              id: platform_access_token_credentials.id,
+              credentialVersion: platform_access_token_credentials.credential_version,
+            })
+            .from(platform_access_token_credentials)
+            .where(projectCredentialCondition)
+            .limit(1);
+  const sealedCredentialId = observed?.id ?? randomUUID();
+  const sealedCredentialVersion = (observed?.credentialVersion ?? 0) + 1;
+  const tokenEncrypted = await sealProjectToken(sealedCredentialId, sealedCredentialVersion);
 
   return db.transaction(async tx => {
     // Same order as `enrollGitLabForgeGrant` and the agent-config writers: the advisory config
@@ -1904,13 +2143,7 @@ async function updateStoredProjectAccessToken(
     const [existingCredential] = await tx
       .select()
       .from(platform_access_token_credentials)
-      .where(
-        and(
-          eq(platform_access_token_credentials.platform_integration_id, integration.id),
-          eq(platform_access_token_credentials.provider_credential_type, 'project_access_token'),
-          eq(platform_access_token_credentials.provider_resource_id, projectId)
-        )
-      )
+      .where(projectCredentialCondition)
       .limit(1);
     if (expected === 'absent') {
       if (existingCredential) throw new ProjectCredentialReplacedError();
@@ -1921,17 +2154,14 @@ async function updateStoredProjectAccessToken(
     ) {
       throw new ProjectCredentialReplacedError();
     }
-    const credentialId = existingCredential?.id ?? randomUUID();
+    const credentialId = existingCredential?.id ?? sealedCredentialId;
     const credentialVersion = (existingCredential?.credential_version ?? 0) + 1;
-    const tokenEncrypted = encryptGitLabProjectAccessToken({
-      token,
-      credentialId,
-      integrationId: integration.id,
-      providerBaseUrl,
-      owner,
-      providerResourceId: projectId,
-      credentialVersion,
-    });
+    if (credentialId !== sealedCredentialId || credentialVersion !== sealedCredentialVersion) {
+      // Another writer committed between the unlocked read and the locks, so the sealed
+      // AAD names a stale row or version. No Cloud KMS call runs under the locks: the
+      // whole write seals again outside them.
+      throw new StaleCredentialSealError();
+    }
 
     if (existingCredential) {
       const updatedCredential = await tx
@@ -2197,57 +2427,12 @@ export async function connectWithPAT(
       );
     }
 
-    await db.transaction(async tx => {
-      existingMetadata = await readGitLabMetadataInTransaction(tx, existingIntegration.id);
-      const [currentIntegration] = await tx
-        .select({
-          platform_account_id: platform_integrations.platform_account_id,
-          platform_installation_id: platform_integrations.platform_installation_id,
-        })
-        .from(platform_integrations)
-        .where(eq(platform_integrations.id, existingIntegration.id))
-        .for('update')
-        .limit(1);
-      const currentAccountId =
-        currentIntegration?.platform_account_id ?? currentIntegration?.platform_installation_id;
-      isInstanceChange = storedInstanceUrlChanges(
-        readStoredInstanceUrl(existingMetadata),
-        normalizedInstanceUrl
-      );
-      isAccountChange =
-        !isInstanceChange && currentAccountId != null && currentAccountId !== connectedAccountId;
-      if (!instanceChangeRequested && isInstanceChange) {
-        throw new TRPCError({
-          code: 'CONFLICT',
-          message:
-            'GitLab integration changed while connecting. Reload the integration and try again.',
-        });
-      }
-      if (isInstanceChange) {
-        const remaining = await listProjectIdsWithStoredTokens({
-          id: existingIntegration.id,
-          metadata: existingMetadata,
-        });
-        if (remaining.length > 0) {
-          throw new TRPCError({
-            code: 'PRECONDITION_FAILED',
-            message: gitlabProjectTokensUnsettledMessage(remaining),
-          });
-        }
-      }
-      const [existingPrimaryCredential] = await tx
-        .select()
-        .from(platform_access_token_credentials)
-        .where(
-          and(
-            eq(platform_access_token_credentials.platform_integration_id, existingIntegration.id),
-            isNull(platform_access_token_credentials.provider_resource_id)
-          )
-        )
-        .limit(1);
-      const credentialId = existingPrimaryCredential?.id ?? randomUUID();
-      const credentialVersion = (existingPrimaryCredential?.credential_version ?? 0) + 1;
-      const tokenEncrypted = encryptGitLabPersonalAccessToken({
+    const primaryCredentialCondition = and(
+      eq(platform_access_token_credentials.platform_integration_id, existingIntegration.id),
+      isNull(platform_access_token_credentials.provider_resource_id)
+    );
+    const sealPersonalToken = (credentialId: string, credentialVersion: number) =>
+      encryptGitLabPersonalAccessToken({
         token,
         credentialId,
         integrationId: existingIntegration.id,
@@ -2256,64 +2441,160 @@ export async function connectWithPAT(
         authorizedByUserId,
         credentialVersion,
       });
-
-      const retirement = retireGitLabForgeGrantMetadata(existingMetadata);
-      await mutateGitLabMetadataInTransaction(tx, existingIntegration.id, {
-        set: {
-          gitlab_instance_url: normalizedInstanceUrl,
-          auth_type: 'pat',
-          webhook_secret: isInstanceChange
-            ? randomBytes(32).toString('hex')
-            : (readOptionalMetadataString(existingMetadata, 'webhook_secret') ??
-              randomBytes(32).toString('hex')),
-          ...(retirement.set ?? {}),
-        },
-        delete: [
-          'access_token',
-          'refresh_token',
-          'token_expires_at',
-          'client_id',
-          'client_secret',
-          ...retirement.delete,
-          ...(isInstanceChange ? ['configured_webhooks', 'project_tokens'] : []),
-        ],
-      });
-
-      await tx
-        .update(platform_integrations)
-        .set({
-          integration_type: 'pat',
-          platform_installation_id: String(validatedUser.id),
-          platform_account_id: String(validatedUser.id),
-          platform_account_login: validatedUser.username,
-          scopes: validation.tokenInfo?.scopes ?? ['api'],
-          integration_status: INTEGRATION_STATUS.ACTIVE,
-          auth_invalid_at: null,
-          auth_invalid_reason: null,
-          suspended_at: null,
-          ...(isInstanceChange || isAccountChange
-            ? { repositories: null, repositories_synced_at: null }
-            : {}),
-          suspended_by: null,
-          updated_at: new Date().toISOString(),
+    await retryStaleCredentialSeal(async () => {
+      // Seal before the locks, so the Cloud KMS round trip never holds the integration row
+      // lock. The AAD binds the credential id and next version, read here without a lock
+      // and re-checked under it below.
+      const [observedPrimaryCredential] = await db
+        .select({
+          id: platform_access_token_credentials.id,
+          credentialVersion: platform_access_token_credentials.credential_version,
         })
-        .where(eq(platform_integrations.id, existingIntegration.id));
-      if (isInstanceChange || isAccountChange) {
-        await fenceInstallationWorkGrants(tx, [existingIntegration.id]);
-      }
+        .from(platform_access_token_credentials)
+        .where(primaryCredentialCondition)
+        .limit(1);
+      const sealedCredentialId = observedPrimaryCredential?.id ?? randomUUID();
+      const sealedCredentialVersion = (observedPrimaryCredential?.credentialVersion ?? 0) + 1;
+      const tokenEncrypted = await sealPersonalToken(sealedCredentialId, sealedCredentialVersion);
 
-      if (isInstanceChange) {
+      await db.transaction(async tx => {
+        existingMetadata = await readGitLabMetadataInTransaction(tx, existingIntegration.id);
+        const [currentIntegration] = await tx
+          .select({
+            platform_account_id: platform_integrations.platform_account_id,
+            platform_installation_id: platform_integrations.platform_installation_id,
+          })
+          .from(platform_integrations)
+          .where(eq(platform_integrations.id, existingIntegration.id))
+          .for('update')
+          .limit(1);
+        const currentAccountId =
+          currentIntegration?.platform_account_id ?? currentIntegration?.platform_installation_id;
+        isInstanceChange = storedInstanceUrlChanges(
+          readStoredInstanceUrl(existingMetadata),
+          normalizedInstanceUrl
+        );
+        isAccountChange =
+          !isInstanceChange && currentAccountId != null && currentAccountId !== connectedAccountId;
+        if (!instanceChangeRequested && isInstanceChange) {
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message:
+              'GitLab integration changed while connecting. Reload the integration and try again.',
+          });
+        }
+        if (isInstanceChange) {
+          const remaining = await listProjectIdsWithStoredTokens({
+            id: existingIntegration.id,
+            metadata: existingMetadata,
+          });
+          if (remaining.length > 0) {
+            throw new TRPCError({
+              code: 'PRECONDITION_FAILED',
+              message: gitlabProjectTokensUnsettledMessage(remaining),
+            });
+          }
+        }
+        const [existingPrimaryCredential] = await tx
+          .select()
+          .from(platform_access_token_credentials)
+          .where(primaryCredentialCondition)
+          .limit(1);
+        const credentialId = existingPrimaryCredential?.id ?? sealedCredentialId;
+        const credentialVersion = (existingPrimaryCredential?.credential_version ?? 0) + 1;
+        if (credentialId !== sealedCredentialId || credentialVersion !== sealedCredentialVersion) {
+          // Another writer committed between the unlocked read and the lock, so the sealed
+          // AAD names a stale row or version. No Cloud KMS call runs under the lock: the
+          // whole write seals again outside it.
+          throw new StaleCredentialSealError();
+        }
+
+        const retirement = retireGitLabForgeGrantMetadata(existingMetadata);
+        await mutateGitLabMetadataInTransaction(tx, existingIntegration.id, {
+          set: {
+            gitlab_instance_url: normalizedInstanceUrl,
+            auth_type: 'pat',
+            webhook_secret: isInstanceChange
+              ? randomBytes(32).toString('hex')
+              : (readOptionalMetadataString(existingMetadata, 'webhook_secret') ??
+                randomBytes(32).toString('hex')),
+            ...(retirement.set ?? {}),
+          },
+          delete: [
+            'access_token',
+            'refresh_token',
+            'token_expires_at',
+            'client_id',
+            'client_secret',
+            ...retirement.delete,
+            ...(isInstanceChange ? ['configured_webhooks', 'project_tokens'] : []),
+          ],
+        });
+
         await tx
-          .delete(platform_access_token_credentials)
-          .where(
-            eq(platform_access_token_credentials.platform_integration_id, existingIntegration.id)
-          );
-      }
-
-      if (existingPrimaryCredential && !isInstanceChange) {
-        const updatedCredential = await tx
-          .update(platform_access_token_credentials)
+          .update(platform_integrations)
           .set({
+            integration_type: 'pat',
+            platform_installation_id: String(validatedUser.id),
+            platform_account_id: String(validatedUser.id),
+            platform_account_login: validatedUser.username,
+            scopes: validation.tokenInfo?.scopes ?? ['api'],
+            integration_status: INTEGRATION_STATUS.ACTIVE,
+            auth_invalid_at: null,
+            auth_invalid_reason: null,
+            suspended_at: null,
+            ...(isInstanceChange || isAccountChange
+              ? { repositories: null, repositories_synced_at: null }
+              : {}),
+            suspended_by: null,
+            updated_at: new Date().toISOString(),
+          })
+          .where(eq(platform_integrations.id, existingIntegration.id));
+        if (isInstanceChange || isAccountChange) {
+          await fenceInstallationWorkGrants(tx, [existingIntegration.id]);
+        }
+
+        if (isInstanceChange) {
+          await tx
+            .delete(platform_access_token_credentials)
+            .where(
+              eq(platform_access_token_credentials.platform_integration_id, existingIntegration.id)
+            );
+        }
+
+        if (existingPrimaryCredential && !isInstanceChange) {
+          const updatedCredential = await tx
+            .update(platform_access_token_credentials)
+            .set({
+              token_encrypted: tokenEncrypted,
+              expires_at: null,
+              provider_credential_type: 'personal_access_token',
+              provider_resource_id: null,
+              provider_base_url: normalizedInstanceUrl,
+              authorized_by_user_id: authorizedByUserId,
+              provider_metadata: providerMetadata,
+              provider_scopes: validation.tokenInfo?.scopes ?? null,
+              provider_verified_at: validatedAt,
+              credential_version: credentialVersion,
+              last_validated_at: validatedAt,
+            })
+            .where(
+              and(
+                eq(platform_access_token_credentials.id, existingPrimaryCredential.id),
+                eq(
+                  platform_access_token_credentials.credential_version,
+                  existingPrimaryCredential.credential_version
+                )
+              )
+            )
+            .returning({ id: platform_access_token_credentials.id });
+          if (updatedCredential.length !== 1) {
+            throw new Error('GitLab PAT was replaced concurrently');
+          }
+        } else {
+          await tx.insert(platform_access_token_credentials).values({
+            id: credentialId,
+            platform_integration_id: existingIntegration.id,
             token_encrypted: tokenEncrypted,
             expires_at: null,
             provider_credential_type: 'personal_access_token',
@@ -2325,41 +2606,13 @@ export async function connectWithPAT(
             provider_verified_at: validatedAt,
             credential_version: credentialVersion,
             last_validated_at: validatedAt,
-          })
-          .where(
-            and(
-              eq(platform_access_token_credentials.id, existingPrimaryCredential.id),
-              eq(
-                platform_access_token_credentials.credential_version,
-                existingPrimaryCredential.credential_version
-              )
-            )
-          )
-          .returning({ id: platform_access_token_credentials.id });
-        if (updatedCredential.length !== 1) {
-          throw new Error('GitLab PAT was replaced concurrently');
+          });
         }
-      } else {
-        await tx.insert(platform_access_token_credentials).values({
-          id: credentialId,
-          platform_integration_id: existingIntegration.id,
-          token_encrypted: tokenEncrypted,
-          expires_at: null,
-          provider_credential_type: 'personal_access_token',
-          provider_resource_id: null,
-          provider_base_url: normalizedInstanceUrl,
-          authorized_by_user_id: authorizedByUserId,
-          provider_metadata: providerMetadata,
-          provider_scopes: validation.tokenInfo?.scopes ?? null,
-          provider_verified_at: validatedAt,
-          credential_version: credentialVersion,
-          last_validated_at: validatedAt,
-        });
-      }
 
-      await tx
-        .delete(platform_oauth_credentials)
-        .where(eq(platform_oauth_credentials.platform_integration_id, existingIntegration.id));
+        await tx
+          .delete(platform_oauth_credentials)
+          .where(eq(platform_oauth_credentials.platform_integration_id, existingIntegration.id));
+      });
     });
 
     if (isInstanceChange) {
@@ -2371,6 +2624,7 @@ export async function connectWithPAT(
     }
 
     if (isAccountChange) {
+      invalidateGitLabProjectTokenValidationCache(existingIntegration.id);
       const retirement = await retireProjectCredentialsForReplacedAccount({
         integration: { id: existingIntegration.id, metadata: existingMetadata },
         userToken: token,
@@ -2439,7 +2693,7 @@ export async function connectWithPAT(
   const integrationId = randomUUID();
   const credentialId = randomUUID();
   const credentialVersion = 1;
-  const tokenEncrypted = encryptGitLabPersonalAccessToken({
+  const tokenEncrypted = await encryptGitLabPersonalAccessToken({
     token,
     credentialId,
     integrationId,

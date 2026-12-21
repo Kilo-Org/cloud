@@ -26,21 +26,15 @@ vi.mock('@sentry/react-native', () => ({
 
 vi.stubGlobal('__DEV__', false);
 
-// Android's ART method-tracing profiler aborts in `stopProfiling` on some
-// devices (KILO-APP-1Q); the option turns it off there and only there, while
-// Hermes JS profiling stays enabled on both platforms.
-describe.each([
-  ['android', false],
-  ['ios', true],
-])('Sentry profiling integration on %s', (os, platformProfilers) => {
+describe.each(['android', 'ios'])('Sentry profiling integration on %s', os => {
   beforeEach(() => {
     hermesProfilingIntegration.mockClear();
     platform.OS = os;
   });
 
-  it(`passes platformProfilers: ${platformProfilers}`, () => {
+  it('does not register HermesProfiling even when optional consent is granted', () => {
     initSentry(true);
 
-    expect(hermesProfilingIntegration).toHaveBeenCalledWith({ platformProfilers });
+    expect(hermesProfilingIntegration).not.toHaveBeenCalled();
   });
 });

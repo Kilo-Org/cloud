@@ -123,30 +123,31 @@ export async function alterLoginPassword(
     }
     const withCurrent = await openSession(target, login, current);
     if (withCurrent.status === 'auth_failed') return { status: 'auth_failed' };
-    const verifier = await scramVerifier(pending);
-    // ALTER ROLE takes no bind parameters; the pattern admits only base64 and separators.
-    if (!SCRAM_VERIFIER_PATTERN.test(verifier)) {
-      await withCurrent.client.end().catch(() => undefined);
-      return { status: 'refused', detail: 'verifier did not match its pattern' };
-    }
     try {
-      // The reader logins default to read-only transactions (0000_roles.sql), which refuse
-      // ALTER ROLE; an explicit READ WRITE transaction overrides that default for this one
-      // statement only.
-      await withCurrent.client.query(
-        `BEGIN READ WRITE; ALTER ROLE CURRENT_USER PASSWORD '${verifier}'; COMMIT`
-      );
-      return { status: 'altered' };
-    } catch (error) {
-      const state = sqlState(error);
-      // Class 08 and 57 are connection and operator failures; anything else refused the statement.
-      if (state === null || /^(08|57)/.test(state)) {
-        return {
-          status: 'unreachable',
-          detail: state === null ? 'alter failed' : `SQLSTATE ${state}`,
-        };
+      const verifier = await scramVerifier(pending);
+      // ALTER ROLE takes no bind parameters; the pattern admits only base64 and separators.
+      if (!SCRAM_VERIFIER_PATTERN.test(verifier)) {
+        return { status: 'refused', detail: 'verifier did not match its pattern' };
       }
-      return { status: 'refused', detail: `SQLSTATE ${state}` };
+      try {
+        // The reader logins default to read-only transactions (0000_roles.sql), which refuse
+        // ALTER ROLE; an explicit READ WRITE transaction overrides that default for this one
+        // statement only.
+        await withCurrent.client.query(
+          `BEGIN READ WRITE; ALTER ROLE CURRENT_USER PASSWORD '${verifier}'; COMMIT`
+        );
+        return { status: 'altered' };
+      } catch (error) {
+        const state = sqlState(error);
+        // Class 08 and 57 are connection and operator failures; anything else refused the statement.
+        if (state === null || /^(08|57)/.test(state)) {
+          return {
+            status: 'unreachable',
+            detail: state === null ? 'alter failed' : `SQLSTATE ${state}`,
+          };
+        }
+        return { status: 'refused', detail: `SQLSTATE ${state}` };
+      }
     } finally {
       await withCurrent.client.end().catch(() => undefined);
     }

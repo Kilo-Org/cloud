@@ -45,7 +45,7 @@ import { getSessionIngestDO } from './dos/SessionIngestDO';
 import { getSessionAccessCacheDO } from './dos/SessionAccessCacheDO';
 import { getUserConnectionDO } from './dos/UserConnectionDO';
 import { getWorkerDb } from '@kilocode/db/client';
-import { clearLiveRosterOrganizationClaims, liveRosterEnabled } from './services/live-roster';
+import { clearLiveRosterOrganizationClaims } from './services/live-roster';
 import { getSessionExport } from './services/session-export';
 import {
   INTERNAL_CALLER_HEADER,
@@ -59,6 +59,12 @@ import {
   protectedResourceMetadata,
 } from './session-access-invalidate-auth';
 import { cloudAgentBindingCaller } from './cloud-agent-caller-auth';
+import {
+  SERVICE_AUTHORIZATION_HEADER,
+  cloudAgentRpcReceiver,
+  cloudAgentRpcRoute,
+  serviceAuthorizationToken,
+} from './cloud-agent-rpc-auth';
 import {
   requireWebRouteCredential,
   webRouteCredentialMetadata,
@@ -120,6 +126,33 @@ const requireCloudAgentCaller = createMiddleware<AppEnv>(async (c, next) => {
   }
   return requireValidInternalSecret(c, next);
 });
+
+/**
+ * The cloud-agent-next service token on an internal HTTP route (SI-STS-01): the same
+ * `session-ingest:rpc.cloud-agent` admission as the RPC entrypoint, in `enforce` mode: a
+ * tokenless or bad-token caller is refused.
+ */
+function requireCloudAgentServiceToken(label: string) {
+  return createMiddleware<AppEnv>(async (c, next) => {
+    const caller = cloudAgentBindingCaller.safeParse(serviceBindingProps(c));
+    const ctx = requestContext(c);
+    const admission = await cloudAgentRpcReceiver.admit(
+      serviceAuthorizationToken(c.req.header(SERVICE_AUTHORIZATION_HEADER)),
+      c.env,
+      { ...cloudAgentRpcRoute, label },
+      {
+        waitUntil: p => ctx?.waitUntil(p),
+        mode: 'enforce',
+        expectedCaller: caller.success ? caller.data.caller : undefined,
+      }
+    );
+    if (admission.status === 'admitted') return next();
+    if (admission.status === 'unavailable') {
+      return c.json({ success: false, error: 'Service temporarily unavailable' }, 503);
+    }
+    return c.json({ success: false, error: 'Unauthorized' }, 401);
+  });
+}
 
 /**
  * The invalidation route's guard: web's STS token
@@ -460,17 +493,15 @@ app.post(
 
     await getUserConnectionDO(c.env, { kiloUserId: parsed.data.kiloUserId }).closeViewerSockets();
 
-    if (liveRosterEnabled(c.env)) {
-      const cleanup = Promise.resolve()
-        .then(() =>
-          clearLiveRosterOrganizationClaims(
-            getWorkerDb(c.env.HYPERDRIVE.connectionString),
-            parsed.data
-          )
+    const cleanup = Promise.resolve()
+      .then(() =>
+        clearLiveRosterOrganizationClaims(
+          getWorkerDb(c.env.HYPERDRIVE.connectionString),
+          parsed.data
         )
-        .catch(() => console.error('Could not clear live roster claims on membership removal'));
-      requestContext(c)?.waitUntil(cleanup);
-    }
+      )
+      .catch(() => console.error('Could not clear live roster claims on membership removal'));
+    requestContext(c)?.waitUntil(cleanup);
 
     return c.body(null, 204);
   }
@@ -480,6 +511,7 @@ app.get(
   '/internal/session/:sessionId/export',
   rejectUnscopedUtsBearer,
   requireCloudAgentCaller,
+  requireCloudAgentServiceToken('internalSessionExport'),
   async c => {
     const kiloUserId = c.req.header('X-Kilo-User-Id');
     if (!kiloUserId) return c.json({ success: false, error: 'Missing X-Kilo-User-Id' }, 400);

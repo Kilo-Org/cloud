@@ -15,21 +15,35 @@ import { checkWidgetGrantRevocations } from '../auth';
 const fakeDb = vi.hoisted(() => ({
   rows: [] as Record<string, unknown>[],
   deleteError: undefined as Error | undefined,
+  deleteCalls: 0,
   retired: [] as Record<string, unknown>[],
+  selectCalls: 0,
+  selectError: undefined as Error | undefined,
 }));
 vi.mock('@kilocode/db/client', () => ({
   getWorkerDb: () => ({
-    select: () => ({
-      from: () => ({
-        where: () =>
-          Object.assign(Promise.resolve(fakeDb.rows), { orderBy: async () => fakeDb.rows }),
-      }),
-    }),
-    delete: () => ({
-      where: async () => {
-        if (fakeDb.deleteError) throw fakeDb.deleteError;
-      },
-    }),
+    select: () => {
+      fakeDb.selectCalls++;
+      return {
+        from: () => ({
+          where: () =>
+            Object.assign(Promise.resolve(fakeDb.rows), {
+              orderBy: async () => {
+                if (fakeDb.selectError) throw fakeDb.selectError;
+                return fakeDb.rows;
+              },
+            }),
+        }),
+      };
+    },
+    delete: () => {
+      fakeDb.deleteCalls++;
+      return {
+        where: async () => {
+          if (fakeDb.deleteError) throw fakeDb.deleteError;
+        },
+      };
+    },
     update: () => ({
       set: (values: Record<string, unknown>) => ({
         where: async () => {
@@ -66,6 +80,7 @@ function fakeEnv(vars: Record<string, unknown>) {
     APNS_KEY_ID: 'KEYID',
     APNS_TOPIC: 'com.example.app',
     STS: { getBundle },
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-notifications-test-broker-key',
     ...vars,
   } as unknown as Env;
   return { env, expoGet, apnsGet, getBundle };
@@ -81,6 +96,7 @@ describe('glanceableDeliveryDeps activity token cleanup', () => {
         kind: 'ios_session_activity',
         id: 'row-1',
         updated_at: '2026-11-28T00:00:00.000Z',
+        superseded_at: null,
         expired: true,
       },
     ];
@@ -100,6 +116,258 @@ describe('glanceableDeliveryDeps activity token cleanup', () => {
     } finally {
       fakeDb.rows = [];
       fakeDb.deleteError = undefined;
+    }
+  });
+
+  it('deletes all expired session rows in one batched query and returns only live rows', async () => {
+    fakeDb.rows = [
+      {
+        token: 'expired-1',
+        sessionId: 'ses_expired_1',
+        kind: 'ios_session_activity',
+        id: 'row-expired-1',
+        updated_at: '2026-11-28T00:00:00.000Z',
+        superseded_at: null,
+        expired: true,
+      },
+      {
+        token: 'expired-2',
+        sessionId: 'ses_expired_2',
+        kind: 'ios_session_activity',
+        id: 'row-expired-2',
+        updated_at: '2026-11-28T00:00:00.000Z',
+        superseded_at: null,
+        expired: true,
+      },
+      {
+        token: 'live-1',
+        sessionId: 'ses_live_1',
+        kind: 'ios_session_activity',
+        id: 'row-live-1',
+        updated_at: '2026-11-28T00:00:00.000Z',
+        superseded_at: null,
+        expired: false,
+      },
+    ];
+    fakeDb.deleteCalls = 0;
+    const { env } = fakeEnv({ WORKER_ENV: 'production' });
+    const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
+
+    try {
+      const result = await deps.listIosSessionActivityTokens?.('user-1', null);
+
+      expect(fakeDb.deleteCalls).toBe(1);
+      expect(result).toEqual([{ token: 'live-1', sessionId: 'ses_live_1' }]);
+    } finally {
+      fakeDb.rows = [];
+    }
+  });
+
+  it('canonicalizes a legacy uppercase activity token in the delivery list', async () => {
+    const token = 'a1'.repeat(16);
+    fakeDb.rows = [
+      {
+        token: token.toUpperCase(),
+        kind: 'ios_activity',
+        id: 'row-uppercase',
+        updated_at: '2026-11-28T00:00:00.000Z',
+        superseded_at: null,
+        expired: false,
+      },
+    ];
+    const { env } = fakeEnv({ WORKER_ENV: 'production' });
+    const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
+
+    try {
+      const result = await deps.listIosActivityTokens('user-1', null);
+      expect(result).toEqual([
+        {
+          token,
+          kind: 'ios_activity',
+          id: 'row-uppercase',
+          updated_at: '2026-11-28T00:00:00.000Z',
+          superseded: false,
+        },
+      ]);
+    } finally {
+      fakeDb.rows = [];
+    }
+  });
+
+  it('keeps session rows for different followed sessions that share one token', async () => {
+    const token = 'ab'.repeat(16);
+    fakeDb.rows = [
+      {
+        token: token.toUpperCase(),
+        sessionId: 'ses_first',
+        kind: 'ios_session_activity',
+        id: 'row-first',
+        updated_at: '2026-11-28T00:00:02.000Z',
+        superseded_at: null,
+        expired: false,
+      },
+      {
+        token,
+        sessionId: 'ses_second',
+        kind: 'ios_session_activity',
+        id: 'row-second',
+        updated_at: '2026-11-28T00:00:01.000Z',
+        superseded_at: null,
+        expired: false,
+      },
+    ];
+    const { env } = fakeEnv({ WORKER_ENV: 'production' });
+    const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
+
+    try {
+      const result = await deps.listIosSessionActivityTokens?.('user-1', null);
+      expect(result).toEqual([
+        { token, sessionId: 'ses_first' },
+        { token, sessionId: 'ses_second' },
+      ]);
+    } finally {
+      fakeDb.rows = [];
+    }
+  });
+
+  it('skips the delete query when no session rows are expired', async () => {
+    fakeDb.rows = [
+      {
+        token: 'live-1',
+        sessionId: 'ses_live_1',
+        kind: 'ios_session_activity',
+        id: 'row-live-1',
+        updated_at: '2026-11-28T00:00:00.000Z',
+        superseded_at: null,
+        expired: false,
+      },
+    ];
+    fakeDb.deleteCalls = 0;
+    const { env } = fakeEnv({ WORKER_ENV: 'production' });
+    const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
+
+    try {
+      await deps.listIosSessionActivityTokens?.('user-1', null);
+
+      expect(fakeDb.deleteCalls).toBe(0);
+    } finally {
+      fakeDb.rows = [];
+    }
+  });
+});
+
+describe('glanceableDeliveryDeps scoped activity reads', () => {
+  function activityRow(
+    values: Partial<Record<string, unknown>> & { id: string; token: string; kind: string }
+  ) {
+    return {
+      updated_at: '2026-11-28T00:00:00.000Z',
+      superseded_at: null,
+      retired_at: null,
+      sessionId: null,
+      utsSid: null,
+      grant_id: null,
+      grant_expires_at: null,
+      expired: false,
+      ...values,
+    };
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    fakeDb.selectCalls = 0;
+    fakeDb.selectError = undefined;
+    fakeDb.deleteCalls = 0;
+    fakeDb.retired = [];
+    vi.mocked(sendWidgetApns).mockResolvedValue(undefined);
+  });
+
+  it('reads user_activity_tokens once for all five scoped readers in one refresh', async () => {
+    fakeDb.rows = [
+      activityRow({ id: 'row-ios', token: 'ios-token', kind: 'ios_activity' }),
+      activityRow({ id: 'row-android', token: 'android-token', kind: 'android_ongoing' }),
+      activityRow({
+        id: 'row-ios-session',
+        token: 'ios-session-token',
+        kind: 'ios_session_activity',
+        sessionId: 'ses_ios',
+      }),
+      activityRow({
+        id: 'row-android-session',
+        token: 'android-session-token',
+        kind: 'android_session_ongoing',
+        sessionId: 'ses_android',
+      }),
+      activityRow({ id: 'row-widget', token: 'widget-token', kind: 'ios_widget' }),
+    ];
+    const { env } = fakeEnv({ WORKER_ENV: 'development' });
+    const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
+
+    try {
+      const [iosActivities, hasAndroid, iosSessions, androidSessions] = await Promise.all([
+        deps.listIosActivityTokens('user-1', null),
+        deps.hasAndroidOngoingToken('user-1', null),
+        deps.listIosSessionActivityTokens!('user-1', null),
+        deps.listAndroidSessionTokens!('user-1', null),
+        deps.sendIosWidgetHints!('user-1', null),
+      ]);
+
+      expect(fakeDb.selectCalls).toBe(1);
+      expect(iosActivities.map(row => row.token)).toEqual(['ios-token']);
+      expect(hasAndroid).toBe(true);
+      expect(iosSessions).toEqual([{ token: 'ios-session-token', sessionId: 'ses_ios' }]);
+      expect(androidSessions).toEqual([
+        { token: 'android-session-token', sessionId: 'ses_android' },
+      ]);
+    } finally {
+      fakeDb.rows = [];
+    }
+  });
+
+  it('keeps separate scopes isolated and evicts a rejected read so the next call retries', async () => {
+    fakeDb.rows = [activityRow({ id: 'row-ios', token: 'ios-token', kind: 'ios_activity' })];
+    fakeDb.selectError = new Error('transient');
+    const { env } = fakeEnv({ WORKER_ENV: 'development' });
+    const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
+
+    try {
+      await expect(deps.listIosActivityTokens('user-1', null)).rejects.toThrow('transient');
+      fakeDb.selectError = undefined;
+      await deps.listIosActivityTokens('user-1', null);
+      await deps.listIosActivityTokens('user-1', null);
+      await deps.listIosActivityTokens('user-1', 'org-1');
+      await deps.listIosActivityTokens('user-2', null);
+      await deps.listIosActivityTokens('user-1', 'null');
+
+      expect(fakeDb.selectCalls).toBe(5);
+    } finally {
+      fakeDb.rows = [];
+      fakeDb.selectError = undefined;
+    }
+  });
+
+  it('invalidates the scope after deleting an expired session row', async () => {
+    fakeDb.rows = [
+      activityRow({
+        id: 'row-expired',
+        token: 'expired-token',
+        kind: 'ios_session_activity',
+        sessionId: 'ses_expired',
+        expired: true,
+      }),
+      activityRow({ id: 'row-ios', token: 'ios-token', kind: 'ios_activity' }),
+    ];
+    const { env } = fakeEnv({ WORKER_ENV: 'development' });
+    const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
+
+    try {
+      await deps.listIosSessionActivityTokens!('user-1', null);
+      await deps.listIosActivityTokens('user-1', null);
+
+      expect(fakeDb.deleteCalls).toBe(1);
+      expect(fakeDb.selectCalls).toBe(2);
+    } finally {
+      fakeDb.rows = [];
     }
   });
 });
@@ -148,9 +416,11 @@ describe('glanceableDeliveryDeps widget targets', () => {
     grant_id: string | null;
     updated_at: string;
     grant_revision?: number | null;
-    grant_expires_at?: string;
+    grant_expires_at?: string | null;
   }) {
     return {
+      kind: 'ios_widget',
+      retired_at: null,
       grant_revision: revision,
       grant_expires_at: future(),
       ...values,
@@ -205,6 +475,45 @@ describe('glanceableDeliveryDeps widget targets', () => {
     ]);
     expect(checkWidgetGrantRevocations).toHaveBeenCalledOnce();
     expect(vi.mocked(checkWidgetGrantRevocations).mock.calls[0]?.[1]).toEqual(['new']);
+  });
+
+  it('keeps a grant-bound widget row ahead of a newer legacy spelling of its token', async () => {
+    const token = 'ab'.repeat(16);
+    fakeDb.rows = [
+      widgetRow({
+        id: 'row-legacy',
+        token: token.toUpperCase(),
+        grant_id: null,
+        grant_revision: null,
+        grant_expires_at: null,
+        updated_at: '2026-11-28T00:00:03.000Z',
+      }),
+      widgetRow({
+        id: 'row-grant',
+        token,
+        grant_id: 'new',
+        updated_at: '2026-11-28T00:00:01.000Z',
+      }),
+    ];
+    fakeDb.deleteCalls = 0;
+    vi.mocked(checkWidgetGrantRevocations).mockResolvedValue({
+      status: 'ok',
+      revoked: ['new'],
+      held: [],
+    });
+    const { env } = fakeEnv({ WORKER_ENV: 'development' });
+    const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
+
+    try {
+      await deps.sendIosWidgetHints?.('user-1', null);
+    } finally {
+      fakeDb.rows = [];
+    }
+
+    expect(sendWidgetApns).not.toHaveBeenCalled();
+    expect(vi.mocked(checkWidgetGrantRevocations).mock.calls[0]?.[1]).toEqual(['new']);
+    expect(fakeDb.retired).toEqual([{ retired_at: expect.anything() }]);
+    expect(fakeDb.deleteCalls).toBe(0);
   });
 
   it('never delivers a grant row past its expiry', async () => {

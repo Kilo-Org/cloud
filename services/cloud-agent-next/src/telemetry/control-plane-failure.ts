@@ -123,8 +123,10 @@ export function classifyControlPlaneFailure(
     case 'workspace_setup_failed':
       return { stage: 'pre_dispatch', code: 'workspace_setup_failed' };
     case 'credential_upgrade_required':
+    case 'factory_authorization_unavailable':
     case 'repository_access_failed':
     case 'github_repository_access_denied':
+    case 'github_integration_mismatch':
     case 'github_installation_token_rejected':
     case 'github_ip_allow_list':
       return { stage: 'pre_dispatch', code: 'workspace_setup_failed' };
@@ -143,6 +145,7 @@ export function classifyControlPlaneFailure(
     case 'account_blocked':
       return { stage: 'pre_dispatch', code: 'account_blocked' };
     case 'billing_unavailable':
+    case 'compute_admission_unavailable':
       return { stage: 'pre_dispatch', code: 'admission_billing_unavailable' };
     case 'invalid_configuration':
     case 'network_secret_configuration_invalid':
@@ -230,6 +233,7 @@ function classifierWorkspaceSubtype(
     case 'github_ip_allow_list':
       return 'git_ip_allow_list_blocked';
     case 'github_repository_access_denied':
+    case 'github_integration_mismatch':
       return 'git_authentication_failed';
     default:
       return undefined;

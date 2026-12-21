@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { calculateJwkThumbprint, decodeJwt, exportJWK, generateKeyPair, SignJWT } from 'jose';
+import { decodeJwt, generateKeyPair, SignJWT } from 'jose';
 import { z } from 'zod';
 import { authDir, stsOrigin, utsOrigin } from '../../../dev/local/auth/paths';
+import { dpopKey } from './dpop';
 
 const account = { id: 'dev:uts-local', email: 'local-developer@example.test' };
 const eventService = 'http://localhost:8809';
@@ -68,8 +69,7 @@ const hosted = await new SignJWT(decodeJwt(serviceToken))
 assert.equal((await post(check, hosted, input)).status, 401);
 console.log('synthetic hosted STS issuer: 401');
 
-const device = await generateKeyPair('EdDSA', { extractable: true });
-const jwk = await exportJWK(device.publicKey);
+const device = await dpopKey({ issuer: utsOrigin });
 const verifier = randomBytes(32).toString('base64url');
 const callback = 'http://127.0.0.1:4100/callback';
 const authorize = new URL('/authorize', utsOrigin);
@@ -81,7 +81,7 @@ authorize.search = new URLSearchParams({
   state: randomUUID(),
   code_challenge_method: 'S256',
   code_challenge: createHash('sha256').update(verifier).digest('base64url'),
-  dpop_jkt: await calculateJwkThumbprint(jwk),
+  dpop_jkt: device.jkt,
 }).toString();
 const approved = await fetch(authorize, {
   redirect: 'manual',
@@ -95,10 +95,7 @@ assert.equal(approved.status, 302);
 const redirect = new URL(z.string().parse(approved.headers.get('location')));
 assert.equal(`${redirect.origin}${redirect.pathname}`, callback);
 const code = z.string().min(1).parse(redirect.searchParams.get('code'));
-const proof = await new SignJWT({ jti: randomUUID(), htm: 'POST', htu: `${utsOrigin}/token` })
-  .setIssuedAt()
-  .setProtectedHeader({ alg: 'EdDSA', typ: 'dpop+jwt', jwk })
-  .sign(device.privateKey);
+const proof = await device.proof();
 const exchanged = await fetch(`${utsOrigin}/token`, {
   method: 'POST',
   redirect: 'error',

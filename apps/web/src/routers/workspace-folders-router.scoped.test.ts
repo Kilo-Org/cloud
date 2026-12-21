@@ -149,13 +149,11 @@ beforeEach(async () => {
   mockCreateControlTokenForRequest.mockResolvedValue({ token: 'scoped-worker-token' });
   mockAuthorizeWorkspaceSidebar.mockReset();
   mockWorkspaceSidebarStatus.mockReset();
-  // The scope middleware verifies the sidebar proof in two calls: the operation first, then the
-  // proof it issued. Tests that care about a refusal queue their own once-values over this.
-  mockAuthorizeWorkspaceSidebar.mockImplementation(async input =>
-    typeof input === 'object' && input !== null && 'proof' in input
-      ? { verified: true }
-      : { proof: 'fixture-sidebar-proof' }
-  );
+  // The scope middleware revalidates each delegated request with one RPC that returns the proof.
+  // Tests that care about a refusal queue their own once-values over this.
+  mockAuthorizeWorkspaceSidebar.mockImplementation(async () => ({
+    proof: 'fixture-sidebar-proof',
+  }));
 
   const userIds = [USER_ID, OTHER_USER_ID];
   await db.delete(cli_sessions_v2).where(inArray(cli_sessions_v2.kilo_user_id, userIds));
@@ -216,10 +214,78 @@ describe('scoped workspace folder grant status', () => {
       })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
+
+  function grantStatusForAuthority() {
+    return callerFor(authorityFor(null)).workspaceFolders.grantStatus({ organizationId: null });
+  }
+
+  function workerError(message: string, code: string, httpStatus: number) {
+    return new TRPCClientError(message, {
+      result: { error: { code: -32603, message, data: { code, httpStatus } } },
+    });
+  }
+
+  it.each([
+    [
+      'a TimeoutError',
+      () =>
+        TRPCClientError.from(
+          new DOMException('The operation was aborted due to timeout', 'TimeoutError')
+        ),
+    ],
+    [
+      'an AbortError',
+      () => TRPCClientError.from(new DOMException('The operation was aborted', 'AbortError')),
+    ],
+    [
+      'a nested timeout',
+      () =>
+        TRPCClientError.from(
+          new Error('The operation was aborted', {
+            cause: new DOMException('The operation timed out', 'TimeoutError'),
+          })
+        ),
+    ],
+    [
+      'a fetch network failure',
+      () =>
+        TRPCClientError.from(
+          new TypeError('fetch failed', {
+            cause: Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }),
+          })
+        ),
+    ],
+    ['a raw transport timeout', () => new DOMException('Timed out', 'TimeoutError')],
+    [
+      'a Worker SERVICE_UNAVAILABLE',
+      () =>
+        workerError('Workspace authority is temporarily unavailable', 'SERVICE_UNAVAILABLE', 503),
+    ],
+    ['a Worker TIMEOUT', () => workerError('Worker timed out', 'TIMEOUT', 408)],
+  ])('answers %s with a retryable SERVICE_UNAVAILABLE', async (_label, createError) => {
+    mockWorkspaceSidebarStatus.mockRejectedValueOnce(createError());
+    await expect(grantStatusForAuthority()).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Workspace authority is temporarily unavailable',
+    });
+  });
+
+  it.each([
+    ['UNAUTHORIZED', 401, 'Parent authority is missing'],
+    ['FORBIDDEN', 403, 'Parent authority was revoked'],
+  ] as const)('preserves a Worker %s refusal', async (code, httpStatus, message) => {
+    mockWorkspaceSidebarStatus.mockRejectedValueOnce(workerError(message, code, httpStatus));
+    await expect(grantStatusForAuthority()).rejects.toMatchObject({ code, message });
+  });
+
+  it('fails closed when the Worker answer is not a boolean grant status', async () => {
+    mockWorkspaceSidebarStatus.mockResolvedValueOnce({ allowed: 'yes' });
+    await expect(grantStatusForAuthority()).rejects.toBeInstanceOf(Error);
+  });
 });
 
 describe('scoped workspace folder moves', () => {
-  it('moves a worktree only after verifying the proof for its exact child and worktree', async () => {
+  it('revalidates the live parent for its exact child and worktree with one RPC', async () => {
     const folder = await createFolder();
     const child = await insertWorkspaceSession();
     const target = {
@@ -234,28 +300,26 @@ describe('scoped workspace folder moves', () => {
       folderId: folder.id,
     };
     const caller = callerFor(authorityFor(null));
-    mockAuthorizeWorkspaceSidebar
-      .mockResolvedValueOnce({ proof: 'fixture-exact-sidebar-proof' })
-      .mockRejectedValueOnce(
-        new TRPCClientError('Parent grant ended', {
-          result: {
-            error: { code: -32003, message: 'Parent grant ended', data: { code: 'FORBIDDEN' } },
-          },
-        })
-      );
+    mockAuthorizeWorkspaceSidebar.mockRejectedValueOnce(
+      new TRPCClientError('Parent grant ended', {
+        result: {
+          error: { code: -32003, message: 'Parent grant ended', data: { code: 'FORBIDDEN' } },
+        },
+      })
+    );
     await expect(caller.workspaceFolders.moveWorktree(input)).rejects.toMatchObject({
       code: 'FORBIDDEN',
     });
+    expect(mockAuthorizeWorkspaceSidebar).toHaveBeenCalledTimes(1);
+    expect(mockAuthorizeWorkspaceSidebar).toHaveBeenCalledWith({ operation: target });
     expect(await readWorktree(child.worktreeId)).toBeUndefined();
-    mockAuthorizeWorkspaceSidebar
-      .mockResolvedValueOnce({ proof: 'fixture-exact-sidebar-proof' })
-      .mockResolvedValueOnce({ verified: true });
+
+    mockAuthorizeWorkspaceSidebar.mockReset();
+    mockAuthorizeWorkspaceSidebar.mockResolvedValueOnce({ proof: 'fixture-exact-sidebar-proof' });
     await caller.workspaceFolders.moveWorktree(input);
     expect(await readWorktree(child.worktreeId)).toMatchObject({ folder_id: folder.id });
-    expect(mockAuthorizeWorkspaceSidebar).toHaveBeenLastCalledWith({
-      operation: target,
-      proof: 'fixture-exact-sidebar-proof',
-    });
+    expect(mockAuthorizeWorkspaceSidebar).toHaveBeenCalledTimes(1);
+    expect(mockAuthorizeWorkspaceSidebar).toHaveBeenCalledWith({ operation: target });
   });
 
   it.each([null, ORGANIZATION_ID] as const)(
@@ -546,13 +610,14 @@ describe('scoped workspace folder listing', () => {
     });
   });
 
-  it('passes the signed organization when revalidating an organization scope', async () => {
+  it('passes the signed organization when revalidating an organization scope with one RPC', async () => {
     const folder = await createFolder(ORGANIZATION_ID);
     await expect(
       callerFor(authorityFor(ORGANIZATION_ID)).workspaceFolders.list({
         organizationId: ORGANIZATION_ID,
       })
     ).resolves.toEqual({ folders: [{ ...folder, worktreeIds: [] }] });
+    expect(mockAuthorizeWorkspaceSidebar).toHaveBeenCalledTimes(1);
     expect(mockAuthorizeWorkspaceSidebar).toHaveBeenCalledWith({ operation: { type: 'list' } });
     expect(mockCreateControlTokenForRequest).toHaveBeenCalledWith(
       user,
@@ -561,12 +626,25 @@ describe('scoped workspace folder listing', () => {
     );
   });
 
+  it.each([{ response: { proof: '' } }, { response: { verified: true } }, { response: null }])(
+    'fails closed on a malformed sidebar proof response: %p',
+    async ({ response }) => {
+      await createFolder();
+      mockAuthorizeWorkspaceSidebar.mockResolvedValueOnce(response);
+      await expect(
+        callerFor(authorityFor(null)).workspaceFolders.list({ organizationId: null })
+      ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+      expect(mockAuthorizeWorkspaceSidebar).toHaveBeenCalledTimes(1);
+    }
+  );
+
   it('fails closed when the live parent cannot be revalidated', async () => {
     await createFolder();
     mockAuthorizeWorkspaceSidebar.mockRejectedValueOnce(new Error('parent revoked'));
     await expect(
       callerFor(authorityFor(null)).workspaceFolders.list({ organizationId: null })
     ).rejects.toThrow('parent revoked');
+    expect(mockAuthorizeWorkspaceSidebar).toHaveBeenCalledTimes(1);
   });
 });
 

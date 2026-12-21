@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { memo, useMemo } from 'react';
 import type { JSX } from 'react';
 import type { StoredMessage } from '@kilocode/cloud-agent-sdk';
 import {
@@ -17,7 +17,7 @@ const WorkingIndicatorRow = (): JSX.Element => (
   </div>
 );
 
-export const AgentsMessageList = ({
+const AgentsMessageListImpl = ({
   messages,
   isStreaming = false,
 }: {
@@ -45,3 +45,5 @@ export const AgentsMessageList = ({
     </div>
   );
 };
+
+export const AgentsMessageList = memo(AgentsMessageListImpl);

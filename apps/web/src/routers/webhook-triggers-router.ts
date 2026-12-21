@@ -22,7 +22,10 @@ import { prepareCloudAgentWorkflowUser } from '@/lib/auth/cloud-agent-workflow-u
 import { canManageOrganization } from '@kilocode/app-shared/organizations';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  assertSignedOrganizationScope,
+  ensureOrganizationAccess,
+} from '@kilocode/web-shared/routers/organizations/utils';
 import {
   getEnvironment,
   normalizeRepoFullName,
@@ -362,33 +365,56 @@ async function cleanupOrphanDbRecord(dbTriggerId: string, triggerId: string): Pr
     .where(eq(cloud_agent_webhook_triggers.id, dbTriggerId));
 }
 
+function assertExecutionUserMatches(
+  executionUserId: string | null | undefined,
+  userId: string,
+  message: string
+): void {
+  if (executionUserId && executionUserId !== userId) {
+    throw new TRPCError({ code: 'FORBIDDEN', message });
+  }
+}
+
 function assertCanRunAsExecutionUser(
   executionUserId: string | null | undefined,
   userId: string
 ): void {
-  if (executionUserId && executionUserId !== userId) {
-    throw new TRPCError({
-      code: 'FORBIDDEN',
-      message: 'Only the creator can run a trigger that runs as its creator',
-    });
-  }
+  assertExecutionUserMatches(
+    executionUserId,
+    userId,
+    'Only the creator can run a trigger that runs as its creator'
+  );
+}
+
+function assertCanViewExecutionUserLogs(
+  executionUserId: string | null | undefined,
+  userId: string
+): void {
+  assertExecutionUserMatches(
+    executionUserId,
+    userId,
+    'Only the creator can view logs for a trigger that runs as its creator'
+  );
 }
 
 function assertCanEditExecutionUserTrigger(
   executionUserId: string | null | undefined,
   userId: string,
-  actorRole: OrganizationRole | undefined
+  actorRole: OrganizationRole | undefined,
+  isDeactivationOnly: boolean
 ): void {
   if (!executionUserId || executionUserId === userId) {
     return;
   }
-  if (actorRole && canManageOrganization(actorRole)) {
+  // Owners and admins keep operational control to deactivate another member's
+  // creator-run trigger, but changing anything that affects what runs as the
+  // creator is reserved for the creator.
+  if (isDeactivationOnly && actorRole && canManageOrganization(actorRole)) {
     return;
   }
   throw new TRPCError({
     code: 'FORBIDDEN',
-    message:
-      'Only the creator, an organization owner, or an admin can edit a trigger that runs as its creator',
+    message: 'Only the creator can edit a trigger that runs as its creator',
   });
 }
 
@@ -406,7 +432,7 @@ function triggerEditability(
   const canEdit =
     actorRole !== undefined &&
     TRIGGER_WRITE_ROLES.includes(actorRole) &&
-    (!executionUserId || executionUserId === userId || canManageOrganization(actorRole));
+    (!executionUserId || executionUserId === userId);
   // A creator-run trigger names its creator only when that is someone else.
   const creatorRunLock = executionUserId !== null && executionUserId !== userId;
   return { canEdit, canEditReason: canEdit ? null : creatorRunLock ? 'creator_run' : 'role' };
@@ -437,7 +463,8 @@ async function resolveTriggerViewerRole(
 async function getOrganizationTriggerExecutionUserId(
   organizationId: string,
   triggerId: string,
-  dbTriggerId: string
+  dbTriggerId: string,
+  options?: { cleanupOnMissing?: boolean }
 ): Promise<string | null> {
   const result = await getWorkerTrigger(undefined, organizationId, triggerId);
   if (result.found === 'error') {
@@ -447,10 +474,30 @@ async function getOrganizationTriggerExecutionUserId(
     });
   }
   if (!result.found) {
-    await cleanupOrphanDbRecord(dbTriggerId, triggerId);
+    if (options?.cleanupOnMissing !== false) {
+      await cleanupOrphanDbRecord(dbTriggerId, triggerId);
+    }
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Trigger not found' });
   }
   return result.config.executionUserId ?? null;
+}
+
+function assertCanDeleteExecutionUserTrigger(
+  executionUserId: string | null | undefined,
+  userId: string,
+  actorRole: OrganizationRole | undefined
+): void {
+  if (!executionUserId || executionUserId === userId) {
+    return;
+  }
+  if (actorRole && canManageOrganization(actorRole)) {
+    return;
+  }
+  throw new TRPCError({
+    code: 'FORBIDDEN',
+    message:
+      'Only the creator or an organization admin can delete a trigger that runs as its creator',
+  });
 }
 
 function assertCreatorWebhookSecretStrength(secret: string): void {
@@ -642,6 +689,7 @@ export const webhookTriggersRouter = createTRPCRouter({
   listChatTargets: baseProcedure
     .input(z.object({ organizationId: z.string().uuid().optional() }))
     .query(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
       if (input.organizationId) await ensureOrganizationAccess(ctx, input.organizationId);
       const userId = ctx.user.id;
       const chatScope = input.organizationId
@@ -687,6 +735,7 @@ export const webhookTriggersRouter = createTRPCRouter({
       })
     )
     .query(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
       if (!input.organizationId) {
         return { canSetSandboxAllocation: false, sandboxSelection: undefined };
       }
@@ -753,6 +802,7 @@ export const webhookTriggersRouter = createTRPCRouter({
       })
     )
     .query(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
       const userId = ctx.user.id;
 
       // Verify org membership if organizationId provided
@@ -857,6 +907,7 @@ export const webhookTriggersRouter = createTRPCRouter({
       })
     )
     .query(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
       const userId = ctx.user.id;
 
       let actorRole: OrganizationRole | undefined;
@@ -929,6 +980,7 @@ export const webhookTriggersRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.webhooksWrite })
     .input(WebhookTriggerCreateInput)
     .mutation(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
       assertSkipIfRunningTarget(input.targetType, input.skipIfRunning);
       const userId = ctx.user.id;
 
@@ -1152,6 +1204,7 @@ export const webhookTriggersRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.webhooksWrite })
     .input(WebhookTriggerUpdateInput)
     .mutation(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
       const userId = ctx.user.id;
 
       let actorRole: OrganizationRole | undefined;
@@ -1163,6 +1216,17 @@ export const webhookTriggersRouter = createTRPCRouter({
       const dbTrigger = await assertTriggerOwnership(userId, input.triggerId, input.organizationId);
       assertSkipIfRunningTarget(dbTrigger.target_type, input.skipIfRunning);
 
+      // Fail closed over every update field: anything other than the identity
+      // and activation flag changes the trigger's configuration.
+      const hasConfigurationUpdates = Object.entries(input).some(
+        ([key, value]) =>
+          key !== 'triggerId' &&
+          key !== 'organizationId' &&
+          key !== 'isActive' &&
+          value !== undefined
+      );
+      const isDeactivationOnly = input.isActive === false && !hasConfigurationUpdates;
+
       let executionUserId: string | null = null;
       if (input.organizationId) {
         executionUserId = await getOrganizationTriggerExecutionUserId(
@@ -1170,29 +1234,11 @@ export const webhookTriggersRouter = createTRPCRouter({
           input.triggerId,
           dbTrigger.id
         );
-        assertCanEditExecutionUserTrigger(executionUserId, userId, actorRole);
+        assertCanEditExecutionUserTrigger(executionUserId, userId, actorRole, isDeactivationOnly);
         if (executionUserId && input.webhookAuth?.secret) {
           assertCreatorWebhookSecretStrength(input.webhookAuth.secret);
         }
       }
-
-      const hasConfigurationUpdates = [
-        input.mode,
-        input.model,
-        input.variant,
-        input.sandboxAllocation,
-        input.environmentId,
-        input.promptTemplate,
-        input.profileId,
-        input.bodySchema,
-        input.autoCommit,
-        input.condenseOnComplete,
-        input.skipIfRunning,
-        input.webhookAuth,
-        input.cronExpression,
-        input.cronTimezone,
-      ].some(value => value !== undefined);
-      const isDeactivationOnly = input.isActive === false && !hasConfigurationUpdates;
 
       if (dbTrigger.target_type === 'cloud_agent_chat' && !isDeactivationOnly) {
         if (input.organizationId && !executionUserId) {
@@ -1357,6 +1403,7 @@ export const webhookTriggersRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.webhooksWrite })
     .input(WebhookTriggerInvokeInput)
     .mutation(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
       const userId = ctx.user.id;
 
       if (input.organizationId) {
@@ -1424,15 +1471,26 @@ export const webhookTriggersRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
       const userId = ctx.user.id;
 
       // Verify org membership if organizationId provided
+      let actorRole: OrganizationRole | undefined;
       if (input.organizationId) {
-        await ensureOrganizationAccess(ctx, input.organizationId, TRIGGER_WRITE_ROLES);
+        actorRole = await ensureOrganizationAccess(ctx, input.organizationId, TRIGGER_WRITE_ROLES);
       }
 
       // Verify ownership via PostgreSQL
       const dbTrigger = await assertTriggerOwnership(userId, input.triggerId, input.organizationId);
+
+      if (input.organizationId) {
+        const executionUserId = await getOrganizationTriggerExecutionUserId(
+          input.organizationId,
+          input.triggerId,
+          dbTrigger.id
+        );
+        assertCanDeleteExecutionUserTrigger(executionUserId, userId, actorRole);
+      }
 
       const workerResult = await deleteWorkerTrigger(
         input.organizationId ? undefined : userId,
@@ -1465,16 +1523,41 @@ export const webhookTriggersRouter = createTRPCRouter({
         .strict()
     )
     .query(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
       if (input.organizationId) {
         await ensureOrganizationAccess(ctx, input.organizationId);
       }
-      await assertTriggerOwnership(ctx.user.id, input.triggerId, input.organizationId);
-      return getWebhookRequestLogs(
-        input.organizationId ? undefined : ctx.user.id,
-        input.organizationId,
+      const dbTrigger = await assertTriggerOwnership(
+        ctx.user.id,
         input.triggerId,
-        input.requestId
+        input.organizationId
       );
+      let executionUserId: string | null = null;
+      if (input.organizationId) {
+        executionUserId = await getOrganizationTriggerExecutionUserId(
+          input.organizationId,
+          input.triggerId,
+          dbTrigger.id,
+          // A read-only query keeps the DB record for investigation on worker 404, like `get`.
+          { cleanupOnMissing: false }
+        );
+        assertCanViewExecutionUserLogs(executionUserId, ctx.user.id);
+      }
+      const scopeUserId = input.organizationId ? undefined : ctx.user.id;
+      return executionUserId
+        ? getWebhookRequestLogs(
+            scopeUserId,
+            input.organizationId,
+            input.triggerId,
+            input.requestId,
+            { executionUserId }
+          )
+        : getWebhookRequestLogs(
+            scopeUserId,
+            input.organizationId,
+            input.triggerId,
+            input.requestId
+          );
     }),
 
   listRequests: baseProcedure
@@ -1488,6 +1571,7 @@ export const webhookTriggersRouter = createTRPCRouter({
       })
     )
     .query(async ({ ctx, input }): Promise<EnrichedCapturedRequest[]> => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
       const userId = ctx.user.id;
 
       // Verify org membership if organizationId provided

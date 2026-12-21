@@ -225,8 +225,8 @@
   },
   "login": {
     "welcome": "ようこそ",
+    "subtitle": "Kilo に続けるためにサインインしてください。",
     "logo": "Kiloのロゴ",
-    "openSignInPageInBrowser": "ブラウザーでサインインページを開く",
     "organizationUsesSso": "組織はシングルサインオンを使用しています。",
     "continueWithSso": "SSOで続行",
     "useDifferentEmail": "別のメールアドレスを使用",
@@ -240,11 +240,6 @@
     "codeArrivalHint": "このアドレスが対象の場合、コードは1分以内に届きます。",
     "verifyCode": "コードを確認",
     "resendCode": "コードを再送信",
-    "termsPrefix": "続行すると、",
-    "termsInSentence": "利用規約",
-    "terms": "利用規約",
-    "termsConnector": "および",
-    "termsSuffix": "に同意したことになります。",
     "moreSignInOptions": "その他のサインイン方法",
     "passkeyCancelled": "パスキーでのサインインがキャンセルされました。もう一度お試しください。",
     "passkeyNotFound": "このデバイスに保存されたパスキーはありません。代わりに Apple、Google、またはメールでサインインしてください。",
@@ -257,7 +252,8 @@
     "codeSent": "コードを送信しました。",
     "signInCodeField": "サインインコード",
     "pleaseEnterEmail": "メールアドレスを入力してください。",
-    "or": "または"
+    "or": "または",
+    "termsLeadIn": "続行すると、以下に同意したことになります："
   },
   "pendingLink": {
     "description": "{{email}} を使用するアカウントがすでにあります。{{provider}} を追加するには、そのアカウントのいずれかの方法でサインインしてください。",
@@ -376,13 +372,6 @@
     },
     "signInMethods": {
       "title": "サインイン方法",
-      "unlink": "連携を解除",
-      "unlinkProvider": "{{provider}}の連携を解除",
-      "unlinkTitle": "{{provider}}の連携を解除しますか？",
-      "unlinkMessage": "{{provider}}でサインインできなくなります。他のサインイン方法はそのまま残ります。",
-      "unlinked": "{{provider}}の連携を解除しました",
-      "lastMethod": "唯一のサインイン方法の連携を解除することはできません。先に別のサインイン方法を連携してください。",
-      "notLinked": "{{provider}}はアカウントに連携されなくなりました。",
       "linkAnother": "別のプロバイダーを連携",
       "linkAnotherSubtitle": "kilo.aiの連携済みアカウントページを開きます",
       "emptyTitle": "サインイン方法がありません",
@@ -2740,11 +2729,9 @@
     "aiProvidersTitle": "AIモデルプロバイダー",
     "gatewayTitle": "Kilo Gateway（当社のバックエンド）",
     "crashReportingTitle": "クラッシュレポート",
-    "crashReportingNote": "任意の共有をオンにした場合（下記参照）を除き、クラッシュレポートに画面のキャプチャは含まれません。画面のビュー階層は一切収集しません。",
+    "crashReportingNote": "クラッシュレポートに画面のキャプチャや画面のビュー階層は一切含まれません。",
     "productAnalyticsTitle": "利用状況の分析",
     "productAnalyticsNote": "利用状況の分析のために、プロンプトや会話の内容を送信することはありません。",
-    "errorScreenshotsTitle": "エラー発生時のスクリーンショットとセッションリプレイ",
-    "errorScreenshotsNote": "送信前に、テキストと画像はデバイス上でマスクされます。",
     "installAttributionTitle": "インストール元の特定",
     "voiceTranscriptionTitle": "音声文字起こし",
     "retentionPrefix": "データの保存期間、利用者の権利、問い合わせ先の詳細はこちら：",
@@ -2782,12 +2769,6 @@
     "productAnalyticsWhat": "アプリの操作記録（起動、画面の閲覧、機能の利用）、デバイスの種類、アプリのバージョン",
     "productAnalyticsWhy": "アプリの性能を測定し、機能の利用状況を把握するため",
     "productAnalyticsWho": "PostHog",
-    "errorScreenshotsWhat": "エラー発生時のマスク済みスクリーンショットと、一部のセッションのマスク済み録画",
-    "errorScreenshotsWhy": "問題が発生したときに、アプリに何が表示されていたかを確認するため",
-    "performanceProfilingTitle": "パフォーマンスプロファイリング",
-    "performanceProfilingWhat": "一部のセッションをサンプリングしたCPUプロファイル（関数名と呼び出しスタックを含む）",
-    "performanceProfilingWhy": "アプリを遅くしているコードを見つけて修正するため",
-    "performanceProfilingNote": "プロファイルには関数名と呼び出しスタックのみが含まれ、プロンプトや会話の内容は含まれません。",
     "installAttributionWhat": "インストール元とキャンペーンの識別子",
     "installAttributionWhy": "新しいユーザーがどの経路でアプリを知ったかを把握するため",
     "installAttributionWho": "AppsFlyer",
@@ -3834,7 +3815,8 @@
     "signInTimedOut": "サインインがタイムアウトしました。もう一度お試しください。",
     "tooManySignInAttempts": "サインインの試行回数が多すぎます。しばらく待ってから、もう一度お試しください。",
     "emailLinkSent": "サインインリンクをメールで送信しました。リンクを開いてサインインするか、「$t(login.moreSignInOptions)」をご利用ください。",
-    "emailCodesStopped": "このメールアドレスでは、サインインコードを一時的にご利用いただけません。受信トレイのサインインリンク、または「$t(login.moreSignInOptions)」をご利用ください。"
+    "emailCodesStopped": "このメールアドレスでは、サインインコードを一時的にご利用いただけません。受信トレイのサインインリンク、または「$t(login.moreSignInOptions)」をご利用ください。",
+    "grantLimit": "アクティブなサインインが多すぎます。app.kilo.ai/account/sessions でデバイスからサインアウトし、約20分後にもう一度お試しください。"
   },
   "models": {
     "auto": {
@@ -4891,7 +4873,23 @@
     "historyPartialNotice": "{{date}}より前の使用状況はまだ利用できないため、これらの合計は不完全な可能性があります。",
     "historyNotBuiltNotice": "使用履歴はまだ利用できません。",
     "viewDetails": "使用状況の詳細を表示",
-    "orgSelfEntryTitle": "あなたの使用状況"
+    "orgSelfEntryTitle": "あなたの使用状況",
+    "viewPicker": "使用状況ビュー",
+    "compute": {
+      "title": "コンピューティング料金",
+      "groupPicker": "コンピューティング料金のグループ化",
+      "byDay": "日別",
+      "bySession": "セッション別",
+      "payerPersonal": "個人アカウント",
+      "payerNotice": "支払者: {{payer}}。モデル料金は別途表示されます。日付はUTCです。",
+      "emptyTitle": "この期間のコンピューティング料金はありません。",
+      "truncated": "さらに料金が利用可能です。表示するには、より短い期間を選択してください。",
+      "sharedSession": "共有または未割り当てのコンピューティング",
+      "unassignedMember": "未割り当て",
+      "page": "ページ {{page}} · 最大100行",
+      "previous": "前へ",
+      "next": "次へ"
+    }
   },
   "integrations": {
     "title": "連携",
@@ -5159,5 +5157,24 @@
       "notifications": "通知|プッシュ通知",
       "privacy": "データ分析|トラッキング|プライバシー"
     }
+  },
+  "codingPlans": {
+    "title": "コーディングプラン",
+    "profileSubtitle": "コーディングプランのサブスクリプションを表示",
+    "intro": "Kilo Credits で支払うプロバイダープラン。",
+    "emptyTitle": "コーディングプランはありません",
+    "emptyDescription": "登録したコーディングプランがここに表示されます。",
+    "sectionLive": "有効なプラン",
+    "sectionEnded": "終了したプラン",
+    "statusCanceled": "キャンセル済み",
+    "priceMonthly": "月額 {{amount}}",
+    "priceForDays": "{{days}}日ごとに{{amount}}",
+    "billingDateEndedAt": "終了日",
+    "billingDateGraceExpires": "猶予期限",
+    "billingDateAccessEnds": "アクセス終了",
+    "billingDateRenewsAt": "更新日",
+    "attentionPastDue": "{{date}} までに未払い分のお支払いが必要です。",
+    "attentionPendingCancellation": "{{date}} までアクセスは有効です。",
+    "staleRefresh": "コーディングプランを更新できませんでした。"
   }
 }

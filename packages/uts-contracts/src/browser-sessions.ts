@@ -1,3 +1,4 @@
+import { EdDsaPublicJwkSchema, Es384PublicJwkSchema } from '@kilocode/sts-contracts/assertion-keys';
 import { STS_SECRET_CRUD_APPROVE } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import { UTS_MAX_TOKENS_PER_CALL, UtsScopeSchema } from './token';
@@ -7,16 +8,22 @@ import { TicketResponseSchema } from './signin';
 /**
  * The web BFF's browser-session API (design 5.1, 5.3 and 5.5). The BFF is the confidential
  * first-party client `kilo-web`: every call authenticates with a private-key JWT (RFC 7523,
- * `private_key_jwt`) signed with Ed25519 under one of the at most two public keys in the UTS var
+ * `private_key_jwt`) signed with Ed25519 or P-384 under one of up to two keys in the UTS var
  * `KILO_WEB_CLIENT_JWKS`, and names the browser session by the opaque `session_handle` the code
  * exchange returned. The app keeps the handle in an HTTP-only cookie; UTS keeps only its SHA-256.
  * A stolen handle is useless without the client key, and the key is useless without a handle.
  *
  * Every request is a form POST (`application/x-www-form-urlencoded`) with `client_assertion_type`
- * and `client_assertion`; the assertion's `aud` is the exact URL of the endpoint called, its
- * `iss` and `sub` are `kilo-web`, it lives at most 300 seconds and its `jti` is accepted once.
+ * and `client_assertion`; the assertion carries `typ: 'client-authentication+jwt'`, its `aud` is
+ * the UTS issuer identifier (RFC 7523 / RFC 10070 section 4), its `iss` and `sub` are `kilo-web`,
+ * it lives at most 300 seconds and its `jti` is accepted once.
  * Every response is `Cache-Control: no-store`. Errors use the RFC 6749 JSON shape, and only 429
  * and 503 carry `Retry-After`; a client retries only those.
+ *
+ * A live session whose active account a prepared authority hold masks answers HTTP 503 with
+ * error `account_held` and `Retry-After`. The hold is temporary: a retry after it aborts succeeds
+ * with a fresh client assertion (new `jti`), so clients keep the session handle and retry rather
+ * than treating the session as ended.
  */
 
 /** `POST <issuer>/account/browser-sessions/read`: the live session a handle names. */
@@ -27,7 +34,10 @@ export const UTS_BROWSER_SESSION_READ_PATH = '/account/browser-sessions/read';
  * that organization (design 5.8); a scope that needs the `org` claim requires it. UTS mints it only
  * while the session's subject is an active member there, in a role the scope allows, whose sign-in
  * meets the organization's SSO rule, all read in the minting statement; otherwise 403
- * `access_denied`. The token's `sub` is always the session's subject.
+ * `access_denied`. The token's `sub` is always the session's subject. An optional JSON-encoded
+ * `inherited_membership` (`BrowserInheritedMembership`) is accepted only with `org` on an
+ * organization resource scope for the `kilo-web` BFF; the live membership, role and SSO checks
+ * still decide, and the issuance audit records the inherited source.
  */
 export const UTS_BROWSER_SESSION_TOKEN_PATH = '/account/browser-sessions/token';
 /**
@@ -44,7 +54,12 @@ export const UTS_BROWSER_SESSION_DEADLINE_PARAM = 'include_session_deadline';
 /** The single-use secret-CRUD confirmation code a browser-session mint redeems. */
 export const UTS_BROWSER_CONFIRMATION_CODE_PARAM = 'confirmation_code';
 
-/** An effective membership in the organization named by the form's `org` field. */
+/**
+ * An effective membership in the organization named by the form's `org` field. The value is a
+ * JSON-encoded `BrowserInheritedMembership`, accepted only with `org` on an organization resource
+ * scope for the `kilo-web` BFF; the live membership, role and SSO proof still decide and the
+ * issuance audit records the inherited source.
+ */
 export const UTS_BROWSER_INHERITED_MEMBERSHIP_PARAM = 'inherited_membership';
 export const BrowserInheritedMembershipSchema = z.strictObject({
   source: z.literal('inherited'),
@@ -131,15 +146,16 @@ export function hasInteractiveBrowserSignIn(amr: readonly string[] | undefined):
 
 const Base64urlKey = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 
-/** One public half of a `kilo-web` signing key, as `KILO_WEB_CLIENT_JWKS` lists it. */
-export const KiloWebPublicJwkSchema = z.strictObject({
-  kty: z.literal('OKP'),
-  crv: z.literal('Ed25519'),
-  alg: z.literal('EdDSA'),
+const webKeyMetadata = {
   use: z.literal('sig'),
   kid: z.string().regex(/^kilo-web-[A-Za-z0-9_-]{43}$/),
-  x: Base64urlKey,
-});
+};
+
+/** One public half of a `kilo-web` signing key, as `KILO_WEB_CLIENT_JWKS` lists it. */
+export const KiloWebPublicJwkSchema = z.discriminatedUnion('alg', [
+  EdDsaPublicJwkSchema.extend(webKeyMetadata),
+  Es384PublicJwkSchema.extend(webKeyMetadata),
+]);
 
 /** The value of the UTS var `KILO_WEB_CLIENT_JWKS`: one or two public keys, distinct kids. */
 export const KiloWebClientJwksSchema = z
@@ -191,7 +207,9 @@ const SSO_RULE = 'sso_connection and sso_organization appear only when amr inclu
  * The `kilo-web` code exchange's answer: the token response (no refresh members; `issued_tokens`
  * lists every token and the RFC 6749 members describe the first) plus the browser session. A retry
  * with the same code, redirect URI and PKCE verifier inside the code's lifetime gets the same
- * `session_id` and `session_handle` and new access tokens.
+ * `session_id` and `session_handle` and new access tokens. A prepared authority hold that masks the
+ * account answers 503 `account_held` with `Retry-After` without consuming the code, so the same
+ * callback completes once the hold aborts.
  */
 export const BrowserSessionGrantSchema = z
   .strictObject({
@@ -239,6 +257,66 @@ export const BrowserSessionEndAllSchema = z.strictObject({
 
 /** `devices/revoke` (200): the same answer whether or not the `sid` was the caller's own. */
 export const DeviceRevokeSchema = z.strictObject({ status: z.literal('ended') });
+
+/**
+ * `POST <issuer>/account/browser-sessions/method-add`: opens a Tier A `method_add` gate pass for
+ * the live session the handle names and answers a 120-second sealed link-start URL on the issuer
+ * for one OAuth provider. `kilo-web` calls it only after it verified the emailed change code.
+ */
+export const UTS_BROWSER_SESSION_METHOD_ADD_PATH = '/account/browser-sessions/method-add';
+/** The form field naming the provider the link starts for. */
+export const UTS_BROWSER_METHOD_ADD_PROVIDER_PARAM = 'provider';
+/** The form field naming the app page the finished link returns to. */
+export const UTS_BROWSER_METHOD_ADD_RETURN_PATH_PARAM = 'return_path';
+/** Where a finished link returns when the caller names no page. */
+export const UTS_BROWSER_METHOD_ADD_DEFAULT_RETURN_PATH = '/connected-accounts';
+/** The lifetime of one sealed link-start handoff. */
+export const UTS_BROWSER_METHOD_ADD_HANDOFF_SECONDS = 120;
+/** The query parameter of the provider start that carries the sealed handoff. */
+export const UTS_LINK_HANDOFF_PARAM = 'handoff';
+
+const APP_RETURN_PATH_MAX_LENGTH = 512;
+/**
+ * One `/`, then unencoded RFC 3986 path characters not starting with `/`, then an optional query
+ * whose every `%` starts a valid escape. A backslash, `//`, a fragment, whitespace and a `%` in
+ * the path are refused rather than decoded. This pattern does not enforce the separate
+ * dot-segment and reserved `/api` namespace rules; `utsAppReturnPath` checks those explicitly.
+ */
+const APP_RETURN_PATH_PATTERN =
+  /^\/(?:[\w\-.~!$&'()*+,;=:@][\w\-.~!$&'()*+,;=:@/]*)?(?:\?(?:[\w\-.~!$&'()*+,;=:@/?]|%[0-9A-Fa-f]{2})*)?$/;
+
+/**
+ * `candidate` when it is a canonical relative page path on the app origin, else null.
+ *
+ * Beyond the `APP_RETURN_PATH_PATTERN` character-set rules, this validator enforces three
+ * security invariants:
+ * - Rejects `.` and `..` path segments.
+ * - Rejects the reserved `/api` namespace (`/api` and every path under `/api/`), compared
+ *   case-insensitively.
+ * - Requires the candidate to round-trip canonically through `URL` on the app origin, rejecting
+ *   anything whose parsed pathname and search differ from the input.
+ */
+export function utsAppReturnPath(candidate: string): string | null {
+  if (candidate.length > APP_RETURN_PATH_MAX_LENGTH || !APP_RETURN_PATH_PATTERN.test(candidate)) {
+    return null;
+  }
+  const queryStart = candidate.indexOf('?');
+  const path = queryStart === -1 ? candidate : candidate.slice(0, queryStart);
+  if (path.split('/').some(segment => segment === '.' || segment === '..')) return null;
+  const lowerPath = path.toLowerCase();
+  if (lowerPath === '/api' || lowerPath.startsWith('/api/')) return null;
+  const base = 'https://return-path.invalid';
+  const url = new URL(candidate, base);
+  return url.origin === base && url.pathname + url.search === candidate ? candidate : null;
+}
+
+/** `method-add` (200): the opened gate pass, the link-start URL and its expiry in Unix seconds. */
+export const BrowserSessionMethodAddSchema = z.strictObject({
+  gate_pass: LowercaseUuid,
+  link_start_url: z.url().max(4096),
+  expires_at: EpochSeconds,
+});
+export type BrowserSessionMethodAdd = z.infer<typeof BrowserSessionMethodAddSchema>;
 
 /** `POST <issuer>/account/devices/list`: the caller's live first-party device sign-ins. */
 export const UTS_DEVICE_LIST_PATH = '/account/devices/list';

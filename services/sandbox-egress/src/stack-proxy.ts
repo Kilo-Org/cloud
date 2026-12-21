@@ -3,14 +3,15 @@ import { once } from 'node:events';
 import { readFile, rename, rm, writeFile } from 'node:fs/promises';
 import type { Server } from 'node:net';
 import { z } from 'zod';
-import { awsBucketSchema } from '@kilocode/worker-utils/aws-byoc';
-import { awsEc2EgressAllocationIdSchema } from '@kilocode/worker-utils/aws-ec2';
 import {
   AWS_STACK_PROXY_VM_PORT,
-  awsStackProxyInstallationIdSchema,
+  awsStackProxyEnvFilePathSchema,
+  awsStackProxyEnvKeySchemas,
+  awsStackProxyEnvV1Schema,
   awsStackProxyVersionSchema,
 } from '@kilocode/worker-utils/aws-stack-proxy';
 import { createAwsStackProxyProof } from '@kilocode/worker-utils/aws-stack-proxy-proof';
+import { createEgressDiagnostics, type EgressDiagnostics } from './egress-diagnostics.js';
 import { isEntrypoint } from './entrypoint.js';
 import {
   createHostCertificates,
@@ -25,7 +26,7 @@ import {
   type InstanceRole,
 } from './proxy-aws.js';
 import { createPublicResolver } from './resolver.js';
-import { createStackLink } from './stack-link.js';
+import { createStackLink, workerOrigin } from './stack-link.js';
 import { createTransparentHttpServer } from './transparent-http.js';
 import { createTransparentTlsServer } from './transparent-tls.js';
 import { createVmEndpointServer } from './vm-endpoints.js';
@@ -38,16 +39,12 @@ const OWNERSHIP_POLL_MS = 2_000;
 const MAX_IMDS_POLL_ERRORS = 3;
 
 /** The stack's user data writes these values to /etc/kilo/proxy.env. */
-const configSchema = z.object({
-  KILO_ORIGIN: z.string().min(1),
-  KILO_INSTALLATION_ID: awsStackProxyInstallationIdSchema,
-  KILO_PROXY_ADDRESS: z.ipv4(),
-  KILO_LAUNCH_BUCKET: awsBucketSchema,
-  KILO_KMS_KEY_ARN: z.string().regex(/^arn:aws:kms:[a-z0-9-]+:\d{12}:key\/[a-f0-9-]{36}$/),
-  KILO_EGRESS_ALLOCATION_ID: awsEc2EgressAllocationIdSchema.optional(),
+const configSchema = awsStackProxyEnvV1Schema.extend({
+  // V1 stacks have no egress allocation, so it stays optional for stack-proxy.
+  KILO_EGRESS_ALLOCATION_ID: awsStackProxyEnvKeySchemas.KILO_EGRESS_ALLOCATION_ID.optional(),
   KILO_PROXY_VERSION: awsStackProxyVersionSchema.optional(),
-  KILO_READY_FILE: z.string().min(1).optional(),
-  KILO_EXPECTED_EGRESS_IP_FILE: z.string().min(1).optional(),
+  KILO_READY_FILE: awsStackProxyEnvFilePathSchema.optional(),
+  KILO_EXPECTED_EGRESS_IP_FILE: awsStackProxyEnvFilePathSchema.optional(),
 });
 const authoritySchema = z.object({ certificate: z.string(), privateKey: z.string() }).strict();
 let stage = 'configuration';
@@ -60,6 +57,10 @@ let stage = 'configuration';
 export interface OwnershipMonitor {
   check(): Promise<boolean>;
   stop(): void;
+}
+
+export function flushDiagnosticsOnAbort(signal: AbortSignal, diagnostics: EgressDiagnostics) {
+  signal.addEventListener('abort', () => diagnostics.flush(), { once: true });
 }
 
 export function createOwnershipMonitor(input: {
@@ -226,11 +227,19 @@ async function startStackProxy() {
       void rm(readyFile, { force: true }).catch(() => {});
     },
   });
-  const http = createTransparentHttpServer({ leases: link.grants, resolve });
+  const diagnostics = createEgressDiagnostics({
+    workerHost: workerOrigin(config.KILO_ORIGIN).hostname,
+    onReport: report => {
+      link.publishEgressDiagnostics(report);
+    },
+  });
+  flushDiagnosticsOnAbort(controller.signal, diagnostics);
+  const http = createTransparentHttpServer({ leases: link.grants, resolve, diagnostics });
   const tls = createTransparentTlsServer({
     leases: link.grants,
     resolve,
     certificate: hostname => certificates.certificate(hostname),
+    diagnostics,
   });
   const vm = createVmEndpointServer({
     lookup: source => link.grants.lookup(source),
@@ -268,6 +277,7 @@ async function startStackProxy() {
     await rm(readyFile, { force: true }).catch(() => {});
     http.close();
     tls.close();
+    diagnostics.close();
     vm.close();
     vm.closeAllConnections();
     link.grants.close();

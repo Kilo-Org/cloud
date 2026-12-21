@@ -29,13 +29,18 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organization-types';
 import {
   agent_briefing_context_preferences,
+  ai_gateway_config,
   cloud_agent_environments,
   github_review_repository_assignments,
   cli_sessions_v2,
   kilocode_users,
+  organization_default_policy_links,
+  organization_group_memberships,
+  organization_group_policy_links,
   organization_invitations,
   organization_membership_removals,
   organization_memberships,
+  organization_named_policies,
   organization_sso_domains,
   organization_user_limits,
   organization_user_usage,
@@ -54,7 +59,11 @@ import {
   normalizeEmail,
 } from '@kilocode/web-shared/lib/email-address';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
-import { resolveEffectiveOrganizationSsoPolicy } from './organization-sso-policy';
+import {
+  assertHumanEmailEligibleForOrganizationSso,
+  OrganizationSsoDomainMismatchError,
+  resolveEffectiveOrganizationSsoPolicy,
+} from './organization-sso-policy';
 import { loadEffectiveMembershipRows } from './effective-membership';
 import { lockSsoDomainAuthorities } from './sso-domain-authority-lock';
 import {
@@ -78,6 +87,11 @@ import {
   billingOrganizationJoin,
   latestBillingOrganizationSeatPurchaseStatus,
 } from '@kilocode/db/organization-entitlement';
+import { invalidateOrganizationEntitlementCache } from './organization-entitlement-cache';
+import type {
+  OrganizationEntitlementOrganization,
+  OrganizationEntitlementSettings,
+} from '@kilocode/organization-entitlement';
 
 /** An invitation is live while it is unaccepted and unexpired. */
 function liveInvitationCondition(organizationId: string) {
@@ -133,6 +147,29 @@ export async function findOrganizationByStripeCustomerId(
       ),
     })) || null
   );
+}
+
+/**
+ * Whether the user belongs to any live organization whose billing organization
+ * (itself, or its live parent) is on the enterprise plan.
+ */
+export async function userHasEnterpriseOrganization(
+  userId: User['id'],
+  fromDb: DrizzleConnection = db
+): Promise<boolean> {
+  const [row] = await fromDb
+    .select({ id: organizations.id })
+    .from(organizations)
+    .innerJoin(
+      organization_memberships,
+      eq(organization_memberships.organization_id, organizations.id)
+    )
+    .leftJoin(billingOrganization, billingOrganizationJoin())
+    .where(
+      and(userMembershipInLiveOrganization(userId), eq(billingOrganization.plan, 'enterprise'))
+    )
+    .limit(1);
+  return row != null;
 }
 
 export async function getUserOrganizationsWithSeats(
@@ -232,6 +269,40 @@ export async function getUserOrganizationsWithSeats(
   });
 }
 
+export type NotificationOrganization = {
+  organizationId: Organization['id'];
+  role: OrganizationRole;
+  balance: number;
+  plan: Organization['plan'];
+};
+
+export async function getUserOrganizationsForNotifications(
+  userId: User['id']
+): Promise<NotificationOrganization[]> {
+  const results = await db
+    .select({
+      organizationId: organizations.id,
+      role: organization_memberships.role,
+      totalMicrodollarsAcquired: organizations.total_microdollars_acquired,
+      microdollarsUsed: organizations.microdollars_used,
+      plan: billingOrganization.plan,
+    })
+    .from(organizations)
+    .innerJoin(
+      organization_memberships,
+      eq(organization_memberships.organization_id, organizations.id)
+    )
+    .leftJoin(billingOrganization, billingOrganizationJoin())
+    .where(userMembershipInLiveOrganization(userId));
+
+  return results.map(result => ({
+    organizationId: result.organizationId,
+    role: result.role,
+    balance: result.totalMicrodollarsAcquired - result.microdollarsUsed,
+    plan: result.plan ?? ('teams' as const),
+  }));
+}
+
 /**
  * Lightweight query returning just `{orgId, role}` for each org the user
  * belongs to (excluding soft-deleted orgs). Used to bake org memberships
@@ -280,12 +351,9 @@ export type ProfileOrganization = {
 
 /** One row of the profile query: the org, the caller's membership, and its current seat status. */
 type ProfileOrganizationRow = {
-  organization: Organization;
-  membership: typeof organization_memberships.$inferSelect;
-  billingEntitlement: Pick<
-    Organization,
-    'created_at' | 'free_trial_end_at' | 'require_seats' | 'settings'
-  > | null;
+  organization: Pick<Organization, 'id' | 'name' | 'parent_organization_id' | 'plan'>;
+  membership: Pick<typeof organization_memberships.$inferSelect, 'role'>;
+  billingEntitlement: OrganizationEntitlementOrganization | null;
   latestSeatPurchaseStatus: OrganizationSeatsPurchase['subscription_status'] | null;
 };
 
@@ -296,12 +364,99 @@ export type GetProfileOrganizationsOptions = {
   excludeAccessBlocked?: boolean;
 };
 
+function profileOrganizationOrderBy() {
+  return [
+    // Deterministic order so callers can treat the first element as a stable
+    // default selection (e.g. profile `selectedOrganizationId`). Old form was
+    // created_at, id; sales-demo orgs win so profile selectedOrganizationId is
+    // the demo org.
+    desc(sql`COALESCE((${organizations.settings}->>'is_sales_demo')::boolean, false)`),
+    asc(organizations.created_at),
+    asc(organizations.id),
+  ];
+}
+
+function hideParentsWithChildMemberships<T>(
+  rows: T[],
+  organization: (row: T) => Pick<Organization, 'id' | 'parent_organization_id'>
+): T[] {
+  const parentOrganizationIdsWithMembershipInAChild = new Set(
+    rows.flatMap(row => {
+      const parentId = organization(row).parent_organization_id;
+      return parentId ? [parentId] : [];
+    })
+  );
+  return rows.filter(row => !parentOrganizationIdsWithMembershipInAChild.has(organization(row).id));
+}
+
 export async function getProfileOrganizations(
   userId: User['id'],
   options: GetProfileOrganizationsOptions = {}
 ): Promise<ProfileOrganization[]> {
-  const rows = await readProfileOrganizationRows(userId, options);
-  return profileOrganizationsFromRows(rows, options);
+  if (options.excludeAccessBlocked) {
+    const rows = await readProfileOrganizationRows(userId, options);
+    return profileOrganizationsFromRows(rows, options);
+  }
+
+  // The default path returns only id, name, and role, so it neither needs the
+  // billing self-join nor the wide organizations/membership JSONB columns.
+  const rows = await db
+    .select({
+      id: organizations.id,
+      name: organizations.name,
+      parent_organization_id: organizations.parent_organization_id,
+      role: organization_memberships.role,
+    })
+    .from(organizations)
+    .innerJoin(
+      organization_memberships,
+      eq(organization_memberships.organization_id, organizations.id)
+    )
+    .where(userMembershipInLiveOrganization(userId))
+    .orderBy(...profileOrganizationOrderBy());
+
+  return hideParentsWithChildMemberships(rows, row => row).map(row => ({
+    id: row.id,
+    name: row.name,
+    role: row.role,
+  }));
+}
+
+function profileOrganizationSelection({
+  excludeAccessBlocked = false,
+}: GetProfileOrganizationsOptions) {
+  // Only add the subquery when the caller opts in to hiding "Access Blocked"
+  // orgs, so getProfileOrganizations stays a single query for callers that do
+  // not need it.
+  const latestSeatPurchaseStatus = excludeAccessBlocked
+    ? latestBillingOrganizationSeatPurchaseStatus()
+    : sql<OrganizationSeatsPurchase['subscription_status'] | null>`NULL`;
+  const billingEntitlementSettings = sql<OrganizationEntitlementSettings>`CASE
+    WHEN ${billingOrganization.id} IS NULL THEN NULL
+    ELSE jsonb_strip_nulls(jsonb_build_object(
+      'oss_sponsorship_tier', ${billingOrganization.settings}->'oss_sponsorship_tier',
+      'suppress_trial_messaging', ${billingOrganization.settings}->'suppress_trial_messaging'
+    ))
+  END`;
+
+  return {
+    organization: {
+      id: organizations.id,
+      name: organizations.name,
+      parent_organization_id: organizations.parent_organization_id,
+      plan: organizations.plan,
+    },
+    membership: {
+      role: organization_memberships.role,
+    },
+    billingEntitlement: {
+      created_at: billingOrganization.created_at,
+      free_trial_end_at: billingOrganization.free_trial_end_at,
+      require_seats: billingOrganization.require_seats,
+      settings: billingEntitlementSettings,
+    },
+    latestSeatPurchaseStatus,
+  };
 }
 
 export async function readProfileOrganizationRows(
@@ -309,21 +464,101 @@ export async function readProfileOrganizationRows(
   options: GetProfileOrganizationsOptions,
   fromDb: DrizzleConnection = db
 ): Promise<ProfileOrganizationRow[]> {
-  const { excludeAccessBlocked = false } = options;
+  return await fromDb
+    .select(profileOrganizationSelection(options))
+    .from(organizations)
+    .innerJoin(
+      organization_memberships,
+      eq(organization_memberships.organization_id, organizations.id)
+    )
+    .leftJoin(billingOrganization, billingOrganizationJoin())
+    .where(userMembershipInLiveOrganization(userId))
+    .orderBy(...profileOrganizationOrderBy());
+}
 
-  // Only add the subquery when the caller opts in to hiding "Access Blocked"
-  // orgs, so getProfileOrganizations stays a single query for callers that do
-  // not need it.
-  const latestSeatPurchaseStatus = excludeAccessBlocked
-    ? latestBillingOrganizationSeatPurchaseStatus()
-    : sql<OrganizationSeatsPurchase['subscription_status'] | null>`NULL`;
+export type ClientProfileAttachedPolicy = Pick<
+  typeof organization_named_policies.$inferSelect,
+  'kind' | 'schema_version' | 'document' | 'restrict_to_organization'
+> & { policy_id: string };
+
+export type ClientProfileOrganizationRow = ProfileOrganizationRow & {
+  gatewayConfig: unknown;
+  attachedClientConfigurationPolicies: ClientProfileAttachedPolicy[];
+};
+
+/**
+ * The opted-in client profile in one primary statement: PostgreSQL gives the
+ * statement a single MVCC snapshot, so enrollment and organization locks are
+ * resolved from the same point in time as the membership rows without a
+ * transaction or follow-up reads. Correlated subqueries keep exactly one row
+ * per direct live membership (no join fan-out), and the enterprise gate means
+ * non-enterprise rows never touch the gateway config or policy tables.
+ */
+export async function readClientProfileOrganizationRows(
+  userId: User['id'],
+  options: GetProfileOrganizationsOptions,
+  fromDb: DrizzleConnection = db
+): Promise<ClientProfileOrganizationRow[]> {
+  const gatewayConfig = sql<unknown>`CASE
+    WHEN ${organizations.plan} = 'enterprise'
+    THEN (SELECT ${ai_gateway_config.config} FROM ${ai_gateway_config} WHERE ${ai_gateway_config.id} = 1)
+    ELSE NULL
+  END`;
+  const attachedClientConfigurationPolicies = sql<ClientProfileAttachedPolicy[]>`CASE
+    WHEN ${organizations.plan} = 'enterprise' THEN COALESCE((
+      SELECT jsonb_agg(
+        jsonb_build_object(
+          'kind', attached.kind,
+          'schema_version', attached.schema_version,
+          'document', attached.document,
+          'restrict_to_organization', attached.restrict_to_organization,
+          'policy_id', attached.policy_id
+        )
+        ORDER BY attached.policy_id
+      )
+      FROM (
+        SELECT DISTINCT ON (policies.organization_id, policies.kind, policies.id)
+          policies.kind AS kind,
+          policies.schema_version AS schema_version,
+          policies.document AS document,
+          policies.restrict_to_organization AS restrict_to_organization,
+          policies.id AS policy_id
+        FROM (
+          SELECT
+            ${organization_default_policy_links.organization_id} AS organization_id,
+            ${organization_default_policy_links.kind} AS kind,
+            ${organization_default_policy_links.policy_id} AS policy_id
+          FROM ${organization_default_policy_links}
+          WHERE ${organization_default_policy_links.organization_id} = ${organizations.id}
+            AND ${organization_default_policy_links.kind} = 'client_configuration'
+          UNION
+          SELECT
+            ${organization_group_policy_links.organization_id} AS organization_id,
+            ${organization_group_policy_links.kind} AS kind,
+            ${organization_group_policy_links.policy_id} AS policy_id
+          FROM ${organization_group_memberships}
+          INNER JOIN ${organization_group_policy_links}
+            ON ${organization_group_policy_links.organization_id} = ${organization_group_memberships.organization_id}
+            AND ${organization_group_policy_links.group_id} = ${organization_group_memberships.group_id}
+          WHERE ${organization_group_memberships.kilo_user_id} = ${userId}
+            AND ${organization_group_memberships.organization_id} = ${organizations.id}
+            AND ${organization_group_policy_links.kind} = 'client_configuration'
+        ) AS links
+        INNER JOIN ${organization_named_policies} AS policies
+          ON policies.organization_id = links.organization_id
+          AND policies.kind = links.kind
+          AND policies.id = links.policy_id
+        ORDER BY policies.organization_id, policies.kind, policies.id
+      ) AS attached
+    ), '[]'::jsonb)
+    ELSE '[]'::jsonb
+  END`;
 
   return await fromDb
     .select({
-      organization: organizations,
-      membership: organization_memberships,
-      billingEntitlement: billingOrganizationEntitlementFields(),
-      latestSeatPurchaseStatus,
+      ...profileOrganizationSelection(options),
+      gatewayConfig,
+      attachedClientConfigurationPolicies,
     })
     .from(organizations)
     .innerJoin(
@@ -332,15 +567,7 @@ export async function readProfileOrganizationRows(
     )
     .leftJoin(billingOrganization, billingOrganizationJoin())
     .where(userMembershipInLiveOrganization(userId))
-    // Deterministic order so callers can treat the first element as a stable
-    // default selection (e.g. profile `selectedOrganizationId`). Old form was
-    // created_at, id; sales-demo orgs win so profile selectedOrganizationId is
-    // the demo org.
-    .orderBy(
-      desc(sql`COALESCE((${organizations.settings}->>'is_sales_demo')::boolean, false)`),
-      asc(organizations.created_at),
-      asc(organizations.id)
-    );
+    .orderBy(...profileOrganizationOrderBy());
 }
 
 export function isProfileOrganizationAccessBlocked(
@@ -360,14 +587,7 @@ export function profileOrganizationsFromRows(
   { excludeAccessBlocked = false }: GetProfileOrganizationsOptions,
   now = new Date()
 ): ProfileOrganization[] {
-  const parentOrganizationIdsWithMembershipInAChild = new Set(
-    results.flatMap(result =>
-      result.organization.parent_organization_id ? [result.organization.parent_organization_id] : []
-    )
-  );
-
-  return results
-    .filter(result => !parentOrganizationIdsWithMembershipInAChild.has(result.organization.id))
+  return hideParentsWithChildMemberships(results, result => result.organization)
     .filter(result => !excludeAccessBlocked || !isProfileOrganizationAccessBlocked(result, now))
     .map(result => ({
       id: result.organization.id,
@@ -456,6 +676,48 @@ async function insertOrganizationMembership(
     invitedBy?: string | null;
   }
 ): Promise<boolean> {
+  const [targetUser] = await tx
+    .select({
+      isBot: kilocode_users.is_bot,
+      googleEmail: kilocode_users.google_user_email,
+    })
+    .from(kilocode_users)
+    .where(eq(kilocode_users.id, membership.userId))
+    .limit(1);
+  if (targetUser && !targetUser.isBot) {
+    // Lock the organization (and its live parent, if any) FOR KEY SHARE in ascending id
+    // order, re-checking parent_organization_id after acquiring the lock so a concurrent
+    // setParent cannot slip a new parent in unlocked.
+    const [initialOrg] = await tx
+      .select({ parentOrganizationId: organizations.parent_organization_id })
+      .from(organizations)
+      .where(eq(organizations.id, membership.organizationId))
+      .limit(1);
+    let lockedIds = initialOrg?.parentOrganizationId
+      ? [membership.organizationId, initialOrg.parentOrganizationId].sort()
+      : [membership.organizationId];
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const locked = await tx
+        .select({
+          id: organizations.id,
+          parentOrganizationId: organizations.parent_organization_id,
+        })
+        .from(organizations)
+        .where(inArray(organizations.id, lockedIds))
+        .orderBy(asc(organizations.id))
+        .for('key share');
+      const currentParentId =
+        locked.find(row => row.id === membership.organizationId)?.parentOrganizationId ?? null;
+      if (!currentParentId || lockedIds.includes(currentParentId)) break;
+      lockedIds = [membership.organizationId, currentParentId].sort();
+    }
+    await assertHumanEmailEligibleForOrganizationSso(tx, {
+      organizationId: membership.organizationId,
+      email: targetUser.googleEmail,
+      isBot: false,
+    });
+  }
+
   const result = await tx
     .insert(organization_memberships)
     .values({
@@ -1206,11 +1468,10 @@ export async function inviteUserToOrganization(
     let authenticationRequirement: 'default' | 'workos' = 'default';
     let ssoSourceOrganizationId: string | null = null;
     const emailDomain = getLowerDomainFromEmail(email);
-    if (
-      policy.status === 'required' &&
-      emailDomain !== null &&
-      policy.domains.includes(emailDomain)
-    ) {
+    if (policy.status === 'required') {
+      if (emailDomain === null || !policy.domains.includes(emailDomain)) {
+        throw new OrganizationSsoDomainMismatchError(policy.domains);
+      }
       authenticationRequirement = 'workos';
       ssoSourceOrganizationId = policy.sourceOrganizationId;
     }
@@ -1531,14 +1792,10 @@ export async function acceptOrganizationInvite(
           }
           return failureResult(ORGANIZATION_INVITATION_SSO_AUTHENTICATION_REQUIRED);
         }
-      } else if (
-        ssoPolicy.status === 'required' &&
-        acceptingUserDomain !== null &&
-        ssoPolicy.domains.includes(acceptingUserDomain)
-      ) {
-        // The invitation predates the required policy, so it names no source
-        // organization and no session can satisfy it. Expire it so the address is
-        // free for a fresh SSO invitation.
+      } else if (ssoPolicy.status === 'required') {
+        // Ordinary invitations are never valid once an organization requires SSO
+        // (for either same-domain or external addresses). Expire it so the address
+        // is free for a fresh SSO invitation when eligible.
         await expireOrganizationInvitation(tx, invitation);
         return failureResult('Invitation is no longer valid');
       }
@@ -1677,7 +1934,10 @@ export async function mutateOrganizationSettings(
     return settings;
   };
 
-  return txn ? run(txn) : db.transaction(run);
+  if (txn) return run(txn);
+  const settings = await db.transaction(run);
+  invalidateOrganizationEntitlementCache(organizationId);
+  return settings;
 }
 
 // Atomically update the recommendations-digest flag inside the settings JSONB
@@ -1700,6 +1960,7 @@ export async function setOrganizationRecommendationsDigestEnabled(
     .where(eq(organizations.id, organizationId))
     .returning({ settings: organizations.settings });
 
+  invalidateOrganizationEntitlementCache(organizationId);
   return row?.settings ?? {};
 }
 
@@ -1771,5 +2032,7 @@ export async function markOrganizationAsDeleted(
     return members.map(member => member.id);
   };
   if (txn) return execute(txn);
-  return withWebAuthorityWriter(execute);
+  const affectedUserIds = await withWebAuthorityWriter(execute);
+  invalidateOrganizationEntitlementCache(organizationId);
+  return affectedUserIds;
 }

@@ -5,57 +5,10 @@ import { AuthErrorNotification } from '@/components/auth/AuthErrorNotification';
 import { BlockedNotification } from '@/components/auth/BlockedNotification';
 import { SIGNUP_STEP_UP_METHODS_PARAM } from '@/lib/auth/redirect-urls';
 import { Button } from '@/components/ui/button';
-
-/** App errors with specific guidance; `true` marks the ones a fresh attempt can clear. */
-const APP_ERROR_RETRYABLE: Readonly<Record<string, boolean>> = {
-  'DIFFERENT-OAUTH': false,
-  'ACCOUNT-ALREADY-LINKED': false,
-  'PROVIDER-ALREADY-LINKED': false,
-  'LINKING-FAILED': true,
-  'USER-NOT-FOUND': false,
-  'UNKNOWN-ERROR': true,
-  TURNSTILE_REQUIRED: false,
-  SYSTEM_ERROR: true,
-  INVALID_VERIFICATION: false,
-  IP_MISMATCH: false,
-  'SIGNUP-RATE-LIMITED': true,
-  'SIGNUP-STEP-UP': false,
-  'SIGNUP-UNAVAILABLE': true,
-  'EMAIL-ALREADY-USED': false,
-  'EMAIL-SIGNUP-DISABLED': false,
-  ADMISSION_REQUIRED: false,
-  SSO_ERROR: false,
-  'EMAIL-REQUIRED': false,
-  'SIGN-IN-METHOD-SSO-REQUIRED': false,
-};
-
-/** Provider and UTS refusals that carry no specific guidance but cannot clear on a retry. */
-const NON_RETRYABLE_FLOW_ERRORS: Readonly<Record<string, true>> = {
-  AccessDenied: true,
-  access_denied: true,
-  Configuration: true,
-  Verification: true,
-  AccountRefused: true,
-  account_refused: true,
-  'ACCOUNT-DELETED': true,
-};
-
-export type AuthErrorClass =
-  | { kind: 'blocked' }
-  | { kind: 'failed'; specificGuidance: boolean; retryable: boolean };
-
-/** How a sign-in or sign-up error bounce is shown: blocked, or failed with or without a retry. */
-export function classifyAuthError(errorCode: string): AuthErrorClass {
-  if (errorCode === 'BLOCKED') return { kind: 'blocked' };
-  if (Object.hasOwn(APP_ERROR_RETRYABLE, errorCode)) {
-    return { kind: 'failed', specificGuidance: true, retryable: APP_ERROR_RETRYABLE[errorCode] };
-  }
-  return {
-    kind: 'failed',
-    specificGuidance: false,
-    retryable: !Object.hasOwn(NON_RETRYABLE_FLOW_ERRORS, errorCode),
-  };
-}
+import {
+  canonicalAuthErrorCode,
+  classifyAuthError,
+} from '@/components/auth/auth-error-classification';
 
 const FLOW_COPY = {
   'sign-in': {
@@ -90,7 +43,7 @@ export function AuthFlowErrorCard({
   /** Shown above the error, such as the local-only sign-out notice. */
   notice?: ReactNode;
 }) {
-  const errorCode = typeof params.error === 'string' ? params.error : '';
+  const errorCode = canonicalAuthErrorCode(typeof params.error === 'string' ? params.error : '');
   const stepUpMethods = params[SIGNUP_STEP_UP_METHODS_PARAM];
   const classified = classifyAuthError(errorCode);
   const copy = FLOW_COPY[flow];

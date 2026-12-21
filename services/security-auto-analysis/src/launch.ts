@@ -9,6 +9,7 @@ import { buildSecurityFindingAnalysisInput } from '@kilocode/worker-utils/securi
 import {
   clearSupersededAnalysisStatus,
   getSecurityFindingById,
+  getSecurityFindingStatusById,
   markScheduledAnalysisRegistrationUnconfirmed,
   setFindingPending,
   tryAcquireAnalysisStartLease,
@@ -32,7 +33,6 @@ import {
   interruptAnalysisCloudAgentSession,
 } from './session-interrupt.js';
 import { maybeAutoDismissCompletedAnalysis } from './auto-dismiss.js';
-import { resultReadSelector } from './session-result.js';
 import type { AnalysisMode, AutoAnalysisFailureCode, SecurityFindingAnalysis } from './types.js';
 
 export class InsufficientCreditsError extends Error {
@@ -120,6 +120,8 @@ type StartSecurityAnalysisParams = {
   /** The invoking request or queue context; a token renewal runs under its `waitUntil`. */
   ctx?: ExecutionContext;
   findingId: string;
+  /** Preloaded finding row; reused when its id matches findingId. */
+  finding?: SecurityFindingRecord;
   actorUser: {
     id: string;
     api_token_pepper: string | null;
@@ -204,7 +206,8 @@ export async function startSecurityAnalysis(
 ): Promise<StartSecurityAnalysisResult> {
   const correlationId = randomUUID();
 
-  const finding = await getSecurityFindingById(params.db, params.findingId);
+  const preloadedFinding = params.finding?.id === params.findingId ? params.finding : undefined;
+  const finding = preloadedFinding ?? (await getSecurityFindingById(params.db, params.findingId));
   if (!finding) {
     return { started: false, error: `Finding not found: ${params.findingId}` };
   }
@@ -214,8 +217,23 @@ export async function startSecurityAnalysis(
   const leaseAcquired = preReserved
     ? true
     : await tryAcquireAnalysisStartLease(params.db, params.findingId);
+  // A preloaded row can be stale or deleted. Revalidate only the mutable scalar
+  // status without refetching JSONB when the lease did not prove it is current:
+  // on lease failure, or when a reservation skipped the lease entirely.
+  if (preloadedFinding && (preReserved || !leaseAcquired)) {
+    const current = await getSecurityFindingStatusById(params.db, params.findingId);
+    if (!current) {
+      return { started: false, error: `Finding not found: ${params.findingId}` };
+    }
+    if (current.status !== 'open') {
+      return {
+        started: false,
+        error: `Finding status is '${current.status}', analysis requires 'open' status`,
+      };
+    }
+  }
   if (!leaseAcquired) {
-    if (finding.status !== 'open') {
+    if (!preloadedFinding && finding.status !== 'open') {
       return {
         started: false,
         error: `Finding status is '${finding.status}', analysis requires 'open' status`,
@@ -277,7 +295,7 @@ export async function startSecurityAnalysis(
 
     // The pending write follows admission, and the caller's start-failed
     // transition releases the reservation this write records.
-    const selector = resultReadSelector(params.env);
+    const selector = params.env.ENVIRONMENT === 'production' ? 'sts' : undefined;
     const pending = await setFindingPending(
       params.db,
       params.lifecycleClaim,
@@ -353,6 +371,7 @@ export async function startSecurityAnalysis(
         findingId: params.findingId,
         finding,
         analysis: triageOnlyAnalysis,
+        ctx: params.ctx,
       });
       return {
         started: true,

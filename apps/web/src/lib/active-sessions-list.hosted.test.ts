@@ -98,6 +98,67 @@ describe('listActiveSessions hosted phase', () => {
     });
   });
 
+  it('passes an earlier caller deadline to the hosted candidates read', async () => {
+    readHostedSessionCandidates.mockResolvedValue({ ok: true, candidates: [] });
+    const deadlineAt = Date.now() + 1_000;
+
+    await listActiveSessions({
+      userId: USER_ID,
+      organizationId: null,
+      includeCloudAgentSessions: true,
+      deadlineAt,
+    });
+
+    expect(readHostedSessionCandidates).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ deadlineAt })
+    );
+  });
+
+  it('caps a stalled hosted candidates read at an earlier caller deadline', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    try {
+      readHostedSessionCandidates.mockReturnValue(new Promise<never>(() => {}));
+      const deadlineAt = Date.now() + 1_000;
+      let settled = false;
+      const pending = listActiveSessions({
+        userId: USER_ID,
+        organizationId: null,
+        includeCloudAgentSessions: true,
+        deadlineAt,
+      });
+      void pending.finally(() => {
+        settled = true;
+      });
+
+      await jest.advanceTimersByTimeAsync(999);
+      expect(settled).toBe(false);
+
+      await jest.advanceTimersByTimeAsync(1);
+      await expect(pending).resolves.toEqual({ sessions: [] });
+      const logged = (console.warn as jest.Mock).mock.calls.map(call => String(call[0])).join('\n');
+      expect(logged).toContain('active_sessions_hosted_unavailable');
+      expect(logged).toContain('budget_exhausted');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('skips dispatching hosted candidates when the caller deadline has already elapsed', async () => {
+    const deadlineAt = Date.now() - 1;
+
+    await expect(
+      listActiveSessions({
+        userId: USER_ID,
+        organizationId: null,
+        includeCloudAgentSessions: true,
+        deadlineAt,
+      })
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+
+    expect(readHostedSessionCandidates).not.toHaveBeenCalled();
+  });
+
   it('skips the hosted phase when Session Sync is unconfigured', async () => {
     hostedState.configured = false;
 

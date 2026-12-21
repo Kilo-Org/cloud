@@ -3,6 +3,7 @@ import {
   CONSECUTIVE_BELOW_TO_RESOLVE,
   alertEpisodeKey,
   readAlertEpisodeState,
+  readAlertEpisodeStates,
   transitionAlertEpisode,
   writeAlertEpisodeState,
   type AlertEpisodeState,
@@ -167,5 +168,54 @@ describe('alert episode state storage', () => {
       consecutiveBelowCount: 0,
     });
     expect(kv.puts.at(-1)?.options).toBeUndefined();
+  });
+
+  it('reads episodes in bounded multi-get batches while preserving absent vs closed semantics', async () => {
+    const calls: string[][] = [];
+    const values = new Map<string, string | null>([
+      [
+        'o11y:episode:page:error_rate:openai:closed:kilo-gateway',
+        JSON.stringify({ active: false, consecutiveBelowCount: 0 }),
+      ],
+      ['o11y:episode:page:error_rate:openai:corrupt:kilo-gateway', '{'],
+      [
+        'o11y:episode:page:error_rate:openai:active:kilo-gateway',
+        JSON.stringify({ active: true, consecutiveBelowCount: 1 }),
+      ],
+    ]);
+    const kv = {
+      get: async (keys: string[]) => {
+        calls.push(keys);
+        return new Map(keys.map(key => [key, values.get(key) ?? null]));
+      },
+    } as unknown as KVNamespace;
+
+    const dimensions = Array.from({ length: 205 }, (_, index) => ({
+      provider: 'openai',
+      model:
+        index === 0 ? 'closed' : index === 1 ? 'corrupt' : index === 2 ? 'active' : `m${index}`,
+      clientName: 'kilo-gateway',
+    }));
+
+    const reads = await readAlertEpisodeStates(kv, 'page:error_rate', dimensions);
+
+    expect(calls.map(keys => keys.length)).toEqual([100, 100, 5]);
+    expect(reads.get('o11y:episode:page:error_rate:openai:closed:kilo-gateway')).toEqual({
+      state: { active: false, consecutiveBelowCount: 0 },
+      absent: false,
+    });
+    expect(reads.get('o11y:episode:page:error_rate:openai:corrupt:kilo-gateway')).toEqual({
+      state: { active: false, consecutiveBelowCount: 0 },
+      absent: true,
+    });
+    expect(reads.get('o11y:episode:page:error_rate:openai:active:kilo-gateway')).toEqual({
+      state: { active: true, consecutiveBelowCount: 1 },
+      absent: false,
+    });
+    expect(reads.get('o11y:episode:page:error_rate:openai:m100:kilo-gateway')).toEqual({
+      state: { active: false, consecutiveBelowCount: 0 },
+      absent: true,
+    });
+    expect(reads.size).toBe(205);
   });
 });

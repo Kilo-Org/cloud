@@ -2526,6 +2526,89 @@ describe('organizations members trpc router', () => {
         await cleanupChildOrganizations(childIds);
       }
     });
+
+    it('runs post-commit session invalidation with bounded concurrency across removed children', async () => {
+      const childOwner = await insertTestUser({ is_admin: false });
+      const childCount = 12;
+      const children = await Promise.all(
+        Array.from({ length: childCount }, (_, index) =>
+          createChildOrganization(`Concurrent Removal Child ${index}`, childOwner.id)
+        )
+      );
+      const childIds = children.map(child => child.id).sort();
+      await Promise.all(
+        childIds.map(childId => addUserToOrganization(childId, memberUser.id, 'member'))
+      );
+      jest.mocked(invalidateOrganizationSessionAccess).mockClear();
+      let inFlight = 0;
+      let peakInFlight = 0;
+      const invalidatedChildIds: string[] = [];
+      jest
+        .mocked(invalidateOrganizationSessionAccess)
+        .mockImplementation(async (_memberId, childId) => {
+          invalidatedChildIds.push(childId);
+          inFlight += 1;
+          peakInFlight = Math.max(peakInFlight, inFlight);
+          await new Promise(resolve => setTimeout(resolve, 0));
+          inFlight -= 1;
+        });
+      const caller = await createCallerForUser(billingManagerUser.id);
+
+      try {
+        const result = await caller.organizations.members.setChildMemberships({
+          organizationId: testOrganization.id,
+          memberId: memberUser.id,
+          childOrganizationIds: [],
+        });
+
+        expect(result).toEqual({ success: true, added: [], removed: childIds });
+        expect(peakInFlight).toBe(10);
+        expect(invalidatedChildIds.sort()).toEqual(childIds);
+      } finally {
+        jest.mocked(invalidateOrganizationSessionAccess).mockReset();
+        jest.mocked(invalidateOrganizationSessionAccess).mockResolvedValue(undefined);
+        await cleanupChildOrganizations(childIds);
+      }
+    }, 30_000);
+
+    it('continues post-commit invalidation for every removed child when one invalidation fails', async () => {
+      const childOwner = await insertTestUser({ is_admin: false });
+      const children = await Promise.all([
+        createChildOrganization('Failing Invalidation Child 0', childOwner.id),
+        createChildOrganization('Failing Invalidation Child 1', childOwner.id),
+        createChildOrganization('Failing Invalidation Child 2', childOwner.id),
+      ]);
+      const childIds = children.map(child => child.id).sort();
+      await Promise.all(
+        childIds.map(childId => addUserToOrganization(childId, memberUser.id, 'member'))
+      );
+      jest.mocked(invalidateOrganizationSessionAccess).mockClear();
+      const invalidatedChildIds: string[] = [];
+      jest
+        .mocked(invalidateOrganizationSessionAccess)
+        .mockImplementation(async (_memberId, childId) => {
+          invalidatedChildIds.push(childId);
+          if (childId === childIds[0]) {
+            throw new Error('session ingest unavailable');
+          }
+        });
+      const caller = await createCallerForUser(billingManagerUser.id);
+
+      try {
+        const result = await caller.organizations.members.setChildMemberships({
+          organizationId: testOrganization.id,
+          memberId: memberUser.id,
+          childOrganizationIds: [],
+        });
+
+        expect(result).toEqual({ success: true, added: [], removed: childIds });
+        expect(invalidatedChildIds.sort()).toEqual(childIds);
+      } finally {
+        jest.mocked(invalidateOrganizationSessionAccess).mockReset();
+        jest.mocked(invalidateOrganizationSessionAccess).mockResolvedValue(undefined);
+        await cleanupChildOrganizations(childIds);
+      }
+    }, 30_000);
   });
 
   describe('remove procedure', () => {

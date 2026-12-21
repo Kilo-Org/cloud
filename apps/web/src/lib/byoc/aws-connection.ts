@@ -4,12 +4,6 @@ import { TRPCError } from '@trpc/server';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { byoc_connections, type ByocConnection } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { AGENT_ENV_VARS_PUBLIC_KEY } from '@kilocode/web-shared/lib/config.server';
-import {
-  encryptKeyedEnvelope,
-  encryptWithPublicKey,
-  parseKeyedEnvelope,
-} from '@kilocode/encryption';
 import type { AwsNetworkSecretStore } from '@kilocode/cloud-agent-profile';
 import {
   awsEc2ConfigurationEnvelope,
@@ -18,7 +12,6 @@ import {
   type AwsSetupOwner,
 } from '@kilocode/worker-utils/aws-onboarding';
 import { awsEc2ByocConfigurationSchema } from '@kilocode/worker-utils/aws-ec2';
-import { AWS_BYOC_ENVELOPE_KEY_ID } from '@kilocode/worker-utils/aws-byoc';
 import {
   awsDisconnectSchema,
   awsEnrollmentSchema,
@@ -31,6 +24,7 @@ import {
   awsVerificationSchema,
 } from '@kilocode/worker-utils/aws-onboarding-api';
 import { awsSetupRequest } from '@/lib/cloud-agent-next/aws-setup-client';
+import { sealAwsByocEnvelope, sealAwsPutSecretValue } from './aws-envelopes';
 
 const pendingMetadata = z
   .object({
@@ -69,31 +63,6 @@ function changed(): never {
     message: 'AWS setup changed. Reload the page and try again.',
   });
 }
-function publicKey(): string {
-  if (!AGENT_ENV_VARS_PUBLIC_KEY) {
-    throw new TRPCError({
-      code: 'SERVICE_UNAVAILABLE',
-      message: 'AWS setup is unavailable. Try again later.',
-    });
-  }
-  return AGENT_ENV_VARS_PUBLIC_KEY;
-}
-function seal(value: unknown, scheme: string, aad: string) {
-  const key = publicKey();
-  return parseKeyedEnvelope(
-    encryptKeyedEnvelope(
-      JSON.stringify(value),
-      scheme,
-      {
-        keyId: AWS_BYOC_ENVELOPE_KEY_ID,
-        publicKeyPem: Buffer.from(key, 'base64'),
-      },
-      aad
-    ),
-    scheme
-  );
-}
-
 /** Explicit projection: ciphertext, ExternalId and proxy credentials never enter a browser response. */
 export function awsStatusFromRow(row: ByocConnection) {
   if (row.provider !== provider) throw new Error('Expected AWS connection');
@@ -129,7 +98,7 @@ export async function prepareAwsCompute(owner: AwsSetupOwner, accountId: string)
       { action: 'prepare', ...draft, accountId, provider },
       awsEc2SetupIntentSchema
     );
-    const purpose = awsEc2SetupEnvelope(draft);
+    const sealed = await sealAwsByocEnvelope(intent, awsEc2SetupEnvelope(draft));
     const now = new Date().toISOString();
     await db
       .insert(byoc_connections)
@@ -139,7 +108,7 @@ export async function prepareAwsCompute(owner: AwsSetupOwner, accountId: string)
         organization_id: owner.organizationId ?? null,
         user_id: owner.userId ?? null,
         build_generation: draft.generation,
-        credentials_encrypted: seal(intent, purpose.scheme, purpose.aad),
+        credentials_encrypted: sealed,
         config: {
           accountId: intent.accountId,
           stackName: intent.stackName,
@@ -225,12 +194,15 @@ export async function validateAwsCompute(owner: AwsSetupOwner) {
   });
   if (result.state === 'waiting') return { state: 'waiting' as const, reason: result.reason };
   const configuration = awsEc2ByocConfigurationSchema.parse(result.configuration);
-  const purpose = awsEc2ConfigurationEnvelope(owner, row.id);
+  const sealed = await sealAwsByocEnvelope(
+    configuration,
+    awsEc2ConfigurationEnvelope(owner, row.id)
+  );
   const verifiedAt = now();
   const updated = await db
     .update(byoc_connections)
     .set({
-      credentials_encrypted: seal(configuration, purpose.scheme, purpose.aad),
+      credentials_encrypted: sealed,
       config: {
         accountId: configuration.roleArn.split(':')[4],
         roleArn: configuration.roleArn,
@@ -335,7 +307,7 @@ export function awsNetworkSecretStore(owner: AwsSetupOwner): AwsNetworkSecretSto
   const ready = () => (connection ??= load());
   return {
     async put(value, previous) {
-      const sealed = encryptWithPublicKey(value, Buffer.from(publicKey(), 'base64'));
+      const sealed = await sealAwsPutSecretValue(value, owner, previous);
       return awsSetupRequest(
         {
           action: 'put_secret',

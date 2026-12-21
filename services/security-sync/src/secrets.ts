@@ -1,6 +1,6 @@
 import {
-  brokerProofFromEnv,
   secretsSource as sharedSecretsSource,
+  workerBrokerProofFromEnv,
   type SecretsSource,
 } from '@kilocode/secrets-client';
 
@@ -9,8 +9,7 @@ export type StsBrokerEnv = { STS_BROKER_CALLER_HMAC_KEY?: string; ENVIRONMENT?: 
 export type Env = CloudflareEnv & StsBrokerEnv;
 
 export function stsBrokerProof(env: StsBrokerEnv) {
-  const environment = env.ENVIRONMENT === 'development' ? 'development' : 'production';
-  return brokerProofFromEnv(env, 'cloudflare-security-sync', environment);
+  return workerBrokerProofFromEnv(env, 'cloudflare-security-sync', env.ENVIRONMENT);
 }
 
 /**

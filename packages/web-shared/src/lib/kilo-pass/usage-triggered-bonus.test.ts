@@ -8,7 +8,14 @@ import {
   kilo_pass_subscriptions,
   kilocode_users,
 } from '@kilocode/db/schema';
-import { db, cleanupDbForTest } from '@kilocode/web-shared/lib/drizzle';
+import * as dbSchema from '@kilocode/db/schema';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import {
+  db,
+  cleanupDbForTest,
+  pool,
+  type DrizzleTransaction,
+} from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   KiloPassAuditLogAction,
@@ -25,6 +32,7 @@ import {
 } from '@kilocode/web-shared/lib/kilo-pass/bonus';
 import { KILO_PASS_MONTHLY_WELCOME_PROMO_SECOND_MONTH_CUTOFF } from '@kilocode/web-shared/lib/kilo-pass/constants';
 import { maybeIssueKiloPassBonusFromUsageThreshold } from '@kilocode/web-shared/lib/kilo-pass/usage-triggered-bonus';
+import { getMonthlyWelcomePromoAccountContext } from '@kilocode/web-shared/lib/kilo-pass/welcome-promo-context';
 import { and, eq } from 'drizzle-orm';
 
 beforeEach(async () => {
@@ -43,6 +51,7 @@ async function seedBaseIssuance(params: {
   paymentProvider?: KiloPassPaymentProvider;
   welcomePromoEligibilityReason?: KiloPassWelcomePromoEligibilityReason | null;
   initialWelcomePromoEligibilityReason?: KiloPassWelcomePromoEligibilityReason;
+  initialIssuanceCreatedAt?: string;
   issuanceCreatedAt?: string;
   baseAmountUsd?: number;
 }) {
@@ -58,6 +67,7 @@ async function seedBaseIssuance(params: {
     paymentProvider = KiloPassPaymentProvider.Stripe,
     welcomePromoEligibilityReason,
     initialWelcomePromoEligibilityReason,
+    initialIssuanceCreatedAt,
     issuanceCreatedAt,
     baseAmountUsd = getMonthlyPriceUsd(tier),
   } = params;
@@ -92,6 +102,7 @@ async function seedBaseIssuance(params: {
       source: KiloPassIssuanceSource.StripeInvoice,
       stripe_invoice_id: `${stripeInvoiceId ?? 'inv_test'}_initial`,
       initial_welcome_promo_eligibility_reason: initialWelcomePromoEligibilityReason,
+      ...(initialIssuanceCreatedAt ? { created_at: initialIssuanceCreatedAt } : {}),
     });
   }
 
@@ -803,6 +814,493 @@ describe('maybeIssueKiloPassBonusFromUsageThreshold', () => {
         )
       );
     expect(promoItems).toHaveLength(0);
+
+    const userRow = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, user.id),
+    });
+    expect(userRow?.kilo_pass_threshold).toBeNull();
+  });
+
+  test('welcome promo account context loads prior-subscription and initial-issuance data in one query', async () => {
+    const user = await insertTestUser();
+    const { subscriptionId } = await seedBaseIssuance({
+      kiloUserId: user.id,
+      cadence: KiloPassCadence.Monthly,
+      tier: KiloPassTier.Tier19,
+      issueMonth: '2026-10-01',
+      stripeInvoiceId: 'inv_test_welcome_promo_single_query',
+      currentStreakMonths: 1,
+      nextYearlyIssueAt: null,
+      initialWelcomePromoEligibilityReason:
+        KiloPassWelcomePromoEligibilityReason.FirstPaymentFingerprintClaim,
+      initialIssuanceCreatedAt: '2026-05-28T12:06:19.999Z',
+      welcomePromoEligibilityReason: null,
+    });
+
+    const statements: string[] = [];
+    const countingDb = drizzle(pool, {
+      schema: dbSchema,
+      logger: { logQuery: query => statements.push(query) },
+    });
+    const context = await getMonthlyWelcomePromoAccountContext(countingDb, {
+      kiloUserId: user.id,
+      subscriptionId,
+      paymentProvider: KiloPassPaymentProvider.Stripe,
+    });
+
+    expect(statements).toHaveLength(1);
+    expect(context).toEqual({
+      isFirstTimeSubscriberEver: true,
+      welcomePromoPolicy: 'account-history-only',
+      welcomePromoEligibilityReason:
+        KiloPassWelcomePromoEligibilityReason.FirstPaymentFingerprintClaim,
+    });
+  });
+
+  test('loads the bonus execution plan once inside the transaction after locking kilocode_users', async () => {
+    const user = await insertTestUser({
+      microdollars_used: 20_000_000,
+      kilo_pass_threshold: 19_000_000,
+    });
+    await seedBaseIssuance({
+      kiloUserId: user.id,
+      cadence: KiloPassCadence.Monthly,
+      tier: KiloPassTier.Tier19,
+      issueMonth: '2026-01-01',
+      stripeInvoiceId: 'inv_test_preload_ordering',
+      currentStreakMonths: 1,
+      nextYearlyIssueAt: null,
+    });
+
+    const statements: string[] = [];
+    const countingDb = drizzle(pool, {
+      schema: dbSchema,
+      logger: { logQuery: query => statements.push(query) },
+    });
+
+    await maybeIssueKiloPassBonusFromUsageThreshold({
+      kiloUserId: user.id,
+      nowIso: new Date('2026-01-15T00:00:00.000Z').toISOString(),
+      db: countingDb,
+    });
+
+    const userLockIndex = statements.findIndex(
+      query => /kilocode_users/i.test(query) && /for update/i.test(query)
+    );
+    expect(userLockIndex).toBeGreaterThanOrEqual(0);
+
+    const subscriptionStateIndices = statements
+      .map((query, index) => ({ query, index }))
+      .filter(
+        ({ query }) =>
+          /kilo_pass_subscriptions/i.test(query) && /kilo_pass_pause_events/i.test(query)
+      )
+      .map(({ index }) => index);
+    expect(subscriptionStateIndices).toHaveLength(1);
+    expect(subscriptionStateIndices[0]).toBeGreaterThan(userLockIndex);
+
+    const welcomePromoIndex = statements.findIndex(query => /prior_subscription/i.test(query));
+    expect(welcomePromoIndex).toBeGreaterThan(userLockIndex);
+
+    const preLockPlanQueries = statements
+      .slice(0, userLockIndex)
+      .filter(
+        query =>
+          /kilo_pass_subscriptions/i.test(query) ||
+          /kilo_pass_issuance_items/i.test(query) ||
+          /prior_subscription/i.test(query)
+      );
+    expect(preLockPlanQueries).toHaveLength(0);
+  });
+
+  test.each([
+    ['null threshold', null],
+    ['unmet threshold', 50_000_000],
+  ] as const)(
+    'does not acquire FOR UPDATE or open a transaction on %s no-op',
+    async (_label, kiloPassThreshold) => {
+      const user = await insertTestUser({
+        microdollars_used: 20_000_000,
+        kilo_pass_threshold: kiloPassThreshold,
+      });
+
+      const statements: string[] = [];
+      const countingDb = drizzle(pool, {
+        schema: dbSchema,
+        logger: { logQuery: query => statements.push(query) },
+      });
+
+      await maybeIssueKiloPassBonusFromUsageThreshold({
+        kiloUserId: user.id,
+        nowIso: new Date('2026-01-15T00:00:00.000Z').toISOString(),
+        db: countingDb,
+      });
+
+      expect(statements.some(query => /kilocode_users/i.test(query))).toBe(true);
+      expect(statements.some(query => /for update/i.test(query))).toBe(false);
+      expect(statements.some(query => /^\s*(begin|commit|rollback)\b/i.test(query))).toBe(false);
+    }
+  );
+
+  test('re-checks kilo_pass_threshold inside the transaction and aborts when it rises above usage concurrently', async () => {
+    const user = await insertTestUser({
+      microdollars_used: 55_000_000,
+      kilo_pass_threshold: 49_000_000,
+    });
+    const { issuanceId } = await seedBaseIssuance({
+      kiloUserId: user.id,
+      cadence: KiloPassCadence.Monthly,
+      tier: KiloPassTier.Tier49,
+      issueMonth: '2026-02-01',
+      stripeInvoiceId: 'inv_test_threshold_change_reload',
+      currentStreakMonths: 2,
+      nextYearlyIssueAt: null,
+    });
+
+    const statements: string[] = [];
+    const countingDb = drizzle(pool, {
+      schema: dbSchema,
+      logger: { logQuery: query => statements.push(query) },
+    });
+    const racingDb = new Proxy(countingDb, {
+      get(target, prop) {
+        if (prop === 'transaction') {
+          return async (callback: (tx: DrizzleTransaction) => Promise<unknown>) => {
+            await db
+              .update(kilocode_users)
+              .set({ kilo_pass_threshold: 60_000_000 })
+              .where(eq(kilocode_users.id, user.id));
+            return target.transaction(callback);
+          };
+        }
+        const value = Reflect.get(target, prop);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as typeof countingDb;
+
+    await maybeIssueKiloPassBonusFromUsageThreshold({
+      kiloUserId: user.id,
+      nowIso: new Date('2026-02-15T00:00:00.000Z').toISOString(),
+      db: racingDb,
+    });
+
+    const userLockIndex = statements.findIndex(
+      query => /kilocode_users/i.test(query) && /for update/i.test(query)
+    );
+    expect(userLockIndex).toBeGreaterThanOrEqual(0);
+
+    const subscriptionStateIndices = statements
+      .map((query, index) => ({ query, index }))
+      .filter(
+        ({ query }) =>
+          /kilo_pass_subscriptions/i.test(query) && /kilo_pass_pause_events/i.test(query)
+      )
+      .map(({ index }) => index);
+    expect(subscriptionStateIndices).toHaveLength(0);
+
+    const bonusItems = await db.query.kilo_pass_issuance_items.findMany({
+      where: and(
+        eq(kilo_pass_issuance_items.kilo_pass_issuance_id, issuanceId),
+        eq(kilo_pass_issuance_items.kind, KiloPassIssuanceItemKind.Bonus)
+      ),
+    });
+    expect(bonusItems).toHaveLength(0);
+
+    const userRow = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, user.id),
+    });
+    expect(userRow?.kilo_pass_threshold).toBe(60_000_000);
+  });
+
+  test('applies a concurrent subscription change made before the transaction', async () => {
+    const user = await insertTestUser({
+      microdollars_used: 55_000_000,
+      kilo_pass_threshold: 49_000_000,
+    });
+    const { subscriptionId, issuanceId } = await seedBaseIssuance({
+      kiloUserId: user.id,
+      cadence: KiloPassCadence.Monthly,
+      tier: KiloPassTier.Tier49,
+      issueMonth: '2026-02-01',
+      stripeInvoiceId: 'inv_test_subscription_change_revalidation',
+      currentStreakMonths: 2,
+      nextYearlyIssueAt: null,
+    });
+
+    const racingDb = new Proxy(db, {
+      get(target, prop) {
+        if (prop === 'transaction') {
+          return async (callback: (tx: DrizzleTransaction) => Promise<unknown>) => {
+            await db
+              .update(kilo_pass_subscriptions)
+              .set({ status: 'canceled' })
+              .where(eq(kilo_pass_subscriptions.id, subscriptionId));
+            return target.transaction(callback);
+          };
+        }
+        const value = Reflect.get(target, prop);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as typeof db;
+
+    await maybeIssueKiloPassBonusFromUsageThreshold({
+      kiloUserId: user.id,
+      nowIso: new Date('2026-02-15T00:00:00.000Z').toISOString(),
+      db: racingDb,
+    });
+
+    const bonusItems = await db.query.kilo_pass_issuance_items.findMany({
+      where: and(
+        eq(kilo_pass_issuance_items.kilo_pass_issuance_id, issuanceId),
+        eq(kilo_pass_issuance_items.kind, KiloPassIssuanceItemKind.Bonus)
+      ),
+    });
+    expect(bonusItems).toHaveLength(0);
+
+    const userRow = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, user.id),
+    });
+    expect(userRow?.kilo_pass_threshold).toBeNull();
+  });
+
+  test('applies a concurrent bonus-like issuance item made before the transaction', async () => {
+    const user = await insertTestUser({
+      microdollars_used: 20_000_000,
+      kilo_pass_threshold: 19_000_000,
+    });
+    const { issuanceId } = await seedBaseIssuance({
+      kiloUserId: user.id,
+      cadence: KiloPassCadence.Monthly,
+      tier: KiloPassTier.Tier19,
+      issueMonth: '2026-01-01',
+      stripeInvoiceId: 'inv_test_item_change_revalidation',
+      currentStreakMonths: 1,
+      nextYearlyIssueAt: null,
+    });
+
+    const racingDb = new Proxy(db, {
+      get(target, prop) {
+        if (prop === 'transaction') {
+          return async (callback: (tx: DrizzleTransaction) => Promise<unknown>) => {
+            const [referralCredit] = await db
+              .insert(credit_transactions)
+              .values({
+                kilo_user_id: user.id,
+                amount_microdollars: 1_900_000,
+                is_free: true,
+                description: 'concurrent referral bonus credits',
+                credit_category: `test-kilo-pass-race-referral-${crypto.randomUUID()}`,
+              })
+              .returning({ id: credit_transactions.id });
+            if (!referralCredit) throw new Error('Failed to insert referral credit transaction');
+            await db.insert(kilo_pass_issuance_items).values({
+              kilo_pass_issuance_id: issuanceId,
+              kind: KiloPassIssuanceItemKind.ReferralBonus,
+              credit_transaction_id: referralCredit.id,
+              amount_usd: 1.9,
+              bonus_percent_applied: 0.5,
+            });
+            return target.transaction(callback);
+          };
+        }
+        const value = Reflect.get(target, prop);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as typeof db;
+
+    await maybeIssueKiloPassBonusFromUsageThreshold({
+      kiloUserId: user.id,
+      nowIso: new Date('2026-01-15T00:00:00.000Z').toISOString(),
+      db: racingDb,
+    });
+
+    const bonusItems = await db.query.kilo_pass_issuance_items.findMany({
+      where: and(
+        eq(kilo_pass_issuance_items.kilo_pass_issuance_id, issuanceId),
+        eq(kilo_pass_issuance_items.kind, KiloPassIssuanceItemKind.Bonus)
+      ),
+    });
+    expect(bonusItems).toHaveLength(0);
+
+    const userRow = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, user.id),
+    });
+    expect(userRow?.kilo_pass_threshold).toBeNull();
+  });
+
+  test('applies a concurrent Google Play base refund made before the transaction', async () => {
+    const user = await insertTestUser({
+      microdollars_used: 20_000_000,
+      kilo_pass_threshold: 19_000_000,
+    });
+    const { issuanceId } = await seedBaseIssuance({
+      kiloUserId: user.id,
+      cadence: KiloPassCadence.Monthly,
+      tier: KiloPassTier.Tier19,
+      issueMonth: '2026-01-01',
+      stripeInvoiceId: null,
+      currentStreakMonths: 1,
+      nextYearlyIssueAt: null,
+      paymentProvider: KiloPassPaymentProvider.GooglePlay,
+    });
+    const baseItem = await db.query.kilo_pass_issuance_items.findFirst({
+      where: and(
+        eq(kilo_pass_issuance_items.kilo_pass_issuance_id, issuanceId),
+        eq(kilo_pass_issuance_items.kind, KiloPassIssuanceItemKind.Base)
+      ),
+    });
+    if (!baseItem) throw new Error('Failed to load seeded base issuance item');
+    const baseCreditTransactionId = baseItem.credit_transaction_id;
+
+    const racingDb = new Proxy(db, {
+      get(target, prop) {
+        if (prop === 'transaction') {
+          return async (callback: (tx: DrizzleTransaction) => Promise<unknown>) => {
+            await db.insert(credit_transactions).values({
+              kilo_user_id: user.id,
+              amount_microdollars: -1_900_000,
+              is_free: false,
+              description: 'concurrent Google Play base refund',
+              credit_category: `kilo-pass-store-refund:google_play:test:base:${baseCreditTransactionId}`,
+            });
+            return target.transaction(callback);
+          };
+        }
+        const value = Reflect.get(target, prop);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as typeof db;
+
+    await maybeIssueKiloPassBonusFromUsageThreshold({
+      kiloUserId: user.id,
+      nowIso: new Date('2026-01-15T00:00:00.000Z').toISOString(),
+      db: racingDb,
+    });
+
+    const bonusItems = await db.query.kilo_pass_issuance_items.findMany({
+      where: and(
+        eq(kilo_pass_issuance_items.kilo_pass_issuance_id, issuanceId),
+        eq(kilo_pass_issuance_items.kind, KiloPassIssuanceItemKind.Bonus)
+      ),
+    });
+    expect(bonusItems).toHaveLength(0);
+
+    const userRow = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, user.id),
+    });
+    expect(userRow?.kilo_pass_threshold).toBeNull();
+  });
+
+  test('applies a concurrent welcome-promo context change made before the transaction', async () => {
+    const user = await insertTestUser({
+      microdollars_used: 20_000_000,
+      kilo_pass_threshold: 19_000_000,
+    });
+    const { issuanceId } = await seedBaseIssuance({
+      kiloUserId: user.id,
+      cadence: KiloPassCadence.Monthly,
+      tier: KiloPassTier.Tier19,
+      issueMonth: '2026-01-01',
+      stripeInvoiceId: 'inv_test_promo_context_revalidation',
+      currentStreakMonths: 1,
+      nextYearlyIssueAt: null,
+      startedAtIso: '2026-01-01T00:00:00.000Z',
+    });
+
+    const racingDb = new Proxy(db, {
+      get(target, prop) {
+        if (prop === 'transaction') {
+          return async (callback: (tx: DrizzleTransaction) => Promise<unknown>) => {
+            const priorProviderSubscriptionId = `sub_prior_race_${Math.random()}`;
+            await db.insert(kilo_pass_subscriptions).values({
+              kilo_user_id: user.id,
+              payment_provider: KiloPassPaymentProvider.Stripe,
+              provider_subscription_id: priorProviderSubscriptionId,
+              stripe_subscription_id: priorProviderSubscriptionId,
+              tier: KiloPassTier.Tier19,
+              cadence: KiloPassCadence.Monthly,
+              status: 'canceled',
+              cancel_at_period_end: false,
+              started_at: '2025-01-01T00:00:00.000Z',
+              ended_at: '2025-02-01T00:00:00.000Z',
+              current_streak_months: 0,
+              next_yearly_issue_at: null,
+            });
+            return target.transaction(callback);
+          };
+        }
+        const value = Reflect.get(target, prop);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as typeof db;
+
+    await maybeIssueKiloPassBonusFromUsageThreshold({
+      kiloUserId: user.id,
+      nowIso: new Date('2026-01-15T00:00:00.000Z').toISOString(),
+      db: racingDb,
+    });
+
+    const bonusItem = await db.query.kilo_pass_issuance_items.findFirst({
+      where: and(
+        eq(kilo_pass_issuance_items.kilo_pass_issuance_id, issuanceId),
+        eq(kilo_pass_issuance_items.kind, KiloPassIssuanceItemKind.Bonus)
+      ),
+    });
+    expect(bonusItem).toBeTruthy();
+    const bonusTx = await db.query.credit_transactions.findFirst({
+      where: eq(credit_transactions.id, bonusItem?.credit_transaction_id ?? ''),
+    });
+    // The concurrent prior subscription makes the user ineligible for the 50% promo,
+    // so the regular 5% month-1 ramp applies instead.
+    expect(bonusTx?.amount_microdollars).toBe(950_000);
+
+    const userRow = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, user.id),
+    });
+    expect(userRow?.kilo_pass_threshold).toBeNull();
+  });
+
+  test('yearly: does not create an empty issuance header when no base issuance exists', async () => {
+    const user = await insertTestUser({
+      microdollars_used: 55_000_000,
+      kilo_pass_threshold: 49_000_000,
+    });
+    const providerSubscriptionId = `sub_yearly_missing_${Math.random()}`;
+    const [subscription] = await db
+      .insert(kilo_pass_subscriptions)
+      .values({
+        kilo_user_id: user.id,
+        payment_provider: KiloPassPaymentProvider.Stripe,
+        provider_subscription_id: providerSubscriptionId,
+        stripe_subscription_id: providerSubscriptionId,
+        tier: KiloPassTier.Tier49,
+        cadence: KiloPassCadence.Yearly,
+        status: 'active',
+        cancel_at_period_end: false,
+        started_at: '2026-01-01T00:00:00.000Z',
+        ended_at: null,
+        current_streak_months: 0,
+        next_yearly_issue_at: '2026-02-01T00:00:00.000Z',
+      })
+      .returning({ id: kilo_pass_subscriptions.id });
+    if (!subscription) throw new Error('Failed to insert yearly subscription');
+
+    const issuancesBefore = await db
+      .select({ id: kilo_pass_issuances.id })
+      .from(kilo_pass_issuances)
+      .where(eq(kilo_pass_issuances.kilo_pass_subscription_id, subscription.id));
+
+    await maybeIssueKiloPassBonusFromUsageThreshold({
+      kiloUserId: user.id,
+      nowIso: new Date('2026-01-15T00:00:00.000Z').toISOString(),
+      db,
+    });
+
+    const issuancesAfter = await db
+      .select({ id: kilo_pass_issuances.id })
+      .from(kilo_pass_issuances)
+      .where(eq(kilo_pass_issuances.kilo_pass_subscription_id, subscription.id));
+    expect(issuancesAfter).toHaveLength(issuancesBefore.length);
 
     const userRow = await db.query.kilocode_users.findFirst({
       where: eq(kilocode_users.id, user.id),

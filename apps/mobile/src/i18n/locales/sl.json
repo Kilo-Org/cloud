@@ -228,8 +228,8 @@
   },
   "login": {
     "welcome": "Dobrodošel",
+    "subtitle": "Prijavite se za nadaljevanje v Kilo.",
     "logo": "Logotip Kilo",
-    "openSignInPageInBrowser": "Odpri prijavno stran v brskalniku",
     "organizationUsesSso": "Tvoja organizacija uporablja enotno prijavo.",
     "continueWithSso": "Nadaljuj s SSO",
     "useDifferentEmail": "Uporabi drug e-poštni naslov",
@@ -243,11 +243,6 @@
     "codeArrivalHint": "Če je ta naslov primeren za prijavo, bo koda prispela v eni minuti.",
     "verifyCode": "Preveri kodo",
     "resendCode": "Znova pošlji kodo",
-    "termsPrefix": "Z nadaljevanjem sprejemaš naslednja dokumenta: ",
-    "termsInSentence": "Pogoji storitve",
-    "terms": "Pogoji",
-    "termsConnector": " in ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Več možnosti prijave",
     "passkeyCancelled": "Prijava s ključem za dostop je bila preklicana. Poskusi znova.",
     "passkeyNotFound": "Za to napravo ni shranjen noben ključ za dostop. Prijavi se namesto tega z Apple, Google ali svojim e-poštnim naslovom.",
@@ -260,7 +255,8 @@
     "codeSent": "Koda poslana",
     "pleaseEnterEmail": "Vnesi svoj e-poštni naslov.",
     "signInCodeField": "Prijavna koda",
-    "or": "ali"
+    "or": "ali",
+    "termsLeadIn": "Z nadaljevanjem sprejemaš:"
   },
   "pendingLink": {
     "description": "Račun z naslovom {{email}} že obstaja. Prijavi se z enim od njegovih načinov, da dodaš {{provider}}.",
@@ -379,13 +375,6 @@
     },
     "signInMethods": {
       "title": "Načini prijave",
-      "unlink": "Prekini povezavo",
-      "unlinkProvider": "Prekini povezavo s storitvijo {{provider}}",
-      "unlinkTitle": "Želiš prekiniti povezavo s storitvijo {{provider}}?",
-      "unlinkMessage": "Prijava s storitvijo {{provider}} ne bo več mogoča. Drugi načini prijave ostanejo nespremenjeni.",
-      "unlinked": "Povezava s storitvijo {{provider}} je prekinjena",
-      "lastMethod": "Ne moreš prekiniti povezave s svojim edinim načinom prijave. Najprej poveži drug način prijave.",
-      "notLinked": "Storitev {{provider}} ni več povezana s tvojim računom.",
       "linkAnother": "Poveži drugega ponudnika",
       "linkAnotherSubtitle": "Odpre stran povezanih računov na kilo.ai",
       "emptyTitle": "Ni načinov prijave",
@@ -3463,11 +3452,9 @@
     "aiProvidersTitle": "Ponudniki modelov umetne inteligence",
     "gatewayTitle": "Kilo Gateway (naš zaledni sistem)",
     "crashReportingTitle": "Poročanje o sesutjih",
-    "crashReportingNote": "Poročila o sesutjih ne vključujejo posnetkov zaslona, razen če je neobvezno deljenje vklopljeno (glej spodaj). Nikoli ne zajamemo hierarhije pogledov tvojega zaslona.",
+    "crashReportingNote": "Poročila o sesutjih nikoli ne vključujejo posnetkov zaslona ali hierarhije pogledov tvojega zaslona.",
     "productAnalyticsTitle": "Analitika uporabe aplikacije",
     "productAnalyticsNote": "V analitiko uporabe aplikacije ne pošiljamo vsebine pozivov ali pogovorov.",
-    "errorScreenshotsTitle": "Posnetki zaslona ob napakah in posnetki sej",
-    "errorScreenshotsNote": "Besedilo in slike se prekrijejo na tvoji napravi, preden se kar koli pošlje.",
     "installAttributionTitle": "Ugotavljanje vira namestitve",
     "voiceTranscriptionTitle": "Prepisovanje govora",
     "retentionPrefix": "Podrobnosti o obdobjih hrambe, tvojih pravicah in kontaktnih podatkih najdeš v",
@@ -3505,12 +3492,6 @@
     "productAnalyticsWhat": "Dogodki aplikacije (odpiranja, ogledi zaslonov, uporaba funkcij), vrsta naprave, različica aplikacije.",
     "productAnalyticsWhy": "Za merjenje zmogljivosti aplikacije in razumevanje uporabe njenih funkcij.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Posnetki zaslona ob napakah in posnetki majhnega vzorca sej, pri katerih sta besedilo in slike prekrita.",
-    "errorScreenshotsWhy": "Za pregled tega, kaj je aplikacija prikazovala ob napaki.",
-    "performanceProfilingTitle": "Profiliranje zmogljivosti",
-    "performanceProfilingWhat": "Profili CPU iz majhnega vzorca sej, vključno z imeni funkcij in skladi klicev.",
-    "performanceProfilingWhy": "Poiskati in popraviti kodo, ki upočasnjuje aplikacijo.",
-    "performanceProfilingNote": "Profili zajemajo imena funkcij in sklade klicev, nikoli vaših pozivov ali vsebine pogovorov.",
     "installAttributionWhat": "Vir namestitve in identifikatorji kampanj.",
     "installAttributionWhy": "Za ugotavljanje, prek katerih kanalov prihajajo novi uporabniki.",
     "installAttributionWho": "AppsFlyer.",
@@ -4037,7 +4018,8 @@
     "signInTimedOut": "Čas za prijavo je potekel. Poskusi znova.",
     "tooManySignInAttempts": "Preveč poskusov prijave. Počakaj in poskusi znova.",
     "emailLinkSent": "Na tvoj e-poštni naslov smo poslali povezavo za prijavo. Odpri jo za prijavo ali uporabi »$t(login.moreSignInOptions)«.",
-    "emailCodesStopped": "Kode za prijavo so za ta e-poštni naslov začasno nedosegljive. Uporabi povezavo za prijavo v svojem nabiralniku ali »$t(login.moreSignInOptions)«."
+    "emailCodesStopped": "Kode za prijavo so za ta e-poštni naslov začasno nedosegljive. Uporabi povezavo za prijavo v svojem nabiralniku ali »$t(login.moreSignInOptions)«.",
+    "grantLimit": "Preveč aktivnih prijav. Odjavi se iz naprave na app.kilo.ai/account/sessions in poskusi znova čez približno 20 minut."
   },
   "models": {
     "auto": {
@@ -5166,7 +5148,23 @@
     "historyPartialNotice": "Poraba pred {{date}} še ni na voljo, zato so ti seštevki morda nepopolni.",
     "historyNotBuiltNotice": "Zgodovina porabe še ni na voljo.",
     "viewDetails": "Ogled podrobnosti porabe",
-    "orgSelfEntryTitle": "Vaša poraba"
+    "orgSelfEntryTitle": "Vaša poraba",
+    "viewPicker": "Pogled porabe",
+    "compute": {
+      "title": "Stroški računanja",
+      "groupPicker": "Združevanje stroškov računanja",
+      "byDay": "Po dnevih",
+      "bySession": "Po sejah",
+      "payerPersonal": "Osebni račun",
+      "payerNotice": "Plačnik: {{payer}}. Stroški modelov so navedeni ločeno. Datumi so v UTC.",
+      "emptyTitle": "V tem obdobju ni stroškov računanja.",
+      "truncated": "Na voljo je več stroškov. Izberite krajše časovno obdobje, da si jih ogledate.",
+      "sharedSession": "Skupno ali nedodeljeno računanje",
+      "unassignedMember": "Nedodeljeno",
+      "page": "Stran {{page}} · do 100 vrstic",
+      "previous": "Prejšnja",
+      "next": "Naslednja"
+    }
   },
   "integrations": {
     "title": "Integracije",
@@ -5434,5 +5432,24 @@
       "notifications": "opozorila|potisna obvestila",
       "privacy": "analitika|sledenje"
     }
+  },
+  "codingPlans": {
+    "title": "Načrti za kodiranje",
+    "profileSubtitle": "Prikažite svoje naročnine na načrte za kodiranje",
+    "intro": "Ponudnikovi načrti, plačani s Kilo Credits.",
+    "emptyTitle": "Ni načrtov za kodiranje",
+    "emptyDescription": "Načrti za kodiranje, na katere se naročite, bodo prikazani tukaj.",
+    "sectionLive": "Aktivni načrti",
+    "sectionEnded": "Končani načrti",
+    "statusCanceled": "Odpovedano",
+    "priceMonthly": "{{amount}} na mesec",
+    "priceForDays": "{{amount}} vsakih {{days}} dni",
+    "billingDateEndedAt": "Končano dne",
+    "billingDateGraceExpires": "Odlog poteče",
+    "billingDateAccessEnds": "Dostop se konča",
+    "billingDateRenewsAt": "Obnovi se dne",
+    "attentionPastDue": "Plačilo je treba poravnati pred {{date}}.",
+    "attentionPendingCancellation": "Dostop ostane aktiven do {{date}}.",
+    "staleRefresh": "Načrtov za kodiranje ni bilo mogoče osvežiti."
   }
 }

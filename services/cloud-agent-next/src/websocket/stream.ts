@@ -19,7 +19,7 @@ import type { SessionId, EventId } from '../types/ids.js';
 import { InvalidStreamFiltersError, parseStreamFilters, matchesFilters } from './filters.js';
 import { closeWebSocketQuietly } from '../shared/websocket-close.js';
 import { isTransientDurableObjectFailure } from '@kilocode/worker-utils';
-import type { EventQueries } from '../session/queries/index.js';
+import type { SessionEventQueries } from '../control-plane/session/event-queries.js';
 import type {
   CloudStatusData,
   ConnectedEventData,
@@ -32,6 +32,7 @@ import {
   revalidateUtsSocket,
   utsSocketAuthorizationExpired,
   utsSocketLiveness,
+  utsSocketRecheckDue,
   utsSocketUncheckedGap,
   UTS_SOCKET_RETRY_CLOSE_CODE,
   utsSocketRecordFromHeaders,
@@ -74,6 +75,28 @@ export function formatStreamEvent(event: StoredEvent, sessionId: SessionId): Str
 }
 
 /**
+ * Frame a stored event for sending without re-parsing or re-stringifying an
+ * already-serialized JSON payload. Produces JSON semantically identical to
+ * `JSON.stringify({ ...formatStreamEvent(event, sessionId), eventId })`.
+ */
+function serializeStreamEvent(
+  event: StoredEvent,
+  sessionId: SessionId,
+  eventId: EventId = event.id,
+  serializedData: string = event.payload
+): string {
+  let message = `{"eventId":${JSON.stringify(eventId)}`;
+  if (event.mutation_cursor !== undefined)
+    message += `,"cursor":${JSON.stringify(event.mutation_cursor)}`;
+  if (event.execution_id) message += `,"executionId":${JSON.stringify(event.execution_id)}`;
+  message += `,"sessionId":${JSON.stringify(sessionId)}`;
+  message += `,"streamEventType":${JSON.stringify(event.stream_event_type)}`;
+  message += `,"timestamp":${JSON.stringify(new Date(event.timestamp).toISOString())}`;
+  message += `,"data":${serializedData}}`;
+  return message;
+}
+
+/**
  * Create an error message to send to client.
  *
  * @param code - Error code identifying the type of error
@@ -113,7 +136,6 @@ export type StreamHandlerOptions = {
   derivePendingInteractions?: () => Promise<ConnectedEventData['pendingInteractions']>;
   readPendingInteractions?: () => ConnectedEventData['pendingInteractions'];
   getPreparationSnapshots?: () => Promise<StoredEvent[]>;
-  reconcileMaterializedEvents?: boolean;
   getUpdateCursor?: () => number;
   getAncillaryBootstrap?: () => Promise<{ events: StoredEvent[]; omittedItemCount: number }>;
   /**
@@ -167,7 +189,7 @@ export function getConnectedStreamClientCount(state: DurableObjectState): number
 
 export function createStreamHandler(
   state: DurableObjectState,
-  eventQueries: EventQueries,
+  eventQueries: SessionEventQueries,
   sessionId: SessionId,
   options?: StreamHandlerOptions
 ) {
@@ -240,26 +262,12 @@ export function createStreamHandler(
           .info('Client stream WebSocket registered');
 
         if (!skipReplay) {
-          const replayed = await this.replayEvents(
-            server,
-            filters,
-            undefined,
-            updateCursor,
-            attachment
-          );
+          const replayed = await this.replayEvents(server, filters, updateCursor, attachment);
           if (server.readyState !== WebSocket.OPEN) {
             return new Response(null, { status: 101, webSocket: client });
           }
           if (!replayed && updateCursor !== undefined) {
             server.close(1011, 'Historical replay failed');
-            return new Response(null, { status: 101, webSocket: client });
-          }
-        }
-
-        if (options?.reconcileMaterializedEvents) {
-          await this.replayEvents(server, filters, 'updates', undefined, attachment);
-          await this.replayEvents(server, filters, 'removals', undefined, attachment);
-          if (server.readyState !== WebSocket.OPEN) {
             return new Response(null, { status: 101, webSocket: client });
           }
         }
@@ -270,14 +278,14 @@ export function createStreamHandler(
           for (const snapshot of snapshots) {
             if (!matchesFilters({ ...snapshot, id: 0 }, filters)) continue;
             sendIfAuthorized(
-              JSON.stringify({
-                ...formatStreamEvent({ ...snapshot, id: 0 }, sessionId),
-                eventId: updateCursor === undefined ? 0 : snapshot.id,
-              })
+              serializeStreamEvent(
+                snapshot,
+                sessionId,
+                updateCursor === undefined ? 0 : snapshot.id
+              )
             );
           }
         };
-        if (options?.reconcileMaterializedEvents) await sendPreparationSnapshots();
 
         const ancillary = await options?.getAncillaryBootstrap?.();
         if (!socketMaySend(server, attachment)) {
@@ -285,7 +293,7 @@ export function createStreamHandler(
         }
         for (const event of ancillary?.events ?? []) {
           if (!matchesFilters({ ...event, id: 0 }, filters)) continue;
-          sendIfAuthorized(JSON.stringify(formatStreamEvent(event, sessionId)));
+          sendIfAuthorized(serializeStreamEvent(event, sessionId));
         }
 
         const derivedPendingInteractions = options?.readPendingInteractions
@@ -357,7 +365,7 @@ export function createStreamHandler(
         if (cloudStatus) connectedData.cloudStatus = cloudStatus;
         if (sessionStatus) connectedData.sessionStatus = sessionStatus;
         if (pendingInteractions) connectedData.pendingInteractions = pendingInteractions;
-        if (options?.reconcileMaterializedEvents || updateCursor !== undefined) {
+        if (updateCursor !== undefined) {
           connectedData.activeMessageId =
             queued.find(message => message.delivery === 'sent')?.messageId ?? null;
         }
@@ -413,7 +421,7 @@ export function createStreamHandler(
             );
           }
         }
-        if (!options?.reconcileMaterializedEvents) await sendPreparationSnapshots();
+        await sendPreparationSnapshots();
 
         for (const msg of queued) {
           if (msg.terminalFailure || msg.completedAt !== undefined) continue;
@@ -506,7 +514,6 @@ export function createStreamHandler(
     async replayEvents(
       ws: WebSocket,
       filters: StreamFilters,
-      materialized?: 'updates' | 'removals',
       throughCursor = options?.getUpdateCursor?.(),
       authorization?: StreamAttachment
     ): Promise<boolean> {
@@ -515,15 +522,21 @@ export function createStreamHandler(
       let totalEventsSent = 0;
       let replayRounds = 0;
       try {
-        let cursor: EventId | undefined = materialized ? undefined : filters.fromId;
+        let cursor: EventId | undefined = filters.fromId;
         let afterCursor = throughCursor === undefined ? undefined : filters.afterCursor;
 
         for (;;) {
           if (ws.readyState !== WebSocket.OPEN) break;
           if (!socketMaySend(ws, authorization)) return false;
+          if (
+            afterCursor !== undefined &&
+            throughCursor !== undefined &&
+            afterCursor >= throughCursor
+          )
+            break;
 
           let bytesSent = 0;
-          let eventsRead = 0;
+          let batchLimitReached = false;
           replayRounds++;
 
           for (const event of eventQueries.iterateByFilters({
@@ -532,7 +545,6 @@ export function createStreamHandler(
             eventTypes: filters.eventTypes,
             startTime: filters.startTime,
             endTime: filters.endTime,
-            ...(materialized ? { materialized } : {}),
           })) {
             cursor = event.id;
             if (afterCursor !== undefined) {
@@ -540,36 +552,33 @@ export function createStreamHandler(
                 throw new Error('Historical replay did not advance its mutation cursor');
               afterCursor = event.mutation_cursor;
             }
-            eventsRead++;
-            if (
-              !materialized &&
-              options?.reconcileMaterializedEvents &&
-              event.stream_event_type === 'kilocode'
-            )
-              continue;
-            const formatted = formatStreamEvent(event, sessionId);
+            const mutationCursor = event.mutation_cursor;
+            let serializedData = event.payload;
             // Replay uses the same revisioned preview as history pages, so a
             // reconnect does not redownload the tool bodies a page omitted.
             if (
               filters.toolDisplay === 'preview' &&
               event.stream_event_type === 'kilocode' &&
-              event.mutation_cursor !== undefined
-            )
-              formatted.data = projectKilocodeEventForDisplay(
-                formatted.data,
-                event.mutation_cursor
-              );
-            const message = JSON.stringify(materialized ? { ...formatted, eventId: 0 } : formatted);
+              mutationCursor !== undefined
+            ) {
+              const parsed: unknown = JSON.parse(event.payload);
+              const projected = projectKilocodeEventForDisplay(parsed, mutationCursor);
+              if (projected !== parsed) serializedData = JSON.stringify(projected);
+            }
+            const message = serializeStreamEvent(event, sessionId, event.id, serializedData);
             if (!socketMaySend(ws, authorization)) return false;
             ws.send(message);
             bytesSent += message.length;
             totalBytesSent += message.length;
             totalEventsSent++;
 
-            if (bytesSent >= REPLAY_BATCH_BYTES) break;
+            if (bytesSent >= REPLAY_BATCH_BYTES) {
+              batchLimitReached = true;
+              break;
+            }
           }
 
-          if (eventsRead === 0) break;
+          if (!batchLimitReached) break;
         }
         logger
           .withFields({
@@ -617,6 +626,24 @@ export function createStreamHandler(
      */
     async broadcastEvent(event: StoredEvent): Promise<void> {
       const allWs = state.getWebSockets('stream');
+      let frame: string | undefined;
+      const sendFrame = (ws: WebSocket) => {
+        frame ??= serializeStreamEvent(event, sessionId);
+        ws.send(frame);
+      };
+      const logBroadcastError = (ws: WebSocket, error: unknown) => {
+        logger
+          .withFields({
+            sessionId,
+            eventId: event.id,
+            streamEventType: event.stream_event_type,
+            readyState: ws.readyState,
+            error: error instanceof Error ? error.message : String(error),
+          })
+          .error('Error broadcasting event to client stream WebSocket');
+      };
+      const due: { ws: WebSocket; attachment: StreamAttachment }[] = [];
+      const now = Date.now();
 
       for (const ws of allWs) {
         if (ws.readyState !== WebSocket.OPEN) {
@@ -628,28 +655,36 @@ export function createStreamHandler(
         try {
           const attachment = ws.deserializeAttachment() as StreamAttachment | null;
           if (!attachment) continue;
+          if (!matchesFilters(event, attachment.filters)) continue;
+          if (!socketMaySend(ws, attachment)) continue;
           if (
             attachment.utsSid !== undefined &&
             options?.checkUtsRevoked !== undefined &&
-            !(await revalidateUtsSocket(ws, attachment, options.checkUtsRevoked))
-          )
+            utsSocketRecheckDue(attachment, now)
+          ) {
+            due.push({ ws, attachment });
             continue;
-          const { filters } = attachment;
-          if (!matchesFilters(event, filters)) continue;
-
-          const formatted = formatStreamEvent(event, sessionId);
-          ws.send(JSON.stringify(formatted));
+          }
+          sendFrame(ws);
         } catch (error) {
-          logger
-            .withFields({
-              sessionId,
-              eventId: event.id,
-              streamEventType: event.stream_event_type,
-              error: error instanceof Error ? error.message : String(error),
-            })
-            .error('Error broadcasting event to client stream WebSocket');
+          logBroadcastError(ws, error);
         }
       }
+
+      const checkUtsRevoked = options?.checkUtsRevoked;
+      if (due.length === 0 || checkUtsRevoked === undefined) return;
+
+      await Promise.all(
+        due.map(async ({ ws, attachment }) => {
+          try {
+            if (!(await revalidateUtsSocket(ws, attachment, checkUtsRevoked))) return;
+            if (ws.readyState !== WebSocket.OPEN) return;
+            sendFrame(ws);
+          } catch (error) {
+            logBroadcastError(ws, error);
+          }
+        })
+      );
     },
   };
 }

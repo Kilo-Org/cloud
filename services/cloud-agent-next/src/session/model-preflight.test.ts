@@ -13,6 +13,7 @@ import { CLOUDFLARE_RUNTIME_RETIRED_MESSAGE } from '../persistence/session-metad
 import type { RuntimeTokenPreflightOutcome } from '../control-plane/session/session-do.js';
 import type { RuntimeTokenDestination } from '@kilocode/worker-utils/runtime-authorization-contract';
 import { RuntimeAuthorizationExpiredError } from '@kilocode/worker-utils/runtime-authorization';
+import { SecretUnavailableError } from '@kilocode/secrets-client';
 
 vi.mock('../sandbox-session/session-stub.js', () => ({
   getSandboxSessionStub: vi.fn(),
@@ -100,6 +101,54 @@ describe('model preflight for stored sessions', () => {
       });
     }
     expect(getSandboxSessionStub).not.toHaveBeenCalled();
+    expect(assertKiloModelAvailable).not.toHaveBeenCalled();
+  });
+
+  it('reuses prefetched metadata without another metadata read', async () => {
+    await preflightExistingPromptModel({
+      env,
+      userId: 'user-1',
+      cloudAgentSessionId: metadata.identity.sessionId,
+      procedure: 'send',
+      metadata,
+    });
+
+    expect(fetchSessionMetadata).not.toHaveBeenCalled();
+    expect(assertKiloModelAvailable).toHaveBeenCalledWith(
+      expect.objectContaining({ submittedModel: 'stored/model' })
+    );
+  });
+
+  it('still rejects retired prefetched metadata', async () => {
+    await expect(
+      preflightSessionRuntime({
+        env,
+        userId: 'user-1',
+        cloudAgentSessionId: metadata.identity.sessionId,
+        procedure: 'send',
+        metadata: {
+          ...metadata,
+          workspace: { sandboxId: 'ses-abcdef', sandboxProvider: 'cloudflare' },
+        },
+      })
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: CLOUDFLARE_RUNTIME_RETIRED_MESSAGE,
+    });
+    expect(fetchSessionMetadata).not.toHaveBeenCalled();
+  });
+
+  it('rejects prefetched metadata whose identity does not match the request', async () => {
+    await expect(
+      preflightExistingPromptModel({
+        env,
+        userId: 'other-user',
+        cloudAgentSessionId: metadata.identity.sessionId,
+        procedure: 'send',
+        metadata,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(fetchSessionMetadata).not.toHaveBeenCalled();
     expect(assertKiloModelAvailable).not.toHaveBeenCalled();
   });
 
@@ -323,4 +372,52 @@ describe('modern preflight token renewal', () => {
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(assertKiloModelAvailable).not.toHaveBeenCalled();
   });
+
+  it('treats an unavailable secret-read outcome as a retryable service unavailable', async () => {
+    getRuntimeToken.mockResolvedValue({ type: 'unavailable' });
+    await expect(
+      preflightExistingPromptModel({
+        env,
+        userId: 'user-1',
+        cloudAgentSessionId: metadata.identity.sessionId,
+        procedure: 'send',
+      })
+    ).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Could not check model availability for this session',
+    });
+    expect(getRuntimeToken).toHaveBeenCalledTimes(1);
+    expect(assertKiloModelAvailable).not.toHaveBeenCalled();
+  });
+
+  it('classifies a transient secret-read rejection as retryable service unavailable', async () => {
+    const failure = new SecretUnavailableError('unavailable');
+    getRuntimeToken.mockRejectedValue(failure);
+    await expect(
+      preflightExistingPromptModel({
+        env,
+        userId: 'user-1',
+        cloudAgentSessionId: metadata.identity.sessionId,
+        procedure: 'send',
+      })
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    expect(assertKiloModelAvailable).not.toHaveBeenCalled();
+  });
+
+  it.each(['denied', 'missing', 'not_granted'] as const)(
+    'rethrows a non-retryable secret-read failure: %s',
+    async reason => {
+      const failure = new SecretUnavailableError(reason);
+      getRuntimeToken.mockRejectedValue(failure);
+      await expect(
+        preflightExistingPromptModel({
+          env,
+          userId: 'user-1',
+          cloudAgentSessionId: metadata.identity.sessionId,
+          procedure: 'send',
+        })
+      ).rejects.toBe(failure);
+      expect(assertKiloModelAvailable).not.toHaveBeenCalled();
+    }
+  );
 });

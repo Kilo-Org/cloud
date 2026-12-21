@@ -1,4 +1,4 @@
-import { eq, desc, and, isNull, gt, notExists, or, notLike } from 'drizzle-orm';
+import { eq, desc, and, isNull, gt, exists, inArray, notExists, or, notLike } from 'drizzle-orm';
 import { z } from 'zod';
 import { db, readDb, sql } from './drizzle';
 import type { Organization } from '@kilocode/db/schema';
@@ -336,26 +336,47 @@ export async function getAdminCreditTransactionsForOrganization(
   }));
 }
 
-export async function hasUserEverPaid(kiloUserId: string): Promise<boolean> {
-  const result = await db.query.credit_transactions.findFirst({
-    where: and(
-      eq(credit_transactions.kilo_user_id, kiloUserId),
-      eq(credit_transactions.is_free, false),
-      isNull(credit_transactions.organization_id)
-    ),
-    columns: { id: true },
-  });
-  return result !== undefined;
+function paidOrganizationCondition(organizationIds: readonly Organization['id'][]) {
+  return and(
+    inArray(credit_transactions.organization_id, [...organizationIds]),
+    eq(credit_transactions.is_free, false)
+  );
+}
+
+export async function hasUserPaidPersonallyWithNoPaidOrganization(
+  kiloUserId: string,
+  directOrganizationIds: readonly Organization['id'][]
+): Promise<boolean> {
+  const personalNonFreeTransaction = db
+    .select({ id: credit_transactions.id })
+    .from(credit_transactions)
+    .where(
+      and(
+        eq(credit_transactions.kilo_user_id, kiloUserId),
+        eq(credit_transactions.is_free, false),
+        isNull(credit_transactions.organization_id)
+      )
+    );
+  const noPaidOrganization =
+    directOrganizationIds.length === 0
+      ? sql`true`
+      : notExists(
+          db
+            .select({ id: credit_transactions.id })
+            .from(credit_transactions)
+            .where(paidOrganizationCondition(directOrganizationIds))
+        );
+  const { rows } = await db.execute(
+    sql`select (case when ${exists(personalNonFreeTransaction)} then ${noPaidOrganization} else false end) as "eligible"`
+  );
+  return z.object({ eligible: z.boolean() }).parse(rows[0]).eligible;
 }
 
 export async function hasOrganizationEverPaid(
   organizationId: Organization['id']
 ): Promise<boolean> {
   const result = await db.query.credit_transactions.findFirst({
-    where: and(
-      eq(credit_transactions.organization_id, organizationId),
-      eq(credit_transactions.is_free, false)
-    ),
+    where: paidOrganizationCondition([organizationId]),
     columns: { id: true },
   });
   return result !== undefined;

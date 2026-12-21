@@ -1,5 +1,6 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import {
+  DB_MIGRATION_LEASE_TARGETS,
   DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS,
   DB_OPERATOR_STATEMENT_TIMEOUT_MIN_MS,
   DbMigrationLeaseResultSchema,
@@ -1419,6 +1420,47 @@ describe('POST /v1/ci/db-migration-lease and /revoke', () => {
     expect(fakePg.created).toHaveLength(0);
   });
 
+  it('accepts every contract lease target and rejects unknown targets', () => {
+    const directTarget = {
+      mode: 'direct',
+      host: '127.0.0.1',
+      port: 5432,
+      database: 'postgres',
+      user: 'kilo_lease_issuer',
+      passwordSecret: 'DB_MIGRATION_ISSUER_APP_PASSWORD',
+      sslMode: 'disable',
+    } as const;
+    for (const target of DB_MIGRATION_LEASE_TARGETS) {
+      expect(() =>
+        readConfig({
+          ...env,
+          DB_MIGRATION_LEASE_TARGETS: JSON.stringify({ [target]: directTarget }),
+        })
+      ).not.toThrow();
+    }
+    const allTargets = Object.fromEntries(
+      DB_MIGRATION_LEASE_TARGETS.map(target => [target, directTarget])
+    );
+    expect(() =>
+      readConfig({
+        ...env,
+        DB_MIGRATION_LEASE_TARGETS: JSON.stringify(allTargets),
+      })
+    ).not.toThrow();
+    expect(() =>
+      readConfig({
+        ...env,
+        DB_MIGRATION_LEASE_TARGETS: '{}',
+      })
+    ).not.toThrow();
+    expect(() =>
+      readConfig({
+        ...env,
+        DB_MIGRATION_LEASE_TARGETS: JSON.stringify({ unknown: directTarget }),
+      })
+    ).toThrow(/DB_MIGRATION_LEASE_TARGETS is invalid/);
+  });
+
   it('rejects sslMode other than verify-full for non-loopback hosts', () => {
     expect(() =>
       readConfig({
@@ -2061,6 +2103,71 @@ describe('PgDbMigrationClient error classification', () => {
       );
       expect(outcome.status).toBe('unavailable');
       expect(ended).toEqual(['end']);
+    } finally {
+      PgDbMigrationClient.createClient = original;
+    }
+  });
+
+  it('sends the operator access mode and validates statement timeouts before connecting', async () => {
+    const original = PgDbMigrationClient.createClient;
+    const queries: { text: string; values: string[] }[] = [];
+    let created = 0;
+    PgDbMigrationClient.createClient = async () => {
+      created++;
+      return {
+        connect: async () => {},
+        query: async (config: { text: string; values: string[] }) => {
+          queries.push(config);
+          return { rows: [] };
+        },
+        end: async () => {},
+      } as unknown as Awaited<ReturnType<typeof PgDbMigrationClient.createClient>>;
+    };
+    try {
+      const connection = {
+        mode: 'direct',
+        host: '127.0.0.1',
+        port: 5432,
+        database: 'postgres',
+        user: 'kilo_lease_issuer',
+        password: 'issuer-password',
+      } as const;
+      const params = {
+        roleName: 'kilo_ro_42_ab12cd34ef56',
+        passwordVerifier: await scramVerifier('issuer-password'),
+        validUntil: new Date(),
+        target: 'app-readonly' as const,
+      };
+      const client = new PgDbMigrationClient();
+      expect(await client.createLease(connection, params)).toEqual({
+        status: 'refused',
+        detail: 'operator lease requires a statement timeout',
+      });
+      expect(
+        (
+          await client.createLease(connection, {
+            ...params,
+            statementTimeoutMs: DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS + 1,
+          })
+        ).status
+      ).toBe('refused');
+      expect(
+        await client.createLease(connection, {
+          ...params,
+          target: 'app',
+          statementTimeoutMs: 60000,
+        })
+      ).toEqual({ status: 'refused', detail: 'migration lease takes no statement timeout' });
+      expect(created).toBe(0);
+
+      expect(
+        (await client.createLease(connection, { ...params, statementTimeoutMs: 60000 })).status
+      ).toBe('ok');
+      const create = queries.find(query =>
+        query.text.startsWith('SELECT kilo_mig_lease.create_operator_lease')
+      );
+      expect(create?.values[3]).toBe('readonly');
+      expect(create?.values[4]).toBe('60000');
     } finally {
       PgDbMigrationClient.createClient = original;
     }

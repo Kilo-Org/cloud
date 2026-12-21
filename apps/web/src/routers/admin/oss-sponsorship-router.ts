@@ -23,6 +23,7 @@ import {
   getAcceptInviteUrl,
   hashOrganizationInviteToken,
 } from '@kilocode/web-shared/lib/organizations/organizations';
+import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
 import { grantEntityCreditForCategory } from '@kilocode/web-shared/lib/promotionalCredits';
 import {
   organizationActionTarget,
@@ -504,6 +505,7 @@ export const ossSponsorshipRouter = createTRPCRouter({
         }
         return organization;
       });
+      invalidateOrganizationEntitlementCache(organizationId);
 
       await recordAdminAction(ctx, {
         action: 'oss_sponsorship.enroll',

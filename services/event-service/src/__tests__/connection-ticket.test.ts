@@ -5,7 +5,10 @@ import { signKiloToken } from '@kilocode/worker-utils';
 import { CONTROL_PLANE_DEADLINE_MS } from '@kilocode/event-service';
 import { createUtsFixture, FIXTURE_REVOKED_SUBJECT } from '@kilocode/worker-uts-auth/testing';
 import type { ConnectionTicketDO } from '../do/connection-ticket-do';
+import type { UserSessionDO } from '../do/user-session-do';
 import { TICKET_MINT_BUDGET_MS } from '../ticket-mint-budget';
+import { parseConnectionTicket, signConnectionTicket } from '../ticket-mac';
+import { getWorkerDb } from '@kilocode/db/client';
 import { selectAccountRows } from './setup';
 
 const TEST_JWT_SECRET = 'test-secret-that-is-long-enough-for-hs256';
@@ -28,7 +31,18 @@ function ticketNamespace(): DurableObjectNamespace<ConnectionTicketDO> {
     .CONNECTION_TICKET_DO;
 }
 
-type StoredTicket = { userId: string; deviceSessionId?: string; expiresAt: number };
+type StoredTicket = {
+  userId: string;
+  deviceSessionId?: string;
+  expiresAt: number;
+  utsSession?: {
+    sub: string;
+    sid: string;
+    issuedAt: number;
+    expiresAt: number;
+    kid?: string;
+  };
+};
 
 /** Stores a ticket the way `/connect-ticket` does and returns its wire form. */
 async function storeTicket(state: StoredTicket): Promise<{
@@ -40,7 +54,8 @@ async function storeTicket(state: StoredTicket): Promise<{
   const stub = ticketNamespace().get(id);
   const secret = crypto.randomUUID();
   await stub.mint({ ...state, secret });
-  return { ticket: `${id.toString()}.${secret}`, secret, stub };
+  const prefix = await signConnectionTicket(TEST_JWT_SECRET, id.toString(), state.expiresAt);
+  return { ticket: `${prefix}.${secret}`, secret, stub };
 }
 
 /** Every stored key and the alarm an object holds, proving a burned ticket left nothing behind. */
@@ -96,6 +111,7 @@ async function connect(ticket: string): Promise<Response> {
 
 it.each([false, true])('rechecks a device-bound ticket (lookup failure: %s)', async fails => {
   const log = vi.spyOn(console, fails ? 'error' : 'warn').mockImplementation(() => {});
+  serveBundle(readBundle);
   try {
     if (fails) selectAccountRows.mockRejectedValueOnce(new Error('local fixture failure'));
     else selectAccountRows.mockResolvedValueOnce([]);
@@ -109,11 +125,13 @@ it.each([false, true])('rechecks a device-bound ticket (lookup failure: %s)', as
       JSON.stringify({
         event: fails ? 'device_session_check_failed' : 'device_session_revoked',
         receiver: 'event-service',
-        stage: 'ticket_redeem',
+        stage: 'socket_admission',
       })
     );
   } finally {
     log.mockRestore();
+    if (stubSts === undefined) Reflect.deleteProperty(env, 'STS');
+    else Object.defineProperty(env, 'STS', stubSts);
   }
 });
 
@@ -159,6 +177,77 @@ describe('event-service WebSocket connection tickets', () => {
 
     expect(ticket).not.toContain('kilo.jwt.');
     expect(ticket).not.toMatch(/[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/);
+  });
+
+  it('authenticates a legacy device-bound connect-ticket with one account and device lookup', async () => {
+    const deviceSessionId = crypto.randomUUID();
+    const { token } = await signKiloToken({
+      userId: 'user-legacy-device-ticket',
+      pepper: null,
+      secret: TEST_JWT_SECRET,
+      expiresInSeconds: 3600,
+      env: workerEnv(),
+      extra: { tokenSource: 'kilo-chat', deviceSessionId },
+    });
+    vi.mocked(getWorkerDb).mockClear();
+    selectAccountRows.mockClear();
+
+    const res = await SELF.fetch('https://events.test/connect-ticket', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}` },
+    });
+
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual({ ticket: expect.any(String) });
+    expect(vi.mocked(getWorkerDb)).toHaveBeenCalledTimes(1);
+    expect(selectAccountRows).toHaveBeenCalledTimes(1);
+  });
+
+  it('looks up a device session once per upgrade and zero times without one', async () => {
+    const deviceSessionId = crypto.randomUUID();
+    const { ticket: deviceTicket } = await storeTicket({
+      userId: 'user-single-device-lookup',
+      deviceSessionId,
+      expiresAt: Date.now() + 30_000,
+    });
+    selectAccountRows.mockClear();
+    const deviceUpgrade = await connect(deviceTicket);
+    expect(deviceUpgrade.status).toBe(101);
+    expect(deviceUpgrade.headers.get('Sec-WebSocket-Protocol')).toBe(ACCEPTED_PROTOCOL);
+    expect(selectAccountRows).toHaveBeenCalledTimes(1);
+    deviceUpgrade.webSocket?.accept();
+    deviceUpgrade.webSocket?.close();
+
+    const { ticket: plainTicket } = await storeTicket({
+      userId: 'user-no-device-lookup',
+      expiresAt: Date.now() + 30_000,
+    });
+    selectAccountRows.mockClear();
+    const plainUpgrade = await connect(plainTicket);
+    expect(plainUpgrade.status).toBe(101);
+    expect(selectAccountRows).not.toHaveBeenCalled();
+    plainUpgrade.webSocket?.accept();
+    plainUpgrade.webSocket?.close();
+  });
+
+  it('rejects a non-device ticket minted before closeAllSockets even when mintedAt is spoofed', async () => {
+    const userId = 'user-ticket-revocation-watermark';
+    const ticket = await mintTicket(userId);
+    const session = env.USER_SESSION_DO.get(env.USER_SESSION_DO.idFromName(userId));
+    await session.closeAllSockets();
+    const spoofedMintedAt = Date.now() + 60_000;
+    const refused = await SELF.fetch(
+      `https://events.test/connect?ticket=${ticket}&mintedAt=${spoofedMintedAt}`,
+      { headers: { Upgrade: 'websocket', 'Sec-WebSocket-Protocol': ACCEPTED_PROTOCOL } }
+    );
+    expect(refused.status).toBe(401);
+
+    await new Promise(resolve => setTimeout(resolve, 5));
+    const freshTicket = await mintTicket(userId);
+    const accepted = await connect(freshTicket);
+    expect(accepted.status).toBe(101);
+    accepted.webSocket?.accept();
+    accepted.webSocket?.close();
   });
 
   it('accepts a fresh ticket once and echoes only the constant subprotocol', async () => {
@@ -316,10 +405,303 @@ describe('event-service WebSocket connection tickets', () => {
     }
   });
 
+  it('refuses an expired UTS access token with 401 without allocating a ticket', async () => {
+    const fixture = await createUtsFixture('production');
+    const feed = Object.getOwnPropertyDescriptor(env, 'UTS_FEED');
+    const namespace = ticketNamespace();
+    const mint = vi.spyOn(namespace, 'newUniqueId');
+    try {
+      Object.defineProperty(env, 'UTS_FEED', { configurable: true, value: fixture.feed });
+      const now = Math.floor(Date.now() / 1000);
+      const token = await fixture.mint({
+        aud: 'event-service',
+        scope: 'event-service:events.subscribe',
+        sub: 'user-uts-expired-token',
+        iat: now - 10,
+        exp: now - 1,
+      });
+      selectAccountRows.mockResolvedValueOnce([
+        {
+          api_token_pepper: null,
+          blocked_at: null,
+          blocked_reason: null,
+          device_session_active: true,
+        },
+      ]);
+      const res = await SELF.fetch('https://events.test/connect-ticket', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(res.status).toBe(401);
+      expect(mint).not.toHaveBeenCalled();
+    } finally {
+      mint.mockRestore();
+      if (feed === undefined) Reflect.deleteProperty(env, 'UTS_FEED');
+      else Object.defineProperty(env, 'UTS_FEED', feed);
+    }
+  });
+
+  it('caps a live UTS ticket expiry to the UTS token expiry', async () => {
+    const fixture = await createUtsFixture('production');
+    const feed = Object.getOwnPropertyDescriptor(env, 'UTS_FEED');
+    try {
+      Object.defineProperty(env, 'UTS_FEED', { configurable: true, value: fixture.feed });
+      const userId = 'user-uts-short-ticket';
+      const now = Math.floor(Date.now() / 1000);
+      const tokenExpiresAt = now + 5;
+      const token = await fixture.mint({
+        aud: 'event-service',
+        scope: 'event-service:events.subscribe',
+        sub: userId,
+        iat: now,
+        exp: tokenExpiresAt,
+      });
+      selectAccountRows.mockResolvedValueOnce([
+        {
+          api_token_pepper: null,
+          blocked_at: null,
+          blocked_reason: null,
+          device_session_active: true,
+        },
+      ]);
+      const res = await SELF.fetch('https://events.test/connect-ticket', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(res.status).toBe(200);
+      const { ticket } = await res.json<{ ticket: string }>();
+      const parsed = parseConnectionTicket(ticket);
+      if (parsed === null) throw new Error('expected a parseable ticket');
+      expect(parsed.expiresAt).toBe(tokenExpiresAt * 1000);
+      expect(parsed.expiresAt).toBeLessThan(Date.now() + 30_000);
+      const stub = ticketNamespace().get(ticketNamespace().idFromString(parsed.objectId));
+      const stored = await runInDurableObject(stub, async (_instance, state) =>
+        state.storage.get('ticket')
+      );
+      expect(stored).toMatchObject({
+        expiresAt: tokenExpiresAt * 1000,
+        utsSession: { sub: userId, expiresAt: tokenExpiresAt },
+      });
+    } finally {
+      if (feed === undefined) Reflect.deleteProperty(env, 'UTS_FEED');
+      else Object.defineProperty(env, 'UTS_FEED', feed);
+    }
+  });
+
+  it('rejects and burns UTS tickets whose session expired or subject mismatches', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const sid = crypto.randomUUID();
+    const expired = await storeTicket({
+      userId: 'user-uts-ticket-expired',
+      expiresAt: Date.now() + 30_000,
+      utsSession: {
+        sub: 'user-uts-ticket-expired',
+        sid,
+        issuedAt: now - 10,
+        expiresAt: now - 1,
+      },
+    });
+    expect((await connect(expired.ticket)).status).toBe(401);
+    expect((await ticketStorage(expired.stub)).keys).toEqual([]);
+
+    const mismatch = await storeTicket({
+      userId: 'user-uts-ticket-mismatch-a',
+      expiresAt: Date.now() + 30_000,
+      utsSession: {
+        sub: 'user-uts-ticket-mismatch-b',
+        sid: crypto.randomUUID(),
+        issuedAt: now,
+        expiresAt: now + 600,
+      },
+    });
+    expect((await connect(mismatch.ticket)).status).toBe(401);
+    expect((await ticketStorage(mismatch.stub)).keys).toEqual([]);
+  });
+
+  it('rechecks UTS session revocation against the feed at /connect', async () => {
+    const fixture = await createUtsFixture('production');
+    fixture.setHeadAgeSeconds(2);
+    const feed = Object.getOwnPropertyDescriptor(env, 'UTS_FEED');
+    try {
+      Object.defineProperty(env, 'UTS_FEED', { configurable: true, value: fixture.feed });
+      const userId = 'user-uts-revoked-at-connect';
+      const sid = crypto.randomUUID();
+      const token = await fixture.mint({
+        aud: 'event-service',
+        scope: 'event-service:events.subscribe',
+        sub: userId,
+        sid,
+      });
+      selectAccountRows.mockResolvedValueOnce([
+        {
+          api_token_pepper: null,
+          blocked_at: null,
+          blocked_reason: null,
+          device_session_active: true,
+        },
+      ]);
+      const post = await SELF.fetch('https://events.test/connect-ticket', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(post.status).toBe(200);
+      const { ticket } = await post.json<{ ticket: string }>();
+
+      fixture.setHeadAgeSeconds(0);
+      await fixture.setRevokedSessions([sid]);
+      expect((await connect(ticket)).status).toBe(401);
+    } finally {
+      if (feed === undefined) Reflect.deleteProperty(env, 'UTS_FEED');
+      else Object.defineProperty(env, 'UTS_FEED', feed);
+    }
+  });
+
+  it('forwards verified UTS session metadata and closes the socket when revoked on alarm', async () => {
+    const fixture = await createUtsFixture('production');
+    fixture.setHeadAgeSeconds(2);
+    const feed = Object.getOwnPropertyDescriptor(env, 'UTS_FEED');
+    try {
+      Object.defineProperty(env, 'UTS_FEED', { configurable: true, value: fixture.feed });
+      const userId = 'user-uts-socket-revoked';
+      const sid = crypto.randomUUID();
+      const token = await fixture.mint({
+        aud: 'event-service',
+        scope: 'event-service:events.subscribe',
+        sub: userId,
+        sid,
+      });
+      selectAccountRows.mockResolvedValueOnce([
+        {
+          api_token_pepper: null,
+          blocked_at: null,
+          blocked_reason: null,
+          device_session_active: true,
+        },
+      ]);
+      const post = await SELF.fetch('https://events.test/connect-ticket', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(post.status).toBe(200);
+      const { ticket } = await post.json<{ ticket: string }>();
+      const upgrade = await connect(ticket);
+      expect(upgrade.status).toBe(101);
+      const ws = upgrade.webSocket!;
+      ws.accept();
+      try {
+        const session = env.USER_SESSION_DO.get(env.USER_SESSION_DO.idFromName(userId));
+        const forwarded = await runInDurableObject(session, async (_instance, state) => ({
+          attachment: state.getWebSockets()[0]?.deserializeAttachment(),
+          alarm: await state.storage.getAlarm(),
+        }));
+        expect(forwarded.attachment).toMatchObject({ utsSid: sid, utsSub: userId });
+        expect(forwarded.alarm).toBeTypeOf('number');
+
+        fixture.setHeadAgeSeconds(0);
+        await fixture.setRevokedSessions([sid]);
+        const closed = new Promise<number>(resolve => {
+          ws.addEventListener('close', event => resolve(event.code));
+        });
+        await runInDurableObject(session, async instance => {
+          await instance.alarm();
+        });
+        expect(await closed).toBe(1008);
+      } finally {
+        ws.close();
+      }
+    } finally {
+      if (feed === undefined) Reflect.deleteProperty(env, 'UTS_FEED');
+      else Object.defineProperty(env, 'UTS_FEED', feed);
+    }
+  });
+
+  it('strips client-supplied internal UTS headers from legacy socket upgrades', async () => {
+    const userId = 'user-legacy-forged-uts';
+    const ticket = await mintTicket(userId);
+    const now = Math.floor(Date.now() / 1000);
+    const res = await SELF.fetch(`https://events.test/connect?ticket=${ticket}`, {
+      headers: {
+        Upgrade: 'websocket',
+        'Sec-WebSocket-Protocol': ACCEPTED_PROTOCOL,
+        'x-kilo-uts-sub': userId,
+        'x-kilo-uts-sid': crypto.randomUUID(),
+        'x-kilo-uts-issued-at': String(now),
+        'x-kilo-uts-expires-at': String(now + 600),
+        'x-kilo-uts-kid': 'uts-token-forged',
+      },
+    });
+    expect(res.status).toBe(101);
+    const ws = res.webSocket!;
+    ws.accept();
+    try {
+      const session = env.USER_SESSION_DO.get(env.USER_SESSION_DO.idFromName(userId));
+      const attachments = await runInDurableObject(session, async (_instance, state) =>
+        state.getWebSockets().map(socket => socket.deserializeAttachment())
+      );
+      expect(attachments).toEqual([{ contexts: [], seq: 0, acked: 0, ackReceived: false }]);
+    } finally {
+      ws.close();
+    }
+  });
+
+  it('answers retryable 503 when the revocation feed is unavailable at /connect', async () => {
+    const fixture = await createUtsFixture('production');
+    const feed = Object.getOwnPropertyDescriptor(env, 'UTS_FEED');
+    try {
+      Object.defineProperty(env, 'UTS_FEED', { configurable: true, value: fixture.feed });
+      const userId = 'user-uts-feed-down-at-connect';
+      const token = await fixture.mint({
+        aud: 'event-service',
+        scope: 'event-service:events.subscribe',
+        sub: userId,
+      });
+      selectAccountRows.mockResolvedValueOnce([
+        {
+          api_token_pepper: null,
+          blocked_at: null,
+          blocked_reason: null,
+          device_session_active: true,
+        },
+      ]);
+      const post = await SELF.fetch('https://events.test/connect-ticket', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(post.status).toBe(200);
+      const { ticket } = await post.json<{ ticket: string }>();
+
+      fixture.setAvailable(false);
+      const res = await connect(ticket);
+      expect(res.status).toBe(503);
+      expect(res.headers.get('retry-after')).toBe('5');
+    } finally {
+      if (feed === undefined) Reflect.deleteProperty(env, 'UTS_FEED');
+      else Object.defineProperty(env, 'UTS_FEED', feed);
+    }
+  });
+
   it('rejects invalid tickets', async () => {
     const res = await connect('not-a-real-ticket');
 
     expect(res.status).toBe(401);
+  });
+
+  it('rejects a forged 64-hex ticket without touching ConnectionTicketDO', async () => {
+    const namespace = ticketNamespace();
+    const idFromString = vi.spyOn(namespace, 'idFromString');
+    const get = vi.spyOn(namespace, 'get');
+    const expiresHex = (Date.now() + 30_000).toString(16);
+    const forged = `${'a'.repeat(64)}_${expiresHex}_${'b'.repeat(64)}.${crypto.randomUUID()}`;
+    try {
+      const res = await connect(forged);
+
+      expect(res.status).toBe(401);
+      expect(idFromString).not.toHaveBeenCalled();
+      expect(get).not.toHaveBeenCalled();
+    } finally {
+      idFromString.mockRestore();
+      get.mockRestore();
+    }
   });
 
   it('rejects stale tickets', async () => {
@@ -338,9 +720,9 @@ describe('event-service WebSocket connection tickets', () => {
       userId: 'user-ticket-wrong-secret',
       expiresAt: Date.now() + 30_000,
     });
-    const [objectId] = ticket.split('.');
+    const [prefix] = ticket.split('.');
 
-    const forged = await connect(`${objectId}.${crypto.randomUUID()}`);
+    const forged = await connect(`${prefix}.${crypto.randomUUID()}`);
     expect(forged.status).toBe(401);
 
     const genuine = await connect(ticket);
@@ -462,6 +844,115 @@ describe('event-service WebSocket connection tickets', () => {
 
     await expect(runDurableObjectAlarm(stub)).resolves.toBe(true);
 
+    await expect(ticketStorage(stub)).resolves.toEqual({
+      ticket: undefined,
+      sentinel: undefined,
+      alarm: null,
+      keys: [],
+    });
+  });
+
+  it('issues mint storage writes in the same turn so the runtime coalesces them', async () => {
+    const stub = ticketNamespace().get(ticketNamespace().newUniqueId());
+    await runInDurableObject(stub, async (instance, state) => {
+      const order: string[] = [];
+      const putPending = Promise.withResolvers<void>();
+      const put = vi.spyOn(state.storage, 'put').mockImplementation(async () => {
+        order.push('put');
+        await putPending.promise;
+      });
+      const setAlarm = vi.spyOn(state.storage, 'setAlarm').mockImplementation(async () => {
+        order.push('setAlarm');
+      });
+      try {
+        const minting = instance.mint({
+          userId: 'user-ticket-mint-coalesce',
+          secret: crypto.randomUUID(),
+          expiresAt: Date.now() + 30_000,
+        });
+        await Promise.resolve();
+        expect(order).toEqual(['put', 'setAlarm']);
+        putPending.resolve();
+        await minting;
+      } finally {
+        putPending.resolve();
+        put.mockRestore();
+        setAlarm.mockRestore();
+      }
+    });
+  });
+
+  it('consumes a ticket with one read and coalesced cleanup, without a transaction', async () => {
+    const stub = ticketNamespace().get(ticketNamespace().newUniqueId());
+    const secret = crypto.randomUUID();
+    await runInDurableObject(stub, async (instance, state) => {
+      await state.storage.put('ticket', {
+        userId: 'user-ticket-consume-writes',
+        secret,
+        expiresAt: Date.now() + 30_000,
+      });
+      const order: string[] = [];
+      const alarmStarted = Promise.withResolvers<void>();
+      const alarmPending = Promise.withResolvers<void>();
+      const transaction = vi.spyOn(state.storage, 'transaction');
+      const del = vi.spyOn(state.storage, 'delete');
+      const deleteAlarm = vi.spyOn(state.storage, 'deleteAlarm').mockImplementation(async () => {
+        order.push('deleteAlarm');
+        alarmStarted.resolve();
+        await alarmPending.promise;
+      });
+      const deleteAll = vi.spyOn(state.storage, 'deleteAll').mockImplementation(async () => {
+        order.push('deleteAll');
+      });
+      try {
+        const consuming = instance.consume(secret);
+        await alarmStarted.promise;
+        expect(order).toEqual(['deleteAlarm', 'deleteAll']);
+        alarmPending.resolve();
+        await expect(consuming).resolves.toEqual({ userId: 'user-ticket-consume-writes' });
+        expect(transaction).not.toHaveBeenCalled();
+        expect(del).not.toHaveBeenCalled();
+      } finally {
+        alarmPending.resolve();
+        transaction.mockRestore();
+        del.mockRestore();
+        deleteAlarm.mockRestore();
+        deleteAll.mockRestore();
+      }
+    });
+  });
+
+  it('clears expired ticket storage on alarm without a redundant deleteAlarm', async () => {
+    const stub = ticketNamespace().get(ticketNamespace().newUniqueId());
+    await runInDurableObject(stub, async (instance, state) => {
+      await state.storage.put('ticket', {
+        userId: 'user-ticket-alarm-writes',
+        secret: crypto.randomUUID(),
+        expiresAt: Date.now() - 1,
+      });
+      const deleteAlarm = vi.spyOn(state.storage, 'deleteAlarm');
+      const deleteAll = vi.spyOn(state.storage, 'deleteAll');
+      try {
+        await instance.alarm();
+        expect(deleteAll).toHaveBeenCalledTimes(1);
+        expect(deleteAlarm).not.toHaveBeenCalled();
+      } finally {
+        deleteAlarm.mockRestore();
+        deleteAll.mockRestore();
+      }
+    });
+  });
+
+  it('returns a ticket payload to at most one concurrent consumer', async () => {
+    const { stub, secret } = await storeTicket({
+      userId: 'user-ticket-concurrent-consume',
+      expiresAt: Date.now() + 30_000,
+    });
+
+    const results = await Promise.all([stub.consume(secret), stub.consume(secret)]);
+
+    expect(results).toContainEqual({ userId: 'user-ticket-concurrent-consume' });
+    expect(results.filter(result => result === null)).toHaveLength(1);
     await expect(ticketStorage(stub)).resolves.toEqual({
       ticket: undefined,
       sentinel: undefined,
@@ -616,6 +1107,330 @@ describe('event-service WebSocket connection tickets', () => {
     },
     20_000
   );
+
+  it('allocates no ticket object when the signer bundle recovers after the deadline', async () => {
+    // A cold isolate whose bundle read answers only after the 8 s mint budget: the route
+    // answers its retryable 503 at the deadline, and the late recovery must not go on to
+    // allocate a ticket object for a ticket nobody receives.
+    const released = Promise.withResolvers<void>();
+    serveBundle(() =>
+      released.promise.then(
+        () =>
+          ({
+            status: 'ok',
+            workload: 'event-service',
+            environment: 'production',
+            etag: '"0123456789abcdef"',
+            stale: false,
+            fetchedAt: '2026-11-27T00:00:00.000Z',
+            secrets: { NEXTAUTH_SECRET: { value: TEST_JWT_SECRET, version: 1 } },
+            missing: [],
+          }) as const
+      )
+    );
+    const allocate = vi.spyOn(ticketNamespace(), 'newUniqueId');
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const token = await chatToken('user-ticket-late-recovery');
+    try {
+      const res = await SELF.fetch('https://events.test/connect-ticket', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(res.status).toBe(503);
+      await expect(res.json()).resolves.toEqual({ error: 'Ticket mint failed' });
+
+      released.resolve();
+      // Give the still-running request work time to finish authentication and (without the
+      // deadline guard) allocate its ticket object.
+      await new Promise(resolve => setTimeout(resolve, 500));
+      expect(allocate).not.toHaveBeenCalled();
+    } finally {
+      released.resolve();
+      allocate.mockRestore();
+      error.mockRestore();
+      log.mockRestore();
+    }
+  }, 20_000);
+
+  it('answers 503 when the legacy signer read is transiently unavailable', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    readBundle.mockResolvedValueOnce({
+      status: 'ok',
+      workload: 'event-service',
+      environment: 'production',
+      etag: '"0123456789abcdef"',
+      stale: true,
+      fetchedAt: new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString(),
+      secrets: { NEXTAUTH_SECRET: { value: TEST_JWT_SECRET, version: 1 } },
+      missing: [],
+    });
+    const token = await chatToken('user-ticket-transient-sts');
+    try {
+      const res = await SELF.fetch('https://events.test/connect-ticket', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+      });
+
+      expect(res.status).toBe(503);
+      await expect(res.json()).resolves.toEqual({ error: 'Ticket mint failed' });
+      expect(log).toHaveBeenCalledWith(
+        expect.stringContaining('"outcome":"auth_unavailable","stage":"legacy_auth"')
+      );
+    } finally {
+      error.mockRestore();
+      log.mockRestore();
+    }
+  });
+
+  it('answers 500 when the legacy signer read is permanently denied', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    readBundle.mockResolvedValueOnce({ status: 'denied', reason: 'unknown_workload' });
+    const token = await chatToken('user-ticket-denied-sts');
+    try {
+      const res = await SELF.fetch('https://events.test/connect-ticket', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+      });
+
+      expect(res.status).toBe(500);
+      await expect(res.json()).resolves.toEqual({ error: 'Ticket mint failed' });
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it('answers 503 with Retry-After and a sanitized reason when the mint throws an internal reference error', async () => {
+    const namespace = ticketNamespace();
+    const realGet = namespace.get.bind(namespace);
+    const reference = 'reference-that-must-not-be-logged';
+    const get = vi.spyOn(namespace, 'get').mockImplementation((id, options) =>
+      id.name === undefined
+        ? ({
+            mint: async () => {
+              throw new Error(`internal error; reference = ${reference}`);
+            },
+          } as unknown as DurableObjectStub<ConnectionTicketDO>)
+        : realGet(id, options)
+    );
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const token = await chatToken('user-ticket-internal-error');
+    try {
+      const res = await SELF.fetch('https://events.test/connect-ticket', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+      });
+
+      expect(res.status).toBe(503);
+      expect(res.headers.get('Retry-After')).toBe('5');
+      await expect(res.json()).resolves.toEqual({ error: 'Ticket mint failed' });
+      const durations = log.mock.calls
+        .map(call => call[0])
+        .filter((line): line is string => typeof line === 'string')
+        .flatMap(line => {
+          try {
+            return [JSON.parse(line) as Record<string, unknown>];
+          } catch {
+            return [];
+          }
+        })
+        .filter(line => line.route === '/connect-ticket');
+      expect(durations).toEqual([
+        expect.objectContaining({
+          status: 503,
+          outcome: 'mint_unavailable',
+          stage: 'do_mint',
+          reason: 'do_internal_error',
+        }),
+      ]);
+      const serialized = JSON.stringify(log.mock.calls);
+      expect(serialized).not.toContain(reference);
+      expect(serialized).not.toContain(token);
+      expect(serialized).not.toContain('user-ticket-internal-error');
+    } finally {
+      get.mockRestore();
+      log.mockRestore();
+    }
+  });
+
+  it('answers 503 with Retry-After when ticket consume throws an internal reference error', async () => {
+    const { ticket } = await storeTicket({
+      userId: 'user-ticket-consume-internal-error',
+      expiresAt: Date.now() + 30_000,
+    });
+    const reference = 'ticket-reference-that-must-not-be-logged';
+    const get = vi.spyOn(ticketNamespace(), 'get').mockReturnValue({
+      consume: async () => {
+        throw new Error(`internal error; reference = ${reference}`);
+      },
+    } as unknown as DurableObjectStub<ConnectionTicketDO>);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const res = await connect(ticket);
+
+      expect(res.status).toBe(503);
+      expect(res.headers.get('Retry-After')).toBe('5');
+      await expect(res.json()).resolves.toEqual({ error: 'Service temporarily unavailable' });
+      expect(error).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'ticket_do_unavailable',
+          receiver: 'event-service',
+          stage: 'ticket_consume',
+          reason: 'do_internal_error',
+        })
+      );
+      expect(JSON.stringify(error.mock.calls)).not.toContain(reference);
+    } finally {
+      get.mockRestore();
+      error.mockRestore();
+    }
+  });
+
+  it('answers 503 with Retry-After when USER_SESSION_DO.fetch throws an internal reference error', async () => {
+    const namespace = env.USER_SESSION_DO;
+    const reference = 'session-reference-that-must-not-be-logged';
+    const get = vi.spyOn(namespace, 'get').mockReturnValue({
+      fetch: async () => {
+        throw new Error(`internal error; reference = ${reference}`);
+      },
+    } as unknown as DurableObjectStub<UserSessionDO>);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const { ticket } = await storeTicket({
+        userId: 'user-ticket-transient-do-internal-error',
+        expiresAt: Date.now() + 30_000,
+      });
+
+      const res = await connect(ticket);
+
+      expect(res.status).toBe(503);
+      expect(res.headers.get('Retry-After')).toBe('5');
+      await expect(res.json()).resolves.toEqual({ error: 'Service temporarily unavailable' });
+      expect(error).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'session_do_unavailable',
+          receiver: 'event-service',
+          stage: 'ticket_redeem',
+          errorClass: 'Error',
+        })
+      );
+      expect(JSON.stringify(error.mock.calls)).not.toContain(reference);
+    } finally {
+      error.mockRestore();
+      get.mockRestore();
+    }
+  });
+
+  it('answers 503 when USER_SESSION_DO.fetch fails transiently', async () => {
+    const namespace = env.USER_SESSION_DO;
+    const get = vi.spyOn(namespace, 'get').mockReturnValue({
+      fetch: async () => {
+        throw new Error('Durable Object is overloaded. Too much data queued.');
+      },
+    } as unknown as ReturnType<typeof namespace.get>);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const { ticket } = await storeTicket({
+        userId: 'user-ticket-transient-do',
+        expiresAt: Date.now() + 30_000,
+      });
+
+      const res = await connect(ticket);
+      expect(res.status).toBe(503);
+      await expect(res.json()).resolves.toEqual({ error: 'Service temporarily unavailable' });
+      expect(error).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'session_do_unavailable',
+          receiver: 'event-service',
+          stage: 'ticket_redeem',
+          errorClass: 'Error',
+        })
+      );
+      expect(JSON.stringify(error.mock.calls)).not.toContain('user-ticket-transient-do');
+    } finally {
+      error.mockRestore();
+      get.mockRestore();
+    }
+  });
+
+  it('answers 500 when USER_SESSION_DO.fetch fails non-transiently', async () => {
+    const namespace = env.USER_SESSION_DO;
+    const get = vi.spyOn(namespace, 'get').mockReturnValue({
+      fetch: async () => {
+        throw new Error('Session storage is corrupt');
+      },
+    } as unknown as ReturnType<typeof namespace.get>);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const { ticket } = await storeTicket({
+        userId: 'user-ticket-rejected-do',
+        expiresAt: Date.now() + 30_000,
+      });
+
+      const res = await connect(ticket);
+      expect(res.status).toBe(500);
+      await expect(res.json()).resolves.toEqual({ error: 'Internal server error' });
+      expect(error).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'unhandled_request_error',
+          method: 'GET',
+          route: '/connect',
+          errorClass: 'Error',
+        })
+      );
+      expect(JSON.stringify(error.mock.calls)).not.toContain('Session storage is corrupt');
+    } finally {
+      error.mockRestore();
+      get.mockRestore();
+    }
+  });
+
+  it('returns a refused bearer response unchanged and logs its status once', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const token = `kilo_pat_${'A'.repeat(49)}`;
+
+    try {
+      const res = await SELF.fetch('https://events.test/connect-ticket', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+      });
+
+      expect(res.status).toBe(401);
+      expect(res.headers.get('www-authenticate')).toContain('Bearer');
+      await expect(res.json()).resolves.toEqual({ error: 'invalid_token' });
+      const durations = log.mock.calls
+        .map(call => call[0])
+        .filter((line): line is string => typeof line === 'string')
+        .flatMap(line => {
+          try {
+            return [JSON.parse(line) as Record<string, unknown>];
+          } catch {
+            return [];
+          }
+        })
+        .filter(line => line.route === '/connect-ticket');
+      expect(durations).toEqual([
+        expect.objectContaining({
+          route: '/connect-ticket',
+          method: 'POST',
+          status: res.status,
+          outcome: 'refused',
+          stage: 'bearer_gate',
+        }),
+      ]);
+      expect(Object.keys(durations[0]!).sort()).toEqual([
+        'durationMs',
+        'method',
+        'outcome',
+        'route',
+        'stage',
+        'status',
+      ]);
+    } finally {
+      log.mockRestore();
+    }
+  });
 
   it('emits one allow-listed duration line per mint, stripped of query and identity', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);

@@ -4,7 +4,7 @@
   "name": "auto-routing",
   "main": "src/index.ts",
   "compatibility_date": "2026-05-15",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "webcrypto_modern_algorithms"],
   "workers_dev": false,
   "preview_urls": false,
   "logpush": true,
@@ -40,8 +40,8 @@
     "KILO_WEB_API_BASE_URL": "https://app.kilo.ai",
     // Production pins STS on these edges (a production `STS_ENVIRONMENT`): the benchmark Worker
     // admits only `auto-routing-benchmark:*` tokens, and web `/api/internal/usage/record` admits
-    // only `web:usage.classifier.record`. `WEB_INTERNAL_AUTH` therefore governs local
-    // development only and is declared in dev/local/auth/worker.ts.
+    // only `web:usage.classifier.record`. The local stack mints the same token from its loopback
+    // STS (`webInternalSender`).
     "KILO_AI_GATEWAY_BASE_URL": "https://ai-gateway.kilo.ai",
     // Every runtime secret read goes through the `STS` binding, in production and under
     // `pnpm dev` (whose local renderer binds a local STS).

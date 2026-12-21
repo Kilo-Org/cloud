@@ -15,7 +15,7 @@ tokens.
 ## 1. Mint a token
 
 1. Open `https://app.kilo.ai/admin/read-proxy` and complete the passkey check.
-2. Select one target service (`db`, `axiom`, `sentry`, `r2`, or `analytics-engine`), give the token
+2. Select one target service (`db`, `axiom`, `sentry`, `r2`, `analytics-engine`, `pylon`, or `posthog`), give the token
    a descriptive name, and pick a TTL (`1`, `7`, or `30` days).
    - For `r2`, select the specific bucket(s) the token may read; bucket scope is fixed at mint time.
 3. Click **Mint Token** (completing the passkey check if prompted) and copy the token
@@ -48,6 +48,13 @@ them as CLI flags.
 | `sentry` | `KILO_READ_SENTRY_TOKEN` | `sentry` | `/v1/sentry/projects/list`, `/v1/sentry/issues/list`, `/v1/sentry/issues/get`, `/v1/sentry/issues/events`, `/v1/sentry/events/get`, `/v1/sentry/releases/get` |
 | `r2` | `KILO_READ_R2_TOKEN` | `r2` | `/v1/r2/list`, `/v1/r2/head`, `/v1/r2/get` |
 | `analytics-engine` | `KILO_READ_ANALYTICS_ENGINE_TOKEN` | `ae` | `/v1/analytics-engine/sql` |
+| `pylon` | `KILO_READ_PYLON_TOKEN` | `pylon` | `/v1/pylon/issues/search`, `/v1/pylon/issues/get`, `/v1/pylon/issues/messages` |
+| `posthog` | `KILO_READ_POSTHOG_TOKEN` | `posthog` | `/v1/posthog/flags/list`, `/v1/posthog/flags/get`, `/v1/posthog/flags/status`, `/v1/posthog/flags/dependents`, `/v1/posthog/flags/scheduled-changes` |
+
+`posthog` reads feature-flag metadata from one server-pinned PostHog project. Responses are
+privacy-projected: property filter values, payload values, creator data, and status reasons never
+leave the Worker. The `kwf-scanner` and `kwf-fixer-launcher` workloads can also call these routes
+with an STS access token (`internal-read-proxy:posthog.read`).
 
 Examples (run `node scripts/kilo-read.mjs --help` for all flags):
 
@@ -57,7 +64,14 @@ node scripts/kilo-read.mjs apl "['kilo-audit'] | summarize count()" --since 1h
 node scripts/kilo-read.mjs sentry projects
 node scripts/kilo-read.mjs r2 ls cloud-agent-runtime --limit 10
 node scripts/kilo-read.mjs ae "SHOW TABLES"
+node scripts/kilo-read.mjs pylon search --days 7
+node scripts/kilo-read.mjs pylon get <issue-id>
+node scripts/kilo-read.mjs posthog flags --active STALE
 ```
+
+Pylon answers are support-issue projections: requester, assignee, account, team, email, link, and
+attachment fields are dropped, and free text is HTML-stripped with emails, credentials, payment
+identifiers, amounts, and phone numbers redacted.
 
 For raw HTTP requests, send `POST` with `Authorization: Bearer <token>` and
 `Content-Type: application/json`.
@@ -75,9 +89,9 @@ codes:
 | Area | Location |
 |---|---|
 | Bot skill (post-setup usage) | `services/internal-read-proxy/SKILL.md` |
-| API contracts, paths, allowlists, and limits | `packages/sts-contracts/src/internal-read-proxy.ts`, `packages/sts-contracts/src/internal-read-proxy-{axiom,sentry,r2,analytics-engine}.ts` |
+| API contracts, paths, allowlists, and limits | `packages/sts-contracts/src/internal-read-proxy.ts`, `packages/sts-contracts/src/internal-read-proxy-{axiom,sentry,r2,analytics-engine,pylon,posthog}.ts` |
 | R2 bucket catalog | `packages/sts-contracts/src/internal-read-proxy-r2-buckets.ts` |
 | CLI entrypoint and per-service commands | `scripts/kilo-read.mjs`, `scripts/kilo-read/` |
-| Worker routing, auth, and service backends | `services/internal-read-proxy/src/routes.ts`, `services/internal-read-proxy/src/{db,axiom,sentry,r2,analytics-engine}/` |
+| Worker routing, auth, and service backends | `services/internal-read-proxy/src/routes.ts`, `services/internal-read-proxy/src/{db,axiom,sentry,r2,analytics-engine,pylon,posthog}/` |
 | Admin UI and token management router | `apps/web/src/app/admin/read-proxy/page.tsx`, `apps/web/src/routers/admin-read-proxy-router.ts` |
 | Postgres read-only role and table grants | `services/sts/sql/setup-internal-read-proxy.sql` |

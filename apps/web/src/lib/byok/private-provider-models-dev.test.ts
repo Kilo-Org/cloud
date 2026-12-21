@@ -1,9 +1,29 @@
-import { describe, expect, test } from '@jest/globals';
+import { beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { ByokPrivateProviderDefinitionSchema } from '@kilocode/db/schema-types';
+import { createByokPrivateProviderDirectProvider } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/direct-provider';
 import { getByokPrivateModelRoute } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/route';
-import type { ImportedByokPrivateModel } from '@/lib/byok/types';
 import {
+  ByokPrivateProviderModelsDevProposalSchema,
+  type ImportedByokPrivateModel,
+} from '@/lib/byok/types';
+import type { ModelsDevCatalog } from '@/lib/providers/direct-byok/models-dev';
+import {
+  applyModelsDevProposal,
+  buildPrivateProviderDefinition,
+  toPrivateProviderForm,
+} from './private-provider-form';
+import {
+  invalidateModelsDevCanonicalIdIndexCache,
+  invalidateModelsDevCatalogCache,
+  invalidateModelsDevProviderSummariesCache,
   listModelsDevProvidersForPrivateProvider,
+  loadModelsDevCatalogForPrivateProvider,
+  loadModelsDevProvidersForPrivateProvider,
+  MODELS_DEV_CANONICAL_ID_INDEX_CACHE_MAX_ENTRIES,
+  MODELS_DEV_CANONICAL_ID_INDEX_CACHE_TTL_MS,
+  MODELS_DEV_CATALOG_CACHE_TTL_MS,
+  MODELS_DEV_PROVIDER_SUMMARIES_CACHE_MAX_ENTRIES,
+  MODELS_DEV_PROVIDER_SUMMARIES_CACHE_TTL_MS,
   proposeByokPrivateProviderFromModelsDev,
 } from './private-provider-models-dev';
 import { applyModelsDevPlaceholders } from './private-provider-models-dev-placeholders';
@@ -263,6 +283,10 @@ describe('suggested credentials type', () => {
 });
 
 describe('listModelsDevProvidersForPrivateProvider', () => {
+  beforeEach(() => {
+    invalidateModelsDevProviderSummariesCache();
+  });
+
   test('lists providers with importable models by name, with their model counts', () => {
     expect(listModelsDevProvidersForPrivateProvider(CATALOG)).toEqual([
       { id: 'amazon-bedrock', name: 'Amazon Bedrock', model_count: 5 },
@@ -282,9 +306,334 @@ describe('listModelsDevProvidersForPrivateProvider', () => {
       []
     );
   });
+
+  test('counts only models a proposal would import', async () => {
+    const catalog = {
+      custom: {
+        name: 'Custom',
+        npm: '@ai-sdk/openai',
+        models: {
+          usable: { id: 'usable' },
+          deprecated: { id: 'deprecated', status: 'deprecated' },
+          noTools: { id: 'no-tools', tool_call: false },
+        },
+      },
+    };
+
+    expect(listModelsDevProvidersForPrivateProvider(catalog)).toEqual([
+      { id: 'custom', name: 'Custom', model_count: 1 },
+    ]);
+    const proposal = await proposeByokPrivateProviderFromModelsDev(catalog, 'custom', noCatalogIds);
+    expect(proposal?.definition.models.map(model => model.internal_id)).toEqual(['usable']);
+  });
+
+  test('counts models without reading deep-parsed model fields or allocating raw models', () => {
+    const ignoredField = () => {
+      throw new Error('summary counting must not read pricing or reasoning options');
+    };
+    const catalog = {
+      custom: {
+        name: 'Custom',
+        npm: '@ai-sdk/openai',
+        models: {
+          m: {
+            id: 'm',
+            get cost() {
+              return ignoredField();
+            },
+            get reasoning_options() {
+              return ignoredField();
+            },
+          },
+        },
+      },
+    };
+
+    expect(listModelsDevProvidersForPrivateProvider(catalog)).toEqual([
+      { id: 'custom', name: 'Custom', model_count: 1 },
+    ]);
+  });
+
+  test('serves repeated catalog lookups from cache and isolates caller mutations', () => {
+    const catalog = JSON.parse(JSON.stringify(CATALOG)) as Record<string, unknown>;
+    const first = listModelsDevProvidersForPrivateProvider(catalog);
+    const expected = first.map(summary => ({ ...summary }));
+    first[0].name = 'Mutated';
+    first.push({ id: 'injected', name: 'Injected', model_count: 1 });
+
+    const anthropic = catalog.anthropic as { models: Record<string, unknown> };
+    anthropic.models = {};
+    expect(listModelsDevProvidersForPrivateProvider(catalog)).toEqual(expected);
+  });
+
+  test('expires cached summaries after the TTL', () => {
+    const now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    try {
+      const catalog = JSON.parse(JSON.stringify(CATALOG)) as Record<string, unknown>;
+      const anthropic = catalog.anthropic as { models: Record<string, unknown> };
+      const expected = listModelsDevProvidersForPrivateProvider(catalog);
+      anthropic.models = {};
+      expect(listModelsDevProvidersForPrivateProvider(catalog)).toEqual(expected);
+
+      now.mockReturnValue(1_000_000 + MODELS_DEV_PROVIDER_SUMMARIES_CACHE_TTL_MS + 1);
+      expect(listModelsDevProvidersForPrivateProvider(catalog)).not.toContainEqual(
+        expect.objectContaining({ id: 'anthropic' })
+      );
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  test('prunes expired entries when another catalog is cached', () => {
+    const makeCatalog = (id: string) => ({
+      [id]: { name: id.toUpperCase(), models: { m: { id: 'm' } } },
+    });
+    const now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    try {
+      const stale = Array.from(
+        { length: MODELS_DEV_PROVIDER_SUMMARIES_CACHE_MAX_ENTRIES - 1 },
+        (_, index) => makeCatalog(`stale${index}`)
+      );
+      for (const catalog of stale) listModelsDevProvidersForPrivateProvider(catalog);
+
+      now.mockReturnValue(1_000_000 + MODELS_DEV_PROVIDER_SUMMARIES_CACHE_TTL_MS - 2);
+      const valid = makeCatalog('valid');
+      expect(listModelsDevProvidersForPrivateProvider(valid)).toEqual([
+        { id: 'valid', name: 'VALID', model_count: 1 },
+      ]);
+
+      // Touch the stale entries so they are newer than the still-valid entry.
+      now.mockReturnValue(1_000_000 + MODELS_DEV_PROVIDER_SUMMARIES_CACHE_TTL_MS - 1);
+      for (const catalog of stale) listModelsDevProvidersForPrivateProvider(catalog);
+
+      now.mockReturnValue(1_000_000 + MODELS_DEV_PROVIDER_SUMMARIES_CACHE_TTL_MS + 1);
+      listModelsDevProvidersForPrivateProvider(makeCatalog('new'));
+
+      const validCatalog = valid.valid as unknown as {
+        models: Record<string, unknown>;
+      };
+      validCatalog.models = {};
+      expect(listModelsDevProvidersForPrivateProvider(valid)).toEqual([
+        { id: 'valid', name: 'VALID', model_count: 1 },
+      ]);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  test('evicts the least recently used summaries at the max entry count', () => {
+    const makeCatalog = (id: string) => ({
+      [id]: { name: id.toUpperCase(), models: { m: { id: 'm' } } },
+    });
+    const catalogs = Array.from(
+      { length: MODELS_DEV_PROVIDER_SUMMARIES_CACHE_MAX_ENTRIES + 1 },
+      (_, index) => makeCatalog(`p${index}`)
+    );
+    const max = MODELS_DEV_PROVIDER_SUMMARIES_CACHE_MAX_ENTRIES;
+    for (let index = 0; index < max; index++) {
+      expect(listModelsDevProvidersForPrivateProvider(catalogs[index])).toEqual([
+        { id: `p${index}`, name: `P${index}`, model_count: 1 },
+      ]);
+    }
+    // Touch the first entry so the second becomes least recently used.
+    listModelsDevProvidersForPrivateProvider(catalogs[0]);
+    listModelsDevProvidersForPrivateProvider(catalogs[max]);
+
+    const evicted = catalogs[1] as unknown as Record<string, { models: Record<string, unknown> }>;
+    evicted.p1.models = {};
+    expect(listModelsDevProvidersForPrivateProvider(catalogs[1])).toEqual([]);
+
+    const retained = catalogs[0] as unknown as Record<string, { models: Record<string, unknown> }>;
+    retained.p0.models = {};
+    expect(listModelsDevProvidersForPrivateProvider(catalogs[0])).toEqual([
+      { id: 'p0', name: 'P0', model_count: 1 },
+    ]);
+  });
+});
+
+describe('loadModelsDevProvidersForPrivateProvider', () => {
+  const catalog = {
+    anthropic: {
+      name: 'Anthropic',
+      npm: '@ai-sdk/anthropic',
+      models: { 'claude-sonnet-5': { id: 'claude-sonnet-5' } },
+    },
+  };
+
+  beforeEach(() => {
+    invalidateModelsDevCatalogCache();
+    invalidateModelsDevProviderSummariesCache();
+  });
+
+  test('shares the stored catalog and summary cache with direct catalog loads', async () => {
+    const loadCatalog = jest.fn<() => Promise<ModelsDevCatalog>>().mockResolvedValue(catalog);
+    await loadModelsDevCatalogForPrivateProvider(loadCatalog);
+    await expect(loadModelsDevProvidersForPrivateProvider(loadCatalog)).resolves.toEqual([
+      { id: 'anthropic', name: 'Anthropic', model_count: 1 },
+    ]);
+    await expect(loadModelsDevCatalogForPrivateProvider(loadCatalog)).resolves.toBe(catalog);
+    expect(loadCatalog).toHaveBeenCalledTimes(1);
+  });
+
+  test('coalesces concurrent loads, caches compact summaries, and isolates callers', async () => {
+    let resolveCatalog!: (value: ModelsDevCatalog) => void;
+    const loadCatalog = jest.fn(
+      () =>
+        new Promise<ModelsDevCatalog>(resolve => {
+          resolveCatalog = resolve;
+        })
+    );
+    const first = loadModelsDevProvidersForPrivateProvider(loadCatalog);
+    const second = loadModelsDevProvidersForPrivateProvider(loadCatalog);
+    expect(loadCatalog).toHaveBeenCalledTimes(1);
+    resolveCatalog(catalog);
+
+    const [firstResult, secondResult] = await Promise.all([first, second]);
+    const expected = [{ id: 'anthropic', name: 'Anthropic', model_count: 1 }];
+    expect(firstResult).toEqual(expected);
+    expect(secondResult).toEqual(expected);
+    firstResult[0].name = 'Mutated';
+
+    expect(await loadModelsDevProvidersForPrivateProvider(loadCatalog)).toEqual(expected);
+    expect(loadCatalog).toHaveBeenCalledTimes(1);
+  });
+
+  test('does not cache rejected catalog loads', async () => {
+    const loadCatalog = jest
+      .fn<() => Promise<ModelsDevCatalog>>()
+      .mockRejectedValueOnce(new Error('catalog unavailable'))
+      .mockResolvedValueOnce(catalog);
+
+    await expect(loadModelsDevProvidersForPrivateProvider(loadCatalog)).rejects.toThrow(
+      'catalog unavailable'
+    );
+    await expect(loadModelsDevProvidersForPrivateProvider(loadCatalog)).resolves.toEqual([
+      { id: 'anthropic', name: 'Anthropic', model_count: 1 },
+    ]);
+    expect(loadCatalog).toHaveBeenCalledTimes(2);
+  });
+
+  test('expires cached loaded summaries after the TTL', async () => {
+    const now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    try {
+      const loadCatalog = jest.fn<() => Promise<ModelsDevCatalog>>().mockResolvedValue(catalog);
+      await expect(loadModelsDevProvidersForPrivateProvider(loadCatalog)).resolves.toEqual([
+        { id: 'anthropic', name: 'Anthropic', model_count: 1 },
+      ]);
+      await loadModelsDevProvidersForPrivateProvider(loadCatalog);
+      expect(loadCatalog).toHaveBeenCalledTimes(1);
+
+      now.mockReturnValue(1_000_000 + MODELS_DEV_PROVIDER_SUMMARIES_CACHE_TTL_MS + 1);
+      await loadModelsDevProvidersForPrivateProvider(loadCatalog);
+      expect(loadCatalog).toHaveBeenCalledTimes(2);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  test('invalidation drops cached loaded summaries', async () => {
+    const freshCatalog = {
+      openai: { name: 'OpenAI', npm: '@ai-sdk/openai', models: { 'gpt-6': { id: 'gpt-6' } } },
+    };
+    const loadCatalog = jest
+      .fn<() => Promise<ModelsDevCatalog>>()
+      .mockResolvedValueOnce(catalog)
+      .mockResolvedValue(freshCatalog);
+
+    await expect(loadModelsDevProvidersForPrivateProvider(loadCatalog)).resolves.toEqual([
+      { id: 'anthropic', name: 'Anthropic', model_count: 1 },
+    ]);
+    await expect(loadModelsDevProvidersForPrivateProvider(loadCatalog)).resolves.toEqual([
+      { id: 'anthropic', name: 'Anthropic', model_count: 1 },
+    ]);
+    expect(loadCatalog).toHaveBeenCalledTimes(1);
+
+    invalidateModelsDevProviderSummariesCache();
+    await expect(loadModelsDevProvidersForPrivateProvider(loadCatalog)).resolves.toEqual([
+      { id: 'anthropic', name: 'Anthropic', model_count: 1 },
+    ]);
+    expect(loadCatalog).toHaveBeenCalledTimes(1);
+
+    invalidateModelsDevCatalogCache();
+    invalidateModelsDevProviderSummariesCache();
+    await expect(loadModelsDevProvidersForPrivateProvider(loadCatalog)).resolves.toEqual([
+      { id: 'openai', name: 'OpenAI', model_count: 1 },
+    ]);
+    expect(loadCatalog).toHaveBeenCalledTimes(2);
+  });
+
+  test('catalog invalidation drops the cached load and prevents an in-flight load from repopulating it', async () => {
+    let resolveOld!: (value: ModelsDevCatalog) => void;
+    const oldLoad = new Promise<ModelsDevCatalog>(resolve => {
+      resolveOld = resolve;
+    });
+    const freshCatalog = {
+      openai: { name: 'OpenAI', npm: '@ai-sdk/openai', models: { 'gpt-6': { id: 'gpt-6' } } },
+    };
+    const loadCatalog = jest
+      .fn<() => Promise<ModelsDevCatalog>>()
+      .mockReturnValueOnce(oldLoad)
+      .mockResolvedValue(freshCatalog);
+
+    const pending = loadModelsDevProvidersForPrivateProvider(loadCatalog);
+    invalidateModelsDevCatalogCache();
+    resolveOld(catalog);
+
+    await expect(pending).resolves.toEqual([
+      { id: 'anthropic', name: 'Anthropic', model_count: 1 },
+    ]);
+    await expect(loadModelsDevProvidersForPrivateProvider(loadCatalog)).resolves.toEqual([
+      { id: 'openai', name: 'OpenAI', model_count: 1 },
+    ]);
+    expect(loadCatalog).toHaveBeenCalledTimes(2);
+
+    invalidateModelsDevCatalogCache();
+    await loadModelsDevProvidersForPrivateProvider(loadCatalog);
+    expect(loadCatalog).toHaveBeenCalledTimes(3);
+  });
 });
 
 describe('proposeByokPrivateProviderFromModelsDev', () => {
+  test.each([
+    ['openai', 'gpt-6', 'gpt-6'],
+    ['amazon-bedrock', 'qwen.qwen3-32b-v1:0', 'qwen.qwen3-32b'],
+    ['google-vertex', 'gemma-4', 'google/gemma-4'],
+    ['google-vertex-anthropic', 'claude-sonnet-4-5@20250929', 'claude-sonnet-4-5@20250929'],
+  ])(
+    'carries %s pricing through the proposal, saved form and gateway model',
+    async (providerId, id, internalId) => {
+      const catalog = {
+        [providerId]: {
+          api: 'https://api.example.com/v1',
+          models: { [id]: { id, cost: { input: 2, output: 8, cache_read: 0.5, cache_write: 3 } } },
+        },
+      };
+      const proposal = ByokPrivateProviderModelsDevProposalSchema.parse(
+        await proposeByokPrivateProviderFromModelsDev(catalog, providerId, noCatalogIds)
+      );
+      const form = applyModelsDevProposal(
+        { ...toPrivateProviderForm(null), region: 'us-east-1', project: 'my-project' },
+        proposal.definition,
+        proposal.definition.models
+      );
+      const saved = buildPrivateProviderDefinition(form, proposal.credentials_type);
+      if (!saved.success) throw new Error(saved.errors.join(', '));
+
+      expect(saved.data.models[0].internal_id).toBe(internalId);
+      const provider = createByokPrivateProviderDirectProvider('private-a1b2c3d4e5', saved.data);
+      const [model] = await provider.models();
+      expect(model.pricing).toEqual([
+        {
+          start_context_length: 0,
+          input: 2,
+          output: 8,
+          cache_read: 0.5,
+          cache_write: 3,
+        },
+      ]);
+    }
+  );
+
   test('returns null for an unknown provider, a provider without importable models and Gemini', async () => {
     for (const id of ['unknown', 'empty', 'gemini', '__proto__', 'constructor']) {
       expect(await proposeByokPrivateProviderFromModelsDev(CATALOG, id, noCatalogIds)).toBeNull();
@@ -699,6 +1048,199 @@ describe('proposeByokPrivateProviderFromModelsDev', () => {
     expect(
       definition.models.find(model => model.internal_id === 'global.anthropic.claude-sonnet-5')?.id
     ).toBe('anthropic/claude-sonnet-5');
+  });
+});
+
+describe('loadModelsDevCatalogForPrivateProvider', () => {
+  beforeEach(() => {
+    invalidateModelsDevCatalogCache();
+    invalidateModelsDevCanonicalIdIndexCache();
+  });
+
+  function countingCatalog(reads: { count: number }) {
+    return {
+      ...CATALOG,
+      get openrouter() {
+        reads.count += 1;
+        return CATALOG.openrouter;
+      },
+    };
+  }
+
+  test('caches the parsed catalog so repeated proposals reuse the canonical ID index', async () => {
+    const reads = { count: 0 };
+    const loadCatalog = jest.fn(async () => countingCatalog(reads));
+    const firstCatalog = await loadModelsDevCatalogForPrivateProvider(loadCatalog);
+    const secondCatalog = await loadModelsDevCatalogForPrivateProvider(loadCatalog);
+
+    expect(secondCatalog).toBe(firstCatalog);
+    expect(loadCatalog).toHaveBeenCalledTimes(1);
+
+    const first = await proposeByokPrivateProviderFromModelsDev(
+      firstCatalog,
+      'anthropic',
+      noCatalogIds
+    );
+    const second = await proposeByokPrivateProviderFromModelsDev(
+      secondCatalog,
+      'anthropic',
+      noCatalogIds
+    );
+    expect(reads.count).toBe(1);
+    expect(second).toEqual(first);
+  });
+
+  test('coalesces concurrent loads', async () => {
+    let resolveCatalog!: (value: ModelsDevCatalog) => void;
+    const loadCatalog = jest.fn(
+      () =>
+        new Promise<ModelsDevCatalog>(resolve => {
+          resolveCatalog = resolve;
+        })
+    );
+    const first = loadModelsDevCatalogForPrivateProvider(loadCatalog);
+    const second = loadModelsDevCatalogForPrivateProvider(loadCatalog);
+    expect(loadCatalog).toHaveBeenCalledTimes(1);
+
+    const catalog = countingCatalog({ count: 0 });
+    resolveCatalog(catalog);
+    await expect(first).resolves.toBe(catalog);
+    await expect(second).resolves.toBe(catalog);
+  });
+
+  test('does not cache rejected loads', async () => {
+    const loadCatalog = jest
+      .fn<() => Promise<ModelsDevCatalog>>()
+      .mockRejectedValueOnce(new Error('catalog unavailable'))
+      .mockResolvedValueOnce(CATALOG);
+
+    await expect(loadModelsDevCatalogForPrivateProvider(loadCatalog)).rejects.toThrow(
+      'catalog unavailable'
+    );
+    await expect(loadModelsDevCatalogForPrivateProvider(loadCatalog)).resolves.toBe(CATALOG);
+    expect(loadCatalog).toHaveBeenCalledTimes(2);
+  });
+
+  test('expires the cached catalog after the TTL', async () => {
+    const now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    try {
+      const loadCatalog = jest.fn(async () => ({ ...CATALOG }));
+      const first = await loadModelsDevCatalogForPrivateProvider(loadCatalog);
+      expect(await loadModelsDevCatalogForPrivateProvider(loadCatalog)).toBe(first);
+      expect(loadCatalog).toHaveBeenCalledTimes(1);
+
+      now.mockReturnValue(1_000_000 + MODELS_DEV_CATALOG_CACHE_TTL_MS + 1);
+      const second = await loadModelsDevCatalogForPrivateProvider(loadCatalog);
+      expect(second).not.toBe(first);
+      expect(loadCatalog).toHaveBeenCalledTimes(2);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  test('invalidation drops the cached catalog and prevents an in-flight load from repopulating it', async () => {
+    let resolveOld!: (value: ModelsDevCatalog) => void;
+    const oldLoad = new Promise<ModelsDevCatalog>(resolve => {
+      resolveOld = resolve;
+    });
+    const freshCatalog = { ...CATALOG };
+    const loadCatalog = jest
+      .fn<() => Promise<ModelsDevCatalog>>()
+      .mockReturnValueOnce(oldLoad)
+      .mockResolvedValue(freshCatalog);
+
+    const pending = loadModelsDevCatalogForPrivateProvider(loadCatalog);
+    invalidateModelsDevCatalogCache();
+    resolveOld(CATALOG);
+
+    await expect(pending).resolves.toBe(CATALOG);
+    await expect(loadModelsDevCatalogForPrivateProvider(loadCatalog)).resolves.toBe(freshCatalog);
+    expect(loadCatalog).toHaveBeenCalledTimes(2);
+
+    invalidateModelsDevCatalogCache();
+    const reloaded = await loadModelsDevCatalogForPrivateProvider(loadCatalog);
+    expect(reloaded).toBe(freshCatalog);
+    expect(loadCatalog).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('models.dev canonical ID index cache', () => {
+  beforeEach(() => {
+    invalidateModelsDevCanonicalIdIndexCache();
+  });
+
+  function countingCatalog(reads: { count: number }) {
+    return {
+      ...CATALOG,
+      get openrouter() {
+        reads.count += 1;
+        return CATALOG.openrouter;
+      },
+    };
+  }
+
+  test('reuses the canonical ID index for repeated proposals on the same catalog', async () => {
+    const reads = { count: 0 };
+    const catalog = countingCatalog(reads);
+    const first = await proposeByokPrivateProviderFromModelsDev(catalog, 'anthropic', noCatalogIds);
+    const second = await proposeByokPrivateProviderFromModelsDev(
+      catalog,
+      'anthropic',
+      noCatalogIds
+    );
+
+    expect(reads.count).toBe(1);
+    expect(second).toEqual(first);
+  });
+
+  test('rebuilds the canonical ID index after TTL expiration or explicit invalidation', async () => {
+    const reads = { count: 0 };
+    const catalog = countingCatalog(reads);
+    const now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    try {
+      await proposeByokPrivateProviderFromModelsDev(catalog, 'anthropic', noCatalogIds);
+      expect(reads.count).toBe(1);
+
+      await proposeByokPrivateProviderFromModelsDev(catalog, 'anthropic', noCatalogIds);
+      expect(reads.count).toBe(1);
+
+      now.mockReturnValue(1_000_000 + MODELS_DEV_CANONICAL_ID_INDEX_CACHE_TTL_MS + 1);
+      await proposeByokPrivateProviderFromModelsDev(catalog, 'anthropic', noCatalogIds);
+      expect(reads.count).toBe(2);
+
+      invalidateModelsDevCanonicalIdIndexCache();
+      await proposeByokPrivateProviderFromModelsDev(catalog, 'anthropic', noCatalogIds);
+      expect(reads.count).toBe(3);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  test('evicts the least recently used canonical ID index at max capacity', async () => {
+    const catalogs = Array.from(
+      { length: MODELS_DEV_CANONICAL_ID_INDEX_CACHE_MAX_ENTRIES + 1 },
+      () => {
+        const reads = { count: 0 };
+        return { catalog: countingCatalog(reads), reads };
+      }
+    );
+    const max = MODELS_DEV_CANONICAL_ID_INDEX_CACHE_MAX_ENTRIES;
+    for (let index = 0; index < max; index++) {
+      await proposeByokPrivateProviderFromModelsDev(
+        catalogs[index].catalog,
+        'anthropic',
+        noCatalogIds
+      );
+    }
+    // Touch the first entry so the second becomes least recently used.
+    await proposeByokPrivateProviderFromModelsDev(catalogs[0].catalog, 'anthropic', noCatalogIds);
+    await proposeByokPrivateProviderFromModelsDev(catalogs[max].catalog, 'anthropic', noCatalogIds);
+
+    await proposeByokPrivateProviderFromModelsDev(catalogs[1].catalog, 'anthropic', noCatalogIds);
+    expect(catalogs[1].reads.count).toBe(2);
+
+    await proposeByokPrivateProviderFromModelsDev(catalogs[0].catalog, 'anthropic', noCatalogIds);
+    expect(catalogs[0].reads.count).toBe(1);
   });
 });
 

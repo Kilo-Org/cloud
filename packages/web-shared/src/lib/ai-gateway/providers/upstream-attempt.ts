@@ -20,9 +20,11 @@ import {
   recordClaudeBillingRefusal,
 } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
 import {
+  isChatGptTokenRevoked,
   isChatGptUserNotEligible,
   OPENAI_CHATGPT_NOT_ELIGIBLE_MESSAGE,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/eligibility';
+import { OPENAI_CHATGPT_RECONNECT_MESSAGE } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/refresh';
 import { OPENAI_ON_BEHALF_OF_TOKEN_HEADER } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing';
 import {
   clearOpenAiChatGptUsageLimit,
@@ -100,6 +102,8 @@ export type SendUpstreamAttemptResult =
       response: NextResponse;
       /** The gateway proved nothing was dialled; see `UpstreamFetchResult['notInvoked']`. */
       notInvoked?: true;
+      /** No route can serve the requested model under the admitted terms. */
+      modelUnavailable?: true;
     }
   | {
       type: 'success';
@@ -121,6 +125,13 @@ async function gatewayServesModel(provider: Provider, requestedModel: string) {
     default:
       return true;
   }
+}
+
+function isLikelySubscription(route: ProviderRoute): boolean {
+  return (
+    route.provider.type === OPENAI_CHATGPT_PROVIDER_ID ||
+    route.userByok?.some(key => key.providerId === 'opencode-go') === true
+  );
 }
 
 /** Sends one route's attempt and mutates the request with provider-specific transforms. */
@@ -154,7 +165,7 @@ export async function sendUpstreamAttempt({
 
   const extraHeaders: Record<string, string> = {};
   try {
-    await applyProviderSpecificLogic({
+    const rejection = await applyProviderSpecificLogic({
       provider: providerContext.provider,
       requestedModel,
       requestToMutate: request,
@@ -168,6 +179,8 @@ export async function sendUpstreamAttempt({
       isNonTrialEnterprise,
       dataRegion,
     });
+    if (rejection)
+      return { type: 'error', response: rejection, notInvoked: true, modelUnavailable: true };
   } catch (error) {
     if (error instanceof GatewayRoutingConfigUnavailableError) {
       return {
@@ -235,9 +248,14 @@ export async function sendUpstreamAttempt({
   // A new inference provider may not be able to decrypt earlier turns. Only a
   // confirmed rejection before any output or usage permits a same-route retry.
   const encrypted = hasEncryptedReasoning(request);
+  const subscriptionFailover = !!hasFailoverRoute && isLikelySubscription(providerContext);
   let probe =
     encrypted || hasFailoverRoute || tracksNotices
-      ? readAdmissionError(request, result.response, signal, encrypted ? 'retry' : undefined)
+      ? readAdmissionError(request, result.response, {
+          signal,
+          subscriptionFailover,
+          encryptedReasoning: encrypted ? 'retry' : undefined,
+        })
       : undefined;
   if (encrypted && (await probe)?.code === INVALID_ENCRYPTED_CONTENT) {
     const durationBudgetMs = Math.floor(upstreamDurationBudgetMs - (performance.now() - startedAt));
@@ -257,12 +275,11 @@ export async function sendUpstreamAttempt({
       if (result.type === 'error') return { type: 'error', response: result.response };
       probe =
         hasFailoverRoute || tracksNotices
-          ? readAdmissionError(
-              request,
-              result.response,
+          ? readAdmissionError(request, result.response, {
               signal,
-              tracksNotices ? 'notice' : undefined
-            )
+              subscriptionFailover,
+              encryptedReasoning: tracksNotices ? 'notice' : undefined,
+            })
           : undefined;
     }
   }
@@ -284,7 +301,7 @@ export async function sendUpstreamAttempt({
           accessToken,
           error ?? observedLimit
         );
-        await recordChatGptNotEligible(
+        await recordChatGptCredentialRefusal(
           result.response,
           provider.chatGptOwner,
           accessToken,
@@ -353,7 +370,9 @@ async function recordClaudeBillingRefusalResponse(
       return;
     }
     if (response.ok) {
-      await clearClaudeBillingRefusal(userProfileId, connectedAt);
+      if (provider.claudeBillingHasRefusal !== false) {
+        await clearClaudeBillingRefusal(userProfileId, connectedAt);
+      }
       return;
     }
     if (!isClaudeBillingRefusedStatus(response.status)) return;
@@ -425,26 +444,35 @@ async function syncChatGptUsageLimit(
 }
 
 /**
- * Disables the connection when OpenAI refuses the connected account. OpenAI
- * says the same account fails every later request and every reconnect, so the
- * card must explain the restriction instead of letting the person retry. The
- * refused response still reaches the caller unchanged. Best-effort, like the
- * usage-limit record above.
+ * Marks the connection errored when OpenAI refuses the credential for good, so
+ * routing tells every later request to reconnect instead of sending it again.
+ * A not-eligible account fails every later request and every reconnect, so the
+ * card explains the restriction. A revoked access token fails every later
+ * request until the person signs in again, so the card asks them to reconnect.
+ * Any other 401 or 403 leaves the connection alone. The refused response still
+ * reaches the caller unchanged. Best-effort, like the usage-limit record above.
  */
-async function recordChatGptNotEligible(
+async function recordChatGptCredentialRefusal(
   response: Response,
   owner: OpenAiChatGptOwner | undefined,
   accessToken: string | undefined,
   credentialKeyId: string | undefined
 ): Promise<void> {
-  if (!owner || !accessToken || response.status !== 403) return;
+  const { status } = response;
+  if (!owner || !accessToken || (status !== 401 && status !== 403)) return;
 
   try {
-    if (!isChatGptUserNotEligible(response.status, await response.clone().json())) return;
+    const body: unknown = await response.clone().json();
+    const message = isChatGptUserNotEligible(status, body)
+      ? OPENAI_CHATGPT_NOT_ELIGIBLE_MESSAGE
+      : isChatGptTokenRevoked(status, body)
+        ? OPENAI_CHATGPT_RECONNECT_MESSAGE
+        : null;
+    if (!message) return;
     await markOpenAiChatGptNotEligible(owner, {
       accessToken,
       credentialKeyId: credentialKeyId ?? null,
-      message: OPENAI_CHATGPT_NOT_ELIGIBLE_MESSAGE,
+      message,
     });
   } catch {
     // Best-effort: the caller still receives the upstream response.

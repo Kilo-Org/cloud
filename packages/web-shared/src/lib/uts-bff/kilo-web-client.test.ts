@@ -2,6 +2,7 @@ import {
   BFF_RESOURCE_SCOPES,
   KILO_API_DEV_FIXTURES_WRITE_SCOPE,
   KILO_CHAT_USE_SCOPE,
+  SANDBOX_V1_SCOPES,
   UTS_PATS_MANAGE_SCOPE,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
@@ -47,7 +48,7 @@ function answer(scope: string) {
   );
 }
 
-it('signs the exact local grant endpoint and preserves both fixed work scopes', async () => {
+it('signs the local issuer identifier and preserves both fixed work scopes', async () => {
   const issuer = 'http://127.0.0.1:9417';
   const target = 'security-config:7bf2d16d-3d8e-4e31-b0a2-7483db33d1e1';
   const org = '2b08af10-b705-4a89-8b05-2f423b497ab5';
@@ -73,7 +74,7 @@ it('signs the exact local grant endpoint and preserves both fixed work scopes', 
       expect(body.get('target')).toBe(target);
       expect(body.get('purpose')).toBe('security-auto-analysis');
       expect(body.get('client_assertion')).toBe('test-assertion');
-      expect(mockSignClientAssertion).toHaveBeenLastCalledWith(key.key, endpoint, undefined);
+      expect(mockSignClientAssertion).toHaveBeenLastCalledWith(key.key, issuer, undefined);
       return Response.json({ grant_id: grant }, { headers: { 'Cache-Control': 'no-store' } });
     },
   });
@@ -85,6 +86,44 @@ it('signs the exact local grant endpoint and preserves both fixed work scopes', 
       org,
     })
   ).resolves.toEqual({ kind: 'ok', value: grant });
+});
+
+it('sends the approved Factory activation and repository in the local grant form', async () => {
+  const grantId = crypto.randomUUID();
+  const org = crypto.randomUUID();
+  const idempotencyKey = crypto.randomUUID();
+  const factory = {
+    workspaceId: crypto.randomUUID(),
+    workflowId: crypto.randomUUID(),
+    activationVersion: crypto.randomUUID(),
+    repository: 'org/repo',
+  };
+  const client = createKiloWebClient({
+    issuer: 'http://127.0.0.1:9417',
+    environment: 'development',
+    signingKey,
+    fetch: async (url, init) => {
+      expect(url).toBe('http://127.0.0.1:9417/account/workflow-grants');
+      const body = init?.body;
+      if (!(body instanceof URLSearchParams)) throw new Error('Expected an OAuth form');
+      expect(body.get('purpose')).toBe('factory-workflow');
+      expect(body.getAll('scope')).toEqual([SANDBOX_V1_SCOPES.use]);
+      expect(body.get('org')).toBe(org);
+      expect(body.get('factory')).toBe(JSON.stringify(factory));
+      expect(body.get('idempotency_key')).toBe(idempotencyKey);
+      expect(body.has('target')).toBe(false);
+      return Response.json({ grant_id: grantId }, { headers: { 'Cache-Control': 'no-store' } });
+    },
+  });
+  await expect(
+    client.createWorkflowGrant(HANDLE, {
+      purpose: 'factory-workflow',
+      scopes: [SANDBOX_V1_SCOPES.use],
+      org,
+      factory,
+      idempotency_key: idempotencyKey,
+    })
+  ).resolves.toEqual({ kind: 'ok', value: grantId });
 });
 
 it('names the canonical Kilo Chat origin for its one chat target in production', async () => {

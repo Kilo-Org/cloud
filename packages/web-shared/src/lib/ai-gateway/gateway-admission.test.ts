@@ -456,7 +456,7 @@ describe('gatewayUsageContextBase', () => {
       posthog_distinct_id: 'user@example.com',
       prior_microdollar_usage: 5,
       requestStartedAt: 42,
-      custom_llm_pricing: null,
+      pricing: null,
       promptInfo: { system_prompt_kind: null },
       reasoning_setting: null,
       inference_region: null,
@@ -600,6 +600,36 @@ describe('gatewayAccountRateLimitRejection', () => {
     });
   });
 
+  it('answers a firewall failure with 503 instead of throwing', async () => {
+    jest.mocked(isGatewayAccountRateLimited).mockRejectedValue(new Error('Firewall returned 508'));
+
+    const response = await gatewayAccountRateLimitRejection(request, '192.0.2.1');
+
+    expect(response?.status).toBe(503);
+    await expect(response?.json()).resolves.toMatchObject({
+      error_type: ProxyErrorType.temporarily_unavailable,
+    });
+  });
+
+  it('answers a firewall failure on the validated bot path with 503 instead of throwing', async () => {
+    jest.mocked(isGatewayAccountRateLimited).mockRejectedValue(new Error('Firewall returned 508'));
+    const bot = {
+      kind: 'uts-bot',
+      subject: 'linked-user',
+      purpose: 'github-bot',
+      target: `installation:${crypto.randomUUID()}`,
+      organizationId: null,
+      grantId: crypto.randomUUID(),
+    } as const;
+
+    const response = await gatewayValidatedBotRateLimitRejection(request, bot);
+
+    expect(response?.status).toBe(503);
+    await expect(response?.json()).resolves.toMatchObject({
+      error_type: ProxyErrorType.temporarily_unavailable,
+    });
+  });
+
   it('caps a bot bearer by source address before validation and by account only after it', async () => {
     jest.mocked(isGatewayAccountRateLimited).mockResolvedValue(false);
     const bot = {
@@ -697,6 +727,17 @@ describe('freeModelRateLimitRejection', () => {
       reject({ ...signedIn, user: { ...user, id: DEFAULT_BENCHMARK_USER_ID } })
     ).resolves.toBeNull();
     expect(isFreeModelRateLimited).not.toHaveBeenCalled();
+  });
+
+  it('answers a firewall failure with 503 instead of throwing', async () => {
+    jest.mocked(isFreeModelRateLimited).mockRejectedValue(new Error('Firewall returned 508'));
+
+    const response = await reject(signedIn);
+
+    expect(response?.status).toBe(503);
+    await expect(response?.json()).resolves.toMatchObject({
+      error_type: ProxyErrorType.temporarily_unavailable,
+    });
   });
 });
 

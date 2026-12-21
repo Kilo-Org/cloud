@@ -1,6 +1,7 @@
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { throwIfSessionCheckUnavailable } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
+import { CLAUDE_SIGN_IN_CLIENT_ID } from '@kilocode/web-shared/lib/auth/claude/config';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { redirect } from 'next/navigation';
 import { getAuthPageProps, resolveAuthPageSearchParams } from '@/lib/auth/auth-page-wrapper';
@@ -50,6 +51,7 @@ export default async function GetStartedSlackPage({
         searchParams={params}
         error={error}
         signUpText={SIGN_UP_TEXT}
+        claudeSignInConfigured={Boolean(CLAUDE_SIGN_IN_CLIENT_ID)}
       />
     );
   }

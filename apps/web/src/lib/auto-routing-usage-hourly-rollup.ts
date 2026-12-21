@@ -34,7 +34,6 @@ import {
 import {
   eligibleUsageHourlyHours,
   HOUR_BUDGET_MS,
-  HOUR_SETTLE_MS,
   MIN_HOUR_START_BUDGET_MS,
   SLICE_MS,
   SLICE_WORK_MEM,
@@ -129,7 +128,7 @@ const SAVINGS_AUTO_MODELS = [
 
 // A confirmed Auto answer with a positive cost billed to the caller, over request source rows
 // `r`. A failed call still counts once it produced output.
-const IS_AUTO_ANSWER = sql`(
+export const IS_AUTO_ANSWER = sql`(
   NOT r.is_classifier
   AND r.routing_outcome = ${ROUTING_OUTCOME_CODES.auto}
   AND r.auto_model_id IN (
@@ -427,8 +426,10 @@ function isTimedOut(error: unknown): boolean {
   return false;
 }
 
-function settledEnd(now: Date): number {
-  return Math.floor((now.getTime() - HOUR_SETTLE_MS) / HOUR_MS) * HOUR_MS;
+// Routing has its own build and verification schedule. Keep its retry-window
+// allowance independent of how early the general usage rollup can be repaired.
+export function settledRoutingEnd(now: Date): number {
+  return Math.floor(now.getTime() / HOUR_MS) * HOUR_MS - 3 * HOUR_MS;
 }
 
 type RoutingHourInventory = {
@@ -641,7 +642,7 @@ export async function buildAutoRoutingUsageHours({
   deadline: number;
   window: { start: string; end: string; retryUnmatched?: boolean };
 }) {
-  const latestEnd = settledEnd(now);
+  const latestEnd = settledRoutingEnd(now);
   const start = parseRoutingHour(window.start);
   const end = parseRoutingHour(window.end);
   if (
@@ -865,7 +866,7 @@ export async function buildScheduledAutoRoutingUsageHours({
   deadline: number;
 }): Promise<ScheduledRoutingUsageBuild> {
   const runStartedAt = Date.now();
-  const end = settledEnd(now);
+  const end = settledRoutingEnd(now);
   const start = Math.max(
     end - SCHEDULED_HISTORY_HOURS * HOUR_MS,
     Date.parse(AUTO_ROUTING_USAGE_CAPTURE_START)

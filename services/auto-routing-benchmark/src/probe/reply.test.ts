@@ -178,6 +178,25 @@ describe('probe reply parser — Anthropic Messages', () => {
     expect(reply.terminal).toBe(true);
   });
 
+  it('ignores null delta text and partial_json instead of appending literal null', () => {
+    const stream = [
+      sse('content_block_start', {
+        index: 0,
+        content_block: { type: 'tool_use', id: 'toolu_1', name: 'bash', input: {} },
+      }),
+      sse('content_block_delta', {
+        index: 0,
+        delta: { type: 'input_json_delta', text: null, partial_json: null },
+      }),
+      sse('message_stop', {}),
+    ].join('');
+
+    const reply = parseProbeStream('anthropic', stream);
+
+    expect(reply.text).toBe('');
+    expect(reply.toolCalls).toEqual([{ name: 'bash', arguments: '' }]);
+  });
+
   it('takes the input and cache counts the closing usage reports', () => {
     // Shape the gateway served for claude-haiku-5.5: `message_start` carries zeros and the
     // closing `message_delta` carries the message's real input, cache writes and thinking.
@@ -246,5 +265,151 @@ describe('probe reply parser — Anthropic Messages', () => {
       sse('message_start', { message: { usage: { input_tokens: 10, output_tokens: 1 } } })
     );
     expect(cut.terminal).toBe(false);
+  });
+});
+
+describe('probe reply parser — SSE framing and validation', () => {
+  it('scans CRLF and multi-line data blocks without copying through replaceAll', () => {
+    const stream = [
+      'event: response.output_text.delta\r\n',
+      'data: {"type":"response.output_text.delta",\r\n',
+      'data: "delta":"hel"}\r\n',
+      '\r\n',
+      'data: {"type":"response.output_text.delta",\ndata: "delta":"lo"}',
+    ].join('');
+    const parseWithoutReplaceAll = () => {
+      const original = String.prototype.replaceAll;
+      String.prototype.replaceAll = () => {
+        throw new Error('replaceAll should not scan the stream');
+      };
+      try {
+        return parseProbeStream('responses', stream);
+      } finally {
+        String.prototype.replaceAll = original;
+      }
+    };
+    const reply = parseWithoutReplaceAll();
+    expect(reply.text).toBe('hello');
+    expect(reply.eventCount).toBe(2);
+    expect(reply.finishReason).toBe('stop');
+  });
+
+  it('records malformed and non-object payloads as unparsed without breaking later events', () => {
+    const stream = [
+      'data: {"choices":[}\n\n',
+      'data: null\n\n',
+      'data: {"choices":"bad"}\n\n',
+      'data: 12\n\n',
+      'data: {"choices":[{"delta":{"content":"ok"}}]}\n\n',
+    ].join('');
+    const reply = parseProbeStream('chat', stream);
+    expect(reply.text).toBe('ok');
+    expect(reply.eventCount).toBe(5);
+    expect(reply.lastEventTypes).toEqual([
+      'unparsed_chunk',
+      'unparsed_chunk',
+      'unparsed_chunk',
+      'unparsed_chunk',
+      'chunk',
+    ]);
+  });
+
+  it('requires a string event type for responses and anthropic events', () => {
+    const responses = parseProbeStream(
+      'responses',
+      [
+        'data: {"type":1,"delta":"ignored"}\n\n',
+        'data: {"type":null}\n\n',
+        'data: {"type":"response.output_text.delta","delta":"kept"}\n\n',
+      ].join('')
+    );
+    expect(responses.text).toBe('kept');
+    expect(responses.lastEventTypes).toEqual([
+      'unparsed_event',
+      'unparsed_event',
+      'response.output_text.delta',
+    ]);
+
+    const anthropic = parseProbeStream(
+      'anthropic',
+      ['data: {"type":7}\n\n', 'data: {"type":"message_stop"}\n\n'].join('')
+    );
+    expect(anthropic.terminal).toBe(true);
+    expect(anthropic.lastEventTypes).toEqual(['unparsed_event', 'message_stop']);
+  });
+
+  it('rejects negative cost and non-integer or negative indexes', () => {
+    const payload = (value: unknown) => `data: ${JSON.stringify(value)}\n\n`;
+    const chat = parseProbeStream(
+      'chat',
+      [
+        payload({ choices: [{ delta: { content: 'drop' } }], usage: { cost: -1 } }),
+        payload({
+          choices: [{ delta: { tool_calls: [{ index: -1, function: { name: 'bash' } }] } }],
+        }),
+        payload({
+          choices: [{ delta: { tool_calls: [{ index: 1.5, function: { name: 'bash' } }] } }],
+        }),
+        payload({ choices: [{ delta: { content: 'ok' } }], usage: { cost: 0 } }),
+      ].join('')
+    );
+    expect(chat.text).toBe('ok');
+    expect(chat.toolCalls).toEqual([]);
+    expect(chat.costUsd).toBe(0);
+    expect(chat.eventCount).toBe(4);
+    expect(chat.lastEventTypes).toEqual([
+      'unparsed_chunk',
+      'unparsed_chunk',
+      'unparsed_chunk',
+      'chunk',
+    ]);
+
+    const anthropic = parseProbeStream(
+      'anthropic',
+      [
+        sse('content_block_start', {
+          index: -1,
+          content_block: { type: 'tool_use', name: 'bash' },
+        }),
+        sse('content_block_delta', { index: 1.5, delta: { partial_json: '{}' } }),
+        sse('message_delta', {
+          delta: { stop_reason: 'end_turn' },
+          usage: { cost: -2 },
+        }),
+        sse('message_stop', {}),
+      ].join('')
+    );
+    expect(anthropic.toolCalls).toEqual([]);
+    expect(anthropic.terminal).toBe(true);
+    expect(anthropic.lastEventTypes).toEqual([
+      'unparsed_event',
+      'unparsed_event',
+      'unparsed_event',
+      'message_stop',
+    ]);
+  });
+
+  it('rejects non-finite usage numbers', () => {
+    const chat = parseProbeStream(
+      'chat',
+      [
+        'data: {"choices":[],"usage":{"input_tokens":1e400,"cost":1e400}}\n\n',
+        'data: {"choices":[{"delta":{"content":"ok"}}],"usage":{"input_tokens":5,"cost":0}}\n\n',
+      ].join('')
+    );
+    expect(chat.text).toBe('ok');
+    expect(chat.inputTokens).toBe(5);
+    expect(chat.costUsd).toBe(0);
+    expect(chat.lastEventTypes).toEqual(['unparsed_chunk', 'chunk']);
+
+    const anthropic = parseProbeStream(
+      'anthropic',
+      [
+        'event: message_delta\ndata: {"type":"message_delta","usage":{"output_tokens":1e400}}\n\n',
+        'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+      ].join('')
+    );
+    expect(anthropic.outputTokens).toBeNull();
+    expect(anthropic.lastEventTypes).toEqual(['unparsed_event', 'message_stop']);
   });
 });

@@ -95,6 +95,7 @@ import {
   generateKiloWebTestKey,
 } from '@kilocode/web-shared/tests/helpers/uts-kilo-web.helper';
 import { PASSKEY_WEB_SIGN_IN_HEADER } from '@/lib/auth/passkey-browser-session';
+import { AFTER_SIGN_IN_ATTRIBUTION_PROOF_COOKIE } from '@/lib/auth/after-sign-in-attribution-proof';
 import {
   createBrowserBinding,
   publishBrowserAuthority,
@@ -692,10 +693,22 @@ describe('Web passkey browser-session check', () => {
       receipt: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
     });
     const published = await POST(
-      createRequest({ action: 'continue', receipt: reply.receipt }, browser)
+      createRequest(
+        {
+          action: 'continue',
+          receipt: reply.receipt,
+          callbackUrl: '/users/after-sign-in?im_ref=passkey',
+        },
+        browser
+      )
     );
     expect(published.status).toBe(200);
     expect(await published.json()).toMatchObject({ outcome: 'browser_session_signed_in' });
+    expect(
+      published.headers
+        .getSetCookie()
+        .some(value => value.startsWith(`${AFTER_SIGN_IN_ATTRIBUTION_PROOF_COOKIE}=`))
+    ).toBe(true);
     expect(
       await readBrowserAuthority(receive(cookie, published.headers.getSetCookie()), false)
     ).toMatchObject({ kind: 'current', authority: { family: 'nextauth', user_id: user.id } });

@@ -1,22 +1,19 @@
 import { NextResponse } from 'next/server';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { drainWebAuthority } from '@kilocode/web-shared/lib/uts-bff/web-authority-drain';
 import { drainWebAuthorityHold } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import { webAuthorityHoldEnabled } from '@kilocode/web-shared/lib/uts-bff/web-authority-events';
 import { renewWebAuthorityReadiness } from '@kilocode/web-shared/lib/uts-bff/web-authority-readiness';
 import { webAuthorityEnabled } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { webAuthorityEnvironment } from '@kilocode/web-shared/lib/uts-bff/web-authority-transport';
-import { isCronAuthorizationValid } from '@/lib/cron-auth';
+import { cronAuthorizationRefusal } from '@/lib/cron-auth';
 import { softDeleteUser } from '@/lib/user';
 
 export async function GET(request: Request) {
   if (!webAuthorityEnabled() || webAuthorityEnvironment() === null) {
     return NextResponse.json({ enabled: false });
   }
-  const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
-  if (!isCronAuthorizationValid(request.headers.get('authorization'), cronSecret)) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
+  const refusal = await cronAuthorizationRefusal(request);
+  if (refusal) return refusal;
   try {
     const [counts, holds] = await Promise.all([
       drainWebAuthority(),

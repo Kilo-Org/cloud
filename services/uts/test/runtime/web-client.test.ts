@@ -3,6 +3,7 @@ import {
   BrowserSessionEndAllSchema,
   BrowserSessionEndSchema,
   BrowserSessionGrantSchema,
+  BrowserSessionMethodAddSchema,
   BrowserSessionReadSchema,
   BrowserSessionTicketSchema,
   BrowserSessionTokenSchema,
@@ -35,12 +36,14 @@ import type { WebClientDeps } from '../../src/bff/deps';
 import type { WebSession, WebSessionAccess, WebSessionStore } from '../../src/bff/store';
 import type { UtsConfig } from '../../src/env';
 import type { PendingAuthorization } from '../../src/oauth/authorize';
+import { clientAttesters } from '../../src/attest/client-attestation';
 import { authorizationServerMetadata } from '../../src/metadata/authorization-server';
 import { handleRequest } from '../../src/http';
 import { deployedStsCallers } from '../../src/sts-callers';
 import { handleOAuthRequest } from '../../src/oauth/routes';
 import { s256Challenge } from '../../src/oauth/pkce';
 import { signInHandoff } from '../../src/signin/handoff';
+import { openLinkHandoff } from '../../src/signin/link-handoff';
 import { signupJa4HashOfReturn } from '../../src/signin/signup/ja4';
 import { browserSessionHandleOfExchange, randomCredential } from '../../src/token/credentials';
 import {
@@ -66,46 +69,55 @@ const SESSION_ID = '4f1c3a52-8f0e-4d7e-9c4b-2a1e6b5d7c90';
 const SUBJECT = 'app-user-42';
 const REDIRECT = 'http://localhost:3000/api/auth/uts/callback';
 
-type WebKey = { privateKey: CryptoKey; kid: string; jwks: string; jwk: Record<string, string> };
-
-async function webKey(kidPrefix = 'kilo-web-'): Promise<WebKey> {
-  const { publicKey, privateKey } = await generateKeyPair('EdDSA', { extractable: true });
-  const { x } = await exportJWK(publicKey);
-  if (x === undefined) throw new Error('no public key');
-  const kid = `${kidPrefix}${await calculateJwkThumbprint({ kty: 'OKP', crv: 'Ed25519', x })}`;
-  const jwk = { kty: 'OKP', crv: 'Ed25519', alg: 'EdDSA', use: 'sig', kid, x };
-  return { privateKey, kid, jwks: JSON.stringify({ keys: [jwk] }), jwk };
+async function webKey(alg: 'EdDSA' | 'ES384' | 'ES256') {
+  const { publicKey, privateKey } = await generateKeyPair(alg, { extractable: true });
+  const exported = await exportJWK(publicKey);
+  const thumbprint = await calculateJwkThumbprint(exported);
+  const kid = `kilo-web-${thumbprint}`;
+  const jwk = { ...exported, alg, use: 'sig', kid };
+  return { privateKey, kid, jwks: JSON.stringify({ keys: [jwk] }), jwk, thumbprint };
 }
 
-const KEY = await webKey();
-const OTHER_KEY = await webKey();
+const KEY = await webKey('EdDSA');
+const OTHER_KEY = await webKey('EdDSA');
+const EC_KEY = await webKey('ES384');
+const ROTATING_JWKS = JSON.stringify({ keys: [KEY.jwk, EC_KEY.jwk] });
 
 async function signed(
-  key: WebKey,
+  key: typeof KEY,
   claims: JWTPayload,
   header: { typ?: string; kid?: string } = {}
 ): Promise<string> {
   return await new SignJWT(claims)
-    .setProtectedHeader({ alg: 'EdDSA', kid: header.kid ?? key.kid, ...header })
+    .setProtectedHeader({ alg: key.jwk.alg, kid: header.kid ?? key.kid, ...header })
     .sign(key.privateKey);
 }
 
 const now = () => Math.floor(Date.now() / 1000);
 
 /** A client assertion for `audience`; `claims` override the defaults. */
-async function clientAssertion(audience: string, claims: JWTPayload = {}, key = KEY) {
-  return await signed(key, {
-    iss: 'kilo-web',
-    sub: 'kilo-web',
-    aud: audience,
-    iat: now(),
-    exp: now() + 120,
-    jti: `jti-${crypto.randomUUID()}`,
-    ...claims,
-  });
+async function clientAssertion(
+  audience = ISSUER,
+  claims: JWTPayload = {},
+  key = KEY,
+  header: { typ?: string; kid?: string } = { typ: 'client-authentication+jwt' }
+) {
+  return await signed(
+    key,
+    {
+      iss: 'kilo-web',
+      sub: 'kilo-web',
+      aud: audience,
+      iat: now(),
+      exp: now() + 120,
+      jti: `jti-${crypto.randomUUID()}`,
+      ...claims,
+    },
+    header
+  );
 }
 
-async function assertionFields(audience: string, claims: JWTPayload = {}, key = KEY) {
+async function assertionFields(audience = ISSUER, claims: JWTPayload = {}, key = KEY) {
   return {
     client_assertion_type: UTS_CLIENT_ASSERTION_TYPE,
     client_assertion: await clientAssertion(audience, claims, key),
@@ -162,6 +174,7 @@ function fakeSessions(implementation: Partial<WebSessionStore> = {}): FakeSessio
     exchangeCode: recorded('exchangeCode', implementation.exchangeCode),
     read: recorded('read', implementation.read),
     issueTicket: recorded('issueTicket', implementation.issueTicket),
+    openMethodAdd: recorded('openMethodAdd', implementation.openMethodAdd),
     mint: recorded('mint', implementation.mint),
     end: recorded('end', implementation.end),
     endAll: recorded('endAll', implementation.endAll),
@@ -231,7 +244,7 @@ describe('kilo-web client authentication', () => {
     const missing = await call(
       formRequest('/token', {
         ...recoveryFields,
-        ...(await assertionFields(TOKEN_URL, { recovery })),
+        ...(await assertionFields(ISSUER, { recovery })),
       }),
       web
     );
@@ -239,7 +252,7 @@ describe('kilo-web client authentication', () => {
       formRequest('/token', {
         ...recoveryFields,
         recovery_request: request,
-        ...(await assertionFields(TOKEN_URL)),
+        ...(await assertionFields(ISSUER)),
       }),
       web
     );
@@ -247,7 +260,7 @@ describe('kilo-web client authentication', () => {
       formRequest('/token', {
         ...recoveryFields,
         recovery_request: request,
-        ...(await assertionFields(TOKEN_URL, {
+        ...(await assertionFields(ISSUER, {
           recovery: { ...recovery, state: randomCredential() },
         })),
       }),
@@ -258,7 +271,7 @@ describe('kilo-web client authentication', () => {
         ...recoveryFields,
         code_verifier: randomCredential(),
         recovery_request: request,
-        ...(await assertionFields(TOKEN_URL, { recovery })),
+        ...(await assertionFields(ISSUER, { recovery })),
       }),
       web
     );
@@ -266,7 +279,7 @@ describe('kilo-web client authentication', () => {
       formRequest('/token', {
         ...exchangeFields,
         recovery_request: request,
-        ...(await assertionFields(TOKEN_URL, { recovery })),
+        ...(await assertionFields(ISSUER, { recovery })),
       }),
       web
     );
@@ -279,7 +292,7 @@ describe('kilo-web client authentication', () => {
       formRequest('/token', {
         ...recoveryFields,
         recovery_request: request,
-        ...(await assertionFields(TOKEN_URL, { recovery })),
+        ...(await assertionFields(ISSUER, { recovery })),
       }),
       web
     );
@@ -294,19 +307,65 @@ describe('kilo-web client authentication', () => {
     ]);
   });
 
+  it('rejects an invalid rotation key even alongside a valid legacy key', async () => {
+    const p256 = await webKey('ES256');
+    const invalidPoint = { ...EC_KEY.jwk, x: 'A'.repeat(64), y: 'A'.repeat(64) };
+    for (const jwk of [
+      p256.jwk,
+      { ...p256.jwk, alg: 'ES384' },
+      { ...EC_KEY.jwk, alg: 'EdDSA' },
+      { ...OTHER_KEY.jwk, alg: 'ES384' },
+      { ...EC_KEY.jwk, d: (await exportJWK(EC_KEY.privateKey)).d },
+      { ...OTHER_KEY.jwk, d: (await exportJWK(OTHER_KEY.privateKey)).d },
+      { ...EC_KEY.jwk, x: 'A'.repeat(63) },
+      { ...EC_KEY.jwk, y: `${'A'.repeat(63)}=` },
+      { ...invalidPoint, kid: `kilo-web-${await calculateJwkThumbprint(invalidPoint)}` },
+    ]) {
+      const keys = await webClientKeys({
+        KILO_WEB_CLIENT_JWKS: JSON.stringify({ keys: [KEY.jwk, jwk] }),
+      });
+      expect(keys.status).toBe('misconfigured');
+    }
+  });
+
+  it('refuses cross-algorithm kids and tampered ES384 signatures before any statement', async () => {
+    const sessions = fakeSessions();
+    const web = webDeps(sessions, {
+      keys: () => webClientKeys({ KILO_WEB_CLIENT_JWKS: ROTATING_JWKS }),
+    });
+    const typ = 'client-authentication+jwt';
+    const valid = await clientAssertion(ISSUER, {}, EC_KEY);
+    for (const assertion of [
+      await clientAssertion(ISSUER, {}, EC_KEY, { typ, kid: KEY.kid }),
+      await clientAssertion(ISSUER, {}, KEY, { typ, kid: EC_KEY.kid }),
+      valid.slice(0, -1) + (valid.endsWith('A') ? 'B' : 'A'),
+    ]) {
+      const response = await call(
+        formRequest('/token', {
+          ...exchangeFields,
+          client_assertion_type: UTS_CLIENT_ASSERTION_TYPE,
+          client_assertion: assertion,
+        }),
+        web
+      );
+      expect(await errorOf(response)).toBe('invalid_client');
+    }
+    expect(sessions.calls).toEqual([]);
+  });
+
   it('answers 503 with Retry-After while the key set is unset or invalid, before any statement', async () => {
     const sessions = fakeSessions();
     for (const jwks of [undefined, '{"keys":[]}', OTHER_KEY.jwks.replace(OTHER_KEY.kid, KEY.kid)]) {
       const web = webDeps(sessions, { keys: () => webClientKeys({ KILO_WEB_CLIENT_JWKS: jwks }) });
       const token = await call(
-        formRequest('/token', { ...exchangeFields, ...(await assertionFields(TOKEN_URL)) }),
+        formRequest('/token', { ...exchangeFields, ...(await assertionFields(ISSUER)) }),
         web
       );
       expect(token.status).toBe(503);
       expect(token.headers.get('Retry-After')).toBe('60');
       const read = await call(
         formRequest('/account/browser-sessions/read', {
-          ...(await assertionFields(`${ISSUER}/account/browser-sessions/read`)),
+          ...(await assertionFields(ISSUER)),
           session_handle: randomCredential(),
         }),
         web
@@ -317,16 +376,48 @@ describe('kilo-web client authentication', () => {
   });
 
   it.each([
-    ['another audience', { aud: `${ISSUER}/account/browser-sessions/read` }, {}],
-    ['an audience list', { aud: [TOKEN_URL] }, {}],
-    ['another issuer', { iss: 'kilo-cli' }, {}],
-    ['another subject', { sub: 'someone' }, {}],
-    ['an expired assertion', { iat: now() - 400, exp: now() - 100 }, {}],
-    ['a lifetime over 300 seconds', { exp: now() + 400 }, {}],
-    ['a short jti', { jti: 'short' }, {}],
-    ['no jti', { jti: undefined }, {}],
-    ['an unknown kid', {}, { kid: OTHER_KEY.kid }],
+    [
+      'the token endpoint URL audience (RFC 10070 Contract)',
+      { aud: TOKEN_URL },
+      { typ: 'client-authentication+jwt' },
+    ],
+    [
+      'another endpoint audience',
+      { aud: `${ISSUER}/account/browser-sessions/read` },
+      { typ: 'client-authentication+jwt' },
+    ],
+    [
+      'a multi-element audience list',
+      { aud: [ISSUER, 'https://other.example/token'] },
+      { typ: 'client-authentication+jwt' },
+    ],
+    [
+      'the issuer with a trailing slash',
+      { aud: `${ISSUER}/` },
+      { typ: 'client-authentication+jwt' },
+    ],
+    [
+      'the issuer and endpoint URL together',
+      { aud: [ISSUER, TOKEN_URL] },
+      { typ: 'client-authentication+jwt' },
+    ],
+    ['a foreign origin', { aud: 'https://other.example' }, { typ: 'client-authentication+jwt' }],
+    ['another issuer', { iss: 'kilo-cli' }, { typ: 'client-authentication+jwt' }],
+    ['another subject', { sub: 'someone' }, { typ: 'client-authentication+jwt' }],
+    [
+      'an expired assertion',
+      { iat: now() - 400, exp: now() - 100 },
+      { typ: 'client-authentication+jwt' },
+    ],
+    ['a lifetime over 300 seconds', { exp: now() + 400 }, { typ: 'client-authentication+jwt' }],
+    ['a short jti', { jti: 'short' }, { typ: 'client-authentication+jwt' }],
+    ['no jti', { jti: undefined }, { typ: 'client-authentication+jwt' }],
+    ['an unknown kid', {}, { kid: OTHER_KEY.kid, typ: 'client-authentication+jwt' }],
+    ['absent typ (RFC 10070 Contract)', {}, {}],
+    ['generic JWT typ (RFC 10070 Contract)', {}, { typ: 'JWT' }],
     ['the legacy session typ', {}, { typ: 'kilo-legacy-session+jwt' }],
+    ['the recovery request typ', {}, { typ: KILO_WEB_RECOVERY_REQUEST_TYP }],
+    ['an access token typ', {}, { typ: 'at+jwt' }],
   ])('refuses %s with invalid_client before any statement', async (_name, claims, header) => {
     const sessions = fakeSessions();
     const assertion = await signed(
@@ -334,7 +425,7 @@ describe('kilo-web client authentication', () => {
       {
         iss: 'kilo-web',
         sub: 'kilo-web',
-        aud: TOKEN_URL,
+        aud: ISSUER,
         iat: now(),
         exp: now() + 120,
         jti: `jti-${crypto.randomUUID()}`,
@@ -350,10 +441,94 @@ describe('kilo-web client authentication', () => {
       }),
       webDeps(sessions)
     );
-    expect(response.status).toBe(401);
+    expect(response.status).toBe(400);
     expect(await errorOf(response)).toBe('invalid_client');
     expect(sessions.calls).toEqual([]);
   });
+
+  it('accepts a single-element array issuer aud per RFC 7523 / RFC 10070 and refuses multi-element aud', async () => {
+    const sessions = fakeSessions({
+      exchangeCode: async () => ({ outcome: 'invalid_grant' }),
+    });
+    const singleArray = await signed(
+      KEY,
+      {
+        iss: 'kilo-web',
+        sub: 'kilo-web',
+        aud: [ISSUER],
+        iat: now(),
+        exp: now() + 120,
+        jti: `jti-${crypto.randomUUID()}`,
+      },
+      { typ: 'client-authentication+jwt' }
+    );
+    const accepted = await call(
+      formRequest('/token', {
+        ...exchangeFields,
+        client_assertion_type: UTS_CLIENT_ASSERTION_TYPE,
+        client_assertion: singleArray,
+      }),
+      webDeps(sessions)
+    );
+    expect(await errorOf(accepted)).toBe('invalid_grant');
+    expect(sessions.calls).toHaveLength(1);
+
+    const multiArray = await signed(
+      KEY,
+      {
+        iss: 'kilo-web',
+        sub: 'kilo-web',
+        aud: [ISSUER, 'https://other.example/token'],
+        iat: now(),
+        exp: now() + 120,
+        jti: `jti-${crypto.randomUUID()}`,
+      },
+      { typ: 'client-authentication+jwt' }
+    );
+    const rejected = await call(
+      formRequest('/token', {
+        ...exchangeFields,
+        client_assertion_type: UTS_CLIENT_ASSERTION_TYPE,
+        client_assertion: multiArray,
+      }),
+      webDeps(sessions)
+    );
+    expect(rejected.status).toBe(400);
+    expect(await errorOf(rejected)).toBe('invalid_client');
+    expect(sessions.calls).toHaveLength(1);
+  });
+
+  it.each<[string, string | string[]]>([
+    ['the issuer', ISSUER],
+    ['the issuer as a one-element array', [ISSUER]],
+  ])(
+    'accepts aud %s with typ client-authentication+jwt on /token (RFC 10070 Contract)',
+    async (_name, aud) => {
+      const sessions = fakeSessions({ exchangeCode: async () => ({ outcome: 'invalid_grant' }) });
+      const assertion = await signed(
+        KEY,
+        {
+          iss: 'kilo-web',
+          sub: 'kilo-web',
+          aud,
+          iat: now(),
+          exp: now() + 120,
+          jti: `jti-${crypto.randomUUID()}`,
+        },
+        { typ: 'client-authentication+jwt' }
+      );
+      const response = await call(
+        formRequest('/token', {
+          ...exchangeFields,
+          client_assertion_type: UTS_CLIENT_ASSERTION_TYPE,
+          client_assertion: assertion,
+        }),
+        webDeps(sessions)
+      );
+      expect(await errorOf(response)).toBe('invalid_grant');
+      expect(sessions.calls).toHaveLength(1);
+    }
+  );
 
   it('refuses an assertion signed by a key the set does not hold', async () => {
     const sessions = fakeSessions();
@@ -362,12 +537,12 @@ describe('kilo-web client authentication', () => {
       {
         iss: 'kilo-web',
         sub: 'kilo-web',
-        aud: TOKEN_URL,
+        aud: ISSUER,
         iat: now(),
         exp: now() + 60,
         jti: `jti-${crypto.randomUUID()}`,
       },
-      { kid: KEY.kid }
+      { kid: KEY.kid, typ: 'client-authentication+jwt' }
     );
     const response = await call(
       formRequest('/token', {
@@ -380,19 +555,63 @@ describe('kilo-web client authentication', () => {
     expect(await errorOf(response)).toBe('invalid_client');
   });
 
+  it.each<[string, Record<string, string>, Record<string, string>, number, string | null]>([
+    [
+      'HTTP Basic',
+      {},
+      { Authorization: `Basic ${btoa('kilo-web:secret')}` },
+      401,
+      'Basic realm="uts"',
+    ],
+    ['an Authorization header of another scheme', {}, { Authorization: 'Bearer token' }, 400, null],
+    ['a client_secret', { client_secret: 'secret' }, {}, 400, null],
+  ])(
+    'refuses a valid assertion beside %s with invalid_client before any statement',
+    async (_name, fields, headers, status, challenge) => {
+      const sessions = fakeSessions({ exchangeCode: async () => ({ outcome: 'invalid_grant' }) });
+      const response = await call(
+        formRequest(
+          '/token',
+          { ...exchangeFields, ...fields, ...(await assertionFields(ISSUER)) },
+          headers
+        ),
+        webDeps(sessions)
+      );
+      expect(response.status).toBe(status);
+      expect(await errorOf(response)).toBe('invalid_client');
+      expect(response.headers.get('WWW-Authenticate')).toBe(challenge);
+      expect(sessions.calls).toEqual([]);
+    }
+  );
+
+  it('answers HTTP Basic alone and beside client_id with 401 and a Basic challenge', async () => {
+    const basic = { Authorization: `basic ${btoa('kilo-web:secret')}` };
+    const alone = await call(formRequest('/token', exchangeFields, basic), webDeps(fakeSessions()));
+    expect(alone.status).toBe(401);
+    expect(await errorOf(alone)).toBe('invalid_client');
+    expect(alone.headers.get('WWW-Authenticate')).toBe('Basic realm="uts"');
+    const both = await call(
+      formRequest('/token', { ...exchangeFields, client_id: 'kilo-cli' }, basic),
+      webDeps(fakeSessions())
+    );
+    expect(both.status).toBe(401);
+    expect(await errorOf(both)).toBe('invalid_client');
+    expect(both.headers.get('WWW-Authenticate')).toBe('Basic realm="uts"');
+  });
+
   it('answers a replayed assertion invalid_client, and refuses refresh for the web client', async () => {
     const sessions = fakeSessions({ exchangeCode: async () => ({ outcome: 'assertion_replay' }) });
     const replay = await call(
-      formRequest('/token', { ...exchangeFields, ...(await assertionFields(TOKEN_URL)) }),
+      formRequest('/token', { ...exchangeFields, ...(await assertionFields(ISSUER)) }),
       webDeps(sessions)
     );
-    expect(replay.status).toBe(401);
+    expect(replay.status).toBe(400);
     expect(await errorOf(replay)).toBe('invalid_client');
     const refresh = await call(
       formRequest('/token', {
         grant_type: 'refresh_token',
         refresh_token: 'x',
-        ...(await assertionFields(TOKEN_URL)),
+        ...(await assertionFields(ISSUER)),
       }),
       webDeps(sessions)
     );
@@ -404,13 +623,25 @@ describe('kilo-web client authentication', () => {
       formRequest('/token', { ...exchangeFields, client_id: 'kilo-web' }),
       webDeps(fakeSessions())
     );
-    expect(response.status).toBe(401);
+    expect(response.status).toBe(400);
     expect(await errorOf(response)).toBe('invalid_client');
+  });
+
+  it('skips the kilo-web key set for a public client that sends no assertion', async () => {
+    const keys = vi.fn(() => webClientKeys({ KILO_WEB_CLIENT_JWKS: undefined }));
+    const response = await call(
+      formRequest('/token', { ...exchangeFields, client_id: 'kilo-web' }),
+      webDeps(fakeSessions(), { keys })
+    );
+    expect(response.status).toBe(400);
+    expect(await errorOf(response)).toBe('invalid_client');
+    expect(keys).not.toHaveBeenCalled();
   });
 });
 
 describe('kilo-web code exchange', () => {
-  it('answers the session and its handle, with tokens whose sid is the session id', async () => {
+  it('returns the same session and handle across an EdDSA to ES384 assertion rotation', async () => {
+    const keys = () => webClientKeys({ KILO_WEB_CLIENT_JWKS: ROTATING_JWKS });
     const code = randomCredential();
     const verifier = randomCredential();
     const issuedAt = now() * 1000;
@@ -428,8 +659,8 @@ describe('kilo-web code exchange', () => {
       code_verifier: verifier,
     };
     const first = await call(
-      formRequest('/token', { ...fields, ...(await assertionFields(TOKEN_URL)) }),
-      webDeps(sessions, { now: () => issuedAt + 1_200 })
+      formRequest('/token', { ...fields, ...(await assertionFields(ISSUER)) }),
+      webDeps(sessions, { keys, now: () => issuedAt + 1_200 })
     );
     expect(first.status).toBe(200);
     expect(first.headers.get('Cache-Control')).toBe('no-store');
@@ -456,10 +687,13 @@ describe('kilo-web code exchange', () => {
     const retry = BrowserSessionGrantSchema.parse(
       await (
         await call(
-          formRequest('/token', { ...fields, ...(await assertionFields(TOKEN_URL)) }),
-          webDeps(sessions)
+          formRequest('/token', { ...fields, ...(await assertionFields(ISSUER, {}, EC_KEY)) }),
+          webDeps(sessions, { keys })
         )
       ).json()
+    );
+    expect(sessions.calls.map(call => call.input)).toMatchObject(
+      [KEY, EC_KEY].map(key => ({ assertion: { jkt: Buffer.from(key.thumbprint, 'base64url') } }))
     );
     expect(retry.session_handle).toBe(body.session_handle);
     expect(retry.access_token).not.toBe(body.access_token);
@@ -483,7 +717,7 @@ describe('kilo-web code exchange', () => {
         code: randomCredential(),
         redirect_uri: REDIRECT,
         code_verifier: randomCredential(),
-        ...(await assertionFields(TOKEN_URL)),
+        ...(await assertionFields(ISSUER)),
       }),
       webDeps(sessions)
     );
@@ -501,7 +735,7 @@ describe('kilo-web code exchange', () => {
       code: randomCredential(),
       redirect_uri: REDIRECT,
       code_verifier: randomCredential(),
-      ...(await assertionFields(TOKEN_URL)),
+      ...(await assertionFields(ISSUER)),
     });
     const dpop = await call(
       formRequest('/token', await fields(), { DPoP: 'x' }),
@@ -521,7 +755,7 @@ describe('kilo-web code exchange', () => {
         code: randomCredential(),
         redirect_uri: REDIRECT,
         code_verifier: randomCredential(),
-        ...(await assertionFields(TOKEN_URL)),
+        ...(await assertionFields(ISSUER)),
       }),
       webDeps(sessions)
     );
@@ -536,11 +770,11 @@ describe('kilo-web code exchange', () => {
 describe('browser-session API', () => {
   const path = (name: string) => `/account/browser-sessions/${name}`;
   const fields = async (
-    name: string,
+    _name: string,
     extra: Record<string, string> = {},
     handle = randomCredential()
   ) => ({
-    ...(await assertionFields(`${ISSUER}${path(name)}`)),
+    ...(await assertionFields(ISSUER)),
     session_handle: handle,
     ...extra,
   });
@@ -661,7 +895,7 @@ describe('browser-session API', () => {
     expect(heldTicket.headers.get('Retry-After')).toBe('2');
     expect(await errorOf(heldTicket)).toBe('account_held');
     const noHandle = await call(
-      formRequest(path('read'), await assertionFields(`${ISSUER}${path('read')}`)),
+      formRequest(path('read'), await assertionFields(ISSUER)),
       webDeps(dead)
     );
     expect(await errorOf(noHandle)).toBe('invalid_request');
@@ -1169,8 +1403,7 @@ describe('browser-session API', () => {
             },
     });
     const web = webDeps(sessions);
-    const url = `${ISSUER}${path('token')}`;
-    for (const auth of [{}, await assertionFields(url, {}, OTHER_KEY)]) {
+    for (const auth of [{}, await assertionFields(ISSUER, {}, OTHER_KEY)]) {
       const denied = await call(
         formRequest(path('token'), { ...form, ...auth, session_handle: handle }),
         web
@@ -1387,7 +1620,7 @@ describe('browser-session API', () => {
     });
     const devicePath = '/account/devices/revoke';
     const deviceFields = async (sid: string) => ({
-      ...(await assertionFields(`${ISSUER}${devicePath}`)),
+      ...(await assertionFields(ISSUER)),
       session_handle: randomCredential(),
       sid,
     });
@@ -1424,7 +1657,7 @@ describe('browser-session API', () => {
     };
     const listPath = '/account/devices/list';
     const listFields = async () => ({
-      ...(await assertionFields(`${ISSUER}${listPath}`)),
+      ...(await assertionFields(ISSUER)),
       session_handle: randomCredential(),
     });
     const okSessions = fakeSessions({
@@ -1627,12 +1860,15 @@ describe('authorize for kilo-web', () => {
     expect(location.searchParams.get('state')).toBe('s-1');
   });
 
-  it('answers 503 on the page while the key set is unset', async () => {
+  it('redirects with temporarily_unavailable while the key set is unset after redirect_uri validation', async () => {
     const { response } = await authorize(authorizeUrl(), false, async () => ({
       status: 'unconfigured',
     }));
-    expect(response.status).toBe(503);
-    expect(response.headers.get('Location')).toBeNull();
+    expect(response.status).toBe(302);
+    const location = new URL(response.headers.get('Location') ?? '');
+    expect(location.searchParams.get('error')).toBe('temporarily_unavailable');
+    expect(location.searchParams.get('iss')).toBe(ISSUER);
+    expect(location.searchParams.get('state')).toBe('s-1');
   });
 });
 
@@ -1644,8 +1880,7 @@ describe('authorization-server metadata for kilo-web', () => {
         kind: 'ready',
         deps: oauthDeps(fakeGrants().access, { web: webDeps(fakeSessions(), web) }),
       },
-      webClientReady,
-      false
+      { webClientReady, deviceServed: false, parServed: false }
     );
 
   it('lists private_key_jwt only while the key set is valid, and the widget exchange always', () => {
@@ -1658,10 +1893,49 @@ describe('authorization-server metadata for kilo-web', () => {
 
     const ready = metadata({}, true);
     expect(ready.token_endpoint_auth_methods_supported).toEqual(['none', 'private_key_jwt']);
-    expect(ready).toMatchObject({ token_endpoint_auth_signing_alg_values_supported: ['EdDSA'] });
+    expect(ready.token_endpoint_auth_signing_alg_values_supported).toEqual(['EdDSA', 'ES384']);
     expect(ready.grant_types_supported).toContain(
       'urn:ietf:params:oauth:grant-type:token-exchange'
     );
+  });
+
+  it('lists attest_jwt_client_auth and its algorithms only while UTS_CLIENT_ATTESTERS is valid', () => {
+    const attested = (raw: string | undefined) =>
+      authorizationServerMetadata(
+        config,
+        {
+          kind: 'ready',
+          deps: oauthDeps(fakeGrants().access, {
+            clientAttesters: () => clientAttesters({ UTS_CLIENT_ATTESTERS: raw }),
+          }),
+        },
+        { webClientReady: false, deviceServed: false, parServed: false }
+      );
+    const unset = attested(undefined);
+    expect(unset.token_endpoint_auth_methods_supported).toEqual(['none']);
+    expect(unset).not.toHaveProperty('client_attestation_signing_alg_values_supported');
+    expect(unset).not.toHaveProperty('client_attestation_pop_signing_alg_values_supported');
+
+    const ready = attested(
+      JSON.stringify({
+        'https://attester.example.test': {
+          keys: [
+            {
+              kty: 'OKP',
+              crv: 'Ed25519',
+              alg: 'EdDSA',
+              kid: 'attester-1',
+              x: 'sGtfyyVQeLYMFxvC-UIVXEicNMX8wwYUXdvpV-IxpbA',
+            },
+          ],
+        },
+      })
+    );
+    expect(ready.token_endpoint_auth_methods_supported).toEqual(['none', 'attest_jwt_client_auth']);
+    expect(ready).toMatchObject({
+      client_attestation_signing_alg_values_supported: ['EdDSA', 'ES256'],
+      client_attestation_pop_signing_alg_values_supported: ['EdDSA', 'ES256'],
+    });
   });
 });
 
@@ -1721,7 +1995,7 @@ describe('a kilo-web scope that needs a step-up', () => {
       redirect_uri: REDIRECT,
       code_verifier: randomCredential(),
       ...extra,
-      ...(await assertionFields(TOKEN_URL)),
+      ...(await assertionFields(ISSUER)),
     });
     const named = fakeSessions();
     const namedAnswer = await call(
@@ -1747,7 +2021,7 @@ describe('a kilo-web scope that needs a step-up', () => {
     const sessions = fakeSessions({ mint: async () => ({ outcome: 'step_up_required' }) });
     const response = await call(
       formRequest('/account/browser-sessions/token', {
-        ...(await assertionFields(`${ISSUER}/account/browser-sessions/token`)),
+        ...(await assertionFields(ISSUER)),
         session_handle: randomCredential(),
         scope: STEP_UP,
         resource: ISSUER,
@@ -1766,7 +2040,7 @@ describe('the credential-recovery clear scope, which only the per-session mint i
     redirect_uri: REDIRECT,
     code_verifier: randomCredential(),
     ...extra,
-    ...(await assertionFields(TOKEN_URL)),
+    ...(await assertionFields(ISSUER)),
   });
 
   it('is refused at /authorize, with iss, and stores no code', async () => {
@@ -1822,7 +2096,7 @@ describe('the credential-recovery clear scope, which only the per-session mint i
     });
     const response = await call(
       formRequest('/account/browser-sessions/token', {
-        ...(await assertionFields(`${ISSUER}/account/browser-sessions/token`)),
+        ...(await assertionFields(ISSUER)),
         session_handle: randomCredential(),
         scope: UTS_RECOVERY_CLEAR_SCOPE,
         resource: ISSUER,
@@ -1839,11 +2113,25 @@ describe('the credential-recovery clear scope, which only the per-session mint i
 });
 
 describe('end with a handle that names no stored session', () => {
+  it('accepts an assertion whose aud is the issuer with typ client-authentication+jwt', async () => {
+    const sessions = fakeSessions({ end: async () => ({ outcome: 'invalid_session' }) });
+    const response = await call(
+      formRequest('/account/browser-sessions/end', {
+        ...(await assertionFields(ISSUER)),
+        session_handle: randomCredential(),
+      }),
+      webDeps(sessions)
+    );
+    expect(response.status).toBe(401);
+    expect(await errorOf(response)).toBe('invalid_session');
+    expect(sessions.calls).toHaveLength(1);
+  });
+
   it('answers 401 invalid_session and publishes nothing', async () => {
     const published = recordingPublisher();
     const response = await call(
       formRequest('/account/browser-sessions/end', {
-        ...(await assertionFields(`${ISSUER}/account/browser-sessions/end`)),
+        ...(await assertionFields(ISSUER)),
         session_handle: randomCredential(),
       }),
       webDeps(fakeSessions({ end: async () => ({ outcome: 'invalid_session' }) }), {
@@ -1874,7 +2162,7 @@ describe('personal runtime control mint', () => {
     });
     const response = await call(
       formRequest(path, {
-        ...(await assertionFields(`${ISSUER}${path}`)),
+        ...(await assertionFields(ISSUER)),
         session_handle: randomCredential(),
         scope,
         include_session_deadline: 'true',
@@ -1935,7 +2223,7 @@ describe('secret-crud approve mint', () => {
     });
     const response = await call(
       formRequest(path, {
-        ...(await assertionFields(`${ISSUER}${path}`)),
+        ...(await assertionFields(ISSUER)),
         session_handle: randomCredential(),
         scope,
         include_session_deadline: 'true',
@@ -1975,5 +2263,130 @@ describe('secret-crud approve mint', () => {
     });
     expect(await errorOf(response)).toBe('invalid_request');
     expect(calls).toEqual([]);
+  });
+});
+
+describe('kilo-web method-add', () => {
+  const METHOD_ADD = '/account/browser-sessions/method-add';
+  const SEAL_KEY = new Uint8Array(32).fill(7);
+  const GATE_PASS = '0b8f7f8e-3c1d-4a5b-9e2f-6d7c8b9a0e1f';
+  const sealed = { sealKey: async () => ({ status: 'on' as const, key: SEAL_KEY }) };
+  const opened = (expiresAt = new Date(Date.now() + 600_000)) =>
+    fakeSessions({
+      openMethodAdd: async () => ({
+        outcome: 'opened',
+        gatePassId: GATE_PASS,
+        sessionId: SESSION_ID,
+        accountId: SUBJECT,
+        expiresAt,
+      }),
+    });
+  const form = async (fields: Record<string, string>) =>
+    formRequest(METHOD_ADD, {
+      ...(await assertionFields(ISSUER)),
+      session_handle: randomCredential(),
+      ...fields,
+    });
+
+  it('opens the pass and answers a start URL whose handoff binds the pass, session, account, provider and page', async () => {
+    const sessions = opened();
+    const now = Date.now();
+    const response = await call(
+      await form({ provider: 'google', return_path: '/app-shell/connected-accounts' }),
+      webDeps(sessions, { ...sealed, now: () => now })
+    );
+    expect(response.status).toBe(200);
+    const body = BrowserSessionMethodAddSchema.parse(await response.json());
+    expect(body.gate_pass).toBe(GATE_PASS);
+    expect(body.expires_at).toBe(Math.floor((now + 120_000) / 1000));
+    const start = new URL(body.link_start_url);
+    expect(`${start.origin}${start.pathname}`).toBe(`${ISSUER}/signin/oauth/google/start`);
+    expect(start.searchParams.get('intent')).toBe('link');
+    const handoff = await openLinkHandoff(
+      SEAL_KEY,
+      start.searchParams.get('handoff') ?? '',
+      'google',
+      now
+    );
+    expect(handoff).toEqual({
+      gatePassId: GATE_PASS,
+      sessionId: SESSION_ID,
+      accountId: SUBJECT,
+      provider: 'google',
+      returnPath: '/app-shell/connected-accounts',
+      exp: now + 120_000,
+    });
+    // The handoff opens for its own provider only, and never with another key.
+    expect(
+      await openLinkHandoff(SEAL_KEY, start.searchParams.get('handoff') ?? '', 'github', now)
+    ).toBeNull();
+    expect(
+      await openLinkHandoff(
+        new Uint8Array(32),
+        start.searchParams.get('handoff') ?? '',
+        'google',
+        now
+      )
+    ).toBeNull();
+    expect(sessions.calls).toEqual([
+      { method: 'openMethodAdd', input: expect.objectContaining({ provider: 'google' }) },
+    ]);
+  });
+
+  it('returns to /connected-accounts when the caller names no page', async () => {
+    const now = Date.now();
+    const response = await call(
+      await form({ provider: 'github' }),
+      webDeps(opened(), { ...sealed, now: () => now })
+    );
+    const body = BrowserSessionMethodAddSchema.parse(await response.json());
+    const handoff = await openLinkHandoff(
+      SEAL_KEY,
+      new URL(body.link_start_url).searchParams.get('handoff') ?? '',
+      'github',
+      now
+    );
+    expect(handoff?.returnPath).toBe('/connected-accounts');
+  });
+
+  it.each([
+    [{ provider: 'workos' }],
+    [{ provider: 'google', return_path: '//evil.example/x' }],
+    [{ provider: 'google', return_path: 'https://evil.example/x' }],
+    [{ provider: 'google', return_path: '/api/trpc' }],
+    [{ provider: 'google', return_path: '/a/../b' }],
+    [{}],
+  ])('refuses %o before any statement', async fields => {
+    const sessions = opened();
+    const response = await call(await form(fields), webDeps(sessions, sealed));
+    expect(response.status).toBe(400);
+    expect(await errorOf(response)).toBe('invalid_request');
+    expect(sessions.calls).toEqual([]);
+  });
+
+  it('is not served without a seal key and answers 503 while the key is unavailable', async () => {
+    const sessions = opened();
+    const missing = await call(await form({ provider: 'google' }), webDeps(sessions));
+    expect(missing.status).toBe(404);
+    const unavailable = await call(
+      await form({ provider: 'google' }),
+      webDeps(sessions, { sealKey: async () => ({ status: 'unavailable' }) })
+    );
+    expect(unavailable.status).toBe(503);
+    expect(sessions.calls).toEqual([]);
+  });
+
+  it('answers the statement’s refusal: invalid session, replayed assertion, held account', async () => {
+    for (const [outcome, status] of [
+      ['invalid_session', 401],
+      ['temporarily_unavailable', 503],
+    ] as const) {
+      const sessions = fakeSessions({ openMethodAdd: async () => ({ outcome }) });
+      const response = await call(await form({ provider: 'google' }), webDeps(sessions, sealed));
+      expect(response.status).toBe(status);
+    }
+    const replay = fakeSessions({ openMethodAdd: async () => ({ outcome: 'assertion_replay' }) });
+    const replayed = await call(await form({ provider: 'google' }), webDeps(replay, sealed));
+    expect(await errorOf(replayed)).toBe('invalid_client');
   });
 });

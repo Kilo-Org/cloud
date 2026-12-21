@@ -31,7 +31,7 @@ const MEMBER_ORGANIZATION_NAME = 'Usage lab member org';
 // Mirrors `USAGE_HOURLY_START` and `HOUR_SETTLE_MS` in
 // apps/web/src/lib/usage-hourly-rollup.ts, which a seed cannot import.
 const USAGE_HOURLY_START_MS = Date.parse('2025-04-01T00:00:00.000Z');
-const HOUR_SETTLE_MS = 3 * 60 * 60 * 1000;
+const HOUR_SETTLE_MS = 5 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 const INSERT_BATCH_SIZE = 1_000;
@@ -1135,7 +1135,7 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
     `usage_daily: ${daysBuilt} days rebuilt from usage_hourly; every day with all 24 hours recorded is built.`
   );
   console.log(
-    'Note: the usage-hourly-rollup cron skips recorded hours, so it will not rebuild them.'
+    'Note: the usage-hourly-rollup cron skips recorded hours unless late usage marks them for repair.'
   );
   console.log(
     'Suggested next step: open /usage in web, or Profile → Usage in the mobile dev client.'

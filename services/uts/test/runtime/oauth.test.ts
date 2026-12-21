@@ -12,6 +12,7 @@ import {
   TokenResponseSchema,
   KILO_MCP_CATALOG_INVOKE_SCOPE,
   UtsAccessTokenClaimsSchema,
+  UTS_APPS_PAGE_PATH,
   UTS_GRANT_TYPES,
   UTS_MAX_TOKENS_PER_CALL,
   UTS_PREREGISTERED_THIRD_PARTY_CLIENT_IDS,
@@ -48,7 +49,6 @@ import type { DeviceExchangeResult } from '../../src/signin/store';
 import type { ThirdPartyClients } from '../../src/third-party/clients';
 import {
   firstPartyRefreshToken,
-  firstPartyRefreshTokenOfExchange,
   grantIdOfCode,
   randomCredential,
 } from '../../src/token/credentials';
@@ -73,6 +73,13 @@ import {
 import { deviceDeps, fakeSignIn, unexpectedDeviceClient } from './signin-support';
 import { config, env, noSignInMethods } from './test-env';
 
+/** The grant cap's description for a Kilo app in the test environment: the Web devices page. */
+const GRANT_LIMIT_DESCRIPTION =
+  'too many active sign-ins; sign out of a device at http://localhost:3000/account/sessions and try again in about 20 minutes';
+
+/** The grant cap's description for a third-party app: this issuer's apps page. */
+const THIRD_PARTY_GRANT_LIMIT_DESCRIPTION = `too many active app grants; disconnect an app at ${config.endpoints.issuer}${UTS_APPS_PAGE_PATH} and try again in about 20 minutes`;
+
 const THIRD_PARTY = 'https://client.example.com/oauth/metadata.json';
 const [PREREGISTERED] = UTS_PREREGISTERED_THIRD_PARTY_CLIENT_IDS;
 const VERIFIER = randomCredential();
@@ -88,7 +95,7 @@ async function verifiedClaims(token: string, audience: string) {
     issuer: config.endpoints.issuer,
     audience,
     typ: 'at+jwt',
-    algorithms: ['EdDSA'],
+    algorithms: ['ML-DSA-87', 'EdDSA'],
   });
   return { claims: UtsAccessTokenClaimsSchema.parse(payload), kid: protectedHeader.kid ?? '' };
 }
@@ -188,6 +195,7 @@ describe('token endpoint: authorization_code', () => {
     const { claims, kid } = await verifiedClaims(body.access_token, 'gateway');
     expect(Object.keys(claims).sort()).toEqual(
       [
+        'acr',
         'amr',
         'aud',
         'auth_time',
@@ -318,7 +326,7 @@ describe('token endpoint: authorization_code', () => {
     const missing = await call(formRequest('/token', fields), oauthDeps(grants.access));
     expect(missing.status).toBe(400);
     expect(missing.headers.get('WWW-Authenticate')).toBe(
-      'DPoP error="invalid_dpop_proof", algs="EdDSA ES256"'
+      'DPoP error="invalid_dpop_proof", algs="EdDSA ES256 ES384"'
     );
     expect(await errorOf(missing)).toBe('invalid_dpop_proof');
 
@@ -381,26 +389,14 @@ describe('token endpoint: authorization_code', () => {
       await exchange(),
       oauthDeps(grants.access, { sign: async () => ({ status: 'unavailable' }) })
     );
-    expect(failed.status).toBe(503);
-    // A first-party exchange replays safely, so its 503 keeps the retry invitation.
-    expect(failed.headers.get('Retry-After')).toBe('2');
-    const retried = await call(await exchange(), oauthDeps(grants.access));
-    expect(retried.status).toBe(200);
-    const body = TokenResponseSchema.parse(await retried.json());
-
-    const [first, second] = grants.calls.map(({ input }) => input as ExchangeCodeInput);
-    expect(second.grantId).toBe(first.grantId);
+    // First-party authorization codes are strictly single-use: once the code is spent before
+    // signing, a signer 503 turns into 400 invalid_grant so the client restarts sign-in instead of
+    // replaying the spent code into grant revocation.
+    expect(failed.status).toBe(400);
+    expect(await errorOf(failed)).toBe('invalid_grant');
+    const [first] = grants.calls.map(({ input }) => input as ExchangeCodeInput);
     expect(first.grantId).toBe(await grantIdOfCode(code));
-    // The refresh token derives from the code and the verifier, so every attempt sends one hash.
-    expect(Buffer.from(second.refreshTokenHash)).toEqual(Buffer.from(first.refreshTokenHash));
-    if (first.binding.kind !== 'first_party' || second.binding.kind !== 'first_party') {
-      throw new Error('first-party bindings expected');
-    }
-    expect(second.binding.proof.jti).not.toBe(first.binding.proof.jti);
-    expect(body.refresh_token).toBe(
-      await firstPartyRefreshTokenOfExchange(first.grantId, code, VERIFIER)
-    );
-    expect((await verifiedClaims(body.access_token, 'gateway')).claims.sid).toBe(first.grantId);
+    expect(first.binding.kind).toBe('first_party');
   });
 });
 
@@ -439,6 +435,26 @@ describe('token endpoint: refresh_token', () => {
     });
     expect(Buffer.from(input.proof.jkt)).toEqual(grant.key.thumbprint);
     expect((await verifiedClaims(body.access_token, 'gateway')).claims.sid).toBe(grant.grantId);
+  });
+
+  it('refuses ES384 with a wrong key or curve before reading the grant', async () => {
+    const grant = await firstParty(dpopKey('ES384'));
+    const other = await dpopKey('ES384');
+    const legacy = await dpopKey('ES256');
+    const grants = fakeGrants();
+    for (const jwk of [other.jwk, legacy.jwk, { ...grant.key.jwk, crv: 'P-521' }]) {
+      const response = await call(
+        formRequest(
+          '/token',
+          { grant_type: 'refresh_token', refresh_token: grant.token, client_id: 'kilo-cli' },
+          { DPoP: await dpopProof({ ...grant.key, jwk }) }
+        ),
+        oauthDeps(grants.access)
+      );
+      expect(response.status).toBe(400);
+      expect(await errorOf(response)).toBe('invalid_dpop_proof');
+    }
+    expect(grants.calls).toEqual([]);
   });
 
   it('answers a retryable 503 while a prepared hold masks the account', async () => {
@@ -806,7 +822,6 @@ it('refuses DPoP headers on all pre-registered token grants and on introspection
     ],
     ['/token', { grant_type: 'refresh_token', refresh_token: randomCredential() }],
     ['/token', { grant_type: UTS_GRANT_TYPES.deviceCode, device_code: randomCredential() }],
-    ['/introspect', { token: randomCredential() }],
   ] as const;
   for (const [path, fields] of requests) {
     const response = await call(
@@ -1095,6 +1110,54 @@ describe('authorization endpoint', () => {
     expect(grants.calls).toEqual([]);
   });
 
+  it('validates named resources against scopes without the scope audience cap', async () => {
+    const policy = testScopes('gateway:models.read');
+    if (policy === null) throw new Error('missing fixture scope');
+    const scopes = Array.from({ length: 9 }, (_, index) => `service${index}:read`);
+    const grants = fakeGrants();
+    const response = await call(
+      authorizeUrl({
+        ...base,
+        scope: scopes.join(' '),
+        resource: 'urn:kilo:service:service0',
+      }),
+      oauthDeps(grants.access, {
+        scopes: scope => ({ ...policy, audience: scope.split(':')[0] }),
+      })
+    );
+    expect(redirectOf(response).searchParams.get('error')).toBe('invalid_target');
+    expect(redirectOf(response).searchParams.get('error_description')).toBe(
+      'each resource must name a Kilo service that a scope belongs to'
+    );
+    expect(grants.calls).toEqual([]);
+  });
+
+  it('returns an unsupported response_mode error in the default query mode for a first-party client', async () => {
+    const grants = fakeGrants();
+    let handedOff = false;
+    for (const response_mode of [['fragment'], ['query', 'query']]) {
+      const response = await call(
+        authorizeUrl({ ...base, response_mode }),
+        oauthDeps(grants.access, {
+          handoff: async () => {
+            handedOff = true;
+            return { status: 'denied' };
+          },
+        })
+      );
+      expect(response.status).toBe(302);
+      const location = redirectOf(response);
+      expect(`${location.origin}${location.pathname}`).toBe('http://127.0.0.1:4100/callback');
+      expect(location.searchParams.get('error')).toBe('invalid_request');
+      expect(location.searchParams.get('error_description')).toBe('response_mode must be query');
+      expect(location.searchParams.get('state')).toBe(base.state);
+      expect(location.searchParams.get('iss')).toBe(config.endpoints.issuer);
+      expect(location.searchParams.has('code')).toBe(false);
+    }
+    expect(handedOff).toBe(false);
+    expect(grants.calls).toEqual([]);
+  });
+
   it('shows an error without redirecting for a bad client or redirect URI', async () => {
     const deps = oauthDeps(fakeGrants().access, {
       handoff: approve,
@@ -1102,11 +1165,10 @@ describe('authorization endpoint', () => {
     });
     // An empty parameter counts as absent (RFC 6749 section 3.1).
     for (const [params, status, error] of [
-      [{ ...base, client_id: 'nobody' }, 401, 'invalid_client'],
+      [{ ...base, client_id: 'nobody' }, 400, 'invalid_client'],
       [{ ...base, redirect_uri: 'http://localhost:4100/callback' }, 400, 'invalid_request'],
-      [{ ...base, redirect_uri: 'http://[::1]:4100/callback' }, 400, 'invalid_request'],
       [{ ...base, redirect_uri: '' }, 400, 'invalid_request'],
-      [{ ...base, client_id: THIRD_PARTY }, 401, 'invalid_client'],
+      [{ ...base, client_id: THIRD_PARTY }, 400, 'invalid_client'],
     ] as const) {
       const response = await call(authorizeUrl(params), deps);
       expect(response.headers.get('Location')).toBeNull();
@@ -1294,9 +1356,7 @@ describe('authorization endpoint', () => {
     );
     const limitedLocation = redirectOf(limited);
     expect(limitedLocation.searchParams.get('error')).toBe('access_denied');
-    expect(limitedLocation.searchParams.get('error_description')).toBe(
-      'too many grants; disconnect an existing sign-in and retry'
-    );
+    expect(limitedLocation.searchParams.get('error_description')).toBe(GRANT_LIMIT_DESCRIPTION);
 
     const unavailable = await call(
       authorizeUrl(base),
@@ -1503,6 +1563,44 @@ describe('authorization endpoint', () => {
       mobileAuthorize({ sso: 'true', domain: 'example.com', provider: 'google' })
     );
     expect(pending?.signInHint).toEqual({ kind: 'sso', domain: 'example.com' });
+  });
+
+  it('carries a valid login_hint address, normalized, to the hand-off', async () => {
+    const pending = await pendingOf(mobileAuthorize({ login_hint: ' User@Example.COM ' }));
+    expect(pending?.loginHint).toBe('user@example.com');
+  });
+
+  it('drops a malformed, repeated or oversized login_hint without failing the request', async () => {
+    const hints: (string | string[])[] = [
+      'not-an-address',
+      '"><script>x</script>@example.com',
+      'a <b@example.com>',
+      ['a@example.com', 'b@example.com'],
+      `${'a'.repeat(65)}@example.com`,
+    ];
+    for (const login_hint of hints) {
+      const pending = await pendingOf(mobileAuthorize({ login_hint }));
+      expect(pending).toBeDefined();
+      expect(pending?.loginHint).toBeUndefined();
+    }
+  });
+
+  it('derives the SSO hint domain from login_hint when the request names none', async () => {
+    const pending = await pendingOf(
+      mobileAuthorize({ sso: 'true', login_hint: 'user@corp.example' })
+    );
+    expect(pending?.signInHint).toEqual({ kind: 'sso', domain: 'corp.example' });
+    expect(pending?.loginHint).toBe('user@corp.example');
+    // An explicit domain wins over the address's.
+    const named = await pendingOf(
+      mobileAuthorize({ sso: 'true', domain: 'example.com', login_hint: 'user@corp.example' })
+    );
+    expect(named?.signInHint).toEqual({ kind: 'sso', domain: 'example.com' });
+    // An invalid explicit domain falls back to the address's.
+    const invalid = await pendingOf(
+      mobileAuthorize({ sso: 'true', domain: 'not-a-domain', login_hint: 'user@corp.example' })
+    );
+    expect(invalid?.signInHint).toEqual({ kind: 'sso', domain: 'corp.example' });
   });
 
   it('does not start a provider for a third-party client that names one', async () => {
@@ -1811,17 +1909,16 @@ describe('authorization endpoint', () => {
 });
 
 describe('anonymous token endpoint limits', () => {
-  it.each(['/revoke', '/introspect'])('limits %s before the identity store', async path => {
+  it('limits /revoke before the identity store', async () => {
     const grants = fakeGrants({
       revoke: async () => ({ outcome: 'unknown', feedEntries: [] }),
-      introspect: async () => ({ outcome: 'inactive' }),
     });
     const deps = oauthDeps(grants.access);
-    const address = path === '/revoke' ? '192.0.2.20' : '192.0.2.21';
+    const address = '192.0.2.20';
     const submit = (clientId: string, clientIp = address) =>
       call(
         formRequest(
-          path,
+          '/revoke',
           { token: randomCredential(), client_id: clientId },
           { 'CF-Connecting-IP': clientIp }
         ),
@@ -1839,31 +1936,40 @@ describe('anonymous token endpoint limits', () => {
     expect(grants.calls).toHaveLength(61);
   });
 
-  it('uses the same introspection limit before checking a first-party DPoP proof', async () => {
+  it('limits /introspect before checking a first-party DPoP proof', async () => {
     const grants = fakeGrants({ introspect: async () => ({ outcome: 'inactive' }) });
     const deps = oauthDeps(grants.access);
     const address = '192.0.2.23';
     const headers = { 'CF-Connecting-IP': address };
+    const key = await dpopKey();
     const body = {
       token: firstPartyRefreshToken(crypto.randomUUID(), randomCredential()),
       client_id: 'kilo-cli',
     };
-    const proof = await dpopProof(await dpopKey(), INTROSPECT_URL);
-    const first = await call(formRequest('/introspect', body, { ...headers, DPoP: proof }), deps);
-    expect(first.status).toBe(200);
-    for (let request = 0; request < 59; request++) {
-      const form = formRequest(
-        '/introspect',
-        { token: randomCredential(), client_id: THIRD_PARTY },
-        headers
-      );
-      expect((await call(form, deps)).status).toBe(200);
+    for (let request = 0; request < 60; request++) {
+      const proof = await dpopProof(key, INTROSPECT_URL);
+      expect(
+        (await call(formRequest('/introspect', body, { ...headers, DPoP: proof }), deps)).status
+      ).toBe(200);
     }
 
     const limited = await call(formRequest('/introspect', body, headers), deps);
     expect(limited.status).toBe(429);
     expect(Number(limited.headers.get('Retry-After'))).toBeGreaterThan(0);
     expect(grants.calls).toHaveLength(60);
+    const otherIpProof = await dpopProof(key, INTROSPECT_URL);
+    expect(
+      (
+        await call(
+          formRequest('/introspect', body, {
+            'CF-Connecting-IP': '192.0.2.24',
+            DPoP: otherIpProof,
+          }),
+          deps
+        )
+      ).status
+    ).toBe(200);
+    expect(grants.calls).toHaveLength(61);
   });
 });
 
@@ -1936,21 +2042,31 @@ describe('revocation endpoint', () => {
       formRequest('/revoke', { token: randomCredential(), client_id: 'nobody' }),
       oauthDeps(fakeGrants().access)
     );
-    expect(unknown.status).toBe(401);
+    expect(unknown.status).toBe(400);
   });
 
-  it('answers a token of another client like an unknown token', async () => {
-    const answer = async (outcome: 'client_mismatch' | 'unknown') => {
-      const grants = fakeGrants({ revoke: async () => ({ outcome, feedEntries: [] }) });
-      const response = await call(
-        formRequest('/revoke', { token: randomCredential(), client_id: THIRD_PARTY }),
-        oauthDeps(grants.access)
-      );
-      expect(grants.calls).toHaveLength(1);
-      return { status: response.status, body: await response.text() };
-    };
-    expect(await answer('client_mismatch')).toEqual(await answer('unknown'));
-    expect(await answer('client_mismatch')).toEqual({ status: 200, body: '' });
+  it('refuses a token of another client with 400 invalid_client while answering unknown tokens 200', async () => {
+    const mismatchGrants = fakeGrants({
+      revoke: async () => ({ outcome: 'client_mismatch', feedEntries: [] }),
+    });
+    const mismatch = await call(
+      formRequest('/revoke', { token: randomCredential(), client_id: THIRD_PARTY }),
+      oauthDeps(mismatchGrants.access)
+    );
+    expect(mismatchGrants.calls).toHaveLength(1);
+    expect(mismatch.status).toBe(400);
+    expect(await errorOf(mismatch)).toBe('invalid_client');
+
+    const unknownGrants = fakeGrants({
+      revoke: async () => ({ outcome: 'unknown', feedEntries: [] }),
+    });
+    const unknown = await call(
+      formRequest('/revoke', { token: randomCredential(), client_id: THIRD_PARTY }),
+      oauthDeps(unknownGrants.access)
+    );
+    expect(unknownGrants.calls).toHaveLength(1);
+    expect(unknown.status).toBe(200);
+    expect(await unknown.text()).toBe('');
   });
 
   it('answers 503 when neither feed object took the entry, and the revocation stands', async () => {
@@ -2018,6 +2134,20 @@ describe('introspection endpoint', () => {
       iss: config.endpoints.issuer,
       sid: active.grantId,
     });
+    const body = {
+      active: true,
+      client_id: 'kilo-cli',
+      sub: 'oauth/user',
+      scope: 'gateway:models.read',
+      iat: 1_800_000_000,
+      exp: 1_802_592_000,
+      iss: config.endpoints.issuer,
+      sid: active.grantId,
+    };
+    expect(IntrospectionResponseSchema.safeParse(body).success).toBe(true);
+    expect(
+      IntrospectionResponseSchema.safeParse({ ...body, token_type: 'access_token' }).success
+    ).toBe(false);
     const input = grants.calls[0].input as IntrospectInput;
     expect(input.proof?.jti).toBe(decodeJwt(proof).jti);
     expect(Buffer.from(input.proof?.jkt ?? [])).toEqual(key.thumbprint);
@@ -2053,19 +2183,74 @@ describe('introspection endpoint', () => {
     expect(await errorOf(wrongUrl)).toBe('invalid_dpop_proof');
   });
 
-  it('answers inactive for an access token, an unknown token and a foreign one', async () => {
+  it('refuses third-party public clients on /introspect per RFC 7662 section 2.1', async () => {
+    const grants = fakeGrants();
+    const response = await call(
+      formRequest('/introspect', { token: randomCredential(), client_id: THIRD_PARTY }),
+      oauthDeps(grants.access)
+    );
+    expect(response.status).toBe(400);
+    expect(await errorOf(response)).toBe('unauthorized_client');
+    expect(grants.calls).toEqual([]);
+  });
+
+  it('refuses an access token or a random token without a DPoP proof per RFC 7662 section 2.1', async () => {
     const none = fakeGrants({ introspect: async () => ({ outcome: 'inactive' }) });
-    const inactive = async (token: string, clientId = THIRD_PARTY) =>
-      (
+    const jwt = ['eyJhbGciOiJFZERTQSJ9', 'eyJzdWIiOiJ4In0', 'c2ln'].join('.');
+    for (const token of [jwt, randomCredential()]) {
+      const response = await call(
+        formRequest('/introspect', { token, client_id: 'kilo-cli' }),
+        oauthDeps(none.access)
+      );
+      expect(response.status).toBe(400);
+      expect(await errorOf(response)).toBe('invalid_dpop_proof');
+    }
+    expect(none.calls).toEqual([]);
+  });
+
+  it('answers inactive for an access token, a non-refresh token and an unknown first-party token', async () => {
+    const none = fakeGrants({ introspect: async () => ({ outcome: 'inactive' }) });
+    const key = await dpopKey();
+    const jwt = ['eyJhbGciOiJFZERTQSJ9', 'eyJzdWIiOiJ4In0', 'c2ln'].join('.');
+    expect(
+      await (
         await call(
-          formRequest('/introspect', { token, client_id: clientId }),
+          formRequest(
+            '/introspect',
+            { token: jwt, client_id: 'kilo-cli' },
+            { DPoP: await dpopProof(key, INTROSPECT_URL) }
+          ),
           oauthDeps(none.access)
         )
-      ).json();
-    const jwt = ['eyJhbGciOiJFZERTQSJ9', 'eyJzdWIiOiJ4In0', 'c2ln'].join('.');
-    expect(await inactive(jwt)).toEqual({ active: false });
-    expect(await inactive(randomCredential())).toEqual({ active: false });
-    expect(await inactive(randomCredential(), 'kilo-cli')).toEqual({ active: false });
+      ).json()
+    ).toEqual({ active: false });
+    expect(
+      await (
+        await call(
+          formRequest(
+            '/introspect',
+            { token: randomCredential(), client_id: 'kilo-cli' },
+            { DPoP: await dpopProof(key, INTROSPECT_URL) }
+          ),
+          oauthDeps(none.access)
+        )
+      ).json()
+    ).toEqual({ active: false });
+    expect(
+      await (
+        await call(
+          formRequest(
+            '/introspect',
+            {
+              token: firstPartyRefreshToken(active.grantId, randomCredential()),
+              client_id: 'kilo-cli',
+            },
+            { DPoP: await dpopProof(key, INTROSPECT_URL) }
+          ),
+          oauthDeps(none.access)
+        )
+      ).json()
+    ).toEqual({ active: false });
     expect(none.calls).toHaveLength(1);
   });
 
@@ -2073,8 +2258,16 @@ describe('introspection endpoint', () => {
     const grants = fakeGrants({
       introspect: async () => ({ outcome: 'temporarily_unavailable' }),
     });
+    const key = await dpopKey();
     const response = await call(
-      formRequest('/introspect', { token: randomCredential(), client_id: THIRD_PARTY }),
+      formRequest(
+        '/introspect',
+        {
+          token: firstPartyRefreshToken(active.grantId, randomCredential()),
+          client_id: 'kilo-cli',
+        },
+        { DPoP: await dpopProof(key, INTROSPECT_URL) }
+      ),
       oauthDeps(grants.access)
     );
     expect(response.status).toBe(503);
@@ -2091,23 +2284,29 @@ describe('introspection endpoint', () => {
         )
       ).status
     ).toBe(400);
-    expect(
-      (
-        await call(
-          formRequest('/introspect', { token: randomCredential(), client_id: 'nobody' }),
-          oauthDeps(fakeGrants().access)
-        )
-      ).status
-    ).toBe(401);
+    const unknown = await call(
+      formRequest('/introspect', { token: randomCredential(), client_id: 'nobody' }),
+      oauthDeps(fakeGrants().access)
+    );
+    expect(unknown.status).toBe(400);
+    expect(await errorOf(unknown)).toBe('invalid_client');
     const failing = fakeGrants({
       introspect: async () => {
         throw storeFailure('retryable');
       },
     });
+    const key = await dpopKey();
     expect(
       (
         await call(
-          formRequest('/introspect', { token: randomCredential(), client_id: THIRD_PARTY }),
+          formRequest(
+            '/introspect',
+            {
+              token: firstPartyRefreshToken(active.grantId, randomCredential()),
+              client_id: 'kilo-cli',
+            },
+            { DPoP: await dpopProof(key, INTROSPECT_URL) }
+          ),
           oauthDeps(failing.access)
         )
       ).status
@@ -2129,12 +2328,11 @@ describe('mint Worker wiring', () => {
       (await fetchMint(formRequest('/token', { grant_type: 'refresh_token' }), unprovisioned))
         .status
     ).toBe(404);
-    expect(await metadata(await fetchMint(metadataRequest(), unprovisioned))).toEqual({
-      issuer: config.endpoints.issuer,
-      jwks_uri: config.endpoints.jwksUri,
-      response_types_supported: [],
-      grant_types_supported: [],
-    });
+    // RFC 8414 section 3.2 forbids the empty flow lists a document would carry: no document yet.
+    const unbound = await fetchMint(metadataRequest(), unprovisioned);
+    expect(unbound.status).toBe(503);
+    expect(unbound.headers.get('Retry-After')).toBe('2');
+    expect(await unbound.json()).toEqual({ error: 'temporarily_unavailable' });
   });
 
   it('lists the authorization, token, revocation and introspection endpoints once the store is bound, and the device grant only with its user-code secret', async () => {
@@ -2143,17 +2341,21 @@ describe('mint Worker wiring', () => {
       authorization_endpoint: `${config.endpoints.issuer}/authorize`,
       token_endpoint: `${config.endpoints.issuer}/token`,
       revocation_endpoint: `${config.endpoints.issuer}/revoke`,
-      introspection_endpoint: `${config.endpoints.issuer}/introspect`,
       grant_types_supported: [
         'authorization_code',
         'refresh_token',
         'urn:ietf:params:oauth:grant-type:token-exchange',
+        'urn:ietf:params:oauth:grant-type:jwt-bearer',
+        'client_credentials',
       ],
       response_types_supported: ['code'],
       code_challenge_methods_supported: ['S256'],
       authorization_response_iss_parameter_supported: true,
       service_documentation: 'https://kilo.ai/docs/gateway/oauth',
+      authorization_details_types_supported: ['kilo_mcp_tool'],
     });
+    expect(deployed.introspection_endpoint).toBeUndefined();
+    expect(deployed.introspection_endpoint_auth_methods_supported).toBeUndefined();
     expect(deployed.dpop_signing_alg_values_supported).toBeUndefined();
     expect(deployed.device_authorization_endpoint).toBeUndefined();
     expect(
@@ -2173,6 +2375,8 @@ describe('mint Worker wiring', () => {
         'refresh_token',
         'urn:ietf:params:oauth:grant-type:device_code',
         'urn:ietf:params:oauth:grant-type:token-exchange',
+        'urn:ietf:params:oauth:grant-type:jwt-bearer',
+        'client_credentials',
       ],
     });
   });
@@ -2190,6 +2394,8 @@ describe('mint Worker wiring', () => {
         'authorization_code',
         'refresh_token',
         'urn:ietf:params:oauth:grant-type:token-exchange',
+        'urn:ietf:params:oauth:grant-type:jwt-bearer',
+        'client_credentials',
       ]);
       expect(errors.mock.calls).toEqual([]);
       expect(
@@ -2333,7 +2539,7 @@ describe('token endpoint: refused grants', () => {
     }
   });
 
-  it('writes a denied row per client in one minute, so no client suppresses another', async () => {
+  it('shares one denied row per refusal kind for distinct unverified third-party client URLs', async () => {
     const recorder = refusalRecorder();
     const grants = fakeGrants({
       exchangeCode: async () => ({ outcome: 'invalid_grant', feedEntries: [] }),
@@ -2353,8 +2559,8 @@ describe('token endpoint: refused grants', () => {
       expect(refused.status).toBe(400);
     }
     await recorder.settled();
-    // One row for each client; the first client's repeat in the same minute adds none.
-    expect(recorder.rows.map(row => row.refusal.clientId)).toEqual([THIRD_PARTY, otherClient]);
+    // Unverified third-party URLs share the window; only the first refusal in the minute is audited.
+    expect(recorder.rows.map(row => row.refusal.clientId)).toEqual([THIRD_PARTY]);
   });
 
   it('keeps the refusal slot for DB-backed 4xx answers, not for polling or success', () => {
@@ -2369,7 +2575,12 @@ describe('token endpoint: refused grants', () => {
     ]) {
       expect(tokenErrorKeepsRefusalSlot(400, error)).toBe(true);
     }
-    for (const error of ['authorization_pending', 'slow_down', 'temporarily_unavailable']) {
+    for (const error of [
+      'authorization_pending',
+      'slow_down',
+      'temporarily_unavailable',
+      'use_dpop_nonce',
+    ]) {
       expect(tokenErrorKeepsRefusalSlot(400, error)).toBe(false);
     }
     expect(tokenErrorKeepsRefusalSlot(200, undefined)).toBe(false);
@@ -2394,7 +2605,7 @@ describe('token endpoint: refused grants', () => {
     expect(refused.status).toBe(400);
     expect(await refused.json()).toEqual({
       error: 'access_denied',
-      error_description: 'too many grants; disconnect an existing sign-in and retry',
+      error_description: THIRD_PARTY_GRANT_LIMIT_DESCRIPTION,
     });
     await recorder.settled();
     expect(recorder.rows).toEqual([
@@ -2581,7 +2792,7 @@ describe('token endpoint: refused grants', () => {
       expect(refused.status).toBe(400);
       expect(await refused.json()).toEqual({
         error: 'access_denied',
-        error_description: 'too many grants; disconnect an existing sign-in and retry',
+        error_description: GRANT_LIMIT_DESCRIPTION,
       });
       await recorder.settled();
       expect(parse(errors)).toEqual([
@@ -2784,13 +2995,14 @@ describe('CORS on stateless OAuth discovery and machine endpoints', () => {
   const fetchMint = (request: Request, target: Env = env) =>
     handleRequest(request, target, createExecutionContext());
 
-  it('answers OPTIONS preflight and sets wildcard CORS on discovery and token/revoke/introspect/device_authorization', async () => {
+  it('answers OPTIONS preflight and sets wildcard CORS on discovery and token/revoke/introspect/par/device_authorization', async () => {
     for (const [path, methods] of [
-      ['/.well-known/oauth-authorization-server', 'GET, OPTIONS'],
-      ['/.well-known/oauth-protected-resource', 'GET, OPTIONS'],
+      ['/.well-known/oauth-authorization-server', 'GET, HEAD, OPTIONS'],
+      ['/.well-known/oauth-protected-resource', 'GET, HEAD, OPTIONS'],
       ['/token', 'POST, OPTIONS'],
       ['/revoke', 'POST, OPTIONS'],
       ['/introspect', 'POST, OPTIONS'],
+      ['/par', 'POST, OPTIONS'],
       ['/device_authorization', 'POST, OPTIONS'],
     ] as const) {
       const preflight = await fetchMint(
@@ -2827,13 +3039,30 @@ describe('CORS on stateless OAuth discovery and machine endpoints', () => {
     expect(tokenGet.headers.get('Allow')).toBe('POST, OPTIONS');
     expect(tokenGet.headers.get('Access-Control-Allow-Origin')).toBe('*');
 
+    const metadataHead = await fetchMint(
+      new Request(`${config.endpoints.issuer}/.well-known/oauth-authorization-server`, {
+        method: 'HEAD',
+      })
+    );
+    expect(metadataHead.status).toBe(200);
+    expect(await metadataHead.text()).toBe('');
+    expect(metadataHead.headers.get('Access-Control-Allow-Origin')).toBe('*');
+
+    const protectedHead = await fetchMint(
+      new Request(`${config.endpoints.issuer}/.well-known/oauth-protected-resource`, {
+        method: 'HEAD',
+      })
+    );
+    expect(protectedHead.status).toBe(200);
+    expect(await protectedHead.text()).toBe('');
+
     const metadataPost = await fetchMint(
       new Request(`${config.endpoints.issuer}/.well-known/oauth-authorization-server`, {
         method: 'POST',
       })
     );
     expect(metadataPost.status).toBe(405);
-    expect(metadataPost.headers.get('Allow')).toBe('GET, OPTIONS');
+    expect(metadataPost.headers.get('Allow')).toBe('GET, HEAD, OPTIONS');
 
     const unprovisionedPreflight = await fetchMint(
       new Request(`${config.endpoints.issuer}/token`, { method: 'OPTIONS' }),

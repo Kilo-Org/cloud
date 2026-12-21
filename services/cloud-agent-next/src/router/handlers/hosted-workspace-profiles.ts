@@ -1,9 +1,10 @@
 import {
   clearDefaultProfile,
-  listProfiles,
+  listProfileMetadata,
+  resolveEffectiveDefaultProfileId,
   setDefaultProfile,
+  type ProfileMetadata,
   type ProfileOwnerType,
-  type ProfileSummary,
 } from '@kilocode/cloud-agent-profile';
 import { hasOrganizationAccess } from '@kilocode/worker-utils';
 import { TRPCError } from '@trpc/server';
@@ -12,6 +13,8 @@ import { z } from 'zod';
 import { getPgDb } from '../../db/pg.js';
 import { assertHostedTenant, effectiveHostedTenant } from '../../hosted-tenant.js';
 import { protectedProcedure } from '../auth.js';
+import { canonicalOrganizationUuidSchema } from '../../shared/organization-id.js';
+import { requireInteractiveSessionSso } from '../../interactive-session-sso.js';
 
 const hostedWorkspaceProfileSummarySchema = z
   .object({
@@ -26,7 +29,7 @@ const hostedWorkspaceProfileSummarySchema = z
 
 export const listHostedWorkspaceProfilesInput = z
   .object({
-    kilocodeOrganizationId: z.uuid().optional(),
+    kilocodeOrganizationId: canonicalOrganizationUuidSchema.optional(),
   })
   .strict();
 
@@ -53,7 +56,7 @@ export const clearHostedWorkspacePersonalDefaultProfileInput =
 export const clearHostedWorkspacePersonalDefaultProfileOutput =
   setHostedWorkspacePersonalDefaultProfileOutput;
 
-function projectProfile(profile: ProfileSummary, ownerType: ProfileOwnerType) {
+function projectProfile(profile: ProfileMetadata, ownerType: ProfileOwnerType) {
   return {
     id: profile.id,
     name: profile.name,
@@ -80,15 +83,18 @@ export const listHostedWorkspaceProfiles = protectedProcedure
     ) {
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Profile access denied' });
     }
+    if (organizationId !== undefined) {
+      await requireInteractiveSessionSso(ctx.env, organizationId);
+    }
 
     // An organization-bound hosted CLI token sees no personal profiles or personal default.
     const effectiveTenant = effectiveHostedTenant(ctx);
     const personal = !effectiveTenant || effectiveTenant.organizationId === null;
     const [personalProfiles, organizationProfiles] = await Promise.all([
-      personal ? listProfiles(db, { type: 'user', id: ctx.userId }) : Promise.resolve([]),
+      personal ? listProfileMetadata(db, { type: 'user', id: ctx.userId }) : Promise.resolve([]),
       organizationId === undefined
         ? Promise.resolve([])
-        : listProfiles(db, { type: 'organization', id: organizationId }),
+        : listProfileMetadata(db, { type: 'organization', id: organizationId }),
     ]);
     const personalDefaultProfileId =
       personalProfiles.find(profile => profile.isDefault)?.id ?? null;
@@ -102,7 +108,11 @@ export const listHostedWorkspaceProfiles = protectedProcedure
       ),
       personalDefaultProfileId,
       organizationDefaultProfileId,
-      effectiveDefaultProfileId: personalDefaultProfileId ?? organizationDefaultProfileId,
+      effectiveDefaultProfileId: resolveEffectiveDefaultProfileId({
+        personalDefaultProfileId,
+        organizationDefaultProfileId,
+        includePersonalDefault: personal,
+      }),
     };
   });
 

@@ -173,6 +173,56 @@ describe('GitHubSessionCapabilityCodec', () => {
   });
 });
 
+describe('read-only GitHub capability', () => {
+  const subject = {
+    ...claims,
+    source: 'installation',
+    identity: {
+      installationId: claims.identity.installationId,
+      accountLogin: claims.identity.accountLogin,
+      appType: claims.identity.appType,
+      gitAuthor: claims.identity.gitAuthor,
+    },
+    accessPurpose: 'workflow',
+    readOnly: true,
+    repositoryId: 42,
+  } as const;
+
+  it.each([
+    { orgId: undefined },
+    { integrationId: undefined },
+    { repositoryId: undefined },
+    { accessPurpose: 'agent' as const },
+    { source: 'user' as const },
+    { identity: claims.identity },
+    {
+      signing: {
+        authorizationId: claims.orgId,
+        githubUserId: '234',
+        connectionGeneration: claims.integrationId,
+        signingKeyVersion: 1,
+      },
+    },
+  ])('rejects invalid sealed read-only properties at mint and decode: %j', override => {
+    const codec = new GitHubSessionCapabilityCodec(encryptionKey);
+    const invalid = { ...subject, ...override };
+    expect(() => codec.issue(invalid)).toThrowError(
+      expect.objectContaining({ reason: 'invalid_capability' })
+    );
+    const issuedAt = Date.now();
+    const payload = JSON.stringify({
+      ...invalid,
+      purpose: 'github_scm_session',
+      version: 2,
+      issuedAt,
+      expiresAt: issuedAt + 1000,
+    });
+    expect(() =>
+      codec.decode(`kgh2.${encryptWithSymmetricKey(payload, encryptionKey)}`)
+    ).toThrowError(expect.objectContaining({ reason: 'invalid_capability' }));
+  });
+});
+
 describe('task-bound GitHub capability', () => {
   const taskGrant = {
     revision: 1 as const,

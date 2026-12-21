@@ -103,7 +103,8 @@ export class FakeSessionPeer {
  */
 export function createRuntimeProxyMintingPeer(
   env: Pick<Env, 'NEXTAUTH_SECRET'>,
-  identity: (sessionId: string) => { userId: string; kiloSessionId: string }
+  identity: (sessionId: string) => { userId: string; kiloSessionId: string },
+  leaseMs = 24 * 60 * 60_000
 ): (sessionId: string) => ControlPlaneSessionPeer {
   return sessionId => ({
     onRoute: async () => undefined,
@@ -134,7 +135,7 @@ export function createRuntimeProxyMintingPeer(
         // equal to the threshold would make a sibling's no-mint decision depend
         // on whether its prepare crosses a wall-clock second boundary (the JWT
         // `exp` is second-granular), which is nondeterministic.
-        leaseExpiresAt: now + 24 * 60 * 60_000,
+        leaseExpiresAt: now + leaseMs,
         state: 'active',
         issuedAt: now,
       });

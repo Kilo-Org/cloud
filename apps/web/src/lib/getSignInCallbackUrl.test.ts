@@ -1,5 +1,9 @@
 import { describe, test, expect } from '@jest/globals';
-import getSignInCallbackUrl, { isValidCallbackPath, stripHost } from '@/lib/getSignInCallbackUrl';
+import getSignInCallbackUrl, {
+  isValidCallbackPath,
+  PRESERVED_SIGN_IN_QUERY_PARAMS,
+  stripHost,
+} from '@/lib/getSignInCallbackUrl';
 
 describe('getSignInCallbackUrl', () => {
   describe('URL validity', () => {
@@ -35,6 +39,18 @@ describe('getSignInCallbackUrl', () => {
       // Still exact-only: siblings and lookalikes stay rejected.
       expect(isValidCallbackPath('/admin/secrets/extra')).toBe(false);
       expect(isValidCallbackPath('/admin/secrets-fake')).toBe(false);
+    });
+
+    test('allows the exact admin signing-keys path (step-up re-auth return)', () => {
+      const searchParams = { callbackPath: '/admin/signing-keys' };
+      const result = getSignInCallbackUrl(searchParams);
+
+      expect(result).toBe('/users/after-sign-in?callbackPath=%2Fadmin%2Fsigning-keys');
+      expect(isValidCallbackPath('/admin/signing-keys')).toBe(true);
+      expect(isValidCallbackPath('/admin/signing-keys/')).toBe(false);
+      expect(isValidCallbackPath('/admin/signing-keys/extra')).toBe(false);
+      expect(isValidCallbackPath('/admin/signing-keys-fake')).toBe(false);
+      expect(isValidCallbackPath('/admin/signing-keys?kid=x')).toBe(false);
     });
 
     test('allows the exact admin secrets production-tab path (re-auth return to PRODUCTION)', () => {
@@ -327,6 +343,28 @@ describe('getSignInCallbackUrl', () => {
       expect(result).toBe(
         '/users/after-sign-in?_saasquatch=opaque-referral-cookie&rsCode=ref-code&rsShareMedium=email&rsEngagementMedium=link'
       );
+    });
+
+    test('emits every preserved attribution parameter in canonical order', () => {
+      const allParams = {
+        source: 'extension',
+        im_ref: 'impact-click',
+        _saasquatch: 'referral-cookie',
+        rsCode: 'ref-code',
+        rsShareMedium: 'email',
+        rsEngagementMedium: 'link',
+        utm_source: 'newsletter',
+        utm_medium: 'email',
+        utm_campaign: 'launch',
+        utm_term: 'auth',
+        utm_content: 'cta',
+      };
+
+      expect(PRESERVED_SIGN_IN_QUERY_PARAMS).toEqual(Object.keys(allParams));
+      const expectedQuery = PRESERVED_SIGN_IN_QUERY_PARAMS.map(
+        key => `${key}=${allParams[key]}`
+      ).join('&');
+      expect(getSignInCallbackUrl(allParams)).toBe(`/users/after-sign-in?${expectedQuery}`);
     });
 
     test('preserves KiloClaw callback paths and referral UTM metadata', () => {

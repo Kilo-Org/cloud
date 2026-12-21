@@ -225,8 +225,8 @@
   },
   "login": {
     "welcome": "Nnọọ",
+    "subtitle": "Banye iji gaa n'ihu na Kilo.",
     "logo": "Akara Kilo",
-    "openSignInPageInBrowser": "Mepee ibe nbanye na ihe nchọgharị",
     "organizationUsesSso": "Nzukọ gị na-eji nbanye otu ugboro.",
     "continueWithSso": "Gaa n'ihu na SSO",
     "useDifferentEmail": "Jiri ozi-e ọzọ",
@@ -240,11 +240,6 @@
     "codeArrivalHint": "Ọ bụrụ na adreesị a tozuru ọnọdụ achọrọ, koodu ahụ ga-abịa n'ime otu nkeji.",
     "verifyCode": "Nyochaa koodu",
     "resendCode": "Ziga koodu ọzọ",
-    "termsPrefix": "Site n'ịga n'ihu, ị nabatara ",
-    "termsInSentence": "Ụkpụrụ ọrụ anyị",
-    "terms": "Ụkpụrụ anyị",
-    "termsConnector": " na ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Nhọrọ nbanye ndị ọzọ",
     "passkeyCancelled": "A kagburu nbanye site na igodo nbanye. Nwaa ọzọ.",
     "passkeyNotFound": "Enweghị igodo nbanye echekwara maka ngwaọrụ a. Banye na Apple, Google ma ọ bụ ozi-e gị kama.",
@@ -257,7 +252,8 @@
     "codeSent": "Ezigala koodu",
     "pleaseEnterEmail": "Biko tinye adreesị ozi-e gị.",
     "signInCodeField": "Koodu nbanye",
-    "or": "ma ọ bụ"
+    "or": "ma ọ bụ",
+    "termsLeadIn": "Site n'ịga n'ihu, ị na-anabata:"
   },
   "pendingLink": {
     "description": "Akaụntụ na-eji {{email}} ugbu a. Jiri otu n'ime ụzọ nbanye ya banye iji tinye {{provider}}.",
@@ -376,13 +372,6 @@
     },
     "signInMethods": {
       "title": "Ụzọ ịbanye",
-      "unlink": "Wepụ njikọ",
-      "unlinkProvider": "Wepụ njikọ {{provider}}",
-      "unlinkTitle": "Wepụ njikọ {{provider}}?",
-      "unlinkMessage": "Ị gaghịzi enwe ike iji {{provider}} banye. Ụzọ ndị ọzọ gị ga-anọgide otú ha dị.",
-      "unlinked": "Ewepụrụ njikọ {{provider}}",
-      "lastMethod": "Ị nweghị ike iwepụ njikọ naanị ụzọ ịbanye gị. Buru ụzọ jikọọ ụzọ ọzọ.",
-      "notLinked": "{{provider}} enweghịzi njikọ na akaụntụ gị.",
       "linkAnother": "Jikọọ onye na-enye ọrụ ọzọ",
       "linkAnotherSubtitle": "Na-emepe ibe akaụntụ ejikọrọ na kilo.ai",
       "emptyTitle": "Enweghị ụzọ ịbanye",
@@ -3283,11 +3272,9 @@
     "aiProvidersTitle": "Ndị na-enye ihe nlereanya AI",
     "gatewayTitle": "Kilo Gateway (usoro sava anyị)",
     "crashReportingTitle": "Ịkọ mmebi ngwa",
-    "crashReportingNote": "Akụkọ mmebi ngwa anaghị agụnye foto ihuenyo ma ọ bụrụ na ịgbanyeghị nkekọrịta nhọrọ (lee n'okpuru). Anyị anaghị edekọ nhazi ihe dị n'ihuenyo gị.",
+    "crashReportingNote": "Akụkọ mmebi ngwa anaghị agụnye foto ihuenyo ma ọ bụ nhazi ihe dị n'ihuenyo gị.",
     "productAnalyticsTitle": "Nyocha ojiji ngwa",
     "productAnalyticsNote": "A naghị ezigara ọrụ nyocha ojiji ngwa ọdịnaya ihe ị na-ede ma ọ bụ mkparịta ụka.",
-    "errorScreenshotsTitle": "Foto ihuenyo njehie na nleghachi nnọkọ",
-    "errorScreenshotsNote": "A na-ekpuchi ederede na onyonyo na ngwaọrụ gị tupu eziga ihe ọ bụla.",
     "installAttributionTitle": "Ịmata ebe e si nweta ngwa",
     "voiceTranscriptionTitle": "Ịtụgharị okwu ọnụ ka ọ bụrụ ederede",
     "retentionPrefix": "Oge niile a na-echekwa data, ikike gị, na ozi kọntaktị dị na",
@@ -3325,12 +3312,6 @@
     "productAnalyticsWhat": "Ihe omume ngwa (imepe ngwa, ihuenyo e lere, ojiji njirimara), ụdị ngwaọrụ, ụdị ngwa.",
     "productAnalyticsWhy": "Tụọ arụmọrụ ngwa ma ghọta otú e si eji njirimara ya.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Foto ihuenyo e kpuchiri ederede na onyonyo mgbe njehie mere, na ndekọ e kpuchiri ederede na onyonyo nke nnọkọ ole na ole a họọrọ.",
-    "errorScreenshotsWhy": "Hụ ihe ngwa gosiri mgbe ihe mebiri.",
-    "performanceProfilingTitle": "Ịmepụta profaịlụ arụmọrụ",
-    "performanceProfilingWhat": "Profaịlụ CPU site na nnọkọ ole na ole a họọrọ, gụnyere aha ọrụ na usoro oku.",
-    "performanceProfilingWhy": "Ịchọta ma dozie koodu na-eme ka ngwa ji nwayọọ.",
-    "performanceProfilingNote": "Profaịlụ na-edekọ aha ọrụ na usoro oku naanị, ọ dịghị mgbe ọ na-etinye ihe ị na-ede ma ọ bụ mkparịta ụka gị.",
     "installAttributionWhat": "Ebe e si nweta ngwa na akara njirimara mkpọsa.",
     "installAttributionWhy": "Ghọta ụzọ ndị na-eweta ndị ọhụrụ na-eji ngwa.",
     "installAttributionWho": "AppsFlyer.",
@@ -3838,7 +3819,8 @@
     "signInTimedOut": "Oge nbanye agwụla. Biko nwaa ọzọ.",
     "tooManySignInAttempts": "Mgbalị nbanye karịrị akarị. Biko chere ma nwaa ọzọ.",
     "emailLinkSent": "Anyị ezigara gị njikọ nbanye na email gị. Mepee ya ka ịbanye, ma ọ bụ jiri '$t(login.moreSignInOptions)'.",
-    "emailCodesStopped": "Koodu nbanye adịghị adị nwa oge maka email a. Jiri njikọ nbanye dị na inbox gị ma ọ bụ jiri '$t(login.moreSignInOptions)'."
+    "emailCodesStopped": "Koodu nbanye adịghị adị nwa oge maka email a. Jiri njikọ nbanye dị na inbox gị ma ọ bụ jiri '$t(login.moreSignInOptions)'.",
+    "grantLimit": "Nbanye na-arụ ọrụ karịrị akarị. Pụọ na otu ngwaọrụ na app.kilo.ai/account/sessions ma nwaa ọzọ n'ihe dị ka nkeji 20."
   },
   "models": {
     "auto": {
@@ -4896,7 +4878,23 @@
     "historyPartialNotice": "Ojiji tupu {{date}} adịbeghị ugbu a, ya mere ọnụ ọgụgụ ndị a nwere ike ịbụ nke zughị ezu.",
     "historyNotBuiltNotice": "Akụkọ ojiji adịbeghị ugbu a.",
     "viewDetails": "Lee nkọwa ojiji",
-    "orgSelfEntryTitle": "Ojiji gị"
+    "orgSelfEntryTitle": "Ojiji gị",
+    "viewPicker": "Nlele ojiji",
+    "compute": {
+      "title": "Ụgwọ mgbako",
+      "groupPicker": "Kewaa ụgwọ mgbako",
+      "byDay": "Site n'ụbọchị",
+      "bySession": "Site na nnọkọ",
+      "payerPersonal": "Akaụntụ nkeonwe",
+      "payerNotice": "Akwụrụ site na: {{payer}}. A na-edepụta ụgwọ ụdị iche. Ụbọchị na-eji UTC.",
+      "emptyTitle": "Enweghị ụgwọ mgbako n'oge a.",
+      "truncated": "Enwere ụgwọ ndị ọzọ. Họrọ oke ụbọchị dị mkpụmkpụ ka ị lee ha.",
+      "sharedSession": "Mgbako a kekọrịtara ma ọ bụ nke ekenyeghị",
+      "unassignedMember": "Ekenyeghị",
+      "page": "Ibe {{page}} · Ruo ahịrị 100",
+      "previous": "Nke gara aga",
+      "next": "Nke ọzọ"
+    }
   },
   "integrations": {
     "title": "Njikọ",
@@ -5164,5 +5162,24 @@
       "notifications": "ọkwa|ịma ọkwa|ịdọ aka ná ntị",
       "privacy": "nyocha|nsuso|nzuzo"
     }
+  },
+  "codingPlans": {
+    "title": "Atụmatụ Koodu",
+    "profileSubtitle": "Lelee ndebanye aha gị na Atụmatụ Koodu",
+    "intro": "Atụmatụ ndị na-enye ọrụ a na-akwụ site na Kilo Credits.",
+    "emptyTitle": "Enweghị Atụmatụ Koodu",
+    "emptyDescription": "Atụmatụ Koodu ị debanyere aha ga-apụta ebe a.",
+    "sectionLive": "Atụmatụ na-arụ ọrụ",
+    "sectionEnded": "Atụmatụ kwụsịrị",
+    "statusCanceled": "A kagburu",
+    "priceMonthly": "{{amount}} kwa ọnwa",
+    "priceForDays": "{{amount}} kwa ụbọchị {{days}}",
+    "billingDateEndedAt": "Kwụsịrị na",
+    "billingDateGraceExpires": "Oge amara gwụrụ",
+    "billingDateAccessEnds": "Ohere ịnweta na-akwụsị",
+    "billingDateRenewsAt": "A na-emelite na",
+    "attentionPastDue": "Achọrọ ka e mezie ịkwụ ụgwọ tupu {{date}}.",
+    "attentionPendingCancellation": "Ohere ịnweta ga-anọgide na-arụ ọrụ ruo {{date}}.",
+    "staleRefresh": "Enweghị ike ịmegharị Atụmatụ Koodu gị."
   }
 }

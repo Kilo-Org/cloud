@@ -14,20 +14,20 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { fileURLToPath, URL } from 'node:url';
 import { parseEnv } from 'node:util';
 import { z } from 'zod';
 import { generateEnvelopeKeypair, LOCAL_ENVELOPE_KEY_SPECS } from '../envelope-keys';
 import { authDir } from './paths';
 
-export const nodeWorkloads = ['web', 'ai-gateway', 'dev-stack', 'cloud-agent-next'] as const;
+const httpWorkloads = ['web', 'ai-gateway', 'dev-stack', 'cloud-agent-next', 'factory'] as const;
 
-export function privateFile(name: string, create: () => string): string {
-  mkdirSync(authDir, { recursive: true, mode: 0o700 });
-  const path = join(authDir, name);
+export function privateFile(name: string, create: () => string, directory = authDir): string {
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const path = join(directory, name);
   if (!existsSync(path)) {
-    const temporary = join(authDir, `.${randomBytes(16).toString('hex')}`);
+    const temporary = join(directory, `.${randomBytes(16).toString('hex')}`);
     try {
       writeFileSync(temporary, create(), { flag: 'wx', mode: 0o600 });
       linkSync(temporary, path);
@@ -44,12 +44,26 @@ export function privateFile(name: string, create: () => string): string {
   return path;
 }
 
-export function localIdentityFiles() {
+export function localIdentityFiles(directory = authDir) {
   return Object.fromEntries(
-    nodeWorkloads.map(workload => [
+    httpWorkloads.map(workload => [
       workload,
-      privateFile(`${workload}.identity`, () => randomBytes(32).toString('base64url')),
+      privateFile(`${workload}.identity`, () => randomBytes(32).toString('base64url'), directory),
     ])
+  );
+}
+
+export function localIdentityProofs(directory = authDir) {
+  return Object.fromEntries(
+    Object.entries(localIdentityFiles(directory)).map(([workload, file]) => {
+      const proof = readFileSync(file, 'utf8');
+      if (!/^[A-Za-z0-9_-]{43}$/.test(proof)) {
+        throw new Error(
+          `Invalid local STS proof: ${basename(file)}. Stop the stack, remove that file and restart.`
+        );
+      }
+      return [workload, proof];
+    })
   );
 }
 
@@ -115,6 +129,18 @@ export function localGitEnvelopeVars(includePublicKey: boolean): Record<string, 
     const privateKey = Buffer.from(readFileSync(path, 'utf8'), 'base64').toString('utf8');
     const publicKey = createPublicKey(privateKey).export({ type: 'spki', format: 'pem' });
     vars[spec.publicKeyEnv] = Buffer.from(publicKey).toString('base64');
+  }
+  return vars;
+}
+
+export function localGitEnvelopePrivateVars(): Record<string, string> {
+  const vars: Record<string, string> = {};
+  for (const spec of LOCAL_ENVELOPE_KEY_SPECS) {
+    const path = privateFile(
+      `git-token-service-dev.${spec.privateKeyEnv}`,
+      () => generateEnvelopeKeypair().privateKey
+    );
+    vars[spec.privateKeyEnv] = readFileSync(path, 'utf8');
   }
   return vars;
 }
@@ -264,6 +290,31 @@ function readLocalAppEnvFiles(): Record<string, string> {
     if (existsSync(file)) Object.assign(vars, parseEnv(readFileSync(file, 'utf8')));
   }
   return vars;
+}
+
+export function localFactoryIdentityVars(
+  fileVars: Record<string, string> = readLocalAppEnvFiles(),
+  env: Record<string, string | undefined> = process.env
+): Record<string, string> {
+  const secret = env.FACTORY_IDENTITY_DEV_SECRET ?? fileVars.FACTORY_IDENTITY_DEV_SECRET;
+  if (!secret) return {};
+  const web = env.KILO_DEV_ORIGIN ?? fileVars.KILO_DEV_ORIGIN;
+  if (
+    !web ||
+    !/^http:\/\/localhost:[1-9]\d{0,4}$/.test(web) ||
+    ['APP_URL_OVERRIDE', 'NEXTAUTH_URL'].some(name => {
+      const configured = env[name] ?? fileVars[name];
+      return configured && configured !== web;
+    })
+  )
+    throw new Error('Factory requires the registered local Web origin');
+  return {
+    KILO_DEV_ORIGIN: web,
+    FACTORY_IDENTITY_DEV_SECRET: secret,
+    FACTORY_CLOUD_PORT: env.FACTORY_CLOUD_PORT ?? fileVars.FACTORY_CLOUD_PORT ?? '8788',
+    FACTORY_GITHUB_DEV_ORIGIN:
+      env.FACTORY_GITHUB_DEV_ORIGIN ?? fileVars.FACTORY_GITHUB_DEV_ORIGIN ?? '',
+  };
 }
 
 export function localGitHubAppIdentityVars(

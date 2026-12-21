@@ -27,6 +27,9 @@ function setupService(failingTable: 'cli_sessions_v2' | 'organization_membership
         ],
       };
     }
+    if (sql.includes('from "user_notification_preferences"')) {
+      return { rows: [] };
+    }
     throw new Error('unexpected query');
   });
   vi.spyOn(dbClient, 'getWorkerDb').mockReturnValue(db as unknown as WorkerDb);
@@ -116,8 +119,11 @@ describe('session notification RPC database failures', () => {
         'secret'
       );
       // The failing read did bind the ids, so the label is what kept them out.
-      expect(queries.at(-1)?.sql).toContain(`from "${failingTable}"`);
-      expect(JSON.stringify(queries.at(-1)?.params)).toContain('secret');
+      // Preference reads can finish after the failing read now that the two
+      // run concurrently, so locate the query by table rather than by position.
+      const failingQuery = queries.find(query => query.sql.includes(`from "${failingTable}"`));
+      expect(failingQuery?.sql).toContain(`from "${failingTable}"`);
+      expect(JSON.stringify(failingQuery?.params)).toContain('secret');
       expect(dispatched).toEqual([]);
     }
   );

@@ -10,6 +10,7 @@ import type { FailureResult } from '@kilocode/web-shared/lib/maybe-result';
 import type { FakeR2ClientModule } from '@kilocode/web-shared/tests/helpers/fake-r2.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { recordAdminAction } from '@kilocode/web-shared/lib/admin/admin-action-audit';
+import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import {
   apiRequestLogBlobKey,
   apiRequestLogBlobSchema,
@@ -54,7 +55,10 @@ const ORGANIZATION_ID = 'e6ac973c-5536-466a-b6d2-a966e1ce7521';
 const BATCH_SIZE = 25;
 const BUCKET = 'test-api-request-log';
 
-function createRequest(overrides: Record<string, string> = {}) {
+function createRequest(
+  overrides: Record<string, string> = {},
+  headers: Record<string, string> = { 'sec-fetch-site': 'same-origin' }
+) {
   const params = new URLSearchParams({
     userId: TEST_USER_ID,
     startDate: '2026-08-01',
@@ -62,7 +66,9 @@ function createRequest(overrides: Record<string, string> = {}) {
     model: TEST_MODEL,
     ...overrides,
   });
-  return new NextRequest(`http://localhost:3000/admin/api/api-request-log/download?${params}`);
+  return new NextRequest(`${APP_URL}/admin/api/api-request-log/download?${params}`, {
+    headers,
+  });
 }
 
 function readEntry(entries: Record<string, Uint8Array>, suffix: string): string {
@@ -111,7 +117,55 @@ async function insertLog(
   return { ...row, key };
 }
 
+const crossOriginHeaders: Array<[string, Record<string, string>]> = [
+  ['a cross-site request', { 'sec-fetch-site': 'cross-site' }],
+  ['a same-site request', { 'sec-fetch-site': 'same-site' }],
+  ['a direct request', { 'sec-fetch-site': 'none' }],
+  ['a request with no provenance headers', {}],
+  ['a foreign Origin', { origin: 'https://evil.example' }],
+  ['an opaque Origin', { origin: 'null' }],
+  [
+    'a contradictory app Origin with cross-site fetch metadata',
+    { origin: APP_URL, 'sec-fetch-site': 'cross-site' },
+  ],
+  [
+    'a contradictory app Origin with same-site fetch metadata',
+    { origin: APP_URL, 'sec-fetch-site': 'same-site' },
+  ],
+  [
+    'a contradictory foreign Origin with same-origin fetch metadata',
+    { origin: 'https://evil.example', 'sec-fetch-site': 'same-origin' },
+  ],
+];
+
 describe('GET /admin/api/api-request-log/download', () => {
+  it.each(crossOriginHeaders)(
+    'refuses %s before authentication, data access, or auditing',
+    async (_label, headers) => {
+      await insertLog();
+      mockedGetUserFromAuth.mockClear();
+      const send = jest.spyOn(fakeR2, 'send');
+
+      const response = await GET(createRequest({}, headers));
+
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ error: 'Cross-origin request refused' });
+      expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
+      expect(mockedRecordAdminAction).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+    }
+  );
+
+  it('admits a download carrying the app Origin and same-origin fetch metadata', async () => {
+    await insertLog();
+
+    const response = await GET(
+      createRequest({}, { origin: APP_URL, 'sec-fetch-site': 'same-origin' })
+    );
+
+    expect(response.status).toBe(200);
+  });
+
   let exporter: User;
   let sessionViewer: User;
 
@@ -456,7 +510,7 @@ describe('GET /admin/api/api-request-log/download', () => {
     });
   });
 
-  it('returns the upload error instead of throwing', async () => {
+  it('returns sanitized upload diagnostics instead of throwing', async () => {
     jest.spyOn(fakeR2, 'send').mockRejectedValue(new Error('R2 unavailable'));
 
     await expect(
@@ -465,7 +519,7 @@ describe('GET /admin/api/api-request-log/download', () => {
         response: null,
         error: null,
       })
-    ).resolves.toBe('Error: R2 unavailable');
+    ).resolves.toEqual({ errorType: 'Error' });
   });
 
   it('omits the response, Enkrypt and error files when the blob has none', async () => {
@@ -609,7 +663,9 @@ describe('GET /admin/api/api-request-log/download', () => {
 
     const params = new URLSearchParams({ id: row.id });
     const response = await GET(
-      new NextRequest(`http://localhost:3000/admin/api/api-request-log/download?${params}`)
+      new NextRequest(`${APP_URL}/admin/api/api-request-log/download?${params}`, {
+        headers: { 'sec-fetch-site': 'same-origin' },
+      })
     );
 
     expect(response.status).toBe(200);
@@ -652,7 +708,9 @@ describe('GET /admin/api/api-request-log/download', () => {
 
     const params = new URLSearchParams(toParams([first.id, second.id, first.id]));
     const response = await GET(
-      new NextRequest(`http://localhost:3000/admin/api/api-request-log/download?${params}`)
+      new NextRequest(`${APP_URL}/admin/api/api-request-log/download?${params}`, {
+        headers: { 'sec-fetch-site': 'same-origin' },
+      })
     );
 
     expect(response.status).toBe(200);
@@ -678,7 +736,9 @@ describe('GET /admin/api/api-request-log/download', () => {
       ['generationId', 'gen-2'],
     ]);
     const response = await GET(
-      new NextRequest(`http://localhost:3000/admin/api/api-request-log/download?${params}`)
+      new NextRequest(`${APP_URL}/admin/api/api-request-log/download?${params}`, {
+        headers: { 'sec-fetch-site': 'same-origin' },
+      })
     );
 
     expect(response.status).toBe(200);

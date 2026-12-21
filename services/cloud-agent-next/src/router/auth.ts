@@ -22,6 +22,7 @@ import {
 import { botGrantDenied } from '../bot-work-grant.js';
 import { kiloApiWriteSessionKey } from '../uts-write-procedures.js';
 import { validatePersonalRuntimeControl } from '../personal-runtime-control.js';
+import { assertHostedTenantInput, effectiveHostedTenant } from '../hosted-tenant.js';
 
 export const t = initTRPC.context<TRPCContext>().create({
   errorFormatter({ shape, error }) {
@@ -73,6 +74,7 @@ function utsIdentityFor(path: string, customerPath?: string): boolean {
 
 function customerProcedure(utsPath?: UtsCustomerPath) {
   return t.procedure.use(async ({ ctx, next, path, getRawInput }) => {
+    if (effectiveHostedTenant(ctx) !== undefined) assertHostedTenantInput(ctx, await getRawInput());
     if (ctx.botWorkGrant && path === 'initiateFromKilocodeSessionV2') return next({ ctx });
     if (ctx.personalRuntimeControl) {
       const validatedSessionAccess = await validatePersonalRuntimeControl(
@@ -137,6 +139,7 @@ function managedProcedure(
   utsPath?: 'getSession' | 'getPendingInteractions' | 'getMessageResult' | 'getSessionMessagesPage'
 ) {
   return t.procedure.use(async ({ ctx, next, path, getRawInput }) => {
+    if (effectiveHostedTenant(ctx) !== undefined) assertHostedTenantInput(ctx, await getRawInput());
     if (ctx.botWorkGrant && path === 'sendMessageV2') return next({ ctx });
     if (ctx.personalRuntimeControl) {
       const validatedSessionAccess = await validatePersonalRuntimeControl(
@@ -148,7 +151,7 @@ function managedProcedure(
       return next({ ctx: { ...ctx, validatedSessionAccess } });
     }
     if (ctx.cloudAgentAuthority) {
-      await assertCloudAgentManagementRequest({
+      const validatedSessionAccess = await assertCloudAgentManagementRequest({
         env: ctx.env,
         authority: ctx.cloudAgentAuthority,
         userId: ctx.userId,
@@ -156,7 +159,11 @@ function managedProcedure(
         path,
         rawInput: await getRawInput(),
       });
-    } else if (
+      return next({
+        ctx: validatedSessionAccess === undefined ? ctx : { ...ctx, validatedSessionAccess },
+      });
+    }
+    if (
       // The browser worktree-chat admission is this call's only credential: it was verified for
       // exactly `createWorktreeChat`, so no reusable bearer is required beside it.
       !(
@@ -191,7 +198,7 @@ export const cloudAgentAuthorityProcedure = t.procedure.use(
         message: 'Cloud Agent authority required',
       });
     }
-    await assertCloudAgentManagementRequest({
+    const validatedSessionAccess = await assertCloudAgentManagementRequest({
       env: ctx.env,
       authority: ctx.cloudAgentAuthority,
       userId: ctx.userId,
@@ -199,7 +206,9 @@ export const cloudAgentAuthorityProcedure = t.procedure.use(
       path,
       rawInput: await getRawInput(),
     });
-    return next({ ctx });
+    return next({
+      ctx: validatedSessionAccess === undefined ? ctx : { ...ctx, validatedSessionAccess },
+    });
   }
 );
 
@@ -267,6 +276,7 @@ async function admitInternalCredential(ctx: TRPCContext, path: string): Promise<
 export const internalApiProtectedProcedure = t.procedure.use(
   async ({ ctx, next, path, getRawInput }) => {
     const admission = await admitInternalCredential(ctx, path);
+    if (effectiveHostedTenant(ctx) !== undefined) assertHostedTenantInput(ctx, await getRawInput());
     if (ctx.botWorkGrant) {
       const { binding, platform } = ctx.botWorkGrant;
       if ('scope' in binding) {

@@ -5,9 +5,11 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
 }));
 
 import {
+  ContainerUsageAnalyticsError,
   queryContainerUsageAnalytics,
   type ContainerUsageAnalyticsOptions,
 } from './container-usage-analytics';
+import { postCloudflareAnalyticsGraphql } from './analytics-graphql';
 
 const ACCOUNT_ID = 'account-id';
 const API_TOKEN = 'analytics-token';
@@ -104,7 +106,10 @@ function response(body: unknown, init: ResponseInit = {}) {
 }
 
 function requestCapture(
-  handler: (request: { body: Record<string, any>; headers: Headers }, index: number) => Response
+  handler: (
+    request: { body: Record<string, any>; headers: Headers },
+    index: number
+  ) => Response | Promise<Response>
 ) {
   const requests: Array<{ body: Record<string, any>; headers: Headers }> = [];
   const fetch = jest.fn(async (_url: string | URL | Request, init?: RequestInit) => {
@@ -318,6 +323,7 @@ describe('queryContainerUsageAnalytics', () => {
       const error = await queryContainerUsageAnalytics(input, { ...options, fetch }).catch(
         (e: unknown) => e
       );
+      expect(error).toBeInstanceOf(ContainerUsageAnalyticsError);
       expect(error).toMatchObject({ code, message });
       expect(error).not.toHaveProperty('cause');
     }
@@ -541,5 +547,190 @@ describe('queryContainerUsageAnalytics', () => {
     expect(result.rows).toEqual([
       expect.objectContaining({ runKey: 'valid-run', instanceId: 'instance-2' }),
     ]);
+  });
+
+  it('fetches usage batches with bounded concurrency', async () => {
+    const runs = Array.from({ length: 75 }, (_, index) => ({
+      key: `run-${String(index).padStart(2, '0')}`,
+      instanceId: `instance-${index}`,
+      start: '2026-07-01T00:00:00.000Z',
+      end: '2026-07-01T01:00:00.000Z',
+    }));
+    let inFlight = 0;
+    let peak = 0;
+    const { fetch, requests } = requestCapture(async (_request, index) => {
+      if (index === 0) return response(settingsBody());
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      await Promise.resolve();
+      inFlight -= 1;
+      return response(
+        usageBatchBody(
+          Object.fromEntries(Array.from({ length: 15 }, (_, aliasIndex) => [`u${aliasIndex}`, []]))
+        )
+      );
+    });
+
+    const result = await queryContainerUsageAnalytics({ runs }, { ...options, fetch });
+
+    expect(fetch).toHaveBeenCalledTimes(6);
+    expect(peak).toBe(4);
+    expect(requests).toHaveLength(6);
+    expect(result.rawResponses).toHaveLength(6);
+    expect(result.rawResponses.slice(1).map(item => item.batchIndex)).toEqual([1, 2, 3, 4, 5]);
+    expect(result.rawResponses.slice(1).map(item => item.queries[0]?.runKey)).toEqual([
+      'run-00',
+      'run-15',
+      'run-30',
+      'run-45',
+      'run-60',
+    ]);
+  });
+
+  it('emits ordered results when concurrent batch responses resolve out of order', async () => {
+    const runs = Array.from({ length: 16 }, (_, index) => ({
+      key: `run-${String(index).padStart(2, '0')}`,
+      instanceId: `instance-${index}`,
+      start: '2026-07-01T00:00:00.000Z',
+      end: '2026-07-01T01:00:00.000Z',
+    }));
+    let resolveFirstBatch!: (value: Response) => void;
+    const firstBatchResponse = new Promise<Response>(resolve => {
+      resolveFirstBatch = resolve;
+    });
+    const { fetch } = requestCapture((_request, index) => {
+      if (index === 0) return response(settingsBody());
+      if (index === 1) return firstBatchResponse;
+      return response(
+        usageBatchBody(
+          {
+            u0: [
+              {
+                dimensions: { applicationId: 'app-second', instanceId: 'instance-15' },
+                sum: { cpuTimeSec: 2, allocatedMemory: 2, allocatedDisk: 2, txBytes: 2 },
+              },
+            ],
+          },
+          [{ message: 'partial', path: ['u0'] }]
+        )
+      );
+    });
+
+    const resultPromise = queryContainerUsageAnalytics({ runs }, { ...options, fetch });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    resolveFirstBatch(
+      response(
+        usageBatchBody(
+          Object.fromEntries(
+            Array.from({ length: 15 }, (_, aliasIndex) => [
+              `u${aliasIndex}`,
+              aliasIndex === 0
+                ? [
+                    {
+                      dimensions: { applicationId: 'app-first', instanceId: 'instance-0' },
+                      sum: { cpuTimeSec: 1, allocatedMemory: 1, allocatedDisk: 1, txBytes: 1 },
+                    },
+                  ]
+                : [],
+            ])
+          ),
+          [{ message: 'partial', path: ['u0'] }]
+        )
+      )
+    );
+    const result = await resultPromise;
+
+    expect(result.rawResponses.map(item => item.batchIndex)).toEqual([0, 1, 2]);
+    expect(result.rawResponses[1]?.queries[0]?.runKey).toBe('run-00');
+    expect(result.rawResponses[2]?.queries[0]?.runKey).toBe('run-15');
+    expect(result.issues).toEqual([
+      'containersUsageAdaptiveGroups run run-00 window 0 returned partial data.',
+      'containersUsageAdaptiveGroups run run-15 window 0 returned partial data.',
+    ]);
+    expect(result.rows.map(row => row.applicationId)).toEqual(['app-first', 'app-second']);
+  });
+
+  it('enforces the shared transport response and retained byte limits before JSON parsing', async () => {
+    const oversizedFetch = jest.fn(
+      async () => new Response('x'.repeat(17))
+    ) as typeof globalThis.fetch;
+    const oversizedError = await postCloudflareAnalyticsGraphql({
+      fetchImpl: oversizedFetch,
+      token: API_TOKEN,
+      timeoutMs: 100,
+      query: 'query {}',
+      variables: {},
+      ErrorClass: ContainerUsageAnalyticsError,
+      responseSizeLimit: { maxBytes: 16, code: 'capped', message: 'response cap exceeded' },
+    }).catch((error: unknown) => error);
+    expect(oversizedError).toBeInstanceOf(ContainerUsageAnalyticsError);
+    expect(oversizedError).toMatchObject({ code: 'capped', message: 'response cap exceeded' });
+
+    const retainedBytes = { value: 0 };
+    const retainedFetch = jest.fn(
+      async () => new Response('{"ok":true}')
+    ) as typeof globalThis.fetch;
+    const retainedError = await postCloudflareAnalyticsGraphql({
+      fetchImpl: retainedFetch,
+      token: API_TOKEN,
+      timeoutMs: 100,
+      query: 'query {}',
+      variables: {},
+      ErrorClass: ContainerUsageAnalyticsError,
+      responseSizeLimit: { maxBytes: 100, code: 'capped', message: 'response cap exceeded' },
+      retainedSizeLimit: {
+        retainedBytes,
+        maxBytes: 5,
+        code: 'retained_capped',
+        message: 'retained cap exceeded',
+      },
+    }).catch((error: unknown) => error);
+    expect(retainedError).toBeInstanceOf(ContainerUsageAnalyticsError);
+    expect(retainedError).toMatchObject({
+      code: 'retained_capped',
+      message: 'retained cap exceeded',
+    });
+    expect(retainedBytes.value).toBe(11);
+  });
+
+  it('stops dispatching queued batches after a batch failure without unhandled rejections', async () => {
+    const runs = Array.from({ length: 75 }, (_, index) => ({
+      key: `run-${String(index).padStart(2, '0')}`,
+      instanceId: `instance-${index}`,
+      start: '2026-07-01T00:00:00.000Z',
+      end: '2026-07-01T01:00:00.000Z',
+    }));
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const { fetch, requests } = requestCapture(async (_request, index) => {
+        if (index === 0) return response(settingsBody());
+        await Promise.resolve();
+        if (index === 2) return response({ error: 'boom' }, { status: 500 });
+        return response(
+          usageBatchBody(
+            Object.fromEntries(
+              Array.from({ length: 15 }, (_, aliasIndex) => [`u${aliasIndex}`, []])
+            )
+          )
+        );
+      });
+
+      await expect(
+        queryContainerUsageAnalytics({ runs }, { ...options, fetch })
+      ).rejects.toMatchObject({ code: 'http_error' });
+
+      expect(fetch).toHaveBeenCalledTimes(5);
+      expect(
+        requests.some(request => request.body.variables?.instanceIds0?.[0] === 'instance-60')
+      ).toBe(false);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
   });
 });

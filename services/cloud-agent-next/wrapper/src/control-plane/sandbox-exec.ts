@@ -11,6 +11,7 @@ import type {
   ControlPlaneSandboxProcessSignalFrame,
   ControlPlaneSandboxProcessStartFrame,
 } from '../../../src/shared/control-plane-protocol.js';
+import { BITBUCKET_TOKEN_ENV } from '../../../src/shared/bitbucket-review-target.js';
 import {
   RESERVED_ENV_VARS,
   RESERVED_ENV_VAR_PREFIXES,
@@ -35,7 +36,7 @@ const INHERITED_GIT_CREDENTIALS = new Set([
   'GITHUB_TOKEN',
   'GITLAB_TOKEN',
   'GITLAB_OAUTH_TOKEN',
-  'BITBUCKET_TOKEN',
+  BITBUCKET_TOKEN_ENV,
   'BITBUCKET_APP_PASSWORD',
 ]);
 
@@ -84,12 +85,15 @@ export type SandboxExecOptions = {
 
 type RingRecord = { seq: number; stream: 'stdout' | 'stderr'; data: string };
 
+type RingIndexEntry = { seq: number; offset: number; lineBytes: number; rawBytes: number };
+
 type ProcessState = {
   processId: string;
   child: ReturnType<typeof Bun.spawn>;
   ringPath: string;
   ringFd: number;
   ringBytes: number;
+  ringIndex: RingIndexEntry[];
   nextSeq: number;
   sentSeq: number;
   sentOffset: number;
@@ -221,15 +225,14 @@ export class SandboxExec {
   private readonly processes = new Map<string, ProcessState>();
   private readonly options: SandboxExecOptions;
   private ringRoot: string | null = null;
+  private totalRingBytes = 0;
 
   constructor(options: SandboxExecOptions) {
     this.options = options;
   }
 
   get ringBytes(): number {
-    let total = 0;
-    for (const state of this.processes.values()) total += state.ringBytes;
-    return total;
+    return this.totalRingBytes;
   }
 
   get liveProcesses(): number {
@@ -384,6 +387,7 @@ export class SandboxExec {
       ringPath,
       ringFd,
       ringBytes: 0,
+      ringIndex: [],
       nextSeq: 0,
       sentSeq: 0,
       sentOffset: 0,
@@ -448,34 +452,92 @@ export class SandboxExec {
       };
       state.nextSeq += 1;
       state.lastSeq = record.seq;
-      this.appendRing(state, record);
+      const entry = this.appendRing(state, record);
       // Stream already-granted credit before the process exits; a busy stdout
       // must not wait for the next credit frame.
-      if (state.credit > 0) this.flush(state);
+      if (state.credit > 0) {
+        const tail = state.ringIndex.at(-1);
+        if (state.sentSeq === record.seq && tail !== undefined && tail.seq === record.seq) {
+          // Unbacklogged output streams from memory without touching the ring
+          // file; the record is already durable in the ring for later replay.
+          if (entry.rawBytes > state.credit) {
+            state.nextRecordBytes = entry.rawBytes;
+          } else if (
+            this.options.send({
+              type: 'sandbox.process.output',
+              processId: state.processId,
+              seq: record.seq,
+              stream,
+              data: record.data,
+            })
+          ) {
+            state.credit -= entry.rawBytes;
+            state.nextRecordBytes = 0;
+            state.sentSeq = record.seq + 1;
+            state.sentOffset += entry.lineBytes;
+          }
+        } else {
+          this.flush(state);
+        }
+      }
     }
   }
 
-  private appendRing(state: ProcessState, record: RingRecord): void {
+  private appendRing(state: ProcessState, record: RingRecord): RingIndexEntry {
     const line = `${JSON.stringify(record)}\n`;
-    const bytes = Buffer.byteLength(line);
+    const lineBytes = Buffer.byteLength(line);
+    const rawBytes = Buffer.byteLength(record.data, 'base64');
+    const offset = state.ringBytes;
     fs.writeSync(state.ringFd, line);
-    state.ringBytes += bytes;
+    const entry: RingIndexEntry = { seq: record.seq, offset, lineBytes, rawBytes };
+    state.ringIndex.push(entry);
+    state.ringBytes += lineBytes;
+    this.totalRingBytes += lineBytes;
     if (state.ringBytes > this.perProcessCap()) this.trimRing(state);
-    if (this.ringBytes > this.aggregateCap()) this.trimAggregate();
+    if (this.totalRingBytes > this.aggregateCap()) this.trimAggregate();
+    return entry;
   }
 
   /** Prune completed rings first, then trim live rings to the remaining budget. */
   private trimAggregate(): void {
+    const cap = this.aggregateCap();
     const peers = [...this.processes.values()]
       .filter(candidate => candidate.ringBytes > 0)
       .sort(
         (left, right) =>
           Number(right.exited) - Number(left.exited) || right.ringBytes - left.ringBytes
       );
+    // Aim for the hysteresis target without emptying a small ring that cannot
+    // absorb the whole excess: a larger peer can give up older records instead.
+    this.trimAggregateToward(peers, cap * 0.85);
+    if (this.totalRingBytes <= cap) return;
+    // Keeping one record in every peer can still exceed the hard cap; drop
+    // whole rings as a last resort.
     for (const peer of peers) {
-      const excess = this.ringBytes - this.aggregateCap();
-      if (excess <= 0) return;
-      this.trimRing(peer, Math.max(0, peer.ringBytes - excess), true);
+      if (this.totalRingBytes <= cap) return;
+      this.trimRing(peer, 0, true);
+    }
+  }
+
+  private trimAggregateToward(peers: ProcessState[], limit: number): void {
+    for (const peer of peers) {
+      if (this.totalRingBytes <= limit) return;
+      const excess = this.totalRingBytes - limit;
+      const newest = peer.ringIndex.at(-1);
+      if (newest === undefined || peer.ringBytes - excess < newest.lineBytes) continue;
+      this.trimRing(peer, peer.ringBytes - excess, true);
+      return;
+    }
+    // No single peer can cover the excess; take what each can give up while
+    // keeping its newest record.
+    for (const peer of peers) {
+      if (this.totalRingBytes <= limit) return;
+      const newest = peer.ringIndex.at(-1);
+      if (newest === undefined) continue;
+      const absorbable = peer.ringBytes - newest.lineBytes;
+      if (absorbable <= 0) continue;
+      const excess = this.totalRingBytes - limit;
+      this.trimRing(peer, peer.ringBytes - Math.min(excess, absorbable), true);
     }
   }
 
@@ -494,10 +556,11 @@ export class SandboxExec {
   }
 
   /**
-   * Drops the oldest records until the tail fits half the cap. The bound is by
+   * Drops the oldest records until the tail fits its bound. The bound is by
    * bytes, never by sequence number, so a long-lived process with few records
    * is not trimmed just because its sequence numbers are large. Unsent records
-   * are kept while the ring is under its cap.
+   * get a 75% hysteresis bound so the next chunks do not rewrite the ring on
+   * every append.
    */
   private trimRing(
     state: ProcessState,
@@ -505,69 +568,135 @@ export class SandboxExec {
     dropUnsent = false
   ): void {
     const cap = this.perProcessCap();
-    const records = this.readRing(state);
-    const keep: RingRecord[] = [];
+    const unsentBound = cap * 0.75;
+    const index = state.ringIndex;
+    let keepStart = index.length;
     let bytes = 0;
-    for (let index = records.length - 1; index >= 0; index -= 1) {
-      const record = records[index];
-      if (record === undefined) continue;
-      const size = Buffer.byteLength(`${JSON.stringify(record)}\n`);
-      const unsent = record.seq >= state.sentSeq;
+    for (let position = index.length - 1; position >= 0; position -= 1) {
+      const entry = index[position];
+      if (entry === undefined) continue;
+      const unsent = entry.seq >= state.sentSeq;
       // Under aggregate pressure `dropUnsent` shrinks every peer to the target;
-      // otherwise sent output is pruned first and unsent output may use the cap.
-      const bound = dropUnsent ? targetBytes : unsent ? cap : Math.min(targetBytes, cap);
-      if (bytes + size > bound) break;
-      keep.unshift(record);
-      bytes += size;
+      // otherwise sent output is pruned first and unsent output gets a
+      // hysteresis bound below the cap.
+      const bound = dropUnsent ? targetBytes : unsent ? unsentBound : Math.min(targetBytes, cap);
+      if (bytes + entry.lineBytes > bound) break;
+      bytes += entry.lineBytes;
+      keepStart = position;
     }
-    const kept = new Set(keep.map(record => record.seq));
-    const dropped = records.filter(record => !kept.has(record.seq));
-    for (const record of dropped) {
-      const size = Buffer.byteLength(`${JSON.stringify(record)}\n`);
-      state.droppedBytes += size;
-      const last = state.outputGaps.at(-1);
-      if (last !== undefined && record.seq === last.toSeq + 1) last.toSeq = record.seq;
-      else if (state.outputGaps.length < 16)
-        state.outputGaps.push({ fromSeq: record.seq, toSeq: record.seq, reason: 'ring_trim' });
+    if (keepStart === 0) return;
+    const keep = index.slice(keepStart);
+    const oldBytes = state.ringBytes;
+    const sourceOffset = keep[0]?.offset ?? oldBytes;
+    const retainedBytes = oldBytes - sourceOffset;
+    let sentOffset = 0;
+    for (const entry of keep) {
+      if (entry.seq < state.sentSeq) sentOffset += entry.lineBytes;
     }
     const temporary = `${state.ringPath}.tmp`;
-    const fd = fs.openSync(temporary, 'w+', 0o600);
-    let sentOffset = 0;
+    let targetFd = -1;
+    let sourceFd = -1;
     try {
-      for (const record of keep) {
-        const written = fs.writeSync(fd, `${JSON.stringify(record)}\n`);
-        if (record.seq < state.sentSeq) sentOffset += written;
+      targetFd = fs.openSync(temporary, 'w+', 0o600);
+      if (retainedBytes > 0) {
+        sourceFd = state.ringFd < 0 ? fs.openSync(state.ringPath, 'r') : state.ringFd;
+        const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, retainedBytes));
+        let copied = 0;
+        while (copied < retainedBytes) {
+          const want = Math.min(chunk.length, retainedBytes - copied);
+          const count = fs.readSync(sourceFd, chunk, 0, want, sourceOffset + copied);
+          if (count <= 0) throw new Error('The process output ring is incomplete');
+          let written = 0;
+          while (written < count) {
+            written += fs.writeSync(targetFd, chunk, written, count - written);
+          }
+          copied += count;
+        }
       }
-    } finally {
-      fs.closeSync(fd);
+      fs.closeSync(targetFd);
+      targetFd = -1;
+      if (sourceFd >= 0 && state.ringFd < 0) {
+        fs.closeSync(sourceFd);
+        sourceFd = -1;
+      }
+    } catch {
+      if (targetFd >= 0) {
+        try {
+          fs.closeSync(targetFd);
+        } catch {
+          // Best-effort cleanup of the failed copy.
+        }
+      }
+      if (sourceFd >= 0 && state.ringFd < 0) {
+        try {
+          fs.closeSync(sourceFd);
+        } catch {
+          // Best-effort cleanup of the failed copy.
+        }
+      }
+      try {
+        fs.unlinkSync(temporary);
+      } catch {
+        // The temporary ring was never created.
+      }
+      this.options.log?.('sandbox_exec_ring_trim_failed');
+      return;
     }
-    this.closeRing(state);
-    fs.renameSync(temporary, state.ringPath);
+    try {
+      this.closeRing(state);
+      fs.renameSync(temporary, state.ringPath);
+    } catch {
+      try {
+        fs.unlinkSync(temporary);
+      } catch {
+        // The temporary ring is already gone.
+      }
+      if (!state.exited && state.ringFd < 0) {
+        try {
+          state.ringFd = fs.openSync(state.ringPath, 'a+', 0o600);
+        } catch {
+          // Leave the descriptor closed; the next append reports the failure.
+        }
+      }
+      this.options.log?.('sandbox_exec_ring_trim_failed');
+      return;
+    }
     // A finished process keeps its descriptor closed; the ring path is enough
     // for a later replay or aggregate trim.
-    if (!state.exited) state.ringFd = fs.openSync(state.ringPath, 'a+', 0o600);
-    state.ringBytes = bytes;
+    if (!state.exited) {
+      try {
+        state.ringFd = fs.openSync(state.ringPath, 'a+', 0o600);
+      } catch {
+        // The ring file was replaced; commit bookkeeping to match it.
+      }
+    }
+    for (let droppedIndex = 0; droppedIndex < keepStart; droppedIndex += 1) {
+      const entry = index[droppedIndex];
+      if (entry === undefined) continue;
+      state.droppedBytes += entry.lineBytes;
+      const last = state.outputGaps.at(-1);
+      if (last !== undefined && entry.seq === last.toSeq + 1) last.toSeq = entry.seq;
+      else if (state.outputGaps.length < 16)
+        state.outputGaps.push({ fromSeq: entry.seq, toSeq: entry.seq, reason: 'ring_trim' });
+    }
+    for (const entry of keep) entry.offset -= sourceOffset;
+    state.ringIndex = keep;
+    state.ringBytes = retainedBytes;
+    this.totalRingBytes -= oldBytes - retainedBytes;
     state.sentOffset = sentOffset;
     state.nextRecordBytes = 0;
   }
 
-  private readRing(state: ProcessState, offset = 0): RingRecord[] {
-    try {
-      return this.readRetainedRing(state, offset);
-    } catch {
-      return [];
-    }
-  }
-
-  private readRetainedRing(state: ProcessState, offset = 0): RingRecord[] {
-    if (offset >= state.ringBytes) return [];
+  private ringRange(state: ProcessState, offset: number, length: number): RingRecord[] {
+    if (length <= 0) return [];
     const fd = state.ringFd < 0 ? fs.openSync(state.ringPath, 'r') : state.ringFd;
     let text: string;
     try {
-      const buffer = Buffer.allocUnsafe(state.ringBytes - offset);
+      const buffer = Buffer.allocUnsafe(length);
       let read = 0;
-      while (read < buffer.length) {
-        const count = fs.readSync(fd, buffer, read, buffer.length - read, offset + read);
+      while (read < length) {
+        const want = Math.min(64 * 1024, length - read);
+        const count = fs.readSync(fd, buffer, read, want, offset + read);
         if (count <= 0) throw new Error('The process output ring is incomplete');
         read += count;
       }
@@ -596,29 +725,81 @@ export class SandboxExec {
     return records;
   }
 
+  private lowerBoundSeq(state: ProcessState, seq: number): number {
+    const index = state.ringIndex;
+    let low = 0;
+    let high = index.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      const entry = index[middle];
+      if (entry !== undefined && entry.seq < seq) low = middle + 1;
+      else high = middle;
+    }
+    return low;
+  }
+
   private flush(state: ProcessState): void {
     if (state.credit <= 0 || state.credit < state.nextRecordBytes) return;
-    for (const record of this.readRing(state, state.sentOffset)) {
-      if (state.credit <= 0) break;
-      const bytes = Buffer.byteLength(record.data, 'base64');
-      if (bytes > state.credit) {
-        state.nextRecordBytes = bytes;
+    const index = state.ringIndex;
+    const maxBatchBytes = 256 * 1024;
+    let cursor = this.lowerBoundSeq(state, state.sentSeq);
+    while (cursor < index.length && state.credit > 0) {
+      const first = index[cursor];
+      if (first === undefined) return;
+      if (first.rawBytes > state.credit) {
+        state.nextRecordBytes = first.rawBytes;
         return;
       }
-      if (
-        !this.options.send({
-          type: 'sandbox.process.output',
-          processId: state.processId,
-          seq: record.seq,
-          stream: record.stream,
-          data: record.data,
-        })
-      )
+      let end = cursor;
+      let lineBytes = 0;
+      let rawBytes = 0;
+      while (end < index.length) {
+        const entry = index[end];
+        if (entry === undefined) break;
+        if (end > cursor && lineBytes + entry.lineBytes > maxBatchBytes) break;
+        if (rawBytes + entry.rawBytes > state.credit) break;
+        lineBytes += entry.lineBytes;
+        rawBytes += entry.rawBytes;
+        end += 1;
+      }
+      if (end === cursor) {
+        end = cursor + 1;
+        lineBytes = first.lineBytes;
+      }
+      let records: RingRecord[];
+      try {
+        records = this.ringRange(state, first.offset, lineBytes);
+      } catch {
+        // A ring read is best-effort for streaming; the exit frame and a
+        // later replay report the authoritative failure.
         return;
-      state.credit -= bytes;
-      state.nextRecordBytes = 0;
-      state.sentSeq = record.seq + 1;
-      state.sentOffset += Buffer.byteLength(`${JSON.stringify(record)}\n`);
+      }
+      let consumed = cursor;
+      for (const record of records) {
+        const entry = index[consumed];
+        if (entry === undefined) break;
+        consumed += 1;
+        if (entry.rawBytes > state.credit) {
+          state.nextRecordBytes = entry.rawBytes;
+          return;
+        }
+        if (
+          !this.options.send({
+            type: 'sandbox.process.output',
+            processId: state.processId,
+            seq: record.seq,
+            stream: record.stream,
+            data: record.data,
+          })
+        )
+          return;
+        state.credit -= entry.rawBytes;
+        state.nextRecordBytes = 0;
+        state.sentSeq = record.seq + 1;
+        state.sentOffset += entry.lineBytes;
+      }
+      if (consumed === cursor) return;
+      cursor = consumed;
     }
   }
 
@@ -732,14 +913,30 @@ export class SandboxExec {
   ): Array<{ seq: number; stream: 'stdout' | 'stderr'; data: string }> {
     const state = this.processes.get(processId);
     if (state === undefined) throw new Error('The process output ring is unavailable');
-    const chunks: Array<{ seq: number; stream: 'stdout' | 'stderr'; data: string }> = [];
+    const index = state.ringIndex;
+    const cursor = this.lowerBoundSeq(state, fromSeq);
     let bytes = 0;
-    for (const record of this.readRetainedRing(state)) {
+    let end = cursor;
+    while (end < index.length) {
+      const entry = index[end];
+      if (entry === undefined) break;
+      if (bytes + entry.rawBytes > maxBytes) break;
+      bytes += entry.rawBytes;
+      end += 1;
+    }
+    if (end === cursor) return [];
+    const first = index[cursor];
+    const last = index[end - 1];
+    if (first === undefined || last === undefined) return [];
+    const records = this.ringRange(
+      state,
+      first.offset,
+      last.offset + last.lineBytes - first.offset
+    );
+    const chunks: Array<{ seq: number; stream: 'stdout' | 'stderr'; data: string }> = [];
+    for (const record of records) {
       if (record.seq < fromSeq) continue;
-      const size = Buffer.byteLength(record.data, 'base64');
-      if (bytes + size > maxBytes) break;
       chunks.push({ seq: record.seq, stream: record.stream, data: record.data });
-      bytes += size;
     }
     return chunks;
   }
@@ -749,6 +946,7 @@ export class SandboxExec {
     const state = this.processes.get(processId);
     if (state === undefined || !state.exited) return;
     this.processes.delete(processId);
+    this.totalRingBytes -= state.ringBytes;
     try {
       fs.unlinkSync(state.ringPath);
     } catch {
@@ -768,6 +966,7 @@ export class SandboxExec {
     }
     for (const state of this.processes.values()) this.closeRing(state);
     this.processes.clear();
+    this.totalRingBytes = 0;
     if (this.ringRoot !== null) {
       await fsp.rm(this.ringRoot, { recursive: true, force: true }).catch(() => undefined);
       this.ringRoot = null;

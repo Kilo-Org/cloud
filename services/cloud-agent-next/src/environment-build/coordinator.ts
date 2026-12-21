@@ -5,19 +5,25 @@ import { buildStartupFailureDetail } from './build-startup-failure.js';
 import { environmentBuildActorAllowed } from './access.js';
 import { buildInputMembers, buildInputRecordOf } from './build-input.js';
 import { createBuilderLifecycleState } from './builder-state.js';
+import { memberCloneUrl } from '../session/environment-launch.js';
 import type {
   EnvironmentBuildInput as ProfileBuildInput,
   EnvironmentReference,
   EnvironmentReferenceRepository,
 } from '@kilocode/cloud-agent-profile';
 import { normalizeRepoFullName } from '@kilocode/cloud-agent-profile';
+import { CLOUDFLARE_CONTAINERS_INSTANCES } from '@kilocode/worker-utils/sandbox-allocation';
 import type { SandboxBillingInput } from '../container-usage-context.js';
+import type { SandboxId } from '../types.js';
+import type { FreshBillingAdmission, LiveBuildAdmission } from '../v1/admission.js';
+import type { ProviderBillingAdmission } from '../sandbox-control/provider.js';
 import { getContainerCapacityFailureReason } from '../container-concurrency.js';
 import { ProviderCreationError } from '../sandbox-control/provider.js';
 import { RUNTIME_BASE_ABI } from '../sandbox-control/runtime-release.js';
 import { NetworkSecretConfigurationError } from '../network-secrets/errors.js';
 import {
   buildNetworkSecretGrants,
+  invalidateBuilderNetworkSecretCache,
   readBuildNetworkSecretGrants,
   networkSecretBuildRejection,
 } from './network-secrets.js';
@@ -46,8 +52,7 @@ import {
   type BuilderLifecycleState,
   type BuilderProvider,
 } from './builder-provider.js';
-import type { EnvironmentBuildTarget } from './target.js';
-import type { BuildTargetResolution } from './target.js';
+import { type BuildTargetResolution, type EnvironmentBuildTarget } from './target.js';
 import {
   BUILDER_FIRST_REPORT_MS,
   BUILDER_REPORT_LOSS_MS,
@@ -68,8 +73,10 @@ import { sameEnvironmentScope, type EnvironmentScope } from './reference.js';
 import type { BuildAdmission, BuildOutcome, BuildState, BuildTrigger } from './sqlite-schema.js';
 import {
   isTerminal,
+  parseBuildBillingAdmission,
   parseBuildInput,
   withStage,
+  type BuildBillingAdmission,
   type BuildInputRecord,
   type BuildRow,
   type BuildStore,
@@ -120,12 +127,14 @@ export type CoordinatorDeps = {
   preparation: BuilderPreparation;
   /**
    * Recheck the live `/v1` entitlement of a `sandbox_v1` build before it launches and at each
-   * lease renewal. Legacy builds are never passed here.
+   * lease renewal. Legacy builds are never passed here. `recordedAdmission` is true when the
+   * build already has an admitted billing generation and this is a running-builder recheck.
    */
   sandboxV1Admission?(input: {
     build: BuildRow;
     target: EnvironmentBuildTarget;
-  }): Promise<{ ok: true } | { ok: false; reason: string; retryable: boolean }>;
+    recordedAdmission: boolean;
+  }): Promise<LiveBuildAdmission>;
   /** The builder's control base URL for `buildId`, or null when the Worker URL is unknown. */
   runnerUrl(environmentId: string, buildId: string): string | null;
   /** The signed runner credential bound to this build and allocation. */
@@ -142,11 +151,11 @@ export type CoordinatorDeps = {
   billingInput(input: {
     owner: EnvironmentReference['owner'];
     actorUserId: string;
-    sandboxId: string;
+    sandboxId: SandboxId;
     buildId: string;
   }): SandboxBillingInput;
   /** The builder container DO name of this environment (`builderSandboxId`). */
-  builderSandboxId: string;
+  builderSandboxId: SandboxId;
   /** Null when snapshot builds can run for this owner; otherwise why not. */
   unsupportedReason(owner: EnvironmentReference['owner']): string | null;
   log(message: string, fields: Record<string, string | number | boolean | null | undefined>): void;
@@ -223,7 +232,7 @@ const V1_ADMISSION_RETRY_MS = 30_000;
 const BUILD_REQUEST_RECEIPT_TTL_MS = 24 * 60 * 60 * 1000;
 
 type V1Check =
-  | { kind: 'allowed' }
+  | { kind: 'allowed'; admission?: FreshBillingAdmission; freshAdmission: boolean }
   | { kind: 'denied'; reason: string }
   | { kind: 'unavailable'; reason: string };
 
@@ -368,15 +377,39 @@ export class EnvironmentBuildCoordinator {
 
   /**
    * The live `/v1` entitlement of a build that asked for it, rechecked while the build runs.
-   * A legacy build carries no admission and is never rechecked here.
+   * A legacy build carries no admission and is never rechecked here. A running build reuses
+   * its recorded admission as long as its admitted billing generation is still current; a
+   * fresh launch or an unadmitted/queued build evaluates policy again.
    */
-  private async v1Check(build: BuildRow): Promise<V1Check> {
+  private async v1Check(build: BuildRow, options?: { fresh?: boolean }): Promise<V1Check> {
     if (build.admission !== 'sandbox_v1' || this.deps.sandboxV1Admission === undefined) {
-      return { kind: 'allowed' };
+      return { kind: 'allowed', freshAdmission: false };
     }
     const target = this.targetOf(build, parseBuildInput(build));
-    const result = await this.deps.sandboxV1Admission({ build, target });
-    if (result.ok) return { kind: 'allowed' };
+    const recorded = parseBuildBillingAdmission(build.billing_admission);
+    let recordedAdmission =
+      options?.fresh !== true &&
+      recorded !== null &&
+      build.allocation_id !== null &&
+      target.provider === 'cloudflare-containers';
+    if (recordedAdmission && recorded !== null) {
+      const current = await this.deps.provider.billingGeneration?.(this.allocationOf(build));
+      if (current?.kind === 'unavailable') {
+        return { kind: 'unavailable', reason: 'billing_generation_unavailable' };
+      }
+      if (current?.kind !== 'generation' || current.generation !== recorded.billingGeneration) {
+        // A replacement billing generation is a fresh interval and needs fresh admission.
+        recordedAdmission = false;
+      }
+    }
+    const result = await this.deps.sandboxV1Admission({ build, target, recordedAdmission });
+    if (result.ok) {
+      return {
+        kind: 'allowed',
+        freshAdmission: !recordedAdmission,
+        ...(result.admission ? { admission: result.admission } : {}),
+      };
+    }
     return result.retryable
       ? { kind: 'unavailable', reason: result.reason }
       : { kind: 'denied', reason: result.reason };
@@ -386,8 +419,8 @@ export class EnvironmentBuildCoordinator {
    * A confirmed denial stops the build; an unavailable lookup keeps it alive and retries before
    * the deadline. Returns the check so each caller can skip its launch or renewal.
    */
-  private async recheckV1(build: BuildRow): Promise<V1Check> {
-    const check = await this.v1Check(build);
+  private async recheckV1(build: BuildRow, options?: { fresh?: boolean }): Promise<V1Check> {
+    const check = await this.v1Check(build, options);
     if (check.kind === 'denied') {
       this.beginStopping(build.id, [build.state], 'failed', { reason: check.reason });
       await this.deps.armAlarm(this.deps.now());
@@ -400,6 +433,31 @@ export class EnvironmentBuildCoordinator {
         retryInMs: V1_ADMISSION_RETRY_MS,
       });
       await this.deps.armAlarm(this.deps.now() + V1_ADMISSION_RETRY_MS);
+    } else if (check.freshAdmission && build.launched_at !== null && build.allocation_id !== null) {
+      const target = this.targetOf(build, parseBuildInput(build));
+      if (target.provider === 'cloudflare-containers') {
+        const generation = await this.deps.provider.billingGeneration?.(this.allocationOf(build));
+        if (generation?.kind === 'generation') {
+          const recorded: BuildBillingAdmission = {
+            admitted: true,
+            ...(check.admission === undefined ? {} : { policy: check.admission.policy }),
+            billingGeneration: generation.generation,
+          };
+          this.deps.store.update(build.id, {
+            billing_admission: JSON.stringify(recorded),
+          });
+        } else if (generation?.kind === 'unavailable') {
+          const reason = 'billing_generation_unavailable';
+          this.deps.log('Environment build entitlement check is unavailable; retrying', {
+            environmentId: this.environmentId,
+            buildId: build.id,
+            reason,
+            retryInMs: V1_ADMISSION_RETRY_MS,
+          });
+          await this.deps.armAlarm(this.deps.now() + V1_ADMISSION_RETRY_MS);
+          return { kind: 'unavailable', reason };
+        }
+      }
     }
     return check;
   }
@@ -842,6 +900,13 @@ export class EnvironmentBuildCoordinator {
     return { refused: prepared.refused };
   }
 
+  /** The runner removed repository credentials; no alias of the build resolves again. */
+  async runnerRetireScm(auth: RunnerAuth): Promise<'ok' | RunnerRefusal> {
+    const build = await this.authorizeRunner(auth, ['preparing']);
+    if ('refused' in build) return build;
+    return this.deps.preparation.retireScm(build);
+  }
+
   async runnerStartupFailure(
     auth: RunnerAuth,
     code: StartupFailureCode
@@ -928,7 +993,10 @@ export class EnvironmentBuildCoordinator {
         last_heartbeat_at: now,
         stage_times: withStage(build, 'capturing', now),
       });
-      if (captured !== null) await this.deps.armAlarm(now);
+      if (captured !== null) {
+        invalidateBuilderNetworkSecretCache(this.deps.store);
+        await this.deps.armAlarm(now);
+      }
       return 'ok';
     }
     await this.failRunning(build.id, result.reason, result.detail);
@@ -1004,7 +1072,7 @@ export class EnvironmentBuildCoordinator {
       case 'queued':
         return Math.min(now + PREPARING_TICK_MS, active.deadline_at);
       case 'publishing':
-        return now;
+        return Math.min(now + PREPARING_TICK_MS, active.deadline_at);
       case 'preparing':
         return Math.min(now + PREPARING_TICK_MS, active.deadline_at);
       case 'capturing':
@@ -1121,10 +1189,14 @@ export class EnvironmentBuildCoordinator {
     const target = this.targetOf(build, input);
     const allocation = this.allocationFor(build, input, target, this.deps.uuid());
     // Plan step 2: the allocation intent is durable before the provider request.
-    const preparing = this.deps.store.transition(build.id, ['queued'], {
-      state: 'preparing',
-      allocation_id: allocation.allocationId,
-      stage_times: withStage(build, 'preparing', this.deps.now()),
+    const preparing = this.deps.transaction(() => {
+      const admitted = this.deps.store.transition(build.id, ['queued'], {
+        state: 'preparing',
+        allocation_id: allocation.allocationId,
+        stage_times: withStage(build, 'preparing', this.deps.now()),
+      });
+      if (admitted !== null) this.deps.preparation.admit(admitted);
+      return admitted;
     });
     if (preparing === null) return;
     await this.launch(preparing);
@@ -1140,12 +1212,15 @@ export class EnvironmentBuildCoordinator {
       return;
     }
     const input = parseBuildInput(build);
+    const target = this.targetOf(build, input);
     // A queued `/v1` build can lose its entitlement (a paid-to-shadow downgrade, a removed
     // BYOC enrollment) after admission; it must not start compute the API would now refuse.
     // An unavailable lookup retries on the alarm instead of starting or stopping.
-    if ((await this.recheckV1(build)).kind !== 'allowed') return;
+    const entitlement = await this.recheckV1(build, { fresh: true });
+    if (entitlement.kind !== 'allowed') return;
+    let billingAdmission: ProviderBillingAdmission | void;
     try {
-      await provider.admitBilling(
+      billingAdmission = await provider.admitBilling(
         this.deps.billingInput({
           owner: input.reference.owner,
           actorUserId: build.actor_user_id,
@@ -1168,6 +1243,13 @@ export class EnvironmentBuildCoordinator {
       buildId: build.id,
       allocationId: allocation.allocationId,
     });
+    const allowlistPolicy =
+      input.egressPolicy?.egressMode === 'allowlist'
+        ? {
+            egressAllowlist: input.egressPolicy.egressAllowlist ?? [],
+            repositoryUrls: buildInputMembers(input).map(memberCloneUrl),
+          }
+        : undefined;
     try {
       await provider.launch(
         {
@@ -1175,6 +1257,7 @@ export class EnvironmentBuildCoordinator {
           networkSecretHosts: readBuildNetworkSecretGrants(build).flatMap(
             secret => secret.allowedHosts
           ),
+          ...(allowlistPolicy ?? {}),
           deadlineAt: build.deadline_at,
         },
         state
@@ -1199,8 +1282,20 @@ export class EnvironmentBuildCoordinator {
     }
     const now = this.deps.now();
     this.lastLeaseRenewalAt = now;
+    const recordedAdmission: BuildBillingAdmission | null =
+      target.provider === 'cloudflare-containers' &&
+      billingAdmission?.billingGeneration !== undefined
+        ? {
+            admitted: true,
+            ...(entitlement.admission === undefined
+              ? {}
+              : { policy: entitlement.admission.policy }),
+            billingGeneration: billingAdmission.billingGeneration,
+          }
+        : null;
     this.deps.store.transition(build.id, ['preparing'], {
       launched_at: now,
+      billing_admission: recordedAdmission === null ? null : JSON.stringify(recordedAdmission),
       stage_times: withStage(build, 'launched', now),
     });
   }
@@ -1347,10 +1442,7 @@ export class EnvironmentBuildCoordinator {
       build,
       environmentId: this.environmentId,
       reference: input.reference,
-      capture: {
-        ...capture,
-        baseImage: this.deps.provider.publishedSnapshotBase(target, capture.baseImage),
-      },
+      capture,
       target,
       now,
     });
@@ -1455,7 +1547,7 @@ export class EnvironmentBuildCoordinator {
     const now = this.deps.now();
     const current = this.deps.store.build(buildId);
     if (current === null) return null;
-    return this.deps.store.transition(buildId, from, {
+    const stopping = this.deps.store.transition(buildId, from, {
       state: 'stopping',
       outcome,
       ...(failure.reason === undefined ? {} : { failure_reason: failure.reason }),
@@ -1463,6 +1555,8 @@ export class EnvironmentBuildCoordinator {
       next_cleanup_at: null,
       stage_times: withStage(current, 'stopping', now),
     });
+    if (stopping !== null) invalidateBuilderNetworkSecretCache(this.deps.store);
+    return stopping;
   }
 
   /** Non-secret provider reconciliation state, kept in the build row. */
@@ -1478,9 +1572,8 @@ export class EnvironmentBuildCoordinator {
   private targetOf(build: BuildRow, input: BuildInputRecord): EnvironmentBuildTarget {
     if (input.target !== undefined) return input.target;
     const instance =
-      build.instance === 'standard-3' || build.instance === 'standard-4'
-        ? build.instance
-        : builderInstance(input.commands);
+      CLOUDFLARE_CONTAINERS_INSTANCES.find(size => size === build.instance) ??
+      builderInstance(input.commands);
     return { provider: 'cloudflare-containers', instance };
   }
 

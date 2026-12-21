@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import jwt from 'jsonwebtoken';
 import {
   createUtsFixture,
@@ -7,7 +8,15 @@ import {
 } from '@kilocode/worker-uts-auth/testing';
 import type { UtsFeedBinding } from '@kilocode/worker-uts-auth';
 import type { Env } from './types.js';
-import { StreamTicketNonceDO } from './persistence/StreamTicketNonceDO.js';
+import {
+  STREAM_TICKET_NONCE_ALARM_GRACE_MS,
+  STREAM_TICKET_NONCE_LEGACY_ROLLOUT_WINDOW_MS,
+  STREAM_TICKET_NONCE_SHARD_COUNT,
+  STREAM_TICKET_NONCE_SWEEP_INTERVAL_MS,
+  StreamTicketNonceDO,
+  consumeStreamTicketNonce,
+  streamTicketNonceShardName,
+} from './persistence/StreamTicketNonceDO.js';
 
 const {
   consumeCloudAgentReportBatchMock,
@@ -41,14 +50,6 @@ vi.mock('cloudflare:workers', () => ({
   DurableObject: class DurableObject {
     constructor(_state: unknown, _env: unknown) {}
   },
-}));
-
-vi.mock('./byoc/vercel-runtime-identity.js', () => ({
-  getVercelRuntimeIdentity: vi.fn().mockResolvedValue({
-    wrapperVersion: 'test-wrapper',
-    releasedAt: '2026-10-24',
-    digest: 'test-runtime-digest',
-  }),
 }));
 
 vi.mock('./router.js', () => ({
@@ -153,14 +154,18 @@ function createEnv(): MockEnv {
  * consume-on-first-use semantics: the first consume returns true, any replay
  * returns false.
  */
+function nonceConsumeResult(consumed: boolean, legacyRolloutDeadlineMs = 0) {
+  return { consumed, legacyRolloutDeadlineMs };
+}
+
 function installNonceStore(env: MockEnv): Set<string> {
   const used = new Set<string>();
-  env.STREAM_TICKET_NONCE_DO.idFromName.mockImplementation((nonce: string) => nonce);
-  env.STREAM_TICKET_NONCE_DO.get.mockImplementation((nonce: string) => ({
-    consume: async () => {
-      if (used.has(nonce)) return false;
+  env.STREAM_TICKET_NONCE_DO.idFromName.mockImplementation((name: string) => name);
+  env.STREAM_TICKET_NONCE_DO.get.mockImplementation(() => ({
+    consume: async (nonce: string) => {
+      if (used.has(nonce)) return nonceConsumeResult(false);
       used.add(nonce);
-      return true;
+      return nonceConsumeResult(true);
     },
   }));
   return used;
@@ -178,46 +183,124 @@ function fetchWorker(request: Request, env: MockEnv): Promise<Response> | Respon
  * Instantiates StreamTicketNonceDO against an in-memory storage mock so the
  * alarm lifecycle can be asserted directly without a Workers runtime.
  */
-function createNonceDO() {
-  const map = new Map<string, unknown>();
+function createNonceDO(
+  seed: {
+    kv?: Record<string, unknown>;
+    kvMap?: Map<string, unknown>;
+    alarm?: number | null;
+    sqlite?: DatabaseSync;
+  } = {}
+) {
+  const sqlite = seed.sqlite ?? new DatabaseSync(':memory:');
+  if (seed.sqlite === undefined) onTestFinished(() => sqlite.close());
+  const kv = seed.kvMap ?? new Map<string, unknown>(Object.entries(seed.kv ?? {}));
+  let alarm: number | null = seed.alarm ?? null;
   const alarms: number[] = [];
+  const setAlarmCalls: number[] = [];
+  let getAlarmCalls = 0;
+  let deleteAllCalls = 0;
+  let deleteAlarmCalls = 0;
+  const statements: { sql: string; params: SQLInputValue[] }[] = [];
   const storage = {
-    transaction: async (
-      fn: (txn: {
+    kv: {
+      get: (key: string) => kv.get(key),
+      put: (key: string, value: unknown) => {
+        kv.set(key, value);
+      },
+      delete: (key: string) => kv.delete(key),
+      list: () => kv.entries(),
+    },
+    sql: {
+      exec(query: string, ...params: SQLInputValue[]) {
+        statements.push({ sql: query, params });
+        const statement = sqlite.prepare(query);
+        const columns = statement.columns();
+        const rows = statement.all(...params);
+        return {
+          toArray: () => rows,
+          raw: () => ({ toArray: () => rows.map(row => columns.map(column => row[column.name])) }),
+          [Symbol.iterator]: () => rows[Symbol.iterator](),
+        };
+      },
+    },
+    transactionSync<T>(action: () => T): T {
+      sqlite.exec('BEGIN');
+      try {
+        const result = action();
+        sqlite.exec('COMMIT');
+        return result;
+      } catch (error) {
+        sqlite.exec('ROLLBACK');
+        throw error;
+      }
+    },
+    get: async (key: string) => kv.get(key),
+    put: async (key: string, value: unknown) => {
+      kv.set(key, value);
+    },
+    delete: async (key: string) => kv.delete(key),
+    deleteAll: async () => {
+      deleteAllCalls += 1;
+      kv.clear();
+      alarm = null;
+      sqlite.exec('DROP TABLE IF EXISTS stream_ticket_nonces');
+    },
+    transaction: async <T>(
+      action: (txn: {
         get: (key: string) => Promise<unknown>;
         put: (key: string, value: unknown) => Promise<void>;
-        delete: (key: string) => Promise<void>;
-      }) => Promise<unknown>
-    ) =>
-      fn({
-        get: async (key: string) => map.get(key),
-        put: async (key: string, value: unknown) => {
-          map.set(key, value);
-        },
-        delete: async (key: string) => {
-          map.delete(key);
-        },
-      }),
-    get: async (key: string) => map.get(key),
-    put: async (key: string, value: unknown) => {
-      map.set(key, value);
+      }) => Promise<T>
+    ): Promise<T> => {
+      let result!: T;
+      sqlite.exec('BEGIN');
+      try {
+        result = await action({
+          get: async key => kv.get(key),
+          put: async (key, value) => {
+            kv.set(key, value);
+          },
+        });
+        sqlite.exec('COMMIT');
+        return result;
+      } catch (error) {
+        sqlite.exec('ROLLBACK');
+        throw error;
+      }
     },
-    delete: async (key: string) => {
-      map.delete(key);
-    },
-    deleteAll: async () => {
-      map.clear();
-      alarms.length = 0;
+    getAlarm: async () => {
+      getAlarmCalls += 1;
+      return alarm;
     },
     setAlarm: async (at: number) => {
+      setAlarmCalls.push(at);
       alarms.push(at);
+      alarm = at;
     },
-    getAlarm: async () => alarms.at(-1) ?? null,
-    deleteAlarm: async () => {},
+    deleteAlarm: async () => {
+      deleteAlarmCalls += 1;
+      alarm = null;
+    },
   };
-  const instance = new StreamTicketNonceDO({} as never, {} as never);
-  (instance as unknown as { ctx: { storage: typeof storage } }).ctx = { storage };
-  return { instance, map, alarms, storage };
+  const ctx = {
+    storage,
+    // Alarm wake-ups of evicted objects have no `ctx.id.name`.
+    id: undefined,
+    blockConcurrencyWhile: async <T>(fn: () => Promise<T>) => await fn(),
+  };
+  const instance = new StreamTicketNonceDO(ctx as never, {} as never);
+  (instance as unknown as { ctx: typeof ctx }).ctx = ctx;
+  return {
+    instance,
+    kv,
+    sqlite,
+    statements,
+    alarms,
+    setAlarmCalls,
+    getAlarmCalls: () => getAlarmCalls,
+    deleteAlarmCalls: () => deleteAlarmCalls,
+    deleteAllCalls: () => deleteAllCalls,
+    storage,
+  };
 }
 
 function signStreamTicket(overrides: Record<string, unknown> = {}): string {
@@ -392,7 +475,9 @@ describe('server /stream ticket nonce consume', () => {
     const response = await fetchWorker(streamRequest(ticket), env);
 
     expect(response.status).toBe(200);
-    expect(env.STREAM_TICKET_NONCE_DO.idFromName).toHaveBeenCalledWith('nonce-1');
+    expect(env.STREAM_TICKET_NONCE_DO.idFromName).toHaveBeenCalledWith(
+      streamTicketNonceShardName('nonce-1')
+    );
     expect(env.SANDBOX_SESSION.idFromName).toHaveBeenCalledWith(
       'user-1:workspace_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
     );
@@ -575,7 +660,7 @@ describe('/stream WebSocket handshake', () => {
 describe('server stream ticket nonce expiry pass-through', () => {
   it('passes the ticket expiry to the nonce DO on consume', async () => {
     const env = createEnv();
-    const consume = vi.fn().mockResolvedValue(true);
+    const consume = vi.fn().mockResolvedValue(nonceConsumeResult(true));
     env.STREAM_TICKET_NONCE_DO.idFromName.mockReturnValue('nonce-do-id');
     env.STREAM_TICKET_NONCE_DO.get.mockReturnValue({ consume });
     const doFetch = vi.fn().mockResolvedValue(new Response('ok', { status: 200 }));
@@ -587,54 +672,469 @@ describe('server stream ticket nonce expiry pass-through', () => {
 
     expect(response.status).toBe(200);
     const decoded = jwt.decode(ticket) as { exp: number };
-    expect(consume).toHaveBeenCalledWith(decoded.exp * 1000);
+    expect(consume).toHaveBeenCalledWith('nonce-1', decoded.exp * 1000);
+  });
+});
+
+describe('StreamTicketNonceDO shard routing', () => {
+  it('hashes every nonce deterministically into the bounded shard pool', () => {
+    const shards = new Set<string>();
+    for (let index = 0; index < 512; index += 1) {
+      const nonce = `nonce-${index}`;
+      const name = streamTicketNonceShardName(nonce);
+      expect(streamTicketNonceShardName(nonce)).toBe(name);
+      shards.add(name);
+      expect(name).toMatch(/^shard:(?:[0-9]|[12][0-9]|3[01])$/);
+    }
+    expect(STREAM_TICKET_NONCE_SHARD_COUNT).toBe(32);
+    expect(shards.size).toBe(STREAM_TICKET_NONCE_SHARD_COUNT);
+  });
+
+  it('addresses the shard stub and passes the nonce for atomic consumption', async () => {
+    const env = createEnv();
+    const consume = vi.fn().mockResolvedValue(nonceConsumeResult(true));
+    env.STREAM_TICKET_NONCE_DO.get.mockReturnValue({ consume });
+    const expiresAt = Date.now() + 60_000;
+
+    expect(await consumeStreamTicketNonce(env as unknown as Env, 'nonce-1', expiresAt)).toBe(true);
+
+    expect(env.STREAM_TICKET_NONCE_DO.idFromName).toHaveBeenCalledWith(
+      streamTicketNonceShardName('nonce-1')
+    );
+    expect(consume).toHaveBeenCalledWith('nonce-1', expiresAt);
+  });
+
+  it('bounds Durable Object instance names to the shard pool across many unique nonces', async () => {
+    const env = createEnv();
+    const seenShardNames = new Set<string>();
+    env.STREAM_TICKET_NONCE_DO.idFromName.mockImplementation((name: string) => {
+      seenShardNames.add(name);
+      return name;
+    });
+    const consume = vi.fn().mockResolvedValue(nonceConsumeResult(true));
+    env.STREAM_TICKET_NONCE_DO.get.mockReturnValue({ consume });
+    const expiresAt = Date.now() + 60_000;
+
+    for (let index = 0; index < 256; index += 1) {
+      expect(
+        await consumeStreamTicketNonce(env as unknown as Env, `unique-nonce-${index}`, expiresAt)
+      ).toBe(true);
+    }
+
+    expect(seenShardNames.size).toBe(STREAM_TICKET_NONCE_SHARD_COUNT);
+    expect(consume).toHaveBeenCalledTimes(256);
+  });
+
+  it('rejects invalid inputs before routing to a shard', async () => {
+    const env = createEnv() as unknown as Env;
+    const now = Date.now();
+
+    expect(await consumeStreamTicketNonce(env, '', now + 60_000)).toBe(false);
+    expect(await consumeStreamTicketNonce(env, 'nonce-1', now - 1)).toBe(false);
+    expect(await consumeStreamTicketNonce(env, 'nonce-1', Number.NaN)).toBe(false);
+    expect(env.STREAM_TICKET_NONCE_DO.idFromName).not.toHaveBeenCalled();
+    expect(env.STREAM_TICKET_NONCE_DO.get).not.toHaveBeenCalled();
+  });
+
+  it('rejects a nonce already consumed by the legacy per-nonce layout during rollout', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = 1_700_000_000_000;
+      vi.setSystemTime(now);
+      const deadline = now + STREAM_TICKET_NONCE_LEGACY_ROLLOUT_WINDOW_MS + 60_000;
+      const env = createEnv();
+      env.STREAM_TICKET_NONCE_DO.idFromName.mockImplementation((name: string) => name);
+      const consume = vi.fn().mockResolvedValue(nonceConsumeResult(true, deadline));
+      const legacyConsume = vi.fn().mockResolvedValue(false);
+      env.STREAM_TICKET_NONCE_DO.get.mockImplementation((name: string) =>
+        name.startsWith('shard:') ? { consume } : { consume: legacyConsume }
+      );
+
+      expect(await consumeStreamTicketNonce(env as unknown as Env, 'nonce-1', now + 60_000)).toBe(
+        false
+      );
+
+      expect(consume).toHaveBeenCalledWith('nonce-1', now + 60_000);
+      expect(env.STREAM_TICKET_NONCE_DO.idFromName).toHaveBeenCalledWith('nonce-1');
+      expect(legacyConsume).toHaveBeenCalledWith(now + 60_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('mirrors a shard claim into the legacy layout so concurrent old versions reject replays', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = 1_700_000_000_000;
+      vi.setSystemTime(now);
+      const deadline = now + STREAM_TICKET_NONCE_LEGACY_ROLLOUT_WINDOW_MS + 60_000;
+      const env = createEnv();
+      env.STREAM_TICKET_NONCE_DO.idFromName.mockImplementation((name: string) => name);
+      const consume = vi.fn().mockResolvedValue(nonceConsumeResult(true, deadline));
+      const legacyConsume = vi.fn().mockResolvedValue(true);
+      env.STREAM_TICKET_NONCE_DO.get.mockImplementation((name: string) =>
+        name.startsWith('shard:') ? { consume } : { consume: legacyConsume }
+      );
+
+      expect(await consumeStreamTicketNonce(env as unknown as Env, 'nonce-1', now + 60_000)).toBe(
+        true
+      );
+
+      expect(env.STREAM_TICKET_NONCE_DO.idFromName).toHaveBeenCalledWith('nonce-1');
+      expect(legacyConsume).toHaveBeenCalledWith(now + 60_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('skips the legacy layout after the persisted deadline and for post-deadline tickets', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = 1_700_000_000_000;
+      vi.setSystemTime(now);
+      const env = createEnv();
+      env.STREAM_TICKET_NONCE_DO.idFromName.mockImplementation((name: string) => name);
+      const consume = vi
+        .fn()
+        .mockResolvedValueOnce(nonceConsumeResult(true, now - 1))
+        .mockResolvedValueOnce(
+          nonceConsumeResult(true, now + STREAM_TICKET_NONCE_LEGACY_ROLLOUT_WINDOW_MS + 60_000)
+        );
+      const legacyConsume = vi.fn().mockResolvedValue(true);
+      env.STREAM_TICKET_NONCE_DO.get.mockImplementation((name: string) =>
+        name.startsWith('shard:') ? { consume } : { consume: legacyConsume }
+      );
+
+      expect(await consumeStreamTicketNonce(env as unknown as Env, 'nonce-1', now + 60_000)).toBe(
+        true
+      );
+      expect(
+        await consumeStreamTicketNonce(env as unknown as Env, 'nonce-2', now + 20 * 60_000)
+      ).toBe(true);
+      expect(legacyConsume).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
 describe('StreamTicketNonceDO alarm lifecycle', () => {
-  it('sets an alarm at the ticket expiry on first consume', async () => {
-    const { instance, alarms } = createNonceDO();
+  function rowCount(sqlite: DatabaseSync): number {
+    return sqlite.prepare('SELECT nonce FROM stream_ticket_nonces').all().length;
+  }
 
-    const consumed = await instance.consume(1_700_000_000_000);
+  it('sets an alarm past the ticket expiry on first consume', async () => {
+    const { instance, alarms, sqlite } = createNonceDO();
+    const expiresAt = Date.now() + 60_000;
+
+    const { consumed } = await instance.consume('nonce-1', expiresAt);
 
     expect(consumed).toBe(true);
-    expect(alarms).toEqual([1_700_000_000_000]);
+    expect(STREAM_TICKET_NONCE_ALARM_GRACE_MS).toBeGreaterThan(0);
+    expect(alarms).toEqual([expiresAt + STREAM_TICKET_NONCE_ALARM_GRACE_MS]);
+    expect(
+      sqlite
+        .prepare('SELECT nonce, purge_at_ms FROM stream_ticket_nonces')
+        .all()
+        .map(row => ({ ...row }))
+    ).toEqual([{ nonce: 'nonce-1', purge_at_ms: expiresAt + STREAM_TICKET_NONCE_ALARM_GRACE_MS }]);
+  });
+
+  it('rejects invalid inputs without writing rows or arming an alarm', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = 1_700_000_000_000;
+      vi.setSystemTime(now);
+      const { instance, alarms, sqlite, statements } = createNonceDO();
+
+      expect((await instance.consume('', now + 60_000)).consumed).toBe(false);
+      expect((await instance.consume('nonce-0', now)).consumed).toBe(false);
+      expect((await instance.consume('nonce-1', now - 1)).consumed).toBe(false);
+      expect((await instance.consume('nonce-2', Number.NaN)).consumed).toBe(false);
+      expect((await instance.consume('nonce-3', Number.POSITIVE_INFINITY)).consumed).toBe(false);
+      expect((await instance.consume('nonce-4', Number.MAX_SAFE_INTEGER)).consumed).toBe(false);
+      expect(
+        statements.some(statement => /insert[\s\S]*stream_ticket_nonces/i.test(statement.sql))
+      ).toBe(false);
+      expect(
+        sqlite
+          .prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'stream_ticket_nonces'"
+          )
+          .all()
+      ).toEqual([]);
+      expect(alarms).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('does not set a second alarm on replay', async () => {
     const { instance, alarms } = createNonceDO();
+    const expiresAt = Date.now() + 60_000;
 
-    await instance.consume(1_700_000_000_000);
-    const replay = await instance.consume(1_700_000_000_000);
+    await instance.consume('nonce-1', expiresAt);
+    const replay = await instance.consume('nonce-1', expiresAt);
 
-    expect(replay).toBe(false);
+    expect(replay.consumed).toBe(false);
     expect(alarms).toHaveLength(1);
   });
 
-  it('alarm() clears storage and the alarm instead of one key', async () => {
-    const { instance, map, alarms, storage } = createNonceDO();
+  it('coalesces alarm scheduling across warm consumes', async () => {
+    const { instance, alarms, getAlarmCalls, setAlarmCalls, sqlite } = createNonceDO();
+    const expiresAt = Date.now() + 60_000;
 
-    await instance.consume(1_700_000_000_000);
-    await storage.put('sentinel', true);
-    expect(map.has('used')).toBe(true);
-    expect(map.has('sentinel')).toBe(true);
-    expect(await storage.getAlarm()).toBe(1_700_000_000_000);
+    expect((await instance.consume('nonce-1', expiresAt)).consumed).toBe(true);
+    const warmedGetAlarmCalls = getAlarmCalls();
+
+    expect((await instance.consume('nonce-2', expiresAt)).consumed).toBe(true);
+    expect((await instance.consume('nonce-3', expiresAt)).consumed).toBe(true);
+    expect((await instance.consume('nonce-1', expiresAt)).consumed).toBe(false);
+
+    expect(alarms).toHaveLength(1);
+    expect(setAlarmCalls).toHaveLength(1);
+    expect(getAlarmCalls()).toBe(warmedGetAlarmCalls);
+    expect(rowCount(sqlite)).toBe(3);
+  });
+
+  it('rejects replay during the grace window and after alarm cleanup', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = 1_700_000_000_000;
+      vi.setSystemTime(now);
+      const expiresAt = now + 60_000;
+      const { instance, alarms, sqlite, setAlarmCalls, storage } = createNonceDO();
+
+      expect((await instance.consume('nonce-1', expiresAt)).consumed).toBe(true);
+      expect(alarms).toEqual([expiresAt + STREAM_TICKET_NONCE_ALARM_GRACE_MS]);
+
+      vi.setSystemTime(expiresAt + 1);
+      expect((await instance.consume('nonce-1', expiresAt)).consumed).toBe(false);
+      expect(rowCount(sqlite)).toBe(1);
+      expect(alarms).toHaveLength(1);
+
+      vi.setSystemTime(expiresAt + STREAM_TICKET_NONCE_ALARM_GRACE_MS);
+      await instance.alarm();
+      expect(rowCount(sqlite)).toBe(0);
+      expect((await instance.consume('nonce-1', expiresAt)).consumed).toBe(false);
+      expect(setAlarmCalls).toHaveLength(1);
+      expect(await storage.getAlarm()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('sweeps only expired rows and reschedules at the later bound', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = 1_700_000_000_000;
+      vi.setSystemTime(now);
+      const firstExpiresAt = now + 60_000;
+      const secondExpiresAt = now + 200_000;
+      const { instance, alarms, sqlite, storage, deleteAlarmCalls, deleteAllCalls } =
+        createNonceDO();
+
+      expect((await instance.consume('nonce-1', firstExpiresAt)).consumed).toBe(true);
+      expect((await instance.consume('nonce-2', secondExpiresAt)).consumed).toBe(true);
+
+      const firstPurgeAt = firstExpiresAt + STREAM_TICKET_NONCE_ALARM_GRACE_MS;
+      const secondPurgeAt = secondExpiresAt + STREAM_TICKET_NONCE_ALARM_GRACE_MS;
+      vi.setSystemTime(firstPurgeAt);
+      await instance.alarm();
+
+      expect(
+        sqlite
+          .prepare('SELECT nonce FROM stream_ticket_nonces')
+          .all()
+          .map(row => ({ ...row }))
+      ).toEqual([{ nonce: 'nonce-2' }]);
+      expect(alarms.at(-1)).toBe(
+        Math.max(secondPurgeAt, firstPurgeAt + STREAM_TICKET_NONCE_SWEEP_INTERVAL_MS)
+      );
+      expect(deleteAllCalls()).toBe(0);
+      expect(deleteAlarmCalls()).toBe(0);
+
+      vi.setSystemTime(secondPurgeAt);
+      await instance.alarm();
+      expect(rowCount(sqlite)).toBe(0);
+      expect(await storage.getAlarm()).toBeNull();
+      expect(deleteAlarmCalls()).toBe(1);
+      expect(deleteAllCalls()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('clears the alarm when idle while preserving the migrated schema', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = 1_700_000_000_000;
+      vi.setSystemTime(now);
+      const { instance, alarms, sqlite, deleteAlarmCalls, deleteAllCalls, storage } =
+        createNonceDO();
+      const expiresAt = now + 60_000;
+
+      await instance.consume('nonce-1', expiresAt);
+      vi.setSystemTime(expiresAt + STREAM_TICKET_NONCE_ALARM_GRACE_MS);
+      await instance.alarm();
+
+      expect(rowCount(sqlite)).toBe(0);
+      expect(deleteAlarmCalls()).toBe(1);
+      expect(deleteAllCalls()).toBe(0);
+      expect(await storage.getAlarm()).toBeNull();
+      expect(alarms).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('arms the alarm before inserting the nonce row', async () => {
+    const { instance, sqlite, storage } = createNonceDO();
+    const alarmError = new Error('alarm unavailable');
+    storage.setAlarm = async () => {
+      throw alarmError;
+    };
+
+    await expect(instance.consume('nonce-1', Date.now() + 60_000)).rejects.toThrow(alarmError);
+
+    expect(rowCount(sqlite)).toBe(0);
+  });
+
+  it('erases legacy pre-sharding KV state on alarm without an id name', async () => {
+    // Evicted objects woken by an alarm have no `ctx.id.name`.
+    const { instance, kv, storage, deleteAllCalls, statements, sqlite } = createNonceDO({
+      kv: { used: { usedAt: Date.now() } },
+      alarm: Date.now(),
+    });
 
     await instance.alarm();
 
-    expect(map.size).toBe(0);
-    expect(alarms).toEqual([]);
+    expect(deleteAllCalls()).toBe(1);
+    expect(kv.size).toBe(0);
+    expect(statements).toEqual([]);
+    expect(sqlite.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all()).toEqual([]);
     expect(await storage.getAlarm()).toBeNull();
   });
 
-  it('arms the alarm before writing the used marker', async () => {
-    const { instance, map, storage } = createNonceDO();
-    storage.setAlarm = async () => {
-      throw new Error('alarm unavailable');
-    };
+  it('erases stray legacy alarms that have neither a used marker nor a shard schema', async () => {
+    const { instance, kv, storage, deleteAllCalls, statements, sqlite } = createNonceDO({
+      alarm: Date.now(),
+    });
 
-    await expect(instance.consume(1_700_000_000_000)).rejects.toThrow('alarm unavailable');
+    await instance.alarm();
 
-    expect(map.has('used')).toBe(false);
+    expect(deleteAllCalls()).toBe(1);
+    expect(kv.size).toBe(0);
+    expect(statements).toEqual([]);
+    expect(sqlite.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all()).toEqual([]);
+    expect(await storage.getAlarm()).toBeNull();
+  });
+
+  it('keeps the legacy single-argument consume compatible for previous Worker versions', async () => {
+    const expiresAt = Date.now() + 60_000;
+    const { instance, kv, alarms, statements, sqlite } = createNonceDO();
+
+    expect(await instance.consume(Number.NaN)).toBe(false);
+    expect(await instance.consume(Date.now() - 1)).toBe(false);
+    expect(kv.get('used')).toBeUndefined();
+    expect(await instance.consume(expiresAt)).toBe(true);
+    expect(await instance.consume(expiresAt)).toBe(false);
+    expect(kv.get('used')).toBeDefined();
+    expect(alarms).toEqual([expiresAt + STREAM_TICKET_NONCE_ALARM_GRACE_MS]);
+    expect(statements).toEqual([]);
+    expect(sqlite.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all()).toEqual([]);
+  });
+
+  it('erases legacy per-nonce objects on alarm without migrating SQLite', async () => {
+    const expiresAt = Date.now() + 60_000;
+    const { instance, kv, storage, deleteAllCalls, statements, sqlite } = createNonceDO();
+    await instance.consume(expiresAt);
+
+    await instance.alarm();
+
+    expect(deleteAllCalls()).toBe(1);
+    expect(kv.size).toBe(0);
+    expect(statements).toEqual([]);
+    expect(sqlite.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all()).toEqual([]);
+    expect(await storage.getAlarm()).toBeNull();
+  });
+
+  it('sweeps a cold shard when its alarm wakes a new instance', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = 1_700_000_000_000;
+      vi.setSystemTime(now);
+      const sqlite = new DatabaseSync(':memory:');
+      onTestFinished(() => sqlite.close());
+      const kvMap = new Map<string, unknown>();
+      const first = createNonceDO({ sqlite, kvMap });
+      const expiresAt = now + 60_000;
+
+      expect((await first.instance.consume('nonce-1', expiresAt)).consumed).toBe(true);
+      vi.setSystemTime(expiresAt + STREAM_TICKET_NONCE_ALARM_GRACE_MS);
+
+      const restarted = createNonceDO({ sqlite, kvMap });
+      await restarted.instance.alarm();
+
+      expect(rowCount(sqlite)).toBe(0);
+      expect(kvMap.has('used')).toBe(false);
+      expect(await restarted.storage.getAlarm()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('persists the rollout deadline across object restarts so later deploys do not reopen it', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = 1_700_000_000_000;
+      vi.setSystemTime(now);
+      const sqlite = new DatabaseSync(':memory:');
+      onTestFinished(() => sqlite.close());
+      const kvMap = new Map<string, unknown>();
+      const first = createNonceDO({ sqlite, kvMap });
+
+      const firstResult = await first.instance.consume('nonce-1', now + 60_000);
+      const deadline = now + STREAM_TICKET_NONCE_LEGACY_ROLLOUT_WINDOW_MS + 60_000;
+      expect(firstResult.legacyRolloutDeadlineMs).toBe(deadline);
+
+      vi.setSystemTime(deadline + 1);
+      const restarted = createNonceDO({ sqlite, kvMap });
+      const secondResult = await restarted.instance.consume('nonce-2', deadline + 60_000);
+
+      expect(secondResult.legacyRolloutDeadlineMs).toBe(deadline);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('clears the cached alarm instant when alarm handling fails', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = 1_700_000_000_000;
+      vi.setSystemTime(now);
+      const firstExpiresAt = now + 60_000;
+      const secondExpiresAt = now + 200_000;
+      const { instance, alarms, storage } = createNonceDO();
+
+      expect((await instance.consume('nonce-1', firstExpiresAt)).consumed).toBe(true);
+      expect((await instance.consume('nonce-2', secondExpiresAt)).consumed).toBe(true);
+      expect(alarms).toHaveLength(1);
+
+      const originalSetAlarm = storage.setAlarm;
+      const failure = new Error('alarm unavailable');
+      storage.setAlarm = async () => {
+        throw failure;
+      };
+      vi.setSystemTime(firstExpiresAt + STREAM_TICKET_NONCE_ALARM_GRACE_MS);
+      await expect(instance.alarm()).rejects.toThrow(failure);
+      storage.setAlarm = originalSetAlarm;
+
+      expect((await instance.consume('nonce-3', secondExpiresAt)).consumed).toBe(true);
+      expect(alarms).toHaveLength(2);
+      expect(alarms[1]).toBe(secondExpiresAt + STREAM_TICKET_NONCE_ALARM_GRACE_MS);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

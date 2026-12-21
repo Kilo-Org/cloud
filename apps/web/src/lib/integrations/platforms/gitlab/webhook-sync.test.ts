@@ -5,11 +5,12 @@ import {
   deleteProjectWebhook,
   findKiloWebhook,
   GitLabAuthenticationError,
+  GitLabWebhookNotFoundError,
   GitLabWebhookPermissionError,
   type GitLabWebhook,
   updateProjectWebhook,
 } from './adapter';
-import { syncWebhooksForRepositories } from './webhook-sync';
+import { GITLAB_WEBHOOK_SYNC_CONCURRENCY, syncWebhooksForRepositories } from './webhook-sync';
 
 jest.mock('./adapter', () => ({
   ...jest.requireActual('./adapter'),
@@ -117,6 +118,7 @@ describe('syncWebhooksForRepositories', () => {
     expect(result.updated).toEqual([{ projectId: 123, hookId: 42 }]);
     expect(updatedWebhooks['123']?.signing_key_version).toMatch(/^[0-9a-f]{24}$/);
     expect(mockCreateProjectWebhook).not.toHaveBeenCalled();
+    expect(mockFindKiloWebhook).toHaveBeenCalledTimes(1);
     expect(mockUpdateProjectWebhook).toHaveBeenCalledWith(
       'token',
       123,
@@ -216,5 +218,172 @@ describe('syncWebhooksForRepositories', () => {
           'Permission denied: You need Maintainer role or higher on this project to configure webhooks automatically. You can still configure the webhook manually in GitLab.',
       },
     ]);
+  });
+
+  it('updates a recorded integration-scoped hook directly without listing project webhooks', async () => {
+    const signing = await readGitLabProjectWebhookSigningKey();
+    const existing = makeWebhook(42, 123);
+    mockUpdateProjectWebhook.mockResolvedValueOnce(existing);
+
+    const { result, updatedWebhooks } = await syncWebhooksForRepositories(
+      'token',
+      webhook,
+      [123],
+      [],
+      {
+        '123': {
+          hook_id: 42,
+          created_at: existing.created_at,
+          signing_key_version: signing.version,
+        },
+      }
+    );
+
+    expect(mockFindKiloWebhook).not.toHaveBeenCalled();
+    expect(mockUpdateProjectWebhook).toHaveBeenCalledTimes(1);
+    expect(mockUpdateProjectWebhook).toHaveBeenCalledWith(
+      'token',
+      123,
+      42,
+      expect.stringContaining(`?integration=${integrationId}&project=123`),
+      expect.any(String),
+      'https://gitlab.com'
+    );
+    expect(result.updated).toEqual([{ projectId: 123, hookId: 42 }]);
+    expect(result.errors).toEqual([]);
+    expect(updatedWebhooks['123']).toMatchObject({
+      hook_id: 42,
+      signing_key_version: signing.version,
+    });
+  });
+
+  it('falls back to discovery when the recorded hook was deleted in GitLab', async () => {
+    const signing = await readGitLabProjectWebhookSigningKey();
+    const discovered = makeWebhook(77, 123);
+    mockUpdateProjectWebhook
+      .mockRejectedValueOnce(
+        new GitLabWebhookNotFoundError(123, 42, 'GitLab update webhook failed: 404')
+      )
+      .mockResolvedValueOnce(discovered);
+    mockFindKiloWebhook.mockResolvedValueOnce(discovered);
+
+    const { result, updatedWebhooks } = await syncWebhooksForRepositories(
+      'token',
+      webhook,
+      [123],
+      [],
+      {
+        '123': {
+          hook_id: 42,
+          created_at: '2026-01-01T00:00:00.000Z',
+          signing_key_version: signing.version,
+        },
+      }
+    );
+
+    expect(mockFindKiloWebhook).toHaveBeenCalledTimes(1);
+    expect(mockUpdateProjectWebhook).toHaveBeenCalledTimes(2);
+    expect(mockUpdateProjectWebhook).toHaveBeenLastCalledWith(
+      'token',
+      123,
+      77,
+      expect.stringContaining(`?integration=${integrationId}&project=123`),
+      expect.any(String),
+      'https://gitlab.com'
+    );
+    expect(mockCreateProjectWebhook).not.toHaveBeenCalled();
+    expect(result.updated).toEqual([{ projectId: 123, hookId: 77 }]);
+    expect(updatedWebhooks['123']).toMatchObject({
+      hook_id: 77,
+      signing_key_version: signing.version,
+    });
+  });
+
+  it('does not fall back to listing when a direct update fails for a non-404 reason', async () => {
+    const signing = await readGitLabProjectWebhookSigningKey();
+    mockUpdateProjectWebhook.mockRejectedValueOnce(
+      new GitLabAuthenticationError(123, 401, 'rejected')
+    );
+
+    const { result, updatedWebhooks } = await syncWebhooksForRepositories(
+      'token',
+      webhook,
+      [123],
+      [],
+      {
+        '123': {
+          hook_id: 42,
+          created_at: '2026-01-01T00:00:00.000Z',
+          signing_key_version: signing.version,
+        },
+      }
+    );
+
+    expect(mockFindKiloWebhook).not.toHaveBeenCalled();
+    expect(mockUpdateProjectWebhook).toHaveBeenCalledTimes(1);
+    expect(result.errors).toEqual([
+      {
+        projectId: 123,
+        operation: 'create',
+        error:
+          'GitLab rejected the connected credential: reconnect the GitLab integration, then retry. You can still configure the webhook manually in GitLab.',
+      },
+    ]);
+    expect(updatedWebhooks['123']?.signing_key_version).toBeUndefined();
+  });
+
+  it('deduplicates selected repositories before syncing', async () => {
+    mockCreateProjectWebhook.mockResolvedValueOnce(makeWebhook(9001, 123));
+
+    const { result } = await syncWebhooksForRepositories('token', webhook, [123, 123], [], {});
+
+    expect(mockCreateProjectWebhook).toHaveBeenCalledTimes(1);
+    expect(result.created).toEqual([{ projectId: 123, hookId: 9001 }]);
+  });
+
+  it('bounds concurrent webhook updates and keeps results in input order', async () => {
+    const signing = await readGitLabProjectWebhookSigningKey();
+    const projectIds = Array.from({ length: 12 }, (_, index) => index + 1);
+    const configured = Object.fromEntries(
+      projectIds.map(projectId => [
+        String(projectId),
+        {
+          hook_id: 100 + projectId,
+          created_at: '2026-01-01T00:00:00.000Z',
+          signing_key_version: signing.version,
+        },
+      ])
+    );
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const pending: Array<() => void> = [];
+    mockUpdateProjectWebhook.mockImplementation((_token, projectId, hookId) => {
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      return new Promise<GitLabWebhook>(resolve => {
+        pending.push(() => {
+          inFlight--;
+          resolve(makeWebhook(hookId, Number(projectId)));
+        });
+      });
+    });
+
+    const sync = syncWebhooksForRepositories('token', webhook, projectIds, [], configured);
+    let completed = 0;
+    while (completed < projectIds.length) {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      const resolvers = pending.splice(0).reverse();
+      for (const resolve of resolvers) {
+        completed++;
+        resolve();
+      }
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
+
+    const { result } = await sync;
+
+    expect(maxInFlight).toBe(GITLAB_WEBHOOK_SYNC_CONCURRENCY);
+    expect(result.updated.map(entry => entry.projectId)).toEqual(projectIds);
+    expect(result.errors).toEqual([]);
   });
 });

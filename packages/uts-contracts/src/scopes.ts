@@ -20,6 +20,12 @@ import {
   SESSION_INGEST_RUNTIME_TOKEN_MAX_LIFETIME_SECONDS,
   SESSION_INGEST_RUNTIME_WRITE_SCOPE,
 } from './session-ingest-runtime';
+import { UTS_ORG_ROLES, type UtsOrgRole } from './subjects';
+import {
+  BOT_SESSION_APPLICATIONS,
+  BOT_SESSION_SCOPES,
+  type BotSessionApplication,
+} from './work-grants';
 
 /**
  * The UTS scope registry (design 5.3): every scope a UTS token, a PAT or an org bot key can carry.
@@ -44,9 +50,8 @@ export const THIRD_PARTY_CLIENTS = 'third_party';
 /** The scoped browser permission to delete the caller's own personal session tree. */
 export const SESSION_INGEST_DELETE_SCOPE = 'session-ingest:sessions.delete-personal';
 
-/** The roles of an organization membership (`uts.org_role`). */
-export const UTS_ORG_ROLES = ['owner', 'admin', 'member', 'billing_manager'] as const;
-export type UtsOrgRole = (typeof UTS_ORG_ROLES)[number];
+/** The roles of an organization membership (`uts.org_role`); canonical in `./subjects`. */
+export { UTS_ORG_ROLES, type UtsOrgRole };
 
 export const INTERNAL_BOT_ORGANIZATION_ROLES = [
   'owner',
@@ -93,8 +98,10 @@ export type UtsScopeEntry = {
   requiresSession: boolean;
   /**
    * Whether a token for it must carry the `org` claim, the organization the subject acts in; true
-   * exactly when the eligible subjects are the members of that organization. Verifiers map this
-   * through their scope registry port and compare the claim with the request (design 5.8, 7).
+   * exactly when the eligible subjects are the members of that organization. UTS enforces it at
+   * mint, authorization, and UTS account routes; resource routes check and match the verified
+   * `org` claim against the request directly. (`@kilocode/verify`'s scope registry port exposes
+   * only `requiresSession` and `patEligible`.)
    */
   requiresOrgClaim: boolean;
   /**
@@ -109,9 +116,12 @@ export type UtsScopeEntry = {
    */
   accountOnly?: boolean;
   /**
-   * Whether a delegated token (RFC 8693, with an `act` actor chain, design 5.10) can carry it. A
-   * token minted from a grant is never delegated; the sandbox broker's mint names only scopes
-   * that allow it.
+   * Whether the general RFC 8693 broker exchange (`token_exchange` issuance) may mint it as a
+   * delegated token with an `act` actor chain (design 5.10). A renewable runtime delegation rule
+   * can still mint its target scope when this is false (for example `kilo-gateway:inference`
+   * delegated from `kilo-api:cloud-agent.sessions.write`), and the sandbox broker's mint uses its
+   * own fixed scope allowlist (`kilo-api:profile.read`, `kilo-gateway:inference`, and role-checked
+   * `ai-attribution:identity.read`) instead of this flag.
    */
   delegable: boolean;
   /**
@@ -119,14 +129,16 @@ export type UtsScopeEntry = {
    * grant. `token_exchange`: only by the RFC 8693 broker exchange at `/token`, as a delegated token
    * whose `act` names the calling workload (design 5.9); `/authorize` and every grant mint refuse
    * such a scope. `bot_mint`: only through the STS-authenticated bot policy, never OAuth.
-   * `runtime_lease`: only from a live runtime lease of the one runtime workload
-   * (`session-ingest-runtime.ts`), as a delegated token whose `act` names that workload.
+   * `runtime_lease`: only from a live runtime lease, either `session-ingest:runtime.write` in
+   * `session-ingest-runtime.ts` as a delegated token whose `act` names the one runtime workload, or
+   * `kilo-api:runtime-organization-models.read` on worktree runtime renewal.
    */
   issuance: 'grant' | 'token_exchange' | 'bot_mint' | 'runtime_lease';
   /**
-   * The `token_exchange` scopes that a token for this scope may be exchanged for. A consent to this
-   * scope covers them: the consent row stores only this scope, and the exchange derives the
-   * delegation from this field when it runs, so a withdrawn consent ends both.
+   * The scopes a token for this may be exchanged for: the delegated `token_exchange` scopes, or a
+   * renewable runtime delegation target such as `kilo-gateway:inference`. A consent to this scope
+   * covers them: the consent row stores only this scope, and the exchange derives the delegation
+   * from this field when it runs, so a withdrawn consent ends both.
    */
   delegatesTo: readonly string[];
   /**
@@ -146,8 +158,10 @@ export const UTS_PATS_MANAGE_SCOPE = 'uts:pats.manage';
 export const UTS_BOT_KEYS_MANAGE_SCOPE = 'uts:bot-keys.manage';
 /**
  * Read the caller's own profile, balance and usage on the Kilo API (`GET /api/profile`,
- * `/api/profile/balance`, `/api/profile/usage`, and the `user.getMe` and `user.getBalance` tRPC
- * reads). It does not cover `/api/user`, which stays on the legacy credential.
+ * `/api/profile/balance`, `/api/profile/usage`, and the `user.getMe`, `user.getBalance`,
+ * `user.getContextBalance`, `user.getProfileLinks`, `user.hasGatewayUsage`,
+ * `user.getNotificationPreferences`, and `user.getNotificationHistory` tRPC reads). It does not
+ * cover `/api/user`, which stays on the legacy credential.
  */
 export const KILO_API_PROFILE_READ_SCOPE = 'kilo-api:profile.read';
 
@@ -175,6 +189,50 @@ export const UTS_SECURITY_READ_SCOPE = 'uts:security.read';
  * (status, sign-in time and methods, expiry), with no account change.
  */
 export const UTS_BROWSER_SESSION_READ_SCOPE = 'uts:browser-session.read';
+/**
+ * OpenID Connect sign-in (OIDC Core 1.0): an `id_token` and `/userinfo` naming the account. The
+ * wire scope `openid` maps here; its claims are the account id (`sub`) alone.
+ */
+export const UTS_OPENID_SCOPE = 'uts:openid';
+/** The wire scopes `openid email`: the `openid` claims plus `email` and `email_verified`. */
+export const UTS_OPENID_EMAIL_SCOPE = 'uts:openid.email';
+export type UtsOidcScope = typeof UTS_OPENID_SCOPE | typeof UTS_OPENID_EMAIL_SCOPE;
+
+/**
+ * The OIDC wire scopes UTS publishes. A client asks for these words, never the `uts:` scopes they
+ * map to; the account's profile stays with the web app, so there is no `profile` scope.
+ */
+export const OIDC_WIRE_SCOPES = ['openid', 'email'] as const;
+export type OidcWireScope = (typeof OIDC_WIRE_SCOPES)[number];
+
+function isOidcWireScope(word: string): word is OidcWireScope {
+  return OIDC_WIRE_SCOPES.some(wire => wire === word);
+}
+
+/**
+ * The one UTS scope the OIDC words among `words` (a request's space-separated scope) map to: null
+ * when it names no OIDC word, `uts:openid` for `openid`, `uts:openid.email` for `openid` and
+ * `email` in any order, and `invalid` for `email` without `openid` or a repeated OIDC word.
+ * Words that are not OIDC wire scopes are left to the caller.
+ */
+export function oidcScopeOfWire(words: readonly string[]): UtsOidcScope | null | 'invalid' {
+  const oidcWords = words.filter(isOidcWireScope);
+  if (oidcWords.length === 0) return null;
+  if (new Set(oidcWords).size !== oidcWords.length || !oidcWords.includes('openid')) {
+    return 'invalid';
+  }
+  return oidcWords.includes('email') ? UTS_OPENID_EMAIL_SCOPE : UTS_OPENID_SCOPE;
+}
+
+export function isOidcScope(scope: string): scope is UtsOidcScope {
+  return scope === UTS_OPENID_SCOPE || scope === UTS_OPENID_EMAIL_SCOPE;
+}
+
+/** The optional claims an OIDC scope releases in the `id_token` and at `/userinfo`. */
+export function oidcClaimsOf(scope: string): { email: boolean } {
+  return { email: scope === UTS_OPENID_EMAIL_SCOPE };
+}
+
 /** The exact scope pair of an extension grant for one selected organization's Cloud Agents. */
 export const KILO_EXTENSION_ORG_AGENT_SCOPES = [
   'kilo-api:cloud-agent.sessions.read',
@@ -183,7 +241,10 @@ export const KILO_EXTENSION_ORG_AGENT_SCOPES = [
 
 /** The audience of Kilo MCP (`services/kilo-mcp`), the resource server of MCP clients. */
 export const KILO_MCP_AUDIENCE = 'kilo-mcp';
-/** Read the Kilo tool catalog through Kilo MCP; the one scope an MCP client asks for. */
+/**
+ * Read the Kilo tool catalog through Kilo MCP. One of the scopes Kilo MCP advertises, alongside
+ * catalog invoke and optional org pending interactions; it delegates to `kilo-api:mcp.read`.
+ */
 export const KILO_MCP_CATALOG_READ_SCOPE = 'kilo-mcp:catalog.read';
 /**
  * The Kilo API reads that Kilo MCP makes for its subject (design 5.9): the tool catalog and the
@@ -606,8 +667,9 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   [KILO_API_WATCH_CATALOG_SCOPE]: orgBotMintScope(KILO_API_AUDIENCE),
   [UTS_PATS_MANAGE_SCOPE]: ACCOUNT_API,
   // Only the web BFF mints an organization bot key, and only for the organization its session
-  // acts in. UTS no longer reads the organization membership mirror, so the BFF's own effective
-  // membership check is the only authority check a bot key mint can rely on.
+  // acts in. UTS does not read an organization membership mirror: it verifies live organization
+  // membership and SSO policy at browser-session mint, and enforces live membership, owner/admin
+  // role, and SSO policy on every bot-key management route.
   [UTS_BOT_KEYS_MANAGE_SCOPE]: {
     ...ACCOUNT_API,
     allowedClients: [BFF],
@@ -618,18 +680,62 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   [UTS_SECURITY_READ_SCOPE]: firstPartyScope(UTS_ACCOUNT_AUDIENCE, [BFF], {
     requiresSession: true,
   }),
-  // Self-serve secret CRUD (Step 14): the web BFF mints this from a staff browser session and
-  // forwards it to STS, which verifies the staff member (and, for approvals, super-admin
-  // allowlist membership and fresh `auth_time`) itself. Session-bound, five minutes.
-  [STS_SECRET_CRUD.scope]: firstPartyScope('sts', [BFF], {
-    requiresSession: true,
-    lifetimeSeconds: 300,
-  }),
+  // OpenID Connect sign-in for third-party clients. A grant with an organization may name one,
+  // but neither the `id_token` nor `/userinfo` carries an organization claim.
+  [UTS_OPENID_SCOPE]: {
+    audience: UTS_ACCOUNT_AUDIENCE,
+    maxLifetimeSeconds: UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
+    allowedClients: [THIRD_PARTY_CLIENTS],
+    subjects: { kind: 'any_user' },
+    thirdPartySafe: true,
+    stepUp: false,
+    patEligible: false,
+    privileged: false,
+    requiresSession: false,
+    requiresOrgClaim: false,
+    delegable: false,
+    issuance: 'grant',
+    delegatesTo: [],
+    consentText: 'Your Kilo account ID',
+  },
+  [UTS_OPENID_EMAIL_SCOPE]: {
+    audience: UTS_ACCOUNT_AUDIENCE,
+    maxLifetimeSeconds: UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
+    allowedClients: [THIRD_PARTY_CLIENTS],
+    subjects: { kind: 'any_user' },
+    thirdPartySafe: true,
+    stepUp: false,
+    patEligible: false,
+    privileged: false,
+    requiresSession: false,
+    requiresOrgClaim: false,
+    delegable: false,
+    issuance: 'grant',
+    delegatesTo: [],
+    consentText: 'Your Kilo account ID and email address',
+  },
+  // Self-serve secret CRUD (Step 14): the web BFF mints this from a staff browser session behind
+  // an issuer-enforced passkey step-up and forwards it to STS, which verifies the staff member
+  // (and, for approvals, super-admin allowlist membership and fresh `auth_time`) itself. Account
+  // only, session-bound, five minutes; privileged so every mint is a high-severity audit event.
+  [STS_SECRET_CRUD.scope]: {
+    ...firstPartyScope('sts', [BFF], {
+      requiresSession: true,
+      lifetimeSeconds: 300,
+      accountOnly: true,
+    }),
+    stepUp: true,
+    privileged: true,
+  },
   // The approval half of the same surface: UTS refuses this mint without a fresh passkey
   // step-up on the staff session, so an approval decision always rides a token the issuer
   // itself gated on the ceremony. Privileged so every mint is a high-severity audit event.
   [STS_SECRET_CRUD_APPROVE.scope]: {
-    ...firstPartyScope('sts', [BFF], { requiresSession: true, lifetimeSeconds: 300 }),
+    ...firstPartyScope('sts', [BFF], {
+      requiresSession: true,
+      lifetimeSeconds: 300,
+      accountOnly: true,
+    }),
     stepUp: true,
     privileged: true,
   },
@@ -1238,22 +1344,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   ),
   'kilo-gateway:slack.inference': workGrantScope('kilo-gateway:slack.inference'),
   'kilo-gateway:github-bot.inference': workGrantScope('kilo-gateway:github-bot.inference'),
-  'cloud-agent-next:slack.session.launch': workGrantScope('cloud-agent-next:slack.session.launch'),
-  'cloud-agent-next:slack.session.continue': workGrantScope(
-    'cloud-agent-next:slack.session.continue'
-  ),
-  'cloud-agent-next:github-bot.session.launch': workGrantScope(
-    'cloud-agent-next:github-bot.session.launch'
-  ),
-  'cloud-agent-next:github-bot.session.continue': workGrantScope(
-    'cloud-agent-next:github-bot.session.continue'
-  ),
-  'cloud-agent-next:discord.session.launch': workGrantScope(
-    'cloud-agent-next:discord.session.launch'
-  ),
-  'cloud-agent-next:discord.session.continue': workGrantScope(
-    'cloud-agent-next:discord.session.continue'
-  ),
+  ...Object.fromEntries(BOT_SESSION_SCOPES.map(({ scope }) => [scope, workGrantScope(scope)])),
   'kilo-gateway:kiloclaw.runtime.inference': workGrantScope(
     'kilo-gateway:kiloclaw.runtime.inference'
   ),
@@ -1378,43 +1469,27 @@ export const UTS_EXCHANGE_POLICY: Readonly<Partial<Record<string, readonly Excha
       'cloud-agent-next:webhook.org-bot.execute'
     ),
   ],
-  web: [
-    ...workGrantRules(
+  web: (Object.keys(BOT_SESSION_APPLICATIONS) as BotSessionApplication[]).flatMap(application => {
+    const inferenceScope =
+      application === 'slack'
+        ? 'kilo-gateway:slack.inference'
+        : application === 'github-bot'
+          ? 'kilo-gateway:github-bot.inference'
+          : null;
+    return workGrantRules(
       {
         source: 'installation',
-        purpose: 'slack-bot',
+        purpose: BOT_SESSION_APPLICATIONS[application].purpose,
         subjectAudience: KILO_API_AUDIENCE,
         principal: 'session',
         organization: 'optional',
       },
-      'kilo-gateway:slack.inference',
-      'cloud-agent-next:slack.session.launch',
-      'cloud-agent-next:slack.session.continue'
-    ),
-    ...workGrantRules(
-      {
-        source: 'installation',
-        purpose: 'github-bot',
-        subjectAudience: KILO_API_AUDIENCE,
-        principal: 'session',
-        organization: 'optional',
-      },
-      'kilo-gateway:github-bot.inference',
-      'cloud-agent-next:github-bot.session.launch',
-      'cloud-agent-next:github-bot.session.continue'
-    ),
-    ...workGrantRules(
-      {
-        source: 'installation',
-        purpose: 'discord-bot',
-        subjectAudience: KILO_API_AUDIENCE,
-        principal: 'session',
-        organization: 'optional',
-      },
-      'cloud-agent-next:discord.session.launch',
-      'cloud-agent-next:discord.session.continue'
-    ),
-  ],
+      ...(inferenceScope === null ? [] : [inferenceScope]),
+      ...BOT_SESSION_SCOPES.filter(entry => entry.application === application).map(
+        entry => entry.scope
+      )
+    );
+  }),
   kiloclaw: workGrantRules(
     {
       source: 'sandbox',

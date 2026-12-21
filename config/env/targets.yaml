@@ -6,6 +6,18 @@ targets:
   github:repo:
     kind: github-repo
     repository: Kilo-Org/cloud
+  github-env:byoc-image-bake:
+    kind: github-env
+    repository: Kilo-Org/cloud
+    environment: byoc-image-bake
+  github-env:byoc-image-publication:
+    kind: github-env
+    repository: Kilo-Org/cloud
+    environment: byoc-image-publication
+  github-env:byoc-proxy-production:
+    kind: github-env
+    repository: Kilo-Org/cloud
+    environment: byoc-proxy-production
   vercel:kilocode-app:
     kind: vercel
     projectName: kilocode-app
@@ -24,6 +36,25 @@ targets:
   eas:mobile:
     kind: eas
     projectId: 2cf05e39-90b5-48a5-a8a5-e0b3423cf3f4
+    scope: project
+    environments: [production]
+  eas:mobile-all:
+    kind: eas
+    projectId: 2cf05e39-90b5-48a5-a8a5-e0b3423cf3f4
+    scope: project
+    environments: [production, preview, development]
+  eas:shared:
+    kind: eas
+    projectId: 2cf05e39-90b5-48a5-a8a5-e0b3423cf3f4
+    accountName: kilocode
+    scope: shared
+    environments: [production, preview, development]
+  eas:shared-prod:
+    kind: eas
+    projectId: 2cf05e39-90b5-48a5-a8a5-e0b3423cf3f4
+    accountName: kilocode
+    scope: shared
+    environments: [production]
   local:web:
     kind: local
     file: apps/web/.env.development.local

@@ -6,21 +6,19 @@ import type { BrowserCaller } from '@/src/shared/browser-caller';
 import type { EvalTabResult } from '@/src/shared/tab-debugger';
 import {
   MAX_WORKFLOW_COUNT,
-  MAX_WORKFLOW_NAME_LENGTH,
-  MAX_WORKFLOW_SCRIPT_LENGTH,
-  agentWorkflowParamSchema,
-  MAX_WORKFLOW_PARAM_COUNT,
+  agentWorkflowBaseSchema,
   searchAgentWorkflows,
   matchesWorkflowScope,
 } from '@/src/shared/agent-workflows';
 import {
   deleteAgentWorkflow,
-  loadAgentWorkflows,
+  loadAgentWorkflowById,
+  loadAgentWorkflowMetadata,
   loadWorkflowSettings,
 } from '@/src/shared/agent-workflows-storage';
 import { runWorkflow } from '@/src/shared/agent-workflow-runner';
 import type { WorkflowRunResult } from '@/src/shared/agent-workflow-runner';
-import type { ApprovalKind, ApprovalOutcome } from './pending-approval';
+import type { ApprovalDraft, ApprovalKind, ApprovalOutcome } from './pending-approval';
 
 type MaybePromise<Value> = Promise<Value> | Value;
 
@@ -36,10 +34,7 @@ export interface WorkflowToolContext {
     removeItem(key: string): void | Promise<void>;
   };
   readonly signal: AbortSignal;
-  readonly requestApproval: (
-    kind: ApprovalKind,
-    draft: Record<string, unknown>
-  ) => Promise<ApprovalOutcome>;
+  readonly requestApproval: (kind: ApprovalKind, draft: ApprovalDraft) => Promise<ApprovalOutcome>;
   readonly evalInTab: (
     tabId: number,
     code: string,
@@ -56,21 +51,18 @@ export interface WorkflowToolContext {
   readonly getTabUrl: (tabId: number) => Promise<string>;
 }
 
-const saveWorkflowArgsSchema = z.object({
-  description: z.string().max(300),
-  name: z.string().max(MAX_WORKFLOW_NAME_LENGTH),
-  params: z.array(agentWorkflowParamSchema).max(MAX_WORKFLOW_PARAM_COUNT).optional(),
-  pathPrefix: z.string().optional(),
-  scopeOrigin: z.string(),
-  // Optional so an update (workflowId set) can keep the stored script.
-  script: z.string().max(MAX_WORKFLOW_SCRIPT_LENGTH).optional(),
-  startUrl: z.string().optional(),
-  // A model often sends workflowId: "" for a create; a blank id means "no id", so coerce it to undefined instead of failing the update lookup.
-  workflowId: z
-    .string()
-    .optional()
-    .transform(value => (value === undefined || value.trim() === '' ? undefined : value)),
-});
+const saveWorkflowArgsSchema = agentWorkflowBaseSchema
+  .omit({ script: true })
+  .extend({
+    // Optional so an update (workflowId set) can keep the stored script.
+    script: agentWorkflowBaseSchema.shape.script.optional(),
+    // A model often sends workflowId: "" for a create; a blank id means "no id", so coerce it to undefined instead of failing the update lookup.
+    workflowId: z
+      .string()
+      .optional()
+      .transform(value => (value === undefined || value.trim() === '' ? undefined : value)),
+  })
+  .strip();
 
 const searchWorkflowsArgsSchema = z.object({
   query: z.string().optional(),
@@ -286,7 +278,7 @@ const executeSearchWorkflows = async (
     return { error: formatArgsError('search_workflows', parsed.error), ok: false };
   }
 
-  const workflows = await loadAgentWorkflows(ctx.storage);
+  const workflows = await loadAgentWorkflowMetadata(ctx.storage);
   const results = searchAgentWorkflows(workflows, ctx.selectedTabUrl, parsed.data.query);
 
   if (results.length === 0) {
@@ -325,8 +317,7 @@ const executeGetWorkflow = async (
     return { error: formatArgsError('get_workflow', parsed.error), ok: false };
   }
 
-  const workflows = await loadAgentWorkflows(ctx.storage);
-  const workflow = workflows.find(item => item.id === parsed.data.workflowId);
+  const workflow = await loadAgentWorkflowById(ctx.storage, parsed.data.workflowId);
 
   if (workflow === undefined) {
     return {
@@ -352,7 +343,7 @@ const executeSaveWorkflow = async (
     rawParsed.data.scopeOrigin
   );
 
-  const workflows = await loadAgentWorkflows(ctx.storage);
+  const workflows = await loadAgentWorkflowMetadata(ctx.storage);
   const existing =
     rawParsed.data.workflowId === undefined
       ? undefined
@@ -386,10 +377,23 @@ const executeSaveWorkflow = async (
   }
 
   // An update may omit script to keep the stored version.
+  let existingScript: string | undefined = rawParsed.data.script;
+  if (rawParsed.data.workflowId !== undefined && rawParsed.data.script === undefined) {
+    const stored = await loadAgentWorkflowById(ctx.storage, rawParsed.data.workflowId);
+    if (stored === undefined) {
+      return {
+        error:
+          'Workflow not found — the workflowId does not match any saved workflow. Use search_workflows to find it, or omit workflowId to create a new workflow.',
+        ok: false,
+      };
+    }
+    existingScript = stored.script;
+  }
+
   const parsed = {
     data: {
       ...rawParsed.data,
-      script: rawParsed.data.script ?? existing?.script ?? '',
+      script: existingScript ?? '',
       ...(resolvedStartUrl === undefined ? {} : { startUrl: resolvedStartUrl }),
     },
   };
@@ -472,8 +476,7 @@ const executeRunWorkflow = async (
 
   const { workflowId, dryRun = false, input } = parsed.data;
 
-  const workflows = await loadAgentWorkflows(ctx.storage);
-  const workflow = workflows.find(item => item.id === workflowId);
+  const workflow = await loadAgentWorkflowById(ctx.storage, workflowId);
 
   if (workflow === undefined) {
     return {
@@ -538,8 +541,7 @@ const executeDeleteWorkflow = async (
     return { error: formatArgsError('delete_workflow', parsed.error), ok: false };
   }
 
-  const workflows = await loadAgentWorkflows(ctx.storage);
-  const workflow = workflows.find(item => item.id === parsed.data.workflowId);
+  const workflow = await deleteAgentWorkflow(ctx.storage, parsed.data.workflowId);
 
   if (workflow === undefined) {
     return {
@@ -547,8 +549,6 @@ const executeDeleteWorkflow = async (
       ok: false,
     };
   }
-
-  await deleteAgentWorkflow(ctx.storage, parsed.data.workflowId);
 
   // Name the deleted workflow so the transcript and the model can report the change.
   return { ok: true, value: { deleted: true, name: workflow.name, workflowId: workflow.id } };

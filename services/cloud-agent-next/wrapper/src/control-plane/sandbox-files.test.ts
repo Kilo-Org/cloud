@@ -1,16 +1,28 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import {
   SandboxFiles,
+  closePinnedDescriptor,
+  copyTrustedDirectoryAt,
+  ensureTrustedChildDirectory,
   loadLibc,
+  lstatPinnedChildAt,
+  openTrustedChildDirectory,
+  pinTrustedHome,
   pinWorkspaceDirectory,
+  readTrustedFileAt,
+  removeTrustedEntryAt,
+  removeTrustedPathAt,
   sandboxFileError,
+  writeTrustedFileAt,
   type SandboxFilesOptions,
 } from './sandbox-files.js';
 import {
+  SANDBOX_FILE_CHUNK_BYTES,
   SANDBOX_FILE_MAX_BYTES,
   type ControlPlaneSandboxFileOperationFrame,
 } from '../../../src/shared/control-plane-protocol.js';
@@ -139,6 +151,31 @@ it('keeps the original bytes when reading the append target fails', async () => 
   }
   expect(await fs.readFile(destination, 'utf8')).toBe('original');
   expect(await fs.readdir(workspace)).toEqual(['file.txt']);
+});
+
+it('opens an append target once to derive its size and mode', async () => {
+  const destination = path.join(workspace, 'file.txt');
+  await fs.writeFile(destination, 'base');
+  await fs.chmod(destination, 0o755);
+  const libc = loadLibc();
+  if (libc === null) return;
+  const realOpenat = libc.openat.bind(libc);
+  let opens = 0;
+  const openat = spyOn(libc, 'openat').mockImplementation(
+    (dirfd: number, name: Buffer, flags: number, mode: number) => {
+      if (name.toString('utf8').replace(/\0+$/, '') === 'file.txt') opens += 1;
+      return realOpenat(dirfd, name, flags, mode);
+    }
+  );
+  try {
+    const end = stageWrite(service(), 'append-once', '-tail', 'append');
+    expect(end()).toMatchObject({ ok: true, result: { size: 9 } });
+    expect(opens).toBe(1);
+  } finally {
+    openat.mockRestore();
+  }
+  expect(await fs.readFile(destination, 'utf8')).toBe('base-tail');
+  expect((await fs.stat(destination)).mode & 0o777).toBe(0o755);
 });
 
 it('publishes an append with the mode its target already has', async () => {
@@ -457,6 +494,124 @@ describe('files', () => {
     expect(read.result.ok).toBe(false);
   });
 
+  it('stats unreadable files, links, FIFOs and sockets relative to a pinned parent', async () => {
+    if (process.platform === 'win32') return;
+    const secret = path.join(workspace, 'secret.txt');
+    await fs.writeFile(secret, 'hidden');
+    await fs.chmod(secret, 0o000);
+    await fs.symlink('secret.txt', path.join(workspace, 'link'));
+    Bun.spawnSync(['mkfifo', path.join(workspace, 'pipe')]);
+    if (!fsSync.existsSync(path.join(workspace, 'pipe'))) return;
+    const server = net.createServer();
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(path.join(workspace, 'sock'), resolve);
+    });
+    const parentFd = fsSync.openSync(
+      workspace,
+      fsSync.constants.O_RDONLY | fsSync.constants.O_DIRECTORY
+    );
+    try {
+      const secretStat = lstatPinnedChildAt(parentFd, 'secret.txt');
+      expect(secretStat.ok).toBe(true);
+      if (secretStat.ok) expect(secretStat.stat.isFile()).toBe(true);
+      const linkStat = lstatPinnedChildAt(parentFd, 'link');
+      expect(linkStat.ok).toBe(true);
+      if (linkStat.ok) expect(linkStat.stat.isSymbolicLink()).toBe(true);
+      const pipeStat = lstatPinnedChildAt(parentFd, 'pipe');
+      expect(pipeStat.ok).toBe(true);
+      if (pipeStat.ok) expect(pipeStat.stat.isFIFO()).toBe(true);
+      const socketStat = lstatPinnedChildAt(parentFd, 'sock');
+      expect(socketStat.ok).toBe(true);
+      if (socketStat.ok) expect(socketStat.stat.isSocket()).toBe(true);
+    } finally {
+      closePinnedDescriptor(parentFd);
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      await fs.chmod(secret, 0o600).catch(() => undefined);
+    }
+  });
+
+  it('reads real Darwin metadata from fstatat without opening the entry', () => {
+    if (process.platform === 'win32') return;
+    const libc = loadLibc();
+    if (libc === null) return;
+    const parentFd = fsSync.openSync(
+      workspace,
+      fsSync.constants.O_RDONLY | fsSync.constants.O_DIRECTORY
+    );
+    const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
+    const fstatatDescriptor = Object.getOwnPropertyDescriptor(libc, 'fstatat');
+    let fstatStatus = 0;
+    Object.defineProperty(libc, 'fstatat', {
+      configurable: true,
+      writable: true,
+      value: (_fd: number, _name: Buffer, buffer: Buffer, flags: number): number => {
+        expect(flags).toBe(0x20);
+        if (fstatStatus < 0) return fstatStatus;
+        const view = new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+        view.setInt32(0, 66306, true);
+        view.setUint16(4, 0o140755, true);
+        view.setUint16(6, 3, true);
+        view.setBigUint64(8, 987_654_321n, true);
+        view.setUint32(16, 501, true);
+        view.setUint32(20, 20, true);
+        view.setInt32(24, 42, true);
+        view.setBigInt64(32, 1000n, true);
+        view.setBigInt64(40, 500_000_000n, true);
+        view.setBigInt64(48, 2000n, true);
+        view.setBigInt64(56, 250_000_000n, true);
+        view.setBigInt64(64, 3000n, true);
+        view.setBigInt64(72, 0n, true);
+        view.setBigInt64(80, 4000n, true);
+        view.setBigInt64(88, 0n, true);
+        view.setBigInt64(96, 4321n, true);
+        view.setBigInt64(104, 9n, true);
+        view.setInt32(112, 4096, true);
+        return 0;
+      },
+    });
+    try {
+      Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
+      const result = lstatPinnedChildAt(parentFd, 'sock');
+      expect(result.ok).toBe(true);
+      if (result.ok) {
+        const stat = result.stat;
+        expect(stat.dev).toBe(66306);
+        expect(stat.mode).toBe(0o140755);
+        expect(stat.nlink).toBe(3);
+        expect(stat.ino).toBe(987_654_321);
+        expect(stat.uid).toBe(501);
+        expect(stat.gid).toBe(20);
+        expect(stat.rdev).toBe(42);
+        expect(stat.size).toBe(4321);
+        expect(stat.blocks).toBe(9);
+        expect(stat.blksize).toBe(4096);
+        expect(stat.atimeMs).toBe(1_000_500);
+        expect(stat.mtimeMs).toBe(2_000_250);
+        expect(stat.ctimeMs).toBe(3_000_000);
+        expect(stat.birthtimeMs).toBe(4_000_000);
+        expect(stat.isSocket()).toBe(true);
+      }
+      fstatStatus = -1;
+      const errnoSpy = spyOn(libc, 'errno').mockReturnValue(2);
+      try {
+        expect(lstatPinnedChildAt(parentFd, 'missing')).toEqual({ ok: false, code: 'ENOENT' });
+      } finally {
+        errnoSpy.mockRestore();
+      }
+    } finally {
+      if (platformDescriptor !== undefined) {
+        Object.defineProperty(process, 'platform', platformDescriptor);
+      }
+      if (fstatatDescriptor === undefined) {
+        delete libc.fstatat;
+      } else {
+        Object.defineProperty(libc, 'fstatat', fstatatDescriptor);
+      }
+      closePinnedDescriptor(parentFd);
+    }
+  });
+
   it('refuses files above the decoded cap', async () => {
     await fs.writeFile(path.join(workspace, 'large.bin'), Buffer.alloc(SANDBOX_FILE_MAX_BYTES + 1));
     const files = service();
@@ -473,6 +628,189 @@ describe('files', () => {
     const files = service();
     expect(plain(await files.operate(op({ op: 'remove', path: 'tree' }))).ok).toBe(true);
     expect(fsSync.existsSync(path.join(workspace, 'tree'))).toBe(false);
+    expect(await fs.readFile(path.join(outside, 'secret.txt'), 'utf8')).toBe('outside secret');
+  });
+
+  it('reads a multi-chunk file with one fstat and bounded allocations', async () => {
+    const content = Buffer.alloc(SANDBOX_FILE_CHUNK_BYTES + 10, 0x61);
+    content.write('tail', SANDBOX_FILE_CHUNK_BYTES);
+    await fs.writeFile(path.join(workspace, 'big.bin'), content);
+    const files = service();
+    const fstatSpy = spyOn(fsSync, 'fstatSync');
+    const allocSpy = spyOn(Buffer, 'alloc');
+    const allocUnsafeSpy = spyOn(Buffer, 'allocUnsafe');
+    const readSpy = spyOn(fsSync, 'readSync');
+    try {
+      const read = await files.operate(op({ op: 'read', path: 'big.bin' }));
+      if (!('data' in read)) throw new Error('expected a read reply');
+      expect(read.result).toMatchObject({ ok: true, result: { size: content.byteLength } });
+      expect(read.data).toHaveLength(2);
+      expect(Buffer.from(read.data[0]!.data, 'base64').byteLength).toBe(SANDBOX_FILE_CHUNK_BYTES);
+      expect(Buffer.from(read.data[1]!.data, 'base64').byteLength).toBe(10);
+      expect(dataText(read.data)).toBe(content.toString('utf8'));
+      expect(fstatSpy).toHaveBeenCalledTimes(1);
+      expect(
+        readSpy.mock.calls.every(
+          call =>
+            (call as unknown as [number, unknown, number, number])[3] <= SANDBOX_FILE_CHUNK_BYTES
+        )
+      ).toBe(true);
+      expect(
+        allocSpy.mock.calls.every(call => (call[0] as number) <= SANDBOX_FILE_CHUNK_BYTES)
+      ).toBe(true);
+      expect(
+        allocUnsafeSpy.mock.calls.every(call => (call[0] as number) <= SANDBOX_FILE_CHUNK_BYTES)
+      ).toBe(true);
+    } finally {
+      fstatSpy.mockRestore();
+      allocSpy.mockRestore();
+      allocUnsafeSpy.mockRestore();
+      readSpy.mockRestore();
+    }
+  });
+
+  it('reads an empty file and files at the exact decoded cap', async () => {
+    await fs.writeFile(path.join(workspace, 'empty.txt'), '');
+    await fs.writeFile(path.join(workspace, 'exact.bin'), Buffer.alloc(100, 0x62));
+    const files = service({ maxBytes: 100 });
+
+    const empty = await files.operate(op({ op: 'read', path: 'empty.txt' }));
+    if (!('data' in empty)) throw new Error('expected a read reply');
+    expect(empty.result).toMatchObject({ ok: true, result: { size: 0 } });
+    expect(empty.data).toEqual([]);
+
+    const exact = await files.operate(op({ op: 'read', path: 'exact.bin' }));
+    if (!('data' in exact)) throw new Error('expected a read reply');
+    expect(exact.result).toMatchObject({ ok: true, result: { size: 100 } });
+    expect(dataText(exact.data)).toBe('b'.repeat(100));
+
+    await fs.writeFile(path.join(workspace, 'over.bin'), Buffer.alloc(101, 0x62));
+    const over = await files.operate(op({ op: 'read', path: 'over.bin' }));
+    if (!('data' in over)) throw new Error('expected a read reply');
+    expect(over.result).toMatchObject({ ok: false, error: { code: 'payload_too_large' } });
+  });
+
+  it('refuses a file that grows past the decoded cap while streaming', async () => {
+    await fs.writeFile(path.join(workspace, 'growing.bin'), '');
+    const files = service({ maxBytes: 16 });
+    let reads = 0;
+    const readSpy = spyOn(fsSync, 'readSync').mockImplementation(((
+      _fd: number,
+      buffer: ArrayBufferView,
+      offset: number,
+      length: number
+    ) => {
+      reads += 1;
+      const count = reads < 3 ? Math.min(8, length) : Math.min(1, length);
+      if (count <= 0) return 0;
+      new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength).fill(
+        0x63,
+        offset,
+        offset + count
+      );
+      return count;
+    }) as unknown as typeof fsSync.readSync);
+    try {
+      const read = await files.operate(op({ op: 'read', path: 'growing.bin' }));
+      if (!('data' in read)) throw new Error('expected a read reply');
+      expect(read.result).toMatchObject({ ok: false, error: { code: 'payload_too_large' } });
+      expect(
+        readSpy.mock.calls.every(
+          call =>
+            (call as unknown as [number, unknown, number, number])[3] <= SANDBOX_FILE_CHUNK_BYTES
+        )
+      ).toBe(true);
+    } finally {
+      readSpy.mockRestore();
+    }
+  });
+
+  it('refuses a nested directory tree above the aggregate entry cap', async () => {
+    const tree = path.join(workspace, 'nested-over');
+    await fs.mkdir(path.join(tree, 'child'), { recursive: true });
+    for (let index = 0; index < 5; index += 1) {
+      await fs.writeFile(path.join(tree, `f-${index}`), 'x');
+      await fs.writeFile(path.join(tree, 'child', `g-${index}`), 'x');
+    }
+    const files = service({ maxTreeEntries: 10 });
+    const result = plain(await files.operate(op({ op: 'remove', path: 'nested-over' })));
+    expect(result).toMatchObject({ ok: false, error: { code: 'permission_denied' } });
+    expect(fsSync.existsSync(tree)).toBe(true);
+  });
+
+  it('removes a nested directory tree at the exact aggregate entry cap', async () => {
+    const tree = path.join(workspace, 'nested-exact');
+    await fs.mkdir(path.join(tree, 'child'), { recursive: true });
+    for (let index = 0; index < 5; index += 1) {
+      await fs.writeFile(path.join(tree, `f-${index}`), 'x');
+    }
+    for (let index = 0; index < 4; index += 1) {
+      await fs.writeFile(path.join(tree, 'child', `g-${index}`), 'x');
+    }
+    const files = service({ maxTreeEntries: 10 });
+    expect(plain(await files.operate(op({ op: 'remove', path: 'nested-exact' }))).ok).toBe(true);
+    expect(fsSync.existsSync(tree)).toBe(false);
+  });
+
+  it('refuses a flat directory above the aggregate entry cap', async () => {
+    const tree = path.join(workspace, 'flat-over');
+    await fs.mkdir(tree);
+    for (let index = 0; index < 11; index += 1) {
+      await fs.writeFile(path.join(tree, `f-${index}`), 'x');
+    }
+    const files = service({ maxTreeEntries: 10 });
+    const result = plain(await files.operate(op({ op: 'remove', path: 'flat-over' })));
+    expect(result).toMatchObject({ ok: false, error: { code: 'permission_denied' } });
+    expect(fsSync.existsSync(tree)).toBe(true);
+  });
+
+  it('removes a symlink-heavy directory with one readdir per directory', async () => {
+    const tree = path.join(workspace, 'links');
+    await fs.mkdir(tree);
+    for (let index = 0; index < 40; index += 1)
+      await fs.symlink(path.join(outside, 'secret.txt'), path.join(tree, `link-${index}`));
+    const files = service();
+    const readdirSpy = spyOn(fsSync, 'readdirSync');
+    try {
+      expect(plain(await files.operate(op({ op: 'remove', path: 'links' }))).ok).toBe(true);
+      expect(readdirSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      readdirSpy.mockRestore();
+    }
+    expect(fsSync.existsSync(tree)).toBe(false);
+    expect(await fs.readFile(path.join(outside, 'secret.txt'), 'utf8')).toBe('outside secret');
+  });
+
+  it('removes entries directly and opens each directory once', async () => {
+    const tree = path.join(workspace, 'tree');
+    await fs.mkdir(path.join(tree, 'nested'), { recursive: true });
+    await fs.symlink(outside, path.join(workspace, 'link'));
+    const libc = loadLibc();
+    if (libc === null) return;
+    const realOpenat = libc.openat.bind(libc);
+    const opens = new Map<string, number>();
+    const openatSpy = spyOn(libc, 'openat').mockImplementation(
+      (dirfd: number, name: Buffer, flags: number, mode: number) => {
+        const key = name.toString('utf8').replace(/\0+$/, '');
+        opens.set(key, (opens.get(key) ?? 0) + 1);
+        return realOpenat(dirfd, name, flags, mode);
+      }
+    );
+    const readdirSpy = spyOn(fsSync, 'readdirSync');
+    try {
+      const files = service();
+      expect(plain(await files.operate(op({ op: 'remove', path: 'link' }))).ok).toBe(true);
+      expect(plain(await files.operate(op({ op: 'remove', path: 'tree' }))).ok).toBe(true);
+      expect(opens.get('link') ?? 0).toBe(0);
+      expect(opens.get('tree')).toBe(1);
+      expect(opens.get('nested')).toBe(1);
+      expect(readdirSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      openatSpy.mockRestore();
+      readdirSpy.mockRestore();
+    }
+    expect(fsSync.existsSync(path.join(workspace, 'link'))).toBe(false);
+    expect(fsSync.existsSync(tree)).toBe(false);
     expect(await fs.readFile(path.join(outside, 'secret.txt'), 'utf8')).toBe('outside secret');
   });
 });
@@ -566,5 +904,378 @@ describe('pinned traversal availability', () => {
     expect(pinWorkspaceDirectory(workspace, '../outside')).toBeNull();
     await fs.symlink(outside, path.join(workspace, 'escape-dir'));
     expect(pinWorkspaceDirectory(workspace, 'escape-dir')).toBeNull();
+  });
+});
+
+describe('pinned trusted entries', () => {
+  it('creates private directories and files relative to a pinned home', async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'trusted-entries-'));
+    const pin = pinTrustedHome(home);
+    try {
+      const dirFd = ensureTrustedChildDirectory(pin.fd, 'nested');
+      try {
+        expect((await fs.stat(path.join(home, 'nested'))).mode & 0o777).toBe(0o700);
+        writeTrustedFileAt(dirFd, 'note.md', 'hello', { createMode: 0o600 });
+        expect(readTrustedFileAt(dirFd, 'note.md')).toBe('hello');
+        expect(readTrustedFileAt(dirFd, 'missing.md')).toBeNull();
+        expect((await fs.stat(path.join(home, 'nested', 'note.md'))).mode & 0o777).toBe(0o600);
+      } finally {
+        closePinnedDescriptor(dirFd);
+      }
+    } finally {
+      closePinnedDescriptor(pin.fd);
+      await fs.rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it('reports a symlinked child directory as a link', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'trusted-link-'));
+    const pin = pinTrustedHome(root);
+    try {
+      await fs.symlink(outside, path.join(root, 'linked'));
+      expect(() => openTrustedChildDirectory(pin.fd, 'linked')).toThrow(
+        expect.objectContaining({ code: 'ELOOP' })
+      );
+      expect(openTrustedChildDirectory(pin.fd, 'absent')).toBeNull();
+    } finally {
+      closePinnedDescriptor(pin.fd);
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('copies a directory tree with files, subdirectories and links', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'trusted-copy-'));
+    const source = path.join(root, 'source');
+    const destination = path.join(root, 'destination');
+    await fs.mkdir(path.join(source, 'sub'), { recursive: true });
+    await fs.mkdir(destination);
+    await fs.writeFile(path.join(source, 'file.txt'), 'content');
+    await fs.writeFile(path.join(source, 'sub', 'nested.txt'), 'nested');
+    await fs.symlink(path.join(outside, 'secret.txt'), path.join(source, 'link'));
+    const sourceFd = fsSync.openSync(
+      source,
+      fsSync.constants.O_RDONLY | fsSync.constants.O_DIRECTORY
+    );
+    const destinationFd = fsSync.openSync(
+      destination,
+      fsSync.constants.O_RDONLY | fsSync.constants.O_DIRECTORY
+    );
+    try {
+      copyTrustedDirectoryAt(sourceFd, destinationFd, 'copy');
+      expect(await fs.readFile(path.join(destination, 'copy', 'file.txt'), 'utf8')).toBe('content');
+      expect(await fs.readFile(path.join(destination, 'copy', 'sub', 'nested.txt'), 'utf8')).toBe(
+        'nested'
+      );
+      const link = await fs.readlink(path.join(destination, 'copy', 'link'));
+      expect(link).toBe(path.join(outside, 'secret.txt'));
+    } finally {
+      closePinnedDescriptor(sourceFd);
+      closePinnedDescriptor(destinationFd);
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.getuid?.() === 0)(
+    'reports a permission error instead of skipping an unreadable file during copy',
+    async () => {
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), 'trusted-copy-perm-'));
+      const source = path.join(root, 'source');
+      const destination = path.join(root, 'destination');
+      await fs.mkdir(source);
+      await fs.mkdir(destination);
+      const file = path.join(source, 'secret.txt');
+      await fs.writeFile(file, 'hidden');
+      await fs.chmod(file, 0o000);
+      const sourceFd = fsSync.openSync(
+        source,
+        fsSync.constants.O_RDONLY | fsSync.constants.O_DIRECTORY
+      );
+      const destinationFd = fsSync.openSync(
+        destination,
+        fsSync.constants.O_RDONLY | fsSync.constants.O_DIRECTORY
+      );
+      try {
+        expect(() => copyTrustedDirectoryAt(sourceFd, destinationFd, 'copy')).toThrow(
+          expect.objectContaining({ code: 'EACCES' })
+        );
+      } finally {
+        closePinnedDescriptor(sourceFd);
+        closePinnedDescriptor(destinationFd);
+        await fs.chmod(file, 0o600).catch(() => undefined);
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    }
+  );
+
+  it.skipIf(process.getuid?.() === 0)(
+    'does not probe a descriptor path when directory creation fails',
+    async () => {
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), 'trusted-create-'));
+      const parent = path.join(root, 'parent');
+      await fs.mkdir(parent);
+      await fs.chmod(parent, 0o500);
+      const parentFd = fsSync.openSync(
+        parent,
+        fsSync.constants.O_RDONLY | fsSync.constants.O_DIRECTORY
+      );
+      const statfs = spyOn(fsSync, 'statfsSync');
+      try {
+        expect(() => ensureTrustedChildDirectory(parentFd, 'child')).toThrow(
+          expect.objectContaining({ code: 'EACCES' })
+        );
+        expect(statfs).not.toHaveBeenCalled();
+      } finally {
+        statfs.mockRestore();
+        closePinnedDescriptor(parentFd);
+        await fs.chmod(parent, 0o700).catch(() => undefined);
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    }
+  );
+
+  it.skipIf(process.getuid?.() === 0)(
+    'reports a full filesystem when directory creation fails on a capacity limit',
+    async () => {
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), 'trusted-create-space-'));
+      const parent = path.join(root, 'parent');
+      await fs.mkdir(parent);
+      await fs.chmod(parent, 0o500);
+      const parentFd = fsSync.openSync(
+        parent,
+        fsSync.constants.O_RDONLY | fsSync.constants.O_DIRECTORY
+      );
+      const statfs = spyOn(fsSync, 'statfsSync').mockReturnValue({
+        bavail: 0,
+        files: 100,
+        ffree: 10,
+      } as unknown as ReturnType<typeof fsSync.statfsSync>);
+      try {
+        expect(() =>
+          ensureTrustedChildDirectory(parentFd, 'child', { lexicalParent: parent })
+        ).toThrow(expect.objectContaining({ code: 'ENOSPC' }));
+      } finally {
+        statfs.mockRestore();
+        closePinnedDescriptor(parentFd);
+        await fs.chmod(parent, 0o700).catch(() => undefined);
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    }
+  );
+
+  it.skipIf(process.getuid?.() === 0)(
+    'removes an unreadable file relative to a pinned root',
+    async () => {
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), 'trusted-remove-unreadable-'));
+      const file = path.join(root, 'secret.txt');
+      await fs.writeFile(file, 'hidden');
+      await fs.chmod(file, 0o000);
+      const rootFd = fsSync.openSync(
+        root,
+        fsSync.constants.O_RDONLY | fsSync.constants.O_DIRECTORY
+      );
+      try {
+        expect(removeTrustedEntryAt(rootFd, 'secret.txt')).toBe('removed');
+        expect(fsSync.existsSync(file)).toBe(false);
+      } finally {
+        closePinnedDescriptor(rootFd);
+        await fs.chmod(file, 0o600).catch(() => undefined);
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    }
+  );
+
+  it.skipIf(process.getuid?.() === 0)(
+    'classifies an entry from the directory listing when opening it is denied',
+    async () => {
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), 'trusted-listed-child-'));
+      const parent = path.join(root, 'parent');
+      await fs.mkdir(parent);
+      await fs.symlink(path.join(outside, 'secret.txt'), path.join(parent, 'link'));
+      const parentFd = fsSync.openSync(
+        parent,
+        fsSync.constants.O_RDONLY | fsSync.constants.O_DIRECTORY
+      );
+      await fs.chmod(parent, 0o400);
+      try {
+        expect(() => readTrustedFileAt(parentFd, 'link')).toThrow(
+          expect.objectContaining({ code: 'ELOOP' })
+        );
+      } finally {
+        await fs.chmod(parent, 0o700).catch(() => undefined);
+        closePinnedDescriptor(parentFd);
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    }
+  );
+
+  it.skipIf(process.getuid?.() === 0)(
+    'does not classify an unknown directory entry type from a partial listing',
+    async () => {
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), 'trusted-unknown-child-'));
+      const parent = path.join(root, 'parent');
+      await fs.mkdir(path.join(parent, 'child'), { recursive: true });
+      const parentFd = fsSync.openSync(
+        parent,
+        fsSync.constants.O_RDONLY | fsSync.constants.O_DIRECTORY
+      );
+      await fs.chmod(parent, 0o400);
+      const readdir = spyOn(fsSync, 'readdirSync').mockReturnValue([
+        {
+          name: 'child',
+          isSymbolicLink: () => false,
+          isDirectory: () => false,
+          isFile: () => false,
+          isFIFO: () => false,
+          isSocket: () => false,
+          isCharacterDevice: () => false,
+          isBlockDevice: () => false,
+        },
+      ] as unknown as ReturnType<typeof fsSync.readdirSync>);
+      try {
+        expect(() => openTrustedChildDirectory(parentFd, 'child')).toThrow(
+          expect.objectContaining({ code: 'EACCES' })
+        );
+      } finally {
+        readdir.mockRestore();
+        await fs.chmod(parent, 0o700).catch(() => undefined);
+        closePinnedDescriptor(parentFd);
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    }
+  );
+
+  it('preserves non-permission open errors instead of reporting a missing entry', async () => {
+    const rootFd = fsSync.openSync(
+      workspace,
+      fsSync.constants.O_RDONLY | fsSync.constants.O_DIRECTORY
+    );
+    try {
+      expect(() => removeTrustedEntryAt(rootFd, 'a'.repeat(256))).toThrow(
+        expect.objectContaining({ code: 'ENAMETOOLONG' })
+      );
+    } finally {
+      closePinnedDescriptor(rootFd);
+    }
+  });
+
+  it('refuses to remove or copy a directory with too many entries', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'trusted-tree-limit-'));
+    const source = path.join(root, 'source');
+    const destination = path.join(root, 'destination');
+    await fs.mkdir(path.join(source, 'tree'), { recursive: true });
+    await fs.mkdir(destination);
+    const sourceFd = fsSync.openSync(
+      source,
+      fsSync.constants.O_RDONLY | fsSync.constants.O_DIRECTORY
+    );
+    const destinationFd = fsSync.openSync(
+      destination,
+      fsSync.constants.O_RDONLY | fsSync.constants.O_DIRECTORY
+    );
+    const readdir = spyOn(fsSync, 'readdirSync').mockReturnValue(
+      Array.from({ length: 10_001 }, (_, index) => ({
+        name: `entry-${index}`,
+      })) as unknown as ReturnType<typeof fsSync.readdirSync>
+    );
+    try {
+      expect(() => removeTrustedEntryAt(sourceFd, 'tree')).toThrow(
+        expect.objectContaining({ code: 'EACCES' })
+      );
+      expect(() => copyTrustedDirectoryAt(sourceFd, destinationFd, 'copy')).toThrow(
+        expect.objectContaining({ code: 'EACCES' })
+      );
+    } finally {
+      readdir.mockRestore();
+      closePinnedDescriptor(destinationFd);
+      closePinnedDescriptor(sourceFd);
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('reuses a full-size copy buffer after a small file', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'trusted-copy-buffer-'));
+    const source = path.join(root, 'source');
+    const destination = path.join(root, 'destination');
+    await fs.mkdir(source);
+    await fs.mkdir(destination);
+    await fs.writeFile(path.join(source, 'a.txt'), 'x');
+    const large = Buffer.alloc(16 * 1024, 1);
+    await fs.writeFile(path.join(source, 'b.bin'), large);
+    const sourceFd = fsSync.openSync(
+      source,
+      fsSync.constants.O_RDONLY | fsSync.constants.O_DIRECTORY
+    );
+    const destinationFd = fsSync.openSync(
+      destination,
+      fsSync.constants.O_RDONLY | fsSync.constants.O_DIRECTORY
+    );
+    const realReaddir = fsSync.readdirSync.bind(fsSync);
+    const realRead = fsSync.readSync.bind(fsSync);
+    const readdir = spyOn(fsSync, 'readdirSync').mockImplementation(((
+      target: string,
+      options: { withFileTypes: true }
+    ) => {
+      const entries = realReaddir(target, options);
+      return [...entries].sort((left, right) => {
+        if (left.name === 'a.txt') return -1;
+        if (right.name === 'a.txt') return 1;
+        return 0;
+      });
+    }) as unknown as typeof fsSync.readdirSync);
+    const readSizes: number[] = [];
+    const read = spyOn(fsSync, 'readSync').mockImplementation(((
+      fd: number,
+      buffer: NodeJS.ArrayBufferView,
+      offset: number,
+      length: number,
+      position: number | null
+    ) => {
+      readSizes.push(length);
+      return realRead(fd, buffer, offset, length, position);
+    }) as unknown as typeof fsSync.readSync);
+    try {
+      copyTrustedDirectoryAt(sourceFd, destinationFd, 'copy');
+      expect(await fs.readFile(path.join(destination, 'copy', 'b.bin'))).toEqual(large);
+      expect(readSizes.length).toBeGreaterThan(0);
+      expect(Math.min(...readSizes)).toBe(64 * 1024);
+    } finally {
+      read.mockRestore();
+      readdir.mockRestore();
+      closePinnedDescriptor(destinationFd);
+      closePinnedDescriptor(sourceFd);
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('removes nested paths relative to a pinned root and refuses links', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'trusted-remove-'));
+    const cache = path.join(root, 'cache');
+    const outsideDir = path.join(root, 'outside');
+    await fs.mkdir(path.join(cache, 'pnpm-cache', 'dlx', 'entry'), { recursive: true });
+    await fs.mkdir(outsideDir);
+    await fs.writeFile(path.join(cache, 'pnpm-cache', 'dlx', 'entry', 'file'), 'x');
+    await fs.writeFile(path.join(outsideDir, 'keep.txt'), 'keep');
+    await fs.symlink(outsideDir, path.join(cache, 'link'));
+    const cacheFd = fsSync.openSync(
+      cache,
+      fsSync.constants.O_RDONLY | fsSync.constants.O_DIRECTORY
+    );
+    try {
+      expect(removeTrustedPathAt(cacheFd, path.join('pnpm-cache', 'dlx', 'entry'))).toBe('removed');
+      expect(fsSync.existsSync(path.join(cache, 'pnpm-cache', 'dlx', 'entry'))).toBe(false);
+      expect(removeTrustedPathAt(cacheFd, 'missing')).toBe('missing');
+      expect(() => removeTrustedPathAt(cacheFd, path.join('..', 'outside'))).toThrow();
+      let linkedResult: string | undefined;
+      try {
+        linkedResult = removeTrustedPathAt(cacheFd, path.join('link', 'keep.txt'));
+      } catch {
+        linkedResult = undefined;
+      }
+      expect(linkedResult).not.toBe('removed');
+      expect(await fs.readFile(path.join(outsideDir, 'keep.txt'), 'utf8')).toBe('keep');
+    } finally {
+      closePinnedDescriptor(cacheFd);
+      await fs.rm(root, { recursive: true, force: true });
+    }
   });
 });

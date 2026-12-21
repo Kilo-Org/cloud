@@ -14,13 +14,15 @@ Worker.
 
 - A Worker in the account binds `SecretsBroker`
   (`services: [{ binding, service: "sts", entrypoint: "SecretsBroker", props: { caller: "<own worker name>" } }]`)
-  and STS authorizes on `props.caller` against `policy/*.yaml`. This is deploy-level trust: only a
-  deploy right in this Cloudflare account can set `props`. The Durable Object classes
+  and STS verifies its caller proof before authorizing `props.caller` against `policy/*.yaml`.
+  The Durable Object classes
   (`BundleDO`, `RefresherDO`, `SignerDO`, `DenialDO`, `TokenSignerDO`) are internal: no other
   Worker may bind them, and the repo check in `test/repo/` fails a config that does.
 - A caller outside the account posts a provider OIDC token to `POST /v1/bundle`. STS verifies the
   token against the provider's published keys, maps the claims to the one policy that declares them,
-  and answers with the bundle. A provider lookup classified as unavailable, or a failed bundle object
+  and answers with the bundle. Before any provider fetch, a token whose header is not RS256, whose
+  `typ` is present and not `JWT` (case-insensitive; e.g. `at+jwt`), or that carries `crit` is
+  refused `identity_rejected`. A provider lookup classified as unavailable, or a failed bundle object
   call, returns `503` with `Retry-After: 30` (`unavailable`, reason `internal`). Fly and GitHub keep
   their discovery and JWKS requests, with a 5 s fetch timeout per request and no retry. A body-stream
   `TypeError` after a 200 response still rejects verification. Vercel fetches its fixed JWKS endpoint
@@ -457,40 +459,159 @@ steps. Do the swap only with a tool that writes both secrets in one version.
 
 ### Broker caller proofs
 
-A `SecretsBroker` binding's `props.caller` is deploy-level trust, so each broker RPC
-(`getBundle`, `mintTokens`, `secretCrudChallenge`) can carry a per-workload caller proof
-(`src/broker-auth.ts`, format in `@kilocode/sts-contracts`): a base64url HMAC-SHA256 over the
-method, the STS environment, the caller name and a 30-second bucket, sent as a trailing RPC
-argument an older STS ignores. The caller holds its key as its own Worker secret
-`STS_BROKER_CALLER_HMAC_KEY`; STS holds every workload's key in its own Worker secret
-`STS_BROKER_CALLER_HMAC_KEYS`, JSON `{"<workload>": "<key>" | ["<current>", "<previous>"]}`.
-Both are plain Worker secrets, never Infisical bundle values, and neither a proof nor a key is
-ever logged (`sts.broker.caller_verified`, `sts.broker.caller_legacy` and
-`sts.broker.caller_refused` carry only the event, caller, method and environment, plus the fixed
-`reason` enum on `sts.broker.caller_legacy`: `absent` or `unconfigured_with_token`).
+STS unconditionally requires a per-workload caller proof for every `SecretsBroker`
+RPC (`getBundle`, `mintTokens`, `secretCrudChallenge`). The trailing RPC argument carries a
+base64url HMAC-SHA256 over the method, STS environment, caller name and a 30-second bucket.
+Cloudflare Workers Secret Syncs (`cloudflare-workers`) sync both Worker secrets from Infisical
+`/sts-broker-callers`: `STS_BROKER_CALLER_HMAC_KEY` for each caller and
+`STS_BROKER_CALLER_HMAC_KEYS` for STS. The STS secret is a JSON map
+`{"<workload>": "<key>" | ["<current>", "<previous>"]}`. STS never delivers these keys in a bundle
+or logs them or the proofs. `sts.broker.caller_verified` carries the event, caller, method,
+environment and `keySlot` (`current` or `previous`); `sts.broker.caller_refused` adds only a fixed
+`reason` (`caller_unconfigured`, `missing_proof` or `invalid_proof`); `sts.broker.caller_key_invalid`
+carries the event and, for a malformed workload, caller, method and environment.
 
-Rollout is zero-downtime in any order, and this code change alone provisions nothing:
+STS refuses a missing or invalid proof, a caller without a usable key, or a missing or malformed
+key map before any bundle, signer or ledger hop. A malformed map refuses all callers; a malformed
+key entry refuses only that workload. Every environment, local development and tests included,
+requires the key map and a valid proof. The local development stack generates a synthetic key per
+local caller and writes both secrets for `sts-local` and each local Worker.
 
-1. Deploy STS and the callers. With nothing configured every call runs the legacy path, and a
-   caller that already sends a proof still runs (`sts.broker.caller_legacy`,
-   `reason: unconfigured_with_token`), so either side can go first.
-2. Canary one workload (o11y is wired first): generate 32+ random characters, set it as that
-   workload's `STS_BROKER_CALLER_HMAC_KEY` and as its entry in STS's
-   `STS_BROKER_CALLER_HMAC_KEYS`. Its calls now verify (`sts.broker.caller_verified`); an
-   absent proof still runs under the default `dual-accept`, a present-but-invalid proof is
-   always refused (`identity_rejected`, audited, before any bundle, signer or ledger hop).
-3. Soak per workload with `STS_BROKER_CALLER_ENFORCE_WORKLOADS` (a comma list): a named
-   workload's absent proof is refused, others stay dual-accept. Naming a workload that has no
-   valid key in the map refuses it fail-closed, so add its key first.
-4. When every caller verifies, set `STS_BROKER_CALLER_AUTH_MODE=enforce`; remove the enforce
-   list. Roll back at any step by removing the mode or the workload from the list — never by
-   deleting a caller's key while it is enforced.
+`sts.broker.caller_refused` has three causes by design: a caller whose key is not in the map
+(`reason: caller_unconfigured`), a missing proof (`reason: missing_proof`), and a present proof
+that does not match a configured key (`reason: invalid_proof`). None is ever suppressed or
+accepted during a key mismatch.
 
-To rotate one workload's key: set its map entry to `["<new>", "<old>"]`, replace the workload's
-`STS_BROKER_CALLER_HMAC_KEY` with the new key, wait until its isolates mint under the new key,
-then drop the old entry. A malformed top-level map or mode refuses every broker call
-(`sts.broker.caller_key_invalid`); one workload's malformed entry refuses only that workload,
-so a typo on a canary cannot knock out unrelated workloads.
+**Checking a key change.** A secret write ships one new Worker version, but running STS and
+caller isolates, including Durable Object instances, can keep serving older versions for minutes.
+A mixed-version pair can refuse live calls:
+
+- an old STS version whose map entry does not hold the caller's new key refuses the new-key proof
+  (`reason: invalid_proof`);
+- a new STS map entry that does not hold a key a live caller presents, or a one-sided caller key
+  write the map does not carry, refuses that proof (`reason: invalid_proof`);
+- removing a workload's map entry refuses its calls (`reason: caller_unconfigured`); a missing
+  caller key or proof refuses with `reason: missing_proof`; a proof the map cannot verify refuses
+  with `reason: invalid_proof`.
+
+Separate the unbounded failure check from the bounded phase drain checks:
+
+- **Rollout failure check**: over the whole rollout window, from the first write of the change
+  to now, require `refused == 0` and `key_invalid == 0`. Expected old-key
+  (`previous_get_bundle`) rows while old versions drain do not belong in this check's pass
+  condition, but they must not hide a refusal or malformed configuration. A refusal or malformed
+  configuration anywhere in this window fails the change.
+- **Bounded phase drain window**: after each specific write, wait for the old versions to drain,
+  then evaluate a bounded recent window ending now (at least 10 minutes, starting no earlier than
+  that write, and not longer than 30 minutes; extend the wait rather than the window if traffic
+  is quiet). Within this window require only the script version created by that write (no older
+  STS or caller `ScriptVersion.ID`), the key-slot values expected for that phase below, and
+  `refused == 0`, `key_invalid == 0`. If the window has no real traffic or the caller emits no
+  logpush rows, the drain gate does not pass and you must keep both keys in the map.
+
+Run the count query with API time bounds for the window being checked: rollout window for the
+failure check, bounded phase window for the drain gate. It counts `getBundle` traffic
+specifically: a mint does not prove secret reads survive. Top-level configuration failure logs
+`sts.broker.caller_key_invalid` without a caller field, so count it independently of the
+workload filter:
+
+```apl
+['cloudflare-logpush']
+| where ScriptName == 'sts' and EventType == 'worker_rpc'
+| mv-expand Logs
+| extend r = parse_json(tostring(Logs.Message[1]))
+| where tostring(r.event) startswith 'sts.broker.'
+| summarize
+    verified_get_bundle=countif(tostring(r.caller) == '<workload>' and tostring(r.method) == 'getBundle' and tostring(r.event) == 'sts.broker.caller_verified'),
+    current_get_bundle=countif(tostring(r.caller) == '<workload>' and tostring(r.method) == 'getBundle' and tostring(r.event) == 'sts.broker.caller_verified' and tostring(r.keySlot) == 'current'),
+    previous_get_bundle=countif(tostring(r.caller) == '<workload>' and tostring(r.method) == 'getBundle' and tostring(r.event) == 'sts.broker.caller_verified' and tostring(r.keySlot) == 'previous'),
+    refused=countif(tostring(r.caller) == '<workload>' and tostring(r.event) == 'sts.broker.caller_refused'),
+    key_invalid=countif(tostring(r.event) == 'sts.broker.caller_key_invalid')
+```
+
+Confirm the STS and caller script versions in the same bounded phase window:
+
+```apl
+['cloudflare-logpush']
+| where ScriptName == 'sts' or ScriptName == '<workload>'
+| summarize rows=count(), last=max(_time) by ScriptName, version=tostring(['ScriptVersion.ID'])
+```
+
+An older STS or caller version still receiving traffic in that window means the phase has not
+drained; wait and repeat. A `getBundle` on a representative existing session/Durable Object
+(resume or act on a session that existed before the change, not only a fresh canary) must verify
+with the expected slot before dropping the previous key.
+
+**Changing or rotating an existing key.** A bulk map rewrite that puts entries on keys callers do
+not present, or a caller-side write the map does not carry yet, makes those old- or new-key
+proofs invalid at once and refuses live calls. Never write a map that drops entries still in use;
+stage both keys and wait for each phase:
+
+1. Set the workload's `STS_BROKER_CALLER_HMAC_KEYS` entry to `["<new>", "<old>"]` in one write
+   (current first, previous second). Never replace an existing single-key entry with a single new
+   key, and never write a per-workload key map that drops entries still in use. Start the rollout
+   failure check at this write.
+   Before switching the caller key, wait for the STS phase to drain: the bounded phase window
+   after this write must show only the STS `ScriptVersion.ID` created by it, zero `refused`,
+   zero `key_invalid`, and old-key callers verifying in the `previous` slot
+   (`previous_get_bundle > 0`, `current_get_bundle == 0` during the drain window).
+   An old STS version still serving holds only the old key and refuses the new-key proof.
+2. Only after that STS phase drain passes, replace the same workload's
+   `STS_BROKER_CALLER_HMAC_KEY` with `<new>`. Tools that write only one side of this pair create
+   the mismatch themselves; no write may happen without the other.
+   Then run the caller phase drain window after this write: only the STS version from step 1 and
+   the caller `ScriptVersion.ID` created by this write, `current_get_bundle > 0`,
+   `previous_get_bundle == 0`, `refused == 0`, `key_invalid == 0`, and a current-key `getBundle`
+   through representative existing sessions. Only then drop `<old>`.
+3. Drop `<old>` from the map entry (`[<new>]`). Keep the rollout failure check `refused == 0`,
+   `key_invalid == 0`. Run the post-drop phase drain window after this write: only the STS
+   version created by the drop, only the caller version from step 2, `current_get_bundle > 0`,
+   `previous_get_bundle == 0`, `refused == 0`, `key_invalid == 0`. If any refusal or malformed
+   configuration appears, roll back with both keys accepted as below rather than reverting the
+   caller against a map that lacks its live key.
+
+**First-time provisioning.** STS requires a proof in every environment, and a new workload has no
+previous key or existing-session traffic, so the rotation phase checks above do not apply
+(`previous_get_bundle` and existing-session `getBundle` checks cannot pass). Use this gate:
+
+1. Sync the STS map entry `["<new>"]` (keeping other workload entries) and the caller's
+   `STS_BROKER_CALLER_HMAC_KEY = <new>`.
+2. Wait until the STS `ScriptVersion.ID` created by the map write and the caller
+   `ScriptVersion.ID` created by the caller write are the only versions serving for their
+   Workers.
+3. Send controlled `getBundle` calls (a canary or test session of that workload, with no live
+   user traffic): require `sts.broker.caller_verified` with `keySlot: current`, `refused == 0`,
+   `key_invalid == 0`, and the same call returning `status: ok` with every required secret of
+   that workload present (including `NEXTAUTH_SECRET` for cloud-agent-next). Record only the
+   outcome (status and which required names were present), never secret values. Only then
+   enable live traffic, and keep the rollout failure check (`refused == 0`, `key_invalid == 0`)
+   for a bounded window after enabling live traffic.
+
+A `denied` or `unavailable` bundle, a missing required secret, or a refused or one-sided sync
+(`caller_unconfigured` when the map lacks the caller's entry, `missing_proof` when the caller
+has no key yet, `invalid_proof` when its proof does not match the map) keeps live traffic
+disabled; finish the missing side and repeat the gate, or apply the rollback rules below.
+
+**Rollback when refusals or malformed configuration appear.** Recovery is judged only in a
+bounded window after the target STS version is the only version serving; the map must accept
+every key a live caller version can present. Recover in this order:
+
+1. Make the map accept every key a live caller version can present and well-formed: rotation uses
+   `["<new>", "<old>"]`; repair a malformed map preserving the other workload entries (a
+   first-time provisioning entry uses `["<new>"]`).
+2. The target STS version is the `ScriptVersion.ID` created by the last write in step 1. If no
+   write was needed, it is the STS `ScriptVersion.ID` that serves the valid map now. Wait until it
+   is the only STS version serving.
+3. Refusals before that point stay visible as incident evidence and do not fail the rollback.
+   Recovery passes on a bounded window (10-30 minutes) that starts after the target version is the
+   only STS version serving: `refused == 0`, `key_invalid == 0`, and getBundle traffic present.
+4. Only then revert the caller if needed: a rotation sets `STS_BROKER_CALLER_HMAC_KEY` back to
+   `<old>` while the map still holds both keys. Remove a key from the map only after callers that
+   present it drained.
+
+A malformed top-level map refuses every broker call (`sts.broker.caller_key_invalid`);
+one workload's malformed entry refuses only that workload, so a typo on a canary cannot knock out
+unrelated workloads.
 
 ## Configuration
 
@@ -811,9 +932,9 @@ config check requires that to be the top-level name; its own secrets live in `/w
 GitHub Actions workloads of `Kilo-Org/kilocode` (`github-oidc`, production only,
 `refs/heads/main`, each workflow file pinned to `@refs/heads/main`, except `ci-kilocode-app-key-v2`
 on `refs/heads/v2`; see [GitHub Actions callers](#github-actions-callers)). All are in
-`Kilo-Org/kilocode` (repository id `946087422`, owner id `201822503`) and grant no token, lease or
-deploy token except `ci-kilocode-app-key-v2`'s Kilo Maintainer installation token; their bundles are
-`/ci/<workload>`:
+`Kilo-Org/kilocode` (repository id `946087422`, owner id `201822503`) and grant no lease or deploy
+token (several mint scoped GitHub App installation tokens as listed in their policy files); their
+bundles are `/ci/<workload>`:
 
 | Workload | GitHub environment | Workflow files | Events |
 |---|---|---|---|
@@ -822,13 +943,12 @@ deploy token except `ci-kilocode-app-key-v2`'s Kilo Maintainer installation toke
 | `ci-kilocode-release-macos` | `release-macos` | `publish.yml` | `workflow_dispatch` |
 | `ci-kilocode-release-jetbrains` | `release-jetbrains` | `publish-jetbrains.yml`, `publish-jetbrains-bundled.yml` | `workflow_dispatch` |
 | `ci-kilocode-app-key` | `automation` | `nix-hashes.yml`, `prepare-jetbrains-release.yml` | `push`, `workflow_dispatch` |
-| `ci-kilocode-app-key` | `automation` | `docs-sync.yml` (its `publish` job) | `schedule`, `workflow_dispatch` |
 | `ci-kilocode-app-key-v2` | `automation` | `kilo-v2.yml` at `refs/heads/v2` (its `progress-commit` job) | `push` |
 | `ci-kilocode-scan-notify` | `automation` | `security-findings-notify.yml` | `schedule`, `workflow_dispatch` |
 | `ci-kilocode-community` | `automation` | `community-sweep.yml` | `schedule`, `workflow_dispatch` |
-| `ci-kilocode-notify` | `automation` | `outdated-kilo-deps.yml`, `stale-alerts-report.yml`, `stale-bot-pr-notify.yml`, `v2-upstream-release-notify.yml` | `schedule`, `workflow_dispatch` |
+| `ci-kilocode-notify` | `automation` | `outdated-kilo-deps.yml`, `publish.yml`, `stale-alerts-report.yml`, `stale-bot-pr-notify.yml`, `v2-upstream-release-notify.yml` | `schedule`, `workflow_dispatch` |
 
-`Kilo-Org/kilocode` predates GitHub's immutable subjects and cannot opt in yet, so its twelve
+`Kilo-Org/kilocode` predates GitHub's immutable subjects and cannot opt in yet, so its eleven
 policies set `legacySubject: true` (see "Legacy subject" below). Only `ci-kilocode-app-key-v2`
 admits the `v2` branch (manager ruling M76): it accepts `refs/heads/v2` alone, with
 `kilo-v2.yml@refs/heads/v2` as its one workflow file and `push` as its one event, and grants only a
@@ -849,14 +969,28 @@ These kilocode-side rules hold these policies to what they name:
   own branch.
 - `publish.yml`'s `release-push` job is the only job that may declare `environment: release-commit-push`,
   and `package-managers` and `jetbrains-pin` are the only jobs that may declare `environment: release-keys`.
-  Each may run only SHA-pinned GitHub-org actions, repository code and runtimes pinned by version and
-  digest: STS cannot tell the jobs of one workflow file apart, so another job of `publish.yml`
-  declaring either environment receives its grant too.
+  `release-commit-push` is the single mandatory two-person environment approval gate (`cloud-codeowners`,
+  `prevent_self_review: true`) for `publish.yml`: every publishing job in `release` (`publish`) and
+  `release-keys` (`package-managers`, `jetbrains-pin`) transitively requires `needs: release-push` in
+  the same `workflow_dispatch` run on `main` (only the read-only `oidc-check` diagnostic job declares
+  `release` without depending on `release-push`). Each job in `release-commit-push` or `release-keys`
+  may run only SHA-pinned GitHub-org actions, repository code and runtimes pinned by version and digest:
+  STS cannot tell the jobs of one workflow file apart, so another job of `publish.yml` declaring either
+  environment receives its grant too.
+- `publish.yml`'s `notify-approval` job is the only job of `publish.yml` that may declare
+  `environment: automation` (reading the Slack alert webhook from `ci-kilocode-notify` to ping
+  `#team-core-agents` when `release-push` enters approval; it installs no packages).
 - `publish.yml`'s `sign-cli-macos` job is the only job that may declare `environment: release-macos`,
   and it reads `OSX_BUILD_CERTIFICATE_BASE64` and `OSX_P12_PASSWORD` from `/shared` in file-only
   mode without installing dependencies or executing the CLI.
-- In `docs-sync.yml`, only `publish` may use `automation` with `id-token: write`. The agent job
-  uses `agent`, and the pull request self-test gets no OIDC permission.
+- `publish-jetbrains.yml` and `publish-jetbrains-bundled.yml` enforce two-person control in
+  `script/jetbrains-release-validate.ts` before reading signing or Marketplace secrets: each run mints
+  a read-only `members: read` token from `ci-kilocode-release-jetbrains` and verifies that every PR
+  commit is cryptographically verified (`verification.verified === true`) with attributed non-`web-flow`
+  authors (bots restricted to `kilo-maintainer[bot]`), `JetBrains-Commit` equals the first PR commit's
+  parent, the release version is not superseded by a newer tag, and the merged `jetbrains-release` PR
+  carries an `APPROVED` review on its final head commit from an active `cloud-codeowners` member
+  distinct from the PR author, commit authors, and (on bot-opened PRs) the merger.
 
 GitHub Actions secret bundles of `Kilo-Org/cloud` (repository id `1145038391`, owner id
 `201822503`, immutable subjects, `refs/heads/main` only, one workflow file per policy). They grant
@@ -874,7 +1008,7 @@ no token, lease or deploy token; their bundles are `/ci/<workload>`, read with
 | `ci-kilo-app-changelog-pr` | production | `kilo-app-changelog-pr` | `kilo-app-changelog-history.yml` | `workflow_dispatch` | none (`github-app-token` grant only) |
 | `ci-uts-migrate` | production | `uts-production-migrations` | `uts-production-migrations.yml` | `push`, `workflow_dispatch` | none (lease only) |
 | `ci-env-sync-github` | production | `production-env-sync` | `reconcile-env-vars.yml` (called by `sync-env-vars.yml`) | `push`, `schedule`, `workflow_dispatch` | none (`kilo-env-sync` `actions_variables: write` grant only) |
-| `ci-eas-env-sync` | production | `production-eas-env-sync` | `reconcile-env-vars.yml` (called by `sync-env-vars.yml`) | `push`, `schedule`, `workflow_dispatch` | `EXPO_TOKEN` |
+| `ci-eas-env-sync` | production | `production-eas-env-sync` | `reconcile-env-vars.yml` (called by `sync-env-vars.yml`) | `push`, `schedule`, `workflow_dispatch` | `EXPO_TOKEN`, `SENTRY_AUTH_TOKEN` (exported only in apply mode) |
 
 The Vercel stage and decision jobs read no STS bundle: they exchange their GitHub OIDC token for a
 short-lived Vercel token through `.github/actions/vercel-oidc-token`, with one Vercel OIDC policy
@@ -1137,7 +1271,11 @@ How a token finds its policy, in this order:
    `repo:<owner>@<owner id>/<repo>@<repository id>:environment:<environment>` (a policy without an
    `environment`: `repo:...:ref:<ref>`), `ref` must be in `refs`, the matched `jobWorkflowRefs`
    entry must be pinned to that same `ref`, and `event_name` must be in its allowlist (the policy's
-   `events`, unless `jobWorkflowEvents` replaces it for that exact entry). A failure is refused
+   `events`, unless `jobWorkflowEvents` replaces it for that exact entry). A policy with
+   `requireRefProtected: true` also requires `ref_protected` to be the string `"true"` (the ref has
+   branch protection or a ruleset); every production Kilo-Org/cloud policy on `refs/heads/main`
+   sets it. The flag is not part of the policy identity digest, so enabling it does not revoke
+   tokens already minted. A failure is refused
    `identity_rejected` and audited under the policy's workload. A `legacySubject` policy
    also accepts GitHub's default subject `repo:<owner>/<repo>:environment:<environment>` (or
    `:ref:<ref>`); the id claims and every other binding still apply.
@@ -1297,8 +1435,10 @@ Rules the loader enforces:
   `organization_custom_org_roles`, `organization_custom_roles`, `organization_self_hosted_runners`,
   `organization_user_blocking`, `keys` or `gpg_keys` fails the load: it can mint or grant a
   credential that outlives the token.
-- `maxPerHour` is at most 12 for a GitHub job and 60 for a read-only Vercel grant, `maxPerRun` at
-  most 64. Without `maxPerRun`, the workload's mints in the last hour count. Under `maxPerRun`, each other run attempt counts once against `maxPerHour`
+- `maxPerHour` is at most 12 for a GitHub job, 60 for a read-only Vercel or GCP grant, and 240
+  for the pinned production `gcp-oidc` KWF workloads (`kwf-fixer` and `kwf-fixer-launcher` on
+  `kwf-readonly`, and `kwf-publisher` on `kwf-publisher`, each enforced by both loader and Durable
+  Object on its exact service account and subject); `maxPerRun` is at most 64. Without `maxPerRun`, the workload's mints in the last hour count. Under `maxPerRun`, each other run attempt counts once against `maxPerHour`
   and the caller's own run attempt may make `maxPerRun` mints (`run_limit` beyond), as for
   Cloudflare deploy tokens.
 
@@ -1879,7 +2019,7 @@ dynamic:
     intendedRoutes: [] # zone route patterns the job may add or change; bouncer uses a Custom Domain
     ttlSeconds: 900 # 300 to 3600; the default is 3600
     maxActive: 2 # unexpired tokens at once
-    maxPerHour: 12 # mint requests per hour, whatever their outcome; at most 12
+    maxPerHour: 12 # mint requests per hour, whatever their outcome; at most 30
 ```
 
 STS sends only the ids: the `account` groups apply to the account in `CF_DEPLOY_ACCOUNT_ID`, the
@@ -1890,7 +2030,7 @@ loader refuses the grant on any identity but a `github-oidc` one with an `enviro
 accepts a ref other than `refs/heads/main` (in every environment while the account is shared; a
 production policy also accepts only `refs/heads/main`, as every GitHub policy does), a second
 `cloudflare-deploy` entry, a `ttlSeconds` above 3600 or below 300, a `maxActive` above 3, a
-`maxPerHour` above 12 or below `maxActive`, a `maxPerRun` above 64, a `maxActive` times
+`maxPerHour` above 30 or below `maxActive`, a `maxPerRun` above 64, a `maxActive` times
 `maxPerRun` above 100 (the environment's token share), more than 64 `intendedScripts`, a group
 listed twice, a `zone` group without zones or
 zones without a `zone` group, a group whose name matches `API Token` or `member`, and any group or
@@ -1979,7 +2119,7 @@ workflow; changing a credential selector does not affect them.
 | `ci-deploy-audit-relay` | production | `production` | `deploy-audit-relay.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor on `audit-relay`; Queues, R2 Storage Write; Workers Routes Write and Zone Read on `kiloapps.io` | 1 h, 1 active, 12/h, 2 per run |
 | `ci-deploy-internal-read-proxy` | production | `production` | `deploy-internal-read-proxy.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor on `internal-read-proxy`; Queues Write; Workers Routes Write and Zone Read on `kiloapps.io` | 1 h, 1 active, 12/h, 2 per run |
 | `ci-deploy-cloud-agent-next` | production | `production` | `deploy-cloud-agent-next.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor on `cloud-agent-next`; Containers, Queues, R2 Storage Write; Workers Routes Write and Zone Read on `kiloapps.ai` and `kilosessions.ai` | 1 h, 1 active, 12/h, 4 per run |
-| `ci-deploy-cloud-runtime` | production | `cloud-agent-runtime-publication` | `cloud-agent-runtime-publish.yml` | `workflow_run`, `workflow_dispatch` | Containers, R2 Storage Write | 1 h, 1 active, 12/h |
+| `ci-deploy-cloud-runtime` | production | `cloud-agent-runtime-publication` | `cloud-agent-runtime-publish.yml` | `workflow_run`, `workflow_dispatch` | Containers, R2 Storage Write | 1 h, 1 active, 30/h |
 | `ci-deploy-cloud-mcp-catalog` | production | `production` | `kilo-mcp-catalog.yml` | `push` | Vectorize Read and Write, Workers AI Read and Write | 15 min, 1 active, 12/h |
 
 - **`workflow_run` (Q71 carve-out, Q71b, decided by Igor 2026-11-27).** Q71 keeps `workflow_run`

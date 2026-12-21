@@ -35,7 +35,7 @@ function InfoRow({ label, children }: { label: string; children: React.ReactNode
   return (
     <div className="flex gap-4 py-2">
       <span className="text-muted-foreground w-40 shrink-0 text-sm font-medium">{label}</span>
-      <span className="text-sm">{children}</span>
+      <div className="text-sm">{children}</div>
     </div>
   );
 }
@@ -242,9 +242,21 @@ export default function BotRequestDetailPage() {
             <InfoRow label="Thread ID">
               <code className="text-xs">{data.platformThreadId}</code>
             </InfoRow>
-            {data.cloudAgentSessionId && (
-              <InfoRow label="Cloud Agent Session">
-                <code className="text-xs">{data.cloudAgentSessionId}</code>
+            {data.cloudAgentSessions.length > 0 && (
+              <InfoRow label="Cloud Agent Sessions">
+                <div className="flex flex-col gap-1">
+                  {data.cloudAgentSessions.map(session => (
+                    <div key={session.cloudAgentSessionId} className="flex items-center gap-2">
+                      <code className="text-xs">{session.cloudAgentSessionId}</code>
+                      <Badge variant="outline">{session.status}</Badge>
+                      {(session.githubRepo ?? session.gitlabProject) ? (
+                        <span className="text-muted-foreground text-xs">
+                          {session.githubRepo ?? session.gitlabProject}
+                        </span>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
               </InfoRow>
             )}
             <InfoRow label="Created">

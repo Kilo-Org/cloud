@@ -26,10 +26,10 @@ export type ListFooterProps = {
   readonly isFetchingNextPage: boolean;
   readonly laterPageError: boolean;
   /**
-   * How many conversation comments the first page carried when the server cut
-   * the conversation at its page ceiling. Absent or null means the discussion
-   * is complete, so no notice renders. The tab owns the number: a notice that
-   * stated a count of its own would be a second, drifting fact.
+   * How many comments the loaded discussion carried when the server cut it at
+   * a page or byte ceiling. Absent or null means the discussion is complete,
+   * so no notice renders. The tab owns the number: a notice that stated a
+   * count of its own would be a second, drifting fact.
    */
   readonly truncatedConversationCount?: number | null;
   readonly onLoadMore: () => void;
@@ -107,10 +107,10 @@ export function ListFooter({
 }
 
 /**
- * The server's conversation ceiling notice: how much of the discussion the app
- * has, and the one place the rest of it is reachable. The count is what the
- * list actually carries, so it stays true if the ceiling moves. Renders only
- * when the list carries rows: an empty body has nothing to count.
+ * The server's truncation notice: how much of the discussion the app has, and
+ * the one place the rest of it is reachable. The count is what the list
+ * actually carries, so it stays true if the ceiling moves. Renders only when
+ * the list carries rows: an empty body has nothing to count.
  */
 function TruncatedConversationNotice({
   count,

@@ -155,6 +155,7 @@ function fixture(
       throw new ProviderLifecycleError('byoc_aws_stack_outdated');
   });
   let currentConfig = config;
+  const runtime = vi.fn(async () => ({ ec2, objects, assertTierSupport }));
   const deps = {
     sandboxId: 'sbx_test',
     assertLaunchActive,
@@ -172,7 +173,7 @@ function fixture(
       },
     },
     configuration: async () => currentConfig,
-    runtime: async () => ({ ec2, objects, assertTierSupport }),
+    runtime,
     ...(options.instanceType === undefined ? {} : { instanceType: options.instanceType }),
     ...(options.serialize === undefined ? {} : { serialize: options.serialize }),
     egress,
@@ -183,6 +184,7 @@ function fixture(
     restartController: () => createAwsEc2Lifecycle(deps),
     workspace: () => awsEc2Workspace(),
     events,
+    runtime,
     ec2,
     egress,
     objects,
@@ -218,6 +220,14 @@ function fixture(
     if (!workspace) throw new Error('Test workspace missing');
     return workspace;
   }
+}
+
+function deferred<T = void>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(r => {
+    resolve = r;
+  });
+  return { promise, resolve };
 }
 
 /** A queue shared by every adapter that touches one workspace storage. */
@@ -542,6 +552,23 @@ describe('EC2 retained workspace lifecycle', () => {
     expect(await f.controller.hasRetainedWorkspace()).toBe(false);
   });
 
+  it('does not issue EC2 volume reads while a missing retained VM is still settling', async () => {
+    const f = fixture();
+    const ref = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(ref, startup, 5000);
+    await f.controller.confirmAdmission(ref);
+    f.state('stopped');
+    await f.controller.retireAllocation(firstAllocation);
+    f.ec2.describeInstance.mockResolvedValue(null);
+    await expect(f.controller.hasRetainedWorkspace()).rejects.toMatchObject({ code: 'stopping' });
+    f.ec2.describeVolume.mockClear();
+    f.ec2.generationVolumes.mockClear();
+    f.ec2.generationVolumes.mockRejectedValueOnce(new AwsRequestError(503, 'Throttled'));
+    await expect(f.controller.hasRetainedWorkspace()).rejects.toMatchObject({ code: 'stopping' });
+    expect(f.ec2.describeVolume).not.toHaveBeenCalled();
+    expect(f.ec2.generationVolumes).not.toHaveBeenCalled();
+  });
+
   it('does not destroy a retained disk on one missing observation', async () => {
     const f = fixture();
     const ref = await f.controller.reserve(firstAllocation);
@@ -568,6 +595,53 @@ describe('EC2 retained workspace lifecycle', () => {
     expect(await f.restartController().reconcileLaunch(ref)).toEqual({ startSource: 'image' });
     expect(f.objects.putLaunch).toHaveBeenCalledTimes(1);
     expect(f.ec2.runInstance).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips the launch HEAD with startup and treats a conditional PUT 412 as committed', async () => {
+    const f = fixture();
+    const ref = await f.controller.reserve(firstAllocation);
+    f.objects.putLaunch.mockImplementationOnce(async (key, body) => {
+      f.documents.set(key, body);
+      throw new AwsRequestError(412, 'PreconditionFailed');
+    });
+    await expect(f.controller.launch(ref, startup, 5000)).resolves.toEqual({
+      startSource: 'image',
+    });
+    expect(f.objects.launchExists).not.toHaveBeenCalled();
+    expect(f.objects.putLaunch).toHaveBeenCalledTimes(1);
+    expect(f.workspace().allocation.document).toBe('ready');
+    expect(f.egress.grant).toHaveBeenCalledTimes(1);
+  });
+
+  it('backs off launch polling with bounded jitter, reuses runtime, and times out at the deadline', async () => {
+    const f = fixture();
+    const ref = await f.controller.reserve(firstAllocation);
+    f.ec2.describeVolume.mockResolvedValue(null);
+    const delays: number[] = [];
+    const timeout = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+      handler: () => void,
+      ms?: number
+    ) => {
+      const delay = ms ?? 0;
+      delays.push(delay);
+      f.advanceTime(delay);
+      handler();
+      return 0 as unknown as ReturnType<typeof setTimeout>;
+    }) as typeof setTimeout);
+    try {
+      await expect(f.controller.launch(ref, startup, 5000)).rejects.toMatchObject({
+        code: 'Ec2StartupTimedOut',
+      });
+    } finally {
+      timeout.mockRestore();
+    }
+    expect(delays.length).toBeGreaterThan(1);
+    expect(delays[0]).toBeLessThan(1000);
+    expect(delays[0]).toBeLessThanOrEqual(100);
+    expect(Math.max(...delays)).toBeGreaterThan(delays[0]!);
+    expect(delays.reduce((sum, delay) => sum + delay, 0)).toBe(4000);
+    expect(delays.every(delay => delay >= 0 && delay <= 1000)).toBe(true);
+    expect(f.runtime).toHaveBeenCalledTimes(1);
   });
 
   it('lets the host start the workload until the startup command expires', async () => {
@@ -642,6 +716,160 @@ describe('EC2 retained workspace lifecycle', () => {
     expect(f.ec2.terminate).toHaveBeenCalledTimes(1);
   });
 
+  it('overlaps stop cleanup calls and coalesces the retained write', async () => {
+    const puts: AwsEc2Workspace[] = [];
+    const f = fixture(undefined, {
+      beforePut: value => {
+        puts.push(structuredClone(value));
+      },
+    });
+    const ref = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(ref, startup, 5000);
+    f.state('stopped');
+    puts.length = 0;
+    const clean = deferred();
+    const launch = deferred();
+    const revoke = deferred();
+    let started = 0;
+    f.objects.cleanStopExists.mockImplementationOnce(async () => {
+      started++;
+      await clean.promise;
+      return true;
+    });
+    f.objects.deleteLaunch.mockImplementationOnce(async () => {
+      started++;
+      await launch.promise;
+    });
+    f.egress.revoke.mockImplementationOnce(async () => {
+      started++;
+      await revoke.promise;
+      return 'revoked';
+    });
+    const stopping = f.controller.stop(firstAllocation);
+    try {
+      await new Promise(resolve => setImmediate(resolve));
+      expect(started).toBe(3);
+      expect(puts).toHaveLength(1);
+    } finally {
+      clean.resolve();
+      launch.resolve();
+      revoke.resolve();
+    }
+    expect(await stopping).toBe('ready');
+    expect(puts).toHaveLength(2);
+    expect(puts[1]).toMatchObject({
+      phase: 'retained',
+      allocation: { cleanStop: true, document: 'revoked', granted: undefined },
+    });
+    expect(f.workspace().allocation).toMatchObject({
+      cleanStop: true,
+      document: 'revoked',
+    });
+    expect(f.workspace().allocation.granted).toBeUndefined();
+  });
+
+  it('overlaps destroy object cleanup, marks it complete, and skips it on retries', async () => {
+    const f = fixture();
+    const ref = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(ref, startup, 5000);
+    f.state('terminated');
+    const launch = deferred();
+    const clean = deferred();
+    let started = 0;
+    f.objects.deleteLaunch.mockImplementationOnce(async () => {
+      started++;
+      await launch.promise;
+    });
+    f.objects.deleteCleanStop.mockImplementationOnce(async () => {
+      started++;
+      await clean.promise;
+    });
+    const generation = f.workspace().generation;
+    const destroying = f.controller.destroy({ generation });
+    try {
+      await new Promise(resolve => setImmediate(resolve));
+      expect(started).toBe(2);
+    } finally {
+      launch.resolve();
+      clean.resolve();
+    }
+    expect(await destroying).toBe('pending');
+    expect(f.workspace().allocation).toMatchObject({
+      document: 'revoked',
+      cleanStopDeleted: true,
+    });
+    expect(f.objects.deleteLaunch).toHaveBeenCalledTimes(1);
+    expect(f.objects.deleteCleanStop).toHaveBeenCalledTimes(1);
+    expect(await f.controller.destroy({ generation })).toBe('pending');
+    expect(f.objects.deleteLaunch).toHaveBeenCalledTimes(1);
+    expect(f.objects.deleteCleanStop).toHaveBeenCalledTimes(1);
+  });
+
+  it('overlaps egress revocation with the instance read and gates termination on it', async () => {
+    const f = fixture();
+    const ref = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(ref, startup, 5000);
+    const generation = f.workspace().generation;
+    const revoke = deferred<'revoked'>();
+    f.egress.revoke.mockImplementationOnce(async () => {
+      return revoke.promise;
+    });
+    const destroying = f.controller.destroy({ generation });
+    await new Promise(resolve => setImmediate(resolve));
+    expect(f.ec2.describeInstance).toHaveBeenCalled();
+    expect(f.ec2.terminate).not.toHaveBeenCalled();
+    revoke.resolve('revoked');
+    expect(await destroying).toBe('pending');
+    expect(f.ec2.terminate).toHaveBeenCalledExactlyOnceWith(instanceId);
+  });
+
+  it('validates every listed volume before deleting any', async () => {
+    const f = fixture();
+    const ref = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(ref, startup, 5000);
+    f.state('terminated');
+    const volume = await f.ec2.describeVolume(root.id);
+    if (!volume) throw new Error('Test volume missing');
+    f.ec2.generationVolumes.mockResolvedValueOnce([
+      { ...volume, state: 'available', attachments: [] },
+      { ...volume, id: 'vol-0123456789abcdef2', tags: new Map() },
+    ]);
+    const generation = f.workspace().generation;
+    await expect(f.controller.destroy({ generation })).rejects.toMatchObject({
+      code: 'invalid_configuration',
+    });
+    expect(f.ec2.deleteVolume).not.toHaveBeenCalled();
+  });
+
+  it('deletes validated detached volumes concurrently', async () => {
+    const f = fixture();
+    const ref = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(ref, startup, 5000);
+    f.state('terminated');
+    const volume = await f.ec2.describeVolume(root.id);
+    if (!volume) throw new Error('Test volume missing');
+    f.ec2.generationVolumes.mockResolvedValue([
+      { ...volume, state: 'available', attachments: [] },
+      { ...volume, id: 'vol-0123456789abcdef2', state: 'available', attachments: [] },
+    ]);
+    const deletion = deferred();
+    let started = 0;
+    f.ec2.deleteVolume.mockImplementation(async () => {
+      started++;
+      await deletion.promise;
+    });
+    const generation = f.workspace().generation;
+    const destroying = f.controller.destroy({ generation });
+    try {
+      await new Promise(resolve => setImmediate(resolve));
+      expect(started).toBe(2);
+    } finally {
+      deletion.resolve();
+    }
+    expect(await destroying).toBe('pending');
+    expect(f.ec2.deleteVolume).toHaveBeenCalledTimes(2);
+  });
+
   it('does not tear down a live allocation that holds the retained disk', async () => {
     const f = fixture();
     const ref = await f.controller.reserve(firstAllocation);
@@ -709,6 +937,49 @@ describe('EC2 retained workspace lifecycle', () => {
       phase: 'destroying',
       allocation: { id: firstAllocation },
     });
+  });
+
+  it('reads the retained disk without waiting behind a serialized AWS operation', async () => {
+    let releaseRead: (() => void) | undefined;
+    let signalRead: () => void = () => {};
+    const readStarted = new Promise<void>(resolve => {
+      signalRead = resolve;
+    });
+    let holdReads = false;
+    let reads = 0;
+    const f = fixture(undefined, {
+      serialize: sharedSerializer(),
+      beforeGet: () => {
+        if (!holdReads) return undefined;
+        if (++reads !== 1) return undefined;
+        signalRead();
+        return new Promise<void>(resolve => {
+          releaseRead = resolve;
+        });
+      },
+    });
+    const ref = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(ref, startup, 5000);
+    const generation = f.workspace().generation;
+    holdReads = true;
+
+    const blocked = f.controller.stop(firstAllocation);
+    await readStarted;
+    let diskResolved = false;
+    const disk = f.controller.retainedDisk().then(result => {
+      diskResolved = true;
+      return result;
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const resolvedWhileBlocked = diskResolved;
+    releaseRead!();
+    await blocked;
+    await expect(disk).resolves.toEqual({
+      generation,
+      allocationId: firstAllocation,
+      retained: false,
+    });
+    expect(resolvedWhileBlocked).toBe(true);
   });
 
   it('deletes only detached volumes tagged for the generation being destroyed', async () => {
@@ -818,10 +1089,12 @@ describe('EC2 environment images', () => {
       findImage: vi.fn(async () => observed),
       deregisterImage: vi.fn(async () => {}),
     };
+    const get = vi.fn(async (id: string) => operations.get(id));
+    const client = vi.fn(async () => ec2);
     const controller = () =>
       createAwsEc2SnapshotCapture({
         storage: {
-          get: async id => operations.get(id),
+          get,
           update: async (id, update) => {
             operations.set(id, update(operations.get(id)));
           },
@@ -829,10 +1102,10 @@ describe('EC2 environment images', () => {
             operations.delete(id);
           },
         },
-        client: async () => ec2,
+        client,
         now: () => 1000,
       });
-    return { controller, ec2, observed, operations };
+    return { controller, ec2, observed, operations, get, client };
   }
 
   it('recovers by capture tag after a lost response and publishes only an available, encrypted image', async () => {
@@ -843,6 +1116,8 @@ describe('EC2 environment images', () => {
     expect(await f.controller().start(captureId, source)).toBe('accepted');
     expect(f.ec2.createImage).toHaveBeenCalledTimes(1);
     expect(f.ec2.findImage).toHaveBeenCalledWith(config, { captureId });
+    expect(f.get).not.toHaveBeenCalled();
+    expect(f.client).toHaveBeenCalledTimes(2);
     expect(await f.controller().poll(captureId)).toEqual({ status: 'in_progress' });
     f.observed.state = 'available';
     expect(await f.controller().poll(captureId)).toMatchObject({

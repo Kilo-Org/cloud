@@ -57,11 +57,24 @@ const GithubEnvTargetSchema = z.strictObject({
   environment: z.string().min(1).max(255),
 });
 
-const EasTargetSchema = z.strictObject({
-  kind: z.literal('eas'),
-  /** Expo EAS project UUID (e.g. `2cf05e39-90b5-48a5-a8a5-e0b3423cf3f4`). */
-  projectId: z.uuid(),
-});
+const EasTargetSchema = z
+  .strictObject({
+    kind: z.literal('eas'),
+    projectId: z.uuid(),
+    scope: z.enum(['project', 'shared']).default('project'),
+    environments: z
+      .array(z.enum(['production', 'preview', 'development']))
+      .min(1)
+      .refine(environments => new Set(environments).size === environments.length, {
+        message: 'EAS environments must be unique',
+      })
+      .default(['production']),
+    accountName: z.string().min(1).optional(),
+  })
+  .refine(target => target.scope !== 'shared' || target.accountName !== undefined, {
+    path: ['accountName'],
+    message: 'EAS shared scope requires accountName',
+  });
 
 const WorkerTargetSchema = z.strictObject({
   kind: z.literal('worker'),

@@ -11,9 +11,10 @@ import {
   serverSecretFromSts,
   serverSecretReadInstalled,
 } from '@kilocode/web-shared/lib/server-secret';
-import { createDrizzleClient, pg, type DrizzleClient } from '@kilocode/db/client';
+import { createDrizzleClient, logPoolError, pg, type DrizzleClient } from '@kilocode/db/client';
 import {
   computeDatabaseUrl,
+  DatabaseTlsPolicyError,
   getDatabaseClientConfig,
   postgresConnectionTarget,
   selectedPostgresUrlVariable,
@@ -247,6 +248,12 @@ function warnUnknownDisabledReplicas(unknownDisabled: string[]): void {
   );
 }
 
+function warnSkippedReplica(name: string, error: unknown): void {
+  // Parse errors can contain credentials. Only the fixed TLS policy message is safe to log.
+  const reason = error instanceof DatabaseTlsPolicyError ? error.message : 'its URL is invalid';
+  console.warn(`Skipping read replica ${name}: ${reason}`);
+}
+
 /**
  * Get the read replica URLs based on deployment region, on the environment path.
  * - US deployments use the US replica (POSTGRES_REPLICA_US_URL) for lower latency
@@ -264,9 +271,8 @@ function getReplicaUrls(primaryUrl: string): string[] {
     try {
       getDatabaseClientConfig(replica.url);
       return true;
-    } catch {
-      // The URL and the parse error can both contain credentials, so only the name is logged.
-      console.warn(`Skipping read replica ${replica.name}: its URL is invalid`);
+    } catch (error) {
+      warnSkippedReplica(replica.name, error);
       return false;
     }
   });
@@ -293,14 +299,15 @@ const sharedPoolConfig: Partial<pg.PoolConfig> = {
   idleTimeoutMillis,
 };
 
-type PoolKind = 'primary' | 'replica' | 'tagged-writer';
+type PoolKind = 'primary' | 'replica' | 'tagged-writer' | 'checkout-lock';
 
-// A total table over every pool kind, so adding a fourth kind fails to compile
+// A total table over every pool kind, so adding a new kind fails to compile
 // until someone decides whether its death should end the instance.
 const EXIT_ON_POOL_ERROR: Record<PoolKind, boolean> = {
   primary: true,
   replica: false,
   'tagged-writer': false,
+  'checkout-lock': false,
 };
 
 // Primary pool - writes go here; script runs (IS_SCRIPT) connect to POSTGRES_SCRIPT_URL
@@ -321,6 +328,20 @@ const taggedWriterPoolConfig = {
 // because a request reads from one replica only and needs the capacity it had
 // before.
 const replicaPoolConfig = { ...sharedPoolConfig, application_name: `${appName}-replica` };
+
+// Session-level advisory locks held across the Stripe calls of a checkout would otherwise
+// occupy primary-pool connections: slow checkouts could exhaust the pool before their own
+// queries and commit transactions ran. This auxiliary pool keeps those connections off the
+// primary pool; it opens connections only while a checkout runs and closes idle ones.
+// Checkout is a low-concurrency path, so the pool is capped at two connections like the
+// tagged-writer pool: the aggregate across ~2,200 Vercel instances must stay within
+// Supabase's ~500 connection ceiling, and additional concurrent checkouts queue for a
+// connection (up to `POSTGRES_CONNECT_TIMEOUT`) instead of multiplying that envelope.
+const checkoutLockPoolConfig = {
+  ...sharedPoolConfig,
+  max: 2,
+  application_name: `${appName}-checkout-lock`,
+};
 
 /**
  * Whether an idle-client pool error should terminate the process. Pure and
@@ -346,6 +367,9 @@ const replicaPoolConfig = { ...sharedPoolConfig, application_name: `${appName}-r
  * whole instance would repeat the replica escalation described above: a
  * write-only blip becomes a whole-instance outage.
  *
+ * A dead *checkout-lock* pool does not either. Checkouts fail per request while the
+ * primary pool and the rest of the instance keep serving traffic.
+ *
  * In test mode nothing exits: `pool.end()` during cleanup emits idle-client
  * errors, and a listener must stay attached so Node does not treat the emit as
  * an unhandled throw.
@@ -357,21 +381,27 @@ export function shouldExitOnPoolError(poolKind: PoolKind, nodeEnv = process.env.
 
 // The idle-client error listener of each pool kind, attached to every pool once it exists.
 const POOL_ERROR_LISTENERS: Record<PoolKind, (error: Error) => void> = {
-  primary: err => {
-    console.error('Unexpected error on idle client (primary)', err);
+  primary: error => {
+    logPoolError('primary', error);
     if (shouldExitOnPoolError('primary')) {
       process.exit(-1);
     }
   },
-  replica: err => {
-    console.error('Unexpected error on idle client (replica)', err);
+  replica: error => {
+    logPoolError('replica', error);
     if (shouldExitOnPoolError('replica')) {
       process.exit(-1);
     }
   },
   'tagged-writer': error => {
-    console.error('Unexpected error on idle client (tagged writer)', { error_name: error.name });
+    logPoolError('tagged-writer', error);
     if (shouldExitOnPoolError('tagged-writer')) {
+      process.exit(-1);
+    }
+  },
+  'checkout-lock': error => {
+    logPoolError('checkout-lock', error);
+    if (shouldExitOnPoolError('checkout-lock')) {
       process.exit(-1);
     }
   },
@@ -381,6 +411,7 @@ const POOL_ERROR_LISTENERS: Record<PoolKind, (error: Error) => void> = {
 type Databases = {
   pool: pg.Pool;
   taggedWriterPool: pg.Pool;
+  checkoutLockPool: pg.Pool;
   db: DrizzleClient['db'];
   taggedWriterDb: DrizzleClient['db'];
   readDb: DrizzleClient['db'];
@@ -399,13 +430,20 @@ function environmentDatabases(postgresUrl: string): Databases {
     connectionString: postgresUrl,
     poolConfig: primaryPoolConfig,
     logger: queryLogger,
+    onPoolError: POOL_ERROR_LISTENERS.primary,
   });
   const taggedWriter = createDrizzleClient({
     connectionString: postgresUrl,
     poolConfig: taggedWriterPoolConfig,
     logger: queryLogger,
+    onPoolError: POOL_ERROR_LISTENERS['tagged-writer'],
   });
-  taggedWriter.pool.on('error', POOL_ERROR_LISTENERS['tagged-writer']);
+  const checkoutLock = createDrizzleClient({
+    connectionString: postgresUrl,
+    poolConfig: checkoutLockPoolConfig,
+    logger: queryLogger,
+    onPoolError: POOL_ERROR_LISTENERS['checkout-lock'],
+  });
 
   const replicaUrls = getReplicaUrls(postgresUrl);
   const usesSeparateReplica = replicaUrls[0] !== postgresUrl;
@@ -415,11 +453,12 @@ function environmentDatabases(postgresUrl: string): Databases {
           connectionString,
           poolConfig: replicaPoolConfig,
           logger: queryLogger,
+          onPoolError: POOL_ERROR_LISTENERS.replica,
         })
       )
     : [primary];
   const replicaPools = usesSeparateReplica ? replicas.map(replica => replica.pool) : [];
-  const pools = [primary.pool, taggedWriter.pool, ...replicaPools];
+  const pools = [primary.pool, taggedWriter.pool, checkoutLock.pool, ...replicaPools];
 
   // Attach pools to ensure idle connections close before suspension
   // Skip in test environment as it interferes with Jest's cleanup
@@ -428,14 +467,10 @@ function environmentDatabases(postgresUrl: string): Databases {
       attachDatabasePool(databasePool);
     }
   }
-  primary.pool.on('error', POOL_ERROR_LISTENERS.primary);
-  for (const replicaPool of replicaPools) {
-    replicaPool.on('error', POOL_ERROR_LISTENERS.replica);
-  }
-
   return {
     pool: primary.pool,
     taggedWriterPool: taggedWriter.pool,
+    checkoutLockPool: checkoutLock.pool,
     db: primary.db,
     taggedWriterDb: taggedWriter.db,
     readDb: createReadDb(replicas.map(replica => replica.db)),
@@ -471,6 +506,9 @@ function lazyDatabase(
   build: () => Promise<pg.Pool>
 ): LazyDatabase {
   const idle = new pg.Pool(poolConfig);
+  // The stand-in is never used to connect, but a pool must always carry a listener so an
+  // emitted `error` event can never become an uncaught exception.
+  idle.on('error', error => logPoolError('database', error));
   // A database credential change requires a redeploy, just as it does with environment pools.
   let built: pg.Pool | null = null;
   let building: Promise<pg.Pool> | null = null;
@@ -535,12 +573,13 @@ function openPool(kind: PoolKind, url: string, poolConfig: Partial<pg.PoolConfig
       connectionString: url,
       poolConfig,
       logger: queryLogger,
+      onPoolError: POOL_ERROR_LISTENERS[kind],
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof DatabaseTlsPolicyError) throw error;
     // The parse error can carry the URL, which holds the password, so only the pool kind is named.
     throw new Error(`The ${kind} database URL is invalid`);
   }
-  client.pool.on('error', POOL_ERROR_LISTENERS[kind]);
   if (process.env.NODE_ENV !== 'test') {
     attachDatabasePool(client.pool);
   }
@@ -576,9 +615,8 @@ async function replicaPoolFromSecrets(
   if (!url) return primary.ready();
   try {
     return openPool('replica', url, replicaPoolConfig);
-  } catch {
-    // `openPool` has already dropped the parse error, which can carry credentials.
-    console.warn(`Skipping read replica ${slot.name}: its URL is invalid`);
+  } catch (error) {
+    warnSkippedReplica(slot.name, error);
     return primary.ready();
   }
 }
@@ -621,9 +659,8 @@ function euReplicaGroup(
       let replicaPool: pg.Pool;
       try {
         replicaPool = openPool('replica', url, replicaPoolConfig);
-      } catch {
-        // `openPool` has already dropped the parse error, which can carry credentials.
-        console.warn(`Skipping read replica ${slot.name}: its URL is invalid`);
+      } catch (error) {
+        warnSkippedReplica(slot.name, error);
         states[index] = { status: 'unconfigured' };
         return;
       }
@@ -691,7 +728,8 @@ function euReplicaGroup(
  * URL is never read. EU slots resolve together (`euReplicaGroup`).
  */
 function secretDatabases(): Databases {
-  // The primary and tagged-writer pools share one URL selection; a failed one is forgotten.
+  // The primary, tagged-writer and checkout-lock pools share one URL selection; a failed
+  // one is forgotten.
   let primaryUrl: Promise<string> | null = null;
   const sharedPrimaryUrl = (): Promise<string> => {
     primaryUrl ??= primaryUrlOnFirstUse().then(
@@ -708,6 +746,9 @@ function secretDatabases(): Databases {
   );
   const taggedWriter = lazyDatabase(taggedWriterPoolConfig, async () =>
     openPool('tagged-writer', await sharedPrimaryUrl(), taggedWriterPoolConfig)
+  );
+  const checkoutLock = lazyDatabase(checkoutLockPoolConfig, async () =>
+    openPool('checkout-lock', await sharedPrimaryUrl(), checkoutLockPoolConfig)
   );
 
   const slots = readReplicaSlots();
@@ -728,11 +769,12 @@ function secretDatabases(): Databases {
     const index = euSlots.indexOf(slot);
     return lazyDatabase(replicaPoolConfig, () => euGroup.poolFor(index));
   });
-  const lazyDatabases = [primary, taggedWriter, ...replicas];
+  const lazyDatabases = [primary, taggedWriter, checkoutLock, ...replicas];
 
   return {
     pool: primary.pool,
     taggedWriterPool: taggedWriter.pool,
+    checkoutLockPool: checkoutLock.pool,
     db: primary.db,
     taggedWriterDb: taggedWriter.db,
     readDb: createReadDb(replicas.map(replica => replica.db)),
@@ -763,6 +805,11 @@ export const primaryDatabaseWriteHost = databases.primaryWriteHost;
 export const pool = databases.pool;
 export const taggedWriterPool = databases.taggedWriterPool;
 export const taggedWriterDb = databases.taggedWriterDb;
+/**
+ * The session advisory lock for Kilo Pass checkout. Kept apart from `pool` so holding a
+ * lock across external Stripe calls cannot occupy the primary pool's connections.
+ */
+export const checkoutLockPool = databases.checkoutLockPool;
 export const usesSeparateReplica = databases.usesSeparateReplica;
 
 // Pool observability is handled centrally by /api/cron/db-pool-metrics,

@@ -539,9 +539,10 @@ export type RunResult =
 export async function runRotation(
   store: RotationStore,
   ports: RotationPorts,
-  timing: RotationTiming
+  timing: RotationTiming,
+  stored?: StoredRotation
 ): Promise<RunResult> {
-  let current = await store.load();
+  let current = stored ?? (await store.load());
   let steps = 0;
   while (steps < MAX_STEPS_PER_RUN) {
     const step = await advance(current.state, ports, timing);

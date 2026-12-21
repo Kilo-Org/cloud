@@ -9,7 +9,7 @@ import {
 import { SecretsBroker } from '../../src/broker';
 import { policyIndex } from '../../src/policy';
 import { bundleFolder } from '../../src/policy/schema';
-import { config, env } from './test-env';
+import { config, fixtureBrokerEnv, fixtureBrokerProof } from './test-env';
 
 // Session Sync and User Data Export also consume the shared geography key.
 const exclusiveNames = new Set<string>(
@@ -47,15 +47,17 @@ describe('the uts policy', () => {
       environments: ['production'],
       identity: { kind: 'worker-binding' },
       secrets: expect.arrayContaining([...UTS_SECRET_NAMES]),
-      audiences: ['web'],
+      audiences: ['web', 'webhook-agent-ingest'],
       scopes: [
         'web:security-analysis.principal.resolve',
         'web:work-grant-link.validate',
         'web:bot-link.validate',
         'web:uts-sign-in.resolve',
         'web:uts-sign-in.create',
+        'web:uts-sign-in.link',
         'web:uts-sso.resolve',
         'web:uts-orgs.list',
+        'webhook-agent-ingest:runtime-admission.authorize',
       ],
       dynamic: [],
       environmentGrants: {},
@@ -170,9 +172,14 @@ describe('the uts policy', () => {
   it('refuses the other UTS deployment names', async () => {
     expect(config.environment).toBe('development');
     const pending: Promise<unknown>[] = [];
-    const bundle = (caller: string) =>
-      new SecretsBroker(bindingContext(caller, pending), env).getBundle({});
-    for (const caller of ['uts-login-rotation', 'uts-staging', 'uts-local', 'uts-test']) {
+    const callers = ['uts-login-rotation', 'uts-staging', 'uts-local', 'uts-test'];
+    const brokerEnv = fixtureBrokerEnv(...callers);
+    const bundle = async (caller: string) =>
+      new SecretsBroker(bindingContext(caller, pending), brokerEnv).getBundle(
+        {},
+        await fixtureBrokerProof('getBundle', caller)
+      );
+    for (const caller of callers) {
       expect(await bundle(caller), caller).toEqual({
         status: 'denied',
         reason: 'unknown_workload',

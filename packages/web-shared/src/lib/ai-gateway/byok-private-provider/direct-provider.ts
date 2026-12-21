@@ -81,6 +81,7 @@ function toDirectByokModel(model: ByokPrivateModel): DirectByokModel {
     id: model.id,
     name: model.name ?? model.id,
     flags: model.flags,
+    ...(model.pricing && { pricing: model.pricing }),
     context_length: model.context_length,
     max_completion_tokens: model.max_completion_tokens,
     // In catalog mode the private provider serves each model under the catalog id it is named after.
@@ -193,7 +194,10 @@ export async function resolveByokPrivateProviderUpstreamAuth(
       return { apiKey: credentials.api_key, apiKeyHeader: 'x-api-key' };
     case 'service_account':
       return {
-        apiKey: await getGoogleServiceAccountAccessToken(credentials),
+        apiKey: await getGoogleServiceAccountAccessToken({
+          client_email: credentials.client_email,
+          private_key: credentials.private_key,
+        }),
         apiKeyHeader: null,
       };
     case 'aws_bedrock':

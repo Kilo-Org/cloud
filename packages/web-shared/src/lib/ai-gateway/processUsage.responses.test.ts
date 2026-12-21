@@ -1,4 +1,22 @@
 import { test, describe, expect } from '@jest/globals';
+import type * as ZodModule from 'zod';
+
+jest.mock('zod', () => {
+  const actual = jest.requireActual<typeof ZodModule>('zod');
+  const countingString = (...args: Parameters<typeof actual.z.string>) => {
+    const state = globalThis as typeof globalThis & { __kwfZodStringAllocations?: number };
+    state.__kwfZodStringAllocations = (state.__kwfZodStringAllocations ?? 0) + 1;
+    return actual.z.string(...args);
+  };
+  const z = new Proxy({} as typeof actual.z, {
+    get(_target, property) {
+      if (property === 'string') return countingString;
+      const value = Reflect.get(actual.z, property, actual.z);
+      return typeof value === 'function' ? value.bind(actual.z) : value;
+    },
+  });
+  return { ...actual, z };
+});
 import {
   extractResponsesPromptInfo,
   extractResponsesSystemPromptText,
@@ -285,6 +303,7 @@ describe('processResponsesApiUsage', () => {
     expect(result).toEqual({
       inputTokens: 10,
       outputTokens: 5,
+      reasoningTokens: 0,
       cacheHitTokens: 4,
       cacheWriteTokens: 2,
       cost_mUsd: 200,
@@ -468,6 +487,28 @@ describe('parseResponsesMicrodollarUsageFromStream validation', () => {
       inputTokens: 0,
       outputTokens: 0,
     });
+  });
+
+  test('validates stream deltas without allocating a per-delta string schema', async () => {
+    const events = Array.from({ length: 20 }, (_, index) =>
+      JSON.stringify({ type: 'response.output_text.delta', delta: `token-${index} ` })
+    );
+    const state = globalThis as typeof globalThis & { __kwfZodStringAllocations?: number };
+    state.__kwfZodStringAllocations = 0;
+
+    const result = await parseResponsesMicrodollarUsageFromStream(
+      streamFromText(events.map(event => `data: ${event}\n\n`).join('')),
+      'fake-user-id',
+      undefined,
+      'openrouter',
+      200,
+      false
+    );
+
+    expect(result.responseContent).toBe(
+      Array.from({ length: 20 }, (_, index) => `token-${index} `).join('')
+    );
+    expect(state.__kwfZodStringAllocations).toBe(0);
   });
 
   test('treats error:null as no error', async () => {

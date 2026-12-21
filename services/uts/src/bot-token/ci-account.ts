@@ -8,11 +8,16 @@ import {
 } from '@kilocode/uts-contracts';
 import { readBoundedJson } from '../request-body';
 import { jsonResponse } from '../responses';
-import type { ServiceTokenVerifier } from '../subjects/service-tokens';
+import {
+  BEARER_CHALLENGE,
+  INVALID_TOKEN_CHALLENGE,
+  REFUSED_CHALLENGE,
+  type ServiceTokenVerifier,
+} from '../subjects/service-tokens';
 import { writeAuditEvent } from '../audit/write';
 import { type UtsDb, type WaitUntil, withIdentityStore } from '../db/client';
 import { accounts } from '../db/schema';
-import { lockAccount, lockSubject } from '../subjects/authority-locks';
+import { lockSubject } from '../subjects/authority-locks';
 import { windowRetryAfter } from '../windows';
 import { botAccountRevoked } from './revocation';
 
@@ -56,11 +61,14 @@ async function admitWebBotProvision(request: Request, verify: ServiceTokenVerifi
       'Retry-After': String(check.retryAfterSeconds),
     });
   }
-  if (check.status === 'missing' || check.status === 'invalid') {
-    return jsonResponse({ error: 'invalid_token' }, 401, { 'WWW-Authenticate': 'Bearer' });
+  if (check.status === 'missing') {
+    return jsonResponse({ error: 'invalid_token' }, 401, BEARER_CHALLENGE);
+  }
+  if (check.status === 'invalid') {
+    return jsonResponse({ error: 'invalid_token' }, 401, INVALID_TOKEN_CHALLENGE);
   }
   if (check.status !== 'verified' || check.workload !== 'web') {
-    return jsonResponse({ error: 'access_denied' }, 403);
+    return jsonResponse({ error: 'access_denied' }, 403, REFUSED_CHALLENGE);
   }
   return null;
 }
@@ -145,11 +153,11 @@ async function provisionBot(tx: UtsDb, accountId: string, primaryEmail: string) 
     on conflict do nothing returning id
   `);
   const accountCreated = created !== undefined;
-  await lockAccount(tx, accountId, 'update');
   const [account] = await tx
     .select({ status: accounts.status, email: accounts.primaryEmail })
     .from(accounts)
-    .where(eq(accounts.id, accountId));
+    .where(eq(accounts.id, accountId))
+    .for('update');
   if (account?.status !== 'active' || account.email !== primaryEmail) {
     return { ensured: false, accountCreated, membershipCreated: false };
   }

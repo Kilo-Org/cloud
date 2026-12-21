@@ -1,24 +1,29 @@
 import 'server-only';
-import { createTRPCUntypedClient, httpLink, TRPCClientError } from '@trpc/client';
+import { TRPCClientError } from '@trpc/client';
 import { TRPCError } from '@trpc/server';
 import {
   hasInteractiveBrowserSignIn,
   PERSONAL_RUNTIME_CONTROL_SCOPES,
-  resourceOriginOf,
   type PersonalRuntimeControl,
 } from '@kilocode/uts-contracts';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
-import {
-  existingBrowserSessionSetup,
-  mintFromRequestSession,
-} from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { z, type ZodType } from 'zod';
+import {
+  assertCurrentBrowserAuthority,
+  createScopedBrowserTrpcClient,
+  mintScopedBrowserToken,
+  resolveScopedBrowserSession,
+} from './scoped-browser-session';
 
 const stale = { code: 'UNAUTHORIZED', message: 'Browser session is no longer current' } as const;
 const unavailable = {
   code: 'SERVICE_UNAVAILABLE',
   message: 'Cloud Agent controls are temporarily unavailable',
 } as const;
+const errors = {
+  stale: () => new TRPCError(stale),
+  unavailable: () => new TRPCError(unavailable),
+};
 
 const workerErrorSchema = z.object({
   code: z.enum([
@@ -39,10 +44,18 @@ type BrowserContext = Pick<
   | 'headersList'
   | 'scopedUtsBrowserSession'
   | 'webSessionId'
+  | 'webSessionPepper'
   | 'utsBrowserSession'
   | 'credential'
   | 'deviceSessionId'
 >;
+
+export function usesLegacyPersonalRuntimeControl(
+  ctx: Pick<BrowserContext, 'credential' | 'deviceSessionId' | 'scopedUtsBrowserSession'>
+): boolean {
+  if (ctx.credential === 'human_bearer' && ctx.deviceSessionId) return true;
+  return ctx.scopedUtsBrowserSession !== true;
+}
 
 export async function controlPersonalRuntime<T>(
   ctx: BrowserContext,
@@ -51,40 +64,21 @@ export async function controlPersonalRuntime<T>(
   output: ZodType<T>,
   legacy: () => Promise<T>
 ): Promise<T> {
-  if (ctx.credential === 'human_bearer' && ctx.deviceSessionId) return legacy();
+  if (usesLegacyPersonalRuntimeControl(ctx)) return legacy();
   // Only a request the auth layer already verified as a current UTS browser session takes the
   // UTS path; every other caller keeps the previous issuer. A selected request never falls back.
-  if (ctx.scopedUtsBrowserSession !== true) return legacy();
-  const { webSessionId, utsBrowserSession } = ctx;
-  if (!webSessionId || !utsBrowserSession || ctx.headersList?.has('authorization')) {
-    throw new TRPCError(stale);
-  }
-  const setup = existingBrowserSessionSetup();
-  const audience = 'cloud-agent-next';
-  const origin = setup && resourceOriginOf(setup.environment, audience);
-  if (setup === null || origin === null) throw new TRPCError(unavailable);
-
-  const minted = await mintFromRequestSession({
-    session: utsBrowserSession,
-    userId: ctx.user.id,
-    webSessionId,
-    target: { scope: PERSONAL_RUNTIME_CONTROL_SCOPES[operation], cloudSession: input.sessionId },
-    setup,
-  });
-  if (minted.kind === 'invalid_session') throw new TRPCError(stale);
-  if (minted.kind !== 'issued' || !hasInteractiveBrowserSignIn(minted.claims.amr)) {
+  const resolved = resolveScopedBrowserSession(ctx, errors);
+  await assertCurrentBrowserAuthority(resolved, errors);
+  const minted = await mintScopedBrowserToken(
+    resolved,
+    { scope: PERSONAL_RUNTIME_CONTROL_SCOPES[operation], cloudSession: input.sessionId },
+    errors
+  );
+  if (!hasInteractiveBrowserSignIn(minted.claims.amr)) {
     throw new TRPCError(unavailable);
   }
 
-  const client = createTRPCUntypedClient({
-    links: [
-      httpLink({
-        url: `${origin}/trpc`,
-        headers: { authorization: `Bearer ${minted.token}` },
-        fetch: (url, init) => fetch(url, { ...init, redirect: 'error', cache: 'no-store' }),
-      }),
-    ],
-  });
+  const client = createScopedBrowserTrpcClient(resolved.origin, minted.token);
   let reply: unknown;
   try {
     reply = await client.mutation(operation, input);

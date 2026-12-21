@@ -84,7 +84,70 @@ function nvidiaModel(): OpenRouterModel {
   };
 }
 
+function countedSlugModel(slug: string, onSlugAccess: () => void): OpenRouterModel {
+  const model = { ...nvidiaModel(), slug };
+  Object.defineProperty(model, 'slug', {
+    enumerable: true,
+    configurable: true,
+    get() {
+      onSlugAccess();
+      return slug;
+    },
+  });
+  return model;
+}
+
 describe('injectVercelModels under OpenRouter providers', () => {
+  test('matches a Vercel free override without treating the standard variant as shared', async () => {
+    const standard = nvidiaModel();
+    const free = nvidiaModel();
+    if (!free.endpoint) throw new Error('Expected a provider endpoint');
+    free.endpoint.variant = 'free';
+    const vercelId = `${MODEL_SLUG}-free`;
+    await injectSnapshotModels(
+      { [vercelId]: { id: vercelId, name: free.name, endpoints: [{ provider_name: 'nvidia' }] } },
+      [
+        {
+          provider: provider('nvidia', 'NVIDIA', {
+            training: false,
+            retainsPrompts: false,
+            canPublish: false,
+          }),
+          models: [standard, free],
+        },
+      ],
+      new Map([[`${MODEL_SLUG}:free`, vercelId]])
+    );
+
+    expect(free.endpoint.openrouter_required).toBeUndefined();
+    expect(standard.endpoint?.openrouter_required).toBe(true);
+  });
+
+  test('requires OpenRouter only for the provider without a matching Vercel endpoint', async () => {
+    const policy = { training: false, retainsPrompts: false, canPublish: false };
+    const data: ProviderModelData = [
+      { provider: provider('nvidia', 'NVIDIA', policy), models: [nvidiaModel()] },
+      { provider: provider('amazon-bedrock', 'Amazon Bedrock', policy), models: [nvidiaModel()] },
+      { provider: provider('groq', 'Groq', policy), models: [] },
+    ];
+    await injectSnapshotModels(
+      {
+        [MODEL_SLUG]: {
+          id: MODEL_SLUG,
+          name: 'NVIDIA Nemotron 3 Super',
+          endpoints: [{ provider_name: 'bedrock' }, { provider_name: 'groq' }],
+        },
+      },
+      data
+    );
+
+    expect(data.map(({ models }) => models[0]?.endpoint?.openrouter_required)).toEqual([
+      true,
+      undefined,
+      undefined,
+    ]);
+  });
+
   test('does not copy the source provider data policy onto injected offerings', async () => {
     const nvidia = nvidiaModel();
     const providerModelData = [
@@ -217,6 +280,87 @@ describe('injectVercelModels under OpenRouter providers', () => {
       new Map([[MODEL_SLUG, vercelModelId]])
     );
     expect(providerModelData[1]?.models[0]?.slug).toBe(MODEL_SLUG);
+  });
+
+  test('keeps variants sharing a slug and merges repeated endpoints of one provider', async () => {
+    const policy = { training: false, retainsPrompts: false, canPublish: false };
+    const standard = nvidiaModel();
+    const free = nvidiaModel();
+    if (!standard.endpoint || !free.endpoint) throw new Error('Expected provider endpoints');
+    standard.endpoint.variant = 'standard';
+    standard.endpoint.is_free = false;
+    standard.endpoint.data_policy = { training: false, retainsPrompts: false };
+    free.endpoint.variant = 'free';
+    free.endpoint.data_policy = { training: false, retainsPrompts: false };
+    const data: ProviderModelData = [
+      { provider: provider('nvidia', 'NVIDIA', policy), models: [standard, free] },
+    ];
+
+    await injectSnapshotModels(
+      {
+        [MODEL_SLUG]: {
+          id: MODEL_SLUG,
+          name: standard.name,
+          endpoints: [
+            {
+              provider_name: 'nvidia',
+              has_no_training: true,
+              has_zdr: true,
+              inference_regions: [{ geo_region: 'eu' }],
+            },
+            {
+              provider_name: 'nvidia',
+              has_no_training: false,
+              has_zdr: false,
+              inference_regions: [{ geo_region: 'us' }],
+            },
+          ],
+        },
+      },
+      data
+    );
+
+    expect(data[0]?.models).toEqual([standard, free]);
+    expect(standard.endpoint?.data_policy).toEqual({ training: true, retainsPrompts: true });
+    expect(free.endpoint?.data_policy).toEqual({ training: false, retainsPrompts: false });
+    expect(standard.endpoint?.vercel_inference_regions).toEqual(['us', 'eu']);
+  });
+
+  test('scales linearly with provider models and repeated endpoints', async () => {
+    async function countSlugAccesses(size: number) {
+      let accesses = 0;
+      const onSlugAccess = () => {
+        accesses += 1;
+      };
+      const models = Array.from({ length: size }, (_, index) =>
+        countedSlugModel(index === size - 1 ? MODEL_SLUG : `nvidia/filler-${index}`, onSlugAccess)
+      );
+      const data: ProviderModelData = [
+        {
+          provider: provider('nvidia', 'NVIDIA', {
+            training: false,
+            retainsPrompts: false,
+            canPublish: false,
+          }),
+          models,
+        },
+      ];
+      const endpoints: Endpoint[] = Array.from({ length: size }, () => ({
+        provider_name: 'nvidia',
+      }));
+
+      await injectSnapshotModels(
+        { [MODEL_SLUG]: { id: MODEL_SLUG, name: 'NVIDIA Nemotron 3 Super', endpoints } },
+        data
+      );
+      return accesses;
+    }
+
+    const small = await countSlugAccesses(24);
+    const large = await countSlugAccesses(48);
+
+    expect(small).toBeGreaterThan(0);
+    expect(large / small).toBeLessThan(3);
   });
 });
 
@@ -1024,6 +1168,8 @@ describe('injectVercelModels data policy of paid Vercel-only models under OpenRo
       retainsPrompts: true,
     });
     // Non-standard variants keep their own policy since Vercel serves the standard variant.
+    expect(minimaxModel.endpoint?.openrouter_required).toBeUndefined();
+    expect(freeVariant.endpoint?.openrouter_required).toBe(true);
     expect(freeVariant.endpoint?.data_policy).toEqual({
       training: false,
       retainsPrompts: false,
@@ -1080,6 +1226,33 @@ describe('injectVercelModels inference regions', () => {
   function regions(...geoRegions: string[]): Endpoint['inference_regions'] {
     return geoRegions.map(geo_region => ({ geo_region }));
   }
+
+  test('transcription requires OpenRouter even when Vercel lists the same provider', async () => {
+    const model = nvidiaModel();
+    model.slug = 'nvidia/transcribe';
+    model.input_modalities = ['audio'];
+    model.output_modalities = ['transcription'];
+    const data: ProviderModelData = [
+      { provider: provider('nvidia', 'NVIDIA', policy), models: [model] },
+    ];
+    await injectSnapshotModels(
+      {
+        [model.slug]: {
+          id: model.slug,
+          name: model.name,
+          endpoints: [
+            { provider_name: 'nvidia', inference_regions: regions('eu') },
+            { provider_name: 'baseten' },
+          ],
+        },
+      },
+      data
+    );
+
+    expect(model.endpoint?.openrouter_required).toBe(true);
+    expect(model.endpoint?.vercel_inference_regions).toBeUndefined();
+    expect(data).toHaveLength(1);
+  });
 
   test('records the known regions of each provider listing in a fixed order', async () => {
     const providerModelData = [

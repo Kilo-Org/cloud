@@ -5,9 +5,8 @@ import {
   DB_MIGRATION_LEASE_DEFAULT_TTL_SECONDS,
   DB_MIGRATION_LEASE_MAX_TTL_SECONDS,
   DB_MIGRATION_LEASE_MIN_TTL_SECONDS,
-  DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS,
-  DB_OPERATOR_STATEMENT_TIMEOUT_MIN_MS,
   DbMigrationLeaseTargetSchema,
+  DbOperatorStatementTimeoutMsSchema,
   GithubAppPermissionMapSchema,
   GithubRepositoryNameSchema,
   STS_RESERVED_SCOPES,
@@ -16,8 +15,10 @@ import {
   SecretNameSchema,
   STS_ENVIRONMENTS,
   StsEnvironmentSchema,
+  VERCEL_ISSUER_PREFIX,
   WorkloadNameSchema,
   isDbOperatorLeaseTarget,
+  isValidDbOperatorStatementTimeoutForTarget,
   type StsEnvironment,
   isRegisteredStsScope,
   scopeAudience,
@@ -30,7 +31,10 @@ import {
   CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID,
   type CloudflareDeployPins,
   DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING,
+  FLY_OIDC_ISSUER_PREFIX,
+  GCP_OIDC_ISSUER,
   GITHUB_APP_INSTALLATIONS,
+  GITHUB_OIDC_ISSUER,
   MINTING_FOLDER,
   MINTING_SECRET_NAMES,
 } from '../constants';
@@ -162,6 +166,12 @@ export const GithubIdentitySchema = z.strictObject({
   /** Require the listed workflow to run directly, not as or through a reusable workflow. */
   directWorkflow: z.literal(true).optional(),
   /**
+   * Require the token's `ref_protected` claim to be `"true"`: the run's ref has branch protection
+   * or a ruleset. It binds new attestations only and is left out of the identity digest, so
+   * turning it on never invalidates a token already minted under the policy.
+   */
+  requireRefProtected: z.literal(true).optional(),
+  /**
    * The top-level workflows whose runs may call a listed `jobWorkflowRefs` entry: the token's
    * `workflow_ref` must equal one of them. For a directly dispatched workflow the two are the
    * same file. Absent: any caller on a listed ref may use the policy.
@@ -261,7 +271,7 @@ const VercelEnvironmentSchema = z.literal('production');
 
 export type VercelEnvironment = z.infer<typeof VercelEnvironmentSchema>;
 
-export { VERCEL_ISSUER_PREFIX } from '@kilocode/sts-contracts';
+export { VERCEL_ISSUER_PREFIX };
 
 /**
  * Vercel function tokens after the custom-audience exchange (https://vercel.com/docs/oidc/reference).
@@ -296,6 +306,46 @@ export const PolicyIdentitySchema = z.discriminatedUnion('kind', [
   VercelIdentitySchema,
   GcpIdentitySchema,
 ]);
+
+/**
+ * The one per-kind issuer mapping shared by parsed policy identities and raw (unvalidated)
+ * policy documents, so lazy issuer indexing and token verification cannot drift apart.
+ */
+function issuerForIdentityKind(kind: string, org: unknown, teamSlug: unknown): string | null {
+  if (kind === 'fly-oidc')
+    return typeof org === 'string' ? `${FLY_OIDC_ISSUER_PREFIX}${org}` : null;
+  if (kind === 'vercel-oidc') {
+    return typeof teamSlug === 'string' ? `${VERCEL_ISSUER_PREFIX}${teamSlug}` : null;
+  }
+  return kind === 'github-oidc' ? GITHUB_OIDC_ISSUER : kind === 'gcp-oidc' ? GCP_OIDC_ISSUER : null;
+}
+
+/** The issuer a parsed policy identity accepts tokens from; null for a worker binding. */
+export function issuerForPolicyIdentity(identity: PolicyIdentity): string | null {
+  return issuerForIdentityKind(
+    identity.kind,
+    identity.kind === 'fly-oidc' ? identity.org : undefined,
+    identity.kind === 'vercel-oidc' ? identity.teamSlug : undefined
+  );
+}
+
+/**
+ * The issuer a raw (unvalidated) policy document names, read from its identity fields only.
+ * Returns null for a worker binding or a document whose identity cannot name an issuer; the lazy
+ * `byIssuer` lookup then never selects it, and the eager paths still reject the file.
+ */
+export function rawIssuerForPolicyDocument(document: unknown): string | null {
+  if (typeof document !== 'object' || document === null || Array.isArray(document)) return null;
+  const identity: unknown = Reflect.get(document, 'identity');
+  if (typeof identity !== 'object' || identity === null || Array.isArray(identity)) return null;
+  const kind: unknown = Reflect.get(identity, 'kind');
+  if (typeof kind !== 'string') return null;
+  return issuerForIdentityKind(
+    kind,
+    Reflect.get(identity, 'org'),
+    Reflect.get(identity, 'teamSlug')
+  );
+}
 
 function hasDuplicates(values: readonly string[]): boolean {
   return new Set(values).size !== values.length;
@@ -482,9 +532,12 @@ function matchesPinnedPolicy(policy: Policy, identity: GithubIdentity): boolean 
 
 export const CLOUDFLARE_DEPLOY_GRANT = 'cloudflare-deploy';
 
-/** The most unexpired Cloudflare deploy tokens, and mints per hour, a policy may allow. */
+/**
+ * The most unexpired Cloudflare deploy tokens, and mints per hour, a policy may allow. 30 an hour
+ * covers a publisher that runs once per main merge in the busiest hour.
+ */
 export const CLOUDFLARE_DEPLOY_MAX_ACTIVE_CEILING = 3;
-export const CLOUDFLARE_DEPLOY_MAX_PER_HOUR_CEILING = 12;
+export const CLOUDFLARE_DEPLOY_MAX_PER_HOUR_CEILING = 30;
 
 /**
  * The most mint requests one GitHub run attempt may make in an hour under a grant with
@@ -617,11 +670,44 @@ export const GITHUB_APP_TOKEN_GRANT = 'github-app-token';
 
 /** The most mints a GitHub job's grant may allow per hour, and per run attempt under `maxPerRun`. */
 export const GITHUB_APP_TOKEN_MAX_PER_HOUR_CEILING = 12;
-/**
- * The most mints a read-only Vercel grant may allow per hour: an admin page on a quiet deployment
- * cold starts a fresh function instance, and each instance mints once per token lifetime.
- */
+/** The most mints a read-only Vercel or non-fleet GCP grant may allow per hour. */
 export const GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING = 60;
+/**
+ * The most mints the pinned read-only KWF fixer fleet (`kwf-fixer` / `kwf-fixer-launcher` on
+ * `kwf-readonly`) may allow per hour at 64-worker / 120-launches-per-hour scale.
+ */
+export const KWF_READONLY_FLEET_MAX_PER_HOUR_CEILING = 240;
+export const KWF_READONLY_FLEET_WORKLOADS: readonly Readonly<{
+  workload: string;
+  serviceAccountEmail: string;
+  subject: string;
+}>[] = [
+  {
+    workload: 'kwf-fixer',
+    serviceAccountEmail: 'kwf-fixer@kilocode.iam.gserviceaccount.com',
+    subject: '102614159542622075779',
+  },
+  {
+    workload: 'kwf-fixer-launcher',
+    serviceAccountEmail: 'kwf-fixer-launcher@kilocode.iam.gserviceaccount.com',
+    subject: '100757197578204354553',
+  },
+];
+
+export function isPinnedKwfReadonlyFleetIdentity(
+  policy: Readonly<{ workload: string; identity: Policy['identity'] }>
+): boolean {
+  const { identity } = policy;
+  return (
+    identity.kind === 'gcp-oidc' &&
+    KWF_READONLY_FLEET_WORKLOADS.some(
+      pinned =>
+        pinned.workload === policy.workload &&
+        pinned.serviceAccountEmail === identity.serviceAccountEmail &&
+        pinned.subject === identity.subject
+    )
+  );
+}
 export const GITHUB_APP_TOKEN_MAX_PER_RUN_CEILING = 64;
 /** The most disjoint `github-app-token` entries one policy may list. */
 export const GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY = 4;
@@ -648,6 +734,23 @@ export const KWF_PUBLISHER_WORKLOAD = 'kwf-publisher';
 /** The exact GCP identity the one write grant is pinned to: a workload merely named `kwf-publisher` never qualifies. */
 export const KWF_PUBLISHER_SERVICE_ACCOUNT_EMAIL = 'kwf-publisher@kilocode.iam.gserviceaccount.com';
 export const KWF_PUBLISHER_GCP_SUBJECT = '105242345012212103847';
+/**
+ * The most mints the pinned `kwf-publisher` write grant may allow per hour: the fixer fleet's
+ * rate, since every fix it lands is one publish.
+ */
+export const KWF_PUBLISHER_MAX_PER_HOUR_CEILING = KWF_READONLY_FLEET_MAX_PER_HOUR_CEILING;
+
+export function isPinnedKwfPublisherIdentity(
+  policy: Readonly<{ workload: string; identity: Policy['identity'] }>
+): boolean {
+  const { identity } = policy;
+  return (
+    identity.kind === 'gcp-oidc' &&
+    policy.workload === KWF_PUBLISHER_WORKLOAD &&
+    identity.serviceAccountEmail === KWF_PUBLISHER_SERVICE_ACCOUNT_EMAIL &&
+    identity.subject === KWF_PUBLISHER_GCP_SUBJECT
+  );
+}
 export const KWF_PUBLISHER_PERMISSION_CAPS: Readonly<Record<string, 'read' | 'write'>> = {
   contents: 'write',
   pull_requests: 'write',
@@ -679,6 +782,54 @@ export const KILOCODE_RELEASE_COMMITTER_OWNER_ID = '201822503';
 export const KILOCODE_RELEASE_COMMITTER_ENVIRONMENT = 'release-commit-push';
 export const KILOCODE_RELEASE_COMMITTER_WORKFLOW_REF =
   'Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main';
+
+/**
+ * Hard pin for `ci-kwf-deps-bump`: only `Kilo-Org/kilo-workflow`'s `weekly-deps-bump.yml` on main,
+ * in the main-only protected GitHub environment `kwf-deps-bump`, running directly on `schedule` or
+ * `workflow_dispatch`, may mint a `kwf-publisher` installation token. The token is limited to
+ * `Kilo-Org/kilo-workflow` with `contents` and `pull_requests` at write and at most 4 mints/hour.
+ */
+export const KWF_DEPS_BUMP_WORKLOAD = 'ci-kwf-deps-bump';
+export const KWF_DEPS_BUMP_REPOSITORY = 'Kilo-Org/kilo-workflow';
+export const KWF_DEPS_BUMP_REPOSITORY_ID = '1318016543';
+export const KWF_DEPS_BUMP_OWNER_ID = '201822503';
+export const KWF_DEPS_BUMP_ENVIRONMENT = 'kwf-deps-bump';
+export const KWF_DEPS_BUMP_WORKFLOW_REF =
+  'Kilo-Org/kilo-workflow/.github/workflows/weekly-deps-bump.yml@refs/heads/main';
+export const KWF_DEPS_BUMP_ALLOWED_EVENTS = ['schedule', 'workflow_dispatch'] as const;
+export const KWF_DEPS_BUMP_MAX_PER_HOUR_CEILING = 4;
+
+export function isPinnedKwfDepsBumpIdentity(
+  policy: Readonly<{
+    workload: string;
+    identity: Policy['identity'];
+    environments: readonly string[];
+  }>
+): boolean {
+  const { identity } = policy;
+  return (
+    identity.kind === 'github-oidc' &&
+    policy.workload === KWF_DEPS_BUMP_WORKLOAD &&
+    policy.environments.length === 1 &&
+    policy.environments[0] === 'production' &&
+    identity.repository === KWF_DEPS_BUMP_REPOSITORY &&
+    identity.repositoryId === KWF_DEPS_BUMP_REPOSITORY_ID &&
+    identity.repositoryOwnerId === KWF_DEPS_BUMP_OWNER_ID &&
+    identity.environment === KWF_DEPS_BUMP_ENVIRONMENT &&
+    identity.refs.length === 1 &&
+    identity.refs[0] === GITHUB_PRODUCTION_REF &&
+    identity.jobWorkflowRefs.length === 1 &&
+    identity.jobWorkflowRefs[0] === KWF_DEPS_BUMP_WORKFLOW_REF &&
+    identity.directWorkflow === true &&
+    identity.requireRefProtected === true &&
+    identity.events.length > 0 &&
+    identity.events.every(event =>
+      (KWF_DEPS_BUMP_ALLOWED_EVENTS as readonly string[]).includes(event)
+    ) &&
+    identity.jobWorkflowEvents === undefined &&
+    identity.callerWorkflowRefs === undefined
+  );
+}
 
 /**
  * Hard pin for `kilo-env-sync`: only reusable `reconcile-env-vars.yml` runs in a repo's protected
@@ -730,7 +881,7 @@ export const GithubAppTokenGrantSchema = z.strictObject({
   installation: z.enum(GITHUB_APP_INSTALLATION_NAMES),
   repositories: z.array(GithubRepositoryNameSchema).min(1).max(32),
   permissions: GithubAppPermissionMapSchema,
-  maxPerHour: z.number().int().min(1).max(GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING),
+  maxPerHour: z.number().int().min(1).max(KWF_READONLY_FLEET_MAX_PER_HOUR_CEILING),
   /** Counts each GitHub run attempt instead, and allows it this many mints per hour. */
   maxPerRun: z.number().int().min(1).max(GITHUB_APP_TOKEN_MAX_PER_RUN_CEILING).optional(),
 });
@@ -781,19 +932,9 @@ export const DbMigrationLeaseGrantSchema = z.strictObject({
   maxPerRun: z.number().int().min(1).max(DB_MIGRATION_LEASE_MAX_PER_RUN_CEILING).default(2),
   maxPerHour: z.number().int().min(1).max(DB_MIGRATION_LEASE_MAX_PER_HOUR_CEILING).default(60),
   /** Operator targets only: the default `statement_timeout`, in milliseconds. */
-  defaultStatementTimeoutMs: z
-    .number()
-    .int()
-    .min(DB_OPERATOR_STATEMENT_TIMEOUT_MIN_MS)
-    .max(DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS)
-    .optional(),
+  defaultStatementTimeoutMs: DbOperatorStatementTimeoutMsSchema.optional(),
   /** Operator targets only: the largest `statement_timeout` a caller may request. */
-  maxStatementTimeoutMs: z
-    .number()
-    .int()
-    .min(DB_OPERATOR_STATEMENT_TIMEOUT_MIN_MS)
-    .max(DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS)
-    .optional(),
+  maxStatementTimeoutMs: DbOperatorStatementTimeoutMsSchema.optional(),
 });
 
 export type DbMigrationLeaseGrant = z.infer<typeof DbMigrationLeaseGrantSchema>;
@@ -1061,8 +1202,11 @@ function dbMigrationLeaseProblems(policy: Policy, entry: DbMigrationLeaseGrant):
   } else {
     if (
       entry.defaultStatementTimeoutMs !== undefined &&
-      entry.defaultStatementTimeoutMs >
-        (entry.maxStatementTimeoutMs ?? DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS)
+      !isValidDbOperatorStatementTimeoutForTarget(
+        entry.target,
+        entry.defaultStatementTimeoutMs,
+        entry.maxStatementTimeoutMs
+      )
     ) {
       problems.push(
         `dynamic ${DB_MIGRATION_LEASE_GRANT}: defaultStatementTimeoutMs is above maxStatementTimeoutMs`
@@ -1102,14 +1246,14 @@ function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): str
   const problems: string[] = [];
   const { identity } = policy;
   const isKwfPublisherGrant =
-    entry.installation === 'kwf-publisher' &&
-    identity.kind === 'gcp-oidc' &&
-    policy.workload === KWF_PUBLISHER_WORKLOAD &&
-    identity.serviceAccountEmail === KWF_PUBLISHER_SERVICE_ACCOUNT_EMAIL &&
-    identity.subject === KWF_PUBLISHER_GCP_SUBJECT;
-  if (entry.installation === 'kwf-publisher' && !isKwfPublisherGrant) {
+    entry.installation === 'kwf-publisher' && isPinnedKwfPublisherIdentity(policy);
+  const isKwfDepsBumpGrant =
+    entry.installation === 'kwf-publisher' && isPinnedKwfDepsBumpIdentity(policy);
+  const isKwfReadonlyFleetGrant =
+    entry.installation === 'kwf-readonly' && isPinnedKwfReadonlyFleetIdentity(policy);
+  if (entry.installation === 'kwf-publisher' && !isKwfPublisherGrant && !isKwfDepsBumpGrant) {
     problems.push(
-      `dynamic ${GITHUB_APP_TOKEN_GRANT}: kwf-publisher is only for the ${KWF_PUBLISHER_WORKLOAD} gcp-oidc workload`
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: kwf-publisher is only for the ${KWF_PUBLISHER_WORKLOAD} gcp-oidc or ${KWF_DEPS_BUMP_WORKLOAD} github-oidc workloads`
     );
   }
   const isKilocodeReleaseCommitterGrant =
@@ -1214,6 +1358,30 @@ function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): str
       }
     }
   }
+  if (isKwfDepsBumpGrant) {
+    if (entry.repositories.length !== 1 || entry.repositories[0] !== KWF_DEPS_BUMP_REPOSITORY) {
+      problems.push(
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: ${KWF_DEPS_BUMP_WORKLOAD} is limited to ${KWF_DEPS_BUMP_REPOSITORY}`
+      );
+    }
+    for (const name of Object.keys(entry.permissions)) {
+      if (name !== 'contents' && name !== 'pull_requests') {
+        problems.push(
+          `dynamic ${GITHUB_APP_TOKEN_GRANT}: ${KWF_DEPS_BUMP_WORKLOAD} holds ${name} at no access only`
+        );
+      }
+    }
+    if (entry.maxPerHour > KWF_DEPS_BUMP_MAX_PER_HOUR_CEILING) {
+      problems.push(
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: ${KWF_DEPS_BUMP_WORKLOAD} allows at most ${String(KWF_DEPS_BUMP_MAX_PER_HOUR_CEILING)} mints per hour`
+      );
+    }
+    if (entry.maxPerRun !== undefined) {
+      problems.push(
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: ${KWF_DEPS_BUMP_WORKLOAD} must not set maxPerRun`
+      );
+    }
+  }
   if (
     entry.installation === 'kwf-readonly' &&
     identity.kind !== 'vercel-oidc' &&
@@ -1237,6 +1405,16 @@ function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): str
     if (entry.maxPerRun !== undefined) {
       problems.push(
         `dynamic ${GITHUB_APP_TOKEN_GRANT}: a ${identity.kind} policy names no run, so it cannot set maxPerRun`
+      );
+    }
+    const maxAllowedPerHour = isKwfReadonlyFleetGrant
+      ? KWF_READONLY_FLEET_MAX_PER_HOUR_CEILING
+      : isKwfPublisherGrant
+        ? KWF_PUBLISHER_MAX_PER_HOUR_CEILING
+        : GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING;
+    if (entry.maxPerHour > maxAllowedPerHour) {
+      problems.push(
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: a ${identity.kind} policy allows at most ${String(maxAllowedPerHour)} mints per hour`
       );
     }
     for (const [name, level] of Object.entries(entry.permissions)) {
@@ -1332,13 +1510,36 @@ const CUSTOM_DOMAIN_CLOUD_WORKFLOWS: Readonly<Record<string, string>> = {
   'ci-deploy-uts': 'deploy-uts.yml',
   'ci-deploy-uts-feed': 'deploy-uts-feed.yml',
 };
-const KILOAPPS_IO_ZONE_ID = '9f7103cbcadbe93a052c120f231e8507';
-const KILO_STS_DEV_ZONE_ID = '9015982a6cbafaed20fc9ed84b5fdaca';
+const CLOUDFLARE_CUSTOM_DOMAIN_ZONE = 'kiloapps.io';
+const CLOUDFLARE_STS_ZONE = 'kilo-sts.dev';
 
-function matchesCustomDomainZones(policy: Policy, zones: readonly string[]): boolean {
+/**
+ * The reserved script-tag pins indexed both by tag and by script name, so non-owners are rejected
+ * whichever side of the mapping they borrow and an owner's mapping can be held to its pin.
+ */
+export function reservedScriptTagIndex(pins: CloudflareDeployPins): {
+  byTag: ReadonlyMap<string, { readonly script: string; readonly ownerWorkload: string }>;
+  byScript: ReadonlyMap<string, { readonly tag: string; readonly ownerWorkload: string }>;
+} {
+  const byTag = new Map<string, { readonly script: string; readonly ownerWorkload: string }>();
+  const byScript = new Map<string, { readonly tag: string; readonly ownerWorkload: string }>();
+  for (const [tag, reserved] of Object.entries(pins.reservedScriptTags)) {
+    byTag.set(tag, reserved);
+    byScript.set(reserved.script, { tag, ownerWorkload: reserved.ownerWorkload });
+  }
+  return { byTag, byScript };
+}
+
+function matchesCustomDomainZones(
+  policy: Policy,
+  zones: readonly string[],
+  pins: CloudflareDeployPins
+): boolean {
   if (!matchesCustomDomainDeployIdentity(policy)) return false;
-  if (policy.workload === 'ci-deploy-sts') return sameList(zones, [KILO_STS_DEV_ZONE_ID]);
-  return sameList(zones, [KILOAPPS_IO_ZONE_ID]);
+  const zoneName =
+    policy.workload === 'ci-deploy-sts' ? CLOUDFLARE_STS_ZONE : CLOUDFLARE_CUSTOM_DOMAIN_ZONE;
+  const zoneId = pins.namedZones[zoneName];
+  return zoneId !== undefined && sameList(zones, [zoneId]);
 }
 
 function matchesCustomDomainDeployIdentity(policy: Policy): boolean {
@@ -1507,6 +1708,7 @@ function cloudflareDeployProblems(
       `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: CLOUDFLARE_DEPLOY_PINS pins no reserved script tags`
     );
   }
+  const reservedPins = reservedScriptTagIndex(pins);
   const { scriptTags } = entry;
   if (scriptTags !== undefined) {
     for (const [script, tag] of Object.entries(scriptTags)) {
@@ -1515,15 +1717,19 @@ function cloudflareDeployProblems(
           `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: scriptTags maps ${script}, which intendedScripts does not list`
         );
       }
-      const reserved = Object.hasOwn(pins.reservedScriptTags, tag)
-        ? pins.reservedScriptTags[tag]
-        : undefined;
+      const reserved = reservedPins.byTag.get(tag);
       if (
         reserved !== undefined &&
         (policy.workload !== reserved.ownerWorkload || script !== reserved.script)
       ) {
         problems.push(
           `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: scriptTags maps ${script} to the script tag of ${reserved.script}, which is reserved for ${reserved.ownerWorkload}`
+        );
+      }
+      const reservedScript = reservedPins.byScript.get(script);
+      if (reservedScript !== undefined && policy.workload !== reservedScript.ownerWorkload) {
+        problems.push(
+          `workload ${policy.workload} maps the ${script} script tag; only ${reservedScript.ownerWorkload} may`
         );
       }
     }
@@ -1544,6 +1750,15 @@ function cloudflareDeployProblems(
     if (pins.perWorkerScriptsGroup.id === pins.scriptsWriteGroupId) {
       problems.push(
         `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: the pins name one group as both the account-wide and the per-Worker script group`
+      );
+    }
+  }
+  // Each reserved owner's cloudflare-deploy grant must map its script to its pinned tag in lockstep.
+  for (const [tag, reserved] of Object.entries(pins.reservedScriptTags)) {
+    if (reserved.ownerWorkload !== policy.workload) continue;
+    if (entry.scriptTags?.[reserved.script] !== tag) {
+      problems.push(
+        `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: ${policy.workload} must map its reserved script ${reserved.script} to the reserved script tag ${tag}`
       );
     }
   }
@@ -1622,7 +1837,7 @@ function cloudflareDeployProblems(
     if (
       group.id === CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID &&
       entry.intendedRoutes.length === 0 &&
-      !matchesCustomDomainZones(policy, entry.zones)
+      !matchesCustomDomainZones(policy, entry.zones, pins)
     ) {
       problems.push(
         `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: Workers Routes Write requires zone patterns in intendedRoutes or a pinned Custom Domain workload and zone`
@@ -1639,20 +1854,30 @@ function cloudflareDeployProblems(
       );
     }
     if (
-      !pins.allowedGroups.some(allowed => allowed.id === group.id && allowed.scope === group.scope)
+      !pins.allowedGroups.some(
+        allowed =>
+          allowed.id === group.id && allowed.scope === group.scope && allowed.name === group.name
+      )
     ) {
       problems.push(
-        `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: permission group ${group.id} (${group.scope}) is not an allowed deploy group (CLOUDFLARE_DEPLOY_PINS)`
+        `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: permission group ${group.id} (${group.name}, ${group.scope}) is not an allowed deploy group (CLOUDFLARE_DEPLOY_PINS)`
       );
     }
   }
+  const stsZoneId = pins.namedZones[CLOUDFLARE_STS_ZONE];
+  if (entry.zones.length > 0 && stsZoneId === undefined) {
+    problems.push(
+      `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: CLOUDFLARE_DEPLOY_PINS pins no ${CLOUDFLARE_STS_ZONE} zone; cannot enforce its reservation`
+    );
+  }
   for (const zone of entry.zones) {
     if (
-      zone === KILO_STS_DEV_ZONE_ID &&
+      stsZoneId !== undefined &&
+      zone === stsZoneId &&
       !(policy.workload === 'ci-deploy-sts' && matchesCustomDomainDeployIdentity(policy))
     ) {
       problems.push(
-        `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: zone ${KILO_STS_DEV_ZONE_ID} (kilo-sts.dev) is reserved for ci-deploy-sts`
+        `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: zone ${stsZoneId} (${CLOUDFLARE_STS_ZONE}) is reserved for ci-deploy-sts`
       );
     }
     for (const environment of policy.environments) {

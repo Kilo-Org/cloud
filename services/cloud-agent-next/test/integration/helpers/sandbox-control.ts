@@ -15,6 +15,19 @@ import {
 } from '../../../src/control-plane/sandbox/sandbox-processes.js';
 import { MAINTENANCE_ALARM_AT_KEY } from '../../../src/control-plane/socket-alarm.js';
 import { SandboxControlV2 } from '../../../src/control-plane/sandbox/sandbox-do.js';
+import {
+  readWorkspaceNetworkSecretGrants,
+  replaceWorkspaceNetworkSecretGrants,
+} from '../../../src/control-plane/sandbox/network-secret-snapshot.js';
+import {
+  issueWorkspacePrepareGrant,
+  readWorkspacePrepareGrant,
+} from '../../../src/control-plane/sandbox/workspace-grant.js';
+import {
+  adoptWorkspaceSpec,
+  beginWorkspacePrepare,
+  readWorkspaceSpec,
+} from '../../../src/control-plane/sandbox/workspace-spec.js';
 import type { createAwsSandboxEgress } from '../../../src/egress/aws-sandbox-context.js';
 import type { ProviderAdapter } from '../../../src/sandbox-control/provider.js';
 import {
@@ -414,6 +427,87 @@ export function seedProcessSignal(
   });
 }
 
+/** Stores a sandbox v1 workspace preparing one attempt with deadline `deadlineAt`. */
+export function seedWorkspacePrepare(
+  state: DurableObjectState,
+  input: {
+    workspaceId: string;
+    directory: string;
+    userId: string;
+    allocationGeneration: string;
+    deadlineAt: number;
+  }
+): void {
+  const db = sandboxDb(state);
+  adoptWorkspaceSpec(db, {
+    workspaceId: input.workspaceId,
+    contract: 'sandbox_v1',
+    origin: 'sandbox-v1',
+    spec: {
+      mode: 'blank',
+      directory: input.directory,
+      owner: { userId: input.userId, orgId: null },
+      provider: 'kilo-managed',
+      providerBinding: { kind: 'cloudflare-containers' },
+      allocation: 'cloudflare-containers-standard-3',
+      payer: { type: 'user', id: input.userId },
+      placement: {},
+      repositories: [],
+      environment: null,
+      environmentSetupCommandCount: 0,
+      environmentId: null,
+      profileId: null,
+      label: null,
+      idleTimeoutMs: null,
+    },
+  });
+  beginWorkspacePrepare(db, {
+    allocationGeneration: input.allocationGeneration,
+    deadlineAt: input.deadlineAt,
+  });
+}
+
+/** Stores a setup/Git grant and its paired workspace network-secret grant. */
+export function seedWorkspacePrepareGrant(
+  state: DurableObjectState,
+  input: { workspaceId: string; sandboxId: string; expiresAt: number }
+): void {
+  const db = sandboxDb(state);
+  replaceWorkspaceNetworkSecretGrants(db, {
+    workspaceId: input.workspaceId,
+    sandboxId: input.sandboxId,
+    secrets: {
+      SERVICE_TOKEN: {
+        envelope: {
+          encryptedData: 'invented-ciphertext',
+          encryptedDEK: 'invented-key',
+          algorithm: 'rsa-aes-256-gcm',
+          version: 1,
+        },
+        allowedHosts: ['api.example.com'],
+      },
+    },
+    excludedUrls: [],
+  });
+  issueWorkspacePrepareGrant(db, {
+    workspaceId: input.workspaceId,
+    gitHost: null,
+    networkSecretNames: ['SERVICE_TOKEN'],
+    issuedAt: input.expiresAt - 1,
+    expiresAt: input.expiresAt,
+  });
+}
+
+/** The stored workspace preparation state and its paired grants. */
+export function readWorkspaceObligations(state: DurableObjectState, workspaceId: string) {
+  const db = sandboxDb(state);
+  return {
+    workspace: readWorkspaceSpec(db),
+    grant: readWorkspacePrepareGrant(db),
+    networkSecretGrants: readWorkspaceNetworkSecretGrants(db, workspaceId),
+  };
+}
+
 /** Stores a workspace stop the chat's Session DO has not acknowledged, sent again at `dueAt`. */
 export function seedPendingWorkspaceStop(
   state: DurableObjectState,
@@ -449,13 +543,16 @@ export function readWorkspaceDeletionRetry(state: DurableObjectState): number | 
   return state.storage.kv.get<number>(WORKSPACE_DELETION_RETRY_AT_KEY);
 }
 
-/** Calls `observe` each time the DO writes the alarm, until the test ends. */
-export function observeAlarmWrites(state: DurableObjectState, observe: () => void): void {
+/** Calls `observe` with the instant each time the DO writes the alarm, until the test ends. */
+export function observeAlarmWrites(
+  state: DurableObjectState,
+  observe: (at: number | Date) => void
+): void {
   const storage = state.storage;
   const setAlarm = storage.setAlarm;
   Object.assign(storage, {
     setAlarm: (...args: Parameters<DurableObjectStorage['setAlarm']>) => {
-      observe();
+      observe(args[0]);
       return Reflect.apply(setAlarm, storage, args) as Promise<void>;
     },
   });

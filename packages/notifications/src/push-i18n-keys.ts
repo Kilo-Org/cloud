@@ -129,10 +129,11 @@ const ACCOUNT_SECURITY_PUSH_KEY_PAIRS = ACCOUNT_SECURITY_EVENTS.flatMap(event =>
 /**
  * The shared title entry of each push kind, by the `i18nKey` the push names.
  *
- * A kind joins this map when the copy it shows belongs to no single event: the
+ * A kind joins this map when the copy it shows is shared across contexts: the
  * security lifecycle notice announces the product name, and both session kinds
- * announce the session title. Every other kind keeps its own
- * `<i18nKey>.title`.
+ * announce the session title. Each account-security event also joins here so
+ * its event-specific title is shared across contexts. Every other kind keeps
+ * its own `<i18nKey>.title`.
  */
 const SHARED_TITLE_KEYS: ReadonlyMap<string, PushCatalogKey> = new Map([
   [SECURITY_LIFECYCLE_I18N_KEY, GENERIC_PUSH_TITLE_KEY],
@@ -146,8 +147,9 @@ const SHARED_TITLE_KEYS: ReadonlyMap<string, PushCatalogKey> = new Map([
  *
  * The three security-finding kinds differ only in their title line, so they
  * read one body entry. The lifecycle notice states a status change, which is
- * the generic security-update sentence. Every other kind keeps its own
- * `<i18nKey>.body`.
+ * the generic security-update sentence. Each account-security event also joins
+ * here, reading its context's body entry shared across events. Every other kind
+ * keeps its own `<i18nKey>.body`.
  */
 const SHARED_BODY_KEYS: ReadonlyMap<string, PushCatalogKey> = new Map([
   [SECURITY_LIFECYCLE_I18N_KEY, SECURITY_LIFECYCLE_BODY_KEY],

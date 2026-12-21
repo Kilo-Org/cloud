@@ -21,11 +21,18 @@
  */
 
 import { Hono, type Context } from 'hono';
-import type { Env, CodeReviewRequest, CodeReviewResponse } from './types';
+import {
+  CodeReviewRequestSchema,
+  RetryFreshRequestSchema,
+  type Env,
+  type CodeReviewRequest,
+  type CodeReviewResponse,
+} from './types';
 import { createErrorHandler, createNotFoundHandler } from '@kilocode/worker-utils';
 import {
   CANCEL_REVIEW_TERMINAL_REASONS,
   type CancelReviewTerminalReason,
+  type CodeReviewWorkerActionResponse,
 } from '@kilocode/app-shared/code-review';
 import { doNameForAttempt } from './do-name';
 import {
@@ -61,23 +68,18 @@ app.use('*', createBackendAuth<HonoEnv>());
 
 // Route: POST /review
 app.post(REVIEW_ROUTES.dispatch.path, async (c: Context<HonoEnv>) => {
-  let body: CodeReviewRequest;
-
+  let rawBody: unknown;
   try {
-    body = await c.req.json();
+    rawBody = await c.req.json();
   } catch {
     return c.json({ error: 'Invalid JSON body' }, 400);
   }
 
-  // Validate required fields
-  if (!body.reviewId || !body.authToken || !body.sessionInput || !body.owner) {
-    return c.json(
-      {
-        error: 'Missing required fields: reviewId, authToken, sessionInput, owner',
-      },
-      400
-    );
+  const parsed = CodeReviewRequestSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid review request body' }, 400);
   }
+  const body: CodeReviewRequest = parsed.data;
 
   if (
     body.sessionInput.platform === 'bitbucket' &&
@@ -214,7 +216,7 @@ app.post(REVIEW_ROUTES.cancel.path, async (c: Context<HonoEnv>) => {
   // Cancel via RPC
   const result = await c.env.CODE_REVIEW_ORCHESTRATOR.get(id).cancel(reason, terminalReason);
 
-  return c.json({ success: result, reviewId });
+  return c.json({ success: result, reviewId } satisfies CodeReviewWorkerActionResponse);
 });
 
 /**
@@ -236,18 +238,18 @@ app.post(REVIEW_ROUTES.retryFresh.path, async (c: Context<HonoEnv>) => {
     return c.json({ error: 'reviewId parameter required' }, 400);
   }
 
-  let body: {
-    sessionId?: string;
-    reason?: string;
-    authToken?: string;
-    failedAttemptId?: string;
-    retryAttemptId?: string;
-  };
+  let rawBody: unknown;
   try {
-    body = await c.req.json();
+    rawBody = await c.req.json();
   } catch {
     return c.json({ error: 'Invalid JSON body' }, 400);
   }
+
+  const parsed = RetryFreshRequestSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return c.json({ error: 'Invalid retry-fresh request body' }, 400);
+  }
+  const body = parsed.data;
 
   const reason = body.reason;
   if (!reason) {
@@ -304,7 +306,7 @@ app.post(REVIEW_ROUTES.retryFresh.path, async (c: Context<HonoEnv>) => {
     retryAttemptId: body.retryAttemptId,
   });
 
-  return c.json({ success: result, reviewId });
+  return c.json({ success: result, reviewId } satisfies CodeReviewWorkerActionResponse);
 });
 
 // Health check endpoint

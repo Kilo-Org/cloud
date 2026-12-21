@@ -28,31 +28,45 @@
  *   {@link ATTRIBUTION_WAIT_MS} for an announcement, then pass if none came.
  * - A referrer naming no agent tab: another page's download. Pass.
  */
+import { z } from 'zod';
 
-/** The step a download belongs to: the exact binding a step token is issued against. */
-export interface DownloadStep {
-  readonly argumentHash: string;
-  /** How a report names the step: `click on 'Download report'`, `navigation to https://…`. */
-  readonly description: string;
-  /** The element the gate classified this step on, when it classified one: an approval for its file binds it too. */
-  readonly element?: string | undefined;
-  /** The noun a report tells the model to repeat: `click`, `navigation`. */
-  readonly noun: string;
-  /**
-   * The origin a refusal names for this step: the origin of the call that ran it, which is what the
-   * model's next call is judged against.
-   */
-  readonly origin: string;
+/** A schema's optional key that the runtime type always carries, as `Value | undefined`. */
+type RequiredUndefined<Shape, Key extends keyof Shape> = Shape extends unknown
+  ? Omit<Shape, Key> & {
+      readonly [Prop in Key]-?: Exclude<Shape[Prop], undefined> | undefined;
+    }
+  : never;
+
+/**
+ * The step a download belongs to: the exact binding a step token is issued against.
+ *
+ * This schema is the single source of truth for both the runtime step and its `storage.session` record.
+ */
+export const downloadStepSchema = z.object({
+  argumentHash: z.string(),
   /**
    * The origin the gate bound this step's approval under: the sensitive element's or focused field's
    * own frame origin when the gate classified one. A file approval issued for this step binds it, so
    * the retry carries the binding the gate recomputes.
    */
-  readonly boundOrigin?: string | undefined;
-  readonly session: string;
-  readonly tabId: number;
-  readonly toolName: string;
-}
+  boundOrigin: z.string().optional(),
+  /** How a report names the step: `click on 'Download report'`, `navigation to https://…`. */
+  description: z.string(),
+  /** The element the gate classified this step on, when it classified one: an approval for its file binds it too. */
+  element: z.string().optional(),
+  /** The noun a report tells the model to repeat: `click`, `navigation`. */
+  noun: z.string(),
+  /**
+   * The origin a refusal names for this step: the origin of the call that ran it, which is what the
+   * model's next call is judged against.
+   */
+  origin: z.string(),
+  session: z.string(),
+  tabId: z.number(),
+  toolName: z.string(),
+});
+
+export type DownloadStep = Readonly<z.infer<typeof downloadStepSchema>>;
 
 /** The browser announced a download on an agent tab, before its item existed. */
 export interface DownloadHoldAnnouncement {
@@ -79,18 +93,22 @@ export interface DownloadHoldItem {
   readonly url?: string;
 }
 
-/** One download a session still owes the model an answer for. */
-export interface DownloadHoldReport {
-  readonly filename: string;
+/** One download a session still owes the model an answer for: the runtime shape and its record schema. */
+export const downloadHoldReportSchema = z.object({
+  filename: z.string(),
   /** The browser may have saved it: a refusal must never read as "nothing was written". */
-  readonly kept: boolean;
+  kept: z.boolean(),
   /** When the hold decided it, so a call can tell its own refusal from an earlier call's. */
-  readonly since: number;
-  readonly step: DownloadStep | undefined;
-  readonly tabId: number;
+  since: z.number(),
+  step: downloadStepSchema.optional(),
+  tabId: z.number(),
   /** The url the browser named it by, so the approval the report asks for names the same file. */
-  readonly url: string | undefined;
-}
+  url: z.string().optional(),
+});
+
+export type DownloadHoldReport = Readonly<
+  RequiredUndefined<z.infer<typeof downloadHoldReportSchema>, 'step' | 'url'>
+>;
 
 /**
  * What an approval buys. The approval covers one file alone, so a second
@@ -101,39 +119,41 @@ export interface DownloadHoldReport {
  * human approved. Every other scheme (`blob:`, `data:`) gets a fresh url per
  * click, so it is identified by its scheme and file name.
  */
-export type DownloadTarget =
-  | {
-      readonly kind: 'scheme';
-      readonly name?: string | undefined;
-      readonly scheme: string;
-    }
-  | { readonly kind: 'url'; readonly page?: string | undefined; readonly url: string }
+export const downloadTargetSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('scheme'), name: z.string().optional(), scheme: z.string() }),
+  z.object({ kind: z.literal('url'), page: z.string().optional(), url: z.string() }),
   /** One url alone, never its page: a refusal whose own file is unknown arms only the file the browser named. */
-  | { readonly kind: 'exact'; readonly url: string };
+  z.object({ kind: z.literal('exact'), url: z.string() }),
+]);
+
+export type DownloadTarget = Readonly<z.infer<typeof downloadTargetSchema>>;
 
 /**
  * A session's approval. `armed` while its token lives — a human may take a
  * minute to answer — and `spent` once the one file it bought has landed, which
  * is what refuses a second file from the same gesture.
  */
-export type ApprovalNeed =
-  | {
-      readonly expiresAt: number;
-      readonly kind: 'armed';
-      readonly session: string;
-      readonly step: DownloadStep | undefined;
-      readonly tabId: number;
-      readonly target: DownloadTarget;
-    }
-  | {
-      readonly filename: string;
-      readonly itemId: number;
-      readonly kind: 'spent';
-      readonly session: string;
-      readonly step: DownloadStep | undefined;
-      readonly tabId: number;
-      readonly target: DownloadTarget;
-    };
+export const approvalNeedSchema = z.discriminatedUnion('kind', [
+  z.object({
+    expiresAt: z.number(),
+    kind: z.literal('armed'),
+    session: z.string(),
+    step: downloadStepSchema.optional(),
+    tabId: z.number(),
+    target: downloadTargetSchema,
+  }),
+  z.object({
+    filename: z.string(),
+    itemId: z.number(),
+    kind: z.literal('spent'),
+    session: z.string(),
+    step: downloadStepSchema.optional(),
+    tabId: z.number(),
+    target: downloadTargetSchema,
+  }),
+]);
+
+export type ApprovalNeed = Readonly<RequiredUndefined<z.infer<typeof approvalNeedSchema>, 'step'>>;
 
 /** Why the hold cannot prove a file is gone: the report then says it may have been saved. */
 export type EscapedReason = 'cancel-failed' | 'complete' | 'unobserved';
@@ -198,15 +218,19 @@ export type TrackedDownload =
 /** What the listener answers Chrome: `suggest` exactly once, and whether the answer is deferred. */
 export type SuggestFilename = (override?: { readonly filename?: string }) => void;
 
-/** One agent tab the hold may attribute a download to. */
-export interface DownloadHoldTab {
+/** One agent tab the hold may attribute a download to: the runtime shape and its record schema. */
+export const downloadHoldTabSchema = z.object({
   /** The page it is on, for the referrer comparison. */
-  readonly page: string;
-  readonly session: string;
+  page: z.string(),
+  session: z.string(),
   /** The download-capable step that last ran on it: what a refusal names and its token binds. */
-  readonly step: DownloadStep | undefined;
-  readonly tabId: number;
-}
+  step: downloadStepSchema.optional(),
+  tabId: z.number(),
+});
+
+export type DownloadHoldTab = Readonly<
+  RequiredUndefined<z.infer<typeof downloadHoldTabSchema>, 'step'>
+>;
 
 /**
  * What a call has seen of a download, as one state rather than a pair of flags.
@@ -444,14 +468,6 @@ export interface DownloadHoldNavigation {
   readonly until: number;
 }
 
-const waitFor = (milliseconds: number): Promise<void> => {
-  const { promise, resolve } = Promise.withResolvers<void>();
-
-  setTimeout(resolve, milliseconds);
-
-  return promise;
-};
-
 export const createDownloadHold = ({
   cancel,
   now = Date.now,
@@ -480,6 +496,32 @@ export const createDownloadHold = ({
   const watched = new Set<string>();
   /** The files each tab has already had decided, by the url the browser named: what a late announcement belongs to. */
   const settledFiles = new Map<number, SettledFile[]>();
+  /** Calls waiting for an announcement that may name their item's tab. */
+  const announcementWaiters = new Set<() => void>();
+  /** Calls waiting for a decision or deadline to change what their settle sees. */
+  const settleWaiters = new Set<() => void>();
+
+  /** Wakes every waiter in the set; each waiter removes itself as it wakes. */
+  const wakeWaiters = (waiters: Set<() => void>): void => {
+    for (const wake of waiters) {
+      wake();
+    }
+  };
+
+  /** Waits until either a waiter event wakes this call or the exact deadline arrives. */
+  const waitForWake = (waiters: Set<() => void>, milliseconds: number): Promise<void> => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    const finish = (): void => {
+      clearTimeout(timer);
+      waiters.delete(finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, Math.max(0, milliseconds));
+
+    waiters.add(finish);
+
+    return promise;
+  };
 
   const announcementKey = (download: DownloadHoldAnnouncement): string =>
     download.guid === undefined || download.guid === ''
@@ -783,7 +825,7 @@ export const createDownloadHold = ({
       tabId: state.tabId,
       url: state.url,
     });
-    noteSettled(state.tabId, state.url, state.since);
+    wakeWaiters(settleWaiters);
     suggest();
   };
 
@@ -813,7 +855,7 @@ export const createDownloadHold = ({
     suggest();
     report(settled);
     tracked.set(state.itemId, settled);
-    noteSettled(state.tabId, state.url, state.since);
+    wakeWaiters(settleWaiters);
   };
 
   /** The state a cancelled item settled into: `blocked`, or `escaped` when the browser says otherwise. */
@@ -883,12 +925,14 @@ export const createDownloadHold = ({
         }
       }
 
-      if (now() >= until) {
+      const remaining = until - now();
+
+      if (remaining <= 0) {
         return undefined;
       }
 
-      // eslint-disable-next-line no-await-in-loop -- one bounded poll for the announcement Chrome sends first
-      await waitFor(HOLD_POLL_MS);
+      // eslint-disable-next-line no-await-in-loop -- an announcement wakes this immediately; the timer is the bound
+      await waitForWake(announcementWaiters, remaining);
     }
   };
 
@@ -925,7 +969,11 @@ export const createDownloadHold = ({
       url,
     };
 
+    // Remember the file as decided before the async cancel below: the browser can announce the very same
+    // download while the cancel is still in flight, and that announcement is this item's own event.
+    noteSettled(state.tabId, state.url, state.since);
     tracked.set(item.id, state);
+    wakeWaiters(settleWaiters);
 
     if (armed === undefined) {
       void block(state, suggest);
@@ -1058,6 +1106,8 @@ export const createDownloadHold = ({
         list.push(entry);
       }
 
+      wakeWaiters(announcementWaiters);
+      wakeWaiters(settleWaiters);
       watch(entry);
     },
     arm: need => {
@@ -1076,10 +1126,17 @@ export const createDownloadHold = ({
         }
       }
 
+      let changed = false;
+
       for (const [itemId, state] of tracked) {
         if (state.need.session === session) {
           tracked.delete(itemId);
+          changed = true;
         }
+      }
+
+      if (changed) {
+        wakeWaiters(settleWaiters);
       }
     },
     drain: session => {
@@ -1089,10 +1146,17 @@ export const createDownloadHold = ({
 
       // A decided item is remembered until its report is read: a diagnostic reads
       // the states, and a session that has read its reports needs nothing more.
+      let changed = false;
+
       for (const [itemId, state] of tracked) {
         if (state.need.session === session && state.kind !== 'held') {
           tracked.delete(itemId);
+          changed = true;
         }
+      }
+
+      if (changed) {
+        wakeWaiters(settleWaiters);
       }
 
       return reports;
@@ -1116,52 +1180,80 @@ export const createDownloadHold = ({
       let decidedSeen = '';
 
       for (;;) {
-        const states = [...tracked.values()].filter(
-          one => one.need.session === session && one.since >= window.since
-        );
-        const decided = states.filter(one => one.kind !== 'held');
-        const signature = decided.map(one => `${String(one.itemId)}:${one.kind}`).join(',');
+        let stateCount = 0;
+        let decidedCount = 0;
+        let signature = '';
+
+        for (const one of tracked.values()) {
+          if (one.need.session === session && one.since >= window.since) {
+            stateCount += 1;
+
+            if (one.kind !== 'held') {
+              decidedCount += 1;
+              const entry = `${String(one.itemId)}:${one.kind}`;
+              signature = signature === '' ? entry : `${signature},${entry}`;
+            }
+          }
+        }
 
         if (signature !== decidedSeen) {
           decidedSeen = signature;
-          decidedAt = decided.length === 0 ? undefined : now();
+          decidedAt = decidedCount === 0 ? undefined : now();
         }
 
+        const at = now();
         // One gesture can hand the browser several files: a decision that stopped the first is not the whole answer
         // While the click's other item is still on its way, so the call keeps listening until the gesture has been
         // Quiet for the window, or the call's own bound is spent.
-        const quiet = decidedAt !== undefined && now() - decidedAt >= SETTLE_QUIET_MS;
+        const quiet = decidedAt !== undefined && at - decidedAt >= SETTLE_QUIET_MS;
 
-        if (decided.length > 0 && decided.length === states.length && (now() >= until || quiet)) {
+        if (decidedCount > 0 && decidedCount === stateCount && (at >= until || quiet)) {
           return 'decided';
         }
 
-        const sign = window.sign();
+        let sign: DownloadSign = 'none';
 
-        // A download started: the browser creates the item a moment after it announces the file, so the call
-        // Waits for that item instead of answering before it exists.
-        if (sign === 'download') {
-          signed = true;
+        if (stateCount === 0 && !signed) {
+          sign = window.sign();
+
+          // A download started: the browser creates the item a moment after it announces the file, so the call
+          // Waits for that item instead of answering before it exists.
+          if (sign === 'download') {
+            signed = true;
+          }
         }
 
-        if (now() >= until) {
+        if (at >= until) {
           // A decision this call owns is its answer; an item of its own it could not decide, or a file the browser
           // Announced and never created, may exist; nothing at all is a call that started no download.
-          if (decided.length > 0) {
+          if (decidedCount > 0) {
             return 'decided';
           }
 
-          return states.length > 0 || signed ? 'waiting_for_item' : 'no_sign';
+          return stateCount > 0 || signed ? 'waiting_for_item' : 'no_sign';
         }
 
         // An item of this call exists and its decision is not written yet: the call may not answer over it, however
         // The announcement fared — the item itself is proof the browser started the file.
-        if (states.length === 0 && !signed && sign !== 'pending' && now() >= graceUntil) {
+        if (stateCount === 0 && !signed && sign !== 'pending' && at >= graceUntil) {
           return 'no_sign';
         }
 
-        // eslint-disable-next-line no-await-in-loop -- one bounded poll for this call's own decision
-        await waitFor(HOLD_POLL_MS);
+        let delay = until - at;
+
+        if (decidedCount > 0 && decidedCount === stateCount && decidedAt !== undefined) {
+          delay = Math.min(delay, decidedAt + SETTLE_QUIET_MS - at);
+        } else if (stateCount === 0 && !signed) {
+          if (graceUntil > at) {
+            delay = Math.min(delay, graceUntil - at);
+          } else if (sign === 'pending') {
+            // An external Document is still answering: re-check its sign on a bounded cadence until the deadline.
+            delay = Math.min(delay, HOLD_POLL_MS);
+          }
+        }
+
+        // eslint-disable-next-line no-await-in-loop -- decisions and announcements wake this; the timer is the next deadline
+        await waitForWake(settleWaiters, delay);
       }
     },
     tab: input => {

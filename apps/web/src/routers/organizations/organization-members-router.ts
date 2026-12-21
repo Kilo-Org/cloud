@@ -1,8 +1,10 @@
 import { AUTHORITY_HOLD_CHUNK_SIZE, KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 
 import {
+  cleanupRemovedMemberInstances,
   organizationMembershipRemoval,
   removeUserFromOrganization,
+  type RemovedMemberInstance,
 } from '@/lib/organizations/organization-member-removal';
 import {
   membershipRemovedEvent,
@@ -30,6 +32,7 @@ import {
   ORGANIZATION_MISSING_MESSAGE,
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { lockOrganizationGroupPolicy } from '@kilocode/web-shared/lib/organizations/organization-groups';
+import { OrganizationSsoDomainMismatchError } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { updateOrganizationUserLimit } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import {
   organization_memberships,
@@ -81,13 +84,12 @@ import {
 } from '@kilocode/db/external-side-effect-outbox';
 import { TRPCError } from '@trpc/server';
 import { and, eq, gt, inArray, isNull } from 'drizzle-orm';
+import pLimit from 'p-limit';
 import { randomUUID } from 'node:crypto';
 import * as z from 'zod';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { successResult } from '@kilocode/web-shared/lib/maybe-result';
-import { destroyOrgInstancesForUser } from '@/lib/kiloclaw/instance-registry';
-import { KiloClawInternalClient } from '@/lib/kiloclaw/kiloclaw-internal-client';
 import { invalidateOrganizationSessionAccess } from '@/lib/session-ingest-client';
 import {
   OrganizationRoleSchema,
@@ -132,6 +134,7 @@ const OWNER_AUTHORITY_MESSAGE = 'Only an organization owner can manage owners';
 type OwnerAuthority = { elevated: boolean; staffAdmitted: boolean };
 
 const OWNER_AUTHORITY_AUDIT_ACTION = 'organization.owner_authority.elevate' as const;
+const POST_COMMIT_INVALIDATION_CONCURRENCY = 10;
 
 /**
  * Records one resolver-level staff admission observed after the middleware
@@ -352,44 +355,6 @@ async function readOrgMemberWithBotFlag(
       )
     );
   return member;
-}
-
-/** KiloClaw instance cleanup after a member removal (existing behavior, extracted). */
-async function cleanupRemovedMemberInstances(
-  memberId: string,
-  organizationId: string
-): Promise<void> {
-  // Runs after the membership deletion transaction commits.
-  // Fire-and-forget worker calls — Postgres rows are already soft-deleted,
-  // so even if worker calls fail the instance is "dead" from the platform
-  // perspective and reconciliation will clean up.
-  try {
-    const destroyedInstances = await destroyOrgInstancesForUser(memberId, organizationId);
-    if (destroyedInstances.length > 0) {
-      const client = new KiloClawInternalClient();
-      const results = await Promise.allSettled(
-        destroyedInstances.map(({ instanceId }) =>
-          client.destroy(memberId, instanceId, { reason: 'org_member_cleanup' })
-        )
-      );
-      for (const [i, result] of results.entries()) {
-        if (result.status === 'rejected') {
-          console.error(
-            `[kiloclaw-org] Failed to destroy worker instance ${destroyedInstances[i].instanceId} for removed member ${memberId}:`,
-            result.reason
-          );
-        }
-      }
-      console.log(
-        `[kiloclaw-org] Destroyed ${destroyedInstances.length} instance(s) for removed member ${memberId} in org ${organizationId}`
-      );
-    }
-  } catch (err) {
-    console.error(
-      `[kiloclaw-org] Failed to clean up KiloClaw instances for removed member ${memberId}:`,
-      err
-    );
-  }
 }
 
 export const organizationsMembersRouter = createTRPCRouter({
@@ -666,6 +631,10 @@ export const organizationsMembersRouter = createTRPCRouter({
 
             const added = new Set<string>();
             const removed: string[] = [];
+            const removedInstances: Array<{
+              organizationId: string;
+              destroyedInstances: readonly RemovedMemberInstance[];
+            }> = [];
             const effects: UserAuthorityEvent[] = [];
 
             for (const childOrganizationId of childIds) {
@@ -710,6 +679,10 @@ export const organizationsMembersRouter = createTRPCRouter({
               );
               if (result.rowCount === 0) continue;
               effects.push(...result.effects);
+              removedInstances.push({
+                organizationId: childOrganizationId,
+                destroyedInstances: result.destroyedInstances,
+              });
               await createAuditLog({
                 action: 'organization.member.remove',
                 actor_email: user.google_user_email,
@@ -727,7 +700,12 @@ export const organizationsMembersRouter = createTRPCRouter({
               removed.push(childOrganizationId);
             }
 
-            return { added: childOrganizationIds.filter(id => added.has(id)), removed, effects };
+            return {
+              added: childOrganizationIds.filter(id => added.has(id)),
+              removed,
+              removedInstances,
+              effects,
+            };
           };
 
           // An enrolled member's removals commit under one prepared hold, one effect per
@@ -782,14 +760,25 @@ export const organizationsMembersRouter = createTRPCRouter({
                 },
               })
             : null;
-          const { added, removed } =
+          const { added, removed, removedInstances } =
             heldWrite ?? (await withWebAuthorityWriter(tx => write(tx, false)));
 
-          for (const childOrganizationId of removed) {
-            await invalidateOrganizationSessionAccess(memberId, childOrganizationId).catch(
-              () => undefined
-            );
-          }
+          const limitPostCommitInvalidation = pLimit(POST_COMMIT_INVALIDATION_CONCURRENCY);
+          await Promise.all(
+            removedInstances.map(removal =>
+              limitPostCommitInvalidation(async () => {
+                const childOrganizationId = removal.organizationId;
+                await invalidateOrganizationSessionAccess(memberId, childOrganizationId).catch(
+                  () => undefined
+                );
+                await cleanupRemovedMemberInstances(
+                  memberId,
+                  childOrganizationId,
+                  removal.destroyedInstances
+                );
+              })
+            )
+          );
           if (removed.length > 0) {
             await runAfterResponse(async () => {
               await cleanupRemovedClaudeProfilesForUser(memberId).catch(() => undefined);
@@ -869,8 +858,6 @@ export const organizationsMembersRouter = createTRPCRouter({
             message: `Removed user ${removedUser?.google_user_email || 'unknown'}`,
             organization_id: organizationId,
           });
-
-          await cleanupRemovedMemberInstances(memberId, organizationId);
 
           return successResult({ updated: memberId });
         }
@@ -972,6 +959,12 @@ export const organizationsMembersRouter = createTRPCRouter({
 
             return { ...result, emailStatus: 'pending' as const };
           } catch (error) {
+            if (error instanceof OrganizationSsoDomainMismatchError) {
+              throw new TRPCError({
+                code: 'BAD_REQUEST',
+                message: error.message,
+              });
+            }
             if (error instanceof Error) {
               if (error.message === 'User already has a pending invitation') {
                 throw new TRPCError({

@@ -1,6 +1,6 @@
 import 'server-only';
 
-import { and, asc, eq, inArray, lte, or, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
@@ -79,10 +79,6 @@ export type ImpactAdvocateRewardRedemptionDispatchSummary = {
 };
 
 export type AdverseReferralPaymentReason = 'chargeback' | 'refund' | 'fraud';
-
-function getDatabaseClient(database?: DatabaseClient): DatabaseClient {
-  return database ?? db;
-}
 
 function outboxBackoffDelayMs(attemptCount: number): number {
   const maxDelayMs = 60 * 60 * 1000;
@@ -223,11 +219,13 @@ function selectImpactAdvocateRewardId(params: {
   rewards: unknown[];
   amount: number;
   unit: string;
+  excludeRewardIds?: ReadonlySet<string>;
 }): string | null {
   for (const reward of params.rewards) {
     const rewardId = getImpactAdvocateRewardId(reward);
     if (
       rewardId &&
+      !params.excludeRewardIds?.has(rewardId) &&
       rewardIsCredit(reward) &&
       rewardHasUnit(reward, params.unit) &&
       rewardHasAmount(reward, params.amount) &&
@@ -243,6 +241,59 @@ function selectImpactAdvocateRewardId(params: {
 function isAlreadyRedeemedResponse(responseBody: string | null | undefined): boolean {
   const normalized = responseBody?.toLowerCase() ?? '';
   return normalized.includes('already') && normalized.includes('redeem');
+}
+
+type ImpactAdvocateRewardRedemptionCandidate = {
+  id: string;
+  beneficiaryUserId: string;
+  rewardAmountUsd: number | null;
+  status: ImpactReferralRewardStatus;
+  product: ImpactReferralProduct;
+  rewardKind: ImpactReferralRewardKind;
+  email: string;
+};
+
+function buildImpactAdvocateRewardRedemptionValues(
+  reward: ImpactAdvocateRewardRedemptionCandidate
+): typeof impact_advocate_reward_redemptions.$inferInsert | null {
+  const isRedeemableKiloPassReward =
+    reward.product === ImpactReferralProduct.KiloPass &&
+    reward.rewardKind === ImpactReferralRewardKind.KiloPassBonus &&
+    isRedeemableReferralRewardStatus(reward.status) &&
+    reward.rewardAmountUsd !== null &&
+    reward.rewardAmountUsd > 0;
+
+  if (!isRedeemableKiloPassReward) {
+    return null;
+  }
+
+  const accountId = reward.email.trim();
+  if (!accountId) {
+    console.error('[impact-referrals] missing beneficiary email for Impact reward redemption', {
+      rewardId: reward.id,
+      beneficiaryUserId: reward.beneficiaryUserId,
+    });
+    return null;
+  }
+
+  return {
+    reward_id: reward.id,
+    dedupe_key: `impact-advocate-reward-redemption:${reward.id}`,
+    beneficiary_user_id: reward.beneficiaryUserId,
+    state: ImpactAdvocateRewardRedemptionState.Queued,
+    request_payload: {
+      programKey: ImpactAdvocateProgramKey.KiloPass,
+      lookup: {
+        accountId,
+        userId: accountId,
+        rewardTypeFilter: 'CREDIT',
+      },
+      redemption: {
+        amount: reward.rewardAmountUsd,
+        unit: IMPACT_ADVOCATE_KILO_PASS_REWARD_UNIT,
+      },
+    } satisfies Record<string, unknown>,
+  };
 }
 
 /**
@@ -273,46 +324,14 @@ export async function queueImpactAdvocateRewardRedemption(params: {
     return;
   }
 
-  const isRedeemableKiloPassReward =
-    reward.product === ImpactReferralProduct.KiloPass &&
-    reward.rewardKind === ImpactReferralRewardKind.KiloPassBonus &&
-    isRedeemableReferralRewardStatus(reward.status) &&
-    reward.rewardAmountUsd !== null &&
-    reward.rewardAmountUsd > 0;
-
-  if (!isRedeemableKiloPassReward) {
-    return;
-  }
-
-  const accountId = reward.email.trim();
-  if (!accountId) {
-    console.error('[impact-referrals] missing beneficiary email for Impact reward redemption', {
-      rewardId: params.rewardId,
-      beneficiaryUserId: reward.beneficiaryUserId,
-    });
+  const values = buildImpactAdvocateRewardRedemptionValues(reward);
+  if (!values) {
     return;
   }
 
   await params.database
     .insert(impact_advocate_reward_redemptions)
-    .values({
-      reward_id: reward.id,
-      dedupe_key: `impact-advocate-reward-redemption:${reward.id}`,
-      beneficiary_user_id: reward.beneficiaryUserId,
-      state: ImpactAdvocateRewardRedemptionState.Queued,
-      request_payload: {
-        programKey: ImpactAdvocateProgramKey.KiloPass,
-        lookup: {
-          accountId,
-          userId: accountId,
-          rewardTypeFilter: 'CREDIT',
-        },
-        redemption: {
-          amount: reward.rewardAmountUsd,
-          unit: IMPACT_ADVOCATE_KILO_PASS_REWARD_UNIT,
-        },
-      } satisfies Record<string, unknown>,
-    })
+    .values(values)
     .onConflictDoNothing({ target: [impact_advocate_reward_redemptions.reward_id] });
 }
 
@@ -377,30 +396,92 @@ function buildFailurePayload(result: ImpactAdvocateDispatchResult): Record<strin
   };
 }
 
-async function persistRewardRedemptionFailure(params: {
+const IMPACT_ADVOCATE_REWARD_REDEMPTION_DISPATCH_CONCURRENCY = 10;
+
+function settleWithConcurrency<T, R>(
+  items: T[],
+  concurrency: number,
+  worker: (item: T) => Promise<R>
+): Promise<PromiseSettledResult<R>[]> {
+  if (items.length === 0) return Promise.resolve([]);
+  const results = new Array<PromiseSettledResult<R>>(items.length);
+  let nextIndex = 0;
+  const run = async () => {
+    while (true) {
+      const index = nextIndex;
+      nextIndex += 1;
+      if (index >= items.length) return;
+      const item = items[index];
+      if (item === undefined) return;
+      try {
+        results[index] = { status: 'fulfilled', value: await worker(item) };
+      } catch (reason) {
+        results[index] = { status: 'rejected', reason };
+      }
+    }
+  };
+  const runnerCount = Math.min(Math.max(concurrency, 1), items.length);
+  return Promise.all(Array.from({ length: runnerCount }, () => run())).then(() => results);
+}
+
+type ClaimedImpactAdvocateRewardRedemptionRow = {
+  id: string;
+  reward_id: string;
+  beneficiary_user_id: string;
+  impact_reward_id: string | null;
+  request_payload: unknown;
+  attempt_count: number;
+  created_at: string | Date;
+};
+
+type ReadyImpactAdvocateLookup = {
+  candidate: {
+    row: ClaimedImpactAdvocateRewardRedemptionRow;
+    attemptCount: number;
+    payload: ImpactAdvocateRewardRedemptionRequestPayload;
+  };
+  impactRewardId: string;
+  persistedImpactRewardId: string | null;
+  lookupResult: ImpactAdvocateDispatchResult;
+};
+
+type ImpactAdvocateRewardRedemptionCompletion = {
+  id: string;
+  outcome: 'redeemed' | 'retried' | 'failed';
+  state: ImpactAdvocateRewardRedemptionState;
+  attemptCount: number;
+  setNextRetryAt: boolean;
+  nextRetryAt: string | null;
+  setResponseStatusCode: boolean;
+  responseStatusCode: number | null;
+  setLookupResponsePayload: boolean;
+  lookupResponsePayload: Record<string, unknown> | null;
+  setRedeemResponsePayload: boolean;
+  redeemResponsePayload: Record<string, unknown> | null;
+  impactRewardId: string | null;
+  redeemedAt: string | null;
+};
+
+type ImpactRewardIdSelection = {
+  redemptionId: string;
+  impactRewardId: string;
+  lookupResponsePayload: Record<string, unknown>;
+};
+
+function claimedRowTimestamp(value: string | Date): number {
+  return value instanceof Date ? value.getTime() : new Date(value).getTime();
+}
+
+function buildRewardRedemptionFailureCompletion(params: {
   redemptionId: string;
   attemptCount: number;
   result: ImpactAdvocateDispatchResult;
   stage: 'lookup' | 'redeem';
   terminal?: boolean;
-}): Promise<'retried' | 'failed'> {
+}): ImpactAdvocateRewardRedemptionCompletion {
   const terminal =
     params.terminal ?? (!params.result.ok && params.result.failureKind === 'http_4xx');
   const responsePayload = buildFailurePayload(params.result);
-  await db
-    .update(impact_advocate_reward_redemptions)
-    .set({
-      state: terminal
-        ? ImpactAdvocateRewardRedemptionState.Failed
-        : ImpactAdvocateRewardRedemptionState.Retrying,
-      attempt_count: params.attemptCount,
-      next_retry_at: terminal ? null : nextOutboxRetryAt(params.attemptCount),
-      response_status_code: params.result.ok ? null : (params.result.statusCode ?? null),
-      ...(params.stage === 'lookup'
-        ? { lookup_response_payload: responsePayload }
-        : { redeem_response_payload: responsePayload }),
-    })
-    .where(eq(impact_advocate_reward_redemptions.id, params.redemptionId));
 
   if (terminal) {
     console.error('[impact-referrals] Impact Advocate reward redemption failed permanently', {
@@ -409,168 +490,249 @@ async function persistRewardRedemptionFailure(params: {
       statusCode: params.result.ok ? null : (params.result.statusCode ?? null),
       failureKind: params.result.ok ? null : params.result.failureKind,
     });
-    return 'failed';
   }
 
-  return 'retried';
+  const isLookup = params.stage === 'lookup';
+  return {
+    id: params.redemptionId,
+    outcome: terminal ? 'failed' : 'retried',
+    state: terminal
+      ? ImpactAdvocateRewardRedemptionState.Failed
+      : ImpactAdvocateRewardRedemptionState.Retrying,
+    attemptCount: params.attemptCount,
+    setNextRetryAt: true,
+    nextRetryAt: terminal ? null : nextOutboxRetryAt(params.attemptCount),
+    setResponseStatusCode: true,
+    responseStatusCode: params.result.ok ? null : (params.result.statusCode ?? null),
+    setLookupResponsePayload: isLookup,
+    lookupResponsePayload: isLookup ? responsePayload : null,
+    setRedeemResponsePayload: !isLookup,
+    redeemResponsePayload: isLookup ? null : responsePayload,
+    impactRewardId: null,
+    redeemedAt: null,
+  };
 }
 
-async function dispatchImpactAdvocateRewardRedemptionById(
-  redemptionId: string
-): Promise<'redeemed' | 'retried' | 'failed'> {
-  const redemption = await db.query.impact_advocate_reward_redemptions.findFirst({
-    where: eq(impact_advocate_reward_redemptions.id, redemptionId),
-  });
-  if (!redemption) return 'failed';
-  if (redemption.state === ImpactAdvocateRewardRedemptionState.Redeemed) return 'redeemed';
-  if (redemption.state === ImpactAdvocateRewardRedemptionState.Failed) return 'failed';
+const IMPACT_ADVOCATE_REWARD_SELECTION_LOCK_PREFIX = 'impact-advocate-reward-selection';
 
-  const attemptCount = redemption.attempt_count + 1;
-  if (!isRewardRedemptionRequestPayload(redemption.request_payload)) {
-    const error = targetsRetiredAdvocateProgram(redemption.request_payload)
-      ? 'retired_advocate_program'
-      : redemption.request_payload === null
-        ? 'missing_request_payload'
-        : 'invalid_request_payload';
-    await db
-      .update(impact_advocate_reward_redemptions)
-      .set({
-        state: ImpactAdvocateRewardRedemptionState.Failed,
-        attempt_count: attemptCount,
-        redeem_response_payload: { error } satisfies Record<string, unknown>,
-      })
-      .where(eq(impact_advocate_reward_redemptions.id, redemption.id));
-    return 'failed';
+type PersistedImpactRewardReservationRow = {
+  id: string;
+  impact_reward_id: string;
+  request_payload: unknown;
+};
+
+function impactAdvocateKey(payload: ImpactAdvocateRewardRedemptionRequestPayload): string {
+  return `${payload.programKey}\u0000${payload.lookup.accountId}`;
+}
+
+function impactAdvocateSelectionLockKey(
+  payload: ImpactAdvocateRewardRedemptionRequestPayload
+): string {
+  return `${IMPACT_ADVOCATE_REWARD_SELECTION_LOCK_PREFIX}:${payload.programKey}:${payload.lookup.accountId}`;
+}
+
+function addReservedImpactRewardId(
+  reservedByAdvocate: Map<string, Set<string>>,
+  advocateKey: string,
+  impactRewardId: string
+): void {
+  let reserved = reservedByAdvocate.get(advocateKey);
+  if (!reserved) {
+    reserved = new Set<string>();
+    reservedByAdvocate.set(advocateKey, reserved);
+  }
+  reserved.add(impactRewardId);
+}
+
+/**
+ * Serialize reward selection per advocate across concurrent dispatcher
+ * invocations. Materializing distinct 64-bit hash lock IDs in ascending order
+ * acquires every batch lock in one round-trip without deadlocking when two
+ * batches overlap on multiple advocates.
+ */
+async function lockImpactAdvocateRewardSelections(
+  database: DatabaseClient,
+  lockKeys: string[]
+): Promise<void> {
+  if (lockKeys.length === 0) return;
+  const lockKeyValues = lockKeys.map(key => sql`(${key}::text)`);
+  await database.execute(sql`
+    WITH ordered_locks AS MATERIALIZED (
+      SELECT DISTINCT hashtextextended(v.lock_key, 0) AS lock_id
+      FROM (
+        VALUES ${sql.join(lockKeyValues, sql`, `)}
+      ) AS v(lock_key)
+      ORDER BY lock_id
+    )
+    SELECT pg_advisory_xact_lock(lock_id)
+    FROM ordered_locks
+  `);
+}
+
+/**
+ * Load every persisted Impact reward ID for the batch's beneficiaries under
+ * the advocate advisory lock so sibling rows waiting in retry backoff, claimed
+ * by another batch, or already redeemed cannot have their Impact reward
+ * selected a second time.
+ */
+async function loadPersistedImpactRewardIds(
+  database: DatabaseClient,
+  beneficiaryUserIds: string[]
+): Promise<{
+  reservedByAdvocate: Map<string, Set<string>>;
+  persistedByRedemptionId: Map<string, string>;
+}> {
+  const reservedByAdvocate = new Map<string, Set<string>>();
+  const persistedByRedemptionId = new Map<string, string>();
+  if (beneficiaryUserIds.length === 0) {
+    return { reservedByAdvocate, persistedByRedemptionId };
   }
 
-  const reward = await db.query.impact_referral_rewards.findFirst({
-    where: eq(impact_referral_rewards.id, redemption.reward_id),
-    columns: { id: true, status: true },
-  });
-  if (!reward || !isRedeemableReferralRewardStatus(reward.status)) {
-    await db
-      .update(impact_advocate_reward_redemptions)
-      .set({
-        state: ImpactAdvocateRewardRedemptionState.Failed,
-        attempt_count: attemptCount,
-        next_retry_at: null,
-        response_status_code: null,
-        redeem_response_payload: {
-          error: reward ? 'referral_reward_not_redeemable' : 'referral_reward_not_found',
-          rewardStatus: reward?.status ?? null,
-        } satisfies Record<string, unknown>,
-      })
-      .where(eq(impact_advocate_reward_redemptions.id, redemption.id));
-    logBlockedRewardRedemption('impact_advocate_reward_redeem_stopped_by_local_state', {
-      redemptionId: redemption.id,
-      rewardId: redemption.reward_id,
-      rewardStatus: reward?.status ?? null,
-    });
-    return 'failed';
+  const beneficiaryIdValues = beneficiaryUserIds.map(id => sql`${id}`);
+  const { rows } = await database.execute<PersistedImpactRewardReservationRow>(sql`
+    SELECT ${impact_advocate_reward_redemptions.id},
+           ${impact_advocate_reward_redemptions.impact_reward_id},
+           ${impact_advocate_reward_redemptions.request_payload}
+    FROM ${impact_advocate_reward_redemptions}
+    WHERE ${impact_advocate_reward_redemptions.beneficiary_user_id} IN (${sql.join(beneficiaryIdValues, sql`, `)})
+      AND ${impact_advocate_reward_redemptions.impact_reward_id} IS NOT NULL
+      AND btrim(${impact_advocate_reward_redemptions.impact_reward_id}) <> ''
+  `);
+
+  for (const row of rows) {
+    const impactRewardId = row.impact_reward_id?.trim();
+    if (!impactRewardId || !isRewardRedemptionRequestPayload(row.request_payload)) {
+      continue;
+    }
+    persistedByRedemptionId.set(row.id, impactRewardId);
+    addReservedImpactRewardId(
+      reservedByAdvocate,
+      impactAdvocateKey(row.request_payload),
+      impactRewardId
+    );
   }
 
-  const advocateScope = { programKey: redemption.request_payload.programKey };
+  return { reservedByAdvocate, persistedByRedemptionId };
+}
 
-  const lookupResult = await sendImpactAdvocateRewardLookupPayload(
-    redemption.request_payload.lookup,
-    advocateScope
+async function persistSelectedImpactRewardIds(
+  database: DatabaseClient,
+  selections: ImpactRewardIdSelection[]
+): Promise<void> {
+  if (selections.length === 0) return;
+  const values = selections.map(
+    selection => sql`(
+      ${selection.redemptionId}::uuid,
+      ${selection.impactRewardId}::text,
+      ${JSON.stringify(selection.lookupResponsePayload)}::jsonb
+    )`
   );
-  if (!lookupResult.ok) {
-    return await persistRewardRedemptionFailure({
-      redemptionId: redemption.id,
-      attemptCount,
-      result: lookupResult,
-      stage: 'lookup',
-    });
-  }
+  await database.execute(sql`
+    UPDATE ${impact_advocate_reward_redemptions} AS redemption
+    SET impact_reward_id = v.impact_reward_id,
+        lookup_response_payload = v.lookup_response_payload,
+        updated_at = now()
+    FROM (
+      VALUES ${sql.join(values, sql`, `)}
+    ) AS v(id, impact_reward_id, lookup_response_payload)
+    WHERE redemption.id = v.id
+      AND (
+        redemption.impact_reward_id IS NULL
+        OR btrim(redemption.impact_reward_id) = ''
+      )
+  `);
+}
 
-  const persistedImpactRewardId = redemption.impact_reward_id?.trim() || null;
-  const impactRewardId =
-    persistedImpactRewardId ??
-    selectImpactAdvocateRewardId({
-      rewards: lookupResult.rewards ?? [],
-      amount: redemption.request_payload.redemption.amount,
-      unit: redemption.request_payload.redemption.unit,
-    });
-  if (!impactRewardId) {
-    await db
-      .update(impact_advocate_reward_redemptions)
-      .set({
-        state: ImpactAdvocateRewardRedemptionState.Retrying,
-        attempt_count: attemptCount,
-        next_retry_at: nextOutboxRetryAt(attemptCount),
-        response_status_code: lookupResult.statusCode ?? null,
-        lookup_response_payload: {
-          error: 'impact_reward_not_found',
-          responseBody: lookupResult.responseBody ?? null,
-        } satisfies Record<string, unknown>,
-      })
-      .where(eq(impact_advocate_reward_redemptions.id, redemption.id));
-    return 'retried';
-  }
-
-  if (!persistedImpactRewardId) {
-    await db
-      .update(impact_advocate_reward_redemptions)
-      .set({
-        impact_reward_id: impactRewardId,
-        lookup_response_payload: {
-          selectedRewardId: impactRewardId,
-          responseBody: lookupResult.responseBody ?? null,
-        } satisfies Record<string, unknown>,
-      })
-      .where(eq(impact_advocate_reward_redemptions.id, redemption.id));
-  }
-
-  const redeemResult = await sendImpactAdvocateRewardRedemptionPayload(
-    {
-      rewardId: impactRewardId,
-      ...redemption.request_payload.redemption,
-    },
-    advocateScope
+async function persistRewardRedemptionCompletions(
+  completions: ImpactAdvocateRewardRedemptionCompletion[]
+): Promise<void> {
+  if (completions.length === 0) return;
+  const values = completions.map(
+    completion => sql`(
+      ${completion.id}::uuid,
+      ${completion.state}::text,
+      ${completion.attemptCount}::int,
+      ${completion.setNextRetryAt}::boolean,
+      ${completion.nextRetryAt}::timestamptz,
+      ${completion.setResponseStatusCode}::boolean,
+      ${completion.responseStatusCode}::int,
+      ${completion.setLookupResponsePayload}::boolean,
+      ${
+        completion.lookupResponsePayload === null
+          ? null
+          : JSON.stringify(completion.lookupResponsePayload)
+      }::jsonb,
+      ${completion.setRedeemResponsePayload}::boolean,
+      ${
+        completion.redeemResponsePayload === null
+          ? null
+          : JSON.stringify(completion.redeemResponsePayload)
+      }::jsonb,
+      ${completion.impactRewardId}::text,
+      ${completion.redeemedAt}::timestamptz
+    )`
   );
-  const isIdempotentAlreadyRedeemed =
-    !redeemResult.ok &&
-    persistedImpactRewardId === impactRewardId &&
-    isAlreadyRedeemedResponse(redeemResult.responseBody);
-  if (!redeemResult.ok && !isIdempotentAlreadyRedeemed) {
-    return await persistRewardRedemptionFailure({
-      redemptionId: redemption.id,
-      attemptCount,
-      result: redeemResult,
-      stage: 'redeem',
-    });
-  }
-
-  await db
-    .update(impact_advocate_reward_redemptions)
-    .set({
-      state: ImpactAdvocateRewardRedemptionState.Redeemed,
-      impact_reward_id: impactRewardId,
-      attempt_count: attemptCount,
-      next_retry_at: null,
-      redeemed_at: new Date().toISOString(),
-      response_status_code: redeemResult.statusCode ?? null,
-      lookup_response_payload: {
-        selectedRewardId: impactRewardId,
-        responseBody: lookupResult.responseBody ?? null,
-      } satisfies Record<string, unknown>,
-      redeem_response_payload: redeemResult.ok
-        ? ({ responseBody: redeemResult.responseBody ?? null } satisfies Record<string, unknown>)
-        : ({
-            alreadyRedeemed: true,
-            responseBody: redeemResult.responseBody ?? null,
-          } satisfies Record<string, unknown>),
-    })
-    .where(eq(impact_advocate_reward_redemptions.id, redemption.id));
-
-  return 'redeemed';
+  await db.execute(sql`
+    UPDATE ${impact_advocate_reward_redemptions} AS redemption
+    SET state = v.state,
+        attempt_count = v.attempt_count,
+        next_retry_at = CASE
+          WHEN v.set_next_retry_at THEN v.next_retry_at
+          ELSE redemption.next_retry_at
+        END,
+        response_status_code = CASE
+          WHEN v.set_response_status_code THEN v.response_status_code
+          ELSE redemption.response_status_code
+        END,
+        lookup_response_payload = CASE
+          WHEN v.set_lookup_response_payload THEN v.lookup_response_payload
+          ELSE redemption.lookup_response_payload
+        END,
+        redeem_response_payload = CASE
+          WHEN v.set_redeem_response_payload THEN v.redeem_response_payload
+          ELSE redemption.redeem_response_payload
+        END,
+        impact_reward_id = COALESCE(v.impact_reward_id, redemption.impact_reward_id),
+        redeemed_at = COALESCE(v.redeemed_at, redemption.redeemed_at),
+        updated_at = now()
+    FROM (
+      VALUES ${sql.join(values, sql`, `)}
+    ) AS v(
+      id,
+      state,
+      attempt_count,
+      set_next_retry_at,
+      next_retry_at,
+      set_response_status_code,
+      response_status_code,
+      set_lookup_response_payload,
+      lookup_response_payload,
+      set_redeem_response_payload,
+      redeem_response_payload,
+      impact_reward_id,
+      redeemed_at
+    )
+    WHERE redemption.id = v.id
+  `);
 }
 
 async function queueMissingImpactAdvocateRewardRedemptions(limit: number): Promise<void> {
+  if (limit <= 0) {
+    return;
+  }
+
   const rows = await db
-    .select({ id: impact_referral_rewards.id })
+    .select({
+      id: impact_referral_rewards.id,
+      beneficiaryUserId: impact_referral_rewards.beneficiary_user_id,
+      rewardAmountUsd: impact_referral_rewards.reward_amount_usd,
+      status: impact_referral_rewards.status,
+      product: impact_referral_rewards.product,
+      rewardKind: impact_referral_rewards.reward_kind,
+      email: kilocode_users.google_user_email,
+    })
     .from(impact_referral_rewards)
+    .innerJoin(kilocode_users, eq(kilocode_users.id, impact_referral_rewards.beneficiary_user_id))
     .where(
       and(
         eq(impact_referral_rewards.product, ImpactReferralProduct.KiloPass),
@@ -587,9 +749,17 @@ async function queueMissingImpactAdvocateRewardRedemptions(limit: number): Promi
     .orderBy(asc(impact_referral_rewards.earned_at), asc(impact_referral_rewards.created_at))
     .limit(limit);
 
-  for (const row of rows) {
-    await queueImpactAdvocateRewardRedemption({ rewardId: row.id, database: db });
+  const values = rows
+    .map(buildImpactAdvocateRewardRedemptionValues)
+    .filter((row): row is NonNullable<typeof row> => row !== null);
+  if (values.length === 0) {
+    return;
   }
+
+  await db
+    .insert(impact_advocate_reward_redemptions)
+    .values(values)
+    .onConflictDoNothing({ target: [impact_advocate_reward_redemptions.reward_id] });
 }
 
 export async function dispatchQueuedImpactAdvocateRewardRedemptions(params?: {
@@ -598,58 +768,373 @@ export async function dispatchQueuedImpactAdvocateRewardRedemptions(params?: {
   const limit = params?.limit ?? 100;
   await queueMissingImpactAdvocateRewardRedemptions(limit);
   const nowIso = new Date().toISOString();
-  const rows = await db
-    .update(impact_advocate_reward_redemptions)
-    .set({
-      state: ImpactAdvocateRewardRedemptionState.Retrying,
-      next_retry_at: nextOutboxClaimExpiresAt(),
-    })
-    .where(
-      and(
-        or(
-          eq(impact_advocate_reward_redemptions.state, ImpactAdvocateRewardRedemptionState.Queued),
-          eq(impact_advocate_reward_redemptions.state, ImpactAdvocateRewardRedemptionState.Retrying)
-        ),
-        or(
-          sql`${impact_advocate_reward_redemptions.next_retry_at} IS NULL`,
-          lte(impact_advocate_reward_redemptions.next_retry_at, nowIso)
-        ),
-        sql`${impact_advocate_reward_redemptions.id} IN (
-          SELECT ${impact_advocate_reward_redemptions.id}
-          FROM ${impact_advocate_reward_redemptions}
-          WHERE ${or(
-            eq(
-              impact_advocate_reward_redemptions.state,
-              ImpactAdvocateRewardRedemptionState.Queued
-            ),
-            eq(
-              impact_advocate_reward_redemptions.state,
-              ImpactAdvocateRewardRedemptionState.Retrying
-            )
-          )}
-            AND ${or(
-              sql`${impact_advocate_reward_redemptions.next_retry_at} IS NULL`,
-              lte(impact_advocate_reward_redemptions.next_retry_at, nowIso)
-            )}
-          ORDER BY ${impact_advocate_reward_redemptions.created_at}, ${impact_advocate_reward_redemptions.id}
-          LIMIT ${limit}
-        )`
-      )
+  const { rows: rawClaimedRows } = await db.execute<ClaimedImpactAdvocateRewardRedemptionRow>(sql`
+    WITH claimed AS (
+      SELECT candidate.id
+      FROM ${impact_advocate_reward_redemptions} AS candidate
+      WHERE (
+          candidate.state = ${ImpactAdvocateRewardRedemptionState.Queued}
+          OR candidate.state = ${ImpactAdvocateRewardRedemptionState.Retrying}
+        )
+        AND (
+          candidate.next_retry_at IS NULL
+          OR candidate.next_retry_at <= ${nowIso}
+        )
+      ORDER BY candidate.created_at, candidate.id
+      LIMIT ${limit}
+      FOR UPDATE SKIP LOCKED
     )
-    .returning({ id: impact_advocate_reward_redemptions.id });
+    UPDATE ${impact_advocate_reward_redemptions} AS redemption
+    SET state = ${ImpactAdvocateRewardRedemptionState.Retrying},
+        next_retry_at = ${nextOutboxClaimExpiresAt()},
+        updated_at = now()
+    FROM claimed
+    WHERE redemption.id = claimed.id
+    RETURNING
+      redemption.id,
+      redemption.reward_id,
+      redemption.beneficiary_user_id,
+      redemption.impact_reward_id,
+      redemption.request_payload,
+      redemption.attempt_count,
+      redemption.created_at
+  `);
+
+  const claimedRows = [...rawClaimedRows].sort((left, right) => {
+    const leftTime = claimedRowTimestamp(left.created_at);
+    const rightTime = claimedRowTimestamp(right.created_at);
+    if (leftTime !== rightTime) return leftTime - rightTime;
+    return left.id.localeCompare(right.id);
+  });
 
   const summary: ImpactAdvocateRewardRedemptionDispatchSummary = {
-    claimed: rows.length,
+    claimed: claimedRows.length,
     redeemed: 0,
     retried: 0,
     failed: 0,
   };
 
-  for (const row of rows) {
-    const outcome = await dispatchImpactAdvocateRewardRedemptionById(row.id);
-    if (outcome === 'redeemed') {
+  if (claimedRows.length === 0) {
+    return summary;
+  }
+
+  // One bulk lookup keeps the dispatcher's database work constant as the batch grows.
+  const rewardIds = [...new Set(claimedRows.map(row => row.reward_id))];
+  const rewardRows = await db
+    .select({
+      id: impact_referral_rewards.id,
+      status: impact_referral_rewards.status,
+    })
+    .from(impact_referral_rewards)
+    .where(inArray(impact_referral_rewards.id, rewardIds));
+  const rewardStatusById = new Map(rewardRows.map(row => [row.id, row.status]));
+
+  const completions: ImpactAdvocateRewardRedemptionCompletion[] = [];
+  const lookupCandidates: Array<{
+    row: ClaimedImpactAdvocateRewardRedemptionRow;
+    attemptCount: number;
+    payload: ImpactAdvocateRewardRedemptionRequestPayload;
+  }> = [];
+
+  for (const row of claimedRows) {
+    const attemptCount = row.attempt_count + 1;
+    if (!isRewardRedemptionRequestPayload(row.request_payload)) {
+      const error = targetsRetiredAdvocateProgram(row.request_payload)
+        ? 'retired_advocate_program'
+        : row.request_payload === null
+          ? 'missing_request_payload'
+          : 'invalid_request_payload';
+      completions.push({
+        id: row.id,
+        outcome: 'failed',
+        state: ImpactAdvocateRewardRedemptionState.Failed,
+        attemptCount,
+        setNextRetryAt: false,
+        nextRetryAt: null,
+        setResponseStatusCode: false,
+        responseStatusCode: null,
+        setLookupResponsePayload: false,
+        lookupResponsePayload: null,
+        setRedeemResponsePayload: true,
+        redeemResponsePayload: { error },
+        impactRewardId: null,
+        redeemedAt: null,
+      });
+      continue;
+    }
+
+    const rewardStatus = rewardStatusById.get(row.reward_id);
+    if (rewardStatus === undefined || !isRedeemableReferralRewardStatus(rewardStatus)) {
+      completions.push({
+        id: row.id,
+        outcome: 'failed',
+        state: ImpactAdvocateRewardRedemptionState.Failed,
+        attemptCount,
+        setNextRetryAt: true,
+        nextRetryAt: null,
+        setResponseStatusCode: true,
+        responseStatusCode: null,
+        setLookupResponsePayload: false,
+        lookupResponsePayload: null,
+        setRedeemResponsePayload: true,
+        redeemResponsePayload: {
+          error: rewardStatus ? 'referral_reward_not_redeemable' : 'referral_reward_not_found',
+          rewardStatus: rewardStatus ?? null,
+        },
+        impactRewardId: null,
+        redeemedAt: null,
+      });
+      logBlockedRewardRedemption('impact_advocate_reward_redeem_stopped_by_local_state', {
+        redemptionId: row.id,
+        rewardId: row.reward_id,
+        rewardStatus: rewardStatus ?? null,
+      });
+      continue;
+    }
+
+    lookupCandidates.push({ row, attemptCount, payload: row.request_payload });
+  }
+
+  const lookupSettled = await settleWithConcurrency(
+    lookupCandidates,
+    IMPACT_ADVOCATE_REWARD_REDEMPTION_DISPATCH_CONCURRENCY,
+    async candidate => {
+      const lookupResult = await sendImpactAdvocateRewardLookupPayload(candidate.payload.lookup, {
+        programKey: candidate.payload.programKey,
+      });
+      if (!lookupResult.ok) {
+        return {
+          kind: 'completion' as const,
+          completion: buildRewardRedemptionFailureCompletion({
+            redemptionId: candidate.row.id,
+            attemptCount: candidate.attemptCount,
+            result: lookupResult,
+            stage: 'lookup',
+          }),
+        };
+      }
+
+      return {
+        kind: 'lookup' as const,
+        candidate,
+        persistedImpactRewardId: candidate.row.impact_reward_id?.trim() || null,
+        lookupResult,
+      };
+    }
+  );
+  let unexpectedError: unknown;
+  let hasUnexpectedError = false;
+  const lookupOutcomes: Array<
+    Exclude<(typeof lookupSettled)[number], { status: 'rejected' }>['value']
+  > = [];
+  for (const settled of lookupSettled) {
+    if (settled.status === 'fulfilled') {
+      lookupOutcomes.push(settled.value);
+    } else if (!hasUnexpectedError) {
+      unexpectedError = settled.reason;
+      hasUnexpectedError = true;
+    }
+  }
+
+  const readyLookups: ReadyImpactAdvocateLookup[] = [];
+  const selectionOutcomes: Array<Extract<(typeof lookupOutcomes)[number], { kind: 'lookup' }>> = [];
+
+  for (const outcome of lookupOutcomes) {
+    if (outcome.kind === 'completion') {
+      completions.push(outcome.completion);
+      continue;
+    }
+    if (outcome.persistedImpactRewardId) {
+      readyLookups.push({
+        candidate: outcome.candidate,
+        impactRewardId: outcome.persistedImpactRewardId,
+        persistedImpactRewardId: outcome.persistedImpactRewardId,
+        lookupResult: outcome.lookupResult,
+      });
+      continue;
+    }
+    selectionOutcomes.push(outcome);
+  }
+
+  // Rows for the same advocate share one Impact reward pool. Serialize new
+  // reward selection per advocate with transaction-scoped advisory locks, load
+  // all persisted reward IDs across backoff/concurrent/completed rows, and
+  // persist newly selected IDs before releasing the lock or calling redeem.
+  if (selectionOutcomes.length > 0) {
+    const selectionResult = await db.transaction(async tx => {
+      const lockKeys = [
+        ...new Set(
+          selectionOutcomes.map(outcome =>
+            impactAdvocateSelectionLockKey(outcome.candidate.payload)
+          )
+        ),
+      ];
+      await lockImpactAdvocateRewardSelections(tx, lockKeys);
+
+      const beneficiaryUserIds = [
+        ...new Set(selectionOutcomes.map(outcome => outcome.candidate.row.beneficiary_user_id)),
+      ];
+      const { reservedByAdvocate, persistedByRedemptionId } = await loadPersistedImpactRewardIds(
+        tx,
+        beneficiaryUserIds
+      );
+
+      for (const row of claimedRows) {
+        if (!isRewardRedemptionRequestPayload(row.request_payload)) continue;
+        const persistedImpactRewardId = row.impact_reward_id?.trim();
+        if (!persistedImpactRewardId) continue;
+        addReservedImpactRewardId(
+          reservedByAdvocate,
+          impactAdvocateKey(row.request_payload),
+          persistedImpactRewardId
+        );
+      }
+
+      const selectedReadyLookups: ReadyImpactAdvocateLookup[] = [];
+      const selectionCompletions: ImpactAdvocateRewardRedemptionCompletion[] = [];
+      const selectedImpactRewardIds: ImpactRewardIdSelection[] = [];
+
+      for (const outcome of selectionOutcomes) {
+        const { candidate, lookupResult } = outcome;
+        const advocateKey = impactAdvocateKey(candidate.payload);
+        const existingPersistedImpactRewardId =
+          persistedByRedemptionId.get(candidate.row.id) ?? null;
+        if (existingPersistedImpactRewardId) {
+          selectedReadyLookups.push({
+            candidate,
+            impactRewardId: existingPersistedImpactRewardId,
+            persistedImpactRewardId: existingPersistedImpactRewardId,
+            lookupResult,
+          });
+          continue;
+        }
+
+        const impactRewardId = selectImpactAdvocateRewardId({
+          rewards: lookupResult.rewards ?? [],
+          amount: candidate.payload.redemption.amount,
+          unit: candidate.payload.redemption.unit,
+          excludeRewardIds: reservedByAdvocate.get(advocateKey),
+        });
+        if (!impactRewardId) {
+          selectionCompletions.push({
+            id: candidate.row.id,
+            outcome: 'retried',
+            state: ImpactAdvocateRewardRedemptionState.Retrying,
+            attemptCount: candidate.attemptCount,
+            setNextRetryAt: true,
+            nextRetryAt: nextOutboxRetryAt(candidate.attemptCount),
+            setResponseStatusCode: true,
+            responseStatusCode: lookupResult.statusCode ?? null,
+            setLookupResponsePayload: true,
+            lookupResponsePayload: {
+              error: 'impact_reward_not_found',
+              responseBody: lookupResult.responseBody ?? null,
+            },
+            setRedeemResponsePayload: false,
+            redeemResponsePayload: null,
+            impactRewardId: null,
+            redeemedAt: null,
+          });
+          continue;
+        }
+
+        addReservedImpactRewardId(reservedByAdvocate, advocateKey, impactRewardId);
+        selectedReadyLookups.push({
+          candidate,
+          impactRewardId,
+          persistedImpactRewardId: null,
+          lookupResult,
+        });
+        selectedImpactRewardIds.push({
+          redemptionId: candidate.row.id,
+          impactRewardId,
+          lookupResponsePayload: {
+            selectedRewardId: impactRewardId,
+            responseBody: lookupResult.responseBody ?? null,
+          },
+        });
+      }
+
+      await persistSelectedImpactRewardIds(tx, selectedImpactRewardIds);
+
+      return {
+        selectedReadyLookups,
+        selectionCompletions,
+      };
+    });
+
+    readyLookups.push(...selectionResult.selectedReadyLookups);
+    completions.push(...selectionResult.selectionCompletions);
+  }
+
+  const redeemSettled = await settleWithConcurrency(
+    readyLookups,
+    IMPACT_ADVOCATE_REWARD_REDEMPTION_DISPATCH_CONCURRENCY,
+    async item => {
+      const redeemResult = await sendImpactAdvocateRewardRedemptionPayload(
+        {
+          rewardId: item.impactRewardId,
+          ...item.candidate.payload.redemption,
+        },
+        { programKey: item.candidate.payload.programKey }
+      );
+      const isIdempotentAlreadyRedeemed =
+        !redeemResult.ok &&
+        item.persistedImpactRewardId === item.impactRewardId &&
+        isAlreadyRedeemedResponse(redeemResult.responseBody);
+      if (!redeemResult.ok && !isIdempotentAlreadyRedeemed) {
+        return buildRewardRedemptionFailureCompletion({
+          redemptionId: item.candidate.row.id,
+          attemptCount: item.candidate.attemptCount,
+          result: redeemResult,
+          stage: 'redeem',
+        });
+      }
+
+      return {
+        id: item.candidate.row.id,
+        outcome: 'redeemed' as const,
+        state: ImpactAdvocateRewardRedemptionState.Redeemed,
+        attemptCount: item.candidate.attemptCount,
+        setNextRetryAt: true,
+        nextRetryAt: null,
+        setResponseStatusCode: true,
+        responseStatusCode: redeemResult.statusCode ?? null,
+        setLookupResponsePayload: true,
+        lookupResponsePayload: {
+          selectedRewardId: item.impactRewardId,
+          responseBody: item.lookupResult.responseBody ?? null,
+        },
+        setRedeemResponsePayload: true,
+        redeemResponsePayload: redeemResult.ok
+          ? { responseBody: redeemResult.responseBody ?? null }
+          : { alreadyRedeemed: true, responseBody: redeemResult.responseBody ?? null },
+        impactRewardId: item.impactRewardId,
+        redeemedAt: new Date().toISOString(),
+      };
+    }
+  );
+  for (const settled of redeemSettled) {
+    if (settled.status === 'fulfilled') {
+      completions.push(settled.value);
+    } else if (!hasUnexpectedError) {
+      unexpectedError = settled.reason;
+      hasUnexpectedError = true;
+    }
+  }
+
+  // One batched completion update for every claimed row keeps the dispatcher's
+  // write work constant and leaves untouched payload/timestamp columns intact.
+  await persistRewardRedemptionCompletions(completions);
+
+  if (hasUnexpectedError) {
+    throw unexpectedError;
+  }
+
+  for (const completion of completions) {
+    if (completion.outcome === 'redeemed') {
       summary.redeemed++;
-    } else if (outcome === 'retried') {
+    } else if (completion.outcome === 'retried') {
       summary.retried++;
     } else {
       summary.failed++;
@@ -670,21 +1155,17 @@ async function getImpactConversionReportById(
 }
 
 async function persistImpactConversionReportResult(params: {
-  reportId: string;
+  report: typeof impact_conversion_reports.$inferSelect;
   result: ImpactDispatchResult;
-  database?: DatabaseClient;
 }): Promise<void> {
-  const database = getDatabaseClient(params.database);
-  const existing = await getImpactConversionReportById(params.reportId, database);
-  if (!existing) return;
-
-  const attemptCount = existing.attempt_count + 1;
+  const { report } = params;
+  const attemptCount = report.attempt_count + 1;
   if (params.result.ok) {
     if ('skipped' in params.result) {
       logRewardBearingReferralConfigurationFailure({
-        conversionId: existing.conversion_id ?? undefined,
+        conversionId: report.conversion_id ?? undefined,
       });
-      await database
+      await db
         .update(impact_conversion_reports)
         .set({
           state: ImpactConversionReportState.Failed,
@@ -698,11 +1179,11 @@ async function persistImpactConversionReportResult(params: {
             responseBody: params.result.responseBody ?? null,
           } satisfies Record<string, unknown>,
         })
-        .where(eq(impact_conversion_reports.id, params.reportId));
+        .where(eq(impact_conversion_reports.id, report.id));
       return;
     }
 
-    await database
+    await db
       .update(impact_conversion_reports)
       .set({
         state: ImpactConversionReportState.Delivered,
@@ -719,21 +1200,21 @@ async function persistImpactConversionReportResult(params: {
             : {}),
         } satisfies Record<string, unknown>,
       })
-      .where(eq(impact_conversion_reports.id, params.reportId));
+      .where(eq(impact_conversion_reports.id, report.id));
     return;
   }
 
   const isTerminalFailure = params.result.failureKind === 'http_4xx';
   if (isTerminalFailure) {
     console.error('[impact-referrals] Impact conversion report failed permanently', {
-      reportId: params.reportId,
-      conversionId: existing.conversion_id,
+      reportId: report.id,
+      conversionId: report.conversion_id,
       statusCode: params.result.statusCode ?? null,
       failureKind: params.result.failureKind,
     });
   }
 
-  await database
+  await db
     .update(impact_conversion_reports)
     .set({
       state: isTerminalFailure
@@ -748,7 +1229,7 @@ async function persistImpactConversionReportResult(params: {
         error: params.result.error ?? null,
       } satisfies Record<string, unknown>,
     })
-    .where(eq(impact_conversion_reports.id, params.reportId));
+    .where(eq(impact_conversion_reports.id, report.id));
 }
 
 export async function dispatchImpactConversionReportById(
@@ -782,7 +1263,7 @@ export async function dispatchImpactConversionReportById(
   const payload = report.request_payload;
 
   const result = await sendImpactConversionPayload(payload);
-  await persistImpactConversionReportResult({ reportId: report.id, result });
+  await persistImpactConversionReportResult({ report, result });
   const outcome = result.ok
     ? 'delivered'
     : result.failureKind === 'http_4xx'
@@ -804,29 +1285,30 @@ export async function dispatchQueuedImpactConversionReports(params?: {
 }): Promise<ImpactConversionReportDispatchSummary> {
   const limit = params?.limit ?? 100;
   const nowIso = new Date().toISOString();
-  const rows = await db
-    .update(impact_conversion_reports)
-    .set({
-      state: ImpactConversionReportState.Retrying,
-      next_retry_at: nextOutboxClaimExpiresAt(),
-    })
-    .where(
-      sql`${impact_conversion_reports.id} IN (
-        SELECT ${impact_conversion_reports.id}
-        FROM ${impact_conversion_reports}
-        WHERE ${or(
-          eq(impact_conversion_reports.state, ImpactConversionReportState.Queued),
-          eq(impact_conversion_reports.state, ImpactConversionReportState.Retrying)
-        )}
-          AND ${or(
-            sql`${impact_conversion_reports.next_retry_at} IS NULL`,
-            lte(impact_conversion_reports.next_retry_at, nowIso)
-          )}
-        ORDER BY ${impact_conversion_reports.created_at}, ${impact_conversion_reports.id}
-        LIMIT ${limit}
-      )`
+  const { rows } = await db.execute<{ id: string }>(sql`
+    WITH claimed AS (
+      SELECT candidate.id
+      FROM ${impact_conversion_reports} AS candidate
+      WHERE (
+          candidate.state = ${ImpactConversionReportState.Queued}
+          OR candidate.state = ${ImpactConversionReportState.Retrying}
+        )
+        AND (
+          candidate.next_retry_at IS NULL
+          OR candidate.next_retry_at <= ${nowIso}
+        )
+      ORDER BY candidate.created_at, candidate.id
+      LIMIT ${limit}
+      FOR UPDATE SKIP LOCKED
     )
-    .returning({ id: impact_conversion_reports.id });
+    UPDATE ${impact_conversion_reports} AS report
+    SET state = ${ImpactConversionReportState.Retrying},
+        next_retry_at = ${nextOutboxClaimExpiresAt()},
+        updated_at = now()
+    FROM claimed
+    WHERE report.id = claimed.id
+    RETURNING report.id
+  `);
 
   const summary: ImpactConversionReportDispatchSummary = {
     claimed: rows.length,

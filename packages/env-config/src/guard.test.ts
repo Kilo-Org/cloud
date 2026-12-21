@@ -138,6 +138,34 @@ vars:
     ]);
   });
 
+  it.each([
+    ['arn:aws:kms:us-east-1:123456789012:key/12345678-1234-1234-1234-123456789012', true],
+    ['arn:aws:kms:us-invalid-1:123456789012:key/12345678-1234-1234-1234-123456789012', false],
+    ['opaque-signing-material', false],
+  ])(
+    'allows the annotated proxy signing variable only for a us-east-1 KMS key ARN (%s)',
+    (value, allowed) => {
+      const dir = writeFiles({
+        'env.yaml': `
+targets:
+  github-env:proxy:
+    kind: github-env
+    repository: Example/repo
+    environment: proxy
+vars:
+  PROXY_SIGNING_KEY:
+    description: BYOC proxy release signing key ARN.
+    allowPublicName: AWS KMS key ARN, not signing material.
+    production: ${value}
+    targets: [github-env:proxy]
+`,
+      });
+
+      const violations = runSecretGuard(loadManifest(path.join(dir, 'env.yaml')));
+      expect(violations.map(v => v.kind)).toEqual(allowed ? [] : ['forbidden_secret_key_name']);
+    }
+  );
+
   it('enforces caller visibility ceiling so a public repo cannot relax to private in its manifest', () => {
     const privateDir = writeFiles({
       'env.yaml': `

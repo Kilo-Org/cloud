@@ -87,6 +87,27 @@ describe('adminGatewayConfigRouter', () => {
     expect(await db.select().from(ai_gateway_config)).toEqual([]);
   });
 
+  it('lists the full stored snapshot, including variants and pending switches', async () => {
+    const caller = await createSessionCallerForUser(admin.id);
+    const pins = [
+      { alias: '~moonshotai/kimi-latest', target: 'moonshotai/kimi-k3' },
+      { alias: '~z-ai/glm-latest:free', target: 'z-ai/glm-5:free' },
+      {
+        alias: '~z-ai/glm-latest',
+        target: 'z-ai/glm-5',
+        pending: { target: 'z-ai/glm-5.1', effective_at: '2026-12-18T10:00:00.000Z' },
+      },
+    ];
+
+    await expect(caller.admin.gatewayConfig.getLatestAliasTargets()).resolves.toEqual([]);
+
+    await db.insert(ai_gateway_config).values({
+      latest_alias_targets: { aliases: pins },
+    });
+
+    await expect(caller.admin.gatewayConfig.getLatestAliasTargets()).resolves.toEqual(pins);
+  });
+
   it('keeps organization features when the routing configuration is saved', async () => {
     const caller = await createSessionCallerForUser(admin.id);
     const organizationId = '9d278969-5453-4ae3-a51f-a8d2274a7b56';

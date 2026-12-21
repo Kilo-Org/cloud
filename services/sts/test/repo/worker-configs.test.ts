@@ -198,6 +198,25 @@ describe('repository Worker configs', () => {
     });
     expect(stale).toEqual([]);
   });
+
+  it('disable invocation_logs on the Workers that already ship full Logpush telemetry', () => {
+    const paths = [
+      'services/event-service/wrangler.jsonc',
+      'services/session-ingest/wrangler.jsonc',
+      'services/usage-ingest/wrangler.jsonc',
+      'services/sts/wrangler.jsonc',
+      'services/session-sync/wrangler.jsonc',
+      'services/o11y/wrangler.jsonc',
+    ];
+    for (const path of paths) {
+      const { config } = readWorkerConfig(repoRoot, path);
+      expect(config.observability?.logs?.enabled, path).toBe(true);
+      expect(config.observability?.logs?.invocation_logs, path).toBe(false);
+      expect(config.observability?.traces?.enabled, path).toBe(false);
+      expect(config.logpush, path).toBe(true);
+      expect(logpushProblems({ path, config }), path).toEqual([]);
+    }
+  });
 });
 
 describe('logpush rule', () => {
@@ -307,6 +326,13 @@ describe("Wrangler's config schema", () => {
     ],
     'secrets_store_secrets[]': keysOf(environment('secrets_store_secrets', 'items')),
     'hyperdrive[]': keysOf(environment('hyperdrive', 'items')),
+    'federated_credentials[]': [
+      'AwsFederatedCredential',
+      'GcpFederatedCredential',
+      'AnthropicFederatedCredential',
+      'OpenAiFederatedCredential',
+    ].flatMap(name => keysOf(definition(name))),
+    'oidc_tokens[]': keysOf(environment('oidc_tokens', 'items')),
   };
 
   it('has no key the check leaves unclassified, at any level the check models', () => {
@@ -348,6 +374,62 @@ describe('reading a Worker config', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+describe('federated credential and OIDC token bindings', () => {
+  const identity = {
+    federated_credentials: [
+      {
+        binding: 'KMS',
+        provider: 'aws',
+        role_arn: 'arn:aws:iam::000000000000:role/signer',
+        region: 'eu-central-1',
+      },
+    ],
+    oidc_tokens: [{ binding: 'OIDC', audience: 'https://example.test' }],
+  };
+  const problems = (where: string) => [
+    `${where}: federated credential KMS binds a Worker identity outside the top level of a deployed wrangler.jsonc`,
+    `${where}: OIDC token OIDC binds a Worker identity outside the top level of a deployed wrangler.jsonc`,
+  ];
+
+  it("fails the parse on a field from another provider's credential", () => {
+    expect(() =>
+      consumer({
+        federated_credentials: [
+          {
+            binding: 'KMS',
+            provider: 'aws',
+            region: 'eu-central-1',
+            service_account: 'signer@example.iam.gserviceaccount.com',
+          },
+        ],
+      })
+    ).toThrow(/Unrecognized key: "service_account"/);
+  });
+
+  it('allows them on the top level of a deployed config', () => {
+    expect(problemsOf(consumer(identity))).toEqual([]);
+  });
+
+  it('refuses them in previews', () => {
+    expect(problemsOf(consumer({ previews: identity }))).toEqual(
+      problems(`${PATH} (top level) previews`)
+    );
+  });
+
+  it('refuses them in a named environment', () => {
+    expect(problemsOf(consumer({ env: { local: identity } }))).toEqual(
+      problems(`${PATH} (env.local)`)
+    );
+  });
+
+  it.each(['services/consumer/wrangler.dev.jsonc', 'services/consumer/wrangler.test.jsonc'])(
+    'refuses them in %s',
+    path => {
+      expect(problemsOf(consumer(identity, path))).toEqual(problems(`${path} (top level)`));
+    }
+  );
 });
 
 describe('Worker-to-Worker caller props', () => {

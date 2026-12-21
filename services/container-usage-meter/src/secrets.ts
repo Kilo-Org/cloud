@@ -9,7 +9,7 @@ import {
 
 /**
  * `WORKER_ENV` fixes how the balance alert authorizes. Production sends a
- * `web:compute-balance-alert.send` STS token (`productionWebInternalAuth`), not this legacy secret.
+ * `web:compute-balance-alert.send` STS token (`webInternalSender`), not this legacy secret.
  * `development` (local `wrangler dev`, which `.dev.vars` sets) reads the Secrets Store binding
  * below. Any other value, an absent one included, reads neither and refuses.
  */

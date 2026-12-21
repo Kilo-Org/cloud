@@ -6,7 +6,17 @@
 /services/uts-feed/                         @Kilo-Org/cloud-codeowners
 /services/audit-relay/                      @Kilo-Org/cloud-codeowners
 /services/internal-read-proxy/              @Kilo-Org/cloud-codeowners
+/services/github-egress/                    @Kilo-Org/cloud-codeowners
+/services/github-app-relay/                 @Kilo-Org/cloud-codeowners
+/services/sandbox-egress/                   @Kilo-Org/cloud-codeowners
+/apps/mobile/modules/home-widget-refresh/   @Kilo-Org/cloud-codeowners
+/apps/mobile/app.config.ts                  @Kilo-Org/cloud-codeowners
+/apps/mobile/eas.json                       @Kilo-Org/cloud-codeowners
+/apps/extension/                            @Kilo-Org/cloud-codeowners
+/docs/security/                             @Kilo-Org/cloud-codeowners
+/scripts/pqc-crypto-guard*.mjs              @Kilo-Org/cloud-codeowners
 /services/cloud-agent-next/                 @Kilo-Org/cloud-codeowners
+/packages/github-egress-client/             @Kilo-Org/cloud-codeowners
 /packages/sts-contracts/                    @Kilo-Org/cloud-codeowners
 /packages/uts-contracts/                    @Kilo-Org/cloud-codeowners
 /packages/verify/                           @Kilo-Org/cloud-codeowners

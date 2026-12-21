@@ -1,7 +1,14 @@
 import { type UtsBotKeyLookupResult, type UtsPatLookupResult } from '@kilocode/uts-contracts';
-import { type WaitUntil, IdentityStoreError, withIdentityStore } from '../db/client';
+import {
+  type IdentityStore,
+  type WaitUntil,
+  IdentityStoreError,
+  withIdentityStore,
+} from '../db/client';
 import { type PatLookupTarget, lookupBotKey, lookupPat } from '../db/lookups';
 import type { Env } from '../env';
+import { type SsoAuthority, ssoAuthorityForConnection } from '../sso-authority/ports';
+import { orgAuthorityUnavailable, originalConnectionLive } from '../subjects/selected-sso';
 import { hashOfHex } from './format';
 
 /**
@@ -30,22 +37,27 @@ export type PatRow = {
   scopes?: readonly string[];
   orgId: string | null;
   ssoOrg?: string | null;
+  ssoConnectionId?: string | null;
   expiresAt: Date;
 };
 
 /** One lookup by the raw SHA-256; throws `IdentityStoreError` when the identity store fails. */
-export type PatLookupStore = (hash: Uint8Array) => Promise<PatRow | null>;
+export type PatLookupStore = (hash: Uint8Array, deadlineMs?: number) => Promise<PatRow | null>;
 
 export type BotKeyRow = {
   botKeyId: string;
   orgId: string;
+  botUserId?: string;
   audience: string;
   scope: string;
   validUntil: Date;
 };
 
 /** One bot key lookup by the raw SHA-256; throws `IdentityStoreError` on a store failure. */
-export type BotKeyLookupStore = (hash: Uint8Array) => Promise<BotKeyRow | null>;
+export type BotKeyLookupStore = (
+  hash: Uint8Array,
+  deadlineMs?: number
+) => Promise<BotKeyRow | null>;
 
 /**
  * A lookup that has not answered after this long answers `unavailable`, connecting included.
@@ -72,20 +84,46 @@ type LookupOutcome<Row> =
 
 /** The lowercase-hex SHA-256 every lookup hash is: the fast check `PatHashSchema` asserts. */
 const PAT_HASH_RE = /^[0-9a-f]{64}$/;
-/** How often a coalesced lookup re-reads the in-flight slot it waits on. */
-const INFLIGHT_POLL_MS = 5;
+/** Initial delay before a coalesced lookup re-reads the in-flight slot it waits on. */
+const INFLIGHT_POLL_MIN_MS = 1;
+/** Upper bound on the exponential backoff between in-flight slot re-reads. */
+const INFLIGHT_POLL_MAX_MS = 100;
+/**
+ * Upper bound on the wave-chain map entries one limiter retains. A cancelled waiter may never
+ * resume to leave its chain, so the map keeps at most this many entries (and drops entries past
+ * their TTL first) to stay bounded regardless of traffic.
+ */
+export const MAX_LOOKUP_CHAINS = 128;
 
 /**
  * One in-flight lookup, as plain data: the request that owns it publishes its outcome here, and
  * a concurrent request for the same hash polls the slot instead of opening a second connection.
- * No promise is ever stored, because Workers promises do not cross requests, and the slot is
- * deleted the moment its owner settles, so a finished lookup never answers a later one: every
- * lookup after completion reads the store and its live revocation state again.
+ * A positive row is shared only with waiters whose arrival sequence is at most `querySeq`, so
+ * the store query started after they arrived and observes revocations committed before then.
+ * Waiters queued behind a settled wave follow its plain-data `replacement` link to the next
+ * wave, which survives that wave leaving the live map. No promise is ever stored, because
+ * Workers promises do not cross requests, and the slot is deleted the moment its owner
+ * settles, so a finished lookup never answers a later one: every lookup after completion reads
+ * the store and its live revocation state again.
  */
 export type LookupInflight = {
   startedAt: number;
   done: boolean;
   outcome: LookupOutcome<unknown> | undefined;
+  querySeq?: number;
+  deadlineAt?: number;
+  replacement?: LookupInflight;
+  chain?: LookupChain;
+};
+
+/**
+ * The plain-data handoff chain of waves for one in-flight key. `waiters` counts callers
+ * currently waiting anywhere in the chain; the limiter keeps the chain discoverable to new
+ * wave installers while it is positive and drops it as soon as the last waiter leaves.
+ */
+type LookupChain = {
+  waiters: number;
+  tail: LookupInflight;
 };
 
 /**
@@ -98,15 +136,101 @@ export type LookupLimiter = {
   leases: Map<number, number>;
   nextLease: number;
   inflight: Map<string, LookupInflight>;
+  nextArrival?: number;
+  chains?: Map<string, LookupChain>;
 };
 
 export function lookupLimiter(): LookupLimiter {
-  return { leases: new Map(), nextLease: 0, inflight: new Map() };
+  return {
+    leases: new Map(),
+    nextLease: 0,
+    inflight: new Map(),
+    nextArrival: 0,
+    chains: new Map(),
+  };
 }
 
 const ISOLATE_LIMITER = lookupLimiter();
 
 const TIMED_OUT = Symbol('timed out');
+
+function slotDeadline(slot: LookupInflight): number {
+  return Math.min(
+    slot.deadlineAt ?? Number.POSITIVE_INFINITY,
+    slot.startedAt + PAT_LOOKUP_DEADLINE_MS
+  );
+}
+
+/** Drops lapsed or abandoned wave chains and bounds the map when cancelled waiters accumulate. */
+function pruneLookupChains(limiter: LookupLimiter, now: number): void {
+  const chains = limiter.chains;
+  if (chains === undefined || chains.size === 0) return;
+  for (const [key, chain] of chains) {
+    // A cancelled waiter may never resume to leave its chain; drop chains with no waiters or
+    // whose latest wave is past every waiter's possible deadline so this isolate state cannot
+    // grow without bound.
+    if (chain.waiters <= 0 || now >= slotDeadline(chain.tail) + PAT_LOOKUP_DEADLINE_MS) {
+      chains.delete(key);
+    }
+  }
+  for (const key of chains.keys()) {
+    if (chains.size <= MAX_LOOKUP_CHAINS) break;
+    chains.delete(key);
+  }
+}
+
+function lookupDeadlineError(): IdentityStoreError {
+  return new IdentityStoreError('retryable', {
+    sqlState: undefined,
+    constraint: undefined,
+    table: undefined,
+    systemCode: 'ETIMEDOUT',
+  });
+}
+
+/** Clamps a caller's remaining lookup budget to a positive, bounded connect/query deadline. */
+function lookupBudgetMs(deadlineMs: number | undefined): number {
+  if (deadlineMs === undefined || !Number.isFinite(deadlineMs)) {
+    return PAT_LOOKUP_DEADLINE_MS;
+  }
+  return Math.min(PAT_LOOKUP_DEADLINE_MS, Math.max(1, deadlineMs));
+}
+
+/**
+ * Opens one connection for one lookup and closes it in the background, bounding the combined
+ * connect and query time by the caller's remaining lookup budget so a stalled PAT connection
+ * cannot outlive the lookup deadline and pin the PAT Hyperdrive pool.
+ */
+function identityStoreLookup<Row>(
+  connectionString: string,
+  context: WaitUntil,
+  work: (store: IdentityStore, hash: Uint8Array) => Promise<Row | null>
+): (hash: Uint8Array, deadlineMs?: number) => Promise<Row | null> {
+  return (hash, deadlineMs) => {
+    const budgetMs = lookupBudgetMs(deadlineMs);
+    const deadlineAt = Date.now() + budgetMs;
+    return withIdentityStore(
+      connectionString,
+      context,
+      async store => {
+        const remainingMs = deadlineAt - Date.now();
+        if (remainingMs <= 0) throw lookupDeadlineError();
+        const timedOut = Promise.withResolvers<never>();
+        const timer = setTimeout(() => timedOut.reject(lookupDeadlineError()), remainingMs);
+        try {
+          return await Promise.race([work(store, hash), timedOut.promise]);
+        } finally {
+          clearTimeout(timer);
+        }
+      },
+      {
+        connectionTimeoutMillis: budgetMs,
+        connectDeadlineMillis: budgetMs,
+        operationDeadlineMillis: budgetMs,
+      }
+    );
+  };
+}
 
 /** The PAT config as the mint Worker sees it: bound once the environment provisions it. */
 export type PatStoreBinding =
@@ -125,40 +249,44 @@ export function identityStorePatLookup(
   context: WaitUntil,
   target?: PatLookupTarget
 ): PatLookupStore {
-  return hash =>
-    withIdentityStore(connectionString, context, async store => {
-      const row = await lookupPat(store, hash, target);
-      return row === null
-        ? null
-        : {
-            patId: row.pat_id,
-            accountId: row.account_id,
-            audience: row.audience,
-            scope: row.scope,
-            scopes: row.scopes,
-            orgId: row.org_id,
-            ssoOrg: row.sso_organization_id,
-            expiresAt: row.expires_at,
-          };
-    });
+  return identityStoreLookup(connectionString, context, async (store, hash) => {
+    const row = await lookupPat(store, hash, target);
+    return row === null
+      ? null
+      : {
+          patId: row.pat_id,
+          accountId: row.account_id,
+          audience: row.audience,
+          scope: row.scope,
+          scopes: row.scopes,
+          orgId: row.org_id,
+          ssoOrg: row.sso_organization_id,
+          ssoConnectionId: row.sso_connection_id,
+          expiresAt: row.expires_at,
+        };
+  });
 }
 
 /**
  * One hash lookup with at most `inFlightCap` of this isolate in flight at `now`. The admission
  * check and the lease are taken before the first await, and a lease is held while polling too,
  * so the cap counts every lookup that has not answered, coalesced or not. A lookup whose hash
- * is already in flight coalesces onto that lookup's slot (bounded by the lookup deadline)
- * instead of opening a second connection; a slot past its deadline is abandoned and the
- * waiter runs its own lookup.
+ * is already in flight waits on that lookup's slot (bounded by the lookup deadline) and shares
+ * its non-positive outcome instead of opening a second connection; a positive row is shared
+ * only with waiters that arrived before the owner's store query started, so they observe
+ * revocations committed before they arrived. Later waiters coalesce into the next wave instead
+ * of each running its own query. A slot past its deadline is abandoned and the waiter runs its
+ * own lookup.
  */
 async function lookupHash<Row>(
   event: 'pat_lookup' | 'bot_key_lookup',
   hash: string,
-  store: (hash: Uint8Array) => Promise<Row | null>,
+  store: (hash: Uint8Array, deadlineMs?: number) => Promise<Row | null>,
   inFlightCap: number,
   limiter: LookupLimiter,
   now: number,
-  targetKey = ''
+  targetKey = '',
+  checkRow?: (row: Row) => Promise<Row | null>
 ): Promise<LookupOutcome<Row>> {
   if (!PAT_HASH_RE.test(hash)) return { status: 'not_found' };
   // Keep lease bookkeeping and in-flight slot deadlines on one clock anchored at `now` so
@@ -170,77 +298,168 @@ async function lookupHash<Row>(
     if (now - startedAt >= PAT_LOOKUP_LEASE_MS) limiter.leases.delete(lease);
   }
   for (const [key, slot] of limiter.inflight) {
-    if (now - slot.startedAt >= PAT_LOOKUP_DEADLINE_MS) limiter.inflight.delete(key);
+    if (now >= slotDeadline(slot)) limiter.inflight.delete(key);
   }
+  pruneLookupChains(limiter, now);
   if (limiter.leases.size >= inFlightCap) {
     return { status: 'rate_limited', retryAfterSeconds: RATE_LIMITED_RETRY_SECONDS };
   }
   const lease = limiter.nextLease;
   limiter.nextLease += 1;
   limiter.leases.set(lease, now);
+  const arrivalSeq = limiter.nextArrival ?? 0;
+  limiter.nextArrival = arrivalSeq + 1;
   const inflightKey = `${event}:${targetKey}:${hash}`;
-  // A timed-out lookup's database work keeps running, so its lease stays taken until that work
+  // A timed-out lookup's remaining work keeps running, so its lease stays taken until that work
   // settles; the lease lapse above still bounds a lookup whose promises never settle.
   let held = false;
+  const holdLeaseUntilSettled = (pending: Promise<unknown>): void => {
+    held = true;
+    void pending.then(
+      () => limiter.leases.delete(lease),
+      () => limiter.leases.delete(lease)
+    );
+  };
+  let waiterChain: LookupChain | undefined;
+  const chains = (limiter.chains ??= new Map<string, LookupChain>());
+  const joinChain = (target: LookupInflight): void => {
+    let chain = target.chain;
+    if (chain === undefined) {
+      chain = { waiters: 0, tail: target };
+      target.chain = chain;
+    }
+    // Refresh the entry's insertion order and enforce the map's hard cap. Oldest chains are
+    // dropped first; a waiter keeps its own local chain reference so its handoff still works.
+    chains.delete(inflightKey);
+    chains.set(inflightKey, chain);
+    while (chains.size > MAX_LOOKUP_CHAINS) {
+      const oldest = chains.keys().next().value;
+      if (oldest === undefined || oldest === inflightKey) break;
+      chains.delete(oldest);
+    }
+    chain.waiters += 1;
+    waiterChain = chain;
+  };
+  const leaveChain = (): void => {
+    if (waiterChain === undefined) return;
+    waiterChain.waiters -= 1;
+    if (waiterChain.waiters <= 0 && chains.get(inflightKey) === waiterChain) {
+      chains.delete(inflightKey);
+    }
+    waiterChain = undefined;
+  };
   try {
     const waitOnSlot = async (target: LookupInflight): Promise<LookupOutcome<Row> | null> => {
-      const waitUntil = Math.min(target.startedAt + PAT_LOOKUP_DEADLINE_MS, callerDeadline);
-      while (!target.done && currentTime() < waitUntil) {
+      const waitUntil = Math.min(slotDeadline(target), callerDeadline);
+      let pollMs = INFLIGHT_POLL_MIN_MS;
+      while (!target.done) {
+        const remainingMs = waitUntil - currentTime();
+        if (remainingMs <= 0) break;
         const slept = Promise.withResolvers<void>();
-        setTimeout(slept.resolve, INFLIGHT_POLL_MS);
+        setTimeout(slept.resolve, Math.min(pollMs, remainingMs));
         await slept.promise;
+        pollMs = Math.min(pollMs * 2, INFLIGHT_POLL_MAX_MS);
       }
       if (target.done && target.outcome !== undefined) {
-        // A positive outcome is never shared: the owner's read may predate a revocation
-        // committed while this waiter queued, so the waiter runs its own lookup instead.
-        // Negative/unavailable outcomes (no credential to resurrect) may coalesce.
-        if (target.outcome.status === 'row') return null;
+        // A positive outcome is shared only when this waiter arrived before the owner's query
+        // started, so the read observes any revocation committed before the waiter arrived,
+        // and only while this caller's own deadline has not elapsed. A clamped timer can still
+        // fire late, so check the deadline at acceptance time. Negative/unavailable outcomes
+        // (no credential to resurrect) always coalesce.
+        if (target.outcome.status === 'row') {
+          if (currentTime() >= callerDeadline) return null;
+          return target.querySeq !== undefined && arrivalSeq <= target.querySeq
+            ? (target.outcome as LookupOutcome<Row>)
+            : null;
+        }
         return target.outcome as LookupOutcome<Row>;
       }
       return null;
     };
-    const existing = limiter.inflight.get(inflightKey);
-    if (existing !== undefined) {
-      if (!existing.done && currentTime() - existing.startedAt < PAT_LOOKUP_DEADLINE_MS) {
-        const shared = await waitOnSlot(existing);
-        if (shared !== null) return shared;
+    // A waiter that gave up only because its own caller deadline elapsed must not evict another
+    // request's still-live slot; only a done or deadline-lapsed slot may be removed.
+    const dropIfStale = (target: LookupInflight): void => {
+      if (limiter.inflight.get(inflightKey) !== target) return;
+      if (target.done || currentTime() >= slotDeadline(target)) {
+        limiter.inflight.delete(inflightKey);
       }
-      if (limiter.inflight.get(inflightKey) === existing) limiter.inflight.delete(inflightKey);
-      const afterWait = currentTime();
-      if (afterWait >= callerDeadline) {
-        return { status: 'unavailable', retryAfterSeconds: UNAVAILABLE_RETRY_SECONDS };
+    };
+    // Waiters that arrived after a live wave's query started never reuse its positive row.
+    // They follow plain-data `replacement` links to the next wave (which remain reachable
+    // after that wave leaves the live map) or join the live slot in the map, so an initial
+    // burst of concurrent live lookups runs one wave followed by one shared wave rather than
+    // serializing pairs or letting every remaining waiter query at once.
+    let awaited: LookupInflight | undefined;
+    while (currentTime() < callerDeadline) {
+      let target = awaited?.replacement;
+      if (target === undefined) {
+        const live = limiter.inflight.get(inflightKey);
+        if (
+          live !== undefined &&
+          live !== awaited &&
+          !live.done &&
+          currentTime() < slotDeadline(live)
+        ) {
+          target = live;
+        }
       }
-      // If another waiter already installed a live replacement slot, join it within the
-      // remaining caller budget instead of overwriting it and duplicating database work.
-      const replacement = limiter.inflight.get(inflightKey);
-      if (replacement !== undefined) {
-        const shared = await waitOnSlot(replacement);
-        if (shared !== null) return shared;
-        if (limiter.inflight.get(inflightKey) === replacement) limiter.inflight.delete(inflightKey);
+      if (target === undefined) break;
+      if (waiterChain === undefined) joinChain(target);
+      const shared = await waitOnSlot(target);
+      if (shared !== null) return shared;
+      awaited = target;
+      if (currentTime() >= callerDeadline) break;
+      if (target.done || currentTime() >= slotDeadline(target)) {
+        dropIfStale(target);
+      } else {
+        break;
       }
     }
+    leaveChain();
     const remainingMs = callerDeadline - currentTime();
     if (remainingMs <= 0) {
       return { status: 'unavailable', retryAfterSeconds: UNAVAILABLE_RETRY_SECONDS };
     }
-    const slot: LookupInflight = { startedAt: currentTime(), done: false, outcome: undefined };
+    const slot: LookupInflight = {
+      startedAt: currentTime(),
+      done: false,
+      outcome: undefined,
+      deadlineAt: callerDeadline,
+    };
+    const activeChain = chains.get(inflightKey);
+    if (activeChain !== undefined) {
+      activeChain.tail.replacement = slot;
+      activeChain.tail = slot;
+      slot.chain = activeChain;
+    } else {
+      slot.chain = { waiters: 0, tail: slot };
+    }
     limiter.inflight.set(inflightKey, slot);
+    slot.querySeq = (limiter.nextArrival ?? 0) - 1;
     let outcome: LookupOutcome<Row>;
     const deadline = Promise.withResolvers<typeof TIMED_OUT>();
     const timer = setTimeout(() => deadline.resolve(TIMED_OUT), remainingMs);
     try {
-      const pending = store(hashOfHex(hash));
+      const pending = store(hashOfHex(hash), remainingMs);
       const answer = await Promise.race([pending, deadline.promise]);
       if (answer === TIMED_OUT) {
-        held = true;
-        void pending.then(
-          () => limiter.leases.delete(lease),
-          () => limiter.leases.delete(lease)
-        );
+        holdLeaseUntilSettled(pending);
         console.error(JSON.stringify({ event: `uts.${event}.timed_out` }));
         outcome = { status: 'unavailable', retryAfterSeconds: UNAVAILABLE_RETRY_SECONDS };
+      } else if (answer === null) {
+        outcome = { status: 'not_found' };
+      } else if (checkRow === undefined) {
+        outcome = { status: 'row', row: answer };
       } else {
-        outcome = answer === null ? { status: 'not_found' } : { status: 'row', row: answer };
+        const checkedPending = checkRow(answer);
+        const checked = await Promise.race([checkedPending, deadline.promise]);
+        if (checked === TIMED_OUT) {
+          holdLeaseUntilSettled(checkedPending);
+          console.error(JSON.stringify({ event: `uts.${event}.timed_out` }));
+          outcome = { status: 'unavailable', retryAfterSeconds: UNAVAILABLE_RETRY_SECONDS };
+        } else {
+          outcome = checked === null ? { status: 'not_found' } : { status: 'row', row: checked };
+        }
       }
     } catch (error) {
       console.error(
@@ -260,6 +479,7 @@ async function lookupHash<Row>(
     if (limiter.inflight.get(inflightKey) === slot) limiter.inflight.delete(inflightKey);
     return outcome;
   } finally {
+    leaveChain();
     if (!held) limiter.leases.delete(lease);
   }
 }
@@ -269,16 +489,42 @@ export function patTargetKey(target: PatLookupTarget): string {
   return `${target.audience}:${target.scope ?? ''}:${[...(target.scopes ?? [])].sort().join(',')}`;
 }
 
-/** The answer for `hash`, the lowercase-hex SHA-256 of the whole PAT. */
+/**
+ * The answer for `hash`, the lowercase-hex SHA-256 of the whole PAT. When a PAT was minted under
+ * a WorkOS SSO connection, that connection must still be live and its authority port present;
+ * a disabled, deleted, misconfigured, or rotated connection answers `not_found`, and an
+ * authority read that cannot answer within the lookup budget answers retryable unavailable.
+ */
 export async function lookupPatHash(
   hash: string,
   store: PatLookupStore,
   inFlightCap: number,
   limiter: LookupLimiter = ISOLATE_LIMITER,
   now: number = Date.now(),
-  targetKey?: string
+  targetKey?: string,
+  ssoAuthority?: SsoAuthority
 ): Promise<UtsPatLookupResult> {
-  const answer = await lookupHash('pat_lookup', hash, store, inFlightCap, limiter, now, targetKey);
+  const checkRow = async (row: PatRow): Promise<PatRow | null> => {
+    const connection = row.ssoConnectionId ?? null;
+    const organization = row.ssoOrg ?? null;
+    if (connection === null) {
+      if (organization !== null) orgAuthorityUnavailable();
+      return row;
+    }
+    if (ssoAuthority === undefined) orgAuthorityUnavailable();
+    const sessionSso = await ssoAuthorityForConnection(ssoAuthority, connection);
+    return originalConnectionLive(sessionSso, { connection, organization }) ? row : null;
+  };
+  const answer = await lookupHash(
+    'pat_lookup',
+    hash,
+    store,
+    inFlightCap,
+    limiter,
+    now,
+    targetKey,
+    checkRow
+  );
   if (answer.status !== 'row') return answer;
   const { row } = answer;
   const scopes = row.scopes !== undefined && row.scopes.length > 0 ? [...row.scopes] : [row.scope];
@@ -322,6 +568,7 @@ export async function lookupBotKeyHash(
     record: {
       botKeyId: row.botKeyId,
       org: row.orgId,
+      ...(row.botUserId ? { botUserId: row.botUserId } : {}),
       audience: row.audience,
       scope: row.scope,
       validUntil: Math.floor(row.validUntil.getTime() / 1000),
@@ -335,17 +582,17 @@ export function identityStoreBotKeyLookup(
   context: WaitUntil,
   target?: PatLookupTarget
 ): BotKeyLookupStore {
-  return hash =>
-    withIdentityStore(connectionString, context, async store => {
-      const row = await lookupBotKey(store, hash, target);
-      return row === null
-        ? null
-        : {
-            botKeyId: row.bot_key_id,
-            orgId: row.org_id,
-            audience: row.audience,
-            scope: row.scope,
-            validUntil: row.valid_until,
-          };
-    });
+  return identityStoreLookup(connectionString, context, async (store, hash) => {
+    const row = await lookupBotKey(store, hash, target);
+    return row === null
+      ? null
+      : {
+          botKeyId: row.bot_key_id,
+          orgId: row.org_id,
+          ...(row.bot_user_id ? { botUserId: row.bot_user_id } : {}),
+          audience: row.audience,
+          scope: row.scope,
+          validUntil: row.valid_until,
+        };
+  });
 }

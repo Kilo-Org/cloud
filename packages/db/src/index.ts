@@ -39,6 +39,7 @@ export {
 } from './kiloclaw-orphan-volume';
 export {
   computeDatabaseUrl,
+  DatabaseTlsPolicyError,
   getDatabaseClientConfig,
   postgresConnectionTarget,
   selectedPostgresUrlVariable,
@@ -90,4 +91,15 @@ export {
   type TerminalRenewalFailureRepository,
   type WaiveTerminalRenewalFailureInput,
 } from './kiloclaw-terminal-renewal-failure-repository';
+export {
+  createSessionAssociatedPr,
+  sessionAssociatedPr,
+  selectSessionAssociatedPrColumns,
+  selectSessionAssociatedPrRefreshColumns,
+  type SessionAssociatedPrQueryOptions,
+} from './session-associated-pr';
+export {
+  pushRegistrationVersionMatchesSql,
+  pushRegistrationVersionSql,
+} from './push-registration-version';
 export { and, eq, inArray, like, lt, ne, or, sql } from 'drizzle-orm';

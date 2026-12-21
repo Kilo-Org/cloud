@@ -7,6 +7,7 @@ import {
   type AwsEc2ByocConfiguration,
   type AwsEc2InstanceType,
 } from '@kilocode/worker-utils/aws-ec2';
+import type { AwsEc2Image } from '@kilocode/worker-utils/aws-ec2-client';
 import {
   awsStackProxyEgress,
   type AwsStackProxyEgressPolicy,
@@ -33,9 +34,27 @@ import type { ByocSource } from './owner.js';
 
 const STARTUP_WINDOW_MS = 10 * 60_000;
 
+const AWS_EC2_FILESYSTEM_BASE_PREFIX = 'aws-ec2-image:v1:';
+
+const awsEc2FilesystemBaseFields = z.object({
+  connectionId: z.uuid(),
+  installation: z.uuid(),
+  imageId: awsEc2ImageIdSchema,
+});
+
+export type AwsEc2FilesystemBase = z.infer<typeof awsEc2FilesystemBaseFields>;
+
 /** A captured image carries the host image's launcher, so a new host image invalidates it. */
 export function awsEc2FilesystemBase(connectionId: string, config: AwsEc2ByocConfiguration) {
-  return `aws-ec2-image:v1:${connectionId}/${config.installation}/${config.imageId}`;
+  return `${AWS_EC2_FILESYSTEM_BASE_PREFIX}${connectionId}/${config.installation}/${config.imageId}`;
+}
+
+export function parseAwsEc2FilesystemBase(baseImage: string): AwsEc2FilesystemBase | undefined {
+  if (!baseImage.startsWith(AWS_EC2_FILESYSTEM_BASE_PREFIX)) return undefined;
+  const parts = baseImage.slice(AWS_EC2_FILESYSTEM_BASE_PREFIX.length).split('/');
+  if (parts.length !== 3) return undefined;
+  const [connectionId, installation, imageId] = parts;
+  return awsEc2FilesystemBaseFields.safeParse({ connectionId, installation, imageId }).data;
 }
 
 function parseRef(ref: string) {
@@ -73,14 +92,18 @@ export function createByocAwsEc2ProviderAdapter(input: {
     egress: awsStackProxyEgress(input.env, input.egress),
     ...(input.serialize === undefined ? {} : { serialize: input.serialize }),
   });
-  async function restoreId(snapshot: SnapshotRestoreRequest, config: AwsEc2ByocConfiguration) {
+  async function restoreId(
+    snapshot: SnapshotRestoreRequest,
+    config: AwsEc2ByocConfiguration,
+    image: Promise<AwsEc2Image | null> | undefined
+  ) {
     if (snapshot.provider !== 'aws-ec2') throw new ProviderSnapshotCreationError('provenance');
     if (snapshot.baseImage !== awsEc2FilesystemBase(input.source.credentialId, config))
       throw new ProviderSnapshotCreationError('image_mismatch');
     const id = awsEc2ImageIdSchema.safeParse(snapshot.snapshotId).data;
     if (!id) throw new ProviderSnapshotCreationError('provenance');
-    const { ec2 } = await runtime(config);
-    const source = await ec2.findImage(config, { id });
+    if (!image) throw new ProviderSnapshotCreationError('provenance');
+    const source = await image;
     if (!source || source.state === 'deregistered')
       throw new ProviderSnapshotCreationError('missing');
     if (source.state === 'pending') throw new ProviderSnapshotCreationError('transient');
@@ -102,14 +125,27 @@ export function createByocAwsEc2ProviderAdapter(input: {
       if (!intent.containment?.kilocode || !intent.containment.github)
         throw new ProviderCreationError('invalid_configuration');
       const stored = await configuration();
-      const { config, approvedImages } = await (await runtime(stored)).verifyLaunch();
-      const retained = await controller.read();
+      const rt = await runtime(stored);
+      const snapshot = intent.snapshot;
+      const snapshotId =
+        snapshot?.provider === 'aws-ec2'
+          ? awsEc2ImageIdSchema.safeParse(snapshot.snapshotId).data
+          : undefined;
+      const verifying = rt.verifyLaunch();
+      const retainedRead = controller.read();
+      const imageRead =
+        snapshotId === undefined ? undefined : rt.ec2.findImage(stored, { id: snapshotId });
+      // An earlier failure must not leave a later overlapped rejection unhandled.
+      void retainedRead.catch(() => undefined);
+      void imageRead?.catch(() => undefined);
+      const { config, approvedImages } = await verifying;
+      const retained = await retainedRead;
       if (
         retained?.phase === 'retained' &&
         !isApprovedAwsEc2Image(approvedImages, retained.config.imageId)
       )
         throw new ByocAwsProviderError('byoc_aws_not_ready');
-      const imageId = intent.snapshot && (await restoreId(intent.snapshot, config));
+      const imageId = snapshot && (await restoreId(snapshot, config, imageRead));
       return { providerRef: await controller.reserve(intent.intentId, imageId, config) };
     },
     async launch(ref, startup, options) {

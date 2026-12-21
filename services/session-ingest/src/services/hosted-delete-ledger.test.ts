@@ -25,6 +25,7 @@ vi.mock('./session-sync-hosted-lifecycle', () => ({
 
 import { getWorkerDb } from '@kilocode/db/client';
 import type { Env } from '../env';
+import { loggedText } from '../test-fixtures/console-capture';
 import { replayHostedDeletes } from './hosted-delete-ledger';
 
 const env = { HYPERDRIVE: { connectionString: 'postgres://unused' } } as unknown as Env;
@@ -59,17 +60,6 @@ function queuedDb(selects: Array<unknown[] | Error>, updates: Array<null | Error
       });
     },
   };
-}
-
-function loggedText(calls: unknown[][]): string {
-  return calls
-    .flat()
-    .map(value => {
-      if (value instanceof Error) return `${value.name}: ${value.message}\n${value.stack ?? ''}`;
-      if (typeof value === 'string') return value;
-      return JSON.stringify(value);
-    })
-    .join('\n');
 }
 
 const owner = 'user-1';

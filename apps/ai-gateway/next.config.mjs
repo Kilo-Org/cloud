@@ -11,6 +11,19 @@ if (process.env.VERCEL_TARGET_ENV === 'staging') {
 const nextConfig = {
   poweredByHeader: false,
 
+  // Typechecking is enforced locally and in GitHub Actions CI. Hosted Vercel
+  // builds only run after that gate and would otherwise repeat the same
+  // single-threaded tsc pass in the deployment build.
+  typescript: {
+    ignoreBuildErrors: process.env.VERCEL === '1',
+  },
+
+  // Strip console.debug from production builds; keep error, warn, info, and log.
+  compiler: {
+    removeConsole:
+      process.env.NODE_ENV === 'production' ? { exclude: ['error', 'warn', 'info', 'log'] } : false,
+  },
+
   // Inlined at build time, so no request or runtime variable can change them:
   // - the gateway authenticates by bearer token only and never reads the NextAuth
   //   session cookie (packages/web-shared/src/lib/user/server.ts);

@@ -181,39 +181,41 @@ function requestWith(cookie: string) {
 type SessionCallback = (params: { session: object; token: object }) => Promise<Session>;
 
 /**
- * A NextAuth session cookie of `user`, read as installed next-auth 4.24.15 reads it for a
- * one-argument `getServerSession`: `core/routes/session.js` gives the session callback the token
- * it decrypted and verified with a rolling `expires`, then `next/index.js` deletes `expires` and
- * sends no cookie.
+ * A NextAuth session cookie of `user`, read as installed next-auth 4.24.15 reads it for
+ * `getServerSession`: `core/routes/session.js` gives the session callback the token it decrypted
+ * and verified with a rolling `expires`, then `next/index.js` deletes `expires` and sends no
+ * cookie. The session read passes the captured request snapshot with the three-argument overload
+ * when it has one.
  */
 function legacySession(user: User, token: { exp?: number; isAdmin?: boolean } = {}) {
   const now = Math.floor(Date.now() / 1000);
-  mockGetServerSession.mockImplementation(
-    async (options: { callbacks: { session: SessionCallback } }) => {
-      const verified = {
-        name: user.google_user_name,
-        email: user.google_user_email,
-        picture: user.google_user_image_url,
-        sub: user.id,
-        kiloUserId: user.id,
-        webSessionPepper: user.web_session_pepper,
-        webSessionId: 'legacy-session',
-        authenticatedAt: 1,
-        iat: now - DAY_SECONDS,
-        exp: now + 29 * DAY_SECONDS,
-        ...token,
-      };
-      const session = await options.callbacks.session({
-        session: {
-          user: { name: verified.name, email: verified.email, image: verified.picture },
-          expires: new Date((now + 30 * DAY_SECONDS) * 1000).toISOString(),
-        },
-        token: verified,
-      });
-      Reflect.deleteProperty(session, 'expires');
-      return session;
-    }
-  );
+  mockGetServerSession.mockImplementation(async (...args: unknown[]) => {
+    const options = (args.length === 3 ? args[2] : args[0]) as {
+      callbacks: { session: SessionCallback };
+    };
+    const verified = {
+      name: user.google_user_name,
+      email: user.google_user_email,
+      picture: user.google_user_image_url,
+      sub: user.id,
+      kiloUserId: user.id,
+      webSessionPepper: user.web_session_pepper,
+      webSessionId: 'legacy-session',
+      authenticatedAt: 1,
+      iat: now - DAY_SECONDS,
+      exp: now + 29 * DAY_SECONDS,
+      ...token,
+    };
+    const session = await options.callbacks.session({
+      session: {
+        user: { name: verified.name, email: verified.email, image: verified.picture },
+        expires: new Date((now + 30 * DAY_SECONDS) * 1000).toISOString(),
+      },
+      token: verified,
+    });
+    Reflect.deleteProperty(session, 'expires');
+    return session;
+  });
 }
 
 describe('the retired NextAuth cookie', () => {
@@ -871,6 +873,32 @@ describe('staff authority', () => {
 
     await expect(caller.ping()).resolves.toBe('ok');
     expect(issuerReads()).toBe(1);
+  });
+
+  test('a warm cached context recovers a UTS passkey step-up and still refuses an ended session for both staff paths', async () => {
+    for (const path of ['adminProcedure', 'requireStaffAuthority'] as const) {
+      setStepUpEnabled(true);
+      const admin = await insertTestUser({ is_admin: true });
+      const cookie = await signInThroughUts(admin);
+      requestWith(cookie);
+      // The context read predates the passkey step-up; its cached session has no
+      // passkey timestamp, while the issuer now holds a fresh one.
+      const caller = await staffRequest(cookie);
+      for (const session of uts.sessions.values()) {
+        if (session.subject !== admin.id) continue;
+        session.amr = [...session.amr, 'passkey'];
+        session.auth_time = Math.floor(Date.now() / 1000);
+      }
+      const response =
+        path === 'adminProcedure' ? await caller.ping() : await caller.organization();
+      expect(response).toBe(path === 'adminProcedure' ? 'ok' : admin.id);
+
+      setStepUpEnabled(false);
+      endSessions();
+      const ended = await staffRequest(cookie);
+      const call = path === 'adminProcedure' ? ended.ping() : ended.organization();
+      await expect(call).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    }
   });
 
   test('a direct admin step-up refusal reads the issuer once', async () => {

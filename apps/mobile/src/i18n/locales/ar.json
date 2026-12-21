@@ -230,8 +230,8 @@
   },
   "login": {
     "welcome": "مرحبًا بك",
+    "subtitle": "سجّل الدخول للمتابعة إلى Kilo.",
     "logo": "شعار Kilo",
-    "openSignInPageInBrowser": "فتح صفحة تسجيل الدخول في المتصفح",
     "organizationUsesSso": "تستخدم مؤسستك تسجيل الدخول الموحّد.",
     "continueWithSso": "المتابعة بتسجيل الدخول الموحّد (SSO)",
     "useDifferentEmail": "استخدام بريد إلكتروني مختلف",
@@ -245,11 +245,6 @@
     "codeArrivalHint": "إذا كان هذا العنوان مؤهلًا لتسجيل الدخول، فسيصل الرمز خلال دقيقة.",
     "verifyCode": "التحقق من الرمز",
     "resendCode": "إعادة إرسال الرمز",
-    "termsPrefix": "بالمتابعة، توافق على ",
-    "termsInSentence": "شروط الخدمة",
-    "terms": "الشروط",
-    "termsConnector": " و",
-    "termsSuffix": ".",
     "moreSignInOptions": "المزيد من خيارات تسجيل الدخول",
     "passkeyCancelled": "تم إلغاء تسجيل الدخول بمفتاح المرور. حاول مرة أخرى.",
     "passkeyNotFound": "لا يوجد مفتاح مرور محفوظ لهذا الجهاز. سجّل الدخول عبر Apple أو Google أو بريدك الإلكتروني بدلاً من ذلك.",
@@ -262,7 +257,8 @@
     "codeSent": "تم إرسال الرمز",
     "signInCodeField": "رمز تسجيل الدخول",
     "pleaseEnterEmail": "أدخل عنوان بريدك الإلكتروني.",
-    "or": "أو"
+    "or": "أو",
+    "termsLeadIn": "بالمتابعة، توافق على:"
   },
   "pendingLink": {
     "description": "يوجد حساب يستخدم {{email}} بالفعل. سجّل الدخول بإحدى طرقه لإضافة {{provider}}.",
@@ -381,13 +377,6 @@
     },
     "signInMethods": {
       "title": "طرق تسجيل الدخول",
-      "unlink": "إزالة الربط",
-      "unlinkProvider": "إلغاء ربط {{provider}}",
-      "unlinkTitle": "إلغاء ربط {{provider}}؟",
-      "unlinkMessage": "لن تتمكن بعد الآن من تسجيل الدخول باستخدام {{provider}}. ستبقى طرقك الأخرى كما هي.",
-      "unlinked": "تم إلغاء ربط {{provider}}",
-      "lastMethod": "لا يمكنك إلغاء ربط طريقة تسجيل الدخول الوحيدة لديك. اربط طريقة أخرى أولاً.",
-      "notLinked": "لم يعد {{provider}} مربوطًا بحسابك.",
       "linkAnother": "ربط مزوّد آخر",
       "linkAnotherSubtitle": "يفتح صفحة الحسابات المتصلة على kilo.ai",
       "emptyTitle": "لا توجد طرق لتسجيل الدخول",
@@ -2923,11 +2912,9 @@
     "aiProvidersTitle": "مزودو نماذج الذكاء الاصطناعي",
     "gatewayTitle": "Kilo Gateway (الخادم الخلفي لدينا)",
     "crashReportingTitle": "الإبلاغ عن الأعطال",
-    "crashReportingNote": "لا تتضمن تقارير الأعطال لقطات للشاشة إلا عند تفعيل المشاركة الاختيارية (انظر أدناه). ولا نسجّل أبدًا البنية الهرمية لعناصر الشاشة.",
+    "crashReportingNote": "لا تتضمن تقارير الأعطال أبدًا لقطات للشاشة أو البنية الهرمية لعناصر الشاشة.",
     "productAnalyticsTitle": "تحليلات المنتج",
     "productAnalyticsNote": "لا نرسل محتوى تعليماتك أو محادثاتك إلى خدمات تحليل استخدام المنتج.",
-    "errorScreenshotsTitle": "لقطات شاشة الأخطاء وإعادة عرض الجلسات",
-    "errorScreenshotsNote": "يتم إخفاء النصوص والصور على جهازك قبل إرسال أي شيء.",
     "installAttributionTitle": "تحديد مصدر التثبيت",
     "voiceTranscriptionTitle": "التفريغ الصوتي",
     "retentionPrefix": "تجد تفاصيل مدد الاحتفاظ بالبيانات وحقوقك ومعلومات الاتصال في",
@@ -2965,12 +2952,6 @@
     "productAnalyticsWhat": "أحداث التطبيق (الفتح والشاشات المعروضة واستخدام الميزات) ونوع الجهاز وإصدار التطبيق.",
     "productAnalyticsWhy": "قياس أداء التطبيق وفهم كيفية استخدام الميزات.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "لقطات للشاشة عند حدوث خطأ، وتسجيلات لعينة صغيرة من الجلسات، مع حجب النصوص والصور فيها.",
-    "errorScreenshotsWhy": "معرفة ما عرضه التطبيق عند حدوث عطل.",
-    "performanceProfilingTitle": "إنشاء ملفات تعريف الأداء",
-    "performanceProfilingWhat": "ملفات تعريف CPU من عينة صغيرة من الجلسات، تتضمن أسماء الدوال ومكدسات الاستدعاء.",
-    "performanceProfilingWhy": "إيجاد الكود الذي يجعل التطبيق بطيئًا وإصلاحه.",
-    "performanceProfilingNote": "تلتقط ملفات التعريف أسماء الدوال ومكدسات الاستدعاء فقط، ولا تلتقط أبدًا تعليماتك أو محتوى محادثاتك.",
     "installAttributionWhat": "مصدر التثبيت ومعرّفات الحملة.",
     "installAttributionWhy": "معرفة القنوات التي يأتي منها المستخدمون الجدد.",
     "installAttributionWho": "AppsFlyer.",
@@ -4177,7 +4158,8 @@
     "signInTimedOut": "انتهت مهلة تسجيل الدخول. حاول مرة أخرى.",
     "tooManySignInAttempts": "تجاوزت الحد المسموح لمحاولات تسجيل الدخول. انتظر قليلًا وحاول مرة أخرى.",
     "emailLinkSent": "أرسلنا رابطًا لتسجيل الدخول إلى بريدك الإلكتروني. افتحه لتسجيل الدخول، أو استخدم \"$t(login.moreSignInOptions)\".",
-    "emailCodesStopped": "رموز تسجيل الدخول غير متاحة مؤقتًا لهذا البريد الإلكتروني. استخدم رابط تسجيل الدخول في صندوق الوارد أو \"$t(login.moreSignInOptions)\"."
+    "emailCodesStopped": "رموز تسجيل الدخول غير متاحة مؤقتًا لهذا البريد الإلكتروني. استخدم رابط تسجيل الدخول في صندوق الوارد أو \"$t(login.moreSignInOptions)\".",
+    "grantLimit": "عدد كبير جدًا من عمليات تسجيل الدخول النشطة. سجّل الخروج من أحد الأجهزة عبر app.kilo.ai/account/sessions وحاول مرة أخرى بعد حوالي 20 دقيقة."
   },
   "models": {
     "auto": {
@@ -5354,7 +5336,23 @@
     "historyPartialNotice": "الاستخدام قبل {{date}} غير متاح بعد، لذا قد تكون هذه الإجماليات غير مكتملة.",
     "historyNotBuiltNotice": "سجل الاستخدام غير متاح بعد.",
     "viewDetails": "عرض تفاصيل الاستخدام",
-    "orgSelfEntryTitle": "استخدامك"
+    "orgSelfEntryTitle": "استخدامك",
+    "viewPicker": "عرض الاستخدام",
+    "compute": {
+      "title": "رسوم الحوسبة",
+      "groupPicker": "تجميع رسوم الحوسبة",
+      "byDay": "حسب اليوم",
+      "bySession": "حسب الجلسة",
+      "payerPersonal": "الحساب الشخصي",
+      "payerNotice": "مدفوع بواسطة: {{payer}}. تُعرض رسوم النماذج بشكل منفصل. تستخدم التواريخ توقيت UTC.",
+      "emptyTitle": "لا توجد رسوم حوسبة في هذه الفترة.",
+      "truncated": "تتوفر رسوم إضافية. اختر نطاقًا زمنيًا أقصر لعرضها.",
+      "sharedSession": "حوسبة مشتركة أو غير معيّنة",
+      "unassignedMember": "غير معيّن",
+      "page": "الصفحة {{page}} · حتى 100 صف",
+      "previous": "السابق",
+      "next": "التالي"
+    }
   },
   "integrations": {
     "title": "التكاملات",
@@ -5622,5 +5620,24 @@
       "notifications": "تنبيهات|إشعارات",
       "privacy": "تحليلات|تتبع"
     }
+  },
+  "codingPlans": {
+    "title": "خطط البرمجة",
+    "profileSubtitle": "عرض اشتراكاتك في خطط البرمجة",
+    "intro": "خطط المزوّدين المدفوعة باستخدام Kilo Credits.",
+    "emptyTitle": "لا توجد خطط برمجة",
+    "emptyDescription": "ستظهر هنا خطط البرمجة التي تشترك فيها.",
+    "sectionLive": "الخطط النشطة",
+    "sectionEnded": "الخطط المنتهية",
+    "statusCanceled": "ملغاة",
+    "priceMonthly": "{{amount}} شهريًا",
+    "priceForDays": "{{amount}} كل {{days}} يومًا",
+    "billingDateEndedAt": "انتهت في",
+    "billingDateGraceExpires": "تنتهي فترة السماح",
+    "billingDateAccessEnds": "ينتهي الوصول",
+    "billingDateRenewsAt": "يتجدد في",
+    "attentionPastDue": "يلزم استرداد الدفع قبل {{date}}.",
+    "attentionPendingCancellation": "يظل الوصول نشطًا حتى {{date}}.",
+    "staleRefresh": "تعذّر تحديث خطط البرمجة الخاصة بك."
   }
 }

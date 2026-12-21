@@ -1,3 +1,11 @@
+import {
+  TERMINAL_ERROR_CODES,
+  classifyTerminalLegacyError,
+  readTerminalErrorSignal,
+  readTerminalErrorTrpcCode,
+  terminalErrorMetadata,
+  type TerminalErrorCode,
+} from '@cloud-agent-shared/terminal-errors';
 import { SANDBOX_STATUS_DETAIL_MESSAGES } from '@/routers/cloud-agent-next-schemas';
 
 export function resolveCloudAgentTerminalWsUrl(wsUrl: string, baseUrl: string): string {
@@ -54,16 +62,6 @@ export type TerminalConnectionDecision =
   | { kind: 'replaced'; statusText: string }
   | { kind: 'exited'; statusText: string };
 
-function readErrorCode(error: unknown): string | undefined {
-  if (!error || typeof error !== 'object') return undefined;
-  const data = 'data' in error ? (error as { data?: unknown }).data : undefined;
-  if (data && typeof data === 'object' && 'code' in data) {
-    const code = (data as { code?: unknown }).code;
-    return typeof code === 'string' ? code : undefined;
-  }
-  return undefined;
-}
-
 function readErrorMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
   if (error && typeof error === 'object' && 'message' in error) {
@@ -73,57 +71,60 @@ function readErrorMessage(error: unknown): string {
   return '';
 }
 
-const RETRYABLE_TERMINAL_MESSAGES = [
-  'Terminal unavailable until the workspace is prepared',
-  'Terminal is only available after the workspace is prepared',
-  'Terminal is unavailable because the session wrapper is not healthy',
-  'Terminal is unavailable',
-  'Sandbox is not available',
-  'Wrapper is not connected',
-  'Wrapper socket write failed',
-  'Wrapper request timed out',
-] as const;
+function decisionForTerminalError(
+  code: TerminalErrorCode,
+  message: string
+): TerminalConnectionDecision {
+  const metadata = terminalErrorMetadata(code);
 
-function isRetryableTerminalMessage(message: string): boolean {
-  return (
-    RETRYABLE_TERMINAL_MESSAGES.some(candidate => message === candidate) ||
-    message.includes('session wrapper is not running')
-  );
-}
-
-export function classifyTerminalCreateError(error: unknown): TerminalConnectionDecision {
-  const code = readErrorCode(error);
-  const message = readErrorMessage(error);
-
-  if (message === SANDBOX_STATUS_DETAIL_MESSAGES.sandbox_stopped) {
-    return { kind: 'sleeping', statusText: message };
+  if (metadata.connection === 'sleeping') {
+    return {
+      kind: 'sleeping',
+      statusText: message || SANDBOX_STATUS_DETAIL_MESSAGES.sandbox_stopped,
+    };
   }
 
-  if (code === 'NOT_FOUND' || message === 'Session not found') {
+  if (metadata.retryable) {
+    return {
+      kind: 'retry',
+      statusText:
+        code === TERMINAL_ERROR_CODES.WORKSPACE_NOT_READY
+          ? 'Waiting for workspace'
+          : 'Waiting for terminal',
+    };
+  }
+
+  if (code === TERMINAL_ERROR_CODES.SESSION_NOT_FOUND) {
     return { kind: 'final-error', statusText: 'Terminal session was not found' };
   }
 
-  if (code === 'FORBIDDEN' || message.includes('interactive Cloud Agent')) {
+  if (code === TERMINAL_ERROR_CODES.ACCESS_DENIED) {
     return {
       kind: 'final-error',
       statusText: message || 'Terminal is not available for this session',
     };
   }
 
+  return { kind: 'final-error', statusText: message || 'Terminal is unavailable' };
+}
+
+export function classifyTerminalCreateError(error: unknown): TerminalConnectionDecision {
+  const message = readErrorMessage(error);
+  const signal = readTerminalErrorSignal(error);
+  if (signal.code !== undefined) {
+    return decisionForTerminalError(signal.code, message);
+  }
+
+  const trpcCode = readTerminalErrorTrpcCode(error);
+  const code = classifyTerminalLegacyError({
+    message,
+    ...(trpcCode === undefined ? {} : { trpcCode }),
+    answeredByServer: trpcCode !== undefined,
+  });
   if (code === undefined) {
     return { kind: 'retry', statusText: 'Waiting for terminal' };
   }
-
-  if (isRetryableTerminalMessage(message)) {
-    return {
-      kind: 'retry',
-      statusText: message.includes('workspace is prepared')
-        ? 'Waiting for workspace'
-        : 'Waiting for terminal',
-    };
-  }
-
-  return { kind: 'final-error', statusText: message || 'Terminal is unavailable' };
+  return decisionForTerminalError(code, message);
 }
 
 export function classifyTerminalSocketClose(event: {

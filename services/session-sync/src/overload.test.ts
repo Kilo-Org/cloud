@@ -143,3 +143,97 @@ describe('overload backpressure at the Worker RPC boundary', () => {
     expect((await api.apply(sessionID, batch(source, 0, 1, []))).status).toBe(200);
   });
 });
+
+const transientDurableObjectFailures = [
+  () => new Error('Durable Object reset because its code was updated.'),
+  () =>
+    new Error(
+      "The Durable Object's code has been updated, this version can no longer access storage."
+    ),
+  () => new Error('Network connection lost.'),
+  () => new Error('broken'),
+  () => Object.assign(new Error('Durable Object is broken.'), { retryable: true }),
+];
+
+describe('transient Durable Object failures at the Worker RPC boundary', () => {
+  for (const [index, makeError] of transientDurableObjectFailures.entries()) {
+    it(`returns a retryable 503 for transient DO failure class ${index}`, async () => {
+      const principal = personal(crypto.randomUUID());
+      const failure = vi.fn(async () => {
+        throw makeError();
+      });
+      const namespace = testEnv.SESSION_SYNC_DO;
+      const local = {
+        ...testEnv,
+        SESSION_SYNC_DO: {
+          idFromName: namespace.idFromName.bind(namespace),
+          get: () => ({ getState: failure }),
+        } as unknown as Env['SESSION_SYNC_DO'],
+      };
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+      try {
+        const response = await app.fetch(
+          new Request(`https://session-sync.test/v1/sessions/${newSessionID()}`, {
+            headers: { authorization: `Bearer ${await grant(principal)}` },
+          }),
+          local
+        );
+        expect(response.status).toBe(503);
+        expect(response.headers.get('Retry-After')).toBe('3');
+        expect(await response.json()).toMatchObject({
+          error: { code: 'service_overloaded', retryAt: expect.any(Number) },
+        });
+        expect(failure).toHaveBeenCalledTimes(1);
+        expect(warn).toHaveBeenCalledWith({
+          event: 'session_sync_do_unavailable',
+          operation: 'getState',
+          stage: 'rpc',
+          outcome: 'transient_failure',
+        });
+        const logged = JSON.stringify(warn.mock.calls);
+        expect(logged).not.toContain('Durable Object');
+        expect(logged).not.toContain('Network connection lost');
+        expect(logged).not.toContain('broken');
+        expect(logged).not.toContain(principal.userID);
+      } finally {
+        warn.mockRestore();
+      }
+    });
+  }
+
+  it('keeps an unexpected DO failure as an internal error 500', async () => {
+    const principal = personal(crypto.randomUUID());
+    const failure = vi.fn(async () => {
+      throw new Error('synthetic private failure');
+    });
+    const namespace = testEnv.SESSION_SYNC_DO;
+    const local = {
+      ...testEnv,
+      SESSION_SYNC_DO: {
+        idFromName: namespace.idFromName.bind(namespace),
+        get: () => ({ getState: failure }),
+      } as unknown as Env['SESSION_SYNC_DO'],
+    };
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    try {
+      const response = await app.fetch(
+        new Request(`https://session-sync.test/v1/sessions/${newSessionID()}`, {
+          headers: { authorization: `Bearer ${await grant(principal)}` },
+        }),
+        local
+      );
+      expect(response.status).toBe(500);
+      expect(response.headers.get('Retry-After')).toBeNull();
+      expect(await response.json()).toEqual({
+        error: { code: 'internal_error', message: 'Internal error' },
+      });
+      const logged = JSON.stringify(error.mock.calls);
+      expect(logged).not.toContain('synthetic private failure');
+      expect(logged).not.toContain(principal.userID);
+    } finally {
+      error.mockRestore();
+    }
+  });
+});

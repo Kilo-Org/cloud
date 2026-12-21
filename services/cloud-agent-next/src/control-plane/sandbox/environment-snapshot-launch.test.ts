@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { SnapshotAdmission, SnapshotResolution } from '../../environment-build/coordinator.js';
 import type { SessionEnvironmentReference } from '../../environment-build/reference.js';
+import { BUILD_OUTCOMES, BUILD_STATES } from '../../environment-build/sqlite-schema.js';
+import { ACTIVE_STATES, isTerminal, TERMINAL_STATES } from '../../environment-build/store.js';
 import {
   environmentLaunchCandidate,
   environmentSnapshotDecision,
@@ -627,6 +629,45 @@ describe('environmentSnapshotDecision', () => {
       environmentId: REFERENCE.environmentId,
       buildId: BUILD_ID,
     });
+  });
+});
+
+describe('build state partitions', () => {
+  it('partitions BUILD_STATES exhaustively from BUILD_OUTCOMES', () => {
+    expect(TERMINAL_STATES).toEqual(BUILD_OUTCOMES);
+    expect(ACTIVE_STATES).toEqual(
+      BUILD_STATES.filter(state => !(BUILD_OUTCOMES as readonly string[]).includes(state))
+    );
+    expect(new Set([...ACTIVE_STATES, ...TERMINAL_STATES])).toEqual(new Set(BUILD_STATES));
+    expect(ACTIVE_STATES.filter(state => TERMINAL_STATES.includes(state))).toEqual([]);
+    for (const state of BUILD_STATES) {
+      expect(isTerminal(state)).toBe(TERMINAL_STATES.includes(state));
+    }
+  });
+
+  it('classifies snapshot build activity for every build state', () => {
+    for (const state of BUILD_STATES) {
+      const decision = environmentSnapshotDecision(
+        { ...CANDIDATE, buildCommands: 1 },
+        {
+          kind: 'resolved',
+          resolution: {
+            snapshot: null,
+            reason: 'missing',
+            admission: { status: 'skipped', reason: 'backoff', retryAt: 5 },
+            build: { buildId: BUILD_ID, state, outcome: null, failureReason: null },
+          },
+        }
+      );
+      expect(decision.kind).toBe('blocked');
+      if (decision.kind !== 'blocked') continue;
+      const active = !TERMINAL_STATES.includes(state);
+      if (active) {
+        expect(decision.block.reason).toBe('environment_building');
+      } else {
+        expect(decision.block.reason).not.toBe('environment_building');
+      }
+    }
   });
 });
 

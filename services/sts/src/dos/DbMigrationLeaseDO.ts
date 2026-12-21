@@ -1,11 +1,10 @@
 import {
   DB_MIGRATION_LEASE_MAX_TTL_SECONDS,
   DB_MIGRATION_LEASE_MIN_TTL_SECONDS,
-  DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS,
-  DB_OPERATOR_STATEMENT_TIMEOUT_MIN_MS,
   DbMigrationLeaseIdSchema,
+  DbOperatorStatementTimeoutMsSchema,
   StsEnvironmentSchema,
-  isDbOperatorLeaseTarget,
+  isValidDbOperatorStatementTimeoutForTarget,
   type AuditEvent,
   type DbMigrationLeaseLimitedReason,
   type DbMigrationLeaseTarget,
@@ -124,12 +123,7 @@ const DbMigrationLeaseIssueRequestSchema = z
       .int()
       .min(DB_MIGRATION_LEASE_MIN_TTL_SECONDS)
       .max(DB_MIGRATION_LEASE_MAX_TTL_SECONDS),
-    statementTimeoutMs: z
-      .number()
-      .int()
-      .min(DB_OPERATOR_STATEMENT_TIMEOUT_MIN_MS)
-      .max(DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS)
-      .optional(),
+    statementTimeoutMs: DbOperatorStatementTimeoutMsSchema.optional(),
     requestedAt: z.number().int().positive(),
   })
   .refine(req => req.ttlSeconds <= req.grant.ttlSeconds, {
@@ -137,11 +131,11 @@ const DbMigrationLeaseIssueRequestSchema = z
   })
   .refine(
     req =>
-      isDbOperatorLeaseTarget(req.grant.target)
-        ? req.statementTimeoutMs !== undefined &&
-          req.statementTimeoutMs <=
-            (req.grant.maxStatementTimeoutMs ?? DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS)
-        : req.statementTimeoutMs === undefined,
+      isValidDbOperatorStatementTimeoutForTarget(
+        req.grant.target,
+        req.statementTimeoutMs,
+        req.grant.maxStatementTimeoutMs
+      ),
     { message: 'statementTimeoutMs does not match the granted target' }
   );
 
@@ -290,11 +284,11 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
     if (
       grant === undefined ||
       input.ttlSeconds > grant.ttlSeconds ||
-      (isDbOperatorLeaseTarget(grant.target)
-        ? input.statementTimeoutMs === undefined ||
-          input.statementTimeoutMs >
-            (grant.maxStatementTimeoutMs ?? DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS)
-        : input.statementTimeoutMs !== undefined)
+      !isValidDbOperatorStatementTimeoutForTarget(
+        grant.target,
+        input.statementTimeoutMs,
+        grant.maxStatementTimeoutMs
+      )
     ) {
       console.error('sts: db migration lease refused: no compiled lease grant for this workload', {
         workload: input.caller.workload,

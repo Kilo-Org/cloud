@@ -227,8 +227,8 @@
   },
   "login": {
     "welcome": "ברוך הבא",
+    "subtitle": "התחבר כדי להמשיך אל Kilo.",
     "logo": "לוגו Kilo",
-    "openSignInPageInBrowser": "פתיחת דף הכניסה בדפדפן",
     "organizationUsesSso": "הארגון שלך משתמש בכניסה יחידה (SSO).",
     "continueWithSso": "המשך באמצעות SSO",
     "useDifferentEmail": "שימוש בכתובת דוא״ל אחרת",
@@ -242,11 +242,6 @@
     "codeArrivalHint": "אם כתובת הדוא״ל עומדת בתנאים, הקוד יגיע תוך דקה.",
     "verifyCode": "אימות הקוד",
     "resendCode": "שליחת הקוד שוב",
-    "termsPrefix": "המשך השימוש מהווה הסכמה למסמכים הבאים: ",
-    "termsInSentence": "תנאי השירות",
-    "terms": "תנאי השימוש",
-    "termsConnector": " וכן ",
-    "termsSuffix": ".",
     "moreSignInOptions": "אפשרויות כניסה נוספות",
     "passkeyCancelled": "הכניסה באמצעות מפתח גישה בוטלה. נסו שוב.",
     "passkeyNotFound": "לא נשמר מפתח גישה עבור המכשיר הזה. היכנסו במקום זאת עם Apple, Google או האימייל שלכם.",
@@ -259,7 +254,8 @@
     "codeSent": "הקוד נשלח",
     "signInCodeField": "קוד כניסה",
     "pleaseEnterEmail": "הזן את כתובת הדוא״ל שלך.",
-    "or": "או"
+    "or": "או",
+    "termsLeadIn": "המשך השימוש מהווה הסכמה ל:"
   },
   "pendingLink": {
     "description": "כבר קיים חשבון שמשתמש בכתובת {{email}}. כדי להוסיף את {{provider}}, יש להיכנס באחת משיטות הכניסה שלו.",
@@ -378,13 +374,6 @@
     },
     "signInMethods": {
       "title": "שיטות התחברות",
-      "unlink": "הסרת קישור",
-      "unlinkProvider": "ביטול הקישור ל-{{provider}}",
-      "unlinkTitle": "לבטל את הקישור ל-{{provider}}?",
-      "unlinkMessage": "לא תהיה לך עוד אפשרות להתחבר באמצעות {{provider}}. שאר השיטות שלך יישארו ללא שינוי.",
-      "unlinked": "הקישור ל-{{provider}} בוטל",
-      "lastMethod": "אין באפשרותך לבטל את הקישור לשיטת ההתחברות היחידה שלך. יש לקשר שיטה נוספת תחילה.",
-      "notLinked": "{{provider}} אינו מקושר עוד לחשבונך.",
       "linkAnother": "קישור ספק נוסף",
       "linkAnotherSubtitle": "פותח את דף החשבונות המקושרים ב-kilo.ai",
       "emptyTitle": "אין שיטות התחברות",
@@ -2812,11 +2801,9 @@
     "aiProvidersTitle": "ספקי מודלי AI",
     "gatewayTitle": "Kilo Gateway (השרת שלנו)",
     "crashReportingTitle": "דיווח על קריסות",
-    "crashReportingNote": "דוחות קריסה אינם כוללים צילומי מסך, אלא אם אפשרות השיתוף מופעלת (ראה למטה). אנחנו לעולם לא אוספים את מבנה רכיבי התצוגה במסך שלך.",
+    "crashReportingNote": "דוחות קריסה לעולם אינם כוללים צילומי מסך או את מבנה רכיבי התצוגה במסך שלך.",
     "productAnalyticsTitle": "ניתוח נתוני שימוש",
     "productAnalyticsNote": "תוכן ההנחיות והשיחות אינו נשלח לצורך ניתוח נתוני שימוש.",
-    "errorScreenshotsTitle": "צילומי מסך של שגיאות והקלטות שימוש",
-    "errorScreenshotsNote": "הטקסט והתמונות מוסתרים במכשיר שלך לפני שליחת הנתונים.",
     "installAttributionTitle": "זיהוי מקור ההתקנה",
     "voiceTranscriptionTitle": "תמלול קולי",
     "retentionPrefix": "תקופות שמירת הנתונים, הזכויות שלך ופרטי הקשר מפורטים במסמך",
@@ -2854,12 +2841,6 @@
     "productAnalyticsWhat": "אירועים באפליקציה (פתיחת האפליקציה, צפייה במסכים ושימוש בתכונות), סוג המכשיר וגרסת האפליקציה.",
     "productAnalyticsWhy": "כדי למדוד את ביצועי האפליקציה ולהבין כיצד משתמשים בתכונות.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "צילומי מסך בעת שגיאה והקלטות של מדגם קטן של סשני שימוש, לאחר הסתרת התוכן.",
-    "errorScreenshotsWhy": "כדי לראות מה האפליקציה הציגה כשהתרחשה תקלה.",
-    "performanceProfilingTitle": "יצירת פרופילי ביצועים",
-    "performanceProfilingWhat": "פרופילי CPU ממדגם קטן של סשנים, כולל שמות פונקציות ומחסניות קריאה.",
-    "performanceProfilingWhy": "למצוא ולתקן את הקוד שמאט את האפליקציה.",
-    "performanceProfilingNote": "הפרופילים מתעדים שמות פונקציות ומחסניות קריאה, ולעולם לא את ההנחיות או תוכן השיחות שלך.",
     "installAttributionWhat": "מקור התקנה ומזהי קמפיין.",
     "installAttributionWhy": "כדי להבין אילו ערוצים מביאים משתמשים חדשים.",
     "installAttributionWho": "AppsFlyer.",
@@ -3967,7 +3948,8 @@
     "signInTimedOut": "תם הזמן שהוקצב להתחברות. נסה שוב.",
     "tooManySignInAttempts": "יותר מדי ניסיונות התחברות. המתן ונסה שוב.",
     "emailLinkSent": "שלחנו לך קישור התחברות לכתובת האימייל שלך. פתח אותו כדי להתחבר, או השתמש ב-'$t(login.moreSignInOptions)'.",
-    "emailCodesStopped": "קודי ההתחברות אינם זמינים באופן זמני עבור כתובת אימייל זו. השתמש בקישור ההתחברות שבתיבת הדואר שלך או ב-'$t(login.moreSignInOptions)'."
+    "emailCodesStopped": "קודי ההתחברות אינם זמינים באופן זמני עבור כתובת אימייל זו. השתמש בקישור ההתחברות שבתיבת הדואר שלך או ב-'$t(login.moreSignInOptions)'.",
+    "grantLimit": "יותר מדי התחברויות פעילות. התנתק ממכשיר בכתובת app.kilo.ai/account/sessions ונסה שוב בעוד כ-20 דקות."
   },
   "models": {
     "auto": {
@@ -5072,7 +5054,23 @@
     "historyPartialNotice": "השימוש לפני {{date}} עדיין אינו זמין, ולכן ייתכן שהסכומים האלה חלקיים.",
     "historyNotBuiltNotice": "היסטוריית השימוש עדיין אינה זמינה.",
     "viewDetails": "הצגת פרטי השימוש",
-    "orgSelfEntryTitle": "השימוש שלך"
+    "orgSelfEntryTitle": "השימוש שלך",
+    "viewPicker": "תצוגת שימוש",
+    "compute": {
+      "title": "חיובי מחשוב",
+      "groupPicker": "קיבוץ חיובי מחשוב",
+      "byDay": "לפי יום",
+      "bySession": "לפי סשן",
+      "payerPersonal": "חשבון אישי",
+      "payerNotice": "שולם על ידי: {{payer}}. חיובי המודלים מוצגים בנפרד. התאריכים לפי UTC.",
+      "emptyTitle": "אין חיובי מחשוב בתקופה זו.",
+      "truncated": "קיימים חיובים נוספים. יש לבחור טווח תאריכים קצר יותר כדי להציג אותם.",
+      "sharedSession": "מחשוב משותף או לא משויך",
+      "unassignedMember": "לא משויך",
+      "page": "עמוד {{page}} · עד 100 שורות",
+      "previous": "הקודם",
+      "next": "הבא"
+    }
   },
   "integrations": {
     "title": "אינטגרציות",
@@ -5340,5 +5338,24 @@
       "notifications": "התראות|הודעות דחיפה",
       "privacy": "ניתוח נתונים|מעקב|פרטיות"
     }
+  },
+  "codingPlans": {
+    "title": "תוכניות קידוד",
+    "profileSubtitle": "הצג את המנויים שלך לתוכניות קידוד",
+    "intro": "תוכניות ספק המשולמות באמצעות Kilo Credits.",
+    "emptyTitle": "אין תוכניות קידוד",
+    "emptyDescription": "תוכניות קידוד שאליהן אתה מנוי יופיעו כאן.",
+    "sectionLive": "תוכניות פעילות",
+    "sectionEnded": "תוכניות שהסתיימו",
+    "statusCanceled": "בוטלה",
+    "priceMonthly": "{{amount}} לחודש",
+    "priceForDays": "{{amount}} כל {{days}} ימים",
+    "billingDateEndedAt": "הסתיימה ב־",
+    "billingDateGraceExpires": "תקופת החסד מסתיימת",
+    "billingDateAccessEnds": "הגישה מסתיימת",
+    "billingDateRenewsAt": "מתחדש ב־",
+    "attentionPastDue": "נדרשת הסדרת תשלום לפני {{date}}.",
+    "attentionPendingCancellation": "הגישה תישאר פעילה עד {{date}}.",
+    "staleRefresh": "לא ניתן היה לרענן את תוכניות הקידוד שלך."
   }
 }

@@ -18,10 +18,10 @@ import { MarkdownProse } from '@/components/security-agent/MarkdownProse';
 import {
   ByokOnlyPriceCell,
   ByokOnlyTag,
+  OpenRouterRequiredTag,
   PolicyPill,
   PromptRetentionLegend,
 } from '@/components/organizations/providers-and-models/PolicyPills';
-import { GatewayAvailabilityList } from '@/components/organizations/providers-and-models/GatewayAvailabilityList';
 import { InferenceRegionFlags } from '@/components/organizations/providers-and-models/InferenceRegionFlags';
 import type {
   ModelRow,
@@ -29,7 +29,6 @@ import type {
 } from '@/components/organizations/providers-and-models/providersAndModels.types';
 
 export function ModelDetailsDialog({
-  organizationId,
   showGatewayAvailability,
   open,
   canEdit,
@@ -38,12 +37,10 @@ export function ModelDetailsDialog({
   offerings,
   allowedModelIds,
   enabledProviderSlugs,
-  formatPriceCompact,
   onToggleModelAllowed,
   onToggleProviderEnabled,
   onClose,
 }: {
-  organizationId: string;
   showGatewayAvailability: boolean;
   open: boolean;
   canEdit: boolean;
@@ -58,7 +55,6 @@ export function ModelDetailsDialog({
   offerings: ReadonlyArray<ProviderOffering>;
   allowedModelIds: ReadonlySet<string>;
   enabledProviderSlugs: ReadonlySet<string>;
-  formatPriceCompact: (raw: string) => string;
   onToggleModelAllowed: (modelId: string, nextAllowed: boolean) => void;
   onToggleProviderEnabled: (providerSlug: string, nextEnabled: boolean) => void;
   onClose: () => void;
@@ -151,18 +147,25 @@ export function ModelDetailsDialog({
                         />
                       </TableCell>
                       <TableCell className="font-medium whitespace-nowrap">
-                        <div className="flex items-center gap-2">
-                          <div className="h-4 w-4 shrink-0">
-                            {offering.providerIconUrl ? (
-                              <img
-                                src={offering.providerIconUrl}
-                                alt=""
-                                referrerPolicy="no-referrer"
-                                className="h-4 w-4 object-contain"
-                              />
-                            ) : null}
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                          <div className="flex items-center gap-2">
+                            <div className="h-4 w-4 shrink-0">
+                              {offering.providerIconUrl ? (
+                                <img
+                                  src={offering.providerIconUrl}
+                                  alt=""
+                                  referrerPolicy="no-referrer"
+                                  className="h-4 w-4 object-contain"
+                                />
+                              ) : null}
+                            </div>
+                            <span>{offering.providerDisplayName}</span>
                           </div>
-                          <span>{offering.providerDisplayName}</span>
+                          {showGatewayAvailability &&
+                          offering.openRouterRequired &&
+                          !offering.byokOnly ? (
+                            <OpenRouterRequiredTag />
+                          ) : null}
                           <ByokOnlyTag
                             value={offering.byokOnly}
                             description={offering.byokOnlyDescription}
@@ -175,8 +178,8 @@ export function ModelDetailsDialog({
                         </TableCell>
                       ) : (
                         <>
-                          <TableCell>{formatPriceCompact(offering.promptPrice)}</TableCell>
-                          <TableCell>{formatPriceCompact(offering.completionPrice)}</TableCell>
+                          <TableCell>{offering.promptPrice}</TableCell>
+                          <TableCell>{offering.completionPrice}</TableCell>
                         </>
                       )}
                       <TableCell>
@@ -200,10 +203,6 @@ export function ModelDetailsDialog({
               </TableBody>
             </Table>
           </div>
-
-          {infoModel && showGatewayAvailability ? (
-            <GatewayAvailabilityList organizationId={organizationId} modelId={infoModel.modelId} />
-          ) : null}
         </div>
       </DialogContent>
     </Dialog>

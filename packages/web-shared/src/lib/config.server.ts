@@ -37,8 +37,6 @@ function gatewaySecretEnvFallback(name: (typeof GATEWAY_PRODUCTION_SECRET_NAMES)
 }
 
 export const IS_IN_AUTOMATED_TEST = !!getEnvVariable('IS_IN_AUTOMATED_TEST');
-export const PAID_CREDIT_EXPIRATION_EFFECTIVE_AT =
-  getEnvVariable('PAID_CREDIT_EXPIRATION_EFFECTIVE_AT') || null;
 export const NEXTAUTH_URL = APP_URL;
 export const MAILGUN_DOMAIN = getEnvVariable('MAILGUN_DOMAIN');
 export const WORKOS_CLIENT_ID = getEnvVariable('WORKOS_CLIENT_ID');
@@ -57,8 +55,6 @@ export const USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY = getEnvVariable(
   'USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY'
 );
 export const GIT_TOKEN_SERVICE_API_URL = getEnvVariable('GIT_TOKEN_SERVICE_API_URL') || '';
-export const CONTRIBUTOR_CHAMPION_TEAM_EMAILS =
-  getEnvVariable('CONTRIBUTOR_CHAMPION_TEAM_EMAILS') || '';
 export const GITLAB_CLIENT_ID = getEnvVariable('GITLAB_CLIENT_ID');
 export const BITBUCKET_CLIENT_ID = getEnvVariable('BITBUCKET_CLIENT_ID');
 export const BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID = getEnvVariable(
@@ -78,10 +74,8 @@ export const STS_URL = getEnvVariable('STS_URL') || '';
 export const USER_DATA_EXPORT_WORKER_URL =
   getEnvVariable('USER_DATA_EXPORT_WORKER_URL') ||
   (process.env.NODE_ENV === 'development' ? 'http://127.0.0.1:8818' : '');
-export const IMPACT_ACCOUNT_SID = getEnvVariable('IMPACT_ACCOUNT_SID') || '';
 export const IMPACT_CAMPAIGN_ID = getEnvVariable('IMPACT_CAMPAIGN_ID') || '';
 export const IMPACT_ADVOCATE_TENANT_ALIAS = getEnvVariable('IMPACT_ADVOCATE_TENANT_ALIAS') || '';
-export const IMPACT_ADVOCATE_ACCOUNT_SID = getEnvVariable('IMPACT_ADVOCATE_ACCOUNT_SID') || '';
 export const IMPACT_ADVOCATE_KILO_PASS_PROGRAM_ID =
   getEnvVariable('IMPACT_ADVOCATE_KILO_PASS_PROGRAM_ID') || '';
 export const IMPACT_ADVOCATE_KILO_PASS_WIDGET_ID =
@@ -90,18 +84,6 @@ export const IMPACT_ADVOCATE_API_BASE_URL =
   getEnvVariable('IMPACT_ADVOCATE_API_BASE_URL') || 'https://app.referralsaasquatch.com';
 export const IMPACT_ADVOCATE_DEBUG_LOGGING =
   getEnvVariable('IMPACT_ADVOCATE_DEBUG_LOGGING') === 'true';
-
-// Gates the Coding Plans UI on the /subscriptions route. Hidden by default so
-// the feature can ship dark; set CODING_PLANS_PURCHASE_ENABLED=true to reveal it.
-export const CODING_PLANS_PURCHASE_ENABLED =
-  getEnvVariable('CODING_PLANS_PURCHASE_ENABLED') === 'true';
-
-// Optional at module initialization so unrelated web processes can start
-// without BytePlus control-plane credentials. BytePlus operations fail closed
-// when either value is absent.
-export const BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID = getEnvVariable(
-  'BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID'
-);
 
 export function isLocalCodeReviewDevelopmentEnabled(): boolean {
   return (
@@ -133,9 +115,6 @@ export function isScheduledAutoRoutingUsageBuildEnabled(): boolean {
   return getEnvVariable('AUTO_ROUTING_USAGE_SCHEDULED_BUILDS_ENABLED') === 'true';
 }
 
-export const ENKRYPT_SYNC_ENABLED = getEnvVariable('ENKRYPT_SYNC_ENABLED') === 'true';
-export const ENKRYPT_PUBLICATION_ENABLED = getEnvVariable('ENKRYPT_PUBLICATION_ENABLED') === 'true';
-
 // Milvus/Zilliz Cloud configuration
 export const MILVUS_ADDRESS = getEnvVariable('MILVUS_ADDRESS');
 
@@ -150,8 +129,7 @@ export const GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS = getEnvVariable(
   'GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS'
 );
 
-// Comma-separated Kilo organization ids whose members may store a personal GitHub commit
-// signing key. There is no wildcard, and an entry that is not a UUID is ignored.
+// Kilo organization id whose members may store a personal GitHub commit signing key.
 export const GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS = KILO_ORGANIZATION_ID;
 
 // Comma-separated Kilo user ids that may mint a `/v1` Sandbox API personal access token. Empty

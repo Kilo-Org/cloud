@@ -2,9 +2,8 @@ import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/provide
 import { getReasoningEffortTimeoutSuggestion } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/request-helpers';
 import { UpstreamTimeoutError } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
 import {
-  computeOpenRouterCosts,
-  computeVercelCostFields,
-  extractVercelIsByok,
+  computeUsageQuote,
+  vercelUsageQuote,
   getUpstreamBodyTermination,
   parseJson,
   type ReadResponseBody,
@@ -25,7 +24,7 @@ import {
   wrapInSafeNextResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers';
 import { createUpstreamIdArchive } from '@kilocode/web-shared/lib/r2/upstream-id';
-import type { createParser } from 'eventsource-parser';
+import { createParser, type EventSourceMessage } from 'eventsource-parser';
 import { NextResponse } from 'next/server';
 
 /**
@@ -39,6 +38,14 @@ export type RequestLogCapture = {
   setGenerationId(id: string): void;
   setBody(text: string): void;
   setReadError(error: unknown, partialBody?: string): void;
+  /** Called when an SSE response body starts being rewritten. */
+  onSseStreamStart?(): void;
+  /** Called once per parsed SSE event payload while rewriting the stream. */
+  onSseEvent?(event: unknown): void;
+  /** Called when an SSE event could not be parsed. */
+  onSseParseError?(error: unknown): void;
+  /** Called once the body of a non-streamed JSON response has been read. */
+  onJsonResponse?(text: string): void;
 };
 
 /**
@@ -113,7 +120,15 @@ export function rewriteErrorBodyIds(body: ErrorBodyIds, ids: ResponseIdRewrite) 
   delete body.providerMetadata;
 }
 
+/** Reports failures on the stream sent to the client, after HTTP headers are committed. */
+export type StreamObserver = {
+  onError(error: unknown): void;
+  onReadError(): void;
+  onCancel(): void;
+};
+
 export type RewriteResponseParams = {
+  streamObserver?: StreamObserver;
   response: Response;
   usageContext: ResponseUsageContext;
   responseIds: ResponseIdRewrite;
@@ -126,11 +141,12 @@ export type RewriteResponseParams = {
 
 export type ResponseUsageContext = Pick<
   MicrodollarUsageContext,
-  'requested_model' | 'provider' | 'is_free' | 'user_byok' | 'api_kind' | 'custom_llm_pricing'
+  'requested_model' | 'provider' | 'is_free' | 'user_byok' | 'api_kind' | 'pricing'
 >;
 
 export type ResponseUsage = {
   cost?: number;
+  opencode?: { billing_source?: string; list_cost?: number };
   is_byok?: boolean | null;
   cost_details?: { upstream_inference_cost?: number | null };
   market_cost?: number;
@@ -145,6 +161,7 @@ export type ResponseUsage = {
   completion_tokens_details?: { reasoning_tokens?: number };
   input_tokens?: number | null;
   output_tokens?: number;
+  output_tokens_details?: { reasoning_tokens?: number; thinking_tokens?: number };
   input_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number };
   cache_read_input_tokens?: number | null;
   cache_creation_input_tokens?: number | null;
@@ -164,52 +181,17 @@ export function rewriteResponseMetadata(value: ResponseMetadata, context: Respon
     value.model = context.requested_model;
   }
   if (value.provider_metadata !== undefined || value.providerMetadata !== undefined) {
-    console.debug('[rewriteModelResponse] removing upstream provider metadata');
     delete value.provider_metadata;
     delete value.providerMetadata;
   }
   delete value.generationId;
 }
 
-export type ResponseReadError = {
+type ResponseReadError = {
   errorType: 'timeout' | 'upstream_disconnect';
   /** Already carries the request id suffix when one is available. */
   message: string;
 };
-
-const STREAM_PROGRESS_LOG_INTERVAL_MS = 30_000;
-
-export function createStreamProgressLogger() {
-  let eventCount = 0;
-  const interval = setInterval(() => {
-    logExceptInTest('[rewriteModelResponse] stream progress', {
-      eventCount,
-    });
-  }, STREAM_PROGRESS_LOG_INTERVAL_MS);
-
-  return {
-    eventProcessed() {
-      eventCount += 1;
-    },
-    stop() {
-      clearInterval(interval);
-    },
-  };
-}
-
-export function logTerminalStreamEvent(
-  kind: GatewayRequest['kind'],
-  eventType: string,
-  generationId: string | undefined,
-  vercelRequestId: string | null | undefined
-) {
-  logExceptInTest('[rewriteModelResponse] received terminal stream event', {
-    kind,
-    eventType,
-    generationId: generationId ?? '<none>',
-    vercelRequestId: vercelRequestId ?? '<none>',
-  });
-}
 
 function getResponseReadError(
   error: unknown,
@@ -361,6 +343,8 @@ export async function rewriteJsonResponse<Body extends object>({
     return textResult.errorResponse;
   }
   const { text } = textResult;
+  // Notify before settling the capture, since hooks are ignored once it has settled.
+  invokeCaptureHook(() => capture?.onJsonResponse?.(text));
   capture?.setBody(text);
   return rewriteJsonBody(
     { text, json: parseJson(text) },
@@ -391,16 +375,13 @@ export async function forwardErrorResponse(
   });
 }
 
-export function partialCapturedBody(capturedChunks: string[] | null): string | undefined {
-  return capturedChunks && capturedChunks.length > 0 ? capturedChunks.join('') : undefined;
-}
-
 /** The comment the gateway sends for upstream keep-alives. SSE parsers ignore comment lines. */
 export const KEEP_ALIVE_COMMENT = ': KILO PROCESSING\n\n';
 
 export const FIRST_BYTE_KEEP_ALIVE_INTERVAL_MS = 2_000;
+const STREAM_PROGRESS_LOG_INTERVAL_MS = 30_000;
 
-export type FirstByteKeepAlive = {
+type FirstByteKeepAlive = {
   /** The rewrite writes its output here; the first write ends the keep-alive. */
   output: ReadableStreamDefaultController<string>;
   stop(): void;
@@ -450,84 +431,199 @@ export function startFirstByteKeepAlive(
   return { output, stop };
 }
 
-export async function rewriteSseStream(
-  reader: ReadableStreamDefaultReader<Uint8Array>,
-  parser: ReturnType<typeof createParser>,
-  controller: ReadableStreamDefaultController<string>,
-  doneReceived: () => boolean,
-  terminalEventReceived: () => boolean,
-  serializeError: (error: ResponseReadError) => string,
-  onFinally: () => void,
-  vercelRequestId: string | null | undefined,
-  capture: RequestLogCapture | null,
-  capturedChunks: string[] | null,
-  reasoningEffort: string | null,
-  /** Stopped when the stream ends for any reason. */
-  keepAlive: FirstByteKeepAlive | null
-) {
-  const decoder = new TextDecoder();
-  const settleReadError = (error: unknown) =>
-    capture?.setReadError(error, partialCapturedBody(capturedChunks));
-  const settleBody = () => {
-    if (capturedChunks) {
-      capturedChunks.push(decoder.decode());
-      capture?.setBody(capturedChunks.join(''));
-    }
-  };
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) {
-        // Flush any event left buffered when the stream ends without a
-        // trailing blank line, so its data isn't silently dropped.
-        parser.reset({ consume: true });
-        if (doneReceived()) {
-          controller.enqueue('data: [DONE]\n\n');
-        }
-        controller.close();
-        settleBody();
-        return;
-      }
-      const chunk = decoder.decode(value, { stream: true });
-      capturedChunks?.push(chunk);
-      parser.feed(chunk);
-      if (terminalEventReceived()) {
-        if (doneReceived()) {
-          controller.enqueue('data: [DONE]\n\n');
-        }
-        const cancellation = reader.cancel();
-        controller.close();
-        settleBody();
-        try {
-          await cancellation;
-        } catch (error) {
-          errorExceptInTest(
-            '[rewriteModelResponse] failed to cancel terminal upstream stream',
-            error
-          );
-        }
-        return;
-      }
-    }
-  } catch (error) {
-    const responseReadError = getResponseReadError(error, vercelRequestId, reasoningEffort);
-    if (!responseReadError) {
-      settleReadError(error);
-      throw error;
-    }
+type SseEventWriter = {
+  send: (data: unknown, eventName?: string) => void;
+  captureGenerationId: (id: string | undefined) => void;
+};
 
-    errorExceptInTest('[rewriteModelResponse] emitting stream error event', {
-      ...responseReadError,
-      vercelRequestId: vercelRequestId ?? '<none>',
-    });
-    settleReadError(error);
-    controller.enqueue(serializeError(responseReadError));
-    controller.close();
-  } finally {
-    keepAlive?.stop();
-    onFinally();
-    reader.releaseLock();
+function invokeCaptureHook(call: () => void): void {
+  try {
+    call();
+  } catch {
+    // Never let logging failures interrupt the response.
   }
+}
+
+export function rewriteSseStream({
+  responseParams: {
+    response,
+    vercelRequestId,
+    capture,
+    reasoningEffort,
+    keepAliveUntilFirstByte,
+    streamObserver,
+  },
+  headers,
+  kind,
+  acceptsDone,
+  onEvent,
+  makeReadError,
+  readErrorEventName,
+}: {
+  responseParams: RewriteResponseParams;
+  headers: Headers;
+  kind: GatewayRequest['kind'];
+  acceptsDone: boolean;
+  /** Writes the event and returns its type if it ends the stream. */
+  onEvent: (event: EventSourceMessage, writer: SseEventWriter, json: unknown) => string | undefined;
+  makeReadError: (error: ResponseReadError, generationId: string | undefined) => object;
+  readErrorEventName?: string;
+}): NextResponse {
+  // Capture raw upstream chunks during the rewrite, including on client cancellation.
+  const capturedChunks: string[] | null = capture ? [] : null;
+  const settleReadError = (error: unknown) => {
+    capture?.setReadError(error, capturedChunks?.length ? capturedChunks.join('') : undefined);
+  };
+  let keepAlive: FirstByteKeepAlive | null = null;
+  let progressInterval: ReturnType<typeof setInterval> | undefined;
+  const stream = new ReadableStream<string>({
+    async start(streamController) {
+      invokeCaptureHook(() => capture?.onSseStreamStart?.());
+      const reader = response.body?.getReader();
+      if (!reader) {
+        streamController.close();
+        capture?.setBody('');
+        return;
+      }
+      keepAlive = startFirstByteKeepAlive(streamController, {
+        enabled: keepAliveUntilFirstByte,
+        response,
+      });
+      const controller = keepAlive?.output ?? streamController;
+      let terminalEvent: string | undefined;
+      let generationId: string | undefined;
+      let eventCount = 0;
+      progressInterval = setInterval(() => {
+        logExceptInTest('[rewriteModelResponse] stream progress', { eventCount });
+      }, STREAM_PROGRESS_LOG_INTERVAL_MS);
+      const writer: SseEventWriter = {
+        send(data, eventName) {
+          const eventLine = eventName ? `event: ${eventName}\n` : '';
+          controller.enqueue(`${eventLine}data: ${JSON.stringify(data)}\n\n`);
+        },
+        captureGenerationId(id) {
+          if (generationId !== undefined || !id) return;
+          generationId = id;
+          capture?.setGenerationId(id);
+          logExceptInTest('[rewriteModelResponse] received generation ID', { kind, generationId });
+        },
+      };
+      const parser = createParser({
+        onEvent(event) {
+          if (terminalEvent !== undefined) return;
+          eventCount += 1;
+          if (acceptsDone && event.data === '[DONE]') {
+            terminalEvent = '[DONE]';
+          } else {
+            let json: unknown;
+            try {
+              json = JSON.parse(event.data);
+            } catch (error) {
+              try {
+                capture?.onSseParseError?.(error);
+              } catch {
+                // Never let logging failures interrupt the client stream.
+              }
+              throw error;
+            }
+            try {
+              capture?.onSseEvent?.(json);
+            } catch (error) {
+              try {
+                capture?.onSseParseError?.(error);
+              } catch {
+                // Never let logging failures interrupt the client stream.
+              }
+            }
+            terminalEvent = onEvent(event, writer, json);
+          }
+          if (terminalEvent !== undefined) {
+            logExceptInTest('[rewriteModelResponse] received terminal stream event', {
+              kind,
+              eventType: terminalEvent,
+              generationId: generationId ?? '<none>',
+              vercelRequestId: vercelRequestId ?? '<none>',
+            });
+          }
+        },
+        onComment() {
+          if (terminalEvent === undefined) controller.enqueue(KEEP_ALIVE_COMMENT);
+        },
+      });
+      const decoder = new TextDecoder();
+
+      try {
+        let reachedEof = false;
+        while (terminalEvent === undefined) {
+          const { done, value } = await reader.read();
+          if (done) {
+            reachedEof = true;
+            parser.reset({ consume: true });
+            break;
+          }
+          const chunk = decoder.decode(value, { stream: true });
+          capturedChunks?.push(chunk);
+          parser.feed(chunk);
+        }
+        if (terminalEvent === '[DONE]') controller.enqueue('data: [DONE]\n\n');
+        const cancellation = reachedEof ? undefined : reader.cancel();
+        // Close the client stream before awaiting cancellation of a potentially teed body.
+        controller.close();
+        // The client stream is done, so stop its timers before the upstream cancellation settles.
+        keepAlive?.stop();
+        if (progressInterval !== undefined) {
+          clearInterval(progressInterval);
+          progressInterval = undefined;
+        }
+        if (capturedChunks) {
+          capturedChunks.push(decoder.decode());
+          capture?.setBody(capturedChunks.join(''));
+        }
+        if (cancellation) {
+          try {
+            await cancellation;
+          } catch (error) {
+            errorExceptInTest(
+              '[rewriteModelResponse] failed to cancel terminal upstream stream',
+              error
+            );
+          }
+        }
+      } catch (error) {
+        streamObserver?.onReadError();
+        const responseReadError = getResponseReadError(error, vercelRequestId, reasoningEffort);
+        if (!responseReadError) {
+          settleReadError(error);
+          throw error;
+        }
+
+        errorExceptInTest('[rewriteModelResponse] emitting stream error event', {
+          ...responseReadError,
+          vercelRequestId: vercelRequestId ?? '<none>',
+        });
+        settleReadError(error);
+        writer.send(makeReadError(responseReadError, generationId), readErrorEventName);
+        controller.close();
+      } finally {
+        keepAlive?.stop();
+        if (progressInterval !== undefined) clearInterval(progressInterval);
+        reader.releaseLock();
+      }
+    },
+    cancel() {
+      clearInterval(progressInterval);
+      streamObserver?.onCancel();
+      keepAlive?.stop();
+      if (progressInterval !== undefined) clearInterval(progressInterval);
+      settleReadError(new Error('response stream was cancelled'));
+    },
+  });
+
+  return new NextResponse(stream, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
 }
 
 /**
@@ -539,22 +635,13 @@ function rewriteUsageCost(
   usage: ResponseUsage,
   costs: Pick<JustTheCostsUsageStats, 'cost_mUsd'>,
   context: ResponseUsageContext,
-  gateway: NonNullable<VercelProviderMetaData['gateway']> | undefined,
-  vercelCosts: ReturnType<typeof computeVercelCostFields> | undefined
+  upstreamInferenceCost?: number | null
 ) {
+  if (upstreamInferenceCost != null) {
+    usage.cost_details = { ...usage.cost_details, upstream_inference_cost: upstreamInferenceCost };
+  }
   usage.cost = costs.cost_mUsd / 1_000_000;
   usage.is_byok = context.user_byok || isDelegatedBillingProvider(context.provider);
-  if (
-    usage.cost_details?.upstream_inference_cost == null &&
-    gateway &&
-    (gateway.marketCost != null || gateway.cost != null)
-  ) {
-    usage.cost_details = {
-      ...usage.cost_details,
-      upstream_inference_cost:
-        ((vercelCosts?.cost_mUsd ?? 0) - (vercelCosts?.nonInferenceCost_mUsd ?? 0)) / 1_000_000,
-    };
-  }
   delete usage.market_cost;
   delete usage.gateway_cost;
 }
@@ -576,21 +663,27 @@ export function rewriteUsageFromTokens({
   providerMetadata: VercelProviderMetaData | undefined;
   tokens: Pick<
     JustTheCostsUsageStats,
-    'inputTokens' | 'outputTokens' | 'cacheHitTokens' | 'cacheWriteTokens'
+    'inputTokens' | 'outputTokens' | 'reasoningTokens' | 'cacheHitTokens' | 'cacheWriteTokens'
   >;
   preferVercelCost: boolean;
 }): JustTheCostsUsageStats {
-  const gateway = providerMetadata?.gateway;
-  const vercelCosts = gateway && computeVercelCostFields(gateway, extractVercelIsByok(gateway));
-  const costs: JustTheCostsUsageStats = {
-    ...(preferVercelCost && usage.cost == null && usage.is_byok == null && vercelCosts
-      ? vercelCosts
-      : computeOpenRouterCosts(usage, context.provider)),
-    ...tokens,
-    is_byok: usage.is_byok ?? null,
-  };
-  applyUsagePricing(costs, context);
-  rewriteUsageCost(usage, costs, context, gateway, vercelCosts);
+  const metadataQuote = vercelUsageQuote(providerMetadata?.gateway);
+  const quote = computeUsageQuote(
+    usage,
+    context.provider,
+    preferVercelCost ? metadataQuote : undefined
+  );
+  const costs = { ...quote.costs, ...tokens };
+  const estimate = applyUsagePricing(costs, context);
+  rewriteUsageCost(
+    usage,
+    costs,
+    context,
+    quote.upstreamInferenceCost_USD ??
+      estimate ??
+      usage.cost_details?.upstream_inference_cost ??
+      metadataQuote?.upstreamInferenceCost_USD
+  );
   return costs;
 }
 
@@ -604,9 +697,13 @@ export function rewriteBilledUsage(
   context: ResponseUsageContext,
   providerMetadata: VercelProviderMetaData | undefined
 ) {
-  const gateway = providerMetadata?.gateway;
-  const vercelCosts = gateway && computeVercelCostFields(gateway, extractVercelIsByok(gateway));
-  rewriteUsageCost(usage, billed, context, gateway, vercelCosts);
+  rewriteUsageCost(
+    usage,
+    billed,
+    context,
+    usage.cost_details?.upstream_inference_cost ??
+      vercelUsageQuote(providerMetadata?.gateway)?.upstreamInferenceCost_USD
+  );
 }
 
 export function rewriteUsage(
@@ -642,6 +739,12 @@ export function rewriteUsage(
             cacheWriteTokens
           : (usage.input_tokens ?? 0),
       outputTokens: isChat ? (usage.completion_tokens ?? 0) : (usage.output_tokens ?? 0),
+      reasoningTokens: isChat
+        ? usage.completion_tokens_details?.reasoning_tokens
+        : isMessages
+          ? (usage.output_tokens_details?.thinking_tokens ??
+            startUsage?.output_tokens_details?.thinking_tokens)
+          : usage.output_tokens_details?.reasoning_tokens,
       cacheHitTokens,
       cacheWriteTokens,
     },

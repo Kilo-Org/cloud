@@ -38,6 +38,7 @@ export type ImportIssueCode =
   | 'invalid-config-json'
   | 'invalid-config-section'
   | 'duplicate-config-file'
+  | 'config-entries-exceeded'
   | 'instruction-glob-limit'
   | 'instruction-globs-exceeded'
   | 'invalid-frontmatter'

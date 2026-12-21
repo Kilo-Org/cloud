@@ -1,18 +1,25 @@
 import { computeCloudAgentNextBalanceCheckEligibility } from '@/lib/cloud-agent-next/balance-check-eligibility';
 import { verifyServiceToken, webStsDeployment } from '@/lib/internal-api-auth';
-import { cloud_agent_webhook_triggers as triggers } from '@kilocode/db/schema';
+import { getWorkerTrigger } from '@/lib/webhook-agent/webhook-agent-client';
+import {
+  cloud_agent_webhook_triggers as triggers,
+  organization_memberships,
+  organizations,
+} from '@kilocode/db/schema';
 import {
   AutomationRuntimeAdmissionSchema,
   automationWorkspaceId,
+  INTERNAL_BOT_ORGANIZATION_ROLES,
   UTS_AUTOMATION_RUNTIME_ADMISSION_SCOPE,
   UTS_WORK_GRANT_LINK_SCOPE,
+  type AutomationRuntimeSource,
 } from '@kilocode/uts-contracts';
 import { isGatewayModelAvailable } from '@kilocode/web-shared/lib/ai-gateway/handlers/model-validation';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { TRPCError } from '@trpc/server';
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { activeFinding, activeReview } from '../job-link';
 
 const grants = [
@@ -24,8 +31,47 @@ const grants = [
   { scope: UTS_WORK_GRANT_LINK_SCOPE, workload: 'uts', caller: 'uts' },
 ] as const;
 
+const CREATOR_ORGANIZATION_ROLES = ['owner', 'admin', 'member'] as const;
+
 function outcome(status: 204 | 402 | 403 | 503) {
   return new Response(null, { status, headers: { 'cache-control': 'no-store' } });
+}
+
+function unwrapSettled<T>(result: PromiseSettledResult<T>): T {
+  if (result.status === 'rejected') throw result.reason;
+  return result.value;
+}
+
+async function hasActiveOrganizationMembership(source: AutomationRuntimeSource) {
+  const organizationId = source.organizationId;
+  if (organizationId === null) return true;
+  const roles =
+    source.scope === 'cloud-agent-next:security-analysis.control' ||
+    source.scope === 'cloud-agent-next:webhook.org-bot.execute'
+      ? INTERNAL_BOT_ORGANIZATION_ROLES
+      : source.scope === 'cloud-agent-next:webhook.creator.execute'
+        ? CREATOR_ORGANIZATION_ROLES
+        : undefined;
+  const [membership] = await db
+    .select({ id: organization_memberships.id })
+    .from(organizations)
+    .innerJoin(
+      organization_memberships,
+      and(
+        eq(organization_memberships.organization_id, organizations.id),
+        eq(organization_memberships.organization_id, organizationId),
+        eq(organization_memberships.kilo_user_id, source.subject)
+      )
+    )
+    .where(
+      and(
+        eq(organizations.id, organizationId),
+        isNull(organizations.deleted_at),
+        roles === undefined ? undefined : inArray(organization_memberships.role, roles)
+      )
+    )
+    .limit(1);
+  return membership !== undefined;
 }
 
 export async function POST(request: Request): Promise<Response> {
@@ -56,8 +102,15 @@ export async function POST(request: Request): Promise<Response> {
 
     const security = source.scope === 'cloud-agent-next:security-analysis.control';
     const unbound = phase === 'credit' || phase === 'prepare' || phase === 'lease';
-    if (unbound && cloudAgentSessionId !== (await automationWorkspaceId(source)))
-      return outcome(403);
+    const workspace = await automationWorkspaceId(source);
+    if (unbound && cloudAgentSessionId !== workspace) return outcome(403);
+
+    let linkOrTrigger: Promise<boolean>;
+    let workerTrigger: {
+      organizationId: string;
+      triggerId: string;
+      expectedExecutionUserId: string | null;
+    } | null = null;
     if ('rootGrantId' in source) {
       if (
         (phase === 'credit' && !security) ||
@@ -74,8 +127,7 @@ export async function POST(request: Request): Promise<Response> {
         scope: source.scope,
         target: source.target,
       };
-      if (!(await (security ? activeFinding(link, input) : activeReview(link, input))))
-        return outcome(403);
+      linkOrTrigger = security ? activeFinding(link, input) : activeReview(link, input);
     } else {
       // The Worker checks the exact captured request and active grant on the Trigger DO. Web
       // independently verifies the configured payer's namespace and its declared target.
@@ -84,38 +136,82 @@ export async function POST(request: Request): Promise<Response> {
         source.organizationId === null
           ? `user/${source.subject}/`
           : `org/${source.organizationId}/`;
-      const [trigger] = await db
-        .select({ id: triggers.id })
-        .from(triggers)
-        .where(
-          and(
-            sql`${prefix} || ${triggers.trigger_id} = ${source.target}`,
-            source.organizationId === null
-              ? and(isNull(triggers.organization_id), eq(triggers.user_id, source.subject))
-              : eq(triggers.organization_id, source.organizationId),
-            eq(triggers.is_active, true),
-            phase === 'continue' && cloudAgentSessionId !== (await automationWorkspaceId(source))
-              ? and(
-                  eq(triggers.target_type, 'cloud_agent_chat'),
-                  eq(triggers.cloud_agent_session_id, cloudAgentSessionId)
-                )
-              : eq(triggers.target_type, 'cloud_agent'),
-            repository === undefined
-              ? undefined
-              : and(
-                  sql`${repository.platform} = 'github'`,
-                  eq(triggers.github_repo, repository.identity)
-                )
+      if (!source.target.startsWith(prefix)) return outcome(403);
+      const triggerId = source.target.slice(prefix.length);
+      if (triggerId.length === 0) return outcome(403);
+      const continuesAnotherWorkspace = phase === 'continue' && cloudAgentSessionId !== workspace;
+      if (continuesAnotherWorkspace && source.scope === 'cloud-agent-next:webhook.org-bot.execute')
+        return outcome(403);
+      linkOrTrigger = (async () => {
+        const [trigger] = await db
+          .select({ id: triggers.id })
+          .from(triggers)
+          .where(
+            and(
+              eq(triggers.trigger_id, triggerId),
+              source.organizationId === null
+                ? and(isNull(triggers.organization_id), eq(triggers.user_id, source.subject))
+                : eq(triggers.organization_id, source.organizationId),
+              eq(triggers.is_active, true),
+              phase === 'continue' && cloudAgentSessionId !== workspace
+                ? and(
+                    eq(triggers.target_type, 'cloud_agent_chat'),
+                    eq(triggers.cloud_agent_session_id, cloudAgentSessionId)
+                  )
+                : eq(triggers.target_type, 'cloud_agent'),
+              repository === undefined
+                ? undefined
+                : and(
+                    sql`${repository.platform} = 'github'`,
+                    eq(triggers.github_repo, repository.identity)
+                  )
+            )
           )
-        )
-        .limit(1);
-      if (!trigger) return outcome(403);
+          .limit(1);
+        return trigger !== undefined;
+      })();
+      if (
+        source.organizationId !== null &&
+        (source.scope === 'cloud-agent-next:webhook.creator.execute' ||
+          source.scope === 'cloud-agent-next:webhook.org-bot.execute')
+      ) {
+        workerTrigger = {
+          organizationId: source.organizationId,
+          triggerId,
+          expectedExecutionUserId:
+            source.scope === 'cloud-agent-next:webhook.creator.execute' ? source.subject : null,
+        };
+      }
+    }
+
+    const [payerResult, membershipResult, linkOrTriggerResult] = await Promise.allSettled([
+      findUserById(source.subject),
+      hasActiveOrganizationMembership(source),
+      linkOrTrigger,
+    ] as const);
+    const payer = unwrapSettled(payerResult);
+    if (!payer || payer.blocked_at !== null || payer.blocked_reason !== null) return outcome(403);
+    if (source.scope === 'cloud-agent-next:webhook.org-bot.execute') {
+      if (payer.is_bot !== true) return outcome(403);
+    } else if (source.scope === 'cloud-agent-next:webhook.creator.execute') {
+      if (payer.is_bot !== false) return outcome(403);
+    }
+    if (!unwrapSettled(membershipResult)) return outcome(403);
+    if (!unwrapSettled(linkOrTriggerResult)) return outcome(403);
+    if (workerTrigger !== null) {
+      const worker = await getWorkerTrigger(
+        undefined,
+        workerTrigger.organizationId,
+        workerTrigger.triggerId
+      );
+      if (worker.found === 'error') return outcome(503);
+      if (!worker.found || !worker.config.isActive) return outcome(403);
+      if ((worker.config.executionUserId ?? null) !== workerTrigger.expectedExecutionUserId)
+        return outcome(403);
     }
 
     if (issuerCall || phase === 'health' || (phase === 'prepare' && modelId === undefined))
       return outcome(204);
-    const payer = await findUserById(source.subject);
-    if (!payer || payer.blocked_at !== null || payer.blocked_reason !== null) return outcome(403);
     const organizationId = source.organizationId;
     if (modelId !== undefined) {
       if (

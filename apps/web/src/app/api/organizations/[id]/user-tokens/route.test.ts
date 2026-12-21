@@ -119,6 +119,8 @@ describe('UTS issuer', () => {
     });
 
     expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toContain('application/json');
+    expect(response.headers.get('cache-control')).toBe('no-store');
     expect(await response.json()).toEqual({
       token: 'uts-token',
       expiresAt: '2026-01-01T00:00:00.000Z',

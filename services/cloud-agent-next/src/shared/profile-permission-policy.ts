@@ -60,7 +60,7 @@ type GlobToken = { kind: 'literal'; value: string } | { kind: 'one' } | { kind: 
  * The token sequence a pattern stands for. The matcher treats a trailing ` *`
  * as an optional group, so such a pattern is one of two plain globs.
  */
-function globAlternatives(pattern: string): GlobToken[][] {
+function tokenizeGlobPattern(pattern: string): GlobToken[][] {
   const texts = pattern.endsWith(' *') ? [pattern.slice(0, -2), pattern] : [pattern];
   return texts.map(text => {
     const tokens: GlobToken[] = [];
@@ -75,123 +75,418 @@ function globAlternatives(pattern: string): GlobToken[][] {
   });
 }
 
-function globsOverlap(left: GlobToken[], right: GlobToken[]): boolean {
-  const memo = new Map<string, boolean>();
-  const walk = (i: number, j: number): boolean => {
-    const key = `${i},${j}`;
-    const cached = memo.get(key);
-    if (cached !== undefined) return cached;
-    let result: boolean;
-    if (i === left.length || j === right.length) {
-      const rest = i === left.length ? right.slice(j) : left.slice(i);
-      result = rest.every(token => token.kind === 'run');
-    } else {
-      const a: GlobToken = left[i];
-      const b: GlobToken = right[j];
-      if (a.kind === 'run' || b.kind === 'run') {
-        // A run absorbs nothing, or it absorbs the one character the other
-        // token produces; either way one side advances.
-        result = walk(i + 1, j) || walk(i, j + 1);
-      } else {
-        const compatible = a.kind !== 'literal' || b.kind !== 'literal' || a.value === b.value;
-        result = compatible && walk(i + 1, j + 1);
-      }
-    }
-    memo.set(key, result);
-    return result;
+function tokensEqual(left: readonly GlobToken[], right: readonly GlobToken[]): boolean {
+  if (left === right) return true;
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index++) {
+    const a = left[index];
+    const b = right[index];
+    if (a.kind !== b.kind) return false;
+    if (a.kind === 'literal' && b.kind === 'literal' && a.value !== b.value) return false;
+  }
+  return true;
+}
+
+function isWildcardAll(tokens: readonly GlobToken[]): boolean {
+  return tokens.length === 1 && tokens[0]?.kind === 'run';
+}
+
+function globsOverlap(left: readonly GlobToken[], right: readonly GlobToken[]): boolean {
+  const leftLength = left.length;
+  const rightLength = right.length;
+  if (leftLength === 0) return rightLength === 0 || isWildcardAll(right);
+  if (rightLength === 0) return isWildcardAll(left);
+  if (isWildcardAll(left) || isWildcardAll(right)) return true;
+  const leftFirst = left[0];
+  const rightFirst = right[0];
+  if (
+    leftFirst.kind === 'literal' &&
+    rightFirst.kind === 'literal' &&
+    leftFirst.value !== rightFirst.value
+  ) {
+    return false;
+  }
+  const leftLast = left[leftLength - 1];
+  const rightLast = right[rightLength - 1];
+  if (
+    leftLast.kind === 'literal' &&
+    rightLast.kind === 'literal' &&
+    leftLast.value !== rightLast.value
+  ) {
+    return false;
+  }
+
+  const width = rightLength + 1;
+  const visited = new Uint8Array((leftLength + 1) * width);
+  const stack: number[] = [0];
+  visited[0] = 1;
+  const push = (i: number, j: number): void => {
+    const state = i * width + j;
+    if (visited[state] !== 0) return;
+    visited[state] = 1;
+    stack.push(state);
   };
-  return walk(0, 0);
+  while (stack.length > 0) {
+    const state = stack.pop() as number;
+    const i = Math.floor(state / width);
+    const j = state - i * width;
+    if (i === leftLength && j === rightLength) return true;
+    if (i === leftLength) {
+      if (j < rightLength && right[j].kind === 'run') push(i, j + 1);
+      continue;
+    }
+    if (j === rightLength) {
+      if (i < leftLength && left[i].kind === 'run') push(i + 1, j);
+      continue;
+    }
+    const a = left[i];
+    const b = right[j];
+    if (a.kind === 'run' || b.kind === 'run') {
+      // A run absorbs nothing, or it absorbs the one character the other
+      // token produces; either way one side advances.
+      push(i + 1, j);
+      push(i, j + 1);
+    } else if (a.kind !== 'literal' || b.kind !== 'literal' || a.value === b.value) {
+      push(i + 1, j + 1);
+    }
+  }
+  return false;
 }
 
 /** Two anchored patterns describe a common command only when their globs overlap. */
-function patternsMayCover(a: string, b: string): boolean {
-  return globAlternatives(a).some(left =>
-    globAlternatives(b).some(right => globsOverlap(left, right))
-  );
-}
-
-/**
- * The positions a token sequence can sit at without reading a character. A run
- * also matches an empty sequence, so it may advance on its own.
- */
-function globEpsilonClosure(
-  tokens: readonly GlobToken[],
-  positions: ReadonlySet<number>
-): Set<number> {
-  const closed = new Set(positions);
-  const pending = [...positions];
-  while (pending.length > 0) {
-    const position = pending.pop() as number;
-    if (tokens[position]?.kind !== 'run' || closed.has(position + 1)) continue;
-    closed.add(position + 1);
-    pending.push(position + 1);
-  }
-  return closed;
-}
-
-/** The positions a token sequence reaches after reading one character. */
-function globAdvance(
-  tokens: readonly GlobToken[],
-  positions: ReadonlySet<number>,
-  char: string
-): Set<number> {
-  const reached = new Set<number>();
-  for (const position of positions) {
-    const token = tokens[position];
-    if (token === undefined) continue;
-    if (token.kind === 'run') reached.add(position);
-    else if (token.kind === 'one') reached.add(position + 1);
-    else if (token.value === char) reached.add(position + 1);
-  }
-  return globEpsilonClosure(tokens, reached);
-}
-
-function positionKey(positions: ReadonlySet<number>): string {
-  return [...positions].sort((left, right) => left - right).join(',');
+function patternsMayCover(
+  leftTokens: readonly GlobToken[][],
+  rightTokens: readonly GlobToken[][]
+): boolean {
+  return leftTokens.some(left => rightTokens.some(right => globsOverlap(left, right)));
 }
 
 /**
  * Every command the left glob matches is also matched by the right one.
  *
- * The two languages are searched over the characters either glob names, plus
- * one character neither names, which stands for every character both treat
- * alike. A command the left reaches with nothing left of the right is a command
- * the right misses, so the walk reports the pair as not covered; a command set
- * that runs out without such a command is covered.
+ * A glob is a small NFA: a run is a self-loop that may also move on without
+ * reading a character, `?` reads one character, and a literal reads itself. The
+ * right side is followed as a determinised bitmask of its NFA positions, while
+ * the left side is walked as an NFA, one position per search state so it is
+ * never determinised. The two sides are searched over the characters the right
+ * glob names literally plus one character it treats like every other character.
+ * A state where the left glob accepts and the right bitmask does not is a
+ * command the right pattern misses, so the walk reports the pair as not
+ * covered; exhausting the search without one reports it as covered.
  */
 function globCoveredBy(left: readonly GlobToken[], right: readonly GlobToken[]): boolean {
-  const literals = new Set<string>();
-  for (const token of [...left, ...right]) {
-    if (token.kind === 'literal') literals.add(token.value);
-  }
-  let spare = 1;
-  while (literals.has(String.fromCharCode(spare))) spare += 1;
-  const alphabet = [...literals, String.fromCharCode(spare)];
+  if (tokensEqual(left, right)) return true;
+  if (isWildcardAll(right)) return true;
+  if (isWildcardAll(left)) return false;
+  const leftLength = left.length;
+  const rightLength = right.length;
+  if (rightLength === 0) return leftLength === 0;
+  if (leftLength === 0) return false;
 
-  const visited = new Set<string>();
-  const pending: Array<[Set<number>, Set<number>]> = [
-    [globEpsilonClosure(left, new Set([0])), globEpsilonClosure(right, new Set([0]))],
-  ];
-  while (pending.length > 0) {
-    const [leftPositions, rightPositions] = pending.pop() as [Set<number>, Set<number>];
-    const key = `${positionKey(leftPositions)}/${positionKey(rightPositions)}`;
-    if (visited.has(key)) continue;
-    visited.add(key);
-    if (leftPositions.has(left.length) && !rightPositions.has(right.length)) return false;
-    for (const char of alphabet) {
-      const nextLeft = globAdvance(left, leftPositions, char);
-      if (nextLeft.size === 0) continue;
-      pending.push([nextLeft, globAdvance(right, rightPositions, char)]);
+  let leftMinLength = 0;
+  for (const token of left) {
+    if (token.kind !== 'run') leftMinLength += 1;
+  }
+  let rightMinLength = 0;
+  let rightHasRun = false;
+  for (const token of right) {
+    if (token.kind === 'run') rightHasRun = true;
+    else rightMinLength += 1;
+  }
+  if (leftMinLength < rightMinLength) return false;
+
+  if (!rightHasRun) {
+    // The right glob names each character position outright. The left glob
+    // matches only its commands when it has the same shape and each position
+    // accepts only what the right position accepts.
+    if (leftLength !== rightLength) return false;
+    for (let index = 0; index < leftLength; index++) {
+      const leftToken = left[index];
+      const rightToken = right[index];
+      if (leftToken.kind === 'run') return false;
+      if (rightToken.kind === 'literal') {
+        if (leftToken.kind !== 'literal' || leftToken.value !== rightToken.value) return false;
+      }
+    }
+    return true;
+  }
+
+  // Fixed literal characters at either end must agree, because the left glob
+  // can otherwise choose a different character there or a different length.
+  let prefix = 0;
+  while (prefix < rightLength && right[prefix].kind === 'literal') prefix += 1;
+  for (let index = 0; index < prefix; index++) {
+    const leftToken = left[index];
+    const rightToken = right[index];
+    if (
+      leftToken === undefined ||
+      leftToken.kind !== 'literal' ||
+      rightToken.kind !== 'literal' ||
+      leftToken.value !== rightToken.value
+    ) {
+      return false;
+    }
+  }
+  let suffix = 0;
+  while (suffix < rightLength && right[rightLength - 1 - suffix].kind === 'literal') {
+    suffix += 1;
+  }
+  for (let offset = 1; offset <= suffix; offset++) {
+    const leftToken = left[leftLength - offset];
+    const rightToken = right[rightLength - offset];
+    if (
+      leftToken === undefined ||
+      leftToken.kind !== 'literal' ||
+      rightToken.kind !== 'literal' ||
+      leftToken.value !== rightToken.value
+    ) {
+      return false;
+    }
+  }
+
+  // A single run between the fixed literal prefix and suffix covers every
+  // middle token sequence once the minimum-length and boundary checks pass.
+  if (prefix + suffix + 1 === rightLength && right[prefix].kind === 'run') return true;
+
+  // The matched literal prefix and suffix are injective on both languages, so
+  // the NFA walk only needs to examine the middle slices.
+  const leftStart = prefix;
+  const trimmedLeftLength = leftLength - prefix - suffix;
+  const rightStart = prefix;
+  const trimmedRightLength = rightLength - prefix - suffix;
+
+  let runMask = 0n;
+  let oneMask = 0n;
+  const literalMasks = new Map<string, bigint>();
+  for (let index = 0; index < trimmedRightLength; index++) {
+    const token = right[rightStart + index];
+    const bit = 1n << BigInt(index);
+    if (token.kind === 'run') runMask |= bit;
+    else if (token.kind === 'one') oneMask |= bit;
+    else literalMasks.set(token.value, (literalMasks.get(token.value) ?? 0n) | bit);
+  }
+  const acceptBit = 1n << BigInt(trimmedRightLength);
+  const trailingRunBit =
+    right[rightStart + trimmedRightLength - 1].kind === 'run'
+      ? 1n << BigInt(trimmedRightLength - 1)
+      : 0n;
+  const literalClassIndex = new Map<string, number>();
+  const classMasks: bigint[] = [];
+  for (const [char, mask] of literalMasks) {
+    literalClassIndex.set(char, classMasks.length);
+    classMasks.push(mask);
+  }
+  const otherClass = classMasks.length;
+  classMasks.push(0n);
+
+  const closeRight = (mask: bigint): bigint => {
+    let closed = mask;
+    let frontier = mask & runMask;
+    while (frontier !== 0n) {
+      const added = (frontier << 1n) & ~closed;
+      if (added === 0n) break;
+      closed |= added;
+      frontier = added & runMask;
+    }
+    return closed;
+  };
+  const stepRight = (mask: bigint, classIndex: number): bigint => {
+    let next = mask & runMask;
+    next |= (mask & oneMask) << 1n;
+    const literalMask = classMasks[classIndex];
+    if (literalMask !== 0n) next |= (mask & literalMask) << 1n;
+    return closeRight(next);
+  };
+
+  const startMask = closeRight(1n);
+  // For each left position, keep the minimal right masks explored there. A
+  // right mask that contains an already explored one accepts every continuation
+  // that mask accepts, so a counterexample reachable from the larger mask is
+  // reachable from the smaller one too.
+  const seen: bigint[][] = Array.from({ length: trimmedLeftLength + 1 }, () => []);
+  const stackPosition: number[] = [0];
+  const stackMask: bigint[] = [startMask];
+  while (stackPosition.length > 0) {
+    const position = stackPosition.pop() as number;
+    const mask = stackMask.pop() as bigint;
+    if (position === trimmedLeftLength) {
+      if ((mask & acceptBit) === 0n) return false;
+      continue;
+    }
+    if (mask === 0n) return false;
+    if (trailingRunBit !== 0n && (mask & trailingRunBit) !== 0n) continue;
+    const masks = seen[position];
+    let subsumed = false;
+    for (const existing of masks) {
+      if ((mask & existing) === existing) {
+        subsumed = true;
+        break;
+      }
+    }
+    if (subsumed) continue;
+    let kept = 0;
+    for (const existing of masks) {
+      if ((mask & existing) === mask) continue;
+      masks[kept++] = existing;
+    }
+    masks.length = kept;
+    masks.push(mask);
+
+    const token = left[leftStart + position];
+    if (token.kind === 'run') {
+      stackPosition.push(position + 1);
+      stackMask.push(mask);
+      for (let classIndex = 0; classIndex < classMasks.length; classIndex++) {
+        const nextMask = stepRight(mask, classIndex);
+        if (nextMask === 0n) return false;
+        stackPosition.push(position);
+        stackMask.push(nextMask);
+      }
+    } else if (token.kind === 'one') {
+      for (let classIndex = 0; classIndex < classMasks.length; classIndex++) {
+        const nextMask = stepRight(mask, classIndex);
+        if (nextMask === 0n) return false;
+        stackPosition.push(position + 1);
+        stackMask.push(nextMask);
+      }
+    } else {
+      const classIndex = literalClassIndex.get(token.value) ?? otherClass;
+      const nextMask = stepRight(mask, classIndex);
+      if (nextMask === 0n) return false;
+      stackPosition.push(position + 1);
+      stackMask.push(nextMask);
     }
   }
   return true;
 }
 
 /** Every command the left pattern matches is also matched by the right pattern. */
-function patternIsCoveredBy(left: string, right: string): boolean {
-  return globAlternatives(left).every(leftTokens =>
-    globAlternatives(right).some(rightTokens => globCoveredBy(leftTokens, rightTokens))
-  );
+function patternIsCoveredBy(
+  leftTokens: readonly GlobToken[][],
+  rightTokens: readonly GlobToken[][]
+): boolean {
+  return leftTokens.every(left => rightTokens.some(right => globCoveredBy(left, right)));
+}
+
+type ActiveDeny = { index: number; pattern: string };
+
+type ToolPolicy = {
+  entries: Array<[string, PermissionAction]>;
+  indexByPattern: Map<string, number>;
+  activeDenies: ActiveDeny[] | undefined;
+};
+
+type PolicyContext = {
+  tokens(pattern: string): GlobToken[][];
+  coveredBy(left: string, right: string): boolean;
+  mayCover(left: string, right: string): boolean;
+  toolPolicy(tool: string): ToolPolicy | undefined;
+  sessionHasDenial(): boolean;
+  sessionHasGlobKey: boolean;
+};
+
+/**
+ * Call-scoped memoisation shared by every agent and tool rule in one profile
+ * narrowing call. It holds only the patterns of that call's session and agent
+ * maps, so it is bounded by the input and collected when the call returns.
+ */
+function createPolicyContext(session: PermissionMap): PolicyContext {
+  const tokenCache = new Map<string, GlobToken[][]>();
+  const tokens = (pattern: string): GlobToken[][] => {
+    let result = tokenCache.get(pattern);
+    if (result === undefined) {
+      result = tokenizeGlobPattern(pattern);
+      tokenCache.set(pattern, result);
+    }
+    return result;
+  };
+  const coveredCache = new Map<string, Map<string, boolean>>();
+  const coveredBy = (left: string, right: string): boolean => {
+    let row = coveredCache.get(left);
+    if (row === undefined) {
+      row = new Map();
+      coveredCache.set(left, row);
+    }
+    let result = row.get(right);
+    if (result === undefined) {
+      result = patternIsCoveredBy(tokens(left), tokens(right));
+      row.set(right, result);
+    }
+    return result;
+  };
+  const overlapCache = new Map<string, Map<string, boolean>>();
+  const mayCover = (left: string, right: string): boolean => {
+    let row = overlapCache.get(left);
+    if (row === undefined) {
+      row = new Map();
+      overlapCache.set(left, row);
+    }
+    let result = row.get(right);
+    if (result === undefined) {
+      result = patternsMayCover(tokens(left), tokens(right));
+      row.set(right, result);
+    }
+    return result;
+  };
+  const toolPolicyCache = new Map<string, ToolPolicy | undefined>();
+  const toolPolicy = (tool: string): ToolPolicy | undefined => {
+    if (toolPolicyCache.has(tool)) return toolPolicyCache.get(tool);
+    const sessionRules = permissionRulesOf(session[tool]);
+    let policy: ToolPolicy | undefined;
+    if (sessionRules !== undefined) {
+      const entries = Object.entries(sessionRules);
+      const indexByPattern = new Map<string, number>();
+      entries.forEach(([pattern], index) => {
+        indexByPattern.set(pattern, index);
+      });
+      policy = { entries, indexByPattern, activeDenies: undefined };
+    }
+    toolPolicyCache.set(tool, policy);
+    return policy;
+  };
+  let sessionHasDenial: boolean | undefined;
+  return {
+    tokens,
+    coveredBy,
+    mayCover,
+    toolPolicy,
+    sessionHasDenial: () => {
+      sessionHasDenial ??= Object.values(session).some(valueHasDenial);
+      return sessionHasDenial;
+    },
+    sessionHasGlobKey: Object.keys(session).some(hasGlobChars),
+  };
+}
+
+function getActiveDenies(context: PolicyContext, policy: ToolPolicy): ActiveDeny[] {
+  if (policy.activeDenies !== undefined) return policy.activeDenies;
+  const entries = policy.entries;
+  let lastAllowIndex = -1;
+  for (let index = entries.length - 1; index >= 0; index--) {
+    if (entries[index][1] === 'allow') {
+      lastAllowIndex = index;
+      break;
+    }
+  }
+  const active: ActiveDeny[] = [];
+  for (let denyIndex = 0; denyIndex < entries.length; denyIndex++) {
+    const [denyPattern, denyAction] = entries[denyIndex];
+    if (denyAction !== 'deny') continue;
+    // A later session allow that matches every command of the refusal decides
+    // it on its own, so carrying the refusal would only repeat that decision.
+    let overridden = false;
+    for (let laterIndex = denyIndex + 1; laterIndex <= lastAllowIndex; laterIndex++) {
+      const [later, laterAction] = entries[laterIndex];
+      if (laterAction === 'allow' && context.coveredBy(denyPattern, later)) {
+        overridden = true;
+        break;
+      }
+    }
+    if (overridden) continue;
+    active.push({ index: denyIndex, pattern: denyPattern });
+  }
+  policy.activeDenies = active;
+  return active;
 }
 
 /**
@@ -204,29 +499,41 @@ function patternIsCoveredBy(left: string, right: string): boolean {
  * only while the sort places no other entry between the two.
  */
 function agentEntriesBroadestFirst(
+  context: PolicyContext,
   entries: Array<[string, PermissionAction]>
 ): Array<[string, PermissionAction]> {
-  const precedes: boolean[][] = entries.map(() => entries.map(() => false));
-  for (const [broadIndex, [broadPattern]] of entries.entries()) {
-    for (const [narrowIndex, [narrowPattern]] of entries.entries()) {
-      if (broadIndex === narrowIndex) continue;
-      if (
-        patternIsCoveredBy(narrowPattern, broadPattern) &&
-        !patternIsCoveredBy(broadPattern, narrowPattern)
-      )
-        precedes[broadIndex][narrowIndex] = true;
+  const count = entries.length;
+  if (count <= 1) return [...entries];
+  const successors: number[][] = entries.map(() => []);
+  const inDegree = new Array<number>(count).fill(0);
+  for (let leftIndex = 0; leftIndex < count; leftIndex++) {
+    for (let rightIndex = leftIndex + 1; rightIndex < count; rightIndex++) {
+      const leftCoversRight = context.coveredBy(entries[leftIndex][0], entries[rightIndex][0]);
+      const rightCoversLeft = context.coveredBy(entries[rightIndex][0], entries[leftIndex][0]);
+      if (leftCoversRight && !rightCoversLeft) {
+        // The left pattern is narrower, so the right pattern must come first.
+        successors[rightIndex].push(leftIndex);
+        inDegree[leftIndex] += 1;
+      } else if (rightCoversLeft && !leftCoversRight) {
+        successors[leftIndex].push(rightIndex);
+        inDegree[rightIndex] += 1;
+      }
     }
   }
-  const placed = new Set<number>();
+  const placed = new Uint8Array(count);
   const ordered: Array<[string, PermissionAction]> = [];
-  while (placed.size < entries.length) {
-    const ready = entries.findIndex(
-      (_, index) =>
-        !placed.has(index) && precedes.every((row, other) => !row[index] || placed.has(other))
-    );
+  for (let placedCount = 0; placedCount < count; placedCount++) {
+    let ready = -1;
+    for (let index = 0; index < count; index++) {
+      if (placed[index] === 0 && inDegree[index] === 0) {
+        ready = index;
+        break;
+      }
+    }
     if (ready < 0) return [...entries];
-    placed.add(ready);
+    placed[ready] = 1;
     ordered.push(entries[ready]);
+    for (const next of successors[ready]) inDegree[next] -= 1;
   }
   return ordered;
 }
@@ -270,38 +577,30 @@ function agentEntriesBroadestFirst(
  * decision that follows another replaces it rather than repeating it.
  */
 function composeRuleMap(
-  session: PermissionRuleMap | undefined,
+  context: PolicyContext,
+  policy: ToolPolicy | undefined,
   agent: PermissionRuleMap
 ): PermissionRuleMap | undefined {
-  if (session === undefined) return { ...agent };
-  const entries = Object.entries(session);
+  if (policy === undefined) return { ...agent };
+  const entries = policy.entries;
+  let activeDenies: ActiveDeny[] | undefined;
   const composed: Array<[string, PermissionAction]> = [];
-  for (const [pattern, action] of agentEntriesBroadestFirst(Object.entries(agent))) {
+  for (const [pattern, action] of agentEntriesBroadestFirst(context, Object.entries(agent))) {
     // A refusal and an ask apply as written; an allowance needs the session to
     // write the same pattern, which is what the session permits.
-    if (action === 'allow' && session[pattern] !== 'allow') continue;
+    const index = policy.indexByPattern.get(pattern) ?? -1;
+    if (action === 'allow' && entries[index]?.[1] !== 'allow') continue;
     composed.push([pattern, action]);
     if (action === 'deny') continue;
     // The profile rule sits after every session rule from this index on, so a
     // session refusal written earlier cannot follow it, unless it names the
     // same key.
-    const index = entries.findIndex(([key]) => key === pattern);
+    activeDenies ??= getActiveDenies(context, policy);
     const refusals: Array<[string, 'deny']> = [];
-    for (const [denyIndex, [denyPattern, denyAction]] of entries.entries()) {
-      if (denyAction !== 'deny') continue;
-      if (!(index < 0 || denyIndex > index || denyPattern === pattern)) continue;
-      if (!patternsMayCover(denyPattern, pattern)) continue;
-      // A later session allow that matches every command of the refusal
-      // decides it on its own, so carrying the refusal would only repeat that
-      // decision.
-      const overridden = entries.some(
-        ([later, laterAction], laterIndex) =>
-          laterIndex > denyIndex &&
-          laterAction === 'allow' &&
-          patternIsCoveredBy(denyPattern, later)
-      );
-      if (overridden) continue;
-      refusals.push([denyPattern, 'deny']);
+    for (const deny of activeDenies) {
+      if (!(index < 0 || deny.index > index || deny.pattern === pattern)) continue;
+      if (!context.mayCover(deny.pattern, pattern)) continue;
+      refusals.push([deny.pattern, 'deny']);
     }
     if (action !== 'ask') {
       composed.push(...refusals);
@@ -317,7 +616,7 @@ function composeRuleMap(
       // The profile decides that pattern itself, so a carried ask must not
       // overwrite it and the profile's own order keeps deciding.
       if (agent[allowPattern] !== undefined) continue;
-      if (!patternIsCoveredBy(allowPattern, pattern)) continue;
+      if (!context.coveredBy(allowPattern, pattern)) continue;
       composed.push([allowPattern, 'ask']);
     }
     composed.push(...refusals.filter(([refusalPattern]) => refusalPattern !== pattern));
@@ -333,14 +632,26 @@ function composeRuleMap(
   return Object.keys(rules).length > 0 ? rules : undefined;
 }
 
+function hasGlobChars(value: string): boolean {
+  return value.includes('*') || value.includes('?') || value.includes('\\');
+}
+
 /** A single tool value denies when it is `deny` or holds a `deny` rule. */
 function valueHasDenial(value: PermissionValue | undefined): boolean {
   if (value === undefined) return false;
-  if (value === 'deny') return true;
+  if (typeof value === 'string') return value === 'deny';
   return Object.values(value).includes('deny');
 }
 
-export function narrowProfilePermission(
+/** A single tool value asks when it is `ask` or holds an `ask` rule. */
+function valueHasAsk(value: PermissionValue | undefined): boolean {
+  if (value === undefined) return false;
+  if (typeof value === 'string') return value === 'ask';
+  return Object.values(value).includes('ask');
+}
+
+function narrowPermissionWithContext(
+  context: PolicyContext,
   session: PermissionMap,
   agent: AgentPermission
 ): PermissionValue | PermissionMap | undefined {
@@ -350,15 +661,36 @@ export function narrowProfilePermission(
     // or an allowance there would be wider than the session, so the session
     // policy governs that agent.
     if (agent === 'deny') return agent;
-    return Object.values(session).some(value => valueHasDenial(value)) ? undefined : agent;
+    return context.sessionHasDenial() ? undefined : agent;
   }
   if (typeof agent !== 'object' || agent === null) return undefined;
   const narrowed: PermissionMap = {};
   for (const [tool, agentValue] of Object.entries(agent)) {
-    const sessionValue = session[tool];
+    const exactToolKey = !context.sessionHasGlobKey && !hasGlobChars(tool);
+    let sessionEntries: Array<[string, PermissionValue]> | undefined;
+    const overlappingSessionEntries = (): Array<[string, PermissionValue]> => {
+      sessionEntries ??= Object.entries(session).filter(([sessionTool]) =>
+        context.mayCover(tool, sessionTool)
+      );
+      return sessionEntries;
+    };
     if (isPermissionAction(agentValue)) {
-      if (agentValue !== 'deny' && valueHasDenial(sessionValue)) continue;
-      narrowed[tool] = sessionValue === 'ask' && agentValue === 'allow' ? 'ask' : agentValue;
+      if (exactToolKey) {
+        const sessionValue = session[tool];
+        if (agentValue !== 'deny' && valueHasDenial(sessionValue)) continue;
+        narrowed[tool] = valueHasAsk(sessionValue) && agentValue === 'allow' ? 'ask' : agentValue;
+        continue;
+      }
+      if (agentValue === 'deny') {
+        narrowed[tool] = agentValue;
+        continue;
+      }
+      const entries = overlappingSessionEntries();
+      if (entries.some(([, sessionValue]) => valueHasDenial(sessionValue))) continue;
+      narrowed[tool] =
+        agentValue === 'allow' && entries.some(([, sessionValue]) => valueHasAsk(sessionValue))
+          ? 'ask'
+          : agentValue;
       continue;
     }
     if (typeof agentValue !== 'object' || agentValue === null) continue;
@@ -369,13 +701,44 @@ export function narrowProfilePermission(
       if (isPermissionAction(value)) agentRules[pattern] = value;
     }
     if (Object.keys(agentRules).length === 0) continue;
-    // A flat session action covers every pattern, so it composes as the single
-    // wildcard rule and both policies apply to each call.
-    const sessionRules = permissionRulesOf(sessionValue);
-    const rules = composeRuleMap(sessionRules, agentRules);
-    if (rules !== undefined) narrowed[tool] = rules;
+    if (exactToolKey) {
+      // A flat session action covers every pattern, so it composes as the single
+      // wildcard rule and both policies apply to each call.
+      const rules = composeRuleMap(context, context.toolPolicy(tool), agentRules);
+      if (rules !== undefined) narrowed[tool] = rules;
+      continue;
+    }
+    const entries = overlappingSessionEntries();
+    if (entries.length === 0 || entries.every(([, sessionValue]) => sessionValue === 'allow')) {
+      // The profile's own rules still resolve broadest first, so its most
+      // specific pattern is the one the runtime applies last.
+      narrowed[tool] = Object.fromEntries(
+        agentEntriesBroadestFirst(context, Object.entries(agentRules))
+      );
+      continue;
+    }
+    if (!hasGlobChars(tool) && entries.length === 1) {
+      const rules = composeRuleMap(context, context.toolPolicy(entries[0][0]), agentRules);
+      if (rules !== undefined) narrowed[tool] = rules;
+      continue;
+    }
+    // A wildcard/glob tool key can name tools the session policy restricts, so
+    // only refusals can safely narrow it further; allowances and asks are
+    // dropped rather than risk widening a restriction.
+    const denyRules: PermissionRuleMap = {};
+    for (const [pattern, action] of Object.entries(agentRules)) {
+      if (action === 'deny') denyRules[pattern] = action;
+    }
+    if (Object.keys(denyRules).length > 0) narrowed[tool] = denyRules;
   }
   return Object.keys(narrowed).length > 0 ? narrowed : undefined;
+}
+
+export function narrowProfilePermission(
+  session: PermissionMap,
+  agent: AgentPermission
+): PermissionValue | PermissionMap | undefined {
+  return narrowPermissionWithContext(createPolicyContext(session), session, agent);
 }
 
 /**
@@ -388,9 +751,10 @@ export function narrowProfileAgents(
   agents: readonly RuntimeAgentInput[]
 ): RuntimeAgentInput[] {
   if (Object.keys(session).length === 0) return [...agents];
+  const context = createPolicyContext(session);
   return agents.map(agent => {
     if (agent.config.permission === undefined) return agent;
-    const permission = narrowProfilePermission(session, agent.config.permission);
+    const permission = narrowPermissionWithContext(context, session, agent.config.permission);
     if (permission === undefined) {
       const { permission: _dropped, ...config } = agent.config;
       return { ...agent, config };

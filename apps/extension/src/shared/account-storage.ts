@@ -1,5 +1,9 @@
 import { ACCOUNT_CLEANUP_KEY, ACCOUNT_OWNER_KEY } from './account-lifecycle';
-import { ACCOUNT_SCOPED_STORE_KEYS, scopedKeyAccount } from './account-scope';
+import {
+  ACCOUNT_SCOPED_STORE_KEYS,
+  AGENT_CONVERSATION_ITEM_STORE_KEY,
+  scopedKeyAccount,
+} from './account-scope';
 import { LOCAL_AGENT_ENDPOINTS_STORAGE_KEY } from './local-agents/endpoints';
 import { LOCAL_AGENT_SETTINGS_STORAGE_KEY } from './local-agents/settings';
 
@@ -38,7 +42,9 @@ export const RETIRED_AUTH_STORAGE_KEY: LocalStorageKey = 'local:kiloAuth';
 
 /*
  * Set when the entry found the retired credential. Its unkeyed stores belong to that unknown
- * account, so the first UTS admission clears them instead of handing them to the next subject.
+ * account: on first UTS admission, stores whose owner matches the admitted subject are migrated to
+ * that account's keys, and other unowned stores are moved under QUARANTINED_STORAGE_PREFIX, never
+ * deleted, so they are not handed to the next subject.
  */
 export const LEGACY_ACCOUNT_FENCE_KEY: LocalStorageKey = 'local:kiloLegacyAccountFence';
 
@@ -76,19 +82,42 @@ export const migrateAccountStorage = async (
   subject: string
 ): Promise<void> => {
   const snapshot = await storageArea.snapshot('local');
-  const moves = ACCOUNT_SCOPED_STORE_KEYS.flatMap((base): [LocalStorageKey, unknown][] => {
-    const name = base.slice('local:'.length);
-    if (!Object.hasOwn(snapshot, name) || Object.hasOwn(snapshot, `${name}:${subject}`)) {
-      return [];
+  const moves = ACCOUNT_SCOPED_STORE_KEYS.flatMap(
+    (base): [LocalStorageKey, LocalStorageKey, unknown][] => {
+      const name = base.slice('local:'.length);
+      if (!Object.hasOwn(snapshot, name) || Object.hasOwn(snapshot, `${name}:${subject}`)) {
+        return [];
+      }
+      return [[base as LocalStorageKey, `${base}:${subject}` as LocalStorageKey, snapshot[name]]];
     }
-    return [[base as LocalStorageKey, snapshot[name]]];
-  });
+  );
+  const itemPrefix = `${AGENT_CONVERSATION_ITEM_STORE_KEY.slice('local:'.length)}::`;
+  const itemNamePrefix = `${AGENT_CONVERSATION_ITEM_STORE_KEY.slice('local:'.length)}:${encodeURIComponent(subject)}::`;
+  const itemMoves = Object.keys(snapshot).flatMap(
+    (name): [LocalStorageKey, LocalStorageKey, unknown][] => {
+      if (!name.startsWith(itemPrefix)) {
+        return [];
+      }
+      const suffix = name.slice(itemPrefix.length);
+      if (Object.hasOwn(snapshot, `${itemNamePrefix}${suffix}`)) {
+        return [];
+      }
+      return [
+        [
+          `local:${name}` as LocalStorageKey,
+          `local:${itemNamePrefix}${suffix}` as LocalStorageKey,
+          snapshot[name],
+        ],
+      ];
+    }
+  );
+  const allMoves = [...moves, ...itemMoves];
   await Promise.all(
-    moves.map(async ([base, value]) => {
-      await storageArea.setItem(`${base}:${subject}` as LocalStorageKey, value);
+    allMoves.map(async ([, target, value]) => {
+      await storageArea.setItem(target, value);
     })
   );
-  await storageArea.removeItems(moves.map(([base]) => base));
+  await storageArea.removeItems(allMoves.map(([source]) => source));
 };
 
 /*

@@ -66,7 +66,7 @@ export function buildControlWrapperLaunchEnv(
   }
   return {
     ...transferEnv,
-    // Provider launch facts, such as the Vercel runtime PATH.
+    // Provider launch facts, such as the AWS EC2 PATH.
     ...PROVIDER_DESCRIPTORS[input.provider].launchEnv,
     ...(sentry
       ? {

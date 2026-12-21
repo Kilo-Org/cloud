@@ -693,6 +693,163 @@ export async function linkServiceFeeAssessmentStripeIds(params: {
   });
 }
 
+export type PendingServiceFeeSettlementTransition =
+  | { outcome: 'charged'; chargedFeeMinor: number }
+  | { outcome: 'missed'; failureCode: string };
+
+/**
+ * Applies a settlement (and optional pending -> charged/missed transition) to
+ * an assessment loaded inside the caller's transaction, in one guarded update.
+ */
+export async function settleLoadedServiceFeeAssessment(params: {
+  store: ServiceFeeAssessmentStore;
+  assessment: ServiceFeeAssessmentRecord;
+  settledAt: Date | string;
+  settledProductMinor: number;
+  grossPaidMinor: number;
+  chargedFeeMinor?: number;
+  pendingTransition?: PendingServiceFeeSettlementTransition;
+  stripeIds?: ServiceFeeStripeIds;
+  now?: Date;
+}): Promise<ServiceFeeAssessmentRecord> {
+  const existing = requireAssessment(params.assessment.assessmentKey, params.assessment);
+  assertNonEmptyAssessmentKey(existing.assessmentKey);
+  assertNonNegativeSafeInteger(params.settledProductMinor, 'settledProductMinor');
+  assertNonNegativeSafeInteger(params.grossPaidMinor, 'grossPaidMinor');
+  if (params.chargedFeeMinor !== undefined) {
+    assertNonNegativeSafeInteger(params.chargedFeeMinor, 'chargedFeeMinor');
+  }
+  const transition = params.pendingTransition;
+  if (transition?.outcome === 'charged') {
+    assertNonNegativeSafeInteger(transition.chargedFeeMinor, 'chargedFeeMinor');
+  }
+  const settledAt = toIsoTimestamp(params.settledAt);
+  const nowIso = toIsoTimestamp(params.now ?? new Date());
+
+  let outcome = existing.outcome;
+  let chargedFeeMinor: number;
+  let failureCode = existing.failureCode;
+
+  if (transition) {
+    if (existing.outcome !== 'pending') {
+      conflict(
+        existing.assessmentKey,
+        'illegal_transition',
+        'outcome',
+        existing.outcome,
+        transition.outcome
+      );
+    }
+    assertLegalOutcomeTransition(existing.assessmentKey, existing.outcome, transition.outcome);
+    if (existing.expectedFeeMinor <= 0) {
+      throw new ServiceFeeAssessmentConflictError(
+        existing.assessmentKey,
+        'invalid_amount',
+        'expectedFeeMinor',
+        existing.expectedFeeMinor,
+        transition.outcome === 'charged' ? transition.chargedFeeMinor : 0,
+        `service fee assessment ${existing.assessmentKey} cannot be ${transition.outcome} without a positive expected fee`
+      );
+    }
+    outcome = transition.outcome;
+    if (transition.outcome === 'charged') {
+      chargedFeeMinor = transition.chargedFeeMinor;
+      failureCode = null;
+    } else {
+      failureCode = assertServiceFeeFailureCode(transition.failureCode, existing.assessmentKey);
+      chargedFeeMinor = 0;
+    }
+  } else {
+    if (existing.outcome === 'pending') {
+      throw new ServiceFeeAssessmentConflictError(
+        existing.assessmentKey,
+        'pending_settlement',
+        'outcome',
+        existing.outcome,
+        'settled',
+        `service fee assessment ${existing.assessmentKey} cannot settle while pending`
+      );
+    }
+    chargedFeeMinor =
+      existing.outcome === 'charged' ? (params.chargedFeeMinor ?? existing.chargedFeeMinor) : 0;
+  }
+
+  if (outcome !== 'charged' && (params.chargedFeeMinor ?? 0) > 0) {
+    conflict(
+      existing.assessmentKey,
+      'illegal_transition',
+      'chargedFeeMinor',
+      existing.chargedFeeMinor,
+      params.chargedFeeMinor
+    );
+  }
+
+  const settledProductMinor = Math.min(params.settledProductMinor, existing.eligibleSubtotalMinor);
+
+  if (outcome === 'charged' && chargedFeeMinor === 0 && settledProductMinor !== 0) {
+    throw new ServiceFeeAssessmentConflictError(
+      existing.assessmentKey,
+      'invalid_amount',
+      'chargedFeeMinor',
+      existing.chargedFeeMinor,
+      chargedFeeMinor,
+      `service fee assessment ${existing.assessmentKey} charged fee may be zero only when settled product is zero`
+    );
+  }
+
+  const mergedIds = mergeStripeIds(existing.assessmentKey, existing, params.stripeIds);
+  const stripeIdsChanged = STRIPE_ID_FIELDS.some(field => mergedIds[field] !== existing[field]);
+
+  if (existing.settledAt) {
+    if (existing.settledProductMinor !== settledProductMinor) {
+      conflict(
+        existing.assessmentKey,
+        'eligible_subtotal',
+        'settledProductMinor',
+        existing.settledProductMinor,
+        settledProductMinor
+      );
+    }
+    if (existing.grossPaidMinor !== params.grossPaidMinor) {
+      conflict(
+        existing.assessmentKey,
+        'invalid_amount',
+        'grossPaidMinor',
+        existing.grossPaidMinor,
+        params.grossPaidMinor
+      );
+    }
+    if (existing.chargedFeeMinor !== chargedFeeMinor) {
+      conflict(
+        existing.assessmentKey,
+        'expected_fee',
+        'chargedFeeMinor',
+        existing.chargedFeeMinor,
+        chargedFeeMinor
+      );
+    }
+    if (!stripeIdsChanged && !transition) {
+      return existing;
+    }
+    return params.store.update(existing.assessmentKey, {
+      ...mergedIds,
+      ...(transition ? { outcome, chargedFeeMinor, failureCode } : {}),
+      updatedAt: nowIso,
+    });
+  }
+
+  return params.store.update(existing.assessmentKey, {
+    ...mergedIds,
+    outcome,
+    chargedFeeMinor,
+    settledProductMinor,
+    grossPaidMinor: params.grossPaidMinor,
+    settledAt,
+    failureCode,
+    updatedAt: nowIso,
+  });
+}
+
 export async function settleServiceFeeAssessment(params: {
   store: ServiceFeeAssessmentStore;
   assessmentKey: string;
@@ -709,8 +866,6 @@ export async function settleServiceFeeAssessment(params: {
   if (params.chargedFeeMinor !== undefined) {
     assertNonNegativeSafeInteger(params.chargedFeeMinor, 'chargedFeeMinor');
   }
-  const settledAt = toIsoTimestamp(params.settledAt);
-  const nowIso = toIsoTimestamp(params.now ?? new Date());
 
   return params.store.transact(async store => {
     const existing = requireAssessment(
@@ -718,88 +873,15 @@ export async function settleServiceFeeAssessment(params: {
       await store.findByAssessmentKey(params.assessmentKey)
     );
 
-    if (existing.outcome === 'pending') {
-      throw new ServiceFeeAssessmentConflictError(
-        existing.assessmentKey,
-        'pending_settlement',
-        'outcome',
-        existing.outcome,
-        'settled',
-        `service fee assessment ${existing.assessmentKey} cannot settle while pending`
-      );
-    }
-
-    const settledProductMinor = Math.min(
-      params.settledProductMinor,
-      existing.eligibleSubtotalMinor
-    );
-    const chargedFeeMinor =
-      existing.outcome === 'charged' ? (params.chargedFeeMinor ?? existing.chargedFeeMinor) : 0;
-
-    if (existing.outcome !== 'charged' && (params.chargedFeeMinor ?? 0) > 0) {
-      conflict(
-        existing.assessmentKey,
-        'illegal_transition',
-        'chargedFeeMinor',
-        existing.chargedFeeMinor,
-        params.chargedFeeMinor
-      );
-    }
-
-    if (existing.outcome === 'charged' && chargedFeeMinor === 0 && settledProductMinor !== 0) {
-      throw new ServiceFeeAssessmentConflictError(
-        existing.assessmentKey,
-        'invalid_amount',
-        'chargedFeeMinor',
-        existing.chargedFeeMinor,
-        chargedFeeMinor,
-        `service fee assessment ${existing.assessmentKey} charged fee may be zero only when settled product is zero`
-      );
-    }
-
-    const mergedIds = mergeStripeIds(existing.assessmentKey, existing, params.stripeIds);
-
-    if (existing.settledAt) {
-      if (existing.settledProductMinor !== settledProductMinor) {
-        conflict(
-          existing.assessmentKey,
-          'eligible_subtotal',
-          'settledProductMinor',
-          existing.settledProductMinor,
-          settledProductMinor
-        );
-      }
-      if (existing.grossPaidMinor !== params.grossPaidMinor) {
-        conflict(
-          existing.assessmentKey,
-          'invalid_amount',
-          'grossPaidMinor',
-          existing.grossPaidMinor,
-          params.grossPaidMinor
-        );
-      }
-      if (existing.chargedFeeMinor !== chargedFeeMinor) {
-        conflict(
-          existing.assessmentKey,
-          'expected_fee',
-          'chargedFeeMinor',
-          existing.chargedFeeMinor,
-          chargedFeeMinor
-        );
-      }
-      return store.update(existing.assessmentKey, {
-        ...mergedIds,
-        updatedAt: nowIso,
-      });
-    }
-
-    return store.update(existing.assessmentKey, {
-      ...mergedIds,
-      chargedFeeMinor,
-      settledProductMinor,
+    return settleLoadedServiceFeeAssessment({
+      store,
+      assessment: existing,
+      settledAt: params.settledAt,
+      settledProductMinor: params.settledProductMinor,
       grossPaidMinor: params.grossPaidMinor,
-      settledAt,
-      updatedAt: nowIso,
+      chargedFeeMinor: params.chargedFeeMinor,
+      stripeIds: params.stripeIds,
+      now: params.now,
     });
   });
 }

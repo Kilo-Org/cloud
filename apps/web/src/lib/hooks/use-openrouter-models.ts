@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useMemo } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import type {
   OpenRouterModelsResponse,
   OpenRouterProvidersResponse,
@@ -127,7 +127,6 @@ export function useModelSelectorList(
 export function useCloudAgentModelSelectorList({
   organizationId,
   enabled,
-  chatKey,
   model,
   cacheTime,
 }: {
@@ -140,19 +139,34 @@ export function useCloudAgentModelSelectorList({
   const trpc = useTRPC();
   const client = useRawTRPCClient();
   const queryClient = useQueryClient();
-  const input = { organizationId, audience: 'member' as const, cloudAgentSelectedModel: model };
-  const selectorKey = trpc.models.selectorList.queryKey(input);
-  const queryKey = model ? [...selectorKey, chatKey] : selectorKey;
+  const sharedInput = { organizationId, audience: 'member' as const };
+  const queryKey = trpc.models.selectorList.queryKey(sharedInput);
+  const input = model ? { ...sharedInput, cloudAgentSelectedModel: model } : sharedInput;
   const query = useQuery({
     enabled,
     queryKey,
-    staleTime: model ? 0 : cacheTime,
+    staleTime: cacheTime,
     gcTime: cacheTime,
     queryFn: ({ signal }) => client.models.selectorList.query(input, { signal }),
   });
+  const previousModelRef = useRef(model);
+  useEffect(() => {
+    const previousModel = previousModelRef.current;
+    previousModelRef.current = model;
+    if (enabled && previousModel !== model && model && query.error) void query.refetch();
+  }, [enabled, model, query.error, query.refetch]);
+  const cloudAgentModelAvailable = useMemo(() => {
+    const selectedModel = model?.trim();
+    if (!selectedModel || !query.data) return undefined;
+    const dispatchedModel = selectedModel.replace(/^kilo\//, '');
+    return query.data.data.some(
+      catalogModel => catalogModel.id === selectedModel || catalogModel.id === dispatchedModel
+    );
+  }, [model, query.data]);
 
   return {
     data: query.data,
+    cloudAgentModelAvailable,
     isLoading: query.isLoading,
     isChecking: query.fetchStatus !== 'idle',
     error: query.error,

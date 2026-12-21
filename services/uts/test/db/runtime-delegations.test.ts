@@ -1026,6 +1026,14 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
   publish.mockClear();
   const ordinary = await issue();
   expect((await act(ordinary.id, { operation: 'revoke', botRuntime })).status).toBe(204);
+  expect(
+    (
+      await owner.query('SELECT 1 FROM uts.bot_runtime_stops WHERE environment = $1 AND id = $2', [
+        environment,
+        ordinary.id,
+      ])
+    ).rowCount
+  ).toBe(0);
   expect((await act(grant, { operation: 'revoke', botRuntime })).status).toBe(204);
   const otherEnvId = randomUUID();
   expect(await botRuntime.store.revoke({ environment: 'production', id: otherEnvId })).toEqual({

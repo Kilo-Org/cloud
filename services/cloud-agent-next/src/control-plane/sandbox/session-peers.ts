@@ -1,5 +1,6 @@
 import { stubRetryForDeadline, withCallScope, withTimeout } from '@kilocode/worker-utils';
 import type { RuntimeTokenDestination } from '@kilocode/worker-utils/runtime-authorization-contract';
+import type { RuntimeProxyFence } from '../../runtime-credential-proxy.js';
 import { z } from 'zod';
 import { logger } from '../../logger.js';
 import type {
@@ -19,6 +20,7 @@ import {
   controlPlaneWorkspaceStoppedPayloadSchema,
   gitLabReviewRecoveryWarningSchema,
   reviewPublicationRecoveryProviderSchema,
+  reviewPublicationSummaryWriteErrorClassSchema,
   reviewPublicationSummaryWriteSchema,
   type ControlPlaneEventsNotification,
   type ControlPlaneOutcome,
@@ -41,7 +43,7 @@ import {
   type SandboxNotification,
   type WorkspaceArtifactsChanged,
 } from './notifications.js';
-import { listRoutes, type RouteDatabase } from './routes.js';
+import { hasRoute, listRouteSessionIds, type RouteDatabase } from './routes.js';
 import type { ScopeGrantView } from './scope-view.js';
 import { worktreeSubscriberKey } from './worktree-changes.js';
 
@@ -142,14 +144,7 @@ export type ControlPlaneSessionPeer = HistoryPageSession & {
 };
 
 /** Spec §10: the runtime credential proxy fence returned to the Worker. */
-export type ControlRuntimeCredentialProxyFence = {
-  plane: 'control';
-  allocationId: string;
-  providerInstanceId: string;
-  connectionId: string;
-  connectionOrdinal?: number;
-  wrapperInstanceId: string;
-};
+export type ControlRuntimeCredentialProxyFence = RuntimeProxyFence;
 
 /** Why an adopted handle cannot serve the caller's canonical scope view. */
 export type RuntimeProxyScopeViewUnavailableReason = 'scope_mismatch' | 'missing_canonical_grant';
@@ -194,17 +189,22 @@ type SessionPeerReads = {
 };
 
 /**
- * The summary write stop signal is log-only telemetry. The warning keeps its
- * text, reason and provider, but the value never becomes session content, also
- * when it is outside the enum.
+ * The summary write stop signal and its error class are log-only telemetry. The
+ * warning keeps its text, reason and provider, but the values never become
+ * session content, also when they are outside the enums.
  */
 function withoutSummaryWriteTelemetry(
   event: ControlPlaneSessionEventsFrame['events'][number]
 ): ControlPlaneSessionEventsFrame['events'][number] {
-  if (event.type !== 'error' || event.properties.reviewPublicationSummaryWrite === undefined)
+  if (
+    event.type !== 'error' ||
+    (event.properties.reviewPublicationSummaryWrite === undefined &&
+      event.properties.reviewPublicationSummaryWriteErrorClass === undefined)
+  )
     return event;
   const properties = { ...event.properties };
   delete properties.reviewPublicationSummaryWrite;
+  delete properties.reviewPublicationSummaryWriteErrorClass;
   return { ...event, properties };
 }
 
@@ -307,7 +307,7 @@ export function createSessionPeers(
     frame: Extract<ControlPlaneWrapperFrame, { type: 'session.events' }>,
     current: boolean
   ): void {
-    if (!current) return;
+    if (!current || !hasRoute(db, frame.sessionId)) return;
     for (const event of frame.events) {
       if (event.type !== 'error' || event.properties.fatal !== false) continue;
       const reason = gitLabReviewRecoveryWarningSchema.safeParse(
@@ -320,6 +320,9 @@ export function createSessionPeers(
         const summaryWrite = reviewPublicationSummaryWriteSchema.safeParse(
           event.properties.reviewPublicationSummaryWrite
         );
+        const summaryWriteErrorClass = reviewPublicationSummaryWriteErrorClassSchema.safeParse(
+          event.properties.reviewPublicationSummaryWriteErrorClass
+        );
         const bitbucket = provider.success && provider.data === 'bitbucket';
         logger
           .withFields({
@@ -328,6 +331,12 @@ export function createSessionPeers(
             ...(bitbucket ? { sessionId: frame.sessionId } : {}),
             reason: reason.data,
             ...(bitbucket && summaryWrite.success ? { summaryWrite: summaryWrite.data } : {}),
+            ...(bitbucket &&
+            summaryWrite.success &&
+            summaryWrite.data === 'attempted_exit_nonzero' &&
+            summaryWriteErrorClass.success
+              ? { summaryWriteErrorClass: summaryWriteErrorClass.data }
+              : {}),
           })
           .warn('Review publication recovery warning');
       }
@@ -384,7 +393,7 @@ export function createSessionPeers(
     frame: Extract<ControlPlaneWrapperFrame, { type: 'session.outcome' }>,
     current: boolean
   ): void {
-    if (!current) return;
+    if (!current || !hasRoute(db, frame.sessionId)) return;
     const { type: _type, ...outcome } = frame;
     notifications.enqueue(outcome.sessionId, { kind: 'outcome', payload: outcome });
   }
@@ -426,15 +435,14 @@ export function createSessionPeers(
     if (incarnation === null) return;
     const ownerId = await readStoredOwner(storage);
     if (ownerId === null) return;
-    const routes = await listRoutes(db);
+    const sessionIds = await listRouteSessionIds(db);
     // One shared deadline for the whole hello: a multi-chat worktree binds its chats with
     // bounded concurrency, and a slow Session Sync cannot delay readiness by one timeout per
     // chat. A route not reached in time stays unbound and retries on its next upload.
     const { skipped } = await bindWithinDeadline({
-      items: routes,
+      items: sessionIds,
       deadlineAt: Date.now() + SESSION_SYNC_LEASE_BIND_MS,
-      bind: (route, timeoutMs) =>
-        bindSessionLease(ownerId, route.sessionId, incarnation, timeoutMs),
+      bind: (sessionId, timeoutMs) => bindSessionLease(ownerId, sessionId, incarnation, timeoutMs),
     });
     if (skipped > 0) {
       logger
@@ -443,7 +451,7 @@ export function createSessionPeers(
           sandboxId,
           allocationId: incarnation.allocationID,
           skipped,
-          routeCount: routes.length,
+          routeCount: sessionIds.length,
         })
         .info('Session Sync lease binds left for later uploads after the hello deadline');
     }

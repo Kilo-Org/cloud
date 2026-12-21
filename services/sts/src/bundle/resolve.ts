@@ -1,50 +1,80 @@
 import { SecretNameSchema } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import { RETAINED_LAST_GOOD_MAX_MS } from '../constants';
-import type { ManagerEntry } from '../infisical/client';
+import { ManagerEntrySchema, type ManagerEntry } from '../infisical/client';
 import { SHARED_FOLDER_PATH, type SecretAliases } from '../policy/schema';
 import type { BundleSecrets, RetainedSinceMap } from '../types';
 
-export type RefusedReference = { path: string; name: string; version: number };
-
-type ReferenceRow = RefusedReference & { target: string | null };
-type ServedEntry = ManagerEntry & { sharedTarget?: string };
-
-export type FolderCopy = {
-  entries: ServedEntry[];
-  refused: RefusedReference[];
-  /** Absent on older copies: re-read unconditionally, since they discarded reference syntax. */
-  references?: ReferenceRow[];
-};
-
-/** One served row of a folder copy, as sealed in a snapshot or its sidecar. */
-export const ServedEntrySchema = z.strictObject({
+export const RefusedReferenceSchema = z.strictObject({
   path: z.string(),
   name: z.string(),
-  id: z.string(),
   version: z.number().int().nonnegative(),
-  value: z.string(),
+});
+
+export type RefusedReference = z.infer<typeof RefusedReferenceSchema>;
+
+/** One served row of a folder copy, as sealed in a snapshot or its sidecar. */
+export const ServedEntrySchema = ManagerEntrySchema.extend({
   sharedTarget: SecretNameSchema.optional(),
 });
 
+export type ServedEntry = z.infer<typeof ServedEntrySchema>;
+
 /** One reference row of a folder copy, with the `/shared` target it names (null: none valid). */
-export const ReferenceRowSchema = z.strictObject({
-  path: z.string(),
-  name: z.string(),
-  version: z.number().int().nonnegative(),
+export const ReferenceRowSchema = RefusedReferenceSchema.extend({
   target: SecretNameSchema.nullable(),
 });
 
-export const FolderCopySchema: z.ZodType<FolderCopy> = z.strictObject({
+export type ReferenceRow = z.infer<typeof ReferenceRowSchema>;
+
+export const FolderCopySchema = z.strictObject({
   entries: z.array(ServedEntrySchema),
-  refused: z.array(
-    z.strictObject({ path: z.string(), name: z.string(), version: z.number().int().nonnegative() })
-  ),
+  refused: z.array(RefusedReferenceSchema),
+  /** Absent on older copies: re-read unconditionally, since they discarded reference syntax. */
   references: z.array(ReferenceRowSchema).optional(),
 });
 
+export type FolderCopy = z.infer<typeof FolderCopySchema>;
+
 /** Only a whole-value reference into this environment's root `/shared` may resolve (design 4.2). */
 const REFERENCE_PREFIX = '${';
+
+export type SecretEligibilityCandidate = {
+  value: string;
+  source?: 'own' | 'shared' | 'group';
+  sharedTarget?: string;
+  aliasTarget?: string;
+};
+
+export type SecretEligibilityRule = {
+  localOnly?: boolean;
+  approvedAlias?: string;
+  groupAllowed?: boolean;
+};
+
+/**
+ * The single eligibility rule for a secret against its policy: the resolver and stored-bundle
+ * narrowing both use it so that a freshly resolved secret and the same secret projected onto a
+ * later policy can never diverge.
+ */
+export function isSecretEligible(
+  candidate: SecretEligibilityCandidate,
+  rule: SecretEligibilityRule
+): boolean {
+  if (candidate.value.includes(REFERENCE_PREFIX)) return false;
+  const { localOnly = false, approvedAlias: approved, groupAllowed = false } = rule;
+  if (localOnly && (candidate.source !== 'own' || candidate.sharedTarget !== approved)) {
+    return false;
+  }
+  if (approved !== undefined && candidate.source !== 'own') return false;
+  if (candidate.source === 'group') {
+    if (!groupAllowed) return false;
+    if (candidate.sharedTarget !== undefined || candidate.aliasTarget !== undefined) return false;
+  }
+  if (candidate.aliasTarget !== undefined && candidate.aliasTarget !== approved) return false;
+  if (candidate.sharedTarget !== undefined && candidate.sharedTarget !== approved) return false;
+  return true;
+}
 
 function referenceTarget(entry: ManagerEntry, prefix: string): string | null {
   if (
@@ -321,8 +351,10 @@ export function resolveWorkloadSecrets(
         grouped !== null &&
         group !== undefined &&
         !group.refusedNames.has(name) &&
-        grouped.sharedTarget === undefined &&
-        !grouped.value.includes(REFERENCE_PREFIX)
+        isSecretEligible(
+          { value: grouped.value, source: 'group', sharedTarget: grouped.sharedTarget },
+          { groupAllowed: true }
+        )
       ) {
         entry = grouped;
         source = 'group';
@@ -331,14 +363,20 @@ export function resolveWorkloadSecrets(
         source = 'shared';
       }
     }
-    const required = requiredTargets.get(name) ?? entry?.sharedTarget;
+    const requiredTarget = requiredTargets.get(name);
+    const required = requiredTarget ?? entry?.sharedTarget;
     if (
       entry === undefined ||
       entry === null ||
-      (localOnly && entry.sharedTarget !== approved) ||
-      entry.value.includes(REFERENCE_PREFIX) ||
-      (required !== undefined && approved !== required) ||
-      (entry.sharedTarget !== undefined && approved !== entry.sharedTarget)
+      !isSecretEligible(
+        {
+          value: entry.value,
+          source,
+          sharedTarget: entry.sharedTarget,
+          aliasTarget: requiredTarget,
+        },
+        { localOnly, approvedAlias: approved, groupAllowed: source === 'group' }
+      )
     ) {
       missing.push(name);
     } else {

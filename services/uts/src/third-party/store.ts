@@ -1,14 +1,19 @@
 import {
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   type UtsEnvironment,
+  type UtsOrgsListItem,
+  type UtsOrgsListResponse,
   UTS_GRANT_TYPES,
 } from '@kilocode/uts-contracts';
-import { and, desc, eq, gt, isNotNull, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
 import {
   IdentityStoreError,
   type IdentityStore,
+  type IdentityStoreRun,
+  type IdentityStoreSession,
+  type UtsDb,
   type WaitUntil,
-  withIdentityStore,
+  createIdentityStoreSession,
 } from '../db/client';
 import {
   accounts,
@@ -17,9 +22,12 @@ import {
   stepUps,
   thirdPartyClients,
   thirdPartyConsents,
+  thirdPartyGrantFamilies,
 } from '../db/schema';
 import { recentSignInInterval, subjectNotRevoked } from '../bff/session-queries';
+import { recordThirdPartyFamilyRevocations } from '../grants/end';
 import type { FeedEntry } from '../revocation/entries';
+import { feedEntriesOfTransaction } from '../revocation/store';
 import { requiresSelectedOrgProof, sessionAuthorityTarget } from '../sso-authority/prefetch';
 import type { OrgsDirectory, SsoAuthority } from '../sso-authority/ports';
 import {
@@ -35,7 +43,7 @@ import {
   orgAuthorityUnavailable,
   selectedOrgSsoFromBrowser,
 } from '../subjects/selected-sso';
-import { grantConsent, withdrawConsent } from './consent-store';
+import { checkOrgConsentSso, grantConsent, withdrawConsent } from './consent-store';
 import type { ClientMetadata } from './metadata';
 
 /** A cached third-party client that may authorize. */
@@ -53,6 +61,8 @@ export type CachedClient =
       status: 'active';
       record: ThirdPartyClientRecord;
       etag: string | null;
+      /** The parsed freshness lifetime in seconds, preserved by a headerless 304 revalidation. */
+      cacheSeconds: number;
       /** When the stored document was fetched; a save names it to replace only this version. */
       fetchedAt: string;
       /** Whether the copy is inside its cache time; a stale copy is revalidated first. */
@@ -79,6 +89,14 @@ export type GrantConsentInput = {
   orgId: string | null;
   /** A canonical scope set: unique and in ascending byte order. */
   scopes: readonly string[];
+  serviceAccountId?: string | null;
+  /** The canonical resource set the request named (`PendingAuthorization.resources`). */
+  resources?: readonly string[];
+  /**
+   * The request carries RFC 9396 `authorization_details`: a consent this call writes approves this
+   * request only and never a later one silently (`requires_review`).
+   */
+  requiresReview?: boolean;
 };
 
 export type GrantConsentResult =
@@ -94,6 +112,8 @@ export type FindConsentInput = {
   clientId: string;
   orgId: string | null;
   scopes: readonly string[];
+  /** The canonical resource set the request named; a consent matches only the same set. */
+  resources?: readonly string[];
   selectedOrganizationBrowser?: { sessionId: string; authTime: Date };
 };
 
@@ -137,6 +157,61 @@ export type WithdrawConsentResult =
   | { outcome: 'not_found' }
   | { outcome: 'no_session' };
 
+export type ConsentOrganization = {
+  id: string;
+  name: string;
+  lastConsented: boolean;
+  canManageServiceAccounts?: boolean;
+  serviceAccounts?: readonly { kiloUserId: string; name: string }[];
+};
+
+export type ReadConsentViewInput = {
+  accountId: string;
+  clientId: string;
+  browserSessionId: string;
+  rpId: string;
+  scopes: readonly string[];
+  resources?: readonly string[];
+  /** Read the live organizations directory and the most recent active organization consent. */
+  organizations: boolean;
+  /** Test whether this browser session already holds a fresh gate step-up. */
+  freshGateStepUp: boolean;
+  /** Read whether the account has a passkey for the relying party. */
+  passkey: boolean;
+  /** Read the organizations whose active consent the picker can reuse. */
+  exactConsentedOrganizations: boolean;
+  /**
+   * Also return the active consent that matches this request (`findConsent` semantics) in the
+   * same statement, so the consent page needs no separate lookup first.
+   */
+  reusableConsent?: { orgId: string | null };
+};
+
+type ConsentViewRow = {
+  last_organization?: string | null;
+  has_fresh_gate_step_up?: boolean;
+  has_passkey?: boolean | null;
+  exact_consented_organizations?: (string | null)[] | null;
+  reusable_consent_id?: string | null;
+};
+
+export type ConsentViewRead = {
+  organizations: readonly ConsentOrganization[];
+  hasFreshGateStepUp: boolean;
+  /**
+   * Whether the account has a passkey for the relying party. Undefined when the check was not
+   * requested, or when a fresh gate step-up short-circuited the step-up checks.
+   */
+  hasPasskey: boolean | undefined;
+  /**
+   * The organizations whose active consent the picker can reuse. Undefined when the check was not
+   * requested, or when a fresh gate step-up short-circuited the step-up checks.
+   */
+  exactConsentedOrganizations: ReadonlySet<string | null> | undefined;
+  /** The reusable consent found by the same statement; undefined when not requested. */
+  reusableConsentId?: string | null;
+};
+
 export type ThirdPartyStore = {
   /** The cached client, or null when UTS has never stored one under this id. */
   readClient(clientId: string): Promise<CachedClient | null>;
@@ -148,35 +223,45 @@ export type ThirdPartyStore = {
   saveClient(input: SaveClientInput): Promise<CachedClient>;
   /**
    * Moves the cache time of a document its host revalidated with `304`, but only while the row is
-   * still active and still carries the ETag that was revalidated. Answers the authoritative row:
-   * a client blocked (or a document replaced) while the revalidation was in flight keeps its
-   * current status and redirect URIs. Null when the row no longer exists.
+   * still active and still carries the ETag that was revalidated. A qualified `private` that names
+   * `etag` (`omitEtag`) clears the stored ETag (RFC 9111 sections 4.3.4 and 5.2). Answers the
+   * authoritative row: a client blocked (or a document replaced) while the revalidation was in
+   * flight keeps its current status and redirect URIs. Null when the row no longer exists.
    */
   extendClient(
     clientId: string,
     cacheSeconds: number,
-    expectedEtag: string | null
+    expectedEtag: string | null,
+    omitEtag?: boolean
   ): Promise<CachedClient | null>;
   /**
    * The account's organizations, each with its name, and the most recent active organization
    * consent for this client. The list is the live Web answer; `retry` throws a retryable store
    * error so the page shows its try-again state.
    */
-  consentOrganizations(
-    accountId: string,
-    clientId: string
-  ): Promise<{ id: string; name: string; lastConsented: boolean }[]>;
-  /** The active consent of the account that covers every scope, or null. */
+  consentOrganizations(accountId: string, clientId: string): Promise<ConsentOrganization[]>;
+  /**
+   * The read-only consent screen pre-read: one Postgres statement for the requested subqueries,
+   * run concurrently with the live organizations directory when it is needed.
+   */
+  readConsentView(input: ReadConsentViewInput): Promise<ConsentViewRead>;
+  /**
+   * The active consent of the account that covers every scope for exactly these resources (none
+   * named matches only a consent that named none), or null. A consent written for a request with
+   * RFC 9396 details (`requires_review`) never matches: it approved that request only.
+   */
   findConsent(input: FindConsentInput): Promise<string | null>;
   /**
    * The organizations (and `null` for the account itself) whose active consent this client holds
-   * for exactly these scopes, which `grantConsent` reuses without the tier B check. Only consents
-   * the picker offers count: one that names a selected SSO activation is bound to that sign-in.
+   * for exactly these scopes and resources, which `grantConsent` reuses without the tier B check.
+   * Only consents the picker offers count: one that names a selected SSO activation is bound to
+   * that sign-in.
    */
   exactConsentedOrganizations(
     accountId: string,
     clientId: string,
-    scopes: readonly string[]
+    scopes: readonly string[],
+    resources?: readonly string[]
   ): Promise<ReadonlySet<string | null>>;
   /**
    * Whether this browser session holds a gate step-up completed within 10 minutes: the passkey
@@ -185,6 +270,14 @@ export type ThirdPartyStore = {
   hasFreshGateStepUp(accountId: string, browserSessionId: string): Promise<boolean>;
   /** Whether the account has a passkey for the relying party: a step-up needs one to run. */
   hasPasskey(accountId: string, rpId: string): Promise<boolean>;
+  /**
+   * Read-only pre-check confirming the browser session is live and satisfies the selected
+   * organization's SSO policy before inline Service Account creation writes to Web.
+   */
+  checkOrgConsentSso?(
+    sessionTokenHash: Uint8Array,
+    orgId: string
+  ): Promise<'allowed' | 'org_denied' | 'no_session'>;
   grantConsent(input: GrantConsentInput): Promise<GrantConsentResult>;
   /** The active consents of the account the session cookie names; null without a live session. */
   listConsents(
@@ -192,6 +285,12 @@ export type ThirdPartyStore = {
     cursor?: ConsentCursor | null
   ): Promise<AccountConsents | null>;
   withdrawConsent(input: WithdrawConsentInput): Promise<WithdrawConsentResult>;
+  /**
+   * Revokes every live grant family of a client whose metadata document now names another client
+   * id (CIMD section 6.1), and answers the feed entries of the families it ended, which the caller
+   * publishes.
+   */
+  revokeClientFamilies(clientId: string): Promise<FeedEntry[]>;
 };
 
 export type ThirdPartyAccess = <Result>(
@@ -211,9 +310,33 @@ const clientFields = {
   fetchedAt: thirdPartyClients.fetchedAt,
   authorizationCode: sql<boolean>`NOT (${thirdPartyClients.document} ? 'grant_types') OR ${thirdPartyClients.document} @> ${JSON.stringify({ grant_types: [UTS_GRANT_TYPES.authorizationCode] })}::jsonb`,
   deviceGrant: declaresDeviceGrant,
+  cacheSeconds: thirdPartyClients.cacheSeconds,
 };
 
 const clientFresh = gt(thirdPartyClients.cacheExpiresAt, sql`now()`);
+
+/** Exactly the canonical resource set a request named, or none when it named none. */
+function sameResources(resources: readonly string[] | undefined): SQL {
+  return sql`${thirdPartyConsents.resources} IS NOT DISTINCT FROM ${sql.param(resources ?? null)}::text[]`;
+}
+
+/** Maps a live organizations answer and the account's latest organization consent to the picker. */
+function consentOrganizationsOf(
+  organizations: readonly UtsOrgsListItem[],
+  lastOrganization: string | null
+): ConsentOrganization[] {
+  return organizations.map(organization => ({
+    id: organization.id,
+    name: organization.name,
+    lastConsented: organization.id === lastOrganization,
+    ...(organization.role === 'owner' || organization.role === 'admin'
+      ? { canManageServiceAccounts: true }
+      : {}),
+    ...(organization.serviceAccounts !== undefined && organization.serviceAccounts.length > 0
+      ? { serviceAccounts: organization.serviceAccounts }
+      : {}),
+  }));
+}
 
 /**
  * One account's live authority in one organization, read before a consent statement's
@@ -251,7 +374,7 @@ function cachedClient(
   clientId: string,
   row: Pick<
     typeof thirdPartyClients.$inferSelect,
-    'status' | 'redirectUris' | 'etag' | 'fetchedAt'
+    'status' | 'redirectUris' | 'etag' | 'fetchedAt' | 'cacheSeconds'
   > & {
     name: string;
     fresh: boolean;
@@ -270,10 +393,16 @@ function cachedClient(
       deviceGrant: row.deviceGrant,
     },
     etag: row.etag,
+    cacheSeconds: row.cacheSeconds,
     fetchedAt: row.fetchedAt,
     fresh: row.fresh,
   };
 }
+
+type ThirdPartyStatementRunner = {
+  run: IdentityStoreRun;
+  release?: () => void;
+};
 
 /** Every third-party statement over one identity-store connection. */
 export function identityStoreThirdParty(
@@ -281,22 +410,67 @@ export function identityStoreThirdParty(
   orgs: OrgsDirectory | null,
   sso: SsoAuthority | null
 ): ThirdPartyStore {
+  return identityStoreThirdPartyWithRunner({ run: work => work(store) }, orgs, sso);
+}
+
+function identityStoreThirdPartyWithRunner(
+  runner: ThirdPartyStatementRunner,
+  orgs: OrgsDirectory | null,
+  sso: SsoAuthority | null
+): ThirdPartyStore {
+  const drizzle = <Result>(work: (db: UtsDb) => PromiseLike<Result>): Promise<Result> =>
+    runner.run(store => store.drizzle(work));
+  const transaction = <Result>(work: (tx: UtsDb) => PromiseLike<Result>): Promise<Result> =>
+    runner.run(store => store.transaction(work));
+  const release = (): void => runner.release?.();
+  const unavailable = () =>
+    new IdentityStoreError('retryable', {
+      sqlState: '40001',
+      constraint: undefined,
+      table: undefined,
+      systemCode: undefined,
+    });
   /**
-   * The live authority of a session's stored WorkOS connection, resolved before the statement
-   * (the `/signin/apps` reads included): a session through a disabled or rotated connection
-   * is not live. Undefined without an SSO port.
+   * The live authority of a session's stored WorkOS connection, resolved before a consent
+   * statement's transaction: a session through a disabled or rotated connection is not live.
+   * Undefined without an SSO port. `/signin/apps` consent listings resolve it from the main
+   * read-only query projection instead.
    */
   const sessionSsoFor = async (
     sessionTokenHash: Uint8Array
   ): Promise<OrgAuthority | null | undefined> => {
     if (sso === null) return undefined;
-    const target = await store.drizzle(db => sessionAuthorityTarget(db, sessionTokenHash));
+    const target = await drizzle(db => sessionAuthorityTarget(db, sessionTokenHash));
     const connection = target?.connection ?? null;
-    return connection === null ? null : await ssoAuthorityForConnection(sso, connection);
+    if (connection === null) return null;
+    release();
+    return await ssoAuthorityForConnection(sso, connection);
+  };
+  /**
+   * The consent pre-reads: one browser-session target for both the organization authority and
+   * the session's connection authority, resolved concurrently. Without an SSO port neither
+   * authority applies, so the session query is skipped altogether.
+   */
+  const consentPrefetch = async (
+    sessionTokenHash: Uint8Array,
+    orgId: string | null,
+    requireSsoAuthority: boolean
+  ): Promise<[OrgAuthorityAnswer | null, OrgAuthority | null | undefined]> => {
+    if (sso === null) return [null, undefined];
+    const target = await drizzle(db => sessionAuthorityTarget(db, sessionTokenHash));
+    const connection = target?.connection ?? null;
+    // Release only when an external lookup is pending; otherwise the next statement reuses it.
+    if (connection !== null || (orgs !== null && target?.accountId != null && orgId !== null)) {
+      release();
+    }
+    return await Promise.all([
+      consentAuthority(orgs, sso, target?.accountId ?? null, orgId, requireSsoAuthority),
+      connection === null ? null : ssoAuthorityForConnection(sso, connection),
+    ]);
   };
   return {
     async readClient(clientId) {
-      return store.drizzle(async db => {
+      return drizzle(async db => {
         const [row] = await db
           .select({ ...clientFields, fresh: sql<boolean>`${clientFresh}` })
           .from(thirdPartyClients)
@@ -308,17 +482,19 @@ export function identityStoreThirdParty(
     async saveClient(input) {
       const { clientId, metadata, etag, cacheSeconds, expectedFetchedAt } = input;
       const { fetchedAt, cacheExpiresAt } = cacheWindow(cacheSeconds);
-      return store.transaction(async tx => {
+      return transaction(async tx => {
         // The write replaces only the version the fetch started from: a row that another fetch
         // committed first is the newer document, and the older answer leaves it alone.
         const written =
           expectedFetchedAt === null
             ? await tx.execute<{ fetched_at: string }>(sql`
                 INSERT INTO ${thirdPartyClients} (
-                  client_id, client_name, redirect_uris, document, etag, fetched_at, cache_expires_at
+                  client_id, client_name, redirect_uris, document, etag, fetched_at, cache_expires_at,
+                  cache_seconds
                 ) VALUES (
                   ${clientId}, ${metadata.client_name}, ${sql.param(metadata.redirect_uris)}::text[],
-                  ${JSON.stringify(metadata)}::jsonb, ${etag}, ${fetchedAt}, ${cacheExpiresAt}
+                  ${JSON.stringify(metadata)}::jsonb, ${etag}, ${fetchedAt}, ${cacheExpiresAt},
+                  ${cacheSeconds}
                 )
                 ON CONFLICT ON CONSTRAINT third_party_clients_pkey DO NOTHING
                 RETURNING fetched_at::text AS fetched_at
@@ -330,7 +506,8 @@ export function identityStoreThirdParty(
                   document = ${JSON.stringify(metadata)}::jsonb,
                   etag = ${etag},
                   fetched_at = ${fetchedAt},
-                  cache_expires_at = ${cacheExpiresAt}
+                  cache_expires_at = ${cacheExpiresAt},
+                  cache_seconds = ${cacheSeconds}
                 WHERE client_id = ${clientId}
                   AND status = 'active'
                   AND fetched_at = ${expectedFetchedAt}::timestamptz
@@ -345,6 +522,7 @@ export function identityStoreThirdParty(
               metadata.grant_types?.includes(UTS_GRANT_TYPES.authorizationCode) ?? true,
             deviceGrant: metadata.grant_types?.includes(UTS_GRANT_TYPES.deviceCode) ?? false,
             etag,
+            cacheSeconds,
             fetchedAt: written.rows[0].fetched_at,
             fresh: true,
           });
@@ -361,15 +539,20 @@ export function identityStoreThirdParty(
       });
     },
 
-    async extendClient(clientId, cacheSeconds, expectedEtag) {
+    async extendClient(clientId, cacheSeconds, expectedEtag, omitEtag = false) {
       const { cacheExpiresAt } = cacheWindow(cacheSeconds);
-      return store.transaction(async tx => {
+      return transaction(async tx => {
         const [extended] = await tx
           .update(thirdPartyClients)
           // A 304 says the document is the one the row already holds: the cache window moves, and
           // `fetched_at` stays the generation `saveClient`'s compare-and-set replaces, so a fetch
-          // that started from it still replaces this row.
-          .set({ cacheExpiresAt })
+          // that started from it still replaces this row. A qualified `private` naming `etag`
+          // forbids a shared cache from storing that field, so the ETag clears with the extension.
+          .set(
+            omitEtag
+              ? { cacheExpiresAt, cacheSeconds, etag: null }
+              : { cacheExpiresAt, cacheSeconds }
+          )
           .where(
             and(
               eq(thirdPartyClients.clientId, clientId),
@@ -397,8 +580,9 @@ export function identityStoreThirdParty(
         const browser = input.selectedOrganizationBrowser;
         const orgId = input.orgId;
         if (input.scopes.length !== 1 || orgId === null || browser === undefined) return null;
+        if (orgs !== null && sso !== null) release();
         const authority = await consentAuthority(orgs, sso, input.accountId, orgId, true);
-        return store.transaction(async tx => {
+        return transaction(async tx => {
           // Read-only consent lookup: a fenced (stale) answer finds no consent.
           if (await authorityAnswerFenced(tx, input.accountId, authority)) return null;
           const proof = await selectedOrgSsoFromBrowser(
@@ -413,11 +597,12 @@ export function identityStoreThirdParty(
           const { rows } = await tx.execute(sql`SELECT id FROM ${thirdPartyConsents}
             WHERE account_id = ${input.accountId} AND client_id = ${input.clientId} AND org_id = ${orgId}
               AND scopes = ${sql.param(input.scopes)}::text[] AND status = 'active'
-              AND selected_sso_activation = ${proof.activation}`);
+              AND selected_sso_activation = ${proof.activation}
+              AND NOT requires_review AND ${sameResources(input.resources)}`);
           return typeof rows[0]?.id === 'string' ? rows[0].id : null;
         });
       }
-      return store.drizzle(async db => {
+      return drizzle(async db => {
         const [row] = await db
           .select({ id: thirdPartyConsents.id })
           .from(thirdPartyConsents)
@@ -427,6 +612,9 @@ export function identityStoreThirdParty(
               eq(thirdPartyConsents.clientId, input.clientId),
               sql`${thirdPartyConsents.orgId} IS NOT DISTINCT FROM ${input.orgId}::uuid`,
               sql`${thirdPartyConsents.scopes} @> ${sql.param(input.scopes)}::text[]`,
+              sql`${thirdPartyConsents.serviceAccountId} IS NULL`,
+              sameResources(input.resources),
+              eq(thirdPartyConsents.requiresReview, false),
               eq(thirdPartyConsents.status, 'active')
             )
           )
@@ -436,8 +624,8 @@ export function identityStoreThirdParty(
       });
     },
 
-    exactConsentedOrganizations: (accountId, clientId, scopes) =>
-      store.drizzle(async db => {
+    exactConsentedOrganizations: (accountId, clientId, scopes, resources) =>
+      drizzle(async db => {
         const rows = await db
           .select({ orgId: thirdPartyConsents.orgId })
           .from(thirdPartyConsents)
@@ -445,17 +633,166 @@ export function identityStoreThirdParty(
             and(
               eq(thirdPartyConsents.accountId, accountId),
               eq(thirdPartyConsents.clientId, clientId),
-              // The statement's own test (`consent-store.ts`): the same scope set, the same
-              // status, and no selected SSO activation, so a picker offers exactly what it reuses.
+              // The statement's own test (`consent-store.ts`): the same scope and resource sets,
+              // the same status, and no selected SSO activation, so a picker offers exactly what
+              // it reuses.
               sql`${thirdPartyConsents.scopes} = ${sql.param(scopes)}::text[]`,
+              sameResources(resources),
               isNull(thirdPartyConsents.selectedSsoActivation),
+              isNull(thirdPartyConsents.serviceAccountId),
               eq(thirdPartyConsents.status, 'active')
             )
           );
         return new Set(rows.map(row => row.orgId));
       }),
+    async readConsentView(input) {
+      const directory = orgs;
+      if (input.organizations && directory === null && input.reusableConsent === undefined) {
+        throw unavailable();
+      }
+      const fields: SQL[] = [];
+      if (input.reusableConsent !== undefined) {
+        fields.push(sql`(
+          SELECT ${thirdPartyConsents.id}
+          FROM ${thirdPartyConsents}
+          WHERE ${thirdPartyConsents.accountId} = ${input.accountId}
+            AND ${thirdPartyConsents.clientId} = ${input.clientId}
+            AND ${thirdPartyConsents.orgId} IS NOT DISTINCT FROM ${input.reusableConsent.orgId}::uuid
+            AND ${thirdPartyConsents.scopes} @> ${sql.param(input.scopes)}::text[]
+            AND ${thirdPartyConsents.serviceAccountId} IS NULL
+            AND ${sameResources(input.resources)}
+            AND ${thirdPartyConsents.selectedSsoActivation} IS NULL
+            AND ${thirdPartyConsents.requiresReview} = false
+            AND ${thirdPartyConsents.status} = 'active'
+          ORDER BY ${thirdPartyConsents.grantedAt} DESC
+          LIMIT 1
+        ) AS reusable_consent_id`);
+      }
+      if (input.organizations) {
+        fields.push(sql`(
+          SELECT ${thirdPartyConsents.orgId}
+          FROM ${thirdPartyConsents}
+          WHERE ${thirdPartyConsents.accountId} = ${input.accountId}
+            AND ${thirdPartyConsents.clientId} = ${input.clientId}
+            AND ${thirdPartyConsents.status} = 'active'
+            AND ${thirdPartyConsents.orgId} IS NOT NULL
+          ORDER BY ${thirdPartyConsents.grantedAt} DESC, ${thirdPartyConsents.id} DESC
+          LIMIT 1
+        ) AS last_organization`);
+      }
+      const gateFresh = input.freshGateStepUp
+        ? sql`EXISTS (
+            SELECT 1
+            FROM ${stepUps}
+            WHERE ${stepUps.accountId} = ${input.accountId}
+              AND ${stepUps.browserSessionId} = ${input.browserSessionId}
+              AND ${stepUps.deviceSessionId} IS NULL
+              AND ${stepUps.purpose} = 'gate'
+              AND ${stepUps.completedAt} > now() - ${recentSignInInterval}
+              AND ${stepUps.expiresAt} > now()
+          )`
+        : sql`false`;
+      if (input.freshGateStepUp) {
+        fields.push(sql`(SELECT fresh FROM gate) AS has_fresh_gate_step_up`);
+      }
+      if (input.passkey) {
+        fields.push(sql`CASE WHEN (SELECT fresh FROM gate) THEN NULL ELSE EXISTS (
+          SELECT 1
+          FROM ${passkeyCredentials}
+          WHERE ${passkeyCredentials.accountId} = ${input.accountId}
+            AND ${passkeyCredentials.rpId} = ${input.rpId}
+        ) END AS has_passkey`);
+      }
+      if (input.exactConsentedOrganizations) {
+        fields.push(sql`CASE WHEN (SELECT fresh FROM gate) THEN NULL ELSE (
+          SELECT coalesce(jsonb_agg(${thirdPartyConsents.orgId}), '[]'::jsonb)
+          FROM ${thirdPartyConsents}
+          WHERE ${thirdPartyConsents.accountId} = ${input.accountId}
+            AND ${thirdPartyConsents.clientId} = ${input.clientId}
+            AND ${thirdPartyConsents.scopes} = ${sql.param(input.scopes)}::text[]
+            AND ${sameResources(input.resources)}
+            AND ${thirdPartyConsents.selectedSsoActivation} IS NULL
+            AND ${thirdPartyConsents.serviceAccountId} IS NULL
+            AND ${thirdPartyConsents.status} = 'active'
+        ) END AS exact_consented_organizations`);
+      }
+      if (fields.length === 0) {
+        return {
+          organizations: [],
+          hasFreshGateStepUp: false,
+          hasPasskey: undefined,
+          exactConsentedOrganizations: undefined,
+        };
+      }
+      const executeView = () =>
+        drizzle(db =>
+          db.execute<ConsentViewRow>(
+            sql`WITH gate AS (SELECT ${gateFresh} AS fresh) SELECT ${sql.join(fields, sql`, `)}`
+          )
+        );
+      const listOrganizations = (): Promise<UtsOrgsListResponse | null> =>
+        input.organizations && directory !== null
+          ? (async () => directory({ appUserId: input.accountId }))()
+          : Promise.resolve(null);
+      const viewOf = (
+        row: ConsentViewRow,
+        organizations: readonly UtsOrgsListItem[],
+        reusableConsentId?: string | null
+      ): ConsentViewRead => ({
+        organizations: consentOrganizationsOf(organizations, row.last_organization ?? null),
+        hasFreshGateStepUp: row.has_fresh_gate_step_up ?? false,
+        hasPasskey: row.has_passkey ?? undefined,
+        exactConsentedOrganizations:
+          row.exact_consented_organizations == null
+            ? undefined
+            : new Set(row.exact_consented_organizations),
+        ...(input.reusableConsent !== undefined && {
+          reusableConsentId: reusableConsentId ?? null,
+        }),
+      });
+      if (input.reusableConsent !== undefined) {
+        // Resolve the reusable consent before calling the live directory: a repeat authorization
+        // returns from the database alone, as `findConsent` did before the lookup was merged.
+        const [queryResult] = await Promise.allSettled([executeView()]);
+        if (queryResult.status === 'rejected') throw queryResult.reason;
+        const row = queryResult.value.rows[0] ?? {};
+        const reusableConsentId =
+          typeof row.reusable_consent_id === 'string' ? row.reusable_consent_id : null;
+        let organizations: readonly UtsOrgsListItem[] = [];
+        if (reusableConsentId === null && input.organizations) {
+          if (directory === null) throw unavailable();
+          release();
+          const [listedResult] = await Promise.allSettled([listOrganizations()]);
+          if (listedResult.status === 'rejected') throw unavailable();
+          if (listedResult.value !== null) {
+            const parsed = orgsListOf(listedResult.value);
+            if (parsed.kind !== 'ok') throw unavailable();
+            organizations = parsed.organizations;
+          }
+        }
+        return viewOf(row, organizations, reusableConsentId);
+      }
+      const externalListingPending = input.organizations && directory !== null;
+      const queryWithRelease = executeView().finally(() => {
+        if (externalListingPending) release();
+      });
+      const [queryResult, listedResult] = await Promise.allSettled([
+        queryWithRelease,
+        listOrganizations(),
+      ]);
+      if (queryResult.status === 'rejected') throw queryResult.reason;
+      const row = queryResult.value.rows[0] ?? {};
+      let organizations: readonly UtsOrgsListItem[] = [];
+      if (listedResult.status === 'rejected') throw unavailable();
+      if (listedResult.value !== null) {
+        const parsed = orgsListOf(listedResult.value);
+        if (parsed.kind !== 'ok') throw unavailable();
+        organizations = parsed.organizations;
+      }
+      return viewOf(row, organizations);
+    },
     hasFreshGateStepUp: (accountId, browserSessionId) =>
-      store.drizzle(async db => {
+      drizzle(async db => {
         const [row] = await db
           .select({ accountId: stepUps.accountId })
           .from(stepUps)
@@ -473,7 +810,7 @@ export function identityStoreThirdParty(
         return row !== undefined;
       }),
     hasPasskey: (accountId, rpId) =>
-      store.drizzle(async db => {
+      drizzle(async db => {
         const [row] = await db
           .select({ credentialId: passkeyCredentials.credentialId })
           .from(passkeyCredentials)
@@ -485,55 +822,56 @@ export function identityStoreThirdParty(
       }),
 
     async consentOrganizations(accountId, clientId) {
-      const unavailable = () =>
-        new IdentityStoreError('retryable', {
-          sqlState: '40001',
-          constraint: undefined,
-          table: undefined,
-          systemCode: undefined,
-        });
       if (orgs === null) throw unavailable();
-      const listed = orgsListOf(await orgs({ appUserId: accountId }));
-      if (listed.kind !== 'ok') throw unavailable();
-      const lastOrganization = await store.drizzle(db =>
-        db
-          .select({ id: thirdPartyConsents.orgId })
-          .from(thirdPartyConsents)
-          .where(
-            and(
-              eq(thirdPartyConsents.accountId, accountId),
-              eq(thirdPartyConsents.clientId, clientId),
-              eq(thirdPartyConsents.status, 'active'),
-              isNotNull(thirdPartyConsents.orgId)
+      const directory = orgs;
+      const listDirectory = () => directory({ appUserId: accountId });
+      const lastOrganization = () =>
+        drizzle(db =>
+          db
+            .select({ id: thirdPartyConsents.orgId })
+            .from(thirdPartyConsents)
+            .where(
+              and(
+                eq(thirdPartyConsents.accountId, accountId),
+                eq(thirdPartyConsents.clientId, clientId),
+                eq(thirdPartyConsents.status, 'active'),
+                isNotNull(thirdPartyConsents.orgId)
+              )
             )
-          )
-          .orderBy(desc(thirdPartyConsents.grantedAt), desc(thirdPartyConsents.id))
-          .limit(1)
-          .then(rows => rows[0]?.id ?? null)
+            .orderBy(desc(thirdPartyConsents.grantedAt), desc(thirdPartyConsents.id))
+            .limit(1)
+            .then(rows => rows[0]?.id ?? null)
+        );
+      const lastOrganizationWithRelease = lastOrganization().finally(release);
+      const [listedResult, lastOrganizationResult] = await Promise.allSettled([
+        listDirectory(),
+        lastOrganizationWithRelease,
+      ]);
+      if (listedResult.status === 'rejected') throw unavailable();
+      const listed = orgsListOf(listedResult.value);
+      if (listed.kind !== 'ok') throw unavailable();
+      if (lastOrganizationResult.status === 'rejected') throw lastOrganizationResult.reason;
+      return consentOrganizationsOf(listed.organizations, lastOrganizationResult.value);
+    },
+
+    checkOrgConsentSso: async (sessionTokenHash, orgId) => {
+      const [authority, sessionSso] = await consentPrefetch(sessionTokenHash, orgId, false);
+      return await drizzle(db =>
+        checkOrgConsentSso(db, sessionTokenHash, orgId, authority, sessionSso)
       );
-      return listed.organizations.map(organization => ({
-        id: organization.id,
-        name: organization.name,
-        lastConsented: organization.id === lastOrganization,
-      }));
     },
 
     grantConsent: async input => {
-      const session = await store.drizzle(db => sessionAuthorityTarget(db, input.sessionTokenHash));
-      const authority = await consentAuthority(
-        orgs,
-        sso,
-        session?.accountId ?? null,
+      const [authority, sessionSso] = await consentPrefetch(
+        input.sessionTokenHash,
         input.orgId,
         requiresSelectedOrgProof(input.scopes)
       );
-      const sessionSso = await sessionSsoFor(input.sessionTokenHash);
-      return await store.transaction(tx => grantConsent(tx, input, authority, sessionSso));
+      return await transaction(tx => grantConsent(tx, input, authority, sessionSso));
     },
 
     async listConsents(sessionTokenHash, cursor) {
-      const sessionSso = await sessionSsoFor(sessionTokenHash);
-      return store.drizzle(async db => {
+      const rows = await drizzle(async db => {
         const consents = db
           .select({
             consentId: thirdPartyConsents.id,
@@ -588,50 +926,142 @@ export function identityStoreThirdParty(
           )
           .orderBy(sql`${consents.grantedAt} DESC NULLS LAST`, consents.consentId)
           .limit(201);
-        if (rows.length === 0) return null;
-        // The `/signin/apps` listing reads only a session whose stored SSO proof still names
-        // its live authority; a missing or unavailable authority fails closed.
-        if (rows[0].ssoConnectionId !== null && sessionSso !== undefined) {
-          if (sessionSso === null || sessionSso.kind === 'unavailable') orgAuthorityUnavailable();
-          if (!browserSessionProofMatches(sessionSso, rows[0])) return null;
-        }
-        const listings: ConsentListing[] = [];
-        const grantedAtTexts: string[] = [];
-        for (const { consent } of rows) {
-          if (consent) {
-            listings.push({ ...consent, grantedAt: new Date(consent.grantedAt) });
-            grantedAtTexts.push(consent.grantedAt);
-          }
-        }
-        const nextCursor =
-          listings.length > 200
-            ? { grantedAt: grantedAtTexts[199], consentId: listings[199].consentId }
-            : null;
-        return {
-          accountId: rows[0].accountId,
-          primaryEmail: rows[0].primaryEmail,
-          consents: listings.slice(0, 200),
-          nextCursor,
-        };
+        return rows;
       });
+      if (rows.length === 0) return null;
+      // The `/signin/apps` listing reads only a session whose stored SSO proof still names
+      // its live authority; a missing or unavailable authority fails closed. The authority
+      // is resolved after the read-only query completes, so no query stays open across it.
+      if (sso !== null && rows[0].ssoConnectionId !== null) {
+        release();
+        const sessionSso = await ssoAuthorityForConnection(sso, rows[0].ssoConnectionId);
+        if (sessionSso.kind === 'unavailable') orgAuthorityUnavailable();
+        if (!browserSessionProofMatches(sessionSso, rows[0])) return null;
+      }
+      const listings: ConsentListing[] = [];
+      const grantedAtTexts: string[] = [];
+      for (const { consent } of rows) {
+        if (consent) {
+          listings.push({ ...consent, grantedAt: new Date(consent.grantedAt) });
+          grantedAtTexts.push(consent.grantedAt);
+        }
+      }
+      const nextCursor =
+        listings.length > 200
+          ? { grantedAt: grantedAtTexts[199], consentId: listings[199].consentId }
+          : null;
+      return {
+        accountId: rows[0].accountId,
+        primaryEmail: rows[0].primaryEmail,
+        consents: listings.slice(0, 200),
+        nextCursor,
+      };
     },
 
     withdrawConsent: async input => {
       const sessionSso = await sessionSsoFor(input.sessionTokenHash);
-      return store.transaction(tx => withdrawConsent(tx, input, sessionSso));
+      return transaction(tx => withdrawConsent(tx, input, sessionSso));
+    },
+
+    revokeClientFamilies: async clientId => {
+      const batch = 500;
+      const entries: FeedEntry[] = [];
+      const revokeFamilyBatches = async () => {
+        for (;;) {
+          const { revokedFamilies, batchEntries } = await transaction(async tx => {
+            const { rows } = await tx.execute<{ id: string }>(sql`
+              UPDATE ${thirdPartyGrantFamilies} AS family
+              SET status = 'revoked', revoked_at = now(), revoke_reason = 'client_blocked'
+              WHERE family.id IN (
+                SELECT live.id FROM ${thirdPartyGrantFamilies} AS live
+                WHERE live.client_id = ${clientId} AND live.status = 'active'
+                ORDER BY live.id LIMIT ${batch} FOR UPDATE OF live
+              ) AND family.status = 'active'
+              RETURNING family.id
+            `);
+            if (rows.length === 0) return { revokedFamilies: 0, batchEntries: [] };
+            await recordThirdPartyFamilyRevocations(
+              tx,
+              rows.map(row => row.id)
+            );
+            return {
+              revokedFamilies: rows.length,
+              batchEntries: await feedEntriesOfTransaction(tx),
+            };
+          });
+          entries.push(...batchEntries);
+          if (revokedFamilies === 0) break;
+        }
+      };
+      // Bounded pre-sweep drains historical active families in 500-row transactions so the
+      // atomic consent+family pass below never exceeds statement/transaction timeouts even when
+      // a consent accumulated thousands of expired bearer-only families.
+      await revokeFamilyBatches();
+      // Revoke each batch of active consents and any families created since the pre-sweep in the
+      // SAME transaction: locking the consent rows FOR UPDATE blocks any concurrent `exchangeCode`
+      // (which locks the consent FOR SHARE) from creating a new family between passes, and the
+      // deferred `third_party_consents_require_family_revocation` constraint is satisfied on commit.
+      for (;;) {
+        const { revokedConsents, batchEntries } = await transaction(async tx => {
+          const { rows: consentRows } = await tx.execute<{ id: string }>(sql`
+            UPDATE ${thirdPartyConsents} AS consent
+            SET status = 'revoked', revoked_at = now()
+            WHERE consent.id IN (
+              SELECT live.id FROM ${thirdPartyConsents} AS live
+              WHERE live.client_id = ${clientId} AND live.status = 'active'
+              ORDER BY live.id LIMIT ${batch} FOR UPDATE OF live
+            ) AND consent.status = 'active'
+            RETURNING consent.id
+          `);
+          if (consentRows.length === 0) return { revokedConsents: 0, batchEntries: [] };
+          const consentIds = consentRows.map(row => row.id);
+          const { rows: familyRows } = await tx.execute<{ id: string }>(sql`
+            UPDATE ${thirdPartyGrantFamilies} AS family
+            SET status = 'revoked', revoked_at = now(), revoke_reason = 'client_blocked'
+            WHERE family.consent_id = ANY(${sql.param(consentIds)}::uuid[])
+              AND family.status = 'active'
+            RETURNING family.id
+          `);
+          if (familyRows.length > 0) {
+            await recordThirdPartyFamilyRevocations(
+              tx,
+              familyRows.map(row => row.id)
+            );
+          }
+          return {
+            revokedConsents: consentRows.length,
+            batchEntries: await feedEntriesOfTransaction(tx),
+          };
+        });
+        entries.push(...batchEntries);
+        if (revokedConsents === 0) break;
+      }
+      // Sweep any remaining active families whose consent was already revoked earlier.
+      await revokeFamilyBatches();
+      return entries;
     },
   };
 }
 
-/** Each call opens one identity-store connection for its work and closes it in the background. */
+/**
+ * Runs each operation in a reuse scope: a connection opens lazily on the first database
+ * statement, is shared by sequential statements without an intervening external call, and ends
+ * in the background when the operation finishes.
+ */
 export function thirdPartyAccess(
   connectionString: string,
   context: WaitUntil,
   orgs: OrgsDirectory | null,
-  sso: SsoAuthority | null
+  sso: SsoAuthority | null,
+  session?: IdentityStoreSession
 ): ThirdPartyAccess {
-  return work =>
-    withIdentityStore(connectionString, context, store =>
-      work(identityStoreThirdParty(store, orgs, sso))
-    );
+  return async work => {
+    const scopedSession = session ?? createIdentityStoreSession(connectionString, context);
+    const runner: ThirdPartyStatementRunner = {
+      run: statement => scopedSession.access(statement),
+      release: () => scopedSession.release(),
+    };
+    const store = identityStoreThirdPartyWithRunner(runner, orgs, sso);
+    return await scopedSession.scope(() => work(store));
+  };
 }

@@ -1,15 +1,12 @@
 import { captureException } from '@sentry/nextjs';
 import { NextResponse } from 'next/server';
 
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
-import { isCronAuthorizationValid } from '@/lib/cron-auth';
+import { cronAuthorizationRefusal } from '@/lib/cron-auth';
 import { sendUserDeletionAttentionSlackSummary } from '@/lib/user/deletion-queue/deletion-attention-slack-summary';
 
 export async function GET(request: Request) {
-  const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
-  if (!isCronAuthorizationValid(request.headers.get('authorization'), cronSecret)) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
+  const refusal = await cronAuthorizationRefusal(request);
+  if (refusal) return refusal;
 
   try {
     const counts = await sendUserDeletionAttentionSlackSummary();

@@ -65,7 +65,16 @@ vi.mock('@/components/ui/form-field', () => ({ FormField: 'FormField' }));
 vi.mock('@/components/login/email-otp-form', () => ({ EmailOtpForm: 'EmailOtpForm' }));
 vi.mock('@/components/login/apple-logo', () => ({ AppleLogo: 'AppleLogo' }));
 vi.mock('@/components/login/google-logo', () => ({ GoogleLogo: 'GoogleLogo' }));
-vi.mock('@/components/ui/icons', () => ({ KeyRound: 'KeyRound', Mail: 'Mail' }));
+vi.mock('@/components/ui/icons', () => ({
+  ArrowLeft: 'ArrowLeft',
+  ArrowRight: 'ArrowRight',
+  ChevronLeft: 'ChevronLeft',
+  ChevronRight: 'ChevronRight',
+  KeyRound: 'KeyRound',
+  LogOut: 'LogOut',
+  Logs: 'Logs',
+  Mail: 'Mail',
+}));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({ foreground: '#14130f', mutedForeground: '#6f6a61' }),
@@ -187,7 +196,7 @@ describe('IdleAuth pending account link', () => {
       press(renderer.root, 'Continue in browser');
       await Promise.resolve();
     });
-    expect(start).toHaveBeenCalledWith('signin', undefined, 'link-token');
+    expect(start).toHaveBeenCalledWith('signin', 'person@example.com', 'link-token');
 
     await act(async () => {
       press(renderer.root, 'Email me a sign-in code');

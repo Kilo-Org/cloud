@@ -1,9 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { MintBinding } from '@kilocode/service-token-client';
+import type * as RuntimeAuthorizationContract from '@kilocode/worker-utils/runtime-authorization-contract';
 import { UTS_ENDPOINTS, resourceOriginOf } from '@kilocode/uts-contracts';
 import {
   createRuntimeDelegation,
   renewRuntimeDelegation,
   revokeRuntimeDelegation,
+  runtimeDelegationCall,
   runtimeDelegationDeadlineSeconds,
   delegationCallerToken,
   type DelegationCallerToken,
@@ -44,6 +47,25 @@ describe('runtime delegation deadline', () => {
         1_000_000
       )
     ).toBe(1_000_000 / 1000 + 600);
+  });
+
+  it('caps the deadline at the issuer maximum when the Worker ceiling drifts higher', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/worker-utils/runtime-authorization-contract', async importOriginal => {
+      const actual = (await importOriginal()) as typeof RuntimeAuthorizationContract;
+      return {
+        ...actual,
+        runtimeAuthorizationMaximumLifetimeMs: () => 48 * 60 * 60 * 1000,
+      };
+    });
+    try {
+      const { runtimeDelegationDeadlineSeconds: deadline } =
+        await import('./runtime-delegation.js');
+      expect(deadline({}, 1_000_000)).toBe(1_000_000 / 1000 + 24 * 3600);
+    } finally {
+      vi.doUnmock('@kilocode/worker-utils/runtime-authorization-contract');
+      vi.resetModules();
+    }
   });
 
   it('ignores the override outside development', () => {
@@ -252,8 +274,89 @@ describe('renewRuntimeDelegation response-stream resilience', () => {
 
 describe('delegationCallerToken', () => {
   it('denies without a binding and never reaches the network', async () => {
-    await expect(delegationCallerToken(undefined)(new AbortController().signal)).resolves.toEqual({
-      status: 'denied',
+    const token = delegationCallerToken(undefined, undefined, {
+      key: 'synthetic-cloud-agent-next-test-broker-key',
+      caller: 'cloud-agent-next',
+      environment: 'production',
     });
+    await expect(token(new AbortController().signal)).resolves.toEqual({ status: 'denied' });
   });
+});
+
+describe('runtimeDelegationCall', () => {
+  it.each(['exchange', 'lifecycle'] as const)(
+    'forwards waitUntil so a %s renewal returns the usable cached STS token immediately',
+    async action => {
+      vi.useFakeTimers();
+      const start = Date.UTC(2026, 10, 26, 12, 0, 0);
+      vi.setSystemTime(start);
+      const renewal = Promise.withResolvers<void>();
+      try {
+        let calls = 0;
+        const binding: MintBinding = {
+          mintTokens: vi.fn<MintBinding['mintTokens']>(async request => {
+            calls += 1;
+            if (calls > 1) {
+              await renewal.promise;
+              return {
+                status: 'ok' as const,
+                tokens: request.tokens.map(({ audience, scope }) => ({
+                  status: 'issued' as const,
+                  audience,
+                  scope,
+                  token: `${scope}:renewed`,
+                  jti: `jti-${scope}:renewed`,
+                  expiresAt: Math.floor(Date.now() / 1000) + 300,
+                })),
+              };
+            }
+            return {
+              status: 'ok' as const,
+              tokens: request.tokens.map(({ audience, scope }) => ({
+                status: 'issued' as const,
+                audience,
+                scope,
+                token: `${scope}:first`,
+                jti: `jti-${scope}`,
+                expiresAt: Math.floor(Date.now() / 1000) + 300,
+              })),
+            };
+          }),
+        };
+        const waitUntil = vi.fn((promise: Promise<unknown>) => {
+          void promise.catch(() => {});
+        });
+        const env = {
+          ENVIRONMENT: 'production',
+          STS: binding,
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+        };
+        const call = runtimeDelegationCall(env, action, waitUntil);
+        const signal = new AbortController().signal;
+
+        const first = call.callerToken(signal);
+        await vi.advanceTimersByTimeAsync(20);
+        const minted = await first;
+        expect(minted.status).toBe('ok');
+        const token = minted.status === 'ok' ? minted.token : '';
+        expect(waitUntil).toHaveBeenCalledTimes(1);
+        waitUntil.mockClear();
+
+        await vi.advanceTimersByTimeAsync(241_000);
+        let settled = false;
+        const renewalRead = call.callerToken(signal).then(answer => {
+          settled = true;
+          return answer;
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(settled).toBe(true);
+        await expect(renewalRead).resolves.toEqual({ status: 'ok', token });
+        expect(waitUntil).toHaveBeenCalledTimes(1);
+      } finally {
+        renewal.resolve();
+        await vi.advanceTimersByTimeAsync(20);
+        vi.useRealTimers();
+      }
+    }
+  );
 });

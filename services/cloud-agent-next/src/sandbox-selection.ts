@@ -1,15 +1,10 @@
-import { enrolledByocVercelOwner } from './byoc/vercel-owner.js';
 import { enrolledByocOwner } from './byoc/owner.js';
 import { fetchAwsByocConnection } from './byoc/aws-credential-resolver.js';
-import {
-  ByocCredentialMissingError,
-  fetchByocVercelEnrollment,
-  fetchByocVercelEnrollmentForUser,
-  type ByocVercelEnrollment,
-} from './byoc/vercel-credential-resolver.js';
-import { vercelRuntimeBaseDigest } from './byoc/vercel-runtime-base.js';
 import { TRPCError } from '@trpc/server';
-import { billingModeSchema, type BillingMode } from '@kilocode/container-usage';
+import {
+  billingPolicyAdmissionSchema,
+  type BillingPolicyAdmission,
+} from '@kilocode/container-usage';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { withTimeout } from '@kilocode/worker-utils';
 import {
@@ -20,15 +15,20 @@ import {
   getSandboxAllocationProvider,
   getSandboxAllocationRequest,
   isSandboxAllocationAvailable,
+  type CloudflareContainersInstance,
   type SandboxAllocation,
   type SandboxSelectionCapabilities,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { providerSupports } from '@kilocode/worker-utils/sandbox-provider-capabilities';
 import { PROVIDER_DESCRIPTORS } from './shared/sandbox-provider.js';
 import { getDefaultSandboxDestination, isOrgInList } from './sandbox-id.js';
-import { containersBillingIdentity } from './container-usage-context.js';
-import { logger } from './logger.js';
+import {
+  CODE_REVIEW_CONTAINERS_BILLING_SERVICE,
+  containersBillingIdentity,
+} from './container-usage-context.js';
 import type { Env } from './types.js';
+
+export { CODE_REVIEW_CONTAINERS_BILLING_SERVICE };
 
 export { isSandboxAllocationAvailable } from '@kilocode/worker-utils/sandbox-allocation';
 
@@ -50,60 +50,40 @@ function eligibilityOwnerFor(
   return owner.orgId === undefined ? {} : { orgId: owner.orgId };
 }
 
-export type SessionRepositoryType = 'github' | 'gitlab' | 'bitbucket' | 'git';
-
 export const RETIRED_SANDBOX_ALLOCATION_MESSAGE =
   'This sandbox allocation has been retired. Choose one of the available allocations.';
 
 /**
  * Retired allocations a new session cannot choose. `cloudflare-shared` is gone
- * because every sandbox serves one workspace. `cloudflare-single` is the
- * compatibility alias for the native containers default.
+ * because every sandbox serves one workspace, and Vercel compute is retired.
+ * `cloudflare-single` is the compatibility alias for the native containers
+ * default.
  */
 export function isRetiredSandboxAllocation(allocation: SandboxAllocation): boolean {
-  return allocation === 'cloudflare-shared' || allocation === 'isolated-standard';
+  return (
+    allocation === 'cloudflare-shared' ||
+    allocation === 'isolated-standard' ||
+    allocation === 'vercel-small' ||
+    allocation === 'vercel-large'
+  );
 }
 
 /**
  * Provider tool capability a session needs from its sandbox image. `review`
  * publishes code-review output (gh/glab/bb and the GitHub review publisher MCP);
  * `remediation` opens security-remediation pull requests (gh/glab/bb). The
- * provider table owns which providers ship these tools. A Vercel snapshot from
- * an older base lacks them, so `vercelRuntimeUpgradeReason` gates it. Code
- * review keeps its trusted `crv-` sandbox through session routing.
+ * provider table owns which providers ship these tools. Code review keeps its
+ * trusted `crv-` sandbox through session routing.
  */
 export type SandboxAllocationCapability = 'review' | 'remediation';
 
-const VERCEL_NOT_ENROLLED_REASON =
-  'Configure Vercel BYOC in Cloud Agent settings to use Vercel compute';
-const VERCEL_NOT_READY_REASON = 'Vercel compute setup is not ready';
-export const VERCEL_RUNTIME_UPGRADE_REASON =
-  'This session needs a newer Vercel runtime. In Cloud Agent settings, open Compute and choose "Upgrade runtime".';
-
-/**
- * A snapshot from an older base can lack the tools a capability needs. The stored
- * digest names the base of the snapshot that sessions use; a missing one is old.
- */
-export async function vercelRuntimeUpgradeReason(
-  enrollment: Pick<ByocVercelEnrollment, 'runtimeDigest'>,
-  capability: SandboxAllocationCapability | undefined
-): Promise<string | undefined> {
-  if (capability === undefined) return undefined;
-  if (enrollment.runtimeDigest === (await vercelRuntimeBaseDigest())) return undefined;
-  return VERCEL_RUNTIME_UPGRADE_REASON;
-}
-
-/** Allocation-time form of `vercelRuntimeUpgradeReason` for an explicit choice. */
-export async function assertVercelRuntimeSupports(
-  enrollment: Pick<ByocVercelEnrollment, 'runtimeDigest'>,
-  capability: SandboxAllocationCapability | undefined
-): Promise<void> {
-  const reason = await vercelRuntimeUpgradeReason(enrollment, capability);
-  if (reason) throw new TRPCError({ code: 'BAD_REQUEST', message: reason });
-}
-
 export const KILO_HOSTED_REVIEW_ALLOCATION_MESSAGE =
   'Kilo-hosted container sizes are not available for code reviews. Choose Kilo default or a BYOC allocation.';
+
+/** Uncharged default runs do not grant access to selectable sizes or the managed API. */
+export function billingAllowsManagedSelection(admission: BillingPolicyAdmission): boolean {
+  return admission.admitted && admission.policy !== 'shadow';
+}
 
 export function sandboxAllocationProviderCapabilityReason(
   allocation: SandboxAllocation,
@@ -127,8 +107,7 @@ export function sandboxAllocationUnavailableReason(
   env: Env,
   owner: EligibilityOwner,
   allocation: SandboxAllocation,
-  capability?: SandboxAllocationCapability,
-  vercelUnavailableReason?: string
+  capability?: SandboxAllocationCapability
 ): string | undefined {
   const capabilityReason = sandboxAllocationProviderCapabilityReason(allocation, capability);
   if (capabilityReason) return capabilityReason;
@@ -141,10 +120,7 @@ export function sandboxAllocationUnavailableReason(
     case 'cloudflare':
       return undefined;
     case 'vercel':
-      if (enrolledByocVercelOwner(env, owner) === undefined) {
-        return VERCEL_NOT_ENROLLED_REASON;
-      }
-      return vercelUnavailableReason;
+      return RETIRED_SANDBOX_ALLOCATION_MESSAGE;
     case 'cloudflare-containers':
       return undefined;
     default: {
@@ -158,9 +134,7 @@ export async function getSandboxSelectionCapabilities(
   env: Env,
   owner: SelectionOwner,
   options?: {
-    repositoryType?: SessionRepositoryType;
     capability?: SandboxAllocationCapability;
-    vercelUnavailableReason?: string;
     /** The invocation's context, for a secret read's bundle revalidation. */
     ctx?: SecretsExecutionContext;
   }
@@ -200,8 +174,7 @@ export async function getSandboxSelectionCapabilities(
         env,
         eligibility,
         allocation,
-        capability,
-        options?.vercelUnavailableReason
+        capability
       );
       if (
         getSandboxAllocationProvider(allocation) === 'aws-ec2' &&
@@ -220,8 +193,9 @@ export async function getSandboxSelectionCapabilities(
         capability !== 'review' &&
         !billingExemptFromContainers &&
         instance !== undefined &&
-        (await billingModeForOwner(env, owner, containersBillingIdentity(instance).service)) !==
-          'paid'
+        !billingAllowsManagedSelection(
+          await billingPolicyForOwner(env, owner, containersBillingIdentity(instance).service)
+        )
       ) {
         unavailableReason = 'Paid compute billing is not enabled for this sandbox size';
       }
@@ -231,8 +205,16 @@ export async function getSandboxSelectionCapabilities(
       };
     })
   );
-  const enabled =
-    billingExemptFromContainers || candidates.some(candidate => !candidate.unavailableReason);
+  // A review defaults to the dedicated review container; its policy decides
+  // whether the picker finds that default placement available. BYOC offers stay
+  // independent of the container policy. A billing lookup failure leaves the
+  // default offer to the trusted dispatcher instead of failing the picker.
+  const hasAvailableCandidate = candidates.some(candidate => !candidate.unavailableReason);
+  const reviewContainerAdmitted =
+    capability === 'review' && !hasAvailableCandidate && !billingExemptFromContainers
+      ? await reviewContainerAdmittedForOwner(env, eligibility)
+      : false;
+  const enabled = billingExemptFromContainers || reviewContainerAdmitted || hasAvailableCandidate;
   return {
     enabled,
     defaultDestination: getDefaultSandboxDestination(env, owner),
@@ -241,9 +223,47 @@ export async function getSandboxSelectionCapabilities(
 }
 
 /**
+ * Whether one AWS BYOC allocation is available for a code review: the
+ * organization is enrolled, the provider supports review tools, and its AWS
+ * connection is ready. It never consults the dedicated container policy,
+ * because callers use it only to resolve a saved BYOC placement.
+ */
+export async function isReviewByocAllocationAvailable(
+  env: Env,
+  owner: SelectionOwner,
+  allocation: SandboxAllocation,
+  ctx?: SecretsExecutionContext
+): Promise<boolean> {
+  if (getSandboxAllocationProvider(allocation) !== 'aws-ec2') return false;
+  const eligibility = eligibilityOwnerFor(owner, 'review');
+  if (eligibility.orgId === undefined) return false;
+  if (sandboxAllocationUnavailableReason(env, eligibility, allocation, 'review') !== undefined) {
+    return false;
+  }
+  return awsConnectionReady(env, eligibility, ctx);
+}
+
+async function reviewContainerAdmittedForOwner(
+  env: Env,
+  eligibility: EligibilityOwner
+): Promise<boolean> {
+  if (eligibility.orgId === undefined) return false;
+  try {
+    return billingAllowsManagedSelection(
+      await billingPolicyForOwner(
+        env,
+        { userId: eligibility.userId ?? '', orgId: eligibility.orgId },
+        CODE_REVIEW_CONTAINERS_BILLING_SERVICE
+      )
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Whether the owner may use Kilo-hosted container sizes without the per-size
- * billing check: an explicit selection allowlist entry or a Vercel BYOC
- * enrollment. A review passes only the organization here (see
+ * billing check: an explicit selection allowlist entry. A review passes only the organization here (see
  * `eligibilityOwnerFor`); other offers keep the personal rule.
  *
  * AWS BYOC enrollment is deliberately absent. Enrollment means the owner may
@@ -252,11 +272,25 @@ export async function getSandboxSelectionCapabilities(
  * enables its own EC2 options through `awsReady`, and an unready one enables
  * nothing.
  */
-function selectionExemptFromContainerBilling(env: Env, eligibility: EligibilityOwner): boolean {
+export function selectionExemptFromContainerBilling(
+  env: Env,
+  eligibility: EligibilityOwner
+): boolean {
   return (
     isOrgInList(env.SANDBOX_SELECTION_IDS, eligibility.userId) ||
-    isOrgInList(env.SANDBOX_SELECTION_IDS, eligibility.orgId) ||
-    enrolledByocVercelOwner(env, eligibility) !== undefined
+    isOrgInList(env.SANDBOX_SELECTION_IDS, eligibility.orgId)
+  );
+}
+
+/** Whether one Kilo-hosted container instance may be selected by this owner. */
+export async function containerInstanceBillingAdmitted(
+  env: Env,
+  owner: SelectionOwner,
+  instance: CloudflareContainersInstance
+): Promise<boolean> {
+  if (selectionExemptFromContainerBilling(env, owner)) return true;
+  return billingAllowsManagedSelection(
+    await billingPolicyForOwner(env, owner, containersBillingIdentity(instance).service)
   );
 }
 
@@ -280,17 +314,17 @@ async function awsConnectionReady(
   }
 }
 
-export async function billingModeForOwner(
+export async function billingPolicyForOwner(
   env: Env,
   owner: SelectionOwner,
   service: string
-): Promise<BillingMode> {
+): Promise<BillingPolicyAdmission> {
   let cause: unknown;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      return billingModeSchema.parse(
+      return billingPolicyAdmissionSchema.parse(
         await withTimeout(
-          env.CONTAINER_USAGE_METER.getBillingMode({
+          env.CONTAINER_USAGE_METER.getBillingPolicy({
             service,
             subject: owner.orgId
               ? { type: 'org', id: owner.orgId }
@@ -311,52 +345,10 @@ export async function billingModeForOwner(
   });
 }
 
-export type VercelSelectionReadiness = {
-  vercelUnavailableReason?: string;
-};
-
-export async function resolveVercelSelectionReadiness(
-  env: Env,
-  owner: SelectionOwner,
-  capability?: SandboxAllocationCapability,
-  ctx?: SecretsExecutionContext
-): Promise<VercelSelectionReadiness> {
-  // A review reads the organization's enrollment; the administrator's own
-  // Vercel account never decides whether an organization's review can use it.
-  const byocOwner = enrolledByocVercelOwner(env, eligibilityOwnerFor(owner, capability));
-  if (byocOwner === undefined) return {};
-  let enrollment: ByocVercelEnrollment;
-  try {
-    enrollment =
-      byocOwner.organizationId !== undefined
-        ? await fetchByocVercelEnrollment(env, byocOwner.organizationId, ctx)
-        : await fetchByocVercelEnrollmentForUser(env, byocOwner.userId, ctx);
-  } catch (error) {
-    // A review hides a Vercel allocation either way, but an unexpected lookup
-    // failure must be distinguishable from an enrollment that is not ready. A
-    // missing credential is the expected "not enrolled" answer, not a failure.
-    if (capability === 'review' && !(error instanceof ByocCredentialMissingError)) {
-      logger
-        .withFields({
-          logTag: 'vercel_selection_readiness_lookup_failed',
-          orgId: owner.orgId ?? '(personal)',
-          error: error instanceof Error ? error.message : String(error),
-        })
-        .warn('Vercel selection readiness lookup failed');
-    }
-    return { vercelUnavailableReason: VERCEL_NOT_READY_REASON };
-  }
-  if (enrollment.setupStatus !== 'ready')
-    return { vercelUnavailableReason: VERCEL_NOT_READY_REASON };
-  const upgradeReason = await vercelRuntimeUpgradeReason(enrollment, capability);
-  return upgradeReason ? { vercelUnavailableReason: upgradeReason } : {};
-}
-
 export async function assertSandboxAllocationAvailable(
   env: Env,
   owner: SelectionOwner,
   allocation: SandboxAllocation,
-  repositoryType?: SessionRepositoryType,
   capability?: SandboxAllocationCapability,
   ctx?: SecretsExecutionContext
 ): Promise<void> {
@@ -365,18 +357,8 @@ export async function assertSandboxAllocationAvailable(
   if (isRetiredSandboxAllocation(allocation)) {
     throw new TRPCError({ code: 'BAD_REQUEST', message: RETIRED_SANDBOX_ALLOCATION_MESSAGE });
   }
-  // A review needs the publishing tools in its snapshot, so a Vercel allocation
-  // carries the same runtime readiness as the settings picker. A session without
-  // a tool capability, or one that stays on another provider, keeps the static
-  // check and reads no Vercel credential.
-  const readiness =
-    capability === 'review' && getSandboxAllocationProvider(allocation) === 'vercel'
-      ? await resolveVercelSelectionReadiness(env, owner, capability, ctx)
-      : {};
   const capabilities = await getSandboxSelectionCapabilities(env, owner, {
-    ...(repositoryType ? { repositoryType } : {}),
     ...(capability ? { capability } : {}),
-    ...readiness,
     ...(ctx === undefined ? {} : { ctx }),
   });
   if (!capabilities.enabled) {
@@ -395,14 +377,7 @@ export async function assertSandboxAllocationAvailable(
     code: 'BAD_REQUEST',
     message:
       option?.unavailableReason ??
-      option?.repositoryUnavailableReason ??
-      sandboxAllocationUnavailableReason(
-        env,
-        owner,
-        effectiveAllocation,
-        capability,
-        readiness.vercelUnavailableReason
-      ) ??
+      sandboxAllocationUnavailableReason(env, owner, effectiveAllocation, capability) ??
       'Sandbox allocation is unavailable',
   });
 }

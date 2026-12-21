@@ -5,9 +5,23 @@ import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 
 import { localWorkloads } from './local-workloads.js';
+import { localFactoryIdentityVars } from './state.js';
 import { localWorkers, renderLocalWorker } from './worker.js';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+
+void test('local broker uses the same caller key as each generated Worker binding', () => {
+  const sts = renderLocalWorker(path.join(repoRoot, 'services/sts'), 0);
+  const keys = JSON.parse(String(sts.vars?.STS_BROKER_CALLER_HMAC_KEYS));
+  for (const [service, worker] of Object.entries(localWorkers)) {
+    if (worker.caller === undefined) continue;
+    const config = renderLocalWorker(path.join(repoRoot, 'services', service), 0);
+    const key = config.vars?.STS_BROKER_CALLER_HMAC_KEY;
+    assert.equal(typeof key, 'string', service);
+    assert.equal(keys[worker.caller], key, service);
+  }
+  assert.notEqual(keys.uts, keys['auto-routing']);
+});
 
 void test('local Code Review keeps the legacy Cloud Agent Next sender', () => {
   const config = renderLocalWorker(path.join(repoRoot, 'services/code-review-infra'), 0);
@@ -45,15 +59,6 @@ void test('local Benchmark mints its bot tokens at UTS', () => {
   assert.equal(offset.vars?.KILO_CLI_API_URL, 'http://localhost:3007');
 });
 
-void test('local Session Ingest accepts both bearer families without a selector', () => {
-  const config = renderLocalWorker(path.join(repoRoot, 'services/session-ingest'), 0);
-  assert.equal(
-    config.vars?.USER_BEARER_ACCEPT,
-    undefined,
-    'the removed selector must not come back: every receiver accepts both families'
-  );
-});
-
 void test('local Cloud Agent Next runs the UTS handle and sandbox-grant path', () => {
   assert.equal(
     localWorkers['cloud-agent-next'],
@@ -71,10 +76,53 @@ void test('local Cloud Agent Next runs the UTS handle and sandbox-grant path', (
   );
 });
 
+void test('local Factory mint, Cloud Agent verification and Web consent use separate workloads', () => {
+  assert.deepEqual(localWorkloads.factory?.scopes, ['uts:workflow-token.mint']);
+  assert.ok(localWorkloads['cloud-agent-next']?.scopes.includes('uts:workflow-grant.verify'));
+  const managers = Object.entries(localWorkloads)
+    .filter(([, grants]) => grants.scopes.includes('uts:workflow-grant.factory-manage'))
+    .map(([workload]) => workload);
+  assert.deepEqual(managers, ['web']);
+});
+
 void test('local Session Ingest receives the shared NextAuth secret its verifiers read', () => {
   const granted = localWorkloads['session-ingest']?.secrets ?? [];
   assert.ok(granted.includes('NEXTAUTH_SECRET'));
   assert.ok(granted.includes('INTERNAL_API_SECRET'));
+});
+
+void test('local Factory inventory needs explicit registration and never receives approval credentials', () => {
+  const web = 'http://localhost:3400';
+  const settings = {
+    FACTORY_WORKFLOW_DEV_HANDOFF_SECRET: 'separate',
+    FACTORY_CLOUD_PORT: '9788',
+    KILO_DEV_ORIGIN: web,
+  };
+  assert.deepEqual(localFactoryIdentityVars(settings, {}), {});
+  assert.throws(() => localFactoryIdentityVars({}, { FACTORY_IDENTITY_DEV_SECRET: 'identity' }));
+  assert.throws(() =>
+    localFactoryIdentityVars(settings, {
+      FACTORY_IDENTITY_DEV_SECRET: 'identity',
+      APP_URL_OVERRIDE: 'http://localhost:3000',
+    })
+  );
+  assert.deepEqual(
+    localFactoryIdentityVars(settings, {
+      FACTORY_IDENTITY_DEV_SECRET: 'identity',
+      FACTORY_GITHUB_DEV_ORIGIN: 'http://127.0.0.1:4790',
+    }),
+    {
+      KILO_DEV_ORIGIN: web,
+      FACTORY_CLOUD_PORT: '9788',
+      FACTORY_IDENTITY_DEV_SECRET: 'identity',
+      FACTORY_GITHUB_DEV_ORIGIN: 'http://127.0.0.1:4790',
+    }
+  );
+});
+
+void test('local Git token service excludes production AWS federation', () => {
+  const config = renderLocalWorker(path.join(repoRoot, 'services/git-token-service'), 0);
+  assert.equal(Object.hasOwn(config, 'federated_credentials'), false);
 });
 
 void test('local Git token service configures both assertion verifiers', () => {

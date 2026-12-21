@@ -1,5 +1,5 @@
 import type { PreparingEventDataV2, PreparingStep } from '../shared/protocol.js';
-import type { EventQueries } from './queries/index.js';
+import type { SessionEventQueries } from '../control-plane/session/event-queries.js';
 import type { StoredEvent } from '../websocket/types.js';
 import {
   finalizePreparationAttempt,
@@ -37,7 +37,7 @@ export function createPreparationProgressRecorder(options: {
   attemptId: string;
   triggerMessageId: string;
   sessionId: string;
-  eventQueries: EventQueries;
+  eventQueries: SessionEventQueries;
   broadcast: (event: StoredEvent) => void;
   now?: () => number;
 }): PreparationProgressRecorder {

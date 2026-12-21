@@ -10,7 +10,6 @@ import {
   taxonomyRouteKey,
   toCustomRouterEntryRef,
   type AutoRouter,
-  type BenchmarkConfig,
   type ClientEvalCaseResponse,
   type ClientEvalPair,
   type ClientEvalPlanItem,
@@ -21,6 +20,7 @@ import {
   type InternalClientEvalCaseRequest,
   type InternalClientEvalPlanRequest,
   type InternalClientEvalResultRequest,
+  type PolicySettingSource,
 } from '@kilocode/auto-routing-contracts';
 import {
   UsageRecordRequestSchema,
@@ -43,19 +43,18 @@ import {
   groupClientProfilesByPair,
   isCurrentClientProfile,
   listClientCaseKeys,
-  listOwnerClientProfiles,
-  refreshClientProfileRollup,
+  listOwnerClientProfilesWithRollups,
   releaseClientCaseGrading,
+  releaseClientCaseGradingLease,
   saveClientCaseResult,
-  type ClientProfileRow,
 } from './client-profiles';
-import { getBenchmarkConfig } from './config';
+import { getBenchmarkConfigPolicy } from './config';
 import {
   newestReadyMeasurement,
   resolveCustomRouterEntries,
   type CatalogSource,
 } from './custom-routers';
-import { createDeciderJudge } from './decider-judge';
+import { DECIDER_JUDGE_MAX_OUTPUT_LENGTH, createDeciderJudge } from './decider-judge';
 import { buildGraderUsage, writeGraderUsage } from './grader-usage';
 import { gradeDeciderOutput, type DeciderJudge } from './grading';
 import type { HonoEnv } from './hono-env';
@@ -70,7 +69,8 @@ import { CLIENT_EVAL_REVISION, deciderCasesForRouter } from './measurement-revis
 export class ClientEvalError extends Error {
   constructor(
     readonly code: CustomRouterErrorCode,
-    message: string
+    message: string,
+    readonly retryAt?: string
   ) {
     super(message);
     this.name = 'ClientEvalError';
@@ -103,7 +103,7 @@ function findCase(router: AutoRouter, caseId: string) {
 /** Every (entry, variant, case, rep) the owner's CLI has not uploaded under the current engine. */
 export async function planClientEval(
   db: D1Database,
-  config: BenchmarkConfig,
+  config: PolicySettingSource,
   request: InternalClientEvalPlanRequest,
   source: CatalogSource
 ): Promise<ClientEvalPlanResponse> {
@@ -116,7 +116,7 @@ export async function planClientEval(
     { db, router: request.baseRouter }
   );
   const profiles = groupClientProfilesByPair(
-    await listOwnerClientProfiles(db, request, request.baseRouter)
+    await listOwnerClientProfilesWithRollups(db, request, request.baseRouter)
   );
   const pairs = resolved.flatMap(item =>
     item.measuredBy === 'client'
@@ -190,7 +190,7 @@ const STORED_OUTPUT_MAX_LENGTH = 200_000;
  */
 export async function gradeClientEvalResult(
   db: D1Database,
-  config: BenchmarkConfig,
+  config: PolicySettingSource,
   request: InternalClientEvalResultRequest,
   deps: ClientEvalDeps
 ): Promise<ClientEvalResultResponse> {
@@ -241,43 +241,54 @@ export async function gradeClientEvalResult(
     nowIso
   );
   const caseKey = { profileId: profile.id, caseId: request.caseId, rep: request.rep };
-  const plannedResults = clientEvalCases(request.baseRouter).length * current.repetitions;
   const stored = await getClientCase(db, caseKey);
   if (stored?.ran) {
-    return settleStoredClientCase(db, profile, caseKey, stored, plannedResults, nowIso, deps);
+    return settleStoredClientCase(db, caseKey, stored, deps);
   }
 
   const ran = request.exitCode === 0 && !request.timedOut && request.output.length > 0;
   // Only a judged check pays for a grading call, so only it needs the claim.
   const gradingToken = ran && benchCase.check.kind === 'judged' ? crypto.randomUUID() : null;
-  if (
-    gradingToken !== null &&
-    !(await claimClientCaseGrading(db, caseKey, gradingToken, nowIso, now.getTime()))
-  ) {
-    // Another upload holds the claim. If it already stored the case, its score settles this
-    // one too; otherwise this upload must not start a second grading.
-    const concurrent = await getClientCase(db, caseKey);
-    if (concurrent?.ran) {
-      return settleStoredClientCase(db, profile, caseKey, concurrent, plannedResults, nowIso, deps);
+  if (gradingToken !== null) {
+    const claim = await claimClientCaseGrading(db, caseKey, gradingToken, nowIso, now.getTime());
+    if (claim.status === 'exhausted') {
+      throw new ClientEvalError(
+        'quota_exceeded',
+        `This case has reached its judged grading attempt limit; retry after ${claim.retryAt}.`,
+        claim.retryAt
+      );
     }
-    throw new ClientEvalError(
-      'internal_error',
-      'This case is already being graded; retry the upload.'
-    );
+    if (claim.status === 'busy') {
+      // Another upload holds the claim. If it already stored the case, its score settles this
+      // one too; otherwise this upload must not start a second grading.
+      const concurrent = await getClientCase(db, caseKey);
+      if (concurrent?.ran) {
+        return settleStoredClientCase(db, caseKey, concurrent, deps);
+      }
+      throw new ClientEvalError(
+        'internal_error',
+        'This case is already being graded; retry the upload.'
+      );
+    }
   }
+  let completed = false;
   try {
     if (gradingToken !== null) {
       // A grading that finished between the first read and the claim leaves a score to return.
       const claimed = await getClientCase(db, caseKey);
       if (claimed?.ran) {
-        return settleStoredClientCase(db, profile, caseKey, claimed, plannedResults, nowIso, deps);
+        completed = true;
+        return settleStoredClientCase(db, caseKey, claimed, deps);
       }
     }
 
     const grade = ran
       ? await gradeDeciderOutput(benchCase.check, {
           userPrompt: benchCase.userPrompt,
-          output: request.output,
+          output:
+            benchCase.check.kind === 'judged'
+              ? request.output.slice(0, DECIDER_JUDGE_MAX_OUTPUT_LENGTH)
+              : request.output,
           judge: benchCase.check.kind === 'judged' ? await deps.createJudge() : null,
         })
       : { score: 0, costUsd: 0, graderError: null };
@@ -325,26 +336,29 @@ export async function gradeClientEvalResult(
       pending_grader_usage: usage === null ? null : JSON.stringify(toUsageRecordWireBody(usage)),
     });
     if (revision === null) {
-      await refreshClientProfileRollup(db, profile, plannedResults, nowIso);
+      completed = true;
       return { score: (await getClientCase(db, caseKey))?.score ?? grade.score };
     }
 
     if (usage !== null) {
       if (!(await recordGraderUsage(deps, usage))) {
         await deleteClientCaseUpload(db, { ...caseKey, revision });
-        await refreshClientProfileRollup(db, profile, plannedResults, nowIso);
         throw graderUsageNotRecorded();
       }
       await clearPendingGraderUsage(db, { ...caseKey, revision });
     }
 
-    await refreshClientProfileRollup(db, profile, plannedResults, nowIso);
+    completed = true;
     return { score: grade.score };
   } finally {
-    // A failed or unbilled grading releases the claim so a retry can grade again. A failed
-    // release only leaves the claim to expire, so it must not fail a finished grading.
+    // A successful grading removes the claim; a failed or unbilled one only releases the active
+    // lease so its attempt count survives the retry. A failed release leaves the claim to
+    // expire, so it must not fail a finished grading.
     if (gradingToken !== null) {
-      await releaseClientCaseGrading(db, caseKey, gradingToken).catch(() => {
+      const release = completed
+        ? releaseClientCaseGrading(db, caseKey, gradingToken)
+        : releaseClientCaseGradingLease(db, caseKey, gradingToken);
+      await release.catch(() => {
         console.warn(
           JSON.stringify({
             event: 'client_eval_grading_claim_release_failed',
@@ -361,11 +375,8 @@ export async function gradeClientEvalResult(
 /** Return a stored case that ran, first resending any grader usage its upload still owes. */
 async function settleStoredClientCase(
   db: D1Database,
-  profile: ClientProfileRow,
   caseKey: { profileId: string; caseId: string; rep: number },
   stored: { score: number; revision: number; pendingGraderUsage: string | null },
-  plannedResults: number,
-  nowIso: string,
   deps: ClientEvalDeps
 ): Promise<ClientEvalResultResponse> {
   if (stored.pendingGraderUsage !== null) {
@@ -382,19 +393,17 @@ async function settleStoredClientCase(
       console.error(
         JSON.stringify({
           event: 'client_eval_pending_usage_invalid',
-          profileId: profile.id,
+          profileId: caseKey.profileId,
           caseId: caseKey.caseId,
           rep: caseKey.rep,
         })
       );
       await deleteClientCaseUpload(db, storedKey);
-      await refreshClientProfileRollup(db, profile, plannedResults, nowIso);
       throw graderUsageNotRecorded();
     }
     if (!(await recordGraderUsage(deps, usage.data))) throw graderUsageNotRecorded();
     await clearPendingGraderUsage(db, storedKey);
   }
-  await refreshClientProfileRollup(db, profile, plannedResults, nowIso);
   return { score: stored.score };
 }
 
@@ -409,8 +418,8 @@ function graderUsageNotRecorded(): ClientEvalError {
   return new ClientEvalError('internal_error', 'Grader usage was not recorded; retry the upload.');
 }
 
-async function requireConfig(db: D1Database, router: AutoRouter): Promise<BenchmarkConfig> {
-  const config = await getBenchmarkConfig(db, router);
+async function requireConfig(db: D1Database, router: AutoRouter): Promise<PolicySettingSource> {
+  const config = await getBenchmarkConfigPolicy(db, router);
   if (!config) {
     throw new ClientEvalError(
       'custom_router_unavailable',
@@ -420,8 +429,12 @@ async function requireConfig(db: D1Database, router: AutoRouter): Promise<Benchm
   return config;
 }
 
-function errorBody(code: CustomRouterErrorCode, message: string): CustomRouterErrorResponse {
-  return { error: { code, message } };
+function errorBody(
+  code: CustomRouterErrorCode,
+  message: string,
+  retryAt?: string
+): CustomRouterErrorResponse {
+  return { error: retryAt === undefined ? { code, message } : { code, message, retryAt } };
 }
 
 export function registerClientEvalRoutes(app: Hono<HonoEnv>): void {
@@ -440,7 +453,7 @@ export function registerClientEvalRoutes(app: Hono<HonoEnv>): void {
       } catch (error) {
         if (error instanceof ClientEvalError) {
           return c.json(
-            errorBody(error.code, error.message),
+            errorBody(error.code, error.message, error.retryAt),
             CUSTOM_ROUTER_ERROR_HTTP_STATUS[error.code]
           );
         }

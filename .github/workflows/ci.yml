@@ -331,6 +331,7 @@ jobs:
           scripts/deploy-bundle.test.mjs
           scripts/deploy-prebuilt-worker.test.mjs
           scripts/deployment-workflows.test.mjs
+          scripts/sync-eas-secrets.test.mjs
           scripts/preserve-kiloclaw-image.test.mjs
           scripts/vercel-live-commit.test.mjs
           scripts/vercel-app-decision.test.mjs
@@ -347,6 +348,7 @@ jobs:
           scripts/sts-bundle-action.test.mjs
           scripts/sts-db-lease-action.test.mjs
           scripts/prod-operator-runner.test.mjs
+          scripts/prod-operator-http-loop.test.mjs
           scripts/sts-github-app-token.test.mjs
           scripts/vercel-oidc-token-action.test.mjs
           scripts/firewall-rule-inventory.test.mjs
@@ -436,6 +438,23 @@ jobs:
 
       - name: Check browser table privileges
         run: bash services/sts/sql/browser-acl/check-browser-acl.sh
+
+  # Dependency-free NSA PP-26-4956 crypto regression guard: runs on every PR and merge-group.
+  pqc-crypto-guard:
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 5
+    steps:
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: '.nvmrc'
+
+      - name: Run PQC crypto regression guard
+        run: node --test scripts/pqc-crypto-guard.test.mjs
 
   # Both trpc checks (typecheck and lint) read the same built declarations, so
   # they share one 8 vCPU job: one checkout, one install, one declaration build,
@@ -1209,6 +1228,7 @@ jobs:
       - test-scripts
       - test-scripts-db
       - dependency-cycle-check
+      - pqc-crypto-guard
       - workspace-tests
       - drizzle-check
       - harness-sdk
@@ -1228,9 +1248,11 @@ jobs:
         env:
           RESULTS: ${{ toJSON(needs.*.result) }}
           BROWSER_ACL_RESULT: ${{ needs.browser-acl.result }}
+          PQC_CRYPTO_GUARD_RESULT: ${{ needs.pqc-crypto-guard.result }}
         run: |
           echo "$RESULTS"
           [[ "$BROWSER_ACL_RESULT" == success ]] &&
+            [[ "$PQC_CRYPTO_GUARD_RESULT" == success ]] &&
             jq -e 'type == "array" and length > 0 and all(.[]; . == "success" or . == "skipped")' <<< "$RESULTS" >/dev/null
 
   build:

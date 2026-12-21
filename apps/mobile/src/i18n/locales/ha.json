@@ -226,8 +226,8 @@
   },
   "login": {
     "welcome": "Barka da zuwa",
+    "subtitle": "Shiga don ci gaba zuwa Kilo.",
     "logo": "Alamar Kilo",
-    "openSignInPageInBrowser": "Buɗe shafin shiga a burauza",
     "organizationUsesSso": "Ƙungiyarka tana amfani da tsarin shiga sau ɗaya don samun damar shiga sabis da yawa.",
     "continueWithSso": "Ci gaba da SSO",
     "useDifferentEmail": "Yi amfani da wani imel daban",
@@ -241,11 +241,6 @@
     "codeArrivalHint": "Idan wannan adireshi ya cancanta, lambar tana zuwa cikin minti ɗaya.",
     "verifyCode": "Tabbatar da lambar",
     "resendCode": "Sake aika lambar",
-    "termsPrefix": "Idan ka ci gaba, ka amince da ",
-    "termsInSentence": "Sharuɗɗan hidima",
-    "terms": "Sharuɗɗa",
-    "termsConnector": " da ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Ƙarin zaɓuɓɓukan shiga",
     "passkeyCancelled": "An soke shiga da maɓallin shiga. Sake gwadawa.",
     "passkeyNotFound": "Ba a adana maɓallin shiga don wannan na'urar ba. Maimakon haka, shiga da Apple, Google ko imel ɗinka.",
@@ -258,7 +253,8 @@
     "codeSent": "An aika lambar",
     "pleaseEnterEmail": "Shigar da adireshin imel ɗinka.",
     "signInCodeField": "Lambar shiga",
-    "or": "ko"
+    "or": "ko",
+    "termsLeadIn": "Idan ka ci gaba, ka amince da:"
   },
   "pendingLink": {
     "description": "Wani asusu yana amfani da {{email}} tuni. Shiga da ɗaya daga cikin hanyoyinsa domin ƙara {{provider}}.",
@@ -377,13 +373,6 @@
     },
     "signInMethods": {
       "title": "Hanyoyin shiga",
-      "unlink": "Cire haɗi",
-      "unlinkProvider": "Cire haɗin {{provider}}",
-      "unlinkTitle": "Cire haɗin {{provider}}?",
-      "unlinkMessage": "Ba za ka iya shiga da {{provider}} kuma ba. Sauran hanyoyinka za su kasance yadda suke.",
-      "unlinked": "An cire haɗin {{provider}}",
-      "lastMethod": "Ba za ka iya cire haɗin hanyar shigarka tilo ba. Haɗa wata hanyar shiga da farko.",
-      "notLinked": "An cire haɗin {{provider}} daga asusunka.",
       "linkAnother": "Haɗa wani mai samarwa",
       "linkAnotherSubtitle": "Yana buɗe shafin asusun da aka haɗa a kilo.ai",
       "emptyTitle": "Babu hanyoyin shiga",
@@ -3337,11 +3326,9 @@
     "aiProvidersTitle": "Masu ba da samfuran AI",
     "gatewayTitle": "Kilo Gateway (sabar mu)",
     "crashReportingTitle": "Rahotannin tsayawar manhaja",
-    "crashReportingNote": "Rahotannin tsayawar manhaja ba su haɗa da hotunan allo ba sai idan ka kunna rabawar da ke na zaɓi (duba ƙasa). Ba ma taɓa ɗaukar tsarin abubuwan da ke allonka.",
+    "crashReportingNote": "Rahotannin tsayawar manhaja ba su taɓa haɗawa da hotunan allo ko tsarin abubuwan da ke allonka ba.",
     "productAnalyticsTitle": "Ƙididdigar amfani da manhaja",
     "productAnalyticsNote": "Ba a aika abubuwan da ke cikin umarnin aiki ko tattaunawa zuwa ƙididdigar amfani da manhaja.",
-    "errorScreenshotsTitle": "Hotunan allo na kurakurai da sake kallon zamanni",
-    "errorScreenshotsNote": "Ana ɓoye rubutu da hotuna a na'urarka kafin a aika komai.",
     "installAttributionTitle": "Gano inda aka samo manhaja",
     "voiceTranscriptionTitle": "Mayar da magana zuwa rubutu",
     "retentionPrefix": "Cikakken bayanin tsawon lokacin adana bayanai, hakkokinka, da hanyoyin tuntuɓa suna cikin",
@@ -3379,12 +3366,6 @@
     "productAnalyticsWhat": "Abubuwan da ke faruwa a manhaja (buɗewa, shafukan da aka duba, amfani da fasaloli), nau'in na'ura, da sigar manhaja.",
     "productAnalyticsWhy": "Don auna yadda manhajar ke aiki da fahimtar yadda ake amfani da fasaloli.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Hotunan allo lokacin da kuskure ya faru, da rikodin wasu 'yan zamanni. An ɓoye rubutu da hotuna a cikinsu.",
-    "errorScreenshotsWhy": "Don ganin abin da manhajar ta nuna lokacin da matsala ta faru.",
-    "performanceProfilingTitle": "Samar da bayanan karfin yin aiki",
-    "performanceProfilingWhat": "Bayanan CPU daga 'yan zamanni kaɗan, tare da sunayen ayyuka da jerin kira.",
-    "performanceProfilingWhy": "Don gano da gyara lambar da ke jinkirta manhajar.",
-    "performanceProfilingNote": "Bayanan suna ɗauke da sunayen ayyuka da jerin kira kawai, ba a taɓa haɗa umarninka ko abubuwan tattaunawarka ba.",
     "installAttributionWhat": "Inda aka samo manhaja da lambobin tantance kamfen ɗin talla.",
     "installAttributionWhy": "Don fahimtar hanyoyin da ke kawo sabbin masu amfani.",
     "installAttributionWho": "AppsFlyer.",
@@ -3897,7 +3878,8 @@
     "signInTimedOut": "Wa'adin shiga ya ƙare. Sake gwadawa.",
     "tooManySignInAttempts": "An yi ƙoƙarin shiga da yawa. Jira ɗan lokaci ka sake gwadawa.",
     "emailLinkSent": "Mun aika maka da hanyar haɗi ta shiga zuwa imel ɗinka. Buɗe ta don shiga, ko kuma yi amfani da '$t(login.moreSignInOptions)'.",
-    "emailCodesStopped": "Lambobin shiga ba su samuwa na ɗan lokaci ga wannan imel ɗin. Yi amfani da hanyar haɗi ta shiga da ke cikin akwatin saƙonka ko kuma '$t(login.moreSignInOptions)'."
+    "emailCodesStopped": "Lambobin shiga ba su samuwa na ɗan lokaci ga wannan imel ɗin. Yi amfani da hanyar haɗi ta shiga da ke cikin akwatin saƙonka ko kuma '$t(login.moreSignInOptions)'.",
+    "grantLimit": "Akwai shiga masu aiki da yawa. Fita daga wata na'ura a app.kilo.ai/account/sessions kuma ka sake gwadawa bayan kimanin mintuna 20."
   },
   "models": {
     "auto": {
@@ -4978,7 +4960,23 @@
     "historyPartialNotice": "Amfanin kafin {{date}} bai samu ba tukuna, don haka waɗannan jimillolin na iya zama ba cikakku ba.",
     "historyNotBuiltNotice": "Tarihin amfani bai samu ba tukuna.",
     "viewDetails": "Duba bayanan amfani",
-    "orgSelfEntryTitle": "Amfanin ku"
+    "orgSelfEntryTitle": "Amfanin ku",
+    "viewPicker": "Kallon amfani",
+    "compute": {
+      "title": "Cajin lissafin kwamfuta",
+      "groupPicker": "Rarraba cajin lissafin kwamfuta",
+      "byDay": "Ta rana",
+      "bySession": "Ta zaman",
+      "payerPersonal": "Asusun sirri",
+      "payerNotice": "An biya ta: {{payer}}. Ana jera cajin samfura daban. Kwanakin suna amfani da UTC.",
+      "emptyTitle": "Babu cajin lissafin kwamfuta a wannan lokaci.",
+      "truncated": "Akwai ƙarin caji. Zaɓi ɗan gajeren lokaci don duba su.",
+      "sharedSession": "Lissafin kwamfuta da aka raba ko ba a sanya ba",
+      "unassignedMember": "Ba a sanya ba",
+      "page": "Shafi {{page}} · Har zuwa layuka 100",
+      "previous": "Baya",
+      "next": "Gaba"
+    }
   },
   "integrations": {
     "title": "Haɗe-haɗe",
@@ -5246,5 +5244,24 @@
       "notifications": "sanarwa|faɗakarwa",
       "privacy": "nazari|bibiyar bayanai|sirri"
     }
+  },
+  "codingPlans": {
+    "title": "Tsare-tsaren Coding",
+    "profileSubtitle": "Duba rajistocin ku na Tsare-tsaren Coding",
+    "intro": "Tsare-tsaren masu bayarwa da ake biya da Kilo Credits.",
+    "emptyTitle": "Babu Tsare-tsaren Coding",
+    "emptyDescription": "Tsare-tsaren Coding da kuka yi rajista da su za su bayyana a nan.",
+    "sectionLive": "Tsare-tsare masu aiki",
+    "sectionEnded": "Tsare-tsaren da suka ƙare",
+    "statusCanceled": "An soke",
+    "priceMonthly": "{{amount}} a kowane wata",
+    "priceForDays": "{{amount}} kowane {{days}} kwanaki",
+    "billingDateEndedAt": "An ƙare a",
+    "billingDateGraceExpires": "Lokacin jinkiri ya ƙare",
+    "billingDateAccessEnds": "Damar shiga ta ƙare",
+    "billingDateRenewsAt": "Ana sabunta shi a",
+    "attentionPastDue": "Ana buƙatar sake biyan kuɗi kafin {{date}}.",
+    "attentionPendingCancellation": "Damar shiga za ta kasance tana aiki har zuwa {{date}}.",
+    "staleRefresh": "Ba a iya sabunta Tsare-tsaren Coding ɗinku ba."
   }
 }

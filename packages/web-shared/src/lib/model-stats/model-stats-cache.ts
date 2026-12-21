@@ -1,13 +1,12 @@
 import 'server-only';
 
-import { ENKRYPT_PUBLICATION_ENABLED } from '@kilocode/web-shared/lib/config.server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { enkrypt_sync_state, modelStats, type ModelStats } from '@kilocode/db/schema';
 import { desc, eq, sql } from 'drizzle-orm';
 import { requireCustomLlmsById } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 
-const CACHE_TTL_MS = 5 * 60 * 1000;
+export const MODEL_STATS_CACHE_TTL_MS = 5 * 60 * 1000;
 const FAILURE_RETRY_MS = 15 * 1000;
 
 /** The read client a caller loads the snapshot with; `db` is the Frankfurt primary. */
@@ -42,6 +41,19 @@ type CacheState = {
 const cacheByClient = new Map<ModelStatsLoadClient, CacheState>();
 let generation = 0;
 
+type ModelStatsCacheInvalidationListener = () => void;
+const cacheInvalidationListeners = new Set<ModelStatsCacheInvalidationListener>();
+
+/** Registers a callback that clears derived caches whenever model stats are invalidated. */
+export function onModelStatsCacheInvalidate(
+  listener: ModelStatsCacheInvalidationListener
+): () => void {
+  cacheInvalidationListeners.add(listener);
+  return () => {
+    cacheInvalidationListeners.delete(listener);
+  };
+}
+
 function cacheFor(fromDb: ModelStatsLoadClient): CacheState {
   const existing = cacheByClient.get(fromDb);
   if (existing) return existing;
@@ -52,17 +64,10 @@ function cacheFor(fromDb: ModelStatsLoadClient): CacheState {
 
 export function isModelStatsSnapshotFresh(snapshot: ModelStatsCacheMetadata): boolean {
   const age = Date.now() - snapshot.observedAt;
-  return snapshot.generation === generation && age >= 0 && age < CACHE_TTL_MS;
+  return snapshot.generation === generation && age >= 0 && age < MODEL_STATS_CACHE_TTL_MS;
 }
 
 async function loadEntries(fromDb: ModelStatsLoadClient): Promise<ModelStatsCacheEntry[]> {
-  if (!ENKRYPT_PUBLICATION_ENABLED) {
-    const rows = await fromDb
-      .select({ stat: modelStats })
-      .from(modelStats)
-      .orderBy(desc(modelStats.codingIndex));
-    return rows.map(row => ({ ...row, verification: undefined }));
-  }
   return fromDb
     .select({
       stat: modelStats,
@@ -146,4 +151,5 @@ export function invalidateModelStatsCache(): void {
     state.inFlight = null;
     state.failure = null;
   }
+  for (const listener of cacheInvalidationListeners) listener();
 }

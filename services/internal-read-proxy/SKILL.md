@@ -1,6 +1,6 @@
 ---
 name: internal-read-proxy
-description: Use Kilo's read-only internal-read-proxy once a human has minted and configured a scoped token. Covers querying Postgres read replica (db), Axiom (axiom), Sentry (sentry), R2 (r2), and Cloudflare Analytics Engine (analytics-engine) via scripts/kilo-read.mjs or HTTP.
+description: Use Kilo's read-only internal-read-proxy once a human has minted and configured a scoped token. Covers querying Postgres read replica (db), Axiom (axiom), Sentry (sentry), R2 (r2), Cloudflare Analytics Engine (analytics-engine), Pylon support issues (pylon), and PostHog feature flags (posthog) via scripts/kilo-read.mjs or HTTP.
 ---
 
 # Internal Read Proxy (Bot Skill)
@@ -33,10 +33,12 @@ service (see [`README.md`](./README.md)).
 | `sentry` | `sentry` | `/v1/sentry/projects/list`, `/v1/sentry/issues/list`, `/v1/sentry/issues/get`, `/v1/sentry/issues/events`, `/v1/sentry/events/get`, `/v1/sentry/releases/get` |
 | `r2` | `r2` | `/v1/r2/list`, `/v1/r2/head`, `/v1/r2/get` |
 | `analytics-engine` | `ae` | `/v1/analytics-engine/sql` |
+| `pylon` | `pylon` | `/v1/pylon/issues/search`, `/v1/pylon/issues/get`, `/v1/pylon/issues/messages` |
+| `posthog` | `posthog` | `/v1/posthog/flags/list`, `/v1/posthog/flags/get`, `/v1/posthog/flags/status`, `/v1/posthog/flags/dependents`, `/v1/posthog/flags/scheduled-changes` |
 
 ## Common CLI Invocations
 
-Prefer `--json` for `sql`, `apl`, `sentry`, and `ae` when parsing output programmatically (`explain`
+Prefer `--json` for `sql`, `apl`, `sentry`, `ae`, `pylon`, and `posthog` when parsing output programmatically (`explain`
 and `r2` already print JSON and accept `--json`). Run `node scripts/kilo-read.mjs --help` for all flags.
 
 ```sh
@@ -61,6 +63,18 @@ node scripts/kilo-read.mjs r2 get <bucket> <key> --offset 0 --length 4096
 
 # Cloudflare Analytics Engine SQL
 node scripts/kilo-read.mjs ae "SHOW TABLES" --json
+
+# Pylon support issues (redacted projections; windows up to 35 days, paged by --cursor)
+node scripts/kilo-read.mjs pylon search --days 30 --time-field updated_at --limit 100 --json
+node scripts/kilo-read.mjs pylon get <issue-id> --json
+node scripts/kilo-read.mjs pylon messages <issue-id> --limit 50 --json
+
+# PostHog feature flags (read-only, privacy-projected metadata of one pinned project)
+node scripts/kilo-read.mjs posthog flags --active STALE --limit 50 --offset 0 --json
+node scripts/kilo-read.mjs posthog flag <flag-id> --json
+node scripts/kilo-read.mjs posthog status <flag-id> --json
+node scripts/kilo-read.mjs posthog dependents <flag-id> --json
+node scripts/kilo-read.mjs posthog scheduled-changes <flag-id> --json
 ```
 
 For raw HTTP requests instead of the CLI, send `POST` to `https://internal-read-proxy.kiloapps.io<path>`
@@ -74,8 +88,8 @@ error codes:
 | Area | Location |
 |---|---|
 | Human setup & token provisioning | `services/internal-read-proxy/README.md` |
-| Schemas, paths, allowlists, limits, error unions | `packages/sts-contracts/src/internal-read-proxy.ts`, `packages/sts-contracts/src/internal-read-proxy-{axiom,sentry,r2,analytics-engine}.ts` |
+| Schemas, paths, allowlists, limits, error unions | `packages/sts-contracts/src/internal-read-proxy.ts`, `packages/sts-contracts/src/internal-read-proxy-{axiom,sentry,r2,analytics-engine,pylon,posthog}.ts` |
 | R2 bucket catalog | `packages/sts-contracts/src/internal-read-proxy-r2-buckets.ts` |
 | CLI implementation | `scripts/kilo-read.mjs`, `scripts/kilo-read/` |
-| Worker routing, auth, and backends | `services/internal-read-proxy/src/routes.ts`, `services/internal-read-proxy/src/{db,axiom,sentry,r2,analytics-engine}/` |
+| Worker routing, auth, and backends | `services/internal-read-proxy/src/routes.ts`, `services/internal-read-proxy/src/{db,axiom,sentry,r2,analytics-engine,pylon,posthog}/` |
 | Postgres read-only role and table grants | `services/sts/sql/setup-internal-read-proxy.sql` |

@@ -5,6 +5,7 @@ import {
   aasaComponents,
   androidPathPatterns,
   parseKiloWebPath,
+  parseKiloWebUrl,
   resolveIncomingUrl,
   webPathToAppPath,
 } from './routes';
@@ -459,6 +460,39 @@ describe('parseKiloWebPath', () => {
   it('accepts a numeric port and rejects a non-numeric one', () => {
     expect(parseKiloWebPath('https://app.kilo.ai:443/profile')).toBe('/profile');
     expect(parseKiloWebPath('https://app.kilo.ai:not_a_port/profile')).toBeNull();
+  });
+});
+
+describe('parseKiloWebUrl', () => {
+  it('returns the normalised path and query in one parse', () => {
+    expect(parseKiloWebUrl(`${WEB}/cloud/sessions/ses_1?at=msg_42#section`)).toEqual({
+      webPath: '/cloud/sessions/ses_1',
+      query: 'at=msg_42',
+    });
+    expect(parseKiloWebUrl('kiloapp:///profile?foo=1')).toEqual({
+      webPath: '/profile',
+      query: 'foo=1',
+    });
+  });
+
+  it('returns a null query when there is no query or it sits inside a fragment', () => {
+    expect(parseKiloWebUrl(`${WEB}/profile`)).toEqual({ webPath: '/profile', query: null });
+    expect(parseKiloWebUrl(`${WEB}/profile#section?at=msg_42`)).toEqual({
+      webPath: '/profile',
+      query: null,
+    });
+  });
+
+  it('matches parseKiloWebPath for rejected and malformed inputs', () => {
+    for (const raw of [
+      '',
+      'not a url',
+      'ftp://app.kilo.ai/profile?at=msg_42',
+      'https://evil.example.com/profile?at=msg_42',
+    ]) {
+      expect(parseKiloWebUrl(raw)).toBeNull();
+      expect(parseKiloWebPath(raw)).toBeNull();
+    }
   });
 });
 

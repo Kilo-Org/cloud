@@ -62,6 +62,18 @@ describe('native v2 failure attribution', () => {
       'managed_provider_unavailable',
     ],
     [
+      // The response stream had already started, so its status is 200 and the
+      // message is the only evidence that a model frame did not decode.
+      {
+        type: 'provider.invalid-output',
+        message: 'Invalid kilo/openai-responses stream event',
+        status: 200,
+      },
+      'provider_unavailable',
+      'provider',
+      'managed_provider_unavailable',
+    ],
+    [
       { type: 'unknown', message: 'Request failed', name: 'ContextOverflowError' },
       'context_limit',
       'provider',
@@ -211,6 +223,60 @@ describe('native v2 failure attribution', () => {
       })
     ).toMatchObject({ event: { data: { error: { type: 'tool.execution' } } } });
     expect(classifyAssistantFailure(nativeTurnError(error)).reason).toBe('unknown');
+  });
+});
+
+describe('malformed provider stream', () => {
+  const MALFORMED_STREAM_MESSAGE = 'Invalid kilo/openai-responses stream event';
+
+  // The runtime's reason message, another managed route, and the error-class
+  // prefix its cause chain adds. All of them name a model frame the runtime
+  // could not decode, so the cause is the model-serving path.
+  it.each([
+    ['the observed reason message', MALFORMED_STREAM_MESSAGE],
+    ['another managed route', 'Invalid kilo/openrouter stream event'],
+    [
+      'the runtime error-class prefix',
+      `AI.Error.InvalidProviderOutput: ${MALFORMED_STREAM_MESSAGE}`,
+    ],
+  ])('classifies %s as a provider failure', (_label, text) => {
+    for (const source of [
+      text,
+      { name: 'APIError', data: { statusCode: 200, message: text } },
+      nativeTurnError({ type: 'provider.invalid-output', message: text, status: 200 }),
+    ]) {
+      const failure = classifyAssistantFailure(source, 'managed');
+      expect(failure).toEqual({
+        reason: 'provider_unavailable',
+        providerOwnership: 'managed',
+        safeMessage: 'Assistant service is unavailable',
+      });
+      expect(projectSafeAssistantError(source)).toBe('Assistant service is unavailable');
+      expect(classifyAssistantFailure(failure.safeMessage, 'managed')).toEqual(failure);
+      expect(
+        classifyCloudAgentFailure({
+          source: 'run',
+          stage: 'agent_activity',
+          code: 'assistant_error',
+          assistantReason: failure.reason,
+          providerOwnership: failure.providerOwnership,
+        })
+      ).toEqual({ responsibility: 'provider', reason: 'managed_provider_unavailable' });
+    }
+  });
+
+  // A message that only quotes the sentence, or names a stream event without a
+  // runtime route, keeps its own unattributed cause.
+  it.each([
+    `Request failed: ${MALFORMED_STREAM_MESSAGE}`,
+    `${MALFORMED_STREAM_MESSAGE} from the upstream gateway`,
+    'Invalid stream event',
+    'Invalid kilo/openai-responses stream events',
+  ])('keeps the quoted or partial text %s unknown', text => {
+    expect(
+      classifyAssistantFailure({ name: 'APIError', data: { statusCode: 200, message: text } })
+        .reason
+    ).toBe('unknown');
   });
 });
 

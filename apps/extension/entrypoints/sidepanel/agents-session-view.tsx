@@ -1,6 +1,6 @@
 /* eslint-disable import/max-dependencies */
 /* eslint-disable max-lines -- Cohesive single view component; splitting would reduce clarity */
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useAtomValue } from 'jotai';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { JSX } from 'react';
@@ -9,6 +9,7 @@ import { AlertTriangle, ArrowLeft, GitPullRequest } from 'lucide-react';
 import { MESSAGE_SENT_EVENT, captureEvent } from '@/src/shared/analytics';
 import { getKiloApiBaseUrl } from '@/src/shared/kilo-api-url';
 import { isGatewayModelId } from '@/src/shared/model-picker-rows';
+import { MODEL_PREFERENCES_QUERY_ROOT } from '@/src/shared/side-panel-query-options';
 import { displayRepoName } from './agents-format';
 import type { SignedInAccount } from '@/src/shared/account-credential';
 import { useAccountCredential } from './account-credential-context';
@@ -57,6 +58,44 @@ const statusIndicatorClass = (type: string): string => {
   }
   return 'border-border bg-surface-selected text-foreground-muted';
 };
+
+const BANNER_ACTION_CLASS =
+  'shrink-0 rounded-md border border-border bg-surface-overlay px-3 py-1 type-label text-foreground-on-secondary transition hover:bg-surface-hover outline-none focus-visible:ring-2 focus-visible:ring-brand-primary-ring';
+
+const creditsUrl = (organizationId: string | null): string => {
+  const baseUrl = getKiloApiBaseUrl();
+  return organizationId === null
+    ? `${baseUrl}/credits`
+    : `${baseUrl}/organizations/${encodeURIComponent(organizationId)}`;
+};
+
+const AddCreditsLink = ({ organizationId }: { organizationId: string | null }): JSX.Element => (
+  <a
+    className={BANNER_ACTION_CLASS}
+    href={creditsUrl(organizationId)}
+    rel="noopener noreferrer"
+    target="_blank"
+  >
+    Add credits
+  </a>
+);
+
+const RetryButton = ({
+  disabled,
+  onClick,
+}: {
+  disabled: boolean;
+  onClick: () => void;
+}): JSX.Element => (
+  <button
+    className={`${BANNER_ACTION_CLASS} disabled:opacity-50`}
+    disabled={disabled}
+    onClick={onClick}
+    type="button"
+  >
+    {disabled ? 'Retrying…' : 'Retry'}
+  </button>
+);
 
 // eslint-disable-next-line max-lines -- Single cohesive view component; splitting would reduce clarity
 export const AgentsSessionView = ({
@@ -186,14 +225,11 @@ export const AgentsSessionView = ({
     }
   }, [isStreaming, error]);
 
-  const handleSend = useCallback(
-    async (text: string) => {
-      setRetrySucceeded(false);
-      setIsSending(true);
+  const submitPrompt = useCallback(
+    async (text: string): Promise<boolean> => {
       const rawMode = sessionConfig?.mode ?? '';
-      const rawModel = sessionConfig?.model ?? '';
       const mode = rawMode === '' ? 'code' : rawMode;
-      const model = rawModel === '' ? '' : rawModel;
+      const model = sessionConfig?.model ?? '';
       const variant = sessionConfig?.variant ?? undefined;
       try {
         const ok = await manager.send({
@@ -208,15 +244,26 @@ export const AgentsSessionView = ({
         if (ok) {
           captureEvent(MESSAGE_SENT_EVENT, { mode: 'agents' });
           setRetrySucceeded(true);
-        } else {
-          setIsSending(false);
         }
+        return ok;
       } catch {
         // Keep failedPrompt row visible — the SDK sets error atom, caller retains card.
-        setIsSending(false);
+        return false;
       }
     },
     [manager, sessionConfig]
+  );
+
+  const handleSend = useCallback(
+    async (text: string) => {
+      setRetrySucceeded(false);
+      setIsSending(true);
+      const ok = await submitPrompt(text);
+      if (!ok) {
+        setIsSending(false);
+      }
+    },
+    [submitPrompt]
   );
 
   const handleStop = useCallback(() => {
@@ -242,29 +289,13 @@ export const AgentsSessionView = ({
     }
     setRetryingPrompt(true);
     try {
-      const variant = sessionConfig?.variant ?? undefined;
-      const retryRawMode = sessionConfig?.mode ?? '';
-      const retryRawModel = sessionConfig?.model ?? '';
-      const ok = await manager.send({
-        payload: {
-          mode: retryRawMode === '' ? 'code' : retryRawMode,
-          model: retryRawModel === '' ? '' : retryRawModel,
-          prompt: failedPrompt,
-          type: 'prompt',
-          ...(variant === undefined ? {} : { variant }),
-        },
-      });
-      if (ok) {
-        captureEvent(MESSAGE_SENT_EVENT, { mode: 'agents' });
-        setRetrySucceeded(true);
+      if (await submitPrompt(failedPrompt)) {
         manager.clearError();
       }
-    } catch {
-      // Keep failedPrompt row visible — the SDK sets error atom, caller retains card.
     } finally {
       setRetryingPrompt(false);
     }
-  }, [failedPrompt, manager, sessionConfig]);
+  }, [failedPrompt, manager, submitPrompt]);
 
   const readOpenFailure = useCallback((): string | null => {
     const atomError = store.get(manager.atoms.error);
@@ -324,6 +355,7 @@ export const AgentsSessionView = ({
   }, [manager]);
 
   const credential = useAccountCredential();
+  const queryClient = useQueryClient();
   const auth = useMemo(
     (): SignedInAccount => ({ email: undefined, identity: credential.identity }),
     [credential.identity]
@@ -368,6 +400,7 @@ export const AgentsSessionView = ({
     mutationFn: (input: { model: string }) =>
       // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- tRPC mutation input union
       trpcClient.modelPreferences.setLastSelected.mutate(input as never),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: MODEL_PREFERENCES_QUERY_ROOT }),
   });
 
   const handleModelChange = useCallback(
@@ -466,6 +499,56 @@ export const AgentsSessionView = ({
   const gitBranch = fetchedSessionData?.gitBranch;
   const hasRepoInfo = (repository ?? '') !== '' || (gitBranch ?? '') !== '';
   const associatedPr = fetchedSessionData?.associatedPr ?? null;
+  const canRetrySwitch =
+    !isTerminalStatusError && !retryFailed && (failedPrompt === null || retrySucceeded);
+  const retryFailedNote =
+    retryFailed && !isTerminalStatusError ? (
+      <p className="mt-1 break-words">
+        Retrying did not help. Go back to the session list and start a new session.
+      </p>
+    ) : null;
+  const statusActions = ((): JSX.Element | null => {
+    if (isCreditsStatus) {
+      return <AddCreditsLink organizationId={organizationId} />;
+    }
+    if (statusIndicator?.type !== 'error') {
+      return null;
+    }
+    return (
+      <div className="flex shrink-0 items-center gap-2">
+        <button
+          className="type-label underline outline-none transition hover:text-foreground focus-visible:ring-2 focus-visible:ring-brand-primary-ring"
+          onClick={handleDismissError}
+          type="button"
+        >
+          Dismiss
+        </button>
+        {isTerminalStatusError ? (
+          <button
+            className={BANNER_ACTION_CLASS}
+            onClick={() => {
+              onBack();
+            }}
+            type="button"
+          >
+            Back to sessions
+          </button>
+        ) : null}
+        {canRetrySwitch ? (
+          <RetryButton disabled={retryingSwitch} onClick={handleRetrySwitchSession} />
+        ) : null}
+      </div>
+    );
+  })();
+  const errorActions = ((): JSX.Element | null => {
+    if (isCreditsError) {
+      return <AddCreditsLink organizationId={organizationId} />;
+    }
+    if (!canRetrySwitch) {
+      return null;
+    }
+    return <RetryButton disabled={retryingSwitch} onClick={handleRetrySwitchSession} />;
+  })();
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -524,70 +607,12 @@ export const AgentsSessionView = ({
         >
           <div className="flex items-start justify-between gap-2">
             <span className="min-w-0 break-words">{statusIndicator.message}</span>
-            {(() => {
-              if (isCreditsStatus) {
-                return (
-                  <a
-                    className="shrink-0 rounded-md border border-border bg-surface-overlay px-3 py-1 type-label text-foreground-on-secondary transition hover:bg-surface-hover outline-none focus-visible:ring-2 focus-visible:ring-brand-primary-ring"
-                    href={
-                      organizationId === null
-                        ? `${getKiloApiBaseUrl()}/credits`
-                        : `${getKiloApiBaseUrl()}/organizations/${encodeURIComponent(organizationId)}`
-                    }
-                    rel="noopener noreferrer"
-                    target="_blank"
-                  >
-                    Add credits
-                  </a>
-                );
-              }
-              if (statusIndicator.type !== 'error') {
-                return null;
-              }
-              const canRetry =
-                !isTerminalStatusError && !retryFailed && (failedPrompt === null || retrySucceeded);
-              return (
-                <div className="flex shrink-0 items-center gap-2">
-                  <button
-                    className="type-label underline outline-none transition hover:text-foreground focus-visible:ring-2 focus-visible:ring-brand-primary-ring"
-                    onClick={handleDismissError}
-                    type="button"
-                  >
-                    Dismiss
-                  </button>
-                  {isTerminalStatusError ? (
-                    <button
-                      className="rounded-md border border-border bg-surface-overlay px-3 py-1 type-label text-foreground-on-secondary transition hover:bg-surface-hover outline-none focus-visible:ring-2 focus-visible:ring-brand-primary-ring"
-                      onClick={() => {
-                        onBack();
-                      }}
-                      type="button"
-                    >
-                      Back to sessions
-                    </button>
-                  ) : null}
-                  {canRetry ? (
-                    <button
-                      className="rounded-md border border-border bg-surface-overlay px-3 py-1 type-label text-foreground-on-secondary transition hover:bg-surface-hover outline-none focus-visible:ring-2 focus-visible:ring-brand-primary-ring disabled:opacity-50"
-                      disabled={retryingSwitch}
-                      onClick={handleRetrySwitchSession}
-                      type="button"
-                    >
-                      {retryingSwitch ? 'Retrying…' : 'Retry'}
-                    </button>
-                  ) : null}
-                </div>
-              );
-            })()}
+            {statusActions}
           </div>
           {statusIndicator.detail === undefined ? null : (
             <p className="mt-1 break-words text-foreground-muted">{statusIndicator.detail}</p>
           )}
-          {statusIndicator.type === 'error' && retryFailed && !isTerminalStatusError ? (
-            <p className="mt-1 break-words">
-              Retrying did not help. Go back to the session list and start a new session.
-            </p>
-          ) : null}
+          {statusIndicator.type === 'error' ? retryFailedNote : null}
         </div>
       )}
 
@@ -610,47 +635,9 @@ export const AgentsSessionView = ({
           <div className="flex items-start gap-2">
             <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-status-red-400" />
             <span className="min-w-0 flex-1 type-label text-status-red-400">{error}</span>
-            {(() => {
-              if (isCreditsError) {
-                return (
-                  <a
-                    className="shrink-0 rounded-md border border-border bg-surface-overlay px-3 py-1 type-label text-foreground-on-secondary transition hover:bg-surface-hover outline-none focus-visible:ring-2 focus-visible:ring-brand-primary-ring"
-                    href={
-                      organizationId === null
-                        ? `${getKiloApiBaseUrl()}/credits`
-                        : `${getKiloApiBaseUrl()}/organizations/${encodeURIComponent(organizationId)}`
-                    }
-                    rel="noopener noreferrer"
-                    target="_blank"
-                  >
-                    Add credits
-                  </a>
-                );
-              }
-              if (
-                !retryFailed &&
-                !isTerminalStatusError &&
-                (failedPrompt === null || retrySucceeded)
-              ) {
-                return (
-                  <button
-                    className="shrink-0 rounded-md border border-border bg-surface-overlay px-3 py-1 type-label text-foreground-on-secondary transition hover:bg-surface-hover outline-none focus-visible:ring-2 focus-visible:ring-brand-primary-ring disabled:opacity-50"
-                    disabled={retryingSwitch}
-                    onClick={handleRetrySwitchSession}
-                    type="button"
-                  >
-                    {retryingSwitch ? 'Retrying…' : 'Retry'}
-                  </button>
-                );
-              }
-              return null;
-            })()}
+            {errorActions}
           </div>
-          {retryFailed && !isTerminalStatusError && statusIndicator?.type !== 'error' ? (
-            <p className="mt-1 break-words">
-              Retrying did not help. Go back to the session list and start a new session.
-            </p>
-          ) : null}
+          {statusIndicator?.type === 'error' ? null : retryFailedNote}
         </div>
       )}
 
@@ -661,16 +648,12 @@ export const AgentsSessionView = ({
             <span className="min-w-0 truncate type-label text-status-red-400">
               Message failed to send.
             </span>
-            <button
-              className="shrink-0 rounded-md border border-border bg-surface-overlay px-3 py-1 type-label text-foreground-on-secondary transition hover:bg-surface-hover outline-none focus-visible:ring-2 focus-visible:ring-brand-primary-ring disabled:opacity-50"
+            <RetryButton
               disabled={retryingPrompt}
               onClick={() => {
                 void handleRetryFailedPrompt();
               }}
-              type="button"
-            >
-              {retryingPrompt ? 'Retrying…' : 'Retry'}
-            </button>
+            />
           </div>
         </div>
       ) : null}

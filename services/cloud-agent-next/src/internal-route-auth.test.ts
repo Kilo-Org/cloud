@@ -94,8 +94,7 @@ describe('INTERNAL_ROUTES', () => {
 
   it('gives each HTTP route its own STS label', () => {
     const labels = Object.values(INTERNAL_ROUTES).map(route => route.label);
-    expect(labels).toHaveLength(10);
-    expect(new Set(labels).size).toBe(10);
+    expect(new Set(labels).size).toBe(labels.length);
   });
 });
 
@@ -187,36 +186,16 @@ describe('requireInternalApi, STS', () => {
     vi.spyOn(console, 'log');
     stubKeySet(signer);
     const response = await call(
-      'byocSnapshotBuildStart',
+      'byocAwsSetup',
       {
         [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: await token({
-          scope: INTERNAL_ROUTES.byocSnapshotBuildStart.scope,
+          scope: INTERNAL_ROUTES.byocAwsSetup.scope,
         }),
       },
       STS
     );
     expect(response.status).toBe(200);
-    expect(observed()).toEqual([
-      { route: 'byoc_snapshot_build_start', auth: 'sts', caller: 'web' },
-    ]);
-  });
-
-  it('labels the two enrollment routes apart though they share one scope', async () => {
-    vi.spyOn(console, 'log');
-    stubKeySet(signer);
-    const credential = await token({ scope: 'cloud-agent-next:byoc-enrollment.read' });
-    for (const route of ['byocEnrollmentOrganizationRead', 'byocEnrollmentUserRead'] as const) {
-      const response = await call(
-        route,
-        { [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: credential },
-        STS
-      );
-      expect(response.status).toBe(200);
-    }
-    expect(observed()).toEqual([
-      { route: 'byoc_enrollment_organization_read', auth: 'sts', caller: 'web' },
-      { route: 'byoc_enrollment_user_read', auth: 'sts', caller: 'web' },
-    ]);
+    expect(observed()).toEqual([{ route: 'byoc_aws_setup', auth: 'sts', caller: 'web' }]);
   });
 
   it('refuses another route scope, another audience or a non-web workload with 403', async () => {

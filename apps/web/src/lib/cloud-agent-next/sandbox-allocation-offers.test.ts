@@ -52,7 +52,7 @@ const capabilities = {
   defaultDestination: getSandboxAllocationRequest('cloudflare-containers-standard-3'),
   options: [
     { allocation: getSandboxAllocationRequest('cloudflare-containers-standard-3') },
-    { allocation: getSandboxAllocationRequest('vercel-small') },
+    { allocation: getSandboxAllocationRequest('aws-ec2-4g') },
   ],
 };
 
@@ -148,6 +148,7 @@ it('mints one tenant scope and sends exactly one unbatched GET without legacy cr
     webSessionId: sid,
     target: { scope, org: organizationId },
     setup: expect.objectContaining({ environment: 'development' }),
+    signal: expect.any(AbortSignal),
   });
   expect(mockLegacyMint).not.toHaveBeenCalled();
   expect(mockLegacyOptions).not.toHaveBeenCalled();
@@ -206,6 +207,43 @@ it.each([
     repositoryType: 'github',
   });
   expect(mockSetup).not.toHaveBeenCalled();
+});
+
+it('mints one control token across multiple capability views in one request', async () => {
+  const context = { user, headersList: new Headers() };
+  mockLegacyOptions.mockResolvedValue(capabilities);
+
+  await loadSandboxCapabilities(context, organizationId);
+  await loadSandboxCapabilities(context, organizationId, 'github');
+  await loadSandboxCapabilities(context, organizationId, 'gitlab');
+
+  expect(mockLegacyMint).toHaveBeenCalledTimes(1);
+  expect(mockLegacyMint).toHaveBeenCalledWith(user, 'cloud-agent-next', {
+    headers: context.headersList,
+    organizationId,
+    tokenSource: 'cloud-agent',
+  });
+  expect(mockLegacyOptions).toHaveBeenCalledTimes(3);
+});
+
+it('isolates control tokens across requests and organizations and retries failures', async () => {
+  const firstContext = { user, headersList: new Headers() };
+  const secondContext = { user, headersList: new Headers() };
+  mockLegacyOptions.mockResolvedValue(capabilities);
+
+  await loadSandboxCapabilities(firstContext, organizationId);
+  await loadSandboxCapabilities(firstContext, organizationId.toUpperCase(), 'github');
+  await loadSandboxCapabilities(firstContext, '11111111-2222-4333-8444-555555555555');
+  await loadSandboxCapabilities(secondContext, organizationId);
+  expect(mockLegacyMint).toHaveBeenCalledTimes(3);
+
+  mockLegacyMint.mockRejectedValueOnce(new Error('temporarily unavailable'));
+  const retryContext = { user, headersList: new Headers() };
+  await expect(loadSandboxCapabilities(retryContext, organizationId)).rejects.toThrow(
+    'temporarily unavailable'
+  );
+  await loadSandboxCapabilities(retryContext, organizationId);
+  expect(mockLegacyMint).toHaveBeenCalledTimes(5);
 });
 
 it.each([
@@ -271,9 +309,7 @@ describe('assertReviewAllocationOffered', () => {
   });
 
   it('accepts an allocation the owner is offered', () => {
-    expect(() =>
-      assertReviewAllocationOffered(capabilities, 'vercel-small', 'github')
-    ).not.toThrow();
+    expect(() => assertReviewAllocationOffered(capabilities, 'aws-ec2-4g', 'github')).not.toThrow();
   });
 
   it('refuses a Kilo-hosted size the review offers mark unavailable', () => {
@@ -299,23 +335,28 @@ describe('assertReviewAllocationOffered', () => {
   });
 
   it('refuses an allocation with the offer reason the picker shows', () => {
-    const reason = 'This session needs a newer Vercel runtime.';
-    const stale = {
+    const reason = 'Connect AWS BYOC in Cloud Agent settings to use AWS compute';
+    const unavailable = {
       enabled: true,
       options: [
         {
-          allocation: getSandboxAllocationRequest('vercel-small'),
+          allocation: getSandboxAllocationRequest('aws-ec2-4g'),
           unavailableReason: reason,
         },
       ],
     };
 
-    expect(() => assertReviewAllocationOffered(stale, 'vercel-small', 'github')).toThrow(reason);
+    expect(() => assertReviewAllocationOffered(unavailable, 'aws-ec2-4g', 'github')).toThrow(
+      reason
+    );
   });
 
-  it('refuses an unselectable legacy key', () => {
-    expect(() =>
-      assertReviewAllocationOffered(capabilities, 'cloudflare-single', 'github')
-    ).toThrow('This sandbox allocation is no longer offered');
-  });
+  it.each(['cloudflare-single', 'vercel-small'] as const)(
+    'refuses an unselectable legacy key: %s',
+    allocation => {
+      expect(() => assertReviewAllocationOffered(capabilities, allocation, 'github')).toThrow(
+        'This sandbox allocation is no longer offered'
+      );
+    }
+  );
 });

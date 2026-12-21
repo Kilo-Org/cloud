@@ -387,6 +387,21 @@ describe('event retention', () => {
     expect(await readAlarm(stub)).toBe(deadline);
   });
 
+  it('replaces a stale alarm stuck at the persisted prune deadline', async () => {
+    const stub = newSessionStub();
+    await runInDurableObject(stub, async (instance, state) => {
+      const now = Date.now();
+      const stale = now - 10 * 60_000;
+      state.storage.kv.put(EVENT_PRUNE_NEXT_AT_KEY, stale);
+      await state.storage.setAlarm(stale);
+      const setAlarm = vi.spyOn(state.storage, 'setAlarm');
+
+      await instance['scheduleOversizedLogPrune'](now);
+
+      expect(setAlarm).toHaveBeenCalledWith(stale);
+    });
+  });
+
   it('preserves a pending sweep deadline across new prunable writes', async () => {
     const stub = newSessionStub();
     await runInDurableObject(stub, async (instance, state) => {

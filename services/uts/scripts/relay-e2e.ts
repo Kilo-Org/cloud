@@ -27,10 +27,9 @@
  * The run drops and recreates the database `uts_relay_e2e`, applies the migrations and writes its
  * log under a new temporary directory, whose path it prints.
  */
-import { type ChildProcess, spawn } from 'node:child_process';
+import { type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
-  createWriteStream,
   existsSync,
   mkdtempSync,
   readdirSync,
@@ -46,6 +45,7 @@ import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 import pg from 'pg';
 import { z } from 'zod';
+import { createSpawnGuard, startWorker, stopWorker, waitForHttp } from './e2e-worker';
 import { openE2eStore } from './e2e-store';
 
 const PORT = z.coerce
@@ -113,15 +113,14 @@ function admit(): void {
 }
 
 /** Rejects when a Worker process cannot be spawned; the start-up wait races on it. */
-const { promise: spawnFailed, reject: failSpawn } = Promise.withResolvers<never>();
-spawnFailed.catch(() => undefined);
+const spawnFailed = createSpawnGuard();
 
 function startWrangler(appUrl: string): ChildProcess {
   admit();
-  const file = createWriteStream(join(WORK, 'wrangler.log'), { flags: 'a' });
-  const child = spawn(
-    './node_modules/.bin/wrangler',
-    [
+  return startWorker({
+    label: 'wrangler dev',
+    cwd: UTS_DIR,
+    args: [
       'dev',
       '-c',
       'wrangler.dev.jsonc',
@@ -139,80 +138,18 @@ function startWrangler(appUrl: string): ChildProcess {
       '--persist-to',
       STATE,
     ],
-    {
-      cwd: UTS_DIR,
-      detached: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      env: {
-        ...process.env,
-        WRANGLER_REGISTRY_PATH: join(WORK, 'registry'),
-        XDG_CONFIG_HOME: join(WORK, 'xdg'),
-        WRANGLER_SEND_METRICS: 'false',
-        // This run reads only the app binding; Wrangler still checks that each local URL has a
-        // password, so the PAT and replica bindings take the same app login.
-        CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE: appUrl,
-        CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_PAT: appUrl,
-        CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_REPLICA: appUrl,
-      },
-    }
-  );
-  const collect = (chunk: Buffer) => {
-    lines.push(chunk.toString());
-    file.write(chunk);
-  };
-  child.stdout?.on('data', collect);
-  child.stderr?.on('data', collect);
-  child.once('exit', () => file.end());
-  child.once('error', error =>
-    failSpawn(new Error(`wrangler dev did not start: ${error.message}`))
-  );
-  return child;
-}
-
-function waitForExit(child: ChildProcess, ms: number): Promise<boolean> {
-  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true);
-  const { promise, resolve } = Promise.withResolvers<boolean>();
-  const onExit = () => {
-    clearTimeout(timer);
-    resolve(true);
-  };
-  const timer = setTimeout(() => {
-    child.off('exit', onExit);
-    resolve(false);
-  }, ms);
-  child.once('exit', onExit);
-  return promise;
-}
-
-async function stop(child: ChildProcess | undefined): Promise<void> {
-  if (child?.pid === undefined) return;
-  if (child.exitCode === null && child.signalCode === null) {
-    try {
-      process.kill(-child.pid, 'SIGTERM');
-    } catch {
-      // The Worker exited between the check and the signal.
-    }
-  }
-  if (!(await waitForExit(child, 10_000))) {
-    try {
-      process.kill(-child.pid, 'SIGKILL');
-    } catch {
-      // The Worker exited between the check and the signal.
-    }
-    await waitForExit(child, 5000);
-  }
-}
-
-async function waitForHttp(url: string): Promise<void> {
-  for (let attempt = 0; attempt < 90; attempt += 1) {
-    const answered = await fetch(url).then(
-      () => true,
-      () => false
-    );
-    if (answered) return;
-    await Promise.race([sleep(1000), spawnFailed]);
-  }
-  throw new Error(`the Worker did not answer at ${url}`);
+    env: {
+      // This run reads only the app binding; Wrangler still checks that each local URL has a
+      // password, so the PAT and replica bindings take the same app login.
+      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE: appUrl,
+      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_PAT: appUrl,
+      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_REPLICA: appUrl,
+    },
+    workDir: WORK,
+    logFile: join(WORK, 'wrangler.log'),
+    lines,
+    guard: spawnFailed,
+  });
 }
 
 function auditEvent(): Record<string, unknown> {
@@ -330,7 +267,7 @@ const held: { worker?: ChildProcess; admin?: pg.Client; app?: pg.Client; wroteVa
 /** Stops the Worker, deletes the synthetic `.dev.vars` and closes the connections, once. */
 function cleanup(): Promise<void> {
   cleaning ??= (async () => {
-    await stop(held.worker);
+    await stopWorker(held.worker, 10_000);
     if (held.wroteVars) rmSync(VARS_FILE, { force: true });
     await held.app?.end().catch(() => undefined);
     await held.admin?.end().catch(() => undefined);
@@ -368,7 +305,7 @@ async function main(): Promise<void> {
     );
     held.wroteVars = true;
     held.worker = startWrangler(store.urls.app);
-    await waitForHttp(`${BASE}/`);
+    await waitForHttp(`${BASE}/`, `the Worker did not answer at ${BASE}/`, spawnFailed);
     log('wrangler dev', `up on ${BASE}`);
 
     const app = new pg.Client({ connectionString: store.urls.app });

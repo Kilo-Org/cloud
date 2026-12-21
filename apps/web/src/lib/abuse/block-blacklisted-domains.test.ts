@@ -1,7 +1,7 @@
 import '@/tests/setup/mock-device-session-realtime';
 import { closeBlockedAccounts } from '@/lib/auth/device-session-realtime';
-import { describe, it, expect, beforeEach, jest } from '@jest/globals';
-import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
+import { describe, it, expect, beforeEach, afterEach } from '@jest/globals';
+import { cleanupDbForTest, db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { device_sessions, kilocode_users } from '@kilocode/db';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -9,6 +9,21 @@ import {
   backfillBlockBlacklistedDomainsBatch,
   findBlacklistedEmailDomains,
 } from './block-blacklisted-domains';
+
+jest.mock('@kilocode/web-shared/lib/drizzle', () => {
+  const actual = jest.requireActual('@kilocode/web-shared/lib/drizzle');
+  const readDb = new Proxy(
+    {},
+    {
+      get(target, prop, receiver) {
+        if (Reflect.has(target, prop)) return Reflect.get(target, prop, receiver);
+        const value = Reflect.get(actual.readDb, prop, actual.readDb);
+        return typeof value === 'function' ? value.bind(actual.readDb) : value;
+      },
+    }
+  );
+  return { ...actual, readDb };
+});
 
 beforeEach(async () => {
   await cleanupDbForTest();
@@ -31,6 +46,36 @@ async function unblockedMatches(domains: string[]): Promise<string[]> {
 }
 
 describe('findBlacklistedEmailDomains', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('runs the grouped scan on an explicit database handle', async () => {
+    await insertTestUser({ google_user_email: 'a@mailinator.com', email_domain: 'mailinator.com' });
+    const originalSelect = readDb.select.bind(readDb);
+    const replicaSelect = jest.spyOn(readDb, 'select').mockImplementation(originalSelect);
+    const primarySelect = jest.spyOn(db, 'select');
+
+    const rows = await findBlacklistedEmailDomains(['mailinator.com'], readDb);
+
+    expect(rows).toEqual([{ email_domain: 'mailinator.com', count: 1 }]);
+    expect(primarySelect).not.toHaveBeenCalled();
+    expect(replicaSelect).toHaveBeenCalledTimes(1);
+  });
+
+  it('defaults to the primary database when no handle is supplied', async () => {
+    await insertTestUser({ google_user_email: 'a@mailinator.com', email_domain: 'mailinator.com' });
+    const originalSelect = readDb.select.bind(readDb);
+    const replicaSelect = jest.spyOn(readDb, 'select').mockImplementation(originalSelect);
+    const primarySelect = jest.spyOn(db, 'select');
+
+    const rows = await findBlacklistedEmailDomains(['mailinator.com']);
+
+    expect(rows).toEqual([{ email_domain: 'mailinator.com', count: 1 }]);
+    expect(primarySelect).toHaveBeenCalledTimes(1);
+    expect(replicaSelect).not.toHaveBeenCalled();
+  });
+
   it('returns each matching domain once with its unblocked user count', async () => {
     await insertTestUser({ google_user_email: 'a@mailinator.com', email_domain: 'mailinator.com' });
     await insertTestUser({ google_user_email: 'b@mailinator.com', email_domain: 'mailinator.com' });

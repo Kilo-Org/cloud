@@ -1,9 +1,9 @@
 import React from 'react';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 
-const mockGetUserFromAuth = jest.fn<() => Promise<{ user: { id: string } }>>();
+const mockGetUserFromAuth = jest.fn<(options?: unknown) => Promise<{ user: { id: string } }>>();
 const mockUserOrRedirect = jest.fn<
-  (auth: { user: { id: string } }, url: string) => Promise<{ id: string }>
+  (auth: { user: { id: string } }, url: string, options?: unknown) => Promise<{ id: string }>
 >(async auth => auth.user);
 const mockCardReference = jest.fn<() => Promise<string | null>>();
 const mockOrganizations = jest.fn<() => Promise<{ organizationId: string; name: string }[]>>();
@@ -59,6 +59,33 @@ describe('SessionsPage', () => {
       { organizationId: 'org-2', name: 'Acme Studio' },
     ]);
     mockHeaders.mockResolvedValue(new Headers({ 'user-agent': CHROME_MACOS }) as never);
+  });
+
+  it('captures request headers before async auth I/O and passes them to redirect handling', async () => {
+    const requestHeaders = new Headers({ 'user-agent': CHROME_MACOS });
+    let phase: 'render' | 'after' = 'render';
+    mockHeaders.mockImplementation(async () => {
+      if (phase === 'after') throw new Error('headers() called during after()');
+      return requestHeaders as never;
+    });
+    mockGetUserFromAuth.mockImplementation(async () => {
+      phase = 'after';
+      return { user: { id: 'user-1' } };
+    });
+    mockCardReference.mockResolvedValue(null);
+    const SessionsPage = await loadPage();
+
+    await SessionsPage();
+
+    expect(mockHeaders).toHaveBeenCalledTimes(1);
+    expect(mockGetUserFromAuth).toHaveBeenCalledWith({
+      adminOnly: false,
+      DANGEROUS_allowBlockedUsers: true,
+      requestHeaders,
+    });
+    expect(mockUserOrRedirect).toHaveBeenCalledWith({ user: { id: 'user-1' } }, '/users/sign_in', {
+      requestHeaders,
+    });
   });
 
   it('keeps the existing session controls when this browser cannot manage newer devices', async () => {

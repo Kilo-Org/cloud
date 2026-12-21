@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { buildAwsEc2PutSecretAad } from '@kilocode/encryption/gcp-kms';
 import {
   AWS_BYOC_ENVELOPE_KEY_ID,
   awsBucketSchema,
@@ -90,6 +91,26 @@ export function awsEc2SetupEnvelope(binding: AwsSetupBinding) {
     aad: `byoc-aws-ec2-setup:v1:${ownerKey(value.owner)}:${value.credentialId}:${value.generation}`,
     keyId: AWS_BYOC_ENVELOPE_KEY_ID,
   };
+}
+
+/**
+ * The parameter segment of a `put_secret` AAD for a secret with no SSM parameter yet. The Worker
+ * names a new parameter only after it opens the value; a real name always starts with `/kilo/`.
+ */
+export const AWS_EC2_PUT_SECRET_NEW_PARAMETER = 'new';
+
+/**
+ * The AAD of one `put_secret` value, from the request's own owner and previous reference. Web
+ * seals under it and the Worker opens under it, so a value cannot move to another owner or secret.
+ */
+export function awsEc2PutSecretAad(
+  owner: AwsSetupOwner,
+  previous: { parameter: string } | undefined
+): string {
+  return buildAwsEc2PutSecretAad(
+    ownerKey(awsSetupOwnerSchema.parse(owner)),
+    previous?.parameter ?? AWS_EC2_PUT_SECRET_NEW_PARAMETER
+  );
 }
 
 export function awsEc2ConfigurationEnvelope(owner: AwsSetupOwner, credentialId: string) {

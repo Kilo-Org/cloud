@@ -3,16 +3,27 @@ process.env.NEXTAUTH_SECRET ||= 'test-nextauth-secret';
 const mockEnsureMemberOrganizationAccess = jest.fn();
 const mockConsumeProviderOAuthAttempt = jest.fn();
 const mockUpsertSlackInstallation = jest.fn();
+const mockInvalidateSlackBotTokenCache = jest.fn();
 const mockExchangeSlackOAuthCode = jest.fn();
 const mockCaptureException = jest.fn();
 const mockCaptureMessage = jest.fn();
+const mockAssertOrganizationSso = jest.fn(
+  async (_context: unknown, _organizationId: unknown) => undefined
+);
 
 jest.mock('@kilocode/web-shared/lib/user/server');
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
+  ...jest.requireActual<object>('@kilocode/web-shared/lib/organizations/organization-sso-policy'),
+  assertOrganizationSso: (context: unknown, organizationId: unknown) =>
+    mockAssertOrganizationSso(context, organizationId),
+}));
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
+  ...jest.requireActual<object>('@kilocode/web-shared/routers/organizations/utils'),
   ensureMemberOrganizationAccess: (...args: unknown[]) =>
     mockEnsureMemberOrganizationAccess(...args),
 }));
 jest.mock('@sentry/nextjs', () => ({
+  ...jest.requireActual<object>('@sentry/nextjs'),
   captureException: (...args: unknown[]) => mockCaptureException(...args),
   captureMessage: (...args: unknown[]) => mockCaptureMessage(...args),
 }));
@@ -46,6 +57,12 @@ jest.mock('@/lib/integrations/slack-service', () => {
     SlackWorkspaceAlreadyConnectedError,
     exchangeSlackOAuthCode: (...args: unknown[]) => mockExchangeSlackOAuthCode(...args),
     getConflictingSlackInstallation: jest.fn(async () => null),
+    invalidateSlackBotTokenCache: (...args: unknown[]) => mockInvalidateSlackBotTokenCache(...args),
+    prepareSlackInstallation: jest.fn(async () => ({
+      integrationId: 'integration-1',
+      integrationExisted: false,
+      credential: {},
+    })),
     upsertSlackInstallation: (...args: unknown[]) => mockUpsertSlackInstallation(...args),
   };
 });
@@ -152,6 +169,50 @@ describe('handleSlackOAuthCallback organization authority', () => {
     expect(mockExchangeSlackOAuthCode).not.toHaveBeenCalled();
   });
 
+  it('refuses an organization completion when the live SSO policy denies a non-SSO session', async () => {
+    mockAssertOrganizationSso.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'This organization requires SSO sign-in' })
+    );
+
+    const { response } = await callCallback(`org_${ORGANIZATION_ID}`);
+
+    expect(new URL(response.headers.get('location') ?? '').searchParams.get('error')).toBe(
+      'sso_required'
+    );
+    expect(mockEnsureMemberOrganizationAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ id: USER_ID }),
+      ORGANIZATION_ID,
+      ORGANIZATION_MANAGE_ROLES
+    );
+    expect(mockAssertOrganizationSso).toHaveBeenCalledWith(
+      expect.objectContaining({ browserSso: {} }),
+      ORGANIZATION_ID
+    );
+    expect(mockConsumeProviderOAuthAttempt).not.toHaveBeenCalled();
+    expect(mockExchangeSlackOAuthCode).not.toHaveBeenCalled();
+    expect(mockUpsertSlackInstallation).not.toHaveBeenCalled();
+    expect(mockCaptureException).not.toHaveBeenCalled();
+  });
+
+  it('fails closed without side effects when the SSO policy lookup is unavailable', async () => {
+    mockAssertOrganizationSso.mockRejectedValueOnce(
+      new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Organization SSO policy is unavailable',
+      })
+    );
+
+    const { response } = await callCallback(`org_${ORGANIZATION_ID}`);
+
+    expect(new URL(response.headers.get('location') ?? '').searchParams.get('error')).toBe(
+      'installation_failed'
+    );
+    expect(mockConsumeProviderOAuthAttempt).not.toHaveBeenCalled();
+    expect(mockExchangeSlackOAuthCode).not.toHaveBeenCalled();
+    expect(mockUpsertSlackInstallation).not.toHaveBeenCalled();
+    expect(mockCaptureException).toHaveBeenCalled();
+  });
+
   it('completes an organization installation', async () => {
     mockEnsureMemberOrganizationAccess.mockResolvedValue('owner');
 
@@ -160,6 +221,18 @@ describe('handleSlackOAuthCallback organization authority', () => {
     expect(new URL(response.headers.get('location') ?? '').searchParams.get('success')).toBe(
       'installed'
     );
+    expect(mockInvalidateSlackBotTokenCache).toHaveBeenCalledWith('integration-1');
+  });
+
+  it('does not invalidate a cached token when the installation write fails', async () => {
+    mockUpsertSlackInstallation.mockRejectedValueOnce(new Error('write failed'));
+
+    const { response } = await callCallback(`user_${USER_ID}`);
+
+    expect(new URL(response.headers.get('location') ?? '').searchParams.get('error')).toBe(
+      'installation_failed'
+    );
+    expect(mockInvalidateSlackBotTokenCache).not.toHaveBeenCalled();
   });
 
   it('does not require organization authority for a personal completion', async () => {
@@ -170,6 +243,38 @@ describe('handleSlackOAuthCallback organization authority', () => {
       'installed'
     );
     expect(mockEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
+  });
+
+  it('refuses an organization-scoped bearer token completing a personal flow before consuming the attempt', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID, is_admin: false },
+      authFailedResponse: null,
+      signedOrganizationId: ORGANIZATION_ID,
+    } as never);
+
+    const { response } = await callCallback(`user_${USER_ID}`);
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+    expect(mockConsumeProviderOAuthAttempt).not.toHaveBeenCalled();
+    expect(mockExchangeSlackOAuthCode).not.toHaveBeenCalled();
+    expect(mockUpsertSlackInstallation).not.toHaveBeenCalled();
+    expect(mockCaptureException).not.toHaveBeenCalled();
+  });
+
+  it('refuses a personal-scope-only bearer token completing an organization flow', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID, is_admin: false },
+      authFailedResponse: null,
+      utsPersonalScopeOnly: true,
+    } as never);
+
+    const { response } = await callCallback(`org_${ORGANIZATION_ID}`);
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+    expect(mockEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
+    expect(mockConsumeProviderOAuthAttempt).not.toHaveBeenCalled();
   });
 });
 

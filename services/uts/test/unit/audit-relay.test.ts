@@ -90,6 +90,29 @@ class MemoryOutbox implements AuditOutbox {
   }
 }
 
+class PrefetchOutbox extends MemoryOutbox {
+  reads = 0;
+  advances = 0;
+  advanceReads = 0;
+
+  override async read(shard: number, limit: number) {
+    this.reads += 1;
+    return await super.read(shard, limit);
+  }
+
+  override async advance(shard: number, fromSeq: bigint, to: ShardWatermark) {
+    this.advances += 1;
+    return await super.advance(shard, fromSeq, to);
+  }
+
+  async advanceAndRead(shard: number, fromSeq: bigint, to: ShardWatermark, limit: number) {
+    this.advanceReads += 1;
+    const moved = await super.advance(shard, fromSeq, to);
+    if (!moved) return false as const;
+    return await super.read(shard, limit);
+  }
+}
+
 /**
  * The audit relay service's view of one stream: an accepted range must start right after its
  * head, a range at or below the head is a duplicate that must match what was archived, and a
@@ -179,6 +202,54 @@ describe('UTS audit outbox relay', () => {
     ]);
     expect(outbox.watermark).toEqual({ txid: 2_199n, id: 1_200n, seq: 1_200n });
     expect(sink.archived).toEqual(outbox.rows.map(row => row.event));
+  });
+
+  it('advances and reads the next full batch in one round trip', async () => {
+    const outbox = new PrefetchOutbox(1_200);
+    const sink = new StreamSink();
+    const result = await relayShard({
+      outbox,
+      shard: SHARD,
+      stream: STREAM,
+      send: sender(sink),
+    });
+    expect(result).toEqual({ status: 'drained', sent: 1_200 });
+    expect(outbox.reads).toBe(1);
+    expect(outbox.advanceReads).toBe(2);
+    expect(outbox.advances).toBe(1);
+    expect(sink.archived).toEqual(outbox.rows.map(row => row.event));
+  });
+
+  it('does not prefetch past the read budget or after a partial batch', async () => {
+    const total = RELAY_READ_LIMIT * RELAY_MAX_READS_PER_RUN + 1;
+    const outbox = new PrefetchOutbox(total);
+    const sink = new StreamSink();
+    const first = await relayShard({ outbox, shard: SHARD, stream: STREAM, send: sender(sink) });
+    expect(first).toEqual({ status: 'more', sent: total - 1 });
+    expect(outbox.reads).toBe(1);
+    expect(outbox.advanceReads).toBe(RELAY_MAX_READS_PER_RUN - 1);
+    expect(outbox.advances).toBe(1);
+    const second = await relayShard({ outbox, shard: SHARD, stream: STREAM, send: sender(sink) });
+    expect(second).toEqual({ status: 'drained', sent: 1 });
+    expect(outbox.reads).toBe(2);
+    expect(outbox.advanceReads).toBe(RELAY_MAX_READS_PER_RUN - 1);
+    expect(outbox.advances).toBe(2);
+  });
+
+  it('only prefetches after the final piece of a split batch', async () => {
+    const outbox = new PrefetchOutbox(RELAY_READ_LIMIT, () => event({ filler: randomText(400) }));
+    const sent: AuditBatch[] = [];
+    const result = await relayShard({
+      outbox,
+      shard: SHARD,
+      stream: STREAM,
+      send: sender(new StreamSink(), sent),
+    });
+    expect(result).toEqual({ status: 'drained', sent: RELAY_READ_LIMIT });
+    expect(sent.length).toBeGreaterThan(1);
+    expect(outbox.reads).toBe(1);
+    expect(outbox.advanceReads).toBe(1);
+    expect(outbox.advances).toBe(sent.length - 1);
   });
 
   it('stops at its read budget and reports that more rows may wait', async () => {
@@ -299,5 +370,20 @@ describe('UTS audit outbox relay', () => {
       relayShard({ outbox, shard: SHARD, stream: STREAM, send: racing })
     ).rejects.toThrow(WatermarkMovedError);
     expect(outbox.watermark.seq).toBe(5n);
+  });
+
+  it('stops when the watermark moves before a prefetched advanceAndRead', async () => {
+    const outbox = new PrefetchOutbox(RELAY_READ_LIMIT);
+    const sink = new StreamSink();
+    const racing = async (batch: AuditBatch) => {
+      await sender(sink)(batch);
+      outbox.watermark = { txid: 9_999n, id: 1n, seq: 9_999n };
+    };
+    await expect(
+      relayShard({ outbox, shard: SHARD, stream: STREAM, send: racing })
+    ).rejects.toThrow(WatermarkMovedError);
+    expect(outbox.reads).toBe(1);
+    expect(outbox.advanceReads).toBe(1);
+    expect(outbox.advances).toBe(0);
   });
 });

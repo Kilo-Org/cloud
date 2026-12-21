@@ -14,6 +14,9 @@ export type SecretName = z.infer<typeof SecretNameSchema>;
 
 export const BundleEtagSchema = z.string().regex(/^"[A-Za-z0-9_-]{16,96}"$/);
 
+/** Positive whole seconds a caller should wait before retrying a retryable STS refusal. */
+export const RetryAfterSchema = z.number().int().positive().max(3600);
+
 /** The client serves a bundle from memory for this long before it must revalidate. */
 export const BUNDLE_CACHE_SECONDS = 300;
 /** The client revalidates in the background after 80 % of the cache lifetime. */
@@ -69,11 +72,15 @@ const NotModifiedBundleSchema = z.strictObject({
 });
 
 /** Non-retryable: the caller cannot get a bundle until its identity or policy changes. */
-export const BUNDLE_DENIED_REASONS = [
+export const CALLER_DENIED_REASONS = [
   'identity_rejected',
   'unknown_workload',
   'environment_mismatch',
 ] as const;
+export type CallerDeniedReason = (typeof CALLER_DENIED_REASONS)[number];
+
+/** Non-retryable: the caller cannot get a bundle until its identity or policy changes. */
+export const BUNDLE_DENIED_REASONS = CALLER_DENIED_REASONS;
 
 /** Retryable: the caller should retry after `retryAfterSeconds` and keep serving its last good copy. */
 export const BUNDLE_UNAVAILABLE_REASONS = [
@@ -90,7 +97,7 @@ const DeniedBundleSchema = z.strictObject({
 const UnavailableBundleSchema = z.strictObject({
   status: z.literal('unavailable'),
   reason: z.enum(BUNDLE_UNAVAILABLE_REASONS),
-  retryAfterSeconds: z.number().int().positive().max(3600),
+  retryAfterSeconds: RetryAfterSchema,
 });
 
 export const BundleResultSchema = z.discriminatedUnion('status', [

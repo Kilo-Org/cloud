@@ -7,22 +7,21 @@
 // the person touched.
 //
 // The raise requires both that no auth transition owns the credentials and that
-// the refusal belongs to the session the app is now serving. The fences cover
-// the transition windows (`isSignOutActive`, and the teardown guard that also
-// covers the sign-in window between its start and its credential publication),
-// a raise never publishes over an already-raised state (the identity read owns
-// the clear), and `isFromCurrentDispatchSession` covers the case the booleans
-// cannot: a refusal dispatched by the previous session that settles AFTER a new
-// sign-in cleared every boolean fence. Only the auth epoch names the session
-// that issued the call, so a refusal from an earlier epoch never raises an
-// explanation over the account just signed in.
+// the refusal belongs to the session the app is now serving. The shared
+// `isSignOutActive` fence covers both sign-out and the sign-in window between
+// its start and its credential publication, a raise never publishes over an
+// already-raised state (the identity read owns the clear), and
+// `isFromCurrentDispatchSession` covers the case the boolean fence cannot: a
+// refusal dispatched by the previous session that settles AFTER a new sign-in
+// cleared the fence. Only the auth epoch names the session that issued the
+// call, so a refusal from an earlier epoch never raises an explanation over the
+// account just signed in.
 
 import {
   isBlockedAccountActive,
   setBlockedAccountExplanation,
 } from '@/lib/auth/blocked-account-state';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
-import { isSignOutTeardownActive } from '@/lib/auth/auth-transition-state';
 import { isFromCurrentDispatchSession } from '@/lib/auth/dispatch-epoch';
 import { isAccountBlockedTrpcError, readAccountBlockedReason } from '@/lib/trpc-error';
 
@@ -37,7 +36,7 @@ export function raiseBlockedAccountFromRefusal(error: unknown): void {
   if (!isAccountBlockedTrpcError(error)) {
     return;
   }
-  if (isSignOutActive() || isSignOutTeardownActive() || isBlockedAccountActive()) {
+  if (isSignOutActive() || isBlockedAccountActive()) {
     return;
   }
   // A refusal dispatched by the previous session can settle after a new sign-in

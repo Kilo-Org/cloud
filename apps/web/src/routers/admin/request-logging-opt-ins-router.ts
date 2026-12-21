@@ -1,6 +1,7 @@
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
-import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { apiRequestLogExporterProcedure } from '@/lib/trpc/admin-procedures';
 import {
   createRequestLoggingOptIn,
   deleteRequestLoggingOptIn,
@@ -15,6 +16,9 @@ import {
   userActionTarget,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 
+const MAX_OPT_IN_DURATION_DAYS = 30;
+const MAX_OPT_IN_DURATION_MS = MAX_OPT_IN_DURATION_DAYS * 24 * 60 * 60 * 1000;
+
 const CreateOptInSchema = z
   .object({
     target_type: z.enum(['account', 'organization']),
@@ -22,26 +26,39 @@ const CreateOptInSchema = z
     reason: z.string().trim().min(1).max(1000),
     errors_only: z.boolean().default(false),
     starts_at: z.string().datetime().optional(),
-    expires_at: z
-      .string()
-      .datetime()
-      .refine(value => Date.parse(value) > Date.now(), 'End date must be in the future.')
-      .optional(),
+    expires_at: z.string().datetime(),
   })
-  .refine(
-    input =>
-      input.starts_at === undefined ||
-      input.expires_at === undefined ||
-      Date.parse(input.starts_at) < Date.parse(input.expires_at),
-    { message: 'Start date must be before the end date.', path: ['starts_at'] }
-  );
+  .superRefine((input, ctx) => {
+    const now = Date.now();
+    const expiresAt = Date.parse(input.expires_at);
+    if (expiresAt <= now) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['expires_at'],
+        message: 'End date must be in the future.',
+      });
+    } else if (expiresAt > now + MAX_OPT_IN_DURATION_MS) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['expires_at'],
+        message: `End date must be within ${MAX_OPT_IN_DURATION_DAYS} days.`,
+      });
+    }
+    if (input.starts_at !== undefined && Date.parse(input.starts_at) >= expiresAt) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['starts_at'],
+        message: 'Start date must be before the end date.',
+      });
+    }
+  });
 
 const DeleteOptInSchema = z.object({ id: z.string().uuid() });
 
 export const adminRequestLoggingOptInsRouter = createTRPCRouter({
-  list: adminProcedure.query(() => getRequestLoggingOptIns()),
+  list: apiRequestLogExporterProcedure.query(() => getRequestLoggingOptIns()),
 
-  create: adminProcedure
+  create: apiRequestLogExporterProcedure
     .meta({ adminAudit: { kind: 'handler', actions: ['request_logging_opt_in.create'] } })
     .input(CreateOptInSchema)
     .mutation(async ({ input, ctx }) => {
@@ -91,7 +108,7 @@ export const adminRequestLoggingOptInsRouter = createTRPCRouter({
       return entry;
     }),
 
-  delete: adminProcedure
+  delete: apiRequestLogExporterProcedure
     .meta({ adminAudit: { kind: 'handler', actions: ['request_logging_opt_in.delete'] } })
     .input(DeleteOptInSchema)
     .mutation(async ({ input, ctx }) => {

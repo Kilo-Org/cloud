@@ -28,5 +28,6 @@ export function createGitHubOctokit(options: GitHubOctokitOptions): Octokit {
     ...(options.auth !== undefined ? { auth: options.auth } : {}),
     ...(options.userAgent !== undefined ? { userAgent: options.userAgent } : {}),
     ...(Object.keys(request).length > 0 ? { request } : {}),
+    log: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
   });
 }

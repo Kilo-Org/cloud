@@ -888,6 +888,7 @@ export function ChatComposer({
     maxLength: CLOUD_AGENT_PROMPT_MAX_LENGTH,
     onChangeText: handleChangeText,
     addCandidates,
+    autoSend,
     onDelivered: () => {
       // Commit the coalesced `hasText` before the delivery check so the
       // auto-send effect sees the delivered text in the same commit, not on

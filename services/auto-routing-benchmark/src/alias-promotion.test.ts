@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { stsBinding } from './test-support/sts-bundle';
 import {
+  ALIAS_PROMOTION_READY_PAIRS_SQL,
   ALIAS_READINESS_LEASE_ID,
   acquireAliasPromotionLease,
   releaseAliasPromotionLease,
@@ -287,6 +288,53 @@ describe('alias promotion readiness lease (real migrations)', () => {
     const busy = await acquire('token-b', ['vendor/measured']);
     expect(busy).toEqual({ status: 'busy' });
     expect(leaseRow()?.token).toBe('token-a');
+  });
+
+  it('seeks the ready partial index instead of scanning benchmark profiles', async () => {
+    const result = await db
+      .prepare(`EXPLAIN QUERY PLAN ${ALIAS_PROMOTION_READY_PAIRS_SQL}`)
+      .bind(JSON.stringify(['vendor/measured']), JSON.stringify(LIVE_IDENTITIES))
+      .all();
+    const detail = result.results.map(row => String(row.detail)).join('\n');
+    expect(detail).toMatch(
+      /SEARCH (?:profile|benchmark_profiles) USING INDEX IX_benchmark_profiles_ready_lookup \(router=\? AND engine_identity=\? AND repetitions=\? AND model=\?\)/
+    );
+    expect(detail).not.toMatch(/\bSCAN (?:profile|benchmark_profiles)\b/);
+  });
+
+  it('collapses duplicate inputs and multiple ready variants into one ordered pair', async () => {
+    insertProfile({ model: 'vendor/measured', variant: '' });
+    insertProfile({ model: 'vendor/measured', variant: 'beta' });
+    insertProfile({ model: 'vendor/measured', variant: 'omega', engine: 'efficient:v0:stale' });
+    insertProfile({
+      model: 'vendor/frontier',
+      router: 'frontier',
+      engine: FRONTIER_ENGINE,
+      repetitions: 1,
+    });
+    const acquired = await acquireAliasPromotionLease(
+      db,
+      'token-a',
+      ['vendor/measured', 'vendor/frontier', 'vendor/measured'],
+      [...LIVE_IDENTITIES, ...LIVE_IDENTITIES]
+    );
+    expect(acquired).toMatchObject({
+      status: 'held',
+      ready: [
+        { router: 'efficient', model: 'vendor/measured' },
+        { router: 'frontier', model: 'vendor/frontier' },
+      ],
+    });
+  });
+
+  it('returns an empty ready list for empty models or identities', async () => {
+    insertProfile({ model: 'vendor/measured' });
+    expect(await acquire('token-a', [])).toMatchObject({ status: 'held', ready: [] });
+    const noIdentities = await acquireAliasPromotionLease(db, 'token-b', ['vendor/measured'], []);
+    expect(noIdentities).toEqual({ status: 'busy' });
+    await releaseAliasPromotionLease(db, 'token-a');
+    const emptyCurrent = await acquireAliasPromotionLease(db, 'token-b', ['vendor/measured'], []);
+    expect(emptyCurrent).toMatchObject({ status: 'held', ready: [] });
   });
 });
 

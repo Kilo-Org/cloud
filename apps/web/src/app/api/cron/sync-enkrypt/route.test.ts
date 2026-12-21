@@ -111,28 +111,6 @@ describe('GET /api/cron/sync-enkrypt', () => {
     expect(captureException).not.toHaveBeenCalled();
   });
 
-  it('reports disabled as skipped without an ingestion or last-success timestamp', async () => {
-    mockSync.mockResolvedValue({ status: 'disabled' });
-    const response = await GET(request());
-
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ status: 'disabled' });
-    expect(emitScheduledJobEvent).toHaveBeenCalledTimes(1);
-    expect(emitScheduledJobEvent).toHaveBeenCalledWith(
-      expect.objectContaining({
-        job_name: 'web.sync_enkrypt',
-        outcome: 'succeeded',
-        status: 'disabled',
-        skipped: true,
-      })
-    );
-    const event = jest.mocked(emitScheduledJobEvent).mock.calls[0]?.[0];
-    expect(event).not.toHaveProperty('checked_at');
-    expect(event).not.toHaveProperty('last_success_at');
-    expect(event).not.toHaveProperty('updated_count');
-    expect(captureException).not.toHaveBeenCalled();
-  });
-
   it('returns only the succeeded contract and emits all six counters', async () => {
     const result = {
       status: 'succeeded' as const,

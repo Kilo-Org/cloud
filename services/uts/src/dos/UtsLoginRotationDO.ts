@@ -23,8 +23,9 @@ export type LoginRotationRun =
   | RunResult
   /** A run is already in progress in this object; this call did nothing. */
   | { status: 'busy' }
-  /** The switch is off, or the environment lacks a binding the job needs. */
+  /** The `LOGIN_ROTATION` switch is off. */
   | { status: 'off' }
+  /** Missing bindings or manager, or an object id refused by the environment. */
   | { status: 'misconfigured'; reason: string };
 
 /**
@@ -73,7 +74,12 @@ export class UtsLoginRotationDO extends DurableObject<Env> {
       const manager = rotationManager(this.env, this.#config, this.ctx);
       if (manager === null) return { status: 'misconfigured', reason: 'no manager' };
       const vault = await this.#vault();
-      const credentials = rotationCredentials(settings.credentials, this.ctx);
+      const credentials = rotationCredentials(
+        settings.credentials,
+        this.ctx,
+        this.env,
+        this.#config.environment
+      );
       const hyperdrive = new HyperdriveClient({
         baseUrl: settings.cloudflare.baseUrl,
         accountId: settings.cloudflare.accountId,
@@ -95,7 +101,8 @@ export class UtsLoginRotationDO extends DurableObject<Env> {
           seal: (login, password) => vault.seal(login, password),
           open: (login, sealed) => vault.open(login, sealed),
         },
-        settings.timing
+        settings.timing,
+        stored
       );
     } finally {
       this.#running = false;

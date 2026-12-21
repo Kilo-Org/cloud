@@ -22,11 +22,12 @@ export const AI_ATTRIBUTION_STS_AUDIENCE = STS_AI_ATTRIBUTION_ADMIN_READ.audienc
 export const ADMIN_SECRET_HEADER = 'X-Admin-Secret';
 
 /**
- * Every `/admin/*` route the Worker serves: the four GETs take the read scope, the DELETE the
- * write scope. The web app's AI attribution debug page calls `GET /admin/attribution-events`,
- * `GET /admin/debug-data` and `DELETE /admin/attribution/{id}`
- * (`apps/web/src/lib/ai-attribution-service.ts`); `GET /admin/health` and `GET /admin/attributions`
- * take the same read contract.
+ * Every `/admin/*` route the Worker serves: the four GETs take the read scope, while the DELETE
+ * and the web tRPC tracking bridge take the write scope. The web app's AI attribution debug page
+ * calls `GET /admin/attribution-events`, `GET /admin/debug-data`, and
+ * `DELETE /admin/attribution/{id}` (`apps/web/src/lib/ai-attribution-service.ts`);
+ * `GET /admin/health` and `GET /admin/attributions` take the same read contract, and
+ * `POST /admin/attributions/track` takes the write contract.
  */
 export const ADMIN_READ_ROUTE: LegacyInternalRouteContract = {
   label: 'admin-read',
@@ -50,6 +51,7 @@ const ADMIN_READ_PATHS: Readonly<Record<string, true>> = {
 };
 
 const ADMIN_WRITE_PATH = /^\/admin\/attribution\/[^/]+$/;
+const ADMIN_TRACK_PATH = '/admin/attributions/track';
 
 /** The STS contract of one admin request, or null when the route has none. */
 export function adminRouteFor(
@@ -58,6 +60,7 @@ export function adminRouteFor(
 ): LegacyInternalRouteContract | null {
   if (method === 'GET' && Object.hasOwn(ADMIN_READ_PATHS, pathname)) return ADMIN_READ_ROUTE;
   if (method === 'DELETE' && ADMIN_WRITE_PATH.test(pathname)) return ADMIN_WRITE_ROUTE;
+  if (method === 'POST' && pathname === ADMIN_TRACK_PATH) return ADMIN_WRITE_ROUTE;
   return null;
 }
 

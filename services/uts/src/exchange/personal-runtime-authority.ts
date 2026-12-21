@@ -79,6 +79,9 @@ export async function grantAuthority(
   return (
     grant && {
       ...grant,
+      // Renewable runtime exchanges are limited to the delegated-scope pair mapped by
+      // uts.delegated_scopes (kilo-api:cloud-agent.sessions.write -> kilo-gateway:inference)
+      // and pinned on runtime_delegations.scope; rechecked on lease renewal and rotation.
       scopeHeld:
         grant.scopeHeld &&
         input.scope === KILO_GATEWAY_INFERENCE_SCOPE &&

@@ -16,6 +16,7 @@ import {
   uts_web_authority_outbox,
   uts_web_authority_versions,
   kilocode_users,
+  kiloclaw_instances,
 } from '@kilocode/db/schema';
 import {
   defineTestUserInsert,
@@ -42,6 +43,11 @@ import { invalidateOrganizationSessionAccess } from '@/lib/session-ingest-client
 import { closeCloudAgentOrgStreams } from '@/lib/cloud-agent-next/cloud-agent-internal-api';
 import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import type * as WebAuthorityHoldModule from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
+
+const mockDestroy = jest.fn().mockResolvedValue({ ok: true });
+jest.mock('@/lib/kiloclaw/kiloclaw-internal-client', () => ({
+  KiloClawInternalClient: jest.fn().mockImplementation(() => ({ destroy: mockDestroy })),
+}));
 
 jest.mock('@/lib/session-ingest-client', () => ({
   invalidateOrganizationSessionAccess: jest.fn().mockResolvedValue(undefined),
@@ -77,15 +83,14 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-authority-hold', () => {
 });
 
 const authorityEnv = {
-  UTS_WEB_AUTHORITY_SCRUB: 'on',
-  UTS_WEB_AUTHORITY_OUTBOX: 'on',
-  UTS_BROWSER_SESSIONS: 'off',
+  UTS_BROWSER_SESSIONS: 'on',
+  UTS_WEB_AUTHORITY_HOLD: 'on',
 };
 const authoritySubjects: string[] = [];
 
-async function withAuthority<T>(work: () => Promise<T>, extra: Record<string, string> = {}) {
+async function withAuthority<T>(work: () => Promise<T>) {
   const previous = process.env;
-  process.env = { ...previous, ...authorityEnv, ...extra };
+  process.env = { ...previous, ...authorityEnv };
   try {
     return await work();
   } finally {
@@ -127,6 +132,8 @@ describe('removeUserFromOrganization', () => {
   beforeEach(() => {
     jest.mocked(invalidateOrganizationSessionAccess).mockClear();
     jest.mocked(closeCloudAgentOrgStreams).mockClear();
+    mockDestroy.mockReset();
+    mockDestroy.mockResolvedValue({ ok: true });
   });
 
   afterEach(async () => {
@@ -158,6 +165,8 @@ describe('removeUserFromOrganization', () => {
     await db.delete(organization_membership_removals);
     // eslint-disable-next-line drizzle/enforce-delete-with-where
     await db.delete(organization_seats_purchases);
+    // eslint-disable-next-line drizzle/enforce-delete-with-where
+    await db.delete(kiloclaw_instances);
     // eslint-disable-next-line drizzle/enforce-delete-with-where
     await db.delete(organizations);
   });
@@ -238,6 +247,150 @@ describe('removeUserFromOrganization', () => {
     });
   });
 
+  test("destroys the removed member's active org KiloClaw instances and leaves other instances intact", async () => {
+    const owner = await insertTestUser();
+    const member = await insertTestUser();
+    const other = await insertTestUser();
+    const organization = await createOrganization('KiloClaw teardown Org', owner.id);
+    const otherOrganization = await createOrganization('Other KiloClaw Org', owner.id);
+    await addUserToOrganization(organization.id, member.id, 'member');
+    await addUserToOrganization(organization.id, other.id, 'member');
+
+    const [orgInstance, personalInstance, otherMemberInstance, otherOrgInstance] = await db
+      .insert(kiloclaw_instances)
+      .values([
+        {
+          user_id: member.id,
+          sandbox_id: `org-${crypto.randomUUID()}`,
+          organization_id: organization.id,
+        },
+        { user_id: member.id, sandbox_id: `personal-${crypto.randomUUID()}` },
+        {
+          user_id: other.id,
+          sandbox_id: `other-member-${crypto.randomUUID()}`,
+          organization_id: organization.id,
+        },
+        {
+          user_id: member.id,
+          sandbox_id: `other-org-${crypto.randomUUID()}`,
+          organization_id: otherOrganization.id,
+        },
+      ])
+      .returning({ id: kiloclaw_instances.id });
+
+    await removeUserFromOrganization(organization.id, member.id, owner.id);
+
+    const rows = await db
+      .select({ id: kiloclaw_instances.id, destroyedAt: kiloclaw_instances.destroyed_at })
+      .from(kiloclaw_instances)
+      .where(
+        inArray(kiloclaw_instances.id, [
+          orgInstance.id,
+          personalInstance.id,
+          otherMemberInstance.id,
+          otherOrgInstance.id,
+        ])
+      );
+    const destroyedAt = new Map(rows.map(row => [row.id, row.destroyedAt]));
+    expect(destroyedAt.get(orgInstance.id)).not.toBeNull();
+    expect(destroyedAt.get(personalInstance.id)).toBeNull();
+    expect(destroyedAt.get(otherMemberInstance.id)).toBeNull();
+    expect(destroyedAt.get(otherOrgInstance.id)).toBeNull();
+
+    expect(mockDestroy).toHaveBeenCalledTimes(1);
+    expect(mockDestroy).toHaveBeenCalledWith(member.id, orgInstance.id, {
+      reason: 'org_member_cleanup',
+    });
+  });
+
+  test('keeps KiloClaw instances soft-deleted when worker teardown fails', async () => {
+    const owner = await insertTestUser();
+    const member = await insertTestUser();
+    const organization = await createOrganization('KiloClaw failure Org', owner.id);
+    await addUserToOrganization(organization.id, member.id, 'member');
+
+    const [instance] = await db
+      .insert(kiloclaw_instances)
+      .values({
+        user_id: member.id,
+        sandbox_id: `failing-${crypto.randomUUID()}`,
+        organization_id: organization.id,
+      })
+      .returning({ id: kiloclaw_instances.id });
+
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const logSpy = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+    mockDestroy.mockRejectedValueOnce(new Error('worker unavailable'));
+    try {
+      await expect(
+        removeUserFromOrganization(organization.id, member.id, owner.id)
+      ).resolves.toMatchObject({ rowCount: 1 });
+    } finally {
+      errorSpy.mockRestore();
+      logSpy.mockRestore();
+    }
+
+    const [row] = await db
+      .select({ destroyedAt: kiloclaw_instances.destroyed_at })
+      .from(kiloclaw_instances)
+      .where(eq(kiloclaw_instances.id, instance.id));
+    expect(row?.destroyedAt).not.toBeNull();
+  });
+
+  test('keeps KiloClaw instance teardown atomic with a caller transaction and retries after rollback', async () => {
+    const owner = await insertTestUser();
+    const member = await insertTestUser();
+    authoritySubjects.push(member.id);
+    const organization = await createOrganization('KiloClaw rollback Org', owner.id);
+    await addUserToOrganization(organization.id, member.id, 'member');
+
+    const [instance] = await db
+      .insert(kiloclaw_instances)
+      .values({
+        user_id: member.id,
+        sandbox_id: `rollback-${crypto.randomUUID()}`,
+        organization_id: organization.id,
+      })
+      .returning({ id: kiloclaw_instances.id });
+
+    await expect(
+      withAuthority(() =>
+        withWebAuthorityWriter(async tx => {
+          const result = await removeUserFromOrganization(organization.id, member.id, owner.id, tx);
+          expect(result.destroyedInstances).toEqual([
+            expect.objectContaining({ instanceId: instance.id }),
+          ]);
+          const [inside] = await tx
+            .select({ destroyedAt: kiloclaw_instances.destroyed_at })
+            .from(kiloclaw_instances)
+            .where(eq(kiloclaw_instances.id, instance.id));
+          expect(inside?.destroyedAt).not.toBeNull();
+          throw new Error('caller aborted');
+        })
+      )
+    ).rejects.toThrow('caller aborted');
+
+    await expect(membershipOf(organization.id, member.id)).resolves.toEqual([{ role: 'member' }]);
+    const [afterRollback] = await db
+      .select({ destroyedAt: kiloclaw_instances.destroyed_at })
+      .from(kiloclaw_instances)
+      .where(eq(kiloclaw_instances.id, instance.id));
+    expect(afterRollback?.destroyedAt).toBeNull();
+    expect(mockDestroy).not.toHaveBeenCalled();
+
+    await withAuthority(() => removeUserFromOrganization(organization.id, member.id, owner.id));
+
+    await expect(membershipOf(organization.id, member.id)).resolves.toEqual([]);
+    const [afterRetry] = await db
+      .select({ destroyedAt: kiloclaw_instances.destroyed_at })
+      .from(kiloclaw_instances)
+      .where(eq(kiloclaw_instances.id, instance.id));
+    expect(afterRetry?.destroyedAt).not.toBeNull();
+    expect(mockDestroy).toHaveBeenCalledWith(member.id, instance.id, {
+      reason: 'org_member_cleanup',
+    });
+  });
+
   describe('membership-removed authority event', () => {
     test('membership-removed: enqueues the exact removed event and invalidates session access', async () => {
       const owner = await insertTestUser();
@@ -248,7 +401,7 @@ describe('removeUserFromOrganization', () => {
 
       await expect(
         withAuthority(() => removeUserFromOrganization(organization.id, member.id, owner.id))
-      ).resolves.toEqual({ rowCount: 1, effects: [] });
+      ).resolves.toEqual({ rowCount: 1, effects: [], destroyedInstances: [] });
 
       expect(invalidateOrganizationSessionAccess).toHaveBeenCalledWith(member.id, organization.id, {
         allSessions: true,
@@ -403,7 +556,7 @@ describe('removeUserFromOrganization', () => {
       );
 
       expect(first.rowCount).toBe(1);
-      expect(replay).toEqual({ rowCount: 0, effects: [] });
+      expect(replay).toEqual({ rowCount: 0, effects: [], destroyedInstances: [] });
       await expect(authorityRows(member.id)).resolves.toEqual([
         expect.objectContaining({ kind: 'membership-removed' }),
       ]);
@@ -418,9 +571,7 @@ describe('removeUserFromOrganization', () => {
       await enrollHeldSubject(member.id);
 
       await expect(
-        withAuthority(() => removeUserFromOrganization(organization.id, member.id, owner.id), {
-          UTS_WEB_AUTHORITY_HOLD: 'on',
-        })
+        withAuthority(() => removeUserFromOrganization(organization.id, member.id, owner.id))
       ).resolves.toMatchObject({ rowCount: 1 });
 
       await expect(membershipOf(organization.id, member.id)).resolves.toEqual([]);

@@ -1,4 +1,7 @@
 import { z } from 'zod';
+import { CALLER_DENIED_REASONS, RetryAfterSchema } from './bundle';
+
+export { RetryAfterSchema };
 
 /**
  * The contracts every CI route shares: a GitHub Actions job posts its GitHub OIDC token (audience:
@@ -7,13 +10,7 @@ import { z } from 'zod';
  */
 
 /** Non-retryable refusals of the caller itself, on every CI mint and revoke route. */
-export const CI_CALLER_DENIED_REASONS = [
-  'identity_rejected',
-  'unknown_workload',
-  'environment_mismatch',
-] as const;
-
-export const RetryAfterSchema = z.number().int().positive().max(3600);
+export const CI_CALLER_DENIED_REASONS = CALLER_DENIED_REASONS;
 
 export const InvalidRequestSchema = z.strictObject({ status: z.literal('invalid_request') });
 

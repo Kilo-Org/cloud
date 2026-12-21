@@ -12,8 +12,15 @@ import {
 import type { PatLookupTarget } from '../db/lookups';
 import { readBoundedText } from '../request-body';
 import { jsonResponse } from '../responses';
-import type { ServiceTokenVerifier } from '../subjects/service-tokens';
+import {
+  BEARER_CHALLENGE,
+  INVALID_TOKEN_CHALLENGE,
+  REFUSED_CHALLENGE,
+  type ServiceTokenVerifier,
+} from '../subjects/service-tokens';
 import { patRecordIsLive, patTouchFailure } from './last-used';
+
+const MAX_AUTHORIZATION_LENGTH = 16_384;
 
 export const INFERENCE_TARGET = {
   audience: KILO_GATEWAY_AUDIENCE,
@@ -31,7 +38,6 @@ export const SANDBOX_V1_PAT_TARGET = {
 const SANDBOX_V1_WORKLOAD = UTS_SANDBOX_WORKLOAD;
 
 const MAX_BODY_BYTES = 128;
-const MAX_AUTHORIZATION_LENGTH = 8192;
 // Leave time for the response before the verifier's own five-second lookup deadline.
 const DEADLINE_MS = 4500;
 
@@ -87,11 +93,12 @@ async function serve(
   signal.throwIfAborted();
   switch (caller.status) {
     case 'missing':
+      return jsonResponse({ error: 'invalid_token' }, 401, BEARER_CHALLENGE);
     case 'invalid':
-      return jsonResponse({ error: 'invalid_token' }, 401, { 'WWW-Authenticate': 'Bearer' });
+      return jsonResponse({ error: 'invalid_token' }, 401, INVALID_TOKEN_CHALLENGE);
     case 'insufficient_scope':
     case 'workload_refused':
-      return jsonResponse({ error: 'access_denied' }, 403);
+      return jsonResponse({ error: 'access_denied' }, 403, REFUSED_CHALLENGE);
     case 'unavailable':
       return lookupResponse(caller);
   }
@@ -102,7 +109,7 @@ async function serve(
     (deps.environment === 'development' && deps.allowLocalDevelopment !== true) ||
     target === undefined
   ) {
-    return jsonResponse({ error: 'access_denied' }, 403);
+    return jsonResponse({ error: 'access_denied' }, 403, REFUSED_CHALLENGE);
   }
 
   const body = PatLookupRequestSchema.safeParse(await readRequest(request, signal));
@@ -163,8 +170,11 @@ async function handleLookup(request: Request, deps: LookupDeps): Promise<Respons
     return jsonResponse({ error: 'invalid_request' }, 400);
   }
   const authorization = request.headers.get('authorization');
-  if (authorization === null || authorization.length > MAX_AUTHORIZATION_LENGTH) {
-    return jsonResponse({ error: 'invalid_token' }, 401, { 'WWW-Authenticate': 'Bearer' });
+  if (authorization === null) {
+    return jsonResponse({ error: 'invalid_token' }, 401, BEARER_CHALLENGE);
+  }
+  if (authorization.length > MAX_AUTHORIZATION_LENGTH) {
+    return jsonResponse({ error: 'invalid_token' }, 401, INVALID_TOKEN_CHALLENGE);
   }
 
   const controller = new AbortController();

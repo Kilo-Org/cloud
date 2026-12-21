@@ -1,6 +1,5 @@
-import { isCronAuthorizationValid } from '@/lib/cron-auth';
+import { cronAuthorizationRefusal } from '@/lib/cron-auth';
 import { NextResponse } from 'next/server';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import type { NextRequest } from 'next/server';
 import {
   buildScheduledJobFailureEvent,
@@ -14,11 +13,8 @@ import { syncAndStoreDirectByokProviders } from '@/lib/providers/direct-byok/syn
 export const maxDuration = 120;
 
 export async function GET(request: NextRequest) {
-  const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
-  const authHeader = request.headers.get('authorization');
-  if (!isCronAuthorizationValid(authHeader, cronSecret)) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
+  const refusal = await cronAuthorizationRefusal(request);
+  if (refusal) return refusal;
 
   const run = createScheduledJobRun({
     jobName: 'web.sync_direct_byok_providers',

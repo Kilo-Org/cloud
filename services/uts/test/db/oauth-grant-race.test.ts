@@ -1,8 +1,13 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
+import { sql } from 'drizzle-orm';
 import type pg from 'pg';
 import { expect, it } from 'vitest';
-import { IdentityStore } from '../../src/db/client';
+import { IdentityStore, TRANSACTION_LOCK_TIMEOUT } from '../../src/db/client';
+import {
+  REFRESH_GRANT_LOCK_TIMEOUT_MS,
+  readFirstPartyRefresh,
+} from '../../src/grants/refresh-queries';
 import type {
   ExchangeCodeInput,
   FirstPartyRefreshInput,
@@ -10,7 +15,14 @@ import type {
   ThirdPartyRefreshInput,
 } from '../../src/grants/store';
 import { identityStoreGrants } from '../../src/grants/store';
-import { insertAccount, insertGatePass, proofOf, TestDatabase } from './harness';
+import {
+  insertAccount,
+  insertDeviceSession,
+  insertGatePass,
+  proofOf,
+  TestDatabase,
+  waitForLockWaiters,
+} from './harness';
 import { AuthorityFixture } from './sso-stub';
 
 /** The in-memory organization authority each store in this file reads. */
@@ -19,11 +31,14 @@ const authorityFixture = new AuthorityFixture();
 const digest = (value: string) => createHash('sha256').update(value).digest();
 const firstGrant = '00000000-0000-4000-8000-000000000001';
 const family = '00000000-0000-4000-8000-000000000002';
+const secondGrant = '00000000-0000-4000-8000-000000000003';
 const client = 'https://client.example.com/differential.json';
 const redirect = 'http://127.0.0.1:4100/callback';
 const scope = 'kilo-api:profile.read';
 const codeHash = digest('first-code');
+const secondCodeHash = digest('second-code');
 const tokenHash = digest('first-refresh');
+const secondTokenHash = digest('second-refresh');
 const thirdHash = digest('third-refresh');
 const jkt = digest('key-thumbprint');
 const challenge = digest('code-verifier').toString('base64url');
@@ -68,6 +83,94 @@ async function race<T>(
   return candidates;
 }
 
+type FirstPartyGrantFixture = { grantId: string; tokenHash: Uint8Array; jkt: Uint8Array };
+
+async function insertFirstPartyGrant(owner: pg.Client, accountId: string) {
+  const deviceSessionId = await insertDeviceSession(owner, accountId);
+  const grantId = randomUUID();
+  const tokenHash = randomBytes(32);
+  const jkt = randomBytes(32);
+  await owner.query(
+    `INSERT INTO uts.refresh_grants (id, account_id, device_session_id, client_id, client_class,
+       token_hash, dpop_jkt, allowed_scopes, idle_expires_at, expires_at)
+     VALUES ($1, $2, $3, 'kilo-cli', 'desktop', $4, $5,
+       array['kilo-api:profile.read']::text[], now() + interval '1 hour',
+       now() + interval '30 days')`,
+    [grantId, accountId, deviceSessionId, tokenHash, jkt]
+  );
+  return { grantId, tokenHash, jkt } satisfies FirstPartyGrantFixture;
+}
+
+async function firstPartyGrantFixture() {
+  const db = await TestDatabase.create();
+  const owner = await db.connectAsOwner();
+  const appA = await db.connect('uts_app_a');
+  const appB = await db.connect('uts_app_b');
+  const accountId = await insertAccount(owner);
+  const grant = await insertFirstPartyGrant(owner, accountId);
+  return {
+    db,
+    owner,
+    accountId,
+    grant,
+    grantsA: identityStoreGrants(new IdentityStore(appA), authorityFixture.ports),
+    grantsB: identityStoreGrants(new IdentityStore(appB), authorityFixture.ports),
+  };
+}
+
+const refreshInput = (grant: FirstPartyGrantFixture): FirstPartyRefreshInput => ({
+  environment,
+  tokenHash: grant.tokenHash,
+  grantId: grant.grantId,
+  clientId: 'kilo-cli',
+  proof: proofOf(grant.jkt),
+  scopes: null,
+  resources: null,
+});
+
+const introspectInput = (grant: FirstPartyGrantFixture) => ({
+  tokenHash: grant.tokenHash,
+  clientId: 'kilo-cli',
+  proof: proofOf(grant.jkt),
+});
+
+async function rejectionOf(work: () => Promise<unknown>): Promise<unknown> {
+  try {
+    await work();
+  } catch (error) {
+    return error;
+  }
+  throw new Error('expected the call to fail');
+}
+
+/** Runs `work` while `owner` holds `lock` for `holdMs`, then commits the lock. */
+async function whileRowLocked<T>(
+  owner: pg.Client,
+  lock: string,
+  values: unknown[],
+  holdMs: number,
+  work: () => Promise<T>
+): Promise<{ result: T; waited: number }> {
+  const {
+    rows: [{ pid }],
+  } = await owner.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+  await owner.query('BEGIN');
+  let open = true;
+  try {
+    await owner.query(lock, values);
+    const started = Date.now();
+    const pending = work();
+    void pending.catch(() => undefined);
+    await waitForLockWaiters(owner, pid, 1);
+    await delay(holdMs);
+    await owner.query('COMMIT');
+    open = false;
+    return { result: await pending, waited: Date.now() - started };
+  } finally {
+    if (open) await owner.query('ROLLBACK').catch(() => undefined);
+  }
+}
+
 async function capture() {
   const db = await TestDatabase.create();
   try {
@@ -77,8 +180,9 @@ async function capture() {
     const account = await insertAccount(owner);
     await owner.query(
       `INSERT INTO uts.authorization_codes (code_hash,client_id,client_kind,account_id,redirect_uri,resources,scopes,code_challenge,dpop_jkt,auth_time,amr,expires_at)
-       VALUES ($1,'kilo-cli','first_party',$2,$3,ARRAY['kilo-api']::uts.audience[],$4,$5,$6,'2025-01-01T00:00:00Z','{passkey}',now()+interval '60 seconds')`,
-      [codeHash, account, redirect, [scope], challenge, jkt]
+       VALUES ($1,'kilo-cli','first_party',$2,$3,ARRAY['kilo-api']::uts.audience[],$4,$5,$6,'2025-01-01T00:00:00Z','{passkey}',now()+interval '60 seconds'),
+              ($7,'kilo-cli','first_party',$2,$3,ARRAY['kilo-api']::uts.audience[],$4,$5,$6,'2025-01-01T00:00:00Z','{passkey}',now()+interval '60 seconds')`,
+      [codeHash, account, redirect, [scope], challenge, jkt, secondCodeHash]
     );
     const pass = await insertGatePass(owner, account, 'third_party_approve');
     await owner.query(
@@ -173,11 +277,38 @@ async function capture() {
         };
       }
     );
+    // The raced code is strictly single-use: the second exchange revoked `firstGrant`. Mint a
+    // clean grant for the refresh, proof-replay, and concurrent-revoke checks below.
+    const secondIssued = await a.exchangeCode({
+      environment,
+      codeHash: secondCodeHash,
+      clientId: 'kilo-cli',
+      redirectUri: redirect,
+      codeChallenge: challenge,
+      grantId: secondGrant,
+      refreshTokenHash: secondTokenHash,
+      scopes: null,
+      resources: null,
+      binding: {
+        kind: 'first_party',
+        proof: proofOf(jkt, 'exchange-proof-0003'),
+        clientClass: 'desktop',
+        device: {
+          label: 'Fixture CLI',
+          platform: 'linux',
+          clientIp: null,
+          asn: null,
+          country: null,
+          city: null,
+        },
+      },
+    });
+    expect(secondIssued.outcome).toBe('issued');
     const firstRefreshInput: FirstPartyRefreshInput = {
       environment,
-      tokenHash,
+      tokenHash: secondTokenHash,
       clientId: 'kilo-cli',
-      grantId: firstGrant,
+      grantId: secondGrant,
       proof: proofOf(jkt, 'first-refresh-proof'),
       scopes: null,
       resources: null,
@@ -228,9 +359,13 @@ async function capture() {
       loginA,
       loginB,
       'SELECT 1 FROM uts.refresh_grants WHERE id=$1 FOR UPDATE',
-      [firstGrant],
+      [secondGrant],
       async () => {
-        const input: RevokeInput = { environment, clientId: 'kilo-cli', tokenHash };
+        const input: RevokeInput = {
+          environment,
+          clientId: 'kilo-cli',
+          tokenHash: secondTokenHash,
+        };
         const result = await a.revoke(input);
         return {
           outcome: result.outcome,
@@ -239,7 +374,11 @@ async function capture() {
         };
       },
       async () => {
-        const input: RevokeInput = { environment, clientId: 'kilo-cli', tokenHash };
+        const input: RevokeInput = {
+          environment,
+          clientId: 'kilo-cli',
+          tokenHash: secondTokenHash,
+        };
         const result = await b.revoke(input);
         return {
           outcome: result.outcome,
@@ -252,7 +391,7 @@ async function capture() {
       'code', (SELECT jsonb_agg(jsonb_build_array(status,grant_id,EXTRACT(epoch FROM expires_at-created_at))) FROM uts.authorization_codes),
       'grants', (SELECT jsonb_agg(jsonb_build_array(id,client_id,allowed_scopes,status,revoke_reason,EXTRACT(epoch FROM expires_at-created_at))) FROM uts.refresh_grants),
       'device', (SELECT jsonb_agg(jsonb_build_array(status,revoke_reason,device_label,platform,amr)) FROM uts.device_sessions),
-      'dpop', (SELECT jsonb_agg(jti ORDER BY jti) FROM uts.dpop_proofs),
+      'dpop', (SELECT jsonb_agg(CASE WHEN jti IN ('exchange-proof-0001', 'exchange-proof-0002') THEN 'exchange-proof-winner' ELSE jti END ORDER BY CASE WHEN jti IN ('exchange-proof-0001', 'exchange-proof-0002') THEN 'exchange-proof-winner' ELSE jti END) FROM uts.dpop_proofs),
       'families', (SELECT jsonb_agg(jsonb_build_array(id,status,revoke_reason)) FROM uts.third_party_grant_families),
       'current', (SELECT jsonb_agg(jsonb_build_array(family_id,EXTRACT(epoch FROM idle_expires_at-issued_at))) FROM uts.third_party_refresh_tokens),
       'rotated', (SELECT jsonb_agg(family_id) FROM uts.third_party_rotated_tokens),
@@ -264,7 +403,7 @@ async function capture() {
       'networks', (SELECT count(*) FROM uts.known_networks)
     ) AS effects`);
     return {
-      exchange: exchangeRace,
+      exchange: exchangeRace.sort((x, y) => x.outcome.localeCompare(y.outcome)),
       firstRefresh,
       repeatedProof,
       rotation: rotation
@@ -282,9 +421,197 @@ async function capture() {
   }
 }
 
+it('waits for a short concurrent grant lock instead of failing immediately', async () => {
+  const fixture = await firstPartyGrantFixture();
+  try {
+    const refreshed = await whileRowLocked(
+      fixture.owner,
+      'SELECT 1 FROM uts.refresh_grants WHERE id = $1 FOR NO KEY UPDATE',
+      [fixture.grant.grantId],
+      60,
+      () => fixture.grantsA.refreshFirstParty(refreshInput(fixture.grant))
+    );
+    expect(refreshed.result).toMatchObject({ outcome: 'issued' });
+    expect(refreshed.waited).toBeGreaterThanOrEqual(50);
+
+    const introspected = await whileRowLocked(
+      fixture.owner,
+      'SELECT 1 FROM uts.refresh_grants WHERE id = $1 FOR NO KEY UPDATE',
+      [fixture.grant.grantId],
+      60,
+      () => fixture.grantsB.introspect(introspectInput(fixture.grant))
+    );
+    expect(introspected.result).toMatchObject({
+      outcome: 'active',
+      grantId: fixture.grant.grantId,
+    });
+    expect(introspected.waited).toBeGreaterThanOrEqual(50);
+  } finally {
+    await fixture.db.drop();
+  }
+});
+
+it('waits for a short concurrent revocation and reads the committed revoked row', async () => {
+  const fixture = await firstPartyGrantFixture();
+  try {
+    const revokedRefresh = await whileRowLocked(
+      fixture.owner,
+      `UPDATE uts.refresh_grants
+         SET status = 'revoked', revoked_at = now(), revoke_reason = 'user_revoke'
+       WHERE id = $1`,
+      [fixture.grant.grantId],
+      60,
+      () => fixture.grantsA.refreshFirstParty(refreshInput(fixture.grant))
+    );
+    expect(revokedRefresh.result).toEqual({ outcome: 'invalid_grant' });
+    expect(revokedRefresh.waited).toBeGreaterThanOrEqual(50);
+
+    const second = await insertFirstPartyGrant(fixture.owner, fixture.accountId);
+    const revokedIntrospect = await whileRowLocked(
+      fixture.owner,
+      `UPDATE uts.refresh_grants
+         SET status = 'revoked', revoked_at = now(), revoke_reason = 'user_revoke'
+       WHERE id = $1`,
+      [second.grantId],
+      60,
+      () => fixture.grantsB.introspect(introspectInput(second))
+    );
+    expect(revokedIntrospect.result).toEqual({ outcome: 'inactive' });
+    expect(revokedIntrospect.waited).toBeGreaterThanOrEqual(50);
+  } finally {
+    await fixture.db.drop();
+  }
+});
+
+it('aborts a stalled grant lock at the bounded timeout with retryable 55P03', async () => {
+  const fixture = await firstPartyGrantFixture();
+  try {
+    await fixture.owner.query('BEGIN');
+    let open = true;
+    try {
+      await fixture.owner.query(
+        'SELECT 1 FROM uts.refresh_grants WHERE id = $1 FOR NO KEY UPDATE',
+        [fixture.grant.grantId]
+      );
+      // Measure each caller separately against the stalled lock: PostgreSQL applies lock_timeout
+      // per lock acquisition, so two waiters on the same tuple would stack tuple + xid waits.
+      const refreshStarted = Date.now();
+      const refreshError = await rejectionOf(() =>
+        fixture.grantsA.refreshFirstParty(refreshInput(fixture.grant))
+      );
+      const refreshElapsed = Date.now() - refreshStarted;
+      const introspectStarted = Date.now();
+      const introspectError = await rejectionOf(() =>
+        fixture.grantsB.introspect(introspectInput(fixture.grant))
+      );
+      const introspectElapsed = Date.now() - introspectStarted;
+      await fixture.owner.query('COMMIT');
+      open = false;
+      expect(refreshError).toMatchObject({ failure: 'retryable', sqlState: '55P03' });
+      expect(introspectError).toMatchObject({ failure: 'retryable', sqlState: '55P03' });
+      for (const elapsed of [refreshElapsed, introspectElapsed]) {
+        expect(elapsed).toBeGreaterThanOrEqual(REFRESH_GRANT_LOCK_TIMEOUT_MS - 100);
+        expect(elapsed).toBeLessThan(900);
+      }
+    } finally {
+      if (open) await fixture.owner.query('ROLLBACK').catch(() => undefined);
+    }
+    expect(await fixture.grantsA.refreshFirstParty(refreshInput(fixture.grant))).toMatchObject({
+      outcome: 'issued',
+    });
+  } finally {
+    await fixture.db.drop();
+  }
+});
+
+it('scopes the bounded lock timeout to the transaction and restores the default afterwards', async () => {
+  const fixture = await firstPartyGrantFixture();
+  try {
+    const store = new IdentityStore(await fixture.db.connect('uts_app_a'));
+    for (const lock of ['update', 'share'] as const) {
+      await store.transaction(
+        async tx => {
+          await readFirstPartyRefresh(tx, fixture.grant.tokenHash, lock);
+          const { rows } = await tx.execute<{ lock_timeout: string }>(
+            sql`SELECT current_setting('lock_timeout') AS lock_timeout`
+          );
+          expect(rows).toEqual([{ lock_timeout: `${REFRESH_GRANT_LOCK_TIMEOUT_MS}ms` }]);
+        },
+        { lockTimeoutMillis: REFRESH_GRANT_LOCK_TIMEOUT_MS }
+      );
+    }
+    await store.transaction(async tx => {
+      const { rows } = await tx.execute<{ lock_timeout: string }>(
+        sql`SELECT current_setting('lock_timeout') AS lock_timeout`
+      );
+      expect(rows).toEqual([{ lock_timeout: TRANSACTION_LOCK_TIMEOUT }]);
+    });
+  } finally {
+    await fixture.db.drop();
+  }
+});
+
+it('lets two concurrent refreshes proceed under a shared grant lock', async () => {
+  const fixture = await firstPartyGrantFixture();
+  try {
+    await fixture.owner.query('BEGIN');
+    try {
+      await fixture.owner.query('SELECT 1 FROM uts.refresh_grants WHERE id = $1 FOR SHARE', [
+        fixture.grant.grantId,
+      ]);
+      const [first, second] = await Promise.all([
+        fixture.grantsA.refreshFirstParty(refreshInput(fixture.grant)),
+        fixture.grantsB.refreshFirstParty(refreshInput(fixture.grant)),
+      ]);
+      expect(first).toMatchObject({ outcome: 'issued' });
+      expect(second).toMatchObject({ outcome: 'issued' });
+    } finally {
+      await fixture.owner.query('ROLLBACK');
+    }
+  } finally {
+    await fixture.db.drop();
+  }
+});
+
+it('audits a mismatched refresh even while another transaction holds the shared grant lock', async () => {
+  const fixture = await firstPartyGrantFixture();
+  try {
+    await fixture.owner.query('BEGIN');
+    try {
+      await fixture.owner.query('SELECT 1 FROM uts.refresh_grants WHERE id = $1 FOR SHARE', [
+        fixture.grant.grantId,
+      ]);
+      const result = await fixture.grantsA.refreshFirstParty({
+        ...refreshInput(fixture.grant),
+        proof: proofOf(randomBytes(32)),
+      });
+      expect(result).toEqual({ outcome: 'dpop_mismatch' });
+    } finally {
+      await fixture.owner.query('ROLLBACK');
+    }
+    const audit = await fixture.owner.query<{ count: number }>(
+      `SELECT count(*)::int AS count FROM uts.audit_events
+       WHERE event_type = 'ai.kilo.uts.token.denied'
+         AND event#>>'{data,attributes,grantId}' = $1`,
+      [fixture.grant.grantId]
+    );
+    expect(audit.rows).toEqual([{ count: 1 }]);
+    const stored = await fixture.owner.query<{ denied_audited_at: Date | null }>(
+      'SELECT denied_audited_at FROM uts.refresh_grants WHERE id = $1',
+      [fixture.grant.grantId]
+    );
+    expect(stored.rows).toEqual([{ denied_audited_at: null }]);
+  } finally {
+    await fixture.db.drop();
+  }
+});
+
 it('pins the committed grant effects of two queued Drizzle writers', async () => {
   const baseline = await capture();
-  expect(baseline.exchange.map(result => result.outcome)).toEqual(['issued', 'issued']);
+  expect(baseline.exchange).toEqual([
+    { outcome: 'invalid_grant', token_count: 0, feed_count: 1 },
+    { outcome: 'issued', token_count: 1, feed_count: 0 },
+  ]);
   expect(baseline.firstRefresh).toMatchObject({ outcome: 'issued', tokenIds: expect.any(Array) });
   expect(baseline.repeatedProof.outcome).toBe('dpop_replay');
   expect(baseline.rotation).toEqual([

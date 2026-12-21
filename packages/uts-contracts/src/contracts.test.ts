@@ -6,12 +6,32 @@ import {
   jwtVerify,
   SignJWT,
 } from 'jose';
+import {
+  FEED_HEAD_TYPE as CanonicalFeedHeadType,
+  FEED_INLINE_LIST_MAX_BYTES as CanonicalFeedInlineListMaxBytes,
+  FEED_SHARD_COUNT as CanonicalFeedShardCount,
+  signerOfTokenKid as canonicalSignerOfTokenKid,
+  UTS_FEED_KID_PREFIX as CanonicalUtsFeedKidPrefix,
+  UTS_JWKS_INCOMPLETE_SIGNERS_HEADER as CanonicalUtsJwksIncompleteSignersHeader,
+  UTS_JWKS_OLDEST_AGE_HEADER as CanonicalUtsJwksOldestAgeHeader,
+  UTS_JWKS_OLDEST_READ_AT_HEADER as CanonicalUtsJwksOldestReadAtHeader,
+  UTS_SIGNER_COUNT as CanonicalUtsSignerCount,
+  UTS_TOKEN_KID_PREFIX as CanonicalUtsTokenKidPrefix,
+} from '@kilocode/sts-contracts';
+import {
+  BotKeyRecordSchema,
+  STS_SECRET_CRUD,
+  STS_SECRET_CRUD_APPROVE,
+  UTS_SCOPE_PATTERN,
+  UTS_SERVICE_NAME_PATTERN,
+} from '@kilocode/sts-contracts/service-names';
 import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import {
   UTS_ENDPOINTS,
   UTS_JWKS_INCOMPLETE_SIGNERS_HEADER,
   UTS_JWKS_MAX_AGE_SECONDS,
   UTS_JWKS_OLDEST_AGE_HEADER,
+  UTS_JWKS_OLDEST_READ_AT_HEADER,
   UTS_JWKS_STALE_IF_ERROR_SECONDS,
   UtsEnvironmentSchema,
 } from './environment';
@@ -21,12 +41,13 @@ import {
   signerOfTokenKid,
   tokenKid,
   UTS_FEED_KID_PREFIX,
+  UTS_SIGNER_COUNT,
   UTS_TOKEN_KID_PREFIX,
   UtsJwksSchema,
   UtsTokenKidSchema,
   type UtsPublicJwk,
 } from './jwks';
-import { AuthorizationServerMetadataSchema } from './metadata';
+import { AuthorizationServerMetadataSchema, OpenIdProviderMetadataSchema } from './metadata';
 import {
   emailStartAttestationChallengeInput,
   UTS_EMAIL_START_ATTESTATION_CHALLENGE_LABEL,
@@ -50,22 +71,42 @@ import {
 import { InternalBotAccountInputSchema } from './bot-token';
 import {
   PatSummarySchema,
+  UtsBotKeyLookupResultSchema,
+  UtsBotKeyRecordSchema,
   UtsPatLookupResultSchema,
   UtsPatRecordSchema,
   utsPatRecordScopes,
 } from './account';
+import {
+  UTS_OPENAI_WEB_CONNECT_CALLBACK_PATH,
+  UTS_OPENAI_WEB_CONNECT_STATE_PREFIX,
+  isUtsOpenAiWebConnectState,
+  utsOpenAiWebConnectRedirectUri,
+} from './signin-methods';
+import {
+  UTS_SCOPE_PATTERN as UTS_SCOPE_PATTERN_FROM_TOKEN,
+  UTS_SERVICE_NAME_PATTERN as UTS_SERVICE_NAME_PATTERN_FROM_TOKEN,
+} from './token';
 import {
   AccountCheckAnswerSchema,
   AccountCheckRequestSchema,
   AccountImportRequestSchema,
   AuthorityKindSchema,
   aaguidOrNull,
+  rfc9562AaguidOrNull,
+  CredentialResetRequestSchema,
+  GrantsLiveAnswerSchema,
+  GrantsLiveHeldAnswerSchema,
+  GrantsLiveHeldRequestSchema,
+  GrantsLiveRequestSchema,
   MembershipRemovedRequestSchema,
   reasonAllowed,
   SsoDomainSchema,
+  WorkosRelinkRequestSchema,
   SubjectOperationRequestSchema,
   UTS_ACCOUNT_CHECK_PATH,
   UTS_ACCOUNT_CHECK_SCOPE,
+  UTS_GRANTS_LIVE_MAX_PAIRS,
   UTS_SUBJECT_OPERATIONS,
   WebMirrorImportRequestSchema,
 } from './subjects';
@@ -76,15 +117,21 @@ import {
   disposeRpcResult,
   encodeBase64Url,
   FEED_HEAD_TYPE,
+  FEED_INLINE_LIST_MAX_BYTES,
+  FEED_LISTS_MAX_TOTAL_BYTES,
   FEED_READS_LIST_MAX_LENGTH,
   FEED_SHARD_COUNT,
   FeedHeadPayloadSchema,
+  FeedListHashesSchema,
   FeedReaderHeadSchema,
+  FeedReaderListsSchema,
   FeedReadsHeadSchema,
   FeedReadsListSchema,
+  FeedReadsListsSchema,
   feedListHash,
   feedReaderSources,
   httpsFeedSources,
+  incompleteSignersHeader,
   plainRpcCopy,
   plainRpcResult,
   RevocationListWireSchema,
@@ -93,11 +140,13 @@ import {
   UTS_FEED_HEAD_AGE_HEADER,
   UTS_FEED_HEAD_PATH,
   UTS_FEED_HTTPS_WORKLOADS,
+  UTS_FEED_LISTS_PATH,
   UTS_FEED_LIST_PATH_PREFIX,
   UTS_FEED_READ_SCOPE,
   UTS_FEED_READER_ENTRYPOINT,
   UTS_FEED_READS_ENTRYPOINT,
   UTS_FEED_WIDGET_SCOPE,
+  UTS_FEED_LIST_BODY_LIMIT,
   withRpcResult,
   type FeedFetch,
   type FeedReaderBinding,
@@ -114,6 +163,24 @@ import {
 import { UTS_ACCESS_TOKEN_TYPE_URN } from './exchange';
 import { BotTokenRequestSchema } from './bot-token';
 import {
+  BOT_EMAIL_DOMAIN,
+  INTERNAL_BOT_PAYER_ORGANIZATION_ID,
+  INTERNAL_BOT_SLUG_PATTERN,
+  INTERNAL_BOT_USER_ID_PATTERN,
+  INTERNAL_BOT_USER_ID_PREFIX,
+  InternalBotUserIdSchema,
+  SERVICE_ACCOUNT_EMAIL_DOMAIN,
+  SERVICE_ACCOUNT_USER_ID_PATTERN,
+  SERVICE_ACCOUNT_USER_ID_PREFIX,
+  ServiceAccountUserIdSchema,
+  UTS_BOT_ACCOUNT_PATTERN,
+  internalBotUserEmail,
+  internalBotUserId,
+  isServiceAccountUserId,
+  serviceAccountEmail,
+  serviceAccountUserId,
+} from './index';
+import {
   HomeWidgetGrantResponseSchema,
   UTS_HOME_WIDGET_GRANTS_PER_HOUR,
   UTS_REFRESH_TOKEN_TYPE_URN,
@@ -124,7 +191,9 @@ import {
   gatewayProtectedResourceScopes,
   KILO_GATEWAY_ENDPOINT_PATHS,
   KILO_GATEWAY_PROFILE_PATH,
+  OAuthErrorSchema,
   resourceOriginOf,
+  TokenResponseSchema,
 } from './oauth';
 import { KILO_PI_CLIENT_ID, firstPartyClient, isKiloWebLoopbackRedirect } from './clients';
 import {
@@ -134,6 +203,14 @@ import {
   KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_GATEWAY_PROFILE_READ_SCOPE,
   SESSION_INGEST_INSTANCES_READ_SCOPE,
+  THIRD_PARTY_CLIENTS,
+  UTS_ACCOUNT_AUDIENCE,
+  UTS_OPENID_EMAIL_SCOPE,
+  UTS_OPENID_SCOPE,
+  UTS_PREREGISTERED_THIRD_PARTY_SCOPES,
+  isOidcScope,
+  oidcClaimsOf,
+  oidcScopeOfWire,
   utsScopeEntry,
 } from './scopes';
 import { UTS_KEYS_REVOKE_KID_SCOPE, UTS_KEYS_STAFF_LIST } from './key-revocation';
@@ -478,7 +555,7 @@ describe('SignerKeysAnswerSchema', () => {
     ).toBe(false);
   });
 
-  it('names the signer-keys entrypoint, holds keys 24 hours, and reads an answer, a refusal or a misconfigured shard', () => {
+  it('names the signer-keys entrypoint, holds keys 24 hours, and reads its wire results', () => {
     expect(UTS_SIGNER_KEYS_ENTRYPOINT).toBe('SignerKeys');
     expect(UTS_SIGNER_KEYS_HOLD_MS).toBe(24 * 60 * 60 * 1000);
     const answer = { signers: signers(), feeds: feeds() };
@@ -533,6 +610,7 @@ describe('revocation feed shapes', () => {
     expect(FEED_HEAD_TYPE).toBe('kilo-feed-head+jwt');
     expect(UTS_FEED_HEAD_PATH).toBe('/revocation/head');
     expect(UTS_FEED_LIST_PATH_PREFIX).toBe('/revocation/list/');
+    expect(UTS_FEED_LISTS_PATH).toBe('/revocation/lists');
     expect(UTS_BOOTSTRAP_PATH).toBe('/revocation/bootstrap');
     expect(UTS_FEED_READER_ENTRYPOINT).toBe('FeedReader');
     expect(UTS_FEED_READS_ENTRYPOINT).toBe('FeedReads');
@@ -634,6 +712,98 @@ describe('revocation feed shapes', () => {
     expect(FeedReadsListSchema.safeParse({ status: 'ok', list: '' }).success).toBe(false);
   });
 
+  it('accepts a batched list answer only with one entry per hash within the shard bound', () => {
+    const atBound = 'x'.repeat(FEED_READS_LIST_MAX_LENGTH);
+    expect(
+      FeedReadsListsSchema.parse({
+        status: 'ok',
+        lists: [{ status: 'ok', list: atBound }, { status: 'not_found' }],
+      })
+    ).toEqual({
+      status: 'ok',
+      lists: [{ status: 'ok', list: atBound }, { status: 'not_found' }],
+    });
+    expect(FeedReadsListsSchema.safeParse({ status: 'ok', lists: [] }).success).toBe(false);
+    expect(
+      FeedReadsListsSchema.safeParse({
+        status: 'ok',
+        lists: Array.from({ length: FEED_SHARD_COUNT + 1 }, () => ({ status: 'not_found' })),
+      }).success
+    ).toBe(false);
+    expect(
+      FeedReaderListsSchema.parse({
+        status: 'ok',
+        lists: [{ status: 'ok', list: new Uint8Array([1]) }, { status: 'not_found' }],
+      })
+    ).toMatchObject({ status: 'ok' });
+    expect(
+      FeedListHashesSchema.safeParse(Array.from({ length: FEED_SHARD_COUNT }, () => THUMBPRINT))
+        .success
+    ).toBe(true);
+    expect(FeedListHashesSchema.safeParse([]).success).toBe(false);
+    expect(FeedListHashesSchema.safeParse(['not-a-hash']).success).toBe(false);
+  });
+
+  it('bounds each batched list and the whole batch for both list answer shapes', () => {
+    // The batch budget leaves room for RPC message framing inside Cloudflare's 32 MiB limit.
+    expect(FEED_LISTS_MAX_TOTAL_BYTES).toBeLessThan(32 * 1024 * 1024);
+    expect(FEED_LISTS_MAX_TOTAL_BYTES).toBeGreaterThan(UTS_FEED_LIST_BODY_LIMIT);
+    expect(FeedReadsListsSchema.parse({ status: 'too_large' })).toEqual({ status: 'too_large' });
+    expect(FeedReaderListsSchema.parse({ status: 'too_large' })).toEqual({ status: 'too_large' });
+    const tenMiB = 'x'.repeat(10 * 1024 * 1024);
+    // Two 10 MiB lists total 20 MiB: each is under the per-list bound and the batch is under
+    // the 32 MiB aggregate budget.
+    expect(
+      FeedReadsListsSchema.safeParse({
+        status: 'ok',
+        lists: [
+          { status: 'ok', list: tenMiB },
+          { status: 'ok', list: tenMiB },
+        ],
+      }).success
+    ).toBe(true);
+    // Three 11 MiB lists total 33 MiB, over the aggregate budget.
+    const elevenMiBText = 'x'.repeat(11 * 1024 * 1024);
+    expect(
+      FeedReadsListsSchema.safeParse({
+        status: 'ok',
+        lists: [
+          { status: 'ok', list: elevenMiBText },
+          { status: 'ok', list: elevenMiBText },
+          { status: 'ok', list: elevenMiBText },
+        ],
+      }).success
+    ).toBe(false);
+    // The FeedReader bytes shape applies the same per-list and aggregate bounds.
+    const tenMiBChunk = new Uint8Array(10 * 1024 * 1024);
+    expect(
+      FeedReaderListsSchema.safeParse({
+        status: 'ok',
+        lists: [
+          { status: 'ok', list: tenMiBChunk },
+          { status: 'ok', list: tenMiBChunk },
+        ],
+      }).success
+    ).toBe(true);
+    expect(
+      FeedReaderListsSchema.safeParse({
+        status: 'ok',
+        lists: [{ status: 'ok', list: new Uint8Array(UTS_FEED_LIST_BODY_LIMIT + 1) }],
+      }).success
+    ).toBe(false);
+    const elevenMiBChunk = new Uint8Array(11 * 1024 * 1024);
+    expect(
+      FeedReaderListsSchema.safeParse({
+        status: 'ok',
+        lists: [
+          { status: 'ok', list: elevenMiBChunk },
+          { status: 'ok', list: elevenMiBChunk },
+          { status: 'ok', list: elevenMiBChunk },
+        ],
+      }).success
+    ).toBe(false);
+  });
+
   it('hash and encode list bytes as base64url without padding', async () => {
     // RFC 6234 test vector: SHA-256 of "abc".
     expect(await feedListHash(new TextEncoder().encode('abc'))).toBe(
@@ -726,6 +896,153 @@ describe('revocation feed shapes', () => {
     }
   });
 
+  it('reads several lists in one FeedReader.lists call and falls back to single list reads', async () => {
+    const signal = new AbortController().signal;
+    const bytesA = new TextEncoder().encode('{"a":1}');
+    const bytesB = new TextEncoder().encode('{"b":2}');
+    const otherHash = 'B'.repeat(43);
+    const asked: unknown[][] = [];
+    const batchBinding: FeedReaderBinding = {
+      head: async () => ({ status: 'ok', head: 'a.b.c' }),
+      list: async () => ({ status: 'not_found' }),
+      lists: async (...args: unknown[]) => {
+        asked.push(args);
+        return {
+          status: 'ok',
+          lists: [
+            { status: 'ok', list: bytesA },
+            { status: 'not_found' },
+            { status: 'ok', list: bytesB },
+          ],
+        };
+      },
+      bootstrap: async () => ({ status: 'refused' }),
+      jwks: async () => ({ status: 'refused' }),
+    };
+    // One batched call carries every hash; a not_found entry rejects like a single list read.
+    const batch = feedReaderSources(batchBinding);
+    await expect(batch.feed.lists([THUMBPRINT, otherHash, 'C'.repeat(43)], signal)).rejects.toThrow(
+      'not_found'
+    );
+    expect(asked).toEqual([[[THUMBPRINT, otherHash, 'C'.repeat(43)]]]);
+    // Every present entry is copied out of the RPC result in request order.
+    const allOk = feedReaderSources({
+      ...batchBinding,
+      lists: async () => ({
+        status: 'ok',
+        lists: [
+          { status: 'ok', list: bytesA },
+          { status: 'ok', list: bytesB },
+        ],
+      }),
+    });
+    const lists = await allOk.feed.lists([THUMBPRINT, otherHash], signal);
+    expect(lists).toEqual([bytesA, bytesB]);
+    expect(lists[0]).not.toBe(bytesA);
+
+    // A plain binding without `lists` answers through single list reads.
+    const listCalls: string[] = [];
+    const served = new Map([
+      [THUMBPRINT, bytesA],
+      [otherHash, bytesB],
+    ]);
+    const plain: FeedReaderBinding = {
+      head: async () => ({ status: 'ok', head: 'a.b.c' }),
+      list: async hash => {
+        listCalls.push(hash);
+        const bytes = served.get(hash);
+        return bytes === undefined ? { status: 'not_found' } : { status: 'ok', list: bytes };
+      },
+      bootstrap: async () => ({ status: 'refused' }),
+      jwks: async () => ({ status: 'refused' }),
+    };
+    expect(await feedReaderSources(plain).feed.lists([THUMBPRINT, otherHash], signal)).toEqual([
+      bytesA,
+      bytesB,
+    ]);
+    expect(listCalls).toEqual([THUMBPRINT, otherHash]);
+    // A Worker RPC stub exposes every property as a function; an older feed Worker rejects the
+    // method, and the caller falls back to single list reads.
+    listCalls.length = 0;
+    const older: FeedReaderBinding = {
+      ...plain,
+      lists: async () => {
+        throw new Error('The RPC receiver does not implement the method "lists"');
+      },
+    };
+    expect(await feedReaderSources(older).feed.lists([THUMBPRINT], signal)).toEqual([bytesA]);
+    expect(listCalls).toEqual([THUMBPRINT]);
+    // Other errors are not a deploy skew and propagate.
+    await expect(
+      feedReaderSources({
+        ...plain,
+        lists: async () => {
+          throw new Error('batched lists failed');
+        },
+      }).feed.lists([THUMBPRINT], signal)
+    ).rejects.toThrow('batched lists failed');
+  });
+
+  it('cancels sibling reads and stops queued reads when a fallback batch fails', async () => {
+    const signal = new AbortController().signal;
+    const hashes = Array.from({ length: 6 }, (_, index) => `${String(index)}${'A'.repeat(42)}`);
+    const started: string[] = [];
+    const { promise: allStarted, resolve: markAllStarted } = Promise.withResolvers<void>();
+    const { promise: releaseSiblings, resolve: unblockSiblings } = Promise.withResolvers<void>();
+    const binding: FeedReaderBinding = {
+      head: async () => ({ status: 'ok', head: 'a.b.c' }),
+      list: async hash => {
+        started.push(hash);
+        if (started.length === 4) markAllStarted();
+        await allStarted;
+        if (hash === hashes[0]) throw new Error('first list read failed');
+        await releaseSiblings;
+        return { status: 'ok', list: new Uint8Array() };
+      },
+      bootstrap: async () => ({ status: 'refused' }),
+      jwks: async () => ({ status: 'refused' }),
+    };
+    const pending = feedReaderSources(binding).feed.lists(hashes, signal);
+    await expect(pending).rejects.toThrow('first list read failed');
+    // Resolve the sibling reads after the failure and let their continuations run: the first
+    // bounded wave ran, and no queued read started.
+    unblockSiblings();
+    for (let tick = 0; tick < 20; tick += 1) await Promise.resolve();
+    expect(started.sort()).toEqual(hashes.slice(0, 4).sort());
+  });
+
+  it('carries a large valid batch and size refusals through the RPC list transport', async () => {
+    const signal = new AbortController().signal;
+    const otherHash = 'B'.repeat(43);
+    const tenMiBA = new Uint8Array(10 * 1024 * 1024);
+    const tenMiBB = new Uint8Array(10 * 1024 * 1024).fill(1);
+    const large = feedReaderSources({
+      head: async () => ({ status: 'ok', head: 'a.b.c' }),
+      list: async () => ({ status: 'not_found' }),
+      lists: async () => ({
+        status: 'ok',
+        lists: [
+          { status: 'ok', list: tenMiBA },
+          { status: 'ok', list: tenMiBB },
+        ],
+      }),
+      bootstrap: async () => ({ status: 'refused' }),
+      jwks: async () => ({ status: 'refused' }),
+    });
+    // Two 10 MiB lists: each is under the per-list bound and the batch is over the old
+    // single-list body cap but within the RPC batch budget.
+    const lists = await large.feed.lists([THUMBPRINT, otherHash], signal);
+    expect(lists.map(list => list.byteLength)).toEqual([tenMiBA.byteLength, tenMiBB.byteLength]);
+    const refused = feedReaderSources({
+      head: async () => ({ status: 'ok', head: 'a.b.c' }),
+      list: async () => ({ status: 'not_found' }),
+      lists: async () => ({ status: 'too_large' }),
+      bootstrap: async () => ({ status: 'refused' }),
+      jwks: async () => ({ status: 'refused' }),
+    });
+    await expect(refused.feed.lists([THUMBPRINT, otherHash], signal)).rejects.toThrow('too_large');
+  });
+
   it('passes a held list hash to the FeedReader and carries an inline list back', async () => {
     const signal = new AbortController().signal;
     const bytes = new TextEncoder().encode('{"revoked_sids":[]}');
@@ -781,6 +1098,10 @@ describe('revocation feed shapes', () => {
         calls.push(['list', ...args]);
         return { status: 'ok', list: bytes };
       },
+      lists: async (...args: unknown[]) => {
+        calls.push(['lists', ...args]);
+        return { status: 'ok', lists: [{ status: 'ok', list: bytes }] };
+      },
       bootstrap: async (...args: unknown[]) => {
         calls.push(['bootstrap', ...args]);
         return {
@@ -800,12 +1121,14 @@ describe('revocation feed shapes', () => {
     await authed.feed.head(signal);
     await authed.feed.head(signal, 'held-hash');
     await authed.feed.list('some-hash', signal);
+    await authed.feed.lists(['some-hash'], signal);
     await authed.bootstrap(signal);
     await authed.jwks(signal);
     expect(calls).toEqual([
       ['head', undefined, 'sts-token-1'],
       ['head', { heldListHash: 'held-hash' }, 'sts-token-1'],
       ['list', 'some-hash', 'sts-token-1'],
+      ['lists', ['some-hash'], 'sts-token-1'],
       ['bootstrap', { incompleteSigners: true }, 'sts-token-1'],
       ['jwks', { incompleteSigners: true }, 'sts-token-1'],
     ]);
@@ -814,12 +1137,14 @@ describe('revocation feed shapes', () => {
     const legacy = feedReaderSources(binding);
     await legacy.feed.head(signal);
     await legacy.feed.list('some-hash', signal);
+    await legacy.feed.lists(['some-hash'], signal);
     const undef = feedReaderSources(binding, async () => undefined);
     await undef.feed.head(signal);
     await undef.jwks(signal);
     expect(calls).toEqual([
       ['head'],
       ['list', 'some-hash'],
+      ['lists', ['some-hash']],
       ['head'],
       ['jwks', { incompleteSigners: true }],
     ]);
@@ -1111,6 +1436,173 @@ describe('revocation feed shapes', () => {
     await expect(failing.feed.head(signal)).rejects.toThrow('HTTP 503');
   });
 
+  it('reads several lists over HTTPS in one request and falls back to single reads on 404', async () => {
+    const bytesA = new TextEncoder().encode('{"a":1}');
+    const bytesB = new TextEncoder().encode('{"b":2}');
+    const otherHash = 'B'.repeat(43);
+    const text = new TextDecoder();
+    const requests: string[] = [];
+    const batch = httpsFeedSources('https://feed.example/', async url => {
+      requests.push(url);
+      return new Response(`${text.decode(bytesA)}\n${text.decode(bytesB)}`);
+    });
+    const signal = new AbortController().signal;
+    expect(await batch.feed.lists([THUMBPRINT, otherHash], signal)).toEqual([bytesA, bytesB]);
+    expect(requests).toEqual([
+      `https://feed.example/revocation/lists?hashes=${THUMBPRINT},${otherHash}`,
+    ]);
+    // A null line is not_found for that hash.
+    const missing = httpsFeedSources('https://feed.example', async () => new Response('null'));
+    await expect(missing.feed.lists([THUMBPRINT], signal)).rejects.toThrow('not_found');
+    // A wrong number of lines is not a valid batch answer.
+    const short = httpsFeedSources('https://feed.example', async () => new Response('{}'));
+    await expect(short.feed.lists([THUMBPRINT, otherHash], signal)).rejects.toThrow();
+    // An earlier feed Worker answers 404: the client reads the hashes one by one.
+    const single: string[] = [];
+    const fallback = httpsFeedSources('https://feed.example', async url => {
+      single.push(url);
+      if (url.includes('/revocation/lists')) return new Response('null', { status: 404 });
+      if (url.endsWith(`/revocation/list/${THUMBPRINT}`)) return new Response(bytesA);
+      if (url.endsWith(`/revocation/list/${otherHash}`)) return new Response(bytesB);
+      return new Response('no', { status: 503 });
+    });
+    expect(await fallback.feed.lists([THUMBPRINT, otherHash], signal)).toEqual([bytesA, bytesB]);
+    expect(single[0]).toBe(
+      `https://feed.example/revocation/lists?hashes=${THUMBPRINT},${otherHash}`
+    );
+    expect(single.slice(1).sort()).toEqual(
+      [
+        `https://feed.example/revocation/list/${THUMBPRINT}`,
+        `https://feed.example/revocation/list/${otherHash}`,
+      ].sort()
+    );
+    // An unavailable or malformed batched answer fails without per-hash fallback.
+    const failing = httpsFeedSources(
+      'https://feed.example',
+      async () => new Response('', { status: 503 })
+    );
+    await expect(failing.feed.lists([THUMBPRINT], signal)).rejects.toThrow('HTTP 503');
+  });
+
+  it('splits batched HTTPS list bytes on newlines without UTF-8 round-tripping', async () => {
+    const signal = new AbortController().signal;
+    const otherHash = 'B'.repeat(43);
+    const thirdHash = 'C'.repeat(43);
+    const utf8A = new TextEncoder().encode('{"sign":"café-😀-日本語"}');
+    const utf8B = new TextEncoder().encode('{"n":1}');
+    const joined = new Uint8Array(utf8A.byteLength + 1 + utf8B.byteLength);
+    joined.set(utf8A, 0);
+    joined[utf8A.byteLength] = 0x0a;
+    joined.set(utf8B, utf8A.byteLength + 1);
+
+    const decode = vi.spyOn(TextDecoder.prototype, 'decode');
+    const encode = vi.spyOn(TextEncoder.prototype, 'encode');
+    try {
+      const batch = httpsFeedSources('https://feed.example', async () => new Response(joined));
+      const lists = await batch.feed.lists([THUMBPRINT, otherHash], signal);
+      // Multi-byte UTF-8 payloads are preserved byte-for-byte as zero-copy views over the
+      // single capped response buffer, with no TextDecoder/TextEncoder pass.
+      expect(lists.map(list => Array.from(list))).toEqual([Array.from(utf8A), Array.from(utf8B)]);
+      expect(lists[0]?.buffer).toBe(lists[1]?.buffer);
+      expect(lists[0]?.byteOffset).toBe(0);
+      expect(lists[1]?.byteOffset).toBe(utf8A.byteLength + 1);
+      expect(decode).not.toHaveBeenCalled();
+      expect(encode).not.toHaveBeenCalled();
+    } finally {
+      decode.mockRestore();
+      encode.mockRestore();
+    }
+
+    const listFor = (body: string, hashes: readonly string[] = [THUMBPRINT]) =>
+      httpsFeedSources('https://feed.example', async () => new Response(body)).feed.lists(
+        hashes,
+        signal
+      );
+    // An empty answer for one hash is a malformed list, not a missing one.
+    await expect(listFor('')).rejects.toThrow('feed lists answer is malformed');
+    // Leading and consecutive newlines leave empty segments when the count matches.
+    await expect(listFor('\nfoo', [THUMBPRINT, otherHash])).rejects.toThrow(
+      'feed lists answer is malformed'
+    );
+    await expect(listFor('a\n\nb', [THUMBPRINT, otherHash, thirdHash])).rejects.toThrow(
+      'feed lists answer is malformed'
+    );
+    // A trailing newline adds an excess segment, as do fewer or extra lines.
+    await expect(listFor('foo\nbar\n', [THUMBPRINT, otherHash])).rejects.toThrow(
+      'feed lists answered the wrong number of lists'
+    );
+    await expect(listFor('{}', [THUMBPRINT, otherHash])).rejects.toThrow(
+      'feed lists answered the wrong number of lists'
+    );
+    // The line count check wins over per-line content errors.
+    await expect(listFor('null\nextra')).rejects.toThrow(
+      'feed lists answered the wrong number of lists'
+    );
+    // An exact 4-byte "null" segment is not_found; any other bytes are a list.
+    await expect(listFor('null')).rejects.toThrow('feed list not_found');
+    await expect(listFor('a\nnull', [THUMBPRINT, otherHash])).rejects.toThrow(
+      'feed list not_found'
+    );
+    expect(Array.from((await listFor('nullx'))[0] ?? [])).toEqual([0x6e, 0x75, 0x6c, 0x6c, 0x78]);
+  });
+
+  it('cancels sibling HTTPS reads and stops queued reads when a fallback batch fails', async () => {
+    const signal = new AbortController().signal;
+    const hashes = Array.from({ length: 6 }, (_, index) => `${String(index)}${'A'.repeat(42)}`);
+    const siblingSignals: AbortSignal[] = [];
+    const requested: string[] = [];
+    const { promise: allStarted, resolve: markAllStarted } = Promise.withResolvers<void>();
+    const fetcher = async (url: string, init: { signal: AbortSignal }) => {
+      requested.push(url);
+      if (url.includes('/revocation/lists')) return new Response('null', { status: 404 });
+      siblingSignals.push(init.signal);
+      if (requested.length === 5) markAllStarted();
+      if (url.endsWith(`/revocation/list/${hashes[0]}`)) {
+        await allStarted;
+        return new Response('', { status: 500 });
+      }
+      return await new Promise<never>((_resolve, reject) => {
+        init.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+      });
+    };
+    const pending = httpsFeedSources('https://feed.example', fetcher).feed.lists(hashes, signal);
+    await expect(pending).rejects.toThrow('HTTP 500');
+    await Promise.resolve();
+    expect(requested).toHaveLength(5);
+    expect(siblingSignals).toHaveLength(4);
+    expect(siblingSignals.every(sibling => sibling.aborted)).toBe(true);
+  });
+
+  it('applies per-list and aggregate byte limits to a batched HTTPS answer', async () => {
+    const signal = new AbortController().signal;
+    const otherHash = 'B'.repeat(43);
+    const thirdHash = 'C'.repeat(43);
+    const nineMiB = 'a'.repeat(9 * 1024 * 1024);
+    // Two 9 MiB lists total 18 MiB: each is under the per-list bound and the batch is within
+    // the aggregate budget, though over the old single-list body cap.
+    const large = httpsFeedSources(
+      'https://feed.example',
+      async () => new Response(`${nineMiB}\n${nineMiB}`)
+    );
+    const lists = await large.feed.lists([THUMBPRINT, otherHash], signal);
+    expect(lists.map(list => list.byteLength)).toEqual([nineMiB.length, nineMiB.length]);
+    // One list over the per-list bound is refused.
+    const perList = httpsFeedSources(
+      'https://feed.example',
+      async () => new Response('x'.repeat(UTS_FEED_LIST_BODY_LIMIT + 1))
+    );
+    await expect(perList.feed.lists([THUMBPRINT], signal)).rejects.toThrow('list body limit');
+    // Three 11 MiB lists exceed the aggregate budget while each is under the per-list bound.
+    const elevenMiB = 'b'.repeat(11 * 1024 * 1024);
+    const oversized = httpsFeedSources(
+      'https://feed.example',
+      async () => new Response(`${elevenMiB}\n${elevenMiB}\n${elevenMiB}`)
+    );
+    await expect(oversized.feed.lists([THUMBPRINT, otherHash, thirdHash], signal)).rejects.toThrow(
+      'exceeds'
+    );
+  });
+
   it('refuses an oversized HTTPS feed body and cancels its stream', async () => {
     const streams: Array<{ cancelled: boolean; sent: number }> = [];
     const fetcher = async (url: string) => {
@@ -1253,11 +1745,16 @@ describe('AuthorizationServerMetadataSchema', () => {
     const document = {
       issuer: 'https://uts.kiloapps.io',
       jwks_uri: 'https://uts-feed.kiloapps.io/.well-known/jwks.json',
-      response_types_supported: [],
-      grant_types_supported: [],
+      response_types_supported: ['code'],
+      grant_types_supported: ['authorization_code'],
       token_endpoint: 'https://uts.kiloapps.io/token',
     };
     expect(AuthorizationServerMetadataSchema.parse(document)).toEqual(document);
+    // RFC 8414 section 3.2: a zero-element array is never published.
+    expect(
+      AuthorizationServerMetadataSchema.safeParse({ ...document, response_types_supported: [] })
+        .success
+    ).toBe(false);
     expect(
       AuthorizationServerMetadataSchema.safeParse({ ...document, jwks_uri: undefined }).success
     ).toBe(false);
@@ -1265,6 +1762,198 @@ describe('AuthorizationServerMetadataSchema', () => {
       AuthorizationServerMetadataSchema.safeParse({ ...document, grant_types_supported: undefined })
         .success
     ).toBe(false);
+  });
+});
+
+describe('OpenIdProviderMetadataSchema', () => {
+  const document = {
+    issuer: 'https://uts.kiloapps.io',
+    jwks_uri: 'https://uts-feed.kiloapps.io/.well-known/jwks.json',
+    response_types_supported: ['code'],
+    grant_types_supported: ['authorization_code', 'refresh_token'],
+    authorization_endpoint: 'https://uts.kiloapps.io/authorize',
+    token_endpoint: 'https://uts.kiloapps.io/token',
+    userinfo_endpoint: 'https://uts.kiloapps.io/userinfo',
+    scopes_supported: ['openid', 'email'],
+    subject_types_supported: ['public'],
+    id_token_signing_alg_values_supported: ['EdDSA'],
+    claims_supported: ['sub', 'iss', 'aud', 'exp', 'iat', 'email', 'email_verified'],
+    request_parameter_supported: false,
+    request_uri_parameter_supported: false,
+    claims_parameter_supported: false,
+    code_challenge_methods_supported: ['S256'],
+  } as const;
+
+  it('takes an OpenID Provider document and keeps members it does not model', () => {
+    const withUnknown = { ...document, frontchannel_logout_supported: false };
+    expect(OpenIdProviderMetadataSchema.parse(withUnknown)).toEqual(withUnknown);
+  });
+
+  it('requires every member OIDC Discovery requires, which RFC 8414 leaves optional', () => {
+    for (const member of [
+      'authorization_endpoint',
+      'token_endpoint',
+      'userinfo_endpoint',
+      'subject_types_supported',
+      'id_token_signing_alg_values_supported',
+      'claims_supported',
+      'request_parameter_supported',
+      'request_uri_parameter_supported',
+      'claims_parameter_supported',
+    ] as const) {
+      expect(
+        OpenIdProviderMetadataSchema.safeParse({ ...document, [member]: undefined }).success,
+        member
+      ).toBe(false);
+    }
+    expect(
+      OpenIdProviderMetadataSchema.safeParse({
+        ...document,
+        id_token_signing_alg_values_supported: [],
+      }).success
+    ).toBe(false);
+  });
+
+  it('takes the logout members when present and a document without them', () => {
+    const withLogout = {
+      ...document,
+      end_session_endpoint: 'https://uts.kiloapps.io/logout',
+      backchannel_logout_supported: true,
+      backchannel_logout_session_supported: true,
+    };
+    const parsed = OpenIdProviderMetadataSchema.parse(withLogout);
+    expect(parsed).toEqual(withLogout);
+    expect(parsed.backchannel_logout_supported).toBe(true);
+    expect(parsed.backchannel_logout_session_supported).toBe(true);
+    const unsupported = OpenIdProviderMetadataSchema.parse({
+      ...withLogout,
+      backchannel_logout_supported: false,
+      backchannel_logout_session_supported: false,
+    });
+    expect(unsupported.backchannel_logout_supported).toBe(false);
+    expect(unsupported.backchannel_logout_session_supported).toBe(false);
+    for (const member of [
+      'backchannel_logout_supported',
+      'backchannel_logout_session_supported',
+    ] as const) {
+      expect(
+        OpenIdProviderMetadataSchema.safeParse({ ...withLogout, [member]: 'true' }).success,
+        member
+      ).toBe(false);
+    }
+    expect(OpenIdProviderMetadataSchema.safeParse(document).success).toBe(true);
+    expect(
+      OpenIdProviderMetadataSchema.safeParse({ ...document, end_session_endpoint: '/logout' })
+        .success
+    ).toBe(false);
+  });
+
+  it('takes prompt_values_supported when present and refuses an empty or malformed list', () => {
+    const withPrompts = { ...document, prompt_values_supported: ['none', 'login', 'create'] };
+    expect(OpenIdProviderMetadataSchema.parse(withPrompts)).toEqual(withPrompts);
+    for (const prompts of [[], [''], 'create', [1]]) {
+      expect(
+        OpenIdProviderMetadataSchema.safeParse({ ...document, prompt_values_supported: prompts })
+          .success,
+        JSON.stringify(prompts)
+      ).toBe(false);
+    }
+  });
+
+  it('refuses a document that claims request objects or the claims parameter', () => {
+    for (const member of [
+      'request_parameter_supported',
+      'request_uri_parameter_supported',
+      'claims_parameter_supported',
+    ] as const) {
+      expect(OpenIdProviderMetadataSchema.safeParse({ ...document, [member]: true }).success).toBe(
+        false
+      );
+    }
+  });
+});
+
+describe('the OIDC scopes', () => {
+  it('maps the OIDC wire words to one UTS scope and ignores every other word', () => {
+    for (const [words, expected] of [
+      [[], null],
+      [['kilo-gateway:inference'], null],
+      [['openid'], UTS_OPENID_SCOPE],
+      [['openid', 'email'], UTS_OPENID_EMAIL_SCOPE],
+      [['email', 'openid'], UTS_OPENID_EMAIL_SCOPE],
+      [['kilo-gateway:inference', 'openid', 'email'], UTS_OPENID_EMAIL_SCOPE],
+      [['email'], 'invalid'],
+      [['email', 'kilo-gateway:inference'], 'invalid'],
+      [['openid', 'openid'], 'invalid'],
+      [['openid', 'email', 'email'], 'invalid'],
+      [['profile'], null],
+      [['openid', 'profile'], UTS_OPENID_SCOPE],
+      [['OPENID'], null],
+    ] as const) {
+      expect(oidcScopeOfWire(words), words.join(' ')).toBe(expected);
+    }
+  });
+
+  it('releases the email claims only under the email scope', () => {
+    expect(oidcClaimsOf(UTS_OPENID_SCOPE)).toEqual({ email: false });
+    expect(oidcClaimsOf(UTS_OPENID_EMAIL_SCOPE)).toEqual({ email: true });
+    expect(oidcClaimsOf(KILO_GATEWAY_PROFILE_READ_SCOPE)).toEqual({ email: false });
+    expect(isOidcScope(UTS_OPENID_SCOPE)).toBe(true);
+    expect(isOidcScope(UTS_OPENID_EMAIL_SCOPE)).toBe(true);
+    expect(isOidcScope('openid')).toBe(false);
+    expect(isOidcScope(KILO_GATEWAY_PROFILE_READ_SCOPE)).toBe(false);
+  });
+
+  it('registers both as consentable third-party UTS grant scopes that no PAT carries', () => {
+    for (const [scope, consentText] of [
+      [UTS_OPENID_SCOPE, 'Your Kilo account ID'],
+      [UTS_OPENID_EMAIL_SCOPE, 'Your Kilo account ID and email address'],
+    ] as const) {
+      expect(utsScopeEntry(scope)).toMatchObject({
+        audience: UTS_ACCOUNT_AUDIENCE,
+        allowedClients: [THIRD_PARTY_CLIENTS],
+        subjects: { kind: 'any_user' },
+        thirdPartySafe: true,
+        patEligible: false,
+        requiresOrgClaim: false,
+        delegable: false,
+        issuance: 'grant',
+        delegatesTo: [],
+        consentText,
+      });
+    }
+    // The pre-registered third-party clients stay on the two Gateway scopes.
+    expect(UTS_PREREGISTERED_THIRD_PARTY_SCOPES).toEqual([
+      KILO_GATEWAY_INFERENCE_SCOPE,
+      KILO_GATEWAY_PROFILE_READ_SCOPE,
+    ]);
+  });
+
+  it('carries an id_token beside the access tokens of a token response', () => {
+    const response = {
+      access_token: 'access',
+      token_type: 'Bearer',
+      expires_in: 600,
+      scope: UTS_OPENID_EMAIL_SCOPE,
+      issued_tokens: [
+        {
+          access_token: 'access',
+          token_type: 'Bearer',
+          expires_in: 600,
+          audience: UTS_ACCOUNT_AUDIENCE,
+          scope: UTS_OPENID_EMAIL_SCOPE,
+        },
+      ],
+    } as const;
+    expect(TokenResponseSchema.parse({ ...response, id_token: 'a.b.c' }).id_token).toBe('a.b.c');
+    expect(TokenResponseSchema.parse(response).id_token).toBeUndefined();
+    expect(TokenResponseSchema.safeParse({ ...response, id_token: '' }).success).toBe(false);
+  });
+
+  it('takes the OIDC prompt=none error codes', () => {
+    for (const error of ['login_required', 'consent_required', 'interaction_required']) {
+      expect(OAuthErrorSchema.safeParse({ error }).success).toBe(true);
+    }
   });
 });
 
@@ -1403,7 +2092,7 @@ describe('subject operation contracts', () => {
     ).toBe(false);
   });
 
-  it('keep passkey AAGUID metadata only when it is a strict RFC 9562 UUID', () => {
+  it('keep passkey AAGUID metadata in any canonical hex form, RFC 9562 or not', () => {
     const passkey = {
       credential_id: 'a'.repeat(22),
       public_key: 'cHVibGljLWtleQ',
@@ -1433,9 +2122,24 @@ describe('subject operation contracts', () => {
       passkeys: [passkey],
       source_version: 1,
     };
-    // Web stores this metadata as text; enrollment and import both keep only strict RFC values.
-    expect(aaguidOrNull('11111111-1111-1111-1111-111111111111')).toBeNull();
+    // Real AAGUIDs need not carry RFC 9562 version or variant nibbles: Google Password Manager,
+    // Proton Pass and Samsung Pass are kept, in lowercase, as Postgres `uuid` stores them.
+    for (const aaguid of [
+      'ea9b8d66-4d01-1d21-3ce4-b6b48cb575d4',
+      '50726f74-6f6e-5061-7373-50726f746f6e',
+      '53414d53-554e-4700-0000-000000000000',
+      '11111111-1111-1111-1111-111111111111',
+    ]) {
+      expect(aaguidOrNull(aaguid.toUpperCase())).toBe(aaguid);
+      expect(
+        AccountImportRequestSchema.safeParse({ ...request, passkeys: [{ ...passkey, aaguid }] })
+          .success
+      ).toBe(true);
+      // Until every receiver takes them, Web's import sender still sends only RFC 9562 UUIDs.
+      expect(rfc9562AaguidOrNull(aaguid)).toBeNull();
+    }
     expect(aaguidOrNull(passkey.aaguid)).toBe(passkey.aaguid);
+    expect(rfc9562AaguidOrNull(passkey.aaguid)).toBe(passkey.aaguid);
     expect(aaguidOrNull(null)).toBeNull();
     expect(AccountImportRequestSchema.safeParse(request).success).toBe(true);
     expect(
@@ -1445,6 +2149,7 @@ describe('subject operation contracts', () => {
     // A malformed string never travels: it is nulled while building the snapshot, and an import
     // body that still carries one is refused rather than stored.
     expect(aaguidOrNull('not-a-uuid')).toBeNull();
+    expect(aaguidOrNull('ea9b8d664d011d213ce4b6b48cb575d4')).toBeNull();
     expect(
       AccountImportRequestSchema.safeParse({
         ...request,
@@ -1533,6 +2238,100 @@ describe('the membership-removed authority sync', () => {
       AuthorityHoldPrepareSchema.safeParse({
         ...prepare,
         effects: [{ kind: 'membership-removed', body: { ...request, extra: 1 } }],
+      }).success
+    ).toBe(false);
+  });
+});
+
+describe('the credential-reset authority sync', () => {
+  const request = {
+    operation_id: '00000000-0000-4000-8000-000000000003',
+    actor: 'system:account-recovery',
+    source_version: 9,
+    subject: 'oauth/google:1',
+    primary_email: 'user@example.com',
+  };
+
+  it('is an authority kind whose body names only the mailbox the reset keeps', () => {
+    expect(AuthorityKindSchema.safeParse('credential-reset').success).toBe(true);
+    expect(CredentialResetRequestSchema.safeParse(request).success).toBe(true);
+  });
+
+  it('refuses an extra key, a UTS-native subject and an address that is not lower-case', () => {
+    for (const invalid of [
+      { ...request, keep: ['workos'] },
+      { ...request, subject: `uts_${'a'.repeat(26)}` },
+      { ...request, primary_email: 'User@example.com' },
+      { ...request, primary_email: undefined },
+    ]) {
+      expect(CredentialResetRequestSchema.safeParse(invalid).success).toBe(false);
+    }
+  });
+
+  it('can be a held effect', () => {
+    const prepare = {
+      intent_id: '22222222-2222-4222-8222-222222222223',
+      subject: request.subject,
+      predecessor_version: 8,
+      mutation_digest: 'a'.repeat(64),
+      effects: [{ kind: 'credential-reset', body: request }],
+    };
+    expect(AuthorityHoldPrepareSchema.safeParse(prepare).success).toBe(true);
+    expect(
+      AuthorityHoldPrepareSchema.safeParse({
+        ...prepare,
+        effects: [{ kind: 'credential-reset', body: { ...request, extra: 1 } }],
+      }).success
+    ).toBe(false);
+  });
+});
+
+describe('the workos-relink authority sync', () => {
+  const request = {
+    operation_id: '00000000-0000-4000-8000-000000000004',
+    actor: 'system:workos-relink',
+    source_version: 9,
+    subject: 'oauth/google:1',
+    provider_subject: 'user_01HXYZ',
+    verified_email: 'user@example.com',
+    workos_connection_id: 'conn_01HXYZ',
+    delete_passkeys: true,
+  };
+
+  it('is an authority kind whose body names the one WorkOS identity the relink keeps', () => {
+    expect(AuthorityKindSchema.safeParse('workos-relink').success).toBe(true);
+    expect(WorkosRelinkRequestSchema.safeParse(request).success).toBe(true);
+    expect(
+      WorkosRelinkRequestSchema.safeParse({ ...request, workos_connection_id: null }).success
+    ).toBe(true);
+  });
+
+  it('refuses an extra key, a missing field, a UTS-native subject and an address that is not lower-case', () => {
+    for (const invalid of [
+      { ...request, keep: ['email'] },
+      { ...request, subject: `uts_${'a'.repeat(26)}` },
+      { ...request, verified_email: 'User@example.com' },
+      { ...request, workos_connection_id: undefined },
+      { ...request, delete_passkeys: undefined },
+      { ...request, provider_subject: '' },
+    ]) {
+      expect(WorkosRelinkRequestSchema.safeParse(invalid).success).toBe(false);
+    }
+  });
+
+  it('can be a held effect', () => {
+    const prepare = {
+      intent_id: '22222222-2222-4222-8222-222222222224',
+      subject: request.subject,
+      predecessor_version: 8,
+      mutation_digest: 'a'.repeat(64),
+      effects: [{ kind: 'workos-relink', body: request }],
+    };
+    expect(AuthorityHoldPrepareSchema.safeParse(prepare).success).toBe(true);
+    expect(
+      AuthorityHoldPrepareSchema.safeParse({
+        ...prepare,
+        effects: [{ kind: 'workos-relink', body: { ...request, extra: 1 } }],
       }).success
     ).toBe(false);
   });
@@ -1688,6 +2487,125 @@ describe('the account check contract', () => {
       { exists: true, app_user_id: 'x' },
     ]) {
       expect(AccountCheckAnswerSchema.safeParse(body).success).toBe(false);
+    }
+  });
+});
+
+describe('the grant liveness contract', () => {
+  const SID = '0b0e7c1e-4a5c-4f43-9a51-5b3c8f6f0a11';
+  const pair = { user_id: 'user-a', sid: SID };
+
+  it('keeps the base request and answer strict without held', () => {
+    expect(GrantsLiveRequestSchema.parse({ pairs: [pair] })).toEqual({ pairs: [pair] });
+    expect(GrantsLiveAnswerSchema.parse({ live: [pair] })).toEqual({ live: [pair] });
+    expect(GrantsLiveRequestSchema.safeParse({ pairs: [pair], held: true }).success).toBe(false);
+    expect(GrantsLiveAnswerSchema.safeParse({ live: [], held: [] }).success).toBe(false);
+  });
+
+  it('parses held through the canonical extensions and still rejects unknown fields', () => {
+    expect(GrantsLiveHeldRequestSchema.parse({ pairs: [pair], held: true })).toEqual({
+      pairs: [pair],
+      held: true,
+    });
+    expect(GrantsLiveHeldRequestSchema.parse({ pairs: [pair] })).toEqual({ pairs: [pair] });
+    expect(GrantsLiveHeldAnswerSchema.parse({ live: [pair], held: [pair] })).toEqual({
+      live: [pair],
+      held: [pair],
+    });
+    // An earlier producer omits held; its answer remains valid.
+    expect(GrantsLiveHeldAnswerSchema.parse({ live: [] })).toEqual({ live: [] });
+    for (const body of [
+      { pairs: [pair], held: 'yes' },
+      { pairs: [pair], extra: true },
+    ]) {
+      expect(GrantsLiveHeldRequestSchema.safeParse(body).success).toBe(false);
+    }
+    for (const body of [
+      { live: [], held: 'yes' },
+      { live: [], held: [], extra: true },
+      { live: [], held: Array(UTS_GRANTS_LIVE_MAX_PAIRS + 1).fill(pair) },
+    ]) {
+      expect(GrantsLiveHeldAnswerSchema.safeParse(body).success).toBe(false);
+    }
+  });
+});
+
+describe('the canonical bot identity contract', () => {
+  const SERVICE_ACCOUNT_UUID = '0196e3a2-7b40-7c1a-9f11-4c28f091f2a1';
+
+  it('derives service account ids and emails from the shared contract', () => {
+    const userId = serviceAccountUserId(SERVICE_ACCOUNT_UUID);
+    expect(userId).toBe(`${SERVICE_ACCOUNT_USER_ID_PREFIX}${SERVICE_ACCOUNT_UUID}`);
+    expect(userId).toBe(`bot-sa-${SERVICE_ACCOUNT_UUID}`);
+    expect(serviceAccountEmail(SERVICE_ACCOUNT_UUID)).toBe(
+      `sa-${SERVICE_ACCOUNT_UUID}@${SERVICE_ACCOUNT_EMAIL_DOMAIN}`
+    );
+    expect(SERVICE_ACCOUNT_EMAIL_DOMAIN).toBe(BOT_EMAIL_DOMAIN);
+    expect(BOT_EMAIL_DOMAIN).toBe('kilocode.internal');
+  });
+
+  it('enforces the canonical lowercase UUID service account id everywhere', () => {
+    const valid = `bot-sa-${SERVICE_ACCOUNT_UUID}`;
+    expect(SERVICE_ACCOUNT_USER_ID_PATTERN.source).toBe(
+      '^bot-sa-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+    );
+    expect(isServiceAccountUserId(valid)).toBe(true);
+    expect(ServiceAccountUserIdSchema.parse(valid)).toBe(valid);
+    for (const malformed of [
+      'bot-sa-not-a-uuid',
+      'bot-sa-11111111-1111-4111-8111-11111111111',
+      'bot-sa-11111111-1111-4111-8111-1111111111111',
+      `bot-sa-${SERVICE_ACCOUNT_UUID.toUpperCase()}`,
+      `bot-internal-${SERVICE_ACCOUNT_UUID}`,
+      'oauth/google-12345',
+    ]) {
+      expect(isServiceAccountUserId(malformed)).toBe(false);
+      expect(ServiceAccountUserIdSchema.safeParse(malformed).success).toBe(false);
+    }
+  });
+
+  it('derives internal bot ids, emails and patterns from one identity contract', () => {
+    expect(INTERNAL_BOT_USER_ID_PREFIX).toBe('bot-internal-');
+    expect(INTERNAL_BOT_PAYER_ORGANIZATION_ID).toBe(KILO_CI_BOT_PAYER_ORGANIZATION_ID);
+    expect(internalBotUserId('deploy-bot')).toBe('bot-internal-deploy-bot');
+    expect(internalBotUserEmail('deploy-bot')).toBe('deploy-bot-internal-bot@kilocode.internal');
+    expect(INTERNAL_BOT_SLUG_PATTERN.test('deploy-bot')).toBe(true);
+    expect(INTERNAL_BOT_SLUG_PATTERN.test('-bad')).toBe(false);
+    const userId = internalBotUserId('deploy-bot');
+    expect(INTERNAL_BOT_USER_ID_PATTERN.test(userId)).toBe(true);
+    expect(InternalBotUserIdSchema.parse(userId)).toBe(userId);
+    expect(InternalBotUserIdSchema.safeParse('bot-internal-').success).toBe(false);
+    expect(InternalBotUserIdSchema.safeParse('bot-internal--bad').success).toBe(false);
+  });
+
+  it('accepts internal, webhook and CI bot accounts through the canonical pattern', () => {
+    for (const account of [
+      internalBotUserId('deploy-bot'),
+      `bot-webhook-${SERVICE_ACCOUNT_UUID}`,
+      `bot-ci-${SERVICE_ACCOUNT_UUID}`,
+    ]) {
+      expect(UTS_BOT_ACCOUNT_PATTERN.test(account)).toBe(true);
+      expect(
+        BotTokenRequestSchema.safeParse({
+          account,
+          audience: KILO_GATEWAY_AUDIENCE,
+          scope: KILO_GATEWAY_INFERENCE_SCOPE,
+        }).success
+      ).toBe(true);
+    }
+    for (const account of [
+      'bot-internal-',
+      'bot-webhook-not-a-uuid',
+      `bot-sa-${SERVICE_ACCOUNT_UUID}`,
+    ]) {
+      expect(UTS_BOT_ACCOUNT_PATTERN.test(account)).toBe(false);
+      expect(
+        BotTokenRequestSchema.safeParse({
+          account,
+          audience: KILO_GATEWAY_AUDIENCE,
+          scope: KILO_GATEWAY_INFERENCE_SCOPE,
+        }).success
+      ).toBe(false);
     }
   });
 });
@@ -1866,6 +2784,29 @@ describe('the staff scope step-up policy', () => {
       subjects: { kind: 'any_user' },
     });
   });
+
+  it('requires a passkey step-up and keeps secret-CRUD scopes account-only', () => {
+    expect(utsScopeEntry(STS_SECRET_CRUD.scope)).toMatchObject({
+      audience: 'sts',
+      allowedClients: ['kilo-web'],
+      requiresSession: true,
+      maxLifetimeSeconds: 300,
+      accountOnly: true,
+      stepUp: true,
+      privileged: true,
+      subjects: { kind: 'any_user' },
+    });
+    expect(utsScopeEntry(STS_SECRET_CRUD_APPROVE.scope)).toMatchObject({
+      audience: 'sts',
+      allowedClients: ['kilo-web'],
+      requiresSession: true,
+      maxLifetimeSeconds: 300,
+      accountOnly: true,
+      stepUp: true,
+      privileged: true,
+      subjects: { kind: 'any_user' },
+    });
+  });
 });
 
 describe('client vs server UTS access-token claim schemas', () => {
@@ -2002,6 +2943,45 @@ describe('client vs server UTS access-token claim schemas', () => {
     ).toBe(false);
   });
 
+  it('accepts a revoke_kid decision binding only on the revoke-kid scope with its exact target kid', () => {
+    const revoke = {
+      ...baseClaims,
+      aud: 'uts',
+      client_id: 'kilo-web',
+      scope: UTS_KEYS_REVOKE_KID_SCOPE,
+    };
+    const kid = `uts-token-07-${'A'.repeat(43)}`;
+    const binding = { action: 'revoke_kid', kid };
+    expect(UtsAccessTokenClaimsSchema.safeParse(revoke).success).toBe(true);
+    for (const schema of [UtsAccessTokenClaimsSchema, UtsClientAccessTokenClaimsSchema]) {
+      expect(schema.safeParse({ ...revoke, decision_binding: binding }).success).toBe(true);
+      for (const decision_binding of [
+        { action: 'revoke_kid', kid: '' },
+        { action: 'revoke_kid', kid: 'not-a-kid' },
+        { action: 'revoke_kid' },
+        { ...binding, subject: 'user-1' },
+        { action: 'recovery_clear', subject: 'user-1', operation_id: 'op-1' },
+        {
+          action: 'secret_crud_approve',
+          request_id: '00000000-0000-4000-8000-000000000009',
+          nonce: 'n'.repeat(32),
+        },
+      ]) {
+        expect(schema.safeParse({ ...revoke, decision_binding }).success).toBe(false);
+      }
+      expect(schema.safeParse({ ...baseClaims, decision_binding: binding }).success).toBe(false);
+    }
+    expect(
+      UtsAccessTokenClaimsSchema.safeParse({
+        ...baseClaims,
+        aud: 'uts',
+        client_id: 'kilo-web',
+        scope: 'uts:recovery.clear',
+        decision_binding: binding,
+      }).success
+    ).toBe(false);
+  });
+
   it('accepts sso_org in both schemas, accepts unknown future claims only on the client schema, and keeps all cross-field refinements', () => {
     expect(UtsAccessTokenClaimsSchema.safeParse(baseClaims).success).toBe(true);
     expect(UtsClientAccessTokenClaimsSchema.safeParse(baseClaims).success).toBe(true);
@@ -2064,5 +3044,85 @@ describe('client vs server UTS access-token claim schemas', () => {
     expect(PatSummarySchema.safeParse({ ...summary, sso_org: null }).success).toBe(true);
     const { sso_org: _omitted, ...legacySummary } = summary;
     expect(PatSummarySchema.safeParse(legacySummary).success).toBe(true);
+  });
+});
+
+describe('the canonical org bot-key lookup record', () => {
+  it('aliases the sts-contracts schema by reference', () => {
+    expect(UtsBotKeyRecordSchema).toBe(BotKeyRecordSchema);
+  });
+
+  it('reuses the sts-contracts audience and scope patterns', () => {
+    expect(UTS_SERVICE_NAME_PATTERN_FROM_TOKEN).toBe(UTS_SERVICE_NAME_PATTERN);
+    expect(UTS_SCOPE_PATTERN_FROM_TOKEN).toBe(UTS_SCOPE_PATTERN);
+  });
+
+  it('validates lookup results with the canonical record shape', () => {
+    const record = {
+      botKeyId: '22222222-2222-4222-8222-222222222222',
+      org: '11111111-1111-4111-8111-111111111111',
+      audience: 'kilo-gateway',
+      scope: 'kilo-gateway:inference',
+      validUntil: 1_800_000_000,
+    };
+    expect(UtsBotKeyLookupResultSchema.safeParse({ status: 'found', record }).success).toBe(true);
+    expect(
+      UtsBotKeyLookupResultSchema.safeParse({
+        status: 'found',
+        record: { ...record, audience: 'Invalid Audience' },
+      }).success
+    ).toBe(false);
+  });
+});
+
+describe('the canonical UTS verification contract', () => {
+  it('re-exports the sts-contracts constants by identity', () => {
+    expect(UTS_SIGNER_COUNT).toBe(CanonicalUtsSignerCount);
+    expect(UTS_TOKEN_KID_PREFIX).toBe(CanonicalUtsTokenKidPrefix);
+    expect(UTS_FEED_KID_PREFIX).toBe(CanonicalUtsFeedKidPrefix);
+    expect(UTS_JWKS_OLDEST_AGE_HEADER).toBe(CanonicalUtsJwksOldestAgeHeader);
+    expect(UTS_JWKS_OLDEST_READ_AT_HEADER).toBe(CanonicalUtsJwksOldestReadAtHeader);
+    expect(UTS_JWKS_INCOMPLETE_SIGNERS_HEADER).toBe(CanonicalUtsJwksIncompleteSignersHeader);
+    expect(FEED_HEAD_TYPE).toBe(CanonicalFeedHeadType);
+    expect(FEED_SHARD_COUNT).toBe(CanonicalFeedShardCount);
+    expect(FEED_INLINE_LIST_MAX_BYTES).toBe(CanonicalFeedInlineListMaxBytes);
+    expect(signerOfTokenKid).toBe(canonicalSignerOfTokenKid);
+  });
+
+  it('parses incomplete-signers headers and refuses malformed values', () => {
+    expect(
+      incompleteSignersHeader(new Headers({ [UTS_JWKS_INCOMPLETE_SIGNERS_HEADER]: '7, 3, 7' }))
+    ).toEqual([3, 7]);
+    expect(incompleteSignersHeader(new Headers())).toBeNull();
+    expect(() =>
+      incompleteSignersHeader(new Headers({ [UTS_JWKS_INCOMPLETE_SIGNERS_HEADER]: '16' }))
+    ).toThrow('malformed incomplete-signers header');
+  });
+});
+
+describe('OpenAI Web BYOK connect UTS callback relay contract', () => {
+  it('distinguishes tagged Web connect states from 43-char UTS states and derives UTS callback URIs', () => {
+    const utsState = 'A'.repeat(43);
+    const webState = `${UTS_OPENAI_WEB_CONNECT_STATE_PREFIX}${utsState}`;
+    expect(isUtsOpenAiWebConnectState(webState)).toBe(true);
+    expect(isUtsOpenAiWebConnectState(utsState)).toBe(false);
+    expect(
+      isUtsOpenAiWebConnectState(`${UTS_OPENAI_WEB_CONNECT_STATE_PREFIX}${'A'.repeat(42)}`)
+    ).toBe(false);
+    expect(
+      isUtsOpenAiWebConnectState(`${UTS_OPENAI_WEB_CONNECT_STATE_PREFIX}${'A'.repeat(123)}`)
+    ).toBe(false);
+    expect(
+      isUtsOpenAiWebConnectState(`${UTS_OPENAI_WEB_CONNECT_STATE_PREFIX}${'A'.repeat(42)}!`)
+    ).toBe(false);
+    expect(isUtsOpenAiWebConnectState(null)).toBe(false);
+
+    expect(UTS_OPENAI_WEB_CONNECT_CALLBACK_PATH).toBe('/auth/openai/callback');
+    expect(utsOpenAiWebConnectRedirectUri('production')).toBe(
+      'https://uts.kiloapps.io/signin/oauth/openai/callback'
+    );
+    expect(utsOpenAiWebConnectRedirectUri('development')).toBe(
+      'http://localhost:8800/signin/oauth/openai/callback'
+    );
   });
 });

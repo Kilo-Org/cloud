@@ -20,6 +20,7 @@ import { after } from 'next/server';
 import { enqueueUsage, type UsageEnqueueOutcome } from './usage-publisher';
 import {
   describeDatabaseError,
+  isDependencyUnavailableError,
   isUsageRowConflict,
   observeUsageRecordCompletion,
   type UsageRecordObservationContext,
@@ -29,6 +30,7 @@ import { microdollar_usage } from '@kilocode/db/schema';
 import { getVercelExecutionRegion } from '@kilocode/worker-utils/vercel-execution-region';
 import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import { createTimer } from '@kilocode/web-shared/lib/timer';
+import { USAGE_HOURLY_START } from '@kilocode/web-shared/lib/usage-rollup';
 import { z } from 'zod';
 import type { EventSourceMessage } from 'eventsource-parser';
 import type {
@@ -51,9 +53,9 @@ import {
   scheduleOrganizationUsageAutoTopUp,
 } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import type { OrganizationUsageMutationResult } from '@kilocode/web-shared/lib/organizations/organization-usage';
-import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import type { DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import type { Provider, ProviderType } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
-import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
+import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { maybeIssueKiloPassBonusFromUsageThreshold } from '@kilocode/web-shared/lib/kilo-pass/usage-triggered-bonus';
 import { getEffectiveKiloPassThreshold } from '@kilocode/web-shared/lib/kilo-pass/threshold';
 import { usageMayAutoTopUp } from './usage-auto-topup-policy';
@@ -104,7 +106,7 @@ import { isErrorFinishReason } from '@kilocode/web-shared/lib/ai-gateway/finishR
 import { isAnonymousUserId } from '@kilocode/web-shared/lib/anonymous/ip-rate-limiter';
 import {
   byokNonInferenceCost_mUsd,
-  computeOpenRouterCostFields,
+  selectUsageCostFields,
   providerReportsIsByok,
   drainSseStream,
   contentPartSchema,
@@ -549,6 +551,23 @@ async function logMicrodollarUsageWithTransport(
       });
       return recordUsageDirectly(core, metadata, usageContext, bouncerUsageEvent);
     }
+    if (
+      outcome.kind === 'unavailable' &&
+      (outcome.reason === 'http_401' ||
+        outcome.reason === 'http_403' ||
+        outcome.reason === 'http_503')
+    ) {
+      // Direct write is idempotent on the `core.id` primary key (a duplicate rolls back and
+      // `findAlreadyRecordedUsage` recovers the existing row) and Bouncer outbox deduplicates on
+      // the same usage id, so falling back on 401/403/503 recovers dropped billing safely.
+      console.warn('usage accounting queue rejected publication; falling back to direct write', {
+        usageId: core.id,
+        execution_region: getVercelExecutionRegion(),
+        reason: outcome.reason,
+        fallback: 'direct',
+      });
+      return recordUsageDirectly(core, metadata, usageContext, bouncerUsageEvent);
+    }
     console.error('usage accounting publication failed', {
       usageId: core.id,
       execution_region: getVercelExecutionRegion(),
@@ -586,15 +605,17 @@ async function recordUsageDirectly(
 }
 
 /**
- * Direct (unselected or safe before-send fallback) usage write dispatch.
+ * Direct (unselected or definitive-rejection fallback) usage write dispatch.
  *
  * Selected usage normally goes through `enqueueUsage` and the configured queue
  * transport; the production Cloudflare consumer then calls the existing
  * Frankfurt `/api/internal/usage/record` writer. This path is for unselected
- * accounting, plus the pre-publication fallbacks where nothing was sent:
+ * accounting, plus the safe fallbacks where the event was not enqueued:
  * missing/unparseable publisher configuration, failed lifetime registration,
- * and `not_sent` (no STS token before any request was launched). It is not
- * used after any publication attempt, because the event may already be queued.
+ * `not_sent` (no STS token before any request was launched), and definitive
+ * HTTP rejections (`http_401`, `http_403`, `http_503`). Ambiguous failures
+ * (timeouts, request failures, other statuses) never fall back here, because
+ * the event may already be queued.
  *
  * SFO instances hand this write to Frankfurt through
  * `recordUsageInPrimaryRegion`; Frankfurt instances write locally.
@@ -630,14 +651,21 @@ async function saveUsageRelatedData(
     if (outcome.kind === 'ok') return outcome.result;
   }
 
-  return saveUsageRelatedDataLocally(
-    coreUsageFields,
-    metadataFields,
-    prior_microdollar_usage,
-    posthog_distinct_id,
-    bouncer_usage_event,
-    { entrypoint: 'gateway', writer_caller: 'unknown' }
-  );
+  try {
+    return await saveUsageRelatedDataLocally(
+      coreUsageFields,
+      metadataFields,
+      prior_microdollar_usage,
+      posthog_distinct_id,
+      bouncer_usage_event,
+      { entrypoint: 'gateway', writer_caller: 'unknown' }
+    );
+  } catch (error) {
+    // Gateway accounting keeps its existing best-effort null outcome; the HTTP
+    // writer endpoint surfaces the dependency failure as a retryable 503.
+    if (isDependencyUnavailableError(error)) return null;
+    throw error;
+  }
 }
 
 /**
@@ -665,18 +693,26 @@ export async function saveUsageRelatedDataLocally(
         coreUsageFields,
         metadataFields,
         bouncer_usage_event,
-        prior_microdollar_usage
+        prior_microdollar_usage,
+        { throwOnDependencyUnavailable: true }
       );
       if (!inserted) return null;
       if (posthog_distinct_id && !inserted.wasRedelivery) {
-        if (inserted.isFirstUsage) await sendFirstUsageEvent(coreUsageFields, posthog_distinct_id);
+        let paymentMethodPromise: Promise<boolean> | undefined;
+        const userHasPaymentMethod = () => {
+          paymentMethodPromise ??= hasPaymentMethod(coreUsageFields.kilo_user_id);
+          return paymentMethodPromise;
+        };
+        if (inserted.isFirstUsage)
+          await sendFirstUsageEvent(coreUsageFields, posthog_distinct_id, userHasPaymentMethod);
         await sendFirstMicrodollarUsageEventIfNeeded(
           inserted.newMicrodollarsUsed === null
             ? null
             : { newMicrodollarsUsed: inserted.newMicrodollarsUsed },
           coreUsageFields,
           posthog_distinct_id,
-          inserted.isFirstUsage
+          inserted.isFirstUsage,
+          userHasPaymentMethod
         );
       }
       return inserted;
@@ -686,16 +722,20 @@ export async function saveUsageRelatedDataLocally(
   );
 }
 
-async function sendFirstUsageEvent(usage: CoreUsage, posthog_distinct_id: string) {
+async function sendFirstUsageEvent(
+  usage: CoreUsage,
+  posthog_distinct_id: string,
+  userHasPaymentMethod: () => Promise<boolean>
+) {
   try {
-    const userHasPaymentMethod = await hasPaymentMethod(usage.kilo_user_id);
+    const hasPaymentMethod = await userHasPaymentMethod();
     posthogClient.capture({
       distinctId: posthog_distinct_id,
       event: 'first_usage',
       properties: {
         model: usage.model,
         cost_mUsd: usage.cost,
-        has_payment_method: userHasPaymentMethod,
+        has_payment_method: hasPaymentMethod,
       },
     });
     console.log('first_usage');
@@ -711,7 +751,8 @@ async function sendFirstMicrodollarUsageEventIfNeeded(
   balanceUpdateResult: BalanceUpdateResult,
   usage: CoreUsage,
   posthog_distinct_id: string,
-  isFirst: boolean
+  isFirst: boolean,
+  userHasPaymentMethod: () => Promise<boolean>
 ) {
   if (!balanceUpdateResult) return;
   const prior_total_usage_at_request_end = Math.abs(
@@ -720,15 +761,14 @@ async function sendFirstMicrodollarUsageEventIfNeeded(
   if (prior_total_usage_at_request_end >= 1) return; //already sent event.
 
   try {
-    // TODO: Once available on the user entity, remove extra db query
-    const userHasPaymentMethod = await hasPaymentMethod(usage.kilo_user_id);
+    const hasPaymentMethod = await userHasPaymentMethod();
     posthogClient.capture({
       distinctId: posthog_distinct_id,
       event: 'first_microdollar_usage',
       properties: {
         model: usage.model,
         cost_mUsd: usage.cost,
-        has_payment_method: userHasPaymentMethod,
+        has_payment_method: hasPaymentMethod,
         has_prior_free_usage: !isFirst,
       },
     });
@@ -743,15 +783,25 @@ async function sendFirstMicrodollarUsageEventIfNeeded(
 /**
  * Creates CTE fragments for upserting a metadata value into a lookup table.
  *
- * Returns CTEs: `{name}_value`, `{name}_existing`, `{name}_ins`, `{name}_cte`
- * The final `{name}_cte` contains the ID of the (possibly newly inserted) row.
+ * For `value === null`, emits only a typed empty `{name}_cte` relation with no
+ * DML target. For non-null values (including empty and whitespace strings),
+ * emits `{name}_value`, `{name}_existing`, `{name}_ins`, and `{name}_cte`,
+ * where `{name}_cte` contains the ID of the (possibly newly inserted) row.
  *
  * Uses `WHERE NOT EXISTS` to skip the INSERT when the value already exists,
  * avoiding WAL writes in the common case. The `ON CONFLICT DO UPDATE` handles
  * rare concurrent insert races where two transactions both see no existing row
  * (due to CTE snapshot semantics) and both attempt to insert.
  */
-const createUpsertCTE = (metaDataKindName: SQL, value: string | null): SQL => sql`
+const createUpsertCTE = (metaDataKindName: SQL, value: string | null): SQL =>
+  // Strictly null only: empty and whitespace strings retain their dictionary row. A null
+  // needs no DML target, so emit only the final typed empty relation downstream reads.
+  value === null
+    ? sql`
+${metaDataKindName}_cte AS (
+  SELECT NULL::integer AS ${metaDataKindName}_id WHERE false
+)`
+    : sql`
 ${metaDataKindName}_value AS (
   SELECT value
   FROM (VALUES (${value})) v(value)
@@ -775,7 +825,7 @@ ${metaDataKindName}_cte AS (
   SELECT ${metaDataKindName}_id FROM ${metaDataKindName}_ins
 )`;
 
-type UsageStatementExecutor = Pick<DrizzleTransaction, 'execute'>;
+type UsageStatementExecutor = Pick<DrizzleConnection, 'execute'>;
 
 type UsageStatementResult = UsageRecordInsertResult & {
   isFirstUsage: boolean;
@@ -789,6 +839,14 @@ type UsageTransactionResult = {
 };
 
 export const USAGE_TRANSACTION_IDLE_TIMEOUT_MS = 60_000;
+
+function usageTransactionIdleTimeoutExpression(): SQL {
+  return sql`pg_catalog.set_config(
+    'idle_in_transaction_session_timeout',
+    ${`${USAGE_TRANSACTION_IDLE_TIMEOUT_MS}ms`},
+    true
+  )`;
+}
 
 export function usageTransactionIdleTimeoutQuery(): SQL {
   return sql`
@@ -811,13 +869,25 @@ async function insertUsageTransaction(
   bouncerUsageEvent: BouncerUsageEventEnqueue | null,
   priorMicrodollarUsage: number | null
 ): Promise<UsageTransactionResult> {
+  const requiresTransaction =
+    bouncerUsageEvent !== null ||
+    (coreUsageFields.organization_id != null && coreUsageFields.cost !== 0);
+  if (!requiresTransaction) {
+    const inserted = await insertUsageAndMetadataWithBalanceUpdate(
+      db,
+      coreUsageFields,
+      metadataFields,
+      priorMicrodollarUsage
+    );
+    return { inserted };
+  }
   return db.transaction(async tx => {
-    await setUsageTransactionIdleTimeout(tx);
     const inserted = await insertUsageAndMetadataWithBalanceUpdate(
       tx,
       coreUsageFields,
       metadataFields,
-      priorMicrodollarUsage
+      priorMicrodollarUsage,
+      true
     );
     // A spend-watched request's usage event commits with its billing row, so a Bouncer outage
     // cannot lose the spend it reports. A PK collision rolls this back together with the usage.
@@ -1021,7 +1091,8 @@ export async function insertUsageRecord(
   coreUsageFields: CoreUsage,
   metadataFields: UsageMetaData,
   bouncerUsageEvent: BouncerUsageEventEnqueue | null = null,
-  priorMicrodollarUsage: number | null = null
+  priorMicrodollarUsage: number | null = null,
+  options: { throwOnDependencyUnavailable?: boolean } = {}
 ): Promise<UsageRecordWriteOutcome | null> {
   try {
     const result = await startSpan(
@@ -1046,10 +1117,13 @@ export async function insertUsageRecord(
             // retrying — `id` is fixed for the delivery — so stop immediately and
             // let the outer handler recover the committed row's identity. Retrying
             // it burned three attempts and rebuilt the statement each time.
-            if (attempt >= 2 || isUsageRowConflict(error)) throw error;
+            if (attempt >= 2 || isUsageRowConflict(error) || isDependencyUnavailableError(error)) {
+              throw error;
+            }
             // Never log the raw error: its message is the interpolated statement,
             // roughly 30KB including the client IP and user agent.
-            sentryLogger('insertUsageRecord', 'warning')('insertUsageRecord concurrency failure', {
+            warnExceptInTest('insertUsageRecord concurrency failure', {
+              source: 'insertUsageRecord',
               usageId: coreUsageFields.id,
               attempt,
               error: describeDatabaseError(error),
@@ -1071,16 +1145,22 @@ export async function insertUsageRecord(
       isFirstUsage: result.inserted.isFirstUsage,
     };
   } catch (error) {
-    // The lookup itself is best-effort: it must never mask the original failure,
-    // and it throws for a malformed `id`, which is a genuine failed write.
-    const alreadyRecorded = await findAlreadyRecordedUsage(coreUsageFields).catch(() => null);
-    if (alreadyRecorded) {
-      // Not an exception: this is the designed outcome of a redelivered write.
-      sentryLogger('insertUsageRecord', 'warning')(
-        'insertUsageRecord received a redelivery of an already-recorded usage id',
-        { usageId: coreUsageFields.id }
-      );
-      return alreadyRecorded;
+    const dependencyUnavailable = isDependencyUnavailableError(error);
+    if (!dependencyUnavailable) {
+      // The lookup itself is best-effort: it must never mask the original failure,
+      // and it throws for a malformed `id`, which is a genuine failed write.
+      const alreadyRecorded = await findAlreadyRecordedUsage(coreUsageFields).catch(() => null);
+      if (alreadyRecorded) {
+        // Not an exception: this is the designed outcome of a redelivered write.
+        warnExceptInTest(
+          'insertUsageRecord received a redelivery of an already-recorded usage id',
+          {
+            source: 'insertUsageRecord',
+            usageId: coreUsageFields.id,
+          }
+        );
+        return alreadyRecorded;
+      }
     }
     // Report the redacted description rather than `error`, whose message carries
     // the interpolated statement and its parameters. Only the original stack's
@@ -1101,6 +1181,7 @@ export async function insertUsageRecord(
       },
       extra: { sourceRecordId: coreUsageFields.id, databaseError: described },
     });
+    if (dependencyUnavailable && options.throwOnDependencyUnavailable) throw error;
     return null;
   }
 }
@@ -1109,12 +1190,17 @@ async function insertUsageAndMetadataWithBalanceUpdate(
   executor: UsageStatementExecutor,
   coreUsageFields: CoreUsage,
   metadataFields: UsageMetaData,
-  priorMicrodollarUsage: number | null
+  priorMicrodollarUsage: number | null,
+  setTransactionIdleTimeout = false
 ): Promise<UsageStatementResult> {
   const routingKeys = routingLookupFields(metadataFields);
   const routingCandidates = RoutingUsageMetadataSchema.shape.routing_candidates.parse(
     metadataFields.routing_candidates
   );
+  const transactionIdleTimeoutColumn = setTransactionIdleTimeout
+    ? sql`,
+            ${usageTransactionIdleTimeoutExpression()} AS transaction_idle_timeout`
+    : sql``;
   // Use a single SQL statement with CTEs to insert usage, upsert all lookup values, metadata, and update user balance in one roundtrip.
   // This ensures atomicity: microdollar_usage insert and kilocode_users.microdollars_used update happen together
   const result = await executor.execute<{
@@ -1148,6 +1234,14 @@ async function insertUsageAndMetadataWithBalanceUpdate(
               ${coreUsageFields.project_id}
             )
             RETURNING id, created_at
+          )
+          -- Append rather than locking a shared hour during a burst of redeliveries.
+          , late_arrival AS (
+            INSERT INTO usage_hourly_late_arrivals (hour)
+            SELECT date_trunc('hour', created_at, 'UTC')
+            FROM microdollar_usage_ins
+            WHERE created_at >= ${USAGE_HOURLY_START}::timestamptz
+              AND created_at < date_trunc('hour', clock_timestamp(), 'UTC')
           )
           , ${createUpsertCTE(sql`http_user_agent`, metadataFields.http_user_agent)}
           , ${createUpsertCTE(sql`http_ip`, metadataFields.http_x_forwarded_for)}
@@ -1327,6 +1421,7 @@ async function insertUsageAndMetadataWithBalanceUpdate(
             balance_update.kilo_pass_threshold,
             balance_update.auto_top_up_user,
             COALESCE(first_usage.is_first_usage, false) AS is_first_usage
+            ${transactionIdleTimeoutColumn}
           FROM microdollar_usage_ins
           LEFT JOIN balance_update ON true
           LEFT JOIN first_usage ON true
@@ -1505,14 +1600,8 @@ export function processOpenRouterUsage(
   provider: ProviderType,
   vercelProviderMetadata?: VercelProviderMetaData | null
 ): JustTheCostsUsageStats {
-  // usage may be null when there's no response (e.g. error), so default to empty object
-  const { cost_mUsd, nonInferenceCost_mUsd, is_byok } = computeOpenRouterCostFields(
-    usage ?? {},
-    coreProps,
-    'sse_processing',
-    providerReportsIsByok(provider),
-    provider
-  );
+  // Chat Completions reports cost on usage, not in the routing metadata.
+  const costs = selectUsageCostFields(usage, undefined, coreProps, 'sse_processing', provider);
 
   return {
     inputTokens: usage?.prompt_tokens ?? 0,
@@ -1521,10 +1610,10 @@ export function processOpenRouterUsage(
       usage?.prompt_tokens_details?.cache_write_tokens ??
       usage?.prompt_tokens_details?.cache_creation_input_tokens ??
       0,
+    reasoningTokens: usage?.completion_tokens_details?.reasoning_tokens ?? undefined,
     outputTokens: usage?.completion_tokens ?? 0,
-    cost_mUsd,
-    nonInferenceCost_mUsd,
-    is_byok: is_byok ?? extractVercelIsByok(vercelProviderMetadata?.gateway),
+    ...costs,
+    is_byok: costs.is_byok ?? extractVercelIsByok(vercelProviderMetadata?.gateway),
   };
 }
 
@@ -1700,10 +1789,12 @@ export async function parseMicrodollarUsageFromStream(
   );
 
   if (!reportedError && !usage) {
-    captureMessage('SUSPICIOUS: No usage chunk in stream', {
-      level: 'warning',
-      tags: { source: 'usage_processing' },
-      extra: { kiloUserId, provider, messageId, model },
+    warnExceptInTest('SUSPICIOUS: No usage chunk in stream', {
+      source: 'usage_processing',
+      kiloUserId,
+      provider,
+      messageId,
+      model,
     });
   }
 
@@ -1826,6 +1917,7 @@ export async function processTokenData(
       // we keep the response usage data if we have it.
       genStats.inputTokens = usageStats.inputTokens;
       genStats.outputTokens = usageStats.outputTokens;
+      genStats.reasoningTokens = usageStats.reasoningTokens ?? genStats.reasoningTokens;
       genStats.cacheHitTokens = usageStats.cacheHitTokens;
       genStats.cacheWriteTokens = usageStats.cacheWriteTokens;
     }
@@ -2019,14 +2111,19 @@ export const mapToUsageStats = (
   let nonInferenceCost_mUsd: number | undefined;
   if (!data.is_byok) {
     llmCostUsd = data.total_cost;
-  } else if (data.upstream_inference_cost == undefined) {
-    captureMessage('SUSPICIOUS: openrouter missing upstream_inference_cost', {
+  } else if (data.upstream_inference_cost == null) {
+    captureMessage('SUSPICIOUS: gateway generation missing upstream_inference_cost', {
       level: 'error',
       tags: { source: 'openrouter-generation-processing' },
-      extra: { ...data, kiloUserId },
+      extra: { ...data, kiloUserId, provider },
     });
-    llmCostUsd = data.total_cost * OPENROUTER_BYOK_COST_MULTIPLIER; // this is the cost we charge for BYOK, so we multiply by 20 to get the actual cost
-    // openrouter bug, see
+    // Only OpenRouter's reported fee can be used to approximate a missing inference price.
+    if (provider === 'openrouter') {
+      llmCostUsd = data.total_cost * OPENROUTER_BYOK_COST_MULTIPLIER;
+    } else {
+      llmCostUsd = 0;
+      nonInferenceCost_mUsd = byokNonInferenceCost_mUsd(provider, data.total_cost, 0);
+    }
   } else {
     llmCostUsd = data.upstream_inference_cost;
     nonInferenceCost_mUsd = byokNonInferenceCost_mUsd(
@@ -2049,6 +2146,7 @@ export const mapToUsageStats = (
         : (data.native_tokens_prompt ?? 0),
     cacheHitTokens: data.native_tokens_cached ?? 0,
     cacheWriteTokens: data.native_tokens_cache_creation ?? 0,
+    reasoningTokens: data.native_tokens_reasoning || undefined,
     outputTokens:
       provider === 'vercel'
         ? (data.native_tokens_completion ?? 0) + (data.native_tokens_reasoning ?? 0)

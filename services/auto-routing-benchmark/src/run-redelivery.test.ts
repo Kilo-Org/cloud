@@ -8,7 +8,12 @@ import {
 } from '@kilocode/uts-contracts';
 import { mintingStsBinding, utsBotToken, utsBotTokenAnswer } from './test-support/uts-bot-token';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
-import { BENCHMARK_CASE_HEADER, verifyCaseInferenceCapability } from './case-inference-capability';
+import {
+  BENCHMARK_CASE_HEADER,
+  BENCHMARK_CASE_RESULT_HEADER,
+  verifyCaseInferenceCapability,
+  verifyCaseResultCapability,
+} from './case-inference-capability';
 import { DECIDER_CASES } from './datasets/decider-cases';
 import { DeciderGraderRetryError } from './grading';
 import {
@@ -98,6 +103,7 @@ describe('a paid case whose queue invocation is canceled (production migrations 
       },
     };
     env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       BENCH_DB: sqliteD1(sqlite),
       BENCH_QUEUE: {
         async send(body: BenchmarkJobMessage, options?: { delaySeconds?: number }) {
@@ -368,8 +374,30 @@ describe('a paid case whose queue invocation is canceled (production migrations 
     expectQuarantined(30);
 
     const { resultCallback } = await runRequests[0].json<{
-      resultCallback: { execution: unknown };
+      resultCallback: {
+        execution: PaidExecutionKey;
+        authorization: string;
+        claim: string;
+      };
     }>();
+    await expect(
+      verifyCaseResultCapability(
+        [CAPABILITY_SECRET],
+        new Headers({
+          authorization: resultCallback.authorization,
+          [BENCHMARK_CASE_RESULT_HEADER]: resultCallback.claim,
+        }),
+        NOW
+      )
+    ).resolves.toEqual({
+      runId: resultCallback.execution.runId,
+      model: resultCallback.execution.model,
+      variant: resultCallback.execution.variant,
+      rep: resultCallback.execution.rep,
+      caseId: resultCallback.execution.caseId,
+      token: resultCallback.execution.token,
+      attemptStartedAt: resultCallback.execution.attemptStartedAt,
+    });
     await expect(
       acceptContainerCaseResult(env, {
         execution: resultCallback.execution,
@@ -619,6 +647,7 @@ describe('a paid case whose queue invocation is canceled (production migrations 
       // Keep only the chunk this test defers, so the reclaim below is deterministic.
       sqlite.prepare('DELETE FROM scheduler_chunks WHERE id <> ?').run(claim.id);
       env = {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         ...env,
         STS: mintingStsBinding({
           BENCHMARK_CASE_CAPABILITY_SECRET: capabilitySecret,
@@ -654,6 +683,7 @@ describe('a paid case whose queue invocation is canceled (production migrations 
       // Restoring the key lets the deferred chunk re-admit cleanly: it launches instead of
       // failing the lane as an ambiguous execution of our own orphaned write.
       env = {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         ...env,
         STS: mintingStsBinding({
           BENCHMARK_CASE_CAPABILITY_SECRET: CAPABILITY_SECRET,

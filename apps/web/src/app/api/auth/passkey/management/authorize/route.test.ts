@@ -1,6 +1,6 @@
 import { NextRequest } from 'next/server';
 import { eq, sql } from 'drizzle-orm';
-import { randomUUID } from 'crypto';
+import { randomBytes, randomUUID } from 'crypto';
 
 jest.mock('@kilocode/web-shared/lib/user/server');
 jest.mock('@/lib/user');
@@ -8,6 +8,7 @@ jest.mock('@/lib/auth/email-signin-eligibility');
 jest.mock('@/lib/auth/native-admission', () => ({
   ...(jest.requireActual('@/lib/auth/native-admission') as object),
   verifyAdmissionAsync: jest.fn(),
+  persistAttestedKey: jest.fn(),
 }));
 jest.mock('@sentry/nextjs', () => ({
   captureMessage: jest.fn(),
@@ -28,7 +29,12 @@ jest.mock('@/lib/auth/passkey', () => ({
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { findUserBySignInCodeEmail } from '@/lib/user';
 import { checkDomainSignInEligibility } from '@/lib/auth/email-signin-eligibility';
-import { verifyAdmissionAsync } from '@/lib/auth/native-admission';
+import {
+  KeyCollisionError,
+  persistAttestedKey,
+  verifyAdmissionAsync,
+} from '@/lib/auth/native-admission';
+import type * as NativeAdmissionModule from '@/lib/auth/native-admission';
 import {
   commitSignInCode,
   createSignInCode,
@@ -39,7 +45,12 @@ import type * as MagicLinkTokensModule from '@kilocode/web-shared/lib/auth/magic
 import { consumeSignInTicket, createSignInTicket } from '@/lib/auth/passkey';
 import type * as PasskeyModule from '@/lib/auth/passkey';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { device_sessions, passkey_management_authorizations, type User } from '@kilocode/db/schema';
+import {
+  device_sessions,
+  native_attested_keys,
+  passkey_management_authorizations,
+  type User,
+} from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   discardPasskeyManagementAuthorization,
@@ -52,6 +63,7 @@ const mockGetUserFromAuth = jest.mocked(getUserFromAuth);
 const mockFindUserBySignInCodeEmail = jest.mocked(findUserBySignInCodeEmail);
 const mockCheckDomainSignInEligibility = jest.mocked(checkDomainSignInEligibility);
 const mockVerifyAdmissionAsync = jest.mocked(verifyAdmissionAsync);
+const mockPersistAttestedKey = jest.mocked(persistAttestedKey);
 const mockCommitSignInCode = jest.mocked(commitSignInCode);
 const mockConsumeSignInTicket = jest.mocked(consumeSignInTicket);
 const mockDiscardPasskeyManagementAuthorization = jest.mocked(
@@ -66,6 +78,13 @@ const realPasskeyModule = jest.requireActual<typeof PasskeyModule>('@/lib/auth/p
 const realPasskeyManagementModule = jest.requireActual<typeof PasskeyManagementModule>(
   '@/lib/auth/passkey-management'
 );
+const realNativeAdmissionModule = jest.requireActual<typeof NativeAdmissionModule>(
+  '@/lib/auth/native-admission'
+);
+
+function iosKeyId(): string {
+  return randomBytes(32).toString('base64url');
+}
 
 // A five-segment base64url JWE spelling at least 100 chars long: the shape
 // `classifyAdmissionPayload` requires before the mocked verifier runs.
@@ -172,6 +191,7 @@ describe('POST /api/auth/passkey/management/authorize', () => {
     jest.clearAllMocks();
     mockCheckDomainSignInEligibility.mockResolvedValue({ ok: true, existingUser: true });
     mockVerifyAdmissionAsync.mockResolvedValue({ ok: true } as never);
+    mockPersistAttestedKey.mockImplementation(realNativeAdmissionModule.persistAttestedKey);
     mockCommitSignInCode.mockImplementation(realCommitSignInCode);
     mockDiscardPasskeyManagementAuthorization.mockImplementation(
       realPasskeyManagementModule.discardPasskeyManagementAuthorization
@@ -209,6 +229,134 @@ describe('POST /api/auth/passkey/management/authorize', () => {
       keyId: 'existing-key',
       existingKeyUserId: randomUUID(),
     });
+
+    const response = await POST(
+      createRequest({ proof: 'passkey', operation: 'enroll', ticket, admission })
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({ error: 'ADMISSION_REQUIRED' });
+    expect(mockConsumeSignInTicket).not.toHaveBeenCalled();
+    await expect(grantCount(user.id)).resolves.toBe(0);
+  });
+
+  it('passes the unknown-key recovery hint on a refused iOS assertion', async () => {
+    const user = await insertTestUser();
+    const deviceSessionId = await insertNativeSession(user.id);
+    authenticate(user, deviceSessionId);
+    const ticket = await createSignInTicket(user.id);
+    mockVerifyAdmissionAsync.mockResolvedValueOnce({
+      ok: false,
+      errorCode: 'ADMISSION_REQUIRED',
+      recovery: 'IOS_ASSERTION_UNKNOWN_KEY',
+    } as never);
+
+    const response = await POST(
+      createRequest({ proof: 'passkey', operation: 'enroll', ticket, admission })
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({
+      error: 'ADMISSION_REQUIRED',
+      recovery: 'IOS_ASSERTION_UNKNOWN_KEY',
+    });
+    expect(mockPersistAttestedKey).not.toHaveBeenCalled();
+    expect(mockConsumeSignInTicket).not.toHaveBeenCalled();
+    await expect(grantCount(user.id)).resolves.toBe(0);
+  });
+
+  it('persists a verified iOS attestation before issuing a grant', async () => {
+    const user = await insertTestUser();
+    const deviceSessionId = await insertNativeSession(user.id);
+    authenticate(user, deviceSessionId);
+    const ticket = await createSignInTicket(user.id);
+    const keyId = iosKeyId();
+    mockVerifyAdmissionAsync.mockResolvedValueOnce({
+      ok: true,
+      platform: 'ios',
+      keyId,
+      publicKey: 'cHVibGljLWtleQ==',
+    });
+
+    const response = await POST(
+      createRequest({ proof: 'passkey', operation: 'enroll', ticket, admission })
+    );
+
+    expect(response.status).toBe(200);
+    const rows = await db
+      .select({ kiloUserId: native_attested_keys.kilo_user_id })
+      .from(native_attested_keys)
+      .where(eq(native_attested_keys.key_id, keyId));
+    expect(rows).toEqual([{ kiloUserId: user.id }]);
+  });
+
+  it('refuses an attested key collision without touching the proof or grant', async () => {
+    const user = await insertTestUser();
+    const other = await insertTestUser();
+    const deviceSessionId = await insertNativeSession(user.id);
+    authenticate(user, deviceSessionId);
+    const ticket = await createSignInTicket(user.id);
+    const keyId = iosKeyId();
+    await db.insert(native_attested_keys).values({
+      key_id: keyId,
+      kilo_user_id: other.id,
+      platform: 'ios',
+      public_key: 'existing-key',
+      attested_at: new Date().toISOString(),
+    });
+    mockVerifyAdmissionAsync.mockResolvedValueOnce({
+      ok: true,
+      platform: 'ios',
+      keyId,
+      publicKey: 'cHVibGljLWtleQ==',
+    });
+
+    const response = await POST(
+      createRequest({ proof: 'passkey', operation: 'enroll', ticket, admission })
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({ error: 'ADMISSION_REQUIRED' });
+    expect(mockConsumeSignInTicket).not.toHaveBeenCalled();
+    await expect(grantCount(user.id)).resolves.toBe(0);
+  });
+
+  it('returns INTERNAL_ERROR when key persistence fails without side effects', async () => {
+    const user = await insertTestUser();
+    const deviceSessionId = await insertNativeSession(user.id);
+    authenticate(user, deviceSessionId);
+    const ticket = await createSignInTicket(user.id);
+    const keyId = iosKeyId();
+    mockVerifyAdmissionAsync.mockResolvedValueOnce({
+      ok: true,
+      platform: 'ios',
+      keyId,
+      publicKey: 'cHVibGljLWtleQ==',
+    });
+    mockPersistAttestedKey.mockRejectedValueOnce(new Error('key store down'));
+
+    const response = await POST(
+      createRequest({ proof: 'passkey', operation: 'enroll', ticket, admission })
+    );
+
+    expect(response.status).toBe(500);
+    await expect(response.json()).resolves.toEqual({ error: 'INTERNAL_ERROR' });
+    expect(mockConsumeSignInTicket).not.toHaveBeenCalled();
+    await expect(grantCount(user.id)).resolves.toBe(0);
+  });
+
+  it('refuses a persistence collision without touching the proof or grant', async () => {
+    const user = await insertTestUser();
+    const deviceSessionId = await insertNativeSession(user.id);
+    authenticate(user, deviceSessionId);
+    const ticket = await createSignInTicket(user.id);
+    mockVerifyAdmissionAsync.mockResolvedValueOnce({
+      ok: true,
+      platform: 'ios',
+      keyId: iosKeyId(),
+      publicKey: 'cHVibGljLWtleQ==',
+    });
+    mockPersistAttestedKey.mockRejectedValueOnce(new KeyCollisionError());
 
     const response = await POST(
       createRequest({ proof: 'passkey', operation: 'enroll', ticket, admission })

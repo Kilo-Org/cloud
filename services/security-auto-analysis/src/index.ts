@@ -87,9 +87,6 @@ async function admitCallback(
   resourceId: string,
   attemptProof: string
 ): Promise<Response | null> {
-  if (env.ENVIRONMENT === 'production') {
-    return Response.json({ error: 'Unauthorized' }, { status: 401 });
-  }
   const secret = await readSecurityAutoAnalysisSecret(env, 'CALLBACK_TOKEN_SECRET', ctx);
   const valid =
     !!secret &&
@@ -104,6 +101,72 @@ async function admitCallback(
       },
     }));
   return valid ? null : Response.json({ error: 'Unauthorized' }, { status: 401 });
+}
+
+type CallbackSchema<T> = {
+  safeParse(
+    input: unknown
+  ): { success: true; data: T } | { success: false; error: { issues: unknown } };
+};
+
+type LegacyCallbackConfig<T, TBody> = {
+  kind: keyof typeof CALLBACK_LABELS;
+  resourceId: string | undefined;
+  missingResourceError: string;
+  schema: CallbackSchema<T>;
+  invalidPayloadError: string;
+  buildBody: (resourceId: string, attemptToken: string, payload: T) => TBody;
+  queue: { sendBatch(messages: Array<{ body: TBody; contentType: 'json' }>): Promise<unknown> };
+};
+
+async function handleLegacyCallback<T, TBody>(
+  request: Request,
+  env: Env,
+  ctx: ExecutionContext | undefined,
+  config: LegacyCallbackConfig<T, TBody>
+): Promise<Response> {
+  if (!config.resourceId) {
+    return Response.json({ error: config.missingResourceError }, { status: 400 });
+  }
+  if (env.ENVIRONMENT === 'production') {
+    return Response.json({ error: 'Unauthorized' }, { status: 401 });
+  }
+  const attemptToken = new URL(request.url).searchParams.get('attempt');
+  if (!attemptToken) {
+    return Response.json({ error: 'Missing callback attempt token' }, { status: 400 });
+  }
+  const admission = await admitCallback(
+    request,
+    env,
+    ctx,
+    config.kind,
+    config.resourceId,
+    attemptToken
+  );
+  if (admission !== null) return admission;
+
+  let payload: unknown;
+  try {
+    payload = await request.json();
+  } catch {
+    return Response.json({ error: 'Invalid JSON body' }, { status: 400 });
+  }
+
+  const parsedPayload = config.schema.safeParse(payload);
+  if (!parsedPayload.success) {
+    return Response.json(
+      { error: config.invalidPayloadError, issues: parsedPayload.error.issues },
+      { status: 400 }
+    );
+  }
+
+  await config.queue.sendBatch([
+    {
+      body: config.buildBody(config.resourceId, attemptToken, parsedPayload.data),
+      contentType: 'json',
+    },
+  ]);
+  return Response.json({ success: true, accepted: true }, { status: 202 });
 }
 
 /** Web controls require STS; callbacks keep their independent check. */
@@ -283,105 +346,30 @@ async function handleFetch(request: Request, env: Env, ctx?: ExecutionContext): 
     /^\/internal\/security-remediation-callback\/([0-9a-fA-F-]+)$/
   );
   if (request.method === 'POST' && remediationCallbackMatch) {
-    if (env.SECURITY_ANALYSIS_CALLBACK_WORKER_INGRESS_ENABLED === 'false') {
-      return Response.json(
-        { error: 'Security remediation Worker callback ingress is disabled' },
-        { status: 503 }
-      );
-    }
-    const attemptId = remediationCallbackMatch[1];
-    if (!attemptId) {
-      return Response.json({ error: 'Missing remediation attempt id' }, { status: 400 });
-    }
-    const attemptToken = url.searchParams.get('attempt');
-    if (!attemptToken) {
-      return Response.json({ error: 'Missing callback attempt token' }, { status: 400 });
-    }
-    const admission = await admitCallback(
-      request,
-      env,
-      ctx,
-      'remediation',
-      attemptId,
-      attemptToken
-    );
-    if (admission !== null) return admission;
-
-    let payload: unknown;
-    try {
-      payload = await request.json();
-    } catch {
-      return Response.json({ error: 'Invalid JSON body' }, { status: 400 });
-    }
-
-    const parsedPayload = SecurityRemediationCallbackPayloadSchema.safeParse(payload);
-    if (!parsedPayload.success) {
-      return Response.json(
-        { error: 'Invalid remediation callback payload', issues: parsedPayload.error.issues },
-        { status: 400 }
-      );
-    }
-
-    await env.REMEDIATION_CALLBACK_QUEUE.sendBatch([
-      {
-        body: {
-          attemptId,
-          attemptToken,
-          payload: parsedPayload.data,
-        },
-        contentType: 'json',
-      },
-    ]);
-    return Response.json({ success: true, accepted: true }, { status: 202 });
+    return handleLegacyCallback(request, env, ctx, {
+      kind: 'remediation',
+      resourceId: remediationCallbackMatch[1],
+      missingResourceError: 'Missing remediation attempt id',
+      schema: SecurityRemediationCallbackPayloadSchema,
+      invalidPayloadError: 'Invalid remediation callback payload',
+      buildBody: (attemptId, attemptToken, payload) => ({ attemptId, attemptToken, payload }),
+      queue: env.REMEDIATION_CALLBACK_QUEUE,
+    });
   }
 
   const callbackMatch = url.pathname.match(
     /^\/internal\/security-analysis-callback\/([0-9a-fA-F-]+)$/
   );
   if (request.method === 'POST' && callbackMatch) {
-    if (env.SECURITY_ANALYSIS_CALLBACK_WORKER_INGRESS_ENABLED === 'false') {
-      return Response.json(
-        { error: 'Security analysis Worker callback ingress is disabled' },
-        { status: 503 }
-      );
-    }
-    const findingId = callbackMatch[1];
-    if (!findingId) {
-      return Response.json({ error: 'Missing finding id' }, { status: 400 });
-    }
-    const attemptToken = url.searchParams.get('attempt');
-    if (!attemptToken) {
-      return Response.json({ error: 'Missing callback attempt token' }, { status: 400 });
-    }
-    const admission = await admitCallback(request, env, ctx, 'analysis', findingId, attemptToken);
-    if (admission !== null) return admission;
-
-    let payload: unknown;
-    try {
-      payload = await request.json();
-    } catch {
-      return Response.json({ error: 'Invalid JSON body' }, { status: 400 });
-    }
-
-    const parsedPayload = SecurityAnalysisCallbackPayloadSchema.safeParse(payload);
-    if (!parsedPayload.success) {
-      return Response.json(
-        { error: 'Invalid callback payload', issues: parsedPayload.error.issues },
-        { status: 400 }
-      );
-    }
-
-    await env.CALLBACK_QUEUE.sendBatch([
-      {
-        body: {
-          findingId,
-          attemptToken,
-          payload: parsedPayload.data,
-        },
-        contentType: 'json',
-      },
-    ]);
-    return Response.json({ success: true, accepted: true }, { status: 202 });
+    return handleLegacyCallback(request, env, ctx, {
+      kind: 'analysis',
+      resourceId: callbackMatch[1],
+      missingResourceError: 'Missing finding id',
+      schema: SecurityAnalysisCallbackPayloadSchema,
+      invalidPayloadError: 'Invalid callback payload',
+      buildBody: (findingId, attemptToken, payload) => ({ findingId, attemptToken, payload }),
+      queue: env.CALLBACK_QUEUE,
+    });
   }
 
   return Response.json({ error: 'Not found' }, { status: 404 });

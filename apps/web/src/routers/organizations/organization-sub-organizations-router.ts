@@ -135,18 +135,42 @@ const SubOrganizationPeopleInputSchema = z.object({
   pageSize: z.number().int().min(10).max(50).default(25),
 });
 
-const PeopleIdentityRowSchema = z.object({
-  identity_key: z.string(),
-  kilo_user_id: z.string().nullable(),
-  name: z.string(),
-  email: z.email(),
-  parent_role: OrganizationRoleSchema.nullable(),
-  child_membership_count: z.coerce.number().int().nonnegative(),
-  has_accepted: z.boolean(),
-  has_pending: z.boolean(),
+const PeopleEventRowSchema = z.object({
+  organizationId: z.uuid(),
+  organizationName: z.string(),
+  role: OrganizationRoleSchema,
+  status: z.enum(['accepted', 'pending']),
+  isParent: z.boolean(),
 });
 
-const PeopleCountRowSchema = z.object({ total: z.coerce.number().int().nonnegative() });
+const PeopleIdentityRowSchema = z.object({
+  identityKey: z.string(),
+  kiloUserId: z.string().nullable(),
+  name: z.string(),
+  email: z.email(),
+  parentRole: OrganizationRoleSchema.nullable(),
+  childMembershipCount: z.coerce.number().int().nonnegative(),
+  hasAccepted: z.boolean(),
+  hasPending: z.boolean(),
+  events: z.array(PeopleEventRowSchema),
+});
+
+const PeopleChildRowSchema = z.object({
+  id: z.uuid(),
+  name: z.string(),
+  requireSeats: z.boolean(),
+  seatTotal: z.coerce.number().int().nonnegative(),
+  roleBreakdown: RoleBreakdownSchema,
+  pendingInvitationCount: z.coerce.number().int().nonnegative(),
+  seatedInvitationCount: z.coerce.number().int().nonnegative(),
+  owners: z.array(PersonSchema),
+});
+
+const PeopleResultRowSchema = z.object({
+  total: z.coerce.number().int().nonnegative(),
+  children: z.array(PeopleChildRowSchema),
+  identities: z.array(PeopleIdentityRowSchema),
+});
 
 const KiloPassAllocationSchema = z
   .object({
@@ -240,35 +264,10 @@ const SubOrganizationPermissionsOutputSchema = z.object({
   }),
 });
 
-type ChildSummaryRow = {
-  id: string;
-  name: string;
-  requireSeats: boolean;
-  seatTotal: number;
-};
-
 type RoleBreakdown = z.infer<typeof RoleBreakdownSchema>;
 
 function emptyRoleBreakdown(): RoleBreakdown {
   return { owner: 0, admin: 0, billing_manager: 0, member: 0 };
-}
-
-async function getChildrenForSummary(organizationId: string): Promise<ChildSummaryRow[]> {
-  return await db
-    .select({
-      id: organizations.id,
-      name: organizations.name,
-      requireSeats: organizations.require_seats,
-      seatTotal: organizations.seat_count,
-    })
-    .from(organizations)
-    .where(
-      and(
-        eq(organizations.parent_organization_id, organizationId),
-        isNull(organizations.deleted_at)
-      )
-    )
-    .orderBy(asc(organizations.name), asc(organizations.id));
 }
 
 const subOrganizationManagementProcedure = organizationBillingProcedure.use(
@@ -531,57 +530,6 @@ export const organizationSubOrganizationsRouter = createTRPCRouter({
     .input(SubOrganizationPeopleInputSchema)
     .output(SubOrganizationPeopleOutputSchema)
     .query(async ({ input }) => {
-      const children = await getChildrenForSummary(input.organizationId);
-      const childIds = children.map(child => child.id);
-      const membershipOrganizationIds = [input.organizationId, ...childIds];
-      const [membershipCounts, ownerRows, invitationRows] = await Promise.all([
-        db
-          .select({
-            organizationId: organization_memberships.organization_id,
-            role: organization_memberships.role,
-            count: count(),
-          })
-          .from(organization_memberships)
-          .innerJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
-          .where(
-            and(
-              inArray(organization_memberships.organization_id, childIds),
-              eq(kilocode_users.is_bot, false)
-            )
-          )
-          .groupBy(organization_memberships.organization_id, organization_memberships.role),
-        childIds.length === 0
-          ? Promise.resolve([])
-          : db
-              .select({
-                organizationId: organization_memberships.organization_id,
-                kiloUserId: kilocode_users.id,
-                name: kilocode_users.google_user_name,
-                email: kilocode_users.google_user_email,
-              })
-              .from(organization_memberships)
-              .innerJoin(
-                kilocode_users,
-                eq(kilocode_users.id, organization_memberships.kilo_user_id)
-              )
-              .where(
-                and(
-                  inArray(organization_memberships.organization_id, childIds),
-                  eq(organization_memberships.role, 'owner'),
-                  eq(kilocode_users.is_bot, false)
-                )
-              ),
-        getInvitationCounts(childIds),
-      ]);
-      const invitationCounts = buildInvitationCountMaps(invitationRows);
-      const roleCountsByChild = new Map<string, RoleBreakdown>();
-      for (const row of membershipCounts) {
-        const breakdown = roleCountsByChild.get(row.organizationId) ?? emptyRoleBreakdown();
-        breakdown[row.role] = row.count;
-        roleCountsByChild.set(row.organizationId, breakdown);
-      }
-      const ownersByChild = Map.groupBy(ownerRows, owner => owner.organizationId);
-
       const eventFilters = [sql`TRUE`];
       const membershipEventFilters = [sql`TRUE`];
       if (input.search) {
@@ -589,12 +537,6 @@ export const organizationSubOrganizationsRouter = createTRPCRouter({
         eventFilters.push(sql`bool_or(name ILIKE ${search} OR email ILIKE ${search})`);
       }
       if (input.subOrganizationId) {
-        if (!childIds.includes(input.subOrganizationId)) {
-          throw new TRPCError({
-            code: 'BAD_REQUEST',
-            message: 'Selected organization must be a current sub-organization',
-          });
-        }
         membershipEventFilters.push(sql`organization_id = ${input.subOrganizationId}`);
       }
       if (input.role) membershipEventFilters.push(sql`role = ${input.role}`);
@@ -612,13 +554,28 @@ export const organizationSubOrganizationsRouter = createTRPCRouter({
         );
       }
 
-      const peopleCte = sql`
-        WITH scoped_organizations AS (
-          SELECT id, name, id = ${input.organizationId} AS is_parent
+      const subOrganizationGuard = input.subOrganizationId
+        ? sql`EXISTS (
+            SELECT 1 FROM scoped_organizations
+            WHERE id = ${input.subOrganizationId} AND NOT is_parent
+          )`
+        : sql`TRUE`;
+      const sortExpression =
+        input.sortBy === 'parentRole'
+          ? sql`parent_role`
+          : input.sortBy === 'membershipCount'
+            ? sql`child_membership_count`
+            : sql`lower(name)`;
+      const sortDirection = input.sortDirection === 'desc' ? sql`DESC` : sql`ASC`;
+      const offset = (input.page - 1) * input.pageSize;
+
+      const { rows } = await db.execute(sql`
+        WITH scoped_organizations AS MATERIALIZED (
+          SELECT id, name, require_seats, seat_count, id = ${input.organizationId} AS is_parent
           FROM organizations
           WHERE id = ${input.organizationId}
              OR (parent_organization_id = ${input.organizationId} AND deleted_at IS NULL)
-        ), person_events AS (
+        ), person_events AS MATERIALIZED (
           SELECT
             lower(users.google_user_email) AS identity_key,
             users.id AS kilo_user_id,
@@ -632,7 +589,7 @@ export const organizationSubOrganizationsRouter = createTRPCRouter({
           FROM organization_memberships memberships
           INNER JOIN scoped_organizations scoped ON scoped.id = memberships.organization_id
           INNER JOIN kilocode_users users ON users.id = memberships.kilo_user_id
-          WHERE users.is_bot = false
+          WHERE ${subOrganizationGuard} AND users.is_bot = false
 
           UNION ALL
 
@@ -640,7 +597,7 @@ export const organizationSubOrganizationsRouter = createTRPCRouter({
             lower(invitations.email) AS identity_key,
             NULL::text AS kilo_user_id,
             invitations.email AS name,
-            invitations.email,
+            invitations.email AS email,
             invitations.organization_id,
             scoped.name AS organization_name,
             invitations.role,
@@ -648,8 +605,10 @@ export const organizationSubOrganizationsRouter = createTRPCRouter({
             scoped.is_parent
           FROM organization_invitations invitations
           INNER JOIN scoped_organizations scoped ON scoped.id = invitations.organization_id
-          WHERE invitations.accepted_at IS NULL AND invitations.expires_at > NOW()
-        ), identities AS (
+          WHERE ${subOrganizationGuard}
+            AND invitations.accepted_at IS NULL
+            AND invitations.expires_at > NOW()
+        ), identities AS MATERIALIZED (
           SELECT
             identity_key,
             max(kilo_user_id) FILTER (WHERE kilo_user_id IS NOT NULL) AS kilo_user_id,
@@ -664,156 +623,198 @@ export const organizationSubOrganizationsRouter = createTRPCRouter({
           FROM person_events
           GROUP BY identity_key
           HAVING ${sql.join(eventFilters, sql` AND `)}
-        )
-      `;
-      const sortExpression =
-        input.sortBy === 'parentRole'
-          ? sql`parent_role`
-          : input.sortBy === 'membershipCount'
-            ? sql`child_membership_count`
-            : sql`lower(name)`;
-      const sortDirection = input.sortDirection === 'desc' ? sql`DESC` : sql`ASC`;
-      const offset = (input.page - 1) * input.pageSize;
-      const [{ rows: countRows }, { rows: identityRows }] = await Promise.all([
-        db.execute(sql`${peopleCte} SELECT count(*)::int AS total FROM identities`),
-        db.execute(sql`${peopleCte}
-          SELECT * FROM identities
+        ), paged_identities AS MATERIALIZED (
+          SELECT identities.*, ${sortExpression} AS sort_key
+          FROM identities
           ORDER BY ${sortExpression} ${sortDirection} NULLS LAST, identity_key ASC
           LIMIT ${input.pageSize} OFFSET ${offset}
-        `),
-      ]);
-      const total = PeopleCountRowSchema.parse(countRows[0] ?? { total: 0 }).total;
-      const identities = z.array(PeopleIdentityRowSchema).parse(identityRows);
-      const identityKeys = identities.map(identity => identity.identity_key);
-      const [pageMemberships, pageInvitations] =
-        identityKeys.length === 0
-          ? [[], []]
-          : await Promise.all([
-              db
-                .selectDistinct({
-                  identityKey: sql<string>`lower(${kilocode_users.google_user_email})`,
-                  organizationId: organization_memberships.organization_id,
-                  role: organization_memberships.role,
-                })
-                .from(organization_memberships)
-                .innerJoin(
-                  kilocode_users,
-                  eq(kilocode_users.id, organization_memberships.kilo_user_id)
+        ), page_events AS MATERIALIZED (
+          SELECT DISTINCT
+            events.identity_key,
+            events.organization_id,
+            events.organization_name,
+            events.role,
+            events.status,
+            events.is_parent
+          FROM person_events events
+          INNER JOIN paged_identities paged ON paged.identity_key = events.identity_key
+        ), page_events_by_identity AS (
+          SELECT
+            identity_key,
+            jsonb_agg(
+              jsonb_build_object(
+                'organizationId', organization_id,
+                'organizationName',
+                  CASE WHEN is_parent THEN 'Parent organization' ELSE organization_name END,
+                'role', role,
+                'status', status,
+                'isParent', is_parent
+              )
+            ) AS events
+          FROM page_events
+          GROUP BY identity_key
+        ), child_summaries AS (
+          SELECT
+            scoped.id,
+            scoped.name,
+            scoped.require_seats,
+            scoped.seat_count,
+            count(*) FILTER (
+              WHERE events.status = 'accepted' AND events.role = 'owner'
+            )::int AS owner_count,
+            count(*) FILTER (
+              WHERE events.status = 'accepted' AND events.role = 'admin'
+            )::int AS admin_count,
+            count(*) FILTER (
+              WHERE events.status = 'accepted' AND events.role = 'billing_manager'
+            )::int AS billing_manager_count,
+            count(*) FILTER (
+              WHERE events.status = 'accepted' AND events.role = 'member'
+            )::int AS member_count,
+            count(*) FILTER (WHERE events.status = 'pending')::int AS pending_invitation_count,
+            count(*) FILTER (
+              WHERE events.status = 'pending' AND events.role <> 'billing_manager'
+            )::int AS seated_invitation_count,
+            COALESCE(
+              jsonb_agg(
+                jsonb_build_object(
+                  'kiloUserId', events.kilo_user_id,
+                  'name', events.name,
+                  'email', events.email
                 )
-                .where(
-                  and(
-                    inArray(organization_memberships.organization_id, membershipOrganizationIds),
-                    inArray(sql`lower(${kilocode_users.google_user_email})`, identityKeys),
-                    eq(kilocode_users.is_bot, false)
-                  )
+                ORDER BY events.name ASC, events.kilo_user_id ASC
+              ) FILTER (WHERE events.status = 'accepted' AND events.role = 'owner'),
+              '[]'::jsonb
+            ) AS owners
+          FROM scoped_organizations scoped
+          LEFT JOIN person_events events ON events.organization_id = scoped.id
+          WHERE NOT scoped.is_parent
+          GROUP BY scoped.id, scoped.name, scoped.require_seats, scoped.seat_count
+        )
+        SELECT
+          (SELECT count(*)::int FROM identities) AS total,
+          COALESCE((
+            SELECT jsonb_agg(
+              jsonb_build_object(
+                'id', summary.id,
+                'name', summary.name,
+                'requireSeats', summary.require_seats,
+                'seatTotal', summary.seat_count,
+                'roleBreakdown', jsonb_build_object(
+                  'owner', summary.owner_count,
+                  'admin', summary.admin_count,
+                  'billing_manager', summary.billing_manager_count,
+                  'member', summary.member_count
                 ),
-              db
-                .selectDistinct({
-                  identityKey: sql<string>`lower(${organization_invitations.email})`,
-                  organizationId: organization_invitations.organization_id,
-                  role: organization_invitations.role,
-                })
-                .from(organization_invitations)
-                .where(
-                  and(
-                    inArray(organization_invitations.organization_id, membershipOrganizationIds),
-                    inArray(sql`lower(${organization_invitations.email})`, identityKeys),
-                    isNull(organization_invitations.accepted_at),
-                    gt(organization_invitations.expires_at, sql`NOW()`)
-                  )
-                ),
-            ]);
-      const organizationById = new Map([
-        [input.organizationId, { name: 'Parent organization', isParent: true }],
-        ...children.map(child => [child.id, { name: child.name, isParent: false }] as const),
-      ]);
-      const membershipsByIdentity = Map.groupBy(pageMemberships, row => row.identityKey);
-      const invitationsByIdentity = Map.groupBy(pageInvitations, row => row.identityKey);
-
-      return {
-        children: children.map(child => {
-          const roleBreakdown = roleCountsByChild.get(child.id) ?? emptyRoleBreakdown();
-          const memberCount =
+                'pendingInvitationCount', summary.pending_invitation_count,
+                'seatedInvitationCount', summary.seated_invitation_count,
+                'owners', summary.owners
+              )
+              ORDER BY summary.name ASC, summary.id ASC
+            )
+            FROM child_summaries summary
+          ), '[]'::jsonb) AS children,
+          COALESCE((
+            SELECT jsonb_agg(
+              jsonb_build_object(
+                'identityKey', paged.identity_key,
+                'kiloUserId', paged.kilo_user_id,
+                'name', paged.name,
+                'email', paged.email,
+                'parentRole', paged.parent_role,
+                'childMembershipCount', paged.child_membership_count,
+                'hasAccepted', paged.has_accepted,
+                'hasPending', paged.has_pending,
+                'events', COALESCE(per_page.events, '[]'::jsonb)
+              )
+              ORDER BY paged.sort_key ${sortDirection} NULLS LAST, paged.identity_key ASC
+            )
+            FROM paged_identities paged
+            LEFT JOIN page_events_by_identity per_page
+              ON per_page.identity_key = paged.identity_key
+          ), '[]'::jsonb) AS identities
+      `);
+      const result = PeopleResultRowSchema.parse(
+        rows[0] ?? { total: 0, children: [], identities: [] }
+      );
+      const children = result.children.map(child => {
+        const roleBreakdown = child.roleBreakdown;
+        return {
+          id: child.id,
+          name: child.name,
+          memberCount:
             roleBreakdown.owner +
             roleBreakdown.admin +
             roleBreakdown.billing_manager +
-            roleBreakdown.member;
-          return {
-            id: child.id,
-            name: child.name,
-            memberCount,
-            pendingInvitationCount: invitationCounts.pending.get(child.id) ?? 0,
-            requireSeats: child.requireSeats,
-            seatCount: {
-              used:
-                roleBreakdown.owner +
-                roleBreakdown.admin +
-                roleBreakdown.member +
-                (invitationCounts.seated.get(child.id) ?? 0),
-              total: child.seatTotal,
-            },
-            roleBreakdown,
-            owners: (ownersByChild.get(child.id) ?? [])
-              .map(({ kiloUserId, name, email }) => ({ kiloUserId, name, email }))
-              .sort((left, right) => left.name.localeCompare(right.name)),
-          };
-        }),
-        people: identities.map(identity => {
-          const memberships = membershipsByIdentity.get(identity.identity_key) ?? [];
-          const parentMembership = memberships.find(
-            membership => membership.organizationId === input.organizationId
+            roleBreakdown.member,
+          pendingInvitationCount: child.pendingInvitationCount,
+          requireSeats: child.requireSeats,
+          seatCount: {
+            used:
+              roleBreakdown.owner +
+              roleBreakdown.admin +
+              roleBreakdown.member +
+              child.seatedInvitationCount,
+            total: child.seatTotal,
+          },
+          roleBreakdown,
+          owners: child.owners.slice().sort((left, right) => left.name.localeCompare(right.name)),
+        };
+      });
+      if (
+        input.subOrganizationId &&
+        !children.some(child => child.id === input.subOrganizationId)
+      ) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'Selected organization must be a current sub-organization',
+        });
+      }
+
+      return {
+        children,
+        people: result.identities.map(identity => {
+          const parentMembership = identity.events.find(
+            event => event.status === 'accepted' && event.isParent
           );
           return {
-            identityKey: identity.identity_key,
-            kiloUserId: identity.kilo_user_id,
+            identityKey: identity.identityKey,
+            kiloUserId: identity.kiloUserId,
             name: identity.name,
             email: identity.email,
             parentMembership: parentMembership
               ? { role: parentMembership.role, status: 'accepted' as const }
               : null,
-            memberships: memberships
-              .filter(membership => membership.organizationId !== input.organizationId)
-              .flatMap(membership => {
-                const organization = organizationById.get(membership.organizationId);
-                return organization
-                  ? [
-                      {
-                        organizationId: membership.organizationId,
-                        organizationName: organization.name,
-                        role: membership.role,
-                        status: 'accepted' as const,
-                      },
-                    ]
-                  : [];
-              })
+            memberships: identity.events
+              .filter(event => event.status === 'accepted' && !event.isParent)
+              .map(event => ({
+                organizationId: event.organizationId,
+                organizationName: event.organizationName,
+                role: event.role,
+                status: 'accepted' as const,
+              }))
               .sort((left, right) => left.organizationName.localeCompare(right.organizationName)),
-            invitations: (invitationsByIdentity.get(identity.identity_key) ?? [])
-              .flatMap(invitation => {
-                const organization = organizationById.get(invitation.organizationId);
-                return organization
-                  ? [
-                      {
-                        organizationId: invitation.organizationId,
-                        organizationName: organization.name,
-                        isParent: organization.isParent,
-                        role: invitation.role,
-                        status: 'pending' as const,
-                      },
-                    ]
-                  : [];
-              })
+            invitations: identity.events
+              .filter(event => event.status === 'pending')
+              .map(event => ({
+                organizationId: event.organizationId,
+                organizationName: event.organizationName,
+                isParent: event.isParent,
+                role: event.role,
+                status: 'pending' as const,
+              }))
               .sort((left, right) => left.organizationName.localeCompare(right.organizationName)),
             statuses: [
-              ...(identity.has_accepted ? (['accepted'] as const) : []),
-              ...(identity.has_pending ? (['pending'] as const) : []),
+              ...(identity.hasAccepted ? (['accepted'] as const) : []),
+              ...(identity.hasPending ? (['pending'] as const) : []),
             ],
           };
         }),
         pageInfo: {
           page: input.page,
           pageSize: input.pageSize,
-          total,
-          pageCount: total === 0 ? 0 : Math.ceil(total / input.pageSize),
+          total: result.total,
+          pageCount: result.total === 0 ? 0 : Math.ceil(result.total / input.pageSize),
         },
       };
     }),
@@ -1019,47 +1020,106 @@ export const organizationSubOrganizationsRouter = createTRPCRouter({
         )
         .orderBy(asc(organizations.name), asc(organizations.id));
       const childIds = children.map(child => child.id);
-      const membershipOrganizationIds = [input.organizationId, ...childIds];
-      const [membershipRows, ssoPolicies, childDomainRows] = await Promise.all([
-        db
-          .select({
-            organizationId: organization_memberships.organization_id,
-            kiloUserId: kilocode_users.id,
-            name: kilocode_users.google_user_name,
-            email: kilocode_users.google_user_email,
-            isBot: kilocode_users.is_bot,
-            role: organization_memberships.role,
-            limitMicrodollars: organization_user_limits.microdollar_limit,
-          })
-          .from(organization_memberships)
-          .innerJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
-          .leftJoin(
-            organization_user_limits,
-            and(
-              eq(
-                organization_user_limits.organization_id,
-                organization_memberships.organization_id
-              ),
-              eq(organization_user_limits.kilo_user_id, organization_memberships.kilo_user_id),
-              eq(organization_user_limits.limit_type, 'daily')
-            )
-          )
-          .where(inArray(organization_memberships.organization_id, membershipOrganizationIds)),
-        resolveEffectiveOrganizationSsoPolicies(childIds),
-        childIds.length > 0
-          ? db
-              .select({
-                organizationId: organization_sso_domains.organization_id,
-                domain: organization_sso_domains.domain,
-              })
-              .from(organization_sso_domains)
-              .where(inArray(organization_sso_domains.organization_id, childIds))
-              .orderBy(organization_sso_domains.domain)
-          : Promise.resolve([] as { organizationId: string; domain: string }[]),
-      ]);
-      const rowsByOrganization = Map.groupBy(membershipRows, row => row.organizationId);
+      type ChildRoleCountRow = {
+        organizationId: string;
+        role: (typeof organization_memberships.$inferSelect)['role'];
+        count: number;
+      };
+      type ChildDailyLimitRow = {
+        organizationId: string;
+        kiloUserId: string;
+        name: string;
+        email: string;
+        role: (typeof organization_memberships.$inferSelect)['role'];
+        limitMicrodollars: number | null;
+      };
+      const [inheritedRows, childRoleCountRows, childDailyLimitRows, ssoPolicies, childDomainRows] =
+        await Promise.all([
+          db
+            .select({
+              kiloUserId: kilocode_users.id,
+              name: kilocode_users.google_user_name,
+              email: kilocode_users.google_user_email,
+              isBot: kilocode_users.is_bot,
+              role: organization_memberships.role,
+            })
+            .from(organization_memberships)
+            .innerJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
+            .where(
+              and(
+                eq(organization_memberships.organization_id, input.organizationId),
+                inArray(organization_memberships.role, ['owner', 'admin', 'billing_manager'])
+              )
+            ),
+          childIds.length > 0
+            ? db
+                .select({
+                  organizationId: organization_memberships.organization_id,
+                  role: organization_memberships.role,
+                  count: count(),
+                })
+                .from(organization_memberships)
+                .innerJoin(
+                  kilocode_users,
+                  eq(kilocode_users.id, organization_memberships.kilo_user_id)
+                )
+                .where(
+                  and(
+                    inArray(organization_memberships.organization_id, childIds),
+                    eq(kilocode_users.is_bot, false)
+                  )
+                )
+                .groupBy(organization_memberships.organization_id, organization_memberships.role)
+            : Promise.resolve([] as ChildRoleCountRow[]),
+          childIds.length > 0
+            ? db
+                .select({
+                  organizationId: organization_user_limits.organization_id,
+                  kiloUserId: kilocode_users.id,
+                  name: kilocode_users.google_user_name,
+                  email: kilocode_users.google_user_email,
+                  role: organization_memberships.role,
+                  limitMicrodollars: organization_user_limits.microdollar_limit,
+                })
+                .from(organization_user_limits)
+                .innerJoin(
+                  organization_memberships,
+                  and(
+                    eq(
+                      organization_memberships.organization_id,
+                      organization_user_limits.organization_id
+                    ),
+                    eq(organization_memberships.kilo_user_id, organization_user_limits.kilo_user_id)
+                  )
+                )
+                .innerJoin(
+                  kilocode_users,
+                  eq(kilocode_users.id, organization_user_limits.kilo_user_id)
+                )
+                .where(
+                  and(
+                    inArray(organization_user_limits.organization_id, childIds),
+                    eq(organization_user_limits.limit_type, 'daily'),
+                    eq(kilocode_users.is_bot, false)
+                  )
+                )
+            : Promise.resolve([] as ChildDailyLimitRow[]),
+          resolveEffectiveOrganizationSsoPolicies(childIds),
+          childIds.length > 0
+            ? db
+                .select({
+                  organizationId: organization_sso_domains.organization_id,
+                  domain: organization_sso_domains.domain,
+                })
+                .from(organization_sso_domains)
+                .where(inArray(organization_sso_domains.organization_id, childIds))
+                .orderBy(organization_sso_domains.domain)
+            : Promise.resolve([] as { organizationId: string; domain: string }[]),
+        ]);
+      const roleCountsByOrganization = Map.groupBy(childRoleCountRows, row => row.organizationId);
+      const dailyLimitsByOrganization = Map.groupBy(childDailyLimitRows, row => row.organizationId);
       const domainsByOrganization = Map.groupBy(childDomainRows, row => row.organizationId);
-      const inheritedUsers = (rowsByOrganization.get(input.organizationId) ?? [])
+      const inheritedUsers = inheritedRows
         .flatMap(row => {
           const parentRole = SubOrganizationManagingRoleSchema.safeParse(row.role);
           return parentRole.success
@@ -1081,9 +1141,10 @@ export const organizationSubOrganizationsRouter = createTRPCRouter({
 
       return {
         children: children.map(child => {
-          const rows = (rowsByOrganization.get(child.id) ?? []).filter(row => !row.isBot);
           const roleBreakdown = emptyRoleBreakdown();
-          for (const row of rows) roleBreakdown[row.role]++;
+          for (const row of roleCountsByOrganization.get(child.id) ?? []) {
+            roleBreakdown[row.role] += row.count;
+          }
           const effectiveSsoPolicy = ssoPolicies.get(child.id);
           if (!effectiveSsoPolicy) throw new Error(`SSO policy missing for ${child.id}`);
           return {
@@ -1100,7 +1161,7 @@ export const organizationSubOrganizationsRouter = createTRPCRouter({
               projectsUiEnabled: child.settings.projects_ui_enabled ?? null,
               dataCollection: child.settings.data_collection ?? null,
             },
-            dailyUserLimits: rows
+            dailyUserLimits: (dailyLimitsByOrganization.get(child.id) ?? [])
               .filter(
                 (row): row is typeof row & { limitMicrodollars: number } =>
                   row.limitMicrodollars !== null

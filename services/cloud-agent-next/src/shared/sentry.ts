@@ -22,10 +22,20 @@ function warnInvalidSentryConfig(key: SentryConfigKey): void {
   console.warn(`Cloud Agent Sentry reporting disabled: invalid ${key}`);
 }
 
-export function getSentryConfig(env: {
+type SentryConfig = { dsn: string; environment: string };
+
+const SENTRY_CONFIG_CACHE_MAX_SIZE = 64;
+const SENTRY_CONFIG_CACHE_TTL_MS = 60_000;
+const sentryConfigCache = new Map<string, { value: SentryConfig | undefined; expiresAt: number }>();
+
+export function invalidateSentryConfigCache(): void {
+  sentryConfigCache.clear();
+}
+
+function resolveSentryConfig(env: {
   CLOUD_AGENT_SENTRY_DSN?: string;
   CLOUD_AGENT_SENTRY_ENVIRONMENT?: string;
-}): { dsn: string; environment: string } | undefined {
+}): SentryConfig | undefined {
   if (!env.CLOUD_AGENT_SENTRY_DSN) return undefined;
   try {
     const url = new URL(env.CLOUD_AGENT_SENTRY_DSN);
@@ -55,6 +65,30 @@ export function getSentryConfig(env: {
     warnInvalidSentryConfig('CLOUD_AGENT_SENTRY_DSN');
     return undefined;
   }
+}
+
+export function getSentryConfig(env: {
+  CLOUD_AGENT_SENTRY_DSN?: string;
+  CLOUD_AGENT_SENTRY_ENVIRONMENT?: string;
+}): SentryConfig | undefined {
+  if (!env.CLOUD_AGENT_SENTRY_DSN) return undefined;
+  const key = `${env.CLOUD_AGENT_SENTRY_DSN}\0${env.CLOUD_AGENT_SENTRY_ENVIRONMENT ?? ''}`;
+  const now = Date.now();
+  const cached = sentryConfigCache.get(key);
+  if (cached !== undefined) {
+    if (cached.expiresAt > now) return cached.value;
+    sentryConfigCache.delete(key);
+  }
+  const value = resolveSentryConfig(env);
+  for (const [cachedKey, entry] of sentryConfigCache) {
+    if (entry.expiresAt <= now) sentryConfigCache.delete(cachedKey);
+  }
+  if (sentryConfigCache.size >= SENTRY_CONFIG_CACHE_MAX_SIZE) {
+    const oldest = sentryConfigCache.keys().next().value;
+    if (oldest !== undefined) sentryConfigCache.delete(oldest);
+  }
+  sentryConfigCache.set(key, { value, expiresAt: now + SENTRY_CONFIG_CACHE_TTL_MS });
+  return value;
 }
 
 const ERROR_TYPES = new Set([
@@ -382,6 +416,7 @@ export function confirmedTransientCloudflareErrorKind(error: unknown) {
   if (kind === 'storage_internal_reset') {
     return confirmedStorageInternalReset(message) ? kind : undefined;
   }
+  if (kind === 'network_lost') return kind;
   return undefined;
 }
 

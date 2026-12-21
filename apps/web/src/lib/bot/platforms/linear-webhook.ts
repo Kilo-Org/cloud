@@ -1,12 +1,17 @@
 import crypto from 'node:crypto';
-import type { Chat, WebhookOptions } from 'chat';
+import type { Chat } from 'chat';
 import type { LinearAdapter } from '@chat-adapter/linear';
 import { captureException } from '@sentry/nextjs';
 import { unlinkTeamKiloUsers } from '@/lib/bot-identity';
 import { deleteInstallationByOrganizationId } from '@/lib/integrations/linear-service';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { PLATFORM } from '@/lib/integrations/core/constants';
-import { WebhookBodyTooLargeError, readBoundedRawBody } from '@/lib/webhook-body';
+import {
+  getLinearWebhookRefreshWorkspaceId,
+  instrumentLinearAdapterRefresh,
+  withLinearWebhookRefreshObservation,
+} from '@/lib/bot/platforms/linear-webhook-refresh';
+import { createSignedWebhookHandler } from '@/lib/bot/platforms/signed-webhook';
 
 /**
  * Linear's documented webhook scheme:
@@ -20,6 +25,52 @@ import { WebhookBodyTooLargeError, readBoundedRawBody } from '@/lib/webhook-body
 
 const LINEAR_SIGNATURE_HEADER = 'linear-signature';
 const LINEAR_TIMESTAMP_TOLERANCE_MS = 60 * 1000;
+
+export type LinearWebhookFailureStage =
+  | 'load'
+  | 'initialize'
+  | 'adapter_response'
+  | 'adapter_throw';
+
+export type LinearWebhookEventType =
+  | 'AgentSessionEvent'
+  | 'Comment'
+  | 'Reaction'
+  | 'OAuthApp'
+  | 'other';
+
+export function logLinearWebhookFailure(
+  stage: LinearWebhookFailureStage,
+  eventType: LinearWebhookEventType,
+  status: number
+): void {
+  try {
+    console.error(
+      JSON.stringify({
+        event: 'linear_webhook_failed',
+        stage,
+        eventType,
+        status,
+      })
+    );
+  } catch {
+    // Diagnostics must never change the webhook outcome.
+  }
+}
+
+function linearWebhookEventType(payload: unknown): LinearWebhookEventType {
+  if (!payload || typeof payload !== 'object' || !('type' in payload)) return 'other';
+  const type = payload.type;
+  if (
+    type === 'AgentSessionEvent' ||
+    type === 'Comment' ||
+    type === 'Reaction' ||
+    type === 'OAuthApp'
+  ) {
+    return type;
+  }
+  return 'other';
+}
 
 type LinearOAuthAppRevokedPayload = {
   type: 'OAuthApp';
@@ -94,64 +145,79 @@ async function handleLinearOAuthAppRevoked(
   }
 }
 
-function cloneLinearRequest(request: Request, body: BodyInit): Request {
-  return new Request(request.url, {
-    method: request.method,
-    headers: request.headers,
-    body,
-  });
-}
-
 /**
  * Webhook handler that verifies the Linear signature, peels off `OAuthApp`
  * `revoked` events for our own cleanup, and forwards everything else to the
  * adapter's default handler.
  */
 export function createLinearWebhookHandler(chat: Chat, linearAdapter: LinearAdapter) {
-  return async (request: Request, options?: WebhookOptions): Promise<Response> => {
-    let body: string;
-    try {
-      body = new TextDecoder().decode(await readBoundedRawBody(request));
-    } catch (error) {
-      if (error instanceof WebhookBodyTooLargeError) {
-        return new Response('Payload too large', { status: 413 });
-      }
-      throw error;
-    }
+  instrumentLinearAdapterRefresh(linearAdapter);
 
-    const verified = await verifyLinearSignature(body, request).catch(() => null);
-    if (verified === null) return new Response('Service unavailable', { status: 503 });
-    if (!verified) {
-      return new Response('Invalid signature', { status: 401 });
-    }
-
-    let payload: unknown;
-    try {
-      payload = JSON.parse(body);
-    } catch {
-      return new Response('Invalid signature', { status: 401 });
-    }
-
-    if (!isFreshWebhookDelivery(payload)) {
-      return new Response('Invalid signature', { status: 401 });
-    }
-
-    await chat.initialize();
-
-    if (isLinearOAuthAppRevokedPayload(payload)) {
+  return createSignedWebhookHandler(
+    verifyLinearSignature,
+    async (body, request, options): Promise<Response> => {
+      let payload: unknown;
       try {
-        await handleLinearOAuthAppRevoked(payload.organizationId, chat, linearAdapter);
-      } catch (error) {
-        console.error('[Bot] Failed to handle Linear OAuth revoke event:', error);
-        captureException(error, {
-          tags: { component: 'kilo-bot', op: 'linear-oauth-revoked' },
-          extra: { organizationId: payload.organizationId },
-        });
+        payload = JSON.parse(body);
+      } catch {
+        return new Response('Invalid signature', { status: 401 });
       }
 
-      return new Response('ok', { status: 200 });
-    }
+      if (!isFreshWebhookDelivery(payload)) {
+        return new Response('Invalid signature', { status: 401 });
+      }
 
-    return linearAdapter.handleWebhook(cloneLinearRequest(request, body), options);
-  };
+      const eventType = linearWebhookEventType(payload);
+      try {
+        await chat.initialize();
+      } catch (error) {
+        logLinearWebhookFailure('initialize', eventType, 503);
+        captureException(error, {
+          tags: { component: 'kilo-bot', op: 'linear-webhook', stage: 'initialize', eventType },
+        });
+        return new Response('Service unavailable', { status: 503 });
+      }
+
+      if (isLinearOAuthAppRevokedPayload(payload)) {
+        try {
+          await handleLinearOAuthAppRevoked(payload.organizationId, chat, linearAdapter);
+        } catch (error) {
+          console.error('[Bot] Failed to handle Linear OAuth revoke event:', error);
+          captureException(error, {
+            tags: { component: 'kilo-bot', op: 'linear-oauth-revoked' },
+            extra: { organizationId: payload.organizationId },
+          });
+        }
+
+        return new Response('ok', { status: 200 });
+      }
+
+      const dispatch = async (): Promise<Response> => {
+        let response: Response;
+        try {
+          response = await linearAdapter.handleWebhook(request, options);
+        } catch (error) {
+          logLinearWebhookFailure('adapter_throw', eventType, 500);
+          captureException(error, {
+            tags: {
+              component: 'kilo-bot',
+              op: 'linear-webhook',
+              stage: 'adapter_throw',
+              eventType,
+            },
+          });
+          return new Response('Internal server error', { status: 500 });
+        }
+        if (response.status >= 500) {
+          logLinearWebhookFailure('adapter_response', eventType, response.status);
+        }
+        return response;
+      };
+      const refreshWorkspaceId = getLinearWebhookRefreshWorkspaceId(payload);
+      if (refreshWorkspaceId) {
+        return withLinearWebhookRefreshObservation(refreshWorkspaceId, dispatch);
+      }
+      return dispatch();
+    }
+  );
 }

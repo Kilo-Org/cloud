@@ -1606,18 +1606,9 @@ describe('applyProviderSpecificLogic paid server features', () => {
     warn.mockRestore();
   });
 
-  it('applies the free-model server-feature rules to a latest alias by its target', async () => {
-    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
-
+  it('keeps paid server features for an ordinary alias targeting a free model', async () => {
     const body = await applyTo('~vendor/free-latest');
-
-    expect(body.plugins).toEqual([{ id: 'file-parser', pdf: { engine: 'cloudflare-ai' } }]);
-    expect(body.tools).toEqual([fields.tools[1]]);
-    expect(warn).toHaveBeenCalledWith(
-      '[applyProviderSpecificLogic] Removed paid server features from free or BYOK request',
-      expect.objectContaining({ model: 'vendor/model:free' })
-    );
-    warn.mockRestore();
+    expect(body).toMatchObject({ ...fields, model: 'vendor/model:free' });
   });
 
   it('keeps them for paid model requests without BYOK', async () => {

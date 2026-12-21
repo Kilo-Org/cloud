@@ -447,12 +447,11 @@ measurements are included in routing-table version hashes.
 
 ### Daily alias snapshots
 
-- New subscriptions resolve once when admitted. Existing subscriptions check for target changes daily at 05:00 UTC.
-- Queue dispatch, publication, policy edits, and status reads use persisted targets. They do not silently retarget an existing alias.
+- The platform subscription resolves when it is synced and checks for target changes daily at 05:00 UTC.
+- Legacy owner-scoped subscription snapshots are kept as read-only provenance: daily runs do not scan, mutate, or admit them.
+- Queue dispatch, publication, policy edits, and status reads use persisted platform targets. They do not silently retarget an existing alias.
 - An unchanged target with current measurements needs no benchmark.
-- A changed target uses current cached measurements. For the platform pool that can enter the
-  platform queue; an owner pool records the target and serves its pin or live alias, and only a
-  new confirmed request measures it.
+- A changed platform target uses current cached measurements and can enter the platform queue.
 - For the platform pool, the previous serving target remains active until every replacement
   variant is ready.
 - Resolution failures, unavailable replacements, and failed measurements retain the previous serving target. A target that is still saved but has no ready measurement keeps serving instead of dropping out of the routing table, and the hold is logged as `benchmark_alias_serving_held`.
@@ -460,20 +459,21 @@ measurements are included in routing-table version hashes.
 - Daily target changes consume no admission quota and start no measurement.
 - An unchanged concrete ID has no automatic measurement expiry. Use targeted refresh after a confirmed provider change.
 
-The 05:00 run covers platform aliases and every owner subscription on both routers, in bounded
-work units it can resume: the platform aliases are re-resolved once, then owners are reconciled a
-keyset page at a time (`benchmark_daily_alias_sync`, one row per router). The one-minute tick
-continues an unfinished day, and a failed catalog resolution is retried on later ticks the same
-day until 30 attempts are spent. Each step of the daily branch — stale sweep, alias sync,
-registry sync, policy recomputation, drain, publish — runs in its own isolation, so one failure
-does not skip the others, and one `benchmark_daily_sync_summary` event per router carries every
-step's outcome. Per-owner failures are logged as `benchmark_subscription_daily_failed` and do not
-stop the pass.
+The 05:00 run reconciles the platform aliases on both routers in bounded work units it can resume
+(`benchmark_daily_alias_sync`, one row per router). The one-minute tick continues an unfinished
+day, and a failed catalog resolution is retried on later ticks the same day until 30 attempts
+are spent. Legacy owner-scoped snapshots are read-only provenance and are not reconciled. Each
+step of the daily branch — stale sweep, alias sync, registry sync, policy recomputation, drain,
+publish — runs in its own isolation, so one failure does not skip the others, and one
+`benchmark_daily_sync_summary` event per router carries every step's outcome. A platform
+resolution failure is logged as `benchmark_subscription_daily_failed` and does not stop the
+other steps.
 
-Existing benchmark subscriptions retain their persisted alias targets. Backfill known owners
-with the full model list before relying on daily coverage for historical pools. The snapshot is
-serving bookkeeping for an owner pool: it never admits, schedules or charges a measurement.
-Send the existing full pool to `POST /admin/profiles/subscriptions`:
+Platform subscriptions retain their persisted alias targets. `POST /admin/profiles/subscriptions`
+is an authenticated read-only preview for owners: it resolves the requested models against the
+owner's saved snapshot (or the catalog) and returns their profile statuses without creating,
+replacing, or removing any subscription row and without editing a custom router or admitting
+measurements:
 
 ```json
 {
@@ -483,10 +483,9 @@ Send the existing full pool to `POST /admin/profiles/subscriptions`:
 }
 ```
 
-This authenticated endpoint replaces the owner's tracked benchmark models without editing
-its custom router. Send `entries: null` to remove its subscriptions.
-Use `restorePrevious: true` only to compensate a failed router save.
-Ordinary removal and re-addition resolve a new subscription instead of restoring its previous target.
+Send `entries: null` to preview no statuses. Use `restorePrevious: true` only to preview a
+failed router save compensation against the snapshot's saved `previousEntries`; it never
+restores a row.
 Apply the additive D1 migration and deploy the benchmark worker before resuming paused benchmark queues.
 
 
@@ -719,14 +718,18 @@ variants; omitting it preserves the default `0.05` band.
 On the work VM, build and start the existing bench image (from the repository root):
 
 ```bash
+export KILO_BENCHMARK_CONTROL_TOKEN="$(openssl rand -hex 32)"
 docker build -t kilo-bench-local services/auto-routing-benchmark/container
-docker run --rm -d --name kilo-bench-local -p 127.0.0.1:3000:3000 --add-host=host.docker.internal:host-gateway kilo-bench-local
+docker run --rm -d --name kilo-bench-local -p 127.0.0.1:3000:3000 -e KILO_BENCHMARK_CONTROL_TOKEN --add-host=host.docker.internal:host-gateway kilo-bench-local
 ```
 
 Export `KILO_TOKEN` in the sweep process environment (never pass it as a command-line
-argument), plus `KILO_CLI_API_URL` or `--cli-api-url`. The CLI API URL must be a running,
-container-reachable Kilo gateway base URL with the CLI's model-discovery and chat
-endpoints, and the token must authenticate there and have model access/credit.
+argument), plus `KILO_CLI_API_URL` or `--cli-api-url`, and export the same
+`KILO_BENCHMARK_CONTROL_TOKEN` for both the container and the sweep process. Every
+container route except `/health` rejects requests without that token, and the sweep sends
+it on `/run`. The CLI API URL must be a running, container-reachable Kilo gateway base
+URL with the CLI's model-discovery and chat endpoints, and the token must authenticate
+there and have model access/credit.
 For a gateway on the VM host, use `http://host.docker.internal:<gateway-port>` rather
 than `localhost`, and bind the gateway to an address reachable from Docker.
 The runner posts `/run` with the same model, prompt, variant, token, API URL,
@@ -996,7 +999,7 @@ Run the offline checks with:
 
 ```sh
 python3 -m pip install -r repo-study/requirements.txt
-(cd repo-study && python3 -m unittest test_text_tariffs)
+(cd repo-study && python3 -m unittest test_text_tariffs test_modern_panel)
 (cd scripts && python3 -m unittest test_router_ledger test_router_study test_router_proof test_router_replay.ReplayInvariants)
 ```
 
@@ -1140,7 +1143,8 @@ The old reader selector no longer takes effect. Keep the scoped STS route authen
 All `/admin` routes (including paid benchmark requests under `/admin/custom-router-benchmark`),
 the client eval routes (`/v1/eval/*`), and `POST /internal/case-admit` use scoped STS bearer
 tokens (`src/auth.ts`). The admin panel sends its own scoped tokens. The shared secret no longer
-admits these routes; `/health` retains its existing shared-secret behavior.
+admits these routes. `GET /health` is static liveness registered ahead of auth middleware and
+requires no credential.
 
 `STS_ENVIRONMENT` (`production` in the production deployment) selects the issuer; unset or
 invalid, an STS token answers 500. `GET /.well-known/oauth-protected-resource` serves the RFC 9728
@@ -1488,7 +1492,7 @@ target, and the fourth measures an owner's confirmed selection.
 |---|---|---|
 | Admin Policy tab → **Save config** | an admin, in the console | `apps/web/src/app/admin/api/auto-routing/benchmark-config/route.ts` → `PUT /admin/config` (`registerAdminRoutes`, `src/admin.ts`), then `syncRegistryAfterConfigSave` → `syncPlatformRegistry` (`src/run.ts`) |
 | Owner pool save or edit (gateway entries) | the router's owner, in their own console; **no measurement starts** | `apps/web/src/lib/auto-routing-custom-routers.ts` → `POST /admin/profiles/register` (`registerAdminRoutes`, `src/admin.ts`) → `registerProfiles` (`src/profiles.ts`); the add pre-check uses `POST /admin/custom-router-blocked-models` |
-| Alias target moves (e.g. `~openai/gpt-sol-latest` → a new concrete id) | nobody — the daily cron records the target; **no measurement starts** | `dailyReconcileSubscriptions` (`src/subscriptions.ts`) at `0 5 * * *`, resumed on the next ticks by `continueDailyReconcile` (`src/index.ts`) |
+| Platform alias target moves (e.g. `~openai/gpt-sol-latest` → a new concrete id) | nobody — the daily cron re-resolves the platform subscription and records the target; **no measurement starts** | `dailyReconcileSubscriptions` (`src/subscriptions.ts`) at `0 5 * * *`, resumed on the next ticks by `continueDailyReconcile` (`src/index.ts`) |
 | Owner pool benchmark (explicit) | the router's owner, from the pool's benchmark surface | `apps/web/src/routers/custom-router-benchmarks-router.ts` → `POST /admin/custom-router-benchmark` → `buildPaidBenchmarkPlan`, `startPaidBenchmark` (`src/paid-benchmark.ts`); the activated request's run is `startPaidRequestRun` (`src/run.ts`) |
 
 ### Steps, with what is manual and what is a wait
@@ -1967,12 +1971,9 @@ benchmark organization, both scopes, and a 600-second lifetime. Each mint names
 one account, audience and scope; a saved override naming another account or
 organization is refused before a credential or host is touched. The AI Gateway
 must serve that catalog with authenticated UTS feed access and a live bot
-membership: a Vercel production deployment pins both bot catalog routes to
-`legacy-and-uts` in code and ignores any configured
-`BENCHMARK_CATALOG_BEARER_ACCEPT` / `WATCH_CATALOG_BEARER_ACCEPT` value, while
-non-production deployments still read those variables. Confirm both catalog
-reads on a production run; a mint or admission failure does not retry through
-Web.
+membership. Both bot catalog routes always verify UTS tokens in code, with no
+bearer acceptance selector. Confirm both catalog reads on a production run; a
+mint or admission failure does not retry through Web.
 
 The paid case capability authorizes inference. In production, the forward to the Gateway's
 `/api/v1/internal/benchmark/case-inference` carries the scoped
@@ -1996,11 +1997,8 @@ routers that need a local client model decision are not supported in split
 debug runs; the proxy refuses the decision call without contacting the worker.
 
 Split debug needs the four scopes above in the benchmark UTS policy; there are
-no switches to pin. Use `legacy-and-uts-additive` for `KILO_GATEWAY_BEARER_ACCEPT`
-and `KILO_API_BEARER_ACCEPT` so existing multi-audience tokens still work; a
-Vercel production deployment pins the separate `BENCHMARK_CATALOG_BEARER_ACCEPT`
-and `WATCH_CATALOG_BEARER_ACCEPT` selectors to `legacy-and-uts` in code, and
-every other deployment sets them explicitly. Keep the Web mint implemented until
+no bearer acceptance switches to pin: every deployment admits legacy and UTS
+bearers in code. Keep the Web mint implemented until
 the benchmark catalog and split debug runs succeed on UTS
 and Bouncer Watch has verified a fresh UTS mint and used the resulting token
 successfully. Only then retire the Web mint. To roll back to the shared-secret
@@ -2020,17 +2018,19 @@ shared-secret mint and use before rolling any caller back.
 
 ## D1
 
-Single squashed baseline migration in `migrations/`. Regenerate after a schema
-change in `src/db-schema.ts`:
+`migrations/` is an incremental numbered Drizzle migration chain (`0000_...sql` onward)
+with `meta/_journal.json` and per-migration snapshots. After changing `src/db-schema.ts`,
+generate a new migration and check it in rather than editing an existing one:
 
 ```bash
 pnpm db:generate     # drizzle-kit generate
 pnpm typecheck && pnpm test
 ```
 
-Production migrations apply inside the guarded `pnpm run deploy` flow. The local database
-uses the `predev` hook (`--local`; `CI=1` skips wrangler's confirmation prompt, which would
-otherwise block the dev runner's tmux pane).
+Production applies pending migrations in order inside the guarded `pnpm run deploy` flow
+via `wrangler d1 migrations apply --remote`; applied files are tracked in `d1_migrations`.
+The local database uses the `predev` hook (`--local`; `CI=1` skips wrangler's confirmation
+prompt, which would otherwise block the dev runner's tmux pane).
 
 Inspect local D1 by copying the sqlite out (direct reads often hit miniflare
 locks):
@@ -2147,5 +2147,5 @@ pnpm typecheck    # tsgo --noEmit
 pnpm lint
 pnpm test         # vitest run
 pnpm smoke:scheduler # real SQLite + heterogeneous child-process work; no model endpoint
-pnpm db:generate  # regenerate D1 migration from src/db-schema.ts
+pnpm db:generate  # generate a new D1 migration from src/db-schema.ts
 ```

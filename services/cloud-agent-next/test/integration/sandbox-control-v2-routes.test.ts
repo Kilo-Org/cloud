@@ -811,32 +811,25 @@ describe('SandboxControlV2 routes and forwarding', () => {
     await stub.prepare(prepareInput(SESSION));
     const { wrapper } = await connectAndHello(provider);
     await wrapper.next();
-    let release: (() => void) | undefined;
-    const entered: number[] = [];
-    const retryDeliveries: string[] = [];
+    const held = Promise.withResolvers<void>();
+    const lostResponse = Promise.withResolvers<void>();
+    let heldEntered = false;
+    const retryAttempts: Array<{ delivery: { id: string; expiresAt: number }; startedAt: number }> =
+      [];
     await runInDurableObject(stub, instance => {
       instance.sessionPeerFor = (_owner, sessionId) => {
         const target = peer.forSession(sessionId);
         return {
           ...target,
           onEvents: async notification => {
-            entered.push(Date.now());
-            if (entered.length === 1)
-              await new Promise<void>(resolve => {
-                release = resolve;
-              });
-            if (!notification.events.some(event => event.properties.text === 'retry')) {
-              await target.onEvents(notification);
-              return;
+            if (notification.events.some(event => event.properties.text === 'held')) {
+              heldEntered = true;
+              await held.promise;
             }
-            retryDeliveries.push(notification.delivery?.id ?? 'missing');
-            const expiresAt = notification.delivery?.expiresAt ?? 0;
-            if (Date.now() < expiresAt) {
-              // An ambiguous attempt whose response is lost at the deadline.
-              await new Promise<void>(resolve =>
-                setTimeout(resolve, Math.max(0, expiresAt - Date.now()))
-              );
-              return;
+            if (notification.events.some(event => event.properties.text === 'retry')) {
+              if (!notification.delivery) throw new Error('Missing transcript delivery');
+              retryAttempts.push({ delivery: notification.delivery, startedAt: Date.now() });
+              if (retryAttempts.length === 1) return lostResponse.promise;
             }
             await target.onEvents(notification);
           },
@@ -848,7 +841,7 @@ describe('SandboxControlV2 routes and forwarding', () => {
       sessionId: SESSION,
       events: [{ type: 'text', properties: { text: 'held' } }],
     });
-    await waitFor(() => expect(entered).toHaveLength(1));
+    await waitFor(() => expect(heldEntered).toBe(true));
     wrapper.send({
       type: 'session.events',
       sessionId: SESSION,
@@ -867,7 +860,7 @@ describe('SandboxControlV2 routes and forwarding', () => {
     });
     // Both batches coalesce into one entry queued ahead of the outcome.
     await framesHandled(stub, wrapper);
-    await releaseGate(stub, () => release?.());
+    await releaseGate(stub, held.resolve);
     await waitFor(() => expect(peer.outcomes).toHaveLength(1));
     expect(
       peer.events.flatMap(entry => entry.notification.events.map(event => event.properties.text))
@@ -878,40 +871,24 @@ describe('SandboxControlV2 routes and forwarding', () => {
       'outcome',
     ]);
 
-    entered.length = 0;
-    retryDeliveries.length = 0;
-    release = undefined;
-    wrapper.send({
-      type: 'session.events',
-      sessionId: SESSION,
-      events: [{ type: 'text', properties: { text: 'held' } }],
-    });
-    await waitFor(() => expect(entered).toHaveLength(1));
     wrapper.send({
       type: 'session.events',
       sessionId: SESSION,
       events: [{ type: 'text', properties: { text: 'retry' } }],
     });
-    await framesHandled(stub, wrapper);
-    const enqueuedBy = Date.now();
-    await runInDurableObject(stub, async () => {
-      await new Promise(resolve => setTimeout(resolve, 1_850));
-      release?.();
-    });
-    await waitFor(() => expect(retryDeliveries).toHaveLength(2), { timeout: 2_000 });
     await waitFor(() =>
       expect(
         peer.events.flatMap(entry => entry.notification.events.map(event => event.properties.text))
-      ).toContain('retry')
+      ).toEqual(['held', 'a', 'b', 'retry'])
     );
-    expect(entered.length).toBeGreaterThanOrEqual(3);
-    expect(entered.slice(0, -1).every(at => at <= enqueuedBy + 2_000)).toBe(true);
-    expect(retryDeliveries).toHaveLength(2);
-    expect(new Set(retryDeliveries).size).toBe(1);
-    expect(
-      peer.events.flatMap(entry => entry.notification.events.map(event => event.properties.text))
-    ).toEqual(['held', 'a', 'b', 'held', 'retry']);
+    await releaseGate(stub, lostResponse.resolve);
     wrapper.close();
+    expect(retryAttempts).toHaveLength(2);
+    const [first, retry] = retryAttempts;
+    expect(first.delivery).toEqual({ id: expect.any(String), expiresAt: expect.any(Number) });
+    expect(retry.delivery).toEqual(first.delivery);
+    expect(first.startedAt).toBeLessThan(first.delivery.expiresAt);
+    expect(retry.startedAt).toBeGreaterThanOrEqual(first.delivery.expiresAt);
   });
 
   it('release retires queued notifications and reconstruction restores no in-memory backlog', async () => {
@@ -2001,7 +1978,8 @@ describe('SandboxControlV2 routes and forwarding', () => {
       expect(restored.peer.routeUpdatesFor(SESSION).some(update => update.state === 'failed')).toBe(
         false
       );
-      expect(reads).toHaveLength(6);
+      // Four failed attempts plus the successful one, each checking both artifacts.
+      expect(reads).toHaveLength(10);
     } finally {
       vi.useRealTimers();
     }
@@ -2093,8 +2071,8 @@ describe('SandboxControlV2 routes and forwarding', () => {
       expect(stopped.kind).toBe('stopped');
       expect(stopped.createStorageRetry).toBeNull();
       expect(provider.createCalls).toBe(0);
-      // One release read per attempt: the first plus four retries.
-      expect(reads).toBe(5);
+      // Five attempts, each checking both artifacts concurrently.
+      expect(reads).toBe(10);
       // The episode ends at the last scheduled retry, 210 s after the first
       // failure. Polling advances the fake clock, so allow one poll interval.
       const elapsed = Date.now() - start;
@@ -2128,8 +2106,9 @@ describe('SandboxControlV2 routes and forwarding', () => {
     expect(provider.createCalls).toBe(0);
     expect((await readState(stub)).createStorageRetry).toBeNull();
     expect((await readState(stub)).kind).toBe('stopped');
-    // A permanent configuration failure is not retried at all.
-    expect(reads).toBe(1);
+    // A permanent configuration failure is not retried at all; both artifact HEAD
+    // checks run before the missing one fails the preflight.
+    expect(reads).toBe(2);
   });
 
   it('sends every attachment its own workspace configuration', async () => {
@@ -3886,7 +3865,8 @@ describe('SandboxControlV2 routes and forwarding', () => {
           operation: 'clone',
           route: 'managed',
           termination: 'nonzero_exit',
-          httpStatus: 502,
+          errorClass: 'repository_not_found',
+          httpStatus: 404,
         },
       });
       await waitFor(() =>
@@ -3906,7 +3886,8 @@ describe('SandboxControlV2 routes and forwarding', () => {
           gitOperation: 'clone',
           gitRoute: 'managed',
           gitTermination: 'nonzero_exit',
-          httpStatus: 502,
+          gitErrorClass: 'repository_not_found',
+          httpStatus: 404,
         })
       );
     } finally {
@@ -4269,6 +4250,7 @@ describe('SandboxControlV2 routes and forwarding', () => {
               gitLabReviewRecoveryWarning: 'recovery_failed',
               reviewPublicationRecoveryProvider: 'bitbucket',
               reviewPublicationSummaryWrite: 'attempted_exit_nonzero',
+              reviewPublicationSummaryWriteErrorClass: 'diffstat_limit',
             },
           },
         ],
@@ -4286,15 +4268,19 @@ describe('SandboxControlV2 routes and forwarding', () => {
           sessionId: SESSION,
           reason: 'recovery_failed',
           summaryWrite: 'attempted_exit_nonzero',
+          summaryWriteErrorClass: 'diffstat_limit',
         },
       ]);
       expect(warn).toHaveBeenCalledWith('Review publication recovery warning');
-      // The value is log-only: the forwarded warning keeps its text and provider.
+      // Both values are log-only: the forwarded warning keeps its text and provider.
       expect(
         peer.events
           .flatMap(entry => entry.notification.events)
-          .map(event => 'reviewPublicationSummaryWrite' in event.properties)
-      ).toEqual([false]);
+          .map(event => [
+            'reviewPublicationSummaryWrite' in event.properties,
+            'reviewPublicationSummaryWriteErrorClass' in event.properties,
+          ])
+      ).toEqual([[false, false]]);
 
       // A value outside the fixed enum is dropped, so command text cannot reach the log.
       wrapper.send({
@@ -4309,6 +4295,7 @@ describe('SandboxControlV2 routes and forwarding', () => {
               gitLabReviewRecoveryWarning: 'unverified',
               reviewPublicationRecoveryProvider: 'bitbucket',
               reviewPublicationSummaryWrite: 'bb comments create 42',
+              reviewPublicationSummaryWriteErrorClass: 'diffstat_limit',
             },
           },
         ],
@@ -4332,11 +4319,52 @@ describe('SandboxControlV2 routes and forwarding', () => {
         reason: 'unverified',
       });
       expect(JSON.stringify(withFields.mock.calls)).not.toContain('bb comments create');
+
+      // An invalid error class is dropped while the valid summary write value stays.
+      wrapper.send({
+        type: 'session.events',
+        sessionId: SESSION,
+        events: [
+          {
+            type: 'error',
+            properties: {
+              error: 'Review publication recovery failed',
+              fatal: false,
+              gitLabReviewRecoveryWarning: 'unverified',
+              reviewPublicationRecoveryProvider: 'bitbucket',
+              reviewPublicationSummaryWrite: 'attempted_exit_nonzero',
+              reviewPublicationSummaryWriteErrorClass: 'provider secret detail',
+            },
+          },
+        ],
+      });
+      await waitFor(() =>
+        expect(peer.events.flatMap(entry => entry.notification.events)).toHaveLength(3)
+      );
+      expect(
+        withFields.mock.calls
+          .map(call => call[0] as Record<string, unknown>)
+          .filter(fields => fields.event === 'code_review_bitbucket_publication_recovery_warning')
+          .at(-1)
+      ).toEqual({
+        event: 'code_review_bitbucket_publication_recovery_warning',
+        sessionId: SESSION,
+        reason: 'unverified',
+        summaryWrite: 'attempted_exit_nonzero',
+      });
+      expect(JSON.stringify(withFields.mock.calls)).not.toContain('provider secret detail');
       expect(
         peer.events
           .flatMap(entry => entry.notification.events)
-          .map(event => 'reviewPublicationSummaryWrite' in event.properties)
-      ).toEqual([false, false]);
+          .map(event => [
+            'reviewPublicationSummaryWrite' in event.properties,
+            'reviewPublicationSummaryWriteErrorClass' in event.properties,
+          ])
+      ).toEqual([
+        [false, false],
+        [false, false],
+        [false, false],
+      ]);
 
       // A GitLab warning keeps the fields it had before the stop signal existed.
       wrapper.send({
@@ -4351,12 +4379,13 @@ describe('SandboxControlV2 routes and forwarding', () => {
               gitLabReviewRecoveryWarning: 'recovery_failed',
               reviewPublicationRecoveryProvider: 'gitlab',
               reviewPublicationSummaryWrite: 'attempted_exit_nonzero',
+              reviewPublicationSummaryWriteErrorClass: 'diffstat_limit',
             },
           },
         ],
       });
       await waitFor(() =>
-        expect(peer.events.flatMap(entry => entry.notification.events)).toHaveLength(3)
+        expect(peer.events.flatMap(entry => entry.notification.events)).toHaveLength(4)
       );
       expect(
         withFields.mock.calls

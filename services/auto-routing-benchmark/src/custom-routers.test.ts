@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { stsBinding } from './test-support/sts-bundle';
 import {
+  CUSTOM_ROUTER_STATUS_BATCH_PATH,
   CUSTOM_ROUTER_STATUS_PATH,
   PLATFORM_MEASUREMENTS_PATH,
   PlatformMeasurementsResponseSchema,
@@ -17,8 +18,11 @@ import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import {
   assembleCustomRouterTable,
   computeCustomRouterReadinessVersion,
+  invalidateCustomRouterCatalogCache,
   lookupCustomRouterBlockers,
   lookupCustomRouterStatuses,
+  lookupCustomRouterStatusesBatch,
+  resolveCustomRouterEntries,
 } from './custom-routers';
 import { DECIDER_CASES } from './datasets/decider-cases';
 import { computeEngineIdentity } from './run';
@@ -28,6 +32,7 @@ import { app } from './index';
 import { STS_ENV, stsBearer, stsOnlyFetch, warmStsVerifier } from './test-support/sts-request-auth';
 
 beforeEach(async () => {
+  invalidateCustomRouterCatalogCache();
   vi.stubGlobal('fetch', stsOnlyFetch);
   await warmStsVerifier();
 });
@@ -129,9 +134,10 @@ describe('custom router tables and statuses (real SQLite)', () => {
     sqlite
       .prepare(
         `INSERT INTO client_profiles (id, owner_type, owner_id, router, entry_kind, provider, model,
-          variant, engine_identity, repetitions, status, results, accuracy, route_summaries,
-          created_at, updated_at)
-         VALUES (?, 'user', ?, 'efficient', 'client', 'ollama', 'qwen3:32b', ?, ?, 3, ?, ?, ?, ?, ?, ?)`
+          variant, engine_identity, repetitions, status, results, accuracy, p50_latency_ms,
+          route_summaries, created_at, updated_at)
+         VALUES (?, 'user', ?, 'efficient', 'client', 'ollama', 'qwen3:32b', ?, ?, 3, ?, ?, ?, 900,
+           ?, ?, ?)`
       )
       .run(
         row.id,
@@ -264,6 +270,88 @@ describe('custom router tables and statuses (real SQLite)', () => {
     clientProfile({ id: 'partial', accuracy: 1, updatedAt: '2026-10-12', results: 3 });
     const { table } = await assembleCustomRouterTable(db, CONFIG, clientOnly, source);
     expect(candidates(table)).toEqual([expect.objectContaining({ accuracy: 1, stale: false })]);
+  });
+
+  it('materializes client rollups only for table reads, keeping status reads read-only', async () => {
+    sqlite
+      .prepare(
+        `INSERT INTO client_profiles (id, owner_type, owner_id, router, entry_kind, provider,
+          model, variant, engine_identity, repetitions, status, upload_seq, created_at, updated_at)
+         VALUES ('dirty', 'user', 'user-1', 'efficient', 'client', 'ollama', 'qwen3:32b', 'low', ?,
+           3, 'pending', 1, '2026-10-10', '2026-10-10')`
+      )
+      .run(ENGINE);
+    sqlite
+      .prepare(
+        `INSERT INTO client_case_results (profile_id, case_id, rep, route_key, output,
+          cost_usd, duration_ms, exit_code, timed_out, score, grader_cost_usd, uploaded_at, revision)
+         VALUES ('dirty', 'case-1', 0, ?, 'answer', 0, 900, 0, 0, 1, 0, '2026-10-10', 1)`
+      )
+      .run(ROUTE);
+    const dirtyRow = () =>
+      sqlite
+        .prepare('SELECT status, results, p50_latency_ms FROM client_profiles WHERE id = ?')
+        .get('dirty');
+
+    const captureQueries = (queries: string[]) =>
+      new Proxy(db, {
+        get(target, property) {
+          if (property === 'prepare') {
+            return (sql: string) => {
+              queries.push(sql);
+              return target.prepare(sql);
+            };
+          }
+          const value = Reflect.get(target, property);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      }) as D1Database;
+
+    const readinessQueries: string[] = [];
+    await computeCustomRouterReadinessVersion(
+      captureQueries(readinessQueries),
+      CONFIG,
+      clientOnly,
+      source
+    );
+    expect(
+      readinessQueries.some(query =>
+        /client_profile|client_case_results|client_case_grading/i.test(query)
+      )
+    ).toBe(false);
+    expect(dirtyRow()).toEqual({
+      status: 'pending',
+      results: 0,
+      p50_latency_ms: null,
+    });
+
+    const statusQueries: string[] = [];
+    const statuses = await lookupCustomRouterStatuses(
+      captureQueries(statusQueries),
+      CONFIG,
+      clientOnly,
+      source
+    );
+    expect(statuses.entries[0]?.variants[0]).toMatchObject({
+      status: 'ready',
+      availability: 'ready',
+    });
+    expect(statusQueries.some(query => /^\s*(update|insert|delete)\b/i.test(query))).toBe(false);
+    expect(dirtyRow()).toEqual({
+      status: 'pending',
+      results: 0,
+      p50_latency_ms: null,
+    });
+
+    const { table } = await assembleCustomRouterTable(db, CONFIG, clientOnly, source);
+    expect(candidates(table)).toEqual([
+      expect.objectContaining({ model: LOCAL, accuracy: 1, stale: false }),
+    ]);
+    expect(dirtyRow()).toEqual({
+      status: 'ready',
+      results: 1,
+      p50_latency_ms: 900,
+    });
   });
 
   it('uses the newest ready measurement among older engines', async () => {
@@ -793,6 +881,30 @@ describe('custom router tables and statuses (real SQLite)', () => {
     ).toEqual({ n: 0 });
   });
 
+  it('maps saved policy knobs into the readiness fingerprint', async () => {
+    platformProfile({ engine: ENGINE, status: 'ready', runId: 'run-gw', accuracy: 0.8 });
+
+    const strict: BenchmarkConfig = { ...CONFIG, minAccuracy: 0.95 };
+    const lenient: BenchmarkConfig = { ...CONFIG, minAccuracy: 0.7 };
+    const strictVersion = await computeCustomRouterReadinessVersion(
+      db,
+      strict,
+      withGateway,
+      source
+    );
+    const lenientVersion = await computeCustomRouterReadinessVersion(
+      db,
+      lenient,
+      withGateway,
+      source
+    );
+
+    expect(strictVersion).not.toBe(lenientVersion);
+    expect(await computeCustomRouterReadinessVersion(db, strict, withGateway, source)).toBe(
+      strictVersion
+    );
+  });
+
   it('keeps the readiness fingerprint stable while adding a non-ready profile', async () => {
     platformProfile({ engine: ENGINE, status: 'ready', runId: 'run-gw', accuracy: 0.95 });
     const before = await computeCustomRouterReadinessVersion(db, CONFIG, withGateway, source);
@@ -1228,6 +1340,179 @@ describe('custom router tables and statuses (real SQLite)', () => {
     expect(await response.json()).toEqual({
       baseRouter: 'efficient',
       models: [{ model: 'vendor/gw', variants: [null] }],
+    });
+  });
+
+  it('answers batch statuses positionally with the same entries as single lookups', async () => {
+    clientProfile({ id: 'current', accuracy: 0.9, updatedAt: '2026-10-10' });
+    platformProfile({ engine: ENGINE, status: 'ready', runId: 'run-gw' });
+    const configs = new Map<BenchmarkConfig['router'], BenchmarkConfig>([['efficient', CONFIG]]);
+    const results = await lookupCustomRouterStatusesBatch(
+      db,
+      [withGateway, clientOnly],
+      configs,
+      source
+    );
+
+    expect(results).toEqual([
+      { ok: true, ...(await lookupCustomRouterStatuses(db, CONFIG, withGateway, source)) },
+      { ok: true, ...(await lookupCustomRouterStatuses(db, CONFIG, clientOnly, source)) },
+    ]);
+  });
+
+  it('reads client profiles in a batch for kind:client entries even with no client eval keys', async () => {
+    clientProfile({ id: 'current', accuracy: 0.9, updatedAt: '2026-10-10' });
+    const noKeys: CustomRouterBenchmarkContext = { ...clientOnly, clientEvalEntryKeys: [] };
+    const configs = new Map<BenchmarkConfig['router'], BenchmarkConfig>([['efficient', CONFIG]]);
+    const results = await lookupCustomRouterStatusesBatch(db, [noKeys], configs, source);
+    const single = await lookupCustomRouterStatuses(db, CONFIG, noKeys, source);
+
+    expect(results).toEqual([{ ok: true, ...single }]);
+    expect(results[0]).toMatchObject({
+      ok: true,
+      entries: [
+        {
+          variants: [
+            {
+              status: 'ready',
+              availability: 'ready',
+            },
+          ],
+        },
+      ],
+    });
+  });
+
+  it('deduplicates batch status reads across requests for the same router and owner', async () => {
+    platformProfile({ engine: ENGINE, status: 'ready', runId: 'run-gw' });
+    const queries: string[] = [];
+    const capture = new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare') {
+          return (sql: string) => {
+            queries.push(sql);
+            return target.prepare(sql);
+          };
+        }
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+    const configs = new Map<BenchmarkConfig['router'], BenchmarkConfig>([['efficient', CONFIG]]);
+
+    const results = await lookupCustomRouterStatusesBatch(
+      capture,
+      [withGateway, withGateway],
+      configs,
+      source
+    );
+
+    expect(results.every(result => result.ok)).toBe(true);
+    expect(queries.filter(query => /benchmark_profiles/i.test(query))).toHaveLength(1);
+    expect(queries.filter(query => /benchmark_cutover/i.test(query))).toHaveLength(1);
+    expect(queries.filter(query => /benchmark_subscriptions/i.test(query))).toHaveLength(1);
+    expect(queries.filter(query => /paid_benchmark_requests/i.test(query))).toHaveLength(1);
+  });
+
+  it('isolates a catalog read failure to catalog-dependent batch items', async () => {
+    clientProfile({ id: 'current', accuracy: 0.9, updatedAt: '2026-10-10' });
+    const configs = new Map<BenchmarkConfig['router'], BenchmarkConfig>([['efficient', CONFIG]]);
+    const results = await lookupCustomRouterStatusesBatch(db, [withGateway, clientOnly], configs, {
+      ...source,
+      fetchImpl: async () => {
+        throw new Error('catalog read failed');
+      },
+    });
+
+    expect(results[0]).toEqual({ ok: false, error: 'catalog read failed' });
+    expect(results[1]).toMatchObject({
+      ok: true,
+      entries: [{ variants: [{ status: 'ready' }] }],
+    });
+  });
+
+  it('isolates a failed owner read to that owner in a batch', async () => {
+    clientProfile({ id: 'current', ownerId: 'user-1', accuracy: 0.9, updatedAt: '2026-10-10' });
+    const otherOwner: CustomRouterBenchmarkContext = { ...clientOnly, ownerId: 'user-2' };
+    const failing = new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare') {
+          return (sql: string) => {
+            const statement = target.prepare(sql);
+            if (!/client_profiles/i.test(sql)) return statement;
+            return new Proxy(statement, {
+              get(statementTarget, statementProperty) {
+                if (statementProperty === 'bind') {
+                  return (...values: unknown[]) => {
+                    if (values.includes('user-2')) throw new Error('owner read failed');
+                    return statementTarget.bind(...values);
+                  };
+                }
+                const value = Reflect.get(statementTarget, statementProperty);
+                return typeof value === 'function' ? value.bind(statementTarget) : value;
+              },
+            });
+          };
+        }
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+    const configs = new Map<BenchmarkConfig['router'], BenchmarkConfig>([['efficient', CONFIG]]);
+
+    const results = await lookupCustomRouterStatusesBatch(
+      failing,
+      [clientOnly, otherOwner],
+      configs,
+      source
+    );
+
+    expect(results[0]).toMatchObject({
+      ok: true,
+      entries: [{ variants: [{ status: 'ready' }] }],
+    });
+    expect(results[1]).toEqual(
+      expect.objectContaining({ ok: false, error: expect.stringContaining('client_profiles') })
+    );
+  });
+
+  it('returns an item failure when the shared platform profile read rejects', async () => {
+    const failing = new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare') {
+          return (sql: string) => {
+            if (/benchmark_profiles/i.test(sql)) throw new Error('profile read failed');
+            return target.prepare(sql);
+          };
+        }
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+    const configs = new Map<BenchmarkConfig['router'], BenchmarkConfig>([['efficient', CONFIG]]);
+
+    const results = await lookupCustomRouterStatusesBatch(failing, [withGateway], configs, source);
+
+    expect(results).toEqual([{ ok: false, error: 'profile read failed' }]);
+  });
+
+  it('fails only the unconfigured router item in a batch', async () => {
+    const configs = new Map<BenchmarkConfig['router'], BenchmarkConfig>([['efficient', CONFIG]]);
+    const frontierContext: CustomRouterBenchmarkContext = {
+      ...clientOnly,
+      baseRouter: 'frontier',
+    };
+    const results = await lookupCustomRouterStatusesBatch(
+      db,
+      [clientOnly, frontierContext],
+      configs,
+      source
+    );
+
+    expect(results[0]).toMatchObject({ ok: true });
+    expect(results[1]).toEqual({
+      ok: false,
+      error: 'benchmark config not set for the frontier router',
     });
   });
 });
@@ -1897,5 +2182,624 @@ describe('inert pending rows are not queue work (real migrated SQLite)', () => {
       status: 'missing',
       availability: 'unbenchmarked',
     });
+  });
+
+  it('serves the batch status API route through the same fence', async () => {
+    markCutover();
+    await saveBenchmarkConfig(db, CONFIG, 'test');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof fetch>().mockImplementation(async () =>
+        Response.json({
+          data: [{ id: 'vendor/gw', pricing: { prompt: '0.000001', completion: '0.000002' } }],
+        })
+      )
+    );
+    profile({
+      status: 'pending',
+      requestedAt: AFTER,
+      platformRequested: false,
+      userRequested: false,
+    });
+    const env = {
+      ...STS_ENV,
+      BENCH_DB: db,
+      INTERNAL_API_SECRET_PROD: { get: async () => 'test-secret' },
+      STS: stsBinding({ INTERNAL_API_SECRET: 'test-secret' }),
+      KILO_WEB_API_BASE_URL: 'https://app.test',
+    } as unknown as Env;
+    const response = await app.request(
+      `https://bench.test${CUSTOM_ROUTER_STATUS_BATCH_PATH}`,
+      {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${await stsBearer('POST', CUSTOM_ROUTER_STATUS_BATCH_PATH)}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          requests: [statusContext, { ...statusContext, baseRouter: 'frontier' }],
+        }),
+      },
+      env
+    );
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      results: (
+        | { ok: true; entries: { variants: { status: string }[] }[] }
+        | { ok: false; error: string }
+      )[];
+    };
+    expect(body.results[0]).toMatchObject({
+      ok: true,
+      entries: [{ variants: [{ status: 'missing' }] }],
+    });
+    expect(body.results[1]).toMatchObject({ ok: false });
+  });
+
+  it('loads status policy without hydrating configured models', async () => {
+    markCutover();
+    await saveBenchmarkConfig(db, CONFIG, 'test');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof fetch>().mockImplementation(async () =>
+        Response.json({
+          data: [{ id: 'vendor/gw', pricing: { prompt: '0.000001', completion: '0.000002' } }],
+        })
+      )
+    );
+    profile({
+      status: 'pending',
+      requestedAt: AFTER,
+      platformRequested: false,
+      userRequested: false,
+    });
+    const queries: string[] = [];
+    const counted = new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare') {
+          return (query: string) => {
+            queries.push(query);
+            return target.prepare(query);
+          };
+        }
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+    const env = {
+      ...STS_ENV,
+      BENCH_DB: counted,
+      INTERNAL_API_SECRET_PROD: { get: async () => 'test-secret' },
+      STS: stsBinding({ INTERNAL_API_SECRET: 'test-secret' }),
+      KILO_WEB_API_BASE_URL: 'https://app.test',
+    } as unknown as Env;
+    const requestStatus = async () =>
+      app.request(
+        `https://bench.test${CUSTOM_ROUTER_STATUS_PATH}`,
+        {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${await stsBearer('POST', CUSTOM_ROUTER_STATUS_PATH)}`,
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify(statusContext),
+        },
+        env
+      );
+
+    const response = await requestStatus();
+    const configQueries = queries.filter(
+      query =>
+        query.includes('benchmark_config') ||
+        query.includes('config_classifier_models') ||
+        query.includes('config_decider_models')
+    );
+    expect(configQueries).toHaveLength(1);
+    expect((configQueries[0]!.match(/EXISTS\s*\(/gi) ?? []).length).toBe(2);
+    expect(configQueries[0]).not.toMatch(/from\s+"config_(?:classifier|decider)_models"/i);
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      entries: [
+        {
+          key: 'gateway:vendor/gw',
+          variants: [
+            {
+              variant: null,
+              linked: false,
+              status: 'missing',
+              failureReason: null,
+              availability: 'unbenchmarked',
+            },
+          ],
+        },
+      ],
+    });
+
+    sqlite.prepare('DELETE FROM config_classifier_models').run();
+    const missingClassifier = await requestStatus();
+    expect(missingClassifier.status).toBe(400);
+    await expect(missingClassifier.json()).resolves.toEqual({
+      error: 'benchmark config not set for the efficient router',
+    });
+    sqlite
+      .prepare(
+        `INSERT INTO config_classifier_models (router, model) VALUES ('efficient', 'typesafe/jev-1.13')`
+      )
+      .run();
+    sqlite.prepare('DELETE FROM config_decider_models').run();
+    const missingDecider = await requestStatus();
+    expect(missingDecider.status).toBe(400);
+    await expect(missingDecider.json()).resolves.toEqual({
+      error: 'benchmark config not set for the efficient router',
+    });
+  });
+
+  it('overlaps single status profile and owner reads', async () => {
+    markCutover();
+    profile({
+      status: 'pending',
+      requestedAt: BEFORE,
+      platformRequested: false,
+      userRequested: false,
+    });
+    paidRequest({ requestStatus: 'active', caseStatus: 'queued' });
+
+    const observed: string[] = [];
+    const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+    const { promise: platformStarted, resolve: markPlatformStarted } =
+      Promise.withResolvers<void>();
+    const wrapStatement = (statement: D1PreparedStatement, sql: string): D1PreparedStatement =>
+      new Proxy(statement, {
+        get(target, property) {
+          const value = Reflect.get(target, property) as unknown;
+          if (property === 'bind') {
+            return (...values: unknown[]) =>
+              wrapStatement(
+                (value as (...args: unknown[]) => D1PreparedStatement).apply(target, values),
+                sql
+              );
+          }
+          if (
+            sql.includes('benchmark_profiles') &&
+            sql.includes('json_each') &&
+            (property === 'all' || property === 'first' || property === 'run' || property === 'raw')
+          ) {
+            return async (...args: unknown[]) => {
+              markPlatformStarted();
+              await gate;
+              return (value as (...inner: unknown[]) => Promise<unknown>).apply(target, args);
+            };
+          }
+          return typeof value === 'function'
+            ? (value as (...args: unknown[]) => unknown).bind(target)
+            : value;
+        },
+      }) as D1PreparedStatement;
+    const gated = new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare') {
+          return (query: string) => {
+            observed.push(query);
+            return wrapStatement(target.prepare(query), query);
+          };
+        }
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+
+    const pendingStatus = lookupCustomRouterStatuses(gated, CONFIG, statusContext, source);
+    let seenBeforeRelease: string[] = [];
+    try {
+      await platformStarted;
+      seenBeforeRelease = [...observed];
+    } finally {
+      release();
+    }
+    const paidStatus = await pendingStatus;
+    expect(seenBeforeRelease.some(query => query.includes('benchmark_cutover'))).toBe(true);
+    expect(seenBeforeRelease.some(query => query.includes('benchmark_subscriptions'))).toBe(true);
+    expect(seenBeforeRelease.some(query => query.includes('paid_benchmark_requests'))).toBe(true);
+    expect(paidStatus.entries[0]?.variants[0]).toMatchObject({
+      status: 'pending',
+      availability: 'benchmarking',
+    });
+    const inertStatus = await lookupCustomRouterStatuses(
+      db,
+      CONFIG,
+      { ...statusContext, ownerId: 'someone-else' },
+      source
+    );
+    expect(inertStatus.entries[0]?.variants[0]).toMatchObject({
+      status: 'missing',
+      availability: 'unbenchmarked',
+    });
+  });
+});
+
+describe('remote model catalog cache', () => {
+  let sqlite: DatabaseSync;
+  let db: D1Database;
+
+  beforeEach(() => {
+    sqlite = new DatabaseSync(':memory:');
+    applyBenchmarkMigrations(sqlite);
+    db = sqliteD1(sqlite);
+  });
+
+  afterEach(() => {
+    invalidateCustomRouterCatalogCache();
+    vi.restoreAllMocks();
+  });
+
+  const gatewayOnly: CustomRouterBenchmarkContext = {
+    ownerType: 'user',
+    ownerId: 'user-1',
+    baseRouter: 'efficient',
+    entries: [{ kind: 'gateway', model: 'vendor/gw' }],
+    clientEvalEntryKeys: [],
+  };
+
+  const catalogBody = {
+    data: [{ id: 'vendor/gw', pricing: { prompt: '0.000001', completion: '0.000002' } }],
+  };
+
+  function countingFetch() {
+    let calls = 0;
+    const fetchImpl = (async () => {
+      calls += 1;
+      return Response.json(catalogBody);
+    }) as typeof fetch;
+    return { fetchImpl, calls: () => calls };
+  }
+
+  it('reuses one catalog fetch across sequential custom-router resolution paths', async () => {
+    const { fetchImpl, calls } = countingFetch();
+    const catalogSource = {
+      catalogEnv: { KILO_WEB_API_BASE_URL: 'https://app.test' },
+      fetchImpl,
+    };
+    await assembleCustomRouterTable(db, CONFIG, gatewayOnly, catalogSource);
+    await assembleCustomRouterTable(db, CONFIG, gatewayOnly, catalogSource);
+    await lookupCustomRouterStatuses(db, CONFIG, gatewayOnly, catalogSource);
+    await lookupCustomRouterBlockers(
+      db,
+      CONFIG,
+      { router: 'efficient', models: ['vendor/gw'] },
+      catalogSource
+    );
+    expect(calls()).toBe(1);
+  });
+
+  it('does not share in-flight catalog fetches across concurrent calls', async () => {
+    let calls = 0;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    let bothStarted!: () => void;
+    const bothStartedPromise = new Promise<void>(resolve => {
+      bothStarted = resolve;
+    });
+    const fetchImpl = (async () => {
+      calls += 1;
+      if (calls === 2) bothStarted();
+      await gate;
+      return Response.json(catalogBody);
+    }) as typeof fetch;
+    const catalogSource = {
+      catalogEnv: { KILO_WEB_API_BASE_URL: 'https://app.test' },
+      fetchImpl,
+    };
+    const first = assembleCustomRouterTable(db, CONFIG, gatewayOnly, catalogSource);
+    const second = assembleCustomRouterTable(db, CONFIG, gatewayOnly, catalogSource);
+    await bothStartedPromise;
+    release();
+    await Promise.all([first, second]);
+    expect(calls).toBe(2);
+  });
+
+  it('expires cached catalogs after the TTL window', async () => {
+    const { fetchImpl, calls } = countingFetch();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    const catalogSource = {
+      catalogEnv: { KILO_WEB_API_BASE_URL: 'https://app.test' },
+      fetchImpl,
+    };
+    await assembleCustomRouterTable(db, CONFIG, gatewayOnly, catalogSource);
+    expect(calls()).toBe(1);
+    now.mockReturnValue(1_000_000 + 29_999);
+    await assembleCustomRouterTable(db, CONFIG, gatewayOnly, catalogSource);
+    expect(calls()).toBe(1);
+    now.mockReturnValue(1_000_000 + 30_001);
+    await assembleCustomRouterTable(db, CONFIG, gatewayOnly, catalogSource);
+    expect(calls()).toBe(2);
+  });
+
+  it('bounds the cache and evicts the least recently used catalog entry', async () => {
+    const counts = new Map<string, number>();
+    const fetchImpl = (async (input: Parameters<typeof fetch>[0]) => {
+      const url = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
+      const host = new URL(url).host;
+      counts.set(host, (counts.get(host) ?? 0) + 1);
+      return Response.json(catalogBody);
+    }) as typeof fetch;
+    const load = (index: number) =>
+      assembleCustomRouterTable(db, CONFIG, gatewayOnly, {
+        catalogEnv: { KILO_WEB_API_BASE_URL: `https://app-${index}.test` },
+        fetchImpl,
+      });
+    for (let index = 0; index < 32; index += 1) await load(index);
+    await load(0);
+    expect(counts.get('app-0.test')).toBe(1);
+    for (let index = 32; index < 40; index += 1) await load(index);
+    await load(0);
+    await load(1);
+    expect(counts.get('app-0.test')).toBe(1);
+    expect(counts.get('app-1.test')).toBe(2);
+    expect(counts.get('app-39.test')).toBe(1);
+  });
+
+  it('invalidates cached and in-flight catalog lookups', async () => {
+    const { fetchImpl, calls } = countingFetch();
+    const catalogSource = {
+      catalogEnv: { KILO_WEB_API_BASE_URL: 'https://app.test' },
+      fetchImpl,
+    };
+    await assembleCustomRouterTable(db, CONFIG, gatewayOnly, catalogSource);
+    expect(calls()).toBe(1);
+    invalidateCustomRouterCatalogCache();
+    await assembleCustomRouterTable(db, CONFIG, gatewayOnly, catalogSource);
+    expect(calls()).toBe(2);
+
+    let inFlightCalls = 0;
+    let start!: () => void;
+    const started = new Promise<void>(resolve => {
+      start = resolve;
+    });
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    const inFlightFetch = (async () => {
+      inFlightCalls += 1;
+      start();
+      await gate;
+      return Response.json(catalogBody);
+    }) as typeof fetch;
+    const inFlightSource = {
+      catalogEnv: { KILO_WEB_API_BASE_URL: 'https://in-flight.test' },
+      fetchImpl: inFlightFetch,
+    };
+    const pending = assembleCustomRouterTable(db, CONFIG, gatewayOnly, inFlightSource);
+    await started;
+    invalidateCustomRouterCatalogCache();
+    release();
+    await pending;
+    await assembleCustomRouterTable(db, CONFIG, gatewayOnly, inFlightSource);
+    expect(inFlightCalls).toBe(2);
+  });
+
+  it('never caches failed catalog fetches or schema parse failures', async () => {
+    let httpCalls = 0;
+    const httpFailure = (async () => {
+      httpCalls += 1;
+      return new Response('unavailable', { status: 503 });
+    }) as typeof fetch;
+    const httpSource = {
+      catalogEnv: { KILO_WEB_API_BASE_URL: 'https://http-failure.test' },
+      fetchImpl: httpFailure,
+    };
+    await expect(assembleCustomRouterTable(db, CONFIG, gatewayOnly, httpSource)).rejects.toThrow(
+      'HTTP 503'
+    );
+    await expect(assembleCustomRouterTable(db, CONFIG, gatewayOnly, httpSource)).rejects.toThrow(
+      'HTTP 503'
+    );
+    expect(httpCalls).toBe(2);
+
+    let parseCalls = 0;
+    const parseFailure = (async () => {
+      parseCalls += 1;
+      return Response.json({ data: 'not-an-array' });
+    }) as typeof fetch;
+    const parseSource = {
+      catalogEnv: { KILO_WEB_API_BASE_URL: 'https://parse-failure.test' },
+      fetchImpl: parseFailure,
+    };
+    await expect(assembleCustomRouterTable(db, CONFIG, gatewayOnly, parseSource)).rejects.toThrow();
+    await expect(assembleCustomRouterTable(db, CONFIG, gatewayOnly, parseSource)).rejects.toThrow();
+    expect(parseCalls).toBe(2);
+  });
+
+  it('isolates cache buckets by normalized base URL and fetch implementation', async () => {
+    const first = countingFetch();
+    const second = countingFetch();
+    const normalized = await assembleCustomRouterTable(db, CONFIG, gatewayOnly, {
+      catalogEnv: { KILO_WEB_API_BASE_URL: 'https://app.test/' },
+      fetchImpl: first.fetchImpl,
+    });
+    const canonical = await assembleCustomRouterTable(db, CONFIG, gatewayOnly, {
+      catalogEnv: { KILO_WEB_API_BASE_URL: 'https://app.test' },
+      fetchImpl: first.fetchImpl,
+    });
+    expect(canonical.table).toEqual(normalized.table);
+    expect(first.calls()).toBe(1);
+
+    await assembleCustomRouterTable(db, CONFIG, gatewayOnly, {
+      catalogEnv: { KILO_WEB_API_BASE_URL: 'https://other.test' },
+      fetchImpl: first.fetchImpl,
+    });
+    await assembleCustomRouterTable(db, CONFIG, gatewayOnly, {
+      catalogEnv: { KILO_WEB_API_BASE_URL: 'https://app.test' },
+      fetchImpl: second.fetchImpl,
+    });
+    expect(first.calls()).toBe(2);
+    expect(second.calls()).toBe(1);
+  });
+
+  it('computes client-only readiness without fetching the catalog or reading D1', async () => {
+    const queries: string[] = [];
+    const capture = new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare') {
+          return (sql: string) => {
+            queries.push(sql);
+            return target.prepare(sql);
+          };
+        }
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+    let catalogFetches = 0;
+    const context: CustomRouterBenchmarkContext = {
+      ...clientOnly,
+      entries: [
+        { ...localModel, variants: [], measuredAs: 'vendor/gw' },
+        { kind: 'gateway', model: 'vendor/gw' },
+      ],
+      clientEvalEntryKeys: [LOCAL, 'gateway:vendor/gw'],
+    };
+    const version = await computeCustomRouterReadinessVersion(capture, CONFIG, context, {
+      catalogEnv: { KILO_WEB_API_BASE_URL: 'https://app.test' },
+      fetchImpl: (async () => {
+        catalogFetches += 1;
+        return Response.json({ data: [] });
+      }) as typeof fetch,
+    });
+    expect(catalogFetches).toBe(0);
+    expect(queries).toEqual([]);
+    expect(version).toBeTruthy();
+  });
+
+  it('reads only ready readiness columns without touching client profile tables', async () => {
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles (router, model, variant, engine_identity, repetitions,
+          status, run_id, requested_at, updated_at, completed_at, platform_requested, user_requested)
+         VALUES ('efficient', 'vendor/gw', '', ?, 3, 'ready', 'run-gw', '2026-10-01',
+           '2026-10-01', '2026-10-01', 0, 1)`
+      )
+      .run(ENGINE);
+    const queries: string[] = [];
+    const binds: unknown[] = [];
+    const capture = new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare') {
+          return (sql: string) => {
+            queries.push(sql);
+            const stmt = target.prepare(sql);
+            return new Proxy(stmt, {
+              get(statement, key) {
+                if (key === 'bind') {
+                  return (...args: unknown[]) => {
+                    binds.push(...args);
+                    return statement.bind(...args);
+                  };
+                }
+                const value = Reflect.get(statement, key);
+                return typeof value === 'function' ? value.bind(statement) : value;
+              },
+            });
+          };
+        }
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+    await computeCustomRouterReadinessVersion(capture, CONFIG, withGateway, source);
+    expect(queries).toHaveLength(1);
+    expect(queries.filter(query => /client_profiles/i.test(query))).toEqual([]);
+    const query = queries[0] ?? '';
+    expect(query).toMatch(/benchmark_profiles/i);
+    expect(binds).toContain('ready');
+    expect(query).not.toMatch(/failure_reason|\*/i);
+    const projection = (query.match(/\bselect\s+([\s\S]*?)\s+from\b/i)?.[1] ?? '').replace(
+      /^\s*distinct\s+/i,
+      ''
+    );
+    const projectedColumns = projection
+      .split(',')
+      .map(term =>
+        term
+          .replace(/\s+as\s+.*$/i, '')
+          .replace(/[`"[\]]/g, '')
+          .trim()
+          .replace(/^.*\./, '')
+          .toLowerCase()
+      )
+      .sort();
+    expect(projectedColumns).toEqual([
+      'completed_at',
+      'engine_identity',
+      'model',
+      'repetitions',
+      'router',
+      'run_id',
+      'status',
+      'updated_at',
+      'variant',
+    ]);
+  });
+
+  it('batches measuredAs profile lookups into one query across entries', async () => {
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles (router, model, variant, engine_identity, repetitions,
+          status, run_id, requested_at, updated_at, completed_at, platform_requested, user_requested)
+         VALUES ('efficient', 'vendor/a', 'low', ?, 3, 'ready', 'run-a', '2026-10-01',
+           '2026-10-01', '2026-10-01', 0, 1)`
+      )
+      .run(ENGINE);
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_profiles (router, model, variant, engine_identity, repetitions,
+          status, run_id, requested_at, updated_at, completed_at, platform_requested, user_requested)
+         VALUES ('efficient', 'vendor/b', 'low', ?, 3, 'ready', 'run-b', '2026-10-01',
+           '2026-10-01', '2026-10-01', 0, 1)`
+      )
+      .run(ENGINE);
+    const queries: string[] = [];
+    const binds: unknown[] = [];
+    const capture = new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare') {
+          return (sql: string) => {
+            queries.push(sql);
+            const stmt = target.prepare(sql);
+            return new Proxy(stmt, {
+              get(statement, key) {
+                if (key === 'bind') {
+                  return (...args: unknown[]) => {
+                    binds.push(...args);
+                    return statement.bind(...args);
+                  };
+                }
+                const value = Reflect.get(statement, key);
+                return typeof value === 'function' ? value.bind(statement) : value;
+              },
+            });
+          };
+        }
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+    const { resolved } = await resolveCustomRouterEntries(
+      [
+        { ...localModel, variants: ['low'], measuredAs: 'vendor/a' },
+        { ...localModel, model: 'other:7b', variants: ['low'], measuredAs: 'vendor/b' },
+      ],
+      [],
+      source,
+      { db: capture, router: 'efficient' }
+    );
+    expect(queries.filter(query => /benchmark_profiles/i.test(query))).toHaveLength(1);
+    expect(binds).toEqual(expect.arrayContaining(['vendor/a', 'vendor/b']));
+    const linked = (item: (typeof resolved)[number] | undefined) =>
+      item?.measuredBy === 'client' ? [...(item.linkedVariants?.keys() ?? [])] : null;
+    expect(linked(resolved[0])).toEqual(['low']);
+    expect(linked(resolved[1])).toEqual(['low']);
   });
 });

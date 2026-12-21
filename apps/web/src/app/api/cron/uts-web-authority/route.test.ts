@@ -22,7 +22,6 @@ beforeEach(() => {
     CRON_SECRET: 'fixture-cron-secret',
     VERCEL_ENV: 'production',
     VERCEL_TARGET_ENV: 'production',
-    UTS_WEB_AUTHORITY_OUTBOX: undefined,
     UTS_WEB_AUTHORITY_HEARTBEAT: undefined,
     UTS_BROWSER_SESSIONS: 'on',
   });

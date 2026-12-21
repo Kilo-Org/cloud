@@ -29,14 +29,21 @@ import {
  * selector `"bundled:production"` (admitted only when `UTS_ENVIRONMENT === 'production'`), which
  * loads the reviewed list from `src/bot-token/production-policies.ts` to stay under Cloudflare's
  * 5,120-byte text-binding cap. An absent var or an empty array turns the mint off, and a var that
- * fails any rule below also keeps it off and logs the problems by rule, never by value. The
- * workloads the policies name are the mint's whole caller allow-list.
+ * fails any rule below also keeps it off and logs the problems. Schema errors report the issue
+ * path and code, parse and selector errors use fixed messages, and policy-rule problems identify
+ * the failing rule and, for most policy rules, the workload and bot account identifiers (other
+ * field values are not logged). The workloads the policies name are the mint's whole caller
+ * allow-list.
  *
  * Load rules, each failing the whole var:
  * - at most one policy per workload and bot account;
  * - every scope is registered, accepts bot mint (or is an eligible grant scope), needs no
  *   session (a bot token has no `sid`), needs no step-up, is not privileged, changes no
- *   credential, belongs to no staff list and is not a UTS account API scope.
+ *   credential, belongs to no staff list and is not a UTS account API scope;
+ * - Gateway CI bot rules: a workload that is a CI workload, or any account claiming a reserved
+ *   `bot-ci-` id or a registered CI bot account, must be a CI workload with its exact registered
+ *   account in the fixed Kilo payer organization, at most one policy per CI workload, the single
+ *   `kilo-gateway:inference` scope, and a lifetime no greater than the workload's CI maximum.
  */
 
 export const BotTokenPolicySchema = z.strictObject({
@@ -53,7 +60,11 @@ export type BotTokenPolicy = z.infer<typeof BotTokenPolicySchema>;
 
 const BotTokenPoliciesSchema = z.array(BotTokenPolicySchema).max(64);
 
-/** The problems of a whole policy list, each as a message that names no value. */
+/**
+ * The problems of a whole policy list. Each message identifies the failing rule; most policy
+ * rules prefix the workload and bot account identifiers, while the cross-policy uniqueness and
+ * Gateway CI bot rule messages do not.
+ */
 function botTokenPolicyProblems(
   policies: readonly BotTokenPolicy[],
   scopes: ScopeRegistry

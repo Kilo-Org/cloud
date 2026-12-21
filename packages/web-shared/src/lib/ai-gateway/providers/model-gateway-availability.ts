@@ -3,9 +3,8 @@ import { getKiloEmbeddingModelCatalogFromDatabase } from '@kilocode/web-shared/l
 import {
   getOpenRouterChatModelIdsFromDatabase,
   getOpenRouterSystemOneModelIdsFromDatabase,
-  getVercelLanguageModelIdsFromDatabase,
+  getVercelModelsMetadataFromDatabase,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
-import { isVercelNonChatModel } from '@kilocode/web-shared/lib/ai-gateway/providers/non-chat-routes';
 import { getOpenRouterTranscriptionModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
 import { mapModelIdToVercel } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 
@@ -23,13 +22,12 @@ async function isOpenRouterEmbeddingModel(modelId: string): Promise<boolean> {
 }
 
 async function servedOnVercel(modelId: string): Promise<boolean> {
-  const [vercelModelId, languageModelIds, isEmbedding, isSystemOne] = await Promise.all([
+  const [vercelModelId, vercelModels] = await Promise.all([
     mapModelIdToVercel(modelId),
-    getVercelLanguageModelIdsFromDatabase(),
-    isVercelNonChatModel(modelId, 'embedding'),
-    isVercelNonChatModel(modelId, 'evaluation'),
+    getVercelModelsMetadataFromDatabase(),
   ]);
-  return languageModelIds.has(vercelModelId) || isEmbedding || isSystemOne;
+  const type = vercelModels[vercelModelId]?.type;
+  return type === 'language' || type === 'embedding' || type === 'evaluation';
 }
 
 async function servedOnOpenRouter(modelId: string): Promise<boolean> {

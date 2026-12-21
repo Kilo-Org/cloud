@@ -15,9 +15,7 @@ import {
 } from '@kilocode/db/schema';
 import { and, eq, inArray, isNull, or } from 'drizzle-orm';
 import {
-  getSandboxAllocation,
   getSandboxAllocationRequest,
-  getSandboxAllocationProvider,
   SELECTABLE_SANDBOX_ALLOCATIONS,
   type SandboxSelectionCapabilities,
 } from '@kilocode/worker-utils/sandbox-allocation';
@@ -27,20 +25,11 @@ import type * as TestUtils from '@/routers/test-utils';
 
 const mockGetSandboxSelectionOptions = jest.fn<
   (input: GetSandboxSelectionOptionsInput) => Promise<SandboxSelectionCapabilities>
->(async input => ({
+>(async () => ({
   enabled: true,
-  options: SELECTABLE_SANDBOX_ALLOCATIONS.map(allocation => {
-    const repositoryUnavailableReason =
-      input.repositoryType &&
-      input.repositoryType !== 'github' &&
-      getSandboxAllocationProvider(allocation) === 'vercel'
-        ? 'Vercel sandboxes support GitHub repositories only'
-        : undefined;
-    return {
-      allocation: getSandboxAllocationRequest(allocation),
-      ...(repositoryUnavailableReason ? { repositoryUnavailableReason } : {}),
-    };
-  }),
+  options: SELECTABLE_SANDBOX_ALLOCATIONS.map(allocation => ({
+    allocation: getSandboxAllocationRequest(allocation),
+  })),
 }));
 
 const mockCreateCloudAgentNextClient = jest.fn((_authToken: string) => ({
@@ -57,6 +46,11 @@ jest.mock('@/lib/cloud-agent-next/cloud-agent-client', () => ({
   rethrowAsPaymentRequired: jest.fn(),
 }));
 
+// The suite loads the router and test helpers in beforeAll and seeds users and
+// profiles against Postgres, which can exceed the default 5s hook budget under
+// full-suite parallelism.
+jest.setTimeout(30_000);
+
 async function insertProfile(owner: ProfileOwner, name: string): Promise<string> {
   const [row] = await db
     .insert(agent_environment_profiles)
@@ -69,6 +63,10 @@ async function insertProfile(owner: ProfileOwner, name: string): Promise<string>
     .returning({ id: agent_environment_profiles.id });
   return row.id;
 }
+
+// DB-backed suite: under CI parallel load a cold worker can spend most of
+// Jest's 5s default timeout on module transforms and per-test setup/teardown.
+jest.setTimeout(60_000);
 
 describe('cloud-agent-settings router', () => {
   let createCallerForUser: typeof TestUtils.createCallerForUser;
@@ -168,7 +166,7 @@ describe('cloud-agent-settings router', () => {
     otherUser = await insertTestUser({ google_user_email: 'settings-other@example.com' });
     organization = await createTestOrganization('Cloud settings org', ownerUser.id, 100000);
     await addUserToOrganization(organization.id, memberUser.id, 'member');
-  });
+  }, 30_000);
 
   afterEach(async () => {
     const userIds = [ownerUser.id, memberUser.id, otherUser.id];
@@ -342,7 +340,7 @@ describe('cloud-agent-settings router', () => {
         repoFullName: 'Acme/Web',
         platform: 'github',
         profileId,
-        allocation: 'vercel-small',
+        allocation: 'aws-ec2-4g',
       });
 
       const result = await caller.cloudAgentSettings.get({});
@@ -354,7 +352,7 @@ describe('cloud-agent-settings router', () => {
           repositoryPlatform: 'github',
           profileId,
           profileName: 'Personal',
-          allocation: 'vercel-small',
+          allocation: 'aws-ec2-4g',
         },
       ]);
     });
@@ -483,20 +481,6 @@ describe('cloud-agent-settings router', () => {
         })
       ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     });
-
-    test('rejects a repository-incompatible allocation', async () => {
-      const caller = await createCallerForUser(ownerUser.id);
-      await expect(
-        caller.cloudAgentSettings.setRepositorySettings({
-          repoFullName: 'acme/gitlab-repo',
-          platform: 'gitlab',
-          allocation: 'vercel-small',
-        })
-      ).rejects.toMatchObject({
-        code: 'BAD_REQUEST',
-        message: 'Vercel sandboxes support GitHub repositories only',
-      });
-    });
   });
 
   describe('clear semantics', () => {
@@ -584,24 +568,26 @@ describe('cloud-agent-settings router', () => {
       expect(rows).toHaveLength(0);
     });
 
-    test('keeps an unchanged stale allocation while changing the bound profile', async () => {
+    test('keeps an unchanged allocation without re-validating it while changing the bound profile', async () => {
       const caller = await createCallerForUser(ownerUser.id);
       const profileId = await insertProfile({ type: 'user', id: ownerUser.id }, 'Personal');
-      // A saved Vercel choice on a GitLab repository is stale: it is no longer
-      // offered, but editing the profile must not require re-validating it.
+      // The saved choice may be stale, but editing the profile must not require
+      // re-validating it.
       await db.insert(cloud_agent_sandbox_allocation_settings).values({
         owned_by_user_id: ownerUser.id,
         repository_full_name: 'acme/legacy',
         repository_platform: 'gitlab',
-        allocation: 'vercel-small',
+        allocation: 'aws-ec2-4g',
       });
+      mockGetSandboxSelectionOptions.mockClear();
 
       await caller.cloudAgentSettings.setRepositorySettings({
         repoFullName: 'acme/legacy',
         platform: 'gitlab',
         profileId,
-        allocation: 'vercel-small',
+        allocation: 'aws-ec2-4g',
       });
+      expect(mockGetSandboxSelectionOptions).not.toHaveBeenCalled();
 
       const row = (await caller.cloudAgentSettings.get({})).repositories.find(
         candidate => candidate.repositoryFullName === 'acme/legacy'
@@ -609,7 +595,7 @@ describe('cloud-agent-settings router', () => {
       expect(row).toMatchObject({
         profileId,
         profileName: 'Personal',
-        allocation: 'vercel-small',
+        allocation: 'aws-ec2-4g',
       });
     });
   });
@@ -733,19 +719,19 @@ describe('cloud-agent-settings router', () => {
       expect(rows[1]).toMatchObject({ profileId, profileName: 'Bound', allocation: null });
     });
 
-    test('marks a saved repository-incompatible allocation unavailable', async () => {
+    test('marks a saved retired Vercel allocation as no longer offered', async () => {
       const caller = await createCallerForUser(ownerUser.id);
       await db.insert(cloud_agent_sandbox_allocation_settings).values({
         owned_by_user_id: ownerUser.id,
         repository_full_name: 'acme/legacy',
-        repository_platform: 'gitlab',
+        repository_platform: 'github',
         allocation: 'vercel-small',
       });
 
       const row = (await caller.cloudAgentSettings.get({})).repositories[0];
-      expect(row.allocationRepositoryUnavailableReason).toBe(
-        'Vercel sandboxes support GitHub repositories only'
-      );
+      expect(row.allocation).toBe('vercel-small');
+      expect(row.allocationUnavailableReason).toBe('This sandbox allocation is no longer offered');
+      expect(row.allocationRepositoryUnavailableReason).toBeUndefined();
     });
 
     test('attributes an owner-only billing reason to the owner, not the repository', async () => {
@@ -775,22 +761,6 @@ describe('cloud-agent-settings router', () => {
         'Cloudflare containers are not enabled for this account'
       );
       expect(row.allocationRepositoryUnavailableReason).toBeUndefined();
-    });
-
-    test('exposes GitLab-filtered capabilities without the GitHub-only Vercel allocation', async () => {
-      const caller = await createCallerForUser(ownerUser.id);
-      const result = await caller.cloudAgentSettings.get({});
-      const gitlabVercel = result.capabilitiesByPlatform.gitlab?.options.find(
-        option => getSandboxAllocation(option.allocation) === 'vercel-small'
-      );
-      expect(gitlabVercel?.repositoryUnavailableReason).toBe(
-        'Vercel sandboxes support GitHub repositories only'
-      );
-      expect(gitlabVercel?.unavailableReason).toBeUndefined();
-      const githubVercel = result.capabilitiesByPlatform.github?.options.find(
-        option => getSandboxAllocation(option.allocation) === 'vercel-small'
-      );
-      expect(githubVercel?.repositoryUnavailableReason).toBeUndefined();
     });
 
     test('reports an unavailable saved context default', async () => {

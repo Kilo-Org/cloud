@@ -1,16 +1,24 @@
 /* eslint-disable max-lines, import/max-dependencies -- one session factory owns both backends: the debugger channel, and on Firefox the scripting tools with their probes, frame splice and redaction */
 import { z } from 'zod';
-import { buildWorkflowPageCode } from './agent-workflow-runner';
+import {
+  buildWorkflowPageCode,
+  scriptEnvelopeSchema,
+  workflowScriptResultSchema,
+} from './agent-workflow-runner';
+import type { WorkflowScriptEnvelope } from './agent-workflow-runner';
 import { TAB_TAKEN_ERROR } from './browser-caller';
 import {
   dropPathsSchema,
   dropTargetSchema,
+  originPatternMatches,
   STALE_REF_ERROR,
   toBrowserOrigin,
   webMcpCallArgumentError,
   webMcpCallArgumentsSchema,
 } from './browser-agent-checks';
 import { runIsolatedAgentProbe } from './browser-agent-isolated-probe-script';
+import { createIsolatedWorldCache } from './browser-agent-probes';
+import type { IsolatedWorldCache } from './browser-agent-probes';
 import { MAIN_FRAME_ID, readIsolatedFrames } from './browser-agent-isolated-probe';
 import type { IsolatedAgentProbe, IsolatedFrameTree } from './browser-agent-isolated-probe';
 import type { AgentFrameInventory } from './browser-agent-frames';
@@ -22,6 +30,7 @@ import {
   redactSensitiveHeaders,
   renderResponseBody,
 } from './browser-tool-redaction';
+import { buildDomAriaSnapshotFunction } from './browser-tool-snapshot';
 import {
   DEBUGGER_PROTOCOL_VERSION,
   discoverWebMcpToolsInTab,
@@ -41,6 +50,7 @@ import type {
   ChromeDebuggerEventListener,
   ChromeDebuggerTarget,
   EvalTabResult,
+  TabIsolatedWorldCache,
   WebMcpToolDescriptor,
 } from './tab-debugger';
 
@@ -148,6 +158,12 @@ const ENABLED_CDP_DOMAINS = [
   'DOM.enable',
   'Accessibility.enable',
 ] as const;
+/**
+ * Domains an auto-attached out-of-process iframe child session enables so its
+ * own navigations and execution-context changes arrive to invalidate its cached
+ * probe worlds.
+ */
+const CHILD_SESSION_ENABLED_CDP_DOMAINS = ['Runtime.enable', 'Page.enable', 'DOM.enable'] as const;
 
 const BROWSER_TOOL_SESSION_DISPOSED_ERROR = 'The browser tool session was disposed.';
 /**
@@ -344,6 +360,23 @@ export interface BrowserToolDialog {
   readonly url?: string;
 }
 
+/**
+ * One top-level CDP `Page` load lifecycle event. Child OOPIF session events are
+ * never forwarded: only the tab's own main frame decides a navigation's load.
+ */
+export interface BrowserToolPageLoadEvent {
+  /** For frame-scoped events: the frame the browser reported. */
+  readonly frameId?: string;
+  readonly kind:
+    | 'detached'
+    | 'frame-started-loading'
+    | 'frame-stopped-loading'
+    | 'load'
+    | 'navigated-within-document';
+  /** The tab's main frame id, when the session has learned it. */
+  readonly mainFrameId?: string;
+}
+
 /** One snapshot element reference: the ref the snapshot surfaced, and how to get back to the node. */
 export interface BrowserToolRefEntry {
   readonly backendNodeId?: number;
@@ -483,6 +516,12 @@ export interface BrowserToolSession {
    */
   readonly isolatedProbe?: IsolatedAgentProbe | undefined;
   /**
+   * The tab's per-frame isolated-world cache, shared across caller views and
+   * invalidated on document/frame events. Standalone sessions may omit it; the
+   * probe helpers then keep a WeakMap-backed cache per session object.
+   */
+  readonly probeWorlds?: IsolatedWorldCache | undefined;
+  /**
    * One base64 image of the tab's viewport, of the page as it is now, taken
    * without activating the tab. Chrome renders an inactive tab about one frame
    * per second, so `Page.captureScreenshot` of a page that just changed waits
@@ -596,6 +635,13 @@ export interface BrowserToolSession {
    * action that opened a dialog is not answered until the dialog is.
    */
   readonly watchDialogs: (listener: (dialog: BrowserToolDialog) => void) => () => void;
+  /**
+   * Calls `listener` for every top-level `Page` load lifecycle event the tab
+   * reports (`loadEventFired`, main/subframe start/stop, same-document
+   * navigation) and once with `detached` when the debugger detaches or the
+   * session is disposed. Returns the function that stops listening.
+   */
+  readonly watchPageLoad: (listener: (event: BrowserToolPageLoadEvent) => void) => () => void;
   /** Returns the downloads seen since the last call and clears them. */
   readonly takeDownloads: () => readonly BrowserToolDownload[];
   /**
@@ -710,6 +756,7 @@ const FRAME_TREE_METHOD = 'Page.getFrameTree';
 /** A frame that left the tree, so its recorded origin can go with it. */
 const FRAME_DETACHED_METHOD = 'Page.frameDetached';
 const frameDetachedParamsSchema = z.object({ frameId: z.string() });
+const frameLoadParamsSchema = z.object({ frameId: z.string() });
 
 const frameNavigatedParamsSchema = z.object({
   frame: z.object({
@@ -795,148 +842,19 @@ const scriptJson = (value: unknown): string => JSON.stringify(value) ?? 'null';
  * In-page helpers every scripting action shares. Plain ES5-compatible code:
  * it is embedded into the injected script text, so it cannot reference module
  * scope and must not use template literals or optional chaining (the injected
- * string is compiled in the page).
+ * string is compiled in the page). The snapshot walker is generated from
+ * `browser-tool-snapshot.ts` so it cannot drift from the CDP fallback.
  */
+const SCRIPTING_ARIA_SNAPSHOT_FUNCTION = buildDomAriaSnapshotFunction({
+  format: 'rendered',
+  iframePlaceholders: true,
+});
+
 const SCRIPTING_PAGE_PREAMBLE = `
-const __visible = (el) => {
-  if (el.getAttribute('aria-hidden') === 'true') { return false; }
-  const style = window.getComputedStyle(el);
-  return style.display !== 'none' && style.visibility !== 'hidden';
-};
-const __selectorFor = (el) => {
-  const parts = [];
-  let node = el;
-  while (node !== null && node.nodeType === 1 && node.parentElement !== null) {
-    const tag = node.tagName.toLowerCase();
-    const parent = node.parentElement;
-    const siblings = Array.from(parent.children).filter((child) => child.tagName === node.tagName);
-    const position = siblings.indexOf(node) + 1;
-    parts.unshift(siblings.length > 1 ? tag + ':nth-of-type(' + position + ')' : tag);
-    node = parent;
-  }
-  return parts.join(' > ');
-};
 const __element = (selector) => {
   const el = document.querySelector(selector);
   if (el === null) { throw new Error('No element matches selector: ' + selector); }
   return el;
-};
-const __role = (el) => {
-  const explicit = el.getAttribute('role');
-  if (explicit !== null && explicit !== '') { return explicit; }
-  const tag = el.tagName.toLowerCase();
-  if (tag === 'input') {
-    const type = (el.getAttribute('type') || 'text').toLowerCase();
-    if (type === 'checkbox') { return 'checkbox'; }
-    if (type === 'radio') { return 'radio'; }
-    if (type === 'button' || type === 'submit' || type === 'reset') { return 'button'; }
-    if (type === 'search') { return 'searchbox'; }
-    if (type === 'range') { return 'slider'; }
-    return 'textbox';
-  }
-  const roles = {
-    a: 'link', button: 'button', h1: 'heading', h2: 'heading', h3: 'heading',
-    h4: 'heading', h5: 'heading', h6: 'heading', img: 'img', li: 'listitem',
-    ol: 'list', option: 'option', p: 'paragraph', select: 'combobox',
-    table: 'table', td: 'cell', textarea: 'textbox', th: 'columnheader',
-    tr: 'row', ul: 'list',
-  };
-  return roles[tag] || '';
-};
-const __textOf = (el) => (el.textContent || '').replace(/\\s+/gu, ' ').trim();
-const __labelOf = (el) => {
-  const labelledBy = el.getAttribute('aria-labelledby');
-  if (labelledBy !== null && labelledBy.trim() !== '') {
-    const named = labelledBy.trim().split(/\\s+/u).map((id) => document.getElementById(id)).filter((node) => node !== null).map(__textOf).join(' ').trim();
-    if (named !== '') { return named; }
-  }
-  const labels = el.labels ? Array.from(el.labels) : [];
-  return labels.map((label) => {
-    const copy = label.cloneNode(true);
-    Array.from(copy.querySelectorAll('input, select, textarea, button')).forEach((control) => { control.remove(); });
-    return __textOf(copy);
-  }).filter((text) => text !== '').join(' ');
-};
-const __accessibleName = (el) => {
-  const labelled = el.getAttribute('aria-label');
-  if (labelled !== null && labelled.trim() !== '') { return labelled.trim(); }
-  const fromLabel = __labelOf(el);
-  if (fromLabel !== '') { return fromLabel; }
-  const alt = el.getAttribute('alt');
-  if (alt !== null && alt.trim() !== '') { return alt.trim(); }
-  const tag = el.tagName.toLowerCase();
-  if (tag === 'input' || tag === 'select' || tag === 'textarea') {
-    const type = (el.getAttribute('type') || '').toLowerCase();
-    if (tag === 'input' && (type === 'button' || type === 'submit' || type === 'reset')) { return String(el.value || '').trim(); }
-    const placeholder = el.getAttribute('placeholder');
-    if (placeholder !== null && placeholder.trim() !== '') { return placeholder.trim(); }
-    const title = el.getAttribute('title');
-    return title === null ? '' : title.trim();
-  }
-  const text = __textOf(el);
-  return text.length > 200 ? text.slice(0, 200) : text;
-};
-const __ariaAttributes = (el) => {
-  const parts = [];
-  const tag = el.tagName.toLowerCase();
-  const level = el.getAttribute('aria-level');
-  if (level !== null && level !== '') { parts.push('[level=' + level + ']'); }
-  else if (/^h[1-6]$/u.test(tag)) { parts.push('[level=' + tag.charAt(1) + ']'); }
-  if (el.getAttribute('aria-disabled') === 'true' || el.disabled === true) { parts.push('[disabled]'); }
-  if (el.checked === true) { parts.push('[checked]'); }
-  if (el.getAttribute('aria-expanded') === 'true') { parts.push('[expanded]'); }
-  if (el.getAttribute('aria-pressed') === 'true') { parts.push('[pressed]'); }
-  if (el.getAttribute('aria-selected') === 'true') { parts.push('[selected]'); }
-  if (document.activeElement === el) { parts.push('[active]'); }
-  return parts;
-};
-const __buildAria = (root, maxDepth, withBoxes, refStart) => {
-  const interactiveRoles = [
-    'button', 'checkbox', 'combobox', 'link', 'listbox', 'menuitem', 'option',
-    'radio', 'searchbox', 'slider', 'spinbutton', 'switch', 'tab', 'textbox',
-    'treeitem',
-  ];
-  const lines = [];
-  const refs = [];
-  const frames = [];
-  const owners = Array.from(document.querySelectorAll('iframe, frame'));
-  let nextRef = refStart;
-  const refFor = (el) => {
-    nextRef += 1;
-    refs.push({ ref: 'e' + nextRef, selector: __selectorFor(el) });
-    return ' [ref=e' + nextRef + ']';
-  };
-  const walk = (el, depth) => {
-    if (maxDepth !== null && depth > maxDepth) { return; }
-    if (!__visible(el)) { return; }
-    if (el.localName === 'iframe' || el.localName === 'frame') {
-      const frameRef = refFor(el);
-      frames.push({ depth: depth, line: lines.length, owner: owners.indexOf(el), ref: 'e' + nextRef });
-      lines.push('  '.repeat(depth) + '- iframe' + frameRef);
-      return;
-    }
-    const role = __role(el);
-    const name = __accessibleName(el);
-    const children = Array.from(el.children);
-    const refPart = interactiveRoles.indexOf(role) !== -1 ? refFor(el) : '';
-    const attributes = __ariaAttributes(el).join('');
-    let box = '';
-    if (withBoxes) {
-      const rect = el.getBoundingClientRect();
-      box = ' [box=' + Math.round(rect.left) + ',' + Math.round(rect.top) + ',' + Math.round(rect.width) + ',' + Math.round(rect.height) + ']';
-    }
-    const quoted = name === '' ? '' : ' "' + name.split('"').join('') + '"';
-    let printed = false;
-    if (role !== '' && (name !== '' || interactiveRoles.indexOf(role) !== -1)) {
-      lines.push('  '.repeat(depth) + '- ' + role + quoted + refPart + attributes + box);
-      printed = true;
-    } else if (role === '' && name !== '' && children.length === 0) {
-      lines.push('  '.repeat(depth) + '- text: ' + name);
-    }
-    for (const child of children) { walk(child, printed ? depth + 1 : depth); }
-  };
-  walk(root, 0);
-  return { frames: frames, lines: lines, nextRef: nextRef, refs: refs };
 };
 const __modifiers = (modifiers) => {
   const isMac = /Mac|iPhone|iPad/u.test(navigator.platform || navigator.userAgent || '');
@@ -1021,6 +939,13 @@ const buildSnapshotPageScript = ({
   readonly targetSelector: string | undefined;
 }): string =>
   `${SCRIPTING_PAGE_PREAMBLE}
+const __buildAria = (root, maxDepth, withBoxes, refStart) => (${SCRIPTING_ARIA_SNAPSHOT_FUNCTION})({
+  boxes: withBoxes,
+  depth: maxDepth,
+  maxLines: null,
+  refStart: refStart,
+  root: root,
+});
 const rootSelector = ${scriptJson(targetSelector ?? null)};
 const maxDepth = ${scriptJson(depth ?? null)};
 const withBoxes = ${scriptJson(boxes)};
@@ -1031,6 +956,7 @@ return __finish({
   frames: aria.frames,
   lines: aria.lines,
   nextRef: aria.nextRef,
+  origin: location.origin,
   refs: aria.refs,
   title: document.title,
   url: location.href,
@@ -1321,26 +1247,6 @@ interface ScriptingCallContext {
   readonly scope?: BrowserToolCallScope | undefined;
 }
 
-const scriptingEnvelopeSchema = z.object({
-  dryRunActions: z.array(z.unknown()).optional(),
-  error: z.string().optional(),
-  ok: z.boolean(),
-  value: z.unknown().optional(),
-});
-
-type ScriptingEnvelope = z.infer<typeof scriptingEnvelopeSchema>;
-
-/**
- * The page scripts are run through `buildWorkflowPageCode`, so the script's
- * return value is the workflow `{ done: true, result }` shape. The tool
- * handlers want the payload itself; unwrap it here in one place instead of in
- * every builder.
- */
-const scriptingWorkflowResultSchema = z.object({
-  done: z.literal(true),
-  result: z.unknown(),
-});
-
 const viewportScreenshotSchema = z.object({
   dataUrl: z.string(),
   devicePixelRatio: z.number(),
@@ -1372,27 +1278,29 @@ const runScriptingPageScript = async ({
     code,
     ...(frameId === undefined ? {} : { frameId }),
     scriptingApi,
+    skipSerializabilityCheck: true,
     tabId,
     timeoutMs,
+    world: 'MAIN',
   });
 
   if (!result.ok) {
     return { error: result.error, ok: false };
   }
 
-  const parsed = scriptingEnvelopeSchema.safeParse(result.value);
+  const parsed = scriptEnvelopeSchema.safeParse(result.value);
 
   if (!parsed.success) {
     return { error: 'The page action returned an invalid result.', ok: false };
   }
 
-  const envelope: ScriptingEnvelope = parsed.data;
+  const envelope: WorkflowScriptEnvelope = parsed.data;
 
   if (!envelope.ok) {
     return { error: envelope.error ?? 'The page action failed.', ok: false };
   }
 
-  const workflowResult = scriptingWorkflowResultSchema.safeParse(envelope.value);
+  const workflowResult = workflowScriptResultSchema.safeParse(envelope.value);
 
   return { ok: true, value: workflowResult.success ? workflowResult.data.result : envelope.value };
 };
@@ -1520,19 +1428,9 @@ const browserToolSnapshotResultSchema = z.object({
     .default([]),
   lines: z.array(z.string()),
   nextRef: z.number(),
+  origin: z.string().optional(),
   refs: z.array(z.object({ ref: z.string(), selector: z.string() })),
-});
-const browserToolWebMcpDiscoverySchema = z.object({
-  documentId: z.string(),
-  tools: z.array(
-    z.object({
-      description: z.string(),
-      inputSchema: z.unknown(),
-      name: z.string(),
-      origin: z.string(),
-      title: z.string(),
-    })
-  ),
+  url: z.string().optional(),
 });
 const networkBodySchema = z.object({
   base64Encoded: z.boolean().optional(),
@@ -1702,12 +1600,34 @@ export const createBrowserToolSession = ({
   let dialog: BrowserToolDialog | undefined = undefined;
   // Calls racing their page action against a dialog: the action that opened one is not answered until it is closed.
   const dialogListeners = new Set<(opened: BrowserToolDialog) => void>();
+  // Navigation waits listening for top-level Page load events; the session does no waiting itself.
+  const pageLoadListeners = new Set<(event: BrowserToolPageLoadEvent) => void>();
   // Monotonic ref numbering for scripting snapshots, so refs stay e1, e2, ... rather than restarting per snapshot.
   let scriptingRefCount = 0;
   // Console messages pushed since the last main-frame navigation, for `all: false`.
   let consoleMessagesSinceNavigation = 0;
-  // `Runtime.executionContextId` → frame id, so a console entry can be attributed to its frame.
-  const frameIdByExecutionContext = new Map<number, string>();
+  // `(child session, Runtime.executionContextId)` → frame id, so a console entry can be attributed to its frame without colliding across renderers.
+  const frameIdByExecutionContext = new Map<string, string>();
+  const executionContextKey = (sessionId: string | undefined, executionContextId: number): string =>
+    `${sessionId ?? ''}\u0000${String(executionContextId)}`;
+  const clearFrameExecutionContexts = (sessionId: string | undefined): void => {
+    if (sessionId === undefined) {
+      frameIdByExecutionContext.clear();
+      return;
+    }
+
+    const prefix = `${sessionId}\u0000`;
+
+    for (const key of frameIdByExecutionContext.keys()) {
+      if (key.startsWith(prefix)) {
+        frameIdByExecutionContext.delete(key);
+      }
+    }
+  };
+  // One isolated world per top-level document for workflow evals; reusing it keeps CDP worlds from accumulating across evals.
+  const isolatedWorld: TabIsolatedWorldCache = { executionContextId: undefined };
+  // Per-frame isolated worlds for agent probes, shared by every caller view of this tab.
+  const probeWorlds = createIsolatedWorldCache();
   // Out-of-process iframes auto-attached under this tab, keyed by frame id (for an OOPIF the frame id is the target id). `Page.getFrameTree` omits them, so this map is the tab's only record of them.
   const childFrames = new Map<string, BrowserToolChildFrame>();
   /** Each frame's security origin, as `Page.frameNavigated` reports it: the browser's own inheritance. */
@@ -1758,10 +1678,13 @@ export const createBrowserToolSession = ({
   const clearState = (): void => {
     consoleBuffer.length = 0;
     consoleMessagesSinceNavigation = 0;
+    frameIdByExecutionContext.clear();
     networkById.clear();
     mainFrameId = undefined;
     childFrames.clear();
     frameOrigins.clear();
+    isolatedWorld.executionContextId = undefined;
+    probeWorlds.invalidate();
     clearRefs();
     documentNodeId = undefined;
     dialog = undefined;
@@ -1773,6 +1696,8 @@ export const createBrowserToolSession = ({
     documentNodeId = undefined;
     consoleMessagesSinceNavigation = 0;
     webMcpDiscovery = undefined;
+    isolatedWorld.executionContextId = undefined;
+    probeWorlds.invalidate();
     clearRefs();
   };
 
@@ -1785,7 +1710,10 @@ export const createBrowserToolSession = ({
     }
   };
 
-  const handleConsoleApiCalled = (params: Record<string, unknown> | undefined): void => {
+  const handleConsoleApiCalled = (
+    params: Record<string, unknown> | undefined,
+    sessionId: string | undefined
+  ): void => {
     const parsed = consoleApiCalledParamsSchema.safeParse(params);
 
     if (!parsed.success) {
@@ -1796,7 +1724,7 @@ export const createBrowserToolSession = ({
     const frameId =
       executionContextId === undefined
         ? undefined
-        : frameIdByExecutionContext.get(executionContextId);
+        : frameIdByExecutionContext.get(executionContextKey(sessionId, executionContextId));
 
     pushConsoleMessage({
       ...(frameId === undefined ? {} : { frameId }),
@@ -1806,7 +1734,10 @@ export const createBrowserToolSession = ({
     });
   };
 
-  const handleExecutionContextCreated = (params: Record<string, unknown> | undefined): void => {
+  const handleExecutionContextCreated = (
+    params: Record<string, unknown> | undefined,
+    sessionId: string | undefined
+  ): void => {
     const parsed = executionContextCreatedParamsSchema.safeParse(params);
 
     if (!parsed.success) {
@@ -1816,15 +1747,32 @@ export const createBrowserToolSession = ({
     const frameId = parsed.data.context.auxData?.frameId;
 
     if (frameId !== undefined) {
-      frameIdByExecutionContext.set(parsed.data.context.id, frameId);
+      frameIdByExecutionContext.set(
+        executionContextKey(sessionId, parsed.data.context.id),
+        frameId
+      );
     }
   };
 
-  const handleExecutionContextDestroyed = (params: Record<string, unknown> | undefined): void => {
+  const handleExecutionContextDestroyed = (
+    params: Record<string, unknown> | undefined,
+    sessionId: string | undefined
+  ): void => {
     const parsed = executionContextDestroyedParamsSchema.safeParse(params);
 
     if (parsed.success) {
-      frameIdByExecutionContext.delete(parsed.data.executionContextId);
+      frameIdByExecutionContext.delete(
+        executionContextKey(sessionId, parsed.data.executionContextId)
+      );
+
+      if (
+        sessionId === undefined &&
+        isolatedWorld.executionContextId === parsed.data.executionContextId
+      ) {
+        isolatedWorld.executionContextId = undefined;
+      }
+
+      probeWorlds.invalidateContext(parsed.data.executionContextId, sessionId);
     }
   };
 
@@ -2006,10 +1954,18 @@ export const createBrowserToolSession = ({
   };
 
   /** Records every frame's security origin from one `Page.getFrameTree` answer, at any depth. */
-  const recordFrameOrigins = (answer: Record<string, unknown> | undefined): void => {
+  const recordFrameOrigins = (
+    answer: Record<string, unknown> | undefined,
+    isTopLevel = false
+  ): void => {
     const parsed = frameTreeResponseSchema.safeParse(answer);
 
     if (parsed.success) {
+      // A child session's tree is rooted at the child frame; only the tab's own tree names the main frame.
+      if (isTopLevel) {
+        mainFrameId = parsed.data.frameTree.frame.id;
+      }
+
       recordFrameTree(parsed.data.frameTree);
     }
   };
@@ -2042,7 +1998,10 @@ export const createBrowserToolSession = ({
   };
 
   // Only a main-frame navigation replaces the document; a subframe navigation leaves the main document's node ids valid and its network boundary untouched.
-  const handleFrameNavigated = (params: Record<string, unknown> | undefined): void => {
+  const handleFrameNavigated = (
+    params: Record<string, unknown> | undefined,
+    sessionId: string | undefined
+  ): void => {
     const parsed = frameNavigatedParamsSchema.safeParse(params);
 
     if (!parsed.success) {
@@ -2056,7 +2015,19 @@ export const createBrowserToolSession = ({
       frameOrigins.set(frame.id, frame.securityOrigin);
     }
 
+    if (sessionId !== undefined) {
+      // A child session's navigation replaces only its own documents; the tab's own document, refs and other sessions' worlds stay valid.
+      probeWorlds.invalidate(undefined, sessionId);
+
+      return;
+    }
+
     if (frame.parentId !== undefined) {
+      // A subframe navigation replaces only that frame's document; the tab's own document and other frames' worlds stay valid.
+      if (frame.id !== undefined) {
+        probeWorlds.invalidate(frame.id);
+      }
+
       return;
     }
 
@@ -2074,6 +2045,30 @@ export const createBrowserToolSession = ({
     invalidateDocument();
   };
 
+  const enableChildSessionDomains = (sessionId: string): void => {
+    const api = debuggerApi;
+
+    if (api === undefined) {
+      return;
+    }
+
+    void (async (): Promise<void> => {
+      for (const method of CHILD_SESSION_ENABLED_CDP_DOMAINS) {
+        if (disposed) {
+          return;
+        }
+
+        try {
+          // eslint-disable-next-line no-await-in-loop -- domains must be enabled in order before events arrive
+          await api.sendCommand({ ...target, sessionId }, method);
+        } catch {
+          // A child that detached before its domains enabled leaves nothing to invalidate.
+          return;
+        }
+      }
+    })();
+  };
+
   // Flattened auto-attach reports every related target: the OOPIFs are the ones typed `iframe`. Their target id is their frame id.
   const handleAttachedToTarget = (params: Record<string, unknown> | undefined): void => {
     const parsed = attachedToTargetParamsSchema.safeParse(params);
@@ -2086,6 +2081,7 @@ export const createBrowserToolSession = ({
       sessionId: parsed.data.sessionId,
       url: parsed.data.targetInfo.url ?? '',
     });
+    enableChildSessionDomains(parsed.data.sessionId);
   };
 
   const handleDetachedFromTarget = (params: Record<string, unknown> | undefined): void => {
@@ -2095,9 +2091,13 @@ export const createBrowserToolSession = ({
       return;
     }
 
+    clearFrameExecutionContexts(parsed.data.sessionId);
+
     if (parsed.data.targetId !== undefined) {
       childFrames.delete(parsed.data.targetId);
       frameOrigins.delete(parsed.data.targetId);
+      // The target's flattened session may hold nested in-process frames too.
+      probeWorlds.invalidate(undefined, parsed.data.sessionId);
       return;
     }
 
@@ -2106,9 +2106,12 @@ export const createBrowserToolSession = ({
       if (frame.sessionId === parsed.data.sessionId) {
         childFrames.delete(frameId);
         frameOrigins.delete(frameId);
+        probeWorlds.invalidate(undefined, parsed.data.sessionId);
         return;
       }
     }
+
+    probeWorlds.invalidate(undefined, parsed.data.sessionId);
   };
 
   const handleEvent: ChromeDebuggerEventListener = (source, method, params) => {
@@ -2123,17 +2126,28 @@ export const createBrowserToolSession = ({
     }
 
     if (method === 'Runtime.consoleAPICalled') {
-      handleConsoleApiCalled(params);
+      handleConsoleApiCalled(params, source.sessionId);
       return;
     }
 
     if (method === 'Runtime.executionContextCreated') {
-      handleExecutionContextCreated(params);
+      handleExecutionContextCreated(params, source.sessionId);
       return;
     }
 
     if (method === 'Runtime.executionContextDestroyed') {
-      handleExecutionContextDestroyed(params);
+      handleExecutionContextDestroyed(params, source.sessionId);
+      return;
+    }
+
+    if (method === 'Runtime.executionContextsCleared') {
+      clearFrameExecutionContexts(source.sessionId);
+
+      if (source.sessionId === undefined) {
+        isolatedWorld.executionContextId = undefined;
+      }
+
+      probeWorlds.invalidate(undefined, source.sessionId);
       return;
     }
 
@@ -2186,8 +2200,56 @@ export const createBrowserToolSession = ({
       return;
     }
 
+    if (method === 'Page.loadEventFired') {
+      if (source.sessionId === undefined) {
+        emitPageLoad({
+          kind: 'load',
+          ...(mainFrameId === undefined ? {} : { mainFrameId }),
+        });
+      }
+
+      return;
+    }
+
+    if (method === 'Page.frameStartedLoading' || method === 'Page.frameStoppedLoading') {
+      if (source.sessionId !== undefined) {
+        return;
+      }
+
+      const parsed = frameLoadParamsSchema.safeParse(params);
+
+      if (parsed.success) {
+        emitPageLoad({
+          ...(mainFrameId === undefined ? {} : { mainFrameId }),
+          frameId: parsed.data.frameId,
+          kind:
+            method === 'Page.frameStartedLoading'
+              ? 'frame-started-loading'
+              : 'frame-stopped-loading',
+        });
+      }
+
+      return;
+    }
+
+    if (method === 'Page.navigatedWithinDocument') {
+      if (source.sessionId === undefined) {
+        const parsed = frameLoadParamsSchema.safeParse(params);
+
+        if (parsed.success) {
+          emitPageLoad({
+            ...(mainFrameId === undefined ? {} : { mainFrameId }),
+            frameId: parsed.data.frameId,
+            kind: 'navigated-within-document',
+          });
+        }
+      }
+
+      return;
+    }
+
     if (method === 'Page.frameNavigated') {
-      handleFrameNavigated(params);
+      handleFrameNavigated(params, source.sessionId);
       return;
     }
 
@@ -2207,13 +2269,18 @@ export const createBrowserToolSession = ({
 
       if (detached.success) {
         frameOrigins.delete(detached.data.frameId);
+        probeWorlds.invalidate(detached.data.frameId, source.sessionId);
       }
 
       return;
     }
 
     if (method === 'DOM.documentUpdated') {
-      invalidateDocument();
+      if (source.sessionId === undefined) {
+        invalidateDocument();
+      } else {
+        probeWorlds.invalidate(undefined, source.sessionId);
+      }
     }
   };
 
@@ -2233,6 +2300,12 @@ export const createBrowserToolSession = ({
     }
   };
 
+  const emitPageLoad = (event: BrowserToolPageLoadEvent): void => {
+    for (const listener of pageLoadListeners) {
+      listener(event);
+    }
+  };
+
   const handleDetach: ChromeDebuggerDetachListener = (source, reason) => {
     if (source.tabId !== undefined && source.tabId !== tabId) {
       return;
@@ -2242,6 +2315,7 @@ export const createBrowserToolSession = ({
     attached = false;
     focusEmulated = false;
     clearState();
+    emitPageLoad({ kind: 'detached' });
 
     if (reason === DETACH_REASON_TARGET_CLOSED) {
       void dispose();
@@ -2270,6 +2344,8 @@ export const createBrowserToolSession = ({
   const doDispose = async (): Promise<void> => {
     disposed = true;
     clearState();
+    emitPageLoad({ kind: 'detached' });
+    pageLoadListeners.clear();
     unsubscribe();
 
     // An attach already in flight finishes enabling domains after this call's first turn; wait for it so the debugger it acquired is released instead of leaking. `doAttach` detaches itself when it sees `disposed`.
@@ -2695,7 +2771,7 @@ export const createBrowserToolSession = ({
 
     if (method === FRAME_TREE_METHOD) {
       // Every frame read also refreshes the origins a dialog is judged by: the page cannot be asked again while one is open.
-      recordFrameOrigins(answer);
+      recordFrameOrigins(answer, sessionId === undefined);
     }
 
     return answer;
@@ -2744,6 +2820,7 @@ export const createBrowserToolSession = ({
       scriptingApi,
       tabId,
       timeoutMs: SCRIPTING_ACTION_TIMEOUT_MS,
+      world: 'MAIN',
     });
 
     if (!result.ok) {
@@ -2960,6 +3037,14 @@ export const createBrowserToolSession = ({
     };
   };
 
+  const watchPageLoad = (listener: (event: BrowserToolPageLoadEvent) => void): (() => void) => {
+    pageLoadListeners.add(listener);
+
+    return () => {
+      pageLoadListeners.delete(listener);
+    };
+  };
+
   const runPageTool = async (
     script: string,
     options: { readonly frameId?: number | undefined; readonly timeoutMs?: number } = {}
@@ -3053,6 +3138,11 @@ export const createBrowserToolSession = ({
     };
 
     const spliced = await spliceScriptingFrames(snapshot.data, depth, {
+      allocateRef: () => {
+        scriptingRefCount += 1;
+
+        return `e${String(scriptingRefCount)}`;
+      },
       frameTree,
       readFrame: async (childFrameId, maxDepth, timeoutMs) => {
         const frame = await runScriptingPageScript({
@@ -3060,7 +3150,7 @@ export const createBrowserToolSession = ({
           script: buildSnapshotPageScript({
             boxes: false,
             depth: maxDepth,
-            refStart: scriptingRefCount,
+            refStart: 0,
             targetSelector: undefined,
           }),
           scriptingApi,
@@ -3073,11 +3163,28 @@ export const createBrowserToolSession = ({
 
         const part = parsed?.success === true ? parsed.data : undefined;
 
-        if (part !== undefined) {
-          scriptingRefCount = part.nextRef;
+        if (part === undefined) {
+          return;
         }
 
-        return part;
+        // Normalize the executed document's origin as readIsolatedFrames does, so a child frame that navigated after the frame tree was probed cannot advance refs for content the caller cannot read.
+        const declared = part.origin === '' || part.origin === 'null' ? 'opaque:null' : part.origin;
+        const executedOrigin = toBrowserOrigin(part.url) ?? declared;
+
+        if (
+          executedOrigin === undefined ||
+          executedOrigin === '' ||
+          !scope.readableOrigins.some(pattern => originPatternMatches(pattern, executedOrigin))
+        ) {
+          return;
+        }
+
+        return {
+          frames: part.frames,
+          lines: part.lines,
+          origin: executedOrigin,
+          refs: part.refs,
+        };
       },
       readableOrigins: scope.readableOrigins,
       rootFrameId: frameId ?? MAIN_FRAME_ID,
@@ -3227,9 +3334,13 @@ export const createBrowserToolSession = ({
     let destination: URL | undefined = undefined;
 
     try {
-      destination = new URL(url, current?.url);
+      destination = new URL(url);
     } catch {
-      return { error: `Invalid URL: ${url}`, ok: false };
+      try {
+        destination = new URL(url, current?.url);
+      } catch {
+        return { error: `Invalid URL: ${url}`, ok: false };
+      }
     }
 
     const scheme = destination.protocol.slice(0, -1);
@@ -3274,15 +3385,12 @@ export const createBrowserToolSession = ({
         return undefined;
       }
 
-      const parsed = browserToolWebMcpDiscoverySchema.safeParse(discovery.value);
+      webMcpDiscovery = {
+        documentId: discovery.value.documentId,
+        tools: discovery.value.tools,
+      };
 
-      if (!parsed.success) {
-        return undefined;
-      }
-
-      webMcpDiscovery = parsed.data;
-
-      return parsed.data.tools;
+      return discovery.value.tools;
     } catch {
       return undefined;
     }
@@ -3984,6 +4092,7 @@ export const createBrowserToolSession = ({
 
     return evaluateTabCode({
       code,
+      isolatedWorld,
       send: (method, params) => Promise.resolve(debuggerApi.sendCommand(target, method, params)),
       ...(timeoutMs === undefined ? {} : { timeoutMs }),
     });
@@ -4062,6 +4171,7 @@ export const createBrowserToolSession = ({
       networkRequests: () => [...networkById.values()],
       networkRequestsSinceLoad,
       pendingDialog: () => dialog,
+      probeWorlds,
       registerRefs: (entries, options) => {
         registerRefs(refs, entries, options);
       },
@@ -4079,6 +4189,7 @@ export const createBrowserToolSession = ({
       watchDialogs,
       watchDownloads,
       watchFetchPauses,
+      watchPageLoad,
     };
   };
 
@@ -4119,6 +4230,7 @@ export const createBrowserToolSession = ({
     networkRequests: () => [...networkById.values()],
     networkRequestsSinceLoad,
     pendingDialog: () => dialog,
+    probeWorlds,
     registerRefs: (entries, options) => {
       registerRefs(defaultRefs, entries, options);
     },
@@ -4130,5 +4242,6 @@ export const createBrowserToolSession = ({
     watchDialogs,
     watchDownloads,
     watchFetchPauses,
+    watchPageLoad,
   };
 };

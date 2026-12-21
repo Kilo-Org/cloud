@@ -1,3 +1,4 @@
+import { CLAUDE_SIGN_IN_CLIENT_ID } from '@kilocode/web-shared/lib/auth/claude/config';
 import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 import { GetStartedPage } from '@/components/auth/GetStartedPage';
 import { getAuthPageProps } from '@/lib/auth/auth-page-wrapper';
@@ -25,6 +26,7 @@ export default async function TeamsGetStartedPage({ searchParams }: GetStartedPa
           ? utsStartPath({ ...params, callbackPath: CALLBACK_PATH, signup: 'true' }, null, 'signup')
           : undefined
       }
+      claudeSignInConfigured={Boolean(CLAUDE_SIGN_IN_CLIENT_ID)}
     />
   );
 }

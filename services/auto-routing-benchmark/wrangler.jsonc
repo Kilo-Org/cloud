@@ -6,7 +6,7 @@
   "compatibility_date": "2026-05-15",
   // enable_request_signal aborts an incoming request's signal when its caller goes away;
   // BenchRunnerContainer relays that to the container so it posts a lost caller's outcome.
-  "compatibility_flags": ["nodejs_compat", "enable_request_signal"],
+  "compatibility_flags": ["nodejs_compat", "enable_request_signal", "webcrypto_modern_algorithms"],
   "workers_dev": false,
   "preview_urls": false,
   "logpush": true,
@@ -29,8 +29,8 @@
     // Base URL for reaching apps/web's /api/internal/* routes. Other workers
     // that call apps/web internal endpoints use app.kilo.ai.
     "KILO_WEB_API_BASE_URL": "https://app.kilo.ai",
-    // Production pins `WEB_INTERNAL_AUTH=sts` on every web /api/internal/* call; the switch
-    // governs local development only and is declared in dev/local/auth/worker.ts.
+    // Production and the local stack send STS on every web /api/internal/* call
+    // (`webInternalSender`).
     // Catalog and split-debug mints go directly to UTS over the Worker's
     // `uts:bot-token.mint` STS token (`services/sts/policy/auto-routing-benchmark.yaml`),
     // limited there to `bot-internal-benchmark` and the default organization. There is no

@@ -28,11 +28,8 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-readiness';
 import { blockUser } from './block';
 
-const flags = {
-  outbox: process.env.UTS_WEB_AUTHORITY_OUTBOX,
-  scrub: process.env.UTS_WEB_AUTHORITY_SCRUB,
-  hold: process.env.UTS_WEB_AUTHORITY_HOLD,
-};
+const browserSessions = process.env.UTS_BROWSER_SESSIONS;
+const hold = process.env.UTS_WEB_AUTHORITY_HOLD;
 const digest = 'b'.repeat(64);
 const actor = 'system:fixture';
 const effects = [
@@ -42,8 +39,7 @@ const effects = [
 let fixture: string | undefined;
 
 async function setup() {
-  process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
-  process.env.UTS_WEB_AUTHORITY_SCRUB = 'on';
+  process.env.UTS_BROWSER_SESSIONS = 'on';
   process.env.UTS_WEB_AUTHORITY_HOLD = 'on';
   const user = await insertTestUser();
   fixture = user.id;
@@ -85,12 +81,10 @@ function mutationFor(subject: string) {
 }
 
 afterEach(async () => {
-  if (flags.outbox === undefined) delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
-  else process.env.UTS_WEB_AUTHORITY_OUTBOX = flags.outbox;
-  if (flags.scrub === undefined) delete process.env.UTS_WEB_AUTHORITY_SCRUB;
-  else process.env.UTS_WEB_AUTHORITY_SCRUB = flags.scrub;
-  if (flags.hold === undefined) delete process.env.UTS_WEB_AUTHORITY_HOLD;
-  else process.env.UTS_WEB_AUTHORITY_HOLD = flags.hold;
+  if (browserSessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+  else process.env.UTS_BROWSER_SESSIONS = browserSessions;
+  if (hold === undefined) delete process.env.UTS_WEB_AUTHORITY_HOLD;
+  else process.env.UTS_WEB_AUTHORITY_HOLD = hold;
   if (fixture) {
     await db.delete(uts_web_authority_outbox).where(eq(uts_web_authority_outbox.subject, fixture));
     await db
@@ -174,8 +168,8 @@ it('commits the unconfirmed-mailbox marker with the held primary address move', 
 });
 
 describe('durable Web authority hold', () => {
-  it('does not run with defaults off', async () => {
-    delete process.env.UTS_WEB_AUTHORITY_HOLD;
+  it('does not run while account copy is off', async () => {
+    process.env.UTS_BROWSER_SESSIONS = 'off';
     await expect(drainWebAuthorityHold()).resolves.toBe('disabled');
   });
 

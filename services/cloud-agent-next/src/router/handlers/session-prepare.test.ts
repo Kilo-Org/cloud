@@ -43,6 +43,7 @@ function environmentLoad(
 const {
   mergeProfileConfigurationMock,
   getBuiltinAgentSettingsMock,
+  getCloudAgentUserSettingsMock,
   loadEnvironmentForSessionMock,
   assertKiloModelAvailableMock,
   assertBitbucketRepositoryAccessMock,
@@ -57,6 +58,12 @@ const {
 } = vi.hoisted(() => ({
   mergeProfileConfigurationMock: vi.fn().mockResolvedValue({}),
   getBuiltinAgentSettingsMock: vi.fn().mockResolvedValue({}),
+  getCloudAgentUserSettingsMock: vi.fn().mockResolvedValue({
+    builtinAgents: {},
+    modelContextLimits: {},
+    webSearchPreference: 'default',
+    autoGit: { autoCommit: true, autoBranch: true },
+  }),
   loadEnvironmentForSessionMock: vi.fn().mockResolvedValue({ status: 'none' }),
   parentSpawnContextMock: vi.fn().mockResolvedValue({
     token: 'trusted-parent-model-token',
@@ -115,6 +122,7 @@ vi.mock('@kilocode/cloud-agent-profile', async importActual => {
     ...actual,
     mergeProfileConfiguration: mergeProfileConfigurationMock,
     getBuiltinAgentSettings: getBuiltinAgentSettingsMock,
+    getCloudAgentUserSettings: getCloudAgentUserSettingsMock,
     getAutoGitSettings: async () => ({ autoCommit: true, autoBranch: true }),
     getWebSearchPreference: async () => 'default',
     loadEnvironmentForSession: loadEnvironmentForSessionMock,
@@ -274,6 +282,12 @@ describe('prepareSession operation-ledger admission gate', () => {
     }));
     mergeProfileConfigurationMock.mockResolvedValue({});
     getBuiltinAgentSettingsMock.mockResolvedValue({});
+    getCloudAgentUserSettingsMock.mockResolvedValue({
+      builtinAgents: {},
+      modelContextLimits: {},
+      webSearchPreference: 'default',
+      autoGit: { autoCommit: true, autoBranch: true },
+    });
     loadEnvironmentForSessionMock.mockResolvedValue({ status: 'none' });
     assertKiloModelAvailableMock.mockResolvedValue(undefined);
     assertBitbucketRepositoryAccessMock.mockResolvedValue(undefined);
@@ -873,6 +887,40 @@ describe('prepareSession operation-ledger admission gate', () => {
       code: 'BAD_REQUEST',
       message: 'Unsupported callback target',
     });
+  });
+
+  it('updates an unbound session without a tenant access lookup', async () => {
+    const tryUpdate = vi.fn().mockResolvedValue({ success: true });
+    getSandboxSessionStubMock.mockReturnValue({ tryUpdate } as never);
+
+    await expect(
+      router.createCaller(createContext()).updateSession({
+        cloudAgentSessionId: 'workspace_12345678-1234-4234-8234-123456789abc',
+      })
+    ).resolves.toEqual({ success: true });
+    expect(requireCurrentSessionAccessMock).not.toHaveBeenCalled();
+    expect(tryUpdate).toHaveBeenCalledWith({ callbackTarget: undefined });
+  });
+
+  it('checks the session tenant before updating a session for an organization-bound legacy token', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    requireCurrentSessionAccessMock.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'Credential is bound to another organization' })
+    );
+    const context = { ...createContext(), legacyTokenOrganizationId: organizationId };
+
+    await expect(
+      router.createCaller(context).updateSession({
+        cloudAgentSessionId: 'workspace_12345678-1234-4234-8234-123456789abc',
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(requireCurrentSessionAccessMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        cloudAgentSessionId: 'workspace_12345678-1234-4234-8234-123456789abc',
+        expectedOrganizationId: organizationId,
+      })
+    );
+    expect(getSandboxSessionStubMock).not.toHaveBeenCalled();
   });
 
   it('retains normal repository and model access checks for interactive parents', async () => {

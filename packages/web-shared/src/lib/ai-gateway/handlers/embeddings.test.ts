@@ -10,6 +10,7 @@ import type {
 } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { resolveOrganizationMemberModelDecision } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
 import { getEmbeddingProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/get-provider';
+import { withOpenRouterTrainingPolicy } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/training-policy';
 import type { NonChatKiloCreditsFallbackRefused } from '@kilocode/web-shared/lib/ai-gateway/providers/non-chat-routes';
 import {
   createUserOpenRouterProvider,
@@ -136,6 +137,9 @@ const { fakeR2 } = jest.requireMock<FakeR2ClientModule>(
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
 const mockedGetBalanceAndOrgSettings = jest.mocked(getBalanceAndOrgSettings);
 const mockedResolveModelDecision = jest.mocked(resolveOrganizationMemberModelDecision);
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/openrouter/training-policy', () => ({
+  withOpenRouterTrainingPolicy: jest.fn(),
+}));
 const mockedGetEmbeddingProvider = jest.mocked(getEmbeddingProvider);
 const mockedMapModelIdToVercel = jest.mocked(mapModelIdToVercel);
 const mockedGetVercelInferenceProviders = jest.mocked(getCachedVercelInferenceProviderIdsForModel);
@@ -217,6 +221,9 @@ const fixedDimensionModels = [
 describe('POST /api/gateway/embeddings provider privacy', () => {
   beforeEach(() => {
     jest.resetAllMocks();
+    jest
+      .mocked(withOpenRouterTrainingPolicy)
+      .mockImplementation(async (_provider, _model, preferences) => preferences);
     globalThis.fetch = mockedFetch;
     setUserAuth();
     mockedResolveModelDecision.mockResolvedValue(allowedModelDecision);
@@ -703,6 +710,31 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
     expect(response).toBe(authFailedResponse);
     expect(response.status).toBe(403);
     expect(mockedFetch).not.toHaveBeenCalled();
+  });
+
+  it('enforces a mixed-model restriction even when both caller and organization allow collection', async () => {
+    setUserAuth({ data_collection: 'allow' });
+    jest
+      .mocked(withOpenRouterTrainingPolicy)
+      .mockImplementationOnce(async (_provider, _model, preferences) => ({
+        ...preferences,
+        data_collection: 'deny',
+      }));
+    const { handleEmbeddingsRequest } = await import('./embeddings');
+    const response = await handleEmbeddingsRequest(
+      makeRequest({ provider: { data_collection: 'allow', zdr: true, sort: 'latency' } })
+    );
+    expect(response.status).toBe(200);
+    expect(withOpenRouterTrainingPolicy).toHaveBeenCalledWith(
+      'openrouter',
+      model,
+      expect.objectContaining({ data_collection: 'allow' })
+    );
+    expect(getUpstreamBody().provider).toEqual({
+      data_collection: 'deny',
+      zdr: true,
+      sort: 'latency',
+    });
   });
 
   it('forwards personal request privacy with other provider fields', async () => {
@@ -1273,7 +1305,7 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
         expect(response.status).toBe(404);
         await expect(response.json()).resolves.toMatchObject({
           error:
-            'No eligible provider can serve the selected model. Please enable provider: azure, openai',
+            'No eligible provider can serve the selected model. Select another model, update your provider routing settings, or ask an organization admin to enable provider: azure, openai.',
           error_type: ProxyErrorType.provider_not_allowed,
         });
         expect(mockedFetch).not.toHaveBeenCalled();
@@ -1295,6 +1327,37 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
           gateway: { only: ['openai'], byok: { openai: [{ apiKey: 'test-byok-key' }] } },
         });
       });
+    });
+  });
+
+  describe('caller fallback model fields', () => {
+    it.each([
+      { label: 'OpenRouter', route: { provider: OPENROUTER, userByok: null, isFree: false } },
+      {
+        label: 'Kilo’s Vercel AI Gateway',
+        route: { provider: VERCEL_AI_GATEWAY, userByok: null, isFree: false },
+      },
+    ])('strips models and fallbacks on the $label route', async ({ route }) => {
+      mockedGetEmbeddingProvider.mockResolvedValue(route);
+
+      const { handleEmbeddingsRequest } = await import('./embeddings');
+      const response = await handleEmbeddingsRequest(
+        makeRequest({
+          models: ['openai/text-embedding-3-large'],
+          fallbacks: ['anthropic/claude-3'],
+          encoding_format: 'float',
+        })
+      );
+
+      expect(response.status).toBe(200);
+      const upstreamBody = getUpstreamBody();
+      expect(upstreamBody).toMatchObject({
+        model,
+        input: 'hello world',
+        encoding_format: 'float',
+      });
+      expect(upstreamBody).not.toHaveProperty('models');
+      expect(upstreamBody).not.toHaveProperty('fallbacks');
     });
   });
 

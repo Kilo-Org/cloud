@@ -171,6 +171,59 @@ describe('SidebarUserFooter account menu shared by personal and organization sid
   });
 });
 
+it.each([
+  { label: 'pending', result: { isSuccess: false, isPending: true } },
+  {
+    label: 'disabled',
+    result: { isSuccess: true, data: { enabled: false, email: user.google_user_email } },
+  },
+  {
+    label: 'enabled',
+    result: { isSuccess: true, data: { enabled: true, email: user.google_user_email } },
+  },
+  {
+    label: 'retryable error',
+    result: { isSuccess: false, isError: true, error: new Error('Temporary failure') },
+  },
+  {
+    label: 'non-retryable error',
+    result: { isSuccess: false, isError: true, error: new Error('Forbidden') },
+  },
+])(
+  'shows Profile & API Keys in the footer menu when optional access queries are $label',
+  async ({ result }) => {
+    mockUseQuery.mockReturnValue(result);
+
+    const { default: SidebarUserFooter } = await import('./SidebarUserFooter');
+    const html = renderToStaticMarkup(
+      React.createElement(SidebarUserFooter, { user, isLoading: false })
+    );
+
+    expect(html).toContain('Profile &amp; API Keys');
+    expect(html).toContain('Connected Accounts');
+    expect(html).toContain('My sessions');
+    expect(html).toContain('Sign out');
+  }
+);
+
+it('omits Profile & API Keys while loading or without a user', async () => {
+  const { SidebarUserFooterView } = await import('./SidebarUserFooter');
+  const loading = renderToStaticMarkup(
+    React.createElement(SidebarUserFooterView, { user, isLoading: true })
+  );
+  const emptyNull = renderToStaticMarkup(
+    React.createElement(SidebarUserFooterView, { user: null, isLoading: false })
+  );
+  const emptyUndefined = renderToStaticMarkup(
+    React.createElement(SidebarUserFooterView, { user: undefined, isLoading: false })
+  );
+
+  expect(loading).not.toContain('Profile &amp; API Keys');
+  expect(loading).not.toContain('Sign out');
+  expect(emptyNull).toBe('');
+  expect(emptyUndefined).toBe('');
+});
+
 it('renders My sessions in the footer menu and opens the personal sessions page', async () => {
   const requireFromHere = createRequire(__filename);
   const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
@@ -217,6 +270,13 @@ it('renders My sessions in the footer menu and opens the personal sessions page'
     await act(async () => item.click());
 
     expect(mockPush).toHaveBeenCalledWith('/account/sessions');
+    mockPush.mockClear();
+    const profileItem = [...container.querySelectorAll('button')].find(
+      candidate => candidate.textContent?.trim() === 'Profile & API Keys'
+    );
+    if (!profileItem) throw new Error('Profile & API Keys is not usable');
+    await act(async () => profileItem.click());
+    expect(mockPush).toHaveBeenCalledWith('/profile');
   } finally {
     try {
       await act(async () => root?.unmount());

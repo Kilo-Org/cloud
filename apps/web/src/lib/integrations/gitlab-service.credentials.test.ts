@@ -107,6 +107,7 @@ const keyPair = generateKeyPairSync('rsa', {
 });
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
+  isConfirmedProductionRuntime: () => false,
   BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID: KEY_ID,
   BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY: Buffer.from(keyPair.publicKey).toString('base64'),
 }));
@@ -117,6 +118,7 @@ let getValidGitLabProjectAccessToken: typeof GitLabService.getValidGitLabProject
 let getOrCreateProjectAccessToken: typeof GitLabService.getOrCreateProjectAccessToken;
 let enrollSelectedGitLabProjects: typeof GitLabService.enrollSelectedGitLabProjects;
 let removeStoredProjectAccessToken: typeof GitLabProjectTokenHandles.removeStoredProjectAccessToken;
+let retireProjectCredentialsForReplacedAccount: typeof GitLabProjectTokenHandles.retireProjectCredentialsForReplacedAccount;
 let listProjectIdsWithStoredTokens: typeof GitLabProjectTokenHandles.listProjectIdsWithStoredTokens;
 let describeSettlementFailure: typeof GitLabProjectTokenHandles.describeSettlementFailure;
 let classifyCredentialResolutionFailure: typeof GitLabProjectTokenHandles.classifyCredentialResolutionFailure;
@@ -159,6 +161,7 @@ describe('GitLab encrypted credential persistence', () => {
     } = await import('./gitlab-service'));
     ({
       removeStoredProjectAccessToken,
+      retireProjectCredentialsForReplacedAccount,
       listProjectIdsWithStoredTokens,
       describeSettlementFailure,
       classifyCredentialResolutionFailure,
@@ -1907,7 +1910,7 @@ describe('GitLab encrypted credential persistence', () => {
       .where(eq(platform_integrations.id, connected.integration.id));
 
     expect(projectCredentials.map(credential => credential.provider_resource_id)).toEqual(['43']);
-    expect(updatedIntegration.metadata).toEqual(expect.objectContaining({ project_tokens: {} }));
+    expect(updatedIntegration.metadata).not.toHaveProperty('project_tokens');
   });
 
   it.each([
@@ -1970,7 +1973,7 @@ describe('GitLab encrypted credential persistence', () => {
         provider_metadata: expect.objectContaining({ providerCredentialId: '888' }),
       })
     );
-    expect(updatedIntegration.metadata).toEqual(expect.objectContaining({ project_tokens: {} }));
+    expect(updatedIntegration.metadata).not.toHaveProperty('project_tokens');
   });
 
   it.each([
@@ -2123,7 +2126,7 @@ describe('GitLab encrypted credential persistence', () => {
 
     expect(credentials).toHaveLength(1);
     expect(credentials[0].provider_resource_id).toBeNull();
-    expect(updatedIntegration.metadata).toEqual(expect.objectContaining({ project_tokens: {} }));
+    expect(updatedIntegration.metadata).not.toHaveProperty('project_tokens');
   });
 
   it('keeps the stored project credential when GitLab does not settle the revocation', async () => {
@@ -2619,6 +2622,231 @@ describe('GitLab encrypted credential persistence', () => {
     );
   });
 
+  it('settles a removal with the caller-supplied credential snapshot instead of reading again', async () => {
+    const user = await insertTestUser();
+    const connected = await connectWithPAT(
+      { type: 'user', id: user.id },
+      'glpat-primary-token',
+      'https://gitlab.com',
+      user.id
+    );
+    const [integration] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integration.id));
+    await getOrCreateProjectAccessToken(integration, 42, { userId: user.id });
+    const [stored] = await db
+      .select()
+      .from(platform_access_token_credentials)
+      .where(eq(platform_access_token_credentials.provider_resource_id, '42'));
+
+    const selectSpy = jest.spyOn(db, 'select');
+    await expect(
+      removeStoredProjectAccessToken(integration, 42, {
+        userToken: 'glpat-primary-token',
+        storedCredential: {
+          credentialId: stored.id,
+          credentialVersion: stored.credential_version,
+          tokenId: 888,
+          expiresAt: '2027-07-13',
+          authorizedAccountId: '123',
+          unusable: false,
+        },
+      })
+    ).resolves.toEqual({ outcome: 'removed' });
+    expect(selectSpy.mock.calls.filter(call => (call as unknown[]).length === 0)).toHaveLength(0);
+    selectSpy.mockRestore();
+
+    expect(mockRevokeProjectAccessToken).toHaveBeenCalledWith(
+      'glpat-primary-token',
+      42,
+      888,
+      'https://gitlab.com',
+      undefined
+    );
+    const credentials = await db
+      .select()
+      .from(platform_access_token_credentials)
+      .where(eq(platform_access_token_credentials.provider_resource_id, '42'));
+    expect(credentials).toHaveLength(0);
+  });
+
+  it('does not read the stored credential again when a caller supplies a null snapshot', async () => {
+    const user = await insertTestUser();
+    const connected = await connectWithPAT(
+      { type: 'user', id: user.id },
+      'glpat-primary-token',
+      'https://gitlab.com',
+      user.id
+    );
+    const [integration] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integration.id));
+    await db
+      .update(platform_integrations)
+      .set({
+        metadata: {
+          ...(integration.metadata as Record<string, unknown>),
+          project_tokens: { '42': { token_id: 999 } },
+        },
+      })
+      .where(eq(platform_integrations.id, integration.id));
+    const [legacy] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, integration.id));
+
+    const selectSpy = jest.spyOn(db, 'select');
+    await expect(
+      removeStoredProjectAccessToken(legacy, 42, {
+        userToken: 'glpat-primary-token',
+        storedCredential: null,
+      })
+    ).resolves.toEqual({ outcome: 'removed' });
+    expect(selectSpy.mock.calls.filter(call => (call as unknown[]).length === 0)).toHaveLength(0);
+    selectSpy.mockRestore();
+
+    expect(mockRevokeProjectAccessToken).toHaveBeenCalledWith(
+      'glpat-primary-token',
+      42,
+      999,
+      'https://gitlab.com',
+      undefined
+    );
+  });
+
+  it('reads each stored credential once during account replacement', async () => {
+    const user = await insertTestUser();
+    const connected = await connectWithPAT(
+      { type: 'user', id: user.id },
+      'glpat-primary-token',
+      'https://gitlab.com',
+      user.id
+    );
+    const [integration] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integration.id));
+    await getOrCreateProjectAccessToken(integration, 42, { userId: user.id });
+
+    const selectSpy = jest.spyOn(db, 'select');
+    await expect(
+      retireProjectCredentialsForReplacedAccount({
+        integration,
+        userToken: 'glpat-replacement-token',
+        currentAccountId: '456',
+      })
+    ).resolves.toEqual({ retired: 1, retained: 0 });
+    expect(selectSpy.mock.calls.filter(call => (call as unknown[]).length === 0)).toHaveLength(1);
+    selectSpy.mockRestore();
+
+    expect(mockRevokeProjectAccessToken).toHaveBeenCalledWith(
+      'glpat-replacement-token',
+      '42',
+      777,
+      'https://gitlab.com',
+      undefined
+    );
+  });
+
+  it('reuses a null credential snapshot during account replacement for a legacy-only project', async () => {
+    const user = await insertTestUser();
+    const connected = await connectWithPAT(
+      { type: 'user', id: user.id },
+      'glpat-primary-token',
+      'https://gitlab.com',
+      user.id
+    );
+    const [integration] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integration.id));
+    await db
+      .update(platform_integrations)
+      .set({
+        metadata: {
+          ...(integration.metadata as Record<string, unknown>),
+          project_tokens: { '42': { token_id: 999 } },
+        },
+      })
+      .where(eq(platform_integrations.id, integration.id));
+    const [legacy] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, integration.id));
+
+    const selectSpy = jest.spyOn(db, 'select');
+    await expect(
+      retireProjectCredentialsForReplacedAccount({
+        integration: legacy,
+        userToken: 'glpat-replacement-token',
+        currentAccountId: '123',
+      })
+    ).resolves.toEqual({ retired: 1, retained: 0 });
+    expect(selectSpy.mock.calls.filter(call => (call as unknown[]).length === 0)).toHaveLength(1);
+    selectSpy.mockRestore();
+
+    expect(mockRevokeProjectAccessToken).toHaveBeenCalledWith(
+      'glpat-replacement-token',
+      '42',
+      999,
+      'https://gitlab.com',
+      undefined
+    );
+  });
+
+  it('retains an unreadable stored credential during account replacement without a provider call or write', async () => {
+    const user = await insertTestUser();
+    const connected = await connectWithPAT(
+      { type: 'user', id: user.id },
+      'glpat-primary-token',
+      'https://gitlab.com',
+      user.id
+    );
+    const [integration] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integration.id));
+    await getOrCreateProjectAccessToken(integration, 42, { userId: user.id });
+    await db
+      .update(platform_access_token_credentials)
+      .set({ provider_metadata: {} })
+      .where(eq(platform_access_token_credentials.provider_resource_id, '42'));
+    const legacyMetadata = {
+      ...(integration.metadata as Record<string, unknown>),
+      project_tokens: { '42': { token_id: 999 } },
+    };
+    await db
+      .update(platform_integrations)
+      .set({ metadata: legacyMetadata })
+      .where(eq(platform_integrations.id, integration.id));
+    const [updated] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, integration.id));
+
+    await expect(
+      retireProjectCredentialsForReplacedAccount({
+        integration: updated,
+        userToken: 'glpat-second-token',
+        currentAccountId: '456',
+      })
+    ).resolves.toEqual({ retired: 0, retained: 1 });
+
+    expect(mockRevokeProjectAccessToken).not.toHaveBeenCalled();
+    const [retainedIntegration] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, integration.id));
+    expect(retainedIntegration.metadata).toEqual(legacyMetadata);
+    const credentials = await db
+      .select()
+      .from(platform_access_token_credentials)
+      .where(eq(platform_access_token_credentials.provider_resource_id, '42'));
+    expect(credentials).toHaveLength(1);
+  });
+
   it('marks the stored project credential unusable', async () => {
     const user = await insertTestUser();
     const connected = await connectWithPAT(
@@ -2759,7 +2987,6 @@ describe('GitLab encrypted credential persistence', () => {
       expect.objectContaining({
         webhook_secret: expect.any(String),
         configured_webhooks: configuredWebhooks,
-        project_tokens: {},
       })
     );
   });
@@ -2846,9 +3073,7 @@ describe('GitLab encrypted credential persistence', () => {
 
     expect(mockRevokeProjectAccessToken).toHaveBeenCalledTimes(2);
     expect(credentials).toEqual([]);
-    expect(disconnectedIntegration.metadata).toEqual(
-      expect.objectContaining({ project_tokens: {} })
-    );
+    expect(disconnectedIntegration.metadata).not.toHaveProperty('project_tokens');
   });
 
   it('counts a project whose stored handles another attempt settled as settled', async () => {
@@ -3361,7 +3586,7 @@ describe('GitLab encrypted credential persistence', () => {
       }),
     ]);
     expect(reconnected.integration_status).toBe('active');
-    expect(reconnected.metadata).toEqual(expect.objectContaining({ project_tokens: {} }));
+    expect(reconnected.metadata).not.toHaveProperty('project_tokens');
   });
 
   it('keeps a project token a reconnect cannot settle and still connects', async () => {
@@ -3978,6 +4203,75 @@ describe('GitLab encrypted credential persistence', () => {
     );
     expect(credential.provider_metadata).toEqual(
       expect.objectContaining({ providerCredentialId: '888' })
+    );
+  });
+
+  it('revokes a rotated project token whose new value could not be stored', async () => {
+    const user = await insertTestUser();
+    const connected = await connectWithPAT(
+      { type: 'user', id: user.id },
+      'glpat-primary-token',
+      'https://gitlab.com',
+      user.id
+    );
+    let [integration] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integration.id));
+    await getOrCreateProjectAccessToken(integration, 42, { userId: user.id });
+    [integration] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integration.id));
+    const projectCredential = and(
+      eq(platform_access_token_credentials.platform_integration_id, connected.integration.id),
+      eq(platform_access_token_credentials.provider_resource_id, '42')
+    );
+    const nearExpiry = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+    await db
+      .update(platform_access_token_credentials)
+      .set({
+        provider_metadata: {
+          providerCredentialId: '777',
+          expiresOn: nearExpiry,
+          authorizedAccountId: '123',
+        },
+      })
+      .where(projectCredential);
+    mockRotateProjectAccessToken.mockImplementationOnce(async () => {
+      // A concurrent writer moves the stored generation while GitLab rotates, so the
+      // rotated value can no longer be stored over the generation this run observed.
+      await db
+        .update(platform_access_token_credentials)
+        .set({
+          credential_version: sql`${platform_access_token_credentials.credential_version} + 1`,
+        })
+        .where(projectCredential);
+      return {
+        id: 999,
+        name: 'Kilo Code Review Bot',
+        token: 'glpat-rotated-unstored',
+        expires_at: '2027-07-13',
+        scopes: ['api', 'self_rotate'],
+        access_level: 30,
+        active: true,
+        revoked: false,
+        created_at: '2026-07-13T00:00:00.000Z',
+        last_used_at: null,
+        user_id: 123,
+      };
+    });
+    mockRevokeProjectAccessToken.mockClear();
+
+    await expect(
+      getOrCreateProjectAccessToken(integration, 42, { userId: user.id })
+    ).rejects.toThrow();
+
+    expect(mockRevokeProjectAccessToken).toHaveBeenCalledWith(
+      'glpat-primary-token',
+      expect.anything(),
+      999,
+      'https://gitlab.com'
     );
   });
 
@@ -5195,7 +5489,10 @@ describe('GitLab encrypted credential persistence', () => {
     expect(mockCreateProjectAccessToken).toHaveBeenCalledTimes(1);
     expect(mockFetchGitLabCredential).toHaveBeenCalledWith(
       { userId: user.id },
-      expect.objectContaining({ credential: 'project-exact', projectId: '42' })
+      expect.objectContaining({ credential: 'project-exact', projectId: '42' }),
+      'runtime',
+      undefined,
+      expect.objectContaining({ kind: 'unenrolled' })
     );
     const [stored] = await db
       .select()

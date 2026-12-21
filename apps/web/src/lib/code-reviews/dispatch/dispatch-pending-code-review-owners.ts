@@ -1,6 +1,10 @@
 import pLimit from 'p-limit';
 import { captureException } from '@sentry/nextjs';
-import { ensureBotUserForOrg } from '@/lib/bot-users/bot-user-service';
+import {
+  ensureBotUserForOrg,
+  getBotUserStatusesForOrgs,
+  type BotUserOrgStatus,
+} from '@/lib/bot-users/bot-user-service';
 import {
   listDispatchableCodeReviewOwnerCandidates,
   type DispatchableCodeReviewOwnerCandidate,
@@ -32,22 +36,54 @@ type OwnerDrainOutcome =
   | { status: 'failed' };
 
 async function resolveDispatchOwner(
-  candidate: DispatchableCodeReviewOwnerCandidate
+  candidate: DispatchableCodeReviewOwnerCandidate,
+  preloadedBotStatuses: Map<string, BotUserOrgStatus>
 ): Promise<Owner | null> {
   if (candidate.type === 'user') {
     return { type: 'user', id: candidate.id, userId: candidate.id };
+  }
+
+  const preloaded = preloadedBotStatuses.get(candidate.id);
+  if (preloaded?.status === 'blocked') {
+    throw new Error(`Cannot use blocked bot user ${preloaded.botUserId}`);
+  }
+  if (preloaded?.status === 'ready') {
+    return { type: 'org', id: candidate.id, userId: preloaded.botUser.id };
   }
 
   const botUser = await ensureBotUserForOrg(candidate.id, 'code-review');
   return { type: 'org', id: candidate.id, userId: botUser.id };
 }
 
+async function preloadBotStatuses(
+  organizationCandidates: Extract<DispatchableCodeReviewOwnerCandidate, { type: 'org' }>[]
+): Promise<Map<string, BotUserOrgStatus>> {
+  if (organizationCandidates.length === 0) {
+    return new Map();
+  }
+
+  const organizationIds = organizationCandidates.map(candidate => candidate.id);
+  try {
+    return await getBotUserStatusesForOrgs(organizationIds, 'code-review');
+  } catch (error) {
+    errorExceptInTest('[dispatchPendingCodeReviewOwners] Bot-user batch preload failed', {
+      organizationIds,
+      error,
+    });
+    captureException(error, {
+      tags: { operation: 'dispatch-pending-code-review-owner-preload' },
+    });
+    return new Map();
+  }
+}
+
 async function drainOwner(
   candidate: DispatchableCodeReviewOwnerCandidate,
-  pendingCreatedAtWindow: PendingCodeReviewCreatedAtWindow
+  pendingCreatedAtWindow: PendingCodeReviewCreatedAtWindow,
+  preloadedBotStatuses: Map<string, BotUserOrgStatus>
 ): Promise<OwnerDrainOutcome> {
   try {
-    const owner = await resolveDispatchOwner(candidate);
+    const owner = await resolveDispatchOwner(candidate, preloadedBotStatuses);
     if (!owner) {
       return { status: 'skipped-missing-bot' };
     }
@@ -73,9 +109,16 @@ export async function dispatchPendingCodeReviewOwners(): Promise<DispatchPending
     limit: OWNER_SCAN_LIMIT,
     pendingCreatedAtWindow,
   });
+  const organizationCandidates = candidates.owners.filter(
+    (candidate): candidate is Extract<DispatchableCodeReviewOwnerCandidate, { type: 'org' }> =>
+      candidate.type === 'org'
+  );
+  const preloadedBotStatuses = await preloadBotStatuses(organizationCandidates);
   const limit = pLimit(OWNER_DISPATCH_CONCURRENCY);
   const outcomes = await Promise.all(
-    candidates.owners.map(candidate => limit(() => drainOwner(candidate, pendingCreatedAtWindow)))
+    candidates.owners.map(candidate =>
+      limit(() => drainOwner(candidate, pendingCreatedAtWindow, preloadedBotStatuses))
+    )
   );
 
   const summary: DispatchPendingCodeReviewOwnersSummary = {

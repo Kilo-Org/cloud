@@ -364,6 +364,7 @@ describe('verifyDoRpcAuth / signDoRpcCall units', () => {
 
   it('keeps a direct current key usable when the bundle read for previous fails', async () => {
     const bundleDown: Env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ...keylessEnv,
       IRP_DO_RPC_HMAC_KEY: TEST_KEY,
       STS: {
@@ -388,6 +389,7 @@ describe('verifyDoRpcAuth / signDoRpcCall units', () => {
     // Deliberately exercises the real 500ms platform-clock race in readSecretsBounded against
     // a bundle that never answers; fake timers cannot drive workerd's isolate clock here.
     const slow: Env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ...keylessEnv,
       STS: {
         mintTokens: vi.fn(async () => {

@@ -5,12 +5,10 @@ interface __BaseEnv_CloudflareBindings {
 	SESSION_INGEST_R2: R2Bucket;
 	HYPERDRIVE: Hyperdrive;
 	INGEST_QUEUE: Queue;
-	DIRECT_INGEST_PERCENT: "100";
 	DIRECT_INGEST_MAX_BYTES: "4194304";
 	SESSION_SHARE_TOKEN_MIN_IAT: "0";
 	WORKER_ENV: "production";
 	STS_ENVIRONMENT: "production";
-	SESSION_INGEST_LIVE_ROSTER: "on";
 	SESSION_INGEST_DO: DurableObjectNamespace<import("./src/index").SessionIngestDO>;
 	SESSION_ACCESS_CACHE_DO: DurableObjectNamespace<import("./src/index").SessionAccessCacheDO>;
 	USER_CONNECTION_DO: DurableObjectNamespace<import("./src/index").UserConnectionDO>;
@@ -34,7 +32,7 @@ type StringifyValues<EnvType extends Record<string, unknown>> = {
 	[Binding in keyof EnvType]: EnvType[Binding] extends string ? EnvType[Binding] : string;
 };
 declare namespace NodeJS {
-	interface ProcessEnv extends StringifyValues<Pick<Cloudflare.Env, "DIRECT_INGEST_PERCENT" | "DIRECT_INGEST_MAX_BYTES" | "SESSION_SHARE_TOKEN_MIN_IAT" | "WORKER_ENV" | "STS_ENVIRONMENT" | "SESSION_INGEST_LIVE_ROSTER">> {}
+	interface ProcessEnv extends StringifyValues<Pick<Cloudflare.Env, "DIRECT_INGEST_MAX_BYTES" | "SESSION_SHARE_TOKEN_MIN_IAT" | "WORKER_ENV" | "STS_ENVIRONMENT">> {}
 }
 declare module "*.sql" {
 	const value: string;

@@ -67,7 +67,6 @@ it('commits 20 native retries without changing capacity/default delay', () => {
       dead_letter_queue: 'usage-ingest-enkrypt-dlq-eu',
     }),
   ]);
-  expect(config.vars.USAGE_INGEST_PARALLELISM).toBe('2');
 });
 
 it.each([

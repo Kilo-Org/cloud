@@ -1,25 +1,24 @@
 import { FEED_SHARD_COUNT, FeedListHashSchema } from '@kilocode/uts-contracts';
 import {
-  dropExpired,
+  emitList,
+  entryKey,
   FEED_MAX_ENTRIES,
   mergeEntry,
+  mergeListFields,
   mergeSerializedShards,
-  serializeList,
-  serializeShards,
+  serializeFields,
+  shardIndexOf,
   type FeedEntries,
   type FeedEntry,
+  type ListFields,
   type SerializedList,
 } from '../revocation/entries';
 import type { FeedEntriesRead } from '../revocation/store';
 import { signFeedHead } from './head';
 
-/** The backfill reads the entries revoked in the last 20 minutes (design 5.6). */
-export const FEED_RECENT_WINDOW_MS = 20 * 60 * 1000;
-
 /**
- * A backfill reads only the recent window while the last good read started less than this long
- * ago, so consecutive windows overlap by at least 5 minutes; after a restart or a longer outage it
- * reads every entry still in the feed.
+ * A backfill reads only `feed_seq` deltas while the last good read started less than this long
+ * ago; after a restart or a longer outage it reads every entry still in the feed.
  */
 export const FEED_RECENT_READ_MAX_GAP_MS = 15 * 60 * 1000;
 
@@ -57,6 +56,18 @@ export const FEED_MAX_OLD_LIST_BYTES = 16 * 1024 * 1024;
  * every data centre fetches again (design 3, "Revocation feed").
  */
 export const FEED_EXPIRY_INTERVAL_MS = 60 * 1000;
+
+/**
+ * The feed object logs its size at most this often (`sizeReport`), so an alert fires well before
+ * the entry cap stops every head, and the shard churn shows when sharding stops saving downloads.
+ */
+export const FEED_SIZE_REPORT_INTERVAL_MS = 60 * 1000;
+
+/**
+ * The size of the held list: its entries (counted as the cap counts them), its whole-list bytes,
+ * and how many shard lists were replaced since the previous report.
+ */
+export type SizeReport = { entries: number; listBytes: number; shardsChanged: number };
 
 /** The key a head is signed with: the feed object's current key. */
 export type HeadSigner = { kid: string; signingKey: CryptoKey };
@@ -113,24 +124,39 @@ type Claim = {
   rev: number;
 };
 
+const EMPTY_SHARD = serializeFields([]);
+
 /**
  * One feed object's entries, lists and head, as plain data (design 5.6). The object holds no entry
  * in storage: the identity store is the record, and a new ledger signs no head before its first
  * good backfill.
  *
  * A head's `iat` is the start of the last good backfill, rounded down to whole seconds, not the
- * time it was signed: every revocation committed before `iat` is in the list it names, because
- * that backfill read every entry committed before it started. So `iat` advances only with a good
- * backfill, a verifier's head-age limit measures how current the list is, and a verifier that
- * moves to the other object's head (whose `iat` is not older) loses no entry committed before it.
+ * time it was signed: every revocation committed before `iat` is in the list it names. A recent
+ * backfill reads only the `feed_seq` delta after the last good `rev` and merges it into the
+ * entries already held in memory; a first or long-gap backfill reads every live entry. So `iat`
+ * advances only with a good backfill, a verifier's head-age limit measures how current the list
+ * is, and a verifier that moves to the other object's head (whose `iat` is not older) loses no
+ * entry committed before it.
  * Entries a publish adds after that point are in the list too. Under one date the object signs
  * one list only (`Claim`); a list that changes after a head of that date went out gets its head
  * from the next good backfill that starts in a later second.
  */
 export class FeedLedger {
   readonly #entries: FeedEntries = new Map();
-  #list: SerializedList = serializeList([]);
-  #shards: readonly SerializedList[] = serializeShards([]);
+  readonly #buckets: readonly Set<FeedEntry>[] = Array.from(
+    { length: FEED_SHARD_COUNT },
+    () => new Set<FeedEntry>()
+  );
+  #shardFields: readonly ListFields[] = Array.from(
+    { length: FEED_SHARD_COUNT },
+    () => EMPTY_SHARD.fields
+  );
+  #list: SerializedList = EMPTY_SHARD.list;
+  #shards: readonly SerializedList[] = Array.from(
+    { length: FEED_SHARD_COUNT },
+    () => EMPTY_SHARD.list
+  );
   #oldLists: OldList[] = [];
   #head: SignedHead | null = null;
   #claim: Claim | null = null;
@@ -140,14 +166,30 @@ export class FeedLedger {
   /** The highest feed revision a good backfill has read; never regresses. */
   #rev = 0;
   #lastExpiryAt = 0;
+  #shardsChanged = 0;
+  #lastSizeReportAt: number | null = null;
 
   /** Adds live entries; returns whether the list changed. */
   take(entries: readonly FeedEntry[], now: number): boolean {
     let changed = false;
+    const dirty = new Array<boolean>(FEED_SHARD_COUNT).fill(false);
     for (const entry of entries) {
-      if (entry.expiresAt > now && mergeEntry(this.#entries, entry)) changed = true;
+      if (entry.expiresAt <= now) continue;
+      const key = entryKey(entry);
+      const before = this.#entries.get(key);
+      const blockKey =
+        entry.kind === 'unblocked_account'
+          ? entryKey({ kind: 'blocked_account', id: entry.id })
+          : null;
+      const beforeBlock = blockKey === null ? undefined : this.#entries.get(blockKey);
+      if (!mergeEntry(this.#entries, entry)) continue;
+      changed = true;
+      this.#syncShardEntry(before, this.#entries.get(key), dirty);
+      if (blockKey !== null) {
+        this.#syncShardEntry(beforeBlock, this.#entries.get(blockKey), dirty);
+      }
     }
-    return changed && this.#rebuildList(now);
+    return changed && this.#rebuildList(now, dirty);
   }
 
   /**
@@ -158,7 +200,15 @@ export class FeedLedger {
     this.#oldLists = this.#oldLists.filter(old => now - old.replacedAt < FEED_LIST_KEEP_MS);
     if (now - this.#lastExpiryAt < FEED_EXPIRY_INTERVAL_MS) return false;
     this.#lastExpiryAt = now;
-    return dropExpired(this.#entries, now) && this.#rebuildList(now);
+    let dropped = false;
+    const dirty = new Array<boolean>(FEED_SHARD_COUNT).fill(false);
+    for (const [key, entry] of this.#entries) {
+      if (entry.expiresAt > now) continue;
+      this.#entries.delete(key);
+      dropped = true;
+      this.#syncShardEntry(entry, undefined, dirty);
+    }
+    return dropped && this.#rebuildList(now, dirty);
   }
 
   /**
@@ -175,8 +225,9 @@ export class FeedLedger {
 
   /**
    * Claims the next backfill, or null while another one runs and has not stalled: one admission
-   * check before the read starts, so two alarms never read at once. The read is the recent window
-   * while the last good one is recent enough, and every live entry otherwise.
+   * check before the read starts, so two alarms never read at once. The read is the `feed_seq`
+   * delta after the last good `rev` while the last good one is recent enough, and every live entry
+   * otherwise.
    */
   startBackfill(now: number): FeedEntriesRead | null {
     const running = this.#backfill;
@@ -186,7 +237,7 @@ export class FeedLedger {
     this.#backfill = { status: 'reading', startedAt: now };
     const last = this.#lastGoodBackfillAt;
     return last !== null && now - last < FEED_RECENT_READ_MAX_GAP_MS
-      ? { kind: 'recent', since: new Date(now - FEED_RECENT_WINDOW_MS) }
+      ? { kind: 'since', afterSeq: this.#rev }
       : { kind: 'all' };
   }
 
@@ -198,11 +249,15 @@ export class FeedLedger {
    */
   endBackfill(startedAt: number, result: BackfillResult | null, now: number): void {
     if (result !== null) {
+      const first = this.#lastGoodBackfillAt === null;
       this.take(result.entries, now);
       if (result.rev > this.#rev) this.#rev = result.rev;
       if (this.#lastGoodBackfillAt === null || startedAt > this.#lastGoodBackfillAt) {
         this.#lastGoodBackfillAt = startedAt;
       }
+      // The first good backfill loads the feed into an empty ledger: verifiers already hold
+      // those shards, so the load is not churn.
+      if (first) this.#shardsChanged = 0;
     }
     const current = this.#backfill;
     if (current.status === 'reading' && current.startedAt === startedAt) {
@@ -298,6 +353,24 @@ export class FeedLedger {
     return { status: 'signed', head: signed };
   }
 
+  /**
+   * The size of the held list, at most once per `FEED_SIZE_REPORT_INTERVAL_MS`; null before the
+   * first good backfill, when the empty ledger says nothing about the feed.
+   */
+  sizeReport(now: number): SizeReport | null {
+    if (this.#lastGoodBackfillAt === null) return null;
+    const last = this.#lastSizeReportAt;
+    if (last !== null && now - last < FEED_SIZE_REPORT_INTERVAL_MS) return null;
+    this.#lastSizeReportAt = now;
+    const report = {
+      entries: this.#entries.size,
+      listBytes: this.#list.bytes,
+      shardsChanged: this.#shardsChanged,
+    };
+    this.#shardsChanged = 0;
+    return report;
+  }
+
   /** Drops the oldest replaced generations until their retained bytes fit the memory bound. */
   #pruneOldLists(): void {
     let bytes = this.#oldLists.reduce((total, old) => total + oldListBytes(old), 0);
@@ -307,20 +380,50 @@ export class FeedLedger {
     }
   }
 
-  #rebuildList(now: number): boolean {
-    const list = serializeList(this.#entries.values());
-    if (list.hash === this.#list.hash) return false;
-    const shards = serializeShards(this.#entries.values(), FEED_SHARD_COUNT);
-    // The shards must union to exactly the whole list they are signed beside: refuse a rebuild
-    // whose shard union disagrees with the whole hash rather than serve an inconsistent head.
-    if (mergeSerializedShards(shards).hash !== list.hash) {
-      throw new Error('shard union does not match the whole list hash');
+  /** Moves one entry between the held map and its shard bucket, marking the shard dirty. */
+  #syncShardEntry(
+    before: FeedEntry | undefined,
+    after: FeedEntry | undefined,
+    dirty: boolean[]
+  ): void {
+    if (before === after) return;
+    const reference = before ?? after;
+    if (reference === undefined) return;
+    const index = shardIndexOf(reference, FEED_SHARD_COUNT);
+    if (before !== undefined) this.#buckets[index]?.delete(before);
+    if (after !== undefined) this.#buckets[index]?.add(after);
+    dirty[index] = true;
+  }
+
+  #rebuildList(now: number, dirty: readonly boolean[]): boolean {
+    let shardsChanged = 0;
+    let nextShards: SerializedList[] | null = null;
+    let nextShardFields: ListFields[] | null = null;
+    for (let index = 0; index < FEED_SHARD_COUNT; index += 1) {
+      if (!dirty[index]) continue;
+      const bucket = this.#buckets[index];
+      if (bucket === undefined) continue;
+      const { fields, list } = serializeFields(bucket);
+      if (nextShards === null || nextShardFields === null) {
+        nextShards = [...this.#shards];
+        nextShardFields = [...this.#shardFields];
+      }
+      if (list.hash !== this.#shards[index]?.hash) shardsChanged += 1;
+      nextShards[index] = list;
+      nextShardFields[index] = fields;
     }
+    if (nextShards === null || nextShardFields === null) return false;
+    // The cached sorted shard fields merge directly into the canonical whole list; no shard text
+    // is reparsed and no per-entry schema validation runs on a rebuild.
+    const list = emitList(mergeListFields(nextShardFields));
+    if (shardsChanged === 0 && list.hash === this.#list.hash) return false;
     const replaced: OldList = { shards: this.#shards, listHash: this.#list.hash, replacedAt: now };
     this.#oldLists = [replaced, ...this.#oldLists];
     this.#pruneOldLists();
     this.#list = list;
-    this.#shards = shards;
+    this.#shardsChanged += shardsChanged;
+    this.#shards = nextShards;
+    this.#shardFields = nextShardFields;
     return true;
   }
 }

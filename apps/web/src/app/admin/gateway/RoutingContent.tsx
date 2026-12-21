@@ -75,18 +75,21 @@ export function RoutingContent() {
     <div className="flex w-full flex-col gap-y-6">
       <Card>
         <CardHeader>
-          <CardTitle>Vercel Routing</CardTitle>
+          <CardTitle>Vercel routing</CardTitle>
           <CardDescription>
-            Non-BYOK chat traffic for models in the Vercel AI Gateway catalog goes to Vercel;
-            otherwise it goes to OpenRouter. Requests with a spend ceiling and provider preferences
-            Vercel cannot satisfy always use OpenRouter. Opt-out models use OpenRouter only when
-            OpenRouter can serve them: models only Vercel serves stay on Vercel, and so do requests
-            whose provider preferences allow only providers that serve the model on Vercel alone.
+            Kilo uses Vercel by default for chat requests paid with Kilo credits. List models below
+            to prefer OpenRouter when the organization allows it and OpenRouter supports the model
+            and provider.
+          </CardDescription>
+          <CardDescription>
+            The same preference applies to audio input in Chat Completions and Responses, and to
+            video URLs in Chat Completions. OpenRouter is required for requests with a spend ceiling
+            and for models or providers Vercel can’t serve.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
           <div className="flex flex-col gap-2">
-            <Label htmlFor="routing-opt-out-models">Opt-out models</Label>
+            <Label htmlFor="routing-opt-out-models">Prefer OpenRouter for these models</Label>
             <Textarea
               id="routing-opt-out-models"
               aria-describedby={
@@ -106,8 +109,8 @@ export function RoutingContent() {
               className="font-mono text-sm"
             />
             <p id="routing-opt-out-models-description" className="text-muted-foreground text-xs">
-              One model ID per line, matched exactly and case-insensitively. Changes apply within
-              about a minute.
+              Enter one full model ID per line. Capitalization doesn’t matter. Changes take effect
+              within about a minute.
             </p>
             {validationError && (
               <pre

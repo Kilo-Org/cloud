@@ -8,22 +8,26 @@ import { hasOrganizationAccess } from '@kilocode/worker-utils';
 import { TRPCError } from '@trpc/server';
 import { getPgDb } from '../../db/pg.js';
 import { assertHostedTenant, effectiveHostedTenant } from '../../hosted-tenant.js';
+import { sessionIngest } from '../../session-ingest-auth.js';
 import type { TRPCContext } from '../../types.js';
+import { canonicalOrganizationId, sameOrganizationId } from '../../shared/organization-id.js';
+import { requireInteractiveSessionSso } from '../../interactive-session-sso.js';
 
 type WorkspaceAccessContext = Pick<
   TRPCContext,
-  'env' | 'userId' | 'hostedTenant' | 'legacyTokenOrganizationId'
+  'env' | 'userId' | 'hostedTenant' | 'legacyTokenOrganizationId' | 'executionCtx'
 >;
 
 /** Reads one workspace, within the hosted CLI token's tenant when there is one. */
 export function getCloudAgentWorkspace(
-  ctx: Pick<TRPCContext, 'env' | 'hostedTenant' | 'legacyTokenOrganizationId'>,
+  ctx: Pick<TRPCContext, 'env' | 'hostedTenant' | 'legacyTokenOrganizationId' | 'executionCtx'>,
   params: GetCloudAgentWorkspaceParams
 ): Promise<GetCloudAgentWorkspaceResult> {
   const tenant = effectiveHostedTenant(ctx);
+  const ingest = sessionIngest(ctx.env, ctx.executionCtx);
   return tenant
-    ? ctx.env.SESSION_INGEST.getTenantCloudAgentWorkspace(tenant.organizationId, params)
-    : ctx.env.SESSION_INGEST.getCloudAgentWorkspace(params);
+    ? ingest.getTenantCloudAgentWorkspace(tenant.organizationId, params)
+    : ingest.getCloudAgentWorkspace(params);
 }
 
 /**
@@ -41,7 +45,10 @@ export async function getAuthorizedHostedWorkspace(
   input: { workspaceId: CloudAgentWorktreeId; kilocodeOrganizationId?: string },
   options: { sessionLimit?: number } = {}
 ): Promise<CloudAgentWorkspaceSummary> {
-  const requestedOrganizationId = input.kilocodeOrganizationId ?? null;
+  const requestedOrganizationId =
+    input.kilocodeOrganizationId === undefined
+      ? null
+      : canonicalOrganizationId(input.kilocodeOrganizationId);
   assertHostedTenant(effectiveHostedTenant(ctx), requestedOrganizationId);
   if (
     requestedOrganizationId !== null &&
@@ -52,6 +59,9 @@ export async function getAuthorizedHostedWorkspace(
   ) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Workspace access denied' });
   }
+  if (requestedOrganizationId !== null) {
+    await requireInteractiveSessionSso(ctx.env, requestedOrganizationId);
+  }
   const workspace = await getCloudAgentWorkspace(ctx, {
     kiloUserId: ctx.userId,
     workspaceId: input.workspaceId,
@@ -60,7 +70,10 @@ export async function getAuthorizedHostedWorkspace(
   if (!workspace) {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Workspace not found' });
   }
-  if (requestedOrganizationId !== null && workspace.organizationId !== requestedOrganizationId) {
+  if (
+    requestedOrganizationId !== null &&
+    !sameOrganizationId(workspace.organizationId, requestedOrganizationId)
+  ) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Workspace scope mismatch' });
   }
   if (
@@ -71,6 +84,9 @@ export async function getAuthorizedHostedWorkspace(
     }))
   ) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Workspace access denied' });
+  }
+  if (workspace.organizationId !== null) {
+    await requireInteractiveSessionSso(ctx.env, workspace.organizationId);
   }
   return workspace;
 }

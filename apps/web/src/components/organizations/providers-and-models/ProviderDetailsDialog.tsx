@@ -20,6 +20,7 @@ import {
   BYOK_ONLY_DESCRIPTION,
   ByokOnlyPriceCell,
   ByokOnlyTag,
+  OpenRouterRequiredTag,
   PolicyPill,
   PromptRetentionLegend,
   ProviderPolicyTag,
@@ -45,7 +46,6 @@ export function ProviderDetailsDialog({
   allowedModelIds,
   pendingAutoEnable,
   isKiloByokOnlyOffering,
-  formatPriceCompact,
   onToggleProviderEnabled,
   onToggleModelAllowed,
   onSetModelsAllowed,
@@ -60,7 +60,6 @@ export function ProviderDetailsDialog({
   allowedModelIds: ReadonlySet<string>;
   pendingAutoEnable?: ReadonlySet<string>;
   isKiloByokOnlyOffering: IsKiloByokOnlyOffering;
-  formatPriceCompact: (raw: string) => string;
   onToggleProviderEnabled: (providerSlug: string, nextEnabled: boolean) => void;
   onToggleModelAllowed: (modelId: string, nextAllowed: boolean) => void;
   onSetModelsAllowed: (modelIds: ReadonlyArray<string>, nextAllowed: boolean) => void;
@@ -197,6 +196,7 @@ export function ProviderDetailsDialog({
                     !!infoProvider &&
                     !infoProvider.byokOnly &&
                     isKiloByokOnlyOffering(model.modelId, infoProvider.providerSlug);
+                  const byokOnly = infoProvider?.byokOnly || kiloByokOnly;
                   return (
                     <TableRow key={model.modelId}>
                       <TableCell>
@@ -209,8 +209,11 @@ export function ProviderDetailsDialog({
                         />
                       </TableCell>
                       <TableCell>
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                           <span className="font-medium">{model.modelName}</span>
+                          {showGatewayAvailability && model.openRouterRequired && !byokOnly ? (
+                            <OpenRouterRequiredTag />
+                          ) : null}
                           <ByokOnlyTag
                             value={kiloByokOnly}
                             description={KILO_BYOK_ONLY_OFFERING_DESCRIPTION}
@@ -225,14 +228,14 @@ export function ProviderDetailsDialog({
                           />
                         )}
                       </TableCell>
-                      {infoProvider?.byokOnly || kiloByokOnly ? (
+                      {byokOnly ? (
                         <TableCell colSpan={2}>
                           <ByokOnlyPriceCell />
                         </TableCell>
                       ) : (
                         <>
-                          <TableCell>{formatPriceCompact(model.promptPrice)}</TableCell>
-                          <TableCell>{formatPriceCompact(model.completionPrice)}</TableCell>
+                          <TableCell>{model.promptPrice}</TableCell>
+                          <TableCell>{model.completionPrice}</TableCell>
                         </>
                       )}
                       <TableCell>

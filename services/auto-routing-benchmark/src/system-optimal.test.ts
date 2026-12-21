@@ -1,3 +1,4 @@
+import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { stsBinding } from './test-support/sts-bundle';
 import {
@@ -10,8 +11,8 @@ import type * as ConfigModule from './config';
 import type * as SubscriptionsModule from './subscriptions';
 import type * as EligibilityModule from './probe/eligibility';
 import type { OfflineSweep } from './scoreboard/schema';
+import { caseSplitForId } from './scoreboard/sweep';
 import {
-  caseSplitForId,
   fetchProductionAutoMetrics,
   optimizeThresholdPolicy,
   reevaluateSystemOptimalSettings,
@@ -388,6 +389,7 @@ const baseConfig: BenchmarkConfig = {
 };
 
 const env = {
+  STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
   BENCH_DB: {} as D1Database,
   STS: stsBinding({ INTERNAL_API_SECRET: 'secret' }),
   KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
@@ -551,6 +553,28 @@ describe('reevaluateSystemOptimalSettings', () => {
     expect(saved?.minAccuracy?.evidence).toContain('on 2 routes');
   });
 
+  it('starts probe eligibility concurrently with loading routing case results', async () => {
+    vi.mocked(getBenchmarkConfig).mockResolvedValue(baseConfig);
+    vi.mocked(listReadyCurrentProfilesForEntries).mockResolvedValue([
+      { model: 'platform/a', variant: '', run_id: 'run-1' },
+    ]);
+    let releaseProbes: (missing: Set<string>) => void = () => {};
+    const probes = new Promise<Set<string>>(resolve => {
+      releaseProbes = resolve;
+    });
+    vi.mocked(pairsMissingProbeResults).mockImplementationOnce(() => probes);
+
+    const pending = reevaluateSystemOptimalSettings(env, 'efficient', null);
+    try {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(pairsMissingProbeResults).toHaveBeenCalled();
+      expect(getRoutingCaseResultsForEntries).toHaveBeenCalled();
+    } finally {
+      releaseProbes(new Set());
+    }
+    await expect(pending).resolves.toBeNull();
+  });
+
   it('tunes thresholds under partial probe coverage', async () => {
     vi.mocked(getBenchmarkConfig).mockResolvedValue(baseConfig);
     vi.mocked(loadSubscriptionSnapshot).mockResolvedValue([
@@ -666,7 +690,7 @@ describe('fetchProductionAutoMetrics', () => {
     timeout.mockRestore();
   });
 
-  it('sends the internal secret as a bearer while WEB_INTERNAL_AUTH is unset', async () => {
+  it('sends the internal secret as a bearer outside production and the local stack', async () => {
     const fetchMock = vi.fn(async () => new Response(null, { status: 503 }));
     vi.stubGlobal('fetch', fetchMock);
     vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -678,7 +702,7 @@ describe('fetchProductionAutoMetrics', () => {
     );
   });
 
-  it('sends a web:auto-routing.production-profile.read STS token under sts, never the secret', async () => {
+  it('sends a web:auto-routing.production-profile.read STS token on the local stack, never the secret', async () => {
     const fetchMock = vi.fn(async () => new Response(null, { status: 503 }));
     vi.stubGlobal('fetch', fetchMock);
     vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -687,8 +711,9 @@ describe('fetchProductionAutoMetrics', () => {
 
     await expect(
       fetchProductionAutoMetrics({
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         ...env,
-        WEB_INTERNAL_AUTH: 'sts',
+        STS_ISSUER: LOCAL_STS_ISSUER,
         STS: {
           getBundle: readBundle,
           async mintTokens(request) {
@@ -718,7 +743,7 @@ describe('fetchProductionAutoMetrics', () => {
     ]);
   });
 
-  it('mints the production-profile token in production whatever WEB_INTERNAL_AUTH says', async () => {
+  it('mints the production-profile token in production', async () => {
     const fetchMock = vi.fn(async () => new Response(null, { status: 503 }));
     vi.stubGlobal('fetch', fetchMock);
     vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -727,9 +752,9 @@ describe('fetchProductionAutoMetrics', () => {
 
     await expect(
       fetchProductionAutoMetrics({
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         ...env,
         STS_ENVIRONMENT: 'production',
-        WEB_INTERNAL_AUTH: 'legacy',
         STS: {
           getBundle: readBundle,
           async mintTokens(request) {

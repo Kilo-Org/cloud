@@ -6,7 +6,11 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TRPCError } from '@trpc/server';
 import type { Env } from './types.js';
-import { assertKiloModelAvailable, buildKiloOverrideValidationUrl } from './model-validation.js';
+import {
+  assertKiloModelAvailable,
+  buildKiloOverrideValidationUrl,
+  clearModelValidationCache,
+} from './model-validation.js';
 
 const logRecords = vi.hoisted(() => ({
   entries: [] as { level: 'info' | 'warn' | 'error'; fields: Record<string, unknown> }[],
@@ -33,6 +37,7 @@ describe('model validation', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    clearModelValidationCache();
     logRecords.entries.length = 0;
     fetchMock = vi.fn();
     global.fetch = fetchMock as unknown as typeof fetch;
@@ -337,6 +342,139 @@ describe('model validation', () => {
     await expect(validation).resolves.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
   });
 
+  it('caches valid validation results for repeated checks', async () => {
+    fetchMock.mockImplementation(() => Response.json({ valid: true }));
+    const input = {
+      env: officialEnv,
+      submittedModel: 'available/model',
+      originalToken: 'stored-token',
+      createdOnPlatform: 'cli',
+      procedure: 'start',
+    };
+
+    await assertKiloModelAvailable(input);
+    await assertKiloModelAvailable(input);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('isolates cached validation results by credential and organization', async () => {
+    fetchMock.mockImplementation(() => Response.json({ valid: true }));
+
+    await assertKiloModelAvailable({
+      env: officialEnv,
+      submittedModel: 'available/model',
+      originalToken: 'token-a',
+      procedure: 'start',
+    });
+    await assertKiloModelAvailable({
+      env: officialEnv,
+      submittedModel: 'available/model',
+      originalToken: 'token-b',
+      procedure: 'start',
+    });
+    await assertKiloModelAvailable({
+      env: { KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.test' } as Env,
+      submittedModel: 'available/model',
+      originalToken: 'token-a',
+      originalOrganizationId: 'other-org',
+      procedure: 'start',
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not cache unavailable model results', async () => {
+    fetchMock.mockImplementation(() => Response.json({ valid: false, reason: 'unavailable' }));
+    const input = {
+      env: officialEnv,
+      submittedModel: 'missing/model',
+      originalToken: 'stored-token',
+      procedure: 'send',
+    };
+
+    await expect(assertKiloModelAvailable(input)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(assertKiloModelAvailable(input)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('expires cached validation results after the TTL', async () => {
+    vi.useFakeTimers();
+    fetchMock.mockImplementation(() => Response.json({ valid: true }));
+    const input = {
+      env: officialEnv,
+      submittedModel: 'available/model',
+      originalToken: 'stored-token',
+      procedure: 'start',
+    };
+
+    await assertKiloModelAvailable(input);
+    await assertKiloModelAvailable(input);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(60_001);
+    await assertKiloModelAvailable(input);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('evicts the least recently used cache entry when bounded', async () => {
+    fetchMock.mockImplementation(() => Response.json({ valid: true }));
+    const input = {
+      env: officialEnv,
+      submittedModel: 'available/model',
+      originalToken: 'stored-token',
+      procedure: 'start',
+    };
+
+    for (let index = 0; index < 500; index += 1) {
+      await assertKiloModelAvailable({ ...input, submittedModel: `model-${index}` });
+    }
+    await assertKiloModelAvailable({ ...input, submittedModel: 'model-0' });
+    expect(fetchMock).toHaveBeenCalledTimes(500);
+
+    await assertKiloModelAvailable({ ...input, submittedModel: 'model-500' });
+    await assertKiloModelAvailable({ ...input, submittedModel: 'model-0' });
+    expect(fetchMock).toHaveBeenCalledTimes(501);
+
+    await assertKiloModelAvailable({ ...input, submittedModel: 'model-1' });
+    expect(fetchMock).toHaveBeenCalledTimes(502);
+  });
+
+  it('refetches validation results after explicit cache invalidation', async () => {
+    fetchMock.mockImplementation(() => Response.json({ valid: true }));
+    const input = {
+      env: officialEnv,
+      submittedModel: 'available/model',
+      originalToken: 'stored-token',
+      procedure: 'start',
+    };
+
+    await assertKiloModelAvailable(input);
+    clearModelValidationCache();
+    await assertKiloModelAvailable(input);
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('cancels unread response bodies on non-OK validation responses', async () => {
+    const body = new ReadableStream();
+    const cancelSpy = vi.spyOn(body, 'cancel');
+    fetchMock.mockResolvedValue(new Response(body, { status: 400 }));
+
+    await expect(
+      assertKiloModelAvailable({
+        env: officialEnv,
+        submittedModel: 'available/model',
+        originalToken: 'stored-token',
+        procedure: 'send',
+      })
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it('calls the organization-scoped override validation endpoint', async () => {
     fetchMock.mockResolvedValue(Response.json({ valid: true }));
 
@@ -406,7 +544,10 @@ describe('modern model validation trust boundary', () => {
       })
     ).token;
   }
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => {
+    clearModelValidationCache();
+    vi.restoreAllMocks();
+  });
 
   it.each([undefined, 'org-1'])(
     'issues a bearer-bound proof for the intended audience (%s)',
@@ -565,4 +706,25 @@ describe('modern model validation trust boundary', () => {
       new Headers(fetchMock.mock.calls[0][1]?.headers).has(RUNTIME_PROXY_ATTESTATION_HEADER)
     ).toBe(true);
   });
+
+  it.each([
+    [401, 'FORBIDDEN'],
+    [404, 'SERVICE_UNAVAILABLE'],
+    [302, 'SERVICE_UNAVAILABLE'],
+  ] as const)(
+    'keeps runtime credentials on the trusted override route without fallback or skip for HTTP %s',
+    async (status, expectedCode) => {
+      const bearer = await token();
+      const fetchMock = vi.spyOn(global, 'fetch').mockResolvedValue(new Response(null, { status }));
+      await expect(
+        assertKiloModelAvailable({
+          env: { ...env, KILO_OPENROUTER_BASE: 'https://backend.test/api' },
+          submittedModel: 'private/model',
+          originalToken: bearer,
+          procedure: 'send',
+        })
+      ).rejects.toMatchObject({ code: expectedCode });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    }
+  );
 });

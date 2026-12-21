@@ -1,8 +1,7 @@
-import { isCronAuthorizationValid } from '@/lib/cron-auth';
+import { cronAuthorizationRefusal } from '@/lib/cron-auth';
 import { NextResponse } from 'next/server';
 import { captureException } from '@sentry/nextjs';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import {
   provisionComputeUsageChargePartitions,
   provisionEnkryptUsagePartitions,
@@ -14,16 +13,13 @@ import {
 /**
  * Usage Ledger Partition Maintenance
  *
- * Run monthly. Creates the next two months' partitions (idempotent).
+ * Run daily. Creates the next two months' partitions (idempotent).
  * Old partitions are retained indefinitely because balance recomputation
  * depends on the full history of each usage ledger.
  */
 export async function GET(request: Request) {
-  const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
-  const authHeader = request.headers.get('authorization');
-  if (!isCronAuthorizationValid(authHeader, cronSecret)) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
+  const refusal = await cronAuthorizationRefusal(request);
+  if (refusal) return refusal;
 
   const [
     { created: exaCreated, errors: exaErrors },
@@ -65,9 +61,12 @@ export async function GET(request: Request) {
     `[usage-partition-maintenance] created=[${created.join(', ')}] errors=${errors.length}`
   );
 
-  return NextResponse.json({
-    success: errors.length === 0,
-    created,
-    errors,
-  });
+  return NextResponse.json(
+    {
+      success: errors.length === 0,
+      created,
+      errors,
+    },
+    { status: errors.length === 0 ? 200 : 500 }
+  );
 }

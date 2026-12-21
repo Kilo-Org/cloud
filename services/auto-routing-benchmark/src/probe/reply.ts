@@ -1,108 +1,80 @@
-import * as z from 'zod';
 import type { ProbeEndpoint } from './family';
 
-const UsageSchema = z
-  .object({
-    // Responses names; chat uses the prompt/completion names below.
-    input_tokens: z.number().nullish(),
-    output_tokens: z.number().nullish(),
-    input_tokens_details: z.object({ cached_tokens: z.number().nullish() }).nullish(),
-    output_tokens_details: z
-      .object({
-        reasoning_tokens: z.number().nullish(),
-        // The Messages API counts the thinking part of the output under this name.
-        thinking_tokens: z.number().nullish(),
-      })
-      .nullish(),
-    // The Messages API reports the cached prefixes beside the uncached input.
-    cache_creation_input_tokens: z.number().nullish(),
-    cache_read_input_tokens: z.number().nullish(),
-    prompt_tokens: z.number().nullish(),
-    completion_tokens: z.number().nullish(),
-    prompt_tokens_details: z.object({ cached_tokens: z.number().nullish() }).nullish(),
-    completion_tokens_details: z.object({ reasoning_tokens: z.number().nullish() }).nullish(),
-    total_tokens: z.number().nullish(),
-    // The gateway bills every call and reports the cost with the usage.
-    cost: z.number().nonnegative().nullish(),
-  })
-  .loose();
+type JsonObject = { [key: string]: unknown };
 
-const ChatChunkSchema = z.object({
-  choices: z
-    .array(
-      z.object({
-        delta: z
-          .object({
-            content: z.string().nullish(),
-            tool_calls: z
-              .array(
-                z.object({
-                  index: z.number().int().nonnegative().optional(),
-                  id: z.string().nullish(),
-                  function: z
-                    .object({ name: z.string().nullish(), arguments: z.string().nullish() })
-                    .nullish(),
-                })
-              )
-              .nullish(),
-          })
-          .nullish(),
-        finish_reason: z.string().nullish(),
-      })
-    )
-    .optional(),
-  usage: UsageSchema.nullish(),
-  error: z.object({ message: z.string().nullish() }).nullish(),
-});
+const INVALID = Symbol('invalid');
 
-const ResponsesItemSchema = z.object({
-  type: z.string(),
-  id: z.string().nullish(),
-  call_id: z.string().nullish(),
-  name: z.string().nullish(),
-  arguments: z.string().nullish(),
-});
+function isObject(value: unknown): value is JsonObject {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 
-const ResponsesEventSchema = z.object({
-  type: z.string(),
-  delta: z.string().nullish(),
-  item: ResponsesItemSchema.nullish(),
-  item_id: z.string().nullish(),
-  response: z
-    .object({
-      status: z.string().nullish(),
-      incomplete_details: z.object({ reason: z.string().nullish() }).nullish(),
-      usage: UsageSchema.nullish(),
-      error: z.object({ message: z.string().nullish() }).nullish(),
-      output: z.array(ResponsesItemSchema).nullish(),
-    })
-    .nullish(),
-  error: z.object({ message: z.string().nullish() }).nullish(),
-  message: z.string().nullish(),
-});
+function isStringOrNullish(value: unknown): boolean {
+  return value === undefined || value === null || typeof value === 'string';
+}
 
-const AnthropicBlockSchema = z.object({
-  type: z.string(),
-  id: z.string().nullish(),
-  name: z.string().nullish(),
-});
+function isNumberOrNullish(value: unknown): boolean {
+  return (
+    value === undefined || value === null || (typeof value === 'number' && Number.isFinite(value))
+  );
+}
 
-const AnthropicEventSchema = z.object({
-  type: z.string(),
-  index: z.number().int().nonnegative().nullish(),
-  message: z.object({ usage: UsageSchema.nullish() }).nullish(),
-  content_block: AnthropicBlockSchema.nullish(),
-  delta: z
-    .object({
-      type: z.string().nullish(),
-      text: z.string().nullish(),
-      partial_json: z.string().nullish(),
-      stop_reason: z.string().nullish(),
-    })
-    .nullish(),
-  usage: UsageSchema.nullish(),
-  error: z.object({ message: z.string().nullish() }).nullish(),
-});
+function isNonNegativeNumberOrNullish(value: unknown): boolean {
+  return (
+    value === undefined ||
+    value === null ||
+    (typeof value === 'number' && Number.isFinite(value) && value >= 0)
+  );
+}
+
+function isNonNegativeIntOptional(value: unknown): boolean {
+  return (
+    value === undefined || (typeof value === 'number' && Number.isInteger(value) && value >= 0)
+  );
+}
+
+function isNonNegativeIntOrNullish(value: unknown): boolean {
+  return (
+    value === undefined ||
+    value === null ||
+    (typeof value === 'number' && Number.isInteger(value) && value >= 0)
+  );
+}
+
+function numberOf(value: unknown): number | null {
+  return typeof value === 'number' ? value : null;
+}
+
+function isValidCachedDetails(value: unknown): boolean {
+  return (
+    value === undefined ||
+    value === null ||
+    (isObject(value) && isNumberOrNullish(value.cached_tokens))
+  );
+}
+
+function isValidOutputDetails(value: unknown): boolean {
+  return (
+    value === undefined ||
+    value === null ||
+    (isObject(value) &&
+      isNumberOrNullish(value.reasoning_tokens) &&
+      isNumberOrNullish(value.thinking_tokens))
+  );
+}
+
+function isValidReasoningDetails(value: unknown): boolean {
+  return (
+    value === undefined ||
+    value === null ||
+    (isObject(value) && isNumberOrNullish(value.reasoning_tokens))
+  );
+}
+
+function isValidError(value: unknown): boolean {
+  return (
+    value === undefined || value === null || (isObject(value) && isStringOrNullish(value.message))
+  );
+}
 
 export type ProbeToolCall = { name: string; arguments: string };
 
@@ -125,35 +97,43 @@ export type ProbeReply = {
 
 const EVENT_TAIL = 8;
 
-/** Splits an SSE body into its `data:` payloads, in order. */
-function sseData(stream: string): string[] {
-  const payloads: string[] = [];
-  for (const block of stream.replaceAll('\r\n', '\n').split('\n\n')) {
-    const data = block
-      .split('\n')
-      .filter(line => line.startsWith('data:'))
-      .map(line => line.slice('data:'.length).trimStart())
-      .join('\n')
-      .trim();
-    if (data.length > 0) payloads.push(data);
-  }
-  return payloads;
-}
-
 /**
- * One SSE payload as its event, or null. A cut or timed-out stream routinely ends mid-event,
- * so an incomplete `data:` block is a property of the stream, not a failure of the call: the
- * caller notes it and the reply is classified by its stream state.
+ * Scans an SSE body in a single pass, streaming each block's joined `data:` payload to the
+ * callback. A cut or timed-out stream routinely ends mid-event, so an incomplete `data:`
+ * block is a property of the stream, not a failure of the call: the caller notes it and the
+ * reply is classified by its stream state.
  */
-function eventOf<T>(schema: z.ZodType<T>, payload: string): T | null {
-  let value: unknown;
-  try {
-    value = JSON.parse(payload);
-  } catch {
-    return null;
+function scanSseData(stream: string, onPayload: (payload: string) => void): void {
+  let data = '';
+  let hasData = false;
+  const flush = () => {
+    if (!hasData) return;
+    const payload = data.trim();
+    data = '';
+    hasData = false;
+    if (payload.length > 0) onPayload(payload);
+  };
+  const addLine = (line: string) => {
+    if (!line.startsWith('data:')) return;
+    const value = line.slice('data:'.length).trimStart();
+    data = hasData ? `${data}\n${value}` : value;
+    hasData = true;
+  };
+  let start = 0;
+  const length = stream.length;
+  while (start < length) {
+    const end = stream.indexOf('\n', start);
+    if (end === -1) {
+      addLine(stream.slice(start));
+      break;
+    }
+    let line = stream.slice(start, end);
+    if (line.endsWith('\r')) line = line.slice(0, -1);
+    if (line.length === 0) flush();
+    else addLine(line);
+    start = end + 1;
   }
-  const parsed = schema.safeParse(value);
-  return parsed.success ? parsed.data : null;
+  flush();
 }
 
 export type ProbeUsage = {
@@ -164,10 +144,34 @@ export type ProbeUsage = {
   costUsd: number | null;
 };
 
-function tokensOf(usage: z.infer<typeof UsageSchema> | null | undefined): ProbeUsage {
-  const inputBase = usage?.input_tokens ?? usage?.prompt_tokens ?? null;
-  const cacheRead = usage?.cache_read_input_tokens ?? null;
-  const cacheWrite = usage?.cache_creation_input_tokens ?? null;
+function readUsage(value: unknown): ProbeUsage | null | typeof INVALID {
+  if (value === undefined || value === null) return null;
+  if (!isObject(value)) return INVALID;
+  if (
+    !isNumberOrNullish(value.input_tokens) ||
+    !isNumberOrNullish(value.output_tokens) ||
+    !isNumberOrNullish(value.cache_creation_input_tokens) ||
+    !isNumberOrNullish(value.cache_read_input_tokens) ||
+    !isNumberOrNullish(value.prompt_tokens) ||
+    !isNumberOrNullish(value.completion_tokens) ||
+    !isNumberOrNullish(value.total_tokens) ||
+    !isNonNegativeNumberOrNullish(value.cost) ||
+    !isValidCachedDetails(value.input_tokens_details) ||
+    !isValidOutputDetails(value.output_tokens_details) ||
+    !isValidCachedDetails(value.prompt_tokens_details) ||
+    !isValidReasoningDetails(value.completion_tokens_details)
+  ) {
+    return INVALID;
+  }
+  const inputBase = numberOf(value.input_tokens) ?? numberOf(value.prompt_tokens);
+  const cacheRead = numberOf(value.cache_read_input_tokens);
+  const cacheWrite = numberOf(value.cache_creation_input_tokens);
+  const inputDetails = isObject(value.input_tokens_details) ? value.input_tokens_details : null;
+  const promptDetails = isObject(value.prompt_tokens_details) ? value.prompt_tokens_details : null;
+  const outputDetails = isObject(value.output_tokens_details) ? value.output_tokens_details : null;
+  const completionDetails = isObject(value.completion_tokens_details)
+    ? value.completion_tokens_details
+    : null;
   return {
     // Chat and Responses report one input count that already covers the cached part; the
     // Messages API reports the uncached input beside the cache read and written prefixes,
@@ -177,16 +181,13 @@ function tokensOf(usage: z.infer<typeof UsageSchema> | null | undefined): ProbeU
         ? null
         : (inputBase ?? 0) + (cacheRead ?? 0) + (cacheWrite ?? 0),
     cachedInputTokens:
-      usage?.input_tokens_details?.cached_tokens ??
-      usage?.prompt_tokens_details?.cached_tokens ??
-      cacheRead,
-    outputTokens: usage?.output_tokens ?? usage?.completion_tokens ?? null,
+      numberOf(inputDetails?.cached_tokens) ?? numberOf(promptDetails?.cached_tokens) ?? cacheRead,
+    outputTokens: numberOf(value.output_tokens) ?? numberOf(value.completion_tokens),
     reasoningTokens:
-      usage?.output_tokens_details?.reasoning_tokens ??
-      usage?.output_tokens_details?.thinking_tokens ??
-      usage?.completion_tokens_details?.reasoning_tokens ??
-      null,
-    costUsd: usage?.cost ?? null,
+      numberOf(outputDetails?.reasoning_tokens) ??
+      numberOf(outputDetails?.thinking_tokens) ??
+      numberOf(completionDetails?.reasoning_tokens),
+    costUsd: numberOf(value.cost),
   };
 }
 
@@ -204,7 +205,13 @@ type MutableReply = {
 function emptyReply(): MutableReply {
   return {
     text: '',
-    usage: tokensOf(null),
+    usage: {
+      inputTokens: null,
+      cachedInputTokens: null,
+      outputTokens: null,
+      reasoningTokens: null,
+      costUsd: null,
+    },
     calls: [],
     finishReason: null,
     eventCount: 0,
@@ -234,70 +241,195 @@ function settle(r: MutableReply): ProbeReply {
   };
 }
 
-function parseChat(data: string[], reply: MutableReply): void {
+function isValidChatChunk(value: JsonObject): boolean {
+  if (value.choices !== undefined) {
+    if (!Array.isArray(value.choices)) return false;
+    for (const choice of value.choices) {
+      if (!isObject(choice)) return false;
+      if (!isStringOrNullish(choice.finish_reason)) return false;
+      const delta = choice.delta;
+      if (delta !== undefined && delta !== null) {
+        if (!isObject(delta)) return false;
+        if (!isStringOrNullish(delta.content)) return false;
+        const toolCalls = delta.tool_calls;
+        if (toolCalls !== undefined && toolCalls !== null) {
+          if (!Array.isArray(toolCalls)) return false;
+          for (const call of toolCalls) {
+            if (!isObject(call)) return false;
+            if (!isNonNegativeIntOptional(call.index)) return false;
+            if (!isStringOrNullish(call.id)) return false;
+            const fn = call.function;
+            if (fn !== undefined && fn !== null) {
+              if (!isObject(fn)) return false;
+              if (!isStringOrNullish(fn.name) || !isStringOrNullish(fn.arguments)) return false;
+            }
+          }
+        }
+      }
+    }
+  }
+  if (value.usage !== undefined && value.usage !== null && readUsage(value.usage) === INVALID) {
+    return false;
+  }
+  return isValidError(value.error);
+}
+
+function parseJson(payload: string): JsonObject | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(payload);
+  } catch {
+    return null;
+  }
+  return isObject(value) ? value : null;
+}
+
+function parseChat(stream: string, reply: MutableReply): void {
   const streamed = new Map<number, ProbeToolCall>();
-  for (const payload of data) {
+  scanSseData(stream, payload => {
     if (payload === '[DONE]') {
       note(reply, 'done');
       // The sentinel ends the stream: a cut stream never carries it, and a gateway may close
       // the reply with it instead of a finish-reason chunk.
       reply.terminal = true;
-      continue;
+      return;
     }
-    const chunk = eventOf(ChatChunkSchema, payload);
-    if (chunk === null) {
+    const chunk = parseJson(payload);
+    if (chunk === null || !isValidChatChunk(chunk)) {
       note(reply, 'unparsed_chunk');
-      continue;
+      return;
     }
-    note(reply, chunk.error ? 'error' : 'chunk');
-    if (chunk.error) {
-      reply.errorMessage = chunk.error.message ?? 'chat stream error';
-      continue;
+    const error = isObject(chunk.error) ? chunk.error : null;
+    note(reply, error ? 'error' : 'chunk');
+    if (error) {
+      reply.errorMessage = typeof error.message === 'string' ? error.message : 'chat stream error';
+      return;
     }
-    if (chunk.usage) reply.usage = tokensOf(chunk.usage);
-    for (const choice of chunk.choices ?? []) {
-      reply.text += choice.delta?.content ?? '';
-      for (const call of choice.delta?.tool_calls ?? []) {
-        const index = call.index ?? streamed.size;
-        const current = streamed.get(index) ?? { name: '', arguments: '' };
-        streamed.set(index, {
-          // Some providers send the name once and an empty name on every argument chunk.
-          name: call.function?.name ? call.function.name : current.name,
-          arguments: current.arguments + (call.function?.arguments ?? ''),
-        });
+    const usage = readUsage(chunk.usage);
+    if (usage !== INVALID && usage !== null) reply.usage = usage;
+    if (Array.isArray(chunk.choices)) {
+      for (const rawChoice of chunk.choices) {
+        if (!isObject(rawChoice)) continue;
+        const choice = rawChoice;
+        const delta = isObject(choice.delta) ? choice.delta : null;
+        if (delta) {
+          if (typeof delta.content === 'string' && delta.content.length > 0) {
+            reply.text += delta.content;
+          }
+          if (Array.isArray(delta.tool_calls)) {
+            for (const rawCall of delta.tool_calls) {
+              if (!isObject(rawCall)) continue;
+              const call = rawCall;
+              const index = typeof call.index === 'number' ? call.index : streamed.size;
+              const fn = isObject(call.function) ? call.function : null;
+              const name = fn && typeof fn.name === 'string' ? fn.name : '';
+              const args = fn && typeof fn.arguments === 'string' ? fn.arguments : '';
+              const current = streamed.get(index);
+              streamed.set(index, {
+                // Some providers send the name once and an empty name on every argument chunk.
+                name: name ? name : (current?.name ?? ''),
+                arguments: (current?.arguments ?? '') + args,
+              });
+            }
+          }
+        }
+        if (typeof choice.finish_reason === 'string' && choice.finish_reason) {
+          reply.finishReason =
+            choice.finish_reason === 'tool_calls'
+              ? 'tool-calls'
+              : choice.finish_reason === 'content_filter'
+                ? 'content-filter'
+                : choice.finish_reason;
+          reply.terminal = true;
+        }
       }
-      if (choice.finish_reason) {
-        reply.finishReason =
-          choice.finish_reason === 'tool_calls'
-            ? 'tool-calls'
-            : choice.finish_reason === 'content_filter'
-              ? 'content-filter'
-              : choice.finish_reason;
-        reply.terminal = true;
-      }
     }
-  }
+  });
   reply.calls = [...streamed.entries()].sort(([a], [b]) => a - b).map(([, call]) => call);
 }
 
-function parseResponses(data: string[], reply: MutableReply): void {
+function isValidResponsesItem(value: unknown): value is JsonObject {
+  if (!isObject(value)) return false;
+  if (typeof value.type !== 'string') return false;
+  return (
+    isStringOrNullish(value.id) &&
+    isStringOrNullish(value.call_id) &&
+    isStringOrNullish(value.name) &&
+    isStringOrNullish(value.arguments)
+  );
+}
+
+function isValidResponsesEvent(value: JsonObject): boolean {
+  if (typeof value.type !== 'string') return false;
+  if (
+    !isStringOrNullish(value.delta) ||
+    !isStringOrNullish(value.item_id) ||
+    !isStringOrNullish(value.message)
+  ) {
+    return false;
+  }
+  if (value.item !== undefined && value.item !== null && !isValidResponsesItem(value.item)) {
+    return false;
+  }
+  if (!isValidError(value.error)) return false;
+  const response = value.response;
+  if (response !== undefined && response !== null) {
+    if (!isObject(response)) return false;
+    if (!isStringOrNullish(response.status)) return false;
+    const incomplete = response.incomplete_details;
+    if (incomplete !== undefined && incomplete !== null) {
+      if (!isObject(incomplete) || !isStringOrNullish(incomplete.reason)) return false;
+    }
+    if (
+      response.usage !== undefined &&
+      response.usage !== null &&
+      readUsage(response.usage) === INVALID
+    ) {
+      return false;
+    }
+    if (!isValidError(response.error)) return false;
+    const output = response.output;
+    if (output !== undefined && output !== null) {
+      if (!Array.isArray(output)) return false;
+      for (const item of output) {
+        if (!isValidResponsesItem(item)) return false;
+      }
+    }
+  }
+  return true;
+}
+
+function parseResponses(stream: string, reply: MutableReply): void {
   const items = new Map<string, ProbeToolCall>();
   const order: string[] = [];
   // One function call arrives as several events (output_item.added, argument deltas,
   // output_item.done) that name it by its item id, its call id, or both. Every identifier a
   // call was seen under resolves to the same entry, so it is counted once.
   const aliases = new Map<string, string>();
-  const keyOf = (identifiers: readonly (string | null | undefined)[]) => {
-    const known = identifiers
-      .filter((value): value is string => typeof value === 'string' && value.length > 0)
-      .map(value => aliases.get(value))
-      .find(key => key !== undefined);
-    const key =
-      known ??
-      identifiers.find(value => typeof value === 'string' && value.length > 0) ??
-      `call_${items.size}`;
+  const keyOf = (identifiers: readonly unknown[]): string => {
+    let key: string | undefined;
     for (const identifier of identifiers) {
-      if (typeof identifier === 'string' && identifier.length > 0) aliases.set(identifier, key);
+      if (typeof identifier === 'string' && identifier.length > 0) {
+        const alias = aliases.get(identifier);
+        if (alias !== undefined) {
+          key = alias;
+          break;
+        }
+      }
+    }
+    if (key === undefined) {
+      for (const identifier of identifiers) {
+        if (typeof identifier === 'string' && identifier.length > 0) {
+          key = identifier;
+          break;
+        }
+      }
+    }
+    if (key === undefined) key = `call_${items.size}`;
+    for (const identifier of identifiers) {
+      if (typeof identifier === 'string' && identifier.length > 0) {
+        aliases.set(identifier, key);
+      }
     }
     if (!items.has(key)) {
       order.push(key);
@@ -305,113 +437,193 @@ function parseResponses(data: string[], reply: MutableReply): void {
     }
     return key;
   };
-  const accept = (item: z.infer<typeof ResponsesItemSchema>) => {
+  const accept = (item: JsonObject): void => {
     if (item.type !== 'function_call') return;
     const key = keyOf([item.id, item.call_id]);
     const current = items.get(key) ?? { name: '', arguments: '' };
     items.set(key, {
-      name: item.name ?? current.name,
-      arguments: item.arguments ?? current.arguments,
+      name: typeof item.name === 'string' ? item.name : current.name,
+      arguments: typeof item.arguments === 'string' ? item.arguments : current.arguments,
     });
   };
-  for (const payload of data) {
+  scanSseData(stream, payload => {
     if (payload === '[DONE]') {
       note(reply, 'done');
-      continue;
+      return;
     }
-    const event = eventOf(ResponsesEventSchema, payload);
-    if (event === null) {
+    const event = parseJson(payload);
+    if (event === null || !isValidResponsesEvent(event)) {
       note(reply, 'unparsed_event');
-      continue;
+      return;
     }
-    note(reply, event.type);
-    switch (event.type) {
+    const type = typeof event.type === 'string' ? event.type : '';
+    note(reply, type);
+    switch (type) {
       case 'response.output_text.delta':
-        reply.text += event.delta ?? '';
+        if (typeof event.delta === 'string') reply.text += event.delta;
         break;
       case 'response.output_item.added':
       case 'response.output_item.done':
-        if (event.item) accept(event.item);
+        if (isObject(event.item)) accept(event.item);
         break;
       case 'response.function_call_arguments.delta': {
         const key = keyOf([event.item_id]);
         const current = items.get(key) ?? { name: '', arguments: '' };
-        items.set(key, { ...current, arguments: current.arguments + (event.delta ?? '') });
+        const delta = typeof event.delta === 'string' ? event.delta : '';
+        items.set(key, { ...current, arguments: current.arguments + delta });
         break;
       }
       case 'response.completed':
-      case 'response.incomplete':
-        if (event.response?.usage) reply.usage = tokensOf(event.response.usage);
-        for (const item of event.response?.output ?? []) accept(item);
+      case 'response.incomplete': {
+        const response = isObject(event.response) ? event.response : null;
+        if (response) {
+          const usage = readUsage(response.usage);
+          if (usage !== INVALID && usage !== null) reply.usage = usage;
+          if (Array.isArray(response.output)) {
+            for (const rawItem of response.output) {
+              if (isObject(rawItem)) accept(rawItem);
+            }
+          }
+        }
+        const incomplete =
+          response && isObject(response.incomplete_details) ? response.incomplete_details : null;
         reply.finishReason =
-          event.type === 'response.incomplete'
-            ? event.response?.incomplete_details?.reason === 'max_output_tokens'
+          type === 'response.incomplete'
+            ? incomplete?.reason === 'max_output_tokens'
               ? 'length'
               : 'other'
             : 'stop';
         reply.terminal = true;
         break;
-      case 'response.failed':
-        if (event.response?.usage) reply.usage = tokensOf(event.response.usage);
-        reply.errorMessage = event.response?.error?.message ?? 'response failed';
+      }
+      case 'response.failed': {
+        const response = isObject(event.response) ? event.response : null;
+        if (response) {
+          const usage = readUsage(response.usage);
+          if (usage !== INVALID && usage !== null) reply.usage = usage;
+        }
+        const error = response && isObject(response.error) ? response.error : null;
+        reply.errorMessage =
+          error && typeof error.message === 'string' ? error.message : 'response failed';
         reply.terminal = true;
         break;
+      }
       default:
-        if (event.type === 'error') {
-          reply.errorMessage = event.error?.message ?? event.message ?? 'stream error';
+        if (type === 'error') {
+          const error = isObject(event.error) ? event.error : null;
+          const message =
+            typeof error?.message === 'string'
+              ? error.message
+              : typeof event.message === 'string'
+                ? event.message
+                : 'stream error';
+          reply.errorMessage = message;
         }
         break;
     }
+  });
+  reply.calls = [];
+  for (const key of order) {
+    const call = items.get(key);
+    if (call) reply.calls.push(call);
   }
-  reply.calls = order.flatMap(key => items.get(key) ?? []);
   if (reply.finishReason === 'stop' && reply.calls.length > 0) reply.finishReason = 'tool-calls';
+}
+
+function isValidAnthropicEvent(value: JsonObject): boolean {
+  if (typeof value.type !== 'string') return false;
+  if (!isNonNegativeIntOrNullish(value.index)) return false;
+  if (!isValidError(value.error)) return false;
+  const message = value.message;
+  if (message !== undefined && message !== null) {
+    if (!isObject(message)) return false;
+    if (
+      message.usage !== undefined &&
+      message.usage !== null &&
+      readUsage(message.usage) === INVALID
+    ) {
+      return false;
+    }
+  }
+  const block = value.content_block;
+  if (block !== undefined && block !== null) {
+    if (!isObject(block)) return false;
+    if (typeof block.type !== 'string') return false;
+    if (!isStringOrNullish(block.id) || !isStringOrNullish(block.name)) return false;
+  }
+  const delta = value.delta;
+  if (delta !== undefined && delta !== null) {
+    if (!isObject(delta)) return false;
+    if (
+      !isStringOrNullish(delta.type) ||
+      !isStringOrNullish(delta.text) ||
+      !isStringOrNullish(delta.partial_json) ||
+      !isStringOrNullish(delta.stop_reason)
+    ) {
+      return false;
+    }
+  }
+  if (value.usage !== undefined && value.usage !== null && readUsage(value.usage) === INVALID) {
+    return false;
+  }
+  return true;
 }
 
 // The Messages API streams one event per content block: a tool call is announced by
 // content_block_start (id and name) and its input arrives as input_json_delta fragments,
 // so the call is complete only once its block stops or the message ends.
-function parseAnthropic(data: string[], reply: MutableReply): void {
+function parseAnthropic(stream: string, reply: MutableReply): void {
   const calls = new Map<number, ProbeToolCall>();
-  for (const payload of data) {
+  scanSseData(stream, payload => {
     if (payload === '[DONE]') {
       note(reply, 'done');
-      continue;
+      return;
     }
-    const event = eventOf(AnthropicEventSchema, payload);
-    if (event === null) {
+    const event = parseJson(payload);
+    if (event === null || !isValidAnthropicEvent(event)) {
       note(reply, 'unparsed_event');
-      continue;
+      return;
     }
-    note(reply, event.type);
-    switch (event.type) {
-      case 'message_start':
-        if (event.message?.usage) reply.usage = tokensOf(event.message.usage);
+    const type = typeof event.type === 'string' ? event.type : '';
+    note(reply, type);
+    switch (type) {
+      case 'message_start': {
+        const message = isObject(event.message) ? event.message : null;
+        const usage = readUsage(message?.usage);
+        if (usage !== INVALID && usage !== null) reply.usage = usage;
         break;
-      case 'content_block_start':
-        if (event.content_block?.type === 'tool_use') {
-          calls.set(event.index ?? calls.size, {
-            name: event.content_block.name ?? '',
+      }
+      case 'content_block_start': {
+        const block = isObject(event.content_block) ? event.content_block : null;
+        if (block && block.type === 'tool_use') {
+          const index = typeof event.index === 'number' ? event.index : calls.size;
+          calls.set(index, {
+            name: typeof block.name === 'string' ? block.name : '',
             arguments: '',
           });
         }
         break;
+      }
       case 'content_block_delta': {
-        const index = event.index ?? 0;
-        if (event.delta?.text !== undefined) reply.text += event.delta.text;
-        if (event.delta?.partial_json !== undefined) {
-          const current = calls.get(index) ?? { name: '', arguments: '' };
-          calls.set(index, {
-            name: current.name,
-            arguments: current.arguments + event.delta.partial_json,
-          });
+        const index = typeof event.index === 'number' ? event.index : 0;
+        const delta = isObject(event.delta) ? event.delta : null;
+        if (delta) {
+          if (typeof delta.text === 'string') reply.text += delta.text;
+          if (typeof delta.partial_json === 'string') {
+            const current = calls.get(index) ?? { name: '', arguments: '' };
+            calls.set(index, {
+              name: current.name,
+              arguments: current.arguments + delta.partial_json,
+            });
+          }
         }
         break;
       }
       case 'message_delta': {
-        if (event.usage) {
+        const usage = readUsage(event.usage);
+        if (usage !== INVALID && usage !== null) {
           // The closing usage is the message's cumulative one: the gateway fills in the
           // input and cache counts only here, so it wins over `message_start`.
-          const usage = tokensOf(event.usage);
           reply.usage = {
             inputTokens: usage.inputTokens ?? reply.usage.inputTokens,
             cachedInputTokens: usage.cachedInputTokens ?? reply.usage.cachedInputTokens,
@@ -420,7 +632,8 @@ function parseAnthropic(data: string[], reply: MutableReply): void {
             costUsd: usage.costUsd ?? reply.usage.costUsd,
           };
         }
-        const stopReason = event.delta?.stop_reason;
+        const delta = isObject(event.delta) ? event.delta : null;
+        const stopReason = typeof delta?.stop_reason === 'string' ? delta.stop_reason : null;
         if (stopReason) {
           reply.finishReason =
             stopReason === 'tool_use'
@@ -436,13 +649,16 @@ function parseAnthropic(data: string[], reply: MutableReply): void {
       case 'message_stop':
         reply.terminal = true;
         break;
-      case 'error':
-        reply.errorMessage = event.error?.message ?? 'stream error';
+      case 'error': {
+        const error = isObject(event.error) ? event.error : null;
+        reply.errorMessage =
+          error && typeof error.message === 'string' ? error.message : 'stream error';
         break;
+      }
       default:
         break;
     }
-  }
+  });
   reply.calls = [...calls.entries()].sort(([a], [b]) => a - b).map(([, call]) => call);
   if (reply.calls.length > 0 && reply.finishReason === null) reply.finishReason = 'tool-calls';
 }
@@ -453,9 +669,8 @@ function parseAnthropic(data: string[], reply: MutableReply): void {
  */
 export function parseProbeStream(endpoint: ProbeEndpoint, stream: string): ProbeReply {
   const reply = emptyReply();
-  const data = sseData(stream);
-  if (endpoint === 'responses') parseResponses(data, reply);
-  else if (endpoint === 'anthropic') parseAnthropic(data, reply);
-  else parseChat(data, reply);
+  if (endpoint === 'responses') parseResponses(stream, reply);
+  else if (endpoint === 'anthropic') parseAnthropic(stream, reply);
+  else parseChat(stream, reply);
   return settle(reply);
 }

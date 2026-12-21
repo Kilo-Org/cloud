@@ -226,8 +226,8 @@
   },
   "login": {
     "welcome": "Üdvözlünk",
+    "subtitle": "Jelentkezz be a Kilo folytatásához.",
     "logo": "Kilo-logó",
-    "openSignInPageInBrowser": "Bejelentkezési oldal megnyitása böngészőben",
     "organizationUsesSso": "A szervezeted egyszeri bejelentkezést használ.",
     "continueWithSso": "Folytatás SSO-val",
     "useDifferentEmail": "Másik e-mail-cím használata",
@@ -241,11 +241,6 @@
     "codeArrivalHint": "Ha ezzel a címmel be lehet jelentkezni, a kód egy percen belül megérkezik.",
     "verifyCode": "Kód ellenőrzése",
     "resendCode": "Kód újraküldése",
-    "termsPrefix": "A folytatással elfogadod a ",
-    "termsInSentence": "Szolgáltatási feltételeket",
-    "terms": "Felhasználási feltételeket",
-    "termsConnector": " és a ",
-    "termsSuffix": ".",
     "moreSignInOptions": "További bejelentkezési lehetőségek",
     "passkeyCancelled": "A jelkulccsal történő bejelentkezést megszakították. Próbáld újra.",
     "passkeyNotFound": "Ehhez az eszközhöz nincs mentett jelkulcs. Jelentkezz be inkább Apple-lel, Google-lel vagy az e-mail-címeddel.",
@@ -258,7 +253,8 @@
     "codeSent": "Kód elküldve",
     "pleaseEnterEmail": "Add meg az e-mail-címedet.",
     "signInCodeField": "Bejelentkezési kód",
-    "or": "vagy"
+    "or": "vagy",
+    "termsLeadIn": "A folytatással elfogadod a következőket:"
   },
   "pendingLink": {
     "description": "A(z) {{email}} címet már használja egy fiók. Jelentkezz be annak egyik módszerével a(z) {{provider}} hozzáadásához.",
@@ -377,13 +373,6 @@
     },
     "signInMethods": {
       "title": "Bejelentkezési módok",
-      "unlink": "Leválasztás",
-      "unlinkProvider": "{{provider}} leválasztása",
-      "unlinkTitle": "Leválasztod a(z) {{provider}} fiókot?",
-      "unlinkMessage": "A(z) {{provider}} szolgáltatással többé nem tudsz bejelentkezni. A többi bejelentkezési módod változatlan marad.",
-      "unlinked": "{{provider}} leválasztva",
-      "lastMethod": "Nem tudod leválasztani az egyetlen bejelentkezési módodat. Előbb kapcsolj össze egy másik módot.",
-      "notLinked": "A(z) {{provider}} már nincs összekapcsolva a fiókoddal.",
       "linkAnother": "Másik szolgáltató összekapcsolása",
       "linkAnotherSubtitle": "Megnyitja az összekapcsolt fiókok oldalát a kilo.ai-on",
       "emptyTitle": "Nincsenek bejelentkezési módok",
@@ -3337,11 +3326,9 @@
     "aiProvidersTitle": "AI-modellek szolgáltatói",
     "gatewayTitle": "Kilo Gateway (a háttérrendszerünk)",
     "crashReportingTitle": "Összeomlások jelentése",
-    "crashReportingNote": "Az összeomlási jelentések csak akkor tartalmaznak képernyőfelvételt, ha bekapcsolod az opcionális megosztást (lásd alább). A képernyő nézethierarchiáját soha nem rögzítjük.",
+    "crashReportingNote": "Az összeomlási jelentések soha nem tartalmaznak képernyőfelvételt vagy a képernyő nézethierarchiáját.",
     "productAnalyticsTitle": "Használati elemzések",
     "productAnalyticsNote": "Az utasításaid és beszélgetéseid tartalmát nem küldjük el a használati elemzésekhez.",
-    "errorScreenshotsTitle": "Képernyőképek hibákról és munkamenetek visszajátszása",
-    "errorScreenshotsNote": "Küldés előtt minden szöveget és képet kitakarunk az eszközödön.",
     "installAttributionTitle": "Telepítés forrásának azonosítása",
     "voiceTranscriptionTitle": "Hangátírás",
     "retentionPrefix": "A megőrzési időkről, a jogaidról és az elérhetőségekről itt olvashatsz:",
@@ -3379,12 +3366,6 @@
     "productAnalyticsWhat": "Az alkalmazás eseményei (megnyitások, megtekintett képernyők, használt funkciók), az eszköz típusa és az alkalmazás verziója.",
     "productAnalyticsWhy": "Az alkalmazás teljesítményének mérése és a funkciók használatának megértése.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Kitakart képernyőképek a hibákról, valamint kitakart felvételek a munkamenetek kis részéről.",
-    "errorScreenshotsWhy": "Annak ellenőrzése, hogy mit mutatott az alkalmazás a hiba idején.",
-    "performanceProfilingTitle": "Teljesítményprofilozás",
-    "performanceProfilingWhat": "CPU-profilok a munkamenetek kis mintájából, függvénynevekkel és hívásvermekkel együtt.",
-    "performanceProfilingWhy": "Az alkalmazást lelassító kód megtalálása és kijavítása.",
-    "performanceProfilingNote": "A profilok függvényneveket és hívásvermeket rögzítenek, az utasításaidat vagy a beszélgetéseid tartalmát soha.",
     "installAttributionWhat": "Telepítési forrás és kampányazonosítók.",
     "installAttributionWhy": "Annak megismerése, hogy milyen csatornákon érkeznek az új felhasználók.",
     "installAttributionWho": "AppsFlyer.",
@@ -3897,7 +3878,8 @@
     "signInTimedOut": "A bejelentkezés időtúllépés miatt megszakadt. Próbáld újra.",
     "tooManySignInAttempts": "Túl sok bejelentkezési kísérlet történt. Várj egy kicsit, majd próbáld újra.",
     "emailLinkSent": "Elküldtük a bejelentkezési linket az e-mail-címedre. Nyisd meg a bejelentkezéshez, vagy válaszd ezt: „$t(login.moreSignInOptions)”.",
-    "emailCodesStopped": "A bejelentkezési kódok átmenetileg nem elérhetők ehhez az e-mail-címhez. Használd a beérkező leveleidben lévő bejelentkezési linket, vagy válaszd ezt: „$t(login.moreSignInOptions)”."
+    "emailCodesStopped": "A bejelentkezési kódok átmenetileg nem elérhetők ehhez az e-mail-címhez. Használd a beérkező leveleidben lévő bejelentkezési linket, vagy válaszd ezt: „$t(login.moreSignInOptions)”.",
+    "grantLimit": "Túl sok aktív bejelentkezés. Jelentkezz ki egy eszközről a app.kilo.ai/account/sessions oldalon, és próbáld újra körülbelül 20 perc múlva."
   },
   "models": {
     "auto": {
@@ -4978,7 +4960,23 @@
     "historyPartialNotice": "A(z) {{date}} előtti használat még nem érhető el, ezért ezek az összesítések hiányosak lehetnek.",
     "historyNotBuiltNotice": "A használati előzmények még nem érhetők el.",
     "viewDetails": "Használati részletek megtekintése",
-    "orgSelfEntryTitle": "Saját használatod"
+    "orgSelfEntryTitle": "Saját használatod",
+    "viewPicker": "Használati nézet",
+    "compute": {
+      "title": "Számítási költségek",
+      "groupPicker": "Számítási költségek csoportosítása",
+      "byDay": "Nap szerint",
+      "bySession": "Munkamenet szerint",
+      "payerPersonal": "Személyes fiók",
+      "payerNotice": "Fizető: {{payer}}. A modellköltségek külön vannak felsorolva. A dátumok UTC szerintiek.",
+      "emptyTitle": "Ebben az időszakban nincsenek számítási költségek.",
+      "truncated": "További költségek érhetők el. Válassz rövidebb időtartományt a megtekintésükhöz.",
+      "sharedSession": "Megosztott vagy hozzá nem rendelt számítás",
+      "unassignedMember": "Nincs hozzárendelve",
+      "page": "{{page}}. oldal · Legfeljebb 100 sor",
+      "previous": "Előző",
+      "next": "Következő"
+    }
   },
   "integrations": {
     "title": "Integrációk",
@@ -5246,5 +5244,24 @@
       "notifications": "értesítések|riasztások",
       "privacy": "analitika|követés|adatvédelem"
     }
+  },
+  "codingPlans": {
+    "title": "Kódolási csomagok",
+    "profileSubtitle": "Kódolási csomag-előfizetéseid megtekintése",
+    "intro": "A Kilo kreditekkel fizetett szolgáltatói csomagok.",
+    "emptyTitle": "Nincsenek kódolási csomagok",
+    "emptyDescription": "Az előfizetett kódolási csomagok itt jelennek meg.",
+    "sectionLive": "Aktív csomagok",
+    "sectionEnded": "Lejárt csomagok",
+    "statusCanceled": "Lemondva",
+    "priceMonthly": "{{amount}} havonta",
+    "priceForDays": "{{amount}} minden {{days}} napban",
+    "billingDateEndedAt": "Befejeződött",
+    "billingDateGraceExpires": "A türelmi idő lejár",
+    "billingDateAccessEnds": "A hozzáférés megszűnik",
+    "billingDateRenewsAt": "Megújul",
+    "attentionPastDue": "A fizetés rendezése szükséges {{date}} előtt.",
+    "attentionPendingCancellation": "A hozzáférés {{date}} végéig aktív marad.",
+    "staleRefresh": "Nem sikerült frissíteni a kódolási csomagjaidat."
   }
 }

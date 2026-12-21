@@ -1,4 +1,5 @@
 import { allow_fake_login } from '@kilocode/web-shared/lib/constants';
+import { CLAUDE_SIGN_IN_CLIENT_ID } from '@kilocode/web-shared/lib/auth/claude/config';
 import { getAuthPageProps } from '@/lib/auth/auth-page-wrapper';
 import { AuthPageLayout } from '@/components/auth/AuthPageLayout';
 import { SignInForm } from '@/components/auth/SignInForm';
@@ -37,6 +38,7 @@ export async function NextAuthSignInPage({
           ssoMode={ssoMode}
           emailOnly={ssoMode}
           accountMismatch={accountMismatch}
+          claudeSignInConfigured={Boolean(CLAUDE_SIGN_IN_CLIENT_ID)}
         />
       </div>
     </AuthPageLayout>

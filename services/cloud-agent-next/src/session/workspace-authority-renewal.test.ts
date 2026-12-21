@@ -21,7 +21,11 @@ vi.mock('../secrets.js', () => ({
   readCloudAgentNextSecret: async () => 'fixture-secret',
 }));
 
-const { renewWorkspaceAuthorityForUserSend } = await import('./workspace-authority-renewal.js');
+const {
+  invalidateAllWorkspaceAuthorityStatuses,
+  invalidateWorkspaceAuthorityStatus,
+  renewWorkspaceAuthorityForUserSend,
+} = await import('./workspace-authority-renewal.js');
 
 const userId = 'oauth/owner';
 const workspaceSessionId = 'workspace_12345678-1234-4234-8234-123456789abc';
@@ -42,13 +46,21 @@ const userAdmission = token({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  invalidateAllWorkspaceAuthorityStatuses();
   describeWorkspace.mockResolvedValue({
     state: 'expired',
     authorizationId: '12345678-1234-4234-8234-123456789abc',
     worktreeId: 'worktree_12345678-1234-4234-8234-123456789abc',
     organizationId: null,
+    delegationExpiresAt: null,
   });
-  createAuthorization.mockResolvedValue({ authorization: { id: 'fresh' }, token: 'runtime' });
+  createAuthorization.mockResolvedValue({
+    authorization: {
+      id: 'fresh',
+      delegationExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    },
+    token: 'runtime',
+  });
   reauthorize.mockResolvedValue({ status: 'renewed' });
 });
 
@@ -151,5 +163,180 @@ describe('workspace authority renewal on a user send', () => {
       workspaceSessionId: undefined,
     });
     expect(describeWorkspace).not.toHaveBeenCalled();
+  });
+
+  it('awaits the renewal commit before resolving even when waitUntil is available', async () => {
+    let finish!: (value: unknown) => void;
+    describeWorkspace.mockReturnValueOnce(
+      new Promise(resolve => {
+        finish = resolve;
+      })
+    );
+    const waitUntil = vi.fn();
+    let settled = false;
+    const renewal = renewWorkspaceAuthorityForUserSend({
+      env,
+      ctx: { waitUntil },
+      userId,
+      authToken: userAdmission,
+      workspaceSessionId,
+    }).then(() => {
+      settled = true;
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    finish({
+      state: 'expired',
+      authorizationId: '12345678-1234-4234-8234-123456789abc',
+      worktreeId: 'worktree_12345678-1234-4234-8234-123456789abc',
+      organizationId: null,
+      delegationExpiresAt: null,
+    });
+    await renewal;
+    expect(settled).toBe(true);
+    expect(reauthorize).toHaveBeenCalledOnce();
+    expect(waitUntil).not.toHaveBeenCalled();
+  });
+
+  it('caches active workspace descriptions and bounds eviction to 1024 entries', async () => {
+    const active = {
+      state: 'active' as const,
+      authorizationId: 'authorization-1',
+      worktreeId: null,
+      organizationId: null,
+      delegationExpiresAt: new Date(Date.now() + 24 * 3600_000).toISOString(),
+    };
+    describeWorkspace.mockResolvedValue(active);
+    const decodedClaims = jwt.decode(userAdmission);
+    const send = (workspace: string) =>
+      renewWorkspaceAuthorityForUserSend({
+        env,
+        userId,
+        authToken: userAdmission,
+        decodedClaims,
+        workspaceSessionId: workspace,
+      });
+    await send(workspaceSessionId);
+    await send(workspaceSessionId);
+    expect(describeWorkspace).toHaveBeenCalledTimes(1);
+    for (let index = 0; index < 1024; index++) {
+      await send(`workspace_${String(index).padStart(8, '0')}-0000-4000-8000-000000000000`);
+    }
+    await send(workspaceSessionId);
+    expect(describeWorkspace).toHaveBeenCalledTimes(1026);
+  });
+
+  it('invalidates a cached workspace description explicitly', async () => {
+    describeWorkspace.mockResolvedValue({
+      state: 'active',
+      authorizationId: 'authorization-1',
+      worktreeId: null,
+      organizationId: null,
+      delegationExpiresAt: new Date(Date.now() + 24 * 3600_000).toISOString(),
+    });
+    const send = () =>
+      renewWorkspaceAuthorityForUserSend({
+        env,
+        userId,
+        authToken: userAdmission,
+        workspaceSessionId,
+      });
+    await send();
+    await send();
+    expect(describeWorkspace).toHaveBeenCalledTimes(1);
+    invalidateWorkspaceAuthorityStatus(userId, workspaceSessionId);
+    await send();
+    expect(describeWorkspace).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not cache a transient renewal failure', async () => {
+    createAuthorization.mockRejectedValueOnce(new Error('membership unavailable'));
+    const send = () =>
+      renewWorkspaceAuthorityForUserSend({
+        env,
+        userId,
+        authToken: userAdmission,
+        workspaceSessionId,
+      });
+    await send();
+    describeWorkspace.mockResolvedValue({
+      state: 'active',
+      authorizationId: 'authorization-1',
+      worktreeId: null,
+      organizationId: null,
+      delegationExpiresAt: new Date(Date.now() + 24 * 3600_000).toISOString(),
+    });
+    await send();
+    expect(describeWorkspace).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not serve a cached active status after its delegation expires', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const start = new Date('2026-01-01T00:00:00.000Z');
+      vi.setSystemTime(start);
+      const active = {
+        state: 'active' as const,
+        authorizationId: 'authorization-1',
+        worktreeId: null,
+        organizationId: null,
+        delegationExpiresAt: new Date(start.getTime() + 1_000).toISOString(),
+      };
+      describeWorkspace.mockResolvedValue(active);
+      const send = () =>
+        renewWorkspaceAuthorityForUserSend({
+          env,
+          userId,
+          authToken: userAdmission,
+          decodedClaims: jwt.decode(userAdmission),
+          workspaceSessionId,
+        });
+      await send();
+      expect(describeWorkspace).toHaveBeenCalledTimes(1);
+      vi.setSystemTime(start.getTime() + 500);
+      await send();
+      expect(describeWorkspace).toHaveBeenCalledTimes(1);
+      vi.setSystemTime(start.getTime() + 1_000);
+      describeWorkspace.mockResolvedValue({ ...active, state: 'expired' });
+      await send();
+      expect(describeWorkspace).toHaveBeenCalledTimes(2);
+      expect(createAuthorization).toHaveBeenCalledTimes(1);
+      expect(reauthorize).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps an unrelated workspace renewal cached and coalesced after another is invalidated', async () => {
+    const otherWorkspace = 'workspace_22345678-1234-4234-8234-123456789abc';
+    let finish!: (value: unknown) => void;
+    const pending = new Promise(resolve => {
+      finish = resolve;
+    });
+    describeWorkspace.mockReturnValueOnce(pending);
+    const send = (workspace: string) =>
+      renewWorkspaceAuthorityForUserSend({
+        env,
+        userId,
+        authToken: userAdmission,
+        decodedClaims: jwt.decode(userAdmission),
+        workspaceSessionId: workspace,
+      });
+    const first = send(otherWorkspace);
+    const second = send(otherWorkspace);
+    invalidateWorkspaceAuthorityStatus(userId, workspaceSessionId);
+    const third = send(otherWorkspace);
+    expect(describeWorkspace).toHaveBeenCalledTimes(1);
+    finish({
+      state: 'active',
+      authorizationId: 'authorization-1',
+      worktreeId: null,
+      organizationId: null,
+      delegationExpiresAt: new Date(Date.now() + 24 * 3600_000).toISOString(),
+    });
+    await Promise.all([first, second, third]);
+    await send(otherWorkspace);
+    expect(describeWorkspace).toHaveBeenCalledTimes(1);
   });
 });

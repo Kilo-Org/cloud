@@ -13,6 +13,7 @@ identity:
   repositoryOwnerId: '201822503'
   environment: production
   refs: [refs/heads/main]
+  requireRefProtected: true
   # The one workflow whose job may mint this token: deploy-sts.yml, called by
   # deploy-workers.yml's ordered job and by worker-version-deploy.yml's pin.
   jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/deploy-sts.yml@refs/heads/main]

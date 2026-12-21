@@ -69,7 +69,12 @@ const { handleFetch } = jest.requireActual<{
 const { handleQueue } = jest.requireActual<{
   handleQueue: (
     batch: { queue: string; messages: QueueMessage[]; ackAll: jest.Mock; retryAll: jest.Mock },
-    env: { USAGE_WRITER_URL: string; STS_ENVIRONMENT: 'development'; STS: StsBinding }
+    env: {
+      USAGE_WRITER_URL: string;
+      STS_ENVIRONMENT: 'development';
+      STS: StsBinding;
+      STS_BROKER_CALLER_HMAC_KEY: string;
+    }
   ) => Promise<void>;
 }>('../../../../../services/usage-ingest/src/consume-usage');
 
@@ -179,6 +184,7 @@ describe('Enkrypt usage from the gateway through the usage queue', () => {
           USAGE_WRITER_URL: `${WRITER_ORIGIN}/api/internal/usage/record`,
           STS_ENVIRONMENT: 'development',
           STS: sts.binding,
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         }
       );
 

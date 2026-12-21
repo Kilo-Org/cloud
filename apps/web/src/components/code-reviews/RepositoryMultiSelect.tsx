@@ -21,6 +21,7 @@ export type RepositoryMultiSelectProps<TId extends RepositoryId = number> = {
   selectedIds: TId[];
   onSelectionChange: (selectedIds: TId[]) => void;
   renderRepositoryAccessory?: (repository: Repository<TId>) => React.ReactNode;
+  disabled?: boolean;
 };
 
 export function RepositoryMultiSelect<TId extends RepositoryId = number>({
@@ -28,6 +29,7 @@ export function RepositoryMultiSelect<TId extends RepositoryId = number>({
   selectedIds,
   onSelectionChange,
   renderRepositoryAccessory,
+  disabled = false,
 }: RepositoryMultiSelectProps<TId>) {
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -39,6 +41,7 @@ export function RepositoryMultiSelect<TId extends RepositoryId = number>({
   }, [repositories, searchQuery]);
 
   const handleToggle = (repoId: TId) => {
+    if (disabled) return;
     const newSelection = selectedIds.includes(repoId)
       ? selectedIds.filter(id => id !== repoId)
       : [...selectedIds, repoId];
@@ -47,10 +50,12 @@ export function RepositoryMultiSelect<TId extends RepositoryId = number>({
   };
 
   const handleSelectAll = () => {
+    if (disabled) return;
     onSelectionChange(repositories.map(repo => repo.id));
   };
 
   const handleDeselectAll = () => {
+    if (disabled) return;
     onSelectionChange([]);
   };
 
@@ -64,9 +69,11 @@ export function RepositoryMultiSelect<TId extends RepositoryId = number>({
         <Input
           type="text"
           placeholder="Search repositories..."
+          aria-label="Search repositories"
           value={searchQuery}
           onChange={e => setSearchQuery(e.target.value)}
-          className="pl-9"
+          disabled={disabled}
+          className="min-h-11 pl-9 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
         />
       </div>
 
@@ -76,8 +83,8 @@ export function RepositoryMultiSelect<TId extends RepositoryId = number>({
           size="sm"
           variant="outline"
           onClick={handleSelectAll}
-          disabled={isAllSelected}
-          className="text-xs"
+          disabled={disabled || isAllSelected}
+          className="min-h-11 text-xs focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
         >
           Select All
         </Button>
@@ -86,8 +93,8 @@ export function RepositoryMultiSelect<TId extends RepositoryId = number>({
           size="sm"
           variant="outline"
           onClick={handleDeselectAll}
-          disabled={isNoneSelected}
-          className="text-xs"
+          disabled={disabled || isNoneSelected}
+          className="min-h-11 text-xs focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
         >
           Deselect All
         </Button>
@@ -96,7 +103,7 @@ export function RepositoryMultiSelect<TId extends RepositoryId = number>({
       <div className="border-border bg-background h-64 overflow-y-auto rounded-md border">
         <div className="space-y-3 p-4">
           {filteredRepositories.length === 0 ? (
-            <div className="text-muted-foreground py-8 text-center text-sm">
+            <div role="status" className="text-muted-foreground py-8 text-center text-sm">
               {searchQuery ? 'No repositories match your search' : 'No repositories available'}
             </div>
           ) : (
@@ -107,7 +114,7 @@ export function RepositoryMultiSelect<TId extends RepositoryId = number>({
                 <div
                   key={repo.id}
                   className={cn(
-                    'hover:bg-accent flex items-center gap-3 rounded-md p-2 transition-colors',
+                    'hover:bg-accent flex min-h-11 items-center gap-3 rounded-md px-2 transition-colors motion-reduce:transition-none sm:min-h-9',
                     isChecked && 'bg-accent text-accent-foreground'
                   )}
                 >
@@ -115,15 +122,20 @@ export function RepositoryMultiSelect<TId extends RepositoryId = number>({
                     id={`repo-${repo.id}`}
                     checked={isChecked}
                     onCheckedChange={() => handleToggle(repo.id)}
+                    disabled={disabled}
+                    className="shrink-0"
                   />
                   <label
                     htmlFor={`repo-${repo.id}`}
-                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-sm"
+                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 self-stretch text-sm"
                   >
                     {repo.private ? (
-                      <Lock className="text-primary h-3.5 w-3.5 shrink-0" />
+                      <Lock className="text-primary h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                     ) : (
-                      <Unlock className="text-muted-foreground h-3.5 w-3.5 shrink-0" />
+                      <Unlock
+                        className="text-muted-foreground h-3.5 w-3.5 shrink-0"
+                        aria-hidden="true"
+                      />
                     )}
                     <span className="truncate font-mono">{repo.full_name}</span>
                     {renderRepositoryAccessory?.(repo)}

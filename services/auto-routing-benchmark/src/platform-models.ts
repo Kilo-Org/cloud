@@ -220,13 +220,79 @@ export function catalogUsageCostUsd(
   );
 }
 
+type CatalogCacheEntry = {
+  catalog: z.infer<typeof BenchmarkModelCatalogSchema>;
+  expiresAt: number;
+};
+
+const CATALOG_CACHE_TTL_MS = 30_000;
+const CATALOG_CACHE_MAX_ENTRIES = 32;
+
+let catalogCacheGeneration = 0;
+let catalogCaches = new WeakMap<typeof fetch, Map<string, CatalogCacheEntry>>();
+
+/**
+ * Drop every cached remote catalog, including preventing in-flight lookups from repopulating.
+ * Resolved plain-data catalogs only are cached; in-flight promises are never shared across calls
+ * because Worker isolates forbid reusing another request's fetch-backed promise.
+ */
+export function invalidateBenchmarkModelCatalogCache(): void {
+  catalogCacheGeneration += 1;
+  catalogCaches = new WeakMap();
+}
+
+function catalogCacheBucket(fetchImpl: typeof fetch): Map<string, CatalogCacheEntry> {
+  let bucket = catalogCaches.get(fetchImpl);
+  if (!bucket) {
+    bucket = new Map();
+    catalogCaches.set(fetchImpl, bucket);
+  }
+  return bucket;
+}
+
+function touchCatalogCacheEntry(
+  bucket: Map<string, CatalogCacheEntry>,
+  key: string,
+  entry: CatalogCacheEntry
+): void {
+  bucket.delete(key);
+  bucket.set(key, entry);
+}
+
+function evictCatalogCacheEntries(bucket: Map<string, CatalogCacheEntry>): void {
+  while (bucket.size > CATALOG_CACHE_MAX_ENTRIES) {
+    const oldest = bucket.keys().next().value;
+    if (oldest === undefined) return;
+    bucket.delete(oldest);
+  }
+}
+
 export async function fetchBenchmarkModelCatalog(
   env: { KILO_WEB_API_BASE_URL: string },
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = fetch,
+  options: { bypassCache?: boolean } = {}
 ): Promise<z.infer<typeof BenchmarkModelCatalogSchema>> {
-  const response = await fetchImpl(new URL('/api/openrouter/models', env.KILO_WEB_API_BASE_URL), {
-    signal: AbortSignal.timeout(10_000),
-  });
+  const bucket = catalogCacheBucket(fetchImpl);
+  const url = new URL('/api/openrouter/models', env.KILO_WEB_API_BASE_URL);
+  const key = url.href;
+  if (!options.bypassCache) {
+    const existing = bucket.get(key);
+    if (existing) {
+      if (existing.expiresAt > Date.now()) {
+        touchCatalogCacheEntry(bucket, key, existing);
+        return existing.catalog;
+      }
+      bucket.delete(key);
+    }
+  }
+  const generation = catalogCacheGeneration;
+  const response = await fetchImpl(url, { signal: AbortSignal.timeout(10_000) });
   if (!response.ok) throw new Error(`benchmark model catalog failed: HTTP ${response.status}`);
-  return BenchmarkModelCatalogSchema.parse(await response.json());
+  const catalog = BenchmarkModelCatalogSchema.parse(await response.json());
+  if (generation === catalogCacheGeneration && catalogCaches.get(fetchImpl) === bucket) {
+    bucket.delete(key);
+    bucket.set(key, { catalog, expiresAt: Date.now() + CATALOG_CACHE_TTL_MS });
+    evictCatalogCacheEntries(bucket);
+  }
+  return catalog;
 }

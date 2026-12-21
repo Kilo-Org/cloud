@@ -2,10 +2,17 @@ import {
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
 } from '@kilocode/uts-contracts';
-import { and, eq, gt, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { clientNetwork } from '../signin/rate-store';
 import type { UtsDb } from '../db/client';
+import {
+  botRuntimeGrantTable,
+  botRuntimeLeaseColumns,
+  botRuntimeLeasePredicates,
+  botRuntimeLeaseTable,
+  botRuntimePepperTable,
+} from '../exchange/bot-runtime-authority';
 import {
   accounts,
   authorizationCodes,
@@ -145,31 +152,46 @@ export async function accountSessionTarget(
   db: UtsDb,
   input: { accountId: string; grantId: string }
 ) {
-  const [browser] = await db
-    .select({
-      connection: browserSessions.ssoConnectionId,
-      organization: browserSessions.ssoOrganizationId,
-    })
-    .from(browserSessions)
-    .where(
-      and(eq(browserSessions.id, input.grantId), eq(browserSessions.accountId, input.accountId))
-    );
-  if (browser !== undefined) return browser;
-  const [grant] = await db
-    .select({
-      connection: refreshGrants.selectedSsoConnection,
-      organization: refreshGrants.selectedSsoOrganization,
-    })
-    .from(refreshGrants)
-    .where(and(eq(refreshGrants.id, input.grantId), eq(refreshGrants.accountId, input.accountId)));
-  return grant ?? null;
+  const { rows } = await db.execute<{
+    connection: string | null;
+    organization: string | null;
+  }>(sql`
+    select connection, organization from (
+      select ${browserSessions.ssoConnectionId} as connection,
+        ${browserSessions.ssoOrganizationId} as organization,
+        0 as priority
+      from ${browserSessions}
+      where ${browserSessions.id} = ${input.grantId}
+        and ${browserSessions.accountId} = ${input.accountId}
+      union all
+      select ${refreshGrants.selectedSsoConnection} as connection,
+        ${refreshGrants.selectedSsoOrganization} as organization,
+        1 as priority
+      from ${refreshGrants}
+      where ${refreshGrants.id} = ${input.grantId}
+        and ${refreshGrants.accountId} = ${input.accountId}
+    ) as targets
+    order by priority asc
+    limit 1
+  `);
+  const [row] = rows;
+  return row === undefined
+    ? null
+    : {
+        connection: row.connection,
+        organization: row.organization,
+      };
 }
 
-/** The session and original WorkOS connection an authorization code's browser session names. */
+/**
+ * The account, organization, session and original WorkOS connection an authorization code binds,
+ * read in one lookup before its transaction without joining the account row.
+ */
 export async function codeSessionTarget(db: UtsDb, codeHash: Uint8Array) {
   const [row] = await db
     .select({
-      accountId: browserSessions.accountId,
+      accountId: authorizationCodes.accountId,
+      orgId: authorizationCodes.orgId,
       connection: browserSessions.ssoConnectionId,
       organization: browserSessions.ssoOrganizationId,
     })
@@ -191,16 +213,23 @@ export async function browserSessionConnectionById(db: UtsDb, sessionId: string)
   return row ?? null;
 }
 
-/** The WorkOS connection a ticket's source (browser session or refresh grant) carries. */
-export async function ticketSessionConnection(db: UtsDb, ticketHash: Uint8Array) {
+/**
+ * The account, organization and source WorkOS connection a ticket binds, read in one lookup
+ * before its transaction.
+ */
+export async function ticketAuthorityTarget(db: UtsDb, ticketHash: Uint8Array) {
   const [row] = await db
     .select({
+      accountId: tickets.accountId,
+      orgId: tickets.orgId,
       connection: sql<
         string | null
       >`coalesce(${browserSessions.ssoConnectionId}, ${refreshGrants.selectedSsoConnection})`,
-      organization: sql<
-        string | null
-      >`coalesce(${browserSessions.ssoOrganizationId}, ${refreshGrants.selectedSsoOrganization})`,
+      status: tickets.status,
+      unexpired: sql<boolean>`${tickets.expiresAt} > now()`,
+      audience: tickets.audience,
+      purpose: tickets.purpose,
+      resource: tickets.resource,
     })
     .from(tickets)
     .leftJoin(browserSessions, eq(browserSessions.id, tickets.webSessionId))
@@ -209,16 +238,22 @@ export async function ticketSessionConnection(db: UtsDb, ticketHash: Uint8Array)
   return row ?? null;
 }
 
-/** The WorkOS connection a preview session's parent browser session carries. */
-export async function previewSessionConnection(db: UtsDb, credentialHash: Uint8Array) {
+/**
+ * The account, organization and parent browser-session WorkOS connection a preview session
+ * binds, read in one lookup before its transaction. `sessionId` distinguishes a missing parent
+ * browser session (null) from a parent whose SSO connection is null.
+ */
+export async function previewSessionAuthorityTarget(db: UtsDb, credentialHash: Uint8Array) {
   const [row] = await db
     .select({
+      accountId: tickets.accountId,
+      orgId: tickets.orgId,
+      sessionId: browserSessions.id,
       connection: browserSessions.ssoConnectionId,
-      organization: browserSessions.ssoOrganizationId,
     })
     .from(previewSessions)
     .innerJoin(tickets, eq(tickets.ticketHash, previewSessions.ticketHash))
-    .innerJoin(browserSessions, eq(browserSessions.id, tickets.webSessionId))
+    .leftJoin(browserSessions, eq(browserSessions.id, tickets.webSessionId))
     .where(eq(previewSessions.credentialHash, bytes(credentialHash)));
   return row ?? null;
 }
@@ -246,15 +281,6 @@ export async function sidebarSessionConnection(db: UtsDb, grantId: string) {
     .from(workspaceSidebarGrants)
     .innerJoin(browserSessions, eq(browserSessions.id, workspaceSidebarGrants.browserSessionId))
     .where(eq(workspaceSidebarGrants.id, grantId));
-  return row ?? null;
-}
-
-/** The account and organization a ticket binds. */
-export async function ticketBinding(db: UtsDb, ticketHash: Uint8Array): Promise<OrgBinding | null> {
-  const [row] = await db
-    .select({ accountId: tickets.accountId, orgId: tickets.orgId })
-    .from(tickets)
-    .where(eq(tickets.ticketHash, bytes(ticketHash)));
   return row ?? null;
 }
 
@@ -367,10 +393,26 @@ export async function thirdPartyBindingByToken(
       };
 }
 
-/** The account and organization a sandbox grant binds. */
-export async function sandboxGrantBinding(db: UtsDb, grantId: string): Promise<OrgBinding | null> {
+/** The account, organization and terminal state a sandbox grant binds before its transaction. */
+export type SandboxGrantBinding = OrgBinding & {
+  status: 'active' | 'ended';
+  expired: boolean;
+  allowedScopes: string[];
+};
+
+/** The account, organization and terminal state a sandbox grant binds. */
+export async function sandboxGrantBinding(
+  db: UtsDb,
+  grantId: string
+): Promise<SandboxGrantBinding | null> {
   const [row] = await db
-    .select({ accountId: sandboxGrants.accountId, orgId: sandboxGrants.orgId })
+    .select({
+      accountId: sandboxGrants.accountId,
+      orgId: sandboxGrants.orgId,
+      status: sandboxGrants.status,
+      expired: sql<boolean>`${sandboxGrants.expiresAt} <= clock_timestamp()`,
+      allowedScopes: sandboxGrants.allowedScopes,
+    })
     .from(sandboxGrants)
     .where(eq(sandboxGrants.id, grantId));
   return row ?? null;
@@ -391,10 +433,48 @@ export async function sandboxSessionBinding(
 /** The account and organization a workflow grant binds. */
 export async function workflowGrantBinding(db: UtsDb, grantId: string): Promise<OrgBinding | null> {
   const [row] = await db
-    .select({ accountId: workflowGrants.accountId, orgId: workflowGrants.orgId })
+    .select({
+      accountId: workflowGrants.accountId,
+      orgId: workflowGrants.orgId,
+      ssoConnectionId: sql<
+        string | null
+      >`coalesce(${workSources.ssoConnectionId}, ${workflowGrants.ssoConnectionId})`,
+    })
     .from(workflowGrants)
+    .leftJoin(workSources, eq(workSources.grantId, workflowGrants.id))
     .where(eq(workflowGrants.id, grantId.toLowerCase()));
   return row ?? null;
+}
+
+/** The bindings of several workflow grants, read in one lookup keyed by lowercased grant id. */
+export async function workflowGrantBindings(
+  db: UtsDb,
+  grantIds: readonly string[]
+): Promise<Map<string, OrgBinding>> {
+  const ids = [...new Set(grantIds.map(grantId => grantId.toLowerCase()))];
+  if (ids.length === 0) return new Map();
+  const rows = await db
+    .select({
+      id: workflowGrants.id,
+      accountId: workflowGrants.accountId,
+      orgId: workflowGrants.orgId,
+      ssoConnectionId: sql<
+        string | null
+      >`coalesce(${workSources.ssoConnectionId}, ${workflowGrants.ssoConnectionId})`,
+    })
+    .from(workflowGrants)
+    .leftJoin(workSources, eq(workSources.grantId, workflowGrants.id))
+    .where(inArray(workflowGrants.id, ids));
+  return new Map(
+    rows.map(row => [
+      row.id.toLowerCase(),
+      {
+        accountId: row.accountId,
+        orgId: row.orgId,
+        ssoConnectionId: row.ssoConnectionId,
+      },
+    ])
+  );
 }
 
 /**
@@ -486,19 +566,6 @@ export async function workSourceChain(db: UtsDb, grantId: string): Promise<OrgBi
   return row.parentAccountId === null
     ? [self]
     : [self, { accountId: row.parentAccountId, orgId: row.parentOrgId }];
-}
-
-/** The organization a preview session's ticket binds. */
-export async function previewSessionBinding(
-  db: UtsDb,
-  credentialHash: Uint8Array
-): Promise<OrgBinding | null> {
-  const [row] = await db
-    .select({ accountId: tickets.accountId, orgId: tickets.orgId })
-    .from(previewSessions)
-    .innerJoin(tickets, eq(tickets.ticketHash, previewSessions.ticketHash))
-    .where(eq(previewSessions.credentialHash, bytes(credentialHash)));
-  return row ?? null;
 }
 
 /** The primary address of an account, read before the transaction that settles its mailbox. */
@@ -612,33 +679,117 @@ export async function deviceFamilyBinding(
   };
 }
 
-/** The run a Discord stream reference or ticket names, for its grant's authority. */
-export async function discordRunIdOf(
+export type DiscordStreamAuthorityTarget = {
+  runId: string;
+  grantId: string;
+  subject: string;
+  organizationId: string | null;
+  purpose: string;
+  scope: string;
+  target: string;
+  ssoConnectionId: string | null;
+  ssoOrganizationId: string | null;
+};
+
+export type DiscordStreamIssueTarget = DiscordStreamAuthorityTarget & {
+  payerId: string;
+  payerOrg: string | null;
+};
+
+/**
+ * The immutable run and work-source target a Discord stream reference or live ticket names, read
+ * in one unlocked lookup before its transaction. A missing, revoked, expired, consumed or
+ * superseded stream answers null here, so it never triggers an authority read or a transaction.
+ */
+export function readDiscordStreamTarget(
   db: UtsDb,
+  environment: string,
+  input: { reference: string }
+): Promise<DiscordStreamIssueTarget | null>;
+export function readDiscordStreamTarget(
+  db: UtsDb,
+  environment: string,
+  input: { ticketHash: Uint8Array; runId: string }
+): Promise<DiscordStreamAuthorityTarget | null>;
+export async function readDiscordStreamTarget(
+  db: UtsDb,
+  environment: string,
   input: { reference: string } | { ticketHash: Uint8Array; runId: string }
-): Promise<string | null> {
+): Promise<DiscordStreamIssueTarget | DiscordStreamAuthorityTarget | null> {
+  const predicates = botRuntimeLeasePredicates(db, environment, 'discord-bot');
   if ('reference' in input) {
     const [row] = await db
-      .select({ runId: discordRunStreams.runId })
+      .select({
+        ...botRuntimeLeaseColumns,
+        runId: discordRunStreams.runId,
+        payerId: discordRunStreams.payerId,
+        payerOrg: discordRunStreams.payerOrg,
+      })
       .from(discordRunStreams)
-      .where(eq(discordRunStreams.reference, input.reference));
-    return row?.runId ?? null;
+      .innerJoin(botRuntimeLeaseTable, eq(botRuntimeLeaseTable.id, discordRunStreams.runId))
+      .innerJoin(
+        botRuntimePepperTable,
+        and(
+          eq(botRuntimePepperTable.environment, environment),
+          eq(botRuntimePepperTable.generation, botRuntimeLeaseTable.pepperGeneration)
+        )
+      )
+      .innerJoin(
+        botRuntimeGrantTable,
+        eq(botRuntimeGrantTable.id, botRuntimeLeaseTable.workGrantId)
+      )
+      .innerJoin(workSources, eq(workSources.grantId, botRuntimeGrantTable.id))
+      .innerJoin(accounts, eq(accounts.id, botRuntimeGrantTable.accountId))
+      .where(
+        and(
+          eq(discordRunStreams.reference, input.reference),
+          sql`${discordRunStreams.payerId} = ${botRuntimeGrantTable.accountId}`,
+          sql`${discordRunStreams.payerOrg} is not distinct from ${botRuntimeGrantTable.orgId}`,
+          ...predicates
+        )
+      );
+    return row ?? null;
   }
   const [row] = await db
-    .select({ runId: discordRunStreamTickets.runId })
+    .select({ ...botRuntimeLeaseColumns, runId: discordRunStreamTickets.runId })
     .from(discordRunStreamTickets)
+    .innerJoin(botRuntimeLeaseTable, eq(botRuntimeLeaseTable.id, discordRunStreamTickets.runId))
+    .innerJoin(
+      botRuntimePepperTable,
+      and(
+        eq(botRuntimePepperTable.environment, environment),
+        eq(botRuntimePepperTable.generation, botRuntimeLeaseTable.pepperGeneration)
+      )
+    )
+    .innerJoin(botRuntimeGrantTable, eq(botRuntimeGrantTable.id, botRuntimeLeaseTable.workGrantId))
+    .innerJoin(workSources, eq(workSources.grantId, botRuntimeGrantTable.id))
+    .innerJoin(accounts, eq(accounts.id, botRuntimeGrantTable.accountId))
     .where(
-      sql`${discordRunStreamTickets.ticketHash} = ${bytes(input.ticketHash)} and ${discordRunStreamTickets.runId} = ${input.runId}::uuid`
+      and(
+        eq(discordRunStreamTickets.ticketHash, bytes(input.ticketHash)),
+        sql`${discordRunStreamTickets.runId} = ${input.runId}::uuid`,
+        isNull(discordRunStreamTickets.consumedAt),
+        isNull(discordRunStreamTickets.supersededAt),
+        gt(discordRunStreamTickets.expiresAt, sql`clock_timestamp()`),
+        ...predicates
+      )
     );
-  return row?.runId ?? null;
+  return row ?? null;
 }
 
 /** The account and organization a bot-runtime run's work grant binds. */
 export async function botRunBinding(db: UtsDb, runId: string): Promise<OrgBinding | null> {
   const [row] = await db
-    .select({ accountId: workflowGrants.accountId, orgId: workflowGrants.orgId })
+    .select({
+      accountId: workflowGrants.accountId,
+      orgId: workflowGrants.orgId,
+      ssoConnectionId: sql<
+        string | null
+      >`coalesce(${workSources.ssoConnectionId}, ${workflowGrants.ssoConnectionId})`,
+    })
     .from(botRuntimeDelegations)
     .innerJoin(workflowGrants, eq(workflowGrants.id, botRuntimeDelegations.workGrantId))
+    .leftJoin(workSources, eq(workSources.grantId, workflowGrants.id))
     .where(sql`${botRuntimeDelegations.id} = ${runId}::uuid`);
   return row ?? null;
 }

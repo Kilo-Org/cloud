@@ -346,6 +346,37 @@ describe('EventServiceClient', () => {
     }
   });
 
+  it('treats a rejected unauthorized handler as a terminal auth failure', async () => {
+    vi.useFakeTimers();
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const refusedFetch = vi.fn(async () => new Response(null, { status: 401 }));
+      vi.stubGlobal('fetch', refusedFetch);
+      const onUnauthorized = vi.fn(async () => {
+        throw new Error('token refresh failed');
+      });
+
+      const client = new EventServiceClient({
+        url: 'ws://localhost:8080',
+        getToken: () => Promise.resolve('h.p.s'),
+        onUnauthorized,
+      });
+
+      await client.connect();
+
+      expect(onUnauthorized).toHaveBeenCalledTimes(1);
+      expect(log).toHaveBeenCalledTimes(1);
+      expect(client.isConnected()).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(refusedFetch).toHaveBeenCalledTimes(1);
+      expect(allMockWs).toHaveLength(0);
+    } finally {
+      log.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it('stops after a refused connection ticket when no unauthorized handler is configured', async () => {
     vi.useFakeTimers();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -702,6 +733,130 @@ describe('EventServiceClient', () => {
     expect(received).toHaveLength(0);
   });
 
+  it('ignores a stale connect failure after a newer connect succeeds', async () => {
+    vi.useFakeTimers();
+    try {
+      let rejectStaleToken!: (reason?: unknown) => void;
+      const staleToken = new Promise<string>((_resolve, reject) => {
+        rejectStaleToken = reject;
+      });
+      let tokenCalls = 0;
+      const getToken = vi.fn(() => {
+        tokenCalls += 1;
+        return tokenCalls === 1 ? staleToken : Promise.resolve('fresh.token.sig');
+      });
+      const client = new EventServiceClient({
+        url: 'ws://localhost:8080',
+        getToken,
+      });
+
+      const staleConnect = client.connect();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getToken).toHaveBeenCalledTimes(1);
+
+      await client.connect();
+      expect(client.isConnected()).toBe(true);
+      expect(allMockWs).toHaveLength(1);
+      const ws = lastMockWs;
+
+      rejectStaleToken(new Error('stale token fetch failed'));
+      await staleConnect;
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(allMockWs).toHaveLength(1);
+      expect(allMockWs[0]).toBe(ws);
+      expect(ws.readyState).toBe(1);
+      expect(client.isConnected()).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('ignores a stale reconnect failure after a newer connect succeeds', async () => {
+    vi.useFakeTimers();
+    try {
+      let rejectReconnectToken!: (reason?: unknown) => void;
+      const reconnectToken = new Promise<string>((_resolve, reject) => {
+        rejectReconnectToken = reject;
+      });
+      let tokenCalls = 0;
+      const getToken = vi.fn(() => {
+        tokenCalls += 1;
+        if (tokenCalls === 2) return reconnectToken;
+        return Promise.resolve(`token-${tokenCalls}`);
+      });
+      const client = new EventServiceClient({
+        url: 'ws://localhost:8080',
+        getToken,
+      });
+
+      await client.connect();
+      expect(allMockWs).toHaveLength(1);
+      lastMockWs.triggerClose();
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(getToken).toHaveBeenCalledTimes(2);
+      expect(allMockWs).toHaveLength(1);
+
+      await client.connect();
+      expect(client.isConnected()).toBe(true);
+      expect(getToken).toHaveBeenCalledTimes(3);
+      expect(allMockWs).toHaveLength(2);
+      const ws = lastMockWs;
+
+      rejectReconnectToken(new Error('stale reconnect failed'));
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(allMockWs).toHaveLength(2);
+      expect(lastMockWs).toBe(ws);
+      expect(ws.readyState).toBe(1);
+      expect(client.isConnected()).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('aborts a superseded handshake and clears only its timer', async () => {
+    vi.useFakeTimers();
+    try {
+      const WebSocketMock = function (url: string, protocols?: string | string[]) {
+        lastMockWs = new MockWebSocket(url, protocols);
+        allMockWs.push(lastMockWs);
+        lastMockWs.readyState = 0; // CONNECTING, opened manually below
+        return lastMockWs;
+      };
+      WebSocketMock.OPEN = 1;
+      WebSocketMock.CLOSING = 2;
+      WebSocketMock.CLOSED = 3;
+      vi.stubGlobal('WebSocket', WebSocketMock);
+
+      const client = makeClient();
+      const firstConnect = client.connect();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(allMockWs).toHaveLength(1);
+      expect(vi.getTimerCount()).toBe(1);
+
+      const secondConnect = client.connect();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(allMockWs).toHaveLength(2);
+      // The superseded attempt's handshake timer must be cleared so only the
+      // new attempt's timer remains armed.
+      expect(vi.getTimerCount()).toBe(1);
+
+      allMockWs[1]!.readyState = 1;
+      allMockWs[1]!.triggerOpen();
+      await Promise.all([firstConnect, secondConnect]);
+
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(allMockWs).toHaveLength(2);
+      expect(allMockWs[0]!.closeReason).toBeUndefined();
+      expect(allMockWs[1]!.closeCode).toBeUndefined();
+      expect(allMockWs[1]!.readyState).toBe(1);
+      expect(client.isConnected()).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('exports HandshakeTimeoutError', () => {
     // Sanity check on the public error type.
     const err = new HandshakeTimeoutError();
@@ -721,6 +876,7 @@ describe('EventServiceClient', () => {
 
       client.subscribe(['room:1']);
       client.subscribe(['room:1']);
+      await Promise.resolve();
 
       expect(sentMessages()).toEqual([{ type: 'context.subscribe', contexts: ['room:1'] }]);
     });
@@ -733,6 +889,7 @@ describe('EventServiceClient', () => {
       client.subscribe(['room:1']);
       client.subscribe(['room:1']);
       client.unsubscribe(['room:1']);
+      await Promise.resolve();
 
       // Only the initial 0→1 subscribe should have been sent. No unsubscribe yet
       // because the second consumer is still holding a ref.
@@ -746,8 +903,11 @@ describe('EventServiceClient', () => {
 
       client.subscribe(['room:1']);
       client.subscribe(['room:1']);
+      await Promise.resolve();
+
       client.unsubscribe(['room:1']);
       client.unsubscribe(['room:1']);
+      await Promise.resolve();
 
       expect(sentMessages()).toEqual([
         { type: 'context.subscribe', contexts: ['room:1'] },
@@ -759,10 +919,12 @@ describe('EventServiceClient', () => {
       const client = makeClient();
       await client.connect();
       client.subscribe(['room:1']);
+      await Promise.resolve();
       lastMockWs.sent = [];
 
       // room:1 already at refcount 1, room:2 is new. Only room:2 should hit the wire.
       client.subscribe(['room:1', 'room:2']);
+      await Promise.resolve();
 
       expect(sentMessages()).toEqual([{ type: 'context.subscribe', contexts: ['room:2'] }]);
     });
@@ -774,6 +936,7 @@ describe('EventServiceClient', () => {
 
       // Never subscribed — must not crash and must not emit a wire message.
       client.unsubscribe(['ghost']);
+      await Promise.resolve();
 
       expect(sentMessages()).toEqual([]);
     });
@@ -804,6 +967,124 @@ describe('EventServiceClient', () => {
       expect(resubMessages[0]?.contexts).toEqual(['room:1']);
 
       vi.useRealTimers();
+    });
+
+    it('coalesces same-turn subscribe and unsubscribe transitions into single frames', async () => {
+      const client = makeClient();
+      await client.connect();
+      lastMockWs.sent = [];
+
+      client.subscribe(['room:1', 'room:2']);
+      // No synchronous wire traffic — transitions wait for the microtask flush.
+      expect(sentMessages()).toEqual([]);
+      await Promise.resolve();
+
+      expect(sentMessages()).toEqual([
+        { type: 'context.subscribe', contexts: ['room:1', 'room:2'] },
+      ]);
+
+      lastMockWs.sent = [];
+      client.unsubscribe(['room:1', 'room:2']);
+      expect(sentMessages()).toEqual([]);
+      await Promise.resolve();
+
+      expect(sentMessages()).toEqual([
+        { type: 'context.unsubscribe', contexts: ['room:1', 'room:2'] },
+      ]);
+    });
+
+    it('cancels opposite transitions for the same context within a turn', async () => {
+      const client = makeClient();
+      await client.connect();
+      lastMockWs.sent = [];
+
+      // Net-zero churn on a never-subscribed context emits nothing.
+      client.subscribe(['room:1']);
+      client.unsubscribe(['room:1']);
+      await Promise.resolve();
+      expect(sentMessages()).toEqual([]);
+
+      // Establish a real subscription, then churn it in one turn.
+      client.subscribe(['room:1']);
+      await Promise.resolve();
+      lastMockWs.sent = [];
+
+      client.unsubscribe(['room:1']);
+      client.subscribe(['room:1']);
+      await Promise.resolve();
+      expect(sentMessages()).toEqual([]);
+    });
+
+    it('flushes unsubscribes before subscribes', async () => {
+      const client = makeClient();
+      await client.connect();
+      client.subscribe(['room:old']);
+      await Promise.resolve();
+      lastMockWs.sent = [];
+
+      client.subscribe(['room:new']);
+      client.unsubscribe(['room:old']);
+      await Promise.resolve();
+
+      expect(sentMessages()).toEqual([
+        { type: 'context.unsubscribe', contexts: ['room:old'] },
+        { type: 'context.subscribe', contexts: ['room:new'] },
+      ]);
+    });
+
+    it('chunks context arrays to MAX_CONTEXTS per frame', async () => {
+      const client = makeClient();
+      await client.connect();
+      lastMockWs.sent = [];
+
+      const contexts = Array.from({ length: 201 }, (_, i) => `room:${i}`);
+      client.subscribe(contexts);
+      await Promise.resolve();
+
+      const messages = sentMessages() as Array<{ type: string; contexts: string[] }>;
+      expect(messages).toEqual([
+        { type: 'context.subscribe', contexts: contexts.slice(0, 200) },
+        { type: 'context.subscribe', contexts: contexts.slice(200) },
+      ]);
+    });
+
+    it('clears pending transitions on disconnect so stale deltas do not leak', async () => {
+      const client = makeClient();
+      await client.connect();
+      lastMockWs.sent = [];
+
+      client.subscribe(['room:1']);
+      client.disconnect();
+      await Promise.resolve();
+      expect(lastMockWs.sent).toEqual([]);
+
+      await client.connect();
+      const ws = lastMockWs;
+      expect(ws.sent.map(s => JSON.parse(s) as unknown)).toEqual([
+        { type: 'context.subscribe', contexts: ['room:1'] },
+      ]);
+    });
+
+    it('clears pending transitions on close before resubscribing the snapshot', async () => {
+      vi.useFakeTimers();
+      try {
+        const client = makeClient();
+        await client.connect();
+        lastMockWs.sent = [];
+
+        client.subscribe(['room:1']);
+        lastMockWs.triggerClose();
+        await vi.advanceTimersByTimeAsync(2000);
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(allMockWs).toHaveLength(2);
+        const messages = allMockWs[1]!.sent
+          .map(s => JSON.parse(s) as { type: string; contexts?: string[] })
+          .filter(m => m.type === 'context.subscribe' || m.type === 'context.unsubscribe');
+        expect(messages).toEqual([{ type: 'context.subscribe', contexts: ['room:1'] }]);
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 
@@ -1197,6 +1478,58 @@ describe('EventServiceClient', () => {
         allMockWs[1]!.triggerMessage(eventWithSeq(1));
         allMockWs[1]!.triggerMessage(eventWithSeq(2));
         expect(resyncCalls).toHaveLength(1); // no additional gap resync
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('suppresses unchanged ack frames across idle ping intervals', async () => {
+      vi.useFakeTimers();
+      try {
+        const client = makeClient();
+        await client.connect();
+        lastMockWs.sent = [];
+
+        lastMockWs.triggerMessage(eventWithSeq(1));
+        lastMockWs.triggerMessage(eventWithSeq(5));
+
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect(lastMockWs.sent).toEqual(['ping', JSON.stringify({ type: 'ack', seq: 5 })]);
+
+        lastMockWs.sent = [];
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect(lastMockWs.sent).toEqual(['ping']);
+
+        lastMockWs.sent = [];
+        lastMockWs.triggerMessage(eventWithSeq(7));
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect(lastMockWs.sent).toEqual(['ping', JSON.stringify({ type: 'ack', seq: 7 })]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('sends ack again on a new socket even when the seq matches a previous socket', async () => {
+      vi.useFakeTimers();
+      try {
+        const client = makeClient();
+        await client.connect();
+        lastMockWs.sent = [];
+
+        lastMockWs.triggerMessage(eventWithSeq(3));
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect(lastMockWs.sent).toEqual(['ping', JSON.stringify({ type: 'ack', seq: 3 })]);
+
+        lastMockWs.triggerClose();
+        await vi.advanceTimersByTimeAsync(2000);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(allMockWs).toHaveLength(2);
+
+        const ws2 = allMockWs[1]!;
+        ws2.sent = [];
+        ws2.triggerMessage(eventWithSeq(3));
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect(ws2.sent).toEqual(['ping', JSON.stringify({ type: 'ack', seq: 3 })]);
       } finally {
         vi.useRealTimers();
       }

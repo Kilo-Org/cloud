@@ -91,7 +91,7 @@ const AREA_MAP = JSON.parse(readFileSync(AREA_MAP_PATH, 'utf8'));
 
 // How many features one section lists; the rest ship their note in the areas
 // line, which the screen and this composer cap identically.
-const NEW_SUBJECT_LIMIT = 6;
+const NEW_SUBJECT_LIMIT = AREA_MAP.limits.new;
 
 // The repository the app commits ship in. A changelog line links its pull
 // request here, so a reader opens the pull request from the rendered file.
@@ -133,8 +133,9 @@ const PR_SUBJECT_RE = /\(#(\d+)\)$/;
 const DIFF_CHANGE_RE = /^[+-][^+-]/;
 const DIFF_VERSION_RE = /^[+-] {2}version: '/;
 
-const INITIAL_MARKER = '- Initial release: no earlier build to compare against.';
-const NO_CHANGES_MARKER = '- No user-visible changes since the previous build.';
+const [INITIAL_NOTE, NO_CHANGES_NOTE] = AREA_MAP.noChangeNotes;
+const INITIAL_MARKER = `- ${INITIAL_NOTE}`;
+const NO_CHANGES_MARKER = `- ${NO_CHANGES_NOTE}`;
 
 const BOT_NAME = 'github-actions[bot]';
 const BOT_EMAIL = '41898282+github-actions[bot]@users.noreply.github.com';
@@ -186,8 +187,8 @@ const VERSION_PAUSE_DEFAULT_MS = 3_000;
 // The caps a validated answer has to meet, the same shape the deterministic
 // composer and the bundled screen write and read.
 const CURATED_NEW_LIMIT = NEW_SUBJECT_LIMIT;
-const CURATED_CHANGES_LIMIT = 6;
-const CURATED_AREA_LIMIT = 3;
+const CURATED_CHANGES_LIMIT = AREA_MAP.limits.changes;
+const CURATED_AREA_LIMIT = AREA_MAP.limits.areas;
 const CURATED_LINE_LIMIT = 160;
 
 // The areas the model may name, from the shared map: `chat`, `cloudAgent`, ...
@@ -242,7 +243,7 @@ const CONVENTIONAL_SUBJECT = /^([a-z][a-z-]*)(?:\(([^)]*)\))?!?:\s+(.+)$/;
  * workflow already keeps app-local files out of the notes, so this covers the
  * types a shipped file can still carry.
  */
-const INTERNAL_SUBJECT_TYPES = ['build', 'chore', 'ci', 'docs', 'refactor', 'style', 'test'];
+const INTERNAL_SUBJECT_TYPES = new Set(AREA_MAP.internalTypes);
 
 /**
  * Subjects a reader cannot see a change in even though their commit type ships
@@ -251,22 +252,13 @@ const INTERNAL_SUBJECT_TYPES = ['build', 'chore', 'ci', 'docs', 'refactor', 'sty
  * the same list to sections that already shipped
  * (`apps/mobile/src/components/changelog-sections.ts`).
  */
-const UNSEEN_WORK = [
-  /\bdemo\b/i,
-  /\bflag[- ]gated\b/i,
-  /\bnative sync\b/i,
-  /\bsocket generation\b/i,
-  /\btransport failures?\b/i,
-  /\bcard padding\b/i,
-  /\bsection label\b/i,
-  /^align .*\bpadding\b/i,
-];
+const UNSEEN_WORK = AREA_MAP.unseenWorkPatterns.map(pattern => new RegExp(pattern, 'i'));
 
 /**
  * Shipped subjects that name no change in a sentence, dropped until the file
  * they landed in is gone from the app's history.
  */
-const UNREADABLE_SUBJECTS = ['answer the request a glanceable approval names'];
+const UNREADABLE_SUBJECTS = new Set(AREA_MAP.unreadableSubjects);
 
 // The NEW group policy both this composer and the bundled screen read
 // (`apps/mobile/src/components/changelog-sections.ts`): scopes that never reach
@@ -307,7 +299,7 @@ export function readerFacingSubject(subject) {
   }
   const conventional = CONVENTIONAL_SUBJECT.exec(subject);
   const type = conventional ? conventional[1] : null;
-  if (type !== null && INTERNAL_SUBJECT_TYPES.includes(type)) {
+  if (type !== null && INTERNAL_SUBJECT_TYPES.has(type)) {
     return null;
   }
   const scope = conventional ? conventional[2] : undefined;
@@ -325,7 +317,7 @@ export function readerFacingSubject(subject) {
     .replace(/\(\s*\[?#\d+.*$/, '')
     .trim()
     .toLowerCase();
-  if (UNREADABLE_SUBJECTS.includes(plain)) {
+  if (UNREADABLE_SUBJECTS.has(plain)) {
     return null;
   }
   // A removal or a restriction is a change the reader should see, but it is not
@@ -415,7 +407,7 @@ const NOTES_PROMPT = [
   'Reply with one JSON object and nothing else:',
   '{"new":["..."],"changes":["..."],"areas":["..."]}',
   '',
-  'new: at most 6 lines. Each line names one outcome the reader can now see or do,',
+  `new: at most ${CURATED_NEW_LIMIT} lines. Each line names one outcome the reader can now see or do,`,
   'in plain language, starting with a capital letter. Order newest first. Never',
   'mention code, files, endpoints, pull requests, tests, refactors or backend',
   'internals. Use [] when the build shipped nothing a reader can see.',
@@ -431,14 +423,14 @@ const NOTES_PROMPT = [
   'Spell out abbreviations such as "PR". Lead with the subject the reader knows,',
   'for example "Cloud Agent can now ...".',
   '',
-  'changes: at most 6 lines for policy or behaviour changes the reader must know',
+  `changes: at most ${CURATED_CHANGES_LIMIT} lines for policy or behaviour changes the reader must know`,
   'about: a removed sale, expiring credits, a discontinued benefit or a new',
   'restriction. Word each one neutrally, without praise or apology. Leave out',
   'anything that cannot apply to a reader who already uses the app, such as how',
   'new sign-ups are screened, and never describe abuse, fraud or risk screening.',
   'Use [] when there are none.',
   '',
-  `areas: at most 3 product areas the fixes touched, as exact keys from this list:`,
+  `areas: at most ${CURATED_AREA_LIMIT} product areas the fixes touched, as exact keys from this list:`,
   `${CURATED_AREAS.join(', ')}. Use [] when the build shipped no fixes, and leave`,
   'out a fix whose area above reads "app": it belongs to no named area. When no',
   'fix names one, the notes read "Bug fixes and polish.", so [] is correct then.',

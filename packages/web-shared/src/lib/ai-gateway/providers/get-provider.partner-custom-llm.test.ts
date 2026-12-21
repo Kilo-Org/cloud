@@ -1,10 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { byok_api_keys, type User } from '@kilocode/db/schema';
-import type {
-  CustomLlmDefinition,
-  CustomPricingTiers,
-  ReasoningEffort,
-} from '@kilocode/db/schema-types';
+import type { CustomLlmDefinition, ModelPricing, ReasoningEffort } from '@kilocode/db/schema-types';
 import {
   getProvider,
   type GetProviderProviderResult,
@@ -95,15 +91,11 @@ const MODEL = 'moonshotai/kimi-k2.6';
 const LATEST_ALIAS = '~moonshotai/kimi-latest';
 const PARTNER_PROVIDER = 'acme-ai';
 const PARTNER_URL = 'https://partner.example.com/v1';
-const pricing: CustomPricingTiers = [
+const pricing: ModelPricing = [
   {
     start_context_length: 0,
-    pricing: {
-      prompt_per_million: 0.5,
-      completion_per_million: 1.5,
-      input_cache_read_per_million: null,
-      input_cache_write_per_million: null,
-    },
+    input: 0.5,
+    output: 1.5,
   },
 ];
 const apiKeyCredentials = JSON.stringify({ type: 'api_key', api_key: 'partner-upstream-key' });
@@ -202,7 +194,7 @@ async function expectKiloRouteOnly(
     userByok: null,
     isFree: false,
   });
-  expect((await result.routes[0]()).customLlmPricing).toBeUndefined();
+  expect((await result.routes[0]()).pricing).toBeUndefined();
   expect(decision.steps.filter(step => step.step !== 'organization-policy')).toEqual([
     NO_CUSTOM_LLM,
     NO_DIRECT_BYOK_MODEL,
@@ -285,7 +277,7 @@ describe('getProvider with a partner', () => {
       userByok: null,
       isFree: false,
       bypassAccessCheck: false,
-      customLlmPricing: pricing,
+      pricing,
     });
     expect(partnerRoute.skipBalanceCheck).toBeUndefined();
     const kiloRoute = await result.routes[1]();
@@ -295,7 +287,7 @@ describe('getProvider with a partner', () => {
       isFree: false,
       bypassAccessCheck: false,
     });
-    expect(kiloRoute?.customLlmPricing).toBeUndefined();
+    expect(kiloRoute?.pricing).toBeUndefined();
     expect(decision.steps).toEqual([
       NO_CUSTOM_LLM,
       NO_DIRECT_BYOK_MODEL,
@@ -395,7 +387,7 @@ describe('getProvider with a partner', () => {
     const route = await onlyRoute(result);
     expect(route.provider.type).toBe('vercel');
     expect(route.userByok?.map(byok => byok.providerId)).toEqual(['moonshotai']);
-    expect(route.customLlmPricing).toBeUndefined();
+    expect(route.pricing).toBeUndefined();
     expect(decision.steps).toEqual(
       expect.not.arrayContaining([
         expect.objectContaining({ step: 'partner' }),
@@ -857,7 +849,7 @@ describe('getProvider skips the partner', () => {
     expect(result.routes).toHaveLength(2);
     const partnerRoute = await result.routes[0]();
     expect(partnerRoute.provider.type).toBe('partner');
-    expect(partnerRoute.customLlmPricing).toEqual(pricing);
+    expect(partnerRoute.pricing).toEqual(pricing);
     expect(decision.steps.at(-1)).toMatchObject({
       step: 'kilo',
       partner_inference_provider: PARTNER_PROVIDER,

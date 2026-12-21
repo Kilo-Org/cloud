@@ -16,6 +16,121 @@ export const BITBUCKET_ACCESS_TOKEN_FAMILY_PREFIX = 'ATCT';
  * provider page walk's own budget always fits.
  */
 export const BITBUCKET_MAX_REPOSITORY_ITEMS = 5000;
+
+/** Metadata keys written to `platform_integrations.metadata` for a bound workspace grant. */
+export const BITBUCKET_WORKSPACE_GRANT_ID_KEY = 'workflowGrantId';
+export const BITBUCKET_WORKSPACE_GRANT_SUBJECT_KEY = 'workflowGrantSubjectId';
+export const BITBUCKET_WORKSPACE_DISCONNECTING_KEY = 'disconnecting';
+
+export const NonEmptyBitbucketMetadataStringSchema = z
+  .string()
+  .min(1)
+  .refine(value => value.trim() === value);
+
+const BitbucketWorkspaceWorkflowGrantMetadataFields = {
+  /**
+   * The durable `git-forge` workflow grant the connecting member gave at connect. Only a
+   * release token minted from exactly this grant, for its subject, is admitted; disconnect
+   * deletes the row and with it the grant's eligibility.
+   */
+  workflowGrantId: z.uuid().optional(),
+  /**
+   * The member whose consent the bound grant records. A replacement token is a new consent given
+   * by the member replacing it, while `created_by_user_id` keeps the first connector's audit
+   * identity; the broker admits the recorded consent subject.
+   * The broker treats null as a tombstone during disconnect, not as an unenrolled credential.
+   */
+  workflowGrantSubjectId: NonEmptyBitbucketMetadataStringSchema.nullable().optional(),
+  [BITBUCKET_WORKSPACE_DISCONNECTING_KEY]: z.boolean().optional(),
+};
+
+export const BitbucketWorkspaceWorkflowGrantMetadataSchema = z.object(
+  BitbucketWorkspaceWorkflowGrantMetadataFields
+);
+
+export const BitbucketWorkspaceAccessTokenMetadataSchema = z
+  .object({
+    displayName: NonEmptyBitbucketMetadataStringSchema,
+    ...BitbucketWorkspaceWorkflowGrantMetadataFields,
+  })
+  .strict();
+
+export type BitbucketWorkspaceAccessTokenMetadata = z.infer<
+  typeof BitbucketWorkspaceAccessTokenMetadataSchema
+>;
+
+export type BitbucketWorkspaceWorkflowGrantMetadata = {
+  workflowGrantId: string | null;
+  workflowGrantSubjectId: string | null;
+  hasWorkflowGrantMetadata: boolean;
+};
+
+function hasBitbucketWorkspaceMetadataKey(metadata: unknown, key: string): boolean {
+  return (
+    typeof metadata === 'object' &&
+    metadata !== null &&
+    !Array.isArray(metadata) &&
+    Object.hasOwn(metadata, key)
+  );
+}
+
+export function hasBitbucketWorkspaceDisconnectingMetadata(metadata: unknown): boolean {
+  return hasBitbucketWorkspaceMetadataKey(metadata, BITBUCKET_WORKSPACE_DISCONNECTING_KEY);
+}
+
+/**
+ * Read the workflow grant metadata from the shared `platform_integrations.metadata` column.
+ *
+ * Any malformed, partial, tombstoned or disconnecting grant metadata fails closed: the caller
+ * learns that grant metadata is present (`hasWorkflowGrantMetadata: true`) but receives no grant
+ * id or subject, so it can never be mistaken for an unenrolled connection.
+ */
+export function parseBitbucketWorkspaceWorkflowGrantMetadata(
+  metadata: unknown
+): BitbucketWorkspaceWorkflowGrantMetadata {
+  const hasGrantIdKey = hasBitbucketWorkspaceMetadataKey(
+    metadata,
+    BITBUCKET_WORKSPACE_GRANT_ID_KEY
+  );
+  const hasSubjectKey = hasBitbucketWorkspaceMetadataKey(
+    metadata,
+    BITBUCKET_WORKSPACE_GRANT_SUBJECT_KEY
+  );
+  const hasDisconnectingKey = hasBitbucketWorkspaceMetadataKey(
+    metadata,
+    BITBUCKET_WORKSPACE_DISCONNECTING_KEY
+  );
+  const hasWorkflowGrantMetadata = hasGrantIdKey || hasSubjectKey || hasDisconnectingKey;
+  if (!hasWorkflowGrantMetadata) {
+    return {
+      workflowGrantId: null,
+      workflowGrantSubjectId: null,
+      hasWorkflowGrantMetadata: false,
+    };
+  }
+
+  const failClosed: BitbucketWorkspaceWorkflowGrantMetadata = {
+    workflowGrantId: null,
+    workflowGrantSubjectId: null,
+    hasWorkflowGrantMetadata: true,
+  };
+  const parsed = BitbucketWorkspaceWorkflowGrantMetadataSchema.safeParse(metadata);
+  if (!parsed.success) return failClosed;
+  if (hasDisconnectingKey) return failClosed;
+
+  const { workflowGrantId, workflowGrantSubjectId } = parsed.data;
+  if (workflowGrantId === undefined) return failClosed;
+  if (hasSubjectKey && (workflowGrantSubjectId === null || workflowGrantSubjectId === undefined)) {
+    return failClosed;
+  }
+
+  return {
+    workflowGrantId,
+    workflowGrantSubjectId: workflowGrantSubjectId ?? null,
+    hasWorkflowGrantMetadata: true,
+  };
+}
+
 export const BITBUCKET_WORKSPACE_ACCESS_TOKEN_INVALIDATION_REASONS = [
   'expired',
   'provider_rejected',

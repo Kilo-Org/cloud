@@ -4,6 +4,7 @@ import {
   agent_configs,
   kilocode_users,
   organization_memberships,
+  organizations,
   security_findings,
 } from '@kilocode/db/schema';
 import {
@@ -36,6 +37,13 @@ export async function POST(request: Request): Promise<Response> {
   const [principal] = await db
     .select({ subject: kilocode_users.id, config: agent_configs.config })
     .from(security_findings)
+    .innerJoin(
+      organizations,
+      and(
+        eq(organizations.id, security_findings.owned_by_organization_id),
+        isNull(organizations.deleted_at)
+      )
+    )
     .innerJoin(
       agent_configs,
       and(

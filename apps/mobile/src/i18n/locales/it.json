@@ -227,8 +227,8 @@
   },
   "login": {
     "welcome": "Benvenuto",
+    "subtitle": "Accedi per continuare su Kilo.",
     "logo": "Logo di Kilo",
-    "openSignInPageInBrowser": "Apri la pagina di accesso nel browser",
     "organizationUsesSso": "La tua organizzazione usa l'accesso unico (SSO).",
     "continueWithSso": "Continua con SSO",
     "useDifferentEmail": "Usa un altro indirizzo email",
@@ -242,11 +242,6 @@
     "codeArrivalHint": "Se questo indirizzo soddisfa i requisiti per l'accesso, riceverai il codice entro un minuto.",
     "verifyCode": "Verifica il codice",
     "resendCode": "Invia di nuovo il codice",
-    "termsPrefix": "Continuando accetti i nostri ",
-    "termsInSentence": "Termini di servizio",
-    "terms": "Termini",
-    "termsConnector": " e ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Altre opzioni di accesso",
     "passkeyCancelled": "L'accesso con passkey è stato annullato. Riprova.",
     "passkeyNotFound": "Nessuna passkey è salvata per questo dispositivo. Accedi invece con Apple, Google o la tua email.",
@@ -259,7 +254,8 @@
     "codeSent": "Codice inviato",
     "signInCodeField": "Codice di accesso",
     "pleaseEnterEmail": "Inserisci il tuo indirizzo email.",
-    "or": "o"
+    "or": "o",
+    "termsLeadIn": "Continuando, accetti:"
   },
   "pendingLink": {
     "description": "Esiste già un account che usa {{email}}. Accedi con uno dei suoi metodi per aggiungere {{provider}}.",
@@ -378,13 +374,6 @@
     },
     "signInMethods": {
       "title": "Metodi di accesso",
-      "unlink": "Scollega",
-      "unlinkProvider": "Scollega {{provider}}",
-      "unlinkTitle": "Scollegare {{provider}}?",
-      "unlinkMessage": "Non potrai più accedere con {{provider}}. Gli altri metodi resteranno invariati.",
-      "unlinked": "{{provider}} scollegato",
-      "lastMethod": "Non puoi scollegare il tuo unico metodo di accesso. Collega prima un altro metodo.",
-      "notLinked": "{{provider}} non è più collegato al tuo account.",
       "linkAnother": "Collega un altro provider",
       "linkAnotherSubtitle": "Apre la pagina degli account collegati su kilo.ai",
       "emptyTitle": "Nessun metodo di accesso",
@@ -2812,11 +2801,9 @@
     "aiProvidersTitle": "Fornitori di modelli AI",
     "gatewayTitle": "Kilo Gateway (il nostro backend)",
     "crashReportingTitle": "Segnalazione di arresti anomali",
-    "crashReportingNote": "Le segnalazioni di arresti anomali non includono immagini dello schermo, a meno che la condivisione facoltativa sia attiva (vedi sotto). Non acquisiamo mai la gerarchia degli elementi della schermata.",
+    "crashReportingNote": "Le segnalazioni di arresti anomali non includono mai immagini dello schermo né la gerarchia degli elementi della schermata.",
     "productAnalyticsTitle": "Analisi dell'utilizzo del prodotto",
     "productAnalyticsNote": "I contenuti dei prompt e delle conversazioni non vengono mai inviati ai servizi di analisi dell'utilizzo del prodotto.",
-    "errorScreenshotsTitle": "Immagini degli errori e riproduzione delle sessioni",
-    "errorScreenshotsNote": "Il testo e le immagini vengono oscurati sul dispositivo prima di qualsiasi invio.",
     "installAttributionTitle": "Attribuzione dell'installazione",
     "voiceTranscriptionTitle": "Trascrizione vocale",
     "retentionPrefix": "Tutti i dettagli sui tempi di conservazione, sui tuoi diritti e sui contatti sono nella",
@@ -2854,12 +2841,6 @@
     "productAnalyticsWhat": "Eventi dell'app (aperture, schermate visualizzate, uso delle funzioni), tipo di dispositivo, versione dell'app.",
     "productAnalyticsWhy": "Per misurare le prestazioni dell'app e capire come vengono usate le funzioni.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Immagini dello schermo in caso di errore e registrazioni di un piccolo campione di sessioni, con i contenuti oscurati.",
-    "errorScreenshotsWhy": "Per vedere cosa mostrava l'app quando si è verificato un problema.",
-    "performanceProfilingTitle": "Profilazione delle prestazioni",
-    "performanceProfilingWhat": "Profili CPU di un piccolo campione di sessioni, inclusi nomi delle funzioni e stack di chiamate.",
-    "performanceProfilingWhy": "Trovare e correggere il codice che rallenta l'app.",
-    "performanceProfilingNote": "I profili acquisiscono nomi delle funzioni e stack di chiamate, mai i tuoi prompt o il contenuto delle conversazioni.",
     "installAttributionWhat": "Origine dell'installazione e identificativi delle campagne.",
     "installAttributionWhy": "Per capire quali canali portano nuovi utenti.",
     "installAttributionWho": "AppsFlyer.",
@@ -3967,7 +3948,8 @@
     "signInTimedOut": "Il tempo disponibile per accedere è scaduto. Riprova.",
     "tooManySignInAttempts": "Troppi tentativi di accesso. Attendi e riprova.",
     "emailLinkSent": "Ti abbiamo inviato un link di accesso via email. Aprilo per accedere, oppure usa \"$t(login.moreSignInOptions)\".",
-    "emailCodesStopped": "I codici di accesso sono temporaneamente non disponibili per questa email. Usa il link di accesso nella tua casella di posta oppure \"$t(login.moreSignInOptions)\"."
+    "emailCodesStopped": "I codici di accesso sono temporaneamente non disponibili per questa email. Usa il link di accesso nella tua casella di posta oppure \"$t(login.moreSignInOptions)\".",
+    "grantLimit": "Troppi accessi attivi. Disconnettiti da un dispositivo su app.kilo.ai/account/sessions e riprova tra circa 20 minuti."
   },
   "models": {
     "auto": {
@@ -5072,7 +5054,23 @@
     "historyPartialNotice": "L'utilizzo precedente al {{date}} non è ancora disponibile, quindi questi totali potrebbero essere incompleti.",
     "historyNotBuiltNotice": "La cronologia di utilizzo non è ancora disponibile.",
     "viewDetails": "Visualizza dettagli utilizzo",
-    "orgSelfEntryTitle": "Il tuo utilizzo"
+    "orgSelfEntryTitle": "Il tuo utilizzo",
+    "viewPicker": "Vista utilizzo",
+    "compute": {
+      "title": "Costi di calcolo",
+      "groupPicker": "Raggruppa i costi di calcolo",
+      "byDay": "Per giorno",
+      "bySession": "Per sessione",
+      "payerPersonal": "Account personale",
+      "payerNotice": "Pagato da: {{payer}}. I costi dei modelli sono elencati separatamente. Le date sono in UTC.",
+      "emptyTitle": "Nessun costo di calcolo in questo periodo.",
+      "truncated": "Sono disponibili altri costi. Scegli un intervallo di date più breve per visualizzarli.",
+      "sharedSession": "Calcolo condiviso o non assegnato",
+      "unassignedMember": "Non assegnato",
+      "page": "Pagina {{page}} · Fino a 100 righe",
+      "previous": "Precedente",
+      "next": "Successivo"
+    }
   },
   "integrations": {
     "title": "Integrazioni",
@@ -5340,5 +5338,24 @@
       "notifications": "avvisi|notifiche push",
       "privacy": "analisi|tracciamento"
     }
+  },
+  "codingPlans": {
+    "title": "Piani Coding",
+    "profileSubtitle": "Visualizza i tuoi abbonamenti ai Piani Coding",
+    "intro": "Piani dei provider pagati con Kilo Credits.",
+    "emptyTitle": "Nessun Piano Coding",
+    "emptyDescription": "I Piani Coding a cui ti abboni appariranno qui.",
+    "sectionLive": "Piani attivi",
+    "sectionEnded": "Piani terminati",
+    "statusCanceled": "Annullato",
+    "priceMonthly": "{{amount}} al mese",
+    "priceForDays": "{{amount}} ogni {{days}} giorni",
+    "billingDateEndedAt": "Terminato il",
+    "billingDateGraceExpires": "Scadenza periodo di tolleranza",
+    "billingDateAccessEnds": "Accesso termina",
+    "billingDateRenewsAt": "Rinnovo il",
+    "attentionPastDue": "È necessario ripristinare il pagamento entro il {{date}}.",
+    "attentionPendingCancellation": "L'accesso rimane attivo fino al {{date}}.",
+    "staleRefresh": "Impossibile aggiornare i tuoi Piani Coding."
   }
 }

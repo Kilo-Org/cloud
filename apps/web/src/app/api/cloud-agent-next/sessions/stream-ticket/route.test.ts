@@ -20,6 +20,8 @@ import {
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
+import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import type * as UserServerModule from '@kilocode/web-shared/lib/user/server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { organization_sso_domains, organizations } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
@@ -46,7 +48,17 @@ jest.mock('@/lib/cloud-agent/session-ownership', () => ({
   verifyOrgOwnsSessionV2ByCloudAgentId: jest.fn(),
 }));
 jest.mock('@/lib/cloud-agent/stream-ticket', () => ({ signStreamTicket: jest.fn() }));
+jest.mock('@kilocode/web-shared/lib/user/server', () => {
+  const actual = jest.requireActual<typeof UserServerModule>(
+    '@kilocode/web-shared/lib/user/server'
+  );
+  return { ...actual, getUserFromAuth: jest.fn() };
+});
 
+const actualGetUserFromAuth = jest.requireActual<typeof UserServerModule>(
+  '@kilocode/web-shared/lib/user/server'
+).getUserFromAuth;
+const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
 const mockedVerifyUser = jest.mocked(verifyUserOwnsSessionV2ByCloudAgentId);
 const mockedVerifyOrg = jest.mocked(verifyOrgOwnsSessionV2ByCloudAgentId);
 const mockedSign = jest.mocked(signStreamTicket);
@@ -75,10 +87,24 @@ beforeEach(() => {
   jest.mocked(verifyUserOwnsSessionV2ByCloudAgentId).mockReset();
   jest.mocked(verifyOrgOwnsSessionV2ByCloudAgentId).mockReset();
   jest.mocked(signStreamTicket).mockReset();
+  mockedGetUserFromAuth.mockReset();
+  mockedGetUserFromAuth.mockImplementation(actualGetUserFromAuth);
   mockedVerifyUser.mockResolvedValue(OWNED_SESSION);
   mockedVerifyOrg.mockResolvedValue(OWNED_SESSION);
   mockedSign.mockResolvedValue({ ticket: 'signed-ticket', expiresAt: 1_800_000_000 });
 });
+
+function browserSessionAuth(
+  user: Awaited<ReturnType<typeof insertTestUser>>,
+  provenance: { ssoSourceOrganizationId?: string; browserSessionSsoOrganization?: string } = {}
+) {
+  return {
+    user,
+    authFailedResponse: null,
+    webSessionId: randomUUID(),
+    ...provenance,
+  } as never;
+}
 
 function ticketRequest(body: unknown, token: string | null): NextRequest {
   return new NextRequest('http://localhost:3000/api/cloud-agent-next/sessions/stream-ticket', {
@@ -348,6 +374,175 @@ describe('POST /api/cloud-agent-next/sessions/stream-ticket', () => {
     );
 
     expect(response.status).toBe(200);
+  });
+
+  it('refuses a legacy bearer token for an SSO-required organization after confirming membership', async () => {
+    const user = await insertTestUser();
+    const organization = await createTestOrganization(`sso-${randomUUID()}`, user.id, 0);
+    await db.insert(organization_sso_domains).values({
+      organization_id: organization.id,
+      domain: `sso-${randomUUID()}.example.test`,
+    });
+    const token = await generateApiToken(
+      user,
+      { organizationId: organization.id },
+      { expiresIn: TOKEN_EXPIRY.thirtyDays }
+    );
+
+    const response = await POST(
+      ticketRequest({ cloudAgentSessionId, organizationId: organization.id }, token)
+    );
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({
+      error: 'sso_required',
+      message: 'This organization requires SSO sign-in',
+    });
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(mockedVerifyOrg).toHaveBeenCalledWith(
+      expect.anything(),
+      organization.id,
+      user.id,
+      cloudAgentSessionId
+    );
+    expect(mockedSign).not.toHaveBeenCalled();
+  });
+
+  it('admits a legacy bearer token for an organization that does not require SSO', async () => {
+    const user = await insertTestUser();
+    const organization = await createTestOrganization(`legacy-${randomUUID()}`, user.id, 0);
+    const token = await generateApiToken(
+      user,
+      { organizationId: organization.id },
+      { expiresIn: TOKEN_EXPIRY.thirtyDays }
+    );
+
+    const response = await POST(
+      ticketRequest({ cloudAgentSessionId, organizationId: organization.id }, token)
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockedSign).toHaveBeenCalledWith({
+      userId: user.id,
+      kiloSessionId,
+      cloudAgentSessionId,
+      organizationId: organization.id,
+    });
+  });
+
+  it('refuses a non-SSO browser session for an SSO-required organization after confirming membership', async () => {
+    const user = await insertTestUser();
+    const organization = await createTestOrganization(`sso-${randomUUID()}`, user.id, 0);
+    await db.insert(organization_sso_domains).values({
+      organization_id: organization.id,
+      domain: `sso-${randomUUID()}.example.test`,
+    });
+    mockedGetUserFromAuth.mockResolvedValue(browserSessionAuth(user));
+
+    const response = await POST(
+      ticketRequest({ cloudAgentSessionId, organizationId: organization.id }, null)
+    );
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({
+      error: 'sso_required',
+      message: 'This organization requires SSO sign-in',
+    });
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(mockedVerifyOrg).toHaveBeenCalledWith(
+      expect.anything(),
+      organization.id,
+      user.id,
+      cloudAgentSessionId
+    );
+    expect(mockedSign).not.toHaveBeenCalled();
+  });
+
+  it('refuses a browser session signed through another organization for an SSO-required organization', async () => {
+    const user = await insertTestUser();
+    const organization = await createTestOrganization(`sso-${randomUUID()}`, user.id, 0);
+    await db.insert(organization_sso_domains).values({
+      organization_id: organization.id,
+      domain: `sso-${randomUUID()}.example.test`,
+    });
+    await db
+      .update(organizations)
+      .set({ external_org_id: `org_${randomUUID()}` })
+      .where(eq(organizations.id, organization.id));
+    mockedGetUserFromAuth.mockResolvedValue(
+      browserSessionAuth(user, { ssoSourceOrganizationId: 'org_other' })
+    );
+
+    const response = await POST(
+      ticketRequest({ cloudAgentSessionId, organizationId: organization.id }, null)
+    );
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({
+      error: 'sso_required',
+      message: 'This organization requires SSO sign-in',
+    });
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(mockedSign).not.toHaveBeenCalled();
+  });
+
+  it('admits a browser session signed through the required organization', async () => {
+    const user = await insertTestUser();
+    const organization = await createTestOrganization(`sso-${randomUUID()}`, user.id, 0);
+    await db.insert(organization_sso_domains).values({
+      organization_id: organization.id,
+      domain: `sso-${randomUUID()}.example.test`,
+    });
+    mockedGetUserFromAuth.mockResolvedValue(
+      browserSessionAuth(user, { ssoSourceOrganizationId: organization.id })
+    );
+
+    const response = await POST(
+      ticketRequest({ cloudAgentSessionId, organizationId: organization.id }, null)
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockedVerifyOrg).toHaveBeenCalledWith(
+      expect.anything(),
+      organization.id,
+      user.id,
+      cloudAgentSessionId
+    );
+    expect(mockedSign).toHaveBeenCalledWith({
+      userId: user.id,
+      kiloSessionId,
+      cloudAgentSessionId,
+      organizationId: organization.id,
+    });
+  });
+
+  it('admits a browser session attesting the required WorkOS organization', async () => {
+    const user = await insertTestUser();
+    const organization = await createTestOrganization(`sso-${randomUUID()}`, user.id, 0);
+    await db.insert(organization_sso_domains).values({
+      organization_id: organization.id,
+      domain: `sso-${randomUUID()}.example.test`,
+    });
+    const workosOrganizationId = `org_${randomUUID()}`;
+    await db
+      .update(organizations)
+      .set({ external_org_id: workosOrganizationId })
+      .where(eq(organizations.id, organization.id));
+    mockedGetUserFromAuth.mockResolvedValue(
+      browserSessionAuth(user, { browserSessionSsoOrganization: workosOrganizationId })
+    );
+
+    const response = await POST(
+      ticketRequest({ cloudAgentSessionId, organizationId: organization.id }, null)
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockedSign).toHaveBeenCalledWith({
+      userId: user.id,
+      kiloSessionId,
+      cloudAgentSessionId,
+      organizationId: organization.id,
+    });
   });
 
   it('refuses a signed organization that does not match the ticket target', async () => {

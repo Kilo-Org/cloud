@@ -1,18 +1,46 @@
-import { describe, expect, it } from '@jest/globals';
+import { REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
+import {
+  CUSTOM_ROUTER_MODEL_PREFIX,
+  ORG_CUSTOM_ROUTER_MODEL_PREFIX,
+} from '@kilocode/app-shared/organizations/model-access';
+import {
+  ENKRYPT_PII_GROUPS as APP_SHARED_ENKRYPT_PII_GROUPS,
+  ORGANIZATION_ROLES as APP_SHARED_ORGANIZATION_ROLES,
+} from '@kilocode/app-shared/organizations';
+import {
+  ENKRYPT_DETECTOR_IDS as USAGE_CONTRACT_ENKRYPT_DETECTOR_IDS,
+  ENKRYPT_GUARDRAIL_DECISIONS as USAGE_CONTRACT_ENKRYPT_GUARDRAIL_DECISIONS,
+  ENKRYPT_GUARDRAIL_DIRECTIONS as USAGE_CONTRACT_ENKRYPT_GUARDRAIL_DIRECTIONS,
+} from '@kilocode/usage-contracts';
+import { describe, expect, it, test } from '@jest/globals';
+import { z } from 'zod';
 import {
   BYOK_PRIVATE_PROVIDER_REASONING_ENABLING_FORMATS,
   ByokPrivateProviderConnectionSchema,
   ByokPrivateProviderDefinitionSchema,
+  ByokPrivateProviderIdSchema,
   CodeReviewCouncilConfigSchema,
   CustomLlmApiConfigSchema,
   CustomLlmDefinitionSchema,
+  CustomLlmPublicIdSchema,
+  ModelPricingSchema,
+  MAX_MODEL_PRICING_TIERS,
+  ENKRYPT_DETECTOR_IDS,
+  ENKRYPT_GUARDRAIL_DECISIONS,
+  ENKRYPT_GUARDRAIL_DIRECTIONS,
+  ENKRYPT_PII_GROUPS,
+  EnkryptInputDetectorsSchema,
+  EnkryptPiiGroupSchema,
   EnkryptInputGuardrailSettingsSchema,
   ModelsSchema,
   VercelModelsSchema,
   OpenRouterPricing,
   OpenRouterProvider,
   ReasoningDetailsTransformSchema,
+  ReasoningEffortSchema,
+  OrganizationAutoModelSettingsSchema,
   OrganizationBrowserAllowedOriginSchema,
+  ORGANIZATION_ROLES,
   OrganizationSettingsSchema,
   normalizeOrganizationBrowserOrigin,
 } from './schema-types';
@@ -1277,6 +1305,38 @@ describe('OrganizationSettingsSchema browser control', () => {
   });
 });
 
+describe('ModelPricingSchema', () => {
+  const tier = { start_context_length: 0, input: 1, output: 4 };
+  const window = { days: [1], start: '01:00', end: '04:00' };
+
+  test('allows omitted rates and preserves explicit zeroes', () => {
+    const tiers = [tier, { ...tier, start_context_length: 100, cache_read: 0, reasoning: 0 }];
+    expect(ModelPricingSchema.parse(tiers)).toEqual(tiers);
+  });
+
+  test('bounds context tiers independently of their token thresholds', () => {
+    const tiers = Array.from({ length: MAX_MODEL_PRICING_TIERS }, (_, start_context_length) => ({
+      ...tier,
+      start_context_length,
+    }));
+    expect(ModelPricingSchema.safeParse(tiers).success).toBe(true);
+    expect(
+      ModelPricingSchema.safeParse([...tiers, { ...tier, start_context_length: 1_000_000 }]).success
+    ).toBe(false);
+  });
+
+  test.each([
+    { cache_write: -1 },
+    { input: null },
+    { output: undefined },
+    { time_adjustments: [window] },
+    { time_adjustments: [{ ...window, multiplier: 2, pricing: { input: 2, output: 8 } }] },
+    { time_adjustments: [{ ...window, start: '05:00', multiplier: 2 }] },
+  ])('rejects invalid pricing %j', override => {
+    expect(ModelPricingSchema.safeParse([{ ...tier, ...override }]).success).toBe(false);
+  });
+});
+
 describe('CustomLlmDefinitionSchema partner', () => {
   const baseDefinition = {
     internal_id: 'upstream-model',
@@ -1288,16 +1348,57 @@ describe('CustomLlmDefinitionSchema partner', () => {
   const pricing = [
     {
       start_context_length: 0,
-      pricing: {
-        prompt_per_million: 1,
-        completion_per_million: 2,
-        input_cache_read_per_million: null,
-        input_cache_write_per_million: null,
-      },
+      input: 1,
+      output: 2,
     },
   ];
   const partner = { inference_provider: 'acme-ai' };
   const uuid = '00000000-0000-4000-8000-000000000123';
+
+  const legacyTier = {
+    start_context_length: 0,
+    pricing: {
+      prompt_per_million: 1,
+      completion_per_million: 2,
+      input_cache_read_per_million: 0,
+      input_cache_write_per_million: null,
+    },
+  };
+
+  it('normalizes stored partner rates without losing zeroes or imposing the new tier cap', () => {
+    const tiers = Array.from({ length: 17 }, (_, start_context_length) => ({
+      ...legacyTier,
+      start_context_length,
+    }));
+    const definition = CustomLlmDefinitionSchema.parse({
+      ...baseDefinition,
+      partner,
+      pricing: tiers,
+    });
+    expect(definition.pricing).toHaveLength(17);
+    expect(definition.pricing?.[16]).toStrictEqual({
+      start_context_length: 16,
+      input: 1,
+      output: 2,
+      cache_read: 0,
+    });
+    // The admin editor sends the parsed definition to the server for validation again.
+    expect(CustomLlmDefinitionSchema.safeParse(definition).data).toEqual(definition);
+    expect(ModelPricingSchema.safeParse(definition.pricing).success).toBe(false);
+    expect(
+      issuePaths({ pricing: definition.pricing?.map(tier => ({ ...tier, reasoning: 2 })) })
+    ).not.toBeNull();
+  });
+
+  it('keeps legacy custom rate ordering and numeric validation', () => {
+    expect(issuePaths({ pricing: [legacyTier, legacyTier] })).not.toBeNull();
+    expect(issuePaths({ pricing: [{ ...legacyTier, start_context_length: 1 }] })).not.toBeNull();
+    expect(
+      issuePaths({
+        pricing: [{ ...legacyTier, pricing: { ...legacyTier.pricing, prompt_per_million: -1 } }],
+      })
+    ).not.toBeNull();
+  });
 
   function issuePaths(definition: Record<string, unknown>) {
     const result = CustomLlmDefinitionSchema.safeParse({ ...baseDefinition, ...definition });
@@ -1436,5 +1537,93 @@ describe('CustomLlmApiConfigSchema remove_from_body', () => {
     const result = parse(['usage', path]);
     expect(result.success).toBe(false);
     expect(result.error?.issues.map(issue => issue.path)).toEqual([['remove_from_body', 1]]);
+  });
+});
+
+describe('ByokPrivateProviderIdSchema', () => {
+  it('accepts a private provider id and rejects arbitrary strings', () => {
+    expect(ByokPrivateProviderIdSchema.safeParse('private-a1b2c3d4e5').success).toBe(true);
+    expect(ByokPrivateProviderIdSchema.safeParse('venice').success).toBe(false);
+    expect(ByokPrivateProviderIdSchema.safeParse('private-short').success).toBe(false);
+    expect(ByokPrivateProviderIdSchema.safeParse('private-UPPER12345').success).toBe(false);
+  });
+
+  it('emits an anchored JSON Schema pattern instead of an unconstrained empty schema', () => {
+    const schema = z
+      .object({ type: z.literal('string'), pattern: z.string() })
+      .parse(z.toJSONSchema(ByokPrivateProviderIdSchema, { io: 'input', unrepresentable: 'any' }));
+    expect(schema.pattern).toBe('^private-[a-z0-9]{10}$');
+    const pattern = new RegExp(schema.pattern);
+    expect(pattern.test('private-a1b2c3d4e5')).toBe(true);
+    expect(pattern.test('venice')).toBe(false);
+    expect(pattern.test('xprivate-a1b2c3d4e5')).toBe(false);
+    expect(pattern.test('private-a1b2c3d4e5x')).toBe(false);
+  });
+});
+
+describe('CustomLlmPublicIdSchema', () => {
+  it('rejects every reserved Kilo namespace prefix with a stable message', () => {
+    for (const prefix of ['kilo/', 'kilo-auto/', 'kilocode/']) {
+      expect(CustomLlmPublicIdSchema.safeParse(`${prefix}model`).success).toBe(false);
+    }
+    const result = CustomLlmPublicIdSchema.safeParse('kilo-auto/model');
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error.issues[0]?.message).toBe(
+        'public_id must not start with kilo/, kilo-auto/, kilocode/'
+      );
+    }
+    expect(CustomLlmPublicIdSchema.safeParse('acme/model').success).toBe(true);
+  });
+});
+
+describe('OrganizationAutoModelSettingsSchema', () => {
+  const settings = (target: string) => ({
+    routes: { fast: target },
+    fallback_model: 'anthropic/claude-sonnet-4',
+  });
+
+  it('accepts organization custom routers and rejects personal custom routers', () => {
+    expect(
+      OrganizationAutoModelSettingsSchema.safeParse(
+        settings(`${ORG_CUSTOM_ROUTER_MODEL_PREFIX}my-router`)
+      ).success
+    ).toBe(true);
+    expect(
+      OrganizationAutoModelSettingsSchema.safeParse(
+        settings(`${CUSTOM_ROUTER_MODEL_PREFIX}my-router`)
+      ).success
+    ).toBe(false);
+  });
+});
+
+describe('ReasoningEffortSchema', () => {
+  it('accepts exactly the canonical app-shared reasoning efforts in order', () => {
+    expect(ReasoningEffortSchema.options).toEqual(REASONING_EFFORTS);
+    expect(ReasoningEffortSchema.safeParse('xhigh').success).toBe(true);
+    expect(ReasoningEffortSchema.safeParse('ultra').success).toBe(false);
+  });
+});
+
+describe('Enkrypt guardrail contracts', () => {
+  it('re-exports the canonical detector, decision, and direction constants by reference', () => {
+    expect(ENKRYPT_DETECTOR_IDS).toBe(USAGE_CONTRACT_ENKRYPT_DETECTOR_IDS);
+    expect(ENKRYPT_GUARDRAIL_DECISIONS).toBe(USAGE_CONTRACT_ENKRYPT_GUARDRAIL_DECISIONS);
+    expect(ENKRYPT_GUARDRAIL_DIRECTIONS).toBe(USAGE_CONTRACT_ENKRYPT_GUARDRAIL_DIRECTIONS);
+  });
+
+  it('keeps EnkryptInputDetectorsSchema keys aligned with the canonical detector ids', () => {
+    expect(Object.keys(EnkryptInputDetectorsSchema.shape)).toEqual([...ENKRYPT_DETECTOR_IDS]);
+  });
+
+  it('re-exports the canonical PII groups by reference', () => {
+    expect(ENKRYPT_PII_GROUPS).toBe(APP_SHARED_ENKRYPT_PII_GROUPS);
+    expect(EnkryptPiiGroupSchema.options).toEqual([...APP_SHARED_ENKRYPT_PII_GROUPS]);
+  });
+});
+
+describe('organization role contract', () => {
+  it('re-exports the canonical role list by reference', () => {
+    expect(ORGANIZATION_ROLES).toBe(APP_SHARED_ORGANIZATION_ROLES);
   });
 });

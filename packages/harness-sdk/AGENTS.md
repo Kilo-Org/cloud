@@ -51,7 +51,7 @@ file before you change any file in this package.
     holds them cannot build a bad part without a cast, and a check here would
     need a public error tag of its own for a case nobody has hit. The one
     caller value that is checked is an image's media type, in
-    `wire/messages.ts`, because there the shape genuinely cannot carry what a
+    `wire/messages-body.ts`, because there the shape genuinely cannot carry what a
     string allows. Add the rest when a caller arrives who needs it.
 
     The TypeScript type is the schema. `createIs<T>()` returns a boolean and
@@ -66,11 +66,10 @@ file before you change any file in this package.
     enough to hold in your head. Past about 100 lines, ask whether it has
     picked up a second job; oxlint refuses one past 300.
 
-    Thirteen files are over 100 today and none of them is wrong. A gateway
-    shape is one job whether it takes 190 lines or 250, and splitting
-    `responses.ts` into a renderer and a reader would make a reader who asks
-    "how does this shape work" open two files instead of one. Length is the
-    prompt to ask the question, never the answer. Split when the second job
+    Each gateway shape is split into a stream reader (`*.ts`) and a
+    request-body renderer (`*-body.ts`) because those are two distinct named
+    jobs: reading the server's events and rendering the request body. Length is
+    the prompt to ask the question, never the answer. Split when the second job
     has a name — that is how `store/sqlite.ts` became four files and how
     `ask.ts` gave up `exchange.ts`.
 12. Be agnostic about the platform. Anything a runtime does differently is a
@@ -248,6 +247,25 @@ ten-thousandth of the wait, and `JSON.stringify` is two thirds of it — so
 there is nothing here worth optimising, and a change that claims to speed up
 a request has to say what it is actually speeding up. The perf suite gates it
 at 250 us to catch a rewrite that makes it matter.
+
+### Resolving a session's tool names
+
+`resolveTools` indexes the registry once when a session names several tools, so
+each tool definition is read at most once instead of rescanning the registry
+for every name. A session naming one tool uses a short-circuiting scan instead:
+building the index costs more than the scan it replaces. Measured on the
+indexing step alone, 2026-12-18, Node v24.22.0, linux x64, median of 7 runs:
+
+| registry | requested names | linear scan (us) | one `Map` (us) |
+|---|---:|---:|---:|
+| 8 | 1, middle | 0.12 | 0.62 |
+| 32 | 1, middle | 0.19 | 2.48 |
+| 128 | 1, middle | 0.84 | 10.13 |
+| 32 | 16, last 16 | 4.24 | 2.87 |
+| 128 | 16, last 16 | 12.35 | 10.58 |
+
+The structural test in `src/core/tool.test.ts` pins the read counts
+deterministically; the table exists so a change to this path argues from data.
 
 ### What CI runs
 
@@ -446,7 +464,7 @@ Every call carries `x-kilo-session`, which is the session's own id. The gateway
 hashes it into the upstream provider's cache key — a `prompt_cache_key` on the
 OpenAI shapes, a `session_id` on OpenRouter's — and seeds the routing that keeps
 one conversation on one provider with it. A call that sends none gets neither:
-`applyTrackingIds` in `apps/web/src/lib/ai-gateway/providerHash.ts` skips both
+`applyTrackingIds` in `packages/web-shared/src/lib/ai-gateway/providerHash.ts` skips both
 fields when the hash is empty. `x-kilocode-taskid` is the same field under the
 editor's name for it; the gateway documents `x-kilo-session` for everybody else.
 
@@ -992,10 +1010,21 @@ Measured at 64 tokens: low effort raised answers on two of four models and
 rescued none of the models that answered nothing. Raise `maxTokens` first;
 reach for `effort` to cut cost once answers arrive.
 
-The five levels are exactly Anthropic's `output_config.effort` set, checked
-against the SDK on 2026-09-04, and a subset of OpenAI's `ReasoningEffort`,
-which also has `none` and `minimal`. So every value this package accepts
-reaches every shape it can send. Do not add one that only one of them takes.
+The seven levels are `'none' | 'minimal' | 'low' | 'medium' | 'high' |
+'xhigh' | 'max'`, as defined in `src/core/model.ts`. Each shape encodes them
+differently:
+
+- `responses-body.ts` and the gateway's `completions-body.ts` pass
+  `reasoning: { effort }` for all seven levels.
+- `messages-body.ts` maps `'none'` to `thinking: { type: 'disabled' }` (and
+  omits `output_config`), maps `'minimal'` to `output_config.effort: 'low'`,
+  and passes the remaining five levels in `output_config.effort`.
+- Direct/remote Chat Completions (`remoteCompletionsBody` in
+  `completions-body.ts`) sends `reasoning_effort` and rejects `'max'` before
+  sending a request.
+
+Do not add a level that only one shape can carry without deciding how every
+shape encodes it.
 
 ## Decisions
 
@@ -1068,8 +1097,9 @@ a time would cost a request each and tell the model less every time.
 order is the whole of why `cancel` can be honest. Taking first and then finding
 the session busy would leave a message neither waiting nor asked: `queued` would
 not show it, and `cancel` would say it was too late while nothing had been sent.
-So `background.ts` runs the take and the round inside one `whileFree`, and
-`ask.ts` exposes `askHeld` for a caller that already holds the lock.
+So `background.ts` runs the take and the round inside one `whileFreeWaiting`,
+parking on the holder's release token, and `ask.ts` exposes `askHeld` for a
+caller that already holds the lock.
 
 `continued` carries `{ answering, event }` rather than a bare `ModelEvent`.
 Without the identifiers a caller with two messages in the line cannot tell which
@@ -1192,9 +1222,9 @@ result: the call it belongs to was already answered, and every shape refuses a
 second result for one call.
 
 A result that lands while a question is still streaming waits for it, because
-one session still does one thing at a time. The driver retries while the session
-is busy, for up to five minutes, and a session busy longer than that surfaces on
-`session.continued` rather than spinning forever.
+one session still does one thing at a time. The driver waits on the holder's
+release token, for up to five minutes, and a session busy longer than that
+surfaces on `session.continued` rather than waiting forever.
 
 ### Four parties decide how long the model waits
 
@@ -1532,9 +1562,9 @@ an older build, or by another program, still arrives as `unknown`.
 
 | Table | Holds |
 |---|---|
-| `sessions` | What `SessionOptions` freezes: system, model, effort, maxTokens, and `prompted`, the count of the last request |
+| `sessions` | What `SessionOptions` freezes: system, model, effort, maxTokens, `tools` (the offered tool names as an ordered JSON array), and `prompted`, the last request's input, cache read, cache write, and output tokens |
 | `turns` | The identifier, the session, and the role. No content of its own |
-| `parts` | One row per piece of a turn: text, reasoning, or an image |
+| `parts` | One row per piece of a turn: text, summary, reasoning, redacted, image, toolCall, or toolResult |
 
 `parts.session_id` repeats what `turn_id` could reach. It is there for the
 reader: loading a session is two indexed scans over two tables and no join at
@@ -1782,12 +1812,13 @@ memory and stay in the store — they are the record of what happened, and only
 the prompt starts after them, so a continued session lands in the same place.
 
 **The trigger is the provider's own count.** After each call the session records
-what that request put in front of the model, cached tokens included, and
-compacts before the next question when it passes `compactAt` (0.8) of the
-catalog's `contextWindow`. The count is stored with the session, so a resumed
-one is measured too. No tokeniser, and no estimate that can drift. A
-catalog that names no window never compacts: a guessed window would either cut a
-conversation that fit, or fail to save one that did not.
+what that request put in front of the model — input, cached tokens, and the
+answer's output tokens, because the completed answer occupies context before the
+next question — and compacts before the next question when it passes
+`compactAt` (0.8) of the catalog's `contextWindow`. The count is stored with the
+session, so a resumed one is measured too. No tokeniser, and no estimate that can
+drift. A catalog that names no window never compacts: a guessed window would
+either cut a conversation that fit, or fail to save one that did not.
 
 Compaction throws the model cache away, because every byte of the prefix
 changes. That is the price of the session continuing at all. `session.compact`
@@ -1966,7 +1997,7 @@ It exempts `*.test.ts`: a core test needs a plugin to run against.
 | `src/core/background.ts` | The driver: what the session says when nobody is streaming |
 | `src/core/usage.ts` | Token counts and the cache hit ratio |
 | `src/core/session.ts` | The session and its append-only turns |
-| `src/core/turn.ts` | One turn and its parts: text, reasoning, or an image |
+| `src/core/turn.ts` | One turn and its parts: text, summary, reasoning, redacted, image, toolCall, or toolResult |
 | `src/core/prompt.ts` | The `Prompt` shape and the `PromptAssembler` plugin point |
 | `src/core/model.ts` | The `ModelClient` plugin point; transport only |
 | `src/core/storage.ts` | The `SessionStore` plugin point |
@@ -2019,7 +2050,7 @@ Inside `src/plugins/gateway/`:
 | `http.ts` | The Kilo post, headers and retry |
 | `api-kind.ts` | The three shapes and which one to pick |
 | `sse.ts` | A reader over `eventsource-parser` |
-| `wire/` | One file per shape, plus the shared `Wire` |
+| `wire/` | Two files per shape (stream reader `*.ts` and request-body renderer `*-body.ts`) plus shared helpers (`wire.ts`, `parts.ts`, `usage.ts`) |
 | `fake.ts` | The fake `fetch` the gateway tests share. Excluded from `dist/` |
 
 `layerKilo` is the wiring almost every caller writes: the assembler, the
@@ -2097,7 +2128,8 @@ Add a row when you turn one off, and give the reason.
 | `import/no-namespace` | Off for the two barrel tests only, `src/index.test.ts` and `src/plugins/tools/index.test.ts`. Asking what a barrel exports needs the namespace; there is no other way to read it. |
 | `typescript/no-unsafe-type-assertion` | Off for `src/plugins/remote-mcp/validator.ts` only. The permissive validator hands its `unknown` input back as the SDK's generic `T`, and an assertion is how it returns the value unchanged. |
 | `import/no-nodejs-modules` | Off for the files the override names: `src/plugins/store/node.ts`, every store test matched by the glob `src/plugins/store/*.test.ts`, `src/plugins/store/expo-fixture.ts`, the two remote-mcp fixtures, `src/plugins/conformance.test.ts`, `src/core/resume-fixture.ts` and `src/core/image.test.ts`. The store-test glob deliberately covers every store test, so a new one is exempt without an edit to this row. The store opens `node:sqlite` and the remote-mcp fixtures serve over `node:http`. The store is the package's own `/plugins/store/node` entry point, which a caller chooses to run on Node; the others are tests and fixtures. The root barrel reaches none of them. |
-| `unicorn/no-null` | Off for `src/plugins/remote-mcp/app.ts` only. `AppBridge` names `null` as the value of its first argument when the caller registers the handlers by hand, and this file does exactly that, so the argument is the SDK's `null` and not one this package invents. |
+| `unicorn/no-null` | Off for `src/plugins/remote-mcp/app.ts` and `src/plugins/store/sqlite.ts`. `AppBridge` names `null` as the value of its first argument when the caller registers the handlers by hand, and this file does exactly that, so the argument is the SDK's `null` and not one this package invents. `sqlite.ts` binds SQL `NULL` for each optional column a part does not carry, and its row mapper is the one place that shape belongs. |
+| `max-lines` | Off for `src/plugins/store/expo.test.ts` and `src/plugins/store/sqlite.test.ts` only. Each drives a whole store implementation through the shared conformance cases and store-specific behavior; the suite would be less readable split along arbitrary lines. |
 
 The block under `no-underscore-dangle` in `.oxlintrc.json` — `node/no-sync`,
 `one-var`, the `typescript/*`, `unicorn/*` and `vitest/*` rules that follow it —

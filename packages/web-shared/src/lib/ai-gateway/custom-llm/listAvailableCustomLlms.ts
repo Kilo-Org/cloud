@@ -1,5 +1,5 @@
 import type { CustomLlmDefinition } from '@kilocode/db/schema-types';
-import { applyPricingTiers } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing';
+import { applyPricingTiers } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing.constants';
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import { withLegacyVariants } from '@kilocode/web-shared/lib/ai-gateway/providers/legacy-variants';
 import { orderOpenCodeSettings } from './order-opencode-variants';

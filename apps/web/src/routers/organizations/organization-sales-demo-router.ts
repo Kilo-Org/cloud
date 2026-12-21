@@ -4,6 +4,7 @@ import { organizations } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import { NOT_LIVE_SALES_DEMO, restoreSalesDemoOrganization } from '@/lib/organizations/sales-demo';
+import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
 import {
   organizationMemberMutationProcedure,
   resolveOrganizationAccessWithRoles,
@@ -44,6 +45,7 @@ export const organizationSalesDemoRouter = createTRPCRouter({
           organizationName: org?.name ?? '',
         };
       });
+      invalidateOrganizationEntitlementCache(result.organizationId);
       if (elevated) await recordAdminAction(ctx, audit);
       return result;
     } catch (error) {

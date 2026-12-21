@@ -41,10 +41,18 @@ const frameIdForTestNode = (backendNodeId: number): string =>
 const MAIN_URL = 'https://app.example.com/dashboard';
 const FRAME_URL = 'https://pay.example.com/widget';
 
+interface RecordedGateSend {
+  readonly method: string;
+  readonly params: Record<string, unknown> | undefined;
+  readonly sessionId?: string;
+}
+
 interface FakeGateSession {
+  readonly sends: readonly RecordedGateSend[];
   readonly send: (
     method: string,
-    params?: Record<string, unknown>
+    params?: Record<string, unknown>,
+    sessionId?: string
   ) => Promise<Record<string, unknown> | undefined>;
   readonly resolveTarget: (target: string) => Promise<BrowserToolResolvedTarget | undefined>;
   readonly takeDownloads: () => readonly never[];
@@ -105,6 +113,7 @@ const createSession = (
   // The world each object handle was resolved into, so the ownership probe sees which document it asked.
   const objectWorlds = new Map<string, string>();
   let nextContextId = 9;
+  const sends: RecordedGateSend[] = [];
 
   const handlers: Record<string, CdpHandler> = {
     'DOM.describeNode': params => {
@@ -151,13 +160,13 @@ const createSession = (
     },
     'DOM.resolveNode': params => {
       const id = params?.['backendNodeId'] ?? params?.['nodeId'];
-      const objectId = `obj-${String(id)}`;
       const contextId = params?.['executionContextId'];
+      const world = typeof contextId === 'number' ? (worlds.get(contextId) ?? 'main') : 'main';
+      // Main-world handles keep the stable fixture ids; child worlds get a context-scoped handle so concurrent frame probes cannot collide.
+      const objectId =
+        world === 'main' ? `obj-${String(id)}` : `obj-${String(id)}-${String(contextId)}`;
       // Chrome resolves a node into the requested world's handle even when the node lives in another document; the fake remembers which world that was so the ownership probe can tell them apart.
-      objectWorlds.set(
-        objectId,
-        typeof contextId === 'number' ? (worlds.get(contextId) ?? 'main') : 'main'
-      );
+      objectWorlds.set(objectId, world);
 
       return { object: { objectId } };
     },
@@ -212,7 +221,7 @@ const createSession = (
         typeof functionDeclaration === 'string' &&
         functionDeclaration.includes('ownerDocument')
       ) {
-        const backendNodeId = Number(String(objectId).replace('obj-', ''));
+        const backendNodeId = Number(String(objectId).split('-')[1]);
         const nodeFrame = options.frameIdForBackendNode?.(backendNodeId) ?? 'main';
 
         return { result: { value: nodeFrame === objectWorlds.get(String(objectId)) } };
@@ -244,8 +253,16 @@ const createSession = (
     'Runtime.evaluate': params => {
       const expression = typeof params?.['expression'] === 'string' ? params['expression'] : '';
 
-      if (!expression.includes('present')) {
-        return { result: { objectId: 'obj-focused' } };
+      if (expression.includes('activeElement') && !expression.includes("probe('presence', '')")) {
+        if (options.focusedNodeName === 'IFRAME') {
+          return { result: { objectId: 'obj-focused' } };
+        }
+
+        return {
+          result: {
+            value: JSON.stringify(options.probe ?? { fields: [], paymentFormSubmit: false }),
+          },
+        };
       }
 
       const contextId = params?.['contextId'];
@@ -264,6 +281,7 @@ const createSession = (
         },
       };
     },
+    'Runtime.releaseObject': () => ({}),
   };
 
   return {
@@ -289,7 +307,13 @@ const createSession = (
         ? { backendNodeId: Number(target.slice(1)), kind: 'ref', ref: target }
         : undefined;
     },
-    send: async (method, params) => {
+    send: async (method, params, sessionId) => {
+      sends.push({
+        method,
+        params,
+        ...(sessionId === undefined ? {} : { sessionId }),
+      });
+
       const handler = handlers[method];
 
       if (handler === undefined) {
@@ -298,6 +322,7 @@ const createSession = (
 
       return handler(params);
     },
+    sends,
     takeDownloads: () => [],
   };
 };
@@ -314,6 +339,7 @@ const run = (
     readonly args?: Record<string, unknown>;
     readonly authorized?: readonly BrowserGrant[];
     readonly probe?: Record<string, unknown>;
+    readonly readActionFrames?: () => Promise<AgentFrameInventory>;
     readonly readFrames?: () => Promise<AgentFrameInventory>;
     readonly readWebMcpTools?: () => Promise<readonly WebMcpToolDescriptor[] | undefined>;
     readonly session?: FakeGateSession;
@@ -329,6 +355,7 @@ const run = (
     args: input.args ?? {},
     authorized: input.authorized ?? grants,
     consumeStepToken: (token, binding) => tokens.take(token, [binding]),
+    ...(input.readActionFrames === undefined ? {} : { readActionFrames: input.readActionFrames }),
     ...(input.readFrames === undefined ? {} : { readFrames: input.readFrames }),
     // No WebMCP descriptor unless a spec supplies one, so only those specs read the page's tool list.
     readWebMcpTools: input.readWebMcpTools ?? (() => Promise.resolve(NO_WEB_MCP_TOOLS)),
@@ -976,9 +1003,17 @@ describe('sensitive steps', () => {
   });
 
   it('probes the focused element for a press without a target', async () => {
+    const session = createSession({ probe: passwordProbe });
+    const frames = async (): Promise<AgentFrameInventory> => ({
+      childSessions: new Map(),
+      complete: true,
+      frames: [{ id: 'main', origin: 'https://app.example.com', url: MAIN_URL }],
+    });
     const result = await run({
       args: { key: 'Enter' },
-      session: createSession({ probe: passwordProbe }),
+      readActionFrames: frames,
+      readFrames: frames,
+      session,
       toolName: 'browser_press_key',
     });
 
@@ -992,6 +1027,10 @@ describe('sensitive steps', () => {
       ],
       kind: 'needs_permission',
     });
+    expect(session.sends.map(entry => entry.method)).toStrictEqual([
+      'Page.createIsolatedWorld',
+      'Runtime.evaluate',
+    ]);
   });
 
   it('labels the approval with the sensitive element\u2019s own frame origin', async () => {
@@ -1251,6 +1290,65 @@ describe('sensitive steps', () => {
     });
   });
 
+  it('fails closed when the focused owner node matches no child frame', async () => {
+    const result = await run({
+      args: { key: 'Enter' },
+      authorized: [{ class: 'act', origin: 'https://app.example.com' }],
+      session: createSession({
+        focusedNodeName: 'IFRAME',
+        nestedFrames: [
+          {
+            frameId: 'f1',
+            ownerBackendNodeId: 99,
+            securityOrigin: 'https://pay.example.com',
+            url: 'https://pay.example.com/widget',
+          },
+        ],
+      }),
+      toolName: 'browser_press_key',
+    });
+
+    expect(failureOf(result)).toStrictEqual({
+      items: [{ class: 'act', frame: true, origin: 'opaque:null' }],
+      kind: 'needs_permission',
+    });
+
+    const refusedStep = await run({
+      args: { key: 'Enter' },
+      session: createSession({
+        focusedNodeName: 'IFRAME',
+        nestedFrames: [
+          {
+            frameId: 'f1',
+            ownerBackendNodeId: 99,
+            securityOrigin: 'https://pay.example.com',
+            url: 'https://pay.example.com/widget',
+          },
+        ],
+      }),
+      toolName: 'browser_press_key',
+    });
+
+    expect(failureOf(refusedStep)).toStrictEqual({
+      items: [{ class: 'act', frame: true, origin: 'opaque:null' }],
+      kind: 'needs_permission',
+    });
+  });
+
+  it('fails closed when the focused owner node has no child frames', async () => {
+    const result = await run({
+      args: { key: 'Enter' },
+      authorized: [{ class: 'act', origin: 'https://app.example.com' }],
+      session: createSession({ focusedNodeName: 'IFRAME', nestedFrames: [] }),
+      toolName: 'browser_press_key',
+    });
+
+    expect(failureOf(result)).toStrictEqual({
+      items: [{ class: 'act', frame: true, origin: 'opaque:null' }],
+      kind: 'needs_permission',
+    });
+  });
+
   it('names the frame from the focused element handle, not a page index', async () => {
     const result = await run({
       args: { key: 'Enter' },
@@ -1405,13 +1503,17 @@ describe('sensitive steps', () => {
       },
     ];
     // The first read resolves the target's frame; the read before the action no longer lists it.
-    const reads = [frames, frames.slice(0, 1)];
     const result = await run({
       args: { target: 'e12' },
+      readActionFrames: async () => ({
+        childSessions: new Map(),
+        complete: true,
+        frames: frames.slice(0, 1),
+      }),
       readFrames: async () => ({
         childSessions: new Map(),
         complete: true,
-        frames: reads.splice(0, 1).flat(),
+        frames,
       }),
       session: createSession({
         nestedFrames: [
@@ -1601,6 +1703,40 @@ describe('script calls', () => {
     expect(result).toMatchObject({ ok: true });
   });
 
+  it('probes a readable out-of-process frame through its child session', async () => {
+    const session = createSession({ presentFieldFrames: ['f1'] });
+    const inventory: AgentFrameInventory = {
+      childSessions: new Map([['f1', 'child-session']]),
+      complete: true,
+      frames: [
+        { id: 'main', origin: 'https://app.example.com', url: MAIN_URL },
+        {
+          id: 'f1',
+          origin: 'https://pay.example.com',
+          parentId: 'main',
+          url: FRAME_URL,
+        },
+      ],
+    };
+
+    const result = await run({
+      readActionFrames: async () => inventory,
+      readFrames: async () => inventory,
+      session,
+      toolName: 'browser_evaluate',
+    });
+
+    expect(sensitiveReasonOf(result)).toBe(SENSITIVE_REASON.script);
+    const childSends = session.sends.filter(entry => entry.sessionId === 'child-session');
+
+    expect(childSends.map(entry => entry.method)).toStrictEqual([
+      'Page.createIsolatedWorld',
+      'Runtime.evaluate',
+    ]);
+    expect(childSends[0]?.params).toMatchObject({ frameId: 'f1' });
+    expect(childSends[1]?.params).toBeDefined();
+  });
+
   it('fails closed when a readable frame cannot be inspected', async () => {
     const result = await run({
       session: createSession({ fieldProbeFailureFrames: ['main'] }),
@@ -1695,5 +1831,351 @@ describe('script calls', () => {
     );
 
     expect(replay.ok).toBe(false);
+  });
+});
+
+/* eslint-disable vitest/no-conditional-in-test -- the concurrent-probe fake branches on CDP ownership probes to measure overlap */
+describe('preflight work deduplication', () => {
+  it('reads the frame tree once for a call that does not classify a sensitive step', async () => {
+    const session = createSession();
+    const result = await run({
+      session,
+      toolName: 'browser_snapshot',
+    });
+
+    expect(result.ok).toBe(true);
+    expect(session.sends.filter(entry => entry.method === 'Page.getFrameTree')).toHaveLength(1);
+  });
+
+  it('re-reads the frame tree before classifying an act call when the default read went stale', async () => {
+    const base = createSession();
+    let frameReads = 0;
+    const session = {
+      ...base,
+      send: async (
+        method: string,
+        params?: Record<string, unknown>,
+        sessionId?: string
+      ): Promise<Record<string, unknown> | undefined> => {
+        if (method === 'Page.getFrameTree') {
+          frameReads += 1;
+
+          if (frameReads > 1) {
+            return {
+              frameTree: {
+                frame: {
+                  id: 'main',
+                  securityOrigin: 'https://accounts.google.com',
+                  url: 'https://accounts.google.com/o/oauth2/v2/auth',
+                },
+              },
+            };
+          }
+        }
+
+        return base.send(method, params, sessionId);
+      },
+    };
+    const result = await run({
+      args: { target: 'e5' },
+      authorized: [
+        ...grants,
+        { class: 'act', origin: 'https://accounts.google.com' },
+        { class: 'read', origin: 'https://accounts.google.com' },
+      ],
+      session,
+      toolName: 'browser_click',
+    });
+
+    expect(sensitiveReasonOf(result)).toBe(SENSITIVE_REASON.oauthConsent);
+    expect(frameReads).toBe(2);
+  });
+
+  it('does not judge a frame target by the top page when the default read before the action lost its frame', async () => {
+    const base = createSession({
+      nestedFrames: [
+        {
+          frameId: 'f1',
+          ownerBackendNodeId: 12,
+          securityOrigin: 'https://pay.example.com',
+          url: 'https://pay.example.com/login/oauth/authorize',
+        },
+      ],
+      targetNodeName: 'IFRAME',
+    });
+    let frameReads = 0;
+    const session = {
+      ...base,
+      send: async (
+        method: string,
+        params?: Record<string, unknown>,
+        sessionId?: string
+      ): Promise<Record<string, unknown> | undefined> => {
+        if (method === 'Page.getFrameTree') {
+          frameReads += 1;
+
+          if (frameReads > 1) {
+            return {
+              frameTree: {
+                frame: {
+                  id: 'main',
+                  securityOrigin: 'https://app.example.com',
+                  url: MAIN_URL,
+                },
+              },
+            };
+          }
+        }
+
+        return base.send(method, params, sessionId);
+      },
+    };
+    const result = await run({
+      args: { target: 'e12' },
+      session,
+      toolName: 'browser_click',
+    });
+
+    expect(sensitiveReasonOf(result)).toBe(SENSITIVE_REASON.frameUnverified);
+    expect(frameReads).toBe(2);
+  });
+
+  it('reuses the main-world node handle for sensitive classification without resolving it twice', async () => {
+    const session = createSession();
+    const result = await run({
+      args: { target: 'e5' },
+      session,
+      toolName: 'browser_click',
+    });
+
+    expect(result.ok).toBe(true);
+    expect(
+      session.sends.filter(
+        entry => entry.method === 'DOM.resolveNode' && entry.params?.['backendNodeId'] === 5
+      )
+    ).toHaveLength(1);
+    expect(session.sends.filter(entry => entry.method === 'Runtime.releaseObject')).toStrictEqual([
+      { method: 'Runtime.releaseObject', params: { objectId: 'obj-5' } },
+    ]);
+  });
+
+  it('releases every child-frame probe handle when attributing a ref', async () => {
+    const session = createSession({
+      frameIdForBackendNode: () => 'f3',
+      nestedFrames: [
+        {
+          frameId: 'f1',
+          ownerBackendNodeId: 41,
+          securityOrigin: 'https://one.example.com',
+          url: 'https://one.example.com/',
+        },
+        {
+          frameId: 'f2',
+          ownerBackendNodeId: 42,
+          securityOrigin: 'https://two.example.com',
+          url: 'https://two.example.com/',
+        },
+        {
+          frameId: 'f3',
+          ownerBackendNodeId: 43,
+          securityOrigin: 'https://pay.example.com',
+          url: FRAME_URL,
+        },
+      ],
+    });
+    const result = await run({
+      args: { target: 'e5' },
+      authorized: grants.filter(grant => grant.origin === 'https://app.example.com'),
+      session,
+      toolName: 'browser_click',
+    });
+    const probedHandles = session.sends
+      .filter(
+        entry =>
+          entry.method === 'Runtime.callFunctionOn' &&
+          String(entry.params?.['functionDeclaration']).includes('ownerDocument')
+      )
+      .map(entry => String(entry.params?.['objectId']));
+    const releasedHandles = session.sends
+      .filter(entry => entry.method === 'Runtime.releaseObject')
+      .map(entry => String(entry.params?.['objectId']));
+
+    expect(failureOf(result)).toStrictEqual({
+      items: [{ class: 'act', frame: true, origin: 'https://pay.example.com' }],
+      kind: 'needs_permission',
+    });
+    expect(probedHandles).toHaveLength(4);
+    expect(releasedHandles.toSorted()).toStrictEqual(probedHandles.toSorted());
+  });
+
+  it('probes child frames concurrently while attributing a target', async () => {
+    const base = createSession({
+      frameIdForBackendNode: () => 'f3',
+      nestedFrames: [
+        {
+          frameId: 'f1',
+          ownerBackendNodeId: 41,
+          securityOrigin: 'https://one.example.com',
+          url: 'https://one.example.com/',
+        },
+        {
+          frameId: 'f2',
+          ownerBackendNodeId: 42,
+          securityOrigin: 'https://two.example.com',
+          url: 'https://two.example.com/',
+        },
+        {
+          frameId: 'f3',
+          ownerBackendNodeId: 43,
+          securityOrigin: 'https://pay.example.com',
+          url: FRAME_URL,
+        },
+      ],
+    });
+    let active = 0;
+    let maxActive = 0;
+    const session = {
+      ...base,
+      send: async (
+        method: string,
+        params?: Record<string, unknown>,
+        sessionId?: string
+      ): Promise<Record<string, unknown> | undefined> => {
+        const ownershipProbe =
+          method === 'Runtime.callFunctionOn' &&
+          typeof params?.['functionDeclaration'] === 'string' &&
+          params['functionDeclaration'].includes('ownerDocument');
+
+        if (ownershipProbe) {
+          active += 1;
+          maxActive = Math.max(maxActive, active);
+          await Promise.resolve();
+        }
+
+        try {
+          return await base.send(method, params, sessionId);
+        } finally {
+          if (ownershipProbe) {
+            active -= 1;
+          }
+        }
+      },
+    };
+
+    const result = await run({
+      args: { target: 'e5' },
+      session,
+      toolName: 'browser_click',
+    });
+
+    expect(result).toMatchObject({
+      ok: true,
+      origin: 'https://pay.example.com',
+      targetOriginFrame: true,
+    });
+    expect(maxActive).toBeGreaterThan(1);
+  });
+
+  it('reads frame owners once for several iframe targets in one preflight', async () => {
+    const session = createSession({
+      nestedFrames: [
+        {
+          frameId: 'f1',
+          ownerBackendNodeId: 12,
+          securityOrigin: 'https://pay.example.com',
+          url: FRAME_URL,
+        },
+        {
+          frameId: 'f2',
+          ownerBackendNodeId: 13,
+          securityOrigin: 'https://pay.example.com',
+          url: FRAME_URL,
+        },
+      ],
+      targetNodeName: 'IFRAME',
+    });
+    const result = await run({
+      args: {
+        fields: [
+          { name: 'A', target: 'e12', type: 'textbox', value: 'a' },
+          { name: 'B', target: 'e13', type: 'textbox', value: 'b' },
+        ],
+      },
+      session,
+      toolName: 'browser_fill_form',
+    });
+
+    expect(result.ok).toBe(true);
+    expect(session.sends.filter(entry => entry.method === 'DOM.getFrameOwner')).toHaveLength(2);
+  });
+});
+
+describe('probe caching', () => {
+  const passwordProbe = { fields: [{ kind: 'password' }], paymentFormSubmit: false };
+
+  it('reuses cached isolated worlds and the known main frame id across target preflights', async () => {
+    const session = createSession({
+      frameIdForBackendNode: frameIdForTestNode,
+      probeByObject: { 'obj-12': passwordProbe },
+    });
+    const inventory: AgentFrameInventory = {
+      childSessions: new Map(),
+      complete: true,
+      frames: [
+        { id: 'main', origin: 'https://app.example.com', url: MAIN_URL },
+        {
+          id: 'f1',
+          origin: 'https://pay.example.com',
+          parentId: 'main',
+          url: FRAME_URL,
+        },
+      ],
+    };
+    const args = { target: 'e12' };
+    const first = await run({
+      args,
+      readActionFrames: async () => inventory,
+      readFrames: async () => inventory,
+      session,
+      toolName: 'browser_click',
+    });
+    const createsAfterFirst = session.sends.filter(
+      entry => entry.method === 'Page.createIsolatedWorld'
+    ).length;
+
+    expect(failureOf(first)).toStrictEqual({
+      items: [
+        {
+          class: 'sensitive',
+          origin: 'https://pay.example.com',
+          reason: SENSITIVE_REASON.password,
+        },
+      ],
+      kind: 'needs_permission',
+    });
+    expect(createsAfterFirst).toBeGreaterThan(0);
+
+    const second = await run({
+      args,
+      readActionFrames: async () => inventory,
+      readFrames: async () => inventory,
+      session,
+      toolName: 'browser_click',
+    });
+
+    expect(failureOf(second)).toStrictEqual({
+      items: [
+        {
+          class: 'sensitive',
+          origin: 'https://pay.example.com',
+          reason: SENSITIVE_REASON.password,
+        },
+      ],
+      kind: 'needs_permission',
+    });
+    expect(session.sends.filter(entry => entry.method === 'Page.createIsolatedWorld')).toHaveLength(
+      createsAfterFirst
+    );
+    expect(session.sends.filter(entry => entry.method === 'Page.getFrameTree')).toStrictEqual([]);
   });
 });

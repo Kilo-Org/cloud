@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, test } from '@jest/globals';
 import { NextRequest, NextResponse } from 'next/server';
+import { TRPCError } from '@trpc/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { getInstanceById } from '@/lib/kiloclaw/instance-registry';
 import {
   exchangeGoogleOAuthCode,
@@ -12,6 +14,9 @@ import { captureException, captureMessage } from '@sentry/nextjs';
 import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
 
 jest.mock('@kilocode/web-shared/lib/user/server');
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
+  assertOrganizationSso: jest.fn(),
+}));
 const mockedEnsureMemberOrganizationAccess = jest.fn();
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
   ensureMemberOrganizationAccess: mockedEnsureMemberOrganizationAccess,
@@ -41,6 +46,7 @@ jest.mock('@sentry/nextjs', () => ({
 }));
 
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
+const mockedAssertOrganizationSso = jest.mocked(assertOrganizationSso);
 const mockedGetInstanceById = jest.mocked(getInstanceById);
 const mockedExchangeGoogleOAuthCode = jest.mocked(exchangeGoogleOAuthCode);
 const mockedUpsertKiloClawGoogleOAuthConnection = jest.mocked(upsertKiloClawGoogleOAuthConnection);
@@ -71,6 +77,7 @@ describe('GET /api/integrations/google/callback', () => {
       user: { id: USER_ID },
       authFailedResponse: null,
     } as never);
+    mockedAssertOrganizationSso.mockResolvedValue(undefined);
 
     mockedVerifyGoogleOAuthState.mockResolvedValue({
       owner: { type: 'user', id: USER_ID },
@@ -196,6 +203,7 @@ describe('GET /api/integrations/google/callback', () => {
     expect(response.status).toBe(307);
     expectRedirectLocation(response, '/claw/settings?success=google_connected');
     expect(mockedRequireKiloClawAccess).toHaveBeenCalledWith(USER_ID);
+    expect(mockedAssertOrganizationSso).not.toHaveBeenCalled();
     expect(mockedRequireOrganizationKiloClawComputeEntitlement).not.toHaveBeenCalled();
     expect(mockedExchangeGoogleOAuthCode).toHaveBeenCalledWith('abc', ['calendar_read']);
     expect(mockedUpsertKiloClawGoogleOAuthConnection).toHaveBeenCalledWith(
@@ -394,5 +402,230 @@ describe('GET /api/integrations/google/callback', () => {
       `/organizations/${ORG_ID}/claw/settings?error=connection_failed`
     );
     expect(mockedCaptureException).toHaveBeenCalledWith(expect.any(Error), expect.any(Object));
+  });
+
+  test('refuses org-scoped token completing personal callback', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      signedOrganizationId: ORG_ID,
+    } as never);
+
+    const { GET } = await import('./route');
+    const response = await GET(
+      makeRequest('/api/integrations/google/callback?code=abc&state=signed') as never
+    );
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+    expect(mockedEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
+    expect(mockedGetInstanceById).not.toHaveBeenCalled();
+    expect(mockedExchangeGoogleOAuthCode).not.toHaveBeenCalled();
+    expect(mockedUpsertKiloClawGoogleOAuthConnection).not.toHaveBeenCalled();
+    expect(mockedUpdateGoogleOAuthConnection).not.toHaveBeenCalled();
+    expect(mockedCaptureMessage).not.toHaveBeenCalled();
+    expect(mockedCaptureException).not.toHaveBeenCalled();
+  });
+
+  test('refuses org-scoped token completing callback for another organization', async () => {
+    const otherOrgId = '00000000-0000-0000-0000-000000000001';
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      signedOrganizationId: ORG_ID,
+    } as never);
+    mockedVerifyGoogleOAuthState.mockResolvedValue({
+      owner: { type: 'org', id: otherOrgId },
+      userId: USER_ID,
+      instanceId: INSTANCE_ID,
+      capabilities: ['calendar_read'],
+    });
+
+    const { GET } = await import('./route');
+    const response = await GET(
+      makeRequest('/api/integrations/google/callback?code=abc&state=signed-org') as never
+    );
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+    expect(mockedEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
+    expect(mockedGetInstanceById).not.toHaveBeenCalled();
+    expect(mockedExchangeGoogleOAuthCode).not.toHaveBeenCalled();
+    expect(mockedUpsertKiloClawGoogleOAuthConnection).not.toHaveBeenCalled();
+  });
+
+  test('admits org-scoped token completing callback for its own organization case-insensitively', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      signedOrganizationId: ORG_ID.toUpperCase(),
+    } as never);
+    mockedVerifyGoogleOAuthState.mockResolvedValue({
+      owner: { type: 'org', id: ORG_ID },
+      userId: USER_ID,
+      instanceId: INSTANCE_ID,
+      capabilities: ['calendar_read'],
+    });
+    mockedGetInstanceById.mockResolvedValue({
+      id: INSTANCE_ID,
+      userId: USER_ID,
+      organizationId: ORG_ID,
+    } as never);
+
+    const { GET } = await import('./route');
+    const response = await GET(
+      makeRequest('/api/integrations/google/callback?code=abc&state=signed-org') as never
+    );
+
+    expect(response.status).toBe(307);
+    expectRedirectLocation(
+      response,
+      `/organizations/${ORG_ID}/claw/settings?success=google_connected`
+    );
+    expect(mockedUpsertKiloClawGoogleOAuthConnection).toHaveBeenCalled();
+  });
+
+  test('enforces organization SSO with lowercased state organization id before instance lookup', async () => {
+    mockedVerifyGoogleOAuthState.mockResolvedValue({
+      owner: { type: 'org', id: ORG_ID.toUpperCase() },
+      userId: USER_ID,
+      instanceId: INSTANCE_ID,
+      capabilities: ['calendar_read'],
+    });
+    mockedGetInstanceById.mockResolvedValue({
+      id: INSTANCE_ID,
+      userId: USER_ID,
+      organizationId: ORG_ID,
+    } as never);
+
+    const { GET } = await import('./route');
+    const response = await GET(
+      makeRequest('/api/integrations/google/callback?code=abc&state=signed-org') as never
+    );
+
+    expect(response.status).toBe(307);
+    expect(mockedAssertOrganizationSso).toHaveBeenCalledWith({ browserSso: {} }, ORG_ID);
+    expect(mockedAssertOrganizationSso.mock.invocationCallOrder[0]).toBeGreaterThan(
+      mockedEnsureMemberOrganizationAccess.mock.invocationCallOrder[0] ?? -1
+    );
+    expect(mockedAssertOrganizationSso.mock.invocationCallOrder[0]).toBeLessThan(
+      mockedGetInstanceById.mock.invocationCallOrder[0] ?? -1
+    );
+  });
+
+  test('forwards interactive UTS bearer SSO provenance to the organization SSO check', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      userBearerFamily: 'uts',
+      utsInteractiveSso: { amr: ['sso'], ssoOrganizationId: 'workos-org' },
+      signedOrganizationId: ORG_ID,
+    } as never);
+    mockedVerifyGoogleOAuthState.mockResolvedValue({
+      owner: { type: 'org', id: ORG_ID },
+      userId: USER_ID,
+      instanceId: INSTANCE_ID,
+      capabilities: ['calendar_read'],
+    });
+    mockedGetInstanceById.mockResolvedValue({
+      id: INSTANCE_ID,
+      userId: USER_ID,
+      organizationId: ORG_ID,
+    } as never);
+
+    const { GET } = await import('./route');
+    const response = await GET(
+      makeRequest('/api/integrations/google/callback?code=abc&state=signed-org') as never
+    );
+
+    expect(response.status).toBe(307);
+    expect(mockedAssertOrganizationSso).toHaveBeenCalledWith(
+      {
+        userBearerFamily: 'uts',
+        utsInteractiveSso: { amr: ['sso'], ssoOrganizationId: 'workos-org' },
+        signedOrganizationId: ORG_ID,
+      },
+      ORG_ID
+    );
+  });
+
+  test('fails closed without exchanging code when organization SSO is forbidden', async () => {
+    mockedAssertOrganizationSso.mockRejectedValue(
+      new TRPCError({ code: 'FORBIDDEN', message: 'This organization requires SSO sign-in' })
+    );
+    mockedVerifyGoogleOAuthState.mockResolvedValue({
+      owner: { type: 'org', id: ORG_ID },
+      userId: USER_ID,
+      instanceId: INSTANCE_ID,
+      capabilities: ['calendar_read'],
+      returnTo: '/claw/new?step=calendar',
+    });
+
+    const { GET } = await import('./route');
+    const response = await GET(
+      makeRequest('/api/integrations/google/callback?code=abc&state=signed-org') as never
+    );
+
+    expect(response.status).toBe(307);
+    expectRedirectLocation(response, '/claw/new?step=calendar&error=unauthorized');
+    expect(mockedGetInstanceById).not.toHaveBeenCalled();
+    expect(mockedExchangeGoogleOAuthCode).not.toHaveBeenCalled();
+    expect(mockedUpsertKiloClawGoogleOAuthConnection).not.toHaveBeenCalled();
+    expect(mockedUpdateGoogleOAuthConnection).not.toHaveBeenCalled();
+    expect(mockedCaptureException).not.toHaveBeenCalled();
+    expect(mockedCaptureMessage).not.toHaveBeenCalled();
+  });
+
+  test('fails closed with connection_failed when organization SSO policy is unavailable', async () => {
+    mockedAssertOrganizationSso.mockRejectedValue(
+      new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Organization SSO policy is unavailable',
+      })
+    );
+    mockedVerifyGoogleOAuthState.mockResolvedValue({
+      owner: { type: 'org', id: ORG_ID },
+      userId: USER_ID,
+      instanceId: INSTANCE_ID,
+      capabilities: ['calendar_read'],
+    });
+
+    const { GET } = await import('./route');
+    const response = await GET(
+      makeRequest('/api/integrations/google/callback?code=abc&state=signed-org') as never
+    );
+
+    expect(response.status).toBe(307);
+    expectRedirectLocation(
+      response,
+      `/organizations/${ORG_ID}/claw/settings?error=connection_failed`
+    );
+    expect(mockedGetInstanceById).not.toHaveBeenCalled();
+    expect(mockedExchangeGoogleOAuthCode).not.toHaveBeenCalled();
+    expect(mockedUpsertKiloClawGoogleOAuthConnection).not.toHaveBeenCalled();
+    expect(mockedUpdateGoogleOAuthConnection).not.toHaveBeenCalled();
+  });
+
+  test('checks organization membership before organization SSO', async () => {
+    mockedEnsureMemberOrganizationAccess.mockRejectedValue(
+      new TRPCError({
+        code: 'UNAUTHORIZED',
+        message: 'You do not have access to this organization',
+      })
+    );
+    mockedVerifyGoogleOAuthState.mockResolvedValue({
+      owner: { type: 'org', id: ORG_ID },
+      userId: USER_ID,
+      instanceId: INSTANCE_ID,
+      capabilities: ['calendar_read'],
+    });
+
+    const { GET } = await import('./route');
+    await GET(makeRequest('/api/integrations/google/callback?code=abc&state=signed-org') as never);
+
+    expect(mockedAssertOrganizationSso).not.toHaveBeenCalled();
+    expect(mockedGetInstanceById).not.toHaveBeenCalled();
   });
 });

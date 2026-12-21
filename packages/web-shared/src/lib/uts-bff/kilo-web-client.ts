@@ -9,6 +9,8 @@ import {
   WorkflowGrantResponseSchema,
   type WorkflowGrantRequest,
   BrowserSessionGrantSchema,
+  BrowserSessionMethodAddSchema,
+  type BrowserSessionMethodAdd,
   BrowserSessionReadSchema,
   BrowserSessionTicketSchema,
   BrowserSessionTokenSchema,
@@ -30,6 +32,9 @@ import {
   UTS_BROWSER_SESSION_END_ALL_PATH,
   UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER,
   UTS_BROWSER_SESSION_END_PATH,
+  UTS_BROWSER_METHOD_ADD_PROVIDER_PARAM,
+  UTS_BROWSER_METHOD_ADD_RETURN_PATH_PARAM,
+  UTS_BROWSER_SESSION_METHOD_ADD_PATH,
   UTS_BROWSER_SESSION_READ_PATH,
   INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
   UTS_BROWSER_SESSION_READ_SCOPE,
@@ -38,10 +43,13 @@ import {
   UTS_CLIENT_ASSERTION_TYPE,
   UTS_DEVICE_LIST_PATH,
   UTS_DEVICE_REVOKE_PATH,
+  UTS_LINK_HANDOFF_PARAM,
   UTS_TOKEN_PATH,
   type UtsEnvironment,
+  type UtsOAuthProvider,
   audienceOfScope,
   resourceOriginOf,
+  utsProviderStartPath,
 } from '@kilocode/uts-contracts';
 import { USER_DATA_EXPORT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { z } from 'zod';
@@ -56,8 +64,9 @@ import {
 /**
  * The server-side `kilo-web` client of UTS (design 5.1, 5.5; `@kilocode/uts-contracts`
  * `browser-sessions.ts`): code exchange, `read`, `token` (bootstrap or account API), and `end`.
- * Every call is a form POST with its own client assertion for the exact URL called, and never
- * follows a redirect, so a handle or an assertion reaches only the environment's issuer.
+ * Every call is a form POST with its own `private_key_jwt` client assertion targeting the
+ * environment's issuer identifier (RFC 7523 / RFC 10070 section 4), and never follows a redirect,
+ * so a handle or an assertion reaches only the environment's issuer.
  * The BFF holds no refresh token: the opaque
  * session handle plus this client's key is the only way to use a session.
  */
@@ -275,6 +284,15 @@ export type KiloWebClient = {
       org?: string;
     }
   ): Promise<KiloWebOutcome<BrowserSessionTicket>>;
+  /**
+   * Opens the Tier A `method_add` pass of this session and answers the issuer's link-start URL
+   * for `provider`, returning to `returnPath` on the app. Call it only after the emailed change
+   * code of this very session was verified.
+   */
+  startMethodAdd(
+    handle: string,
+    target: { provider: UtsOAuthProvider; returnPath: string }
+  ): Promise<KiloWebOutcome<BrowserSessionMethodAdd>>;
   /** Ends only this session (its `sid` goes to the revocation feed). Safe to repeat. */
   endSession(handle: string): Promise<KiloWebOutcome<null>>;
   createWorkflowGrant(handle: string, grant: WorkflowGrantRequest): Promise<KiloWebOutcome<string>>;
@@ -409,7 +427,7 @@ export function createKiloWebClient(config: {
       const url = `${config.issuer}${path}`;
       let assertion: string;
       try {
-        assertion = await signClientAssertion(key.value, url, recovery);
+        assertion = await signClientAssertion(key.value, config.issuer, recovery);
       } catch {
         return { kind: 'failed', reason: 'client_key_invalid', error: null, httpStatus: null };
       }
@@ -726,9 +744,35 @@ export function createKiloWebClient(config: {
         const form = new URLSearchParams({ session_handle: handle, purpose: grant.purpose });
         for (const scope of grant.scopes) form.append('scope', scope);
         if (grant.org !== undefined) form.set('org', grant.org);
-        if (grant.target !== undefined) form.set('target', grant.target);
+        if (grant.purpose === 'factory-workflow') {
+          form.set('factory', JSON.stringify(grant.factory));
+          form.set('idempotency_key', grant.idempotency_key);
+        } else if (grant.target !== undefined) form.set('target', grant.target);
         const answer = await call(UTS_WORKFLOW_GRANTS_PATH, form, WorkflowGrantResponseSchema);
         return answer.kind === 'ok' ? { kind: 'ok', value: answer.value.grant_id } : answer;
+      }),
+
+    startMethodAdd: (handle, target) =>
+      onHandle(handle, async () => {
+        const answer = await call(
+          UTS_BROWSER_SESSION_METHOD_ADD_PATH,
+          {
+            session_handle: handle,
+            [UTS_BROWSER_METHOD_ADD_PROVIDER_PARAM]: target.provider,
+            [UTS_BROWSER_METHOD_ADD_RETURN_PATH_PARAM]: target.returnPath,
+          },
+          BrowserSessionMethodAddSchema
+        );
+        if (answer.kind !== 'ok') return answer;
+        // The browser follows this URL, so only this issuer's start for this provider passes.
+        const start = new URL(answer.value.link_start_url);
+        const expected = new URL(utsProviderStartPath(target.provider), config.issuer);
+        return start.origin === expected.origin &&
+          start.pathname === expected.pathname &&
+          start.searchParams.get('intent') === 'link' &&
+          start.searchParams.has(UTS_LINK_HANDOFF_PARAM)
+          ? answer
+          : malformed();
       }),
 
     endSession: handle =>

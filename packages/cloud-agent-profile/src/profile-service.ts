@@ -12,11 +12,14 @@ import {
   cli_sessions_v2,
   type AgentEnvironmentProfile,
 } from '@kilocode/db/schema';
-import { eq, and, sql, count, inArray } from 'drizzle-orm';
+import { eq, and, or, sql } from 'drizzle-orm';
+import type { AnyPgColumn, PgTable } from 'drizzle-orm/pg-core';
+import { TRPCError } from '@trpc/server';
 import type {
   ProfileDatabase,
   ProfileTransaction,
   ProfileOwner,
+  ProfileMetadata,
   ProfileSummary,
   ProfileResponse,
 } from './types';
@@ -98,8 +101,6 @@ export async function updateProfile(
   owner: ProfileOwner,
   updates: { name?: string; description?: string }
 ): Promise<void> {
-  await verifyProfileOwnership(db, profileId, owner);
-
   const updateData: Partial<Pick<AgentEnvironmentProfile, 'name' | 'description'>> = {};
   if (updates.name !== undefined) {
     updateData.name = updates.name;
@@ -109,19 +110,39 @@ export async function updateProfile(
   }
 
   if (Object.keys(updateData).length === 0) {
+    const [profile] = await db
+      .select({ id: agent_environment_profiles.id })
+      .from(agent_environment_profiles)
+      .where(and(eq(agent_environment_profiles.id, profileId), buildOwnershipCondition(owner)))
+      .limit(1);
+    if (!profile) {
+      throw new TRPCError({ code: 'NOT_FOUND', message: 'Profile not found' });
+    }
     return;
   }
 
-  await db
+  const updated = await db
     .update(agent_environment_profiles)
     .set(updateData)
-    .where(eq(agent_environment_profiles.id, profileId));
+    .where(and(eq(agent_environment_profiles.id, profileId), buildOwnershipCondition(owner)))
+    .returning({ id: agent_environment_profiles.id });
+  if (updated.length === 0) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Profile not found' });
+  }
 }
 
 /**
- * Delete a profile and cascade to vars and commands. Callers authorize
- * organization-owned profile deletion themselves (organization managers only,
- * enforced in the agent-profiles router).
+ * Delete a profile and cascade to its profile child collections (vars,
+ * commands, repository bindings, MCP servers, skills, agents, kilo commands,
+ * and instructions). `cli_sessions_v2.profile_id` is set to NULL so session
+ * history survives, while `cloud_agent_webhook_triggers.profile_id` uses
+ * `ON DELETE RESTRICT`, so deletion fails (SQLSTATE 23001/23503) while
+ * triggers still reference the profile.
+ *
+ * Ownership is verified inside the transaction. Callers authorize the
+ * operation themselves: the web agent-profiles router enforces organization
+ * manager access, and the v1 API `DELETE /v1/profiles/:id` handler requires
+ * profile `manage` access.
  */
 export async function deleteProfile(
   db: ProfileDatabase,
@@ -134,7 +155,48 @@ export async function deleteProfile(
   });
 }
 
+function countForProfile(table: PgTable, profileId: AnyPgColumn) {
+  return sql<number>`(select count(*)::int from ${table} where ${table}.${sql.identifier(profileId.name)} = ${agent_environment_profiles}.${sql.identifier(agent_environment_profiles.id.name)})`;
+}
+
 /** The metadata and collection counts a list row and the Overview screen render. */
+const profileSummarySelection = {
+  id: agent_environment_profiles.id,
+  name: agent_environment_profiles.name,
+  description: agent_environment_profiles.description,
+  isDefault: agent_environment_profiles.is_default,
+  createdAt: agent_environment_profiles.created_at,
+  updatedAt: agent_environment_profiles.updated_at,
+  varCount: countForProfile(
+    agent_environment_profile_vars,
+    agent_environment_profile_vars.profile_id
+  ),
+  commandCount: countForProfile(
+    agent_environment_profile_commands,
+    agent_environment_profile_commands.profile_id
+  ),
+  mcpServerCount: countForProfile(
+    agent_environment_profile_mcp_servers,
+    agent_environment_profile_mcp_servers.profile_id
+  ),
+  skillCount: countForProfile(
+    agent_environment_profile_skills,
+    agent_environment_profile_skills.profile_id
+  ),
+  agentCount: countForProfile(
+    agent_environment_profile_agents,
+    agent_environment_profile_agents.profile_id
+  ),
+  kiloCommandCount: countForProfile(
+    agent_environment_profile_kilo_commands,
+    agent_environment_profile_kilo_commands.profile_id
+  ),
+  instructionCount: countForProfile(
+    agent_environment_profile_instructions,
+    agent_environment_profile_instructions.profile_id
+  ),
+};
+
 type ProfileSummaryRow = {
   id: string;
   name: string;
@@ -142,135 +204,45 @@ type ProfileSummaryRow = {
   isDefault: boolean;
   createdAt: string;
   updatedAt: string;
+  varCount: number | string;
+  commandCount: number | string;
+  mcpServerCount: number | string;
+  skillCount: number | string;
+  agentCount: number | string;
+  kiloCommandCount: number | string;
+  instructionCount: number | string;
 };
 
-type ProfileCounts = Omit<
-  ProfileSummary,
-  'id' | 'name' | 'description' | 'isDefault' | 'createdAt' | 'updatedAt'
->;
-
-const NO_COLLECTIONS: ProfileCounts = {
-  varCount: 0,
-  commandCount: 0,
-  mcpServerCount: 0,
-  skillCount: 0,
-  agentCount: 0,
-  kiloCommandCount: 0,
-  instructionCount: 0,
-};
+/** Map one summary row, preserving exact keys and numeric count types. */
+function toProfileSummary(profile: ProfileSummaryRow): ProfileSummary {
+  return {
+    id: profile.id,
+    name: profile.name,
+    description: profile.description,
+    isDefault: profile.isDefault,
+    createdAt: profile.createdAt,
+    updatedAt: profile.updatedAt,
+    varCount: Number(profile.varCount),
+    commandCount: Number(profile.commandCount),
+    mcpServerCount: Number(profile.mcpServerCount),
+    skillCount: Number(profile.skillCount),
+    agentCount: Number(profile.agentCount),
+    kiloCommandCount: Number(profile.kiloCommandCount),
+    instructionCount: Number(profile.instructionCount),
+  };
+}
 
 /**
- * Collection counts per profile, in one grouped query per collection. Counting
- * rows never transfers their contents, so this stays bounded however large a
- * profile's skills or instructions are.
+ * List an owner's profile metadata without counting child collections.
+ *
+ * Callers that render only id, name, description and default flags use this
+ * instead of {@link listProfiles} to avoid the child-table count queries.
  */
-async function countsByProfileId(
+export async function listProfileMetadata(
   db: WorkerDb,
-  profileIds: string[]
-): Promise<Map<string, ProfileCounts>> {
-  const [
-    varCounts,
-    commandCounts,
-    mcpServerCounts,
-    skillCounts,
-    agentCounts,
-    kiloCommandCounts,
-    instructionCounts,
-  ] = await Promise.all([
-    db
-      .select({
-        profileId: agent_environment_profile_vars.profile_id,
-        count: count(),
-      })
-      .from(agent_environment_profile_vars)
-      .where(inArray(agent_environment_profile_vars.profile_id, profileIds))
-      .groupBy(agent_environment_profile_vars.profile_id),
-    db
-      .select({
-        profileId: agent_environment_profile_commands.profile_id,
-        count: count(),
-      })
-      .from(agent_environment_profile_commands)
-      .where(inArray(agent_environment_profile_commands.profile_id, profileIds))
-      .groupBy(agent_environment_profile_commands.profile_id),
-    db
-      .select({
-        profileId: agent_environment_profile_mcp_servers.profile_id,
-        count: count(),
-      })
-      .from(agent_environment_profile_mcp_servers)
-      .where(inArray(agent_environment_profile_mcp_servers.profile_id, profileIds))
-      .groupBy(agent_environment_profile_mcp_servers.profile_id),
-    db
-      .select({
-        profileId: agent_environment_profile_skills.profile_id,
-        count: count(),
-      })
-      .from(agent_environment_profile_skills)
-      .where(inArray(agent_environment_profile_skills.profile_id, profileIds))
-      .groupBy(agent_environment_profile_skills.profile_id),
-    db
-      .select({
-        profileId: agent_environment_profile_agents.profile_id,
-        count: count(),
-      })
-      .from(agent_environment_profile_agents)
-      .where(inArray(agent_environment_profile_agents.profile_id, profileIds))
-      .groupBy(agent_environment_profile_agents.profile_id),
-    db
-      .select({
-        profileId: agent_environment_profile_kilo_commands.profile_id,
-        count: count(),
-      })
-      .from(agent_environment_profile_kilo_commands)
-      .where(inArray(agent_environment_profile_kilo_commands.profile_id, profileIds))
-      .groupBy(agent_environment_profile_kilo_commands.profile_id),
-    db
-      .select({
-        profileId: agent_environment_profile_instructions.profile_id,
-        count: count(),
-      })
-      .from(agent_environment_profile_instructions)
-      .where(inArray(agent_environment_profile_instructions.profile_id, profileIds))
-      .groupBy(agent_environment_profile_instructions.profile_id),
-  ]);
-
-  const varCountMap = new Map(varCounts.map(v => [v.profileId, Number(v.count)]));
-  const commandCountMap = new Map(commandCounts.map(c => [c.profileId, Number(c.count)]));
-  const mcpServerCountMap = new Map(mcpServerCounts.map(m => [m.profileId, Number(m.count)]));
-  const skillCountMap = new Map(skillCounts.map(s => [s.profileId, Number(s.count)]));
-  const agentCountMap = new Map(agentCounts.map(a => [a.profileId, Number(a.count)]));
-  const kiloCommandCountMap = new Map(kiloCommandCounts.map(k => [k.profileId, Number(k.count)]));
-  const instructionCountMap = new Map(instructionCounts.map(i => [i.profileId, Number(i.count)]));
-
-  const counts = new Map<string, ProfileCounts>();
-  for (const profileId of profileIds) {
-    counts.set(profileId, {
-      varCount: varCountMap.get(profileId) ?? 0,
-      commandCount: commandCountMap.get(profileId) ?? 0,
-      mcpServerCount: mcpServerCountMap.get(profileId) ?? 0,
-      skillCount: skillCountMap.get(profileId) ?? 0,
-      agentCount: agentCountMap.get(profileId) ?? 0,
-      kiloCommandCount: kiloCommandCountMap.get(profileId) ?? 0,
-      instructionCount: instructionCountMap.get(profileId) ?? 0,
-    });
-  }
-  return counts;
-}
-
-/** One summary row: the profile's metadata plus its collection counts. */
-function toProfileSummary(
-  profile: ProfileSummaryRow,
-  counts: ProfileCounts | undefined
-): ProfileSummary {
-  return { ...profile, ...(counts ?? NO_COLLECTIONS) };
-}
-
-/**
- * List all profiles for an owner with summary info.
- */
-export async function listProfiles(db: WorkerDb, owner: ProfileOwner): Promise<ProfileSummary[]> {
-  const profiles = await db
+  owner: ProfileOwner
+): Promise<ProfileMetadata[]> {
+  return await db
     .select({
       id: agent_environment_profiles.id,
       name: agent_environment_profiles.name,
@@ -282,16 +254,19 @@ export async function listProfiles(db: WorkerDb, owner: ProfileOwner): Promise<P
     .from(agent_environment_profiles)
     .where(buildOwnershipCondition(owner))
     .orderBy(agent_environment_profiles.name);
+}
 
-  if (profiles.length === 0) {
-    return [];
-  }
+/**
+ * List all profiles for an owner with summary info.
+ */
+export async function listProfiles(db: WorkerDb, owner: ProfileOwner): Promise<ProfileSummary[]> {
+  const profiles = await db
+    .select(profileSummarySelection)
+    .from(agent_environment_profiles)
+    .where(buildOwnershipCondition(owner))
+    .orderBy(agent_environment_profiles.name);
 
-  const counts = await countsByProfileId(
-    db,
-    profiles.map(profile => profile.id)
-  );
-  return profiles.map(profile => toProfileSummary(profile, counts.get(profile.id)));
+  return profiles.map(toProfileSummary);
 }
 
 /**
@@ -308,19 +283,20 @@ export async function getProfileOverview(
   profileId: string,
   owner: ProfileOwner
 ): Promise<ProfileSummary> {
-  const profile = await verifyProfileOwnership(db, profileId, owner);
-  const counts = await countsByProfileId(db, [profile.id]);
-  return toProfileSummary(
-    {
-      id: profile.id,
-      name: profile.name,
-      description: profile.description,
-      isDefault: profile.is_default,
-      createdAt: profile.created_at,
-      updatedAt: profile.updated_at,
-    },
-    counts.get(profile.id)
-  );
+  const [profile] = await db
+    .select(profileSummarySelection)
+    .from(agent_environment_profiles)
+    .where(and(eq(agent_environment_profiles.id, profileId), buildOwnershipCondition(owner)))
+    .limit(1);
+
+  if (!profile) {
+    throw new TRPCError({
+      code: 'NOT_FOUND',
+      message: 'Profile not found',
+    });
+  }
+
+  return toProfileSummary(profile);
 }
 
 /**
@@ -444,12 +420,14 @@ export async function clearDefaultProfile(
   profileId: string,
   owner: ProfileOwner
 ): Promise<void> {
-  await verifyProfileOwnership(db, profileId, owner);
-
-  await db
+  const updated = await db
     .update(agent_environment_profiles)
     .set({ is_default: false })
-    .where(eq(agent_environment_profiles.id, profileId));
+    .where(and(eq(agent_environment_profiles.id, profileId), buildOwnershipCondition(owner)))
+    .returning({ id: agent_environment_profiles.id });
+  if (updated.length === 0) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Profile not found' });
+  }
 }
 
 /**
@@ -493,43 +471,60 @@ export async function getDefaultProfile(
   return getProfile(db, profile.id, owner);
 }
 
+/** Inputs for the single effective-default precedence rule. */
+export type EffectiveDefaultProfileInput = {
+  personalDefaultProfileId?: string | null;
+  organizationDefaultProfileId?: string | null;
+  /** Defaults to true; organization-scoped credentials set false. */
+  includePersonalDefault?: boolean;
+};
+
+/**
+ * Resolve the effective default profile shared by profile listings and session
+ * preparation. A personal default takes precedence over the organization
+ * default unless the credential is organization-scoped.
+ */
+export function resolveEffectiveDefaultProfileId(
+  input: EffectiveDefaultProfileInput
+): string | null {
+  const personal = (input.includePersonalDefault ?? true) ? input.personalDefaultProfileId : null;
+  return personal ?? input.organizationDefaultProfileId ?? null;
+}
+
 /**
  * Get the effective default profile ID for a user in org context.
  * Personal default takes precedence over org default — a user-specific
- * preference overrides the org-wide baseline.
+ * preference overrides the org-wide baseline. Organization-scoped credentials
+ * pass `includePersonalDefault: false` so only the organization default applies.
  */
 export async function getEffectiveDefaultProfileId(
   db: WorkerDb,
   userId: string,
-  organizationId: string
+  organizationId: string,
+  options?: { includePersonalDefault?: boolean }
 ): Promise<string | null> {
-  // Try personal default first
-  const [userDefault] = await db
+  const includePersonalDefault = options?.includePersonalDefault ?? true;
+  // One ownership-filtered read: the partial unique indexes on (owner,
+  // is_default) guarantee at most one default per owner, and the ordering
+  // keeps the personal default ahead of the organization default.
+  const [defaultProfile] = await db
     .select({ id: agent_environment_profiles.id })
     .from(agent_environment_profiles)
     .where(
       and(
-        eq(agent_environment_profiles.owned_by_user_id, userId),
-        eq(agent_environment_profiles.is_default, true)
+        eq(agent_environment_profiles.is_default, true),
+        includePersonalDefault
+          ? or(
+              eq(agent_environment_profiles.owned_by_user_id, userId),
+              eq(agent_environment_profiles.owned_by_organization_id, organizationId)
+            )
+          : eq(agent_environment_profiles.owned_by_organization_id, organizationId)
       )
+    )
+    .orderBy(
+      sql`case when ${agent_environment_profiles.owned_by_user_id} = ${userId} then 0 else 1 end`
     )
     .limit(1);
 
-  if (userDefault) {
-    return userDefault.id;
-  }
-
-  // Fall back to org default
-  const [orgDefault] = await db
-    .select({ id: agent_environment_profiles.id })
-    .from(agent_environment_profiles)
-    .where(
-      and(
-        eq(agent_environment_profiles.owned_by_organization_id, organizationId),
-        eq(agent_environment_profiles.is_default, true)
-      )
-    )
-    .limit(1);
-
-  return orgDefault?.id ?? null;
+  return defaultProfile?.id ?? null;
 }

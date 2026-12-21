@@ -102,8 +102,8 @@ describe('github-app-token grant schema', () => {
       '    installation: someone-else\n    repositories: [Kilo-Org/widgets]\n    permissions: { contents: read }',
     ],
     [
-      'more than the read-only hourly ceiling',
-      '    repositories: [Kilo-Org/widgets]\n    permissions: { contents: read }\n    maxPerHour: 61',
+      'more than the KWF read-only fleet hourly ceiling',
+      '    repositories: [Kilo-Org/widgets]\n    permissions: { contents: read }\n    maxPerHour: 241',
     ],
     [
       'more than the per-run ceiling',
@@ -768,7 +768,7 @@ ${permissions}
     expect(
       problems(publisherPolicy('kwf-fixer', 'kwf-publisher', publisherPermissions, '[]'))
     ).toContain(
-      `dynamic ${GITHUB_APP_TOKEN_GRANT}: kwf-publisher is only for the kwf-publisher gcp-oidc workload`
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: kwf-publisher is only for the kwf-publisher gcp-oidc or ci-kwf-deps-bump github-oidc workloads`
     );
     // A workload merely named kwf-publisher under another GCP identity is refused too: the
     // exact service account and subject are pinned.
@@ -789,7 +789,7 @@ ${permissions}
         ),
         `${serviceAccountEmail}/${subject}`
       ).toContain(
-        `dynamic ${GITHUB_APP_TOKEN_GRANT}: kwf-publisher is only for the kwf-publisher gcp-oidc workload`
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: kwf-publisher is only for the kwf-publisher gcp-oidc or ci-kwf-deps-bump github-oidc workloads`
       );
     }
     for (const [name, cap] of [
@@ -822,6 +822,114 @@ ${permissions}
     ).toContain(
       'secret KWF_PUBLISHER_APP_PRIVATE_KEY is a minting credential (/ci/minting); no policy may be granted it'
     );
+  });
+
+  it('admits kwf-publisher only for the pinned ci-kwf-deps-bump GitHub workload and refuses widening', () => {
+    const depsPolicy = (
+      workload = 'ci-kwf-deps-bump',
+      environment = 'kwf-deps-bump',
+      repositories = '[Kilo-Org/kilo-workflow]',
+      permissions = '      contents: write\n      pull_requests: write',
+      maxPerHour = 4,
+      events = '[schedule, workflow_dispatch]'
+    ) => `
+workload: ${workload}
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/kilo-workflow
+  repositoryId: '1318016543'
+  repositoryOwnerId: '201822503'
+  environment: ${environment}
+  refs: [refs/heads/main]
+  requireRefProtected: true
+  jobWorkflowRefs: [Kilo-Org/kilo-workflow/.github/workflows/weekly-deps-bump.yml@refs/heads/main]
+  directWorkflow: true
+  events: ${events}
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kwf-publisher
+    repositories: ${repositories}
+    permissions:
+${permissions}
+    maxPerHour: ${String(maxPerHour)}
+`;
+    expect(problems(depsPolicy())).toEqual([]);
+    expect(
+      loadPolicies({ 'ci-kwf-deps-bump.yaml': depsPolicy() }).get('production', 'ci-kwf-deps-bump')
+    ).toMatchObject({
+      workload: 'ci-kwf-deps-bump',
+      dynamic: [
+        {
+          grant: GITHUB_APP_TOKEN_GRANT,
+          installation: 'kwf-publisher',
+          repositories: ['Kilo-Org/kilo-workflow'],
+          permissions: { contents: 'write', pull_requests: 'write' },
+          maxPerHour: 4,
+        },
+      ],
+    });
+    const kwfPublisherOnly = `dynamic ${GITHUB_APP_TOKEN_GRANT}: kwf-publisher is only for the kwf-publisher gcp-oidc or ci-kwf-deps-bump github-oidc workloads`;
+    expect(problems(depsPolicy('ci-other'))).toContain(kwfPublisherOnly);
+    expect(problems(depsPolicy().replace('  requireRefProtected: true\n', ''))).toContain(
+      kwfPublisherOnly
+    );
+    for (const [label, mutated] of [
+      [
+        'events outside the allowed set',
+        depsPolicy(
+          'ci-kwf-deps-bump',
+          'kwf-deps-bump',
+          '[Kilo-Org/kilo-workflow]',
+          '      contents: write\n      pull_requests: write',
+          4,
+          '[push]'
+        ),
+      ],
+      ['wrong environment', depsPolicy('ci-kwf-deps-bump', 'kwf-deps-bump-other')],
+      [
+        'wrong repositoryId',
+        depsPolicy().replace("repositoryId: '1318016543'", "repositoryId: '999'"),
+      ],
+      ['wrong jobWorkflowRefs', depsPolicy().replace('weekly-deps-bump.yml', 'other.yml')],
+    ] as const) {
+      expect(problems(mutated), label).toContain(kwfPublisherOnly);
+    }
+    expect(problems(depsPolicy('ci-kwf-deps-bump', 'kwf-deps-bump', '[Kilo-Org/cloud]'))).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: ci-kwf-deps-bump is limited to Kilo-Org/kilo-workflow`
+    );
+    for (const name of ['workflows', 'issues']) {
+      expect(
+        problems(
+          depsPolicy(
+            'ci-kwf-deps-bump',
+            'kwf-deps-bump',
+            '[Kilo-Org/kilo-workflow]',
+            `      contents: write\n      pull_requests: write\n      ${name}: write`
+          )
+        ),
+        name
+      ).toContain(
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: ci-kwf-deps-bump holds ${name} at no access only`
+      );
+    }
+    expect(
+      problems(
+        depsPolicy(
+          'ci-kwf-deps-bump',
+          'kwf-deps-bump',
+          '[Kilo-Org/kilo-workflow]',
+          '      contents: write\n      pull_requests: write',
+          5
+        )
+      )
+    ).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: ci-kwf-deps-bump allows at most 4 mints per hour`
+    );
+    expect(
+      problems(depsPolicy().replace('    maxPerHour: 4', '    maxPerHour: 4\n    maxPerRun: 2'))
+    ).toContain(`dynamic ${GITHUB_APP_TOKEN_GRANT}: ci-kwf-deps-bump must not set maxPerRun`);
   });
 
   it('admits checks and statuses read on kwf-readonly for a GCP workload and refuses writes and the minting key as a bundle secret', () => {
@@ -970,5 +1078,115 @@ ${permissions}
     ).toContain(
       'secret KILO_ENV_SYNC_APP_PRIVATE_KEY is a minting credential (/ci/minting); no policy may be granted it'
     );
+  });
+
+  it('allows up to 240 mints/hr only for the pinned KWF fleet and publisher grants and caps other GCP grants at 60', () => {
+    const gcpPolicy = (
+      workload: string,
+      email: string,
+      subject: string,
+      installation: string,
+      maxPerHour: number,
+      permissions = '      contents: read'
+    ) => `
+workload: ${workload}
+environments: [production]
+identity:
+  kind: gcp-oidc
+  serviceAccountEmail: ${email}
+  subject: '${subject}'
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: ${installation}
+    repositories: [Kilo-Org/cloud]
+    permissions:
+${permissions}
+    maxPerHour: ${String(maxPerHour)}
+`;
+    expect(
+      problems(
+        gcpPolicy(
+          'kwf-fixer',
+          'kwf-fixer@kilocode.iam.gserviceaccount.com',
+          '102614159542622075779',
+          'kwf-readonly',
+          240
+        )
+      )
+    ).toEqual([]);
+    expect(
+      problems(
+        gcpPolicy(
+          'kwf-fixer-launcher',
+          'kwf-fixer-launcher@kilocode.iam.gserviceaccount.com',
+          '100757197578204354553',
+          'kwf-readonly',
+          120
+        )
+      )
+    ).toEqual([]);
+    expect(
+      problems(
+        gcpPolicy(
+          'kwf-fixer',
+          'other@kilocode.iam.gserviceaccount.com',
+          '102614159542622075779',
+          'kwf-readonly',
+          61
+        )
+      )
+    ).toContain('dynamic github-app-token: a gcp-oidc policy allows at most 60 mints per hour');
+    expect(
+      problems(
+        gcpPolicy(
+          'kwf-scanner',
+          'kwf-scanner@kilocode.iam.gserviceaccount.com',
+          '106644449633204944029',
+          'kwf-readonly',
+          61
+        )
+      )
+    ).toContain('dynamic github-app-token: a gcp-oidc policy allows at most 60 mints per hour');
+    expect(
+      problems(
+        gcpPolicy(
+          'kwf-publisher',
+          'kwf-publisher@kilocode.iam.gserviceaccount.com',
+          '105242345012212103847',
+          'kwf-publisher',
+          240,
+          '      contents: write'
+        )
+      )
+    ).toEqual([]);
+    // Past 240 the grant schema itself refuses it, for every identity.
+    expect(
+      PolicySchema.safeParse(
+        parse(
+          gcpPolicy(
+            'kwf-publisher',
+            'kwf-publisher@kilocode.iam.gserviceaccount.com',
+            '105242345012212103847',
+            'kwf-publisher',
+            241,
+            '      contents: write'
+          )
+        )
+      ).success
+    ).toBe(false);
+    // A workload merely named kwf-publisher keeps the 60/hour ceiling.
+    expect(
+      problems(
+        gcpPolicy(
+          'kwf-publisher',
+          'other@kilocode.iam.gserviceaccount.com',
+          '105242345012212103847',
+          'kwf-publisher',
+          61,
+          '      contents: write'
+        )
+      )
+    ).toContain('dynamic github-app-token: a gcp-oidc policy allows at most 60 mints per hour');
   });
 });

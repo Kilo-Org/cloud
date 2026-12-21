@@ -1,5 +1,4 @@
 import fs from 'node:fs/promises';
-import { appendFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import {
   ENVIRONMENT_BUILD_LOG_PATH,
@@ -14,7 +13,12 @@ import { writeWorkspaceStamp } from '../control-plane/workspace-stamp.js';
 import { git, type ProcessSpawn } from '../utils.js';
 import { runSetupScript } from '../setup-script.js';
 import { BuilderRefusedError, createBuilderClient } from './client.js';
-import { removeBuildCredentials, stopOtherProcesses, stopOwnedProcesses } from './cleanup.js';
+import {
+  removeBuildCredentials,
+  stopOtherProcesses,
+  stopOwnedProcesses,
+  type CleanupInput,
+} from './cleanup.js';
 import { createBuildReporter } from './reporter.js';
 import { runEnvironmentBuild } from './run.js';
 import { takeRunner } from './runner-file.js';
@@ -31,12 +35,127 @@ const REPORT_INTERVAL_MS = 2_000;
 
 const logPath = ENVIRONMENT_BUILD_LOG_PATH;
 
+/** Cap on buffered diagnostic log bytes so a stalled disk cannot grow memory without bound. */
+export const MAX_PENDING_LOG_BYTES = 64 * 1024;
+
+export type EnvironmentBuildLogger = {
+  log: (message: string) => void;
+  flush: () => Promise<void>;
+};
+
+export type EnvironmentBuildLoggerOptions = {
+  appendFile?: (path: string, data: string) => Promise<void>;
+};
+
+/**
+ * Async, coalescing diagnostic logger. Burst log calls in the same tick share
+ * one appendFile so per-chunk setup output never blocks the event loop.
+ */
+export function createEnvironmentBuildLogger(
+  path: string,
+  options: EnvironmentBuildLoggerOptions = {}
+): EnvironmentBuildLogger {
+  const appendFile =
+    options.appendFile ?? ((file: string, data: string) => fs.appendFile(file, data));
+  let lines: string[] = [];
+  let head = 0;
+  let pendingBytes = 0;
+  let flushScheduled = false;
+  let draining: Promise<void> | undefined;
+
+  const takePending = (): string => {
+    const data = lines.slice(head).join('');
+    lines = [];
+    head = 0;
+    pendingBytes = 0;
+    return data;
+  };
+
+  const drain = async (): Promise<void> => {
+    while (lines.length > head) {
+      const data = takePending();
+      try {
+        await appendFile(path, data);
+      } catch {
+        // Diagnostics only.
+      }
+    }
+  };
+
+  const kick = (): void => {
+    if (draining !== undefined || lines.length === head) return;
+    draining = drain().finally(() => {
+      draining = undefined;
+      if (lines.length > head) kick();
+    });
+  };
+
+  const scheduleFlush = (): void => {
+    if (flushScheduled) return;
+    flushScheduled = true;
+    queueMicrotask(() => {
+      flushScheduled = false;
+      kick();
+    });
+  };
+
+  return {
+    log(message: string): void {
+      const line = `${new Date().toISOString()} ${message}\n`;
+      const lineBytes = Buffer.byteLength(line);
+      if (lineBytes > MAX_PENDING_LOG_BYTES) return;
+      lines.push(line);
+      pendingBytes += lineBytes;
+      while (pendingBytes > MAX_PENDING_LOG_BYTES && head < lines.length) {
+        const evicted = lines[head];
+        if (evicted === undefined) break;
+        pendingBytes -= Buffer.byteLength(evicted);
+        lines[head] = '';
+        head += 1;
+      }
+      if (head === lines.length) {
+        lines = [];
+        head = 0;
+        pendingBytes = 0;
+      } else if (head > 1024 && head * 2 >= lines.length) {
+        lines = lines.slice(head);
+        head = 0;
+      }
+      scheduleFlush();
+    },
+    async flush(): Promise<void> {
+      for (;;) {
+        kick();
+        if (draining === undefined) return;
+        await draining;
+      }
+    },
+  };
+}
+
+/**
+ * Flushes buffered diagnostics before shared cleanup truncates the wrapper log,
+ * so buffered pre-cleanup lines cannot land in the snapshot after truncation.
+ */
+export function createEnvironmentBuildCleanup(
+  logger: Pick<EnvironmentBuildLogger, 'flush'>,
+  cleanup: (input: CleanupInput) => Promise<string | null> = removeBuildCredentials
+): (input: CleanupInput) => Promise<string | null> {
+  return async input => {
+    if (input.includeSharedCleanup !== false) await logger.flush();
+    return cleanup(input);
+  };
+}
+
+const logger = createEnvironmentBuildLogger(logPath);
+
 function log(message: string): void {
-  try {
-    appendFileSync(logPath, `${new Date().toISOString()} ${message}\n`);
-  } catch {
-    // Diagnostics only.
-  }
+  logger.log(message);
+}
+
+async function idle(): Promise<never> {
+  await logger.flush();
+  return idleUntilStopped();
 }
 
 function idleUntilStopped(): Promise<never> {
@@ -50,7 +169,7 @@ async function main(): Promise<void> {
   const runner = await takeRunner();
   if (runner === null) {
     log('environment builder received no endpoint or credential');
-    return idleUntilStopped();
+    return idle();
   }
   const client = createBuilderClient({ baseUrl: runner.url, credential: runner.credential });
   const inherited = { ...process.env };
@@ -67,7 +186,7 @@ async function main(): Promise<void> {
         .result({ outcome: 'failed', step: 'clone', reason: 'input_unavailable' })
         .catch(() => undefined);
     }
-    return idleUntilStopped();
+    return idle();
   }
 
   const ownedScope = process.pid === 1 ? undefined : createOwnedProcessScope();
@@ -86,7 +205,7 @@ async function main(): Promise<void> {
         detail: 'Setup process baseline is unavailable. No build commands were started.',
       })
       .catch(() => undefined);
-    return idleUntilStopped();
+    return idle();
   }
 
   const { deadlineAt } = input;
@@ -154,7 +273,7 @@ async function main(): Promise<void> {
         // Cleanup's short Git reads must not re-enter the sealed scope.
         ownedStopped = true;
       },
-      cleanup: removeBuildCredentials,
+      cleanup: createEnvironmentBuildCleanup(logger),
       writeStamp: (directory, stamp) => writeWorkspaceStamp(directory, true, stamp),
       signal: controller.signal,
       inherited,
@@ -175,10 +294,12 @@ async function main(): Promise<void> {
       `environment builder result not delivered: ${error instanceof Error ? error.message : 'unknown'}`
     );
   }
-  return idleUntilStopped();
+  return idle();
 }
 
-void main().catch(error => {
-  log(`environment builder failed: ${error instanceof Error ? error.message : 'unknown'}`);
-  return idleUntilStopped();
-});
+if (import.meta.main) {
+  void main().catch(error => {
+    log(`environment builder failed: ${error instanceof Error ? error.message : 'unknown'}`);
+    return idle();
+  });
+}

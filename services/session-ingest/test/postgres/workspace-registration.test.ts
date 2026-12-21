@@ -28,7 +28,8 @@ vi.mock('../../src/dos/SessionIngestDO', () => ({
 }));
 
 import { createDrizzleClient, getWorkerDb } from '@kilocode/db/client';
-import { SessionIngestRPC } from '../../src/session-ingest-rpc';
+import type { SessionIngestRPC } from '../../src/session-ingest-rpc';
+import { cloudAgentRpc } from '../../src/rpc-test-auth';
 
 const userId = 'oauth/workspace-registration-owner';
 const otherUserId = 'oauth/workspace-registration-other';
@@ -59,7 +60,7 @@ beforeAll(async () => {
   }
   client = createDrizzleClient({ connectionString, poolConfig: { max: 1 }, ssl: false });
   vi.mocked(getWorkerDb).mockReturnValue(client.db);
-  rpc = new SessionIngestRPC(
+  rpc = cloudAgentRpc(
     { waitUntil() {}, passThroughOnException() {}, props: { caller: 'cloud-agent-next' } } as never,
     { HYPERDRIVE: { connectionString } } as never
   );

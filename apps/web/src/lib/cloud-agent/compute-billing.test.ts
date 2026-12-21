@@ -11,7 +11,7 @@ import {
   type User,
 } from '@kilocode/db/schema';
 import { eq, inArray } from 'drizzle-orm';
-import { readSessionComputeCharges } from './compute-billing';
+import { readSessionComputeCharges, SESSION_COMPUTE_RUN_LIMIT } from './compute-billing';
 
 const USER_ID = 'oauth|compute-billing-manifest';
 const SESSION_ID = 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa';
@@ -183,5 +183,194 @@ describe('readSessionComputeCharges', () => {
       scope: 'workspace',
       runs: [expect.objectContaining({ amountMicrodollars: 1000 })],
     });
+  });
+
+  it('reconciles earlierRuns in one query without a transaction', async () => {
+    const stats = { transactions: 0, selects: 0 };
+    const instrumented = new Proxy(db, {
+      get(target, prop) {
+        if (prop === 'transaction') {
+          return (...args: unknown[]) => {
+            stats.transactions++;
+            return (target.transaction as unknown as (...a: unknown[]) => unknown).apply(
+              target,
+              args
+            );
+          };
+        }
+        if (prop === 'select') {
+          return (...args: unknown[]) => {
+            stats.selects++;
+            return (target.select as unknown as (...a: unknown[]) => unknown).apply(target, args);
+          };
+        }
+        const value = Reflect.get(target, prop, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+
+    await expect(
+      readSessionComputeCharges(instrumented, {
+        kiloSessionId: SESSION_ID,
+        userId: USER_ID,
+        organizationId: null,
+      })
+    ).resolves.toMatchObject({ amountMicrodollars: 1000, seconds: 60 });
+
+    expect(stats.transactions).toBe(0);
+    expect(stats.selects).toBe(5);
+  });
+
+  it('reconciles more than the listed runs and detects uncharged shadow intervals', async () => {
+    const duration = 60;
+    const extraIds = Array.from({ length: SESSION_COMPUTE_RUN_LIMIT + 2 }, (_, i) => ({
+      intervalId: `interval-earlier-${i}`,
+      segmentKey: `segment-earlier-${i}`,
+      startedAt: new Date(Date.UTC(2026, 0, 2, 0, 0, i)).toISOString(),
+      amountMicrodollars: 100 * (i + 1),
+    }));
+    try {
+      for (const extra of extraIds) {
+        await db.insert(container_usage_interval).values({
+          id: extra.intervalId,
+          service: 'cloud-agent',
+          instance_id: `instance-${extra.intervalId}`,
+          start_epoch_ms: 1,
+          cloud_billing_sku_id: SKU_ID,
+          context_fingerprint: 'c'.repeat(64),
+          subject_type: 'user',
+          subject_id: USER_ID,
+          actor_type: 'user',
+          actor_id: USER_ID,
+          session_id: CLOUD_SESSION_ID,
+          started_at: extra.startedAt,
+          last_seen_at: extra.startedAt,
+          billing_mode: 'paid',
+          rate_cents_per_unit: '1',
+        });
+        await db.insert(container_usage_segment).values({
+          interval_id: extra.intervalId,
+          seq: 1,
+          idempotency_key: extra.segmentKey,
+          reported_seconds: duration,
+          usage_seconds: duration,
+          received_at: extra.startedAt,
+        });
+        await db.insert(compute_usage_charge).values({
+          usage_source: 'container_usage_segment',
+          usage_source_id: extra.segmentKey,
+          user_id: USER_ID,
+          cloud_billing_sku_id: SKU_ID,
+          quantity: String(duration),
+          rate_cents_per_unit: '1',
+          amount_microdollars: extra.amountMicrodollars,
+          created_at: new Date().toISOString(),
+        });
+      }
+
+      const result = await readSessionComputeCharges(db, {
+        kiloSessionId: SESSION_ID,
+        userId: USER_ID,
+        organizationId: null,
+      });
+      expect(result?.runs).toHaveLength(SESSION_COMPUTE_RUN_LIMIT);
+      expect(result?.earlierRuns).toEqual(
+        expect.objectContaining({
+          count: extraIds.length + 1 - SESSION_COMPUTE_RUN_LIMIT,
+          seconds: duration * (extraIds.length + 1 - SESSION_COMPUTE_RUN_LIMIT),
+        })
+      );
+      expect(result?.hasUnchargedUsage).toBeUndefined();
+
+      await db.insert(container_usage_interval).values({
+        id: 'interval-shadow-earlier',
+        service: 'cloud-agent',
+        instance_id: 'instance-shadow-earlier',
+        start_epoch_ms: 1,
+        cloud_billing_sku_id: SKU_ID,
+        context_fingerprint: 'd'.repeat(64),
+        subject_type: 'user',
+        subject_id: USER_ID,
+        actor_type: 'user',
+        actor_id: USER_ID,
+        session_id: CLOUD_SESSION_ID,
+        started_at: '2026-01-01T00:00:00.000Z',
+        last_seen_at: '2026-01-01T00:01:00.000Z',
+        billing_mode: 'shadow',
+        rate_cents_per_unit: null,
+      });
+      await expect(
+        readSessionComputeCharges(db, {
+          kiloSessionId: SESSION_ID,
+          userId: USER_ID,
+          organizationId: null,
+        })
+      ).resolves.toMatchObject({ hasUnchargedUsage: true });
+    } finally {
+      await db.delete(compute_usage_charge).where(
+        inArray(
+          compute_usage_charge.usage_source_id,
+          extraIds.map(extra => extra.segmentKey)
+        )
+      );
+      await db
+        .delete(container_usage_segment)
+        .where(
+          inArray(container_usage_segment.interval_id, [
+            ...extraIds.map(extra => extra.intervalId),
+            'interval-shadow-earlier',
+          ])
+        );
+      await db
+        .delete(container_usage_interval)
+        .where(
+          inArray(container_usage_interval.id, [
+            ...extraIds.map(extra => extra.intervalId),
+            'interval-shadow-earlier',
+          ])
+        );
+    }
+  });
+
+  it('reports a shadow interval when there are no charged runs', async () => {
+    await db
+      .delete(compute_usage_charge)
+      .where(eq(compute_usage_charge.usage_source_id, SEGMENT_KEY));
+    await db.insert(container_usage_interval).values({
+      id: 'interval-shadow-zero',
+      service: 'cloud-agent',
+      instance_id: 'instance-shadow-zero',
+      start_epoch_ms: 1,
+      cloud_billing_sku_id: SKU_ID,
+      context_fingerprint: 'e'.repeat(64),
+      subject_type: 'user',
+      subject_id: USER_ID,
+      actor_type: 'user',
+      actor_id: USER_ID,
+      session_id: CLOUD_SESSION_ID,
+      started_at: '2026-01-01T00:00:00.000Z',
+      last_seen_at: '2026-01-01T00:01:00.000Z',
+      billing_mode: 'shadow',
+      rate_cents_per_unit: null,
+    });
+    try {
+      await expect(
+        readSessionComputeCharges(db, {
+          kiloSessionId: SESSION_ID,
+          userId: USER_ID,
+          organizationId: null,
+        })
+      ).resolves.toMatchObject({
+        amountMicrodollars: 0,
+        seconds: 0,
+        runs: [],
+        earlierRuns: null,
+        hasUnchargedUsage: true,
+      });
+    } finally {
+      await db
+        .delete(container_usage_interval)
+        .where(eq(container_usage_interval.id, 'interval-shadow-zero'));
+    }
   });
 });

@@ -1,5 +1,7 @@
 import 'server-only';
 
+import { USAGE_INGEST_PRODUCTION_ORIGIN } from '@kilocode/sts-contracts';
+import { USAGE_INGEST_USAGE_PATH } from '@kilocode/usage-contracts';
 import type { VercelRuntime } from '@kilocode/web-shared/lib/service-sender-auth';
 
 export type PublishEnvironment = 'production';
@@ -10,7 +12,7 @@ export type PublishEnvironment = 'production';
  * `usage-ingest.kiloapps.io`.
  */
 export const USAGE_INGEST_STS_ORIGINS: Readonly<Record<PublishEnvironment, string>> = {
-  production: 'https://usage-ingest.engineering-e11.workers.dev',
+  production: USAGE_INGEST_PRODUCTION_ORIGIN,
 };
 
 /**
@@ -38,6 +40,6 @@ export function stsPublishTarget(
   const environment = usagePublishEnvironment(runtime);
   if (environment === null) return null;
   const origin = USAGE_INGEST_STS_ORIGINS[environment];
-  if (usageIngestUrl !== `${origin}/usage`) return null;
+  if (usageIngestUrl !== `${origin}${USAGE_INGEST_USAGE_PATH}`) return null;
   return { origin, environment };
 }

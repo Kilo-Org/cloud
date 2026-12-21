@@ -474,6 +474,51 @@ async function runProductionShapedAppFixture(
   expect(await pgClient.dropLease(issuerConn(dbName), directProvRole)).toEqual({
     status: 'dropped',
   });
+
+  // `drop_lease` must skip a role-membership `REVOKE` when that membership is already absent:
+  // dropping a finalized lease (owner membership present, issuer membership absent) and an
+  // unfinalized lease (both memberships absent) emits zero `is not a member of` warnings, and a
+  // repeated drop stays a clean `gone`.
+  const quietRole = newMigrationRoleName(`4300${expectedMajor}`, 'app');
+  expect(
+    await pgClient.createLease(issuerConn(dbName), {
+      roleName: quietRole,
+      passwordVerifier: await scramVerifier(randomPostgresPassword()),
+      validUntil: new Date(Date.now() + 15 * 60 * 1000),
+      target: 'app',
+    })
+  ).toEqual({ status: 'ok' });
+  const quietUnfinalizedRole = newMigrationRoleName(`4301${expectedMajor}`, 'app');
+  const dropNotices: string[] = [];
+  await withClient(dbUrlFor('kilo_lease_issuer', ISSUER_PASSWORD, dbName), async issuer => {
+    issuer.on('notice', (notice: { message?: string }) => {
+      if (notice.message) dropNotices.push(notice.message);
+    });
+    await issuer.query('SELECT kilo_mig_lease.provision_lease_role($1, $2, $3::timestamptz)', [
+      quietUnfinalizedRole,
+      await scramVerifier(randomPostgresPassword()),
+      new Date(Date.now() + 15 * 60 * 1000).toISOString(),
+    ]);
+    for (const role of [quietRole, quietUnfinalizedRole]) {
+      await issuer.query('SELECT kilo_mig_lease.block_lease($1)', [role]);
+      const dropped = await issuer.query<{ status: string }>(
+        'SELECT kilo_mig_lease.drop_lease($1) AS status',
+        [role]
+      );
+      expect(dropped.rows).toEqual([{ status: 'dropped' }]);
+      const repeated = await issuer.query<{ status: string }>(
+        'SELECT kilo_mig_lease.drop_lease($1) AS status',
+        [role]
+      );
+      expect(repeated.rows).toEqual([{ status: 'gone' }]);
+    }
+  });
+  expect(
+    dropNotices.filter(message =>
+      /is not a member of role|has not been granted membership in role/.test(message)
+    )
+  ).toEqual([]);
+
   // Issue ephemeral migration login via `kilo_lease_issuer`.
   const roleName = newMigrationRoleName(`4200${expectedMajor}`, 'app');
   const password = randomPostgresPassword();

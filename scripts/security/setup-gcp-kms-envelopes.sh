@@ -14,13 +14,32 @@ set +a
 #   CLOUD_AGENT_NEXT_SA_EMAIL
 #
 # Optional:
+#   KILOCLAW_SA_EMAIL (default kilo-kms-kiloclaw@$KILO_GCP_PROJECT.iam.gserviceaccount.com)
+#   CLOUD_AGENT_NEXT_V1_WRITES=1 (default) grants cloud-agent-next the cloud-agent-env
+#     encrypter its /v1 profile and environment writers seal with; 0 forbids it.
 #   KILO_KMS_LOCATION (default europe-west3)
 #   KILO_KMS_KEYRING (default kilo-envelopes)
 #   MODE=provision (default) or verify-only (no key/binding writes)
-#   GIT_TOKEN_SERVICE_REFRESH_WRITES=1 grants the SCM encrypter prerequisite
+#   GIT_TOKEN_SERVICE_REFRESH_WRITES=1 (default) grants git-token-service the scm-oauth
+#     encrypter its refresh writers use; 0 forbids it
+#   WEB_SLACK_OAUTH_DECRYPT_EXCEPTION=1 (default) grants the web deployment the
+#     decrypter on slack-oauth only, for the Slack Web API client that still runs in
+#     Web; 0 forbids it. Web stays denied decrypt on every other key either way.
 #   VERIFY_EFFECTIVE_IAM=0 skips the impersonated permission matrix
 #   IAM_PROPAGATION_TIMEOUT_SECONDS=60 bounds the post-grant convergence wait
 #   DRY_RUN=1 prints the plan and makes no gcloud/curl call.
+#
+# Worker authentication: git-token-service, cloud-agent-next, and kiloclaw reach Cloud KMS
+# keylessly through Cloudflare Workers `federated_credentials` (binding KMS_GCP,
+# provider gcp). They exchange their Cloudflare OIDC token through the Workload
+# Identity Pool `cloudflare-workers`, provider `kilo-federated`
+# (projects/1000529458754/locations/global/workloadIdentityPools/cloudflare-workers/providers/kilo-federated,
+# issuer https://oidc.cloudflare.com/accounts/e115e769bcdd4c3d66af59d3332cb394/federated,
+# condition assertion.execution == 'deployed'). Each Worker's WIF subject holds
+# roles/iam.workloadIdentityUser on its service account; no SA JSON key exists.
+# kiloclaw's subject is worker:9889c4fa567048e3801f182a4f0f8972 on
+# KILOCLAW_SA_EMAIL.
+# This script does not manage the pool; it grants and verifies the KMS roles only.
 #
 # The keys serve only Kilo-owned envelope encryption. Customer BYOK stays in AWS
 # KMS and must never be added to this keyring (`Q24`).
@@ -36,22 +55,26 @@ DECRYPT_PERMISSION="cloudkms.cryptoKeyVersions.useToDecrypt"
 WEB_SA_EMAIL="${WEB_SA_EMAIL:-}"
 GIT_TOKEN_SERVICE_SA_EMAIL="${GIT_TOKEN_SERVICE_SA_EMAIL:-}"
 CLOUD_AGENT_NEXT_SA_EMAIL="${CLOUD_AGENT_NEXT_SA_EMAIL:-}"
-GIT_TOKEN_SERVICE_REFRESH_WRITES="${GIT_TOKEN_SERVICE_REFRESH_WRITES:-0}"
+KILOCLAW_SA_EMAIL="${KILOCLAW_SA_EMAIL:-kilo-kms-kiloclaw@${PROJECT}.iam.gserviceaccount.com}"
+GIT_TOKEN_SERVICE_REFRESH_WRITES="${GIT_TOKEN_SERVICE_REFRESH_WRITES:-1}"
+WEB_SLACK_OAUTH_DECRYPT_EXCEPTION="${WEB_SLACK_OAUTH_DECRYPT_EXCEPTION:-1}"
+CLOUD_AGENT_NEXT_V1_WRITES="${CLOUD_AGENT_NEXT_V1_WRITES:-1}"
 VERIFY_EFFECTIVE_IAM="${VERIFY_EFFECTIVE_IAM:-1}"
 MODE="${MODE:-provision}"
 IAM_PROPAGATION_TIMEOUT_SECONDS="${IAM_PROPAGATION_TIMEOUT_SECONDS:-60}"
 
 SERVICE_ACCOUNT_PATTERN='^[^@[:space:]]+@[^@[:space:]]+\.iam\.gserviceaccount\.com$'
 
-KEYS=(scm-oauth slack-oauth byoc-credentials cloud-agent-env)
+KEYS=(scm-oauth slack-oauth byoc-credentials cloud-agent-env kiloclaw-env)
 
 # Never inherit a caller's exported value: a pre-set variable could carry an
 # impersonated bearer token into every child gcloud/curl/python3 environment.
-unset WEB_TOKEN GIT_TOKEN_SERVICE_TOKEN CLOUD_AGENT_NEXT_TOKEN
+unset WEB_TOKEN GIT_TOKEN_SERVICE_TOKEN CLOUD_AGENT_NEXT_TOKEN KILOCLAW_TOKEN
 unset token curl_config
 declare +x WEB_TOKEN=""
 declare +x GIT_TOKEN_SERVICE_TOKEN=""
 declare +x CLOUD_AGENT_NEXT_TOKEN=""
+declare +x KILOCLAW_TOKEN=""
 
 fail() {
   printf 'error: %s\n' "$*" >&2
@@ -78,10 +101,12 @@ lower() {
 require_service_account WEB_SA_EMAIL "$WEB_SA_EMAIL"
 require_service_account GIT_TOKEN_SERVICE_SA_EMAIL "$GIT_TOKEN_SERVICE_SA_EMAIL"
 require_service_account CLOUD_AGENT_NEXT_SA_EMAIL "$CLOUD_AGENT_NEXT_SA_EMAIL"
+require_service_account KILOCLAW_SA_EMAIL "$KILOCLAW_SA_EMAIL"
 
 WEB_SA_LOWER="$(lower "$WEB_SA_EMAIL")"
 GIT_TOKEN_SERVICE_SA_LOWER="$(lower "$GIT_TOKEN_SERVICE_SA_EMAIL")"
 CLOUD_AGENT_NEXT_SA_LOWER="$(lower "$CLOUD_AGENT_NEXT_SA_EMAIL")"
+KILOCLAW_SA_LOWER="$(lower "$KILOCLAW_SA_EMAIL")"
 
 [ "$WEB_SA_LOWER" != "$GIT_TOKEN_SERVICE_SA_LOWER" ] ||
   fail "WEB_SA_EMAIL and GIT_TOKEN_SERVICE_SA_EMAIL must be distinct"
@@ -89,10 +114,24 @@ CLOUD_AGENT_NEXT_SA_LOWER="$(lower "$CLOUD_AGENT_NEXT_SA_EMAIL")"
   fail "WEB_SA_EMAIL and CLOUD_AGENT_NEXT_SA_EMAIL must be distinct"
 [ "$GIT_TOKEN_SERVICE_SA_LOWER" != "$CLOUD_AGENT_NEXT_SA_LOWER" ] ||
   fail "GIT_TOKEN_SERVICE_SA_EMAIL and CLOUD_AGENT_NEXT_SA_EMAIL must be distinct"
+for other in "$WEB_SA_LOWER" "$GIT_TOKEN_SERVICE_SA_LOWER" "$CLOUD_AGENT_NEXT_SA_LOWER"; do
+  [ "$KILOCLAW_SA_LOWER" != "$other" ] ||
+    fail "KILOCLAW_SA_EMAIL must be distinct from the other service accounts"
+done
 
 case "$GIT_TOKEN_SERVICE_REFRESH_WRITES" in
   0 | 1) ;;
   *) fail "GIT_TOKEN_SERVICE_REFRESH_WRITES must be 0 or 1" ;;
+esac
+
+case "$WEB_SLACK_OAUTH_DECRYPT_EXCEPTION" in
+  0 | 1) ;;
+  *) fail "WEB_SLACK_OAUTH_DECRYPT_EXCEPTION must be 0 or 1" ;;
+esac
+
+case "$CLOUD_AGENT_NEXT_V1_WRITES" in
+  0 | 1) ;;
+  *) fail "CLOUD_AGENT_NEXT_V1_WRITES must be 0 or 1" ;;
 esac
 
 case "$VERIFY_EFFECTIVE_IAM" in
@@ -134,14 +173,21 @@ print_plan() {
   for key in "${KEYS[@]}"; do
     echo "gcloud kms keys add-iam-policy-binding $key --project=$PROJECT --location=$LOCATION --keyring=$KEYRING --member=serviceAccount:$WEB_SA_EMAIL --role=roles/cloudkms.cryptoKeyEncrypter --quiet"
   done
+  if [ "$WEB_SLACK_OAUTH_DECRYPT_EXCEPTION" = "1" ]; then
+    echo "gcloud kms keys add-iam-policy-binding slack-oauth --project=$PROJECT --location=$LOCATION --keyring=$KEYRING --member=serviceAccount:$WEB_SA_EMAIL --role=roles/cloudkms.cryptoKeyDecrypter --quiet"
+  fi
   echo "gcloud kms keys add-iam-policy-binding scm-oauth --project=$PROJECT --location=$LOCATION --keyring=$KEYRING --member=serviceAccount:$GIT_TOKEN_SERVICE_SA_EMAIL --role=roles/cloudkms.cryptoKeyDecrypter --quiet"
   echo "gcloud kms keys add-iam-policy-binding byoc-credentials --project=$PROJECT --location=$LOCATION --keyring=$KEYRING --member=serviceAccount:$CLOUD_AGENT_NEXT_SA_EMAIL --role=roles/cloudkms.cryptoKeyDecrypter --quiet"
   echo "gcloud kms keys add-iam-policy-binding cloud-agent-env --project=$PROJECT --location=$LOCATION --keyring=$KEYRING --member=serviceAccount:$CLOUD_AGENT_NEXT_SA_EMAIL --role=roles/cloudkms.cryptoKeyDecrypter --quiet"
+  if [ "$CLOUD_AGENT_NEXT_V1_WRITES" = "1" ]; then
+    echo "gcloud kms keys add-iam-policy-binding cloud-agent-env --project=$PROJECT --location=$LOCATION --keyring=$KEYRING --member=serviceAccount:$CLOUD_AGENT_NEXT_SA_EMAIL --role=roles/cloudkms.cryptoKeyEncrypter --quiet"
+  fi
+  echo "gcloud kms keys add-iam-policy-binding kiloclaw-env --project=$PROJECT --location=$LOCATION --keyring=$KEYRING --member=serviceAccount:$KILOCLAW_SA_EMAIL --role=roles/cloudkms.cryptoKeyDecrypter --quiet"
   if [ "$GIT_TOKEN_SERVICE_REFRESH_WRITES" = "1" ]; then
     echo "gcloud kms keys add-iam-policy-binding scm-oauth --project=$PROJECT --location=$LOCATION --keyring=$KEYRING --member=serviceAccount:$GIT_TOKEN_SERVICE_SA_EMAIL --role=roles/cloudkms.cryptoKeyEncrypter --quiet"
   fi
   if [ "$VERIFY_EFFECTIVE_IAM" = "1" ]; then
-    echo "Then POST :testIamPermissions for 3 principals x 4 keys x 2 operations, with bounded IAM propagation retry (${IAM_PROPAGATION_TIMEOUT_SECONDS}s)"
+    echo "Then POST :testIamPermissions for 4 principals x 5 keys x 2 operations, with bounded IAM propagation retry (${IAM_PROPAGATION_TIMEOUT_SECONDS}s)"
   else
     echo "VERIFY_EFFECTIVE_IAM=0: effective permission matrix is skipped"
   fi
@@ -313,7 +359,7 @@ bind_key() {
 # starts. Tokens live about 60 minutes, so the whole matrix reuses them.
 mint_kms_tokens() {
   local member token
-  for member in "$WEB_SA_EMAIL" "$GIT_TOKEN_SERVICE_SA_EMAIL" "$CLOUD_AGENT_NEXT_SA_EMAIL"; do
+  for member in "$WEB_SA_EMAIL" "$GIT_TOKEN_SERVICE_SA_EMAIL" "$CLOUD_AGENT_NEXT_SA_EMAIL" "$KILOCLAW_SA_EMAIL"; do
     { set +x; } 2>/dev/null
     if ! token="$(gcloud auth print-access-token \
       --impersonate-service-account="$member" 2>/dev/null)"; then
@@ -326,6 +372,7 @@ mint_kms_tokens() {
       "$WEB_SA_EMAIL") WEB_TOKEN="$token" ;;
       "$GIT_TOKEN_SERVICE_SA_EMAIL") GIT_TOKEN_SERVICE_TOKEN="$token" ;;
       "$CLOUD_AGENT_NEXT_SA_EMAIL") CLOUD_AGENT_NEXT_TOKEN="$token" ;;
+      "$KILOCLAW_SA_EMAIL") KILOCLAW_TOKEN="$token" ;;
     esac
   done
 }
@@ -335,6 +382,7 @@ token_for() {
     "$WEB_SA_EMAIL") printf '%s' "$WEB_TOKEN" ;;
     "$GIT_TOKEN_SERVICE_SA_EMAIL") printf '%s' "$GIT_TOKEN_SERVICE_TOKEN" ;;
     "$CLOUD_AGENT_NEXT_SA_EMAIL") printf '%s' "$CLOUD_AGENT_NEXT_TOKEN" ;;
+    "$KILOCLAW_SA_EMAIL") printf '%s' "$KILOCLAW_TOKEN" ;;
   esac
 }
 
@@ -443,7 +491,11 @@ check_direct_bindings() {
     [ "$code" -eq 0 ] || fail "cannot read the IAM policy for $key (exit $code)"
 
     require_binding "$policy" "$key" roles/cloudkms.cryptoKeyEncrypter "$WEB_SA_EMAIL"
-    forbid_binding "$policy" "$key" roles/cloudkms.cryptoKeyDecrypter "$WEB_SA_EMAIL"
+    if [ "$key" = "slack-oauth" ] && [ "$WEB_SLACK_OAUTH_DECRYPT_EXCEPTION" = "1" ]; then
+      require_binding "$policy" "$key" roles/cloudkms.cryptoKeyDecrypter "$WEB_SA_EMAIL"
+    else
+      forbid_binding "$policy" "$key" roles/cloudkms.cryptoKeyDecrypter "$WEB_SA_EMAIL"
+    fi
 
     case "$key" in
       scm-oauth)
@@ -454,9 +506,21 @@ check_direct_bindings() {
           forbid_binding "$policy" "$key" roles/cloudkms.cryptoKeyEncrypter "$GIT_TOKEN_SERVICE_SA_EMAIL"
         fi
         ;;
-      byoc-credentials | cloud-agent-env)
+      byoc-credentials)
         require_binding "$policy" "$key" roles/cloudkms.cryptoKeyDecrypter "$CLOUD_AGENT_NEXT_SA_EMAIL"
         forbid_binding "$policy" "$key" roles/cloudkms.cryptoKeyEncrypter "$CLOUD_AGENT_NEXT_SA_EMAIL"
+        ;;
+      cloud-agent-env)
+        require_binding "$policy" "$key" roles/cloudkms.cryptoKeyDecrypter "$CLOUD_AGENT_NEXT_SA_EMAIL"
+        if [ "$CLOUD_AGENT_NEXT_V1_WRITES" = "1" ]; then
+          require_binding "$policy" "$key" roles/cloudkms.cryptoKeyEncrypter "$CLOUD_AGENT_NEXT_SA_EMAIL"
+        else
+          forbid_binding "$policy" "$key" roles/cloudkms.cryptoKeyEncrypter "$CLOUD_AGENT_NEXT_SA_EMAIL"
+        fi
+        ;;
+      kiloclaw-env)
+        require_binding "$policy" "$key" roles/cloudkms.cryptoKeyDecrypter "$KILOCLAW_SA_EMAIL"
+        forbid_binding "$policy" "$key" roles/cloudkms.cryptoKeyEncrypter "$KILOCLAW_SA_EMAIL"
         ;;
     esac
   done
@@ -467,17 +531,26 @@ check_effective_matrix() {
   mint_kms_tokens
   for key in "${KEYS[@]}"; do
     assert_effective_permission "$key" "$WEB_SA_EMAIL" "$ENCRYPT_PERMISSION" allowed
-    assert_effective_permission "$key" "$WEB_SA_EMAIL" "$DECRYPT_PERMISSION" denied
+    if [ "$key" = "slack-oauth" ] && [ "$WEB_SLACK_OAUTH_DECRYPT_EXCEPTION" = "1" ]; then
+      assert_effective_permission "$key" "$WEB_SA_EMAIL" "$DECRYPT_PERMISSION" allowed
+    else
+      assert_effective_permission "$key" "$WEB_SA_EMAIL" "$DECRYPT_PERMISSION" denied
+    fi
   done
-  for key in scm-oauth slack-oauth; do
+  for key in scm-oauth slack-oauth kiloclaw-env; do
     assert_effective_permission "$key" "$CLOUD_AGENT_NEXT_SA_EMAIL" "$ENCRYPT_PERMISSION" denied
     assert_effective_permission "$key" "$CLOUD_AGENT_NEXT_SA_EMAIL" "$DECRYPT_PERMISSION" denied
   done
   for key in byoc-credentials cloud-agent-env; do
-    assert_effective_permission "$key" "$CLOUD_AGENT_NEXT_SA_EMAIL" "$ENCRYPT_PERMISSION" denied
     assert_effective_permission "$key" "$CLOUD_AGENT_NEXT_SA_EMAIL" "$DECRYPT_PERMISSION" allowed
   done
-  for key in slack-oauth byoc-credentials cloud-agent-env; do
+  assert_effective_permission byoc-credentials "$CLOUD_AGENT_NEXT_SA_EMAIL" "$ENCRYPT_PERMISSION" denied
+  if [ "$CLOUD_AGENT_NEXT_V1_WRITES" = "1" ]; then
+    assert_effective_permission cloud-agent-env "$CLOUD_AGENT_NEXT_SA_EMAIL" "$ENCRYPT_PERMISSION" allowed
+  else
+    assert_effective_permission cloud-agent-env "$CLOUD_AGENT_NEXT_SA_EMAIL" "$ENCRYPT_PERMISSION" denied
+  fi
+  for key in slack-oauth byoc-credentials cloud-agent-env kiloclaw-env; do
     assert_effective_permission "$key" "$GIT_TOKEN_SERVICE_SA_EMAIL" "$ENCRYPT_PERMISSION" denied
     assert_effective_permission "$key" "$GIT_TOKEN_SERVICE_SA_EMAIL" "$DECRYPT_PERMISSION" denied
   done
@@ -487,19 +560,32 @@ check_effective_matrix() {
   else
     assert_effective_permission scm-oauth "$GIT_TOKEN_SERVICE_SA_EMAIL" "$ENCRYPT_PERMISSION" denied
   fi
+  for key in scm-oauth slack-oauth byoc-credentials cloud-agent-env; do
+    assert_effective_permission "$key" "$KILOCLAW_SA_EMAIL" "$ENCRYPT_PERMISSION" denied
+    assert_effective_permission "$key" "$KILOCLAW_SA_EMAIL" "$DECRYPT_PERMISSION" denied
+  done
+  assert_effective_permission kiloclaw-env "$KILOCLAW_SA_EMAIL" "$DECRYPT_PERMISSION" allowed
+  assert_effective_permission kiloclaw-env "$KILOCLAW_SA_EMAIL" "$ENCRYPT_PERMISSION" denied
 }
 
 print_effective_iam_guidance() {
   cat <<EOF
 WARNING: effective IAM was not checked. A key policy cannot see project-level
-inherited roles. Verify the full 3x4x2 matrix by impersonation before rollout:
-  WEB (all keys): $ENCRYPT_PERMISSION allowed, $DECRYPT_PERMISSION denied
+inherited roles. Verify the full 4x5x2 matrix by impersonation before rollout:
+  WEB (all keys): $ENCRYPT_PERMISSION allowed
+  WEB (slack-oauth): $DECRYPT_PERMISSION $([ "$WEB_SLACK_OAUTH_DECRYPT_EXCEPTION" = "1" ] && echo allowed || echo denied)
+  WEB (other keys): $DECRYPT_PERMISSION denied
   GIT TOKEN SERVICE (scm-oauth): $DECRYPT_PERMISSION allowed,
     $ENCRYPT_PERMISSION $([ "$GIT_TOKEN_SERVICE_REFRESH_WRITES" = "1" ] && echo allowed || echo denied)
   GIT TOKEN SERVICE (other keys): both denied
-  CLOUD AGENT NEXT (byoc-credentials, cloud-agent-env): $DECRYPT_PERMISSION allowed,
+  CLOUD AGENT NEXT (byoc-credentials): $DECRYPT_PERMISSION allowed,
     $ENCRYPT_PERMISSION denied
-  CLOUD AGENT NEXT (SCM keys): both denied
+  CLOUD AGENT NEXT (cloud-agent-env): $DECRYPT_PERMISSION allowed,
+    $ENCRYPT_PERMISSION $([ "$CLOUD_AGENT_NEXT_V1_WRITES" = "1" ] && echo allowed || echo denied)
+  CLOUD AGENT NEXT (SCM keys, kiloclaw-env): both denied
+  KILOCLAW (kiloclaw-env): $DECRYPT_PERMISSION allowed,
+    $ENCRYPT_PERMISSION denied
+  KILOCLAW (other keys): both denied
 Run MODE=verify-only with VERIFY_EFFECTIVE_IAM=1 once the operator can impersonate.
 EOF
 }
@@ -520,16 +606,24 @@ for key in "${KEYS[@]}"; do
 done
 
 if [ "$MODE" = "provision" ]; then
-  # The web deployment is encrypt-only on every key: it may write new
-  # credentials but cannot read existing SCM, BYOC, or agent-environment rows.
-  # A reviewed Slack decrypter exception must change this script in the same
-  # reviewed change; the matrix below deliberately fails until then.
+  # The web deployment may write new credentials under every key but cannot read
+  # existing SCM, BYOC, agent-environment, or KiloClaw rows. The one reviewed
+  # exception is the slack-oauth decrypter: the Slack Web API client still runs in
+  # Web. The matrix below fails if Web can decrypt anything else.
   for key in "${KEYS[@]}"; do
     bind_key "$key" roles/cloudkms.cryptoKeyEncrypter "$WEB_SA_EMAIL"
   done
+  if [ "$WEB_SLACK_OAUTH_DECRYPT_EXCEPTION" = "1" ]; then
+    bind_key slack-oauth roles/cloudkms.cryptoKeyDecrypter "$WEB_SA_EMAIL"
+  fi
   bind_key scm-oauth roles/cloudkms.cryptoKeyDecrypter "$GIT_TOKEN_SERVICE_SA_EMAIL"
   bind_key byoc-credentials roles/cloudkms.cryptoKeyDecrypter "$CLOUD_AGENT_NEXT_SA_EMAIL"
   bind_key cloud-agent-env roles/cloudkms.cryptoKeyDecrypter "$CLOUD_AGENT_NEXT_SA_EMAIL"
+  # cloud-agent-next's /v1 profile and environment writers seal under cloud-agent-env.
+  if [ "$CLOUD_AGENT_NEXT_V1_WRITES" = "1" ]; then
+    bind_key cloud-agent-env roles/cloudkms.cryptoKeyEncrypter "$CLOUD_AGENT_NEXT_SA_EMAIL"
+  fi
+  bind_key kiloclaw-env roles/cloudkms.cryptoKeyDecrypter "$KILOCLAW_SA_EMAIL"
   # git-token-service refreshes rotated SCM tokens in place.
   if [ "$GIT_TOKEN_SERVICE_REFRESH_WRITES" = "1" ]; then
     bind_key scm-oauth roles/cloudkms.cryptoKeyEncrypter "$GIT_TOKEN_SERVICE_SA_EMAIL"

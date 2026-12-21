@@ -1,14 +1,19 @@
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import {
   UTS_SIGNIN_MODE_PARAM,
   UTS_SIGNIN_MODE_SIGNUP,
   UTS_SIGNUP_PATH,
   UTS_SIGN_IN_CREATE_PATH,
   UTS_SIGN_IN_CREATE_SCOPE,
+  UTS_SIGN_IN_LINK_PATH,
+  UTS_SIGN_IN_LINK_SCOPE,
   UtsSignInCreateRequestSchema,
   UtsSignInCreateResponseSchema,
   UtsMailboxRecoveryClaimsSchema,
   UtsMailboxRecoveryHeaderSchema,
+  UtsSignInLinkRequestSchema,
+  UtsSignInLinkResponseSchema,
   UtsSignInResolveRequestSchema,
   UtsSignInResolveResponseSchema,
   googleEmailIsAuthoritative,
@@ -28,6 +33,8 @@ describe('the sign-up contract', () => {
   it('names the create scope and path UTS calls', () => {
     expect(UTS_SIGN_IN_CREATE_SCOPE).toBe('web:uts-sign-in.create');
     expect(UTS_SIGN_IN_CREATE_PATH).toBe('/api/internal/uts/sign-in/create');
+    expect(UTS_SIGN_IN_LINK_SCOPE).toBe('web:uts-sign-in.link');
+    expect(UTS_SIGN_IN_LINK_PATH).toBe('/api/internal/uts/sign-in/link');
   });
 
   it('names the create card and its display mode', () => {
@@ -139,8 +146,52 @@ describe('the sign-in resolve contract', () => {
       { outcome: 'retry' },
       { outcome: 'ready', accountId: 'account-fixture' },
       { outcome: 'ready', accountId: 'original-account', mailboxRecovery: true },
+      { outcome: 'email_in_use', providers: ['linkedin', 'github'] },
+      { outcome: 'mailbox_step_up', accountId: 'original-account', providers: ['linkedin'] },
     ])
       expect(UtsSignInResolveResponseSchema.parse(answer)).toEqual(answer);
+  });
+
+  it.each([
+    { outcome: 'refused', reason: 'account_blocked' },
+    { outcome: 'refused', reason: 'recovery_required' },
+  ])(
+    'reads refusal reason $reason, and a Worker deployed before it reads a plain refusal',
+    answer => {
+      expect(UtsSignInResolveResponseSchema.parse(answer)).toEqual(answer);
+      // The refused branch as Workers deployed before the reason parse it.
+      const before = z.discriminatedUnion('outcome', [
+        z.object({ outcome: z.literal('refused') }),
+        z.object({ outcome: z.literal('retry') }),
+      ]);
+      expect(before.parse(answer)).toEqual({ outcome: 'refused' });
+    }
+  );
+
+  it('reads a refusal reason it does not know as a plain refusal', () => {
+    const parsed = UtsSignInResolveResponseSchema.parse({
+      outcome: 'refused',
+      reason: 'something_new',
+    });
+    expect(parsed).toEqual({ outcome: 'refused' });
+    expect(parsed.outcome === 'refused' && parsed.reason).toBeUndefined();
+  });
+
+  it.each([
+    ['an empty provider list', { outcome: 'email_in_use', providers: [] }],
+    [
+      'an unbounded provider list',
+      { outcome: 'email_in_use', providers: Array(17).fill('github') },
+    ],
+    ['an empty provider name', { outcome: 'email_in_use', providers: [''] }],
+    ['a step without providers', { outcome: 'mailbox_step_up', accountId: 'original-account' }],
+    ['a step without an account', { outcome: 'mailbox_step_up', providers: ['linkedin'] }],
+    [
+      'a step with an empty provider list',
+      { outcome: 'mailbox_step_up', accountId: 'original-account', providers: [] },
+    ],
+  ])('refuses %s', (_label, answer) => {
+    expect(UtsSignInResolveResponseSchema.safeParse(answer).success).toBe(false);
   });
 });
 
@@ -175,5 +226,48 @@ describe('googleEmailIsAuthoritative', () => {
     ['spoofed googlemail suffix', 'person@notgooglemail.com', false, false],
   ])('evaluates %s', (_label, email, hasHostedDomain, expected) => {
     expect(googleEmailIsAuthoritative(email, hasHostedDomain)).toBe(expected);
+  });
+});
+
+describe('UtsSignInLinkRequestSchema & UtsSignInLinkResponseSchema', () => {
+  const baseRequest = {
+    accountId: 'user-1',
+    provider: 'github' as const,
+    subject: '998877',
+    email: 'octo@example.com',
+    emailVerified: true,
+    clientId: 'github-client-id',
+    observedAt: '2026-12-19T01:00:00.000Z',
+  };
+
+  it('accepts valid link requests and rejects missing clientId, non-ms observedAt, or oversized subject', () => {
+    expect(UtsSignInLinkRequestSchema.safeParse(baseRequest).success).toBe(true);
+    expect(
+      UtsSignInLinkRequestSchema.safeParse({ ...baseRequest, email: null, emailVerified: false })
+        .success
+    ).toBe(true);
+    const { clientId: _omitted, ...withoutClientId } = baseRequest;
+    expect(UtsSignInLinkRequestSchema.safeParse(withoutClientId).success).toBe(false);
+    expect(
+      UtsSignInLinkRequestSchema.safeParse({ ...baseRequest, observedAt: '2026-12-19T01:00:00Z' })
+        .success
+    ).toBe(false);
+    expect(
+      UtsSignInLinkRequestSchema.safeParse({ ...baseRequest, subject: 'a'.repeat(513) }).success
+    ).toBe(false);
+  });
+
+  it('accepts every documented link response outcome', () => {
+    for (const answer of [
+      { outcome: 'linked' },
+      { outcome: 'method_in_use' },
+      { outcome: 'provider_already_linked' },
+      { outcome: 'sso_required' },
+      { outcome: 'retry' },
+      { outcome: 'refused' },
+      { outcome: 'refused', reason: 'email_unverified' },
+    ]) {
+      expect(UtsSignInLinkResponseSchema.parse(answer)).toEqual(answer);
+    }
   });
 });

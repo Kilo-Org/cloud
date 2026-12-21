@@ -62,11 +62,34 @@ describe('GET /app-shell/github-app/start', () => {
     expect(mockBeginInstall).not.toHaveBeenCalled();
   });
 
-  test('starts an organization install for a well-formed id', async () => {
+  test('starts an organization install for a well-formed id and forwards browserSso fail-closed', async () => {
     const response = await GET(startRequest(`?organizationId=${ORGANIZATION_ID}`));
 
     expect(mockBeginInstall).toHaveBeenCalledWith(
-      { user: expect.objectContaining({ id: 'user-1' }) },
+      { user: expect.objectContaining({ id: 'user-1' }), browserSso: {} },
+      {
+        organizationId: ORGANIZATION_ID,
+        returnTo: `/app-shell/github-app?organizationId=${ORGANIZATION_ID}`,
+        flow: 'shell',
+      }
+    );
+    expect(response.headers.get('location')).toContain('github.com/apps');
+  });
+
+  test('forwards verified UTS browser SSO provenance to beginGitHubAppInstall', async () => {
+    mockReadShell.mockResolvedValue({
+      user: shellUser('user-1'),
+      session: bindAppShellSession('user-1', null, 'uts-session-1'),
+      browserSso: { ssoOrganizationId: 'org-kilo', workosOrganizationId: 'org-workos' },
+    });
+
+    const response = await GET(startRequest(`?organizationId=${ORGANIZATION_ID}`));
+
+    expect(mockBeginInstall).toHaveBeenCalledWith(
+      {
+        user: expect.objectContaining({ id: 'user-1' }),
+        browserSso: { ssoOrganizationId: 'org-kilo', workosOrganizationId: 'org-workos' },
+      },
       {
         organizationId: ORGANIZATION_ID,
         returnTo: `/app-shell/github-app?organizationId=${ORGANIZATION_ID}`,

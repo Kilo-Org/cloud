@@ -1,3 +1,3 @@
-import type { NextMiddlewareWithAuth } from 'next-auth/middleware';
+import type { NextMiddleware } from 'next/server';
 
-export type MiddlewareFactory = (middleware: NextMiddlewareWithAuth) => NextMiddlewareWithAuth;
+export type MiddlewareFactory = (middleware: NextMiddleware) => NextMiddleware;

@@ -226,8 +226,8 @@
   },
   "login": {
     "welcome": "Welkom",
+    "subtitle": "Meld aan om voort te gaan na Kilo.",
     "logo": "Kilo-logo",
-    "openSignInPageInBrowser": "Maak die aanmeldbladsy in die blaaier oop",
     "organizationUsesSso": "Jou organisasie gebruik enkelaanmelding.",
     "continueWithSso": "Gaan voort met SSO",
     "useDifferentEmail": "Gebruik 'n ander e-posadres",
@@ -241,11 +241,6 @@
     "codeArrivalHint": "As hierdie adres kwalifiseer, kom die kode binne 'n minuut aan.",
     "verifyCode": "Verifieer kode",
     "resendCode": "Stuur kode weer",
-    "termsPrefix": "Deur voort te gaan, aanvaar jy ons ",
-    "termsInSentence": "Diensvoorwaardes",
-    "terms": "Voorwaardes",
-    "termsConnector": " en ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Meer aanmeldopsies",
     "passkeyCancelled": "Passkey-aanmelding is gekanselleer. Probeer asseblief weer.",
     "passkeyNotFound": "Geen passkey is vir hierdie toestel gestoor nie. Meld eerder aan met Apple, Google of jou e-pos.",
@@ -258,7 +253,8 @@
     "codeSent": "Kode gestuur",
     "pleaseEnterEmail": "Voer asseblief jou e-posadres in.",
     "signInCodeField": "Aanmeldkode",
-    "or": "of"
+    "or": "of",
+    "termsLeadIn": "Deur voort te gaan, stem jy in tot:"
   },
   "pendingLink": {
     "description": "'n Rekening gebruik reeds {{email}}. Meld aan met een van sy metodes om {{provider}} by te voeg.",
@@ -377,13 +373,6 @@
     },
     "signInMethods": {
       "title": "Aanmeldmetodes",
-      "unlink": "Ontkoppel",
-      "unlinkProvider": "Ontkoppel {{provider}}",
-      "unlinkTitle": "Ontkoppel {{provider}}?",
-      "unlinkMessage": "Jy sal nie meer met {{provider}} kan aanmeld nie. Jou ander metodes bly soos hulle is.",
-      "unlinked": "{{provider}} ontkoppel",
-      "lastMethod": "Jy kan nie jou enigste aanmeldmetode ontkoppel nie. Koppel eers nog 'n metode.",
-      "notLinked": "{{provider}} is nie meer aan jou rekening gekoppel nie.",
       "linkAnother": "Koppel nog 'n verskaffer",
       "linkAnotherSubtitle": "Maak die bladsy met gekoppelde rekeninge op kilo.ai oop",
       "emptyTitle": "Geen aanmeldmetodes nie",
@@ -3337,11 +3326,9 @@
     "aiProvidersTitle": "AI-modelverskaffers",
     "gatewayTitle": "Kilo Gateway (ons bedienerstelsel)",
     "crashReportingTitle": "Verslae oor ineenstortings",
-    "crashReportingNote": "Verslae oor ineenstortings bevat geen skermopnames nie, tensy opsionele deling aan is (sien hieronder). Ons neem nooit jou skerm se aansighiërargie vas nie.",
+    "crashReportingNote": "Verslae oor ineenstortings bevat nooit skermopnames of jou skerm se aansighiërargie nie.",
     "productAnalyticsTitle": "Gebruiksontleding",
     "productAnalyticsNote": "Geen inhoud uit opdragte of gesprekke word vir gebruiksontleding gestuur nie.",
-    "errorScreenshotsTitle": "Foutskermkiekies en sessieherhaling",
-    "errorScreenshotsNote": "Teks en afbeeldings word op jou toestel verberg voordat enigiets gestuur word.",
     "installAttributionTitle": "Installasietoeskrywing",
     "voiceTranscriptionTitle": "Stemtranskripsie",
     "retentionPrefix": "Die volledige bewaringstydperke, jou regte en kontakinligting staan in die",
@@ -3379,12 +3366,6 @@
     "productAnalyticsWhat": "Toepgebeurtenisse (oopmaak, skerms wat bekyk is, funksiegebruik), toesteltipe, toepweergawe.",
     "productAnalyticsWhy": "Meet die toep se werkverrigting en verstaan hoe funksies gebruik word.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Skermkiekies wanneer 'n fout voorkom en opnames van 'n klein steekproef van sessies, met teks en afbeeldings verberg.",
-    "errorScreenshotsWhy": "Sien wat die toep vertoon het toe iets verkeerd geloop het.",
-    "performanceProfilingTitle": "Profilering van prestasie",
-    "performanceProfilingWhat": "CPU-profiel van 'n klein steekproef van sessies, insluitend funksienames en oproepstapels.",
-    "performanceProfilingWhy": "Vind en reg die kode wat die toep stadig maak.",
-    "performanceProfilingNote": "Profiele vang funksienames en oproepstapels vas, nooit jou opdragte of die inhoud van jou gesprekke nie.",
     "installAttributionWhat": "Installasiebron en veldtogidentifiseerders.",
     "installAttributionWhy": "Verstaan watter kanale nuwe gebruikers lok.",
     "installAttributionWho": "AppsFlyer.",
@@ -3897,7 +3878,8 @@
     "signInTimedOut": "Die tyd vir aanmelding het verstryk. Probeer asseblief weer.",
     "tooManySignInAttempts": "Te veel aanmeldpogings. Wag asseblief en probeer weer.",
     "emailLinkSent": "Ons het 'n aanmeldskakel na jou e-pos gestuur. Maak dit oop om aan te meld, of gebruik '$t(login.moreSignInOptions)'.",
-    "emailCodesStopped": "Aanmeldkodes is tydelik onbeskikbaar vir hierdie e-posadres. Gebruik die aanmeldskakel in jou inkassie of '$t(login.moreSignInOptions)'."
+    "emailCodesStopped": "Aanmeldkodes is tydelik onbeskikbaar vir hierdie e-posadres. Gebruik die aanmeldskakel in jou inkassie of '$t(login.moreSignInOptions)'.",
+    "grantLimit": "Te veel aktiewe aanmeldings. Meld af op 'n toestel by app.kilo.ai/account/sessions en probeer oor ongeveer 20 minute weer."
   },
   "models": {
     "auto": {
@@ -4978,7 +4960,23 @@
     "historyPartialNotice": "Gebruik voor {{date}} is nog nie beskikbaar nie, so hierdie totale kan onvolledig wees.",
     "historyNotBuiltNotice": "Gebruiksgeskiedenis is nog nie beskikbaar nie.",
     "viewDetails": "Bekyk gebruiksbesonderhede",
-    "orgSelfEntryTitle": "Jou gebruik"
+    "orgSelfEntryTitle": "Jou gebruik",
+    "viewPicker": "Gebruikaansig",
+    "compute": {
+      "title": "Berekeningskoste",
+      "groupPicker": "Groepeer berekeningskoste",
+      "byDay": "Per dag",
+      "bySession": "Per sessie",
+      "payerPersonal": "Persoonlike rekening",
+      "payerNotice": "Betaal deur: {{payer}}. Modelkoste word afsonderlik gelys. Datums gebruik UTC.",
+      "emptyTitle": "Geen berekeningskoste in hierdie tydperk nie.",
+      "truncated": "Meer koste is beskikbaar. Kies 'n korter datumbereik om dit te bekyk.",
+      "sharedSession": "Gedeelde of ongeassigneerde berekening",
+      "unassignedMember": "Ongeassigneerd",
+      "page": "Bladsy {{page}} · Tot 100 rye",
+      "previous": "Vorige",
+      "next": "Volgende"
+    }
   },
   "integrations": {
     "title": "Integrasies",
@@ -5246,5 +5244,24 @@
       "notifications": "waarskuwings|stootkennisgewings",
       "privacy": "ontleding|nasporing"
     }
+  },
+  "codingPlans": {
+    "title": "Koderingsplanne",
+    "profileSubtitle": "Bekyk jou Koderingsplan-intekeninge",
+    "intro": "Verskafferplanne wat met Kilo-krediete betaal word.",
+    "emptyTitle": "Geen Koderingsplanne nie",
+    "emptyDescription": "Koderingsplanne waarop jy inteken, sal hier verskyn.",
+    "sectionLive": "Aktiewe planne",
+    "sectionEnded": "Beëindigde planne",
+    "statusCanceled": "Gekanselleer",
+    "priceMonthly": "{{amount}} per maand",
+    "priceForDays": "{{amount}} elke {{days}} dae",
+    "billingDateEndedAt": "Beëindig op",
+    "billingDateGraceExpires": "Grasieperiode verstryk",
+    "billingDateAccessEnds": "Toegang eindig",
+    "billingDateRenewsAt": "Hernu op",
+    "attentionPastDue": "Betaling moet voor {{date}} herstel word.",
+    "attentionPendingCancellation": "Toegang bly aktief tot {{date}}.",
+    "staleRefresh": "Kon nie jou Koderingsplanne verfris nie."
   }
 }

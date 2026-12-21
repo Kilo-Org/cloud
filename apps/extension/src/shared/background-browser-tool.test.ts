@@ -5,8 +5,10 @@ import {
   BROWSER_TOOL_MESSAGE,
   DISPOSE_BROWSER_CALLER_MESSAGE,
   TAB_NOT_INSPECTABLE_ERROR,
+  WEB_MCP_DISCOVER_MESSAGE,
 } from '@/src/shared/tab-debugger';
 import type {
+  BrowserScriptingApi,
   BrowserTabInfo,
   BrowserTabsApi,
   ChromeDebuggerApi,
@@ -14,7 +16,10 @@ import type {
   ChromeDebuggerEventListener,
   TabDebuggerRequest,
 } from '@/src/shared/tab-debugger';
+import type { BrowserDownloadsApi } from '@/src/shared/browser-runtime';
+import type { BrowserTabGroupsApi } from '@/src/shared/browser-tab-groups';
 import { startDownloadHold } from '@/src/shared/browser-download-hold-host';
+import { ADD_TO_MEMORY_MENU_ID } from '@/src/shared/side-panel';
 
 /*
  * The WXT `defineBackground` global only exists inside the bundler. Stubbing
@@ -27,13 +32,40 @@ const harness = vi.hoisted(() => {
     sender: unknown,
     sendResponse: (response: unknown) => void
   ) => boolean | void;
+  type MenuClickListener = (
+    info: { menuItemId: string | number; selectionText?: string; pageUrl?: string },
+    tab?: { windowId?: number }
+  ) => void;
 
   const onMessageListeners: OnMessageListener[] = [];
+  const chromeOnMessageListeners: OnMessageListener[] = [];
+  const sidePanelBehaviorTargets: string[] = [];
+  const sidePanelOpens: { target: string; windowId: number }[] = [];
+  const menuClickListeners: MenuClickListener[] = [];
+
+  const createContextMenusApi = () => ({
+    create: (): void => undefined,
+    onClicked: {
+      addListener: (listener: MenuClickListener): void => {
+        menuClickListeners.push(listener);
+      },
+    },
+  });
+  const createSidePanelApi = (target: string) => ({
+    open: (options: { windowId: number }): void => {
+      sidePanelOpens.push({ target, windowId: options.windowId });
+    },
+    setPanelBehavior: (): void => {
+      sidePanelBehaviorTargets.push(target);
+    },
+  });
 
   (globalThis as Record<string, unknown>)['defineBackground'] = (factory: () => void): void => {
     factory();
   };
-  (globalThis as Record<string, unknown>)['chrome'] = {
+  // Both globals are present, as in Firefox: the background must prefer `browser` for every namespace.
+  (globalThis as Record<string, unknown>)['browser'] = {
+    contextMenus: createContextMenusApi(),
     runtime: {
       id: 'kilo-test-extension-id',
       onMessage: {
@@ -42,13 +74,37 @@ const harness = vi.hoisted(() => {
         },
       },
     },
+    sidePanel: createSidePanelApi('browser'),
+  };
+  (globalThis as Record<string, unknown>)['chrome'] = {
+    contextMenus: createContextMenusApi(),
+    runtime: {
+      id: 'kilo-test-extension-id',
+      onMessage: {
+        addListener: (listener: OnMessageListener): void => {
+          chromeOnMessageListeners.push(listener);
+        },
+      },
+    },
+    sidePanel: createSidePanelApi('chrome'),
   };
 
-  return { onMessageListeners };
+  return {
+    chromeOnMessageListeners,
+    menuClickListeners,
+    onMessageListeners,
+    sidePanelBehaviorTargets,
+    sidePanelOpens,
+  };
 });
 
 // eslint-disable-next-line import/first
-import { handleTabDebuggerRequest } from '../../entrypoints/background';
+import {
+  handleTabDebuggerRequest,
+  resolveBackgroundBrowserRuntimeDependencies,
+} from '../../entrypoints/background';
+// eslint-disable-next-line import/first
+import type { BackgroundExtensionApis } from '../../entrypoints/background';
 
 interface FakeDebuggerState {
   attachCalls: number;
@@ -121,6 +177,15 @@ const createFakeDebuggerApi = (
         return typeof expression === 'string' && expression.includes('readyState')
           ? { result: { value: 'complete' } }
           : { result: { value: { title: 'Example', url: 'https://example.com/' } } };
+      }
+
+      if (method === 'Page.navigate') {
+        // A loaderId-less navigate response is a same-document navigation; the browser emits this event.
+        for (const listener of eventListeners) {
+          listener({}, 'Page.navigatedWithinDocument', { frameId: 'main' });
+        }
+
+        return { frameId: 'main' };
       }
 
       return {};
@@ -196,6 +261,32 @@ const modalTextOf = (response: unknown): string => {
 };
 
 describe('background browser tool branch', () => {
+  it('forwards the tab origin when handling WebMCP discovery', async () => {
+    const tabs = new Map([[41, { id: 41, title: 'Example', url: 'https://example.com/page' }]]);
+    const { api: tabsApi } = createFakeTabsApi(tabs);
+    const scriptingApi: BrowserScriptingApi = {
+      executeScript: async () => [
+        { documentId: 'doc-1', result: { origin: 'https://example.com', tools: [] } },
+      ],
+    };
+
+    const response = await handleTabDebuggerRequest({
+      debuggerApi: undefined,
+      request: { tabId: 41, type: WEB_MCP_DISCOVER_MESSAGE },
+      scriptingApi,
+      tabsApi,
+    });
+
+    expect(response).toMatchObject({
+      ok: true,
+      result: {
+        ok: true,
+        value: { documentId: 'doc-1', tabOrigin: 'https://example.com', tools: [] },
+      },
+      type: WEB_MCP_DISCOVER_MESSAGE,
+    });
+  });
+
   it('tells a safe-mode message the dialog is the user’s to answer, naming no tool it cannot call', async () => {
     // The page opens a dialog while the tool runs; its frame carries the origin the answer is judged by.
     const { api: debuggerApi } = createFakeDebuggerApi({ opensDialogOn: 'Runtime.evaluate' });
@@ -402,6 +493,74 @@ describe('background browser tool branch', () => {
   });
 });
 
+describe('canonical background browser runtime dependencies', () => {
+  it('resolves every namespace browser-first with lazy downloads and conditional hold', () => {
+    const browserDebugger = createFakeDebuggerApi().api;
+    const chromeDebugger = createFakeDebuggerApi().api;
+    const browserScripting: BrowserScriptingApi = { executeScript: async () => [] };
+    const chromeScripting: BrowserScriptingApi = { executeScript: async () => [] };
+    const browserTabs = createFakeTabsApi(new Map()).api;
+    const chromeTabs = createFakeTabsApi(new Map()).api;
+    const browserTabGroups: BrowserTabGroupsApi = { update: async () => undefined };
+    const chromeTabGroups: BrowserTabGroupsApi = { update: async () => undefined };
+    const firstDownloads: BrowserDownloadsApi = {
+      cancel: async () => undefined,
+      onCreated: { addListener: () => undefined, removeListener: () => undefined },
+    };
+    const secondDownloads: BrowserDownloadsApi = {
+      cancel: async () => undefined,
+      onCreated: { addListener: () => undefined, removeListener: () => undefined },
+    };
+    const chromeScope: BackgroundExtensionApis = {
+      debugger: chromeDebugger,
+      downloads: firstDownloads,
+      scripting: chromeScripting,
+      tabGroups: chromeTabGroups,
+      tabs: chromeTabs,
+    };
+    const scope: { browser?: BackgroundExtensionApis; chrome?: BackgroundExtensionApis } = {
+      browser: {
+        debugger: browserDebugger,
+        scripting: browserScripting,
+        tabGroups: browserTabGroups,
+        tabs: browserTabs,
+      },
+      chrome: chromeScope,
+    };
+
+    const withoutHold = resolveBackgroundBrowserRuntimeDependencies(scope, undefined);
+
+    expect(withoutHold).toMatchObject({
+      debuggerApi: browserDebugger,
+      scriptingApi: browserScripting,
+      tabGroupsApi: browserTabGroups,
+      tabsApi: browserTabs,
+    });
+    expect('downloadHold' in withoutHold).toBe(false);
+    expect(withoutHold.downloadsApi?.()).toBe(firstDownloads);
+
+    // The optional downloads permission can change while the worker lives: the resolver reads it per call.
+    chromeScope.downloads = secondDownloads;
+    expect(withoutHold.downloadsApi?.()).toBe(secondDownloads);
+
+    const hold = {
+      announce: () => undefined,
+      arm: () => undefined,
+      closeSession: () => undefined,
+      drain: () => [],
+      handle: () => false,
+      navigate: () => undefined,
+      needOf: () => undefined,
+      settle: async () => 'no_sign' as const,
+      tab: () => undefined,
+      tracked: () => undefined,
+    };
+    const withHold = resolveBackgroundBrowserRuntimeDependencies(scope, hold);
+
+    expect(withHold.downloadHold).toBe(hold);
+  });
+});
+
 describe('the cached browser runtime', () => {
   /**
    * The defect this covers: the panel path built the runtime without the hold, and the runtime cache is keyed by the
@@ -494,6 +653,31 @@ describe('the hold a browser is given', () => {
   });
 });
 
+describe('background extension global resolution', () => {
+  it('binds message listeners and the side panel to the browser global before chrome', () => {
+    expect(harness.onMessageListeners.length).toBeGreaterThan(0);
+    expect(harness.chromeOnMessageListeners).toHaveLength(0);
+    expect(harness.sidePanelBehaviorTargets).toStrictEqual(['browser']);
+  });
+
+  it('opens the side panel through the browser global on add-to-memory', () => {
+    const listener = harness.menuClickListeners.at(-1);
+
+    expect(listener).toBeDefined();
+    listener?.(
+      {
+        menuItemId: ADD_TO_MEMORY_MENU_ID,
+        pageUrl: 'https://example.com/',
+        selectionText: 'selected text',
+      },
+      { windowId: 7 }
+    );
+
+    expect(harness.sidePanelOpens).toContainEqual({ target: 'browser', windowId: 7 });
+    expect(harness.sidePanelOpens).not.toContainEqual({ target: 'chrome', windowId: 7 });
+  });
+});
+
 describe('background trusted-sender gate over the browser tool message', () => {
   it('ignores the browser tool message from a content-script sender', () => {
     const listener = harness.onMessageListeners.at(-1);
@@ -530,7 +714,8 @@ describe('background trusted-sender gate over the browser tool message', () => {
       }),
       {
         id: 'kilo-test-extension-id',
-        origin: 'chrome-extension://kilo-test-extension-id/entrypoints/sidepanel.html',
+        origin: 'chrome-extension://kilo-test-extension-id',
+        url: 'chrome-extension://kilo-test-extension-id/entrypoints/sidepanel.html',
       },
       sendResponse
     );

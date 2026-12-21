@@ -90,7 +90,17 @@ describe('grantIssueFailure', () => {
     });
   });
 
-  it.each(['no_installation_found', 'repository_not_installed', 'integration_mismatch'] as const)(
+  it('names a member integration_mismatch with its own reason and the member stage', () => {
+    const error = new EnvironmentMemberCredentialError('acme/gadgets', {
+      cause: new ScmCapabilityIssueError('github', 'integration_mismatch'),
+    });
+    expect(grantIssueFailure(error, 'credential_grant_failed')).toEqual({
+      reason: 'github_integration_mismatch',
+      stage: 'member_credential_failed:acme_gadgets',
+    });
+  });
+
+  it.each(['no_installation_found', 'repository_not_installed'] as const)(
     'names GitHub %s as a repository-access denial',
     reason => {
       expect(
@@ -101,6 +111,18 @@ describe('grantIssueFailure', () => {
       });
     }
   );
+
+  it('names GitHub integration_mismatch with its own connection-mismatch reason', () => {
+    expect(
+      grantIssueFailure(
+        new ScmCapabilityIssueError('github', 'integration_mismatch'),
+        'credential_grant_failed'
+      )
+    ).toEqual({
+      reason: 'github_integration_mismatch',
+      stage: 'credential_grant_failed',
+    });
+  });
 
   it('keeps another GitHub broker refusal on the generic workspace failure', () => {
     expect(

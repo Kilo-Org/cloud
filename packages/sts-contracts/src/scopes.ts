@@ -1,7 +1,11 @@
 import { AudienceSchema, ScopeSchema, scopeAudience } from './token';
 import {
   STS_INTERNAL_READ_PROXY_AXIOM_READ,
+  STS_INTERNAL_READ_PROXY_BILLING_READ,
   STS_INTERNAL_READ_PROXY_DB_EXPLAIN,
+  STS_INTERNAL_READ_PROXY_PERF_PROFILE_READ,
+  STS_INTERNAL_READ_PROXY_POSTHOG_READ,
+  STS_INTERNAL_READ_PROXY_PYLON_READ,
   STS_INTERNAL_READ_PROXY_SENTRY_READ,
   STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
   STS_INTERNAL_READ_PROXY_TOKENS_MANAGE,
@@ -12,6 +16,10 @@ import {
   STS_GITHUB_EGRESS_GIT_SCOPES,
   STS_GITHUB_EGRESS_REST_AUDIENCE,
   STS_GITHUB_EGRESS_REST_SCOPES,
+  STS_GIT_TOKEN_SERVICE_RPC_CLOUD_AGENT,
+  STS_GIT_TOKEN_SERVICE_RPC_TOKENS_READ,
+  STS_KILO_CHAT_SANDBOX_DESTROY,
+  STS_SESSION_INGEST_RPC_CLOUD_AGENT,
   STS_SECRET_CRUD,
   STS_UTS_ACCOUNTS_IMPORT,
   STS_UTS_ACCOUNTS_READ,
@@ -41,17 +49,22 @@ import {
   STS_UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT,
   STS_UTS_SIGNUP_JA4_WRITE,
   STS_UTS_SUBJECTS_REVOKE,
+  STS_UTS_TICKETS_REDEEM,
   STS_UTS_TOKEN_EXCHANGE,
   STS_UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE,
+  STS_UTS_WORKFLOW_GRANT_VERIFY,
+  STS_UTS_FACTORY_WORKFLOW_MANAGE,
   STS_UTS_WORKFLOW_TOKEN_MINT,
   STS_UTS_WORK_GRANT_DERIVE,
   STS_UTS_WORK_GRANT_REVOKE,
   STS_UTS_WORK_GRANT_RUNTIME,
   STS_WEB_BOT_LINK_VALIDATE,
   STS_WEB_CLOUD_AGENT_AUTOMATION_AUTHORIZE,
+  STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION,
   STS_WEB_SECURITY_ANALYSIS_PRINCIPAL_RESOLVE,
   STS_WEB_UTS_ORGS_LIST,
   STS_WEB_UTS_SIGN_IN_CREATE,
+  STS_WEB_UTS_SIGN_IN_LINK,
   STS_WEB_UTS_SIGN_IN_RESOLVE,
   STS_WEB_UTS_SSO_RESOLVE,
   STS_WEB_WORK_GRANT_LINK_VALIDATE,
@@ -65,6 +78,10 @@ export {
   STS_GITHUB_EGRESS_GIT_SCOPES,
   STS_GITHUB_EGRESS_REST_AUDIENCE,
   STS_GITHUB_EGRESS_REST_SCOPES,
+  STS_GIT_TOKEN_SERVICE_RPC_CLOUD_AGENT,
+  STS_GIT_TOKEN_SERVICE_RPC_TOKENS_READ,
+  STS_KILO_CHAT_SANDBOX_DESTROY,
+  STS_SESSION_INGEST_RPC_CLOUD_AGENT,
   STS_UTS_ACCOUNTS_IMPORT,
   STS_UTS_ACCOUNTS_READ,
   STS_UTS_API_CREDENTIALS_REVOKE,
@@ -93,17 +110,22 @@ export {
   STS_UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT,
   STS_UTS_SIGNUP_JA4_WRITE,
   STS_UTS_SUBJECTS_REVOKE,
+  STS_UTS_TICKETS_REDEEM,
   STS_UTS_TOKEN_EXCHANGE,
   STS_UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE,
+  STS_UTS_WORKFLOW_GRANT_VERIFY,
+  STS_UTS_FACTORY_WORKFLOW_MANAGE,
   STS_UTS_WORKFLOW_TOKEN_MINT,
   STS_UTS_WORK_GRANT_DERIVE,
   STS_UTS_WORK_GRANT_REVOKE,
   STS_UTS_WORK_GRANT_RUNTIME,
   STS_WEB_BOT_LINK_VALIDATE,
   STS_WEB_CLOUD_AGENT_AUTOMATION_AUTHORIZE,
+  STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION,
   STS_WEB_SECURITY_ANALYSIS_PRINCIPAL_RESOLVE,
   STS_WEB_UTS_ORGS_LIST,
   STS_WEB_UTS_SIGN_IN_CREATE,
+  STS_WEB_UTS_SIGN_IN_LINK,
   STS_WEB_UTS_SIGN_IN_RESOLVE,
   STS_WEB_UTS_SSO_RESOLVE,
   STS_WEB_WORK_GRANT_LINK_VALIDATE,
@@ -362,6 +384,8 @@ export const STS_CODE_REVIEW_CANCEL = stsScope('code-review', 'review.cancel');
 /** The web app retries a review from fresh at the Code Review Worker. Only the `web` workload may send it. */
 export const STS_CODE_REVIEW_RETRY_FRESH = stsScope('code-review', 'review.retry-fresh');
 
+export const STS_KILOCLAW_PLATFORM_WEB_CALL = stsScope('kiloclaw', 'platform.web.call');
+
 /** Gmail Push reads instance status at KiloClaw's platform API. */
 export const STS_KILOCLAW_PLATFORM_STATUS_READ = stsScope('kiloclaw', 'platform.status.read');
 
@@ -430,6 +454,45 @@ export const STS_USER_DATA_EXPORT_DOWNLOAD = stsScope('user-data-export', 'inter
 
 /** These scopes authenticate Web as the caller, not the user or organization it acts for. */
 export const STS_GIT_TOKEN_SERVICE_AUDIENCE = 'git-token-service';
+
+/**
+ * The canonical Git token service RPC authorization routes and their STS permissions. Every
+ * receiver, test proxy and Cloud Agent caller derives its permission from this table.
+ */
+export const GIT_TOKEN_RPC_SCOPES = {
+  'tokens.read': STS_GIT_TOKEN_SERVICE_RPC_TOKENS_READ,
+  'cloud-agent': STS_GIT_TOKEN_SERVICE_RPC_CLOUD_AGENT,
+} as const;
+export type GitTokenRpcRoute = keyof typeof GIT_TOKEN_RPC_SCOPES;
+
+/** The trailing `auth` argument index each Git token service RPC method expects. */
+export const GIT_TOKEN_RPC_METHODS = {
+  getTokenForRepo: { route: 'tokens.read', authIndex: 1 },
+  getTokenForRepositoryId: { route: 'tokens.read', authIndex: 1 },
+  getToken: { route: 'tokens.read', authIndex: 4 },
+  getRepositoryToken: { route: 'tokens.read', authIndex: 4 },
+  getTokenForIntegration: { route: 'tokens.read', authIndex: 1 },
+  authorizeCloudAgentGitHubRepo: { route: 'cloud-agent', authIndex: 1 },
+  listHostedWorkspaceGitHubRepositories: { route: 'cloud-agent', authIndex: 1 },
+  resolveHostedWorkspaceGitHubRepositories: { route: 'cloud-agent', authIndex: 1 },
+  getCloudAgentAuthForRepo: { route: 'cloud-agent', authIndex: 1 },
+  issueGitHubSessionCapability: { route: 'cloud-agent', authIndex: 1 },
+  redeemGitHubSessionCapability: { route: 'cloud-agent', authIndex: 1 },
+  getGitLabToken: { route: 'cloud-agent', authIndex: 1 },
+  getBitbucketToken: { route: 'cloud-agent', authIndex: 1 },
+  issueBitbucketSessionCapability: { route: 'cloud-agent', authIndex: 1 },
+  redeemBitbucketSessionCapability: { route: 'cloud-agent', authIndex: 1 },
+  issueGitLabSessionCapability: { route: 'cloud-agent', authIndex: 1 },
+  redeemGitLabSessionCapability: { route: 'cloud-agent', authIndex: 1 },
+} as const satisfies Record<string, { route: GitTokenRpcRoute; authIndex: number }>;
+export type GitTokenRpcMethod = keyof typeof GIT_TOKEN_RPC_METHODS;
+
+/** The redemption RPC each SCM provider uses; all three share the `cloud-agent` route. */
+export const GIT_TOKEN_RPC_SCM_REDEMPTION_METHODS = {
+  github: 'redeemGitHubSessionCapability',
+  gitlab: 'redeemGitLabSessionCapability',
+  bitbucket: 'redeemBitbucketSessionCapability',
+} as const satisfies Record<string, GitTokenRpcMethod>;
 
 export const STS_GIT_TOKEN_SERVICE_ROUTES = {
   '/internal/github-user-authorizations/disconnect': stsScope(
@@ -524,6 +587,7 @@ export const STS_EVENT_SERVICE_DEVICE_SESSIONS_CLOSE = stsScope(
 
 export const EVENT_SERVICE_PRODUCTION_ORIGIN = 'https://events.kiloapps.io';
 export const SESSION_INGEST_PRODUCTION_ORIGIN = 'https://ingest.kilosessions.ai';
+export const USAGE_INGEST_PRODUCTION_ORIGIN = 'https://usage-ingest.engineering-e11.workers.dev';
 
 /**
  * The web app calls Security Auto Analysis's web-called `/internal/*` routes. The Cloud Agent
@@ -608,14 +672,8 @@ export const STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH = stsScope(
 
 /**
  * The web app posts a message into a user's bot conversation on the user's behalf
- * (`POST /internal/v1/post-message-as-user`, services/kilo-chat/src/routes/internal.ts). Only the
- * `web` workload may send it, from `postMessageAsUser` in
- * `apps/web/src/lib/kiloclaw/kilo-chat-internal-client.ts`, which the kiloclaw router's
- * `installFromSource` reaches through `apps/web/src/lib/kiloclaw/install-dispatch.ts`. Two Workers
- * reach Kilo Chat over RPC service bindings to its `KiloChatService` entrypoint instead, outside
- * STS and with no token: Webhook Agent Ingest posts the same way through `postMessageAsUser`, and
- * KiloClaw calls `destroySandboxData` through its `KILO_CHAT` binding
- * (`services/kiloclaw/wrangler.jsonc`).
+ * (`POST /internal/v1/post-message-as-user`, services/kilo-chat/src/routes/internal.ts).
+ * Webhook Agent Ingest uses the same scope for the `postMessageAsUser` RPC.
  */
 export const STS_KILO_CHAT_MESSAGES_POST_AS_USER = stsScope('kilo-chat', 'messages.post-as-user');
 
@@ -839,6 +897,19 @@ export const STS_CLOUD_AGENT_NEXT_ORG_PENDING_INTERACTIONS_FORWARD = stsScope(
  */
 export const STS_WEB_MCP_CATALOG_TOKEN_MINT = stsScope('web', 'mcp-catalog-token.mint');
 
+/**
+ * The production operator workflow (`prod-operator-script.yml`, `production-operator-scripts-read`)
+ * calls `apps/web` internal operator routes (`POST /api/internal/operator/*`) in `dry-run` mode.
+ */
+export const STS_WEB_OPERATOR_READ = stsScope('web', 'operator.read');
+
+/**
+ * The peer-approved production operator workflow (`prod-operator-script.yml`,
+ * `production-operator-scripts-write`) calls `apps/web` internal operator routes
+ * (`POST /api/internal/operator/*`) in `apply` mode.
+ */
+export const STS_WEB_OPERATOR_WRITE = stsScope('web', 'operator.write');
+
 export const STS_WEB_MODELS_HEALTH_READ = stsScope('web', 'models-health.read');
 
 export const MODELS_HEALTH_OUTCOME_HEADER = 'x-kilo-models-health-outcome';
@@ -938,11 +1009,14 @@ const REGISTERED_SCOPES: readonly { audience: string; scope: string }[] = [
   STS_WEB_BOT_LINK_VALIDATE,
   STS_WEB_UTS_SIGN_IN_RESOLVE,
   STS_WEB_UTS_SIGN_IN_CREATE,
+  STS_WEB_UTS_SIGN_IN_LINK,
   STS_WEB_UTS_SSO_RESOLVE,
   STS_WEB_UTS_ORGS_LIST,
   STS_WEB_CODE_REVIEW_AGENT_CALLBACK,
   STS_WEB_CODE_REVIEW_STATUS_CALLBACK,
   STS_WEB_MCP_CATALOG_TOKEN_MINT,
+  STS_WEB_OPERATOR_READ,
+  STS_WEB_OPERATOR_WRITE,
   STS_WEB_MODELS_HEALTH_READ,
   STS_WEB_UPTIME_READ,
   STS_WEB_CODE_REVIEWS_HEALTH_READ,
@@ -966,6 +1040,8 @@ const REGISTERED_SCOPES: readonly { audience: string; scope: string }[] = [
   STS_UTS_BOT_TOKEN_MINT,
   STS_UTS_CI_BOT_ACCOUNT_PROVISION,
   STS_UTS_WORKFLOW_TOKEN_MINT,
+  STS_UTS_WORKFLOW_GRANT_VERIFY,
+  STS_UTS_FACTORY_WORKFLOW_MANAGE,
   STS_UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE,
   STS_UTS_KEYS_REVOKE_KID,
   STS_UTS_RECOVERY_CLEAR,
@@ -988,6 +1064,7 @@ const REGISTERED_SCOPES: readonly { audience: string; scope: string }[] = [
   STS_UTS_BOT_KEY_LOOKUP,
   STS_UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT,
   STS_UTS_SIGNUP_JA4_WRITE,
+  STS_UTS_TICKETS_REDEEM,
   STS_SECURE_PROXY_FORWARD,
   STS_BYOK_KMS_CREATE,
   STS_BYOK_KMS_DECRYPT,
@@ -1008,6 +1085,7 @@ const REGISTERED_SCOPES: readonly { audience: string; scope: string }[] = [
   STS_BOUNCER_SIGNUP_DECIDE,
   STS_WEBHOOK_AGENT_INGEST_EXECUTION_CALLBACK,
   STS_WEBHOOK_AGENT_INGEST_INTERNAL_CALL,
+  STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION,
   STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL,
   STS_CODE_REVIEW_DISPATCH,
   STS_CODE_REVIEW_STATUS_READ,
@@ -1015,6 +1093,7 @@ const REGISTERED_SCOPES: readonly { audience: string; scope: string }[] = [
   STS_CODE_REVIEW_RETRY_FRESH,
   STS_USER_DATA_EXPORT_DISPATCH,
   STS_USER_DATA_EXPORT_DOWNLOAD,
+  STS_KILOCLAW_PLATFORM_WEB_CALL,
   STS_KILOCLAW_PLATFORM_STATUS_READ,
   STS_KILOCLAW_PLATFORM_GATEWAY_TOKEN_READ,
   STS_KILOCLAW_PLATFORM_GMAIL_HISTORY_WRITE,
@@ -1025,6 +1104,8 @@ const REGISTERED_SCOPES: readonly { audience: string; scope: string }[] = [
   STS_WEB_KILOCLAW_INSTANCE_READY_WRITE,
   STS_WEB_KILOCLAW_SCHEDULED_ACTIONS_WRITE,
   ...Object.values(STS_GIT_TOKEN_SERVICE_ROUTES),
+  STS_GIT_TOKEN_SERVICE_RPC_TOKENS_READ,
+  STS_GIT_TOKEN_SERVICE_RPC_CLOUD_AGENT,
   STS_EVENT_SERVICE_DEVICE_SESSIONS_CLOSE,
   STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE,
   STS_SESSION_INGEST_DEVICE_SESSIONS_CLOSE,
@@ -1033,6 +1114,7 @@ const REGISTERED_SCOPES: readonly { audience: string; scope: string }[] = [
   STS_SESSION_INGEST_SESSION_RENAME_NOTIFY,
   STS_SESSION_INGEST_WORKSPACE_UPDATES_NOTIFY,
   STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ,
+  STS_SESSION_INGEST_RPC_CLOUD_AGENT,
   STS_MODEL_EVAL_INGEST_INTERNAL_CALL,
   STS_SESSION_SYNC_INTERNAL_CALL,
   STS_SESSION_SYNC_HOSTED_LIFECYCLE_WRITE,
@@ -1041,6 +1123,7 @@ const REGISTERED_SCOPES: readonly { audience: string; scope: string }[] = [
   STS_NOTIFICATIONS_INTERNAL_CALL,
   STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH,
   STS_KILO_CHAT_MESSAGES_POST_AS_USER,
+  STS_KILO_CHAT_SANDBOX_DESTROY,
   STS_AUTO_ROUTING_ADMIN_READ,
   STS_AUTO_ROUTING_ADMIN_WRITE,
   STS_AUTO_ROUTING_DECIDE,
@@ -1072,13 +1155,24 @@ const REGISTERED_SCOPES: readonly { audience: string; scope: string }[] = [
   // and demotion revocation; granted to `web` in production only.
   STS_INTERNAL_READ_PROXY_TOKENS_MANAGE,
   STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
-  // Internal Read Proxy Sentry read (`internal-read-proxy:sentry.read`); granted ONLY to the
-  // `kwf-janitor-sentry` workload in production (not to `web`).
-  STS_INTERNAL_READ_PROXY_SENTRY_READ,
-  // Internal Read Proxy Axiom APL and Postgres EXPLAIN read scopes; granted ONLY to
+  // Internal Read Proxy Sentry read (`internal-read-proxy:sentry.read`); granted ONLY to
   // `kwf-scanner` in production (never to `web` or untrusted fixer VMs).
+  STS_INTERNAL_READ_PROXY_SENTRY_READ,
+
+  // Internal Read Proxy Axiom APL, Postgres EXPLAIN, and cloud billing/usage read scopes;
+  // granted ONLY to `kwf-scanner` in production (never to `web` or untrusted fixer VMs).
   STS_INTERNAL_READ_PROXY_AXIOM_READ,
+  STS_INTERNAL_READ_PROXY_BILLING_READ,
   STS_INTERNAL_READ_PROXY_DB_EXPLAIN,
+  // Internal Read Proxy PostHog feature-flag read (`internal-read-proxy:posthog.read`); granted
+  // ONLY to `kwf-scanner` and `kwf-fixer-launcher` in production (never to `web`).
+  STS_INTERNAL_READ_PROXY_POSTHOG_READ,
+  // Internal Read Proxy Pylon support-issue read (`internal-read-proxy:pylon.read`); granted
+  // ONLY to `kwf-scanner` in production (never to `web` or untrusted fixer VMs).
+  STS_INTERNAL_READ_PROXY_PYLON_READ,
+  // Internal Read Proxy performance-profile pprof/trace read (`internal-read-proxy:perf-profile.read`);
+  // granted ONLY to `kwf-scanner` in production (never to `web` or untrusted fixer VMs).
+  STS_INTERNAL_READ_PROXY_PERF_PROFILE_READ,
 ];
 
 export const STS_SCOPE_REGISTRY: StsScopeRegistry = Object.fromEntries(

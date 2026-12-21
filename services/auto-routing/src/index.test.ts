@@ -75,6 +75,7 @@ const cacheReadConversationState = vi.fn();
 const cacheRecordClassifierUsage = vi.fn();
 const cachePutEntry = vi.fn();
 const cachePutStickyDecision = vi.fn();
+const cachePutConversationState = vi.fn();
 const cacheIdFromName = vi.fn(() => 'cache-do-id');
 const modeConfigIdFromName = vi.fn((name: string) => name);
 const modeConfigGet = vi.fn();
@@ -90,6 +91,10 @@ const env = {
   KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
   AUTO_ROUTING_CONFIG: {
     get: configGet,
+    getWithMetadata: async (key: string) => ({
+      value: await configGet(key),
+      metadata: null,
+    }),
     delete: configDelete,
     put: configPut,
   },
@@ -106,6 +111,7 @@ const env = {
       recordClassifierUsage: cacheRecordClassifierUsage,
       putEntry: cachePutEntry,
       putStickyDecision: cachePutStickyDecision,
+      putConversationState: cachePutConversationState,
     }),
   },
   AUTO_ROUTING_MODE_CONFIG: {
@@ -295,6 +301,12 @@ function mockStoredConversation() {
   cachePutEntry.mockImplementation(async (key: string, value: unknown) => {
     store.set(key, value);
   });
+  cachePutConversationState.mockImplementation(
+    async (key: string, value: unknown, sticky: unknown, writeGeneration: number) => {
+      await cachePutEntry(key, value);
+      if (sticky) await cachePutStickyDecision(sticky, writeGeneration);
+    }
+  );
   return store;
 }
 
@@ -450,6 +462,13 @@ describe('auto routing worker', () => {
     cachePutStickyDecision.mockReset();
     cachePutStickyDecision.mockImplementation(async (value: unknown) =>
       cachePutEntry('sticky', value)
+    );
+    cachePutConversationState.mockReset();
+    cachePutConversationState.mockImplementation(
+      async (key: string, value: unknown, sticky: unknown, writeGeneration: number) => {
+        await cachePutEntry(key, value);
+        if (sticky) await cachePutStickyDecision(sticky, writeGeneration);
+      }
     );
     mockedFetch.mockReset();
     mockedFetch.mockImplementation(async (_url, init) => {
@@ -1182,6 +1201,18 @@ describe('auto routing worker', () => {
       ]);
     }
 
+    it('reads the routing table once per constrained request', async () => {
+      configGet.mockImplementation(async (key: string) =>
+        key === 'routing_table_v1' ? JSON.stringify(benchmarkRoutingTable) : null
+      );
+      const response = await decideRequest(
+        mirrorPayload({ constraints: { promptTokensEstimate: 100 } })
+      );
+      expect(response.status).toBe(200);
+      const routingTableReads = configGet.mock.calls.filter(([key]) => key === 'routing_table_v1');
+      expect(routingTableReads).toHaveLength(1);
+    });
+
     it('skips a non-vision top candidate on the fresh-classification path', async () => {
       setVisionBenchmark();
       setVisionCaps();
@@ -1502,7 +1533,11 @@ describe('auto routing worker', () => {
         await expect(response.json()).resolves.toMatchObject({
           decision: { model: expected, tableVersion: `platform-${router}` },
         });
-        expect(modeConfigIdFromName).toHaveBeenCalledWith('user:user-1');
+        if (orgMode) {
+          expect(modeConfigIdFromName).not.toHaveBeenCalledWith('user:user-1');
+        } else {
+          expect(modeConfigIdFromName).toHaveBeenCalledWith('user:user-1');
+        }
         expect(modeConfigIdFromName).toHaveBeenCalledWith(
           'org:00000000-0000-4000-8000-000000000001'
         );
@@ -1692,14 +1727,70 @@ describe('auto routing worker', () => {
     );
   });
 
-  it('caches fresh classifications for the conversation', async () => {
+  it('sends the sticky write on a cache hit with a fresh matching sticky to advance its generation', async () => {
+    const sticky = {
+      model: 'google/gemini-2.5-flash-lite',
+      variant: null,
+      routeKey: 'implementation/feature_development',
+    };
+    cacheReadConversationState.mockResolvedValueOnce(conversationState(mockClassification, sticky));
+
     const response = await decideRequest(mirrorPayload());
 
     expect(response.status).toBe(200);
+    await drainBackgroundTasks();
+    expect(cachePutStickyDecision).toHaveBeenCalledTimes(1);
+    expect(cachePutStickyDecision).toHaveBeenCalledWith(sticky, expect.any(Number));
+  });
+
+  it('rewrites a fresh sticky entry when the decision changes on a cache hit', async () => {
+    cacheReadConversationState.mockResolvedValueOnce(
+      conversationState(mockClassification, {
+        model: 'other/model',
+        variant: null,
+        routeKey: 'implementation/feature_development',
+      })
+    );
+
+    const response = await decideRequest(mirrorPayload());
+
+    expect(response.status).toBe(200);
+    await drainBackgroundTasks();
+    expect(cachePutStickyDecision).toHaveBeenCalledTimes(1);
+  });
+
+  it('caches fresh classifications for the conversation in one batched RPC', async () => {
+    const response = await decideRequest(mirrorPayload());
+
+    expect(response.status).toBe(200);
+    await drainBackgroundTasks();
+    expect(cachePutConversationState).toHaveBeenCalledTimes(1);
+    expect(cachePutConversationState).toHaveBeenCalledWith(
+      expect.stringMatching(/^efficient:google\/gemini-2\.5-flash-lite:[0-9a-f]{16}$/),
+      expect.objectContaining({ taskType: 'implementation' }),
+      {
+        model: 'google/gemini-2.5-flash-lite',
+        variant: null,
+        routeKey: 'implementation/feature_development',
+      },
+      expect.any(Number)
+    );
+  });
+
+  it('falls back to retained cache writes when putConversationState is unavailable', async () => {
+    cachePutConversationState.mockRejectedValueOnce(
+      new Error('The RPC method is not implemented by this Durable Object')
+    );
+
+    const response = await decideRequest(mirrorPayload());
+
+    expect(response.status).toBe(200);
+    await drainBackgroundTasks();
     expect(cachePutEntry).toHaveBeenCalledWith(
       expect.stringMatching(/^efficient:google\/gemini-2\.5-flash-lite:[0-9a-f]{16}$/),
       expect.objectContaining({ taskType: 'implementation' })
     );
+    expect(cachePutStickyDecision).toHaveBeenCalledTimes(1);
   });
 
   it('waits for classification on the first turn', async () => {
@@ -2630,8 +2721,13 @@ describe('auto routing worker', () => {
         Array.isArray(key)
           ? new Map(key.filter(item => entries.has(item)).map(item => [item, entries.get(item)]))
           : entries.get(key),
-      put: async (key: string, value: unknown) => {
-        entries.set(key, value);
+      put: async (key: string | Record<string, unknown>, value?: unknown) => {
+        if (typeof key === 'string') entries.set(key, value);
+        else {
+          for (const [entryKey, entryValue] of Object.entries(key)) {
+            entries.set(entryKey, entryValue);
+          }
+        }
       },
       delete: async (keys: string | string[]) => {
         for (const key of Array.isArray(keys) ? keys : [keys]) entries.delete(key);
@@ -2656,6 +2752,14 @@ describe('auto routing worker', () => {
     cachePutStickyDecision.mockImplementation(
       (value: Parameters<AutoRoutingDecisionCacheDO['putStickyDecision']>[0], generation: number) =>
         cacheDO.putStickyDecision(value, generation)
+    );
+    cachePutConversationState.mockImplementation(
+      (
+        key: string,
+        value: Parameters<AutoRoutingDecisionCacheDO['putConversationState']>[1],
+        sticky: Parameters<AutoRoutingDecisionCacheDO['putConversationState']>[2],
+        generation: number
+      ) => cacheDO.putConversationState(key, value, sticky, generation)
     );
     cacheRecordClassifierUsage.mockImplementation((usage: UsageRecordRequest) =>
       cacheDO.recordClassifierUsage(usage)

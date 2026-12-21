@@ -6,7 +6,7 @@ import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bear
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { eq, and } from 'drizzle-orm';
 import { cliSessions } from '@kilocode/db/schema';
-import { generateSignedUploadUrl } from '@/lib/r2/cli-sessions';
+import { generateSignedUploadUrl, getBlobKey } from '@/lib/r2/cli-sessions';
 import { BLOB_TYPES, CLI_SESSION_BLOB_MAX_BYTES } from '@/lib/cli-sessions/session-copies';
 
 const BodySchema = z.object({
@@ -25,6 +25,7 @@ const BodySchema = z.object({
 export async function POST(request: NextRequest) {
   const { user, authFailedResponse } = await getUserFromAuth({
     adminOnly: false,
+    requestPathname: '/api/upload-cli-session-blob-v2',
     uts: { scope: KILO_API_UTS_SCOPES.sessionsWrite },
   });
   if (authFailedResponse) return authFailedResponse;
@@ -50,40 +51,38 @@ export async function POST(request: NextRequest) {
 
   const { session_id, blob_type, content_length } = bodyResult.data;
 
-  const [existingSession] = await db
-    .select()
-    .from(cliSessions)
-    .where(and(eq(cliSessions.session_id, session_id), eq(cliSessions.kilo_user_id, user.id)))
-    .limit(1);
+  const blobKey = getBlobKey(session_id, 'sessions', blob_type);
 
-  if (!existingSession) {
+  const result = await db.transaction(async tx => {
+    const [updatedSession] = await tx
+      .update(cliSessions)
+      .set({ [`${blob_type}_blob_url`]: blobKey })
+      .where(and(eq(cliSessions.session_id, session_id), eq(cliSessions.kilo_user_id, user.id)))
+      .returning({
+        session_id: cliSessions.session_id,
+        updated_at: cliSessions.updated_at,
+      });
+
+    if (!updatedSession) return null;
+
+    const { signedUrl } = await generateSignedUploadUrl(
+      session_id,
+      user.id,
+      'sessions',
+      blob_type,
+      content_length
+    );
+
+    return { updatedSession, signedUrl };
+  });
+
+  if (!result) {
     return NextResponse.json({ error: 'Session not found' }, { status: 404 });
   }
 
-  const { signedUrl, key: blobKey } = await generateSignedUploadUrl(
-    session_id,
-    user.id,
-    'sessions',
-    blob_type,
-    content_length
-  );
-
-  const [updatedSession] = await db
-    .update(cliSessions)
-    .set({ [`${blob_type}_blob_url`]: blobKey })
-    .where(and(eq(cliSessions.session_id, session_id), eq(cliSessions.kilo_user_id, user.id)))
-    .returning({
-      session_id: cliSessions.session_id,
-      updated_at: cliSessions.updated_at,
-    });
-
-  if (!updatedSession) {
-    return NextResponse.json({ error: 'Failed to update session' }, { status: 500 });
-  }
-
   return NextResponse.json({
-    signed_url: signedUrl,
-    session_id: updatedSession.session_id,
-    updated_at: updatedSession.updated_at,
+    signed_url: result.signedUrl,
+    session_id: result.updatedSession.session_id,
+    updated_at: result.updatedSession.updated_at,
   });
 }

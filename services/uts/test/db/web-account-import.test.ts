@@ -54,7 +54,6 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
     SIGNIN_OPENAI_CLIENT_ID: 'fixture-openai-uts',
     SIGNIN_ANACONDA_CLIENT_ID: 'fixture-anaconda-uts',
     SIGNIN_GITLAB_CLIENT_ID: 'fixture-gitlab-uts',
-    SIGNIN_APPLE_ENABLED: 'true',
     SIGNIN_APPLE_CLIENT_ID: 'fixture-apple-services',
     SIGNIN_APPLE_TEAM_ID: 'fixture-team',
     SIGNIN_APPLE_KEY_ID: 'fixture-key',
@@ -490,7 +489,7 @@ it('imports exact Web subjects, refuses collisions and rechecks live provider pa
       ).toEqual(denied);
     }
     if (provider === 'apple') {
-      continuity = makeContinuity({ ...qualified, SIGNIN_APPLE_ENABLED: 'false' });
+      continuity = makeContinuity({ ...qualified, SIGNIN_APPLE_CLIENT_ID: '' });
       expect((await readRegistrations()).apple).toEqual({ status: 'invalid' });
       expect(await operator.importAccount(signedSnapshot)).toEqual(denied);
       expect(lastStatus).toBe(409);

@@ -320,12 +320,9 @@ export function joinGatewayModelEndpoints(
 }
 
 /**
- * The refresh job stores a model list before the endpoints of newly listed models, so a catalog can
- * briefly list models it cannot serve yet. A listed model without usable stored endpoints keeps its
- * previous entry. An alias retargeted to a model that is not usable yet keeps its previous entry
- * while that entry's target is still in the catalog, and is left out otherwise, so the alias never
- * resolves to a model the catalog leaves out. A restored previous entry is checked by the same rule,
- * so an alias whose target disappears in the same refresh is left out too.
+ * The list can refresh before its endpoint rows. Keep a listed model's previous entry while
+ * its endpoints catch up. OpenRouter's advertised target does not determine whether an alias
+ * is available: applyLatestAliasTargets resolves it against the finished catalog and stored pins.
  */
 export function retainPreviousEntries(
   joined: JoinedGatewayModels,
@@ -334,25 +331,6 @@ export function retainPreviousEntries(
   const models: GatewayModelMap = { ...joined.models };
   for (const modelId of joined.withoutStoredEndpoints) {
     if (Object.hasOwn(previous, modelId)) models[modelId] = previous[modelId];
-  }
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (const [modelId, model] of Object.entries(models)) {
-      const target = model.alias_target?.slug;
-      if (target === undefined || Object.hasOwn(models, target)) continue;
-      const previousEntry = Object.hasOwn(previous, modelId) ? previous[modelId] : undefined;
-      const previousTarget = previousEntry?.alias_target?.slug;
-      if (
-        previousEntry !== undefined &&
-        (previousTarget === undefined || Object.hasOwn(models, previousTarget))
-      ) {
-        models[modelId] = previousEntry;
-      } else {
-        delete models[modelId];
-      }
-      changed = true;
-    }
   }
   return models;
 }

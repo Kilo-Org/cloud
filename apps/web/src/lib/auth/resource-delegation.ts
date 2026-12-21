@@ -12,10 +12,7 @@ import { TRPCError } from '@trpc/server';
 import { headers as nextHeaders } from 'next/headers';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { kiloApiBearerFamily } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
-import {
-  resolveEffectiveOrganizationSsoPolicy,
-  type EffectiveOrganizationSsoPolicy,
-} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import type { EffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
   admitsSsoPolicy,
   browserSsoProof,
@@ -49,6 +46,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
+import { resolveRequestSsoPolicy } from '@/lib/organizations/request-sso-policy';
 
 const ONE_HOUR_SECONDS = 60 * 60;
 /**
@@ -256,10 +254,11 @@ async function assertCurrentOrganizationMembership(
 }
 
 async function resolveOrganizationSsoPolicyOrUnavailable(
-  organizationId: string
+  organizationId: string,
+  headers?: Headers
 ): Promise<EffectiveOrganizationSsoPolicy> {
   try {
-    return await resolveEffectiveOrganizationSsoPolicy(organizationId.toLowerCase());
+    return await resolveRequestSsoPolicy(organizationId.toLowerCase(), headers);
   } catch {
     throw new TypedResourceDelegationError(
       503,
@@ -269,9 +268,9 @@ async function resolveOrganizationSsoPolicyOrUnavailable(
   }
 }
 
-async function assertNonSsoOrganization(organizationId?: string): Promise<void> {
+async function assertNonSsoOrganization(organizationId?: string, headers?: Headers): Promise<void> {
   if (!organizationId) return;
-  const policy = await resolveOrganizationSsoPolicyOrUnavailable(organizationId);
+  const policy = await resolveOrganizationSsoPolicyOrUnavailable(organizationId, headers);
   if (policy.status !== 'not_required') {
     forbidden('This organization requires SSO sign-in');
   }
@@ -298,16 +297,34 @@ export async function getResourceDelegationAuthority(
   options?: { headers?: Headers; organizationId?: string }
 ): Promise<ResourceDelegationAuthority> {
   const requestHeaders = options?.headers ?? (await nextHeaders());
+  return await resolveResourceDelegationAuthority(expectedUser, requestHeaders, options);
+}
+
+async function resolveResourceDelegationAuthority(
+  expectedUser: User,
+  requestHeaders: Headers,
+  options: { organizationId?: string } | undefined,
+  verifiedBearer?: VerifiedBearer
+): Promise<ResourceDelegationAuthority> {
   const bearer = tokenFromHeaders(requestHeaders);
   const authorizationPresent = requestHeaders.has('authorization');
-  const user = await currentUser(expectedUser);
-  await assertCurrentOrganizationMembership(user.id, options?.organizationId);
 
   if (!bearer) {
     if (authorizationPresent) {
       unauthorized();
     }
-    const session = await getUserFromSessionForCredentialIssuance({ requestHeaders });
+    const policyPromise =
+      options?.organizationId !== undefined
+        ? resolveOrganizationSsoPolicyOrUnavailable(options.organizationId, requestHeaders)
+        : Promise.resolve<EffectiveOrganizationSsoPolicy | null>(null);
+    const [membershipResult, sessionResult, policyResult] = await Promise.allSettled([
+      assertCurrentOrganizationMembership(expectedUser.id, options?.organizationId),
+      getUserFromSessionForCredentialIssuance({ requestHeaders }),
+      policyPromise,
+    ]);
+    if (membershipResult.status === 'rejected') throw membershipResult.reason;
+    if (sessionResult.status === 'rejected') throw sessionResult.reason;
+    const session = sessionResult.value;
     if (session.sessionCheckUnavailable) {
       throw new TypedResourceDelegationError(
         503,
@@ -315,11 +332,13 @@ export async function getResourceDelegationAuthority(
         'Browser session could not be verified'
       );
     }
-    if (!session.user || session.user.id !== expectedUser.id) {
+    if (!session.user || session.user.id !== expectedUser.id || isBlockedAccount(session.user)) {
       unauthorized();
     }
+    const user = session.user;
     if (options?.organizationId !== undefined) {
-      const policy = await resolveOrganizationSsoPolicyOrUnavailable(options.organizationId);
+      if (policyResult.status === 'rejected') throw policyResult.reason;
+      const policy = policyResult.value as EffectiveOrganizationSsoPolicy;
       // Require live WorkOS organization provenance from a UTS browser session for
       // SSO-required organizations (matching `/api/organizations/[id]/user-tokens`
       // and `scoped-browser-client.ts`): legacy NextAuth cookies carry only the
@@ -341,65 +360,99 @@ export async function getResourceDelegationAuthority(
   }
 
   let verified: VerifiedBearer;
-  try {
-    verified = await verifyApiBearer(bearer);
-  } catch {
-    unauthorized();
+  if (verifiedBearer) {
+    verified = verifiedBearer;
+  } else {
+    try {
+      verified = await verifyApiBearer(bearer);
+    } catch {
+      unauthorized();
+    }
   }
+  if (verified.userId !== expectedUser.id) unauthorized();
   const claims = verified.claims;
+
+  let staticFailure: TypedResourceDelegationError | undefined;
+  let deviceSessionIdToCheck: string | undefined;
+  let requireSsoPolicy = true;
+  let credentialKind: CredentialKind = 'human-api';
+  try {
+    if (claims.tokenPurpose !== undefined) {
+      if (claims.tokenPurpose !== 'human-api' && claims.tokenPurpose !== 'device-access') {
+        forbidden('Delegated credentials cannot mint resource control tokens');
+      }
+      if (claims.aud !== KILO_API_AUDIENCE || hasRestrictedPrincipalClaims(verified.claimNames)) {
+        unauthorized();
+      }
+      if (claims.tokenPurpose === 'device-access') {
+        if (!claims.deviceSessionId) unauthorized();
+        deviceSessionIdToCheck = claims.deviceSessionId;
+      }
+      if (
+        claims.tokenPurpose === 'human-api' &&
+        !isKiloCredentialExchangeEligible(verified, { legacy: 'deny' })
+      ) {
+        forbidden('Delegated credentials cannot mint resource control tokens');
+      }
+      credentialKind = claims.tokenPurpose;
+    } else {
+      if (hasUnsafeLegacyClaims(verified.claimNames)) {
+        forbidden('Unsupported legacy credential context');
+      }
+      const isLegacyDevice = claims.deviceSessionId !== undefined;
+      if (isLegacyDevice) {
+        if (!LEGACY_DEVICE_SESSION_LIFETIMES_SECONDS.includes(claims.exp - claims.iat)) {
+          forbidden('Unsupported legacy credential context');
+        }
+        deviceSessionIdToCheck = claims.deviceSessionId;
+      } else if (!isKiloCredentialExchangeEligible(verified, { legacy: 'five-year-api' })) {
+        forbidden('Unsupported legacy credential context');
+      }
+      credentialKind = isLegacyDevice ? 'device-access' : 'human-api';
+    }
+  } catch (error) {
+    if (!(error instanceof TypedResourceDelegationError)) throw error;
+    staticFailure = error;
+    deviceSessionIdToCheck = undefined;
+    requireSsoPolicy = false;
+  }
+
+  const [userResult, membershipResult, deviceSessionResult, ssoResult] = await Promise.allSettled([
+    currentUser(expectedUser),
+    assertCurrentOrganizationMembership(expectedUser.id, options?.organizationId),
+    deviceSessionIdToCheck
+      ? assertActiveDeviceSession(deviceSessionIdToCheck, expectedUser.id)
+      : Promise.resolve(),
+    requireSsoPolicy
+      ? assertNonSsoOrganization(options?.organizationId, requestHeaders)
+      : Promise.resolve(),
+  ]);
+  if (userResult.status === 'rejected') throw userResult.reason;
+  if (membershipResult.status === 'rejected') throw membershipResult.reason;
+  const user = userResult.value;
   if (!bearerBoundToUser(verified, expectedUser.id, user.api_token_pepper)) {
     unauthorized();
   }
+  if (staticFailure) throw staticFailure;
+  if (deviceSessionResult.status === 'rejected') throw deviceSessionResult.reason;
+  if (ssoResult.status === 'rejected') throw ssoResult.reason;
 
   if (claims.tokenPurpose !== undefined) {
-    if (claims.tokenPurpose !== 'human-api' && claims.tokenPurpose !== 'device-access') {
-      forbidden('Delegated credentials cannot mint resource control tokens');
-    }
-    if (claims.aud !== KILO_API_AUDIENCE || hasRestrictedPrincipalClaims(verified.claimNames)) {
-      unauthorized();
-    }
-    if (claims.tokenPurpose === 'device-access') {
-      if (!claims.deviceSessionId) unauthorized();
-      await assertActiveDeviceSession(claims.deviceSessionId, user.id);
-    }
-    if (
-      claims.tokenPurpose === 'human-api' &&
-      !isKiloCredentialExchangeEligible(verified, { legacy: 'deny' })
-    ) {
-      forbidden('Delegated credentials cannot mint resource control tokens');
-    }
-    // Web-minted HS256 bearers carry no verified SSO provenance, so they never
-    // admit an organization whose live policy requires SSO (or is misconfigured).
-    await assertNonSsoOrganization(options?.organizationId);
     return {
       user,
-      credentialKind: claims.tokenPurpose,
+      credentialKind,
       expiresAt: claims.exp,
       organizationId: claims.organizationId,
-      audience: claims.aud,
+      audience: KILO_API_AUDIENCE,
       tokenSource: claims.tokenSource,
       deviceSessionId: claims.deviceSessionId,
       runtimeAdmission: userAdmission(user),
     };
   }
-
-  if (hasUnsafeLegacyClaims(verified.claimNames)) {
-    forbidden('Unsupported legacy credential context');
-  }
-  const isLegacyDevice = claims.deviceSessionId !== undefined;
-  if (isLegacyDevice) {
-    if (!LEGACY_DEVICE_SESSION_LIFETIMES_SECONDS.includes(claims.exp - claims.iat)) {
-      forbidden('Unsupported legacy credential context');
-    }
-    await assertActiveDeviceSession(claims.deviceSessionId, user.id);
-  } else if (!isKiloCredentialExchangeEligible(verified, { legacy: 'five-year-api' })) {
-    forbidden('Unsupported legacy credential context');
-  }
   // Legacy HS256 bearers carry no verified SSO provenance.
-  await assertNonSsoOrganization(options?.organizationId);
   return {
     user,
-    credentialKind: isLegacyDevice ? 'device-access' : 'human-api',
+    credentialKind,
     expiresAt: claims.exp,
     deviceSessionId: claims.deviceSessionId,
     runtimeAdmission: userAdmission(user),
@@ -511,28 +564,34 @@ async function forwardUtsControlToken(
     forbidden('Cloud Agent authority cannot broaden its resource or organization');
   }
   if (targetOrganizationId !== undefined) {
-    if (tokenOrganizationId === undefined) {
-      // The extension and mobile hold personal grants. A server-named organization (a session row)
-      // is reachable only through a current membership, never a client header.
-      await assertCurrentOrganizationMembership(user.id, targetOrganizationId);
-    }
-    if (
+    const policyApplies =
       tokenOrganizationId === undefined ||
-      (verified.caller.actor === null && isInteractiveUserUtsGrant(verified.claims))
+      (verified.caller.actor === null && isInteractiveUserUtsGrant(verified.claims));
+    // The extension and mobile hold personal grants. A server-named organization (a session row)
+    // is reachable only through a current membership, never a client header.
+    const [membershipResult, policyResult] = await Promise.allSettled([
+      tokenOrganizationId === undefined
+        ? assertCurrentOrganizationMembership(user.id, targetOrganizationId)
+        : Promise.resolve(),
+      policyApplies
+        ? resolveOrganizationSsoPolicyOrUnavailable(targetOrganizationId)
+        : Promise.resolve<EffectiveOrganizationSsoPolicy | null>(null),
+    ]);
+    if (membershipResult.status === 'rejected') throw membershipResult.reason;
+    if (policyResult.status === 'rejected') throw policyResult.reason;
+    const policy = policyResult.value;
+    if (
+      policy !== null &&
+      !admitsSsoPolicy(
+        policy,
+        interactiveSsoProof({
+          amr: verified.claims.amr,
+          tokenOrganizationId,
+          workosOrganizationId: verified.claims.sso_org,
+        })
+      )
     ) {
-      const policy = await resolveOrganizationSsoPolicyOrUnavailable(targetOrganizationId);
-      if (
-        !admitsSsoPolicy(
-          policy,
-          interactiveSsoProof({
-            amr: verified.claims.amr,
-            tokenOrganizationId,
-            workosOrganizationId: verified.claims.sso_org,
-          })
-        )
-      ) {
-        forbidden('This organization requires SSO sign-in');
-      }
+      forbidden('This organization requires SSO sign-in');
     }
   }
   return {
@@ -550,6 +609,7 @@ export async function createControlTokenForRequest(
 ): Promise<{ token: string; expiresAt: string; user: User; tokenSource?: string }> {
   const requestHeaders = options?.headers ?? (await nextHeaders());
   const bearer = tokenFromHeaders(requestHeaders);
+  let verifiedForAuthority: VerifiedBearer | undefined;
   if (bearer) {
     // A UTS caller never reaches the legacy verifier and never mints a legacy API token.
     if (kiloApiBearerFamily(bearer) === 'uts') {
@@ -561,6 +621,7 @@ export async function createControlTokenForRequest(
     } catch {
       unauthorized();
     }
+    verifiedForAuthority = verified;
     const scope = verified.claims.cloudAgentAuthority;
     if (scope !== undefined) {
       if (
@@ -571,11 +632,16 @@ export async function createControlTokenForRequest(
         forbidden('Cloud Agent authority cannot broaden its resource or organization');
       }
 
-      const current = await currentUser(user);
+      const [currentResult, membershipResult] = await Promise.allSettled([
+        currentUser(user),
+        assertCurrentOrganizationMembership(user.id, scope.organizationId ?? undefined),
+      ]);
+      if (currentResult.status === 'rejected') throw currentResult.reason;
+      const current = currentResult.value;
       if (!bearerBoundToUser(verified, current.id, current.api_token_pepper)) {
         unauthorized();
       }
-      await assertCurrentOrganizationMembership(current.id, scope.organizationId ?? undefined);
+      if (membershipResult.status === 'rejected') throw membershipResult.reason;
       const now = Math.floor(Date.now() / 1000);
       if (verified.claims.exp <= now || scope.expiresAt <= now) {
         unauthorized('Cloud Agent authority has expired');
@@ -601,10 +667,12 @@ export async function createControlTokenForRequest(
       };
     }
   }
-  const authority = await getResourceDelegationAuthority(user, {
-    headers: requestHeaders,
-    organizationId: options?.organizationId,
-  });
+  const authority = await resolveResourceDelegationAuthority(
+    user,
+    requestHeaders,
+    { organizationId: options?.organizationId },
+    verifiedForAuthority
+  );
   if (authority.organizationId) {
     forbidden('Organization-scoped credentials cannot mint resource control tokens');
   }

@@ -5,10 +5,6 @@ import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret'
 import { listBytePlusSeatsByUsername } from '@/lib/coding-plans/byteplus-control-plane';
 import { validateCodingPlanCredential } from '@/lib/coding-plans/inventory-validation';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID: 'test-byteplus-access',
-}));
-
 const mockDirectModel = jest.fn((modelId: string) => ({ directModelId: modelId }));
 
 jest.mock('@/lib/coding-plans/byteplus-control-plane', () => ({
@@ -45,6 +41,7 @@ beforeEach(() => {
   jest.replaceProperty(process, 'env', {
     ...process.env,
     [gatewayEnvName]: gatewayKey,
+    BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID: 'test-byteplus-access',
     BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY: 'test-byteplus-secret',
   });
   mockedListBytePlusSeatsByUsername.mockResolvedValue([

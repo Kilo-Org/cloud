@@ -44,6 +44,7 @@ it.each([
   const http = recordingFetch(axiomOk);
   vi.stubGlobal('fetch', http.impl);
   const bindings = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     STS,
     AUDIT_ENVIRONMENT: environment,
   };
@@ -64,7 +65,11 @@ it('does not post when the secret becomes available after the deadline', async (
   const http = recordingFetch(axiomOk);
   vi.stubGlobal('fetch', http.impl);
   const attempt = pageArchiveHole(
-    { STS, AUDIT_ENVIRONMENT: 'production' },
+    {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS,
+      AUDIT_ENVIRONMENT: 'production',
+    },
     'sts:production:tokens:0',
     hole
   );

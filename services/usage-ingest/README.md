@@ -36,12 +36,15 @@ Unrelated paths return 404; other methods on `/usage` return 405.
 
 Authenticated `POST /enkrypt-usage` accepts one bare Enkrypt usage record that
 parses under `EnkryptUsageWriteSchema` and sends exactly one
-`{kind: 'enkrypt_usage', v: 1, record}` message to the dedicated `USAGE_INGEST_ENKRYPT_QUEUE` (see
+`{kind: 'enkrypt_usage', v: 1, record}` message, or a batch `{ records: [...] }` of 1–32
+records that parses under `EnkryptUsageBatchWriteSchema` and sends exactly one
+`{kind: 'enkrypt_usage_batch', v: 1, record: { records }}` message, to the dedicated
+`USAGE_INGEST_ENKRYPT_QUEUE` (see
 [Dedicated tagged queue](#dedicated-tagged-queue-enkrypt-and-exa-fallback)).
 The path names the kind, so this ingress is the only place that builds the
-envelope; an envelope-shaped body, an LLM usage body, or any other unknown key
-returns 400, and an Enkrypt record on `/usage` returns 400. Production requires a scoped
-STS service token from the Gateway before reading the body. Bodies over 8,192
+envelopes; an envelope-shaped body, an LLM usage body, an over-limit batch, or any
+other unknown key returns 400, and an Enkrypt record on `/usage` returns 400. Production requires a scoped
+STS service token from the Gateway before reading the body. Bodies over 65,536
 bytes return 413; other statuses and the `usage_ingest_rejected`,
 `usage_ingest_enqueue_start` and `usage_ingest_enqueue` events match `/usage`,
 with an added `usage_kind: "enkrypt_usage"`. Body read and send failures also
@@ -54,8 +57,8 @@ parses under `ExaUsageRecordSchema` and sends exactly one `{kind: 'exa_usage', v
 message to the same dedicated `USAGE_INGEST_ENKRYPT_QUEUE` `/enkrypt-usage` uses. An envelope-shaped body, an LLM usage body, an Enkrypt record or
 any other unknown key returns 400, and an Exa record on `/usage` or `/enkrypt-usage` returns 400.
 The organization id stays a strict UUID, as the Exa contract defines. Production requires
-a scoped STS service token from the Web app before reading the body. The 8,192-byte cap,
-statuses and logs match `/enkrypt-usage`, with `usage_kind: "exa_usage"`. Schema rejections name top-level
+a scoped STS service token from the Web app before reading the body. The 8,192-byte cap applies;
+statuses and logs otherwise match `/enkrypt-usage`, with `usage_kind: "exa_usage"`. Schema rejections name top-level
 fields, but Exa log values never include the user, organization, path, cost, feature, type or
 `occurredAt`. See [Exa usage rollout](#exa-usage-rollout).
 
@@ -76,8 +79,7 @@ See [EU preparation and cutover](eu-queues.md).
 ## Processing
 
 Production writes to `https://app.kilo.ai/api/internal/usage/record` over direct HTTP with
-`USAGE_INGEST_PARALLELISM=2`: at most two concurrent writes per invocation. Absent
-or unrecognized parallelism uses one slot; there is no receipt fallback.
+two processing slots: at most two concurrent writes per invocation. There is no receipt fallback.
 Every slot settles before the invocation returns or rejects. Only the successful
 message is ACKed; an unavailable/invalid message retries individually. Successful
 ACKs survive peer failure. Concurrent invocations are bounded by the queue cap.
@@ -153,7 +155,6 @@ completion sampling policy below for field definitions.
 
 | Processing configuration | Value |
 |---|---|
-| `USAGE_INGEST_PARALLELISM` | `2` for two processing slots; all other or absent values use one |
 | `USAGE_WRITER_URL` | Full Frankfurt writer URL ending in `/api/internal/usage/record` |
 | `USAGE_WRITER_PROTECTION_BYPASS` | Optional Vercel automation bypass secret |
 
@@ -188,7 +189,9 @@ code processes the shared and dedicated queues, so the shared queue keeps draini
 messages it already accepted, while new tagged traffic has its own consumer, cap and launch
 budget. Such a
 message is a tagged envelope: `{"kind":"enkrypt_usage","v":1,"record":<EnkryptUsageWrite>}`
-(`EnkryptUsageQueueMessageSchema` in `@kilocode/usage-contracts`) or
+(`EnkryptUsageQueueMessageSchema` in `@kilocode/usage-contracts`),
+`{"kind":"enkrypt_usage_batch","v":1,"record":{"records":[<EnkryptUsageWrite>, ...]}}`
+(`EnkryptUsageBatchQueueMessageSchema`), or
 `{"kind":"exa_usage","v":1,"record":<ExaUsageRecord>}` (`ExaUsageQueueMessageSchema`).
 LLM usage stays untagged and unchanged; its ingress schema strips unknown keys, so a body
 with its own `kind` key is always a tagged message. The gateway produces Enkrypt messages
@@ -203,12 +206,13 @@ The consumer reads the tag before anything else:
 |---|---|---|---|
 | Untagged | Existing LLM writer at `USAGE_WRITER_URL` | Unchanged | Unchanged |
 | `enkrypt_usage`, `v: 1`, valid record | `/api/internal/enkrypt-usage/record` with `x-usage-write-source: queue` | `recorded` or `duplicate` whose `usageId` equals `record.id` | Any other response, including a wrong or missing id echo, HTTP 429 and 503 |
+| `enkrypt_usage_batch`, `v: 1`, 1–32 valid records | The same path with `{ records }`; HTTP 400 from a writer predating batches replays the records singly with unchanged ids | Every result echoes its input record id with `recorded` or `duplicate` | Any other response, including a 429, 503 or a fallback single's unavailable result |
 | `exa_usage`, `v: 1`, valid record | `/api/internal/exa-usage/record` with `x-usage-write-source: queue` | `recorded` or `duplicate` whose `usageId` equals `record.id`, or `rejected` for the same id, which means the writer resolved no payer, recorded nothing, and the message is not redelivered | Any other response, including a wrong or missing id echo, HTTP 429 and 503 |
-| `enkrypt_usage` or `exa_usage`, `v: 1`, invalid record or extra key | None | Never | Conservative retry (`invalid_event`) |
+| `enkrypt_usage`, `enkrypt_usage_batch` or `exa_usage`, invalid record or extra key | None | Never | Conservative retry (`invalid_event`) |
 | Any other `kind`, or another `v` | None | Never | Conservative retry (`unsupported_kind`) |
 
 A message that never ACKs exhausts the shared 20-retry budget and goes to the DLQ,
-so the DLQ can hold all three kinds. A recognized admission 429 takes the admission
+so the DLQ can hold all kinds. A recognized admission 429 takes the admission
 retry schedule. Only the explicitly marked class-only rejection is exempt from invocation failure.
 The invocation launch budget is shared. Consumer settings are unchanged. On the
 writer, these queue writes take the independent tagged admission described under
@@ -284,7 +288,7 @@ attempt starts after exhaustion. Runtime scheduling can delay observation of
 these deadlines. Non-retry calls retain one two-second attempt. Every attempt reuses the same serialized
 event and usage ID;
 ambiguous acceptance can create duplicate messages, which the writer deduplicates.
-Configuration failures and HTTP outcomes other than 408/429/5xx are not retried.
+Configuration failures and HTTP outcomes other than 408/409/429/5xx are not retried.
 Redirects are terminal 3xx failures; their targets are never followed.
 `usage enqueue retrying` logs the usage
 ID, categorical reason and failed attempt number before each retry. `usage accounting publication failed` logs the finalized
@@ -303,7 +307,7 @@ budget or response change. Fields, with times in milliseconds from
 | Field | Meaning |
 |---|---|
 | `usage_id`, `execution_region` | The published usage ID and Vercel function region, as on the other publisher logs |
-| `usage_kind` | `enkrypt_usage` on Enkrypt publications to `/enkrypt-usage`, whose `usage_id` is the Enkrypt record id; omitted for LLM usage, as on the other publisher logs |
+| `usage_kind` | `enkrypt_usage` on Enkrypt publications to `/enkrypt-usage` or `exa_usage` on Exa publications to `/exa-usage`; `usage_id` is the respective record id. Omitted for LLM usage, as on the other publisher logs |
 | `attempt`, `max_attempts` | 1-based attempt number; `max_attempts` is 4 with retries and 1 for a single-attempt call |
 | `accepted` | The attempt received HTTP 202 |
 | `attempt_end` | `response_headers`, `timeout` (its abort signal fired) or `network_error` |
@@ -332,9 +336,10 @@ To join a publication to ingress, select the `usage_ingest_enqueue_start` and
 `usage_ingest_enqueue` events with the same `usage_id`. For asynchronous send
 failures, check the `usage_ingest_enqueue_observed` warning. Each attempt that
 reached the Worker has its own ingress start. Order them by time but do not
-subtract timestamps across hosts as exact durations. Enkrypt attempts join the
-`/enkrypt-usage` start and enqueue events on both `usage_id` and `usage_kind`. An
-accepted attempt is queue acceptance only; for LLM usage `usage_record_completion`
+subtract timestamps across hosts as exact durations. Enkrypt and Exa attempts join
+their `/enkrypt-usage` and `/exa-usage` start and enqueue events on both
+`usage_id` and `usage_kind`. An accepted attempt is queue acceptance only; for LLM
+usage `usage_record_completion`
 is the persistence signal.
 
 `duration_ms` covers the shared persistence call and its awaited follow-up work,
@@ -457,7 +462,7 @@ The invocation has an 840-second monotonic launch budget. A new HTTP call starts
 only with **at least 180 seconds remaining**, including equality at that boundary,
 leaving room for its full unchanged 160-second timeout and margin. Later unstarted
 valid items retry conservatively with reason `invocation_budget`; they are neither
-ACKed nor labelled writer overload. This covers parallelism 1 fallback and growing
+ACKed nor labelled writer overload. This covers growing
 batches without shortening timeouts or abandoning in-flight writes. Current
 batch 6/par 2 has three 160-second waves (480 seconds of nominal HTTP allowance),
 so normal work stays unchanged. Scheduling/AbortSignal deadlines are cooperative,
@@ -619,22 +624,11 @@ EU cutover. They are history for these active queues, not a step for changing th
 consumer settings. Queue switches and consumer removal keep their own procedures in
 [EU preparation and cutover](eu-queues.md) and [Removal](#removal).
 
-`USAGE_INGEST_PARALLELISM` is the simple serial/parallel experiment control. Only the main EU
-consumer can use a second slot; the batch-1 hedge and tagged consumers already process one
-message per invocation:
-
-| Setting | Main EU processing per invocation | Main EU writer calls at cap 225 | Combined with hedge and tagged |
-|---|---|---:|---:|
-| `2` (committed) | Up to two messages concurrently | `450` | `525` |
-| `1` (or absent/unrecognized) | One message at a time | `225` | `300` |
-
-Set the Worker variable to `1` in the deployment configuration to compare
-serial processing. This **does not restore batch size 1**: each delivered main EU
-batch can still contain several messages, now processed serially. Batch size and invocation
-cap are separate Wrangler deployment settings. Changes to either the Worker
-variable or the batch/cap configuration require a Worker redeploy to apply;
-this is not a live per-request switch. No additional experiment framework or
-request-controlled switch is introduced.
+The main EU consumer processes up to two messages concurrently per invocation; the batch-1
+hedge and tagged consumers process one message per invocation. With batch 6 and cap 225, the
+main EU consumer's writer-call ceiling is 450, and 525 combined with the hedge and tagged
+consumers. The two processing slots are fixed in source: batch size and invocation cap remain
+separate Wrangler deployment settings, and changing them requires a Worker redeploy.
 
 With timeout zero, actual batches may still contain one message. A full production
 batch shares two writer slots among six messages; later messages can wait inside the
@@ -650,8 +644,8 @@ not detach either of them to restore it. For the main EU lane, keep parallelism 
 production cap 225. Do not reconnect a legacy consumer to the
 main EU queue or split its cap.
 
-For a full configuration rollback of the main EU lane, restore absent parallelism
-(or `1`), batch 1, timeout 0 and the pre-trial cap 200 on that main EU queue only.
+For a full configuration rollback of the main EU lane, restore batch 1, timeout 0 and the
+pre-trial cap 200 on that main EU queue only; the two processing slots are fixed in source.
 The hedge and tagged consumers stay attached with their own settings; see
 [Removal](#removal) and [Rollback](#rollback). Preserve the current writer route,
 retry delay/budget and per-message dispositions.
@@ -706,22 +700,21 @@ Enkrypt and Exa fallback on the dedicated tagged queue.
 ### What it watches
 
 The o11y Worker's every-minute cron (`services/o11y/src/alerting/`) reads the
-realtime backlog of each production DLQ: `usage-ingest-processing-dlq-eu` and the
-dedicated tagged queue's `usage-ingest-enkrypt-dlq-eu` (Enkrypt and Exa fallback). A DLQ has no consumer, so
-its backlog is exactly the dead-lettered messages still retained, and it only grows
-when a message dead-letters. That backlog is the authoritative signal.
+realtime backlog of every unconsumed production DLQ declared in `services/*/wrangler.jsonc`,
+including the usage-ingest DLQs (`usage-ingest-processing-dlq-eu`, the hedge
+queue's `usage-ingest-processing-dlq`, and the dedicated tagged queue's
+`usage-ingest-enkrypt-dlq-eu`). A DLQ retains messages that exhausted every
+retry; its backlog is the authoritative signal.
 
-o11y finds each queue by exact name on each run (`DEAD_LETTER_QUEUE_NAME` and
-`ENKRYPT_DEAD_LETTER_QUEUE_NAME` in
+o11y finds each queue by exact name on each run (`DEAD_LETTER_QUEUE_NAMES` in
 `services/o11y/src/alerting/dead-letter-queue.ts`), then calls the Queues metrics
 API, using its existing `O11Y_CF_CONTAINERS_API_TOKEN` with Queues Read. Each DLQ
 has its own alert state and cooldown, and a failed lookup of one does not skip the
-other. Tests in this service fail if either name drifts from its consumer's
-`dead_letter_queue` in `wrangler.jsonc`. On an EU/global routing rollback, change the shared
-DLQ in both places; the tagged pair stays in EU, so `ENKRYPT_DEAD_LETTER_QUEUE_NAME` stays
-unchanged. The hedge
-queue's global DLQ, `usage-ingest-processing-dlq`, is not
-watched while the hedge is an experiment.
+other. Tests in this service and usage-ingest fail if any watched name drifts
+from `dead_letter_queue` in `services/*/wrangler.jsonc`, or if an unconsumed
+production DLQ is added without being watched. On an EU/global routing rollback, change the
+shared DLQ in both places; the tagged pair stays in EU, so
+`ENKRYPT_DEAD_LETTER_QUEUE_NAME` stays unchanged.
 
 It alerts when the backlog rises above the lowest backlog seen since the last
 alert: the first dead letter, more dead letters, or new ones after a replay or
@@ -790,13 +783,11 @@ deployments; no usage publish or consume code, queue or credential takes part in
 
 One run (`scheduled`, cron `*/5 * * * *`):
 
-1. Skipped entirely unless `STS_CANARY_ENABLED` is exactly `"true"` (on in production; set any
-   other value to stop it).
-2. Gets a `web:sts.canary` token from `@kilocode/service-token-client` over the `STS` service
+1. Gets a `web:sts.canary` token from `@kilocode/service-token-client` over the `STS` service
    binding (`SecretsBroker`, `props.caller: "usage-ingest"`, service `sts`). The token lives
    300 s and renews at 240 s, so a warm isolate mints at most about once
    per run.
-3. Posts to `WEB_STS_CANARY_URL` with `Authorization: Bearer <token>` and `x-sts-canary-run:
+2. Posts to `WEB_STS_CANARY_URL` with `Authorization: Bearer <token>` and `x-sts-canary-run:
    <run id>`; it adds `x-vercel-protection-bypass` whenever the optional
    `USAGE_WRITER_PROTECTION_BYPASS` secret is set (production must leave it unset). The web
    route verifies the token (`web:sts.canary`),
@@ -818,11 +809,11 @@ One run (`scheduled`, cron `*/5 * * * *`):
    call from a client made for that run, over the instance's identity: the run's own mint never
    shares it, a client answers a denial from memory for 60 s (`DENIED_RECHECK_MS`) so a shared
    client could skip STS, and no denial or backoff state outlives the run.
-   usage-ingest waits 80 s for the answer: the route's slowest run is a 5 s key-set fetch, a
+   usage-ingest waits 82.5 s for the answer: the route's slowest run is a 7.5 s key-set fetch, a
    30 s mint attempt (both tries after an identity refusal end within it), then four 10 s calls
    here with the 30 s denied mint running alongside them, then a 2 s write of the held tokens
-   (their read runs alongside the mint), 77 s, and its `maxDuration` is 90 s.
-4. Writes one `scheduled_job.completed` line (job `usage_ingest.sts_canary`): `outcome`
+   (their read runs alongside the mint), 79.5 s, and its `maxDuration` is 90 s.
+3. Writes one `scheduled_job.completed` line (job `usage_ingest.sts_canary`): `outcome`
    `succeeded` only when every check passed, with `mint_result`, `web_status`, and
    `<check>_result`/`_status` for `outbound`, `negative_wrong_audience`, `negative_forged`,
    `negative_expired` and `negative_sts_denied` (result only: the route sees no HTTP status of
@@ -842,11 +833,10 @@ or the two disagree: `STS_ENVIRONMENT` must be the environment `STS_ISSUERS` nam
 and outside production an issuer outside `STS_ISSUERS` is accepted on a loopback host (the local
 run and the runtime test's stand-in). Each
 outcome logs `sts_canary_verify_accepted` or `sts_canary_verify_refused` (status, error, reason,
-the run id), never the token. The route works whether or not the flag is on.
+the run id), never the token.
 
 | Var | Production |
 |---|---|
-| `STS_CANARY_ENABLED` | `"true"` |
 | `STS_URL` | `https://sts.kilo-sts.dev` |
 | `STS_ENVIRONMENT` | `"production"` |
 | `WEB_STS_CANARY_URL` | `https://app.kilo.ai/api/internal/sts-canary` |
@@ -1082,25 +1072,28 @@ pnpm --filter cloudflare-usage-ingest queues:prepare:production
 pnpm --filter cloudflare-usage-ingest exec wrangler deploy --experimental-provision=false
 ```
 
-Production enables its public `workers.dev` URL. After an authorized
-deployment, append `/usage` to the hostname shown for `usage-ingest`
-and configure the gateway `USAGE_INGEST_URL`.
+Production enables its public `workers.dev` URL and attaches the
+`usage-ingest.kiloapps.io` custom domain; preview URLs are disabled. Every
+publisher and the Worker's STS challenge origin still name the `workers.dev`
+address, so it stays on. After an authorized deployment, append `/usage` to the
+hostname shown for `usage-ingest` and configure the gateway `USAGE_INGEST_URL`.
 `POST /usage` requires `Authorization: Bearer <USAGE_INGEST_PUBLISH_SECRET>` in non-STS local mode;
 production requires STS.
 The HTTP address alone selects no traffic: production selection requires both
 production environment labels, in any function region the
 gateway runs. There is no per-region, per-payer or exposure control.
 Verify the deployed gateway version and effective settings before drawing conclusions
-about live selection; source defaults alone do not establish deployed state. No custom
-routes or preview URLs are configured. The consumer is attached to each environment's producer queue.
+about live selection; source defaults alone do not establish deployed state. The
+consumer is attached to each environment's producer queue.
 The Worker has no direct database connection; the authenticated writer owns persistence. See
 [Wrangler automatic provisioning](https://developers.cloudflare.com/workers/wrangler/configuration/#automatic-provisioning).
 
 ## Enkrypt usage queue
 
 The gateway sends Enkrypt guardrail usage through this queue in every region; there is no
-rollout selector. It posts the bare Enkrypt usage record to `/enkrypt-usage` on the same
-Worker as `/usage`, and the ingress wraps it in the tagged queue envelope. See `ENVIRONMENT.md`.
+rollout selector. It posts the bare Enkrypt usage record, or a bounded `{ records }` batch for a
+multi-call request, to `/enkrypt-usage` on the same Worker as `/usage`, and the ingress wraps it
+in the matching tagged queue envelope. See `ENVIRONMENT.md`.
 
 The producer depends on the gateway accepting an optional `usageId` in Enkrypt handoff
 replies, the web app's Enkrypt usage route echoing `usageId` under queue writer admission,
@@ -1110,11 +1103,9 @@ to the ingress before the producer is deployed.
 
 Rollback: revert the gateway source that makes the queue path permanent and redeploy. New
 Enkrypt usage then takes the direct path again, and the consumer drains what the queue already
-accepted. Delete the now-unused `ENKRYPT_USAGE_QUEUE_ENABLED` selector from the gateway project
-only after the new source is deployed and the old instances have turned over; deleting it while
-old code still reads it would flip that code back to the direct path. If rolling back to source
-that still reads the selector, reinstate the flag first. Never roll the consumer back to an
-LLM-only version while tagged Enkrypt messages may still be in the source queue or in flight:
+accepted. The retired gateway selector is no longer configured in the gateway project. Never roll
+the consumer back to an LLM-only version while tagged Enkrypt messages may still be in the source
+queue or in flight:
 they would fail every retry and reach the DLQ.
 
 The now-mixed DLQ needs a replay owner whose replay handles both LLM and Enkrypt messages, and
@@ -1162,7 +1153,7 @@ Consumer settings: batch `1`, timeout `0`, cap `50`, retries
 These are configured ceilings, not measured database capacity:
 
 - Batch 1 means one tagged write per invocation, so an overload failure covers exactly one
-  message, and `USAGE_INGEST_PARALLELISM` has no effect.
+  message and the two processing slots apply only to the main consumer.
 - The cap bounds this consumer's concurrent tagged writer calls at 50, across Enkrypt and Exa
   fallback together. It is not a fleet-wide tagged limit: while
   legacy tagged messages drain, the shared
@@ -1276,19 +1267,28 @@ when the direct write fails, the web app posts the same bare record, with the sa
 `id` and `occurredAt`, to `/exa-usage`, and the ingress wraps it in the tagged envelope. The
 Exa writer is idempotent by the `id`/`occurredAt` pair, so a queued copy of a write that did
 commit returns `duplicate` and makes no second debit; a replay must keep both values. The
-`kilocode-app` producer publishes whenever its `USAGE_INGEST_URL` and
-`USAGE_INGEST_PUBLISH_SECRET` form a valid publisher configuration; it has no rollout selector.
+`kilocode-app` producer has no rollout selector. Its publisher configuration depends on the
+deployment environment:
+
+- In confirmed Vercel production (`VERCEL_ENV` and `VERCEL_TARGET_ENV` both `production`), the
+  web app publishes to the production usage-ingest Worker's `/exa-usage` endpoint with an STS
+  `web` service token, and only when `USAGE_INGEST_URL` is exactly that Worker's `/usage`
+  endpoint. It never reads or falls back to `USAGE_INGEST_PUBLISH_SECRET`.
+- Outside confirmed Vercel production, it publishes through `/exa-usage` when `USAGE_INGEST_URL`
+  maps to that sibling path and a readable `USAGE_INGEST_PUBLISH_SECRET` is present.
 
 The consumer that routes tagged Exa messages and its `/exa-usage` ingress, together with the
 web app's Exa writer taking the `non_llm` admission class for queue writes, must be deployed
 before any `kilocode-app` deployment whose publisher configuration is valid.
 
-Rollback: remove the web app's publisher configuration and redeploy, or revert the producer
-source change and redeploy with `EXA_USAGE_QUEUE_FALLBACK_ENABLED` absent or not `true`; the
-reverted source still publishes whenever that value is `true`. Failed direct writes then stop publishing, and the consumer drains what the
-queue already accepted. Never roll the consumer back to a version without Exa routing while
-Exa messages may still be in the source queue or in flight: they would fail every retry and
-reach the DLQ.
+Rollback: remove the web app's publisher configuration and redeploy, or revert the producer source
+change and redeploy. In confirmed production, clear or change `USAGE_INGEST_URL` so it no longer
+matches the production usage-ingest `/usage` endpoint; outside confirmed production, also remove
+or unset the shared secret (or clear/change the URL). Failed direct writes then stop publishing,
+and the consumer drains what the queue already accepted. Never roll the consumer back to a version
+without Exa routing while Exa messages may still be in the source queue or in flight: they would
+fail every retry and reach the
+DLQ.
 
 The shared DLQ and the tagged DLQ need a replay owner whose replay handles LLM, Enkrypt and Exa
 messages, and the existing DLQ alerting covers both.
@@ -1337,8 +1337,10 @@ pnpm --filter cloudflare-usage-ingest exec wrangler deploy --dry-run
 
 The dry runs build and show bindings without creating queues or deploying a Worker.
 
-For local HTTP testing, put a synthetic `USAGE_INGEST_PUBLISH_SECRET` in this
-service's ignored `.dev.vars`, then run `pnpm --filter cloudflare-usage-ingest dev`.
+For local HTTP testing, set `STS_ENVIRONMENT=development` and a synthetic
+`USAGE_INGEST_PUBLISH_SECRET` in this service's ignored `.dev.vars`, then run
+`pnpm --filter cloudflare-usage-ingest dev`. Without `STS_ENVIRONMENT=development`, the
+committed production value selects strict STS mode and returns 401 for the shared secret.
 The queue is simulated locally and delivered to the shipped `queue()` handler in
 the same Worker. Runtime tests cover HTTP publishing, missing-configuration retries, and
 processing.
@@ -1408,23 +1410,12 @@ described below.
 Only LLM usage on `POST /usage` is hedged. `/enkrypt-usage` and `/exa-usage` are
 unchanged. Authentication, body reads and schema and size checks run first, as before.
 
-| Variable | Values | Default |
-|---|---|---|
-| `USAGE_INGEST_HEDGE_MODE` | `on` enables the hedge; any other value, or none, is `off` | `off` |
-| `USAGE_INGEST_HEDGE_DELAY_MS` | Whole milliseconds, clamped to 250–10000 | `1000` when missing or not a whole number |
-| `USAGE_INGEST_HEDGE_PERCENT` | Whole number 0–100; only read when the mode is `on` | `100` when missing or invalid |
+Every LLM `POST /usage` hedges: if the main send has not settled within 1000 ms, a copy
+goes to the hedge queue.
 
-Production config sets `on`, delay 1000 and percent 100.
-
-- `off`, or an event that is not eligible: the single-queue path and its logs, unchanged.
-- An event is eligible when the value (0–15) of the last hex digit of its usage ID is
-  below `round(percent × 16 / 100)`: 50 selects last digits `0`–`7`, 100 selects all
-  and 0 selects none. A last character that is not a hex digit is never eligible.
-  Gateway usage IDs are random UUIDs, so the split is even.
-- `on` and eligible: the main send to `USAGE_INGEST_QUEUE` logs its start and uses
-  the same settlement observation as the single-queue path. If it settles within
-  the delay, the publisher responds with 202 on acceptance or 503 on failure
-  without starting a hedge.
+- The main send to `USAGE_INGEST_QUEUE` logs its start and uses the same settlement
+  observation as the single-queue path. If it settles within the delay, the publisher
+  responds with 202 on acceptance or 503 on failure without starting a hedge.
 - When the delay elapses first, exactly one `USAGE_INGEST_HEDGE_QUEUE.send` starts with
   the same message and options. The first acceptance from either queue returns 202. A
   failure on one side keeps waiting for the other; 503 only when both fail. The side
@@ -1450,16 +1441,15 @@ jurisdiction was a latency experiment, not a residency requirement, so hedged co
 stored outside the EU jurisdiction are accepted. Cloudflare requires a DLQ to share
 its source queue's [jurisdiction](https://developers.cloudflare.com/queues/configuration/data-location/#dead-letter-queues),
 so the hedge consumer dead-letters into the global DLQ, which queue preparation keeps
-at maximum [retention](#retention). Dead-letter alerting must cover
-`usage-ingest-processing-dlq` as well as the EU DLQ.
+at maximum [retention](#retention). The dead-letter alert watches
+`usage-ingest-processing-dlq`; see [Dead-letter alert](#dead-letter-alert).
 
-The hedge consumer stays attached whatever the mode, with batch 1, timeout 0, 20 retries,
-retry delay 60 and `max_concurrency` 25. The
+The hedge consumer stays attached, with batch 1, timeout 0, 20 retries, retry delay 60 and
+`max_concurrency` 25. The
 consumer handler is queue-agnostic and logs `batch.queue`. So:
 
-- Turning the hedge off stops new hedge sends; copies already in the hedge queue keep
+- Stopping hedge sends requires a code change; copies already in the hedge queue keep
   draining.
-- Turning it on needs nothing else.
 - Capacity: the hedge consumer adds up to 25 invocations × one message = 25 writer
   calls, so the shared plus hedge subtotal is 475 instead of 450 while hedged copies are
   being consumed. With the dedicated tagged consumer, the full configured ceiling is 525;
@@ -1478,7 +1468,7 @@ Historical: this experiment moved the global hedge consumers to
 `max_batch_size: 1`: production `usage-ingest-processing` from 6. It did not change the main
 EU batch of 6. The dedicated tagged consumers also use batch 1, set
 separately. All caps, fill timeouts,
-retry settings, source parallelism, hedge selection/delay, logs and traces stay fixed.
+retry settings, source parallelism, the 1000 ms hedge delay, logs and traces stay fixed.
 
 Cloudflare [checks autoscaling after a whole batch finishes](https://developers.cloudflare.com/queues/configuration/consumer-concurrency/).
 Shorter batches may allow faster scaling decisions; this is a hypothesis, not a
@@ -1492,8 +1482,8 @@ It does not force a warm Worker or provide minimum concurrency.
 For a separately authorized rollout, first retain a baseline and then verify the
 executing deployment and actual consumer settings. Compare
 matched traffic, stall windows and mature completion cutoffs before/after: LLM
-completion-age tails (including fast requests that never hedge; at percent 100 there
-is no simultaneous control arm, see [Measuring](#measuring)), global handler-entry age, native consumer concurrency, backlog/lag,
+completion-age tails (including fast requests that never hedge; there is no simultaneous
+control arm, see [Measuring](#measuring)), global handler-entry age, native consumer concurrency, backlog/lag,
 writer rejections, retries, duplicates and extra invocations/cost. Keep sampling
 and coverage limits explicit; acceptance winners are not persistence winners.
 Treat sustained global hedge queue depth or oldest-message age growth under
@@ -1503,24 +1493,13 @@ No new telemetry is needed. Roll back in a future small PR by restoring only the
 production global batch 1→6, leaving
 EU and the hedge protocol/settings intact; verify readback and recovery afterward.
 
-### Flipping the toggle
-
-Change the variable in `wrangler.jsonc` in a small PR and redeploy the Worker through
-the normal workflow. `wrangler deploy` replaces dashboard-edited variables, so a
-dashboard change does not last. The first production trial set
-`USAGE_INGEST_HEDGE_MODE` to `on` and kept `USAGE_INGEST_HEDGE_PERCENT` at `50`;
-production has since expanded to percent 100. Rolling production back to the
-earlier bounded 50% is a separate follow-up PR that restores
-`USAGE_INGEST_HEDGE_PERCENT` to `50` and redeploys the Worker; it is not an
-automatic or live action.
-
 ### Merge prerequisite
 
 Historical: before the hedge change merged, the old production queue
 `usage-ingest-processing` had to be confirmed empty; it was reported empty and
 unused, and that change did not read it back. Merging attached a consumer to it
 through the normal deployment workflow, so the merge was not infrastructure-inert
-even with the toggle off. It also created any missing global queue and raised the
+even when no traffic was hedged yet. It also created any missing global queue and raised the
 global DLQ's retention. The queue is now the active hedge target with its own
 consumer, so this is not a gate for later changes.
 
@@ -1528,9 +1507,10 @@ consumer, so this is not a gate for later changes.
 
 Removal is a forward PR, not a revert:
 
-1. Set `USAGE_INGEST_HEDGE_MODE` to `off` and deploy.
+1. Deploy a code change that stops starting hedge sends. Current code always hedges, so
+   draining without this step leaves new copies arriving.
 2. Wait until the hedge queue is empty.
-3. A new PR removes the hedge consumer, binding and variables. Its legacy-shaped config
+3. A new PR removes the hedge consumer, binding and handler. Its legacy-shaped config
    makes queue preparation detach the global consumer, as it did before this change.
 
 A plain revert of this change restores the unconditional detach step and could leave
@@ -1576,24 +1556,17 @@ be logged after the hedge copy is already recorded. In the December 3 matched re
 only 6 of 173 global-recorded, EU-duplicate pairs had both a main acceptance and a
 hedge summary in the padded window.
 
-Production now runs at percent 100, so every LLM usage ID ending in a hex digit is
-eligible and there is no simultaneous non-eligible control arm. An eligible event
-sends a hedge only when its main send has not settled within the delay. The historical
-treatment/control split — at percent 50, last hex digits `0`–`7` of `usage_id` were
-the treatment and `8`–`f` the control inside the same stalls — no longer describes an
-active arm; those earlier digit-based comparisons are history after activation. The
-primary measurement is a before/after comparison of:
+There is no simultaneous non-hedged control arm: every LLM publication whose main send
+has not settled within 1000 ms starts a hedge. The primary measurement is a before/after
+comparison of:
 
 - `usage_record_completion`: age and the over-5 s share of recorded completions,
   especially in stall hours.
 - `usage_publisher_attempt`: `duration_ms` of publisher attempts, and the share of
   5 s or more.
 
-Expanding 50→100 can roughly double eligible hedge attempts at equal workload; it
-does not double all publications, because a fast EU send still never hedges and
-off-mode or non-hex-digit events are unchanged. Duplicate completions can rise by
-roughly the newly eligible share. The hedge consumer cap of 25 is unchanged and does
-not by itself guarantee the extra traffic is harmless to speed or load. In
+The hedge consumer cap of 25 is unchanged and does
+not by itself guarantee the traffic is harmless to speed or load. In
 Cloudflare Workers Logs or Axiom, `usage_ingest_hedge` winner counts show which
 queue accepted first. `winner: "hedge"` can also follow a main send that had already
 failed, so read `main_outcome` and the send durations before treating it as a hedge

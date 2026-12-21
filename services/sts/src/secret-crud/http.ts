@@ -1,4 +1,6 @@
 import {
+  ACCESS_TOKEN_ALGORITHMS,
+  ACCESS_TOKEN_TYPE,
   SECRET_CRUD_PATHS,
   STS_SECRET_CRUD,
   STS_SECRET_CRUD_INCLUDE_REJECTED_BY_HEADER,
@@ -64,9 +66,11 @@ function crudClientFor(
 
 function bearer(request: Request, header: string): string | null {
   const value = request.headers.get(header);
-  if (value === null || !value.startsWith('Bearer ')) return null;
-  const token = value.slice('Bearer '.length).trim();
-  return token.length === 0 ? null : token;
+  if (value === null) return null;
+  // RFC 9110 §11.1: authentication schemes are case-insensitive; RFC 6750 §2.1:
+  // one or more spaces (1*SP) follow the scheme, then a non-empty token with no whitespace.
+  const match = /^Bearer +(\S+)$/i.exec(value.trim());
+  return match === null ? null : match[1];
 }
 
 async function verifyWorkloadToken(
@@ -75,12 +79,13 @@ async function verifyWorkloadToken(
   tokenJwks: readonly TokenJwk[]
 ): Promise<boolean> {
   try {
-    const jwks = createLocalJWKSet({ keys: [...tokenJwks] as never[] });
+    const jwks = createLocalJWKSet({ keys: [...tokenJwks] });
     const { payload } = await jwtVerify(token, jwks, {
       issuer: config.issuer,
       audience: STS_SECRET_CRUD.audience,
-      algorithms: ['EdDSA'],
+      algorithms: [...ACCESS_TOKEN_ALGORITHMS],
       clockTolerance: 60,
+      typ: ACCESS_TOKEN_TYPE,
     });
     const claims = ServiceTokenClaimsSchema.safeParse(payload);
     return (
@@ -95,16 +100,15 @@ async function verifyWorkloadToken(
 }
 
 function json(result: SecretCrudResult, statusOverride?: number): Response {
+  const status = statusOverride ?? secretCrudResultHttpStatus(result);
   const headers: Record<string, string> = {
     'content-type': 'application/json',
     'cache-control': 'no-store',
   };
+  if (status === 401) headers['www-authenticate'] = 'Bearer';
   if (result.status === 'unavailable') headers['retry-after'] = String(result.retryAfterSeconds);
   if (result.status === 'not_configured') headers['retry-after'] = '30';
-  return new Response(JSON.stringify(result), {
-    status: statusOverride ?? secretCrudResultHttpStatus(result),
-    headers,
-  });
+  return new Response(JSON.stringify(result), { status, headers });
 }
 
 export function isSecretCrudPath(pathname: string): pathname is SecretCrudPath {

@@ -39,7 +39,14 @@ function parseStoredContent(rawContent: string, messageId: string): ContentBlock
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { eq, lt, gte, desc, and, sql, inArray } from 'drizzle-orm';
-import { attachments, conversation, members, messages, reactions } from '../db/conversation-schema';
+import {
+  attachments,
+  botMessageNotifications,
+  conversation,
+  members,
+  messages,
+  reactions,
+} from '../db/conversation-schema';
 import { buildAttachmentR2Key } from '../util/attachment-key';
 import { pushEventToHumanMembers } from '../services/event-push';
 import { readKiloChatSecret } from '../secrets';
@@ -1531,6 +1538,7 @@ export class ConversationDO extends DurableObject<Env> {
     } while (cursor);
 
     this.db.transaction(tx => {
+      tx.delete(botMessageNotifications).run();
       tx.delete(attachments).run();
       tx.delete(reactions).run();
       tx.delete(messages).run();

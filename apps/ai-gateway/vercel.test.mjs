@@ -79,6 +79,7 @@ test('emits wildcard CORS headers on public gateway routes and excludes internal
     '/.well-known/oauth-protected-resource',
     '/.well-known/oauth-protected-resource/api/v1/chat/completions',
     '/.well-known/oauth-protected-resource/api/v1/profile',
+    '/api/v1/openapi.json',
     '/api/v1/chat/completions',
     '/api/v1/responses',
     '/api/v1/messages',
@@ -114,3 +115,53 @@ test('emits wildcard CORS headers on public gateway routes and excludes internal
     assert.equal(headers['x-content-type-options'], 'nosniff', pathname);
   }
 });
+
+const configTargets = [
+  [
+    'hosted Vercel production',
+    { NODE_ENV: 'production', VERCEL: '1', VERCEL_ENV: 'production' },
+    { ignoreBuildErrors: true, removeConsole: { exclude: ['error', 'warn', 'info', 'log'] } },
+  ],
+  [
+    'hosted Vercel preview',
+    { NODE_ENV: 'production', VERCEL: '1', VERCEL_ENV: 'preview' },
+    { ignoreBuildErrors: true, removeConsole: { exclude: ['error', 'warn', 'info', 'log'] } },
+  ],
+  [
+    'GitHub Actions CI production',
+    { NODE_ENV: 'production', VERCEL_ENV: 'production' },
+    { ignoreBuildErrors: false, removeConsole: { exclude: ['error', 'warn', 'info', 'log'] } },
+  ],
+  [
+    'local production',
+    { NODE_ENV: 'production' },
+    { ignoreBuildErrors: false, removeConsole: { exclude: ['error', 'warn', 'info', 'log'] } },
+  ],
+  [
+    'non-1 VERCEL',
+    { NODE_ENV: 'production', VERCEL: '0', VERCEL_ENV: 'production' },
+    { ignoreBuildErrors: false, removeConsole: { exclude: ['error', 'warn', 'info', 'log'] } },
+  ],
+  [
+    'local development',
+    { NODE_ENV: 'development' },
+    { ignoreBuildErrors: false, removeConsole: false },
+  ],
+];
+
+for (const [name, env, expected] of configTargets) {
+  test(`${name} configures typescript.ignoreBuildErrors and compiler.removeConsole`, () => {
+    const config = JSON.parse(
+      execFileSync(
+        process.execPath,
+        [
+          '--input-type=module',
+          '-e',
+          "const {default:c}=await import('./next.config.mjs'); console.log(JSON.stringify({ignoreBuildErrors:c.typescript?.ignoreBuildErrors,removeConsole:c.compiler?.removeConsole}));",
+        ],
+        { cwd: import.meta.dirname, env: { PATH: process.env.PATH, ...env }, encoding: 'utf8' }
+      )
+    );
+    assert.deepEqual(config, expected);
+  });
+}

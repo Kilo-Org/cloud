@@ -1,4 +1,8 @@
 import {
+  ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS as SHARED_ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS,
+  ENKRYPT_PII_GROUPS as SHARED_ENKRYPT_PII_GROUPS,
+} from '@kilocode/app-shared/organizations';
+import {
   type inferRouterInputs,
   type inferRouterOutputs,
   type MobileRouter,
@@ -43,19 +47,12 @@ export type DetectorAction = OrgGuardrailsInputDetectors['injection_attack']['ac
  * (`enforcedEnkryptInputDetectors` in web-shared), so the screen does not offer
  * the rest.
  */
-export const INPUT_DETECTOR_IDS = [
-  'injection_attack',
-  'pii',
-] as const satisfies readonly (keyof OrgGuardrailsInputDetectors)[];
+export const INPUT_DETECTOR_IDS =
+  SHARED_ENKRYPT_CONFIGURABLE_INPUT_DETECTOR_IDS satisfies readonly (keyof OrgGuardrailsInputDetectors)[];
 
 export type InputDetectorId = (typeof INPUT_DETECTOR_IDS)[number];
 
-export const PII_GROUPS = [
-  'api_key',
-  'credentials',
-  'personal_info',
-  'contact_info',
-] as const satisfies readonly PiiGroup[];
+export const PII_GROUPS = SHARED_ENKRYPT_PII_GROUPS satisfies readonly PiiGroup[];
 
 export type GuardrailsDraft = {
   inputEnabled: boolean;

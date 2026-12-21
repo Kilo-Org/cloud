@@ -47,9 +47,10 @@ import {
   type SecurityRemediationOrigin,
 } from '@kilocode/worker-utils/security-remediation-policy';
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
+import { resolveSecurityAgentModels } from '@kilocode/worker-utils/security-auto-analysis-policy';
 import {
   STS_WEB_SECURITY_NOTIFICATIONS_LIFECYCLE,
-  productionWebInternalAuth,
+  webInternalSender,
   webInternalCredential,
 } from '@kilocode/worker-utils/web-internal-credential';
 import { and, asc, desc, eq, inArray, isNull, isNotNull, lte, sql } from 'drizzle-orm';
@@ -81,6 +82,7 @@ import {
 } from './secrets';
 import type { GitHubEgressFetch } from '@kilocode/github-egress-client';
 import { gitHubEgressFetchForOrganization } from './github-egress';
+import { gitTokenReadAuth } from './git-token-rpc-auth';
 import { resolveFindingRepository } from './repository-identity.js';
 import { generateControlToken } from './token.js';
 import {
@@ -872,11 +874,7 @@ export async function admitRemediationAttempt(params: {
       requested_by_user_id: params.requestedByUserId ?? null,
       analysis_fingerprint: acceptedAnalysisFingerprint,
       analysis_completed_at: acceptedAnalysisCompletedAt,
-      remediation_model_slug:
-        runtime.config.remediation_model_slug ??
-        runtime.config.analysis_model_slug ??
-        runtime.config.model_slug ??
-        'anthropic/claude-opus-4.6',
+      remediation_model_slug: resolveSecurityAgentModels(runtime.config).remediationModel,
       branch_name: branchName,
       priority: priorityForOrigin(params.origin),
     } satisfies NewSecurityRemediationAttempt;
@@ -1388,6 +1386,7 @@ async function launchAttempt(params: {
       userId: params.actor.id,
       orgId: params.owner.type === 'org' ? params.owner.id : undefined,
       expectedIntegrationId: githubIntegrationId,
+      ctx: params.ctx,
     });
     if (resolved.status !== 'ok') {
       throw new Error('Security remediation repository is unavailable for its repository ID');
@@ -1809,6 +1808,7 @@ async function getGitHubRepositoryForAttempt(params: {
   db: WorkerDb;
   attempt: SecurityRemediationAttempt;
   owner: QueueOwner;
+  ctx?: ExecutionContext;
 }): Promise<AttemptRepository | null> {
   const actor = await actorForAttempt(params);
   if (!actor) return null;
@@ -1830,6 +1830,7 @@ async function getGitHubRepositoryForAttempt(params: {
       userId: actor.id,
       orgId,
       expectedIntegrationId: finding.platformIntegrationId,
+      ctx: params.ctx,
     });
     return resolved.status === 'ok'
       ? {
@@ -1842,12 +1843,16 @@ async function getGitHubRepositoryForAttempt(params: {
       : null;
   }
   // Older findings without an ID keep the name-based lookup.
-  const result = await params.env.GIT_TOKEN_SERVICE.getTokenForRepo({
+  const request = {
     githubRepo: params.attempt.repo_full_name,
     userId: actor.id,
     orgId,
     expectedIntegrationId: finding.platformIntegrationId,
-  });
+  };
+  const auth = await gitTokenReadAuth(params.env, params.ctx);
+  const result = await (auth === undefined
+    ? params.env.GIT_TOKEN_SERVICE.getTokenForRepo(request)
+    : params.env.GIT_TOKEN_SERVICE.getTokenForRepo(request, auth));
   return result.success
     ? {
         token: result.token,
@@ -2455,17 +2460,17 @@ export async function dispatchSecurityLifecycleEventForFinding(params: {
     if (!backendUrl) return;
     const url = `${backendUrl}/api/internal/security-agent/notifications`;
     // A push is best effort; without a credential it is dropped like any other failed push.
-    // Production pins `sts`; elsewhere `WEB_INTERNAL_AUTH` selects the lifecycle token or the
-    // internal secret.
+    // Production and the local stack send the lifecycle token; any other development deployment
+    // sends the internal secret.
     const credential = await webInternalCredential(
-      productionWebInternalAuth(params.env, params.env.ENVIRONMENT === 'production'),
+      webInternalSender(params.env, params.env.ENVIRONMENT === 'production'),
       STS_WEB_SECURITY_NOTIFICATIONS_LIFECYCLE,
       {
         header: 'X-Internal-Secret',
         secret: () => readSecurityAutoAnalysisInternalApiSecret(params.env),
       },
       url,
-      { brokerProof: stsBrokerProof(params.env) }
+      { brokerProof: () => stsBrokerProof(params.env) }
     );
     if (credential.kind === 'unavailable') return;
     const response = await fetch(url, {

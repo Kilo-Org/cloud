@@ -19,11 +19,11 @@ import {
   parseSessionMetadata,
   CurrentSessionMetadataSchema,
   CLOUDFLARE_RUNTIME_RETIRED_MESSAGE,
+  VERCEL_RUNTIME_RETIRED_MESSAGE,
   DEVCONTAINER_RETIRED_MESSAGE,
 } from '../../src/persistence/session-metadata.js';
 import { ProviderCreationError } from '../../src/sandbox-control/provider.js';
 import { NativeStartupProbeTimeoutError } from '../../src/sandbox-control/cloudflare-containers-provider.js';
-import { VercelSandboxRestError } from '../../src/agent-sandbox/vercel/vercel-sandbox-rest-client.js';
 import {
   acceptMessages,
   QUEUED_MESSAGE_LIMIT,
@@ -115,33 +115,50 @@ describe('retired control-plane runtime recovery', () => {
     }
   );
 
-  it('fails stored Cloudflare runtime work before prepare or delivery and keeps Stop accessible', async () => {
-    const sessionId = newSessionId();
-    const sandboxId = isolatedSandboxId();
-    const stub = sessions.getByName(sessionDoName(SESSION_OWNER_ID, sessionId));
-    const peer = new FakeSandboxPeer();
-    await seedRegistration(stub, registration(sandboxId, sessionId));
-    await installPeer(stub, peer);
-    await runInDurableObject(stub, async (instance, state) => {
-      const metadata = parseSessionMetadata({
-        metadataSchemaVersion: 2,
-        identity: { userId: SESSION_OWNER_ID, sessionId },
-        auth: { kilocodeToken: NATIVE_KILO_TOKEN },
-        workspace: { sandboxId, sandboxProvider: 'cloudflare' },
-        lifecycle: { version: 1, timestamp: 1 },
+  it.each([
+    ['Cloudflare', { sandboxProvider: 'cloudflare' }, CLOUDFLARE_RUNTIME_RETIRED_MESSAGE],
+    [
+      'Vercel',
+      {
+        sandboxProvider: 'vercel',
+        sandboxAllocation: 'vercel-small',
+        sandboxProviderBinding: {
+          kind: 'vercel',
+          source: { kind: 'byoc', userId: SESSION_OWNER_ID, credentialId: 'credential-1' },
+        },
+      },
+      VERCEL_RUNTIME_RETIRED_MESSAGE,
+    ],
+  ] as const)(
+    'fails stored %s runtime work before prepare or delivery and keeps Stop accessible',
+    async (_provider, storedWorkspace, retiredMessage) => {
+      const sessionId = newSessionId();
+      const sandboxId = isolatedSandboxId();
+      const stub = sessions.getByName(sessionDoName(SESSION_OWNER_ID, sessionId));
+      const peer = new FakeSandboxPeer();
+      await seedRegistration(stub, registration(sandboxId, sessionId));
+      await installPeer(stub, peer);
+      await runInDurableObject(stub, async (instance, state) => {
+        const metadata = parseSessionMetadata({
+          metadataSchemaVersion: 2,
+          identity: { userId: SESSION_OWNER_ID, sessionId },
+          auth: { kilocodeToken: NATIVE_KILO_TOKEN },
+          workspace: { sandboxId, ...storedWorkspace },
+          lifecycle: { version: 1, timestamp: 1 },
+        });
+        Object.assign(instance, { metadata });
+        await state.storage.put('session_metadata', metadata);
       });
-      Object.assign(instance, { metadata });
-      await state.storage.put('session_metadata', metadata);
-    });
-    const messageId = 'msg_018f1e2d3c4bAbCdEfGhIjKlMn';
-    await expect(stub.send(promptPayload(messageId))).resolves.toEqual({ type: 'ok' });
-    expect(await messageStatus(stub, messageId)).toBe('failed');
-    expect(await readMessageReason(stub, messageId)).toBe(CLOUDFLARE_RUNTIME_RETIRED_MESSAGE);
-    expect(peer.prepareCalls).toEqual([]);
-    expect(peer.deliverCalls).toEqual([]);
-    await stub.stop();
-    expect(peer.abortCalls).toEqual([sessionId]);
-  });
+      const messageId = 'msg_018f1e2d3c4bAbCdEfGhIjKlMn';
+      await expect(stub.send(promptPayload(messageId))).resolves.toEqual({ type: 'ok' });
+      expect(await messageStatus(stub, messageId)).toBe('failed');
+      expect(await readMessageReason(stub, messageId)).toBe(retiredMessage);
+      expect(peer.prepareCalls).toEqual([]);
+      expect(peer.deliverCalls).toEqual([]);
+      await stub.stop();
+      expect(peer.abortCalls).toEqual([sessionId]);
+    }
+  );
 
   it.each(['prepare', 'deliver', 'recover', 'accepted-only'] as const)(
     'settles persisted accepted Cloudflare runtime work through %s without changing terminal messages',
@@ -3261,8 +3278,9 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
         // The original message reached the wrapper exactly once.
         expect(prompts).toHaveLength(1);
         expect(prompts[0]).toMatchObject({ payload: { messageId: 'm1' } });
-        // One preflight read per attempt: the first plus four retries.
-        expect(reads).toHaveLength(6);
+        // Each attempt verifies both artifacts concurrently: four failed attempts plus the
+        // successful one.
+        expect(reads).toHaveLength(10);
       } finally {
         wrapper.close();
       }
@@ -3986,9 +4004,6 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
     new ProviderCreationError('meter_unavailable'),
     new Error('insufficient credits invalid configuration'),
     new NativeStartupProbeTimeoutError(),
-    ...[400, 402, 409, 429, 500, 503].map(
-      status => new VercelSandboxRestError('request_failed', 'create', status)
-    ),
   ])('retains queued work and its attempt across transient %s', async failure => {
     using logs = vi.spyOn(console, 'log');
     const sessionId = newSessionId();

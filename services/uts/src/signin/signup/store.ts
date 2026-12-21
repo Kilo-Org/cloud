@@ -53,15 +53,23 @@ export async function beginSignUp(
   const secret = randomCredential();
   // Only the app-owned columns: the database's `created_at` keeps its default, and no statement
   // may name it or `consumed_at`, which the app role cannot insert.
+  const hasProviderSid =
+    input.providerIssuer != null &&
+    input.providerIssuer.length > 0 &&
+    input.providerSid != null &&
+    input.providerSid.length > 0;
   const inserted = await tx.execute<{ id: string }>(sql`
     insert into ${p} (${col(p.admissionId)}, ${col(p.provider)}, ${col(p.subject)}, ${col(p.email)},
       ${col(p.emailProven)}, ${col(p.method)}, ${col(p.turnstilePassed)}, ${col(p.clientId)},
       ${col(p.hostedDomain)}, ${col(p.name)}, ${col(p.imageUrl)}, ${col(p.returnTo)},
-      ${col(p.cookieHash)}, ${col(p.vercelJa4)}, ${col(p.expiresAt)})
+      ${col(p.cookieHash)}, ${col(p.vercelJa4)}, ${col(p.providerIssuer)}, ${col(p.providerSid)},
+      ${col(p.expiresAt)})
     values (${crypto.randomUUID()}, ${input.provider}, ${input.subject}, ${input.email},
       ${input.emailProven}, ${input.method}, ${input.turnstilePassed}, ${input.clientId},
       ${input.hostedDomain}, ${input.name}, ${input.imageUrl}, ${input.returnTo},
-      ${bytes(await sha256(secret))}, ${input.vercelJa4 ?? null}, now() + interval '10 minutes')
+      ${bytes(await sha256(secret))}, ${input.vercelJa4 ?? null},
+      ${hasProviderSid ? input.providerIssuer : null}, ${hasProviderSid ? input.providerSid : null},
+      now() + interval '10 minutes')
     returning ${col(p.id)}
   `);
   const row = inserted.rows[0];
@@ -91,6 +99,8 @@ export async function readSignUp(
       imageUrl: p.imageUrl,
       returnTo: p.returnTo,
       vercelJa4: p.vercelJa4,
+      providerIssuer: p.providerIssuer,
+      providerSid: p.providerSid,
     })
     .from(p)
     .where(
@@ -132,6 +142,9 @@ export async function completeSignUp(
       email: p.email,
       method: p.method,
       returnTo: p.returnTo,
+      clientId: p.clientId,
+      providerIssuer: p.providerIssuer,
+      providerSid: p.providerSid,
     })
     .from(p)
     .where(
@@ -145,12 +158,17 @@ export async function completeSignUp(
     .for('update');
   if (row === undefined) return { outcome: 'expired' };
   const method = signUpMethod(row.method);
+  const providerSession =
+    row.providerIssuer !== null && row.clientId !== null && row.providerSid !== null
+      ? { issuer: row.providerIssuer, clientId: row.clientId, sid: row.providerSid }
+      : undefined;
   const settled = await signInWithMethod(
     tx,
     {
       environment: input.environment,
       network: input.network,
       sessionTokenHash: input.sessionTokenHash,
+      ...(providerSession === undefined ? {} : { providerSession }),
     },
     {
       provider: row.provider,

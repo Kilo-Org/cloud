@@ -10,6 +10,7 @@ identity:
   repositoryOwnerId: '201822503'
   environment: release
   refs: [refs/heads/main]
+  requireRefProtected: true
   jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/kilo-app-release.yml@refs/heads/main]
   directWorkflow: true
   events: [schedule, workflow_dispatch]

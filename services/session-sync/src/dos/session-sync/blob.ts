@@ -20,6 +20,57 @@ import {
 export const SWEEP_MARGIN_MS = 60_000;
 /** Limits each alarm to a bounded set of SQL rows and R2 keys. */
 export const CLEANUP_ITEMS = 64;
+/** Maximum age of an in-memory blob count snapshot before re-reading from SQLite. */
+export const BLOB_COUNT_CACHE_TTL_MS = 5 * 60_000;
+
+/**
+ * Bounded single-session in-memory cache (at most one scalar entry per DO instance) of
+ * `SELECT COUNT(*) FROM blobs`, with TTL expiration and explicit invalidation.
+ *
+ * A `SessionSyncDO` owns one exclusive SQLite database for one session, so caching the row count
+ * eliminates repeated O(N) table scans across upload reservations without altering the persisted
+ * schema. Callers must roll back or invalidate on aborted transactions so the cache never drifts.
+ */
+export class BlobCountCache {
+  private count: number | undefined;
+  private syncedAt = 0;
+
+  constructor(private readonly ttlMs = BLOB_COUNT_CACHE_TTL_MS) {}
+
+  /** Returns the cached count if present and within TTL, else `undefined`. */
+  read(now: number): number | undefined {
+    if (this.count === undefined) return undefined;
+    if (now < this.syncedAt || now - this.syncedAt >= this.ttlMs) {
+      this.invalidate();
+      return undefined;
+    }
+    return this.count;
+  }
+
+  /** Seeds the cache from a fresh SQLite `COUNT(*)` read. */
+  seed(count: number, now: number): void {
+    this.count = Math.max(0, count);
+    this.syncedAt = now;
+  }
+
+  /** Applies a committed `begin()` reservation insert. */
+  onInsert(): void {
+    if (this.count !== undefined) this.count += 1;
+  }
+
+  /** Applies committed `finish()` deletions or a rolled-back reservation insert. */
+  onDelete(removed: number): void {
+    if (this.count !== undefined && removed > 0) {
+      this.count = Math.max(0, this.count - removed);
+    }
+  }
+
+  /** Drops the cached count so the next reservation re-reads SQLite. */
+  invalidate(): void {
+    this.count = undefined;
+    this.syncedAt = 0;
+  }
+}
 
 export type Upload = { status: 'upload'; attempt: string; key: string; deadline: number };
 export type Begin = { status: 'ready' } | Upload;
@@ -46,7 +97,8 @@ export function begin(
   sessionID: string,
   ref: BlobRef,
   now: number,
-  producer?: HostedProducer
+  producer?: HostedProducer,
+  blobCount?: BlobCountCache
 ): Begin {
   const meta = writable(db, principal, sessionID, producer, 'beginBlob');
   const rows = db.select().from(blobs).where(eq(blobs.hash, ref.hash)).all();
@@ -102,8 +154,18 @@ export function begin(
     );
   }
   const total = meta.blob_bytes + ref.bytes;
-  const usage = db.select({ count: count() }).from(blobs).get();
-  if (total > LIMITS.sessionBlobBytes || (usage?.count ?? 0) >= LIMITS.sessionBlobs) {
+  if (total > LIMITS.sessionBlobBytes) {
+    raise('storage_budget_exceeded', 'The blob exceeds the session storage budget', {
+      blobBytes: LIMITS.sessionBlobBytes,
+      blobs: LIMITS.sessionBlobs,
+    });
+  }
+  let currentCount = blobCount?.read(now);
+  if (currentCount === undefined) {
+    currentCount = db.select({ count: count() }).from(blobs).get()?.count ?? 0;
+    blobCount?.seed(currentCount, now);
+  }
+  if (currentCount >= LIMITS.sessionBlobs) {
     raise('storage_budget_exceeded', 'The blob exceeds the session storage budget', {
       blobBytes: LIMITS.sessionBlobBytes,
       blobs: LIMITS.sessionBlobs,
@@ -123,6 +185,7 @@ export function begin(
     })
     .run();
   update(db, { blob_bytes: total, updated_at: now });
+  blobCount?.onInsert();
   return { status: 'upload', attempt, key: key(meta, ref.hash, attempt), deadline };
 }
 
@@ -244,8 +307,9 @@ export function claim(db: Db, meta: Meta, now: number): Cleanup[] {
 }
 
 /** Releases only completed claims; no stale cleanup can remove a replacement attempt. */
-export function finish(db: Db, claimed: Cleanup[], now: number): void {
+export function finish(db: Db, claimed: Cleanup[], now: number, blobCount?: BlobCountCache): void {
   let released = 0;
+  let removed = 0;
   for (const item of claimed) {
     const rows = db
       .delete(blobs)
@@ -254,12 +318,14 @@ export function finish(db: Db, claimed: Cleanup[], now: number): void {
       )
       .returning({ bytes: blobs.bytes })
       .all();
+    removed += rows.length;
     for (const row of rows) released += row.bytes;
   }
   const meta = load(db);
   if (meta && meta.deleted_at === null && released > 0) {
     update(db, { blob_bytes: meta.blob_bytes - released, updated_at: now });
   }
+  if (removed > 0) blobCount?.onDelete(removed);
 }
 
 /** Earliest non-ready attempt's cleanup time, or null when every blob is ready. */

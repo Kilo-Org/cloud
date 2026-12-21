@@ -18,7 +18,7 @@ import { createControlDiagnostics, type ControlDiagnostics } from '../control/di
 import {
   closeControlWorkload,
   initializeControlWorkload,
-  readWorkloadStats,
+  readWorkloadStatsAsync,
 } from '../control/workload-cgroup.js';
 import { createSetupSpawn } from '../control/setup-cgroup.js';
 import {
@@ -26,6 +26,7 @@ import {
   type ControlFileLogUploader,
 } from '../control/file-log-uploader.js';
 import { logToFile, wrapperLogPath } from '../utils.js';
+import { ATTACHMENT_ROOT, ensureAttachmentRoot } from '../session-bootstrap.js';
 import {
   createWrapperSentryReporter,
   type WrapperSentryContext,
@@ -99,6 +100,8 @@ function transferGrantHasArtifactsScope(grant: string): boolean {
     return false;
   }
 }
+
+export { ensureAttachmentRoot };
 
 export async function ensureWorkspaceArtifactRoot(
   root: string = WORKSPACE_ARTIFACT_ROOT
@@ -410,7 +413,7 @@ export function createControlPlaneFrameDispatcher(
         deps.turns.current?.abort(frame.sessionId);
         return;
       case 'session.answer':
-        void deps.turns.current?.answer(frame.sessionId, frame.reply);
+        void deps.turns.current?.answer(frame.sessionId, frame.reply, frame.factory);
         return;
       case 'session.release':
         deps.wakeups?.release(frame.sessionId);
@@ -462,7 +465,8 @@ export function createControlPlaneFrameDispatcher(
 async function main(
   env: Record<string, string | undefined>,
   sentry: WrapperSentryReporter,
-  sentryContext: ControlPlaneSentryContext
+  sentryContext: ControlPlaneSentryContext,
+  attachmentRoot: string = ATTACHMENT_ROOT
 ): Promise<ControlPlaneLifecycle | undefined> {
   const uploadUrl = env.CONTROL_LOG_UPLOAD_URL;
   const uploadGrant = env.CONTROL_LOG_UPLOAD_GRANT;
@@ -560,6 +564,21 @@ async function main(
   // Keep the tool/workload cgroup placement for the Kilo server chain.
   const workload = initializeControlWorkload({ env, report: diagnostics.onDiagnostic });
   const artifactsReady = artifactsEnabled && (await ensureWorkspaceArtifactRoot());
+  // Pre-create root-owned `/tmp/attachments` (0700) before any workload starts
+  // so sticky `/tmp` prevents unprivileged processes from planting symlinks.
+  // Fail startup if the root cannot be established so a tampered or wrong-owned
+  // container never reports ready.
+  if (!ensureAttachmentRoot(attachmentRoot)) {
+    logToFile(`control-plane wrapper failed to initialize attachment root ${attachmentRoot}`);
+    diagnostics.onDiagnostic('wrapper.lifecycle', {
+      phase: 'start_failed',
+      detail: 'attachment_root_unavailable',
+    });
+    await settle(() => diagnostics.finalize(DIAGNOSTICS_FINALIZE_TIMEOUT_MS));
+    await settle(() => fileLogs.finalize());
+    throw new Error(`Attachment root ${attachmentRoot} is unavailable`);
+  }
+
   // The connection's shutdown callback needs the lifecycle that owns the same
   // connection, so route it through a holder assigned after construction.
   const shutdownRef: { current?: (reason: string | undefined) => void } = {};
@@ -646,6 +665,10 @@ async function main(
         spec.kiloSessionId
       ),
   });
+  const releaseRuntime = (key: string) => {
+    runtimes.remove(key);
+    wakeups.releaseKey(key);
+  };
   const connection = createControlPlaneConnection({
     url,
     credential,
@@ -663,7 +686,7 @@ async function main(
       const heartbeat = host.getHeartbeat();
       return {
         ...heartbeat,
-        active: heartbeat.active || sandboxRef.current?.busy() === true,
+        active: heartbeat.active || sandboxRef.current?.active() === true,
         ...(connection.supportsSandboxV1()
           ? { processes: sandboxRef.current?.inventory() ?? [] }
           : {}),
@@ -772,8 +795,8 @@ async function main(
         return !runtime || runtime.isUnavailable();
       },
       getLiveClient: key => liveRuntimeClient(runtimes.get(key)),
-      remove: key => runtimes.remove(key),
-      release: key => runtimes.remove(key),
+      remove: releaseRuntime,
+      release: releaseRuntime,
     },
     // Route preparation output (progress/ready/failed) out over the connection.
     emit: frame => connection.send(frame),
@@ -789,6 +812,9 @@ async function main(
     workload: sandboxWorkload,
     send: frame => connection.send(frame),
     log: logToFile,
+    controlUrl: url,
+    credential,
+    ...(proxyUrl === undefined ? {} : { proxyUrl }),
   });
   // The runtime holds the exact prepared environment: per-worktree HOME, the
   // pinned credential helper and the profile values. Never the raw wrapper env.
@@ -866,14 +892,16 @@ async function main(
     enabled: projector.enabled,
     project: projector,
     intervalMs: nativeStatusIntervalMs(env),
-    snapshot: () => {
+    snapshot: async () => {
       const connectionState = connection.snapshot();
       const runtimeSummary = runtimes.summary();
       const placement = workload.placement;
-      let stats: ReturnType<typeof readWorkloadStats> | undefined;
+      let stats: Awaited<ReturnType<typeof readWorkloadStatsAsync>> | undefined;
       if (placement) {
         try {
-          stats = readWorkloadStats(placement.parentReference);
+          stats = await readWorkloadStatsAsync(placement.parentReference, {
+            files: ['memory.current', 'memory.peak'],
+          });
         } catch {
           stats = undefined;
         }
@@ -939,7 +967,8 @@ async function main(
  */
 export async function runControlPlaneWrapper(
   env: Record<string, string | undefined> = process.env,
-  sentry?: WrapperSentryReporter
+  sentry?: WrapperSentryReporter,
+  options: { attachmentRoot?: string } = {}
 ): Promise<ControlPlaneLifecycle | undefined> {
   sentry ??= await createWrapperSentryReporter({
     env: {
@@ -957,7 +986,7 @@ export async function runControlPlaneWrapper(
     wrapperInstanceId: env.CONTROL_WRAPPER_INSTANCE_ID,
   };
   try {
-    return await main(env, sentry, sentryContext);
+    return await main(env, sentry, sentryContext, options.attachmentRoot);
   } catch (error) {
     sentry.capture(error, { ...sentryContext, operation: 'startup', exitCode: 1 });
     await sentry.flush();

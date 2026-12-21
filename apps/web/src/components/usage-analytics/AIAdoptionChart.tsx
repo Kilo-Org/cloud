@@ -55,6 +55,7 @@ export function AIAdoptionChart({
   organizationId,
 }: AIAdoptionChartProps) {
   const [activeTab, setActiveTab] = useState<'timeline' | 'distribution'>('timeline');
+  const activeTabLabel = activeTab === 'timeline' ? 'Timeline' : 'Distribution';
   const [hoveredMetric, setHoveredMetric] = useState<'frequency' | 'depth' | 'coverage' | null>(
     null
   );
@@ -217,7 +218,7 @@ export function AIAdoptionChart({
                 onValueChange={value => setActiveTab(value as 'timeline' | 'distribution')}
               >
                 <SelectTrigger className="w-[160px]">
-                  <SelectValue />
+                  <SelectValue>{activeTabLabel}</SelectValue>
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="timeline">

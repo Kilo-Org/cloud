@@ -4,6 +4,7 @@ import {
   fetchPreviewPort,
   type PreviewContainerPort,
 } from './container-port-fetch.js';
+import { UTS_SOCKET_RECHECK_INTERVAL_MS } from '../uts-socket-revocation.js';
 
 type FakeTcpPort = { fetch: (url: string, request: Request) => Promise<Response> };
 
@@ -124,6 +125,148 @@ describe('fetchPreviewPort upstream', () => {
     expect(response.status).toBe(401);
     expect(response.webSocket).toBeUndefined();
     expect(upstream.close).toHaveBeenCalledWith(1008, 'Preview session expired');
+  });
+
+  it('returns 401 before getTcpPort when the session has already expired', async () => {
+    const container = fakeContainer({});
+    const response = await fetchPreviewPort(
+      container,
+      5173,
+      request(),
+      () => false,
+      Date.now() - 1
+    );
+    expect(response.status).toBe(401);
+    await expect(response.text()).resolves.toBe('Preview session expired');
+    expect(container.getTcpPort).not.toHaveBeenCalled();
+  });
+
+  it('cancels the body and returns 401 when the session expires during the fetch', async () => {
+    vi.useFakeTimers();
+    const expiresAtMs = Date.now() + 100;
+    const cancel = vi.fn();
+    const container = fakeContainer({
+      tcp: {
+        fetch: async () => {
+          vi.setSystemTime(expiresAtMs);
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(new TextEncoder().encode('stale'));
+              },
+              cancel,
+            })
+          );
+        },
+      },
+    });
+    const response = await fetchPreviewPort(container, 5173, request(), () => false, expiresAtMs);
+    expect(response.status).toBe(401);
+    await expect(response.text()).resolves.toBe('Preview session expired');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('bounds the upstream abort at the session deadline and returns 401', async () => {
+    vi.useFakeTimers();
+    const expiresAtMs = Date.now() + 100;
+    const container = fakeContainer({
+      tcp: {
+        fetch: (_url, forwarded) =>
+          new Promise<Response>((_resolve, reject) => {
+            forwarded.signal.addEventListener('abort', () =>
+              reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
+            );
+          }),
+      },
+    });
+    const pending = fetchPreviewPort(container, 5173, request(), () => false, expiresAtMs);
+    await vi.advanceTimersByTimeAsync(100);
+    const response = await pending;
+    expect(response.status).toBe(401);
+    await expect(response.text()).resolves.toBe('Preview session expired');
+  });
+
+  it('errors an active streaming response when the session expires', async () => {
+    vi.useFakeTimers();
+    const expiresAtMs = Date.now() + 1_000;
+    const cancel = vi.fn();
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('first'));
+      },
+      cancel,
+    });
+    const container = fakeContainer({
+      tcp: { fetch: async () => new Response(body, { status: 200 }) },
+    });
+    const response = await fetchPreviewPort(container, 5173, request(), () => false, expiresAtMs);
+    expect(response.status).toBe(200);
+    const reader = response.body!.getReader();
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe('first');
+
+    const next = reader.read();
+    const rejection = expect(next).rejects.toThrow('Preview session expired');
+    await vi.advanceTimersByTimeAsync(1_000);
+    await rejection;
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('errors an active streaming response when the parent session is revoked', async () => {
+    vi.useFakeTimers();
+    const record = {
+      sub: 'user-1',
+      sid: '22222222-2222-4222-8222-222222222222',
+      issuedAt: Math.floor(Date.now() / 1000) - 60,
+    };
+    const check = vi.fn(async () => 'revoked' as const);
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('first'));
+      },
+    });
+    const container = fakeContainer({
+      tcp: { fetch: async () => new Response(body, { status: 200 }) },
+    });
+    const response = await fetchPreviewPort(container, 5173, request(), () => false, undefined, {
+      record,
+      check,
+    });
+    const reader = response.body!.getReader();
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe('first');
+    expect(check).not.toHaveBeenCalled();
+
+    const next = reader.read();
+    const rejection = expect(next).rejects.toThrow('Session revoked');
+    await vi.advanceTimersByTimeAsync(UTS_SOCKET_RECHECK_INTERVAL_MS);
+    await rejection;
+    expect(check).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves short-lived responses ungated without revocation lookups', async () => {
+    const record = {
+      sub: 'user-1',
+      sid: '22222222-2222-4222-8222-222222222222',
+      issuedAt: Math.floor(Date.now() / 1000) - 60,
+    };
+    const check = vi.fn(async () => 'revoked' as const);
+    const container = fakeContainer({
+      tcp: {
+        fetch: async () => new Response('ok', { status: 200, headers: { 'X-App': '1' } }),
+      },
+    });
+    const response = await fetchPreviewPort(
+      container,
+      5173,
+      request(),
+      () => false,
+      Date.now() + 60_000,
+      { record, check }
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get('X-App')).toBe('1');
+    await expect(response.text()).resolves.toBe('ok');
+    expect(check).not.toHaveBeenCalled();
   });
 
   it('maps a time-to-headers abort to a fixed 504', async () => {

@@ -30,11 +30,20 @@ const mockCheckRateLimit = jest.mocked(checkRateLimit);
 const mockResolveSsoAuthorityForDomain = jest.mocked(resolveSsoAuthorityForDomain);
 
 describe('POST /api/auth/magic-link', () => {
-  const createRequest = (body: unknown, origin = 'http://localhost:3000') =>
+  const createRequest = (
+    body: unknown,
+    origin: string | null = 'http://localhost:3000',
+    fetchSite?: string
+  ) =>
     new NextRequest('http://localhost:3000/api/auth/magic-link', {
       method: 'POST',
       body: JSON.stringify(body),
-      headers: { 'Content-Type': 'application/json', Origin: origin, Host: 'localhost:3000' },
+      headers: {
+        'Content-Type': 'application/json',
+        Host: 'localhost:3000',
+        ...(origin === null ? {} : { Origin: origin }),
+        ...(fetchSite === undefined ? {} : { 'Sec-Fetch-Site': fetchSite }),
+      },
     });
 
   const mockMagicLinkToken: MagicLinkTokenWithPlaintext = {
@@ -99,6 +108,37 @@ describe('POST /api/auth/magic-link', () => {
     expect(mockSendMagicLinkEmail).toHaveBeenCalledWith(mockMagicLinkToken, undefined);
   });
 
+  it.each([
+    '/users/after-sign-in',
+    '/users/after-sign-in?callbackPath=%2Fprofile&utm_source=test',
+    '/profile',
+  ])('accepts and forwards a valid callbackUrl: %s', async callbackUrl => {
+    const response = await POST(createRequest({ email: 'user@example.com', callbackUrl }));
+
+    expect(response.status).toBe(200);
+    expect(mockSendMagicLinkEmail).toHaveBeenCalledWith(mockMagicLinkToken, callbackUrl);
+  });
+
+  it.each([
+    'https://evil.example/steal',
+    '//evil.example/steal',
+    '/api/auth/pending-link/complete',
+    '/admin/api/secrets',
+    '/admin/secrets/../api/x',
+    '/profile#fragment',
+    '/profile\n',
+    `/${'a'.repeat(2048)}`,
+  ])('rejects invalid callbackUrl before Turnstile or email: %s', async callbackUrl => {
+    const response = await POST(createRequest({ email: 'user@example.com', callbackUrl }));
+    const data = await response.json();
+
+    expect(response.status).toBe(400);
+    expect(data).toEqual({ success: false, error: 'Invalid request data' });
+    expect(mockVerifyTurnstileJWT).not.toHaveBeenCalled();
+    expect(mockCreateMagicLinkToken).not.toHaveBeenCalled();
+    expect(mockSendMagicLinkEmail).not.toHaveBeenCalled();
+  });
+
   it('refuses a cross-origin request before checking Turnstile or sending an email', async () => {
     const response = await POST(
       createRequest({ email: 'user@example.com' }, 'https://other.example')
@@ -106,6 +146,34 @@ describe('POST /api/auth/magic-link', () => {
 
     expect(response.status).toBe(403);
     expect(mockVerifyTurnstileJWT).not.toHaveBeenCalled();
+    expect(mockSendMagicLinkEmail).not.toHaveBeenCalled();
+  });
+
+  it.each(['cross-site', 'same-site', 'none'])(
+    'refuses a host-matching Origin that Fetch Metadata reports as %s',
+    async fetchSite => {
+      const response = await POST(
+        createRequest({ email: 'user@example.com' }, 'http://localhost:3000', fetchSite)
+      );
+
+      expect(response.status).toBe(403);
+      await expect(response.json()).resolves.toEqual({ error: 'INVALID_ORIGIN' });
+      expect(mockVerifyTurnstileJWT).not.toHaveBeenCalled();
+      expect(mockSendMagicLinkEmail).not.toHaveBeenCalled();
+    }
+  );
+
+  it('admits a same-origin request without an Origin on its Fetch Metadata', async () => {
+    const response = await POST(createRequest({ email: 'user@example.com' }, null, 'same-origin'));
+
+    expect(response.status).toBe(200);
+    expect(mockSendMagicLinkEmail).toHaveBeenCalledWith(mockMagicLinkToken, undefined);
+  });
+
+  it('refuses a request that carries neither Origin nor Fetch Metadata', async () => {
+    const response = await POST(createRequest({ email: 'user@example.com' }, null));
+
+    expect(response.status).toBe(403);
     expect(mockSendMagicLinkEmail).not.toHaveBeenCalled();
   });
 

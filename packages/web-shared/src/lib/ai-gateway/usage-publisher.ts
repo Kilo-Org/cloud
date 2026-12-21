@@ -5,9 +5,14 @@ import { USAGE_INGEST_URL } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
 import {
   toUsageRecordWireBody,
+  USAGE_INGEST_ENKRYPT_USAGE_PATH,
+  USAGE_INGEST_EXA_USAGE_PATH,
+  USAGE_INGEST_USAGE_PATH,
+  type EnkryptUsageBatchWriteInput,
   type EnkryptUsageWriteInput,
   type ExaUsageRecord,
   type LlmUsageQueueMessage,
+  type UsageIngestPublishPath,
 } from '@kilocode/usage-contracts';
 import { parseInternalServiceUrl } from '@kilocode/web-shared/lib/internal-service-url';
 import { getVercelExecutionRegion } from '@kilocode/worker-utils/vercel-execution-region';
@@ -220,13 +225,10 @@ export async function enqueueUsage(
   );
 }
 
-const USAGE_INGEST_PATH = '/usage';
-const ENKRYPT_USAGE_INGEST_PATH = '/enkrypt-usage';
-const EXA_USAGE_INGEST_PATH = '/exa-usage';
-type IngestPath =
-  | typeof USAGE_INGEST_PATH
-  | typeof ENKRYPT_USAGE_INGEST_PATH
-  | typeof EXA_USAGE_INGEST_PATH;
+const USAGE_INGEST_PATH = USAGE_INGEST_USAGE_PATH;
+const ENKRYPT_USAGE_INGEST_PATH = USAGE_INGEST_ENKRYPT_USAGE_PATH;
+const EXA_USAGE_INGEST_PATH = USAGE_INGEST_EXA_USAGE_PATH;
+type IngestPath = UsageIngestPublishPath;
 
 /**
  * `USAGE_INGEST_URL` is documented as the Worker's `/usage` endpoint, and each tagged kind's path
@@ -254,6 +256,19 @@ export async function enqueueEnkryptUsage(
     { usageId: usageWrite.id, usage_kind: 'enkrypt_usage' },
     ENKRYPT_USAGE_INGEST_PATH,
     usageWrite,
+    { retryTransientFailures: true }
+  );
+}
+
+/** Publishes a bounded batch of Enkrypt writes in one request to the same ingress path. */
+export async function enqueueEnkryptUsageBatch(
+  usageWrites: EnkryptUsageWriteInput[]
+): Promise<UsageEnqueueOutcome> {
+  const body: EnkryptUsageBatchWriteInput = { records: usageWrites };
+  return publishToUsageIngest(
+    { usageId: usageWrites[0].id, usage_kind: 'enkrypt_usage' },
+    ENKRYPT_USAGE_INGEST_PATH,
+    body,
     { retryTransientFailures: true }
   );
 }
@@ -343,7 +358,11 @@ async function publisherCredential(path: IngestPath): Promise<PublisherCredentia
 async function publishToUsageIngest(
   identity: PublicationIdentity,
   path: IngestPath,
-  payload: LlmUsageQueueMessage | EnkryptUsageWriteInput | ExaUsageRecord,
+  payload:
+    | LlmUsageQueueMessage
+    | EnkryptUsageWriteInput
+    | EnkryptUsageBatchWriteInput
+    | ExaUsageRecord,
   {
     retryTransientFailures,
     timings,
@@ -505,11 +524,11 @@ async function publishToUsageIngest(
         return { kind: 'accepted' };
       }
       reason = `http_${response.status}`;
-      // 408 and 429 refuse the request before it is enqueued. A 5xx can follow a
-      // `Queue.send` that stored the message before failing, or an edge failure after
-      // the Worker ran, so like a lost response it may hide an accepted event.
-      duplicatePossible ||= response.status >= 500;
-      retryable = response.status === 408 || response.status === 429 || response.status >= 500;
+      // Unlike 408 and 429, a 409 or 5xx doesn't tell us whether the event was
+      // enqueued. Retry with the same usage ID so the writer can deduplicate it.
+      const ambiguous = response.status === 409 || response.status >= 500;
+      duplicatePossible ||= ambiguous;
+      retryable = response.status === 408 || response.status === 429 || ambiguous;
     } catch {
       reason = signal.aborted ? 'timeout' : 'request_failed';
       duplicatePossible = true;

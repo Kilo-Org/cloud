@@ -363,7 +363,7 @@ app.post('/internal/v1/dispatch', async c => {
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
   const result = await dispatchInternalPushCore(parsed.data, {
     getRecipientDOStub: (userId: string) => getNotificationChannelStub(c.env, userId),
-    readPreferences: async userId => readPreferencesRow(db, userId),
+    readPreferencesBatch: async userIds => readPreferencesRows(db, userIds),
   });
   const failedRecipients = result.perRecipient.filter(r => r.outcome === 'failed').length;
   if (failedRecipients > 0) {
@@ -664,6 +664,12 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
   private cloudAgentSessionPushDeps(): DispatchCloudAgentSessionPushDeps {
     let db: ReturnType<typeof getWorkerDb> | undefined;
     const getDbForCall = () => (db ??= getWorkerDb(this.env.HYPERDRIVE.connectionString));
+    // `getWorkerDb` fixes `pg.Pool` at `max: 1`, so a shared pool would
+    // serialize the preference read behind the session lookup even when both
+    // are started together. A separate pool lets the two queries overlap.
+    let preferencesDb: ReturnType<typeof getWorkerDb> | undefined;
+    const getPreferencesDb = () =>
+      (preferencesDb ??= getWorkerDb(this.env.HYPERDRIVE.connectionString));
 
     return {
       // Each read binds the user, session or organization id: a failure leaves
@@ -706,7 +712,7 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
         );
         return membership !== undefined;
       },
-      readPreferences: async userId => readPreferencesRow(getDbForCall(), userId),
+      readPreferences: async userId => readPreferencesRow(getPreferencesDb(), userId),
       dispatchPush: input => getNotificationChannelStub(this.env, input.userId).dispatchPush(input),
     };
   }
@@ -739,4 +745,33 @@ async function readPreferencesRow(
     .limit(1);
   if (!row) return null;
   return row;
+}
+
+/**
+ * Read the full per-category preference rows for a set of users in one query.
+ * Users with no row are absent from the Map (default-on for every category).
+ * A thrown DB error propagates so dispatch can fail closed for the batch.
+ */
+async function readPreferencesRows(
+  db: ReturnType<typeof getWorkerDb>,
+  userIds: string[]
+): Promise<Map<string, UserNotificationPreferences>> {
+  const preferences = new Map<string, UserNotificationPreferences>();
+  if (userIds.length === 0) return preferences;
+  const rows = await db
+    .select({
+      userId: user_notification_preferences.user_id,
+      agentPushEnabled: user_notification_preferences.agent_push_enabled,
+      agentAttentionEnabled: user_notification_preferences.agent_attention_enabled,
+      sessionStatusEnabled: user_notification_preferences.session_status_enabled,
+      balanceAlertsEnabled: user_notification_preferences.balance_alerts_enabled,
+      spendAlertsEnabled: user_notification_preferences.spend_alerts_enabled,
+      securityFindingsEnabled: user_notification_preferences.security_findings_enabled,
+    })
+    .from(user_notification_preferences)
+    .where(inArray(user_notification_preferences.user_id, userIds));
+  for (const { userId, ...prefs } of rows) {
+    preferences.set(userId, prefs);
+  }
+  return preferences;
 }

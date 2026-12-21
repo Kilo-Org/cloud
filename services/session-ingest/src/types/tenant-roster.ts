@@ -32,3 +32,4 @@ export const interruptTicketSchema = z.strictObject({
   target: interruptTargetSchema,
 });
 export type InterruptTicket = z.infer<typeof interruptTicketSchema>;
+export type InterruptDispatch = Omit<InterruptTicket, 'secret'>;

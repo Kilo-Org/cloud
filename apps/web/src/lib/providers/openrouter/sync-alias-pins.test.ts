@@ -5,14 +5,15 @@
  * Worker reply, and keep another transaction open to prove the lock ordering.
  */
 import { afterAll, beforeEach, describe, expect, it } from '@jest/globals';
-import { eq, inArray, sql } from 'drizzle-orm';
+import { eq, inArray, sql, type SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import {
   ai_gateway_config,
   auto_routing_custom_routers,
   kilocode_users,
 } from '@kilocode/db/schema';
 import type { CustomRouterEntry } from '@kilocode/auto-routing-contracts';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
 const mockAcquire = jest.fn<Promise<unknown>, [request: unknown]>();
@@ -23,7 +24,11 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-clie
   releaseAliasPromotion: (request: unknown) => mockRelease(request),
 }));
 
-import { lockAliasPromotionWrite, lockOwner } from '@/lib/auto-routing-custom-routers';
+import {
+  lockAliasPromotionWrite,
+  lockOwner,
+  lockPoolOwners,
+} from '@/lib/auto-routing-custom-routers';
 import {
   candidatePoolCondition,
   promoteAliasTargets,
@@ -139,6 +144,38 @@ async function newUser(): Promise<string> {
   userIds.push(user.id);
   return user.id;
 }
+
+describe('lockPoolOwners', () => {
+  it('locks every deduplicated owner in one ordered statement', async () => {
+    const execute = jest.fn<Promise<{ rows: unknown[] }>, [SQL]>(async () => ({ rows: [] }));
+    const tx = { execute } as unknown as DrizzleTransaction;
+    const owners = [
+      { type: 'user' as const, id: 'b' },
+      { type: 'org' as const, id: 'a' },
+      { type: 'user' as const, id: 'a' },
+      { type: 'user' as const, id: 'b' },
+    ];
+
+    await lockPoolOwners(tx, owners);
+
+    expect(execute).toHaveBeenCalledTimes(1);
+    const query = new PgDialect().sqlToQuery(execute.mock.calls[0]?.[0] as SQL);
+    expect(query.sql).toContain('WITH ordered_keys AS MATERIALIZED');
+    expect(query.sql).toContain('WITH ORDINALITY');
+    expect(query.sql).toContain('pg_advisory_xact_lock(hashtextextended(lock_key, 0))');
+    expect(query.params).toContainEqual([
+      'auto-routing-custom-routers:org:a',
+      'auto-routing-custom-routers:user:a',
+      'auto-routing-custom-routers:user:b',
+    ]);
+  });
+
+  it('returns without querying when there are no owners', async () => {
+    const execute = jest.fn<Promise<{ rows: unknown[] }>, [SQL]>(async () => ({ rows: [] }));
+    await lockPoolOwners({ execute } as unknown as DrizzleTransaction, []);
+    expect(execute).not.toHaveBeenCalled();
+  });
+});
 
 describe('promoteAliasTargets', () => {
   afterAll(async () => {
@@ -541,6 +578,67 @@ describe('promoteAliasTargets', () => {
     } finally {
       editMayCommit.resolve();
       await legacyEdit;
+    }
+  });
+
+  it('takes every candidate pool owner lock across multiple owners', async () => {
+    const firstOwner = await newUser();
+    const secondOwner = await newUser();
+    const firstPool = await seedPool({
+      userId: firstOwner,
+      slug: 'multi-owner-first',
+      entries: [gateway(ALIAS)],
+    });
+    const secondPool = await seedPool({
+      userId: secondOwner,
+      slug: 'multi-owner-second',
+      entries: [gateway(ALIAS)],
+    });
+    await storeTargets([{ alias: ALIAS, target: OLD }]);
+    mockAcquire.mockResolvedValue(held([{ router: 'efficient', model: OLD }]));
+
+    const legacyLocked = Promise.withResolvers<number>();
+    const legacyMayRelease = Promise.withResolvers<void>();
+    const legacyWriter = db.transaction(async tx => {
+      await lockOwner(tx, { type: 'user', id: secondOwner });
+      const backend = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid()::int AS pid`);
+      const pid = backend.rows[0]?.pid;
+      if (pid === undefined) throw new Error('PostgreSQL backend pid unavailable');
+      legacyLocked.resolve(pid);
+      await legacyMayRelease.promise;
+    });
+
+    try {
+      const legacyPid = await legacyLocked.promise;
+      const promotion = promoteAliasTargets({
+        next: [{ alias: ALIAS, target: NEW }],
+        previous: previousFrom([{ alias: ALIAS, target: OLD }]),
+      });
+
+      let blocked = false;
+      for (let attempt = 0; attempt < 2000 && !blocked; attempt += 1) {
+        const waiting = await db.execute(sql`
+          SELECT 1 FROM pg_stat_activity
+          WHERE datname = current_database()
+            AND wait_event_type = 'Lock'
+            AND ${legacyPid} = ANY(pg_blocking_pids(pid))
+            AND query LIKE '%pg_advisory_xact_lock%'`);
+        blocked = waiting.rows.length > 0;
+      }
+      expect(blocked).toBe(true);
+
+      legacyMayRelease.resolve();
+      await legacyWriter;
+      expect(await promotion).toMatchObject({ written: true, observed: 2 });
+      expect(await entriesOf(firstPool)).toMatchObject([
+        { kind: 'gateway', model: ALIAS, servingPin: { model: OLD, source: 'observed' } },
+      ]);
+      expect(await entriesOf(secondPool)).toMatchObject([
+        { kind: 'gateway', model: ALIAS, servingPin: { model: OLD, source: 'observed' } },
+      ]);
+    } finally {
+      legacyMayRelease.resolve();
+      await legacyWriter;
     }
   });
 

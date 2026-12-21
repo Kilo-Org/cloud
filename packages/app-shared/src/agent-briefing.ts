@@ -5,6 +5,7 @@ import {
   sessionLivePlanSchema,
 } from '@kilocode/session-ingest-contracts/session-live-summary';
 import { z } from 'zod';
+import { isCredentialKeyName, splitCredentialKeyTokens } from './credential-keys';
 
 export const BRIEFING_MAX_SESSIONS = 32;
 export const BRIEFING_MAX_SOURCES = 256;
@@ -182,77 +183,6 @@ export function isBriefingVisible(report: BriefingReport, now = Date.now()): boo
     briefingHasActivity(report.scorecard)
   );
 }
-// A key name is a credential key when one of its tokens is a credential word, or
-// when a credential word inside a token is preceded immediately by a qualifier.
-// Tokens split at separators, digits, and camelCase humps, so ordinary words that
-// merely contain those letters stay intact. This policy matches
-// packages/auto-routing-contracts/src/normalize.ts, which screens provider-hint
-// keys the same way; it is repeated here because this package is bundled into the
-// mobile app and must not depend on the server routing package.
-const CREDENTIAL_KEY_WORDS = [
-  'apikey',
-  'authorization',
-  'cookie',
-  'credential',
-  'key',
-  'keyid',
-  'pass',
-  'passkey',
-  'passphrase',
-  'passwd',
-  'password',
-  'pwd',
-  'secret',
-  'token',
-];
-// A credential word that ends the token still names a credential when a product or
-// vendor prefix precedes it (`mysqlpassword`, `mytoken`); generic words are excluded
-// so `turnkey`, `monkey` and `hockey` stay ordinary.
-const CREDENTIAL_SUFFIX_WORDS = [
-  'apikey',
-  'credential',
-  'passphrase',
-  'passwd',
-  'password',
-  'pwd',
-  'secret',
-  'token',
-];
-// A vendor name joined directly to a short password word (`dbpass`, `pgpass`,
-// `mongopass`) is a credential key only when the vendor is listed here, because a
-// broader rule would also classify ordinary words that end in `pass`, such as
-// `compass`. The list holds the products whose clients ship such a key name.
-const CREDENTIAL_KEY_QUALIFIERS = [
-  'access',
-  'account',
-  'api',
-  'app',
-  'auth',
-  'client',
-  'db',
-  'encryption',
-  'master',
-  'mongo',
-  'mssql',
-  'mysql',
-  'oracle',
-  'pg',
-  'postgres',
-  'postgresql',
-  'private',
-  'public',
-  'redis',
-  'root',
-  'secret',
-  'service',
-  'session',
-  'signing',
-  'sql',
-  'subscription',
-];
-const CREDENTIAL_QUALIFIER_WINDOW = Math.max(
-  ...CREDENTIAL_KEY_QUALIFIERS.map(qualifier => qualifier.length)
-);
 const PRIVATE_KEY_BLOCK = /-----BEGIN[^-]*PRIVATE KEY-----[\s\S]*?-----END[^-]*PRIVATE KEY-----/g;
 const BEARER_VALUE = /\bbearer\s+[^\s,;"}]+/gi;
 // A key name and its assignment separator. Key names are scanned on their own, apart
@@ -326,35 +256,6 @@ const RESIDUAL_OPAQUE_TOKEN = new RegExp(
     String.raw`|(?=[A-Za-z0-9+/=_-]{10,}$)(?=.*[+/])(?=[A-Za-z0-9+/=_-]*[0-9])(?=[A-Za-z0-9+/=_-]*[A-Za-z])[A-Za-z0-9+/=_-]+` +
     String.raw`)$`
 );
-
-function splitCredentialKeyTokens(key: string): string[] {
-  return key
-    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
-    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
-    .toLowerCase()
-    .split(/[^a-z]+/)
-    .filter(token => token.length > 0);
-}
-
-function isCredentialToken(token: string): boolean {
-  const singular = token.endsWith('s') ? token.slice(0, -1) : token;
-  if (CREDENTIAL_KEY_WORDS.some(word => word === token || word === singular)) return true;
-  for (const word of CREDENTIAL_KEY_WORDS) {
-    for (let index = token.indexOf(word); index !== -1; index = token.indexOf(word, index + 1)) {
-      if (CREDENTIAL_SUFFIX_WORDS.includes(word) && index + word.length === token.length)
-        return true;
-      // A qualifier counts only when it ends immediately before the occurrence, so
-      // the scan before each occurrence never needs more than the longest qualifier.
-      const window = token.slice(Math.max(0, index - CREDENTIAL_QUALIFIER_WINDOW), index);
-      if (CREDENTIAL_KEY_QUALIFIERS.some(qualifier => window.endsWith(qualifier))) return true;
-    }
-  }
-  return false;
-}
-
-function isCredentialKeyName(key: string): boolean {
-  return splitCredentialKeyTokens(key).some(isCredentialToken);
-}
 
 /**
  * The value that screening replaces for a credential key at `from`. An authorization

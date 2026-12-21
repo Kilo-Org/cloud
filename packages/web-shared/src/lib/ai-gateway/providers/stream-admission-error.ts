@@ -16,7 +16,9 @@ import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/provide
 // the original response and the wait before handing a normal stream to the caller.
 const MAX_PROBE_BYTES = 128 * 1024;
 const MAX_PROBE_CHUNKS = 512;
-const MAX_PROBE_MS = 250;
+const DEFAULT_PROBE_MS = 250;
+// Subscription limits can arrive after empty progress events. Output still ends the probe immediately.
+const SUBSCRIPTION_FAILOVER_PROBE_MS = 2_000;
 // OpenRouter can send several seconds of processing comments before rejecting the history.
 const ENCRYPTED_REASONING_PROBE_MS = 20_000;
 
@@ -240,8 +242,15 @@ function responsesMatcher() {
 export async function readAdmissionError(
   request: GatewayRequest,
   response: Response,
-  signal?: AbortSignal,
-  encryptedReasoning?: 'retry' | 'notice'
+  {
+    signal,
+    encryptedReasoning,
+    subscriptionFailover,
+  }: {
+    signal?: AbortSignal;
+    encryptedReasoning?: 'retry' | 'notice';
+    subscriptionFailover: boolean;
+  }
 ): Promise<StreamAdmissionError | undefined> {
   if (
     encryptedReasoning === 'retry' &&
@@ -282,7 +291,10 @@ export async function readAdmissionError(
     // Cancelling a tee branch can wait for the other branch to finish.
     void reader.cancel().catch(() => {});
   };
-  let timer = setTimeout(stop, MAX_PROBE_MS);
+  let timer = setTimeout(
+    stop,
+    subscriptionFailover ? SUBSCRIPTION_FAILOVER_PROBE_MS : DEFAULT_PROBE_MS
+  );
   let extended = false;
   signal?.addEventListener('abort', stop);
   try {

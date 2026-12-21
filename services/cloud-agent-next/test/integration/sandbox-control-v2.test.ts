@@ -36,15 +36,9 @@ import type {
 import { ProviderCreationError } from '../../src/sandbox-control/provider.js';
 import { ContainerCapacityUnavailableError } from '../../src/container-concurrency.js';
 import { containerLimitError } from '../../src/container-limit-test-helpers.js';
-import { BILLING_HEARTBEAT_CALLBACK as VERCEL_BILLING_SETTLEMENT_CALLBACK } from '../../src/metered-billing-lifecycle.js';
 import { encodeCloudflareProviderRef } from '../../src/sandbox-control/provider-ref.js';
 import type { ContainersLaunchInput } from '../../src/sandbox-containers/SandboxContainers.js';
-import {
-  VERCEL_BILLING_SCHEDULE_KEY,
-  type BillingScheduleEntries,
-} from '../../src/sandbox-control/billing-schedule.js';
 import { CONTROL_PLANE_TIMERS } from '../../src/shared/control-plane-timers.js';
-import { RUNTIME_BASE_ABI } from '../../src/sandbox-control/runtime-release.js';
 import { logger } from '../../src/logger.js';
 import { encryptWithPublicKey } from '../../src/utils/encryption.js';
 import { FakeWrapper } from './helpers/fake-wrapper.js';
@@ -64,6 +58,7 @@ import {
   watchBackground,
   alarmAt,
   holdQueue,
+  observeAlarmWrites,
   rearm,
   expireAllocation,
   setEnv,
@@ -76,33 +71,9 @@ const CUSTOM_ALLOCATION_NAME = 'usr-shared-allocation-name';
 const LEGACY_ALLOCATION_NAME = 'usr-legacy-shared-allocation';
 const MINUTE = 60 * 1000;
 const TIMERS = CONTROL_PLANE_TIMERS.sandbox;
-const VERCEL_RUNTIME_DESCRIPTOR = JSON.stringify({
-  format: 1,
-  bootstrap: 1,
-  platform: { os: 'linux', arch: 'x64', libc: 'glibc', cpu: 'baseline' },
-  abi: RUNTIME_BASE_ABI,
-  cliVersion: '7.8.1',
-  cliExecutable: 'package/bin/kilo',
-  wrapperSdkVersion: '7.8.1',
-  protocol: '1',
-  artifacts: [
-    { role: 'cli', sha256: 'a'.repeat(64), transferBytes: 1, expandedBytes: 1, fileCount: 1 },
-    { role: 'control', sha256: 'b'.repeat(64), transferBytes: 1, expandedBytes: 1, fileCount: 1 },
-  ],
-  caps: { maxTransferBytes: 100, maxExpandedBytes: 100, maxFileCount: 10 },
-  inventory: [
-    ['cli', 'package/bin/kilo', 0o755, 1, 'a'.repeat(64)],
-    ['control', 'usr/local/bin/wrapper', 0o755, 1, 'b'.repeat(64)],
-  ],
-});
-const VERCEL_RUNTIME_ENV = {
-  RUNTIME_RELEASE_DESCRIPTOR: VERCEL_RUNTIME_DESCRIPTOR,
-  RUNTIME_RELEASE_BUCKET: {
-    async head() {
-      return { size: 1 };
-    },
-  },
-};
+// Storage written by the retired Vercel billing continuation.
+const RETIRED_VERCEL_BILLING_SCHEDULE_KEY = 'vercel-billing:schedule:v1';
+const RETIRED_VERCEL_BILLING_CALLBACK = 'billingHeartbeatTick';
 
 type SandboxControlNamespace = DurableObjectNamespace<SandboxControlV2>;
 const sandboxNamespace = (env as unknown as { SANDBOX_CONTROL: SandboxControlNamespace })
@@ -270,7 +241,6 @@ async function startAllocation(
     await instance.getAllocationState();
     backgrounds.get(sandboxId)?.stop();
     backgrounds.set(sandboxId, watchBackground(state));
-    if (options.provider === 'vercel') setEnv(instance, VERCEL_RUNTIME_ENV);
     if (options.runtimeReleaseBucket !== undefined)
       setEnv(instance, { RUNTIME_RELEASE_BUCKET: options.runtimeReleaseBucket });
     if (options.meter !== undefined) {
@@ -558,25 +528,35 @@ describe('SandboxControlV2 allocation lifecycle', () => {
     }
   );
 
-  it('fails a resumed launch that requires repair without confirming its stop', async () => {
-    const provider = createFakeProvider({ gateStop: true });
-    const stub = await startAllocation(provider, { preparingRoute: 'waiting' });
-    await awaitStarting(provider, stub);
-    provider.adapter.reconcileLaunch = async () => {
-      throw new ProviderCreationError('cleanup_required');
-    };
-    await runAlarm(stub);
-    await waitFor(() => expect(provider.stopCalls).toHaveLength(1));
-    expect((await stub.status({ sessionId: 'waiting' })).view).toMatchObject({
-      state: 'failed',
-      reason: 'provider_cleanup_required',
-    });
-    expect(await readState(stub)).toMatchObject({
-      kind: 'stopping',
-      providerRef: provider.refs[0],
-    });
-    expect(provider.createCalls).toBe(1);
-  });
+  it.each(['initial', 'resumed'] as const)(
+    'fails an %s launch that requires repair without confirming its stop',
+    async phase => {
+      const provider = createFakeProvider({ gateStop: true });
+      if (phase === 'initial') {
+        provider.adapter.launch = async () => {
+          throw new ProviderCreationError('cleanup_required');
+        };
+      }
+      const stub = await startAllocation(provider, { preparingRoute: 'waiting' });
+      if (phase === 'resumed') {
+        await awaitStarting(provider, stub);
+        provider.adapter.reconcileLaunch = async () => {
+          throw new ProviderCreationError('cleanup_required');
+        };
+        await runAlarm(stub);
+      }
+      await waitFor(() => expect(provider.stopCalls).toHaveLength(1));
+      expect((await stub.status({ sessionId: 'waiting' })).view).toMatchObject({
+        state: 'failed',
+        reason: 'provider_cleanup_required',
+      });
+      expect(await readState(stub)).toMatchObject({
+        kind: 'stopping',
+        providerRef: provider.refs[0],
+      });
+      expect(provider.createCalls).toBe(1);
+    }
+  );
 
   it.each(['provider_lifetime_exhausted', 'byoc_aws_proxy_expired'] as const)(
     'arms a durable deadline and reports %s before cleanup',
@@ -602,70 +582,6 @@ describe('SandboxControlV2 allocation lifecycle', () => {
   );
 
   it.each([
-    { stage: 'create', failure: { failFirstCreate: true } },
-    { stage: 'launch', failure: { failFirstLaunch: 'transient launch failure' } },
-  ])(
-    'refreshes the durable Vercel name after a $stage failure and retry tick',
-    async ({ failure }) => {
-      const provider = createFakeProvider(failure);
-      const stub = await startAllocation(provider, {
-        provider: 'vercel',
-        preparingRoute: 'workspace_vercel_retry',
-      });
-      await waitFor(() => expect(provider.createInputs).toHaveLength(1));
-      const first = provider.createInputs[0];
-      if (!first) throw new Error('Missing first Vercel create');
-      await waitFor(async () => {
-        const state = await readState(stub);
-        expect(state.kind).toBe('creating');
-        expect(state.allocationId).not.toBe(first.intentId);
-        expect(state.providerRef).toBeNull();
-      });
-      const waiting = await readState(stub);
-      expect(JSON.parse((await readProviderPin(stub)) ?? '{}').allocationName).toBe(
-        `sbx-${waiting.allocationId?.replaceAll('-', '')}`
-      );
-
-      await setDeadline(stub, { create_deadline_at: Date.now() - 1 });
-      await runAlarm(stub);
-      await waitFor(async () => expect((await readState(stub)).kind).toBe('starting'));
-      expect(provider.createInputs).toHaveLength(2);
-      const second = provider.createInputs[1];
-      if (!second) throw new Error('Missing retried Vercel create');
-      expect(second.intentId).not.toBe(waiting.allocationId);
-      expect(second.allocationName).toBe(`sbx-${second.intentId.replaceAll('-', '')}`);
-      expect(second.allocationName).not.toBe(first.allocationName);
-      expect((await stub.status({ sessionId: 'workspace_vercel_retry' })).view.state).not.toBe(
-        'failed'
-      );
-      await evictAllDurableObjects();
-      expect(JSON.parse((await readProviderPin(stub)) ?? '{}').allocationName).toBe(
-        second.allocationName
-      );
-    }
-  );
-
-  it('uses a new durable Vercel sandbox name for each allocation', async () => {
-    const provider = createFakeProvider();
-    const stub = await startAllocation(provider, { provider: 'vercel' });
-    await awaitStarting(provider, stub);
-    const first = provider.createInputs[0];
-    if (!first) throw new Error('Missing first Vercel create');
-    await expireAllocation(stub);
-    await waitFor(async () => expect((await readState(stub)).kind).toBe('stopped'));
-    await startAllocation(provider, { provider: 'vercel' });
-    await waitFor(() => expect(provider.createInputs).toHaveLength(2));
-    const second = provider.createInputs[1];
-    expect(second?.allocationName).not.toBe(first.allocationName);
-    const saved = JSON.parse((await readProviderPin(stub)) ?? '{}');
-    expect(saved.allocationName).toBe(second?.allocationName);
-    await evictAllDurableObjects();
-    expect(JSON.parse((await readProviderPin(stub)) ?? '{}').allocationName).toBe(
-      second?.allocationName
-    );
-  });
-  it.each([
-    { provider: 'vercel' },
     { provider: 'cloudflare-containers' },
     { provider: 'cloudflare-containers', instance: 'standard-3' },
     { provider: 'cloudflare-containers', instance: 'standard-4' },
@@ -859,53 +775,62 @@ describe('SandboxControlV2 allocation lifecycle', () => {
     );
   });
 
-  it('fails a persisted retired Cloudflare pin after eviction without retrying or waiting for the route deadline', async () => {
-    const sandboxId = 'sbx__retired_pin_after_eviction';
-    const provider = createFakeProvider({ failFirstCreate: true });
-    const stub = await startAllocation(provider, {
-      sandboxId,
-      provider: 'cloudflare',
-    });
-    await waitFor(async () => expect((await readState(stub)).kind).toBe('stopped'));
-    expect(JSON.parse((await readProviderPin(stub)) ?? '{}').provider).toBe('cloudflare');
+  it.each([
+    ['Cloudflare', 'cloudflare'],
+    ['Vercel', 'vercel'],
+  ] as const)(
+    'fails a persisted retired %s pin after eviction without retrying or waiting for the route deadline',
+    async (label, retiredProvider) => {
+      const sandboxId = `sbx__retired_pin_after_eviction_${retiredProvider}`;
+      const provider = createFakeProvider({ failFirstCreate: true });
+      const stub = await startAllocation(provider, {
+        sandboxId,
+        provider: retiredProvider,
+      });
+      await waitFor(async () => expect((await readState(stub)).kind).toBe('stopped'));
+      expect(JSON.parse((await readProviderPin(stub)) ?? '{}').provider).toBe(retiredProvider);
 
-    await evictAllDurableObjects();
+      await evictAllDurableObjects();
 
-    const sessionId = 'workspace_retired_pin';
-    await insertPreparingRoute(stub, {
-      sessionId,
-      attemptDeadlineAt: Date.now() + MINUTE,
-    });
-    const directPrepare = {
-      spec: {
+      const sessionId = `workspace_retired_pin_${retiredProvider}`;
+      await insertPreparingRoute(stub, {
         sessionId,
-        kiloSessionId: `kilo-${sessionId}`,
-        directory: `/workspace/${sessionId}`,
-        attemptId: `${sessionId}-a1`,
-      },
-      credentials: {
-        userId: 'owner-1',
-        kiloSessionId: `kilo-${sessionId}`,
-        kiloToken: RUNTIME_AUTHORIZED_KILO_TOKEN,
-      },
-    };
-    expect(await stub.prepare(directPrepare)).toMatchObject({ state: 'preparing' });
+        attemptDeadlineAt: Date.now() + MINUTE,
+      });
+      const directPrepare = {
+        spec: {
+          sessionId,
+          kiloSessionId: `kilo-${sessionId}`,
+          directory: `/workspace/${sessionId}`,
+          attemptId: `${sessionId}-a1`,
+        },
+        credentials: {
+          userId: 'owner-1',
+          kiloSessionId: `kilo-${sessionId}`,
+          kiloToken: RUNTIME_AUTHORIZED_KILO_TOKEN,
+        },
+      };
+      expect(await stub.prepare(directPrepare)).toMatchObject({ state: 'preparing' });
 
-    await waitFor(async () =>
-      expect((await stub.status({ sessionId })).view).toMatchObject({
-        state: 'failed',
-        reason: 'invalid_configuration',
-      })
-    );
-    const stopped = await readState(stub);
-    expect(stopped.kind).toBe('stopped');
-    expect(stopped.allocationId).toBeNull();
-    expect(await readAlarm(stub)).toBeNull();
-    expect(JSON.parse((await readProviderPin(stub)) ?? '{}').provider).toBe('cloudflare');
-    expect(stopped.provider).toBe('cloudflare');
-    expect(JSON.parse((await readProviderPin(stub)) ?? '{}').allocationName).toBe(sandboxId);
-    expect((await stub.getStatusSnapshot()).provider).toBe('Cloudflare');
-  });
+      await waitFor(async () =>
+        expect((await stub.status({ sessionId })).view).toMatchObject({
+          state: 'failed',
+          reason: 'invalid_configuration',
+        })
+      );
+      const stopped = await readState(stub);
+      expect(stopped.kind).toBe('stopped');
+      expect(stopped.allocationId).toBeNull();
+      expect(await readAlarm(stub)).toBeNull();
+      expect(JSON.parse((await readProviderPin(stub)) ?? '{}').provider).toBe(retiredProvider);
+      expect(stopped.provider).toBe(retiredProvider);
+      // Vercel named each allocation uniquely; Cloudflare reused the sandbox id.
+      expect(JSON.parse((await readProviderPin(stub)) ?? '{}').allocationName).toEqual(
+        retiredProvider === 'cloudflare' ? sandboxId : expect.stringMatching(/^sbx-[0-9a-f]{32}$/)
+      );
+      expect((await stub.getStatusSnapshot()).provider).toBe(label);
+    }
+  );
 
   it('fails a container limit denial from the sandbox start without retrying the create', async () => {
     const provider = createFakeProvider({ gateLaunch: true });
@@ -2509,40 +2434,7 @@ describe('SandboxControlV2 allocation lifecycle', () => {
     }
   );
 
-  it('reports versions observed at upgrade for a Vercel allocation with an unknown type', async () => {
-    const provider = createFakeProvider();
-    const stub = await startAllocation(provider, { provider: 'vercel' });
-    await awaitLaunch(provider);
-    await runInDurableObject(stub, (_instance, state) =>
-      state.storage.put('control_plane_owner', 'owner-1')
-    );
-    const { credential, allocationId } = launchIdentity(provider);
-    const wrapper = await FakeWrapper.connect({
-      sandboxId: SANDBOX_ID,
-      credential,
-      kiloCliVersion: '7.4.20',
-      wrapperVersion: '2.4.0',
-    });
-    expect(await wrapper.hello({ wrapperId: 'wr_vercel', allocationId })).toMatchObject({
-      type: 'welcome',
-    });
-
-    expect(await stub.getStatusSnapshot()).toMatchObject({
-      provider: 'Vercel',
-      runtime: {
-        sandboxType: 'unknown',
-        kiloCliVersion: '7.4.20',
-        wrapperVersion: '2.4.0',
-        startedAt: null,
-        stoppedAt: null,
-      },
-    });
-    wrapper.close();
-  });
-
   it.each([
-    { provider: 'vercel', resources: { vcpus: 2, memory: 4096 } },
-    { provider: 'vercel', resources: { vcpus: 4, memory: 8192 } },
     { provider: 'cloudflare-containers', instance: 'standard-3' },
     { provider: 'cloudflare-containers', instance: 'standard-4' },
   ] as const)('reads the persisted $provider configuration after eviction', async configuration => {
@@ -2716,13 +2608,18 @@ describe('SandboxControlV2 allocation lifecycle', () => {
       }
     }
 
+    let stopAt: number | null | undefined;
     await waitFor(async () => {
       const state = await readState(stub);
       expect(state.kind).toBe('stopped');
       expect(state.providerRef).toBeNull();
       expect(state.unconfirmedProviderRef).toBe(provider.refs[0]);
+      stopAt = state.stopAt;
     });
-    expect(await readAlarm(stub)).toBeNull();
+    expect(stopAt).toBeGreaterThan(Date.now());
+    const armedAlarm = await readAlarm(stub);
+    expect(armedAlarm).not.toBeNull();
+    expect(armedAlarm).toBeLessThanOrEqual(stopAt!);
     expect(provider.stopCalls).toHaveLength(maxAttempts);
   });
 
@@ -2743,8 +2640,8 @@ describe('SandboxControlV2 allocation lifecycle', () => {
       await state.storage.delete('control_plane_generation');
       await state.storage.put('provider_kind', 'vercel');
       await state.storage.put('billing_input', billing);
-      await state.storage.put(VERCEL_BILLING_SCHEDULE_KEY, {
-        [VERCEL_BILLING_SETTLEMENT_CALLBACK]: {
+      await state.storage.put(RETIRED_VERCEL_BILLING_SCHEDULE_KEY, {
+        [RETIRED_VERCEL_BILLING_CALLBACK]: {
           dueAtMs,
           payload: 'generation-1',
         },
@@ -2755,10 +2652,12 @@ describe('SandboxControlV2 allocation lifecycle', () => {
     stub = sandboxNamespace.getByName(sandboxId);
     await stub.getAllocationState();
     const retained = await runInDurableObject(stub, async (_instance, state) => ({
-      schedule: await state.storage.get<BillingScheduleEntries>(VERCEL_BILLING_SCHEDULE_KEY),
+      schedule: await state.storage.get<Record<string, { dueAtMs: number }>>(
+        RETIRED_VERCEL_BILLING_SCHEDULE_KEY
+      ),
       acknowledgement: await state.storage.get('container-usage:start-ack-generation:v1'),
     }));
-    expect(retained.schedule?.[VERCEL_BILLING_SETTLEMENT_CALLBACK]?.dueAtMs).toBe(dueAtMs);
+    expect(retained.schedule?.[RETIRED_VERCEL_BILLING_CALLBACK]?.dueAtMs).toBe(dueAtMs);
     expect(retained.acknowledgement).toBe('generation-1');
     expect(await readAlarm(stub)).toBeNull();
     const { enforcementRequested: _retiredFlag, ...expectedBilling } = billing;
@@ -2964,6 +2863,32 @@ describe('SandboxControlV2 cold-start alarm', () => {
     expect(armed.due).not.toBeNull();
     expect(armed.after).toBe(armed.due);
   });
+
+  it('keeps a recently due alarm when the cold-start stop instant is earlier', async () => {
+    const provider = createFakeProvider();
+    const stub = await startAllocation(provider, { preparingRoute: 'waiting' });
+    await awaitStarting(provider, stub);
+    const outcome = await runInDurableObject(stub, async (instance, state) => {
+      await state.storage.setAlarm(Date.now() - 1_000);
+      const due = await state.storage.getAlarm();
+      if (due === null) throw new Error('Expected a due alarm');
+      const current = await instance.getAllocationState();
+      seedAllocation(state, {
+        ...current,
+        kind: 'stopping',
+        stopAttempt: 1,
+        stopPending: true,
+        stopAt: due - 1_000,
+      });
+      const writes: number[] = [];
+      observeAlarmWrites(state, () => writes.push(Date.now()));
+      await restart(instance, state, fresh => installFakeProvider(fresh, provider.adapter));
+      return { due, after: await state.storage.getAlarm(), writes };
+    });
+
+    expect(outcome.after).toBe(outcome.due);
+    expect(outcome.writes).toEqual([]);
+  });
 });
 
 describe('SandboxControlV2 pending alarm', () => {
@@ -3043,6 +2968,19 @@ describe('SandboxControlV2 pending alarm', () => {
         .update(routesTable)
         .set({ grant: '{"legacy":true}' })
         .where(eq(routesTable.session_id, 'waiting'));
+      // Keep the stop alarm in the future so the runtime does not deliver it while the test
+      // observes a routine re-arm; an already-due alarm is clamped to a new instant when armed.
+      const current = await instance.getAllocationState();
+      const stopAt = Date.now() + TIMERS.providerStopAttemptMs;
+      seedAllocation(state, {
+        ...initialAllocationState(),
+        kind: 'stopping',
+        allocationId: current.allocationId,
+        providerRef: current.providerRef,
+        stopAttempt: 1,
+        stopPending: true,
+        stopAt,
+      });
       await state.storage.setAlarm(later);
       const fresh = await restart(instance, state, next =>
         installFakeProvider(next, provider.adapter)
@@ -3214,18 +3152,6 @@ describe('SandboxControlV2 allocation egress policy', () => {
       sandboxKind: 'isolated',
       egressAllowlist: baseline,
     });
-  });
-
-  it('allows explicit unrestricted on a non-container allocation without compiling a policy', async () => {
-    const provider = createFakeProvider();
-    await configureEgressSandbox(provider);
-    const stub = await startAllocation(provider, {
-      sandboxId,
-      provider: 'vercel',
-      egressMode: 'unrestricted',
-    });
-    await awaitStarting(provider, stub);
-    expect(JSON.parse((await readProviderPin(stub)) ?? '{}').egressAllowlist).toBeUndefined();
   });
 
   it.each([undefined, 'unrestricted', 'allowlist'] as const)(
@@ -3657,7 +3583,6 @@ describe('SandboxControlV2 allocation egress policy', () => {
   it.each(
     [
       { provider: 'cloudflare' as const, sandboxKind: undefined },
-      { provider: 'vercel' as const, sandboxKind: undefined },
       { provider: 'cloudflare-containers' as const, sandboxKind: 'shared' as const },
       { provider: 'cloudflare-containers' as const, sandboxKind: 'code-review' as const },
     ].flatMap(placement =>
@@ -3665,14 +3590,7 @@ describe('SandboxControlV2 allocation egress policy', () => {
         { egressMode: 'allowlist' as const },
         { egressAudit: true },
         { egressMode: 'unrestricted' as const, egressAudit: true },
-      ]
-        // An isolated Vercel sandbox enforces an allowlist, but cannot audit without one.
-        .filter(
-          policy =>
-            placement.provider !== 'vercel' ||
-            !('egressMode' in policy && policy.egressMode === 'allowlist')
-        )
-        .map(policy => ({ ...placement, policy }))
+      ].map(policy => ({ ...placement, policy }))
     )
   )(
     'rejects unsupported ensure policy placement before creating an allocation: %j',

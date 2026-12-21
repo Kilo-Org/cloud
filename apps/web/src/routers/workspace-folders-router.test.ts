@@ -888,6 +888,78 @@ describe('workspaceFolders authorization', () => {
     await expect(createFolder(ORGANIZATION_ID)).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 
+  it('lists folders without a transaction or row locks on user and membership rows', async () => {
+    const personal = await createFolder(null, 'Personal');
+    const organization = await createFolder(ORGANIZATION_ID, 'Organization');
+    const statements: string[] = [];
+    const actualSelect = db.select.bind(db) as unknown as (...args: unknown[]) => {
+      from: (...fromArgs: unknown[]) => {
+        then?: (...thenArgs: unknown[]) => unknown;
+        toSQL?: () => { sql: string };
+      };
+    };
+    const select = jest.spyOn(db, 'select').mockImplementation(((...args: unknown[]) => {
+      const builder = actualSelect(...args);
+      const originalFrom = builder.from.bind(builder);
+      builder.from = (...fromArgs: unknown[]) => {
+        const query = originalFrom(...fromArgs);
+        const originalThen = query.then?.bind(query);
+        if (originalThen) {
+          query.then = (...thenArgs: unknown[]) => {
+            if (typeof query.toSQL === 'function') statements.push(query.toSQL().sql);
+            return originalThen(...thenArgs);
+          };
+        }
+        return query;
+      };
+      return builder;
+    }) as unknown as typeof db.select);
+    const transaction = jest.spyOn(db, 'transaction');
+    try {
+      await expect(callerFor().list({ organizationId: null })).resolves.toEqual({
+        folders: [personal],
+      });
+      await expect(callerFor().list({ organizationId: ORGANIZATION_ID })).resolves.toEqual({
+        folders: [organization],
+      });
+      expect(transaction).not.toHaveBeenCalled();
+      expect(select).toHaveBeenCalledTimes(4);
+      expect(statements).toHaveLength(4);
+      expect(
+        statements.filter(text => /\bfor\s+(?:key\s+)?(?:share|update)\b/i.test(text))
+      ).toEqual([]);
+    } finally {
+      select.mockRestore();
+      transaction.mockRestore();
+    }
+  });
+
+  it('keeps rejecting a soft-deleted user on folder list', async () => {
+    await createFolder();
+    await db
+      .update(kilocode_users)
+      .set({ blocked_reason: createSoftDeletedBlockedReason() })
+      .where(eq(kilocode_users.id, USER_ID));
+    await expect(callerFor().list({ organizationId: null })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+  });
+
+  it('rejects a non-member on organization folder list', async () => {
+    await createFolder(ORGANIZATION_ID);
+    await db
+      .delete(organization_memberships)
+      .where(
+        and(
+          eq(organization_memberships.kilo_user_id, USER_ID),
+          eq(organization_memberships.organization_id, ORGANIZATION_ID)
+        )
+      );
+    await expect(callerFor().list({ organizationId: ORGANIZATION_ID })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+  });
+
   it.each([createDeletionInProgressBlockedReason(), createSoftDeletedBlockedReason()])(
     'does not recreate private metadata through a stale deleted-user context: %s',
     async blockedReason => {

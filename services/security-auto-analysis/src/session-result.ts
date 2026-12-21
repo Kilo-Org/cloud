@@ -29,6 +29,37 @@ const SessionSnapshotSchema = z.object({
 
 type SessionSnapshot = z.infer<typeof SessionSnapshotSchema>;
 
+/** An HTTP failure carrying its status so callers never parse it from wrapper messages. */
+export class SessionIngestHttpError extends Error {
+  readonly httpStatus: number;
+
+  constructor(message: string, httpStatus: number) {
+    super(message);
+    this.name = 'SessionIngestHttpError';
+    this.httpStatus = httpStatus;
+  }
+}
+
+/** A well-framed upstream response whose payload does not match the contract; a retry may succeed. */
+export class UpstreamResponseValidationError extends Error {
+  readonly retryable = true;
+
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = 'UpstreamResponseValidationError';
+  }
+}
+
+function parseUpstreamResponse<T>(schema: z.ZodType<T>, payload: unknown): T {
+  const parsed = schema.safeParse(payload);
+  if (!parsed.success) {
+    throw new UpstreamResponseValidationError('Session ingest response failed validation', {
+      cause: parsed.error,
+    });
+  }
+  return parsed.data;
+}
+
 function extractLastAssistantText(snapshot: SessionSnapshot): string | null {
   for (let index = snapshot.messages.length - 1; index >= 0; index -= 1) {
     const message = snapshot.messages[index];
@@ -56,9 +87,14 @@ export async function fetchLatestAssistantText(params: {
   );
   if (response.status === 404) return null;
   if (!response.ok) {
-    throw new Error(`Session ingest export failed with ${response.status}`);
+    throw new SessionIngestHttpError(
+      `Session ingest export failed with ${response.status}`,
+      response.status
+    );
   }
-  return extractLastAssistantText(SessionSnapshotSchema.parse(await response.json()));
+  return extractLastAssistantText(
+    parseUpstreamResponse(SessionSnapshotSchema, await response.json())
+  );
 }
 
 type AnalysisResultTarget = {
@@ -81,22 +117,6 @@ const scopedResultSchema = z.strictObject({
 });
 
 export type AnalysisResultRead = string | null | { kind: 'too_large' | 'refused' };
-
-type ResultReadSelectorEnv = {
-  ENVIRONMENT?: string;
-  SECURITY_ANALYSIS_RESULT_READ_AUTH?: string;
-};
-
-/**
- * The selector a new analysis attempt pins to `resultReadAuth`. `ENVIRONMENT=production` always
- * reads the STS result, so no deployment value can move a production attempt back to the legacy
- * session export. Everywhere else the deployment's switch decides, which keeps local development
- * (no STS binding, no production Session Ingest origin) on the legacy export.
- */
-export function resultReadSelector(env: ResultReadSelectorEnv): string | undefined {
-  if (env.ENVIRONMENT === 'production') return 'sts';
-  return env.SECURITY_ANALYSIS_RESULT_READ_AUTH;
-}
 
 export async function fetchAnalysisResult(
   env: AnalysisResultEnv,
@@ -146,6 +166,11 @@ async function fetchScopedAnalysisResult(
   ) {
     return { kind: 'refused' };
   }
-  if (!response.ok) throw new Error(`Session ingest result read failed with ${response.status}`);
-  return scopedResultSchema.parse(await response.json()).text;
+  if (!response.ok) {
+    throw new SessionIngestHttpError(
+      `Session ingest result read failed with ${response.status}`,
+      response.status
+    );
+  }
+  return parseUpstreamResponse(scopedResultSchema, await response.json()).text;
 }

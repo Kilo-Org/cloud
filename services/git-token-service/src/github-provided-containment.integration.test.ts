@@ -1,4 +1,5 @@
 import { testSts } from './sts-test-fixture';
+import { RPC_TEST_PROPS, RPC_TEST_STS_ENV, withCloudAgentRpcTokens } from './rpc-test-auth';
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDrizzleClient } from '@kilocode/db/client';
@@ -107,19 +108,26 @@ describe.skipIf(!databaseUrl)(
         stripe_customer_id: 'synthetic',
       });
       const configuration = {
+        ...RPC_TEST_STS_ENV,
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         HYPERDRIVE: { connectionString: databaseUrl },
         GITHUB_APP_SLUG: 'kiloconnect',
         GITHUB_APP_CLIENT_ID: 'synthetic-client',
         STS: testSts({
           GITHUB_APP_CLIENT_SECRET: 'synthetic-secret',
           SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
-          USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: Buffer.from(keys.privateKey).toString('base64'),
         }),
+        USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: Buffer.from(keys.privateKey).toString('base64'),
         GITHUB_APP_BOT_USER_ID: '123',
         USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID: 'test',
         USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY: Buffer.from(keys.publicKey).toString('base64'),
       } as unknown as CloudflareEnv;
-      service = new GitTokenRPCEntrypoint({} as ExecutionContext, configuration);
+      service = withCloudAgentRpcTokens(
+        new GitTokenRPCEntrypoint(
+          { props: RPC_TEST_PROPS } as unknown as ExecutionContext,
+          configuration
+        )
+      );
       authorizationService = new GitHubUserAuthorizationService(configuration);
       // Load the production proxy without adding another service's generated Env
       // declarations to this package's TypeScript compilation.

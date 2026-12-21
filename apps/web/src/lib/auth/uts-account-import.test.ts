@@ -52,7 +52,6 @@ beforeEach(() => {
     VERCEL: undefined,
     UTS_BROWSER_SESSIONS: 'on',
     UTS_ACCOUNT_IMPORT_LAZY: undefined,
-    UTS_ACCOUNT_IMPORT_SCRUB: 'on',
   });
 });
 
@@ -156,6 +155,19 @@ it.each([
   }
 );
 
+it('stamps the Discord client that authenticated the callback', async () => {
+  const method = { provider: 'discord', provider_account_id: '9' } as const;
+  const account: Account = { provider: 'discord', providerAccountId: '9', type: 'oauth' };
+  const profile = { id: '9', email: mailbox, verified: true };
+  const unused = async () => undefined;
+  await expect(
+    observeUtsAuthMethod(method, account, profile, unused, receipt, '1576007028156006440')
+  ).resolves.toMatchObject({ issuer: 'https://discord.com', clientId: '1576007028156006440' });
+  await expect(
+    observeUtsAuthMethod(method, account, profile, unused, receipt)
+  ).resolves.toMatchObject({ clientId: 'local-discord-registration' });
+});
+
 it('does not attest a Google mailbox from another OIDC issuer', async () => {
   const account: Account = { provider: 'google', providerAccountId: '9', type: 'oauth' };
   const result = await observeUtsAuthMethod(
@@ -240,7 +252,7 @@ it('persists only on the exact owner and method, clears stale mailbox proof and 
   }
 });
 
-it('enqueues without reading OAuth proof only when the scrub gate is on', async () => {
+it('enqueues only when Web account copy is enabled', async () => {
   delete process.env.UTS_BROWSER_SESSIONS;
   process.env.UTS_ACCOUNT_IMPORT_LAZY = 'on';
   const user = await insertTestUser();
@@ -250,12 +262,12 @@ it('enqueues without reading OAuth proof only when the scrub gate is on', async 
       where: eq(uts_account_import_outbox.user_id, user.id),
     });
   try {
-    delete process.env.UTS_ACCOUNT_IMPORT_SCRUB;
-    await recordAcceptedUtsAccountImport(user.id, github, observation);
-    expect(await readQueue()).toBeUndefined();
-    process.env.UTS_ACCOUNT_IMPORT_SCRUB = 'on';
     await recordAcceptedUtsAccountImport(user.id, github, observation);
     expect(observation).not.toHaveBeenCalled();
+    expect(await readQueue()).toBeUndefined();
+    process.env.UTS_BROWSER_SESSIONS = 'on';
+    await recordAcceptedUtsAccountImport(user.id, github, observation);
+    expect(observation).toHaveBeenCalled();
     expect(await readQueue()).toMatchObject({ status: 'pending' });
   } finally {
     await clearUtsCopyFixtures([user.id]);

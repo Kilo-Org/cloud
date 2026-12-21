@@ -191,6 +191,33 @@ describe('start liveness', () => {
     expect(html).toContain('>Try again</button>');
   });
 
+  test('competing sign-ins answer the reset page, not a retry that cannot resolve them', async () => {
+    state.mockResolvedValue({
+      state: { status: 'unavailable', retryAfterSeconds: null },
+      authorityRead: { kind: 'unavailable', competing: true },
+    });
+    const response = await GET(start(undefined, 'kilo-web-session=handle'));
+    expect(response.status).toBe(503);
+    expect(response.headers.get('referrer-policy')).toBe('same-origin');
+    expect(response.headers.get('content-security-policy')).toContain(`form-action 'self' ${APP};`);
+    const html = await response.text();
+    expect(html).toContain(`<form method="post" action="${APP}/api/auth/uts/reset-browser">`);
+    expect(html).not.toContain('Try again');
+    expect(response.headers.getSetCookie()).toEqual([]);
+    expect(authority).not.toHaveBeenCalled();
+  });
+
+  test('a competing authority read without a session cookie answers the reset page', async () => {
+    authority.mockResolvedValue({ kind: 'unavailable', competing: true });
+    const response = await GET(start());
+    expect(response.status).toBe(503);
+    const html = await response.text();
+    expect(html).toContain(`<form method="post" action="${APP}/api/auth/uts/reset-browser">`);
+    expect(response.headers.getSetCookie()).toEqual([]);
+    expect(store).not.toHaveBeenCalled();
+    expect(createBinding).not.toHaveBeenCalled();
+  });
+
   test('a signed-out browser starts a flow with its binding in the same request', async () => {
     const response = await GET(start(undefined, 'kilo-web-session=handle'));
     expect(response.status).toBe(303);

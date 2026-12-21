@@ -5,6 +5,7 @@ import type * as domainGatesModule from '@kilocode/web-shared/lib/user/domain-ga
 import type * as signInContextModule from '@/lib/auth/sign-in-context';
 import type * as securityNoticesModule from '@/lib/security-notices';
 import type * as utilsModule from '@kilocode/web-shared/lib/utils.server';
+import type * as utsAccountImportModule from '@/lib/auth/uts-account-import';
 
 const mockSecurityLog = jest.fn();
 
@@ -17,6 +18,14 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
 }));
 
 jest.mock('next/headers', () => ({ cookies: jest.fn(), headers: jest.fn() }));
+jest.mock('@/lib/auth/uts-account-import', () => {
+  const actual = jest.requireActual<typeof utsAccountImportModule>('@/lib/auth/uts-account-import');
+  return {
+    ...actual,
+    utsAuthMethodReceipt: jest.fn(actual.utsAuthMethodReceipt),
+    recordAcceptedUtsAccountImport: jest.fn(actual.recordAcceptedUtsAccountImport),
+  };
+});
 jest.mock('@/lib/user/sso', () => ({
   processSSOUserLogin: jest.fn(),
   verifyWorkOsSignInAuthority: jest.fn(async () => ({
@@ -106,6 +115,7 @@ import { and, eq, isNull } from 'drizzle-orm';
 import type { Account, NextAuthOptions, Profile } from 'next-auth';
 import { encode as encodeNextAuthToken, type JWT } from 'next-auth/jwt';
 import jwt from 'jsonwebtoken';
+import { hkdfSync } from 'node:crypto';
 import { OPENAI_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import {
@@ -120,6 +130,10 @@ import { getOpenAiChatGptConnection } from '@kilocode/web-shared/lib/ai-gateway/
 import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { authAuditEmailHash } from '@/lib/auth/auth-audit';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import {
+  recordAcceptedUtsAccountImport,
+  utsAuthMethodReceipt,
+} from '@/lib/auth/uts-account-import';
 
 let authOptions: NextAuthOptions;
 beforeAll(async () => {
@@ -195,6 +209,93 @@ describe('Discord OAuth provider', () => {
       userinfo: 'https://discord.com/api/users/@me',
       options: { issuer: 'https://discord.com' },
     });
+  });
+
+  test('switches client id and secret together from a JSON secret pair', async () => {
+    const priorRead = globalThis.__kilocodeServerSecretRead;
+    try {
+      installServerSecretRead(async (name, env) =>
+        name === 'DISCORD_OAUTH_CLIENT_SECRET'
+          ? '{"clientId":"1576007028156006440","clientSecret":"sec"}'
+          : env
+      );
+      const options = await readAuthOptions('discord');
+      expect(options.providers[0]).toMatchObject({
+        options: { clientId: '1576007028156006440', clientSecret: 'sec' },
+      });
+
+      installServerSecretRead(async (name, env) =>
+        name === 'DISCORD_OAUTH_CLIENT_SECRET' ? '{"clientSecret":"sec"}' : env
+      );
+      await expect(readAuthOptions('discord')).rejects.toThrow(
+        'DISCORD_OAUTH_CLIENT_SECRET JSON must hold a clientId and clientSecret'
+      );
+    } finally {
+      globalThis.__kilocodeServerSecretRead = priorRead;
+    }
+  });
+
+  test('proves the client that built the provider even when the secret rotates mid-callback', async () => {
+    const priorRead = globalThis.__kilocodeServerSecretRead;
+    const priorEnv = process.env;
+    let discordSecret = '{"clientId":"1576007028156006440","clientSecret":"sec"}';
+    const secretReads: string[] = [];
+    try {
+      installServerSecretRead(async (name, env) => {
+        secretReads.push(name);
+        return name === 'DISCORD_OAUTH_CLIENT_SECRET' ? discordSecret : env;
+      });
+      const options = await readAuthOptions('discord');
+      discordSecret = '{"clientId":"rotated-client","clientSecret":"rotated-secret"}';
+      secretReads.length = 0;
+      process.env = {
+        ...priorEnv,
+        VERCEL_ENV: 'development',
+        VERCEL_TARGET_ENV: 'development',
+        VERCEL: undefined,
+        UTS_BROWSER_SESSIONS: 'on',
+      };
+
+      const subject = `discord-${crypto.randomUUID()}`;
+      const email = `${subject}@example.com`;
+      const user = await insertTestUser({ google_user_email: email });
+      await db.insert(user_auth_provider).values({
+        kilo_user_id: user.id,
+        provider: 'discord',
+        provider_account_id: subject,
+        email,
+        avatar_url: '',
+        hosted_domain: hosted_domain_specials.discord,
+      });
+      const account: Account = { provider: 'discord', providerAccountId: subject, type: 'oauth' };
+      jest
+        .mocked(utsAuthMethodReceipt)
+        .mockReturnValueOnce(Promise.resolve({ observedAt: new Date().toISOString() }));
+      jest.mocked(recordAcceptedUtsAccountImport).mockResolvedValueOnce(undefined);
+
+      await options.callbacks!.jwt!({
+        token: {},
+        account,
+        user: { id: user.id, email, name: 'Discord User' },
+        profile: { id: subject, email, verified: true } as Profile,
+        trigger: 'signIn',
+        isNewUser: false,
+        session: undefined,
+      });
+
+      const readObservation = jest.mocked(recordAcceptedUtsAccountImport).mock.calls.at(-1)?.[2];
+      if (typeof readObservation !== 'function') throw new Error('Missing observation reader');
+      await expect(readObservation()).resolves.toMatchObject({
+        provider: 'discord',
+        subject,
+        issuer: 'https://discord.com',
+        clientId: '1576007028156006440',
+      });
+      expect(secretReads).not.toContain('DISCORD_OAUTH_CLIENT_SECRET');
+    } finally {
+      process.env = priorEnv;
+      globalThis.__kilocodeServerSecretRead = priorRead;
+    }
   });
 });
 
@@ -1164,8 +1265,10 @@ describe('Sign-in verification address', () => {
       token ??
       jwt.sign(
         { guid: turnstileGuid, ip: turnstileIp, iat: now, exp: now + 3600 },
-        getEnvVariable('NEXTAUTH_SECRET'),
-        { algorithm: 'HS256' }
+        Buffer.from(
+          hkdfSync('sha256', getEnvVariable('NEXTAUTH_SECRET'), '', 'kilo:turnstile-jwt:v1', 32)
+        ),
+        { algorithm: 'HS256', keyid: 'hkdf-v1' }
       );
 
     jest.mocked(cookies).mockResolvedValue({

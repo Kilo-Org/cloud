@@ -47,7 +47,11 @@ jest.mock('@kilocode/service-token-client', () => {
 });
 
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
-import { STS_ISSUERS, STS_USAGE_PUBLISH } from '@kilocode/sts-contracts';
+import {
+  STS_ISSUERS,
+  STS_USAGE_PUBLISH,
+  USAGE_INGEST_PRODUCTION_ORIGIN,
+} from '@kilocode/sts-contracts';
 import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
 import type * as ServiceTokenClient from '@kilocode/service-token-client';
 import {
@@ -215,7 +219,10 @@ afterEach(() => {
 
 describe('stsPublishTarget', () => {
   test('binds production to its own origin and refuses retired staging', () => {
-    const { stsPublishTarget } = load().credential;
+    const { credential } = load();
+    const { stsPublishTarget } = credential;
+    expect(credential.USAGE_INGEST_STS_ORIGINS.production).toBe(USAGE_INGEST_PRODUCTION_ORIGIN);
+    expect(USAGE_INGEST_PRODUCTION_ORIGIN).toBe(PRODUCTION_ORIGIN);
     expect(stsPublishTarget(PRODUCTION, PRODUCTION_URL)).toEqual({
       origin: PRODUCTION_ORIGIN,
       environment: 'production',

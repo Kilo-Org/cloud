@@ -2,7 +2,6 @@ jest.mock('@sentry/nextjs', () => ({ captureMessage: jest.fn(), captureException
 
 import { NextRequest } from 'next/server';
 import type { NextFetchEvent } from 'next/server';
-import type { NextRequestWithAuth } from 'next-auth/middleware';
 import { resetAdminNetworkConfigForTest } from '@kilocode/web-shared/lib/admin/admin-network';
 import { withAdminEdgePathGuard } from './withAdminEdgePathGuard';
 
@@ -23,7 +22,7 @@ async function guard(
 ): Promise<{ status: number; reachedNext: boolean }> {
   const nextMiddleware = jest.fn(async () => new Response(NEXT_MIDDLEWARE_BODY, { status: 200 }));
   const result = await withAdminEdgePathGuard(nextMiddleware)(
-    new NextRequest(`http://localhost${path}`, { headers }) as NextRequestWithAuth,
+    new NextRequest(`http://localhost${path}`, { headers }),
     nextFetchEvent()
   );
   if (!(result instanceof Response)) throw new Error(`No response for ${path}`);
@@ -128,7 +127,7 @@ describe('withAdminEdgePathGuard', () => {
     // sees the resolved admin path whatever the request line said.
     const request = new NextRequest('http://localhost/x/../admin/api/users', {
       headers: fromAddress('198.51.100.9'),
-    }) as NextRequestWithAuth;
+    });
     expect(request.nextUrl.pathname).toBe('/admin/api/users');
     const nextMiddleware = jest.fn(async () => new Response(NEXT_MIDDLEWARE_BODY, { status: 200 }));
     const result = await withAdminEdgePathGuard(nextMiddleware)(request, nextFetchEvent());

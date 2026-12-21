@@ -1,21 +1,21 @@
 import type { UtsEnvironment, UtsTicketPurpose } from '@kilocode/uts-contracts';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, gt, isNull, sql } from 'drizzle-orm';
 import { byteaParameter } from '../bff/session-queries';
 import { type IdentityStore, type UtsDb, type WaitUntil, withIdentityStore } from '../db/client';
-import { accounts, refreshGrants } from '../db/schema';
+import { accounts, deviceSessions, refreshGrants } from '../db/schema';
 import {
   noPersonalGrantSso,
   resolvePersonalGrantSso,
   type PersonalDomainSsoMode,
 } from '../grants/personal-sso';
 import type { DpopProof } from '../oauth/dpop';
-import { ticketBinding, ticketSessionConnection } from '../sso-authority/prefetch';
+import { ticketAuthorityTarget } from '../sso-authority/prefetch';
 import {
   resolveOrgAuthorityOrNull,
   ssoAuthorityForConnection,
   type AuthorityPorts,
 } from '../sso-authority/ports';
-import { issueGrantTicket, issueScopedGrantTicket } from './issue';
+import { issueGrantTicket, issueScopedGrantTicket, scopedTicketTargetAllowed } from './issue';
 import { redeemTicket } from './redeem';
 
 /** One-time tickets and their audit rows are committed in the same transaction. */
@@ -103,10 +103,17 @@ async function presentedGrant(db: UtsDb, input: IssueTicketInput) {
     })
     .from(refreshGrants)
     .innerJoin(accounts, eq(accounts.id, refreshGrants.accountId))
+    .innerJoin(deviceSessions, eq(refreshGrants.deviceSessionId, deviceSessions.id))
     .where(
       and(
         eq(refreshGrants.tokenHash, byteaParameter(input.tokenHash)),
-        eq(refreshGrants.id, input.grantId)
+        eq(refreshGrants.id, input.grantId),
+        eq(refreshGrants.clientId, input.clientId),
+        eq(refreshGrants.status, 'active'),
+        eq(deviceSessions.status, 'active'),
+        gt(refreshGrants.expiresAt, sql`now()`),
+        gt(refreshGrants.idleExpiresAt, sql`now()`),
+        isNull(refreshGrants.parentGrantId)
       )
     );
   return row ?? null;
@@ -144,6 +151,9 @@ export function identityStoreTickets(
       );
     },
     async issueForScope(input) {
+      if (!scopedTicketTargetAllowed(input)) {
+        return { outcome: 'invalid_target' };
+      }
       const prefetched = await issueAuthority(input, input.orgId);
       if (prefetched === null) return { outcome: 'invalid_grant' };
       return store.transaction(tx =>
@@ -152,16 +162,25 @@ export function identityStoreTickets(
     },
 
     async redeem(environment, ticketHash, audience, purpose, resource) {
-      const binding = await store.drizzle(db => ticketBinding(db, ticketHash));
-      if (binding === null) return { outcome: 'unknown' };
-      const authority = await resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId);
-      const target = await store.drizzle(db => ticketSessionConnection(db, ticketHash));
-      const sessionSso =
-        target === null
-          ? undefined
-          : target.connection === null
-            ? null
-            : await ssoAuthorityForConnection(ports.sso, target.connection);
+      const target = await store.drizzle(db => ticketAuthorityTarget(db, ticketHash));
+      if (target === null) return { outcome: 'unknown' };
+      if (target.status !== 'consumed' && !target.unexpired) return { outcome: 'unknown' };
+      const needsAuthority =
+        target.status !== 'consumed' &&
+        target.unexpired &&
+        target.audience === audience &&
+        target.purpose === purpose &&
+        target.resource === resource;
+      let authority: Awaited<ReturnType<typeof resolveOrgAuthorityOrNull>> = null;
+      let sessionSso: Awaited<ReturnType<typeof ssoAuthorityForConnection>> | null = null;
+      if (needsAuthority) {
+        [authority, sessionSso] = await Promise.all([
+          resolveOrgAuthorityOrNull(ports, target.accountId, target.orgId),
+          target.connection === null
+            ? Promise.resolve(null)
+            : ssoAuthorityForConnection(ports.sso, target.connection),
+        ]);
+      }
       return store.transaction(tx =>
         redeemTicket(
           tx,

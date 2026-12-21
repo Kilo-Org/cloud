@@ -144,7 +144,7 @@
     "noModelsAvailable": "Ingen modeller tilgængelige",
     "modelRetires": "Udfases {{date}}",
     "notFound": "Indholdet blev ikke fundet.",
-    "online": "Forbundet",
+    "online": "Online",
     "open": "Åbn {{name}}",
     "openPullRequest": "Åbn PR",
     "completed": "Afsluttet",
@@ -226,8 +226,8 @@
   },
   "login": {
     "welcome": "Velkommen",
+    "subtitle": "Log ind for at fortsætte til Kilo.",
     "logo": "Kilo-logo",
-    "openSignInPageInBrowser": "Åbn loginsiden i browseren",
     "organizationUsesSso": "Din organisation bruger single sign-on.",
     "continueWithSso": "Fortsæt med SSO",
     "useDifferentEmail": "Brug en anden e-mailadresse",
@@ -241,16 +241,11 @@
     "codeArrivalHint": "Hvis adressen opfylder betingelserne, modtager du koden inden for et minut.",
     "verifyCode": "Bekræft kode",
     "resendCode": "Send kode igen",
-    "termsPrefix": "Ved at fortsætte accepterer du vores ",
-    "termsInSentence": "Servicevilkår",
-    "terms": "Vilkår",
-    "termsConnector": " og ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Flere muligheder for login",
     "passkeyCancelled": "Logind med adgangsnøgle blev annulleret. Prøv igen.",
     "passkeyNotFound": "Der er ikke gemt nogen adgangsnøgle på denne enhed. Log i stedet ind med Apple, Google eller din e-mail.",
     "passkeyUnsupported": "Adgangsnøgler er ikke tilgængelige på denne enhed. Log i stedet ind med Apple, Google eller din e-mail.",
-    "passkeyFailed": "Kunne ikke logge ind med en adgangsnøgle. Prøv igen.",
+    "passkeyFailed": "Den adgangsnøgle kunne ikke logge dig ind. Log i stedet ind med Apple, Google eller din e-mail.",
     "couldNotCompleteSignIn": "Kunne ikke fuldføre login. Prøv igen.",
     "sessionEnded": "Din session er afsluttet. Log ind igen.",
     "signInCodeExpired": "Din loginkode er udløbet. Prøv igen.",
@@ -258,7 +253,8 @@
     "codeSent": "Kode sendt",
     "pleaseEnterEmail": "Indtast din e-mailadresse.",
     "signInCodeField": "Loginkode",
-    "or": "eller"
+    "or": "eller",
+    "termsLeadIn": "Ved at fortsætte accepterer du:"
   },
   "pendingLink": {
     "description": "Der findes allerede en konto med {{email}}. Log ind med en af dens metoder for at tilføje {{provider}}.",
@@ -377,13 +373,6 @@
     },
     "signInMethods": {
       "title": "Loginmetoder",
-      "unlink": "Fjern tilknytning",
-      "unlinkProvider": "Fjern tilknytning af {{provider}}",
-      "unlinkTitle": "Fjern tilknytning af {{provider}}?",
-      "unlinkMessage": "Du kan ikke længere logge ind med {{provider}}. Dine andre metoder forbliver uændrede.",
-      "unlinked": "{{provider}} er ikke længere tilknyttet",
-      "lastMethod": "Du kan ikke fjerne tilknytningen af din eneste loginmetode. Tilknyt en anden metode først.",
-      "notLinked": "{{provider}} er ikke længere tilknyttet din konto.",
       "linkAnother": "Tilknyt en anden udbyder",
       "linkAnotherSubtitle": "Åbner siden med tilknyttede konti på kilo.ai",
       "emptyTitle": "Ingen loginmetoder",
@@ -446,7 +435,7 @@
       "clientEmail": "Tjenestekontoens e-mailadresse",
       "privateKey": "Tjenestekontoens private nøgle",
       "privateKeyBlockRequired": "Indsæt hele nøgleblokken, fra BEGIN-linjen til END-linjen.",
-      "privateKeyEncrypted": "Denne nøgleblok er beskyttet med en adgangssætning. Indsæt en tjenestekontonøgle uden adgangssætning.",
+      "privateKeyEncrypted": "Denne nøgleblok er beskyttet med en adgangsfrase. Indsæt en tjenestekontonøgle uden adgangsfrase.",
       "names": {
         "codestral": "Kun ældre Codestral",
         "openai": "OpenAI-API",
@@ -775,7 +764,7 @@
         "title": "Fletterestriktioner",
         "approvalsRequired_one": "{{displayCount}} godkendelse påkrævet",
         "approvalsRequired_other": "{{displayCount}} godkendelser påkrævet",
-        "pipelineMustSucceed": "Pipelinen skal gennemføres, før der kan flettes."
+        "pipelineMustSucceed": "Pipelinen skal lykkes, før der kan flettes."
       },
       "providerBlocked": {
         "failingPipeline": "Pipelinen fejler ved seneste commit.",
@@ -1013,7 +1002,7 @@
     },
     "screen": {
       "title": "#{{number}}",
-      "shareA11y": "Del pull request"
+      "shareA11y": "Del PR"
     },
     "submit": {
       "loadFailedTitle": "Formularen til at sende gennemgangen kunne ikke indlæses.",
@@ -1114,7 +1103,7 @@
     },
     "linkPasteClipboardEmpty": "Udklipsholderen er tom.",
     "linkPasteDenied": "Adgang til indsættelse blev nægtet. Tillad indsættelse, og prøv igen.",
-    "linkPasteNotAPullRequest": "Linket fører ikke til en pull request eller en fletningsanmodning",
+    "linkPasteNotAPullRequest": "Linket fører ikke til en PR eller en fletningsanmodning",
     "announce": {
       "commentPosted": "Kommentar sendt",
       "commentUpdated": "Kommentar opdateret",
@@ -1124,7 +1113,7 @@
     },
     "mutationError": {
       "commentNotPosted": "Denne kommentar kan ikke sendes. Den valgte linje kan have ændret sig, eller PR'en kan være blevet opdateret.",
-      "reviewNotSubmitted": "Denne gennemgang kan ikke sendes, som den er. PR'en kan være ændret, eller fejlen skyldes, at du ikke kan gennemgå din egen pull request.",
+      "reviewNotSubmitted": "Denne gennemgang kan ikke sendes, som den er. PR'en kan være ændret, eller fejlen skyldes, at du ikke kan gennemgå din egen PR.",
       "reviewNotSubmittedTerm": "Denne gennemgang kan ikke sendes, som den er. {{term}} kan være ændret, eller også kan du ikke gennemgå din egen {{term}}.",
       "couldNotPostComment": "Kunne ikke sende kommentaren.",
       "couldNotSubmitReview": "Gennemgangen kunne ikke sendes. Tjek din forbindelse, og prøv igen.",
@@ -1219,7 +1208,7 @@
       "emptyTitle": "Ingen notifikationer endnu",
       "emptyCategoryTitle": "Ingen notifikationer i denne kategori",
       "emptyBody": "Notifikationer, som denne konto modtager, vises her. De gemmes i {{days}} dage.",
-      "emptyBody_one": "Notifikationer, som denne konto modtager, vises her. De gemmes i {{days}} dage.",
+      "emptyBody_one": "Notifikationer, som denne konto modtager, vises her. De gemmes i {{days}} dag.",
       "emptyBody_other": "Notifikationer, som denne konto modtager, vises her. De gemmes i {{days}} dage.",
       "capped": "Viser de seneste notifikationer.",
       "loadError": "Kunne ikke indlæse notifikationshistorikken.",
@@ -1296,7 +1285,7 @@
       "deprecation": "Brugerdefinerede instruktioner bliver fjernet. Flyt i stedet retningslinjerne til en REVIEW.md-fil i dit kodelager.",
       "placeholder": "f.eks. overhold vores regler for fejlhåndtering…",
       "clearTitle": "Fjern brugerdefinerede instruktioner?",
-      "clearMessage": "Når du gemmer et tomt felt, slettes de brugerdefinerede instruktioner, der er gemt for denne anmelder."
+      "clearMessage": "Når du gemmer et tomt felt, slettes de brugerdefinerede instruktioner, der er gemt for denne kodegennemgang."
     },
     "repos": {
       "manageAccess": "Administrér adgang",
@@ -1368,7 +1357,7 @@
       "toolNameError": "Der opstod en fejl i værktøjet {{name}}.",
       "cancelReasonSuperseded": "Der blev pushed et nyere commit, så denne gennemgang blev erstattet.",
       "cancelReasonIntegrationDisconnected": "{{platform}} er afbrudt, så denne gennemgang blev annulleret. Opret forbindelsen igen, og kør gennemgangen igen.",
-      "cancelReasonBitbucketReviewerDisabled": "Code Reviewer blev slået fra for Bitbucket, så denne gennemgang blev annulleret. Slå den til igen, og kør gennemgangen igen.",
+      "cancelReasonBitbucketReviewerDisabled": "Kodegennemgang blev slået fra for Bitbucket, så denne gennemgang blev annulleret. Slå den til igen, og kør gennemgangen igen.",
       "cancelReasonBitbucketPullRequestChanged": "Bitbucket-pull requesten blev ændret, så denne gennemgang blev erstattet.",
       "cancelReasonCancelled": "Denne gennemgang blev annulleret.",
       "cancelReasonInterrupted": "Denne gennemgang blev afbrudt."
@@ -1479,7 +1468,7 @@
       "title": "Seneste gennemgange",
       "couldNotLoad": "Gennemgangene kunne ikke indlæses.",
       "noReviews": "Ingen gennemgange endnu",
-      "noReviewsDescription": "Gennemgange vises her, når Code Reviewer har gennemgået en pull request.",
+      "noReviewsDescription": "Gennemgange vises her, når Kodegennemgang har kørt på en pull request.",
       "startManualReview": "Start en manuel gennemgang",
       "configureProvider": "Konfigurér udbyder",
       "connectOwnerOnly": "Bed en organisationsejer eller administrator om at oprette forbindelsen til en udbyder."
@@ -1515,7 +1504,7 @@
       "noDecision": "Ingen beslutning",
       "noResult": "Intet resultat"
     },
-    "updateFailed": "Code Reviewer kunne ikke opdateres.",
+    "updateFailed": "Kodegennemgang kunne ikke opdateres.",
     "configSaveFailed": "Indstillingerne for gennemgange kunne ikke gemmes.",
     "status": {
       "interrupted": "Afbrudt"
@@ -1538,26 +1527,26 @@
     },
     "actionRequired": {
       "githubInstallationRequired": {
-        "description": "Code Reviewer blev deaktiveret, fordi Kilo ikke kan få adgang til dette kodelager via en aktiv installation af GitHub-appen. Opdatér installationen af GitHub-appen, og aktivér derefter Code Reviewer igen.",
+        "description": "Kodegennemgang blev deaktiveret, fordi Kilo ikke kan få adgang til dette kodelager via en aktiv installation af GitHub-appen. Opdatér installationen af GitHub-appen, og aktivér derefter Kodegennemgang igen.",
         "recoveryLabel": "Opdatér GitHub-appen"
       },
       "githubIpAllowList": {
-        "description": "Code Reviewer blev deaktiveret, fordi denne GitHub-organisation bruger en liste over tilladte IP-adresser, som blokerer Kilo. Kontakt {{supportEmail}} for at få hjælp, og aktivér derefter Code Reviewer igen."
+        "description": "Kodegennemgang blev deaktiveret, fordi denne GitHub-organisation bruger en liste over tilladte IP-adresser, som blokerer Kilo. Kontakt {{supportEmail}} for at få hjælp, og aktivér derefter Kodegennemgang igen."
       },
       "gitlabProjectAccessRequired": {
-        "description": "Code Reviewer blev deaktiveret, fordi Kilo ikke kan oprette et adgangstoken til dette GitLab-projekt. Giv adgang med rollen Maintainer, eller aktivér adgangstokens til projekter, og aktivér derefter Code Reviewer igen.",
+        "description": "Kodegennemgang blev deaktiveret, fordi Kilo ikke kan oprette et adgangstoken til dette GitLab-projekt. Giv adgang med rollen Maintainer, eller aktivér adgangstokens til projekter, og aktivér derefter Kodegennemgang igen.",
         "recoveryLabel": "Opdatér GitLab-integrationen"
       },
       "byokInvalidKey": {
-        "description": "Code Reviewer blev deaktiveret, fordi den valgte BYOK-API-nøgle er ugyldig, er tilbagekaldt eller mangler tilladelser. Opdatér nøglen, eller vælg en anden model, og aktivér derefter Code Reviewer igen.",
+        "description": "Kodegennemgang blev deaktiveret, fordi den valgte BYOK-API-nøgle er ugyldig, er tilbagekaldt eller mangler tilladelser. Opdatér nøglen, eller vælg en anden model, og aktivér derefter Kodegennemgang igen.",
         "recoveryLabel": "Opdatér BYOK-indstillinger"
       },
       "selectedModelUnavailable": {
-        "description": "Code Reviewer blev deaktiveret, fordi den valgte model ikke er tilgængelig til sessioner med Cloud Agent. Vælg en tilgængelig model, og aktivér derefter Code Reviewer igen.",
-        "recoveryLabel": "Opdatér indstillingerne for Code Reviewer"
+        "description": "Kodegennemgang blev deaktiveret, fordi den valgte model ikke er tilgængelig til sessioner med Cloud Agent. Vælg en tilgængelig model, og aktivér derefter Kodegennemgang igen.",
+        "recoveryLabel": "Opdatér indstillingerne for Kodegennemgang"
       },
       "repeatedRepositoryCloneTimeout": {
-        "description": "Code Reviewer blev deaktiveret, fordi kloning af kodelageret overskred tidsgrænsen tre gange i dag. Kontakt {{supportEmail}} for at få hjælp, og aktivér derefter Code Reviewer igen."
+        "description": "Kodegennemgang blev deaktiveret, fordi kloning af kodelageret overskred tidsgrænsen tre gange i dag. Kontakt {{supportEmail}} for at få hjælp, og aktivér derefter Kodegennemgang igen."
       },
       "title": "Kodegennemgangen kræver din opmærksomhed.",
       "recoveryLabel": "Kontakt support"
@@ -2246,7 +2235,7 @@
       "emptyReadOnlyTitle": "Ingen beskeder i denne session",
       "cloningSession": "Kloner session",
       "couldNotLoadThisSession": "Kunne ikke indlæse denne session.",
-      "historyTooLarge": "Denne sessions transskription er for stor at indlæse.",
+      "historyTooLarge": "Denne sessions transskription er for stor til at indlæse.",
       "historyUnavailable": "Denne sessions transskription kan ikke læses.",
       "historyTemporarilyUnavailable": "Denne sessions transskription er midlertidigt utilgængelig.",
       "cloneFailedRetry": "Kunne ikke klone denne session. Prøv igen.",
@@ -2291,7 +2280,7 @@
       "resume": "Genoptag mål",
       "editPlaceholder": "Beskriv målet",
       "removeConfirmTitle": "Fjern mål?",
-      "removeConfirmMessage": "CLI rydder dette sessions mål.",
+      "removeConfirmMessage": "CLI rydder denne sessions mål.",
       "updateFailed": "Målet kunne ikke opdateres.",
       "sectionAccessibility": "{{status}}. Mål: {{text}}",
       "collapse": "Fold målet sammen",
@@ -2756,8 +2745,8 @@
     "permissionCard": {
       "title": "Tilladelse påkrævet",
       "allowQuestion": "Vil du tillade {{permission}}?",
-      "subjectExternalDirectory": "mappe uden for projektet",
-      "subjectDoomLoop": "gentaget værktøjskald i en løkke",
+      "subjectExternalDirectory": "adgang til en mappe uden for projektet",
+      "subjectDoomLoop": "gentagne værktøjskald",
       "subjectAgentManager": "styring af underagenter",
       "subjectSandboxEscalation": "kommando uden for sandkassen",
       "appliesTo": "Gælder for:",
@@ -2968,7 +2957,7 @@
       "exitSession": "Afslut sessionen",
       "clearSession": "Afslut denne session og start en ny",
       "compactDescription": "komprimér konteksten for den aktuelle session",
-      "goalDescription": "Fortsæt med at arbejde mod et sessionsmål. /goal <objective> eller pause, resume, clear",
+      "goalDescription": "Fortsæt med at arbejde mod et sessionsmål. /goal <objective> eller pause, resume, clear. Et mål kan vente på en planlagt vækning, en cron-opgave eller en baggrundsproces: ventetiden sætter målet på pause, indtil den udløses, og målet genoptages automatisk; /goal pause og /goal clear annullerer de timere, målet har sat. Hvis formålet er at vente på et deploy, build eller CI-job, skal du planlægge ventetiden med det samme; udforsk ikke kodelageret først.",
       "initDescription": "guidet AGENTS.md-opsætning",
       "resumeClaudeDescription": "importér et Claude Code-sessionstranskript",
       "resumeCodexDescription": "importér et OpenAI Codex-sessionstranskript",
@@ -3064,7 +3053,7 @@
       "loadWithHost": "Indlæs {{host}}",
       "httpsOnly": "Kun billeder via HTTPS",
       "trustTitle": "Indlæs billede fra {{host}}?",
-      "trustMessage": "Når du betror {{host}}, indlæses billederne uden at spørge hver gang. Du kan trække det tilbage senere under Betroede domæner.",
+      "trustMessage": "Når du har tillid til {{host}}, indlæses billederne uden at spørge hver gang. Du kan trække tilladelsen tilbage senere under Betroede domæner.",
       "loadOnce": "Indlæs én gang"
     },
     "markdownLink": {
@@ -3200,7 +3189,7 @@
     "busy": "Diktering er optaget. Prøv igen.",
     "stopped": "Dikteringen er stoppet. Tryk på mikrofonen for at prøve igen.",
     "unavailableDevice": "Diktering er ikke tilgængelig på denne enhed.",
-    "unavailableLanguage": "Diktering er ikke tilgængelig på enhedens valgte sprog.",
+    "unavailableLanguage": "Diktering er ikke tilgængelig på enhedens valgte sprog. Installer de offline talefiler, eller brug et andet appsprog.",
     "languageNotInstalledTitle": "Diktering for {{language}} er ikke klar endnu",
     "languageNotInstalledMessage": "De offline talefiler for {{language}} er ikke installeret, og transskription på nettet er slået fra. Download filerne, eller slå transskription på nettet til igen, for at bruge diktering.",
     "downloadOfflineModel": "Download",
@@ -3268,7 +3257,7 @@
       "scheduledChangeSummary": "{{plan}} den {{date}}"
     },
     "title": "Kilo Pass",
-    "unavailable": "Kilo Pass er ikke tilgængeligt.",
+    "unavailable": "Kilo Pass kunne ikke indlæses.",
     "couldNotLoad": "Kilo Pass kunne ikke indlæses. Prøv igen.",
     "retryLoading": "Prøv at indlæse Kilo Pass igen",
     "productsUnavailable": "Produkterne i App Store er ikke tilgængelige.",
@@ -3337,11 +3326,9 @@
     "aiProvidersTitle": "Udbydere af AI-modeller",
     "gatewayTitle": "Kilo Gateway (vores serversystem)",
     "crashReportingTitle": "Rapportering af nedbrud",
-    "crashReportingNote": "Rapporter om nedbrud indeholder ikke skærmbilleder, medmindre valgfri deling er slået til (se nedenfor). Vi registrerer aldrig skærmens visningshierarki.",
+    "crashReportingNote": "Rapporter om nedbrud indeholder aldrig skærmbilleder eller skærmens visningshierarki.",
     "productAnalyticsTitle": "Analyse af appbrug",
     "productAnalyticsNote": "Indhold fra forespørgsler og samtaler sendes ikke til analyse af appbrug.",
-    "errorScreenshotsTitle": "Skærmbilleder ved fejl og genafspilning af sessioner",
-    "errorScreenshotsNote": "Tekst og billeder maskeres på din enhed, før noget sendes.",
     "installAttributionTitle": "Sporing af installationskilde",
     "voiceTranscriptionTitle": "Taletransskription",
     "retentionPrefix": "Alle oplysninger om opbevaringsperioder, dine rettigheder og kontaktmuligheder findes i",
@@ -3379,12 +3366,6 @@
     "productAnalyticsWhat": "Apphændelser (åbninger, skærmvisninger og brug af funktioner), enhedstype og appversion.",
     "productAnalyticsWhy": "For at måle appens ydeevne og forstå, hvordan funktionerne bruges.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Maskerede skærmbilleder ved fejl og maskerede optagelser af et lille udvalg af sessioner.",
-    "errorScreenshotsWhy": "For at se, hvad appen viste, da fejlen opstod.",
-    "performanceProfilingTitle": "Ydelsesprofilering",
-    "performanceProfilingWhat": "CPU-profiler fra et lille udvalg af sessioner, herunder funktionsnavne og callstacks.",
-    "performanceProfilingWhy": "Finde og rette den kode, der gør appen langsom.",
-    "performanceProfilingNote": "Profilerne registrerer funktionsnavne og callstacks, aldrig dine forespørgsler eller samtaleindhold.",
     "installAttributionWhat": "Installationskilde og kampagne-id'er.",
     "installAttributionWhy": "For at forstå, hvilke kanaler der tiltrækker nye brugere.",
     "installAttributionWho": "AppsFlyer.",
@@ -3634,7 +3615,7 @@
       "organizationUnavailable": "Organisationen er ikke tilgængelig.",
       "selectDescriptionWithOrganizations": "Du tilhører en eller flere organisationer. Vælg den konto, som denne skærm skal bruge.",
       "selectOrganization": "Vælg en organisation",
-      "unavailableDescription": "Denne organisation er ikke længere tilgængelig. Vælg en organisation på din profil for at fortsætte.",
+      "unavailableDescription": "Denne organisation er ikke længere tilgængelig. Vælg en anden konto i kontovælgeren for at fortsætte.",
       "unavailableSessionsDescription": "Denne organisation er ikke længere tilgængelig. Dens sessioner kan ikke indlæses.",
       "accessDeniedDescription": "Bed en ejer eller administrator af organisationen om at give dig adgang."
     },
@@ -3897,7 +3878,8 @@
     "signInTimedOut": "Tiden til at logge ind er udløbet. Prøv igen.",
     "tooManySignInAttempts": "For mange loginforsøg. Vent lidt, og prøv igen.",
     "emailLinkSent": "Vi har sendt et loginlink til din e-mail. Åbn det for at logge ind, eller brug '$t(login.moreSignInOptions)'.",
-    "emailCodesStopped": "Loginkoder er midlertidigt utilgængelige for denne e-mail. Brug loginlinket i din indbakke, eller vælg '$t(login.moreSignInOptions)'."
+    "emailCodesStopped": "Loginkoder er midlertidigt utilgængelige for denne e-mail. Brug loginlinket i din indbakke, eller vælg '$t(login.moreSignInOptions)'.",
+    "grantLimit": "For mange aktive logins. Log ud af en enhed på app.kilo.ai/account/sessions, og prøv igen om ca. 20 minutter."
   },
   "models": {
     "auto": {
@@ -3925,7 +3907,7 @@
     "title": "Betroede domæner",
     "subtitle": "Domæner, der kan åbnes uden at spørge dig først",
     "emptyTitle": "Ingen betroede domæner",
-    "emptyDescription": "Hvis du har tillid til et domæne, åbnes links til det uden at spørge dig igen.",
+    "emptyDescription": "Hvis du har tillid til et linkdomæne eller et billeddomæne, åbnes det uden at spørge dig igen.",
     "imagesSectionTitle": "Betroede billeddomæner",
     "imagesSectionDescription": "Billeder fra disse domæner indlæses uden at spørge igen.",
     "imagesSectionEmpty": "Ingen betroede billeddomæner",
@@ -4162,7 +4144,7 @@
       "chatCompletions": "Chat Completions",
       "responses": "Responses",
       "messages": "Messages",
-      "apiKey": "API-nøgle (valgfrit)",
+      "apiKey": "API-nøgle (valgfri)",
       "headersHelp": "Brugerdefinerede headere gemmes sikkert og tilsidesætter standardheadere til godkendelse. Kilo-headere, headere styret af transportlaget og omdirigeringer er ikke tilladt.",
       "models": "Serverens modeller",
       "modelId": "Model-ID hos udbyderen",
@@ -4293,7 +4275,7 @@
       "loadingModel": "Indlæser modeldetaljer",
       "couldNotLoadModel": "Kunne ikke indlæse denne model",
       "noFiles": "Ingen filer, som denne app kan køre",
-      "noFilesDescription": "Denne app kører modeller, der består af én GGUF-fil.",
+      "noFilesDescription": "Denne app kører modeller, der består af én komplet GGUF-fil, og dette kodelager har ingen.",
       "tooLargeTitle": "Denne model kører muligvis ikke",
       "tooLargeMessage": "{{name}} kræver sandsynligvis mere hukommelse, end denne enhed har. Appen kan lukke, mens modellen svarer. Vil du downloade den alligevel?",
       "downloadAnyway": "Download alligevel"
@@ -4353,7 +4335,7 @@
   "settingsTools": {
     "confirmTitle": "Bekræft denne ændring?",
     "guarded": {
-      "spendAlertsOff": "Slå forbrugsadvarsler fra? Du vil ikke længere modtage notifikationer om overskridelser af forbrugstærskler og timebaserede stigninger.",
+      "spendAlertsOff": "Slå forbrugsadvarsler fra? Du vil ikke længere modtage notifikationer om overskridelser af forbrugstærskler og spikes pr. time.",
       "balanceAlertsOff": "Slå saldoadvarsler fra? Du vil ikke længere modtage notifikationer, når du er ved at løbe tør for kreditter.",
       "securityFindingsOff": "Slå sikkerhedsfund fra? Du vil ikke længere modtage notifikationer om nye sikkerhedsfund.",
       "hideBalanceOn": "Skjul dine saldi? Kreditsaldi vil ikke længere blive vist på profilskærmene og i organisationshubben."
@@ -4531,7 +4513,7 @@
       "command": "Kommandolinje",
       "url": "URL",
       "environment": "Miljø (JSON)",
-      "headers": "Overskrifter (JSON)",
+      "headers": "Headere (JSON)",
       "timeout": "Timeout",
       "secretCount_one": "{{count}} hemmelighed",
       "secretCount_other": "{{count}} hemmeligheder",
@@ -4581,9 +4563,9 @@
       "namePlaceholder": "Min agent",
       "promptPlaceholder": "Du er en…",
       "tools": "Værktøjer",
-      "wholeToolRule": "Denne agent anvender én regel på alle værktøjer på én gang: {{rule}}. Disse kontakter er skrivebeskyttede.",
+      "wholeToolRule": "Denne agent anvender én regel på alle værktøjer på én gang: {{rule}}. Disse til/fra-knapper er skrivebeskyttede.",
       "toolRule": "Gemt regel: {{rule}}",
-      "visibility": "Sigtbarhed",
+      "visibility": "Synlighed",
       "visibilityPrimary": "Primær — vist i vælgeren",
       "visibilitySubagent": "Subagent — kan kun kaldes fra andre",
       "visibilityAll": "Alle — begge",
@@ -4651,7 +4633,7 @@
       "pinnedToast": "Fastgjort til \"{{repo}}\"",
       "pinFailed": "Repo kunne ikke fastgøres",
       "unboundToast": "Repo ubundet",
-      "unbindFailed": "Repo kunne ikke ophæves",
+      "unbindFailed": "Kodelageret kunne ikke frigøres",
       "repoValue": "Lager: {{name}}",
       "profileValue": "Profil: {{name}}",
       "profileUnavailable": "Denne profil er ikke længere tilgængelig. Vælg en anden.",
@@ -4978,7 +4960,23 @@
     "historyPartialNotice": "Forbrug før {{date}} er ikke tilgængeligt endnu, så disse totaler kan være ufuldstændige.",
     "historyNotBuiltNotice": "Forbrugshistorikken er ikke tilgængelig endnu.",
     "viewDetails": "Se forbrugsdetaljer",
-    "orgSelfEntryTitle": "Dit forbrug"
+    "orgSelfEntryTitle": "Dit forbrug",
+    "viewPicker": "Forbrugsvisning",
+    "compute": {
+      "title": "Beregningsudgifter",
+      "groupPicker": "Gruppér beregningsudgifter",
+      "byDay": "Pr. dag",
+      "bySession": "Pr. session",
+      "payerPersonal": "Personlig konto",
+      "payerNotice": "Betalt af: {{payer}}. Modeludgifter er angivet separat. Datoer er i UTC.",
+      "emptyTitle": "Ingen beregningsudgifter i denne periode.",
+      "truncated": "Flere udgifter er tilgængelige. Vælg en kortere tidsperiode for at se dem.",
+      "sharedSession": "Delt eller ikke-tildelt beregning",
+      "unassignedMember": "Ikke tildelt",
+      "page": "Side {{page}} · Op til 100 rækker",
+      "previous": "Forrige",
+      "next": "Næste"
+    }
   },
   "integrations": {
     "title": "Integrationer",
@@ -5209,13 +5207,13 @@
     "modelsDeniedEmpty": "Ingen model er afvist.",
     "modelsDeniedSearchEmpty": "Ingen afvist model matcher denne søgning.",
     "providersDescription": "Slå en udbyder fra for at forhindre, at Kilo dirigerer anmodninger til den for denne organisation.",
-    "providersNeedCatalog": "Udbyderkontakterne er skrivebeskyttede, indtil hele modelkataloget er indlæst. Tryk på Prøv igen ovenfor for at redigere dem.",
+    "providersNeedCatalog": "Omskifterne for udbydere er skrivebeskyttede, indtil hele modelkataloget er indlæst. Tryk på Prøv igen ovenfor for at redigere dem.",
     "providersEmpty": "Ingen udbydere matcher denne søgning.",
     "providersNone": "Der er ingen udbydere tilgængelige for denne organisation.",
     "providersUnavailable": "Udbyderlisten kunne ikke indlæses.",
     "allowAllShown": "Tillad alle viste",
     "denyAllShown": "Afvis alle viste",
-    "gatewaysDescription": "Kilo dirigerer modelanmodninger gennem Vercel AI Gateway eller OpenRouter. En deaktiveret gateway får disse anmodninger til at mislykkes.",
+    "gatewaysDescription": "Kilo dirigerer modelanmodninger gennem Vercel AI Gateway eller OpenRouter. Anmodninger, der sendes til en deaktiveret gateway, mislykkes.",
     "emptyProviderList": "Tillad mindst én udbyder. En tom liste blokerer alle Kilo-modelruter.",
     "gatewaysUnavailable": "Gateway-indstillinger er ikke tilgængelige for denne organisation.",
     "openrouter": "OpenRouter",
@@ -5246,5 +5244,24 @@
       "notifications": "notifikationer|advarsler|pushbeskeder",
       "privacy": "analyse|sporing"
     }
+  },
+  "codingPlans": {
+    "title": "Kodeplaner",
+    "profileSubtitle": "Se dine abonnementer på kodeplaner",
+    "intro": "Udbyderplaner betalt med Kilo Credits.",
+    "emptyTitle": "Ingen kodeplaner",
+    "emptyDescription": "Kodeplaner, du abonnerer på, vises her.",
+    "sectionLive": "Aktive planer",
+    "sectionEnded": "Afsluttede planer",
+    "statusCanceled": "Annulleret",
+    "priceMonthly": "{{amount}} om måneden",
+    "priceForDays": "{{amount}} hver {{days}} dage",
+    "billingDateEndedAt": "Afsluttet den",
+    "billingDateGraceExpires": "Fristen udløber",
+    "billingDateAccessEnds": "Adgangen slutter",
+    "billingDateRenewsAt": "Fornyes den",
+    "attentionPastDue": "Betaling skal genoprettes før {{date}}.",
+    "attentionPendingCancellation": "Adgangen er fortsat aktiv indtil {{date}}.",
+    "staleRefresh": "Kunne ikke opdatere dine kodeplaner."
   }
 }

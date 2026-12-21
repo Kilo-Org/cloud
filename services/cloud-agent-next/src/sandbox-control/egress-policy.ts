@@ -16,6 +16,18 @@ export const nativeEgressAllowlistSchema = z
   .array(egressDomainSchema)
   .transform(domains => [...new Set(domains)].sort());
 
+export function isolatedRepositoryWorkerOrigin(workerUrl?: string): string | null {
+  const url = workerUrl && URL.parse(workerUrl);
+  return url &&
+    url.protocol === 'https:' &&
+    url.pathname === '/' &&
+    url.href === `${url.origin}/` &&
+    egressDomainSchema.safeParse(url.hostname).data === url.hostname &&
+    !url.port
+    ? url.origin
+    : null;
+}
+
 export { isAllowedEgressUrl } from '@kilocode/worker-utils/egress-allowlist';
 
 const GIT_DOMAINS = [
@@ -38,9 +50,17 @@ type AllowlistContext = {
     R2_ENDPOINT?: string;
   };
   repositoryUrl?: string;
+  repositoryUrls?: readonly string[];
   networkSecretHosts?: readonly string[];
   cloudAgentMcp?: boolean;
 };
+
+function repositoryTargets(input: AllowlistContext): string[] {
+  return [
+    ...(input.repositoryUrl === undefined ? [] : [input.repositoryUrl]),
+    ...(input.repositoryUrls ?? []),
+  ];
+}
 
 function cloudAgentMcpUrl(env: AllowlistContext['env']): string {
   const url = resolveCloudAgentMcpUrl(env.CLOUD_AGENT_MCP_URL_OVERRIDE);
@@ -98,12 +118,16 @@ export function buildNativeEgressAllowlist(
       facade,
       CLOUD_AGENT_SESSION_SYNC_ORIGIN,
       ...(input.providerRoutingTargets ?? []),
-      ...(input.repositoryUrl === undefined ? [] : [input.repositoryUrl]),
+      ...repositoryTargets(input),
     ]
   );
 }
 
-type EgressPin = { egressAllowlist?: readonly string[]; egressAudit?: boolean };
+type EgressPin = {
+  egressAllowlist?: readonly string[];
+  egressAudit?: boolean;
+  isolatedReadOnlyRepository?: string;
+};
 type EgressRequest = { egressMode?: EgressMode; egressAllowlist?: string[]; egressAudit?: boolean };
 
 /**
@@ -120,6 +144,8 @@ export function matchesActiveEgressPolicy(
     kiloToken?: string;
   }
 ): boolean {
+  if (input.stored?.isolatedReadOnlyRepository !== input.selected?.isolatedReadOnlyRepository)
+    return false;
   if ((input.stored?.egressAudit === true) !== (input.selected?.egressAudit === true)) return false;
   const stored = input.stored?.egressAllowlist;
   if (JSON.stringify(stored) === JSON.stringify(input.selected?.egressAllowlist)) return true;
@@ -137,7 +163,7 @@ export function matchesActiveEgressPolicy(
         input.env.WORKER_URL,
         CLOUD_AGENT_SESSION_SYNC_ORIGIN,
         ...Object.values(targets.targets),
-        ...(input.repositoryUrl === undefined ? [] : [input.repositoryUrl]),
+        ...repositoryTargets(input),
       ]
     );
     return JSON.stringify(previous) === JSON.stringify(stored);

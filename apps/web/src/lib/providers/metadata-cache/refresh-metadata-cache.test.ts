@@ -20,7 +20,10 @@ import { providerModelsWithLatestAliases } from '@/tests/fixtures/openrouter-pro
 import { openRouterProvidersSource } from '@/lib/providers/openrouter/sync-providers';
 import { openRouterZdrSource } from '@/lib/providers/openrouter/endpoint-retention';
 import { openRouterProviderModelsSource } from '@/lib/providers/openrouter/fetch-provider-models';
-import { modelsDevCatalogSource } from '@/lib/providers/direct-byok/models-dev';
+import {
+  modelsDevCatalogSource,
+  modelsDevPricingSource,
+} from '@/lib/providers/direct-byok/models-dev';
 import {
   findStaleMetadataCacheSources,
   METADATA_CACHE_STALE_AFTER_MS,
@@ -147,6 +150,7 @@ beforeEach(async () => {
         }),
     ],
     [modelsDevCatalogSource.url, () => Response.json(modelsDevCatalog())],
+    [modelsDevPricingSource.url, () => Response.json(modelsDevCatalog())],
   ]);
   fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(async input => {
     const url = String(input);
@@ -291,7 +295,7 @@ describe('refreshMetadataCache', () => {
     expect(new Date(row.updated_at).getTime()).toBeGreaterThan(Date.parse(oldUpdatedAt));
   });
 
-  it('finishes every other write before failing the run on a database write error', async () => {
+  it('stops later phases when the first database batch write fails', async () => {
     const insert = db.insert.bind(db);
     let insertCalls = 0;
     jest.spyOn(db, 'insert').mockImplementation(table => {
@@ -305,9 +309,47 @@ describe('refreshMetadataCache', () => {
     const rows = await db
       .select({ url: ai_gateway_metadata_cache.url })
       .from(ai_gateway_metadata_cache);
-    expect(rows).toHaveLength(new Set(fetchedUrls()).size - 1);
+    expect(rows).toHaveLength(0);
     expect(fetchedUrls().some(url => url.startsWith(PROVIDER_MODELS_URL_PREFIX))).toBe(false);
     expect(staleWarnings()).toEqual([]);
+  });
+
+  it('settles every other queued batch write in the phase before rethrowing a write error', async () => {
+    const names = Array.from({ length: 120 }, (_, index) => `Provider ${index}`);
+    respond(openRouterProvidersSource.url, () => Response.json({ data: names.map(provider) }));
+    const insert = db.insert.bind(db);
+    let insertCalls = 0;
+    jest.spyOn(db, 'insert').mockImplementation(table => {
+      insertCalls += 1;
+      if (insertCalls === 2) throw new Error('batch write failed');
+      return insert(table);
+    });
+
+    await expect(refreshMetadataCache()).rejects.toThrow('batch write failed');
+
+    const rows = await db
+      .select({ url: ai_gateway_metadata_cache.url })
+      .from(ai_gateway_metadata_cache);
+    const providerModelRows = rows.filter(row => row.url.startsWith(PROVIDER_MODELS_URL_PREFIX));
+    // 120 provider-model sources split into 50/50/20 batches; the failed batch leaves 70 stored.
+    expect(providerModelRows).toHaveLength(70);
+    expect(fetchedUrls().some(url => MODEL_ENDPOINTS_URL_PATTERN.test(url))).toBe(false);
+  });
+
+  it('writes refreshed sources in bounded multi-row upsert batches', async () => {
+    const insert = db.insert.bind(db);
+    let insertCalls = 0;
+    jest.spyOn(db, 'insert').mockImplementation(table => {
+      insertCalls += 1;
+      return insert(table);
+    });
+
+    const summary = await refreshMetadataCache();
+
+    const uniqueFetched = new Set(fetchedUrls()).size;
+    expect(summary.failed_count).toBe(0);
+    expect(insertCalls).toBeGreaterThan(1);
+    expect(insertCalls * 10).toBeLessThanOrEqual(uniqueFetched);
   });
 
   it('refreshes the model list of each fetched provider', async () => {
@@ -360,8 +402,11 @@ describe('refreshMetadataCache', () => {
     const urls = fetchedUrls().filter(
       url => !url.startsWith(PROVIDER_MODELS_URL_PREFIX) && !MODEL_ENDPOINTS_URL_PATTERN.test(url)
     );
-    expect(urls.at(-1)).toBe(modelsDevCatalogSource.url);
-    expect(urls.at(-2)).toBe(openRouterModelsMetadataSource.url);
+    // The two stored sources are the only ones with a row, and both are scheduled after the
+    // never-stored sources; concurrent fetching does not order the two relative to each other.
+    expect(urls.slice(-2).toSorted()).toEqual(
+      [modelsDevCatalogSource.url, openRouterModelsMetadataSource.url].toSorted()
+    );
   });
 
   it('warns only about failed sources last stored over a day ago or never stored', async () => {

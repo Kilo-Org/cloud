@@ -46,6 +46,17 @@ export function awsEc2QuotaExceeded(error: unknown): boolean {
   return error instanceof AwsRequestError && EC2_ACCOUNT_QUOTA_CODES.has(error.code);
 }
 
+/**
+ * A transient request error may succeed on the next attempt: a transport failure (status 0),
+ * throttling (429), or a server error (5xx).
+ */
+export function isTransientAwsRequestError(error: unknown): boolean {
+  return (
+    error instanceof AwsRequestError &&
+    (error.status === 0 || error.status === 429 || error.status >= 500)
+  );
+}
+
 /** The AWS error code an `AwsRequestError` carries, for one diagnostic field. */
 export function awsRequestCode(error: unknown): string | undefined {
   return error instanceof AwsRequestError ? error.code : undefined;

@@ -10,17 +10,16 @@ import {
   STS_WEB_CODE_REVIEW_AGENT_CALLBACK,
   STS_WEB_CODE_REVIEW_STATUS_CALLBACK,
   STS_WEB_MCP_CATALOG_TOKEN_MINT,
+  STS_WEB_OPERATOR_READ,
+  STS_WEB_OPERATOR_WRITE,
   STS_WEB_MODELS_HEALTH_READ,
   STS_WEB_CODE_REVIEWS_HEALTH_READ,
   STS_WEB_DISPATCH_HEALTH_READ,
   STS_WEB_UPTIME_READ,
-  STS_WEB_PAGES_AUTH_EXCHANGE,
-  STS_WEB_PAGES_AUTH_ORGANIZATION_MEMBERS_READ,
   STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH,
   STS_WEB_AUTO_ROUTING_POOL_PINS_WRITE,
   STS_WEB_AUTO_ROUTING_PRODUCTION_PROFILE_READ,
   STS_WEB_BYOC_CREDENTIALS_READ,
-  STS_WEB_BYOC_CREDENTIALS_WRITE,
   STS_WEB_COMPUTE_BALANCE_ALERT,
   STS_WEB_GLANCEABLE_SNAPSHOT_READ,
   STS_WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH,
@@ -46,6 +45,7 @@ import {
   UTS_ORGS_LIST_SCOPE,
   UTS_SECURITY_PRINCIPAL_SCOPE,
   UTS_SIGN_IN_CREATE_SCOPE,
+  UTS_SIGN_IN_LINK_SCOPE,
   UTS_SIGN_IN_RESOLVE_SCOPE,
   UTS_SSO_RESOLVE_SCOPE,
   UTS_WORK_GRANT_LINK_SCOPE,
@@ -417,10 +417,6 @@ const RECEIVER_EDGES = {
     legacyHeaders: ['x-internal-api-key'],
     grants: [{ scope: STS_WEB_BYOC_CREDENTIALS_READ.scope, ...CLOUD_AGENT_NEXT }],
   },
-  byoc_credentials_write: {
-    legacyHeaders: ['x-internal-api-key'],
-    grants: [{ scope: STS_WEB_BYOC_CREDENTIALS_WRITE.scope, ...CLOUD_AGENT_NEXT }],
-  },
   hosted_workspace_refresh: {
     legacyHeaders: SECRET_HEADERS,
     grants: [{ scope: STS_WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH.scope, ...CLOUD_AGENT_NEXT }],
@@ -465,6 +461,20 @@ const RECEIVER_EDGES = {
         scope: STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ.scope,
         workload: 'internal-read-proxy',
         caller: 'internal-read-proxy',
+      },
+    ],
+  },
+  operator: {
+    grants: [
+      {
+        scope: STS_WEB_OPERATOR_READ.scope,
+        workload: 'ci-prod-operator-read',
+        caller: 'ci-prod-operator-read',
+      },
+      {
+        scope: STS_WEB_OPERATOR_WRITE.scope,
+        workload: 'ci-prod-operator-write',
+        caller: 'ci-prod-operator-write',
       },
     ],
   },
@@ -555,6 +565,12 @@ export const SECURITY_NOTIFICATIONS_SCOPES = {
   lifecycle: STS_WEB_SECURITY_NOTIFICATIONS_LIFECYCLE.scope,
 } as const;
 
+/** The two scopes of internal operator routes; each route binds mode to its scope. */
+export const OPERATOR_SCOPES = {
+  read: STS_WEB_OPERATOR_READ.scope,
+  write: STS_WEB_OPERATOR_WRITE.scope,
+} as const;
+
 /** How an admitted request authenticated: the route's legacy check, or an STS token's scope. */
 export type InternalServiceCaller = { credential: 'legacy' } | { credential: 'sts'; scope: string };
 
@@ -585,6 +601,7 @@ const STANDALONE_INTERNAL_SCOPES: readonly string[] = [
   UTS_WORK_GRANT_LINK_SCOPE,
   UTS_AUTOMATION_RUNTIME_ADMISSION_SCOPE,
   UTS_SIGN_IN_CREATE_SCOPE,
+  UTS_SIGN_IN_LINK_SCOPE,
   UTS_SIGN_IN_RESOLVE_SCOPE,
   UTS_SSO_RESOLVE_SCOPE,
   UTS_ORGS_LIST_SCOPE,
@@ -772,10 +789,6 @@ export async function internalServiceResourceMetadata(): Promise<Response> {
     if (mode !== 'dual' && mode !== 'sts') continue;
     for (const grant of edge.grants) scopes.add(grant.scope);
   }
-  // The pages-auth routes live outside /api/internal but name this document as their challenge, so
-  // it advertises their scopes.
-  scopes.add(STS_WEB_PAGES_AUTH_EXCHANGE.scope);
-  scopes.add(STS_WEB_PAGES_AUTH_ORGANIZATION_MEMBERS_READ.scope);
   for (const scope of STANDALONE_INTERNAL_SCOPES) scopes.add(scope);
   const deployment = await webStsDeployment();
   if (deployment === null) return notFound;

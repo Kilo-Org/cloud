@@ -1,8 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SQL } from 'drizzle-orm';
 import { eq } from 'drizzle-orm';
+import { CLOUD_AGENT_FAILURE_RESPONSIBILITIES } from '@kilocode/app-shared/cloud-agent';
 import { getWorkerDb } from '@kilocode/db/client';
 import { cloud_agent_session_runs, cloud_agent_sessions } from '@kilocode/db/schema';
+import { RUNTIME_HARNESSES } from '@kilocode/session-ingest-contracts';
 
 const { getPgDbMock, loggerMock } = vi.hoisted(() => ({
   getPgDbMock: vi.fn(),
@@ -961,5 +963,45 @@ describe('runCloudAgentOutcomeCollection emission', () => {
 describe('product origin vocabulary', () => {
   it('uses stored labels in the documented order', () => {
     expect([...PRODUCT_ORIGINS]).toEqual(['code-review', 'other', 'unknown']);
+  });
+});
+
+describe('shared enum derivation', () => {
+  it('derives runtime harness buckets from the canonical harness list', () => {
+    expect([...RUNTIME_HARNESS_BUCKETS]).toEqual([...RUNTIME_HARNESSES, 'unknown']);
+  });
+
+  it('derives SQL predicates from the canonical enum arrays', async () => {
+    const fake = makeDb([[], []]);
+    await readOutcomeAggregate(fake.db as never, { window, retentionCutoff: retentionCutoffIso });
+
+    const [runSelect] = fake.selects;
+    const render = (expression: SQL) =>
+      usageDb()
+        .select({ expression })
+        .from(cloud_agent_session_runs)
+        .innerJoin(
+          cloud_agent_sessions,
+          eq(
+            cloud_agent_sessions.cloud_agent_session_id,
+            cloud_agent_session_runs.cloud_agent_session_id
+          )
+        )
+        .toSQL();
+
+    const quoted = (values: readonly string[]) => values.map(value => `'${value}'`).join(', ');
+    const knownResponsibilities = CLOUD_AGENT_FAILURE_RESPONSIBILITIES.filter(
+      responsibility => responsibility !== 'unknown'
+    );
+
+    const responsibility = render(runSelect.responsibility as SQL);
+    expect(responsibility.sql).toContain(
+      `"failure_responsibility" not in (${quoted(knownResponsibilities)})`
+    );
+
+    const runtimeHarness = render(runSelect.runtimeHarness as SQL);
+    expect(runtimeHarness.sql).toContain(
+      `"cloud_agent_session_runs"."container"->>'runtimeHarness' in (${quoted(RUNTIME_HARNESSES)})`
+    );
   });
 });

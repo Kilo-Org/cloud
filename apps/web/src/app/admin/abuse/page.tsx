@@ -7,12 +7,14 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { AbuseBulkBlock } from '../components/AbuseBulkBlock';
 import AdminPage from '../components/AdminPage';
 import { BlacklistedDomains } from '../components/BlacklistedDomains';
+import { ChatGptReservations } from '../components/ChatGptReservations';
 import { SafetyIdentifiers } from '../components/SafetyIdentifiers';
 
 const tools = [
   { value: 'bulk-block', label: 'Bulk Block', Content: AbuseBulkBlock },
   { value: 'blacklisted-domains', label: 'Blacklisted Domains', Content: BlacklistedDomains },
   { value: 'safety-identifiers', label: 'Safety Identifiers', Content: SafetyIdentifiers },
+  { value: 'chatgpt-reservations', label: 'ChatGPT Reservations', Content: ChatGptReservations },
 ];
 
 function AbuseTools() {

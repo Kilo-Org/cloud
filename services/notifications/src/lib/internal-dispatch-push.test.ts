@@ -146,22 +146,36 @@ function fakeDeps(
   } = {}
 ): {
   deps: InternalDispatchDeps;
-  calls: { dispatchPushInputs: DispatchPushInput[] };
+  calls: { dispatchPushInputs: DispatchPushInput[]; preferenceBatches: string[][] };
 } {
-  const calls = { dispatchPushInputs: [] as DispatchPushInput[] };
+  const calls = {
+    dispatchPushInputs: [] as DispatchPushInput[],
+    preferenceBatches: [] as string[][],
+  };
 
-  const readPreferences: InternalDispatchDeps['readPreferences'] = async userId => {
-    const throws =
-      typeof options.preferencesThrows === 'function'
-        ? options.preferencesThrows(userId)
-        : (options.preferencesThrows ?? false);
-    if (throws) throw new Error('prefs db down');
-
-    if (typeof options.preferences === 'function') {
-      return options.preferences(userId);
+  const readPreferencesBatch: InternalDispatchDeps['readPreferencesBatch'] = async userIds => {
+    calls.preferenceBatches.push([...userIds]);
+    for (const userId of userIds) {
+      const throws =
+        typeof options.preferencesThrows === 'function'
+          ? options.preferencesThrows(userId)
+          : (options.preferencesThrows ?? false);
+      if (throws) throw new Error('prefs db down');
     }
-    if (options.preferences === null) return null;
-    return options.preferences ?? ALL_ON;
+
+    const preferences = new Map<string, UserNotificationPreferences>();
+    for (const userId of userIds) {
+      let row: UserNotificationPreferences | null;
+      if (typeof options.preferences === 'function') {
+        row = options.preferences(userId);
+      } else if (options.preferences === null) {
+        row = null;
+      } else {
+        row = options.preferences ?? ALL_ON;
+      }
+      if (row !== null) preferences.set(userId, row);
+    }
+    return preferences;
   };
 
   const dispatchPush =
@@ -169,7 +183,7 @@ function fakeDeps(
     (async () => ({ kind: 'delivered' as const, tokenCount: 1 }) satisfies DispatchPushOutcome);
 
   const deps: InternalDispatchDeps = {
-    readPreferences,
+    readPreferencesBatch,
     getRecipientDOStub: () => ({
       dispatchPush: async (input: DispatchPushInput) => {
         calls.dispatchPushInputs.push(input);
@@ -902,5 +916,41 @@ describe('dispatchInternalPushCore', () => {
 
     expect(result.perRecipient).toEqual([{ userId: 'user-a', outcome: 'delivered' }]);
     expect(calls.dispatchPushInputs).toHaveLength(1);
+    expect(calls.preferenceBatches).toHaveLength(0);
+  });
+
+  it('reads preferences once for the whole deduplicated recipient list', async () => {
+    const { deps, calls } = fakeDeps();
+    const result = await dispatchInternalPushCore(
+      lowBalance({ recipientUserIds: ['user-a', 'user-a', 'user-b'] }),
+      deps
+    );
+
+    expect(result.perRecipient).toEqual([
+      { userId: 'user-a', outcome: 'delivered' },
+      { userId: 'user-b', outcome: 'delivered' },
+    ]);
+    expect(calls.preferenceBatches).toEqual([['user-a', 'user-b']]);
+  });
+
+  it('a batched preference-read throw fails every recipient with zero DO calls', async () => {
+    const { deps, calls } = fakeDeps({ preferencesThrows: true });
+    const result = await dispatchInternalPushCore(spendAlert(), deps);
+
+    expect(result.perRecipient).toEqual([
+      { userId: 'user-a', outcome: 'failed', reason: 'preference_read_failed' },
+      { userId: 'user-b', outcome: 'failed', reason: 'preference_read_failed' },
+    ]);
+    expect(calls.preferenceBatches).toHaveLength(1);
+    expect(calls.dispatchPushInputs).toHaveLength(0);
+  });
+
+  it('empty recipient list returns empty perRecipient without reading preferences', async () => {
+    const { deps, calls } = fakeDeps();
+    const result = await dispatchInternalPushCore(lowBalance({ recipientUserIds: [] }), deps);
+
+    expect(result.perRecipient).toEqual([]);
+    expect(calls.preferenceBatches).toHaveLength(0);
+    expect(calls.dispatchPushInputs).toHaveLength(0);
   });
 });

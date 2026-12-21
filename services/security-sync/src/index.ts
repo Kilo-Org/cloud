@@ -30,10 +30,12 @@ import {
   createScheduledJobRun,
   emitScheduledJobEvent,
 } from '@kilocode/worker-utils/scheduled-job-observability';
+import { SecurityAgentConfigSchema } from '@kilocode/worker-utils/security-auto-analysis-policy';
 import { eq, and, isNotNull, or } from 'drizzle-orm';
 import { SECURITY_SYNC_OWNER_BUDGET_MS, releaseOwnerSyncLease, syncOwner } from './sync';
 import { processSecurityFindingDismissal } from './dismiss';
 import { gitHubEgressFetchForOrganization } from './github-egress';
+import { gitTokenServiceWithAuth } from './git-token-rpc-auth';
 import { runSecurityNotificationSweep } from './notifications/sweep';
 import { redactedRepoRef } from './log-redaction.js';
 
@@ -125,14 +127,8 @@ type ScheduledSyncOwnerRow = {
   config: unknown;
 };
 
-const ScheduledSecurityAgentConfigSchema = z
-  .object({
-    auto_sync_enabled: z.boolean().default(true),
-  })
-  .passthrough();
-
 function isScheduledSyncEnabled(config: unknown): boolean {
-  const parsed = ScheduledSecurityAgentConfigSchema.safeParse(config ?? {});
+  const parsed = SecurityAgentConfigSchema.safeParse(config ?? {});
   if (!parsed.success) {
     console.warn('Invalid scheduled security agent config, skipping owner', {
       error: parsed.error.message,
@@ -176,13 +172,6 @@ function jsonResponse(body: unknown, status = 200): Response {
     status,
     headers: { 'Content-Type': 'application/json' },
   });
-}
-
-function isStrictTrueRolloutFlag(value: string | undefined, name: string): boolean {
-  if (value === 'true') return true;
-  if (value === 'false' || value === undefined) return false;
-  console.warn('Malformed Security Sync rollout flag; treating as disabled', { name });
-  return false;
 }
 
 function getEnvironment(env: Env): string | undefined {
@@ -549,7 +538,8 @@ async function settleSecurityLedgerForTerminalCommand(
 
 async function processSecurityDismissMessage(
   message: Message<SecuritySyncQueueMessage>,
-  env: Env
+  env: Env,
+  ctx: ExecutionContext | undefined
 ): Promise<boolean> {
   const parsed = SecurityDismissMessageSchema.safeParse(message.body);
   if (!parsed.success) return false;
@@ -578,7 +568,7 @@ async function processSecurityDismissMessage(
   }
   const result = await processSecurityFindingDismissal({
     db,
-    gitTokenService: env.GIT_TOKEN_SERVICE,
+    gitTokenService: gitTokenServiceWithAuth(env, ctx),
     message: parsed.data,
     githubEgress: () =>
       gitHubEgressFetchForOrganization(env, db, parsed.data.owner.organizationId ?? null),
@@ -609,7 +599,8 @@ async function processSecurityDismissMessage(
 
 async function processSecuritySyncMessage(
   message: Message<SecuritySyncQueueMessage>,
-  env: Env
+  env: Env,
+  ctx: ExecutionContext | undefined
 ): Promise<void> {
   const parsed = SecuritySyncMessageSchema.safeParse(message.body);
   if (!parsed.success) {
@@ -675,17 +666,13 @@ async function processSecuritySyncMessage(
 
   const result = await syncOwner({
     db,
-    gitTokenService: env.GIT_TOKEN_SERVICE,
+    gitTokenService: gitTokenServiceWithAuth(env, ctx),
     owner,
     runId: body.runId,
     trigger: body.trigger,
     actor: body.actor,
     repoFullName: body.repoFullName,
     chunkIndex: body.chunkIndex,
-    notificationMaterializationEnabled: isStrictTrueRolloutFlag(
-      env.SECURITY_NOTIFICATION_MATERIALIZATION_ENABLED,
-      'SECURITY_NOTIFICATION_MATERIALIZATION_ENABLED'
-    ),
     budgetMs: body.repoFullName ? undefined : SECURITY_SYNC_OWNER_BUDGET_MS,
     githubEgress: () =>
       gitHubEgressFetchForOrganization(
@@ -866,12 +853,6 @@ export default {
     }
 
     if (request.method === 'POST' && url.pathname === '/internal/manual-sync') {
-      if (env.MANUAL_SYNC_COMMAND_ROUTING_ENABLED === 'false') {
-        return jsonResponse(
-          { success: false, error: 'Manual sync Worker routing is disabled' },
-          503
-        );
-      }
       const refusal = await webInternalRefusal(request, env, ctx, WEB_ROUTES.manualSync);
       if (refusal !== null) return refusal;
 
@@ -896,12 +877,6 @@ export default {
     }
 
     if (request.method === 'POST' && url.pathname === '/internal/dismiss-finding') {
-      if (env.DISMISS_FINDING_COMMAND_ROUTING_ENABLED === 'false') {
-        return jsonResponse(
-          { success: false, error: 'Finding dismissal Worker routing is disabled' },
-          503
-        );
-      }
       const refusal = await webInternalRefusal(request, env, ctx, WEB_ROUTES.dismissFinding);
       if (refusal !== null) return refusal;
 
@@ -1037,11 +1012,15 @@ export default {
     }
   },
 
-  async queue(batch: MessageBatch<SecuritySyncQueueMessage>, env: Env): Promise<void> {
+  async queue(
+    batch: MessageBatch<SecuritySyncQueueMessage>,
+    env: Env,
+    ctx?: ExecutionContext
+  ): Promise<void> {
     const dismissOnly = (batch.queue ?? '').startsWith('security-dismiss-jobs');
     for (const message of batch.messages) {
       try {
-        if (await processSecurityDismissMessage(message, env)) {
+        if (await processSecurityDismissMessage(message, env, ctx)) {
           continue;
         }
         if (dismissOnly) {
@@ -1049,7 +1028,7 @@ export default {
           message.ack();
           continue;
         }
-        await processSecuritySyncMessage(message, env);
+        await processSecuritySyncMessage(message, env, ctx);
       } catch (error) {
         const correlation = commandCorrelation(message.body);
         const syncBody = SecuritySyncMessageSchema.safeParse(message.body);

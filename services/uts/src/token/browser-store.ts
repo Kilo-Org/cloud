@@ -7,7 +7,7 @@ import {
   type UtsDecisionBinding,
   type UtsOrgRole,
 } from '@kilocode/uts-contracts';
-import { and, eq, exists, gt, sql } from 'drizzle-orm';
+import { and, eq, exists, gt, lt, sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
 import {
   browserSessionIdleInterval,
@@ -19,13 +19,16 @@ import type { MintInput, MintResult } from '../bff/store';
 import type { UtsDb } from '../db/client';
 import { browserSessions, secretCrudConfirmations, webauthnChallenges } from '../db/schema';
 import { roleAllowsScopes } from '../grants/refresh-queries';
+import { staffStepUpPurposeForScope } from '../signin/passkey/step-up-purpose';
 import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
+  authorityAnswerVersion,
+  authorityFenceSql,
   authorityForBoundRow,
   browserSessionSatisfiesOrgSso,
-  lockSelectedOrgAuthority,
   orgAuthorityIsMember,
   orgAuthorityRole,
+  orgAuthorityUnavailable,
 } from '../subjects/selected-sso';
 import { accessTokenLifetimeSeconds } from './mint';
 
@@ -47,12 +50,8 @@ export async function mintBrowserToken(
   // same statement carries the transaction `now()` and the freshness flags, so neither the mint
   // time nor a touch/step-up decision needs a second clock read.
   const hash = byteaParameter(input.handleHash);
-  const { state, proofAccepted, connectionLive } = await webSessionStateWithAssertion(
-    tx,
-    hash,
-    assertion,
-    sessionSso
-  );
+  const { state, proofAccepted, connectionLive, subjectLocked } =
+    await webSessionStateWithAssertion(tx, hash, assertion, sessionSso, true);
   if (state?.sessionLive && !state.accountActive && state.accountHeld) {
     return { outcome: 'temporarily_unavailable' };
   }
@@ -84,48 +83,60 @@ export async function mintBrowserToken(
       return { outcome: 'invalid_session' };
     }
   }
+  if (!subjectLocked) orgAuthorityUnavailable();
+  // The shared subject lock was acquired in the snapshot statement, strictly before the
+  // row-lock statements below, so their projected authority fence reads a fresh snapshot.
+  const boundAuthority = authorityForBoundRow(orgId, authority);
+  const fenceVersion = orgId === null ? undefined : authorityAnswerVersion(boundAuthority);
   const needs_touch = state.needsTouch;
   const fresh_passkey = state.freshPasskey;
-  let touch = needs_touch;
+  let touch = false;
   let sessionDeadline: Date | undefined;
   if (needs_touch) {
-    const [locked] = await tx
-      .select({
-        stale: sql<boolean>`${session.lastSeenAt}::timestamptz < ${touchBefore}`,
-        deadline,
-      })
+    // Claim the idle refresh with NO KEY UPDATE so concurrent foreign-key KEY SHARE checks
+    // (gate passes, authorization codes, sign-ins, ...) never block on the non-key update
+    // of last_seen_at/idle_expires_at. SKIP LOCKED lets followers skip the touch instead of
+    // queuing behind the winner.
+    const [claimed] = await tx
+      .select({ id: session.id, fenced: authorityFenceSql(live.accountId, fenceVersion) })
       .from(session)
       .where(
-        and(eq(session.id, live.id), eq(session.handleHash, hash), eq(session.status, 'active'))
+        and(
+          eq(session.id, live.id),
+          eq(session.handleHash, hash),
+          eq(session.status, 'active'),
+          lt(session.lastSeenAt, touchBefore)
+        )
       )
-      .for('update');
-    if (!locked) return { outcome: 'invalid_session' };
-    touch = locked.stale;
-    sessionDeadline = new Date(locked.deadline);
-  } else {
-    // Even without a touch, lock the exact handle being minted from: a concurrent
-    // exchange rotating `handle_hash` on this session must not let a mint from the
-    // superseded handle complete.
+      .for('no key update', { skipLocked: true });
+    if (claimed?.fenced) orgAuthorityUnavailable();
+    touch = claimed !== undefined;
+  }
+  if (!touch) {
+    // Even without a touch, lock the exact handle being minted from: a concurrent exchange
+    // rotating `handle_hash` or revoking the session must not let a mint from a superseded handle
+    // complete. SHARE is compatible across concurrent mints, so followers wake up and complete in
+    // parallel once the touch commits, reading the refreshed deadline.
     const [current] = await tx
-      .select({ id: session.id })
+      .select({
+        id: session.id,
+        deadline,
+        fenced: authorityFenceSql(live.accountId, fenceVersion),
+      })
       .from(session)
       .where(
         and(eq(session.id, live.id), eq(session.handleHash, hash), eq(session.status, 'active'))
       )
       .for('share');
     if (!current) return { outcome: 'invalid_session' };
+    if (current.fenced) orgAuthorityUnavailable();
+    sessionDeadline = new Date(current.deadline);
   }
-  // The session row is locked above, but that re-read checks only id/handle/status. Run the
-  // subject-wide prepared-hold fence for personal mints too (the org path runs the same fence
-  // with its answer below): a hold that commits after the snapshot must not still mint.
-  if (orgId === null) await lockSelectedOrgAuthority(tx, live.accountId);
   let orgRole: UtsOrgRole | null = null;
   if (inheritedMembership !== undefined && orgId === null) return { outcome: 'org_denied' };
   if (orgId !== null) {
     // Web's live answer already carries inherited memberships, so an asserted inherited role
     // proves nothing on its own: the live membership, its SSO proof and its role decide.
-    authorityForBoundRow(orgId, authority);
-    await lockSelectedOrgAuthority(tx, live.accountId, authority);
     if (!orgAuthorityIsMember(authority) || !browserSessionSatisfiesOrgSso(authority, live))
       return { outcome: 'org_denied' };
     orgRole = orgAuthorityRole(authority);
@@ -187,10 +198,18 @@ export async function mintBrowserToken(
     };
     authTime = confirmation.verifiedAt;
     amr = amr.includes('passkey') ? amr : [...amr, 'passkey'];
-  } else if (input.stepUp && !(fresh_passkey && live.handleStepUpPurpose === 'staff')) {
-    // Only the staff step-up ceremony's own proof opens a step-up-gated staff scope: a generic
-    // step-up (device or consent page) or a secret-CRUD confirmation never does.
-    return { outcome: 'step_up_required' };
+  } else if (input.stepUp) {
+    // Only the staff step-up ceremony's own proof for this exact scope opens a step-up-gated
+    // staff scope: a generic step-up, a legacy unbound `staff` proof, or a proof for another
+    // scope never does.
+    const expectedPurpose = staffStepUpPurposeForScope(scope);
+    if (
+      !fresh_passkey ||
+      expectedPurpose === null ||
+      live.handleStepUpPurpose !== expectedPurpose
+    ) {
+      return { outcome: 'step_up_required' };
+    }
   }
   if (touch) {
     const [touched] = await tx

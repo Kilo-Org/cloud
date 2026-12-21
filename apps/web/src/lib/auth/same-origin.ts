@@ -11,8 +11,8 @@ import { LANDING_URL } from '@kilocode/web-shared/lib/constants';
 /**
  * Whether the request's `Origin` names the host it addressed.
  *
- * Answers `undefined` when the request carries no `Origin`, so the caller can
- * fall back to Fetch Metadata.
+ * Answers `undefined` when the request carries no `Origin`, so the caller falls
+ * back to Fetch Metadata.
  */
 function originMatchesAddressedHost(request: Request): boolean | undefined {
   const origin = request.headers.get('origin');
@@ -29,29 +29,22 @@ function originMatchesAddressedHost(request: Request): boolean | undefined {
 }
 
 /**
- * Whether a state-changing request came from a page the app itself served.
- *
- * The Origin header carries its own scheme and host, so this compares it to the
- * request's forwarded host rather than a configured URL: the dev server binds
- * 0.0.0.0 and a local browser may use 127.0.0.1, which a configured origin
- * rejects. SameSite cookies already keep a cross-site POST from carrying the
- * pending-link cookie; this keeps the posture uniform across the route family.
- */
-export function isSameOrigin(request: Request): boolean {
-  return originMatchesAddressedHost(request) ?? false;
-}
-
-/**
- * Whether a form submission came from the app origin: `Origin`, which the
- * browser sends on every form POST, names the host it addressed, or
- * `Sec-Fetch-Site` reports this origin. A request that carries neither signal is
- * refused.
+ * Whether a state-changing request (a form submission or a `fetch` POST) came
+ * from the app origin: `Origin`, which the browser sends on every POST, names
+ * the host it addressed, or `Sec-Fetch-Site` reports this origin. When both are
+ * present they must agree: a host-matching `Origin` does not admit a submission
+ * whose Fetch Metadata reports a different origin, and `Sec-Fetch-Site: none`
+ * never passes. A request that carries neither signal is refused.
  */
 export function isSameOriginSubmission(request: Request): boolean {
   const originMatches = originMatchesAddressedHost(request);
-  if (originMatches !== undefined) return originMatches;
+  const fetchSite = request.headers.get('sec-fetch-site');
 
-  return request.headers.get('sec-fetch-site') === 'same-origin';
+  if (originMatches !== undefined) {
+    return originMatches && (fetchSite === null || fetchSite === 'same-origin');
+  }
+
+  return fetchSite === 'same-origin';
 }
 
 /**

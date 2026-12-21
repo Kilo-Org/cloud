@@ -65,6 +65,16 @@ export const organizationAIAdoptionRedisKey = (input: {
     `organization:ai-adoption:v2:${input.organizationId}:${input.startDate}:${input.endDate}`
   );
 
+/** Single-flight lock coordinating computation of one organization's AI-adoption range. */
+export const organizationAIAdoptionLockRedisKey = (input: {
+  organizationId: string;
+  startDate: string;
+  endDate: string;
+}) =>
+  redisKey(
+    `organization:ai-adoption-lock:v1:${input.organizationId}:${input.startDate}:${input.endDate}`
+  );
+
 export const botIdentityRedisKey = (platform: string, teamId: string, userId: string) =>
   redisKey(`identity:${platform}:${teamId}:${userId}`);
 
@@ -84,10 +94,18 @@ export const watchPrCiInboxRedisKey = (input: {
   installationId: string;
   appType: 'standard' | 'lite';
   repositoryId: string;
-}) => redisKey(`watch-pr-ci:v1:${input.installationId}:${input.appType}:${input.repositoryId}`);
+  headSha: string;
+}) =>
+  redisKey(
+    `watch-pr-ci:v2:${input.installationId}:${input.appType}:${input.repositoryId}:${input.headSha.toLowerCase()}`
+  );
 
 /** Held while a run of the cron `name` is in progress; see `withCronRunLock`. */
 export const cronRunLockRedisKey = (name: string) => redisKey(`cron-run-lock:v1:${name}`);
+
+/** Held while one Kilo Pass checkout request reconciles Stripe sessions for a user. */
+export const kiloPassCheckoutLockRedisKey = (userId: string) =>
+  redisKey(`kilo-pass:checkout-lock:v1:${userId}`);
 
 export const ANONYMOUS_SAFETY_CURSOR = redisKey('anonymous-safety-identifiers:before-ip-id:v1');
 
@@ -108,3 +126,12 @@ export const adminSessionViewAuditRedisKey = (input: {
   sessionId: string;
 }) =>
   redisKey(`admin:session-view-audit:v1:${input.adminUserId}:${input.action}:${input.sessionId}`);
+
+/** Per-user fixed-window counter for self-serve profile avatar uploads. */
+export const avatarUploadRateLimitRedisKey = (userId: string, bucket: number) =>
+  redisKey(`user:avatar-upload:v1:${userId}:${bucket}`);
+
+/** Watermark-keyed weekly provider-race aggregates; see `leaderboard-provider-race.ts`. */
+export const LEADERBOARD_PROVIDER_RACE_WEEKS_REDIS_KEY = redisKey(
+  'leaderboard:provider-race:weeks:v1'
+);

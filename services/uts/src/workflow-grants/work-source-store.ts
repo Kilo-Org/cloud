@@ -11,11 +11,7 @@ import { type IdentityStore, type UtsDb, type WaitUntil, withIdentityStore } fro
 import { accounts, revocations, workflowGrants, workSources as sources } from '../db/schema';
 import type { FeedEntry } from '../revocation/entries';
 import { liveFeedEntries } from '../revocation/store';
-import {
-  handleAccountId,
-  liveHandleAuthorityTarget,
-  workSourceChain,
-} from '../sso-authority/prefetch';
+import { liveHandleAuthorityTarget, workSourceChain } from '../sso-authority/prefetch';
 import {
   orgMembershipOf,
   resolveOrgAuthorityOrNull,
@@ -299,28 +295,23 @@ export function workSources(
 ): WorkSources {
   return {
     async create(input) {
-      const target = await withIdentityStore(connectionString, context, store =>
-        store.drizzle(db => liveHandleAuthorityTarget(db, input.handleHash))
-      );
-      const accountId =
-        target?.accountId ??
-        (await withIdentityStore(connectionString, context, store =>
-          store.drizzle(db => handleAccountId(db, input.handleHash))
-        ));
-      const authority =
-        accountId === null ? null : await resolveOrgAuthorityOrNull(ports, accountId, input.orgId);
-      const sessionSso: OrgAuthority | null | undefined =
-        target === null
-          ? undefined
-          : target.connection === null
-            ? null
-            : await ssoAuthorityForConnection(ports.sso, target.connection);
-      const botMembership =
-        accountId === null || input.principal !== 'webhook_bot' || input.orgId === null
-          ? null
-          : await orgMembershipOf(ports.orgs, webhookBot(input.orgId), input.orgId);
-      return withIdentityStore(connectionString, context, store =>
-        store.transaction(async tx => {
+      return withIdentityStore(connectionString, context, async store => {
+        const target = await store.drizzle(db => liveHandleAuthorityTarget(db, input.handleHash));
+        const accountId = target?.accountId ?? null;
+        const [authority, sessionSso, botMembership] = await Promise.all([
+          accountId === null
+            ? Promise.resolve(null)
+            : resolveOrgAuthorityOrNull(ports, accountId, input.orgId),
+          target === null
+            ? Promise.resolve<OrgAuthority | null | undefined>(undefined)
+            : target.connection === null
+              ? Promise.resolve<OrgAuthority | null | undefined>(null)
+              : ssoAuthorityForConnection(ports.sso, target.connection),
+          accountId === null || input.principal !== 'webhook_bot' || input.orgId === null
+            ? Promise.resolve(null)
+            : orgMembershipOf(ports.orgs, webhookBot(input.orgId), input.orgId),
+        ]);
+        return store.transaction(async tx => {
           const admission = await admitWorkflowAuthorizer(tx, input, authority, sessionSso);
           if (admission.outcome !== 'admitted') return admission;
           const { live } = admission;
@@ -383,8 +374,8 @@ export function workSources(
             ssoOrganizationId: live.ssoOrganizationId,
           });
           return result;
-        })
-      );
+        });
+      });
     },
     async findRoot(input) {
       return withIdentityStore(connectionString, context, async store => {

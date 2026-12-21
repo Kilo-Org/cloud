@@ -15,7 +15,7 @@ import {
   exportJWK,
   generateKeyPair,
 } from 'jose';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   FEED_BACKFILL_MAX_AGE_MS,
   FEED_BACKFILL_STALL_MS,
@@ -23,7 +23,7 @@ import {
   FEED_LIST_KEEP_MS,
   FEED_MAX_OLD_LIST_BYTES,
   FEED_RECENT_READ_MAX_GAP_MS,
-  FEED_RECENT_WINDOW_MS,
+  FEED_SIZE_REPORT_INTERVAL_MS,
   FeedLedger,
   type HeadSigner,
   type SignedHead,
@@ -32,10 +32,10 @@ import {
   FEED_MAX_ENTRIES,
   mergeSerializedShards,
   serializeList,
-  serializeShards,
   type FeedEntry,
   type SerializedList,
 } from '../../src/revocation/entries';
+import { serializeShards } from '../revocation-support';
 
 const T0 = 1_800_000_000_000;
 const MINUTE = 60_000;
@@ -136,13 +136,10 @@ describe('startBackfill', () => {
     expect(ledger.startBackfill(T0 + FEED_BACKFILL_STALL_MS)).toEqual({ kind: 'all' });
   });
 
-  it('reads the last 20 minutes after a recent good read, and everything after a long gap', () => {
-    const ledger = backfilled();
+  it('reads feed_seq deltas after a recent good read, and everything after a long gap', () => {
+    const ledger = backfilled([], T0, 12);
     const next = T0 + 5000;
-    expect(ledger.startBackfill(next)).toEqual({
-      kind: 'recent',
-      since: new Date(next - FEED_RECENT_WINDOW_MS),
-    });
+    expect(ledger.startBackfill(next)).toEqual({ kind: 'since', afterSeq: 12 });
     ledger.endBackfill(next, null, next);
     const gap = T0 + FEED_RECENT_READ_MAX_GAP_MS;
     expect(ledger.startBackfill(gap)).toEqual({ kind: 'all' });
@@ -459,6 +456,54 @@ describe('shards', () => {
     expect(mergeSerializedShards(shards).hash).toBe(serializeList(many).hash);
   });
 
+  it('keeps the whole list and every shard in step when an unblock removes a block', async () => {
+    const blocked = idEntry('blocked_account', 'acct-rm');
+    const unblocked: FeedEntry = {
+      kind: 'unblocked_account',
+      id: 'acct-rm',
+      revokedBefore: null,
+      revokedAt: T0 + 1000,
+      expiresAt: T0 + 20 * MINUTE,
+    };
+    const kept = grant('g-kept');
+    const ledger = backfilled([blocked, kept], T0);
+    expect(ledger.take([unblocked], T0 + 1000)).toBe(true);
+    const expected = [unblocked, kept];
+    const head = await signed(ledger, T0 + 1000);
+    expect(head.listHash).toBe(serializeList(expected).hash);
+    expect(ledger.list(head.listHash, T0 + 1000)?.text).toBe(serializeList(expected).text);
+    const expectedShards = serializeShards(expected, FEED_SHARD_COUNT);
+    expect(head.shards).toEqual(expectedShards.map(shard => shard.hash));
+    for (const shard of expectedShards) {
+      expect(ledger.list(shard.hash, T0 + 1000)?.text).toBe(shard.text);
+    }
+  });
+
+  it('matches serializeList and serializeShards after duplicate ids across kinds and expiries', async () => {
+    const duplicate: FeedEntry[] = [grant('same-id'), idEntry('pat', 'same-id')];
+    const expiring = grant('short-lived', T0 + 1000);
+    const ledger = backfilled([...duplicate, expiring], T0);
+    expect(ledger.expire(T0 + 1000)).toBe(true);
+    const head = await signed(ledger, T0 + 1000);
+    expect(ledger.list(head.listHash, T0 + 1000)?.text).toBe(serializeList(duplicate).text);
+    const expectedShards = serializeShards(duplicate, FEED_SHARD_COUNT);
+    expect(head.shards).toEqual(expectedShards.map(shard => shard.hash));
+    for (const shard of expectedShards) {
+      expect(ledger.list(shard.hash, T0 + 1000)?.text).toBe(shard.text);
+    }
+  });
+
+  it('rebuilds the list without reparsing shard JSON', () => {
+    const ledger = backfilled(entries, T0);
+    const parse = vi.spyOn(JSON, 'parse');
+    try {
+      expect(ledger.take([grant('g-new')], T0 + 1)).toBe(true);
+      expect(parse).not.toHaveBeenCalled();
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
   it('signs the 16 shard hashes beside list_hash and serves every shard by its hash', async () => {
     const ledger = backfilled(entries, T0, 7);
     const head = await signed(ledger, T0);
@@ -522,5 +567,46 @@ describe('shards', () => {
     expect(ledger.list(whole.hash, replacedAt)?.hash).toBe(whole.hash);
     // The rebuilt whole was cached and the cap re-enforced: the generation no longer retained.
     expect(ledger.list(whole.hash, replacedAt)).toBeNull();
+  });
+});
+
+describe('sizeReport', () => {
+  it('reports nothing before the first good backfill', () => {
+    const ledger = new FeedLedger();
+    ledger.take([grant('g-1')], T0);
+    expect(ledger.sizeReport(T0)).toBeNull();
+  });
+
+  it('reports the size once per interval with the shards replaced since the last report', () => {
+    const first = [grant('g-1'), grant('g-2')];
+    const ledger = backfilled(first);
+    // The first backfill's load into the empty ledger is not churn.
+    expect(ledger.sizeReport(T0)).toEqual({
+      entries: 2,
+      listBytes: serializeList(first).bytes,
+      shardsChanged: 0,
+    });
+
+    // Three new entries in one rebuild, two of them in the same shard: the count is shards, not
+    // rebuilds or entries.
+    const added = [grant('g-3'), grant('g-8'), grant('g-4')];
+    const all = [...first, ...added];
+    const before = serializeShards(first);
+    const changed = serializeShards(all).filter(
+      (shard, index) => shard.hash !== before[index]?.hash
+    ).length;
+    expect(changed).toBe(2);
+    backfill(ledger, T0 + 1_000, added);
+    expect(ledger.sizeReport(T0 + FEED_SIZE_REPORT_INTERVAL_MS - 1)).toBeNull();
+    expect(ledger.sizeReport(T0 + FEED_SIZE_REPORT_INTERVAL_MS)).toEqual({
+      entries: 5,
+      listBytes: serializeList(all).bytes,
+      shardsChanged: changed,
+    });
+    expect(ledger.sizeReport(T0 + 2 * FEED_SIZE_REPORT_INTERVAL_MS)).toEqual({
+      entries: 5,
+      listBytes: serializeList(all).bytes,
+      shardsChanged: 0,
+    });
   });
 });

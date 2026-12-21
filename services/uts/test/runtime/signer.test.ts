@@ -56,12 +56,33 @@ async function alarmAt(at: number): Promise<number | null> {
   return await storedAlarm();
 }
 
+const CLIENT_ID = 'https://client.example.com/oauth/client.json';
+
+/** An ID-token claim set the development signer accepts. */
+function idClaims(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  const now = Math.floor(Date.now() / 1000);
+  return {
+    iss: config.endpoints.issuer,
+    sub: 'user-test',
+    aud: CLIENT_ID,
+    iat: now,
+    exp: now + 300,
+    auth_time: now - 30,
+    amr: ['pwd'],
+    nonce: 'n-0S6_WzA2Mj',
+    at_hash: 'p2LHG4H-8pYDc0hyVOo3iIHvZJUqe9tbj3jESOuXbkY',
+    email: 'user@example.com',
+    email_verified: true,
+    ...overrides,
+  };
+}
+
 async function verify(token: string) {
   return await jwtVerify(token, createLocalJWKSet(await keySet()), {
     issuer: config.endpoints.issuer,
     audience: 'gateway',
     typ: 'at+jwt',
-    algorithms: ['EdDSA'],
+    algorithms: ['ML-DSA-87', 'EdDSA'],
   });
 }
 
@@ -96,7 +117,8 @@ describe('signer keys', () => {
       expect(tables).toEqual([]);
     });
     const stored = await storedState();
-    expect(stored.current.privateJwk.d.length).toBeGreaterThan(0);
+    const priv = stored.current.privateJwk;
+    expect((priv.kty === 'AKP' ? priv.priv : priv.d).length).toBeGreaterThan(0);
   });
 
   it('keeps its keys across a restart', async () => {
@@ -112,6 +134,7 @@ describe('signer keys', () => {
       expect(await stub.publicKeys()).toEqual({ status: 'misconfigured', reason });
       expect(await stub.sign(claims())).toEqual({ status: 'misconfigured', reason });
       expect(await stub.signMany([claims()])).toEqual({ status: 'misconfigured', reason });
+      expect(await stub.signIdToken(idClaims())).toEqual({ status: 'misconfigured', reason });
       expect(await stub.removeKid('uts-token-01-unknown')).toEqual({
         status: 'misconfigured',
         reason,
@@ -188,6 +211,7 @@ describe('RPC surface', () => {
       'scheduleAlarm',
       'refusalFor',
       'admit',
+      'admitIdToken',
       'config',
       'phase',
     ]) {
@@ -222,11 +246,11 @@ describe('RPC surface', () => {
 });
 
 describe('signing', () => {
-  it('signs an at+jwt with EdDSA under the current kid that verifies against the key set', async () => {
+  it('signs an at+jwt with ML-DSA-87 under the current kid that verifies against the key set', async () => {
     const result = await signer().sign(claims(), fixtureRpcAuth('signer', 'sign', SIGNER));
     if (result.status !== 'signed') throw new Error(`not signed: ${result.status}`);
     expect(decodeProtectedHeader(result.token)).toEqual({
-      alg: 'EdDSA',
+      alg: 'ML-DSA-87',
       typ: 'at+jwt',
       kid: (await storedState()).current.kid,
     });
@@ -305,6 +329,106 @@ describe('signing', () => {
   });
 });
 
+describe('ID tokens', () => {
+  it('signs a JWT with EdDSA under the current kid that verifies against the key set', async () => {
+    const result = await signer().signIdToken(
+      idClaims(),
+      fixtureRpcAuth('signer', 'signIdToken', SIGNER)
+    );
+    if (result.status !== 'signed') throw new Error(`not signed: ${result.status}`);
+    const { current } = await storedState();
+    expect(result.kid).toBe(current.kid);
+    expect(decodeProtectedHeader(result.token)).toEqual({
+      alg: 'ML-DSA-87',
+      typ: 'JWT',
+      kid: current.kid,
+    });
+    const { payload } = await jwtVerify(result.token, createLocalJWKSet(await keySet()), {
+      issuer: config.endpoints.issuer,
+      audience: CLIENT_ID,
+      typ: 'JWT',
+      algorithms: ['ML-DSA-87'],
+    });
+    expect(payload).toEqual(
+      idClaims({ iat: payload.iat, exp: payload.exp, auth_time: payload.auth_time })
+    );
+  });
+
+  it('signs an ID token without nonce or email', async () => {
+    const result = await signer().signIdToken(
+      idClaims({ nonce: undefined, email: undefined, email_verified: undefined }),
+      fixtureRpcAuth('signer', 'signIdToken', SIGNER)
+    );
+    expect(result).toMatchObject({ status: 'signed' });
+  });
+
+  it('keeps the access-token and ID-token signing paths disjoint', async () => {
+    expect(
+      await signer().signMany([idClaims()], fixtureRpcAuth('signer', 'signMany', SIGNER))
+    ).toEqual({ status: 'refused', reason: 'invalid_claims' });
+    expect(await signer().sign(idClaims(), fixtureRpcAuth('signer', 'sign', SIGNER))).toEqual({
+      status: 'refused',
+      reason: 'invalid_claims',
+    });
+    expect(
+      await signer().signIdToken(claims(), fixtureRpcAuth('signer', 'signIdToken', SIGNER))
+    ).toEqual({ status: 'refused', reason: 'invalid_claims' });
+  });
+
+  it('refuses access tokens and ID tokens whose exp equals the current second', async () => {
+    const at = Date.now();
+    const now = Math.floor(at / 1000);
+    const access = claims({ iat: now - 30, exp: now });
+    const id = idClaims({ iat: now - 30, exp: now });
+    expect(
+      await inObjectAt(at, instance =>
+        instance.sign(access, fixtureRpcAuth('signer', 'sign', SIGNER))
+      )
+    ).toEqual({ status: 'refused', reason: 'already_expired' });
+    expect(
+      await inObjectAt(at, instance =>
+        instance.signIdToken(id, fixtureRpcAuth('signer', 'signIdToken', SIGNER))
+      )
+    ).toEqual({ status: 'refused', reason: 'already_expired' });
+  });
+
+  it('refuses ID-token claim sets a relying party must never see', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const cases = [
+      [idClaims({ aud: 'gateway' }), 'invalid_claims'],
+      [idClaims({ aud: 'kilo-cli' }), 'invalid_claims'],
+      [idClaims({ iat: now, exp: now + 601 }), 'invalid_claims'],
+      [idClaims({ iat: now, exp: now }), 'invalid_claims'],
+      [idClaims({ extra: 'claim' }), 'invalid_claims'],
+      [idClaims({ scope: 'gateway:models.read' }), 'invalid_claims'],
+      [idClaims({ amr: [] }), 'invalid_claims'],
+      [idClaims({ at_hash: 'xsZZrUssMXjL3FBlzoSh2g' }), 'invalid_claims'],
+      [idClaims({ at_hash: undefined }), 'invalid_claims'],
+      [idClaims({ nonce: '' }), 'invalid_claims'],
+      [idClaims({ nonce: 'a'.repeat(513) }), 'invalid_claims'],
+      [idClaims({ nonce: 'line\nbreak' }), 'invalid_claims'],
+      [idClaims({ email_verified: undefined }), 'invalid_claims'],
+      [idClaims({ email: undefined }), 'invalid_claims'],
+      [idClaims({ iss: 'https://uts.kiloapps.io' }), 'issuer_mismatch'],
+      [idClaims({ iat: now - 120, exp: now + 300 }), 'issued_at_out_of_range'],
+      [idClaims({ iat: now - 30, exp: now }), 'already_expired'],
+      [idClaims({ iat: now + 59, exp: now + 659 }), 'expires_too_late'],
+    ] as const;
+    for (const [input, reason] of cases) {
+      expect(
+        await signer().signIdToken(input, fixtureRpcAuth('signer', 'signIdToken', SIGNER)),
+        JSON.stringify(input)
+      ).toEqual({ status: 'refused', reason });
+    }
+  });
+
+  it('refuses a caller whose RPC auth names another method', async () => {
+    expect(
+      await signer().signIdToken(idClaims(), fixtureRpcAuth('signer', 'signMany', SIGNER))
+    ).toEqual({ status: 'refused', reason: 'unauthorized' });
+  });
+});
+
 describe('rotation', () => {
   it('rotates by alarm, publishes the new next key at once, and keeps the retired key 70 minutes', async () => {
     const start = await storedState();
@@ -375,7 +499,7 @@ function pauseSigning() {
   const sign = crypto.subtle.sign.bind(crypto.subtle);
   let paused = false;
   const spy = vi.spyOn(crypto.subtle, 'sign').mockImplementation(async (...args) => {
-    if (!paused && args[1].algorithm.name === 'Ed25519') {
+    if (!paused && args[1].algorithm.name === 'ML-DSA-87') {
       paused = true;
       entered.resolve();
       await resume.promise;

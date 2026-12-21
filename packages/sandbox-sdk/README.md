@@ -48,6 +48,24 @@ confirm admission, reuse the original idempotency key to retry the same command.
 Canceling the SDK request stops the wait. Use `spawn` and the returned
 process handle to signal a durable process.
 
+Use `sandbox.terminals.create({ cols, rows })` to open an interactive login
+shell, then `terminal.connect({ onData })` to attach. The connection sends input
+with `write` and window sizes with `resize`. Its `closed` promise says how the
+connection ended: `exited` carries the shell's exit status, `reauthenticate`
+needs a new credential, `replaced` means another client attached, `not_found`
+means the terminal is gone, and `disconnected` can reconnect to the same
+terminal. Output written while no client is attached (the newest 64 KiB) arrives
+first on the next connect. A terminal with no client for 10 minutes, or open for
+24 hours, is closed.
+Terminals need a WebSocket that sends request headers: Node.js 22 or later, Bun
+or Deno. Pass the `webSocket` client option in another runtime.
+
+The package installs a `kilo-sandbox` command. `kilo-sandbox ssh <sandbox-id>`
+opens a shell in the sandbox in your terminal. It reads the credential from
+`KILO_SANDBOX_TOKEN`, or from `--token-file` on every request, so a long session
+can reconnect after you refresh the file. Pass `--org` for an organization
+credential and `--terminal <id>` to attach to a terminal that is still open.
+
 Supply a model when creating a chat or sending a message. Use
 `chat.waitTurn(messageId)` to wait for a turn result. Use `chat.events`
 to drain the event feed or follow it until the chat is idle. An expired cursor
@@ -62,3 +80,13 @@ revision, and scope to `sandbox.changeFile(path, revision, { scope })`.
 Environment build log cursors are numbers. Use
 `client.environments.getBuild(environmentId, buildId)` to read an immutable
 build record.
+## Isolated repository preflight
+
+For an explicitly admitted development organization, call `client.sandboxes.preflight()` with
+`repositoryPolicy: 'isolated-read-only'` and exactly one GitHub repository with an explicit branch. Use the same body and
+organization for `client.sandboxes.create()` only after verifying that preflight echoed the expected
+policy, managed provider, organization and repository. Use the returned `model` for chat requests.
+Preflight does not allocate or reserve compute. When stopping a sandbox with this policy, pass
+the same `idempotencyKey` to `sandbox.stop()` until it confirms the targeted allocation stopped.
+See the [Sandbox v1 qualification contract](../../docs/factory-workflow-rollout.md#isolated-repository-sandboxes)
+for supported Git operations, runtime prerequisites and fail-closed behavior.

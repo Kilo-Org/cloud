@@ -22,6 +22,8 @@ import {
   branchSelectionFields,
   gitAuthorSchema,
   sessionAttachMcpServersSchema,
+  worktreeDeletePayloadSchema,
+  type WorktreeDeletePayload,
 } from './sandbox-control-protocol.js';
 import {
   sessionTerminalClosePayloadSchema,
@@ -34,6 +36,7 @@ import { PreviewServicesScanSchema } from './preview-services.js';
 import { controlPlaneWorktreeGitFrameSchema } from './worktree-git-operations.js';
 import { bitbucketReviewTargetSchema } from './bitbucket-review-target.js';
 import { AssistantUnknownSubtypeSchema } from './assistant-unknown-subtype.js';
+import { sandboxTerminalIdSchema, sandboxTerminalSizeSchema } from './sandbox-terminal-protocol.js';
 
 const cloudAgentWorktreeIdSchema = z.templateLiteral(['worktree_', z.uuid()]);
 
@@ -133,6 +136,29 @@ export const reviewPublicationSummaryWriteSchema = z.enum([
   'attempted_exit_nonzero',
 ]);
 export type ReviewPublicationSummaryWrite = z.infer<typeof reviewPublicationSummaryWriteSchema>;
+
+/**
+ * The bounded error class of a Bitbucket summary write that exited nonzero. It
+ * comes from the trusted provider CLI's own fixed `bb: <code>` token, a shell or
+ * file marker, or an exit status of 126 or 127 (`environment_error`), never from
+ * raw command output. An unrecognized token, or output with no marker and another
+ * exit status, is `unknown`.
+ */
+export const reviewPublicationSummaryWriteErrorClassSchema = z.enum([
+  'diffstat_limit',
+  'comment_list_limit',
+  'invalid_input',
+  'summary_exists',
+  'comment_not_owned',
+  'head_or_state_refusal',
+  'provider_status',
+  'provider_unavailable',
+  'environment_error',
+  'unknown',
+]);
+export type ReviewPublicationSummaryWriteErrorClass = z.infer<
+  typeof reviewPublicationSummaryWriteErrorClassSchema
+>;
 
 /**
  * Event name the wrapper uses inside `session.events` to report one GitHub
@@ -295,14 +321,17 @@ export const CONTROL_PLANE_FAILURE_REASON_VALUES = [
   'preparation_timeout',
   'preparation_cancelled',
   'workspace_setup_failed',
+  'factory_authorization_unavailable',
   'credential_upgrade_required',
   'repository_access_failed',
   'github_repository_access_denied',
+  'github_integration_mismatch',
   'github_installation_token_rejected',
   'github_ip_allow_list',
   'agent_unavailable',
   'billing_blocked',
   'billing_unavailable',
+  'compute_admission_unavailable',
   'container_limit_reached',
   'account_blocked',
   'invalid_configuration',
@@ -553,6 +582,43 @@ export type ControlPlaneReviewPublicationTarget = z.infer<
   typeof controlPlaneReviewPublicationTargetSchema
 >;
 
+/**
+ * Workspace fields materialized once per shared runtime, split into the
+ * environment fields and the runtime profile fields the wrapper applies.
+ * This canonical partition drives both strict schemas and every projection.
+ */
+export const WORKSPACE_ENV_FIELDS = [
+  'env',
+  'secretEnvKeys',
+  'setupCommands',
+  'startCommands',
+  'environmentSetupCommandCount',
+] as const;
+
+export const RUNTIME_PROFILE_FIELDS = [
+  'runtimeSkills',
+  'runtimeInstructions',
+  'runtimeAgents',
+  'builtinAgents',
+  'modelContextLimits',
+  'webSearchDisabled',
+  'webSearchProvider',
+  'kiloCommands',
+] as const;
+
+export const WORKSPACE_CONFIG_FIELDS = [
+  'mcp',
+  ...WORKSPACE_ENV_FIELDS,
+  ...RUNTIME_PROFILE_FIELDS,
+] as const;
+
+type WorkspaceConfigField = (typeof WORKSPACE_CONFIG_FIELDS)[number];
+type WorkspaceConfigFieldMask = { [K in WorkspaceConfigField]: true };
+
+const workspaceConfigFieldMask = Object.fromEntries(
+  WORKSPACE_CONFIG_FIELDS.map(field => [field, true])
+) as WorkspaceConfigFieldMask;
+
 const routeSpecObjectSchema = z
   .object({
     sessionId: z.string().min(1),
@@ -590,6 +656,7 @@ const routeSpecObjectSchema = z
       .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
       .optional(),
     worktreeRecovery: worktreeRecoverySchema.optional(),
+    freshAllocation: z.literal(true).optional(),
     cloudWakeup: z.enum(['stay-awake', 'snapshot']).optional(),
     workspaceSnapshot: z
       .object({
@@ -685,43 +752,11 @@ export const controlPlaneRouteSpecSchema =
   routeSpecObjectSchema.superRefine(checkRootsInsideDirectory);
 
 /** Fields that one shared runtime applies once, from its first live attachment. */
-export const workspaceConfigSchema = routeSpecObjectSchema
-  .pick({
-    mcp: true,
-    env: true,
-    secretEnvKeys: true,
-    setupCommands: true,
-    startCommands: true,
-    environmentSetupCommandCount: true,
-    runtimeSkills: true,
-    runtimeInstructions: true,
-    runtimeAgents: true,
-    builtinAgents: true,
-    modelContextLimits: true,
-    webSearchDisabled: true,
-    webSearchProvider: true,
-    kiloCommands: true,
-  })
-  .strict();
+export const workspaceConfigSchema = routeSpecObjectSchema.pick(workspaceConfigFieldMask).strict();
 export type WorkspaceConfig = z.infer<typeof workspaceConfigSchema>;
 
 export const attachmentSpecSchema = routeSpecObjectSchema
-  .omit({
-    mcp: true,
-    env: true,
-    secretEnvKeys: true,
-    setupCommands: true,
-    startCommands: true,
-    environmentSetupCommandCount: true,
-    runtimeSkills: true,
-    runtimeInstructions: true,
-    runtimeAgents: true,
-    builtinAgents: true,
-    modelContextLimits: true,
-    webSearchDisabled: true,
-    webSearchProvider: true,
-    kiloCommands: true,
-  })
+  .omit(workspaceConfigFieldMask)
   .strict()
   .superRefine(checkRootsInsideDirectory);
 export type AttachmentSpec = z.infer<typeof attachmentSpecSchema>;
@@ -1214,6 +1249,9 @@ export const controlPlaneDeliverResultSchema = z.enum([
   'sent',
   'not_ready',
   'compute_not_entitled',
+  'compute_admission_unavailable',
+  'factory_authorization_denied',
+  'factory_authorization_unavailable',
 ]);
 
 export const controlPlaneSessionRefPayloadSchema = z
@@ -1283,6 +1321,13 @@ export const controlPlaneAnswerPayloadSchema = z
   .object({
     sessionId: z.string().min(1),
     reply: controlPlaneAnswerReplySchema,
+    factory: z
+      .strictObject({
+        grantId: z.uuid(),
+        attemptId: z.string().min(1),
+        allocationId: z.string().min(1),
+      })
+      .optional(),
   })
   .strict();
 
@@ -1359,12 +1404,14 @@ export const controlPlaneDispatchResultSchema = z.union([
  * again. Callers must keep the interaction and offer a retry. `invalid` means
  * the reply itself carries nothing to send (an empty question selection), so
  * the interaction still waits and the same reply can be replaced by a real
- * answer; it is not the terminal result.
+ * answer; it is not the terminal result. `not_found` means the session has no
+ * metadata, so the caller can report a missing session without reading it first.
  */
 export const controlPlaneAnswerResultSchema = z.union([
   controlPlaneDispatchResultSchema,
   z.literal('retry'),
   z.literal('invalid'),
+  z.literal('not_found'),
 ]);
 
 export const controlPlaneStatusResultSchema = z
@@ -1407,12 +1454,15 @@ export const controlPlaneGitSigningSchema = z
   .strict();
 export type ControlPlaneGitSigning = z.infer<typeof controlPlaneGitSigningSchema>;
 
+/** The production Cloud Agent MCP endpoint. */
+export const CLOUD_AGENT_MCP_URL = 'https://mcp.kiloapps.io/mcp';
+
 /**
  * The production MCP endpoint, or a development endpoint the sandbox can reach: a local one for
  * Docker, or the dev quick tunnel (`dev/local/scripts/start-public-tunnels.ts`) for remote VMs.
  */
 export const controlPlaneCloudAgentMcpUrlSchema = z.union([
-  z.literal('https://mcp.kiloapps.io/mcp'),
+  z.literal(CLOUD_AGENT_MCP_URL),
   z
     .string()
     .regex(/^http:\/\/(?:localhost|127\.0\.0\.1|host\.docker\.internal)(?::\d{1,5})?\/mcp$/),
@@ -1559,6 +1609,12 @@ const controlPlaneHelloFrameSchema = z
      * Git environment. A wrapper without it never receives `git.signing`.
      */
     supportsGitSigning: z.literal(true).optional(),
+    /**
+     * Optional capability: the wrapper runs sandbox v1 interactive terminals. A
+     * wrapper without it never receives `sandbox.terminal.*`. The wrapper sends
+     * no terminal frame of its own, so the Worker does not echo it.
+     */
+    sandboxTerminals: z.literal(true).optional(),
   })
   .strict();
 
@@ -1759,6 +1815,15 @@ export const CONTROL_PLANE_GIT_FAILURE_BRANCHES = [
   'checkout_conflict',
   'unmatched',
 ] as const;
+/** Bounded text class of an unmatched clone or checkout refusal. */
+export const CONTROL_PLANE_GIT_FAILURE_CLASSES = [
+  'repository_not_found',
+  'tls_or_handshake',
+  'transport',
+  'local_worktree',
+  'other',
+] as const;
+export type ControlPlaneGitFailureClass = (typeof CONTROL_PLANE_GIT_FAILURE_CLASSES)[number];
 
 /**
  * The wrapper git classifier's closed decision for a failure frame. Every value
@@ -1777,6 +1842,8 @@ export const controlPlaneGitFailureSchema = z
     termination: z.enum(CONTROL_PLANE_GIT_FAILURE_TERMINATIONS),
     /** Parsed from "The requested URL returned error: NNN". */
     httpStatus: z.number().int().min(100).max(599).optional(),
+    /** Bounded text class of the unmatched output; absent from older wrappers. */
+    errorClass: z.enum(CONTROL_PLANE_GIT_FAILURE_CLASSES).optional(),
   })
   .strict();
 export type ControlPlaneGitFailure = z.infer<typeof controlPlaneGitFailureSchema>;
@@ -1839,6 +1906,7 @@ const controlPlaneSessionAnswerFrameSchema = z
     type: z.literal('session.answer'),
     sessionId: z.string().min(1),
     reply: controlPlaneAnswerReplySchema,
+    factory: z.literal(true).optional(),
   })
   .strict();
 
@@ -1964,19 +2032,11 @@ const controlPlaneWorktreeResultFrameSchema = z.discriminatedUnion('ok', [
  * Worktree-deletion payload (R2, spec §6 "Billing, credentials and deletion").
  * Both deletion requests answer with the shared `worktree.result` frame.
  */
-export const controlPlaneWorktreeDeletionPayloadSchema = z
-  .object({
-    worktreeId: cloudAgentWorktreeIdSchema,
-    directory: z.string().min(1).max(1024),
-    sessionIds: z.array(z.string().startsWith('ses_').length(30)),
-  })
-  .strict();
-
 const controlPlaneWorktreePrepareDeletionFrameSchema = z
   .object({
     type: z.literal('worktree.prepareDeletion'),
     requestId: z.string().min(1).max(128),
-    payload: controlPlaneWorktreeDeletionPayloadSchema,
+    payload: worktreeDeletePayloadSchema,
   })
   .strict();
 
@@ -1984,7 +2044,7 @@ const controlPlaneWorktreeDeleteFrameSchema = z
   .object({
     type: z.literal('worktree.delete'),
     requestId: z.string().min(1).max(128),
-    payload: controlPlaneWorktreeDeletionPayloadSchema,
+    payload: worktreeDeletePayloadSchema,
   })
   .strict();
 
@@ -2436,6 +2496,50 @@ const controlPlaneSandboxProcessStartFrameSchema = z
   })
   .strict();
 
+/** Starts one PTY shell; idempotent for a live terminal with the same ID. */
+const controlPlaneSandboxTerminalCreateFrameSchema = z
+  .object({
+    type: z.literal('sandbox.terminal.create'),
+    requestId: z.string().min(1).max(128),
+    terminalId: sandboxTerminalIdSchema,
+    ...sandboxTerminalSizeSchema.shape,
+    cwd: sandboxCommandFields.cwd,
+    env: sandboxCommandFields.env,
+  })
+  .strict();
+
+/**
+ * Asks the wrapper to dial back to the Worker with a single-use capability. The
+ * wrapper answers after the dial-back socket is open, so the DO can pair it.
+ */
+const controlPlaneSandboxTerminalConnectFrameSchema = z
+  .object({
+    type: z.literal('sandbox.terminal.connect'),
+    requestId: z.string().min(1).max(128),
+    terminalId: sandboxTerminalIdSchema,
+    capability: z.string().regex(/^[a-f0-9]{64}$/),
+  })
+  .strict();
+
+const controlPlaneSandboxTerminalCloseFrameSchema = z
+  .object({
+    type: z.literal('sandbox.terminal.close'),
+    requestId: z.string().min(1).max(128),
+    terminalId: sandboxTerminalIdSchema,
+  })
+  .strict();
+
+/**
+ * Hangs up every terminal, as a stop does before it captures the disk: each attached client gets
+ * the exit message. The wrapper answers once every shell has exited.
+ */
+const controlPlaneSandboxTerminalCloseAllFrameSchema = z
+  .object({
+    type: z.literal('sandbox.terminal.close_all'),
+    requestId: z.string().min(1).max(128),
+  })
+  .strict();
+
 const controlPlaneSandboxProcessSignalFrameSchema = z
   .object({
     type: z.literal('sandbox.process.signal'),
@@ -2669,6 +2773,10 @@ export const controlPlaneWrapperFrameSchema = z.discriminatedUnion('type', [
   controlPlaneSandboxFileWriteChunkFrameSchema,
   controlPlaneSandboxFileWriteEndFrameSchema,
   controlPlaneSandboxFileDataFrameSchema,
+  controlPlaneSandboxTerminalCreateFrameSchema,
+  controlPlaneSandboxTerminalConnectFrameSchema,
+  controlPlaneSandboxTerminalCloseFrameSchema,
+  controlPlaneSandboxTerminalCloseAllFrameSchema,
   controlPlaneSandboxResultFrameSchema,
 ]);
 
@@ -2750,9 +2858,7 @@ export type ControlPlaneWorktreeSummaryFrame = z.infer<
 >;
 export type ControlPlaneWorktreeGitFrame = z.infer<typeof controlPlaneWorktreeGitFrameSchema>;
 export type ControlPlaneWorktreeResultFrame = z.infer<typeof controlPlaneWorktreeResultFrameSchema>;
-export type ControlPlaneWorktreeDeletionPayload = z.infer<
-  typeof controlPlaneWorktreeDeletionPayloadSchema
->;
+export type ControlPlaneWorktreeDeletionPayload = WorktreeDeletePayload;
 export type ControlPlaneWorktreePrepareDeletionFrame = z.infer<
   typeof controlPlaneWorktreePrepareDeletionFrameSchema
 >;
@@ -2825,8 +2931,24 @@ export type ControlPlaneSandboxFileWriteEndFrame = z.infer<
 export type ControlPlaneSandboxFileDataFrame = z.infer<
   typeof controlPlaneSandboxFileDataFrameSchema
 >;
+export type ControlPlaneSandboxTerminalCreateFrame = z.infer<
+  typeof controlPlaneSandboxTerminalCreateFrameSchema
+>;
+export type ControlPlaneSandboxTerminalConnectFrame = z.infer<
+  typeof controlPlaneSandboxTerminalConnectFrameSchema
+>;
+export type ControlPlaneSandboxTerminalCloseFrame = z.infer<
+  typeof controlPlaneSandboxTerminalCloseFrameSchema
+>;
+export type ControlPlaneSandboxTerminalCloseAllFrame = z.infer<
+  typeof controlPlaneSandboxTerminalCloseAllFrameSchema
+>;
 export type ControlPlaneSandboxResultFrame = z.infer<typeof controlPlaneSandboxResultFrameSchema>;
 export type ControlPlaneSandboxRequestFrame =
+  | ControlPlaneSandboxTerminalCreateFrame
+  | ControlPlaneSandboxTerminalConnectFrame
+  | ControlPlaneSandboxTerminalCloseFrame
+  | ControlPlaneSandboxTerminalCloseAllFrame
   | ControlPlaneSandboxPrepareFrame
   | ControlPlaneSandboxChangesFrame
   | ControlPlaneSandboxProcessStartFrame

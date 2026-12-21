@@ -5,7 +5,9 @@ import {
   UTS_DEVICE_DECISION_PATH,
   UTS_DEVICE_SIGN_OUT_PATH,
   UTS_DEVICE_VERIFICATION_PATH,
+  UTS_END_SESSION_PATH,
   UTS_INTROSPECT_PATH,
+  UTS_PAR_PATH,
   UTS_PASSKEY_OPTIONS_PATH,
   UTS_PASSKEY_STEP_UP_PATH,
   UTS_PASSKEY_VERIFY_PATH,
@@ -15,13 +17,16 @@ import {
   UTS_SECRET_CRUD_CONFIRM_PATH,
   UTS_SECRET_CRUD_CONFIRM_START_PATH,
   UTS_SIGNED_IN_PATH,
+  UTS_SWITCH_ACCOUNT_PATH,
   UTS_TOKEN_PATH,
   UTS_TICKETS_PATH,
 } from '@kilocode/uts-contracts';
 import { brokerProofFromEnv } from '@kilocode/sts-contracts';
+import type { AccessTokenKeys } from '../account/bearer';
 import { shardAccessTokenKeys } from '../signer-keys';
 import { type AttestationService, attestationService } from '../attest/gate';
 import { attestationAccess } from '../attest/store';
+import { type ClientAttesters, clientAttesters } from '../attest/client-attestation';
 import { webClientKeys } from '../bff/client-auth';
 import type { WebClientDeps } from '../bff/deps';
 import type { HandleWindows } from '../bff/limits';
@@ -33,7 +38,15 @@ import type { ExchangeService } from '../exchange/endpoint';
 import { newExchangeWindows } from '../exchange/limits';
 import { grantsAccess, identityStoreBinding } from '../grants/binding';
 import type { GrantsAccess } from '../grants/store';
+import { createIdentityStoreSession, withIdentityStore } from '../db/client';
 import { handleHomeWidgetExchange } from '../home-widget/exchange';
+import {
+  handleClientCredentialsGrant,
+  handleIdJagGrant,
+  handleWorkloadOidcGrant,
+  serviceAccountStatus,
+  type WorkloadOidcStoreAccess,
+} from '../oidc-exchange/http-handler';
 import type { MintOptions } from '../http';
 import { delegationPepper, runtimeDelegations } from '../exchange/delegations';
 import { type FeedPublish, feedPublisher } from '../revocation/publish';
@@ -53,8 +66,8 @@ import {
 import { emailSignIn, platformFetch } from '../signin/email/delivery';
 import { turnstileCheck } from '../signin/email/turnstile';
 import { handleEmailRequest } from '../signin/email/routes';
-import { signInChoices } from '../signin/flows';
-import { signInResolver, signUpCreator } from '../signin/lazy-import';
+import { type SignInMethods, signInChoices } from '../signin/flows';
+import { signInLinker, signInResolver, signUpCreator } from '../signin/lazy-import';
 import { requestSession, signInHandoff } from '../signin/handoff';
 import { anonymousWriteRetryAfter } from '../signin/limits';
 import { handleNativeSignInRequest } from '../signin/native/routes';
@@ -67,6 +80,7 @@ import {
 } from '../signin/pages';
 import { handlePasskeyOptions, handlePasskeyVerify } from '../signin/passkey/ceremonies';
 import { handlePasskeyStepUpPage } from '../signin/passkey-step-up';
+import { handleSwitchAccount } from '../signin/switch-account';
 import {
   handleSecretCrudConfirmFinish,
   secretCrudChallengeLookup,
@@ -74,7 +88,7 @@ import {
   handleSecretCrudConfirmStart,
 } from '../signin/secret-crud-confirm';
 import { logMisconfigured, signInConfigFor } from '../signin/providers/config';
-import { ssoConnectionCard, ssoConnectionOf, ssoDispatchOf } from '../signin/providers/flow-store';
+import { ssoConnectionOf, ssoDispatchOf } from '../signin/providers/flow-store';
 import { handleProviderRequest } from '../signin/providers/routes';
 import { providerSignInAccess } from '../signin/providers/store';
 import { handleSsoRequest } from '../signin/sso/routes';
@@ -93,8 +107,18 @@ import { clientMetadataFetchBudget } from '../third-party/metadata';
 import { type ThirdPartyAccess, thirdPartyAccess } from '../third-party/store';
 import { memoizeOrgsDirectory, memoizeSsoAuthority } from '../sso-authority/cache';
 import { ssoAuthorityForConnection, type AuthorityPorts } from '../sso-authority/ports';
-import { stsOrgsDirectory, stsSignInOrgAdmission, stsSsoAuthority } from '../sso-authority/sts';
-import { type SignerAccess, signerAccess } from '../token/mint';
+import {
+  stsOrgsDirectory,
+  stsServiceAccountCreator,
+  stsSignInOrgAdmission,
+  stsSsoAuthority,
+} from '../sso-authority/sts';
+import {
+  type IdTokenSignerAccess,
+  type SignerAccess,
+  idTokenSignerAccess,
+  signerAccess,
+} from '../token/mint';
 import {
   securityPrincipalResolver,
   workGrantLinkValidator,
@@ -102,10 +126,19 @@ import {
 import { workSources } from '../workflow-grants/work-source-store';
 import { classifyFailure, temporarilyUnavailable } from './errors';
 import { type AuthorizationHandoff, handleAuthorize } from './authorize';
+import { handleEndSession } from './end-session';
 import { handleIntrospect } from './introspect';
+import { handlePushedAuthorization } from './par';
+import type { SealKey } from './pushed-request';
 import { handleRevoke } from './revoke';
 import { type DeviceCodeGrant, handleToken } from './token-endpoint';
-import { type TokenRefusals, tokenRefusalAccess } from './refusals';
+import {
+  type DpopNonceRead,
+  type DpopNonceState,
+  readDpopNonce,
+  withDpopNonce,
+} from './dpop-nonce';
+import { type TokenRefusals, tokenRefusalWriter } from './refusals';
 
 /**
  * The RFC 8628 device grant: its token-endpoint hook and its pages where the user-code secret is
@@ -143,6 +176,13 @@ export type OAuthDeps = {
   /** The denied rows of refused grants (`src/oauth/refusals.ts`). */
   refusals: TokenRefusals;
   sign: SignerAccess;
+  /**
+   * Signs an OIDC ID Token with the grant's signer object. Absent only in a test that wires no
+   * signer for it: an OIDC code exchange then fails closed.
+   */
+  signIdToken?: IdTokenSignerAccess;
+  /** The signer key set, which checks the `id_token_hint` of `/logout` (src/oauth/end-session). */
+  signerKeys: AccessTokenKeys;
   /** The scope registry the endpoints enforce: `UTS_SCOPE_REGISTRY` in every deployed Worker. */
   scopes: ScopeRegistry;
   recordMintCompletion?: MintOptions['recordMintCompletion'];
@@ -151,22 +191,38 @@ export type OAuthDeps = {
   tickets: TicketDeps;
   /** The web BFF `kilo-web`: its token grants and the browser-session API (src/bff/). */
   web: WebClientDeps;
+  /** The trusted attesters of `UTS_CLIENT_ATTESTERS` (src/attest/client-attestation.ts). */
+  clientAttesters?: () => ClientAttesters;
   /** Third-party clients by their Client ID Metadata Document (src/third-party/clients.ts). */
   clients: ThirdPartyClients;
   /** The consents of the apps page (src/third-party/consent.ts). */
   thirdParty: ThirdPartyAccess;
   /** The RFC 8693 broker exchange; null until an STS token verifier is wired. */
   exchange: ExchangeService | null;
+  /** Optional identity-store access for Workload OIDC token exchange. */
+  workloadOidc?: WorkloadOidcStoreAccess;
   /**
    * The secret-reading deps, built on first use in the request, so the refresh, revocation,
    * introspection, ticket and browser-session routes never wait for STS.
    */
   secretDeps: () => Promise<SecretDeps>;
   /**
+   * The DPoP server-nonce handling of `/token`, `/introspect` and `/tickets`, read on first use in
+   * the request (src/oauth/dpop-nonce.ts). Absent in a test that wires none: nonces are off.
+   */
+  dpopNonce?: DpopNonceRead;
+  /**
    * The sign-in store alone, for the passkey-options route, which reads the secret-built
    * sign-in methods only for the device step-up's `no_passkey` answer and so loads them lazily.
    */
   signInStore: SignInAccess;
+  /**
+   * Runs a POST /token grant handler in the request's identity-store reuse scope so consecutive
+   * statements share one pg.Client. Absent for standalone callers.
+   */
+  withStoreScope?: <Result>(work: () => Promise<Result>) => Promise<Result>;
+  /** Ends the request's held identity-store connection before an external HTTP or DO RPC call. */
+  releaseStore?: () => void;
 };
 
 /** The OAuth endpoints are served only where the identity store is bound. */
@@ -211,6 +267,7 @@ export function oauthService(
 ): OAuthService {
   const binding = identityStoreBinding(env);
   if (binding.kind === 'unprovisioned') return binding;
+  const session = createIdentityStoreSession(binding.connectionString, ctx);
   const scopes = options.scopes;
   const signer = options.signer ?? signerAccess(env, config, ctx);
   // The live organization authority and list, read from Web under this environment's STS scopes.
@@ -218,74 +275,79 @@ export function oauthService(
   // WorkOS flow read `liveSso` so a change on Web's side is observed at once.
   const liveSso =
     options.ssoAuthority ??
-    stsSsoAuthority(env.STS, config, ctx, brokerProofFromEnv(env, 'uts', config.environment));
+    stsSsoAuthority(env.STS, config, ctx, () => brokerProofFromEnv(env, 'uts', config.environment));
   // Every authorization decision reads this memo, so a failed read is the answer: no stale
   // authority serves a mint, refresh, exchange, ticket or consent.
   const sso = memoizeSsoAuthority(liveSso);
   const freshOrgs =
     options.orgsDirectory ??
-    stsOrgsDirectory(env.STS, config, ctx, brokerProofFromEnv(env, 'uts', config.environment));
+    stsOrgsDirectory(env.STS, config, ctx, () =>
+      brokerProofFromEnv(env, 'uts', config.environment)
+    );
   const orgs = memoizeOrgsDirectory(freshOrgs);
   const ports: AuthorityPorts = { orgs, sso };
-  const thirdParty = thirdPartyAccess(binding.connectionString, ctx, freshOrgs, sso);
-  const signInStore = signInAccess(binding.connectionString, ctx, sso, {
+  const thirdParty = thirdPartyAccess(binding.connectionString, ctx, freshOrgs, sso, session);
+  const signInOptions = {
     freshSso: liveSso,
     freshOrgs,
     personalDomainSsoMode: config.personalDomainSsoMode ?? 'observe',
-  });
-  const methodStore = providerSignInAccess(binding.connectionString, ctx, sso, {
-    freshSso: liveSso,
-    orgs: freshOrgs,
-    ...(options.orgsDirectory === undefined
-      ? {
-          signInOrgAdmission: stsSignInOrgAdmission(
-            env.STS,
-            config,
-            ctx,
-            brokerProofFromEnv(env, 'uts', config.environment)
-          ),
-        }
-      : {}),
-  });
+  };
+  const signInStore = signInAccess(binding.connectionString, ctx, sso, signInOptions, session);
+  const methodStore = providerSignInAccess(
+    binding.connectionString,
+    ctx,
+    sso,
+    {
+      freshSso: liveSso,
+      orgs: freshOrgs,
+      ...(options.orgsDirectory === undefined
+        ? {
+            signInOrgAdmission: stsSignInOrgAdmission(env.STS, config, ctx, () =>
+              brokerProofFromEnv(env, 'uts', config.environment)
+            ),
+          }
+        : {}),
+    },
+    session
+  );
 
-  const signupJa4 = signupJa4Access(binding.connectionString, ctx);
+  const signupJa4 = signupJa4Access(binding.connectionString, ctx, session);
   const handoff = options.authorizationHandoff;
   const publish = feedPublisher(env, config, ctx);
   const buildSecretDeps = async (): Promise<SecretDeps> => {
     const read = await secrets();
     const settings = signInConfigFor(env, read, config);
     const geoHashKey = read.status === 'read' ? read.values.CLIENT_GEO_HASH_KEY : undefined;
-    const resolve = signInResolver(
-      env.STS,
-      config,
-      ctx,
+    const resolve = signInResolver(env.STS, config, ctx, () =>
       brokerProofFromEnv(env, 'uts', config.environment)
     );
-    const create = signUpCreator(
-      env.STS,
-      config,
-      ctx,
+    const create = signUpCreator(env.STS, config, ctx, () =>
+      brokerProofFromEnv(env, 'uts', config.environment)
+    );
+    const link = signInLinker(env.STS, config, ctx, () =>
       brokerProofFromEnv(env, 'uts', config.environment)
     );
     const signIn: SignInDeps = {
       config,
       signIn: signInStore,
-      secretCrudChallenge: secretCrudChallengeLookup(
-        env.STS,
+      withStoreScope: work => session.scope(work),
+      releaseStore: () => session.release(),
+      secretCrudChallenge: secretCrudChallengeLookup(env.STS, () =>
         brokerProofFromEnv(env, 'uts', config.environment)
       ),
       methods: {
         config,
         settings,
         store: methodStore,
+        background: work => ctx.waitUntil(session.track(work)),
         signupJa4,
         resolve,
         create,
+        link,
         // A live read, bounded to one authority call and no database connection: the device
         // approval page asks it only where it will offer the SSO recovery.
         ssoStartAvailable: async domain => (await ssoConnectionOf(liveSso, domain)) !== undefined,
         ssoDispatchOf: domain => ssoDispatchOf(sso, domain),
-        ssoConnectionCard: connectionId => ssoConnectionCard(liveSso, connectionId),
         ssoAuthorityOf: connectionId => ssoAuthorityForConnection(liveSso, connectionId),
         ...(geoHashKey === undefined ? {} : { clientGeoHashKey: geoHashKey }),
         ...(settings.mail.status === 'on'
@@ -309,9 +371,24 @@ export function oauthService(
       },
     };
     const secret = userCodeSecret(read);
+    const createServiceAccount =
+      env.STS !== undefined
+        ? stsServiceAccountCreator(env.STS, config, ctx, () =>
+            brokerProofFromEnv(env, 'uts', config.environment)
+          )
+        : undefined;
     const signInPages = signInHandoff(
       signIn,
-      consentStep({ config, thirdParty, scopes }, signIn.methods)
+      consentStep(
+        {
+          config,
+          thirdParty,
+          scopes,
+          orgs: ports.orgs,
+          ...(createServiceAccount === undefined ? {} : { createServiceAccount }),
+        },
+        signIn.methods
+      )
     );
     return {
       signIn,
@@ -333,32 +410,43 @@ export function oauthService(
         env,
         read,
         config,
-        attestationAccess(binding.connectionString, ctx)
+        attestationAccess(binding.connectionString, ctx, session)
       ),
     };
   };
   let secretDeps: Promise<SecretDeps> | null = null;
+  let dpopNonceState: Promise<DpopNonceState> | null = null;
+  const dpopNonce: DpopNonceRead = () => {
+    dpopNonceState ??= readDpopNonce(env, config);
+    return dpopNonceState;
+  };
+  const grantOptions = { personalDomainSsoMode: config.personalDomainSsoMode ?? 'observe' };
   const service: Extract<OAuthService, { kind: 'ready' }> = {
     kind: 'ready',
     deps: {
       config,
       ports,
-      grants: grantsAccess(binding.connectionString, ctx, ports, {
-        personalDomainSsoMode: config.personalDomainSsoMode ?? 'observe',
-      }),
+      withStoreScope: work => session.scope(work),
+      releaseStore: () => session.release(),
+      grants: grantsAccess(binding.connectionString, ctx, ports, grantOptions, session),
       refusals: {
-        write: tokenRefusalAccess(binding.connectionString, ctx),
-        background: work => ctx.waitUntil(work),
+        write: tokenRefusalWriter(session.access),
+        background: work => ctx.waitUntil(session.track(work)),
         windows: tokenRefusalWindows,
         now: Date.now,
       },
       sign: signer,
+      signIdToken: idTokenSignerAccess(env, config, ctx),
+      signerKeys: shardAccessTokenKeys(env, config),
       scopes,
       publish,
+      workloadOidc: work => withIdentityStore(binding.connectionString, ctx, work),
       tickets: {
         config,
         tickets: ticketAccess(binding.connectionString, ctx, ports, config.personalDomainSsoMode),
+        dpopNonce,
       },
+      clientAttesters: () => clientAttesters(env),
       web: {
         config,
         keys: () => webClientKeys(env),
@@ -368,6 +456,8 @@ export function oauthService(
         publish,
         windows: handleWindows,
         now: Date.now,
+        // Only `method-add` reads it, so every other browser-session call never waits for STS.
+        sealKey: async () => sealKeyOf((await service.deps.secretDeps()).signIn.methods),
       },
       clients: thirdPartyClients({
         store: thirdParty,
@@ -376,6 +466,8 @@ export function oauthService(
         failures: metadataFailures,
         budget: metadataBudget,
         fetchRetryAfter: address => anonymousWriteRetryAfter(address, 'client_metadata_fetch'),
+        publish,
+        releaseStore: () => session.release(),
       }),
       thirdParty,
       exchange:
@@ -393,16 +485,10 @@ export function oauthService(
               get work() {
                 return {
                   store: workSources(binding.connectionString, ctx, ports),
-                  resolvePrincipal: securityPrincipalResolver(
-                    env.STS,
-                    config,
-                    ctx,
+                  resolvePrincipal: securityPrincipalResolver(env.STS, config, ctx, () =>
                     brokerProofFromEnv(env, 'uts', config.environment)
                   ),
-                  validateLink: workGrantLinkValidator(
-                    env.STS,
-                    config,
-                    ctx,
+                  validateLink: workGrantLinkValidator(env.STS, config, ctx, () =>
                     brokerProofFromEnv(env, 'uts', config.environment)
                   ),
                 };
@@ -419,6 +505,7 @@ export function oauthService(
         secretDeps ??= buildSecretDeps();
         return secretDeps;
       },
+      dpopNonce,
       signInStore,
     },
   };
@@ -441,9 +528,13 @@ async function handlePasskeysPage(request: Request, deps: SignInDeps): Promise<R
     return pageMethodNotAllowed(UTS_PASSKEYS_PAGE_PATH);
   }
   try {
-    return (await requestSession(request, deps)) === null
-      ? signInPage(signInChoices(deps.methods, request, UTS_PASSKEYS_PAGE_PATH))
-      : passkeysPage(deps.config.relyingParty.rpId, appProfileHref(deps.config.environment));
+    const session = await requestSession(request, deps);
+    if (session === null) {
+      return signInPage(signInChoices(deps.methods, request, UTS_PASSKEYS_PAGE_PATH));
+    }
+    const { rpId } = deps.config.relyingParty;
+    const signal = await deps.signIn(store => store.readPasskeySignal(session.accountId, rpId));
+    return passkeysPage(rpId, appProfileHref(deps.config.environment), signal);
   } catch (error) {
     return unavailablePage(
       classifyFailure(error, 'passkeys_page') === 'retryable',
@@ -481,14 +572,16 @@ function servedDevice(device: DeviceService): ServedDevice | 'unavailable' | nul
 }
 
 /**
- * The sign-in pages, their JSON calls, the provider, SSO and email routes, the authorization
- * endpoint and the device pages: the routes that read the runtime secrets before they answer.
+ * The sign-in pages, their JSON calls, the provider, SSO and email routes, the authorization and
+ * pushed authorization request endpoints and the device pages: the routes that read the runtime
+ * secrets before they answer.
  */
 function readsSecrets(pathname: string): boolean {
   return (
     pathname.startsWith('/signin/') ||
     pathname.startsWith('/confirm/') ||
     pathname === UTS_AUTHORIZE_PATH ||
+    pathname === UTS_PAR_PATH ||
     pathname === UTS_DEVICE_AUTHORIZATION_PATH ||
     pathname === UTS_DEVICE_VERIFICATION_PATH ||
     pathname === UTS_DEVICE_DECISION_PATH ||
@@ -502,13 +595,42 @@ export function isOAuthPath(pathname: string): boolean {
     pathname === UTS_REVOKE_PATH ||
     pathname === UTS_INTROSPECT_PATH ||
     pathname === UTS_TICKETS_PATH ||
+    pathname === UTS_END_SESSION_PATH ||
     isBrowserSessionPath(pathname) ||
     readsSecrets(pathname)
   );
 }
 
+/**
+ * The server seal key of `/authorize`, `/par` and the `method-add` handoff: absent only where it
+ * is not configured; while STS gave no usable bundle it is `unavailable`, and each answers a
+ * retryable 503.
+ */
+function sealKeyOf(methods: SignInMethods): SealKey | undefined {
+  if (methods.emailHashKey !== undefined) return { status: 'on', key: methods.emailHashKey };
+  return methods.settings.emailHashKey.status === 'unavailable'
+    ? { status: 'unavailable' }
+    : undefined;
+}
+
 /** The response for an endpoint, or null when `pathname` names none that is served. */
 export async function handleOAuthRequest(
+  request: Request,
+  pathname: string,
+  deps: OAuthDeps
+): Promise<Response | null> {
+  const dpopEndpoint = await handleDpopEndpoint(request, pathname, deps);
+  if (dpopEndpoint !== null) {
+    // RFC 9449 section 8: every answer of a DPoP endpoint hands the client a fresh nonce.
+    if (deps.dpopNonce === undefined) return dpopEndpoint;
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    return await withDpopNonce(dpopEndpoint, await deps.dpopNonce(), nowSeconds);
+  }
+  return await handleOtherOAuthRequest(request, pathname, deps);
+}
+
+/** The endpoints that verify a first-party DPoP proof; null for any other path. */
+async function handleDpopEndpoint(
   request: Request,
   pathname: string,
   deps: OAuthDeps
@@ -523,13 +645,59 @@ export async function handleOAuthRequest(
           handleWebClientToken(tokenRequest, grantType, params, deps.web),
         homeWidgetGrant: (tokenRequest, params) =>
           handleHomeWidgetExchange(tokenRequest, params, deps),
+        ...(deps.workloadOidc
+          ? {
+              workloadOidcGrant: (tokenRequest, params) =>
+                handleWorkloadOidcGrant(
+                  tokenRequest,
+                  params,
+                  deps,
+                  deps.workloadOidc as WorkloadOidcStoreAccess
+                ),
+              idJagGrant: (tokenRequest, params) =>
+                handleIdJagGrant(
+                  tokenRequest,
+                  params,
+                  deps,
+                  deps.workloadOidc as WorkloadOidcStoreAccess
+                ),
+              clientCredentialsGrant: (tokenRequest, params) =>
+                handleClientCredentialsGrant(
+                  tokenRequest,
+                  params,
+                  deps,
+                  deps.workloadOidc as WorkloadOidcStoreAccess
+                ),
+              workloadOidcExchange: {
+                withStore: deps.workloadOidc as WorkloadOidcStoreAccess,
+                isServiceAccountActive: serviceAccountStatus(deps),
+              },
+            }
+          : {}),
       });
-    case UTS_REVOKE_PATH:
-      return await handleRevoke(request, deps);
     case UTS_INTROSPECT_PATH:
       return await handleIntrospect(request, deps);
     case UTS_TICKETS_PATH:
       return await handleTicketIssue(request, deps.tickets);
+    default:
+      return null;
+  }
+}
+
+async function handleOtherOAuthRequest(
+  request: Request,
+  pathname: string,
+  deps: OAuthDeps
+): Promise<Response | null> {
+  if (pathname === UTS_REVOKE_PATH) return await handleRevoke(request, deps);
+  if (pathname === UTS_END_SESSION_PATH) {
+    return await handleEndSession(request, {
+      config: deps.config,
+      keys: deps.signerKeys,
+      clients: deps.clients,
+      signInStore: deps.signInStore,
+      publish: deps.publish,
+    });
   }
   if (!readsSecrets(pathname)) {
     return await handleBrowserSessionRequest(request, pathname, deps.web);
@@ -561,15 +729,27 @@ export async function handleOAuthRequest(
     (await handleEmailRequest(request, pathname, signIn.methods)) ??
     (await handleSignUpRequest(request, pathname, signIn.methods));
   if (signInMethod !== null) return signInMethod;
+  const sealKey = sealKeyOf(signIn.methods);
   switch (pathname) {
     case UTS_SIGNED_IN_PATH:
       return await handleSignedInPage(request, signIn);
     case UTS_AUTHORIZE_PATH:
-      return await handleAuthorize(request, { ...deps, ...secret });
+      return await handleAuthorize(request, {
+        ...deps,
+        ...secret,
+        ...(sealKey === undefined ? {} : { sealKey }),
+      });
+    case UTS_PAR_PATH:
+      // Served only where pushed requests can be sealed, as the metadata lists it.
+      if (sealKey === undefined) return null;
+      if (sealKey.status === 'unavailable') return temporarilyUnavailable();
+      return await handlePushedAuthorization(request, { ...deps, ...secret }, sealKey.key);
     case UTS_PASSKEY_VERIFY_PATH:
       return await handlePasskeyVerify(request, signIn);
     case UTS_PASSKEY_STEP_UP_PATH:
       return await handlePasskeyStepUpPage(request, signIn);
+    case UTS_SWITCH_ACCOUNT_PATH:
+      return await handleSwitchAccount(request, signIn, deps.publish);
     case UTS_PASSKEYS_PAGE_PATH:
       return await handlePasskeysPage(request, signIn);
     case UTS_SECRET_CRUD_CONFIRM_PATH:

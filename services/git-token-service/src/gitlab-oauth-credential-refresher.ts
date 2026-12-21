@@ -11,10 +11,12 @@ import { z } from 'zod';
 import {
   GitLabCredentialCrypto,
   type GitLabCredentialCryptoEnv,
+  type GitLabCredentialDecryptionResult,
+  type GitLabCredentialSeals,
 } from './gitlab-credential-crypto.js';
 import type { GitLabOAuthCredentialRefresher as GitLabOAuthCredentialRefresherContract } from './gitlab-credential-service.js';
 import { readBoundedJsonBody } from './lib/bounded-read.js';
-import { readGitTokenServiceSecret } from './secrets';
+import { readGitTokenServiceSecret, type GitTokenServiceSecretsEnv } from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   claimRefreshLease,
@@ -22,10 +24,11 @@ import {
   releaseRefreshLease,
 } from './lib/oauth-refresh-lease.js';
 
-type GitLabOAuthCredentialRefresherEnv = GitLabCredentialCryptoEnv & {
-  HYPERDRIVE?: Hyperdrive;
-  GITLAB_CLIENT_ID?: string;
-};
+type GitLabOAuthCredentialRefresherEnv = GitLabCredentialCryptoEnv &
+  GitTokenServiceSecretsEnv & {
+    HYPERDRIVE?: Hyperdrive;
+    GITLAB_CLIENT_ID?: string;
+  };
 
 type RefreshInput = Parameters<GitLabOAuthCredentialRefresherContract['refresh']>[0];
 type RefreshResult = Awaited<ReturnType<GitLabOAuthCredentialRefresherContract['refresh']>>;
@@ -84,7 +87,26 @@ type RefreshInputs = {
   refreshToken: string;
 };
 
-type RefreshPhase = { status: 'refresh'; inputs: RefreshInputs } | RefreshResult;
+/**
+ * The stored credential is current (fresh, or another attempt already refreshed it).
+ * Its access token is unwrapped after the transaction, so no Cloud KMS call runs in it.
+ */
+type CurrentCredential = { status: 'current'; credential: LoadedRefreshRow['credential'] };
+type RefreshPhase =
+  | { status: 'refresh'; inputs: RefreshInputs }
+  | CurrentCredential
+  | RefreshResult;
+/** Secrets of the candidate row, unwrapped before the exchange lease is claimed. */
+type PreopenedSecrets = {
+  refresh: GitLabCredentialDecryptionResult;
+  clientSecret: GitLabCredentialDecryptionResult | null;
+};
+type OAuthSecretKind = 'access' | 'refresh' | 'oauth-client-secret';
+const TOKEN_SECRET_KINDS: readonly OAuthSecretKind[] = ['access', 'refresh'];
+const OAUTH_SECRET_KINDS: readonly OAuthSecretKind[] = [
+  ...TOKEN_SECRET_KINDS,
+  'oauth-client-secret',
+];
 
 async function readBoundedJson(response: Response): Promise<unknown> {
   const stream = response.body;
@@ -123,7 +145,7 @@ export class GitLabOAuthCredentialRefresher implements GitLabOAuthCredentialRefr
     } = {},
     private readonly ctx?: SecretsExecutionContext
   ) {
-    this.crypto = dependencies.crypto ?? new GitLabCredentialCrypto(env, ctx);
+    this.crypto = dependencies.crypto ?? new GitLabCredentialCrypto(env);
   }
 
   /**
@@ -138,18 +160,50 @@ export class GitLabOAuthCredentialRefresher implements GitLabOAuthCredentialRefr
     const now = (this.dependencies.now ?? (() => new Date()))();
     const attemptId = newRefreshLeaseAttemptId();
     try {
-      const phase = await db.transaction(tx => this.readRefreshPhase(tx, input, now, attemptId));
-      if (phase.status !== 'refresh') return phase;
-
-      const refreshed = await this.requestOAuthRefresh({
-        instanceUrl: phase.inputs.instanceUrl,
-        clientId: phase.inputs.clientId,
-        clientSecret: phase.inputs.clientSecret,
-        refreshToken: phase.inputs.refreshToken,
-      });
-      return await db.transaction(tx =>
-        this.commitRefresh(tx, input, phase.inputs, refreshed, now, attemptId)
-      );
+      // Every Cloud KMS call runs before the exchange lease is claimed and outside any
+      // transaction: wrapping the next generation's DEKs (GitLab rotates the refresh
+      // token on use, so a failure after the exchange would discard the new grant) and
+      // unwrapping the candidate's refresh token and custom client secret. KMS latency
+      // inside the lease would eat the window the exchange needs.
+      const candidate = input.credential;
+      const [prepared, refresh, clientSecret] = await Promise.all([
+        this.crypto.prepareSeals({
+          scheme: GITLAB_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
+          aads: this.nextVersionAads(
+            candidate,
+            input,
+            candidate.oauth_client_secret_encrypted ? OAUTH_SECRET_KINDS : TOKEN_SECRET_KINDS
+          ),
+        }),
+        this.decryptOAuthSecret(candidate, input, 'refresh'),
+        candidate.oauth_client_secret_encrypted
+          ? this.decryptOAuthSecret(candidate, input, 'oauth-client-secret')
+          : null,
+      ]);
+      if (prepared.status !== 'available') return { status: 'temporarily_unavailable' };
+      try {
+        const phase = await db.transaction(tx =>
+          this.readRefreshPhase(tx, input, now, attemptId, { refresh, clientSecret })
+        );
+        if (phase.status === 'current') {
+          return await this.readCurrentCredential(phase.credential, input);
+        }
+        if (phase.status !== 'refresh') return phase;
+        const refreshed = await this.requestOAuthRefresh({
+          instanceUrl: phase.inputs.instanceUrl,
+          clientId: phase.inputs.clientId,
+          clientSecret: phase.inputs.clientSecret,
+          refreshToken: phase.inputs.refreshToken,
+        });
+        const committed = await db.transaction(tx =>
+          this.commitRefresh(tx, input, phase.inputs, refreshed, now, attemptId, prepared.seals)
+        );
+        return committed.status === 'current'
+          ? await this.readCurrentCredential(committed.credential, input)
+          : committed;
+      } finally {
+        prepared.seals.wipe();
+      }
     } catch {
       return { status: 'temporarily_unavailable' };
     }
@@ -221,7 +275,8 @@ export class GitLabOAuthCredentialRefresher implements GitLabOAuthCredentialRefr
     tx: WorkerTransaction,
     input: RefreshInput,
     now: Date,
-    attemptId: string
+    attemptId: string,
+    preopened: PreopenedSecrets
   ): Promise<RefreshPhase> {
     const lease = {
       kind: 'platform-oauth-credential' as const,
@@ -230,7 +285,7 @@ export class GitLabOAuthCredentialRefresher implements GitLabOAuthCredentialRefr
     const loaded = await this.loadRefreshRow(tx, input);
     if (!loaded) return { status: 'reconnect_required' };
     if (!this.shouldRefresh(loaded.credential, input, now)) {
-      return this.readCurrentCredential(loaded.credential, input);
+      return { status: 'current', credential: loaded.credential };
     }
 
     // Only the attempt that holds the exchange lease may use the refresh token:
@@ -250,14 +305,25 @@ export class GitLabOAuthCredentialRefresher implements GitLabOAuthCredentialRefr
     if (!current || !this.shouldRefresh(current.credential, input, now)) {
       await releaseRefreshLease(tx, { ...lease, attemptId });
       return current
-        ? this.readCurrentCredential(current.credential, input)
+        ? { status: 'current', credential: current.credential }
         : { status: 'reconnect_required' };
     }
 
     const { credential, metadata, instanceUrl } = current;
-    const refreshToken = credential.refresh_token_encrypted
-      ? await this.decryptOAuthSecret(credential, input, 'refresh')
-      : { status: 'unreadable' as const };
+    // The secrets were unwrapped before the lease from the candidate row; a row that no
+    // longer stores exactly those ciphertexts changed concurrently, so give the lease
+    // back rather than unwrap inside it.
+    const candidate = input.credential;
+    if (
+      credential.id !== candidate.id ||
+      credential.credential_version !== candidate.credential_version ||
+      credential.refresh_token_encrypted !== candidate.refresh_token_encrypted ||
+      credential.oauth_client_secret_encrypted !== candidate.oauth_client_secret_encrypted
+    ) {
+      await releaseRefreshLease(tx, { ...lease, attemptId });
+      return { status: 'temporarily_unavailable' };
+    }
+    const refreshToken = preopened.refresh;
     if (refreshToken.status !== 'available') {
       await releaseRefreshLease(tx, { ...lease, attemptId });
       return refreshToken.status === 'temporarily_unavailable'
@@ -272,10 +338,10 @@ export class GitLabOAuthCredentialRefresher implements GitLabOAuthCredentialRefr
         await releaseRefreshLease(tx, { ...lease, attemptId });
         return { status: 'reconnect_required' };
       }
-      const customSecret = await this.decryptOAuthSecret(credential, input, 'oauth-client-secret');
-      if (customSecret.status !== 'available') {
+      const customSecret = preopened.clientSecret;
+      if (customSecret?.status !== 'available') {
         await releaseRefreshLease(tx, { ...lease, attemptId });
-        return customSecret.status === 'temporarily_unavailable'
+        return customSecret?.status === 'temporarily_unavailable'
           ? { status: 'temporarily_unavailable' }
           : { status: 'reconnect_required' };
       }
@@ -307,8 +373,9 @@ export class GitLabOAuthCredentialRefresher implements GitLabOAuthCredentialRefr
     inputs: RefreshInputs,
     refreshed: OAuthProviderRefreshResult,
     now: Date,
-    attemptId: string
-  ): Promise<RefreshResult> {
+    attemptId: string,
+    seals: GitLabCredentialSeals
+  ): Promise<RefreshResult | CurrentCredential> {
     await tx.execute(
       sql`SELECT pg_advisory_xact_lock(hashtextextended(${`gitlab-integration:${input.parent.integrationId}`}, 0))`
     );
@@ -332,8 +399,9 @@ export class GitLabOAuthCredentialRefresher implements GitLabOAuthCredentialRefr
     if (credential.credential_version !== inputs.credential.credential_version) {
       // A concurrent refresh committed new secrets while this request waited on
       // the token endpoint. Its credential is current and healthy, so return it
-      // instead of racing the version fence below.
-      return this.readCurrentCredential(credential, input);
+      // instead of racing the version fence below (its access token is unwrapped after
+      // this transaction).
+      return { status: 'current', credential };
     }
 
     if (refreshed.status === 'invalid_grant') {
@@ -355,36 +423,30 @@ export class GitLabOAuthCredentialRefresher implements GitLabOAuthCredentialRefr
     if (refreshed.status !== 'available') return { status: 'temporarily_unavailable' };
 
     const nextVersion = credential.credential_version + 1;
-    const [accessTokenEncrypted, refreshTokenEncrypted, clientSecretEncrypted] = await Promise.all([
-      this.encryptOAuthSecret(
-        refreshed.data.access_token,
-        credential,
-        input,
-        'access',
-        nextVersion
-      ),
-      this.encryptOAuthSecret(
-        refreshed.data.refresh_token,
-        credential,
-        input,
-        'refresh',
-        nextVersion
-      ),
-      inputs.metadata.client_id
-        ? this.encryptOAuthSecret(
-            inputs.clientSecret,
-            credential,
-            input,
-            'oauth-client-secret',
-            nextVersion
-          )
-        : Promise.resolve(null),
-    ]);
-    if (
-      accessTokenEncrypted.status !== 'available' ||
-      refreshTokenEncrypted.status !== 'available' ||
-      (clientSecretEncrypted !== null && clientSecretEncrypted.status !== 'available')
-    ) {
+    // Every secret this generation stores must have been prepared under the locked
+    // row's identity; a seal prepared for a kind this write does not store goes unused.
+    const expectedAads = this.nextVersionAads(
+      credential,
+      input,
+      inputs.metadata.client_id ? OAUTH_SECRET_KINDS : TOKEN_SECRET_KINDS
+    );
+    if (Object.entries(expectedAads).some(([kind, aad]) => seals.aads[kind] !== aad)) {
+      return { status: 'temporarily_unavailable' };
+    }
+    let accessTokenEncrypted: string;
+    let refreshTokenEncrypted: string;
+    let clientSecretEncrypted: string | null;
+    try {
+      // Local AES-GCM only: no Cloud KMS call runs under the integration lock.
+      [accessTokenEncrypted, refreshTokenEncrypted, clientSecretEncrypted] = await Promise.all([
+        seals.seal('access', refreshed.data.access_token),
+        seals.seal('refresh', refreshed.data.refresh_token),
+        inputs.metadata.client_id
+          ? seals.seal('oauth-client-secret', inputs.clientSecret)
+          : Promise.resolve(null),
+      ]);
+    } catch {
+      // The lease release above commits; the stored generation stays untouched.
       return { status: 'temporarily_unavailable' };
     }
     const expiresAt = new Date(
@@ -393,12 +455,10 @@ export class GitLabOAuthCredentialRefresher implements GitLabOAuthCredentialRefr
     const [updated] = await tx
       .update(platform_oauth_credentials)
       .set({
-        access_token_encrypted: accessTokenEncrypted.ciphertext,
+        access_token_encrypted: accessTokenEncrypted,
         access_token_expires_at: expiresAt,
-        refresh_token_encrypted: refreshTokenEncrypted.ciphertext,
-        ...(clientSecretEncrypted
-          ? { oauth_client_secret_encrypted: clientSecretEncrypted.ciphertext }
-          : {}),
+        refresh_token_encrypted: refreshTokenEncrypted,
+        ...(clientSecretEncrypted ? { oauth_client_secret_encrypted: clientSecretEncrypted } : {}),
         credential_version: nextVersion,
         last_used_at: now.toISOString(),
       })
@@ -515,25 +575,25 @@ export class GitLabOAuthCredentialRefresher implements GitLabOAuthCredentialRefr
     });
   }
 
-  private encryptOAuthSecret(
-    plaintext: string,
+  /** The AAD of each secret the refreshed generation (`credential_version + 1`) stores. */
+  private nextVersionAads(
     credential: z.infer<typeof GitLabOAuthCredentialRowSchema>,
     input: RefreshInput,
-    kind: 'access' | 'refresh' | 'oauth-client-secret',
-    credentialVersion: number
-  ) {
-    return this.crypto.encrypt({
-      plaintext,
-      scheme: GITLAB_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
-      aad: buildGitLabOAuthCredentialAad({
-        credentialId: credential.id,
-        integrationId: credential.platform_integration_id,
-        providerBaseUrl: credential.provider_base_url,
-        owner: input.owner,
-        authorizedByUserId: credential.authorized_by_user_id,
-        credentialVersion,
+    kinds: readonly OAuthSecretKind[]
+  ): Record<string, string> {
+    return Object.fromEntries(
+      kinds.map(kind => [
         kind,
-      }),
-    });
+        buildGitLabOAuthCredentialAad({
+          credentialId: credential.id,
+          integrationId: credential.platform_integration_id,
+          providerBaseUrl: credential.provider_base_url,
+          owner: input.owner,
+          authorizedByUserId: credential.authorized_by_user_id,
+          credentialVersion: credential.credential_version + 1,
+          kind,
+        }),
+      ])
+    );
   }
 }

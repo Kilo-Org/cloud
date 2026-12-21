@@ -181,6 +181,7 @@ async function serviceBearer(scope: string, workload = 'web'): Promise<string> {
 
 function env(extra: object = {}) {
   return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     STS_ENVIRONMENT: 'production',
     HYPERDRIVE: { connectionString: 'postgres://fixture.invalid' },
     STS: testSts({ NEXTAUTH_SECRET: secretRead }),

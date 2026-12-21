@@ -226,8 +226,8 @@
   },
   "login": {
     "welcome": "Baga nagaan dhufte",
+    "subtitle": "Gara Kilo itti fufuuf seeni.",
     "logo": "Mallattoo Kilo",
-    "openSignInPageInBrowser": "Fuula seensaa biraawzarii keessatti bani",
     "organizationUsesSso": "Dhaabbanni kee seensa yeroo tokkoo fayyadama.",
     "continueWithSso": "SSO fayyadamuun itti fufi",
     "useDifferentEmail": "Imeelii biraa fayyadami",
@@ -241,11 +241,6 @@
     "codeArrivalHint": "Teessoon kun ulaagaalee yoo guute, koodiin daqiiqaa tokko keessatti dhufa.",
     "verifyCode": "Koodii mirkaneessi",
     "resendCode": "Koodii irra deebi'ii ergi",
-    "termsPrefix": "Itti fufuun, kanneen keenya armaan gadiitti walii galta: ",
-    "termsInSentence": "Ulaagaalee tajaajilaa",
-    "terms": "Ulaagaalee",
-    "termsConnector": " fi ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Filannoowwan seensaa dabalataa",
     "passkeyCancelled": "Furtuu seenitiin seenuun haqame. Irra deebi'ii yaali.",
     "passkeyNotFound": "Meeshaa kanaaf furtuu seenii hin olkaa'amne. Kanaa mannaa Apple, Google ykn imeelii keetiin seeni.",
@@ -258,7 +253,8 @@
     "codeSent": "Koodiin ergame",
     "pleaseEnterEmail": "Teessoo imeelii kee galchi.",
     "signInCodeField": "Koodii seensaa",
-    "or": "ykn"
+    "or": "ykn",
+    "termsLeadIn": "Itti fufuun, kanneen armaan gadii walii galta:"
   },
   "pendingLink": {
     "description": "Herregni tokko duraanuu {{email}} fayyadama. {{provider}} dabaluuf mala seensaa isaa keessaa tokkoon seeni.",
@@ -377,13 +373,6 @@
     },
     "signInMethods": {
       "title": "Malawwan seensaa",
-      "unlink": "Addaan kuti",
-      "unlinkProvider": "{{provider}} addaan kuti",
-      "unlinkTitle": "{{provider}} addaan kuttaa?",
-      "unlinkMessage": "Kana booda {{provider}}-n seenuu hin dandeessu. Malawwan kee biroon akkuma jiranitti turu.",
-      "unlinked": "{{provider}} addaan citeera",
-      "lastMethod": "Mala seensaa kee qofa addaan kuttuu hin dandeessu. Dursee mala biraa walqabsiisi.",
-      "notLinked": "{{provider}} herrega kee irraa addaan citeera.",
       "linkAnother": "Dhiyeessaa biraa walqabsiisi",
       "linkAnotherSubtitle": "Fuula herregoota walqabatanii kilo.ai irratti bana",
       "emptyTitle": "Malli seensaa hin jiru",
@@ -3337,11 +3326,9 @@
     "aiProvidersTitle": "Dhiyeessitoota moodela AI",
     "gatewayTitle": "Kilo Gateway (sirna duubaa keenya)",
     "crashReportingTitle": "Tasa cufamuu gabaasuu",
-    "crashReportingNote": "Qoodinsa filannoo yoo bante malee gabaasotni tasa cufamuu suuraa iskiriinii hin hammatan (gadi ilaali). Caasaa sadarkaa qaamota iskiriinii kee gonkumaa hin galmeessinu.",
+    "crashReportingNote": "Gabaasotni tasa cufamuu suuraa iskiriinii yookiin caasaa sadarkaa qaamota iskiriinii kee gonkumaa hin hammatan.",
     "productAnalyticsTitle": "Xiinxala fayyadama oomishaa",
     "productAnalyticsNote": "Qabiyyeen gaaffii yookaan marii gara xiinxala fayyadama oomishaatti hin ergamu.",
-    "errorScreenshotsTitle": "Suuraalee iskiriinii dogoggoraa fi galmee turtii irra deebisuu",
-    "errorScreenshotsNote": "Wanti kamiyyuu ergamuun dura barreeffamnii fi suuraaleen meeshaa kee irratti dhokfamu.",
     "installAttributionTitle": "Madda fe'iinsaa",
     "voiceTranscriptionTitle": "Sagalee barreeffamatti jijjiiruu",
     "retentionPrefix": "Yeroon odeeffannoon itti kuufamu, mirgoonni kee fi odeeffannoon quunnamtii asitti ibsamaniiru:",
@@ -3379,12 +3366,6 @@
     "productAnalyticsWhat": "Taateewwan appilikeeshinii (banuu, fuulota ilaalaman, fayyadama amalootaa), gosa meeshaa, gosa appilikeeshinii.",
     "productAnalyticsWhy": "Raawwii appilikeeshinii safaruu fi amaloonni akkamitti akka itti fayyadamaman hubachuuf.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Suuraalee iskiriinii yeroo dogoggorri uumamu kaafaman fi galmeewwan turtiiwwan muraasaa, qabiyyeen isaanii dhokfame.",
-    "errorScreenshotsWhy": "Yeroo rakkoon uumamu appilikeeshinichi maal akka agarsiise ilaaluuf.",
-    "performanceProfilingTitle": "Profaayilii dalagaa",
-    "performanceProfilingWhat": "Profaayilota CPU turtiiwwan muraasaa keessaa, maqaa dalagaa fi stack waamichaa dabalatee.",
-    "performanceProfilingWhy": "Koodii appilikeeshinii somoo dhiyeessu arguun sirreessuu.",
-    "performanceProfilingNote": "Profaayiloonni maqaa dalagaa fi stack waamichaa qofa qabu, gaaffii kee yookaan marii kee hin qabatan.",
     "installAttributionWhat": "Madda fe'iinsaa fi eenymmeessitoota duula beeksisaa.",
     "installAttributionWhy": "Karaaleen kam fayyadamtoota haaraa akka fidan hubachuuf.",
     "installAttributionWho": "AppsFlyer.",
@@ -3897,7 +3878,8 @@
     "signInTimedOut": "Yeroon seensaaf kenname darbeera. Irra deebi'ii yaali.",
     "tooManySignInAttempts": "Yaalii seensaa baay'etu godhame. Xiqqoo eegiitii irra deebi'ii yaali.",
     "emailLinkSent": "Ergaa seensa linkii teessoo imeelii keetti ergineerra. Seenuuf isa bani, ykn '$t(login.moreSignInOptions)' fayyadami.",
-    "emailCodesStopped": "Koodoonni seensaa yeroof teessoo imeelii kanaaf hin argaman. Linkii seensaa sanduuqa kee keessa jiru fayyadami ykn '$t(login.moreSignInOptions)' fayyadami."
+    "emailCodesStopped": "Koodoonni seensaa yeroof teessoo imeelii kanaaf hin argaman. Linkii seensaa sanduuqa kee keessa jiru fayyadami ykn '$t(login.moreSignInOptions)' fayyadami.",
+    "grantLimit": "Seensawwan hojii irra jiran baay'eetu jiru. app.kilo.ai/account/sessions irratti meeshaa tokko irraa bahiitii naannoo daqiiqaa 20 booda irra deebi'ii yaali."
   },
   "models": {
     "auto": {
@@ -4978,7 +4960,23 @@
     "historyPartialNotice": "Itti fayyadamni {{date}} dura jiru ammaaf hin argamu, kanaafuu waliigalli kun guutuu hin ta'u ni danda'a.",
     "historyNotBuiltNotice": "Seenaan itti fayyadamaa ammaaf hin argamu.",
     "viewDetails": "Bal'ina itti fayyadamaa ilaali",
-    "orgSelfEntryTitle": "Itti fayyadama kee"
+    "orgSelfEntryTitle": "Itti fayyadama kee",
+    "viewPicker": "Ilaalcha itti fayyadamaa",
+    "compute": {
+      "title": "Baasii kompiitii",
+      "groupPicker": "Baasii kompiitii gareessuu",
+      "byDay": "Guyyaadhaan",
+      "bySession": "Seeshiniidhaan",
+      "payerPersonal": "Herrega dhuunfaa",
+      "payerNotice": "Kaffalame: {{payer}}. Baasiin moodeelii addaatti tarreeffama. Guyyaan UTC fayyadama.",
+      "emptyTitle": "Yeroo kana keessa baasii kompiitii hin jiru.",
+      "truncated": "Baasiin dabalataa ni jira. Isaan ilaaluuf hangii yeroo gabaabaa filadhu.",
+      "sharedSession": "Kompiitii waliif qoodame yookaan kan hin ramadamne",
+      "unassignedMember": "Kan hin ramadamne",
+      "page": "Fuula {{page}} · Sararoota hanga 100",
+      "previous": "Kan duraa",
+      "next": "Kan itti aanu"
+    }
   },
   "integrations": {
     "title": "Walitti hidhamiinsota",
@@ -5246,5 +5244,24 @@
       "notifications": "beeksisa|akeekkachiisa",
       "privacy": "iccitii|xiinxala|hordoffii"
     }
+  },
+  "codingPlans": {
+    "title": "Karoorawwan Koodingii",
+    "profileSubtitle": "Galbiiwwan Karoora Koodingii kee ilaali",
+    "intro": "Karoora dhiyeessitootaa Kilo Credits tiin kaffalaman.",
+    "emptyTitle": "Karoorawwan Koodingii Hin Jiru",
+    "emptyDescription": "Karoorawwan Koodingii ati galmattu asitti mul'atu.",
+    "sectionLive": "Karoorawwan Hojii Irra Jiran",
+    "sectionEnded": "Karoorawwan Xumuraman",
+    "statusCanceled": "Haqame",
+    "priceMonthly": "{{amount}} ji'a tokkoof",
+    "priceForDays": "{{amount}} guyyaa {{days}} keessatti",
+    "billingDateEndedAt": "Xumurame",
+    "billingDateGraceExpires": "Eeyyamni Xumurama",
+    "billingDateAccessEnds": "Arganni Xumurama",
+    "billingDateRenewsAt": "Haaromsama",
+    "attentionPastDue": "Kaffaltiin deebi'ee dhiyaachuun {{date}} dura barbaachisa.",
+    "attentionPendingCancellation": "Arganni hanga {{date}}tti hojiirra jiraata.",
+    "staleRefresh": "Karoorawwan Koodingii kee haaromsuu hin dandeenye."
   }
 }

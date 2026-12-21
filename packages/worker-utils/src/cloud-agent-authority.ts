@@ -1,11 +1,14 @@
 import { z } from 'zod';
 import {
+  CLOUD_AGENT_SESSION_ID_PATTERN,
   cloudAgentSessionIdSchema,
   cloudAgentWorktreeIdSchema,
   isWorkspaceAnchorSessionId,
   MESSAGE_ID_PATTERN,
   sessionIdSchema,
+  toolDisplayModeSchema,
   workspaceAnchorSessionId,
+  WORKSPACE_SESSION_ID_PREFIX,
 } from '@kilocode/session-ingest-contracts';
 import { AttachmentsSchema } from './cloud-agent-attachments';
 import { CLOUD_AGENT_NEXT_AUDIENCE, KILO_API_AUDIENCE } from './internal-service-token-audiences';
@@ -22,8 +25,10 @@ export const PARENT_WORKSPACE_CALLBACK_URL = 'workspace:new-chat';
 export const WORKSPACE_SESSION_CALLBACK_PREFIX = 'workspace:';
 export const CLOUD_AGENT_STACK_TARGET_DENIED =
   'Stack target must be this workspace or a direct child workspace';
-const WORKSPACE_SESSION_CALLBACK_URL_PATTERN =
-  /^workspace:workspace_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+export { WORKSPACE_SESSION_ID_PREFIX };
+const WORKSPACE_SESSION_CALLBACK_URL_PATTERN = new RegExp(
+  String.raw`^workspace:${CLOUD_AGENT_SESSION_ID_PATTERN}$`
+);
 export const ParentWorkspaceCallbackTargetSchema = z
   .object({
     url: z.literal(PARENT_WORKSPACE_CALLBACK_URL),
@@ -223,16 +228,19 @@ const scopedChildOperations = {
   prepareSession: { kind: 'mutation', schema: scopedPrepareSessionSchema },
   listChildSessions: {
     kind: 'query',
+    workerManagement: true,
     schema: z
       .object({ limit: z.number().int().min(1).max(50).default(20), cursor: z.uuid().optional() })
       .strict(),
   },
   getSession: {
     kind: 'query',
+    workerManagement: true,
     schema: childTarget.extend({ stackOnWorktreeId: cloudAgentWorktreeIdSchema.optional() }),
   },
   getMessageResult: {
     kind: 'query',
+    workerManagement: true,
     schema: z
       .object({
         cloudAgentSessionId: cloudAgentSessionIdSchema,
@@ -243,19 +251,22 @@ const scopedChildOperations = {
   },
   interruptSession: {
     kind: 'mutation',
+    workerManagement: true,
     schema: z.object({ sessionId: cloudAgentSessionIdSchema }).strict(),
   },
   getSessionMessagesPage: {
     kind: 'query',
+    workerManagement: true,
     schema: childSessionTarget.extend({
       cursor: z.string().min(1).max(2048).optional(),
       limit: z.number().int().min(1).max(100).optional(),
       kiloSessionId: sessionIdSchema.optional(),
-      toolDisplay: z.enum(['full', 'preview']).optional(),
+      toolDisplay: toolDisplayModeSchema.optional(),
     }),
   },
   getSessionToolPartDetail: {
     kind: 'query',
+    workerManagement: true,
     schema: childSessionTarget.extend({
       kiloSessionId: sessionIdSchema.optional(),
       messageId: nativeId,
@@ -263,9 +274,10 @@ const scopedChildOperations = {
       callId: nativeId.optional(),
     }),
   },
-  getPendingInteractions: { kind: 'query', schema: childTarget },
+  getPendingInteractions: { kind: 'query', workerManagement: true, schema: childTarget },
   answerQuestion: {
     kind: 'mutation',
+    workerManagement: true,
     schema: childSessionTarget.extend({
       questionId: z.string().min(1),
       answers: z.array(z.array(z.string())),
@@ -273,28 +285,32 @@ const scopedChildOperations = {
   },
   rejectQuestion: {
     kind: 'mutation',
+    workerManagement: true,
     schema: childSessionTarget.extend({ questionId: z.string().min(1) }),
   },
-  listWorkspaceArtifacts: { kind: 'query', schema: childTarget },
+  listWorkspaceArtifacts: { kind: 'query', workerManagement: true, schema: childTarget },
   getWorkspaceArtifactDownloadUrl: {
     kind: 'query',
+    workerManagement: true,
     // The path rules belong to the procedure input. A scoped authority must not
     // turn an invalid path into a FORBIDDEN answer before that parsing runs.
     schema: childTarget.extend({ relativePath: z.string() }),
   },
   cancelQueuedMessage: {
     kind: 'mutation',
+    workerManagement: true,
     schema: childSessionTarget.extend({ messageId: z.string().regex(MESSAGE_ID_PATTERN) }),
   },
   createWorktreeChat: {
     kind: 'mutation',
+    workerManagement: true,
     schema: childTarget.extend({
       operationKey: z.uuid(),
       kiloSessionId: sessionIdSchema.optional(),
     }),
   },
-  syncWorktreeBranch: { kind: 'mutation', schema: branchOperationInput },
-  restackWorktreeBranch: { kind: 'mutation', schema: branchOperationInput },
+  syncWorktreeBranch: { kind: 'mutation', workerManagement: true, schema: branchOperationInput },
+  restackWorktreeBranch: { kind: 'mutation', workerManagement: true, schema: branchOperationInput },
   listGitHubRepositories: { kind: 'query', schema: discoveryInput },
   listGitLabRepositories: { kind: 'query', schema: discoveryInput },
   listBitbucketRepositories: { kind: 'query', schema: discoveryInput },
@@ -332,6 +348,9 @@ const scopedChildOperations = {
   },
   sendMessage: {
     kind: 'mutation',
+    // The worker management route keeps its legacy sendMessageV2 path name; the
+    // raw sendMessage path is a scoped operation, not a management procedure.
+    workerManagement: { path: 'sendMessageV2' },
     schema: z
       .object({
         cloudAgentSessionId: cloudAgentSessionIdSchema,
@@ -394,6 +413,62 @@ function environmentSetupAgentOperation(procedure: string) {
     ? environmentSetupAgentOperations[name as keyof typeof environmentSetupAgentOperations]
     : null;
 }
+
+type WorkerManagementMarker = true | { readonly path: string };
+
+type WorkerManagementPathOf<Name extends string, Operation> = Operation extends {
+  readonly workerManagement: true;
+}
+  ? Name
+  : Operation extends { readonly workerManagement: { readonly path: infer Path extends string } }
+    ? Path
+    : never;
+
+type WorkerManagedPaths<Operations> = {
+  [Name in keyof Operations & string]: WorkerManagementPathOf<Name, Operations[Name]>;
+}[keyof Operations & string];
+
+export type CloudAgentManagementPath =
+  | WorkerManagedPaths<typeof scopedChildOperations>
+  | WorkerManagedPaths<typeof environmentSetupChildOperations>;
+
+export type CloudAgentManagementProcedure = {
+  readonly base: string;
+  readonly kind: 'query' | 'mutation';
+};
+
+function workerManagementPath(
+  name: string,
+  operation: { readonly workerManagement?: WorkerManagementMarker }
+): string | null {
+  const marker = operation.workerManagement;
+  if (marker === undefined) return null;
+  return marker === true ? name : marker.path;
+}
+
+function collectManagementProcedures(
+  operations: Record<
+    string,
+    { readonly kind: 'query' | 'mutation'; readonly workerManagement?: WorkerManagementMarker }
+  >
+): [string, CloudAgentManagementProcedure][] {
+  const procedures: [string, CloudAgentManagementProcedure][] = [];
+  for (const [name, operation] of Object.entries(operations)) {
+    const path = workerManagementPath(name, operation);
+    if (path !== null) procedures.push([path, { base: name, kind: operation.kind }]);
+  }
+  return procedures;
+}
+
+/**
+ * The worker management routes have their base authority procedure and kind
+ * derived from the canonical child-operation registries, so a management path
+ * can never drift from the procedure the authority actually permits.
+ */
+export const cloudAgentManagementProcedures = Object.fromEntries([
+  ...collectManagementProcedures(scopedChildOperations),
+  ...collectManagementProcedures(environmentSetupChildOperations),
+]) as Record<CloudAgentManagementPath, CloudAgentManagementProcedure>;
 
 function isModelsListProcedure(procedure: string): boolean {
   return procedure === MODELS_LIST_PROCEDURE;

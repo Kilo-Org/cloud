@@ -1,10 +1,19 @@
 import { createExecutionContext } from 'cloudflare:test';
 import type { MintResult } from '@kilocode/sts-contracts';
-import { UTS_SIGN_IN_RESOLVE_SCOPE } from '@kilocode/uts-contracts';
+import {
+  UTS_SIGN_IN_CREATE_SCOPE,
+  UTS_SIGN_IN_LINK_PATH,
+  UTS_SIGN_IN_LINK_SCOPE,
+  UTS_SIGN_IN_RESOLVE_SCOPE,
+} from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Env } from '../../src/env';
-import { signInResolver } from '../../src/signin/lazy-import';
+import {
+  signInLinker as createSignInLinker,
+  signInResolver as createSignInResolver,
+  signUpCreator as createSignUpCreator,
+} from '../../src/signin/lazy-import';
 import { config } from '../runtime/test-env';
 
 /**
@@ -14,6 +23,19 @@ import { config } from '../runtime/test-env';
  */
 
 type StsBinding = NonNullable<Env['STS']>;
+
+type SignInResolverArgs = Parameters<typeof createSignInResolver>;
+function signInResolver(
+  binding: SignInResolverArgs[0],
+  config: SignInResolverArgs[1],
+  ctx: SignInResolverArgs[2]
+) {
+  return createSignInResolver(binding, config, ctx, {
+    key: 'synthetic-uts-signin-test-broker-key',
+    caller: 'uts',
+    environment: config.environment,
+  });
+}
 
 /** An STS binding that mints `answer`; its bundle is never read here. */
 function sts(answer: MintResult): StsBinding {
@@ -111,12 +133,43 @@ it('sends bound recovery beside the OAuth body and preserves Web’s explicit ac
   expect(init?.body).toBe(JSON.stringify(input));
 });
 
+it('names the step-up capability only for a caller that renders the providers Web names', async () => {
+  const providers = ['linkedin'];
+  const calls = standIn(() =>
+    Response.json({ outcome: 'mailbox_step_up', accountId: 'original-account', providers })
+  );
+  const resolve = signInResolver(
+    sts(issued('fixture-token', futureSeconds())),
+    config,
+    createExecutionContext()
+  );
+  const email = { provider: 'email' as const, subject: 'person@example.com' };
+  expect(await resolve(email, { oauthStepUp: true })).toEqual({
+    outcome: 'mailbox_step_up',
+    accountId: 'original-account',
+    providers,
+  });
+  await resolve(input, { mailboxRecovery: 'offer', oauthStepUp: true });
+  await resolve(input, { mailboxRecovery: 'offer' });
+  await resolve(email);
+  expect(calls.map(call => call.capabilities)).toEqual([
+    'mailbox_unverified,oauth_step_up_v1',
+    'mailbox_unverified,bound_mailbox_recovery_v1,oauth_step_up_v1',
+    'mailbox_unverified,bound_mailbox_recovery_v1',
+    'mailbox_unverified',
+  ]);
+});
+
 describe('lazy import failures', () => {
   it('logs a missing binding without calling Web', async () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const fetches = standIn(() => Response.json({ outcome: 'missing' }));
-    const resolve = signInResolver(undefined, config, createExecutionContext());
+    const proof = vi.fn(() => {
+      throw new Error('proof is required only with a broker binding');
+    });
+    const resolve = createSignInResolver(undefined, config, createExecutionContext(), proof);
     expect(await resolve(input)).toEqual({ outcome: 'retry' });
+    expect(proof).not.toHaveBeenCalled();
     expect(fetches).toEqual([]);
     const [line] = logged(errors);
     expect(line).toMatchObject({
@@ -384,5 +437,133 @@ describe('lazy import failures', () => {
       expect(await resolve(input)).toEqual(answer);
     }
     expect(errors.mock.calls).toEqual([]);
+  });
+});
+
+describe('signInLinker', () => {
+  const linkInput = {
+    accountId: 'web-account-1',
+    provider: 'github' as const,
+    subject: 'github-subject-1',
+    email: 'person@example.com',
+    emailVerified: true,
+    clientId: 'github-client',
+    observedAt: new Date().toISOString(),
+  };
+  const linker = () =>
+    createSignInLinker(
+      sts({
+        status: 'ok',
+        tokens: [
+          {
+            status: 'issued',
+            audience: 'web',
+            scope: UTS_SIGN_IN_LINK_SCOPE,
+            token: 'sts-link-token',
+            jti: 'jti-link',
+            expiresAt: futureSeconds(),
+          },
+        ],
+      }),
+      config,
+      createExecutionContext(),
+      {
+        key: 'synthetic-uts-signin-test-broker-key',
+        caller: 'uts',
+        environment: config.environment,
+      }
+    );
+
+  it('posts the exact link request to Web’s link route and hands back each answer', async () => {
+    const answers = [
+      { outcome: 'linked' },
+      { outcome: 'method_in_use' },
+      { outcome: 'provider_already_linked' },
+      { outcome: 'sso_required' },
+      { outcome: 'refused', reason: 'account_blocked' },
+    ] as const;
+    for (const answer of answers) {
+      const request = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json(answer));
+      expect(await linker()(linkInput)).toEqual(answer);
+      const [url, init] = request.mock.calls[0];
+      expect(String(url instanceof Request ? url.url : url)).toContain(UTS_SIGN_IN_LINK_PATH);
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer sts-link-token');
+      expect(init?.body).toBe(JSON.stringify(linkInput));
+      vi.restoreAllMocks();
+    }
+  });
+
+  it.each([
+    ['a 503 retry answer', () => Response.json({ outcome: 'retry' }, { status: 503 })],
+    ['a 200 retry answer', () => Response.json({ outcome: 'retry' })],
+    ['an unknown outcome', () => Response.json({ outcome: 'ready', accountId: 'x' })],
+    ['a body that is not JSON', () => new Response('<html>', { status: 200 })],
+  ])('answers retry and logs one line without the input for %s', async (_name, answer) => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    standIn(answer);
+    expect(await linker()(linkInput)).toEqual({ outcome: 'retry' });
+    const lines = logged(errors);
+    expect(lines).toEqual([expect.objectContaining({ event: 'uts.signin.link_failed' })]);
+    expect(JSON.stringify(lines)).not.toContain(linkInput.subject);
+    expect(JSON.stringify(lines)).not.toContain(linkInput.email);
+  });
+});
+
+describe('signUpCreator', () => {
+  const creator = () =>
+    createSignUpCreator(
+      sts({
+        status: 'ok',
+        tokens: [
+          {
+            status: 'issued',
+            audience: 'web',
+            scope: UTS_SIGN_IN_CREATE_SCOPE,
+            token: 'sts-create-token',
+            jti: 'jti-create',
+            expiresAt: futureSeconds(),
+          },
+        ],
+      }),
+      config,
+      createExecutionContext(),
+      {
+        key: 'synthetic-uts-signin-test-broker-key',
+        caller: 'uts',
+        environment: config.environment,
+      }
+    );
+
+  it('answers retry and logs the status when canceling a refused response body rejects', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    standIn(
+      () =>
+        new Response(
+          new ReadableStream({
+            cancel: () => Promise.reject(new Error('cancel failed')),
+          }),
+          { status: 503 }
+        )
+    );
+    expect(
+      await creator()({
+        provider: 'google',
+        subject: 'provider-subject-1',
+        email: 'person@example.com',
+        emailVerified: true,
+        admissionId: '00000000-0000-4000-8000-000000000001',
+        clientId: 'google-client',
+        clientIp: '192.0.2.1',
+      })
+    ).toEqual({ outcome: 'retry' });
+    const lines = logged(errors);
+    expect(lines).toEqual([
+      expect.objectContaining({
+        event: 'uts.signin.create_failed',
+        stage: 'http',
+        reason: 'status_503',
+      }),
+    ]);
+    expect(JSON.stringify(lines)).not.toContain('provider-subject-1');
   });
 });

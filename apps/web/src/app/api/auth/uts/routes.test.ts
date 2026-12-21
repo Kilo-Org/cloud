@@ -543,22 +543,29 @@ describe('UTS browser session routes', () => {
     expect(firstPair(response.headers.getSetCookie()[1] ?? '')).toMatch(/^kilo-web-binding-/);
   });
 
-  test('a loopback navigation through the Next dev bind starts at the registered Web origin', async () => {
-    const path = '/api/auth/uts/start?callbackPath=/profile';
-    const url = `http://0.0.0.0:3000${path}`;
-    const headers = {
-      host: 'localhost:3000',
-      'x-forwarded-host': 'localhost:3000',
-      'x-forwarded-proto': 'http',
-    };
-    const started = await start(navigation(url, headers));
-    expect(started.status).toBe(303);
-    const location = new URL(started.headers.get('Location') ?? '');
-    expect(`${location.origin}${location.pathname}`).toBe('http://localhost:8800/authorize');
-    expect(location.searchParams.get('redirect_uri')).toBe(REDIRECT_URI);
-    const cookies = started.headers.getSetCookie().map(firstPair);
-    expect(cookies.some(pair => pair.startsWith('kilo-web-binding-'))).toBe(true);
-  });
+  test.each(['0.0.0.0', '127.0.0.1'])(
+    'a navigation through the %s Next dev bind starts at the registered Web origin',
+    async bind => {
+      jest.replaceProperty(process, 'env', { ...process.env, NEXT_DEV_HOSTNAME: bind });
+      const path = '/api/auth/uts/start?callbackPath=/profile';
+      const url = `http://${bind}:3000${path}`;
+      const headers = {
+        host: 'localhost:3000',
+        'x-forwarded-host': 'localhost:3000',
+        'x-forwarded-proto': 'http',
+      };
+      const started = await start(navigation(url, headers));
+      expect(started.status).toBe(303);
+      const location = new URL(started.headers.get('Location') ?? '');
+      expect(`${location.origin}${location.pathname}`).toBe('http://localhost:8800/authorize');
+      expect(location.searchParams.get('redirect_uri')).toBe(REDIRECT_URI);
+      const cookies = started.headers.getSetCookie().map(firstPair);
+      expect(cookies.some(pair => pair.startsWith('kilo-web-binding-'))).toBe(true);
+      expect((await start(navigation(url, { ...headers, host: '127.0.0.1:3000' }))).status).toBe(
+        403
+      );
+    }
+  );
 
   test('start refuses another origin and a conflicting forwarded host', async () => {
     expect((await start(navigation('http://localhost:4000/api/auth/uts/start'))).status).toBe(403);
@@ -2326,23 +2333,18 @@ describe('signup JA4 forwarding on /api/auth/uts/start', () => {
   const JA4 = '  T13D1516H2_8DAAF6CAFE  ';
   const CANONICAL_JA4 = 't13d1516h2_8daaf6cafe';
   let originalFetch: typeof fetch;
-  let priorForwarding: string | undefined;
 
   beforeEach(() => {
     originalFetch = globalThis.fetch;
-    priorForwarding = process.env.UTS_SIGNUP_JA4_FORWARDING;
     jest.mocked(stsServiceTokenWithin).mockReset();
     jest.mocked(stsServiceTokenWithin).mockResolvedValue('sts-ja4-token');
   });
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
-    if (priorForwarding === undefined) delete process.env.UTS_SIGNUP_JA4_FORWARDING;
-    else process.env.UTS_SIGNUP_JA4_FORWARDING = priorForwarding;
   });
 
   test('forwards canonical JA4 with the exact transaction tuple on the final admitted redirect', async () => {
-    process.env.UTS_SIGNUP_JA4_FORWARDING = 'on';
     const calls: Array<{ url: string; init?: RequestInit }> = [];
     globalThis.fetch = jest.fn(async (input, init) => {
       const url =
@@ -2371,7 +2373,7 @@ describe('signup JA4 forwarding on /api/auth/uts/start', () => {
     });
   });
 
-  test('skips forwarding when selector is off or request is speculative, and fails open on 503', async () => {
+  test('skips forwarding without a JA4 digest or on a speculative request, and fails open on 503', async () => {
     const calls: string[] = [];
     globalThis.fetch = jest.fn(async (input, init) => {
       const url =
@@ -2384,18 +2386,16 @@ describe('signup JA4 forwarding on /api/auth/uts/start', () => {
     }) as typeof fetch;
 
     const url = `${APP}/api/auth/uts/start?callbackPath=/profile`;
-    delete process.env.UTS_SIGNUP_JA4_FORWARDING;
-    const offResponse = await start(navigation(url, { 'x-vercel-ja4-digest': JA4 }));
-    expect(offResponse.status).toBe(303);
+    const noDigest = await start(navigation(url));
+    expect(noDigest.status).toBe(303);
     expect(calls).toHaveLength(0);
     const binding =
-      offResponse.headers
+      noDigest.headers
         .getSetCookie()
         .map(firstPair)
         .find(pair => pair.startsWith('kilo-web-binding-')) ?? '';
     expect(binding).not.toBe('');
 
-    process.env.UTS_SIGNUP_JA4_FORWARDING = 'on';
     const speculative = await start(
       navigation(url, { cookie: binding, 'x-vercel-ja4-digest': JA4, purpose: 'prefetch' })
     );

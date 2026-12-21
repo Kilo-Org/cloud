@@ -25,7 +25,7 @@ import {
 } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
-import type { CodeReviewSandboxAllocation } from '@kilocode/db/schema-types';
+import type { StoredCodeReviewSandboxAllocation } from '@kilocode/db/schema-types';
 import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
 import { thinkingEffortLabel } from '@/lib/code-reviews/core/model-variants';
 import { useTRPC } from '@/lib/trpc/utils';
@@ -69,7 +69,7 @@ type BitbucketReviewConfig = {
   excludedBaseBranches: string[];
   repositoryExcludedBaseBranches: BranchExclusionRepositoryEntry[];
   /** Organization compute choice; null keeps the dedicated Kilo review container. */
-  sandboxAllocation: CodeReviewSandboxAllocation | null;
+  sandboxAllocation: StoredCodeReviewSandboxAllocation | null;
 };
 
 type BitbucketReviewConfigFormProps = {

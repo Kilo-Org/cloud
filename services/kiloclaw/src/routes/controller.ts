@@ -179,10 +179,10 @@ async function notifyInstanceReady(
   instanceId?: string,
   shouldNotify?: boolean,
   ctx?: WaitUntilContext
-): Promise<void> {
+): Promise<boolean> {
   if (!hasWebInternalCredential(env)) {
     console.warn('[controller] instance-ready: no web internal credential configured; skipping');
-    return;
+    return false;
   }
   const url = `${backendOrigin}/api/internal/kiloclaw/instance-ready`;
   const auth = await webInternalHeaders(env, STS_WEB_KILOCLAW_INSTANCE_READY_WRITE, url, { ctx });
@@ -190,7 +190,7 @@ async function notifyInstanceReady(
     console.error(
       `[controller] instance-ready: web internal credential unavailable: ${auth.reason}`
     );
-    return;
+    return false;
   }
   const res = await fetch(url, {
     method: 'POST',
@@ -202,7 +202,20 @@ async function notifyInstanceReady(
   });
   if (!res.ok) {
     console.error('[controller] instance-ready notification failed:', res.status, await res.text());
+    return false;
   }
+  const body = await res.json().catch((): unknown => null);
+  if (
+    typeof body === 'object' &&
+    body !== null &&
+    'sent' in body &&
+    'reason' in body &&
+    body.sent === false &&
+    body.reason === 'instance_unresolved'
+  ) {
+    return false;
+  }
+  return true;
 }
 
 const controller = new Hono<AppEnv>();
@@ -471,19 +484,43 @@ controller.post('/checkin', async (c: Context<AppEnv>) => {
       const apiOrigin = backendApiOrigin(c.env.BACKEND_API_URL);
       const { shouldNotify } = await stub.tryMarkInstanceReady();
 
-      waitUntil(
-        notifyInstanceReady(
-          apiOrigin,
-          c.env,
-          userId,
-          data.sandboxId,
-          isInstanceKeyedSandboxId(data.sandboxId) ? doKey : undefined,
-          shouldNotify,
-          honoExecutionCtx(c)
-        ).catch(err => {
+      const notificationPromise = (async () => {
+        let delivered = false;
+        try {
+          delivered = await notifyInstanceReady(
+            apiOrigin,
+            c.env,
+            userId,
+            data.sandboxId,
+            isInstanceKeyedSandboxId(data.sandboxId) ? doKey : undefined,
+            shouldNotify,
+            honoExecutionCtx(c)
+          );
+        } catch (err) {
           console.error('[controller] instance-ready notification error:', err);
-        })
-      );
+        }
+
+        if (!shouldNotify) {
+          return;
+        }
+
+        try {
+          if (delivered) {
+            await stub.confirmInstanceReadyEmailSent();
+          } else {
+            await stub.releaseInstanceReadyEmailClaim();
+          }
+        } catch (err) {
+          console.error('[controller] instance-ready: failed to persist email state:', err);
+          if (delivered) {
+            await stub.releaseInstanceReadyEmailClaim().catch(releaseErr => {
+              console.error('[controller] instance-ready: release claim failed:', releaseErr);
+            });
+          }
+        }
+      })();
+
+      waitUntil(notificationPromise);
     } catch (err) {
       // Best-effort: never fail checkin on readiness notification errors
       console.error('[controller] instance-ready: tryMarkInstanceReady failed:', err);

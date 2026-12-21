@@ -12,7 +12,12 @@ import worker from './worker';
 const CANONICAL_ORIGIN = 'https://app.kilo.ai';
 
 function env(WEB_APP_ORIGIN: string) {
-  return { STS: { mintTokens: vi.fn() }, MODELS_HEALTH_CHECK_ENABLED: 'true', WEB_APP_ORIGIN };
+  return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+    STS: { mintTokens: vi.fn() },
+    MODELS_HEALTH_CHECK_ENABLED: 'true',
+    WEB_APP_ORIGIN,
+  };
 }
 
 const lifetime = () =>

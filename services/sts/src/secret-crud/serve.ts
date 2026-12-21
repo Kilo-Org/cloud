@@ -36,6 +36,7 @@ import {
   type SecretCrudPath,
   type SecretCrudRefusalReason,
   type SecretCrudResult,
+  type StsEnvironment,
 } from '@kilocode/sts-contracts';
 import { plainRpcResult } from '@kilocode/uts-contracts';
 import { bytesToBase64url } from '@kilocode/worker-utils/base64url';
@@ -56,7 +57,8 @@ import {
   sha256Hex,
   valueReferencesSecret,
 } from './gates';
-import { approverRefusal, type StaffIdentity } from './staff-token';
+import { approverRefusal, staffScopeRequiresDecisionBinding } from './staff-token';
+import type { StaffIdentity, StaffScope } from './staff-token';
 import { toView } from './state';
 import type { SecretCrudAuditRecord } from '../audit/events';
 import type { DeliveryTail } from '../audit/log';
@@ -154,7 +156,7 @@ export type SecretCrudDeps = {
   axiomAuditDataset?: string | null;
   axiomRelayScript?: string | null;
   /** This STS deployment's environment, for the audit-stream watermark's producer source. */
-  stsEnvironment: string;
+  stsEnvironment: StsEnvironment;
   /** Opt-in from the HTTP header: include `rejectedBySub` in list/reject views. Absent keeps legacy views. */
   includeRejectedBy?: boolean;
   now?: () => number;
@@ -368,108 +370,104 @@ type RouteDescriptor = {
   attemptedAction: string;
   targetEnvironment: 'dev' | 'production';
   access: 'staff' | 'dev_read';
+  requiredScope: StaffScope;
   auditedAction?: SecretCrudAuditRecord['action'];
   failedAction?: SecretCrudAuditRecord['action'];
   schema: { safeParse: (body: unknown) => { success: boolean; data?: unknown } };
 };
 
+const STAFF_ROUTE = {
+  targetEnvironment: 'production',
+  access: 'staff',
+  requiredScope: STS_SECRET_CRUD.scope,
+} as const;
+const DEV_READ_ROUTE = { ...STAFF_ROUTE, targetEnvironment: 'dev', access: 'dev_read' } as const;
+const DEV_STAFF_ROUTE = { ...STAFF_ROUTE, targetEnvironment: 'dev' } as const;
+
 const ROUTE_DESCRIPTORS = {
   [STS_SECRET_CRUD_LIST_METADATA_PATH]: {
+    ...STAFF_ROUTE,
     attemptedAction: 'list_metadata',
-    targetEnvironment: 'production',
-    access: 'staff',
     auditedAction: 'metadata_listed',
     schema: SecretCrudListMetadataRequestSchema,
   },
   [STS_SECRET_CRUD_VALIDATE_CREATE_PATH]: {
+    ...STAFF_ROUTE,
     attemptedAction: 'validate_create',
-    targetEnvironment: 'production',
-    access: 'staff',
     schema: SecretCrudValidateCreateRequestSchema,
   },
   [STS_SECRET_CRUD_SUBMIT_REQUEST_PATH]: {
+    ...STAFF_ROUTE,
     attemptedAction: 'submit_request',
-    targetEnvironment: 'production',
-    access: 'staff',
     schema: SecretCrudSubmitRequestSchema,
   },
   [STS_SECRET_CRUD_LIST_REQUESTS_PATH]: {
+    ...STAFF_ROUTE,
     attemptedAction: 'list_requests',
-    targetEnvironment: 'production',
     auditedAction: 'requests_listed',
-    access: 'staff',
     schema: SecretCrudListRequestsRequestSchema,
   },
   [STS_SECRET_CRUD_APPROVE_PATH]: {
+    ...STAFF_ROUTE,
     attemptedAction: 'approve',
-    targetEnvironment: 'production',
-    access: 'staff',
+    requiredScope: STS_SECRET_CRUD_APPROVE.scope,
     schema: SecretCrudApproveRequestSchema,
   },
   [STS_SECRET_CRUD_REJECT_PATH]: {
+    ...STAFF_ROUTE,
     attemptedAction: 'reject',
-    targetEnvironment: 'production',
-    access: 'staff',
+    requiredScope: STS_SECRET_CRUD_APPROVE.scope,
     schema: SecretCrudRejectRequestSchema,
   },
   [STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH]: {
+    ...STAFF_ROUTE,
     attemptedAction: 'approval_challenge',
-    targetEnvironment: 'production',
-    access: 'staff',
     schema: SecretCrudApprovalChallengeRequestSchema,
   },
   [STS_SECRET_CRUD_OPEN_SLOT_PATH]: {
+    ...STAFF_ROUTE,
     attemptedAction: 'open_slot',
-    targetEnvironment: 'production',
-    access: 'staff',
     schema: SecretCrudOpenSlotRequestSchema,
   },
   [STS_SECRET_CRUD_EXECUTE_WRITE_PATH]: {
+    ...STAFF_ROUTE,
     attemptedAction: 'execute_write',
-    targetEnvironment: 'production',
-    access: 'staff',
     schema: SecretCrudExecuteWriteRequestSchema,
   },
   [STS_SECRET_CRUD_EXECUTE_DELETE_PATH]: {
+    ...STAFF_ROUTE,
     attemptedAction: 'execute_delete',
-    targetEnvironment: 'production',
-    access: 'staff',
     schema: SecretCrudExecuteDeleteRequestSchema,
   },
   [STS_SECRET_CRUD_DEV_LIST_PATH]: {
+    ...DEV_READ_ROUTE,
     attemptedAction: 'dev_list',
-    targetEnvironment: 'dev',
-    access: 'dev_read',
     auditedAction: 'dev_list',
     schema: SecretCrudDevListRequestSchema,
   },
   [STS_SECRET_CRUD_DEV_READ_PATH]: {
+    ...DEV_READ_ROUTE,
     attemptedAction: 'dev_read',
-    targetEnvironment: 'dev',
-    access: 'dev_read',
     auditedAction: 'dev_read',
     schema: SecretCrudDevReadRequestSchema,
   },
   [STS_SECRET_CRUD_DEV_WRITE_PATH]: {
+    ...DEV_STAFF_ROUTE,
     attemptedAction: 'dev_write',
-    targetEnvironment: 'dev',
-    access: 'staff',
     auditedAction: 'dev_write',
     failedAction: 'dev_write_failed',
     schema: SecretCrudDevWriteRequestSchema,
   },
   [STS_SECRET_CRUD_DEV_DELETE_PATH]: {
+    ...DEV_STAFF_ROUTE,
     attemptedAction: 'dev_delete',
-    targetEnvironment: 'dev',
-    access: 'staff',
     auditedAction: 'dev_delete',
     failedAction: 'dev_delete_failed',
     schema: SecretCrudDevDeleteRequestSchema,
   },
   [STS_SECRET_CRUD_DEV_EXPORT_PATH]: {
+    ...DEV_READ_ROUTE,
     attemptedAction: 'dev_export',
-    targetEnvironment: 'dev',
-    access: 'dev_read',
     auditedAction: 'dev_export',
     schema: SecretCrudDevExportRequestSchema,
   },
@@ -484,6 +482,9 @@ export function secretCrudAttemptedAction(path: SecretCrudPath): string {
 export function secretCrudTargetEnvironment(path: SecretCrudPath): 'dev' | 'production' {
   return ROUTE_DESCRIPTORS[path].targetEnvironment;
 }
+
+export const secretCrudRequiredScope = (path: SecretCrudPath): StaffScope =>
+  ROUTE_DESCRIPTORS[path].requiredScope;
 
 /** One request body parsed by its own route schema, keyed by the path that parsed it. */
 type ParsedRouteBody = {
@@ -674,18 +675,13 @@ async function serveSecretCrudRoutes(
   ) {
     return refused('not_staff');
   }
-  // Exact scope per route, before anything reads the body or calls Infisical: only the
-  // decision routes accept the step-up approve scope, and it must carry its decision
-  // binding; every other route accepts the base staff scope without one. A spent or
-  // unspent approve token can never reach a plain CRUD route.
-  const deciding = path === STS_SECRET_CRUD_APPROVE_PATH || path === STS_SECRET_CRUD_REJECT_PATH;
+  // Exact scope per route; base-scope tokens never carry a decision binding.
+  const requiredScope = ROUTE_DESCRIPTORS[path].requiredScope;
   if (
-    deciding
-      ? staff.scope !== STS_SECRET_CRUD_APPROVE.scope
-      : staff.scope !== STS_SECRET_CRUD.scope || staff.decisionBinding !== undefined
-  ) {
+    staff.scope !== requiredScope ||
+    (!staffScopeRequiresDecisionBinding(requiredScope) && staff.decisionBinding !== undefined)
+  )
     return refused('scope_mismatch');
-  }
   const now = deps.now ?? Date.now;
   const prodSlug = deps.crud.environmentSlug;
   const client = deps.client;

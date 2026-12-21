@@ -28,25 +28,17 @@ import {
   httpsFeedSources,
   type RevocationListWire,
 } from '@kilocode/uts-contracts';
-import {
-  SignJWT,
-  calculateJwkThumbprint,
-  compactVerify,
-  decodeProtectedHeader,
-  exportJWK,
-  generateKeyPair,
-  importJWK,
-} from 'jose';
+import { compactVerify, decodeProtectedHeader, importJWK } from 'jose';
 import pg from 'pg';
 import { z } from 'zod';
-import { isLoopbackHost } from './connection';
+import { dpopKey } from './dpop';
+import { localDatabaseUrl } from './e2e-store';
 import { startFakeSts } from './fake-sts';
 
 const base = z.url().parse(process.env.UTS_E2E_BASE_URL);
 const feedUrl = z.url().parse(process.env.UTS_E2E_FEED_URL);
 const readerUrl = z.url().parse(process.env.UTS_E2E_READER_URL);
-const adminUrl = z.url().parse(process.env.UTS_E2E_ADMIN_URL);
-if (!isLoopbackHost(new URL(adminUrl))) throw new Error('the end-to-end run uses a local database');
+const adminUrl = localDatabaseUrl('UTS_E2E_ADMIN_URL').toString();
 
 const issuer = UTS_ENDPOINTS.development.issuer;
 const ACCOUNT = 'dev:uts-local';
@@ -71,7 +63,11 @@ type Opened = { kid: string; iat: number; list: RevocationListWire };
 /** Verifies a head under the feed key of the published key set, then its list by hash. */
 async function open(head: string, listOf: (hash: string) => Promise<Uint8Array>): Promise<Opened> {
   const header = z
-    .object({ alg: z.literal('EdDSA'), typ: z.literal(FEED_HEAD_TYPE), kid: z.string() })
+    .object({
+      alg: z.enum(['ML-DSA-87', 'EdDSA']),
+      typ: z.literal(FEED_HEAD_TYPE),
+      kid: z.string(),
+    })
     .parse(decodeProtectedHeader(head));
   if (!header.kid.startsWith(UTS_FEED_KID_PREFIX)) throw new Error(`not a feed kid ${header.kid}`);
   const jwks = UtsJwksSchema.parse(
@@ -79,7 +75,7 @@ async function open(head: string, listOf: (hash: string) => Promise<Uint8Array>)
   );
   const jwk = jwks.keys.find(key => key.kid === header.kid);
   if (jwk === undefined) throw new Error(`kid ${header.kid} is not in the key set`);
-  const { payload } = await compactVerify(head, await importJWK(jwk, 'EdDSA'));
+  const { payload } = await compactVerify(head, await importJWK(jwk, jwk.alg));
   const claims = FeedHeadPayloadSchema.parse(JSON.parse(new TextDecoder().decode(payload)));
   const bytes = await listOf(claims.list_hash);
   const hash = createHash('sha256').update(bytes).digest('base64url');
@@ -106,26 +102,9 @@ async function until(found: (opened: Opened) => boolean, limitS: number): Promis
   return null;
 }
 
-async function dpop() {
-  const { publicKey, privateKey } = await generateKeyPair('EdDSA', { extractable: true });
-  const jwk = await exportJWK(publicKey);
-  return {
-    jkt: await calculateJwkThumbprint(jwk, 'sha256'),
-    proof: (path: string) =>
-      new SignJWT({
-        jti: randomUUID(),
-        htm: 'POST',
-        htu: `${issuer}${path}`,
-        iat: Math.floor(Date.now() / 1000),
-      })
-        .setProtectedHeader({ alg: 'EdDSA', typ: 'dpop+jwt', jwk })
-        .sign(privateKey),
-  };
-}
-
 /** A first-party grant through the development sign-in; answers its refresh token and grant id. */
 async function firstPartyGrant(): Promise<{ refreshToken: string; grantId: string }> {
-  const device = await dpop();
+  const device = await dpopKey({ issuer });
   const verifier = randomBytes(32).toString('base64url');
   const authorize = new URL('authorize', base);
   for (const [name, value] of Object.entries({

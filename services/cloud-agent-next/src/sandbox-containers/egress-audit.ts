@@ -24,8 +24,12 @@ const chunkSchema = z
 type AuditChunk = z.infer<typeof chunkSchema>;
 type AuditCache = { chunks: AuditChunk[]; requests: Map<string, EgressAuditRecord> };
 
+function chunkKeyForIndex(index: number): string {
+  return `${CHUNK_PREFIX}${String(index).padStart(16, '0')}`;
+}
+
 function chunkKey(id: number): string {
-  return `${CHUNK_PREFIX}${String(Math.floor((id - 1) / CHUNK_SIZE)).padStart(16, '0')}`;
+  return chunkKeyForIndex(Math.floor((id - 1) / CHUNK_SIZE));
 }
 
 export class EgressAuditStore {
@@ -43,11 +47,9 @@ export class EgressAuditStore {
     return result;
   }
 
-  private async load(): Promise<AuditCache> {
-    if (this.cache) return this.cache;
-    const rows = await this.storage.list<unknown>({ prefix: CHUNK_PREFIX, limit: MAX_CHUNKS + 1 });
-    if (rows.size > MAX_CHUNKS) throw new Error('Egress audit chunk limit exceeded');
-    const cache: AuditCache = { chunks: [], requests: new Map() };
+  private parseChunkRows(rows: Iterable<[string, unknown]>): AuditChunk[] {
+    const chunks: AuditChunk[] = [];
+    const requestIds = new Set<string>();
     let lastId: number | undefined;
     for (const [key, value] of rows) {
       const chunk = chunkSchema.parse(value);
@@ -56,15 +58,28 @@ export class EgressAuditStore {
           key !== chunkKey(record.id) ||
           (record.id - 1) % CHUNK_SIZE !== index ||
           (lastId !== undefined && record.id !== lastId + 1) ||
-          cache.requests.has(record.requestId)
+          requestIds.has(record.requestId)
         ) {
           throw new Error('Invalid egress audit chunk history');
         }
         lastId = record.id;
-        cache.requests.set(record.requestId, record);
+        requestIds.add(record.requestId);
       }
-      cache.chunks.push(chunk);
+      chunks.push(chunk);
     }
+    return chunks;
+  }
+
+  private async load(): Promise<AuditCache> {
+    if (this.cache) return this.cache;
+    const rows = await this.storage.list<unknown>({ prefix: CHUNK_PREFIX, limit: MAX_CHUNKS + 1 });
+    if (rows.size > MAX_CHUNKS) throw new Error('Egress audit chunk limit exceeded');
+    const chunks = this.parseChunkRows(rows);
+    const requests = new Map<string, EgressAuditRecord>();
+    for (const chunk of chunks) {
+      for (const record of chunk.records) requests.set(record.requestId, record);
+    }
+    const cache: AuditCache = { chunks, requests };
     this.cache = cache;
     return cache;
   }
@@ -114,18 +129,51 @@ export class EgressAuditStore {
     });
   }
 
+  private pageFromChunks(
+    chunks: AuditChunk[],
+    startChunkIndex: number,
+    cursor: number,
+    limit: number
+  ): GetEgressAuditResponse {
+    const records: EgressAuditRecord[] = [];
+    for (let chunkIndex = startChunkIndex; chunkIndex < chunks.length; chunkIndex++) {
+      const chunk = chunks[chunkIndex];
+      if (!chunk) continue;
+      const first = chunk.records[0];
+      const last = chunk.records.at(-1);
+      if (!first || !last || last.id <= cursor) continue;
+      const startIndex = cursor >= first.id ? cursor - first.id + 1 : 0;
+      for (let index = startIndex; index < chunk.records.length; index++) {
+        const record = chunk.records[index];
+        if (!record) continue;
+        records.push({ ...record });
+        if (records.length > limit) break;
+      }
+      if (records.length > limit) break;
+    }
+    const hasMore = records.length > limit;
+    if (hasMore) records.pop();
+    return { records, nextCursor: hasMore ? (records.at(-1)?.id ?? null) : null };
+  }
+
   async getEgressAudit(input: GetEgressAuditInput = {}): Promise<GetEgressAuditResponse> {
     const { cursor = 0, limit = 50 } = GetEgressAuditInputSchema.parse(input);
     return this.serialize(async () => {
-      const cache = await this.load();
-      const records: EgressAuditRecord[] = [];
-      for (const record of cache.requests.values()) {
-        if (record.id > cursor) records.push({ ...record });
-        if (records.length > limit) break;
+      if (this.cache) {
+        const firstId = this.cache.chunks[0]?.records[0]?.id;
+        const startChunkIndex =
+          firstId === undefined || cursor < firstId
+            ? 0
+            : Math.floor((cursor + 1 - firstId) / CHUNK_SIZE);
+        return this.pageFromChunks(this.cache.chunks, startChunkIndex, cursor, limit);
       }
-      const hasMore = records.length > limit;
-      if (hasMore) records.pop();
-      return { records, nextCursor: hasMore ? (records.at(-1)?.id ?? null) : null };
+      const startChunk = Math.floor(cursor / CHUNK_SIZE);
+      const rows = await this.storage.list<unknown>({
+        prefix: CHUNK_PREFIX,
+        ...(startChunk > 0 ? { startAfter: chunkKeyForIndex(startChunk - 1) } : {}),
+        limit: Math.ceil(((cursor % CHUNK_SIZE) + limit + 1) / CHUNK_SIZE),
+      });
+      return this.pageFromChunks(this.parseChunkRows(rows), 0, cursor, limit);
     });
   }
 }

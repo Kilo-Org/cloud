@@ -11,7 +11,9 @@ import {
 import { afterEach, expect, it, vi } from 'vitest';
 import type { UtsConfig } from '../../src/env';
 import { newExchangeWindows } from '../../src/exchange/limits';
+import { STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION } from '@kilocode/sts-contracts';
 import {
+  automationRuntimeLinkValidator,
   workGrantLinkValidator,
   type PrincipalMintBinding,
 } from '../../src/workflow-grants/security-principal';
@@ -111,7 +113,11 @@ it.each([302, 307])(
         config,
         callers: async () => ({ status: 'verified', workload: 'web' }),
         store: { create: vi.fn(), findRoot: vi.fn(), derive: vi.fn(), exchange: vi.fn(), revoke },
-        validateWebRevocation: workGrantLinkValidator(binding, config, createExecutionContext()),
+        validateWebRevocation: workGrantLinkValidator(binding, config, createExecutionContext(), {
+          key: 'synthetic-uts-work-grant-test-broker-key',
+          caller: 'uts',
+          environment: config.environment,
+        }),
         publish,
       }
     );
@@ -163,4 +169,83 @@ it('charges the per-grant derive budget before the store, Web or a provider is r
   expect(validateLink).not.toHaveBeenCalled();
   // Another root keeps its own budget.
   expect((await derive(crypto.randomUUID())).status).toBe(400);
+});
+
+const webhookSource = {
+  scope: 'cloud-agent-next:webhook.personal.execute',
+  subject: 'user-id',
+  organizationId: null,
+  grantId: '11111111-1111-4111-8111-111111111111',
+  requestId: '22222222-2222-4222-8222-222222222222',
+  target: 'user/user-id/trigger-id',
+} as const;
+const webhookSessionId = 'workspace_33333333-3333-4333-8333-333333333333';
+const webhookBrokerProof = {
+  key: 'synthetic-uts-work-grant-test-broker-key',
+  caller: 'uts',
+  environment: config.environment,
+};
+
+it('sends the STS runtime admission token to webhook-agent-ingest', async () => {
+  const mintTokens = vi.fn<PrincipalMintBinding['mintTokens']>(async () => ({
+    status: 'ok',
+    tokens: [
+      {
+        status: 'issued',
+        ...STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION,
+        token: 'webhook-admission-token',
+        jti: 'webhook-admission-mint',
+        expiresAt: Math.floor(Date.now() / 1000) + 600,
+      },
+    ],
+  }));
+  const authorizeDispatch = vi.fn(async () => true);
+  const validate = automationRuntimeLinkValidator(
+    { mintTokens },
+    config,
+    createExecutionContext(),
+    { authorizeDispatch },
+    webhookBrokerProof
+  );
+
+  await expect(validate(webhookSource, webhookSessionId, 'lease')).resolves.toBe('valid');
+  expect(mintTokens).toHaveBeenCalledOnce();
+  expect(JSON.stringify(mintTokens.mock.calls[0]?.[0])).toContain(
+    STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION.scope
+  );
+  expect(authorizeDispatch).toHaveBeenCalledExactlyOnceWith(
+    { source: webhookSource, cloudAgentSessionId: webhookSessionId, phase: 'lease' },
+    'webhook-admission-token'
+  );
+});
+
+it('reports unavailable without dispatching when the admission token cannot be minted', async () => {
+  const authorizeDispatch = vi.fn(async () => true);
+  const validate = automationRuntimeLinkValidator(
+    { mintTokens: async () => ({ status: 'identity_rejected' }) },
+    config,
+    createExecutionContext(),
+    { authorizeDispatch },
+    webhookBrokerProof
+  );
+
+  await expect(validate(webhookSource, webhookSessionId, 'renew')).resolves.toBe('unavailable');
+  expect(authorizeDispatch).not.toHaveBeenCalled();
+});
+
+it('dispatches without auth when no STS binding is configured', async () => {
+  const authorizeDispatch = vi.fn(async () => false);
+  const validate = automationRuntimeLinkValidator(
+    undefined,
+    config,
+    createExecutionContext(),
+    { authorizeDispatch },
+    webhookBrokerProof
+  );
+
+  await expect(validate(webhookSource, webhookSessionId, 'lease')).resolves.toBe('invalid');
+  expect(authorizeDispatch).toHaveBeenCalledExactlyOnceWith(
+    { source: webhookSource, cloudAgentSessionId: webhookSessionId, phase: 'lease' },
+    undefined
+  );
 });

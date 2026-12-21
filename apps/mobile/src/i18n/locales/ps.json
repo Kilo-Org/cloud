@@ -226,8 +226,8 @@
   },
   "login": {
     "welcome": "ښه راغلاست",
+    "subtitle": "د Kilo سره د دوام لپاره ننوځئ.",
     "logo": "د Kilo نښه",
-    "openSignInPageInBrowser": "د ننوتلو پاڼه په براوزر کې پرانیزئ",
     "organizationUsesSso": "ستاسو سازمان د یو ځل ننوتلو سیستم کاروي.",
     "continueWithSso": "د SSO له لارې دوام ورکړئ",
     "useDifferentEmail": "بل برېښنالیک وکاروئ",
@@ -241,11 +241,6 @@
     "codeArrivalHint": "که دا پته اړین شرایط پوره کړي، کوډ به په یوه دقیقه کې ورسېږي.",
     "verifyCode": "کوډ تایید کړئ",
     "resendCode": "کوډ بیا ولېږئ",
-    "termsPrefix": "په دوام ورکولو سره، تاسو زموږ دا موارد منئ: ",
-    "termsInSentence": "د خدمت شرایط",
-    "terms": "شرایط",
-    "termsConnector": " او ",
-    "termsSuffix": ".",
     "moreSignInOptions": "د ننوتلو نور غوراوي",
     "passkeyCancelled": "د ننوتلو کیلي سره ننوتل لغوه شول. بیا هڅه وکړئ.",
     "passkeyNotFound": "د دې وسیلې لپاره د ننوتلو کیلي خوندي نه ده. پرځای یې د Apple، Google یا خپل برېښنالیک سره ننوځئ.",
@@ -258,7 +253,8 @@
     "codeSent": "کوډ ولېږل شو",
     "pleaseEnterEmail": "مهرباني وکړئ د خپل برېښنالیک پته ولیکئ.",
     "signInCodeField": "د ننوتلو کوډ",
-    "or": "یا"
+    "or": "یا",
+    "termsLeadIn": "په دوام ورکولو سره، تاسو دا موارد منئ:"
   },
   "pendingLink": {
     "description": "یو حساب دمخه {{email}} کاروي. د {{provider}} د زیاتولو لپاره د هغه له یوې طریقې سره ننوځئ.",
@@ -377,13 +373,6 @@
     },
     "signInMethods": {
       "title": "د ننوتلو لارې",
-      "unlink": "جلا کړئ",
-      "unlinkProvider": "{{provider}} جلا کړئ",
-      "unlinkTitle": "{{provider}} جلا کړم؟",
-      "unlinkMessage": "نور به ونه شئ کولی د {{provider}} له لارې ننوځئ. ستاسو نورې لارې به همداسې پاتې شي.",
-      "unlinked": "{{provider}} جلا شو",
-      "lastMethod": "تاسو نشئ کولی خپله یوازینۍ د ننوتلو لاره جلا کړئ. لومړی بله لاره ونښلوئ.",
-      "notLinked": "{{provider}} نور ستاسو له حساب سره نښلول شوی نه دی.",
       "linkAnother": "بل چمتو کوونکی ونښلوئ",
       "linkAnotherSubtitle": "په kilo.ai کې د نښلول شویو حسابونو پاڼه پرانیزي",
       "emptyTitle": "د ننوتلو هېڅ لاره نشته",
@@ -3337,11 +3326,9 @@
     "aiProvidersTitle": "د AI ماډل چمتو کوونکي",
     "gatewayTitle": "Kilo Gateway (زموږ سرور)",
     "crashReportingTitle": "د ناڅاپي بندېدو راپورونه",
-    "crashReportingNote": "د ناڅاپي بندېدو راپورونه د سکرین انځورونه نه لري، مګر که اختیاري شریکول فعال وي (لاندې وګورئ). موږ هېڅکله ستاسو د سکرین د لیدتوکو پوړیز جوړښت نه ثبتوو.",
+    "crashReportingNote": "د ناڅاپي بندېدو راپورونه هېڅکله د سکرین انځورونه یا ستاسو د سکرین د لیدتوکو پوړیز جوړښت نه لري.",
     "productAnalyticsTitle": "د محصول د کارونې احصایې",
     "productAnalyticsNote": "د پرامپټونو یا خبرو اترو منځپانګه د محصول د کارونې د احصایو خدمت ته نه لېږل کېږي.",
-    "errorScreenshotsTitle": "د تېروتنو د سکرین انځورونه او د ناستو بیاښودنه",
-    "errorScreenshotsNote": "تر لېږلو مخکې متن او انځورونه ستاسو په وسیله کې پټېږي.",
     "installAttributionTitle": "د نصب د سرچینې پېژندنه",
     "voiceTranscriptionTitle": "متن ته د غږ بدلول",
     "retentionPrefix": "د معلوماتو د ساتلو د مودو بشپړ جزیات، ستاسو حقونه او د اړیکې معلومات په دې تګلاره کې شته:",
@@ -3379,12 +3366,6 @@
     "productAnalyticsWhat": "د اپلیکیشن پېښې (پرانیستل، لیدل شوي سکرینونه او د ځانګړنو کارونه)، د وسیلې ډول او د اپلیکیشن نسخه.",
     "productAnalyticsWhy": "د اپلیکیشن د کارکردګۍ د اندازه کولو او د ځانګړنو د کارونې د پوهېدو لپاره.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "د تېروتنې پر مهال پټ سکرین انځورونه او د لږ شمېر ناستو پټ ثبتونه.",
-    "errorScreenshotsWhy": "د دې لیدلو لپاره چې اپلیکیشن د ستونزې د پېښېدو پر مهال څه ښودل.",
-    "performanceProfilingTitle": "د کارکردګۍ پروفایل کول",
-    "performanceProfilingWhat": "د لږ شمېر ناستو څخه اخیستل شوي CPU پروفایلونه، چې د فنکشنونو نومونه او د کال سټیکونه پکې شامل دي.",
-    "performanceProfilingWhy": "د هغه کوډ موندل او سمول چې اپلیکیشن ورو کوي.",
-    "performanceProfilingNote": "په پروفایلونو کې یوازې د فنکشنونو نومونه او د کال سټیکونه وي، ستاسو پرامپټونه یا د خبرو اترو منځپانګه هیڅکله نه وي.",
     "installAttributionWhat": "د نصب سرچینه او د کمپاین پېژندونکي.",
     "installAttributionWhy": "د دې معلومولو لپاره چې نوي کاروونکي له کومو لارو راځي.",
     "installAttributionWho": "AppsFlyer.",
@@ -3897,7 +3878,8 @@
     "signInTimedOut": "د ننوتلو مهلت پای ته ورسېد. مهرباني وکړئ بیا هڅه وکړئ.",
     "tooManySignInAttempts": "د ننوتلو ډېرې هڅې وشوې. مهرباني وکړئ انتظار وکړئ او بیا هڅه وکړئ.",
     "emailLinkSent": "موږ ستاسو برېښنالیک ته د ننوتلو یو لینک واستاوه. د ننوتلو لپاره یې پرانیزئ، یا '$t(login.moreSignInOptions)' وکاروئ.",
-    "emailCodesStopped": "د دې برېښنالیک لپاره د ننوتلو کوډونه لنډمهاله نه شته. په خپل انباکس کې د ننوتلو لینک وکاروئ یا '$t(login.moreSignInOptions)' وکاروئ."
+    "emailCodesStopped": "د دې برېښنالیک لپاره د ننوتلو کوډونه لنډمهاله نه شته. په خپل انباکس کې د ننوتلو لینک وکاروئ یا '$t(login.moreSignInOptions)' وکاروئ.",
+    "grantLimit": "ډېر فعال ننوتل شته. په app.kilo.ai/account/sessions کې له یوې وسیلې څخه ووځئ او شاوخوا 20 دقیقې وروسته بیا هڅه وکړئ."
   },
   "models": {
     "auto": {
@@ -4978,7 +4960,23 @@
     "historyPartialNotice": "د {{date}} څخه مخکې کارونه تر اوسه شتون نلري، نو دا مجموعې ښايي بشپړې نه وي.",
     "historyNotBuiltNotice": "د کارونې تاریخچه تر اوسه شتون نلري.",
     "viewDetails": "د کارونې جزئیات وګورئ",
-    "orgSelfEntryTitle": "ستاسو کارونه"
+    "orgSelfEntryTitle": "ستاسو کارونه",
+    "viewPicker": "د کارونې لید",
+    "compute": {
+      "title": "د محاسبې لګښتونه",
+      "groupPicker": "د محاسبې لګښتونه ډله کړئ",
+      "byDay": "د ورځې له مخې",
+      "bySession": "د سېشن له مخې",
+      "payerPersonal": "شخصي حساب",
+      "payerNotice": "تادیه کوونکی: {{payer}}. د ماډل لګښتونه جلا لیست شوي دي. نېټې UTC کاروي.",
+      "emptyTitle": "په دې موده کې د محاسبې لګښتونه نشته.",
+      "truncated": "نور لګښتونه شته. د هغوی د لیدلو لپاره لنډه د وخت موده وټاکئ.",
+      "sharedSession": "شریکه یا نه ټاکل شوې محاسبه",
+      "unassignedMember": "نه ټاکل شوی",
+      "page": "پاڼه {{page}} · تر ۱۰۰ قطارونو پورې",
+      "previous": "مخکینی",
+      "next": "بل"
+    }
   },
   "integrations": {
     "title": "ادغامونه",
@@ -5246,5 +5244,24 @@
       "notifications": "خبرتیاوې|فوري خبرتیاوې",
       "privacy": "شننه|تعقیب|محرمیت"
     }
+  },
+  "codingPlans": {
+    "title": "د کوډ کولو پلانونه",
+    "profileSubtitle": "خپل د کوډ کولو پلان ګډونونه وګورئ",
+    "intro": "د عرضه کوونکي پلانونه چې د Kilo Credits په واسطه تادیه کیږي.",
+    "emptyTitle": "د کوډ کولو پلانونه نشته",
+    "emptyDescription": "د کوډ کولو هغه پلانونه چې تاسو ورته ګډون کوئ دلته به ښکاره شي.",
+    "sectionLive": "فعال پلانونه",
+    "sectionEnded": "پای شوي پلانونه",
+    "statusCanceled": "لغوه شوی",
+    "priceMonthly": "{{amount}} په میاشت کې",
+    "priceForDays": "{{amount}} هر {{days}} ورځې",
+    "billingDateEndedAt": "د پای نېټه",
+    "billingDateGraceExpires": "د ګریس پای نېټه",
+    "billingDateAccessEnds": "د لاسرسي پای نېټه",
+    "billingDateRenewsAt": "د تجدید نېټه",
+    "attentionPastDue": "د {{date}} څخه مخکې د تادیې بیا ترلاسه کول اړین دي.",
+    "attentionPendingCancellation": "لاسرسی تر {{date}} پورې فعال پاتې کیږي.",
+    "staleRefresh": "ستاسو د کوډ کولو پلانونه تازه نه شول."
   }
 }

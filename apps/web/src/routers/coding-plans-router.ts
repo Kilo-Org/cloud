@@ -51,6 +51,7 @@ import {
   addAdminAuditMetadata,
   inputFieldTarget,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
+import { assertSignedOrganizationScope } from '@kilocode/web-shared/routers/organizations/utils';
 import { UserByokProviderIdSchema } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { billingHistoryResponseSchema } from '@/lib/subscriptions/subscription-center';
 import {
@@ -572,6 +573,7 @@ function adminSubscriptionStatusFilter(
 
 export const codingPlansRouter = createTRPCRouter({
   catalog: baseProcedure.query(async ({ ctx }) => {
+    assertSignedOrganizationScope(ctx, undefined);
     const [availablePlanIds, notificationIntentPlanIds] = await Promise.all([
       getAvailableCodingPlanIds(),
       getCodingPlanAvailabilityIntentPlanIds(ctx.user.id),
@@ -600,6 +602,7 @@ export const codingPlansRouter = createTRPCRouter({
   listSubscriptions: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .query(async ({ ctx }) => {
+      assertSignedOrganizationScope(ctx, undefined);
       const subscriptions = await listOwnedSubscriptions(ctx.user.id);
       return subscriptions.map(toCodingPlanSubscriptionView);
     }),
@@ -668,6 +671,7 @@ export const codingPlansRouter = createTRPCRouter({
   getSubscriptionDetail: baseProcedure
     .input(z.object({ subscriptionId: SubscriptionIdSchema }))
     .query(async ({ input, ctx }) => {
+      assertSignedOrganizationScope(ctx, undefined);
       const subscription = await getOwnedSubscription(ctx.user.id, input.subscriptionId);
       return toCodingPlanSubscriptionView(subscription);
     }),
@@ -677,6 +681,7 @@ export const codingPlansRouter = createTRPCRouter({
     .input(z.object({ subscriptionId: SubscriptionIdSchema }))
     .output(CodingPlanUsageOutputSchema)
     .query(async ({ input, ctx }) => {
+      assertSignedOrganizationScope(ctx, undefined);
       const subscription = await getOwnedSubscription(ctx.user.id, input.subscriptionId);
       try {
         return await getCodingPlanUsageResponse(ctx.user.id, subscription);
@@ -699,6 +704,7 @@ export const codingPlansRouter = createTRPCRouter({
     .input(BillingHistoryInputSchema)
     .output(billingHistoryResponseSchema)
     .query(async ({ input, ctx }) => {
+      assertSignedOrganizationScope(ctx, undefined);
       const subscription = toCodingPlanSubscriptionView(
         await getOwnedSubscription(ctx.user.id, input.subscriptionId)
       );
@@ -749,6 +755,7 @@ export const codingPlansRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ input, ctx }) => {
+      assertSignedOrganizationScope(ctx, undefined);
       try {
         return await subscribeToCodingPlan(ctx.user.id, input.planId, input.idempotencyKey);
       } catch (error) {
@@ -776,6 +783,7 @@ export const codingPlansRouter = createTRPCRouter({
   requestAvailabilityNotification: baseProcedure
     .input(z.object({ planId: CodingPlanIdSchema }))
     .mutation(async ({ input, ctx }) => {
+      assertSignedOrganizationScope(ctx, undefined);
       try {
         return await requestCodingPlanAvailabilityNotification(ctx.user.id, input.planId);
       } catch (error) {
@@ -793,6 +801,7 @@ export const codingPlansRouter = createTRPCRouter({
   cancel: baseProcedure
     .input(z.object({ subscriptionId: SubscriptionIdSchema }))
     .mutation(async ({ input, ctx }) => {
+      assertSignedOrganizationScope(ctx, undefined);
       try {
         await cancelCodingPlanSubscription(ctx.user.id, input.subscriptionId);
       } catch (error) {

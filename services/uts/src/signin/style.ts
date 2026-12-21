@@ -2,6 +2,17 @@ import { createHash } from 'node:crypto';
 
 // Mirrors apps/web/src/app/globals.css and the Cloud UI primitives. Cloud is dark-only;
 // use local font fallbacks so the issuer does not need to allow font requests in its CSP.
+const NOSCRIPT_CSS = `
+.provider-views-panels { gap: 0.75rem; }
+.provider-view { grid-area: auto; }
+.provider-views:not(:has(.provider-views-state:checked)) .provider-view-other,
+.provider-views:has(.provider-views-state:checked) .provider-view-main {
+  visibility: visible;
+  pointer-events: auto;
+}
+.provider-views-control { display: none; }
+`;
+
 const CSS = `
 :root {
   color-scheme: dark;
@@ -91,11 +102,57 @@ strong { color: var(--foreground); font-weight: 600; }
   border-block-start: 1px solid var(--border);
 }
 .icon { flex: none; inline-size: 1.25rem; block-size: 1.25rem; }
-.more-providers > summary { list-style: none; inline-size: 100%; }
-.more-providers > summary::-webkit-details-marker { display: none; }
-.more-providers > summary .icon { transition: transform 150ms ease-out; }
-.more-providers[open] > summary .icon { transform: rotate(180deg); }
-.more-providers > .providers { margin-block-start: 0.75rem; }
+/* Primary and secondary providers share one grid cell under @supports selector(:has(*)) so
+   switching keeps the card's exact height and moves nothing above, below, or under the pointer.
+   State lives on a native checkbox overlaying its label so both pointer and keyboard Space work
+   even if the page script fails to load; older browsers without :has() show both lists stacked. */
+.provider-views { display: grid; gap: 0.75rem; }
+.provider-views-panels { display: grid; gap: 0.75rem; }
+.provider-views-control { display: none; }
+@supports selector(:has(*)) {
+  .provider-views-panels { gap: 0; }
+  .provider-view { grid-area: 1 / 1; min-inline-size: 0; }
+  .provider-views-control { position: relative; display: block; }
+  .provider-views-state {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    inline-size: 100%;
+    block-size: 100%;
+    margin: 0;
+    opacity: 0;
+    cursor: pointer;
+  }
+  .provider-views-toggle { inline-size: 100%; user-select: none; }
+  .provider-views-open-label,
+  .provider-views-close-label {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+  }
+  .provider-views-open-label .icon { transform: rotate(-90deg); }
+  .provider-views-close-label .icon { transform: rotate(90deg); }
+  .provider-views-control:hover .provider-views-toggle {
+    background: var(--accent);
+    color: var(--foreground);
+  }
+  .provider-views-state:focus-visible { outline: none; }
+  .provider-views-state:focus-visible + .provider-views-toggle {
+    outline: 2px solid var(--primary);
+    outline-offset: 2px;
+  }
+  .provider-views-state:checked + .provider-views-toggle .provider-views-open-label,
+  .provider-views-state:not(:checked) + .provider-views-toggle .provider-views-close-label {
+    display: none;
+  }
+  .provider-views:not(:has(.provider-views-state:checked)) .provider-view-other,
+  .provider-views:has(.provider-views-state:checked) .provider-view-main {
+    visibility: hidden;
+    pointer-events: none;
+  }
+}
+@media (scripting: none) {${NOSCRIPT_CSS}}
 .hint { display: flex; align-items: flex-start; gap: 0.5rem; font-size: 0.75rem; line-height: 1.4; }
 .hint .icon { inline-size: 1rem; block-size: 1rem; }
 [data-page='sign-in'] .card :is(button, .button) { font-size: 0.875rem; }
@@ -280,13 +337,19 @@ a:hover { color: var(--link-hover); }
 }
 .consent-option:hover { background: var(--accent); }
 .consent-option input { flex: none; inline-size: 1rem; block-size: 1rem; margin: 0; accent-color: var(--primary); }
+.consent-permissions {
+  display: grid;
+  gap: 0.75rem;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.consent-permissions legend { padding: 0; font-size: 0.75rem; font-weight: 500; line-height: 1.4; }
 .app-list { display: grid; gap: 1rem; }
 .app-list ul { padding-inline-start: 1rem; }
 .app-list button { justify-self: start; }
 
-@media (prefers-reduced-motion: reduce) {
-  .more-providers > summary .icon { transition: none; }
-}
 @media (max-width: 30rem) {
   .card { padding: 1rem; }
   input:not([type='checkbox'], [type='hidden']), select { font-size: 1rem; }
@@ -302,11 +365,19 @@ a:hover { color: var(--link-hover); }
 
 export const SIGNIN_STYLE_PATH = '/signin/assets/signin.css';
 const VERSION = createHash('sha256').update(CSS, 'utf8').digest('base64url').slice(0, 16);
+const NOSCRIPT_VERSION = createHash('sha256')
+  .update(NOSCRIPT_CSS, 'utf8')
+  .digest('base64url')
+  .slice(0, 16);
 export const SIGNIN_STYLE_URL = `${SIGNIN_STYLE_PATH}?v=${VERSION}`;
+export const SIGNIN_NOSCRIPT_STYLE_URL = `${SIGNIN_STYLE_PATH}?noscript=1&v=${NOSCRIPT_VERSION}`;
 
 export function signInStyle(request: Request): Response {
-  const current = new URL(request.url).searchParams.get('v') === VERSION;
-  return new Response(CSS, {
+  const params = new URL(request.url).searchParams;
+  const noscript = params.get('noscript') === '1';
+  const body = noscript ? NOSCRIPT_CSS : CSS;
+  const current = params.get('v') === (noscript ? NOSCRIPT_VERSION : VERSION);
+  return new Response(body, {
     headers: {
       'Content-Type': 'text/css; charset=utf-8',
       'Cache-Control': current ? 'public, max-age=31536000, immutable' : 'no-store',

@@ -33,6 +33,9 @@ export const nativeWidgetKeySchema = z
     /^native:(development|production):[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
   );
 
+/** RFC 9449 section 8: the latest `DPoP-Nonce` each issuer's token endpoint answered with. */
+const serverNonces = new Map<string, string>();
+
 async function requestUtsToken<T>(
   key: string,
   params: URLSearchParams,
@@ -46,24 +49,46 @@ async function requestUtsToken<T>(
     controller.abort();
   }, endpointDeadlineMs);
   try {
-    // Bootstrap and restore can load the protocol without the platform's device crypto.
-    let proof: string | undefined = undefined;
-    if (nativeWidgetKeySchema.safeParse(key).success) {
-      const { appUtsTokenProof } = await import('./uts-widget-key');
-      proof = await appUtsTokenProof(key, environment);
-    } else {
-      const { dpopProof } = await import('./uts-dpop');
-      proof = dpopProof(key, url);
-    }
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded', DPoP: proof },
-      body: params.toString(),
-      credentials: 'omit',
-      redirect: 'error',
-      signal: controller.signal,
-    });
-    const body: unknown = await response.json();
+    const nativeKey = nativeWidgetKeySchema.safeParse(key).success;
+    const send = async (serverNonce: string | undefined) => {
+      // Bootstrap and restore can load the protocol without the platform's device crypto.
+      let proof: string | undefined = undefined;
+      if (nativeKey) {
+        const { appUtsTokenProof } = await import('./uts-widget-key');
+        proof = await appUtsTokenProof(key, environment, serverNonce);
+      } else {
+        const { dpopProof } = await import('./uts-dpop');
+        proof = dpopProof(key, url, serverNonce);
+      }
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded', DPoP: proof },
+        body: params.toString(),
+        credentials: 'omit',
+        redirect: 'error',
+        signal: controller.signal,
+      });
+      const fresh = response.headers.get('DPoP-Nonce') ?? '';
+      if (fresh !== '') {
+        serverNonces.set(issuer, fresh);
+      }
+      const text = await response.text();
+      let body: unknown = undefined;
+      try {
+        body = JSON.parse(text);
+      } catch {
+        throw new MobileUtsError(response.ok ? 'invalid_response' : 'server_error');
+      }
+      return { body, fresh, response };
+    };
+    const first = await send(serverNonces.get(issuer));
+    // A `use_dpop_nonce` refusal is answered once, with a fresh proof naming the nonce it gave.
+    const { body, response } =
+      first.response.status === 400 &&
+      first.fresh !== '' &&
+      OAuthErrorSchema.safeParse(first.body).data?.error === 'use_dpop_nonce'
+        ? await send(first.fresh)
+        : first;
     if (!response.ok) {
       const refusal = OAuthErrorSchema.safeParse(body);
       const code = refusal.success ? refusal.data.error : 'server_error';

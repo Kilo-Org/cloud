@@ -7,16 +7,16 @@ import {
   kilocode_users,
   organization_memberships,
 } from '@kilocode/db/schema';
-import { and, asc, count, eq, inArray, isNull, lte, not, like, or, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, not, like, or, sql } from 'drizzle-orm';
 import { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE } from '@kilocode/worker-utils/cloud-agent-next-client';
 import { z } from 'zod';
 import type { QueueOwner, SecurityAgentConfig, SecurityFindingAnalysis } from '../types.js';
+import { securityFindingSelection } from './finding-selection.js';
 import {
   AUTO_ANALYSIS_OWNER_CAP,
-  DEFAULT_SECURITY_AGENT_CONFIG,
-  SecurityAgentConfigSchema,
   SECURITY_ANALYSIS_OWNER_CAP,
-} from '../types.js';
+  safeParseSecurityAgentConfig,
+} from '@kilocode/worker-utils/security-auto-analysis-policy';
 
 export type ClaimedQueueRow = {
   id: string;
@@ -47,61 +47,29 @@ type ClaimRowsForOwnerResult = {
 };
 
 export function parseSecurityConfig(config: unknown): SecurityAgentConfig {
-  let configValue: unknown = config;
-
-  if (typeof configValue === 'string') {
-    try {
-      configValue = JSON.parse(configValue);
-    } catch {
-      configValue = {};
-    }
-  }
-
-  const parsed = SecurityAgentConfigSchema.partial().safeParse(configValue ?? {});
-  if (!parsed.success) {
-    return DEFAULT_SECURITY_AGENT_CONFIG;
-  }
-
-  const resolvedConfig: SecurityAgentConfig = {
-    ...DEFAULT_SECURITY_AGENT_CONFIG,
-    ...parsed.data,
-  };
-
-  // Preserve legacy unified model fallback instead of masking it with split model defaults.
-  if (parsed.data.model_slug !== undefined) {
-    if (parsed.data.triage_model_slug === undefined) {
-      resolvedConfig.triage_model_slug = undefined;
-    }
-    if (parsed.data.analysis_model_slug === undefined) {
-      resolvedConfig.analysis_model_slug = undefined;
-    }
-  }
-
-  resolvedConfig.remediation_model_slug =
-    parsed.data.remediation_model_slug ??
-    parsed.data.analysis_model_slug ??
-    parsed.data.model_slug ??
-    DEFAULT_SECURITY_AGENT_CONFIG.remediation_model_slug;
-
-  return resolvedConfig;
-}
-
-function ownerWhereQueue(owner: QueueOwner) {
-  return owner.type === 'org'
-    ? eq(security_analysis_queue.owned_by_organization_id, owner.id)
-    : eq(security_analysis_queue.owned_by_user_id, owner.id);
-}
-
-function ownerWhereFindings(owner: QueueOwner) {
-  return owner.type === 'org'
-    ? eq(security_findings.owned_by_organization_id, owner.id)
-    : eq(security_findings.owned_by_user_id, owner.id);
+  return safeParseSecurityAgentConfig(config);
 }
 
 function ownerWhereOwnerState(owner: QueueOwner) {
   return owner.type === 'org'
     ? eq(security_analysis_owner_state.owned_by_organization_id, owner.id)
     : eq(security_analysis_owner_state.owned_by_user_id, owner.id);
+}
+
+function ownerMatchSql(owner: QueueOwner) {
+  return owner.type === 'org'
+    ? sql`owned_by_organization_id = ${owner.id}::uuid`
+    : sql`owned_by_user_id = ${owner.id}`;
+}
+
+type OwnerStateRow = {
+  blocked_until: string | Date | null;
+  auto_analysis_enabled_at: string | Date | null;
+};
+
+function normalizeTimestamp(value: string | Date | null): string | null {
+  if (value === null) return null;
+  return value instanceof Date ? value.toISOString() : value;
 }
 
 export async function getSecurityAgentConfigForOwner(
@@ -124,58 +92,111 @@ export async function getSecurityAgentConfigForOwner(
   return parseSecurityConfig(rows[0]?.config);
 }
 
-export async function discoverDueOwners(db: WorkerDb, limit: number): Promise<QueueOwner[]> {
-  const rows = await db
-    .selectDistinct({
-      owned_by_organization_id: security_analysis_queue.owned_by_organization_id,
-      owned_by_user_id: security_analysis_queue.owned_by_user_id,
-    })
-    .from(security_analysis_queue)
-    .leftJoin(
-      security_analysis_owner_state,
-      or(
-        and(
-          sql`${security_analysis_queue.owned_by_organization_id} IS NOT NULL`,
-          eq(
-            security_analysis_queue.owned_by_organization_id,
-            security_analysis_owner_state.owned_by_organization_id
-          )
-        ),
-        and(
-          sql`${security_analysis_queue.owned_by_user_id} IS NOT NULL`,
-          eq(
-            security_analysis_queue.owned_by_user_id,
-            security_analysis_owner_state.owned_by_user_id
-          )
-        )
-      )
-    )
-    .where(
-      and(
-        eq(security_analysis_queue.queue_status, 'queued'),
-        lte(
-          sql`coalesce(${security_analysis_queue.next_retry_at}, '-infinity'::timestamptz)`,
-          sql`now()`
-        ),
-        or(
-          isNull(security_analysis_owner_state.blocked_until),
-          lte(security_analysis_owner_state.blocked_until, sql`now()`)
-        )
-      )
-    )
-    .orderBy(
-      asc(security_analysis_queue.owned_by_organization_id),
-      asc(security_analysis_queue.owned_by_user_id)
-    )
-    .limit(limit);
+type DueOwnerRow = { owner_id: string };
 
-  const owners: QueueOwner[] = [];
-  for (const row of rows) {
-    if (row.owned_by_organization_id) {
-      owners.push({ type: 'org', id: row.owned_by_organization_id });
-    } else if (row.owned_by_user_id) {
-      owners.push({ type: 'user', id: row.owned_by_user_id });
-    }
+export async function discoverDueOwners(db: WorkerDb, limit: number): Promise<QueueOwner[]> {
+  if (limit <= 0) return [];
+
+  const orgRows = await db.execute<DueOwnerRow>(sql`
+    WITH RECURSIVE due_org_owners AS (
+      (
+        SELECT q.owned_by_organization_id AS owner_id, 1 AS depth
+        FROM security_analysis_queue AS q
+        WHERE q.queue_status = 'queued'
+          AND q.owned_by_organization_id IS NOT NULL
+          AND coalesce(q.next_retry_at, '-infinity'::timestamptz) <= now()
+          AND NOT EXISTS (
+            SELECT 1
+            FROM security_analysis_owner_state AS s
+            WHERE s.owned_by_organization_id = q.owned_by_organization_id
+              AND s.blocked_until > now()
+          )
+        ORDER BY q.owned_by_organization_id ASC,
+          coalesce(q.next_retry_at, '-infinity'::timestamptz) ASC
+        LIMIT 1
+      )
+      UNION ALL
+      SELECT next_owner.owner_id, current_owner.depth + 1
+      FROM due_org_owners AS current_owner
+      CROSS JOIN LATERAL (
+        SELECT q.owned_by_organization_id AS owner_id
+        FROM security_analysis_queue AS q
+        WHERE q.queue_status = 'queued'
+          AND q.owned_by_organization_id > current_owner.owner_id
+          AND coalesce(q.next_retry_at, '-infinity'::timestamptz) <= now()
+          AND NOT EXISTS (
+            SELECT 1
+            FROM security_analysis_owner_state AS s
+            WHERE s.owned_by_organization_id = q.owned_by_organization_id
+              AND s.blocked_until > now()
+          )
+        ORDER BY q.owned_by_organization_id ASC,
+          coalesce(q.next_retry_at, '-infinity'::timestamptz) ASC
+        LIMIT 1
+      ) AS next_owner
+      WHERE current_owner.depth < ${limit}
+    )
+    SELECT owner_id::text AS owner_id
+    FROM due_org_owners
+    ORDER BY due_org_owners.owner_id ASC
+    LIMIT ${limit}
+  `);
+
+  const owners: QueueOwner[] = orgRows.rows.map(row => ({
+    type: 'org',
+    id: row.owner_id,
+  }));
+
+  const remaining = limit - owners.length;
+  if (remaining <= 0) return owners;
+
+  const userRows = await db.execute<DueOwnerRow>(sql`
+    WITH RECURSIVE due_user_owners AS (
+      (
+        SELECT q.owned_by_user_id AS owner_id, 1 AS depth
+        FROM security_analysis_queue AS q
+        WHERE q.queue_status = 'queued'
+          AND q.owned_by_user_id IS NOT NULL
+          AND coalesce(q.next_retry_at, '-infinity'::timestamptz) <= now()
+          AND NOT EXISTS (
+            SELECT 1
+            FROM security_analysis_owner_state AS s
+            WHERE s.owned_by_user_id = q.owned_by_user_id
+              AND s.blocked_until > now()
+          )
+        ORDER BY q.owned_by_user_id ASC,
+          coalesce(q.next_retry_at, '-infinity'::timestamptz) ASC
+        LIMIT 1
+      )
+      UNION ALL
+      SELECT next_owner.owner_id, current_owner.depth + 1
+      FROM due_user_owners AS current_owner
+      CROSS JOIN LATERAL (
+        SELECT q.owned_by_user_id AS owner_id
+        FROM security_analysis_queue AS q
+        WHERE q.queue_status = 'queued'
+          AND q.owned_by_user_id > current_owner.owner_id
+          AND coalesce(q.next_retry_at, '-infinity'::timestamptz) <= now()
+          AND NOT EXISTS (
+            SELECT 1
+            FROM security_analysis_owner_state AS s
+            WHERE s.owned_by_user_id = q.owned_by_user_id
+              AND s.blocked_until > now()
+          )
+        ORDER BY q.owned_by_user_id ASC,
+          coalesce(q.next_retry_at, '-infinity'::timestamptz) ASC
+        LIMIT 1
+      ) AS next_owner
+      WHERE current_owner.depth < ${remaining}
+    )
+    SELECT owner_id
+    FROM due_user_owners
+    ORDER BY due_user_owners.owner_id ASC
+    LIMIT ${remaining}
+  `);
+
+  for (const row of userRows.rows) {
+    owners.push({ type: 'user', id: row.owner_id });
   }
   return owners;
 }
@@ -184,60 +205,85 @@ export async function claimRowsForOwner(
   db: WorkerDb,
   params: { owner: QueueOwner; jobId: string; maxPerOwner: number }
 ): Promise<ClaimRowsForOwnerResult> {
-  const orgId = params.owner.type === 'org' ? params.owner.id : null;
-  const userId = params.owner.type === 'user' ? params.owner.id : null;
-
   return db.transaction(async tx => {
-    await tx
-      .insert(security_analysis_owner_state)
-      .values({
-        owned_by_organization_id: orgId,
-        owned_by_user_id: userId,
-      })
-      .onConflictDoNothing();
+    const ownerMatch = ownerMatchSql(params.owner);
+    const readLockedState = () =>
+      tx.execute<OwnerStateRow>(sql`
+        SELECT blocked_until, auto_analysis_enabled_at
+        FROM security_analysis_owner_state
+        WHERE ${ownerMatch}
+        FOR UPDATE
+      `);
 
-    const stateRows = await tx
-      .select({
-        blocked_until: security_analysis_owner_state.blocked_until,
-        auto_analysis_enabled_at: security_analysis_owner_state.auto_analysis_enabled_at,
-      })
-      .from(security_analysis_owner_state)
-      .where(ownerWhereOwnerState(params.owner))
-      .for('update')
-      .limit(1);
+    let stateRows = await readLockedState();
+    if (stateRows.rows.length === 0) {
+      const insertValues =
+        params.owner.type === 'org'
+          ? sql`(${params.owner.id}::uuid, NULL)`
+          : sql`(NULL, ${params.owner.id})`;
+      await tx.execute(sql`
+        INSERT INTO security_analysis_owner_state (owned_by_organization_id, owned_by_user_id)
+        VALUES ${insertValues}
+        ON CONFLICT DO NOTHING
+      `);
+      stateRows = await readLockedState();
+    }
 
-    const state = stateRows[0] ?? { blocked_until: null, auto_analysis_enabled_at: null };
-
+    const state = stateRows.rows[0] ?? { blocked_until: null, auto_analysis_enabled_at: null };
+    const blockedUntil = normalizeTimestamp(state.blocked_until);
+    const autoAnalysisEnabledAt = normalizeTimestamp(state.auto_analysis_enabled_at);
     const blocked =
-      state.blocked_until !== null && Number.isFinite(Date.parse(state.blocked_until))
-        ? Date.parse(state.blocked_until) > Date.now()
+      blockedUntil !== null && Number.isFinite(Date.parse(blockedUntil))
+        ? Date.parse(blockedUntil) > Date.now()
         : false;
 
-    const configRows = await tx
-      .select({
-        config: agent_configs.config,
-        is_enabled: agent_configs.is_enabled,
-      })
-      .from(agent_configs)
-      .where(
-        and(
-          eq(agent_configs.agent_type, 'security_scan'),
-          eq(agent_configs.platform, 'github'),
-          params.owner.type === 'org'
-            ? eq(agent_configs.owned_by_organization_id, params.owner.id)
-            : eq(agent_configs.owned_by_user_id, params.owner.id)
-        )
-      )
-      .limit(1);
+    const combinedRows = await tx.execute<{
+      config: unknown;
+      is_enabled: boolean | null;
+      total_inflight: number | string | null;
+      auto_inflight: number | string | null;
+    }>(sql`
+      SELECT
+        config_row.config AS config,
+        config_row.is_enabled AS is_enabled,
+        CASE
+          WHEN ${blocked} OR NOT coalesce(config_row.is_enabled, false) THEN 0
+          ELSE (
+            SELECT count(*)::int
+            FROM security_findings
+            WHERE ${ownerMatch}
+              AND analysis_status IN ('pending', 'running')
+          )
+        END AS total_inflight,
+        CASE
+          WHEN ${blocked} OR NOT coalesce(config_row.is_enabled, false) THEN 0
+          ELSE (
+            SELECT count(*)::int
+            FROM security_analysis_queue
+            WHERE ${ownerMatch}
+              AND queue_status IN ('pending', 'running')
+          )
+        END AS auto_inflight
+      FROM (SELECT 1) AS anchor
+      LEFT JOIN LATERAL (
+        SELECT config, is_enabled
+        FROM agent_configs
+        WHERE agent_type = 'security_scan'
+          AND platform = 'github'
+          AND ${ownerMatch}
+        LIMIT 1
+      ) AS config_row ON true
+    `);
 
-    const parsedConfig = parseSecurityConfig(configRows[0]?.config);
-    const isAgentEnabled = configRows[0]?.is_enabled ?? false;
+    const configRow = combinedRows.rows[0];
+    const parsedConfig = parseSecurityConfig(configRow?.config);
+    const isAgentEnabled = configRow?.is_enabled ?? false;
 
     const emptyResult: ClaimRowsForOwnerResult = {
       rows: [],
       config: parsedConfig,
       isAgentEnabled,
-      autoAnalysisEnabledAt: state.auto_analysis_enabled_at,
+      autoAnalysisEnabledAt,
       blocked,
     };
 
@@ -245,29 +291,8 @@ export async function claimRowsForOwner(
       return emptyResult;
     }
 
-    const [totalInflightResult] = await tx
-      .select({ total: count() })
-      .from(security_findings)
-      .where(
-        and(
-          ownerWhereFindings(params.owner),
-          inArray(security_findings.analysis_status, ['pending', 'running'])
-        )
-      );
-
-    const [autoInflightResult] = await tx
-      .select({ total: count() })
-      .from(security_analysis_queue)
-      .where(
-        and(
-          ownerWhereQueue(params.owner),
-          inArray(security_analysis_queue.queue_status, ['pending', 'running'])
-        )
-      );
-
-    const totalInflight = totalInflightResult?.total ?? 0;
-    const autoInflight = autoInflightResult?.total ?? 0;
-
+    const totalInflight = Number(configRow?.total_inflight ?? 0);
+    const autoInflight = Number(configRow?.auto_inflight ?? 0);
     const availableByTotal = Math.max(0, SECURITY_ANALYSIS_OWNER_CAP - totalInflight);
     const availableByAuto = Math.max(0, AUTO_ANALYSIS_OWNER_CAP - autoInflight);
     const claimLimit = Math.min(params.maxPerOwner, availableByTotal, availableByAuto);
@@ -288,11 +313,7 @@ export async function claimRowsForOwner(
         SELECT id
         FROM security_analysis_queue
         WHERE queue_status = 'queued'
-          AND ${
-            params.owner.type === 'org'
-              ? sql`owned_by_organization_id = ${orgId}::uuid`
-              : sql`owned_by_user_id = ${userId}`
-          }
+          AND ${ownerMatch}
           AND coalesce(next_retry_at, '-infinity'::timestamptz) <= now()
         ORDER BY severity_rank ASC, queued_at ASC, id ASC
         LIMIT ${claimLimit}
@@ -311,7 +332,7 @@ export async function claimRowsForOwner(
       rows: claimedRows.rows,
       config: parsedConfig,
       isAgentEnabled,
-      autoAnalysisEnabledAt: state.auto_analysis_enabled_at,
+      autoAnalysisEnabledAt,
       blocked,
     };
   });
@@ -327,6 +348,7 @@ export async function updateQueueFromPending(
     errorMessage: string | null;
     incrementAttempt: boolean;
     nextRetryAt: string | null;
+    preserveUnconfirmedRegistrationMarker?: boolean;
   }
 ): Promise<{ updated: boolean; attemptCount: number | null }> {
   const rows = await db.execute<{ attempt_count: number }>(sql`
@@ -356,6 +378,11 @@ export async function updateQueueFromPending(
     WHERE id = ${params.rowId}::uuid
       AND queue_status = 'pending'
       AND claim_token = ${params.claimToken}
+      AND (
+        NOT ${params.preserveUnconfirmedRegistrationMarker ?? false}
+        OR failure_code IS DISTINCT FROM 'START_CALL_AMBIGUOUS'
+        OR last_error_redacted IS DISTINCT FROM ${UNCONFIRMED_SESSION_REGISTRATION_MESSAGE}
+      )
     RETURNING attempt_count
   `);
 
@@ -653,51 +680,35 @@ export async function resolveAutoAnalysisActor(
     return user ? { user, mode: 'owner' } : null;
   }
 
-  // Org: try owner first
-  const ownerRows = await db
+  // Org: prefer owners, then fall back to the first member, in one query
+  const rows = await db
     .select({
       id: kilocode_users.id,
       api_token_pepper: kilocode_users.api_token_pepper,
+      role: organization_memberships.role,
     })
     .from(organization_memberships)
     .innerJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
     .where(
       and(
         eq(organization_memberships.organization_id, owner.id),
-        eq(organization_memberships.role, 'owner'),
+        inArray(organization_memberships.role, ['owner', 'member']),
         isNull(kilocode_users.blocked_at),
         isNull(kilocode_users.blocked_reason)
       )
     )
-    .orderBy(asc(kilocode_users.created_at), asc(kilocode_users.id))
-    .limit(1);
-
-  const ownerUser = ownerRows[0];
-  if (ownerUser) {
-    return { user: ownerUser, mode: 'owner' };
-  }
-
-  // Org: fall back to first member
-  const memberRows = await db
-    .select({
-      id: kilocode_users.id,
-      api_token_pepper: kilocode_users.api_token_pepper,
-    })
-    .from(organization_memberships)
-    .innerJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
-    .where(
-      and(
-        eq(organization_memberships.organization_id, owner.id),
-        eq(organization_memberships.role, 'member'),
-        isNull(kilocode_users.blocked_at),
-        isNull(kilocode_users.blocked_reason)
-      )
+    .orderBy(
+      sql`CASE WHEN ${organization_memberships.role} = 'owner' THEN 0 ELSE 1 END`,
+      asc(kilocode_users.created_at),
+      asc(kilocode_users.id)
     )
-    .orderBy(asc(kilocode_users.created_at), asc(kilocode_users.id))
     .limit(1);
 
-  const memberUser = memberRows[0];
-  return memberUser ? { user: memberUser, mode: 'member_fallback' } : null;
+  const row = rows[0];
+  if (!row) return null;
+
+  const user: ActorUser = { id: row.id, api_token_pepper: row.api_token_pepper };
+  return { user, mode: row.role === 'owner' ? 'owner' : 'member_fallback' };
 }
 
 export async function markOwnerActorResolutionFailure(
@@ -749,44 +760,7 @@ export async function markOwnerCreditFailure(db: WorkerDb, owner: QueueOwner): P
 
 export async function getSecurityFindingById(db: WorkerDb, findingId: string) {
   const rows = await db
-    .select({
-      id: security_findings.id,
-      platform_integration_id: security_findings.platform_integration_id,
-      repo_full_name: security_findings.repo_full_name,
-      provider_repository_id: security_findings.provider_repository_id,
-      source: security_findings.source,
-      source_id: security_findings.source_id,
-      created_at: security_findings.created_at,
-      status: security_findings.status,
-      severity: security_findings.severity,
-      package_name: security_findings.package_name,
-      package_ecosystem: security_findings.package_ecosystem,
-      dependency_scope: security_findings.dependency_scope,
-      cve_id: security_findings.cve_id,
-      ghsa_id: security_findings.ghsa_id,
-      cwe_ids: security_findings.cwe_ids,
-      cvss_score: security_findings.cvss_score,
-      dependabot_html_url: security_findings.dependabot_html_url,
-      title: security_findings.title,
-      description: security_findings.description,
-      vulnerable_version_range: security_findings.vulnerable_version_range,
-      patched_version: security_findings.patched_version,
-      manifest_path: security_findings.manifest_path,
-      first_detected_at: security_findings.first_detected_at,
-      fixed_at: security_findings.fixed_at,
-      sla_due_at: security_findings.sla_due_at,
-      raw_data: security_findings.raw_data,
-      last_synced_at: security_findings.last_synced_at,
-      analysis_status: security_findings.analysis_status,
-      analysis: security_findings.analysis,
-      analysis_started_at: security_findings.analysis_started_at,
-      analysis_completed_at: security_findings.analysis_completed_at,
-      session_id: security_findings.session_id,
-      cli_session_id: security_findings.cli_session_id,
-      ignored_reason: security_findings.ignored_reason,
-      owned_by_organization_id: security_findings.owned_by_organization_id,
-      owned_by_user_id: security_findings.owned_by_user_id,
-    })
+    .select(securityFindingSelection)
     .from(security_findings)
     .where(eq(security_findings.id, findingId))
     .limit(1);
@@ -795,6 +769,39 @@ export async function getSecurityFindingById(db: WorkerDb, findingId: string) {
 }
 
 export type SecurityFindingRecord = NonNullable<Awaited<ReturnType<typeof getSecurityFindingById>>>;
+
+/** Reads only the mutable scalar status column without fetching wide JSONB fields. */
+export async function getSecurityFindingStatusById(
+  db: WorkerDb,
+  findingId: string
+): Promise<{ status: SecurityFindingRecord['status'] } | null> {
+  const rows = await db
+    .select({ status: security_findings.status })
+    .from(security_findings)
+    .where(eq(security_findings.id, findingId))
+    .limit(1);
+
+  return rows[0] ?? null;
+}
+
+export async function getSecurityFindingsByIds(
+  db: WorkerDb,
+  findingIds: readonly string[]
+): Promise<Map<string, SecurityFindingRecord>> {
+  const uniqueIds = [...new Set(findingIds)];
+  const findings = new Map<string, SecurityFindingRecord>();
+  if (uniqueIds.length === 0) return findings;
+
+  const rows = await db
+    .select(securityFindingSelection)
+    .from(security_findings)
+    .where(inArray(security_findings.id, uniqueIds));
+
+  for (const row of rows) {
+    findings.set(row.id, row);
+  }
+  return findings;
+}
 
 export async function getActiveAnalysisAttemptToken(
   db: WorkerDb,

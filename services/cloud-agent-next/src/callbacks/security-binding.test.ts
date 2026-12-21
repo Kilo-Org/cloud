@@ -69,6 +69,42 @@ describe.each(['analysis', 'remediation'] as const)('%s callback transport', kin
     }
   );
 
+  it.each([202, 302, 401, 409, 503] as const)(
+    'cancels an unread binding response body for status %s',
+    async status => {
+      const cancel = vi.fn(async () => undefined);
+      const bindingFetch = vi.fn(
+        async (_request: Request) => new Response(new ReadableStream({ cancel }), { status })
+      );
+      const prepared = CallbackTargetSchema.parse(JSON.parse(JSON.stringify(target)));
+
+      await deliverCallbackJob(prepared, payload, 1, {
+        env: {
+          SECURITY_AUTO_ANALYSIS: { fetch: bindingFetch },
+        },
+      });
+
+      expect(cancel).toHaveBeenCalledOnce();
+    }
+  );
+
+  it('ignores a rejected binding response body cancellation', async () => {
+    const cancel = vi.fn(() => Promise.reject(new Error('stream already locked')));
+    const bindingFetch = vi.fn(
+      async (_request: Request) => new Response(new ReadableStream({ cancel }), { status: 202 })
+    );
+    const prepared = CallbackTargetSchema.parse(JSON.parse(JSON.stringify(target)));
+
+    await expect(
+      deliverCallbackJob(prepared, payload, 1, {
+        env: {
+          SECURITY_AUTO_ANALYSIS: { fetch: bindingFetch },
+        },
+      })
+    ).resolves.toEqual({ type: 'success' });
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
   it('records an inactive attempt separately from an accepted delivery', async () => {
     vi.stubGlobal('fetch', vi.fn());
     const log = vi.spyOn(logger, 'withFields');
@@ -102,6 +138,7 @@ describe.each(['analysis', 'remediation'] as const)('%s callback transport', kin
       deliverCallbackJob(legacy, payload, 1, {
         env: {
           ENVIRONMENT: 'production',
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
           STS: { mintTokens },
           SECURITY_AUTO_ANALYSIS: { fetch: bindingFetch },
         },

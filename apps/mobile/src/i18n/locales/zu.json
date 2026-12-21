@@ -226,8 +226,8 @@
   },
   "login": {
     "welcome": "Wamukelekile",
+    "subtitle": "Ngema ngemvume ukuze uqhubeke ku-Kilo.",
     "logo": "Ilogo ka-Kilo",
-    "openSignInPageInBrowser": "Vula ikhasi lokungena esipheqululini",
     "organizationUsesSso": "Inhlangano yakho isebenzisa ukungena okukodwa.",
     "continueWithSso": "Qhubeka nge-SSO",
     "useDifferentEmail": "Sebenzisa elinye ikheli le-imeyili",
@@ -241,11 +241,6 @@
     "codeArrivalHint": "Uma leli kheli lifaneleka, ikhodi izofika kungakapheli umzuzu.",
     "verifyCode": "Qinisekisa ikhodi",
     "resendCode": "Thumela ikhodi futhi",
-    "termsPrefix": "Ngokuqhubeka, wamukela lokhu okulandelayo kwethu: ",
-    "termsInSentence": "Imigomo yesevisi",
-    "terms": "Imigomo",
-    "termsConnector": " kanye ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Ezinye izinketho zokungena",
     "passkeyCancelled": "Ukungena ngokhiye wokungena kukhanseliwe. Zama futhi.",
     "passkeyNotFound": "Akukho khiye lokungena eligciniwe lale divayisi. Ngena nge-Apple, i-Google noma nge-imeyili yakho esikhundleni salokho.",
@@ -258,7 +253,8 @@
     "codeSent": "Ikhodi ithunyelwe",
     "pleaseEnterEmail": "Sicela ufake ikheli lakho le-imeyili.",
     "signInCodeField": "Ikhodi yokungena",
-    "or": "noma"
+    "or": "noma",
+    "termsLeadIn": "Ngokuqhubeka, uyavuma kulokhu okulandelayo:"
   },
   "pendingLink": {
     "description": "I-akhawunti isivele isebenzisa i-{{email}}. Ngena ngenye yezindlela zayo ukuze wengeze i-{{provider}}.",
@@ -377,13 +373,6 @@
     },
     "signInMethods": {
       "title": "Izindlela zokungena",
-      "unlink": "Nqamula",
-      "unlinkProvider": "Nqamula i-{{provider}}",
-      "unlinkTitle": "Nqamula i-{{provider}}?",
-      "unlinkMessage": "Ngeke usakwazi ukungena nge-{{provider}}. Ezinye izindlela zakho zizohlala zinjalo.",
-      "unlinked": "I-{{provider}} inqamuliwe",
-      "lastMethod": "Awukwazi ukunqamula indlela yakho yokungena kuphela. Xhuma enye indlela kuqala.",
-      "notLinked": "I-{{provider}} ayisaxhunyiwe kwi-akhawunti yakho.",
       "linkAnother": "Xhuma omunye umhlinzeki",
       "linkAnotherSubtitle": "Ivula ikhasi lama-akhawunti axhunyiwe ku-kilo.ai",
       "emptyTitle": "Azikho izindlela zokungena",
@@ -3337,11 +3326,9 @@
     "aiProvidersTitle": "Abahlinzeki bamamodeli e-AI",
     "gatewayTitle": "I-Kilo Gateway (uhlelo lwethu lwangemuva)",
     "crashReportingTitle": "Ukubika ukuphahlazeka",
-    "crashReportingNote": "Imibiko yokuphahlazeka ayifaki izithombe-skrini ngaphandle uma uvule ukwabelana ongazikhethela kona (bona ngezansi). Asilokothi siqophe ukwakheka kwezingxenye eziboniswa esikrinini sakho.",
+    "crashReportingNote": "Imibiko yokuphahlazeka ayilokothi ifake izithombe-skrini noma ukwakheka kwezingxenye eziboniswa esikrinini sakho.",
     "productAnalyticsTitle": "Ukuhlaziywa kokusetshenziswa komkhiqizo",
     "productAnalyticsNote": "Akukho okuqukethwe yizicelo noma izingxoxo okuthunyelwa ekuhlaziyweni kokusetshenziswa komkhiqizo.",
-    "errorScreenshotsTitle": "Izithombe-skrini zamaphutha nokudlalwa kabusha kweseshini",
-    "errorScreenshotsNote": "Umbhalo nezithombe kuyafihlwa edivayisini yakho ngaphambi kokuba kuthunyelwe noma yini.",
     "installAttributionTitle": "Ukuhlonza umthombo wokufakwa",
     "voiceTranscriptionTitle": "Ukuguqulwa kwenkulumo ibe umbhalo",
     "retentionPrefix": "Imininingwane ephelele yezikhathi zokugcinwa kwedatha, amalungelo akho nemininingwane yokuxhumana itholakala lapha:",
@@ -3379,12 +3366,6 @@
     "productAnalyticsWhat": "Izehlakalo zohlelo lokusebenza (ukuvulwa, izikrini ezibukiwe, ukusetshenziswa kwezici), uhlobo lwedivayisi nenguqulo yohlelo lokusebenza.",
     "productAnalyticsWhy": "Ukulinganisa ukusebenza kohlelo lokusebenza nokuqonda ukuthi izici zisetshenziswa kanjani.",
     "productAnalyticsWho": "I-PostHog.",
-    "errorScreenshotsWhat": "Izithombe-skrini lapho kwenzeka iphutha nokurekhodiwe kweziseshini ezimbalwa ezikhethiwe, okufihliwe kukho umbhalo nezithombe.",
-    "errorScreenshotsWhy": "Ukubona ukuthi uhlelo lokusebenza belubonisa ini lapho kwenzeka inkinga.",
-    "performanceProfilingTitle": "Ukwenza amaphrofayili okusebenza",
-    "performanceProfilingWhat": "Amaphrofayili e-CPU kusuka esampulini encane leziseshini, ahlanganisa amagama emisebenzi nezitaki zokubiza.",
-    "performanceProfilingWhy": "Ukuthola nokulungisa ikhodi ehlisa ijubane lohlelo lokusebenza.",
-    "performanceProfilingNote": "Amaphrofayili abamba kuphela amagama emisebenzi nezitaki zokubiza, hhayi izicelo zakho noma okuqukethwe kwezingxoxo zakho.",
     "installAttributionWhat": "Umthombo wokufakwa nezikhombi zomkhankaso.",
     "installAttributionWhy": "Ukuqonda ukuthi yiziphi izindlela eziletha abasebenzisi abasha.",
     "installAttributionWho": "I-AppsFlyer.",
@@ -3897,7 +3878,8 @@
     "signInTimedOut": "Ukungena kuphelelwe yisikhathi. Sicela uzame futhi.",
     "tooManySignInAttempts": "Imizamo eminingi kakhulu yokungena. Sicela ulinde bese uzama futhi.",
     "emailLinkSent": "Sithumele isixhumanisi sokungena ku-imeyili yakho. Sivule ukuze ungene, noma usebenzise '$t(login.moreSignInOptions)'.",
-    "emailCodesStopped": "Amakhodi okungena awatholakali okwesikhashana kule imeyili. Sebenzisa isixhumanisi sokungena esikubhokisini lakho lokungenayo noma '$t(login.moreSignInOptions)'."
+    "emailCodesStopped": "Amakhodi okungena awatholakali okwesikhashana kule imeyili. Sebenzisa isixhumanisi sokungena esikubhokisini lakho lokungenayo noma '$t(login.moreSignInOptions)'.",
+    "grantLimit": "Ukungena okuningi kakhulu okusebenzayo. Phuma kudivayisi ku-app.kilo.ai/account/sessions bese uzama futhi emizuzwini engaba ngu-20."
   },
   "models": {
     "auto": {
@@ -4978,7 +4960,23 @@
     "historyPartialNotice": "Ukusetshenziswa ngaphambi kwe-{{date}} akutholakali okwamanje, ngakho lezi zibalo zingase zingaphelele.",
     "historyNotBuiltNotice": "Umlando wokusetshenziswa awutholakali okwamanje.",
     "viewDetails": "Buka imininingwane yokusetshenziswa",
-    "orgSelfEntryTitle": "Ukusetshenziswa kwakho"
+    "orgSelfEntryTitle": "Ukusetshenziswa kwakho",
+    "viewPicker": "Ukubuka kokusetshenziswa",
+    "compute": {
+      "title": "Izindleko zekhompyutha",
+      "groupPicker": "Hlanganisa izindleko zekhompyutha",
+      "byDay": "Ngosuku",
+      "bySession": "Ngeseshini",
+      "payerPersonal": "I-akhawunti yomuntu siqu",
+      "payerNotice": "Kukhokhwe ngu: {{payer}}. Izindleko zamamodeli zibhalwe ngokwehlukile. Izinsuku zisebenzisa i-UTC.",
+      "emptyTitle": "Azikho izindleko zekhompyutha kulesi sikhathi.",
+      "truncated": "Kukhona izindleko ezengeziwe. Khetha isikhawu sezinsuku esifushane ukuze uzibone.",
+      "sharedSession": "Ikhompyutha eyabiwe noma engabelwe",
+      "unassignedMember": "Ongabelwe",
+      "page": "Ikhasi {{page}} · Kuze kube yimigqa engu-100",
+      "previous": "Edlule",
+      "next": "Okulandelayo"
+    }
   },
   "integrations": {
     "title": "Ukuhlanganiswa",
@@ -5246,5 +5244,24 @@
       "notifications": "izexwayiso|izaziso",
       "privacy": "ukuhlaziya|ukulandelela"
     }
+  },
+  "codingPlans": {
+    "title": "Izinhlelo zokubhala amakhodi",
+    "profileSubtitle": "Buka izibhaliso zakho zezinhlelo zokubhala amakhodi",
+    "intro": "Izinhlelo zomhlinzeki ezikhokhwa ngama-Kilo Credits.",
+    "emptyTitle": "Azikho izinhlelo zokubhala amakhodi",
+    "emptyDescription": "Izinhlelo zokubhala amakhodi ozibhaliselayo zizovela lapha.",
+    "sectionLive": "Izinhlelo ezisebenzayo",
+    "sectionEnded": "Izinhlelo eziphelile",
+    "statusCanceled": "Kukhanseliwe",
+    "priceMonthly": "{{amount}} ngenyanga",
+    "priceForDays": "{{amount}} njalo ezinsukwini ezingu-{{days}}",
+    "billingDateEndedAt": "Kuphele ngo",
+    "billingDateGraceExpires": "Isikhathi somusa siphela",
+    "billingDateAccessEnds": "Ukufinyelela kuphela",
+    "billingDateRenewsAt": "Kuvuselelwa ngo",
+    "attentionPastDue": "Kudingeka ukubuyiselwa kwenkokhelo ngaphambi kwe-{{date}}.",
+    "attentionPendingCancellation": "Ukufinyelela kuhlala kusebenza kuze kube {{date}}.",
+    "staleRefresh": "Asikwazanga ukuvuselela izinhlelo zakho zokubhala amakhodi."
   }
 }

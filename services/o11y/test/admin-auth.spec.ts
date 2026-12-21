@@ -66,6 +66,7 @@ function makeEnv(vars: Record<string, string | undefined>) {
     missing: [],
   };
   const env = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     O11Y_KILO_GATEWAY_CLIENT_SECRET: {
       async get() {
         reads.push('O11Y_KILO_GATEWAY_CLIENT_SECRET');
@@ -550,6 +551,18 @@ describe('POST /ingest/api-metrics on the Worker', () => {
     expect(result.sinkWrites).toEqual(['analytics-engine', 'pipeline']);
     expect(result.reads).toEqual([]);
     expect(result.bundleCalls()).toBe(0);
+  });
+
+  it('verifies a reused api-metrics token only once across repeated requests', async () => {
+    stubFetch();
+    const authorization = `Bearer ${await token({}, 'ai-gateway', METRICS_SCOPE)}`;
+    const verify = vi.spyOn(crypto.subtle, 'verify');
+    const first = await ingest({ Authorization: authorization });
+    expect(first.response.status).toBe(204);
+    expect(verify).toHaveBeenCalledTimes(1);
+    const second = await ingest({ Authorization: authorization });
+    expect(second.response.status).toBe(204);
+    expect(verify).toHaveBeenCalledTimes(1);
   });
 
   it.each([

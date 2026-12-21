@@ -25,6 +25,7 @@ import {
   retiredNextAuthSessionCookies,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { cookieValues } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { expiredDbscCookies } from '@kilocode/web-shared/lib/uts-bff/dbsc';
 import {
   browserReservation,
   browserReservationIsLive,
@@ -38,6 +39,7 @@ import {
   ownsBrowserReservation,
   readBrowserAuthority,
   readBrowserContinuation,
+  releaseBrowserAuthority,
   staleBrowserAuthorityCookies,
   retireBrowserAuthority,
   storeBrowserContinuation,
@@ -50,6 +52,7 @@ import {
   requiresUtsSignOutConfirmation,
   signOutEndedSession,
 } from '@/lib/auth/uts-sign-out-everywhere';
+import { SIGN_OUT_CLEAR_SITE_DATA } from '@/lib/auth/sign-out-scope';
 
 const requestSchema = z.discriminatedUnion('action', [
   z.strictObject({
@@ -119,12 +122,18 @@ export async function POST(request: Request): Promise<Response> {
 
   const secure = setup.appOrigin.startsWith('https://');
   let expiryCookies: readonly string[] = [];
-  const ended = (setCookies: readonly string[] = expiryCookies) =>
-    browserSessionResponse({
+  // Every `ended` answer confirms this browser signed out (including one-step legacy sign-out from
+  // `prepare`), expiring any DBSC bound cookie and clearing the HTTP cache; a `prepared` receipt
+  // and every refusal or retry keep the cache.
+  const ended = (setCookies: readonly string[] = expiryCookies) => {
+    const response = browserSessionResponse({
       status: 200,
       json: { status: 'ended' },
-      setCookies,
+      setCookies: [...setCookies, ...expiredDbscCookies(cookieHeader)],
     });
+    response.headers.set('Clear-Site-Data', SIGN_OUT_CLEAR_SITE_DATA);
+    return response;
+  };
   const refused = () =>
     browserSessionResponse({
       status: 409,
@@ -405,8 +414,15 @@ export async function POST(request: Request): Promise<Response> {
       action = scope.data;
     }
 
-    if (action === 'end_all' && selected.kind !== 'current' && !rotatedAll)
+    // A refused end-all that has not rotated the pepper changed nothing and its receipt is spent,
+    // so it gives its reservation back: holding it would block every sign-in on this browser.
+    // The release never clears a rotated reservation, which still awaits UTS confirmation.
+    const refusedEndAll = async () => {
+      await releaseBrowserAuthority(authority, receipt);
       return settledAfterLoss(refused);
+    };
+    if (action === 'end_all' && selected.kind !== 'current' && !rotatedAll)
+      return await refusedEndAll();
     if (action === 'end_all' && !rotatedAll) {
       const auth = await getUserFromAuth({
         adminOnly: false,
@@ -416,9 +432,8 @@ export async function POST(request: Request): Promise<Response> {
         const { retryAfterSeconds } = auth.sessionCheckUnavailable;
         return settledAfterLoss(() => retry(retryAfterSeconds));
       }
-      if (!auth.user || auth.user.id !== authority.user_id || auth.webSessionPepper === undefined) {
-        return settledAfterLoss(refused);
-      }
+      if (!auth.user || auth.user.id !== authority.user_id || auth.webSessionPepper === undefined)
+        return await refusedEndAll();
       if (
         !(await revokeCurrentWebSessions(authority.user_id, auth.webSessionPepper, {
           authority,

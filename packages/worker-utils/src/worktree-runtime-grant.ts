@@ -1,4 +1,10 @@
 import { z } from 'zod';
+import {
+  lowercaseCloudAgentSessionIdSchema as workspace,
+  lowercaseCloudAgentWorktreeIdSchema as worktree,
+  lowercaseUuidSchema as uuid,
+  referencedKiloSessionIdSchema as kiloSession,
+} from '@kilocode/session-ingest-contracts';
 
 export const WORKTREE_CHAT_SCOPE = 'cloud-agent-next:worktrees.chat.create';
 export const WORKTREE_RUNTIME_SCOPE = 'cloud-agent-next:worktrees.runtime';
@@ -7,15 +13,6 @@ export const WORKTREE_GRANT_PATH = '/internal/worktree-runtime-grants';
 export const WORKTREE_GRANT_TOKEN_SECONDS = 120;
 export const WORKTREE_GRANT_MAX_SECONDS = 24 * 60 * 60;
 
-/**
- * Ids compared as text (JSONB fields, token `sid`s) must be one spelling: a `uuid` column matches
- * either case, so an uppercase id could find a row its revoke then misses.
- */
-const lowercase = (value: string) => value === value.toLowerCase();
-const uuid = z.uuid().refine(lowercase);
-const workspace = z.templateLiteral(['workspace_', z.uuid()]).refine(lowercase);
-const worktree = z.templateLiteral(['worktree_', z.uuid()]).refine(lowercase);
-const kiloSession = z.string().regex(/^ses_[a-zA-Z0-9_-]{1,127}$/);
 const subject = z.string().min(1).max(255);
 
 export const WorktreeGrantDestinationSchema = z.strictObject({

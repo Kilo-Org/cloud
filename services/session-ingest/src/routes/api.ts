@@ -66,7 +66,7 @@ import { getUserConnectionDO } from '../dos/UserConnectionDO';
 import { CLI_RELAY_GRANT_HEADER } from '../dos/cli-relay-grant';
 import { createConnectionTicket } from '../dos/connection-ticket';
 import { getSessionExport } from '../services/session-export';
-import { liveRosterEnabled, readLiveRoster } from '../services/live-roster';
+import { readLiveRoster } from '../services/live-roster';
 import {
   mapSessionEventRow,
   notifyUserSessionEvent,
@@ -109,17 +109,18 @@ import { lockSessionRetirement } from '../services/session-row';
 import {
   lockWorktreeManifests,
   removeDeletedSessionsFromManifests,
+  sessionManifestContainsSession,
 } from '../services/worktree-session-manifest';
 import {
   logHostedDeleteFailed,
   logHostedDeletePending,
   recordHostedDeleteBindings,
   tombstoneHostedDeleteRecord,
+  type HostedDeleteBinding,
 } from '../services/hosted-delete-ledger';
 import {
   commitPersonalSessionErase,
   settleManagedPersonalSessionErase,
-  type HostedDeleteBinding,
   type PersonalSessionEraseOutcome,
 } from '../services/personal-session-tree';
 import {
@@ -1056,9 +1057,24 @@ api.post('/session', zodJsonValidator(createSessionSchema), async c => {
       if (error instanceof SessionDeletedDuringCreate)
         return { status: 'session_deleted' } as const;
       if (error instanceof RuntimeTenantRefused) return { status: 'session_not_found' } as const;
+      const deadlineExceeded = isDurableObjectRetryDeadline(error);
+      const retryable = deadlineExceeded || isTransientDurableObjectFailure(error);
+      if (retryable) {
+        console.warn({
+          event: 'session_create_tombstone_probe_unavailable',
+          outcome: deadlineExceeded ? 'timeout' : 'transient_failure',
+        });
+        return { status: 'unavailable' } as const;
+      }
       throw error;
     });
 
+  if (result.status === 'unavailable') {
+    return c.json({ success: false, error: 'Service temporarily unavailable' }, 503, {
+      'cache-control': 'no-store',
+      'retry-after': '5',
+    });
+  }
   if (result.status === 'session_retired' || result.status === 'session_deleted') {
     return c.json({ success: false, error: result.status }, 409);
   }
@@ -1431,7 +1447,7 @@ api.post('/session/:sessionId/ingest', async c => {
     executionContext: getOptionalExecutionContext(c),
   });
 
-  return c.json(result.body, result.status);
+  return c.json(result.body, result.status, result.headers);
 });
 
 /**
@@ -2136,10 +2152,7 @@ api.post('/session/:sessionId/share', bodyLimit({ maxSize: 1024 }), async c => {
               eq(cloud_agent_worktrees.kilo_user_id, kiloUserId),
               isNull(cloud_agent_worktrees.deletion_started_at),
               isNull(cloud_agent_worktrees.deletion_completed_at),
-              sql`EXISTS (
-                SELECT 1 FROM jsonb_array_elements(${cloud_agent_worktrees.session_manifest}) AS entry
-                WHERE entry->>'sessionId' = ${parsed.data}
-              )`
+              sessionManifestContainsSession('sessionId', parsed.data)
             )
           )
           .limit(1)
@@ -2688,7 +2701,6 @@ api.get('/sessions/active', async c => {
  * is selected, so a scoped selection cannot silently widen to the account.
  */
 api.get('/sessions/active/scoped', async c => {
-  if (!liveRosterEnabled(c.env)) return c.notFound();
   if (c.get('userBearer') !== 'uts') {
     return c.json({ success: false, error: 'Scoped roster requires a UTS bearer' }, 403, {
       'cache-control': 'no-store',

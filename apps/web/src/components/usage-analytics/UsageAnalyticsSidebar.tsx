@@ -13,6 +13,7 @@ import { X } from 'lucide-react';
 import { FilterGeneratorPopover } from './FilterGeneratorPopover';
 import { formatUtcDateTime } from './format';
 import { ORG_SCOPE_ALL_ORGS, ORG_SCOPE_SELF } from './useUsageDashboardState';
+import { PERSONAL_VIEW_ALL_USAGE, PERSONAL_VIEW_PERSONAL_ONLY } from './dashboard-state';
 import {
   COST_SOURCE_LABELS,
   DIMENSION_LABELS,
@@ -34,13 +35,12 @@ type ActiveFilter = {
   value: string;
 };
 
-type OrganizationSummary = {
+export type OrganizationSummary = {
   organizationId: string;
   organizationName: string;
 };
 
-export const PERSONAL_VIEW_PERSONAL_ONLY = 'personal-only';
-export const PERSONAL_VIEW_ALL_USAGE = 'all-usage';
+export { PERSONAL_VIEW_ALL_USAGE, PERSONAL_VIEW_PERSONAL_ONLY } from './dashboard-state';
 
 /**
  * Personal-scope selector value. Semantically it is one of:
@@ -55,9 +55,26 @@ export const PERSONAL_VIEW_ALL_USAGE = 'all-usage';
  */
 export type PersonalView = string;
 
+/**
+ * Clamp a personal-view selection to an option the caller can actually pick.
+ * Unknown organization ids (for example from a stale or hand-edited deep link)
+ * fall back to personal-only so the selector label and scoped queries match.
+ */
+export function resolvePersonalView(
+  personalView: PersonalView,
+  organizations: readonly OrganizationSummary[]
+): PersonalView {
+  if (personalView === PERSONAL_VIEW_PERSONAL_ONLY || personalView === PERSONAL_VIEW_ALL_USAGE) {
+    return personalView;
+  }
+  return organizations.some(o => o.organizationId === personalView)
+    ? personalView
+    : PERSONAL_VIEW_PERSONAL_ONLY;
+}
+
 export type ViewAs = 'self' | 'org-wide';
 
-type UsageAnalyticsSidebarProps = {
+export type UsageAnalyticsSidebarProps = {
   context: 'personal' | 'organization';
   organizationId: string | null;
   /** Multi-org aggregate scope (parent + children) for value-suggestion queries. */
@@ -133,6 +150,36 @@ type UsageAnalyticsSidebarProps = {
   labelForDimensionValue: (dim: Dimension, value: string) => string;
 };
 
+export function personalViewLabelFor(
+  personalView: PersonalView,
+  organizations: readonly OrganizationSummary[]
+): string {
+  const resolved = resolvePersonalView(personalView, organizations);
+  if (resolved === PERSONAL_VIEW_PERSONAL_ONLY) return 'Personal';
+  if (resolved === PERSONAL_VIEW_ALL_USAGE) return 'All Usage';
+  return organizations.find(o => o.organizationId === resolved)?.organizationName ?? 'Organization';
+}
+
+export function orgScopeLabelFor({
+  orgScope,
+  pageOrganizationId,
+  pageOrganizationName,
+  childOrganizations,
+}: {
+  orgScope: string;
+  pageOrganizationId: string | null;
+  pageOrganizationName: string | null;
+  childOrganizations: readonly OrganizationSummary[];
+}): string {
+  const pageOrgLabel = pageOrganizationName ?? 'Organization';
+  if (orgScope === ORG_SCOPE_SELF) return 'My Usage';
+  if (orgScope === ORG_SCOPE_ALL_ORGS) return 'All Organizations';
+  if (orgScope === pageOrganizationId) return pageOrgLabel;
+  return (
+    childOrganizations.find(o => o.organizationId === orgScope)?.organizationName ?? 'Organization'
+  );
+}
+
 export function UsageAnalyticsSidebar({
   context,
   organizationId,
@@ -178,6 +225,16 @@ export function UsageAnalyticsSidebar({
   // page and only when the caller may view org-wide usage.
   const showOrgScopeSelector = isOrgContext && canViewAllOrgUsers && !!pageOrganizationId;
   const pageOrgLabel = pageOrganizationName ?? 'Organization';
+  const resolvedPersonalView = resolvePersonalView(personalView, organizations);
+
+  const personalViewLabel = personalViewLabelFor(resolvedPersonalView, organizations);
+  const orgScopeLabel = orgScopeLabelFor({
+    orgScope,
+    pageOrganizationId,
+    pageOrganizationName,
+    childOrganizations,
+  });
+  const groupByLabel = groupBy === 'none' ? 'Date' : DIMENSION_LABELS[groupBy];
 
   const groupByOptions: (Dimension | 'none')[] = useMemo(() => {
     const opts: (Dimension | 'none')[] = [
@@ -203,9 +260,9 @@ export function UsageAnalyticsSidebar({
       <div className="flex flex-col gap-5 p-4 text-sm">
         {showPersonalViewSelector && (
           <Section title="Scope">
-            <Select value={personalView} onValueChange={onPersonalViewChange}>
-              <SelectTrigger className="w-full">
-                <SelectValue />
+            <Select value={resolvedPersonalView} onValueChange={onPersonalViewChange}>
+              <SelectTrigger className="w-full pointer-coarse:min-h-11" aria-label="Scope">
+                <SelectValue>{personalViewLabel}</SelectValue>
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value={PERSONAL_VIEW_PERSONAL_ONLY}>Personal</SelectItem>
@@ -223,8 +280,8 @@ export function UsageAnalyticsSidebar({
         {showOrgScopeSelector && pageOrganizationId && (
           <Section title="Scope">
             <Select value={orgScope} onValueChange={onOrgScopeChange}>
-              <SelectTrigger className="w-full">
-                <SelectValue />
+              <SelectTrigger className="w-full pointer-coarse:min-h-11" aria-label="Scope">
+                <SelectValue>{orgScopeLabel}</SelectValue>
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value={ORG_SCOPE_SELF}>My Usage</SelectItem>
@@ -244,8 +301,8 @@ export function UsageAnalyticsSidebar({
 
         <Section title="Period">
           <Select value={period} onValueChange={v => onPeriodChange(v as PeriodOption)}>
-            <SelectTrigger className="w-full">
-              <SelectValue />
+            <SelectTrigger className="w-full pointer-coarse:min-h-11" aria-label="Period">
+              <SelectValue>{PERIOD_LABELS[period]}</SelectValue>
             </SelectTrigger>
             <SelectContent>
               {(Object.keys(PERIOD_LABELS) as PeriodOption[]).map(p => (
@@ -255,7 +312,13 @@ export function UsageAnalyticsSidebar({
               ))}
             </SelectContent>
           </Select>
-          {showUsageControls && coverage !== undefined && <CoverageNote coverage={coverage} />}
+          {showUsageControls &&
+            coverage &&
+            Date.parse(coverage.endDate) < Date.parse(dateRange.endDate) && (
+              <p className="text-muted-foreground text-xs">
+                Usage after {formatUtcDateTime(coverage.endDate)} UTC may not appear yet.
+              </p>
+            )}
         </Section>
 
         {showUsageControls && (
@@ -265,8 +328,8 @@ export function UsageAnalyticsSidebar({
                 value={granularity}
                 onValueChange={v => onGranularityChange(v as Granularity)}
               >
-                <SelectTrigger className="w-full">
-                  <SelectValue />
+                <SelectTrigger className="w-full pointer-coarse:min-h-11" aria-label="Granularity">
+                  <SelectValue>{GRANULARITY_LABELS[granularity]}</SelectValue>
                 </SelectTrigger>
                 <SelectContent>
                   {granularityOptions.map(g => (
@@ -278,10 +341,10 @@ export function UsageAnalyticsSidebar({
               </Select>
             </Section>
 
-            <Section title="Cost">
+            <Section title="Cost Basis">
               <Select value={costSource} onValueChange={v => onCostSourceChange(v as CostSource)}>
-                <SelectTrigger className="w-full">
-                  <SelectValue />
+                <SelectTrigger className="w-full pointer-coarse:min-h-11" aria-label="Cost Basis">
+                  <SelectValue>{COST_SOURCE_LABELS[costSource]}</SelectValue>
                 </SelectTrigger>
                 <SelectContent>
                   {(Object.keys(COST_SOURCE_LABELS) as CostSource[]).map(source => (
@@ -293,15 +356,18 @@ export function UsageAnalyticsSidebar({
               </Select>
             </Section>
 
-            <Section title="View">
+            <Section title="Trends">
               <div className="flex flex-col gap-2">
-                <LabeledRow label="Metric">
+                <LabeledRow label="Trend Metric">
                   <Select
                     value={chartMetric}
                     onValueChange={v => onChartMetricChange(v as MetricKey)}
                   >
-                    <SelectTrigger className="w-full">
-                      <SelectValue />
+                    <SelectTrigger
+                      className="w-full pointer-coarse:min-h-11"
+                      aria-label="Trend Metric"
+                    >
+                      <SelectValue>{metricLabelForCostSource(chartMetric, costSource)}</SelectValue>
                     </SelectTrigger>
                     <SelectContent>
                       {metricOptions.map(o => (
@@ -312,13 +378,13 @@ export function UsageAnalyticsSidebar({
                     </SelectContent>
                   </Select>
                 </LabeledRow>
-                <LabeledRow label="Dimension">
+                <LabeledRow label="Group By">
                   <Select
                     value={groupBy}
                     onValueChange={v => onGroupByChange(v as Dimension | 'none')}
                   >
-                    <SelectTrigger className="w-full">
-                      <SelectValue />
+                    <SelectTrigger className="w-full pointer-coarse:min-h-11" aria-label="Group By">
+                      <SelectValue>{groupByLabel}</SelectValue>
                     </SelectTrigger>
                     <SelectContent>
                       {groupByOptions.map(o => (
@@ -339,7 +405,7 @@ export function UsageAnalyticsSidebar({
                   <Button
                     variant="ghost"
                     size="sm"
-                    className="h-6 px-2 text-xs"
+                    className="h-6 px-2 text-xs pointer-coarse:min-h-11 pointer-coarse:px-3"
                     onClick={onClearAllFilters}
                   >
                     Clear all
@@ -386,9 +452,9 @@ export function UsageAnalyticsSidebar({
                         <Button
                           variant="ghost"
                           size="sm"
-                          className="h-6 w-6 shrink-0 p-0"
+                          className="h-6 w-6 shrink-0 p-0 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
                           onClick={() => onRemoveFilter(f)}
-                          aria-label="Remove filter"
+                          aria-label={`Remove ${f.direction === 'exclude' ? 'excluded ' : ''}${DIMENSION_LABELS[f.dimension]} filter ${labelForDimensionValue(f.dimension, f.value)}`}
                         >
                           <X className="h-3 w-3" />
                         </Button>
@@ -402,25 +468,6 @@ export function UsageAnalyticsSidebar({
         )}
       </div>
     </aside>
-  );
-}
-
-function CoverageNote({ coverage }: { coverage: UsageCoverage | null }) {
-  if (!coverage) {
-    return <p className="text-muted-foreground text-xs">No usage history is available yet.</p>;
-  }
-  const start = formatUtcDateTime(coverage.startDate);
-  // Coverage ends after the current hour, unless usage is not processed that far yet.
-  if (Date.parse(coverage.endDate) > Date.now()) {
-    return (
-      <p className="text-muted-foreground text-xs">Usage history covers {start} UTC to now.</p>
-    );
-  }
-  const end = formatUtcDateTime(coverage.endDate);
-  return (
-    <p className="text-muted-foreground text-xs">
-      Usage history covers {start} to {end} UTC. Later usage is still being processed.
-    </p>
   );
 }
 

@@ -11,6 +11,7 @@ import {
   SecurityAuditLogAction,
   SecurityFindingAuditSourceContext,
 } from '@kilocode/db/schema-types';
+import { isGitHubRateLimitPhrase } from '@kilocode/worker-utils';
 import { parseDependabotDismissalTarget } from '@kilocode/worker-utils/dependabot-dismissal-target';
 import {
   buildSecurityFindingAuditHumanActor,
@@ -45,12 +46,7 @@ function isRateLimitMessage(body: unknown): boolean {
   if (typeof body !== 'object' || body === null || !('message' in body)) return false;
   const message = body.message;
   if (typeof message !== 'string') return false;
-  const normalized = message.toLowerCase();
-  return (
-    normalized.includes('secondary rate limit') ||
-    normalized.includes('rate limit exceeded') ||
-    normalized.includes('abuse detection')
-  );
+  return isGitHubRateLimitPhrase(message);
 }
 
 async function isRateLimitedForbiddenResponse(response: Response): Promise<boolean> {

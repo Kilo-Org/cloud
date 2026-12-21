@@ -5,9 +5,9 @@ import type { JsonRpcMessage, JsonRpcWireMessage } from './jsonrpc';
 
 /*
  * Hub <-> extension envelope (SPEC "Transport / Hub"). Both transports carry
- * one JSON object per frame, discriminated by `type`. The extension only
- * accepts hub.hello, controller lifecycle frames, and rpc frames; anything else
- * is a protocol violation and drops the connection.
+ * one JSON object per frame, discriminated by `type`. The extension accepts
+ * hub.hello, hub.keepalive, controller lifecycle frames, and rpc frames;
+ * anything else is a protocol violation and drops the connection.
  */
 
 export const LOCAL_AGENT_PROTOCOL_VERSION = 1;
@@ -63,26 +63,6 @@ export type LocalAgentOutgoingEnvelope =
 
 const protocolSchema = z.array(z.number().int());
 
-const capabilitiesSchema = z.object({
-  console: z.boolean(),
-  dialogs: z.boolean(),
-  fileUpload: z.boolean(),
-  keepalive: z.boolean(),
-  network: z.boolean(),
-  tabGroups: z.boolean(),
-  trustedInput: z.boolean(),
-});
-
-const extensionHelloSchema = z.object({
-  browser: z.object({ name: z.string(), version: z.string() }),
-  capabilities: capabilitiesSchema,
-  contractSha: z.string(),
-  extensionVersion: z.string(),
-  profileLabel: z.string(),
-  protocol: protocolSchema,
-  type: z.literal('ext.hello'),
-});
-
 const hubHelloSchema = z.object({
   hubVersion: z.string(),
   mode: z.enum(['native', 'loopback']),
@@ -110,12 +90,6 @@ const rpcEnvelopeSchema = z.object({
 
 export const parseHubHello = (value: unknown): LocalAgentHubHello | null => {
   const parsed = hubHelloSchema.safeParse(value);
-
-  return parsed.success ? parsed.data : null;
-};
-
-export const parseExtensionHello = (value: unknown): LocalAgentExtensionHello | null => {
-  const parsed = extensionHelloSchema.safeParse(value);
 
   return parsed.success ? parsed.data : null;
 };

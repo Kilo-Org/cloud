@@ -18,12 +18,14 @@ export const PatLookupRowSchema = z.strictObject({
   scopes: z.array(z.string()).min(1),
   org_id: z.uuid().nullable(),
   sso_organization_id: z.string().nullable(),
+  sso_connection_id: z.string().nullable(),
   expires_at: z.date(),
 });
 
 export const BotKeyLookupRowSchema = z.strictObject({
   bot_key_id: z.uuid(),
   org_id: z.uuid(),
+  bot_user_id: z.string().min(1).nullable(),
   audience: z.string(),
   scope: z.string(),
   status: z.enum(botKeyStatus.enumValues),
@@ -59,12 +61,12 @@ export async function lookupPat(
   const row = await store.maybeOne(
     allowed === null
       ? {
-          text: `SELECT * FROM uts.lookup_pat_v2($1)
+          text: `SELECT * FROM uts.lookup_pat_v3($1)
                  WHERE audience = split_part(scope, ':', 1)`,
           values: [hash],
         }
       : {
-          text: `SELECT * FROM uts.lookup_pat_v2($1)
+          text: `SELECT * FROM uts.lookup_pat_v3($1)
                  WHERE audience = split_part(scope, ':', 1)
                    AND scopes && $2::text[]
                    AND expires_at >= date_trunc('second', statement_timestamp()) + interval '1 second'`,
@@ -95,9 +97,9 @@ export function lookupBotKey(
   // The HTTPS record must name the one inference target, exactly as the PAT lookup does.
   return store.maybeOne(
     target === undefined
-      ? { text: 'SELECT * FROM uts.lookup_bot_key($1)', values: [hash] }
+      ? { text: 'SELECT * FROM uts.lookup_bot_key_v2($1)', values: [hash] }
       : {
-          text: `SELECT * FROM uts.lookup_bot_key($1)
+          text: `SELECT * FROM uts.lookup_bot_key_v2($1)
                  WHERE audience = $2 AND scope = $3
                    AND valid_until >= date_trunc('second', statement_timestamp()) + interval '1 second'`,
           values: [hash, target.audience, target.scope],

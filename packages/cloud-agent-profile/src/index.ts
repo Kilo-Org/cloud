@@ -15,6 +15,7 @@ export type {
   ProfileInstructionResponse,
   ProfileResponse,
   ProfileResponseWithOwner,
+  ProfileMetadata,
   ProfileSummary,
   ProfileSummaryWithOwner,
   CombinedProfilesResult,
@@ -50,15 +51,74 @@ export {
 } from './profile-session-config';
 
 // Utilities
-export { buildOwnershipCondition, verifyProfileOwnership } from './profile-utils';
+export {
+  buildOwnershipCondition,
+  profileExistsForOwner,
+  verifyProfileOwnership,
+} from './profile-utils';
+
+// Profile response contracts (single source of truth for API schemas)
+export {
+  MAX_OWNER_PROFILES,
+  profileOwnerTypeSchema,
+  profileMetadataSchema,
+  profileSummarySchema,
+  profileSummaryWithOwnerSchema,
+  profileVarResponseSchema,
+  profileCommandResponseSchema,
+  mcpServerLocalConfigSchema,
+  mcpServerRemoteConfigSchema,
+  mcpServerConfigFragmentSchema,
+  profileMcpServerResponseSchema,
+  profileSkillResponseSchema,
+  profileAgentResponseSchema,
+  profileKiloCommandResponseSchema,
+  profileInstructionResponseSchema,
+  profileResponseSchema,
+  profileResponseWithOwnerSchema,
+  combinedProfilesResultSchema,
+} from './contracts/profiles';
+
+// Canonical environment and profile transport contracts
+export {
+  environmentEgressPolicySchema,
+  environmentNameSchema,
+  environmentKeySchema,
+  environmentPlainVarsSchema,
+  environmentSecretsSchema,
+  environmentCommandsSchema,
+  environmentSecretChangesSchema,
+  environmentSandboxAllocationSchema,
+  environmentRequiredHostsSchema,
+  environmentRepositorySelectionSchema,
+  environmentRepositorySelectionListSchema,
+  createEnvironmentBodySchema,
+  updateEnvironmentBodySchema,
+  environmentSummarySchema,
+  environmentResponseSchema,
+  environmentListResponseSchema,
+  createEnvironmentResponseSchema,
+  updateEnvironmentResponseSchema,
+  requestEnvironmentBuildBodySchema,
+  environmentBuildLogsQuerySchema,
+  profileNameSchema,
+  profileDescriptionSchema,
+  profileVarInputSchema,
+  profileCommandsInputSchema,
+  createProfileBodySchema,
+  updateProfileBodySchema,
+  profileListResponseSchema,
+  successResponseSchema,
+  createProfileResponseSchema,
+} from './contracts/config-schemas';
 
 // Profile CRUD + lookups
-export { MAX_OWNER_PROFILES } from './contracts/profiles';
 export {
   createProfile,
   insertProfileRow,
   updateProfile,
   deleteProfile,
+  listProfileMetadata,
   listProfiles,
   getProfile,
   getProfileOverview,
@@ -67,6 +127,8 @@ export {
   clearDefaultProfile,
   getDefaultProfile,
   getEffectiveDefaultProfileId,
+  resolveEffectiveDefaultProfileId,
+  type EffectiveDefaultProfileInput,
 } from './profile-service';
 
 // Composite profile creation (profile + vars + commands + default in one transaction)
@@ -79,7 +141,6 @@ export {
 // Var CRUD
 export {
   MAX_PROFILE_VARS,
-  encryptProfileSecret,
   profileVarColumns,
   setVar,
   deleteVar,
@@ -88,6 +149,9 @@ export {
   type ProfileNetworkSecretPolicy,
   type VarForSession,
 } from './profile-vars-service';
+
+// Secret sealing (Cloud KMS, or the legacy RSA key outside production)
+export type { CloudAgentSecretSealer, SecretEncryption } from './secret-sealing';
 
 // Command CRUD
 export {
@@ -281,8 +345,10 @@ export {
   type ModelContextLimits,
 } from './model-context-limits';
 export { getModelContextLimits, setModelContextLimits } from './model-context-limits-service';
+export { getCloudAgentUserSettings, type CloudAgentUserSettings } from './user-settings-service';
 export {
   getWebSearchPreference,
+  parseWebSearchPreference,
   setWebSearchPreference,
   webSearchPreferenceSchema,
   type WebSearchPreference,
@@ -292,6 +358,7 @@ export {
   autoGitSettingsSchema,
   autoGitSettingsUpdateSchema,
   getAutoGitSettings,
+  parseAutoGitSettings,
   setAutoGitSettings,
   type AutoGitSettings,
   type AutoGitSettingsUpdate,
@@ -355,6 +422,7 @@ export {
   updateEnvironment,
   deleteEnvironment,
   getEnvironment,
+  getEnvironmentAllocation,
   listEnvironments,
   listEnvironmentsForOwner,
   loadEnvironmentForSession,
@@ -379,14 +447,22 @@ export {
 // Repository environment setup runs
 export {
   ENVIRONMENT_SETUP_LIMITS,
+  ENVIRONMENT_SETUP_RUN_STATUSES,
+  ENVIRONMENT_SETUP_RUN_STATUS_METADATA,
   OPEN_SETUP_RUN_STATUSES,
+  TERMINAL_SETUP_RUN_STATUSES,
+  ABANDONABLE_SETUP_RUN_STATUSES,
   AGENT_WRITABLE_SETUP_RUN_STATUSES,
+  RESUMABLE_SETUP_RUN_STATUSES,
+  STALE_DRAFT_SETUP_RUN_STATUSES,
   ENVIRONMENT_SETUP_STATUS_REASONS,
   HIGH_PRIVILEGE_SECRET_PATTERNS,
   isHighPrivilegeSecretKey,
   isOpenSetupRunStatus,
+  isTerminalSetupRunStatus,
   isResumableSetupRunStatus,
   isAgentWritableSetupRunStatus,
+  isStaleDraftSetupRunStatus,
   pendingRequestCount,
   isRestrictedEgress,
   mergeRequiredHosts,
@@ -429,11 +505,14 @@ export {
   resumeSetupRun,
   loadSetupRunForSession,
   cleanupSetupRuns,
+  CLEANUP_STALE_DRAFT_LIMIT,
+  CLEANUP_STALE_DRAFT_BATCH_SIZE,
   type AddNetworkRequestsInput,
   type AddSecretRequestsInput,
   type AttachSetupSessionInput,
   type AttachVerificationChildInput,
   type CancelSetupRunInput,
+  type CleanupSetupRunsOptions,
   type CleanupSetupRunsResult,
   type CreateSetupRunWithDraftInput,
   type CreateSetupRunWithDraftResult,

@@ -89,20 +89,34 @@ class GitLabListingBudget {
   readonly signal: AbortSignal;
   private readonly controller = new AbortController();
   private readonly context: string;
-  private readonly timer: NodeJS.Timeout;
+  private timer: NodeJS.Timeout;
   private retainedBytes = 0;
 
   constructor(context: string) {
     this.context = context;
-    this.timer = setTimeout(() => {
+    this.signal = this.controller.signal;
+    this.timer = this.startTimer();
+  }
+
+  private startTimer(): NodeJS.Timeout {
+    const timer = setTimeout(() => {
       this.controller.abort(
         new GitLabListingTimeoutError(
-          `GitLab pagination limit exceeded: ${context} did not finish within ${GITLAB_LISTING_TIMEOUT_MS / 1000} s`
+          `GitLab pagination limit exceeded: ${this.context} did not finish within ${GITLAB_LISTING_TIMEOUT_MS / 1000} s`
         )
       );
     }, GITLAB_LISTING_TIMEOUT_MS);
-    this.timer.unref?.();
-    this.signal = this.controller.signal;
+    timer.unref?.();
+    return timer;
+  }
+
+  /**
+   * Restarts the total-duration clock. A read that overlaps its first page with an identity
+   * lookup restarts the clock once the lookup settles, so the pages keep a full deadline.
+   */
+  restartDeadline(): void {
+    clearTimeout(this.timer);
+    this.timer = this.startTimer();
   }
 
   retain(bytes: number): void {
@@ -112,6 +126,10 @@ class GitLabListingBudget {
         `GitLab pagination limit exceeded: ${this.context} returned more than ${MAX_GITLAB_LISTING_BYTES / (1024 * 1024)} MiB`
       );
     }
+  }
+
+  abort(reason: unknown = new Error(`GitLab pagination cancelled: ${this.context}`)): void {
+    this.controller.abort(reason);
   }
 
   dispose(): void {
@@ -144,6 +162,61 @@ function checkGitLabPaginationBounds(page: number, itemCount: number, context: s
   }
 }
 
+export const GITLAB_USER_CACHE_MAX_ENTRIES = 200;
+export const GITLAB_USER_CACHE_TTL_MS = 60_000;
+export const GITLAB_USER_INFLIGHT_MAX_ENTRIES = 100;
+const GITLAB_MR_INFLIGHT_MAX_ENTRIES = 100;
+
+type GitLabUserCacheEntry = { user: GitLabUser; expiresAt: number };
+
+const gitLabUserCache = new Map<string, GitLabUserCacheEntry>();
+const gitLabUserInFlight = new Map<string, Promise<GitLabUser>>();
+let gitLabUserCacheGeneration = 0;
+const gitLabMergeRequestInFlight = new Map<string, Promise<GitLabMergeRequestDetail>>();
+
+function gitLabTokenFingerprint(accessToken: string): string {
+  return crypto.createHash('sha256').update(accessToken).digest('hex');
+}
+
+function gitLabUserCacheKey(accessToken: string, instanceUrl?: string): string {
+  return `${normalizeGitLabInstanceUrl(instanceUrl)}|${gitLabTokenFingerprint(accessToken)}`;
+}
+
+export function invalidateGitLabUserCache(): void {
+  gitLabUserCache.clear();
+  gitLabUserInFlight.clear();
+  gitLabUserCacheGeneration++;
+}
+
+function evictGitLabUserCacheEntry(accessToken: string, instanceUrl: string): void {
+  const key = gitLabUserCacheKey(accessToken, instanceUrl);
+  gitLabUserCache.delete(key);
+  gitLabUserInFlight.delete(key);
+  gitLabUserCacheGeneration++;
+}
+
+function gitLabInstanceUrlFromApiUrl(url: string): string | null {
+  try {
+    const parsed = new URL(url);
+    const marker = '/api/v4/';
+    const markerIndex = parsed.pathname.indexOf(marker);
+    const basePath = markerIndex >= 0 ? parsed.pathname.slice(0, markerIndex) : '';
+    return normalizeGitLabInstanceUrl(`${parsed.protocol}//${parsed.host}${basePath}`);
+  } catch {
+    return null;
+  }
+}
+
+function evictGitLabUserCacheForResponse(url: string, init?: RequestInit): void {
+  const authorization = new Headers(init?.headers).get('authorization');
+  if (!authorization) return;
+  const match = /^Bearer\s+(.+)$/i.exec(authorization);
+  if (!match) return;
+  const instanceUrl = gitLabInstanceUrlFromApiUrl(url);
+  if (!instanceUrl) return;
+  evictGitLabUserCacheEntry(match[1], instanceUrl);
+}
+
 async function fetchGitLab(
   url: string,
   init?: RequestInit,
@@ -156,6 +229,9 @@ async function fetchGitLab(
     budget
   );
   if (!isGitLabRedirect(response.status)) {
+    if (response.status === 401 || response.status === 403) {
+      evictGitLabUserCacheForResponse(url, init);
+    }
     return response;
   }
 
@@ -639,18 +715,62 @@ export async function fetchGitLabUser(
   accessToken: string,
   instanceUrl: string = DEFAULT_GITLAB_URL
 ): Promise<GitLabUser> {
-  const response = await fetchGitLab(buildGitLabUrl(instanceUrl, '/api/v4/user'), {
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-    },
-  });
-
-  if (!response.ok) {
-    logExceptInTest('GitLab user fetch failed:', { status: response.status });
-    throw new GitLabNotesObservationError('user', response.status);
+  const key = gitLabUserCacheKey(accessToken, instanceUrl);
+  const cached = gitLabUserCache.get(key);
+  if (cached) {
+    if (cached.expiresAt > Date.now()) {
+      gitLabUserCache.delete(key);
+      gitLabUserCache.set(key, cached);
+      return cached.user;
+    }
+    gitLabUserCache.delete(key);
   }
 
-  return readGitLabObject<GitLabUser>(response, 'user fetch');
+  const inFlight = gitLabUserInFlight.get(key);
+  if (inFlight) return inFlight;
+
+  const generation = gitLabUserCacheGeneration;
+  const request = (async (): Promise<GitLabUser> => {
+    const response = await fetchGitLab(buildGitLabUrl(instanceUrl, '/api/v4/user'), {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+      // Bounds the lookup, including a self-hosted host lookup, so one stalled request
+      // cannot keep its in-flight entry and credential alive indefinitely.
+      signal: AbortSignal.timeout(GITLAB_REQUEST_TIMEOUT_MS),
+    });
+
+    if (!response.ok) {
+      logExceptInTest('GitLab user fetch failed:', { status: response.status });
+      throw new GitLabNotesObservationError('user', response.status);
+    }
+
+    const user = await readGitLabObject<GitLabUser>(response, 'user fetch');
+    if (generation === gitLabUserCacheGeneration) {
+      gitLabUserCache.delete(key);
+      gitLabUserCache.set(key, { user, expiresAt: Date.now() + GITLAB_USER_CACHE_TTL_MS });
+      while (gitLabUserCache.size > GITLAB_USER_CACHE_MAX_ENTRIES) {
+        const oldestKey = gitLabUserCache.keys().next().value;
+        if (oldestKey === undefined) break;
+        gitLabUserCache.delete(oldestKey);
+      }
+    }
+    return user;
+  })();
+
+  gitLabUserInFlight.set(key, request);
+  while (gitLabUserInFlight.size > GITLAB_USER_INFLIGHT_MAX_ENTRIES) {
+    const oldestKey = gitLabUserInFlight.keys().next().value;
+    if (oldestKey === undefined || oldestKey === key) break;
+    gitLabUserInFlight.delete(oldestKey);
+  }
+  try {
+    return await request;
+  } finally {
+    if (gitLabUserInFlight.get(key) === request) {
+      gitLabUserInFlight.delete(key);
+    }
+  }
 }
 
 /**
@@ -952,6 +1072,21 @@ export class GitLabAuthenticationError extends Error {
 }
 
 /**
+ * The stored hook no longer exists on the GitLab project (HTTP 404). Callers
+ * that update a recorded hook directly can fall back to re-discovering it.
+ */
+export class GitLabWebhookNotFoundError extends Error {
+  constructor(
+    public projectId: string | number,
+    public hookId: number,
+    message: string
+  ) {
+    super(message);
+    this.name = 'GitLabWebhookNotFoundError';
+  }
+}
+
+/**
  * Custom error class for webhook permission issues
  * Thrown when user doesn't have Maintainer+ role on a project
  */
@@ -1223,6 +1358,14 @@ export async function updateProjectWebhook(
       );
     }
 
+    if (response.status === 404) {
+      throw new GitLabWebhookNotFoundError(
+        projectId,
+        hookId,
+        `GitLab update webhook failed: ${response.status}`
+      );
+    }
+
     throw new Error(`GitLab update webhook failed: ${response.status}`);
   }
 
@@ -1471,28 +1614,57 @@ export async function fetchGitLabMergeRequest(params: {
   mrIid: number;
   instanceUrl?: string;
 }): Promise<GitLabMergeRequestDetail> {
-  const encodedProjectId =
-    typeof params.projectId === 'string' ? encodeURIComponent(params.projectId) : params.projectId;
   const instanceUrl = params.instanceUrl ?? DEFAULT_GITLAB_URL;
+  const key = [
+    normalizeGitLabInstanceUrl(instanceUrl),
+    String(params.projectId),
+    String(params.mrIid),
+    gitLabTokenFingerprint(params.accessToken),
+  ].join('|');
 
-  const response = await fetchGitLab(
-    buildGitLabUrl(
-      instanceUrl,
-      `/api/v4/projects/${encodedProjectId}/merge_requests/${params.mrIid}`
-    ),
-    {
-      headers: {
-        Authorization: `Bearer ${params.accessToken}`,
-      },
+  const inFlight = gitLabMergeRequestInFlight.get(key);
+  if (inFlight) return inFlight;
+
+  const request = (async (): Promise<GitLabMergeRequestDetail> => {
+    const encodedProjectId =
+      typeof params.projectId === 'string'
+        ? encodeURIComponent(params.projectId)
+        : params.projectId;
+
+    const response = await fetchGitLab(
+      buildGitLabUrl(
+        instanceUrl,
+        `/api/v4/projects/${encodedProjectId}/merge_requests/${params.mrIid}`
+      ),
+      {
+        headers: {
+          Authorization: `Bearer ${params.accessToken}`,
+        },
+      }
+    );
+
+    if (!response.ok) {
+      logExceptInTest('GitLab MR fetch failed:', { status: response.status });
+      throw new Error(`GitLab MR fetch failed: ${response.status}`);
     }
-  );
 
-  if (!response.ok) {
-    logExceptInTest('GitLab MR fetch failed:', { status: response.status });
-    throw new Error(`GitLab MR fetch failed: ${response.status}`);
+    return readGitLabObject<GitLabMergeRequestDetail>(response, 'MR fetch');
+  })();
+
+  gitLabMergeRequestInFlight.set(key, request);
+  while (gitLabMergeRequestInFlight.size > GITLAB_MR_INFLIGHT_MAX_ENTRIES) {
+    const oldestKey = gitLabMergeRequestInFlight.keys().next().value;
+    if (oldestKey === undefined || oldestKey === key) break;
+    gitLabMergeRequestInFlight.delete(oldestKey);
   }
 
-  return readGitLabObject<GitLabMergeRequestDetail>(response, 'MR fetch');
+  try {
+    return await request;
+  } finally {
+    if (gitLabMergeRequestInFlight.get(key) === request) {
+      gitLabMergeRequestInFlight.delete(key);
+    }
+  }
 }
 
 export type GitLabMergeRequestPipeline = {
@@ -1565,7 +1737,8 @@ export async function findKiloReviewNote(
     accessToken,
     projectId,
     mrIid,
-    instanceUrl
+    instanceUrl,
+    { stopAtFirstTrustedNote: true }
   );
 
   logExceptInTest('[findKiloReviewNote] Fetched notes', {
@@ -1650,37 +1823,39 @@ async function scanKiloReviewNotes(
   accessToken: string,
   projectId: string | number,
   mrIid: number,
-  instanceUrl: string
+  instanceUrl: string,
+  options: { stopAtFirstTrustedNote?: boolean } = {}
 ): Promise<KiloReviewNotesScan> {
-  const tokenUser = await fetchGitLabUser(accessToken, instanceUrl);
   const encodedProjectId =
     typeof projectId === 'string' ? encodeURIComponent(projectId) : projectId;
+  const perPage = 100;
+  const budget = new GitLabListingBudget('MR note listing');
+  const notesUrl = (page: number): string =>
+    buildGitLabUrl(
+      instanceUrl,
+      `/api/v4/projects/${encodedProjectId}/merge_requests/${mrIid}/notes`,
+      { per_page: perPage, page, order_by: 'updated_at', sort: 'desc' }
+    );
+  const requestHeaders = { Authorization: `Bearer ${accessToken}` };
+
+  const tokenUserPromise = fetchGitLabUser(accessToken, instanceUrl);
+  void tokenUserPromise.catch(() => undefined);
 
   const trustedNotes: ScannedKiloReviewNote[] = [];
   let otherAuthorMarker = false;
   let retainedNoteBytes = 0;
   let notesRead = 0;
   let complete = true;
-  let page = 1;
-  const perPage = 100;
-  const budget = new GitLabListingBudget('MR note listing');
 
   try {
-    while (true) {
-      const response = await fetchGitLab(
-        buildGitLabUrl(
-          instanceUrl,
-          `/api/v4/projects/${encodedProjectId}/merge_requests/${mrIid}/notes`,
-          { per_page: perPage, page }
-        ),
-        {
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-          },
-        },
-        budget
-      );
+    const firstPagePromise = fetchGitLab(notesUrl(1), { headers: requestHeaders }, budget);
+    void firstPagePromise.catch(() => undefined);
+    const tokenUser = await withDeadline(tokenUserPromise, budget.signal);
+    budget.restartDeadline();
+    let page = 1;
+    let response = await firstPagePromise;
 
+    while (true) {
       if (!response.ok) {
         logExceptInTest('GitLab MR notes fetch failed:', { status: response.status });
         throw new GitLabNotesObservationError('notes', response.status);
@@ -1693,6 +1868,7 @@ async function scanKiloReviewNotes(
         break;
       }
 
+      let trustedOnPage = false;
       for (const note of data) {
         if (note.system) continue;
         if (!note.body?.includes(KILO_REVIEW_NOTE_MARKER)) continue;
@@ -1705,6 +1881,7 @@ async function scanKiloReviewNotes(
         // whole; only its size counts against the read budget.
         retainedNoteBytes += Buffer.byteLength(note.body);
         trustedNotes.push({ noteId: note.id, body: note.body, updatedAt: note.updated_at });
+        trustedOnPage = true;
         if (retainedNoteBytes >= MAX_MR_NOTE_BODY_BYTES) {
           complete = false;
           break;
@@ -1712,6 +1889,7 @@ async function scanKiloReviewNotes(
       }
 
       if (!complete) break;
+      if (options.stopAtFirstTrustedNote && trustedOnPage) break;
       const next = nextNotesPage(response.headers, page, data.length >= perPage);
       const totalPages = Number(response.headers.get('x-total-pages'));
       if (totalPages > MAX_GITLAB_PAGINATION_PAGES) {
@@ -1724,7 +1902,11 @@ async function scanKiloReviewNotes(
         break;
       }
       page = next;
+      response = await fetchGitLab(notesUrl(page), { headers: requestHeaders }, budget);
     }
+  } catch (error) {
+    budget.abort();
+    throw error;
   } finally {
     budget.dispose();
   }
@@ -1872,30 +2054,30 @@ export async function hasMRNoteWithMarker(
   marker: string,
   instanceUrl: string = DEFAULT_GITLAB_URL
 ): Promise<boolean> {
-  const tokenUser = await fetchGitLabUser(accessToken, instanceUrl);
   const encodedProjectId =
     typeof projectId === 'string' ? encodeURIComponent(projectId) : projectId;
-
-  let page = 1;
   const perPage = 100;
   const budget = new GitLabListingBudget('MR note marker search');
+  const notesUrl = (page: number): string =>
+    buildGitLabUrl(
+      instanceUrl,
+      `/api/v4/projects/${encodedProjectId}/merge_requests/${mrIid}/notes`,
+      { per_page: perPage, page }
+    );
+  const requestHeaders = { Authorization: `Bearer ${accessToken}` };
+
+  const tokenUserPromise = fetchGitLabUser(accessToken, instanceUrl);
+  void tokenUserPromise.catch(() => undefined);
 
   try {
-    while (true) {
-      const response = await fetchGitLab(
-        buildGitLabUrl(
-          instanceUrl,
-          `/api/v4/projects/${encodedProjectId}/merge_requests/${mrIid}/notes`,
-          { per_page: perPage, page }
-        ),
-        {
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-          },
-        },
-        budget
-      );
+    const firstPagePromise = fetchGitLab(notesUrl(1), { headers: requestHeaders }, budget);
+    void firstPagePromise.catch(() => undefined);
+    const tokenUser = await withDeadline(tokenUserPromise, budget.signal);
+    budget.restartDeadline();
+    let page = 1;
+    let response = await firstPagePromise;
 
+    while (true) {
       if (!response.ok) {
         logExceptInTest('GitLab MR notes fetch failed:', {
           status: response.status,
@@ -1919,7 +2101,11 @@ export async function hasMRNoteWithMarker(
       checkGitLabPaginationBounds(totalPages, page * perPage, 'MR note marker search');
       if (page >= totalPages) break;
       page++;
+      response = await fetchGitLab(notesUrl(page), { headers: requestHeaders }, budget);
     }
+  } catch (error) {
+    budget.abort();
+    throw error;
   } finally {
     budget.dispose();
   }
@@ -1976,6 +2162,26 @@ export async function fetchMRInlineComments(
   let totalPages = 1;
   const perPage = 100;
   const budget = new GitLabListingBudget('MR discussion listing');
+  let kiloUserIdPromise: Promise<number | null> | null = null;
+
+  // Attribution is best-effort: a failed lookup leaves the comments unattributed for this
+  // run so the surrounding review state (summary, incremental mode, diff refs) is preserved.
+  function startUserLookup(): void {
+    if (kiloUserIdPromise) return;
+    kiloUserIdPromise = fetchGitLabUser(accessToken, instanceUrl)
+      .then(user => user.id)
+      .catch(error => {
+        logExceptInTest(
+          '[fetchMRInlineComments] Token user lookup failed; comments stay unattributed',
+          {
+            projectId,
+            mrIid,
+            error: error instanceof Error ? error.message : String(error),
+          }
+        );
+        return null;
+      });
+  }
 
   async function readDiscussionPage(page: number): Promise<GitLabDiscussion[]> {
     const response = await fetchGitLab(
@@ -2000,8 +2206,10 @@ export async function fetchMRInlineComments(
     }
 
     const data = await readGitLabList<GitLabDiscussion>(response, 'MR discussions fetch');
-    const parsedTotalPages = parseInt(response.headers.get('x-total-pages') || '1', 10);
-    totalPages = Number.isFinite(parsedTotalPages) ? parsedTotalPages : 1;
+    if (page === 1) {
+      const parsedTotalPages = parseInt(response.headers.get('x-total-pages') || '1', 10);
+      totalPages = Number.isFinite(parsedTotalPages) ? parsedTotalPages : 1;
+    }
     return data;
   }
 
@@ -2028,6 +2236,7 @@ export async function fetchMRInlineComments(
           authorId: note.author.id,
           authorUsername: note.author.username,
         });
+        startUserLookup();
 
         if (retainedNoteBytes >= MAX_MR_NOTE_BODY_BYTES) {
           reachedByteLimit = true;
@@ -2040,7 +2249,9 @@ export async function fetchMRInlineComments(
   }
 
   // GitLab lists merge-request discussions oldest first and accepts no ordering parameter, so the
-  // read starts at the last page and walks back, consuming each page newest first. That keeps the
+  // read starts at the last page and walks back, consuming each page newest first. Pages are read
+  // one at a time so the retained-byte budget is enforced on every response before the next page
+  // is requested, which keeps the read from buffering pages past the budget. That keeps the
   // newest comments when the budget ends the read, as the GitHub adapter does with its
   // newest-first request, and the returned comments are ordered newest first.
   try {
@@ -2053,27 +2264,15 @@ export async function fetchMRInlineComments(
     if (!reachedByteLimit) {
       retainDiscussions([...oldestPage].reverse());
     }
+  } catch (error) {
+    budget.abort();
+    throw error;
   } finally {
     budget.dispose();
   }
 
-  // Attribution is best-effort: a failed lookup leaves the comments unattributed for this
-  // run so the surrounding review state (summary, incremental mode, diff refs) is preserved.
-  let kiloUserId: number | null = null;
-  if (positionedNotes.length > 0) {
-    try {
-      kiloUserId = (await fetchGitLabUser(accessToken, instanceUrl)).id;
-    } catch (error) {
-      logExceptInTest(
-        '[fetchMRInlineComments] Token user lookup failed; comments stay unattributed',
-        {
-          projectId,
-          mrIid,
-          error: error instanceof Error ? error.message : String(error),
-        }
-      );
-    }
-  }
+  if (positionedNotes.length > 0) startUserLookup();
+  const kiloUserId = kiloUserIdPromise === null ? null : await kiloUserIdPromise;
   const inlineComments = positionedNotes.map(({ authorId, authorUsername, ...comment }) => ({
     ...comment,
     authoredByKilo: kiloUserId !== null && authorId === kiloUserId,

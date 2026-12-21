@@ -1,3 +1,4 @@
+import { useCallback, useSyncExternalStore } from 'react';
 import type { SandboxStatusSnapshot } from '@/routers/cloud-agent-next-schemas';
 
 /**
@@ -27,8 +28,16 @@ type SandboxStatusListener = {
 
 const listenersByKey = new Map<string, Set<SandboxStatusListener>>();
 const latestByKey = new Map<string, { snapshot: SandboxStatusSnapshot; receivedAt: number }>();
-/** A long-lived page visits many worktrees; keep replay without unbounded growth. */
+/** Listeners for `useSandboxStatus`; notified when a key's latest snapshot changes. */
+const syncListenersByKey = new Map<string, Set<() => void>>();
+/** A long-lived page visits many worktrees; bound idle replay without dropping subscribers. */
 const LATEST_SNAPSHOT_LIMIT = 64;
+
+function hasActiveSubscribers(scopeId: string): boolean {
+  return (
+    (syncListenersByKey.get(scopeId)?.size ?? 0) > 0 || (listenersByKey.get(scopeId)?.size ?? 0) > 0
+  );
+}
 
 function rememberSnapshot(
   scopeId: string,
@@ -39,10 +48,36 @@ function rememberSnapshot(
   latestByKey.delete(scopeId);
   latestByKey.set(scopeId, { snapshot, receivedAt });
   while (latestByKey.size > LATEST_SNAPSHOT_LIMIT) {
-    const oldest = latestByKey.keys().next().value;
-    if (oldest === undefined) return;
-    latestByKey.delete(oldest);
+    // Idle keys are evicted first: a mounted subscriber must keep its snapshot
+    // (and its observedAt guard) even while unrelated keys keep arriving.
+    let evicted: string | undefined;
+    for (const key of latestByKey.keys()) {
+      if (hasActiveSubscribers(key)) continue;
+      evicted = key;
+      break;
+    }
+    if (evicted === undefined) return;
+    latestByKey.delete(evicted);
   }
+}
+
+function notifySyncListeners(scopeId: string): void {
+  for (const listener of syncListenersByKey.get(scopeId) ?? []) listener();
+}
+
+function subscribeLatest(scopeId: string, listener: () => void): () => void {
+  const listeners = syncListenersByKey.get(scopeId) ?? new Set();
+  listeners.add(listener);
+  syncListenersByKey.set(scopeId, listeners);
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0) syncListenersByKey.delete(scopeId);
+  };
+}
+
+/** The last snapshot observed for a scope, or null when none has arrived. */
+export function getLatestSandboxStatus(scopeId: string): SandboxStatusSnapshot | null {
+  return latestByKey.get(scopeId)?.snapshot ?? null;
 }
 
 export function publishSandboxStatusPush(input: {
@@ -61,6 +96,7 @@ export function publishSandboxStatusPush(input: {
     rememberSnapshot(key, input.snapshot, receivedAt);
     for (const listener of listenersByKey.get(key) ?? [])
       listener.onSnapshot(input.snapshot, { receivedAt, replayed: false });
+    notifySyncListeners(key);
   }
 }
 
@@ -93,4 +129,20 @@ export function subscribeSandboxStatus(input: {
     listeners.delete(listener);
     if (listeners.size === 0) listenersByKey.delete(input.scopeId);
   };
+}
+
+/**
+ * Subscribe a component to the latest sandbox snapshot for a scope. The value
+ * is read synchronously on render, so switching scopes without unmounting
+ * immediately yields the new scope's snapshot (or null) instead of leaking the
+ * previous session's state.
+ */
+export function useSandboxStatus(scopeId: string | null | undefined): SandboxStatusSnapshot | null {
+  const key = scopeId ?? null;
+  const subscribe = useCallback(
+    (listener: () => void) => (key === null ? () => undefined : subscribeLatest(key, listener)),
+    [key]
+  );
+  const getSnapshot = useCallback(() => (key === null ? null : getLatestSandboxStatus(key)), [key]);
+  return useSyncExternalStore(subscribe, getSnapshot, () => null);
 }

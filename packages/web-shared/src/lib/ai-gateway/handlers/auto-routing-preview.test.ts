@@ -15,6 +15,12 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import { gatewayAccountRateLimitRejection } from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
 import { startBouncerDecide } from '@kilocode/web-shared/lib/bouncer/inference';
+import { primeBouncerDecide } from '@kilocode/web-shared/lib/bouncer/client';
+
+jest.mock('@kilocode/web-shared/lib/bouncer/client', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/bouncer/client'),
+  primeBouncerDecide: jest.fn(),
+}));
 
 jest.mock('./gateway-bearer', () => ({
   getGatewayUserFromAuth: jest.fn(),
@@ -180,6 +186,7 @@ beforeEach(() => {
 
 test('requires a bearer and stops on an org refusal before quota, routing or billing', async () => {
   expect((await handleAutoRoutingPreview(request(undefined, ''))).status).toBe(401);
+  expect(primeBouncerDecide).not.toHaveBeenCalled();
   expect(auth).not.toHaveBeenCalled();
   auth.mockResolvedValue({
     user: null,
@@ -202,6 +209,10 @@ test('runs the existing flood limit with the resolved bearer before account or b
   const req = request({ invalid: true });
 
   expect((await handleAutoRoutingPreview(req)).status).toBe(429);
+  expect(jest.mocked(primeBouncerDecide).mock.invocationCallOrder[0]).toBeLessThan(
+    resolveBearer.mock.invocationCallOrder[0]
+  );
+  expect(decide).not.toHaveBeenCalled();
   expect(floodLimit).toHaveBeenCalledWith(req, undefined, bearer);
   expect(auth).not.toHaveBeenCalled();
   expect(getRedis).not.toHaveBeenCalled();
@@ -242,7 +253,55 @@ test.each([
 ])('refuses invalid draft input %o before quota or spend', async body => {
   expect((await handleAutoRoutingPreview(request(body))).status).toBe(400);
   expect(getRedis).not.toHaveBeenCalled();
+  expect(decide).not.toHaveBeenCalled();
   expect(fetchPreview).not.toHaveBeenCalled();
+});
+
+test('starts the Bouncer decision while the routing table lookup is still pending', async () => {
+  let tableStarted!: () => void;
+  const started = new Promise<void>(resolve => {
+    tableStarted = resolve;
+  });
+  let releaseTable!: () => void;
+  const tableGate = new Promise<void>(resolve => {
+    releaseTable = resolve;
+  });
+  getTable.mockImplementationOnce(async () => {
+    tableStarted();
+    await tableGate;
+    return null;
+  });
+
+  const pending = handleAutoRoutingPreview(request());
+  await started;
+  expect(decide).toHaveBeenCalledTimes(1);
+  releaseTable();
+  expect((await pending).status).toBe(200);
+});
+
+test('observes a Bouncer decision failure without an unhandled rejection on an early table return', async () => {
+  authorize(organizationId);
+  const failure = new Error('bouncer_unavailable');
+  let rejectDecide!: (error: Error) => void;
+  decide.mockImplementationOnce(
+    () =>
+      new Promise((_, reject) => {
+        rejectDecide = reject;
+      })
+  );
+  const unhandledRejection = jest.fn();
+  process.on('unhandledRejection', unhandledRejection);
+  try {
+    getTable.mockResolvedValueOnce(null);
+    const response = await handleAutoRoutingPreview(request());
+    rejectDecide(failure);
+    await new Promise(resolve => setImmediate(resolve));
+    expect(response.status).toBe(503);
+    expect(unhandledRejection).not.toHaveBeenCalled();
+    expect(fetchPreview).not.toHaveBeenCalled();
+  } finally {
+    process.off('unhandledRejection', unhandledRejection);
+  }
 });
 
 test('uses the longer Redis write timeout and refuses the sixth preview before work', async () => {
@@ -537,6 +596,7 @@ test.each([{ disable_openrouter: true }, { data_region: 'eu' }] as const)(
 
     expect(response.status).toBe(404);
     expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(decide).not.toHaveBeenCalled();
     expect(getTable).not.toHaveBeenCalled();
     expect(fetchPreview).not.toHaveBeenCalled();
   }

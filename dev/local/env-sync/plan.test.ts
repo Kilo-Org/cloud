@@ -417,9 +417,9 @@ test('syncs the meter payer list to an empty list, whatever the local value', ()
       );
       assert.ok(meter, 'expected a meter .dev.vars plan');
       assert.equal(meter.isNew, false);
-      assert.ok(!meter.missingValues.includes('CONTAINER_BILLING_CLOUD_AGENT_USER_IDS'));
+      assert.ok(!meter.missingValues.includes('CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS'));
       return meter.keyChanges.find(
-        change => change.key === 'CONTAINER_BILLING_CLOUD_AGENT_USER_IDS'
+        change => change.key === 'CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS'
       );
     } finally {
       repo.cleanup();
@@ -428,17 +428,17 @@ test('syncs the meter payer list to an empty list, whatever the local value', ()
 
   // An existing .dev.vars without the key gets it.
   assert.deepEqual(meterPlan('', 'KILOCODE_BACKEND_BASE_URL=http://localhost:3000\n'), {
-    key: 'CONTAINER_BILLING_CLOUD_AGENT_USER_IDS',
+    key: 'CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS',
     oldValue: undefined,
     newValue: '',
   });
   // A local enrolment is reset, and .env.local does not set one.
   assert.deepEqual(
     meterPlan(
-      'CONTAINER_BILLING_CLOUD_AGENT_USER_IDS=user-from-env-local\n',
-      'CONTAINER_BILLING_CLOUD_AGENT_USER_IDS=local-user\n'
+      'CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS=org-from-env-local\n',
+      'CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS=*\n'
     ),
-    { key: 'CONTAINER_BILLING_CLOUD_AGENT_USER_IDS', oldValue: 'local-user', newValue: '' }
+    { key: 'CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS', oldValue: '*', newValue: '' }
   );
 });
 

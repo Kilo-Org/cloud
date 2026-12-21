@@ -1,3 +1,4 @@
+import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { stsBinding } from './test-support/sts-bundle';
 import {
@@ -12,6 +13,7 @@ import {
   publishPaidPoolPins,
 } from './paid-billing';
 import {
+  claimPaidBillingOutbox,
   completePaidBenchmarkRequestStatements,
   enqueuePaidPoolPinsStatement,
   readPaidBenchmarkRequest,
@@ -131,12 +133,36 @@ function refusedPins(
   }) as typeof fetch;
 }
 
-function env() {
+function env(dbOverride: D1Database = db) {
   return {
-    BENCH_DB: db,
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+    BENCH_DB: dbOverride,
     KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
     STS: stsBinding({ INTERNAL_API_SECRET: 'secret' }),
   };
+}
+
+/** A D1 binding that records every statement it is asked to prepare. */
+function capturingDb(captured: string[]): D1Database {
+  const base = sqliteD1(sqlite);
+  const proxy = new Proxy(base, {
+    get(target, property) {
+      if (property === 'prepare')
+        return (sql: string) => {
+          captured.push(sql);
+          return target.prepare(sql);
+        };
+      return Reflect.get(target, property);
+    },
+  });
+  return proxy as D1Database;
+}
+
+/** The `EXPLAIN QUERY PLAN` details of one statement, newline-joined. */
+function queryPlan(sql: string): string {
+  return (sqlite.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[])
+    .map(row => row.detail)
+    .join('\n');
 }
 
 function seedRequest(
@@ -217,7 +243,7 @@ function seedRunningProfile(model: string, runId: string, variant = ''): void {
  * Seed an outbox row. `kind` is the schema's closed union (`'pins'`), so a retired monetary
  * kind has to be written as raw text by the migration-rehearsal fixture, not here.
  */
-function seedOutbox(id: string): void {
+function seedOutbox(id: string, requestId = REQUEST_ID): void {
   sqlite
     .prepare(
       `INSERT INTO paid_benchmark_billing_outbox
@@ -225,7 +251,29 @@ function seedOutbox(id: string): void {
           attempts, available_at, created_at, updated_at)
       VALUES (?, 'pins', ?, 'user', 'user-1', 0, 'pending', 0, 0, 0, 0)`
     )
-    .run(id, REQUEST_ID);
+    .run(id, requestId);
+}
+
+/** Add another completed request sharing the seeded quote, plus its usable case row. */
+function seedExtraCompletedRequest(requestId: string): void {
+  sqlite
+    .prepare(
+      `INSERT INTO paid_benchmark_requests
+        (id, owner_type, owner_id, router, router_id, pool_version, engine_identity, status,
+          quote_id, estimate_microdollars, maximum_microdollars, plan_cases, staged_cases,
+          actor_user_id, context, created_at, updated_at, activated_at, completed_at)
+      VALUES (?, 'user', 'user-1', 'efficient', ?, 'pool-v1', 'engine-test', 'completed', ?,
+        20000, 20000, 3, 3, 'user-1', '{}', ?, ?, ?, ?)`
+    )
+    .run(requestId, ROUTER_ID, QUOTE_ID, AT, AT, ACTIVATED_AT, COMPLETED_AT);
+  sqlite
+    .prepare(
+      `INSERT INTO paid_benchmark_request_cases
+        (request_id, engine_identity, model, variant, rep, case_id, status, covered_by_kilo,
+          charged_microdollars, reason, updated_at)
+      VALUES (?, 'engine-test', 'vendor/alpha', '', 0, 'case-a', 'done', 0, 20000, NULL, ?)`
+    )
+    .run(requestId, AT);
 }
 
 function outboxStatus(id: string): string | undefined {
@@ -233,6 +281,19 @@ function outboxStatus(id: string): string | undefined {
     .prepare('SELECT status FROM paid_benchmark_billing_outbox WHERE id = ?')
     .get(id) as { status: string } | undefined;
   return row?.status;
+}
+
+/**
+ * Polls until `predicate` holds, bounded so a serialized drain fails instead of hanging.
+ * A cold shared credential bundle can make a concurrent worker wake on its next poll before
+ * reaching the delivery stub, so one event-loop turn is not enough, and CI contention can
+ * stretch that further.
+ */
+async function waitUntil(predicate: () => boolean, timeoutMs = 3_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate() && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
 }
 
 beforeEach(() => {
@@ -250,6 +311,24 @@ afterEach(() => {
 });
 
 describe('paid billing outbox', () => {
+  it('claims pending intents through the request index and skips closed predecessors', async () => {
+    seedOutbox('intent-1');
+    seedOutbox('intent-2');
+    seedOutbox('intent-other', '44444444-4444-4444-8444-444444444444');
+    sqlite
+      .prepare(
+        "UPDATE paid_benchmark_billing_outbox SET status = 'delivered' WHERE id = 'intent-1'"
+      )
+      .run();
+    const captured: string[] = [];
+    const rows = await claimPaidBillingOutbox(capturingDb(captured), { limit: 10, now: 1 });
+    expect(rows.map(row => row.id)).toEqual(['intent-2', 'intent-other']);
+    const claimSql = captured.find(sql => sql.includes('paid_benchmark_billing_outbox AS intent'));
+    expect(claimSql).toBeDefined();
+    const detail = queryPlan(claimSql as string);
+    expect(detail).toContain('IX_paid_benchmark_billing_outbox_request_pending');
+  });
+
   it('delivers a pin intent and leaves no monetary intent to send', async () => {
     seedRequest('completed');
     sqlite
@@ -339,6 +418,326 @@ describe('paid billing outbox', () => {
     expect(outboxStatus(`pins:${REQUEST_ID}`)).toBe('delivered');
   });
 
+  it('drains independent requests concurrently without waiting on a stalled delivery', async () => {
+    const OTHER_REQUEST_ID = '44444444-4444-4444-8444-444444444444';
+    seedRequest('completed');
+    sqlite
+      .prepare(
+        `INSERT INTO paid_benchmark_request_cases
+          (request_id, engine_identity, model, variant, rep, case_id, status, covered_by_kilo,
+            charged_microdollars, reason, updated_at)
+        VALUES (?, 'engine-test', 'vendor/alpha', '', 0, 'case-a', 'done', 0, 0, NULL, ?)`
+      )
+      .run(REQUEST_ID, AT);
+    seedExtraCompletedRequest(OTHER_REQUEST_ID);
+    seedReadyProfile('vendor/alpha', 'run-ready');
+    seedOutbox(`pins:${REQUEST_ID}`, REQUEST_ID);
+    seedOutbox(`pins:${OTHER_REQUEST_ID}`, OTHER_REQUEST_ID);
+
+    let releaseStalled!: () => void;
+    const stalledGate = new Promise<void>(resolve => {
+      releaseStalled = resolve;
+    });
+    let markStalled!: () => void;
+    const stalledStarted = new Promise<void>(resolve => {
+      markStalled = resolve;
+    });
+    const startedIds: string[] = [];
+    const fetchImpl = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const parsed = CustomRouterPoolPinsRequestSchema.parse(
+        typeof init?.body === 'string' ? JSON.parse(init.body) : null
+      );
+      startedIds.push(parsed.requestId);
+      if (parsed.requestId === REQUEST_ID) {
+        markStalled();
+        await stalledGate;
+      }
+      return json({
+        routerId: parsed.routerId,
+        poolUnchanged: true,
+        applied: parsed.aliases.map(alias => ({
+          model: alias.model,
+          target: alias.target,
+          pinnedAt: AT,
+        })),
+        skipped: [],
+      });
+    }) as typeof fetch;
+
+    const draining = drainPaidBillingOutbox(env(), { limit: 10, fetchImpl, now: 0 });
+    await stalledStarted;
+    // Wait for the independent request to finish while the first delivery stays parked.
+    await waitUntil(
+      () =>
+        startedIds.includes(OTHER_REQUEST_ID) &&
+        outboxStatus(`pins:${OTHER_REQUEST_ID}`) === 'delivered'
+    );
+    const otherStarted = startedIds.includes(OTHER_REQUEST_ID);
+    const otherDelivered = outboxStatus(`pins:${OTHER_REQUEST_ID}`) === 'delivered';
+    releaseStalled();
+    const summary = await draining;
+
+    expect(otherStarted).toBe(true);
+    expect(otherDelivered).toBe(true);
+    expect(summary).toEqual({ delivered: 2, retried: 0, abandoned: 0, pinned: 2 });
+    expect(outboxStatus(`pins:${REQUEST_ID}`)).toBe('delivered');
+  });
+
+  it('caps concurrent deliveries and isolates a failing request', async () => {
+    seedRequest('completed');
+    sqlite
+      .prepare(
+        `INSERT INTO paid_benchmark_request_cases
+          (request_id, engine_identity, model, variant, rep, case_id, status, covered_by_kilo,
+            charged_microdollars, reason, updated_at)
+        VALUES (?, 'engine-test', 'vendor/alpha', '', 0, 'case-a', 'done', 0, 0, NULL, ?)`
+      )
+      .run(REQUEST_ID, AT);
+    const requestIds = [
+      REQUEST_ID,
+      ...Array.from(
+        { length: 6 },
+        (_, index) => `66666666-6666-4666-8666-${String(index + 1).padStart(12, '0')}`
+      ),
+    ];
+    for (const requestId of requestIds.slice(1)) seedExtraCompletedRequest(requestId);
+    seedReadyProfile('vendor/alpha', 'run-ready');
+    for (const requestId of requestIds) seedOutbox(`pins:${requestId}`, requestId);
+    const failingRequestId = requestIds[1]!;
+
+    let releaseGate!: () => void;
+    const gate = new Promise<void>(resolve => {
+      releaseGate = resolve;
+    });
+    let released = false;
+    let notifyStarted!: () => void;
+    const startedSignal = new Promise<void>(resolve => {
+      notifyStarted = resolve;
+    });
+    let startedOnce = false;
+    let startedBeforeRelease = 0;
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const fetchImpl = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const parsed = CustomRouterPoolPinsRequestSchema.parse(
+        typeof init?.body === 'string' ? JSON.parse(init.body) : null
+      );
+      if (!released) startedBeforeRelease += 1;
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      if (!startedOnce) {
+        startedOnce = true;
+        notifyStarted();
+      }
+      await gate;
+      inFlight -= 1;
+      if (parsed.requestId === failingRequestId) throw new Error('delivery down');
+      return json({
+        routerId: parsed.routerId,
+        poolUnchanged: true,
+        applied: parsed.aliases.map(alias => ({
+          model: alias.model,
+          target: alias.target,
+          pinnedAt: AT,
+        })),
+        skipped: [],
+      });
+    }) as typeof fetch;
+
+    const draining = drainPaidBillingOutbox(env(), { limit: 25, fetchImpl, now: 0 });
+    await startedSignal;
+    await waitUntil(() => startedBeforeRelease >= 5 && inFlight === startedBeforeRelease);
+    // Give any worker wrongly exceeding the cap time to cross its pre-fetch awaits before
+    // capturing the count and opening the gate.
+    await new Promise(resolve => setTimeout(resolve, 25));
+    const startedWhileHeld = startedBeforeRelease;
+    const maxWhileHeld = maxInFlight;
+    released = true;
+    releaseGate();
+    const summary = await draining;
+
+    expect(startedWhileHeld).toBe(5);
+    expect(maxWhileHeld).toBe(5);
+    expect(maxInFlight).toBeLessThanOrEqual(5);
+    expect(summary).toEqual({ delivered: 6, retried: 1, abandoned: 0, pinned: 6 });
+    expect(outboxStatus(`pins:${failingRequestId}`)).toBe('pending');
+    for (const requestId of requestIds) {
+      if (requestId !== failingRequestId)
+        expect(outboxStatus(`pins:${requestId}`)).toBe('delivered');
+    }
+  });
+
+  it('propagates a D1 failure only after in-flight work settles and stops claiming new rows', async () => {
+    const requestIds = [
+      REQUEST_ID,
+      ...Array.from(
+        { length: 6 },
+        (_, index) => `77777777-7777-4777-8777-${String(index + 1).padStart(12, '0')}`
+      ),
+    ];
+    seedRequest('completed');
+    sqlite
+      .prepare(
+        `INSERT INTO paid_benchmark_request_cases
+          (request_id, engine_identity, model, variant, rep, case_id, status, covered_by_kilo,
+            charged_microdollars, reason, updated_at)
+        VALUES (?, 'engine-test', 'vendor/alpha', '', 0, 'case-a', 'done', 0, 0, NULL, ?)`
+      )
+      .run(REQUEST_ID, AT);
+    for (const requestId of requestIds.slice(1)) seedExtraCompletedRequest(requestId);
+    seedReadyProfile('vendor/alpha', 'run-ready');
+    // The first claimed row fails on its D1 read; the next four occupy every other worker.
+    const failingRequestId = requestIds[0]!;
+    for (const requestId of requestIds) seedOutbox(`pins:${requestId}`, requestId);
+
+    const readSql = 'SELECT * FROM paid_benchmark_requests WHERE id = ?';
+    let notifyError!: () => void;
+    const errorObserved = new Promise<void>(resolve => {
+      notifyError = resolve;
+    });
+    const d1Error = new Error('D1 unavailable');
+    const failingDb = new Proxy(db, {
+      get(target, property) {
+        if (property !== 'prepare') return Reflect.get(target, property, target);
+        return (sqlText: string) => {
+          const statement = target.prepare(sqlText);
+          if (sqlText !== readSql) return statement;
+          return new Proxy(statement, {
+            get(stmt, stmtProperty) {
+              if (stmtProperty !== 'bind') return Reflect.get(stmt, stmtProperty, stmt);
+              return (...values: unknown[]) => {
+                const bound = stmt.bind(...(values as never[]));
+                if (values[0] !== failingRequestId) return bound;
+                return new Proxy(bound, {
+                  get(boundStmt, boundProperty) {
+                    if (boundProperty !== 'first')
+                      return Reflect.get(boundStmt, boundProperty, boundStmt);
+                    return async () => {
+                      notifyError();
+                      throw d1Error;
+                    };
+                  },
+                });
+              };
+            },
+          });
+        };
+      },
+    }) as D1Database;
+
+    let releaseGate!: () => void;
+    const gate = new Promise<void>(resolve => {
+      releaseGate = resolve;
+    });
+    const fetchCalls: string[] = [];
+    let inFlight = 0;
+    let notifyAllStarted!: () => void;
+    const allStarted = new Promise<void>(resolve => {
+      notifyAllStarted = resolve;
+    });
+    const fetchImpl = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const parsed = CustomRouterPoolPinsRequestSchema.parse(
+        typeof init?.body === 'string' ? JSON.parse(init.body) : null
+      );
+      fetchCalls.push(parsed.requestId);
+      inFlight += 1;
+      if (fetchCalls.length === 4) notifyAllStarted();
+      await gate;
+      inFlight -= 1;
+      return json({
+        routerId: parsed.routerId,
+        poolUnchanged: true,
+        applied: parsed.aliases.map(alias => ({
+          model: alias.model,
+          target: alias.target,
+          pinnedAt: AT,
+        })),
+        skipped: [],
+      });
+    }) as typeof fetch;
+
+    const draining = drainPaidBillingOutbox(
+      { ...env(), BENCH_DB: failingDb },
+      { limit: 25, fetchImpl, now: 0 }
+    );
+    const outcome = draining.then(
+      () => ({ ok: true as const }),
+      (error: unknown) => ({ ok: false as const, error })
+    );
+    let settled = false;
+    void outcome.then(() => {
+      settled = true;
+    });
+
+    await Promise.all([allStarted, errorObserved]);
+    await new Promise(resolve => setTimeout(resolve, 25));
+    const settledBeforeRelease = settled;
+    releaseGate();
+    const result = await outcome;
+    await waitUntil(() => inFlight === 0);
+
+    expect(settledBeforeRelease).toBe(false);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toBe(d1Error);
+    // Only the four groups already in flight on the other workers reached delivery. The two
+    // remaining queued groups were not claimed after the failure.
+    expect(fetchCalls).toHaveLength(4);
+    expect(fetchCalls).not.toContain(failingRequestId);
+    expect(fetchCalls).not.toContain(requestIds[5]);
+    expect(fetchCalls).not.toContain(requestIds[6]);
+    expect(inFlight).toBe(0);
+    expect(outboxStatus(`pins:${failingRequestId}`)).toBe('pending');
+    expect(outboxStatus(`pins:${requestIds[5]}`)).toBe('pending');
+    expect(outboxStatus(`pins:${requestIds[6]}`)).toBe('pending');
+    for (const requestId of requestIds.slice(1, 5)) {
+      expect(outboxStatus(`pins:${requestId}`)).toBe('delivered');
+    }
+  });
+
+  it('abandons a malformed stored plan and keeps draining other requests', async () => {
+    const otherRequestId = '44444444-4444-4444-8444-444444444444';
+    const otherQuoteId = '55555555-5555-4555-8555-555555555555';
+    seedRequest('completed');
+    seedExtraCompletedRequest(otherRequestId);
+    sqlite
+      .prepare(
+        `INSERT INTO paid_benchmark_quotes
+          (id, owner_type, owner_id, router, router_id, pool_version, engine_identity, context,
+            plan, estimate_microdollars, maximum_microdollars, plan_cases, expires_at,
+            created_at, updated_at)
+          VALUES (?, 'user', 'user-1', 'efficient', ?, 'pool-v1', 'engine-test', '{}', ?, 20000,
+            20000, 3, '2026-01-02T00:00:00.000Z', ?, ?)`
+      )
+      .run(otherQuoteId, ROUTER_ID, JSON.stringify(PLAN), AT, AT);
+    sqlite
+      .prepare('UPDATE paid_benchmark_requests SET quote_id = ? WHERE id = ?')
+      .run(otherQuoteId, otherRequestId);
+    seedReadyProfile('vendor/alpha', 'run-ready');
+    sqlite
+      .prepare('UPDATE paid_benchmark_quotes SET plan = ? WHERE id = ?')
+      .run('{not-json', QUOTE_ID);
+    seedOutbox(`pins:${REQUEST_ID}`);
+    seedOutbox(`pins:${otherRequestId}`, otherRequestId);
+
+    const request = await readPaidBenchmarkRequest(db, REQUEST_ID);
+    if (!request) throw new Error('request missing');
+    expect(await publishPaidPoolPins(env(), request)).toEqual({
+      outcome: 'abandoned',
+      reason: 'plan_invalid',
+      applied: 0,
+      pinOnly: false,
+    });
+
+    const summary = await drainPaidBillingOutbox(env(), { limit: 5, now: 0 });
+    expect(summary).toEqual({ delivered: 1, retried: 0, abandoned: 1, pinned: 1 });
+    expect(outboxStatus(`pins:${REQUEST_ID}`)).toBe('abandoned');
+    expect(outboxStatus(`pins:${otherRequestId}`)).toBe('delivered');
+    const row = sqlite
+      .prepare('SELECT last_error FROM paid_benchmark_billing_outbox WHERE id = ?')
+      .get(`pins:${REQUEST_ID}`) as { last_error: string | null };
+    expect(row.last_error).toBe('plan_invalid');
+  });
+
   describe('pool pins credential', () => {
     function seedPinIntent(): void {
       seedRequest('completed');
@@ -361,7 +760,7 @@ describe('paid billing outbox', () => {
       }) as typeof fetch;
     }
 
-    it('sends the internal secret while WEB_INTERNAL_AUTH is unset', async () => {
+    it('sends the internal secret outside production and the local stack', async () => {
       seedPinIntent();
       const seen: Headers[] = [];
       const summary = await drainPaidBillingOutbox(env(), {
@@ -374,7 +773,7 @@ describe('paid billing outbox', () => {
       expect(seen[0]?.has('authorization')).toBe(false);
     });
 
-    it('sends a web:auto-routing.pool-pins.write STS token under sts, never the secret', async () => {
+    it('sends a web:auto-routing.pool-pins.write STS token on the local stack, never the secret', async () => {
       seedPinIntent();
       const seen: Headers[] = [];
       const readBundle = vi.fn();
@@ -382,7 +781,7 @@ describe('paid billing outbox', () => {
       const summary = await drainPaidBillingOutbox(
         {
           ...env(),
-          WEB_INTERNAL_AUTH: 'sts',
+          STS_ISSUER: LOCAL_STS_ISSUER,
           STS: {
             getBundle: readBundle,
             async mintTokens(request) {
@@ -413,7 +812,7 @@ describe('paid billing outbox', () => {
       ]);
     });
 
-    it('mints the pool-pins token in production whatever WEB_INTERNAL_AUTH says', async () => {
+    it('mints the pool-pins token in production', async () => {
       seedPinIntent();
       const seen: Headers[] = [];
       const readBundle = vi.fn();
@@ -422,7 +821,6 @@ describe('paid billing outbox', () => {
         {
           ...env(),
           STS_ENVIRONMENT: 'production',
-          WEB_INTERNAL_AUTH: 'legacy',
           STS: {
             getBundle: readBundle,
             async mintTokens(request) {
@@ -453,12 +851,12 @@ describe('paid billing outbox', () => {
       ]);
     });
 
-    it('keeps the intent pending without a request when sts has no STS binding', async () => {
+    it('keeps the intent pending without a request when production has no STS binding', async () => {
       vi.spyOn(console, 'warn').mockImplementation(() => {});
       seedPinIntent();
       const seen: Headers[] = [];
       const summary = await drainPaidBillingOutbox(
-        { ...env(), WEB_INTERNAL_AUTH: 'sts' },
+        { ...env(), STS_ENVIRONMENT: 'production', STS: undefined },
         { limit: 5, fetchImpl: recordingFetch(seen), now: 1_000 }
       );
       expect(summary.retried).toBe(1);
@@ -469,6 +867,36 @@ describe('paid billing outbox', () => {
 });
 
 describe('paid pool pins', () => {
+  it('probes only deduplicated alias targets through the covering pair index', async () => {
+    seedRequest('completed');
+    sqlite
+      .prepare(
+        `INSERT INTO paid_benchmark_request_cases
+          (request_id, engine_identity, model, variant, rep, case_id, status, covered_by_kilo,
+            charged_microdollars, reason, updated_at)
+        VALUES (?, 'engine-test', 'vendor/alpha', '', 0, 'case-a', 'done', 0, 20000, NULL, ?)`
+      )
+      .run(REQUEST_ID, AT);
+    seedReadyProfile('vendor/alpha', 'run-ready');
+    const request = await readPaidBenchmarkRequest(db, REQUEST_ID);
+    if (!request) throw new Error('request missing');
+    const captured: string[] = [];
+    expect(await publishPaidPoolPins(env(capturingDb(captured)), request)).toEqual({
+      outcome: 'delivered',
+      applied: 1,
+    });
+    const usableSql = captured.find(
+      sql => sql.includes('json_each') && sql.includes('paid_benchmark_request_cases')
+    );
+    expect(usableSql).toBeDefined();
+    const detail = queryPlan(usableSql as string);
+    expect(detail).toContain('IX_paid_benchmark_request_cases_pair');
+    expect(detail).toContain('request_id=?');
+    expect(detail).toContain('model=?');
+    expect(detail).not.toContain('TEMP B-TREE');
+    expect(detail).not.toMatch(/^SCAN (?:request_case|paid_benchmark_request_cases)\b/m);
+  });
+
   it('publishes only aliases whose confirmed target has a usable result, after completion', async () => {
     seedRequest('completed');
     sqlite
@@ -1128,30 +1556,29 @@ describe('paid pool pins', () => {
         VALUES (?, 'engine-test', 'vendor/alpha', '', 0, 'case-a', 'reused', 0, 0, NULL, ?)`
       )
       .run(REQUEST_ID, AT);
+    seedReadyProfile('vendor/alpha', 'run-ready');
     seedOutbox(`pins:${REQUEST_ID}`);
-    // The intent was already closed by an earlier pass, but the request is still `completed`
-    // because that pass predates this report (or its own report was skipped). A later delivery
-    // must not turn that real success into a failure just because its own publication says the
-    // aliases are gone — the report is guarded on the intent this delivery is closing still
-    // being pending.
-    sqlite
-      .prepare(
-        `UPDATE paid_benchmark_billing_outbox SET status = 'delivered', delivered_at = 5
-        WHERE id = ?`
-      )
-      .run(`pins:${REQUEST_ID}`);
-    // A terminal intent is not claimable, so a normal drain sees nothing to do at all.
-    expect(await drainPaidBillingOutbox(env(), { limit: 5, now: 0 })).toEqual({
-      delivered: 0,
-      retried: 0,
-      abandoned: 0,
-      pinned: 0,
-    });
+    // Another delivery closes the claimed intent while this one publishes; the guarded batch
+    // must keep the real completion and leave the delivered intent alone.
+    const concurrentClose = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      sqlite
+        .prepare(
+          `UPDATE paid_benchmark_billing_outbox SET status = 'delivered', delivered_at = 5
+          WHERE id = ?`
+        )
+        .run(`pins:${REQUEST_ID}`);
+      return refusedPins('pool_changed')(input, init);
+    }) as typeof fetch;
+    // The drain claims the pending row and reaches closeAbandonedOutboxIntent with pinOnly=true.
+    expect(
+      await drainPaidBillingOutbox(env(), { limit: 5, fetchImpl: concurrentClose, now: 0 })
+    ).toEqual({ delivered: 0, retried: 0, abandoned: 1, pinned: 0 });
     expect(
       sqlite
         .prepare('SELECT status, failure_reason FROM paid_benchmark_requests WHERE id = ?')
         .get(REQUEST_ID)
     ).toEqual({ status: 'completed', failure_reason: null });
+    expect(outboxStatus(`pins:${REQUEST_ID}`)).toBe('delivered');
   });
 
   it('abandons a pin-only move whose only alias lost its evidence', async () => {

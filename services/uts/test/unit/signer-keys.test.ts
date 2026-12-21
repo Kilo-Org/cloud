@@ -268,6 +268,24 @@ describe('signerKeysAnswer', () => {
     expect(read.reads).toEqual([T0, T0 + SIGNER_KEYS_COPY_MS]);
   });
 
+  it('backs off waiting for a reading shard exponentially up to a 250ms cap and clamps to the deadline', async () => {
+    const read = reader(async () => await new Promise<SignerAnswers['signers']>(() => undefined));
+    let now = T0;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const waits: number[] = [];
+    vi.spyOn(scheduler, 'wait').mockImplementation(async ms => {
+      waits.push(ms);
+      now += ms;
+    });
+    void signerKeysAnswer(cache, read);
+    const answered = await signerKeysAnswer(cache, read);
+    expect(answered.incompleteSigners).toHaveLength(UTS_SIGNER_COUNT);
+    expect(waits.length).toBeLessThanOrEqual(25);
+    expect(waits.slice(0, 7)).toEqual([5, 10, 20, 40, 80, 160, 250]);
+    expect(waits.every(ms => ms > 0 && ms <= 250)).toBe(true);
+    expect(waits.reduce((total, ms) => total + ms, 0)).toBe(SIGNER_READ_DEADLINE_MS);
+  });
+
   it('keeps the newer copy and keys when an older read finishes late', async () => {
     const { promise: oldAnswer, resolve: releaseOld } = Promise.withResolvers<void>();
     let call = 0;
@@ -541,5 +559,60 @@ describe('readThroughIsolateShard', () => {
     const moved = await currentShard();
     expect(moved).not.toBe(failed);
     if (failed < KEY_SET_ACTIVE_SHARD_COUNT) expect(moved).toBe(failed ^ 1);
+  });
+});
+
+describe('ML-DSA-87 (AKP) rollback-floor support', () => {
+  it('parses, imports, signs, and verifies ML-DSA-87 private/public JWKs and id_token_hint', async () => {
+    const { calculateJwkThumbprint, exportJWK, generateKeyPair, SignJWT, compactVerify } =
+      await import('jose');
+    const { tokenKid, UtsPublicJwkSchema, UTS_ID_TOKEN_JWT_TYPE } =
+      await import('@kilocode/uts-contracts');
+    const { PrivateJwkSchema, importSigningKey } = await import('../../src/keys/ed25519');
+    const { verifyIdTokenHint } = await import('../../src/oauth/id-token-hint');
+
+    const pair = await generateKeyPair('ML-DSA-87', { extractable: true });
+    const exported = await exportJWK(pair.privateKey);
+    const privateJwk = PrivateJwkSchema.parse(exported);
+    expect(privateJwk.kty).toBe('AKP');
+
+    const signingKey = await importSigningKey(privateJwk);
+    const thumbprint = await calculateJwkThumbprint({
+      kty: 'AKP',
+      alg: 'ML-DSA-87',
+      pub: privateJwk.kty === 'AKP' ? privateJwk.pub : '',
+    });
+    const kid = tokenKid(0, thumbprint);
+    const publicJwk = UtsPublicJwkSchema.parse({
+      kty: 'AKP',
+      alg: 'ML-DSA-87',
+      pub: privateJwk.kty === 'AKP' ? privateJwk.pub : '',
+      kid,
+      use: 'sig',
+    });
+
+    const issuer = 'https://uts.kiloapps.io';
+    const jwt = await new SignJWT({ iss: issuer, aud: 'kilo-web', sub: 'user-1' })
+      .setProtectedHeader({ alg: 'ML-DSA-87', typ: UTS_ID_TOKEN_JWT_TYPE, kid })
+      .sign(signingKey);
+    const verified = await compactVerify(jwt, pair.publicKey, { algorithms: ['ML-DSA-87'] });
+    expect(JSON.parse(new TextDecoder().decode(verified.payload))).toMatchObject({
+      iss: issuer,
+      aud: 'kilo-web',
+    });
+
+    const fakeConfig = { endpoints: { issuer } } as Parameters<typeof verifyIdTokenHint>[1];
+    const ok = await verifyIdTokenHint(jwt, fakeConfig, async () => ({
+      status: 'found',
+      key: publicJwk,
+    }));
+    expect(ok).toEqual({ status: 'valid', clientId: 'kilo-web' });
+
+    // Mismatched header alg vs stored key alg is rejected
+    const badAlg = await verifyIdTokenHint(jwt, fakeConfig, async () => ({
+      status: 'found',
+      key: { ...publicJwk, kty: 'OKP', crv: 'Ed25519', x: 'AAAA', alg: 'EdDSA' } as never,
+    }));
+    expect(badAlg).toEqual({ status: 'invalid' });
   });
 });

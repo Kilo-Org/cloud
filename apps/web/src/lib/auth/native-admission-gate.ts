@@ -5,6 +5,7 @@ import {
   ADMISSION_REQUIRED,
   countAdmissionCondition,
   KeyCollisionError,
+  persistAttestedKey,
   PlayIntegrityDecodeBudgetExhaustedError,
   reportAttestedKeyCollision,
   requireAdmissionPayload,
@@ -24,9 +25,10 @@ export type NativeAdmissionGateOptions = {
     'admissionMissing' | 'admissionRefused' | 'admissionPassed' | 'admissionProviderFault'
   >;
   /**
-   * Passes a refusal's recovery hint to the client. Only the native token
-   * route's contract carries the field; every other route answers the bare
-   * error code.
+   * Passes a refusal's recovery hint to the client. Set by the routes whose
+   * clients can repair an unknown iOS key id with a fresh attestation (the
+   * native token route and the passkey management routes); other routes answer
+   * the bare error code.
    */
   recovery?: boolean;
 };
@@ -38,8 +40,10 @@ export type NativeAdmissionGateOptions = {
  *
  * A missing or malformed `admission` field and a refused proof are a 403; a
  * provider fault is a retryable 500, never reported as a refusal of the
- * device. A verified proof consumed its challenge, so a retry after any
- * refusal must fetch a fresh one.
+ * device. An exhausted daily Play Integrity decode budget is a retryable 503
+ * with a `Retry-After` header for the seconds until the budget day rolls over,
+ * also never a refusal of the device. A verified proof consumed its challenge,
+ * so a retry after any refusal must fetch a fresh one.
  */
 export async function verifyNativeAdmissionOrRefuse(
   rawBody: unknown,
@@ -112,4 +116,43 @@ export async function verifyNativeAdmissionOrRefuse(
       response: NextResponse.json({ error: 'INTERNAL_ERROR' }, { status: 500 }),
     };
   }
+}
+
+/**
+ * Bind a verified native admission to the authenticated user that the request
+ * names. A key already bound to another account is refused before any primary
+ * proof or write is touched, and an attested key is persisted so a later
+ * assertion against it is known. A collision is a device refusal (403); any
+ * other persistence fault is a retryable 500 and also leaves no side effect.
+ */
+export async function persistVerifiedNativeAdmission(
+  userId: string,
+  verification: VerifyAdmissionOk
+): Promise<NativeAdmissionOutcome> {
+  if (verification.existingKeyUserId && verification.existingKeyUserId !== userId) {
+    return {
+      ok: false,
+      response: NextResponse.json({ error: ADMISSION_REQUIRED }, { status: 403 }),
+    };
+  }
+  if (verification.assertionPersisted && verification.existingKeyUserId === userId) {
+    return { ok: true, verification };
+  }
+  try {
+    await persistAttestedKey(userId, verification);
+  } catch (error) {
+    if (error instanceof KeyCollisionError) {
+      reportAttestedKeyCollision();
+      return {
+        ok: false,
+        response: NextResponse.json({ error: ADMISSION_REQUIRED }, { status: 403 }),
+      };
+    }
+    captureMessage('native_admission_unavailable');
+    return {
+      ok: false,
+      response: NextResponse.json({ error: 'INTERNAL_ERROR' }, { status: 500 }),
+    };
+  }
+  return { ok: true, verification };
 }

@@ -222,20 +222,38 @@ function authorizeRest(
       : deny('repository_mismatch');
   }
   const parts = url.pathname.split('/');
-  // Decode only path components after the owner/repository boundary.
-  if (
-    parts[1] !== 'repos' ||
-    !/^[a-z0-9_.-]+$/i.test(parts[2] ?? '') ||
-    !/^[a-z0-9_.-]+$/i.test(parts[3] ?? '')
-  ) {
-    return deny('repository_mismatch');
+  let owner: string;
+  let name: string;
+  let rest: string[];
+  let archiveUrl = url;
+  if (parts[1] === 'repositories') {
+    // `/repositories/<id>` addresses only the granted repository, by its numeric ID.
+    const id = /^[1-9][0-9]*$/.test(parts[2] ?? '') ? Number(parts[2]) : NaN;
+    if (!Number.isSafeInteger(id) || id !== grant.repository.id) {
+      return deny('repository_mismatch');
+    }
+    owner = grant.repository.owner;
+    name = grant.repository.name;
+    rest = parts.slice(3);
+    archiveUrl = new URL(url.href);
+    archiveUrl.pathname = ['', 'repos', owner, name, ...rest].join('/');
+  } else {
+    // Decode only path components after the owner/repository boundary.
+    if (
+      parts[1] !== 'repos' ||
+      !/^[a-z0-9_.-]+$/i.test(parts[2] ?? '') ||
+      !/^[a-z0-9_.-]+$/i.test(parts[3] ?? '')
+    ) {
+      return deny('repository_mismatch');
+    }
+    owner = parts[2].toLowerCase();
+    name = parts[3].toLowerCase();
+    rest = parts.slice(4);
   }
-  const owner = parts[2].toLowerCase();
-  const name = parts[3].toLowerCase();
-  const path = decodeURIComponent(parts.slice(4).join('/'));
+  const path = decodeURIComponent(rest.join('/'));
   const download = () => repositoryRead(owner, name, grant);
   if (read) {
-    if (getGitHubTaskArchive(url)) return download();
+    if (getGitHubTaskArchive(archiveUrl)) return download();
     const allowed =
       path === '' ||
       /^(?:contents(?:\/.*)?|readme|branches(?:\/[^/]+)?|tags|languages)$/.test(path) ||

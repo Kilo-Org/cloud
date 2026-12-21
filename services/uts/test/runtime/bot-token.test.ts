@@ -665,7 +665,7 @@ describe('the bot-token mint', () => {
     });
     const missing = await handleBotTokenRequest(mintRequest(gatewayBody, null), routeDeps);
     expect(missing.status).toBe(401);
-    expect(missing.headers.get('WWW-Authenticate')).toBe('Bearer error="invalid_token"');
+    expect(missing.headers.get('WWW-Authenticate')).toBe('Bearer realm="uts"');
 
     const wrongScope = await handleBotTokenRequest(
       mintRequest(gatewayBody, await stsToken(WORKLOAD, UTS_AUTHORITY_SCOPE)),
@@ -683,7 +683,9 @@ describe('the bot-token mint', () => {
       );
       expect(unknown.status).toBe(403);
       expect(await errorOf(unknown)).toEqual({ error: 'insufficient_scope' });
-      expect(unknown.headers.get('WWW-Authenticate')).toBeNull();
+      expect(unknown.headers.get('WWW-Authenticate')).toBe(
+        'Bearer realm="uts", error="insufficient_scope"'
+      );
     }
     expect(store.calls).toEqual([]);
   });

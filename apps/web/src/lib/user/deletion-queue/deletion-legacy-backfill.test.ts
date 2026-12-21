@@ -58,7 +58,12 @@ beforeEach(() => {
   process.env.USER_DELETION_AUDIT_HMAC_KEY = Buffer.alloc(32, 1).toString('base64');
   process.env.USER_DELETION_ENCRYPTION_KEY = Buffer.alloc(32, 2).toString('base64');
 });
-jest.mock('@/lib/r2/cli-sessions', () => ({ deleteBlobs: jest.fn(async () => undefined) }));
+jest.mock('@/lib/r2/cli-sessions', () => ({
+  deleteBlobs: jest.fn(async () => undefined),
+  deleteBlobsBatch: jest.fn(async () => undefined),
+  getBlobKey: (sessionId: string, folderName: string, filename: string) =>
+    `${folderName}/${sessionId}/${filename}.json`,
+}));
 jest.mock('@kilocode/web-shared/lib/email', () => ({
   sendAccountDeletionCompletedEmail: jest.fn(),
 }));

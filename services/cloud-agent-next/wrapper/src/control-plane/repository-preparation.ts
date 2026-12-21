@@ -254,96 +254,92 @@ export function createRepositoryPreparation(
     await mkdir(directory);
     if (!spec.git || (await hasGit(directory))) return;
     const gitRoute: GitRouteClass = spec.git.token ? 'managed' : 'direct';
-    if (!(await hasGit(directory))) {
-      const cloneUrl = credentialFreeGitUrl(spec.git.url);
-      const gitConfigArgs = managedGitHubPreparationGitArgs(spec, 'clone');
-      const useBlobless = isBloblessReviewCloneEligible(
-        spec.createdOnPlatform,
-        spec.git.platform,
-        spec.git.token
-      );
-      const noCheckout =
-        spec.createdOnPlatform === 'code-review' &&
-        spec.branch !== undefined &&
-        isSyntheticReviewRef(spec.branch) &&
-        spec.branchMode !== 'working';
-      const startedAt = Date.now();
-      let cloneAttempts = 0;
-      let filterRejected = false;
-      const runClone = async (): Promise<ExecResult> => {
-        signal.throwIfAborted();
-        cloneAttempts += 1;
-        const cloned = await runGit(
-          [
-            ...gitConfigArgs,
-            'clone',
-            '--progress',
-            ...(useBlobless && !filterRejected ? ['--filter=blob:none'] : []),
-            ...(noCheckout ? ['--no-checkout'] : []),
-            cloneUrl,
-            directory,
-          ],
-          {
-            cwd: input.cloneCwd,
-            env,
-            inheritEnv: false,
-            signal,
-            onOutput: createGitProgressReporter(progressText =>
-              onProgress(`Cloning repository... ${progressText}`)
-            ),
-          }
-        );
-        signal.throwIfAborted();
-        return cloned;
-      };
-      let lastError: WrapperBootstrapError | undefined;
-      for (let attempt = 1; attempt <= CLONE_RETRY_ATTEMPTS; attempt += 1) {
-        signal.throwIfAborted();
-        if (attempt > 1) {
-          onProgress(`Retrying clone (attempt ${attempt} of ${CLONE_RETRY_ATTEMPTS})`);
-        }
-        let cloned = await runClone();
-        if (
-          useBlobless &&
-          !filterRejected &&
-          cloned.exitCode !== 0 &&
-          !cloned.terminationReason &&
-          /(?:filter(?:ing)?[^\r\n]*(?:not supported|not recognized|rejected)|(?:does not support|unsupported|invalid)[^\r\n]*filter)/i.test(
-            `${cloned.stderr}\n${cloned.stdout}`
-          )
-        ) {
-          filterRejected = true;
-          log(
-            `control-plane blobless clone rejected; retrying full clone session=${spec.sessionId}`
-          );
-          cloned = await runClone();
-        }
-        if (cloned.exitCode === 0) {
-          lastError = undefined;
-          break;
-        }
-        lastError = gitOperationError(cloned, 'clone', redact, gitRoute);
-        const { subtype } = lastError;
-        if (!isRetryableRemoteFailure(subtype) || attempt === CLONE_RETRY_ATTEMPTS) break;
-        logRemoteRetry('clone', attempt, subtype);
-        await sleep(CLONE_RETRY_BACKOFF_MS[attempt - 1] ?? 0, signal);
-      }
-      if (lastError) throw lastError;
-      let filterHonored = false;
-      if (useBlobless && !filterRejected) {
-        const promisor = await runGit(['config', '--get', 'remote.origin.promisor'], {
-          cwd: directory,
+    const cloneUrl = credentialFreeGitUrl(spec.git.url);
+    const gitConfigArgs = managedGitHubPreparationGitArgs(spec, 'clone');
+    const useBlobless = isBloblessReviewCloneEligible(
+      spec.createdOnPlatform,
+      spec.git.platform,
+      spec.git.token
+    );
+    const noCheckout =
+      spec.createdOnPlatform === 'code-review' &&
+      spec.branch !== undefined &&
+      isSyntheticReviewRef(spec.branch) &&
+      spec.branchMode !== 'working';
+    const startedAt = Date.now();
+    let cloneAttempts = 0;
+    let filterRejected = false;
+    const runClone = async (): Promise<ExecResult> => {
+      signal.throwIfAborted();
+      cloneAttempts += 1;
+      const cloned = await runGit(
+        [
+          ...gitConfigArgs,
+          'clone',
+          '--progress',
+          ...(useBlobless && !filterRejected ? ['--filter=blob:none'] : []),
+          ...(noCheckout ? ['--no-checkout'] : []),
+          cloneUrl,
+          directory,
+        ],
+        {
+          cwd: input.cloneCwd,
           env,
           inheritEnv: false,
           signal,
-        });
-        filterHonored = promisor.exitCode === 0 && promisor.stdout.trim() === 'true';
-      }
-      const mode = filterRejected ? 'blobless_fallback' : filterHonored ? 'blobless' : 'full';
-      log(
-        `control-plane clone complete session=${spec.sessionId} mode=${mode} attempts=${cloneAttempts} durationMs=${Date.now() - startedAt}`
+          onOutput: createGitProgressReporter(progressText =>
+            onProgress(`Cloning repository... ${progressText}`)
+          ),
+        }
       );
+      signal.throwIfAborted();
+      return cloned;
+    };
+    let lastError: WrapperBootstrapError | undefined;
+    for (let attempt = 1; attempt <= CLONE_RETRY_ATTEMPTS; attempt += 1) {
+      signal.throwIfAborted();
+      if (attempt > 1) {
+        onProgress(`Retrying clone (attempt ${attempt} of ${CLONE_RETRY_ATTEMPTS})`);
+      }
+      let cloned = await runClone();
+      if (
+        useBlobless &&
+        !filterRejected &&
+        cloned.exitCode !== 0 &&
+        !cloned.terminationReason &&
+        /(?:filter(?:ing)?[^\r\n]*(?:not supported|not recognized|rejected)|(?:does not support|unsupported|invalid)[^\r\n]*filter)/i.test(
+          `${cloned.stderr}\n${cloned.stdout}`
+        )
+      ) {
+        filterRejected = true;
+        log(`control-plane blobless clone rejected; retrying full clone session=${spec.sessionId}`);
+        cloned = await runClone();
+      }
+      if (cloned.exitCode === 0) {
+        lastError = undefined;
+        break;
+      }
+      lastError = gitOperationError(cloned, 'clone', redact, gitRoute);
+      const { subtype } = lastError;
+      if (!isRetryableRemoteFailure(subtype) || attempt === CLONE_RETRY_ATTEMPTS) break;
+      logRemoteRetry('clone', attempt, subtype);
+      await sleep(CLONE_RETRY_BACKOFF_MS[attempt - 1] ?? 0, signal);
     }
+    if (lastError) throw lastError;
+    let filterHonored = false;
+    if (useBlobless && !filterRejected) {
+      const promisor = await runGit(['config', '--get', 'remote.origin.promisor'], {
+        cwd: directory,
+        env,
+        inheritEnv: false,
+        signal,
+      });
+      filterHonored = promisor.exitCode === 0 && promisor.stdout.trim() === 'true';
+    }
+    const mode = filterRejected ? 'blobless_fallback' : filterHonored ? 'blobless' : 'full';
+    log(
+      `control-plane clone complete session=${spec.sessionId} mode=${mode} attempts=${cloneAttempts} durationMs=${Date.now() - startedAt}`
+    );
   }
 
   async function runSetupCommands(
@@ -369,13 +365,17 @@ export function createRepositoryPreparation(
         },
       });
       let outputTail = '';
+      let outputLogged = false;
       const output = createOutputRedactor(
         text => redact(cleanTerminalOutput(text)),
         text => {
           if (signal.aborted) return;
           const cleaned = text.trim();
           if (!cleaned) return;
-          log(`control-plane ${kind} command ${commandNumber} produced output`);
+          if (!outputLogged) {
+            outputLogged = true;
+            log(`control-plane ${kind} command ${commandNumber} produced output`);
+          }
           const chunk = `${cleaned.slice(0, SETUP_OUTPUT_EVENT_LIMIT - 1)}\n`;
           outputTail = `${outputTail}${chunk}`.slice(
             -CONTROL_PLANE_COMMAND_FAILURE_OUTPUT_MAX_LENGTH

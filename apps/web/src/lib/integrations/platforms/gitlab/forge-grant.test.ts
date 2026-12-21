@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
   agent_configs,
+  kilocode_users,
+  organizations,
   platform_access_token_credentials,
   platform_integrations,
   platform_oauth_credentials,
@@ -112,6 +114,39 @@ async function selectedProject() {
     credentialId: credential.id,
     primaryCredentialId: oauth.id,
   };
+}
+
+async function selectedOrganizationProject({ deleted = false } = {}) {
+  const user = await insertTestUser();
+  const organizationId = randomUUID();
+  await db.insert(organizations).values({
+    id: organizationId,
+    name: `GitLab org ${organizationId}`,
+    ...(deleted ? { deleted_at: new Date().toISOString() } : {}),
+  });
+  const [config] = await db
+    .insert(agent_configs)
+    .values({
+      owned_by_organization_id: organizationId,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      config: { repository_selection_mode: 'selected', selected_repository_ids: [42] },
+      is_enabled: true,
+      created_by: user.id,
+    })
+    .returning({ id: agent_configs.id });
+  const [integration] = await db
+    .insert(platform_integrations)
+    .values({
+      owned_by_organization_id: organizationId,
+      platform: 'gitlab',
+      integration_type: 'oauth',
+      integration_status: 'active',
+      platform_account_id: '98',
+      metadata: { gitlab_instance_url: providerBase },
+    })
+    .returning({ id: platform_integrations.id });
+  return { user, organizationId, configId: config.id, integrationId: integration.id };
 }
 
 /** The exact connection a repair reads before enrolling: its live primary credential. */
@@ -567,6 +602,64 @@ it('refuses every unenrolled project when the fallback switch is off', async () 
   await expect(gitLabForgeBearer({ userId: owner.id }, integrationId, '42')).resolves.toEqual({
     kind: 'refused',
   });
+});
+
+it('refuses a suspended connection before minting or falling back', async () => {
+  const { owner, integrationId } = await selectedProject();
+  await db
+    .update(platform_integrations)
+    .set({ suspended_at: new Date().toISOString() })
+    .where(eq(platform_integrations.id, integrationId));
+
+  await expect(gitLabForgeBearer({ userId: owner.id }, integrationId, '42')).resolves.toEqual({
+    kind: 'refused',
+  });
+  expect(mockMintGitForgeToken).not.toHaveBeenCalled();
+});
+
+it('refuses a connection whose personal owner is blocked by timestamp', async () => {
+  const { owner, integrationId } = await selectedProject();
+  await db
+    .update(kilocode_users)
+    .set({ blocked_at: new Date().toISOString() })
+    .where(eq(kilocode_users.id, owner.id));
+
+  await expect(gitLabForgeBearer({ userId: owner.id }, integrationId, '42')).resolves.toEqual({
+    kind: 'refused',
+  });
+  expect(mockMintGitForgeToken).not.toHaveBeenCalled();
+});
+
+it('refuses a connection whose personal owner is blocked by reason', async () => {
+  const { owner, integrationId } = await selectedProject();
+  await db
+    .update(kilocode_users)
+    .set({ blocked_reason: 'terms violation' })
+    .where(eq(kilocode_users.id, owner.id));
+
+  await expect(gitLabForgeBearer({ userId: owner.id }, integrationId, '42')).resolves.toEqual({
+    kind: 'refused',
+  });
+  expect(mockMintGitForgeToken).not.toHaveBeenCalled();
+});
+
+it('keeps an active organization connection eligible for the unenrolled fallback', async () => {
+  const { user, organizationId, integrationId } = await selectedOrganizationProject();
+
+  await expect(
+    gitLabForgeBearer({ userId: user.id, organizationId }, integrationId, '42')
+  ).resolves.toEqual({ kind: 'unenrolled' });
+});
+
+it('refuses an organization connection whose organization is soft-deleted', async () => {
+  const { user, organizationId, integrationId } = await selectedOrganizationProject({
+    deleted: true,
+  });
+
+  await expect(
+    gitLabForgeBearer({ userId: user.id, organizationId }, integrationId, '42')
+  ).resolves.toEqual({ kind: 'refused' });
+  expect(mockMintGitForgeToken).not.toHaveBeenCalled();
 });
 
 it('refuses an unlisted project even in the legacy all-repositories mode', async () => {

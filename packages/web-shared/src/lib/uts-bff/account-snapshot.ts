@@ -26,8 +26,8 @@ import {
   isUtsBaseImportProvider,
   WebMirrorImportRequestSchema,
   type WebMirrorImportRequest,
-  aaguidOrNull,
   googleEmailIsAuthoritative,
+  rfc9562AaguidOrNull,
   type AccountImportContinuityRead,
   type AccountImportRequest,
 } from '@kilocode/uts-contracts';
@@ -71,6 +71,7 @@ import {
 import {
   continuityContextFromEnv,
   createUtsImportContinuityReader,
+  peekUtsImportContinuityRegistrations,
   type UtsImportContinuityReader,
 } from './account-import-provider-registration';
 import { MAILBOX_OBSERVATION_WINDOW_MS, utsAuthMethodProofSchema } from './auth-method-proof';
@@ -146,15 +147,18 @@ const METHOD_ROWS = UTS_LEGACY_IMPORT_METHOD_LIMIT + 1;
 /** The passkey cap of the pre-mirror import, whose passkeys are not capped by the mirror limit. */
 const LEGACY_PASSKEY_CAP = UTS_LEGACY_IMPORT_PASSKEY_LIMIT;
 /**
- * Effects that revoke credentials without changing the method set. One must settle before a mirror
- * snapshot publishes, or its delayed delivery ends the sessions the replacement issues. A method
- * removal is the opposite: the snapshot must publish first, because a removal that lands ahead of
- * its replacement can quarantine an account whose last mirrored method it removes.
+ * Effects that must settle before a mirror snapshot publishes, or their delayed delivery ends the
+ * sessions the replacement issues: those that revoke credentials without changing the method set,
+ * and a credential reset or WorkOS relink, which carries the account's whole method set itself. A
+ * single method removal is the opposite: the snapshot must publish first, because a removal that
+ * lands ahead of its replacement can quarantine an account whose last mirrored method it removes.
  */
 const SESSION_ENDING_AUTHORITY_EFFECTS = [
   'end-browser-sessions',
   'end-device-sessions',
   'revoke-api-credentials',
+  'credential-reset',
+  'workos-relink',
 ] as const;
 
 type MethodChecks = { needsRegistration: boolean; refreshesPrimary: boolean; primaryEmail: string };
@@ -329,6 +333,32 @@ function chunkIds(ids: readonly string[], size: number): string[][] {
   return chunks;
 }
 
+function initialContinuityContext(
+  uts: Extract<AccountImportContinuityRead, { status: 'read' }>['registrations'] | undefined
+): ContinuityContext {
+  return {
+    ...continuityContextFromEnv(process.env, {
+      openai: OPENAI_ISSUER,
+      claude: CLAUDE_OIDC_ISSUER,
+    }),
+    ...(uts === undefined ? {} : { uts }),
+  };
+}
+
+/** Translate a non-qualifying continuity readback into the refusal every snapshot read shares. */
+function continuityReadbackRefusal(
+  result: Exclude<AccountImportContinuityRead, { status: 'read' }>
+): AccountSnapshotRefusal | { outcome: 'budget_exhausted' } {
+  if (result.status === 'budget_exhausted') return { outcome: 'budget_exhausted' };
+  if (result.status === 'unavailable')
+    return {
+      outcome: 'temporarily_unavailable',
+      reason: 'uts_registration_unavailable',
+      retryAfterMs: result.retryAfterMs,
+    };
+  return { outcome: 'unsupported_snapshot', reason: 'uts_registration_evidence_invalid' };
+}
+
 /**
  * Read the Web mirror snapshot of many accounts with one query per source table per chunk, so a
  * drain wave costs a constant number of statements instead of one set per account.
@@ -352,13 +382,9 @@ export async function loadWebAccountMirrors(
   options?: WebAccountMirrorOptions
 ): Promise<WebMirrorAccountRead[]> {
   if (userIds.length === 0) return [];
-  const continuity: ContinuityContext = {
-    ...continuityContextFromEnv(process.env, {
-      openai: OPENAI_ISSUER,
-      claude: CLAUDE_OIDC_ISSUER,
-    }),
-    ...(continuityRegistrations === undefined ? {} : { uts: continuityRegistrations }),
-  };
+  const knownRegistrations =
+    continuityRegistrations ?? peekUtsImportContinuityRegistrations(readContinuity);
+  const continuity = initialContinuityContext(knownRegistrations);
   const unqualified: string[] = [];
   const results = new Map<string, WebMirrorAccountRead>();
   for (const chunk of chunkIds([...new Set(userIds)], MIRROR_READ_CHUNK)) {
@@ -379,22 +405,7 @@ export async function loadWebAccountMirrors(
       for (const userId of unqualified) results.set(userId, { outcome: 'read_failed', error });
     }
     if (registration !== null) {
-      if (registration.status === 'budget_exhausted') {
-        for (const userId of unqualified) results.set(userId, { outcome: 'budget_exhausted' });
-      } else if (registration.status === 'unavailable') {
-        for (const userId of unqualified)
-          results.set(userId, {
-            outcome: 'temporarily_unavailable',
-            reason: 'uts_registration_unavailable',
-            retryAfterMs: registration.retryAfterMs,
-          });
-      } else if (registration.status === 'invalid') {
-        for (const userId of unqualified)
-          results.set(userId, {
-            outcome: 'unsupported_snapshot',
-            reason: 'uts_registration_evidence_invalid',
-          });
-      } else {
+      if (registration.status === 'read') {
         const qualified = { ...continuity, uts: registration.registrations };
         for (const chunk of chunkIds(unqualified, MIRROR_READ_CHUNK)) {
           let reads: MirrorAccountRead[];
@@ -415,6 +426,9 @@ export async function loadWebAccountMirrors(
             results.set(chunk[index], read);
           }
         }
+      } else {
+        for (const userId of unqualified)
+          results.set(userId, continuityReadbackRefusal(registration));
       }
     }
   }
@@ -435,24 +449,11 @@ async function readQualifiedSnapshot(
   mode: 'manual' | 'bulk',
   readContinuity: UtsImportContinuityReader
 ): Promise<AccountSnapshotResult> {
-  const continuity = continuityContextFromEnv(process.env, {
-    openai: OPENAI_ISSUER,
-    claude: CLAUDE_OIDC_ISSUER,
-  });
+  const continuity = initialContinuityContext(peekUtsImportContinuityRegistrations(readContinuity));
   const first = await readSnapshot(userId, mode, continuity);
   if (first.outcome !== 'needs_registration') return first;
   const result = await readContinuity();
-  if (result.status === 'budget_exhausted') return { outcome: 'budget_exhausted' };
-  if (result.status === 'unavailable') {
-    return {
-      outcome: 'temporarily_unavailable',
-      reason: 'uts_registration_unavailable',
-      retryAfterMs: result.retryAfterMs,
-    };
-  }
-  if (result.status === 'invalid') {
-    return { outcome: 'unsupported_snapshot', reason: 'uts_registration_evidence_invalid' };
-  }
+  if (result.status !== 'read') return continuityReadbackRefusal(result);
   // Re-read primary authority after the remote wait; a new hold or withdrawal must still win.
   const qualified = await readSnapshot(userId, mode, { ...continuity, uts: result.registrations });
   if (qualified.outcome === 'needs_registration')
@@ -1136,8 +1137,9 @@ function buildSnapshot(
       transports: credential.transports ?? [],
       backup_eligible: credential.device_type === 'multiDevice',
       backed_up: credential.backed_up,
-      // Web stores this metadata as text; keep only what enrollment would record.
-      aaguid: aaguidOrNull(credential.aaguid),
+      // Web stores this metadata as text. Only an RFC 9562 UUID travels until every UTS receiver
+      // takes any canonical AAGUID (`rfc9562AaguidOrNull`).
+      aaguid: rfc9562AaguidOrNull(credential.aaguid),
       name: credential.name ?? 'Passkey',
       user_handle: userHandle,
       created_at: new Date(credential.created_at).toISOString(),

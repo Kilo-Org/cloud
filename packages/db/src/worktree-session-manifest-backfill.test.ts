@@ -1,3 +1,4 @@
+import { describe, expect, it } from '@jest/globals';
 import type { WorktreeSessionManifestEntry } from '@kilocode/session-ingest-contracts';
 import {
   classifyHostedPrecreate,

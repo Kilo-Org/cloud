@@ -1,5 +1,6 @@
+import type { ControlPlaneGitFailureClass } from '../../src/shared/control-plane-protocol.js';
 import type { WorkspaceFailureSubtype } from '../../src/shared/wrapper-bootstrap.js';
-import { stripAnsi } from './event-parser.js';
+import { stripVTControlCharacters } from 'node:util';
 import { redactSecrets } from './redact-output.js';
 import {
   createSafeProcessDiagnostic,
@@ -11,6 +12,12 @@ import {
 import { WrapperBootstrapError } from './bootstrap-error.js';
 
 const GIT_ERROR_OUTPUT_MAX_BYTES = 4_096;
+
+// One owner for the "missing remote ref" refusal git prints when a fetch names
+// a branch or ref the remote does not have. Callers previously matched divergent
+// subsets of these phrasings, so the same refusal could classify differently.
+export const MISSING_REMOTE_REF_PATTERN =
+  /(?:couldn['’]t|could not|cannot|can't|unable to) find remote ref|no such remote ref|remote ref .*?(?:not found|does not exist)/i;
 
 // One owner for the "real HTTP 429 status token" shape: it drives both the
 // git_rate_limited subtype and the provenance's http field, so a change to one
@@ -52,6 +59,43 @@ const GIT_FAILURE_PATTERNS = [
 
 type GitFailurePatternSubtype = (typeof GIT_FAILURE_PATTERNS)[number]['subtype'];
 
+// Bounded remote, local, TLS and transport refusal reasons for the unmatched
+// branch. Quoted paths and URLs are removed before matching, and diagnostic
+// phrases are anchored so a word in a file name does not choose a class.
+const GIT_FAILURE_ERROR_CLASS_PATTERNS = [
+  {
+    errorClass: 'repository_not_found',
+    pattern:
+      /(?:^|[\n:])\s*(?:repository[^\n]{0,200}not found|repository[^\n]{0,200}does not exist|permission denied \(publickey\))|the requested url returned error:\s*(?:401|403|404)\b/i,
+  },
+  {
+    errorClass: 'local_worktree',
+    pattern:
+      /(?:^|[\n:])\s*(?:permission denied(?! \(publickey\))|operation not permitted|read-only file system|index\.lock)|cannot lock ref|unable to create [^\n]{0,120}: file exists|destination path [^\n]{0,200}already exists|already exists and is not an empty directory|could not create work tree|not a git repository/i,
+  },
+  {
+    errorClass: 'tls_or_handshake',
+    pattern:
+      /(?:^|[\n:])\s*(?:\(\d+\)\s*)?(?:ssl certificate problem|ssl_error|ssl routines|ssl connect error|ssl_connect returned|server certificate verification failed|server verification failed|certificate (?:verify|verification) failed|unable to get local issuer certificate|unable to verify the first certificate|certificate has expired|gnutls_handshake|schannel:|(?:tls|ssl) handshake (?:failed|error))/i,
+  },
+  {
+    errorClass: 'transport',
+    pattern:
+      /(?:^|[\n:])\s*(?:empty reply from server|transfer closed with outstanding read data|connection (?:was )?(?:reset|closed|aborted)|connection refused|could not resolve proxy|proxy connect aborted|operation timed out|network is unreachable|no route to host|temporary failure in name resolution|http\/2 stream [^\n]{0,80}was not closed cleanly)|(?:recv|send) failure:/i,
+  },
+] as const satisfies ReadonlyArray<{
+  errorClass: Exclude<ControlPlaneGitFailureClass, 'other'>;
+  pattern: RegExp;
+}>;
+
+function gitFailureErrorClass(output: string): ControlPlaneGitFailureClass {
+  const diagnosticText = output.replace(/'[^'\n]*'|"[^"\n]*"/g, "''");
+  return (
+    GIT_FAILURE_ERROR_CLASS_PATTERNS.find(entry => entry.pattern.test(diagnosticText))
+      ?.errorClass ?? 'other'
+  );
+}
+
 /**
  * Which classifier branch fired: a timeout, a checkout conflict, a remote HTTP
  * 5xx refusal, a pattern's subtype, or none.
@@ -78,6 +122,8 @@ export type GitFailureProvenance = {
   termination: ProcessTerminationClass;
   /** Present only when a real HTTP status token was in the output. */
   httpStatus?: number;
+  /** Closed text class of an unmatched refusal; absent on matched subtypes. */
+  errorClass?: ControlPlaneGitFailureClass;
 };
 
 /** All values are enums or a fixed number, so the summary is bounded by construction. */
@@ -89,12 +135,13 @@ export function formatGitFailureProvenance(provenance: GitFailureProvenance): st
     ` http=${provenance.httpStatus ?? 'none'}` +
     ` operation=${provenance.operation}` +
     ` route=${provenance.route}` +
-    ` termination=${provenance.termination}`;
+    ` termination=${provenance.termination}` +
+    (provenance.errorClass === undefined ? '' : ` errorClass=${provenance.errorClass}`);
   return summary.slice(0, GIT_FAILURE_PROVENANCE_MAX_LENGTH);
 }
 
 export function cleanTerminalOutput(text: string): string {
-  return stripAnsi(text)
+  return stripVTControlCharacters(text)
     .replace(/\r\n/g, '\n')
     .split('\n')
     .map(line => line.split('\r').at(-1) ?? '')
@@ -141,6 +188,7 @@ type GitFailureClassification = {
   subtype: WorkspaceFailureSubtype;
   matcher: GitFailureMatcher;
   httpStatus?: number;
+  errorClass?: ControlPlaneGitFailureClass;
 };
 
 /**
@@ -189,6 +237,7 @@ function classifyGitFailure(
       subtype: 'workspace_setup_unknown',
       matcher: 'unmatched',
       ...(httpStatus === undefined ? {} : { httpStatus }),
+      errorClass: gitFailureErrorClass(output),
     };
   }
   return {
@@ -213,6 +262,7 @@ export function gitOperationError(
     route,
     termination: processTerminationClass(result),
     ...(classification.httpStatus === undefined ? {} : { httpStatus: classification.httpStatus }),
+    ...(classification.errorClass === undefined ? {} : { errorClass: classification.errorClass }),
   };
   return new WrapperBootstrapError({
     code: 'WORKSPACE_SETUP_FAILED',
@@ -225,6 +275,11 @@ export function gitOperationError(
     ...(classification.matcher === 'unmatched' ? { gitFailureEvidence: provenance } : {}),
     retryable: true,
   });
+}
+
+/** Whether git's combined output reports the requested remote ref does not exist. */
+export function isMissingRemoteRef(result: ExecResult): boolean {
+  return MISSING_REMOTE_REF_PATTERN.test(`${result.stderr}\n${result.stdout}`);
 }
 
 export function formatGitFailure(error: WrapperBootstrapError): string {

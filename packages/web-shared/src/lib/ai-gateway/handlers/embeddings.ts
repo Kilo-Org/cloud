@@ -115,31 +115,22 @@ const embeddingsEndpoint: UsageEndpoint<EmbeddingProxyRequest> = {
   },
 
   async buildUpstreamBody(input) {
-    const { body, provider, userByok, dataRegion } = input;
-    // The organization's provider preferences replace the request's own, as on OpenRouter.
-    const routingPreferences =
-      input.organizationProvider ?? providerPreferencesSchema.optional().parse(body.provider);
-    if (input.organizationProvider) body.provider = input.organizationProvider;
+    const { body, provider, userByok, dataRegion, providerOverrides } = input;
     body.safety_identifier = input.safetyIdentifier;
-
-    const effectivePrivacy = getEffectiveProviderPrivacy(
-      input.requestProvider,
-      input.organizationSettings?.data_collection
-    );
-    const providerPreferences =
-      Object.keys(effectivePrivacy).length > 0
-        ? { ...body.provider, ...effectivePrivacy }
-        : body.provider;
     if (provider.type !== 'vercel') {
+      if (providerOverrides) body.provider = { ...body.provider, ...providerOverrides };
       return {
-        body: buildUpstreamBody(
-          { ...body, ...(providerPreferences && { provider: providerPreferences }) },
-          input.requestedModelLowerCased
-        ),
+        body: buildUpstreamBody(body, input.requestedModelLowerCased),
       };
     }
 
     // Vercel names models by its own ids and takes routing options under `providerOptions`.
+    const routingPreferences =
+      providerOverrides ?? providerPreferencesSchema.optional().parse(body.provider);
+    const effectivePrivacy = getEffectiveProviderPrivacy(
+      input.requestProvider,
+      input.organizationSettings?.data_collection
+    );
     body.model = await mapModelIdToVercel(body.model);
     const upstreamBody = buildUpstreamBody(
       { ...body, provider: undefined },

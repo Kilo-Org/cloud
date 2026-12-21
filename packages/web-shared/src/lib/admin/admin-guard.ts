@@ -33,6 +33,7 @@ import {
 import { AuthContextError } from '@kilocode/web-shared/lib/trpc/transport';
 import { SessionCheckUnavailableError } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { isOperationStepUpClass } from '@kilocode/web-shared/lib/admin/step-up-policy';
+import { ADMIN_REST_WRITING_GET_ROUTES } from '@kilocode/web-shared/lib/admin/privileged-inventory';
 
 /**
  * How the admission treats the passkey step-up for one request.
@@ -128,6 +129,12 @@ function refused(refusal: StaffRefusal): StaffAdmissionResult {
 /** The HTTP methods that change nothing. */
 const SAFE_HTTP_METHODS: Record<string, true> = { GET: true, HEAD: true, OPTIONS: true };
 
+function isAdminRestWritingGetRoute(route: string | null): boolean {
+  if (route === null) return false;
+  const normalized = route.length > 1 ? route.replace(/\/+$/, '') : route;
+  return ADMIN_REST_WRITING_GET_ROUTES.includes(normalized);
+}
+
 /**
  * Whether a staff browser-session request may change state: a safe HTTP method, or a
  * request the app's own pages sent. `Origin` must name the app origin exactly; a
@@ -156,14 +163,31 @@ export function isAppOriginMutationRequest(headers: Headers): boolean {
   return headers.get('sec-fetch-site') === 'same-origin';
 }
 
+/**
+ * Whether a request demonstrably came from the app's own origin: an exact app
+ * `Origin` with no contradictory fetch metadata, or no `Origin` and
+ * `Sec-Fetch-Site: same-origin`. Fail-closed: missing, opaque, foreign or
+ * contradictory provenance is refused.
+ */
+export function isAppOriginRequest(headers: Headers): boolean {
+  const origin = headers.get('origin');
+  const fetchSite = headers.get('sec-fetch-site');
+  if (origin !== null) {
+    return origin === APP_URL && (fetchSite === null || fetchSite === 'same-origin');
+  }
+  return fetchSite === 'same-origin';
+}
+
 function isAppOriginStaffRequest(request: StaffAdmissionRequest): boolean {
   const { headers } = request;
   if (request.surface === 'trpc' && request.method === 'mutation') {
     return isAppOriginMutationRequest(headers);
-  } else {
-    const method = request.surface === 'trpc' ? methodFromHeaders(headers) : request.method;
-    if (method === null || SAFE_HTTP_METHODS[method.toUpperCase()] === true) return true;
   }
+  if (request.surface === 'rest' && isAdminRestWritingGetRoute(request.route)) {
+    return isAppOriginRequest(headers);
+  }
+  const method = request.surface === 'trpc' ? methodFromHeaders(headers) : request.method;
+  if (method === null || SAFE_HTTP_METHODS[method.toUpperCase()] === true) return true;
   const origin = headers.get('origin');
   if (origin !== null) return origin === APP_URL;
   return headers.get('sec-fetch-site') === 'same-origin';
@@ -172,6 +196,7 @@ function isAppOriginStaffRequest(request: StaffAdmissionRequest): boolean {
 /** Whether a staff request only reads: a tRPC query or a safe HTTP method, never an operation. */
 function isReadOnlyStaffRequest(request: StaffAdmissionRequest): boolean {
   if (isOperationStepUpClass(request.actionClass)) return false;
+  if (request.surface === 'rest' && isAdminRestWritingGetRoute(request.route)) return false;
   if (request.surface === 'trpc') return request.method === 'query';
   return request.method !== null && SAFE_HTTP_METHODS[request.method.toUpperCase()] === true;
 }

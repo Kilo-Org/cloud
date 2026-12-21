@@ -1,9 +1,28 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { logger } from './logger.js';
 import {
+  clearRuntimeProxyOriginCaches,
   parseRuntimeProxyOriginProof,
   runtimeProxyOriginProof,
+  withRuntimeProxyOrigin,
 } from './runtime-credential-proxy-origin.js';
+import { runtimeCredentialProxyFacadeBaseUrl } from './runtime-credential-proxy.js';
+import type * as RuntimeCredentialProxyModule from './runtime-credential-proxy.js';
+
+vi.mock('./runtime-credential-proxy.js', async importOriginal => {
+  const actual = await importOriginal<typeof RuntimeCredentialProxyModule>();
+  return {
+    ...actual,
+    runtimeCredentialProxyFacadeBaseUrl: vi.fn(actual.runtimeCredentialProxyFacadeBaseUrl),
+  };
+});
+
+const facadeUrlMock = vi.mocked(runtimeCredentialProxyFacadeBaseUrl);
+
+beforeEach(() => {
+  clearRuntimeProxyOriginCaches();
+  facadeUrlMock.mockClear();
+});
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -60,19 +79,207 @@ describe('runtimeProxyOriginProof', () => {
         }),
     };
     expect(
-      await runtimeProxyOriginProof({ SECRETS_SOURCE: 'sts', STS: paused }, 'sandbox-1')
+      await runtimeProxyOriginProof(
+        {
+          SECRETS_SOURCE: 'sts',
+          STS: paused,
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+        },
+        'sandbox-1'
+      )
     ).toBeNull();
     const denied = {
       getBundle: () =>
         Promise.resolve({ status: 'denied' as const, reason: 'identity_rejected' as const }),
     };
     expect(
-      await runtimeProxyOriginProof({ SECRETS_SOURCE: 'sts', STS: denied }, 'sandbox-1')
+      await runtimeProxyOriginProof(
+        {
+          SECRETS_SOURCE: 'sts',
+          STS: denied,
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+        },
+        'sandbox-1'
+      )
     ).toBeNull();
 
     expect(failures).toEqual([
       expect.objectContaining({ secretReason: 'unavailable', retryable: true }),
       expect.objectContaining({ secretReason: 'denied', retryable: false }),
     ]);
+  });
+});
+
+describe('runtime proxy origin caches', () => {
+  it('reuses the imported HMAC key and computed proof for repeated proofs', async () => {
+    const importKey = vi.spyOn(crypto.subtle, 'importKey');
+    const sign = vi.spyOn(crypto.subtle, 'sign');
+    const env = { NEXTAUTH_SECRET: 'secret' };
+
+    const first = await runtimeProxyOriginProof(env, 'sandbox-1');
+    const second = await runtimeProxyOriginProof(env, 'sandbox-1');
+    const otherOutbound = await runtimeProxyOriginProof(env, 'sandbox-2');
+
+    expect(second).toBe(first);
+    expect(otherOutbound).not.toBe(first);
+    expect(importKey).toHaveBeenCalledTimes(1);
+    expect(sign).toHaveBeenCalledTimes(2);
+  });
+
+  it('never reuses a proof after the secret rotates', async () => {
+    const importKey = vi.spyOn(crypto.subtle, 'importKey');
+    const sign = vi.spyOn(crypto.subtle, 'sign');
+
+    const before = await runtimeProxyOriginProof({ NEXTAUTH_SECRET: 'secret-a' }, 'sandbox-1');
+    const after = await runtimeProxyOriginProof({ NEXTAUTH_SECRET: 'secret-b' }, 'sandbox-1');
+
+    expect(after).not.toBe(before);
+    expect(importKey).toHaveBeenCalledTimes(2);
+    expect(sign).toHaveBeenCalledTimes(2);
+  });
+
+  it('caches the parsed facade descriptor across outbound requests', async () => {
+    const importKey = vi.spyOn(crypto.subtle, 'importKey');
+    const sign = vi.spyOn(crypto.subtle, 'sign');
+    const env = { NEXTAUTH_SECRET: 'secret', WORKER_URL: 'https://worker.example/base' };
+    const makeRequest = () => new Request('https://worker.example/base/api/runtime-proxy/foo?x=1');
+
+    const first = await withRuntimeProxyOrigin(makeRequest(), env, 'sandbox-1');
+    const second = await withRuntimeProxyOrigin(makeRequest(), env, 'sandbox-1');
+
+    expect(facadeUrlMock).toHaveBeenCalledTimes(1);
+    expect(importKey).toHaveBeenCalledTimes(1);
+    expect(sign).toHaveBeenCalledTimes(1);
+    const firstProof = first.headers.get('x-kilo-runtime-proxy-origin');
+    const secondProof = second.headers.get('x-kilo-runtime-proxy-origin');
+    expect(firstProof).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(secondProof).toBe(firstProof);
+  });
+
+  it('keeps facade path matching limited to origin and /api/ prefix', async () => {
+    const env = { NEXTAUTH_SECRET: 'secret', WORKER_URL: 'https://worker.example/base' };
+    const otherOrigin = await withRuntimeProxyOrigin(
+      new Request('https://other.example/base/api/runtime-proxy/foo'),
+      env,
+      'sandbox-1'
+    );
+    const wrongPath = await withRuntimeProxyOrigin(
+      new Request('https://worker.example/base/api-other/foo'),
+      env,
+      'sandbox-1'
+    );
+    const facade = await withRuntimeProxyOrigin(
+      new Request('https://worker.example/base/api/foo'),
+      env,
+      'sandbox-1'
+    );
+
+    expect(otherOrigin.headers.has('x-kilo-runtime-proxy-origin')).toBe(false);
+    expect(wrongPath.headers.has('x-kilo-runtime-proxy-origin')).toBe(false);
+    expect(facade.headers.has('x-kilo-runtime-proxy-origin')).toBe(true);
+  });
+
+  it('expires cached proofs and keys after their TTL', async () => {
+    let now = 10_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const importKey = vi.spyOn(crypto.subtle, 'importKey');
+    const sign = vi.spyOn(crypto.subtle, 'sign');
+    const env = { NEXTAUTH_SECRET: 'secret' };
+
+    await runtimeProxyOriginProof(env, 'sandbox-1');
+    expect(await runtimeProxyOriginProof(env, 'sandbox-1')).not.toBeNull();
+    expect(importKey).toHaveBeenCalledTimes(1);
+    expect(sign).toHaveBeenCalledTimes(1);
+
+    now += 6 * 60 * 1000;
+    expect(await runtimeProxyOriginProof(env, 'sandbox-1')).not.toBeNull();
+    expect(importKey).toHaveBeenCalledTimes(2);
+    expect(sign).toHaveBeenCalledTimes(2);
+  });
+
+  it('evicts the least recently used facade descriptor at the bound', async () => {
+    const envFor = (n: number) => ({
+      NEXTAUTH_SECRET: 'secret',
+      WORKER_URL: `https://worker.example/w${n}`,
+    });
+    const requestFor = (n: number) => new Request(`https://worker.example/w${n}/api/foo`);
+
+    for (let n = 0; n < 16; n++) {
+      await withRuntimeProxyOrigin(requestFor(n), envFor(n), 'sandbox-1');
+    }
+    expect(facadeUrlMock).toHaveBeenCalledTimes(16);
+
+    // Touch w0 so w1 becomes least recently used, then add w16 to evict w1.
+    await withRuntimeProxyOrigin(requestFor(0), envFor(0), 'sandbox-1');
+    await withRuntimeProxyOrigin(requestFor(16), envFor(16), 'sandbox-1');
+    expect(facadeUrlMock).toHaveBeenCalledTimes(17);
+
+    await withRuntimeProxyOrigin(requestFor(0), envFor(0), 'sandbox-1');
+    expect(facadeUrlMock).toHaveBeenCalledTimes(17);
+    await withRuntimeProxyOrigin(requestFor(1), envFor(1), 'sandbox-1');
+    expect(facadeUrlMock).toHaveBeenCalledTimes(18);
+  });
+
+  it('invalidates all cached descriptors, keys, and proofs explicitly', async () => {
+    const importKey = vi.spyOn(crypto.subtle, 'importKey');
+    const sign = vi.spyOn(crypto.subtle, 'sign');
+    const env = { NEXTAUTH_SECRET: 'secret', WORKER_URL: 'https://worker.example' };
+    const request = () => new Request('https://worker.example/api/foo');
+
+    await withRuntimeProxyOrigin(request(), env, 'sandbox-1');
+    await withRuntimeProxyOrigin(request(), env, 'sandbox-1');
+    expect(facadeUrlMock).toHaveBeenCalledTimes(1);
+    expect(importKey).toHaveBeenCalledTimes(1);
+    expect(sign).toHaveBeenCalledTimes(1);
+
+    clearRuntimeProxyOriginCaches();
+    await withRuntimeProxyOrigin(request(), env, 'sandbox-1');
+    expect(facadeUrlMock).toHaveBeenCalledTimes(2);
+    expect(importKey).toHaveBeenCalledTimes(2);
+    expect(sign).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not cache failed secret reads or rejected WebCrypto operations', async () => {
+    const warnings: unknown[] = [];
+    vi.spyOn(logger, 'withFields').mockImplementation(fields => {
+      warnings.push(fields);
+      return logger;
+    });
+    vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+    const env: { NEXTAUTH_SECRET: string | { get: () => Promise<string> } } = {
+      NEXTAUTH_SECRET: { get: () => Promise.reject(new Error('secret store unavailable')) },
+    };
+    expect(await runtimeProxyOriginProof(env, 'sandbox-1')).toBeNull();
+    expect(warnings).toHaveLength(1);
+
+    env.NEXTAUTH_SECRET = 'secret';
+    const importKey = vi
+      .spyOn(crypto.subtle, 'importKey')
+      .mockRejectedValueOnce(new Error('crypto unavailable'));
+    await expect(runtimeProxyOriginProof(env, 'sandbox-1')).rejects.toThrow('crypto unavailable');
+    expect(importKey).toHaveBeenCalledTimes(1);
+
+    const proof = await runtimeProxyOriginProof(env, 'sandbox-1');
+    expect(proof).not.toBeNull();
+    expect(importKey).toHaveBeenCalledTimes(2);
+  });
+
+  it('returns null when the secret read fails even if the proof is already cached', async () => {
+    const warnings: unknown[] = [];
+    vi.spyOn(logger, 'withFields').mockImplementation(fields => {
+      warnings.push(fields);
+      return logger;
+    });
+    vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+    const env: { NEXTAUTH_SECRET: string | { get: () => Promise<string> } } = {
+      NEXTAUTH_SECRET: 'secret',
+    };
+
+    expect(await runtimeProxyOriginProof(env, 'sandbox-1')).not.toBeNull();
+    expect(warnings).toHaveLength(0);
+
+    env.NEXTAUTH_SECRET = { get: () => Promise.reject(new Error('secret store unavailable')) };
+    expect(await runtimeProxyOriginProof(env, 'sandbox-1')).toBeNull();
+    expect(warnings).toHaveLength(1);
   });
 });

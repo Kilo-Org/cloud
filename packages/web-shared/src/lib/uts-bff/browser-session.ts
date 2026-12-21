@@ -15,6 +15,7 @@ import {
   utsScopeEntry,
   type UtsAccessTokenClaims,
   type UtsEnvironment,
+  type UtsOAuthProvider,
 } from '@kilocode/uts-contracts';
 import { decodeJwt } from 'jose';
 import { z } from 'zod';
@@ -513,6 +514,58 @@ async function mintSessionToken(
   return outcome;
 }
 
+/**
+ * `started`: UTS opened the Tier A `method_add` pass of this very session and answered the
+ * issuer link-start URL the browser follows. `invalid_session`: the handle names no live session
+ * (or this auth carried no scoped UTS session). `retryable`: UTS or the key asked for a retry.
+ * `unavailable`: anything else; nothing about the session.
+ */
+export type StartUtsBrowserMethodAddOutcome =
+  | { kind: 'started'; linkStartUrl: string; expiresAt: number }
+  | { kind: 'invalid_session' }
+  | { kind: 'retryable'; retryAfterSeconds: number | null }
+  | { kind: 'unavailable' };
+
+/**
+ * Starts a sign-in method link through UTS for the request's scoped UTS browser session. The
+ * caller has already verified the emailed change code bound to this session: UTS records that
+ * proof on the pass it opens, and binds the answered handoff to that pass, this session, its
+ * account, `provider` and `returnPath`.
+ */
+export async function startUtsBrowserMethodAdd(input: {
+  session: RequestSessionMintSession | undefined;
+  provider: UtsOAuthProvider;
+  returnPath: string;
+  setup?: BrowserSessionSetup | null;
+}): Promise<StartUtsBrowserMethodAddOutcome> {
+  const setup = input.setup === undefined ? existingBrowserSessionSetup() : input.setup;
+  if (setup === null) return { kind: 'unavailable' };
+  const session = input.session;
+  if (session === undefined || session.generation === null || session.reservationLive) {
+    return { kind: 'invalid_session' };
+  }
+  const started = await setup.client.startMethodAdd(session.handle, {
+    provider: input.provider,
+    returnPath: input.returnPath,
+  });
+  if (started.kind === 'ok') {
+    return {
+      kind: 'started',
+      linkStartUrl: started.value.link_start_url,
+      expiresAt: started.value.expires_at,
+    };
+  }
+  if (started.kind === 'invalid_session') {
+    invalidateSessionRead(sessionReadKey(setup, session.handle));
+    return { kind: 'invalid_session' };
+  }
+  if (started.kind === 'retryable') {
+    if (started.reason === 'account_held') forgetHeldSessionRead(setup, session.handle);
+    return { kind: 'retryable', retryAfterSeconds: started.retryAfterSeconds };
+  }
+  return { kind: 'unavailable' };
+}
+
 /** The address `next dev` binds in local development (`scripts/dev.sh`), which its URLs carry. */
 const DEVELOPMENT_BIND_HOSTNAME = '0.0.0.0';
 
@@ -520,8 +573,8 @@ const DEVELOPMENT_BIND_HOSTNAME = '0.0.0.0';
  * Whether the request addressed `setup.appOrigin`. Its URL must name that origin exactly, and
  * every `Host`, `X-Forwarded-Host` and `X-Forwarded-Proto` it carries must agree with it: a
  * conflicting signal is refused, never substituted. One exception, in development only: `next dev`
- * builds the URL from its bind address, so a URL on `0.0.0.0` with the registered scheme and port
- * counts when a host signal names the registered loopback host.
+ * builds the URL from its bind address (`0.0.0.0` by default or `127.0.0.1` when explicitly bound).
+ * The scheme and port must match, and a host signal must name the registered loopback host.
  */
 export function isAppOriginRequest(
   setup: BrowserSessionSetup,
@@ -533,7 +586,8 @@ export function isAppOriginRequest(
   const developmentBind =
     setup.environment === 'development' &&
     url.protocol === app.protocol &&
-    url.hostname === DEVELOPMENT_BIND_HOSTNAME &&
+    (url.hostname === DEVELOPMENT_BIND_HOSTNAME ||
+      (url.hostname === '127.0.0.1' && process.env.NEXT_DEV_HOSTNAME === '127.0.0.1')) &&
     url.port === app.port;
   if (!exact && !developmentBind) return false;
   const proto = request.headers.get('x-forwarded-proto');
@@ -1805,6 +1859,33 @@ export function browserProblemResponse(init: {
       formActionOrigins: init.formActionOrigins,
       referrerPolicy: init.referrerPolicy,
     },
+  });
+}
+
+/** The same-origin POST route (`apps/web`) that expires this browser's sign-in cookies. */
+const BROWSER_RESET_PATH = '/api/auth/uts/reset-browser';
+
+/**
+ * The page for a browser whose cookies hold competing sign-ins. No retry can choose between them,
+ * so its button posts to {@link BROWSER_RESET_PATH}, which expires this browser's sign-in cookies
+ * and returns to sign-in. `same-origin` keeps the form's `Origin`, which the route requires.
+ */
+export function browserResetResponse(appOrigin: string): Response {
+  return browserProblemResponse({
+    status: 503,
+    title: 'Reset this browser to sign in',
+    message:
+      'This browser holds more than one sign-in. Reset this browser session, then sign in again.',
+    tone: 'warning',
+    primaryAction: {
+      kind: 'post',
+      label: 'Reset this browser session',
+      action: `${appOrigin}${BROWSER_RESET_PATH}`,
+    },
+    secondaryAction: { label: 'Return to Kilo', href: '/' },
+    appOrigin,
+    formActionOrigins: [appOrigin],
+    referrerPolicy: 'same-origin',
   });
 }
 

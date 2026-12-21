@@ -26,6 +26,7 @@ import { createRelayServer } from '../src/server';
 import {
   BodyTooLargeError,
   MAX_STS_MINT_BODY_BYTES,
+  isStsAppAssertion,
   matchStsGithubAppTarget,
   stsAppAssertionInstallation,
 } from '../src/sts-github-app';
@@ -187,6 +188,51 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
       },
     };
   }
+
+  it('accepts only the App JWT assertion and token expiry within the shared bounds', async () => {
+    const nowSeconds = Math.floor(STS_NOW / 1000);
+    const iat = nowSeconds - 60;
+    const exp = nowSeconds + 600;
+    expect(isStsAppAssertion(stsAppAssertion({ iat, exp }), STS_NOW)).toBe(true);
+    expect(isStsAppAssertion(stsAppAssertion({ iat, exp: exp + 1 }), STS_NOW)).toBe(false);
+
+    const mint = async (expiresAtMs: number) => {
+      const { relay } = setup(
+        () =>
+          Promise.resolve(
+            Response.json(
+              {
+                token: INSTALLATION_TOKEN,
+                expires_at: new Date(expiresAtMs).toISOString(),
+                permissions: { contents: 'read', metadata: 'read' },
+                repositories: [{ full_name: 'Kilo-Org/kilocode' }],
+                repository_selection: 'selected',
+              },
+              { status: 201 }
+            )
+          ),
+        { now: () => STS_NOW }
+      );
+      return await relay(
+        request(
+          STS_MINT_PATH,
+          {
+            [RELAY_AUTHORIZATION_HEADER]: `Bearer ${await stsMintToken(production)}`,
+            authorization: stsAppAssertion(),
+          },
+          {
+            method: 'POST',
+            ...jsonBody({ repositories: ['kilocode'], permissions: { contents: 'read' } }),
+          }
+        )
+      );
+    };
+
+    expect((await mint(STS_NOW + 3_720_000)).status).toBe(201);
+    const rejected = await mint(STS_NOW + 3_720_001);
+    expect(rejected.status).toBe(502);
+    expect(rejected.headers.get(GITHUB_RELAY_ERROR_HEADER)).toBe('upstream_invalid_response');
+  });
 
   it('relays production STS installation lookup, mint and revoke end to end over HTTP without logging secrets', async () => {
     const { privateKey, publicKey } = await generateKeyPair('RS256', { extractable: true });

@@ -4,10 +4,12 @@ import { TRPCError } from '@trpc/server';
 import { cliSessions, cli_sessions_v2 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getWorkerRequest, type CapturedRequest } from '@/lib/webhook-agent/webhook-agent-client';
-import { fetchSessionTranscript } from '@/lib/session-transcript';
+import { readSessionTranscriptForDisplay } from '@/lib/session-transcript';
+import { describeTranscriptFailure } from '@/lib/transcript-read-failure';
+import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { getBlobContent } from '@/lib/r2/cli-sessions';
 import {
-  v1BlobToLogEntries,
+  v1CloudMessagesToLogEntries,
   v2SnapshotToLogEntries,
   type SessionLogEntry,
 } from '@/lib/code-reviews/session-log';
@@ -309,8 +311,10 @@ export async function getWebhookRequestLogs(
   userId: string | undefined,
   organizationId: string | undefined,
   triggerId: string,
-  requestId: string
+  requestId: string,
+  options?: { executionUserId?: string }
 ): Promise<WebhookRequestLogs> {
+  const executionUserId = options?.executionUserId;
   const result = await getWorkerRequest(userId, organizationId, triggerId, requestId);
   if (!result.success) {
     throw new TRPCError({
@@ -328,18 +332,52 @@ export async function getWebhookRequestLogs(
   const cloudAgentSessionId = result.data.cloudAgentSessionId;
   if (!cloudAgentSessionId) return empty;
 
-  const [v1, duplicateV1] = await db
+  const v1Lookup = db
     .select({ blobUrl: cliSessions.ui_messages_blob_url })
     .from(cliSessions)
     .where(
       and(
         eq(cliSessions.cloud_agent_session_id, cloudAgentSessionId),
         organizationId
-          ? eq(cliSessions.organization_id, organizationId)
+          ? and(
+              eq(cliSessions.organization_id, organizationId),
+              ...(executionUserId !== undefined
+                ? [eq(cliSessions.kilo_user_id, executionUserId)]
+                : [])
+            )
           : and(eq(cliSessions.kilo_user_id, userId ?? ''), isNull(cliSessions.organization_id))
       )
     )
     .limit(2);
+
+  const v2Lookup = db
+    .select({
+      sessionId: cli_sessions_v2.session_id,
+      userId: cli_sessions_v2.kilo_user_id,
+      organizationId: cli_sessions_v2.organization_id,
+      version: cli_sessions_v2.version,
+      cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
+    })
+    .from(cli_sessions_v2)
+    .where(
+      and(
+        eq(cli_sessions_v2.cloud_agent_session_id, cloudAgentSessionId),
+        organizationId
+          ? and(
+              eq(cli_sessions_v2.organization_id, organizationId),
+              ...(executionUserId !== undefined
+                ? [eq(cli_sessions_v2.kilo_user_id, executionUserId)]
+                : [])
+            )
+          : and(
+              eq(cli_sessions_v2.kilo_user_id, userId ?? ''),
+              isNull(cli_sessions_v2.organization_id)
+            )
+      )
+    )
+    .limit(2);
+
+  const [[v1, duplicateV1], [v2, duplicateV2]] = await Promise.all([v1Lookup, v2Lookup]);
 
   if (duplicateV1) return empty;
   if (v1) {
@@ -355,7 +393,7 @@ export async function getWebhookRequestLogs(
     const transcriptMessages = convertToCloudMessages(parseV1Messages(content));
     return {
       ...empty,
-      logs: v1BlobToLogEntries(content),
+      logs: v1CloudMessagesToLogEntries(transcriptMessages),
       transcript: {
         version: 'v1',
         messages: organizationId ? sanitizeV1Transcript(transcriptMessages) : transcriptMessages,
@@ -364,40 +402,42 @@ export async function getWebhookRequestLogs(
     };
   }
 
-  const [v2, duplicateV2] = await db
-    .select({
-      sessionId: cli_sessions_v2.session_id,
-      userId: cli_sessions_v2.kilo_user_id,
-      organizationId: cli_sessions_v2.organization_id,
-      version: cli_sessions_v2.version,
-    })
-    .from(cli_sessions_v2)
-    .where(
-      and(
-        eq(cli_sessions_v2.cloud_agent_session_id, cloudAgentSessionId),
-        organizationId
-          ? eq(cli_sessions_v2.organization_id, organizationId)
-          : and(
-              eq(cli_sessions_v2.kilo_user_id, userId ?? ''),
-              isNull(cli_sessions_v2.organization_id)
-            )
-      )
-    )
-    .limit(2);
-
   if (!v2 || duplicateV2) return empty;
-  const snapshot = await fetchSessionTranscript(v2);
-  if (!snapshot || snapshot.source === 'missing') return empty;
-  const transcriptMessages =
-    snapshot.source === 'sync' ? snapshot.messages : toSharedTranscriptMessages(snapshot.messages);
+  const read = await readSessionTranscriptForDisplay(v2);
+  for (const failure of read.failures) {
+    errorExceptInTest(
+      JSON.stringify({
+        event: 'webhook_request_logs_transcript_source_failed',
+        source: failure.source,
+        reason: describeTranscriptFailure(failure.error),
+      })
+    );
+  }
+  if (read.messages.length === 0 && read.incompleteMessageCount === 0 && read.failures.length > 0) {
+    throw new TRPCError({
+      code: 'BAD_GATEWAY',
+      message: `Failed to load the session transcript: ${describeTranscriptFailure(
+        read.failures[0]?.error
+      )}`,
+    });
+  }
+  if (read.messages.length === 0 && read.incompleteMessageCount === 0) return empty;
+  const transcriptMessages: StoredMessage[] =
+    read.source === 'sync'
+      ? (read.messages as unknown as StoredMessage[])
+      : toSharedTranscriptMessages(read.messages);
   return {
     ...empty,
-    logs: v2SnapshotToLogEntries(snapshot),
+    logs: v2SnapshotToLogEntries({
+      messages: read.messages,
+      incompleteMessageCount: read.incompleteMessageCount,
+    }),
     transcript: {
       version: 'v2',
       messages: organizationId ? sanitizeV2Transcript(transcriptMessages) : transcriptMessages,
-      incompleteMessageCount:
-        snapshot.source === 'sync' ? snapshot.incompleteMessageCount : undefined,
+      ...(read.incompleteMessageCount > 0
+        ? { incompleteMessageCount: read.incompleteMessageCount }
+        : {}),
     },
     logsReady: true,
   };

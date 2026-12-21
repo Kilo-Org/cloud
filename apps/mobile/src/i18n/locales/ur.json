@@ -226,8 +226,8 @@
   },
   "login": {
     "welcome": "خوش آمدید",
+    "subtitle": "Kilo پر جاری رکھنے کے لیے سائن ان کریں۔",
     "logo": "Kilo کا لوگو",
-    "openSignInPageInBrowser": "براؤزر میں سائن ان کا صفحہ کھولیں",
     "organizationUsesSso": "آپ کی تنظیم سنگل سائن آن استعمال کرتی ہے۔",
     "continueWithSso": "SSO کے ساتھ جاری رکھیں",
     "useDifferentEmail": "دوسرا ای میل پتہ استعمال کریں",
@@ -241,11 +241,6 @@
     "codeArrivalHint": "اگر اس ای میل پتے پر سائن ان کی اجازت ہے تو کوڈ ایک منٹ کے اندر آ جائے گا۔",
     "verifyCode": "کوڈ کی تصدیق کریں",
     "resendCode": "کوڈ دوبارہ بھیجیں",
-    "termsPrefix": "آگے بڑھنے سے آپ ہماری درج ذیل پالیسیوں سے اتفاق کرتے ہیں: ",
-    "termsInSentence": "سروس کی شرائط",
-    "terms": "شرائط",
-    "termsConnector": " اور ",
-    "termsSuffix": "۔",
     "moreSignInOptions": "سائن ان کے مزید اختیارات",
     "passkeyCancelled": "رسائی کلید سے سائن ان منسوخ ہو گیا۔ براہ کرم دوبارہ کوشش کریں۔",
     "passkeyNotFound": "اس ڈیوائس کے لیے کوئی رسائی کلید محفوظ نہیں ہے۔ اس کے بجائے Apple، Google یا اپنے ای میل سے سائن ان کریں۔",
@@ -258,7 +253,8 @@
     "codeSent": "کوڈ بھیج دیا گیا",
     "pleaseEnterEmail": "براہ کرم اپنا ای میل پتہ درج کریں۔",
     "signInCodeField": "سائن ان کوڈ",
-    "or": "یا"
+    "or": "یا",
+    "termsLeadIn": "آگے بڑھنے سے آپ درج ذیل سے اتفاق کرتے ہیں:"
   },
   "pendingLink": {
     "description": "ایک اکاؤنٹ پہلے ہی {{email}} استعمال کر رہا ہے۔ {{provider}} شامل کرنے کے لیے اس کے کسی طریقے سے سائن ان کریں۔",
@@ -377,13 +373,6 @@
     },
     "signInMethods": {
       "title": "سائن ان کے طریقے",
-      "unlink": "لنک ہٹائیں",
-      "unlinkProvider": "{{provider}} کا لنک ہٹائیں",
-      "unlinkTitle": "{{provider}} کا لنک ہٹائیں؟",
-      "unlinkMessage": "آپ مزید {{provider}} کے ذریعے سائن ان نہیں کر سکیں گے۔ آپ کے دیگر طریقے جوں کے توں رہیں گے۔",
-      "unlinked": "{{provider}} کا لنک ہٹا دیا گیا",
-      "lastMethod": "آپ اپنے واحد سائن ان طریقے کا لنک نہیں ہٹا سکتے۔ پہلے کوئی اور طریقہ منسلک کریں۔",
-      "notLinked": "{{provider}} اب آپ کے اکاؤنٹ سے منسلک نہیں ہے۔",
       "linkAnother": "کوئی اور فراہم کنندہ منسلک کریں",
       "linkAnotherSubtitle": "kilo.ai پر منسلک اکاؤنٹس کا صفحہ کھولتا ہے",
       "emptyTitle": "سائن ان کا کوئی طریقہ نہیں",
@@ -3337,11 +3326,9 @@
     "aiProvidersTitle": "AI ماڈل کے فراہم کنندگان",
     "gatewayTitle": "Kilo Gateway (ہمارا بیک اینڈ)",
     "crashReportingTitle": "کریش کی رپورٹنگ",
-    "crashReportingNote": "کریش رپورٹس میں اسکرین کی تصویر صرف اس وقت شامل ہوتی ہے جب اختیاری شیئرنگ فعال ہو (نیچے دیکھیں)۔ ہم اسکرین کے عناصر کی درجہ بندی کبھی ریکارڈ نہیں کرتے۔",
+    "crashReportingNote": "کریش رپورٹس میں اسکرین کی تصاویر یا آپ کی اسکرین کے عناصر کی درجہ بندی کبھی شامل نہیں ہوتی۔",
     "productAnalyticsTitle": "ایپ کے استعمال کے اعداد و شمار",
     "productAnalyticsNote": "ایپ کے استعمال کے تجزیے کے لیے کسی پرامپٹ یا گفتگو کا مواد نہیں بھیجا جاتا۔",
-    "errorScreenshotsTitle": "خرابی کے اسکرین شاٹس اور سیشن کی ریکارڈنگ",
-    "errorScreenshotsNote": "کچھ بھی بھیجنے سے پہلے متن اور تصاویر آپ کی ڈیوائس پر چھپا دی جاتی ہیں۔",
     "installAttributionTitle": "انسٹالیشن کے ذریعے کی شناخت",
     "voiceTranscriptionTitle": "آواز کو متن میں بدلنا",
     "retentionPrefix": "ڈیٹا رکھنے کی تمام مدتیں، آپ کے حقوق اور رابطے کی معلومات اس پالیسی میں درج ہیں:",
@@ -3379,12 +3366,6 @@
     "productAnalyticsWhat": "ایپ میں سرگرمیاں (ایپ کھولنا، اسکرینیں دیکھنا، فیچرز استعمال کرنا)، ڈیوائس کی قسم اور ایپ کا ورژن۔",
     "productAnalyticsWhy": "ایپ کی کارکردگی کی پیمائش کرنے اور فیچرز کے استعمال کو سمجھنے کے لیے۔",
     "productAnalyticsWho": "PostHog۔",
-    "errorScreenshotsWhat": "خرابی کے وقت اسکرین شاٹس اور چند سیشنز کی ریکارڈنگز، جن میں متن اور تصاویر چھپا دی گئی ہوں۔",
-    "errorScreenshotsWhy": "یہ دیکھنے کے لیے کہ خرابی کے وقت ایپ نے کیا دکھایا تھا۔",
-    "performanceProfilingTitle": "کارکردگی پروفائلنگ",
-    "performanceProfilingWhat": "چند منتخب سیشنز کی CPU پروفائلز، جن میں فنکشن کے نام اور کال اسٹیک شامل ہیں۔",
-    "performanceProfilingWhy": "ایپ کو سست بنانے والے کوڈ کو تلاش کرکے درست کرنا۔",
-    "performanceProfilingNote": "پروفائلز میں فنکشن کے نام اور کال اسٹیک ہوتے ہیں، آپ کے پرامپٹ یا گفتگو کا مواد کبھی نہیں۔",
     "installAttributionWhat": "انسٹالیشن کا ذریعہ اور تشہیری مہم کی شناختی معلومات۔",
     "installAttributionWhy": "یہ سمجھنے کے لیے کہ نئے صارفین کن ذرائع سے آتے ہیں۔",
     "installAttributionWho": "AppsFlyer۔",
@@ -3897,7 +3878,8 @@
     "signInTimedOut": "سائن ان کا وقت ختم ہو گیا۔ براہ کرم دوبارہ کوشش کریں۔",
     "tooManySignInAttempts": "سائن ان کی بہت زیادہ کوششیں ہو چکی ہیں۔ براہ کرم کچھ دیر انتظار کریں اور دوبارہ کوشش کریں۔",
     "emailLinkSent": "ہم نے آپ کے ای میل پر سائن ان لنک بھیجا ہے۔ سائن ان کرنے کے لیے اسے کھولیں، یا '$t(login.moreSignInOptions)' استعمال کریں۔",
-    "emailCodesStopped": "اس ای میل کے لیے سائن ان کوڈز عارضی طور پر دستیاب نہیں ہیں۔ اپنے ان باکس میں موجود سائن ان لنک استعمال کریں یا '$t(login.moreSignInOptions)' استعمال کریں۔"
+    "emailCodesStopped": "اس ای میل کے لیے سائن ان کوڈز عارضی طور پر دستیاب نہیں ہیں۔ اپنے ان باکس میں موجود سائن ان لنک استعمال کریں یا '$t(login.moreSignInOptions)' استعمال کریں۔",
+    "grantLimit": "بہت زیادہ فعال سائن ان ہیں۔ app.kilo.ai/account/sessions پر کسی ڈیوائس سے سائن آؤٹ کریں اور تقریباً 20 منٹ بعد دوبارہ کوشش کریں۔"
   },
   "models": {
     "auto": {
@@ -4978,7 +4960,23 @@
     "historyPartialNotice": "{{date}} سے پہلے کا استعمال ابھی دستیاب نہیں ہے، اس لیے یہ کل اعداد نامکمل ہو سکتے ہیں۔",
     "historyNotBuiltNotice": "استعمال کی تاریخ ابھی دستیاب نہیں ہے۔",
     "viewDetails": "استعمال کی تفصیلات دیکھیں",
-    "orgSelfEntryTitle": "آپ کا استعمال"
+    "orgSelfEntryTitle": "آپ کا استعمال",
+    "viewPicker": "استعمال کا ویو",
+    "compute": {
+      "title": "کمپیوٹ چارجز",
+      "groupPicker": "کمپیوٹ چارجز کی گروہ بندی",
+      "byDay": "دن کے حساب سے",
+      "bySession": "سیشن کے حساب سے",
+      "payerPersonal": "ذاتی اکاؤنٹ",
+      "payerNotice": "ادا کنندہ: {{payer}}۔ ماڈل چارجز الگ سے درج ہیں۔ تاریخیں UTC میں ہیں۔",
+      "emptyTitle": "اس مدت میں کوئی کمپیوٹ چارجز نہیں۔",
+      "truncated": "مزید چارجز دستیاب ہیں۔ انہیں دیکھنے کے لیے مختصر تاریخ کی حد منتخب کریں۔",
+      "sharedSession": "مشترکہ یا غیر مختص کمپیوٹ",
+      "unassignedMember": "غیر مختص",
+      "page": "صفحہ {{page}} · زیادہ سے زیادہ 100 قطاریں",
+      "previous": "پچھلا",
+      "next": "اگلا"
+    }
   },
   "integrations": {
     "title": "انٹیگریشنز",
@@ -5246,5 +5244,24 @@
       "notifications": "اطلاعات|الرٹس|نوٹیفکیشن",
       "privacy": "تجزیات|ٹریکنگ|رازداری"
     }
+  },
+  "codingPlans": {
+    "title": "کوڈنگ پلانز",
+    "profileSubtitle": "اپنی کوڈنگ پلان سبسکرپشنز دیکھیں",
+    "intro": "پرووائیڈر پلانز جن کی ادائیگی Kilo Credits سے ہوتی ہے۔",
+    "emptyTitle": "کوئی کوڈنگ پلان نہیں",
+    "emptyDescription": "آپ جن کوڈنگ پلانز کو سبسکرائب کرتے ہیں وہ یہاں ظاہر ہوں گے۔",
+    "sectionLive": "فعال پلانز",
+    "sectionEnded": "ختم شدہ پلانز",
+    "statusCanceled": "منسوخ",
+    "priceMonthly": "{{amount}} فی ماہ",
+    "priceForDays": "{{amount}} ہر {{days}} دن بعد",
+    "billingDateEndedAt": "ختم ہونے کی تاریخ",
+    "billingDateGraceExpires": "گریس ختم ہونے کی تاریخ",
+    "billingDateAccessEnds": "رسائی ختم ہونے کی تاریخ",
+    "billingDateRenewsAt": "تجدید کی تاریخ",
+    "attentionPastDue": "{{date}} سے پہلے ادائیگی کی بحالی درکار ہے۔",
+    "attentionPendingCancellation": "رسائی {{date}} تک فعال رہے گی۔",
+    "staleRefresh": "آپ کے کوڈنگ پلانز ریفریش نہیں ہو سکے۔"
   }
 }

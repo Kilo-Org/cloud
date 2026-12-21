@@ -52,6 +52,23 @@ describe('legacy attachment repository identity', () => {
     fetchMock.mockResolvedValue(response);
     expect(await verify()).toBe('source_unavailable');
   });
+  it('sends the lookup through a supplied GitHub egress fetch instead of the direct path', async () => {
+    const egressFetch = vi.fn(async () => Response.json({ id: 101, full_name: 'acme/repo' }));
+    expect(
+      await verifyLegacyGitHubRepositoryId(
+        'acme',
+        'repo',
+        101,
+        'synthetic-legacy-token',
+        egressFetch
+      )
+    ).toBeNull();
+    expect(egressFetch).toHaveBeenCalledWith(
+      'https://api.github.com/repos/acme/repo',
+      expect.objectContaining({ redirect: 'manual' })
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
   it('fails closed on a network failure', async () => {
     fetchMock.mockRejectedValue(new Error('unavailable'));
     expect(await verify()).toBe('source_unavailable');

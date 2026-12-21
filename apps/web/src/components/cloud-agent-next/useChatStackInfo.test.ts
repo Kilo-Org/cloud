@@ -111,7 +111,7 @@ it('does not read parent saved changes through a legacy agent session id', () =>
   renderToStaticMarkup(createElement(Probe));
   expect(mockUseQuery).toHaveBeenCalledWith(
     expect.objectContaining({
-      queryKey: ['chat-stack-parent-changes', 'user-1', null, agentCloudSessionId, 0],
+      queryKey: ['worktree-changes', 'user-1', null, ['worktree', parentWorktreeId]],
       enabled: false,
     })
   );
@@ -126,7 +126,7 @@ it('reads parent saved changes through a control-plane session id', () => {
   renderToStaticMarkup(createElement(Probe));
   expect(mockUseQuery).toHaveBeenCalledWith(
     expect.objectContaining({
-      queryKey: ['chat-stack-parent-changes', 'user-1', null, workspaceCloudSessionId, 0],
+      queryKey: ['worktree-changes', 'user-1', null, ['worktree', parentWorktreeId]],
       enabled: true,
     })
   );
@@ -139,7 +139,7 @@ it('uses the summary cloud session ID without looking up the parent session agai
   expect(mockGetSessionQueryOptions).toHaveBeenCalledWith(expect.any(Symbol), expect.anything());
   expect(mockUseQuery).toHaveBeenCalledWith(
     expect.objectContaining({
-      queryKey: ['chat-stack-parent-changes', 'user-1', null, workspaceCloudSessionId, 0],
+      queryKey: ['worktree-changes', 'user-1', null, ['worktree', parentWorktreeId]],
       enabled: true,
     })
   );

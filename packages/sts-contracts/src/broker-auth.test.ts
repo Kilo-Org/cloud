@@ -1,10 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   BROKER_CALLER_BUCKET_MS,
   BrokerCallerKeySchema,
   BrokerCallerProofSchema,
   brokerProofFromEnv,
+  matchBrokerCallerProof,
   mintBrokerCallerProof,
+  mintBrokerCallerProofV2,
   verifyBrokerCallerProof,
 } from './broker-auth';
 
@@ -18,12 +20,66 @@ function toBase64url(bytes: Uint8Array): string {
 }
 
 describe('broker caller proof', () => {
-  it('matches the known-answer canonical message', async () => {
+  it('accepts version-bound proofs during rotation and rejects malformed tags', async () => {
+    const args = ['getBundle', 'production', 'o11y'] as const;
+    const encoder = new TextEncoder();
+    const v1Key = await crypto.subtle.importKey(
+      'raw',
+      encoder.encode(KEY),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign']
+    );
+    const v1 = toBase64url(
+      new Uint8Array(
+        await crypto.subtle.sign(
+          'HMAC',
+          v1Key,
+          encoder.encode('v1\nSecretsBroker\ngetBundle\nproduction\no11y\n1000')
+        )
+      )
+    );
+    const v2 = await mintBrokerCallerProof(KEY, ...args, NOW);
+    expect(v2).toBe(await mintBrokerCallerProofV2(KEY, ...args, NOW));
+    const key = await crypto.subtle.importKey(
+      'raw',
+      encoder.encode(KEY),
+      { name: 'HMAC', hash: 'SHA-384' },
+      false,
+      ['sign']
+    );
+    const message = encoder.encode('v2\nSecretsBroker\ngetBundle\nproduction\no11y\n1000');
+    const mac = new Uint8Array(await crypto.subtle.sign('HMAC', key, message));
+    const tag = btoa(String.fromCharCode(...mac))
+      .replaceAll('+', '-')
+      .replaceAll('/', '_');
+    expect(v2).toBe(`v2.${tag}`);
+    for (const proof of [v1, v2]) {
+      expect(await matchBrokerCallerProof([PREVIOUS_KEY, KEY], ...args, proof, NOW)).toBe(
+        'previous'
+      );
+      expect(await verifyBrokerCallerProof(PREVIOUS_KEY, ...args, proof, NOW)).toBe(false);
+      expect(await verifyBrokerCallerProof(KEY, 'getBundle', 'production', 'uts', proof, NOW)).toBe(
+        false
+      );
+    }
+    for (const proof of [
+      v1.slice(1),
+      `v2.${v1}`,
+      v2.slice(3),
+      v2.slice(0, -1),
+      `v1.${v2.slice(3)}`,
+    ]) {
+      expect(await verifyBrokerCallerProof(KEY, ...args, proof, NOW)).toBe(false);
+    }
+  });
+
+  it('matches the known-answer canonical v2 HMAC-SHA-384 message', async () => {
     const proof = await mintBrokerCallerProof(KEY, 'getBundle', 'production', 'o11y', NOW);
     const cryptoKey = await crypto.subtle.importKey(
       'raw',
       new TextEncoder().encode(KEY),
-      { name: 'HMAC', hash: 'SHA-256' },
+      { name: 'HMAC', hash: 'SHA-384' },
       false,
       ['sign']
     );
@@ -31,10 +87,10 @@ describe('broker caller proof', () => {
       await crypto.subtle.sign(
         'HMAC',
         cryptoKey,
-        new TextEncoder().encode('v1\nSecretsBroker\ngetBundle\nproduction\no11y\n1000')
+        new TextEncoder().encode('v2\nSecretsBroker\ngetBundle\nproduction\no11y\n1000')
       )
     );
-    expect(proof).toBe(toBase64url(expected));
+    expect(proof).toBe(`v2.${toBase64url(expected)}`);
     expect(BrokerCallerProofSchema.safeParse(proof).success).toBe(true);
   });
 
@@ -121,6 +177,60 @@ describe('broker caller proof', () => {
     ).resolves.toBe(false);
   });
 
+  it('reports the configured key slot that matched', async () => {
+    const currentProof = await mintBrokerCallerProof(KEY, 'getBundle', 'production', 'o11y', NOW);
+    const previousProof = await mintBrokerCallerProof(
+      PREVIOUS_KEY,
+      'getBundle',
+      'production',
+      'o11y',
+      NOW
+    );
+    const wrongProof = await mintBrokerCallerProof(
+      'attacker-held-key-that-is-long-enough-0123456',
+      'getBundle',
+      'production',
+      'o11y',
+      NOW
+    );
+    await expect(
+      matchBrokerCallerProof(
+        [KEY, PREVIOUS_KEY],
+        'getBundle',
+        'production',
+        'o11y',
+        currentProof,
+        NOW
+      )
+    ).resolves.toBe('current');
+    await expect(
+      matchBrokerCallerProof(
+        [KEY, PREVIOUS_KEY],
+        'getBundle',
+        'production',
+        'o11y',
+        previousProof,
+        NOW
+      )
+    ).resolves.toBe('previous');
+    await expect(
+      matchBrokerCallerProof(
+        [KEY, PREVIOUS_KEY],
+        'getBundle',
+        'production',
+        'o11y',
+        wrongProof,
+        NOW
+      )
+    ).resolves.toBeNull();
+    await expect(
+      matchBrokerCallerProof(KEY, 'getBundle', 'production', 'o11y', currentProof, NOW)
+    ).resolves.toBe('current');
+    await expect(
+      matchBrokerCallerProof([KEY], 'getBundle', 'production', 'o11y', previousProof, NOW)
+    ).resolves.toBeNull();
+  });
+
   it.each([undefined, null, 42, '', 'short', 'A'.repeat(43), `${'A'.repeat(42)}=`])(
     'refuses malformed proof %s',
     async presented => {
@@ -150,14 +260,80 @@ describe('broker caller proof', () => {
       mintBrokerCallerProof('too-short', 'getBundle', 'production', 'o11y', NOW)
     ).rejects.toThrow();
   });
+
+  it('caches imported HMAC keys across all active workloads and rotation slots without thrashing', async () => {
+    const keys = Array.from(
+      { length: 70 },
+      (_, index) => `broker-cache-workload-key-${String(index).padStart(3, '0')}-0123456789`
+    );
+    const proofs = await Promise.all(
+      keys.map((key, index) =>
+        mintBrokerCallerProof(key, 'getBundle', 'production', `workload-${index}`, NOW)
+      )
+    );
+    const importSpy = vi.spyOn(crypto.subtle, 'importKey');
+    try {
+      for (let index = 0; index < keys.length; index += 1) {
+        const key = keys[index];
+        const proof = proofs[index];
+        expect(key).toBeDefined();
+        await expect(
+          verifyBrokerCallerProof(
+            key ?? '',
+            'getBundle',
+            'production',
+            `workload-${index}`,
+            proof,
+            NOW
+          )
+        ).resolves.toBe(true);
+      }
+      expect(importSpy).not.toHaveBeenCalled();
+    } finally {
+      importSpy.mockRestore();
+    }
+  });
+
+  it('evicts the least-recently-used HMAC key once the 128-key cap is exceeded', async () => {
+    const keys = Array.from(
+      { length: 129 },
+      (_, index) => `broker-lru-eviction-key-${String(index).padStart(3, '0')}-01234567890`
+    );
+    const firstKey = keys[0];
+    const secondKey = keys[1];
+    const overflowKey = keys[128];
+    expect(firstKey).toBeDefined();
+    expect(secondKey).toBeDefined();
+    expect(overflowKey).toBeDefined();
+
+    for (let index = 0; index < 128; index += 1) {
+      await mintBrokerCallerProof(keys[index] ?? '', 'getBundle', 'production', 'o11y', NOW);
+    }
+    // Touch key 0 so key 1 becomes the least-recently-used entry before inserting key 128.
+    await mintBrokerCallerProof(firstKey ?? '', 'getBundle', 'production', 'o11y', NOW);
+    await mintBrokerCallerProof(overflowKey ?? '', 'getBundle', 'production', 'o11y', NOW);
+
+    const importSpy = vi.spyOn(crypto.subtle, 'importKey');
+    try {
+      await mintBrokerCallerProof(firstKey ?? '', 'getBundle', 'production', 'o11y', NOW);
+      expect(importSpy).not.toHaveBeenCalled();
+
+      await mintBrokerCallerProof(secondKey ?? '', 'getBundle', 'production', 'o11y', NOW);
+      expect(importSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      importSpy.mockRestore();
+    }
+  });
 });
 
 describe('brokerProofFromEnv', () => {
-  it('reads absent and empty as unprovisioned', () => {
-    expect(brokerProofFromEnv({}, 'o11y', 'production')).toBeUndefined();
-    expect(
+  it('throws on an absent or empty key', () => {
+    expect(() => brokerProofFromEnv({}, 'o11y', 'production')).toThrow(
+      /STS_BROKER_CALLER_HMAC_KEY is missing/
+    );
+    expect(() =>
       brokerProofFromEnv({ STS_BROKER_CALLER_HMAC_KEY: '' }, 'o11y', 'production')
-    ).toBeUndefined();
+    ).toThrow(/STS_BROKER_CALLER_HMAC_KEY is missing/);
   });
 
   it('throws on a present-but-malformed key without naming it', () => {

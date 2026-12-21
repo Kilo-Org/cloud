@@ -64,6 +64,7 @@ export function createWorkspaceHistoryPreloader(deps: {
       !readRecent ||
       !readPage ||
       !client.supportsHistoryPreload ||
+      spec.freshAllocation ||
       spec.workspaceSnapshot ||
       spec.runtimeIsolation ||
       !spec.kilo?.scopeId.startsWith('worktree_')

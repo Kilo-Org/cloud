@@ -1,11 +1,45 @@
-import { describe, expect, it } from 'bun:test';
+import { afterEach, describe, expect, it } from 'bun:test';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { immutableGit } from './commit-objects.js';
 import {
+  MAX_SIGNED_COMMIT_FILES,
   MAX_SIGNED_COMMIT_TOTAL_BYTES,
   collectFileChanges,
+  createBatchedGitBlobReader,
   githubTokenFromCredentialRecords,
   parseGitHubRepository,
   parseRawTreeDiff,
 } from './github-signed-commit.js';
+
+const directories: string[] = [];
+afterEach(async () => {
+  await Promise.all(
+    directories.splice(0).map(directory => rm(directory, { recursive: true, force: true }))
+  );
+});
+
+function runGit(directory: string, args: string[]): string {
+  const result = Bun.spawnSync({
+    cmd: ['git', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args],
+    cwd: directory,
+    env: {
+      PATH: process.env.PATH,
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_AUTHOR_NAME: 'Test',
+      GIT_AUTHOR_EMAIL: 'test@example.com',
+      GIT_COMMITTER_NAME: 'Test',
+      GIT_COMMITTER_EMAIL: 'test@example.com',
+    },
+    stdout: 'pipe',
+    stderr: 'pipe',
+  });
+  if (result.exitCode !== 0)
+    throw new Error(`Fixture Git failed: ${args[0]}: ${result.stderr.toString()}`);
+  return result.stdout.toString();
+}
 
 describe('parseGitHubRepository', () => {
   it('accepts https, ssh and scp-style github.com remotes', () => {
@@ -231,5 +265,234 @@ describe('collectFileChanges', () => {
       kind: 'unavailable',
       reason: 'the change set is too large for one signed commit request',
     });
+  });
+
+  it('validates file count and modes before reading any blob sizes or bodies', async () => {
+    let reads = 0;
+    const oversized = await collectFileChanges({
+      changes: Array.from({ length: MAX_SIGNED_COMMIT_FILES + 1 }, (_, index) => ({
+        oldMode: '000000',
+        newMode: '100644',
+        newSha: index.toString(16).padStart(40, '0'),
+        status: 'A',
+        path: `file-${index}.txt`,
+      })),
+      readSize: async () => {
+        reads += 1;
+        return 1;
+      },
+      readBlob: async () => {
+        reads += 1;
+        return contents;
+      },
+    });
+    expect(oversized).toEqual({
+      kind: 'unavailable',
+      reason: 'the change set is too large for one signed commit request',
+    });
+    expect(reads).toBe(0);
+
+    const submoduleAfterFile = await collectFileChanges({
+      changes: [
+        {
+          oldMode: '000000',
+          newMode: '100644',
+          newSha: 'b'.repeat(40),
+          status: 'A',
+          path: 'ok.txt',
+        },
+        {
+          oldMode: '000000',
+          newMode: '160000',
+          newSha: 'c'.repeat(40),
+          status: 'A',
+          path: 'vendor/lib',
+        },
+      ],
+      readSize: async () => {
+        reads += 1;
+        return 1;
+      },
+      readBlob: async () => {
+        reads += 1;
+        return contents;
+      },
+    });
+    expect(submoduleAfterFile.kind).toBe('unavailable');
+    expect(reads).toBe(0);
+  });
+
+  it('performs no reads for empty or deletion-only sets and accounts duplicate SHAs', async () => {
+    let sizeCalls = 0;
+    let blobCalls = 0;
+    const readSizes = async (shas: readonly string[]) => {
+      sizeCalls += 1;
+      return new Map(shas.map(sha => [sha, 1]));
+    };
+    const readBlobs = async (shas: readonly string[]) => {
+      blobCalls += 1;
+      return new Map(shas.map(sha => [sha, contents]));
+    };
+
+    const deletionOnly = await collectFileChanges({
+      changes: [
+        {
+          oldMode: '100644',
+          newMode: '000000',
+          newSha: '0'.repeat(40),
+          status: 'D',
+          path: 'gone.ts',
+        },
+      ],
+      readSizes,
+      readBlobs,
+    });
+    expect(deletionOnly).toEqual({
+      kind: 'ok',
+      additions: [],
+      deletions: [{ path: 'gone.ts' }],
+    });
+    expect(sizeCalls).toBe(0);
+    expect(blobCalls).toBe(0);
+
+    const halfPlusOne = Math.floor(MAX_SIGNED_COMMIT_TOTAL_BYTES / 2) + 1;
+    let requestedShas: string[] = [];
+    const duplicateOversized = await collectFileChanges({
+      changes: [
+        {
+          oldMode: '000000',
+          newMode: '100644',
+          newSha: 'd'.repeat(40),
+          status: 'A',
+          path: 'copy-1.bin',
+        },
+        {
+          oldMode: '000000',
+          newMode: '100644',
+          newSha: 'd'.repeat(40),
+          status: 'A',
+          path: 'copy-2.bin',
+        },
+      ],
+      readSizes: async shas => {
+        requestedShas = [...shas];
+        return new Map(shas.map(sha => [sha, halfPlusOne]));
+      },
+      readBlobs: async () => {
+        blobCalls += 1;
+        return new Map();
+      },
+    });
+    expect(requestedShas).toEqual(['d'.repeat(40)]);
+    expect(duplicateOversized).toEqual({
+      kind: 'unavailable',
+      reason: 'the change set is too large for one signed commit request',
+    });
+    expect(blobCalls).toBe(0);
+  });
+});
+
+describe('createBatchedGitBlobReader', () => {
+  it('rejects malformed, mismatched and non-blob batch responses', async () => {
+    const sha = 'e'.repeat(40);
+    const missing = createBatchedGitBlobReader(async () => ({
+      stdout: '',
+      stderr: '',
+      exitCode: 0,
+      stdoutBytes: Buffer.from(`${sha} missing\n`),
+    }));
+    expect((await missing.readSizes([sha])).get(sha)).toBeUndefined();
+
+    const mismatched = createBatchedGitBlobReader(async () => ({
+      stdout: '',
+      stderr: '',
+      exitCode: 0,
+      stdoutBytes: Buffer.from(`${'f'.repeat(40)} blob 1\nx\n`),
+    }));
+    expect((await mismatched.readBlobs([sha])).get(sha)).toBeUndefined();
+
+    const unframed = createBatchedGitBlobReader(async () => ({
+      stdout: '',
+      stderr: '',
+      exitCode: 0,
+      stdoutBytes: Buffer.from(`${sha} blob 1\nx`),
+    }));
+    expect((await unframed.readBlobs([sha])).get(sha)).toBeUndefined();
+
+    const commitObject = createBatchedGitBlobReader(async () => ({
+      stdout: '',
+      stderr: '',
+      exitCode: 0,
+      stdoutBytes: Buffer.from(`${sha} commit 1\n`),
+    }));
+    expect((await commitObject.readSizes([sha])).get(sha)).toBeUndefined();
+  });
+
+  it('reads binary, empty and duplicate blobs from a real repository in two cat-file calls', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'signed-commit-'));
+    directories.push(directory);
+    runGit(directory, ['init', '-b', 'work']);
+    const binary = Buffer.from([0x00, 0x0a, 0xff, 0xfe, 0x00, 0x41, 0x0a]);
+    await writeFile(join(directory, 'binary.bin'), binary);
+    await writeFile(join(directory, 'duplicate.bin'), binary);
+    await writeFile(join(directory, 'empty.bin'), Buffer.alloc(0));
+    runGit(directory, ['add', '-A']);
+    runGit(directory, ['commit', '-m', 'fixtures']);
+
+    const shaOf = (path: string): string => runGit(directory, ['rev-parse', `HEAD:${path}`]).trim();
+    const binarySha = shaOf('binary.bin');
+    const emptySha = shaOf('empty.bin');
+    const changes = [
+      {
+        oldMode: '000000',
+        newMode: '100644',
+        newSha: binarySha,
+        status: 'A',
+        path: 'binary.bin',
+      },
+      {
+        oldMode: '000000',
+        newMode: '100644',
+        newSha: binarySha,
+        status: 'A',
+        path: 'duplicate.bin',
+      },
+      {
+        oldMode: '000000',
+        newMode: '100644',
+        newSha: emptySha,
+        status: 'A',
+        path: 'empty.bin',
+      },
+      {
+        oldMode: '100644',
+        newMode: '000000',
+        newSha: '0'.repeat(40),
+        status: 'D',
+        path: 'deleted.txt',
+      },
+    ];
+
+    let catFileCalls = 0;
+    const local = (args: string[], extra: Parameters<typeof immutableGit>[2] = {}) => {
+      if (args[0] === 'cat-file') catFileCalls += 1;
+      return immutableGit(directory, args, { timeoutMs: 5_000, ...extra });
+    };
+    const reader = createBatchedGitBlobReader(local);
+    const collected = await collectFileChanges({
+      changes,
+      readSizes: shas => reader.readSizes(shas),
+      readBlobs: shas => reader.readBlobs(shas),
+    });
+    expect(collected).toEqual({
+      kind: 'ok',
+      additions: [
+        { path: 'binary.bin', contents: binary.toString('base64') },
+        { path: 'duplicate.bin', contents: binary.toString('base64') },
+        { path: 'empty.bin', contents: '' },
+      ],
+      deletions: [{ path: 'deleted.txt' }],
+    });
+    expect(catFileCalls).toBe(2);
   });
 });

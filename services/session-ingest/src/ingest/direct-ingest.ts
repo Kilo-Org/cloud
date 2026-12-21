@@ -2,6 +2,11 @@ import { and, eq } from 'drizzle-orm';
 import { getWorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
 
+import {
+  isDurableObjectRetryDeadline,
+  isTransientDurableObjectFailure,
+  isTransientR2Failure,
+} from '@kilocode/worker-utils';
 import { getSessionIngestDO, type IngestResult } from '../dos/SessionIngestDO';
 import { getUserConnectionDO } from '../dos/UserConnectionDO';
 import type { AttentionSignal } from '../dos/session-ingest-attention';
@@ -18,7 +23,7 @@ import {
   STAGING_MAX_BYTES,
 } from '../util/ingest-limits';
 import { readBoundedStream } from './bounded-stream-reader';
-import { parseDirectIngestConfig, selectDirectIngestUser } from './direct-ingest-rollout';
+import { parseDirectIngestConfig } from './direct-ingest-rollout';
 import { applyMetadataChanges } from './metadata';
 import { closedTurnsFromItems, recordClosedTurns } from './closed-turns';
 import { stripScopedUploadMutations } from './scoped-upload';
@@ -46,15 +51,16 @@ export type DirectIngestRequest = {
   executionContext?: DirectIngestContext;
 };
 
-export type DirectIngestResponse =
+export type DirectIngestResponse = { headers?: Record<string, string> } & (
   | { status: 200; body: { success: true } }
   | { status: 400; body: { success: false; error: 'malformed_json' } }
   | { status: 404; body: { success: false; error: 'session_not_found' } }
-  | { status: 413; body: { success: false; error: 'payload_too_large' } };
+  | { status: 413; body: { success: false; error: 'payload_too_large' } }
+  | { status: 503; body: { success: false; error: 'Service temporarily unavailable' } }
+);
 
 type LegacyReason =
   | 'gate_config'
-  | 'gate_percent'
   | 'no_content_length'
   | 'invalid_content_length'
   | 'empty_body'
@@ -188,21 +194,6 @@ export async function handleDirectIngestRequest(
   if (!configResult.ok) {
     console.error({ event: 'direct_ingest_config_error', reason: configResult.reason });
     return legacyWithBoundedBody('gate_config', unknownMetrics());
-  }
-
-  let selection;
-  try {
-    selection = await selectDirectIngestUser(configResult.config, request.kiloUserId);
-  } catch (error) {
-    console.error({
-      event: 'direct_ingest_config_error',
-      reason: 'bucket_failure',
-      error: errorMessage(error),
-    });
-    return legacyWithBoundedBody('gate_config', unknownMetrics());
-  }
-  if (!selection.selected) {
-    return legacyWithBoundedBody('gate_percent', unknownMetrics());
   }
 
   const contentLength = parseContentLength(request.contentLength);
@@ -474,11 +465,21 @@ async function legacy(
       });
       return { status: 413, body: { success: false, error: 'payload_too_large' } };
     }
+    const failureStage = error instanceof StageAndEnqueueError ? error.stage : 'staging_upload';
+    const outcome = transientFailureOutcome(error);
+    if (outcome !== null) {
+      console.warn({ event: 'direct_ingest_unavailable', stage: failureStage, outcome });
+      return {
+        status: 503,
+        body: { success: false, error: 'Service temporarily unavailable' },
+        headers: { 'cache-control': 'no-store', 'retry-after': '5' },
+      };
+    }
     logEvent('warn', {
       event: 'direct_ingest_legacy',
       ...eventBase(request, options.startedAt, options.metrics),
       reason: options.reason,
-      failureStage: error instanceof StageAndEnqueueError ? error.stage : 'staging_upload',
+      failureStage,
       error: errorMessage(error),
     });
     throw error;
@@ -505,6 +506,16 @@ async function fallbackAfterDirectFailure(
       return { status: 404, body: { success: false, error: 'session_not_found' } };
     }
   } catch (error) {
+    const failureStage = error instanceof StageAndEnqueueError ? error.stage : 'staging_upload';
+    const outcome = transientFailureOutcome(error);
+    if (outcome !== null) {
+      console.warn({ event: 'direct_ingest_unavailable', stage: failureStage, outcome });
+      return {
+        status: 503,
+        body: { success: false, error: 'Service temporarily unavailable' },
+        headers: { 'cache-control': 'no-store', 'retry-after': '5' },
+      };
+    }
     logFallback(request, metrics, startedAt, error, undefined, directError);
     throw error;
   }
@@ -760,6 +771,22 @@ function logFallback(
     error: errorMessage(error),
     ...(directError === undefined ? {} : { directError: errorMessage(directError) }),
   });
+}
+
+type TransientFailureOutcome = 'timeout' | 'transient_failure';
+
+function transientFailureOutcome(error: unknown): TransientFailureOutcome | null {
+  let current: unknown = error;
+  for (let depth = 0; depth < 5; depth += 1) {
+    if (current === null || typeof current !== 'object') return null;
+    if (isDurableObjectRetryDeadline(current)) return 'timeout';
+    if (isTransientDurableObjectFailure(current) || isTransientR2Failure(current)) {
+      return 'transient_failure';
+    }
+    if (!('cause' in current)) return null;
+    current = current.cause;
+  }
+  return null;
 }
 
 function unknownMetrics(): DirectIngestMetrics {

@@ -72,6 +72,18 @@ describe('getAutoFreeCandidates', () => {
     }
   );
 
+  it('omits paused models and falls back if the active model leaves the catalog', async () => {
+    jest.mocked(getConfiguredAutoFreeModels).mockResolvedValue([
+      { model: 'test/present:free', weight: 0, reasoning: {} },
+      { model: 'test/active:free', weight: 1, reasoning: {} },
+    ]);
+    jest
+      .mocked(getOpenRouterChatModelIdsFromDatabase)
+      .mockResolvedValueOnce(new Set(['test/present:free', 'test/active:free']));
+    expect(await getAutoFreeCandidates(null)).toEqual(['test/active:free']);
+    expect(await getAutoFreeCandidates('chat_completions')).toEqual(['openrouter/free']);
+  });
+
   it('includes free models only Vercel serves, even when they are opted out of Vercel routing', async () => {
     configure(['test/present:free', 'reflection/beam-free']);
     expect(await getAutoFreeCandidates('chat_completions')).toEqual([

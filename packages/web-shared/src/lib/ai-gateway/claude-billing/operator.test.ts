@@ -28,7 +28,12 @@ jest.mock('@kilocode/web-shared/lib/auth/claude/federation-jwt', () => ({
 }));
 
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
-import { invalidateClaudeOperatorToken, unlinkClaudeUserProfile } from './operator';
+import {
+  getClaudeOperatorClient,
+  getClaudeOperatorToken,
+  invalidateClaudeOperatorToken,
+  unlinkClaudeUserProfile,
+} from './operator';
 
 type RecordedCall = { url: string; init: RequestInit | undefined };
 
@@ -36,6 +41,17 @@ function requestUrl(input: Parameters<typeof fetch>[0]): string {
   if (typeof input === 'string') return input;
   if (input instanceof URL) return input.toString();
   return input.url;
+}
+
+function tokenResponse(exchange: number): Response {
+  return new Response(
+    JSON.stringify({
+      access_token: `operator-token-${exchange}`,
+      expires_in: 3600,
+      token_type: 'Bearer',
+    }),
+    { status: 200, headers: { 'content-type': 'application/json' } }
+  );
 }
 
 function stubAnthropic(unlinkResponse: Response | 'network-error'): RecordedCall[] {
@@ -168,5 +184,115 @@ describe('unlinkClaudeUserProfile', () => {
 
     await expect(unlinkClaudeUserProfile('uprof_7')).resolves.toEqual({ kind: 'needs_console' });
     expect(calls).toHaveLength(0);
+  });
+});
+
+describe('shared operator token cache', () => {
+  type StubOptions = {
+    userProfile?: (authorization: string) => Response;
+    unlink?: (authorization: string) => Response;
+  };
+
+  function stubSharedFetch(options: StubOptions = {}) {
+    let tokenExchanges = 0;
+    const userProfileAuthorizations: string[] = [];
+    jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = requestUrl(input);
+      const authorization = new Headers(init?.headers).get('Authorization') ?? '';
+      if (!url.includes('/user_profiles')) {
+        tokenExchanges += 1;
+        return tokenResponse(tokenExchanges);
+      }
+      if (url.endsWith('/unlink')) {
+        return (
+          options.unlink?.(authorization) ??
+          new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401 })
+        );
+      }
+      userProfileAuthorizations.push(authorization);
+      return (
+        options.userProfile?.(authorization) ??
+        new Response(JSON.stringify({ id: 'uprof_1' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      );
+    });
+    return { tokenExchanges: () => tokenExchanges, userProfileAuthorizations };
+  }
+
+  it('reuses one token across direct and SDK calls', async () => {
+    const stub = stubSharedFetch();
+
+    await expect(getClaudeOperatorToken()).resolves.toBe('operator-token-1');
+    await expect(
+      getClaudeOperatorClient().userProfiles.retrieve('uprof_1', null)
+    ).resolves.toMatchObject({ id: 'uprof_1' });
+
+    expect(stub.tokenExchanges()).toBe(1);
+    expect(stub.userProfileAuthorizations).toEqual(['Bearer operator-token-1']);
+  });
+
+  it('mints a fresh token for SDK calls after a direct 401', async () => {
+    const stub = stubSharedFetch();
+
+    await expect(getClaudeOperatorToken()).resolves.toBe('operator-token-1');
+    await expect(
+      getClaudeOperatorClient().userProfiles.retrieve('uprof_1', null)
+    ).resolves.toMatchObject({ id: 'uprof_1' });
+    expect(stub.tokenExchanges()).toBe(1);
+
+    await expect(unlinkClaudeUserProfile('uprof_1')).resolves.toEqual({ kind: 'retry' });
+    await expect(
+      getClaudeOperatorClient().userProfiles.retrieve('uprof_1', null)
+    ).resolves.toMatchObject({ id: 'uprof_1' });
+
+    expect(stub.tokenExchanges()).toBe(2);
+    expect(stub.userProfileAuthorizations).toEqual([
+      'Bearer operator-token-1',
+      'Bearer operator-token-2',
+    ]);
+  });
+
+  it('mints a fresh token for direct calls after an SDK 401 without retries', async () => {
+    const stub = stubSharedFetch({
+      userProfile: () => new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401 }),
+    });
+
+    await expect(getClaudeOperatorToken()).resolves.toBe('operator-token-1');
+    await expect(
+      getClaudeOperatorClient().userProfiles.retrieve('uprof_1', null, { maxRetries: 0 })
+    ).rejects.toBeDefined();
+    await expect(getClaudeOperatorToken()).resolves.toBe('operator-token-2');
+
+    expect(stub.tokenExchanges()).toBe(2);
+    expect(stub.userProfileAuthorizations).toEqual(['Bearer operator-token-1']);
+  });
+
+  it('retries an SDK 401 with a fresh token and reuses it for direct calls', async () => {
+    let userProfileCalls = 0;
+    const stub = stubSharedFetch({
+      userProfile: () => {
+        userProfileCalls += 1;
+        return userProfileCalls === 1
+          ? new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401 })
+          : new Response(JSON.stringify({ id: 'uprof_1' }), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            });
+      },
+    });
+
+    await expect(getClaudeOperatorToken()).resolves.toBe('operator-token-1');
+    await expect(
+      getClaudeOperatorClient().userProfiles.retrieve('uprof_1', null, { maxRetries: 2 })
+    ).resolves.toMatchObject({ id: 'uprof_1' });
+    await expect(getClaudeOperatorToken()).resolves.toBe('operator-token-2');
+
+    expect(stub.tokenExchanges()).toBe(2);
+    expect(stub.userProfileAuthorizations).toEqual([
+      'Bearer operator-token-1',
+      'Bearer operator-token-2',
+    ]);
   });
 });

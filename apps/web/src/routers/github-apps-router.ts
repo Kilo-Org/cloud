@@ -75,10 +75,8 @@ import {
   GenerateUserSigningKeyInputSchema,
   GitHubSigningKeyError,
   RemoveUserSigningKeyInputSchema,
-  SetUserSigningKeyInputSchema,
   generateGitHubUserSigningKey,
   removeGitHubUserSigningKey,
-  setGitHubUserSigningKey,
 } from '@/lib/integrations/platforms/github/signing-key';
 import { githubForgeGrantConsent } from '@/lib/integrations/platforms/github/forge-grant';
 import { seedUserGithubToken } from '@/lib/github-pr-review/dev-seed';
@@ -127,7 +125,9 @@ function signingKeyTRPCError(error: unknown): never {
           ? 'CONFLICT'
           : error.reason === 'feature_disabled'
             ? 'FORBIDDEN'
-            : 'BAD_REQUEST',
+            : error.reason === 'key_service_unavailable'
+              ? 'INTERNAL_SERVER_ERROR'
+              : 'BAD_REQUEST',
       message: error.reason,
     });
   }
@@ -580,16 +580,6 @@ export const githubAppsRouter = createTRPCRouter({
     .mutation(async ({ ctx, input }) => {
       try {
         return await generateGitHubUserSigningKey(ctx.user.id, input);
-      } catch (error) {
-        throw signingKeyTRPCError(error);
-      }
-    }),
-
-  setUserSigningKey: baseProcedure
-    .input(SetUserSigningKeyInputSchema)
-    .mutation(async ({ ctx, input }) => {
-      try {
-        return await setGitHubUserSigningKey(ctx.user.id, input);
       } catch (error) {
         throw signingKeyTRPCError(error);
       }

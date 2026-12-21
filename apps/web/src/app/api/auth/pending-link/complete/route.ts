@@ -5,7 +5,7 @@ import type { PendingAuthLink, User } from '@kilocode/db/schema';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 import { browserProblemResponse } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
-import { isSameOrigin } from '@/lib/auth/same-origin';
+import { isSameOriginSubmission } from '@/lib/auth/same-origin';
 import {
   clearPendingLinkCookie,
   completePendingLink,
@@ -146,7 +146,7 @@ export const POST = withRestTiming('/api/auth/pending-link/complete', async (req
 });
 
 async function attachPendingLink(request: Request, attempt: AuthAuditAttempt): Promise<Response> {
-  if (!isSameOrigin(request)) {
+  if (!isSameOriginSubmission(request)) {
     return NextResponse.json({ error: 'INVALID_ORIGIN' }, { status: 403 });
   }
 
@@ -184,7 +184,7 @@ async function attachPendingLink(request: Request, attempt: AuthAuditAttempt): P
   if (sessionUser.id !== row.kilo_user_id) {
     return NextResponse.json({ error: 'WRONG_ACCOUNT' }, { status: 403 });
   }
-  const policyRefusal = await authorizeSignInMethodChange({
+  const { refusal: policyRefusal, ssoAuthority } = await authorizeSignInMethodChange({
     user: sessionUser,
     change: 'link',
     provider: row.provider,
@@ -202,7 +202,7 @@ async function attachPendingLink(request: Request, attempt: AuthAuditAttempt): P
     if (refusal) return refusal;
   }
 
-  const completed = await completePendingLink(secret, sessionUser.id);
+  const completed = await completePendingLink(secret, sessionUser.id, ssoAuthority);
   if (completed.status === 'failed') {
     if (completed.reason === 'EXPIRED' && !(await isPendingLinkLive(secret))) {
       await clearPendingLinkCookie();

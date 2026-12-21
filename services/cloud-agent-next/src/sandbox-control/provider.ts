@@ -1,15 +1,10 @@
 import type { SandboxBillingInput, SandboxClassName } from '../container-usage-context.js';
 import type { CustomerBillingFailure } from '@kilocode/session-ingest-contracts';
 import type { CloudAgentRunContainer } from '@kilocode/worker-utils/cloud-agent-queue-report';
-import type { SessionCredentialGrant } from './session-credentials.js';
-import {
-  CLOUDFLARE_CONTAINERS_INSTANCES,
-  vercelSandboxResourcesSchema,
-} from '@kilocode/worker-utils/sandbox-allocation';
+import { CLOUDFLARE_CONTAINERS_INSTANCES } from '@kilocode/worker-utils/sandbox-allocation';
 import { awsEc2InstanceTypeSchema } from '@kilocode/worker-utils/aws-ec2';
 import { CODE_REVIEW_CONTAINERS_INSTANCE } from '../sandbox-containers/instance-size.js';
 import { z } from 'zod';
-import { AgentSandboxUnavailableError } from '../agent-sandbox/protocol.js';
 import type { NativeRuntimeImage } from './startup-selection.js';
 import type { CredentialContainmentRequirements } from './credential-containment.js';
 import type { BillingContext } from '@kilocode/container-usage';
@@ -29,7 +24,7 @@ export type ProviderCreationCause =
   | 'invalid_configuration'
   | 'cleanup_required';
 
-export class ProviderCreationError extends AgentSandboxUnavailableError {
+export class ProviderCreationError extends Error {
   constructor(
     public readonly code: ProviderCreationCause,
     public readonly billingFailure?: CustomerBillingFailure
@@ -43,12 +38,7 @@ export class ProviderCreationError extends AgentSandboxUnavailableError {
             ? 'Sandbox launch status requires support repair'
             : code === 'stopping'
               ? 'Sandbox is stopping'
-              : 'Sandbox billing admission is temporarily unavailable',
-      code === 'insufficient_credits'
-        ? 'billing_blocked'
-        : code === 'invalid_configuration'
-          ? 'provider_not_configured'
-          : 'runtime_creation_failed'
+              : 'Sandbox billing admission is temporarily unavailable'
     );
     this.name = 'ProviderCreationError';
   }
@@ -68,26 +58,17 @@ export class ProviderCreationError extends AgentSandboxUnavailableError {
   }
 }
 
-/**
- * A sandbox egress allowlist cannot be applied: the provider policy cannot be
- * built from the list, so no sandbox is created and no update is sent.
- */
-export class SandboxNetworkPolicyError extends Error {
-  readonly reason = 'network_policy_failed';
-
-  constructor() {
-    super('The sandbox network allowlist could not be applied');
-    this.name = 'SandboxNetworkPolicyError';
-  }
-}
-
 export const sandboxProviderConfigurationSchema = z.discriminatedUnion('provider', [
   z
     .object({ provider: z.literal('aws-ec2'), instanceType: awsEc2InstanceTypeSchema.optional() })
     .strict(),
   z.object({ provider: z.literal('cloudflare') }).strict(),
+  // Legacy decode only: a pin on the retired Vercel runtime.
   z
-    .object({ provider: z.literal('vercel'), resources: vercelSandboxResourcesSchema.optional() })
+    .object({
+      provider: z.literal('vercel'),
+      resources: z.object({ vcpus: z.number(), memory: z.number() }).strict().optional(),
+    })
     .strict(),
   z
     .object({
@@ -206,7 +187,12 @@ export type ProviderBillingProjection = {
   sandboxClassName: SandboxClassName;
   blocked: boolean;
   context?: BillingContext;
+  /** Only a meter-acknowledged generation may be recorded as admitted. */
+  admittedGeneration?: string;
 };
+
+/** The admitted billing generation a fresh meter admission opened, when the provider has one. */
+export type ProviderBillingAdmission = { billingGeneration?: string };
 
 /** The first process that a provider runs in a new or restored sandbox. */
 export type ProviderStartupCommand = {
@@ -236,8 +222,11 @@ export type ProviderAdapter = {
   /** Validate launch-owned runtime configuration before welcoming the authenticated wrapper. */
   validateWrapperAdmission?(ref: string): Promise<void>;
   describeRuntime?(ref: string): CloudAgentRunContainer | undefined;
-  admitStart?(billing?: SandboxBillingInput): Promise<void>;
-  ensureBillingAdmission(ref: string, billing?: SandboxBillingInput): Promise<void>;
+  admitStart?(billing?: SandboxBillingInput): Promise<ProviderBillingAdmission | void>;
+  ensureBillingAdmission(
+    ref: string,
+    billing?: SandboxBillingInput
+  ): Promise<ProviderBillingAdmission | void>;
   /**
    * Read the stored compute-billing block without admitting or waking anything.
    * A provider that keeps the state outside the sandbox omits this; the caller
@@ -261,6 +250,11 @@ export type ProviderAdapter = {
     intent?: ProviderAllocationIntent | null
   ): Promise<ProviderObservation>;
   stop(ref: string | null, intent?: ProviderAllocationIntent | null): Promise<StopResult>;
+  fenceAndStop?(
+    this: void,
+    ref: string | null,
+    intent: ProviderAllocationIntent
+  ): Promise<StopResult>;
   ensureLeaseAtLeast(ref: string, ms: number): Promise<void>;
   /**
    * Renew the lease of a connected sandbox on every wrapper heartbeat. A
@@ -308,13 +302,6 @@ export type ProviderAdapter = {
     ): Promise<{ currentBaseImage: string } | { reason: 'image_mismatch' }>;
     capture?(ref: string, request: WorkspaceSnapshotCaptureRequest): Promise<SnapshotCaptureResult>;
   };
-  /**
-   * Replace the live sandbox's contained-credential network policy with one
-   * built from the authoritative grants. Only a provider whose network policy
-   * carries contained credentials implements it; a missing hook on a live
-   * provider is a failure the caller treats as fail-closed.
-   */
-  applyContainedCredentials?(ref: string, grants: readonly SessionCredentialGrant[]): Promise<void>;
 };
 
 export function snapshotStartsDuringCreate(

@@ -451,6 +451,58 @@ describe('callCatalogEndpoint', () => {
     expect(headers['x-kilocode-organizationid']).toBe('org-uuid-1');
   });
 
+  it('sends ?input={} on GET when input is omitted for an optional-object query', async () => {
+    const optionalObjectCatalog: Catalog = {
+      'byok.list': {
+        path: 'byok.list',
+        kind: 'query',
+        summary: 'List saved BYOK keys.',
+        inputSchema: {
+          $schema: 'https://json-schema.org/draft/2020-12/schema',
+          type: 'object',
+          properties: {
+            organizationId: { type: 'string', format: 'uuid' },
+          },
+        },
+        tags: ['byok'],
+        searchBlob: 'byok.list List saved BYOK keys.',
+      },
+    };
+    const fetchImpl = vi.fn(async () => upstreamResponse({ result: { data: [] } }));
+    const outcome = await callCatalogEndpoint({
+      catalog: optionalObjectCatalog,
+      path: 'byok.list',
+      input: undefined,
+      auth,
+      webBaseUrl: WEB_BASE_URL,
+      fetchImpl,
+    });
+    expect(outcome).toEqual({ text: '[]', truncated: false });
+    const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
+    const parsed = new URL(url);
+    expect(parsed.pathname).toBe('/api/trpc/byok.list');
+    expect(parsed.searchParams.get('input')).toBe('{}');
+    expect(init.method).toBe('GET');
+  });
+
+  it('omits ?input on GET for a no-input query with an empty schema', async () => {
+    const fetchImpl = vi.fn(async () => upstreamResponse({ result: { data: [] } }));
+    const outcome = await callCatalogEndpoint({
+      catalog: testCatalog,
+      path: 'organizations.list',
+      input: undefined,
+      auth,
+      webBaseUrl: WEB_BASE_URL,
+      fetchImpl,
+    });
+    expect(outcome).toEqual({ text: '[]', truncated: false });
+    const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
+    const parsed = new URL(url);
+    expect(parsed.pathname).toBe('/api/trpc/organizations.list');
+    expect(parsed.searchParams.has('input')).toBe(false);
+    expect(init.method).toBe('GET');
+  });
+
   it('decodes a JSON-encoded object input against the published schema and forwards the object', async () => {
     // `call` publishes `input` with a description and no JSON Schema `type`
     // (the catalog row decides the shape), so some MCP clients send a
@@ -1482,5 +1534,72 @@ describe('serializeWithCap', () => {
     const { text } = serializeWithCap({ blob: 'é'.repeat(MAX_RESULT_BYTES) });
     expect(text).not.toContain('\uFFFD');
     expect(text.endsWith(TRUNCATION_MARKER)).toBe(true);
+  });
+
+  it('truncates oversized top-level arrays to valid JSON with whole items and counts', () => {
+    const items = Array.from({ length: 400 }, (_, i) => ({
+      id: `provider/model-${i}`,
+      name: `Provider Model ${i}`,
+      supportsVision: i % 2 === 0,
+      isPreferred: i < 5,
+      variants: ['low', 'medium', 'high'],
+      inference_provider_ids: ['provider-a', 'provider-b'],
+    }));
+    const { text, truncated } = serializeWithCap(items);
+    expect(truncated).toBe(true);
+    expect(new TextEncoder().encode(text).byteLength).toBeLessThanOrEqual(MAX_RESULT_BYTES);
+    const parsed = JSON.parse(text) as {
+      items: Array<{ id: string }>;
+      truncated: boolean;
+      totalCount: number;
+      returnedCount: number;
+      message: string;
+    };
+    expect(parsed.truncated).toBe(true);
+    expect(parsed.totalCount).toBe(400);
+    expect(parsed.returnedCount).toBe(parsed.items.length);
+    expect(parsed.returnedCount).toBeGreaterThan(0);
+    expect(parsed.returnedCount).toBeLessThan(400);
+    expect(parsed.items[0]?.id).toBe('provider/model-0');
+    expect(parsed.items.at(-1)?.id).toBe(`provider/model-${parsed.returnedCount - 1}`);
+  });
+
+  it('truncates oversized object-wrapped arrays to valid JSON, strips stale cursors, and preserves upstream fields', () => {
+    const payload = {
+      data: Array.from({ length: 300 }, (_, i) => ({
+        id: `provider/model-${i}`,
+        description: 'x'.repeat(80),
+      })),
+      cloudAgentModelAvailable: true,
+      totalCount: 9999,
+      nextCursor: 'cursor-after-300',
+      hasMore: true,
+    };
+    const { text, truncated } = serializeWithCap(payload);
+    expect(truncated).toBe(true);
+    expect(new TextEncoder().encode(text).byteLength).toBeLessThanOrEqual(MAX_RESULT_BYTES);
+    const parsed = JSON.parse(text) as {
+      data: Array<{ id: string }>;
+      cloudAgentModelAvailable: boolean;
+      totalCount: number;
+      nextCursor?: string;
+      hasMore?: boolean;
+      _truncation: {
+        truncated: boolean;
+        field: string;
+        totalCount: number;
+        returnedCount: number;
+      };
+    };
+    expect(parsed.cloudAgentModelAvailable).toBe(true);
+    expect(parsed.totalCount).toBe(9999);
+    expect(parsed.nextCursor).toBeUndefined();
+    expect(parsed.hasMore).toBeUndefined();
+    expect(parsed._truncation.truncated).toBe(true);
+    expect(parsed._truncation.field).toBe('data');
+    expect(parsed._truncation.totalCount).toBe(300);
+    expect(parsed._truncation.returnedCount).toBe(parsed.data.length);
+    expect(parsed._truncation.returnedCount).toBeGreaterThan(0);
+    expect(parsed._truncation.returnedCount).toBeLessThan(300);
   });
 });

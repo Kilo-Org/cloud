@@ -11,3 +11,7 @@ When `TOKEN_CACHE` is bound, scoped user tokens are cached in KV (`gh-scoped-use
 Repository identity is checked again on each request because provider ownership and access can change while a sealed capability remains valid. The service does not cache repository identity across requests.
 
 Task LFS supports object transfers and the pre-push `locks/verify` check. Task sessions cannot create, list, or unlock LFS locks. Lock verification checks an existing lock before a push; it does not grant lock-management authority. Legacy sessions retain all existing lock endpoints. The distinction follows the separate verification and management operations in the [Git LFS locking API](https://github.com/git-lfs/git-lfs/blob/main/docs/api/locking.md).
+
+Kilo-managed AWS KMS Ed25519 keys for personal GitHub commit signing, the cleanup
+outbox, runtime configuration, costs and quotas are documented in
+[docs/github-commit-signing-kms.md](docs/github-commit-signing-kms.md).

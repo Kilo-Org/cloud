@@ -284,6 +284,48 @@ function subjectPageQueries(input: {
   };
 }
 
+/**
+ * The journal sources share one composite keyset page over
+ * `(most_significant_position, least_significant_position)`. Defining it once keeps the
+ * cursor predicate, table-qualified ordering, and `$1`–`$4` bind positions from drifting
+ * between sources.
+ *
+ * The ORDER BY must stay table-qualified: both position columns are selected through a
+ * `::text` cast under their own names, so a bare name there sorts the page as text while
+ * the cursor compares as bigint. See the note on `SCOPE_COLUMNS`.
+ *
+ * `table` and `columns` are module constants, never caller input; `scope` is indexed out of
+ * `SCOPE_COLUMNS` rather than passed as a string. The subject id, both cursor values, and
+ * the limit are always bind parameters.
+ */
+function compositePositionPageQuery(input: {
+  table: string;
+  columns: string;
+  scope: keyof typeof SCOPE_COLUMNS;
+}): string {
+  return `SELECT ${input.columns},
+  most_significant_position::text AS most_significant_position,
+  least_significant_position::text AS least_significant_position
+FROM ${input.table}
+WHERE ${SCOPE_COLUMNS[input.scope]} = $1
+  AND ($2::bigint IS NULL
+    OR (most_significant_position, least_significant_position) > ($2::bigint, $3::bigint))
+ORDER BY ${input.table}.most_significant_position,
+  ${input.table}.least_significant_position
+LIMIT $4`;
+}
+
+/** Both subject variants of one composite-position journal source. */
+function compositePositionQueries(input: {
+  table: string;
+  columns: string;
+}): Record<ExportSubject['type'], string> {
+  return {
+    user: compositePositionPageQuery({ ...input, scope: 'user' }),
+    organization: compositePositionPageQuery({ ...input, scope: 'organization' }),
+  };
+}
+
 /** No sync metadata in the projection, by request. See `messageQueries` below. */
 const projectQueries = subjectPageQueries({
   table: 'app_builder_projects',
@@ -309,21 +351,12 @@ const messageQueries = subjectPageQueries({
  * timeline instead of looking like duplication, and session_id is exported so rows
  * belonging to one session can be grouped.
  *
- * The ORDER BY must stay table-qualified: both position columns are selected through a
- * `::text` cast under their own names, so a bare name there sorts the page as text while
- * the cursor above compares as bigint. See the note on `SCOPE_COLUMNS`.
+ * The shared builder keeps the ORDER BY table-qualified; see `compositePositionPageQuery`.
  */
-function cliSessionPageQuery(scope: keyof typeof SCOPE_COLUMNS): string {
-  return `SELECT session_id, title, git_url, git_branch,
-  most_significant_position::text AS most_significant_position,
-  least_significant_position::text AS least_significant_position
-FROM cli_sessions
-WHERE ${SCOPE_COLUMNS[scope]} = $1
-  AND ($2::bigint IS NULL
-    OR (most_significant_position, least_significant_position) > ($2::bigint, $3::bigint))
-ORDER BY cli_sessions.most_significant_position, cli_sessions.least_significant_position
-LIMIT $4`;
-}
+const cliSessionQueries = compositePositionQueries({
+  table: 'cli_sessions',
+  columns: 'session_id, title, git_url, git_branch',
+});
 
 /**
  * The export's third journal, and the one whose repeating key is worst: `payload_id`
@@ -340,10 +373,7 @@ LIMIT $4`;
  * account-deletion transaction erasing these rows by `owned_by_user_id`
  * (`user/index.ts:1338`). Rows carrying no user belong to an organization alone.
  *
- * The ORDER BY is table-qualified, the fifth table where that matters. Both positions are
- * bigints selected through a `::text` cast under their own names, so a bare name there
- * binds to the text output column and the page would sort lexicographically while the
- * cursor compares numerically. See the note on `SCOPE_COLUMNS`.
+ * The ORDER BY stays table-qualified through `compositePositionPageQuery`.
  *
  * The `ddl` row needs no special handling, and that is measured rather than assumed. The
  * journal envelope — `event_type`, `seen_at`, `sf_metadata` — was dropped when the table
@@ -355,29 +385,10 @@ LIMIT $4`;
  * since neither matches NULL. It reaches nobody, and no filter stands in for the column
  * that was dropped.
  */
-function cloudAgentCodeReviewPageQuery(scope: keyof typeof SCOPE_COLUMNS): string {
-  return `SELECT payload_id, repo_full_name, pr_url, pr_title, base_ref,
-  previous_summary_body,
-  most_significant_position::text AS most_significant_position,
-  least_significant_position::text AS least_significant_position
-FROM cloud_agent_code_reviews
-WHERE ${SCOPE_COLUMNS[scope]} = $1
-  AND ($2::bigint IS NULL
-    OR (most_significant_position, least_significant_position) > ($2::bigint, $3::bigint))
-ORDER BY cloud_agent_code_reviews.most_significant_position,
-  cloud_agent_code_reviews.least_significant_position
-LIMIT $4`;
-}
-
-const cloudAgentCodeReviewQueries: Record<ExportSubject['type'], string> = {
-  user: cloudAgentCodeReviewPageQuery('user'),
-  organization: cloudAgentCodeReviewPageQuery('organization'),
-};
-
-const cliSessionQueries: Record<ExportSubject['type'], string> = {
-  user: cliSessionPageQuery('user'),
-  organization: cliSessionPageQuery('organization'),
-};
+const cloudAgentCodeReviewQueries = compositePositionQueries({
+  table: 'cloud_agent_code_reviews',
+  columns: 'payload_id, repo_full_name, pr_url, pr_title, base_ref, previous_summary_body',
+});
 
 /**
  * System prompts and user prompts ship as two independent sets.
@@ -414,9 +425,8 @@ const cliSessionQueries: Record<ExportSubject['type'], string> = {
  * an uncoalesced cursor would drop exactly the rows this exists to keep.
  *
  * `-` rather than `''` as the substitute. Both sort before any id, and the dbt export
- * normalises '' to NULL so neither collides with a real value — but `KeyCursorSchema`
- * requires non-empty strings, and an empty cursor value would be rejected on resume and
- * silently restart the source.
+ * normalises '' to NULL so neither collides with a real value; `-` keeps the cursor
+ * value non-empty and visibly a sentinel.
  *
  * `system_prompt_prefix_id` is table-qualified in the ORDER BY for the reason recorded on
  * `SCOPE_COLUMNS`: it is selected through a `::text` cast under its own name, and this is
@@ -432,18 +442,35 @@ const NULL_CURSOR_SENTINEL = '-';
  * cursor expression that differs from the index expression cannot use the index.
  */
 const NULL_CURSOR_NUMBER = -1;
+
+/** The owner column the scope has not pinned. */
+function oppositeScopeColumn(scope: keyof typeof SCOPE_COLUMNS): string {
+  return scope === 'user' ? SCOPE_COLUMNS.organization : SCOPE_COLUMNS.user;
+}
+
+/** The COALESCE form the warehouse's expression indexes were built on. */
+function coalescedCursorExpression(
+  column: string,
+  sentinel: string | number = `'${NULL_CURSOR_SENTINEL}'`
+): string {
+  return `COALESCE(${column}, ${sentinel})`;
+}
+
+/** Must agree with the COALESCE in the query, or a page resumes from a key it never produced. */
+function cursorKeyOrSentinel(value: string | null): string {
+  return value ?? NULL_CURSOR_SENTINEL;
+}
+
 function systemPromptPageQuery(scope: keyof typeof SCOPE_COLUMNS): string {
-  // The dimension the scope does not already pin: scoping by user leaves org varying,
-  // and scoping by org leaves user varying.
-  const cursorColumn = scope === 'user' ? SCOPE_COLUMNS.organization : SCOPE_COLUMNS.user;
+  const cursorSecondary = coalescedCursorExpression(oppositeScopeColumn(scope));
   return `SELECT system_prompt_prefix_id::text AS system_prompt_prefix_id,
-  COALESCE(${cursorColumn}, '${NULL_CURSOR_SENTINEL}') AS cursor_secondary,
+  ${cursorSecondary} AS cursor_secondary,
   system_prompt_prefix
 FROM system_prompt_prefix
 WHERE ${SCOPE_COLUMNS[scope]} = $1
   AND ($2::bigint IS NULL
-    OR (system_prompt_prefix_id, COALESCE(${cursorColumn}, '${NULL_CURSOR_SENTINEL}')) > ($2::bigint, $3::text))
-ORDER BY system_prompt_prefix.system_prompt_prefix_id, COALESCE(${cursorColumn}, '${NULL_CURSOR_SENTINEL}')
+    OR (system_prompt_prefix_id, ${cursorSecondary}) > ($2::bigint, $3::text))
+ORDER BY system_prompt_prefix.system_prompt_prefix_id, ${cursorSecondary}
 LIMIT $4`;
 }
 
@@ -792,32 +819,15 @@ const orbCustomerQuery = singleKeyPageQuery({
  * The position pair is unique by construction, so that is the cursor. `payload_id` is
  * exported as a field instead, where its uniqueness does not have to hold.
  *
- * The ORDER BY is table-qualified, the fourth table where that matters and the second where
- * the columns are this exact pair. Both positions are bigints selected through a `::text`
- * cast under their own names, so a bare name there binds to the text output column: the
- * page would sort lexicographically while the cursor compares numerically, and no index
- * could serve it. See the note on `SCOPE_COLUMNS`.
+ * The ORDER BY stays table-qualified through `compositePositionPageQuery`.
  *
  * Both warehouse indexes are `(owner, most_significant_position,
  * least_significant_position)`, so this ordering is the one they already cover.
  */
-function microdollarJournalPageQuery(scope: keyof typeof SCOPE_COLUMNS): string {
-  return `SELECT payload_id, project_id,
-  most_significant_position::text AS most_significant_position,
-  least_significant_position::text AS least_significant_position
-FROM microdollar_usage_journal
-WHERE ${SCOPE_COLUMNS[scope]} = $1
-  AND ($2::bigint IS NULL
-    OR (most_significant_position, least_significant_position) > ($2::bigint, $3::bigint))
-ORDER BY microdollar_usage_journal.most_significant_position,
-  microdollar_usage_journal.least_significant_position
-LIMIT $4`;
-}
-
-const microdollarJournalQueries: Record<ExportSubject['type'], string> = {
-  user: microdollarJournalPageQuery('user'),
-  organization: microdollarJournalPageQuery('organization'),
-};
+const microdollarJournalQueries = compositePositionQueries({
+  table: 'microdollar_usage_journal',
+  columns: 'payload_id, project_id',
+});
 
 /**
  * User or org, never both — `organization_id` is set exactly when `kilo_user_id` is not.
@@ -982,16 +992,15 @@ const platformIntegrationQueries = subjectPageQueries({
  * them is read as a cursor column and deliberately not returned. Same shape on
  * `usage_daily`.
  */
-function externalUsageDailyPageQuery(scope: keyof typeof SCOPE_COLUMNS): string {
-  // The owner the scope has not pinned: scoping by user leaves the org varying, and the
-  // other way round.
-  const cursorOwner = scope === 'user' ? SCOPE_COLUMNS.organization : SCOPE_COLUMNS.user;
-  const keyed = [
-    `COALESCE(${cursorOwner}, '${NULL_CURSOR_SENTINEL}')`,
-    `COALESCE(geoip_country_code, '${NULL_CURSOR_SENTINEL}')`,
-  ];
-  return `SELECT ${cursorOwner} AS cursor_owner, geoip_country_code
-FROM external_usage_daily
+function usageDailyPageQuery(
+  table: 'external_usage_daily' | 'usage_daily',
+  countryColumn: 'geoip_country_code' | 'country_code',
+  scope: keyof typeof SCOPE_COLUMNS
+): string {
+  const cursorOwner = oppositeScopeColumn(scope);
+  const keyed = [coalescedCursorExpression(cursorOwner), coalescedCursorExpression(countryColumn)];
+  return `SELECT ${cursorOwner} AS cursor_owner, ${countryColumn}
+FROM ${table}
 WHERE ${SCOPE_COLUMNS[scope]} = $1
   AND ($2::text IS NULL OR (${keyed.join(', ')}) > ($2::text, $3::text))
 ORDER BY ${keyed.join(', ')}
@@ -999,8 +1008,8 @@ LIMIT $4`;
 }
 
 const externalUsageDailyQueries: Record<ExportSubject['type'], string> = {
-  user: externalUsageDailyPageQuery('user'),
-  organization: externalUsageDailyPageQuery('organization'),
+  user: usageDailyPageQuery('external_usage_daily', 'geoip_country_code', 'user'),
+  organization: usageDailyPageQuery('external_usage_daily', 'geoip_country_code', 'organization'),
 };
 
 /**
@@ -1028,12 +1037,12 @@ const externalUsageDailyQueries: Record<ExportSubject['type'], string> = {
  * so the cursor value for it travels as digits and binds as `bigint`.
  */
 function microdollarUsageHourlyPageQuery(scope: keyof typeof SCOPE_COLUMNS): string {
-  const cursorOwner = scope === 'user' ? SCOPE_COLUMNS.organization : SCOPE_COLUMNS.user;
+  const cursorOwner = oppositeScopeColumn(scope);
   const keyed = [
-    `COALESCE(${cursorOwner}, '${NULL_CURSOR_SENTINEL}')`,
-    `COALESCE(project_id, '${NULL_CURSOR_SENTINEL}')`,
-    `COALESCE(vercel_ip_country_id, ${NULL_CURSOR_NUMBER})`,
-    `COALESCE(vercel_ip_country, '${NULL_CURSOR_SENTINEL}')`,
+    coalescedCursorExpression(cursorOwner),
+    coalescedCursorExpression('project_id'),
+    coalescedCursorExpression('vercel_ip_country_id', NULL_CURSOR_NUMBER),
+    coalescedCursorExpression('vercel_ip_country'),
   ];
   // The coalesced forms are SELECTed as well as ordered on, which `SELECT DISTINCT`
   // requires: Postgres rejects an ORDER BY expression that is not in the select list of a
@@ -1089,23 +1098,9 @@ const microdollarUsageHourlyQueries: Record<ExportSubject['type'], string> = {
  * all. Nothing here treats the column as an identifier; it is a predicate and a cursor
  * value, and it is not returned.
  */
-function usageDailyPageQuery(scope: keyof typeof SCOPE_COLUMNS): string {
-  const cursorOwner = scope === 'user' ? SCOPE_COLUMNS.organization : SCOPE_COLUMNS.user;
-  const keyed = [
-    `COALESCE(${cursorOwner}, '${NULL_CURSOR_SENTINEL}')`,
-    `COALESCE(country_code, '${NULL_CURSOR_SENTINEL}')`,
-  ];
-  return `SELECT ${cursorOwner} AS cursor_owner, country_code
-FROM usage_daily
-WHERE ${SCOPE_COLUMNS[scope]} = $1
-  AND ($2::text IS NULL OR (${keyed.join(', ')}) > ($2::text, $3::text))
-ORDER BY ${keyed.join(', ')}
-LIMIT $4`;
-}
-
 const usageDailyQueries: Record<ExportSubject['type'], string> = {
-  user: usageDailyPageQuery('user'),
-  organization: usageDailyPageQuery('organization'),
+  user: usageDailyPageQuery('usage_daily', 'country_code', 'user'),
+  organization: usageDailyPageQuery('usage_daily', 'country_code', 'organization'),
 };
 
 const securityFindingQueries = subjectPageQueries({
@@ -1914,19 +1909,16 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
             country_code: warehouseText(row.country_code),
           }))
         );
-        // Must agree exactly with the COALESCE in the query, or a page would resume from
-        // a key the WHERE clause never produced.
-        const keyed = (value: string | null): string => value ?? NULL_CURSOR_SENTINEL;
         return {
           records: rows.map(row => ({
             source: 'usage_daily',
-            id: keyed(row.country_code),
+            id: cursorKeyOrSentinel(row.country_code),
             field: 'country_code',
             value: row.country_code,
           })),
           nextCursor: nextKeyCursor(rows, input.limit, row => [
-            keyed(row.cursor_owner),
-            keyed(row.country_code),
+            cursorKeyOrSentinel(row.cursor_owner),
+            cursorKeyOrSentinel(row.country_code),
           ]),
         };
       },
@@ -1999,19 +1991,16 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
             geoip_country_code: warehouseText(row.geoip_country_code),
           }))
         );
-        // Must agree exactly with the COALESCE in the query, or a page would resume from
-        // a key the WHERE clause never produced.
-        const keyed = (value: string | null): string => value ?? NULL_CURSOR_SENTINEL;
         return {
           records: rows.map(row => ({
             source: 'external_usage_daily',
-            id: keyed(row.geoip_country_code),
+            id: cursorKeyOrSentinel(row.geoip_country_code),
             field: 'geoip_country_code',
             value: row.geoip_country_code,
           })),
           nextCursor: nextKeyCursor(rows, input.limit, row => [
-            keyed(row.cursor_owner),
-            keyed(row.geoip_country_code),
+            cursorKeyOrSentinel(row.cursor_owner),
+            cursorKeyOrSentinel(row.geoip_country_code),
           ]),
         };
       },
@@ -2306,6 +2295,155 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
 }
 
 /**
+ * The only predicates that scope a query to a single subject. `kilo_user_id = $1`
+ * matches rows one user owns; `organization_id = $1` matches rows one organization
+ * owns; `id = $1` and `user_id = $1` match the user's own profile row on the primary
+ * and in the warehouse respectively, which name the same column differently.
+ *
+ * All four take the subject id as their sole bind parameter, and none can match SQL
+ * NULL. That bounds each query to one subject. It does not make the subjects disjoint,
+ * and is not meant to: work done in an organization's workspace belongs to both that
+ * organization and the person who did it. What the predicates do guarantee is the one
+ * direction that matters, that an organization export can never reach a member's
+ * personal workspace, since those rows carry no organization. See `SCOPE_COLUMNS`.
+ *
+ * A closed set rather than a free string: a source scoped some other way cannot
+ * declare its own predicate and pass the guard below on a technicality. Widening
+ * this list is the deliberate, reviewable act that adding such a source requires.
+ */
+export const SCOPE_PREDICATES = [
+  'kilo_user_id = $1',
+  'organization_id = $1',
+  'id = $1',
+  'user_id = $1',
+] as const;
+export type ScopePredicate = (typeof SCOPE_PREDICATES)[number];
+
+export type SourceQueryDefinition = {
+  readonly query: string;
+  readonly scope: ScopePredicate;
+};
+
+/**
+ * Every owned-row warehouse source paired with its single-subject scoping predicate.
+ * The closed `ScopePredicate` type rejects a predicate outside `SCOPE_PREDICATES`.
+ *
+ * Each source appears twice, once per subject, and the two must not agree: a query
+ * named `*OrgQuery` scoped on `kilo_user_id` would export the wrong rows to the wrong
+ * requester, which is the failure these definitions are here to make visible.
+ */
+const warehouseSourceDefinitions = {
+  projectUserQuery: { query: projectQueries.user, scope: 'kilo_user_id = $1' },
+  projectOrgQuery: { query: projectQueries.organization, scope: 'organization_id = $1' },
+  messageUserQuery: { query: messageQueries.user, scope: 'kilo_user_id = $1' },
+  messageOrgQuery: { query: messageQueries.organization, scope: 'organization_id = $1' },
+  cliSessionUserQuery: { query: cliSessionQueries.user, scope: 'kilo_user_id = $1' },
+  cliSessionOrgQuery: { query: cliSessionQueries.organization, scope: 'organization_id = $1' },
+  cloudAgentCodeReviewUserQuery: {
+    query: cloudAgentCodeReviewQueries.user,
+    scope: 'kilo_user_id = $1',
+  },
+  cloudAgentCodeReviewOrgQuery: {
+    query: cloudAgentCodeReviewQueries.organization,
+    scope: 'organization_id = $1',
+  },
+  systemPromptUserQuery: { query: systemPromptQueries.user, scope: 'kilo_user_id = $1' },
+  systemPromptOrgQuery: { query: systemPromptQueries.organization, scope: 'organization_id = $1' },
+  userPromptUserQuery: { query: userPromptQueries.user, scope: 'kilo_user_id = $1' },
+  userPromptOrgQuery: { query: userPromptQueries.organization, scope: 'organization_id = $1' },
+  codeIndexingUserQuery: { query: codeIndexingQueries.user, scope: 'kilo_user_id = $1' },
+  codeIndexingOrgQuery: { query: codeIndexingQueries.organization, scope: 'organization_id = $1' },
+  codeIndexingSearchUserQuery: {
+    query: codeIndexingSearchQueries.user,
+    scope: 'kilo_user_id = $1',
+  },
+  codeIndexingSearchOrgQuery: {
+    query: codeIndexingSearchQueries.organization,
+    scope: 'organization_id = $1',
+  },
+  deploymentEventUserQuery: { query: deploymentEventQueries.user, scope: 'kilo_user_id = $1' },
+  deploymentEventOrgQuery: {
+    query: deploymentEventQueries.organization,
+    scope: 'organization_id = $1',
+  },
+  // No org counterpart, deliberately. See `enrichmentQuery` and `USER_ONLY_SOURCES`.
+  enrichmentUserQuery: { query: enrichmentQuery, scope: 'kilo_user_id = $1' },
+  // No org counterpart either. See `audienceQuery` and `USER_ONLY_SOURCES`.
+  audienceUserQuery: { query: audienceQuery, scope: 'kilo_user_id = $1' },
+  usageEnrichedUserQuery: { query: usageEnrichedQueries.user, scope: 'kilo_user_id = $1' },
+  usageEnrichedOrgQuery: {
+    query: usageEnrichedQueries.organization,
+    scope: 'organization_id = $1',
+  },
+  // No org counterpart: Orb has no notion of a Kilo organization.
+  orbCustomerUserQuery: { query: orbCustomerQuery, scope: 'kilo_user_id = $1' },
+  microdollarJournalUserQuery: {
+    query: microdollarJournalQueries.user,
+    scope: 'kilo_user_id = $1',
+  },
+  microdollarJournalOrgQuery: {
+    query: microdollarJournalQueries.organization,
+    scope: 'organization_id = $1',
+  },
+  securityFindingUserQuery: { query: securityFindingQueries.user, scope: 'kilo_user_id = $1' },
+  securityFindingOrgQuery: {
+    query: securityFindingQueries.organization,
+    scope: 'organization_id = $1',
+  },
+  sourceEmbeddingUserQuery: { query: sourceEmbeddingQueries.user, scope: 'kilo_user_id = $1' },
+  sourceEmbeddingOrgQuery: {
+    query: sourceEmbeddingQueries.organization,
+    scope: 'organization_id = $1',
+  },
+  platformIntegrationUserQuery: {
+    query: platformIntegrationQueries.user,
+    scope: 'kilo_user_id = $1',
+  },
+  platformIntegrationOrgQuery: {
+    query: platformIntegrationQueries.organization,
+    scope: 'organization_id = $1',
+  },
+  externalUsageDailyUserQuery: {
+    query: externalUsageDailyQueries.user,
+    scope: 'kilo_user_id = $1',
+  },
+  externalUsageDailyOrgQuery: {
+    query: externalUsageDailyQueries.organization,
+    scope: 'organization_id = $1',
+  },
+  microdollarUsageHourlyUserQuery: {
+    query: microdollarUsageHourlyQueries.user,
+    scope: 'kilo_user_id = $1',
+  },
+  microdollarUsageHourlyOrgQuery: {
+    query: microdollarUsageHourlyQueries.organization,
+    scope: 'organization_id = $1',
+  },
+  usageDailyUserQuery: { query: usageDailyQueries.user, scope: 'kilo_user_id = $1' },
+  usageDailyOrgQuery: { query: usageDailyQueries.organization, scope: 'organization_id = $1' },
+  // No org counterpart, deliberately. See `userAuthProviderQuery` and `USER_ONLY_SOURCES`.
+  userAuthProviderUserQuery: { query: userAuthProviderQuery, scope: 'kilo_user_id = $1' },
+} as const satisfies Record<string, SourceQueryDefinition>;
+
+/**
+ * Every source query paired with its single-subject scoping predicate, including the
+ * profile row that is not an owned-row warehouse query.
+ */
+export const sourceQueryDefinitions = {
+  ...warehouseSourceDefinitions,
+  warehouseProfileQuery: { query: warehouseProfileQuery, scope: 'user_id = $1' },
+} as const satisfies Record<string, SourceQueryDefinition>;
+
+function pickDefinitionField<
+  Definitions extends Record<string, SourceQueryDefinition>,
+  Field extends keyof SourceQueryDefinition,
+>(definitions: Definitions, field: Field): Record<keyof Definitions, SourceQueryDefinition[Field]> {
+  return Object.fromEntries(
+    Object.entries(definitions).map(([name, definition]) => [name, definition[field]])
+  ) as Record<keyof Definitions, SourceQueryDefinition[Field]>;
+}
+
+/**
  * Owned-row warehouse queries, both subject variants of each.
  *
  * The user variant filters on `kilo_user_id = $1` and returns everything that person
@@ -2325,52 +2463,14 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
  * `userQuery` is scoped differently (`id = $1`, the user's own row rather than a row it
  * owns) and is not part of this map.
  */
-export const warehouseQueries = {
-  projectUserQuery: projectQueries.user,
-  projectOrgQuery: projectQueries.organization,
-  messageUserQuery: messageQueries.user,
-  messageOrgQuery: messageQueries.organization,
-  cliSessionUserQuery: cliSessionQueries.user,
-  cliSessionOrgQuery: cliSessionQueries.organization,
-  cloudAgentCodeReviewUserQuery: cloudAgentCodeReviewQueries.user,
-  cloudAgentCodeReviewOrgQuery: cloudAgentCodeReviewQueries.organization,
-  systemPromptUserQuery: systemPromptQueries.user,
-  systemPromptOrgQuery: systemPromptQueries.organization,
-  userPromptUserQuery: userPromptQueries.user,
-  userPromptOrgQuery: userPromptQueries.organization,
-  codeIndexingUserQuery: codeIndexingQueries.user,
-  codeIndexingOrgQuery: codeIndexingQueries.organization,
-  codeIndexingSearchUserQuery: codeIndexingSearchQueries.user,
-  codeIndexingSearchOrgQuery: codeIndexingSearchQueries.organization,
-  deploymentEventUserQuery: deploymentEventQueries.user,
-  deploymentEventOrgQuery: deploymentEventQueries.organization,
-  // No org counterpart, deliberately. See `enrichmentQuery` and `USER_ONLY_SOURCES`.
-  enrichmentUserQuery: enrichmentQuery,
-  // No org counterpart either. See `audienceQuery` and `USER_ONLY_SOURCES`.
-  audienceUserQuery: audienceQuery,
-  usageEnrichedUserQuery: usageEnrichedQueries.user,
-  usageEnrichedOrgQuery: usageEnrichedQueries.organization,
-  // No org counterpart: Orb has no notion of a Kilo organization.
-  orbCustomerUserQuery: orbCustomerQuery,
-  microdollarJournalUserQuery: microdollarJournalQueries.user,
-  microdollarJournalOrgQuery: microdollarJournalQueries.organization,
-  securityFindingUserQuery: securityFindingQueries.user,
-  securityFindingOrgQuery: securityFindingQueries.organization,
-  sourceEmbeddingUserQuery: sourceEmbeddingQueries.user,
-  sourceEmbeddingOrgQuery: sourceEmbeddingQueries.organization,
-  platformIntegrationUserQuery: platformIntegrationQueries.user,
-  platformIntegrationOrgQuery: platformIntegrationQueries.organization,
-  externalUsageDailyUserQuery: externalUsageDailyQueries.user,
-  externalUsageDailyOrgQuery: externalUsageDailyQueries.organization,
-  microdollarUsageHourlyUserQuery: microdollarUsageHourlyQueries.user,
-  microdollarUsageHourlyOrgQuery: microdollarUsageHourlyQueries.organization,
-  usageDailyUserQuery: usageDailyQueries.user,
-  usageDailyOrgQuery: usageDailyQueries.organization,
-  // No org counterpart, deliberately. See `userAuthProviderQuery` and `USER_ONLY_SOURCES`.
-  userAuthProviderUserQuery: userAuthProviderQuery,
-};
+export const warehouseQueries = pickDefinitionField(warehouseSourceDefinitions, 'query');
 
-export const sourceQueries = { ...warehouseQueries, warehouseProfileQuery };
+export const sourceQueries = pickDefinitionField(sourceQueryDefinitions, 'query');
+
+/**
+ * The single-subject scoping predicate each query in `sourceQueries` must contain.
+ */
+export const sourceQueryScopes = pickDefinitionField(sourceQueryDefinitions, 'scope');
 
 /**
  * Which of the tables an export wants are actually readable by it.
@@ -2568,81 +2668,3 @@ export async function findPresentWarehouseTables(
       .map(requirement => requirement.table)
   );
 }
-
-/**
- * The only predicates that scope a query to a single subject. `kilo_user_id = $1`
- * matches rows one user owns; `organization_id = $1` matches rows one organization
- * owns; `id = $1` and `user_id = $1` match the user's own profile row on the primary
- * and in the warehouse respectively, which name the same column differently.
- *
- * All four take the subject id as their sole bind parameter, and none can match SQL
- * NULL. That bounds each query to one subject. It does not make the subjects disjoint,
- * and is not meant to: work done in an organization's workspace belongs to both that
- * organization and the person who did it. What the predicates do guarantee is the one
- * direction that matters, that an organization export can never reach a member's
- * personal workspace, since those rows carry no organization. See `SCOPE_COLUMNS`.
- *
- * A closed set rather than a free string: a source scoped some other way cannot
- * declare its own predicate and pass the guard below on a technicality. Widening
- * this list is the deliberate, reviewable act that adding such a source requires.
- */
-export const SCOPE_PREDICATES = [
-  'kilo_user_id = $1',
-  'organization_id = $1',
-  'id = $1',
-  'user_id = $1',
-] as const;
-export type ScopePredicate = (typeof SCOPE_PREDICATES)[number];
-
-/**
- * The single-subject scoping predicate each query in `sourceQueries` must contain,
- * declared beside the queries themselves rather than left to be inferred from
- * which named export a query happens to live in. A query added to `sourceQueries`
- * without an entry here fails the coverage test below, so a new source can't ship
- * unscoped simply by landing outside `warehouseQueries`.
- *
- * Each source appears twice, once per subject, and the two must not agree: a query
- * named `*OrgQuery` scoped on `kilo_user_id` would export the wrong rows to the wrong
- * requester, which is the failure this table is here to make visible.
- */
-export const sourceQueryScopes: Record<keyof typeof sourceQueries, ScopePredicate> = {
-  projectUserQuery: 'kilo_user_id = $1',
-  projectOrgQuery: 'organization_id = $1',
-  messageUserQuery: 'kilo_user_id = $1',
-  messageOrgQuery: 'organization_id = $1',
-  cliSessionUserQuery: 'kilo_user_id = $1',
-  cliSessionOrgQuery: 'organization_id = $1',
-  cloudAgentCodeReviewUserQuery: 'kilo_user_id = $1',
-  cloudAgentCodeReviewOrgQuery: 'organization_id = $1',
-  systemPromptUserQuery: 'kilo_user_id = $1',
-  systemPromptOrgQuery: 'organization_id = $1',
-  userPromptUserQuery: 'kilo_user_id = $1',
-  userPromptOrgQuery: 'organization_id = $1',
-  codeIndexingUserQuery: 'kilo_user_id = $1',
-  codeIndexingOrgQuery: 'organization_id = $1',
-  codeIndexingSearchUserQuery: 'kilo_user_id = $1',
-  codeIndexingSearchOrgQuery: 'organization_id = $1',
-  deploymentEventUserQuery: 'kilo_user_id = $1',
-  deploymentEventOrgQuery: 'organization_id = $1',
-  enrichmentUserQuery: 'kilo_user_id = $1',
-  audienceUserQuery: 'kilo_user_id = $1',
-  usageEnrichedUserQuery: 'kilo_user_id = $1',
-  usageEnrichedOrgQuery: 'organization_id = $1',
-  orbCustomerUserQuery: 'kilo_user_id = $1',
-  microdollarJournalUserQuery: 'kilo_user_id = $1',
-  microdollarJournalOrgQuery: 'organization_id = $1',
-  securityFindingUserQuery: 'kilo_user_id = $1',
-  securityFindingOrgQuery: 'organization_id = $1',
-  sourceEmbeddingUserQuery: 'kilo_user_id = $1',
-  sourceEmbeddingOrgQuery: 'organization_id = $1',
-  platformIntegrationUserQuery: 'kilo_user_id = $1',
-  platformIntegrationOrgQuery: 'organization_id = $1',
-  externalUsageDailyUserQuery: 'kilo_user_id = $1',
-  externalUsageDailyOrgQuery: 'organization_id = $1',
-  microdollarUsageHourlyUserQuery: 'kilo_user_id = $1',
-  microdollarUsageHourlyOrgQuery: 'organization_id = $1',
-  usageDailyUserQuery: 'kilo_user_id = $1',
-  usageDailyOrgQuery: 'organization_id = $1',
-  userAuthProviderUserQuery: 'kilo_user_id = $1',
-  warehouseProfileQuery: 'user_id = $1',
-};

@@ -4,6 +4,7 @@ import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import {
   getModelNonTrainingProviderSlugsIndex,
   getProviderSlugsForModel,
+  getProviderSlugsForModels,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
 import {
   resolveOrganizationDefaultModelPolicy,
@@ -66,10 +67,19 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache', () => 
 }));
 jest.mock(
   '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server',
-  () => ({
-    getModelNonTrainingProviderSlugsIndex: jest.fn(async () => new Map()),
-    getProviderSlugsForModel: jest.fn(),
-  })
+  () => {
+    const getProviderSlugsForModel = jest.fn(async (_modelId: string) => new Set<string>());
+    return {
+      getModelNonTrainingProviderSlugsIndex: jest.fn(async () => new Map()),
+      getProviderSlugsForModel,
+      getProviderSlugsForModels: jest.fn(async (ids: readonly string[]) => {
+        const entries = await Promise.all(
+          ids.map(async id => [id, await getProviderSlugsForModel(id)] as const)
+        );
+        return new Map(entries);
+      }),
+    };
+  }
 );
 jest.mock('@kilocode/web-shared/lib/ai-gateway/unavailable-models', () => ({
   getConfiguredUnavailableModelIdSet: jest.fn(async () => new Set()),
@@ -161,12 +171,17 @@ describe('policyNeedsCandidateEvaluation', () => {
 });
 
 describe('collectDeniedAutoRoutingModelIds', () => {
+  beforeEach(() => {
+    jest.mocked(getModelNonTrainingProviderSlugsIndex).mockClear();
+  });
+
   it('returns no denials without loading when the policy cannot deny anything', async () => {
     await expect(collectDeniedAutoRoutingModelIds(policy(), 'efficient')).resolves.toEqual([]);
     expect(getCachedRoutingTable).not.toHaveBeenCalled();
+    expect(getModelNonTrainingProviderSlugsIndex).not.toHaveBeenCalled();
   });
 
-  it('prefilters known baseline exclusions outside a stale table without overriding the allow list', async () => {
+  it('prefilters exact catalog variants outside a stale table without overriding the pin', async () => {
     jest.mocked(getCachedRoutingTable).mockResolvedValue({
       routes: {
         'implementation/code_generation': [
@@ -178,23 +193,50 @@ describe('collectDeniedAutoRoutingModelIds', () => {
         ],
       },
     } as never);
-    jest.mocked(getProviderSlugsForModel).mockResolvedValue(new Set(['openai']));
+    jest
+      .mocked(getProviderSlugsForModels)
+      .mockClear()
+      .mockResolvedValueOnce(new Map([['openai/gpt-4o:free', new Set(['openai'])]]));
+    jest
+      .mocked(getProviderSlugsForModel)
+      .mockClear()
+      .mockResolvedValue(new Set(['openai']));
+    jest.mocked(getModelNonTrainingProviderSlugsIndex).mockResolvedValueOnce(
+      nonTrainingIndexOf({
+        'new/model:free': [],
+        'newer/model': ['provider'],
+        'newer/model:free': [],
+        'openai/gpt-4o:exacto': ['openai'],
+        'kilo-auto/frontier': ['virtual'],
+        'private-a1b2c3d4e5/model': ['provider'],
+      })
+    );
     const baseline = policy({
       memberGrant: { mode: 'organization_baseline' },
       requireModelInCurrentSnapshot: true,
       organizationModelAllowList: new Set(['openai/gpt-4o']),
-      organizationModelDenyList: ['openai/gpt-4o', 'unrelated/model', 'kilo-auto/frontier'],
+      organizationModelDenyList: ['openai/gpt-4o', 'unrelated/model'],
     });
 
     await expect(collectDeniedAutoRoutingModelIds(baseline, 'efficient')).resolves.toEqual([
       'new/model:free',
       'new/model',
       'unrelated/model',
+      'newer/model',
+      'newer/model:free',
     ]);
+    expect(getProviderSlugsForModels).toHaveBeenCalledTimes(1);
+    expect(getProviderSlugsForModels).toHaveBeenCalledWith(
+      expect.arrayContaining(['openai/gpt-4o:free'])
+    );
+    expect(getProviderSlugsForModel).not.toHaveBeenCalled();
   });
 
-  it('prefilters known exclusions without a cached table and still checks unknown picks', async () => {
+  it('prefilters the catalog for an empty pin without a cached table and still checks unknown picks', async () => {
     jest.mocked(getCachedRoutingTable).mockResolvedValue(null);
+    jest
+      .mocked(getModelNonTrainingProviderSlugsIndex)
+      .mockResolvedValueOnce(nonTrainingIndexOf({ 'catalog/model:free': [] }));
     const baseline = policy({
       memberGrant: { mode: 'organization_baseline' },
       organizationModelAllowList: new Set(),
@@ -202,13 +244,123 @@ describe('collectDeniedAutoRoutingModelIds', () => {
     });
     await expect(collectDeniedAutoRoutingModelIds(baseline, 'frontier')).resolves.toEqual([
       'unrelated/model',
+      'catalog/model:free',
+      'catalog/model',
     ]);
     await expect(deniedAutoRoutingCandidates(baseline, ['new/model'])).resolves.toEqual([
       'new/model',
     ]);
   });
 
-  it('denies platform routing-table candidates outside the member grant', async () => {
+  it('keeps table and historical exclusions if the catalog lookup fails', async () => {
+    jest.mocked(getCachedRoutingTable).mockResolvedValue({
+      routes: { 'implementation/code_generation': [{ model: 'table/model:free' }] },
+    } as never);
+    jest
+      .mocked(getModelNonTrainingProviderSlugsIndex)
+      .mockRejectedValueOnce(new Error('catalog unavailable'));
+    const baseline = policy({
+      memberGrant: { mode: 'organization_baseline' },
+      organizationModelAllowList: new Set(),
+      organizationModelDenyList: ['historical/model'],
+    });
+
+    await expect(collectDeniedAutoRoutingModelIds(baseline, 'efficient')).resolves.toEqual([
+      'table/model:free',
+      'historical/model',
+    ]);
+  });
+
+  it('uses only historical denials outside the table when no pin is stored', async () => {
+    jest.mocked(getCachedRoutingTable).mockResolvedValue(null);
+    const baseline = policy({
+      memberGrant: { mode: 'organization_baseline' },
+      organizationModelDenyList: ['historical/model'],
+    });
+
+    await expect(collectDeniedAutoRoutingModelIds(baseline, 'efficient')).resolves.toEqual([
+      'historical/model',
+    ]);
+    expect(getModelNonTrainingProviderSlugsIndex).not.toHaveBeenCalled();
+  });
+
+  it('bounds speculative pin checks without truncating the actual routing table', async () => {
+    const table = Array.from({ length: 80 }, (_, i) => `table/model-${i}`);
+    jest.mocked(getCachedRoutingTable).mockResolvedValue({
+      routes: { 'implementation/code_generation': table.map(model => ({ model })) },
+    } as never);
+    const catalog = Array.from({ length: 1000 }, (_, i) => `catalog/model-${i}:free`);
+    jest
+      .mocked(getModelNonTrainingProviderSlugsIndex)
+      .mockResolvedValueOnce(new Map(catalog.map(id => [id, new Set<string>()])));
+    const getDecision = jest.fn(async () => ({
+      allowed: false,
+      denialSource: 'organization_model' as const,
+    }));
+    const denied = await collectDeniedAutoRoutingModelIds(
+      policy({
+        memberGrant: { mode: 'organization_baseline' },
+        organizationModelAllowList: new Set(),
+        organizationModelDenyList: ['history/model'],
+      }),
+      'efficient',
+      { getDecision, getDirectByokCatalogModelIds: async () => new Set<string>() }
+    );
+    expect(denied).toEqual(
+      expect.arrayContaining([...table, 'history/model', 'catalog/model-0:free'])
+    );
+    expect(denied.length).toBeLessThanOrEqual(table.length + 64);
+    expect(getDecision).toHaveBeenCalledTimes(denied.length);
+  });
+
+  it('prefilters inherited off-table denials without overriding selected model or provider grants', async () => {
+    jest.mocked(getCachedRoutingTable).mockResolvedValue(null);
+    jest
+      .mocked(getProviderSlugsForModel)
+      .mockImplementation(async id => new Set([id === 'other/granted' ? 'other' : 'openai']));
+    const selected = policy({
+      requireModelInCurrentSnapshot: true,
+      organizationModelDenyList: ['openai/blocked', 'openai/granted', 'other/granted'],
+      memberGrant: {
+        mode: 'selected',
+        includeOrganizationBaseline: true,
+        modelAllowList: new Set(['openai/granted']),
+        providerAllowList: new Set(['other']),
+      },
+    });
+
+    await expect(collectDeniedAutoRoutingModelIds(selected, 'efficient')).resolves.toEqual([
+      'openai/blocked',
+    ]);
+    expect(getModelNonTrainingProviderSlugsIndex).not.toHaveBeenCalled();
+  });
+
+  it('checks off-table exclusions for selected grants that inherit the pin', async () => {
+    jest.mocked(getCachedRoutingTable).mockResolvedValue(null);
+    jest.mocked(getModelNonTrainingProviderSlugsIndex).mockResolvedValueOnce(
+      nonTrainingIndexOf({
+        'openai/blocked': ['openai'],
+        'openai/granted': ['openai'],
+        'openai/pinned': ['openai'],
+      })
+    );
+    jest.mocked(getProviderSlugsForModel).mockResolvedValue(new Set(['openai']));
+    const selected = policy({
+      requireModelInCurrentSnapshot: true,
+      organizationModelAllowList: new Set(['openai/pinned']),
+      memberGrant: {
+        mode: 'selected',
+        includeOrganizationBaseline: true,
+        modelAllowList: new Set(['openai/granted']),
+        providerAllowList: new Set(),
+      },
+    });
+    await expect(collectDeniedAutoRoutingModelIds(selected, 'efficient')).resolves.toEqual([
+      'openai/blocked',
+    ]);
+  });
+
+  it('denies platform routing-table candidates outside a standalone member grant', async () => {
     jest.mocked(getCachedRoutingTable).mockResolvedValue({
       routes: {
         'implementation/code_generation': [
@@ -222,6 +374,7 @@ describe('collectDeniedAutoRoutingModelIds', () => {
     await expect(
       collectDeniedAutoRoutingModelIds(
         policy({
+          organizationModelAllowList: new Set(),
           memberGrant: {
             mode: 'selected',
             includeOrganizationBaseline: false,
@@ -232,6 +385,7 @@ describe('collectDeniedAutoRoutingModelIds', () => {
         'efficient'
       )
     ).resolves.toEqual(['openai/gpt-5']);
+    expect(getModelNonTrainingProviderSlugsIndex).not.toHaveBeenCalled();
   });
 
   it('ignores the organization deny list for an unrestricted grant without loading candidates', async () => {
@@ -651,12 +805,8 @@ describe('collectDataCollectionRequiredAutoRoutingModelIds', () => {
         pricing: [
           {
             start_context_length: 0,
-            pricing: {
-              prompt_per_million: 1,
-              completion_per_million: 2,
-              input_cache_read_per_million: null,
-              input_cache_write_per_million: null,
-            },
+            input: 1,
+            output: 2,
           },
         ],
         may_train_on_prompts: false,
@@ -1326,7 +1476,17 @@ describe('deniedAutoRoutingCandidates policy exemptions', () => {
         ])
       ).resolves.toEqual(['other/model']);
       jest.mocked(getCachedRoutingTable).mockResolvedValueOnce(null);
+      jest.mocked(getModelNonTrainingProviderSlugsIndex).mockResolvedValueOnce(new Map());
       await expect(collectDeniedAutoRoutingModelIds(baseline, 'frontier')).resolves.toEqual([]);
+      jest.mocked(getCachedRoutingTable).mockResolvedValueOnce(null);
+      jest
+        .mocked(getModelNonTrainingProviderSlugsIndex)
+        .mockResolvedValueOnce(
+          nonTrainingIndexOf({ [custom]: ['provider'], [bespoke]: ['provider'], 'other/model': [] })
+        );
+      await expect(
+        collectDeniedAutoRoutingModelIds({ ...baseline, organizationModelDenyList: [] }, 'frontier')
+      ).resolves.toEqual(['other/model']);
     } finally {
       jest.mocked(getDirectByokModel).mockResolvedValue(null);
       await deleteCustomLlmForTest(custom);

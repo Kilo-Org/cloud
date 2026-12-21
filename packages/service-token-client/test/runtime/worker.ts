@@ -51,7 +51,13 @@ export default {
       return new Response('ok');
     }
     if (url.pathname === '/calls') return Response.json(calls);
-    const client = (tokens ??= createWorkerServiceTokens(env.STS));
+    const client = (tokens ??= createWorkerServiceTokens(env.STS, {
+      brokerProof: {
+        key: 'synthetic-service-token-client-runtime-key',
+        caller: 'test-worker',
+        environment: 'development',
+      },
+    }));
     // `audiences` is a comma list; one request reads them together, as a handler does.
     const audiences = (url.searchParams.get('audiences') ?? 'web').split(',');
     try {

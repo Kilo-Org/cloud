@@ -17,7 +17,14 @@ export type UtsTicketRedeemerBinding = {
     audience: string,
     purpose: string,
     resource: string | null,
-    includeSourceExpiry?: boolean
+    includeSourceExpiry?: boolean,
+    /**
+     * STS token authorizing the binding caller for `uts:tickets.redeem`. UTS enforces STS
+     * admission with `expectedCaller` set to this binding Worker's name, so production calls
+     * require a token minted for this caller's workload and scope. Only deployments without STS
+     * may omit it; a missing or caller-mismatched token is refused on the UTS side.
+     */
+    auth?: unknown
   ): Promise<unknown>;
 };
 
@@ -49,7 +56,11 @@ export const UTS_TICKET_REDEEM_TIMEOUT_MS = 5_000;
 
 /**
  * Redeems `ticket` for exactly `expected`, with the source expiry when UTS provides it.
- * The RPC deadline bounds a hung binding, and even late answers are disposed.
+ * Pass a caller-matched STS token as `auth` in deployments that enforce STS admission; an
+ * omitted or caller-mismatched token is refused by UTS and surfaces as
+ * `{ kind: 'unavailable', retryable: false }`, so unauthenticated redemption fails
+ * non-retryably. Omit `auth` only for deployments without STS (local development binding-only
+ * calls). The RPC deadline bounds a hung binding, and even late answers are disposed.
  */
 export async function redeemUtsTicket(
   binding: UtsTicketRedeemerBinding,
@@ -58,10 +69,26 @@ export async function redeemUtsTicket(
     audience: string;
     purpose: UtsTicketPurpose;
     resource: string;
-  }
+  },
+  /**
+   * STS token minted for this binding Worker's caller identity and the `uts:tickets.redeem`
+   * scope. Required when the backing UTS service enforces STS admission; a missing, malformed,
+   * or wrong-caller token is refused and mapped to `{ kind: 'unavailable', retryable: false }`.
+   */
+  auth?: string
 ): Promise<UtsTicketRedemption> {
   const timed = await raceRpcCall(
-    () => binding.redeem(ticket, expected.audience, expected.purpose, expected.resource, true),
+    () =>
+      auth === undefined
+        ? binding.redeem(ticket, expected.audience, expected.purpose, expected.resource, true)
+        : binding.redeem(
+            ticket,
+            expected.audience,
+            expected.purpose,
+            expected.resource,
+            true,
+            auth
+          ),
     TicketRedeemResultSchema,
     UTS_TICKET_REDEEM_TIMEOUT_MS
   );

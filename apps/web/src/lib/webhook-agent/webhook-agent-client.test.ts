@@ -234,14 +234,14 @@ describe('webhook agent client sandbox allocation forwarding', () => {
       sandboxAllocation: 'cloudflare-containers-standard-4',
     });
     await updateWorkerTrigger('user-1', undefined, 'trigger', {
-      sandboxAllocation: 'vercel-large',
+      sandboxAllocation: 'aws-ec2-8g',
     });
 
     expect(JSON.parse(String(fetchSpy.mock.calls[0]?.[1]?.body))).toMatchObject({
       sandboxAllocation: 'cloudflare-containers-standard-4',
     });
     expect(JSON.parse(String(fetchSpy.mock.calls[1]?.[1]?.body))).toEqual({
-      sandboxAllocation: 'vercel-large',
+      sandboxAllocation: 'aws-ec2-8g',
     });
   });
 

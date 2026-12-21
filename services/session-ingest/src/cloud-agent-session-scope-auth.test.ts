@@ -40,6 +40,7 @@ vi.mock('./dos/SessionAccessCacheDO', () => ({ getSessionAccessCacheDO: vi.fn() 
 const { app } = await import('./app');
 
 const env = {
+  STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
   STS: testSts({ INTERNAL_API_SECRET: 'valid-internal-secret' }),
 } as never;
 
@@ -99,9 +100,18 @@ describe('Cloud Agent session scope internal authentication', () => {
       const get = vi.fn();
       const response = await app.request(
         '/internal/cloud-agent/v1/session',
-        { method: 'POST', headers: { Authorization: 'Bearer valid-user-token' } },
-        { WORKER_ENV: mode, STS: testSts({ INTERNAL_API_SECRET: get }) },
-        { props: { caller: 'cloud-agent-next' } } as never
+        {
+          method: 'POST',
+          headers: { Authorization: 'Bearer valid-user-token' },
+        },
+        {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          WORKER_ENV: mode,
+          STS: testSts({ INTERNAL_API_SECRET: get }),
+        },
+        {
+          props: { caller: 'cloud-agent-next' },
+        } as never
       );
       expect(response.status).toBe(204);
       expect(get).not.toHaveBeenCalled();
@@ -111,9 +121,15 @@ describe('Cloud Agent session scope internal authentication', () => {
   it('still refuses the right binding without a user JWT', async () => {
     const response = await app.request(
       '/internal/cloud-agent/v1/session',
-      { method: 'POST' },
-      { WORKER_ENV: 'production' } as never,
-      { props: { caller: 'cloud-agent-next' } } as never
+      {
+        method: 'POST',
+      },
+      {
+        WORKER_ENV: 'production',
+      } as never,
+      {
+        props: { caller: 'cloud-agent-next' },
+      } as never
     );
     expect(response.status).toBe(401);
   });
@@ -121,12 +137,18 @@ describe('Cloud Agent session scope internal authentication', () => {
   it('refuses an unauthorized binding before user JWT storage work', async () => {
     const response = await app.request(
       '/internal/cloud-agent/v1/session',
-      { method: 'POST', headers: { Authorization: 'Bearer valid-user-token' } },
       {
+        method: 'POST',
+        headers: { Authorization: 'Bearer valid-user-token' },
+      },
+      {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         WORKER_ENV: 'production',
         STS: testSts({ INTERNAL_API_SECRET: 'valid-internal-secret' }),
       } as never,
-      { props: { caller: 'web' } } as never
+      {
+        props: { caller: 'web' },
+      } as never
     );
     expect(response.status).toBe(401);
     expect(jwtAuth.kiloJwtAuthMiddleware).not.toHaveBeenCalled();
@@ -136,8 +158,14 @@ describe('Cloud Agent session scope internal authentication', () => {
     const get = vi.fn();
     const response = await app.request(
       '/internal/cloud-agent/v1/session',
-      { method: 'POST', headers: { 'X-Internal-Secret': 'valid-internal-secret' } },
-      { STS: testSts({ INTERNAL_API_SECRET: get }) }
+      {
+        method: 'POST',
+        headers: { 'X-Internal-Secret': 'valid-internal-secret' },
+      },
+      {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        STS: testSts({ INTERNAL_API_SECRET: get }),
+      }
     );
     expect(response.status).toBe(401);
     expect(jwtAuth.kiloJwtAuthMiddleware).toHaveBeenCalledOnce();
@@ -149,22 +177,17 @@ describe('Cloud Agent session scope internal authentication', () => {
     async props => {
       const response = await app.request(
         '/internal/session/ses_12345678901234567890123456/export',
-        { headers: { 'X-Internal-Secret': 'valid-internal-secret' } },
-        { WORKER_ENV: 'production' } as never,
-        { props } as never
+        {
+          headers: { 'X-Internal-Secret': 'valid-internal-secret' },
+        },
+        {
+          WORKER_ENV: 'production',
+        } as never,
+        {
+          props,
+        } as never
       );
       expect(response.status).toBe(401);
     }
   );
-
-  it('checks the export user header after admitting the binding', async () => {
-    const response = await app.request(
-      '/internal/session/ses_12345678901234567890123456/export',
-      {},
-      { WORKER_ENV: 'production' } as never,
-      { props: { caller: 'cloud-agent-next' } } as never
-    );
-    expect(response.status).toBe(400);
-    await expect(response.json()).resolves.toMatchObject({ error: 'Missing X-Kilo-User-Id' });
-  });
 });

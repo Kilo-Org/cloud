@@ -148,8 +148,8 @@ readers.
 
 Add only numeric measures (counts and sums of tokens, cost or time) that:
 
-- Are computable from the source tables. Only missing hours are built, so
-  existing hours keep the column default until `rebuildUsageHourlyHour`
+- Are computable from the source tables. Only missing hours and hours marked for
+  late-arrival repair are built, so existing hours keep the column default until `rebuildUsageHourlyHour`
   rebuilds them; readers must not rely on the measure before that.
 - Sum from hours to days: store an average as a sum and a count, like
   `latency_ms_sum` and `latency_count`. Distinct counts and percentiles need a

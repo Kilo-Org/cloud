@@ -4,10 +4,11 @@ import type {
   RefreshWorktreeChangesOutput,
   WorktreeChangesSnapshot,
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
-import type { EventQueries } from '../../session/queries/index.js';
+import type { SessionEventQueries } from './event-queries.js';
 import { ingestKiloSessionId } from '../../sandbox-session/control-plane-ingest.js';
 import type { SessionMetadata } from '../../persistence/session-metadata.js';
 import {
+  classifyWorktreeChangesEvent,
   createWorktreeChanges,
   worktreeChangesContext,
 } from '../../sandbox-session/worktree-changes.js';
@@ -40,7 +41,7 @@ export type SharedWorktreeChangesPeer = Pick<
 export type ControlPlaneWorktreeChangesDeps = {
   storage: DurableObjectStorage;
   sessionId: SessionId;
-  eventQueries: EventQueries;
+  eventQueries: SessionEventQueries;
   broadcast: (event: StoredEvent) => void;
   getMetadata: () => SessionMetadata | null;
   /** The registered route directory, set at registration (spec §3). */
@@ -61,6 +62,7 @@ export type ControlPlaneWorktreeChangesDeps = {
  */
 export function createControlPlaneWorktreeChanges(deps: ControlPlaneWorktreeChangesDeps) {
   let seededWorktree: string | undefined;
+  const seeding = new Map<string, Promise<void>>();
   function context() {
     const metadata = deps.getMetadata();
     if (metadata === null) return null;
@@ -135,18 +137,40 @@ export function createControlPlaneWorktreeChanges(deps: ControlPlaneWorktreeChan
     waitUntil: deps.waitUntil,
   });
 
+  function seedLegacyWorktree(
+    current: NonNullable<ReturnType<typeof context>>,
+    peer: SharedWorktreeChangesPeer
+  ): Promise<void> {
+    const worktreeId = current.worktreeId;
+    if (!worktreeId) return Promise.resolve();
+    const pending = seeding.get(worktreeId);
+    if (pending) return pending;
+    const promise = (async () => {
+      const saved = manager.saved();
+      if (saved !== undefined) {
+        await peer.getWorktreeChanges({ context: current, saved });
+        deps.storage.transactionSync(() => manager.purge());
+      }
+      seededWorktree = worktreeId;
+    })();
+    seeding.set(worktreeId, promise);
+    const settle = () => {
+      if (seeding.get(worktreeId) === promise) seeding.delete(worktreeId);
+    };
+    void promise.then(settle, settle);
+    return promise;
+  }
+
   async function shared<T>(
     current: NonNullable<ReturnType<typeof context>>,
     operation: (peer: SharedWorktreeChangesPeer, input: SharedWorktreeChangesInput) => Promise<T>
   ): Promise<T> {
     const peer = deps.getSharedPeer(current.sandboxId);
     if (!peer) throw new Error('Sandbox is not available');
-    const result = await operation(peer, {
-      context: current,
-      saved: seededWorktree === current.worktreeId ? undefined : manager.saved(),
-    });
-    seededWorktree = current.worktreeId;
-    return result;
+    if (current.worktreeId && seededWorktree !== current.worktreeId) {
+      await seedLegacyWorktree(current, peer);
+    }
+    return operation(peer, { context: current, saved: undefined });
   }
 
   return {
@@ -180,7 +204,7 @@ export function createControlPlaneWorktreeChanges(deps: ControlPlaneWorktreeChan
     async refresh(): Promise<RefreshWorktreeChangesOutput> {
       const result = await manager.refresh();
       const current = context();
-      if (current?.worktreeId && result.status !== 'refreshed') {
+      if (current?.worktreeId && result.status !== 'refreshed' && result.snapshot === null) {
         const saved = await shared(current, (peer, input) => peer.getWorktreeChanges(input));
         return { ...result, snapshot: saved.snapshot };
       }
@@ -191,6 +215,7 @@ export function createControlPlaneWorktreeChanges(deps: ControlPlaneWorktreeChan
      * (a different id) must never start a capture for this session.
      */
     onEvent(type: string, properties: Record<string, unknown>): void {
+      if (classifyWorktreeChangesEvent(type) === null) return;
       manager.onEvent(context(), ingestKiloSessionId(type, properties), type, properties);
     },
     /** A wrapper outcome has no session id of its own; it belongs to this route. */

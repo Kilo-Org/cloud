@@ -68,8 +68,7 @@ Publication requires these approved and provisioned resources:
 
 The admission job reads `runtime-targets.json` through the GitHub API for the exact source SHA and
 requires downloaded/runtime-free for every target. Preinstalled and all-in-one selections are rejected.
-BYOC Vercel startup uses the same published release. Every
-eligible successful main-push CI run publishes its exact-SHA handoff, even without runtime changes.
+Every eligible successful main-push CI run publishes its exact-SHA handoff, even without runtime changes.
 The publisher reuses a verified cached base when its inputs have not changed.
 
 A manual `workflow_dispatch` run accepts an exact main SHA and requires a successful trusted CI push

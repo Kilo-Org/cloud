@@ -1,6 +1,6 @@
-import { createRequire } from 'node:module';
 import { cloudflareTest } from '@cloudflare/vitest-plugin';
 import { defineConfig } from 'vitest/config';
+import { pgCjsDependenciesPlugin } from './test/helpers/pg-cjs-plugin.js';
 import { FAKE_DOWNLOADED_RUNTIME_ENV } from './test/integration/helpers/fake-runtime-env.js';
 
 /**
@@ -17,6 +17,17 @@ const GIT_TOKEN_SERVICE_RPC_STUB = `
         name: 'GitHubTokenGenerationError',
         status: 403,
       });
+    }
+
+    // The managed lookup refuses as the deployed service does for an owner with no installation.
+    async getCloudAgentAuthForRepo(params) {
+      return params.githubRepo === 'o/ambiguous'
+        ? {
+            success: false,
+            reason: 'no_installation_found',
+            rejectionProvenance: 'ambiguous_eligible_installations',
+          }
+        : { success: false, reason: 'no_installation_found', rejectionProvenance: 'managed_lookup_miss' };
     }
   }
 `;
@@ -37,18 +48,7 @@ const GIT_COMMIT_SIGNER_STUB = `
 // Use cloudflare:test utilities: env, runInDurableObject, createMessageBatch, etc.
 export default defineConfig({
   plugins: [
-    {
-      name: 'fix-pg-cjs-dependencies',
-      enforce: 'pre',
-      resolveId(source: string, importer?: string) {
-        if (importer === undefined) return undefined;
-        if (source === 'pg-protocol') {
-          return createRequire(importer).resolve('pg-protocol/dist/index.js');
-        }
-        if (source === 'pg-pool') return createRequire(importer).resolve(source);
-        return undefined;
-      },
-    },
+    pgCjsDependenciesPlugin(),
     cloudflareTest({
       wrangler: {
         // Use the test-specific wrangler config with only the Durable Objects

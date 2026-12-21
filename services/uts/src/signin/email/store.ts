@@ -373,6 +373,7 @@ export async function verifyEmailCode(
       email: proof.email,
       returnTo: proof.returnTo,
       turnstilePassed: proof.turnstilePassed,
+      bound,
       ...(proof.mailboxRecovery === null ? {} : { mailboxRecovery: proof.mailboxRecovery }),
     };
   return finishEmailSignIn(tx, input, proof, 'email_code', undefined, sso);
@@ -416,7 +417,7 @@ export async function completeEmailLink(
   if (proof.mailboxRecovery !== null && (!bound || !input.redeemOnly))
     return { outcome: 'invalid_link' };
   if (!input.otherBrowser && !bound) {
-    return { outcome: 'confirm_other_browser', returnTo: proof.returnTo };
+    return { outcome: 'confirm_other_browser', email: proof.email, returnTo: proof.returnTo };
   }
   // A link confirmed in another browser never follows the starter's stored return path (it may
   // name that browser's device code): it lands on the signed-in path, as an unbound code entry
@@ -432,6 +433,7 @@ export async function completeEmailLink(
       email: proof.email,
       returnTo,
       turnstilePassed: proof.turnstilePassed,
+      bound,
       ...(proof.mailboxRecovery === null ? {} : { mailboxRecovery: proof.mailboxRecovery }),
     };
   return finishEmailSignIn(tx, input, { ...proof, returnTo }, 'email_link', undefined, sso);

@@ -131,6 +131,20 @@ describe('kiloApiUtsProcedurePolicy', () => {
   });
 
   test.each([
+    'publicReports.getLeaderboardModelProviderUsage',
+    'publicReports.getLeaderboardModelUsage',
+    'publicReports.getLeaderboardProviderRace',
+    'publicReports.listOssSponsors',
+  ])('a signed organization can call the global public report %s', async path => {
+    const policy = kiloApiUtsProcedurePolicy(single('query', path, {}), KILO_API_MCP_CALL_SCOPE);
+    if (policy === undefined || !('scope' in policy)) throw new Error('Expected invoke policy');
+    await expect(policy.acceptsOrganization?.(null)).resolves.toBe(true);
+    await expect(
+      policy.acceptsOrganization?.('abcdefab-0000-4000-8000-000000000001')
+    ).resolves.toBe(true);
+  });
+
+  test.each([
     ['mutation', 'agentProfiles.create'],
     ['query', 'agentProfiles.list'],
     ['query', 'user.getContextBalance'],
@@ -462,6 +476,25 @@ describe('kiloApiUtsProcedurePolicy', () => {
     );
     expect(policy).toMatchObject({
       scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+      organizationId,
+    });
+  });
+
+  test.each([
+    ['query', 'autoRouting.listCustomRouters', KILO_API_UTS_SCOPES.autoRoutingRead],
+    ['query', 'autoRouting.getCustomRouter', KILO_API_UTS_SCOPES.autoRoutingRead],
+    ['query', 'autoRouting.getMode', KILO_API_UTS_SCOPES.autoRoutingRead],
+    ['query', 'autoRouting.getPlatformMeasurements', KILO_API_UTS_SCOPES.autoRoutingRead],
+    ['mutation', 'autoRouting.createCustomRouter', KILO_API_UTS_SCOPES.autoRoutingWrite],
+    ['mutation', 'autoRouting.updateCustomRouter', KILO_API_UTS_SCOPES.autoRoutingWrite],
+    ['mutation', 'autoRouting.deleteCustomRouter', KILO_API_UTS_SCOPES.autoRoutingWrite],
+    ['mutation', 'autoRouting.registerClientEntry', KILO_API_UTS_SCOPES.autoRoutingWrite],
+    ['mutation', 'autoRouting.removeClientEntry', KILO_API_UTS_SCOPES.autoRoutingWrite],
+    ['mutation', 'autoRouting.setMode', KILO_API_UTS_SCOPES.autoRoutingWrite],
+  ] as const)('%s %s binds the verified tenant', (kind, path, scope) => {
+    const organizationId = crypto.randomUUID();
+    expect(kiloApiUtsProcedurePolicy(calls(kind, path), null, organizationId)).toMatchObject({
+      scope,
       organizationId,
     });
   });

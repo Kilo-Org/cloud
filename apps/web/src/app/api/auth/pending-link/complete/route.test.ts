@@ -111,7 +111,7 @@ describe('/api/auth/pending-link/complete', () => {
     mockGetPending.mockResolvedValue(liveRow);
     mockSession.mockResolvedValue({ user: sessionUser, webSessionId: 'web-session-1' } as never);
     mockIsLive.mockResolvedValue(true);
-    mockAuthorize.mockResolvedValue(null);
+    mockAuthorize.mockResolvedValue({ refusal: null, ssoAuthority: null });
     mockConsumeCode.mockResolvedValue('ok');
   });
 
@@ -170,13 +170,14 @@ describe('/api/auth/pending-link/complete', () => {
     expect(mockComplete).not.toHaveBeenCalled();
   });
 
-  it('POST refuses a foreign Origin without attaching', async () => {
-    const response = await POST(
-      new Request(completeUrl, {
-        method: 'POST',
-        headers: { Origin: 'https://evil.example', Host: appHost },
-      })
-    );
+  it.each<[string, Record<string, string>]>([
+    ['a foreign Origin', { Origin: 'https://evil.example', Host: appHost }],
+    [
+      'a cross-site Fetch Metadata report',
+      { Origin: appOrigin, Host: appHost, 'Sec-Fetch-Site': 'cross-site' },
+    ],
+  ])('POST refuses %s without attaching', async (_label, headers) => {
+    const response = await POST(new Request(completeUrl, { method: 'POST', headers }));
 
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({ error: 'INVALID_ORIGIN' });
@@ -239,7 +240,7 @@ describe('/api/auth/pending-link/complete', () => {
       '123456',
       CHALLENGE_ID
     );
-    expect(mockComplete).toHaveBeenCalledWith('secret-1', 'user-1');
+    expect(mockComplete).toHaveBeenCalledWith('secret-1', 'user-1', null);
     expect(mockClearCookie).toHaveBeenCalled();
   });
 
@@ -284,7 +285,7 @@ describe('/api/auth/pending-link/complete', () => {
   });
 
   it('POST refuses a link that the single sign-on policy forbids, without spending the code', async () => {
-    mockAuthorize.mockResolvedValue('ssoLinkNotAllowed');
+    mockAuthorize.mockResolvedValue({ refusal: 'ssoLinkNotAllowed', ssoAuthority: null });
 
     const response = await postComplete(codeProof);
 
@@ -298,7 +299,7 @@ describe('/api/auth/pending-link/complete', () => {
 
   it('POST refuses an explicit link when SSO became required after the link started', async () => {
     mockGetPending.mockResolvedValue(explicitRow);
-    mockAuthorize.mockResolvedValue('ssoLinkNotAllowed');
+    mockAuthorize.mockResolvedValue({ refusal: 'ssoLinkNotAllowed', ssoAuthority: null });
 
     const response = await postComplete();
 

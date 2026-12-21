@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { AWS_EC2_OPTIONAL_IMAGE_ID_PATTERN } from '../../../../packages/worker-utils/src/aws-patterns.ts';
 
 const template = JSON.parse(readFileSync(new URL('template.ec2.json', import.meta.url), 'utf8'));
+const publicResolvers = JSON.parse(
+  readFileSync(new URL('../../../sandbox-egress/public-resolvers.json', import.meta.url), 'utf8')
+);
 const resources = template.Resources;
 const statements = role =>
   Object.fromEntries(
@@ -82,6 +86,23 @@ test('sandboxes have no route, AWS DNS or AWS identity, only the stack proxy', (
     assert.deepEqual(Properties.GroupId, { Ref: 'ProxySecurityGroup' });
     assert.deepEqual(Properties.SourceSecurityGroupId, { Ref: 'HostSecurityGroup' });
   }
+});
+
+test('proxy DNS egress and image resolver script match the canonical public resolvers', () => {
+  assert.ok(publicResolvers.length > 0);
+  const proxyEgress = resources.ProxySecurityGroup.Properties.SecurityGroupEgress;
+  const dnsRules = proxyEgress
+    .filter(rule => rule.FromPort === 53 || rule.ToPort === 53)
+    .map(rule => `${rule.IpProtocol}/${rule.FromPort}-${rule.ToPort}@${rule.CidrIp}`)
+    .sort();
+  const expectedRules = publicResolvers
+    .flatMap(address => [`udp/53-53@${address}/32`, `tcp/53-53@${address}/32`])
+    .sort();
+  assert.deepEqual(dnsRules, expectedRules);
+
+  const pinResolver = readFileSync(new URL('ec2-image/pin-resolver', import.meta.url), 'utf8');
+  const nameservers = [...pinResolver.matchAll(/nameserver ([0-9.]+)/g)].map(match => match[1]);
+  assert.deepEqual(nameservers, publicResolvers);
 });
 
 test('the stack permits only the approved sandbox size tiers', () => {
@@ -321,6 +342,21 @@ test('both stack IAM roles attach an optional permissions boundary when supplied
   };
   assert.deepEqual(resources.ProxyRole.Properties.PermissionsBoundary, expectedBoundary);
   assert.deepEqual(resources.ControllerRole.Properties.PermissionsBoundary, expectedBoundary);
+});
+
+test('the AMI override parameters use the shared optional image ID pattern', () => {
+  for (const name of ['HostAmiId', 'ProxyAmiId']) {
+    const parameter = template.Parameters[name];
+    assert.equal(parameter.AllowedPattern, AWS_EC2_OPTIONAL_IMAGE_ID_PATTERN);
+    // CloudFormation requires AllowedPattern to match the entire parameter value.
+    const accepts = value => new RegExp(`^(?:${parameter.AllowedPattern})$`).test(value);
+    assert.ok(accepts(''), 'empty override');
+    assert.ok(accepts('ami-0123abcd'), '8 hex characters');
+    assert.ok(accepts('ami-0123456789abcdef0'), '17 hex characters');
+    for (const length of [9, 12, 16]) {
+      assert.ok(!accepts(`ami-${'a'.repeat(length)}`), `${length} hex characters`);
+    }
+  }
 });
 
 test('the permissions boundary parameter accepts managed and customer-managed policy ARNs or empty', () => {

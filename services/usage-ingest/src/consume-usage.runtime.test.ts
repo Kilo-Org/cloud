@@ -2,7 +2,12 @@ import { createServer } from 'node:http';
 import { setTimeout } from 'node:timers/promises';
 import { createTestHarness } from 'wrangler';
 import { expect, it, vi } from 'vitest';
-import { STS_STAND_IN_TOKEN, stsStandIn, stsStandInToken } from './sts-stand-in.test-fixture';
+import {
+  STS_STAND_IN_BROKER_KEY,
+  STS_STAND_IN_TOKEN,
+  stsStandIn,
+  stsStandInToken,
+} from './sts-stand-in.test-fixture';
 import { toUsageRecordWireBody } from '@kilocode/usage-contracts';
 import { usage } from './usage.test-fixture';
 
@@ -64,6 +69,7 @@ it.each([{ mode: 'production', env: undefined }])(
             vars: {
               USAGE_WRITER_URL: `http://127.0.0.1:${address.port}/api/internal/usage/record`,
               STS_ENVIRONMENT: 'development',
+              STS_BROKER_CALLER_HMAC_KEY: STS_STAND_IN_BROKER_KEY,
             },
             secrets: {
               USAGE_INGEST_PUBLISH_SECRET: 'local-publisher',

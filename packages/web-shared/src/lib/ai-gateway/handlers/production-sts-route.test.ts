@@ -30,6 +30,7 @@ const route = () =>
   productionStsRoute({
     scopeContract: STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ,
     path: '/api/internal/auto-routing/denied-models',
+    observationLabel: 'auto_routing_denied_models',
   });
 
 async function token(issuer: string): Promise<string> {
@@ -84,5 +85,30 @@ describe('productionStsRoute', () => {
     const result = await route().verify(`Bearer ${await token(FOREIGN)}`);
 
     expect(result?.ok).toBe(false);
+  });
+
+  test('authenticate refuses a verified caller whose workload does not match', async () => {
+    process.env.VERCEL_ENV = 'production';
+    const { jwk } = await stsKeys();
+    globalThis.fetch = jest.fn(async () => Response.json({ keys: [jwk] })) as typeof fetch;
+    const failures: unknown[] = [];
+
+    const result = await route().authenticate(
+      new Request('https://ai-gateway.test/api/internal/auto-routing/denied-models', {
+        headers: { authorization: `Bearer ${await token(STS_ISSUERS.production)}` },
+      }),
+      {
+        workload: 'other-workload',
+        legacy: async () => null,
+        refuse: failure => {
+          failures.push(failure);
+          return Response.json(failure, { status: 403 });
+        },
+        accept: () => null,
+      }
+    );
+
+    expect(result).toBeInstanceOf(Response);
+    expect(failures).toEqual([{ reason: 'workload' }]);
   });
 });

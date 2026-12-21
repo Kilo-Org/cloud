@@ -9,8 +9,16 @@ import type * as RuntimeAuthorizationModule from '@kilocode/worker-utils/runtime
 import type { CloudAgentQueueReport } from '@kilocode/worker-utils/cloud-agent-queue-report';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CallbackJob } from '../../src/callbacks/types.js';
+import { SecretUnavailableError } from '@kilocode/secrets-client';
 import { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
 import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
+import {
+  recordSessionIngestRuntimeParent,
+  type HeldRuntimeTokenContainer,
+  SESSION_INGEST_RUNTIME_PARENT_KEY,
+  SessionIngestRuntimeDeniedError,
+  sessionIngestRuntimeToken,
+} from '../../src/session-ingest-runtime-token.js';
 import { controlPlaneMessages } from '../../src/control-plane/session/sqlite-schema.js';
 import { events } from '../../src/control-plane/session/sqlite-schema.js';
 import { parseSessionMetadata } from '../../src/persistence/session-metadata.js';
@@ -788,6 +796,8 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
             NEXTAUTH_SECRET: secret,
             HYPERDRIVE: { connectionString: 'fixture' },
           },
+          configurable: true,
+          writable: true,
         });
       });
       const seal = await sealFor(sessionId, secret);
@@ -906,6 +916,63 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
       }
     );
 
+    async function setSecretReadFailure(
+      session: Awaited<ReturnType<typeof fixture>>,
+      reason: 'unavailable' | 'denied' | 'missing' | 'not_granted'
+    ) {
+      await runInDurableObject(session.stub, instance => {
+        Object.defineProperty(instance, 'env', {
+          value: {
+            ...instance.env,
+            NEXTAUTH_SECRET: {
+              get: async () => {
+                throw new SecretUnavailableError(reason);
+              },
+            },
+          },
+          configurable: true,
+          writable: true,
+        });
+      });
+    }
+
+    it('returns HTTP 503 on a transient session secret-read failure during renewal', async () => {
+      const session = await fixture();
+      await setSecretReadFailure(session, 'unavailable');
+
+      await expect(session.stub.getRuntimeToken('kilo-api', 'return-revoked')).resolves.toEqual({
+        type: 'unavailable',
+      });
+      await expect(
+        runInDurableObject(session.stub, instance => instance.getRuntimeToken())
+      ).rejects.toThrow();
+
+      const response = await sendPrompt(session);
+
+      expect(response.status).toBe(503);
+      const body = await response.text();
+      expect(JSON.parse(body)).toMatchObject({
+        error: {
+          message: 'Could not check model availability for this session',
+          data: { code: 'SERVICE_UNAVAILABLE' },
+        },
+      });
+      await expect(session.stub.getSession()).resolves.toMatchObject({ messages: [] });
+    });
+
+    it.each(['denied', 'missing', 'not_granted'] as const)(
+      'returns HTTP 500 on a non-retryable session secret-read failure: %s',
+      async reason => {
+        const session = await fixture();
+        await setSecretReadFailure(session, reason);
+
+        const response = await sendPrompt(session);
+
+        expect(response.status).toBe(500);
+        await expect(session.stub.getSession()).resolves.toMatchObject({ messages: [] });
+      }
+    );
+
     it('still renews valid authorization and does not misclassify an operational failure', async () => {
       const { stub } = await fixture();
       vi.mocked(renewRuntimeAuthorization).mockRejectedValueOnce(new Error('Issuer unavailable'));
@@ -921,6 +988,75 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
       const stored = await stub.getMetadata();
       expect(outcome === stored?.auth.kilocodeToken).toBe(true);
       expect(outcome !== runtimeAuthorizedKiloToken()).toBe(true);
+    });
+  });
+
+  describe('runtime authorization RPCs on a NEXTAUTH_SECRET read failure', () => {
+    async function fixture() {
+      const sessionId = newSessionId();
+      const kiloId = kiloSessionId();
+      const sandboxId = await generateSandboxId(sessionId);
+      const stub = await registerSession({
+        sessionId,
+        sandboxId,
+        kiloSessionId: kiloId,
+        workspacePath: '/workspace',
+      });
+      return { sessionId, kiloId, sandboxId, stub };
+    }
+
+    async function setSecretReadFailure(
+      session: Awaited<ReturnType<typeof fixture>>,
+      reason: 'unavailable' | 'denied' | 'missing' | 'not_granted'
+    ) {
+      await runInDurableObject(session.stub, instance => {
+        Object.defineProperty(instance, 'env', {
+          value: {
+            ...instance.env,
+            NEXTAUTH_SECRET: {
+              get: async () => {
+                throw new SecretUnavailableError(reason);
+              },
+            },
+          },
+          configurable: true,
+          writable: true,
+        });
+      });
+    }
+
+    it('reports unavailable for commit signing on a retryable failure and denies a permanent one', async () => {
+      const session = await fixture();
+      await setSecretReadFailure(session, 'unavailable');
+      await expect(session.stub.authorizeGitCommitSigning('handle')).resolves.toEqual({
+        type: 'unavailable',
+      });
+
+      await setSecretReadFailure(session, 'denied');
+      await expect(session.stub.authorizeGitCommitSigning('handle')).resolves.toEqual({
+        type: 'denied',
+        reason: 'handle_invalid',
+        sandboxId: session.sandboxId,
+      });
+    });
+
+    it('reports unavailable for expired-authorization recovery on a retryable failure and denies a permanent one', async () => {
+      const session = await fixture();
+      const input = {
+        ownerId: USER_ID,
+        expectedOldId: 'authorization-1',
+        runtimeAuthorizationSeal: 'seal',
+        runtimeToken: 'runtime-token',
+      };
+      await setSecretReadFailure(session, 'unavailable');
+      await expect(session.stub.recoverExpiredRuntimeAuthorization(input)).resolves.toEqual({
+        status: 'unavailable',
+      });
+
+      await setSecretReadFailure(session, 'denied');
+      await expect(session.stub.recoverExpiredRuntimeAuthorization(input)).resolves.toEqual({
+        status: 'denied',
+      });
     });
   });
 
@@ -1058,6 +1194,60 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
     expect(releaseCalls).toEqual([sessionId]);
   });
 
+  it('clears cached session-ingest parent state and the held runtime token on delete', async () => {
+    const sessionId = newSessionId();
+    const sandboxId = await generateSandboxId(sessionId);
+    const stub = sessions.getByName(sessionId);
+    await installPeer(stub, new FakeSandboxPeer());
+    await stub.createSessionWithInitialAdmission({
+      metadata: metadata({ sessionId, kiloSessionId: kiloSessionId(), sandboxId }),
+      message: promptPayload(messageId()),
+      sandboxSelection: { provider: 'cloudflare-containers' },
+    });
+    const parent = {
+      parentId: '0f1e2d3c-4b5a-4968-8776-655443322110',
+      rootSessionId: 'ses_0123456789abcdefghijklmnop',
+      orgId: null,
+    };
+    const heldFor = (instance: SandboxSessionV2): HeldRuntimeTokenContainer =>
+      (instance as unknown as { sessionIngestRuntimeHeld: HeldRuntimeTokenContainer })
+        .sessionIngestRuntimeHeld;
+    await runInDurableObject(stub, async (instance, state) => {
+      await recordSessionIngestRuntimeParent(state.storage, parent);
+      const held = heldFor(instance);
+      // Populate the in-memory parent cache without minting a token.
+      await expect(
+        sessionIngestRuntimeToken({
+          env: instance.env,
+          storage: state.storage,
+          held,
+          beforeMint: async () => false,
+        })
+      ).rejects.toBeInstanceOf(SessionIngestRuntimeDeniedError);
+      held.current = {
+        parentId: parent.parentId,
+        token: 'held-token',
+        renewAt: Number.MAX_SAFE_INTEGER,
+      };
+    });
+
+    await stub.deleteSession();
+
+    await runInDurableObject(stub, async (instance, state) => {
+      const held = heldFor(instance);
+      expect(await state.storage.get(SESSION_INGEST_RUNTIME_PARENT_KEY)).toBeUndefined();
+      expect(held.current).toBeNull();
+      await expect(
+        sessionIngestRuntimeToken({
+          env: instance.env,
+          storage: state.storage,
+          held,
+          beforeMint: async () => false,
+        })
+      ).resolves.toBeUndefined();
+    });
+  });
+
   it('returns the worktree runtime location and rejects a foreign worktree', async () => {
     const sessionId = newSessionId();
     const sandboxId = await generateSandboxId(sessionId);
@@ -1137,14 +1327,7 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
           stream_event_type: 'kilocode',
           payload: created(firstChild, ownKilo, '/workspace/app'),
           timestamp: 1,
-        },
-        // A repeat update of the same child must not duplicate the lineage.
-        {
-          execution_id: '',
-          session_id: sessionId,
-          stream_event_type: 'kilocode',
-          payload: created(firstChild, ownKilo, '/workspace/app'),
-          timestamp: 2,
+          entity_id: `session/${firstChild}`,
         },
         // A child in another directory is not part of this worktree.
         {
@@ -1153,6 +1336,7 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
           stream_event_type: 'kilocode',
           payload: created(secondChild, ownKilo, '/workspace/other'),
           timestamp: 3,
+          entity_id: `session/${secondChild}`,
         },
         // The session's own Kilo session is excluded.
         {
@@ -1161,8 +1345,27 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
           stream_event_type: 'kilocode',
           payload: created(ownKilo, firstChild, '/workspace/app'),
           timestamp: 4,
+          entity_id: `session/${ownKilo}`,
         },
       ]);
+      // A repeat update of the same child must not duplicate the lineage.
+      await db
+        .insert(events)
+        .values({
+          execution_id: '',
+          session_id: sessionId,
+          stream_event_type: 'kilocode',
+          payload: created(firstChild, ownKilo, '/workspace/app'),
+          timestamp: 2,
+          entity_id: `session/${firstChild}`,
+        })
+        .onConflictDoUpdate({
+          target: events.entity_id,
+          set: {
+            payload: created(firstChild, ownKilo, '/workspace/app'),
+            timestamp: 2,
+          },
+        });
     });
 
     const begin = await stub.beginWorktreeDeletion({

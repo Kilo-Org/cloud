@@ -165,10 +165,12 @@ const PINNED: OriginPin = {
 class MemoryStore implements RotationStore {
   stored: StoredRotation = INITIAL_ROTATION;
   commits = 0;
+  loads = 0;
   /** Runs before a commit compares revisions: a concurrent writer or a crash. */
   beforeCommit: (() => void) | null = null;
 
   async load(): Promise<StoredRotation> {
+    this.loads += 1;
     return this.stored;
   }
 
@@ -607,6 +609,14 @@ describe('a run with nothing due', () => {
     };
     expect(isDue(allSwitched, TIMING, START + DAY)).toBe(false);
     expect(isDue(allSwitched, TIMING, START + 30 * DAY)).toBe(true);
+  });
+
+  it('uses the stored state loaded for the due check without reading it again', async () => {
+    const loaded = await store.load();
+    store.loads = 0;
+    const result = await runRotation(store, world.ports(), TIMING, loaded);
+    expect(result).toEqual({ status: 'ran', phase: 'idle', steps: 4 });
+    expect(store.loads).toBe(0);
   });
 });
 

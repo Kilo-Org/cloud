@@ -1,6 +1,7 @@
 import type { WorkerDb } from '@kilocode/db/client';
 import { cloud_agent_worktrees } from '@kilocode/db/schema';
 import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
+import { activeOrganizationAccessSql } from '@kilocode/worker-utils/organization-membership';
 import { and, eq, isNull, sql, type SQL } from 'drizzle-orm';
 import {
   WORKSPACE_HISTORY_PRELOAD_LIMIT,
@@ -34,69 +35,73 @@ export function workspaceHistorySessionsStatement(
   const organization = source.orgId;
   return sql`
     WITH workspace AS (
-      SELECT * FROM ${cloud_agent_worktrees}
+      SELECT worktree_id, kilo_user_id, organization_id, session_manifest
+      FROM ${cloud_agent_worktrees}
       WHERE ${and(
         eq(cloud_agent_worktrees.worktree_id, worktree.data),
         eq(cloud_agent_worktrees.kilo_user_id, source.userId),
         organization
-          ? eq(cloud_agent_worktrees.organization_id, organization)
+          ? and(
+              eq(cloud_agent_worktrees.organization_id, organization),
+              activeOrganizationAccessSql(cloud_agent_worktrees.organization_id, source.userId)
+            )
           : isNull(cloud_agent_worktrees.organization_id),
-        isNull(cloud_agent_worktrees.deletion_started_at)
+        isNull(cloud_agent_worktrees.deletion_started_at),
+        sql`(
+          EXISTS (
+            SELECT 1
+            FROM jsonb_array_elements(${cloud_agent_worktrees.session_manifest}) AS anchor
+            WHERE anchor->>'sessionId' = ${route.spec.kiloSessionId}
+              AND anchor->>'cloudAgentSessionId' = ${route.sessionId}
+          )
+          OR EXISTS (
+            SELECT 1 FROM cli_sessions_v2 AS anchor
+            WHERE anchor.kilo_user_id = ${cloud_agent_worktrees.kilo_user_id}
+              AND anchor.cloud_agent_worktree_id = ${cloud_agent_worktrees.worktree_id}
+              AND anchor.organization_id IS NOT DISTINCT FROM ${cloud_agent_worktrees.organization_id}
+              AND anchor.parent_session_id IS NULL
+              AND anchor.session_id = ${route.spec.kiloSessionId}
+              AND anchor.cloud_agent_session_id = ${route.sessionId}
+          )
+        )`
       )}
+    ),
+    manifest AS (
+      SELECT entry->>'cloudAgentSessionId' AS session_id,
+             entry->>'sessionId' AS kilo_session_id,
+             (entry->>'createdAt')::timestamptz AS sort_at
+      FROM workspace AS w
+      CROSS JOIN LATERAL jsonb_array_elements(w.session_manifest) AS entry
+      WHERE entry->>'cloudAgentSessionId' IS NOT NULL
+      ${target === undefined ? sql`` : sql`AND entry->>'sessionId' = ${target.kiloSessionId}`}
+    ),
+    sessions AS (
+      SELECT session_id, kilo_session_id, sort_at
+      FROM manifest
+      UNION ALL
+      SELECT legacy.cloud_agent_session_id AS session_id,
+             legacy.session_id AS kilo_session_id,
+             coalesce(legacy.last_activity_at, legacy.updated_at, legacy.created_at) AS sort_at
+      FROM workspace AS w
+      CROSS JOIN cli_sessions_v2 AS legacy
+      WHERE legacy.kilo_user_id = ${source.userId}
+        AND legacy.cloud_agent_worktree_id = ${worktree.data}
+        AND legacy.organization_id ${organization ? sql`= ${organization}` : sql`IS NULL`}
+        AND legacy.parent_session_id IS NULL
+        AND legacy.cloud_agent_session_id IS NOT NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM manifest WHERE manifest.kilo_session_id = legacy.session_id
+        )
+        ${target === undefined ? sql`` : sql`AND legacy.session_id = ${target.kiloSessionId}`}
     )
-    SELECT deduped.session_id, deduped.kilo_session_id
-    FROM workspace AS w
-    CROSS JOIN LATERAL (
-      SELECT DISTINCT ON (kilo_session_id) session_id, kilo_session_id, sort_at
-      FROM (
-        SELECT entry->>'cloudAgentSessionId' AS session_id,
-               entry->>'sessionId' AS kilo_session_id,
-               entry->>'createdAt' AS sort_at,
-               0 AS source_rank
-        FROM jsonb_array_elements(w.session_manifest) AS entry
-        WHERE entry->>'cloudAgentSessionId' IS NOT NULL
-        UNION ALL
-        SELECT legacy.cloud_agent_session_id AS session_id,
-               legacy.session_id AS kilo_session_id,
-               to_char(
-                 coalesce(legacy.last_activity_at, legacy.updated_at, legacy.created_at)
-                   AT TIME ZONE 'UTC',
-                 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'
-               ) AS sort_at,
-               1 AS source_rank
-        FROM cli_sessions_v2 AS legacy
-        WHERE legacy.kilo_user_id = w.kilo_user_id
-          AND legacy.cloud_agent_worktree_id = w.worktree_id
-          AND legacy.organization_id IS NOT DISTINCT FROM w.organization_id
-          AND legacy.parent_session_id IS NULL
-          AND legacy.cloud_agent_session_id IS NOT NULL
-      ) AS members
-      ORDER BY kilo_session_id, source_rank, sort_at DESC
-    ) AS deduped
-    WHERE (
-      EXISTS (
-        SELECT 1 FROM jsonb_array_elements(w.session_manifest) AS anchor
-        WHERE anchor->>'sessionId' = ${route.spec.kiloSessionId}
-          AND anchor->>'cloudAgentSessionId' = ${route.sessionId}
-      )
-      OR EXISTS (
-        SELECT 1 FROM cli_sessions_v2 AS anchor
-        WHERE anchor.kilo_user_id = w.kilo_user_id
-          AND anchor.cloud_agent_worktree_id = w.worktree_id
-          AND anchor.organization_id IS NOT DISTINCT FROM w.organization_id
-          AND anchor.parent_session_id IS NULL
-          AND anchor.session_id = ${route.spec.kiloSessionId}
-          AND anchor.cloud_agent_session_id = ${route.sessionId}
-      )
-    )
+    SELECT session_id, kilo_session_id
+    FROM sessions
     ${
       target === undefined
-        ? sql``
-        : sql`AND deduped.session_id = ${target.sessionId}
-               AND deduped.kilo_session_id = ${target.kiloSessionId}`
+        ? sql`ORDER BY sort_at DESC, kilo_session_id DESC
+               LIMIT ${WORKSPACE_HISTORY_PRELOAD_LIMIT}`
+        : sql`WHERE session_id = ${target.sessionId}`
     }
-    ORDER BY deduped.sort_at::timestamptz DESC, deduped.kilo_session_id DESC
-    LIMIT ${target === undefined ? WORKSPACE_HISTORY_PRELOAD_LIMIT : 1}
   `;
 }
 

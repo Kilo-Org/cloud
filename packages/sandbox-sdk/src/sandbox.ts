@@ -1,8 +1,9 @@
 import { chatCollection } from './chat.js';
 import { routes } from './endpoints.js';
-import { bufferFile, fileCollection } from './files.js';
+import { fileCollection, readFileBytes } from './files.js';
 import { execute, processCollection, processHandle } from './process.js';
 import { sandboxReadiness } from './readiness.js';
+import { terminalCollection } from './terminal.js';
 import { pollInterval, validateInput, within, type Transport } from './transport.js';
 import {
   input,
@@ -16,14 +17,19 @@ import {
   type SpawnOptions,
   type UpdateSandboxInput,
   type WaitOptions,
+  type WriteOptions,
 } from './types.js';
 
 export function sandboxCleanup(transport: Transport, sandboxId: string) {
   const params = { sandboxId };
   return {
-    stop(options: RequestOptions = {}) {
+    stop(options: WriteOptions = {}) {
       return within(options, op =>
-        transport.json(op, routes.stop, wire.lifecycle, { params, acceptsDeferred: true })
+        transport.json(op, routes.stop, wire.lifecycle, {
+          params,
+          idempotencyKey: options.idempotencyKey,
+          acceptsDeferred: true,
+        })
       );
     },
     delete(options: RequestOptions = {}) {
@@ -88,8 +94,7 @@ export function sandboxHandle(transport: Transport, initial: SandboxInfo) {
           query: { path, revision, scope: options.scope },
           accept: 'application/octet-stream',
         });
-        const body = await bufferFile(op, response);
-        return new Uint8Array(await op.run(() => body.arrayBuffer()));
+        return readFileBytes(op, response);
       });
     },
     audit(options: PageQuery & RequestOptions = {}) {
@@ -109,6 +114,7 @@ export function sandboxHandle(transport: Transport, initial: SandboxInfo) {
       return processHandle(transport, sandboxId, processes, pid);
     },
     chats: chatCollection(transport, sandboxId, ready),
+    terminals: terminalCollection(transport, sandboxId, ready),
   };
 }
 

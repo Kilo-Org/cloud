@@ -7,6 +7,8 @@ import {
   WORKTREE_RUNTIME_VERSION,
   WORKSPACE_CONFIGURATION_HEADER,
   WORKSPACE_CONFIGURATION_VERSION,
+  FRESH_ALLOCATION_HEADER,
+  FRESH_ALLOCATION_VERSION,
   RUNTIME_INSTRUCTIONS_HEADER,
   RUNTIME_INSTRUCTIONS_VERSION,
   RUNTIME_WEB_SEARCH_HEADER,
@@ -41,20 +43,52 @@ const RECONNECT_JITTER_DIVISOR = 4;
  * capability-bearing hello is retried with the previous capability set first,
  * then with older sets and finally the bare hello every supported Worker accepts.
  * The first retry keeps every capability and field of the immediately preceding
- * release, including `sandboxV1` and the process inventory, and drops only the
- * newest capability, so a Workspace-first sandbox does not shut the wrapper down
- * on a rollback. The next retry drops the outcome subtype, then `sandboxV1` and
- * its process inventory, then `supportsGitSigning`, so older Workers keep
- * worktree Git, transfers, previews and startup commands. The process inventory
- * exists only beside `sandboxV1`, so older sets omit it.
+ * release, including `autoGit`, `sandboxV1` and the process inventory, and drops
+ * only `sandboxTerminals`, so a rollback to the merge-base Worker does not shut
+ * the wrapper down. The next retry drops `autoGit`, then `gitFailureEvidence`,
+ * the outcome subtype, then `sandboxV1` and its process inventory, then
+ * `supportsGitSigning`, so older Workers keep worktree Git, transfers, previews
+ * and startup commands. The process inventory exists only beside `sandboxV1`, so
+ * older sets omit it.
  */
 const FALLBACK_HELLO_CAPABILITIES = [
   {
     heartbeatAck: true,
     workspaceSnapshots: true,
     redactsNamedSecrets: true,
-    // The merge-base Worker accepts the outcome subtype, so only
-    // `gitFailureEvidence` is new in the full hello.
+    // The merge-base Worker accepts everything but `sandboxTerminals`.
+    assistantOutcomeSubtype: true,
+    gitFailureEvidence: true,
+    autoGit: true,
+    installsSkillsSh: true,
+    startCommands: true,
+    worktreeGit: true,
+    transferGrants: true,
+    previewTunnel: true,
+    supportsGitSigning: true,
+    sandboxV1: true,
+  },
+  {
+    heartbeatAck: true,
+    workspaceSnapshots: true,
+    redactsNamedSecrets: true,
+    // A Worker built before `autoGit` keeps `gitFailureEvidence` and the outcome subtype.
+    assistantOutcomeSubtype: true,
+    gitFailureEvidence: true,
+    installsSkillsSh: true,
+    startCommands: true,
+    worktreeGit: true,
+    transferGrants: true,
+    previewTunnel: true,
+    supportsGitSigning: true,
+    sandboxV1: true,
+  },
+  {
+    heartbeatAck: true,
+    workspaceSnapshots: true,
+    redactsNamedSecrets: true,
+    // A Worker built before `gitFailureEvidence` still has the outcome subtype;
+    // keep it so that rollback target can reconnect.
     assistantOutcomeSubtype: true,
     installsSkillsSh: true,
     startCommands: true,
@@ -638,6 +672,7 @@ export function createControlPlaneConnection(
           Authorization: `Bearer ${options.credential}`,
           [WORKTREE_RUNTIME_HEADER]: WORKTREE_RUNTIME_VERSION,
           [WORKSPACE_CONFIGURATION_HEADER]: WORKSPACE_CONFIGURATION_VERSION,
+          [FRESH_ALLOCATION_HEADER]: FRESH_ALLOCATION_VERSION,
           [RUNTIME_INSTRUCTIONS_HEADER]: RUNTIME_INSTRUCTIONS_VERSION,
           [RUNTIME_WEB_SEARCH_HEADER]: RUNTIME_WEB_SEARCH_VERSION,
           [REVIEW_PUBLICATION_HEADER]: REVIEW_PUBLICATION_VERSION,
@@ -698,6 +733,7 @@ export function createControlPlaneConnection(
           previewTunnel: true,
           supportsGitSigning: true,
           sandboxV1: true,
+          sandboxTerminals: true,
           ...(processes.length === 0 ? {} : { processes }),
         })
       )

@@ -1,9 +1,11 @@
 import { z } from 'zod';
+import type { EgressMode } from '@kilocode/worker-utils/egress-allowlist';
 import {
   getSandboxAllocationProvider,
   normalizeSandboxAllocation,
   type SandboxAllocation,
 } from '@kilocode/worker-utils/sandbox-allocation';
+import { egressRequestSupported } from '@kilocode/worker-utils/sandbox-provider-capabilities';
 import {
   classifySandboxId,
   hashToSandboxId,
@@ -113,6 +115,43 @@ export function sandboxKindMatchesKey(
   sandboxKind: SandboxKind | undefined
 ): boolean {
   return isPlacedSandboxKey(sandboxId) === (sandboxKind !== undefined);
+}
+
+/**
+ * Whether a placement is isolated: a stored kind must be exactly `isolated`,
+ * while a legacy key with no kind is isolated only with the `ses-` prefix.
+ */
+export function isIsolatedSandboxPlacement(input: {
+  sandboxId?: string;
+  sandboxKind?: SandboxKind;
+}): boolean {
+  return input.sandboxKind !== undefined
+    ? input.sandboxKind === 'isolated'
+    : input.sandboxId?.startsWith('ses-') === true;
+}
+
+/**
+ * The one eligibility rule for an egress allowlist or audit: the provider must
+ * enforce the request, the placement must be isolated, and no shared sandbox
+ * route may be present. A request without an egress policy is always eligible.
+ * A key-agnostic selection is validated before its sandbox key is known, so it
+ * may omit the kind and is checked against the key later.
+ */
+export function isEgressEligibleSandbox(input: {
+  provider?: AgentSandboxProvider;
+  egressMode?: EgressMode;
+  egressAudit?: boolean;
+  sandboxId?: string;
+  sandboxKind?: SandboxKind;
+  sandboxRoute?: unknown;
+  keyAgnostic?: boolean;
+}): boolean {
+  if (input.egressMode !== 'allowlist' && input.egressAudit !== true) return true;
+  if (input.provider === undefined || !egressRequestSupported(input.provider, input)) return false;
+  if (input.sandboxRoute !== undefined) return false;
+  return input.keyAgnostic
+    ? input.sandboxKind === undefined || input.sandboxKind === 'isolated'
+    : isIsolatedSandboxPlacement(input);
 }
 
 /** The sandbox class from the stored kind, or from a legacy key's prefix. */

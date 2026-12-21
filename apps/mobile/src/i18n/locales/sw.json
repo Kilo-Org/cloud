@@ -226,8 +226,8 @@
   },
   "login": {
     "welcome": "Karibu",
+    "subtitle": "Ingia ili kuendelea hadi Kilo.",
     "logo": "Nembo ya Kilo",
-    "openSignInPageInBrowser": "Fungua ukurasa wa kuingia kwenye kivinjari",
     "organizationUsesSso": "Shirika lako linatumia mfumo wa kuingia mara moja kwa huduma zote.",
     "continueWithSso": "Endelea na SSO",
     "useDifferentEmail": "Tumia barua pepe nyingine",
@@ -241,11 +241,6 @@
     "codeArrivalHint": "Ikiwa anwani hii inastahiki, msimbo utafika ndani ya dakika moja.",
     "verifyCode": "Thibitisha msimbo",
     "resendCode": "Tuma msimbo tena",
-    "termsPrefix": "Kwa kuendelea unakubali ",
-    "termsInSentence": "Masharti ya Huduma",
-    "terms": "Masharti",
-    "termsConnector": " na ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Machaguo zaidi ya kuingia",
     "passkeyCancelled": "Kuingia kwa ufunguo wa kuingia kumesitishwa. Jaribu tena.",
     "passkeyNotFound": "Hakuna ufunguo wa kuingia uliohifadhiwa kwa kifaa hiki. Badala yake, ingia kwa Apple, Google au barua pepe yako.",
@@ -258,7 +253,8 @@
     "codeSent": "Msimbo umetumwa",
     "pleaseEnterEmail": "Tafadhali ingiza anwani yako ya barua pepe.",
     "signInCodeField": "Msimbo wa kuingia",
-    "or": "au"
+    "or": "au",
+    "termsLeadIn": "Kwa kuendelea, unakubali:"
   },
   "pendingLink": {
     "description": "Akaunti tayari inatumia {{email}}. Ingia kwa mojawapo ya njia zake za kuingia ili kuongeza {{provider}}.",
@@ -377,13 +373,6 @@
     },
     "signInMethods": {
       "title": "Njia za kuingia",
-      "unlink": "Tenganisha",
-      "unlinkProvider": "Tenganisha {{provider}}",
-      "unlinkTitle": "Ungependa kutenganisha {{provider}}?",
-      "unlinkMessage": "Hutaweza tena kuingia kwa kutumia {{provider}}. Njia zako nyingine zitabaki kama zilivyo.",
-      "unlinked": "{{provider}} imetenganishwa",
-      "lastMethod": "Huwezi kutenganisha njia yako ya kuingia pekee. Unganisha njia nyingine kwanza.",
-      "notLinked": "{{provider}} haijaunganishwa tena na akaunti yako.",
       "linkAnother": "Unganisha mtoa huduma mwingine",
       "linkAnotherSubtitle": "Hufungua ukurasa wa akaunti zilizounganishwa kwenye kilo.ai",
       "emptyTitle": "Hakuna njia za kuingia",
@@ -3337,11 +3326,9 @@
     "aiProvidersTitle": "Watoa huduma wa modeli za AI",
     "gatewayTitle": "Kilo Gateway (mfumo wetu wa seva)",
     "crashReportingTitle": "Ripoti za programu kuacha kufanya kazi",
-    "crashReportingNote": "Ripoti za programu kuacha kufanya kazi hazijumuishi picha za skrini isipokuwa umewasha ushiriki wa hiari (tazama hapa chini). Haturekodi kamwe mpangilio wa vipengee vya skrini yako.",
+    "crashReportingNote": "Ripoti za programu kuacha kufanya kazi hazijumuishi kamwe picha za skrini au mpangilio wa vipengee vya skrini yako.",
     "productAnalyticsTitle": "Takwimu za matumizi",
     "productAnalyticsNote": "Maudhui ya maagizo na mazungumzo hayatumwi kamwe kwa huduma za takwimu za matumizi.",
-    "errorScreenshotsTitle": "Picha za skrini za hitilafu na marudio ya vikao",
-    "errorScreenshotsNote": "Maandishi na picha hufichwa kwenye kifaa chako kabla ya chochote kutumwa.",
     "installAttributionTitle": "Maelezo ya chanzo cha usakinishaji",
     "voiceTranscriptionTitle": "Ubadilishaji wa sauti kuwa maandishi",
     "retentionPrefix": "Vipindi kamili vya uhifadhi, haki zako, na maelezo ya mawasiliano viko katika",
@@ -3379,12 +3366,6 @@
     "productAnalyticsWhat": "Matukio ya programu (kufunguliwa, skrini zilizotazamwa, matumizi ya vipengele), aina ya kifaa na toleo la programu.",
     "productAnalyticsWhy": "Kupima utendaji wa programu na kuelewa jinsi vipengele vinavyotumika.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Picha za skrini wakati wa hitilafu na rekodi za sampuli ndogo ya vikao, huku maandishi na picha zikiwa zimefichwa.",
-    "errorScreenshotsWhy": "Kuona kilichoonyeshwa na programu hitilafu ilipotokea.",
-    "performanceProfilingTitle": "Kuweka profaili za utendaji",
-    "performanceProfilingWhat": "Profaili za CPU kutoka kwenye sampuli ndogo ya vikao, pamoja na majina ya vitendaji na staki za miito.",
-    "performanceProfilingWhy": "Kutambua na kurekebisha kodi inayopunguza kasi ya programu.",
-    "performanceProfilingNote": "Profaili zinakamata majina ya vitendaji na staki za miito tu, wala si maagizo yako wala maudhui ya mazungumzo yako.",
     "installAttributionWhat": "Chanzo cha usakinishaji na vitambulisho vya kampeni.",
     "installAttributionWhy": "Kuelewa ni njia zipi zinazoleta watumiaji wapya.",
     "installAttributionWho": "AppsFlyer.",
@@ -3897,7 +3878,8 @@
     "signInTimedOut": "Muda wa kusubiri kuingia umeisha. Tafadhali jaribu tena.",
     "tooManySignInAttempts": "Majaribio ya kuingia ni mengi mno. Tafadhali subiri kisha ujaribu tena.",
     "emailLinkSent": "Tumekutumia kiungo cha kuingia kwenye barua pepe yako. Kifungue ili uingie, au tumia '$t(login.moreSignInOptions)'.",
-    "emailCodesStopped": "Misimbo ya kuingia haipatikani kwa muda kwa barua pepe hii. Tumia kiungo cha kuingia kilicho kwenye kikasha chako au '$t(login.moreSignInOptions)'."
+    "emailCodesStopped": "Misimbo ya kuingia haipatikani kwa muda kwa barua pepe hii. Tumia kiungo cha kuingia kilicho kwenye kikasha chako au '$t(login.moreSignInOptions)'.",
+    "grantLimit": "Kuna vipindi vingi mno vya kuingia vinavyotumika. Ondoka kwenye kifaa katika app.kilo.ai/account/sessions kisha ujaribu tena baada ya takriban dakika 20."
   },
   "models": {
     "auto": {
@@ -4978,7 +4960,23 @@
     "historyPartialNotice": "Matumizi kabla ya {{date}} bado hayapatikani, kwa hivyo jumla hizi zinaweza kuwa pungufu.",
     "historyNotBuiltNotice": "Historia ya matumizi bado haipatikani.",
     "viewDetails": "Angalia maelezo ya matumizi",
-    "orgSelfEntryTitle": "Matumizi yako"
+    "orgSelfEntryTitle": "Matumizi yako",
+    "viewPicker": "Mwonekano wa matumizi",
+    "compute": {
+      "title": "Gharama za ukokotoaji",
+      "groupPicker": "Panga gharama za ukokotoaji",
+      "byDay": "Kwa siku",
+      "bySession": "Kwa kikao",
+      "payerPersonal": "Akaunti ya mtu binafsi",
+      "payerNotice": "Imelipwa na: {{payer}}. Gharama za modeli zimeorodheshwa kando. Tarehe hutumia UTC.",
+      "emptyTitle": "Hakuna gharama za ukokotoaji katika kipindi hiki.",
+      "truncated": "Gharama zaidi zinapatikana. Chagua kipindi fupi cha tarehe ili kuziona.",
+      "sharedSession": "Ukokotoaji ulioshirikiwa au usiogawiwa",
+      "unassignedMember": "Hajagawiwa",
+      "page": "Ukurasa {{page}} · Hadi safu 100",
+      "previous": "Iliyotangulia",
+      "next": "Inayofuata"
+    }
   },
   "integrations": {
     "title": "Miunganisho",
@@ -5246,5 +5244,24 @@
       "notifications": "arifa|tahadhari",
       "privacy": "uchanganuzi|ufuatiliaji"
     }
+  },
+  "codingPlans": {
+    "title": "Mipango ya Uandishi wa Programu",
+    "profileSubtitle": "Tazama usajili wako wa Mipango ya Uandishi wa Programu",
+    "intro": "Mipango ya watoa huduma hulipwa kwa Kilo Credits.",
+    "emptyTitle": "Hakuna Mipango ya Uandishi wa Programu",
+    "emptyDescription": "Mipango ya Uandishi wa Programu unayojisajili itaonekana hapa.",
+    "sectionLive": "Mipango inayoendelea",
+    "sectionEnded": "Mipango iliyoisha",
+    "statusCanceled": "Imeghairiwa",
+    "priceMonthly": "{{amount}} kwa mwezi",
+    "priceForDays": "{{amount}} kila baada ya siku {{days}}",
+    "billingDateEndedAt": "Imeisha tarehe",
+    "billingDateGraceExpires": "Muda wa neema unaisha",
+    "billingDateAccessEnds": "Ufikiaji unaisha",
+    "billingDateRenewsAt": "Inasasishwa tarehe",
+    "attentionPastDue": "Urejeshaji wa malipo unahitajika kabla ya {{date}}.",
+    "attentionPendingCancellation": "Ufikiaji unabaki hai hadi {{date}}.",
+    "staleRefresh": "Imeshindwa kusasisha Mipango yako ya Uandishi wa Programu."
   }
 }

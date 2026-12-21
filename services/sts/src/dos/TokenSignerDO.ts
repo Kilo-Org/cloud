@@ -3,7 +3,7 @@ import {
   stubRetryForDeadline,
   withCallScope,
 } from '@kilocode/worker-utils';
-import { base64urlToBytes, bytesToBase64url } from '@kilocode/worker-utils/base64url';
+import { base64urlToBytes } from '@kilocode/worker-utils/base64url';
 import {
   ACCESS_TOKEN_ALGORITHM,
   ACCESS_TOKEN_TYPE,
@@ -23,7 +23,7 @@ import {
 import { DurableObject } from 'cloudflare:workers';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
-import { calculateJwkThumbprint, SignJWT } from 'jose';
+import { calculateJwkThumbprint, exportJWK, generateKeyPair, importJWK, SignJWT } from 'jose';
 import { z } from 'zod';
 import migrations from '../../drizzle.token-signer/migrations';
 import { tokenIssuedEvent, tokenKeyRevokedEvent, tokenKeyRotatedEvent } from '../audit/events';
@@ -31,6 +31,7 @@ import { AlarmTracker, AuditLog } from '../audit/log';
 import {
   MIN_TOKEN_LIFETIME_SECONDS,
   RELAY_DELAY_MS,
+  RELAY_RETRY_MS,
   STS_INTERNAL_IDENTITY,
   TOKEN_AUDIT_PRUNE_INTERVAL_MS,
   TOKEN_AUDIT_RETENTION_MS,
@@ -63,6 +64,8 @@ import { getTokenKeySetStub, getTokenSignerId, tokenSignerObjectName } from './s
 const KEY_RING_NAME = 'token-key-ring';
 /** Pruned-key tombstones live apart from the ring value, whose shape a rollback must still parse. */
 const KEY_TOMBSTONES_NAME = 'token-key-tombstones';
+/** Persisted relay retry backoff deadline so DO eviction/restart does not shorten failure backoff. */
+const RELAY_NEXT_AT_KEY = 'audit-relay-next-at';
 
 /** What STS asks the signer for, after its policy check allowed every listed token. */
 export type TokenSignRequest = {
@@ -95,27 +98,26 @@ export type TokenSignResult =
 
 export type TokenJwks = { keys: TokenJwk[] };
 
-const PublicJwkSchema = z.object({
-  kty: z.literal('OKP'),
-  crv: z.literal('Ed25519'),
-  x: z.string(),
+const MlDsa87PrivateJwkSchema = z.strictObject({
+  kty: z.literal('AKP'),
+  alg: z.literal('ML-DSA-87'),
+  pub: z.string().min(1),
+  priv: z.string().min(1),
 });
 
 /**
- * A fresh Ed25519 key. Generated extractable only so its PKCS#8 can be stored in this object's own
- * storage; signing uses a non-extractable import of those bytes, the same key a restarted object
- * loads.
+ * Step 2b CNSA 2.0 keygen flip: generate a fresh `ML-DSA-87` (`AKP`, RFC 9964) key for all new
+ * rotations. Existing active `Ed25519` keys continue signing until the next scheduled rotation
+ * promotes the pre-published `ML-DSA-87` `next` key, and remain in JWKS through full token drain.
  */
 async function generateTokenKey(): Promise<GeneratedKey> {
-  const pair = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
-  if (!('privateKey' in pair)) throw new Error('Ed25519 key generation returned a single key');
-  const pkcs8 = await crypto.subtle.exportKey('pkcs8', pair.privateKey);
-  if (!(pkcs8 instanceof ArrayBuffer)) throw new Error('PKCS#8 export returned a JWK');
-  const { x } = PublicJwkSchema.parse(await crypto.subtle.exportKey('jwk', pair.publicKey));
+  const pair = await generateKeyPair('ML-DSA-87', { extractable: true });
+  const { pub, priv } = MlDsa87PrivateJwkSchema.parse(await exportJWK(pair.privateKey));
   return {
-    kid: await calculateJwkThumbprint({ kty: 'OKP', crv: 'Ed25519', x }),
-    pkcs8: bytesToBase64url(new Uint8Array(pkcs8)),
-    x,
+    kid: await calculateJwkThumbprint({ kty: 'AKP', alg: 'ML-DSA-87', pub }),
+    alg: 'ML-DSA-87',
+    priv,
+    pub,
   };
 }
 
@@ -143,6 +145,7 @@ export class TokenSignerDO extends DurableObject<Env> {
   #advancing: Promise<void> | null = null;
   #needsAlarm = true;
   #servicingAlarm = false;
+  #relayRetryAt = 0;
   /** The note of the latest change, while it is in flight; `getJwks` answers only after it. */
   #notifying: Promise<void> | null = null;
   /** The policies and scope registry each mint is re-checked against (a subclass may swap them). */
@@ -181,10 +184,27 @@ export class TokenSignerDO extends DurableObject<Env> {
       this.#ring = ring;
     }
     this.#tombstones = readStoredTombstones(ctx.storage.kv.get(KEY_TOMBSTONES_NAME));
+    const storedRetryAt = ctx.storage.kv.get<number>(RELAY_NEXT_AT_KEY);
+    if (typeof storedRetryAt === 'number' && Number.isFinite(storedRetryAt)) {
+      this.#relayRetryAt = storedRetryAt;
+    }
     void ctx.blockConcurrencyWhile(async () => {
       await ensureSchemaVersion(ctx.storage, migrations.journal.entries.length, () =>
         migrate(drizzle(ctx.storage, { schema }), migrations)
       );
+      const unrelayed = this.#audit.unrelayedCount();
+      if (unrelayed > 0) {
+        const now = Date.now();
+        const base = now + (unrelayed >= TokenSignerDO.maxUnrelayedRows ? 1_000 : RELAY_DELAY_MS);
+        const activeRetry = this.#activeRelayRetryAt(now);
+        try {
+          await this.#alarm.scheduleAt(
+            activeRetry !== undefined ? Math.max(base, activeRetry) : base
+          );
+        } catch (error) {
+          console.warn('sts: relay alarm could not be set', { reason: errorName(error) });
+        }
+      }
     });
   }
   /** Test-only policy index override; replaces `policies` when set. */
@@ -250,6 +270,7 @@ export class TokenSignerDO extends DurableObject<Env> {
       if (!granted) return { status: 'unavailable' };
     }
     if (this.#audit.unrelayedCount() >= TokenSignerDO.maxUnrelayedRows) {
+      this.ctx.waitUntil(this.#scheduleRelay(true));
       return { status: 'unavailable' };
     }
     await this.#advanceIfDue();
@@ -274,7 +295,11 @@ export class TokenSignerDO extends DurableObject<Env> {
           env: this.#config.environment,
           scope,
         })
-          .setProtectedHeader({ alg: ACCESS_TOKEN_ALGORITHM, typ: ACCESS_TOKEN_TYPE, kid: key.kid })
+          .setProtectedHeader({
+            alg: 'alg' in key ? key.alg : ACCESS_TOKEN_ALGORITHM,
+            typ: ACCESS_TOKEN_TYPE,
+            kid: key.kid,
+          })
           .setIssuer(this.#config.issuer)
           .setSubject(serviceSubject(input.workload))
           .setAudience(audience)
@@ -363,7 +388,16 @@ export class TokenSignerDO extends DurableObject<Env> {
     } finally {
       this.#servicingAlarm = false;
     }
-    await this.#scheduleAlarm(Date.now(), relayFailed, true);
+    const endNow = Date.now();
+    if (relayFailed) {
+      const retryAt = endNow + RELAY_RETRY_MS;
+      this.#relayRetryAt = retryAt;
+      this.ctx.storage.kv.put(RELAY_NEXT_AT_KEY, retryAt);
+    } else if (this.#relayRetryAt !== 0) {
+      this.#relayRetryAt = 0;
+      this.ctx.storage.kv.delete(RELAY_NEXT_AT_KEY);
+    }
+    await this.#scheduleAlarm(endNow, relayFailed, true);
   }
 
   #currentKey(): TokenKey {
@@ -375,14 +409,28 @@ export class TokenSignerDO extends DurableObject<Env> {
   async #signingKey(key: TokenKey): Promise<CryptoKey> {
     const cached = this.#signingKeys.get(key.kid);
     if (cached !== undefined) return cached;
-    if (key.pkcs8 === null) throw new Error('a retired token key keeps no private key');
-    const imported = await crypto.subtle.importKey(
-      'pkcs8',
-      new Uint8Array(base64urlToBytes(key.pkcs8)),
-      { name: 'Ed25519' },
-      false,
-      ['sign']
-    );
+    let imported: CryptoKey;
+    if ('alg' in key) {
+      if (key.priv === null) throw new Error('a retired token key keeps no private key');
+      const parsed = await importJWK(
+        { kty: 'AKP', alg: 'ML-DSA-87', pub: key.pub, priv: key.priv },
+        'ML-DSA-87',
+        { extractable: false }
+      );
+      if (!(parsed instanceof CryptoKey)) {
+        throw new Error('ML-DSA-87 signing key did not import as a CryptoKey');
+      }
+      imported = parsed;
+    } else {
+      if (key.pkcs8 === null) throw new Error('a retired token key keeps no private key');
+      imported = await crypto.subtle.importKey(
+        'pkcs8',
+        new Uint8Array(base64urlToBytes(key.pkcs8)),
+        { name: 'Ed25519' },
+        false,
+        ['sign']
+      );
+    }
     if (this.#currentKey().kid === key.kid) this.#signingKeys.set(key.kid, imported);
     return imported;
   }
@@ -476,7 +524,11 @@ export class TokenSignerDO extends DurableObject<Env> {
     this.#tombstones = result.tombstones;
     this.#needsAlarm = true;
     for (const kid of this.#signingKeys.keys()) {
-      if (!result.ring.keys.some(key => key.kid === kid && key.pkcs8 !== null)) {
+      if (
+        !result.ring.keys.some(
+          key => key.kid === kid && ('alg' in key ? key.priv !== null : key.pkcs8 !== null)
+        )
+      ) {
         this.#signingKeys.delete(kid);
       }
     }
@@ -486,12 +538,23 @@ export class TokenSignerDO extends DurableObject<Env> {
     this.#startKeySetNotification();
   }
 
-  /** Sets the relay alarm unless one is already due sooner. */
-  async #scheduleRelay(): Promise<void> {
+  #activeRelayRetryAt(now: number): number | undefined {
+    return this.#relayRetryAt > now && this.#relayRetryAt <= now + RELAY_RETRY_MS
+      ? this.#relayRetryAt
+      : undefined;
+  }
+
+  /** Sets the relay alarm unless one is already due sooner or a relay retry backoff is active. */
+  async #scheduleRelay(urgent = false): Promise<void> {
     // The running alarm will check the audit rows and choose the next wake with its relay result.
     if (this.#servicingAlarm) return;
     try {
-      await this.#alarm.scheduleAt(Date.now() + RELAY_DELAY_MS);
+      const now = Date.now();
+      const target = now + (urgent ? 1_000 : RELAY_DELAY_MS);
+      const activeRetry = this.#activeRelayRetryAt(now);
+      await this.#alarm.scheduleAt(
+        activeRetry !== undefined ? Math.max(target, activeRetry) : target
+      );
     } catch (error) {
       // The row is committed; the next mint or alarm relays it.
       console.warn('sts: relay alarm could not be set', { reason: errorName(error) });
@@ -506,7 +569,12 @@ export class TokenSignerDO extends DurableObject<Env> {
    */
   async #scheduleAlarm(now: number, relayFailed: boolean, fromAlarm = false): Promise<void> {
     const ring = this.#ring;
-    const auditAt = this.#audit.nextAlarmAt(now, relayFailed);
+    const rawAuditAt = this.#audit.nextAlarmAt(now, relayFailed);
+    const activeRetry = relayFailed ? undefined : this.#activeRelayRetryAt(now);
+    const auditAt =
+      rawAuditAt !== null && activeRetry !== undefined
+        ? Math.max(rawAuditAt, activeRetry)
+        : rawAuditAt;
     const target = keyRingDueAt(ring, this.#config.revokedTokenKids, now, this.#tombstones);
     const at = Math.max(auditAt === null ? target : Math.min(target, auditAt), now + 1_000);
     if (fromAlarm) await this.#alarm.replaceAt(at);

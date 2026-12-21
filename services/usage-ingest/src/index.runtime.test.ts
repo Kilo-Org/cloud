@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import {
+  STS_STAND_IN_BROKER_KEY,
   STS_STAND_IN_TOKEN,
   devOptions,
   startStsStandIn,
@@ -77,6 +78,7 @@ it.each([
             ...service.vars,
             // The loopback writer of the `sts` case is a local destination.
             STS_ENVIRONMENT: 'development',
+            STS_BROKER_CALLER_HMAC_KEY: STS_STAND_IN_BROKER_KEY,
             USAGE_WRITER_URL:
               missing === 'url' ? undefined : 'http://127.0.0.1:1/api/internal/usage/record',
           },

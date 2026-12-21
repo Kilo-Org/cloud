@@ -1,6 +1,10 @@
 import type { ClassifierSubtaskType, ClassifierTaskType } from '@kilocode/auto-routing-contracts';
 import type { ProbeAnswerCheck } from '../grading';
-import { PROBE_TRANSCRIPTS, type ProbeTranscript } from './probe-transcripts';
+import {
+  getProbeTranscript,
+  PROBE_TRANSCRIPT_METADATA,
+  type ProbeTranscript,
+} from './probe-transcripts';
 
 /**
  * Where one probe request's history ends: after this many completed steps of the
@@ -47,8 +51,10 @@ export function probeCaseId(transcriptId: string, cutAfterStep: number): string 
 
 /** The transcript a cut names, or a throw when the cut is not one of its step ends. */
 export function probeTranscriptFor(cut: ProbeCut): ProbeTranscript {
-  const transcript = PROBE_TRANSCRIPTS.find(entry => entry.id === cut.transcriptId);
-  if (!transcript) throw new Error(`probe cut names an unknown transcript: ${cut.transcriptId}`);
+  if (!PROBE_TRANSCRIPT_METADATA.some(entry => entry.id === cut.transcriptId)) {
+    throw new Error(`probe cut names an unknown transcript: ${cut.transcriptId}`);
+  }
+  const transcript = getProbeTranscript(cut.transcriptId);
   if (cut.cutAfterStep < 1 || cut.cutAfterStep > transcript.session.steps.length) {
     throw new Error(
       `${cut.transcriptId} has ${transcript.session.steps.length} steps, no cut after ${cut.cutAfterStep}`
@@ -57,16 +63,24 @@ export function probeTranscriptFor(cut: ProbeCut): ProbeTranscript {
   return transcript;
 }
 
-export const PROBE_CASES: readonly ProbeCase[] = PROBE_CUTS.map(cut => {
-  const transcript = probeTranscriptFor(cut);
-  return {
-    id: probeCaseId(cut.transcriptId, cut.cutAfterStep),
-    taskType: transcript.taskType,
-    subtaskType: transcript.subtaskType,
-    check: transcript.check,
-    probe: { ...cut, transcript },
-  };
-});
+/** Case ids for every cut, resolvable without building any transcript. */
+export const PROBE_CASE_IDS: readonly string[] = PROBE_CUTS.map(cut =>
+  probeCaseId(cut.transcriptId, cut.cutAfterStep)
+);
+
+/** Builds the probe cases for every cut on demand. */
+export function getProbeCases(): readonly ProbeCase[] {
+  return PROBE_CUTS.map(cut => {
+    const transcript = probeTranscriptFor(cut);
+    return {
+      id: probeCaseId(cut.transcriptId, cut.cutAfterStep),
+      taskType: transcript.taskType,
+      subtaskType: transcript.subtaskType,
+      check: transcript.check,
+      probe: { ...cut, transcript },
+    };
+  });
+}
 
 // Typed on `object` so it narrows a `DeciderCase | ProbeCase` union from either side: the
 // true branch leaves a ProbeCase, the false branch a DeciderCase.

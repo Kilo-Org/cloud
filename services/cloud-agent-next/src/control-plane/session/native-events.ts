@@ -10,24 +10,14 @@ import type { StoredEvent } from '../../websocket/types.js';
 import type { SessionEventQueries } from './event-queries.js';
 import { persistConversationEvent } from './conversation-events.js';
 import type { PartTextBuffer } from './part-text-buffer.js';
+import {
+  storedEventEnvelopeSchema,
+  storedMessageInfoWriteSchema as infoSchema,
+  storedPartWriteSchema as partSchema,
+  storedRemovalWriteSchema as removalSchema,
+} from './stored-event-payload.js';
 
 const record = z.record(z.string(), z.unknown());
-const infoSchema = z
-  .object({ id: z.string().min(1).max(256), sessionID: z.string().min(1) })
-  .passthrough();
-const partSchema = z
-  .object({
-    id: z.string().min(1).max(256),
-    messageID: z.string().min(1).max(256),
-    sessionID: z.string().min(1),
-    type: z.string(),
-  })
-  .passthrough();
-const removalSchema = z.object({
-  messageID: z.string().min(1),
-  sessionID: z.string().min(1),
-  partID: z.string().optional(),
-});
 const deltaSchema = z.object({
   messageID: z.string(),
   sessionID: z.string(),
@@ -36,6 +26,7 @@ const deltaSchema = z.object({
   delta: z.string(),
 });
 const sessionSchema = z.object({ id: z.string().min(1) }).passthrough();
+const createdSchema = z.object({ time: z.object({ created: z.number().finite() }) });
 const persistedNames = new Set([
   'session.error',
   'session.idle',
@@ -47,11 +38,7 @@ const persistedNames = new Set([
   'permission.replied',
 ]);
 
-export const nativeEventPayloadSchema = z.object({
-  type: z.string(),
-  event: z.string(),
-  properties: record,
-});
+export const nativeEventPayloadSchema = storedEventEnvelopeSchema;
 
 export function readNativeEventPayload(payload: string) {
   try {
@@ -66,6 +53,7 @@ export function persistSessionEvent(input: {
   event: SandboxControlSessionEventInput;
   queries: SessionEventQueries;
   partText: PartTextBuffer;
+  rootKiloSessionId?: string;
   seed?: boolean;
   /**
    * Called when the event only extends the in-memory text buffer: the returned row id names
@@ -78,14 +66,14 @@ export function persistSessionEvent(input: {
   if (input.event.type !== 'message.part.delta') input.partText.flush();
   const { queries, seed = false } = input;
   let type = input.event.type;
-  const liveProperties = publicEventProperties(input.event);
+  let liveProperties = publicEventProperties(input.event);
   let properties = liveProperties;
   let entityId: string | undefined;
   let unique = seed;
   let timestamp =
     input.event.timestamp === undefined ? Date.now() : Date.parse(input.event.timestamp);
   if (!Number.isFinite(timestamp)) timestamp = Date.now();
-  const stored = (id: number): StoredEvent => ({
+  const stored = (id: number, cursor: number): StoredEvent => ({
     id,
     execution_id: '',
     session_id: input.sessionId,
@@ -96,18 +84,17 @@ export function persistSessionEvent(input: {
       properties: liveProperties,
     }),
     timestamp,
-    ...(id === 0 ? {} : { mutation_cursor: queries.getUpdateCursor() }),
+    ...(id === 0 ? {} : { mutation_cursor: cursor }),
   });
   // A payload this store cannot key is still a valid live event; deliver it unpersisted.
-  const liveOnly = () => stored(0);
+  const liveOnly = () => stored(0, 0);
 
   if (type === 'message.updated') {
     const parsed = infoSchema.safeParse(properties.info);
     if (!parsed.success) return liveOnly();
     entityId = `message/${parsed.data.id}`;
-    const previous = queries.findByEntityId(entityId);
-    const createdSchema = z.object({ time: z.object({ created: z.number().finite() }) });
     const created = createdSchema.safeParse(parsed.data);
+    const previous = created.success ? null : queries.findByEntityId(entityId);
     if (!created.success && previous !== null) {
       const prior = createdSchema.safeParse(
         readNativeEventPayload(previous.payload)?.properties.info
@@ -166,14 +153,14 @@ export function persistSessionEvent(input: {
     if (buffered !== undefined) {
       if (buffered.part.sessionID !== parsed.data.sessionID) return null;
       // Take the cursor before the in-memory append: a failed write must not keep the text.
-      queries.advanceCursor();
+      const cursor = queries.advanceCursor();
       input.partText.set(entityId, {
         ...buffered,
         text: buffered.text + parsed.data.delta,
         timestamp,
       });
       input.onBuffered?.();
-      return stored(buffered.rowId);
+      return stored(buffered.rowId, cursor);
     }
     // No stored part to extend: store this text now so the delta has a row.
     type = 'message.part.updated';
@@ -198,6 +185,25 @@ export function persistSessionEvent(input: {
     const parsed = sessionSchema.safeParse(properties.info);
     if (!parsed.success) return liveOnly();
     entityId = `session/${parsed.data.id}`;
+    const info: Record<string, unknown> = { ...parsed.data };
+    const previous = queries.findByEntityId(entityId);
+    if (previous !== null) {
+      const priorInfo = record.safeParse(readNativeEventPayload(previous.payload)?.properties.info);
+      const priorParentID = priorInfo.success ? priorInfo.data.parentID : undefined;
+      if (typeof priorParentID === 'string' && priorParentID.length > 0) {
+        info.parentID = priorParentID;
+      } else if (seed || type !== 'session.created') {
+        delete info.parentID;
+      }
+    }
+    if (
+      parsed.data.id === input.rootKiloSessionId ||
+      (typeof info.parentID === 'string' && info.parentID === parsed.data.id)
+    ) {
+      delete info.parentID;
+    }
+    properties = { ...properties, info };
+    liveProperties = properties;
   } else if (type === 'session.status') {
     const parsed = z
       .object({ sessionID: z.string(), status: z.object({ type: z.string() }).passthrough() })
@@ -225,13 +231,16 @@ export function persistSessionEvent(input: {
     payload,
     timestamp,
   };
-  const id =
+  if (entityId === undefined && !persistedNames.has(type)) return stored(0, 0);
+  const written =
     entityId === undefined
-      ? persistedNames.has(type)
-        ? queries.insert(params)
-        : 0
+      ? queries.insertWithCursor(params)
       : unique
-        ? queries.insertUnique({ ...params, entityId })
-        : queries.upsert({ ...params, entityId });
-  return id === null ? null : stored(id);
+        ? queries.insertUniqueWithCursor({ ...params, entityId })
+        : queries.upsertWithCursor({ ...params, entityId });
+  if (entityId !== undefined) {
+    // Full, replacement, or removal writes supersede any warm buffered row.
+    input.partText.delete(entityId);
+  }
+  return written === null ? null : stored(written.id, written.cursor);
 }

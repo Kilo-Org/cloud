@@ -66,6 +66,7 @@ afterEach(() => {
 
 function env(vars: Record<string, string | undefined> = {}) {
   return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     ENVIRONMENT: 'production',
     // The production deployment's STS settings: without both, `sts-only` cannot build a verifier
     // and answers 500.
@@ -133,6 +134,8 @@ describe('environment', () => {
   it('stands in front of every admin route the worker serves', () => {
     for (const path of READ_ROUTES) expect(adminRouteFor('GET', path)).toBe(ADMIN_READ_ROUTE);
     expect(adminRouteFor('DELETE', DELETE)).toBe(ADMIN_WRITE_ROUTE);
+    expect(adminRouteFor('POST', '/admin/attributions/track')).toBe(ADMIN_WRITE_ROUTE);
+    expect(adminRouteFor('GET', '/admin/attributions/track')).toBeNull();
     expect(adminRouteFor('DELETE', READ)).toBeNull();
     expect(adminRouteFor('GET', DELETE)).toBeNull();
     expect(adminRouteFor('GET', '/admin/unknown')).toBeNull();
@@ -141,7 +144,11 @@ describe('environment', () => {
   it('does not read the shared secret for a refused STS token', async () => {
     const sts = { getBundle: jest.fn() };
     const response = await call(
-      { ...env(), STS: sts as unknown as HonoContext['Bindings']['STS'] },
+      {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        ...env(),
+        STS: sts as unknown as HonoContext['Bindings']['STS'],
+      },
       '/admin/attribution-events',
       { authorization: 'Bearer not-a-jwt' }
     );

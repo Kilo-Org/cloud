@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import { index, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 import { ALLOCATION_KINDS } from './allocation.js';
 
@@ -92,10 +93,20 @@ export const workspaceArtifacts = sqliteTable('workspace_artifacts', {
   updated_at: integer('updated_at').notNull(),
 });
 
-export const workspaceArtifactOrphans = sqliteTable('workspace_artifact_orphans', {
-  object_key: text('object_key').primaryKey(),
-  queued_at: integer('queued_at').notNull(),
-});
+export const workspaceArtifactOrphans = sqliteTable(
+  'workspace_artifact_orphans',
+  {
+    object_key: text('object_key').primaryKey(),
+    size_bytes: integer('size_bytes').notNull().default(0),
+    queued_at: integer('queued_at').notNull(),
+  },
+  table => [
+    index('workspace_artifact_orphans_queued_at_object_key_idx').on(
+      table.queued_at,
+      table.object_key
+    ),
+  ]
+);
 
 /**
  * The workspace the sandbox serves, independent of any chat route. A workspace
@@ -140,6 +151,18 @@ export const workspacePrepareGrant = sqliteTable('workspace_prepare_grant', {
 });
 
 /**
+ * The workspace's repository authority, one row: placeholder aliases and the contained
+ * capabilities behind them, bound to one allocation. The sandbox receives only the aliases.
+ */
+export const workspaceScmGrant = sqliteTable('workspace_scm_grant', {
+  id: text('id').primaryKey(),
+  workspace_id: text('workspace_id').notNull(),
+  allocation_id: text('allocation_id').notNull(),
+  expires_at: integer('expires_at').notNull(),
+  grant_json: text('grant_json').notNull(),
+});
+
+/**
  * Durable process handles. The wrapper owns the live processes and their disk
  * rings; this table is the eviction-proof record the DO reconciles from the
  * wrapper's hello/heartbeat inventory. The idle check reads it, never memory.
@@ -169,5 +192,11 @@ export const sandboxProcesses = sqliteTable(
   table => [
     index('sandbox_processes_idempotency_key_idx').on(table.idempotency_key),
     index('sandbox_processes_status_ended_at_idx').on(table.status, table.ended_at),
+    index('sandbox_processes_pending_signal_idx')
+      .on(table.status, table.pending_signal)
+      .where(sql`${table.pending_signal} IS NOT NULL`),
+    index('sandbox_processes_pending_signal_request_id_idx')
+      .on(table.pending_signal_request_id)
+      .where(sql`${table.pending_signal_request_id} IS NOT NULL`),
   ]
 );

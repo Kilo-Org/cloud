@@ -1,0 +1,1 @@
+CREATE INDEX IF NOT EXISTS `IX_benchmark_profiles_ready_pairs` ON `benchmark_profiles` (`router`,`model`,`variant`,`run_id`) WHERE "benchmark_profiles"."status" = 'ready' AND "benchmark_profiles"."run_id" IS NOT NULL;

@@ -8,14 +8,6 @@ import type { EnkryptSyncCounts } from '@kilocode/db/schema-types';
 import { eq, sql } from 'drizzle-orm';
 import { getEnkryptSyncHealth } from './enkrypt-status';
 
-let mockEnabled = true;
-
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  get ENKRYPT_SYNC_ENABLED() {
-    return mockEnabled;
-  },
-}));
-
 const now = Date.parse('2026-08-27T12:00:00.000Z');
 const hour = 60 * 60 * 1000;
 const counts: EnkryptSyncCounts = {
@@ -55,7 +47,6 @@ describe('Enkrypt singleton health with PostgreSQL', () => {
   }
 
   beforeEach(async () => {
-    mockEnabled = true;
     jest.replaceProperty(process, 'env', { ...process.env, ENKRYPT_API_KEY: 'test-key' });
     jest.spyOn(Date, 'now').mockReturnValue(now);
     await db.delete(enkrypt_sync_state).where(eq(enkrypt_sync_state.job_name, 'enkrypt'));
@@ -64,13 +55,6 @@ describe('Enkrypt singleton health with PostgreSQL', () => {
   afterEach(async () => {
     jest.restoreAllMocks();
     await db.delete(enkrypt_sync_state).where(eq(enkrypt_sync_state.job_name, 'enkrypt'));
-  });
-
-  it('is disabled without database access or validation', async () => {
-    mockEnabled = false;
-    const select = jest.spyOn(db, 'select');
-    expect(await getEnkryptSyncHealth()).toEqual({ status: 'disabled', reason: null, ...empty });
-    expect(select).not.toHaveBeenCalled();
   });
 
   it('reports never succeeded without creating state', async () => {

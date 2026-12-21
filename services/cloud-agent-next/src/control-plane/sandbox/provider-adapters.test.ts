@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { providerSupports } from '@kilocode/worker-utils/sandbox-provider-capabilities';
-import { AGENT_SANDBOX_PROVIDERS, PROVIDER_DESCRIPTORS } from '../../shared/sandbox-provider.js';
+import {
+  AGENT_SANDBOX_PROVIDERS,
+  isRetiredSandboxProvider,
+} from '../../shared/sandbox-provider.js';
 import { ProviderCreationError, type ProviderAdapter } from '../../sandbox-control/provider.js';
 import type { AgentSandboxProvider, Env } from '../../types.js';
 import {
@@ -16,9 +19,6 @@ const unused = async (): Promise<never> => {
 const deps: ProviderAdapterDeps = {
   env: {} as Env,
   sandboxId: 'ses-abcdef',
-  persistRuntimeLocator: unused,
-  readContainedGrants: unused,
-  readAcceptedRuntimeProxyHandles: unused,
   getSandboxContainer: () => {
     throw new Error('not used at construction');
   },
@@ -31,14 +31,13 @@ function pin(provider: AgentSandboxProvider, extra: Partial<StoredProviderPin> =
     provider,
     allocationName: null,
     configuration: null,
-    locator: null,
     billing: null,
     containment: null,
     ...extra,
   } satisfies StoredProviderPin;
 }
 
-/** A configured pin for each provider: Vercel needs a BYOC source. */
+/** A configured pin for each provider: AWS needs a BYOC source. */
 const CONFIGURED_PINS: Record<AgentSandboxProvider, StoredProviderPin> = {
   'aws-ec2': pin('aws-ec2', {
     byoc: { userId: 'user-1', credentialId: '22222222-2222-4222-8222-222222222222' },
@@ -51,38 +50,38 @@ const CONFIGURED_PINS: Record<AgentSandboxProvider, StoredProviderPin> = {
   'cloudflare-containers': pin('cloudflare-containers'),
 };
 
+const LIVE_PROVIDERS = AGENT_SANDBOX_PROVIDERS.filter(
+  provider => !isRetiredSandboxProvider(provider)
+);
+const RETIRED_PROVIDERS = AGENT_SANDBOX_PROVIDERS.filter(isRetiredSandboxProvider);
+
 function members(adapter: ProviderAdapter) {
   return {
     workspaceSnapshots: adapter.workspaceSnapshots !== undefined,
     environmentSnapshots: adapter.environmentSnapshots !== undefined,
     meteredBilling:
       adapter.isBillingBlocked !== undefined && adapter.getBillingProjection !== undefined,
-    networkPolicyCredentials: adapter.applyContainedCredentials !== undefined,
   };
 }
 
 describe('provider adapters agree with the capability table and descriptors', () => {
-  it.each(AGENT_SANDBOX_PROVIDERS)('%s', provider => {
+  it.each(LIVE_PROVIDERS)('%s', provider => {
     const adapter = createProviderAdapter(CONFIGURED_PINS[provider], deps);
     expect(members(adapter)).toEqual({
       workspaceSnapshots: providerSupports(provider, 'workspaceSnapshots'),
       environmentSnapshots: providerSupports(provider, 'environmentSnapshots'),
       meteredBilling: providerSupports(provider, 'meteredBilling'),
-      networkPolicyCredentials:
-        PROVIDER_DESCRIPTORS[provider].credentialTransport === 'network-policy',
     });
   });
 
-  // A legacy platform Vercel pin has no BYOC source and no compute. Its stub
-  // has no optional member, so the Sandbox DO reads the snapshot members from
-  // the adapter, not from the table.
-  it('builds a Vercel stub without optional members when the pin has no BYOC source', () => {
-    const adapter = createProviderAdapter(pin('vercel'), deps);
+  // A retired provider starts no compute. Its stub has no optional member, so
+  // the Sandbox DO reads the snapshot members from the adapter, not from the table.
+  it.each(RETIRED_PROVIDERS)('builds a %s stub without optional members', provider => {
+    const adapter = createProviderAdapter(CONFIGURED_PINS[provider], deps);
     expect(members(adapter)).toEqual({
       workspaceSnapshots: false,
       environmentSnapshots: false,
       meteredBilling: false,
-      networkPolicyCredentials: false,
     });
   });
 

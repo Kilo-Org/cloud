@@ -495,6 +495,51 @@ describe('EC2 owner and persistence contracts', () => {
   });
 });
 
+it('rejects organization-bound credentials on every personal AWS compute procedure', async () => {
+  const generation = crypto.randomUUID();
+  const invocations: Array<[string, unknown]> = [
+    ['getEnrollment', undefined],
+    ['getStatus', undefined],
+    ['prepare', { accountId }],
+    ['instructions', undefined],
+    ['validate', undefined],
+    ['updateInstructions', undefined],
+    ['disconnect', undefined],
+    ['discardDraft', { generation }],
+  ];
+
+  for (const scope of [
+    { signedOrganizationId: organizationId },
+    { utsSignedOrganizationId: organizationId },
+  ]) {
+    const caller = personalCaller({ user, ...scope }) as unknown as Record<
+      string,
+      (input?: unknown) => Promise<unknown>
+    >;
+    for (const [name, input] of invocations) {
+      const invoke = caller[name];
+      if (!invoke) throw new Error(`Missing personal procedure ${name}`);
+      await expect(invoke(input)).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Organization does not match the credential',
+      });
+    }
+  }
+
+  expect(requests).toHaveLength(0);
+  expect(
+    await db.query.byoc_connections.findFirst({
+      where: and(eq(byoc_connections.provider, 'aws-ec2'), eq(byoc_connections.user_id, user.id)),
+    })
+  ).toBeUndefined();
+});
+
+it('allows personal-only credentials on personal AWS compute procedures', async () => {
+  const caller = personalCaller({ user, utsPersonalScopeOnly: true });
+  await expect(caller.getStatus()).resolves.toBeNull();
+  await expect(caller.prepare({ accountId })).resolves.toMatchObject({ state: 'pending' });
+});
+
 it('sends only EC2 setup requests and rejects a browser-selected ECS provider', async () => {
   const caller = personalCaller({ user });
   await caller.getEnrollment();

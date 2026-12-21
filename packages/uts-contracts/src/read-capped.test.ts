@@ -36,4 +36,18 @@ describe('readCapped', () => {
     await expect(readCapped(response, 2)).rejects.toThrow();
     expect(response.body?.locked).toBe(false);
   });
+
+  it('is cancellable while the body stalls and releases the reader', async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      pull() {
+        return new Promise(() => undefined);
+      },
+    });
+    const response = new Response(stream);
+    const controller = new AbortController();
+    const reading = readCapped(response, 16, controller.signal);
+    controller.abort();
+    await expect(reading).rejects.toThrow('aborted');
+    expect(response.body?.locked).toBe(false);
+  });
 });

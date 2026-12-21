@@ -14,6 +14,8 @@ import {
   type RuntimeHarness,
   WORKSPACE_CONFIGURATION_HEADER,
   WORKSPACE_CONFIGURATION_VERSION,
+  FRESH_ALLOCATION_HEADER,
+  FRESH_ALLOCATION_VERSION,
   WORKTREE_RUNTIME_HEADER,
   WORKTREE_RUNTIME_VERSION,
 } from '../../shared/control-plane-runtime-contract.js';
@@ -57,7 +59,10 @@ const wrapperSocketAttachmentSchema = z.object({
   supportsGitSigning: z.literal(true).optional(),
   /** The wrapper advertised the automatic-git fields and the outcome branch. */
   autoGit: z.literal(true).optional(),
+  /** The wrapper runs sandbox v1 interactive terminals (`sandbox.terminal.*`). */
+  sandboxTerminals: z.literal(true).optional(),
   workspaceConfiguration: z.literal(true).optional(),
+  freshAllocation: z.literal(true).optional(),
   runtimeInstructions: z.literal(true).optional(),
   runtimeWebSearch: z.literal(true).optional(),
   runtimeCapability: z.literal('worktree').optional(),
@@ -130,6 +135,7 @@ export function createWrapperLink(ctx: DurableObjectState) {
       }
     },
     capturesWorkspace: (ws: WebSocket) => attachment(ws)?.workspaceSnapshots === true,
+    runsTerminals: (ws: WebSocket) => attachment(ws)?.sandboxTerminals === true,
     /** Whether any socket is open on this sandbox, a status socket included. */
     socketsOpen: () => ctx.getWebSockets().length > 0,
     /** The hash of the credential a wrapper hello must present. */
@@ -347,6 +353,9 @@ export async function acceptWrapperSocket(
       : {}),
     ...(request.headers.get(WORKSPACE_CONFIGURATION_HEADER) === WORKSPACE_CONFIGURATION_VERSION
       ? { workspaceConfiguration: true as const }
+      : {}),
+    ...(request.headers.get(FRESH_ALLOCATION_HEADER) === FRESH_ALLOCATION_VERSION
+      ? { freshAllocation: true as const }
       : {}),
     ...(request.headers.get(RUNTIME_INSTRUCTIONS_HEADER) === RUNTIME_INSTRUCTIONS_VERSION
       ? { runtimeInstructions: true as const }

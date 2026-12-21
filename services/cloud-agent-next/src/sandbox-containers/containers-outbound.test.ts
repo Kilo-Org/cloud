@@ -14,6 +14,29 @@ vi.mock('../sandbox-outbound.js', () => ({
 
 import { handleManagedScmOutbound } from '../sandbox-outbound.js';
 import { createControlPlaneCredential } from '../sandbox-control/managed-credential.js';
+import { encodeCloudflareProviderRef } from '../sandbox-control/provider-ref.js';
+import { CLOUD_WAKEUP_CAPABILITY, CLOUD_WAKEUP_HEADER } from '../shared/cloud-wakeup.js';
+import {
+  FRESH_ALLOCATION_HEADER,
+  FRESH_ALLOCATION_VERSION,
+  KILO_CLI_VERSION_HEADER,
+  REVIEW_EXPECTED_HEAD_HEADER,
+  REVIEW_EXPECTED_HEAD_VERSION,
+  REVIEW_PUBLICATION_HEADER,
+  REVIEW_PUBLICATION_VERSION,
+  RUNTIME_HARNESS_HEADER,
+  RUNTIME_INSTRUCTIONS_HEADER,
+  RUNTIME_INSTRUCTIONS_VERSION,
+  RUNTIME_WEB_SEARCH_HEADER,
+  RUNTIME_WEB_SEARCH_VERSION,
+  WORKSPACE_CONFIGURATION_HEADER,
+  WORKSPACE_CONFIGURATION_VERSION,
+  WORKTREE_RUNTIME_HEADER,
+  WORKTREE_RUNTIME_VERSION,
+  WRAPPER_VERSION_HEADER,
+} from '../shared/control-plane-runtime-contract.js';
+import { builderCredentialScope } from '../network-secrets/builder-scope.js';
+import { builderSandboxId } from '../environment-build/builder-identity.js';
 import { logger } from '../logger.js';
 import {
   ContainersOutbound,
@@ -44,16 +67,251 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe('isolated repository egress boundary', () => {
+  const sandboxId = `sbx-${'2'.repeat(48)}`;
+  const workerUrl = 'https://worker.test';
+  const props: ContainersOutboundProps = {
+    containerId: 'isolated-test',
+    credentialTarget: 'sandbox',
+    allocationRef: encodeCloudflareProviderRef({
+      sandboxId,
+      instanceId: 'test-allocation',
+      containment: true,
+    }),
+    egressAllowlist: [],
+    isolatedReadOnlyRepository: 'Owner/Repo',
+  };
+  const gitCredential = `Basic ${btoa(`x-access-token:${createControlPlaneCredential(sandboxId, 'github')}`)}`;
+  const runtimeHandle =
+    Buffer.from(JSON.stringify({ typ: 'uts-runtime-handle', alg: 'UTS-opaque' })).toString(
+      'base64url'
+    ) + '.fixture.signature';
+
+  it('challenges the exact repository locally without any anonymous upstream', async () => {
+    const upstream = vi.fn();
+    vi.stubGlobal('fetch', upstream);
+    const worker = outbound(props, { WORKER_URL: workerUrl });
+    const response = await worker.fetch(
+      new Request('https://github.com/owner/repo.git/info/refs?service=git-upload-pack')
+    );
+    expect(response.status).toBe(401);
+    expect(response.headers.get('WWW-Authenticate')).toContain('Basic');
+    expect(handleManagedScmOutbound).not.toHaveBeenCalled();
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['GET', 'https://github.com/owner/repo.git/info/refs?service=git-upload-pack'],
+    ['POST', 'https://github.com/Owner/Repo.git/git-upload-pack'],
+  ])('requires managed read-only redemption for %s Git upload-pack', async (method, url) => {
+    const response = await outbound(props).fetch(
+      new Request(url, {
+        method,
+        headers: {
+          Authorization: gitCredential,
+          'Content-Type': 'application/x-git-upload-pack-request',
+          'X-HTTP-Method-Override': 'DELETE',
+        },
+        ...(method === 'POST' ? { body: 'synthetic git request' } : {}),
+      })
+    );
+    expect(response.ok).toBe(true);
+    expect(handleManagedScmOutbound).toHaveBeenCalledWith(expect.any(Request), expect.anything(), {
+      containerId: props.containerId,
+      credentialTarget: 'sandbox',
+      requireReadOnlyGitHub: true,
+      executionCtx: expect.anything(),
+    });
+    const forwarded = vi.mocked(handleManagedScmOutbound).mock.calls[0]?.[0];
+    expect(forwarded?.headers.has('X-HTTP-Method-Override')).toBe(false);
+    expect(forwarded?.redirect).toBe('manual');
+  });
+
+  it.each([
+    ['GET', 'https://github.com/owner/other.git/info/refs?service=git-upload-pack'],
+    ['GET', 'https://github.com/owner/repo.git/info/refs?service=git-receive-pack'],
+    ['GET', 'https://github.com/owner/repo.git/info/refs?service=git-upload-pack&x=1'],
+    ['GET', 'https://github.com/owner/repo/info/refs?service=git-upload-pack'],
+    ['POST', 'https://github.com/owner/repo.git/git-receive-pack'],
+    ['GET', 'https://raw.githubusercontent.com/owner/repo/main/README.md'],
+    ['GET', 'https://api.github.com/repos/owner/repo'],
+    ['POST', 'https://api.github.com/graphql'],
+    ['GET', 'https://githuB.example/owner/repo.git/info/refs?service=git-upload-pack'],
+    ['GET', 'http://github.com/owner/repo.git/info/refs?service=git-upload-pack'],
+    ['GET', 'https://github.com:444/owner/repo.git/info/refs?service=git-upload-pack'],
+    ['GET', 'https://gitlab.com/owner/repo.git/info/refs?service=git-upload-pack'],
+    ['GET', 'https://worker.test/api/runtime-credential-proxy/provider/api/openrouter/models'],
+    ['POST', 'https://worker.test/api/exa/search'],
+    ['POST', 'https://worker.test/api/git-sign'],
+    ['POST', 'https://worker.test/api/instance-management'],
+    ['GET', 'https://worker.test/api/session/history/export'],
+    ['GET', 'https://worker.test/sandbox-control/some-other-sandbox'],
+    ['GET', 'https://worker.test/sandbox-transfer/any/allocation/id/artifacts/objects'],
+    ['GET', 'https://o123.ingest.sentry.io/api/456/envelope/'],
+  ])('denies %s %s without invoking any forwarding path', async (method, url) => {
+    const upstream = vi.fn();
+    vi.stubGlobal('fetch', upstream);
+    const response = await outbound(props, { WORKER_URL: workerUrl, ...sentry }).fetch(
+      new Request(url, { method })
+    );
+    expect(response.status).toBe(403);
+    expect(upstream).not.toHaveBeenCalled();
+    expect(handleManagedScmOutbound).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { tools: [{ type: 'web_search' }] },
+    { tools: [{ type: 'mcp', server_url: 'https://unapproved.test' }] },
+    { plugins: [{ id: 'web' }] },
+    { model: 'example/model:online' },
+    {
+      messages: [
+        {
+          role: 'user',
+          content: [{ type: 'image_url', image_url: { url: 'https://unapproved.test' } }],
+        },
+      ],
+    },
+  ])('rejects inference payloads that could delegate network access: %j', async extra => {
+    const upstream = vi.fn();
+    vi.stubGlobal('fetch', upstream);
+    const response = await outbound(props, { WORKER_URL: workerUrl }).fetch(
+      new Request(`${workerUrl}/api/openrouter/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${runtimeHandle}` },
+        body: JSON.stringify({
+          model: 'anthropic/claude-sonnet-4.6',
+          messages: [{ role: 'user', content: 'hello' }],
+          ...extra,
+        }),
+      })
+    );
+    expect(response.status).toBe(403);
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
+  it('forwards exact runtime artifact, wrapper control and model requests but stops redirects', async () => {
+    const upstream = vi.fn(
+      async (_request: Request) =>
+        new Response(null, { status: 302, headers: { Location: 'https://unapproved.test/' } })
+    );
+    vi.stubGlobal('fetch', upstream);
+    const worker = outbound(props, { WORKER_URL: workerUrl });
+    const requests = [
+      new Request(`${workerUrl}/sandbox-artifacts/v1/objects/${'0'.repeat(64)}`, {
+        headers: { Authorization: 'Bearer artifact-grant' },
+      }),
+      new Request(`${workerUrl}/sandbox-control/${sandboxId}`, {
+        headers: { Authorization: 'Bearer wrapper-grant', Upgrade: 'websocket' },
+      }),
+      new Request(`${workerUrl}/api/openrouter/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${runtimeHandle}`,
+          'X-Forwarded-Host': 'unapproved.test',
+        },
+        body: JSON.stringify({
+          model: 'anthropic/claude-sonnet-4.6',
+          messages: [{ role: 'user', content: 'explain https://example.test' }],
+          tools: [{ type: 'function', function: { name: 'read', parameters: { type: 'object' } } }],
+        }),
+      }),
+    ];
+    for (const request of requests) {
+      const response = await worker.fetch(request);
+      expect(response.status).toBe(403);
+      expect(response.headers.has('Location')).toBe(false);
+    }
+    expect(upstream.mock.calls.map(([request]) => request.url)).toEqual([
+      requests[0]?.url,
+      requests[1]?.url,
+      `${workerUrl}/api/isolated-repository-inference/chat/completions`,
+    ]);
+    expect(
+      upstream.mock.calls.every(
+        ([request]) => request.redirect === 'manual' && !request.headers.has('X-Forwarded-Host')
+      )
+    ).toBe(true);
+    vi.mocked(handleManagedScmOutbound).mockResolvedValueOnce(
+      new Response(null, {
+        status: 307,
+        headers: { Location: 'https://github.com/owner/other.git/info/refs' },
+      })
+    );
+    const git = await worker.fetch(
+      new Request('https://github.com/owner/repo.git/info/refs?service=git-upload-pack', {
+        headers: { Authorization: gitCredential },
+      })
+    );
+    expect(git.status).toBe(403);
+    expect(git.headers.has('Location')).toBe(false);
+    expect(upstream).toHaveBeenCalledTimes(requests.length);
+  });
+
+  it('fails closed with corrupt isolated props', async () => {
+    const worker = outbound({ ...props, egressAllowlist: ['app.test'] });
+    const response = await worker.fetch(new Request('https://app.test/'));
+    expect(response.status).toBe(502);
+    expect(handleManagedScmOutbound).not.toHaveBeenCalled();
+  });
+
+  it('preserves the wrapper capability negotiation only on the pinned control upgrade', async () => {
+    const upstream = vi.fn(async (_request: Request) => new Response('accepted'));
+    vi.stubGlobal('fetch', upstream);
+    const worker = outbound(props, { WORKER_URL: workerUrl });
+    const wrapperHeaders = {
+      Authorization: 'Bearer fixture-launch-credential',
+      Upgrade: 'websocket',
+      'Sec-WebSocket-Version': '13',
+      [WORKTREE_RUNTIME_HEADER]: WORKTREE_RUNTIME_VERSION,
+      [WORKSPACE_CONFIGURATION_HEADER]: WORKSPACE_CONFIGURATION_VERSION,
+      [FRESH_ALLOCATION_HEADER]: FRESH_ALLOCATION_VERSION,
+      [RUNTIME_INSTRUCTIONS_HEADER]: RUNTIME_INSTRUCTIONS_VERSION,
+      [RUNTIME_WEB_SEARCH_HEADER]: RUNTIME_WEB_SEARCH_VERSION,
+      [REVIEW_PUBLICATION_HEADER]: REVIEW_PUBLICATION_VERSION,
+      [REVIEW_EXPECTED_HEAD_HEADER]: REVIEW_EXPECTED_HEAD_VERSION,
+      [CLOUD_WAKEUP_HEADER]: CLOUD_WAKEUP_CAPABILITY,
+      [RUNTIME_HARNESS_HEADER]: 'kilo2',
+      [KILO_CLI_VERSION_HEADER]: '1.0.0',
+      [WRAPPER_VERSION_HEADER]: '2.0.0',
+    };
+    const headers = { ...wrapperHeaders, 'X-Untrusted-Route': 'elsewhere' };
+    const response = await worker.fetch(
+      new Request(`${workerUrl}/sandbox-control/${sandboxId}`, { headers })
+    );
+    expect(response.ok).toBe(true);
+    expect(upstream).toHaveBeenCalledOnce();
+    const forwarded = upstream.mock.calls[0]?.[0];
+    for (const [name, value] of Object.entries(wrapperHeaders)) {
+      expect(forwarded?.headers.get(name)).toBe(value);
+    }
+    expect(forwarded?.headers.has('X-Untrusted-Route')).toBe(false);
+    const wrongAllocation = await worker.fetch(
+      new Request(`${workerUrl}/sandbox-control/other-allocation`, { headers })
+    );
+    expect(wrongAllocation.status).toBe(403);
+    expect(upstream).toHaveBeenCalledOnce();
+  });
+});
+
 function auditFixture() {
   const recordEgressRequest = vi.fn(async (_input: unknown) => undefined);
   const get = vi.fn(() => ({ recordEgressRequest }));
   const idFromString = vi.fn((id: string) => id);
-  const env = { SANDBOX_CONTAINERS: { get, idFromString } } as unknown as ContainersOutboundEnv;
+  const env = {
+    SANDBOX_CONTAINERS: {
+      get,
+      idFromString,
+      idFromName: (id: string) => ({ toString: () => (id === 'ses-audit' ? 'container-1' : id) }),
+    },
+  } as unknown as ContainersOutboundEnv;
   const props = {
     containerId: 'container-1',
     allocationRef: 'allocation-1',
     egressAllowlist: ['example.com'],
     egressAudit: true,
+    credentialTarget: 'sandbox' as const,
   };
   return { worker: outbound(props, env), props, env, recordEgressRequest, get, idFromString };
 }
@@ -123,6 +381,213 @@ describe('ContainersOutbound egress enforcement', () => {
       expect(upstream).toHaveBeenCalledTimes(available ? 1 : 0);
     }
   );
+  it('forwards the sandbox target when resolving a network secret alias', async () => {
+    const upstreamSecret = 'synthetic-upstream-value';
+    const resolveCredential = vi.fn(async () => ({
+      type: 'network',
+      key: 'SERVICE_TOKEN',
+      value: upstreamSecret,
+      allowedHosts: ['api.example.com'],
+      locations: ['header'],
+    }));
+    const getByName = vi.fn(() => ({ resolveCredential }));
+    const env = {
+      SANDBOX_CONTAINERS: {
+        idFromName: (id: string) => ({
+          toString: () => (id === 'ses-audit' ? 'container-1' : id),
+        }),
+      },
+      SANDBOX_CONTROL: { getByName },
+    } as unknown as ContainersOutboundEnv;
+    const alias = createControlPlaneCredential('ses-audit', 'secret');
+    let forwardedAuthorization: string | null = null;
+    const upstream = vi.fn(async (request: Request) => {
+      forwardedAuthorization = request.headers.get('authorization');
+      return new Response('forwarded');
+    });
+    vi.stubGlobal('fetch', upstream);
+
+    const response = await outbound(
+      {
+        containerId: 'container-1',
+        egressAllowlist: ['api.example.com'],
+        credentialTarget: 'sandbox',
+      },
+      env
+    ).fetch(
+      new Request('https://api.example.com/resource', {
+        headers: { authorization: `Bearer ${alias}` },
+      })
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe('forwarded');
+    expect(forwardedAuthorization).toBe(`Bearer ${upstreamSecret}`);
+    expect(getByName).toHaveBeenCalledExactlyOnceWith('ses-audit');
+    expect(resolveCredential).toHaveBeenCalledExactlyOnceWith({
+      credential: alias,
+      outboundContainerId: 'container-1',
+      url: 'https://api.example.com/resource',
+      method: 'GET',
+    });
+    expect(upstream).toHaveBeenCalledOnce();
+  });
+
+  it('forwards the environment-build target when resolving a builder secret alias', async () => {
+    const environmentId = '11111111-1111-4111-8111-111111111111';
+    const physicalBuilderId = await builderSandboxId(environmentId);
+    const upstreamSecret = 'synthetic-upstream-value';
+    const resolveCredential = vi.fn(async () => ({
+      type: 'network',
+      key: 'SERVICE_TOKEN',
+      value: upstreamSecret,
+      allowedHosts: ['api.example.com'],
+      locations: ['header'],
+    }));
+    const getByName = vi.fn(() => ({ resolveCredential }));
+    const env = {
+      SANDBOX_CONTAINERS: {
+        idFromName: (id: string) => ({
+          toString: () => (id === physicalBuilderId ? 'container-1' : id),
+        }),
+      },
+      ENVIRONMENT_BUILD: { getByName },
+    } as unknown as ContainersOutboundEnv;
+    const alias = createControlPlaneCredential(builderCredentialScope(environmentId), 'secret');
+    let forwardedAuthorization: string | null = null;
+    const upstream = vi.fn(async (request: Request) => {
+      forwardedAuthorization = request.headers.get('authorization');
+      return new Response('forwarded');
+    });
+    vi.stubGlobal('fetch', upstream);
+
+    const response = await outbound(
+      {
+        containerId: 'container-1',
+        egressAllowlist: ['api.example.com'],
+        credentialTarget: 'environment-build',
+      },
+      env
+    ).fetch(
+      new Request('https://api.example.com/resource', {
+        headers: { authorization: `Bearer ${alias}` },
+      })
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe('forwarded');
+    expect(forwardedAuthorization).toBe(`Bearer ${upstreamSecret}`);
+    expect(getByName).toHaveBeenCalledExactlyOnceWith(environmentId);
+    expect(resolveCredential).toHaveBeenCalledExactlyOnceWith({
+      credential: alias,
+      outboundContainerId: 'container-1',
+      url: 'https://api.example.com/resource',
+      method: 'GET',
+    });
+    expect(upstream).toHaveBeenCalledOnce();
+  });
+
+  it('reports a missing builder namespace as unavailable for a builder secret alias', async () => {
+    const environmentId = '11111111-1111-4111-8111-111111111111';
+    const physicalBuilderId = await builderSandboxId(environmentId);
+    const env = {
+      SANDBOX_CONTAINERS: {
+        idFromName: (id: string) => ({
+          toString: () => (id === physicalBuilderId ? 'container-1' : id),
+        }),
+      },
+    } as unknown as ContainersOutboundEnv;
+    const alias = createControlPlaneCredential(builderCredentialScope(environmentId), 'secret');
+    const upstream = vi.fn();
+    vi.stubGlobal('fetch', upstream);
+
+    const response = await outbound(
+      {
+        containerId: 'container-1',
+        egressAllowlist: ['api.example.com'],
+        credentialTarget: 'environment-build',
+      },
+      env
+    ).fetch(
+      new Request('https://api.example.com/resource', {
+        headers: { authorization: `Bearer ${alias}` },
+      })
+    );
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({
+      error: 'network_secret_unavailable',
+      retryable: false,
+    });
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      label: 'sandbox alias on environment-build',
+      sandboxId: 'ses-audit',
+      environmentId: undefined,
+      credentialTarget: 'environment-build',
+      error: 'network_secret_unknown',
+    },
+    {
+      label: 'builder alias on sandbox',
+      sandboxId: undefined,
+      environmentId: '11111111-1111-4111-8111-111111111111',
+      credentialTarget: 'sandbox',
+      error: 'network_secret_build_scope_denied',
+    },
+  ] as const)(
+    'denies a network secret alias for $label',
+    async ({ sandboxId, environmentId, credentialTarget, error }) => {
+      const resolveCredential = vi.fn();
+      const sandboxGetByName = vi.fn(() => ({ resolveCredential }));
+      const buildGetByName = vi.fn(() => ({ resolveCredential }));
+      const physicalBuilderId =
+        environmentId === undefined ? undefined : await builderSandboxId(environmentId);
+      const containerLogicalId = physicalBuilderId ?? sandboxId ?? 'ses-audit';
+      const env = {
+        SANDBOX_CONTAINERS: {
+          idFromName: (id: string) => ({
+            toString: () => (id === containerLogicalId ? 'container-1' : id),
+          }),
+          idFromString: (id: string) => id,
+          get: () => ({ outboundCredentialTarget: async () => 'sandbox' }),
+        },
+        SANDBOX_CONTROL: { getByName: sandboxGetByName },
+        ENVIRONMENT_BUILD: { getByName: buildGetByName },
+      } as unknown as ContainersOutboundEnv;
+      const alias = createControlPlaneCredential(
+        environmentId === undefined
+          ? (sandboxId ?? 'ses-audit')
+          : builderCredentialScope(environmentId),
+        'secret'
+      );
+      const upstream = vi.fn();
+      vi.stubGlobal('fetch', upstream);
+
+      const response = await outbound(
+        {
+          containerId: 'container-1',
+          egressAllowlist: ['api.example.com'],
+          credentialTarget,
+        },
+        env
+      ).fetch(
+        new Request('https://api.example.com/resource', {
+          headers: { authorization: `Bearer ${alias}` },
+        })
+      );
+
+      expect(response.status).toBe(403);
+      expect(await response.json()).toMatchObject({ error });
+      expect(sandboxGetByName).not.toHaveBeenCalled();
+      expect(buildGetByName).not.toHaveBeenCalled();
+      expect(resolveCredential).not.toHaveBeenCalled();
+      expect(upstream).not.toHaveBeenCalled();
+    }
+  );
+
   it.each([undefined, false])(
     'does not write audit records when opted out: %s',
     async egressAudit => {
@@ -209,6 +674,8 @@ describe('ContainersOutbound egress enforcement', () => {
     expect(JSON.stringify(recordEgressRequest.mock.calls)).not.toMatch(/secret|private|token/);
     expect(handleManagedScmOutbound).toHaveBeenCalledWith(expect.any(Request), env, {
       containerId: 'container-1',
+      credentialTarget: 'sandbox',
+      executionCtx: expect.objectContaining({ props: expect.anything() }),
     });
     const forwarded = vi.mocked(handleManagedScmOutbound).mock.calls[0]?.[0];
     expect(forwarded?.url).toBe(url);
@@ -313,6 +780,35 @@ describe('ContainersOutbound egress enforcement', () => {
     }
   );
 
+  it.each(['sandbox', 'environment-build'] as const)(
+    'propagates a valid credential target %s to outbound SCM handling',
+    async credentialTarget => {
+      const { props, env } = auditFixture();
+      await outbound({ ...props, egressAllowlist: undefined, credentialTarget }, env).fetch(
+        new Request('https://example.com/')
+      );
+      expect(handleManagedScmOutbound).toHaveBeenCalledWith(expect.any(Request), env, {
+        containerId: 'container-1',
+        credentialTarget,
+        executionCtx: expect.objectContaining({ props: expect.anything() }),
+      });
+    }
+  );
+
+  it.each(['builder', '', 'SANDBOX', null, 42])(
+    'rejects invalid credential target %j before any outbound handling',
+    async credentialTarget => {
+      const { props, env, recordEgressRequest } = auditFixture();
+      const response = await outbound(
+        { ...props, credentialTarget } as unknown as ContainersOutboundProps,
+        env
+      ).fetch(new Request('https://example.com/'));
+      expect(response.status).toBe(502);
+      expect(handleManagedScmOutbound).not.toHaveBeenCalled();
+      expect(recordEgressRequest).not.toHaveBeenCalled();
+    }
+  );
+
   it('does not enable auditing from sandbox-controlled headers', async () => {
     const { env, recordEgressRequest } = auditFixture();
     await outbound({ containerId: 'container-1', egressAllowlist: ['example.com'] }, env).fetch(
@@ -374,7 +870,10 @@ describe('ContainersOutbound egress enforcement', () => {
       expect(handleManagedScmOutbound).toHaveBeenCalledWith(
         request,
         {},
-        { containerId: 'container-1' }
+        {
+          containerId: 'container-1',
+          executionCtx: expect.objectContaining({ props: expect.anything() }),
+        }
       );
     }
   );
@@ -678,6 +1177,29 @@ describe('ContainersOutbound runtime proxy origin', () => {
     expect(sessionSync.mock.calls[0]?.[0].headers.get(RUNTIME_PROXY_ORIGIN_HEADER)).toBe(
       await runtimeProxyOriginProof(env, 'container-1')
     );
+  });
+
+  it('strips sandbox client-IP headers before forwarding to Session Sync', async () => {
+    const sessionSync = vi.fn(async (_request: Request) => new Response('synced'));
+    const worker = outbound({ containerId: 'container-1' }, {
+      ...env,
+      SESSION_SYNC: { fetch: sessionSync },
+    } as unknown as Partial<ContainersOutboundEnv>);
+    await worker.fetch(
+      new Request('https://session-sync.kiloapps.io/v1/auth/exchange', {
+        method: 'POST',
+        headers: {
+          'CF-Connecting-IP': '192.0.2.10',
+          'X-Forwarded-For': '198.51.100.20, 192.0.2.10',
+        },
+      })
+    );
+    const forwarded = sessionSync.mock.calls[0]?.[0];
+    expect(forwarded?.headers.get(RUNTIME_PROXY_ORIGIN_HEADER)).toBe(
+      await runtimeProxyOriginProof(env, 'container-1')
+    );
+    expect(forwarded?.headers.has('CF-Connecting-IP')).toBe(false);
+    expect(forwarded?.headers.has('X-Forwarded-For')).toBe(false);
   });
 
   it.each(['https://example.com/api/profile', 'https://control.example.com/kilo/session'])(

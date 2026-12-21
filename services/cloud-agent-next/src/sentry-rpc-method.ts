@@ -1,5 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { getDefaultIsolationScope, getIsolationScope, setTag } from '@sentry/core';
+import type { CloudAgentSentryIdentity } from './shared/sentry.js';
+import type { SentryIdentityReader } from './sentry-identity.js';
 
 /**
  * Records the Durable Object RPC method that produced an error.
@@ -14,6 +16,55 @@ import { getDefaultIsolationScope, getIsolationScope, setTag } from '@sentry/cor
  */
 const rpcMethodByError = new WeakMap<object, string>();
 const wrappedPrototypes = new WeakSet<object>();
+const contextWrappedPrototypes = new WeakSet<object>();
+
+export type DurableObjectSentryContext = {
+  component: string;
+  identity: Pick<CloudAgentSentryIdentity, 'sessionId' | 'sandboxId'>;
+  readIdentity?: SentryIdentityReader;
+  release?: string;
+  environment?: string;
+};
+
+const durableObjectContexts = new WeakMap<object, DurableObjectSentryContext>();
+const activeDurableObjectContext = new AsyncLocalStorage<DurableObjectSentryContext>();
+
+export function registerDurableObjectSentryContext(
+  instance: object,
+  context: DurableObjectSentryContext
+): void {
+  durableObjectContexts.set(instance, context);
+}
+
+export function currentDurableObjectSentryContext(): DurableObjectSentryContext | undefined {
+  return activeDurableObjectContext.getStore();
+}
+
+export function runInDurableObjectSentryContext<T>(
+  context: DurableObjectSentryContext,
+  fn: () => T
+): T {
+  return activeDurableObjectContext.run(context, fn);
+}
+
+function enterDurableObjectContext<T>(instance: unknown, fn: () => T): T {
+  if (typeof instance !== 'object' || instance === null) return fn();
+  const context = durableObjectContexts.get(instance);
+  if (context === undefined || activeDurableObjectContext.getStore() === context) return fn();
+  return activeDurableObjectContext.run(context, fn);
+}
+
+// The Sentry SDK skips methods it has already wrapped by looking them up in an
+// isolate-wide map. Marking our outer context wrapper prevents the SDK from
+// wrapping it on every later construction, which would put the SDK's capture
+// outside the async context boundary.
+const SENTRY_INSTRUMENTED_MAP_KEY = '__SENTRY_INSTRUMENTED_MAP__';
+
+function markAsSentryInstrumented(value: object): void {
+  const scope = globalThis as { [SENTRY_INSTRUMENTED_MAP_KEY]?: WeakMap<object, object> };
+  const map = (scope[SENTRY_INSTRUMENTED_MAP_KEY] ??= new WeakMap());
+  map.set(value, value);
+}
 
 const BUILT_IN_HANDLER_NAMES = [
   'fetch',
@@ -32,12 +83,9 @@ const RESERVED_METHOD_NAMES = new Set<string>([
   ...BUILT_IN_HANDLER_NAMES,
 ]);
 
-type CallPath = {
-  depth: number;
-  builtIn: boolean;
-};
-
-const callPath = new AsyncLocalStorage<CallPath>();
+// Once any outer RPC method or built-in handler enters `callPath`, no nested
+// call can be the RPC entry point, so a boolean sentinel is all that is needed.
+const callPath = new AsyncLocalStorage<true>();
 
 export function rpcMethodForError(error: unknown): string | undefined {
   if (typeof error !== 'object' || error === null) return undefined;
@@ -67,20 +115,6 @@ function isThenable(value: unknown): value is PromiseLike<unknown> {
 }
 
 /**
- * The call context for one instrumented method call, and whether that call is
- * the RPC entry point of its invocation. A call made by the runtime, or by test
- * code that drives the instance directly, has no enclosing call. A call made by
- * another method is nested and keeps the outer method's record.
- */
-function enterCall(): { store: CallPath; recordable: boolean } {
-  const enclosing = callPath.getStore();
-  return {
-    store: { depth: (enclosing?.depth ?? 0) + 1, builtIn: enclosing?.builtIn ?? false },
-    recordable: enclosing === undefined || (enclosing.depth === 0 && !enclosing.builtIn),
-  };
-}
-
-/**
  * Wraps the RPC methods reachable from `prototype` so a thrown error remembers
  * the method that produced it. Run this before the SDK wraps the same prototype:
  * the SDK wrapper then sits above this one, so its capture sees the record.
@@ -102,18 +136,21 @@ export function recordRpcMethodFailures(prototype: object): void {
       const method = descriptor.value as (...args: unknown[]) => unknown;
       const wrapped = new Proxy(method, {
         apply(target, thisArg, args) {
-          const { store, recordable } = enterCall();
-          return callPath.run(store, () => {
+          // A nested helper keeps the enclosing call path and its promise. It
+          // cannot be the RPC entry point, so entering another scope and
+          // wrapping its result would only add overhead.
+          if (callPath.getStore() === true) return Reflect.apply(target, thisArg, args);
+          return callPath.run(true, () => {
             let result: unknown;
             try {
               result = Reflect.apply(target, thisArg, args);
             } catch (error) {
-              if (recordable) recordRpcMethod(error, name);
+              recordRpcMethod(error, name);
               throw error;
             }
             if (!isThenable(result)) return result;
             return Promise.resolve(result).catch((error: unknown) => {
-              if (recordable) recordRpcMethod(error, name);
+              recordRpcMethod(error, name);
               throw error;
             });
           });
@@ -123,6 +160,38 @@ export function recordRpcMethodFailures(prototype: object): void {
         Object.defineProperty(current, name, { ...descriptor, value: wrapped });
       } catch {
         // A non-configurable method keeps its original function.
+      }
+    }
+  }
+}
+
+/**
+ * Wraps the final prototype methods with the active Durable Object instance
+ * context. Call this after the Sentry SDK has replaced the prototype methods so
+ * this wrapper sits above the SDK wrapper and its asynchronous capture observes
+ * the instance's context for the whole invocation.
+ */
+export function wrapDurableObjectMethodContext(prototype: object): void {
+  for (
+    let current: object | null = prototype;
+    current !== null && current !== Object.prototype;
+    current = Object.getPrototypeOf(current) as object | null
+  ) {
+    if (contextWrappedPrototypes.has(current)) continue;
+    contextWrappedPrototypes.add(current);
+    for (const name of Object.getOwnPropertyNames(current)) {
+      if (RESERVED_METHOD_NAMES.has(name)) continue;
+      const descriptor = Object.getOwnPropertyDescriptor(current, name);
+      if (!descriptor || typeof descriptor.value !== 'function') continue;
+      const method = descriptor.value as (this: unknown, ...args: unknown[]) => unknown;
+      const wrapped = function (this: unknown, ...args: unknown[]) {
+        return enterDurableObjectContext(this, () => Reflect.apply(method, this, args));
+      };
+      markAsSentryInstrumented(wrapped);
+      try {
+        Object.defineProperty(current, name, { ...descriptor, value: wrapped });
+      } catch {
+        // A non-configurable method keeps its previous function.
       }
     }
   }
@@ -143,9 +212,10 @@ export function markBuiltInHandlers(instance: object): void {
       Object.defineProperty(instance, name, {
         ...descriptor,
         value: function (this: unknown, ...args: unknown[]) {
-          return callPath.run({ depth: 0, builtIn: true }, () =>
-            Reflect.apply(handler, this, args)
-          );
+          return enterDurableObjectContext(instance, () => {
+            if (callPath.getStore() === true) return Reflect.apply(handler, this, args);
+            return callPath.run(true, () => Reflect.apply(handler, this, args));
+          });
         },
       });
     } catch {

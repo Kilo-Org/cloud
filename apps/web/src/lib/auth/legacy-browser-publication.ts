@@ -14,6 +14,8 @@ import { authAuditRequestFromHeaders, recordAuthEvent } from '@/lib/auth/auth-au
 import { scheduleNewSignInCheck } from '@/lib/auth/new-sign-in-check';
 import { readWebSignInDeviceCookie } from '@/lib/auth/web-sign-in-device';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+import { createAfterSignInAttributionProofCookie } from '@/lib/auth/after-sign-in-attribution-proof';
 
 const MAX_LEGACY_SESSION_SECONDS = 30 * 24 * 60 * 60;
 
@@ -79,6 +81,14 @@ export async function publishLegacyBrowserSignIn(
       headers: request.headers,
     }).catch(() => warnExceptInTest('Could not schedule the Web bridge sign-in posture check'));
   }
+  const attributionProofCookie =
+    account.returnPath !== undefined && !isBlockedAccount(user)
+      ? await createAfterSignInAttributionProofCookie({
+          userId: user.id,
+          destination: account.returnPath,
+          secure,
+        }).catch(() => null)
+      : null;
   return browserSessionResponse({
     status: 200,
     json: {
@@ -86,6 +96,7 @@ export async function publishLegacyBrowserSignIn(
       location: account.returnPath,
       ...(method === 'openai' ? { offerChatGptConnection: true } : {}),
     },
-    setCookies,
+    setCookies:
+      attributionProofCookie === null ? setCookies : [...setCookies, attributionProofCookie],
   });
 }

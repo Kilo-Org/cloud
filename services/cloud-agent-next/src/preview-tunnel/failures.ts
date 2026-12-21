@@ -27,7 +27,8 @@ export type PreviewTunnelFailure =
   | 'timeout'
   | 'bad_response'
   | 'request_too_large'
-  | 'unsupported_request';
+  | 'unsupported_request'
+  | 'expired';
 
 const FAILURES: Record<
   PreviewTunnelFailure,
@@ -44,6 +45,7 @@ const FAILURES: Record<
   bad_response: { status: 502, text: PREVIEW_BAD_RESPONSE_TEXT, retryAfter: false },
   request_too_large: { status: 431, text: PREVIEW_REQUEST_TOO_LARGE_TEXT, retryAfter: false },
   unsupported_request: { status: 400, text: PREVIEW_UNSUPPORTED_REQUEST_TEXT, retryAfter: false },
+  expired: { status: 401, text: 'Preview session expired', retryAfter: false },
 };
 
 export function previewTunnelFailureResponse(failure: PreviewTunnelFailure): Response {

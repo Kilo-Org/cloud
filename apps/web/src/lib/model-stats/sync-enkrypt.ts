@@ -2,7 +2,6 @@ import 'server-only';
 
 import { randomUUID } from 'node:crypto';
 import { setTimeout } from 'node:timers/promises';
-import { ENKRYPT_SYNC_ENABLED } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -22,9 +21,7 @@ import { requireCustomLlmsById } from '@kilocode/web-shared/lib/ai-gateway/custo
 
 export { matchEnkryptScores, parseEnkryptScores } from './enkrypt-identity';
 
-export type SyncEnkryptResult =
-  | { status: 'disabled' }
-  | ({ status: 'succeeded'; checkedAt: string } & EnkryptSyncCounts);
+export type SyncEnkryptResult = { status: 'succeeded'; checkedAt: string } & EnkryptSyncCounts;
 
 async function fetchScores(apiKey: string): Promise<unknown> {
   const signal = AbortSignal.timeout(30_000);
@@ -79,7 +76,6 @@ async function fetchScores(apiKey: string): Promise<unknown> {
 }
 
 export async function syncEnkryptBenchmarks(): Promise<SyncEnkryptResult> {
-  if (!ENKRYPT_SYNC_ENABLED) return { status: 'disabled' };
   let apiKey: string;
   try {
     apiKey = providerApiKeyHeaderValue(await readServerSecret('ENKRYPT_API_KEY'), 'raw');

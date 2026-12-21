@@ -2,6 +2,7 @@ import {
   STS_GITHUB_APP_RELAY,
   STS_GITHUB_APP_RELAY_INSTALLATIONS,
   TOKEN_CLOCK_SKEW_SECONDS,
+  TOKEN_SIGNER_DEADLINE_MS,
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
 
@@ -64,6 +65,12 @@ export const BUNDLE_OBJECT_DEADLINE_MS = 20_000;
 /** Bound on one provider discovery or key-set fetch while verifying a workload token. */
 export const PROVIDER_FETCH_TIMEOUT_MS = 5_000;
 
+/** Fly machine tokens name their Org in the issuer: `https://oidc.fly.io/<org>`. */
+export const FLY_OIDC_ISSUER_PREFIX = 'https://oidc.fly.io/';
+
+/** GitHub Actions job tokens use one fixed issuer. */
+export const GITHUB_OIDC_ISSUER = 'https://token.actions.githubusercontent.com';
+
 /** Google service-account ID tokens use one fixed issuer and key set. */
 export const GCP_OIDC_ISSUER = 'https://accounts.google.com';
 export const GCP_OIDC_JWKS_URL = 'https://www.googleapis.com/oauth2/v3/certs';
@@ -121,15 +128,16 @@ export const VERIFIER_RETRY_AFTER_SECONDS = 30;
 /** A bundle object call failed (an error, a reset or the deadline): the caller retries after this. */
 export const BUNDLE_OBJECT_RETRY_AFTER_SECONDS = 30;
 
+/**
+ * A bundle object call whose connection dropped outright: the isolation the platform lost is
+ * reconnectable at once, so an unconditional Worker RPC read retries after this instead of 30 s.
+ * The secrets client's own first backoff is also 5 s, so this hint never makes a cold isolate
+ * retry sooner than its backoff already allows; repeated failures keep doubling past it.
+ */
+export const BUNDLE_OBJECT_NETWORK_LOSS_RETRY_AFTER_SECONDS = 5;
+
 /** A mint request is at most 8 audience and scope pairs; anything above this is refused unread. */
 export const TOKEN_REQUEST_MAX_BODY_BYTES = 4 * 1024;
-
-/**
- * STS stops waiting for the token signer after this long and answers `unavailable`. A mint signs at
- * most 8 tokens and appends one row, with no call out of the object, so 5 s covers a cold start of
- * the object in the EU with room to spare; a caller cannot cancel an RPC (see serveBundle).
- */
-export const TOKEN_SIGNER_DEADLINE_MS = 5_000;
 
 /**
  * A failed mint (signer error, deadline, failed audit append): the caller retries after this. A
@@ -239,7 +247,7 @@ export const TOKEN_AUDIT_PRUNE_INTERVAL_MS = 5 * 60 * 1000;
  * directly; the refresher drops it from its `/ci` copy, and no
  * policy may name a secret in `MINTING_SECRET_NAMES`, so no bundle can carry one.
  */
-export const MINTING_FOLDER = '/ci/minting';
+export { MINTING_FOLDER_PATH as MINTING_FOLDER } from '@kilocode/sts-contracts';
 
 /**
  * The account-owned Cloudflare API token that creates deploy tokens (`sts-minting-<environment>`,
@@ -361,13 +369,101 @@ export const GITHUB_APP_TOKEN_REQUEST_MAX_BODY_BYTES = 4 * 1024;
 /** A mint row stays this long: the hourly limit is the only reader. */
 export const GITHUB_APP_TOKEN_ROW_RETENTION_MS = 60 * 60 * 1000;
 
-/** GitHub's expiry may lead the requested one-hour cap by this much (clock skew). */
-export const GITHUB_APP_TOKEN_EXPIRY_TOLERANCE_MS = 2 * 60 * 1000;
+/** A Cloudflare permission group a deploy grant may list, its canonical name, and the resource it applies to. */
+export type CloudflareDeployGroupPin = {
+  id: string;
+  name: string;
+  scope: 'account' | 'zone';
+};
 
-/** A Cloudflare permission group a deploy grant may list, and the resource it applies to. */
-export type CloudflareDeployGroupPin = { id: string; scope: 'account' | 'zone' };
+/**
+ * The permission-group catalog every Cloudflare deploy pin derives from: one canonical name for
+ * each id Cloudflare lists, so policies, validation and mint checks cannot drift apart.
+ */
+export const CLOUDFLARE_DEPLOY_PERMISSION_GROUPS = {
+  workersScriptsWrite: {
+    id: 'e086da7e2179491d91ee5f35b3ca210a',
+    name: 'Workers Scripts Write',
+    scope: 'account',
+  },
+  workersContainersWrite: {
+    id: 'bdbcd690c763475a985e8641dddc09f7',
+    name: 'Workers Containers Write',
+    scope: 'account',
+  },
+  workersRoutesWrite: {
+    id: '28f4b596e7d643029c524985477ae49a',
+    name: 'Workers Routes Write',
+    scope: 'zone',
+  },
+  workersRoutesRead: {
+    id: '2072033d694d415a936eaeb94e6405b8',
+    name: 'Workers Routes Read',
+    scope: 'zone',
+  },
+  zoneRead: {
+    id: 'c8fed203ed3043cba015a93ad1616f1f',
+    name: 'Zone Read',
+    scope: 'zone',
+  },
+  // Kilo-Org/cloud's deploys (README "Cloudflare deploy tokens", cloud deploy policies). Taken
+  // 2026-11-27 from Cloudflare's global permission-group list as published in
+  // alchemy-run/alchemy packages/cloudflare/src/ApiToken/PermissionGroups.ts, which gives the
+  // three ids above exactly; setup step 3 confirms them against this account's list, and the
+  // first mint deletes a token whose returned name for an id differs.
+  queuesWrite: {
+    id: '366f57075ffc42689627bcf8242a1b6d',
+    name: 'Queues Write',
+    scope: 'account',
+  },
+  d1Write: {
+    id: '09b2857d1c31407795e75e3fed8617a1',
+    name: 'D1 Write',
+    scope: 'account',
+  },
+  workersR2StorageWrite: {
+    id: 'bf7481a1826f439697cb59a20b22293e',
+    name: 'Workers R2 Storage Write',
+    scope: 'account',
+  },
+  vectorizeWrite: {
+    id: '64156ba5be47441096c83c7fc17c488b',
+    name: 'Vectorize Write',
+    scope: 'account',
+  },
+  vectorizeRead: {
+    id: '1799edaae5db489294430e20d9b519e0',
+    name: 'Vectorize Read',
+    scope: 'account',
+  },
+  workersAiRead: {
+    id: 'a92d2450e05d4e7bb7d0a64968f83d11',
+    name: 'Workers AI Read',
+    scope: 'account',
+  },
+  workersAiWrite: {
+    id: 'bacc64e0f6c34fc0883a1223f938a104',
+    name: 'Workers AI Write',
+    scope: 'account',
+  },
+} as const satisfies Record<string, CloudflareDeployGroupPin>;
 
-export const CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID = '28f4b596e7d643029c524985477ae49a';
+export const CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID =
+  CLOUDFLARE_DEPLOY_PERMISSION_GROUPS.workersRoutesWrite.id;
+
+/**
+ * The production zones a Cloudflare deploy grant may list, keyed by canonical zone name. Both
+ * `allowedZones.production` and `namedZones` derive from this one table so a zone id cannot drift
+ * between the allowlist and the named-zone checks (`kiloapps.io` Custom Domains, `kilo-sts.dev`).
+ */
+export const CLOUDFLARE_PRODUCTION_ZONES = {
+  'kiloapps.io': '9f7103cbcadbe93a052c120f231e8507',
+  'kiloapps.ai': '1417bcc629d528e478b1da6615ea3799', // cloud-agent-next's zone route; Igor, 2026-11-27
+  'kiloclaw.ai': '3edc43fcb932d0f7678af035a2dc1faf',
+  'kilosessions.ai': '947a49e543b03ac79e48ac4d37159165',
+  'kilousercontent.com': 'c37507f74abf24160449831e998a03cc',
+  'kilo-sts.dev': '9015982a6cbafaed20fc9ed84b5fdaca', // dedicated STS zone; ci-deploy-sts only
+} as const;
 
 /**
  * What every Cloudflare deploy grant is checked against, by id, copied from `GET
@@ -382,6 +478,8 @@ export const CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID = '28f4b596e7d643029c52498
  *   Workers AI Read and Write on the account).
  * - `allowedZones`: per STS environment, the only zones a grant of that environment may list.
  *   A local run lists none.
+ * - `namedZones`: canonical zone names to their pinned ids, for the Custom Domain and reserved
+ *   `kilo-sts.dev` checks. A missing binding fails those checks closed.
  * - `scriptsWriteGroupId`: the account-wide `Workers Scripts Write` group. A scoped mint omits
  *   this group and uses `perWorkerScriptsGroup` on the selected script tags instead.
  * - `perWorkerScriptsGroup`: Cloudflare's `Individual Workers Editor` group, whose resource is
@@ -407,6 +505,7 @@ export type CloudflareDeployPins = {
   forbiddenGroupIds: readonly string[];
   allowedGroups: readonly CloudflareDeployGroupPin[];
   allowedZones: Readonly<Record<StsEnvironment, readonly string[]>>;
+  namedZones: Readonly<Record<string, string>>;
   scriptsWriteGroupId: string;
   perWorkerScriptsGroup: { id: string; name: string };
   reservedScriptTags: Readonly<
@@ -441,39 +540,15 @@ export const CLOUDFLARE_DEPLOY_PINS: CloudflareDeployPins = {
     '3518d0f75557482e952c6762d3e64903', // Memberships Read (user)
     '9201bc6f42d440968aaab0c6f17ebb1d', // Memberships Write (user)
   ],
-  allowedGroups: [
-    { id: 'e086da7e2179491d91ee5f35b3ca210a', scope: 'account' }, // Workers Scripts Write
-    { id: 'bdbcd690c763475a985e8641dddc09f7', scope: 'account' }, // Workers Containers Write
-    { id: CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID, scope: 'zone' }, // Workers Routes Write
-    { id: '2072033d694d415a936eaeb94e6405b8', scope: 'zone' }, // Workers Routes Read
-    { id: 'c8fed203ed3043cba015a93ad1616f1f', scope: 'zone' }, // Zone Read
-    // Kilo-Org/cloud's deploys (README "Cloudflare deploy tokens", cloud deploy policies). Taken
-    // 2026-11-27 from Cloudflare's global permission-group list as published in
-    // alchemy-run/alchemy packages/cloudflare/src/ApiToken/PermissionGroups.ts, which gives the
-    // three ids above exactly; setup step 3 confirms them against this account's list, and the
-    // first mint deletes a token whose returned name for an id differs.
-    { id: '366f57075ffc42689627bcf8242a1b6d', scope: 'account' }, // Queues Write
-    { id: '09b2857d1c31407795e75e3fed8617a1', scope: 'account' }, // D1 Write
-    { id: 'bf7481a1826f439697cb59a20b22293e', scope: 'account' }, // Workers R2 Storage Write
-    { id: '64156ba5be47441096c83c7fc17c488b', scope: 'account' }, // Vectorize Write
-    { id: '1799edaae5db489294430e20d9b519e0', scope: 'account' }, // Vectorize Read
-    { id: 'a92d2450e05d4e7bb7d0a64968f83d11', scope: 'account' }, // Workers AI Read
-    { id: 'bacc64e0f6c34fc0883a1223f938a104', scope: 'account' }, // Workers AI Write
-  ],
+  allowedGroups: Object.values(CLOUDFLARE_DEPLOY_PERMISSION_GROUPS),
   allowedZones: {
     development: [],
-    production: [
-      '9f7103cbcadbe93a052c120f231e8507', // kiloapps.io
-      '1417bcc629d528e478b1da6615ea3799', // kiloapps.ai (cloud-agent-next's zone route; Igor, 2026-11-27)
-      '3edc43fcb932d0f7678af035a2dc1faf', // kiloclaw.ai
-      '947a49e543b03ac79e48ac4d37159165', // kilosessions.ai
-      'c37507f74abf24160449831e998a03cc', // kilousercontent.com
-      '9015982a6cbafaed20fc9ed84b5fdaca', // kilo-sts.dev (dedicated STS zone; ci-deploy-sts only)
-    ],
+    production: Object.values(CLOUDFLARE_PRODUCTION_ZONES),
   },
+  namedZones: CLOUDFLARE_PRODUCTION_ZONES,
   // Proved live on 2026-12-08 (Step 08 IMP-05, `exec-github-cf-live-proof.md` section 5): the
   // `/tokens/permission_groups` ids `POST /tokens` accepts, and the nested resource shape.
-  scriptsWriteGroupId: 'e086da7e2179491d91ee5f35b3ca210a', // Workers Scripts Write
+  scriptsWriteGroupId: CLOUDFLARE_DEPLOY_PERMISSION_GROUPS.workersScriptsWrite.id,
   perWorkerScriptsGroup: {
     id: '7e79ec33834341f28dd431ab73884400', // Individual Workers Editor
     name: 'Individual Workers Editor',

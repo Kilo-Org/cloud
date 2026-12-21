@@ -4,6 +4,7 @@ import { after } from 'next/server';
 import {
   enkryptCreditsToMicrodollars,
   recordEnkryptUsage,
+  recordEnkryptUsageBatch,
   type EnkryptUsageRecord,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/usage';
 import type { EnkryptGuardrailVerdict } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detect';
@@ -15,7 +16,7 @@ import {
 import {
   mostSevereVerdict,
   refreshRequestVerdicts,
-  rememberRequestVerdict,
+  rememberRequestVerdicts,
   scanRequestWithVerdictCache,
   type EnkryptCachedScanResult,
   type EnkryptGuardrailRequest,
@@ -56,7 +57,10 @@ export type EnkryptInputGuardrail = {
 
 type VerdictCacheWrite = EnkryptGuardrailReport['scans'][number]['verdict_cache_write'];
 
-/** The write of each cache entry a scan reported, by entry, started as its call finished. */
+/**
+ * The write of each cache entry a scan reported, by entry, started when its scan flushes its
+ * entries: on abort, or once its calls drain.
+ */
 type CacheWrites = Map<EnkryptVerdictCacheEntry, Promise<VerdictCacheWrite>>;
 
 /** For a result's cache entries: `failed` if any write failed, else `written` if any was written. */
@@ -84,24 +88,36 @@ export async function recordEnkryptUsageRecords(
   usageRecords: EnkryptUsageRecord[],
   logFields: Record<string, unknown> = {}
 ): Promise<void> {
-  await Promise.all(
-    usageRecords.map(usageRecord =>
-      recordEnkryptUsage(usageRecord).catch((error: unknown) => {
-        console.error('[enkrypt-guardrail] usage record write failed; record dropped', {
-          ...logFields,
-          organization_id: usageRecord.organizationId,
-          kilo_user_id: usageRecord.kiloUserId,
-          session_id: usageRecord.sessionId,
-          microdollar_usage_id: usageRecord.microdollarUsageId,
-          decision: usageRecord.decision,
-          credits_cost: usageRecord.creditsCost,
-          charged_microdollars: enkryptCreditsToMicrodollars(usageRecord.creditsCost),
-          added_latency_ms: usageRecord.addedLatencyMs,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      })
-    )
-  );
+  if (usageRecords.length === 0) return;
+  if (usageRecords.length === 1) {
+    const [usageRecord] = usageRecords;
+    await recordEnkryptUsage(usageRecord).catch((error: unknown) => {
+      logDroppedRecord(usageRecord, logFields, error);
+    });
+    return;
+  }
+  await recordEnkryptUsageBatch(usageRecords).catch((error: unknown) => {
+    for (const usageRecord of usageRecords) logDroppedRecord(usageRecord, logFields, error);
+  });
+}
+
+function logDroppedRecord(
+  usageRecord: EnkryptUsageRecord,
+  logFields: Record<string, unknown>,
+  error: unknown
+): void {
+  console.error('[enkrypt-guardrail] usage record write failed; record dropped', {
+    ...logFields,
+    organization_id: usageRecord.organizationId,
+    kilo_user_id: usageRecord.kiloUserId,
+    session_id: usageRecord.sessionId,
+    microdollar_usage_id: usageRecord.microdollarUsageId,
+    decision: usageRecord.decision,
+    credits_cost: usageRecord.creditsCost,
+    charged_microdollars: enkryptCreditsToMicrodollars(usageRecord.creditsCost),
+    added_latency_ms: usageRecord.addedLatencyMs,
+    error: error instanceof Error ? error.message : String(error),
+  });
 }
 
 type Acquisition<T> = { kind: 'ready'; value: T } | { kind: 'aborted' } | { kind: 'failed' };
@@ -145,8 +161,42 @@ end
 return refreshed
 `;
 
+/** How long a late cache write may wait for its own Redis credential read. */
+const LATE_CACHE_WRITE_TIMEOUT_MS = 2_000;
+
+async function acquireWithin<T>(
+  read: () => Promise<T>,
+  timeoutMs: number
+): Promise<Acquisition<T>> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await acquire(read, controller.signal);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function verdictCacheStore(signal: AbortSignal, stop: AbortSignal): EnkryptVerdictCacheStore {
   let acquiredClient: RedisClient | undefined;
+  const writeClient = async (): Promise<RedisClient> => {
+    if (acquiredClient) return acquiredClient;
+    if (!stop.aborted) {
+      const result = await acquire(getRedisClient, stop);
+      if (result.kind === 'ready') {
+        acquiredClient = result.value;
+        return acquiredClient;
+      }
+      if (!stop.aborted) throw new Error('cache_client_read_failed');
+    }
+    // Entries collected before a client disconnect or the deadline are still written under
+    // after(), with a fresh bounded credential read when the scan no longer holds a client.
+    const result = await acquireWithin(getRedisClient, LATE_CACHE_WRITE_TIMEOUT_MS);
+    if (result.kind !== 'ready') throw new Error('cache_client_read_failed');
+    acquiredClient = result.value;
+    // The command itself remains subject to Redis's own deadline.
+    return acquiredClient;
+  };
   return {
     async mget(keys) {
       const result = await acquire(getRedisClient, stop);
@@ -161,24 +211,66 @@ function verdictCacheStore(signal: AbortSignal, stop: AbortSignal): EnkryptVerdi
       }
     },
     async set(key, value, options) {
-      if (signal.aborted) throw new Error('client_aborted');
-      if (!stop.aborted) {
-        const result = await acquire(getRedisClient, stop);
-        if (!stop.aborted) {
-          if (result.kind !== 'ready') throw new Error('cache_client_read_failed');
-          acquiredClient = result.value;
-        }
+      const client = await writeClient();
+      return client.set(key, value, options);
+    },
+    async setMany(entries) {
+      if (entries.length === 0) return [];
+      const client = await writeClient();
+      const pipeline = client.pipeline();
+      for (const { key, verdict, ttlSeconds } of entries) {
+        if (verdict === 'allow') pipeline.set(key, verdict, { ex: ttlSeconds, nx: true });
+        else pipeline.set(key, verdict, { ex: ttlSeconds });
       }
-      if (signal.aborted) throw new Error('client_aborted');
-      // Keep the existing cache writes on timeout, but without a new credential read. The
-      // command itself remains subject to Redis's own deadline.
-      if (!acquiredClient) throw new Error('timeout');
-      return acquiredClient.set(key, value, options);
+      return pipeline.exec();
     },
     // A write, so on an sfo1 gateway a round trip to the fra1 primary: nothing waits for it.
     async refresh(keys, { ex, minRemainingMs }) {
       const client = await getDeferredRedisClient();
       return client.eval(REFRESH_VERDICTS_SCRIPT, keys, [ex, minRemainingMs]);
+    },
+  };
+}
+
+type GuardrailRuntime = {
+  keepAlive(): Promise<void>;
+  recordUsage(): Promise<void>;
+  awaitVerdict(startedAt: number): Promise<EnkryptGuardrailVerdict>;
+  report(): Promise<EnkryptGuardrailReport | null>;
+  requestLogs(captureResponse?: boolean): Promise<EnkryptRequestLog[]>;
+};
+
+const SKIPPED_VERDICT: EnkryptGuardrailVerdict = Object.freeze({ action: 'skip' });
+
+const SKIPPED_INPUT_GUARDRAIL: EnkryptInputGuardrail = Object.freeze({
+  awaitVerdict: async () => SKIPPED_VERDICT,
+  report: async () => null,
+  requestLogs: async () => [],
+});
+
+function failedGuardrailRuntime(error: unknown): GuardrailRuntime {
+  console.error('[enkrypt-guardrail] scan failed unexpectedly; request rejected', {
+    error: error instanceof Error ? error.message : String(error),
+  });
+  let addedLatencyMs: number | null = null;
+  return {
+    keepAlive: () => Promise.resolve(),
+    recordUsage: () => Promise.resolve(),
+    async awaitVerdict(startedAt) {
+      addedLatencyMs = Math.round(performance.now() - startedAt);
+      return { action: 'unavailable', reason: 'failed' };
+    },
+    async report() {
+      return {
+        settings: null,
+        verdict: 'unavailable',
+        unavailable_reason: 'failed',
+        added_latency_ms: addedLatencyMs,
+        scans: [],
+      };
+    },
+    async requestLogs() {
+      return [];
     },
   };
 }
@@ -189,10 +281,10 @@ function verdictCacheStore(signal: AbortSignal, stop: AbortSignal): EnkryptVerdi
  * each over every tool definition, the system prompt, and the conversation; only the blocking calls
  * gate the request, so log-only detectors never reject it.
  *
- * The input guardrail's Enkrypt calls run strictly one at a time, so its scans never hold more than
- * one call of the shared Enkrypt service: the blocking scan's first, then the log-only scan's, which
- * starts only once the blocking scan finished. The request waits only for the blocking scan, so
- * running it first means log-only work never delays the verdict. All calls share one deadline,
+ * The input guardrail's Enkrypt calls run with bounded concurrency within each scan: the blocking
+ * scan's calls first, then the log-only scan's, which starts only once every blocking scan call
+ * finished. The request waits only for the blocking scan, so running it first means log-only work
+ * never delays the verdict. All calls share one deadline,
  * started once the scan is prepared, so the log-only scan gets what
  * the blocking scan leaves of it; a call with no time left is not made and fails, like any call that
  * runs out of time. The deadline and the scan size are the gateway configuration's Enkrypt limits,
@@ -201,219 +293,234 @@ function verdictCacheStore(signal: AbortSignal, stop: AbortSignal): EnkryptVerdi
  *
  * Usage records are written in an `after()` callback registered now, so a request that returns
  * early still accounts for a scan Enkrypt performed. A request's verdict cache entries, each for
- * one segment or slice of one, are written as soon as the call that scanned it finishes, while the
- * scan goes on, so concurrent requests of the organization and the agent's next step can already
- * use them, and `after()` keeps the function alive until the writes finish. The cached verdicts a
- * scan found have their TTLs renewed as soon as its lookups finish, through the deferred Redis
- * client, since on an sfo1 gateway that write goes to the fra1 primary; nothing waits for it but
+ * one segment or slice of one, are collected per scan and written in one pipelined batch when its
+ * calls drain, or with the entries collected so far when the scan aborts on a client disconnect or
+ * deadline, so concurrent requests of the organization and the agent's next step can already use
+ * them, and `after()` keeps the function alive until the writes finish. The cached verdicts a scan
+ * found have their TTLs renewed as soon as its lookups finish, through the deferred Redis client,
+ * since on an sfo1 gateway that write goes to the fra1 primary; nothing waits for it but
  * `after()`.
  */
 export function startEnkryptInputGuardrail(
-  scan: Promise<EnkryptGuardrailRequest | null>,
+  scan: Promise<EnkryptGuardrailRequest | null> | null,
   signal: AbortSignal
 ): EnkryptInputGuardrail {
-  const requestLogs: Promise<EnkryptRequestLog>[] = [];
-  const captureResponse = Promise.withResolvers<boolean>();
-  const calls = countEnkryptCalls();
-  /** TTL renewals of the cached verdicts the scans found; nothing on the request path awaits them. */
-  const refreshes: Promise<void>[] = [];
-  let acquiredApiKey: string | undefined;
-  const prepared = scan.then(async resolved => {
-    if (!resolved) return null;
+  if (scan === null) return SKIPPED_INPUT_GUARDRAIL;
+
+  const activeRuntime = async (resolved: EnkryptGuardrailRequest): Promise<GuardrailRuntime> => {
     const limits = await getRuntimeEnkryptLimits();
     const deadline = AbortSignal.timeout(limits.timeout_ms);
     const stop = AbortSignal.any([signal, deadline]);
-    return {
-      ...splitScan(resolved),
-      limits,
-      deadline,
-      stop,
-      store: verdictCacheStore(signal, stop),
-    };
-  });
-  const runScan = async (
-    resolved: EnkryptGuardrailRequest | null,
-    context: NonNullable<Awaited<typeof prepared>>,
-    writes: CacheWrites
-  ): Promise<EnkryptCachedScanResult[]> => {
-    if (!resolved) return [];
-    const { limits, deadline, stop, store } = context;
-    // With a previously acquired key the scan planner can still report calls the deadline
-    // prevented, without another key read or an outbound scan.
-    const key =
-      deadline.aborted && !signal.aborted && acquiredApiKey !== undefined
-        ? { kind: 'ready' as const, value: acquiredApiKey }
-        : await readEnkryptApiKey(stop);
-    if (key.kind === 'failed') throw new Error('key_read_failed');
-    const { parts, config } = resolved;
-    if (
-      key.kind === 'aborted' &&
-      config.status === 'ready' &&
-      (parts.conversation.length > 0 || parts.system.length > 0 || parts.tools.length > 0)
-    ) {
-      const fields = { error: signal.aborted ? 'client_aborted' : 'key_read_timeout' };
-      if (signal.aborted) console.debug('[enkrypt-guardrail] input key read interrupted', fields);
-      else warnExceptInTest('[enkrypt-guardrail] input key read interrupted', fields);
-      return [
-        {
-          verdict:
-            config.blockingDetectors.length === 0
-              ? { action: 'allow' }
-              : { action: 'unavailable', reason: 'failed' },
-          usageRecords: [],
-          report: null,
-          cacheEntries: [],
+    const { blocking, logOnly } = splitScan(resolved);
+    const store = verdictCacheStore(signal, stop);
+    const requestLogs: Promise<EnkryptRequestLog>[] = [];
+    const captureResponse = Promise.withResolvers<boolean>();
+    const calls = countEnkryptCalls();
+    /** TTL renewals of the cached verdicts the scans found; nothing on the request path awaits them. */
+    const refreshes: Promise<void>[] = [];
+    let acquiredApiKey: string | undefined;
+    const runScan = async (
+      request: EnkryptGuardrailRequest | null,
+      writes: CacheWrites
+    ): Promise<EnkryptCachedScanResult[]> => {
+      if (!request) return [];
+      // With a previously acquired key the scan planner can still report calls the deadline
+      // prevented, without another key read or an outbound scan.
+      const key =
+        deadline.aborted && !signal.aborted && acquiredApiKey !== undefined
+          ? { kind: 'ready' as const, value: acquiredApiKey }
+          : await readEnkryptApiKey(stop);
+      if (key.kind === 'failed') throw new Error('key_read_failed');
+      const { parts, config } = request;
+      if (
+        key.kind === 'aborted' &&
+        config.status === 'ready' &&
+        (parts.conversation.length > 0 || parts.system.length > 0 || parts.tools.length > 0)
+      ) {
+        const fields = { error: signal.aborted ? 'client_aborted' : 'key_read_timeout' };
+        if (signal.aborted) console.debug('[enkrypt-guardrail] input key read interrupted', fields);
+        else warnExceptInTest('[enkrypt-guardrail] input key read interrupted', fields);
+        return [
+          {
+            verdict:
+              config.blockingDetectors.length === 0
+                ? { action: 'allow' }
+                : { action: 'unavailable', reason: 'failed' },
+            usageRecords: [],
+            report: null,
+            cacheEntries: [],
+          },
+        ];
+      }
+      const apiKey = key.kind === 'ready' ? key.value : undefined;
+      if (apiKey !== undefined) acquiredApiKey = apiKey;
+      return scanRequestWithVerdictCache(request, {
+        apiKey,
+        fetch: calls.fetch,
+        timeoutMs: limits.timeout_ms,
+        deadline,
+        signal,
+        maxScanCharacters: limits.max_scan_characters,
+        admitCall: () => enkryptCallRateLimiter.tryAcquire(limits.calls_per_minute),
+        store,
+        onCacheEntries: entries => {
+          const outcomes = rememberRequestVerdicts(entries, store);
+          entries.forEach((entry, index) => {
+            writes.set(
+              entry,
+              outcomes.then(result => result[index] ?? 'failed')
+            );
+          });
         },
-      ];
-    }
-    const apiKey = key.kind === 'ready' ? key.value : undefined;
-    if (apiKey !== undefined) acquiredApiKey = apiKey;
-    return scanRequestWithVerdictCache(resolved, {
-      apiKey,
-      fetch: calls.fetch,
-      timeoutMs: limits.timeout_ms,
-      deadline,
-      signal,
-      maxScanCharacters: limits.max_scan_characters,
-      admitCall: () => enkryptCallRateLimiter.tryAcquire(limits.calls_per_minute),
-      store,
-      onCacheEntry: entry => writes.set(entry, rememberRequestVerdict(entry, store)),
-      onCacheHits: keys => refreshes.push(refreshRequestVerdicts(keys, store)),
-      requestLog: {
-        guardrail: 'input',
-        capture: entry => requestLogs.push(entry),
-        captureResponse: captureResponse.promise,
-      },
-    });
-  };
-  const blockingWrites: CacheWrites = new Map();
-  const logOnlyWrites: CacheWrites = new Map();
-  const blockingResults = prepared
-    .then(context => (context ? runScan(context.blocking, context, blockingWrites) : []))
-    .catch((error: unknown): EnkryptCachedScanResult[] => {
-      console.error('[enkrypt-guardrail] scan failed unexpectedly; request rejected', {
-        error: error instanceof Error ? error.message : String(error),
+        onCacheHits: keys => refreshes.push(refreshRequestVerdicts(keys, store)),
+        requestLog: {
+          guardrail: 'input',
+          capture: entry => requestLogs.push(entry),
+          captureResponse: captureResponse.promise,
+        },
       });
-      return [
-        {
-          verdict: { action: 'unavailable', reason: 'failed' },
-          usageRecords: [],
-          report: null,
-          cacheEntries: [],
-        },
-      ];
-    });
-  const logOnlyResults = prepared
-    .then(
-      async context => {
-        await blockingResults;
-        return context ? runScan(context.logOnly, context, logOnlyWrites) : [];
-      },
-      // The blocking result already logs and rejects a request whose scan could not be prepared.
-      () => []
-    )
-    .catch((error: unknown): EnkryptCachedScanResult[] => {
+    };
+    const blockingWrites: CacheWrites = new Map();
+    const logOnlyWrites: CacheWrites = new Map();
+    const blockingResults = runScan(blocking, blockingWrites).catch(
+      (error: unknown): EnkryptCachedScanResult[] => {
+        console.error('[enkrypt-guardrail] scan failed unexpectedly; request rejected', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return [
+          {
+            verdict: { action: 'unavailable', reason: 'failed' },
+            usageRecords: [],
+            report: null,
+            cacheEntries: [],
+          },
+        ];
+      }
+    );
+    const logOnlyResults = (async (): Promise<EnkryptCachedScanResult[]> => {
+      await blockingResults;
+      return runScan(logOnly, logOnlyWrites);
+    })().catch((error: unknown): EnkryptCachedScanResult[] => {
       console.error('[enkrypt-guardrail] log-only scan failed unexpectedly', {
         error: error instanceof Error ? error.message : String(error),
       });
       return [];
     });
-  /**
-   * The outcome of each result's cache writes, which started as each call finished. Settles once
-   * every write started, also when the scan threw after some had, so `after()` keeps them alive.
-   */
-  const resultWrites = async (
-    results: Promise<EnkryptCachedScanResult[]>,
-    writes: CacheWrites
-  ): Promise<VerdictCacheWrite[]> => {
-    const each = await results;
-    await Promise.all(writes.values());
-    return Promise.all(
-      each.map(async ({ cacheEntries }) =>
-        combinedWrite(
-          await Promise.all(cacheEntries.map(async entry => (await writes.get(entry)) ?? 'skipped'))
+    /**
+     * The outcome of each result's cache writes, which a scan starts when its collected entries
+     * flush: on abort, or once its calls drain. Settles once every write started, also when the
+     * scan threw after some had, so `after()` keeps them alive.
+     */
+    const resultWrites = async (
+      results: Promise<EnkryptCachedScanResult[]>,
+      writes: CacheWrites
+    ): Promise<VerdictCacheWrite[]> => {
+      const each = await results;
+      await Promise.all(writes.values());
+      return Promise.all(
+        each.map(async ({ cacheEntries }) =>
+          combinedWrite(
+            await Promise.all(
+              cacheEntries.map(async entry => (await writes.get(entry)) ?? 'skipped')
+            )
+          )
         )
-      )
-    );
-  };
-  const cacheWrites = [
-    resultWrites(blockingResults, blockingWrites),
-    resultWrites(logOnlyResults, logOnlyWrites),
-  ];
-  for (const cacheWrite of cacheWrites) after(cacheWrite);
-  after(async () => {
-    await Promise.all([blockingResults, logOnlyResults]);
-    await Promise.all(refreshes);
-  });
-  let waitStartedAt: number | null = null;
-  let addedLatencyMs: number | null = null;
-  const logOnlyFinishedAt = logOnlyResults.then(() => performance.now());
-  /**
-   * The wait the guardrail added. A guardrail that only logs adds none, so this is its log-only
-   * scan time: from when the request awaited the verdict until the log-only scan finished. Settles
-   * once every scan has.
-   */
-  const latencyMs = async (): Promise<number | null> => {
-    const [context, finishedAt] = await Promise.all([
-      prepared.catch(() => null),
-      logOnlyFinishedAt,
-      blockingResults,
-    ]);
-    return context && !context.blocking && context.logOnly && waitStartedAt !== null
-      ? Math.max(0, Math.round(finishedAt - waitStartedAt))
-      : addedLatencyMs;
-  };
-  // The call counts are written as each call starts; this keeps the function alive until they are.
-  after(Promise.all([blockingResults, logOnlyResults]).then(calls.written, calls.written));
-  after(async () => {
-    const results = (await Promise.all([blockingResults, logOnlyResults])).flat();
-    await recordEnkryptUsageRecords(results.flatMap(result => result.usageRecords));
-  });
-  return {
-    async requestLogs(shouldCaptureResponse = true) {
-      captureResponse.resolve(shouldCaptureResponse);
-      await Promise.all([blockingResults, logOnlyResults]);
-      return Promise.all(requestLogs);
-    },
-    async awaitVerdict() {
-      const startedAt = performance.now();
-      waitStartedAt = startedAt;
-      const verdict = mostSevereVerdict((await blockingResults).map(result => result.verdict));
-      if (verdict.action === 'block') await cacheWrites[0];
-      addedLatencyMs = Math.round(performance.now() - startedAt);
-      return verdict;
-    },
-    async report() {
-      const [request, blocking, logOnly, [blockingWrites, logOnlyWrites], latency, limits] =
-        await Promise.all([
-          scan.catch(() => null),
+      );
+    };
+    const cacheWrites = [
+      resultWrites(blockingResults, blockingWrites),
+      resultWrites(logOnlyResults, logOnlyWrites),
+    ];
+    let waitStartedAt: number | null = null;
+    let addedLatencyMs: number | null = null;
+    const logOnlyFinishedAt = logOnlyResults.then(() => performance.now());
+    /**
+     * The wait the guardrail added. A guardrail that only logs adds none, so this is its log-only
+     * scan time: from when the request awaited the verdict until the log-only scan finished.
+     * Settles once every scan has.
+     */
+    const latencyMs = async (): Promise<number | null> => {
+      const finishedAt = await logOnlyFinishedAt;
+      await blockingResults;
+      return !blocking && logOnly && waitStartedAt !== null
+        ? Math.max(0, Math.round(finishedAt - waitStartedAt))
+        : addedLatencyMs;
+    };
+    return {
+      async keepAlive() {
+        await Promise.all([blockingResults, logOnlyResults]);
+        await Promise.all([...cacheWrites, ...refreshes, calls.written()]);
+      },
+      async recordUsage() {
+        const results = (await Promise.all([blockingResults, logOnlyResults])).flat();
+        await recordEnkryptUsageRecords(results.flatMap(result => result.usageRecords));
+      },
+      async requestLogs(shouldCaptureResponse = true) {
+        captureResponse.resolve(shouldCaptureResponse);
+        await Promise.all([blockingResults, logOnlyResults]);
+        return Promise.all(requestLogs);
+      },
+      async awaitVerdict(startedAt) {
+        waitStartedAt = startedAt;
+        const verdict = mostSevereVerdict((await blockingResults).map(result => result.verdict));
+        if (verdict.action === 'block') await cacheWrites[0];
+        addedLatencyMs = Math.round(performance.now() - startedAt);
+        return verdict;
+      },
+      async report() {
+        const [
+          blockingResult,
+          logOnlyResult,
+          [blockingWriteResults, logOnlyWriteResults],
+          latency,
+        ] = await Promise.all([
           blockingResults,
           logOnlyResults,
           Promise.all(cacheWrites),
           latencyMs(),
-          prepared.then(
-            context => context?.limits ?? null,
-            () => null
-          ),
         ]);
-      const verdict = mostSevereVerdict(blocking.map(result => result.verdict));
-      const scanReports = (results: EnkryptCachedScanResult[], writes: VerdictCacheWrite[]) =>
-        results.flatMap(({ report }, index) =>
-          report ? [{ ...report, verdict_cache_write: writes[index] ?? 'skipped' }] : []
-        );
-      const scans = [
-        ...scanReports(blocking, blockingWrites),
-        ...scanReports(logOnly, logOnlyWrites),
-      ];
-      if (!request && verdict.action === 'skip') return null;
-      return {
-        settings: request && guardrailSettings(request.config),
-        verdict: verdict.action,
-        unavailable_reason: verdict.action === 'unavailable' ? verdict.reason : null,
-        added_latency_ms: latency,
-        ...(limits ? { deadline_ms: limits.timeout_ms } : {}),
-        scans,
-      };
+        const verdict = mostSevereVerdict(blockingResult.map(result => result.verdict));
+        const scanReports = (results: EnkryptCachedScanResult[], writes: VerdictCacheWrite[]) =>
+          results.flatMap(({ report }, index) =>
+            report ? [{ ...report, verdict_cache_write: writes[index] ?? 'skipped' }] : []
+          );
+        const scans = [
+          ...scanReports(blockingResult, blockingWriteResults),
+          ...scanReports(logOnlyResult, logOnlyWriteResults),
+        ];
+        return {
+          settings: guardrailSettings(resolved.config),
+          verdict: verdict.action,
+          unavailable_reason: verdict.action === 'unavailable' ? verdict.reason : null,
+          added_latency_ms: latency,
+          deadline_ms: limits.timeout_ms,
+          scans,
+        };
+      },
+    };
+  };
+
+  const runtime = scan
+    .then(resolved => (resolved ? activeRuntime(resolved) : null))
+    .catch((error: unknown) => failedGuardrailRuntime(error));
+
+  // Keep active scans, cache writes, refreshes, and call counts alive without allocating any
+  // per-request state when the scan resolves to null.
+  after(runtime.then(started => started?.keepAlive()));
+  after(runtime.then(started => started?.recordUsage()));
+  return {
+    async requestLogs(shouldCaptureResponse = true) {
+      const started = await runtime;
+      return started ? started.requestLogs(shouldCaptureResponse) : [];
+    },
+    async awaitVerdict() {
+      const startedAt = performance.now();
+      const started = await runtime;
+      return started ? started.awaitVerdict(startedAt) : SKIPPED_VERDICT;
+    },
+    async report() {
+      const started = await runtime;
+      return started ? started.report() : null;
     },
   };
 }

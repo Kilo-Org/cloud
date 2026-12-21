@@ -1,5 +1,4 @@
 import { Buffer } from 'node:buffer';
-import { encode } from 'cbor2';
 import { describe, expect, it, vi } from 'vitest';
 import {
   KILO_MOBILE_CLIENT_ID,
@@ -21,7 +20,6 @@ import {
   clientDataHashOf,
   playIntegrityToken,
   playVerdict,
-  rawToDerSignature,
   standInAppAttestCa,
   standInAppAttestDevice,
 } from '../../scripts/attest-standins';
@@ -40,6 +38,7 @@ import { exemptOnlyStore, fakeGrants, storeFailure, testScopes } from '../runtim
 import { fakeSignIn } from '../runtime/signin-support';
 import { config } from '../runtime/test-env';
 import { signInInput } from '../secrets-support';
+import { passkeyAssertion } from '../passkey-support';
 import type { UtsConfig } from '../../src/env';
 import { readSignInConfig, type SignInConfig } from '../../src/signin/providers/config';
 
@@ -189,10 +188,14 @@ async function verifiedAttestation(store: AttestationAccess, decode: PlayDecode)
   const settings: AttestationSettings = {
     appAttest: { appId: APP_ID, rootCertificate: ca.root, environments: ['production'] },
     play: {
-      key: { clientEmail: 'sa@example.com', privateKeyId: 'c'.repeat(40), privateKeyPem: '' },
+      auth: {
+        kind: 'service_account_key',
+        key: { clientEmail: 'sa@example.com', privateKeyId: 'c'.repeat(40), privateKeyPem: '' },
+      },
       endpoints: { tokenUri: 'http://127.0.0.1:9/token', apiBase: 'http://127.0.0.1:9/v1' },
       expectation: { packageName: PACKAGE, certificateDigests: [DIGEST] },
     },
+    e2e: null,
   };
   const gate: AttestationGateDeps = {
     environment: config.environment,
@@ -225,11 +228,11 @@ function keyStore(
     claim: async () => {
       throw new Error('unexpected claim');
     },
+    claimPlayAttestation: async () => {
+      throw new Error('unexpected claimPlayAttestation');
+    },
     settle: async () => {
       throw new Error('unexpected settle');
-    },
-    reservePlayDecode: async () => {
-      throw new Error('unexpected reservePlayDecode');
     },
     exempt: async () => {
       throw new Error('unexpected exempt');
@@ -275,6 +278,7 @@ const unexpectedDecode: PlayDecode = async () => {
 function emailStartDeps(options: {
   attestation: AttestationService;
   startEmail?: (input: StartEmailInput) => Promise<StartEmailResult>;
+  settleEmailStart?: ProviderSignInStore['settleEmailStart'];
   mailer?: SignInMailer;
   /** The network's send count; allowed unless the test caps the network. */
   countNetworkStart?: () => Promise<EmailNetworkStartCount>;
@@ -297,6 +301,9 @@ function emailStartDeps(options: {
         withCode: true,
         expiresAt: new Date(Date.now() + 600_000),
       })),
+    ...(options.settleEmailStart === undefined
+      ? {}
+      : { settleEmailStart: options.settleEmailStart }),
   });
   const deps = nativeDeps({
     signIn,
@@ -378,6 +385,7 @@ function settlingEmailDeps() {
     verifyEmailCode: async () => ({
       outcome: 'redeemed_email',
       turnstilePassed: false,
+      bound: true,
       email: EMAIL,
       returnTo: '/signin/done',
     }),
@@ -479,6 +487,42 @@ describe('native sign-in challenge', () => {
   });
 });
 
+describe('native client admission', () => {
+  const refusedAttestation: AttestationService = { kind: 'refused', problems: [] };
+  const refusal = {
+    status: 401,
+    body: {
+      error: 'invalid_client',
+      error_description: 'this environment is not configured to attest this client',
+    },
+  };
+
+  const cases: [string, string, unknown][] = [
+    [
+      'challenge',
+      UTS_NATIVE_SIGNIN_CHALLENGE_PATH,
+      { client_id: KILO_MOBILE_CLIENT_ID, method: 'google' },
+    ],
+    [
+      'email start',
+      UTS_NATIVE_EMAIL_START_PATH,
+      emailStartBody({ challenge_id: 'A'.repeat(43), challenge: 'B'.repeat(43) }),
+    ],
+    [
+      'token',
+      UTS_NATIVE_SIGNIN_TOKEN_PATH,
+      tokenBody({ method: 'email_otp', email: EMAIL, code: '123456' }),
+    ],
+  ];
+  it.each(cases)(
+    'refuses the %s endpoint where the environment cannot attest the mobile client',
+    async (_name, path, body) => {
+      const result = await call(nativeDeps({ attestation: refusedAttestation }), path, body);
+      expect(result).toMatchObject(refusal);
+    }
+  );
+});
+
 describe('native email sign-in', () => {
   it('answers a single-use challenge and consumes it once', async () => {
     const { deps, signIn, provider } = emailStartDeps({
@@ -525,6 +569,73 @@ describe('native email sign-in', () => {
       throw new Error('the mail carries no code');
     }
     expect(message.code).toMatch(/^\d{6}$/);
+  });
+
+  it('returns the response before settlement finishes and tracks it for background execution', async () => {
+    let settleStarted!: () => void;
+    const started = new Promise<void>(resolve => {
+      settleStarted = resolve;
+    });
+    let finishSettle!: () => void;
+    const settlement = new Promise<void>(resolve => {
+      finishSettle = resolve;
+    });
+    const { deps } = emailStartDeps({
+      attestation: { kind: 'unattested_development', store: exemptOnlyStore },
+      settleEmailStart: async () => {
+        settleStarted();
+        await settlement;
+      },
+    });
+    const tracked: Promise<unknown>[] = [];
+    deps.methods.background = work => {
+      tracked.push(work);
+    };
+    const challenge = await issueEmailChallenge(deps);
+    const pending = handleNativeSignInRequest(
+      jsonRequest(UTS_NATIVE_EMAIL_START_PATH, emailStartBody(challenge)),
+      UTS_NATIVE_EMAIL_START_PATH,
+      deps
+    );
+    let responded = false;
+    const response = pending.then(value => {
+      responded = true;
+      return value;
+    });
+    try {
+      await started;
+      for (let index = 0; index < 50; index++) await Promise.resolve();
+      expect(responded).toBe(true);
+      expect(tracked).toHaveLength(1);
+    } finally {
+      finishSettle();
+    }
+    const answer = await response;
+    expect(answer?.status).toBe(200);
+    expect(await answer?.json()).toMatchObject({ sent: true });
+    await tracked[0];
+  });
+
+  it('logs the mail failure reason without the recipient when native delivery fails', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const { deps } = emailStartDeps({
+        attestation: { kind: 'unattested_development', store: exemptOnlyStore },
+        mailer: async () => ({ outcome: 'retryable', reason: 'http_502' }),
+      });
+      const challenge = await issueEmailChallenge(deps);
+      const result = await call(deps, UTS_NATIVE_EMAIL_START_PATH, emailStartBody(challenge));
+      expect(result.status).toBe(503);
+      const logged = errorSpy.mock.calls.map(([line]) => String(line));
+      expect(logged.map(line => JSON.parse(line))).toContainEqual({
+        event: 'uts.signin.mail_failed',
+        result: 'retryable',
+        reason: 'http_502',
+      });
+      expect(logged.join('\n')).not.toContain(EMAIL);
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 
   it('answers a capped send network as 429 with its window left, and mails nothing', async () => {
@@ -742,7 +853,10 @@ describe('native email start attestation', () => {
     expect(advanced.signCount).toBe(1);
   });
 
-  it('accepts a Play Integrity verdict for this challenge', async () => {
+  it.each([
+    ['a classic compact JWE', () => playIntegrityToken()],
+    ['an opaque Standard Integrity token', () => Buffer.alloc(600, 0xa5).toString('base64url')],
+  ])('accepts a Play Integrity verdict for this challenge as %s', async (_label, mint) => {
     const store = keyStore();
     // The verdict must name the hash of the challenge the start consumes, so the decode reads the
     // target of the challenge the run actually issued.
@@ -768,7 +882,7 @@ describe('native email start attestation', () => {
     const verifiedRun = emailStartDeps({ attestation: verified.attestation });
     const live = await issueEmailChallenge(verifiedRun.deps);
     target = (await emailProofTarget(live.challenge)).requestHash;
-    const token = playIntegrityToken();
+    const token = mint();
     const result = await call(
       verifiedRun.deps,
       UTS_NATIVE_EMAIL_START_PATH,
@@ -777,7 +891,13 @@ describe('native email start attestation', () => {
     expect(result.status).toBe(200);
   });
 
-  it('refuses a Play token that is not a compact JWE before any decode or network charge', async () => {
+  it.each([
+    ['too short', 'not-a-jwe'],
+    ['whitespace', `${'A'.repeat(40)} ${'B'.repeat(40)}`],
+    ['a non-base64url character', `${'A'.repeat(40)}+${'B'.repeat(40)}`],
+    ['an empty segment', `${'A'.repeat(40)}..${'B'.repeat(40)}`],
+    ['a trailing dot', `${'A'.repeat(80)}.`],
+  ])('refuses a Play token with %s before any decode or network charge', async (_label, proof) => {
     let decodes = 0;
     const store = keyStore();
     const service = await verifiedAttestation(store.access, async () => {
@@ -789,7 +909,7 @@ describe('native email start attestation', () => {
     const result = await call(
       deps,
       UTS_NATIVE_EMAIL_START_PATH,
-      emailStartBody(challenge, { type: 'play_integrity', proof: 'not-a-jwe' })
+      emailStartBody(challenge, { type: 'play_integrity', proof })
     );
     expect(result).toMatchObject({ status: 400, body: { error: 'invalid_grant' } });
     expect(decodes).toBe(0);
@@ -840,10 +960,12 @@ describe('native email start attestation', () => {
       claim: async () => {
         throw new Error('unexpected claim');
       },
+      claimPlayAttestation: async () => {
+        throw new Error('unexpected claimPlayAttestation');
+      },
       settle: async () => {
         throw new Error('unexpected settle');
       },
-      reservePlayDecode: async () => true,
       exempt: async () => {
         throw new Error('unexpected exempt');
       },
@@ -1068,6 +1190,7 @@ describe('native sign-in token', () => {
       verifyEmailCode: async () => ({
         outcome: 'redeemed_email',
         turnstilePassed: false,
+        bound: true,
         email: EMAIL,
         returnTo: '/signin/done',
       }),
@@ -1150,6 +1273,7 @@ describe('native sign-in token', () => {
       verifyEmailCode: async () => ({
         outcome: 'redeemed_email',
         turnstilePassed: false,
+        bound: true,
         email: EMAIL,
         returnTo: '/signin/done',
       }),
@@ -1334,6 +1458,7 @@ describe('native sign-in token', () => {
       verifyEmailCode: async () => ({
         outcome: 'redeemed_email',
         turnstilePassed: false,
+        bound: true,
         email: EMAIL,
         returnTo: '/signin/done',
       }),
@@ -1344,6 +1469,54 @@ describe('native sign-in token', () => {
       tokenBody({ method: 'email_otp', email: EMAIL, code: '123456' })
     );
     expect(result).toMatchObject({ status: 400, body: { error: 'link_required' } });
+  });
+
+  it('asks for the browser sign-in instead of account_blocked when an unverified email account needs OAuth step-up', async () => {
+    const provider = fakeProviderStore({
+      localSignInOwner: async () => undefined,
+      verifyEmailCode: async () => ({
+        outcome: 'redeemed_email',
+        turnstilePassed: false,
+        bound: true,
+        email: EMAIL,
+        returnTo: '/signin/done',
+      }),
+    });
+    const resolve = vi.fn(async () => ({
+      outcome: 'mailbox_step_up' as const,
+      accountId: 'acct-step-up',
+      providers: ['gitlab'],
+    }));
+    const result = await call(
+      nativeDeps({ providerStore: provider.store, email: EMAIL_METHOD, methods: { resolve } }),
+      UTS_NATIVE_SIGNIN_TOKEN_PATH,
+      tokenBody({ method: 'email_otp', email: EMAIL, code: '123456' })
+    );
+    expect(resolve).toHaveBeenCalledWith(
+      { provider: 'email', subject: EMAIL },
+      expect.objectContaining({ oauthStepUp: true })
+    );
+    expect(result).toMatchObject({ status: 400, body: { error: 'link_required' } });
+  });
+
+  it('still returns account_blocked when email lazy import refuses the account', async () => {
+    const provider = fakeProviderStore({
+      localSignInOwner: async () => undefined,
+      verifyEmailCode: async () => ({
+        outcome: 'redeemed_email',
+        turnstilePassed: false,
+        bound: true,
+        email: EMAIL,
+        returnTo: '/signin/done',
+      }),
+    });
+    const resolve = vi.fn(async () => ({ outcome: 'refused' as const }));
+    const result = await call(
+      nativeDeps({ providerStore: provider.store, email: EMAIL_METHOD, methods: { resolve } }),
+      UTS_NATIVE_SIGNIN_TOKEN_PATH,
+      tokenBody({ method: 'email_otp', email: EMAIL, code: '123456' })
+    );
+    expect(result).toMatchObject({ status: 403, body: { error: 'account_blocked' } });
   });
 
   it('refuses a scope the mobile client may not hold', async () => {
@@ -1417,70 +1590,6 @@ describe('native sign-in token', () => {
   });
 });
 
-/** A COSE `EC2` public key (RFC 9053) for the ES256 signature WebAuthn uses. */
-function coseKey(x: Uint8Array, y: Uint8Array): Uint8Array {
-  return encode(
-    new Map<number, unknown>([
-      [1, 2],
-      [3, -7],
-      [-1, 1],
-      [-2, x],
-      [-3, y],
-    ])
-  );
-}
-
-async function passkeyAssertion(origin?: string, rpIdOverride?: string) {
-  const encoder = new TextEncoder();
-  const { origins } = config.relyingParty;
-  const rpId = rpIdOverride ?? config.relyingParty.rpId;
-  const challenge = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url');
-  const userHandle = crypto.getRandomValues(new Uint8Array(32));
-  const clientData = encoder.encode(
-    JSON.stringify({
-      type: 'webauthn.get',
-      challenge,
-      origin: origin ?? origins[0],
-      crossOrigin: false,
-    })
-  );
-  const authenticatorData = Buffer.concat([
-    Buffer.from(await crypto.subtle.digest('SHA-256', encoder.encode(rpId))),
-    Buffer.from([0x05, 0, 0, 0, 1]),
-  ]);
-  const signed = Buffer.concat([
-    authenticatorData,
-    Buffer.from(await crypto.subtle.digest('SHA-256', clientData)),
-  ]);
-  const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
-    'sign',
-    'verify',
-  ]);
-  if (!('privateKey' in pair)) throw new Error('expected an ECDSA key pair');
-  const exported = await crypto.subtle.exportKey('raw', pair.publicKey);
-  if (!(exported instanceof ArrayBuffer)) throw new Error('expected binary key bytes');
-  const raw = new Uint8Array(exported);
-  const signature = new Uint8Array(
-    await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, pair.privateKey, signed)
-  );
-  return {
-    publicKey: coseKey(raw.subarray(1, 33), raw.subarray(33)),
-    userHandle,
-    response: {
-      id: 'credential',
-      rawId: 'credential',
-      type: 'public-key' as const,
-      clientExtensionResults: {},
-      response: {
-        clientDataJSON: Buffer.from(clientData).toString('base64url'),
-        authenticatorData: authenticatorData.toString('base64url'),
-        signature: Buffer.from(rawToDerSignature(signature)).toString('base64url'),
-        userHandle: Buffer.from(userHandle).toString('base64url'),
-      },
-    },
-  };
-}
-
 /** A store that recognises the assertion this test generated and signs its account in. */
 function signingInStore(passkey: {
   publicKey: Uint8Array;
@@ -1495,6 +1604,7 @@ function signingInStore(passkey: {
       signCount: 0n,
       userHandle: passkey.userHandle,
       transports: [],
+      backupEligible: true,
     }),
     completeSignIn: async () => ({
       outcome: 'signed_in',
@@ -1521,6 +1631,7 @@ describe('native passkey sign-in', () => {
         signCount: 0n,
         userHandle: assertion.userHandle,
         transports: [],
+        backupEligible: true,
       }),
       completeSignIn: async () => ({
         outcome: 'signed_in',
@@ -1549,13 +1660,31 @@ describe('native passkey sign-in', () => {
     expect(signIn.calls.some(call => call.method === 'completeSignIn')).toBe(true);
   });
 
+  it('names the Devices page when the account hits the grant cap', async () => {
+    const assertion = await passkeyAssertion();
+    const grants = fakeGrants({ issueCode: async () => ({ outcome: 'grant_limit' }) });
+    const result = await call(
+      nativeDeps({ grants, signIn: fakeSignIn(signingInStore(assertion)) }),
+      UTS_NATIVE_SIGNIN_TOKEN_PATH,
+      tokenBody({ method: 'passkey', response: assertion.response })
+    );
+    expect(result).toMatchObject({
+      status: 400,
+      body: {
+        error: 'grant_limit',
+        error_description:
+          'too many active sign-ins; sign out of a device at http://localhost:3000/account/sessions and try again in about 20 minutes',
+      },
+    });
+  });
+
   it('accepts the registered Android origin only for the native flow', async () => {
     const androidOrigin = 'android:apk-key-hash:OYcNOQ5FiE-4sC2lDOSXm-xnss9fadmohHleZf24hec';
     const nativeConfig: UtsConfig = {
       ...config,
       relyingParty: { ...config.relyingParty, androidOrigins: [androidOrigin] },
     };
-    const assertion = await passkeyAssertion(androidOrigin);
+    const assertion = await passkeyAssertion({ origin: androidOrigin });
     const grants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: null }) });
     const native = await call(
       nativeDeps({ grants, signIn: fakeSignIn(signingInStore(assertion)), config: nativeConfig }),
@@ -1579,7 +1708,7 @@ describe('native passkey sign-in', () => {
       ...config,
       relyingParty: { rpId: 'app.kilo.ai', origins: ['https://uts.kiloapps.io'] },
     };
-    const assertion = await passkeyAssertion(iosOrigin, 'app.kilo.ai');
+    const assertion = await passkeyAssertion({ origin: iosOrigin, rpId: 'app.kilo.ai' });
     const grants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: null }) });
     const native = await call(
       nativeDeps({ grants, signIn: fakeSignIn(signingInStore(assertion)), config: iosConfig }),

@@ -6,7 +6,12 @@ import { computeReconcilePlan, ProtectedVarConflictError, type ReconcilePlan } f
 import { loadManifest, type LoadedManifest, type ResolvedTarget } from './load';
 import { loadStsSecretNames, runSecretGuard, type SecretGuardViolation } from './guard';
 import { spliceEnvironmentCatalog } from './adapters/docs';
-import { applyEasPlan, readEasProductionPlainVars, type EasManagedRecord } from './adapters/eas';
+import {
+  applyEasPlan,
+  readEasPlainVars,
+  type EasApplyState,
+  type EasTargetScope,
+} from './adapters/eas';
 import { applyGithubPlan, readGithubVariables, validateGithubPlan } from './adapters/github';
 import type { HttpRetryOptions } from './adapters/http';
 import {
@@ -327,10 +332,9 @@ type PreparedRemoteTarget =
     }
   | {
       kind: 'eas';
-      target: ResolvedTarget;
-      scope: { projectId: string };
+      scope: EasTargetScope;
       plan: ReconcilePlan;
-      records: Map<string, EasManagedRecord>;
+      state: EasApplyState;
       deps: { expoToken: string; apiUrl?: string; allowDelete?: boolean; retry?: HttpRetryOptions };
     };
 
@@ -412,14 +416,14 @@ export async function reconcileRemoteTargets(options: {
         allowDelete: options.auth.allowEasPrune,
         retry: options.auth.retry,
       };
-      const { current, records, skippedProtected } = await readEasProductionPlainVars(def, deps);
+      const state = await readEasPlainVars(def, deps);
       const plan = computeReconcilePlan({
         targetId: target.id,
         desired,
-        current,
-        skippedSecrets: skippedProtected,
+        current: state.current,
+        skippedSecrets: state.skippedProtected,
       });
-      prepared.push({ kind: 'eas', target, scope: def, plan, records, deps });
+      prepared.push({ kind: 'eas', scope: def, plan, state, deps });
     }
   }
 
@@ -447,7 +451,7 @@ export async function reconcileRemoteTargets(options: {
       } else if (item.kind === 'vercel') {
         await applyVercelPlan(item.scope, item.plan, item.records, item.deps);
       } else {
-        await applyEasPlan(item.scope, item.plan, item.records, item.deps);
+        await applyEasPlan(item.scope, item.plan, item.state, item.deps);
       }
     }
   }

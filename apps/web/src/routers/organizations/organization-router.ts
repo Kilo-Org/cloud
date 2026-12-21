@@ -57,6 +57,7 @@ import { organizationsSubscriptionRouter } from '@/routers/organizations/organiz
 import { organizationsSettingsRouter } from '@/routers/organizations/organization-settings-router';
 import { organizationsUsageDetailsRouter } from '@/routers/organizations/organization-usage-details-router';
 import { organizationRequestLogsRouter } from '@/routers/organizations/organization-request-logs-router';
+import { organizationServiceAccountsRouter } from '@/routers/organizations/organization-service-accounts-router';
 import { TRPCError } from '@trpc/server';
 import {
   addAdminAuditMetadata,
@@ -82,11 +83,11 @@ import { organizationSsoRouter } from '@/routers/organizations/organization-sso-
 import { organizationAuditLogRouter } from '@/routers/organizations/organization-audit-log-router';
 import { organizationAdminRouter } from '@/routers/organizations/organization-admin-router';
 import { organizationModesRouter } from '@/routers/organizations/organization-modes-router';
+import { organizationAiAttributionRouter } from '@/routers/organizations/organization-ai-attribution-router';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import PostHogClient from '@kilocode/web-shared/lib/posthog';
 import { organizationReviewAgentRouter } from '@/routers/organizations/organization-code-reviews-router';
 import { organizationCloudAgentNextRouter } from '@/routers/organizations/organization-cloud-agent-next-router';
-import { organizationVercelComputeRouter } from '@/routers/organizations/organization-vercel-compute-router';
 import { organizationSecurityAgentRouter } from '@/routers/organizations/organization-security-agent-router';
 import { organizationSecurityAuditLogRouter } from '@/routers/organizations/organization-security-audit-log-router';
 import { organizationAutoTopUpRouter } from '@/routers/organizations/organization-auto-top-up-router';
@@ -103,6 +104,7 @@ import { organizationGuardrailsRouter } from '@/routers/organizations/organizati
 import { bumpOrganizationGroupPolicyRevision } from '@kilocode/web-shared/lib/organizations/organization-groups';
 import { createChildOrganization } from '@/lib/organizations/organization-hierarchy';
 import { readOrganizationEntitlementClassification } from '@kilocode/web-shared/lib/organizations/trial-middleware';
+import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
 import { getOrganizationTrialEndDate } from '@kilocode/web-shared/lib/organizations/trial-utils';
 import { runAfterResponse } from '@/lib/after-response';
 import {
@@ -229,9 +231,9 @@ export const organizationsRouter = createTRPCRouter({
   auditLogs: organizationAuditLogRouter,
   admin: organizationAdminRouter,
   modes: organizationModesRouter,
+  aiAttribution: organizationAiAttributionRouter,
   reviewAgent: organizationReviewAgentRouter,
   cloudAgentNext: organizationCloudAgentNextRouter,
-  vercelCompute: organizationVercelComputeRouter,
   awsCompute: organizationAwsComputeRouter,
   securityAgent: organizationSecurityAgentRouter,
   securityAuditLog: organizationSecurityAuditLogRouter,
@@ -657,6 +659,7 @@ export const organizationsRouter = createTRPCRouter({
           .set({ plan: opts.input.plan })
           .where(eq(organizations.id, opts.input.organizationId));
       });
+      invalidateOrganizationEntitlementCache(opts.input.organizationId);
       return {
         organization: {
           id: opts.input.organizationId,
@@ -681,6 +684,7 @@ export const organizationsRouter = createTRPCRouter({
         .update(organizations)
         .set({ require_seats: opts.input.seatsRequired })
         .where(eq(organizations.id, opts.input.organizationId));
+      invalidateOrganizationEntitlementCache(opts.input.organizationId);
       return {
         organization: {
           id: opts.input.organizationId,
@@ -809,4 +813,6 @@ export const organizationsRouter = createTRPCRouter({
 
       return await getStripeInvoicesPage(stripeId, dateThreshold, opts.input.cursor);
     }),
+
+  serviceAccounts: organizationServiceAccountsRouter,
 });

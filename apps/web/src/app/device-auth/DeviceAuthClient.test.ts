@@ -270,6 +270,12 @@ describe('refusalMessage', () => {
   test('falls back when the refusal carries nothing', () => {
     expect(refusalMessage({}, 'Failed to deny device')).toBe('Failed to deny device');
   });
+
+  test('explains sign-in rate limiting is unavailable without showing the raw code', () => {
+    expect(refusalMessage({ code: 'RATE_LIMIT_UNAVAILABLE' }, 'fallback')).toBe(
+      "We couldn't check sign-in requests right now. Try again in a moment."
+    );
+  });
 });
 
 describe('device-auth error recovery classification', () => {
@@ -282,12 +288,17 @@ describe('device-auth error recovery classification', () => {
     expect(isTerminalDeviceAuthRefusal(code)).toBe(true);
   });
 
-  test.each([undefined, '', 'RATE_LIMITED', 'REQUEST_PENDING', 'constructor', '__proto__'])(
-    'treats %j as retryable',
-    code => {
-      expect(isTerminalDeviceAuthRefusal(code)).toBe(false);
-    }
-  );
+  test.each([
+    undefined,
+    '',
+    'RATE_LIMITED',
+    'RATE_LIMIT_UNAVAILABLE',
+    'REQUEST_PENDING',
+    'constructor',
+    '__proto__',
+  ])('treats %j as retryable', code => {
+    expect(isTerminalDeviceAuthRefusal(code)).toBe(false);
+  });
 
   test('names the transport failure with a retry instruction', () => {
     expect(DEVICE_AUTH_TRANSPORT_ERROR_MESSAGE).toContain('try again');

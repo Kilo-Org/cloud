@@ -7,7 +7,7 @@ import { describe, expect, it, beforeAll, beforeEach } from '@jest/globals';
 // mocked modules load for real before registration. Same pattern as
 // github-pr-review-router.test.ts.
 import { TRPCError } from '@trpc/server';
-import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
+import { createCallerFactory, type TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import type { User, OperationLedgerRow } from '@kilocode/db/schema';
 import { providerPrRefKey } from '@kilocode/app-shared/provider-review';
 import { GitLabReviewError } from '@/lib/provider-review/gitlab-authorization';
@@ -50,6 +50,12 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: {} }));
 const mockEnsureOrganizationAccess = jest.fn();
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
   ensureOrganizationAccess: (...args: unknown[]) => mockEnsureOrganizationAccess(...args),
+  assertSignedOrganizationScope: (...args: unknown[]) =>
+    (
+      jest.requireActual('@kilocode/web-shared/routers/organizations/utils') as {
+        assertSignedOrganizationScope: (...a: unknown[]) => void;
+      }
+    ).assertSignedOrganizationScope(...args),
 }));
 
 const mockAssertTermsAccepted = jest.fn();
@@ -196,10 +202,15 @@ function summaryFixture(overrides: Record<string, unknown> = {}) {
 
 let caller: any;
 
-beforeAll(() => {
-  caller = createCallerFactory(providerReviewRouter)({
+function callerWith(overrides: Partial<TRPCContext>) {
+  return createCallerFactory(providerReviewRouter)({
     user: { id: USER_ID, is_admin: false } as User,
+    ...overrides,
   });
+}
+
+beforeAll(() => {
+  caller = callerWith({});
 });
 
 beforeEach(() => {
@@ -393,6 +404,125 @@ describe('providerReviewRouter identity derivation', () => {
       'group/sub/repo',
       7,
       expect.any(String),
+      undefined
+    );
+  });
+});
+
+// ----- signed organization scope -----------------------------------------------
+
+describe('providerReviewRouter signed organization scope', () => {
+  const MISMATCHED_ORG_ID = '4f6c8a90-2b3d-4e5f-8a7b-9c0d1e2f3a4b';
+
+  it('forbids an organization-bound credential that omits organizationId on GitLab reads and writes', async () => {
+    const orgCaller = callerWith({ signedOrganizationId: ORG_ID });
+
+    await expect(orgCaller.getPullRequest(gitlabBase)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+    await expect(
+      orgCaller.addComment({ ...gitlabBase, body: 'hi', operationKey: 'key-org-omit' })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+
+    expect(mockEnsureOrganizationAccess).not.toHaveBeenCalled();
+    expect(gitlabRead.getMergeRequest).not.toHaveBeenCalled();
+    expect(gitlabWrite.addComment).not.toHaveBeenCalled();
+    expect(mockAdmitOperation).not.toHaveBeenCalled();
+  });
+
+  it('forbids a UTS-bound credential that names a mismatched organization', async () => {
+    const orgCaller = callerWith({ utsSignedOrganizationId: ORG_ID });
+
+    await expect(
+      orgCaller.getPullRequest({ ...gitlabBase, organizationId: MISMATCHED_ORG_ID })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+    await expect(
+      orgCaller.addComment({
+        ...gitlabBase,
+        organizationId: MISMATCHED_ORG_ID,
+        body: 'hi',
+        operationKey: 'key-org-mismatch',
+      })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+
+    expect(mockEnsureOrganizationAccess).not.toHaveBeenCalled();
+    expect(gitlabRead.getMergeRequest).not.toHaveBeenCalled();
+    expect(gitlabWrite.addComment).not.toHaveBeenCalled();
+    expect(mockAdmitOperation).not.toHaveBeenCalled();
+  });
+
+  it('accepts a matching organization case-insensitively for bound credentials', async () => {
+    const orgCaller = callerWith({ signedOrganizationId: ORG_ID });
+
+    await orgCaller.getPullRequest({
+      ...gitlabBase,
+      organizationId: ORG_ID.toUpperCase(),
+    });
+    expect(mockEnsureOrganizationAccess).toHaveBeenCalledWith(
+      expect.anything(),
+      ORG_ID.toUpperCase()
+    );
+    expect(gitlabRead.getMergeRequest).toHaveBeenCalledWith(
+      { type: 'organization', organizationId: ORG_ID.toUpperCase(), userId: USER_ID },
+      'group/sub/repo',
+      7,
+      undefined
+    );
+
+    await orgCaller.addComment({
+      ...gitlabBase,
+      organizationId: ORG_ID.toUpperCase(),
+      body: 'hi',
+      operationKey: 'key-org-match',
+    });
+    expect(gitlabWrite.addComment).toHaveBeenCalled();
+  });
+
+  it('forbids a personal-only credential that names an organization', async () => {
+    const personalCaller = callerWith({ utsPersonalScopeOnly: true });
+
+    await expect(
+      personalCaller.getPullRequest({ ...gitlabBase, organizationId: ORG_ID })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+    await expect(
+      personalCaller.addComment({
+        ...gitlabBase,
+        organizationId: ORG_ID,
+        body: 'hi',
+        operationKey: 'key-personal-org',
+      })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+
+    expect(mockEnsureOrganizationAccess).not.toHaveBeenCalled();
+    expect(gitlabRead.getMergeRequest).not.toHaveBeenCalled();
+    expect(gitlabWrite.addComment).not.toHaveBeenCalled();
+    expect(mockAdmitOperation).not.toHaveBeenCalled();
+  });
+
+  it('keeps personal access for a personal-only credential that omits organizationId', async () => {
+    const personalCaller = callerWith({ utsPersonalScopeOnly: true });
+
+    await personalCaller.getPullRequest(gitlabBase);
+    expect(gitlabRead.getMergeRequest).toHaveBeenCalledWith(
+      { type: 'user', userId: USER_ID },
+      'group/sub/repo',
+      7,
       undefined
     );
   });

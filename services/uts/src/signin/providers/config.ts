@@ -23,7 +23,6 @@ import {
  * retry fixes. A provider whose vars are set while STS gives no usable bundle is `unavailable`: it
  * is not offered, and its routes answer 503, which a retry can fix. A provider with none of its
  * vars set stays `off` whatever the bundle's state.
- * Apple additionally stays `off` unless `SIGNIN_APPLE_ENABLED` is exactly `true`.
  *
  * Vars (plain): `SIGNIN_<PROVIDER>_CLIENT_ID`, `SIGNIN_APPLE_TEAM_ID`, `SIGNIN_APPLE_KEY_ID`,
  * `SIGNIN_ANTHROPIC_ASSERTION_{AUDIENCE,ISSUER,SUBJECT,KEY_ID}`, `SIGNIN_WORKOS_CLIENT_ID`,
@@ -60,7 +59,6 @@ const CLIENT_SECRET_VARS = {
 } as const satisfies Partial<Record<UtsOAuthProvider, UtsSecretName>>;
 
 const OTHER_VAR_NAMES = [
-  'SIGNIN_APPLE_ENABLED',
   'SIGNIN_APPLE_TEAM_ID',
   'SIGNIN_APPLE_KEY_ID',
   'SIGNIN_ANTHROPIC_ASSERTION_AUDIENCE',
@@ -425,6 +423,33 @@ const DEV_ENDPOINTS_PROBLEM = {
   missing: ['SIGNIN_DEV_ENDPOINTS'],
 } as const;
 
+export type OpenAiBackchannelConfigSetting =
+  | { status: 'off' }
+  | { status: 'misconfigured'; missing: readonly string[] }
+  | { status: 'on'; clientId: string; issuers: readonly string[]; jwksUrl: string };
+
+/**
+ * Reads the plain-var OpenAI OIDC Back-Channel Logout configuration without waiting on STS
+ * runtime secrets (verifying a Logout Token uses only the public client ID and OpenAI's JWKS).
+ */
+export function readOpenAiBackchannelConfig(
+  vars: SignInEnv,
+  config: UtsConfig
+): OpenAiBackchannelConfigSetting {
+  const clientId = vars.SIGNIN_OPENAI_CLIENT_ID?.trim() ?? '';
+  if (clientId.length === 0) return { status: 'off' };
+  const dev = devEndpoints(vars, config);
+  if (dev.status === 'bad') return DEV_ENDPOINTS_PROBLEM;
+  const spec = specWithEndpoints('openai', dev.status === 'set' ? dev.endpoints : null);
+  if (spec.protocol !== 'oidc') return { status: 'off' };
+  return {
+    status: 'on',
+    clientId,
+    issuers: spec.endpoints.issuers,
+    jwksUrl: spec.endpoints.jwks,
+  };
+}
+
 /**
  * Reads the sign-in configuration. It never throws: a value that does not parse makes only its
  * method misconfigured, so a bad sign-in setting cannot fail the token or metadata routes.
@@ -450,7 +475,7 @@ export function readSignInConfig(input: SignInInput, config: UtsConfig): SignInC
     openai: provider('openai'),
     anthropic: provider('anthropic'),
     anaconda: provider('anaconda'),
-    apple: input.vars.SIGNIN_APPLE_ENABLED === 'true' ? provider('apple') : { status: 'off' },
+    apple: provider('apple'),
     github: provider('github'),
     gitlab: provider('gitlab'),
     discord: provider('discord'),

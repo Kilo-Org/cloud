@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals
 import { execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import {
   kilocode_users,
   organization_sso_domains,
@@ -26,8 +26,10 @@ import {
   primaryEmailAuthorityEvent,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import { resetAccountToMagicLink } from './account-recovery';
 import { blockUser } from './block';
-import { linkAuthProviderToUser, unlinkAuthProviderFromUser } from './index';
+import { utsRecoveryState } from './uts-recovery-state';
+import { createOrUpdateUser, linkAuthProviderToUser, unlinkAuthProviderFromUser } from './index';
 import { disableUserAccessForDeletion } from './deletion-queue/deletion-access';
 import { unblockBulkBlockedUsers } from '@/lib/abuse/bulkBlock';
 import { deletePasskey } from '@/lib/auth/passkey';
@@ -144,18 +146,11 @@ describe('the membership-removed sender', () => {
 });
 
 proof('Web primary to local UTS receiver', () => {
-  const flag = process.env.UTS_WEB_AUTHORITY_OUTBOX;
-  const scrub = process.env.UTS_WEB_AUTHORITY_SCRUB;
   const browser = process.env.UTS_BROWSER_SESSIONS;
   beforeEach(() => {
-    process.env.UTS_WEB_AUTHORITY_SCRUB = 'on';
-    process.env.UTS_BROWSER_SESSIONS = 'off';
+    process.env.UTS_BROWSER_SESSIONS = 'on';
   });
   afterEach(async () => {
-    if (flag === undefined) delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
-    else process.env.UTS_WEB_AUTHORITY_OUTBOX = flag;
-    if (scrub === undefined) delete process.env.UTS_WEB_AUTHORITY_SCRUB;
-    else process.env.UTS_WEB_AUTHORITY_SCRUB = scrub;
     if (browser === undefined) delete process.env.UTS_BROWSER_SESSIONS;
     else process.env.UTS_BROWSER_SESSIONS = browser;
     const ids = fixtureIds.splice(0);
@@ -167,7 +162,6 @@ proof('Web primary to local UTS receiver', () => {
   });
 
   it('discriminates the dispatch window from the committed receiver deletion fence', async () => {
-    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
     const user = await setupUser();
     const old = await snapshot(user.id);
     await withWebAuthorityWriter(tx =>
@@ -208,7 +202,6 @@ proof('Web primary to local UTS receiver', () => {
   });
 
   it('refuses an in-flight unblocked snapshot after sync and survives a sender restart', async () => {
-    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
     const user = await setupUser();
     const old = await snapshot(user.id);
     await blockUser({ kiloUserId: user.id, reason: 'fixture' });
@@ -245,7 +238,6 @@ proof('Web primary to local UTS receiver', () => {
   });
 
   it('writes a credential fence for an unimported Web account using the exact removed legacy identifier', async () => {
-    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
     const user = await setupUser();
     const legacySubject = randomUUID();
     const linking = {
@@ -257,7 +249,7 @@ proof('Web primary to local UTS receiver', () => {
       hosted_domain: null,
       display_name: null,
     };
-    await expect(linkAuthProviderToUser(linking)).resolves.toMatchObject({ success: true });
+    await db.insert(user_auth_provider).values(linking);
     const old = await snapshot(user.id);
     await expect(unlinkAuthProviderFromUser(user.id, 'github')).resolves.toMatchObject({
       success: true,
@@ -281,8 +273,7 @@ proof('Web primary to local UTS receiver', () => {
     });
   });
 
-  it('fences the stale passkey snapshot and requires recovery for an unattested downgrade', async () => {
-    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
+  it('fences the stale passkey snapshot and imports the downgrade while another method remains', async () => {
     const user = await setupUser();
     const credentialId = randomBytes(32).toString('base64url');
     await db.insert(passkey_credentials).values({
@@ -302,13 +293,18 @@ proof('Web primary to local UTS receiver', () => {
     await expect(drain()).resolves.toMatchObject({ done: 1 });
     await expect(rawImport(old)).resolves.toMatchObject({ status: 409, body: { error: 'stale' } });
     await expect(rawImport(fresh)).resolves.toMatchObject({
-      status: 409,
-      body: { outcome: 'refused', error: 'credential_recovery_required' },
+      status: 200,
+      body: { outcome: 'imported', account_id: user.id },
     });
+    expect(
+      receiverPg(
+        user.id,
+        `SELECT status, credential_recovery_required FROM uts.accounts WHERE id = :'subject';`
+      )
+    ).toBe('active|f');
   });
 
   it('refuses an older snapshot after the primary mailbox authority moves', async () => {
-    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
     const user = await setupUser();
     const old = await snapshot(user.id);
     const updated = `${randomUUID()}@gmail.com`;
@@ -326,8 +322,8 @@ proof('Web primary to local UTS receiver', () => {
     });
   });
 
-  it('retains the exact normalized identity on a flag-off replay of a previously imported account', async () => {
-    delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
+  it('retains the exact normalized identity on a copy-off replay of a previously imported account', async () => {
+    process.env.UTS_BROWSER_SESSIONS = 'off';
     const user = await setupUser();
     const mixed = `Local-${randomUUID()}@EXAMPLE.test`;
     await db.insert(user_auth_provider).values({
@@ -351,7 +347,7 @@ proof('Web primary to local UTS receiver', () => {
       status: 200,
       body: { account_id: user.id },
     });
-    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
+    process.env.UTS_BROWSER_SESSIONS = 'on';
     const active = await snapshot(user.id);
     expect(active.verified_identities).toEqual(previous);
     await expect(rawImport(active)).resolves.toMatchObject({
@@ -360,8 +356,7 @@ proof('Web primary to local UTS receiver', () => {
     });
   });
 
-  it('retries an actual unconfirmed SCIM move with removal off, then revokes only mailbox-origin sessions with protection on', async () => {
-    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
+  it('retries an actual unconfirmed SCIM move with removal off, then revokes only mailbox-origin device sessions with protection on', async () => {
     const user = await setupUser();
     await db.insert(user_auth_provider).values({
       kilo_user_id: user.id,
@@ -428,10 +423,19 @@ proof('Web primary to local UTS receiver', () => {
         where: eq(user_auth_provider.provider_account_id, externalId),
       })
     ).resolves.toMatchObject({ email: updated });
-    const [row] = await db
-      .select()
-      .from(uts_web_authority_outbox)
-      .where(eq(uts_web_authority_outbox.subject, user.id));
+    const queued = () =>
+      db
+        .select()
+        .from(uts_web_authority_outbox)
+        .where(eq(uts_web_authority_outbox.subject, user.id))
+        .orderBy(uts_web_authority_outbox.source_version);
+    const [predecessor] = await queued();
+    expect(predecessor).toMatchObject({
+      kind: 'end-browser-sessions',
+      body: { actor: 'system:scim-mailbox-move', reason: 'scim_mailbox_move' },
+    });
+    await expect(drain()).resolves.toMatchObject({ claimed: 1, done: 1 });
+    const [row] = await queued();
     if (!row) throw new Error('missing mailbox event');
     expect(row).toMatchObject({
       kind: 'email',
@@ -476,9 +480,10 @@ proof('Web primary to local UTS receiver', () => {
         `SELECT primary_email FROM uts.accounts WHERE id = :'subject'; SELECT count(*) FROM uts.pending_mailbox_moves WHERE subject = :'subject';`
       )
     ).toBe(`${user.google_user_email}\n0`);
+    // The move's session-end predecessor already ended every browser session.
     expect(sessions().split('\n')).toEqual([
-      'browser|email_code|active',
-      'browser|sso|active',
+      'browser|email_code|revoked',
+      'browser|sso|revoked',
       'device|email_code|active',
       'device|sso|active',
     ]);
@@ -492,7 +497,7 @@ proof('Web primary to local UTS receiver', () => {
     await expect(drain()).resolves.toMatchObject({ claimed: 0 });
     expect(sessions().split('\n')).toEqual([
       'browser|email_code|revoked',
-      'browser|sso|active',
+      'browser|sso|revoked',
       'device|email_code|revoked',
       'device|sso|active',
     ]);
@@ -529,5 +534,283 @@ proof('Web primary to local UTS receiver', () => {
         attempts: 1,
       })
     ).resolves.toEqual({ state: 'done' });
+  });
+
+  it('relinks a Google and passkey account to its WorkOS row in UTS and quarantines an unqualified connection', async () => {
+    const domain = `workos-${randomUUID().slice(0, 8)}.test`;
+    const connection = `conn_${randomUUID().replaceAll('-', '')}`;
+    const fixture = await fetch(new URL('/__dev/authority/organizations', issuer), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify([
+        {
+          id: randomUUID(),
+          enforcement: 'off',
+          workosOrganizationId: `org_${randomUUID()}`,
+          workosConnectionIds: [connection],
+          verifiedDomains: [domain],
+          members: [],
+        },
+      ]),
+      signal: AbortSignal.timeout(4000),
+    });
+    expect(fixture.status).toBe(200);
+
+    const receiverState = (subject: string) =>
+      JSON.parse(
+        receiverPg(
+          subject,
+          `SELECT json_build_object('status', status,
+            'recovery', credential_recovery_required,
+            'methods', (SELECT coalesce(json_agg(json_build_array(provider, provider_subject)), '[]')
+              FROM uts.sign_in_methods WHERE account_id = :'subject'),
+            'passkeys', (SELECT count(*) FROM uts.passkey_credentials WHERE account_id = :'subject'))
+          FROM uts.accounts WHERE id = :'subject';`
+        )
+      );
+
+    const drainSubject = async (subject: string) => {
+      for (let attempt = 0; attempt < 12; attempt++) {
+        const remaining = await db
+          .select({ operation_id: uts_web_authority_outbox.operation_id })
+          .from(uts_web_authority_outbox)
+          .where(
+            and(
+              eq(uts_web_authority_outbox.subject, subject),
+              isNull(uts_web_authority_outbox.dead_reason)
+            )
+          );
+        if (remaining.length === 0) return;
+        await db
+          .update(uts_web_authority_outbox)
+          .set({ due_at: sql`now()` })
+          .where(eq(uts_web_authority_outbox.subject, subject));
+        const receipt = await drain();
+        if (!('claimed' in receipt) || receipt.claimed === 0) return;
+        if (receipt.retry > 0) await sleep(1_000);
+      }
+    };
+
+    const relink = async (targetConnection: string | null) => {
+      const user = await insertTestUserAndGoogleAuth({
+        google_user_email: `${randomUUID()}@${domain}`,
+      });
+      fixtureIds.push(user.id);
+      await db.insert(user_auth_provider).values({
+        kilo_user_id: user.id,
+        provider: 'email',
+        provider_account_id: user.google_user_email,
+        email: user.google_user_email,
+        avatar_url: '',
+      });
+      await db.insert(passkey_credentials).values({
+        kilo_user_id: user.id,
+        credential_id: randomBytes(32).toString('base64url'),
+        public_key: randomBytes(64).toString('base64url'),
+        sign_count: 0,
+        device_type: 'multiDevice',
+        backed_up: true,
+      });
+      await expect(rawImport(await snapshot(user.id))).resolves.toMatchObject({
+        status: 200,
+        body: { outcome: 'imported', account_id: user.id },
+      });
+      const providerSubject = `workos_${randomUUID()}`;
+      const result = await createOrUpdateUser(
+        {
+          google_user_email: user.google_user_email,
+          google_user_name: 'WorkOS Member',
+          google_user_image_url: '',
+          hosted_domain: domain,
+          provider: 'workos',
+          provider_account_id: providerSubject,
+          connection_id: targetConnection,
+        },
+        undefined,
+        true
+      );
+      expect(result).toMatchObject({ success: true });
+      await drainSubject(user.id);
+      return { user, providerSubject };
+    };
+
+    const linked = await relink(connection);
+    expect(receiverState(linked.user.id)).toEqual({
+      status: 'active',
+      recovery: false,
+      methods: [['workos', linked.providerSubject]],
+      passkeys: 0,
+    });
+    expect(
+      await db
+        .select({ kind: uts_web_authority_outbox.kind })
+        .from(uts_web_authority_outbox)
+        .where(eq(uts_web_authority_outbox.subject, linked.user.id))
+    ).toEqual([]);
+
+    // An unqualified connection, and a SCIM takeover that proved none, both quarantine.
+    for (const unproven of [`conn_${randomUUID().replaceAll('-', '')}`, null]) {
+      const quarantined = await relink(unproven);
+      expect(receiverState(quarantined.user.id)).toEqual({
+        status: 'blocked',
+        recovery: true,
+        methods: [],
+        passkeys: 0,
+      });
+      expect(
+        await db
+          .select({
+            kind: uts_web_authority_outbox.kind,
+            dead_reason: uts_web_authority_outbox.dead_reason,
+            connection: sql<
+              string | null
+            >`${uts_web_authority_outbox.body}->>'workos_connection_id'`,
+          })
+          .from(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, quarantined.user.id))
+      ).toEqual([
+        {
+          kind: 'workos-relink',
+          dead_reason: 'credential_recovery_required',
+          connection: unproven,
+        },
+      ]);
+    }
+  });
+
+  async function settledDrain(subject: string) {
+    let receipt = await drain();
+    // A real local feed can be warming up after its first write. A retry must use the same event.
+    for (let attempt = 0; 'retry' in receipt && receipt.retry > 0 && attempt < 4; attempt++) {
+      await sleep(1_000);
+      await db
+        .update(uts_web_authority_outbox)
+        .set({ due_at: sql`now()` })
+        .where(eq(uts_web_authority_outbox.subject, subject));
+      receipt = await drain();
+    }
+    return receipt;
+  }
+
+  function receiverAccount(subject: string) {
+    return JSON.parse(
+      receiverPg(
+        subject,
+        `SELECT json_build_object('status', status, 'recovery', credential_recovery_required,
+          'methods', (SELECT coalesce(json_agg(json_build_array(provider, provider_subject)), '[]')
+            FROM uts.sign_in_methods WHERE account_id = :'subject'),
+          'passkeys', (SELECT count(*) FROM uts.passkey_credentials WHERE account_id = :'subject'))
+        FROM uts.accounts WHERE id = :'subject';`
+      )
+    );
+  }
+
+  it('resets a Google and passkey account to the mailbox method in UTS', async () => {
+    const user = await setupUser();
+    await db.insert(passkey_credentials).values({
+      kilo_user_id: user.id,
+      credential_id: randomBytes(32).toString('base64url'),
+      public_key: randomBytes(64).toString('base64url'),
+      sign_count: 0,
+      device_type: 'multiDevice',
+      backed_up: true,
+    });
+    await expect(rawImport(await snapshot(user.id))).resolves.toMatchObject({
+      status: 200,
+      body: { outcome: 'imported', account_id: user.id },
+    });
+    expect(receiverAccount(user.id)).toMatchObject({ status: 'active', passkeys: 1 });
+
+    expect(await resetAccountToMagicLink(user.id)).not.toBeNull();
+    await expect(settledDrain(user.id)).resolves.toMatchObject({ done: 1, dead: 0 });
+
+    expect(receiverAccount(user.id)).toEqual({
+      status: 'active',
+      recovery: false,
+      methods: [['email', user.google_user_email.toLowerCase()]],
+      passkeys: 0,
+    });
+    expect(await utsRecoveryState(user.id)).toBe('none');
+  });
+
+  it('keeps one UTS owner when another account claims the mailbox under another spelling during the reset', async () => {
+    const user = await setupUser();
+    const mailbox = user.google_user_email;
+    const spelling = mailbox.toUpperCase();
+    const other = await insertTestUserAndGoogleAuth({ google_user_email: spelling });
+    fixtureIds.push(other.id);
+    await expect(rawImport(await snapshot(user.id))).resolves.toMatchObject({
+      status: 200,
+      body: { outcome: 'imported' },
+    });
+    const name = `claim_spelling_${randomUUID().replaceAll('-', '')}`;
+    // The claim commits inside the reset's own email insert, after its row lock found nothing.
+    await db.execute(
+      sql.raw(
+        `CREATE FUNCTION ${name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN ` +
+          `INSERT INTO user_auth_provider (kilo_user_id, provider, provider_account_id, email, avatar_url) ` +
+          `VALUES ('${other.id}', 'email', '${spelling}', '${spelling}', ''); RETURN NEW; END $$`
+      )
+    );
+    await db.execute(
+      sql.raw(
+        `CREATE TRIGGER ${name} BEFORE INSERT ON user_auth_provider FOR EACH ROW ` +
+          `WHEN (NEW.kilo_user_id = '${user.id}' AND NEW.provider = 'email') EXECUTE FUNCTION ${name}()`
+      )
+    );
+    try {
+      expect(await resetAccountToMagicLink(user.id)).not.toBeNull();
+    } finally {
+      await db.execute(sql.raw(`DROP TRIGGER ${name} ON user_auth_provider`));
+      await db.execute(sql.raw(`DROP FUNCTION ${name}()`));
+    }
+    await expect(settledDrain(user.id)).resolves.toMatchObject({ done: 1, dead: 0 });
+    expect(receiverAccount(user.id)).toMatchObject({
+      status: 'active',
+      methods: [['email', mailbox]],
+    });
+
+    // UTS compares delivered mailboxes, so the racing account cannot take the same mailbox there:
+    // its primary address is already held, and behind that its email identity is already owned.
+    await expect(rawImport(await snapshot(other.id))).resolves.toMatchObject({
+      status: 409,
+      body: { outcome: 'refused', error: 'email_taken' },
+    });
+    expect(
+      receiverPg(
+        other.id,
+        `SELECT count(*) FROM uts.sign_in_methods WHERE account_id = :'subject';`
+      )
+    ).toBe('0');
+  });
+
+  it('quarantines the reset account in UTS when another account holds its mailbox there', async () => {
+    const user = await setupUser();
+    const other = await setupUser();
+    for (const id of [user.id, other.id]) {
+      await expect(rawImport(await snapshot(id))).resolves.toMatchObject({
+        status: 200,
+        body: { outcome: 'imported' },
+      });
+    }
+    const mailbox = user.google_user_email.toLowerCase();
+    receiverPg(
+      other.id,
+      `SET ROLE uts_owner;
+       INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject, verified_email)
+       VALUES (:'subject', 'email', '${mailbox}', '${mailbox}');`
+    );
+
+    expect(await resetAccountToMagicLink(user.id)).not.toBeNull();
+    await expect(settledDrain(user.id)).resolves.toMatchObject({ dead: 1 });
+
+    expect(receiverAccount(user.id)).toEqual({
+      status: 'blocked',
+      recovery: true,
+      methods: [],
+      passkeys: 0,
+    });
+    // The admin user page reads this state to show the quarantine notice and its clear action.
+    expect(await utsRecoveryState(user.id)).toBe('quarantined');
   });
 });

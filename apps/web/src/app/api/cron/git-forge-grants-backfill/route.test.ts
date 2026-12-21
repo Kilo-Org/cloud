@@ -2,6 +2,7 @@ import { GET, maxDuration } from './route';
 import { drainBitbucketAutoEnrollOrphans } from '@/lib/integrations/platforms/bitbucket/auto-enroll-orphans';
 
 jest.mock('@kilocode/web-shared/lib/server-secret', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/server-secret'),
   readServerSecret: jest.fn(async () => 'synthetic-cron-secret'),
 }));
 

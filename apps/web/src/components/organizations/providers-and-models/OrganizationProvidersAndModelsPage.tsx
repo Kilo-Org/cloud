@@ -10,12 +10,14 @@ import {
 import { useOpenRouterModelsAndProviders } from '@/lib/hooks/use-openrouter-models';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import { normalizeInferenceProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
-import { useRoleTesting } from '@/contexts/RoleTestingContext';
-import { OrganizationContextProvider } from '../OrganizationContext';
+import {
+  OrganizationAdminContextProvider,
+  useEffectiveOrganizationRole,
+} from '../OrganizationContextWrapper';
 import { OrganizationPageHeader } from '../OrganizationPageHeader';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
-import { formatPrice, getCountryDisplayName } from '@/components/models/util';
+import { getCountryDisplayName } from '@/components/models/util';
 import { ModelSelectionStatusBar } from '@/components/models/ModelSelectionStatusBar';
 import { toast } from 'sonner';
 import { ModelsTab } from '@/components/organizations/providers-and-models/ModelsTab';
@@ -68,12 +70,6 @@ function EnterpriseOnlyMessage() {
   );
 }
 
-// NOTE: pricing formatting is shared with the model selector UI.
-
-function formatPriceCompact(raw: string): string {
-  return formatPrice(raw).replace('/1M tokens', '/1M');
-}
-
 type RecommendedThenSourceIndexSortKey = {
   preferredIndex: number | undefined;
   sourceIndex: number;
@@ -94,14 +90,14 @@ function compareRecommendedThenSourceIndex(
 }
 
 export function OrganizationProvidersAndModelsPage({ organizationId, role }: Props) {
-  const { assumedRole } = useRoleTesting();
-  const isKiloAdmin = assumedRole === 'KILO ADMIN';
-  const currentRole = (isKiloAdmin ? 'owner' : assumedRole) ?? role;
-  const canEdit = isKiloAdmin || canManageOrganization(currentRole);
-  // Auto routing card: owners, admins, billing managers, and platform admins may edit.
+  const { userRole: currentRole } = useEffectiveOrganizationRole(role);
+  // Gate writes on the effective organization role so the controls match the
+  // server's organization membership checks; assumed KILO ADMIN resolves to owner.
+  const canEdit = canManageOrganization(currentRole);
+  // Auto routing card: owners, admins, and billing managers may edit.
   // Do not widen page-level canEdit (provider allow-list stays owner/admin only).
   const canEditAutoRouting =
-    isKiloAdmin || canManageOrganization(currentRole) || currentRole === 'billing_manager';
+    canManageOrganization(currentRole) || currentRole === 'billing_manager';
 
   const updateOrganizationSettings = useUpdateOrganizationSettings();
   const canEditLists = canEdit && !updateOrganizationSettings.isPending;
@@ -330,9 +326,10 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
         retainsPrompts: modelRetainsPrompts(model, provider.dataPolicy.retainsPrompts),
         safetyRetention: model.endpoint.data_policy?.safetyRetention === true,
         byokOnly: provider.byokOnly || kiloByokOnly,
+        openRouterRequired: model.endpoint.openrouter_required === true,
         ...(kiloByokOnly && { byokOnlyDescription: KILO_BYOK_ONLY_OFFERING_DESCRIPTION }),
         inferenceRegions: model.endpoint.vercel_inference_regions ?? [],
-        ...getOfferingPricing(model.endpoint.pricing),
+        ...getOfferingPricing(model.endpoint.pricing, model.output_modalities),
       });
     }
 
@@ -486,8 +483,9 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
         modelName: model.name,
         preferredIndex: preferredIndexByModelId.get(normalizedModelId),
         sourceIndex,
+        openRouterRequired: model.endpoint.openrouter_required === true,
         inferenceRegions: model.endpoint.vercel_inference_regions ?? [],
-        ...getOfferingPricing(model.endpoint.pricing),
+        ...getOfferingPricing(model.endpoint.pricing, model.output_modalities),
         trains: modelTrains(model, provider.dataPolicy.training),
         retainsPrompts: modelRetainsPrompts(model, provider.dataPolicy.retainsPrompts),
         safetyRetention: model.endpoint.data_policy?.safetyRetention === true,
@@ -507,7 +505,7 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
 
   if (!isEnterprise) {
     return (
-      <OrganizationContextProvider value={{ userRole: currentRole, isKiloAdmin }}>
+      <OrganizationAdminContextProvider role={role}>
         <div className="flex w-full flex-col gap-y-8">
           <OrganizationPageHeader
             organizationId={organizationId}
@@ -516,7 +514,7 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
           />
           <EnterpriseOnlyMessage />
         </div>
-      </OrganizationContextProvider>
+      </OrganizationAdminContextProvider>
     );
   }
 
@@ -533,7 +531,7 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
     ) : null;
 
   return (
-    <OrganizationContextProvider value={{ userRole: currentRole, isKiloAdmin }}>
+    <OrganizationAdminContextProvider role={role}>
       <div className="flex w-full flex-col gap-y-8">
         <OrganizationPageHeader
           organizationId={organizationId}
@@ -626,7 +624,6 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
         </Tabs>
 
         <ModelDetailsDialog
-          organizationId={organizationId}
           showGatewayAvailability={showGatewayAvailability}
           open={state.infoModelId !== null}
           canEdit={canEditLists}
@@ -645,7 +642,6 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
           offerings={infoOfferings}
           allowedModelIds={allowedModelIds}
           enabledProviderSlugs={enabledProviderSlugs}
-          formatPriceCompact={formatPriceCompact}
           onToggleModelAllowed={handleToggleModelAllowed}
           onToggleProviderEnabled={handleToggleProviderEnabled}
           onClose={() => actions.setInfoModelId(null)}
@@ -661,7 +657,6 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
           allowedModelIds={allowedModelIds}
           pendingAutoEnable={selectors.pendingAutoEnable}
           isKiloByokOnlyOffering={isKiloByokOnlyOffering}
-          formatPriceCompact={formatPriceCompact}
           onToggleProviderEnabled={handleToggleProviderEnabled}
           onToggleModelAllowed={handleToggleModelAllowed}
           onSetModelsAllowed={handleSetModelsAllowed}
@@ -677,6 +672,6 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
           onCancel={handleCancelChanges}
         />
       </div>
-    </OrganizationContextProvider>
+    </OrganizationAdminContextProvider>
   );
 }

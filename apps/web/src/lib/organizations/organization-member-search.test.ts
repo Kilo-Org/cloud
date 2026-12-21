@@ -9,6 +9,7 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   findOrganizationMembers,
   ORGANIZATION_MEMBER_SEARCH_LIMIT,
+  OrganizationMemberSearchEmailSchema,
   OrganizationMemberSearchQuerySchema,
 } from './organization-member-search';
 
@@ -206,6 +207,76 @@ describe('findOrganizationMembers', () => {
     });
   });
 
+  describe('lookup by exact email', () => {
+    it('matches an active direct member case-insensitively and hides outsiders, bots, blocked, and non-searchable names', async () => {
+      const { organization, owner } = await organizationWithOwner();
+      const { organization: elsewhere } = await organizationWithOwner();
+      const denis = await memberOf(organization, {
+        google_user_name: 'ddupeyron',
+        google_user_email: 'ddupeyron@anaconda.test',
+        google_user_image_url: 'https://example.com/denis.png',
+      });
+      await memberOf(organization, {
+        google_user_name: 'Email Bot',
+        google_user_email: 'bot@anaconda.test',
+        is_bot: true,
+      });
+      await memberOf(organization, {
+        google_user_name: 'Blocked Member',
+        google_user_email: 'blocked@anaconda.test',
+        blocked_at: new Date().toISOString(),
+      });
+      await memberOf(organization, {
+        google_user_name: 'unsearchable@anaconda.test',
+        google_user_email: 'unsearchable@anaconda.test',
+      });
+      await memberOf(elsewhere, {
+        google_user_name: 'Outside Person',
+        google_user_email: 'outside@anaconda.test',
+      });
+
+      expect(
+        await findOrganizationMembers(owner.id, organization.id, {
+          email: ' DDUPEYRON@ANACONDA.TEST ',
+        })
+      ).toEqual([{ id: denis.id, name: 'ddupeyron', image_url: 'https://example.com/denis.png' }]);
+      expect(
+        await findOrganizationMembers(owner.id, organization.id, {
+          email: 'ddupeyron+alias@anaconda.test',
+        })
+      ).toEqual([]);
+      expect(
+        await findOrganizationMembers(owner.id, organization.id, { email: 'bot@anaconda.test' })
+      ).toEqual([]);
+      expect(
+        await findOrganizationMembers(owner.id, organization.id, { email: 'blocked@anaconda.test' })
+      ).toEqual([]);
+      expect(
+        await findOrganizationMembers(owner.id, organization.id, {
+          email: 'unsearchable@anaconda.test',
+        })
+      ).toEqual([]);
+      expect(
+        await findOrganizationMembers(owner.id, organization.id, { email: 'outside@anaconda.test' })
+      ).toEqual([]);
+    });
+
+    it('refuses a non-member searcher on email lookup', async () => {
+      const { organization } = await organizationWithOwner();
+      await memberOf(organization, {
+        google_user_name: 'Denis Dupeyron',
+        google_user_email: 'ddupeyron-refuse@anaconda.test',
+      });
+      const outsider = await insertTestUser();
+
+      expect(
+        await findOrganizationMembers(outsider.id, organization.id, {
+          email: 'ddupeyron-refuse@anaconda.test',
+        })
+      ).toBe(null);
+    });
+  });
+
   describe('resolve by id', () => {
     it('confirms an active member and nobody else', async () => {
       const { organization, owner } = await organizationWithOwner();
@@ -243,4 +314,20 @@ describe('OrganizationMemberSearchQuerySchema', () => {
   it.each(['', 'j', '  j  ', 'x'.repeat(101)])('refuses %j', query => {
     expect(OrganizationMemberSearchQuerySchema.safeParse(query).success).toBe(false);
   });
+});
+
+describe('OrganizationMemberSearchEmailSchema', () => {
+  it.each([
+    ['  Denis@Example.COM  ', 'denis@example.com'],
+    ['d.dupeyron+work@anaconda.com', 'd.dupeyron+work@anaconda.com'],
+  ])('accepts %j as %j', (email, expected) => {
+    expect(OrganizationMemberSearchEmailSchema.parse(email)).toBe(expected);
+  });
+
+  it.each(['', 'denis', 'denis@', '@anaconda.com', 'denis@localhost', 'a b@example.com'])(
+    'refuses %j',
+    email => {
+      expect(OrganizationMemberSearchEmailSchema.safeParse(email).success).toBe(false);
+    }
+  );
 });

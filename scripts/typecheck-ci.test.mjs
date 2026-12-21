@@ -789,19 +789,27 @@ test('the required mobile test check passes skips and rejects failures', t => {
   }
 });
 
-test('the required test result denies a missing ACL check or invalid dependency results', () => {
+test('the required test result denies a missing ACL or PQC guard check or invalid dependency results', () => {
   const step = ciJobs.test.steps.find(step => step.name === 'Check test results');
-  const aggregate = (acl, results) =>
+  const aggregate = (acl, pqc, results) =>
     spawnSync('bash', ['-c', step.run], {
-      env: { ...process.env, BROWSER_ACL_RESULT: acl, RESULTS: results },
+      env: {
+        ...process.env,
+        BROWSER_ACL_RESULT: acl,
+        PQC_CRYPTO_GUARD_RESULT: pqc,
+        RESULTS: results,
+      },
     }).status;
 
-  assert.equal(aggregate('success', '["success","skipped"]'), 0);
+  assert.equal(aggregate('success', 'success', '["success","skipped"]'), 0);
   for (const acl of ['skipped', 'failure', 'cancelled', '']) {
-    assert.notEqual(aggregate(acl, '["success","skipped"]'), 0, `ACL result ${acl}`);
+    assert.notEqual(aggregate(acl, 'success', '["success","skipped"]'), 0, `ACL result ${acl}`);
+  }
+  for (const pqc of ['skipped', 'failure', 'cancelled', '']) {
+    assert.notEqual(aggregate('success', pqc, '["success","skipped"]'), 0, `PQC result ${pqc}`);
   }
   for (const results of ['["failure"]', '["cancelled"]', '["unknown"]', '{}', '[]', 'bad JSON']) {
-    assert.notEqual(aggregate('success', results), 0, `dependency results ${results}`);
+    assert.notEqual(aggregate('success', 'success', results), 0, `dependency results ${results}`);
   }
 });
 
@@ -1142,6 +1150,44 @@ test('the tRPC declarations action rebuilds a hit that misses an entry point', (
   const rebuild = "steps.restored.outputs.usable != 'true'";
   assert.equal(build.if, rebuild, 'the build gates on the check, not the raw cache hit');
   assert.doesNotMatch(build.if, /cache-hit/, 'the raw cache hit no longer gates the build');
+});
+
+// The CI action runs on multi-vCPU runners while local builds stay capped for
+// sandboxes: tsgo parallelism is a CI setting, declaration maps are unused by
+// Rollup, both bundles build concurrently, and only the two entry declarations
+// remain in dist for cache and artifacts.
+test('the tRPC declarations action builds declarations in parallel and prunes dist/tsc', () => {
+  const action = load(
+    readFileSync(
+      new URL('../.github/actions/trpc-declarations/action.yml', import.meta.url),
+      'utf8'
+    )
+  );
+  const build = action.runs.steps.find(step => step.name === 'Build trpc types');
+  assert.equal(build.env.GOMEMLIMIT, 'off');
+  assert.ok(build.run.includes('tsgo -p tsconfig.build.json'), 'tsgo runs the build config');
+  assert.doesNotMatch(build.run, /--checkers\b/, 'CI must not pin tsgo to one checker');
+  assert.match(build.run, /rm -rf packages\/trpc\/dist\b/, 'dist is cleaned before the build');
+  assert.match(build.run, /TRPC_ROLLUP_ENTRY=index\b/, 'index bundle is selected');
+  assert.match(build.run, /TRPC_ROLLUP_ENTRY=mobile\b/, 'mobile bundle is selected');
+  assert.match(build.run, /TRPC_ROLLUP_ENTRY=index[^\n]*&\n/, 'index bundle runs in background');
+  assert.match(build.run, /TRPC_ROLLUP_ENTRY=mobile[^\n]*&\n/, 'mobile bundle runs in background');
+  assert.match(build.run, /wait "\$index_pid" \|\| status=1/, 'index exit code is checked');
+  assert.match(build.run, /wait "\$mobile_pid" \|\| status=1/, 'mobile exit code is checked');
+  assert.match(build.run, /rm -rf dist\/tsc\b/, 'intermediate tsc output is pruned');
+
+  const trpcTsconfig = JSON.parse(
+    readFileSync(new URL('../packages/trpc/tsconfig.build.json', import.meta.url), 'utf8')
+  );
+  assert.equal(trpcTsconfig.compilerOptions?.declarationMap, false);
+
+  const rollupSource = readFileSync(
+    new URL('../packages/trpc/rollup.config.mjs', import.meta.url),
+    'utf8'
+  );
+  assert.match(rollupSource, /process\.env\.TRPC_ROLLUP_ENTRY/);
+  assert.match(rollupSource, /Unknown TRPC_ROLLUP_ENTRY/);
+  assert.match(rollupSource, /\[entries\.index, entries\.mobile\]/);
 });
 
 test('the tRPC declarations action shares one dist entry across runner operating systems', () => {
@@ -1657,6 +1703,7 @@ const scriptSuiteInputs = [
   'scripts/typecheck-ci.test.mjs',
   'dev/local/services.ts',
   'tools/oxlint/anti-slop/rules/no-runtime-typeof.ts',
+  'oxlint-plugin-drizzle.js',
   'apps/web/ai-gateway-rewrites.mjs',
   'apps/web/src/app/api/gateway/route.ts',
   'apps/ai-gateway/src/app/api/v1/models/route.ts',
@@ -1849,6 +1896,7 @@ test('the Chrome e2e shards start only for the inputs their bundle reads', () =>
       'packages/cloud-agent-sdk/**',
       'packages/session-ingest-contracts/**',
       'packages/sts-contracts/package.json',
+      'packages/sts-contracts/src/assertion-keys.ts',
       'packages/sts-contracts/src/service-names.ts',
       'packages/uts-contracts/**',
       'package.json',
@@ -1867,6 +1915,7 @@ test('the Chrome e2e shards start only for the inputs their bundle reads', () =>
     'packages/cloud-agent-sdk/src/session.ts',
     'packages/session-ingest-contracts/src/index.ts',
     'packages/sts-contracts/package.json',
+    'packages/sts-contracts/src/assertion-keys.ts',
     'packages/sts-contracts/src/service-names.ts',
     'packages/uts-contracts/src/index.ts',
     'pnpm-lock.yaml',
@@ -2436,6 +2485,7 @@ function runTypecheck(
     event = '',
     affected = selection(),
     selectionExit = 0,
+    extensionPrepared = false,
   } = {}
 ) {
   const dir = mkdtempSync(join(tmpdir(), 'typecheck-ci-'));
@@ -2444,6 +2494,10 @@ function runTypecheck(
   mkdirSync(bin, { recursive: true });
   mkdirSync(join(dir, 'apps/extension'), { recursive: true });
   writeFileSync(join(dir, 'apps/extension/package.json'), JSON.stringify(extension));
+  if (extensionPrepared) {
+    mkdirSync(join(dir, 'apps/extension/.wxt'), { recursive: true });
+    writeFileSync(join(dir, 'apps/extension/.wxt/tsconfig.json'), '{}\n');
+  }
   mkdirSync(join(dir, 'apps/mobile'), { recursive: true });
   writeFileSync(
     join(dir, 'apps/mobile/package.json'),
@@ -2550,6 +2604,8 @@ test('extension compiler errors still fail when tRPC is already built', t => {
 const workspaceFilters = '--filter !kilocode-monorepo --filter !web --filter !@kilocode/trpc';
 const fullWorkspaceTypecheck = `pnpm -r ${workspaceFilters} run typecheck`;
 const trpcBuild = 'pnpm --filter @kilocode/trpc run build';
+const extensionPrepare = 'pnpm --filter kilo-extension exec wxt prepare';
+const extensionTypecheck = 'pnpm --filter kilo-extension run typecheck';
 const selectedTypecheck = names =>
   `pnpm -r ${names.map(name => `--filter ${name}`).join(' ')} ${workspaceFilters} run typecheck`;
 const packageGroupCommand = names =>
@@ -2704,6 +2760,43 @@ test('a changes-only run rebuilds trpc when its source changed', t => {
   assert.deepEqual(workspaceRuns(result), [selectedTypecheck(['kilo-extension'])]);
 });
 
+// WXT generates the tsconfig apps/extension/tsconfig.json extends during its
+// postinstall. An install with scripts disabled skips it, so the typecheck
+// script must prepare the extension before checking it.
+test('a changes-only run generates missing extension types before typechecking it', t => {
+  const result = runTypecheck(t, {
+    root: true,
+    changes: 'scoped',
+    affected: selection({ dirs: ['apps/extension'], packages: ['kilo-extension'] }),
+  });
+  assert.equal(result.status, 0);
+  assert.equal(result.commands.filter(command => command === extensionPrepare).length, 1);
+  assert.ok(
+    result.commands.indexOf(extensionPrepare) <
+      result.commands.findIndex(command => command.startsWith('pnpm -r'))
+  );
+});
+
+test('a full run generates missing extension types before typechecking every workspace', t => {
+  const result = runTypecheck(t, { root: true });
+  assert.equal(result.status, 0);
+  assert.equal(result.commands.filter(command => command === extensionPrepare).length, 1);
+  assert.ok(
+    result.commands.indexOf(extensionPrepare) < result.commands.indexOf(fullWorkspaceTypecheck)
+  );
+});
+
+test('a typecheck reuses extension types that are already generated', t => {
+  for (const options of [
+    { changes: 'scoped', affected: selection({ packages: ['kilo-extension'] }) },
+    { changes: '', affected: selection({ full: true }) },
+  ]) {
+    const result = runTypecheck(t, { root: true, extensionPrepared: true, ...options });
+    assert.equal(result.status, 0);
+    assert.equal(result.commands.includes(extensionPrepare), false);
+  }
+});
+
 // The build the predicate guards is `ttsc -p tsconfig.build.json`, so a change
 // to that file must force the rebuild: the dist of another build configuration
 // does not hold the program the new one describes, and apps/mobile typechecks
@@ -2838,7 +2931,7 @@ test('the trpc group typechecks the extension for a merge queue entry', t => {
     affected: selection({ full: true, dirs: ['apps/extension', 'apps/web'] }),
   });
   assert.equal(result.status, 0);
-  assert.deepEqual(result.commands, [trpcBuild, 'pnpm --filter kilo-extension run typecheck']);
+  assert.deepEqual(result.commands, [trpcBuild, extensionPrepare, extensionTypecheck]);
 });
 
 // extension-ci.yml runs `verify`, which typechecks the extension, whenever its
@@ -2870,7 +2963,7 @@ test('the trpc group keeps the extension when extension CI selects nothing', t =
     affected: selection({ full_checks: ['typecheck'], dirs: [] }),
   });
   assert.equal(result.status, 0);
-  assert.deepEqual(result.commands, ['pnpm --filter kilo-extension run typecheck']);
+  assert.deepEqual(result.commands, [extensionPrepare, extensionTypecheck]);
 });
 
 // Only the two events extension-ci.yml runs on may hand the compile over. A
@@ -2883,7 +2976,7 @@ test('the trpc group typechecks the extension when the event is unknown', t => {
     affected: selection({ full: true, dirs: ['apps/extension'] }),
   });
   assert.equal(result.status, 0);
-  assert.deepEqual(result.commands, ['pnpm --filter kilo-extension run typecheck']);
+  assert.deepEqual(result.commands, [extensionPrepare, extensionTypecheck]);
 });
 
 // A base the checkout cannot read selects every workspace without attributing
@@ -2903,7 +2996,7 @@ test('the trpc group keeps the extension when the detector read no base', t => {
     }),
   });
   assert.equal(result.status, 0);
-  assert.deepEqual(result.commands, ['pnpm --filter kilo-extension run typecheck']);
+  assert.deepEqual(result.commands, [extensionPrepare, extensionTypecheck]);
 });
 // `pnpm-workspace.yaml` lists workspaces that sit inside another workspace
 // (services/cloud-agent-next/wrapper is one). Both the full and the affected

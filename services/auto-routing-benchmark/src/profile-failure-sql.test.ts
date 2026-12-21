@@ -557,9 +557,11 @@ describe('profile failure transitions (production migrations and real SQLite)', 
     ]);
     expect(
       sqlite
-        .prepare(`SELECT COUNT(*) AS count FROM profile_attempt_history WHERE outcome = 'reset'`)
+        .prepare(
+          `SELECT COUNT(*) AS count, MAX(run_id) AS run_id FROM profile_attempt_history WHERE outcome = 'reset'`
+        )
         .get()
-    ).toEqual({ count: 1 });
+    ).toEqual({ count: 1, run_id: expect.stringMatching(/^admit:/) });
   });
 
   it('re-admits a failed row atomically from the re-admit mode', async () => {

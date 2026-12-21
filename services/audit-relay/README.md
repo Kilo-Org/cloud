@@ -8,7 +8,7 @@ The relay copies audit batches from Cloudflare Queues into a locked R2 archive a
 2. Conditionally create `streams/<stream>/batches/<first>-<last>-<sha256>.gz` in R2. The sequence fields are fixed-width decimal; the hash identifies the canonical batch content. A batch that arrives twice has one archive object. Existing objects are not rewritten, and batches do not wait for preceding sequences.
 3. Send each original event to Axiom with its CloudEvent `id` and `_time` from the event timestamp. Normally ack only once Axiom confirms all events in the batch.
 
-There is no Durable Object call on the delivery path. Cloudflare scales queue consumers independently, and each invocation works on at most eight messages concurrently. The dead-letter queue runs the same writer. R2 or Axiom failures leave messages unacked for the queue's normal retry policy. Invalid envelopes or cross-producer messages go to create-only `dead-letter/unknown/` custody instead of either sink; those messages are acked only after custody is confirmed. Legacy messages retain their raw bytes, but C4 refusals retain only metadata. None of these delivery paths pages.
+Delivery does call a Durable Object: before acking, each invocation persists every succeeded batch's ack receipt in one RegistryDO RPC. A final-DLQ delivery whose R2 custody write fails can also admit a durable StreamDO backup row. Cloudflare still scales queue consumers independently, and each invocation works on at most ten messages concurrently. The dead-letter queue runs the same writer. R2 or Axiom failures leave messages unacked for the queue's normal retry policy. Invalid envelopes or cross-producer messages go to create-only `dead-letter/unknown/` custody instead of either sink; those messages are acked only after custody is confirmed. Legacy messages retain their raw bytes, but C4 (credential-issuance) and internal-read-proxy refusals retain only metadata. None of these delivery paths pages.
 
 On the last DLQ delivery, if the R2 write still fails the relay preserves the exact bytes before acking: an exact create-only write under the dead-letter key, else a durable StreamDO backup row that the shared alarm later flushes to R2. Only when neither proves custody does it ack with a distinct `audit_relay.batch_delivery_lost` log. If R2 retention is confirmed and only Axiom fails, the relay logs `audit_relay.dead_letter_axiom_owed` and acks: R2 is the source of record for any later, separately approved Axiom re-ingest. A redelivery whose content digest differs from the receipt already acked for its `(stream, fromSeq, toSeq)` range is quarantined as `ack_conflict` without folding the watermark or replacing the original receipt.
 
@@ -99,34 +99,51 @@ and archive intact to drain accepted receipts.
 ## Production paging rollback
 
 Use the [pinned Worker deployment workflow](../../.github/workflows/worker-version-deploy.yml)
-with `audit-relay` version `20965d66-3279-4c01-82a0-4883ead86290`. It uses `SECRETS_SOURCE=sts`
-and reads the canonical paging name. Current releases do not use a selector. Do not deploy an
+with `audit-relay` version `20965d66-3279-4c01-82a0-4883ead86290`. It reads the canonical paging
+name. Current releases do not use a selector. Do not deploy an
 older version that reads the non-production paging name. This does not replace the archive and
 custody constraints above.
 
 ## Infisical EU audit export (IMP-04)
 
 The `10 * * * *` cron exports the EU Infisical organization audit log into the same WORM bucket and
-the `kilo-audit` dataset. It is off until the read-only token exists:
+the `kilo-audit` dataset. It holds no stored Infisical credential: each run exchanges a Cloudflare
+Workers OIDC token for a short-lived Infisical access token. STS grants no Infisical secret to
+`audit-relay`.
 
-1. In the EU Infisical project create an organization-scoped, read-only token with access to
-   **Audit Logs** only. Do not grant secret or config reads.
-2. Store it as `INFISICAL_EU_AUDIT_READ_TOKEN` in the environment's `/workloads/audit-relay`
-   path. The policy `services/sts/policy/audit-relay.yaml` grants the name; while the value is
-   absent the scheduled run logs `infisical_audit.export_skipped` and writes nothing. Once a run
-   has exported, a missing or empty value fails every run (`token_missing`, `token_empty`), so the
-   cron alert fires instead of the export stopping silently.
-3. Confirm the bucket-lock rule covers the `infisical-audit/` prefix before enabling the
+1. The Worker declares the `oidc_tokens` binding `INFISICAL_AUDIT_OIDC` and the plain var
+   `INFISICAL_AUDIT_IDENTITY_ID` in `wrangler.jsonc`. The token comes from the Cloudflare Workers
+   OIDC issuer of account `<ACCOUNT_ID>` (read the exact issuer and JWKS URL in the Cloudflare
+   dashboard), its subject names Worker `<WORKER_ID>`, and its claims include
+   `execution: "deployed"`.
+2. In the EU Infisical organization the machine identity `audit-relay-infisical-audit-reader`
+   holds the custom org role `audit-log-reader`, which grants `audit-logs: read` only. Do not grant
+   secret, config, or project access.
+3. The identity uses JWT Auth bound to the Workers OIDC issuer and JWKS, the subject
+   `<WORKER_ID>`, the configured audience, and the claim `execution: "deployed"`, with a 15 minute
+   access-token TTL. Preview and local executions therefore cannot log in.
+4. Each run calls `getToken()` once, logs in at `/api/v1/auth/jwt-auth/login`, and uses the
+   access token for every window of that run. Production never falls back to a stored token. A
+   missing binding or identity id, or a failed exchange, fails the run with
+   `infisical_audit.export_failed` and an `oidc_*` detail (`oidc_binding_missing`,
+   `oidc_identity_missing`, `oidc_get_token_failed`, or a login failure), and writes nothing, so
+   the cron alert fires.
+5. Confirm the bucket-lock rule covers the `infisical-audit/` prefix before enabling the
    exporter. The production bucket lock is bucket-wide today; if it is ever narrowed to
    `streams/` and `dead-letter/`, add `infisical-audit/` to the rule in the same change.
-4. No deploy is needed after the value lands: the `*/5` refresher publishes it within 10 minutes
-   and the next `10 * * * *` run starts exporting.
 
-Each run writes the previous complete UTC hour as
-`infisical-audit/hourly/<YYYY-MM-DDTHH>-<sha256>.jsonl.gz`, and reconciles the two most recent
-closed UTC days as 24 exact parts under `infisical-audit/daily/<YYYY-MM-DD>/hour-HH-<sha256>.jsonl.gz`
-plus one `manifest-<sha256>.json` listing each part key, event count and digest. The run holds one
-hour in memory at a time; a day is never merged into a large object. Keys carry the SHA-256 of
+Each run writes the previous complete UTC hour. A normal hour is one object at
+`infisical-audit/hourly/<YYYY-MM-DDTHH>-<sha256>.jsonl.gz`. A dense hour (one whose whole-hour
+fetch fails permanently or exhausts the run budget) switches to 5-minute slices archived at
+`infisical-audit/hourly-slices/<YYYY-MM-DDTHH>/<MM>-<sha256>.jsonl.gz` and finalizes as an hour
+manifest at `infisical-audit/hourly/<YYYY-MM-DDTHH>-manifest-<sha256>.json` listing the slice keys
+and gaps. The exporter also reconciles the two most recent closed UTC days as 24 exact hourly parts
+under `infisical-audit/daily/<YYYY-MM-DD>/hour-HH-<sha256>.jsonl.gz` plus one
+`manifest-<sha256>.json` listing each part key, event count and digest. A dense daily hour uses the
+same slice fallback, archiving 5-minute slices at
+`infisical-audit/daily/<YYYY-MM-DD>/hour-HH-slice-<MM>-<sha256>.jsonl.gz` and an hour manifest at
+`infisical-audit/daily/<YYYY-MM-DD>/hour-HH-manifest-<sha256>.json`. The run holds one hour or
+slice in memory at a time; a day is never merged into a large object. Keys carry the SHA-256 of
 their body (the manifest's own digest) and the write is create-only, so a retry writes nothing and
 can never rewrite an object. The checkpoint lives in the `AUDIT_REGISTRY` Durable Object, records
 each part's exact key/digest and the last Axiom-delivered digest, and advances only after both the
@@ -163,8 +180,9 @@ shape as the drain query above:
 ```
 
 The exported events are in `kilo-audit` as `ai.kilo.infisical.audit_log`. In R2 (dashboard or
-`wrangler r2 object list`), `infisical-audit/hourly/`, `infisical-audit/daily/` and the resumable
-`infisical-audit/daily-parts/` gain objects as windows complete.
+`wrangler r2 object list`), `infisical-audit/hourly/`, `infisical-audit/hourly-slices/` and
+`infisical-audit/daily/` gain objects as windows complete. Resumable progress lives in the
+`AUDIT_REGISTRY` Durable Object cursor, not under an R2 prefix.
 
 ## Configuration and local checks
 

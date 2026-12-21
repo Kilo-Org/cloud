@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { URL } from 'node:url';
 import { parse as parseJsonc, type ParseError } from 'jsonc-parser';
 import { z } from 'zod';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import {
   markSecurityAgentCommandRetriesExhausted,
   transitionSecurityAgentCommandWithCurrentState,
@@ -28,6 +29,7 @@ import {
   RetryableManualAnalysisStartError,
   consumeManualAnalysisBatch,
   processManualAnalysisStart,
+  resolveManualAnalysisPrerequisites,
   type ManualAnalysisStartCommand,
 } from './manual-analysis.js';
 
@@ -85,13 +87,15 @@ const finding = {
 /**
  * Fake db for the serialized manual admission flow. `transaction(work)` runs
  * `work(tx)`, where `tx` resolves the admission reads in order: owner-state
- * row (`for('update')`), finding status (`admissionAnalysisStatus`), inflight
- * total. The outer db resolves the post-admission reads in order: finding
- * lookup (static `finding`), actor row, config row.
+ * row (`for('update')`), finding status (`admissionAnalysisStatus`), then the
+ * inflight count via `execute` (`inflightTotal`). The outer db resolves the
+ * post-admission reads in order: finding lookup (static `finding`), actor row,
+ * config row.
  */
 function fakeAdmissionDb(options: {
   admissionAnalysisStatus: string | null;
-  inflightTotal?: number;
+  inflightTotal?: number | string;
+  admissionStatements?: unknown[];
   actorRow?: unknown;
   configRow?: unknown;
   queueRowId?: string | null;
@@ -121,27 +125,22 @@ function fakeAdmissionDb(options: {
             }),
           };
         }
-        if (selectCount === 2) {
-          return {
-            from: () => ({
-              where: () => ({
-                limit: async () => [
-                  {
-                    analysisStatus: options.admissionAnalysisStatus,
-                    status: 'open',
-                  },
-                ],
-              }),
-            }),
-          };
-        }
         return {
           from: () => ({
-            leftJoin: () => ({
-              where: async () => [{ total: options.inflightTotal ?? 0 }],
+            where: () => ({
+              limit: async () => [
+                {
+                  analysisStatus: options.admissionAnalysisStatus,
+                  status: 'open',
+                },
+              ],
             }),
           }),
         };
+      },
+      execute: async (statement: unknown) => {
+        options.admissionStatements?.push(statement);
+        return { rows: [{ total: options.inflightTotal ?? 0 }] };
       },
       insert: () => ({
         values: () => ({ onConflictDoNothing: async () => undefined }),
@@ -293,9 +292,11 @@ describe('processManualAnalysisStart', () => {
   });
 
   it('enforces owner cap before claiming a manual queue row', async () => {
+    const statements: unknown[] = [];
     const db = fakeAdmissionDb({
       admissionAnalysisStatus: null,
       inflightTotal: 3,
+      admissionStatements: statements,
       queueRowId: null,
     });
 
@@ -308,6 +309,67 @@ describe('processManualAnalysisStart', () => {
       })
     ).resolves.toEqual({ status: 'owner-cap' });
     expect(startSecurityAnalysis).not.toHaveBeenCalled();
+
+    const query = new PgDialect().sqlToQuery(statements[0] as never);
+    expect(query.sql).not.toContain('LEFT JOIN');
+    expect(query.sql).not.toMatch(/\)\s*OR\s*\(/);
+    expect(query.sql.match(/f\.owned_by_organization_id =/g)).toHaveLength(2);
+    expect(query.sql.match(/q\.owned_by_organization_id =/g)).toHaveLength(1);
+    expect(query.sql).toContain("f.analysis_status IN ('pending', 'running')");
+    expect(query.sql).toContain('f.analysis_status IS NULL');
+    expect(query.sql).toContain("q.queue_status IN ('pending', 'running')");
+    expect(query.sql).toContain('f.id <>');
+    expect(query.sql).toContain('q.finding_id <>');
+    expect(query.params).toEqual([
+      command.owner.organizationId,
+      command.findingId,
+      command.owner.organizationId,
+      command.owner.organizationId,
+      command.findingId,
+    ]);
+  });
+
+  it('coerces a string inflight total and renders user owner predicates', async () => {
+    const statements: unknown[] = [];
+    const userOwner = { userId: 'user-owner-456' };
+    const db = fakeAdmissionDb({
+      admissionAnalysisStatus: null,
+      inflightTotal: '3',
+      admissionStatements: statements,
+      actorRow: { id: 'user-123', api_token_pepper: null },
+      findingRow: {
+        ...finding,
+        owned_by_organization_id: null,
+        owned_by_user_id: userOwner.userId,
+      },
+      queueRowId: null,
+    });
+
+    await expect(
+      processManualAnalysisStart({
+        db: db as never,
+        env: {} as CloudflareEnv,
+        command: { ...command, owner: userOwner },
+        isFinalAttempt: false,
+      })
+    ).resolves.toEqual({ status: 'owner-cap' });
+    expect(startSecurityAnalysis).not.toHaveBeenCalled();
+
+    const query = new PgDialect().sqlToQuery(statements[0] as never);
+    expect(query.sql).not.toContain('LEFT JOIN');
+    expect(query.sql.match(/f\.owned_by_user_id =/g)).toHaveLength(2);
+    expect(query.sql.match(/q\.owned_by_user_id =/g)).toHaveLength(1);
+    expect(query.sql).not.toContain('owned_by_organization_id =');
+    expect(query.sql).toContain('f.analysis_status IS NULL');
+    expect(query.sql).toContain("f.analysis_status IN ('pending', 'running')");
+    expect(query.sql).toContain("q.queue_status IN ('pending', 'running')");
+    expect(query.params).toEqual([
+      userOwner.userId,
+      command.findingId,
+      userOwner.userId,
+      userOwner.userId,
+      command.findingId,
+    ]);
   });
 
   it('accepts a pre-reserved pending finding without a second cap count', async () => {
@@ -336,7 +398,10 @@ describe('processManualAnalysisStart', () => {
     ).resolves.toEqual({ status: 'started' });
 
     expect(startSecurityAnalysis).toHaveBeenCalledWith(
-      expect.objectContaining({ preReserved: true })
+      expect.objectContaining({
+        preReserved: true,
+        finding: expect.objectContaining({ id: finding.id }),
+      })
     );
   });
 
@@ -1102,6 +1167,197 @@ describe('processManualAnalysisStart', () => {
       })
     );
   });
+
+  it('launches repository, owner-config, and secret lookups concurrently before manual launch', async () => {
+    const started: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    const gated = async <T>(name: string, value: T): Promise<T> => {
+      started.push(name);
+      await gate;
+      return value;
+    };
+    const baseDb = fakeAdmissionDb({
+      admissionAnalysisStatus: null,
+      queueRowId: 'queue-row',
+      actorRow: { id: 'user-123', api_token_pepper: null },
+    });
+    let outerSelectCount = 0;
+    const db = {
+      ...baseDb,
+      select: () => {
+        outerSelectCount += 1;
+        if (outerSelectCount === 3) {
+          started.push('config');
+          return {
+            from: () => ({
+              where: () => ({
+                limit: () => gate.then(() => [{ config: { analysis_mode: 'auto' } }]),
+              }),
+            }),
+          };
+        }
+        return baseDb.select();
+      },
+    };
+    const env = {
+      GIT_TOKEN_SERVICE: {
+        getTokenForRepo: () => gated('repository', { success: true, token: 'github-token' }),
+      },
+      NEXTAUTH_SECRET: { get: () => gated('nextAuthSecret', 'next-auth-secret') },
+      CALLBACK_TOKEN_SECRET: { get: () => gated('callbackTokenSecret', 'callback-token-secret') },
+      ENVIRONMENT: 'development',
+    } as unknown as CloudflareEnv;
+    vi.mocked(startSecurityAnalysis).mockResolvedValue({ started: true, triageOnly: false });
+
+    const run = processManualAnalysisStart({
+      db: db as never,
+      isFinalAttempt: false,
+      env,
+      command,
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const launchedBeforeRelease = [...started].sort();
+    release();
+    await expect(run).resolves.toEqual({ status: 'started' });
+    expect(launchedBeforeRelease).toEqual([
+      'callbackTokenSecret',
+      'config',
+      'nextAuthSecret',
+      'repository',
+    ]);
+  });
+
+  it('launches repository, owner-config, and secret lookups concurrently on active restart', async () => {
+    const started: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    const gated = async <T>(name: string, value: T): Promise<T> => {
+      started.push(name);
+      await gate;
+      return value;
+    };
+    const baseDb = fakeAdmissionDb({
+      admissionAnalysisStatus: null,
+      actorRow: { id: 'user-123', api_token_pepper: null },
+    });
+    let outerSelectCount = 0;
+    const db = {
+      ...baseDb,
+      select: () => {
+        outerSelectCount += 1;
+        if (outerSelectCount === 3) {
+          started.push('config');
+          return {
+            from: () => ({
+              where: () => ({
+                limit: () => gate.then(() => [{ config: { analysis_mode: 'auto' } }]),
+              }),
+            }),
+          };
+        }
+        return baseDb.select();
+      },
+    };
+    const env = {
+      GIT_TOKEN_SERVICE: {
+        getTokenForRepo: () => gated('repository', { success: true, token: 'github-token' }),
+      },
+      NEXTAUTH_SECRET: { get: () => gated('nextAuthSecret', 'next-auth-secret') },
+      CALLBACK_TOKEN_SECRET: { get: () => gated('callbackTokenSecret', 'callback-token-secret') },
+      ENVIRONMENT: 'development',
+    } as unknown as CloudflareEnv;
+    vi.mocked(prepareActiveAnalysisRestart).mockResolvedValue({
+      status: 'ready',
+      claimToken: 'manual-restart:claim',
+      oldCloudAgentSessionId: null,
+    });
+    vi.mocked(startSecurityAnalysis).mockResolvedValue({ started: true, triageOnly: false });
+
+    const run = processManualAnalysisStart({
+      db: db as never,
+      isFinalAttempt: false,
+      env,
+      command: { ...command, restartActive: true },
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const launchedBeforeRelease = [...started].sort();
+    release();
+    await expect(run).resolves.toEqual({
+      status: 'started',
+      resultCode: 'ANALYSIS_RESTART_STARTED',
+    });
+    expect(launchedBeforeRelease).toEqual([
+      'callbackTokenSecret',
+      'config',
+      'nextAuthSecret',
+      'repository',
+    ]);
+  });
+
+  it('settles a missing repository before concurrent config and secret failures', async () => {
+    const baseDb = fakeAdmissionDb({
+      admissionAnalysisStatus: null,
+      queueRowId: 'queue-row-token',
+      actorRow: { id: 'user-123', api_token_pepper: null },
+    });
+    let outerSelectCount = 0;
+    const db = {
+      ...baseDb,
+      select: () => {
+        outerSelectCount += 1;
+        if (outerSelectCount === 3) {
+          return {
+            from: () => ({
+              where: () => ({
+                limit: async () => {
+                  throw new Error('config unavailable');
+                },
+              }),
+            }),
+          };
+        }
+        return baseDb.select();
+      },
+    };
+    const env = {
+      GIT_TOKEN_SERVICE: {
+        getTokenForRepo: async () => ({ success: false, reason: 'token missing' }),
+      },
+      NEXTAUTH_SECRET: {
+        get: async () => {
+          throw new Error('nextauth unavailable');
+        },
+      },
+      CALLBACK_TOKEN_SECRET: {
+        get: async () => {
+          throw new Error('callback unavailable');
+        },
+      },
+      ENVIRONMENT: 'development',
+    } as unknown as CloudflareEnv;
+
+    await expect(
+      processManualAnalysisStart({
+        db: db as never,
+        isFinalAttempt: false,
+        env,
+        command,
+      })
+    ).resolves.toEqual({ status: 'token-missing' });
+    expect(transitionManualAnalysisQueueFromStart).toHaveBeenCalledWith(db, {
+      findingId: command.findingId,
+      claimToken: expect.any(String),
+      status: 'failed',
+      failureCode: 'GITHUB_TOKEN_UNAVAILABLE',
+      errorMessage: 'GitHub token unavailable',
+    });
+    expect(startSecurityAnalysis).not.toHaveBeenCalled();
+  });
 });
 
 describe('consumeManualAnalysisBatch', () => {
@@ -1556,5 +1812,198 @@ describe('manual analysis command retry budget', () => {
     // deliveries; a queue change that drops max_retries would otherwise retry the
     // final delivery into the dead letter queue and strand the command as running.
     expect((consumer?.max_retries ?? -1) + 1).toBe(MANUAL_ANALYSIS_COMMAND_MAX_ATTEMPTS);
+  });
+});
+
+describe('resolveManualAnalysisPrerequisites', () => {
+  const owner = { type: 'org', id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' } as const;
+
+  function configDb(configRow: unknown = {}) {
+    return {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            limit: async () => [configRow],
+          }),
+        }),
+      }),
+    };
+  }
+
+  it('resolves repository, config, and secrets concurrently when all lookups succeed', async () => {
+    const settleRepositoryFailure = vi.fn(async () => undefined);
+    const result = await resolveManualAnalysisPrerequisites({
+      env: manualStartEnv(),
+      db: configDb({ config: { analysis_mode: 'shallow' } }) as never,
+      finding: finding as never,
+      actorUserId: command.actorUserId,
+      owner,
+      isFinalAttempt: false,
+      settleRepositoryFailure,
+    });
+
+    expect(result).toEqual({
+      status: 'ready',
+      repository: { token: 'github-token', githubRepo: 'kilo/repo' },
+      config: expect.objectContaining({ analysis_mode: 'shallow' }),
+      nextAuthSecret: 'next-auth-secret',
+      callbackTokenSecret: 'callback-token-secret',
+    });
+    expect(settleRepositoryFailure).not.toHaveBeenCalled();
+    expect(releaseOrphanedStartReservation).not.toHaveBeenCalled();
+  });
+
+  it('replays retryable repository failures before the final attempt and settles on the final attempt', async () => {
+    const routeFailureOnlyDb = {
+      select: () => ({
+        from: (table: unknown) => ({
+          where: () => ({
+            limit: async () => {
+              if (table === organizations) {
+                throw new Error('route lookup database unavailable');
+              }
+              return [{}];
+            },
+          }),
+        }),
+      }),
+    };
+    const findingWithRepoId = { ...finding, provider_repository_id: '4242' };
+    const settleRepositoryFailure = vi.fn(async () => undefined);
+
+    await expect(
+      resolveManualAnalysisPrerequisites({
+        env: routeFailureEnv(),
+        db: routeFailureOnlyDb as never,
+        finding: findingWithRepoId as never,
+        actorUserId: command.actorUserId,
+        owner,
+        isFinalAttempt: false,
+        settleRepositoryFailure,
+      })
+    ).rejects.toBeInstanceOf(RetryableManualAnalysisStartError);
+    expect(settleRepositoryFailure).not.toHaveBeenCalled();
+    expect(releaseOrphanedStartReservation).not.toHaveBeenCalled();
+
+    await expect(
+      resolveManualAnalysisPrerequisites({
+        env: routeFailureEnv(),
+        db: routeFailureOnlyDb as never,
+        finding: findingWithRepoId as never,
+        actorUserId: command.actorUserId,
+        owner,
+        isFinalAttempt: true,
+        settleRepositoryFailure,
+      })
+    ).resolves.toEqual({ status: 'failed', resultCode: 'TEMP_TOKEN_FAILURE' });
+    expect(settleRepositoryFailure).toHaveBeenCalledWith({
+      failureCode: 'TEMP_TOKEN_FAILURE',
+      errorMessage: expect.any(String),
+    });
+    expect(releaseOrphanedStartReservation).toHaveBeenCalledWith(routeFailureOnlyDb, finding.id);
+  });
+
+  it('rethrows non-retryable repository failures without settling on the final attempt', async () => {
+    const settleRepositoryFailure = vi.fn(async () => undefined);
+    const env = {
+      ...manualStartEnv(),
+      GIT_TOKEN_SERVICE: {
+        getTokenForRepo: async () => {
+          throw new Error('unexpected repository lookup failure');
+        },
+      },
+    } as unknown as CloudflareEnv;
+    const db = configDb();
+
+    await expect(
+      resolveManualAnalysisPrerequisites({
+        env,
+        db: db as never,
+        finding: finding as never,
+        actorUserId: command.actorUserId,
+        owner,
+        isFinalAttempt: true,
+        settleRepositoryFailure,
+      })
+    ).rejects.toThrow('unexpected repository lookup failure');
+    expect(settleRepositoryFailure).not.toHaveBeenCalled();
+    expect(releaseOrphanedStartReservation).not.toHaveBeenCalled();
+  });
+
+  it('settles missing repository tokens and releases the reservation', async () => {
+    const settleRepositoryFailure = vi.fn(async () => undefined);
+    const env = {
+      ...manualStartEnv(),
+      GIT_TOKEN_SERVICE: {
+        getTokenForRepo: async () => ({ success: false, reason: 'no_installation_found' }),
+      },
+    } as unknown as CloudflareEnv;
+    const db = configDb();
+
+    await expect(
+      resolveManualAnalysisPrerequisites({
+        env,
+        db: db as never,
+        finding: finding as never,
+        actorUserId: command.actorUserId,
+        owner,
+        isFinalAttempt: false,
+        settleRepositoryFailure,
+      })
+    ).resolves.toEqual({ status: 'token-missing' });
+    expect(settleRepositoryFailure).toHaveBeenCalledWith({
+      failureCode: 'GITHUB_TOKEN_UNAVAILABLE',
+      errorMessage: 'GitHub token unavailable',
+    });
+    expect(releaseOrphanedStartReservation).toHaveBeenCalledWith(db, finding.id);
+  });
+
+  it('rethrows config and secret rejections after repository lookup succeeds', async () => {
+    const settleRepositoryFailure = vi.fn(async () => undefined);
+    const brokenConfigDb = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            limit: async () => {
+              throw new Error('config lookup failed');
+            },
+          }),
+        }),
+      }),
+    };
+
+    await expect(
+      resolveManualAnalysisPrerequisites({
+        env: manualStartEnv(),
+        db: brokenConfigDb as never,
+        finding: finding as never,
+        actorUserId: command.actorUserId,
+        owner,
+        isFinalAttempt: true,
+        settleRepositoryFailure,
+      })
+    ).rejects.toThrow('config lookup failed');
+
+    const brokenSecretEnv = {
+      ...manualStartEnv(),
+      NEXTAUTH_SECRET: {
+        get: async () => {
+          throw new Error('nextauth secret unavailable');
+        },
+      },
+    } as unknown as CloudflareEnv;
+
+    await expect(
+      resolveManualAnalysisPrerequisites({
+        env: brokenSecretEnv,
+        db: configDb() as never,
+        finding: finding as never,
+        actorUserId: command.actorUserId,
+        owner,
+        isFinalAttempt: true,
+        settleRepositoryFailure,
+      })
+    ).rejects.toThrow('nextauth secret unavailable');
+    expect(settleRepositoryFailure).not.toHaveBeenCalled();
   });
 });

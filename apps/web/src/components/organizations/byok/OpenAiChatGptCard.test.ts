@@ -22,7 +22,6 @@ import { createElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { OpenAiChatGptCardView, type OpenAiChatGptCardViewProps } from './OpenAiChatGptCard';
-import { OPENAI_TOKEN_SHARING_SCOPE } from '@kilocode/web-shared/lib/auth/openai/scopes';
 import type { OpenAiChatGptStatus } from '@/lib/openai-chatgpt/status';
 import { CHATGPT_USAGE_SETTINGS_URL } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/usage-limit';
 
@@ -175,6 +174,16 @@ describe('OpenAiChatGptCard disconnected state', () => {
     expect(html.match(/Sign in with ChatGPT/g)).toHaveLength(1);
     expect(html).not.toContain('Disconnect');
   });
+
+  it('uses the outline variant for card actions so the page keeps one primary action', () => {
+    for (const state of STATES) {
+      const buttons = [...state.html.matchAll(/<button([^>]*)>/g)];
+      for (const [, attrs] of buttons) {
+        if (attrs.includes('role="switch"')) continue;
+        expect(attrs).not.toContain('bg-primary');
+      }
+    }
+  });
 });
 
 describe('OpenAiChatGptCard connected state', () => {
@@ -188,7 +197,7 @@ describe('OpenAiChatGptCard connected state', () => {
 
     expect(html).toContain('Connected');
     expect(html).toContain('Connected as user@example.com');
-    expect(html).toContain(new Date(CONNECTED_AT).toLocaleDateString());
+    expect(html).toContain('Connected on 9/16/2026');
     expect(html.match(/Disconnect/g)).toHaveLength(1);
     expect(html).not.toContain(CONNECT_LABEL);
   });
@@ -498,12 +507,36 @@ describe('OpenAiChatGptCard layout', () => {
 });
 
 describe('startOpenAiChatGptConnect', () => {
+  const originalFetch = global.fetch;
+  const originalWindow = (globalThis as { window?: unknown }).window;
+  let mockFetch: jest.Mock<typeof fetch>;
+  let mockAssign: jest.Mock;
+
   beforeEach(() => {
-    // @swc/jest does not hoist `jest.mock` above the static imports, so the
-    // connect module has to be loaded after the mock is registered: drop the
-    // module registry and import both it and the mocked `signIn` per test.
     jest.resetModules();
     jest.clearAllMocks();
+    mockFetch = jest.fn<typeof fetch>(
+      async () =>
+        new Response(
+          JSON.stringify({ url: 'https://auth.openai.com/api/accounts/authorize?state=s1' }),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }
+        )
+    );
+    mockAssign = jest.fn();
+    global.fetch = mockFetch as unknown as typeof fetch;
+    (globalThis as { window?: unknown }).window = { location: { assign: mockAssign } };
+  });
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+    if (originalWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window?: unknown }).window = originalWindow;
+    }
   });
 
   async function loadConnect() {
@@ -515,37 +548,38 @@ describe('startOpenAiChatGptConnect', () => {
     };
   }
 
-  it('creates the account-linking session before starting the OpenAI authorization', async () => {
+  it('creates the account-linking session before starting standalone OpenAI authorization', async () => {
     const { startOpenAiChatGptConnect, signIn } = await loadConnect();
     const createLinkingSession = jest.fn(async () => ({}));
 
     await startOpenAiChatGptConnect(createLinkingSession);
 
     expect(createLinkingSession).toHaveBeenCalledTimes(1);
-    expect(signIn).toHaveBeenCalledWith(
-      'openai',
-      { callbackUrl: '/byok', openAiIntent: 'connect' },
-      { scope: OPENAI_TOKEN_SHARING_SCOPE, force_reconsent: 'true' }
+    expect(mockFetch).toHaveBeenCalledWith('/api/auth/openai/connect/start', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json' },
+    });
+    expect(mockAssign).toHaveBeenCalledWith(
+      'https://auth.openai.com/api/accounts/authorize?state=s1'
     );
+    expect(signIn).not.toHaveBeenCalled();
     expect(createLinkingSession.mock.invocationCallOrder[0]).toBeLessThan(
-      signIn.mock.invocationCallOrder[0]
+      mockFetch.mock.invocationCallOrder[0]
     );
   });
 
-  it('returns to the organization BYOK page when an organization is given', async () => {
-    const { startOpenAiChatGptConnect, signIn } = await loadConnect();
+  it('throws and does not navigate when the standalone start endpoint fails', async () => {
+    const { startOpenAiChatGptConnect } = await loadConnect();
+    mockFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: 'FORBIDDEN' }), { status: 403 })
+    );
     const createLinkingSession = jest.fn(async () => ({}));
 
-    await startOpenAiChatGptConnect(createLinkingSession, '00000000-0000-4000-8000-000000000001');
-
-    expect(signIn).toHaveBeenCalledWith(
-      'openai',
-      {
-        callbackUrl: '/organizations/00000000-0000-4000-8000-000000000001/byok',
-        openAiIntent: 'connect',
-      },
-      { scope: OPENAI_TOKEN_SHARING_SCOPE, force_reconsent: 'true' }
+    await expect(startOpenAiChatGptConnect(createLinkingSession)).rejects.toThrow(
+      'Failed to start ChatGPT connection'
     );
+    expect(mockAssign).not.toHaveBeenCalled();
   });
 
   it('does not start the OpenAI authorization when the linking session fails', async () => {
@@ -557,6 +591,8 @@ describe('startOpenAiChatGptConnect', () => {
     await expect(startOpenAiChatGptConnect(createLinkingSession)).rejects.toThrow(
       'linking session failed'
     );
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(mockAssign).not.toHaveBeenCalled();
     expect(signIn).not.toHaveBeenCalled();
   });
 });

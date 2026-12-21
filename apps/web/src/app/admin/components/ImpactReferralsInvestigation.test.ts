@@ -110,6 +110,7 @@ function referralRow(params: {
 const result = {
   product: 'kiloclaw' as const,
   productLabel: 'KiloClaw',
+  nextCursor: null,
   referrer: { id: 'referrer-1', email: 'referrer@example.com', name: 'Referrer' },
   participantRegistrations: [
     {

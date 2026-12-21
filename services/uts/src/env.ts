@@ -88,9 +88,10 @@ const EnvVarsSchema = z
       .optional(),
     MANAGER_BASE_URL: OriginSchema.optional(),
     /**
-     * The app accounts on the platform-admin staff list, comma separated. It gates the emergency
-     * signing-key removal (`uts:keys.revoke-kid`); an empty list refuses every staff mint and
-     * every removal, so the break-glass route is armed only by naming its operators.
+     * The app accounts on the platform-admin staff list, comma separated. It gates both staff-only
+     * routes — emergency signing-key removal (`uts:keys.revoke-kid`) and credential-recovery clear
+     * — and minting of staff-only scopes; an absent or empty list refuses every staff mint and
+     * both routes, so the break-glass routes are armed only by naming their operators.
      */
     UTS_STAFF_ACCOUNT_IDS: z
       .string()
@@ -103,6 +104,16 @@ const EnvVarsSchema = z
      * `on`, so a rollout never hands an older `@kilocode/verify` a claim it would refuse.
      */
     UTS_EMIT_SSO_ORG_CLAIM: z.enum(['on', 'off']).optional(),
+    /**
+     * RFC 9449 section 8 server nonces. `expand` (the default) issues `DPoP-Nonce` and checks a
+     * proof's nonce only when it carries one; `strict` also refuses a proof without one.
+     */
+    UTS_DPOP_NONCE_MODE: z.enum(['expand', 'strict']).optional(),
+    /**
+     * `on` admits only a device-bound passkey (created without the backup-eligible flag) to a
+     * passkey step-up. Absent or `off` (the default) admits every passkey of the account.
+     */
+    UTS_STEP_UP_REQUIRE_HARDWARE_PASSKEY: z.enum(['on', 'off']).optional(),
     CLOUDFLARE_API_BASE_URL: OriginSchema.optional(),
     LOGIN_ROTATION_PERIOD_SECONDS: z
       .string()
@@ -190,13 +201,26 @@ export type UtsConfig = {
   accountImportSsoPolicy?: true;
   /** Production's one admitted app user id; absent refuses every id there. */
   accountImportCanaryId?: string;
-  /** The platform-admin staff accounts the emergency key removal admits; absent refuses all. */
+  /**
+   * The platform-admin staff accounts the staff-only routes (emergency key removal and
+   * credential-recovery clear) and staff-only scope mints admit; absent refuses all.
+   */
   staffAccountIds?: ReadonlySet<string>;
   /**
    * Emits an SSO sign-in's `sso_org` claim on interactive access tokens. Absent keeps it off, so
    * the deploy order cannot hand an older verifier a claim it refuses.
    */
   emitSsoOrgClaim?: true;
+  /**
+   * Refuses a first-party DPoP proof without a server nonce (src/oauth/dpop-nonce.ts). Absent
+   * issues nonces where the key is readable and checks only the nonces proofs carry.
+   */
+  dpopNonceStrict?: true;
+  /**
+   * Admits only device-bound passkeys to every passkey step-up (src/signin/passkey/hardware.ts).
+   * Absent admits every passkey of the account, synced or not.
+   */
+  stepUpRequireHardwarePasskey?: true;
   /** Who may mint a `/v1` sandbox PAT; absent or empty admits nobody. */
   sandboxV1EnabledIds?: SandboxV1Allowlist;
   patLookupConnections?: number;
@@ -242,6 +266,10 @@ export type Env = {
   LOGIN_ROTATION?: string;
   /** `on` emits the `sso_org` access-token claim; absent or `off` keeps it out. */
   UTS_EMIT_SSO_ORG_CLAIM?: string;
+  /** `strict` refuses a DPoP proof without a server nonce; absent or `expand` admits it. */
+  UTS_DPOP_NONCE_MODE?: string;
+  /** `on` admits only device-bound passkeys to a step-up; absent or `off` admits every passkey. */
+  UTS_STEP_UP_REQUIRE_HARDWARE_PASSKEY?: string;
   /** `on` admits the MCP organization pending-interactions scopes; absent keeps them unserved. */
   UTS_MCP_ORG_PENDING_INTERACTIONS_MODE?: string;
   /** `on` admits the mobile organization pending-interactions scope; absent keeps it unserved. */
@@ -252,7 +280,7 @@ export type Env = {
   STS?: SecretsEnv['STS'] & Partial<PrincipalMintBinding> & Partial<SecretCrudChallengeBinding>;
   /**
    * This Worker's per-workload `SecretsBroker` caller HMAC key (caller `uts`), held as its own
-   * Worker secret. Absent until provisioned; broker calls then carry no caller proof.
+   * Worker secret. Required when calling the broker.
    */
   STS_BROKER_CALLER_HMAC_KEY?: string;
   /**
@@ -262,6 +290,11 @@ export type Env = {
    */
   UTS_DO_RPC_HMAC_KEY?: string;
   UTS_DO_RPC_HMAC_KEY_PREVIOUS?: string;
+  /** Dedicated direct Worker secrets for calls from uts-feed, never read from the STS bundle. */
+  UTS_FEED_RPC_HMAC_KEY?: string;
+  UTS_FEED_RPC_HMAC_KEY_PREVIOUS?: string;
+  STS_ISSUER?: string;
+  STS_URL?: string;
   UTS_ACCOUNT_IMPORT_BULK_RECEIVER?: string;
   UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS?: string;
   /** `on` enforces the synced SSO domain policy at the account import boundary. */
@@ -281,7 +314,8 @@ export type Env = {
   LOGIN_ROTATION_PERIOD_SECONDS?: string;
   /**
    * The identity store's primary Hyperdrive config, bound once the environment's identity store is
-   * provisioned. `identityStoreBinding` (src/grants/binding.ts) is the only reader.
+   * provisioned. `identityStoreBinding` (src/grants/binding.ts) is the shared reader; some modules
+   * also read `env.IDENTITY_STORE` directly.
    */
   IDENTITY_STORE?: Hyperdrive;
   /** Dedicated primary Hyperdrive for the account-import route. Never falls back to IDENTITY_STORE. */
@@ -289,9 +323,11 @@ export type Env = {
   /**
    * The identity store's operator Hyperdrive config (logins `uts_kid_revoker_a`/`_b` inheriting
    * the `uts_kid_revoker` capability role of 0048 — never `uts_owner`, which is NOLOGIN), bound once the
-   * environment provisions it; it serves the emergency signing-key revocation write only
-   * (design 5.7) and never falls back to IDENTITY_STORE. `operatorStoreBinding`
-   * (src/grants/binding.ts) is the only reader.
+   * environment provisions it; it serves the emergency signing-key revocation write
+   * (`uts.revoke_signing_key`) and credential-recovery quarantine clear
+   * (`uts.clear_credential_recovery`) (design 5.7), and never falls back to IDENTITY_STORE.
+   * `operatorStoreBinding` (src/grants/binding.ts) is the only reader; both staff routes fail
+   * closed while it is absent.
    */
   IDENTITY_STORE_OPERATOR?: Hyperdrive;
   /**
@@ -311,10 +347,15 @@ export type Env = {
   /** Development only: origin of a stand-in secrets manager for the local end-to-end run. */
   MANAGER_BASE_URL?: string;
   /**
-   * The public keys of the web BFF `kilo-web` (`KiloWebClientJwksSchema`): one or two Ed25519
+   * The public keys of the web BFF `kilo-web` (`KiloWebClientJwksSchema`): one or two Ed25519 or P-384
    * JWKs as JSON. `kilo-web` is served only where it is set (src/bff/client-auth.ts).
    */
   KILO_WEB_CLIENT_JWKS?: string;
+  /**
+   * Trusted client attesters (src/attest/client-attestation.ts): a JSON object from each attester
+   * `iss` to its public JWKS. Unset or invalid keeps `attest_jwt_client_auth` off.
+   */
+  UTS_CLIENT_ATTESTERS?: string;
   /**
    * The bot-token mint's policies (src/bot-token/policy.ts): a JSON array per environment. Absent
    * or empty keeps the mint off; a value that breaks a rule keeps it off and is logged.
@@ -326,18 +367,15 @@ export type Env = {
    * off and is logged.
    */
   WORKFLOW_TOKEN_POLICIES?: string;
+  /**
+   * The trusted OpenID Shared Signals transmitters (src/ssf/config.ts): a JSON array of
+   * `{ issuer, provider, workosConnectionId? }`, where a `workos` transmitter must name its
+   * `workosConnectionId` and no other may. Absent, empty or malformed keeps the SSF receiver off.
+   */
+  SSF_TRANSMITTERS?: string;
 } & SignInEnv &
   AttestEnv &
   SecretsEnv;
-
-/**
- * The feed Worker's deployed name in each environment. It is the only caller the `SignerKeys`
- * entrypoint answers, and the `props.caller` its binding carries.
- */
-export const FEED_DEPLOYMENTS: Readonly<Record<UtsEnvironment, string>> = {
-  production: 'uts-feed',
-  development: 'uts-feed-local',
-};
 
 const configByEnv = new WeakMap<object, UtsConfig>();
 
@@ -379,6 +417,10 @@ export function readConfig(env: Env): UtsConfig {
       : { accountImportCanaryId: vars.UTS_ACCOUNT_IMPORT_CANARY_ID }),
     staffAccountIds: new Set(vars.UTS_STAFF_ACCOUNT_IDS ?? []),
     ...(vars.UTS_EMIT_SSO_ORG_CLAIM === 'on' ? { emitSsoOrgClaim: true as const } : {}),
+    ...(vars.UTS_DPOP_NONCE_MODE === 'strict' ? { dpopNonceStrict: true as const } : {}),
+    ...(vars.UTS_STEP_UP_REQUIRE_HARDWARE_PASSKEY === 'on'
+      ? { stepUpRequireHardwarePasskey: true as const }
+      : {}),
     sandboxV1EnabledIds: readSandboxV1Allowlist(vars.SANDBOX_V1_ENABLED_IDS),
     managerBaseUrl: vars.MANAGER_BASE_URL ?? null,
     loginRotation:

@@ -25,10 +25,10 @@ export function VercelModelIdOverridesContent() {
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Model ID Overrides</CardTitle>
+        <CardTitle>Model ID overrides</CardTitle>
         <CardDescription>
-          Read-only. The provider and model sync matches models by their models.dev canonical IDs
-          and lists only those whose Vercel ID differs from the built-in mapping.
+          See which models have a Vercel ID that differs from the built-in mapping. Kilo detects
+          these overrides automatically during provider sync.
         </CardDescription>
       </CardHeader>
       <CardContent>

@@ -30,7 +30,12 @@ type ProbeName = (typeof PROBES)[number][0];
 type ResponseSpec = { readonly status: number; readonly verdict: string | null };
 
 function env(WEB_APP_ORIGIN: string) {
-  return { STS: { mintTokens: vi.fn() }, WEB_HEALTH_CHECK_ENABLED: 'true', WEB_APP_ORIGIN };
+  return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+    STS: { mintTokens: vi.fn() },
+    WEB_HEALTH_CHECK_ENABLED: 'true',
+    WEB_APP_ORIGIN,
+  };
 }
 
 const lifetime = () =>

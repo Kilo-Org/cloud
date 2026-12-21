@@ -1,6 +1,7 @@
 import { expect, test } from '@jest/globals';
 import type { OpenRouterModel } from '@kilocode/db/schema-types';
-import { openRouterRetention, openRouterZdrSource } from './endpoint-retention';
+import { openRouterModelPolicy, openRouterZdrSource, type ZdrRoutes } from './endpoint-retention';
+import type { GatewayModelMap } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 
 const id = 'openai/gpt-6.3-astra';
 const provider = {
@@ -45,39 +46,38 @@ function inventory(...entries: unknown[]) {
   return openRouterZdrSource.parse({ data: [...others, ...entries] });
 }
 
+function retention(routes: ZdrRoutes | null, inventory: GatewayModelMap = models) {
+  return openRouterModelPolicy(id, [model], provider, inventory, routes).retention;
+}
+
 test('uses every route of the provider, not just the ZDR card or another provider', () => {
   const routes = inventory(standard, fast);
-  expect(openRouterRetention(model, provider, models, routes)).toEqual({
+  expect(retention(routes)).toEqual({
     retainsPrompts: false,
     safetyRetention: true,
   });
   const strict = inventory(standard, { ...fast, safety_retention: false });
-  expect(openRouterRetention(model, provider, models, strict)).toEqual({ retainsPrompts: false });
+  expect(retention(strict)).toEqual({ retainsPrompts: false });
 });
 
 test('one non-ZDR tag prevents a guarantee even if another variant covers the same tag', () => {
   const routes = inventory(standard, { ...fast, model_id: `${id}:free` });
-  expect(openRouterRetention(model, provider, models, routes)).toEqual({ retainsPrompts: true });
+  expect(retention(routes)).toEqual({ retainsPrompts: true });
 });
 
 test('falls back to the provider when the inventory or tag information is unavailable', () => {
   const routes = inventory(standard, fast);
-  expect(openRouterRetention(model, provider, models, null)).toEqual({ retainsPrompts: true });
-  expect(openRouterRetention(model, provider, {}, routes)).toEqual({ retainsPrompts: true });
-  expect(
-    openRouterRetention(
-      model,
-      provider,
-      { [id]: { id, name: 'Astra', endpoints: [standard, {}] } },
-      routes
-    )
-  ).toEqual({ retainsPrompts: true });
+  expect(retention(null)).toEqual({ retainsPrompts: true });
+  expect(retention(routes, {})).toEqual({ retainsPrompts: true });
+  expect(retention(routes, { [id]: { id, name: 'Astra', endpoints: [standard, {}] } })).toEqual({
+    retainsPrompts: true,
+  });
 });
 
 test('skips a malformed entry without granting its route ZDR or losing valid routes', () => {
   const routes = inventory(standard, { model_id: id, tag: 'openai/fast' });
   expect(routes.get(id)?.get('openai')).toBe('zdr');
-  expect(openRouterRetention(model, provider, models, routes)).toEqual({ retainsPrompts: true });
+  expect(retention(routes)).toEqual({ retainsPrompts: true });
 });
 
 test('normalizes casing and whitespace while preserving the full route tier', () => {
@@ -86,9 +86,10 @@ test('normalizes casing and whitespace while preserving the full route tier', ()
     { ...fast, tag: ' OpenAI/Fast ' }
   );
   const endpoints = [{ tag: 'OpenAI' }, { tag: 'OPENAI/fast ' }];
-  expect(
-    openRouterRetention(model, provider, { [id]: { id, name: 'Astra', endpoints } }, routes)
-  ).toEqual({ retainsPrompts: false, safetyRetention: true });
+  expect(retention(routes, { [id]: { id, name: 'Astra', endpoints } })).toEqual({
+    retainsPrompts: false,
+    safetyRetention: true,
+  });
 });
 
 test('rejects a truncated inventory even if it includes a valid route', () => {

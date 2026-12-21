@@ -238,7 +238,7 @@
       "requestMethod": "GET"
     },
     "usage-partition-maintenance": {
-      "schedule": "0 0 1 * *",
+      "schedule": "0 3 * * *",
       "path": "/api/cron/usage-partition-maintenance",
       "requestMethod": "GET"
     },
@@ -260,11 +260,6 @@
     "drain-spend-alert-deliveries": {
       "schedule": "*/5 * * * *",
       "path": "/api/cron/drain-spend-alert-deliveries",
-      "requestMethod": "GET"
-    },
-    "prune-spend-alert-hourly": {
-      "schedule": "0 1 * * *",
-      "path": "/api/cron/prune-spend-alert-hourly",
       "requestMethod": "GET"
     },
     "maintenance-notices": {
@@ -305,6 +300,11 @@
     "drain-read-proxy-revocations": {
       "schedule": "*/5 * * * *",
       "path": "/api/cron/drain-read-proxy-revocations",
+      "requestMethod": "GET"
+    },
+    "cleanup-github-signing-keys": {
+      "schedule": "43 * * * *",
+      "path": "/api/cron/cleanup-github-signing-keys",
       "requestMethod": "GET"
     }
   },

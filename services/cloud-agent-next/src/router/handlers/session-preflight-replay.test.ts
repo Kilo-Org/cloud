@@ -30,13 +30,15 @@ const metadata = parseSessionMetadata({
   initialMessage: { id: messageId, turn: { type: 'prompt', prompt } },
 });
 
-type MetadataRead = () => Promise<typeof metadata>;
+type MetadataRead = () => Promise<typeof metadata | null>;
 const fail = (error: Error) => async (): Promise<never> => {
   throw error;
 };
 const succeed = async () => metadata;
 const slowReplay = () =>
   new Promise<typeof metadata>(resolve => setTimeout(() => resolve(metadata), 430));
+const overBudgetReplay = () =>
+  new Promise<typeof metadata>(resolve => setTimeout(() => resolve(metadata), 480));
 
 function createRouteFixture() {
   const send = vi.fn().mockResolvedValue({ type: 'ok' });
@@ -112,7 +114,7 @@ describe.each(['send', 'sendMessageV2', 'initiateFromKilocodeSessionV2'] as cons
       }
     }
 
-    it('recovers each failed preflight read on a fresh stub before admitting the prompt', async () => {
+    it('recovers a failed metadata preflight read on a fresh stub and reuses it before admitting the prompt', async () => {
       const f = fixture(succeed, prepared);
       const result = call(f.caller).then(
         value => ({ value }),
@@ -120,23 +122,77 @@ describe.each(['send', 'sendMessageV2', 'initiateFromKilocodeSessionV2'] as cons
       );
       await vi.runAllTimersAsync();
       expect(await result).toMatchObject({ value: { messageId, delivery: 'queued' } });
-      for (const stub of [f.first, f.replay, f.second, f.secondReplay]) {
-        expect(stub.getMetadata).toHaveBeenCalledOnce();
+      expect(f.first.getMetadata).toHaveBeenCalledOnce();
+      expect(f.replay.getMetadata).toHaveBeenCalledOnce();
+      expect(f.second.getMetadata).not.toHaveBeenCalled();
+      expect(f.secondReplay.getMetadata).not.toHaveBeenCalled();
+      if (prepared) {
+        f.expectScopedAcquisitions(3);
+        expect(f.get).toHaveBeenCalledTimes(4);
+        expect(f.result.getMessageResult).toHaveBeenCalledTimes(1);
+      } else {
+        f.expectScopedAcquisitions(2);
+        expect(f.get).toHaveBeenCalledTimes(3);
+        expect(f.result.getMessageResult).not.toHaveBeenCalled();
       }
-      f.expectScopedAcquisitions(prepared ? 6 : 5);
-      expect(f.result.getMessageResult).toHaveBeenCalledTimes(prepared ? 1 : 0);
       expect(f.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ messageId }));
     });
 
-    it('shares the remaining budget and returns 503 before admitting any prompt', async () => {
-      const f = fixture(slowReplay, prepared);
+    it(
+      prepared
+        ? 'shares the remaining budget and returns 503 when the message-result replay exhausts it'
+        : 'recovers a slow metadata replay within the budget before admitting the prompt',
+      async () => {
+        const f = fixture(slowReplay, prepared);
+        if (prepared) f.result.getMessageResult.mockRejectedValue(reset);
+        const startedAt = Date.now();
+        const pending = call(f.caller).then(
+          value => ({ value, addedWaitMs: Date.now() - startedAt }),
+          (error: unknown) => ({ error, addedWaitMs: Date.now() - startedAt })
+        );
+        await vi.advanceTimersByTimeAsync(454);
+        expect(f.second.getMetadata).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        await vi.runAllTimersAsync();
+        if (prepared) {
+          expect(await pending).toMatchObject({
+            error: {
+              code: 'SERVICE_UNAVAILABLE',
+              message: 'Message result is temporarily unavailable',
+            },
+            addedWaitMs: 455,
+          });
+          for (const stub of [f.first, f.replay]) expect(stub.getMetadata).toHaveBeenCalledOnce();
+          expect(f.result.getMessageResult).toHaveBeenCalledOnce();
+          expect(f.second.getMetadata).not.toHaveBeenCalled();
+          expect(f.secondReplay.getMetadata).not.toHaveBeenCalled();
+          f.expectScopedAcquisitions(3);
+          expect(f.get).toHaveBeenCalledTimes(3);
+          expect(f.send).not.toHaveBeenCalled();
+        } else {
+          expect(await pending).toMatchObject({
+            value: { messageId, delivery: 'queued' },
+            addedWaitMs: 455,
+          });
+          for (const stub of [f.first, f.replay]) expect(stub.getMetadata).toHaveBeenCalledOnce();
+          expect(f.second.getMetadata).not.toHaveBeenCalled();
+          expect(f.secondReplay.getMetadata).not.toHaveBeenCalled();
+          f.expectScopedAcquisitions(2);
+          expect(f.get).toHaveBeenCalledTimes(3);
+          expect(f.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ messageId }));
+        }
+      }
+    );
+
+    it('returns 503 when the metadata replay exceeds the shared budget', async () => {
+      const f = fixture(overBudgetReplay, prepared);
       const startedAt = Date.now();
       const pending = call(f.caller).catch((error: unknown) => ({
         error,
         addedWaitMs: Date.now() - startedAt,
       }));
-      await vi.advanceTimersByTimeAsync(454);
-      expect(f.second.getMetadata).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(474);
+      expect(f.send).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(1);
       await vi.runAllTimersAsync();
       expect(await pending).toMatchObject({
@@ -144,49 +200,53 @@ describe.each(['send', 'sendMessageV2', 'initiateFromKilocodeSessionV2'] as cons
           code: 'SERVICE_UNAVAILABLE',
           message: 'Session metadata is temporarily unavailable',
         },
-        addedWaitMs: 455,
+        addedWaitMs: 475,
       });
-      for (const stub of [f.first, f.replay, f.second])
-        expect(stub.getMetadata).toHaveBeenCalledOnce();
-      f.expectScopedAcquisitions(prepared ? 4 : 3);
+      expect(f.first.getMetadata).toHaveBeenCalledOnce();
+      expect(f.replay.getMetadata).toHaveBeenCalledOnce();
+      expect(f.result.getMessageResult).not.toHaveBeenCalled();
+      expect(f.second.getMetadata).not.toHaveBeenCalled();
       expect(f.secondReplay.getMetadata).not.toHaveBeenCalled();
+      f.expectScopedAcquisitions(2);
+      expect(f.get).toHaveBeenCalledTimes(2);
       expect(f.send).not.toHaveBeenCalled();
     });
   }
 );
 
-function preparedAdmissionFixture(firstAdmissionRead: MetadataRead, replayRead?: MetadataRead) {
+function preparedInitiationFixture(firstRead: MetadataRead, replayRead: MetadataRead = succeed) {
   const f = createRouteFixture();
-  const metadataRead = f.makeStub();
+  const first = f.makeStub(firstRead);
+  const replay = f.makeStub(replayRead);
   const messageResult = f.makeStub();
-  const modelPreflight = f.makeStub();
-  const admission = f.makeStub(firstAdmissionRead);
-  const admissionReplay = f.makeStub(replayRead);
+  const sendStub = f.makeStub();
   f.get
-    .mockReturnValueOnce(metadataRead)
+    .mockReturnValueOnce(first)
+    .mockReturnValueOnce(replay)
     .mockReturnValueOnce(messageResult)
-    .mockReturnValueOnce(modelPreflight)
-    .mockReturnValueOnce(admission)
-    .mockReturnValueOnce(admissionReplay);
-  return { ...f, metadataRead, messageResult, modelPreflight, admission, admissionReplay };
+    .mockReturnValueOnce(sendStub);
+  return { ...f, first, replay, messageResult, sendStub };
 }
 
-describe('prepared admission metadata replay', () => {
-  it('reads the stored initial turn again after a confirmed read fault', async () => {
-    const f = preparedAdmissionFixture(fail(internal));
+describe('prepared initiation metadata replay', () => {
+  it('reads the session metadata once and replays a confirmed read fault on a fresh stub', async () => {
+    const f = preparedInitiationFixture(fail(internal));
     const result = f.caller
       .initiateFromKilocodeSessionV2({ cloudAgentSessionId })
       .catch((error: unknown) => error);
     await vi.runAllTimersAsync();
     expect(await result).toMatchObject({ messageId, delivery: 'queued' });
-    expect(f.admission.getMetadata).toHaveBeenCalledOnce();
-    expect(f.admissionReplay.getMetadata).toHaveBeenCalledOnce();
-    f.expectScopedAcquisitions(5);
+    expect(f.first.getMetadata).toHaveBeenCalledOnce();
+    expect(f.replay.getMetadata).toHaveBeenCalledOnce();
+    expect(f.messageResult.getMetadata).not.toHaveBeenCalled();
+    expect(f.messageResult.getMessageResult).toHaveBeenCalledOnce();
+    f.expectScopedAcquisitions(3);
+    expect(f.get).toHaveBeenCalledTimes(4);
     expect(f.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ messageId }));
   });
 
-  it('returns the typed retryable failure when the admission read keeps failing', async () => {
-    const f = preparedAdmissionFixture(fail(internal), fail(internal));
+  it('returns the typed retryable failure when the metadata read keeps failing', async () => {
+    const f = preparedInitiationFixture(fail(internal), fail(internal));
     const result = f.caller
       .initiateFromKilocodeSessionV2({ cloudAgentSessionId })
       .catch((error: unknown) => error);
@@ -195,26 +255,46 @@ describe('prepared admission metadata replay', () => {
       code: 'SERVICE_UNAVAILABLE',
       message: 'Session metadata is temporarily unavailable',
     });
-    expect(f.admissionReplay.getMetadata).toHaveBeenCalledOnce();
-    f.expectScopedAcquisitions(5);
+    expect(f.first.getMetadata).toHaveBeenCalledOnce();
+    expect(f.replay.getMetadata).toHaveBeenCalledOnce();
+    f.expectScopedAcquisitions(2);
+    expect(f.get).toHaveBeenCalledTimes(2);
     expect(f.send).not.toHaveBeenCalled();
   });
 
-  it('does not replay an application failure in the admission read', async () => {
+  it('does not replay an application failure in the metadata read', async () => {
     const error = new Error('application failure');
-    const f = preparedAdmissionFixture(fail(error));
+    const f = preparedInitiationFixture(fail(error));
     const result = f.caller
       .initiateFromKilocodeSessionV2({ cloudAgentSessionId })
       .catch((cause: unknown) => cause);
     await vi.runAllTimersAsync();
     expect(await result).toMatchObject({ code: 'INTERNAL_SERVER_ERROR', cause: error });
-    f.expectScopedAcquisitions(4);
-    expect(f.admissionReplay.getMetadata).not.toHaveBeenCalled();
+    expect(f.first.getMetadata).toHaveBeenCalledOnce();
+    expect(f.replay.getMetadata).not.toHaveBeenCalled();
+    f.expectScopedAcquisitions(1);
+    expect(f.get).toHaveBeenCalledTimes(1);
+    expect(f.send).not.toHaveBeenCalled();
+  });
+
+  it('throws NOT_FOUND without refetching when the single metadata read returns null', async () => {
+    const f = createRouteFixture();
+    const empty = f.makeStub();
+    empty.getMetadata.mockResolvedValue(null);
+    f.get.mockReturnValueOnce(empty);
+
+    await expect(
+      f.caller.initiateFromKilocodeSessionV2({ cloudAgentSessionId })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Session not found' });
+
+    expect(empty.getMetadata).toHaveBeenCalledOnce();
+    f.expectScopedAcquisitions(1);
+    expect(f.get).toHaveBeenCalledTimes(1);
     expect(f.send).not.toHaveBeenCalled();
   });
 });
 
-describe.each(['send', 'sendMessageV2'] as const)('%s admission metadata replay', method => {
+describe.each(['send', 'sendMessageV2'] as const)('%s single metadata preflight', method => {
   function call(caller: ReturnType<typeof app.createCaller>) {
     switch (method) {
       case 'send':
@@ -230,38 +310,33 @@ describe.each(['send', 'sendMessageV2'] as const)('%s admission metadata replay'
     }
   }
 
-  function admissionFixture(admission: MetadataRead, admissionReplay: MetadataRead = succeed) {
+  function metadataFixture(read: MetadataRead, replayRead: MetadataRead = succeed) {
     const f = createRouteFixture();
-    const runtime = f.makeStub();
-    const model = f.makeStub();
-    const first = f.makeStub(admission);
-    const replayed = f.makeStub(admissionReplay);
-    f.get
-      .mockReturnValueOnce(runtime)
-      .mockReturnValueOnce(model)
-      .mockReturnValueOnce(first)
-      .mockReturnValueOnce(replayed);
-    return { ...f, runtime, model, first, replayed };
+    const first = f.makeStub(read);
+    const replayed = f.makeStub(replayRead);
+    const sendStub = f.makeStub();
+    f.get.mockReturnValueOnce(first).mockReturnValueOnce(replayed).mockReturnValueOnce(sendStub);
+    return { ...f, first, replayed, sendStub };
   }
 
-  it('replays a confirmed transient admission read once on a fresh stub', async () => {
-    const f = admissionFixture(fail(internal));
+  it('replays a confirmed transient metadata read once on a fresh stub', async () => {
+    const f = metadataFixture(fail(internal));
     const result = call(f.caller).then(
       value => ({ value }),
       (error: unknown) => ({ error })
     );
     await vi.runAllTimersAsync();
     expect(await result).toMatchObject({ value: { messageId, delivery: 'queued' } });
-    for (const stub of [f.runtime, f.model, f.first, f.replayed]) {
-      expect(stub.getMetadata).toHaveBeenCalledOnce();
-    }
-    f.expectScopedAcquisitions(4);
-    expect(f.get).toHaveBeenCalledTimes(5);
+    expect(f.first.getMetadata).toHaveBeenCalledOnce();
+    expect(f.replayed.getMetadata).toHaveBeenCalledOnce();
+    expect(f.sendStub.getMetadata).not.toHaveBeenCalled();
+    f.expectScopedAcquisitions(2);
+    expect(f.get).toHaveBeenCalledTimes(3);
     expect(f.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ messageId }));
   });
 
-  it('answers the typed retryable 503 when the admission read replay fails', async () => {
-    const f = admissionFixture(fail(internal), fail(internal));
+  it('answers the typed retryable 503 when the metadata read replay fails', async () => {
+    const f = metadataFixture(fail(internal), fail(internal));
     const result = call(f.caller).then(
       value => ({ value }),
       (error: unknown) => ({ error })
@@ -275,14 +350,15 @@ describe.each(['send', 'sendMessageV2'] as const)('%s admission metadata replay'
     });
     expect(f.first.getMetadata).toHaveBeenCalledOnce();
     expect(f.replayed.getMetadata).toHaveBeenCalledOnce();
-    f.expectScopedAcquisitions(4);
-    expect(f.get).toHaveBeenCalledTimes(4);
+    expect(f.sendStub.getMetadata).not.toHaveBeenCalled();
+    f.expectScopedAcquisitions(2);
+    expect(f.get).toHaveBeenCalledTimes(2);
     expect(f.send).not.toHaveBeenCalled();
   });
 
-  it('answers 500 for an application error on the admission read', async () => {
+  it('answers 500 for an application error on the metadata read', async () => {
     const applicationError = new Error('application failure');
-    const f = admissionFixture(fail(applicationError));
+    const f = metadataFixture(fail(applicationError));
     const result = call(f.caller).then(
       value => ({ value }),
       (error: unknown) => ({ error })
@@ -293,8 +369,9 @@ describe.each(['send', 'sendMessageV2'] as const)('%s admission metadata replay'
     });
     expect(f.first.getMetadata).toHaveBeenCalledOnce();
     expect(f.replayed.getMetadata).not.toHaveBeenCalled();
-    f.expectScopedAcquisitions(3);
-    expect(f.get).toHaveBeenCalledTimes(3);
+    expect(f.sendStub.getMetadata).not.toHaveBeenCalled();
+    f.expectScopedAcquisitions(1);
+    expect(f.get).toHaveBeenCalledTimes(1);
     expect(f.send).not.toHaveBeenCalled();
   });
 });

@@ -3091,6 +3091,33 @@ describe('hosted native routes', () => {
     expect(sandboxGet).not.toHaveBeenCalled();
   });
 
+  it('serializes and encodes a hosted session status response once', async () => {
+    const nativeLiveRead = vi.fn(async () => ({
+      ok: true as const,
+      result: { [kiloSessionId]: { type: 'busy', directory: '/workspace/private' } },
+    }));
+    const expectedBody = new TextEncoder().encode(
+      JSON.stringify({ [kiloSessionId]: { type: 'busy' } })
+    );
+    const stringify = vi.spyOn(JSON, 'stringify');
+    try {
+      const response = await handleKiloFacadeRequest({
+        request: new Request(
+          `http://worker.test/kilo/session/status?directory=${encodeURIComponent(publicCloudAgentDirectory(kiloSessionId))}`
+        ),
+        env: envStub(),
+        userId: 'usr_1',
+        deps: hostedDeps({ nativeLiveRead }),
+      });
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-type')).toBe('application/json');
+      expect(new Uint8Array(await response.arrayBuffer())).toEqual(expectedBody);
+      expect(stringify).toHaveBeenCalledTimes(1);
+    } finally {
+      stringify.mockRestore();
+    }
+  });
+
   it('answers a hosted session status with only the requested session', async () => {
     const nativeLiveRead = vi.fn(async () => ({
       ok: true as const,
@@ -3188,6 +3215,24 @@ describe('hosted native routes', () => {
       deps: hostedDeps(),
     });
     expect(response.status).toBe(409);
+  });
+
+  it('reports an answer for a missing session as the missing root session', async () => {
+    const env = envStub();
+    vi.mocked(env.SANDBOX_SESSION).get = vi.fn(() => ({
+      answer: vi.fn(async () => 'not_found' as const),
+    })) as never;
+    const response = await handleKiloFacadeRequest({
+      request: new Request(
+        `http://worker.test/kilo/question/q_missing/reply?directory=${encodeURIComponent(publicCloudAgentDirectory(kiloSessionId))}`,
+        { method: 'POST', body: JSON.stringify({ answers: [['yes']] }) }
+      ),
+      env,
+      userId: 'usr_1',
+      deps: hostedDeps(),
+    });
+    expect(response.status).toBe(404);
+    await expect(response.json()).resolves.toMatchObject({ error: 'KILO_SESSION_NOT_FOUND' });
   });
 
   it('refuses a settled answer with the payer balance failure and keeps it answerable', async () => {

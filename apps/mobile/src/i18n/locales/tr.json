@@ -226,8 +226,8 @@
   },
   "login": {
     "welcome": "Hoş geldin",
+    "subtitle": "Kilo'da devam etmek için giriş yapın.",
     "logo": "Kilo logosu",
-    "openSignInPageInBrowser": "Oturum açma sayfasını tarayıcıda aç",
     "organizationUsesSso": "Kuruluşun tek oturum açma kullanıyor.",
     "continueWithSso": "SSO ile devam et",
     "useDifferentEmail": "Farklı bir e-posta adresi kullan",
@@ -241,11 +241,6 @@
     "codeArrivalHint": "Bu adres uygunsa kod bir dakika içinde gelir.",
     "verifyCode": "Kodu doğrula",
     "resendCode": "Kodu yeniden gönder",
-    "termsPrefix": "Devam ederek şunları kabul etmiş olursun: ",
-    "termsInSentence": "Hizmet koşulları",
-    "terms": "Koşullar",
-    "termsConnector": " ve ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Daha fazla oturum açma seçeneği",
     "passkeyCancelled": "Geçiş anahtarı ile oturum açma iptal edildi. Lütfen tekrar deneyin.",
     "passkeyNotFound": "Bu cihaz için kayıtlı bir geçiş anahtarı yok. Bunun yerine Apple, Google veya e-postanızla oturum açın.",
@@ -258,7 +253,8 @@
     "codeSent": "Kod gönderildi",
     "signInCodeField": "Oturum açma kodu",
     "pleaseEnterEmail": "Lütfen e-posta adresini gir.",
-    "or": "veya"
+    "or": "veya",
+    "termsLeadIn": "Devam ederek şunları kabul etmiş olursun:"
   },
   "pendingLink": {
     "description": "{{email}} adresini zaten bir hesap kullanıyor. {{provider}} eklemek için bu hesabın yöntemlerinden biriyle oturum aç.",
@@ -377,13 +373,6 @@
     },
     "signInMethods": {
       "title": "Oturum açma yöntemleri",
-      "unlink": "Bağlantıyı kaldır",
-      "unlinkProvider": "{{provider}} bağlantısını kaldır",
-      "unlinkTitle": "{{provider}} bağlantısı kaldırılsın mı?",
-      "unlinkMessage": "Artık {{provider}} ile oturum açamayacaksın. Diğer yöntemlerin olduğu gibi kalır.",
-      "unlinked": "{{provider}} bağlantısı kaldırıldı",
-      "lastMethod": "Tek oturum açma yönteminin bağlantısını kaldıramazsın. Önce başka bir yöntem bağla.",
-      "notLinked": "{{provider}} artık hesabına bağlı değil.",
       "linkAnother": "Başka bir sağlayıcı bağla",
       "linkAnotherSubtitle": "kilo.ai üzerindeki bağlı hesaplar sayfasını açar",
       "emptyTitle": "Oturum açma yöntemi yok",
@@ -2775,11 +2764,9 @@
     "aiProvidersTitle": "Yapay zekâ modeli sağlayıcıları",
     "gatewayTitle": "Kilo Gateway (sunucu tarafımız)",
     "crashReportingTitle": "Çökme raporları",
-    "crashReportingNote": "İsteğe bağlı paylaşım açık değilse çökme raporları ekran görüntüsü içermez (aşağıya bak). Ekranındaki görünüm hiyerarşisini asla kaydetmeyiz.",
+    "crashReportingNote": "Çökme raporları ekran görüntüsü veya ekranındaki görünüm hiyerarşisini asla içermez.",
     "productAnalyticsTitle": "Ürün analizi",
     "productAnalyticsNote": "Ürün analizi için hiçbir istem veya konuşma içeriği gönderilmez.",
-    "errorScreenshotsTitle": "Hata anındaki ekran görüntüleri ve oturum kayıtları",
-    "errorScreenshotsNote": "Herhangi bir veri gönderilmeden önce metinler ve görseller cihazında maskelenir.",
     "installAttributionTitle": "Yükleme kaynağını belirleme",
     "voiceTranscriptionTitle": "Sesi metne dönüştürme",
     "retentionPrefix": "Saklama süreleri, hakların ve iletişim bilgileri şu belgede açıklanır:",
@@ -2817,12 +2804,6 @@
     "productAnalyticsWhat": "Uygulama olayları (açılışlar, görüntülenen ekranlar, özellik kullanımı), cihaz türü, uygulama sürümü.",
     "productAnalyticsWhy": "Uygulama performansını ölçmek ve özelliklerin nasıl kullanıldığını anlamak için.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Hata anında alınan maskelenmiş ekran görüntüleri ve az sayıda oturumdan alınan maskelenmiş kayıtlar.",
-    "errorScreenshotsWhy": "Bir sorun oluştuğunda uygulamanın ne gösterdiğini görmek için.",
-    "performanceProfilingTitle": "Performans profilleme",
-    "performanceProfilingWhat": "Az sayıda oturumdan CPU profilleri; işlev adları ve çağrı yığınları dahil.",
-    "performanceProfilingWhy": "Uygulamayı yavaşlatan kodu bulup düzeltmek.",
-    "performanceProfilingNote": "Profiller işlev adlarını ve çağrı yığınlarını yakalar, asla istemlerinizi veya konuşma içeriğinizi yakalamaz.",
     "installAttributionWhat": "Yükleme kaynağı ve kampanya tanımlayıcıları.",
     "installAttributionWhy": "Hangi kanalların yeni kullanıcı getirdiğini anlamak için.",
     "installAttributionWho": "AppsFlyer.",
@@ -3897,7 +3878,8 @@
     "signInTimedOut": "Oturum açma işlemi zaman aşımına uğradı. Lütfen tekrar dene.",
     "tooManySignInAttempts": "Çok fazla oturum açma denemesi yapıldı. Lütfen biraz bekle ve tekrar dene.",
     "emailLinkSent": "E-postana bir oturum açma bağlantısı gönderdik. Oturum açmak için bağlantıyı aç ya da '$t(login.moreSignInOptions)' seçeneğini kullan.",
-    "emailCodesStopped": "Bu e-posta için oturum açma kodları geçici olarak kullanılamıyor. Gelen kutundaki oturum açma bağlantısını ya da '$t(login.moreSignInOptions)' seçeneğini kullan."
+    "emailCodesStopped": "Bu e-posta için oturum açma kodları geçici olarak kullanılamıyor. Gelen kutundaki oturum açma bağlantısını ya da '$t(login.moreSignInOptions)' seçeneğini kullan.",
+    "grantLimit": "Çok fazla aktif oturum var. app.kilo.ai/account/sessions adresinden bir cihazdaki oturumu kapat ve yaklaşık 20 dakika sonra tekrar dene."
   },
   "models": {
     "auto": {
@@ -4978,7 +4960,23 @@
     "historyPartialNotice": "{{date}} tarihinden önceki kullanım henüz kullanılamıyor, bu nedenle bu toplamlar eksik olabilir.",
     "historyNotBuiltNotice": "Kullanım geçmişi henüz kullanılamıyor.",
     "viewDetails": "Kullanım ayrıntılarını görüntüle",
-    "orgSelfEntryTitle": "Sizin kullanımınız"
+    "orgSelfEntryTitle": "Sizin kullanımınız",
+    "viewPicker": "Kullanım görünümü",
+    "compute": {
+      "title": "İşlem ücretleri",
+      "groupPicker": "İşlem ücretlerini grupla",
+      "byDay": "Güne göre",
+      "bySession": "Oturuma göre",
+      "payerPersonal": "Kişisel hesap",
+      "payerNotice": "Ödeyen: {{payer}}. Model ücretleri ayrı olarak listelenir. Tarihler UTC'ye göredir.",
+      "emptyTitle": "Bu dönemde işlem ücreti yok.",
+      "truncated": "Daha fazla ücret mevcut. Bunları görüntülemek için daha kısa bir tarih aralığı seçin.",
+      "sharedSession": "Paylaşılan veya atanmamış işlem",
+      "unassignedMember": "Atanmamış",
+      "page": "Sayfa {{page}} · En fazla 100 satır",
+      "previous": "Önceki",
+      "next": "Sonraki"
+    }
   },
   "integrations": {
     "title": "Entegrasyonlar",
@@ -5246,5 +5244,24 @@
       "notifications": "uyarılar|anlık bildirimler",
       "privacy": "analiz|takip|gizlilik"
     }
+  },
+  "codingPlans": {
+    "title": "Kodlama Planları",
+    "profileSubtitle": "Kodlama Planı aboneliklerinizi görüntüleyin",
+    "intro": "Kilo Kredileriyle ödenen sağlayıcı planları.",
+    "emptyTitle": "Kodlama Planı Yok",
+    "emptyDescription": "Abone olduğunuz Kodlama Planları burada görünecek.",
+    "sectionLive": "Etkin planlar",
+    "sectionEnded": "Sona eren planlar",
+    "statusCanceled": "İptal edildi",
+    "priceMonthly": "{{amount}} / ay",
+    "priceForDays": "{{amount}} her {{days}} günde bir",
+    "billingDateEndedAt": "Bitiş tarihi",
+    "billingDateGraceExpires": "Ek süre sona eriyor",
+    "billingDateAccessEnds": "Erişim sona eriyor",
+    "billingDateRenewsAt": "Yenilenme tarihi",
+    "attentionPastDue": "{{date}} tarihinden önce ödeme kurtarma gerekli.",
+    "attentionPendingCancellation": "Erişim {{date}} tarihine kadar etkin kalır.",
+    "staleRefresh": "Kodlama Planlarınız yenilenemedi."
   }
 }

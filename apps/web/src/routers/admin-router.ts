@@ -87,6 +87,7 @@ import { bulkUserCreditsRouter } from '@/routers/admin/bulk-user-credits-router'
 import { creditCampaignsRouter } from '@/routers/admin/credit-campaigns-router';
 import { pullAnthropicUserProfileStatus } from '@/lib/admin/anthropic-user-profile-status';
 import { adminInternalBotUsersRouter } from '@/routers/admin/internal-bot-users-router';
+import { adminServiceAccountsRouter } from '@/routers/admin/service-accounts-router';
 import { cloudBillingSkusRouter } from '@/routers/admin/cloud-billing-skus-router';
 import { emailTestingRouter } from '@/routers/admin/email-testing-router';
 import { extendClawTrialRouter } from '@/routers/admin/extend-claw-trial-router';
@@ -100,6 +101,7 @@ import { adminPreferredProviderOrderRouter } from '@/routers/admin/preferred-pro
 import { adminByokOnlyProvidersRouter } from '@/routers/admin/byok-only-providers-router';
 import { adminCustomPricingRouter } from '@/routers/admin/custom-pricing-router';
 import { adminBlacklistDomainsRouter } from '@/routers/admin/blacklist-domains-router';
+import { adminChatGptReservationsRouter } from '@/routers/admin/chatgpt-reservations-router';
 import { adminRequestLoggingOptInsRouter } from '@/routers/admin/request-logging-opt-ins-router';
 import { adminBulkBlockRouter } from '@/routers/admin/bulk-block-router';
 import { adminKiloPassRouter } from '@/routers/admin/kilo-pass-router';
@@ -155,6 +157,7 @@ import { revokeUserSessions } from '@/lib/user/session-revocation';
 import { blockUser } from '@/lib/user/block';
 import {
   isRetryableRecoveryError,
+  RecoveryMailboxOwnedElsewhereError,
   resetAccountToMagicLink,
   type MagicLinkRecoveryResult,
 } from '@/lib/user/account-recovery';
@@ -1100,6 +1103,14 @@ export const adminRouter = createTRPCRouter({
         try {
           recovery = await resetAccountToMagicLink(input.userId);
         } catch (error) {
+          if (error instanceof RecoveryMailboxOwnedElsewhereError) {
+            throw new TRPCError({
+              code: 'CONFLICT',
+              message:
+                "Account recovery did not run: another account already signs in with this user's email address. Resolve the duplicate before resetting.",
+              cause: error,
+            });
+          }
           // The reset runs in one transaction, so a failed revocation also
           // keeps the provider rows: never report a recovery that left the
           // prior holder signed in. A transient failure is a CONFLICT, which
@@ -3561,6 +3572,7 @@ export const adminRouter = createTRPCRouter({
   bulkUserCredits: bulkUserCreditsRouter,
   creditCampaigns: creditCampaignsRouter,
   internalBotUsers: adminInternalBotUsersRouter,
+  serviceAccounts: adminServiceAccountsRouter,
   cloudBillingSkus: cloudBillingSkusRouter,
   emailTesting: emailTestingRouter,
   botRequests: adminBotRequestsRouter,
@@ -3575,6 +3587,7 @@ export const adminRouter = createTRPCRouter({
   byokOnlyProviders: adminByokOnlyProvidersRouter,
   customPricing: adminCustomPricingRouter,
   blacklistDomains: adminBlacklistDomainsRouter,
+  chatGptReservations: adminChatGptReservationsRouter,
   requestLoggingOptIns: adminRequestLoggingOptInsRouter,
   bulkBlock: adminBulkBlockRouter,
   kiloPass: adminKiloPassRouter,

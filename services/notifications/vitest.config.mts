@@ -22,6 +22,7 @@ export default defineConfig({
           PUSH_SINK_MODE: '',
           WORKER_ENV: 'development',
           STS_ENVIRONMENT: 'development',
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-notifications-test-broker-key',
         },
         secretsStoreSecrets: {
           APNS_PRIVATE_KEY: { store_id: 'test-store', secret_name: 'APNS_PRIVATE_KEY' },

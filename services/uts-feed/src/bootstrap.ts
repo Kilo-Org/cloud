@@ -1,8 +1,7 @@
 import type { KeySetAges } from '@kilocode/uts-contracts';
 import type { Env, FeedConfig } from './env';
-import { serveKeySet } from './jwks';
+import { serveKeySet, type KeySetPool } from './jwks';
 import {
-  encodedListForHash,
   hasHeldList,
   serveHead,
   serveList,
@@ -22,13 +21,13 @@ export type BootstrapRead =
       jwks: Record<string, unknown>;
       keyAges: KeySetAges;
       head: string;
+      /** The hash the list was verified against, for encoding it on the HTTPS wire only. */
+      listHash: string;
       /** The head's `iat`, in seconds, for the head-age header of the HTTPS answer. */
       headIssuedAt: number;
       /** The signers whose keys this set carries no fresh answer for; empty when complete. */
       incompleteSigners: number[];
       list: Uint8Array<ArrayBuffer>;
-      /** The list's base64url encoding, cached by its verified hash in this isolate. */
-      listEncoded?: string;
     }
   | FeedUnavailable
   | { status: 'misconfigured' };
@@ -38,9 +37,10 @@ export async function serveBootstrap(
   config: FeedConfig,
   ctx: ExecutionContext,
   https?: HttpsReadOptions,
-  owner?: string
+  owner?: string,
+  keySetPool: KeySetPool = 'public'
 ): Promise<BootstrapRead> {
-  const keySetPromise = serveKeySet(env.UTS_MINT, config.environment, ctx);
+  const keySetPromise = serveKeySet(env.UTS_MINT, config, ctx, keySetPool);
   keySetPromise.catch(() => undefined);
   // On a head cache miss, ask for the list beside the head in the same call only while this
   // isolate holds no list: a cold isolate gets head and list in one round trip, while a warm
@@ -80,9 +80,9 @@ export async function serveBootstrap(
       oldest: Math.floor(keySet.oldestAgeMs / 1000),
     },
     head: head.head,
+    listHash: head.listHash,
     headIssuedAt: head.issuedAt,
     incompleteSigners: keySet.incompleteSigners,
     list: list.bytes,
-    listEncoded: encodedListForHash(head.listHash, list.bytes),
   };
 }

@@ -6,9 +6,54 @@ import {
   isBenchmarkProjectId,
   parseBenchmarkProjectId,
 } from './benchmark-project';
-import { BenchmarkGatewayAssignmentSchema } from './benchmark-inference';
+import {
+  BENCHMARK_ADMISSION_HEADERS,
+  BENCHMARK_CASE_INFERENCE_GATEWAY_PATH,
+  BENCHMARK_CASE_INFERENCE_PATH,
+  BENCHMARK_CASE_STOP_HEADER,
+  BENCHMARK_CASE_STOP_REASONS,
+  BENCHMARK_INFERENCE_APIS,
+  BenchmarkCaseStopReasonSchema,
+  BenchmarkGatewayAssignmentSchema,
+  BenchmarkInferenceApiSchema,
+  isBenchmarkCaseStopReason,
+} from './benchmark-inference';
 
 const ROUTER_ID = '6f1c2f3a-1111-4a2b-8c3d-4e5f60718293';
+
+describe('benchmark inference wire contract', () => {
+  it('keeps the case-stop header and reasons canonical', () => {
+    expect(BENCHMARK_CASE_STOP_HEADER).toBe('x-kilo-benchmark-stop');
+    expect([...BENCHMARK_CASE_STOP_REASONS]).toEqual([
+      'paused',
+      'no_payer',
+      'cancelled',
+      'not_live',
+      'case_limit_exceeded',
+      'infra_unavailable',
+      'server_misconfigured',
+      'model_permanently_failed',
+    ]);
+    expect(BenchmarkCaseStopReasonSchema.options).toEqual([...BENCHMARK_CASE_STOP_REASONS]);
+    for (const reason of BENCHMARK_CASE_STOP_REASONS) {
+      expect(BenchmarkCaseStopReasonSchema.parse(reason)).toBe(reason);
+      expect(isBenchmarkCaseStopReason(reason)).toBe(true);
+    }
+    expect(isBenchmarkCaseStopReason('unknown_stop')).toBe(false);
+  });
+
+  it('keeps the admission headers and inference endpoints canonical', () => {
+    expect([...BENCHMARK_ADMISSION_HEADERS]).toEqual([
+      'x-kilo-benchmark-admission',
+      'x-kilo-benchmark-usage-id',
+      'x-kilo-benchmark-model-request-id',
+    ]);
+    expect([...BENCHMARK_INFERENCE_APIS]).toEqual(['chat/completions', 'messages', 'responses']);
+    expect(BenchmarkInferenceApiSchema.options).toEqual([...BENCHMARK_INFERENCE_APIS]);
+    expect(BENCHMARK_CASE_INFERENCE_PATH).toBe('/case-inference');
+    expect(BENCHMARK_CASE_INFERENCE_GATEWAY_PATH).toBe('/internal/benchmark/case-inference');
+  });
+});
 
 describe('benchmark project id', () => {
   it('formats and round-trips a pool id', () => {

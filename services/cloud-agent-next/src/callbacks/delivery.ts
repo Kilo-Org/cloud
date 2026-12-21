@@ -61,6 +61,16 @@ export function classifyCallbackError(
 /** One delivery's outcome. `retryable` marks a refusal that redelivery can fix whatever its status. */
 export type TargetResult = { ok: boolean; status?: number; error?: string; retryable?: boolean };
 
+function ignoreBodyCancellation(): void {}
+
+function cancelUnreadBody(response: Response): void {
+  try {
+    void response.body?.cancel().catch(ignoreBodyCancellation);
+  } catch {
+    // A failed stream teardown must not change how the response was classified.
+  }
+}
+
 /**
  * The origin a 3xx answer points at, for the log. Only the origin: the path or
  * query of a redirect target can carry tokens. A missing or invalid Location
@@ -104,6 +114,12 @@ async function deliverToTarget(
     };
     const response = await fetch(target.url, requestInit);
     const movedTo = redirectOrigin(response, target.url);
+    // A challenge refuses this Worker's credential (an expired token, a grant or receiver switch
+    // not live yet), not the callback itself: redeliver it like a 5xx.
+    const challenged =
+      (response.status === 401 || response.status === 403) &&
+      response.headers.has('www-authenticate');
+    cancelUnreadBody(response);
 
     logger
       .withFields({
@@ -120,11 +136,6 @@ async function deliverToTarget(
     if (response.status >= 300 && response.status < 400) {
       return { ok: false, status: response.status, error: 'Callback target redirected' };
     }
-    // A challenge refuses this Worker's credential (an expired token, a grant or receiver switch
-    // not live yet), not the callback itself: redeliver it like a 5xx.
-    const challenged =
-      (response.status === 401 || response.status === 403) &&
-      response.headers.has('www-authenticate');
     return challenged
       ? { ok: false, status: response.status, retryable: true }
       : { ok: false, status: response.status };
@@ -168,6 +179,7 @@ async function deliverSecurityCallback(
       })
     );
     const { status } = response;
+    cancelUnreadBody(response);
     // 202 accepts the delivery. 409 means the named attempt is no longer live (it completed,
     // expired, was cancelled or was replaced), so no receiver remains for this terminal status and
     // a redelivery cannot make one. Count it as delivered, like an idempotent duplicate.

@@ -226,8 +226,8 @@
   },
   "login": {
     "welcome": "Maligayang pagdating",
+    "subtitle": "Mag-sign in upang magpatuloy sa Kilo.",
     "logo": "Logo ng Kilo",
-    "openSignInPageInBrowser": "Buksan ang pahina ng pag-sign in sa browser",
     "organizationUsesSso": "Gumagamit ng single sign-on ang iyong organisasyon.",
     "continueWithSso": "Magpatuloy gamit ang SSO",
     "useDifferentEmail": "Gumamit ng ibang email",
@@ -241,11 +241,6 @@
     "codeArrivalHint": "Kung maaaring gamitin ang address na ito, darating ang code sa loob ng isang minuto.",
     "verifyCode": "Patunayan ang code",
     "resendCode": "Ipadala muli ang code",
-    "termsPrefix": "Sa pagpapatuloy, sumasang-ayon ka sa aming ",
-    "termsInSentence": "Mga tuntunin ng serbisyo",
-    "terms": "Mga tuntunin",
-    "termsConnector": " at ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Higit pang mga opsyon sa pag-sign in",
     "passkeyCancelled": "Kinansela ang pag-sign in gamit ang passkey. Subukan muli.",
     "passkeyNotFound": "Walang naka-save na passkey para sa device na ito. Mag-sign in gamit ang Apple, Google, o ang iyong email sa halip.",
@@ -258,7 +253,8 @@
     "codeSent": "Naipadala ang code",
     "pleaseEnterEmail": "Pakilagay ang iyong email address.",
     "signInCodeField": "Code sa pag-sign in",
-    "or": "o"
+    "or": "o",
+    "termsLeadIn": "Sa pagpapatuloy, sumasang-ayon ka sa:"
   },
   "pendingLink": {
     "description": "May account na gumagamit ng {{email}}. Mag-sign in gamit ang isa sa mga paraan nito para maidagdag ang {{provider}}.",
@@ -377,13 +373,6 @@
     },
     "signInMethods": {
       "title": "Mga paraan ng pag-sign in",
-      "unlink": "I-unlink",
-      "unlinkProvider": "I-unlink ang {{provider}}",
-      "unlinkTitle": "I-unlink ang {{provider}}?",
-      "unlinkMessage": "Hindi ka na makakapag-sign in gamit ang {{provider}}. Hindi magbabago ang iba mong paraan ng pag-sign in.",
-      "unlinked": "Na-unlink ang {{provider}}",
-      "lastMethod": "Hindi mo maaaring i-unlink ang tanging paraan mo ng pag-sign in. Mag-link muna ng ibang paraan.",
-      "notLinked": "Hindi na naka-link ang {{provider}} sa account mo.",
       "linkAnother": "Mag-link ng ibang provider",
       "linkAnotherSubtitle": "Bubuksan ang page ng mga nakakonektang akawnt sa kilo.ai",
       "emptyTitle": "Walang paraan ng pag-sign in",
@@ -3337,11 +3326,9 @@
     "aiProvidersTitle": "Mga tagapagbigay ng modelo ng AI",
     "gatewayTitle": "Kilo Gateway (ang aming backend)",
     "crashReportingTitle": "Pag-uulat ng pag-crash",
-    "crashReportingNote": "Walang kuha ng screen sa mga ulat ng pag-crash maliban kung pinagana ang opsyonal na pagbabahagi (tingnan sa ibaba). Hindi namin kailanman kinukuha ang pagkakaayos ng mga elemento ng iyong screen.",
+    "crashReportingNote": "Hindi kailanman kasama sa mga ulat ng pag-crash ang mga kuha ng screen o ang pagkakaayos ng mga elemento ng iyong screen.",
     "productAnalyticsTitle": "Pagsusuri sa paggamit ng produkto",
     "productAnalyticsNote": "Walang nilalaman ng prompt o pag-uusap na ipinapadala para sa pagsusuri sa paggamit ng produkto.",
-    "errorScreenshotsTitle": "Mga kuha ng screen kapag may error at muling pag-play ng sesyon",
-    "errorScreenshotsNote": "Tinatakpan ang teksto at mga larawan sa iyong device bago magpadala ng anuman.",
     "installAttributionTitle": "Pagtukoy sa pinagmulan ng pag-install",
     "voiceTranscriptionTitle": "Pagsasalin ng boses sa teksto",
     "retentionPrefix": "Ang buong detalye ng mga tagal ng pag-iimbak, mga karapatan mo, at impormasyon sa pakikipag-ugnayan ay nasa",
@@ -3379,12 +3366,6 @@
     "productAnalyticsWhat": "Mga aktibidad sa app (pagbubukas, mga screen na tiningnan, paggamit ng mga tampok), uri ng device, bersyon ng app.",
     "productAnalyticsWhy": "Para masukat ang pagganap ng app at maunawaan kung paano ginagamit ang mga tampok.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Mga kuha ng screen kapag may error at mga rekording ng ilang sesyon bilang sample, na may nakatakip sa teksto at mga larawan.",
-    "errorScreenshotsWhy": "Para makita ang ipinakita ng app nang magkaroon ng problema.",
-    "performanceProfilingTitle": "Pag-profile ng performance",
-    "performanceProfilingWhat": "Mga CPU profile mula sa maliit na sample ng mga sesyon, kasama ang mga pangalan ng function at call stacks.",
-    "performanceProfilingWhy": "Hanapin at ayusin ang code na nagpapabagal sa app.",
-    "performanceProfilingNote": "Ang mga profile ay kumukuha ng mga pangalan ng function at call stacks, hindi kailanman ang iyong mga prompt o nilalaman ng pag-uusap.",
     "installAttributionWhat": "Pinagmulan ng pag-install at mga pantukoy ng kampanya.",
     "installAttributionWhy": "Para maunawaan kung saan nanggagaling ang mga bagong gumagamit.",
     "installAttributionWho": "AppsFlyer.",
@@ -3897,7 +3878,8 @@
     "signInTimedOut": "Naubos ang oras para sa pag-sign in. Pakisubukan muli.",
     "tooManySignInAttempts": "Masyadong maraming pagtatangkang mag-sign in. Pakihintay at subukan muli.",
     "emailLinkSent": "Nagpadala kami ng link para sa pag-sign in sa iyong email. Buksan ito para mag-sign in, o gamitin ang '$t(login.moreSignInOptions)'.",
-    "emailCodesStopped": "Pansamantalang hindi available ang mga code para sa pag-sign in para sa email na ito. Gamitin ang link para sa pag-sign in sa iyong inbox o ang '$t(login.moreSignInOptions)'."
+    "emailCodesStopped": "Pansamantalang hindi available ang mga code para sa pag-sign in para sa email na ito. Gamitin ang link para sa pag-sign in sa iyong inbox o ang '$t(login.moreSignInOptions)'.",
+    "grantLimit": "Masyadong maraming aktibong pag-sign in. Mag-sign out sa isang device sa app.kilo.ai/account/sessions at subukan muli pagkalipas ng humigit-kumulang 20 minuto."
   },
   "models": {
     "auto": {
@@ -4978,7 +4960,23 @@
     "historyPartialNotice": "Ang paggamit bago ang {{date}} ay hindi pa available, kaya maaaring hindi kumpleto ang mga kabuuang ito.",
     "historyNotBuiltNotice": "Ang kasaysayan ng paggamit ay hindi pa available.",
     "viewDetails": "Tingnan ang detalye ng paggamit",
-    "orgSelfEntryTitle": "Paggamit mo"
+    "orgSelfEntryTitle": "Paggamit mo",
+    "viewPicker": "View ng paggamit",
+    "compute": {
+      "title": "Mga singil sa compute",
+      "groupPicker": "Pangkatin ang mga singil sa compute",
+      "byDay": "Ayon sa araw",
+      "bySession": "Ayon sa session",
+      "payerPersonal": "Personal na account",
+      "payerNotice": "Binayaran ng: {{payer}}. Hiwalay na nakalista ang mga singil sa model. UTC ang ginagamit sa mga petsa.",
+      "emptyTitle": "Walang singil sa compute sa panahong ito.",
+      "truncated": "May higit pang mga singil na available. Pumili ng mas maikling saklaw ng petsa upang tingnan ang mga ito.",
+      "sharedSession": "Nakabahagi o hindi nakatalagang compute",
+      "unassignedMember": "Hindi nakatalaga",
+      "page": "Pahina {{page}} · Hanggang 100 row",
+      "previous": "Nakaraan",
+      "next": "Susunod"
+    }
   },
   "integrations": {
     "title": "Mga Integration",
@@ -5246,5 +5244,24 @@
       "notifications": "abiso|paalala",
       "privacy": "pagsusuri|pagsubaybay"
     }
+  },
+  "codingPlans": {
+    "title": "Mga Coding Plan",
+    "profileSubtitle": "Tingnan ang iyong mga subscription sa Coding Plan",
+    "intro": "Mga plan ng provider na binabayaran gamit ang Kilo Credits.",
+    "emptyTitle": "Walang Coding Plan",
+    "emptyDescription": "Lalabas dito ang mga Coding Plan na sinusubscribe mo.",
+    "sectionLive": "Mga aktibong plan",
+    "sectionEnded": "Mga natapos na plan",
+    "statusCanceled": "Nakansela",
+    "priceMonthly": "{{amount}} bawat buwan",
+    "priceForDays": "{{amount}} bawat {{days}} araw",
+    "billingDateEndedAt": "Natapos noong",
+    "billingDateGraceExpires": "Magtatapos ang grace",
+    "billingDateAccessEnds": "Magtatapos ang access",
+    "billingDateRenewsAt": "Mag-renew sa",
+    "attentionPastDue": "Kailangan ang pag-recover ng bayad bago ang {{date}}.",
+    "attentionPendingCancellation": "Mananatiling aktibo ang access hanggang {{date}}.",
+    "staleRefresh": "Hindi ma-refresh ang iyong mga Coding Plan."
   }
 }

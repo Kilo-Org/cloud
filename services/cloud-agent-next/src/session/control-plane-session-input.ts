@@ -1,4 +1,3 @@
-import { byocVercelOwnerFields, VERCEL_BYOC_REQUIRED_MESSAGE } from '../byoc/vercel-owner.js';
 /**
  * Worker-side projections from the public grouped create/send inputs onto the
  * control-plane V2 Durable Object RPCs.
@@ -12,8 +11,8 @@ import { byocVercelOwnerFields, VERCEL_BYOC_REQUIRED_MESSAGE } from '../byoc/ver
 import {
   getAwsEc2AllocationInstanceType,
   getSandboxAllocationInstance,
-  getSandboxAllocationResources,
 } from '@kilocode/worker-utils/sandbox-allocation';
+import { byocOwnerFields } from '../byoc/owner.js';
 import { AWS_EC2_INSTANCE_TYPE } from '@kilocode/worker-utils/aws-ec2';
 import type { ControlPlanePromptPayload } from '../shared/control-plane-protocol.js';
 import type { ControlPlaneSandboxSelection } from '../control-plane/session/sandbox-selection.js';
@@ -22,7 +21,10 @@ import type {
   ExecutionTurnSubmission,
   SessionFinalization,
 } from '../execution/types.js';
-import type { SessionMetadata } from '../persistence/session-metadata.js';
+import {
+  VERCEL_RUNTIME_RETIRED_MESSAGE,
+  type SessionMetadata,
+} from '../persistence/session-metadata.js';
 import type { Env, SandboxId } from '../types.js';
 import type { SessionId } from '../types/ids.js';
 import { buildSandboxBillingInput } from '../container-usage-context.js';
@@ -216,7 +218,7 @@ export function buildControlPlaneSandboxSelection(
   const binding = metadata.workspace?.sandboxProviderBinding;
   const byoc =
     binding && 'source' in binding && binding.source.kind === 'byoc'
-      ? { ...byocVercelOwnerFields(binding.source), credentialId: binding.source.credentialId }
+      ? { ...byocOwnerFields(binding.source), credentialId: binding.source.credentialId }
       : undefined;
   const egress = {
     ...(metadata.workspace?.egressMode === undefined
@@ -229,17 +231,8 @@ export function buildControlPlaneSandboxSelection(
       ? {}
       : { egressAudit: metadata.workspace.egressAudit }),
   };
-  if (provider === 'vercel') {
-    if (!byoc) throw new ControlPlaneRegistrationError(VERCEL_BYOC_REQUIRED_MESSAGE);
-    const resources = getSandboxAllocationResources(allocation ?? 'vercel-small');
-    return {
-      provider,
-      configuration: resources === undefined ? { provider } : { provider, resources },
-      byoc,
-      ...(sandboxKind ? { sandboxKind } : {}),
-      ...egress,
-    };
-  }
+  if (provider === 'vercel')
+    throw new ControlPlaneRegistrationError(VERCEL_RUNTIME_RETIRED_MESSAGE);
   if (provider === 'aws-ec2') {
     if (!byoc) throw new ControlPlaneRegistrationError('AWS requires a customer connection');
     const instanceType = getAwsEc2AllocationInstanceType(allocation);

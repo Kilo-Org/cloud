@@ -1,6 +1,15 @@
 import { generateKeyPairSync } from 'node:crypto';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import {
+  aadBoundEnvelopeSchema,
+  anyEncryptedEnvelopeSchema,
+  bindEnvelopeAad,
+  buildAgentEnvVarAad,
+  buildAgentNetworkSecretAad,
+  buildAgentProfileMcpSecretAad,
+  buildAgentProfileNetworkSecretAad,
+  buildAgentProfileVarAad,
+  buildAwsEc2PutSecretAad,
   classifyEnvelope,
   createGcpKmsDecrypter,
   createGcpKmsEncrypter,
@@ -13,7 +22,7 @@ import {
   isLegacyRsaEnvelope,
   parseGcpKmsEnvelope,
   parseRetryAfterMs,
-  type GcpKmsCommonOptions,
+  type GcpFederatedBinding,
   type GcpKmsDekCacheOptions,
   type GcpKmsEnvelope,
 } from './gcp-kms';
@@ -41,7 +50,8 @@ type KmsCall = {
   operation: 'encrypt' | 'decrypt';
   name: string;
   body: Record<string, string>;
-  authorization: string;
+  authorization: string | null;
+  redirect: RequestInit['redirect'];
 };
 
 type KmsOverride = (call: KmsCall) => Response | undefined | Promise<Response | undefined>;
@@ -153,7 +163,8 @@ function createKmsMock(): KmsMock {
       operation,
       name,
       body,
-      authorization: new Headers(init?.headers).get('authorization') ?? '',
+      authorization: new Headers(init?.headers).get('authorization'),
+      redirect: init?.redirect,
     };
     calls.push(call);
 
@@ -210,14 +221,24 @@ function tokenSource() {
   return async () => ({ accessToken: ACCESS_TOKEN, expiresAt: Date.now() + 3_600_000 });
 }
 
-function encrypter(mock: KmsMock, overrides: Partial<GcpKmsCommonOptions> = {}) {
+function encrypter(mock: KmsMock) {
   return createGcpKmsEncrypter({
     keyName: KEY_NAME,
     getAccessToken: tokenSource(),
     fetch: mock.fetch,
     baseRetryDelayMs: 0,
-    ...overrides,
   });
+}
+
+/** A `Fetcher` stand-in that, like workerd, refuses a call detached from its binding. */
+function federatedBinding(mock: KmsMock): GcpFederatedBinding {
+  const binding: GcpFederatedBinding = {
+    fetch(input, init) {
+      if (this !== binding) throw new TypeError('Illegal invocation');
+      return mock.fetch(input, init);
+    },
+  };
+  return binding;
 }
 
 function decrypter(mock: KmsMock, options: { dekCache?: GcpKmsDekCacheOptions } = {}) {
@@ -360,6 +381,73 @@ describe('GCP KMS envelope round trip', () => {
     await expect(encrypter(mock).encrypt(value, aad)).rejects.toBeInstanceOf(
       GcpKmsConfigurationError
     );
+    expect(mock.calls).toHaveLength(0);
+  });
+});
+
+describe('prepared seal', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  test('wraps before sealing, then seals with no Cloud KMS call', async () => {
+    const mock = createKmsMock();
+    const prepared = await encrypter(mock).prepareSeal(AAD);
+    expect(mock.calls.map(call => call.operation)).toEqual(['encrypt']);
+
+    const raw = await prepared.seal('secret-token');
+
+    expect(mock.calls).toHaveLength(1);
+    expect(parseGcpKmsEnvelope(raw).kmsKeyVersionName).toBe(KEY_VERSION);
+    await expect(decrypter(mock).decrypt(raw, AAD)).resolves.toBe('secret-token');
+    await expect(decrypter(mock).decrypt(raw, `${AAD}:other`)).rejects.toBeInstanceOf(
+      GcpKmsRejectedError
+    );
+  });
+
+  test('is one-shot: a second seal or a seal after wipe throws', async () => {
+    const mock = createKmsMock();
+    const sealedOnce = await encrypter(mock).prepareSeal(AAD);
+    await sealedOnce.seal('first');
+    await expect(sealedOnce.seal('second')).rejects.toBeInstanceOf(GcpKmsConfigurationError);
+
+    const wiped = await encrypter(mock).prepareSeal(AAD);
+    wiped.wipe();
+    await expect(wiped.seal('late')).rejects.toBeInstanceOf(GcpKmsConfigurationError);
+  });
+
+  test('zeroes the DEK after seal and after wipe', async () => {
+    const mock = createKmsMock();
+    const getRandomValues = vi.spyOn(crypto, 'getRandomValues');
+
+    const sealed = await encrypter(mock).prepareSeal(AAD);
+    const sealedDek = getRandomValues.mock.calls[0]?.[0] as Uint8Array;
+    expect(sealedDek).toHaveLength(32);
+    expect(sealedDek.some(byte => byte !== 0)).toBe(true);
+    await sealed.seal('secret-token');
+    expect(sealedDek.every(byte => byte === 0)).toBe(true);
+
+    getRandomValues.mockClear();
+    const wiped = await encrypter(mock).prepareSeal(AAD);
+    const wipedDek = getRandomValues.mock.calls[0]?.[0] as Uint8Array;
+    expect(wipedDek.some(byte => byte !== 0)).toBe(true);
+    wiped.wipe();
+    expect(wipedDek.every(byte => byte === 0)).toBe(true);
+  });
+
+  test('zeroes the DEK and returns no handle when Cloud KMS refuses the wrap', async () => {
+    const mock = createKmsMock();
+    mock.setOverride(() => json({ error: { code: 403 } }, 403));
+    const getRandomValues = vi.spyOn(crypto, 'getRandomValues');
+
+    await expect(encrypter(mock).prepareSeal(AAD)).rejects.toBeInstanceOf(GcpKmsAuthError);
+    const dek = getRandomValues.mock.calls[0]?.[0] as Uint8Array;
+    expect(dek.every(byte => byte === 0)).toBe(true);
+  });
+
+  test('rejects an empty AAD before any KMS call', async () => {
+    const mock = createKmsMock();
+    await expect(encrypter(mock).prepareSeal('')).rejects.toBeInstanceOf(GcpKmsConfigurationError);
     expect(mock.calls).toHaveLength(0);
   });
 });
@@ -584,6 +672,30 @@ describe('Cloud KMS error handling', () => {
     await expect(decrypter(mock).decrypt(raw, AAD)).resolves.toBe('value');
   });
 
+  test('calls the default global fetch without a receiver', async () => {
+    const mock = createKmsMock();
+    vi.stubGlobal(
+      'fetch',
+      function (this: unknown, input: string | URL | Request, init?: RequestInit) {
+        if (this !== undefined && this !== globalThis) throw new TypeError('Illegal invocation');
+        return mock.fetch(input, init);
+      }
+    );
+    try {
+      const raw = await createGcpKmsEncrypter({
+        keyName: KEY_NAME,
+        getAccessToken: tokenSource(),
+        baseRetryDelayMs: 0,
+        maxAttempts: 1,
+      }).encrypt('value', AAD);
+
+      expect(mock.calls).toHaveLength(1);
+      await expect(decrypter(mock).decrypt(raw, AAD)).resolves.toBe('value');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   test('retries a response body that cannot be read', async () => {
     const mock = createKmsMock();
     const broken = {
@@ -721,6 +833,125 @@ describe('Cloud KMS error handling', () => {
     );
 
     await expect(encrypter(mock).encrypt('value', AAD)).rejects.toBeInstanceOf(GcpKmsFormatError);
+  });
+});
+
+describe('Cloudflare federated binding', () => {
+  function federatedEncrypter(mock: KmsMock, maxAttempts?: number) {
+    return createGcpKmsEncrypter({
+      keyName: KEY_NAME,
+      federatedBinding: federatedBinding(mock),
+      baseRetryDelayMs: 0,
+      maxAttempts,
+    });
+  }
+
+  function throwFederated(mock: KmsMock, message: string) {
+    mock.setOverride(() => {
+      throw new Error(message);
+    });
+  }
+
+  test('round-trips without an Authorization header and with manual redirects', async () => {
+    const mock = createKmsMock();
+    const binding = federatedBinding(mock);
+
+    const raw = await createGcpKmsEncrypter({
+      keyName: KEY_NAME,
+      federatedBinding: binding,
+    }).encrypt('secret-token', AAD);
+    const decrypt = createGcpKmsDecrypter({ keyName: KEY_NAME, federatedBinding: binding });
+
+    await expect(decrypt.decrypt(raw, AAD)).resolves.toBe('secret-token');
+    expect(mock.calls.map(call => call.operation)).toEqual(['encrypt', 'decrypt']);
+    for (const call of mock.calls) {
+      expect(call.authorization).toBeNull();
+      expect(call.redirect).toBe('manual');
+    }
+  });
+
+  test('requires exactly one credential path and no separate fetch', () => {
+    const mock = createKmsMock();
+    const binding = federatedBinding(mock);
+    const both = { keyName: KEY_NAME, getAccessToken: tokenSource(), federatedBinding: binding };
+    const neither = { keyName: KEY_NAME };
+    const bindingWithFetch = { keyName: KEY_NAME, federatedBinding: binding, fetch: mock.fetch };
+
+    // @ts-expect-error getAccessToken and federatedBinding are mutually exclusive
+    expect(() => createGcpKmsEncrypter(both)).toThrow(GcpKmsConfigurationError);
+    // @ts-expect-error one credential path is required
+    expect(() => createGcpKmsDecrypter(neither)).toThrow(GcpKmsConfigurationError);
+    // @ts-expect-error the binding is the transport
+    expect(() => createGcpKmsEncrypter(bindingWithFetch)).toThrow(GcpKmsConfigurationError);
+  });
+
+  test.each([
+    'gcp_exchange_denied',
+    'gcp_impersonation_denied',
+    'gcp_delegation_denied',
+    'gcp_identity_provider_invalid',
+    'gcp_some_other_error',
+  ])('does not retry %s and reports the auth kind', async code => {
+    const mock = createKmsMock();
+    throwFederated(mock, `${code}: Google refused the federated credential`);
+
+    const error = await captureRejection(federatedEncrypter(mock).encrypt('value', AAD));
+
+    expect(error).toBeInstanceOf(GcpKmsAuthError);
+    expect(error).toMatchObject({ retryable: false, message: expect.stringContaining(code) });
+    expect(mock.calls).toHaveLength(1);
+  });
+
+  test.each(['gcp_host_not_allowed', 'authorization_error'])(
+    'does not retry %s and reports the configuration kind',
+    async code => {
+      const mock = createKmsMock();
+      throwFederated(mock, `${code}: binding is not allowed to reach this host`);
+
+      const error = await captureRejection(federatedEncrypter(mock).encrypt('value', AAD));
+
+      expect(error).toBeInstanceOf(GcpKmsConfigurationError);
+      expect(error).toMatchObject({ retryable: false });
+      expect(mock.calls).toHaveLength(1);
+    }
+  );
+
+  test('retries gcp_unavailable and succeeds once the exchange recovers', async () => {
+    const mock = createKmsMock();
+    mock.setOverride(() => {
+      if (mock.calls.length === 1) throw new Error('gcp_unavailable: token exchange timed out');
+      return undefined;
+    });
+
+    const raw = await federatedEncrypter(mock).encrypt('value', AAD);
+
+    expect(mock.calls).toHaveLength(2);
+    await expect(decrypter(mock).decrypt(raw, AAD)).resolves.toBe('value');
+  });
+
+  test.each(['gcp_unavailable: token exchange timed out', 'Internal error'])(
+    'reports %s as transient after the bound',
+    async message => {
+      const mock = createKmsMock();
+      throwFederated(mock, message);
+
+      const error = await captureRejection(federatedEncrypter(mock, 2).encrypt('value', AAD));
+
+      expect(error).toBeInstanceOf(GcpKmsTransientError);
+      expect(error).toMatchObject({ retryable: true });
+      expect(mock.calls).toHaveLength(2);
+    }
+  );
+
+  test('classifies an HTTP 403 behind the binding like the token path', async () => {
+    const mock = createKmsMock();
+    mock.setOverride(() => new Response('{}', { status: 403 }));
+
+    const error = await captureRejection(federatedEncrypter(mock).encrypt('value', AAD));
+
+    expect(error).toBeInstanceOf(GcpKmsAuthError);
+    expect(error).toMatchObject({ status: 403, retryable: false });
+    expect(mock.calls).toHaveLength(1);
   });
 });
 
@@ -951,5 +1182,190 @@ describe('dual-read and envelope classification', () => {
         legacy: () => 'never',
       })
     ).rejects.toBeInstanceOf(GcpKmsFormatError);
+  });
+});
+
+describe('migrating-column envelope schemas', () => {
+  test('accepts a legacy RSA envelope and a KMS envelope, and nothing else', async () => {
+    const { publicKey } = createTestKeyPair();
+    const legacy = encryptWithPublicKey('legacy', publicKey);
+    const { envelope } = await sampleEnvelope(createKmsMock());
+
+    expect(anyEncryptedEnvelopeSchema.parse(legacy)).toEqual(legacy);
+    expect(anyEncryptedEnvelopeSchema.parse(envelope)).toEqual(envelope);
+    expect(anyEncryptedEnvelopeSchema.safeParse({ ...envelope, iv: 'AAAA' }).success).toBe(false);
+    expect(
+      anyEncryptedEnvelopeSchema.safeParse({ ...legacy, algorithm: 'rsa-aes-128-gcm' }).success
+    ).toBe(false);
+    expect(anyEncryptedEnvelopeSchema.safeParse({ scheme: GCP_KMS_ENVELOPE_SCHEME }).success).toBe(
+      false
+    );
+  });
+
+  test('binds the row AAD to a KMS envelope only', async () => {
+    const { publicKey } = createTestKeyPair();
+    const legacy = encryptWithPublicKey('legacy', publicKey);
+    const { envelope } = await sampleEnvelope(createKmsMock());
+    const aad = vi.fn(() => AAD);
+
+    expect(bindEnvelopeAad(legacy, aad)).toBe(legacy);
+    expect(aad).not.toHaveBeenCalled();
+
+    const bound = bindEnvelopeAad(envelope, aad);
+    expect(bound).toEqual({ ...envelope, aad: AAD });
+    expect(aadBoundEnvelopeSchema.parse(bound)).toEqual(bound);
+    expect(aadBoundEnvelopeSchema.parse(legacy)).toEqual(legacy);
+  });
+
+  test('refuses a KMS envelope that travels without its AAD', async () => {
+    const { envelope } = await sampleEnvelope(createKmsMock());
+    expect(aadBoundEnvelopeSchema.safeParse(envelope).success).toBe(false);
+    expect(aadBoundEnvelopeSchema.safeParse({ ...envelope, aad: '' }).success).toBe(false);
+  });
+
+  test('a bound envelope opens with its carried AAD and fails under another row AAD', async () => {
+    const mock = createKmsMock();
+    const aad = buildAgentEnvVarAad(
+      { type: 'organization', id: '11111111-1111-4111-8111-111111111111' },
+      'API_TOKEN'
+    );
+    const { envelope } = await sampleEnvelope(mock, 'env-secret', aad);
+    const bound = aadBoundEnvelopeSchema.parse(bindEnvelopeAad(envelope, () => aad));
+    if (!('aad' in bound)) throw new Error('Expected a bound KMS envelope');
+    const { aad: carried, ...stored } = bound;
+
+    await expect(decrypter(mock).decrypt(stored, carried)).resolves.toBe('env-secret');
+    await expect(
+      decrypter(mock).decrypt(
+        stored,
+        buildAgentEnvVarAad(
+          { type: 'organization', id: '22222222-2222-4222-8222-222222222222' },
+          'API_TOKEN'
+        )
+      )
+    ).rejects.toBeInstanceOf(GcpKmsRejectedError);
+  });
+});
+
+describe('Wave 2 AAD builders', () => {
+  const environmentId = '11111111-1111-4111-8111-111111111111';
+  const organization = { type: 'organization', id: environmentId } as const;
+  const user = { type: 'user', id: 'oauth/google:123' } as const;
+  const profileId = '22222222-2222-4222-8222-222222222222';
+  const serverId = '33333333-3333-4333-8333-333333333333';
+  const parameter =
+    '/kilo/44444444-4444-4444-8444-444444444444/secrets/55555555-5555-4555-8555-555555555555';
+
+  test('builds the canonical row-identity strings', () => {
+    expect(buildAgentEnvVarAad(organization, 'API_TOKEN')).toBe(
+      `agent-env-var:v1:organization:${environmentId}:API_TOKEN`
+    );
+    expect(buildAgentEnvVarAad(user, 'API_TOKEN')).toBe(
+      'agent-env-var:v1:user:oauth/google:123:API_TOKEN'
+    );
+    expect(buildAgentNetworkSecretAad(organization, 'NPM_TOKEN')).toBe(
+      `agent-network-secret:v1:organization:${environmentId}:NPM_TOKEN`
+    );
+    expect(buildAgentProfileVarAad(profileId, 'API_TOKEN')).toBe(
+      `agent-profile-var:v1:${profileId}:API_TOKEN`
+    );
+    expect(buildAgentProfileNetworkSecretAad(profileId, 'NPM_TOKEN')).toBe(
+      `agent-profile-network-secret:v1:${profileId}:NPM_TOKEN`
+    );
+    expect(buildAgentProfileMcpSecretAad(profileId, serverId, 'headers', 'Authorization')).toBe(
+      `agent-profile-mcp:v1:${profileId}:${serverId}:headers:Authorization`
+    );
+    expect(buildAgentProfileMcpSecretAad(profileId, serverId, 'environment', 'API_KEY')).toBe(
+      `agent-profile-mcp:v1:${profileId}:${serverId}:environment:API_KEY`
+    );
+    expect(buildAwsEc2PutSecretAad(environmentId, parameter)).toBe(
+      `aws-ec2-put-secret:v1:${environmentId}:${parameter}`
+    );
+    expect(buildAwsEc2PutSecretAad('user:oauth/google:123', parameter)).toBe(
+      `aws-ec2-put-secret:v1:user:oauth/google:123:${parameter}`
+    );
+  });
+
+  test('binds uuid segments in lowercase, as PostgreSQL reads them back', () => {
+    const upperOrganization = {
+      type: 'organization',
+      id: 'AbCdEf01-1111-4111-8111-11111111ABCD',
+    } as const;
+    const lowerOrganization = {
+      type: 'organization',
+      id: 'abcdef01-1111-4111-8111-11111111abcd',
+    } as const;
+    const upperProfile = 'ABCDEF02-2222-4222-8222-22222222ABCD';
+    const upperServer = 'AbCdEf03-3333-4333-8333-33333333aBcD';
+
+    expect(buildAgentEnvVarAad(upperOrganization, 'API_TOKEN')).toBe(
+      buildAgentEnvVarAad(lowerOrganization, 'API_TOKEN')
+    );
+    expect(buildAgentNetworkSecretAad(upperOrganization, 'NPM_TOKEN')).toBe(
+      buildAgentNetworkSecretAad(lowerOrganization, 'NPM_TOKEN')
+    );
+    expect(buildAgentProfileVarAad(upperProfile, 'API_TOKEN')).toBe(
+      buildAgentProfileVarAad(upperProfile.toLowerCase(), 'API_TOKEN')
+    );
+    expect(buildAgentProfileNetworkSecretAad(upperProfile, 'NPM_TOKEN')).toBe(
+      buildAgentProfileNetworkSecretAad(upperProfile.toLowerCase(), 'NPM_TOKEN')
+    );
+    expect(
+      buildAgentProfileMcpSecretAad(upperProfile, upperServer, 'headers', 'Authorization')
+    ).toBe(
+      `agent-profile-mcp:v1:${upperProfile.toLowerCase()}:${upperServer.toLowerCase()}:headers:Authorization`
+    );
+    // Keys and leaves are names, not ids: their case is kept.
+    expect(buildAgentProfileVarAad(upperProfile, 'api_token')).not.toBe(
+      buildAgentProfileVarAad(upperProfile, 'API_TOKEN')
+    );
+  });
+
+  test('keeps the case of a user id, which is case-sensitive text', () => {
+    expect(buildAgentEnvVarAad({ type: 'user', id: 'oauth/google:AbC' }, 'API_TOKEN')).toBe(
+      'agent-env-var:v1:user:oauth/google:AbC:API_TOKEN'
+    );
+    expect(buildAgentEnvVarAad({ type: 'user', id: 'User-ABC' }, 'API_TOKEN')).not.toBe(
+      buildAgentEnvVarAad({ type: 'user', id: 'user-abc' }, 'API_TOKEN')
+    );
+  });
+
+  test('distinct row identities never share an AAD', () => {
+    expect(buildAgentEnvVarAad(organization, 'A')).not.toBe(
+      buildAgentProfileVarAad(environmentId, 'A')
+    );
+    expect(buildAgentEnvVarAad(organization, 'A')).not.toBe(
+      buildAgentNetworkSecretAad(organization, 'A')
+    );
+    expect(buildAgentEnvVarAad(organization, 'A')).not.toBe(
+      buildAgentEnvVarAad({ type: 'user', id: environmentId }, 'A')
+    );
+    expect(buildAgentProfileMcpSecretAad(profileId, serverId, 'environment', 'A')).not.toBe(
+      buildAgentProfileMcpSecretAad(profileId, serverId, 'headers', 'A')
+    );
+  });
+
+  test.each([
+    ['an empty owner id', () => buildAgentEnvVarAad({ type: 'user', id: '' }, 'KEY')],
+    ['an empty key', () => buildAgentNetworkSecretAad(organization, '')],
+    ['a colon in the key', () => buildAgentEnvVarAad(organization, 'A:B')],
+    [
+      'an unknown owner type',
+      () =>
+        buildAgentEnvVarAad(
+          JSON.parse('{"type":"team","id":"x"}') as { type: 'user'; id: string },
+          'KEY'
+        ),
+    ],
+    ['a colon in the profile id', () => buildAgentProfileVarAad('a:b', 'KEY')],
+    [
+      'a colon in the server id',
+      () => buildAgentProfileMcpSecretAad(profileId, 'a:b', 'headers', 'X'),
+    ],
+    ['an empty leaf', () => buildAgentProfileMcpSecretAad(profileId, serverId, 'headers', '')],
+    ['an empty owner key', () => buildAwsEc2PutSecretAad('', parameter)],
+    ['a colon in the parameter name', () => buildAwsEc2PutSecretAad(environmentId, 'a:b')],
+  ])('rejects %s', (_label, build) => {
+    expect(build).toThrow(GcpKmsFormatError);
   });
 });

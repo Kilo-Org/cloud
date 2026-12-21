@@ -28,13 +28,23 @@ export type CodeReviewPublicationObservation =
       previousSummaryObserved: boolean | null;
     };
 
-const COUNCIL_VERDICT_BLOCK_PATTERN = new RegExp(
-  `${COUNCIL_VERDICT_BLOCK_START}[\\s\\S]*?${COUNCIL_VERDICT_BLOCK_END}`,
-  'g'
-);
+function stripCouncilVerdictBlocks(body: string): string {
+  let result = '';
+  let cursor = 0;
+  while (true) {
+    const start = body.indexOf(COUNCIL_VERDICT_BLOCK_START, cursor);
+    if (start === -1) break;
+    const end = body.indexOf(COUNCIL_VERDICT_BLOCK_END, start + COUNCIL_VERDICT_BLOCK_START.length);
+    if (end === -1) break;
+    result += body.slice(cursor, start);
+    cursor = end + COUNCIL_VERDICT_BLOCK_END.length;
+  }
+  if (cursor === 0) return body;
+  return result + body.slice(cursor);
+}
 
 function normalizeSummaryBody(body: string): string {
-  return getCurrentReviewSummaryForContext(body.replace(COUNCIL_VERDICT_BLOCK_PATTERN, '')).trim();
+  return getCurrentReviewSummaryForContext(stripCouncilVerdictBlocks(body)).trim();
 }
 
 export function classifyCodeReviewPublication(
@@ -88,7 +98,7 @@ export function classifyCodeReviewPublication(
  */
 function currentSummarySection(body: string): string {
   return stripReviewSummaryFooter(
-    stripReviewSummaryHistory(body.replace(COUNCIL_VERDICT_BLOCK_PATTERN, ''))
+    stripReviewSummaryHistory(stripCouncilVerdictBlocks(body))
   ).trim();
 }
 

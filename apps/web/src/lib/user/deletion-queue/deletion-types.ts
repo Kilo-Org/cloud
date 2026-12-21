@@ -1,4 +1,9 @@
-import type { UserDeletionStepKey, UserDeletionTaskProgress } from '@kilocode/db/schema-types';
+import {
+  UserDeletionRequestStatus,
+  UserDeletionStepStatus,
+  type UserDeletionStepKey,
+  type UserDeletionTaskProgress,
+} from '@kilocode/db/schema-types';
 import { ACTIVE_DELETION_REQUEST_STATUSES } from '@kilocode/web-shared/lib/user/account-status';
 
 export type DeletionHandlerContinue = {
@@ -69,10 +74,31 @@ export type DeletionPreflightOutcome =
   | { kind: 'needs_attention'; errorCode: string }
   | { kind: 'skipped'; reason: 'not_found' | 'not_pending' | 'already_blocked' };
 
+export const DELETION_QUEUE_TAB_VALUES = [
+  'open',
+  'needs_attention',
+  'rate_limited',
+  'in_progress',
+  'completed',
+  'cancelled',
+] as const;
+
+export type DeletionQueueTab = (typeof DELETION_QUEUE_TAB_VALUES)[number];
+
 export const SUCCESSFUL_TASK_STATUSES = [
-  'succeeded',
-  'not_applicable',
-  'manually_verified',
+  UserDeletionStepStatus.Succeeded,
+  UserDeletionStepStatus.NotApplicable,
+  UserDeletionStepStatus.ManuallyVerified,
+] as const;
+
+export const ATTENTION_TASK_STATUSES = [
+  UserDeletionStepStatus.NeedsAttention,
+  UserDeletionStepStatus.ManualActionRequired,
+] as const;
+
+export const TERMINAL_REQUEST_STATUSES = [
+  UserDeletionRequestStatus.Completed,
+  UserDeletionRequestStatus.Cancelled,
 ] as const;
 
 /**
@@ -83,5 +109,40 @@ export const SUCCESSFUL_TASK_STATUSES = [
  * surfaces cannot disagree.
  */
 export const ACTIVE_REQUEST_STATUSES = ACTIVE_DELETION_REQUEST_STATUSES;
+
+const USER_DELETION_REQUEST_STATUS_SET: ReadonlySet<string> = new Set(
+  Object.values(UserDeletionRequestStatus)
+);
+const USER_DELETION_STEP_STATUS_SET: ReadonlySet<string> = new Set(
+  Object.values(UserDeletionStepStatus)
+);
+const ACTIVE_REQUEST_STATUS_SET: ReadonlySet<string> = new Set(ACTIVE_REQUEST_STATUSES);
+const TERMINAL_REQUEST_STATUS_SET: ReadonlySet<string> = new Set(TERMINAL_REQUEST_STATUSES);
+const SUCCESSFUL_TASK_STATUS_SET: ReadonlySet<string> = new Set(SUCCESSFUL_TASK_STATUSES);
+const ATTENTION_TASK_STATUS_SET: ReadonlySet<string> = new Set(ATTENTION_TASK_STATUSES);
+
+export function isUserDeletionRequestStatus(value: unknown): value is UserDeletionRequestStatus {
+  return typeof value === 'string' && USER_DELETION_REQUEST_STATUS_SET.has(value);
+}
+
+export function isUserDeletionStepStatus(value: unknown): value is UserDeletionStepStatus {
+  return typeof value === 'string' && USER_DELETION_STEP_STATUS_SET.has(value);
+}
+
+export function isActiveRequestStatus(status: string): boolean {
+  return ACTIVE_REQUEST_STATUS_SET.has(status);
+}
+
+export function isTerminalRequestStatus(status: string): boolean {
+  return TERMINAL_REQUEST_STATUS_SET.has(status);
+}
+
+export function isSuccessfulTaskStatus(status: string): boolean {
+  return SUCCESSFUL_TASK_STATUS_SET.has(status);
+}
+
+export function isAttentionTaskStatus(status: string): boolean {
+  return ATTENTION_TASK_STATUS_SET.has(status);
+}
 
 export const DUPLICATE_OF_ACTIVE_REQUEST_ATTENTION_CODE = 'duplicate_of_active_request';

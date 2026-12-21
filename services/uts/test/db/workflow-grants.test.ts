@@ -1,11 +1,21 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { AuditEventSchema } from '@kilocode/sts-contracts';
+import { AuditEventSchema, LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import {
   BITBUCKET_CODE_REVIEW_SCOPES,
+  SANDBOX_V1_SCOPES,
+  UTS_ENDPOINTS,
+  UTS_FACTORY_WORKFLOW_VERIFY_PATH,
+  UTS_SANDBOX_WORKLOAD,
+  UTS_WORKFLOW_TOKENS_PATH,
+  UTS_WORKFLOW_TOKEN_MINT_SCOPE,
+  WorkflowTokenResponseSchema,
+  readSandboxV1Allowlist,
   deriveMigratedGitForgeGrantId,
+  utsScopeEntry,
 } from '@kilocode/uts-contracts';
+import { decodeJwt, exportJWK, generateKeyPair, SignJWT } from 'jose';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
@@ -19,12 +29,19 @@ import {
 } from '../../src/bff/store';
 import { IdentityStore } from '../../src/db/client';
 import { workflowGrants } from '../../src/db/schema';
+import { newExchangeWindows } from '../../src/exchange/limits';
+import { deployedStsCallers } from '../../src/sts-callers';
+import {
+  handleFactoryWorkflowVerifyRequest,
+  handleWorkflowTokenRequest,
+  type WorkflowTokenDeps,
+} from '../../src/workflow-grants/routes';
 import {
   type WorkflowGrantStore,
   identityStoreWorkflowGrants,
 } from '../../src/workflow-grants/store';
 import { TestDatabase, insertAccount, insertBrowserSession } from './harness';
-import { AuthorityFixture, type OrgRole } from './sso-stub';
+import { AuthorityFixture, type OrgRole, unavailableOrgsDirectory } from './sso-stub';
 
 /** The in-memory organization authority each store in this file reads. */
 const authorityFixture = new AuthorityFixture();
@@ -379,6 +396,405 @@ describe('uts.create_workflow_grant', () => {
         })
       ).outcome
     ).toBe('org_denied');
+  });
+});
+
+describe('Factory grant binding', () => {
+  const factory = {
+    workspaceId: randomUUID(),
+    workflowId: randomUUID(),
+    activationVersion: randomUUID(),
+    repository: 'kilo-org/fixture',
+  };
+
+  async function enroll({ requireSso = false } = {}) {
+    const orgId = randomUUID();
+    const accountId = await insertAccount(owner);
+    authorityFixture.member(accountId, orgId, 'member');
+    const session = await sessionFor(accountId);
+    if (requireSso) {
+      authorityFixture.policy(orgId, 'required').domain(orgId, 'factory.example.com');
+      const connection = authorityFixture.connection(orgId, {
+        workosConnectionId: `conn_${randomUUID()}`,
+        workosOrganizationId: `org_${randomUUID()}`,
+      });
+      await owner.query(
+        "UPDATE uts.browser_sessions SET amr = '{sso}', handle_amr = '{sso}', sso_connection_id = $2, sso_organization_id = $3, selected_sso_activation = $4 WHERE id = $1",
+        [
+          session.sessionId,
+          connection.workosConnectionId,
+          connection.workosOrganizationId,
+          connection.selectedSsoActivation,
+        ]
+      );
+    }
+    const auth = { environment, handleHash: sha256(session.handle), assertion: assertion() };
+    const sandboxV1EnabledIds = readSandboxV1Allowlist(orgId);
+    const consent = {
+      ...auth,
+      purpose: 'factory-workflow',
+      requestingWorkload: 'factory',
+      scopes: [SANDBOX_V1_SCOPES.use],
+      orgId,
+      factory,
+      idempotencyKey: randomUUID(),
+      sandboxV1EnabledIds,
+    };
+    const result = await grants.create(consent);
+    if (result.outcome !== 'created') throw new Error(`Factory consent: ${result.outcome}`);
+    const { grantId } = result;
+    const verify = { environment, sandboxV1EnabledIds, grantId, accountId, orgId };
+    const mint = {
+      environment,
+      sandboxV1EnabledIds,
+      grantId,
+      workload: 'factory',
+      scope: SANDBOX_V1_SCOPES.use,
+      purposes: ['factory-workflow'],
+      lifetimeSeconds: 300,
+    };
+    return {
+      consent,
+      mint,
+      verify,
+      management: { ...verify, idempotencyKey: consent.idempotencyKey, factory },
+    };
+  }
+
+  it('serializes exact consent retries across sessions without creating a second grant or audit event', async () => {
+    const { consent, verify } = await enroll();
+    const otherSession = await sessionFor(verify.accountId);
+    const other = identityStoreWorkflowGrants(
+      new IdentityStore(await db.connect('uts_app_a')),
+      authorityFixture.ports
+    );
+    const raced = await Promise.all([
+      grants.create({ ...consent, assertion: assertion() }),
+      other.create({ ...consent, handleHash: sha256(otherSession.handle), assertion: assertion() }),
+    ]);
+    expect(raced).toEqual(Array(2).fill({ outcome: 'created', grantId: verify.grantId }));
+    expect(await grants.create(consent)).toEqual({ outcome: 'assertion_replay' });
+    const otherOrg = randomUUID();
+    authorityFixture.member(verify.accountId, otherOrg, 'member');
+    for (const edit of [
+      { factory: { ...factory, repository: 'kilo-org/changed' } },
+      { factory: { ...factory, activationVersion: randomUUID() } },
+      { orgId: otherOrg, sandboxV1EnabledIds: readSandboxV1Allowlist(otherOrg) },
+    ]) {
+      expect(await grants.create({ ...consent, ...edit, assertion: assertion() })).toEqual({
+        outcome: 'consent_conflict',
+      });
+    }
+    expect(
+      (await auditRows(verify.accountId)).filter(
+        row => row.type === 'ai.kilo.uts.workflow_grant.created'
+      )
+    ).toHaveLength(1);
+  });
+
+  it('recovers the exact consent after sign-out and revokes it even after authority or rollout removal', async () => {
+    const { consent, mint, verify, management } = await enroll();
+    await sessions.end({ environment, handleHash: consent.handleHash, assertion: assertion() });
+    expect(await grants.recoverFactory(management)).toBe(verify.grantId);
+    for (const edit of [
+      { accountId: 'different-user' },
+      { orgId: randomUUID() },
+      { factory: { ...factory, workspaceId: randomUUID() } },
+      { factory: { ...factory, workflowId: randomUUID() } },
+      { factory: { ...factory, activationVersion: randomUUID() } },
+      { factory: { ...factory, repository: 'kilo-org/different' } },
+      { environment: 'production' as const },
+    ]) {
+      expect(await grants.recoverFactory({ ...management, ...edit })).toBeNull();
+      expect(await grants.revokeFactory({ ...management, ...edit })).toBeNull();
+    }
+    expect(await grants.verifyFactory(verify)).toEqual(factory);
+    authorityFixture.removeMember(verify.accountId, verify.orgId);
+    expect(await grants.recoverFactory(management)).toBeNull();
+    const retirement = { ...management, sandboxV1EnabledIds: undefined };
+    const entries = await grants.revokeFactory(retirement);
+    expect(entries).toMatchObject([{ kind: 'workflow_grant', id: verify.grantId }]);
+    expect(await grants.revokeFactory(retirement)).toEqual(entries);
+    expect(await grants.verifyFactory(verify)).toBeNull();
+    expect(await grants.mint(mint)).toEqual({ outcome: 'grant_inactive' });
+    authorityFixture.member(verify.accountId, verify.orgId, 'member');
+    const { handle } = await sessionFor(verify.accountId);
+    expect(
+      await grants.create({ ...consent, handleHash: sha256(handle), assertion: assertion() })
+    ).toEqual({ outcome: 'consent_conflict' });
+    expect(
+      (await auditRows(verify.accountId)).filter(
+        row => row.type === 'ai.kilo.uts.workflow_grant.revoked'
+      )
+    ).toHaveLength(1);
+  });
+
+  it('fences a missing receipt before a delayed create can issue it', async () => {
+    const { consent, mint, verify, management } = await enroll();
+    const idempotencyKey = randomUUID();
+    const cancelled = { ...management, idempotencyKey };
+    const entries = await grants.revokeFactory(cancelled);
+    expect(entries).toMatchObject([{ kind: 'workflow_grant', id: expect.any(String) }]);
+    const grantId = entries?.[0]?.id;
+    if (!grantId) throw new Error('Missing cancelled consent receipt');
+    expect(grantId).not.toBe(verify.grantId);
+    expect(await grants.revokeFactory(cancelled)).toEqual(entries);
+    expect(await grants.recoverFactory(cancelled)).toBeNull();
+    expect(await grants.verifyFactory({ ...verify, grantId })).toBeNull();
+    expect(await grants.mint({ ...mint, grantId })).toEqual({ outcome: 'grant_inactive' });
+    expect(await grants.create({ ...consent, idempotencyKey, assertion: assertion() })).toEqual({
+      outcome: 'consent_conflict',
+    });
+    expect(await grants.verifyFactory(verify)).toEqual(factory);
+    const creation = (await auditRows(verify.accountId)).filter(
+      row => row.type === 'ai.kilo.uts.workflow_grant.created'
+    );
+    expect(creation).toHaveLength(2);
+    expect(creation[1]?.event.data).toMatchObject({
+      actor: { kind: 'workload', id: 'web' },
+      attributes: { grantId, reason: 'consent_cancelled_before_issuance' },
+    });
+    expect(creation[1]?.event.data.attributes).not.toHaveProperty('sessionId');
+  });
+
+  it('mints and renews the same Factory grant after sign-out until device revocation', async () => {
+    const { consent, mint, verify } = await enroll();
+    const { accountId, orgId, grantId } = verify;
+    const app = await db.connect('uts_app_a');
+    await expect(
+      app.query('UPDATE uts.workflow_grants SET factory_binding = NULL WHERE id = $1', [grantId])
+    ).rejects.toMatchObject({ code: '42501' });
+    expect(
+      (await sessions.end({ environment, handleHash: consent.handleHash, assertion: assertion() }))
+        .outcome
+    ).toBe('ended');
+    expect(await grants.verifyFactory(verify)).toEqual(factory);
+    expect(await grants.verifyFactory({ ...verify, accountId: 'other' })).toBeNull();
+    expect(await grants.verifyFactory({ ...verify, orgId: randomUUID() })).toBeNull();
+    expect(
+      (await auditRows(accountId)).filter(row => row.type === 'ai.kilo.uts.workflow_token.issued')
+    ).toHaveLength(0);
+    for (const [request, outcome] of [
+      [{ ...mint, grantId: randomUUID() }, 'grant_inactive'],
+      [{ ...mint, scope: SANDBOX_V1_SCOPES.config }, 'scope_not_granted'],
+      [{ ...mint, workload: UTS_SANDBOX_WORKLOAD }, 'wrong_workload'],
+    ] as const) {
+      expect(await grants.mint(request)).toEqual({ outcome });
+    }
+    const endpoints = UTS_ENDPOINTS[environment];
+    const config: WorkflowTokenDeps['config'] = {
+      environment,
+      endpoints,
+      sandboxV1EnabledIds: mint.sandboxV1EnabledIds,
+      jurisdiction: 'none',
+      relyingParty: { rpId: 'localhost', origins: [endpoints.issuer], androidOrigins: [] },
+      managerBaseUrl: null,
+      loginRotation: { status: 'off' },
+    };
+    const stsKey = await generateKeyPair('EdDSA', { extractable: true });
+    const utsKey = await generateKeyPair('EdDSA');
+    const stsHeader = { alg: 'EdDSA', typ: 'at+jwt', kid: 'sts-factory-fixture' };
+    const stsJwk = {
+      ...(await exportJWK(stsKey.publicKey)),
+      alg: stsHeader.alg,
+      kid: stsHeader.kid,
+      use: 'sig',
+    };
+    const callers = deployedStsCallers(config, { waitUntil: () => {} }, () => async () => ({
+      body: { keys: [stsJwk] },
+      age: null,
+      oldestAge: null,
+    })).botTokenCallers;
+    const windows = newExchangeWindows();
+    const requestMint = async (id: string, workload: string | null = 'factory') => {
+      const now = Math.floor(Date.now() / 1000);
+      const headers = new Headers({ 'content-type': 'application/json' });
+      if (workload !== null) {
+        const token = await new SignJWT({
+          client_id: workload,
+          req: workload,
+          scope: UTS_WORKFLOW_TOKEN_MINT_SCOPE,
+          env: environment,
+        })
+          .setProtectedHeader(stsHeader)
+          .setIssuer(LOCAL_STS_ISSUER)
+          .setAudience('uts')
+          .setSubject(`service:${workload}`)
+          .setJti(randomUUID())
+          .setIssuedAt(now)
+          .setExpirationTime(now + 300)
+          .sign(stsKey.privateKey);
+        headers.set('authorization', `Bearer ${token}`);
+      }
+      return handleWorkflowTokenRequest(
+        new Request(`${endpoints.issuer}${UTS_WORKFLOW_TOKENS_PATH}`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ grant_id: id, scope: SANDBOX_V1_SCOPES.use }),
+        }),
+        {
+          config,
+          callers,
+          windows,
+          scopes: utsScopeEntry,
+          grants: work => work(grants),
+          policies: {
+            status: 'on',
+            policies: [
+              { workload: 'factory', purpose: 'factory-workflow', scopes: [SANDBOX_V1_SCOPES.use] },
+            ],
+          },
+          nowSeconds: () => now,
+          sign: async (_, claims) => ({
+            status: 'signed',
+            tokens: await Promise.all(
+              claims.map(claim =>
+                new SignJWT(claim).setProtectedHeader({ alg: 'EdDSA' }).sign(utsKey.privateKey)
+              )
+            ),
+          }),
+        }
+      );
+    };
+    expect((await requestMint(grantId, null)).status).toBe(401);
+    expect((await requestMint(grantId, 'web')).status).toBe(400);
+    expect((await requestMint(randomUUID())).status).toBe(403);
+    const tokenIds = new Set<string>();
+    for (const response of [await requestMint(grantId), await requestMint(grantId)]) {
+      expect(response.status).toBe(200);
+      const issued = WorkflowTokenResponseSchema.parse(await response.json());
+      expect(issued.scope).toBe(SANDBOX_V1_SCOPES.use);
+      const claims = decodeJwt(issued.access_token);
+      expect(claims).toMatchObject({ sid: grantId, sub: accountId, org: orgId, req: 'factory' });
+      if (claims.jti === undefined) throw new Error('Expected a token ID');
+      tokenIds.add(claims.jti);
+    }
+    expect(tokenIds.size).toBe(2);
+    const session = await sessionFor(accountId);
+    const revoked = await sessions.revokeDevice({
+      environment,
+      handleHash: sha256(session.handle),
+      assertion: assertion(),
+      sid: grantId,
+    });
+    expect(revoked).toMatchObject({
+      outcome: 'ended',
+      feedEntries: [{ kind: 'workflow_grant', id: grantId }],
+    });
+    expect(await grants.verifyFactory(verify)).toBeNull();
+    const blocked = await requestMint(grantId);
+    expect(blocked.status).toBe(403);
+    expect(await blocked.json()).toMatchObject({
+      error: 'access_denied',
+      error_description: 'grant_inactive',
+    });
+  });
+
+  it('rechecks rollout, membership, SSO and account standing on both operations', async () => {
+    const { consent, mint, verify } = await enroll();
+    const { accountId, orgId } = verify;
+    const sandboxV1EnabledIds = readSandboxV1Allowlist(randomUUID());
+    expect(
+      (await grants.create({ ...consent, sandboxV1EnabledIds, assertion: assertion() })).outcome
+    ).toBe('org_denied');
+    expect((await grants.mint({ ...mint, sandboxV1EnabledIds })).outcome).toBe('grant_inactive');
+    expect(await grants.verifyFactory({ ...verify, sandboxV1EnabledIds })).toBeNull();
+    authorityFixture.removeMember(accountId, orgId);
+    expect((await grants.mint(mint)).outcome).toBe('membership_denied');
+    expect(await grants.verifyFactory(verify)).toBeNull();
+    expect(await grants.create({ ...consent, assertion: assertion() })).toEqual({
+      outcome: 'org_denied',
+    });
+    authorityFixture.member(accountId, orgId, 'member');
+    authorityFixture.policy(orgId, 'required');
+    authorityFixture.connection(orgId, {
+      workosConnectionId: `conn_${randomUUID()}`,
+      workosOrganizationId: `org_${randomUUID()}`,
+    });
+    expect((await grants.mint(mint)).outcome).toBe('membership_denied');
+    expect(await grants.verifyFactory(verify)).toBeNull();
+    await owner.query(
+      "UPDATE uts.accounts SET status = 'blocked', blocked_at = now(), updated_at = now() WHERE id = $1",
+      [accountId]
+    );
+    expect((await grants.mint(mint)).outcome).toBe('account_inactive');
+    expect(await grants.verifyFactory(verify)).toBeNull();
+  });
+
+  it('answers retryable 503 for authority outages but 403 for confirmed denial', async () => {
+    const { verify } = await enroll({ requireSso: true });
+    const { accountId, grantId, orgId, sandboxV1EnabledIds } = verify;
+    const endpoints = UTS_ENDPOINTS[environment];
+    const app = new IdentityStore(await db.connect('uts_app_a'));
+    const check = (unavailable?: 'directory' | 'organization' | 'connection') =>
+      handleFactoryWorkflowVerifyRequest(
+        new Request(`${endpoints.issuer}${UTS_FACTORY_WORKFLOW_VERIFY_PATH}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ grant_id: grantId, user_id: accountId, org: orgId }),
+        }),
+        {
+          config: {
+            environment,
+            endpoints,
+            sandboxV1EnabledIds,
+            jurisdiction: 'none',
+            relyingParty: { rpId: 'localhost', origins: [endpoints.issuer], androidOrigins: [] },
+            managerBaseUrl: null,
+            loginRotation: { status: 'off' },
+          },
+          scopes: utsScopeEntry,
+          policies: {
+            status: 'on',
+            policies: [
+              { workload: 'factory', purpose: 'factory-workflow', scopes: [SANDBOX_V1_SCOPES.use] },
+            ],
+          },
+          callers: async () => ({ status: 'verified', workload: UTS_SANDBOX_WORKLOAD }),
+          grants: work =>
+            work(
+              identityStoreWorkflowGrants(app, {
+                orgs:
+                  unavailable === 'directory' ? unavailableOrgsDirectory : authorityFixture.orgs,
+                sso: async input =>
+                  input.kind === unavailable ? { outcome: 'retry' } : authorityFixture.sso(input),
+              })
+            ),
+        }
+      );
+
+    for (const unavailable of ['directory', 'organization', 'connection'] as const) {
+      const response = await check(unavailable);
+      expect(response.status, unavailable).toBe(503);
+      expect(response.headers.get('Retry-After')).toBe('2');
+      expect(await response.json()).toEqual({ error: 'temporarily_unavailable' });
+    }
+    const recovered = await check();
+    expect(recovered.status).toBe(200);
+    expect(await recovered.json()).toEqual({ factory });
+
+    authorityFixture.removeMember(accountId, orgId);
+    const denied = await check();
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toEqual({ error: 'access_denied' });
+  });
+
+  it('refuses persisted personal, over-scoped and malformed Factory grants', async () => {
+    for (const change of [
+      { orgId: null },
+      { allowedScopes: [SANDBOX_V1_SCOPES.config, SANDBOX_V1_SCOPES.use] },
+      { factoryBinding: null },
+      { factoryBinding: { ...factory, repository: 'org/..' } },
+    ]) {
+      const { mint, verify } = await enroll();
+      await new IdentityStore(owner).drizzle(db =>
+        db.update(workflowGrants).set(change).where(eq(workflowGrants.id, mint.grantId))
+      );
+      expect(
+        (await grants.mint({ ...mint, sandboxV1EnabledIds: readSandboxV1Allowlist('*') })).outcome
+      ).toBe('grant_inactive');
+      expect(await grants.verifyFactory(verify)).toBeNull();
+    }
   });
 });
 

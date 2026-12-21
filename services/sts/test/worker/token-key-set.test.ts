@@ -24,7 +24,7 @@ import { resetTokenKeySetObject, resetTokenSignerObject } from './reset';
 import { config, env } from './test-env';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const PUBLIC_FIELDS = ['alg', 'crv', 'kid', 'kty', 'use', 'x'];
+const PUBLIC_FIELDS = ['alg', 'kid', 'kty', 'pub', 'use'];
 
 const keySet = () => getTokenKeySetStub(env, config);
 const shard = (index: number) => getTokenSignerStub(env, config, index);

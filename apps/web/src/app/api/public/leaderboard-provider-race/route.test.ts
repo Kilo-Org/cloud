@@ -2,13 +2,29 @@ import { describe, test, expect, beforeEach } from '@jest/globals';
 import { cleanupDbForTest } from '@kilocode/web-shared/lib/drizzle';
 import { insertUsageDaily, recordUsageDays } from '@/tests/helpers/usage-daily.helper';
 import { GET, OPTIONS } from './route';
+import { HISTORICAL_PROVIDER_RACE } from './leaderboard-provider-race-data';
 import {
-  HISTORICAL_PROVIDER_RACE,
   LIVE_PROVIDER_RACE_START,
   providerRaceSchema,
-} from './leaderboard-provider-race-data';
+} from '@/lib/public-reports/provider-race-schema';
 
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
+
+const mockRedisStore = new Map<string, string>();
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const client = {
+    get: async (key: string) => mockRedisStore.get(key) ?? null,
+    set: async (key: string, value: string) => {
+      mockRedisStore.set(key, value);
+      return 'OK';
+    },
+    del: async (key: string) => {
+      mockRedisStore.delete(key);
+      return 1;
+    },
+  };
+  return { getRedisClient: async () => client };
+});
 
 // Without the in-process cache, every GET reads the rows the test inserted.
 jest.mock('@kilocode/web-shared/lib/cached-fetch', () => ({
@@ -55,6 +71,7 @@ async function readLiveRows() {
 
 describe('GET /api/public/leaderboard-provider-race', () => {
   beforeEach(async () => {
+    mockRedisStore.clear();
     await cleanupDbForTest();
   });
 

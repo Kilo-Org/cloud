@@ -1,7 +1,12 @@
 import { eq, inArray } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { kilocode_users, pending_auth_links, user_auth_provider } from '@kilocode/db/schema';
+import {
+  kilocode_users,
+  pending_auth_links,
+  user_auth_provider,
+  uts_web_authority_versions,
+} from '@kilocode/db/schema';
 import {
   deleteTransactionalEmailLogForUsers,
   insertTestUser,
@@ -89,6 +94,9 @@ afterEach(async () => {
   await db
     .delete(user_auth_provider)
     .where(inArray(user_auth_provider.kilo_user_id, createdUserIds));
+  await db
+    .delete(uts_web_authority_versions)
+    .where(inArray(uts_web_authority_versions.subject, createdUserIds));
   // A completed link sends a security notice, which claims its key under the user.
   await deleteTransactionalEmailLogForUsers(createdUserIds);
   await clearUtsCopyFixtures(createdUserIds);
@@ -189,6 +197,42 @@ describe('pending auth link attach rule', () => {
       .from(user_auth_provider)
       .where(eq(user_auth_provider.kilo_user_id, user.id));
     expect(providers).toHaveLength(0);
+  });
+
+  it('refuses the attach when a mailbox-proof quarantine lands after the pending link is claimed', async () => {
+    const user = await makeUser('pending-quarantine@example.com');
+    const { secret, pendingLink } = await createPendingLink({
+      kiloUserId: user.id,
+      kind: 'existing_account',
+      identity: githubIdentity(user.google_user_email),
+      emailCodeAllowed: true,
+    });
+    const actualLink =
+      jest.requireActual<typeof UserModule>('@/lib/user').linkAccountToExistingUser;
+    mockLinkAccount.mockImplementationOnce(async (userId, identity, hooks) => {
+      await db.insert(uts_web_authority_versions).values({
+        stream: 'user',
+        subject: userId,
+        source_version: 3,
+        mailbox_unconfirmed: true,
+      });
+      return actualLink(userId, identity, hooks);
+    });
+
+    await expect(completePendingLink(secret, user.id)).resolves.toEqual({
+      status: 'failed',
+      reason: 'LINKING-FAILED',
+    });
+    const providers = await db
+      .select()
+      .from(user_auth_provider)
+      .where(eq(user_auth_provider.kilo_user_id, user.id));
+    expect(providers).toHaveLength(0);
+    const [row] = await db
+      .select()
+      .from(pending_auth_links)
+      .where(eq(pending_auth_links.id, pendingLink.id));
+    expect(row.consumed_at).toBeNull();
   });
 
   it('persists an authenticated staged proof only after the right account finishes linking', async () => {
@@ -320,6 +364,32 @@ describe('pending auth link attach rule', () => {
     await releaseEmailCodeSend(secret);
     await expect(claimEmailCodeSend(secret)).resolves.toBe(true);
     await expect(claimEmailCodeSend(secret)).resolves.toBe(false);
+  });
+
+  it('claims and reads owner metadata without separate selects', async () => {
+    const user = await makeUser('pending-single-query@example.com');
+    const { secret, pendingLink } = await createPendingLink({
+      kiloUserId: user.id,
+      kind: 'existing_account',
+      identity: githubIdentity(user.google_user_email),
+      emailCodeAllowed: true,
+    });
+    mockLinkAccount.mockResolvedValueOnce({ success: true, user });
+    const selectSpy = jest.spyOn(db, 'select');
+    try {
+      await expect(completePendingLink(secret, user.id)).resolves.toEqual({
+        status: 'linked',
+        provider: 'github',
+      });
+      expect(selectSpy).not.toHaveBeenCalled();
+    } finally {
+      selectSpy.mockRestore();
+    }
+    const [row] = await db
+      .select()
+      .from(pending_auth_links)
+      .where(eq(pending_auth_links.id, pendingLink.id));
+    expect(row.consumed_at).not.toBeNull();
   });
 
   it('links exactly once under concurrent completion', async () => {

@@ -480,7 +480,7 @@ describe('SandboxSessionV2 reports and callbacks', () => {
     const { sessionId, stub, peer } = await setup();
     let captured = await installCapturedQueues(stub);
     const original = {
-      provider: 'vercel' as const,
+      provider: 'cloudflare-containers' as const,
       sandboxId: 'sandbox-1',
       allocationId: 'allocation-1',
       instanceId: 'physical-session-1',

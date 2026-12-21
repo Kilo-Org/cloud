@@ -8,13 +8,17 @@ import {
   settleWorkosMethod,
 } from '@/lib/user';
 import {
-  backfillSearchableDisplayName,
   isEmailLocalPartFallback,
   isSearchableDisplayName,
+  syncSsoDisplayName,
   validHttpsImageUrl,
 } from '@/lib/user/profile-image-url';
 import { exactProviderKey } from '@/lib/auth/uts-signin-identity';
-import { hasVerifiedPrimaryAddress } from '@/lib/user/verified-address';
+import {
+  hasUntrustedMailboxProof,
+  mailboxEnrollment,
+  type MailboxHandoffReceipt,
+} from '@/lib/user/verified-address';
 import {
   deletionFenceVerdict,
   precomputeDeletionEmailHmac,
@@ -35,6 +39,7 @@ import {
   UTS_PROVIDER_CLIENT_HEADER,
   UTS_MAILBOX_RECOVERY_HEADER,
   UTS_SIGN_IN_RESOLVE_CAPABILITY_BOUND_MAILBOX_RECOVERY,
+  UTS_SIGN_IN_RESOLVE_CAPABILITY_OAUTH_STEP_UP,
   UtsMailboxRecoveryClaimsSchema,
   UtsMailboxRecoveryHeaderSchema,
   UtsOAuthProviderSchema,
@@ -82,12 +87,13 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/auth-method-proof';
 import { hasPendingWebAuthorityEffectsSql } from '@kilocode/web-shared/lib/uts-bff/account-import-outbox';
 import { loadWebAccountMirror } from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
+import { createUtsImportContinuityReader } from '@kilocode/web-shared/lib/uts-bff/account-import-provider-registration';
 import {
   advanceUserAuthorityVersion,
   webAuthorityEnabled,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
-import { and, eq, isNotNull, ne, or, sql } from 'drizzle-orm';
+import { and, eq, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 
 const headers = { 'Cache-Control': 'no-store' };
 const grants = [{ scope: UTS_SIGN_IN_RESOLVE_SCOPE, workload: 'uts', caller: 'uts' }];
@@ -129,13 +135,188 @@ function primaryMailboxIndex(email: string) {
   );
 }
 
-async function collisionOutcome(email: string) {
-  const existing = await db.query.kilocode_users.findFirst({
-    where: primaryMailboxIndex(getDeliveredEmailAddress(email)),
-    columns: { id: true, google_user_email: true },
+function mailboxOwnerRefusal(owner: {
+  id: string;
+  is_bot: boolean;
+  blocked_at: string | null;
+  blocked_reason: string | null;
+  account_deletion_requested_at: string | null;
+}) {
+  // `webCopySubject`'s rule: a bot or a UTS/demo subject never takes the mailbox.
+  if (
+    owner.is_bot ||
+    owner.id.startsWith('uts_') ||
+    owner.id.startsWith('sales-demo-member-') ||
+    isGoneOrDeletingBlockedReason(owner.blocked_reason)
+  )
+    return 'account_ineligible';
+  if (isBlockedAccount(owner)) return 'account_blocked';
+  if (hasPendingDeletionRequest(owner)) return 'deletion_requested';
+  return null;
+}
+
+const signInMethodColumns = {
+  provider: true,
+  email: true,
+  hosted_domain: true,
+  provider_account_id: true,
+  uts_import_proof: true,
+} as const;
+
+async function readMailboxEnrollState(
+  executor: DrizzleConnection,
+  accountId: string,
+  email: string
+) {
+  const { rows } = await executor.execute<{
+    auth_deleted: boolean | null;
+    auth_mailbox_unconfirmed: boolean | null;
+    auth_hold_required: boolean | null;
+    pending_authority: boolean;
+    correction_pending: boolean;
+    handoff_hold: boolean;
+    handoff_receipts: MailboxHandoffReceipt[] | null;
+    existing_method: { kilo_user_id: string; email: string } | null;
+  }>(sql`
+    SELECT
+      v.deleted AS auth_deleted,
+      v.mailbox_unconfirmed AS auth_mailbox_unconfirmed,
+      v.hold_required AS auth_hold_required,
+      ${hasPendingWebAuthorityEffectsSql(accountId)} AS pending_authority,
+      EXISTS (
+        SELECT 1 FROM ${uts_mailbox_proof_corrections}
+        WHERE ${uts_mailbox_proof_corrections.user_id} = ${accountId}
+      ) AS correction_pending,
+      EXISTS (
+        SELECT 1 FROM ${uts_auth_import_handoffs}
+        WHERE ${uts_auth_import_handoffs.user_id} = ${accountId}
+          AND ${uts_auth_import_handoffs.cancelled} = false
+          AND ${uts_auth_import_handoffs.hold_until} > now()
+      ) AS handoff_hold,
+      coalesce((
+        SELECT jsonb_agg(jsonb_build_object(
+          'provider', ${uts_auth_import_handoffs.receipt_provider},
+          'providerAccountId', ${uts_auth_import_handoffs.receipt_method},
+          'receiptAt', cast(${uts_auth_import_handoffs.receipt_at} as text)
+        ))
+        FROM ${uts_auth_import_handoffs}
+        WHERE ${uts_auth_import_handoffs.user_id} = ${accountId}
+          AND ${uts_auth_import_handoffs.cancelled} = false
+          AND ${uts_auth_import_handoffs.receipt_at} IS NOT NULL
+      ), '[]'::jsonb) AS handoff_receipts,
+      (
+        SELECT jsonb_build_object(
+          'kilo_user_id', ${methods.kilo_user_id},
+          'email', ${methods.email}
+        )
+        FROM ${methods}
+        WHERE ${methods.provider} = 'email'
+          AND ${methods.provider_account_id} = ${email}
+        LIMIT 1
+      ) AS existing_method
+    FROM (SELECT 1) AS anchor
+    LEFT JOIN ${uts_web_authority_versions} v
+      ON v.stream = 'user'
+      AND v.subject = ${accountId}
+  `);
+  return rows[0];
+}
+
+/**
+ * The answer to a provider sign-in whose verified address is another account's primary mailbox.
+ * Only a caller that names the step-up capability learns which providers that account signs in
+ * with, and only after every fence an email enrollment of the same mailbox would pass.
+ */
+async function collisionOutcome(emailHint: string, stepUp: boolean, servingProduction: boolean) {
+  const email = getDeliveredEmailAddress(emailHint);
+  const candidates = await db
+    .select({
+      id: users.id,
+      google_user_email: users.google_user_email,
+      is_bot: users.is_bot,
+      blocked_at: users.blocked_at,
+      blocked_reason: users.blocked_reason,
+      account_deletion_requested_at: users.account_deletion_requested_at,
+    })
+    .from(users)
+    .where(primaryMailboxIndex(email))
+    .orderBy(users.id)
+    .limit(2);
+  if (candidates.length === 0) return missing;
+  const [owner] = candidates;
+  if (await ssoRequiredForEmail(owner.google_user_email)) return ssoRequired;
+  if (!stepUp) {
+    if (candidates.length !== 1 || getDeliveredEmailAddress(owner.google_user_email) !== email)
+      return emailInUse;
+    const [state, signInMethods] = await Promise.all([
+      readMailboxEnrollState(db, owner.id, email),
+      db.query.user_auth_provider.findMany({
+        where: eq(methods.kilo_user_id, owner.id),
+        columns: signInMethodColumns,
+      }),
+    ]);
+    if (
+      state?.auth_deleted ||
+      state?.auth_mailbox_unconfirmed ||
+      state?.auth_hold_required ||
+      state?.correction_pending
+    )
+      return enrollmentRefused('mailbox_quarantined');
+    if (state?.pending_authority || state?.handoff_hold) return retry;
+    const handoffReceipts = state?.handoff_receipts ?? [];
+    const enrollment = mailboxEnrollment(email, signInMethods, {
+      servingProduction,
+      handoffReceipts,
+    });
+    const options = { servingProduction, handoffReceipts };
+    if (enrollment.kind === 'step_up' && hasUntrustedMailboxProof(email, signInMethods, options))
+      return enrollmentRefused('mailbox_quarantined');
+    return emailInUse;
+  }
+  if (candidates.length !== 1 || getDeliveredEmailAddress(owner.google_user_email) !== email)
+    return enrollmentRefused('mailbox_ambiguous');
+  const ownerRefusal = mailboxOwnerRefusal(owner);
+  if (ownerRefusal) return enrollmentRefused(ownerRefusal);
+  const [reserved, precomputedHmac] = await Promise.all([
+    webMirrorAccountOperator()?.emailReserved(owner.id, email),
+    precomputeDeletionEmailHmac(owner.google_user_email),
+  ]);
+  if (reserved !== false) return reserved ? enrollmentRefused('mailbox_reserved') : retry;
+  const deletion = await deletionFenceVerdict({
+    email: owner.google_user_email,
+    userId: owner.id,
+    executor: db,
+    precomputed: precomputedHmac,
   });
-  if (!existing) return missing;
-  return (await ssoRequiredForEmail(existing.google_user_email)) ? ssoRequired : emailInUse;
+  if (deletion === 'unavailable') return retry;
+  if (deletion === 'active') return enrollmentRefused('deletion_requested');
+  const enrollState = await readMailboxEnrollState(db, owner.id, email);
+  const handoffReceipts = enrollState?.handoff_receipts ?? [];
+  if (enrollState?.auth_deleted || enrollState?.auth_mailbox_unconfirmed)
+    return enrollmentRefused('mailbox_quarantined');
+  if (enrollState?.pending_authority) return retry;
+  const domain = getLowerDomainFromEmail(email);
+  if (enrollState?.correction_pending) return enrollmentRefused('mailbox_quarantined');
+  if (!domain || (await resolveSsoAuthorityForDomain(domain)).status !== 'not_required')
+    return enrollmentRefused('sso_required');
+  const existing = enrollState?.existing_method ?? undefined;
+  if (existing)
+    return existing.kilo_user_id === owner.id && getDeliveredEmailAddress(existing.email) === email
+      ? emailInUse
+      : enrollmentRefused('method_conflict');
+  if (enrollState?.auth_hold_required) return enrollmentRefused('mailbox_quarantined');
+  if (enrollState?.handoff_hold) return retry;
+  const signInMethods = await db.query.user_auth_provider.findMany({
+    where: eq(methods.kilo_user_id, owner.id),
+    columns: signInMethodColumns,
+  });
+  const enrollment = mailboxEnrollment(email, signInMethods, {
+    servingProduction,
+    handoffReceipts,
+  });
+  if (enrollment.kind === 'enrollable') return emailInUse;
+  if (enrollment.providers.length === 0) return enrollmentRefused('primary_unverified');
+  return { outcome: 'email_in_use', providers: enrollment.providers } as const;
 }
 
 async function mailboxWriteFence(
@@ -178,6 +359,7 @@ type EnrollmentRefusal =
   | 'mailbox_reserved'
   | 'recovery_mismatch'
   | 'account_ineligible'
+  | 'account_blocked'
   | 'deletion_requested'
   | 'mailbox_quarantined'
   | 'sso_required'
@@ -190,8 +372,15 @@ function enrollmentRefused(reason: EnrollmentRefusal) {
 
 async function enrollMailbox(
   email: string,
-  recovery: RecoveryOwner | undefined
-): Promise<{ id: string } | typeof missing | ReturnType<typeof enrollmentRefused> | typeof retry> {
+  recovery: RecoveryOwner | undefined,
+  servingProduction: boolean
+): Promise<
+  | { id: string }
+  | { outcome: 'step_up'; accountId: string; providers: UtsOAuthProvider[] }
+  | typeof missing
+  | ReturnType<typeof enrollmentRefused>
+  | typeof retry
+> {
   const candidates = await db
     .select({ id: users.id, email: users.google_user_email })
     .from(users)
@@ -231,16 +420,9 @@ async function enrollMailbox(
       return retry;
     const [owner] = locked;
     const { id } = owner;
-    // `webCopySubject`'s rule on the locked row itself: a bot or a UTS/demo subject never takes
-    // the mailbox. The same row answers the owner's status, so no second users query runs.
-    if (
-      owner.is_bot ||
-      id.startsWith('uts_') ||
-      id.startsWith('sales-demo-member-') ||
-      isBlockedAccount(owner)
-    )
-      return enrollmentRefused('account_ineligible');
-    if (hasPendingDeletionRequest(owner)) return enrollmentRefused('deletion_requested');
+    // The locked row answers the owner's status, so no second users query runs.
+    const ownerRefusal = mailboxOwnerRefusal(owner);
+    if (ownerRefusal) return enrollmentRefused(ownerRefusal);
     // An enqueued deletion request sets no column on the user row; only the fence sees it.
     const fence = await deletionFenceVerdict({
       email: owner.email,
@@ -255,46 +437,7 @@ async function enrollMailbox(
     // method. The answers are then judged in the exact serial precedence below: a deleted
     // or unconfirmed-mailbox version refuses, pending authority retries, a correction or a
     // live SSO requirement refuses, and only then does the existing-method exemption apply.
-    const { rows: enrollRows } = await tx.execute<{
-      auth_deleted: boolean | null;
-      auth_mailbox_unconfirmed: boolean | null;
-      auth_hold_required: boolean | null;
-      pending_authority: boolean;
-      correction_pending: boolean;
-      handoff_hold: boolean;
-      existing_method: { kilo_user_id: string; email: string } | null;
-    }>(sql`
-      SELECT
-        v.deleted AS auth_deleted,
-        v.mailbox_unconfirmed AS auth_mailbox_unconfirmed,
-        v.hold_required AS auth_hold_required,
-        ${hasPendingWebAuthorityEffectsSql(id)} AS pending_authority,
-        EXISTS (
-          SELECT 1 FROM ${uts_mailbox_proof_corrections}
-          WHERE ${uts_mailbox_proof_corrections.user_id} = ${id}
-        ) AS correction_pending,
-        EXISTS (
-          SELECT 1 FROM ${uts_auth_import_handoffs}
-          WHERE ${uts_auth_import_handoffs.user_id} = ${id}
-            AND ${uts_auth_import_handoffs.cancelled} = false
-            AND ${uts_auth_import_handoffs.hold_until} > now()
-        ) AS handoff_hold,
-        (
-          SELECT jsonb_build_object(
-            'kilo_user_id', ${methods.kilo_user_id},
-            'email', ${methods.email}
-          )
-          FROM ${methods}
-          WHERE ${methods.provider} = 'email'
-            AND ${methods.provider_account_id} = ${email}
-          LIMIT 1
-        ) AS existing_method
-      FROM (SELECT 1) AS anchor
-      LEFT JOIN ${uts_web_authority_versions} v
-        ON v.stream = 'user'
-        AND v.subject = ${id}
-    `);
-    const enrollState = enrollRows[0];
+    const enrollState = await readMailboxEnrollState(tx, id, email);
     if (enrollState?.auth_deleted || enrollState?.auth_mailbox_unconfirmed)
       return enrollmentRefused('mailbox_quarantined');
     if (enrollState?.pending_authority) return retry;
@@ -333,32 +476,16 @@ async function enrollMailbox(
     if (!recovery) {
       const signInMethods = await tx.query.user_auth_provider.findMany({
         where: eq(methods.kilo_user_id, id),
-        columns: {
-          provider: true,
-          email: true,
-          hosted_domain: true,
-          provider_account_id: true,
-          uts_import_proof: true,
-        },
+        columns: signInMethodColumns,
       });
-      // A method whose import observation is not a full proof of this mailbox
-      // (a receipt-only withdrawal, or a proof of a different address) does not
-      // verify the primary address, whatever its provider row claims. Legacy
-      // rows carry no observation and keep the provider-semantics rule.
-      const provenMethods = signInMethods.filter(method => {
-        if (method.uts_import_proof === null) return true;
-        const observation = utsAuthMethodObservationSchema.safeParse(method.uts_import_proof);
-        if (!observation.success) return true;
-        const proof = utsAuthMethodProofSchema.safeParse(method.uts_import_proof);
-        return (
-          proof.success &&
-          proof.data.providerAccountId === method.provider_account_id &&
-          proof.data.verifiedEmail !== null &&
-          getDeliveredEmailAddress(proof.data.verifiedEmail) === email
-        );
+      const enrollment = mailboxEnrollment(email, signInMethods, {
+        servingProduction,
+        handoffReceipts: enrollState?.handoff_receipts ?? [],
       });
-      if (signInMethods.length > 0 && !hasVerifiedPrimaryAddress(email, provenMethods))
-        return enrollmentRefused('primary_unverified');
+      if (enrollment.kind === 'step_up')
+        return enrollment.providers.length > 0
+          ? ({ outcome: 'step_up', accountId: id, providers: enrollment.providers } as const)
+          : enrollmentRefused('primary_unverified');
     }
 
     const inserted = await tx
@@ -737,10 +864,7 @@ async function reconcileWorkosSignIn(
               hosted_domain: input.domain,
               display_name: null,
             },
-            // The full mirror snapshot delivers right after this commit, so UTS retires the
-            // replaced methods after it adds the replacement instead of quarantining the account
-            // for a standalone removal that lands first.
-            { proof, retireRemovedMethods: false }
+            { proof, workosConnectionId: proof.workosConnectionId ?? null }
           );
       if (alreadyLinked) {
         await persistUtsSignInProof(
@@ -749,21 +873,28 @@ async function reconcileWorkosSignIn(
           { provider: 'workos', provider_account_id: input.subject },
           proof
         );
-        const backfilledName = backfillSearchableDisplayName(locked.google_user_name, input.name, [
-          locked.google_user_email,
-          input.email,
-        ]);
+        const backfilledName = syncSsoDisplayName(
+          locked.google_user_name,
+          input.name,
+          [locked.google_user_email, input.email],
+          { userEdited: locked.display_name_edited_at !== null }
+        );
         const validatedImageUrl = validHttpsImageUrl(input.imageUrl);
         const imageUrlChanged =
-          validatedImageUrl !== null && locked.google_user_image_url !== validatedImageUrl;
-        if (backfilledName !== null || imageUrlChanged) {
+          locked.avatar_edited_at === null &&
+          validatedImageUrl !== null &&
+          locked.google_user_image_url !== validatedImageUrl;
+        if (backfilledName !== null) {
           await tx
             .update(users)
-            .set({
-              ...(backfilledName !== null ? { google_user_name: backfilledName } : {}),
-              ...(imageUrlChanged ? { google_user_image_url: validatedImageUrl } : {}),
-            })
+            .set({ google_user_name: backfilledName })
             .where(eq(users.id, locked.id));
+        }
+        if (imageUrlChanged) {
+          await tx
+            .update(users)
+            .set({ google_user_image_url: validatedImageUrl })
+            .where(and(eq(users.id, locked.id), isNull(users.avatar_edited_at)));
         }
       }
       if (!restoring) {
@@ -936,11 +1067,13 @@ async function resolve(
   providerObservedAt: string | undefined,
   recovery?: RecoveryOwner
 ): Promise<UtsSignInResolveResponse> {
-  // The reason names no account or credential, only which check refused the copy.
+  // The reason names no account or credential, only which check refused the copy. Only a blocked
+  // account and one whose methods only support can restore get a reason the user can act on; a
+  // prefixed collision reason proves another credential, so it stays a plain refusal.
   const refuse = (
     reason: string,
     outcome: typeof refused | typeof ssoRequired | typeof mailboxUnverified = refused
-  ) => {
+  ): UtsSignInResolveResponse => {
     console.warn(
       JSON.stringify({
         event:
@@ -951,14 +1084,39 @@ async function resolve(
         reason,
       })
     );
+    if (outcome !== refused) return outcome;
+    if (reason === 'credential_recovery_required')
+      return { outcome: 'refused', reason: 'recovery_required' };
+    if (reason === 'account_blocked') return { outcome: 'refused', reason: 'account_blocked' };
     return outcome;
   };
   let id: string | undefined;
   let pendingWorkosRestorationFor: string | undefined;
   if (input.provider === 'email') {
-    const enrolled = await enrollMailbox(getDeliveredEmailAddress(input.subject), recovery);
-    if ('outcome' in enrolled)
-      return enrolled.outcome === 'refused' ? refuse(enrolled.reason) : enrolled;
+    const enrolled = await enrollMailbox(
+      getDeliveredEmailAddress(input.subject),
+      recovery,
+      environment === 'production'
+    );
+    if ('outcome' in enrolled) {
+      if (enrolled.outcome === 'refused') return refuse(enrolled.reason);
+      if (enrolled.outcome !== 'step_up') return enrolled;
+      if (!capabilities.has(UTS_SIGN_IN_RESOLVE_CAPABILITY_OAUTH_STEP_UP))
+        return refuse('primary_unverified');
+      console.warn(
+        JSON.stringify({
+          event: 'uts.sign_in_resolve.step_up',
+          provider: 'email',
+          reason: 'primary_unverified',
+          providers: enrolled.providers,
+        })
+      );
+      return {
+        outcome: 'mailbox_step_up',
+        accountId: enrolled.accountId,
+        providers: enrolled.providers,
+      };
+    }
     id = enrolled.id;
   } else if (input.provider === 'passkey') {
     if (input.rpId !== getWebCopyRpId()) return refused;
@@ -990,7 +1148,23 @@ async function resolve(
         columns: { kilo_user_id: true },
       });
       if (!method && input.emailHint) {
-        const collision = await collisionOutcome(input.emailHint);
+        const collision = await collisionOutcome(
+          input.emailHint,
+          capabilities.has(UTS_SIGN_IN_RESOLVE_CAPABILITY_OAUTH_STEP_UP),
+          environment === 'production'
+        );
+        if (collision.outcome === 'refused') return refuse(`collision_${collision.reason}`);
+        if (collision.outcome === 'email_in_use' && 'providers' in collision) {
+          console.warn(
+            JSON.stringify({
+              event: 'uts.sign_in_resolve.step_up',
+              provider: input.provider,
+              reason: 'collision_primary_unverified',
+              providers: collision.providers,
+            })
+          );
+          return collision;
+        }
         if (collision !== missing) return collision;
       }
       id = method?.kilo_user_id;
@@ -1023,9 +1197,10 @@ async function resolve(
     // The copy already accepts what it can (a hold-enrolled account among them) in one read. Only a
     // refusal this live sign-in can improve is worth the write and the second read.
     load: async () => {
+      const readContinuity = createUtsImportContinuityReader();
       let source = await loadWebAccountMirror(
         subject,
-        undefined,
+        readContinuity,
         undefined,
         pendingWorkosRestorationFor === undefined ? undefined : { pendingWorkosRestorationFor }
       );
@@ -1049,7 +1224,7 @@ async function resolve(
         );
         if (proof === 'retry') return { outcome: 'retry' };
         if (proof === 'refused') return { outcome: 'refused', reason: 'mailbox_proof' };
-        if (proof === 'recorded') source = await loadWebAccountMirror(subject);
+        if (proof === 'recorded') source = await loadWebAccountMirror(subject, readContinuity);
       }
       return source;
     },
@@ -1091,7 +1266,7 @@ async function resolve(
     },
   });
   if (settled.outcome === 'refused') {
-    return 'reason' in settled ? refuse(settled.reason) : settled;
+    return 'reason' in settled && settled.reason !== undefined ? refuse(settled.reason) : settled;
   }
   if (settled.outcome === 'mailbox_unverified') {
     if ('reason' in settled) refuse(settled.reason, mailboxUnverified);

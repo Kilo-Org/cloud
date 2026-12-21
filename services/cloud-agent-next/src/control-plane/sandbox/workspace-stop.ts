@@ -5,15 +5,27 @@ import { AwsRequestError } from '@kilocode/worker-utils/aws-client';
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
 import type { ProviderAdapter } from '../../sandbox-control/provider.js';
 import type {
+  ControlPlaneControlResult,
   ControlPlaneDispatchResult,
   ControlPlaneRequestError,
   ControlPlaneWrapperFrame,
 } from '../../shared/control-plane-protocol.js';
 import type { AllocationState } from './allocation.js';
+import type { FactoryStopFence } from '../factory-stop.js';
+import type { PendingRequests } from './control-requests.js';
+import {
+  factoryAllocationNeverDispatched,
+  hasFactoryAllocationStopped,
+} from './factory-allocation-evidence.js';
 import type { Platform } from './platform.js';
 import type { StoredProviderPin } from './provider-adapters.js';
 import { listRoutes } from './routes.js';
-import { abandonSandboxProcesses, liveSandboxProcesses } from './sandbox-processes.js';
+import {
+  abandonSandboxProcesses,
+  countLiveSandboxProcesses,
+  hasLiveSandboxProcesses,
+  liveSandboxProcessPidsForAllocation,
+} from './sandbox-processes.js';
 import {
   captureIdleWorkspaceSnapshot,
   liveWorkspaceRoutes,
@@ -27,12 +39,28 @@ import {
 } from './workspace-snapshot.js';
 import {
   markWorkspaceStopped,
+  isSandboxV1Workspace,
   type WorkspaceSpecRecord,
   readWorkspaceSpec,
   workspaceMutable,
 } from './workspace-spec.js';
 
 const WORKSPACE_STOP_KEY = 'control_plane_workspace_stop';
+const FACTORY_WORKSPACE_STOP_KEY = 'factory_workspace_stop';
+const WORKSPACE_LEASE_STOP_KEY = 'workspace_lease_stop';
+export const FACTORY_EXPLICIT_STOP_PREFIX = 'factory_explicit_stop/';
+const FACTORY_STOP_TARGET_KEY = 'factory_session_stop_target';
+const FACTORY_STOP_GRACE_MS = 20_000;
+type FactoryWorkspaceStop = {
+  grantId: string;
+  allocationId: string | null;
+  forceAt: number | null;
+  grantDenied?: true;
+};
+type WorkspaceLeaseStop = {
+  allocationId: string;
+  forceAt: number | null;
+};
 const WORKSPACE_RECONNECT_RETRY_KEY = 'control_plane_workspace_reconnect_retry';
 type WorkspaceReconnectRetry = {
   allocationId: string | null;
@@ -58,14 +86,25 @@ type WorkspaceStop = z.infer<typeof workspaceStopSchema>;
  */
 export function createWorkspaceStopState(storage: DurableObjectStorage) {
   let flight: Promise<boolean> | null = null;
+  let flightGeneration = 0;
+  const factory = () => storage.kv.get<FactoryWorkspaceStop>(FACTORY_WORKSPACE_STOP_KEY);
+  const lease = () => storage.kv.get<WorkspaceLeaseStop>(WORKSPACE_LEASE_STOP_KEY);
   const read = async (): Promise<WorkspaceStop> => {
     const parsed = workspaceStopSchema.safeParse(await storage.get<unknown>(WORKSPACE_STOP_KEY));
     return parsed.success ? parsed.data : { epoch: 0, at: 0 };
   };
   return {
     /** True from the start of a stop until its tail has run on the queue. */
-    inFlight: () => flight !== null,
+    inFlight: () => flight !== null || factory()?.forceAt != null || lease()?.forceAt != null,
+    factoryGrantDenied: () => factory()?.grantDenied === true,
     read,
+    factory,
+    setFactory: (stop: FactoryWorkspaceStop) => storage.kv.put(FACTORY_WORKSPACE_STOP_KEY, stop),
+    lease,
+    setLease: (stop: WorkspaceLeaseStop | null) => {
+      if (stop === null) storage.kv.delete(WORKSPACE_LEASE_STOP_KEY);
+      else storage.kv.put(WORKSPACE_LEASE_STOP_KEY, stop);
+    },
     /**
      * Starts a new stop epoch at `at`. The retained disk stays unless the stop retained another.
      */
@@ -90,8 +129,9 @@ export function createWorkspaceStopState(storage: DurableObjectStorage) {
      */
     join(run: (settle: () => void) => Promise<boolean>): Promise<boolean> {
       if (flight !== null) return flight;
+      const generation = ++flightGeneration;
       const started = run(() => {
-        flight = null;
+        if (flightGeneration === generation) flight = null;
       });
       flight = started;
       return started;
@@ -124,13 +164,12 @@ export type StopOwners = {
   stop: WorkspaceStopState;
   allocation: {
     read(): Promise<AllocationState>;
-    /** Consumes a reconnect deadline: the next authenticated hello opens a new window. */
-    clearLastFrame(state: AllocationState): Promise<void>;
   };
   wrapper: {
     bound(state: AllocationState): WebSocket | null;
     send(socket: WebSocket, frame: ControlPlaneWrapperFrame): boolean;
     capturesWorkspace(socket: WebSocket): boolean;
+    runsTerminals(socket: WebSocket): boolean;
   };
   routes: {
     /** Sends to the bound wrapper, refusing while the workspace is deleted or stopping. */
@@ -139,7 +178,7 @@ export type StopOwners = {
       expectedAllocationId?: string
     ): Promise<ControlPlaneDispatchResult>;
   };
-  pending: { requests(): number; uploads(): number };
+  pending: PendingRequests;
   provider: { adapter(): ProviderAdapter; durable(): boolean; pin(): StoredProviderPin | null };
   snapshots: { abortCapture(): void };
   workspace: { idleTimeoutMs(state: AllocationState): number };
@@ -153,6 +192,204 @@ type StopReason =
   | { kind: 'reconnect'; expired: AllocationState }
   /** Billing no longer admits this allocation. */
   | { kind: 'lease'; allocationId: string };
+
+/** Called on the serial queue. The fallback deadline survives losing the graceful stop flight. */
+export async function beginFactoryWorkspaceStop(
+  platform: Platform,
+  db: StopDatabase,
+  owners: StopOwners,
+  allocationId: string | null,
+  grantDenied?: true
+): Promise<void> {
+  const workspace = readWorkspaceSpec(db);
+  const grantId = isSandboxV1Workspace(workspace) ? workspace?.spec.factoryGrantId : undefined;
+  const existing = owners.stop.factory();
+  if (!grantId) return;
+  const denied = grantDenied ?? (existing?.grantId === grantId ? existing.grantDenied : undefined);
+  if (existing?.grantId === grantId && existing.allocationId === allocationId) {
+    if (denied && !existing.grantDenied) owners.stop.setFactory({ ...existing, grantDenied: true });
+    return;
+  }
+  if (allocationId === null) {
+    if (denied) {
+      if (existing?.grantId === grantId && existing.forceAt === null) {
+        if (!existing.grantDenied) owners.stop.setFactory({ ...existing, grantDenied: true });
+      } else {
+        owners.stop.setFactory({ grantId, allocationId, forceAt: null, grantDenied: true });
+      }
+    }
+    return;
+  }
+  const forceAt = Date.now() + FACTORY_STOP_GRACE_MS;
+  await platform.armBy(forceAt);
+  owners.stop.setFactory({
+    grantId,
+    allocationId,
+    forceAt,
+    ...(denied && { grantDenied: denied }),
+  });
+  platform.waitUntil(startWorkspaceStop(platform, db, owners, { kind: 'lease', allocationId }));
+}
+
+/**
+ * Records the bounded graceful-stop window for a non-factory lease stop and starts it. Called on
+ * the serial queue. The forced-stop deadline survives losing the graceful stop flight.
+ */
+export async function beginWorkspaceLeaseStop(
+  platform: Platform,
+  db: StopDatabase,
+  owners: StopOwners,
+  allocationId: string
+): Promise<void> {
+  const existing = owners.stop.lease();
+  if (existing?.allocationId === allocationId && existing.forceAt !== null) return;
+  const forceAt = Date.now() + FACTORY_STOP_GRACE_MS;
+  await platform.armBy(forceAt);
+  owners.stop.setLease({ allocationId, forceAt });
+  platform.waitUntil(startWorkspaceStop(platform, db, owners, { kind: 'lease', allocationId }));
+}
+
+export function factoryStopTargetSettled(
+  kv: DurableObjectStorage['kv'],
+  state: AllocationState,
+  target: string | null,
+  neverDispatchedTarget: string | null = null
+) {
+  return (
+    target === null ||
+    (state.allocationId !== target &&
+      (hasFactoryAllocationStopped(kv, target) ||
+        (target === neverDispatchedTarget && factoryAllocationNeverDispatched(kv, target))))
+  );
+}
+
+/** Called on the serial queue, after the Sandbox validates the claim. */
+export async function requestFactoryAllocationStop(
+  platform: Platform,
+  storage: DurableObjectStorage,
+  db: StopDatabase,
+  owners: StopOwners & { launch: { busy(): boolean } },
+  fence: FactoryStopFence
+): Promise<'confirmed' | 'pending'> {
+  const state = await owners.allocation.read();
+  if (fence.grantDenied) {
+    await beginFactoryWorkspaceStop(platform, db, owners, state.allocationId, true);
+    const stop = owners.stop.factory();
+    return state.kind === 'stopped' &&
+      state.unconfirmedProviderRef === null &&
+      !owners.launch.busy() &&
+      factoryStopTargetSettled(
+        storage.kv,
+        state,
+        fence.allocationId,
+        stop?.forceAt === null ? stop.allocationId : null
+      )
+      ? 'confirmed'
+      : 'pending';
+  }
+  const pinned =
+    fence.allocationId === null
+      ? storage.kv.get<{ allocationId: string | null }>(FACTORY_STOP_TARGET_KEY)
+      : undefined;
+  // The validated claim owns the allocation regardless of route retries. Resolve a missing
+  // allocation ID only once, so a lost stop reply cannot retarget a later allocation.
+  const target = pinned ? pinned.allocationId : (fence.allocationId ?? state.allocationId);
+  const pinTarget = fence.allocationId === null && pinned === undefined;
+  if (
+    pinTarget &&
+    target === null &&
+    (state.unconfirmedProviderRef !== null || owners.launch.busy())
+  )
+    return 'pending';
+  if (target !== null && state.allocationId === target)
+    await beginFactoryWorkspaceStop(platform, db, owners, target);
+  if (pinTarget) storage.kv.put(FACTORY_STOP_TARGET_KEY, { allocationId: target });
+
+  const stop = owners.stop.factory();
+  return factoryStopTargetSettled(
+    storage.kv,
+    state,
+    target,
+    pinned ? target : stop?.forceAt === null ? stop.allocationId : null
+  )
+    ? 'confirmed'
+    : 'pending';
+}
+
+export function factoryWorkspaceStopAt(owners: Pick<StopOwners, 'stop'>, state: AllocationState) {
+  const stop = owners.stop.factory();
+  return stop &&
+    ((stop.allocationId === state.allocationId && state.kind !== 'stopping') ||
+      (state.kind === 'stopped' && state.unconfirmedProviderRef === null))
+    ? stop.forceAt
+    : null;
+}
+
+export function workspaceLeaseStopAt(owners: Pick<StopOwners, 'stop'>, state: AllocationState) {
+  const stop = owners.stop.lease();
+  return stop &&
+    ((stop.allocationId === state.allocationId && state.kind !== 'stopping') ||
+      state.kind === 'stopped')
+    ? stop.forceAt
+    : null;
+}
+
+/** Called on the serial queue after the bounded quiesce/capture chance. */
+export async function forceWorkspaceLeaseStop(
+  platform: Platform,
+  db: StopDatabase,
+  owners: StopOwners,
+  state: AllocationState
+): Promise<AllocationState> {
+  const stop = owners.stop.lease();
+  if (!stop) return state;
+  const at = workspaceLeaseStopAt(owners, state);
+  if (at === null || at > Date.now()) return state;
+  const workspace = readWorkspaceSpec(db);
+  if (!isSandboxV1Workspace(workspace) || workspace?.spec.factoryGrantId !== undefined) {
+    owners.stop.setLease(null);
+    return state;
+  }
+  if (state.kind === 'stopped') {
+    owners.stop.setLease(null);
+    return state;
+  }
+  owners.snapshots.abortCapture();
+  if (workspaceMutable(db)) await commitWorkspaceStop(platform, db, owners);
+  else
+    await platform.dispatch({ type: 'stop-requested', at: Date.now(), reason: 'sandbox_stopped' });
+  return owners.allocation.read();
+}
+
+/** Called on the serial queue after the bounded quiesce/capture chance. */
+export async function forceFactoryWorkspaceStop(
+  platform: Platform,
+  db: StopDatabase,
+  owners: StopOwners,
+  state: AllocationState
+): Promise<AllocationState> {
+  const at = factoryWorkspaceStopAt(owners, state);
+  const workspace = readWorkspaceSpec(db);
+  const stop = owners.stop.factory();
+  if (
+    at === null ||
+    at > Date.now() ||
+    !stop ||
+    !isSandboxV1Workspace(workspace) ||
+    workspace?.spec.factoryGrantId !== stop.grantId
+  ) {
+    return state;
+  }
+  if (state.kind === 'stopped') {
+    owners.stop.setFactory({ ...stop, forceAt: null });
+    return state;
+  }
+  owners.snapshots.abortCapture();
+  if (workspaceMutable(db)) await commitWorkspaceStop(platform, db, owners);
+  else
+    await platform.dispatch({ type: 'stop-requested', at: Date.now(), reason: 'sandbox_stopped' });
+  return owners.allocation.read();
+}
 
 /**
  * Stops compute while keeping the workspace record and its disk identity. A durable provider
@@ -203,7 +440,7 @@ async function explicitStopRefusal(
     (await owners.allocation.read()).kind === 'connected' &&
     readWorkspaceSpec(db)?.desiredState === 'ready';
   if (!connectedAndReady) return UNVERIFIED_DISK;
-  if (liveSandboxProcesses(db).length > 0)
+  if (hasLiveSandboxProcesses(db))
     return {
       code: 'processes_running',
       message: 'A process is still running in the sandbox; kill it or let it exit, then stop again',
@@ -243,44 +480,54 @@ export function startWorkspaceStop(
       })
       .then(async stopped => {
         await platform.enqueue(async () => {
-          const state = await owners.allocation.read();
-          if (
-            stopped !== true &&
-            reason.kind === 'reconnect' &&
-            sameDisconnection(state, reason.expired) &&
-            workspaceMutable(db) &&
-            state.lastFrameAt !== null
-          ) {
-            const retries = owners.stop.reconnectRetry(state)?.retries ?? 0;
-            const pause = platform.timers().providerStopLadderMs[retries];
-            if (stopped === 'retry-verification' && pause !== undefined) {
-              owners.stop.setReconnectRetry({
-                allocationId: state.allocationId,
-                providerRef: state.providerRef,
-                connectionId: state.connectionId,
-                lastFrameAt: state.lastFrameAt,
-                retries: retries + 1,
-                nextAt: Date.now() + pause,
-              });
-            } else {
-              // Consume this reconnect deadline. An authenticated hello starts a new window.
-              owners.stop.setReconnectRetry(null);
-              await owners.allocation.clearLastFrame(state);
-              logControlDiagnostic(
-                'sandbox_v1_reconnect_disk_unverified',
-                {
-                  sandboxId: platform.sandboxId,
+          try {
+            const state = await owners.allocation.read();
+            if (
+              stopped !== true &&
+              reason.kind === 'reconnect' &&
+              sameDisconnection(state, reason.expired) &&
+              workspaceMutable(db) &&
+              state.lastFrameAt !== null
+            ) {
+              const now = Date.now();
+              const reconnectMs = platform.timers().reconnectMs;
+              const holdDeadlineAt =
+                state.lastFrameAt + reconnectMs + owners.workspace.idleTimeoutMs(state);
+              if (now >= holdDeadlineAt) {
+                owners.stop.setReconnectRetry(null);
+                owners.snapshots.abortCapture();
+                logControlDiagnostic(
+                  'sandbox_v1_reconnect_disk_unverified',
+                  {
+                    sandboxId: platform.sandboxId,
+                    allocationId: state.allocationId,
+                  },
+                  'warn'
+                );
+                await commitWorkspaceStop(platform, db, owners);
+              } else {
+                const retries = owners.stop.reconnectRetry(state)?.retries ?? 0;
+                const pause = platform.timers().providerStopLadderMs[retries];
+                const delay =
+                  stopped === 'retry-verification' && pause !== undefined ? pause : reconnectMs;
+                owners.stop.setReconnectRetry({
                   allocationId: state.allocationId,
-                },
-                'warn'
-              );
+                  providerRef: state.providerRef,
+                  connectionId: state.connectionId,
+                  lastFrameAt: state.lastFrameAt,
+                  retries: retries + 1,
+                  nextAt: Math.min(now + delay, holdDeadlineAt),
+                });
+              }
             }
+          } finally {
+            settle();
+            await platform.reschedule();
           }
-          settle();
-          await platform.reschedule();
         });
         return stopped === true;
       })
+      .finally(settle)
   );
 }
 
@@ -295,7 +542,7 @@ export function workspaceIdleDue(
     state.kind === 'connected' &&
     state.lastActivityAt !== null &&
     at >= state.lastActivityAt + owners.workspace.idleTimeoutMs(state) &&
-    liveSandboxProcesses(db).length === 0
+    !hasLiveSandboxProcesses(db)
   );
 }
 
@@ -335,21 +582,19 @@ async function quiesceWorkspaceLeaseStop(
     if (state.kind !== 'connected' || state.allocationId !== allocationId) return false;
     const socket = owners.wrapper.bound(state);
     if (socket === null) return false;
-    const processes = liveSandboxProcesses(db).filter(
-      process =>
-        process.allocationGeneration === null || process.allocationGeneration === allocationId
-    );
-    for (const process of processes) {
+    const pids = liveSandboxProcessPidsForAllocation(db, allocationId);
+    for (const pid of pids) {
       owners.wrapper.send(socket, {
         type: 'sandbox.process.signal',
         requestId: crypto.randomUUID(),
-        processId: process.pid,
+        processId: pid,
         signal: 'KILL',
       });
     }
     const disk = readWorkspaceSnapshotAllocation(db);
     if (disk?.allocationId === allocationId && disk.idleConnectionId === state.connectionId)
-      return processes.length > 0;
+      return pids.length > 0;
+    const terminals = closeWorkspaceTerminals(owners, socket);
     const routes = liveWorkspaceRoutes(await listRoutes(db));
     for (const route of routes) {
       await owners.routes.dispatch(
@@ -357,19 +602,69 @@ async function quiesceWorkspaceLeaseStop(
         allocationId
       );
     }
-    return processes.length > 0 || routes.length > 0;
+    return pids.length > 0 || routes.length > 0 || terminals;
   });
   if (!signalled) return;
-
   // Allow the wrapper to quiesce chats and processes and report an idle heartbeat.
   // Leave the rest of the lease margin for the disk-verified stop.
+  await awaitIdleHeartbeat(db, owners, allocationId);
+}
+
+/**
+ * Asks a wrapper that runs sandbox v1 terminals to hang them all up. The wrapper fences capture
+ * while any shell is live, so a stop that captures the disk ends them first; an idle open terminal
+ * must not keep a durable sandbox running. Call it on the serial queue.
+ */
+function closeWorkspaceTerminals(owners: StopOwners, socket: WebSocket): boolean {
+  if (!owners.wrapper.runsTerminals(socket)) return false;
+  return owners.wrapper.send(socket, {
+    type: 'sandbox.terminal.close_all',
+    requestId: crypto.randomUUID(),
+  });
+}
+
+const TERMINAL_CLOSE_TIMEOUT_MS = 15_000;
+
+/**
+ * Asks the wrapper to hang up every terminal and waits for its answer. The wrapper answers after
+ * each attached client received the exit frame and the shell exited, so the provider stop can
+ * follow without cutting that delivery off. Null when the wrapper cannot run terminals.
+ */
+function requestTerminalClose(
+  owners: StopOwners,
+  socket: WebSocket
+): Promise<ControlPlaneControlResult> | null {
+  if (!owners.wrapper.runsTerminals(socket)) return null;
+  const requestId = crypto.randomUUID();
+  const timeoutFailure: ControlPlaneControlResult = {
+    ok: false,
+    error: { code: 'unavailable', message: 'The terminals did not close', retryable: true },
+  };
+  const reply = owners.pending.register(
+    requestId,
+    socket,
+    TERMINAL_CLOSE_TIMEOUT_MS,
+    timeoutFailure
+  );
+  if (!owners.wrapper.send(socket, { type: 'sandbox.terminal.close_all', requestId })) {
+    owners.pending.settle(requestId, timeoutFailure);
+  }
+  return reply;
+}
+
+/** Waits, bounded, for the wrapper's idle heartbeat on this allocation after a quiesce. */
+async function awaitIdleHeartbeat(
+  db: StopDatabase,
+  owners: StopOwners,
+  allocationId: string
+): Promise<void> {
   const deadline = Date.now() + 15_000;
   while (Date.now() < deadline) {
     const state = await owners.allocation.read();
     if (state.kind !== 'connected' || state.allocationId !== allocationId) return;
     const disk = readWorkspaceSnapshotAllocation(db);
     if (
-      liveSandboxProcesses(db).length === 0 &&
+      !hasLiveSandboxProcesses(db) &&
       (!owners.provider.durable() ||
         (disk?.allocationId === allocationId && disk.idleConnectionId === state.connectionId))
     )
@@ -489,23 +784,27 @@ async function captureAndStopWorkspace(
   const admission = await platform.enqueue(async () => {
     const state = await owners.allocation.read();
     const workspace = readWorkspaceSpec(db);
+    const freshOnly = workspace?.spec.repositoryPolicy === 'isolated-read-only';
     const retainedDisk =
-      state.unconfirmedProviderRef === null ? undefined : (await owners.stop.read()).retainedDisk;
+      freshOnly || state.unconfirmedProviderRef === null
+        ? undefined
+        : (await owners.stop.read()).retainedDisk;
     const now = Date.now();
     const decision = stopGate({
       reason,
       state,
       workspace,
       retainedDisk,
-      disk: readWorkspaceSnapshotAllocation(db),
+      disk: freshOnly ? undefined : readWorkspaceSnapshotAllocation(db),
       now,
       reconnectMs: platform.timers().reconnectMs,
       idleDue: idle && workspaceIdleDue(db, owners, state, now),
-      durable: owners.provider.durable(),
-      stopsVerified: owners.provider.adapter().retainedWorkspace?.stopVerified !== undefined,
+      durable: !freshOnly && owners.provider.durable(),
+      stopsVerified:
+        !freshOnly && owners.provider.adapter().retainedWorkspace?.stopVerified !== undefined,
       pendingRequests: owners.pending.requests(),
       uploads: owners.pending.uploads(),
-      liveProcesses: liveSandboxProcesses(db).length,
+      liveProcesses: countLiveSandboxProcesses(db),
     });
     switch (decision.kind) {
       case 'resume': {
@@ -515,16 +814,24 @@ async function captureAndStopWorkspace(
         await platform.dispatch({ type: 'resume-verified-stop', at, ...decision.disk });
         return { kind: 'stopped' as const };
       }
-      case 'commit':
-        await commitWorkspaceStop(platform, db, owners);
-        return { kind: 'stopped' as const };
+      case 'commit': {
+        const socket = owners.wrapper.bound(state);
+        const close = socket === null ? null : requestTerminalClose(owners, socket);
+        if (close === null) {
+          await commitWorkspaceStop(platform, db, owners);
+          return { kind: 'stopped' as const };
+        }
+        return { kind: 'commit' as const, state, close };
+      }
       case 'capture':
         owners.snapshots.abortCapture();
         return { kind: 'capture' as const, state, workspace: decision.workspace };
       case 'verify':
         return { kind: 'verify' as const, state, workspace: decision.workspace };
       default:
-        return decision;
+        return decision.kind === 'stopped'
+          ? { kind: 'stopped' as const }
+          : { kind: 'refused' as const };
     }
   });
   if (admission.kind === 'verify')
@@ -535,8 +842,39 @@ async function captureAndStopWorkspace(
       admission.state,
       admission.workspace
     );
+  if (admission.kind === 'commit') {
+    await admission.close;
+    return platform.enqueue(async () => {
+      const workspace = readWorkspaceSpec(db);
+      const current = await owners.allocation.read();
+      if (
+        workspace === null ||
+        !workspaceMutable(db) ||
+        current.allocationId !== admission.state.allocationId ||
+        current.connectionId !== admission.state.connectionId
+      )
+        return false;
+      await commitWorkspaceStop(platform, db, owners);
+      return true;
+    });
+  }
   if (admission.kind !== 'capture') return admission.kind === 'stopped';
   const { state: expected, workspace } = admission;
+  // Open terminals fence capture. Ending them is part of the stop the gate just admitted.
+  const terminalsClosing = await platform.enqueue(async () => {
+    const state = await owners.allocation.read();
+    const socket = owners.wrapper.bound(state);
+    const disk = readWorkspaceSnapshotAllocation(db);
+    if (
+      socket === null ||
+      state.allocationId !== expected.allocationId ||
+      (disk?.allocationId === state.allocationId && disk.idleConnectionId === state.connectionId)
+    )
+      return false;
+    return closeWorkspaceTerminals(owners, socket);
+  });
+  if (terminalsClosing && expected.allocationId !== null)
+    await awaitIdleHeartbeat(db, owners, expected.allocationId);
   const current = async () => {
     const state = await owners.allocation.read();
     const socket = owners.wrapper.bound(state);
@@ -553,7 +891,7 @@ async function captureAndStopWorkspace(
         disk.prepared === true &&
         disk.owner.workspaceId === workspace.workspaceId &&
         disk.idleConnectionId === state.connectionId &&
-        liveSandboxProcesses(db).length === 0 &&
+        !hasLiveSandboxProcesses(db) &&
         owners.pending.requests() === 0 &&
         owners.pending.uploads() === 0 &&
         (!idle || workspaceIdleDue(db, owners, state, Date.now())) &&

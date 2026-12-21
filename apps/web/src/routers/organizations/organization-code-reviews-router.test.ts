@@ -488,7 +488,7 @@ describe('organization review agent router: patchReviewConfig', () => {
     await caller.organizations.reviewAgent.patchReviewConfig({
       organizationId: organization.id,
       platform: 'github',
-      sandboxAllocation: 'vercel-small',
+      sandboxAllocation: 'aws-ec2-4g',
     });
 
     expect(mockLoadSandboxCapabilities).toHaveBeenCalledWith(
@@ -497,15 +497,15 @@ describe('organization review agent router: patchReviewConfig', () => {
       'github',
       'review'
     );
-    expect(mockAssertReviewAllocationOffered).toHaveBeenCalledWith(capabilities, 'vercel-small');
+    expect(mockAssertReviewAllocationOffered).toHaveBeenCalledWith(capabilities, 'aws-ec2-4g');
     expect(
       await caller.organizations.reviewAgent.getReviewConfig({
         organizationId: organization.id,
         platform: 'github',
       })
-    ).toMatchObject({ sandboxAllocation: 'vercel-small' });
+    ).toMatchObject({ sandboxAllocation: 'aws-ec2-4g' });
     expect((await getAgentConfig(organization.id, 'code_review', 'github'))?.config).toMatchObject({
-      sandbox_allocation: 'vercel-small',
+      sandbox_allocation: 'aws-ec2-4g',
     });
   });
 
@@ -515,7 +515,7 @@ describe('organization review agent router: patchReviewConfig', () => {
     await caller.organizations.reviewAgent.patchReviewConfig({
       organizationId: organization.id,
       platform: 'github',
-      sandboxAllocation: 'vercel-small',
+      sandboxAllocation: 'aws-ec2-4g',
     });
 
     await caller.organizations.reviewAgent.patchReviewConfig({
@@ -541,7 +541,7 @@ describe('organization review agent router: patchReviewConfig', () => {
     await caller.organizations.reviewAgent.patchReviewConfig({
       organizationId: organization.id,
       platform: 'github',
-      sandboxAllocation: 'vercel-large',
+      sandboxAllocation: 'aws-ec2-8g',
     });
 
     await caller.organizations.reviewAgent.saveReviewConfig({
@@ -560,7 +560,7 @@ describe('organization review agent router: patchReviewConfig', () => {
         organizationId: organization.id,
         platform: 'github',
       })
-    ).toMatchObject({ sandboxAllocation: 'vercel-large' });
+    ).toMatchObject({ sandboxAllocation: 'aws-ec2-8g' });
   });
 
   it('refuses a compute allocation the live offers reject', async () => {
@@ -2453,7 +2453,7 @@ describe('organization review agent router: source branch exclusions', () => {
       organizationId: organization.id,
       ...baseBitbucketSave,
       selectedRepositoryIds: [BITBUCKET_REPO, secondRepo],
-      sandboxAllocation: 'vercel-small',
+      sandboxAllocation: 'aws-ec2-4g',
     });
 
     expect(mockLoadSandboxCapabilities).toHaveBeenCalledWith(
@@ -2464,7 +2464,7 @@ describe('organization review agent router: source branch exclusions', () => {
     );
     expect((await getAgentConfig(organization.id, 'code_review', 'bitbucket'))?.config).toEqual(
       expect.objectContaining({
-        sandbox_allocation: 'vercel-small',
+        sandbox_allocation: 'aws-ec2-4g',
         selected_repository_ids: [BITBUCKET_REPO, secondRepo],
       })
     );
@@ -2474,7 +2474,7 @@ describe('organization review agent router: source branch exclusions', () => {
         platform: 'bitbucket',
       })
     ).toMatchObject({
-      sandboxAllocation: 'vercel-small',
+      sandboxAllocation: 'aws-ec2-4g',
       selectedRepositoryIds: [BITBUCKET_REPO, secondRepo],
     });
   });
@@ -2485,7 +2485,7 @@ describe('organization review agent router: source branch exclusions', () => {
     mockAssertReviewAllocationOffered.mockImplementationOnce(() => {
       throw new TRPCError({
         code: 'BAD_REQUEST',
-        message: 'This session needs a newer Vercel runtime.',
+        message: 'Connect AWS BYOC in Cloud Agent settings to use AWS compute',
       });
     });
     const caller = await createCallerForUser(owner.id);
@@ -2494,11 +2494,11 @@ describe('organization review agent router: source branch exclusions', () => {
       caller.organizations.reviewAgent.saveReviewConfig({
         organizationId: organization.id,
         ...baseBitbucketSave,
-        sandboxAllocation: 'vercel-small',
+        sandboxAllocation: 'aws-ec2-4g',
       })
     ).rejects.toMatchObject({
       code: 'BAD_REQUEST',
-      message: 'This session needs a newer Vercel runtime.',
+      message: 'Connect AWS BYOC in Cloud Agent settings to use AWS compute',
     });
     expect(await getAgentConfig(organization.id, 'code_review', 'bitbucket')).toBeNull();
   });

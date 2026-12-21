@@ -42,15 +42,29 @@ export class GitHubAppIdentityError extends Error {
   }
 }
 
+/**
+ * Canonical GitHub App bot user ids for Kilo's apps. These are the same immutable
+ * ids referenced as `GITHUB_APP_BOT_USER_ID` / `GITHUB_LITE_APP_BOT_USER_ID`.
+ */
+export const KILO_GITHUB_APP_BOT_USER_IDS = {
+  standard: {
+    production: '240665456',
+    development: '367816113',
+  },
+  lite: {
+    production: '257753004',
+  },
+} as const;
+
 const VERIFIED_GITHUB_APP_BOT_USER_IDS: Readonly<
   Record<GitHubAppType, Readonly<Record<string, string>>>
 > = {
   standard: {
-    '2193792': '240665456',
-    '6166630': '367816113',
+    '2193792': KILO_GITHUB_APP_BOT_USER_IDS.standard.production,
+    '6166630': KILO_GITHUB_APP_BOT_USER_IDS.standard.development,
   },
   lite: {
-    '2745442': '257753004',
+    '2745442': KILO_GITHUB_APP_BOT_USER_IDS.lite.production,
   },
 };
 
@@ -69,6 +83,22 @@ export function getDevelopmentGitHubAppBotUserId(
       : process.env.GITHUB_APP_BOT_USER_ID
   )?.trim();
   return configuredBotUserId && /^\d+$/.test(configuredBotUserId) ? configuredBotUserId : undefined;
+}
+
+/**
+ * The standard app's bot user id for the current environment. In development a
+ * valid numeric `GITHUB_APP_BOT_USER_ID` override wins; otherwise the verified
+ * standard development id is used. Outside development this is the canonical
+ * standard production id.
+ */
+export function getStandardGitHubAppBotUserIdForEnv(): string {
+  if (process.env.NODE_ENV !== 'development') {
+    return KILO_GITHUB_APP_BOT_USER_IDS.standard.production;
+  }
+  return (
+    getDevelopmentGitHubAppBotUserId('standard') ??
+    KILO_GITHUB_APP_BOT_USER_IDS.standard.development
+  );
 }
 
 /**

@@ -57,7 +57,8 @@ vi.mock('../../src/services/session-sync-hosted-lifecycle', async importOriginal
 import { createDrizzleClient, getWorkerDb, type DrizzleClient } from '@kilocode/db/client';
 import { firstWorktreeSessionId } from '../../src/services/worktree-allocation';
 import { beginWorktreeDeletion, deleteWorktreeContent } from '../../src/services/worktree-deletion';
-import { SessionIngestRPC } from '../../src/session-ingest-rpc';
+import type { SessionIngestRPC } from '../../src/session-ingest-rpc';
+import { cloudAgentRpc } from '../../src/rpc-test-auth';
 import type { Env } from '../../src/env';
 
 const worktreeId = 'worktree_00000000-0000-4000-8000-0000000000a1';
@@ -74,7 +75,7 @@ beforeAll(async () => {
   }
   client = createDrizzleClient({ connectionString, poolConfig: { max: 1 }, ssl: false });
   vi.mocked(getWorkerDb).mockReturnValue(client.db);
-  rpc = new SessionIngestRPC(
+  rpc = cloudAgentRpc(
     { waitUntil() {}, props: { caller: 'cloud-agent-next' } } as never,
     { ...env, HYPERDRIVE: { connectionString } } as never
   );

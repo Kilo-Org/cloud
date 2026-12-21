@@ -25,7 +25,7 @@ import {
 } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Switch } from '@/components/ui/switch';
-import { useRoleTesting } from '@/contexts/RoleTestingContext';
+import { useEffectiveOrganizationRole } from '../OrganizationContextWrapper';
 import { useTRPC } from '@/lib/trpc/utils';
 import { cn } from '@/lib/utils';
 import { OrganizationPageHeader } from '../OrganizationPageHeader';
@@ -56,8 +56,7 @@ export function OrganizationGuardrailsPage({
   organizationId: string;
   role: OrganizationRole;
 }) {
-  const { assumedRole } = useRoleTesting();
-  const currentRole = assumedRole === 'KILO ADMIN' ? 'owner' : assumedRole || role;
+  const { userRole: currentRole } = useEffectiveOrganizationRole(role);
 
   return (
     <div className="flex w-full flex-col gap-y-4">

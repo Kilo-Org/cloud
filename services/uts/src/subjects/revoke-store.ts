@@ -1,7 +1,9 @@
 import { reasonAllowed, UTS_BOT_KEY_FLAGGED_GRACE_HOURS } from '@kilocode/uts-contracts';
-import { and, eq, gt, inArray, sql, type SQLWrapper } from 'drizzle-orm';
-import { writeAuditEvent } from '../audit/write';
+import { and, eq, gt, inArray, isNull, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
+import { writeAuditEvent, writeAuditEvents } from '../audit/write';
 import {
+  endBrowserSessionGrants,
+  endBrowserSessionRows,
   endBrowserSessionsOf,
   endDeviceGrantsOf,
   liveBrowserSessionFeedEntries,
@@ -27,7 +29,7 @@ import {
   thirdPartyGrantFamilies,
 } from '../db/schema';
 import { type FeedMode, revokeThirdPartyFamilies } from '../grants/end';
-import type { FeedEntry } from '../revocation/entries';
+import { grantFeedExpiry, type FeedEntry } from '../revocation/entries';
 import { feedEntriesOfTransaction } from '../revocation/store';
 import { base64url } from '../token/credentials';
 import { lockSubject } from './authority-locks';
@@ -37,14 +39,31 @@ import {
   restoreHeldAccount,
   settleAuthorityEffect,
 } from './held-effects';
-import { recordOperation, repeatedOperation } from './operation-receipts';
+import { recordOperation, repeatedOperation, replayFeedEntries } from './operation-receipts';
 import type { OperationInput, OperationRow } from './store';
 
 type Reason = NonNullable<typeof personalAccessTokens.$inferSelect.revokeReason>;
+
+/**
+ * The OpenID Shared Signals receiver (src/ssf/) ends a subject's sessions under its own workload
+ * and reason. The `/internal/` routes admit the `web` workload alone, so no HTTPS caller can name
+ * this workload, and the reason is in no `UTS_SUBJECT_OPERATIONS` list, so no outbox can send it.
+ */
+export const SSF_SIGNAL = { workload: 'ssf', reason: 'ssf_signal', actor: 'system:ssf' } as const;
+
+function operationAllowed({ workload, operation, reason }: OperationInput): boolean {
+  if (workload !== SSF_SIGNAL.workload) return reasonAllowed(operation, reason);
+  return (
+    reason === SSF_SIGNAL.reason &&
+    (operation === 'end-browser-sessions' || operation === 'end-device-sessions')
+  );
+}
+
 const now = sql`now()`;
 const emailAmr = sql`ARRAY['email_link', 'email_code']::uts.auth_method[]`;
+const ssoAmr = sql`ARRAY['sso']::uts.auth_method[]`;
 
-function emailProvenPass(gatePassId: SQLWrapper) {
+export function emailProvenPass(gatePassId: SQLWrapper) {
   return sql<boolean>`EXISTS (
     SELECT 1 FROM ${gatePasses} AS gp
     WHERE gp.id = ${gatePassId}
@@ -60,6 +79,28 @@ function emailProvenPass(gatePassId: SQLWrapper) {
       )
   )`;
 }
+
+function organizationSsoPass(gatePassId: SQLWrapper, organizationId: string) {
+  return sql<boolean>`EXISTS (
+    SELECT 1 FROM ${gatePasses} AS gp
+    WHERE gp.id = ${gatePassId}
+      AND (
+        EXISTS (
+          SELECT 1 FROM ${browserSessions} AS bs
+          WHERE bs.id = gp.browser_session_id
+            AND bs.amr @> ${ssoAmr}
+            AND bs.sso_organization_id = ${organizationId}
+        )
+        OR EXISTS (
+          SELECT 1 FROM ${deviceSessions} AS ds
+          WHERE ds.id = gp.device_session_id
+            AND ds.amr @> ${ssoAmr}
+            AND ds.sso_organization_id = ${organizationId}
+        )
+      )
+  )`;
+}
+
 const operationNames = {
   revoke: 'revoke',
   unblock: 'unblock',
@@ -104,12 +145,12 @@ type CredentialScope = { proof?: 'email'; orgId?: string };
 export const botKeyStopsAt = sql<string>`to_char((now() + make_interval(hours => ${UTS_BOT_KEY_FLAGGED_GRACE_HOURS})) AT TIME ZONE 'UTC',
   'YYYY-MM-DD"T"HH24:MI:SS"Z"')`;
 
-export async function revokePats(
+async function revokePatRows(
   tx: UtsDb,
   subject: string,
   reason: Reason,
-  environment?: string,
-  { proof, orgId }: CredentialScope = {}
+  environment: string | undefined,
+  { proof, orgId }: CredentialScope
 ) {
   const p = personalAccessTokens;
   const ended = await tx
@@ -124,16 +165,10 @@ export async function revokePats(
       )
     )
     .returning({ id: p.id, hash: p.tokenHash });
-  if (ended.length)
-    await tx.execute(sql`
-    INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
-    SELECT 'pat', id, now() + interval '15 minutes'
-    FROM unnest(${sql.param(ended.map(row => row.id))}::text[]) AS ids(id)
-    ON CONFLICT (kind, subject_id) DO NOTHING
-  `);
-  if (environment !== undefined) {
-    for (const { id, hash } of ended) {
-      await writeAuditEvent(tx, {
+  if (environment !== undefined && ended.length)
+    await writeAuditEvents(
+      tx,
+      ended.map(({ id, hash }) => ({
         environment,
         accountId: subject,
         type: 'ai.kilo.uts.pat.revoked',
@@ -147,9 +182,41 @@ export async function revokePats(
           reason,
           ...(orgId === undefined ? {} : { org: orgId }),
         },
-      });
-    }
-  }
+      }))
+    );
+  return ended;
+}
+
+/**
+ * Revokes the matching PATs and writes their audits without publishing their feed entries yet,
+ * so a caller holding other non-revocation writes can defer the feed row to the end of its
+ * transaction. Returns the revoked PAT ids.
+ */
+export async function revokePatsDeferred(
+  tx: UtsDb,
+  subject: string,
+  reason: Reason,
+  environment?: string,
+  scope: CredentialScope = {}
+): Promise<string[]> {
+  return (await revokePatRows(tx, subject, reason, environment, scope)).map(row => row.id);
+}
+
+export async function revokePats(
+  tx: UtsDb,
+  subject: string,
+  reason: Reason,
+  environment?: string,
+  scope: CredentialScope = {}
+) {
+  const ended = await revokePatRows(tx, subject, reason, environment, scope);
+  if (ended.length)
+    await tx.execute(
+      sql`INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
+    SELECT 'pat', id, now() + interval '15 minutes'
+    FROM unnest(${sql.param(ended.map(row => row.id))}::text[]) AS ids(id)
+    ON CONFLICT (kind, subject_id) DO NOTHING`
+    );
   return ended.length;
 }
 
@@ -167,6 +234,8 @@ export async function flagBotKeys(
     .where(
       and(
         eq(keys.createdBy, subject),
+        // Org-owned service-account bot keys survive their creator's departure.
+        isNull(keys.botUserId),
         // A key an admin kept after an earlier flag still authenticates, so a later removal,
         // block or demotion of its creator re-flags it for a fresh review window.
         inArray(keys.status, ['active', 'kept']),
@@ -174,13 +243,16 @@ export async function flagBotKeys(
         proof === 'email' ? emailProvenPass(keys.gatePassId) : undefined
       )
     )
-    .returning({ id: keys.id, org: keys.orgId, tokenHash: keys.tokenHash });
+    .returning({
+      id: keys.id,
+      org: keys.orgId,
+      tokenHash: keys.tokenHash,
+      stopsAt: botKeyStopsAt,
+    });
   if (!flagged.length) return 0;
-  const {
-    rows: [{ stops_at: stopsAt }],
-  } = await tx.execute<{ stops_at: string }>(sql`SELECT ${botKeyStopsAt} AS stops_at`);
-  for (const { id, org, tokenHash } of flagged) {
-    await writeAuditEvent(tx, {
+  await writeAuditEvents(
+    tx,
+    flagged.map(({ id, org, tokenHash, stopsAt }) => ({
       environment,
       accountId: subject,
       type: 'ai.kilo.uts.bot_key.flagged',
@@ -195,12 +267,12 @@ export async function flagBotKeys(
         reason,
         stopsAt,
       },
-    });
-  }
+    }))
+  );
   return flagged.length;
 }
 
-async function revokeCiTrustPolicies(tx: UtsDb, subject: string, proofScope?: 'email') {
+export async function revokeCiTrustPolicies(tx: UtsDb, subject: string, proofScope?: 'email') {
   const ci = ciTrustPolicies;
   const { rowCount } = await tx
     .update(ci)
@@ -216,25 +288,32 @@ async function revokeCiTrustPolicies(tx: UtsDb, subject: string, proofScope?: 'e
 }
 
 /**
- * The active third-party consents a mailbox session approved. `/authorize` approves a client that
- * holds an active consent without asking again, so a consent planted through the old mailbox would
- * otherwise send the new owner's later sign-in code to that client.
+ * The active third-party consents a mailbox session approved, or every active consent when no
+ * proof scope is given. When an organization is named, active consents approved through that
+ * organization's SSO session stay active. `/authorize` approves a client that holds an active
+ * consent without asking again, so a consent planted through the old mailbox would otherwise send
+ * the new owner's later sign-in code to that client.
  */
-async function revokeEmailConsents(tx: UtsDb, subject: string) {
+export async function revokeThirdPartyConsents(
+  tx: UtsDb,
+  subject: string,
+  proofScope?: 'email',
+  feedMode: FeedMode = 'credential',
+  preserveSsoOrganizationId: string | null = null
+) {
   const consent = thirdPartyConsents;
+  const matches = and(
+    eq(consent.accountId, subject),
+    eq(consent.status, 'active'),
+    proofScope === 'email' ? emailProvenPass(consent.gatePassId) : undefined,
+    preserveSsoOrganizationId === null
+      ? undefined
+      : sql`NOT (${organizationSsoPass(consent.gatePassId, preserveSsoOrganizationId)})`
+  );
   // End every active family derived from a consent being revoked first: the deferred
   // `third_party_consents_require_family_revocation` trigger otherwise aborts the whole
   // mailbox move at commit when a non-email session reused the consent.
-  const doomed = await tx
-    .select({ id: consent.id })
-    .from(consent)
-    .where(
-      and(
-        eq(consent.accountId, subject),
-        eq(consent.status, 'active'),
-        emailProvenPass(consent.gatePassId)
-      )
-    );
+  const doomed = await tx.select({ id: consent.id }).from(consent).where(matches);
   if (doomed.length !== 0) {
     await revokeThirdPartyFamilies(
       tx,
@@ -242,19 +321,14 @@ async function revokeEmailConsents(tx: UtsDb, subject: string) {
         thirdPartyGrantFamilies.consentId,
         doomed.map(row => row.id)
       ),
-      'scim_mailbox_move'
+      'scim_mailbox_move',
+      feedMode
     );
   }
   const { rowCount } = await tx
     .update(consent)
     .set({ status: 'revoked', revokedAt: now })
-    .where(
-      and(
-        eq(consent.accountId, subject),
-        eq(consent.status, 'active'),
-        emailProvenPass(consent.gatePassId)
-      )
-    );
+    .where(matches);
   return rowCount ?? 0;
 }
 
@@ -291,7 +365,7 @@ export async function revokeEmailCredentials(tx: UtsDb, subject: string, environ
     revokedEmailPats: await revokePats(tx, subject, reason, environment, { proof: 'email' }),
     flaggedEmailBotKeys: await flagBotKeys(tx, subject, environment, reason, { proof: 'email' }),
     revokedEmailCiTrustPolicies: await revokeCiTrustPolicies(tx, subject, 'email'),
-    revokedEmailConsents: await revokeEmailConsents(tx, subject),
+    revokedEmailConsents: await revokeThirdPartyConsents(tx, subject, 'email'),
   };
 }
 
@@ -337,41 +411,37 @@ export async function revokeEverything(
   },
   feedMode: FeedMode = 'credential'
 ) {
-  const r = revocations;
-  const {
-    rows: [{ cutoff }],
-  } = await tx.execute<{ cutoff: string }>(sql`SELECT clock_timestamp()::text AS cutoff`);
-  await tx.execute(sql`
-    INSERT INTO ${r} (kind, subject_id, revoked_before, feed_expires_at)
-    VALUES ('subject', ${subject}, ${cutoff}, now() + make_interval(mins => ${keepMinutes}))
-    ON CONFLICT (kind, subject_id) DO UPDATE SET
-      revoked_before = greatest(${r.revokedBefore}, excluded.revoked_before),
-      revoked_at = now(),
-      feed_expires_at = greatest(${r.feedExpiresAt}, excluded.feed_expires_at)
-  `);
-  await tx
-    .update(accounts)
-    .set({ revokedBefore: cutoff, updatedAt: now })
-    .where(eq(accounts.id, subject));
-  const browserSessions = await endBrowserSessionsOf(tx, subject, reason, feedMode);
-  const devices = await endDeviceGrantsOf(tx, subject, reason, feedMode, 'all');
+  const { environment, auditPats, botKeyReason = reason } = context;
+  // Feed writes acquire the singleton `uts.revocation_feed_meta` row lock through the revocations
+  // triggers. Collect the explicit feed entries here and write them only after every other
+  // mutation and audit in this transaction has run, keeping that global lock short-lived.
+  const grantFeedIds: string[] = [];
+  const thirdPartyFeedIds: string[] = [];
+  const patIds: string[] = [];
+
+  const browserSessionGrants = await endBrowserSessionGrants(
+    tx,
+    subject,
+    reason,
+    feedMode,
+    grantFeedIds
+  );
+  const devices = await endDeviceGrantsOf(tx, subject, reason, feedMode, 'all', grantFeedIds);
   const thirdPartyFamilies = (
     await revokeThirdPartyFamilies(
       tx,
       eq(thirdPartyGrantFamilies.accountId, subject),
       reason,
-      feedMode
+      feedMode,
+      thirdPartyFeedIds
     )
   ).length;
-  const { environment, auditPats, botKeyReason = reason } = context;
-  const pats = await revokePats(tx, subject, reason, auditPats ? environment : undefined);
+  patIds.push(
+    ...(await revokePatsDeferred(tx, subject, reason, auditPats ? environment : undefined))
+  );
+  const pats = patIds.length;
   const flaggedBotKeys = await flagBotKeys(tx, subject, environment, botKeyReason);
   const policies = await revokeCiTrustPolicies(tx, subject);
-  const s = sandboxGrants;
-  const sandboxes = await tx
-    .update(s)
-    .set({ status: 'ended', endedAt: now })
-    .where(and(eq(s.accountId, subject), eq(s.status, 'active')));
   const c = authorizationCodes;
   const removed = await tx.delete(c).where(and(eq(c.accountId, subject), eq(c.status, 'issued')));
   const signInCodes =
@@ -385,6 +455,54 @@ export async function revokeEverything(
       ? await tx.$count(consent, activeConsents)
       : (await tx.update(consent).set({ status: 'revoked', revokedAt: now }).where(activeConsents))
           .rowCount;
+
+  // Deferred revocation-feed writes: explicit entries first, then the statements whose triggers
+  // publish entries for browser sessions and sandbox grants, and finally the subject row and
+  // account cutoff.
+  const feedParts: SQL[] = [];
+  if (grantFeedIds.length !== 0)
+    feedParts.push(sql`
+      SELECT 'grant'::uts.revocation_kind, id, ${grantFeedExpiry}
+      FROM unnest(${sql.param(grantFeedIds)}::text[]) AS ids(id)`);
+  if (thirdPartyFeedIds.length !== 0)
+    feedParts.push(sql`
+      SELECT 'third_party_family'::uts.revocation_kind, id, ${grantFeedExpiry}
+      FROM unnest(${sql.param(thirdPartyFeedIds)}::text[]) AS ids(id)`);
+  if (patIds.length !== 0)
+    feedParts.push(sql`
+      SELECT 'pat'::uts.revocation_kind, id, now() + interval '15 minutes'
+      FROM unnest(${sql.param(patIds)}::text[]) AS ids(id)`);
+  if (feedParts.length !== 0)
+    await tx.execute(sql`
+      INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
+      ${sql.join(feedParts, sql` UNION ALL `)}
+      ON CONFLICT (kind, subject_id) DO NOTHING
+    `);
+  const browserSessions = (await endBrowserSessionRows(tx, subject, reason)) + browserSessionGrants;
+  const s = sandboxGrants;
+  const sandboxes = await tx
+    .update(s)
+    .set({ status: 'ended', endedAt: now })
+    .where(and(eq(s.accountId, subject), eq(s.status, 'active')));
+  const r = revocations;
+  // The deferred account fence guard compares every accounts update of this transaction with the
+  // final subject row, so a second revocation in the same transaction keeps the first cutoff.
+  const {
+    rows: [{ cutoff }],
+  } = await tx.execute<{ cutoff: string }>(sql`
+    INSERT INTO ${r} (kind, subject_id, revoked_before, feed_expires_at)
+    VALUES ('subject', ${subject}, clock_timestamp(), now() + make_interval(mins => ${keepMinutes}))
+    ON CONFLICT (kind, subject_id) DO UPDATE SET
+      revoked_before = CASE WHEN ${r.revokedAt} = now() THEN ${r.revokedBefore}
+        ELSE greatest(${r.revokedBefore}, excluded.revoked_before) END,
+      revoked_at = now(),
+      feed_expires_at = greatest(${r.feedExpiresAt}, excluded.feed_expires_at)
+    RETURNING revoked_before::text AS cutoff
+  `);
+  await tx
+    .update(accounts)
+    .set({ revokedBefore: cutoff, updatedAt: now })
+    .where(eq(accounts.id, subject));
   return {
     browserSessions,
     ...devices,
@@ -457,16 +575,10 @@ async function applyUnheld(
   if (repeated !== null) {
     if (reason === 'account_deleted')
       await tx.delete(credentialRemovalFences).where(eq(credentialRemovalFences.subject, subject));
-    let feedEntries = repeated;
-    if (repeated.some(entry => entry.kind === 'blocked_account')) {
-      // Do not republish a historical block entry after the account was later unblocked: once the
-      // feed's shorter unblock marker expires, replaying the old block would re-block an active
-      // account.
-      const [current] = await tx.select({ status: a.status }).from(a).where(target);
-      if (current?.status === 'active') {
-        feedEntries = repeated.filter(entry => entry.kind !== 'blocked_account');
-      }
-    }
+    // Do not republish a historical block entry after the account was later unblocked: once the
+    // feed's shorter unblock marker expires, replaying the old block would re-block an active
+    // account.
+    const feedEntries = await replayFeedEntries(tx, subject, repeated);
     return { outcome: 'already_applied', feedEntries };
   }
   const [account] = await tx
@@ -577,12 +689,14 @@ async function applyUnheld(
       classUid = 3002;
       activityId = 2;
       const browserReason =
-        reason === 'sign_out' ||
-        reason === 'workos_relink' ||
-        reason === 'scim_mailbox_move' ||
-        reason === 'apple_consent_revoked'
-          ? reason
-          : 'staff_signout';
+        reason === SSF_SIGNAL.reason
+          ? 'session_ended'
+          : reason === 'sign_out' ||
+              reason === 'workos_relink' ||
+              reason === 'scim_mailbox_move' ||
+              reason === 'apple_consent_revoked'
+            ? reason
+            : 'staff_signout';
       const count = await endBrowserSessionsOf(tx, subject, browserReason, feedMode);
       counts = { browserSessions: count };
       changed = count > 0;
@@ -592,7 +706,12 @@ async function applyUnheld(
       event = 'device_sessions.ended';
       classUid = 3002;
       activityId = 2;
-      const ended = await endDeviceGrantsOf(tx, subject, 'apple_consent_revoked', feedMode);
+      const ended = await endDeviceGrantsOf(
+        tx,
+        subject,
+        reason === SSF_SIGNAL.reason ? 'session_ended' : 'apple_consent_revoked',
+        feedMode
+      );
       counts = ended;
       changed = ended.deviceGrants > 0 || ended.deviceCodes > 0 || ended.authorizationCodes > 0;
       break;
@@ -641,7 +760,7 @@ export async function applySubjectOperation(
   input: OperationInput,
   feedMode: FeedMode = 'credential'
 ): Promise<OperationRow> {
-  if (!reasonAllowed(input.operation, input.reason)) rejectAuthorityEffect('22023');
+  if (!operationAllowed(input)) rejectAuthorityEffect('22023');
   // A generic web account-deleted revoke never deletes a reserved UTS-native or bot account:
   // those identities are provisioned and retired by their own flows, not by a Web mirror.
   if (

@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { unstable_readConfig, unstable_startWorker } from 'wrangler';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { serviceClaims, signToken, testSigner, type TestSigner } from './sts-canary.test-fixture';
+import { STS_STAND_IN_BROKER_KEY } from './sts-stand-in.test-fixture';
 
 // The canary in local workerd: the scheduled handler mints over a real service binding (a
 // stand-in SecretsBroker), calls a node stand-in of the web route, which calls the Worker's verify
@@ -98,10 +99,10 @@ beforeAll(async () => {
       compatibility_date: service.compatibility_date,
       compatibility_flags: service.compatibility_flags,
       vars: {
-        STS_CANARY_ENABLED: 'true',
         STS_URL: base,
         // A loopback stand-in issuer is accepted whatever the environment.
         STS_ENVIRONMENT: 'development',
+        STS_BROKER_CALLER_HMAC_KEY: STS_STAND_IN_BROKER_KEY,
         WEB_STS_CANARY_URL: `${base}/api/internal/sts-canary`,
         // Node exports `alg: "Ed25519"`, which workerd's importKey refuses for an Ed25519 key.
         TEST_SIGNING_JWK: JSON.stringify({

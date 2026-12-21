@@ -57,6 +57,7 @@ vi.mock('react', async () => {
     useEffect: vi.fn((fn: React.EffectCallback) => {
       fn();
     }),
+    useId: vi.fn(() => 'test-accessory-id'),
     // Without a renderer a previous value cannot be cached, so every call
     // recomputes — the same result, just uncached.
     useMemo: vi.fn(<T>(factory: () => T) => factory()),
@@ -83,8 +84,10 @@ vi.mock('react-native', () => ({
   AccessibilityInfo: {
     announceForAccessibility: vi.fn(),
   },
+  InputAccessoryView: 'InputAccessoryView',
   Keyboard: {
     addListener: vi.fn(() => ({ remove: vi.fn() })),
+    dismiss: vi.fn(),
   },
   I18nManager: layoutDirection,
   Platform: { OS: 'ios' },

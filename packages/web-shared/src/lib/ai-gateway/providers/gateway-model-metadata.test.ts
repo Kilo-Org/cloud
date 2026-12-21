@@ -573,11 +573,13 @@ describe('retainPreviousEntries', () => {
     endpoints: [{ provider_name: provider }],
   });
 
-  it('keeps previous entries for models without stored endpoints and aliases to them', () => {
+  it('restores only listed models with missing endpoint data and keeps current alias rows', () => {
     const previous = {
       '~vendor/a-latest': model('~vendor/a-latest', 'before', 'vendor/a'),
       'vendor/a': model('vendor/a', 'before'),
       'vendor/kept': model('vendor/kept', 'before'),
+      'vendor/delisted': model('vendor/delisted', 'before'),
+      'vendor/batch': model('vendor/batch', 'before'),
     };
     const joined = {
       models: {
@@ -586,111 +588,17 @@ describe('retainPreviousEntries', () => {
         '~vendor/fresh-latest': model('~vendor/fresh-latest', 'now', 'vendor/new'),
         'vendor/a': model('vendor/a', 'now'),
       },
-      withoutEndpointsResource: [],
+      withoutEndpointsResource: ['vendor/batch'],
       withoutStoredEndpoints: ['vendor/kept', 'vendor/new'],
     };
 
     expect(retainPreviousEntries(joined, previous)).toEqual({
-      '~vendor/a-latest': previous['~vendor/a-latest'],
-      '~vendor/kept-latest': joined.models['~vendor/kept-latest'],
-      'vendor/a': joined.models['vendor/a'],
+      ...joined.models,
       'vendor/kept': previous['vendor/kept'],
     });
   });
 
-  it('leaves out a retargeted alias whose previous target left the catalog', () => {
-    const previous = {
-      '~vendor/delisted-latest': model('~vendor/delisted-latest', 'before', 'vendor/delisted'),
-      '~vendor/batch-latest': model('~vendor/batch-latest', 'before', 'vendor/batch'),
-      'vendor/delisted': model('vendor/delisted', 'before'),
-      'vendor/batch': model('vendor/batch', 'before'),
-    };
-    const joined = {
-      models: {
-        '~vendor/delisted-latest': model('~vendor/delisted-latest', 'now', 'vendor/new'),
-        '~vendor/batch-latest': model('~vendor/batch-latest', 'now', 'vendor/new'),
-        'vendor/kept': model('vendor/kept', 'now'),
-      },
-      withoutEndpointsResource: ['vendor/batch'],
-      withoutStoredEndpoints: ['vendor/new'],
-    };
-
-    expect(retainPreviousEntries(joined, previous)).toEqual({
-      'vendor/kept': joined.models['vendor/kept'],
-    });
-  });
-
-  it('leaves out an alias to a model listed without an endpoints resource', () => {
-    const previous = {
-      '~vendor/batch-latest': model('~vendor/batch-latest', 'before', 'vendor/batch'),
-      'vendor/batch': model('vendor/batch', 'before'),
-    };
-    const joined = {
-      models: {
-        '~vendor/batch-latest': model('~vendor/batch-latest', 'now', 'vendor/batch'),
-        'vendor/kept': model('vendor/kept', 'now'),
-      },
-      withoutEndpointsResource: ['vendor/batch'],
-      withoutStoredEndpoints: [],
-    };
-
-    expect(retainPreviousEntries(joined, previous)).toEqual({
-      'vendor/kept': joined.models['vendor/kept'],
-    });
-  });
-
-  it('restores the previous target of a retargeted alias while that target is listed', () => {
-    const previous = {
-      '~vendor/batch-latest': model('~vendor/batch-latest', 'before', 'vendor/kept'),
-      'vendor/batch': model('vendor/batch', 'before'),
-    };
-    const joined = {
-      models: {
-        '~vendor/batch-latest': model('~vendor/batch-latest', 'now', 'vendor/batch'),
-        'vendor/kept': model('vendor/kept', 'now'),
-      },
-      withoutEndpointsResource: ['vendor/batch'],
-      withoutStoredEndpoints: [],
-    };
-
-    expect(retainPreviousEntries(joined, previous)).toEqual({
-      '~vendor/batch-latest': previous['~vendor/batch-latest'],
-      'vendor/kept': joined.models['vendor/kept'],
-    });
-  });
-
-  it('leaves out a chained alias whose target alias is left out', () => {
-    const joined = {
-      models: {
-        '~vendor/a-latest': model('~vendor/a-latest', 'now', '~vendor/b-latest'),
-        '~vendor/b-latest': model('~vendor/b-latest', 'now', 'vendor/gone'),
-        'vendor/kept': model('vendor/kept', 'now'),
-      },
-      withoutEndpointsResource: [],
-      withoutStoredEndpoints: ['vendor/gone'],
-    };
-
-    expect(retainPreviousEntries(joined, {})).toEqual({
-      'vendor/kept': joined.models['vendor/kept'],
-    });
-  });
-
-  it('leaves out an alias whose target is not listed at all', () => {
-    const joined = {
-      models: {
-        '~vendor/unlisted-latest': model('~vendor/unlisted-latest', 'now', 'vendor/unlisted'),
-        'vendor/kept': model('vendor/kept', 'now'),
-      },
-      withoutEndpointsResource: [],
-      withoutStoredEndpoints: [],
-    };
-
-    expect(retainPreviousEntries(joined, {})).toEqual({
-      'vendor/kept': joined.models['vendor/kept'],
-    });
-  });
-
-  it('leaves out a restored alias whose previous target is unavailable too', () => {
+  it('retains an alias’s own endpoints without restoring its delisted target', () => {
     const previous = {
       '~vendor/a-latest': model('~vendor/a-latest', 'before', 'vendor/gone'),
     };
@@ -703,31 +611,9 @@ describe('retainPreviousEntries', () => {
     };
 
     expect(retainPreviousEntries(joined, previous)).toEqual({
-      'vendor/kept': joined.models['vendor/kept'],
+      ...joined.models,
+      ...previous,
     });
-  });
-
-  it('restores a chained alias to a previous target that is still listed', () => {
-    const previous = {
-      '~vendor/a-latest': model('~vendor/a-latest', 'before', 'vendor/kept'),
-    };
-    const joined = {
-      models: {
-        '~vendor/a-latest': model('~vendor/a-latest', 'now', '~vendor/b-latest'),
-        '~vendor/b-latest': model('~vendor/b-latest', 'now', 'vendor/gone'),
-        'vendor/kept': model('vendor/kept', 'now'),
-      },
-      withoutEndpointsResource: [],
-      withoutStoredEndpoints: ['vendor/gone'],
-    };
-
-    const result = retainPreviousEntries(joined, previous);
-
-    expect(result).toEqual({
-      '~vendor/a-latest': previous['~vendor/a-latest'],
-      'vendor/kept': joined.models['vendor/kept'],
-    });
-    expect(Object.hasOwn(result, '~vendor/b-latest')).toBe(false);
   });
 });
 

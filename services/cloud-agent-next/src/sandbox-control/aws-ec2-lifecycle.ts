@@ -1,11 +1,13 @@
 import { z } from 'zod';
 import { AwsRequestError } from '@kilocode/worker-utils/aws-client';
 import { awsEc2RequestRejected } from '../byoc/aws-errors.js';
+import { awsRoleArnAccountId } from '@kilocode/worker-utils/aws-byoc';
 import {
   AWS_EC2_INSTANCE_TYPE,
   AWS_EC2_ROOT_VOLUME_GIB,
   AWS_EC2_TAGS,
   awsEc2ByocConfigurationSchema,
+  awsEc2HostObjectKey,
   awsEc2ImageIdSchema,
   awsEc2InstanceIdSchema,
   awsEc2VolumeIdSchema,
@@ -36,6 +38,8 @@ import {
 // Bound retries to the interval in which we can rely on the EC2 client token.
 const AWS_LAUNCH_RECOVERY_MS = 5 * 60_000;
 const AWS_ABSENCE_SETTLE_MS = 60_000;
+const AWS_LAUNCH_POLL_INITIAL_MS = 100;
+const AWS_LAUNCH_POLL_MAX_MS = 1000;
 
 const allocationSchema = z.object({
   id: z.uuid(),
@@ -44,6 +48,8 @@ const allocationSchema = z.object({
   document: z.enum(['pending', 'ready', 'revoked']).optional(),
   resumeSubmittedAt: z.number().int().nonnegative().optional(),
   cleanStop: z.boolean().optional(),
+  /** The stopped marker for this allocation was already deleted from object storage. */
+  cleanStopDeleted: z.boolean().optional(),
   /** The stack proxy holds an egress grant for this allocation; it must be revoked to release. */
   granted: z.literal(true).optional(),
 });
@@ -91,6 +97,7 @@ type Runtime = {
   /** Fail before RunInstances when the stack's permissions do not cover this size. */
   assertTierSupport(instanceType: AwsEc2InstanceType, deadlineAt: number): Promise<void>;
 };
+type RuntimeCache = { promise?: Promise<Runtime> };
 type Readiness = 'ready' | 'pending';
 
 /**
@@ -132,9 +139,15 @@ export function awsEc2LaunchKey(workspace: AwsEc2Workspace): string {
 
 function hostObjectKey(workspace: AwsEc2Workspace, kind: 'launch' | 'stopped'): string {
   const { config, instanceId } = workspace;
-  if (!instanceId) throw new ProviderCreationError('invalid_configuration');
-  const arn = `arn:aws:ec2:${config.region}:${config.roleArn.split(':')[4]}:instance/${instanceId}`;
-  return `kilo/${kind}/${arn}/${workspace.allocation.id}.json`;
+  const accountId = awsRoleArnAccountId(config.roleArn);
+  if (!instanceId || !accountId) throw new ProviderCreationError('invalid_configuration');
+  return awsEc2HostObjectKey({
+    kind,
+    region: config.region,
+    accountId,
+    instanceId,
+    allocationId: workspace.allocation.id,
+  });
 }
 
 /** A single sandbox DO owns this controller. Serialize all AWS mutations for its workspace. */
@@ -324,9 +337,15 @@ export function createAwsEc2Lifecycle(deps: {
   function launchResult(workspace: AwsEc2Workspace): ProviderLaunchResult {
     return { startSource: workspace.imageId ? 'repository' : 'image' };
   }
+  function runtimeFor(workspace: AwsEc2Workspace, cache?: RuntimeCache): Promise<Runtime> {
+    if (!cache) return deps.runtime(workspace.config);
+    cache.promise ??= deps.runtime(workspace.config);
+    return cache.promise;
+  }
   async function advanceLaunch(
     workspace: AwsEc2Workspace,
-    startup?: { value: ProviderStartup; deadlineAt: number }
+    startup?: { value: ProviderStartup; deadlineAt: number },
+    runtimeCache?: RuntimeCache
   ): Promise<ProviderLaunchResult | undefined> {
     if (workspace.phase === 'active') return launchResult(workspace);
     if (workspace.phase !== 'reserved' && workspace.phase !== 'starting')
@@ -340,7 +359,7 @@ export function createAwsEc2Lifecycle(deps: {
         allocation: { ...workspace.allocation, deadlineAt },
       });
     }
-    const runtime = await deps.runtime(workspace.config);
+    const runtime = await runtimeFor(workspace, runtimeCache);
     const { ec2, objects } = runtime;
     let vm = await findVm(workspace, ec2);
     if (!vm) {
@@ -411,19 +430,26 @@ export function createAwsEc2Lifecycle(deps: {
       });
     }
     if (workspace.allocation.document === 'pending') {
-      if (!(await objects.launchExists(key))) {
-        if (!startup || deadlineAt <= now()) return undefined;
+      if (startup) {
+        if (deadlineAt <= now()) return undefined;
         // The launch deadline bounds the AWS calls. The host boots after them and can start the
         // workload until the startup command itself expires.
         const startDeadlineAt = startup.value.command.deadlineAt ?? deadlineAt;
-        await objects.putLaunch(
-          key,
-          renderAwsLaunchDocument({
-            startup: startup.value,
-            providerRef: awsEc2Ref(workspace),
-            deadlineAt: startDeadlineAt,
-          })
-        );
+        try {
+          await objects.putLaunch(
+            key,
+            renderAwsLaunchDocument({
+              startup: startup.value,
+              providerRef: awsEc2Ref(workspace),
+              deadlineAt: startDeadlineAt,
+            })
+          );
+        } catch (error) {
+          // A conditional PUT rejected with 412 means an earlier attempt committed the document.
+          if (!(error instanceof AwsRequestError && error.status === 412)) throw error;
+        }
+      } else if (!(await objects.launchExists(key))) {
+        return undefined;
       }
       workspace = await write({
         ...workspace,
@@ -456,7 +482,10 @@ export function createAwsEc2Lifecycle(deps: {
   async function stop(workspace: AwsEc2Workspace, retainedRoot?: string): Promise<Readiness> {
     if (workspace.phase === 'retained') return 'ready';
     if (workspace.phase === 'destroying') return destroy(workspace);
-    if (retainedRoot === undefined) workspace = await write({ ...workspace, phase: 'stopping' });
+    if (workspace.allocation.granted && !workspace.privateIp)
+      throw new ProviderCreationError('invalid_configuration');
+    if (retainedRoot === undefined && workspace.phase !== 'stopping')
+      workspace = await write({ ...workspace, phase: 'stopping' });
     if (!workspace.instanceId && workspace.submittedAt === undefined) {
       await deps.storage.delete(awsEc2Ref(workspace));
       return 'ready';
@@ -511,24 +540,37 @@ export function createAwsEc2Lifecycle(deps: {
     )
       return 'pending';
     // The VM recorded its clean stop through its grant before it powered off.
-    const cleanStop = await awsStep(
-      workspace,
-      'read_clean_stop',
-      () => objects.cleanStopExists(hostObjectKey(workspace, 'stopped')),
-      observed
-    );
-    const released = await releaseEgress(workspace);
-    if (!released) return 'pending';
-    workspace = await awsStep(
-      workspace,
-      'delete_launch',
-      () => withdrawLaunch(released, objects),
-      observed
-    );
-    await write({
+    const stoppedKey = hostObjectKey(workspace, 'stopped');
+    const launchDocument = workspace.allocation.document;
+    const [cleanStopResult, revokeResult, deleteLaunchResult] = await Promise.allSettled([
+      awsStep(workspace, 'read_clean_stop', () => objects.cleanStopExists(stoppedKey), observed),
+      workspace.allocation.granted && workspace.privateIp
+        ? deps.egress.revoke({ ...workspace, privateIp: workspace.privateIp })
+        : Promise.resolve<'revoked'>('revoked'),
+      launchDocument !== undefined && launchDocument !== 'revoked'
+        ? awsStep(
+            workspace,
+            'delete_launch',
+            () => objects.deleteLaunch(awsEc2LaunchKey(workspace)),
+            observed
+          )
+        : Promise.resolve(),
+    ]);
+    if (cleanStopResult.status === 'rejected') throw cleanStopResult.reason;
+    if (revokeResult.status === 'rejected') throw revokeResult.reason;
+    if (deleteLaunchResult.status === 'rejected') throw deleteLaunchResult.reason;
+    if (revokeResult.value === 'pending') return 'pending';
+    workspace = await write({
       ...workspace,
       phase: 'retained',
-      allocation: { ...workspace.allocation, cleanStop },
+      allocation: {
+        ...workspace.allocation,
+        cleanStop: cleanStopResult.value,
+        granted: undefined,
+        ...(launchDocument !== undefined && launchDocument !== 'revoked'
+          ? { document: 'revoked' }
+          : {}),
+      },
     });
     reportTeardown({
       event: 'aws_ec2_workspace_retained',
@@ -542,7 +584,8 @@ export function createAwsEc2Lifecycle(deps: {
   }
 
   async function destroy(workspace: AwsEc2Workspace): Promise<Readiness> {
-    workspace = await write({ ...workspace, phase: 'destroying' });
+    if (workspace.phase !== 'destroying')
+      workspace = await write({ ...workspace, phase: 'destroying' });
     if (!workspace.instanceId && workspace.submittedAt === undefined) {
       await deps.storage.delete(awsEc2Ref(workspace));
       reportTeardown({
@@ -556,10 +599,16 @@ export function createAwsEc2Lifecycle(deps: {
     }
     const { ec2, objects } = await deps.runtime(workspace.config);
     // A terminated VM's address can go to the next sandbox, so its grant must end first.
-    const released = await releaseEgress(workspace);
+    const [releasedResult, vmResult] = await Promise.allSettled([
+      releaseEgress(workspace),
+      findVm(workspace, ec2, { step: 'find_instance' }),
+    ]);
+    if (releasedResult.status === 'rejected') throw releasedResult.reason;
+    const released = releasedResult.value;
     if (!released) return pendingStep(workspace, 'egress_revoke');
     workspace = released;
-    const vm = await findVm(workspace, ec2, { step: 'find_instance' });
+    if (vmResult.status === 'rejected') throw vmResult.reason;
+    const vm = vmResult.value;
     if (vm) {
       const vmObserved = { vmState: vm.state, volumeCount: vm.volumes.length };
       if (!workspace.instanceId) workspace = await write({ ...workspace, instanceId: vm.id });
@@ -592,14 +641,38 @@ export function createAwsEc2Lifecycle(deps: {
       return pendingStep(workspace, 'instance_absent', { vmState: 'absent' });
     }
     const observed = { vmState: vm?.state ?? 'absent' };
-    await awsStep(workspace, 'delete_launch', () => withdrawLaunch(workspace, objects), observed);
-    if (workspace.instanceId)
-      await awsStep(
-        workspace,
-        'delete_clean_stop',
-        () => objects.deleteCleanStop(hostObjectKey(workspace, 'stopped')),
-        observed
-      );
+    const launchDocument = workspace.allocation.document;
+    const deleteLaunch = launchDocument !== undefined && launchDocument !== 'revoked';
+    const deleteCleanStop = !!workspace.instanceId && !workspace.allocation.cleanStopDeleted;
+    const cleanup = await Promise.allSettled([
+      deleteLaunch
+        ? awsStep(
+            workspace,
+            'delete_launch',
+            () => objects.deleteLaunch(awsEc2LaunchKey(workspace)),
+            observed
+          )
+        : Promise.resolve(),
+      deleteCleanStop
+        ? awsStep(
+            workspace,
+            'delete_clean_stop',
+            () => objects.deleteCleanStop(hostObjectKey(workspace, 'stopped')),
+            observed
+          )
+        : Promise.resolve(),
+    ]);
+    for (const result of cleanup) if (result.status === 'rejected') throw result.reason;
+    if (deleteLaunch || deleteCleanStop) {
+      workspace = await write({
+        ...workspace,
+        allocation: {
+          ...workspace.allocation,
+          ...(deleteLaunch ? { document: 'revoked' as const } : {}),
+          ...(deleteCleanStop ? { cleanStopDeleted: true } : {}),
+        },
+      });
+    }
     const volumes = await awsStep(
       workspace,
       'list_volumes',
@@ -614,8 +687,22 @@ export function createAwsEc2Lifecycle(deps: {
           volume.tags.get(AWS_EC2_TAGS.generation) !== workspace.generation
         )
           throw new ProviderCreationError('invalid_configuration');
+      }
+      const outcomes = await Promise.allSettled(
+        volumes.map(async volume => {
+          if (volume.state === 'available' && volume.attachments.length === 0)
+            await awsStep(workspace, 'volume_delete', () => ec2.deleteVolume(volume.id), disk);
+          return volume;
+        })
+      );
+      let failure: unknown;
+      for (const outcome of outcomes) {
+        if (outcome.status === 'rejected') {
+          if (failure === undefined) failure = outcome.reason;
+          continue;
+        }
+        const { value: volume } = outcome;
         if (volume.state === 'available' && volume.attachments.length === 0) {
-          await awsStep(workspace, 'volume_delete', () => ec2.deleteVolume(volume.id), disk);
           reportTeardown({
             event: 'aws_ec2_volume_delete',
             step: 'volume_delete',
@@ -642,6 +729,7 @@ export function createAwsEc2Lifecycle(deps: {
           });
         }
       }
+      if (failure !== undefined) throw failure;
       return pendingStep(workspace, 'volume_delete', disk);
     }
     const rootVolume = workspace.rootVolume;
@@ -756,22 +844,31 @@ export function createAwsEc2Lifecycle(deps: {
           if (
             submittedAt === undefined ||
             now() - submittedAt < AWS_LAUNCH_RECOVERY_MS + AWS_ABSENCE_SETTLE_MS ||
-            now() - instanceMissingSince < AWS_ABSENCE_SETTLE_MS ||
-            (rootVolume && (await ec2.describeVolume(rootVolume))) ||
-            (await ec2.generationVolumes(workspace.config, workspace.generation)).length > 0 ||
-            (await findVm(workspace, ec2))
+            now() - instanceMissingSince < AWS_ABSENCE_SETTLE_MS
           )
             throw new ProviderCreationError('stopping');
+          const [root, volumes, stillVm] = await Promise.all([
+            rootVolume ? ec2.describeVolume(rootVolume) : Promise.resolve(null),
+            ec2.generationVolumes(workspace.config, workspace.generation),
+            findVm(workspace, ec2),
+          ]);
+          if (root || volumes.length > 0 || stillVm) throw new ProviderCreationError('stopping');
           const reaping = workspace;
           const absent = { vmState: 'absent', volumeCount: 0 };
-          await awsStep(reaping, 'delete_launch', () => withdrawLaunch(reaping, objects), absent);
-          if (reaping.instanceId)
-            await awsStep(
-              reaping,
-              'delete_clean_stop',
-              () => objects.deleteCleanStop(hostObjectKey(reaping, 'stopped')),
-              absent
-            );
+          const cleanup = await Promise.allSettled([
+            reaping.allocation.document !== undefined && reaping.allocation.document !== 'revoked'
+              ? awsStep(reaping, 'delete_launch', () => withdrawLaunch(reaping, objects), absent)
+              : Promise.resolve(),
+            reaping.instanceId
+              ? awsStep(
+                  reaping,
+                  'delete_clean_stop',
+                  () => objects.deleteCleanStop(hostObjectKey(reaping, 'stopped')),
+                  absent
+                )
+              : Promise.resolve(),
+          ]);
+          for (const result of cleanup) if (result.status === 'rejected') throw result.reason;
           await deps.storage.delete(awsEc2Ref(reaping));
           reportTeardown({
             event: 'aws_ec2_destroy_finished',
@@ -832,14 +929,20 @@ export function createAwsEc2Lifecycle(deps: {
       });
     },
     async launch(ref: string, value: ProviderStartup, deadlineAt: number) {
+      const runtime: RuntimeCache = {};
+      let delay = AWS_LAUNCH_POLL_INITIAL_MS;
       while (now() < deadlineAt) {
         const result = await serialized(async () =>
-          advanceLaunch(await forRef(ref), { value, deadlineAt })
+          advanceLaunch(await forRef(ref), { value, deadlineAt }, runtime)
         );
         if (result) return result;
+        const remaining = Math.max(0, deadlineAt - now());
+        if (remaining <= 0) break;
+        const jittered = Math.round(delay * (0.5 + Math.random() * 0.5));
         await new Promise(resolve =>
-          setTimeout(resolve, Math.min(1000, Math.max(0, deadlineAt - now())))
+          setTimeout(resolve, Math.min(Math.max(0, jittered), remaining))
         );
+        delay = Math.min(AWS_LAUNCH_POLL_MAX_MS, delay * 2);
       }
       throw new AwsRequestError(0, 'Ec2StartupTimedOut');
     },
@@ -899,16 +1002,16 @@ export function createAwsEc2Lifecycle(deps: {
         return workspace.admitted ? stop(workspace) : destroy(workspace);
       });
     },
-    retainedDisk() {
-      return serialized(async () => {
-        const workspace = await read();
-        if (!workspace) return undefined;
-        return {
-          generation: workspace.generation,
-          allocationId: workspace.allocation.id,
-          retained: workspace.phase === 'retained',
-        };
-      });
+    async retainedDisk() {
+      // A single atomic key read, like read(), observe() and validateAdmission():
+      // it must not queue behind an in-flight AWS mutation.
+      const workspace = await read();
+      if (!workspace) return undefined;
+      return {
+        generation: workspace.generation,
+        allocationId: workspace.allocation.id,
+        retained: workspace.phase === 'retained',
+      };
     },
     destroy(disk: RetainedWorkspaceTeardown): Promise<RetainedWorkspaceDestroyResult | 'pending'> {
       return serialized(async () => {

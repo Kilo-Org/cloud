@@ -920,18 +920,51 @@ describe('sendUpstreamWithFailover attempts', () => {
         expect(routes[0]).not.toHaveBeenCalled();
       });
 
-      it.each([created + progress, rejected])(
-        'releases a slow stream within 250 ms (case %#)',
-        async prefix => {
+      const openCodeGo = route('go-key', 'opencode-go');
+      it.each([
+        ['ChatGPT', chatGpt, frame('error', 2, { error: sharingLimit })],
+        ['OpenCode Go', openCodeGo, refusal],
+      ] as const)(
+        'falls back on a delayed %s refusal after empty progress',
+        async (_, primary, errorFrame) => {
+          jest.useFakeTimers({ doNotFake: ['performance'] });
+          const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+          const writer = writable.getWriter();
+          streamAttempt(readable);
+          const kilo = kiloRoute();
+          answerAfter(10, servedAttempt());
+          const pending = sendUpstreamWithFailover(
+            { ...requestInput, providerContext: primary },
+            failoverTo(kilo)
+          );
+          await writer.write(new TextEncoder().encode(created + progress));
+          await jest.advanceTimersByTimeAsync(1_999);
+          await writer.write(new TextEncoder().encode(errorFrame));
+          await writer.close();
+          expect((await pending).providerContext).toBe(kilo);
+        }
+      );
+
+      it.each([
+        ['ChatGPT', chatGpt, created + progress, 2_000],
+        ['OpenCode Go', openCodeGo, rejected, 2_000],
+        ['ordinary BYOK', route('key'), created + progress, 250],
+        ['ordinary BYOK without EOF', route('key'), rejected, 250],
+      ] as const)(
+        'releases a slow %s stream within its deadline',
+        async (_, primary, prefix, deadline) => {
           jest.useFakeTimers({ doNotFake: ['performance'] });
           const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
           const writer = writable.getWriter();
           const response = streamAttempt(readable);
           const routes = failoverTo(kiloRoute());
-          const pending = sendUpstreamWithFailover(requestInput, routes);
+          const pending = sendUpstreamWithFailover(
+            { ...requestInput, providerContext: primary },
+            routes
+          );
           await writer.write(new TextEncoder().encode(prefix));
-          await jest.advanceTimersByTimeAsync(250);
-          expect((await pending).providerContext).toBe(chatGpt);
+          await jest.advanceTimersByTimeAsync(deadline);
+          expect((await pending).providerContext).toBe(primary);
           expect(routes[0]).not.toHaveBeenCalled();
           await writer.close();
           expect(await response.text()).toBe(prefix);
@@ -1612,5 +1645,86 @@ describe('sendUpstreamWithFailover attempts', () => {
       { status: 429, code: 'rate_limit' },
       { status: 500, code: 'server_error' },
     ]);
+  });
+});
+
+describe('sendUpstreamWithFailover lazy request clones', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('does not deep-clone or rebuild the request on the happy path', async () => {
+    mockedSendUpstreamAttempt.mockResolvedValueOnce(servedAttempt());
+    const cloneRequest = jest.fn(() => ({
+      kind: 'chat_completions' as const,
+      body: { model: 'openai/gpt-4o', messages: [] },
+    }));
+    const cloneSpy = jest.spyOn(globalThis, 'structuredClone');
+
+    const result = await sendUpstreamWithFailover(
+      { ...input(route('primary-key')), cloneRequest },
+      failoverTo(route('failover-key'))
+    );
+
+    expect(result.attempt.type).toBe('success');
+    expect(cloneRequest).not.toHaveBeenCalled();
+    expect(cloneSpy).not.toHaveBeenCalled();
+  });
+
+  it('uses a fresh cloneRequest copy for each failover attempt', async () => {
+    const cloneRequest = jest.fn(() => ({
+      kind: 'chat_completions' as const,
+      body: { model: 'openai/gpt-4o', messages: [] },
+    }));
+    mockedSendUpstreamAttempt.mockImplementationOnce(async ({ request }) => {
+      (request.body as unknown as { model: string }).model = 'mutated-by-provider';
+      return failedAttempt(503);
+    });
+    mockedSendUpstreamAttempt.mockResolvedValueOnce(servedAttempt());
+
+    const result = await sendUpstreamWithFailover(
+      { ...input(route('primary-key')), cloneRequest },
+      failoverTo(route('failover-key'))
+    );
+
+    expect(result.attempt.type).toBe('success');
+    expect(cloneRequest).toHaveBeenCalledTimes(1);
+    expect(mockedSendUpstreamAttempt.mock.calls[1]?.[0].request.body.model).toBe('openai/gpt-4o');
+  });
+
+  it('strips encrypted reasoning from lazily cloned failover attempts', async () => {
+    const cloneRequest = jest.fn(
+      () =>
+        ({
+          kind: 'responses' as const,
+          body: {
+            model: 'openai/gpt-4o',
+            input: [
+              { type: 'reasoning', id: 'rs_1', encrypted_content: 'opaque', summary: [] },
+              { role: 'user', content: 'Hello' },
+            ],
+          },
+        }) satisfies GatewayRequest
+    );
+    mockedSendUpstreamAttempt.mockImplementationOnce(async ({ onEncryptedReasoningStripped }) => {
+      onEncryptedReasoningStripped?.();
+      return failedAttempt(503);
+    });
+    mockedSendUpstreamAttempt.mockResolvedValueOnce(servedAttempt());
+
+    await sendUpstreamWithFailover(
+      { ...input(route('primary-key')), cloneRequest },
+      failoverTo(route('failover-key'))
+    );
+
+    expect(cloneRequest).toHaveBeenCalledTimes(1);
+    expect(mockedSendUpstreamAttempt.mock.calls[1]?.[0].request.body).toMatchObject({
+      input: [{ role: 'user', content: 'Hello' }],
+    });
   });
 });

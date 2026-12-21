@@ -138,7 +138,7 @@ export async function handleModelValidationRequest(request: NextRequest) {
         ? {
             kiloUserId: auth.user.id,
             organizationId: auth.organizationId ?? null,
-            organizationBot: bearer?.kind === 'uts-org-bot',
+            organizationBot: bearer?.kind === 'uts-org-bot' && bearer.botUserId === undefined,
           }
         : undefined,
     });

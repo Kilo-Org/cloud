@@ -44,7 +44,16 @@ export const createLocalAgentDispatcher = ({
    * controllers): nothing runs, and the CLI may open a new session.
    */
   const ownedBy = async (controllerId: string, sessionHandle: string): Promise<void> => {
-    if ((await registry.sessionOwner(sessionHandle)) !== controllerId) {
+    const session = await registry.lookupSession(sessionHandle);
+
+    if (session.kind === 'stopped') {
+      throw new LocalAgentRpcError(
+        LOCAL_AGENT_ERROR_CODES.userStopped,
+        'The user stopped this agent session.'
+      );
+    }
+
+    if (session.kind !== 'owned' || session.controllerId !== controllerId) {
       throw new LocalAgentRpcError(LOCAL_AGENT_ERROR_CODES.sessionLost, SESSION_LOST_MESSAGE);
     }
   };
@@ -64,7 +73,7 @@ export const createLocalAgentDispatcher = ({
           await bridge.openSession({ controllerId, sessionHandle, title: input.data.title });
         } catch (error) {
           // No half-open session in the panel's list when the browser cannot take one.
-          await registry.closeSession(controllerId, sessionHandle);
+          await registry.closeSession(controllerId, sessionHandle, { discard: true });
           throw error;
         }
 
@@ -125,7 +134,7 @@ export const createLocalAgentDispatcher = ({
       }
 
       if (method === 'upload.begin' || method === 'upload.chunk' || method === 'upload.end') {
-        // The extension's browser_file_upload uses the page's own file chooser; the hub upload path is not served.
+        // The extension does not intercept the page file chooser, so browser_file_upload is unavailable and always fails; the hub upload transfer path is not served.
         throw new LocalAgentRpcError(
           LOCAL_AGENT_ERROR_CODES.unsupportedInBrowser,
           'File upload transfer is not supported by this browser.'

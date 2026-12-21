@@ -188,7 +188,13 @@ describe('the secrets copier table for the Workers that read STS', () => {
         read: async (env, name) => {
           const value = env[exportBindings[name]];
           if (value === undefined) throw new Error('No matching manifest binding');
-          return readUserDataExportSecret({ STS: exportSts({ [name]: value }) }, name);
+          return readUserDataExportSecret(
+            {
+              STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+              STS: exportSts({ [name]: value }),
+            },
+            name
+          );
         },
       })),
       ...(await proveWorker({
@@ -220,7 +226,13 @@ describe('the secrets copier table for the Workers that read STS', () => {
         read: async (env, name) => {
           const value = env[routingBindings[name]];
           if (value === undefined) throw new Error('no matching manifest binding');
-          return readAutoRoutingSecret({ STS: routingSts({ [name]: value }) }, name);
+          return readAutoRoutingSecret(
+            {
+              STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+              STS: routingSts({ [name]: value }),
+            },
+            name
+          );
         },
       })),
       ...(await proveWorker({
@@ -232,7 +244,13 @@ describe('the secrets copier table for the Workers that read STS', () => {
         read: async (env, name) => {
           const value = env[benchmarkBindings[name]];
           if (value === undefined) throw new Error('no matching manifest binding');
-          return readAutoRoutingBenchmarkSecret({ STS: benchmarkSts({ [name]: value }) }, name);
+          return readAutoRoutingBenchmarkSecret(
+            {
+              STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+              STS: benchmarkSts({ [name]: value }),
+            },
+            name
+          );
         },
       })),
       ...(await proveWorker({

@@ -9,22 +9,29 @@ import {
   mcpInvokeTenantMatches,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
-import { ENVIRONMENT_SETUP_PROCEDURE_PREFIX } from '../../../packages/worker-utils/src/environment-setup-authority';
+import {
+  ENVIRONMENT_SETUP_PROCEDURE_PREFIX,
+  environmentSetupAgentOperations,
+} from '../../../packages/worker-utils/src/environment-setup-authority';
 import { ORGANIZATION_ID_HEADER } from './auth';
-import { isGuardedRow } from './search';
+import { isGuardedRow, suggestSimilarPaths } from './search';
 import {
   cloudAgentAuthorityInputSchema,
   cloudAgentAuthorityProcedureKind,
   validateCloudAgentAuthorityRequest,
+  type CloudAgentAuthority,
 } from '../../../packages/worker-utils/src/cloud-agent-authority';
 import {
   JsonRpcFailure,
+  ProtocolAuthorityFailure,
   type Catalog,
   type CatalogRow,
   type ForwardedAuth,
   type ProtectedRequestsApi,
 } from './types';
 import { isMcpDelegatedReadPath, MCP_ORG_PENDING_INTERACTIONS_PATH } from './uts/paths';
+import { traceHeaders, type TraceContext } from './trace';
+import { createToolSchemaCache } from './tool-schema-cache';
 
 /** JSON-RPC error codes (see https://www.jsonrpc.org/specification). */
 const INVALID_PARAMS = -32602;
@@ -63,13 +70,14 @@ function assertScopedCall(
       throw new Error('Cloud Agent authority kind does not match the catalog');
     }
   } catch {
-    throw new JsonRpcFailure(INVALID_PARAMS, AUTHORITY_REFUSAL);
+    throw new ProtocolAuthorityFailure(AUTHORITY_REFUSAL);
   }
 }
 
 /** Cap for a serialized tool result; over the cap the text is cut and marked. */
 export const MAX_RESULT_BYTES = 16 * 1024;
 export const TRUNCATION_MARKER = '[truncated]';
+const UTF8_ENCODER = new TextEncoder();
 
 /**
  * Validators, cached per schema object (the schema is the cache key).
@@ -80,6 +88,29 @@ export const TRUNCATION_MARKER = '[truncated]';
  * code generation, so the worker can validate input on the network.
  */
 const validatorCache = new WeakMap<object, Validator>();
+
+/**
+ * Scoped schemas resolved by `callCatalogEndpoint`, bounded and time-limited.
+ * The cached schema object is reused as-is, so `validatorFor`'s WeakMap keyed
+ * by schema identity hits while warm instead of recompiling a Validator.
+ */
+const scopedSchemaCache = createToolSchemaCache({
+  maxEntries: 128,
+  ttlMs: 5 * 60 * 1000,
+});
+
+/** Drop every cached scoped schema; used by tests and scope invalidation. */
+export function clearScopedSchemaCache(): void {
+  scopedSchemaCache.clear();
+}
+
+function scopedSchemaFor(authority: CloudAgentAuthority, path: string): Record<string, unknown> {
+  const key = `${
+    authority.organizationId === null ? 'personal' : `org:${authority.organizationId}`
+  }\u0000${authority.environmentSetup ? 'environment-setup' : 'default'}\u0000${path}`;
+  // A rejected procedure throws here and is never cached.
+  return scopedSchemaCache.getOrBuild(key, () => cloudAgentAuthorityInputSchema(authority, path));
+}
 
 function draftFor(inputSchema: Record<string, unknown>): SchemaDraft {
   const declared = inputSchema['$schema'];
@@ -180,7 +211,10 @@ function extractSchemaLocations(
  * decoded value still goes through `assertInputMatchesSchema`, so an invalid
  * object is refused with its own violations instead of a bare `type` mismatch.
  */
-function decodeStringifiedInput(inputSchema: Record<string, unknown>, input: unknown): unknown {
+export function decodeStringifiedInput(
+  inputSchema: Record<string, unknown>,
+  input: unknown
+): unknown {
   if (typeof input !== 'string') return input;
   if (validatorFor(inputSchema).validate(input).valid) return input;
   let parsed: unknown;
@@ -193,10 +227,46 @@ function decodeStringifiedInput(inputSchema: Record<string, unknown>, input: unk
   return parsed;
 }
 
+function fitArrayPrefix(
+  array: unknown[],
+  maxBytes: number,
+  build: (items: unknown[], kept: number) => string
+): string | null {
+  // Measure the empty-array envelope once, then walk items linearly so each
+  // element is serialized at most once instead of re-stringifying on every
+  // probe. Reserve worst-case digit width for `returnedCount` and trim by one
+  // if the final serialization still exceeds `maxBytes`.
+  const maxDigits = String(array.length).length;
+  const emptyEnvelopeBytes = UTF8_ENCODER.encode(build([], 0)).byteLength;
+  if (emptyEnvelopeBytes > maxBytes) return null;
+
+  const budget = maxBytes - emptyEnvelopeBytes - Math.max(0, maxDigits - 1) * 2;
+  let usedBytes = 0;
+  let kept = 0;
+  for (let i = 0; i < array.length; i += 1) {
+    const serialized = JSON.stringify(array[i]) ?? 'null';
+    const itemBytes = UTF8_ENCODER.encode(serialized).byteLength + (i > 0 ? 1 : 0);
+    if (usedBytes + itemBytes > budget) break;
+    usedBytes += itemBytes;
+    kept = i + 1;
+  }
+
+  let candidate = build(array.slice(0, kept), kept);
+  while (UTF8_ENCODER.encode(candidate).byteLength > maxBytes && kept > 0) {
+    kept -= 1;
+    candidate = build(array.slice(0, kept), kept);
+  }
+  return UTF8_ENCODER.encode(candidate).byteLength <= maxBytes ? candidate : null;
+}
+
 /**
- * Serialize `data` for the tool result, capped at `maxBytes`. Over the cap the
- * JSON is cut at a byte boundary (partial trailing code points dropped) and the
- * `[truncated]` marker is appended so the total stays within the cap.
+ * Serialize `data` for the tool result, capped at `maxBytes`.
+ *
+ * When an oversized payload is a top-level array or an object whose largest
+ * field is an array, trailing whole items are dropped so the result stays valid,
+ * parseable JSON with `truncated`, `totalCount`, and `returnedCount`. Other
+ * oversized payloads (or caps too small for the envelope) fall back to a
+ * code-point-safe byte cut with the `[truncated]` marker.
  */
 export function serializeWithCap(
   data: unknown,
@@ -206,12 +276,80 @@ export function serializeWithCap(
   truncated: boolean;
 } {
   const full = JSON.stringify(data) ?? 'null';
-  const encoded = new TextEncoder().encode(full);
+  const encoded = UTF8_ENCODER.encode(full);
   if (encoded.byteLength <= maxBytes) {
     return { text: full, truncated: false };
   }
+  if (Array.isArray(data) && data.length > 0) {
+    const fitted = fitArrayPrefix(data, maxBytes, (items, kept) =>
+      JSON.stringify({
+        items,
+        truncated: true,
+        totalCount: data.length,
+        returnedCount: kept,
+        message: `Truncated ${data.length} items to ${kept} to stay within the ${maxBytes}-byte tool-result cap. Pass filter or pagination parameters if the endpoint supports them.`,
+      })
+    );
+    if (fitted !== null) {
+      return { text: fitted, truncated: true };
+    }
+  } else if (typeof data === 'object' && data !== null) {
+    const record = data as Record<string, unknown>;
+    let bestKey: string | null = null;
+    let bestArray: unknown[] | null = null;
+    let bestBytes = 0;
+    for (const [key, value] of Object.entries(record)) {
+      if (Array.isArray(value) && value.length > 0) {
+        const valueBytes = UTF8_ENCODER.encode(JSON.stringify(value) ?? '[]').byteLength;
+        if (valueBytes > bestBytes) {
+          bestKey = key;
+          bestArray = value;
+          bestBytes = valueBytes;
+        }
+      }
+    }
+    if (bestKey !== null && bestArray !== null) {
+      const targetKey = bestKey;
+      const targetArray = bestArray;
+      // Drop continuation tokens/flags that would skip past the items removed
+      // from this page, and namespace truncation metadata so upstream fields
+      // such as `totalCount` or `truncated` are never overwritten.
+      const baseRecord = Object.create(null) as Record<string, unknown>;
+      for (const [key, value] of Object.entries(record)) {
+        if (
+          key === targetKey ||
+          key === 'nextCursor' ||
+          key === 'next_cursor' ||
+          key === 'cursor' ||
+          key === 'nextPageToken' ||
+          key === 'next_page_token' ||
+          key === 'hasMore' ||
+          key === 'has_more'
+        ) {
+          continue;
+        }
+        baseRecord[key] = value;
+      }
+      const fitted = fitArrayPrefix(targetArray, maxBytes, (items, kept) =>
+        JSON.stringify({
+          ...baseRecord,
+          [targetKey]: items,
+          _truncation: {
+            truncated: true,
+            field: targetKey,
+            totalCount: targetArray.length,
+            returnedCount: kept,
+            message: `Truncated "${targetKey}" from ${targetArray.length} items to ${kept} to stay within the ${maxBytes}-byte tool-result cap. Pass a smaller limit or filter parameters if the endpoint supports them.`,
+          },
+        })
+      );
+      if (fitted !== null) {
+        return { text: fitted, truncated: true };
+      }
+    }
+  }
   const marker = `\n${TRUNCATION_MARKER}`;
-  const budget = Math.max(0, maxBytes - new TextEncoder().encode(marker).byteLength);
+  const budget = Math.max(0, maxBytes - UTF8_ENCODER.encode(marker).byteLength);
   // Cut at a code-point boundary: TextDecoder defaults to non-fatal UTF-8,
   // then drop a trailing replacement character left by a split multi-byte
   // sequence.
@@ -320,8 +458,100 @@ function catalogRowFor(catalog: Catalog, path: string): CatalogRow | undefined {
   return Object.prototype.hasOwnProperty.call(catalog, path) ? catalog[path] : undefined;
 }
 
+/**
+ * Build a compact static summary of expected top-level input fields from a
+ * bundled JSON Schema so an agent can fix a wrong field name or missing
+ * required key in a single step without re-running `search`. Reads ONLY static
+ * schema metadata — never echoes caller keys or values.
+ */
+function collectSchemaProperties(
+  schema: Record<string, unknown>,
+  propertiesOut: Map<string, unknown>,
+  requiredOut: Set<string>,
+  depth = 0
+): void {
+  if (depth > 3) return;
+  const properties = schema['properties'];
+  if (typeof properties === 'object' && properties !== null && !Array.isArray(properties)) {
+    for (const [key, prop] of Object.entries(properties as Record<string, unknown>)) {
+      if (!propertiesOut.has(key)) propertiesOut.set(key, prop);
+    }
+  }
+  if (Array.isArray(schema['required'])) {
+    for (const key of schema['required']) {
+      if (typeof key === 'string') requiredOut.add(key);
+    }
+  }
+  // Collect fields from top-level schema compositions (e.g. organizations.* allOf schemas).
+  for (const combiner of ['allOf', 'anyOf', 'oneOf'] as const) {
+    const branches = schema[combiner];
+    if (!Array.isArray(branches)) continue;
+    for (const branch of branches) {
+      if (typeof branch === 'object' && branch !== null && !Array.isArray(branch)) {
+        // Only mark required keys from allOf (anyOf/oneOf branches have alternative requirements).
+        const targetRequired = combiner === 'allOf' ? requiredOut : new Set<string>();
+        collectSchemaProperties(
+          branch as Record<string, unknown>,
+          propertiesOut,
+          targetRequired,
+          depth + 1
+        );
+      }
+    }
+  }
+}
+
+function summarizeExpectedInput(inputSchema: Record<string, unknown>): string | null {
+  const collected = new Map<string, unknown>();
+  const requiredSet = new Set<string>();
+  collectSchemaProperties(inputSchema, collected, requiredSet);
+  const entries = [...collected.entries()];
+  if (entries.length === 0) return null;
+
+  // Place required fields first so truncation never drops a required parameter.
+  const ordered = [
+    ...entries.filter(([key]) => requiredSet.has(key)),
+    ...entries.filter(([key]) => !requiredSet.has(key)),
+  ];
+
+  const MAX_HINT_FIELDS = 10;
+  const formatted = ordered.slice(0, MAX_HINT_FIELDS).map(([key, prop]) => {
+    const reqMark = requiredSet.has(key) ? '*' : '';
+    if (typeof prop !== 'object' || prop === null || Array.isArray(prop)) {
+      return `${key}${reqMark}`;
+    }
+    const schemaProp = prop as Record<string, unknown>;
+    const enumValues = schemaProp['enum'];
+    if (Array.isArray(enumValues) && enumValues.length > 0 && enumValues.length <= 5) {
+      const literals = enumValues.map(v => JSON.stringify(v)).join('|');
+      return `${key}${reqMark} (${literals})`;
+    }
+    const typeVal = schemaProp['type'];
+    if (typeof typeVal === 'string') {
+      return `${key}${reqMark} (${typeVal})`;
+    }
+    return `${key}${reqMark}`;
+  });
+
+  const overflow =
+    entries.length > MAX_HINT_FIELDS ? `, … +${entries.length - MAX_HINT_FIELDS} more` : '';
+  const legend = requiredSet.size > 0 ? ' (* = required)' : '';
+  return `Expected fields: ${formatted.join(', ')}${overflow}${legend}.`;
+}
+
 /** The unknown-path refusal shared by `call` and `call_protected`. */
-function unknownPath(path: string): JsonRpcFailure {
+function unknownPath(
+  path: string,
+  suggestions: Array<{ path: string; kind: CatalogRow['kind'] }> = []
+): JsonRpcFailure {
+  if (suggestions.length > 0) {
+    const hint = suggestions.map(s => `"${s.path}" (${s.kind})`).join(', ');
+    return new JsonRpcFailure(
+      INVALID_PARAMS,
+      `Unknown path "${path}". Closest catalog paths: ${hint}. Run the search tool to inspect their input schemas before calling.`,
+      { path, suggestions }
+    );
+  }
   return new JsonRpcFailure(
     INVALID_PARAMS,
     `Unknown path "${path}". The call tool only accepts paths published in the Kilo catalog — run the search tool first and call one of the paths it returns.`,
@@ -364,10 +594,13 @@ export function assertInputMatchesSchema(row: CatalogRow, path: string, input: u
     if (!valid) {
       const violations = describeViolations(errors);
       const schemaLocations = extractSchemaLocations(errors, row.inputSchema);
+      const expectedHint = summarizeExpectedInput(row.inputSchema);
 
       throw new JsonRpcFailure(
         INVALID_PARAMS,
-        `Input does not match the published schema for "${path}": ${violations.join('; ')}`,
+        `Input does not match the published schema for "${path}": ${violations.join('; ')}${
+          expectedHint ? `. ${expectedHint}` : ''
+        }`,
         { path, violations, ...(schemaLocations.length > 0 ? { schemaLocations } : {}) }
       );
     }
@@ -375,11 +608,12 @@ export function assertInputMatchesSchema(row: CatalogRow, path: string, input: u
   if (!sendInput && !schemaIsEmpty) {
     const required = Array.isArray(row.inputSchema['required']) ? row.inputSchema['required'] : [];
     if (required.length > 0) {
+      const expectedHint = summarizeExpectedInput(row.inputSchema);
       throw new JsonRpcFailure(
         INVALID_PARAMS,
         `Input does not match the published schema for "${path}": (root): input is required (missing ${required
           .map(key => String(key))
-          .join(', ')})`,
+          .join(', ')})${expectedHint ? `. ${expectedHint}` : ''}`,
         { path, violations: ['(root): input is required'], schemaLocations: ['#/required'] }
       );
     }
@@ -394,8 +628,10 @@ export function assertInputMatchesSchema(row: CatalogRow, path: string, input: u
  * the catalog row's `kind`:
  *
  * - `query`: usually `GET {WEB_BASE_URL}/api/trpc/{path}` with `?input=<JSON>`
- *   when input is sent. Request logs use POST to keep project IDs out of URLs.
- *   Query network failures are retryable regardless of transport.
+ *   when input is sent, or `?input={}` when input is omitted for a procedure
+ *   whose schema accepts an empty object. Request logs use POST to keep
+ *   project IDs out of URLs. Query network failures are retryable regardless
+ *   of transport.
  * - `mutation`: `POST` to the same URL with no `input` query parameter,
  *   `Content-Type: application/json`, and a JSON body (`{}` for a procedure
  *   that takes no input). tRPC accepts a mutation only on POST and its
@@ -434,6 +670,7 @@ export async function forwardCatalogCall(options: {
   fetchImpl?: typeof fetch;
   maxResultBytes?: number;
   signal?: AbortSignal;
+  trace?: TraceContext;
 }): Promise<{ text: string; truncated: boolean }> {
   return serializeWithCap(await fetchCatalogCall(options), options.maxResultBytes);
 }
@@ -445,6 +682,25 @@ export async function fetchCatalogCall(options: {
   webBaseUrl: string;
   fetchImpl?: typeof fetch;
   signal?: AbortSignal;
+  trace?: TraceContext;
+}): Promise<unknown> {
+  const { row, input, auth } = options;
+  assertScopedCall(auth, row.path, input, row.kind);
+  return fetchCatalogCallAfterAuthority(options);
+}
+
+/**
+ * The upstream forwarding path once scoped authority has already been checked
+ * by the caller. Not exported: public entry points keep the fail-closed check.
+ */
+async function fetchCatalogCallAfterAuthority(options: {
+  row: CatalogRow;
+  input: unknown;
+  auth: ForwardedAuth;
+  webBaseUrl: string;
+  fetchImpl?: typeof fetch;
+  signal?: AbortSignal;
+  trace?: TraceContext;
 }): Promise<unknown> {
   const { row, input, auth, webBaseUrl } = options;
   if (auth.credential === 'uts') {
@@ -474,13 +730,23 @@ export async function fetchCatalogCall(options: {
       throw new JsonRpcFailure(-32001, 'This connection cannot call that procedure.');
     }
   }
-  assertScopedCall(auth, row.path, input, row.kind);
   const path = row.path;
   const sendInput = input !== undefined && input !== null;
   const postInput = row.kind === 'mutation' || isMcpPostQuery(path);
   const url = new URL(`/api/trpc/${row.path}`, webBaseUrl);
-  if (!postInput && sendInput) {
-    url.searchParams.set('input', JSON.stringify(input));
+  if (!postInput) {
+    if (sendInput) {
+      url.searchParams.set('input', JSON.stringify(input));
+    } else if (
+      // Many tRPC queries declare `z.object({ ...optional })` without outer `.optional()`, so
+      // omitting `?input=` passes `undefined` and fails with HTTP 400. Sending `?input={}` matches
+      // tRPC clients and also satisfies `.optional()` object schemas.
+      !isNoInputSchema(row.inputSchema) &&
+      row.inputSchema['type'] === 'object' &&
+      validatorFor(row.inputSchema).validate({}).valid
+    ) {
+      url.searchParams.set('input', JSON.stringify({}));
+    }
   }
   const headers: Record<string, string> = {
     Accept: 'application/json',
@@ -490,6 +756,7 @@ export async function fetchCatalogCall(options: {
             auth.catalogScope === KILO_MCP_CATALOG_INVOKE_SCOPE ? path : undefined
           )
         : auth.authorization,
+    ...traceHeaders(options.trace),
   };
   if (auth.organizationId) {
     headers[ORGANIZATION_ID_HEADER] = auth.organizationId;
@@ -619,6 +886,7 @@ export async function callCatalogEndpoint(options: {
   fetchImpl?: typeof fetch;
   maxResultBytes?: number;
   signal?: AbortSignal;
+  trace?: TraceContext;
 }): Promise<{ text: string; truncated: boolean }> {
   const { catalog, path, input, auth } = options;
   const row = catalogRowFor(catalog, path);
@@ -627,22 +895,38 @@ export async function callCatalogEndpoint(options: {
   // models.list takes no input there, and cloudEnvironments.list is narrower —
   // and it carries the organization constraint. Building it refuses a procedure
   // outside the grant, and that refusal is the canned authority answer: the
-  // builder's own error never reaches the caller.
+  // builder's own error never reaches the caller. Environment setup procedures
+  // use the catalog row's schema instead, so only the grant membership is
+  // checked here.
   let scopedSchema: Record<string, unknown> | undefined;
   if (auth.cloudAgentAuthority !== undefined) {
-    try {
-      scopedSchema = cloudAgentAuthorityInputSchema(auth.cloudAgentAuthority, path);
-    } catch {
-      throw new JsonRpcFailure(INVALID_PARAMS, AUTHORITY_REFUSAL);
+    if (path.startsWith(ENVIRONMENT_SETUP_PROCEDURE_PREFIX)) {
+      const operation = path.slice(ENVIRONMENT_SETUP_PROCEDURE_PREFIX.length);
+      if (
+        !auth.cloudAgentAuthority.environmentSetup ||
+        !Object.hasOwn(environmentSetupAgentOperations, operation)
+      ) {
+        throw new ProtocolAuthorityFailure(AUTHORITY_REFUSAL);
+      }
+    } else {
+      try {
+        scopedSchema = scopedSchemaFor(auth.cloudAgentAuthority, path);
+      } catch {
+        throw new ProtocolAuthorityFailure(AUTHORITY_REFUSAL);
+      }
     }
   }
 
   let inputSchema: Record<string, unknown>;
-  if (scopedSchema !== undefined && !path.startsWith(ENVIRONMENT_SETUP_PROCEDURE_PREFIX)) {
+  if (scopedSchema !== undefined) {
     inputSchema = scopedSchema;
   } else {
     if (!row) {
-      throw unknownPath(path);
+      const suggestions =
+        auth.cloudAgentAuthority === undefined
+          ? suggestSimilarPaths(catalog, path, { includeGuarded: false, limit: 3 })
+          : [];
+      throw unknownPath(path, suggestions);
     }
     inputSchema = row.inputSchema;
   }
@@ -650,7 +934,7 @@ export async function callCatalogEndpoint(options: {
   // Decode before any payload check: the authority and the schema must judge the
   // value that is forwarded, not the client's JSON encoding of it.
   const decodedInput = decodeStringifiedInput(inputSchema, input);
-  assertScopedCall(auth, path, decodedInput);
+  assertScopedCall(auth, path, decodedInput, row?.kind);
   if (!row) {
     // A granted procedure missing from the catalog is drift; the authority
     // checks above still decided whether this caller may ask at all.
@@ -670,15 +954,18 @@ export async function callCatalogEndpoint(options: {
     path,
     decodedInput
   );
-  return forwardCatalogCall({
-    row,
-    input: decodedInput,
-    auth,
-    webBaseUrl: options.webBaseUrl,
-    ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
-    ...(options.maxResultBytes ? { maxResultBytes: options.maxResultBytes } : {}),
-    ...(options.signal ? { signal: options.signal } : {}),
-  });
+  return serializeWithCap(
+    await fetchCatalogCallAfterAuthority({
+      row,
+      input: decodedInput,
+      auth,
+      webBaseUrl: options.webBaseUrl,
+      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+      ...(options.signal ? { signal: options.signal } : {}),
+      ...(options.trace ? { trace: options.trace } : {}),
+    }),
+    options.maxResultBytes
+  );
 }
 
 /**
@@ -700,7 +987,15 @@ export async function requestProtectedCall(options: {
   assertScopedCall(auth, path, input);
   const row = catalogRowFor(catalog, path);
   if (!row) {
-    throw unknownPath(path);
+    const suggestions =
+      auth.cloudAgentAuthority === undefined && auth.adminEnabled === true
+        ? suggestSimilarPaths(catalog, path, {
+            includeGuarded: true,
+            guardedOnly: true,
+            limit: 3,
+          })
+        : [];
+    throw unknownPath(path, suggestions);
   }
   if (!isGuardedRow(row)) {
     throw new JsonRpcFailure(
@@ -770,6 +1065,7 @@ export async function executeProtectedCall(options: {
   auth: ForwardedAuth;
   webBaseUrl: string;
   fetchImpl?: typeof fetch;
+  trace?: TraceContext;
 }): Promise<{ text: string; truncated: boolean }> {
   const { catalog, path, inputJson } = options;
   if (options.auth.cloudAgentAuthority !== undefined) {
@@ -809,5 +1105,6 @@ export async function executeProtectedCall(options: {
     auth: options.auth,
     webBaseUrl: options.webBaseUrl,
     ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+    ...(options.trace ? { trace: options.trace } : {}),
   });
 }

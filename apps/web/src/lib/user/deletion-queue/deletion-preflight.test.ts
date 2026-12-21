@@ -7,6 +7,7 @@ import {
 } from '@kilocode/db/schema-types';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { enqueueUserDeletionTargets } from '@/lib/user/deletion-queue/deletion-enqueue';
+import { DeletionHmacError } from './deletion-hmac';
 import { runDeletionPreflight } from '@/lib/user/deletion-queue/deletion-preflight';
 import { resolveTicketEmail } from '@/lib/user/deletion-queue/deletion-ticket-resolve';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -77,6 +78,41 @@ describe('runDeletionPreflight ticket resolution', () => {
       UserDeletionCloudSubjectResolution.AuthoritativeAbsence
     );
     expect(request?.preflight_attention_code).toBeNull();
+  });
+
+  it('retries ticket resolution when the HMAC credential is unavailable, then resumes', async () => {
+    resolveTicketEmailMock.mockResolvedValue({ kind: 'resolved', email: 'resolved@example.com' });
+    const requestId = await enqueueTicket();
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      USER_DELETION_AUDIT_HMAC_KEY: '',
+    });
+    try {
+      await expect(runDeletionPreflight(requestId)).resolves.toEqual({
+        kind: 'skipped',
+        reason: 'retryable',
+      });
+    } finally {
+      env.restore();
+    }
+    await expect(runDeletionPreflight(requestId)).resolves.toEqual({
+      kind: 'promoted',
+      userId: null,
+    });
+  });
+
+  it('propagates malformed ticket email HMAC keys to the worker', async () => {
+    resolveTicketEmailMock.mockResolvedValue({ kind: 'resolved', email: 'resolved@example.com' });
+    const requestId = await enqueueTicket();
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      USER_DELETION_AUDIT_HMAC_KEY: 'malformed',
+    });
+    try {
+      await expect(runDeletionPreflight(requestId)).rejects.toThrow(DeletionHmacError);
+    } finally {
+      env.restore();
+    }
   });
 
   it('refuses a resolved relay target', async () => {

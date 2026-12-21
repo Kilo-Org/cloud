@@ -98,6 +98,19 @@ export const cloudAgentSyncAuthorizationSchema = z.strictObject({
 });
 
 export type CloudAgentSyncAuthorization = z.infer<typeof cloudAgentSyncAuthorizationSchema>;
+
+/**
+ * The expected retry answer when a descendant's lineage has not reached the root yet. Its keys
+ * are disjoint from `cloudAgentSyncAuthorizationSchema`, so a receiver that only knows the
+ * authorization schema fails closed on a rolling deploy instead of misreading the retry.
+ */
+export const cloudAgentSyncUploadRetrySchema = z.strictObject({
+  retryable: z.literal('ownership_unproven'),
+});
+export type CloudAgentSyncUploadRetry = z.infer<typeof cloudAgentSyncUploadRetrySchema>;
+export type CloudAgentSyncUploadAuthorizationResult =
+  | CloudAgentSyncAuthorization
+  | CloudAgentSyncUploadRetry;
 export const hostedRunnerInstanceIDSchema = z.templateLiteral(['hosted-', z.uuid()]);
 export const cloudAgentRunnerAuthorizationSchema = cloudAgentSyncAuthorizationSchema.extend({
   instanceID: hostedRunnerInstanceIDSchema,
@@ -108,7 +121,7 @@ export type CloudAgentSyncAuthorizationBinding = {
     handle: string;
     sessionID?: string;
     originProof?: string;
-  }): Promise<CloudAgentSyncAuthorization | null>;
+  }): Promise<CloudAgentSyncUploadAuthorizationResult | null>;
   authorizePresenceRunner?(input: {
     handle: string;
     originProof: string;

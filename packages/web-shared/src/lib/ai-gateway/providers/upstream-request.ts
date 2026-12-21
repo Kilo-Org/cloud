@@ -1,6 +1,6 @@
 import { fetchWithBackoff } from '../../fetchWithBackoff';
 import { captureException, captureMessage } from '@sentry/nextjs';
-import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { errorExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type {
   GatewayRequest,
   OpenRouterGeneration,
@@ -438,7 +438,7 @@ export type UpstreamFetchResult =
 type UpstreamFetchInput = {
   provider: Pick<
     Provider,
-    'type' | 'apiUrl' | 'apiKey' | 'apiKeyHeader' | 'secureProxy' | 'awsBedrock'
+    'type' | 'apiUrl' | 'apiKey' | 'apiKeyHeader' | 'secureProxy' | 'awsBedrock' | 'refuseRedirects'
   >;
   method: string;
   /** Sent as JSON, or as multipart when it is `FormData`, which lets fetch set the boundary. */
@@ -641,7 +641,11 @@ async function sendUpstreamFetch({
       body: outgoing.body,
       // Built deployments handle redirects in the URL policy without forwarding the token.
       // Without that policy, a secure proxy request still refuses redirects.
-      redirect: enforceUrlPolicy ? 'manual' : provider.secureProxy ? 'error' : 'follow',
+      redirect: enforceUrlPolicy
+        ? 'manual'
+        : provider.secureProxy || provider.refuseRedirects
+          ? 'error'
+          : 'follow',
       duplex: 'half',
       signal: combinedSignal,
       ...(dispatcher ? { dispatcher } : {}),
@@ -884,6 +888,7 @@ export async function fetchGeneration(messageId: string, provider: Provider) {
       `${provider.apiUrl}/generation?id=${encodeURIComponent(messageId)}`,
       {
         method: 'GET',
+        ...(provider.refuseRedirects && { redirect: 'error' }),
         headers: {
           Authorization: authorization,
           ...ATTRIBUTION_HEADERS,
@@ -892,7 +897,10 @@ export async function fetchGeneration(messageId: string, provider: Provider) {
       {
         baseDelayMs: 5_000,
         maxDelayMs: GENERATION_FETCH_MAX_DELAY_MS,
-        retryResponse: r => r.status >= 400,
+        // 404 is retried for OpenRouter eventual consistency; permanent client
+        // errors (400, 401, 403, 405, 422, ...) cannot succeed on retry.
+        retryResponse: r =>
+          r.status === 404 || r.status === 408 || r.status === 429 || r.status >= 500,
         requestErrorMessage: 'Generation lookup request failed',
       }
     );
@@ -906,10 +914,9 @@ export async function fetchGeneration(messageId: string, provider: Provider) {
 
   if (!response.ok) {
     void response.body?.cancel().catch(() => {});
-    captureMessage(`Timed out fetching openrouter generation`, {
-      level: 'info',
-      tags: { source: `${provider.type}_generation_fetch` },
-      extra: { status: response.status },
+    warnExceptInTest('Timed out fetching openrouter generation', {
+      source: `${provider.type}_generation_fetch`,
+      status: response.status,
     });
     return;
   }

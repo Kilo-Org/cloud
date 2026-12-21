@@ -1,4 +1,4 @@
-import { isBlankFiller, isUnpairedSurrogate } from './blank-code-points';
+import { BLANK_FILLER_CODE_POINTS, isBlankFiller, isUnpairedSurrogate } from './blank-code-points';
 
 /**
  * Display text for a value a person approves: a command, a path pattern, or a
@@ -24,14 +24,25 @@ import { isBlankFiller, isUnpairedSurrogate } from './blank-code-points';
  * Every other code point prints unchanged.
  */
 export function displaySafeText(raw: string): string {
-  let escaped = '';
-  // Iterating code points keeps a surrogate pair whole, so a value with an
-  // astral character never becomes two escapes.
-  for (const char of raw) {
-    escaped += escapeChar(char, char.codePointAt(0) ?? 0);
-  }
-  return escaped;
+  if (!ESCAPABLE.test(raw)) return raw;
+  // Matching only the escapable code points keeps a surrogate pair whole and
+  // skips every ordinary character without touching it.
+  return raw.replace(ESCAPABLE_GLOBAL, char => escapeChar(char, char.codePointAt(0) ?? 0));
 }
+
+const BLANK_FILLER_CLASS = [...BLANK_FILLER_CODE_POINTS]
+  .map(codePoint => `\\u{${codePoint.toString(16)}}`)
+  .join('');
+const ESCAPABLE_SOURCE = `[\\p{Cc}\\p{Cf}\\p{Cs}\\\\\\u2028\\u2029${BLANK_FILLER_CLASS}]`;
+
+/**
+ * Whether the value contains any code point that {@link escapeChar} changes.
+ * This is a non-global regex so repeated calls do not depend on `lastIndex`.
+ * Joiners U+200C and U+200D are in `\p{Cf}` and take the replacement path, but
+ * {@link escapeChar} leaves them unchanged.
+ */
+const ESCAPABLE = new RegExp(ESCAPABLE_SOURCE, 'u');
+const ESCAPABLE_GLOBAL = new RegExp(ESCAPABLE_SOURCE, 'gu');
 
 /**
  * Whether the code point is a format character. The category is used rather

@@ -78,6 +78,16 @@ const EXPECTED: Expected[] = [
       'KILOCODE_JETBRAINS_PRIVATE_KEY_PASSWORD',
       'KILOCODE_JETBRAINS_CERTIFICATE_CHAIN',
     ],
+    dynamic: [
+      {
+        grant: 'github-app-token',
+        installation: 'kilo-maintainer',
+        repositories: ['Kilo-Org/kilocode'],
+        permissions: { members: 'read' },
+        maxPerHour: 12,
+        maxPerRun: 4,
+      },
+    ],
   },
   {
     workload: 'ci-kilocode-release-macos',
@@ -91,9 +101,8 @@ const EXPECTED: Expected[] = [
     workload: 'ci-kilocode-app-key',
     environment: 'automation',
     ref: MAIN,
-    workflows: ['nix-hashes.yml', 'prepare-jetbrains-release.yml', 'docs-sync.yml'],
+    workflows: ['nix-hashes.yml', 'prepare-jetbrains-release.yml'],
     events: ['push', 'workflow_dispatch'],
-    jobWorkflowEvents: { 'docs-sync.yml': ['schedule', 'workflow_dispatch'] },
     secrets: [],
     dynamic: [
       {
@@ -171,21 +180,13 @@ const EXPECTED: Expected[] = [
     ref: MAIN,
     workflows: [
       'outdated-kilo-deps.yml',
+      'publish.yml',
       'stale-alerts-report.yml',
       'stale-bot-pr-notify.yml',
       'v2-upstream-release-notify.yml',
     ],
     events: ['schedule', 'workflow_dispatch'],
     secrets: ['KILOCODE_SECURITY_ALERTS_SLACK_WEBHOOK', 'KILOCODE_V2_SYNC_SLACK_WEBHOOK'],
-  },
-  {
-    workload: 'ci-kilocode-docs-sync',
-    environment: 'agent',
-    ref: MAIN,
-    workflows: ['docs-sync.yml'],
-    events: ['schedule', 'workflow_dispatch'],
-    directWorkflow: true,
-    secrets: [],
   },
   {
     workload: 'ci-kilocode-v2-port-tracker',
@@ -428,15 +429,27 @@ describe('shipped Kilo-Org/kilocode policies', () => {
     }
   });
 
-  it('refuses docs-sync without the exact job workflow, repository, owner and subject', async () => {
+  it('refuses retired docs-sync workflow on both agent and automation environments', async () => {
+    const { verify } = await fixture('production');
+    expect(await verify(claims('agent', 'docs-sync.yml', 'schedule'))).toMatchObject({
+      status: 'denied',
+      reason: 'identity_rejected',
+    });
+    expect(await verify(claims('automation', 'docs-sync.yml', 'schedule'))).toMatchObject({
+      status: 'denied',
+      reason: 'identity_rejected',
+    });
+  });
+
+  it('refuses v2-port-tracker without the exact job workflow, repository, owner and subject', async () => {
     const { verify } = await fixture('production');
     const base = {
-      ...claims('agent', 'docs-sync.yml', 'schedule'),
+      ...claims('agent', 'v2-port-tracker.yml', 'push'),
       sub: 'repo:Kilo-Org/kilocode:environment:agent',
     };
     const changes: Record<string, string>[] = [
-      { job_workflow_ref: pinned('docs-sync.yaml') },
-      { job_workflow_ref: pinned('x-docs-sync.yml') },
+      { job_workflow_ref: pinned('v2-port-tracker.yaml') },
+      { job_workflow_ref: pinned('x-v2-port-tracker.yml') },
       { repository_id: '999999999' },
       { repository_owner_id: '1' },
       { sub: 'repo:Kilo-Org/kilocode:environment:automation' },
@@ -452,7 +465,7 @@ describe('shipped Kilo-Org/kilocode policies', () => {
     delete direct.job_workflow_ref;
     expect(await verify(direct)).toMatchObject({
       status: 'verified',
-      workload: 'ci-kilocode-docs-sync',
+      workload: 'ci-kilocode-v2-port-tracker',
     });
     expect(await verify({ ...direct, workflow_ref: pinned('other.yml') })).toMatchObject({
       status: 'denied',
@@ -730,11 +743,7 @@ secrets: [APP_SECRET]
       expect(policyIndex.get('production', 'ci-kilocode-app-key')?.identity).toMatchObject({
         environment: 'automation',
         refs: [MAIN],
-        jobWorkflowRefs: [
-          pinned('nix-hashes.yml'),
-          pinned('prepare-jetbrains-release.yml'),
-          pinned('docs-sync.yml'),
-        ],
+        jobWorkflowRefs: [pinned('nix-hashes.yml'), pinned('prepare-jetbrains-release.yml')],
         events: ['push', 'workflow_dispatch'],
       });
     });
@@ -862,7 +871,7 @@ secrets: [APP_SECRET]
       status: 'denied',
       reason: 'environment_mismatch',
     });
-    expect(await verify(claims('automation', 'docs-sync.yml', 'schedule'))).toMatchObject({
+    expect(await verify(claims('automation', 'nix-hashes.yml', 'push'))).toMatchObject({
       status: 'denied',
       reason: 'environment_mismatch',
     });

@@ -7,9 +7,12 @@ import { safeCallbackContext } from '@/lib/integrations/oauth/callback-safety';
 import {
   exchangeSlackOAuthCode,
   getConflictingSlackInstallation,
+  invalidateSlackBotTokenCache,
+  prepareSlackInstallation,
   SlackWorkspaceAlreadyConnectedError,
   upsertSlackInstallation,
 } from '@/lib/integrations/slack-service';
+import { retryStaleCredentialSeal } from '@/lib/gcp/kms-envelope';
 import { verifyOAuthState } from '@/lib/integrations/oauth-state';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getBot } from '@/lib/bot';
@@ -22,7 +25,10 @@ import {
   parseOAuthStateOwner,
   resolveOAuthCallbackActor,
   cancelMissingCodeProviderOAuthAttempt,
+  assertOAuthOrganizationSso,
+  oauthCallbackActorSsoContext,
   organizationAccessDenialErrorCode,
+  signedOrganizationScopeMismatchResponse,
 } from '@/lib/integrations/oauth/common';
 import { consumeProviderOAuthAttempt } from '@/lib/integrations/provider-oauth-attempts';
 import { withWorkspaceInstallationLock } from '@/lib/integrations/oauth/workspace-installation-lock';
@@ -53,10 +59,25 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
       );
     }
     const user = actor.user;
+    const ssoContext = oauthCallbackActorSsoContext(actor);
+
+    const verifiedOwner = verified?.owner ? parseOAuthStateOwner(verified.owner) : null;
+    if (actor.status === 'web_session') {
+      const scopeMismatch = signedOrganizationScopeMismatchResponse(
+        actor.auth,
+        verifiedOwner?.type === 'org' ? verifiedOwner.id : undefined
+      );
+      if (scopeMismatch) return scopeMismatch;
+    }
 
     // Handle OAuth errors from Slack
     if (error) {
-      await cancelMissingCodeProviderOAuthAttempt({ state, user, provider: 'slack' });
+      await cancelMissingCodeProviderOAuthAttempt({
+        state,
+        user,
+        provider: 'slack',
+        ssoContext,
+      });
       captureMessage('Slack OAuth error', {
         level: 'warning',
         tags: { endpoint: 'slack/callback', source: 'slack_oauth' },
@@ -77,7 +98,12 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
 
     // Validate code is present
     if (!code) {
-      await cancelMissingCodeProviderOAuthAttempt({ state, user, provider: 'slack' });
+      await cancelMissingCodeProviderOAuthAttempt({
+        state,
+        user,
+        provider: 'slack',
+        ssoContext,
+      });
       captureMessage('Slack callback missing code', {
         level: 'warning',
         tags: { endpoint: 'slack/callback', source: 'slack_oauth' },
@@ -137,6 +163,7 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
     // organization management authority, not just membership.
     if (owner.type === 'org') {
       await ensureMemberOrganizationAccess(user, owner.id, ORGANIZATION_MANAGE_ROLES);
+      await assertOAuthOrganizationSso(ssoContext, owner.id);
     } else {
       // For user-owned integrations, verify it's the same user
       if (user.id !== owner.id) {
@@ -186,48 +213,75 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
       )
     );
 
-    return await withWorkspaceInstallationLock(PLATFORM.SLACK, owner, installationId, async tx => {
-      const conflicting = await getConflictingSlackInstallation(owner, installationId, tx);
-      if (conflicting) {
-        return conflictRedirect;
-      }
+    // Seal the bot credential before taking the workspace locks, so the Cloud KMS round
+    // trip never holds them. A seal a concurrent install made stale fails the locked
+    // write, which restores the installation store; the whole attempt then repeats.
+    return await retryStaleCredentialSeal(async () => {
+      const prepared = await prepareSlackInstallation({
+        owner,
+        teamId: installationId,
+        installation,
+      });
+      const { response, installedIntegrationId } = await withWorkspaceInstallationLock(
+        PLATFORM.SLACK,
+        owner,
+        installationId,
+        async tx => {
+          const conflicting = await getConflictingSlackInstallation(owner, installationId, tx);
+          if (conflicting) {
+            return { response: conflictRedirect, installedIntegrationId: null };
+          }
 
-      const previousInstallation = await slackAdapter.getInstallation(installationId);
-      await slackAdapter.setInstallation(installationId, installation);
+          const previousInstallation = await slackAdapter.getInstallation(installationId);
+          await slackAdapter.setInstallation(installationId, installation);
 
-      try {
-        await upsertSlackInstallation(
-          {
-            owner,
-            teamId: installationId,
-            installation,
-            allowWorkspaceRebind: owner.type === 'org',
-            defaultModel,
-          },
-          tx
-        );
-      } catch (error) {
-        // The installation store is not part of the database transaction, so a
-        // rolled-back write must put back what this install replaced.
-        await restoreProviderInstallation({
-          provider: 'slack',
-          previousInstallation,
-          setInstallation: restored => slackAdapter.setInstallation(installationId, restored),
-          deleteInstallation: () => slackAdapter.deleteInstallation(installationId),
-        });
+          try {
+            const installed = await upsertSlackInstallation(
+              {
+                owner,
+                teamId: installationId,
+                installation,
+                allowWorkspaceRebind: owner.type === 'org',
+                defaultModel,
+                prepared,
+              },
+              tx
+            );
 
-        if (error instanceof SlackWorkspaceAlreadyConnectedError) {
-          return conflictRedirect;
+            const successPath = verified.returnTo
+              ? appendIntegrationOAuthRedirectQuery(verified.returnTo, 'success=slack_installed')
+              : buildIntegrationOAuthRedirectPath(PLATFORM.SLACK, owner, 'success=installed');
+
+            return {
+              response: NextResponse.redirect(new URL(successPath, APP_URL)),
+              installedIntegrationId: installed.id,
+            };
+          } catch (error) {
+            // The installation store is not part of the database transaction, so a
+            // rolled-back write must put back what this install replaced.
+            await restoreProviderInstallation({
+              provider: 'slack',
+              previousInstallation,
+              setInstallation: restored => slackAdapter.setInstallation(installationId, restored),
+              deleteInstallation: () => slackAdapter.deleteInstallation(installationId),
+            });
+
+            if (error instanceof SlackWorkspaceAlreadyConnectedError) {
+              return { response: conflictRedirect, installedIntegrationId: null };
+            }
+
+            throw error;
+          }
         }
+      );
 
-        throw error;
+      // Invalidate after the outer transaction has committed: invalidating while
+      // it is still open lets a concurrent read cache the pre-write token.
+      if (installedIntegrationId !== null) {
+        invalidateSlackBotTokenCache(installedIntegrationId);
       }
 
-      const successPath = verified.returnTo
-        ? appendIntegrationOAuthRedirectQuery(verified.returnTo, 'success=slack_installed')
-        : buildIntegrationOAuthRedirectPath(PLATFORM.SLACK, owner, 'success=installed');
-
-      return NextResponse.redirect(new URL(successPath, APP_URL));
+      return response;
     });
   } catch (error) {
     const searchParams = request.nextUrl.searchParams;

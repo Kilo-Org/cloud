@@ -6,6 +6,7 @@ import { stsBinding } from './test-support/sts-bundle';
 const fetchMock = vi.fn<typeof fetch>();
 
 const env = {
+  STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
   INTERNAL_API_SECRET_PROD: { get: async () => 'internal-secret' },
   STS: stsBinding({ INTERNAL_API_SECRET: 'internal-secret' }),
   KILO_AI_GATEWAY_BASE_URL: 'https://gateway.example.test',
@@ -58,6 +59,7 @@ function gatewayStsEnv() {
     ],
   }));
   const selected = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     ...env,
     KILO_AI_GATEWAY_BASE_URL: 'https://ai-gateway.kilo.ai' as const,
     INTERNAL_API_SECRET_PROD: { get: legacy },
@@ -75,9 +77,12 @@ it('reuses the scoped token across Gateway requests without reading the legacy s
     deniedOrganizationModelIds(selected, { ...request, userId: 'user-2' })
   ).resolves.toEqual(['fixture/model']);
   expect(mintTokens).toHaveBeenCalledTimes(1);
-  expect(mintTokens).toHaveBeenCalledWith({
-    tokens: [STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ],
-  });
+  expect(mintTokens).toHaveBeenCalledWith(
+    {
+      tokens: [STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ],
+    },
+    expect.any(String)
+  );
   expect(fetchMock).toHaveBeenCalledTimes(2);
   for (const [url, init] of fetchMock.mock.calls) {
     expect(url).toEqual(
@@ -113,6 +118,7 @@ it.each([
 ])('does not mint or send an STS token to %s', async origin => {
   const mintTokens = vi.fn();
   const selected = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     ...env,
     KILO_AI_GATEWAY_BASE_URL: origin as Env['KILO_AI_GATEWAY_BASE_URL'],
     STS_ENVIRONMENT: 'production',
@@ -125,6 +131,7 @@ it.each([
 
 it('fails closed without a credential transport when STS is not bound', async () => {
   const selected = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     ...env,
     KILO_AI_GATEWAY_BASE_URL: 'https://ai-gateway.kilo.ai' as const,
     STS_ENVIRONMENT: 'production',

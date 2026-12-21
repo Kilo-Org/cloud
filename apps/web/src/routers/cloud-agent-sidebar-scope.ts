@@ -1,7 +1,10 @@
 import 'server-only';
 import { kilocode_users, organization_memberships, organizations } from '@kilocode/db/schema';
 import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
-import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
+import {
+  cloudAgentSessionIdSchema,
+  cloudAgentWorktreeIdSchema,
+} from '@kilocode/session-ingest-contracts';
 import { type SidebarOperation } from '@kilocode/worker-utils/workspace-sidebar-grant';
 import { TRPCError } from '@trpc/server';
 import { and, eq, isNull, type AnyColumn, type SQL } from 'drizzle-orm';
@@ -23,7 +26,7 @@ export const uuidSchema = z.uuid().transform(id => id.toLowerCase());
 
 export const scopeInputSchema = z.object({ organizationId: uuidSchema.nullable() });
 
-export const workspaceSessionIdSchema = z.templateLiteral(['workspace_', z.uuid()]);
+export const workspaceSessionIdSchema = cloudAgentSessionIdSchema;
 
 const SCOPED_FOLDER_PROCEDURES = new Set([
   'workspaceFolders.list',
@@ -101,36 +104,84 @@ async function revalidateScopedFolderAccess(
       message: 'Workspace authority is temporarily unavailable',
     });
   }
-  const verified = z.strictObject({ verified: z.literal(true) }).safeParse(
-    await client
-      .authorizeWorkspaceSidebar({
-        operation,
-        proof: derived.data.proof,
-      })
-      .catch(rethrowCloudAgentError)
-  );
-  if (!verified.success) {
-    throw new TRPCError({
-      code: 'SERVICE_UNAVAILABLE',
-      message: 'Workspace authority is temporarily unavailable',
-    });
+}
+
+async function authorizeSidebarScope(
+  ctx: TRPCContext,
+  procedure: string,
+  organizationId: string | null,
+  rawInput: unknown
+): Promise<SidebarScope> {
+  assertSignedOrganizationScope(ctx, organizationId ?? undefined);
+  if (organizationId !== null) await assertOrganizationSso(ctx, organizationId);
+  await revalidateScopedFolderAccess(ctx, procedure, organizationId, rawInput);
+  return { userId: ctx.user.id, organizationId };
+}
+
+async function assertReadableSidebarScope(scope: SidebarScope): Promise<void> {
+  if (scope.organizationId === null) {
+    const [user] = await db
+      .select({ blockedReason: kilocode_users.blocked_reason })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, scope.userId));
+    if (!user || isGoneOrDeletingBlockedReason(user.blockedReason)) {
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'Workspace folders are unavailable' });
+    }
+    return;
+  }
+
+  const organizationId = scope.organizationId;
+  const [account] = await db
+    .select({
+      blockedReason: kilocode_users.blocked_reason,
+      membershipId: organization_memberships.id,
+      activeOrganizationId: organizations.id,
+    })
+    .from(kilocode_users)
+    .leftJoin(
+      organization_memberships,
+      and(
+        eq(organization_memberships.kilo_user_id, kilocode_users.id),
+        eq(organization_memberships.organization_id, organizationId)
+      )
+    )
+    .leftJoin(
+      organizations,
+      and(
+        eq(organizations.id, organization_memberships.organization_id),
+        isNull(organizations.deleted_at)
+      )
+    )
+    .where(eq(kilocode_users.id, scope.userId));
+  if (!account || isGoneOrDeletingBlockedReason(account.blockedReason)) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'Workspace folders are unavailable' });
+  }
+  if (!account.membershipId || !account.activeOrganizationId) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'Organization membership required' });
   }
 }
 
+export const cloudAgentSidebarReadScopeProcedure = baseProcedure
+  .input(scopeInputSchema)
+  .use(async ({ ctx, input, path, getRawInput, next }) => {
+    const scope = await authorizeSidebarScope(ctx, path, input.organizationId, await getRawInput());
+    await assertReadableSidebarScope(scope);
+    const result = await next({ ctx: { sidebarDb: db, sidebarScope: scope } });
+    if (!result.ok) throw result.error;
+    return result;
+  });
+
 export const cloudAgentSidebarScopeProcedure = baseProcedure
   .input(scopeInputSchema)
-  .use(async ({ ctx, input, path, type, getRawInput, next }) => {
-    assertSignedOrganizationScope(ctx, input.organizationId ?? undefined);
-    if (input.organizationId !== null) await assertOrganizationSso(ctx, input.organizationId);
-    await revalidateScopedFolderAccess(ctx, path, input.organizationId, await getRawInput());
-    const scope: SidebarScope = { userId: ctx.user.id, organizationId: input.organizationId };
+  .use(async ({ ctx, input, path, getRawInput, next }) => {
+    const scope = await authorizeSidebarScope(ctx, path, input.organizationId, await getRawInput());
     const changedWorktreeIds = new Set<string>();
     const committed = await db.transaction(async tx => {
       const [user] = await tx
         .select({ blockedReason: kilocode_users.blocked_reason })
         .from(kilocode_users)
         .where(eq(kilocode_users.id, scope.userId))
-        .for(type === 'mutation' ? 'no key update' : 'key share');
+        .for('no key update');
 
       if (!user || isGoneOrDeletingBlockedReason(user.blockedReason)) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Workspace folders are unavailable' });
@@ -160,7 +211,6 @@ export const cloudAgentSidebarScopeProcedure = baseProcedure
       if (!result.ok) throw result.error;
       return result;
     });
-    if (type === 'mutation' && changedWorktreeIds.size > 0)
-      queueWorkspaceUpdates(scope, [...changedWorktreeIds]);
+    if (changedWorktreeIds.size > 0) queueWorkspaceUpdates(scope, [...changedWorktreeIds]);
     return committed;
   });

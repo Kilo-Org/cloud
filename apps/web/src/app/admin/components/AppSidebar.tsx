@@ -107,8 +107,8 @@ const userManagementItems: MenuItem[] = [
     icon: () => <Clock />,
   },
   {
-    title: () => 'Internal Bot Users',
-    url: '/admin/internal-bot-users',
+    title: () => 'Bot Users',
+    url: '/admin/bot-users',
     icon: () => <Bot />,
   },
   {
@@ -235,6 +235,11 @@ const productEngineeringItems: MenuItem[] = [
   {
     title: () => 'Read Proxy',
     url: '/admin/read-proxy',
+    icon: () => <KeyRound />,
+  },
+  {
+    title: () => 'Signing Keys',
+    url: '/admin/signing-keys',
     icon: () => <KeyRound />,
   },
 ];
@@ -367,7 +372,7 @@ export function AppSidebarView({
                   .filter(item => item.url !== '/admin/session-traces' || canViewSessions)
                   .filter(item => item.url !== '/admin/read-proxy' || canUseInternalReadProxy)
                   .filter(item => item.url !== '/admin/action-audit-log' || isSuperadmin)
-
+                  .filter(item => item.url !== '/admin/signing-keys' || isSuperadmin)
                   .map(item => {
                     const isActive = isAdminMenuItemActive(pathname, item.url);
 

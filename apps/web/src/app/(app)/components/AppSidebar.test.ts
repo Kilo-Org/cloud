@@ -1,0 +1,148 @@
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+
+const mockUseQuery = jest.fn();
+const mockQueryOptions = jest.fn((_input, options) => options);
+
+let mockUser: { personal_account_disabled?: boolean } | undefined = {};
+let mockPathname = '/profile';
+
+(globalThis as typeof globalThis & { React: typeof React }).React = React;
+
+jest.mock('next/navigation', () => ({
+  usePathname: () => mockPathname,
+  useSearchParams: () => ({ get: () => null }),
+}));
+jest.mock('@tanstack/react-query', () => ({
+  useQuery: (...args: unknown[]) => mockUseQuery(...args),
+}));
+jest.mock('@/hooks/useUser', () => ({
+  useUser: () => ({ data: mockUser }),
+}));
+jest.mock('@/hooks/useUrlOrganizationId', () => ({
+  useUrlOrganizationId: () => undefined,
+}));
+jest.mock('@/lib/trpc/utils', () => ({
+  useTRPC: () => ({ organizations: { list: { queryOptions: mockQueryOptions } } }),
+}));
+jest.mock('@/components/ui/sidebar', () => ({
+  Sidebar: () => React.createElement('span', { 'data-testid': 'sidebar-shell' }),
+  useSidebar: () => ({
+    open: true,
+    setOpenMobile: jest.fn(),
+    setOpenTransient: jest.fn(),
+  }),
+}));
+jest.mock(
+  './PersonalAppSidebar',
+  () => () => React.createElement('span', { 'data-testid': 'personal-sidebar' })
+);
+jest.mock('./OrganizationAppSidebar', () => {
+  const OrganizationAppSidebar = ({ organizationId }: { organizationId: string }) =>
+    React.createElement('span', { 'data-testid': 'org-sidebar' }, organizationId);
+  return { __esModule: true, default: OrganizationAppSidebar };
+});
+
+async function renderSidebar() {
+  const { default: AppSidebar } = await import('./AppSidebar');
+  return renderToStaticMarkup(React.createElement(AppSidebar));
+}
+
+describe('AppSidebar /profile route', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockPathname = '/profile';
+    mockUser = { personal_account_disabled: true };
+  });
+
+  it('shows the neutral shell while default organizations are pending', async () => {
+    mockUseQuery.mockReturnValue({ data: undefined, isPending: true });
+
+    const html = await renderSidebar();
+
+    expect(html).toContain('sidebar-shell');
+    expect(html).not.toContain('personal-sidebar');
+    expect(mockQueryOptions).toHaveBeenCalled();
+    const options = mockUseQuery.mock.lastCall?.[0];
+    expect(options.enabled).toBe(true);
+  });
+
+  it('keeps a personal-account-disabled user in their default organization sidebar', async () => {
+    mockUseQuery.mockReturnValue({
+      data: [
+        { organizationId: 'newer-org', created_at: '2025-01-01T00:00:00.000Z' },
+        { organizationId: 'older-org', created_at: '2024-01-01T00:00:00.000Z' },
+      ],
+      isPending: false,
+    });
+
+    const oldestHtml = await renderSidebar();
+
+    expect(oldestHtml).toContain('org-sidebar');
+    expect(oldestHtml).toContain('older-org');
+    expect(oldestHtml).not.toContain('personal-sidebar');
+
+    mockUseQuery.mockReturnValue({
+      data: [
+        { organizationId: 'older-org', created_at: '2024-01-01T00:00:00.000Z' },
+        {
+          organizationId: 'demo-org',
+          created_at: '2025-01-01T00:00:00.000Z',
+          isSalesDemo: true,
+        },
+      ],
+      isPending: false,
+    });
+
+    const demoHtml = await renderSidebar();
+
+    expect(demoHtml).toContain('org-sidebar');
+    expect(demoHtml).toContain('demo-org');
+    expect(demoHtml).not.toContain('personal-sidebar');
+  });
+
+  it.each([
+    { label: 'empty', result: { data: [], isPending: false } },
+    {
+      label: 'retryable error',
+      result: {
+        data: undefined,
+        isPending: false,
+        isError: true,
+        error: new Error('503 Service Unavailable'),
+      },
+    },
+    {
+      label: 'non-retryable error',
+      result: {
+        data: undefined,
+        isPending: false,
+        isError: true,
+        error: new Error('403 Forbidden'),
+      },
+    },
+  ])(
+    'falls back to the personal sidebar when organizations query is $label',
+    async ({ result }) => {
+      mockUseQuery.mockReturnValue(result);
+
+      const html = await renderSidebar();
+
+      expect(html).toContain('personal-sidebar');
+      expect(html).not.toContain('org-sidebar');
+    }
+  );
+
+  it.each([{ personal_account_disabled: false }, { personal_account_disabled: undefined }])(
+    'keeps personal-account users on the personal sidebar for %j',
+    async currentUser => {
+      mockUser = currentUser;
+      mockUseQuery.mockReturnValue({ data: [], isPending: false });
+
+      const html = await renderSidebar();
+
+      expect(html).toContain('personal-sidebar');
+      expect(mockUseQuery.mock.lastCall?.[0].enabled).toBe(false);
+    }
+  );
+});

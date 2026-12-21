@@ -5,7 +5,11 @@ export type AckAction = { action: 'ack' };
 export type FailAction = { action: 'fail'; errorMessage: string };
 
 // Throw to trigger queue retry (canRetryInitiate = true)
-export type RetryAction = { action: 'retry'; errorMessage: string };
+export type RetryAction = {
+  action: 'retry';
+  errorMessage: string;
+  retryAfterSeconds?: number;
+};
 
 // Throw to trigger queue retry (canRetryInitiate = false, generic 5xx)
 export type ThrowAction = { action: 'throw'; errorMessage: string };
@@ -25,6 +29,50 @@ export class InitiateSuccessBodyReadError extends Error {
     );
     this.name = 'InitiateSuccessBodyReadError';
   }
+}
+
+const RETRY_AFTER_MAX_SECONDS = 300;
+
+function retryAction(
+  status: number,
+  responseBody: string,
+  retryAfterSeconds: number | undefined
+): RetryAction {
+  return {
+    action: 'retry',
+    errorMessage: `initiateFromKilocodeSessionV2 returned retryable ${status}: ${responseBody}`,
+    ...(retryAfterSeconds !== undefined && { retryAfterSeconds }),
+  };
+}
+
+/** RFC 9110 §10.2.3 delta-seconds or HTTP-date, clamped to 1..300 seconds. */
+function parseRetryAfterSeconds(headers: Headers): number | undefined {
+  const raw = headers.get('retry-after');
+  if (raw === null) return undefined;
+  const value = raw.trim();
+  let seconds: number;
+  if (/^\d+$/.test(value)) {
+    seconds = Number(value);
+  } else {
+    const dateMs = Date.parse(value);
+    if (Number.isNaN(dateMs)) return undefined;
+    seconds = Math.ceil((dateMs - Date.now()) / 1000);
+  }
+  return Math.min(RETRY_AFTER_MAX_SECONDS, Math.max(1, seconds));
+}
+
+function readRetryableFlag(responseBody: string): boolean | undefined {
+  try {
+    const parsed: unknown = JSON.parse(responseBody);
+    const error = (parsed as { error?: { data?: Record<string, unknown> } } | null)?.error;
+    const data = error?.data;
+    if (typeof data?.retryable === 'boolean') return data.retryable;
+    const clientError = data?.clientError as Record<string, unknown> | undefined;
+    if (typeof clientError?.retryable === 'boolean') return clientError.retryable;
+  } catch {
+    // Non-JSON error bodies carry no structured retryability metadata.
+  }
+  return undefined;
 }
 
 /**
@@ -53,8 +101,25 @@ export async function classifyInitiateResponse(
   }
 
   if (response.status === 409) {
-    // cloud-agent-next returns 409 when execution is already in progress — treat as idempotent success
-    return { action: 'ack' };
+    if (
+      responseBody.includes('Execution already in progress') ||
+      responseBody.includes('Session has already been initiated')
+    ) {
+      return { action: 'ack' };
+    }
+
+    const retryableFlag = readRetryableFlag(responseBody);
+    const retryAfterSeconds = parseRetryAfterSeconds(response.headers);
+    const isRetryable =
+      retryableFlag === true || (retryableFlag === undefined && retryAfterSeconds !== undefined);
+    if (isRetryable) {
+      return retryAction(409, responseBody, retryAfterSeconds);
+    }
+    return { action: 'fail', errorMessage: responseBody };
+  }
+
+  if (response.status === 429) {
+    return retryAction(429, responseBody, parseRetryAfterSeconds(response.headers));
   }
 
   if (response.status === 402) {
@@ -63,10 +128,7 @@ export async function classifyInitiateResponse(
 
   if (response.status === 503) {
     // cloud-agent-next returns 503 for retryable sandbox/workspace startup failures — trigger queue retry
-    return {
-      action: 'retry',
-      errorMessage: `initiateFromKilocodeSessionV2 returned retryable 503: ${responseBody}`,
-    };
+    return retryAction(503, responseBody, parseRetryAfterSeconds(response.headers));
   }
 
   if (response.status >= 500) {

@@ -347,6 +347,12 @@ export function getFieldKeysByCategory(category: SecretCategory): ReadonlySet<st
 /** Maximum number of custom secrets a single instance can store. */
 export const MAX_CUSTOM_SECRETS = 50;
 
+/**
+ * Most secrets one write may carry: every catalog field plus the custom-secret cap. Writers reject
+ * a larger record before they seal any value.
+ */
+export const MAX_SECRETS_PER_WRITE = ALL_SECRET_FIELD_KEYS.size + MAX_CUSTOM_SECRETS;
+
 /** Maximum value length for custom secrets (covers JWTs, certificates). */
 export const MAX_CUSTOM_SECRET_VALUE_LENGTH = 8192;
 

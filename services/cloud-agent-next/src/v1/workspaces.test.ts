@@ -7,7 +7,15 @@ import type * as SandboxLayersModule from './sandbox-layers.js';
 import type { Env } from '../types.js';
 import type { V1Auth } from './auth.js';
 import type { V1WorkspaceSummary } from './workspace-peer.js';
-import { deleteSandbox, startOutcome, startSandbox, type SandboxHandle } from './workspaces.js';
+import {
+  deleteSandbox,
+  requireSandbox,
+  workspaceSpecFor,
+  requireRunning,
+  startOutcome,
+  startSandbox,
+  type SandboxHandle,
+} from './workspaces.js';
 import {
   deleteWorktreeResources,
   WORKTREE_DELETION_PENDING,
@@ -126,6 +134,32 @@ beforeEach(() => {
   );
 });
 
+describe('a mutation on a sandbox that is not running', () => {
+  const thrown = (current: SandboxHandle) => {
+    try {
+      requireRunning(current);
+    } catch (error) {
+      return error;
+    }
+    return null;
+  };
+
+  it('answers a final start failure as not retryable on every later request', () => {
+    expect(thrown(handle('failed', 'repository_access_denied'))).toMatchObject({
+      status: 409,
+      code: 'sandbox_not_running',
+      options: { retryable: false },
+    });
+  });
+
+  it('keeps a transient start failure and a stopped sandbox retryable', () => {
+    expect(thrown(handle('failed', 'provider_admission_failed'))).toMatchObject({
+      options: { retryable: true },
+    });
+    expect(thrown(handle('stopped'))).toMatchObject({ options: { retryable: true } });
+  });
+});
+
 describe('the one readiness outcome of a start attempt', () => {
   it('dispatches to compute that is already ready', () => {
     const ready = handle('running');
@@ -141,6 +175,16 @@ describe('the one readiness outcome of a start attempt', () => {
         details: { reason: 'provider_admission_failed' },
       },
     });
+  });
+
+  it('reports a repository access refusal as final, with no retry delay', () => {
+    const error = refusal(handle('failed', 'repository_access_denied'));
+    expect(error).toMatchObject({
+      status: 409,
+      code: 'sandbox_start_failed',
+      options: { retryable: false, details: { reason: 'repository_access_denied' } },
+    });
+    expect(error).not.toHaveProperty('options.retryAfterSeconds');
   });
 
   it('publishes a reason outside the known codes as prepare_failed, in the reason and the sandbox', () => {
@@ -219,10 +263,73 @@ function layers(): SandboxLayers {
     networkSecrets: undefined,
     setupCommands: ['pnpm install'],
     startCommands: ['pnpm start'],
-    launchCredential: 'git-token',
-    hostCredentials: [],
   };
 }
+
+it('conceals other sandboxes of the same user, tenant and repository from a Factory grant', async () => {
+  const principal = { userId: 'user-1', orgId: crypto.randomUUID() };
+  const factory = {
+    grantId: crypto.randomUUID(),
+    workflowId: crypto.randomUUID(),
+    workspaceId: crypto.randomUUID(),
+    repository: 'o/r',
+    activationVersion: crypto.randomUUID(),
+  };
+  const spec = workspaceSpecFor({
+    owner: principal,
+    factoryGrantId: factory.grantId,
+    label: null,
+    idleTimeoutSeconds: undefined,
+    layers: { ...layers(), mode: 'repository', environment: null },
+  });
+  expect(spec.payer).toEqual({ type: 'org', id: principal.orgId });
+  const row = {
+    ...handle('running').row,
+    ...principal,
+    worktreeId: workspaceId,
+    deletionStartedAt: null,
+    deletionCompletedAt: null,
+  };
+  vi.mocked(loadWorkspaceForOwner).mockResolvedValue({ ...row, readAt: new Date().toISOString() });
+  const getV1WorkspaceSummary = async () => ({
+    workspace: { workspaceId, contract: 'sandbox_v1', spec },
+  });
+  const worker = {
+    SANDBOX_CONTROL: { getByName: () => ({ getV1WorkspaceSummary }) },
+  } as unknown as Env;
+  await expect(requireSandbox(worker, { principal, factory }, workspaceId)).resolves.toMatchObject({
+    row,
+  });
+  for (const deletionStartedAt of [null, new Date().toISOString()]) {
+    const visibleRow = { ...row, deletionStartedAt, readAt: new Date().toISOString() };
+    vi.mocked(loadWorkspaceForOwner).mockResolvedValue(visibleRow);
+    for (const action of ['use', 'cleanup'] as const) {
+      for (const other of [{ grantId: crypto.randomUUID() }, { repository: 'o/other' }]) {
+        await expect(
+          requireSandbox(
+            worker,
+            { principal, factory: { ...factory, ...other } },
+            workspaceId,
+            action
+          )
+        ).rejects.toMatchObject({ status: 404, code: 'not_found', message: 'No such sandbox' });
+      }
+    }
+    await expect(
+      requireSandbox(worker, { principal, factory }, workspaceId, 'cleanup')
+    ).resolves.toMatchObject({ row: visibleRow });
+  }
+  for (const caller of [{ principal, factory }, { principal }]) {
+    await expect(requireSandbox(worker, caller, workspaceId)).rejects.toMatchObject({
+      status: 409,
+      code: 'workspace_deleting',
+    });
+  }
+  delete spec.factoryGrantId;
+  await expect(requireSandbox(worker, { principal, factory }, workspaceId)).rejects.toMatchObject({
+    status: 404,
+  });
+});
 
 function startHandle(
   spec: WorkspaceSpecRecord['spec'],
@@ -329,9 +436,8 @@ describe('starting a pinned environment or profile workspace', () => {
         setupCommands: ['pnpm install'],
         branch: 'main',
       }),
-      credentials: expect.objectContaining({
-        git: { token: 'git-token', platform: 'github' },
-      }),
+      // The Sandbox DO issues the repository's placeholder; the Worker sends no Git token.
+      credentials: { sessionId: `workspace_${workspaceId.slice('worktree_'.length)}` },
     });
   });
 
@@ -369,11 +475,62 @@ describe('starting a pinned environment or profile workspace', () => {
         setupCommands: ['pnpm install'],
         startCommands: ['pnpm start'],
       }),
-      credentials: expect.objectContaining({
-        git: { token: 'git-token', platform: 'github' },
+      credentials: {
+        sessionId: `workspace_${workspaceId.slice('worktree_'.length)}`,
         networkSecrets: { SERVICE_TOKEN: { envelope: 'fixture-envelope' } },
-      }),
+      },
     });
+  });
+
+  it('clears the network secrets a profile dropped when it rebuilds the preparation', async () => {
+    // The pinned profile no longer has a network secret, so the rebuilt layers carry none.
+    vi.mocked(resolveSandboxLayers).mockResolvedValue(layers());
+    const wake = vi
+      .fn()
+      .mockResolvedValueOnce({
+        generation: '',
+        preparing: false,
+        error: { code: 'layers_required', message: 'Needs its layers', retryable: true },
+      })
+      .mockResolvedValueOnce({ generation: 'generation-4', preparing: true });
+
+    await expect(startSandbox(managedEnv, auth, startHandle(pinnedSpec(), wake))).resolves.toEqual({
+      generation: 'generation-4',
+      status: 'starting',
+    });
+
+    // Credentials with no secrets make the Sandbox DO replace the old network-secret grants with
+    // none. Without them, the alias of the dropped secret would stay usable.
+    expect(wake).toHaveBeenNthCalledWith(2, {
+      spec: expect.objectContaining({ env: { API_URL: 'https://api.example.com' } }),
+      credentials: { sessionId: `workspace_${workspaceId.slice('worktree_'.length)}` },
+    });
+  });
+
+  it('reports a credential refusal of a repository workspace without sending a Git token', async () => {
+    const getTokenForRepo = vi.fn();
+    const getCloudAgentAuthForRepo = vi.fn();
+    const wake = vi.fn(async () => ({
+      generation: '',
+      preparing: false,
+      error: { code: 'credential_expired', message: 'Needs a credential', retryable: true },
+    }));
+    const handle = startHandle({ ...pinnedSpec({ environmentId: null }), environment: null }, wake);
+
+    await expect(
+      startSandbox(
+        {
+          ...managedEnv,
+          GIT_TOKEN_SERVICE: { getTokenForRepo, getCloudAgentAuthForRepo },
+        } as unknown as Env,
+        auth,
+        handle
+      )
+    ).rejects.toMatchObject({ status: 409, code: 'credential_expired' });
+    // The Sandbox DO issues the clone credential itself, so a retry with a Worker token is gone.
+    expect(getTokenForRepo).not.toHaveBeenCalled();
+    expect(getCloudAgentAuthForRepo).not.toHaveBeenCalled();
+    expect(wake).toHaveBeenCalledExactlyOnceWith({});
   });
 
   it('rebuilds a mixed-platform environment with each member platform', async () => {

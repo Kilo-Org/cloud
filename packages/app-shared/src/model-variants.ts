@@ -21,18 +21,20 @@ export const REASONING_EFFORTS = [
 
 export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
 
+export * from './model-catalog-schemas';
+
 export type ModelVariant = {
   reasoning?: { enabled?: boolean; effort?: ReasoningEffort };
 };
 
 /** The `opencode` settings of a catalog model that variants derive from. */
 export type ModelVariantSource<V = unknown> = {
-  ai_sdk_provider?: string | null;
-  reasoning_options?: readonly unknown[] | null;
-  variants?: Readonly<Record<string, V>> | null;
+  ai_sdk_provider?: string | null | undefined;
+  reasoning_options?: readonly unknown[] | null | undefined;
+  variants?: Readonly<Record<string, V>> | null | undefined;
 };
 
-function isReasoningEffort(value: unknown): value is ReasoningEffort {
+export function isReasoningEffort(value: unknown): value is ReasoningEffort {
   return typeof value === 'string' && (REASONING_EFFORTS as readonly string[]).includes(value);
 }
 

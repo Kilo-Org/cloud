@@ -28,6 +28,11 @@ import {
 import { isOpenAiModelServed, lookupOpenAiModelSupport } from './served-models';
 import { OPENAI_CHATGPT_PROVIDER_ID } from './provider-id';
 import { OPENAI_CHATGPT_API_URL, readOpenAiChatGptPartnerKey } from './upstream';
+import {
+  openAiChatGptByokEligibilityCacheGeneration,
+  readOpenAiChatGptByokEligibilityCache,
+  writeOpenAiChatGptByokEligibilityCache,
+} from './byok-eligibility-cache';
 
 /**
  * Routing for the delegated "Sign in with ChatGPT" connection. When a person
@@ -343,7 +348,7 @@ async function eligibleUpstreamModelForOwner(
   input: OpenAiChatGptRoutingInput,
   owner: OpenAiChatGptOwner
 ): Promise<
-  | { kind: 'eligible'; upstreamModel: string }
+  | { kind: 'eligible'; upstreamModel: string; stored: OpenAiChatGptStoredConnection }
   | { kind: 'unreadable' }
   | { kind: 'unservable'; reason: Exclude<OpenAiChatGptUnservableReason, 'refresh-failed'> }
   | null
@@ -366,7 +371,91 @@ async function eligibleUpstreamModelForOwner(
       : { kind: 'unservable', reason: stored.kind };
   }
 
-  return { kind: 'eligible', upstreamModel };
+  return { kind: 'eligible', upstreamModel, stored };
+}
+
+/** A catalog entry whose BYOK tag one of the eligibility helpers may rewrite. */
+type ByokTagModel = { id: string; hasUserByokAvailable?: boolean; isFree?: boolean };
+
+/**
+ * The request-scoped ChatGPT BYOK eligibility of one owner. Preparation reads
+ * the connection once so a caller can start it while other catalog work runs,
+ * then tag the settled model list without reading the connection again. No
+ * stored credential leaves this module.
+ */
+export type OpenAiChatGptByokEligibility =
+  | { kind: 'inactive' }
+  | {
+      kind: 'active';
+      servedModelIds(candidateModelIds: readonly string[]): Promise<Set<string>>;
+      tagModels<T extends ByokTagModel>(models: T[]): Promise<T[]>;
+    };
+
+function servedModelIdsForCandidates(candidateModelIds: readonly string[]): Promise<Set<string>> {
+  return Promise.all(
+    candidateModelIds.map(async modelId => {
+      const upstreamModel = await resolveOpenAiChatGptUpstreamModel(modelId);
+      if (!upstreamModel) return null;
+      return (await isOpenAiModelServed(upstreamModel)) ? modelId : null;
+    })
+  ).then(tagged => new Set(tagged.filter((id): id is string => id !== null)));
+}
+
+function tagModelsWithServedModelIds<T extends ByokTagModel>(
+  models: T[],
+  byokModelIds: ReadonlySet<string>
+): T[] {
+  return models.map(model =>
+    model.hasUserByokAvailable === true || byokModelIds.has(model.id)
+      ? markByokAvailable(model)
+      : model
+  );
+}
+
+/**
+ * Resolves whether an owner's ChatGPT connection can tag any catalog models.
+ * Returns `inactive` when the deployment has no partner key or the owner has
+ * no usable connection; an unreadable connection fails every request it takes,
+ * so it tags nothing: automatic routing reads these ids as servable and must
+ * not pick a model only that connection serves.
+ */
+function activeOpenAiChatGptByokEligibility(): Extract<
+  OpenAiChatGptByokEligibility,
+  { kind: 'active' }
+> {
+  return {
+    kind: 'active',
+    servedModelIds: servedModelIdsForCandidates,
+    async tagModels(models) {
+      const byokModelIds = await servedModelIdsForCandidates(models.map(model => model.id));
+      return tagModelsWithServedModelIds(models, byokModelIds);
+    },
+  };
+}
+
+export async function prepareOpenAiChatGptByokEligibility(
+  owner: OpenAiChatGptOwner
+): Promise<OpenAiChatGptByokEligibility> {
+  // Same order as routing: an unconfigured deployment cannot tag anything, so it
+  // must not read and decrypt the stored row to find that out.
+  if ((await readOpenAiChatGptPartnerKey()) === null) return { kind: 'inactive' };
+
+  const ownerKey = openAiChatGptOwnerKey(owner);
+  const cached = readOpenAiChatGptByokEligibilityCache(ownerKey);
+  if (cached !== null) {
+    return cached ? activeOpenAiChatGptByokEligibility() : { kind: 'inactive' };
+  }
+
+  const generation = openAiChatGptByokEligibilityCacheGeneration();
+  const stored = await readServableStoredConnection(owner);
+  // A transient KMS failure is not cached so catalog tagging recovers as soon
+  // as the KMS service does; every other unservable connection is a stable
+  // inactive answer for the TTL.
+  if (stored && 'kind' in stored && stored.kind === 'unreadable') return { kind: 'inactive' };
+  const active = stored !== null && !('kind' in stored);
+  writeOpenAiChatGptByokEligibilityCache(ownerKey, active, generation);
+  // A connection that cannot serve tags nothing, like a missing one.
+  return active ? activeOpenAiChatGptByokEligibility() : { kind: 'inactive' };
 }
 
 /**
@@ -381,24 +470,8 @@ export async function getOpenAiChatGptByokModelIds(
   owner: OpenAiChatGptOwner,
   candidateModelIds: readonly string[]
 ): Promise<Set<string> | null> {
-  // Same order as routing: an unconfigured deployment cannot tag anything, so it
-  // must not read and decrypt the stored row to find that out.
-  if ((await readOpenAiChatGptPartnerKey()) === null) return null;
-
-  // An unreadable connection fails every request it takes, so it tags nothing: automatic routing
-  // reads these ids as servable and must not pick a model only that connection serves.
-  const stored = await readServableStoredConnection(owner);
-  // A connection that cannot serve tags nothing, like a missing one.
-  if (!stored || 'kind' in stored) return null;
-
-  const tagged = await Promise.all(
-    candidateModelIds.map(async modelId => {
-      const upstreamModel = await resolveOpenAiChatGptUpstreamModel(modelId);
-      if (!upstreamModel) return null;
-      return (await isOpenAiModelServed(upstreamModel)) ? modelId : null;
-    })
-  );
-  return new Set(tagged.filter((id): id is string => id !== null));
+  const eligibility = await prepareOpenAiChatGptByokEligibility(owner);
+  return eligibility.kind === 'active' ? eligibility.servedModelIds(candidateModelIds) : null;
 }
 
 /**
@@ -413,16 +486,8 @@ export async function getOpenAiChatGptByokModelIds(
 export async function tagOpenAiChatGptByokModels<
   T extends { id: string; hasUserByokAvailable?: boolean; isFree?: boolean },
 >(owner: OpenAiChatGptOwner, models: T[]): Promise<T[]> {
-  const byokModelIds = await getOpenAiChatGptByokModelIds(
-    owner,
-    models.map(model => model.id)
-  );
-  if (!byokModelIds) return models;
-  return models.map(model =>
-    model.hasUserByokAvailable === true || byokModelIds.has(model.id)
-      ? markByokAvailable(model)
-      : model
-  );
+  const eligibility = await prepareOpenAiChatGptByokEligibility(owner);
+  return eligibility.kind === 'active' ? eligibility.tagModels(models) : models;
 }
 
 function normalizeReasoningEffort(
@@ -488,30 +553,45 @@ function normalizeInputItems(
   upstreamModel: string,
   normalizations: Set<string>
 ): void {
-  const input: unknown = body.input;
-  if (!Array.isArray(input)) return;
+  const rawInput: unknown = body.input;
+  if (!Array.isArray(rawInput)) return;
+  const input = rawInput as unknown[];
 
   // Subscription sharing rejects inline updates; promoting effort can break prompt-cache reuse.
-  const normalizedInput = input.filter(item => {
-    const update = reasoningEffortUpdateSchema.safeParse(item);
-    if (!update.success) return true;
-    body.reasoning = {
-      ...body.reasoning,
-      effort: normalizeReasoningEffort(update.data.reasoning.effort, upstreamModel, normalizations),
-    };
-    normalizations.add('reasoning_effort_update_promoted');
-    return false;
-  });
-  body.input = normalizedInput;
-
+  // Copy the input lazily: an array with no promoted update keeps its reference.
+  let normalizedInput: unknown[] | undefined;
+  let itemNormalizations: string[] | undefined;
+  const queueItemNormalization = (name: string): void => {
+    if (normalizations.has(name) || itemNormalizations?.includes(name)) return;
+    (itemNormalizations ??= []).push(name);
+  };
   let toolNamespaces: ToolNamespaceLookup | undefined;
 
-  for (const item of normalizedInput) {
+  for (let index = 0; index < input.length; index++) {
+    const item = input[index];
+    if (isRecord(item) && item.type === 'configuration_update') {
+      const update = reasoningEffortUpdateSchema.safeParse(item);
+      if (update.success) {
+        body.reasoning = {
+          ...body.reasoning,
+          effort: normalizeReasoningEffort(
+            update.data.reasoning.effort,
+            upstreamModel,
+            normalizations
+          ),
+        };
+        normalizations.add('reasoning_effort_update_promoted');
+        normalizedInput ??= input.slice(0, index);
+        continue;
+      }
+    }
+
+    normalizedInput?.push(item);
     if (!isRecord(item)) continue;
 
     if (item.type === 'reasoning' && 'encrypted_content' in item && !('summary' in item)) {
       item.summary = [];
-      normalizations.add('reasoning_summary_added');
+      queueItemNormalization('reasoning_summary_added');
     }
 
     if (
@@ -526,10 +606,13 @@ function normalizeInputItems(
       const namespace = toolNamespaces.namespaceByCallType[toolType].get(item.name);
       if (namespace !== undefined && namespace !== null) {
         item.namespace = namespace;
-        normalizations.add('tool_namespace_added');
+        queueItemNormalization('tool_namespace_added');
       }
     }
   }
+
+  if (normalizedInput) body.input = normalizedInput as GatewayResponsesRequest['input'];
+  for (const name of itemNormalizations ?? []) normalizations.add(name);
 }
 
 /**
@@ -699,9 +782,9 @@ export async function checkOpenAiChatGptByok(
     }
     // The connection would take the request, so a later candidate must not take it instead.
     if (eligibility.kind === 'unreadable') return { kind: 'unreadable' };
-    const { upstreamModel } = eligibility;
+    const { upstreamModel, stored } = eligibility;
 
-    const outcome = await resolveOpenAiChatGptAccessToken(owner);
+    const outcome = await resolveOpenAiChatGptAccessToken(owner, stored);
 
     // This request just proved the credential dead, which later requests read from the stored
     // error state. Both report `reconnect` and let a later candidate or key serve first.

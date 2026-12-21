@@ -1,4 +1,7 @@
-import type { OpenRouterModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
+import type {
+  OpenRouterModel,
+  OpenRouterPricing,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
 
 export type FilterState = {
   search: string;
@@ -251,14 +254,38 @@ export function getCountryDisplayName(code: string): string {
   return COUNTRY_NAMES[code.toUpperCase()] || code;
 }
 
-export function formatPrice(price: string): string {
+function formatPrice(price: string, unit: string): string {
   const num = parseFloat(price);
   if (num === 0) return 'Free';
   // Routers such as `openrouter/auto` report `-1` because the price depends on the model they pick.
   if (num < 0) return 'Varies';
   const perMillion = num * 1_000_000;
-  if (perMillion >= 0.01) return `$${perMillion.toFixed(2)}/1M tokens`;
-  return `$${perMillion.toFixed(6)}/1M tokens`;
+  return `$${perMillion.toFixed(perMillion >= 0.01 ? 2 : 6)}${unit}`;
+}
+
+export function formatModelPrices(
+  pricing: OpenRouterPricing,
+  outputModalities: readonly string[],
+  tokenUnit: '/1M tokens' | '/1M' = '/1M tokens'
+) {
+  const { prompt, completion } = pricing;
+  if (outputModalities.includes('transcription')) {
+    const rate = pricing.display_pricing?.[0];
+    const input = Number(prompt);
+    if (rate?.kind === 'unit' && input > 0) {
+      const amount = input.toLocaleString('en-US', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 10,
+      });
+      return { promptPrice: `$${amount}${rate.unitLabel}`, completionPrice: '—' };
+    }
+    // Older snapshots have no unit. A positive price could be per hour, second or token.
+    if (!rate && input > 0) return { promptPrice: '—', completionPrice: '—' };
+  }
+  return {
+    promptPrice: formatPrice(prompt, tokenUnit),
+    completionPrice: formatPrice(completion, tokenUnit),
+  };
 }
 
 export function formatContextLength(length: number | null | undefined): string {

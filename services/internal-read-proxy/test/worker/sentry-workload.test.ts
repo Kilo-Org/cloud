@@ -35,12 +35,12 @@ function stsVerifier(overrides: StsOverrides = {}) {
       ok: true as const,
       issuerKind: overrides.issuerKind ?? 'sts',
       credential: overrides.credential ?? 'access_token',
-      caller: { kind: 'service' as const, workload: overrides.workload ?? 'kwf-janitor-sentry' },
+      caller: { kind: 'service' as const, workload: overrides.workload ?? 'kwf-scanner' },
       claims: {
         iss: 'http://localhost:8825',
         aud: 'internal-read-proxy',
-        sub: 'service:kwf-janitor-sentry',
-        client_id: 'kwf-janitor-sentry',
+        sub: `service:${overrides.workload ?? 'kwf-scanner'}`,
+        client_id: overrides.workload ?? 'kwf-scanner',
         jti: overrides.jti ?? JTI,
         iat: now,
         exp: now + (overrides.expOffsetSeconds ?? 300),
@@ -83,6 +83,7 @@ async function setup(fetchUpstream: typeof fetch, verifier: AuthDeps['verifier']
     missing: [],
   };
   const testEnv: Env = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     ...env,
     STS: {
       getBundle: vi.fn(async () => bundle),
@@ -153,7 +154,12 @@ async function queryAudit(tokenId: string) {
   return events;
 }
 const ISSUES_UPSTREAM = [
-  { id: '32', shortId: 'WEB-1', title: 'render failed', project: { id: '5', slug: 'web' } },
+  {
+    id: '32',
+    shortId: 'KILOCODE-WEB-1',
+    title: 'render failed',
+    project: { id: '5', slug: 'kilocode-web' },
+  },
 ];
 
 describe('Sentry STS workload authentication', () => {
@@ -174,7 +180,7 @@ describe('Sentry STS workload authentication', () => {
       (_instance, state) =>
         state.storage.sql
           .exec<{ token_id: string; count: number }>(
-            "SELECT token_id, count FROM token_rate_window WHERE token_id = 'workload:kwf-janitor-sentry'"
+            "SELECT token_id, count FROM token_rate_window WHERE token_id = 'workload:kwf-scanner:sentry'"
           )
           .toArray()
     );
@@ -194,7 +200,7 @@ describe('Sentry STS workload authentication', () => {
       (_instance, state) =>
         state.storage.sql
           .exec<{ token_id: string; count: number }>(
-            "SELECT token_id, count FROM token_rate_window WHERE token_id = 'workload:kwf-janitor-sentry'"
+            "SELECT token_id, count FROM token_rate_window WHERE token_id = 'workload:kwf-scanner:sentry'"
           )
           .toArray()
     );
@@ -212,13 +218,15 @@ describe('Sentry STS workload authentication', () => {
     expect(fetchUpstream).not.toHaveBeenCalled();
   });
 
-  it('(c) refuses a token minted for another workload (web) with 401', async () => {
-    const fetchUpstream = vi.fn<typeof fetch>(async () => Response.json(ISSUES_UPSTREAM));
-    const proxy = await setup(fetchUpstream, stsVerifier({ workload: 'web' }));
-    const result = await proxy.post(PATHS.sentryIssuesList, {});
-    expect(result.status).toBe(401);
-    expect(result.body).toEqual({ status: 'unauthorized' });
-    expect(fetchUpstream).not.toHaveBeenCalled();
+  it('(c) refuses a token minted for another workload (web or retired kwf-janitor-sentry) with 401', async () => {
+    for (const workload of ['web', 'kwf-janitor-sentry']) {
+      const fetchUpstream = vi.fn<typeof fetch>(async () => Response.json(ISSUES_UPSTREAM));
+      const proxy = await setup(fetchUpstream, stsVerifier({ workload }));
+      const result = await proxy.post(PATHS.sentryIssuesList, {});
+      expect(result.status, workload).toBe(401);
+      expect(result.body, workload).toEqual({ status: 'unauthorized' });
+      expect(fetchUpstream).not.toHaveBeenCalled();
+    }
   });
 
   it('(c2) refuses a non-access-token credential and a non-UUID jti with 401', async () => {
@@ -232,14 +240,13 @@ describe('Sentry STS workload authentication', () => {
     }
   });
 
-  it('(c3) refuses an STS workload bearer on a Sentry route before verification', async () => {
+  it('(c3) maps Sentry workload verifier failures to 401/503 without calling upstream', async () => {
     for (const status of [401, 503]) {
       const fetchUpstream = vi.fn<typeof fetch>(async () => Response.json(ISSUES_UPSTREAM));
       const verifier = failingVerifier(status);
       const refused = await (await setup(fetchUpstream, verifier)).post(PATHS.sentryIssuesList, {});
-      expect(refused.status, `verifier status ${status}`).toBe(401);
-      expect(refused.body).toEqual({ status: 'unauthorized' });
-      expect(verifier.verify).not.toHaveBeenCalled();
+      expect(refused.status, `verifier status ${status}`).toBe(status);
+      expect(verifier.verify).toHaveBeenCalledTimes(1);
       expect(fetchUpstream).not.toHaveBeenCalled();
     }
   });

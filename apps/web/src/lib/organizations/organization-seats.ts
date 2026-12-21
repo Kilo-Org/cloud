@@ -15,7 +15,7 @@ import {
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { eq, desc, and, count, gt, isNull, ne, sql } from 'drizzle-orm';
+import { eq, and, count, gt, isNull, ne, sql } from 'drizzle-orm';
 import * as z from 'zod';
 import type Stripe from 'stripe';
 import {
@@ -25,7 +25,6 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { isOrganizationMember } from '@kilocode/worker-utils/account-access';
 import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
 import {
   errorExceptInTest,
   logExceptInTest,
@@ -49,6 +48,7 @@ import { OrganizationPlanSchema } from '@kilocode/web-shared/lib/organizations/o
 import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import { isSeatLineItem } from '@kilocode/web-shared/lib/organizations/stripe-seat-line-items';
 import { bumpOrganizationGroupPolicyRevision } from '@kilocode/web-shared/lib/organizations/organization-groups';
+import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
 
 const sentryError = sentryLogger('organization_seats', 'error');
 
@@ -77,46 +77,71 @@ const SubscriptionMetadataSchema = z.object({
 
 export type SubscriptionMetadata = z.infer<typeof SubscriptionMetadataSchema>;
 
+async function getOrganizationSeatUsageInternal(
+  organizationId: Organization['id'],
+  txn?: DrizzleTransaction
+): Promise<{
+  used: number;
+  total: number;
+  organization:
+    | { plan: Organization['plan']; requireSeats: Organization['require_seats'] }
+    | undefined;
+}> {
+  const reader = txn ?? db;
+  const activeMembersQuery = reader
+    .select({ value: count() })
+    .from(organization_memberships)
+    .innerJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
+    .where(
+      and(
+        eq(organization_memberships.organization_id, organizationId),
+        ne(organization_memberships.role, 'billing_manager'),
+        eq(kilocode_users.is_bot, false)
+      )
+    );
+  const pendingInvitationsQuery = reader
+    .select({ value: count() })
+    .from(organization_invitations)
+    .where(
+      and(
+        eq(organization_invitations.organization_id, organizationId),
+        ne(organization_invitations.role, 'billing_manager'),
+        isNull(organization_invitations.accepted_at),
+        gt(organization_invitations.expires_at, sql`NOW()`)
+      )
+    );
+  const organizationQuery = reader
+    .select({
+      plan: organizations.plan,
+      requireSeats: organizations.require_seats,
+      seatCount: organizations.seat_count,
+      deletedAt: organizations.deleted_at,
+    })
+    .from(organizations)
+    .where(eq(organizations.id, organizationId))
+    .limit(1);
+  // A DrizzleTransaction holds a single pg client, so its queries must run
+  // sequentially instead of with Promise.all. Plain db queries go to a pool.
+  const [activeMembers, pendingInvitations, organizationRows] = txn
+    ? [await activeMembersQuery, await pendingInvitationsQuery, await organizationQuery]
+    : await Promise.all([activeMembersQuery, pendingInvitationsQuery, organizationQuery]);
+  const used = (activeMembers[0]?.value ?? 0) + (pendingInvitations[0]?.value ?? 0);
+  const organization = organizationRows[0];
+  const total = organization && !organization.deletedAt ? organization.seatCount || 0 : 0;
+  return {
+    used,
+    total,
+    organization: organization
+      ? { plan: organization.plan, requireSeats: organization.requireSeats }
+      : undefined,
+  };
+}
+
 export async function getOrganizationSeatUsage(
   organizationId: Organization['id'],
   txn?: DrizzleTransaction
 ): Promise<{ used: number; total: number }> {
-  const reader = txn ?? db;
-  const [activeMembers, pendingInvitations, organization] = await Promise.all([
-    reader
-      .select({ value: count() })
-      .from(organization_memberships)
-      .innerJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
-      .where(
-        and(
-          eq(organization_memberships.organization_id, organizationId),
-          ne(organization_memberships.role, 'billing_manager'),
-          eq(kilocode_users.is_bot, false)
-        )
-      ),
-    reader
-      .select({ value: count() })
-      .from(organization_invitations)
-      .where(
-        and(
-          eq(organization_invitations.organization_id, organizationId),
-          ne(organization_invitations.role, 'billing_manager'),
-          isNull(organization_invitations.accepted_at),
-          gt(organization_invitations.expires_at, sql`NOW()`)
-        )
-      ),
-    reader
-      .select({
-        plan: organizations.plan,
-        requireSeats: organizations.require_seats,
-        seatCount: organizations.seat_count,
-      })
-      .from(organizations)
-      .where(and(eq(organizations.id, organizationId), isNull(organizations.deleted_at)))
-      .limit(1),
-  ]);
-  const used = (activeMembers[0]?.value ?? 0) + (pendingInvitations[0]?.value ?? 0);
-  const total = organization[0]?.seatCount || 0;
+  const { used, total } = await getOrganizationSeatUsageInternal(organizationId, txn);
   return { used, total };
 }
 
@@ -155,18 +180,10 @@ export async function assertInviteSeatCapacity(
   if (!inviteConsumesSeat(role)) {
     return;
   }
-  const [organization] = await tx
-    .select({
-      plan: organizations.plan,
-      requireSeats: organizations.require_seats,
-    })
-    .from(organizations)
-    .where(eq(organizations.id, organizationId))
-    .limit(1);
+  const { used, total, organization } = await getOrganizationSeatUsageInternal(organizationId, tx);
   if (!organization) {
     throw new Error('Organization not found');
   }
-  const { used, total } = await getOrganizationSeatUsage(organizationId, tx);
   if (
     !hasInviteSeatCapacity({
       plan: organization.plan,
@@ -248,11 +265,20 @@ async function handleSubscriptionEventInternal(
     if (existingActive.length > 0) {
       // Local state may lag behind Stripe (e.g., the delete webhook for the old
       // subscription hasn't arrived yet). Check live Stripe state before rejecting.
-      const stripeClient = await getStripeClient();
+      let existingSub: Stripe.Subscription | undefined;
       try {
-        const existingSub = await stripeClient.subscriptions.retrieve(
+        const stripeClient = await getStripeClient();
+        existingSub = await stripeClient.subscriptions.retrieve(
           existingActive[0].subscription_stripe_id
         );
+      } catch {
+        // If we can't verify with Stripe (e.g., network error), fail open to avoid
+        // blocking valid subscriptions. The idempotency key still prevents true duplicates.
+        logExceptInTest(
+          `Could not verify existing subscription ${existingActive[0].subscription_stripe_id} in Stripe; allowing new subscription ${subscription.id}`
+        );
+      }
+      if (existingSub) {
         if (!existingSub.ended_at) {
           sentryError(
             `Duplicate seat subscription detected: org ${meta.organizationId} already has a non-ended subscription ${existingActive[0].subscription_stripe_id}. Rejecting subscription ${subscription.id}.`
@@ -264,15 +290,6 @@ async function handleSubscriptionEventInternal(
         // Stripe says the old subscription has ended; local state is stale. Allow the new one.
         logExceptInTest(
           `Existing subscription ${existingActive[0].subscription_stripe_id} for org ${meta.organizationId} is ended in Stripe but stale locally; allowing new subscription ${subscription.id}`
-        );
-      } catch (error) {
-        // If we can't verify with Stripe (e.g., network error), fail open to avoid
-        // blocking valid subscriptions. The idempotency key still prevents true duplicates.
-        if (error instanceof Error && error.message.includes('already has a non-ended')) {
-          throw error; // Re-throw our own rejection
-        }
-        logExceptInTest(
-          `Could not verify existing subscription ${existingActive[0].subscription_stripe_id} in Stripe; allowing new subscription ${subscription.id}`
         );
       }
     }
@@ -344,12 +361,7 @@ async function handleSubscriptionEventInternal(
       );
     } else if (!(await isOrganizationMember(db, meta.organizationId, meta.kiloUserId))) {
       const ssoPolicy = await resolveEffectiveOrganizationSsoPolicy(meta.organizationId);
-      const metadataUserDomain = getLowerDomainFromEmail(metadataUser.google_user_email);
-      const protectedHuman =
-        !metadataUser.is_bot &&
-        ssoPolicy.status === 'required' &&
-        metadataUserDomain !== null &&
-        ssoPolicy.domains.includes(metadataUserDomain);
+      const protectedHuman = !metadataUser.is_bot && ssoPolicy.status === 'required';
 
       if (ssoPolicy.status === 'misconfigured' || protectedHuman) {
         sentryError(
@@ -424,26 +436,20 @@ async function handleSubscriptionEventInternal(
     // get all purchases which have the max purchase date for this organization
     // this is to handle an instance where an older purchase or subscription event arrives AFTER a newer one
     // not common but there are tests covering this case
-    const maxDateResult = await tx
-      .select({ maxDate: organization_seats_purchases.starts_at })
+    const maxStartsAt = tx
+      .select({ maxDate: sql`max(${organization_seats_purchases.starts_at})` })
       .from(organization_seats_purchases)
-      .where(eq(organization_seats_purchases.organization_id, meta.organizationId))
-      .orderBy(desc(organization_seats_purchases.starts_at))
-      .limit(1);
+      .where(eq(organization_seats_purchases.organization_id, meta.organizationId));
 
-    const maxDate = maxDateResult[0]?.maxDate;
-
-    const purchaseRows = maxDate
-      ? await tx
-          .select()
-          .from(organization_seats_purchases)
-          .where(
-            and(
-              eq(organization_seats_purchases.organization_id, meta.organizationId),
-              eq(organization_seats_purchases.starts_at, maxDate)
-            )
-          )
-      : [];
+    const purchaseRows = await tx
+      .select()
+      .from(organization_seats_purchases)
+      .where(
+        and(
+          eq(organization_seats_purchases.organization_id, meta.organizationId),
+          sql`${organization_seats_purchases.starts_at} = (${maxStartsAt})`
+        )
+      );
 
     const maxSeatsForSubPeriod =
       purchaseRows.length > 0 ? Math.max(...purchaseRows.map(x => x.seat_count)) : 0;
@@ -462,6 +468,8 @@ async function handleSubscriptionEventInternal(
       .set({ seat_count: maxSeatsForSubPeriod })
       .where(eq(organizations.id, meta.organizationId));
   });
+
+  invalidateOrganizationEntitlementCache(meta.organizationId);
 
   if (isCreation) {
     handleSubscriptionCreatedNonEssential(meta);

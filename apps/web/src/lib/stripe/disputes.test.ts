@@ -909,6 +909,55 @@ describe('observeStripeDisputeCreated', () => {
     expect(caseRow.stripe_event_id).toBe('evt_dispute_under_review');
   });
 
+  it('does not link a dispute case to a soft-deleted user', async () => {
+    const user = await insertTestUser({ stripe_customer_id: 'cus_soft_deleted_dispute_owner' });
+    await db
+      .update(kilocode_users)
+      .set({ blocked_reason: 'soft-deleted at 2026-05-28T12:00:00.000Z' })
+      .where(eq(kilocode_users.id, user.id));
+
+    await observeStripeDisputeCreated({
+      eventId: 'evt_dispute_soft_deleted_owner',
+      eventCreated: 1_717_243_100,
+      dispute: {
+        id: 'dp_soft_deleted_owner',
+        amount: 2900,
+        charge: 'ch_soft_deleted_owner',
+        created: 1_717_243_100,
+        currency: 'usd',
+        evidence_details: {
+          due_by: null,
+          enhanced_eligibility: {},
+          has_evidence: false,
+          past_due: false,
+          submission_count: 0,
+        },
+        payment_intent: 'pi_soft_deleted_owner',
+        reason: 'fraudulent',
+        status: 'needs_response',
+      },
+      preFetchedCharge: {
+        id: 'ch_soft_deleted_owner',
+        customer: user.stripe_customer_id,
+        payment_intent: 'pi_soft_deleted_owner',
+      } as Stripe.Charge,
+    });
+
+    const [caseRow] = await db
+      .select()
+      .from(stripe_dispute_cases)
+      .where(eq(stripe_dispute_cases.stripe_dispute_id, 'dp_soft_deleted_owner'));
+    expect(caseRow).toEqual(
+      expect.objectContaining({
+        owner_classification: StripeDisputeOwnerClassification.Unmatched,
+        kilo_user_id: null,
+        organization_id: null,
+        status: StripeDisputeCaseStatus.ReviewRequired,
+        status_reason: 'No canonical customer owner matched; manual review required',
+      })
+    );
+  });
+
   it('does not downgrade a terminal closed case after an older open observation', async () => {
     const user = await insertTestUser({ stripe_customer_id: 'cus_closed_dispute_owner' });
 

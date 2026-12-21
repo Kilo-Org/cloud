@@ -41,7 +41,11 @@ import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway
 import { isAutoSmallFreeModel } from '@kilocode/web-shared/lib/ai-gateway/auto-small-free-model';
 import { isFreeModelForRouting } from '@kilocode/web-shared/lib/ai-gateway/is-free-model-for-routing';
 import { markByokAvailable } from '@kilocode/web-shared/lib/ai-gateway/byok/available-model';
-import { hasEnabledUserByokForModel } from '@kilocode/web-shared/lib/ai-gateway/byok/availability';
+import {
+  createUserByokAvailabilityContext,
+  hasEnabledUserByokForModel,
+  type UserByokAvailabilityContext,
+} from '@kilocode/web-shared/lib/ai-gateway/byok/availability';
 import { isCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 
 // A BYOK key belongs to exactly one owner, either a user or an organization.
@@ -50,11 +54,12 @@ export type ByokSourceDb = typeof db | DrizzleTransaction;
 
 async function deriveModelInferenceUserByokProviders(
   modelId: string,
+  vercelModelId: string,
   vercelModelMetadata: GatewayModelMap
 ): Promise<UserByokProviderId[]> {
   const providers: UserByokProviderId[] = [
     ...new Set(
-      vercelModelMetadata[await mapModelIdToVercel(modelId)]?.endpoints
+      vercelModelMetadata[vercelModelId]?.endpoints
         .map(ep => getVercelUserByokProviderIdForEndpoint(ep.provider_name ?? ep.tag))
         .filter(providerId => providerId !== undefined) ?? []
     ),
@@ -92,6 +97,30 @@ export async function getModelGatewayUserByokProviders(
   );
 }
 
+async function getModelGatewayUserByokProvidersForPass(
+  modelId: string,
+  enabled: { vercelAiGateway: boolean; openRouter: boolean },
+  context: UserByokAvailabilityContext
+): Promise<GatewayUserByokProviderId[]> {
+  if (!(await isGatewayUserByokEligibleModel(modelId))) {
+    return [];
+  }
+  const providers: GatewayUserByokProviderId[] = [];
+  if (enabled.vercelAiGateway) {
+    const [vercelLanguageModelIds, vercelModelId] = await Promise.all([
+      context.getVercelLanguageModelIds(),
+      context.resolveVercelModelId(modelId),
+    ]);
+    if (vercelLanguageModelIds.has(vercelModelId)) {
+      providers.push('vercel-ai-gateway');
+    }
+  }
+  if (enabled.openRouter && (await isValidOpenRouterModelId(modelId))) {
+    providers.push('openrouter');
+  }
+  return providers;
+}
+
 async function getVercelModelMetadata(caller: string): Promise<GatewayModelMap | null> {
   const vercelModelMetadata = await getVercelModelsMetadataFromDatabase();
   if (Object.keys(vercelModelMetadata).length === 0) {
@@ -108,7 +137,11 @@ async function lookupInferenceUserByokProviders(
 ): Promise<UserByokProviderId[] | null> {
   const vercelModelMetadata = await getVercelModelMetadata(caller);
   return vercelModelMetadata
-    ? deriveModelInferenceUserByokProviders(modelId, vercelModelMetadata)
+    ? deriveModelInferenceUserByokProviders(
+        modelId,
+        await mapModelIdToVercel(modelId),
+        vercelModelMetadata
+      )
     : null;
 }
 
@@ -453,19 +486,42 @@ export async function addUserByokAvailability(
   getAllowedProviders: (modelId: string) => ReadonlySet<string> | undefined = () => undefined
 ): Promise<OpenRouterCatalogModel[]> {
   const enabledProviders = new Set(enabledProviderIds);
+  if (enabledProviders.size === 0) {
+    return models.map(model => ({ ...model, hasUserByokAvailable: false }));
+  }
   const enabled = [...enabledProviders];
-  const vercelModelMetadata = hasInferenceProviderKey(enabled)
-    ? await getVercelModelMetadata('addUserByokAvailability')
-    : null;
-  const gatewayKeyEnabled = hasGatewayKey(enabled);
+  const hasInferenceProviders = hasInferenceProviderKey(enabled);
+  const vercelAiGatewayEnabled = enabledProviders.has('vercel-ai-gateway');
+  const openRouterEnabled = enabledProviders.has('openrouter');
+  const gatewayKeyEnabled = vercelAiGatewayEnabled || openRouterEnabled;
+  let vercelModelMetadata: GatewayModelMap | null = null;
+  let preloadedVercelModelsMetadata: GatewayModelMap | null = null;
+  if (hasInferenceProviders) {
+    preloadedVercelModelsMetadata = await getVercelModelsMetadataFromDatabase();
+    if (Object.keys(preloadedVercelModelsMetadata).length === 0) {
+      console.error('[addUserByokAvailability] no Vercel model metadata');
+    } else {
+      vercelModelMetadata = preloadedVercelModelsMetadata;
+    }
+  }
+  const context = await createUserByokAvailabilityContext({
+    preloadVercelLanguageModelIds: vercelAiGatewayEnabled,
+    preloadVercelModelIdOverrides:
+      vercelAiGatewayEnabled || (hasInferenceProviders && vercelModelMetadata !== null),
+    vercelModelsMetadata: preloadedVercelModelsMetadata,
+  });
   const derived = { examined: 0, withoutInferenceProviders: 0 };
   const modelsWithAvailability = await Promise.all(
     models.map(async model => {
-      if (enabledProviders.size === 0 || (await isCustomLlm(model.id))) {
+      if (await isCustomLlm(model.id)) {
         return { ...model, hasUserByokAvailable: false };
       }
       const inferenceProviders = vercelModelMetadata
-        ? await deriveModelInferenceUserByokProviders(model.id, vercelModelMetadata)
+        ? await deriveModelInferenceUserByokProviders(
+            model.id,
+            await context.resolveVercelModelId(model.id),
+            vercelModelMetadata
+          )
         : [];
       if (vercelModelMetadata) {
         derived.examined += 1;
@@ -475,13 +531,20 @@ export async function addUserByokAvailability(
       }
       const modelProviders = [
         ...inferenceProviders,
-        ...(gatewayKeyEnabled ? await getModelGatewayUserByokProviders(model.id) : []),
+        ...(gatewayKeyEnabled
+          ? await getModelGatewayUserByokProvidersForPass(
+              model.id,
+              { vercelAiGateway: vercelAiGatewayEnabled, openRouter: openRouterEnabled },
+              context
+            )
+          : []),
       ];
       const hasUserByokAvailable = await hasEnabledUserByokForModel({
         modelId: model.id,
         modelProviders,
         enabledProviderIds: enabledProviders,
         allowedProviders: getAllowedProviders(model.id),
+        context,
       });
       return hasUserByokAvailable
         ? markByokAvailable(model)

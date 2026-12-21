@@ -123,10 +123,10 @@ Derived from the [inventory](#inventory), declared on the parent:
 | PK `(id, created_at)` | Idempotent insert, id lookups, the deduplication pre-check. |
 | `(user_numeric_id, created_at)` | Balance recomputation, personal request logs, Kilo Pass period usage, `hasGatewayUsage`, the first-usage probe. |
 | `(organization_numeric_id, created_at)`, partial on non-null | Organization request logs and summaries, organization balance recomputation, sales demo reset. |
-| `(created_at, user_numeric_id, organization_numeric_id, cost)` | Index-only spend-alert sweep, rollup time slices, `/api/up`. |
+| `(created_at)` | Rollup time slices and `/api/up`. Spend alerts use the payer/time indexes for live rows. |
 | Session id, partial on non-null | Session filters: request logs, code review billing, briefing reconciliation, provider-metadata download, scoreboard. |
 
-Five indexes instead of today's nine across both tables.
+Five indexes instead of eight across both legacy tables after the spend-alert index retirement.
 
 ### One table for usage and metadata
 
@@ -143,9 +143,9 @@ them as one row, with the usage row's `created_at`:
 - **Simpler edge cases.** The sales demo path that matches metadata by id alone
   disappears.
 
-The cost is a wider row for readers that need only core columns. The hottest,
-the spend-alert sweep, is index-only. The others fetch one scattered tuple per
-row either way.
+The cost is a wider row for readers that need only core columns. Spend alerts
+read completed hours from `usage_hourly` and fetch raw rows by payer for live
+ranges.
 
 ### Auto-routing decision columns
 
@@ -209,7 +209,7 @@ changes.
 | Duplicate lookup `findAlreadyRecordedUsage` | `processUsage.ts` | Full (by id) | Unchanged during dual write; replaced by the v2 pre-check and `ON CONFLICT` afterwards. |
 | First-usage probe | `processUsage.ts` | Full (existence) | Probes v2 once switched. |
 | `hasGatewayUsage` | `apps/web/src/routers/user-router.ts` | Full (existence) | Counts usage in any scope; probes v2 once switched. |
-| Spend-alert sweep and compute backfill | `apps/web/src/lib/spend-alerts/` (`dispatch-spend-alerts`) | Recent, 30 d backfill | Index-only on v2; numeric ids map back to the stored scope keys, or the scope key changes. |
+| Spend-alert sweep and settings | `apps/web/src/lib/spend-alerts/spend.ts` | Live gaps, pending repairs and demos, up to 30 d | Read live model spend by payer; switch. Compute charges use a separate ledger. |
 | `usage_hourly` and `auto_routing_usage_hourly` builders | `apps/web/src/lib/usage-hourly-rollup.ts`, `auto-routing-usage-hourly-rollup.ts`, via `usage-analytics/request-source.ts` | Recent, backfill by slice | The v2 source reads lookup ids directly, with no metadata join (see [Rollups](#rollups)). |
 | Usage analytics live rows and sales demo reads | `apps/web/src/lib/usage-analytics/query.ts`, `auto-routing-analytics/task-row-source.ts` | Recent; longer for sales demos | Same source helper. |
 | Organization AI adoption interactions | `apps/web/src/lib/organizations/ai-adoption-interactions.ts`, `packages/web-shared/src/lib/organizations/organization-usage.ts` | Recent tail; the full requested range for sales demos | Switch. |
@@ -240,7 +240,6 @@ heuristic analysis and the autocomplete November check read only rollups.
 |---|---|
 | `usage_hourly`, `auto_routing_usage_hourly` | The builders switch to a v2 source that reads lookup ids directly, with no metadata join, and keeps the builders' filters. |
 | `usage_daily` | None; built from `usage_hourly`. |
-| `spend_alert_hourly` | Switches with the spend-alert sweep. |
 
 Built hours keep their values. Before a builder switches, sample hours are
 rebuilt from both sources and compared.

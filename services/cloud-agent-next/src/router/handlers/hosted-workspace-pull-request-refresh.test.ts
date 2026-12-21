@@ -276,6 +276,7 @@ describe('refreshHostedWorkspacePullRequest', () => {
 
   describe('production STS', () => {
     const MINTED = 'minted.refresh.token';
+    const KEY = 'synthetic-cloud-agent-next-test-broker-key';
 
     function stsBinding(answer: 'issued' | 'denied') {
       return {
@@ -305,6 +306,7 @@ describe('refreshHostedWorkspacePullRequest', () => {
         summary: pullRequest(),
         env: {
           ENVIRONMENT: 'production',
+          STS_BROKER_CALLER_HMAC_KEY: KEY,
           STS,
           KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
         },
@@ -314,14 +316,18 @@ describe('refreshHostedWorkspacePullRequest', () => {
       const result = await test.caller.refreshHostedWorkspacePullRequest({ workspaceId });
 
       expect(result.refresh).toEqual({ status: 'refreshed', retryAt: null });
-      expect(STS.mintTokens).toHaveBeenCalledWith({
-        tokens: [STS_WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH],
-      });
+      expect(STS.mintTokens).toHaveBeenCalledWith(
+        { tokens: [STS_WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH] },
+        expect.any(String)
+      );
       expect(vi.mocked(stsSender.readStsToken)).toHaveBeenLastCalledWith(
         STS,
         STS_WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH,
         executionCtx,
-        { signal: undefined, brokerProof: undefined }
+        {
+          signal: undefined,
+          brokerProof: { key: KEY, caller: 'cloud-agent-next', environment: 'production' },
+        }
       );
       expect(fetchMock.mock.calls[0]?.[1]?.headers).toEqual({
         'content-type': 'application/json',
@@ -383,6 +389,7 @@ describe('refreshHostedWorkspacePullRequest', () => {
         summary: pullRequest(),
         env: {
           ENVIRONMENT: 'production',
+          STS_BROKER_CALLER_HMAC_KEY: KEY,
           STS: stsBinding('denied'),
           KILOCODE_BACKEND_BASE_URL: 'https://app.kilo.ai',
         },

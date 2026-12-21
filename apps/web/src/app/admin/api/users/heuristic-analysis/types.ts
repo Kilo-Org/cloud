@@ -29,6 +29,7 @@ export type RawPaginationMetadata = {
   page: number;
   limit: number;
   hasMore: boolean;
+  nextCursor: string | null;
 };
 
 export type PaginatedRawDataResponse = {

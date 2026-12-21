@@ -16,6 +16,7 @@ import type { RoutingUsageMetadata } from '@kilocode/usage-contracts';
 import {
   createPhaseTimer,
   describeDatabaseError,
+  isDependencyUnavailableError,
   isUsageRowConflict,
   observeUsageRecordCompletion,
   readPoolGauges,
@@ -696,6 +697,26 @@ describe('describeDatabaseError', () => {
   test('does not throw on null or a primitive', () => {
     expect(describeDatabaseError(null).code).toBeNull();
     expect(describeDatabaseError('nope').code).toBeNull();
+  });
+});
+
+describe('isDependencyUnavailableError', () => {
+  test('ignores Drizzle wrapper message text so prompt params cannot trigger a 503', () => {
+    const error = new Error(
+      'Failed query: insert ... params: please explain timeout exceeded when trying to connect'
+    );
+    error.name = 'DrizzleQueryError';
+    Object.assign(error, {
+      cause: Object.assign(new Error('duplicate key'), { code: '23505' }),
+    });
+    expect(isDependencyUnavailableError(error)).toBe(false);
+  });
+
+  test('still matches the driver cause message under a Failed query wrapper', () => {
+    const error = new Error('Failed query: insert ... params: harmless');
+    error.name = 'DrizzleQueryError';
+    Object.assign(error, { cause: new Error('timeout exceeded when trying to connect') });
+    expect(isDependencyUnavailableError(error)).toBe(true);
   });
 });
 

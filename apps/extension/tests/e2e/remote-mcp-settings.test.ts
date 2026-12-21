@@ -1,11 +1,7 @@
-/* eslint-disable import/no-nodejs-modules, max-lines, promise/avoid-new, promise/prefer-await-to-callbacks */
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+/* eslint-disable import/no-nodejs-modules */
 import { expect, test } from '@playwright/test';
 import type { BrowserContext, Page } from '@playwright/test';
 import { rm } from 'node:fs/promises';
-import { createServer } from 'node:http';
-import { z } from 'zod';
 import { mockKiloApi, safeToolNames } from './kilo-api-fixture';
 import {
   openSettings,
@@ -13,172 +9,8 @@ import {
   seedExtensionAuth,
   startFixtureServer,
 } from './extension-context-fixture';
-import { REMOTE_MCP_STORAGE_KEY } from '../../src/shared/remote-mcp-storage';
-
-type StreamableTransportOptions = ConstructorParameters<typeof StreamableHTTPServerTransport>[0];
-
-/*
- * In-test Streamable HTTP MCP server. This runs in the Node test process (not
- * the browser bundle), so importing the SDK server transport is fine. It exposes
- * one valid object-schema tool (McpServer always emits a type:object schema) that
- * maps to a gateway tool.
- *
- * Note on the non-object-schema case: the SDK client's ToolSchema requires
- * inputSchema.type === 'object', so a tool advertising a non-object inputSchema
- * makes the SDK's listTools reject the WHOLE response (not just that tool). The
- * "non_object_schema" skip branch in remote-mcp-tools.ts is therefore unreachable
- * via this client path and is covered by the unit tests in
- * src/shared/remote-mcp-tools.test.ts instead.
- */
-const startMcpFixtureServer = async (
-  options: {
-    readonly requiredBearerToken?: string;
-    readonly requiredHeader?: { readonly name: string; readonly value: string };
-  } = {}
-): Promise<{ close: () => Promise<void>; url: string }> => {
-  const makeServer = (): McpServer => {
-    const server = new McpServer({ name: 'kilo-mcp-fixture', version: '0.0.0' });
-
-    server.registerTool(
-      'get_weather',
-      {
-        description: 'Returns the current weather as JSON.',
-        inputSchema: { city: z.string() },
-      },
-      () => ({
-        content: [{ text: JSON.stringify({ city: 'Skopje', tempC: 21 }), type: 'text' as const }],
-      })
-    );
-
-    return server;
-  };
-
-  const httpServer = createServer((request, response) => {
-    void (async (): Promise<void> => {
-      /*
-       * Reject requests missing the expected auth header so a successful turn
-       * proves the extension forwarded the credential over the plain fetch. Node
-       * lowercases header names, so match the custom header case-insensitively.
-       */
-      const bearerMismatch =
-        options.requiredBearerToken !== undefined &&
-        request.headers.authorization !== `Bearer ${options.requiredBearerToken}`;
-      const headerMismatch =
-        options.requiredHeader !== undefined &&
-        request.headers[options.requiredHeader.name.toLowerCase()] !== options.requiredHeader.value;
-
-      if (bearerMismatch || headerMismatch) {
-        response.writeHead(401, { 'content-type': 'application/json' });
-        response.end(JSON.stringify({ error: 'unauthorized' }));
-        return;
-      }
-
-      const chunks: string[] = [];
-
-      for await (const chunk of request) {
-        chunks.push(String(chunk));
-      }
-
-      const raw = chunks.join('');
-      const body: unknown = raw === '' ? undefined : JSON.parse(raw);
-
-      /*
-       * Stateless mode: a fresh server + transport per request. The SDK option
-       * and Transport types omit undefined under exactOptionalPropertyTypes, so
-       * widen through unknown; sessionIdGenerator: undefined is the documented
-       * stateless signal.
-       */
-      const transport = new StreamableHTTPServerTransport(
-        // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion
-        { sessionIdGenerator: undefined } as unknown as StreamableTransportOptions
-      );
-      const server = makeServer();
-
-      response.once('close', () => {
-        void transport.close();
-        void server.close();
-      });
-
-      await server.connect(
-        // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion
-        transport as unknown as Parameters<McpServer['connect']>[0]
-      );
-      await transport.handleRequest(request, response, body);
-    })();
-  });
-
-  await new Promise<void>((resolve, reject) => {
-    httpServer.once('error', reject);
-    httpServer.listen(0, '127.0.0.1', () => {
-      httpServer.off('error', reject);
-      resolve();
-    });
-  });
-
-  const address = httpServer.address();
-
-  if (address === null || typeof address === 'string') {
-    throw new Error('MCP fixture server did not start on a TCP port.');
-  }
-
-  return {
-    close: () =>
-      new Promise<void>((resolve, reject) => {
-        httpServer.close(error => {
-          if (error) {
-            reject(error);
-            return;
-          }
-
-          resolve();
-        });
-      }),
-    url: `http://127.0.0.1:${address.port}/mcp`,
-  };
-};
-
-// Serialize the stored remote MCP servers (or "null") so callers can substring-match.
-const readStoredServersJson = (page: Page): Promise<string> =>
-  page.evaluate(
-    storageKey =>
-      new Promise<string>((resolve, reject) => {
-        const chromeApi = (
-          globalThis as typeof globalThis & {
-            chrome?: {
-              runtime?: { lastError?: { message?: string } };
-              storage?: {
-                local?: {
-                  get: (keys: string[], callback: (items: Record<string, unknown>) => void) => void;
-                };
-              };
-            };
-          }
-        ).chrome;
-
-        const runtime = chromeApi?.runtime;
-        const storage = chromeApi?.storage?.local;
-
-        if (runtime === undefined || storage === undefined) {
-          reject(new Error('Extension runtime storage is unavailable.'));
-          return;
-        }
-
-        // The WXT `local:` prefix is dropped by chrome.storage; the bare key is stored.
-        const bareKey = storageKey.replace(/^local:/u, '');
-
-        storage.get([bareKey, `${bareKey}:user-1`], items => {
-          const message = runtime.lastError?.message;
-
-          if (message !== undefined && message !== '') {
-            reject(new Error(message));
-            return;
-          }
-
-          resolve(JSON.stringify(items[`${bareKey}:user-1`] ?? items[bareKey] ?? null));
-        });
-      }),
-    REMOTE_MCP_STORAGE_KEY
-  );
+import { withFixtureCleanups } from './fixture-cleanup';
+import { readStoredServersJson, startMcpFixtureServer } from './remote-mcp-e2e-helpers';
 
 // Display name "Fixture MCP" -> slug "fixture-mcp" -> gateway tool name below.
 const MAPPED_TOOL_NAME = 'mcp_fixture-mcp_get_weather';
@@ -287,19 +119,36 @@ const openSidePanel = async (context: BrowserContext, extensionId: string): Prom
   return sidePanel;
 };
 
-test('remote MCP server can be added, connected, used in a turn, and removed', async () => {
-  const fixture = await startFixtureServer();
-  const mcp = await startMcpFixtureServer();
-  const { context, extensionId, userDataDir } = await launchExtensionContext();
+const withRemoteMcpFixture = (
+  run: (ctx: { readonly mcpUrl: string; readonly sidePanel: Page }) => Promise<void>,
+  mcpOptions?: Parameters<typeof startMcpFixtureServer>[0]
+): Promise<void> =>
+  withFixtureCleanups(async cleanups => {
+    const fixture = await startFixtureServer();
+    cleanups.push(() => fixture.close());
+    const mcp = await startMcpFixtureServer(mcpOptions);
+    cleanups.push(() => mcp.close());
+    const { context, extensionId, userDataDir } = await launchExtensionContext();
+    cleanups.push(async () => {
+      try {
+        await context.close();
+      } finally {
+        await rm(userDataDir, { force: true, recursive: true });
+      }
+    });
 
-  try {
     await mockKiloApi(context, turnMockConfig);
 
     const page = await context.newPage();
     await page.goto(fixture.url);
 
     const sidePanel = await openSidePanel(context, extensionId);
-    await addConnectEnableAndRunTurn(sidePanel, { url: mcp.url });
+    await run({ mcpUrl: mcp.url, sidePanel });
+  });
+
+test('remote MCP server can be added, connected, used in a turn, and removed', async () => {
+  await withRemoteMcpFixture(async ({ mcpUrl, sidePanel }) => {
+    await addConnectEnableAndRunTurn(sidePanel, { url: mcpUrl });
 
     // Remove the server (no undo) and confirm it leaves storage.
     await openSettings(sidePanel);
@@ -311,72 +160,41 @@ test('remote MCP server can be added, connected, used in a turn, and removed', a
         return storedJson.includes('Fixture MCP');
       })
       .toBe(false);
-  } finally {
-    await context.close();
-    await mcp.close();
-    await fixture.close();
-    await rm(userDataDir, { force: true, recursive: true });
-  }
+  });
 });
 
 test('remote MCP server authenticates with a bearer token and runs a turn', async () => {
   const bearerToken = 'fixture-secret-token';
-  const fixture = await startFixtureServer();
   // The fixture 401s every request that lacks this exact bearer header.
-  const mcp = await startMcpFixtureServer({ requiredBearerToken: bearerToken });
-  const { context, extensionId, userDataDir } = await launchExtensionContext();
-
-  try {
-    await mockKiloApi(context, turnMockConfig);
-
-    const page = await context.newPage();
-    await page.goto(fixture.url);
-
-    const sidePanel = await openSidePanel(context, extensionId);
-    await addConnectEnableAndRunTurn(sidePanel, {
-      configureAuth: async form => {
-        await form.getByLabel('Auth').selectOption('bearer');
-        await form.getByLabel('Bearer token').fill(bearerToken);
-      },
-      url: mcp.url,
-    });
-  } finally {
-    await context.close();
-    await mcp.close();
-    await fixture.close();
-    await rm(userDataDir, { force: true, recursive: true });
-  }
+  await withRemoteMcpFixture(
+    async ({ mcpUrl, sidePanel }) => {
+      await addConnectEnableAndRunTurn(sidePanel, {
+        configureAuth: async form => {
+          await form.getByLabel('Auth').selectOption('bearer');
+          await form.getByLabel('Bearer token').fill(bearerToken);
+        },
+        url: mcpUrl,
+      });
+    },
+    { requiredBearerToken: bearerToken }
+  );
 });
 
 test('remote MCP server authenticates with a custom header and runs a turn', async () => {
   const headerName = 'X-Fixture-Key';
   const headerValue = 'fixture-secret-header';
-  const fixture = await startFixtureServer();
   // The fixture 401s every request that lacks this exact custom header.
-  const mcp = await startMcpFixtureServer({
-    requiredHeader: { name: headerName, value: headerValue },
-  });
-  const { context, extensionId, userDataDir } = await launchExtensionContext();
-
-  try {
-    await mockKiloApi(context, turnMockConfig);
-
-    const page = await context.newPage();
-    await page.goto(fixture.url);
-
-    const sidePanel = await openSidePanel(context, extensionId);
-    await addConnectEnableAndRunTurn(sidePanel, {
-      configureAuth: async form => {
-        await form.getByLabel('Auth').selectOption('header');
-        await form.getByLabel('Header name').fill(headerName);
-        await form.getByLabel('Header value').fill(headerValue);
-      },
-      url: mcp.url,
-    });
-  } finally {
-    await context.close();
-    await mcp.close();
-    await fixture.close();
-    await rm(userDataDir, { force: true, recursive: true });
-  }
+  await withRemoteMcpFixture(
+    async ({ mcpUrl, sidePanel }) => {
+      await addConnectEnableAndRunTurn(sidePanel, {
+        configureAuth: async form => {
+          await form.getByLabel('Auth').selectOption('header');
+          await form.getByLabel('Header name').fill(headerName);
+          await form.getByLabel('Header value').fill(headerValue);
+        },
+        url: mcpUrl,
+      });
+    },
+    { requiredHeader: { name: headerName, value: headerValue } }
+  );
 });

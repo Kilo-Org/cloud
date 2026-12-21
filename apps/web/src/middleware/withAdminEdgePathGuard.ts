@@ -1,5 +1,4 @@
-import type { NextFetchEvent } from 'next/server';
-import type { NextRequestWithAuth } from 'next-auth/middleware';
+import type { NextFetchEvent, NextRequest } from 'next/server';
 import type { MiddlewareFactory } from '@/middleware/types';
 import { adminNetworkDecision } from '@kilocode/web-shared/lib/admin/admin-network';
 import {
@@ -22,7 +21,7 @@ import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
  * stay `skipped`.
  */
 export const withAdminEdgePathGuard: MiddlewareFactory = nextMiddleware => {
-  return async (request: NextRequestWithAuth, nextFetchEvent: NextFetchEvent) => {
+  return async (request: NextRequest, nextFetchEvent: NextFetchEvent) => {
     const pathname = request.nextUrl.pathname;
     const reachability = classifyAdminEdgePath(pathname);
     if (reachability.kind === 'malformed') {

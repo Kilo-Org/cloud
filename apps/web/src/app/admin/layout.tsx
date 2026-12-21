@@ -1,5 +1,5 @@
 import React from 'react';
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { getAdminServerComponentAuth } from '@/lib/admin/require-admin-page';
 import UnauthorizedPage from './unauthorized/page';
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar';
 import { AppSidebar } from './components/AppSidebar';
@@ -14,7 +14,7 @@ import { adminNetworkRefusalFor } from '@kilocode/web-shared/lib/admin/admin-net
 export default async function AdminLayout({ children }: { children: React.ReactNode }) {
   // The same staff admission as every admin request: current role, network,
   // browser session and a live session proof when step-up is on.
-  const auth = await getUserFromAuth({ adminOnly: true, stepUpSurface: 'server-component' });
+  const auth = await getAdminServerComponentAuth();
 
   if (!auth.user) {
     if (auth.adminNetworkDenial) {

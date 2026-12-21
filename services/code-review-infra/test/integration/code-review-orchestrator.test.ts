@@ -577,6 +577,7 @@ describe('CodeReviewOrchestrator recovery', () => {
       Object.defineProperty(instance, 'env', {
         configurable: true,
         value: {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           ...doEnv,
           ENVIRONMENT: 'production',
           API_URL: 'https://app.kilo.ai',
@@ -606,9 +607,12 @@ describe('CodeReviewOrchestrator recovery', () => {
       }
     });
 
-    expect(mintTokens).toHaveBeenCalledWith({
-      tokens: [{ audience: 'web', scope: 'web:code-review.status-callback' }],
-    });
+    expect(mintTokens).toHaveBeenCalledWith(
+      {
+        tokens: [{ audience: 'web', scope: 'web:code-review.status-callback' }],
+      },
+      expect.any(String)
+    );
     const statusCalls = fetchCalls(fetchMock, '/api/internal/code-review-status/');
     const resourceParts = [review.reviewId, attemptId];
     const proof = await deriveCallbackToken({
@@ -2897,7 +2901,7 @@ describe('CodeReviewOrchestrator recovery', () => {
     expect(stored?.sandboxRetryAttempted).toBeUndefined();
   });
 
-  it('does not retry unclassified prepareSession 500 failures', async () => {
+  it('maps an unclassified prepareSession 500 failure to upstream_error', async () => {
     const stub = getReviewStub();
     const fetchMock = vi.fn(async (request: RequestInfo | URL) => {
       const url = String(request);
@@ -2919,13 +2923,125 @@ describe('CodeReviewOrchestrator recovery', () => {
     const ran = await runDurableObjectAlarm(stub);
 
     expect(ran).toBe(true);
-    await expect(stub.status()).resolves.toMatchObject({ status: 'failed' });
+    await expect(stub.status()).resolves.toMatchObject({
+      status: 'failed',
+      terminalReason: 'upstream_error',
+    });
     expect(fetchCalls(fetchMock, '/trpc/prepareSession')).toHaveLength(1);
     expect(fetchCalls(fetchMock, '/trpc/initiateFromKilocodeSessionV2')).toHaveLength(0);
+    expect(lastStatusUpdateBody(fetchMock)).toMatchObject({
+      status: 'failed',
+      terminalReason: 'upstream_error',
+    });
     const stored = await storedReview(stub);
-    expect(stored).toMatchObject({ status: 'failed' });
+    expect(stored).toMatchObject({ status: 'failed', terminalReason: 'upstream_error' });
     expect(stored?.sandboxRetryAttempted).toBeUndefined();
   });
+
+  it('maps prepareSession 500 Authentication unavailable failures to upstream_error', async () => {
+    const stub = getReviewStub();
+    const fetchMock = vi.fn(async (request: RequestInfo | URL) => {
+      const url = String(request);
+      if (url.includes('/api/internal/code-review-status/')) {
+        return Response.json({ success: true });
+      }
+      if (url.includes('/trpc/prepareSession')) {
+        return trpcError(500, 'Authentication unavailable', 'INTERNAL_SERVER_ERROR');
+      }
+      return new Response('unexpected fetch', { status: 500 });
+    });
+    globalThis.fetch = fetchMock;
+
+    await runInDurableObject(stub, async (_instance: CodeReviewOrchestrator, state) => {
+      await state.storage.put('state', codeReview());
+      await state.storage.setAlarm(Date.now() + 30_000);
+    });
+
+    const ran = await runDurableObjectAlarm(stub);
+
+    expect(ran).toBe(true);
+    await expect(stub.status()).resolves.toMatchObject({
+      status: 'failed',
+      terminalReason: 'upstream_error',
+    });
+    expect(fetchCalls(fetchMock, '/trpc/prepareSession')).toHaveLength(1);
+    expect(fetchCalls(fetchMock, '/trpc/initiateFromKilocodeSessionV2')).toHaveLength(0);
+    expect(lastStatusUpdateBody(fetchMock)).toMatchObject({
+      status: 'failed',
+      terminalReason: 'upstream_error',
+    });
+    const stored = await storedReview(stub);
+    expect(stored).toMatchObject({ status: 'failed', terminalReason: 'upstream_error' });
+    expect(stored?.sandboxRetryAttempted).toBeUndefined();
+  });
+
+  it.each(['Service token refused', 'Internal API secret not configured'])(
+    'does not map prepareSession 500 configuration refusal %s to upstream_error',
+    async message => {
+      const stub = getReviewStub();
+      const fetchMock = vi.fn(async (request: RequestInfo | URL) => {
+        const url = String(request);
+        if (url.includes('/api/internal/code-review-status/')) {
+          return Response.json({ success: true });
+        }
+        if (url.includes('/trpc/prepareSession')) {
+          return trpcError(500, message, 'INTERNAL_SERVER_ERROR');
+        }
+        return new Response('unexpected fetch', { status: 500 });
+      });
+      globalThis.fetch = fetchMock;
+
+      await runInDurableObject(stub, async (_instance: CodeReviewOrchestrator, state) => {
+        await state.storage.put('state', codeReview());
+        await state.storage.setAlarm(Date.now() + 30_000);
+      });
+
+      const ran = await runDurableObjectAlarm(stub);
+
+      expect(ran).toBe(true);
+      await expect(stub.status()).resolves.toMatchObject({ status: 'failed' });
+      expect(lastStatusUpdateBody(fetchMock)).not.toHaveProperty('terminalReason');
+      const stored = await storedReview(stub);
+      expect(stored).toMatchObject({ status: 'failed' });
+      expect(stored?.terminalReason).toBeUndefined();
+      expect(stored?.sandboxRetryAttempted).toBeUndefined();
+    }
+  );
+
+  it.each([
+    { status: 401, code: 'UNAUTHORIZED', message: 'Invalid or expired token' },
+    { status: 403, code: 'FORBIDDEN', message: 'Organization trial has expired.' },
+  ])(
+    'does not map customer-side prepareSession $status failures to upstream_error',
+    async ({ status, code, message }) => {
+      const stub = getReviewStub();
+      const fetchMock = vi.fn(async (request: RequestInfo | URL) => {
+        const url = String(request);
+        if (url.includes('/api/internal/code-review-status/')) {
+          return Response.json({ success: true });
+        }
+        if (url.includes('/trpc/prepareSession')) {
+          return trpcError(status, message, code);
+        }
+        return new Response('unexpected fetch', { status: 500 });
+      });
+      globalThis.fetch = fetchMock;
+
+      await runInDurableObject(stub, async (_instance: CodeReviewOrchestrator, state) => {
+        await state.storage.put('state', codeReview());
+        await state.storage.setAlarm(Date.now() + 30_000);
+      });
+
+      const ran = await runDurableObjectAlarm(stub);
+
+      expect(ran).toBe(true);
+      await expect(stub.status()).resolves.toMatchObject({ status: 'failed' });
+      expect(lastStatusUpdateBody(fetchMock)).not.toHaveProperty('terminalReason');
+      const stored = await storedReview(stub);
+      expect(stored).toMatchObject({ status: 'failed' });
+      expect(stored?.terminalReason).toBeUndefined();
+    }
+  );
 
   it('maps selected-model prepareSession 400 failures to action-required terminal reason', async () => {
     const stub = getReviewStub();
@@ -3613,7 +3729,7 @@ describe('CodeReviewOrchestrator recovery', () => {
       cloudAgentSessionId: previousSessionId,
       callbackTarget: {
         url: expect.stringContaining('/api/internal/code-review-status/'),
-        headers: { 'X-Callback-Token': expect.stringMatching(/^[0-9a-f]{64}$/) },
+        headers: { 'X-Callback-Token': expect.stringMatching(/^v2\.[0-9a-f]{96}$/) },
       },
     });
     expect(updateBody.callbackTarget.headers).not.toHaveProperty('X-Internal-Secret');
@@ -4122,7 +4238,7 @@ describe('native Durable Object retry policy', () => {
   ];
 
   function fakeOrchestrator(
-    method: 'start' | 'cancel',
+    method: 'start' | 'cancel' | 'retryFreshAfterInfraFailure',
     failure: { retryable?: boolean; overloaded?: boolean }
   ) {
     const operation = vi
@@ -4224,4 +4340,160 @@ describe('native Durable Object retry policy', () => {
     await expect(response.json()).resolves.toMatchObject({ error: 'Invalid cancel request body' });
     expect(operation).not.toHaveBeenCalled();
   });
+
+  type TestBody = Record<string, unknown>;
+  const withSessionInput = (body: TestBody, overrides: TestBody) => ({
+    ...body,
+    sessionInput: { ...(body.sessionInput as TestBody), ...overrides },
+  });
+
+  it.each([
+    ['null', 'null'],
+    ['an array', '[]'],
+    ['a string', '"review"'],
+  ])(
+    'rejects a dispatch body that is %s without calling the orchestrator',
+    async (_label, body) => {
+      const { namespace, operation } = fakeOrchestrator('start', {});
+
+      const response = await fetchReviewWithOrchestrator(
+        'dispatch',
+        '/review',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body,
+        },
+        namespace
+      );
+
+      expect(response.status).toBe(400);
+      expect(operation).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    ['a non-object sessionInput', (body: TestBody) => ({ ...body, sessionInput: 'review' })],
+    ['an invalid sessionInput mode', (body: TestBody) => withSessionInput(body, { mode: 'chat' })],
+    [
+      'an invalid sessionInput platform',
+      (body: TestBody) => withSessionInput(body, { platform: 'sourcehut' }),
+    ],
+    [
+      'a non-numeric PR ID',
+      (body: TestBody) => withSessionInput(body, { githubPullRequestNumber: '42' }),
+    ],
+    [
+      'an invalid gate threshold',
+      (body: TestBody) => withSessionInput(body, { gateThreshold: 'strict' }),
+    ],
+    [
+      'an invalid runtime agent',
+      (body: TestBody) =>
+        withSessionInput(body, {
+          runtimeAgents: [{ slug: 'specialist', name: 'Specialist', config: { mode: 'invalid' } }],
+        }),
+    ],
+    [
+      'an invalid sandbox allocation',
+      (body: TestBody) => withSessionInput(body, { sandboxAllocation: 'vercel-custom' }),
+    ],
+    [
+      'malformed mcpServers',
+      (body: TestBody) => withSessionInput(body, { mcpServers: { server: 'invalid' } }),
+    ],
+    [
+      'an invalid owner',
+      (body: TestBody) => ({
+        ...body,
+        owner: { type: 'team', id: 'id', userId: 'user' },
+      }),
+    ],
+    [
+      'invalid review agents',
+      (body: TestBody) => ({
+        ...body,
+        reviewAgents: { reviewType: 'unknown', agents: [] },
+      }),
+    ],
+    ['a numeric repositorySize', (body: TestBody) => ({ ...body, repositorySize: 42 })],
+  ])('rejects dispatch with %s before calling the orchestrator', async (_label, mutate) => {
+    const { namespace, operation } = fakeOrchestrator('start', {});
+    const payload = mutate({
+      reviewId: crypto.randomUUID(),
+      authToken: 'test-auth-token',
+      sessionInput: sessionInput(),
+      owner: personalOwner(),
+    });
+
+    const response = await fetchReviewWithOrchestrator(
+      'dispatch',
+      '/review',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      namespace
+    );
+
+    expect(response.status).toBe(400);
+    expect(operation).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['null', 'null'],
+    ['an array', '[]'],
+    ['a string', '"retry"'],
+  ])(
+    'rejects a retry-fresh body that is %s without calling the orchestrator',
+    async (_label, body) => {
+      const { namespace, operation } = fakeOrchestrator('retryFreshAfterInfraFailure', {});
+
+      const response = await fetchReviewWithOrchestrator(
+        'retryFresh',
+        `/reviews/${crypto.randomUUID()}/retry-fresh`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body,
+        },
+        namespace
+      );
+
+      expect(response.status).toBe(400);
+      expect(operation).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    ['a non-string sessionId', { sessionId: 42 }],
+    ['a non-string failedAttemptId', { failedAttemptId: 42 }],
+    ['a non-string retryAttemptId', { retryAttemptId: 42 }],
+  ])(
+    'rejects retry-fresh with %s without calling the orchestrator',
+    async (_label, invalidField) => {
+      const { namespace, operation } = fakeOrchestrator('retryFreshAfterInfraFailure', {});
+
+      const response = await fetchReviewWithOrchestrator(
+        'retryFresh',
+        `/reviews/${crypto.randomUUID()}/retry-fresh`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            sessionId: 'agent-old',
+            reason: 'Wrapper failed',
+            failedAttemptId: crypto.randomUUID(),
+            retryAttemptId: crypto.randomUUID(),
+            ...invalidField,
+          }),
+        },
+        namespace
+      );
+
+      expect(response.status).toBe(400);
+      expect(operation).not.toHaveBeenCalled();
+    }
+  );
 });

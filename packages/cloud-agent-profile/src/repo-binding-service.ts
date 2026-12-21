@@ -5,7 +5,6 @@ import { withProfileTransaction } from './database';
 import {
   upsertBinding,
   findBinding,
-  deleteBinding,
   deleteBindingForRepo,
   selectBindingsWithProfiles,
   canonicalRepoFullName,
@@ -41,17 +40,19 @@ export async function unbindRepo(
   repoFullName: string,
   platform: RepositoryPlatform
 ): Promise<void> {
-  const repoLower = canonicalRepoFullName(repoFullName);
-  const binding = await findBinding(db, owner, repoLower, platform);
+  const deleted = await deleteBindingForRepo(
+    db,
+    owner,
+    canonicalRepoFullName(repoFullName),
+    platform
+  );
 
-  if (!binding) {
+  if (deleted.length === 0) {
     throw new TRPCError({
       code: 'NOT_FOUND',
       message: 'Repo binding not found',
     });
   }
-
-  await deleteBinding(db, binding.bindingId);
 }
 
 /**

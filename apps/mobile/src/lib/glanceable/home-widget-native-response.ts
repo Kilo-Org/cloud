@@ -12,7 +12,7 @@ import { z } from 'zod';
 import { reportHomeWidgetRefreshError as report } from '../../../modules/home-widget-refresh/bridge';
 import { end as endLiveUpdate, setWidgetSnapshot } from '@/glanceable-android/live-update';
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
-import { isSignOutTeardownActive } from '@/lib/auth/token-owner';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
 
 import { getTerminalBlankEpoch, isGlanceableOrgLost } from './cleanup';
 import { isGlanceableFixtureHeld } from './fixture-hold';
@@ -28,7 +28,7 @@ export async function applyHomeWidgetResponse(
   response: unknown,
   context: NativeRefreshContext
 ): Promise<boolean> {
-  if (HomeWidgetRefresh === null || isGlanceableFixtureHeld() || isSignOutTeardownActive()) {
+  if (HomeWidgetRefresh === null || isGlanceableFixtureHeld() || isSignOutActive()) {
     return false;
   }
   const authEpoch = currentAuthEpoch();
@@ -43,7 +43,7 @@ export async function applyHomeWidgetResponse(
     currentAuthEpoch() !== authEpoch ||
     getTerminalBlankEpoch() !== blankEpoch ||
     isGlanceableOrgLost() ||
-    isSignOutTeardownActive() ||
+    isSignOutActive() ||
     isGlanceableFixtureHeld() ||
     !(await HomeWidgetRefresh.isCurrent(context.scopeKey, context.accountEpoch, context.generation))
   ) {
@@ -75,7 +75,7 @@ export async function applyHomeWidgetResponse(
 
 /** Adopt native fetches after a JS restart without comparing process-local auth epochs. */
 export async function restoreNativeHomeWidgetData(): Promise<void> {
-  if (HomeWidgetRefresh === null || isSignOutTeardownActive() || isGlanceableFixtureHeld()) {
+  if (HomeWidgetRefresh === null || isSignOutActive() || isGlanceableFixtureHeld()) {
     return;
   }
   const authEpoch = currentAuthEpoch();
@@ -93,7 +93,7 @@ export async function restoreNativeHomeWidgetData(): Promise<void> {
       parsed.data.snapshot.scopeKey !== buildOpaqueScopeKey({ userId, organizationId }) ||
       currentAuthEpoch() !== authEpoch ||
       getTerminalBlankEpoch() !== blankEpoch ||
-      isSignOutTeardownActive() ||
+      isSignOutActive() ||
       isGlanceableOrgLost()
     ) {
       return;

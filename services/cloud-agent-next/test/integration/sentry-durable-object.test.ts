@@ -97,6 +97,15 @@ const sessionId = 'workspace_stored';
 const userId = 'oauth/google:123456';
 const subject = { type: 'org', id: 'org-stored' } as const;
 
+function worktreeDeletion(location: string) {
+  return {
+    worktreeId: 'worktree_11111111-1111-4111-8111-111111111111',
+    kiloUserId: userId,
+    location: { sandboxId: location, provider: 'cloudflare-containers' as const },
+    sessionIds: [],
+  };
+}
+
 /**
  * A re-entering identity reader loops in microtasks and starves timers, so no test timeout can
  * stop it. This cap ends that loop; a correct reader stays far below it.
@@ -212,7 +221,9 @@ describe('Cloud Agent Durable Object real SDK boundaries', () => {
         .set({ provider_pin: JSON.stringify(pin) })
         .run();
       const sandbox = new InstrumentedSandbox(ctx, telemetryEnv);
-      await expect(sandbox.getSnapshotValidatorStatus()).rejects.toThrow('not registered');
+      await expect(
+        sandbox.deleteWorktreeResources(worktreeDeletion(`ses-${'b'.repeat(48)}`))
+      ).rejects.toThrow('does not match this sandbox');
     });
     await captured(1);
     expect(events[0]?.user).toEqual({ id: userId });
@@ -222,7 +233,7 @@ describe('Cloud Agent Durable Object real SDK boundaries', () => {
       sessionId,
       sandboxId,
       errorClass: 'Error',
-      rpcMethod: 'getSnapshotValidatorStatus',
+      rpcMethod: 'deleteWorktreeResources',
     });
     expect(JSON.stringify(events)).not.toContain('private-');
   });
@@ -256,15 +267,16 @@ describe('Cloud Agent Durable Object real SDK boundaries', () => {
         await sandbox.getAllocationState();
         failingReads.fail();
         const rejection = await sandbox
-          .getSnapshotValidatorStatus()
+          .deleteWorktreeResources(worktreeDeletion(sandboxId))
           .catch((error: unknown) => error);
         expect(rejection).toBe(failingReads.failures[0]?.error);
         return failingReads;
       });
       // The transport runs after beforeSend, so the reader's read has finished here.
       await waitFor(() => expect(events.length).toBeGreaterThan(0));
+      // The RPC's owner admission reads the owner first; the reporter reads it again.
       expect(reads.failures.map(failure => failure.key)).toEqual([
-        'byoc_snapshot_validator_ref',
+        'control_plane_owner',
         'control_plane_owner',
       ]);
       await captured(1);
@@ -277,7 +289,7 @@ describe('Cloud Agent Durable Object real SDK boundaries', () => {
         sessionId,
         sandboxId,
         errorClass: 'Error',
-        rpcMethod: 'getSnapshotValidatorStatus',
+        rpcMethod: 'deleteWorktreeResources',
       });
       expect(events[0]?.exception?.values?.[0]?.mechanism).toEqual({
         type: 'auto.faas.cloudflare.durable_object',

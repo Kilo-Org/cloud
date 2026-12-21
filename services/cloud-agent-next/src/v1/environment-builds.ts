@@ -2,6 +2,7 @@ import { getPgDb } from '../db/pg.js';
 import { loadEnvironmentBuildInput } from '@kilocode/cloud-agent-profile';
 import type { EnvironmentBuildRequestResult } from '../shared/environment-build-status.js';
 import {
+  environmentBuildAcceptedSchema,
   environmentBuildCancelResultSchema,
   environmentBuildLogsSchema,
   environmentBuildRequestResultSchema,
@@ -19,7 +20,7 @@ import {
 import { requireEnvironmentAccess } from './environments.js';
 import { V1Failure, invalid, notFound, parseBody, parseQuery, readJsonBody } from './errors.js';
 import { claimIdempotency, readIdempotencyKey, replayResponse } from './idempotency.js';
-import { json, requireAuth, type V1Handler } from './http.js';
+import { json, type V1Handler } from './http.js';
 
 const BUILD_BODY_BYTES = 64 * 1024;
 const BUILD_CLAIM_MS = 2 * 60_000;
@@ -30,14 +31,14 @@ function buildIdOf(c: { req: { param(name: string): string | undefined } }): str
 
 /**
  * Manual environment builds from the `/v1` surface. The caller is admitted before the
- * coordinator records anything: a rollout/role refusal, an unready BYOC connection, an
- * unentitled managed builder and the $1 balance check all fail before a builder can start.
- * The coordinator resolves the target again; the admitted provider is passed with the
- * request so a configuration change between admission and the build record refuses it.
+ * coordinator records anything: a rollout/role refusal, an unready BYOC connection and an
+ * unentitled managed builder fail before the ensure balance requirement, and the coordinator
+ * resolves the target again; the admitted provider is passed with the request so a
+ * configuration change between admission and the build record refuses it. Exempt and admitted
+ * shadow managed builders skip the compute balance because neither writes a compute charge.
  */
 export const environmentBuildHandlers = {
-  'POST /v1/environments/:id/builds': async c => {
-    const auth = requireAuth(c);
+  'POST /v1/environments/:id/builds': async (c, auth) => {
     const id = c.req.param('id') ?? '';
     const body = parseBody(
       requestEnvironmentBuildBodySchema,
@@ -85,7 +86,11 @@ export const environmentBuildHandlers = {
       // An accepted request whose build was pruned answers 404; fresh admission must not run.
       if (recovered.kind === 'pruned') throw notFound('No such build');
       if (recovered.kind === 'accepted') {
-        const body = { status: 'accepted' as const, buildId: recovered.buildId, created: false };
+        const body = environmentBuildAcceptedSchema.parse({
+          status: 'accepted',
+          buildId: recovered.buildId,
+          created: false,
+        });
         await claim.complete({ status: 202, body, resourceId: recovered.buildId });
         // History pruning during the claim write must not advertise a dead build id.
         const existing = await builds.build({ environmentId, buildId: recovered.buildId });
@@ -94,7 +99,6 @@ export const environmentBuildHandlers = {
           location: `/v1/environments/${environmentId}/builds/${recovered.buildId}`,
         });
       }
-      await assertBillableBalance(c.env, auth.token, auth.principal.orgId);
       const database = getPgDb(c.env);
       const input = await loadEnvironmentBuildInput(database, environmentId).catch(
         mapConfigServiceFailure
@@ -117,7 +121,14 @@ export const environmentBuildHandlers = {
           target.reason ?? 'The environment cannot build a snapshot'
         );
       }
-      await admitEnvironmentBuildTarget(c.env, auth.principal, target.target);
+      const targetAdmission = await admitEnvironmentBuildTarget(
+        c.env,
+        auth.principal,
+        target.target
+      );
+      if (!targetAdmission.skipComputeBalance) {
+        await assertBillableBalance(c.env, auth.token, auth.principal.orgId);
+      }
       const result = environmentBuildRequestResultSchema.parse(
         await builds.requestBuild({
           environmentId,
@@ -141,8 +152,7 @@ export const environmentBuildHandlers = {
     }
   },
 
-  'GET /v1/environments/:id/builds/current': async c => {
-    const auth = requireAuth(c);
+  'GET /v1/environments/:id/builds/current': async (c, auth) => {
     const id = c.req.param('id') ?? '';
     const reference = await requireEnvironmentAccess(c.env, auth, id, 'read');
     const environmentId = reference.environmentId;
@@ -154,8 +164,7 @@ export const environmentBuildHandlers = {
     return json(environmentBuildStatusSchema.parse(status));
   },
 
-  'GET /v1/environments/:id/builds/:buildId': async c => {
-    const auth = requireAuth(c);
+  'GET /v1/environments/:id/builds/:buildId': async (c, auth) => {
     const id = c.req.param('id') ?? '';
     const buildId = buildIdOf(c);
     // The literal `current` route is registered first; this route only reads a real id.
@@ -171,8 +180,7 @@ export const environmentBuildHandlers = {
     return json(environmentBuildSummarySchema.parse(build));
   },
 
-  'GET /v1/environments/:id/builds/:buildId/logs': async c => {
-    const auth = requireAuth(c);
+  'GET /v1/environments/:id/builds/:buildId/logs': async (c, auth) => {
     const id = c.req.param('id') ?? '';
     const buildId = buildIdOf(c);
     if (!isUuid(id)) throw notFound('No such environment');
@@ -190,8 +198,7 @@ export const environmentBuildHandlers = {
     return json(environmentBuildLogsSchema.parse(logs));
   },
 
-  'POST /v1/environments/:id/builds/:buildId/cancel': async c => {
-    const auth = requireAuth(c);
+  'POST /v1/environments/:id/builds/:buildId/cancel': async (c, auth) => {
     const id = c.req.param('id') ?? '';
     const buildId = buildIdOf(c);
     if (!isUuid(id)) throw notFound('No such environment');

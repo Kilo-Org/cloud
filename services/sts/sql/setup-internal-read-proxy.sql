@@ -260,12 +260,14 @@ INSERT INTO kilo_irp_excluded_tables (relname) VALUES
   ('transactional_email_log'),
   ('kiloclaw_email_log'),
   ('deleted_user_email_tombstones'),
-  -- Customer content: raw prompts/CLI output and bot messages/tool steps
+  ('blocked_openai_identities'),
+  -- Customer content: raw prompts/CLI output, bot messages/tool steps, and user-uploaded avatars
   ('kiloclaw_cli_runs'),
   ('cloud_agent_code_reviews'),
   ('slack_bot_requests'),
   ('bot_requests'),
   ('bot_request_cloud_agent_sessions'),
+  ('user_avatars'),
   -- Privacy deletion intake/operations and read-proxy revocation operations
   ('user_deletion_requests'),
   ('user_deletion_steps'),

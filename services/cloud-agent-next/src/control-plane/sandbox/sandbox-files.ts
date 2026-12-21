@@ -1,8 +1,8 @@
+import { Buffer } from 'node:buffer';
 import {
   SANDBOX_FILE_CHUNK_BYTES,
   SANDBOX_FILE_MAX_BYTES,
   type ControlPlaneControlResult,
-  type ControlPlaneRequestError,
   type ControlPlaneSandboxFileDataFrame,
   type ControlPlaneSandboxFileOperationFrame,
   type ControlPlaneSandboxFileWriteBeginFrame,
@@ -38,6 +38,8 @@ export type SandboxFileError = {
 export type SandboxFileResult<T> = { ok: true; value: T } | { ok: false; error: SandboxFileError };
 
 export type SandboxFileTransferPorts = {
+  /** Admits one upload once before its synchronous chunk batch. */
+  admitWrite?(requestId: string): boolean;
   /** The connection that accepted this upload. */
   send(frame: ControlPlaneSandboxFileWriteChunkFrame): boolean;
   finishWrite?(requestId: string): void;
@@ -67,42 +69,15 @@ function wrapperFailure(
   };
 }
 
-const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+const BASE64_VALIDATION_PATTERN = /^[A-Za-z0-9+/]*=*$/;
 
-/** Base64 without a runtime global, so the DO bundle needs no extra polyfill. */
 function decodeBase64(value: string): Uint8Array {
-  const clean = value.replace(/=+$/, '');
-  const bytes = new Uint8Array(Math.floor((clean.length * 3) / 4));
-  let buffer = 0;
-  let bits = 0;
-  let offset = 0;
-  for (const character of clean) {
-    const index = BASE64_ALPHABET.indexOf(character);
-    if (index < 0) throw new Error('Invalid base64');
-    buffer = (buffer << 6) | index;
-    bits += 6;
-    if (bits >= 8) {
-      bits -= 8;
-      bytes[offset] = (buffer >> bits) & 0xff;
-      offset += 1;
-    }
-  }
-  return bytes.subarray(0, offset);
+  if (!BASE64_VALIDATION_PATTERN.test(value)) throw new Error('Invalid base64');
+  return Buffer.from(value, 'base64');
 }
 
 function encodeBase64(value: Uint8Array): string {
-  let output = '';
-  for (let offset = 0; offset < value.byteLength; offset += 3) {
-    const first = value[offset] ?? 0;
-    const second = value[offset + 1];
-    const third = value[offset + 2];
-    const triple = (first << 16) | ((second ?? 0) << 8) | (third ?? 0);
-    output += BASE64_ALPHABET[(triple >> 18) & 0x3f];
-    output += BASE64_ALPHABET[(triple >> 12) & 0x3f];
-    output += second === undefined ? '=' : BASE64_ALPHABET[(triple >> 6) & 0x3f];
-    output += third === undefined ? '=' : BASE64_ALPHABET[triple & 0x3f];
-  }
-  return output;
+  return Buffer.from(value.buffer, value.byteOffset, value.byteLength).toString('base64');
 }
 
 function concatChunks(chunks: readonly Uint8Array[], size: number): Uint8Array {
@@ -148,6 +123,29 @@ function parseList(value: unknown): SandboxFileList | null {
   return { entries: parsed, nextCursor: typeof nextCursor === 'string' ? nextCursor : null };
 }
 
+type TransferRefusal = 'busy' | 'payload_too_large';
+
+type ReadTransferRecord = {
+  kind: 'read';
+  chargedBytes: number;
+  chunks: Uint8Array[];
+  bytes: number;
+  refusal?: TransferRefusal;
+};
+
+type WriteTransferRecord = {
+  kind: 'write';
+  chargedBytes: number;
+};
+
+type TransferRecord = ReadTransferRecord | WriteTransferRecord;
+
+function refusalFailure(refusal: TransferRefusal): SandboxFileError {
+  return refusal === 'busy'
+    ? failure('busy', 'Too many file bytes in flight', true)
+    : failure('payload_too_large', 'Files are at most 10 MiB');
+}
+
 /**
  * The Sandbox DO side of the workspace file API. It bounds concurrency and
  * in-flight bytes, chunks writes and assembles reads, and owns the transfer
@@ -156,66 +154,78 @@ function parseList(value: unknown): SandboxFileList | null {
  * path itself.
  */
 export class SandboxFileTransfers {
-  private readonly reads = new Map<string, { chunks: Uint8Array[]; bytes: number }>();
-  private readonly readRefusals = new Map<string, ControlPlaneRequestError['code']>();
-  private inFlight = new Map<string, number>();
+  private readonly transfers = new Map<string, TransferRecord>();
 
   constructor(private readonly ports: SandboxFileTransferPorts) {}
 
+  private isActive(record: TransferRecord): boolean {
+    return record.kind !== 'read' || record.refusal === undefined;
+  }
+
   get activeTransfers(): number {
-    return this.inFlight.size;
+    let count = 0;
+    for (const record of this.transfers.values()) if (this.isActive(record)) count += 1;
+    return count;
   }
 
   get inFlightBytes(): number {
     let total = 0;
-    for (const bytes of this.inFlight.values()) total += bytes;
+    for (const record of this.transfers.values()) total += record.chargedBytes;
     return total;
+  }
+
+  private refuseRead(record: ReadTransferRecord, refusal: TransferRefusal): void {
+    // Release the retained chunks, byte budget, and concurrency slot right away
+    // while keeping the refusal observable to the pending readFile call.
+    record.chunks = [];
+    record.bytes = 0;
+    record.chargedBytes = 0;
+    record.refusal = refusal;
   }
 
   /** Captures a `sandbox.file.data` frame for the read that requested it. */
   acceptData(frame: ControlPlaneSandboxFileDataFrame): void {
-    const pending = this.reads.get(frame.requestId);
-    if (pending === undefined) return;
+    const record = this.transfers.get(frame.requestId);
+    if (record === undefined || record.kind !== 'read') return;
+    if (record.refusal !== undefined) return;
     const bytes = decodeBase64(frame.data);
-    // The aggregate budget covers accepted read bytes, not just the initial
-    // reservation: four 10 MiB reads must not buffer 40 MiB in the Durable Object.
-    if (this.inFlightBytes + bytes.byteLength > SANDBOX_FILE_MAX_IN_FLIGHT_BYTES) {
-      this.reads.delete(frame.requestId);
-      this.readRefusals.set(frame.requestId, 'busy');
+    const accepted = record.bytes + bytes.byteLength;
+    // Accepted read bytes replace the initial reservation rather than adding to
+    // it: four 10 MiB reads must not buffer 40 MiB in the Durable Object.
+    const otherBytes = this.inFlightBytes - record.chargedBytes;
+    if (otherBytes + accepted > SANDBOX_FILE_MAX_IN_FLIGHT_BYTES) {
+      this.refuseRead(record, 'busy');
       return;
     }
-    this.inFlight.set(
-      frame.requestId,
-      (this.inFlight.get(frame.requestId) ?? 0) + bytes.byteLength
-    );
-    pending.chunks.push(bytes);
-    pending.bytes += bytes.byteLength;
-    if (pending.bytes > SANDBOX_FILE_MAX_BYTES) {
-      this.reads.delete(frame.requestId);
-      this.readRefusals.set(frame.requestId, 'payload_too_large');
-    }
+    record.chargedBytes = accepted;
+    record.chunks.push(bytes);
+    record.bytes = accepted;
+    if (record.bytes > SANDBOX_FILE_MAX_BYTES) this.refuseRead(record, 'payload_too_large');
   }
 
-  private reserve(requestId: string, bytes: number): SandboxFileError | null {
-    if (this.inFlight.size >= SANDBOX_FILE_MAX_CONCURRENT_TRANSFERS)
+  private reserve(requestId: string, record: TransferRecord): SandboxFileError | null {
+    if (this.activeTransfers >= SANDBOX_FILE_MAX_CONCURRENT_TRANSFERS)
       return failure('busy', 'Too many file transfers in progress', true);
-    if (this.inFlightBytes + bytes > SANDBOX_FILE_MAX_IN_FLIGHT_BYTES)
+    if (this.inFlightBytes + record.chargedBytes > SANDBOX_FILE_MAX_IN_FLIGHT_BYTES)
       return failure('busy', 'Too many file bytes in flight', true);
-    this.inFlight.set(requestId, bytes);
+    this.transfers.set(requestId, record);
     return null;
   }
 
   private release(requestId: string): void {
-    this.inFlight.delete(requestId);
-    this.reads.delete(requestId);
-    this.readRefusals.delete(requestId);
+    this.transfers.delete(requestId);
   }
 
   async readFile(path: string): Promise<SandboxFileResult<Uint8Array>> {
     const requestId = crypto.randomUUID();
-    const reserved = this.reserve(requestId, SANDBOX_FILE_CHUNK_BYTES);
+    const record: ReadTransferRecord = {
+      kind: 'read',
+      chargedBytes: SANDBOX_FILE_CHUNK_BYTES,
+      chunks: [],
+      bytes: 0,
+    };
+    const reserved = this.reserve(requestId, record);
     if (reserved !== null) return { ok: false, error: reserved };
-    this.reads.set(requestId, { chunks: [], bytes: 0 });
     try {
       const result = await this.ports.request(
         { type: 'sandbox.file.op', requestId, op: 'read', path },
@@ -223,19 +233,10 @@ export class SandboxFileTransfers {
       );
       if (!result.ok) return { ok: false, error: wrapperFailure(result) };
       const size = parseSize(result.result);
-      const refused = this.readRefusals.get(requestId);
-      if (refused !== undefined)
-        return {
-          ok: false,
-          error:
-            refused === 'busy'
-              ? failure('busy', 'Too many file bytes in flight', true)
-              : failure('payload_too_large', 'Files are at most 10 MiB'),
-        };
-      const pending = this.reads.get(requestId);
-      if (size === null || pending === undefined)
+      if (record.refusal !== undefined) return { ok: false, error: refusalFailure(record.refusal) };
+      if (size === null)
         return { ok: false, error: failure('protocol_error', 'Invalid file read result') };
-      const content = concatChunks(pending.chunks, pending.bytes);
+      const content = concatChunks(record.chunks, record.bytes);
       if (content.byteLength !== size)
         return { ok: false, error: failure('protocol_error', 'File read size mismatch') };
       return { ok: true, value: content };
@@ -253,7 +254,10 @@ export class SandboxFileTransfers {
     if (content.byteLength > SANDBOX_FILE_MAX_BYTES)
       return { ok: false, error: failure('payload_too_large', 'Files are at most 10 MiB') };
     const requestId = crypto.randomUUID();
-    const reserved = this.reserve(requestId, content.byteLength);
+    const reserved = this.reserve(requestId, {
+      kind: 'write',
+      chargedBytes: content.byteLength,
+    });
     if (reserved !== null) return { ok: false, error: reserved };
     try {
       const begin = await this.ports.request(
@@ -268,6 +272,12 @@ export class SandboxFileTransfers {
         TRANSFER_TIMEOUT_MS
       );
       if (!begin.ok) return { ok: false, error: wrapperFailure(begin) };
+      if (
+        content.byteLength > 0 &&
+        this.ports.admitWrite !== undefined &&
+        !this.ports.admitWrite(requestId)
+      )
+        return { ok: false, error: failure('not_ready', 'The sandbox disconnected', true) };
       let seq = 0;
       for (let offset = 0; offset < content.byteLength; offset += SANDBOX_FILE_CHUNK_BYTES) {
         const chunk = content.subarray(offset, offset + SANDBOX_FILE_CHUNK_BYTES);

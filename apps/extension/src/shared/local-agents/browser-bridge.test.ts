@@ -200,6 +200,16 @@ const openAndShare = async (bridge: LocalAgentBrowserBridge, sessionHandle = HAN
   await bridge.shareActiveTab({ controllerId: CONTROLLER, sessionHandle });
 };
 
+const sessionOf = (fake: FakeRuntime, sessionHandle = HANDLE) => {
+  const session = fake.sessions.get(sessionHandle);
+
+  if (session === undefined) {
+    throw new Error('missing fake session');
+  }
+
+  return session;
+};
+
 const refusalSchema = z.object({
   code: z.number(),
   data: z.record(z.string(), z.unknown()).optional(),
@@ -327,6 +337,41 @@ describe('local agent browser bridge', () => {
 
     expect(fake.run[0]?.tabId).toBe(8);
   });
+
+  it('targets a single-tab session without reading the active tab', async () => {
+    const fake = createFakeRuntime();
+    const activeTabId = vi.fn(async () => 9);
+    const bridge = createRuntimeBrowserBridge({ activeTabId, runtime: () => fake.runtime });
+
+    await openAndShare(bridge);
+    await bridge.callTool(CONTROLLER, snapshotParams());
+
+    expect(activeTabId).not.toHaveBeenCalled();
+    expect(fake.run[0]?.tabId).toBe(5);
+  });
+
+  it.each([
+    { label: 'zero', params: navigateParams(), tabs: [] },
+    { label: 'one', params: snapshotParams(), tabs: [5] },
+    { label: 'many', params: snapshotParams(), tabs: [5, 9] },
+  ])(
+    'scans the runtime session list only once per tool call with $label tabs',
+    async ({ params, tabs }) => {
+      const fake = createFakeRuntime();
+      const bridge = createRuntimeBrowserBridge({
+        activeTabId: async () => 9,
+        runtime: () => fake.runtime,
+      });
+
+      await openAndShare(bridge);
+      sessionOf(fake).tabs = [...tabs];
+      const listSessions = vi.spyOn(fake.runtime, 'listSessions');
+
+      await bridge.callTool(CONTROLLER, params);
+
+      expect(listSessions.mock.calls).toStrictEqual([[]]);
+    }
+  );
 
   it('blocks a tool that cannot start a tab when the session has none', async () => {
     const fake = createFakeRuntime();
@@ -923,6 +968,19 @@ describe('local agent browser bridge', () => {
 
     await expect(bridge.callTool(CONTROLLER, snapshotParams())).rejects.toMatchObject({
       code: LOCAL_AGENT_ERROR_CODES.userStopped,
+    });
+  });
+
+  it('clears the stopped state when a session handle is reopened', async () => {
+    const fake = createFakeRuntime();
+    const bridge = createRuntimeBrowserBridge({ runtime: () => fake.runtime });
+
+    await openAndShare(bridge);
+    await bridge.closeSession({ controllerId: CONTROLLER, sessionHandle: HANDLE });
+    await bridge.openSession({ controllerId: CONTROLLER, sessionHandle: HANDLE, title: 'Work' });
+
+    await expect(bridge.callTool(CONTROLLER, snapshotParams())).resolves.toMatchObject({
+      content: [{ type: 'text' }],
     });
   });
 

@@ -14,6 +14,7 @@ identity:
   repositoryOwnerId: '201822503'
   environment: production
   refs: [refs/heads/main]
+  requireRefProtected: true
   # The one workflow whose job may mint this token: deploy-uts.yml, called by deploy-workers.yml
   # (automatic matrix and manual selection) and directly by worker-version-deploy.yml (a pin).
   jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/deploy-uts.yml@refs/heads/main]

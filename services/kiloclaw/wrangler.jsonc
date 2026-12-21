@@ -110,6 +110,16 @@
       "localConnectionString": "postgres://postgres:postgres@localhost:5432/postgres",
     },
   ],
+  // Production-only: GCP KMS (kiloclaw-env key) via Workload Identity Federation.
+  "federated_credentials": [
+    {
+      "binding": "KMS_GCP",
+      "provider": "gcp",
+      "workload_identity_provider": "projects/1000529458754/locations/global/workloadIdentityPools/cloudflare-workers/providers/kilo-federated",
+      "service_account": "kilo-kms-kiloclaw@kilocode.iam.gserviceaccount.com",
+      "scopes": ["https://www.googleapis.com/auth/cloudkms"],
+    },
+  ],
   "services": [
     {
       "binding": "KILOCLAW_BILLING",
@@ -184,7 +194,6 @@
     "PROACTIVE_REFRESH_THRESHOLD_HOURS": "72",
     // Defaults to "production". For local dev, override to "development" in .dev.vars.
     "WORKER_ENV": "production",
-    "INTERNAL_CREDENTIAL_ACCEPT": "legacy-and-sts",
     "STS_ENVIRONMENT": "production",
     "STS_RESOURCE_ORIGIN": "https://claw.kilosessions.ai",
     // PostHog product telemetry (public project token, safe to commit).
@@ -193,6 +202,5 @@
   // Secrets (set via wrangler secret put):
   // FLY_API_TOKEN,
   // NF_API_TOKEN, NF_EDGE_HEADER_VALUE,
-  // NEXTAUTH_SECRET, INTERNAL_API_SECRET, GATEWAY_TOKEN_SECRET,
-  // AGENT_ENV_VARS_PRIVATE_KEY
+  // NEXTAUTH_SECRET, INTERNAL_API_SECRET, GATEWAY_TOKEN_SECRET
 }

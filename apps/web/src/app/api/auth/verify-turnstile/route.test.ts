@@ -1,3 +1,4 @@
+import { hkdfSync } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import jwt from 'jsonwebtoken';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
@@ -9,6 +10,11 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
 
 const originalFetch = global.fetch;
 const originalEnv = process.env;
+
+/** The Turnstile key derived from a NextAuth secret, computed here independently of the route. */
+function turnstileKey(secret: string): Buffer {
+  return Buffer.from(hkdfSync('sha256', secret, '', 'kilo:turnstile-jwt:v1', 32));
+}
 
 function createRequest(body?: string, forwardedFor: string | null = '1.2.3.4') {
   return new NextRequest('http://localhost:3000/api/auth/verify-turnstile', {
@@ -133,8 +139,24 @@ describe('POST /api/auth/verify-turnstile client address', () => {
 
     const cookie = response.cookies.get('turnstile_jwt')?.value;
     expect(cookie).toBeDefined();
-    const payload = jwt.verify(cookie ?? '', 'test-secret');
+    const payload = jwt.verify(cookie ?? '', turnstileKey('test-secret'));
     expect(payload).toMatchObject({ ip: '1.2.3.4' });
+  });
+
+  it('signs the token with the Turnstile key, never the shared secret, for ten minutes', async () => {
+    const response = await POST(createRequest(JSON.stringify({ token: 'turnstile-token' })));
+
+    const cookie = response.cookies.get('turnstile_jwt');
+    if (!cookie) throw new Error('expected a turnstile_jwt cookie');
+    expect(cookie.maxAge).toBe(600);
+    expect(jwt.decode(cookie.value, { complete: true })?.header).toMatchObject({
+      alg: 'HS256',
+      kid: 'hkdf-v1',
+    });
+    expect(() => jwt.verify(cookie.value, 'test-secret')).toThrow(jwt.JsonWebTokenError);
+    const payload = jwt.verify(cookie.value, turnstileKey('test-secret'));
+    if (typeof payload === 'string') throw new Error('expected a claims object');
+    expect((payload.exp ?? 0) - (payload.iat ?? 0)).toBe(600);
   });
 
   it('uses the selected verification and signing secrets without a fallback', async () => {
@@ -152,7 +174,9 @@ describe('POST /api/auth/verify-turnstile client address', () => {
         { secret: 'selected-turnstile-secret', response: 'turnstile-token', remoteip: '1.2.3.4' },
       ]);
       const cookie = response.cookies.get('turnstile_jwt')?.value ?? '';
-      expect(jwt.verify(cookie, 'selected-session-secret')).toMatchObject({ ip: '1.2.3.4' });
+      expect(jwt.verify(cookie, turnstileKey('selected-session-secret'))).toMatchObject({
+        ip: '1.2.3.4',
+      });
 
       jest.mocked(global.fetch).mockClear();
       installServerSecretRead(async () => {

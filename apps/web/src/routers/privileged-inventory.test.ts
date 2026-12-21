@@ -5,6 +5,13 @@ import path from 'node:path';
 import { ZodEnum } from 'zod';
 import { isGuardedMcpTarget } from '@kilocode/uts-contracts';
 import { isDenylistedPath } from '@/lib/trpc/mcp-catalog-policy';
+import {
+  apiRequestLogExporterProcedure,
+  creditManagerProcedure,
+  internalReadProxyProcedure,
+  sessionViewerProcedure,
+  superadminProcedure,
+} from '@/lib/trpc/admin-procedures';
 import { rootRouter } from './root-router';
 import { appShellProceduresRouter } from './app-shell-procedures-router';
 import {
@@ -540,7 +547,11 @@ function adminPageGuardProblem(file: ParsedFile): string | null {
   if (!first) return 'no admin page guard';
   const call = unwrap(childNode(first, 'argument'));
   const guard = calleeName(call);
-  if (guard !== 'requireAdminPage' && guard !== 'getUserFromAuth') {
+  if (
+    guard !== 'requireAdminPage' &&
+    guard !== 'getAdminServerComponentAuth' &&
+    guard !== 'getUserFromAuth'
+  ) {
     return 'the first awaited call is not the admin page guard';
   }
   if (guard === 'getUserFromAuth' && !hasTrueOption(call, 'adminOnly')) {
@@ -958,6 +969,21 @@ describe('privileged inventory covers discovered tRPC procedures', () => {
     );
   });
 
+  test('each exported specialized admin procedure carries its admin guard and tier tag', () => {
+    const expected = [
+      ['credit_manager', creditManagerProcedure],
+      ['superadmin', superadminProcedure],
+      ['session_viewer', sessionViewerProcedure],
+      ['api_request_log_exporter', apiRequestLogExporterProcedure],
+      ['internal_read_proxy_user', internalReadProxyProcedure],
+    ] as const;
+
+    for (const [tier, procedure] of expected) {
+      const middlewares = procedure._def.middlewares as unknown[];
+      expect(privilegedGuardTiers(middlewares)).toEqual(['admin', tier]);
+    }
+  });
+
   test('the guarded procedure list is reviewed as a snapshot', () => {
     const covered = privilegedProcedures
       .map(procedure => {
@@ -1299,7 +1325,9 @@ describe('privileged inventory covers discovered route handlers', () => {
         problems.push(`${relative}: server action`);
       if (
         file.nodes.some(node =>
-          ['requireAdminPage', 'getUserFromAuth'].includes(calleeName(node) ?? '')
+          ['requireAdminPage', 'getAdminServerComponentAuth', 'getUserFromAuth'].includes(
+            calleeName(node) ?? ''
+          )
         )
       ) {
         const problem = adminPageGuardProblem(file);
@@ -1785,6 +1813,9 @@ describe('structural guard checks reject their known bypasses', () => {
 
     expect(page(guarded)).toBeNull();
     expect(
+      page(guarded.replace('await requireAdminPage()', 'await getAdminServerComponentAuth()'))
+    ).toBeNull();
+    expect(
       page(guarded.replace('const access =', 'const rows = await load();\n  const access ='))
     ).toBe('the first awaited call is not the admin page guard');
     expect(page(guarded.replace(/ {2}if \(!access\.user\) \{\n.*\n {2}\}\n/, ''))).toBe(
@@ -2190,16 +2221,6 @@ describe('support never-list payment and credential procedures use real membersh
       key: 'byok.delete',
       opening: String.raw`const \{\s*organizationId,\s*id\s*\} = input;\s*if \(organizationId\) \{\s*${member('organizationId', 'ORGANIZATION_BILLING_ROLES')};?\s*\}`,
       inventoryId: null,
-    },
-    {
-      key: 'organizations.vercelCompute.add',
-      opening: String.raw`${member(String.raw`input\.organizationId`, 'ORGANIZATION_MANAGE_ROLES')};?\s*return ${call('addForOwner')}`,
-      inventoryId: 'trpc.organizations',
-    },
-    {
-      key: 'organizations.vercelCompute.remove',
-      opening: String.raw`${member(String.raw`input\.organizationId`, 'ORGANIZATION_MANAGE_ROLES')};?\s*return ${call('removeForOwner')}`,
-      inventoryId: 'trpc.organizations',
     },
   ];
 

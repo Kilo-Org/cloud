@@ -7,6 +7,7 @@ import {
   advanceOrganizationAuthorityVersion,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import { invalidateAllSsoDiscoveryWorkosFallback } from '@/lib/auth/sso-discovery-workos-fallback';
 
 const ORGANIZATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** The provider calls run inside the move's transaction, so each one gets a short budget. */
@@ -41,9 +42,6 @@ function organizationColumns() {
     id: organizations.id,
     external_org_id: organizations.external_org_id,
     directory_id: organizations.directory_id,
-    domains: sql<
-      string[]
-    >`COALESCE((SELECT array_agg(${organization_sso_domains.domain}) FROM ${organization_sso_domains} WHERE ${organization_sso_domains.organization_id} = ${organizations.id}), '{}'::text[])`,
     deleted_at: organizations.deleted_at,
   };
 }
@@ -234,6 +232,7 @@ export async function linkWorkos(organizationId: string, workosOrgId: string) {
 
     return observedId === targetId ? null : observedId;
   });
+  invalidateAllSsoDiscoveryWorkosFallback();
 
   return { id: workosOrgId, previousExternalId };
 }

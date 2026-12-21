@@ -5,6 +5,7 @@ import { staffStepUpInterval, subjectNotRevoked } from '../bff/session-queries';
 import type { IdentityStore, UtsDb } from '../db/client';
 import { accounts, browserSessions } from '../db/schema';
 import { StatementFeedEntriesSchema, type FeedEntry } from '../revocation/entries';
+import type { StaffStepUpPurpose } from '../signin/passkey/step-up-purpose';
 import type { OrgAuthority } from '../sso-authority/ports';
 import { originalConnectionLive } from '../subjects/selected-sso';
 import { KID_REMOVAL_RECEIPT_MS, type KidRemoval } from './lifecycle';
@@ -26,7 +27,8 @@ export async function readStaffSession(
   store: IdentityStore,
   sessionId: string,
   kid: string,
-  sessionSso?: OrgAuthority | null
+  sessionSso: OrgAuthority | null,
+  expectedPurpose: StaffStepUpPurpose | null
 ): Promise<StaffSession | null> {
   const [row] = await store.drizzle(db =>
     db
@@ -37,7 +39,9 @@ export async function readStaffSession(
         stepUpSatisfied:
           sql<boolean>`(${browserSessions.handleAmr} @> array['passkey']::uts.auth_method[]
           and ${browserSessions.handleAuthTime} > now() - ${staffStepUpInterval}
-          and ${browserSessions.handleStepUpPurpose} = 'staff') is true`.as('step_up_satisfied'),
+          and ${browserSessions.handleStepUpPurpose} = ${expectedPurpose}) is true`.as(
+            'step_up_satisfied'
+          ),
       })
       .from(browserSessions)
       .innerJoin(accounts, eq(accounts.id, browserSessions.accountId))

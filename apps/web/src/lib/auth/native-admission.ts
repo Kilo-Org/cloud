@@ -24,6 +24,10 @@ import {
   reportAdmissionRefusalOnce,
   rollAdmissionWindowIfNeeded,
 } from './native-admission-counters';
+import {
+  ADMISSION_RECOVERY_UNKNOWN_KEY,
+  type AdmissionRecoveryHint,
+} from '@kilocode/app-shared/auth';
 
 // ── Expected-condition telemetry ───────────────────────────────────────────
 
@@ -155,8 +159,13 @@ const MAX_ADMISSION_CHALLENGE_CHARS = 128;
 const MAX_ADMISSION_KEY_ID_CHARS = 256;
 const ADMISSION_CHALLENGE_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const ADMISSION_KEY_ID_PATTERN = /^[A-Za-z0-9+/=_-]{1,256}$/;
-/** A compact JWE has five base64url segments; a real verdict is far longer than this floor. */
-const PLAY_INTEGRITY_PAYLOAD_PATTERN = /^(?:[A-Za-z0-9_-]+\.){4}[A-Za-z0-9_-]+$/;
+/**
+ * A Play Integrity token is either a classic compact JWE (five base64url
+ * segments) or an opaque Standard Integrity token. Both are non-empty
+ * base64url segments joined by single dots; a real verdict is far longer
+ * than this floor.
+ */
+const PLAY_INTEGRITY_PAYLOAD_PATTERN = /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/;
 const MIN_PLAY_INTEGRITY_PAYLOAD_CHARS = 100;
 
 export type AdmissionClassification =
@@ -249,8 +258,8 @@ export function classifyAdmissionPayload(raw: unknown): AdmissionClassification 
     return { ok: false, reason: 'payload_missing' };
   }
 
-  // An Android proof is a Play Integrity verdict: a five-segment base64url
-  // compact JWE. Anything else cannot decode, so it is refused here instead
+  // An Android proof is a Play Integrity token: dot-joined base64url
+  // segments. Anything else cannot decode, so it is refused here instead
   // of spending a Play Integrity decode (a quota'd provider call) on it. The
   // non-production sentinel keeps its exact spelling; the gate below still
   // only honors it outside production.
@@ -356,7 +365,7 @@ function isDevSentinel(admission: AdmissionPayload): boolean {
  * missing proof, and a key already bound to another account are all refusals
  * the client must not paper over with a new key.
  */
-export type AdmissionRecoveryHint = 'IOS_ASSERTION_UNKNOWN_KEY';
+export type { AdmissionRecoveryHint };
 
 /**
  * Fixed, log-safe reason a verifier refused a proof. Each value names the rule
@@ -442,6 +451,12 @@ export type VerifyAdmissionOk = {
    * bound to an account (attestation or assertion)
    */
   existingKeyUserId?: string;
+  /**
+   * True when verification already wrote the assertion's `sign_count`,
+   * `last_used_at`, canonical key id, and duplicate cleanup. Persistence only
+   * needs to enforce key ownership and can skip the redundant writes.
+   */
+  assertionPersisted?: boolean;
 };
 
 /**
@@ -728,7 +743,7 @@ async function verifyAppleAdmission(
     return {
       ok: false,
       errorCode: ADMISSION_REQUIRED,
-      recovery: 'IOS_ASSERTION_UNKNOWN_KEY',
+      recovery: ADMISSION_RECOVERY_UNKNOWN_KEY,
       detail: {
         reason: 'assertion_key_unknown',
         source: 'apple',
@@ -796,12 +811,13 @@ async function verifyAppleAdmission(
   // row is rewritten to the canonical spelling in this same update.
   let updatedKey: { key_id: string } | undefined;
   try {
+    const now = new Date().toISOString();
     [updatedKey] = await db
       .update(native_attested_keys)
       .set(
         storedKeyId === canonicalKeyId
-          ? { sign_count: assertionResult.signCount }
-          : { key_id: canonicalKeyId, sign_count: assertionResult.signCount }
+          ? { sign_count: assertionResult.signCount, last_used_at: now }
+          : { key_id: canonicalKeyId, sign_count: assertionResult.signCount, last_used_at: now }
       )
       .where(
         and(
@@ -843,6 +859,7 @@ async function verifyAppleAdmission(
     keyId: canonicalKeyId,
     signCount: assertionResult.signCount,
     existingKeyUserId: existingKey.kilo_user_id,
+    assertionPersisted: true,
   };
 }
 
@@ -971,8 +988,11 @@ async function verifyAndroidAdmission(
  * Persist an attested key after user settlement.
  *
  * For attestation: inserts a new key row.
- * For assertion: verification already advanced `sign_count` atomically in
- * `verifyAppleAdmission`; persistence only refreshes `last_used_at`.
+ * For assertion, verification has already atomically persisted `sign_count`
+ * and `last_used_at` and cleaned up duplicate spellings in
+ * `verifyAppleAdmission`; when `assertionPersisted` is true, persistence only
+ * enforces key ownership. Direct signCount-only callers still refresh
+ * `last_used_at` here.
  *
  * Cross-user collision: if the keyId already exists for a different user,
  * refuses the insert/update.
@@ -992,6 +1012,14 @@ export async function persistAttestedKey(
   // a direct caller with no canonical form keeps its raw spelling.
   const { keyId } = verification;
   if (keyId === undefined) return;
+  if (verification.assertionPersisted) {
+    // Verification already persisted sign_count and last_used_at atomically
+    // and cleaned up duplicate spellings; only ownership remains to enforce.
+    if (verification.existingKeyUserId !== userId) {
+      throw new KeyCollisionError();
+    }
+    return;
+  }
   const canonicalKeyId = canonicalAttestedKeyId(keyId) ?? keyId;
 
   if (verification.publicKey !== undefined) {

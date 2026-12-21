@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { RetryAfterSchema } from './bundle';
 import {
   SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH,
   SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH,
@@ -142,6 +143,15 @@ export const SECRET_CHANGE_REQUEST_STATUSES = [
 ] as const;
 export const SecretChangeRequestStatusSchema = z.enum(SECRET_CHANGE_REQUEST_STATUSES);
 export type SecretChangeRequestStatus = z.infer<typeof SecretChangeRequestStatusSchema>;
+const ACTIVE_SECRET_CHANGE_REQUEST_STATUSES: ReadonlySet<SecretChangeRequestStatus> = new Set([
+  'pending_approvals',
+  'approved_awaiting_write',
+  'executing',
+]);
+/** Lifecycle statuses that still occupy the active queue and per-key/per-requester caps. */
+export const SECRET_CHANGE_REQUEST_ACTIVE_STATUSES = SECRET_CHANGE_REQUEST_STATUSES.filter(status =>
+  ACTIVE_SECRET_CHANGE_REQUEST_STATUSES.has(status)
+);
 
 /** One production change request as the BFF may see it: subjects and metadata, never a value. */
 export const SecretChangeRequestViewSchema = z.strictObject({
@@ -317,7 +327,7 @@ export const SecretCrudResultSchema = z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('invalid_request') }),
   z.strictObject({
     status: z.literal('unavailable'),
-    retryAfterSeconds: z.number().int().positive(),
+    retryAfterSeconds: RetryAfterSchema,
   }),
 ]);
 export type SecretCrudResult = z.infer<typeof SecretCrudResultSchema>;

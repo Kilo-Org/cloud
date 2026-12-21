@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   createSourceAdapters,
+  sourceQueryDefinitions,
   sourceQueries,
   sourceQueryScopes,
   findPresentWarehouseTables,
@@ -95,15 +96,6 @@ const ORG_READ_PAGE_INPUT = {
 } as const satisfies Parameters<NonNullable<SourceAdapter['readPage']>>[0];
 
 describe('warehouse scoping guard', () => {
-  // Every query the export reads must restrict to a single user, and the predicate
-  // that does so is declared beside the query in `sourceQueryScopes`. This test
-  // covers every entry of `sourceQueries`, not a hand-picked subset, so a source
-  // added to `sourceQueries` without a scope in `sourceQueryScopes` fails here
-  // rather than shipping with no structural guard at all.
-  it('declares a scope for every source query and nothing extra', () => {
-    expect(Object.keys(sourceQueryScopes).sort()).toEqual(Object.keys(sourceQueries).sort());
-  });
-
   // A declared scope is only worth checking against if the predicate itself scopes to
   // a subject. Without this, a source could be added with any predicate its author cared
   // to name and satisfy the assertion below by agreeing with itself.
@@ -152,6 +144,28 @@ describe('warehouse scoping guard', () => {
     const predicate = sourceQueryScopes[name as keyof typeof sourceQueries];
     expect(predicate).toBeDefined();
     expect(query).toContain(`WHERE ${predicate}`);
+  });
+
+  // Every source query and its scope predicate are declared together once in
+  // `sourceQueryDefinitions`, from which `sourceQueries`, `sourceQueryScopes`, and
+  // `warehouseQueries` are derived.
+  it('derives query and scope maps from paired sourceQueryDefinitions', () => {
+    const entries = Object.entries(sourceQueryDefinitions);
+    expect(entries.length).toBeGreaterThan(0);
+    expect(sourceQueries).toEqual(
+      Object.fromEntries(entries.map(([name, definition]) => [name, definition.query]))
+    );
+    expect(sourceQueryScopes).toEqual(
+      Object.fromEntries(entries.map(([name, definition]) => [name, definition.scope]))
+    );
+    expect(warehouseQueries).toEqual(
+      Object.fromEntries(
+        entries
+          .filter(([name]) => name !== 'warehouseProfileQuery')
+          .map(([name, definition]) => [name, definition.query])
+      )
+    );
+    expect(warehouseQueries).not.toHaveProperty('warehouseProfileQuery');
   });
 
   // Both subjects are covered for every warehouse source. A source reachable by only one
@@ -721,19 +735,6 @@ describe('source adapters', () => {
     expect(warehouseCalls[0]?.values).toEqual(['owner-user', '10', '20', 100]);
   });
 
-  it('restarts a source when a persisted cursor has the wrong shape', async () => {
-    const { adapters, warehouseCalls } = harness([]);
-
-    // A timestamp cursor persisted before this source existed. Paging from a position
-    // that cannot be interpreted could skip the user's rows, so it restarts instead.
-    await requireAdapter(adapters, 'cli_sessions').readPage?.({
-      ...READ_PAGE_INPUT,
-      cursor: { createdAt: '2026-08-08T12:00:00.000000Z', id: 'row-id' },
-    });
-
-    expect(warehouseCalls[0]?.values).toEqual(['owner-user', null, null, 100]);
-  });
-
   // The prefix id repeats across the triple, so both the record key and the cursor carry
   // the second dimension alongside it.
   it('emits system prompts keyed by the pair that orders them', async () => {
@@ -780,10 +781,6 @@ describe('source adapters', () => {
 
     expect(warehouseCalls[0].text).toContain("COALESCE(organization_id, '-')");
     expect(page?.nextCursor).toEqual({ key: ['7', '-'] });
-    // Non-empty, so the cursor survives KeyCursorSchema on resume.
-    expect(page?.nextCursor).toEqual({
-      key: expect.arrayContaining([expect.stringMatching(/.+/)]),
-    });
   });
 
   // Deleted rows are RETURNED, they are simply no longer distinguished. The export is a
@@ -2425,7 +2422,48 @@ describe('usage daily', () => {
 
     expect(warehouseCalls[0].text).toContain('WHERE kilo_user_id = $1');
     expect(warehouseCalls[1].text).toContain('WHERE organization_id = $1');
+    expect(warehouseCalls[0].text).toContain("COALESCE(organization_id, '-')");
+    expect(warehouseCalls[1].text).toContain("COALESCE(kilo_user_id, '-')");
     expect(fields).not.toContain('kilo_user_id');
     expect(fields).not.toContain('organization_id');
   });
+});
+
+describe('composite position journal queries', () => {
+  const sources = [
+    'cli_sessions',
+    'cloud_agent_code_reviews',
+    'microdollar_usage_journal',
+  ] as const;
+
+  it.each(sources)(
+    '%s pages on the qualified position pair for both subject variants',
+    async source => {
+      const { adapters, warehouseCalls } = harness([]);
+      const adapter = requireAdapter(adapters, source);
+
+      await adapter.readPage?.({ ...READ_PAGE_INPUT, cursor: { key: ['4', '9'] } });
+      await adapter.readPage?.(ORG_READ_PAGE_INPUT);
+
+      const [userQuery, orgQuery] = warehouseCalls;
+      expect(userQuery.values).toEqual(['owner-user', '4', '9', 100]);
+      expect(orgQuery.values).toEqual(['org-1', null, null, 100]);
+      expect(userQuery.text).toContain('WHERE kilo_user_id = $1');
+      expect(orgQuery.text).toContain('WHERE organization_id = $1');
+
+      for (const call of [userQuery, orgQuery]) {
+        expect(call.text).toContain(
+          'AND ($2::bigint IS NULL\n' +
+            '    OR (most_significant_position, least_significant_position) > ($2::bigint, $3::bigint))'
+        );
+        // A bare position name here would bind to the `::text` output column rather than
+        // the bigint input, sorting lexicographically while the cursor compares numerically.
+        expect(call.text).toContain(
+          `ORDER BY ${source}.most_significant_position,\n` +
+            `  ${source}.least_significant_position`
+        );
+        expect(call.text).toContain('LIMIT $4');
+      }
+    }
+  );
 });

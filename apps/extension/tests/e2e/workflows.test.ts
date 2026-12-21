@@ -1,8 +1,16 @@
-/* eslint-disable id-length, import/no-nodejs-modules, jest/no-conditional-in-test, max-lines, typescript-eslint/no-unsafe-type-assertion */
+/* eslint-disable id-length, import/no-nodejs-modules, jest/no-conditional-in-test, max-lines */
 import { createHash } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
 import type { BrowserContext, Page } from '@playwright/test';
+import { z } from 'zod';
+import { agentWorkflowSettingsSchema } from '../../src/shared/agent-workflows';
+import { normalizeAgentMemories } from '../../src/shared/agent-memories-storage';
+import { normalizeAgentWorkflows } from '../../src/shared/agent-workflows-storage';
+import {
+  storedConversationEventsSchema,
+  storedConversationIndexSchema,
+} from '../../entrypoints/sidepanel/agent-conversation-schemas';
 import { dangerousToolNames, mockKiloApi, safeToolNames } from './kilo-api-fixture';
 import {
   openSettings,
@@ -45,9 +53,51 @@ const INTERACTIVE_SCRIPT = `
 
 const hashScript = (script: string): string => createHash('sha256').update(script).digest('hex');
 
-const contentOnlyCompletion = (text: string): unknown[] => [
+interface MockCompletionToolCall {
+  function: { arguments: string; name?: string };
+  id?: string;
+  index?: number;
+  type?: string;
+}
+
+interface MockCompletionEvent {
+  choices: {
+    delta: {
+      content?: string;
+      tool_calls?: MockCompletionToolCall[];
+    };
+  }[];
+}
+
+const contentOnlyCompletion = (text: string): MockCompletionEvent[] => [
   { choices: [{ delta: { content: text } }] },
 ];
+
+const setToolCallArguments = (event: MockCompletionEvent, args: unknown): void => {
+  const toolCall = event.choices[0]?.delta.tool_calls?.[0];
+  if (toolCall === undefined) {
+    throw new Error('Mock completion event is missing a tool call.');
+  }
+  toolCall.function.arguments = JSON.stringify(args);
+};
+
+const parseWorkflowSettings = (value: unknown) => {
+  const parsed = agentWorkflowSettingsSchema.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
+};
+
+const readConversationIndex = async (sidePanel: Page, key: string) => {
+  const parsed = storedConversationIndexSchema.safeParse(
+    await readExtensionLocalStorage(sidePanel, key)
+  );
+  return parsed.success ? parsed.data : undefined;
+};
+
+const storedToolResultValueSchema = z.object({
+  autoApproved: z.boolean().optional(),
+  saved: z.boolean().optional(),
+  workflowId: z.string().optional(),
+});
 
 const openAuthenticatedSidePanel = async (
   context: BrowserContext,
@@ -137,6 +187,22 @@ const seedWorkflowSettings = async (
   });
 };
 
+const readAccountSubject = async (sidePanel: Page): Promise<string | undefined> => {
+  const ownerRaw = await readExtensionLocalStorage(sidePanel, 'kiloAccountOwner');
+  let owner: unknown = ownerRaw;
+  if (typeof ownerRaw === 'string') {
+    try {
+      owner = JSON.parse(ownerRaw);
+    } catch {
+      owner = undefined;
+    }
+  }
+  if (typeof owner !== 'object' || owner === null || !('subject' in owner)) {
+    return undefined;
+  }
+  return typeof owner.subject === 'string' ? owner.subject : undefined;
+};
+
 /**
  * Check the persisted conversation for a save_workflow tool result that
  * reports the saved workflow id with saved: true and autoApproved: true.
@@ -146,29 +212,36 @@ const hasStoredAutoApprovedSave = async (
   sidePanel: Page,
   expectedWorkflowId: string
 ): Promise<boolean> => {
-  const store = ((await readExtensionLocalStorage(sidePanel, AGENT_CONVERSATIONS_KEY)) ??
-    (await readExtensionLocalStorage(sidePanel, `${AGENT_CONVERSATIONS_KEY}:user-1`))) as
-    | {
-        conversations?: { events?: { ok?: boolean; type?: string; value?: unknown }[] }[];
-      }
-    | undefined;
-  const events = (store?.conversations ?? []).flatMap(conversation => conversation.events ?? []);
-  const found = events.find(event => {
-    if (event.type !== 'tool-result' || event.ok !== true) {
+  const subject = await readAccountSubject(sidePanel);
+  const scopedKey = subject === undefined ? undefined : `${AGENT_CONVERSATIONS_KEY}:${subject}`;
+  const scopedStore =
+    scopedKey === undefined ? undefined : await readConversationIndex(sidePanel, scopedKey);
+  const store = scopedStore ?? (await readConversationIndex(sidePanel, AGENT_CONVERSATIONS_KEY));
+  const itemSubject = scopedStore === undefined ? undefined : subject;
+  const eventLists = await Promise.all(
+    (store?.conversations ?? []).map(async conversation => {
+      const itemKey =
+        itemSubject === undefined
+          ? `kiloAgentConversationItem::${encodeURIComponent(conversation.id)}`
+          : `kiloAgentConversationItem:${encodeURIComponent(itemSubject)}::${encodeURIComponent(conversation.id)}`;
+      const parsedItem = storedConversationEventsSchema.safeParse(
+        await readExtensionLocalStorage(sidePanel, itemKey)
+      );
+      return parsedItem.success ? parsedItem.data.events : [];
+    })
+  );
+  return eventLists.flat().some(event => {
+    if (event.type !== 'tool-result' || !event.ok) {
       return false;
     }
-    const { value } = event;
-    if (typeof value !== 'object' || value === null) {
-      return false;
-    }
-    const record = value as Record<string, unknown>;
+    const parsedValue = storedToolResultValueSchema.safeParse(event.value);
     return (
-      record['saved'] === true &&
-      record['autoApproved'] === true &&
-      record['workflowId'] === expectedWorkflowId
+      parsedValue.success &&
+      parsedValue.data.saved === true &&
+      parsedValue.data.autoApproved === true &&
+      parsedValue.data.workflowId === expectedWorkflowId
     );
   });
-  return found !== undefined;
 };
 
 interface TestContext {
@@ -204,7 +277,7 @@ test('create workflow, approve card, and dry-run', async () => {
     try {
       // Container for the workflow ID discovered after the create card is approved.
       // Third completion events with a mutable payload patched after approval.
-      const thirdEvents: unknown[] = [
+      const thirdEvents: MockCompletionEvent[] = [
         { choices: [{ delta: { content: 'Let me dry-run the workflow.' } }] },
         {
           choices: [
@@ -293,29 +366,22 @@ test('create workflow, approve card, and dry-run', async () => {
       await expect
         .poll(
           async () => {
-            const workflows = (await readExtensionLocalStorage(sidePanel, AGENT_WORKFLOWS_KEY)) as
-              | { id: string }[]
-              | undefined;
-            return workflows?.[0]?.id;
+            const workflows = normalizeAgentWorkflows(
+              await readExtensionLocalStorage(sidePanel, AGENT_WORKFLOWS_KEY)
+            );
+            return workflows[0]?.id;
           },
           { timeout: 10_000 }
         )
         .toBeTruthy();
 
-      const workflows = (await readExtensionLocalStorage(sidePanel, AGENT_WORKFLOWS_KEY)) as {
-        id: string;
-      }[];
+      const workflows = normalizeAgentWorkflows(
+        await readExtensionLocalStorage(sidePanel, AGENT_WORKFLOWS_KEY)
+      );
       const createdId = workflows[0]!.id;
 
       // Patch the dry-run tool call to reference the actual workflow ID.
-      (
-        thirdEvents[1] as {
-          choices: { delta: { tool_calls: { function: { arguments: string } }[] } }[];
-        }
-      ).choices[0]!.delta.tool_calls[0]!.function.arguments = JSON.stringify({
-        dryRun: true,
-        workflowId: createdId,
-      });
+      setToolCallArguments(thirdEvents[1]!, { dryRun: true, workflowId: createdId });
 
       // Turn 2: dry-run the approved workflow.
       await sidePanel.getByLabel('Message agent').fill('Dry run the interactive workflow');
@@ -759,8 +825,6 @@ test('memory and workflow can be used together', async () => {
 
       // Approve the memory card.
       await memoryCard.getByRole('button', { name: 'Save memory' }).click();
-      await expect(memoryCard.getByText('Saved to memory')).toBeVisible();
-      await memoryCard.getByRole('button', { name: 'Done' }).click();
       await expect(memoryCard).toBeHidden();
 
       await expect(sidePanel.getByText('Memory saved for the new price.')).toBeVisible();
@@ -775,10 +839,10 @@ test('memory and workflow can be used together', async () => {
       await expect(memoriesRegion).toBeVisible();
 
       // Verify the new memory in storage has the $42 price.
-      const memories = (await readExtensionLocalStorage(sidePanel, AGENT_MEMORIES_KEY)) as
-        | { text: string }[]
-        | undefined;
-      const newMemory = memories?.find(m => m.text === '$42');
+      const memories = normalizeAgentMemories(
+        await readExtensionLocalStorage(sidePanel, AGENT_MEMORIES_KEY)
+      );
+      const newMemory = memories.find(m => m.text === '$42');
       expect(newMemory).toBeDefined();
     } finally {
       await priceFixture.close();
@@ -816,7 +880,7 @@ document.getElementById('search').addEventListener('click', function () {
   const launched = await launchExtensionContext();
   try {
     const { context, extensionId } = launched;
-    const runWithoutInputEvents: unknown[] = [
+    const runWithoutInputEvents: MockCompletionEvent[] = [
       {
         choices: [
           {
@@ -895,11 +959,7 @@ document.getElementById('search').addEventListener('click', function () {
     await expect(sidePanel.getByText('Found flights for your trip.')).toBeVisible();
 
     // Agent-side missing input: actionable error names the params.
-    (
-      runWithoutInputEvents[0] as {
-        choices: { delta: { tool_calls: { function: { arguments: string } }[] } }[];
-      }
-    ).choices[0]!.delta.tool_calls[0]!.function.arguments = JSON.stringify({ workflowId });
+    setToolCallArguments(runWithoutInputEvents[0]!, { workflowId });
 
     await sidePanel.getByLabel('Message agent').fill('Run the flight search again');
     await sidePanel.getByLabel('Message agent').press('Enter');
@@ -947,9 +1007,9 @@ test('workflow settings toggles start off and persist clicks', async () => {
     await expect(changesToggle).toHaveAttribute('aria-checked', 'true');
     await expect
       .poll(async () => {
-        const settings = (await readExtensionLocalStorage(sidePanel, WORKFLOW_SETTINGS_KEY)) as {
-          autoApproveWorkflowChanges?: boolean;
-        };
+        const settings = parseWorkflowSettings(
+          await readExtensionLocalStorage(sidePanel, WORKFLOW_SETTINGS_KEY)
+        );
         return settings?.autoApproveWorkflowChanges === true;
       })
       .toBe(true);
@@ -960,17 +1020,16 @@ test('workflow settings toggles start off and persist clicks', async () => {
     await expect(runsToggle).toHaveAttribute('aria-checked', 'true');
     await expect
       .poll(async () => {
-        const settings = (await readExtensionLocalStorage(sidePanel, WORKFLOW_SETTINGS_KEY)) as {
-          autoApproveWorkflowRuns?: boolean;
-        };
+        const settings = parseWorkflowSettings(
+          await readExtensionLocalStorage(sidePanel, WORKFLOW_SETTINGS_KEY)
+        );
         return settings?.autoApproveWorkflowRuns === true;
       })
       .toBe(true);
 
-    const persisted = (await readExtensionLocalStorage(sidePanel, WORKFLOW_SETTINGS_KEY)) as Record<
-      string,
-      unknown
-    >;
+    const persisted = parseWorkflowSettings(
+      await readExtensionLocalStorage(sidePanel, WORKFLOW_SETTINGS_KEY)
+    );
     expect(persisted).toMatchObject({
       allowWorkflowsInSafeMode: false,
       autoApproveWorkflowChanges: true,
@@ -1035,10 +1094,10 @@ test('auto-approved workflow save stores a result with autoApproved: true', asyn
     await expect
       .poll(
         async () => {
-          const workflows = (await readExtensionLocalStorage(sidePanel, AGENT_WORKFLOWS_KEY)) as
-            | { approvedScriptHash?: string }[]
-            | undefined;
-          const hash = workflows?.[0]?.approvedScriptHash;
+          const workflows = normalizeAgentWorkflows(
+            await readExtensionLocalStorage(sidePanel, AGENT_WORKFLOWS_KEY)
+          );
+          const hash = workflows[0]?.approvedScriptHash;
           return typeof hash === 'string' && hash.length > 0;
         },
         { timeout: 15_000 }
@@ -1049,9 +1108,9 @@ test('auto-approved workflow save stores a result with autoApproved: true', asyn
     await expect(sidePanel.getByRole('dialog', { name: 'Save workflow' })).toHaveCount(0);
     await expect(sidePanel.getByText('Workflow saved.')).toBeVisible({ timeout: 15_000 });
 
-    const workflows = (await readExtensionLocalStorage(sidePanel, AGENT_WORKFLOWS_KEY)) as {
-      id: string;
-    }[];
+    const workflows = normalizeAgentWorkflows(
+      await readExtensionLocalStorage(sidePanel, AGENT_WORKFLOWS_KEY)
+    );
     const savedId = workflows[0]!.id;
 
     // Read the provenance from the stored conversation, not the DOM.
@@ -1068,7 +1127,7 @@ test('workflow update with changes toggle off shows a unified diff', async () =>
 
   await withTestContext(async ({ context: { context, extensionId }, fixture }) => {
     // Turn 1: save_workflow update call. Arguments are patched after seeding.
-    const updateEvents: unknown[] = [
+    const updateEvents: MockCompletionEvent[] = [
       { choices: [{ delta: { content: "I'll update this workflow." } }] },
       {
         choices: [
@@ -1110,11 +1169,7 @@ test('workflow update with changes toggle off shows a unified diff', async () =>
     });
 
     // Patch the update call to target the seeded workflow with a changed script.
-    (
-      updateEvents[1] as {
-        choices: { delta: { tool_calls: { function: { arguments: string } }[] } }[];
-      }
-    ).choices[0]!.delta.tool_calls[0]!.function.arguments = JSON.stringify({
+    setToolCallArguments(updateEvents[1]!, {
       description: 'Read the heading and the subtitle.',
       name: 'Heading reader',
       scopeOrigin: new URL(fixture.url).origin,
@@ -1174,10 +1229,10 @@ test('workflow delete with changes toggle on removes the row on first click', as
     await expect
       .poll(
         async () => {
-          const workflows = (await readExtensionLocalStorage(sidePanel, AGENT_WORKFLOWS_KEY)) as
-            | unknown[]
-            | undefined;
-          return (workflows ?? []).length === 0;
+          const workflows = normalizeAgentWorkflows(
+            await readExtensionLocalStorage(sidePanel, AGENT_WORKFLOWS_KEY)
+          );
+          return workflows.length === 0;
         },
         { timeout: 10_000 }
       )

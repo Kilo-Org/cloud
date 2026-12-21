@@ -1,8 +1,18 @@
+import { generateKeyPairSync } from 'node:crypto';
+import { encryptKeyedEnvelope } from '@kilocode/encryption';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  CredentialSelectionError,
   GitHubAppCredentialLifecycle,
+  GitHubCredentialTemporaryError,
   type AuthorizationRow,
 } from './github-app-credential-lifecycle.js';
+import {
+  fakeKmsBinding,
+  forbiddenSts,
+  relabelKmsEnvelopeKey,
+  tamperKmsEnvelope,
+} from './kms-test-fixture';
 import { testSts } from './sts-test-fixture';
 
 const EGRESS_ORIGIN = 'https://egress.example.com';
@@ -24,10 +34,24 @@ class TestLifecycle extends GitHubAppCredentialLifecycle {
   revoke(accessToken: string) {
     return this.revokeAuthorizationOnGitHub(accessToken);
   }
+
+  decrypt(authorization: AuthorizationRow, kind: 'access' | 'refresh' | 'signing_key') {
+    return this.decryptCredential(authorization, kind);
+  }
+
+  async encrypt(value: string, authorization: AuthorizationRow, kind: 'access' | 'refresh') {
+    const writer = await this.prepareCredentialWriter(authorization);
+    try {
+      return await writer.seal(kind, value);
+    } finally {
+      writer.wipe();
+    }
+  }
 }
 
 function lifecycle(): TestLifecycle {
   return new TestLifecycle({
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     GITHUB_APP_CLIENT_ID: 'synthetic-client',
     STS: testSts({ GITHUB_APP_CLIENT_SECRET: 'synthetic-secret' }),
     GITHUB_EGRESS_ORIGIN: EGRESS_ORIGIN,
@@ -40,6 +64,206 @@ beforeEach(() => {
   vi.stubGlobal('fetch', fetchMock);
 });
 afterEach(() => vi.unstubAllGlobals());
+
+const credentialAad = (kind: string, userId = 'user-1') =>
+  `github-user-authorization:v1:${userId}:standard:4242:${kind}`;
+
+function authorizationRow(encrypted: {
+  access?: string;
+  refresh?: string;
+  signing_key?: string;
+}): AuthorizationRow {
+  return {
+    kilo_user_id: 'user-1',
+    github_app_type: 'standard',
+    github_user_id: '4242',
+    access_token_encrypted: encrypted.access ?? 'unused',
+    refresh_token_encrypted: encrypted.refresh ?? null,
+    signing_key_encrypted: encrypted.signing_key ?? null,
+  } as AuthorizationRow;
+}
+
+function kmsLifecycle(env: Record<string, unknown>): TestLifecycle {
+  return new TestLifecycle({
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+    ...env,
+  } as unknown as CloudflareEnv);
+}
+
+const reason = (value: CredentialSelectionError['reason']) =>
+  expect.objectContaining({ name: 'CredentialSelectionError', reason: value });
+
+describe('GitHub App credential reads', () => {
+  it('opens access, refresh, and signing-key KMS rows without loading an RSA key', async () => {
+    const kms = fakeKmsBinding();
+    const { sts, reads } = forbiddenSts();
+    const row = authorizationRow({
+      access: await kms.seal('ghu_access', credentialAad('access')),
+      refresh: await kms.seal('ghr_refresh', credentialAad('refresh')),
+      signing_key: await kms.seal('ssh-signing-key', credentialAad('signing_key')),
+    });
+    const service = kmsLifecycle({ KMS_GCP: kms.binding, STS: sts });
+
+    await expect(service.decrypt(row, 'access')).resolves.toBe('ghu_access');
+    await expect(service.decrypt(row, 'refresh')).resolves.toBe('ghr_refresh');
+    await expect(service.decrypt(row, 'signing_key')).resolves.toBe('ssh-signing-key');
+    expect(reads).toEqual([]);
+  });
+
+  it('refuses a KMS row moved to another credential kind or user', async () => {
+    const kms = fakeKmsBinding();
+    const { sts, reads } = forbiddenSts();
+    const service = kmsLifecycle({ KMS_GCP: kms.binding, STS: sts });
+    const sealedAccess = await kms.seal('ghu_access', credentialAad('access'));
+    const otherUserAccess = await kms.seal('ghu_other', credentialAad('access', 'user-2'));
+
+    await expect(
+      service.decrypt(authorizationRow({ refresh: sealedAccess }), 'refresh')
+    ).rejects.toEqual(reason('credential_unreadable'));
+    await expect(
+      service.decrypt(authorizationRow({ access: otherUserAccess }), 'access')
+    ).rejects.toEqual(reason('credential_unreadable'));
+    expect(reads).toEqual([]);
+  });
+
+  it('never falls back to the RSA keys for a tampered KMS row', async () => {
+    const kms = fakeKmsBinding();
+    const { sts, reads } = forbiddenSts();
+    const sealed = await kms.seal('ghu_access', credentialAad('access'));
+
+    await expect(
+      kmsLifecycle({ KMS_GCP: kms.binding, STS: sts }).decrypt(
+        authorizationRow({ access: tamperKmsEnvelope(sealed) }),
+        'access'
+      )
+    ).rejects.toEqual(reason('credential_unreadable'));
+    expect(reads).toEqual([]);
+  });
+
+  it.each([
+    ['a missing binding', 'unbound' as const, false],
+    ['a refused identity', 403, false],
+    ['a redirect', 302, false],
+    ['a missing CryptoKey', 404, false],
+    ['an outage', 503, false],
+    ['another CryptoKey', null, true],
+  ])(
+    'keeps %s retryable so the grant never falls back to the managed token',
+    async (_case, failure, relabel) => {
+      const kms = fakeKmsBinding();
+      const { sts, reads } = forbiddenSts();
+      const sealed = await kms.seal('ghu_access', credentialAad('access'));
+      const row = authorizationRow({ access: relabel ? relabelKmsEnvelopeKey(sealed) : sealed });
+      if (typeof failure === 'number') kms.failWith(failure);
+      const env = failure === 'unbound' ? { STS: sts } : { KMS_GCP: kms.binding, STS: sts };
+
+      const outcome = await kmsLifecycle(env)
+        .decrypt(row, 'access')
+        .catch((error: unknown) => error);
+
+      expect(outcome).not.toBeInstanceOf(CredentialSelectionError);
+      expect(outcome).toBeInstanceOf(GitHubCredentialTemporaryError);
+      expect(outcome).toMatchObject({ message: 'temporarily_unavailable' });
+      expect(reads).toEqual([]);
+    }
+  );
+
+  it('rejects legacy RSA access, refresh, and signing envelopes with Cloud KMS bound', async () => {
+    const kms = fakeKmsBinding();
+    const { sts, reads } = forbiddenSts();
+    const { publicKey, privateKey } = generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    });
+    const readKey = vi.fn(async () => Buffer.from(privateKey).toString('base64'));
+    const service = kmsLifecycle({
+      KMS_GCP: kms.binding,
+      STS: sts,
+      USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID: 'active',
+      USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: { get: readKey },
+      USER_GITHUB_APP_TOKEN_DECRYPT_PRIVATE_KEYS: { get: readKey },
+    });
+
+    for (const kind of ['access', 'refresh', 'signing_key'] as const) {
+      const ciphertext = encryptKeyedEnvelope(
+        'legacy-secret',
+        'github-user-token-rsa-aes-256-gcm',
+        { keyId: 'active', publicKeyPem: publicKey },
+        credentialAad(kind)
+      );
+      await expect(service.decrypt(authorizationRow({ [kind]: ciphertext }), kind)).rejects.toEqual(
+        reason('credential_unreadable')
+      );
+    }
+    expect(readKey).not.toHaveBeenCalled();
+    expect(reads).toEqual([]);
+    expect(kms.calls).toEqual([]);
+  });
+});
+
+describe('GitHub App credential KMS writer', () => {
+  const rsaKeys = generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+  });
+  const rsaWriterEnv = {
+    USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID: 'active',
+    USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY: Buffer.from(rsaKeys.publicKey).toString('base64'),
+  };
+
+  it('seals a refreshed credential that the KMS reader opens with no RSA key', async () => {
+    const kms = fakeKmsBinding();
+    const { sts, reads } = forbiddenSts();
+    const service = kmsLifecycle({ KMS_GCP: kms.binding, STS: sts });
+
+    const access = await service.encrypt('ghu_refreshed', authorizationRow({}), 'access');
+    const refresh = await service.encrypt('ghr_refreshed', authorizationRow({}), 'refresh');
+
+    expect(JSON.parse(access)).toMatchObject({ scheme: 'gcp-kms-aes-256-gcm' });
+    await expect(service.decrypt(authorizationRow({ access }), 'access')).resolves.toBe(
+      'ghu_refreshed'
+    );
+    await expect(service.decrypt(authorizationRow({ refresh }), 'refresh')).resolves.toBe(
+      'ghr_refreshed'
+    );
+    await expect(service.decrypt(authorizationRow({ refresh: access }), 'refresh')).rejects.toEqual(
+      reason('credential_unreadable')
+    );
+    expect(reads).toEqual([]);
+  });
+
+  it.each([403, 503])(
+    'fails a KMS write closed on %s and never falls back to the RSA key',
+    async status => {
+      const kms = fakeKmsBinding();
+      kms.failWith(status);
+      const service = kmsLifecycle({ KMS_GCP: kms.binding, ...rsaWriterEnv });
+
+      const outcome = await service
+        .encrypt('ghu_refreshed', authorizationRow({}), 'access')
+        .catch((error: unknown) => error);
+
+      expect(outcome).toBeInstanceOf(GitHubCredentialTemporaryError);
+      expect(JSON.stringify(outcome)).not.toContain('ghu_refreshed');
+    }
+  );
+
+  it('keeps the RSA writer where the KMS binding is absent', async () => {
+    const service = kmsLifecycle({
+      ...rsaWriterEnv,
+      USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: Buffer.from(rsaKeys.privateKey).toString('base64'),
+    });
+
+    const access = await service.encrypt('ghu_legacy_write', authorizationRow({}), 'access');
+
+    expect(JSON.parse(access)).toMatchObject({ scheme: 'github-user-token-rsa-aes-256-gcm' });
+    await expect(service.decrypt(authorizationRow({ access }), 'access')).resolves.toBe(
+      'ghu_legacy_write'
+    );
+  });
+});
 
 describe('GitHub App credential lifecycle', () => {
   it('refreshes a user OAuth grant at github.com, never through the egress', async () => {

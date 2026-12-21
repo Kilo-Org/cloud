@@ -1,8 +1,5 @@
 import pLimit from 'p-limit';
-import {
-  normalizeModelId,
-  openRouterModelsMetadataSource,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
+import { openRouterModelsMetadataSource } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
 import {
   assertMinimumCount,
   getMetadata,
@@ -11,6 +8,7 @@ import {
 import {
   formatModelIds,
   gatewayModelEndpointsSource,
+  getOpenRouterAliasTarget,
   joinGatewayModelEndpoints,
   openRouterGatewayModelsSource,
   readStoredGatewayModels,
@@ -37,8 +35,7 @@ import { logAutoModelChangesForAllOrgs } from '@/lib/organizations/auto-model-ch
 import { computeSnapshotDiff } from '@/lib/providers/openrouter/snapshot-diff';
 import {
   lockSnapshotPublication,
-  MODEL_ALLOW_LIST_RECONCILE_BUDGET_MS,
-  reconcileModelAllowLists,
+  preserveModelAccessOnCatalogChange,
 } from '@/lib/organizations/model-allow-list';
 import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import {
@@ -71,7 +68,10 @@ import {
   type ProviderModelData,
 } from '@/lib/providers/openrouter/inject-vercel-models';
 import { withSnapshotDataPolicy } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/model-data-policy';
-import { openRouterRetention, openRouterZdrSource, type ZdrRoutes } from './endpoint-retention';
+import { openRouterModelPolicy, openRouterZdrSource, type ZdrRoutes } from './endpoint-retention';
+import { getSnapshotModelVariantId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
+import { TRAINING_POLICY_TTL_MS } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/training-policy';
+import { MODELS_BY_PROVIDER_SNAPSHOT_TTL_MS } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-snapshot.server';
 import { getModelDisplayPricing } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/display-pricing';
 import { getUnavailableModelIds } from '@kilocode/web-shared/lib/ai-gateway/unavailable-models';
 import {
@@ -81,7 +81,10 @@ import {
 import { buildVercelModelIdOverrides } from '@/lib/providers/openrouter/vercel-model-id-overrides';
 import { loadModelsDevCatalog } from '@/lib/providers/direct-byok/models-dev';
 import { injectSupportedFimModels } from '@kilocode/web-shared/lib/ai-gateway/supported-fim-models';
-import { injectVirtualModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/virtual-models';
+import {
+  injectVirtualModels,
+  snapshotModelKey,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/virtual-models';
 import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import {
   fetchCustomLlmsFromDatabase,
@@ -157,11 +160,19 @@ export async function fetchGatewayModels(
 export function withDisplayPricing(model: OpenRouterModel): OpenRouterModel {
   if (!model.endpoint) return model;
   const pricing = getModelDisplayPricing(model.endpoint.pricing) ?? model.endpoint.pricing;
+  const displayPricing = model.endpoint.pricing.display_pricing;
   return {
     ...model,
     endpoint: {
       ...model.endpoint,
-      pricing: { prompt: pricing.prompt, completion: pricing.completion },
+      pricing: {
+        prompt: pricing.prompt,
+        completion: pricing.completion,
+        ...(model.output_modalities.includes('transcription') &&
+          displayPricing && {
+            display_pricing: displayPricing,
+          }),
+      },
     },
   };
 }
@@ -203,6 +214,56 @@ export async function fetchProviderModelData(
   );
 }
 
+/** Apply policy to the cloned cards before merging Vercel's guarantees, and index routing restrictions. */
+function applyOpenRouterPolicies(
+  providerModelData: ProviderModelData,
+  openRouterModels: GatewayModelMap,
+  zdrRoutes: ZdrRoutes | null
+) {
+  const mixedProvidersByModel = new Map<string, string[]>();
+  for (const data of providerModelData) {
+    const { provider, models } = data;
+    const mixed = new Set<string>();
+    for (const [id, cards] of Map.groupBy(models, getSnapshotModelVariantId)) {
+      const { restricted, retention } = openRouterModelPolicy(
+        id,
+        cards,
+        provider,
+        openRouterModels,
+        zdrRoutes
+      );
+      if (restricted) {
+        mixed.add(id);
+        const slugs = mixedProvidersByModel.get(id) ?? [];
+        slugs.push(provider.slug);
+        mixedProvidersByModel.set(id, slugs);
+      }
+      for (const { endpoint } of cards) {
+        if (!endpoint) continue;
+        delete endpoint.provider_slug;
+        if (restricted) endpoint.provider_display_name = provider.displayName;
+        endpoint.data_policy = {
+          training: restricted ? false : endpoint.data_policy?.training,
+          ...retention,
+        };
+      }
+    }
+    data.mixedTrainingModelIds = mixed;
+  }
+  return mixedProvidersByModel;
+}
+
+function removeUnavailableModelVariants(
+  providerModelData: ProviderModelData,
+  unavailableModelIds: ReadonlySet<string>
+): void {
+  for (const data of providerModelData) {
+    data.models = data.models.filter(
+      model => !unavailableModelIds.has(getSnapshotModelVariantId(model))
+    );
+  }
+}
+
 /**
  * The snapshot the given alias targets produce. The injection helpers below rewrite the fan-out in
  * place, so every call works on its own copy: a refused promotion re-renders the snapshot from the
@@ -230,16 +291,11 @@ export async function renderProviders(params: {
     providerModelData,
     unavailableModelIds
   );
-
-  for (const { provider, models } of providerModelData) {
-    for (const model of models) {
-      if (!model.endpoint) continue;
-      model.endpoint.data_policy = {
-        training: model.endpoint.data_policy?.training,
-        ...openRouterRetention(model, provider, openRouterModels, params.zdrRoutes),
-      };
-    }
-  }
+  const mixedProvidersByModel = applyOpenRouterPolicies(
+    providerModelData,
+    openRouterModels,
+    params.zdrRoutes
+  );
 
   await injectVercelModels({
     vercelModels,
@@ -273,6 +329,10 @@ export async function renderProviders(params: {
 
   injectSupportedFimModels(providerModelData);
 
+  // Remove before virtual model discovery and family deduplication so an unavailable
+  // :free card cannot hide or replace an available standard offering.
+  removeUnavailableModelVariants(providerModelData, unavailableModelIds);
+
   injectVirtualModels({
     providerModelData,
     catalogModels: openRouterCatalogModels,
@@ -292,13 +352,18 @@ export async function renderProviders(params: {
 
   // Create simplified structure with providers containing their models directly
   const normalizedProviders: NormalizedProvider[] = filteredProviderModelData.map(data => {
-    // Deduplicate models within each provider by slug
+    // Keep distinct alias variants even when the same provider serves their base.
     const uniqueModelsMap = new Map<string, OpenRouterModel>();
     data.models.forEach(model => {
+      const id = getSnapshotModelVariantId(model);
+      const target = getOpenRouterAliasTarget(openRouterModels, id) ?? id;
+      const source = data.mixedTrainingModelIds?.has(target)
+        ? 'endpoints'
+        : data.trainingPolicySource;
       const normalizedModel = withDisplayPricing(
-        withSnapshotDataPolicy(model, data.provider.dataPolicy, data.trainingPolicySource)
+        withSnapshotDataPolicy(model, data.provider.dataPolicy, source)
       );
-      uniqueModelsMap.set(normalizeModelId(model.slug), normalizedModel);
+      uniqueModelsMap.set(snapshotModelKey(model), normalizedModel);
     });
     const uniqueModels = Array.from(uniqueModelsMap.values());
 
@@ -362,11 +427,23 @@ export async function renderProviders(params: {
   // Calculate total models across all providers
   const totalModels = sortedProviders.reduce((sum, provider) => sum + provider.models.length, 0);
 
+  // A gateway without a cached alias pin can send the alias itself upstream.
+  for (const id of Object.keys(openRouterModels)) {
+    const target = getOpenRouterAliasTarget(openRouterModels, id);
+    const mixedProviders = target && mixedProvidersByModel.get(target);
+    if (mixedProviders) mixedProvidersByModel.set(id, mixedProviders);
+  }
+  const since = Date.now();
   const result: NormalizedOpenRouterResponse = {
     providers: sortedProviders,
+    openRouterDenyDataCollection: [...mixedProvidersByModel].map(([id, mixedProviders]) => ({
+      id,
+      mixedProviders,
+      since,
+    })),
     total_providers: sortedProviders.length,
     total_models: totalModels,
-    generated_at: new Date().toISOString(),
+    generated_at: new Date(since).toISOString(),
   };
 
   return result;
@@ -439,6 +516,42 @@ function assertPlausibleSnapshot(snapshot: NormalizedOpenRouterResponse) {
   }
 }
 
+/** Publish a routing restriction before lifting a warning, and retire it only after old
+ * catalog caches have expired. Called under the publication lock, including on manual syncs. */
+export function stageTrainingRestrictions(
+  snapshot: NormalizedOpenRouterResponse,
+  previous: NormalizedOpenRouterResponse | null,
+  now: number
+) {
+  const restrictions = snapshot.openRouterDenyDataCollection;
+  if (!restrictions) return;
+  const prior = new Map(previous?.openRouterDenyDataCollection?.map(rule => [rule.id, rule]));
+  const pending = new Map<string, string[]>();
+  for (const rule of restrictions) {
+    rule.since = prior.get(rule.id)?.since ?? now;
+    prior.delete(rule.id);
+    if (now - rule.since < TRAINING_POLICY_TTL_MS) pending.set(rule.id, rule.mixedProviders);
+  }
+  for (const rule of prior.values()) {
+    const releaseAfter = rule.releaseAfter ?? now + MODELS_BY_PROVIDER_SNAPSHOT_TTL_MS;
+    if (releaseAfter > now) restrictions.push({ ...rule, releaseAfter });
+  }
+  if (!pending.size) return;
+  // Only the mixed provider depends on the new routing guard. Other providers may
+  // already serve this model without training, including for teams that require it.
+  for (const provider of snapshot.providers) {
+    if (provider.byokOnly) continue;
+    for (const model of provider.models) {
+      if (
+        model.endpoint?.data_policy &&
+        pending.get(getSnapshotModelVariantId(model))?.includes(provider.slug)
+      ) {
+        model.endpoint.data_policy = { training: true, retainsPrompts: true };
+      }
+    }
+  }
+}
+
 /**
  * Apply a freshly-synced OpenRouter snapshot to the database and emit
  * per-org audit log entries describing how it affects each enterprise
@@ -451,32 +564,27 @@ function assertPlausibleSnapshot(snapshot: NormalizedOpenRouterResponse) {
  *
  * Concurrency safety: the snapshot publication lock (`lockSnapshotPublication`) is taken before
  * the previous-snapshot read so two overlapping sync runs cannot both observe the same "previous"
- * row and emit duplicate system audit logs for the same diff. It also waits for an in-flight
- * `reconcileModelAllowLists` batch, which holds it in shared mode. The lock is released
- * automatically on commit/rollback.
+ * row and emit duplicate system audit logs for the same diff. Policy edits take the same lock
+ * in shared mode, so they see the catalog and access changes together.
  *
  * `aliasTargets` are the targets the snapshot was rendered from. A later promotion can commit
  * between that render and this write, so when given, the stored targets are compared under the
  * same lock and a mismatch stores nothing: the snapshot must never name an alias target the
  * database has replaced. The next sync cycle renders the newer targets.
  *
- * After the snapshot commits, the cycle's catalog change is applied (`logAutoModelChangesForAllOrgs`)
- * and then `model_allow_list` is reconciled (`reconcileModelAllowLists`) for at most
- * `MODEL_ALLOW_LIST_RECONCILE_BUDGET_MS`, and not past `modelAllowListReconcile.deadline` (epoch
- * milliseconds), which the cron sets from its own start so the whole run fits its time limit.
+ * After the snapshot commits, `logAutoModelChangesForAllOrgs` audits the availability changes.
  */
 export async function applySnapshotChangesAndAudit(params: {
   providers: NormalizedOpenRouterResponse;
   aliasTargets?: readonly LatestAliasTarget[];
-  modelAllowListReconcile?: { batchSize?: number; deadline?: number };
 }): Promise<{
   id: number;
   data: NormalizedOpenRouterResponse;
   previousSnapshot: NormalizedOpenRouterResponse | null;
 }> {
-  const { providers, aliasTargets, modelAllowListReconcile } = params;
+  const { providers, aliasTargets } = params;
 
-  const { row, previousSnapshot } = await db.transaction(async tx => {
+  const { row, previousSnapshot, diff } = await db.transaction(async tx => {
     await lockSnapshotPublication(tx);
 
     if (aliasTargets) {
@@ -503,45 +611,27 @@ export async function applySnapshotChangesAndAudit(params: {
       .orderBy(desc(modelsByProvider.id))
       .limit(1);
     const previousSnapshot = previousSnapshotRow?.data ?? null;
+    stageTrainingRestrictions(providers, previousSnapshot, Date.now());
+    const diff = computeSnapshotDiff(previousSnapshot, providers);
+    await preserveModelAccessOnCatalogChange(
+      tx,
+      previousSnapshot ? new Set(diff.oldModelProvidersIndex.keys()) : null,
+      new Set(diff.newModelProvidersIndex.keys())
+    );
 
     const results = await tx
       .insert(modelsByProvider)
       .values({ data: providers })
       .returning({ id: modelsByProvider.id, data: modelsByProvider.data });
     await tx.delete(modelsByProvider).where(lt(modelsByProvider.id, results[0].id));
-    return { row: results[0], previousSnapshot };
+    return { row: results[0], previousSnapshot, diff };
   });
 
-  // The catalog change goes first: the snapshot above already consumed the diff, so audit rows
-  // and deny list writes skipped now would be lost. It also writes the deny list before the
-  // reconcile pass computes catalog minus deny list, so a model this cycle disabled stays off the
-  // allow list of an organization the pass initializes.
   try {
-    const diff = computeSnapshotDiff(previousSnapshot, providers);
-    await logAutoModelChangesForAllOrgs(diff, row.id).catch(err => {
-      console.error('[sync-providers] auto-change audit logging failed', err);
-      captureException(err, { tags: { component: 'sync-providers-auto-audit' } });
-    });
-
-    const catalogModelIds = new Set(diff.newModelProvidersIndex.keys());
-    const result = await reconcileModelAllowLists({
-      snapshotId: row.id,
-      catalogModelIds,
-      newModelIds: catalogModelIds.difference(diff.oldModelProvidersIndex),
-      deadline: Math.min(
-        Date.now() + MODEL_ALLOW_LIST_RECONCILE_BUDGET_MS,
-        modelAllowListReconcile?.deadline ?? Number.POSITIVE_INFINITY
-      ),
-      batchSize: modelAllowListReconcile?.batchSize,
-    });
-    if (result.status !== 'complete') {
-      console.warn(
-        `[sync-providers] model allow list reconcile ${result.status} after ${result.updatedCount} updates; the next cycle continues`
-      );
-    }
+    await logAutoModelChangesForAllOrgs(diff);
   } catch (err) {
-    console.error('[sync-providers] model allow list reconcile failed', err);
-    captureException(err, { tags: { component: 'sync-providers-model-allow-list' } });
+    console.error('[sync-providers] auto-change audit logging failed', err);
+    captureException(err, { tags: { component: 'sync-providers-auto-audit' } });
   }
 
   return { id: row.id, data: row.data, previousSnapshot };
@@ -572,16 +662,8 @@ export async function resolveSnapshot(params: {
   return { providers: rendered, aliasTargets: [...targets] };
 }
 
-/**
- * How long after a sync starts its allow list reconcile may start a new batch. The cron route's
- * `maxDuration` is 240 seconds, so this leaves room for a last batch and `recordSyncCompleted`
- * however long the provider fetches and the catalog change took.
- */
-const MODEL_ALLOW_LIST_RECONCILE_CUTOFF_MS = 180_000;
-
 export async function syncAndStoreProviders() {
   const startTime = performance.now();
-  const reconcileDeadline = Date.now() + MODEL_ALLOW_LIST_RECONCILE_CUTOFF_MS;
 
   const openRouterModels = await fetchGatewayModels(OPENROUTER, openRouterGatewayModelsSource);
   const vercelModels = await fetchGatewayModels(VERCEL_AI_GATEWAY, vercelGatewayModelsSource);
@@ -655,7 +737,6 @@ export async function syncAndStoreProviders() {
   const result = await applySnapshotChangesAndAudit({
     providers,
     ...(snapshotTargets ? { aliasTargets: snapshotTargets } : {}),
-    modelAllowListReconcile: { deadline: reconcileDeadline },
   });
 
   const completed_at = await recordSyncCompleted('providers');

@@ -1,5 +1,5 @@
 import { createUtsUserGate } from '@kilocode/worker-uts-auth';
-import type { UtsFeedBinding } from '@kilocode/worker-uts-auth';
+import { cloudAgentFeedEnv, type CloudAgentFeedEnv } from './uts/feed-auth.js';
 import { z } from 'zod';
 import { closeWebSocketQuietly } from './shared/websocket-close.js';
 
@@ -116,12 +116,12 @@ export function utsSocketRecheckDue(state: UtsSocketLivenessState, now: number):
 
 /** Rechecks one record against the UTS revocation feed. */
 export async function checkUtsSocketRevocation(
-  env: { ENVIRONMENT?: string; UTS_FEED?: UtsFeedBinding },
+  env: CloudAgentFeedEnv,
   waitUntil: (promise: Promise<unknown>) => void,
   record: UtsSocketRecord
 ): Promise<UtsSocketRevocationOutcome> {
   const { sub, sid, issuedAt, kid } = record;
-  const config = { environment: env.ENVIRONMENT, feed: env.UTS_FEED };
+  const config = cloudAgentFeedEnv(env);
   const result =
     kid === undefined
       ? await gate.checkSession({ sub, sid, issuedAt }, config, { waitUntil })
@@ -176,7 +176,8 @@ export type UtsSocketGateResult =
 export async function gateUtsSocketFrame(
   state: UtsSocketLivenessState,
   check: () => Promise<UtsSocketRevocationOutcome>,
-  now: number = Date.now()
+  now: number = Date.now(),
+  forceRecheck = false
 ): Promise<UtsSocketGateResult> {
   if (state.utsSid === undefined) {
     return { action: 'allow', patch: {} };
@@ -191,7 +192,7 @@ export async function gateUtsSocketFrame(
       reason: 'Session revalidation required',
     };
   }
-  if (!utsSocketRecheckDue(state, now)) return { action: 'allow', patch: {} };
+  if (!forceRecheck && !utsSocketRecheckDue(state, now)) return { action: 'allow', patch: {} };
   const outcome = await Promise.resolve()
     .then(check)
     .catch((): UtsSocketRevocationOutcome => 'unavailable');
@@ -233,10 +234,43 @@ function checkUtsSocketAttachment(
   return check({ sub, sid, issuedAt, kid });
 }
 
+type CachedUtsSocketLiveness = {
+  state: UtsSocketLivenessState | undefined;
+  cachedAt: number;
+};
+
+const socketLivenessCache = new WeakMap<WebSocket, CachedUtsSocketLiveness>();
+
+/** Drops a socket's cached liveness so the next read deserializes its attachment again. */
+export function invalidateUtsSocketLiveness(socket: WebSocket): void {
+  socketLivenessCache.delete(socket);
+}
+
 export function readUtsSocketLiveness(socket: WebSocket): UtsSocketLivenessState | undefined {
+  const now = Date.now();
+  const isOpen = socket.readyState === WebSocket.OPEN;
+  if (!isOpen) {
+    socketLivenessCache.delete(socket);
+  } else {
+    const cached = socketLivenessCache.get(socket);
+    if (cached !== undefined) {
+      const age = now - cached.cachedAt;
+      if (age >= 0 && age < UTS_SOCKET_RECHECK_INTERVAL_MS) return cached.state;
+      socketLivenessCache.delete(socket);
+    }
+  }
   const value: unknown = socket.deserializeAttachment();
-  if (typeof value !== 'object' || value === null || !('utsSid' in value)) return;
-  return utsSocketLivenessSchema.safeParse(value).data;
+  const state =
+    typeof value === 'object' && value !== null && 'utsSid' in value
+      ? utsSocketLivenessSchema.safeParse(value).data
+      : undefined;
+  if (isOpen) socketLivenessCache.set(socket, { state, cachedAt: now });
+  return state;
+}
+
+export function nextUtsLivenessAlarm(state: UtsSocketLivenessState): number | null {
+  if (state.utsSid === undefined) return null;
+  return Math.min(authorizationDeadline(state), lastCheck(state) + UTS_SOCKET_RECHECK_INTERVAL_MS);
 }
 
 export function nextUtsSocketAlarm(sockets: Iterable<WebSocket>): number | null {
@@ -244,48 +278,74 @@ export function nextUtsSocketAlarm(sockets: Iterable<WebSocket>): number | null 
   for (const socket of sockets) {
     if (socket.readyState !== WebSocket.OPEN) continue;
     const state = readUtsSocketLiveness(socket);
-    if (state?.utsSid === undefined) continue;
-    at = Math.min(
-      at,
-      authorizationDeadline(state),
-      lastCheck(state) + UTS_SOCKET_RECHECK_INTERVAL_MS
-    );
+    if (state === undefined) continue;
+    const socketAt = nextUtsLivenessAlarm(state);
+    if (socketAt !== null) at = Math.min(at, socketAt);
   }
   return Number.isFinite(at) ? at : null;
 }
 
 const socketRechecks = new WeakMap<WebSocket, Promise<boolean>>();
 
+export type RevalidateUtsSocketOptions = {
+  force?: boolean;
+  persist?: (patch: Pick<UtsSocketLivenessState, 'utsRevocationCheckedAt'>) => void;
+};
+
 export async function revalidateUtsSocket(
   socket: WebSocket,
   state: UtsSocketLivenessState,
   check: UtsSocketRevocationChecker,
   close: (code: number, reason: string) => void = (code, reason) =>
-    closeWebSocketQuietly(socket, code, reason)
+    closeWebSocketQuietly(socket, code, reason),
+  options: RevalidateUtsSocketOptions = {}
 ): Promise<boolean> {
   if (state.utsSid === undefined) return true;
   const now = Date.now();
   if (utsSocketAuthorizationExpired(state, now)) {
+    invalidateUtsSocketLiveness(socket);
     close(1008, 'Session expired');
     return false;
   }
   if (utsSocketUncheckedGap(state, now)) {
+    invalidateUtsSocketLiveness(socket);
     close(UTS_SOCKET_RETRY_CLOSE_CODE, 'Session revalidation required');
     return false;
   }
-  if (!utsSocketRecheckDue(state, now)) return true;
+  const force = options.force === true;
+  if (!force && !utsSocketRecheckDue(state, now)) return true;
   const existing = socketRechecks.get(socket);
   if (existing !== undefined) return existing;
-  const pending = gateUtsSocketFrame(state, () => checkUtsSocketAttachment(state, check), now)
+  const pending = gateUtsSocketFrame(
+    state,
+    () => checkUtsSocketAttachment(state, check),
+    now,
+    force
+  )
     .then(result => {
       if (result.action === 'close') {
+        invalidateUtsSocketLiveness(socket);
         close(result.closeCode, result.reason);
         return false;
       }
-      if (socket.readyState !== WebSocket.OPEN) return false;
+      if (socket.readyState !== WebSocket.OPEN) {
+        invalidateUtsSocketLiveness(socket);
+        return false;
+      }
+      const checkedAt = result.patch.utsRevocationCheckedAt;
+      if (checkedAt === undefined) {
+        invalidateUtsSocketLiveness(socket);
+        return true;
+      }
+      if (options.persist !== undefined) {
+        options.persist({ utsRevocationCheckedAt: checkedAt });
+        invalidateUtsSocketLiveness(socket);
+        return true;
+      }
       const attachment: unknown = socket.deserializeAttachment();
       if (typeof attachment === 'object' && attachment !== null) {
         socket.serializeAttachment({ ...attachment, ...result.patch });
+        invalidateUtsSocketLiveness(socket);
       }
       return true;
     })

@@ -12,6 +12,7 @@ import type { Env } from '../types.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import {
   projectPublicStructuredPaths,
+  PUBLIC_STRUCTURED_PATH_KEYS,
   publicCloudAgentDirectory,
 } from './public-sdk-projection.js';
 
@@ -23,13 +24,14 @@ import {
  */
 
 const MAX_PUBLIC_NATIVE_JSON_BYTES = 8 * 1024 * 1024;
+const textEncoder = new TextEncoder();
 const MAX_NATIVE_MESSAGE_WINDOW = 100;
 const MAX_NATIVE_STATUSES = 1_000;
 /**
  * Keys that name a private workspace location. They are dropped rather than
  * rewritten: no public response should point at a sandbox path it cannot use.
  */
-const PRIVATE_PATH_KEYS = new Set(['path', 'cwd', 'root', 'directory', 'worktree']);
+const PRIVATE_PATH_KEYS = PUBLIC_STRUCTURED_PATH_KEYS;
 
 const todoSchema = z
   .object({
@@ -66,7 +68,7 @@ const nativePartSchema = z.object({ sessionID: z.string().min(1) }).passthrough(
 const nativePartsSchema = z.array(nativePartSchema);
 
 export type NativeReadOutcome =
-  | { kind: 'ok'; body: unknown }
+  | { kind: 'ok'; body: unknown; encodedBody: Uint8Array<ArrayBuffer> }
   | { kind: 'too_large' }
   | { kind: 'not_ready'; message: string }
   | { kind: 'failed'; code: string; message: string; retryable: boolean };
@@ -106,9 +108,9 @@ function withoutPrivatePaths(value: unknown): unknown {
 }
 
 function bounded(publicValue: unknown): NativeReadOutcome {
-  const bytes = new TextEncoder().encode(JSON.stringify(publicValue)).length;
-  if (bytes > MAX_PUBLIC_NATIVE_JSON_BYTES) return { kind: 'too_large' };
-  return { kind: 'ok', body: publicValue };
+  const encodedBody = textEncoder.encode(JSON.stringify(publicValue)) as Uint8Array<ArrayBuffer>;
+  if (encodedBody.byteLength > MAX_PUBLIC_NATIVE_JSON_BYTES) return { kind: 'too_large' };
+  return { kind: 'ok', body: publicValue, encodedBody };
 }
 
 /** A collection read answers an empty list when the runtime reports nothing. */

@@ -88,11 +88,12 @@ export function gitSigningEnvironmentActive(env: Record<string, string | undefin
 /**
  * The override of the pinned Git configuration above for the environment
  * builder's processes. A session answers every repository of a host with one
- * alias, so `credential.useHttpPath` stays `false`. The builder holds a real
- * token for each repository and writes one path-qualified record for each, so its
- * multi-repository build asks Git for the request path. Spread this after
- * `SYSTEM_GIT_CONFIG_ENV`, and only for that process, so the pinned value still
- * wins everywhere else.
+ * alias, so `credential.useHttpPath` stays `false`. The environment builder
+ * and a multi-root reconciliation hold a real token for each repository and
+ * write one path-qualified record for each in a private home, so their
+ * multi-repository processes ask Git for the request path. Spread this after
+ * `SYSTEM_GIT_CONFIG_ENV`, and only for those processes, so the pinned value
+ * still wins everywhere else.
  */
 export const MULTI_MEMBER_GIT_CREDENTIAL_ENV = {
   GIT_CONFIG_VALUE_1: 'true',
@@ -178,7 +179,7 @@ export const MAX_PROFILE_ENV_VARS = 50;
  * the same reason as `MAX_PROFILE_ENV_VARS`; `src/reserved-env-vars.test.ts`
  * holds this count equal to that list.
  */
-const PLATFORM_ATTACH_ENV_KEY_COUNT = 13;
+const PLATFORM_ATTACH_ENV_KEY_COUNT = 14;
 
 /**
  * Cap on an attach env once the credential preparation has added its keys. The

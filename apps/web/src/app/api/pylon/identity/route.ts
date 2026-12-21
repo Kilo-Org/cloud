@@ -1,12 +1,14 @@
 import { createHmac } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 
 type IdentityResponse = { email: string; name: string; emailHash: string } | { error: string };
 
-export async function GET(): Promise<NextResponse<IdentityResponse>> {
-  const { user, authFailedResponse } = await getUserFromAuth({ adminOnly: false });
+export async function GET(request: Request): Promise<NextResponse<IdentityResponse>> {
+  const { user, authFailedResponse } = await getUserFromSessionForCredentialIssuance({
+    requestHeaders: request.headers,
+  });
 
   if (authFailedResponse) {
     return authFailedResponse;
@@ -24,5 +26,8 @@ export async function GET(): Promise<NextResponse<IdentityResponse>> {
   const secretBytes = Buffer.from(identitySecret, 'hex');
   const emailHash = createHmac('sha256', secretBytes).update(email).digest('hex');
 
-  return NextResponse.json({ email, name, emailHash });
+  return NextResponse.json(
+    { email, name, emailHash },
+    { headers: { 'Cache-Control': 'no-store' } }
+  );
 }

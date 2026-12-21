@@ -85,15 +85,31 @@ export function createAwsNetworkSecretWriter(input: {
     },
     /** Deletes this stack's parameters. Another stack's parameter is not reachable from here. */
     async delete(parameters: readonly string[], signal: AbortSignal): Promise<void> {
-      for (const name of new Set(parameters)) {
-        if (!name.startsWith(prefix)) continue;
-        try {
-          await ssm('DeleteParameter', { Name: name }, signal);
-        } catch (error) {
-          if (!(error instanceof AwsRequestError && error.code === 'ParameterNotFound'))
-            throw error;
+      const names = [...new Set(parameters)].filter(name => name.startsWith(prefix));
+      const concurrency = 6;
+      let next = 0;
+      let failed = false;
+      let failure: unknown;
+      async function worker() {
+        while (!failed) {
+          const index = next++;
+          if (index >= names.length) return;
+          try {
+            await ssm('DeleteParameter', { Name: names[index] }, signal);
+          } catch (error) {
+            if (error instanceof AwsRequestError && error.code === 'ParameterNotFound') continue;
+            if (!failed) {
+              failed = true;
+              failure = error;
+            }
+            return;
+          }
         }
       }
+      await Promise.all(
+        Array.from({ length: Math.min(concurrency, names.length) }, () => worker())
+      );
+      if (failed) throw failure;
     },
   };
 }

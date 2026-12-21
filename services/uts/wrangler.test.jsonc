@@ -6,13 +6,14 @@
   "workers_dev": false,
   "preview_urls": false,
   "compatibility_date": "2026-06-10",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "webcrypto_modern_algorithms"],
   "observability": {
     "enabled": true,
     "traces": { "enabled": false },
   },
   "vars": {
     "UTS_ENVIRONMENT": "development",
+    "STS_BROKER_CALLER_HMAC_KEY": "synthetic-uts-worker-test-broker-key",
     "DO_JURISDICTION": "none",
     "PAT_LOOKUP_CONNECTIONS": "34",
     "WEBAUTHN_RP_ID": "localhost",

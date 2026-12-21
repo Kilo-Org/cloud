@@ -1,5 +1,6 @@
 import { createHash, createPrivateKey, createPublicKey } from 'node:crypto';
 import {
+  classifyEnvelope,
   decryptKeyedEnvelope,
   encryptKeyedEnvelope,
   parseKeyedEnvelope,
@@ -9,15 +10,15 @@ import type {
   GITLAB_PERSONAL_ACCESS_TOKEN_ENVELOPE_SCHEME,
   GITLAB_PROJECT_ACCESS_TOKEN_ENVELOPE_SCHEME,
 } from '@kilocode/worker-utils/gitlab-credential';
-import { readGitTokenServiceSecret, type GitTokenServiceSecretsEnv } from './secrets';
-import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import { decryptGitTokenKmsEnvelope, prepareGitTokenKmsSeals } from './kms-envelope.js';
+import { readDevRsaPrivateKey, type DevRsaPrivateKeyEnv } from './secrets';
 
-export type GitLabCredentialCryptoEnv = GitTokenServiceSecretsEnv & {
+export type GitLabCredentialCryptoEnv = DevRsaPrivateKeyEnv & {
   BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID?: string;
   BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY?: string;
 };
 
-type GitLabCredentialEnvelopeScheme =
+export type GitLabCredentialEnvelopeScheme =
   | typeof GITLAB_OAUTH_CREDENTIAL_ENVELOPE_SCHEME
   | typeof GITLAB_PERSONAL_ACCESS_TOKEN_ENVELOPE_SCHEME
   | typeof GITLAB_PROJECT_ACCESS_TOKEN_ENVELOPE_SCHEME;
@@ -27,6 +28,17 @@ export type GitLabCredentialDecryptionResult =
   | { status: 'temporarily_unavailable' }
   | { status: 'unreadable' };
 
+/**
+ * One seal per credential kind for a single write, prepared before the provider
+ * exchange. `seal` runs with no network call; `aads` is the row identity each kind is
+ * bound to; `wipe` zeroes every unused DEK and belongs in a `finally`.
+ */
+export type GitLabCredentialSeals = {
+  readonly aads: Readonly<Record<string, string>>;
+  seal(kind: string, plaintext: string): Promise<string>;
+  wipe(): void;
+};
+
 export type GitLabCredentialAuditDecryptionResult =
   | { status: 'available'; token: string }
   | { status: 'configuration_error' }
@@ -35,10 +47,7 @@ export type GitLabCredentialAuditDecryptionResult =
   | { status: 'decrypt_failed' };
 
 export class GitLabCredentialCrypto {
-  constructor(
-    private env: GitLabCredentialCryptoEnv,
-    private readonly ctx?: SecretsExecutionContext
-  ) {}
+  constructor(private env: GitLabCredentialCryptoEnv) {}
 
   async auditKeyIdentity(): Promise<
     | { status: 'available'; keyId: string; publicKeySha256: string }
@@ -53,26 +62,43 @@ export class GitLabCredentialCrypto {
     };
   }
 
-  async encrypt(input: {
-    plaintext: string;
+  /**
+   * Prepares the seals for one write before the caller spends a rotating provider
+   * refresh token. With the production binding every DEK is wrapped under `scm-oauth`
+   * now, without loading the RSA key; each AAD embeds the scheme, so a KMS row stays
+   * bound to its credential type. A KMS failure never falls back to RSA. Without the
+   * binding the RSA writer runs.
+   */
+  async prepareSeals(input: {
     scheme: GitLabCredentialEnvelopeScheme;
-    aad: string;
-  }): Promise<{ status: 'available'; ciphertext: string } | { status: 'temporarily_unavailable' }> {
-    const key = await this.loadActiveKey();
-    if (key.status !== 'available') return key;
-    try {
+    aads: Readonly<Record<string, string>>;
+  }): Promise<
+    { status: 'available'; seals: GitLabCredentialSeals } | { status: 'temporarily_unavailable' }
+  > {
+    const { aads, scheme } = input;
+    if (this.env.KMS_GCP) {
+      const prepared = await prepareGitTokenKmsSeals(this.env, aads);
+      if (prepared.status !== 'prepared') return { status: 'temporarily_unavailable' };
       return {
         status: 'available',
-        ciphertext: encryptKeyedEnvelope(
-          input.plaintext,
-          input.scheme,
-          { keyId: key.keyId, publicKeyPem: key.publicKeyPem },
-          input.aad
-        ),
+        seals: { aads, seal: prepared.seals.seal, wipe: prepared.seals.wipe },
       };
-    } catch {
-      return { status: 'temporarily_unavailable' };
     }
+    const key = await this.loadActiveKey();
+    if (key.status !== 'available') return key;
+    const publicKey = { keyId: key.keyId, publicKeyPem: key.publicKeyPem };
+    return {
+      status: 'available',
+      seals: {
+        aads,
+        async seal(kind, plaintext) {
+          const aad = aads[kind];
+          if (aad === undefined) throw new Error('No prepared seal for this credential kind');
+          return encryptKeyedEnvelope(plaintext, scheme, publicKey, aad);
+        },
+        wipe() {},
+      },
+    };
   }
 
   async decrypt(input: {
@@ -80,6 +106,17 @@ export class GitLabCredentialCrypto {
     scheme: GitLabCredentialEnvelopeScheme;
     aad: string;
   }): Promise<GitLabCredentialDecryptionResult> {
+    // A `gcp-kms` envelope carries no per-credential scheme: `input.scheme` binds a
+    // KMS row only through `input.aad`, whose GitLab builders embed the scheme. A row
+    // sealed under one credential type's AAD fails under another's at Cloud KMS.
+    if (classifyEnvelope(input.ciphertext) === 'gcp-kms') {
+      const result = await decryptGitTokenKmsEnvelope(this.env, input.ciphertext, input.aad);
+      if (result.status === 'available') return { status: 'available', token: result.plaintext };
+      if (result.status === 'unreadable') return { status: 'unreadable' };
+      return { status: 'temporarily_unavailable' };
+    }
+    if (this.env.KMS_GCP) return { status: 'unreadable' };
+
     const key = await this.loadActiveKey();
     if (key.status !== 'available') return key;
 
@@ -105,6 +142,14 @@ export class GitLabCredentialCrypto {
     scheme: GitLabCredentialEnvelopeScheme;
     aad: string;
   }): Promise<GitLabCredentialAuditDecryptionResult> {
+    if (classifyEnvelope(input.ciphertext) === 'gcp-kms') {
+      const result = await decryptGitTokenKmsEnvelope(this.env, input.ciphertext, input.aad);
+      if (result.status === 'available') return { status: 'available', token: result.plaintext };
+      if (result.status === 'unreadable') return { status: 'decrypt_failed' };
+      return { status: 'configuration_error' };
+    }
+    if (this.env.KMS_GCP) return { status: 'invalid_envelope' };
+
     const key = await this.loadActiveKey();
     if (key.status !== 'available') return { status: 'configuration_error' };
 
@@ -145,10 +190,9 @@ export class GitLabCredentialCrypto {
     const encodedPublicKey = this.env.BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY;
     let encodedPrivateKey: string;
     try {
-      encodedPrivateKey = await readGitTokenServiceSecret(
+      encodedPrivateKey = await readDevRsaPrivateKey(
         this.env,
-        'BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY',
-        this.ctx
+        'BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY'
       );
     } catch {
       return { status: 'temporarily_unavailable' };

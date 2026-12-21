@@ -108,8 +108,10 @@ environment. It reads back detachment. Missing/already-detached obsolete queues
 are no-ops; foreign/unknown ownership, permissions or API errors stop deployment.
 No queue is deleted, purged or assigned a new jurisdiction; both queue pairs and
 messages remain intact. Wrangler then configures the selected consumer normally.
-Native resource auto-creation is disabled only for the selected EU usage-ingest
-deployment; other Workers retain their existing route.
+Native resource auto-creation is disabled (`--experimental-provision=false`) for the
+usage-ingest deployment whenever any declared producer queue name ends in `-eu`. That includes
+the selected EU deployment and the production rollback configuration that retains the dedicated
+tagged EU pair; other Workers retain their existing route.
 
 The helper exports its supported environments. Older selected source revisions
 without a helper, or with only the historical staging helper, keep normal global
@@ -129,10 +131,10 @@ normal Worker deployment; account admin UI access is not required. See
 
 ## Stall hedge removal
 
-Remove the hedge with a forward PR, not a revert: set `USAGE_INGEST_HEDGE_MODE` to
-`off` and deploy, wait until the hedge queue is empty, then remove the hedge consumer,
-binding and variables in a new PR; preparation then detaches the global consumer as
-the legacy shape does. A plain revert, or deploying a source revision from before the
+Remove the hedge with a forward PR, not a revert: first deploy a code change stopping
+new hedge sends, wait until the hedge queue is empty, then remove the hedge consumer
+and binding in a new PR; preparation then detaches the global consumer as the legacy
+shape does. A plain revert, or deploying a source revision from before the
 hedge, restores the unconditional detach and could leave hedge copies unprocessed,
 some of which may be the only accepted copy of an event. The same happens when the
 removal PR deploys before the hedge queue has drained: preparation does not check the

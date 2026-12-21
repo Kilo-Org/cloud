@@ -117,7 +117,8 @@
     "@next/next/no-head-import-in-document": "error",
     "@next/next/no-script-component-in-head": "error",
     "drizzle/enforce-delete-with-where": ["error", { "drizzleObjectName": ["db", "ctx.db"] }],
-    "drizzle/enforce-update-with-where": ["error", { "drizzleObjectName": ["db", "ctx.db"] }]
+    "drizzle/enforce-update-with-where": ["error", { "drizzleObjectName": ["db", "ctx.db"] }],
+    "drizzle/credential-delete-owner": "error"
   },
   "overrides": [
     {
@@ -271,6 +272,22 @@
         "@typescript-eslint/no-unsafe-assignment": "off",
         "@typescript-eslint/no-unsafe-return": "off",
         "@typescript-eslint/unbound-method": "off"
+      }
+    },
+    {
+      // Tests and local seeds delete sign-in methods and passkeys to reset fixtures. In production
+      // code every delete, and every call to a helper that deletes them without queuing a UTS
+      // effect (deleteUserPasskeys, anonymizeCloudUserData without capture), carries a disable
+      // comment naming the UTS effect that covers it.
+      "files": [
+        "dev/seed/**/*.ts",
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx"
+      ],
+      "rules": {
+        "drizzle/credential-delete-owner": "off"
       }
     }
   ]

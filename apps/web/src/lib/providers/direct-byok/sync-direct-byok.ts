@@ -11,6 +11,9 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/metadata-cache';
 import {
   ModalitySchema,
+  applyModelsDevPricing,
+  loadModelsDevPricingCatalog,
+  modelsDevPricingSource,
   ModelsDevProviderSchema,
   loadModelsDevCatalog,
   modelsDevCatalogSource,
@@ -57,6 +60,7 @@ const MODELS_DEV_OPENROUTER_ID = 'openrouter';
 
 type SyncContext = {
   getModelsDevCatalog(): Promise<ModelsDevCatalog>;
+  pricingCatalog: Promise<ModelsDevCatalog | null>;
   getCatalogModelIdsByCanonicalId(): Promise<ReadonlyMap<string, string>>;
 };
 
@@ -119,6 +123,15 @@ function isPreferredCatalogModelId(candidate: string, current: string, canonical
   return candidate === canonicalId || candidate.length < current.length;
 }
 
+const CatalogModelIdSchema = z.object({
+  id: z.string(),
+  canonical_model_id: z.string().optional().catch(undefined),
+});
+
+const CatalogMappingProviderSchema = z.object({
+  models: z.record(z.string(), CatalogModelIdSchema),
+});
+
 // models.dev keys its `openrouter` provider by OpenRouter model ID, so its canonical IDs translate
 // the models.dev vendor namespace (`zhipuai/glm-5.2`) into the catalog's (`z-ai/glm-5.2`).
 export function indexCatalogModelIdsByCanonicalId(
@@ -130,7 +143,7 @@ export function indexCatalogModelIdsByCanonicalId(
     console.warn('[sync-direct-byok-providers] models.dev catalog missing openrouter entry');
     return index;
   }
-  for (const model of Object.values(ModelsDevProviderSchema.parse(entry).models)) {
+  for (const model of Object.values(CatalogMappingProviderSchema.parse(entry).models)) {
     const canonicalId = model.canonical_model_id;
     // Variants such as `:free` are routing options of a catalog model, not separate models.
     if (!canonicalId || model.id.includes(':')) continue;
@@ -155,17 +168,24 @@ export function mapModelsDevModelsToCatalogIds(
   return catalogModelIds;
 }
 
-async function getCatalogModelIds(
+async function getModelsDevMetadata(
   providerId: DirectUserByokInferenceProviderId,
   ctx: SyncContext
-): Promise<ReadonlyMap<string, string>> {
+): Promise<ReadonlyMap<string, Pick<DirectByokModel, 'catalog_model_id' | 'pricing'>>> {
   const modelsDevId = getModelsDevId(providerId);
   if (!modelsDevId) return new Map();
   const entry = (await ctx.getModelsDevCatalog())[modelsDevId];
   if (!entry) return new Map();
-  return mapModelsDevModelsToCatalogIds(
-    ModelsDevProviderSchema.parse(entry),
-    await ctx.getCatalogModelIdsByCanonicalId()
+  const provider = ModelsDevProviderSchema.parse(entry);
+  applyModelsDevPricing(provider, modelsDevId, await ctx.pricingCatalog);
+  const ids = mapModelsDevModelsToCatalogIds(provider, await ctx.getCatalogModelIdsByCanonicalId());
+  // Some providers list available models via their own API. Match their prices by upstream id,
+  // even when the model has no corresponding OpenRouter catalog entry.
+  return new Map(
+    Object.values(provider.models).map(model => [
+      model.id,
+      { catalog_model_id: ids.get(model.id), pricing: model.cost },
+    ])
   );
 }
 
@@ -244,24 +264,18 @@ const FETCHERS: ReadonlyArray<ProviderFetcher> = [
 ];
 
 export const directByokMetadataSources: ReadonlyArray<MetadataSource<unknown>> = [
+  modelsDevPricingSource,
   ...new Map(
     FETCHERS.flatMap(fetcher => fetcher.metadataSources).map(source => [source.url, source])
   ).values(),
 ];
 
 async function syncProvider(fetcher: ProviderFetcher, ctx: SyncContext): Promise<number> {
-  const [fetched, catalogModelIds] = await Promise.all([
+  const [fetched, metadata] = await Promise.all([
     fetcher.fetch(ctx),
-    getCatalogModelIds(fetcher.providerId, ctx),
+    getModelsDevMetadata(fetcher.providerId, ctx),
   ]);
-  const models: DirectByokModel[] = [];
-
-  for (const raw of fetched) {
-    models.push({
-      ...normalizeRawModel(raw),
-      catalog_model_id: catalogModelIds.get(raw.id),
-    });
-  }
+  const models = fetched.map(raw => ({ ...normalizeRawModel(raw), ...metadata.get(raw.id) }));
 
   const synced_at = new Date().toISOString();
   await db
@@ -283,6 +297,7 @@ export async function syncDirectByokModels(): Promise<
   const getModelsDevCatalog = () => (catalogPromise ??= loadModelsDevCatalog());
   const ctx: SyncContext = {
     getModelsDevCatalog,
+    pricingCatalog: loadModelsDevPricingCatalog(),
     getCatalogModelIdsByCanonicalId() {
       catalogModelIdsPromise ??= getModelsDevCatalog().then(indexCatalogModelIdsByCanonicalId);
       return catalogModelIdsPromise;

@@ -225,8 +225,8 @@
   },
   "login": {
     "welcome": "Káàbọ̀",
+    "subtitle": "Wọlé láti tẹ̀síwájú sí Kilo.",
     "logo": "Àmì Kilo",
-    "openSignInPageInBrowser": "Ṣí ojú ìwé ìwọlé nínú aṣàwákiri",
     "organizationUsesSso": "Àjọ rẹ ń lo ìwọlé ẹyọ kan.",
     "continueWithSso": "Tẹ̀síwájú pẹ̀lú SSO",
     "useDifferentEmail": "Lo ímeèlì mìíràn",
@@ -240,11 +240,6 @@
     "codeArrivalHint": "Bí àdírẹ́sì yìí bá yẹ, kóòdù yóò dé láàárín ìṣẹ́jú kan.",
     "verifyCode": "Jẹ́rìí kóòdù",
     "resendCode": "Tún fi kóòdù ránṣẹ́",
-    "termsPrefix": "Nípa títẹ̀síwájú, o fara mọ́ àwọn ìlànà wa wọ̀nyí: ",
-    "termsInSentence": "Àwọn ìlànà iṣẹ́",
-    "terms": "Àwọn ìlànà",
-    "termsConnector": " àti ",
-    "termsSuffix": ".",
     "moreSignInOptions": "Àwọn àṣàyàn ìwọlé sí i",
     "passkeyCancelled": "A fagilé wíwọlé pẹ̀lú passkey. Gbìyànjú lẹ́ẹ̀kan sí i.",
     "passkeyNotFound": "Kò sí passkey tí a fi pamọ́ fún ẹ̀rọ yìí. Wọlé pẹ̀lú Apple, Google tàbí ímeèlì rẹ dípò.",
@@ -257,7 +252,8 @@
     "codeSent": "A ti fi kóòdù ránṣẹ́",
     "pleaseEnterEmail": "Jọ̀wọ́ tẹ àdírẹ́sì ímeèlì rẹ sí i.",
     "signInCodeField": "Kóòdù ìwọlé",
-    "or": "tàbí"
+    "or": "tàbí",
+    "termsLeadIn": "Nípa títẹ̀síwájú, o fara mọ́:"
   },
   "pendingLink": {
     "description": "Àkọọ́lẹ̀ kan ti ń lo {{email}} tẹ́lẹ̀. Wọlé pẹ̀lú ọ̀kan nínú àwọn ọ̀nà rẹ̀ láti ṣàfikún {{provider}}.",
@@ -376,13 +372,6 @@
     },
     "signInMethods": {
       "title": "Àwọn ọ̀nà ìwọlé",
-      "unlink": "Já ìsopọ̀",
-      "unlinkProvider": "Já ìsopọ̀ {{provider}}",
-      "unlinkTitle": "Já ìsopọ̀ {{provider}}?",
-      "unlinkMessage": "O kò ní lè wọlé pẹ̀lú {{provider}} mọ́. Àwọn ọ̀nà mìíràn rẹ yóò wà bí wọ́n ṣe wà.",
-      "unlinked": "A ti já ìsopọ̀ {{provider}}",
-      "lastMethod": "O kò lè já ìsopọ̀ ọ̀nà ìwọlé rẹ kan ṣoṣo. So ọ̀nà mìíràn pọ̀ lákọ̀ọ́kọ́.",
-      "notLinked": "A ti já ìsopọ̀ {{provider}} kúrò nínú àkọsílẹ̀ rẹ.",
       "linkAnother": "So olùpèsè mìíràn pọ̀",
       "linkAnotherSubtitle": "Ó ń ṣí ojú-ìwé àwọn àkọọ́lẹ̀ tí a sopọ̀ lórí kilo.ai",
       "emptyTitle": "Kò sí ọ̀nà ìwọlé",
@@ -3286,11 +3275,9 @@
     "aiProvidersTitle": "Àwọn olùpèsè àwòṣe AI",
     "gatewayTitle": "Kilo Gateway (ètò wa tó ń ṣiṣẹ́ lẹ́yìn)",
     "crashReportingTitle": "Ìjábọ̀ ìdákú",
-    "crashReportingNote": "Àwọn ìròyìn ìdákú kò ní àwòrán iboju àyàfi tí o bá tan pípín àṣàyàn (wo ìsàlẹ̀). A kì í gba àkọsílẹ̀ bí àwọn ohun lórí iboju rẹ ṣe tò ní ìpele.",
+    "crashReportingNote": "Àwọn ìròyìn ìdákú kì í ní àwòrán iboju tàbí àkọsílẹ̀ bí àwọn ohun lórí iboju rẹ ṣe tò ní ìpele.",
     "productAnalyticsTitle": "Ìṣirò lílo ohun èlò",
     "productAnalyticsNote": "A kì í fi àkóónú ọ̀rọ̀ ìtọ́ni tàbí ìjíròrò ránṣẹ́ fún ìṣirò lílo ohun èlò.",
-    "errorScreenshotsTitle": "Àwòrán iboju àṣìṣe àti àtúnwò ìgbà iṣẹ́",
-    "errorScreenshotsNote": "A máa ń bo ọ̀rọ̀ àti àwòrán mọ́lẹ̀ lórí ẹ̀rọ rẹ kí a tó fi ohunkóhun ránṣẹ́.",
     "installAttributionTitle": "Ìdánimọ̀ orísun fífi ohun èlò sórí ẹ̀rọ",
     "voiceTranscriptionTitle": "Yíyí ohùn sí ọ̀rọ̀",
     "retentionPrefix": "Gbogbo àkókò ìpamọ́ dátà, àwọn ẹ̀tọ́ rẹ àti àlàyé ìkànsí wà nínú",
@@ -3328,12 +3315,6 @@
     "productAnalyticsWhat": "Àwọn ìṣẹ̀lẹ̀ nínú ohun èlò (ṣíṣí, àwọn iboju tí a wò, lílo àwọn iṣẹ́ rẹ̀), irú ẹ̀rọ àti ẹ̀yà ohun èlò.",
     "productAnalyticsWhy": "Wọ́n bí ohun èlò ṣe ń ṣiṣẹ́ dáadáa kí o sì lóye bí a ṣe ń lo àwọn iṣẹ́ rẹ̀.",
     "productAnalyticsWho": "PostHog.",
-    "errorScreenshotsWhat": "Àwọn àwòrán iboju tí a bo àkóónú wọn nígbà àṣìṣe, àti àwọn ìgbàsílẹ̀ díẹ̀ lára àwọn ìgbà iṣẹ́ tí a bo àkóónú wọn.",
-    "errorScreenshotsWhy": "Wo ohun tí ohun èlò fi hàn nígbà tí ìṣòro ṣẹlẹ̀.",
-    "performanceProfilingTitle": "Ìṣẹ̀dá profaili iṣẹ́",
-    "performanceProfilingWhat": "Àwọn profaili CPU láti inú àwọn ìgbà iṣẹ́ díẹ̀ tí a yàn, pẹ̀lú orúkọ àwọn iṣẹ́ àti àwọn call stack.",
-    "performanceProfilingWhy": "Rí kódù tí ó fi ohun èlò lọ́ra kí o sì ṣàtúnṣe rẹ̀.",
-    "performanceProfilingNote": "Àwọn profaili ń kọ orúkọ àwọn iṣẹ́ àti àwọn call stack nìkan, wọn kì í gba àkóónú ọ̀rọ̀ ìtọ́ni tàbí ìjíròrò rẹ̀ mọ́.",
     "installAttributionWhat": "Orísun fífi ohun èlò sórí ẹ̀rọ àti àwọn àmì ìdánimọ̀ ìpolongo.",
     "installAttributionWhy": "Lóye àwọn ọ̀nà tí àwọn olùmúlò tuntun ń gbà dé.",
     "installAttributionWho": "AppsFlyer.",
@@ -3840,7 +3821,8 @@
     "signInTimedOut": "Àkókò ìwọlé ti parí. Jọ̀wọ́ tún gbìyànjú.",
     "tooManySignInAttempts": "Ìgbìyànjú ìwọlé ti pọ̀ jù. Jọ̀wọ́ dúró, kí o sì gbìyànjú lẹ́ẹ̀kan sí i.",
     "emailLinkSent": "A fi ìjápọ̀ ìwọlé ránṣẹ́ sí ímeèlì rẹ. Ṣí i láti wọlé, tàbí lo '$t(login.moreSignInOptions)'.",
-    "emailCodesStopped": "Kóòdù ìwọlé kò sí fún ímeèlì yìí lọ́wọ́lọ́wọ́. Lo ìjápọ̀ ìwọlé tó wà nínú àpótí ìwé rẹ tàbí '$t(login.moreSignInOptions)'."
+    "emailCodesStopped": "Kóòdù ìwọlé kò sí fún ímeèlì yìí lọ́wọ́lọ́wọ́. Lo ìjápọ̀ ìwọlé tó wà nínú àpótí ìwé rẹ tàbí '$t(login.moreSignInOptions)'.",
+    "grantLimit": "Àwọn ìwọlé tó ń ṣiṣẹ́ ti pọ̀ jù. Jáde kúrò nínú ẹ̀rọ kan ní app.kilo.ai/account/sessions kí o sì gbìyànjú lẹ́ẹ̀kan sí i ní nǹkan bí ìṣẹ́jú 20."
   },
   "models": {
     "auto": {
@@ -4898,7 +4880,23 @@
     "historyPartialNotice": "Ìlò ṣáájú {{date}} kò tíì wà, nítorí náà àwọn àpapọ̀ wọ̀nyí lè jẹ́ àìpé.",
     "historyNotBuiltNotice": "Ìtàn ìlò kò tíì wà.",
     "viewDetails": "Wo àlàyé ìlò",
-    "orgSelfEntryTitle": "Ìlò tìrẹ"
+    "orgSelfEntryTitle": "Ìlò tìrẹ",
+    "viewPicker": "Ìwò ìlò",
+    "compute": {
+      "title": "Àwọn ìsanwó ìṣirò",
+      "groupPicker": "Ṣe àkójọpọ̀ àwọn ìsanwó ìṣirò",
+      "byDay": "Nípasẹ̀ ọjọ́",
+      "bySession": "Nípasẹ̀ ìpàdé",
+      "payerPersonal": "Àkọọ́lẹ̀ ara ẹni",
+      "payerNotice": "Ti san nipasẹ: {{payer}}. Àwọn ìsanwó àwòṣe ni a ṣe àkọsílẹ̀ lọ́tọ̀ọ̀tọ̀. Àwọn ọjọ́ ń lo UTC.",
+      "emptyTitle": "Kò sí àwọn ìsanwó ìṣirò ní sáà yìí.",
+      "truncated": "Àwọn ìsanwó míì wà. Yan sáà ọjọ́ tó kúrú láti wo wọ́n.",
+      "sharedSession": "Ìṣirò tí a pín tàbí tí a kò yàn",
+      "unassignedMember": "A kò yàn",
+      "page": "Ojú-ìwé {{page}} · Títí dé 100 ìlà",
+      "previous": "Tẹ́lẹ̀",
+      "next": "Tókàn"
+    }
   },
   "integrations": {
     "title": "Àwọn Ìsopọ̀",
@@ -5166,5 +5164,24 @@
       "notifications": "ìfitónilétí|ìkìlọ̀",
       "privacy": "ìtúpalẹ̀|ìtọpinpin|àṣírí"
     }
+  },
+  "codingPlans": {
+    "title": "Àwọn Ètò Kóòdù",
+    "profileSubtitle": "Wo àwọn ìforúkọsílẹ̀ Ètò Kóòdù rẹ",
+    "intro": "Àwọn ètò olùpèsè tí a fi Kilo Credits san.",
+    "emptyTitle": "Kò sí Ètò Kóòdù",
+    "emptyDescription": "Àwọn Ètò Kóòdù tí o bá forúkọsílẹ̀ sí yóò farahàn níbí.",
+    "sectionLive": "Àwọn ètò tó ń ṣiṣẹ́",
+    "sectionEnded": "Àwọn ètò tó parí",
+    "statusCanceled": "Ti fagilé",
+    "priceMonthly": "{{amount}} lóṣù",
+    "priceForDays": "{{amount}} ní gbogbo {{days}} ọjọ́",
+    "billingDateEndedAt": "Ó parí ní",
+    "billingDateGraceExpires": "Àkókò ìdásẹ́yìn máa parí",
+    "billingDateAccessEnds": "Ìwọlé máa parí",
+    "billingDateRenewsAt": "Yóò sọ̀tún ní",
+    "attentionPastDue": "A nílò ìgbàpadà ìsanwó kí {{date}} tó dé.",
+    "attentionPendingCancellation": "Ìwọlé yóò ṣì wà lọ́nà títí dé {{date}}.",
+    "staleRefresh": "A kò lè mú àwọn Ètò Kóòdù rẹ tuntun."
   }
 }

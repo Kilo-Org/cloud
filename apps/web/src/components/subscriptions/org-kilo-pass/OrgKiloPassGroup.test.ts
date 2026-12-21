@@ -371,4 +371,17 @@ describe('OrgKiloPassGroup', () => {
     expect(html).not.toContain('Add Kilo Pass');
     expect(html).not.toContain('Unable to load');
   });
+
+  test('pins @stripe/stripe-js to the installed 10.5.0 release', () => {
+    const requireFromHere = createRequire(__filename);
+    const manifest = requireFromHere('../../../../package.json') as {
+      dependencies: Record<string, string>;
+    };
+    const stripeManifest = requireFromHere('@stripe/stripe-js/package.json') as {
+      version: string;
+    };
+
+    expect(manifest.dependencies['@stripe/stripe-js']).toBe('10.5.0');
+    expect(stripeManifest.version).toBe('10.5.0');
+  });
 });

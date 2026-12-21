@@ -1,17 +1,21 @@
-import { eq } from 'drizzle-orm';
-import { kilocode_users as users } from '@kilocode/db/schema';
+import { and, asc, eq, inArray, isNull } from 'drizzle-orm';
+import { organization_service_accounts, kilocode_users as users } from '@kilocode/db/schema';
 import { ORGANIZATION_ROLE_PRIORITY } from '@kilocode/app-shared/organizations';
 import {
   UTS_AUTHORITY_VERSION_HEADER,
+  UTS_ORG_SERVICE_ACCOUNTS_MAX,
   UTS_ORGS_LIST_MAX,
   UTS_ORGS_LIST_SCOPE,
   UTS_ORGS_PURPOSE_HEADER,
   UTS_ORGS_PURPOSE_SIGNIN,
   UTS_PENDING_WORKOS_INVITE_HEADER,
+  UTS_SERVICE_ACCOUNTS_HEADER,
   UTS_SIGNIN_ADMISSION_EXPLICIT,
   UTS_SIGNIN_ADMISSION_HEADER,
   UtsOrgsListRequestSchema,
+  isServiceAccountUserId,
   utsOrganizationDisplayName,
+  type UtsOrgServiceAccount,
   type UtsOrgsListItem,
   type UtsOrgsListResponse,
 } from '@kilocode/uts-contracts';
@@ -57,7 +61,8 @@ async function listOrganizations(
   appOrganizationId: string | undefined,
   signinPurpose: boolean,
   explicitAdmission: boolean,
-  includeAuthorityVersion = false
+  includeAuthorityVersion = false,
+  includeServiceAccounts = false
 ): Promise<{ body: UtsOrgsListResponse; pendingWorkosInvite: boolean }> {
   return db.transaction(
     async tx => {
@@ -79,6 +84,26 @@ async function listOrganizations(
             : ({ outcome: 'not_found' } as const),
           pendingWorkosInvite: false,
         };
+      }
+      if (user.is_bot && isServiceAccountUserId(appUserId)) {
+        const [sa] = await tx
+          .select({ status: organization_service_accounts.status })
+          .from(organization_service_accounts)
+          .where(
+            and(
+              eq(organization_service_accounts.kilo_user_id, appUserId),
+              isNull(organization_service_accounts.deleted_at)
+            )
+          )
+          .limit(1);
+        if (!sa || sa.status !== 'active') {
+          return {
+            body: explicitAdmission
+              ? ({ outcome: 'not_found', signInAdmission: 'denied' } as const)
+              : ({ outcome: 'not_found' } as const),
+            pendingWorkosInvite: false,
+          };
+        }
       }
       const authorityVersion = includeAuthorityVersion
         ? await readAuthoritySourceVersion(tx, 'user', appUserId)
@@ -144,17 +169,62 @@ async function listOrganizations(
         list.map(({ id }) => id),
         tx
       );
+      const serviceAccountsByOrg = new Map<string, UtsOrgServiceAccount[]>();
+      if (includeServiceAccounts && !user.is_bot && normalizedOrgId === undefined) {
+        const adminOrgIds = list
+          .filter(membership => membership.role === 'owner' || membership.role === 'admin')
+          .map(({ id }) => id);
+        if (adminOrgIds.length > 0) {
+          const saRows = await tx
+            .select({
+              organizationId: organization_service_accounts.organization_id,
+              kiloUserId: organization_service_accounts.kilo_user_id,
+              name: organization_service_accounts.name,
+            })
+            .from(organization_service_accounts)
+            .where(
+              and(
+                inArray(organization_service_accounts.organization_id, adminOrgIds),
+                eq(organization_service_accounts.status, 'active'),
+                isNull(organization_service_accounts.deleted_at)
+              )
+            )
+            .orderBy(
+              asc(organization_service_accounts.name),
+              asc(organization_service_accounts.kilo_user_id)
+            );
+          let totalServiceAccounts = 0;
+          const totalLimit = 500;
+          for (const row of saRows) {
+            if (totalServiceAccounts >= totalLimit) break;
+            const bucket = serviceAccountsByOrg.get(row.organizationId) ?? [];
+            if (bucket.length < UTS_ORG_SERVICE_ACCOUNTS_MAX) {
+              bucket.push({ kiloUserId: row.kiloUserId, name: row.name });
+              serviceAccountsByOrg.set(row.organizationId, bucket);
+              totalServiceAccounts += 1;
+            }
+          }
+        }
+      }
       // The SSO enforcement comes from Postgres alone: `required` holds every member to SSO and `off`
       // does not, while an unresolvable policy reports `required`, so the picker never offers a weaker
       // sign-in than the organization demands. UTS asks WorkOS through `sso/resolve` only about
       // the organization the person picks.
       const body: UtsOrgsListResponse = {
         outcome: 'ok',
-        organizations: list.map(membership => ({
-          ...membership,
-          ssoEnforcement:
-            policies.get(membership.id)?.status === 'not_required' ? 'off' : 'required',
-        })),
+        organizations: list.map(membership => {
+          const accounts = includeServiceAccounts
+            ? serviceAccountsByOrg.get(membership.id)
+            : undefined;
+          const serviceAccounts =
+            accounts !== undefined && accounts.length > 0 ? { serviceAccounts: accounts } : {};
+          return {
+            ...membership,
+            ssoEnforcement:
+              policies.get(membership.id)?.status === 'not_required' ? 'off' : 'required',
+            ...serviceAccounts,
+          };
+        }),
         ...(authorityVersion === undefined ? {} : { authority_version: authorityVersion }),
         ...(explicitAdmission ? { signInAdmission } : {}),
       };
@@ -179,13 +249,15 @@ export async function POST(request: Request): Promise<Response> {
   // Zero-downtime opt-in: only a caller that understands the new field asks for it, so an
   // un-updated `strictObject` UTS Worker keeps receiving the exact legacy answer.
   const includeAuthorityVersion = request.headers.get(UTS_AUTHORITY_VERSION_HEADER) === '1';
+  const includeServiceAccounts = request.headers.get(UTS_SERVICE_ACCOUNTS_HEADER) === '1';
   try {
     const result = await listOrganizations(
       parsed.data.appUserId,
       parsed.data.appOrganizationId,
       signinPurpose,
       explicitAdmission,
-      includeAuthorityVersion
+      includeAuthorityVersion,
+      includeServiceAccounts
     );
     return Response.json(result.body, {
       headers:

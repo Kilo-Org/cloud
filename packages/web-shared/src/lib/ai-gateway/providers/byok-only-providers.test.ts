@@ -79,7 +79,7 @@ describe('resolveByokOnlyProviders', () => {
 });
 
 describe('byokOnlyProviderRulesFor', () => {
-  it('drops includePaidEnterprise from the rules it keeps', () => {
+  it('drops includePaidEnterprise and admin notes from the rules it keeps', () => {
     const rules = byokOnlyProviderRulesFor(TEST_BYOK_ONLY_PROVIDERS_CONFIG, true);
     expect(rules).toEqual([
       { includes: ['openai', 'gpt'], excludes: ['gpt-oss'], providers: ['amazon-bedrock'] },

@@ -66,6 +66,7 @@ export const GRANT_COMPATIBILITY_REASONS = [
   'existing_grant_mismatch',
   'member_identity_mismatch',
   'backing_authorization_mismatch',
+  'workspace_scm_grant_unavailable',
 ] as const;
 
 /** GitHub authorization reasons the authorization schema already returned. */

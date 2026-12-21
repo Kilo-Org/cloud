@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  cloudAgentSyncAuthorizationSchema,
+  cloudAgentSyncUploadRetrySchema,
   cloudAgentSyncUploadSession,
   decodeSessionTranscriptClaims,
   encodeSessionTranscriptClaims,
@@ -15,6 +17,28 @@ describe('session transcript claims header', () => {
   it('round-trips a well-formed claims value', () => {
     const value = { sub: 'user-1', sessionID: 'ses_1', env: 'production', iat: 1, exp: 61 };
     expect(decodeSessionTranscriptClaims(encodeSessionTranscriptClaims(value))).toEqual(value);
+  });
+});
+
+describe('Cloud Agent sync upload retry schema', () => {
+  it('accepts only the strict ownership_unproven retry object', () => {
+    expect(
+      cloudAgentSyncUploadRetrySchema.safeParse({ retryable: 'ownership_unproven' }).success
+    ).toBe(true);
+    expect(
+      cloudAgentSyncUploadRetrySchema.safeParse({
+        retryable: 'ownership_unproven',
+        userID: 'synthetic-owner',
+      }).success
+    ).toBe(false);
+    expect(cloudAgentSyncUploadRetrySchema.safeParse({ retryable: 'other' }).success).toBe(false);
+  });
+
+  it('is disjoint from the authorization schema in both directions', () => {
+    const retry = { retryable: 'ownership_unproven' };
+    const authorization = { userID: 'synthetic-owner', expiresAt: Date.now() + 60_000 };
+    expect(cloudAgentSyncUploadRetrySchema.safeParse(authorization).success).toBe(false);
+    expect(cloudAgentSyncAuthorizationSchema.safeParse(retry).success).toBe(false);
   });
 });
 

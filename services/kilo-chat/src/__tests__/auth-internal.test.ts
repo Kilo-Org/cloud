@@ -56,6 +56,7 @@ function stubFetch(): string[] {
 function makeEnv(vars: Record<string, string> = {}) {
   let reads = 0;
   const env = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     STS: {
       getBundle: async () => {
         reads += 1;

@@ -53,6 +53,45 @@ function secretsRead() {
   return readSecret.mock.calls.map(([name]) => name);
 }
 
+function getError(path: string) {
+  mockRequest = new NextRequest(`${origin}/api/auth/${path}`);
+  const nextauth = path.split('?')[0].split('/').map(decodeURIComponent);
+  return GET(mockRequest, { params: Promise.resolve({ nextauth }) });
+}
+
+test.each([
+  'error?error=%0d%0aX-Inject%3A%201',
+  'error?error=AccessDenied&error=bad%0avalue',
+  'error?error=bad%0dvalue&error=AccessDenied',
+  'error/bad%0d%0avalue',
+  'error?error=bad%00value',
+  'error?error=bad%09value',
+  'error?error=bad%1fvalue',
+  'error?error=bad%7fvalue',
+  'error?error=caf%C3%A9',
+  'error?error=%E2%80%A8',
+])('GET /api/auth/%s rejects an unsafe error without redirecting', async path => {
+  const response = await getError(path);
+
+  expect(response.status).toBe(400);
+  expect(response.headers.get('cache-control')).toBe('no-store');
+  expect(response.headers.has('location')).toBe(false);
+  expect(response.headers.has('set-cookie')).toBe(false);
+  expect(await response.text()).toBe('Bad Request');
+});
+
+test.each([
+  ['error?error=AccessDenied', 'AccessDenied'],
+  ['error', 'undefined'],
+  ['error/Verification', 'Verification'],
+  ['error?error=Test-_.+code~', 'Test-_. code~'],
+])('GET /api/auth/%s preserves the NextAuth error redirect', async (path, error) => {
+  const response = await getError(path);
+
+  expect(response.status).toBe(302);
+  expect(response.headers.get('location')).toBe(`/users/sign_in?error=${error}`);
+});
+
 test('GET /api/auth/session reads an existing scoped session without the GitHub secret', async () => {
   const cookie = await scopedNextAuthSessionCookie(await insertTestUser());
   readSecret.mockClear();

@@ -240,13 +240,95 @@ describe('memoizeOrgsDirectory', () => {
     }
   });
 
-  it('runs each concurrent read, sharing no promise across requests', async () => {
-    const inner = vi.fn(async () => member);
+  it('coalesces concurrent reads for the same key into one upstream call', async () => {
+    const deferred = Promise.withResolvers<UtsOrgsListResponse>();
+    const inner = vi.fn(() => deferred.promise);
     const orgs = memoizeOrgsDirectory(inner);
-    const [a, b] = await Promise.all([orgs(orgRequest), orgs(orgRequest)]);
-    expect([a, b]).toEqual([member, member]);
-    // The memo holds plain data only; each request asks for itself until one answer is stored.
+    const first = orgs(orgRequest);
+    const second = orgs({ appUserId: ACCOUNT, appOrganizationId: ORGS.toUpperCase() });
+    expect(inner).toHaveBeenCalledTimes(1);
+    deferred.resolve(member);
+    expect(await first).toEqual(member);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(await second).toEqual(member);
+    expect(inner).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps coalesced waiters attached through a 12-second cold delayed success', async () => {
+    const deferred = Promise.withResolvers<UtsOrgsListResponse>();
+    const inner = vi.fn(() => deferred.promise);
+    const orgs = memoizeOrgsDirectory(inner);
+    const first = orgs(orgRequest);
+    const second = orgs(orgRequest);
+    expect(inner).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(12_000);
+    deferred.resolve(member);
+    expect(await first).toEqual(member);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(await second).toEqual(member);
+    expect(inner).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns retry to a coalesced waiter once the in-flight deadline expires', async () => {
+    const deferred = Promise.withResolvers<UtsOrgsListResponse>();
+    const inner = vi.fn(() => deferred.promise);
+    const orgs = memoizeOrgsDirectory(inner);
+    const first = orgs(orgRequest);
+    const second = orgs(orgRequest);
+    expect(inner).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(18_000);
+    expect(await second).toEqual(down);
+    deferred.resolve(member);
+    expect(await first).toEqual(member);
+    expect(inner).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns retry instead of overwriting a live replacement read during takeover contention', async () => {
+    const pending: PromiseWithResolvers<UtsOrgsListResponse>[] = [];
+    const inner = vi.fn(() => {
+      const deferred = Promise.withResolvers<UtsOrgsListResponse>();
+      pending.push(deferred);
+      return deferred.promise;
+    });
+    const orgs = memoizeOrgsDirectory(inner);
+    const first = orgs(orgRequest);
+    expect(inner).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(5_000);
+    const second = orgs(orgRequest);
+    await vi.advanceTimersByTimeAsync(1_002);
+    const third = orgs(orgRequest);
+    expect(inner).toHaveBeenCalledTimes(1);
+    // At 18 s, the first slot's TTL expires: `second` takes over with one replacement read, and
+    // `third` joins that replacement instead of issuing a third upstream read.
+    await vi.advanceTimersByTimeAsync(12_005);
     expect(inner).toHaveBeenCalledTimes(2);
+    // Once `third`'s own caller deadline expires while the replacement is still in flight,
+    // `third` receives retry without overwriting `second`'s active slot.
+    await vi.advanceTimersByTimeAsync(6_005);
+    expect(await third).toEqual(down);
+    expect(inner).toHaveBeenCalledTimes(2);
+    pending[1]?.resolve(member);
+    expect(await second).toEqual(member);
+    pending[0]?.resolve(emptyList);
+    expect(await first).toEqual(emptyList);
+  });
+
+  it('passes concurrent unscoped list requests through without coalescing', async () => {
+    const deferreds = [
+      Promise.withResolvers<UtsOrgsListResponse>(),
+      Promise.withResolvers<UtsOrgsListResponse>(),
+    ];
+    let index = 0;
+    const inner = vi.fn(() => deferreds[index++]!.promise);
+    const orgs = memoizeOrgsDirectory(inner);
+    const list: UtsOrgsListRequest = { appUserId: ACCOUNT };
+    const first = orgs(list);
+    const second = orgs(list);
+    expect(inner).toHaveBeenCalledTimes(2);
+    deferreds[0]?.resolve(member);
+    deferreds[1]?.resolve(emptyList);
+    expect(await first).toEqual(member);
+    expect(await second).toEqual(emptyList);
   });
 
   it('passes a list request through, so the picker never offers a stale list', async () => {
@@ -277,6 +359,8 @@ describe('memoizeOrgsDirectory', () => {
     });
     const orgs = memoizeOrgsDirectory(inner);
     const older = orgs(orgRequest);
+    // Advance past the 18 s in-flight slot TTL so a second caller takes over with a fresh read.
+    vi.setSystemTime(Date.now() + 18_500);
     const newer = orgs(orgRequest);
     expect(inner).toHaveBeenCalledTimes(2);
     const downgraded: UtsOrgsListResponse = {
@@ -303,6 +387,8 @@ describe('memoizeOrgsDirectory', () => {
     });
     const orgs = memoizeOrgsDirectory(inner);
     const older = orgs(orgRequest);
+    // Advance past the 18 s in-flight slot TTL so a second caller takes over with a fresh read.
+    vi.setSystemTime(Date.now() + 18_500);
     const newer = orgs(orgRequest);
     expect(inner).toHaveBeenCalledTimes(2);
     pending[1]?.resolve(emptyList);

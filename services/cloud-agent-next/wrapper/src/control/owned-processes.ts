@@ -18,18 +18,19 @@ import {
   statfsSync,
   writeSync,
 } from 'node:fs';
-import { lstat, readFile, readdir } from 'node:fs/promises';
+import { lstat, readFile, readdir, readlink } from 'node:fs/promises';
 import path from 'node:path';
 import { Writable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
-import { pidStillMatches, readProcessTable } from '../tool-cgroup.js';
+import type * as BunFFI from 'bun:ffi';
+import { pidStillMatches, readListenerOwnership, readProcessEntries } from '../tool-cgroup.js';
 import { nativeControlPlaneLogsEnabled } from '../../../src/shared/control-diagnostics.js';
 import { releaseGate, spawnGated } from './gated-spawn.js';
 
 /**
  * Native stderr is captured as operational logs, so the raw containment error
- * text (paths, syscall detail) must not be projected there. The Sandbox SDK and
- * Vercel wrapper keep the full message.
+ * text (paths, syscall detail) must not be projected there. Other wrapper
+ * launchers keep the full message.
  */
 function warnContainmentUnavailable(label: string, message: string): void {
   if (nativeControlPlaneLogsEnabled(process.env)) {
@@ -42,10 +43,13 @@ import {
   applyManagedWorkloadLimits,
   CGROUP_FS_MAGIC,
   classifyWorkloadMembers,
+  completeManagedEmissionStats,
   createWorkloadReporter,
   decideWorkloadStatsEmission,
+  ensureOomScoreAdj,
   KILO_OOM_SCORE_ADJ,
-  readWorkloadStats,
+  readManagedSweepStats,
+  runWorkloadStatsEmission,
   TOOL_OOM_SCORE_ADJ,
   WORKLOAD_SERVER_NAME,
   WORKLOAD_SWEEP_INTERVAL_MS,
@@ -59,25 +63,16 @@ import {
 } from './workload-cgroup.js';
 import { workloadStatsFields } from './workload-stats-fields.js';
 
-export type DirectProcessState = 'absent' | 'reused' | 'alive' | 'unknown';
-
-export type DirectProcessObserver = {
-  observe(deadlineAt?: number): Promise<DirectProcessState>;
-};
-
 export type OwnedProcessScope = {
   spawn(
     command: string,
     args: string[],
     options: SpawnOptionsWithoutStdio
   ): ChildProcessWithoutNullStreams;
-  observeChild(process: ChildProcessWithoutNullStreams): DirectProcessObserver | undefined;
   releaseAbandoned(): void;
   run<T>(operation: () => T): T;
-  seal(): void;
   dispose(): boolean;
   observesOccupancy(): boolean;
-  captureBaseline(allowed: (argv: string[]) => boolean, deadlineAt?: number): Promise<void>;
   /**
    * Record the processes already running before this scope spawned anything, so
    * `stopSpawned` can tell provider-managed processes from setup descendants
@@ -85,7 +80,12 @@ export type OwnedProcessScope = {
    * `stopSpawned` then refuses to claim the setup is stopped.
    */
   captureSpawnBaseline(): Promise<boolean>;
-  verify(baseline?: boolean, deadlineAt?: number): Promise<boolean>;
+  /**
+   * Records the descendant process listening on the runtime's port as part of
+   * the server chain, keyed by its immutable process identity.
+   */
+  recordServerListener?(port: number, signal?: AbortSignal): Promise<void>;
+  verify(deadlineAt?: number): Promise<boolean>;
   stop(deadlineAt: number): Promise<boolean>;
   /**
    * Stop the setup processes this scope started, including descendants that
@@ -106,13 +106,14 @@ export type ProcessIdentity = {
   state: string;
   flags: number;
 };
+type CgroupMember = { identity: ProcessIdentity; directory: string };
 export const PF_KTHREAD = 0x00200000;
 type OwnedChild = {
   process: ChildProcessWithoutNullStreams;
   identity?: string;
   exited: boolean;
 };
-type Cgroup = {
+export type Cgroup = {
   directory: string;
   reference: string;
   dev: number;
@@ -260,6 +261,97 @@ function isLiveProcessState(state: string): boolean {
   return state !== 'Z' && state !== 'X' && state !== 'x';
 }
 
+const PR_SET_CHILD_SUBREAPER = 36;
+const PR_GET_CHILD_SUBREAPER = 37;
+const LIBC_NAMES = ['libc.so.6', 'libc.so', 'libc.musl-x86_64.so.1', 'libc.musl-aarch64.so.1'];
+type Prctl = (
+  option: number,
+  arg2: number | bigint,
+  arg3: number,
+  arg4: number,
+  arg5: number
+) => number;
+type PrctlApi = { prctl: Prctl; ptr: (view: NodeJS.TypedArray) => number };
+let cachedPrctl: PrctlApi | null | undefined;
+let subreaperReferences = 0;
+let subreaperEnabled = false;
+let subreaperPreexisting = false;
+
+function loadPrctl(): PrctlApi | null {
+  if (cachedPrctl !== undefined) return cachedPrctl;
+  let ffi: typeof BunFFI | undefined;
+  try {
+    ffi = process.getBuiltinModule?.('bun:ffi') as typeof BunFFI | undefined;
+  } catch {
+    ffi = undefined;
+  }
+  if (ffi === undefined) {
+    cachedPrctl = null;
+    return null;
+  }
+  const { dlopen, FFIType, ptr } = ffi;
+  for (const name of LIBC_NAMES) {
+    try {
+      const lib = dlopen(name, {
+        prctl: {
+          args: [FFIType.i32, FFIType.u64, FFIType.u64, FFIType.u64, FFIType.u64],
+          returns: FFIType.i32,
+        },
+      });
+      cachedPrctl = {
+        prctl: lib.symbols.prctl as unknown as Prctl,
+        ptr: view => Number(ptr(view)),
+      };
+      return cachedPrctl;
+    } catch {
+      continue;
+    }
+  }
+  cachedPrctl = null;
+  return null;
+}
+
+function acquireChildSubreaper(): boolean {
+  if (process.platform !== 'linux') return false;
+  if (subreaperReferences > 0) {
+    subreaperReferences += 1;
+    return subreaperEnabled;
+  }
+  const api = loadPrctl();
+  if (api === null) return false;
+  try {
+    const previous = new Int32Array(1);
+    if (api.prctl(PR_GET_CHILD_SUBREAPER, api.ptr(previous), 0, 0, 0) === 0) {
+      subreaperPreexisting = previous[0] !== 0;
+    } else {
+      subreaperPreexisting = false;
+    }
+    if (!subreaperPreexisting && api.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) !== 0) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+  subreaperEnabled = true;
+  subreaperReferences = 1;
+  return true;
+}
+
+function releaseChildSubreaper(): void {
+  if (subreaperReferences === 0) return;
+  subreaperReferences -= 1;
+  if (subreaperReferences > 0 || !subreaperEnabled) return;
+  subreaperEnabled = false;
+  if (subreaperPreexisting) return;
+  const api = loadPrctl();
+  if (api === null) return;
+  try {
+    api.prctl(PR_SET_CHILD_SUBREAPER, 0, 0, 0, 0);
+  } catch {
+    // Restoration is best-effort; the process is exiting the builder scope.
+  }
+}
+
 export type ProcessScan = {
   procRoot: string;
   readdir: (directory: string) => Promise<string[]>;
@@ -330,32 +422,6 @@ export function setupDescendants(
   );
 }
 
-export function classifyDirectProcessState(input: {
-  exited: boolean;
-  pid: number | undefined;
-  platform: NodeJS.Platform;
-  storedIdentity: string | undefined;
-  statText?: string;
-  probeError?: NodeJS.ErrnoException;
-}): DirectProcessState {
-  if (input.exited || input.pid === undefined) return 'absent';
-  if (input.platform !== 'linux') {
-    if (!input.probeError) return 'alive';
-    return input.probeError.code === 'ESRCH' ? 'absent' : 'unknown';
-  }
-  if (input.probeError) {
-    return input.probeError.code === 'ENOENT' ? 'absent' : 'unknown';
-  }
-  try {
-    const fresh = processIdentity(input.pid, input.statText ?? '');
-    if (!isLiveProcessState(fresh.state)) return 'absent';
-    if (!input.storedIdentity) return 'unknown';
-    return fresh.identity === input.storedIdentity ? 'alive' : 'reused';
-  } catch {
-    return 'unknown';
-  }
-}
-
 function closeDescriptors(descriptors: number[]): void {
   for (const descriptor of descriptors.splice(0)) {
     try {
@@ -384,44 +450,63 @@ function remountCgroupWritable(target: string): void {
   spawnSync('mount', ['-o', 'remount,rw', target], { stdio: 'ignore' });
 }
 
-function createCgroup(): Cgroup | undefined {
+function createCgroup(placement?: WorkloadPlacement): Cgroup | undefined {
   const descriptors: number[] = [];
   let created: { directory: string; dev: number; ino: number } | undefined;
+  const unavailableLabel = placement
+    ? 'Owned process workload containment unavailable'
+    : 'Owned process containment unavailable';
   try {
     if (process.platform !== 'linux') return undefined;
-    const membership = readFileSync('/proc/self/cgroup', 'utf8')
-      .split('\n')
-      .find(line => line.startsWith('0::'))
-      ?.slice(3);
-    if (
-      !membership ||
-      !path.posix.isAbsolute(membership) ||
-      path.posix.normalize(membership) !== membership
-    ) {
-      return undefined;
-    }
-    const parent = path.join('/sys/fs/cgroup', membership);
-    const parentFd = openSync(
-      parent,
-      constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW
-    );
-    descriptors.push(parentFd);
-    const parentReference = `/proc/self/fd/${parentFd}`;
-    if (
-      statfsSync(parentReference).type !== 0x63677270 ||
-      !parsePids(readFileSync(path.join(parentReference, 'cgroup.procs'), 'utf8')).includes(
-        process.pid
-      )
-    ) {
-      throw new Error('Process containment root unavailable');
-    }
-    const parentProcs = path.join(parentReference, 'cgroup.procs');
-    try {
-      descriptors.push(openSync(parentProcs, constants.O_WRONLY | constants.O_NOFOLLOW));
-    } catch (error) {
-      if (!isErofs(error)) throw error;
-      remountCgroupWritable(parent);
-      descriptors.push(openSync(parentProcs, constants.O_WRONLY | constants.O_NOFOLLOW));
+    let parent: string;
+    let parentReference: string;
+    let parentDescriptors = 0;
+    if (placement) {
+      parent = placement.parentDirectory;
+      parentReference = placement.parentReference;
+      if (statfsSync(parentReference).type !== CGROUP_FS_MAGIC) {
+        throw new Error('Workload parent is not a cgroup');
+      }
+      const parentStat = fstatSync(placement.parentFd);
+      if (parentStat.dev !== placement.parentDev || parentStat.ino !== placement.parentIno) {
+        throw new Error('Workload parent changed');
+      }
+    } else {
+      const membership = readFileSync('/proc/self/cgroup', 'utf8')
+        .split('\n')
+        .find(line => line.startsWith('0::'))
+        ?.slice(3);
+      if (
+        !membership ||
+        !path.posix.isAbsolute(membership) ||
+        path.posix.normalize(membership) !== membership
+      ) {
+        return undefined;
+      }
+      parent = path.join('/sys/fs/cgroup', membership);
+      const parentFd = openSync(
+        parent,
+        constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW
+      );
+      descriptors.push(parentFd);
+      parentReference = `/proc/self/fd/${parentFd}`;
+      if (
+        statfsSync(parentReference).type !== CGROUP_FS_MAGIC ||
+        !parsePids(readFileSync(path.join(parentReference, 'cgroup.procs'), 'utf8')).includes(
+          process.pid
+        )
+      ) {
+        throw new Error('Process containment root unavailable');
+      }
+      const parentProcs = path.join(parentReference, 'cgroup.procs');
+      try {
+        descriptors.push(openSync(parentProcs, constants.O_WRONLY | constants.O_NOFOLLOW));
+      } catch (error) {
+        if (!isErofs(error)) throw error;
+        remountCgroupWritable(parent);
+        descriptors.push(openSync(parentProcs, constants.O_WRONLY | constants.O_NOFOLLOW));
+      }
+      parentDescriptors = descriptors.length;
     }
     const name = `kilo-control-${crypto.randomUUID()}`;
     try {
@@ -443,11 +528,57 @@ function createCgroup(): Cgroup | undefined {
     if (population(readFileSync(path.join(reference, 'cgroup.events'), 'utf8')) !== 0) {
       throw new Error('Owned process containment is occupied');
     }
-    const procs = openSync(
-      path.join(reference, 'cgroup.procs'),
-      constants.O_WRONLY | constants.O_NOFOLLOW
-    );
-    descriptors.push(procs);
+
+    let procs: number;
+    let procsReference = reference;
+    let managed: Cgroup['managed'];
+    if (placement) {
+      mkdirSync(path.join(reference, WORKLOAD_SERVER_NAME));
+      mkdirSync(path.join(reference, WORKLOAD_TOOLS_NAME));
+      const serverFd = openSync(
+        path.join(reference, WORKLOAD_SERVER_NAME),
+        constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW
+      );
+      descriptors.push(serverFd);
+      const toolsFd = openSync(
+        path.join(reference, WORKLOAD_TOOLS_NAME),
+        constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW
+      );
+      descriptors.push(toolsFd);
+      const serverReference = `/proc/self/fd/${serverFd}`;
+      const toolsReference = `/proc/self/fd/${toolsFd}`;
+      const { cpuController, serverProtection } = applyManagedWorkloadLimits({
+        parentReference: reference,
+        serverReference,
+        toolsReference,
+        toolsMaxBytes: placement.toolsMaxBytes,
+      });
+      procs = openSync(
+        path.join(serverReference, 'cgroup.procs'),
+        constants.O_WRONLY | constants.O_NOFOLLOW
+      );
+      descriptors.push(procs);
+      const toolsProcs = openSync(
+        path.join(toolsReference, 'cgroup.procs'),
+        constants.O_WRONLY | constants.O_NOFOLLOW
+      );
+      descriptors.push(toolsProcs);
+      procsReference = serverReference;
+      managed = {
+        serverReference,
+        toolsReference,
+        toolsProcs,
+        serverProcs: procs,
+        cpuController,
+        serverProtection,
+      };
+    } else {
+      procs = openSync(
+        path.join(reference, 'cgroup.procs'),
+        constants.O_WRONLY | constants.O_NOFOLLOW
+      );
+      descriptors.push(procs);
+    }
     let kill: number | undefined;
     try {
       kill = openSync(
@@ -458,15 +589,28 @@ function createCgroup(): Cgroup | undefined {
     } catch {
       console.warn('Owned process cgroup.kill unavailable; using verified child signals');
     }
-    closeDescriptors(descriptors.splice(0, 2));
-    return { directory, reference, dev, ino, descriptors, procs, procsReference: reference, kill };
+    if (!placement) closeDescriptors(descriptors.splice(0, parentDescriptors));
+    return {
+      directory,
+      reference,
+      dev,
+      ino,
+      descriptors,
+      procs,
+      procsReference,
+      ...(managed ? { managed } : {}),
+      ...(placement && kill === undefined ? {} : { kill }),
+    };
   } catch (error) {
     const message = error instanceof Error ? error.message : 'unknown';
-    warnContainmentUnavailable('Owned process containment unavailable', message);
+    warnContainmentUnavailable(unavailableLabel, message);
     if (created) {
       try {
         const fresh = lstatSync(created.directory);
-        if (fresh.dev === created.dev && fresh.ino === created.ino) rmdirSync(created.directory);
+        if (fresh.dev === created.dev && fresh.ino === created.ino) {
+          if (placement) removeDirectories(created.directory);
+          else rmdirSync(created.directory);
+        }
       } catch {
         console.warn('Owned process containment creation cleanup failed');
       }
@@ -485,6 +629,8 @@ export type WorkloadMigrationOutcome =
   | 'pid_changed'
   | 'write_failed'
   | 'membership_unconfirmed';
+
+export type WorkloadMigrationFailure = Exclude<WorkloadMigrationOutcome, 'migrated'>;
 
 export async function migrateWorkloadProcess(input: {
   pid: number;
@@ -508,6 +654,117 @@ export async function migrateWorkloadProcess(input: {
   }
 }
 
+export async function migrateWorkloadProcesses(input: {
+  pids: Iterable<number>;
+  table?: ReadonlyMap<number, WorkloadProcessEntry>;
+  entries?: ReadonlyMap<number, WorkloadProcessEntry>;
+  members: Iterable<number>;
+  procRoot: string;
+  write: (pid: number) => void;
+  readMembers: () => Promise<string | Iterable<number>>;
+  identityMatches?: (procRoot: string, entry: WorkloadProcessEntry) => Promise<boolean>;
+  oomScoreAdj?: string;
+  ensureOomScoreAdj?: (pid: number, value: string) => Promise<boolean>;
+  ensureOom?: (pid: number, value: string) => Promise<boolean>;
+  check?: () => void;
+  onProtectionFailure?: (pid: number) => void;
+  onMigrationFailure?: (pid: number, outcome: WorkloadMigrationFailure) => void;
+  onOutcome?: (pid: number, outcome: WorkloadMigrationOutcome) => void;
+}): Promise<number> {
+  const table = input.table ?? input.entries ?? new Map<number, WorkloadProcessEntry>();
+  const memberSet = new Set(input.members);
+  const matches = input.identityMatches ?? pidStillMatches;
+  const identityMatches = async (entry: WorkloadProcessEntry): Promise<boolean> => {
+    try {
+      return await matches(input.procRoot, entry);
+    } catch {
+      return false;
+    }
+  };
+  const ensure = input.ensureOomScoreAdj ?? input.ensureOom;
+  const written: number[] = [];
+  const report = (pid: number, outcome: WorkloadMigrationOutcome): void => {
+    input.onOutcome?.(pid, outcome);
+    if (outcome === 'write_failed' || outcome === 'membership_unconfirmed') {
+      input.onMigrationFailure?.(pid, outcome);
+    }
+  };
+
+  for (const pid of input.pids) {
+    input.check?.();
+    const entry = table.get(pid);
+    if (!entry) continue;
+
+    if (input.oomScoreAdj !== undefined) {
+      let protectedOkay: boolean;
+      if (ensure) {
+        protectedOkay = await ensure(pid, input.oomScoreAdj).catch(() => false);
+      } else {
+        protectedOkay = await ensureOomScoreAdj(pid, input.oomScoreAdj, {
+          procRoot: input.procRoot,
+          verify: () => identityMatches(entry),
+        });
+      }
+      if (!protectedOkay) input.onProtectionFailure?.(pid);
+    }
+
+    if (memberSet.has(pid)) continue;
+    // Re-check freshly after the awaited OOM score read/write: the PID may have
+    // exited and been reused while that turn yielded to the event loop.
+    if (!(await identityMatches(entry))) continue;
+    try {
+      input.write(pid);
+    } catch {
+      report(pid, 'write_failed');
+      continue;
+    }
+    written.push(pid);
+  }
+
+  if (written.length === 0) return 0;
+  let confirmed: Set<number>;
+  try {
+    const current = await input.readMembers();
+    if (typeof current === 'string') confirmed = new Set(parsePids(current));
+    else confirmed = new Set(current);
+  } catch {
+    confirmed = new Set();
+  }
+  let migrated = 0;
+  for (const pid of written) {
+    if (confirmed.has(pid)) {
+      migrated += 1;
+      input.onOutcome?.(pid, 'migrated');
+    } else {
+      report(pid, 'membership_unconfirmed');
+    }
+  }
+  return migrated;
+}
+
+/**
+ * Drops snapshot members whose PID did not survive until after the process
+ * table was built. Without this, a PID that exited after `snapshotCgroup` and
+ * was reused before `readProcessEntries` would pair the recycled process with
+ * its own table entry, pass identity matching, and be migrated out of its
+ * cgroup (or have its OOM score rewritten).
+ */
+export function confirmedWorkloadMembers<T extends WorkloadProcessEntry>(input: {
+  pids: readonly number[];
+  confirmedPids: Iterable<number>;
+  table: ReadonlyMap<number, T>;
+  rootPid: number;
+}): { pids: number[]; table: Map<number, T> } {
+  const confirmed = new Set(input.confirmedPids);
+  const pids = input.pids.filter(pid => pid === input.rootPid || confirmed.has(pid));
+  const active = new Set(pids);
+  const table = new Map<number, T>();
+  for (const [pid, entry] of input.table) {
+    if (active.has(pid)) table.set(pid, entry);
+  }
+  return { pids, table };
+}
+
 function removeDirectories(directory: string): void {
   let entries;
   try {
@@ -526,116 +783,6 @@ function removeDirectories(directory: string): void {
   }
 }
 
-function createManagedCgroup(placement: WorkloadPlacement): Cgroup | undefined {
-  const descriptors: number[] = [];
-  let created: { directory: string; dev: number; ino: number } | undefined;
-  try {
-    if (process.platform !== 'linux') return undefined;
-    if (statfsSync(placement.parentReference).type !== CGROUP_FS_MAGIC) {
-      throw new Error('Workload parent is not a cgroup');
-    }
-    const parent = fstatSync(placement.parentFd);
-    if (parent.dev !== placement.parentDev || parent.ino !== placement.parentIno) {
-      throw new Error('Workload parent changed');
-    }
-    const name = `kilo-control-${crypto.randomUUID()}`;
-    try {
-      mkdirSync(path.join(placement.parentReference, name));
-    } catch (error) {
-      if (!isErofs(error)) throw error;
-      remountCgroupWritable(placement.parentDirectory);
-      mkdirSync(path.join(placement.parentReference, name));
-    }
-    const directory = path.join(placement.parentDirectory, name);
-    const descriptor = openSync(
-      path.join(placement.parentReference, name),
-      constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW
-    );
-    descriptors.push(descriptor);
-    const { dev, ino } = fstatSync(descriptor);
-    created = { directory, dev, ino };
-    const reference = `/proc/self/fd/${descriptor}`;
-    if (population(readFileSync(path.join(reference, 'cgroup.events'), 'utf8')) !== 0) {
-      throw new Error('Owned process containment is occupied');
-    }
-
-    mkdirSync(path.join(reference, WORKLOAD_SERVER_NAME));
-    mkdirSync(path.join(reference, WORKLOAD_TOOLS_NAME));
-    const serverFd = openSync(
-      path.join(reference, WORKLOAD_SERVER_NAME),
-      constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW
-    );
-    descriptors.push(serverFd);
-    const toolsFd = openSync(
-      path.join(reference, WORKLOAD_TOOLS_NAME),
-      constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW
-    );
-    descriptors.push(toolsFd);
-    const serverReference = `/proc/self/fd/${serverFd}`;
-    const toolsReference = `/proc/self/fd/${toolsFd}`;
-
-    const { cpuController, serverProtection } = applyManagedWorkloadLimits({
-      parentReference: reference,
-      serverReference,
-      toolsReference,
-      toolsMaxBytes: placement.toolsMaxBytes,
-    });
-
-    const procs = openSync(
-      path.join(serverReference, 'cgroup.procs'),
-      constants.O_WRONLY | constants.O_NOFOLLOW
-    );
-    descriptors.push(procs);
-    const toolsProcs = openSync(
-      path.join(toolsReference, 'cgroup.procs'),
-      constants.O_WRONLY | constants.O_NOFOLLOW
-    );
-    descriptors.push(toolsProcs);
-    let kill: number | undefined;
-    try {
-      kill = openSync(
-        path.join(reference, 'cgroup.kill'),
-        constants.O_WRONLY | constants.O_NOFOLLOW
-      );
-      descriptors.push(kill);
-    } catch {
-      console.warn('Owned process cgroup.kill unavailable; using verified child signals');
-    }
-    return {
-      directory,
-      reference,
-      dev,
-      ino,
-      descriptors,
-      procs,
-      procsReference: serverReference,
-      managed: {
-        serverReference,
-        toolsReference,
-        toolsProcs,
-        serverProcs: procs,
-        cpuController,
-        serverProtection,
-      },
-      ...(kill !== undefined ? { kill } : {}),
-    };
-  } catch (error) {
-    const message = error instanceof Error ? error.message : 'unknown';
-    warnContainmentUnavailable('Owned process workload containment unavailable', message);
-    if (created) {
-      try {
-        const fresh = lstatSync(created.directory);
-        if (fresh.dev === created.dev && fresh.ino === created.ino)
-          removeDirectories(created.directory);
-      } catch {
-        console.warn('Owned process containment creation cleanup failed');
-      }
-    }
-    closeDescriptors(descriptors);
-    return undefined;
-  }
-}
-
 async function assertDirectory(group: Cgroup, deadline: Deadline): Promise<void> {
   if (group.descriptors.length === 0) throw new Error('Owned process containment is closed');
   const value = await deadline.wait(() => lstat(group.directory));
@@ -651,15 +798,16 @@ function readText(file: string, deadline: Deadline): Promise<string> {
 async function snapshotCgroup(group: Cgroup, deadline: Deadline) {
   await assertDirectory(group, deadline);
   const pids = new Set<number>();
-  const directories: { path: string; dev: number; ino: number }[] = [];
+  const directories: { path: string; dev: number; ino: number; pids: Set<number> }[] = [];
   const visit = async (directory: string): Promise<void> => {
     const before = await deadline.wait(() => lstat(directory));
     if (!before.isDirectory() || before.dev !== group.dev) {
       throw new Error('Owned process containment changed');
     }
-    for (const pid of parsePids(await readText(path.join(directory, 'cgroup.procs'), deadline))) {
-      pids.add(pid);
-    }
+    const members = new Set(
+      parsePids(await readText(path.join(directory, 'cgroup.procs'), deadline))
+    );
+    for (const pid of members) pids.add(pid);
     const entries = await deadline.wait(() => readdir(directory, { withFileTypes: true }));
     for (const entry of entries) {
       if (entry.isSymbolicLink()) throw new Error('Owned process containment changed');
@@ -669,11 +817,14 @@ async function snapshotCgroup(group: Cgroup, deadline: Deadline) {
     if (before.dev !== after.dev || before.ino !== after.ino) {
       throw new Error('Owned process containment changed');
     }
-    directories.push({ path: directory, dev: after.dev, ino: after.ino });
+    directories.push({ path: directory, dev: after.dev, ino: after.ino, pids: members });
   };
   await visit(`${group.reference}/.`);
   await assertDirectory(group, deadline);
-  return { pids: [...pids], directories };
+  const membership = new Map(
+    directories.map(directory => [path.normalize(directory.path), directory.pids])
+  );
+  return { pids: [...pids], directories, membership };
 }
 
 async function removeCgroupBeforeDeadline(group: Cgroup, deadline: Deadline): Promise<boolean> {
@@ -737,7 +888,10 @@ function removeCgroup(group: Cgroup, deadlineAt: number): boolean {
   }
 }
 
-export function createOwnedProcessScope(placement?: WorkloadPlacement): OwnedProcessScope {
+export function createOwnedProcessScope(
+  placement?: WorkloadPlacement,
+  dependencies?: { createGroup?: () => Cgroup | undefined }
+): OwnedProcessScope {
   let group: Cgroup | undefined;
   let activePlacement = placement;
   let attempted = false;
@@ -752,7 +906,8 @@ export function createOwnedProcessScope(placement?: WorkloadPlacement): OwnedPro
   let abandoned = false;
   let cgroupRemoval: Promise<boolean> | undefined;
   let sweepTimer: ReturnType<typeof setInterval> | undefined;
-  let sweeping = false;
+  let sweepPromise: Promise<void> | undefined;
+  let sweepRequested = false;
   let lastOomKills = 0;
   let lastOomGroupKills = 0;
   let statsEmission: WorkloadStatsEmissionState = {
@@ -761,15 +916,32 @@ export function createOwnedProcessScope(placement?: WorkloadPlacement): OwnedPro
   };
   let workloadSnapshot: WorkloadSnapshot | undefined;
   const children = new Set<OwnedChild>();
-  const baseline = new Set<string>();
+  const serverIdentities = new Set<string>();
+  let pendingListenerPort: number | undefined;
   const preSpawnIdentities = new Set<string>();
   let preSpawnCaptured = false;
+  let subreaperAcquired = false;
+  let subreaperHeld = false;
+  let spawnBaselineCapture: Promise<boolean> | undefined;
   const observations = new Set<Deadline>();
   const workloadReporter = placement?.report ? createWorkloadReporter(placement.report) : undefined;
   const live = (child: OwnedChild): boolean => !child.exited && child.process.pid !== undefined;
   const occupancyGroup = (): Cgroup | undefined =>
     group !== undefined && contained ? group : undefined;
   const occupancyObservable = (): boolean => occupancyGroup() !== undefined;
+  const releaseSubreaper = (): void => {
+    if (!subreaperHeld) return;
+    subreaperHeld = false;
+    subreaperAcquired = false;
+    releaseChildSubreaper();
+  };
+  const selfHasIntermediateAncestor = (): boolean => {
+    try {
+      return processIdentity(process.pid, readFileSync('/proc/self/stat', 'utf8')).parent > 1;
+    } catch {
+      return true;
+    }
+  };
 
   const stopSweep = (): void => {
     if (sweepTimer !== undefined) {
@@ -778,97 +950,177 @@ export function createOwnedProcessScope(placement?: WorkloadPlacement): OwnedPro
     }
   };
 
-  const sweepManaged = async (): Promise<void> => {
+  const recordServerIdentities = (identities: readonly string[]): boolean => {
+    let added = false;
+    for (const identity of identities) {
+      if (serverIdentities.has(identity)) continue;
+      serverIdentities.add(identity);
+      added = true;
+    }
+    return added;
+  };
+
+  const reportListenerUnrecorded = (): void => {
+    if (!group) return;
+    workloadReporter?.emit(path.basename(group.directory), {
+      phase: 'failed',
+      workloadPhase: 'protection',
+      workloadFailure: 'unavailable',
+    });
+  };
+
+  const discoverServerListener = (
+    port: number,
+    rootPid: number,
+    table: ReadonlyMap<number, WorkloadProcessEntry>,
+    deadline: Deadline
+  ) =>
+    readListenerOwnership({
+      procRoot: '/proc',
+      port,
+      rootPid,
+      table,
+      readDirectory: directory => deadline.wait(() => readdir(directory)),
+      readLink: file => deadline.wait(() => readlink(file)),
+      check: () => deadline.check(),
+    });
+
+  const runManagedSweep = async (): Promise<void> => {
     const managed = group?.managed;
-    if (sweeping || !managed || !group || removed || stopped) return;
-    sweeping = true;
+    if (!managed || !group || removed || stopped) return;
     const deadline = createDeadline(Date.now() + OBSERVATION_TIMEOUT_MS);
     observations.add(deadline);
+    let serverPids: number[] = [];
+    let toolPids: number[] = [];
+    let migrated = 0;
     try {
       const root = [...children].find(live)?.process.pid;
       if (root === undefined) return;
       const scopeId = path.basename(group.directory);
-      const table = await readProcessTable('/proc');
-      const snapshot = await snapshotCgroup(group, deadline);
-      const { serverPids, toolPids } = classifyWorkloadMembers(snapshot.pids, table, root);
-      const migrateInto = async (
-        pids: number[],
-        members: Set<number>,
-        procs: number,
-        reference: string,
-        oomScoreAdj: string
-      ): Promise<number> => {
-        let moved = 0;
-        for (const pid of pids) {
-          deadline.check();
-          const entry = table.get(pid);
-          if (!entry || !(await pidStillMatches('/proc', entry))) continue;
-          // Children inherit Kilo's OOM immunity. Remove it even when cgroup migration
-          // fails, and retry for existing members after an earlier adjustment failure.
-          // Otherwise no tool can be killed to release the shared parent's memory.
-          if (!writeOomScoreAdj(pid, oomScoreAdj)) {
-            workloadReporter?.emit(scopeId, {
-              phase: 'failed',
-              workloadPhase: 'protection',
-              workloadFailure: 'oom_score_write_failed',
-            });
+      const groupReference = group.reference;
+      try {
+        const snapshot = await snapshotCgroup(group, deadline);
+        const table = await readProcessEntries('/proc', [...snapshot.pids, root]);
+        const confirmed = await snapshotCgroup(group, deadline);
+        const confirmedInPlace = new Set<number>();
+        for (const [directory, pids] of snapshot.membership) {
+          const current = confirmed.membership.get(directory);
+          if (!current) continue;
+          for (const pid of pids) {
+            if (current.has(pid)) confirmedInPlace.add(pid);
           }
-          if (members.has(pid)) continue;
-          const outcome = await migrateWorkloadProcess({
-            pid,
-            entry,
+        }
+        const reconciled = confirmedWorkloadMembers({
+          pids: snapshot.pids,
+          confirmedPids: confirmedInPlace,
+          table,
+          rootPid: root,
+        });
+        if (pendingListenerPort !== undefined) {
+          try {
+            const discovery = await discoverServerListener(
+              pendingListenerPort,
+              root,
+              reconciled.table,
+              deadline
+            );
+            if (discovery.identities.length > 0) {
+              recordServerIdentities(discovery.identities);
+              pendingListenerPort = undefined;
+            } else if (discovery.rootOwnsListener) {
+              pendingListenerPort = undefined;
+            } else {
+              reportListenerUnrecorded();
+            }
+          } catch (error) {
+            reportListenerUnrecorded();
+            throw error;
+          }
+        }
+        ({ serverPids, toolPids } = classifyWorkloadMembers(
+          reconciled.pids,
+          reconciled.table,
+          root,
+          serverIdentities
+        ));
+        const membersFor = (name: string): Set<number> =>
+          confirmed.membership.get(path.normalize(path.join(groupReference, name))) ??
+          new Set<number>();
+        const migrateInto = async (
+          pids: number[],
+          members: Set<number>,
+          procs: number,
+          reference: string,
+          oomScoreAdj: string
+        ): Promise<number> =>
+          migrateWorkloadProcesses({
+            pids,
+            table: reconciled.table,
+            members,
             procRoot: '/proc',
-            write: value => writeSync(procs, String(value), 0, 'utf8'),
-            confirmMembership: async () => {
-              const after = new Set(
-                parsePids(await readText(path.join(reference, 'cgroup.procs'), deadline))
-              );
-              return after.has(pid);
+            write: pid => writeSync(procs, String(pid), 0, 'utf8'),
+            readMembers: async () =>
+              parsePids(await readText(path.join(reference, 'cgroup.procs'), deadline)),
+            oomScoreAdj,
+            check: () => deadline.check(),
+            onProtectionFailure: () => {
+              workloadReporter?.emit(scopeId, {
+                phase: 'failed',
+                workloadPhase: 'protection',
+                workloadFailure: 'oom_score_write_failed',
+              });
+            },
+            onMigrationFailure: (_pid, outcome) => {
+              workloadReporter?.emit(scopeId, {
+                phase: 'failed',
+                workloadPhase: 'migration',
+                workloadFailure: outcome,
+              });
             },
           });
-          if (outcome === 'migrated') {
-            moved += 1;
-            continue;
-          }
+        const serverMembers = membersFor(WORKLOAD_SERVER_NAME);
+        const toolsMembers = membersFor(WORKLOAD_TOOLS_NAME);
+        migrated =
+          (await migrateInto(
+            serverPids,
+            serverMembers,
+            managed.serverProcs,
+            managed.serverReference,
+            KILO_OOM_SCORE_ADJ
+          )) +
+          (await migrateInto(
+            toolPids,
+            toolsMembers,
+            managed.toolsProcs,
+            managed.toolsReference,
+            TOOL_OOM_SCORE_ADJ
+          ));
+        if (migrated > 0) {
           workloadReporter?.emit(scopeId, {
-            phase: 'failed',
+            phase: 'completed',
             workloadPhase: 'migration',
-            workloadFailure: outcome,
+            migratedCount: migrated,
           });
         }
-        return moved;
-      };
-      const serverMembers = new Set(
-        parsePids(await readText(path.join(managed.serverReference, 'cgroup.procs'), deadline))
-      );
-      const toolsMembers = new Set(
-        parsePids(await readText(path.join(managed.toolsReference, 'cgroup.procs'), deadline))
-      );
-      const migrated =
-        (await migrateInto(
-          serverPids,
-          serverMembers,
-          managed.serverProcs,
-          managed.serverReference,
-          KILO_OOM_SCORE_ADJ
-        )) +
-        (await migrateInto(
-          toolPids,
-          toolsMembers,
-          managed.toolsProcs,
-          managed.toolsReference,
-          TOOL_OOM_SCORE_ADJ
-        ));
-      if (migrated > 0) {
+      } catch {
         workloadReporter?.emit(scopeId, {
-          phase: 'completed',
+          phase: 'failed',
           workloadPhase: 'migration',
-          migratedCount: migrated,
+          workloadFailure: 'unavailable',
         });
+        return;
       }
-      const stats = readWorkloadStats(group.reference);
-      const toolStats = readWorkloadStats(managed.toolsReference);
-      const serverStats = readWorkloadStats(managed.serverReference);
+      const sweepStats = await deadline.wait(signal =>
+        readManagedSweepStats({
+          parentReference: groupReference,
+          toolsReference: managed.toolsReference,
+          serverReference: managed.serverReference,
+          signal,
+        })
+      );
+      const stats = sweepStats.parent;
+      const toolStats = sweepStats.tools;
+      const serverStats = sweepStats.server;
       if (placement !== undefined) {
         workloadSnapshot = {
           scopeId,
@@ -921,28 +1173,60 @@ export function createOwnedProcessScope(placement?: WorkloadPlacement): OwnedPro
         limitBytes: activePlacement?.aggregateMaxBytes,
         state: statsEmission,
       });
-      statsEmission = decision.state;
-      if (!decision.emit) return;
-      workloadReporter?.emit(scopeId, {
-        phase: 'completed',
-        workloadPhase: 'stats',
-        toolCount: toolPids.length,
-        serverCount: serverPids.length,
-        migratedCount: migrated,
-        cpuController: managed.cpuController,
-        ...workloadStatsFields({ parent: stats, tools: toolStats, server: serverStats }),
+      await runWorkloadStatsEmission({
+        decision,
+        commit: state => {
+          statsEmission = state;
+        },
+        complete: () =>
+          deadline.wait(signal =>
+            completeManagedEmissionStats({
+              parentReference: groupReference,
+              toolsReference: managed.toolsReference,
+              serverReference: managed.serverReference,
+              stats: sweepStats,
+              signal,
+            })
+          ),
+        deliver: emissionStats => {
+          workloadReporter?.emit(scopeId, {
+            phase: 'completed',
+            workloadPhase: 'stats',
+            toolCount: toolPids.length,
+            serverCount: serverPids.length,
+            migratedCount: migrated,
+            cpuController: managed.cpuController,
+            ...workloadStatsFields(emissionStats),
+          });
+        },
       });
     } catch {
-      workloadReporter?.emit(path.basename(group.directory), {
-        phase: 'failed',
-        workloadPhase: 'migration',
-        workloadFailure: 'unavailable',
-      });
+      // Stats are best-effort observation after migration completed, so a
+      // deadline expiry or stop() cancellation is not a migration failure.
     } finally {
-      sweeping = false;
       observations.delete(deadline);
       deadline.close();
     }
+  };
+
+  const sweepManaged = (): Promise<void> => {
+    if (sealed || removed || stopped || !group?.managed) return Promise.resolve();
+    if (sweepPromise !== undefined) {
+      sweepRequested = true;
+      return sweepPromise;
+    }
+    const run = (async () => {
+      try {
+        do {
+          sweepRequested = false;
+          await runManagedSweep();
+        } while (sweepRequested && !sealed && !removed && !stopped);
+      } finally {
+        sweepPromise = undefined;
+      }
+    })();
+    sweepPromise = run;
+    return run;
   };
 
   const startSweep = (): void => {
@@ -951,7 +1235,52 @@ export function createOwnedProcessScope(placement?: WorkloadPlacement): OwnedPro
     sweepTimer.unref?.();
   };
 
-  const verify = async (allowBaseline: boolean, deadline: Deadline): Promise<boolean> => {
+  const recordServerListener = async (port: number, signal?: AbortSignal): Promise<void> => {
+    if (process.platform !== 'linux' || !group || removed || stopped || sealed) return;
+    if (signal?.aborted) signal.throwIfAborted();
+    pendingListenerPort = port;
+    const deadline = createDeadline(Date.now() + OBSERVATION_TIMEOUT_MS);
+    observations.add(deadline);
+    const onAbort = (): void => deadline.shorten(Date.now());
+    signal?.addEventListener('abort', onAbort, { once: true });
+    let identitiesRecorded = false;
+    try {
+      const rootPid = [...children].find(live)?.process.pid;
+      if (rootPid === undefined) {
+        reportListenerUnrecorded();
+        return;
+      }
+      const snapshot = await snapshotCgroup(group, deadline);
+      const table = await readProcessEntries('/proc', [...snapshot.pids, rootPid]);
+      if (!table.has(rootPid)) {
+        reportListenerUnrecorded();
+        return;
+      }
+      const discovery = await discoverServerListener(port, rootPid, table, deadline);
+      if (discovery.identities.length > 0) {
+        const added = recordServerIdentities(discovery.identities);
+        pendingListenerPort = undefined;
+        identitiesRecorded = true;
+        if (added && !removed && !stopped && !sealed) {
+          await deadline.wait(() => sweepManaged());
+        }
+      } else if (discovery.rootOwnsListener) {
+        pendingListenerPort = undefined;
+        identitiesRecorded = true;
+      } else {
+        reportListenerUnrecorded();
+      }
+    } catch {
+      signal?.throwIfAborted();
+      if (!identitiesRecorded) reportListenerUnrecorded();
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
+      observations.delete(deadline);
+      deadline.close();
+    }
+  };
+
+  const verify = async (deadline: Deadline): Promise<boolean> => {
     try {
       deadline.check();
       if (!used || removed || stopped) return true;
@@ -963,27 +1292,12 @@ export function createOwnedProcessScope(placement?: WorkloadPlacement): OwnedPro
       );
       await assertDirectory(observed, deadline);
       if (populated === 0) return ![...children].some(live);
-      if (!allowBaseline || baseline.size === 0) {
-        if (allowBaseline || [...children].some(live)) return false;
-        for (const pid of (await snapshotCgroup(observed, deadline)).pids) {
-          const { state } = processIdentity(pid, await readText(`/proc/${pid}/stat`, deadline));
-          if (isLiveProcessState(state)) return false;
-        }
-        return true;
-      }
-      const identities = new Set<string>();
+      if ([...children].some(live)) return false;
       for (const pid of (await snapshotCgroup(observed, deadline)).pids) {
-        const { identity } = processIdentity(pid, await readText(`/proc/${pid}/stat`, deadline));
-        if (!baseline.has(identity)) return false;
-        identities.add(identity);
+        const { state } = processIdentity(pid, await readText(`/proc/${pid}/stat`, deadline));
+        if (isLiveProcessState(state)) return false;
       }
-      await assertDirectory(observed, deadline);
-      return (
-        identities.size > 0 &&
-        [...children]
-          .filter(live)
-          .every(child => child.identity !== undefined && identities.has(child.identity))
-      );
+      return true;
     } catch {
       return false;
     }
@@ -1015,7 +1329,10 @@ export function createOwnedProcessScope(placement?: WorkloadPlacement): OwnedPro
   };
 
   const capturePreSpawnIdentities = async (): Promise<boolean> => {
-    if (process.platform !== 'linux' || used || children.size > 0 || sealed) return false;
+    if (!subreaperHeld && acquireChildSubreaper()) {
+      subreaperHeld = true;
+      subreaperAcquired = true;
+    }
     preSpawnIdentities.clear();
     preSpawnCaptured = false;
     try {
@@ -1024,11 +1341,15 @@ export function createOwnedProcessScope(placement?: WorkloadPlacement): OwnedPro
         readdir: () => readdir('/proc'),
         readFile: file => readFile(file, 'utf8'),
       });
-      if (identities.length === 0) return false;
+      if (identities.length === 0) {
+        releaseSubreaper();
+        return false;
+      }
       for (const identity of identities) preSpawnIdentities.add(identity.identity);
       preSpawnCaptured = true;
       return true;
     } catch {
+      releaseSubreaper();
       return false;
     }
   };
@@ -1067,6 +1388,72 @@ export function createOwnedProcessScope(placement?: WorkloadPlacement): OwnedPro
     }
   };
 
+  const liveCgroupMembers = async (
+    observed: Cgroup,
+    deadline: Deadline
+  ): Promise<CgroupMember[]> => {
+    const snapshot = await snapshotCgroup(observed, deadline);
+    const directoryForPid = new Map<number, string>();
+    for (const directory of snapshot.directories) {
+      for (const pid of directory.pids) directoryForPid.set(pid, directory.path);
+    }
+    const live: CgroupMember[] = [];
+    for (const pid of snapshot.pids) {
+      try {
+        const identity = processIdentity(pid, await readText(`/proc/${pid}/stat`, deadline));
+        const directory = directoryForPid.get(pid);
+        if (isLiveProcessState(identity.state) && directory !== undefined) {
+          live.push({ identity, directory });
+        }
+      } catch (error) {
+        deadline.check();
+        if (isDefinitelyGone(error)) continue;
+        throw error;
+      }
+    }
+    return live;
+  };
+
+  const signalCgroupMembers = async (
+    observed: Cgroup,
+    signal: NodeJS.Signals,
+    deadline: Deadline
+  ): Promise<void> => {
+    for (const member of await liveCgroupMembers(observed, deadline)) {
+      const pid = member.identity.pid;
+      deadline.check();
+      try {
+        const fresh = processIdentity(pid, await readText(`/proc/${pid}/stat`, deadline));
+        if (fresh.identity !== member.identity.identity || !isLiveProcessState(fresh.state)) {
+          continue;
+        }
+        const members = parsePids(
+          await readText(path.join(member.directory, 'cgroup.procs'), deadline)
+        );
+        if (!members.includes(pid)) continue;
+        deadline.check();
+        process.kill(pid, signal);
+      } catch (error) {
+        deadline.check();
+        if (isDefinitelyGone(error)) continue;
+        console.warn('Owned process cgroup signal failed; cleanup requires verification');
+      }
+    }
+  };
+
+  const killCgroup = async (observed: Cgroup, deadline: Deadline): Promise<void> => {
+    if (observed.kill === undefined) return;
+    try {
+      await assertDirectory(observed, deadline);
+      deadline.check();
+      if (!removed && observed.descriptors.includes(observed.kill)) {
+        writeSync(observed.kill, '1', 0, 'utf8');
+      }
+    } catch {
+      console.warn('Owned process cgroup kill failed; using verified child signals');
+    }
+  };
+
   const scope: OwnedProcessScope = {
     spawn(command, args, options) {
       if (sealed) throw new Error('Owned process admission is closed');
@@ -1075,7 +1462,9 @@ export function createOwnedProcessScope(placement?: WorkloadPlacement): OwnedPro
       }
       if (!attempted) {
         attempted = true;
-        group = activePlacement ? createManagedCgroup(activePlacement) : createCgroup();
+        group = activePlacement
+          ? createCgroup(activePlacement)
+          : (dependencies?.createGroup ?? createCgroup)();
         const protection = group?.managed?.serverProtection;
         if (group && protection) {
           workloadReporter?.emit(
@@ -1196,79 +1585,26 @@ export function createOwnedProcessScope(placement?: WorkloadPlacement): OwnedPro
       startSweep();
       return record.process;
     },
-    observeChild(child) {
-      const record = [...children].find(candidate => candidate.process === child);
-      if (!record) return undefined;
-      return {
-        observe(deadlineAt = Date.now() + OBSERVATION_TIMEOUT_MS) {
-          const deadline = createDeadline(deadlineAt);
-          observations.add(deadline);
-          return (async (): Promise<DirectProcessState> => {
-            if (record.exited || record.process.pid === undefined) return 'absent';
-            const pid = record.process.pid;
-            if (process.platform !== 'linux') {
-              try {
-                process.kill(pid, 0);
-                return classifyDirectProcessState({
-                  exited: false,
-                  pid,
-                  platform: process.platform,
-                  storedIdentity: record.identity,
-                });
-              } catch (error) {
-                return classifyDirectProcessState({
-                  exited: false,
-                  pid,
-                  platform: process.platform,
-                  storedIdentity: record.identity,
-                  probeError: error as NodeJS.ErrnoException,
-                });
-              }
-            }
-            try {
-              const text = await readText(`/proc/${pid}/stat`, deadline);
-              return classifyDirectProcessState({
-                exited: false,
-                pid,
-                platform: process.platform,
-                storedIdentity: record.identity,
-                statText: text,
-              });
-            } catch (error) {
-              return classifyDirectProcessState({
-                exited: false,
-                pid,
-                platform: process.platform,
-                storedIdentity: record.identity,
-                probeError: error as NodeJS.ErrnoException,
-              });
-            }
-          })().finally(() => {
-            observations.delete(deadline);
-            deadline.close();
-          });
-        },
-      };
-    },
     // Call only after stop() has settled; it releases streams for an unproven scope.
     releaseAbandoned() {
       if (stopped || removed || abandoned) return;
       abandoned = true;
       stopSweep();
+      releaseSubreaper();
       for (const child of children) releaseChildStreams(child);
       if (group) closeDescriptors(group.descriptors);
     },
     run: operation => current.run(scope, operation),
     observesOccupancy: occupancyObservable,
+    recordServerListener: (port, signal) => recordServerListener(port, signal),
     latestSnapshot: () => workloadSnapshot,
-    seal() {
-      sealed = true;
-    },
     dispose() {
       sealed = true;
       stopSweep();
-      if (removed) return true;
-      if (stopped) return true;
+      if (removed || stopped) {
+        releaseSubreaper();
+        return true;
+      }
       if (abandoned) return false;
       if (used && (!occupancyObservable() || [...children].some(live))) return false;
       if (
@@ -1278,72 +1614,29 @@ export function createOwnedProcessScope(placement?: WorkloadPlacement): OwnedPro
         return false;
       removed = true;
       children.clear();
+      releaseSubreaper();
       return true;
     },
     captureSpawnBaseline() {
-      return capturePreSpawnIdentities();
-    },
-    async captureBaseline(allowed, deadlineAt = Date.now() + OBSERVATION_TIMEOUT_MS) {
-      baseline.clear();
-      const deadline = createDeadline(Math.min(deadlineAt, stopDeadline?.deadlineAt ?? Infinity));
-      observations.add(deadline);
-      try {
-        const observed = occupancyGroup();
-        if (!observed || sealed) return;
-        const entries: (ProcessIdentity & { allowed: boolean })[] = [];
-        for (const pid of (await snapshotCgroup(observed, deadline)).pids) {
-          const before = processIdentity(pid, await readText(`/proc/${pid}/stat`, deadline));
-          const argv = (await readText(`/proc/${pid}/cmdline`, deadline))
-            .split('\0')
-            .filter(Boolean);
-          const after = processIdentity(pid, await readText(`/proc/${pid}/stat`, deadline));
-          if (before.identity !== after.identity || before.parent !== after.parent) {
-            throw new Error('Native process identity changed');
-          }
-          entries.push({ ...after, allowed: allowed(argv) });
-        }
-        const roots = [...children].filter(live);
-        const root = roots[0];
-        if (roots.length !== 1 || !root) {
-          throw new Error('Native process ownership is ambiguous');
-        }
-        if (entries.find(entry => entry.pid === root.process.pid)?.identity !== root.identity) {
-          contained = false;
-          if (placement) placement.writerContainmentLost = true;
-          throw new Error('Native process containment changed');
-        }
-        let pid = root.process.pid;
-        const captured = new Set<string>();
-        while (pid !== undefined) {
-          const entry = entries.find(entry => entry.pid === pid);
-          if (!entry?.allowed || captured.has(entry.identity)) {
-            throw new Error('Native process identity unavailable');
-          }
-          captured.add(entry.identity);
-          const descendants = entries.filter(
-            candidate => candidate.parent === pid && candidate.allowed
-          );
-          if (descendants.length > 1) throw new Error('Native process ownership is ambiguous');
-          pid = descendants[0]?.pid;
-        }
-        deadline.check();
-        if (!sealed) {
-          for (const identity of captured) baseline.add(identity);
-        }
-      } catch {
-        baseline.clear();
-      } finally {
-        observations.delete(deadline);
-        deadline.close();
+      if (process.platform !== 'linux' || used || children.size > 0 || sealed) {
+        return Promise.resolve(false);
       }
+      if (spawnBaselineCapture) return spawnBaselineCapture;
+      const capture = capturePreSpawnIdentities();
+      spawnBaselineCapture = capture;
+      const clear = (): void => {
+        if (spawnBaselineCapture === capture) spawnBaselineCapture = undefined;
+      };
+      void capture.then(clear, clear);
+      return capture;
     },
-    async verify(allowBaseline = false, deadlineAt = Date.now() + OBSERVATION_TIMEOUT_MS) {
+    async verify(deadlineAt = Date.now() + OBSERVATION_TIMEOUT_MS) {
       if (stopped || removed || !used) return true;
       if (stopping && stopResult !== false) return false;
       const deadline = createDeadline(deadlineAt);
       observations.add(deadline);
       try {
-        return await verify(allowBaseline, deadline);
+        return await verify(deadline);
       } catch {
         return false;
       } finally {
@@ -1363,7 +1656,7 @@ export function createOwnedProcessScope(placement?: WorkloadPlacement): OwnedPro
       stopDeadline = deadline;
       let deathProven = false;
       const run = async (): Promise<boolean> => {
-        if (await verify(false, deadline)) {
+        if (await verify(deadline)) {
           deathProven = true;
           return true;
         }
@@ -1372,21 +1665,11 @@ export function createOwnedProcessScope(placement?: WorkloadPlacement): OwnedPro
           const graceMs = Math.min(250, Math.max(0, (deadline.deadlineAt - Date.now()) / 2));
           await deadline.wait(signal => delay(graceMs, undefined, { signal }));
         }
-        if (group?.kill !== undefined) {
-          try {
-            await assertDirectory(group, deadline);
-            deadline.check();
-            if (!removed && group.descriptors.includes(group.kill)) {
-              writeSync(group.kill, '1', 0, 'utf8');
-            }
-          } catch {
-            console.warn('Owned process cgroup kill failed; using verified child signals');
-          }
-        }
+        if (group) await killCgroup(group, deadline);
         await signalChildren('SIGKILL', deadline);
         if (!occupancyObservable()) return false;
         while (true) {
-          if (await verify(false, deadline)) {
+          if (await verify(deadline)) {
             deathProven = true;
             return true;
           }
@@ -1419,7 +1702,10 @@ export function createOwnedProcessScope(placement?: WorkloadPlacement): OwnedPro
           stopResult = result;
           return result;
         })
-        .finally(() => deadline.close());
+        .finally(() => {
+          deadline.close();
+          releaseSubreaper();
+        });
       return stopping;
     },
     stopSpawned(deadlineAt) {
@@ -1435,14 +1721,33 @@ export function createOwnedProcessScope(placement?: WorkloadPlacement): OwnedPro
       const run = async (): Promise<boolean> => {
         if (!used) return true;
         if (!preSpawnCaptured) return false;
+        const observed = occupancyGroup();
+        // A delegated cgroup does not prevent a member from moving to a writable
+        // parent cgroup, so the child subreaper is the only reliable guarantee.
+        const failClosed = !subreaperAcquired && selfHasIntermediateAncestor();
         await signalUnbaselinedProcesses('SIGTERM', deadline);
-        if ((await unbaselinedProcesses(deadline)).length > 0) {
+        if (group) await signalCgroupMembers(group, 'SIGTERM', deadline);
+        const pending =
+          (await unbaselinedProcesses(deadline)).length > 0 ||
+          (group !== undefined && (await liveCgroupMembers(group, deadline)).length > 0);
+        if (pending) {
           const graceMs = Math.min(250, Math.max(0, (deadline.deadlineAt - Date.now()) / 2));
           await deadline.wait(signal => delay(graceMs, undefined, { signal })).catch(() => false);
         }
+        if (group) await killCgroup(group, deadline);
         await signalUnbaselinedProcesses('SIGKILL', deadline);
+        if (group) await signalCgroupMembers(group, 'SIGKILL', deadline);
         while (true) {
-          if ((await unbaselinedProcesses(deadline)).length === 0) return true;
+          const descendants = await unbaselinedProcesses(deadline);
+          const cgroupLive =
+            group !== undefined && (await liveCgroupMembers(group, deadline)).length > 0;
+          const containedEmpty = observed === undefined || (await verify(deadline));
+          if (descendants.length === 0 && !cgroupLive && containedEmpty) return !failClosed;
+          if (descendants.length > 0) await signalUnbaselinedProcesses('SIGKILL', deadline);
+          if (group) {
+            await killCgroup(group, deadline);
+            if (cgroupLive) await signalCgroupMembers(group, 'SIGKILL', deadline);
+          }
           await deadline.wait(signal => delay(25, undefined, { signal }));
         }
       };
@@ -1467,7 +1772,10 @@ export function createOwnedProcessScope(placement?: WorkloadPlacement): OwnedPro
           stopResult = result;
           return result;
         })
-        .finally(() => deadline.close());
+        .finally(() => {
+          deadline.close();
+          releaseSubreaper();
+        });
       return stopping;
     },
   };

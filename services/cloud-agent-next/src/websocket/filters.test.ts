@@ -139,6 +139,35 @@ describe('WebSocket Filters', () => {
       expect(filters.endTime).toBe(2000);
     });
 
+    it('parses ISO 8601 startTime and endTime', () => {
+      const url = new URL(
+        'https://example.com/stream?startTime=2024-01-15T10:30:00Z&endTime=2024-01-16T10:30:00Z'
+      );
+      const filters = parseStreamFilters(url, sessionId);
+
+      expect(filters.startTime).toBe(Date.parse('2024-01-15T10:30:00Z'));
+      expect(filters.endTime).toBe(Date.parse('2024-01-16T10:30:00Z'));
+    });
+
+    it.each(['2x', '9007199254740992', 'invalid', ''])(
+      'ignores invalid timestamp filter %j',
+      value => {
+        const url = new URL(`https://example.com/stream?startTime=${value}&endTime=${value}`);
+        const filters = parseStreamFilters(url, sessionId);
+
+        expect(filters.startTime).toBeUndefined();
+        expect(filters.endTime).toBeUndefined();
+      }
+    );
+
+    it('parses zero and negative integer timestamps', () => {
+      const url = new URL('https://example.com/stream?startTime=0&endTime=-1000');
+      const filters = parseStreamFilters(url, sessionId);
+
+      expect(filters.startTime).toBe(0);
+      expect(filters.endTime).toBe(-1000);
+    });
+
     it('should parse all filters together', () => {
       const url = new URL(
         'https://example.com/stream?fromId=100&executionIds=exc_1,exc_2&eventTypes=output&startTime=1000&endTime=2000'

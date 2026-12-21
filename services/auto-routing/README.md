@@ -161,8 +161,8 @@ The old reader selector no longer takes effect. Keep the scoped STS route authen
 Re-admitting the shared key needs a rollback on both sides, and the `INTERNAL_API_SECRET` grant
 restored in `services/sts/policy/auto-routing.yaml` and deployed first: the reader reads every
 secret over STS, and the retained Secrets Store binding does not serve those arms.
-`STS_ENVIRONMENT=production` ignores `WEB_INTERNAL_AUTH`, which governs local development only,
-so that edge needs a sender deployment that reads the key again plus a receiver that admits it:
+`STS_ENVIRONMENT=production` always sends STS to the web app, so that edge needs a sender
+deployment that reads the key again plus a receiver that admits it:
 the web usage route and the benchmark Worker are STS-only in production.
 The production Gateway accepts only STS for the denied-models lookup.
 

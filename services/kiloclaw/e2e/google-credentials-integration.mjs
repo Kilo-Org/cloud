@@ -212,17 +212,15 @@ if (checkDbConnection()) {
   console.log(`   Ensure Postgres is running at ${DATABASE_URL}`);
 }
 
-bold('1. Public key endpoint');
+bold('1. Retired public key endpoint');
 
 if (dbConnected) {
   JWT = await generateJwt(USER_ID);
 
-  const { status: pubKeyStatus, json: pubKeyJson } = await jwtGet('/api/admin/public-key');
-  assertEq('GET /api/admin/public-key returns 200', 200, pubKeyStatus);
-  assertNotEmpty('Response contains a public key', pubKeyJson?.publicKey);
-  assertEq('Public key is valid PEM', true, pubKeyJson?.publicKey?.includes('BEGIN PUBLIC KEY'));
+  const { status: pubKeyStatus } = await jwtGet('/api/admin/public-key');
+  assertEq('GET /api/admin/public-key returns 410 Gone', 410, pubKeyStatus);
 } else {
-  bold('1. Public key endpoint — SKIPPED (no DB for JWT)');
+  bold('1. Retired public key endpoint — SKIPPED (no DB for JWT)');
 }
 
 bold(`2. Provision test instance (userId=${USER_ID})`);
@@ -287,45 +285,22 @@ const { json: statusAfterClear } = await internalGet(`/api/platform/status?userI
 assertEq('GET status shows googleConnected=false', false, statusAfterClear?.googleConnected);
 
 if (dbConnected) {
-  bold('5. User-facing routes (JWT auth)');
+  bold('5. Retired user-facing routes (JWT auth -> 410 Gone)');
 
   assertNotEmpty('JWT generated', JWT);
 
-  const { status: authCode, json: authJson } = await jwtGet('/api/admin/google-credentials');
-  assertEq('Auth check returns 200', 200, authCode);
-  assertEq('Auth check returns googleConnected field', false, authJson?.googleConnected);
+  const { status: getStatus } = await jwtGet('/api/admin/google-credentials');
+  assertEq('GET /api/admin/google-credentials returns 410 Gone', 410, getStatus);
 
-  const { json: storeJwt } = await jwtPost('/api/admin/google-credentials', {
+  const { status: postStatus } = await jwtPost('/api/admin/google-credentials', {
     googleCredentials: DUMMY_CREDS,
   });
-  assertEq(
-    'POST /api/admin/google-credentials returns googleConnected=true',
-    true,
-    storeJwt?.googleConnected
-  );
+  assertEq('POST /api/admin/google-credentials returns 410 Gone', 410, postStatus);
 
-  const { json: statusJwt } = await internalGet(`/api/platform/status?userId=${USER_ID}`);
-  assertEq(
-    'Status confirms googleConnected=true after JWT store',
-    true,
-    statusJwt?.googleConnected
-  );
-
-  const { json: clearJwt } = await jwtDelete('/api/admin/google-credentials');
-  assertEq(
-    'DELETE /api/admin/google-credentials returns googleConnected=false',
-    false,
-    clearJwt?.googleConnected
-  );
-
-  const { json: statusJwt2 } = await internalGet(`/api/platform/status?userId=${USER_ID}`);
-  assertEq(
-    'Status confirms googleConnected=false after JWT clear',
-    false,
-    statusJwt2?.googleConnected
-  );
+  const { status: deleteStatus } = await jwtDelete('/api/admin/google-credentials');
+  assertEq('DELETE /api/admin/google-credentials returns 410 Gone', 410, deleteStatus);
 } else {
-  bold('5. User-facing routes (JWT auth) — SKIPPED (no DB)');
+  bold('5. Retired user-facing routes (JWT auth) — SKIPPED (no DB)');
 }
 
 bold('6. Validation: bad input rejected');

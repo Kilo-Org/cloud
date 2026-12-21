@@ -3,6 +3,7 @@ import {
   ListFindingsInputSchema,
   SaveSecurityConfigInputSchema,
   SetEnabledInputSchema,
+  StartAnalysisInputSchema,
 } from './schemas';
 
 const SLA_FIELDS = ['slaCriticalDays', 'slaHighDays', 'slaMediumDays', 'slaLowDays'] as const;
@@ -101,6 +102,23 @@ describe('SetEnabledInputSchema repository selection', () => {
     });
 
     expect(parsed.success).toBe(true);
+  });
+});
+
+describe('StartAnalysisInputSchema', () => {
+  it('keeps the flat public shape and validation', () => {
+    const parsed = StartAnalysisInputSchema.safeParse({
+      findingId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      model: 'model/a',
+      triageModel: 'model/b',
+      analysisModel: 'model/c',
+      forceSandbox: true,
+      retrySandboxOnly: false,
+      restartActive: true,
+    });
+
+    expect(parsed.success).toBe(true);
+    expect(StartAnalysisInputSchema.safeParse({ findingId: 'not-a-uuid' }).success).toBe(false);
   });
 });
 

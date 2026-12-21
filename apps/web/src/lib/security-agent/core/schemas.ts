@@ -3,6 +3,10 @@ import {
   SecurityNotificationSeveritySchema,
   SecurityNotificationWarningDaysSchema,
 } from '@kilocode/worker-utils/security-notification-policy';
+import {
+  ManualAnalysisRequestedModelsSchema,
+  ManualAnalysisStartRequestSchema,
+} from '@kilocode/sts-contracts';
 
 // 'closed' is a UI-only filter that maps to status IN ('fixed', 'ignored').
 export const SecurityFindingStatusSchema = z.enum(['open', 'fixed', 'ignored', 'closed']);
@@ -179,14 +183,17 @@ export const AnalysisResponseLegacySchema = z.object({
   modelUsed: z.string().optional(),
 });
 
+const startAnalysisRequestShape = ManualAnalysisStartRequestSchema.shape;
+const requestedModelsShape = ManualAnalysisRequestedModelsSchema.shape;
+
 export const StartAnalysisInputSchema = z.object({
-  findingId: z.string().uuid(),
-  model: z.string().optional(),
-  triageModel: z.string().optional(),
-  analysisModel: z.string().optional(),
-  forceSandbox: z.boolean().optional(),
-  retrySandboxOnly: z.boolean().optional(),
-  restartActive: z.boolean().optional(),
+  findingId: startAnalysisRequestShape.findingId,
+  model: requestedModelsShape.model,
+  triageModel: requestedModelsShape.triageModel,
+  analysisModel: requestedModelsShape.analysisModel,
+  forceSandbox: startAnalysisRequestShape.forceSandbox,
+  retrySandboxOnly: startAnalysisRequestShape.retrySandboxOnly,
+  restartActive: startAnalysisRequestShape.restartActive,
 });
 
 export const StartRemediationInputSchema = z.object({

@@ -1,6 +1,11 @@
 import 'server-only';
 import { TRPCError } from '@trpc/server';
-import { STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL } from '@kilocode/sts-contracts';
+import {
+  MANUAL_ANALYSIS_ROUTING_DISABLED_ERROR,
+  MANUAL_ANALYSIS_START_ROUTE_PATH,
+  STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL,
+  type ManualAnalysisStartRequest,
+} from '@kilocode/sts-contracts';
 import {
   SECURITY_AUTO_ANALYSIS_WORKER_SENDER,
   postSecurityWorkerRoute,
@@ -9,18 +14,8 @@ import {
 import { SECURITY_ANALYSIS_REJECTED_MESSAGE } from '@kilocode/app-shared/security-agent';
 import type { SecurityReviewOwner } from '../core/types';
 
-type ManualAnalysisStartParams = {
-  findingId: string;
+type ManualAnalysisStartParams = Omit<ManualAnalysisStartRequest, 'owner' | 'schemaVersion'> & {
   owner: SecurityReviewOwner;
-  actorUserId: string;
-  requestedModels?: {
-    model?: string;
-    triageModel?: string;
-    analysisModel?: string;
-  };
-  forceSandbox?: boolean;
-  retrySandboxOnly?: boolean;
-  restartActive?: boolean;
 };
 
 type ManualAnalysisResponse = {
@@ -29,13 +24,6 @@ type ManualAnalysisResponse = {
   commandId?: string;
   error?: string;
 };
-
-/**
- * The Worker's known pre-enqueue disabled-routing error body (a 503, returned
- * before the command row is created), which is therefore a definitive
- * rejection rather than ambiguous transport.
- */
-const DISABLED_ROUTING_ERROR = 'Manual analysis Worker routing is disabled';
 
 export async function submitManualAnalysisStart(
   params: ManualAnalysisStartParams
@@ -46,19 +34,10 @@ export async function submitManualAnalysisStart(
   // secret, or an STS token) is checked there, inside the same budget.
   const { response, body } = await postSecurityWorkerRoute({
     worker: SECURITY_AUTO_ANALYSIS_WORKER_SENDER,
-    path: '/internal/manual-analysis-start',
+    path: MANUAL_ANALYSIS_START_ROUTE_PATH,
     service: 'analysis',
     scope: STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL,
-    body: {
-      schemaVersion: 1,
-      findingId: params.findingId,
-      owner: params.owner,
-      actorUserId: params.actorUserId,
-      requestedModels: params.requestedModels,
-      forceSandbox: params.forceSandbox,
-      retrySandboxOnly: params.retrySandboxOnly,
-      restartActive: params.restartActive,
-    },
+    body: { schemaVersion: 1, ...params },
   });
   const workerBody = body as ManualAnalysisResponse | undefined;
 
@@ -71,7 +50,7 @@ export async function submitManualAnalysisStart(
       status: response.status,
       body: workerBody,
       service: 'analysis',
-      disabledRoutingError: DISABLED_ROUTING_ERROR,
+      disabledRoutingError: MANUAL_ANALYSIS_ROUTING_DISABLED_ERROR,
       rejectionMessage: SECURITY_ANALYSIS_REJECTED_MESSAGE,
       ambiguousMessage: `Security analysis Worker request failed with ${response.status}. Try again.`,
       mapAuthRejectionToNotConfigured: true,

@@ -7,7 +7,11 @@ import {
 import { getWorkerDb } from '@kilocode/db/client';
 import { INTERNAL_CALLER_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { verifyCallbackToken } from '@kilocode/worker-utils';
-import { STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL } from '@kilocode/sts-contracts';
+import {
+  MANUAL_ANALYSIS_ROUTING_DISABLED_ERROR,
+  MANUAL_ANALYSIS_START_ROUTE_PATH,
+  STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL,
+} from '@kilocode/sts-contracts';
 import {
   createInternalServiceReceiver,
   type InternalRouteContract,
@@ -201,12 +205,9 @@ async function handleFetch(request: Request, env: Env, ctx?: ExecutionContext): 
     if (metadata !== null) return metadata;
   }
 
-  if (request.method === 'POST' && url.pathname === '/internal/manual-analysis-start') {
+  if (request.method === 'POST' && url.pathname === MANUAL_ANALYSIS_START_ROUTE_PATH) {
     if (env.MANUAL_ANALYSIS_COMMAND_ROUTING_ENABLED === 'false') {
-      return Response.json(
-        { error: 'Manual analysis Worker routing is disabled' },
-        { status: 503 }
-      );
+      return Response.json({ error: MANUAL_ANALYSIS_ROUTING_DISABLED_ERROR }, { status: 503 });
     }
     const refusal = await webInternalRefusal(request, env, ctx, WEB_ROUTES.manualAnalysisStart);
     if (refusal !== null) return refusal;

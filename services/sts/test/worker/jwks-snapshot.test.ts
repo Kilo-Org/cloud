@@ -16,6 +16,7 @@ import {
   JWKS_SNAPSHOT_LIFETIME_MS,
   JWKS_SNAPSHOT_PATH,
   parseJwksSnapshotPins,
+  signJwksSnapshot,
   verifyJwksSnapshot,
   type JwksSnapshotPayload,
 } from '../../src/jwks-snapshot';
@@ -480,9 +481,9 @@ describe('signed key-set snapshot', () => {
         revoked: [],
         jwks: { keys: [] },
       },
-      edPair.privateKey
+      pqPair.privateKey
     );
-    const badLifetime = await verifyJwksSnapshot(badLifetimeJws, pins, {
+    const badLifetime = await verifyJwksSnapshot(badLifetimeJws, pins!, {
       issuer: config.issuer,
       nowMs: futureNow,
     });

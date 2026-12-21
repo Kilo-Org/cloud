@@ -364,27 +364,18 @@ describe('OrganizationRequestLogsScreen', () => {
     const buttons = renderer.root.findAllByType('Button');
     const older = buttons.find(node => node.props.accessibilityLabel === 'Older hour');
     expect(older).toBeDefined();
-    // Drive the window to the bound one step at a time: the oldest reachable
-    // window end is one hour inside the age bound, so the loop needs the
-    // full history of hours. Each act flushes one batch of updates through
-    // React's scheduler.
-    const BATCH = 1000;
-    const maxSteps = HISTORY_DAYS * 24;
-    for (let steps = 0; steps < maxSteps; steps += BATCH) {
-      if (older?.props.disabled) {
-        break;
+    // The oldest reachable window end is one hour inside the age bound, so the
+    // older control stays enabled for one less than the full history of hours.
+    // Driving those presses inside one act keeps the test focused on the state
+    // transition instead of paying one render per hour.
+    expect(older?.props.disabled).toBe(false);
+    const pressOlder = older ? handlerOf(older, 'onPress') : undefined;
+    expect(pressOlder).toBeDefined();
+    act(() => {
+      for (let step = 0; step < HISTORY_DAYS * 24 - 1; step += 1) {
+        pressOlder?.();
       }
-      for (let step = 0; step < BATCH && steps + step < maxSteps; step += 1) {
-        if (older?.props.disabled) {
-          break;
-        }
-        act(() => {
-          if (older) {
-            handlerOf(older, 'onPress')?.();
-          }
-        });
-      }
-    }
+    });
     expect(older?.props.disabled).toBe(true);
 
     const [empty] = renderer.root.findAllByType('EmptyState');

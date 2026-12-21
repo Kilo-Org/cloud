@@ -161,6 +161,23 @@ describe('detectToolCallArgumentErrors for generate_content', () => {
   test('ignores a response that is not a stream', () => {
     expect(detectToolCallArgumentErrors(JSON.stringify({ candidates: [] }), request)).toBeNull();
   });
+
+  test('strips a leading UTF-8 BOM before parsing events', () => {
+    expect(
+      detectToolCallArgumentErrors(
+        `\uFEFF${stream({ id: 'call-1', name: 'get_weather', args: { city: 7 } })}`,
+        request
+      )
+    ).toEqual({
+      invalid_tool_call_arguments: [
+        expect.objectContaining({
+          tool_call_id: 'call-1',
+          tool_name: 'get_weather',
+          kind: 'schema_mismatch',
+        }),
+      ],
+    });
+  });
 });
 
 function sse(events: Record<string, unknown>[]) {

@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto';
-import { utsScopeEntry } from '@kilocode/uts-contracts';
-import { and, eq, gt, inArray, isNotNull, isNull, notExists, sql, type SQL } from 'drizzle-orm';
+import { isServiceAccountUserId, utsScopeEntry } from '@kilocode/uts-contracts';
+import { and, eq, gt, inArray, isNotNull, isNull, notExists, or, sql, type SQL } from 'drizzle-orm';
 import { auditClientId, writeAuditEvent, writeAuditEvents } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import {
   accounts,
+  authorizationCodes,
   botRuntimeDelegations,
   ciTrustPolicies,
   deviceSessions,
@@ -30,7 +31,13 @@ import { lockAccount } from './authority-locks';
 import { rejectAuthorityEffect, restoreHeldAccount } from './held-effects';
 import { recordOperation } from './operation-receipts';
 import { beginCredentialOperation, settleSyncResult } from './sync-operation';
-import { botKeyStopsAt, flagBotKeys, revokePatsDeferred } from './revoke-store';
+import {
+  botKeyStopsAt,
+  flagBotKeys,
+  revokeBoundBotKeys,
+  revokeBoundOidcTrustPolicies,
+  revokePatsDeferred,
+} from './revoke-store';
 import type { MembershipRemovalInput, SyncRow } from './store';
 
 const operation = 'membership_sync';
@@ -80,8 +87,9 @@ export async function syncMembershipRemoval(
     },
   });
   if (replay !== null) return replay;
+  const isServiceAccount = isServiceAccountUserId(subject);
   const [account] = await lockAccount(tx, subject, 'update');
-  if (!account) {
+  if (!account && !isServiceAccount) {
     await recordOperation(tx, operationId, operation, subject, version, [], {
       ref,
       recoveryRequired: false,
@@ -107,6 +115,9 @@ export async function syncMembershipRemoval(
     retiredWorktreeGrants: 0,
     endedSidebarGrants: 0,
     revokedBotRuntimeDelegations: 0,
+    deletedAuthorizationCodes: 0,
+    revokedOidcTrustPolicies: 0,
+    revokedBoundBotKeys: 0,
   };
   const systemAuditInput = (type: string, attributes: Record<string, unknown>) => ({
     environment,
@@ -127,6 +138,7 @@ export async function syncMembershipRemoval(
   const thirdPartyFeedIds: string[] = [];
   const workflowFeedIds: string[] = [];
   const runtimeLeaseIds: string[] = [];
+  const botKeyFeedIds: string[] = [];
 
   if (change === 'removed') {
     patIds.push(...(await revokePatsDeferred(tx, subject, reason, environment, { orgId })));
@@ -230,10 +242,13 @@ export async function syncMembershipRemoval(
 
     // Third-party grant families bound to the organization, locked in id order before revocation.
     const f = thirdPartyGrantFamilies;
+    const familySubject = isServiceAccount
+      ? or(eq(f.accountId, subject), eq(f.serviceAccountId, subject))
+      : eq(f.accountId, subject);
     const directFamilies = await tx
       .select({ id: f.id })
       .from(f)
-      .where(and(eq(f.accountId, subject), eq(f.orgId, orgId), eq(f.status, 'active')))
+      .where(and(familySubject, eq(f.orgId, orgId), eq(f.status, 'active')))
       .orderBy(f.id)
       .for('update');
     const endedFamilies =
@@ -266,16 +281,13 @@ export async function syncMembershipRemoval(
     // instead of silently reusing the pre-removal consent. Their grant families end
     // first, or the deferred consent trigger aborts the whole removal at commit.
     const consents = thirdPartyConsents;
+    const consentSubject = isServiceAccount
+      ? or(eq(consents.accountId, subject), eq(consents.serviceAccountId, subject))
+      : eq(consents.accountId, subject);
     const doomedConsents = await tx
       .select({ id: consents.id })
       .from(consents)
-      .where(
-        and(
-          eq(consents.accountId, subject),
-          eq(consents.orgId, orgId),
-          eq(consents.status, 'active')
-        )
-      );
+      .where(and(consentSubject, eq(consents.orgId, orgId), eq(consents.status, 'active')));
     if (doomedConsents.length !== 0) {
       const consentFamilies = await tx
         .select({ id: f.id })
@@ -308,13 +320,7 @@ export async function syncMembershipRemoval(
     const revokedConsents = await tx
       .update(consents)
       .set({ status: 'revoked', revokedAt: sql`now()` })
-      .where(
-        and(
-          eq(consents.accountId, subject),
-          eq(consents.orgId, orgId),
-          eq(consents.status, 'active')
-        )
-      )
+      .where(and(consentSubject, eq(consents.orgId, orgId), eq(consents.status, 'active')))
       .returning({ id: consents.id });
     counts.revokedConsents = revokedConsents.length;
 
@@ -425,6 +431,29 @@ export async function syncMembershipRemoval(
         tx,
         endedSidebars.map(row => systemAuditInput('ai.kilo.uts.grant.revoked', { grantId: row.id }))
       );
+
+    if (isServiceAccount) {
+      const codes = authorizationCodes;
+      const deletedCodes = await tx
+        .delete(codes)
+        .where(
+          and(
+            or(eq(codes.accountId, subject), eq(codes.serviceAccountId, subject)),
+            eq(codes.orgId, orgId),
+            eq(codes.status, 'issued')
+          )
+        )
+        .returning({ codeHash: codes.codeHash });
+      counts.deletedAuthorizationCodes = deletedCodes.length;
+
+      const policyIds = await revokeBoundOidcTrustPolicies(tx, subject, environment, reason, orgId);
+      counts.revokedOidcTrustPolicies = policyIds.length;
+      grantFeedIds.push(...policyIds);
+
+      const botKeyIds = await revokeBoundBotKeys(tx, subject, environment, reason, orgId);
+      counts.revokedBoundBotKeys = botKeyIds.length;
+      botKeyFeedIds.push(...botKeyIds);
+    }
   }
 
   if (change === 'demoted') {
@@ -511,6 +540,11 @@ export async function syncMembershipRemoval(
     revocationsBranches.push(sql`
       SELECT 'runtime_lease'::uts.revocation_kind, id, ${grantFeedExpiry}
       FROM unnest(${sql.param(runtimeLeaseIds)}::text[]) AS ids(id)
+    `);
+  if (botKeyFeedIds.length !== 0)
+    revocationsBranches.push(sql`
+      SELECT 'bot_key'::uts.revocation_kind, id, now() + interval '15 minutes'
+      FROM unnest(${sql.param(botKeyFeedIds)}::text[]) AS ids(id)
     `);
   if (revocationsBranches.length !== 0)
     await tx.execute(sql`

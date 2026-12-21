@@ -12,6 +12,7 @@ import {
   type UtsScopeEntry,
   audienceOfScope,
   firstPartyClient,
+  isPrivateUseRedirectUri,
 } from '@kilocode/uts-contracts';
 
 /** Design 5.12: an admin token lives 5 minutes. */
@@ -209,9 +210,6 @@ export function scopeRegistryProblems(registry: Readonly<Record<string, UtsScope
 /** A loopback web origin, which only development may use. */
 const LOOPBACK = /^http:\/\/(localhost|127\.0\.0\.1|\[::1\]):\d+$/;
 
-/** RFC 8252 section 7.1: a reverse-domain scheme, one slash, and a path. */
-const PRIVATE_USE_REDIRECT = /^[a-z][a-z0-9-]*(\.[a-z0-9-]+)+:\/[a-z0-9_-]+(\/[a-z0-9_-]+)*$/;
-
 /**
  * The rules every first-party client follows (design 5.5, 5.9), one message per broken rule:
  * - client ids are unique;
@@ -240,7 +238,7 @@ export function firstPartyClientProblems(clients: readonly UtsFirstPartyClient[]
           problem('a desktop client receives its code on a loopback path');
         }
       } else {
-        if (redirect.kind !== 'private_use_scheme' || !PRIVATE_USE_REDIRECT.test(redirect.uri)) {
+        if (redirect.kind !== 'private_use_scheme' || !isPrivateUseRedirectUri(redirect.uri)) {
           problem('a mobile client receives its code on one reverse-domain private-use URI');
         }
         if (client.attestation !== 'required') problem('a mobile client needs device attestation');

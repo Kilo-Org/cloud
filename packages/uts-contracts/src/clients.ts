@@ -132,6 +132,18 @@ export function isKiloWebLoopbackRedirect(redirectUri: string): boolean {
   );
 }
 
+/**
+ * RFC 8252 section 7.1: a reverse-domain private-use scheme, one slash, and one or more non-empty
+ * path segments. Hyphenated scheme labels are valid; a single-label scheme, a two-slash URI, a
+ * query or fragment suffix, and an empty or trailing path segment are not.
+ */
+const PRIVATE_USE_REDIRECT = /^[a-z][a-z0-9-]*(\.[a-z0-9-]+)+:\/[a-z0-9_-]+(\/[a-z0-9_-]+)*$/;
+
+/** True when `uri` is a private-use-scheme redirect URI as RFC 8252 section 7.1 describes it. */
+export function isPrivateUseRedirectUri(uri: string): boolean {
+  return PRIVATE_USE_REDIRECT.test(uri);
+}
+
 /** The BFF's redirect URI: its callback path on the environment's `kilo-api` resource origin. */
 function kiloWebRedirectUris(environment: UtsEnvironment): readonly string[] {
   const origin = resourceOriginOf(environment, KILO_API_AUDIENCE);

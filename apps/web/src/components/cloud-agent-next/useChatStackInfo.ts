@@ -115,6 +115,7 @@ export function useChatStackInfo({
   );
   const { workspaces: rows } = useWorkspaceSummaryLookup({
     organizationId: organizationId ?? null,
+    userId,
     worktreeIds: requestedWorktreeIds,
     enabled,
   });

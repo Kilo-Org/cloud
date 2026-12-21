@@ -4,8 +4,10 @@ import { useTRPC } from '@/lib/trpc/utils';
 import {
   sidebarListInput,
   sidebarUpdatedSince,
+  sidebarUserQueryKey,
   sidebarWorkspaceListInput,
 } from './sidebar-queries';
+import { sidebarQueryInput } from './sidebar-query-scope';
 import { useWorkspaceSummaries } from './useWorkspaceSummaries';
 import { useStandaloneSessions, type SidebarSearchInput } from './useStandaloneSessions';
 import { useSidebarLiveUpdates } from './useSidebarLiveUpdates';
@@ -22,6 +24,7 @@ export {
 
 type UseSidebarSessionsOptions = {
   organizationId?: string | null;
+  userId?: string;
   updatedSince?: string;
   searchQuery?: string;
   createdOnPlatform?: string | string[];
@@ -29,7 +32,7 @@ type UseSidebarSessionsOptions = {
 };
 
 export function useSidebarSessions(options: UseSidebarSessionsOptions = {}) {
-  const { organizationId = null, searchQuery = '', createdOnPlatform, gitUrl } = options;
+  const { organizationId = null, userId, searchQuery = '', createdOnPlatform, gitUrl } = options;
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const [updatedSince] = useState(() => options.updatedSince ?? sidebarUpdatedSince(new Date()));
@@ -48,23 +51,39 @@ export function useSidebarSessions(options: UseSidebarSessionsOptions = {}) {
   );
   const isSearchActive = Boolean(searchQuery.trim());
   const refetchSessions = useCallback(() => {
-    void queryClient.invalidateQueries(trpc.cliSessionsV2.list.queryFilter(listInput));
-    void queryClient.invalidateQueries(trpc.cliSessionsV2.search.queryFilter(searchInput));
+    const scoped = (filter: { queryKey: readonly unknown[] }) =>
+      userId === undefined
+        ? filter
+        : { ...filter, queryKey: sidebarUserQueryKey(filter.queryKey, userId) };
+    void queryClient.invalidateQueries(scoped(trpc.cliSessionsV2.list.queryFilter(listInput)));
+    void queryClient.invalidateQueries(scoped(trpc.cliSessionsV2.search.queryFilter(searchInput)));
     void queryClient.invalidateQueries(
-      trpc.cliSessionsV2.listWorkspaces.infiniteQueryFilter(workspaceListInput)
+      scoped(trpc.cliSessionsV2.listWorkspaces.infiniteQueryFilter(workspaceListInput))
     );
-    void queryClient.invalidateQueries(trpc.cliSessionsV2.workspaceSummaries.pathFilter());
-    void queryClient.invalidateQueries(trpc.cliSessionsV2.workspaceChats.pathFilter());
-  }, [listInput, queryClient, searchInput, trpc, workspaceListInput]);
-  const workspaces = useWorkspaceSummaries(workspaceListInput);
+    const matchesScope = (queryKey: readonly unknown[]) => {
+      const input = sidebarQueryInput(queryKey);
+      return !!input && input.organizationId === organizationId && input.userId === userId;
+    };
+    void queryClient.invalidateQueries({
+      ...trpc.cliSessionsV2.workspaceSummaries.pathFilter(),
+      predicate: query => matchesScope(query.queryKey),
+    });
+    void queryClient.invalidateQueries({
+      ...trpc.cliSessionsV2.workspaceChats.pathFilter(),
+      predicate: query => matchesScope(query.queryKey),
+    });
+  }, [listInput, organizationId, queryClient, searchInput, trpc, userId, workspaceListInput]);
+  const workspaces = useWorkspaceSummaries(workspaceListInput, userId);
   const standalone = useStandaloneSessions({
     listInput,
     searchInput,
     isSearchActive,
     onPrChanged: refetchSessions,
+    userId,
   });
   useSidebarLiveUpdates({
     organizationId,
+    userId,
     workspaceListInput,
     listInput,
     searchInput,

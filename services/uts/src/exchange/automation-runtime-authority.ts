@@ -18,6 +18,7 @@ import {
   selectedOrgAuthorityIsCurrent,
   subjectsAuthorityFenced,
 } from '../subjects/selected-sso';
+import { effectiveSsoBinding } from '../workflow-grants/effective-sso';
 import { lockLiveWorkSourceRoot } from '../workflow-grants/work-source-store';
 
 /**
@@ -111,12 +112,7 @@ export async function automationRuntimePurpose(
   const [authority] = await tx
     .select({
       owner: grant.accountId,
-      ssoConnectionId: sql<
-        string | null
-      >`coalesce(${workSources.ssoConnectionId}, ${grant.ssoConnectionId})`,
-      ssoOrganizationId: sql<
-        string | null
-      >`coalesce(${workSources.ssoOrganizationId}, ${grant.ssoOrganizationId})`,
+      ...effectiveSsoBinding(grant),
     })
     .from(grant)
     .innerJoin(workSources, eq(workSources.grantId, grant.id))

@@ -195,6 +195,19 @@ describe('automationRuntimePurpose authority locking and fencing', () => {
       'webhook-trigger'
     );
 
+    const authoritySelect = selectLogs.find(record => {
+      const fields = record.fields as Record<string, unknown>;
+      return fields.ssoConnectionId !== undefined;
+    });
+    expect(authoritySelect).toBeDefined();
+    const authorityFields = authoritySelect!.fields as Record<string, unknown>;
+    expect(dialect.sqlToQuery(authorityFields.ssoConnectionId as SQL).sql).toBe(
+      'COALESCE("uts"."work_sources"."sso_connection_id", "runtime_grant"."sso_connection_id")'
+    );
+    expect(dialect.sqlToQuery(authorityFields.ssoOrganizationId as SQL).sql).toBe(
+      'COALESCE("uts"."work_sources"."sso_organization_id", "runtime_grant"."sso_organization_id")'
+    );
+
     const accountLocks = selectLogs.filter(
       record => record.table === 'accounts' && record.lock === 'share'
     );

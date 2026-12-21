@@ -13,6 +13,7 @@ import {
   botRuntimeLeaseTable,
   botRuntimePepperTable,
 } from '../exchange/bot-runtime-authority';
+import { effectiveSsoBinding } from '../workflow-grants/effective-sso';
 import {
   accounts,
   authorizationCodes,
@@ -436,9 +437,7 @@ export async function workflowGrantBinding(db: UtsDb, grantId: string): Promise<
     .select({
       accountId: workflowGrants.accountId,
       orgId: workflowGrants.orgId,
-      ssoConnectionId: sql<
-        string | null
-      >`coalesce(${workSources.ssoConnectionId}, ${workflowGrants.ssoConnectionId})`,
+      ssoConnectionId: effectiveSsoBinding(workflowGrants).ssoConnectionId,
     })
     .from(workflowGrants)
     .leftJoin(workSources, eq(workSources.grantId, workflowGrants.id))
@@ -458,9 +457,7 @@ export async function workflowGrantBindings(
       id: workflowGrants.id,
       accountId: workflowGrants.accountId,
       orgId: workflowGrants.orgId,
-      ssoConnectionId: sql<
-        string | null
-      >`coalesce(${workSources.ssoConnectionId}, ${workflowGrants.ssoConnectionId})`,
+      ssoConnectionId: effectiveSsoBinding(workflowGrants).ssoConnectionId,
     })
     .from(workflowGrants)
     .leftJoin(workSources, eq(workSources.grantId, workflowGrants.id))
@@ -783,9 +780,7 @@ export async function botRunBinding(db: UtsDb, runId: string): Promise<OrgBindin
     .select({
       accountId: workflowGrants.accountId,
       orgId: workflowGrants.orgId,
-      ssoConnectionId: sql<
-        string | null
-      >`coalesce(${workSources.ssoConnectionId}, ${workflowGrants.ssoConnectionId})`,
+      ssoConnectionId: effectiveSsoBinding(workflowGrants).ssoConnectionId,
     })
     .from(botRuntimeDelegations)
     .innerJoin(workflowGrants, eq(workflowGrants.id, botRuntimeDelegations.workGrantId))

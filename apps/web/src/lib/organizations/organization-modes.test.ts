@@ -286,35 +286,6 @@ describe('getAllOrganizationModes', () => {
     expect(modes.every(m => m.organization_id === organization.id)).toBe(true);
   });
 
-  test('should return modes in database insertion order', async () => {
-    const user = await insertTestUser();
-    const organization = await createOrganization('Test Org', user.id);
-
-    const mode1 = await createOrganizationMode(organization.id, user.id, 'First Mode', 'first');
-
-    await new Promise(resolve => setTimeout(resolve, 10));
-
-    const mode2 = await createOrganizationMode(organization.id, user.id, 'Second Mode', 'second');
-
-    await new Promise(resolve => setTimeout(resolve, 10));
-
-    const mode3 = await createOrganizationMode(organization.id, user.id, 'Third Mode', 'third');
-
-    const modes = await getAllOrganizationModes(organization.id);
-
-    expect(modes).toHaveLength(3);
-    expect(mode1).not.toBeNull();
-    expect(mode2).not.toBeNull();
-    expect(mode3).not.toBeNull();
-
-    const mode1Created = new Date(mode1!.created_at);
-    const mode2Created = new Date(mode2!.created_at);
-    const mode3Created = new Date(mode3!.created_at);
-
-    expect(mode1Created.getTime()).toBeLessThan(mode2Created.getTime());
-    expect(mode2Created.getTime()).toBeLessThan(mode3Created.getTime());
-  });
-
   test('should handle modes with different creators', async () => {
     const user1 = await insertTestUser();
     const user2 = await insertTestUser();

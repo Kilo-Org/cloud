@@ -30,6 +30,7 @@ import {
   createScheduledJobRun,
   emitScheduledJobEvent,
 } from '@kilocode/worker-utils/scheduled-job-observability';
+import { DEPENDABOT_DISMISSAL_REASONS } from '@kilocode/worker-utils';
 import { SecurityAgentConfigSchema } from '@kilocode/worker-utils/security-auto-analysis-policy';
 import { eq, and, isNotNull, or } from 'drizzle-orm';
 import { SECURITY_SYNC_OWNER_BUDGET_MS, releaseOwnerSyncLease, syncOwner } from './sync';
@@ -84,13 +85,7 @@ const ManualSecuritySyncCommandSchema = z.object({
   operationKey: z.string().min(1).max(128).optional(),
 });
 
-const DependabotDismissReasonSchema = z.enum([
-  'fix_started',
-  'no_bandwidth',
-  'tolerable_risk',
-  'inaccurate',
-  'not_used',
-]);
+const DependabotDismissReasonSchema = z.enum(DEPENDABOT_DISMISSAL_REASONS);
 
 const ManualFindingDismissalCommandSchema = z.object({
   schemaVersion: z.literal(1),

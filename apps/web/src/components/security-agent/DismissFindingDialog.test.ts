@@ -1,5 +1,6 @@
+import { DEPENDABOT_DISMISSAL_REASONS } from '@kilocode/app-shared/security-agent';
 import type { SecurityFindingAnalysis } from '@kilocode/db/schema-types';
-import { getDismissFindingFormDefaults } from './dismiss-finding-form';
+import { DISMISS_REASONS, getDismissFindingFormDefaults } from './dismiss-finding-form';
 
 const triageDismissAnalysis = {
   analyzedAt: '2026-06-16T12:00:00.000Z',
@@ -26,6 +27,12 @@ const sandboxNotExploitableAnalysis = {
     analysisAt: '2026-06-16T12:05:00.000Z',
   },
 } satisfies SecurityFindingAnalysis;
+
+describe('DISMISS_REASONS', () => {
+  it('renders every canonical dismissal reason in order', () => {
+    expect(DISMISS_REASONS.map(reason => reason.value)).toEqual([...DEPENDABOT_DISMISSAL_REASONS]);
+  });
+});
 
 describe('getDismissFindingFormDefaults', () => {
   it('uses empty defaults when analysis is unavailable', () => {

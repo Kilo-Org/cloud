@@ -25,6 +25,7 @@ import {
   type SecurityFindingAnalysis,
   type SecurityRemediationSignal,
 } from './presentation';
+import { DEPENDABOT_DISMISSAL_REASONS, isDependabotDismissalReason } from './dismissal-reasons';
 
 type SandboxAnalysis = NonNullable<SecurityFindingAnalysis['sandboxAnalysis']>;
 type Triage = NonNullable<SecurityFindingAnalysis['triage']>;
@@ -527,8 +528,29 @@ describe('isSupersededFinding', () => {
 });
 
 describe('getDismissalReasonLabel', () => {
+  it('uses the canonical Dependabot dismissal reasons in order', () => {
+    expect(DEPENDABOT_DISMISSAL_REASONS).toEqual([
+      'fix_started',
+      'no_bandwidth',
+      'tolerable_risk',
+      'inaccurate',
+      'not_used',
+    ]);
+  });
+
+  it('narrows only canonical dismissal reasons', () => {
+    for (const reason of DEPENDABOT_DISMISSAL_REASONS) {
+      expect(isDependabotDismissalReason(reason)).toBe(true);
+    }
+    expect(isDependabotDismissalReason('some_custom_reason')).toBe(false);
+    expect(isDependabotDismissalReason('constructor')).toBe(false);
+  });
+
   it.each<[string | null, string]>([
     ['fix_started', 'a fix has already started'],
+    ['no_bandwidth', 'no bandwidth is available'],
+    ['tolerable_risk', 'the risk is tolerable'],
+    ['inaccurate', 'the finding is inaccurate'],
     ['not_used', 'vulnerable code is not used'],
     ['some_custom_reason', 'some custom reason'],
     [null, 'after review'],

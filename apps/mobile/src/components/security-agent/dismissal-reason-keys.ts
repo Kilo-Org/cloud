@@ -3,6 +3,8 @@
 // server can record a code before this app ships copy for it, so each reader
 // decides what an unknown code shows.
 
+import { type DependabotDismissalReason } from '@kilocode/app-shared/security-agent';
+
 // Standalone labels: a form field or a labelled line, e.g. "Reason: …".
 export const DISMISSAL_REASON_LABEL_KEYS = {
   fix_started: 'securityAgent.dismiss.reasonFixStarted',
@@ -10,4 +12,4 @@ export const DISMISSAL_REASON_LABEL_KEYS = {
   tolerable_risk: 'securityAgent.dismiss.reasonTolerableRisk',
   inaccurate: 'securityAgent.dismiss.reasonInaccurate',
   not_used: 'securityAgent.dismiss.reasonNotUsed',
-} satisfies Record<string, string>;
+} satisfies Record<DependabotDismissalReason, string>;

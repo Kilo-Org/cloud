@@ -1,3 +1,9 @@
+export {
+  DEPENDABOT_DISMISSAL_REASONS,
+  isDependabotDismissalReason,
+} from '@kilocode/app-shared/security-agent';
+export type { DependabotDismissalReason } from '@kilocode/app-shared/security-agent';
+
 export { getCachedSecret, clearSecretCacheForTest } from './cached-secret.js';
 
 export { withCallScope, stubRetryForDeadline } from './call-scope.js';

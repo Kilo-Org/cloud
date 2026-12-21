@@ -1,5 +1,7 @@
+import { DEPENDABOT_DISMISSAL_REASONS } from '@kilocode/app-shared/security-agent';
 import { parseSecurityAgentConfig } from './constants';
 import {
+  DismissReasonSchema,
   ListFindingsInputSchema,
   SaveSecurityConfigInputSchema,
   SetEnabledInputSchema,
@@ -13,6 +15,16 @@ const STORED_SLA_FIELDS = {
   slaMediumDays: 'sla_medium_days',
   slaLowDays: 'sla_low_days',
 } as const;
+
+describe('DismissReasonSchema', () => {
+  it('accepts exactly the canonical Dependabot dismissal reasons in order', () => {
+    expect(DismissReasonSchema.options).toEqual([...DEPENDABOT_DISMISSAL_REASONS]);
+    for (const reason of DEPENDABOT_DISMISSAL_REASONS) {
+      expect(DismissReasonSchema.safeParse(reason).success).toBe(true);
+    }
+    expect(DismissReasonSchema.safeParse('some_custom_reason').success).toBe(false);
+  });
+});
 
 describe('SaveSecurityConfigInputSchema SLA days', () => {
   it.each(SLA_FIELDS)('rejects a fractional %s with the field path', field => {

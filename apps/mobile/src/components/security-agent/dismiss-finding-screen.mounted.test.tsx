@@ -12,6 +12,7 @@ import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type * as OrganizationsModule from '@kilocode/app-shared/organizations';
+import { DEPENDABOT_DISMISSAL_REASONS } from '@kilocode/app-shared/security-agent';
 
 import { ScrollView } from 'react-native';
 import { i18n } from '@/i18n';
@@ -23,6 +24,8 @@ import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@/lib/server-error-copy';
 import { TRIAL_ENDED_BILLING_COPY_KEY, TRIAL_ENDED_COPY_KEY } from '@/lib/trial-refusal-copy';
 import { SettingsRecoveryStatus } from './settings-recovery-status';
 import { DismissFindingScreen } from './dismiss-finding-screen';
+import { DISMISSAL_REASON_LABEL_KEYS } from './dismissal-reason-keys';
+import { DISMISS_REASONS, isDismissReason } from './dismissal-reasons';
 
 // The security mutation hooks hoist an operation key through
 // `@/lib/operation-key`, whose expo-crypto root import loads a native binding
@@ -894,5 +897,17 @@ describe('DismissFindingScreen draft persistence on type', () => {
     expect(dismissDraft.persist).toHaveBeenCalledWith(
       expect.objectContaining({ comment: 'edited', lastError: 'boom', retryable: true })
     );
+  });
+});
+
+describe('dismissal reason options', () => {
+  it('renders and labels every canonical reason in order', () => {
+    expect(DISMISS_REASONS.map(reason => reason.value)).toEqual([...DEPENDABOT_DISMISSAL_REASONS]);
+    expect(Object.keys(DISMISSAL_REASON_LABEL_KEYS)).toEqual([...DEPENDABOT_DISMISSAL_REASONS]);
+    for (const reason of DISMISS_REASONS) {
+      expect(reason.labelKey).toBe(DISMISSAL_REASON_LABEL_KEYS[reason.value]);
+    }
+    expect(isDismissReason('not_used')).toBe(true);
+    expect(isDismissReason('some_custom_reason')).toBe(false);
   });
 });

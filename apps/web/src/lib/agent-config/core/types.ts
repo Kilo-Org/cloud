@@ -11,8 +11,7 @@ export type {
 } from '@kilocode/db/schema-types';
 
 /**
- * Zod schema for ReviewConfig validation
- * Ensures all config values are safe before workflow generation
+ * Zod schema for ReviewConfig values.
  */
 export const ReviewConfigSchema = z.object({
   reviewStyle: z.enum(REVIEW_STYLES, {

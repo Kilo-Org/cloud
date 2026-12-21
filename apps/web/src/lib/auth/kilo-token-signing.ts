@@ -18,7 +18,6 @@ import {
   assertKiloTokenLifetimeWithinCap,
 } from '@kilocode/worker-utils/kilo-token';
 import { buildModernKiloTokenPayload } from '@kilocode/worker-utils/kilo-token-policy';
-import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { readNextAuthSecret, type JWTTokenExtraPayload } from '@kilocode/web-shared/lib/tokens';
 import jwt from 'jsonwebtoken';
 
@@ -201,25 +200,6 @@ export async function generateApiToken(
       expiresIn: options.expiresIn,
     }
   );
-}
-
-export async function generateOrganizationApiToken(
-  user: User,
-  organizationId: string,
-  organizationRole: OrganizationRole
-) {
-  const expiresAt = new Date(Date.now() + FIFTEEN_MINUTES_IN_SECONDS * 1000);
-
-  const token = await generateApiToken(
-    user,
-    { organizationId, organizationRole },
-    { expiresIn: FIFTEEN_MINUTES_IN_SECONDS }
-  );
-
-  return {
-    token,
-    expiresAt: expiresAt.toISOString(),
-  };
 }
 
 /**
